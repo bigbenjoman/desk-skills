@@ -323,14 +323,21 @@ if (process.getuid?.() !== 0) {
   writeFileSync(join(bwt, 'apps/web/.env.local'), hooks);
   const rnone = spawnSync('bash', [join(BIN, 'copy-env.sh'), '--base'], { cwd: bwt, env: { ...base, DESK_CONFIG: cfgRow('`none`') }, encoding: 'utf8' });
   t('DS-1375 AC1 --base with §4 Env files none still strips an env file already there', [rnone.status, held(bwt)], [0, []]);
+  // The batch base's sync (base-sync.mjs seedEnvFiles) runs it on every sync, not only on one that lacks a file.
+  const seedJs = `import { seedEnvFiles } from ${JSON.stringify(join(BIN, 'base-sync.mjs'))}; console.log(JSON.stringify(seedEnvFiles({ main: ${JSON.stringify(prim)}, path: ${JSON.stringify(bwt)} })));`;
+  for (const row of ['`.env.local`', '`none`']) {
+    writeFileSync(join(bwt, '.env.local'), hooks); writeFileSync(join(bwt, 'apps/web/.env.local'), hooks);
+    const rs = spawnSync('node', ['--input-type=module', '-e', seedJs], { cwd: bwt, env: { ...base, DESK_CONFIG: cfgRow(row) }, encoding: 'utf8' });
+    t(`DS-1375 AC1 a base sync whose env files are all there takes their keys out (Env files ${row})`, [rs.status, held(bwt)], [0, []]);
+  }
 
   // AC2: a worker in that worktree loads the env files and prints its environment. Its process starts
-  // with the variables spawn-worker.sh clears (env-secrets.mjs names --keep-worker) taken out of the
-  // orchestrator's, here holding both keys as a shell that sourced the primary's file would.
+  // with the variables spawn-worker.sh clears (env-secrets.mjs names --keep-worker; test_lever_pin.mjs
+  // runs it) taken out of the orchestrator's, here holding both keys as a shell that sourced the
+  // primary's file would.
   const outer = { ...base, CLERK_WEBHOOK_SECRET: whsec(1), STRIPE_WEBHOOK_SECRET: whsec(2) };
   const cleared = spawnSync('node', [join(BIN, 'env-secrets.mjs'), 'names', '--keep-worker'], { env: outer, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
   const worker = Object.fromEntries(Object.entries(outer).filter(([k]) => !cleared.includes(k)));
-  t('DS-1375 AC2 a worker\'s process starts without either webhook key', ['CLERK_WEBHOOK_SECRET', 'STRIPE_WEBHOOK_SECRET'].filter((k) => !cleared.includes(k)), []);
   const loadJs = "const fs=require('fs');for(const f of ['.env.local','apps/web/.env.local'])for(const l of fs.readFileSync(f,'utf8').split('\\n')){const m=/^([A-Za-z_][A-Za-z0-9_]*)=\"?([^\"]*)\"?$/.exec(l);if(m)process.env[m[1]]=m[2];}console.log(JSON.stringify(process.env))";
   const loadPy = "import os,re\nfor f in ['.env.local','apps/web/.env.local']:\n  for l in open(f).read().split('\\n'):\n    m=re.match(r'^([A-Za-z_][A-Za-z0-9_]*)=\"?([^\"]*)\"?$',l)\n    if m: os.environ[m.group(1)]=m.group(2)\nprint(dict(os.environ))";
   const runs = [['node -e', 'node', ['-e', loadJs]], ['printenv after a dotenv load', 'bash', ['-c', 'set -a; . ./.env.local; . apps/web/.env.local; printenv']]];

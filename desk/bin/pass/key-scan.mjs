@@ -2,14 +2,14 @@
 // means a key reached it somewhere desk did not strip. The pass reads each worker's stream-json log
 // when it finds the worker exited (pass.mjs recordWorkerHead), and a session whose log holds a key
 // gets one security ask on needs-you naming the session, its ticket, each key's prefix and the command
-// that printed it (transcriptSources): never more of a key than its prefix, so the ask itself is safe
-// to show and keep.
+// that printed it (transcriptSources, its plain words only): never more of a key than its prefix, so
+// the ask itself is safe to show and keep.
 //
 // What a session's log was read up to is kept in <state>/key-scan.json, so a log is read once however
 // many passes find its worker exited, and a resumed session's new lines are read when it exits again.
 import { readFileSync, statSync, openSync, readSync, closeSync } from 'node:fs';
 import { join } from 'node:path';
-import { keyPrefixesIn } from '../env-secrets.mjs';
+import { keyPrefixesIn, isSecret } from '../env-secrets.mjs';
 import { writeJsonAtomic } from '../dir-lock.mjs';
 
 // Sessions kept in the file, newest last; an older one is read again only if its log is still there.
@@ -38,23 +38,33 @@ export const transcriptKeys = (text) => [...new Set(transcriptStrings(text).flat
 
 // Longest a command is shown in an ask: enough to tell one from another, short enough for needs-you.
 const SHOWN = 120;
-// A tool call as the ask names it, never holding more of a key than its prefix: a Bash command, a
-// file read, a search, else the tool's name. Each word holding a key is cut to its prefix (`whsec_…`);
-// a call holding a private key or service account, whose body is many words, is named by its tool only.
+// A word shown as it is: lower-case letters and path punctuation, a flag's dashes and one trailing digit
+// (`python3`), so neither a generated key nor a password with a digit or capital; or a one-letter flag
+// (`-H`). A command's quotes and the shell's `|`, `;`, `&` and redirects stand alone and are shown too.
+const PLAIN = /^(-[A-Za-z]|-{0,2}[a-z._/][a-z._/-]{0,39}\d?)$/;
+const SHELL = /^(\|\|?|&&?|;|[<>]{1,2})$/;
+const shownWord = (w) => SHELL.test(w) || (PLAIN.test(w) && !isSecret('', w));
+// A file path's part may hold capitals and digits (`DS-1375`) but is shown only while too short for a
+// generated key.
+const shownPart = (p) => shownWord(p) || (/^[\w.-]{1,15}$/.test(p) && !isSecret('', p));
+const runs = (parts) => parts.filter((w, n) => w !== '…' || parts[n - 1] !== '…');
+// A tool call as the ask names it: a Bash command, a file read, a search, else the tool's name. Only
+// plain words are shown, each other run of words as `…`, so no credential reaches the ask whether
+// its key detector knows it or not (an assignment shows its name, `AWS_SECRET_ACCESS_KEY=…`).
 export function callLabel(name, input) {
   const tool = String(name || 'a tool');
   const i = input && typeof input === 'object' ? input : {};
   const raw = [i.command, i.file_path, i.pattern, i.path, i.url, i.prompt].find((v) => typeof v === 'string' && v.trim());
   if (!raw) return tool;
-  if (keyPrefixesIn(raw).some((p) => p === 'private key' || p === 'service account')) return `${tool} (its input holds a key, not shown)`;
-  // Each run of characters a key can hold is cut at its key's prefix, so a label (`KEY=`) and quotes stay.
-  const cut = raw.replace(/\s+/g, ' ').trim().replace(/[^\s,;"'`()<>[\]{}|]+/g, (w) => {
-    const p = keyPrefixesIn(w)[0];
-    const at = p ? w.indexOf(p) : -1;
-    // What stands before the key is kept only while it holds no key of its own.
-    return !p ? w : at < 0 || keyPrefixesIn(w.slice(0, at)).length ? `${p}…` : `${w.slice(0, at)}${p}…`;
-  });
-  return `${tool} \`${cut.length > SHOWN ? `${cut.slice(0, SHOWN)}…` : cut}\``;
+  const path = raw === i.file_path || raw === i.path;
+  const shown = path ? runs(raw.trim().split('/').map((p) => (!p || shownPart(p) ? p : '…'))).join('/')
+    : runs(raw.trim().split(/\s+/).map((w) => {
+      const bare = w.replace(/^["'`(]+|["'`);]+$/g, '');
+      if (shownWord(bare)) return w;
+      const named = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(bare);
+      return named ? `${named[1]}=…` : '…';
+    })).join(' ');
+  return `${tool} \`${shown.length > SHOWN ? `${shown.slice(0, SHOWN)}…` : shown}\``;
 }
 
 // Where each key in stream-json text was printed: the tool call whose result (or own input) held it,
