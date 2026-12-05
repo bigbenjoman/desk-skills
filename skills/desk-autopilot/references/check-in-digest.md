@@ -200,8 +200,9 @@ node ~/.claude/desk/bin/digest.mjs ask-again <slug> <TICKET>
   one, but never one this page listed first, and on neither between 22:00 and 08:00 (one handed on
   then is pushed once they end, unless this page lists it first). A production-broken park is pushed
   at any hour on every arm. Whichever way an ask is raised first, the ledger records its arm.
-  An expedited ticket (§3b Expedite label) is pushed the same way: its park at once, as a
-  production-broken one is (`urgent:<slug>:<TICKET>`), and, where intake or a push hands it to the
+  An expedited ticket (§3b Expedite label) is pushed the same way: its park at once, at any hour
+  and on every arm (`urgent:<slug>:<TICKET>`), once the park is the person's (a park a pass settles
+  on its own, waiting on CI or a blocker's PR, waits until a note or its age makes it theirs), and, where intake or a push hands it to the
   digest because it cannot run unattended, one notification naming the ticket, its summary and why
   (`expedited:<slug>:<TICKET>`, sent once per ticket and recorded for the repo in
   `expedite-pushed.json`). The page still lists both.
