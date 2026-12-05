@@ -2496,8 +2496,12 @@ function othersListed(r, read, now) {
     handle = String(repoConfigValue(r.slug, 'github-handle') ?? '').trim().replace(/^@/, '').toLowerCase();
   } catch { return []; /* an unreadable config grants no read */ }
   if (!handle) return [];
+  // The merge driver acts on a Dependabot PR where §4 Dependabot merge admits it, so it is not left untouched.
+  let dependabotActs = false;
+  try { dependabotActs = ['patch', 'minor'].includes(String(repoConfigValue(r.slug, 'dependabot-merge') ?? '').trim().toLowerCase()); } catch { /* unread: listed as before */ }
+  const dependabot = (p) => dependabotActs && /^(app\/)?dependabot(\[bot\])?$/i.test(p.author.login);
   const prs = read(r) ?? [];
-  const listed = prs.filter((p) => p.author?.login && p.author.login.toLowerCase() !== handle && readyOrStuck(p))
+  const listed = prs.filter((p) => p.author?.login && p.author.login.toLowerCase() !== handle && !dependabot(p) && readyOrStuck(p))
     .sort((a, b) => a.number - b.number)
     .map((p) => {
       const at = timeOf(p.createdAt);

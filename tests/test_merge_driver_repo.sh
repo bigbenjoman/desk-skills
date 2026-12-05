@@ -326,7 +326,7 @@ for limit in 1000 1000 0 0; do
   cat "$T/gh.log" >> "$T/all.log"; others="$others$out"
 done
 out="$others"
-# The author filter is applied locally (by_author, DS-1332: gh's --author is a search), so a list that is not
+# The author filter is applied locally (by_author: gh's --author is a search), so a list that is not
 # filtered by --author must at least read each PR's author; the Dependabot list names its own author.
 check "DS-1156 AC3: no PR list the driver reads is without its author filter" 'grep -q "^pr list" "$T/all.log" && ! grep "^pr list" "$T/all.log" | grep -Ev -- "--author |--json ([^ ]*,)?author(,| |$)" | grep -q .'
 check "DS-1156 AC3: another author's PR gets no merge, auto-merge, branch update or other write" '[ ! -s "$T/merges.log" ] && ! grep -Eq "^(pr (merge|update-branch|ready|edit|comment|review|close)|run rerun)|mutation" "$T/all.log"'
