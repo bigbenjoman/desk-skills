@@ -169,11 +169,9 @@ const NEXT_DAY = FIXED + 86400e3;
 const others = [];
 const tried = await CC.refresh({ dir: RETRY, costs: readCosts(join(FIX, 'costs.md')), now: NEXT_DAY, force: true, only: 'vercel',
   vercel: async () => { throw new Error('HTTP 503'); }, gh: async () => { others.push('github'); throw new Error('no'); }, aws: async () => { others.push('aws'); throw new Error('no'); } });
-t('AC7 refresh --supplier reads that supplier only', [tried, others], [{ vercel: 'read' }, []]);
-// The cache as a failed reading leaves it (cost-cache readVercel): each team's last good lines, and the failure's time.
-const failedCache = JSON.parse(readFileSync(join(FIX, 'cache.json'), 'utf8'));
-for (const team of Object.values(failedCache.vercel.teams)) team.failed = { at: NEXT_DAY, why: 'HTTP 503' };
-const after = Q.billsJson({ now: NEXT_DAY, cache: failedCache });
+t('AC7 refresh --supplier reads that supplier only, and says it did not answer', [tried, others], [{ vercel: "didn't answer: HTTP 503" }, []]);
+// The cache as that failed reading left it: each team's last good lines, and the failure's time.
+const after = Q.billsJson({ now: NEXT_DAY, cache: JSON.parse(readFileSync(join(RETRY, 'cache.json'), 'utf8')) });
 t('AC7 Vercel not answering keeps its last good figures', after.suppliers.find((s) => s.supplier === 'vercel').total, 103.57);
 t('AC7 and its stale alert carries the time of the attempt', after.stale.filter((s) => s.supplier === 'vercel').map((s) => [s.text, s.tried_at]),
   [[after.stale.find((s) => s.supplier === 'vercel')?.text, new Date(NEXT_DAY).toISOString()]]);
@@ -189,6 +187,14 @@ const mixed = [{ at: new Date(NOW - 3600e3).toISOString(), model: 'claude-opus-5
 const today = TL.tokensView({ rounds: mixed, repo: SLUG, days: 7, now: NOW }).by_day.at(-1);
 t('AC2 a day\'s tokens by model group, a round with no model as other and an unknown one left out', today.models, { opus: 10, sonnet: 8, other: 2 });
 t('AC2 the models add up to the day\'s total', Object.values(today.models).reduce((n, v) => n + v, 0), today.total);
+const split = { at: new Date(NOW - 500e3).toISOString(), repo: SLUG, ticket: 'M-2', session: 's-split', model: 'claude-opus-5-5',
+  tokens: { cache_read: 6, cache_write: 0, input: 2, output: 2 }, models: { 'claude-opus-5-5': 7, 'claude-haiku-5-5': 3 } };
+t('AC2 a round that ran several models splits by each one\'s tokens', TL.tokensView({ rounds: [split], repo: SLUG, days: 7, now: NOW }).by_day.at(-1).models, { opus: 7, haiku: 3 });
+const result = JSON.stringify({ type: 'result', total_cost_usd: 1, duration_ms: 5, usage: {}, modelUsage: {
+  'claude-opus-5-5': { inputTokens: 1, outputTokens: 2, cacheReadInputTokens: 3, cacheCreationInputTokens: 0 },
+  'claude-haiku-5-5': { inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 2 } } });
+const line = TL.roundLine({ text: `${result}\n`, repo: SLUG, ticket: 'M-3', session: 's-3' });
+t('AC2 a round\'s line records each model\'s tokens, adding to its total', [line?.models, TL.tokenSum(line?.tokens)], [{ 'claude-opus-5-5': 6, 'claude-haiku-5-5': 4 }, 10]);
 
 // ---- Budgets: each repo's batch budget and its current batch's spend, as the pass weighs them
 const { budgetRows } = await import('../desk/bin/desk-ui.mjs');
@@ -205,6 +211,12 @@ t('AC4 the live batch: $244 of a $400 batch budget is 61%', budgets[0], { slug: 
 t('AC5 a repo with no budget set has none', budgets[1], { slug: 'acme__studia-web', name: 'studia-web', budget_usd: null });
 t('the queue\'s own budget_usd stands over the config row, as the pass reads it', [budgets[2].budget_usd, budgets[2].used], [250, 84]);
 t('a budget that does not read says why', budgets[3].error.includes('"lots"'), true);
+const standing = budgetRows([batch('acme__desk-skills', 'desk-skills', null, { live: true, last: 9, costs: [100, 20], budget: 200 })], () => null);
+t('a repo running its standing batch counts that batch\'s spend and budget', standing[0], { slug: 'acme__desk-skills', name: 'desk-skills', batch: null, budget_usd: 200, spent_usd: 120, used: 60 });
+const E = await import('../desk/bin/desk-env.mjs');
+process.env.AUTOPILOT_BATCH_BUDGET_USD = '300';
+t('the budget with no queue\'s own is the pass\'s: $AUTOPILOT_BATCH_BUDGET_USD first', [E.batchBudgetRaw('acme__nowhere'), E.batchBudgetOf({}, () => E.batchBudgetRaw('acme__nowhere'))], ['300', { raw: '300', label: E.BATCH_BUDGET_LABEL }]);
+delete process.env.AUTOPILOT_BATCH_BUDGET_USD;
 
 // ---- the desk-ui routes
 const TOKEN = ['tok', 'e5'.repeat(30)].join('');

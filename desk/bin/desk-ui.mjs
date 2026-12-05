@@ -182,6 +182,7 @@ import { AGENTS, forwardOnMain, gitIn, oldCode, readInstalled, runningVersion } 
 import { claudeAccount, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { claimWorktree } from './claims.mjs';
+import { SUPPLIERS } from './costs.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 import { agentLoaded, launchctl, launchdDomain as domain, loadAgent, platform, unloadAgent } from './run-by.mjs';
 
@@ -295,26 +296,26 @@ export const ADD_WAIT_MS = 10 * 60 * 1000;
 // Try again on the Bills tab reads one supplier again (cost-cache.mjs refresh --supplier), one reading
 // at a time across the machine. Forced, so a supplier read under an hour ago is read anyway, except AWS:
 // each Cost Explorer request is billed, so it keeps cost-cache's own once-a-day rule.
-const COST_SUPPLIERS = new Set(['github', 'vercel', 'aws', 'neon']);
 const COSTS_LANE = ':costs';
 const COST_FIELDS = new Set(['supplier']);
 // The By caller split reads every session transcript, which takes seconds: once per window this often.
 const CALLERS_MS = 5 * 60 * 1000;
 const binDir =() => (testHome() && process.env.DESK_UI_TEST_BIN) || HERE;
 
-// Each repo's batch budget and what its current batch has spent, as the pass weighs them (the queue's
-// budget_usd, else §3b "Autopilot batch budget"; spent is its tickets' cost): the live batch whose pass
-// ran last, else the last to run. `all` is loadRepos's batches; `raw(slug)` reads the §3b row.
+// Each repo's batch budget and what its current batch has spent, as the pass weighs them (desk-env
+// batchBudgetOf; spent is its tickets' cost): the live batch whose pass ran last, else the last to run,
+// the standing batch (batch null) included. `all` is loadRepos's batches; `raw(slug)` is the budget
+// with no queue's own.
 //   -> [{ slug, name, batch, budget_usd, spent_usd, used } | { slug, name, budget_usd: null } | { slug, name, error }]
-export function budgetRows(all, raw = (slug) => E.repoConfigValue(slug, 'batch-budget')) {
+export function budgetRows(all, raw = (slug) => E.batchBudgetRaw(slug)) {
   const slugs = [...new Set(all.map((r) => r.slug))];
   return slugs.map((slug) => {
     const own = all.filter((r) => r.slug === slug);
     const name = own[0].name;
     const last = (r) => Number(r.last) || 0;
-    const cur = own.filter((r) => r.batch != null && r.q).sort((a, b) => Number(!!b.live) - Number(!!a.live) || last(b) - last(a))[0] ?? null;
+    const cur = own.filter((r) => r.q).sort((a, b) => Number(!!b.live) - Number(!!a.live) || last(b) - last(a))[0] ?? null;
     let b;
-    try { b = E.parseBudget(cur?.q?.budget_usd ?? raw(slug) ?? 'none', cur?.q?.budget_usd != null ? "the batch's budget_usd" : E.BATCH_BUDGET_LABEL); } catch (e) { return { slug, name, error: e.message.replace(/^desk: /, '') }; }
+    try { const { raw: v, label } = E.batchBudgetOf(cur?.q, () => raw(slug) ?? 'none'); b = E.parseBudget(v, label); } catch (e) { return { slug, name, error: e.message.replace(/^desk: /, '') }; }
     if (b.off) return { slug, name, budget_usd: null };
     const spent = Object.values(cur?.q?.tickets ?? {}).reduce((n, t) => n + (Number(t?.cost) || 0), 0);
     return { slug, name, batch: cur?.batch ?? null, budget_usd: b.usd, spent_usd: spent, used: Math.round((100 * spent) / b.usd) };
@@ -1430,12 +1431,12 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
 
   // POST /api/costs/refresh {supplier}: cost-cache.mjs refresh --supplier <supplier>, forced except for
   // AWS, in the costs lane. The answer adds `at`, when it ended, and `result`, what cost-cache said of
-  // that supplier ('read' once a reading was written, which keeps the last good figures where it failed).
+  // that supplier ('read', or "didn't answer: <why>" where the reading failed and the last good figures stay).
   async function refreshCosts(req, res, path, query) {
     const body = await jsonOnly(req, res, query, COST_FIELDS);
     if (!body) return;
     const { supplier } = body;
-    if (typeof supplier !== 'string' || !COST_SUPPLIERS.has(supplier)) return refuse(res, 400, 'supplier', `supplier is one of ${[...COST_SUPPLIERS].join(', ')}.`);
+    if (typeof supplier !== 'string' || !SUPPLIERS.includes(supplier)) return refuse(res, 400, 'supplier', `supplier is one of ${SUPPLIERS.join(', ')}.`);
     const args = ['refresh', '--supplier', supplier, ...(supplier === 'aws' ? [] : ['--force'])];
     let ran;
     try {

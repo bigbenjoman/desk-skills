@@ -259,12 +259,26 @@ describe('the Bills tab: Try again and the $0.00 rows', () => {
 
   it('AC7: with Vercel still not answering, the alert stays with the attempt\'s time and the last good figures stay', async () => {
     let tried = false;
-    openUsage({ path: '/usage/bills', bills: () => (tried ? stillStale() : { ...BILLS, suppliers: read.suppliers }), refresh: () => { tried = true; return json({ exit: 0, stdout: '', stderr: '', result: 'read', at: '2026-11-15T10:12:00Z' }); } });
+    openUsage({ path: '/usage/bills', bills: () => (tried ? stillStale() : { ...BILLS, suppliers: read.suppliers }), refresh: () => { tried = true; return json({ exit: 0, stdout: '', stderr: '', result: "didn't answer: HTTP 503", at: '2026-11-15T10:12:00Z' }); } });
     fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
     const line = await screen.findByText(/Tried again at/);
-    expect(line.textContent).toBe(`Tried again at ${new Date('2026-11-15T10:12:00Z').toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}. Vercel still didn't answer, so the figures below are the last good ones.`);
+    expect(line.textContent).toBe(`Tried again at ${new Date('2026-11-15T10:12:00Z').toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}. Vercel still didn't answer (HTTP 503), so the figures below are the last good ones.`);
     expect(document.querySelector('[data-stale="vercel"]')).toBeTruthy();
     expect([...document.querySelector('[data-bill="studia-web"]').cells][1].textContent).toBe('$109.60');
+  });
+
+  it('AC7: the stale alert keeps the last attempt\'s time when the tab is opened again', async () => {
+    openUsage({ path: '/usage/bills', bills: () => stillStale() });
+    const line = await screen.findByText(/Tried again at/);
+    expect(line.textContent).toBe(`Tried again at ${new Date('2026-11-15T10:12:00Z').toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}. Vercel still didn't answer, so the figures below are the last good ones.`);
+  });
+
+  it('a Try again that did not answer never reads as new figures, even where the alert clears', async () => {
+    let tried = false;
+    openUsage({ path: '/usage/bills', bills: () => (tried ? read : { ...BILLS, suppliers: read.suppliers }), refresh: () => { tried = true; return json({ exit: 0, stdout: '', stderr: '', result: "didn't answer: HTTP 503", at: '2026-11-15T10:12:00Z' }); } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
+    expect((await screen.findByText(/Tried again at/)).textContent).toMatch(/Vercel still didn't answer \(HTTP 503\)/);
+    expect(screen.queryByText(/Vercel read at/)).toBeNull();
   });
 
   it('a Try again the server could not run says so, and the alert stays', async () => {

@@ -2629,7 +2629,7 @@ export function billsJson({ now = Date.now(), costs = readCosts(costsPath()), ca
     const label = SUPPLIER_LABEL[oldest.supplier];
     const since = fails.length ? `${label} hasn't answered since ${dayMonth(oldest.at)}` : `${label} was last read on ${dayMonth(oldest.at)}`;
     const age = `${rs.every((r) => r.days === days) ? '' : 'up to '}${days} day${days === 1 ? '' : 's'} old`;
-    // `tried_at`: the last reading that failed, the time Try again reports back.
+    // `tried_at`: the last reading that failed, which the Bills tab's stale alert shows as its last try.
     return { supplier: oldest.supplier, figures: n, days, text: `${since}, so ${n} figure${n === 1 ? ' is' : 's are'} ${age}.`,
       tried_at: fails.length ? new Date(Math.max(...fails.map((v) => new Date(v).getTime()))).toISOString() : null };
   }).sort((a, b) => b.days - a.days);

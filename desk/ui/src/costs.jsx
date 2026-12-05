@@ -352,13 +352,16 @@ function useTryAgain(get, refresh, read) {
   return [now, tryAgain];
 }
 
-// What a finished Try again says while its supplier's figures are still old: cost-cache's reason where
-// it read nothing, else that the supplier still didn't answer, so the last good figures stand.
+// What a Try again that read nothing new says: cost-cache's reason where it read nothing, else that the
+// supplier still didn't answer (and why, where cost-cache says), so the last good figures stand. With
+// no try on this screen, `tried` is the stale alert's last failed reading.
+const NO_ANSWER = "didn't answer: ";
 function triedLine(tried, label) {
   const at = tried.at ? `Tried again at ${clock(tried.at)}. ` : '';
   if (tried.phase === 'failed') return `${at}Desk couldn't run the reading: ${tried.message}`;
-  if (tried.result && tried.result !== 'read') return `${at}Nothing was read: ${tried.result}.`;
-  return `${at}${label} still didn't answer, so the figures below are the last good ones.`;
+  const why = tried.result?.startsWith(NO_ANSWER) ? ` (${tried.result.slice(NO_ANSWER.length)})` : '';
+  if (tried.result && tried.result !== 'read' && !why) return `${at}Nothing was read: ${tried.result}.`;
+  return `${at}${label} still didn't answer${why}, so the figures below are the last good ones.`;
 }
 
 // The Bills tab: this month's charges as desk-q's Costs screen has them, which supplier's figures are
@@ -373,7 +376,8 @@ export function BillsTab({ read, get = null, refresh = () => {} }) {
   const cut = b.header.indexOf(' in ');
   const labelOf = (s) => b.suppliers?.find((x) => x.supplier === s)?.label ?? s;
   const staleNow = new Set(b.stale.map((s) => s.supplier));
-  const answered = Object.entries(tries).filter(([s, t]) => t.phase === 'done' && t.at && !staleNow.has(s));
+  // A try whose supplier is no longer stale: its new figures where it read, else why it did not.
+  const settled = Object.entries(tries).filter(([s, t]) => t.phase !== 'busy' && !staleNow.has(s));
   const zero = b.rows.filter((r) => r.total === 0 && r.name !== 'shared');
   const rows = zeros ? b.rows : b.rows.filter((r) => !zero.includes(r));
   return (
@@ -381,14 +385,16 @@ export function BillsTab({ read, get = null, refresh = () => {} }) {
       <h2 className="m-0 flex flex-wrap items-baseline gap-x-1 text-[13px] font-normal text-muted-fg" data-bills-header="">
         <span className="text-[22px] font-semibold tracking-tight text-foreground tabular-nums">{b.header.slice(0, cut)}</span>{b.header.slice(cut)}
       </h2>
-      {answered.map(([s, t]) => (
+      {settled.map(([s, t]) => (t.phase === 'done' && t.result === 'read' && t.at ? (
         <p key={s} role="status" data-refreshed={s} className="m-0 inline-flex items-center gap-1.5 text-[12.5px] text-muted-fg">
           <span className="text-done"><Icon name="circle-check" size={13} /></span>{`${labelOf(s)} read at ${clock(t.at)}. The figures below are its new ones.`}
         </p>
-      ))}
+      ) : (
+        <p key={s} role="status" data-tried={s} className="m-0 text-[12.5px] text-muted-fg">{triedLine(t, labelOf(s))}</p>
+      )))}
       {b.stale.map((s) => {
-        const t = tries[s.supplier];
-        const busy = t?.phase === 'busy';
+        const busy = tries[s.supplier]?.phase === 'busy';
+        const t = tries[s.supplier] ?? (s.tried_at ? { phase: 'done', at: s.tried_at } : null);
         return (
           <div key={s.supplier} role="status" data-stale={s.supplier} className="flex items-start gap-2 rounded-md border border-needs-bd bg-needs-bg px-3 py-2.5 text-[13px]">
             <span className="mt-px text-needs"><Icon name="triangle-alert" size={14} /></span>
