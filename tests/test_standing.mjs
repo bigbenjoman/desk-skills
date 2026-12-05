@@ -1,5 +1,5 @@
 // suite: standing answers (DS-1158: standing-<class> rows, the merge class's pinned batch tap, Taken for you, the prod lease)
-// layer: L2
+// layer: L1
 // covers: desk/bin/standing.mjs desk/bin/config-schema.mjs desk/bin/merge-lease.mjs desk/bin/digest.mjs desk-config.md
 // standing.mjs's readers against stub row readers, the config schema's parse of each row, the merge
 // class's pinned approval read from a queue, the Taken for you log and its digest section, and
