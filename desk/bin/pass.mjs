@@ -3773,7 +3773,7 @@ const reconcileLog = (a, what) => {
 // register; a named batch's own is read too.
 const stepPutOffs = () => [...new Set([STATE, E.batchName() ? resolve(STATE, '..', '..') : STATE])].flatMap((dir) => {
   const reg = readRegister(dir);
-  return reg.ok ? [...reg.entries.values()].filter((e) => String(e.ticket ?? '').startsWith('step:') && e.question).map((e) => ({ ticket: e.ticket, question: e.question, dir })) : [];
+  return reg.ok ? [...reg.entries.values()].filter((e) => String(e.ticket ?? '').startsWith('step:') && e.question).map((e) => ({ ticket: e.ticket, question: e.question, cause: e.cause ?? null, subject: e.subject ?? null, dir })) : [];
 });
 // Releases `key` as releaseCommand does (`extra` fields ride on the set), then moves it to the front.
 // -> the queue's two results: `set`, and `front` (null where the set was refused).
@@ -3798,9 +3798,10 @@ const RECONCILE_VERBS = {
     const reg = readRegister(STATE);
     const r = qRun(['drop', a.key, '--if-unclaimed']);
     if (!r.ok) return r.out;
-    for (const e of reg.ok ? reg.entries.values() : []) if (e.ticket === a.key && e.question) clearPutOff(e.question, STATE);
+    for (const e of reg.ok ? reg.entries.values() : []) if (e.ticket === a.key && e.question) clearPutOff({ ticket: e.ticket, cause: e.cause ?? null, subject: e.subject ?? null, question: e.question }, STATE);
     return null;
   },
+  // a.putOff: {ticket, cause, subject, question}
   'clear-put-off': (a) => { const r = clearPutOff(a.putOff, a.dir); return r.ok ? null : r.why; },
   requeue: (a) => { const r = qRun(['requeue', a.key]); return r.ok ? null : r.out; },
   // The item is the ticket's standing line (reconcileFailed): raising it only records it.

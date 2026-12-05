@@ -115,7 +115,7 @@ function* personStepPutOffs(s) {
     const key = e.ticket.slice('step:'.length);
     if (s.tickets[key] || (yield { type: 'tracker', key }) !== 'done') continue;
     yield* settle(s, 'reconcile-person-step', {
-      id: `${e.ticket}|${questionKey(e.question)}`, key: e.ticket, verb: 'clear-put-off', putOff: e.question, dir: e.dir, category: 'tracker',
+      id: `${e.ticket}|${questionKey(e.question)}`, key: e.ticket, verb: 'clear-put-off', putOff: { ticket: e.ticket, cause: e.cause, subject: e.subject, question: e.question }, dir: e.dir, category: 'tracker',
       question: `Your step ${key} is Done in Jira: clear its not-now?`, option: 'clear its not-now',
       would: `would clear its not-now, ${key} being Done in Jira`, did: `${key} is Done in Jira: its not-now cleared`,
     });

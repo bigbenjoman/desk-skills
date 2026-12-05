@@ -2046,7 +2046,7 @@ switch (cmd) {
       if (!who) {
         try {
           const c = claimOf(readRegister(stateDir()), key);
-          if (c && claimLive(transcriptOf(c.session), c.at, claimHours())) who = c.session;
+          if (c && claimLive(transcriptOf(c.session), c.at, claimHours().hours)) who = c.session;
         } catch { /* an unreadable register holds no claim */ }
       }
       if (who) throw new Error(`${key} is claimed by interactive session ${who}, which is working it: leave it to that session: nothing dropped`);
