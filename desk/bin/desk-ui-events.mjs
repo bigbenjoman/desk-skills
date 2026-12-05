@@ -79,12 +79,13 @@ const livenessMoved = (model, now) => model.batches.some((b) => liveBeat(lastBea
   || (!!model.checkin && model.checkin.of(now) !== model.checkin.id);
 
 // What a change compares: each figure, without the ones that move with the clock alone (a repo's ages,
-// the Levers page's text and age) or with free memory (the machine's room).
+// the Levers page's text and age) or with free memory (the machine's room). A new Levers build is a
+// change (its time), so an open Levers page reads its new slices.
 const summaryKey = (s) => { if (!s) return 'null'; const { last_pass, all_done_by, ...rest } = s; return JSON.stringify(rest); };
 const homeOf = (body) => ({ needs_you: body.needs_you, machine: body.machine, no_batch: body.no_batch, usage: body.usage, levers: body.levers,
   health: body.health, decisions: body.decisions, subscriptions: body.subscriptions });
 const homeKey = (body) => JSON.stringify({ needs: body.needs_you, running: body.machine?.running, cap: body.machine?.cap, none: body.no_batch,
-  usage: body.usage, levers: body.levers && { state: body.levers.state, fault: body.levers.fault, page: body.levers.page, figures: body.levers.figures },
+  usage: body.usage, levers: body.levers && { state: body.levers.state, fault: body.levers.fault, page: body.levers.page, figures: body.levers.figures, built: body.levers.built?.as_of },
   health: body.health, decisions: body.decisions, subscriptions: body.subscriptions });
 
 // The events that take a window from `prev` to `next`.

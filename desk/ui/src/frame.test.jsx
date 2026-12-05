@@ -316,6 +316,21 @@ describe('only the screens that exist', () => {
   });
 });
 
+describe('Levers ⌘6 (DS-702)', () => {
+  it('AC1 AC12 ⌘6 opens Levers, listed after Usage & costs and before Health and Decisions, its badge the levers waiting on you', async () => {
+    const routes = { ...SOME, usage: page('Usage'), levers: page('Levers'), health: page('Health'), decisions: page('Decisions') };
+    const s = await open({ routes, snapshot: { ...fixture(), levers: { state: 'needs_you', figures: { needs_you: 1 } } } });
+    cmd('6');
+    expect(screen.getByText('Levers page')).toBeTruthy();
+    const names = within(nav()).getAllByRole('button').map((b) => b.getAttribute('title'));
+    expect(names.filter((n) => /⌘[5-8]$/.test(n))).toEqual(['Usage & costs ⌘5', 'Levers ⌘6', 'Health ⌘7', 'Decisions ⌘8']);
+    const item = within(nav()).getByRole('button', { name: /Levers/ });
+    expect(item.querySelector('[data-badge="levers"]').textContent).toBe('◆ 1');
+    s.send('home', { levers: { state: 'ok', figures: { needs_you: 0 } } });
+    expect(document.querySelector('[data-badge="levers"]')).toBeNull();
+  });
+});
+
 describe('Health ⌘7 and Decisions ⌘8 (DS-732)', () => {
   const routes = { ...SOME, health: page('Health'), decisions: page('Decisions') };
   const snap = () => ({ ...fixture(), health: { failing: 1, total: 9 }, decisions: { count: 12, since: new Date(2026, 10, 26, 8, 0).toISOString() } });

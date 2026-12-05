@@ -1,7 +1,8 @@
 // The Repos screen (screen-spec §4), at /repos: one row per repo with desk-q's home figures, each named
 // batch under its repo, and any repo whose setup was never finished. Read only. A row opens its Queue
 // (/repos/<id>, queue.jsx). The rows come from the server's home read (desk-ui.mjs GET /api/repos), the
-// live snapshot's until it answers.
+// live snapshot's until it answers. Under the table, merge time by stage and time parked by cause, each a
+// fold closed on its headline (GET /api/levers/ops).
 import { useId } from 'react';
 import { fullName, TicketLink } from './frame.jsx';
 import { useRead } from './connection.jsx';
@@ -119,6 +120,75 @@ function Stat({ label, glyph, tone, value, sub }) {
   );
 }
 
+// A fold that opens on its summary (board 8): closed on load with its headline, "Show" or "Hide" at its end.
+function Fold({ title, line, id, children }) {
+  return (
+    <details className="group rounded-lg border border-border bg-card" data-fold={id}>
+      <summary className="flex min-h-12 cursor-pointer list-none items-center gap-3 rounded-lg px-4 py-3 hover:bg-subtle [&::-webkit-details-marker]:hidden">
+        <span aria-hidden="true" className="text-muted-fg transition-transform group-open:rotate-90">›</span>
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="text-sm font-semibold">{title}</span>
+          <span className="text-[13px] text-muted-fg" data-line="">{line}</span>
+        </span>
+        <span className="ml-auto text-[13px] font-medium text-muted-fg"><span className="group-open:hidden">Show</span><span className="hidden group-open:inline">Hide</span></span>
+      </summary>
+      <div className="border-t border-border">{children}</div>
+    </details>
+  );
+}
+
+const TH = 'h-9 px-4 text-xs font-medium text-muted-fg';
+// Merge time by stage and time parked by cause, moved here from the Levers page (board 8): GET /api/levers/ops,
+// read again with each new Levers build.
+export function MergeAndParking({ snapshot, get }) {
+  const read = useRead(get, '/api/levers/ops', snapshot?.levers?.built?.as_of, "desk can't read merge time and parking.");
+  const ops = read?.body;
+  if (read?.error) return <p className="m-0 text-[13px] text-muted-fg" data-ops-error="">Merge time and parking: {read.error}</p>;
+  if (!ops || (!ops.merge && !ops.parked)) return null;
+  const { merge, parked } = ops;
+  return (
+    <section aria-labelledby="mp-h" className="flex flex-col gap-3">
+      <h2 id="mp-h" className="m-0 flex items-baseline gap-3 text-[15px] font-semibold">Merge time and parking<span className="text-[13px] font-normal text-muted-fg">all repos</span></h2>
+      {merge && (
+        <Fold id="merge" title="Merge time by stage" line={merge.line}>
+          <table className="w-full border-collapse text-[13px]">
+            <thead><tr className="border-b border-border"><th scope="col" className={`${TH} text-left`}>Repo</th><th scope="col" className={`${TH} text-right`}>Merged PRs</th>
+              {merge.stages.map((s) => <th key={s.key} scope="col" className={`${TH} text-right`}>{s.label}</th>)}</tr></thead>
+            <tbody>
+              {merge.rows.map((r) => (
+                <tr key={r.repo} className="border-b border-border" data-repo={r.repo}>
+                  <th scope="row" className="px-4 py-2.5 text-left font-medium">{r.repo}</th>
+                  <td className="px-4 py-2.5 text-right tabular-nums">{r.prs}</td>
+                  {r.cells.map((c, i) => <td key={merge.stages[i].key} className="px-4 py-2.5 text-right tabular-nums">{c ? <>{c.median}<span className="text-muted-fg"> · {c.p75}</span></> : <span className="text-muted-fg">—</span>}</td>)}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="m-0 px-4 py-3 text-xs text-muted-fg">{merge.note}</p>
+        </Fold>
+      )}
+      {parked && (
+        <Fold id="parked" title="Time parked by cause" line={parked.line}>
+          <table className="w-full border-collapse text-[13px]">
+            <thead><tr className="border-b border-border"><th scope="col" className={`${TH} text-left`}>Cause</th><th scope="col" className={`${TH} text-right`}>Hours</th><th scope="col" className={`${TH} text-right`}>Tickets</th></tr></thead>
+            {parked.weeks.map((w) => (
+              <tbody key={w.repo} data-repo={w.repo}>
+                <tr className="border-b border-border bg-subtle"><th colSpan={3} scope="rowgroup" className="h-8 px-4 text-left font-semibold">{w.head}</th></tr>
+                {w.groups.flatMap((g) => [
+                  ...(g.label ? [<tr key={g.label} className="border-b border-border"><th colSpan={3} scope="rowgroup" className="px-4 py-2 text-left text-xs font-medium text-muted-fg">{g.label}</th></tr>] : []),
+                  ...(g.rows.length ? g.rows.map((c) => (
+                    <tr key={`${g.label} ${c.cause}`} className="border-b border-border"><td className="px-4 py-2">{c.cause}</td><td className="px-4 py-2 text-right tabular-nums">{c.hours}</td><td className="px-4 py-2 text-right tabular-nums">{c.tickets}</td></tr>
+                  )) : [<tr key={`${g.label} none`} className="border-b border-border"><td colSpan={3} className="px-4 py-2 text-muted-fg">{g.empty}</td></tr>]),
+                ])}
+              </tbody>
+            ))}
+          </table>
+        </Fold>
+      )}
+    </section>
+  );
+}
+
 export function Repos({ go, snapshot, get = (u, o) => fetch(u, o) }) {
   const read = useRead(get, '/api/repos', snapshot);
   const home = read?.body ?? null;
@@ -168,6 +238,7 @@ export function Repos({ go, snapshot, get = (u, o) => fetch(u, o) }) {
             </tbody>
           </table>
         </div>
+        <MergeAndParking snapshot={snapshot} get={get} />
       </div>
     </div>
   );

@@ -285,13 +285,14 @@ export const failingCount = (health) => (Array.isArray(health?.failing) ? health
 const navOf = (snapshot, routes) => ({
   screens: shownScreens(routes),
   settings: routes.settings ? SCREENS.find((s) => s.id === 'settings') : null,
-  badge: { inbox: snapshot?.needs_you?.count, workers: snapshot?.machine?.running, health: snapshot?.health && failingCount(snapshot.health), decisions: snapshot?.decisions?.count },
+  badge: { inbox: snapshot?.needs_you?.count, workers: snapshot?.machine?.running, levers: snapshot?.levers?.figures?.needs_you,
+    health: snapshot?.health && failingCount(snapshot.health), decisions: snapshot?.decisions?.count },
   usage: usageBadge(snapshot?.subscriptions),
 });
 // How the sidebar words a badge where the bare count would not say what it counts (screen-spec 2.3):
-// Health's failing checks as "✕ 1 failing", Decisions' as "12 new".
-const BADGE_TEXT = { health: (n) => `✕ ${n} failing`, decisions: (n) => `${n} new` };
-const BADGE_TONE = { inbox: 'text-needs', health: 'text-fail' };
+// the levers waiting on you as "◆ 1", Health's failing checks as "✕ 1 failing", Decisions' as "12 new".
+const BADGE_TEXT = { levers: (n) => `◆ ${n}`, health: (n) => `✕ ${n} failing`, decisions: (n) => `${n} new` };
+const BADGE_TONE = { inbox: 'text-needs', levers: 'text-needs', health: 'text-fail' };
 
 // Usage & costs' figure: the fullest window a repo runs on, amber from 85%.
 function UsageFigure({ u, rail = false }) {
