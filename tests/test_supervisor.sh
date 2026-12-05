@@ -683,6 +683,24 @@ sed -i.bak 's/"approved":{}/"approved":{"merge":true}/' "$DESK_QUEUE"
 out=$(tick)
 check "DS-1121 nor one desk may merge only by the batch's Stage 3 approval" '[ "$(started)" = "$n" ]'
 config yes yes
+
+# ---- DS-1228: an empty standing queue still starts the merge driver, on a tick that runs no pass too --
+# The fake driver exits at once, so each tick finds none holding the lock, as after a reboot.
+SETTLED='{}'
+n=$(started); : > "$T/pass.calls"; tl_queue b1228 '"ticketless_prs":[{"pr":14,"title":"t","branch":"fix/v","since":null}],'
+out=$(tick); waitlines "$T/driver.calls" "$(started)"; out=$(tick); waitlines "$T/driver.calls" "$(started)"
+check "DS-1228 AC2 an empty standing queue recording a fenced PR no ticket owns starts the merge driver, on the idle tick too" \
+  '[ "$(started)" = $((n + 2)) ] && [ "$(count "$T/pass.calls")" = 1 ]'
+n=$(started); tl_queue b1228b ''
+out=$(tick); out=$(tick)
+check "DS-1228 an empty standing queue with nothing to merge and §4 Dependabot merge unset starts none" '[ "$(started)" = "$n" ]'
+SECTION4='| Dependabot merge | `patch` |'; config yes yes
+out=$(tick); waitlines "$T/driver.calls" "$(started)"
+check "DS-1228 AC1 with §4 Dependabot merge admitting a bump, an empty standing queue starts the merge driver" '[ "$(started)" = $((n + 1)) ]'
+n=$(started); config yes ask; out=$(tick)
+check "DS-1228 nor does it under only a batch's Stage 3 approval" '[ "$(started)" = "$n" ]'
+SECTION4=""; config yes yes
+SETTLED='{"A":{"key":"A","state":"done","result":{"pr":7}}}'
 queue true '{}' "$DONE" b836b
 
 # ---- DS-1216: an idle batch with a ticket still owed its tracker Done step rechecks on the timer -----
@@ -758,6 +776,13 @@ check "DS-276 AC3: a refused pass is still notified" '[ "$(count "$T/notify.call
 verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[$REL]}"
 out=$(tick)
 check "DS-276 AC3: the next pass does not push a key sent before the refused one again" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && grep -q "notification: not sent, the last one already named release-failed-abc" "$LOG"'
+# DS-1126 AC4: main's failed release is sent once ever. A pass whose pushes drop it (main moved to a head
+# still pending) and a later one that brings it back (that head failed too) do not send it again.
+verdict '{"status":"show_person","code":11,"message":"x","waiting":[],"parked":[],"notify":true,"push":[]}'
+out=$(tick)
+verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[],\"parked\":[],\"notify\":true,\"push\":[$REL]}"
+out=$(tick)
+check "DS-1126 AC4: a not-installed push sent once is not sent again when it drops out and comes back" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && grep -rqF "release-failed-abc" --include=once-pushed.json "$T"'
 
 # ---- DS-224: the agent's version, --reload, and what runs old code ------------------------------
 mkdir -p "$DESK_HOME"; printf '{"commit":"new1"}\n' > "$DESK_HOME/installed.json"

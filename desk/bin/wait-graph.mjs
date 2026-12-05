@@ -294,7 +294,7 @@ function deadOf(n, batches) {
   if (label) return { why: 'post-launch', from: `label ${label}` };
   const t = n.t;
   if (t?.state === 'parked' && t.park?.question && n.b?.register) {
-    const r = lookup({ ok: true, entries: n.b.register }, { question: t.park.question, inputs: t.park.inputs ?? {} });
+    const r = lookup({ ok: true, entries: n.b.register }, { ticket: n.key, question: t.park.question, inputs: t.park.inputs ?? {} });
     if (r.status === 'put_off') return { why: 'put off', by: r.entry.by ?? null, at: r.entry.at ?? null };
   }
   return null;
@@ -321,7 +321,9 @@ export function loadBatches({ slugs = E.configuredRepos().map((r) => r.slug), ow
   return { batches: out, unread };
 }
 function onDisk(repo, batch, stateDir, q) {
-  const reg = readRegister(stateDir);
+  // Read only, like the rest of the graph: never write a migration into any batch's register, even
+  // the pass's own, which a dry run must leave untouched. The entries still come back migrated.
+  const reg = readRegister(stateDir, { write: false });
   const recs = new Map();
   const triage = (key) => {
     if (!recs.has(key)) {
