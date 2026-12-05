@@ -39,3 +39,9 @@ export function readResults(path = resultsPath()) {
   }
   return rows.sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));
 }
+
+// The models any bench report in usage dir `dir` ran, lowercased: a model with a bench result,
+// whether or not it passed. None before the first bench run.
+export function benchedModels(dir = usageDir()) {
+  return new Set(readResults(resultsPath(dir)).flatMap((r) => r.arms.map((a) => a?.model)).filter((m) => typeof m === 'string').map((m) => m.toLowerCase()));
+}
