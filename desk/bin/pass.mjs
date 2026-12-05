@@ -5888,10 +5888,7 @@ const BASE_BEHIND_MAX = /^\d+$/.test(process.env.AUTOPILOT_BASE_BEHIND_MAX ?? ''
 // A base that is only behind the default branch (nothing else needs it synced) syncs at most once per
 // this many hours, since each sync's push starts the base's CI. AUTOPILOT_BASE_SYNC_HOURS overrides the
 // 4 with a number of hours; 0 syncs it on every pass.
-const BASE_SYNC_MS = (/^\d+(\.\d+)?$/.test(process.env.AUTOPILOT_BASE_SYNC_HOURS ?? '') ? Number(process.env.AUTOPILOT_BASE_SYNC_HOURS) : 4) * 3_600_000;
-// The promotion PR reads this pass made, by number (promotionMerge).
-const promotionReads = new Map();
-let baseHold = false;
+const BASE_SYNC_MS = (/^\d+(\.\d+)?$/.test(process.env.AUTOPILOT_BASE_SYNC_HOURS ?? '') ? Number(process.env.AUTOPILOT_BASE_SYNC_HOURS) : 4) * 3_600_000;let baseHold = false;
 // Why a base outside feature mode holds, for the pass's verdict.
 let baseLag = null;
 // The base worktree's path, set below.
@@ -6163,15 +6160,11 @@ function promotionRed(qx, v) {
 }
 
 // A promotion PR's state, merge time and merge commit as gh has them ({ state, mergedAt, mergeCommit }),
-// or null unread: pass/promotion-pr.mjs decidePromotion's promotion-merge handler. Read once a pass
-// (promotionReads), as the base sync reads it first (promotionOpens).
+// or null unread: pass/promotion-pr.mjs decidePromotion's promotion-merge handler, and the base sync's
+// promotionOpens before it (sh answers the second read from the first, unless a push came between).
 function promotionMerge(pr) {
-  if (promotionReads.has(pr)) return promotionReads.get(pr);
   const raw = sh('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'state,mergedAt,mergeCommit'], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] });
-  let v = null;
-  try { v = JSON.parse(raw); } catch { /* unread */ }
-  promotionReads.set(pr, v);
-  return v;
+  try { return JSON.parse(raw); } catch { return null; }
 }
 
 // ---- promotion PR ----------------------------------------------------------

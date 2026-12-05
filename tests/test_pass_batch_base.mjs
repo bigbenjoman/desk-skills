@@ -167,6 +167,10 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   const working = { tries: [{ try: 1, head: 'h', files: ['src/a.ts'] }], running: 'sid-fix', port: 3299, log_bytes: 0, idle_passes: 0 };
   const held = sync(idle({ base_fix: working }, { registry: registryView({ live: [{ sessionId: 'sid-fix', pid: 4321 }] }) }), { behind: 1 });
   t('DS-1357 AC5 and one whose try runs is still shown resolving it, never deferred', j([lines(held).some((l) => l.startsWith('base sync: deferred')), written(held, 'base_sync_failing')?.state]), '[false,"running"]');
+  for (const k of ['base_sync_stuck', 'base_sync_failing', 'base_slot_wait', 'base_push_ask']) {
+    const was = sync(idle({ [k]: { since: 'x', base: 'feat/x', source: 'main', why: 'w' } }), { behind: 1 });
+    t(`DS-1357 a base whose last sync did not land (${k}) is tried again, never deferred`, j([types(was).includes('sync'), lines(was).some((l) => l.startsWith('base sync: deferred'))]), '[true,false]');
+  }
   t('DS-1357 an epic PR review try on record alone does not hurry the sync', types(sync(idle({ base_fix: { tries: [{ kind: 'review', try: 1 }], running: null, port: null } }), { behind: 1 })).includes('sync'), false);
   const stale = { key: 'T-1', state: 'done', result: { pr: 7 }, pr_status: { pr: 7, state: 'OPEN', behind: { tests: true } } };
   t('DS-1357 AC6 an open child PR whose CI waits on the base syncs', types(sync(idle({ tickets: { 'T-1': stale } }), { behind: 1 })).includes('sync'), true);

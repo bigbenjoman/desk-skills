@@ -124,10 +124,13 @@ export function* decideBaseSync(s) {
   const lastSynced = Date.parse(q.base_synced_at ?? '');
   const sinceSync = Number.isFinite(lastSynced) ? s.now - lastSynced : null;
   const every = s.syncEvery ?? 0;
-  // A base with a merge try on record is still in conflict, running or not: the sync meets the conflict
-  // again, which starts its next try, hands it to the person or reports the running one.
-  const inConflict = (bf?.tries ?? []).some(mergeTry);
-  const behindDue = behindNow && (every <= 0 || sinceSync == null || sinceSync >= every || behindBy > s.behindMax || inConflict);
+  // A sync that has not landed since it was last tried is tried on every pass, as before the interval: a
+  // merge try on record (running or not), a conflict or failure left to the person or a fix try, a wait
+  // for the preview-build slot or a push to be granted. The sync meets it again, which starts the next
+  // try, keeps the person's item or reports the running one; one deferred would drop those records.
+  const unsettled = (bf?.tries ?? []).some(mergeTry)
+    || ['base_sync_stuck', 'base_sync_failing', 'base_slot_wait', 'base_push_ask'].some((k) => q[k] != null);
+  const behindDue = behindNow && (every <= 0 || sinceSync == null || sinceSync >= every || behindBy > s.behindMax || unsettled);
   // So does one whose conflict fix has not started (base_fix.start): the sync is what finds the conflict
   // resolved by hand, and drops the record. A promotion or epic PR this pass opens is opened from a
   // synced base; the base gate syncs the base itself before it checks it (base-gate.mjs).
