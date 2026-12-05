@@ -31,9 +31,11 @@ import * as E from './desk-env.mjs';
 import * as G from './gate-report.mjs';
 import { rangeWindow } from './cache-report.mjs';
 import { repoTickets } from './batches.mjs';
+import { reworked } from './batch-state.mjs';
+import { sections } from './desk-design.mjs';
 import { readLog } from './merge-log.mjs';
 import { addAsk } from './asks.mjs';
-import { writeTextAtomic } from './dir-lock.mjs';
+import { withDirLock, writeTextAtomic } from './dir-lock.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const GATES_FILE = join(HERE, 'gates.json');
@@ -55,12 +57,14 @@ export function loadGates(file = GATES_FILE) {
 
 // ---- merges and the window -----------------------------------------------------------------------
 // Each ticket's last merge in ms, from queue tickets' merged_at and the merge log's merged events (the
-// log is machine-wide: only `repo`'s, where one is given).
+// log is machine-wide: only `repo`'s, where one is given). A queue ticket gone round again since its
+// merge (batch-state.mjs reworked) has not merged its current work, so it is not merged at all.
 export function mergeTimes({ tickets = [], log = [], repo = null }) {
   const out = new Map();
   const note = (key, at) => { const ms = Date.parse(at ?? ''); if (key && Number.isFinite(ms) && !(out.get(key) >= ms)) out.set(key, ms); };
   for (const t of tickets) note(t.key, t.merged_at);
   for (const e of log) if (e?.event === 'merged' && (!repo || e.repo === repo)) note(e.ticket, e.at);
+  for (const t of tickets) if (reworked(t)) out.delete(t.key);
   return out;
 }
 
@@ -75,7 +79,7 @@ export function merged(gate, times) {
 export const windowOf = (gate, last, rec = {}) => ({ name: 'current', from: last, to: rec.extended?.until ?? last + gate.window_days * DAY_MS });
 export const baselineOf = (gate) => rangeWindow('baseline', `${gate.baseline.from}..${gate.baseline.to}`);
 
-// The gate's figures and metrics over `w`: { checks, verdict, metrics, tooFewWaits }.
+// The gate's figures and metrics over `w`: { checks, verdict, metrics, baseline }.
 export function judge(gate, records, w, cycle) {
   const base = baselineOf(gate);
   if (!base) throw new Error(`gate ${gate.id}: its baseline ${gate.baseline?.from}..${gate.baseline?.to} is not a range of days`);
@@ -88,8 +92,7 @@ export function judge(gate, records, w, cycle) {
     false_stalls_per_day: { value: current.stalls.perDay, open: current.stalls.open, threshold: baseline.stalls.perDay == null ? null : baseline.stalls.perDay * (1 - G.FALSE_STALL_CUT),
       baseline: baseline.stalls.perDay, rule: `down at least ${G.FALSE_STALL_CUT * 100}% on the baseline` },
   };
-  const tooFewWaits = G.CLASSES.filter((c) => cls[c].tooFew);
-  return { verdict: g.verdict, checks: g.checks, metrics, tooFewWaits, baseline: { from: base.from, to: base.to } };
+  return { verdict: g.verdict, checks: g.checks, metrics, baseline: { from: base.from, to: base.to } };
 }
 
 // What the gate is at `now`, from its record `rec`: { kind: off | undone | decided | unmerged | waiting | extend | verdict, … }.
@@ -113,16 +116,9 @@ export function decide({ gate, times, rec = {}, now = Date.now(), read }) {
 }
 
 // ---- Jira: who may be labelled ---------------------------------------------------------------------
-// The lines of `text`'s section `name` (a wiki `h2. Name` or markdown `## Name` heading), up to the next heading.
-export function sectionLines(text, name) {
-  const lines = String(text ?? '').split('\n');
-  const head = (l) => l.match(/^\s*(?:h[1-6]\.\s+|#{1,6}\s+)(.+?)\s*$/)?.[1];
-  const i = lines.findIndex((l) => head(l)?.toLowerCase() === name.toLowerCase());
-  if (i < 0) return [];
-  const out = [];
-  for (const l of lines.slice(i + 1)) { if (head(l) != null) break; out.push(l); }
-  return out;
-}
+// The lines of `text`'s section `name`, as desk-design.mjs sections splits it (in wiki text `# item` is a
+// numbered item, not a heading).
+const sectionLines = (text, name) => sections(text).find((s) => s.name.toLowerCase() === name.toLowerCase())?.lines.map((l) => l.text) ?? [];
 const bare = (l) => l.replace(/^\s*(?:[*#-]+|\d+[.)])\s*/, '').trim();
 
 // Why ticket `key` (its description `text`) is not labelled, or null: its Verification starts with a
@@ -150,27 +146,36 @@ export const deskJira = {
   label: (key, op) => { runJira(['labels', key, op, LABEL]); },
 };
 
-// Each admit ticket not yet settled, read and (at `on`) labelled: rec.admit[key] is labelled, already
-// (it carried the label: never removed by undo), blocked, would-label (dry) or error (tried again next
-// tick). -> lines said.
-export function admit({ gate, rec, mode, jira = deskJira, now = Date.now() }) {
+// Each admit ticket not yet settled, read and (at `on`) labelled: rec.admit[key] is labelling (saved
+// before the Jira write), labelled, already (it carried the label first: never removed by undo), blocked,
+// would-label (dry) or error (tried again next tick; `tried` once a label write was attempted). `save`
+// stores the record around each label write, so a step killed mid-list never leaves a label its record
+// does not own. -> lines said.
+export const ownLabel = (v) => v?.status === 'labelled' || v?.status === 'labelling' || v?.tried === true;
+export function admit({ gate, rec, mode, jira = deskJira, now = Date.now(), save = () => {} }) {
   rec.admit ??= {};
   const lines = [];
   const settled = new Set(['labelled', 'already', 'blocked', ...(mode === 'dry' ? ['would-label'] : [])]);
   for (const key of admitKeys(gate)) {
-    if (settled.has(rec.admit[key]?.status)) continue;
+    const was = rec.admit[key];
+    if (settled.has(was?.status)) continue;
     const at = new Date(now).toISOString();
+    let tried = ownLabel(was);
     try {
       const t = jira.get(key);
       const b = blockedWhy(gate, key, t.text);
       if (b) { rec.admit[key] = { status: 'blocked', at, ...b }; lines.push(`gate ${gate.id}: ${key} not labelled: ${b.why === 'precondition' ? `its Verification starts "${b.line.slice(0, 80)}"` : `decision ${b.decision} is not recorded as decided by Ben`}`); continue; }
       if (mode === 'dry') { rec.admit[key] = { status: 'would-label', at }; continue; }
-      if (t.labels.includes(LABEL)) { rec.admit[key] = { status: 'already', at }; continue; }
+      if (t.labels.includes(LABEL)) { rec.admit[key] = { status: tried ? 'labelled' : 'already', at }; save(); continue; }
+      tried = true;
+      rec.admit[key] = { status: 'labelling', at };
+      save();
       jira.label(key, 'add');
       rec.admit[key] = { status: 'labelled', at };
+      save();
       lines.push(`gate ${gate.id}: labelled ${key} ${LABEL}`);
     } catch (e) {
-      rec.admit[key] = { status: 'error', at, error: String(e?.message ?? e).slice(0, 200) };
+      rec.admit[key] = { status: 'error', at, error: String(e?.message ?? e).slice(0, 200), ...(tried ? { tried: true } : {}) };
       lines.push(`gate ${gate.id}: ${key} not labelled yet (${rec.admit[key].error}); the next tick tries again`);
     }
   }
@@ -183,6 +188,11 @@ export function admit({ gate, rec, mode, jira = deskJira, now = Date.now() }) {
 export const recPath = (state, id) => join(state, 'gates', `${id}.json`);
 export const reportPath = (state, id) => join(state, 'gates', `${id}.md`);
 export const undoLog = (state, id) => join(state, 'gates', `${id}.log`);
+// Step, decide and undo each read and replace the record, so each holds the gate's lock throughout.
+export const lockPath = (state, id) => join(state, 'gates', `${id}.lock`);
+const withGate = (state, id, waitMs, fn) => withDirLock(lockPath(state, id), fn, { waitMs });
+const STEP_LOCK_WAIT_MS = 10_000;
+const UNDO_LOCK_WAIT_MS = 20 * 60_000;
 export function readRec(state, id) { try { return JSON.parse(readFileSync(recPath(state, id), 'utf8')) ?? {}; } catch { return {}; } }
 const writeRec = (state, id, rec) => writeTextAtomic(recPath(state, id), `${JSON.stringify(rec, null, 2)}\n`);
 
@@ -210,10 +220,14 @@ export function failAsk(gate, rec, state, now) {
   } });
 }
 
-// One tick for one gate. -> lines said this tick. `said` keeps the last status line so a waiting gate
-// says its line once, not every tick.
-export function stepGate({ gate, state, mode, times, read, jira = deskJira, now = Date.now(), ask = failAsk }) {
+// One tick for one gate, under the gate's lock (throws when another holds it past lockWaitMs). -> lines
+// said this tick. `said` keeps the last status line so a waiting gate says its line once, not every tick.
+export function stepGate({ lockWaitMs = STEP_LOCK_WAIT_MS, ...o }) {
+  return withGate(o.state, o.gate.id, lockWaitMs, () => stepLocked(o));
+}
+function stepLocked({ gate, state, mode, times, read, jira = deskJira, now = Date.now(), ask = failAsk }) {
   const rec = readRec(state, gate.id);
+  const save = () => writeRec(state, gate.id, rec);
   const d = decide({ gate, times, rec, now, read });
   const lines = [];
   const say = (line) => { if (rec.said !== line) { rec.said = line; lines.push(line); } };
@@ -228,14 +242,15 @@ export function stepGate({ gate, state, mode, times, read, jira = deskJira, now 
       checks: d.checks, metrics: d.metrics, last_merge: { key: d.lastKey, at: when(d.last) }, ...(d.why ? { why: d.why } : {}) });
     lines.push(`gate ${gate.id}: ${d.verdict.toUpperCase()}${mode === 'dry' ? ' (dry: nothing written to Jira)' : ''}: ${checksText(d.checks)}${d.why ? `; ${d.why}` : ''}`);
     if (d.verdict === 'fail') { mkdirSync(dirname(reportPath(state, gate.id)), { recursive: true }); writeFileSync(reportPath(state, gate.id), reportText(gate, rec)); rec.report = reportPath(state, gate.id); }
+    save();
   }
-  if (rec.verdict === 'pass') lines.push(...admit({ gate, rec, mode, jira, now }));
+  if (rec.verdict === 'pass') lines.push(...admit({ gate, rec, mode, jira, now, save }));
   if (rec.verdict === 'fail' && mode === 'on' && rec.asked == null) {
     const a = ask(gate, rec, state, now);
     rec.asked = a.id;
     lines.push(`gate ${gate.id}: needs-you item ${a.id} raised with the re-plan report`);
   }
-  if (lines.length || d.kind === 'extend' || d.kind === 'verdict') writeRec(state, gate.id, rec);
+  if (lines.length || d.kind === 'extend' || d.kind === 'verdict') save();
   return lines;
 }
 
@@ -266,16 +281,20 @@ export function step({ gates = null, state = E.stateDir(), mode = configMode(), 
   return out;
 }
 
-// gate.mjs undo: each label the step added is removed and logged; the record is marked undone first, so
-// the step never labels again from it. -> lines.
-export function undo({ gate, state, jira = deskJira, now = Date.now() }) {
+// gate.mjs undo: each label the step added (or was writing when it stopped) is removed and logged; the
+// record is marked undone first, so the step never labels again from it. Waits for a running step's
+// lock. -> lines.
+export function undo({ lockWaitMs = UNDO_LOCK_WAIT_MS, ...o }) {
+  return withGate(o.state, o.gate.id, lockWaitMs, () => undoLocked(o));
+}
+function undoLocked({ gate, state, jira = deskJira, now = Date.now() }) {
   const rec = readRec(state, gate.id);
   if (!rec.verdict) return [`gate ${gate.id}: no verdict recorded, nothing to undo`];
   rec.undone ??= { at: when(now) };
   writeRec(state, gate.id, rec);
   const lines = [];
   for (const [key, v] of Object.entries(rec.admit ?? {})) {
-    if (v.status !== 'labelled' || v.removed_at) continue;
+    if (!ownLabel(v) || v.removed_at) continue;
     try {
       jira.label(key, 'remove');
       v.removed_at = when(now);

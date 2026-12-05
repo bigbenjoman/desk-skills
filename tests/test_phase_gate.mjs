@@ -4,12 +4,14 @@
 // phase-gate.mjs over fixture merge times and gate-report records, with a stubbed Jira: not merged, the
 // window not yet passed, a pass and its admit (decision-blocked and Precondition tickets left out), the
 // window extended once for too few waits, a fail with its report and one needs-you item, a second tick
-// that changes nothing, dry, undo; then the step's CLI as the supervisor runs it, with a fake desk-jira.
+// that changes nothing, dry, undo, a step killed mid-list, the gate's lock; then the step's CLI as the
+// supervisor runs it and gate.mjs decide and undo, with a fake desk-jira.
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as P from '../desk/bin/phase-gate.mjs';
+import { tryLock, unlock } from '../desk/bin/dir-lock.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -51,6 +53,8 @@ t('a ticket merged is one a queue records merged_at for or the merge log records
 t('the machine-wide merge log counts only the gate repo\'s merges',
   [...P.mergeTimes({ log: [{ event: 'merged', ticket: 'A-1', at: iso(at(12)), repo: 'o/other' }, { event: 'merged', ticket: 'A-2', at: iso(at(12)), repo: 'o/mine' }], repo: 'o/mine' }).keys()], ['A-2']);
 t('a gate runs only in its own repo', P.repoGates([{ id: 'a', repo: 'o/mine' }, { id: 'b', repo: 'o/other' }, { id: 'c' }], 'o/mine').map((g) => g.id), ['a', 'c']);
+t('a ticket requeued for rework since its merge is not merged, whatever the merge log says',
+  [...P.mergeTimes({ tickets: [{ key: 'A-1', merged_at: iso(at(10)), state: 'triaged' }, { key: 'A-2', merged_at: iso(at(10)), state: 'done' }], log: [{ event: 'merged', ticket: 'A-1', at: iso(at(10)) }] }).keys()], ['A-2']);
 
 // ---- AC1 ------------------------------------------------------------------------------------------
 {
@@ -111,6 +115,35 @@ t('a gate runs only in its own repo', P.repoGates([{ id: 'a', repo: 'o/mine' }, 
   down = false;
   const lines = P.stepGate({ gate: { ...GATE, decision_blocked: {} }, state, mode: 'on', times: TIMES, read: reader(), jira, now: DUE + 1 });
   t('a label Jira refused is tried again the next tick, alone', [lines, labels(jira).filter((l) => l === 'add B-1').length], [['gate 0-1: labelled B-1 autopilot'], 1]);
+}
+
+// A step killed mid-list never leaves a label its record does not own.
+{
+  const state = scratch('phase-gate-');
+  const jira = jiraOf(), seen = [];
+  const label = jira.label;
+  jira.label = (key, op) => { const r = P.readRec(state, '0-1'); seen.push([key, r.verdict, r.admit?.[key]?.status]); label(key, op); };
+  P.stepGate({ gate: { ...GATE, decision_blocked: {} }, state, mode: 'on', times: TIMES, read: reader(), jira, now: DUE });
+  t('the verdict and a labelling status are saved before each label is written', seen[0], ['B-1', 'pass', 'labelling']);
+  const killed = scratch('phase-gate-');
+  mkdirSync(join(killed, 'gates'), { recursive: true });
+  writeFileSync(P.recPath(killed, '0-1'), JSON.stringify({ verdict: 'pass', mode: 'on', decided_at: iso(DUE), admit: { 'B-1': { status: 'labelling' } } }));
+  const j2 = jiraOf({}, ['B-1']);
+  P.stepGate({ gate: { ...GATE, decision_blocked: {} }, state: killed, mode: 'on', times: TIMES, read: reader(), jira: j2, now: DUE + 1 });
+  t('a label a killed step wrote is the gate\'s on the next tick, and undo removes it',
+    [P.readRec(killed, '0-1').admit['B-1'].status, P.undo({ gate: GATE, state: killed, jira: j2, now: DUE + 2 }).includes('gate 0-1: removed autopilot from B-1')], ['labelled', true]);
+}
+
+// Step and undo each hold the gate's lock.
+{
+  const state = scratch('phase-gate-');
+  tryLock(P.lockPath(state, '0-1'));
+  const tryStep = () => { try { return P.stepGate({ gate: GATE, state, mode: 'on', times: TIMES, read: reader(), jira: jiraOf(), now: DUE, lockWaitMs: 0 }); } catch (e) { return /is held by pid/.test(e.message) ? 'held' : e.message; } };
+  const tryUndo = () => { try { return P.undo({ gate: GATE, state, jira: jiraOf(), now: DUE, lockWaitMs: 0 }); } catch (e) { return /is held by pid/.test(e.message) ? 'held' : e.message; } };
+  t('while the gate\'s lock is held, neither step nor undo reads or writes its record', [tryStep(), tryUndo(), P.readRec(state, '0-1').verdict ?? null], ['held', 'held', null]);
+  unlock(P.lockPath(state, '0-1'));
+  tryStep();
+  t('once it is free the step runs', P.readRec(state, '0-1').verdict, 'pass');
 }
 
 // ---- AC7, AC8 -------------------------------------------------------------------------------------
@@ -179,6 +212,8 @@ t('a gate runs only in its own repo', P.repoGates([{ id: 'a', repo: 'o/mine' }, 
 t('a markdown Verification heading and a bulleted Precondition line count too',
   P.blockedWhy(GATE, 'B-1', '## Verification\n\n- Precondition: Ben supplies X')?.why, 'precondition');
 t('a Precondition line later in Verification does not block', P.blockedWhy(GATE, 'B-1', 'h2. Verification\n* Unit: x\n* Precondition: y'), null);
+t('a wiki numbered Precondition item (desk-jira writes 1. as #) blocks, read as an item and not a heading',
+  P.blockedWhy(GATE, 'B-1', 'h2. Outcome\nx\n\nh2. Verification\n# Precondition: Legal supplies copy\n# Unit: x')?.why, 'precondition');
 t('gate-advance reads off, dry and on, and anything else is on', ['off', 'DRY', ['on'], 'maybe', null].map(P.gateMode), ['off', 'dry', 'on', 'on', 'on']);
 t('gates.json holds Gate 0 to 1 with its admit list, next gate and an empty decision-blocked list',
   (({ id, measured, admit, next_gate, decision_blocked, window_days }) => [id, measured.length, admit.length, next_gate, decision_blocked, window_days])(P.loadGates().find((g) => g.id === '0-1')),
@@ -211,6 +246,16 @@ t('gates.json holds Gate 0 to 1 with its admit list, next gate and an empty deci
   t('the supervisor\'s step prints its lines as JSON: too few waits extends the window once', out.length === 1 && /extended once/.test(out[0]) ? 'extended' : out, 'extended');
   t('the step wrote the gate\'s record in the state folder', Boolean(JSON.parse(readFileSync(join(state, 'gates', '0-1.json'), 'utf8')).extended), true);
   t('nothing was asked of Jira before a verdict', readFileSync(join(root, 'jira.calls'), 'utf8').split('\n').filter(Boolean).length, 2);
+  // gate.mjs decide and undo, as a person runs them: dispatched to phase-gate.mjs.
+  const gateCli = (...args) => spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'gate.mjs'), ...args], {
+    encoding: 'utf8', timeout: 60_000, env: { ...env, HOME: join(root, 'home'), DESK_CONFIG_ROOT: join(root, 'cfg'), DESK_REPO_OVERRIDE: 'bigbenjoman/desk-skills', DESK_AUTOPILOT_STATE: state,
+      DESK_MERGE_LOG: mergeLog, DESK_LEASE_DIR: join(root, 'leases'), DESK_QUEUE: join(root, 'queue.json') } });
+  const nosuch = gateCli('decide', 'nosuch');
+  const dry = gateCli('decide', '0-1', '--dry');
+  const undone = gateCli('undo', '0-1');
+  t('gate.mjs decide, decide --dry and undo reach phase-gate.mjs',
+    [nosuch.status, /no gate nosuch/.test(nosuch.stderr), dry.status, /^gate 0-1: /.test(dry.stdout), /would label \(44\)/.test(dry.stdout), undone.status, undone.stdout.trim()],
+    [2, true, 0, true, true, 0, 'gate 0-1: no verdict recorded, nothing to undo']);
   const other = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'phase-gate.mjs'), 'step', '--json'], {
     encoding: 'utf8', timeout: 60_000, env: { ...env, HOME: join(root, 'home'), DESK_CONFIG_ROOT: join(root, 'cfg'), DESK_REPO_OVERRIDE: 'acme/widgets',
       DESK_AUTOPILOT_STATE: join(root, 'other'), DESK_MERGE_LOG: mergeLog, DESK_LEASE_DIR: join(root, 'leases'), DESK_QUEUE: join(root, 'queue.json') } });
