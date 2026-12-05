@@ -7807,7 +7807,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), t.key, wt, sid, briefPath], {
     cwd: MAIN,
     // AUTOPILOT_ATTEMPT: this launch's attempt (model-router-evidence.mjs), on the start's record and a
-    // Codex build's exit and stop rows (DS-1315).
+    // Codex build's exit and stop rows.
     env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_ATTEMPT: launch.attempt, ...(resumed.stage ? { AUTOPILOT_START_STAGE: resumed.stage } : {}),
       // A fix try's worker is given the fix as its task, in place of working the ticket from Stage 0.
       ...(t.fix && !t.fix.finished && !resumed.stage ? { AUTOPILOT_TASK: fixTask(t, reviewRun()) } : {}),

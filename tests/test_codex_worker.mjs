@@ -8,10 +8,10 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpat
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CODEX_MODEL, SANDBOX_CONFIG } from '../desk/bin/codex-exec.mjs';
+import { CODEX_MODEL, SANDBOX_CONFIG, codexExec } from '../desk/bin/codex-exec.mjs';
 import { spawnLine } from '../desk/bin/phase0-report.mjs';
-import { endProcs, processRows, recordExit, startsSession, stopsFile, workerProcs, writeStopRow } from '../desk/bin/worker-stop.mjs';
-import { CODEX_EFFORT, outcome, parkQuestion, preflightPlan, preflightVerdict, verdictLines, withCodexSessions, workerArgs, workerEnv } from '../desk/bin/codex-worker.mjs';
+import { endProcs, processRows, recordExit, startsSession, stopsFile, supersededBy, workerProcs, writeStopRow } from '../desk/bin/worker-stop.mjs';
+import { CODEX_EFFORT, exitReason, outcome, parkQuestion, preflightPlan, preflightVerdict, verdictLines, withCodexSessions, workerArgs, workerEnv } from '../desk/bin/codex-worker.mjs';
 import { workerMarkers } from '../desk/bin/harvest.mjs';
 import { repoSubscription } from '../desk/bin/logins.mjs';
 import { scratch } from './scratch.mjs';
@@ -244,17 +244,27 @@ const waitFor = async (pred, ms = 10_000) => { for (const until = Date.now() + m
   const before = readFileSync(exitFile, 'utf8');
   const r = worker('run', {}, ['--session-id', 'sid-old', '--attempt', 'att-old']);
   t('DS-1315 a stale attempt says so, and writes neither a park nor exit evidence',
-    j([r.status, /\[codex-worker\] stale: session sid-old/.test(r.stdout), existsSync(join(state, 'parks', 'DS-1.json')), readFileSync(exitFile, 'utf8') === before]), j([0, true, false, true]));
+    j([r.status, /\[codex-worker\] stale: session sid-old was superseded by DS-1's later start sid-new/.test(r.stdout), existsSync(join(state, 'parks', 'DS-1.json')), readFileSync(exitFile, 'utf8') === before]), j([0, true, false, true]));
   git(wt, 'checkout', '--', 'src.txt');
 }
 {
-  // AC6: past its deadline, codex's process group is ended and a timeout recorded against the attempt.
-  started('sid-6', { attempt: 'att-6', runner: 'codex', subscription: 'pro' });
+  // A start row is best-effort: a run whose own row was never written is not stale, though an older
+  // attempt's row is the newest there, so its park and exit evidence are written.
+  const r = worker('run', {}, ['--session-id', 'sid-unrecorded', '--attempt', 'att-u', '--subscription', 'pro']);
+  t('DS-1315 a run with no start row of its own is the current one, not stale',
+    j([r.status, /stale/.test(r.stdout), existsSync(join(state, 'parks', 'DS-1.json')), readExit().session, readExit().attempt]), j([0, false, true, 'sid-unrecorded', 'att-u']));
+  t('DS-1315 supersededBy needs the session\'s own row, then a later one', j([supersededBy(runs, 'sid-unrecorded'), supersededBy(runs, 'sid-new'), supersededBy(runs, 'sid-old')?.session]), j([null, null, 'sid-new']));
+  git(wt, 'checkout', '--', 'src.txt');
+}
+{
+  // AC6: past its deadline, codexExec ends codex's process group, and the run's exit records a timeout.
   const pidFile = join(dir, 'stub-6.pid');
-  const r = worker('run', { STUB_SLEEP: 30, STUB_PIDFILE: pidFile }, ['--session-id', 'sid-6', '--attempt', 'att-6', '--timeout', '1']);
+  writeFileSync(stubCtl, j({ STUB_SLEEP: 30, STUB_PIDFILE: pidFile }));
+  const last = join(dir, 'last-6.md');
+  const r = await codexExec({ args: workerArgs({ wt, last, prompt: 'x' }), last, env: runEnv, cwd: wt, timeout: 1 });
   const pid = Number(readFileSync(pidFile, 'utf8'));
-  t('DS-1315 AC6 a run past its deadline is ended, its codex process gone', `${r.status} ${await waitFor(() => !alive(pid))}`, '1 true');
-  t('DS-1315 AC6 with a timeout recorded against the attempt', j([readExit().session, readExit().attempt, readExit().reason]), j(['sid-6', 'att-6', 'timeout']));
+  t('DS-1315 AC6 a run past its deadline is ended, its codex process gone', `${r.timedOut} ${await waitFor(() => !alive(pid))}`, 'true true');
+  t('DS-1315 AC6 and its exit reason is a timeout', j([exitReason(r, { kind: 'failed' }), exitReason({ timedOut: false }, { kind: 'patch' })]), j(['timeout', 'patch']));
 }
 {
   // AC5: a stop ends the running build's process group, and its stop row names the original attempt.

@@ -226,7 +226,7 @@ ENV_RC=0; ENV_OUT="$(cd "$WT" && bash "$BIN/copy-env.sh" --existing 2>&1)" || EN
 # a fresh ticket's worker is codex exec in its sandbox on that login (codex-worker.mjs), and so is its
 # preflight. Work that commits and pushes (a task, a resume, a later stage) runs on Claude: pass.mjs
 # sends it there, and a stray folder is dropped here for it. Its model and effort are Codex's own.
-# AUTOPILOT_CODEX_SUB is that subscription's stable name, for the attempt's start record (DS-1315), and
+# AUTOPILOT_CODEX_SUB is that subscription's stable name, for the attempt's start record, and
 # AUTOPILOT_ATTEMPT the pass's launch attempt this start is.
 CODEX_HOME_DIR=""
 CODEX_SUB=""

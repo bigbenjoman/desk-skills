@@ -29,7 +29,7 @@ import { codexRanAt, sessionLog } from './codex-usage.mjs';
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
 // Only the checkout is writable: no network, and neither temporary folder codex adds by default.
-export { CODEX_MODEL, SANDBOX_CONFIG, codexRanAt, codexVerdict, sessionLog };
+export { CODEX_MODEL, SANDBOX_CONFIG, codexVerdict };
 
 // One Codex side: codex in its sandbox in the checkout, workspace-write unless the arm names its own
 // `sandbox` and `config`. -> bench.mjs's runner result.

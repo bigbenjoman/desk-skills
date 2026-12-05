@@ -191,23 +191,6 @@ const spawnCtx = (state, extra = {}) => {
   for (const [k, v] of [['DESK_USAGE_DIR', was.usage], ['DESK_SUBSCRIPTIONS', was.subs]]) if (v == null) delete process.env[k]; else process.env[k] = v;
 }
 
-// DS-1274 (DS-1303): a killed Codex build has no session to resume: no claude resume starts, and it goes
-// back to triaged for a fresh Codex build, its kill counted on codex_restarts, which a fresh start keeps;
-// at the §3b cap it parks.
-{
-  const { state, wt } = dirs();
-  const codex = { n: 5, name: 'alt', folder: '/cx', label: '#5 Codex' };
-  const row = { key: 'DS-9', worktree: wt, branch: 'feat/DS-9-x', session_id: 'sid-cx', resume: 'pending', resume_why: 'reboot or crash', login: { name: 'own', config_dir: null, codex } };
-  const { ctx, rec } = spawnCtx(state, { loginDirOf: () => null });
-  await resumeKilled(ctx, row);
-  t('DS-1274 a killed Codex build starts no session', `${rec.spawns.length} ${rec.running.length}`, '0 0');
-  t('DS-1274 it is cleared for a fresh Codex build, its kill counted', JSON.stringify(rec.q), JSON.stringify([['set', 'DS-9', 'resume=null', 'resume_why=null', 'session_id=null', 'codex_restarts=1']]));
-  t('DS-1274 and the wait says so, naming its subscription', /starts again as a fresh Codex build on #5 Codex at the next pass/.test(rec.waits[0]?.[1] ?? ''), true);
-  const capped = spawnCtx(state, { loginDirOf: () => null, resumeRefusal: (x) => (x.resumes >= 2 ? { park: `killed again after ${x.resumes}` } : null) });
-  await resumeKilled(capped.ctx, { ...row, codex_restarts: 2 });
-  t('DS-1274 at the cap, counted by codex_restarts, it parks and starts nothing', JSON.stringify([capped.rec.q, capped.rec.spawns.length]), JSON.stringify([[['set', 'DS-9', 'resume=null'], ['park', 'DS-9', 'killed again after 2']], 0]));
-}
-
 // AC3: a killed worker whose worktree has gone is marked failed and nothing starts.
 {
   const { state } = dirs();

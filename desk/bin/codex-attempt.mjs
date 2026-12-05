@@ -1,4 +1,4 @@
-// A Codex build's attempt as the pass reconciles it (DS-1315). A ticket whose recorded start login names
+// A Codex build's attempt as the pass reconciles it. A ticket whose recorded start login names
 // a Codex subscription (pass/start-login.mjs codexPick, the queue's `login.codex`) was built by
 // codex-worker.mjs: its session cannot be resumed, so neither a death nor a resume request may start
 // another writer on its worktree. No heavy imports: pass/advance.mjs and pass/spawn-loop.mjs read it.
