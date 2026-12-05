@@ -163,7 +163,9 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
       {failed && (
         <div className="pb" data-problem={read.code ?? ''}>
           <p className="note" role="alert">{read.error}</p>
-          {read.code === 'not_found' && <a href="/levers/levers" onClick={(e) => { e.preventDefault(); go('/levers/levers'); }}>See every lever</a>}
+          {read.code === 'not_found' && (tab === 'changes'
+            ? <a href="/levers/changes" onClick={(e) => { e.preventDefault(); go('/levers/changes'); }}>See the latest changes</a>
+            : <a href="/levers/levers" onClick={(e) => { e.preventDefault(); go('/levers/levers'); }}>See every lever</a>)}
         </div>
       )}
       {/* The body is the static page's own markup, every value escaped where it is drawn. */}

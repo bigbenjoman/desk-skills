@@ -120,17 +120,19 @@ describe('Levers', () => {
   });
 
   it('a lever desk doesn’t have, or a slice it can’t read, says so and is not a build in progress', async () => {
-    for (const [path, url, code, message] of [
-      ['/levers/gone', '/api/levers/lever-gone', 'not_found', 'desk has no lever named gone.'],
+    for (const [path, url, code, message, link, to] of [
+      ['/levers/gone', '/api/levers/lever-gone', 'not_found', 'desk has no lever named gone.', 'See every lever', '/levers/levers'],
+      ['/levers/changes/9', '/api/levers/changes-9', 'not_found', 'desk has no page 9 of changes.', 'See the latest changes', '/levers/changes'],
+      ['/levers', '/api/levers/overview', 'failed', 'Levers couldn’t build: The build ran out of time after 2 minutes.'],
       ['/levers/trends', '/api/levers/trends', 'unread', 'trends.json couldn’t be read (Unexpected end of JSON input), and desk has no earlier copy to show.']]) {
       const go = vi.fn();
       render(<Levers path={path} go={go} snapshot={{ levers: { built: { as_of: new Date(NOW).toISOString() } } }} get={server({ [url]: () => json({ error: { code, message } }, code === 'not_found' ? 404 : 503) })} />);
       await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(message));
       expect(document.querySelector('[data-skeleton], [aria-busy="true"]')).toBeNull();
       expect(document.querySelector('.stamp')).toBeNull();
-      const back = screen.queryByText('See every lever');
-      expect(!!back).toBe(code === 'not_found');
-      if (back) { fireEvent.click(back); expect(go).toHaveBeenCalledWith('/levers/levers'); }
+      const back = link ? screen.getByText(link) : null;
+      expect(document.querySelectorAll('[data-problem] a').length).toBe(link ? 1 : 0);
+      if (back) { fireEvent.click(back); expect(go).toHaveBeenCalledWith(to); }
       cleanup();
     }
   });

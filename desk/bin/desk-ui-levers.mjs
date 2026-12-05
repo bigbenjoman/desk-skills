@@ -6,7 +6,8 @@
 //        the slice as written, the page's parts as levers-page.mjs pageParts draws them for the static page
 //        (so the two never disagree), and its header as deskHead words it now. A slice that is missing or
 //        can't be read answers with the last good copy this server read and `kept: { reason }`; with none,
-//        503 and the reason. A lever the view does not have is 404.
+//        503 and the reason, coded `unbuilt` only while no build has been written, `failed` when the first
+//        build failed, else `unread`. A lever the view does not have, or a Changes page past its last, is 404.
 //   GET /api/levers/ops      the Repos screen's Merge time and parking folds, from view.json's merge_stages
 //        and stuck_time panels: { generated_at, merge: { line, stages, rows, note } | null,
 //        parked: { line, weeks } | null }, each figure already in words.
@@ -66,13 +67,22 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
       good.set(name, { body, view });
       return { status: 200, json: { ...body, ...headOf(view, failed) } };
     } catch (e) {
-      if (kind === 'lever' && view && !(view.panels?.board?.levers ?? []).some((l) => l.lever === m[3])) {
+      // With a build read, a lever it doesn't list or a Changes page past its last is a page that isn't there.
+      if (view && kind === 'lever' && !(view.panels?.board?.levers ?? []).some((l) => l.lever === m[3])) {
         return { status: 404, json: { error: { code: 'not_found', message: `desk has no lever named ${m[3]}.` } } };
       }
-      const what = e.code === 'ENOENT' ? `${e.path?.endsWith('view.json') ? 'view.json' : file} isn’t there` : `${file} couldn’t be read (${e.message})`;
+      if (view && kind === 'changes' && m[2] && e.code === 'ENOENT') {
+        return { status: 404, json: { error: { code: 'not_found', message: `desk has no page ${m[2]} of changes.` } } };
+      }
+      const what = e.code === 'ENOENT' ? `${view ? file : 'view.json'} isn’t there` : `${view ? file : 'view.json'} couldn’t be read (${e.message})`;
       const kept = good.get(name);
       if (kept) return { status: 200, json: { ...kept.body, ...headOf(kept.view, failed), kept: { reason: `${what}, so this is the last copy desk read.` } } };
-      return { status: 503, json: { error: { code: e.code === 'ENOENT' ? 'unbuilt' : 'unread', message: `${what}, and desk has no earlier copy to show.` } } };
+      // Only a build never written is a first build to wait for; one that failed says why.
+      if (!view && e.code === 'ENOENT' && failed) {
+        const f = failureNote(failed, 'UTC');
+        return { status: 503, json: { error: { code: 'failed', message: `Levers couldn’t build: ${f.why}` } } };
+      }
+      return { status: 503, json: { error: { code: !view && e.code === 'ENOENT' ? 'unbuilt' : 'unread', message: `${what}, and desk has no earlier copy to show.` } } };
     }
   }
 

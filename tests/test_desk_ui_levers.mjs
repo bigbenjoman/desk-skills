@@ -41,7 +41,12 @@ t('a Levers page needs the window signed in', (await call('GET', '/api/levers/ov
 // ---- AC8 (E): before the first build there is nothing to show, and it says why
 const first = await get('/api/levers/overview');
 t('no build yet: 503', first.status, 503);
-t('no build yet: says nothing is there and nothing is kept', first.body.error.message, 'view.json isn’t there, and desk has no earlier copy to show.');
+t('no build yet: says nothing is there and nothing is kept', [first.body.error.code, first.body.error.message], ['unbuilt', 'view.json isn’t there, and desk has no earlier copy to show.']);
+mkdirSync(DIR, { recursive: true });
+writeFileSync(join(DIR, 'build.json'), JSON.stringify({ failed: { at: new Date(F.NOW).toISOString(), reason: 'timeout', where: 'the build ran out of time after 2 minutes' } }));
+const firstFailed = await get('/api/levers/overview');
+t('a first build that failed: says so, not that one is coming', [firstFailed.status, firstFailed.body.error.code, firstFailed.body.error.message], [503, 'failed', 'Levers couldn’t build: The build ran out of time after 2 minutes.']);
+rmSync(join(DIR, 'build.json'));
 
 // ---- AC13: each page is its slice, with its age and the static page's own body
 F.writeBuild(DIR, view);
@@ -86,7 +91,7 @@ writeFileSync(join(DIR, 'view', 'levers.json'), '{ not json');
 const bad = await get('/api/levers/levers');
 t('an unreadable slice: the last good copy, with why', [bad.status, bad.body.slice.page, /^levers\.json couldn’t be read/.test(bad.body.kept?.reason)], [200, 'levers', true]);
 const never = await get('/api/levers/changes-9');
-t('a page never read and not there: 503, never an empty page', never.status, 503);
+t('a Changes page past the last, with a build there: 404, not a build to wait for', [never.status, never.body.error.code, never.body.error.message], [404, 'not_found', 'desk has no page 9 of changes.']);
 
 // ---- AC9: merge time by stage and time parked by cause, for the Repos screen
 const ops = await get('/api/levers/ops');
