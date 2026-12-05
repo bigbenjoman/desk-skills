@@ -42,6 +42,7 @@ import { refusedLogin } from './health.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { TAKE_CATEGORIES, decisionEntry, appendDecisions } from './decisions.mjs';
 import { recommendedAnswer } from './recoveries.mjs';
+import { gateNow } from './ask-gate.mjs';
 
 export const DECIDER_TIMEOUT_MS = 15 * 60 * 1000;
 export const DECIDER_EFFORT = 'low';
@@ -120,10 +121,13 @@ export function samePark(a, b, ticket = '') {
 // whole question.
 // The base sync line carries `baseSha`, origin's head of the batch base, as its `base`: one handed on
 // is dropped once that moves (pruneHanded), so a new base gets one new session.
-export function deciderItems(v, q = {}, state = null, { baseSha = null } = {}) {
+// `askGate` is the mode §3b "Ask gate" runs at now (ask-gate.mjs effectiveMode): a park's recorded
+// route is carried only where it still stands at that mode (gateNow).
+export function deciderItems(v, q = {}, state = null, { baseSha = null, askGate = null } = {}) {
   const tickets = q.tickets ?? {};
   const parked = (Array.isArray(v?.parked) ? v.parked : []).map((p) => {
     const prev = tickets[p.key]?.prev_park ?? null;
+    const gate = gateNow(tickets[p.key]?.park?.gate, askGate);
     const subject = subjectOf(p.question, p.key);
     const plain = `${p.question ?? ''}${p.note ? ` (${p.note})` : ''}`;
     return {
@@ -133,7 +137,7 @@ export function deciderItems(v, q = {}, state = null, { baseSha = null } = {}) {
       round: (prev?.round ?? 0) + 1, prev, repeat: !!prev && samePark(prev.question, p.question, p.key),
       takenOnce: !!tickets[p.key]?.auto_answered && samePark(tickets[p.key].auto_answered.question, p.question, p.key),
       ...(tickets[p.key]?.park?.session_step ? { step: tickets[p.key].park.session_step } : {}),
-      ...(tickets[p.key]?.park?.gate ? { gate: tickets[p.key].park.gate } : {}),
+      ...(gate ? { gate } : {}),
       ...(restating(tickets[p.key]?.park?.clears_when) ? { restate: String(tickets[p.key].park.clears_when.text ?? '') } : {}),
     };
   });

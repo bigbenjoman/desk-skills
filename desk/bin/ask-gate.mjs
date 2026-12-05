@@ -24,7 +24,7 @@ import { askCategoryIn, ASK_CATEGORIES } from './decisions.mjs';
 import { personOnlyStep } from './batch-state.mjs';
 import { revertFirstMode } from './revert-first.mjs';
 import { repoName, spendRow, totals } from './desk-spend.mjs';
-import { REGISTRY, ALWAYS_ASK, hostActionPark } from './host-actions.mjs';
+import { REGISTRY, alwaysAsks, hostActionPark } from './host-actions.mjs';
 
 // The capabilities only the person exercises: the ask categories, and the steps only the user can take
 // (desk-ticket-routing.md "Steps only the user can take"), and a change to an acceptance criterion,
@@ -114,12 +114,14 @@ export function gateOf({ question, fields = {} }, limits = {}) {
 // ---- at `on` ------------------------------------------------------------------------------------
 // The classes asked at every mode (CLASS_TEXT's keys), whatever a park's fields, words or handler say:
 // turning the gate on never removes an ask that protects production or money.
-const PROD = '(?:production|prod)\\b';
+// Production as decisions.mjs ASK_TERMS names it (prod, production, a live database, site or system).
+const PROD = '(?:production|prod|live (?:account|database|db|data|site|system|environment|env|server|app)s?)\\b';
 const NEAR = '[^.?!\\n]{0,60}?';
+const SHIP = '(?:deploy\\w*|redeploy\\w*|releas\\w*|promot\\w*|ship\\w*|push\\w*|roll\\w* out|rollout)';
 const ALWAYS_TERMS = [
-  ['production-deploy', new RegExp(`\\b(?:deploy\\w*|redeploy\\w*|releas\\w*|promot\\w*)\\b${NEAR}\\b${PROD}|\\b${PROD}${NEAR}\\b(?:deploy\\w*|redeploy\\w*|release)\\b`, 'i')],
-  ['production-migration', new RegExp(`\\bmigrat\\w*\\b${NEAR}\\b${PROD}|\\b${PROD}${NEAR}\\bmigrat\\w*`, 'i')],
-  ['purchase', /\b(?:purchas\w*|buy|buying|bought)\b/i],
+  ['production-deploy', new RegExp(`\\b${SHIP}\\b${NEAR}\\b${PROD}|\\b${PROD}${NEAR}\\b(?:deploy\\w*|redeploy\\w*|release|rollout)\\b|\\bgo(?:es|ing)? live\\b`, 'i')],
+  ['production-migration', new RegExp(`\\b(?:migrat\\w*|migrate deploy|db push|schema change\\w*|backfill\\w*)\\b${NEAR}\\b${PROD}|\\b${PROD}${NEAR}\\b(?:migrat\\w*|backfill\\w*|schema change\\w*)`, 'i')],
+  ['purchase', /\b(?:purchas\w*|buy|buying|bought|subscrib\w* to|sign(?:ing)? up for (?:a |the )?(?:paid|pro|premium)|upgrad\w* (?:to|the) (?:a |the )?(?:paid|pro|premium)|order(?:ing)? (?:a |the )?(?:domain|licen[cs]e|seat|plan)s?)\b/i],
   ['over-budget', /\b(?:over|past|exceed\w*|beyond|above|outside)\s+(?:the |its |a |this |that |our |your )?(?:[\w-]+ ){0,2}(?:budget|spend (?:cap|limit|ceiling)|per-call limit)\b|\bbudget\w* (?:is |was |has been )?(?:spent|exhausted|used up|reached)\b|\bstopped on the spend budget\b/i],
 ];
 const CAPABILITY_CLASS = { deploy: 'production-deploy', 'production-migration': 'production-migration' };
@@ -180,14 +182,18 @@ export function routeOf({ question, fields = {} }, limits = {}, mode = 'shadow',
   if (fields.capability && fields.capability !== NO_CAPABILITY) return route(true, `it names the gated capability ${fields.capability}`);
   const h = namedHandler(question, registry);
   if (h?.def?.capability === 'capped-call') {
-    if (ALWAYS_ASK.includes(h.def.class)) return route(true, `host action ${h.id} is a ${h.def.class} call, which always asks you`);
-    if (!h.def.priced) return route(true, `host action ${h.id} calls a provider with no priced run, which always asks you`);
+    const always = alwaysAsks({ ...h.def, id: h.id });
+    if (always) return route(true, always);
     if (handlerUsd(h.params) == null) return route(true, `host action ${h.id} makes a paid call whose cents do not read`);
     return route(false, `host action ${h.id} makes a paid call within the per-call limit and this month's budget`);
   }
   if (h?.def) return route(false, `host action ${h.id} has capability ${h.def.capability}, which is never gated`);
   return route(false, 'it names no host action handler with a gated capability');
 }
+
+// A park's recorded route (park.gate) as it stands at the mode the pass runs at now, or null: an
+// always-ask class stands at every mode, any other route only while the gate is on.
+export const gateNow = (gate, mode) => (gate && (gate.cls || mode === 'on') ? gate : null);
 
 // ---- turning it on -------------------------------------------------------------------------------
 export const LOG = 'ask-gate.jsonl';
@@ -201,9 +207,15 @@ const readLines = (file) => {
 };
 const reviewKey = (at, ticket) => `${at}\0${ticket}`;
 
+// No spend limit: a line logged without `on` beside it is read again as if every paid call fit, so a
+// spend it may have asked on still counts as a disagreement to review.
+const NO_LIMITS = Object.freeze({ perCallUsd: 1e9, monthlyUsd: 1e9, spentUsd: 0 });
+// What `on` would do with a logged line: its own `on`, or for a line logged before `on` was kept
+// beside it, routeOf on its question and fields.
+const onOf = (line) => line.on ?? (routeOf({ question: line.question, fields: { capability: line.capability, usd: line.usd } }, NO_LIMITS, 'on').asked ? BEN : NOT_BEN);
 // A shadow line where the gate would not have asked and today's routing did: the disagreements the
-// person reviews before `on`. A line from before `on` was logged beside it is read by its `gate`.
-export const wouldNotAsk = (line) => line?.today === BEN && (line.on ?? line.gate) === NOT_BEN;
+// person reviews before `on`. A line logged while the gate was on is the gate's own routing, not one.
+export const wouldNotAsk = (line) => line?.today === BEN && line.mode !== 'on' && onOf(line) === NOT_BEN;
 
 // The would-not-ask lines in `state`'s shadow log with no review recorded against their at and ticket.
 export function unreviewed(state) {
@@ -235,10 +247,11 @@ export function effectiveMode(state, raw) {
   return { mode: 'shadow', refused: `config §3b "Ask gate" on is refused, read as shadow: ${open.length} park${open.length === 1 ? '' : 's'} in ${LOG} where it would not have asked ${open.length === 1 ? 'has' : 'have'} no review (\`node ask-gate.mjs unreviewed\` lists them, \`review <at> <ticket> yes|no\` records one)` };
 }
 
-// The one line the shadow log keeps for a park. `route` is routeOf's at `on`: what on would do.
-export function shadowLine({ at, ticket, question, fields, unreadable = [], result, route = null }) {
+// The one line the shadow log keeps for a park. `route` is routeOf's at `on`: what on would do;
+// `mode` the mode the pass ran at.
+export function shadowLine({ at, ticket, question, fields, unreadable = [], result, route = null, mode = null }) {
   return {
-    at, ticket, question: String(question ?? '').slice(0, 300),
+    at, ticket, question: String(question ?? '').slice(0, 300), ...(mode ? { mode } : {}),
     today: result.text.gate, gate: result.gate, agrees: result.text.gate === result.gate, why: result.why,
     ...(route ? { on: route.asked ? BEN : NOT_BEN, on_why: route.why } : {}),
     ...(result.fallback ? { fields_missing: true } : {}),

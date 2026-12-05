@@ -19,6 +19,7 @@
 import { isHeld, batchIdle, waitingOnRead, settlesByScript, agedPark, ageingText, heldBehindOf } from '../batch-state.mjs';
 import { DEFAULT_CLEARS_WHEN_MAX_HOURS } from '../claims.mjs';
 import { restating } from '../clears-when.mjs';
+import { gateNow } from '../ask-gate.mjs';
 import { promotionHolds } from '../gate.mjs';
 import { mergedPrs } from '../queue-store.mjs';
 import { lookup, inputsHash } from '../not-now.mjs';
@@ -246,7 +247,8 @@ export function decideGroups(s) {
 // -> { waiting, parked, idle, status, needsYou }
 // A park a pass settles by checking its recorded clears-when. One still to be restated is not: it stays
 // in `parked`, the only way the decider (decider.mjs deciderItems) is asked to restate it.
-const passChecks = (t) => settlesByScript(t) && !restating(t.park.clears_when);
+// Nor is one the ask gate asks the person on (ask-gate.mjs gateNow, at the snapshot's askGate).
+const passChecks = (t, s) => settlesByScript(t) && !restating(t.park.clears_when) && !gateNow(t.park?.gate, s.askGate)?.asked;
 // The ageing marker of a park that has waited past the snapshot's clearsWhenMaxMs (agedPark), or null.
 const ageingOf = (t, s) => {
   const now = s.now ?? Date.now();
@@ -269,7 +271,7 @@ export function verdictOf(s) {
   // A park with a note is still the person's: the PR it waits on conflicts with its base or was closed
   // unmerged, so it cannot merge on its own and the condition a pass checks would never hold. So is one
   // that has waited past §3b's limit on something no PR or CI run settles, whatever its note.
-  const parked = ownParks(s).filter(({ t, p }) => p.note || p.ageing || !passChecks(t)).map(({ p }) => p);
+  const parked = ownParks(s).filter(({ t, p }) => p.note || p.ageing || !passChecks(t, s)).map(({ p }) => p);
   const idle = batchIdle(s.queue, (n) => s.prStates[n] ?? null) && !s.gatePending && !s.epicPending && !s.promotionPending && !s.followPending && !s.previewDbPending;
   const status = idle ? 'idle' : (waiting.length || parked.length) ? 'show_person' : s.spawned ? 'go_on' : 'nothing_yet';
   const needsYou = [...parked.map((p) => p.key), ...waiting.map((x) => x.split(':')[0])];
@@ -361,7 +363,7 @@ export const verdictPushes = (all) => ({
 export function decideVerdict(s) {
   const v = verdictOf(s);
   const acts = [];
-  const waits = Object.values(s.queue.tickets).filter((t) => passChecks(t) || waitingOnRead(t)).length;
+  const waits = Object.values(s.queue.tickets).filter((t) => passChecks(t, s) || waitingOnRead(t)).length;
   if (v.needsYou.length) acts.push(line(notifyLine(s.queue, v.needsYou)));
   else if (v.idle && waits) acts.push(line(`NOTIFY: nothing needs you — ${waits} park(s) wait on a condition a pass checks, and are requeued once it holds`));
   else if (v.idle) acts.push(line('NOTIFY: the batch is finished — nothing left to run'));

@@ -9,6 +9,8 @@ import { liveWaiters } from './admit-ledger.mjs';
 import {
   effectiveMode,
   gateOf,
+  LOG as ASK_GATE_LOG,
+  gateNow,
   limitsOf,
   parkFields,
   routeOf,
@@ -2133,8 +2135,8 @@ function shadowAskGate(t, question, log, recommended) {
   for (const u of unreadable) report.inputs.push(`${t.key}: unreadable ask-gate field (${u}), read as none`);
   if (DRY) return route;
   try {
-    const line = shadowLine({ at: PASS_AT, ticket: t.key, question, fields, unreadable, result, route: routeOf({ question, fields }, limits, 'on') });
-    appendFileSync(join(STATE, 'ask-gate.jsonl'), `${JSON.stringify(line)}\n`);
+    const line = shadowLine({ at: PASS_AT, ticket: t.key, question, fields, unreadable, result, route: routeOf({ question, fields }, limits, 'on'), mode });
+    appendFileSync(join(STATE, ASK_GATE_LOG), `${JSON.stringify(line)}\n`);
   } catch (e) {
     report.inputs.push(`${t.key}: its ask-gate line was not written (${String(e?.message ?? e).split('\n')[0]})`);
   }
@@ -3829,7 +3831,7 @@ const runClears = (onBase) => runSteps({
   name: onBase ? 'parks waiting on the base' : 'parks whose condition cleared',
   snapshot: () => {
     const { tickets } = queue();
-    return { tickets, onBase, dry: DRY, passAt: PASS_AT, putOff: new Set(Object.values(tickets).filter(putOff).map((t) => t.key)),
+    return { tickets, onBase, dry: DRY, passAt: PASS_AT, askGate: askGateNow().mode, putOff: new Set(Object.values(tickets).filter(putOff).map((t) => t.key)),
       answered: new Set(Object.values(tickets).filter(answeredPark).map((t) => t.key)) };
   },
   decide: decideClears,
@@ -4125,7 +4127,7 @@ function takeRecommended(t) {
   const d = parseDecision(JSON.stringify(t.park?.recommends ?? null));
   if (!d.ok) return false;
   // The ask gate asks the person on it (ask-gate.mjs routeOf, recorded when it parked): never taken.
-  if (t.park.gate?.asked) return false;
+  if (gateNow(t.park.gate, askGateNow().mode)?.asked) return false;
   const byDefault = !takeable(d.decision, E.permission('autopilot-judgement'));
   if (byDefault && !defaultsAtCheckin(t, d.decision, { times: checkinTimesNow(), presented: listedByDigest })) return false;
   // An answer since it parked is the decider's to act on; the same park after an earlier take is the person's.
@@ -10476,7 +10478,7 @@ const qEnd = queue();
 const verdictSnap = {
   ...baseSnapshot(), tickets: qEnd.tickets, queue: qEnd, report, blocked, putOff: new Set(Object.values(qEnd.tickets).filter(putOff).map((t) => t.key)),
   parkNotes, prStates, gatePending, epicPending, promotionPending, followPending, previewDbPending, spawned: report.spawned.length,
-  clearsWhenMaxMs: clearsWhenMaxMs(),
+  clearsWhenMaxMs: clearsWhenMaxMs(), askGate: askGateNow().mode,
 };
 const { waiting, parked, idle, status, needsYou } = verdictOf(verdictSnap);
 const lines = [];
