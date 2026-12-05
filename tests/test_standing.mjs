@@ -12,7 +12,6 @@ import { answerOf, permOf, approvalCovers, tapWaiting, shownOf, logTaken, readTa
 import { ROWS, checkRow, permValues } from '../desk/bin/config-schema.mjs';
 import { prodAnswer, prodTake } from '../desk/bin/merge-lease.mjs';
 import { renderPage } from '../desk/bin/digest.mjs';
-import { psRows } from '../desk/bin/desk-env.mjs';
 
 let fails = 0;
 const t = (name, got, want) => {
@@ -71,7 +70,10 @@ const page = renderPage({ slot: '2026-12-04T17:00', since: null, groups: [{ slug
 t('AC1: the digest lists it under Taken for you', page.includes('### Taken for you\n\n- `T-9` merge: merged #9 at aaaaaaaaa into main · 2026-12-04T10:00:00Z'), true);
 
 // ---- AC6: an approved production action holds the prod lease ---------------------------------------------
-const leaseEnv = { machineValue: (k) => (k === 'lease-kinds' ? 'prod=off' : null), testLockSlots: () => 1, psRows };
+// ps stubbed as this process alive, so the suite starts no process (an L1 suite; on Linux leases.mjs
+// reads /proc and never calls it).
+const psStub = () => [{ pid: process.pid, ppid: 1, stat: 'S', lstart: 'Fri Dec  4 10:00:00 2026', args: 'node' }];
+const leaseEnv = { machineValue: (k) => (k === 'lease-kinds' ? 'prod=off' : null), testLockSlots: () => 1, psRows: psStub };
 const dir = join(S, 'leases'); mkdirSync(dir, { recursive: true });
 const ask = { answer: 'ask', by: 'default', why: 'config §3 standing-prod-deploy is unset, which is ask' };
 const take = (o) => prodTake({ cls: 'prod-deploy', answer: ask, approved: true, worker: false, repo: 'acme/widgets', by: 'ben', pid: process.pid, ttl: 60, wait: 0, env: leaseEnv, dir, ...o });
