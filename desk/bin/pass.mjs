@@ -6683,6 +6683,8 @@ async function sharedRoom() {
   return again.machine.room <= 0 ? again.machine.line : again.baseRepo.room <= 0 ? again.baseRepo.line
     : again.priorityRoom <= 0 ? again.priorityLine : null;
 }
+// A base try's held or dry-run line: in the base's lines until the report's `out` exists, then in `out`.
+let baseOut = baseLines;
 async function spawnBaseFix({ wt, fix: asked }) {
   let fix = asked;
   const review = !mergeTry(fix);
@@ -6698,12 +6700,12 @@ async function spawnBaseFix({ wt, fix: asked }) {
   // without it, so two passes could each take the same last slot: take it now and count again under it.
   if (!review && !DRY && !borrowLock && lockWhy == null && (BORROW.on || MACHINE_CAP != null || SIBLINGS)) {
     const none = await sharedRoom();
-    if (none) { out.push(`base ${tryWhat(fix)}: starts once a worker may (none may this pass: ${none})`); waited(none); return; }
+    if (none) { baseOut.push(`base ${tryWhat(fix)}: starts once a worker may (none may this pass: ${none})`); waited(none); return; }
   }
   // A base try runs suites as a ticket's worker does, so it takes a unit of the test lock gate's room
   // first: with room for one, a pass starts the base try or a ticket, not both.
-  if (takeLockRoom(['test', 'light'])) { out.push(`base ${tryWhat(fix)}: held, ${LOCK_QUEUE.line}`); waited(LOCK_QUEUE.line); return; }
-  if (DRY) { out.push(`base ${tryWhat(fix)} (dry run): would start try ${fix.try} of ${fix.of} on ${BASE} in ${wt}`); return; }
+  if (takeLockRoom(['test', 'light'])) { baseOut.push(`base ${tryWhat(fix)}: held, ${LOCK_QUEUE.line}`); waited(LOCK_QUEUE.line); return; }
+  if (DRY) { baseOut.push(`base ${tryWhat(fix)} (dry run): would start try ${fix.try} of ${fix.of} on ${BASE} in ${wt}`); return; }
   // No login to start on: no try is spent, and the next pass looks again.
   const pick = repoLogin(CTX);
   if (!pick) { waited('no Claude login this repo may start a worker on'); return; }
@@ -6803,7 +6805,7 @@ if (baseFix) await spawnBaseFix(baseFix);
 async function resumeBaseFix({ wt, why, ended, clear }) {
   const key = BASE_FIX_KEY;
   const sid = bf.running;
-  if (DRY) { out.push(`base conflict fix (dry run): would resume session ${sid} on ${BASE}, which ${ended}`); return; }
+  if (DRY) { baseOut.push(`base conflict fix (dry run): would resume session ${sid} on ${BASE}, which ${ended}`); return; }
   const fail = (reason) => {
     const outcome = `could not be resumed after it ${ended}: ${reason}`;
     endTry(outcome, wt);
@@ -8020,6 +8022,7 @@ const previewDbPending = readPreviewRecords(STATE).length > 0;
 // The decisions are pass/report.mjs: the report's opening here, its lines after the promotion ledger
 // below, then the groups and the verdict.
 const out = [];
+baseOut = out;
 const OUT_HANDLERS = { ...PHASE_HANDLERS, out: (a) => out.push(a.line) };
 runPhase({
   name: 'report',
