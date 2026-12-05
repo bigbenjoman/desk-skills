@@ -48,6 +48,9 @@ const asker = () => { const asked = []; const ask = (gate, rec) => { asked.push(
 t('a ticket merged is one a queue records merged_at for or the merge log records merged, at its last merge',
   [...P.mergeTimes({ tickets: [{ key: 'A-1', merged_at: iso(at(10)) }, { key: 'A-3' }], log: [{ event: 'merged', ticket: 'A-1', at: iso(at(12)) }, { event: 'claim', ticket: 'A-2', at: iso(at(12)) }] })],
   [['A-1', at(12)]]);
+t('the machine-wide merge log counts only the gate repo\'s merges',
+  [...P.mergeTimes({ log: [{ event: 'merged', ticket: 'A-1', at: iso(at(12)), repo: 'o/other' }, { event: 'merged', ticket: 'A-2', at: iso(at(12)), repo: 'o/mine' }], repo: 'o/mine' }).keys()], ['A-2']);
+t('a gate runs only in its own repo', P.repoGates([{ id: 'a', repo: 'o/mine' }, { id: 'b', repo: 'o/other' }, { id: 'c' }], 'o/mine').map((g) => g.id), ['a', 'c']);
 
 // ---- AC1 ------------------------------------------------------------------------------------------
 {
@@ -197,10 +200,10 @@ t('gates.json holds Gate 0 to 1 with its admit list, next gate and an empty deci
   // Every measured ticket merged long ago in the merge log, no lock waits: the first tick extends once.
   const gates = P.loadGates();
   const mergeLog = join(root, 'merges.jsonl');
-  writeFileSync(mergeLog, gates[0].measured.map((k) => JSON.stringify({ event: 'merged', ticket: k, at: '2026-11-01T00:00:00Z', repo: 'a/b', pr: 1 })).join('\n'));
+  writeFileSync(mergeLog, gates[0].measured.map((k) => JSON.stringify({ event: 'merged', ticket: k, at: '2026-11-01T00:00:00Z', repo: 'bigbenjoman/desk-skills', pr: 1 })).join('\n'));
   const state = join(root, 'state');
   const run = () => spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'phase-gate.mjs'), 'step', '--json'], {
-    encoding: 'utf8', timeout: 60_000, env: { ...env, HOME: join(root, 'home'), DESK_CONFIG_ROOT: join(root, 'cfg'), DESK_REPO_OVERRIDE: 'acme/widgets', DESK_AUTOPILOT_STATE: state,
+    encoding: 'utf8', timeout: 60_000, env: { ...env, HOME: join(root, 'home'), DESK_CONFIG_ROOT: join(root, 'cfg'), DESK_REPO_OVERRIDE: 'bigbenjoman/desk-skills', DESK_AUTOPILOT_STATE: state,
       DESK_MERGE_LOG: mergeLog, DESK_LEASE_DIR: join(root, 'leases'), DESK_QUEUE: join(root, 'queue.json') } });
   const first = run();
   let out;
@@ -208,6 +211,10 @@ t('gates.json holds Gate 0 to 1 with its admit list, next gate and an empty deci
   t('the supervisor\'s step prints its lines as JSON: too few waits extends the window once', out.length === 1 && /extended once/.test(out[0]) ? 'extended' : out, 'extended');
   t('the step wrote the gate\'s record in the state folder', Boolean(JSON.parse(readFileSync(join(state, 'gates', '0-1.json'), 'utf8')).extended), true);
   t('nothing was asked of Jira before a verdict', readFileSync(join(root, 'jira.calls'), 'utf8').split('\n').filter(Boolean).length, 2);
+  const other = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'phase-gate.mjs'), 'step', '--json'], {
+    encoding: 'utf8', timeout: 60_000, env: { ...env, HOME: join(root, 'home'), DESK_CONFIG_ROOT: join(root, 'cfg'), DESK_REPO_OVERRIDE: 'acme/widgets',
+      DESK_AUTOPILOT_STATE: join(root, 'other'), DESK_MERGE_LOG: mergeLog, DESK_LEASE_DIR: join(root, 'leases'), DESK_QUEUE: join(root, 'queue.json') } });
+  t('another repo\'s supervisor decides no gate of this one', [other.stdout.trim(), existsSync(join(root, 'other', 'gates'))], ['{"lines":[]}', false]);
 }
 
 process.exit(fails ? 1 : 0);

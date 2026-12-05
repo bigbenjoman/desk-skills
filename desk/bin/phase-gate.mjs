@@ -54,12 +54,13 @@ export function loadGates(file = GATES_FILE) {
 }
 
 // ---- merges and the window -----------------------------------------------------------------------
-// Each ticket's last merge in ms, from queue tickets' merged_at and the merge log's merged events.
-export function mergeTimes({ tickets = [], log = [] }) {
+// Each ticket's last merge in ms, from queue tickets' merged_at and the merge log's merged events (the
+// log is machine-wide: only `repo`'s, where one is given).
+export function mergeTimes({ tickets = [], log = [], repo = null }) {
   const out = new Map();
   const note = (key, at) => { const ms = Date.parse(at ?? ''); if (key && Number.isFinite(ms) && !(out.get(key) >= ms)) out.set(key, ms); };
   for (const t of tickets) note(t.key, t.merged_at);
-  for (const e of log) if (e?.event === 'merged') note(e.ticket, e.at);
+  for (const e of log) if (e?.event === 'merged' && (!repo || e.repo === repo)) note(e.ticket, e.at);
   return out;
 }
 
@@ -239,17 +240,21 @@ export function stepGate({ gate, state, mode, times, read, jira = deskJira, now 
 }
 
 // ---- reading the real records ---------------------------------------------------------------------
-export function readTimes(slug = E.repoSlug()) {
+export function readTimes(slug = E.repoSlug(), repo = E.ghRepo()) {
   let tickets = [], log = [];
   try { tickets = repoTickets(slug); } catch { /* no batches */ }
   try { log = readLog(); } catch { /* no merge log */ }
-  return mergeTimes({ tickets, log });
+  return mergeTimes({ tickets, log, repo });
 }
+// A gate is its own repo's: the supervisor runs for every repo on the computer, each with its own Jira.
+export const repoGates = (gates, repo) => gates.filter((g) => !g.repo || g.repo === repo);
 export const readRecords = (slug = E.repoSlug()) => ({ records: G.gather(), cycle: G.cycleOf(slug) });
 export function configMode() { try { return gateMode(E.configValue('gate-advance')); } catch { return DEFAULT_MODE; } }
 
-export function step({ gates = loadGates(), state = E.stateDir(), mode = configMode(), times = null, read = null, jira = deskJira, now = Date.now() } = {}) {
+export function step({ gates = null, state = E.stateDir(), mode = configMode(), times = null, read = null, jira = deskJira, now = Date.now() } = {}) {
   if (mode === 'off') return [];
+  gates ??= repoGates(loadGates(), E.ghRepo());
+  if (!gates.length) return [];
   const t = times ?? readTimes();
   const r = read ?? (() => readRecords());
   const out = [];
@@ -309,10 +314,10 @@ function dryText(gate, { times, read, jira, state, now }) {
 
 export function cli(argv, { out = console.log, err = console.error, gates = null, state = null, times = null, read = null, jira = deskJira, now = Date.now() } = {}) {
   const [cmd, id, ...rest] = argv;
-  const all = () => gates ?? loadGates();
+  const all = () => gates ?? repoGates(loadGates(), E.ghRepo());
   const st = () => state ?? E.stateDir();
   if (cmd === 'step') {
-    const lines = step({ gates: all(), state: st(), times: times ?? undefined, read: read ?? undefined, jira, now });
+    const lines = step({ gates: gates ?? undefined, state: st(), times: times ?? undefined, read: read ?? undefined, jira, now });
     out(argv.includes('--json') ? JSON.stringify({ lines }) : lines.join('\n'));
     return 0;
   }

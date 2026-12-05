@@ -2,6 +2,7 @@
   "gates": [
     {
       "id": "0-1",
+      "repo": "bigbenjoman/desk-skills",
       "ticket": "DS-1189",
       "metrics": "lock-wait-false-stalls",
       "criteria": [
