@@ -119,8 +119,14 @@ const records = (calls) => calls.filter((c) => c[0] === 'record');
 }
 {
   const s = screen(ticket('R-1'));
-  await s.type('n', TAB, '3');
+  await s.type('n', TAB, '3', ENTER);
   t('not-now is recorded as the skill records it', records(s.calls), [['record', 'res', 'R-1', 'not-now']]);
+  s.ui.finish(0);
+}
+{
+  const s = screen(ticket('R-1'));
+  await s.type('n', TAB, '3', ...'Ben', ENTER);
+  t('DS-1112 not-now takes who owns the put-off as its text', records(s.calls), [['record', 'res', 'R-1', 'not-now', 'Ben']]);
   s.ui.finish(0);
 }
 // An override names its decision id before the choice.

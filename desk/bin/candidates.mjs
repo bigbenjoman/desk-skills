@@ -9,8 +9,10 @@
 //   node candidates.mjs [--json]   the list (exit 0); 1 when the Jira search failed, 3 with no Jira
 //                                  tracker or project in the config, 2 on bad usage
 //
-// A Task is self-contained with no open "is blocked by" link and no parent epic whose feature batch is
-// live. A ticket already in a live batch, or whose summary or labels read as a decision or as access,
+// A Task is self-contained with no open "is blocked by" link and, unless it is the person's own, no
+// parent epic whose feature batch is live: the person's own child of such an epic is offered to join
+// that batch, where intake.mjs admit places it, as a feature batch never takes in a child added or
+// assigned after its plan. A ticket already in a live batch, or whose summary or labels read as a decision or as access,
 // key or infrastructure work outside the repo, is left out. Jira is searched a priority tier at a time, one
 // page each, until CHECK_MAX are found; of those, the first CHECK_MAX by priority are read from Jira
 // and GitHub:
@@ -37,7 +39,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { jiraSearch } from './jira-search.mjs';
-import { blockersFact } from './desk-q-eta.mjs';
+import { blockersFact, MERGED_WINDOW } from './desk-q-eta.mjs';
 import { keyPattern } from './batch-state.mjs';
 import { lintTicket } from './ticket-lint.mjs';
 import { mergedNaming, prNames } from './recoveries.mjs';
@@ -52,6 +54,9 @@ export const CHECK_MAX = 15;
 export const OVERLAP_DAYS = 7;
 // Open PRs read a listing, to leave out the tickets someone else's names.
 const OPEN_MAX = 200;
+// Merged PRs read a listing: the newest MERGED_WINDOW for the PRs naming each candidate, and the newest
+// RECENT_MAX, with their files, for those merged in the last OVERLAP_DAYS.
+const RECENT_MAX = 100;
 export const CANDIDATES_EVERY_MS = 30 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const GH_TIMEOUT_MS = 30 * 1000;
@@ -124,9 +129,10 @@ function outsideWork(issue) {
 }
 
 // Why a searched issue is not a candidate, or null: it is in a live batch (`queued`), its summary or a
-// label reads as a decision or work outside the repo, or it is a Task with an open blocker or a parent
-// epic in `liveEpics`.
-export function leftOut(issue, { queued = new Set(), liveEpics = new Set() } = {}) {
+// label reads as a decision or work outside the repo, or it is a Task with an open blocker or, unless
+// it is the person's own (`own`), a parent epic in `liveEpics`. The person's own child of a live epic not
+// yet in its batch is a candidate: the admit (intake.mjs) places it into that epic's feature batch.
+export function leftOut(issue, { queued = new Set(), liveEpics = new Set() } = {}, { own = false } = {}) {
   if (queued.has(issue?.key)) return 'in a batch already';
   const out = outsideWork(issue);
   if (out) return out;
@@ -134,7 +140,7 @@ export function leftOut(issue, { queued = new Set(), liveEpics = new Set() } = {
   const open = blockersFact(issue).filter((b) => b.category !== 'done').map((b) => b.key);
   if (open.length) return `blocked by ${open.join(', ')}`;
   const parent = issue.fields?.parent?.key;
-  return parent && liveEpics.has(parent) ? `a child of epic ${parent}, whose feature batch is running` : null;
+  return parent && liveEpics.has(parent) && !own ? `a child of epic ${parent}, whose feature batch is running` : null;
 }
 
 // The flag each of triage's lint rules a candidate list names is said as.
@@ -190,8 +196,8 @@ const authorOf = (p) => String(p?.author?.login ?? '').trim() || null;
 // every open PR is someone else's). `ownOnly` lists only the person's own.
 // -> {ok, offered, onMain, left, unchecked, more, ownOnly} | {ok: false, why, ownOnly}. Each offered or on-main
 // entry is {key, type, priority, summary, rank, own, flags, overlap, blockers[, pr | commit][, openPr]},
-// `blockers` its "is blocked by" links as [{key, category}] and `openPr` the person's own open PR naming
-// it, for the batch to adopt.
+// `blockers` its "is blocked by" links as [{key, category}], `openPr` the person's own open PR naming
+// it, for the batch to adopt, and `epic` the parent epic whose live feature batch the admit places it in.
 export function listCandidates({ project, priority, person = null, handle = null, ownOnly = false, reads, now = Date.now(), checkMax = CHECK_MAX }) {
   const pr = priorityOf(priority);
   const fields = ['issuelinks', 'parent', 'created', ...(pr.field === 'priority' ? [] : [pr.field])];
@@ -213,7 +219,7 @@ export function listCandidates({ project, priority, person = null, handle = null
     if (!res?.ok) return { ok: false, why: res?.why ?? 'the Jira search failed', ownOnly };
     if (res.more) more = true;
     for (const i of res.issues) {
-      let why = leftOut(i, ctx);
+      let why = leftOut(i, ctx, { own: mine });
       if (!why) {
         if (open === undefined) open = reads.openPrs();
         const naming = (open ?? []).filter(prNames(i.key));
@@ -234,6 +240,8 @@ export function listCandidates({ project, priority, person = null, handle = null
     const c = { key: i.key, type: i.fields?.issuetype?.name ?? null, priority: valueOf(i.fields?.[pr.field]) || null,
       summary: i.fields?.summary ?? '', rank: rankOf(i, pr), own: own.has(i.key), flags: [], overlap: [],
       blockers: blockersFact(i).map((b) => ({ key: b.key, category: b.category })) };
+    const parent = i.fields?.parent?.key;
+    if (parent && ctx.liveEpics.has(parent)) c.epic = parent;
     const prs = reads.mergedPrs(i.key);
     const commits = reads.commits(i.key);
     const landed = onMain(i.key, { prs: prs ?? [], commits: commits ?? [] });
@@ -274,7 +282,7 @@ export function renderLines(r, { project }) {
   // then merges: /desk-admit would start a worker opening a second one.
   const adopt = (c) => (c.openPr != null ? [`adopt it with node ~/.claude/desk/bin/queue.mjs adopt ${c.key} ${c.openPr} --filed, not /desk-admit, which would open a second PR`] : []);
   const line = (c, i) => {
-    const n = [...notes(c), ...adopt(c)];
+    const n = [...(c.epic ? [`joins epic ${c.epic}'s feature batch`] : []), ...notes(c), ...adopt(c)];
     return `  ${i}. ${c.key}  ${c.priority ?? 'no priority'}  ${c.type ?? '?'}  ${c.summary}${n.length ? ` — ${n.join('; ')}` : ''}`;
   };
   if (mine.length) {
@@ -300,7 +308,12 @@ const ghJson = (args) => {
   try { const v = r.status === 0 ? JSON.parse(r.stdout) : null; return Array.isArray(v) ? v : null; } catch { return null; }
 };
 // The real reads, against `repo` (owner/name), the checkout at `root`, and its default branch `base`.
+// Merged PRs are listed by base and state and matched here, never by a GitHub search (--search), whose
+// limit is far tighter than ordinary reads. gh lists them newest-created first: the PRs naming a key are
+// looked for in the newest MERGED_WINDOW, read once, and the recently merged ones in the newest RECENT_MAX.
 export function defaultReads({ repo, root, base }) {
+  let merged;
+  const mergedList = () => (merged === undefined ? (merged = ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', base, '--json', 'number,title,headRefName', '--limit', String(MERGED_WINDOW)])) : merged);
   return {
     search: (jql, max, fields) => jiraSearch({ partial: true }, jql, max, fields),
     description: (key) => {
@@ -308,7 +321,7 @@ export function defaultReads({ repo, root, base }) {
       if (r.status !== 0) return { ok: false, why: `${r.stderr ?? ''}${r.error?.message ?? ''}`.trim().split('\n').pop() || `desk-jira exited ${r.status}` };
       try { return { ok: true, text: String(JSON.parse(r.stdout)?.fields?.description ?? '') }; } catch { return { ok: false, why: 'desk-jira get did not return JSON' }; }
     },
-    mergedPrs: (key) => ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', base, '--search', key, '--json', 'number,title,headRefName', '--limit', '20']),
+    mergedPrs: (key) => mergedList()?.filter(prNames(key)) ?? null,
     commits: (key) => {
       const r = spawnSync('git', ['-C', root, 'log', `origin/${base}`, '-F', '--grep', key, '--format=%h%x09%s', '-n', '20'], { encoding: 'utf8' });
       if (r.status !== 0) return null;
@@ -316,7 +329,8 @@ export function defaultReads({ repo, root, base }) {
     },
     // A list OPEN_MAX long may be cut short, so it reads as unread.
     openPrs: () => { const l = ghJson(['pr', 'list', '--repo', repo, '--state', 'open', '--json', 'number,title,headRefName,author', '--limit', String(OPEN_MAX)]); return l && l.length < OPEN_MAX ? l : null; },
-    recent: (since) => ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', base, '--search', `merged:>=${since.toISOString().slice(0, 10)}`, '--json', 'number,files', '--limit', '100']),
+    recent: (since) => ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', base, '--json', 'number,files,mergedAt', '--limit', String(RECENT_MAX)])
+      ?.filter((p) => Date.parse(p?.mergedAt) >= since.getTime()) ?? null,
     queued: () => { try { return new Set(repoTickets(E.repoSlug(), listBatches()).map((t) => t.key)); } catch { return new Set(); } },
     liveEpics: () => { try { return new Set(listBatches().filter((b) => b.name && liveBatch(b.name)).map((b) => b.name)); } catch { return new Set(); } },
   };

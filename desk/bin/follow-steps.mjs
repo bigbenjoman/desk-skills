@@ -16,6 +16,7 @@ import { startHeadless, readMarked } from './decider.mjs';
 import { callLogin } from './call-login.mjs';
 import { claudeTools, followGrants } from './follow-tools.mjs';
 import { READ_COMMANDS, ROOTS_ENV } from './follow-read.mjs';
+import { logDir as ghLogDir } from './gh-calls.mjs';
 import { findingEntry, addFindings } from './findings-log.mjs';
 import { sameStep, followOnPending } from './harvest.mjs';
 
@@ -266,7 +267,8 @@ export function followPrompt({ slug, repo, t, steps, bin, dirs, cwd = null, gran
 // the running claude which tools it has (follow-tools.mjs claudeTools): a name it lacks is not granted,
 // its Bash equivalent stands in, and each is a desk finding: in `findings` and in desk's findings log
 // (desk-findings.mjs addFindings, once per ticket, tool and version). The checker's environment carries
-// its roots for follow-read.mjs (DESK_FOLLOW_ROOTS) and no RIPGREP_CONFIG_PATH.
+// its roots for follow-read.mjs (DESK_FOLLOW_ROOTS) and no RIPGREP_CONFIG_PATH. The machine's GitHub call
+// log (gh-calls.mjs logDir) is read beside `dirs`, by Read and by follow-read.mjs alike.
 export function startFollow({ state, slug, repo, bin, t, steps, dirs, creds = null, cwd, env = process.env, claude = process.env.DESK_FOLLOW_CLAUDE || 'claude', now = new Date(), tools = claudeTools }) {
   const login = callLogin({ env, now: now.getTime() });
   if (login.wait) return { wait: login.wait };
@@ -280,10 +282,11 @@ export function startFollow({ state, slug, repo, bin, t, steps, dirs, creds = nu
           fix: `grant the follow-step checker ${m.tool} only once the running Claude Code has it, or give it a Bash stand-in in follow-read.mjs` } })), state);
     } catch { /* still in the run record and the pass report */ }
   }
-  const runEnv = { ...env, [ROOTS_ENV]: JSON.stringify({ roots: searchDirs(dirs, cwd), creds }) };
+  const read = [...new Set([...dirs, ghLogDir(env)])];
+  const runEnv = { ...env, [ROOTS_ENV]: JSON.stringify({ roots: searchDirs(read, cwd), creds }) };
   delete runEnv.RIPGREP_CONFIG_PATH;
-  const run = startHeadless({ state, kind: 'follow', id: `${t.key}-${now.getTime()}`, effort: FOLLOW_EFFORT, addDirs: dirs, cwd, env: runEnv, claude, now,
-    settings: followSettings({ bin, dirs, creds, repo: cwd, grant }), prompt: followPrompt({ slug, repo, t, steps, bin, dirs, cwd, grant }) });
+  const run = startHeadless({ state, kind: 'follow', id: `${t.key}-${now.getTime()}`, effort: FOLLOW_EFFORT, addDirs: read, cwd, env: runEnv, claude, now,
+    settings: followSettings({ bin, dirs: read, creds, repo: cwd, grant }), prompt: followPrompt({ slug, repo, t, steps, bin, dirs: read, cwd, grant }) });
   if (run.wait) return run;
   return { ...run, steps: steps.map((s) => ({ step: s.step, ...(s.after && s.after !== 'merge' ? { after: s.after } : {}) })), ...(findings.length ? { findings } : {}) };
 }

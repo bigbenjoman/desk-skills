@@ -55,6 +55,11 @@ describe('the menu-bar popover', () => {
     expect((await screen.findByText(/check failing/)).textContent).toBe('✕1 check failing');
   });
 
+  it('AC1 reads the Health badge count the desk app server sends in place of the list', async () => {
+    render(<Tray desk={bridge()} get={serve({ '/api/snapshot': { ...SNAPSHOT, health: { failing: 2, total: 9, rev: 'r' } }, '/api/inbox': INBOX })} store={null} online={() => true} />);
+    expect((await screen.findByText(/checks failing/)).textContent).toBe('✕2 checks failing');
+  });
+
   it('AC3 with nothing needing Ben, reads Nothing needs you and the next pass', async () => {
     const zero = { ...SNAPSHOT, needs_you: { count: 0, put_off: 0, for_session: 0, oldest_at: null } };
     render(<Tray desk={bridge()} get={serve({ '/api/snapshot': zero, '/api/inbox': { items: [], next_pass_at: at(10, 11) } })} store={null} online={() => true} />);

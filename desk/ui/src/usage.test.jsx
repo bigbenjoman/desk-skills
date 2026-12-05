@@ -164,9 +164,12 @@ describe('Usage & costs', () => {
     expect(document.querySelector('[data-stamp]').textContent).toBe('Checked 19:59 · next 20:04');
   });
 
-  it('has no Bills tab', () => {
+  it('draws the Usage and Bills tabs, Usage the current one at /usage', () => {
     draw(subscriptions());
-    expect(screen.queryByRole('tab', { name: 'Bills' })).toBe(null);
+    const nav = within(screen.getByRole('navigation', { name: 'Usage & costs' }));
+    expect(nav.getAllByRole('button').map((b) => b.textContent)).toEqual(['Usage', 'Bills']);
+    expect(nav.getByRole('button', { name: 'Usage' }).getAttribute('aria-current')).toBe('page');
+    expect(nav.getByRole('button', { name: 'Bills' }).getAttribute('aria-current')).toBe(null);
   });
 
   it('a reading that rounds to 100% with no limit holding reads Tight, never Limit reached', () => {

@@ -23,7 +23,8 @@ grants, and each ticket that needs it parks naming it (needs-you lists those par
   ```
 
   It copies the template's row into the config's own table, beside the row above it in the
-  template, with the answer as its setting; it prints `ADDED §3 <key>: <the line>` and
+  template, with the answer as its setting (where the config has no row of that table, the
+  template's whole subsection comes with it, its other rows left out); it prints `ADDED §3 <key>: <the line>` and
   `perm <key> = <answer>`. It refuses a row the config already has (that is `/desk-setup`'s to
   change) and a §3 answer that is not `yes`, `ask` or `no` where the row takes one.
 - **A row the user skips is left out**, not written as `no`: it stays `MISSING`, so the next run asks

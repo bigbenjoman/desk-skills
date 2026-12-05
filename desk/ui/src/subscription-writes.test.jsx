@@ -35,10 +35,12 @@ function subscriptions({ work3 = {}, work2 = {}, deskSkills = {} } = {}) {
 }
 const snapshotOf = (subs) => ({ at: new Date(NOW).toISOString(), rev: 1, repos: [], tickets: {}, subscriptions: subs });
 
-// The server: `answer(url, body)` picks each reply; every request is kept as [url, body].
+// The server: `answer(url, body)` picks each reply; every write is kept as [url, body]. Usage's own
+// costs read is answered as a server with no costs to show, and not kept: it writes nothing.
 function server(answer) {
   const calls = [];
   const get = vi.fn(async (url, opts) => {
+    if (url.startsWith('/api/costs')) return json({ error: 'no costs in these tests' }, 503);
     const body = opts?.body ? JSON.parse(opts.body) : null;
     calls.push([url, body]);
     return answer(url, body) ?? json({ exit: 0, stdout: 'ok\n', stderr: '' });
@@ -93,6 +95,17 @@ describe('a repo\'s subscription menu', () => {
     fireEvent.keyDown(window, { key: 'z', metaKey: true });
     await flush();
     expect(s.calls.length).toBe(2);
+  });
+
+  it('⌘Z undoes nothing on the Bills tab, where the pick and its Undo are not shown', async () => {
+    const s = server(() => ok('x\n', { next_pass_at: NEXT }));
+    const { rerender } = draw(subscriptions(), s);
+    fireEvent.change(menu('desk-skills'), { target: { value: 'pin:ops@studia.example' } });
+    await flush();
+    rerender(<Usage snapshot={snapshotOf(subscriptions())} path="/usage/bills" get={s.get} />);
+    fireEvent.keyDown(window, { key: 'z', metaKey: true });
+    await flush();
+    expect(s.calls.map((c) => c[1].to)).toEqual(['ops@studia.example']);
   });
 
   it('AC2 the Undo button does the same', async () => {
