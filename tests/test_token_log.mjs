@@ -157,10 +157,83 @@ t('the rows are Costs\' rows, a stale one marked', bills.rows.filter((r) => ['fo
   ['forewatt', 119.42, '◌ AWS last read 25 Oct, 2 days ago', true], ['fansurge', 55.19, 'AWS only, no repo in desk', false],
   ['pranicuk', null, "◌ can't read: billed to GitHub account pranichealinguk", false], ['shared', 19.61, 'Vercel Pro plan $17.05 · GitHub storage $2.56', false]]);
 t('the total says how many bills are old', [bills.total, bills.total_note], [899.97, 'includes 1 bill from 2 days ago']);
+// The Bills tab folds the rows charged $0.00, `shared` aside (costs.jsx BillsTab; its fold is costs.test.jsx's AC8).
+t('AC8 the October cache has projects charged $0.00 for the Bills tab to fold', bills.rows.filter((r) => r.total === 0 && r.name !== 'shared').length > 0, true);
 t('with no cost sources the Bills tab says how to add them', Q.billsJson({ now: FIXED, costs: { exists: false, entries: [] } }), { state: 'none', text: Q.NO_COST_SOURCES });
+
+// ---- Try again's reading: one supplier, the last good figures kept where it fails, and the time it tried
+const CC = await import('../desk/bin/cost-cache.mjs');
+const { readCosts } = await import('../desk/bin/costs.mjs');
+const RETRY = join(T, 'retry');
+mkdirSync(RETRY, { recursive: true });
+// The October cache with its Vercel teams under costs.md's team ids, as a real reading keys them.
+const seeded = JSON.parse(readFileSync(join(FIX, 'cache.json'), 'utf8'));
+const TEAM_IDS = { team_ben: 'team_KOo6OJNsSYLcB49QcY3hNJCc', team_prninja: 'team_YoeHAE4DdusnGIPLdmBGVmxh', team_voicepa: 'team_WgS8cmiltn5LhpHyiyBLNRxm' };
+seeded.vercel.teams = Object.fromEntries(Object.entries(seeded.vercel.teams).map(([id, team]) => [TEAM_IDS[id] ?? id, team]));
+writeFileSync(join(RETRY, 'cache.json'), JSON.stringify(seeded));
+const NEXT_DAY = FIXED + 86400e3;
+const others = [];
+const tried = await CC.refresh({ dir: RETRY, costs: readCosts(join(FIX, 'costs.md')), now: NEXT_DAY, force: true, only: 'vercel',
+  vercel: async () => { throw new Error('HTTP 503'); }, gh: async () => { others.push('github'); throw new Error('no'); }, aws: async () => { others.push('aws'); throw new Error('no'); } });
+t('AC7 refresh --supplier reads that supplier only, and says it did not answer', [tried, others], [{ vercel: "didn't answer: HTTP 503" }, []]);
+// The cache as that failed reading left it: each team's last good lines, and the failure's time.
+const after = Q.billsJson({ now: NEXT_DAY, cache: JSON.parse(readFileSync(join(RETRY, 'cache.json'), 'utf8')) });
+t('AC7 Vercel not answering keeps its last good figures', after.suppliers.find((s) => s.supplier === 'vercel').total, 103.57);
+t('AC7 and its stale alert carries the time of the attempt', after.stale.filter((s) => s.supplier === 'vercel').map((s) => [s.text, s.tried_at]),
+  [[after.stale.find((s) => s.supplier === 'vercel')?.text, new Date(NEXT_DAY).toISOString()]]);
+t('AC7 which says Vercel hasn\'t answered', /^Vercel hasn't answered since/.test(after.stale.find((s) => s.supplier === 'vercel')?.text ?? ''), true);
+t('a supplier whose last reading failed carries that reading\'s time', bills.stale.map((s) => typeof s.tried_at === 'string' && Date.parse(s.tried_at) <= FIXED), [true]);
+t('AC7 with no failed reading recorded there is no attempt time', Q.billsJson({ now: FIXED, cache: noFail }).stale.map((s) => s.tried_at), [null]);
+
+// ---- the Model split: each day's tokens by model group
+const mixed = [{ at: new Date(NOW - 3600e3).toISOString(), model: 'claude-opus-5-5', tokens: { cache_read: 10, cache_write: 0, input: 0, output: 0 } },
+  { at: new Date(NOW - 3000e3).toISOString(), model: 'claude-sonnet-5-5', tokens: { cache_read: 5, cache_write: 1, input: 1, output: 1 } },
+  { at: new Date(NOW - 2000e3).toISOString(), model: null, tokens: { cache_read: 2, cache_write: 0, input: 0, output: 0 } },
+  { at: new Date(NOW - 1000e3).toISOString(), model: 'claude-opus-5-5', tokens: null }].map((r) => ({ repo: SLUG, ticket: 'M-1', session: r.at, ...r }));
+const today = TL.tokensView({ rounds: mixed, repo: SLUG, days: 7, now: NOW }).by_day.at(-1);
+t('AC2 a day\'s tokens by model group, a round with no model as other and an unknown one left out', today.models, { opus: 10, sonnet: 8, other: 2 });
+t('AC2 the models add up to the day\'s total', Object.values(today.models).reduce((n, v) => n + v, 0), today.total);
+const split = { at: new Date(NOW - 500e3).toISOString(), repo: SLUG, ticket: 'M-2', session: 's-split', model: 'claude-opus-5-5',
+  tokens: { cache_read: 6, cache_write: 0, input: 2, output: 2 }, models: { 'claude-opus-5-5': 7, 'claude-haiku-5-5': 3 } };
+t('AC2 a round that ran several models splits by each one\'s tokens', TL.tokensView({ rounds: [split], repo: SLUG, days: 7, now: NOW }).by_day.at(-1).models, { opus: 7, haiku: 3 });
+const result = JSON.stringify({ type: 'result', total_cost_usd: 1, duration_ms: 5, usage: {}, modelUsage: {
+  'claude-opus-5-5': { inputTokens: 1, outputTokens: 2, cacheReadInputTokens: 3, cacheCreationInputTokens: 0 },
+  'claude-haiku-5-5': { inputTokens: 1, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 2 } } });
+const line = TL.roundLine({ text: `${result}\n`, repo: SLUG, ticket: 'M-3', session: 's-3' });
+t('AC2 a round\'s line records each model\'s tokens, adding to its total', [line?.models, TL.tokenSum(line?.tokens)], [{ 'claude-opus-5-5': 6, 'claude-haiku-5-5': 4 }, 10]);
+
+// ---- Budgets: each repo's batch budget and its current batch's spend, as the pass weighs them
+const { budgetRows } = await import('../desk/bin/desk-ui.mjs');
+const batch = (slug, name, b, { live = false, last = 0, costs = [], budget } = {}) => ({ slug, name, batch: b, live, last, q: { ...(budget == null ? {} : { budget_usd: budget }), tickets: Object.fromEntries(costs.map((c, i) => [`K-${i}`, { cost: c }])) } });
+const raws = { 'acme__desk-skills': '400', 'acme__studia-web': 'none', 'acme__bad': 'lots' };
+const budgets = budgetRows([
+  batch('acme__desk-skills', 'desk-skills', 'old', { last: 9, costs: [999] }),
+  batch('acme__desk-skills', 'desk-skills', 'DS-691', { live: true, last: 5, costs: [200, 44] }),
+  batch('acme__studia-web', 'studia-web', 'W-1', { live: true, costs: [10] }),
+  batch('acme__ai', 'ai-agents', 'A-1', { live: true, costs: [210], budget: 250 }),
+  batch('acme__bad', 'bad', 'B-1', { costs: [1] }),
+], (slug) => raws[slug] ?? null);
+t('AC4 the live batch: $244 of a $400 batch budget is 61%', budgets[0], { slug: 'acme__desk-skills', name: 'desk-skills', batch: 'DS-691', budget_usd: 400, spent_usd: 244, used: 61 });
+t('AC5 a repo with no budget set has none', budgets[1], { slug: 'acme__studia-web', name: 'studia-web', budget_usd: null });
+t('the queue\'s own budget_usd stands over the config row, as the pass reads it', [budgets[2].budget_usd, budgets[2].used], [250, 84]);
+t('a budget that does not read says why', budgets[3].error.includes('"lots"'), true);
+const standing = budgetRows([batch('acme__desk-skills', 'desk-skills', null, { live: true, last: 9, costs: [100, 20], budget: 200 })], () => null);
+t('a repo running its standing batch counts that batch\'s spend and budget', standing[0], { slug: 'acme__desk-skills', name: 'desk-skills', batch: null, budget_usd: 200, spent_usd: 120, used: 60 });
+const E = await import('../desk/bin/desk-env.mjs');
+process.env.AUTOPILOT_BATCH_BUDGET_USD = '300';
+t('the budget with no queue\'s own is the pass\'s: $AUTOPILOT_BATCH_BUDGET_USD first', [E.batchBudgetRaw('acme__nowhere'), E.batchBudgetOf({}, () => E.batchBudgetRaw('acme__nowhere'))], ['300', { raw: '300', label: E.BATCH_BUDGET_LABEL }]);
+delete process.env.AUTOPILOT_BATCH_BUDGET_USD;
 
 // ---- the desk-ui routes
 const TOKEN = ['tok', 'e5'.repeat(30)].join('');
+// The commands the routes run, stubbed: each records its argv and prints what the real one would.
+const STUB = join(T, 'bin');
+mkdirSync(STUB, { recursive: true });
+const ARGV = join(T, 'argv.jsonl');
+const stub = (name, out) => writeFileSync(join(STUB, name), `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(ARGV)}, JSON.stringify([${JSON.stringify(name)}, ...process.argv.slice(2)]) + '\\n');\nconsole.log(${JSON.stringify(JSON.stringify(out))});\n`);
+stub('cost-cache.mjs', { vercel: 'read' });
+stub('cache-report.mjs', { days: 7, by_day: [], callers: [{ caller: 'worker', tokens: {}, total: 10, hit: 0.9, share: 100 }], total: 10 });
+process.env.DESK_UI_TEST_BIN = STUB;
 writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'ui-token'), `${TOKEN}\n`, { mode: 0o600 });
 const { makeServer } = await import('../desk/bin/desk-ui.mjs');
 const PORT = await freePort();
@@ -182,6 +255,23 @@ t('a top ticket no batch holds has no ticket page to open', c7.tokens.top.map((x
 const cost = await get(`/api/repos/${SLUG}/tickets/DS-606/cost`);
 t('GET …/<KEY>/cost gives its rounds and total', [cost.status, cost.body.key, cost.body.rounds.map((r) => r.round), cost.body.total.usd], [200, 'DS-606', [1, 2], 2]);
 t('a key that is not one is refused', (await get(`/api/repos/${SLUG}/tickets/DS..1/cost`)).status, 400);
+t('GET /api/costs carries each repo\'s budget row', Array.isArray(c7.budgets), true);
+const post = async (path, body, headers = signed) => { const r = await call('POST', path, { headers: { ...headers, Origin: `http://127.0.0.1:${PORT}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, body: (() => { try { return JSON.parse(r.text); } catch { return null; } })() }; };
+const argv = () => { try { return readFileSync(ARGV, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };
+t('Try again needs the window signed in', (await post('/api/costs/refresh', { supplier: 'vercel' }, {})).status, 401);
+t('Try again takes only a supplier desk reads', [(await post('/api/costs/refresh', { supplier: 'stripe' })).status, (await post('/api/costs/refresh', { supplier: 'vercel', force: true })).status, argv().length], [400, 400, 0]);
+const again = await post('/api/costs/refresh', { supplier: 'vercel' });
+t('AC6 Try again runs cost-cache refresh for that supplier, forced, and answers when it ended', [again.status, again.body.result, again.body.at, argv().at(-1)],
+  [200, 'read', new Date(FIXED).toISOString(), ['cost-cache.mjs', 'refresh', '--supplier', 'vercel', '--force']]);
+await post('/api/costs/refresh', { supplier: 'aws' });
+t('AWS is not forced: each Cost Explorer request is billed', argv().at(-1), ['cost-cache.mjs', 'refresh', '--supplier', 'aws']);
+const audited = readFileSync(join(HOME, '.desk-autopilot', 'ui', 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((a) => a.route === '/api/costs/refresh');
+t('each Try again is in the audit log', audited.map((a) => a.argv.slice(2, 4)), [['--supplier', 'vercel'], ['--supplier', 'aws']]);
+const cl = await get('/api/costs/callers?days=7');
+t('GET /api/costs/callers runs cache-report --json for the window', [cl.status, cl.body.callers[0].caller, argv().at(-1)], [200, 'worker', ['cache-report.mjs', '--json', '--days', '7']]);
+await get('/api/costs/callers?days=7');
+t('and reads it once for a while, not on every open', argv().filter((a) => a[0] === 'cache-report.mjs').length, 1);
+t('a callers window that is not 7 or 14 days is refused', (await get('/api/costs/callers?days=3')).status, 400);
 server.close();
 
 // ---- spawn-worker.sh's exit wrapper, run as it is written there with a stub in claude's place: it

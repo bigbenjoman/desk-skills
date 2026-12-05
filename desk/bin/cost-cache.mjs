@@ -15,6 +15,8 @@
 //
 //   node cost-cache.mjs refresh [--force]   read every supplier that is due, under its lock, then this
 //                                           month's Claude and Codex use at list prices when due
+//   node cost-cache.mjs refresh [--force] --supplier <github|vercel|aws|neon>
+//                                           read that one supplier, and not the use
 //   node cost-cache.mjs show                print the cache
 import { execFile, spawn } from 'node:child_process';
 import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
@@ -905,15 +907,27 @@ export function dueSuppliers({ costs = readCosts(E.costsPath()), cache = readCac
 
 const READERS = { github: readGithub, vercel: readVercel, aws: readAws, neon: readNeon };
 
+// Why a reading taken at `now` failed for one of its sources (a repo, team, profile or org marked
+// `failed` at `now`), or null where every source answered.
+function failedWhy(read, now) {
+  for (const group of Object.values(read ?? {})) {
+    if (!group || typeof group !== 'object') continue;
+    for (const e of Object.values(group)) if (e?.failed?.at === now) return e.failed.why || 'no reason given';
+  }
+  return null;
+}
+
 // Read every due supplier, one at a time per supplier however many callers race: each takes its
 // supplier's lock and checks it is still due under it. Another supplier may be read meanwhile, so
-// the reading goes into the cache as it is on disk then, under the cache's own lock.
-//   -> { github: 'read' | why not, … }
-export async function refresh({ dir = costDir(), lockDir = E.lockDir(), costs = readCosts(E.costsPath()), gh = ghApi, vercel = vercelGet, aws = awsCli, neon = neonGet, now = Date.now(), force = false } = {}) {
+// the reading goes into the cache as it is on disk then, under the cache's own lock. `only` reads that
+// one supplier and no other, and says where a source did not answer (the reading is still written,
+// keeping the last good figures), which Try again on the Bills tab shows.
+//   -> { github: 'read' | "didn't answer: <why>" (with `only`) | why not, … }
+export async function refresh({ dir = costDir(), lockDir = E.lockDir(), costs = readCosts(E.costsPath()), gh = ghApi, vercel = vercelGet, aws = awsCli, neon = neonGet, now = Date.now(), force = false, only = null } = {}) {
   const out = {};
   if (!costs.exists) return out;
   for (const [supplier, sources] of Object.entries(sourcesOf(costs))) {
-    if (!sources.length) continue;
+    if (!sources.length || (only && supplier !== only)) continue;
     const lock = await takeBorrowLock({ dir: lockDir, name: `desk-cost-${supplier}.lock.d`, waitMs: 0 });
     if (!lock.ok) { out[supplier] = 'another reading is running'; continue; }
     try {
@@ -923,7 +937,8 @@ export async function refresh({ dir = costDir(), lockDir = E.lockDir(), costs = 
       const write = await takeBorrowLock({ dir: lockDir, name: 'desk-cost-cache.lock.d', waitMs: 10000 });
       if (!write.ok) { out[supplier] = 'the cache stayed locked'; continue; }
       try { writeCache({ ...(readCache(dir) ?? { v: 1 }), [supplier]: read }, dir); } finally { write.release(); }
-      out[supplier] = 'read';
+      const why = only ? failedWhy(read, now) : null;
+      out[supplier] = why == null ? 'read' : `didn't answer: ${why}`;
     } finally { lock.release(); }
   }
   return out;
@@ -972,10 +987,12 @@ const isMain = (() => {
 })();
 if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
-  if (cmd === 'refresh') {
+  const i = rest.indexOf('--supplier');
+  const only = i < 0 ? null : rest[i + 1];
+  if (cmd === 'refresh' && (only === null || Object.hasOwn(READERS, only))) {
     const force = rest.includes('--force');
-    console.log(JSON.stringify({ ...(await refresh({ force })), use: await refreshUse({ force }) }));
+    console.log(JSON.stringify(only ? await refresh({ force, only }) : { ...(await refresh({ force })), use: await refreshUse({ force }) }));
   }
   else if (cmd === 'show') console.log(JSON.stringify(forCosts(readCache(), readCosts(E.costsPath())), null, 2));
-  else { console.error('usage: cost-cache.mjs refresh [--force] | show'); process.exit(2); }
+  else { console.error(`usage: cost-cache.mjs refresh [--force] [--supplier ${Object.keys(READERS).join('|')}] | show`); process.exit(2); }
 }

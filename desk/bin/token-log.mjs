@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { costDir } from './cost-cache.mjs';
 import { readLogFile } from './harvest.mjs';
-import { logUsage, logTokens, preflightOnly, preflightUsage, WORKER_LOG } from './worker-cost.mjs';
+import { logUsage, logTokens, logTokenUse, modelFamily, preflightOnly, preflightUsage, WORKER_LOG } from './worker-cost.mjs';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const tokenLogPath = (dir = costDir()) => join(dir, 'tokens.jsonl');
@@ -58,13 +58,16 @@ export function logRoundOf(log) {
 
 // One round's line from its log's text, or null for a log holding only preflights (no worker ran),
 // as worker-cost.mjs skips one; an empty or unreadable log is an unknown round, as it counts one.
+// `models` is its tokens by model id, subagents' included, where the log says.
 export function roundLine({ text, repo, batch = null, ticket, session, round = null, caller = 'worker', at = new Date() }) {
   if (preflightUsage(text).n && preflightOnly(text)) return null;
   const u = logUsage(text);
   const t = u && logTokens(text);
+  const byModel = t && logTokenUse(text)?.models;
   return {
     v: 1, at: at.toISOString(), repo, batch, ticket, session, round, caller, model: modelOf(text),
     tokens: t ? { cache_read: t.cacheRead, cache_write: t.cacheWrite, input: t.uncached, output: t.output } : null,
+    ...(byModel && Object.keys(byModel).length ? { models: byModel } : {}),
     usd: u ? u.cost : null, preflight_usd: preflightUsage(text).cost, ms: u ? u.ms : null,
   };
 }
@@ -131,15 +134,19 @@ export function ticketRounds(rounds, { repo, ticket }) {
   };
 }
 
-// Each local day from the one `since` falls in to the one `now` does, with its tokens by kind, cache
-// hit and rounds. A window of whole 24-hour days from a time of day spans one day more than it has
-// days, its first and last only in part.
+// A round's model as Usage & costs groups them (opus, sonnet, haiku), or `other` for one with none.
+export const modelGroup = (model) => modelFamily(model) ?? 'other';
+
+// Each local day from the one `since` falls in to the one `now` does, with its tokens by kind and by
+// model group (each model's own where the round's line has `models`, else all under its one model),
+// cache hit and rounds. A window of whole 24-hour days from a time of day spans one day more than it
+// has days, its first and last only in part.
 export function byDay(rounds, { since, now = Date.now() }) {
   const out = [];
   const d = new Date(since);
   d.setHours(12, 0, 0, 0);
   for (const last = E.localDay(now); out.length < 400; d.setDate(d.getDate() + 1)) {
-    out.push({ day: E.localDay(d.getTime()), tokens: noTokens(), rounds: 0, unknown: 0 });
+    out.push({ day: E.localDay(d.getTime()), tokens: noTokens(), models: {}, rounds: 0, unknown: 0 });
     if (out.at(-1).day === last) break;
   }
   const at = new Map(out.map((d) => [d.day, d]));
@@ -149,6 +156,11 @@ export function byDay(rounds, { since, now = Date.now() }) {
     d.rounds += 1;
     if (!r.tokens) { d.unknown += 1; continue; }
     for (const k of KINDS) d.tokens[k] += Number(r.tokens[k]) || 0;
+    const split = r.models && typeof r.models === 'object' ? Object.entries(r.models) : [];
+    for (const [model, n] of split.length ? split : [[r.model, tokenSum(r.tokens)]]) {
+      const m = modelGroup(model);
+      d.models[m] = (d.models[m] ?? 0) + (Number(n) || 0);
+    }
   }
   return out.map((d) => ({ ...d, total: tokenSum(d.tokens), hit: cacheHit(d.tokens) }));
 }
