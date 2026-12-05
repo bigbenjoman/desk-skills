@@ -93,9 +93,9 @@ const prose = (key, text) => ({ key, state: 'parked', park: { question: 'waiting
   const r = run(snap(byKey(step)), { tracker: 'done' });
   t('AC5 a finished step of yours is dropped', verbs(r), j([['AB-1', 'drop']]));
   t('AC5 not while it is open', verbs(run(snap(byKey(step)))), '[]');
-  const off = snap({}, { stepPutOffs: [{ ticket: 'step:AB-5', question: 'Run the step AB-5', cause: 'step', subject: '', dir: '/s' }] });
+  const off = snap({}, { stepPutOffs: [{ ticket: 'step:AB-5', question: 'Run the step AB-5', cause: 'step', subject: 'Run the step AB-5', dir: '/s' }] });
   const c = run(off, { tracker: 'done' }).settles[0];
-  t('AC5 a finished step in no batch loses its not-now', j([c?.verb, c?.putOff, c?.dir]), j(['clear-put-off', { ticket: 'step:AB-5', cause: 'step', subject: '', question: 'Run the step AB-5' }, '/s']));
+  t('AC5 a finished step in no batch loses its not-now', j([c?.verb, c?.putOff, c?.dir]), j(['clear-put-off', { ticket: 'step:AB-5', cause: 'step', subject: 'Run the step AB-5', question: 'Run the step AB-5' }, '/s']));
   // The object clearPutOff takes keys the register entry the step was put off under.
   const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
   const { addPutOff, putOffEntry, clearPutOff } = await import('../desk/bin/not-now.mjs');
