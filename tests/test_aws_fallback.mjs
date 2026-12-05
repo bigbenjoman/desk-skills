@@ -207,7 +207,8 @@ const st2 = [];
 status({ api: fakeApi({}).api, repos: ['acme/app'], home: 'acme/desk-skills', log: (l) => st2.push(l) });
 t('AC7 status of one repo, before the watchdog has ever run', st2.at(-1), 'cannot read the watchdog\'s runs on acme/desk-skills: gh api -X GET repos/acme/desk-skills/actions/workflows/aws-fallback-watch.yml/runs?per_page=1: Not Found (HTTP 404)');
 t('DS-1373 AC3 the watchdog\'s home is §4 AWS fallback watch home where it is set', watchHome(() => 'acme/ops'), 'acme/ops');
-t('DS-1373 AC4 with no home set, or no config to read, it is desk-skills', [watchHome(() => null), watchHome(() => ''), watchHome(() => { throw new Error('no config'); })], [HOME_REPO, HOME_REPO, HOME_REPO]);
+t('DS-1373 AC4 with no home set, or no config to read, it is desk-skills', [watchHome(() => null), watchHome(() => ''), watchHome(() => { throw new Error('no config'); })], Array(3).fill('bigbenjoman/desk-skills'));
+t('the default home is the schema row\'s default, the one place it is written', HOME_REPO, 'bigbenjoman/desk-skills');
 t('DS-1373 a home that is not owner/name is refused, not guessed', (() => { try { return watchHome(() => 'acme'); } catch (e) { return e.message; } })(), '§4 AWS fallback watch home wants owner/name, not acme');
 t('the issue body tells how to turn it off', fallbackIssue({ repo: 'acme/app', at: 'T', job: job(1, 2, 3), runs: [2] }).body.includes('desk-ci.mjs aws-fallback off --repo acme/app'), true);
 

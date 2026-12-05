@@ -25,11 +25,12 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseCiConfig, CI_CONFIG, ghCall, awsSet } from './desk-ci.mjs';
 import { configValue } from './desk-env.mjs';
+import { ROWS } from './config-schema.mjs';
 
 export const FALLBACK_VAR = 'DESK_AWS_FALLBACK';
 export const WATCHED_VAR = 'DESK_AWS_WATCHED_REPOS';
 const WATCHDOG = 'aws-fallback-watch.yml';
-export const HOME_REPO = 'bigbenjoman/desk-skills';
+export const HOME_REPO = ROWS.find((e) => e.id === 'aws-watch-home').default;
 export const STUCK_MS = 15 * 60e3;
 const ISSUE_PAGES = 20;
 const CANCEL_POLLS = 20;

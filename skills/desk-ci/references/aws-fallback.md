@@ -78,7 +78,8 @@ adding that step in desk-skills.
 
 Then set this repo's §4 AWS fallback watch home (`desk-env get aws-watch-home`) to the calling repo,
 so `status` reads its `DESK_AWS_WATCHED_REPOS` and its watchdog's runs. Unset, `status` reads
-desk-skills.
+desk-skills. Once the caller has run, take its repos out of desk-skills' `DESK_AWS_WATCHED_REPOS`:
+a repo both watch gets a second issue from each outage.
 
 **Status and off** run from the user's machine with their own `gh` login:
 
