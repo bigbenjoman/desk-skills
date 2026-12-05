@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listCandidates, renderLines, priorityOf, rankOf, leftOut, missingSections, namedFiles, overlapOf, onMain, slotLines, slotCandidatesOn, candidatesJqls, ownAssignee, personOf, CANDIDATES_EVERY_MS, admitCandidatesOn, admitRefusal, admitRun, ADMIT_RETRY_MS } from '../desk/bin/candidates.mjs';
+import { listCandidates, renderLines, priorityOf, rankOf, leftOut, missingSections, namedFiles, overlapOf, onMain, slotLines, slotCandidatesOn, candidatesJqls, ownAssignee, personOf, CANDIDATES_EVERY_MS, admitCandidatesOn, admitRefusal, admitRun, ADMIT_RETRY_MS, defaultReads } from '../desk/bin/candidates.mjs';
 import { admitHead } from '../desk/bin/desk-q.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -427,6 +427,28 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
   t('no Jira tracker is exit 3, saying why', [r.status, r.stdout.trim()], [3, 'no candidates: config §4 Tracker is not jira, and candidates come from a Jira project']);
   r = spawnSync(process.execPath, [bin, '--bogus'], { encoding: 'utf8', env, cwd: S });
   t('an unknown argument is exit 2', r.status, 2);
+}
+
+// DS-1334 AC3: the real merged-PR reads list by base and state against a recorded gh list and match the
+// key and merge time here, never with a GitHub search; the PRs naming a key are listed once for every key.
+{
+  const S = scratch('candidates-gh-');
+  const log = join(S, 'gh.log');
+  const list = [
+    { number: 1, title: 'fix(x): DS-1 the fix', headRefName: 'fix/DS-1-x', mergedAt: '2026-12-03T10:00:00Z', files: [{ path: 'a.mjs' }] },
+    { number: 2, title: 'feat: DS-10 other', headRefName: 'feat/DS-10', mergedAt: '2026-11-01T10:00:00Z', files: [{ path: 'b.mjs' }] },
+  ];
+  writeFileSync(join(S, 'list.json'), JSON.stringify(list));
+  writeFileSync(join(S, 'gh'), `#!/bin/sh\necho "$*" >> '${log}'\ncase "$*" in *--search*|*--author*) echo 'API rate limit exceeded for search' >&2; exit 1 ;; esac\ncat '${join(S, 'list.json')}'\n`, { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${S}:${path}`;
+  const reads = defaultReads({ repo: 'acme/widgets', root: S, base: 'main' });
+  t('DS-1334 AC3 a candidate\'s merged PRs are matched to its key here', [reads.mergedPrs('DS-1')?.map((p) => p.number), reads.mergedPrs('DS-10')?.map((p) => p.number)], [[1], [2]]);
+  t('DS-1334 AC3 the recently merged PRs are matched to their merge time here', reads.recent(new Date('2026-12-01T00:00:00Z'))?.map((p) => p.number), [1]);
+  process.env.PATH = path;
+  const calls = readFileSync(log, 'utf8').trim().split('\n');
+  t('DS-1334 AC3 the merged PRs are listed by base and state, once for both keys, with no search',
+    [calls.length, calls.every((c) => /--state merged --base main /.test(c) && !/--search|--author/.test(c))], [2, true]);
 }
 
 process.exit(fails ? 1 : 0);

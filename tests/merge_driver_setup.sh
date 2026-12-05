@@ -87,10 +87,9 @@ const out = (x) => console.log(typeof x === 'string' ? x : JSON.stringify(x));
 const rollup = (p) => (p.checks ?? []).map(([name, conclusion, run, job, startedAt]) => ({ __typename: 'CheckRun', name, status: conclusion === 'QUEUED' ? 'QUEUED' : 'COMPLETED', conclusion: conclusion === 'QUEUED' ? null : conclusion, workflowName: 'ci', startedAt,
   detailsUrl: run ? 'https://github.com/acme/widgets/actions/runs/' + run + '/job/' + (job ?? run) : undefined }));
 if (a[0] === 'pr' && a[1] === 'list') {
-  // DS-1332: an --author search (but for Dependabot's) is refused, as GitHub refused searches for 40
-  // minutes while ordinary reads worked: a lane lists by base and state and filters locally. A --search
-  // is still answered: the calls left searching (linked-issues.mjs's merged PRs among them) are DS-1334's.
-  if (a.includes('--author') && at('--author') !== 'app/dependabot') {
+  // DS-1332, DS-1334: an --author or --search list is refused, as GitHub refused searches for 40 minutes
+  // while ordinary reads worked: the driver lists by base and state and filters locally.
+  if (a.includes('--author') || a.includes('--search')) {
     console.error('GraphQL: API rate limit exceeded for search'); process.exit(1);
   }
   const listed = Object.entries(prs).filter(([, p]) => p.state === at('--state') && (!a.includes('--base') || p.base === at('--base'))
@@ -103,8 +102,9 @@ if (a[0] === 'pr' && a[1] === 'list') {
   // -q '.[0].number': the first PR's number, or nothing, as gh prints it.
   if (at('-q') === '.[0].number') console.log(listed[0]?.number ?? ''); else out(listed);
   // gh.afterdependabot: a shell command run once, after the Dependabot list has answered and before any gate.
+  // Only the Dependabot list's fields start number,title,isDraft, whatever state fields follow them.
   const after = '$T/gh.afterdependabot';
-  if (at('--author') === 'app/dependabot' && fs.existsSync(after)) {
+  if (String(at('--json') ?? '').startsWith('number,title,isDraft,') && fs.existsSync(after)) {
     const c = fs.readFileSync(after, 'utf8');
     fs.rmSync(after);
     require('child_process').execSync(c, { stdio: 'ignore' });

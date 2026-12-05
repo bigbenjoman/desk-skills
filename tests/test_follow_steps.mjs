@@ -366,6 +366,20 @@ t('an error fails every step of the run, naming why and where', j(failedRun({ ou
     ['rg', '-e', '-dash-pattern', ST], ['grep', 'follow_on', 'passes.jsonl'].map((x, i) => (i === 2 ? `${ST}/${x}` : x))];
   for (const a of ALLOWED) t(`#1775 AC1 follow-read runs a read under the checker's roots: ${a.join(' ').replaceAll(R, '<T>')}`, v(a), 'run');
   t('#1775 AC1 rg always runs with --no-config', j(readVerdict(['rg', 'x', ST], ctx).args.slice(0, 1)), '["--no-config"]');
+  {
+    // DS-1377: an account name of 8 or more characters is in every path under home; a token is a secret.
+    const ACCT = 'longaccountname'; const HOME = join(R, ACCT); const M = join(HOME, '.desk-autopilot', 'maintenance');
+    mkdirSync(M, { recursive: true });
+    const who = { PATH: '/usr/bin', USER: ACCT, LOGNAME: ACCT };
+    t('DS-1377 AC1 ls inside a root under home is allowed though USER and LOGNAME are in its path',
+      j([v(['ls', M], { roots: [M], cwd: M, env: { ...who, HOME } }), v(['ls', M], { roots: [M], cwd: M, env: who }), v(['ls', M], { roots: [M], cwd: M, env: {} })]), '["run","run","run"]');
+    t('DS-1377 AC1 a value that is a whole component of a root\'s path is not a secret', v(['ls', M], { roots: [M], cwd: M, env: { DESK_SLUG: ACCT } }), 'run');
+    const TOKEN = ['gh', 'p_', 'Zq7RtY2uWv9XaB4cD6eF8gH1iJ3kL5mN0oP2'].join('');
+    const env = { ...who, HOME, GH_TOKEN: TOKEN };
+    t('DS-1377 AC2 an argument holding a token-shaped value is still refused',
+      j([readVerdict(['grep', '-r', TOKEN, M], { roots: [M], cwd: M, env }), readVerdict(['ls', join(M, `x${TOKEN}`)], { roots: [M], cwd: M, env })]),
+      j([{ ok: false, why: 'an argument holds the value of an environment variable' }, { ok: false, why: 'an argument holds the value of an environment variable' }]));
+  }
   // The seven read-escapes review round 1 found in the PreToolUse hook, as argv once the shell has
   // expanded the command: each is refused by the wrapper's flag list or its one realpath check.
   const ESCAPES = [
