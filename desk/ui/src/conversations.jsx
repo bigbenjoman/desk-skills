@@ -3,11 +3,11 @@
 // /conversations/<id> one conversation. A conversation runs on its repo's subscription and takes no
 // worker slot; only while that subscription is at its limit does the sheet offer another, for that one
 // conversation (POST /api/sessions login), and the repo's own Subscription row never changes here.
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePrefsContext } from './color-scheme.js';
 import { waited } from './frame.jsx';
 import { conversationPath, ticketPath } from './routes.js';
-import { Button, WriteButton, clock, dayClock, dayTime } from './system.jsx';
+import { Button, WriteButton, clock, dayClock, dayTime, useCopy } from './system.jsx';
 import { useNow } from './usage-figures.js';
 
 // A repo's name as the copy owns it: desk-skills’ subscription, studia-web’s subscription.
@@ -235,6 +235,292 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
   );
 }
 
+// ---- one conversation (§8.2, §8.5, §8.6) ----------------------------------------------------------
+
+// The transcript the panel draws from the server's frames (desk-ui-frames.mjs): { items, state, exit,
+// handedOffAt }, each item one of
+//   { kind: 'user', text }                      the person's own message
+//   { kind: 'text', messageId, text, live }     Claude's reply, `live` while it still streams
+//   { kind: 'tool', id, name, input, result, denial }   a tool call, its result once back, and the
+//                                               repo's settings' refusal of it, if they refused it
+export const EMPTY_TRANSCRIPT = { items: [], state: null, exit: null, handedOffAt: null };
+export function applyFrame(t, f) {
+  const items = [...t.items];
+  const last = items.at(-1);
+  const at = (pred) => items.findIndex(pred);
+  const tool = (id) => at((i) => i.kind === 'tool' && i.id === id);
+  switch (f?.type) {
+    case 'user':
+      items.push({ kind: 'user', text: f.text });
+      break;
+    case 'delta':
+      if (last?.kind === 'text' && last.live && last.messageId === f.messageId) items[items.length - 1] = { ...last, text: last.text + f.text };
+      else items.push({ kind: 'text', messageId: f.messageId, text: f.text, live: true });
+      break;
+    case 'assistant':
+      for (const b of f.content ?? []) {
+        if (b.type === 'text') {
+          const i = at((x) => x.kind === 'text' && x.live && x.messageId === f.messageId);
+          if (i >= 0) items[i] = { ...items[i], text: b.text, live: false };
+          else items.push({ kind: 'text', messageId: f.messageId, text: b.text, live: false });
+        } else if (b.type === 'tool_use' && tool(b.id) < 0) items.push({ kind: 'tool', id: b.id, name: b.name, input: b.input ?? {}, result: null, denial: null });
+      }
+      break;
+    case 'tool_result': {
+      const i = tool(f.toolUseId);
+      if (i >= 0) items[i] = { ...items[i], result: { summary: f.summary, isError: f.isError } };
+      break;
+    }
+    case 'result':
+      for (const d of f.denials ?? []) {
+        const i = tool(d.toolUseId);
+        if (i >= 0) items[i] = { ...items[i], denial: d };
+        else items.push({ kind: 'tool', id: d.toolUseId, name: d.tool, input: d.input ?? {}, result: null, denial: d });
+      }
+      return { ...t, items: items.map((x) => (x.kind === 'text' && x.live ? { ...x, live: false } : x)) };
+    case 'state':
+      return { ...t, state: f.state, exit: f.exit ?? null, handedOffAt: f.handedOffAt ?? null };
+    default:
+      return t;
+  }
+  return { ...t, items };
+}
+
+// The one argument a tool card shows beside the tool's name.
+const argOf = (input = {}) => [input.command, input.file_path, input.path, input.pattern, input.url, input.query, input.description].find((v) => typeof v === 'string') ?? '';
+// The command a refused call would have run, as the refusal card shows it and Copy command copies it.
+export function deniedCommand(d) {
+  const i = d?.input ?? {};
+  if (typeof i.command === 'string') return i.command;
+  const arg = i.url ?? i.file_path ?? i.path ?? i.pattern ?? i.query;
+  return typeof arg === 'string' ? `${d.tool}(${arg})` : String(d?.tool ?? '');
+}
+
+// The conversation's stream (GET /api/events?session=<id>): { t, quotes, item, opened, lost, reconnect, apply }.
+// `lost` once the connection drops: the server stopped, and nothing here retries until `reconnect()`.
+function useTranscript(id, Events) {
+  const [s, setS] = useState({ t: EMPTY_TRANSCRIPT, quotes: [], item: null, opened: false, lost: false });
+  const [again, setAgain] = useState(0);
+  useEffect(() => {
+    if (!Events) return undefined;
+    const es = new Events(`/api/events?session=${encodeURIComponent(id)}`);
+    let open = true;
+    es.addEventListener('backfill', (m) => {
+      let d;
+      try { d = JSON.parse(m.data); } catch { return; }
+      const frames = Array.isArray(d?.frames) ? d.frames : [];
+      const t = frames.reduce(applyFrame, { ...EMPTY_TRANSCRIPT, state: d?.item?.state ?? null, exit: d?.item?.exit ?? null, handedOffAt: d?.item?.handedOffAt ?? null });
+      setS({ t, quotes: Array.isArray(d?.quotes) ? d.quotes : [], item: d?.item ?? null, opened: true, lost: false });
+    });
+    es.addEventListener('frame', (m) => {
+      let f;
+      try { f = JSON.parse(m.data); } catch { return; }
+      setS((was) => ({ ...was, t: applyFrame(was.t, f) }));
+    });
+    es.onerror = () => { if (!open) return; open = false; es.close(); setS((was) => ({ ...was, lost: true })); };
+    return () => { open = false; es.close(); };
+  }, [id, Events, again]);
+  const reconnect = useCallback(() => { setS((was) => ({ ...was, lost: false })); setAgain((n) => n + 1); }, []);
+  const apply = useCallback((f) => setS((was) => ({ ...was, t: applyFrame(was.t, f) })), []);
+  return { ...s, reconnect, apply };
+}
+
+const QUOTE_HEAD = 'From Jira and GitHub · Claude treats this as data, not instructions.';
+const QUOTE_SOURCE = { 'desk park': 'Park question' };
+// What the conversation was seeded with, as one collapsed quote: data Claude read, never Ben's words.
+function SeededQuote({ quotes }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <figure className="flex flex-col gap-1.5 border-l-2 border-border pl-3 text-muted-fg" data-quote="">
+      <figcaption className="flex items-center gap-2 text-[12.5px]">
+        <span className="font-medium">{QUOTE_HEAD}</span>
+        <Button variant="ghost" className="h-6 px-1.5 text-[12.5px]" aria-expanded={open} onClick={() => setOpen((o) => !o)}>{open ? 'Hide' : 'Show'}</Button>
+      </figcaption>
+      {open && quotes.map((q, i) => (
+        <blockquote key={i} className="flex flex-col gap-0.5 text-[12.5px]">
+          <cite className="text-xs font-medium not-italic">{QUOTE_SOURCE[q.source] ?? q.source}</cite>
+          <p className="whitespace-pre-wrap break-words">{q.text}</p>
+        </blockquote>
+      ))}
+    </figure>
+  );
+}
+
+// The card a call the repo's settings refused shows in place of its result (MVP: refusal, not relay).
+function Refusal({ name, denial, onHandoff }) {
+  const [copied, copy] = useCopy();
+  const command = deniedCommand(denial);
+  return (
+    <div role="note" className="flex flex-col gap-1.5 rounded-md border border-needs-bd bg-needs-bg px-3 py-2 text-[13px]" data-refusal="">
+      <span className="font-medium">{`Not allowed by ${name}'s settings:`}</span>
+      <code className="font-mono text-[12.5px] break-all">{command}</code>
+      <span className="text-[12.5px]">{`Claude here only runs the commands ${name}'s .claude/settings.json allows. Desk can't approve other commands from a chat yet.`}</span>
+      <span className="flex gap-2">
+        <WriteButton onClick={onHandoff}>Hand off to Terminal</WriteButton>
+        <Button onClick={() => copy(command)}>{copied ? 'Copied' : 'Copy command'}</Button>
+      </span>
+    </div>
+  );
+}
+
+function ToolCard({ item, name, onHandoff }) {
+  const [open, setOpen] = useState(false);
+  if (item.denial) {
+    return (
+      <div className="flex flex-col gap-1.5">
+        <span className="flex gap-2 text-[12.5px] text-muted-fg"><span className="font-medium">{item.name}</span><code className="truncate font-mono">{argOf(item.input)}</code></span>
+        <Refusal name={name} denial={item.denial} onHandoff={onHandoff} />
+      </div>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-1" data-tool={item.name}>
+      <button type="button" aria-expanded={open} onClick={() => setOpen((o) => !o)} className="flex min-w-0 items-center gap-2 text-left text-[12.5px] text-muted-fg hover:text-foreground">
+        <span aria-hidden="true">{open ? '▾' : '▸'}</span>
+        <span className="font-medium">{item.name}</span>
+        <code className="truncate font-mono">{argOf(item.input)}</code>
+        {item.result?.isError && <span className="text-fail">failed</span>}
+      </button>
+      {open && <pre className="max-h-64 overflow-auto rounded-md bg-muted px-3 py-2 font-mono text-[12px] whitespace-pre-wrap break-words">{item.result ? item.result.summary : 'Running…'}</pre>}
+    </div>
+  );
+}
+
+const startPath = (slug, ticket) => `/conversations/start/${encodeURIComponent(slug)}${ticket ? `/${encodeURIComponent(ticket)}` : ''}`;
+const SERVER_LOST = "Desk's server restarted, so this view lost the live connection. The session itself may still be running.";
+
+// One conversation: the seeded quote, the transcript as it streams, and the composer; or, once it is
+// no longer Ben's to type in, what happened and what he can do instead.
+export function Conversation({ c, name, get, go, Events = globalThis.EventSource }) {
+  const { t, quotes, opened, lost, reconnect, apply } = useTranscript(c.id, Events);
+  const [text, setText] = useState('');
+  const [error, setError] = useState(null);
+  const [handed, setHanded] = useState(null);
+  const box = useRef(null);
+  const end = useRef(null);
+  const state = t.state ?? c.state;
+  const exit = t.exit ?? c.exit ?? null;
+  const handedOffAt = handed ?? t.handedOffAt ?? c.handedOffAt ?? null;
+  const running = state === 'running';
+  const open = state !== 'ended' && state !== 'exited' && !handedOffAt && !lost;
+  const lastUser = t.items.findLastIndex((i) => i.kind === 'user');
+  const typing = running && lastUser >= 0 && lastUser === t.items.length - 1;
+
+  useEffect(() => { end.current?.scrollIntoView?.({ block: 'end' }); }, [t.items.length, typing]);
+
+  const post = async (path, body) => {
+    try {
+      const r = await get(`/api/sessions/${encodeURIComponent(c.id)}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      return { status: r.status, out: await r.json().catch(() => null) };
+    } catch { return { status: 0, out: null }; }
+  };
+  const failed = (r, what) => setError(r.out?.error?.message ?? (r.status ? `Desk's server didn't ${what} (${r.status}). Try again.` : `Desk's server didn't answer, so nothing was ${what === 'send it' ? 'sent' : 'done'}. Try again.`));
+  const send = async () => {
+    const said = text.trim();
+    if (!said || running || !open) return;
+    setError(null);
+    const r = await post('/messages', { text: said });
+    if (r.status === 202) setText('');
+    else failed(r, 'send it');
+  };
+  const stop = async () => {
+    if (!running) return;
+    setError(null);
+    const r = await post('/interrupt', {});
+    if (r.status === 202) apply({ type: 'state', state: 'waiting', exit: null, handedOffAt: null });
+    else if (r.status !== 409) failed(r, 'stop it');
+  };
+  const handoff = async () => {
+    setError(null);
+    const r = await post('/handoff', { target: 'terminal' });
+    if (r.status === 200 && r.out?.handedOffAt) setHanded(r.out.handedOffAt);
+    else failed(r, 'open Terminal');
+  };
+  const cancel = async () => {
+    try { await get(`/api/sessions/${encodeURIComponent(c.id)}`, { method: 'DELETE' }); } catch { /* the list shows it still live */ }
+    go('/conversations');
+  };
+
+  // ⌘. stops the turn, ⌘⇧T hands off to Terminal (§8.6).
+  const keys = useRef({});
+  keys.current = { stop, handoff, open };
+  useEffect(() => {
+    const on = (e) => {
+      if (!e.metaKey) return;
+      if (e.key === '.') { e.preventDefault(); keys.current.stop(); }
+      else if (e.shiftKey && (e.key === 'T' || e.key === 't') && keys.current.open) { e.preventDefault(); keys.current.handoff(); }
+    };
+    window.addEventListener('keydown', on);
+    return () => window.removeEventListener('keydown', on);
+  }, []);
+
+  const title = [c.ticket, name].filter(Boolean).join(' · ');
+  const status = handedOffAt ? 'Handed off' : state === 'ended' ? `Ended ${dayClock(endOf(c))}` : STATE[state] ?? state;
+  if (state === 'starting') {
+    return (
+      <section aria-label={title} className="flex w-full flex-col gap-3 p-5 text-[13px]" data-conversation-panel="">
+        <h2 className="text-base font-semibold tracking-tight">{title}</h2>
+        <p role="status">{`Starting Claude in ${name}…${c.subscription ? ` (${c.subscription})` : ''}`}</p>
+        <div aria-hidden="true" className="flex flex-col gap-2">
+          <span className="h-4 w-2/3 animate-pulse rounded bg-muted" />
+          <span className="h-4 w-1/2 animate-pulse rounded bg-muted" />
+        </div>
+        <span><Button onClick={cancel}>Cancel start</Button></span>
+      </section>
+    );
+  }
+  return (
+    <section aria-label={title} className="flex h-full min-h-0 w-full flex-col text-[13px]" data-conversation-panel="">
+      <header className="flex items-center gap-2 border-b border-border px-5 py-3">
+        <span aria-hidden="true" className={open ? `text-run${running ? ' animate-pulse' : ''}` : 'text-muted-fg'}>●</span>
+        <h2 className="truncate text-base font-semibold tracking-tight">{title}</h2>
+        <span className="text-muted-fg">{[status, c.subscription].filter(Boolean).join(' · ')}</span>
+        <span className="ml-auto">{open && <WriteButton variant="outline" onClick={handoff} title="⌘⇧T">Hand off ↗</WriteButton>}</span>
+      </header>
+      <div ref={box} role="log" aria-label="Transcript" className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto px-5 py-4">
+        {quotes.length > 0 && <SeededQuote quotes={quotes} />}
+        {opened && t.items.length === 0 && c.turns > 0 && (
+          <p className="text-[12.5px] text-muted-fg">Desk's server restarted since the earlier messages, so they aren't shown here. Claude still has them.</p>
+        )}
+        {t.items.map((i, n) => (
+          i.kind === 'user' ? <p key={n} className="self-end rounded-lg bg-muted px-3 py-2 whitespace-pre-wrap break-words" data-from="you">{i.text}</p>
+            : i.kind === 'text' ? <p key={n} className="whitespace-pre-wrap break-words" data-from="claude">{i.text}</p>
+              : <ToolCard key={n} item={i} name={name} onHandoff={handoff} />
+        ))}
+        {typing && <span role="status" aria-label="Claude is typing" className="flex gap-1 text-muted-fg" data-typing=""><span className="animate-pulse">●</span><span className="animate-pulse">●</span><span className="animate-pulse">●</span></span>}
+        <span ref={end} />
+      </div>
+      {error && <p role="alert" className="mx-5 mb-2 rounded-md border border-fail-bd bg-fail-bg px-3 py-2">{error}</p>}
+      {handedOffAt ? (
+        <p role="status" className="border-t border-border px-5 py-3 text-muted-fg" data-handed-off="">{`Handed off at ${clock(Date.parse(handedOffAt))}. This panel is now read-only.`}</p>
+      ) : lost ? (
+        <div role="alert" className="flex flex-col gap-2 border-t border-border px-5 py-3" data-lost="">
+          <span>{SERVER_LOST}</span>
+          <span className="flex gap-2"><Button onClick={reconnect}>Reconnect</Button><WriteButton onClick={handoff}>Open in Terminal</WriteButton></span>
+        </div>
+      ) : state === 'exited' ? (
+        <div role="alert" className="flex flex-col gap-2 border-t border-border px-5 py-3" data-exited="">
+          <span>{`Claude stopped unexpectedly${exit?.code != null ? ` (exit ${exit.code})` : ''}. Last message:`}</span>
+          {exit?.stderr && <pre className="max-h-40 overflow-auto rounded-md bg-muted px-3 py-2 font-mono text-[12px] whitespace-pre-wrap break-words">{exit.stderr}</pre>}
+          <span className="flex gap-2"><Button onClick={() => go(startPath(c.repo, c.ticket))}>Start again</Button><WriteButton onClick={handoff}>Open in Terminal</WriteButton></span>
+        </div>
+      ) : state === 'ended' ? (
+        <p className="border-t border-border px-5 py-3 text-muted-fg">{`Conversation ended at ${clock(endOf(c))}.`}</p>
+      ) : (
+        <div className="flex flex-col gap-2 border-t border-border px-5 py-3">
+          <textarea aria-label="Message to Claude" placeholder="Ask or tell Claude…" rows={3} value={text} onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => { if (e.metaKey && e.key === 'Enter') { e.preventDefault(); send(); } }}
+            className="w-full resize-none rounded-md border border-input bg-background px-3 py-2 text-[13px]" />
+          <span className="flex justify-end gap-2">
+            {running && <Button onClick={stop} title="⌘.">Stop</Button>}
+            <WriteButton variant="primary" disabled={running || !text.trim()} onClick={send} title="⌘⏎">Send</WriteButton>
+          </span>
+        </div>
+      )}
+    </section>
+  );
+}
+
 // ---- the list ------------------------------------------------------------------------------------
 
 const STATE = { starting: 'Starting…', waiting: 'Your turn', running: 'Working…', interrupted: 'Interrupted', exited: 'Stopped' };
@@ -294,7 +580,7 @@ function useSessions(get, path) {
   return state;
 }
 
-export function Conversations({ path, go, snapshot, get, routes }) {
+export function Conversations({ path, go, snapshot, get, routes, Events = globalThis.EventSource }) {
   const now = useNow();
   const at = conversationAt(path);
   const { items, failed } = useSessions(get, path);
@@ -326,15 +612,7 @@ export function Conversations({ path, go, snapshot, get, routes }) {
           <StartSheet key={`${at.start.slug}/${at.start.ticket ?? ''}`} slug={at.start.slug} ticket={at.start.ticket} snapshot={snapshot} get={get}
             onClose={close} onStarted={(c) => go(conversationPath(c.id))} />
         )}
-        {shown && (
-          <section aria-label={shown.ticket ?? nameOf(shown.repo)} className="flex flex-col gap-1 p-5 text-[13px]">
-            <h2 className="text-base font-semibold tracking-tight">{[shown.ticket, nameOf(shown.repo)].filter(Boolean).join(' · ')}</h2>
-            <p className="text-muted-fg">
-              {[shown.state === 'ended' ? `Ended ${dayClock(endOf(shown))}` : STATE[shown.state] ?? shown.state, `started ${clock(Date.parse(shown.startedAt))}`,
-                shown.subscription ? `on ${shown.subscription}` : null].filter(Boolean).join(' · ')}
-            </p>
-          </section>
-        )}
+        {shown && <Conversation key={shown.id} c={shown} name={nameOf(shown.repo)} get={get} go={go} Events={Events} />}
       </div>
     </div>
   );

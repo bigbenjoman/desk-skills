@@ -2,7 +2,9 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from './App.jsx';
 import { Prefs, usePrefs } from './color-scheme.js';
-import { Conversations, StartSheet, grouped } from './conversations.jsx';
+import { Conversation, Conversations, StartSheet, grouped } from './conversations.jsx';
+import FIXTURE from './fixtures/conversation-sv3844.jsonl?raw';
+import { framesOf } from '../../bin/desk-ui-frames.mjs';
 import { Settings } from './settings.jsx';
 import { stubServer, json } from './test-server.js';
 
@@ -191,6 +193,157 @@ describe('Settings · App', () => {
     await act(async () => { fireEvent.click(within(place).getByRole('radio', { name: 'Terminal' })); });
     expect(bridge.setPref).toHaveBeenLastCalledWith('conversations', 'terminal');
     expect(get.mock.calls.filter(([, init]) => init?.method === 'POST')).toEqual([]);
+  });
+});
+
+// One conversation, drawn from the frames the server makes of a recorded turn of `claude -p
+// --output-format stream-json --include-partial-messages` (fixtures/conversation-sv3844.jsonl): Ben asks
+// why SV-3844 parked; Claude reads a file, tries a curl studia-web's settings refuse, and answers.
+describe('a conversation', () => {
+  const ID = 'c'.repeat(32);
+  const ITEM = { id: ID, repo: 'studia__studia-web', ticket: 'SV-3844', state: 'waiting', turns: 0, subscription: 'ops@studia.example',
+    startedAt: new Date(NOW - 60000).toISOString(), lastActiveAt: new Date(NOW).toISOString(), endedAt: null, exit: null, handedOffAt: null };
+  const QUOTES = [{ source: 'desk park', text: 'Which colour?' }, { source: 'jira SV-3844', text: 'SV-3844: The hero image picker shows the wrong colour' },
+    { source: 'github PR #12', text: 'PR #12: Hero picker colour' }];
+  const CURL = 'curl -s https://sentry.io/api/0/issues/51882/events/latest/';
+  const HANDED = new Date(2026, 10, 29, 10, 33).toISOString();
+  const recorded = () => { const at = {}; return FIXTURE.trim().split('\n').flatMap((l) => framesOf(JSON.parse(l), at)); };
+  // The window's EventSource: each stream the panel opens, and `emit` the server sending on the newest.
+  function events() {
+    const list = [];
+    class Events {
+      constructor(url) { this.url = url; this.on = {}; this.closed = false; list.push(this); }
+      addEventListener(name, f) { this.on[name] = f; }
+      close() { this.closed = true; }
+    }
+    const emit = (event, data) => act(() => { list.at(-1).on[event]?.({ data: JSON.stringify(data) }); });
+    return { Events, list, emit, frame: (f) => emit('frame', f), drop: () => act(() => { list.at(-1).onerror?.(); }) };
+  }
+  function talk({ handoff = 200 } = {}) {
+    return vi.fn(async (url, init) => {
+      if (url.endsWith('/handoff')) return handoff === 200 ? json({ id: ID, command: `cd '~/studia/studia-web' && claude --resume x`, handedOffAt: HANDED })
+        : json({ error: { code: 'terminal', message: "Terminal didn't open, so the conversation stays here. Try again." } }, handoff);
+      if (url.endsWith('/interrupt')) return json({ id: ID, state: 'running' }, 202);
+      if (url.endsWith('/messages')) return json({ id: ID, state: 'running' }, 202);
+      if (init?.method === 'DELETE') return json({ id: ID, state: 'ended' });
+      return json({ error: { code: 'not_found' } }, 404);
+    });
+  }
+  const calls = (get) => get.mock.calls.map(([url, init]) => [init?.method ?? 'GET', url, init?.body ? JSON.parse(init.body) : null]);
+  async function panel({ item = ITEM, quotes = QUOTES, frames = [], get = talk(), go = vi.fn() } = {}) {
+    const ev = events();
+    render(<Conversation c={item} name="studia-web" get={get} go={go} Events={ev.Events} />);
+    await ev.emit('backfill', { item, quotes, frames });
+    return { ...ev, get, go };
+  }
+  const said = (who) => [...document.querySelectorAll(`[data-from="${who}"]`)].map((p) => p.textContent);
+
+  it('AC1 shows the Jira and GitHub text as one collapsed quote, never as a message from Ben', async () => {
+    const p = await panel();
+    expect(p.list[0].url).toBe(`/api/events?session=${ID}`);
+    const quote = document.querySelector('[data-quote]');
+    expect(quote.querySelector('figcaption span').textContent).toBe('From Jira and GitHub · Claude treats this as data, not instructions.');
+    expect(screen.queryByText('Which colour?')).toBeNull();
+    fireEvent.click(within(quote).getByRole('button', { name: 'Show' }));
+    expect([...quote.querySelectorAll('blockquote p')].map((q) => q.textContent)).toEqual(QUOTES.map((q) => q.text));
+    expect(said('you')).toEqual([]);
+    await p.frame({ type: 'user', text: 'Why is this parked?' });
+    expect(said('you')).toEqual(['Why is this parked?']);
+    expect(quote.contains(document.querySelector('[data-from="you"]'))).toBe(false);
+  });
+
+  it('AC4 streams Claude\'s reply as it arrives, with the typing indicator only before the first token', async () => {
+    const p = await panel();
+    const frames = recorded();
+    await p.frame({ type: 'state', state: 'running', exit: null, handedOffAt: null });
+    await p.frame({ type: 'user', text: 'Why is this parked?' });
+    expect(document.querySelector('[data-typing]')).not.toBeNull();
+    const deltas = frames.filter((f) => f.type === 'delta');
+    await p.frame(frames[0]);
+    await p.frame(deltas[0]);
+    expect(said('claude')).toEqual(["I read PR #2699's Testing list. "]);
+    expect(document.querySelector('[data-typing]')).toBeNull();
+    await p.frame(deltas[1]);
+    expect(said('claude')).toEqual(["I read PR #2699's Testing list. Three checks need a live Sentry token."]);
+    for (const f of frames.slice(frames.indexOf(deltas[1]) + 1)) await p.frame(f);
+    expect(said('claude')).toEqual(["I read PR #2699's Testing list. Three checks need a live Sentry token.", 'Tests pass with the recorded fixture. Want me to hand the Sentry check to Terminal?']);
+    expect(document.querySelector('[data-tool="Read"]').textContent).toContain('/apps/merl/agent/lib/robin-sentry.ts');
+    expect(document.querySelector('[data-typing]')).toBeNull();
+  });
+
+  it('AC2 a command the repo does not allow reads as refused, with Hand off to Terminal and Copy command', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    await panel({ frames: recorded() });
+    const card = document.querySelector('[data-refusal]');
+    expect([...card.children].map((e) => e.textContent)).toEqual(["Not allowed by studia-web's settings:", CURL,
+      "Claude here only runs the commands studia-web's .claude/settings.json allows. Desk can't approve other commands from a chat yet.", 'Hand off to TerminalCopy command']);
+    await act(async () => { fireEvent.click(within(card).getByRole('button', { name: 'Copy command' })); });
+    expect(writeText).toHaveBeenCalledWith(CURL);
+    expect(document.querySelectorAll('[data-refusal]').length).toBe(1);
+  });
+
+  it('AC3 Hand off to Terminal hands the session over and turns the panel read-only', async () => {
+    const p = await panel({ frames: recorded() });
+    await act(async () => { fireEvent.click(within(document.querySelector('[data-refusal]')).getByRole('button', { name: 'Hand off to Terminal' })); });
+    expect(calls(p.get)).toEqual([['POST', `/api/sessions/${ID}/handoff`, { target: 'terminal' }]]);
+    expect(document.querySelector('[data-handed-off]').textContent).toBe('Handed off at 10:33. This panel is now read-only.');
+    expect(screen.queryByRole('textbox', { name: 'Message to Claude' })).toBeNull();
+  });
+
+  it('AC3 when Terminal does not open, says so and the conversation stays', async () => {
+    await panel({ get: talk({ handoff: 502 }) });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Hand off ↗' })); });
+    expect(screen.getByRole('alert').textContent).toBe("Terminal didn't open, so the conversation stays here. Try again.");
+    expect(screen.getByRole('textbox', { name: 'Message to Claude' })).toBeTruthy();
+  });
+
+  it('AC5 ⌘. interrupts the turn and gives the composer back', async () => {
+    const p = await panel();
+    await p.frame({ type: 'state', state: 'running', exit: null, handedOffAt: null });
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message to Claude' }), { target: { value: 'Use the fixture' } });
+    expect(screen.getByRole('button', { name: 'Send' }).disabled).toBe(true);
+    await act(async () => { fireEvent.keyDown(window, { key: '.', metaKey: true }); });
+    expect(calls(p.get)).toEqual([['POST', `/api/sessions/${ID}/interrupt`, {}]]);
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+    await act(async () => { fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message to Claude' }), { key: 'Enter', metaKey: true }); });
+    expect(calls(p.get).at(-1)).toEqual(['POST', `/api/sessions/${ID}/messages`, { text: 'Use the fixture' }]);
+  });
+
+  it('AC6 while Claude starts, says where and on which subscription, with Cancel start', async () => {
+    const go = vi.fn();
+    const p = await panel({ item: { ...ITEM, state: 'starting' }, go });
+    expect(screen.getByRole('status').textContent).toBe('Starting Claude in studia-web… (ops@studia.example)');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Cancel start' })); });
+    expect(calls(p.get)).toEqual([['DELETE', `/api/sessions/${ID}`, null]]);
+    expect(go).toHaveBeenCalledWith('/conversations');
+  });
+
+  it('AC7 Claude exiting 1 shows its stderr tail as written, with Start again and Open in Terminal', async () => {
+    const p = await panel();
+    const exit = { code: 1, stderr: 'Error: 529 overloaded_error\nAPI Error: Overloaded' };
+    await p.frame({ type: 'state', state: 'exited', exit, handedOffAt: null });
+    const box = document.querySelector('[data-exited]');
+    expect(box.firstChild.textContent).toBe('Claude stopped unexpectedly (exit 1). Last message:');
+    expect(box.querySelector('pre').textContent).toBe(exit.stderr);
+    fireEvent.click(within(box).getByRole('button', { name: 'Start again' }));
+    expect(p.go).toHaveBeenCalledWith('/conversations/start/studia__studia-web/SV-3844');
+    await act(async () => { fireEvent.click(within(box).getByRole('button', { name: 'Open in Terminal' })); });
+    expect(calls(p.get).at(-1)).toEqual(['POST', `/api/sessions/${ID}/handoff`, { target: 'terminal' }]);
+  });
+
+  it('AC8 a lost connection says the server restarted, with Reconnect and Open in Terminal', async () => {
+    const p = await panel({ frames: recorded() });
+    await p.drop();
+    const box = document.querySelector('[data-lost]');
+    expect(box.firstChild.textContent).toBe("Desk's server restarted, so this view lost the live connection. The session itself may still be running.");
+    expect(within(box).getAllByRole('button').map((b) => b.textContent)).toEqual(['Reconnect', 'Open in Terminal']);
+    expect([p.list.length, p.list[0].closed]).toEqual([1, true]);
+    fireEvent.click(within(box).getByRole('button', { name: 'Reconnect' }));
+    expect(p.list.length).toBe(2);
+    await p.emit('backfill', { item: { ...ITEM, turns: 1 }, quotes: QUOTES, frames: [] });
+    expect(document.querySelector('[data-lost]')).toBeNull();
+    expect(screen.getByText("Desk's server restarted since the earlier messages, so they aren't shown here. Claude still has them.")).toBeTruthy();
   });
 });
 
