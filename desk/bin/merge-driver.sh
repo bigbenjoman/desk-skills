@@ -1477,8 +1477,10 @@ dependabot_prs(){
   row=$(dependabot_row)
   # At none no Dependabot PR is tried, so no ask the driver raised still stands.
   if [ "$row" = none ]; then dependabot_drop_asks "  "; return 0; fi
-  raw=$(gh pr list --repo "$REPO" --state open --author app/dependabot --base "$BASE_BRANCH" --limit 100 \
-      --json "number,title,isDraft,baseRefName,$PR_STATE_FIELDS" 2>/dev/null) || return 0
+  # Every author's PRs into the base, filtered to Dependabot's here: --author is a GitHub search
+  # (by_author). gh names a GitHub App's PR author app/<its slug>.
+  raw=$(gh pr list --repo "$REPO" --state open --base "$BASE_BRANCH" --limit "$PR_LIST_LIMIT" \
+      --json "number,title,isDraft,baseRefName,author,$PR_STATE_FIELDS" 2>/dev/null | by_author app/dependabot "$PR_LIST_LIMIT") || return 0
   # With each PR's state, so an unchanged one reuses its verdict (pr_state).
   printf '%s' "$raw" > "$LIST_DEPENDABOT" 2>/dev/null || true
   lines=$(printf '%s' "$raw" | node "$DEPENDABOT" list "$row" 2>/dev/null) || return 0

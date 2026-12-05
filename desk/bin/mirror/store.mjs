@@ -15,10 +15,12 @@
 //   <root>/app-tokens.json         the App's installation tokens, mode 0600 (app-token.mjs)
 //   <root>/<slug>/repo.json        { repo, etag, list_at, list_status, list_pending, snapshot_at,
 //                                    snapshot_cost, snapshot_calls, running, synced_at, page,
-//                                    snapshot_failures, snapshot_failed_since, snapshot_error,
-//                                    backoff_ms, backoff_until }: list_pending while a changed list has
-//                                  not been snapshotted; `page` the snapshot's page size where a 5xx or a
-//                                  timeout cut it (mirror.mjs MIN_PAGE); the snapshot_failures and
+//                                    page_successes, snapshot_failures, snapshot_failed_since,
+//                                    snapshot_error, backoff_ms, backoff_until }: list_pending while a
+//                                  changed list has not been snapshotted; `page` the snapshot's page size
+//                                  where a 5xx or a timeout cut it (mirror.mjs MIN_PAGE), and
+//                                  page_successes the snapshots in a row it has answered since (mirror.mjs
+//                                  PAGE_GROW_AFTER); the snapshot_failures and
 //                                  backoff_* fields while its snapshot is failing (snapshotBackoffMs),
 //                                  gone on the first success
 //   <root>/<slug>/prs.json         { at, prs: { <n>: { value, fetched_at, source, fingerprint } } }
@@ -52,6 +54,12 @@ const SNAPSHOT_FAILING_TELL_MS = 30 * 60 * 1000;
 
 export const mirrorRoot = (env = process.env) => env.DESK_MIRROR_DIR || join(E.deskHome(), 'state', 'github');
 export const repoDir = (slug, root = mirrorRoot()) => join(root, slug);
+// A slug, from a slug or owner/name: the configured repo's, else owner__name.
+export function slugOf(repo) {
+  const s = String(repo);
+  if (!s.includes('/')) return s;
+  try { return E.configuredRepos().find((r) => r.ghRepo === s)?.slug ?? s.replace('/', '__'); } catch { return s.replace('/', '__'); }
+}
 
 const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 export const readMirror = (root = mirrorRoot()) => readJson(join(root, 'mirror.json'));

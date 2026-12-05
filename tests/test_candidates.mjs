@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listCandidates, renderLines, priorityOf, rankOf, leftOut, missingSections, namedFiles, overlapOf, onMain, slotLines, slotCandidatesOn, candidatesJqls, ownAssignee, personOf, CANDIDATES_EVERY_MS, admitCandidatesOn, admitRefusal, admitRun, ADMIT_RETRY_MS } from '../desk/bin/candidates.mjs';
+import { listCandidates, renderLines, priorityOf, rankOf, leftOut, missingSections, namedFiles, overlapOf, onMain, slotLines, slotCandidatesOn, candidatesJqls, ownAssignee, personOf, CANDIDATES_EVERY_MS, admitCandidatesOn, admitRefusal, admitRun, ADMIT_RETRY_MS, defaultReads } from '../desk/bin/candidates.mjs';
 import { admitHead } from '../desk/bin/desk-q.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -265,6 +265,24 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
   t('#1484 the unassigned heading says when only the person\'s own are offered', renderLines(list(readsOf({ issues: [mine('ACME-68', 'Bug', 'P0')], desc: { 'ACME-68': CLEAN } })), { project: 'ACME' })[2], 'no unassigned candidates for a free slot from ACME');
 }
 {
+  // DS-1386: the person's own child of an epic whose feature batch is live, and not in it, is offered
+  // for the free-slot admit, which places it into that batch (intake.mjs admit); one already in it, or
+  // not the person's, is left out as before.
+  const kid = (key, who = ME) => issue(key, 'Task', 'P1', { parent: { key: 'SV-4153' }, ...(who ? { assignee: { accountId: who } } : {}) });
+  t('DS-1386 AC1 the person\'s own child of a live epic is a candidate', leftOut(kid('SV-4159'), { liveEpics: new Set(['SV-4153']) }, { own: true }), null);
+  t('DS-1386 AC2 one already in the feature batch is left out', leftOut(kid('SV-4159'), { queued: new Set(['SV-4159']), liveEpics: new Set(['SV-4153']) }, { own: true }), 'in a batch already');
+  t('DS-1386 AC3 one not the person\'s is left out, as today', leftOut(kid('SV-4170', null), { liveEpics: new Set(['SV-4153']) }), 'a child of epic SV-4153, whose feature batch is running');
+  const issues = [kid('SV-4159'), kid('SV-4161'), kid('SV-4162'), kid('SV-4170', null), kid('SV-4171', 'acct-someone-else')];
+  const got = list(readsOf({ issues, desc: Object.fromEntries(issues.map((x) => [x.key, CLEAN])), liveEpics: ['SV-4153'], queued: ['SV-4162'] }));
+  t('DS-1386 AC1 the person\'s own children not in the batch are offered, naming the epic, with no flag', got.offered.map((c) => [c.key, c.own, c.epic, c.flags]),
+    [['SV-4159', true, 'SV-4153', []], ['SV-4161', true, 'SV-4153', []]]);
+  t('DS-1386 AC2 AC3 the one in the batch and the unassigned one are left out; someone else\'s is never searched', got.left,
+    [{ key: 'SV-4162', why: 'in a batch already' }, { key: 'SV-4170', why: 'a child of epic SV-4153, whose feature batch is running' }]);
+  t('DS-1386 the listing says it joins the epic\'s feature batch', renderLines(got, { project: 'SV' }).find((l) => l.includes('SV-4161')),
+    '  2. SV-4161  P1  Task  SV-4161 summary — joins epic SV-4153\'s feature batch');
+  t('DS-1386 one whose epic has no live batch names no epic', list(readsOf({ issues: [kid('SV-4159')], desc: { 'SV-4159': CLEAN } })).offered.map((c) => c.epic ?? null), [null]);
+}
+{
   // #1501: an open PR naming a candidate's key, by anyone but §1 GitHub handle, leaves it out; the
   // person's own keeps it offered, flagged for the batch to adopt; closed PRs change nothing.
   const issues = [issue('ACME-70', 'Bug', 'P0'), issue('ACME-71', 'Bug', 'P1'), issue('ACME-72', 'Task', 'P1'), mine('ACME-73', 'Task', 'P2'), issue('ACME-74', 'Task', 'P2')];
@@ -380,6 +398,16 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
     t('#1710 a dry run admits nothing and keeps nothing', [dry.calls.admit, dry.lines, dry.kept], [[], ['free slot: would admit ACME-42'], null]);
   }
   {
+    // DS-1386: the supervisor's idle free-slot pass admits the person's own child of a live epic, through
+    // the admit that places it into the epic's feature batch.
+    // The entry listCandidates offers, so the case fails with the child left out or flagged.
+    const S = scratch('candidates-admit-epic-child-');
+    const kid = issue('SV-4159', 'Task', 'P1', { parent: { key: 'SV-4153' }, assignee: { accountId: ME } });
+    const offered = list(readsOf({ issues: [kid], desc: { 'SV-4159': CLEAN }, liveEpics: ['SV-4153'] })).offered;
+    const r = runWith(S, offered);
+    t('DS-1386 AC1 the free-slot pass admits the person\'s own child of a live epic', [r.calls.admit, r.lines], [['SV-4159'], ['free slot: admitted SV-4159']]);
+  }
+  {
     const S = scratch('candidates-admit-off-');
     const off = runWith(S, [cand('ACME-50')], { on: false });
     t('#1710 AC4 with the row off nothing is listed, admitted or kept', [off.lines, off.calls, off.kept], [[], { admit: [], list: 0 }, null]);
@@ -399,6 +427,28 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
   t('no Jira tracker is exit 3, saying why', [r.status, r.stdout.trim()], [3, 'no candidates: config §4 Tracker is not jira, and candidates come from a Jira project']);
   r = spawnSync(process.execPath, [bin, '--bogus'], { encoding: 'utf8', env, cwd: S });
   t('an unknown argument is exit 2', r.status, 2);
+}
+
+// DS-1334 AC3: the real merged-PR reads list by base and state against a recorded gh list and match the
+// key and merge time here, never with a GitHub search; the PRs naming a key are listed once for every key.
+{
+  const S = scratch('candidates-gh-');
+  const log = join(S, 'gh.log');
+  const list = [
+    { number: 1, title: 'fix(x): DS-1 the fix', headRefName: 'fix/DS-1-x', mergedAt: '2026-12-03T10:00:00Z', files: [{ path: 'a.mjs' }] },
+    { number: 2, title: 'feat: DS-10 other', headRefName: 'feat/DS-10', mergedAt: '2026-11-01T10:00:00Z', files: [{ path: 'b.mjs' }] },
+  ];
+  writeFileSync(join(S, 'list.json'), JSON.stringify(list));
+  writeFileSync(join(S, 'gh'), `#!/bin/sh\necho "$*" >> '${log}'\ncase "$*" in *--search*|*--author*) echo 'API rate limit exceeded for search' >&2; exit 1 ;; esac\ncat '${join(S, 'list.json')}'\n`, { mode: 0o755 });
+  const path = process.env.PATH;
+  process.env.PATH = `${S}:${path}`;
+  const reads = defaultReads({ repo: 'acme/widgets', root: S, base: 'main' });
+  t('DS-1334 AC3 a candidate\'s merged PRs are matched to its key here', [reads.mergedPrs('DS-1')?.map((p) => p.number), reads.mergedPrs('DS-10')?.map((p) => p.number)], [[1], [2]]);
+  t('DS-1334 AC3 the recently merged PRs are matched to their merge time here', reads.recent(new Date('2026-12-01T00:00:00Z'))?.map((p) => p.number), [1]);
+  process.env.PATH = path;
+  const calls = readFileSync(log, 'utf8').trim().split('\n');
+  t('DS-1334 AC3 the merged PRs are listed by base and state, once for both keys, with no search',
+    [calls.length, calls.every((c) => /--state merged --base main /.test(c) && !/--search|--author/.test(c))], [2, true]);
 }
 
 process.exit(fails ? 1 : 0);
