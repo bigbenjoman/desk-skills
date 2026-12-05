@@ -2616,6 +2616,23 @@ t('a base-push item for a merged, deleted base asks to recreate it',
   `${bpGone?.need} | ${bpGone?.actions[0][1]}`,
   'feat/x is missing on origin (merged into main, then deleted), and config §3 batch-base-push is "ask", so no pass recreates it: approve it once for this batch | it is only code: the next pass pushes main\'s head back as feat/x, and every later sync in this batch runs without asking');
 t('DS-403 AC1 it has waited since the pass first asked',Math.round((NOW - bp[0]?.since) / 60000), 40);
+// DS-1158 AC2/AC4: green PRs the merge driver holds for the batch's tap are one item, with one action,
+// listing only the heads the approval does not cover (#122's approved head is not asked again).
+put('tap1158', { port: 3858, beat: 1, supervised: true, merge: 'ask', rows: { 'standing-merge': 'tap' },
+  batch: { merge_tap: { since: minsAgo(30), target: 'main', heads: { 121: 'a'.repeat(40), 122: 'b'.repeat(40) } }, approved: { merge: { target: 'main', heads: { 122: 'b'.repeat(40) } } } },
+  tickets: { 'R-1': { state: 'done', lane: 'A' } } });
+const tap = N.collect({ word: 'tap1158' }).items.filter((i) => i.kind === 'approve-batch');
+t('DS-1158 AC2 one approve-batch item for the batch, with one action', tap.map((i) => `${i.t.key.replace(/:[0-9a-f]{8}$/, ':<pin>')} ${i.actions.map((a) => a[0]).join()}`).join('|'), 'approve-batch:<pin> approve');
+t('DS-1158 AC4 it shows the head and target to approve, and not a head already approved', `${/into main/.test(tap[0]?.need)} ${/#121 at aaaaaaaaa/.test(tap[0]?.need)} ${/#122/.test(tap[0]?.need)} ${tap[0]?.shown}`, `true true false main:121@${'a'.repeat(40)}`);
+// The item's key pins what it showed: an approve naming the key read before #121's head moved finds no
+// item and approves nothing, and the item asks again under a new key.
+put('tap1158', { port: 3858, beat: 1, supervised: true, merge: 'ask', rows: { 'standing-merge': 'tap' },
+  batch: { merge_tap: { since: minsAgo(30), target: 'main', heads: { 121: 'c'.repeat(40), 122: 'b'.repeat(40) } }, approved: { merge: { target: 'main', heads: { 122: 'b'.repeat(40) } } } },
+  tickets: { 'R-1': { state: 'done', lane: 'A' } } });
+const stale = N.record({ word: 'tap1158', ticket: tap[0]?.t.key ?? 'none', action: 'approve' });
+const tapAgain = N.collect({ word: 'tap1158' }).items.filter((i) => i.kind === 'approve-batch');
+t('DS-1158 AC4 an approve of the item read before a head moved approves nothing, and one item asks again at the new head',
+  `${stale.ok} ${Object.keys(queueOf('tap1158').approved?.merge?.heads ?? {}).join()} ${tapAgain.length} ${tapAgain[0]?.t.key !== tap[0]?.t.key} ${tapAgain[0]?.shown}`, `false 122 1 true main:121@${'c'.repeat(40)}`);
 const rho2Count = () => N.needsCount(loadRepos().find((r) => r.name === 'rho2')).shown;
 t('DS-403 AC1 desk-q counts it as needing you, since it never lifts by itself', rho2Count(), 1);
 const bpOk = N.record({ word: 'rho2', ticket: 'base-push', action: 'approve' });

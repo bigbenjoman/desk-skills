@@ -269,6 +269,30 @@ requeues it with the run's conclusion.
 any §4 Sentry row, §3b Sentry anomaly rule or §3b Investigations per day is unset, `none` or `0`.
 With §4 Sentry org `none` it is `no`.
 
+### Standing answers
+
+One row per routine action class desk takes: `yes` runs it and lists it under "Taken for you" in the
+check-in digest; `tap` raises one item with one action when it is due, and your approval covers only
+what that item showed; `ask` leaves each one to you; `no` never takes it.
+
+| Key | Capability | Recommended | Your setting |
+|---|---|---|---|
+| `standing-merge` | Merge a batch's green PRs (`yes`, `tap`, `ask` or `no`) | `ask` | `TODO` |
+| `standing-undraft` | Undraft a PR once its self-review is clean at head (`yes`, `ask` or `no`) | `ask` | `TODO` |
+| `standing-base-push` | Push a batch's base branch up to date (`yes`, `tap`, `ask` or `no`) | `ask` | `TODO` |
+| `standing-ci-rerun` | Re-run a cancelled or flaky CI run (`yes`, `ask` or `no`) | `ask` | `TODO` |
+| `standing-upload` | Upload a PR's screenshots through the signed-in browser (`yes`, `ask` or `no`) | `ask` | `TODO` |
+| `standing-prod-deploy` | Deploy to production (`ask` or `no`; `yes` is refused) | `ask` | `TODO` |
+| `standing-prod-migration` | Migrate a production database (`ask` or `no`; `yes` is refused) | `ask` | `TODO` |
+
+Unset, a class reads the rows it read before: merge `autopilot-merge` and `pr-merge-green`, undraft
+`pr-ready`, base push `batch-base-push`, CI rerun `ci-rerun`, upload `pr-images`; a production class
+reads as `ask`. Set, the standing row alone decides its class. `standing-merge` at `tap` (or unset,
+with merging approved for the batch at Stage 3) lets the merge driver run, but it merges a PR only at
+the head and into the target branch your tap approved: a PR whose head moved since is not merged, and
+one item asks again. A production action is never `yes`: at `ask` each run is one you approve, and it
+runs holding the production lease (`merge-lease.mjs prod`), so two never run at once in a repo.
+
 ### Local and shared state
 
 | Key | Capability | Recommended | Your setting |
@@ -368,6 +392,7 @@ These are not oversights. Editing them to `yes` changes nothing; the skills refu
 | Stall sentinel | `shadow` | `TODO` (`off`, `shadow` or `on`: a batch with work ready on every pass for "Stall hours" and no spawn or merge in that time is stalled. The pass logs one diagnosis naming each held ticket's hold and the row behind it, and whether a hold on worker slots disagrees with the workers running. A soft hold (priority, the per-file collision budget, a slot reservation while slots are free) is relaxed once, for the highest ranked ticket it held; a hard one (full worker slots, memory, the usage limit, an unmerged blocker, the test lock, a red base, a question for you) never is. Where that release does not move the batch within two passes, or every hold is hard, you get one push naming the rule and the tickets held, and a line in the check-in digest; the same rule is not pushed again in that stall. At `shadow` the pass logs the release it would make and starts nothing; `off` reads nothing. Each step is logged in `stall-sentinel.jsonl` in the state directory. Unset is `shadow`) |
 | Stall hours | `3` | `TODO` (a number of hours, read by "Stall sentinel": how long a batch may have work ready with no spawn or merge before it counts as stalled. Unset, or anything else, is `3`) |
 | Restart a hung worker | `shadow` | `TODO` (`off`, `shadow` or `on`: a running worker that has written nothing but waiting (heartbeats, wait calls), and made no stage change, commit or push, for twice its progress deadline, with no test run queued or running inside its deadline, reads as hung. At `on` the pass stops it, parks it as wedged and requeues it, so its next session resumes at the stage it hung at (from Stage 3 on; before it, at Stage 0), once per head commit, and never while its processes cannot be read or one survives the stop; hung again at the same head, it is not restarted twice and its NOT PROGRESSING line goes to you, naming the earlier restart, and the check-in digest lists each restart. At `shadow` the pass only says, once per hang, that it would restart it, and leaves it running; `off` reads nothing. Each step is logged in `stall-restart.jsonl` in the state directory, to read against the session's log before setting `on`. Unset is `shadow`) |
+| Ask gate | `shadow` | `TODO` (`off`, `shadow` or `on`: whether a worker's park is yours is read from what its step can do, not from words in its question. A park naming a capability only you exercise (`AUTOPILOT_PARK_CAPABILITY`: an ask category, a production migration, a deploy, an IAM role or third-party registration, a sign-off, a credential you hold), or a paid call (`AUTOPILOT_PARK_USD`) over the repo's per-call limit or past what is left of its monthly budget this month (both from the spend rows and ledger of `desk/bin/desk-spend.mjs`), is yours; a park with none of those fields is read from its words as before. At `shadow`, and for now at `on`, the pass routes every park as before and logs one line per park in `ask-gate.jsonl` in the state directory, with both results (`desk/bin/ask-gate.mjs`); `off` reads nothing. Unset is `shadow`) |
 | Shadow review of cloud PRs | `on` | `TODO` (`on`, or `off`: at `on` every cloud PR whose verdict the pass takes is also reviewed locally, at the same head, with desk-review and its codex cross-check, unless that cloud verdict is cross-vendor already. The merge driver holds the PR, and the pass lists it as held rather than READY TO MERGE, until that review is logged, and while it has a P0 or P1 the cloud review missed. A PR merged before then is still reviewed, and a P0 or P1 it finds is logged as a missed hold and filed once as a follow-up in the tracker, naming its file:line and linking the PR by its full URL, under §3 jira-create (gh-issue-create where §4 Tracker is `none`) at `yes`; at any other value it goes on needs-you once. `off` enrolls no new cloud PR. Unset is `on`) |
 
 Worker concurrency, the memory ceiling and the test worker cap are about the computer more than the
