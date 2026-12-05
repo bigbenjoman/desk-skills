@@ -373,9 +373,19 @@ const waitedText = (w, at) =>
 // key names the spell's first failed head (`spell`): a later head that fails with no pass between keeps it.
 export function releasePush({ dir = maintDir(), src = releaseSource() } = {}) {
   const n = readRelease(dir).notified;
-  if (!n?.sha || !n.text || n.by !== selfSlug() || !src || !existsSync(src)) return [];
-  const head = run('git', ['-C', src, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/main']).out;
-  return head === n.sha ? [{ key: `release-failed-${n.spell ?? n.sha}`, text: n.text }] : [];
+  if (!n?.text || n.by !== selfSlug()) return [];
+  const { failed } = releaseState({ dir, src });
+  return failed ? [{ key: `release-failed-${failed.spell ?? failed.sha}`, text: failed.text }] : [];
+}
+
+// origin/main's head in the checkout the release fetches (releaseSource), and release.json's notice of
+// main's failed check while origin/main is still at the commit it names: { head, failed }, each null
+// where there is none. The Health screen's desk row reads it as releasePush does.
+export function releaseState({ dir = maintDir(), src = releaseSource() } = {}) {
+  const r = src && existsSync(src) ? run('git', ['-C', src, 'rev-parse', '--verify', '-q', 'refs/remotes/origin/main']) : null;
+  const head = r?.ok && r.out ? r.out : null;
+  const n = readRelease(dir).notified;
+  return { head, failed: n?.sha && head === n.sha ? n : null };
 }
 
 // One step of the auto-release. -> {lines}
@@ -418,6 +428,13 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
     // A head that has not passed leaves the newest commit before it that has, if any, to install.
     let to = head;
     let why = '';
+    // A check re-run to green on the head it notified a failure for ends that notice, before any wait
+    // or pin below can keep the head uninstalled: releaseState, and the Health screen's desk row, read
+    // it as main's check having failed.
+    if (c.state === 'success' && s.notified?.sha === head) {
+      delete s.notified;
+      save();
+    }
     if (c.state !== 'success') {
       const failed = c.state === 'failure';
       const p = newestPassed(git, src, base, head);

@@ -65,7 +65,7 @@ export function repoSettings(slug, root = E.deskConfigRoot()) {
   if (!existsSync(join(root, 'repos', slug, 'config.md'))) {
     return { slug, name, error: `Can't read ${name}'s desk setup (desk-config.md missing). Run /desk-setup to create it.` };
   }
-  const perm = (id) => E.repoPermission(slug, id, root);
+  const perm = (id) => E.repoPermissionOrUnset(slug, id, root);
   const rows = REPO_ROWS.map((r) => {
     const values = r.list ? (E.repoConfigValues(slug, r.id, root) ?? []) : null;
     const raw = r.list ? (values.length ? values.join(', ') : null)

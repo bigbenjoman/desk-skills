@@ -89,6 +89,10 @@
 // desk-q-model.mjs prVerdictJson's; GET …/<KEY>/pr/jobs/<id>/log is the last 40 lines of one of its checks' job logs.
 // GET …/<KEY>/jira is the ticket as Jira has it now (desk-ui-jira.mjs), read with desk-jira in the repo's
 // checkout and cached for 30 s, its HTML sanitised here; or why it can't be (no Jira site, a refused token).
+// GET …/<KEY>/cost is its rounds in the token log (token-log.mjs ticketRounds), for the Cost tab.
+//
+// Usage & costs: GET /api/costs?days=7|14&repo=<slug> is { tokens, infra }: the token log's window
+// (token-log.mjs tokensView, each top ticket's `open` saying whether its ticket page resolves) and this month's charges (desk-q-model.mjs billsJson), both read from disk.
 //
 // The Repos screen: GET /api/repos is { repos, no_batch, not_set_up }: desk-q's home view's rows with
 // --all, the repos set up with no batch, and each folder under the config root's repos/ with no config.md
@@ -105,6 +109,12 @@
 // recorded ({ at, batch, key, action, line }, at most MAX_RECORDED, newest last).
 // ?settle=1 first checks GitHub, then, while it answers, runs the settling list: at most once a
 // minute, and a request while one runs gets that one's answer.
+//
+// Health and Decisions (desk-ui-health.mjs), both read from what the passes recorded, running nothing:
+//   GET /api/health                 { at, rows, failing, moving, total }: each check's row from every
+//                                   repo's newest health.json, then desk's own row
+//   GET /api/decisions?since=<ISO>  { since, checkin, items }: the calls taken since `since`, else since
+//                                   the latest check-in, newest first; a `since` that is no ISO time is 400
 //
 // First run: GET /api/setup is { installed, checkout, repos, found }: whether desk's commands are
 // installed, the checkout install.sh last ran from (~-relative), how many repos are configured, and,
@@ -231,6 +241,9 @@ const VERB = /^[A-Za-z][A-Za-z0-9-]{0,39}$/;
 // How recent a put-off undo-not-now takes back: the Inbox's toast offers it for 10 s.
 const UNDO_MS = 2 * 60 * 1000;
 const RECORDED_MS = 6 * 60 * 60 * 1000;
+// A date and time with its zone, as toISOString writes one; anything Date.parse cannot read is refused too.
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/;
+const ISO_TIME = { test: (s) => ISO.test(s) && Number.isFinite(Date.parse(s)) };
 const MAX_RECORDED = 200;
 // Taken with an argument of their own that this route does not send: their own routes add them.
 const NOT_HERE = new Set(['override', 'move']);
@@ -257,7 +270,7 @@ const grantsBatch = (item, action) => item.kind === 'base-push' && action === 'a
 // 'ask' where a batch grant would let them, 'off' where the config never does.
 // `why` is the config's reason, as mergeGrant gives it.
 function mergeGrantState(r) {
-  const perm = (id) => E.repoPermission(r.slug, id);
+  const perm = (id) => E.repoPermissionOrUnset(r.slug, id);
   const now = E.mergeGrant(r.q, perm);
   if (now.by) return { state: now.by, why: now.why };
   return { state: E.mergeGrant({ ...r.q, approved: { ...(r.q?.approved ?? {}), merge: true } }, perm).by ? 'ask' : 'off', why: now.why };
@@ -1162,6 +1175,18 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     } catch (e) { console.error(`desk-ui: inbox: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
+  // GET /api/health and GET /api/decisions[?since=<ISO>].
+  async function healthRead(res, path, query) {
+    const since = query.get('since');
+    if (since !== null && !ISO_TIME.test(since)) return refuse(res, 400, 'since', 'since is an ISO time, as 2026-11-28T08:00:00.000Z.');
+    try {
+      const H = await import('./desk-ui-health.mjs');
+      const { all } = await loadAll();
+      const now = clock();
+      return send(res, 200, path === '/api/health' ? H.healthJson(all, { now }) : H.decisionsJson(all, { since: since && new Date(since).toISOString(), now }));
+    } catch (e) { console.error(`desk-ui: ${path.slice(5)}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+  }
+
   // A JSON object body with no query, holding only the fields `allowed` names (any, with `allowed`
   // null): -> the object, or null once refused.
   async function jsonOnly(req, res, query, allowed, max = MAX_BODY) {
@@ -1412,6 +1437,46 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return passes.length ? new Date(Math.min(...passes)).toISOString() : null;
   };
 
+  // GET /api/costs?days=7|14&repo=<slug>: Usage & costs' tokens, from the token log for the `days`
+  // 24-hour days to now (token-log.mjs tokensView, the window phase0-report --days reads), for one repo
+  // or all; and `infra`, the Bills tab's charges from the cost cache (desk-q-model.mjs billsJson).
+  async function costsRead(res, params) {
+    const days = Number(params.get('days') ?? 14);
+    if (![7, 14].includes(days)) return refuse(res, 400, 'days', 'days is 7 or 14.');
+    const repo = params.get('repo') || null;
+    if (repo != null && !E.SAFE_ID.test(repo)) return refuse(res, 400, 'repo', 'That is not a repo.');
+    try {
+      const [{ tokensView }, { billsJson }] = await Promise.all([import('./token-log.mjs'), import('./desk-q-model.mjs')]);
+      const now = clock();
+      const tokens = tokensView({ repo, days, now });
+      tokens.top = await withPages(tokens.top);
+      return send(res, 200, { tokens, infra: billsJson({ now }) });
+    } catch (e) { console.error(`desk-ui: costs: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's costs; see the server log."); }
+  }
+
+  // Each top ticket with `open`: whether its ticket page resolves (holding, as ticketRead finds it).
+  // A ticket whose batch was archived, or a snapshot that cannot be read, has none.
+  async function withPages(top) {
+    try {
+      const { all } = await loadAll();
+      return await Promise.all(top.map(async (t) => ({ ...t, open: Boolean((await holding(all, t.repo, t.ticket)).r) })));
+    } catch (e) {
+      console.error(`desk-ui: costs: which tickets have a page: ${e.message}`);
+      return top.map((t) => ({ ...t, open: false }));
+    }
+  }
+
+  // GET /api/repos/<slug>/tickets/<KEY>/cost: the ticket's Cost tab, its rounds in the token log.
+  async function ticketCostRead(res, slugPart, keyPart) {
+    let slug, key;
+    try { slug = decodeURIComponent(slugPart); key = decodeURIComponent(keyPart); } catch { return refuse(res, 400, 'ticket', 'That is not a ticket key.'); }
+    if (!E.SAFE_ID.test(key) || key.includes('..') || !E.SAFE_ID.test(slug)) return refuse(res, 400, 'ticket', 'That is not a ticket key.');
+    try {
+      const { readTokenLog, ticketRounds } = await import('./token-log.mjs');
+      return send(res, 200, { key, ...ticketRounds(readTokenLog(), { repo: slug, ticket: key }) });
+    } catch (e) { console.error(`desk-ui: cost: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's costs; see the server log."); }
+  }
+
   async function workersList(res) {
     try {
       const { Q, all } = await loadAll();
@@ -1560,6 +1625,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (lg) return logRead(res, lg[1], lg[2], new URLSearchParams(query));
       const rd = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/rounds\/(\d{1,6})$/);
       if (rd) return roundRead(res, rd[1], rd[2], rd[3]);
+      const ct = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/cost$/);
+      if (ct) return ticketCostRead(res, ct[1], ct[2]);
+      if (path === '/api/costs') return costsRead(res, new URLSearchParams(query));
       const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?|\/(jira))?$/);
       if (tk?.[5]) return ticketRead(res, tk[1], tk[2], 'jira');
       if (tk) return ticketRead(res, tk[1], tk[2], tk[3], tk[4]);
@@ -1571,6 +1639,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         try { return send(res, 200, setup()); } catch (e) { console.error(`desk-ui: setup: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
       }
       if (path === '/api/inbox') return inbox(res, new URLSearchParams(query));
+      if (path === '/api/health' || path === '/api/decisions') return healthRead(res, path, new URLSearchParams(query));
       if (path === '/api/snapshot') {
         try { return send(res, 200, await snapshot()); } catch (e) { console.error(`desk-ui: snapshot: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
       }

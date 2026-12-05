@@ -82,8 +82,9 @@ const web = await get('/api/settings/repos/studia__studia-web');
 const row = (id) => web.rows.find((r) => r.id === id);
 t('AC1 each row shows its value and meaning', [row('pr-merge-green'), row('pr-ready').value, row('concurrency').meaning, row('worker-budget').value],
   [{ group: 'Autonomy (§3)', id: 'pr-merge-green', label: 'Merge on green', value: 'ask', meaning: 'Desk asks you before each merge.', set: true }, 'yes', 'Up to 30 workers for this repo.', '$25']);
-// Merge on green reads with autopilot-merge, as desk-env mergeGrant does.
-const merge = (green, auto) => S.mergeMeaning(green, (id) => (id === 'pr-merge-green' ? green : auto));
+// Merge on green reads with autopilot-merge, as desk-env mergeGrant does, with standing-merge unset
+// (null, as repoPermissionOrUnset reads it), so the two legacy rows decide.
+const merge = (green, auto) => S.mergeMeaning(green, (id) => (id === 'standing-merge' ? null : id === 'pr-merge-green' ? green : auto));
 t('Merge on green\'s meaning follows mergeGrant: both rows, and a batch\'s Stage 3 approval', [
   merge('yes', 'yes'), merge('yes', 'ask'), merge('ask', 'yes'), merge('ask', 'ask'), merge('yes', 'no'), merge('ask', 'no'), merge('no', 'yes'),
 ], [

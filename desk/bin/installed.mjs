@@ -282,13 +282,14 @@ export function driverArgs(args) {
 // The batch state directories under ~/.desk-autopilot whose merge driver is alive: each repo's standing
 // batch (`batch` null), then its named batches under `batches/<name>/`, after the repo's one driver. A
 // driver is listed once, at the first lock it holds: the repo's one driver holds the repo's lock and
-// points the lock of each batch it merges for.
-function runningDrivers(root) {
+// points the lock of each batch it merges for. Each is { slug, batch, dir, pid, lock }: `lock` names
+// the lock in `dir` it holds, which lockVersion reads.
+export function runningDrivers(root = join(E.HOME, '.desk-autopilot')) {
   const out = [];
   const seen = new Set();
-  const add = (slug, batch, dir, lock) => {
+  const add = (slug, batch, dir, lock = BATCH_LOCK) => {
     const pid = lockPid(dir, lock);
-    if (pid && alive(pid) && !seen.has(pid)) { seen.add(pid); out.push({ slug, batch, dir, pid }); }
+    if (pid && alive(pid) && !seen.has(pid)) { seen.add(pid); out.push({ slug, batch, dir, pid, lock }); }
   };
   for (const slug of existsSync(root) ? readdirSync(root).sort() : []) {
     add(slug, null, join(root, slug), E.REPO_DRIVER_LOCK);

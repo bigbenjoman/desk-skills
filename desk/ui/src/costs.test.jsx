@@ -1,0 +1,179 @@
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { NO_HISTORY, UNKNOWN_TIP, mtok, wall } from './costs.jsx';
+import { json } from './test-server.js';
+import { TicketPage } from './ticket.jsx';
+import { Usage } from './usage.jsx';
+
+// The server's reads as desk-ui.mjs gives them (token-log.mjs ticketRounds and tokensView,
+// desk-q-model.mjs billsJson), for DS-606's two recorded rounds and the cost cache holding 1 to 14 November.
+const SLUG = 'bigbenjoman__desk-skills';
+const SNAP = { at: new Date(2026, 10, 15, 10, 8).toISOString(), repos: [{ id: SLUG, slug: SLUG, name: 'desk-skills', jira_browse: 'https://jira.example.net/browse/' }] };
+const DS606 = { key: 'DS-606', repo: 'desk-skills', state: 'done', group: 'done', title: 'desk-q: the cost screens', pr: null, schedule: [], files: [], behind: [], worker: {} };
+const tokens = (cache_read, cache_write, input, output) => ({ cache_read, cache_write, input, output });
+const round = (n, t, usd, ms, model = 'claude-opus-5-5') => ({ round: n, batch: 'DS-691', session: `s${n}`, caller: 'worker', model, at: '2026-11-14T10:00:00Z',
+  tokens: t, total: t ? t.cache_read + t.cache_write + t.input + t.output : null, hit: t ? t.cache_read / (t.cache_read + t.cache_write + t.input) : null, usd, ms });
+const R1 = tokens(2700000, 220000, 140000, 40000), R2 = tokens(900000, 90000, 70000, 40000);
+const total = (rs) => {
+  const known = rs.filter((r) => r.tokens);
+  const sum = (k) => known.reduce((n, r) => n + r.tokens[k], 0);
+  const t = tokens(sum('cache_read'), sum('cache_write'), sum('input'), sum('output'));
+  return { tokens: t, total: t.cache_read + t.cache_write + t.input + t.output, usd: known.reduce((n, r) => n + r.usd, 0), ms: known.reduce((n, r) => n + r.ms, 0), rounds: rs.length, unknown: rs.length - known.length };
+};
+const COST = (rounds) => ({ key: 'DS-606', rounds, total: total(rounds) });
+
+function openCost(cost) {
+  const get = vi.fn(async (url) => {
+    if (url === `/api/repos/${SLUG}/tickets/DS-606`) return json(DS606);
+    if (url === `/api/repos/${SLUG}/tickets/DS-606/cost`) return json(cost);
+    return json({ error: { code: 'not_found', message: 'No such route.' } }, 404);
+  });
+  render(<TicketPage path="/t/desk-skills/DS-606/cost" go={vi.fn()} snapshot={SNAP} get={get} />);
+  return get;
+}
+
+afterEach(cleanup);
+
+describe('the Cost tab', () => {
+  it('AC3: DS-606 with two recorded rounds reads its totals line and one row per round', async () => {
+    openCost(COST([round(1, R1, 8.2, 6060000), round(2, R2, 3.2, 1980000)]));
+    const totals = await screen.findByRole('group');
+    expect(totals.getAttribute('aria-label')).toBe('Tokens 4.2M (3.6M cache read · 0.31M cache write · 0.21M input · 0.08M output) · Notional $11.40 · Wall 2h 14m');
+    expect(within(totals).getByText('4.2M')).toBeTruthy();
+    expect(within(totals).getByText('$11.40')).toBeTruthy();
+    expect(within(totals).getByText('2h 14m')).toBeTruthy();
+    const rows = document.querySelectorAll('[data-round]');
+    expect([...rows].map((r) => [...r.cells].map((c) => c.textContent))).toEqual([
+      ['Round 1', 'opus', '3.1M', '88%', '$8.20', '1h 41m'],
+      ['Round 2', 'opus', '1.1M', '85%', '$3.20', '33m 00s'],
+    ]);
+    expect(screen.getByRole('button', { name: 'Cost' }).getAttribute('aria-current')).toBe('page');
+  });
+
+  it('AC4: a round whose log has no result line reads unknown, never $0.00, with its tooltip', async () => {
+    openCost(COST([round(1, R1, 8.2, 6060000), round(2, null, null, null)]));
+    const row = await screen.findByText('Round 2');
+    const cells = [...row.closest('tr').cells];
+    expect(cells.map((c) => c.textContent)).toEqual(['Round 2', 'opus', 'unknown', '—', 'unknown', '—']);
+    for (const c of [cells[2], cells[4]]) expect(c.querySelector('[data-unknown]').getAttribute('title')).toBe(UNKNOWN_TIP);
+    expect(document.body.textContent).not.toContain('$0.00');
+    expect(screen.getByText('1 round of 2 ended without a result line, so the totals leave it out.')).toBeTruthy();
+  });
+
+  it('AC4: with every round unknown, the totals read unknown to a screen reader too, never $0.00', async () => {
+    openCost(COST([round(1, null, null, null)]));
+    const totals = await screen.findByRole('group');
+    expect(totals.getAttribute('aria-label')).toBe('Tokens unknown · Notional unknown · Wall unknown');
+    expect(document.body.innerHTML).not.toContain('$0.00');
+  });
+
+  it('a ticket with no round recorded says when one is', async () => {
+    openCost(COST([]));
+    expect((await screen.findByText(/No rounds recorded yet/)).textContent).toBe("No rounds recorded yet. A round's cost is recorded when its worker finishes.");
+  });
+});
+
+// The /api/costs read: the token window for `days` and `repo`, and the bills.
+const DAYS = (n, totals) => Array.from({ length: n + 1 }, (_, i) => {
+  const t = totals[i] ?? tokens(0, 0, 0, 0);
+  const sum = t.cache_read + t.cache_write + t.input + t.output;
+  return { day: `2026-11-${String(15 - n + i).padStart(2, '0')}`, tokens: t, rounds: sum ? 1 : 0, unknown: 0, total: sum, hit: sum ? t.cache_read / (sum - t.output) : null };
+});
+const TOP = [
+  { repo: SLUG, ticket: 'DS-606', rounds: 2, unknown: 0, total: 6100000, usd: 16.2, open: true },
+  { repo: SLUG, ticket: 'DS-676', rounds: 1, unknown: 0, total: 4200000, usd: 11.4, open: true },
+  { repo: SLUG, ticket: 'AIA-219', rounds: 1, unknown: 1, total: null, usd: null, open: false },
+];
+const WINDOW = (days, repo) => ({ empty: false, repo, days, since: '', until: '', top: TOP,
+  total: { tokens: tokens(9000000, 800000, 400000, 100000), total: 10300000, usd: 27.6, ms: 0, rounds: 4, unknown: 1 }, by_day: DAYS(days, { 2: R1, 5: R2 }) });
+const BILLS = { state: 'ok', header: 'Charged $676.23 in November, 1-14 · AWS $441.24 · Vercel $234.99', total: 676.23, month: 'November, 1-14',
+  rows: [{ name: 'default', total: 441.24, note: 'AWS only, no repo in desk', stale: false },
+    { name: 'studia-web', total: 109.6, note: '◌ Vercel last read 12 Nov, 3 days ago', stale: true },
+    { name: 'shared', total: 106.45, note: 'Vercel Pro plan $87.10 · Additional Team Seats $19.35', stale: false }],
+  total_note: 'includes 14 bills from 3 days ago',
+  stale: [{ supplier: 'vercel', figures: 14, days: 3, text: "Vercel hasn't answered since 12 Nov, so 14 figures are 3 days old." }] };
+
+function openUsage({ path = '/usage', empty = false, down = () => false } = {}) {
+  const get = vi.fn(async (url) => {
+    const u = new URL(url, 'http://desk');
+    if (down(u)) throw new TypeError('Failed to fetch');
+    if (u.pathname !== '/api/costs') return json({ error: { code: 'not_found' } }, 404);
+    const days = Number(u.searchParams.get('days'));
+    return json({ tokens: empty ? { ...WINDOW(days, null), empty: true, top: [], total: total([]) } : WINDOW(days, u.searchParams.get('repo')), infra: BILLS });
+  });
+  const go = vi.fn();
+  render(<Usage snapshot={{ ...SNAP, subscriptions: null }} path={path} get={get} go={go} />);
+  return { get, go };
+}
+
+describe('Usage: tokens by day and top tickets', () => {
+  it('AC2: the chart shows the window chosen for one repo, its totals beside it', async () => {
+    const { get } = openUsage();
+    await screen.findByText(/Tokens 10\.3M/);
+    expect(get).toHaveBeenCalledWith('/api/costs?days=14');
+    fireEvent.change(screen.getByLabelText('Repo'), { target: { value: SLUG } });
+    fireEvent.click(screen.getByRole('radio', { name: '7 days' }));
+    expect(get).toHaveBeenLastCalledWith(`/api/costs?days=7&repo=${SLUG}`);
+    expect(await screen.findByText('· last 7 days · desk-skills')).toBeTruthy();
+    expect(document.querySelector('[data-tokens-total]').textContent).toBe('Tokens 10.3M · Notional $27.60 · 4 rounds · 1 unknown, not counted');
+    expect(document.querySelectorAll('[data-chart] [data-day]').length).toBe(8);
+  });
+
+  it('AC5: top tickets by tokens, highest first, with notional and rounds; an unrecorded run reads unknown', async () => {
+    const { go } = openUsage();
+    await screen.findByText('Top tickets by tokens');
+    const rows = [...document.querySelectorAll('[data-top]')].map((r) => [...r.cells].map((c) => c.textContent));
+    expect(rows).toEqual([['DS-606', '6.1M', '$16.20', '2 rounds'], ['DS-676', '4.2M', '$11.40', '1 round'], ['AIA-219', 'unknown', 'unknown', '1 round']]);
+    fireEvent.click(screen.getByText('DS-676'));
+    expect(go).toHaveBeenCalledWith('/t/desk-skills/DS-676');
+    fireEvent.click(screen.getByText('AIA-219'));
+    expect(go).not.toHaveBeenCalledWith('/t/desk-skills/AIA-219');
+  });
+
+  it('a window the server does not answer for shows the error, never the last window\'s figures under its label', async () => {
+    openUsage({ down: (u) => u.searchParams.get('repo') === SLUG });
+    await screen.findByText(/Tokens 10\.3M/);
+    fireEvent.change(screen.getByLabelText('Repo'), { target: { value: SLUG } });
+    expect((await screen.findByRole('alert')).textContent).toBe("The server didn't answer, so costs can't be read.");
+    expect(document.querySelector('[data-tokens-total]')).toBeNull();
+    expect(screen.queryByText('Top tickets by tokens')).toBeNull();
+  });
+
+  it('AC6: with no worker finished since the token log began, the chart says so', async () => {
+    openUsage({ empty: true });
+    expect((await screen.findByText(NO_HISTORY)).textContent).toBe('Token history starts once workers finish. None have since desk was updated.');
+    expect(screen.queryByText('Top tickets by tokens')).toBeNull();
+  });
+});
+
+describe('the Bills tab', () => {
+  it('AC7: the header reads the month\'s charge and each supplier\'s', async () => {
+    openUsage({ path: '/usage/bills' });
+    const head = await screen.findByText(/Charged \$676\.23/);
+    expect(head.closest('[data-bills-header]').textContent).toBe('Charged $676.23 in November, 1-14 · AWS $441.24 · Vercel $234.99');
+    expect([...document.querySelectorAll('[data-bill]')].map((r) => [...r.cells].map((c) => c.textContent))).toEqual([
+      ['default', '$441.24', 'AWS only, no repo in desk'], ['studia-web', '$109.60', '◌ Vercel last read 12 Nov, 3 days ago'],
+      ['shared', '$106.45', 'Vercel Pro plan $87.10 · Additional Team Seats $19.35'], ['total', '$676.23', 'includes 14 bills from 3 days ago']]);
+  });
+
+  it('AC8: a supplier that stopped answering says since when, with no Try again yet', async () => {
+    openUsage({ path: '/usage/bills' });
+    expect((await screen.findByText(/hasn't answered/)).textContent).toBe("Vercel hasn't answered since 12 Nov, so 14 figures are 3 days old.");
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+  });
+
+  it('the tabs move between Usage and Bills', async () => {
+    const { go } = openUsage({ path: '/usage/bills' });
+    await screen.findByText(/Charged \$/);
+    expect(screen.getByRole('button', { name: 'Bills' }).getAttribute('aria-current')).toBe('page');
+    fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
+    expect(go).toHaveBeenCalledWith('/usage');
+  });
+});
+
+describe('the figures', () => {
+  it('tokens in millions as the design writes them, and wall time as worker-cost does', () => {
+    expect([mtok(4200000), mtok(310000), mtok(80000), mtok(9000)]).toEqual(['4.2M', '0.31M', '0.08M', '9,000']);
+    expect([wall(8040000), wall(185000)]).toEqual(['2h 14m', '3m 05s']);
+  });
+});
