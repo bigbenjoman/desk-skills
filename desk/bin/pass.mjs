@@ -5009,6 +5009,12 @@ const availGB = E.availableGiB();
 // memory does, whatever avail reads. AUTOPILOT_MIN_AVAIL_GB=0 turns this off with the rest of the gate,
 // and so does the mem lease kind set off (desk-env lease mode mem), which restores the avail ladder alone.
 const MEM_MODE = (() => { try { return kindMode('mem', LEASE_ENV).mode; } catch { return null; } })();
+// A lease-kinds row the machine profile check cannot read is named as the pass starts.
+{
+  let said = null;
+  try { said = kindMode('mem', LEASE_ENV).problem; } catch { /* unread: nothing to name */ }
+  if (said) sayWait('rerun', `${said} (machine profile)`);
+}
 const HARM_HELD = MIN_AVAIL_GB > 0 && MEM_MODE !== 'off' ? E.harmHold(STATE) : [];
 // TMPFS-HIGH is what /tmp holds now: the pass clears the regenerable caches in it, and the signal holds
 // only while /tmp is still over its line, with a needs-you ask naming what is left.

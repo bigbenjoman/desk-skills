@@ -3799,7 +3799,10 @@ try {
     JSON.stringify({ at: new Date().toISOString(), event: 'refuse', kind: 'port', key: '3206', units: 1 }),
   ].join('\n')}\n`);
   const clash = dir('clash'); clashLog(clash);
-  const clashNotes = noteBlock(run(clash));
+  // Every kind on trial: with no lease-kinds row every kind is on (DS-919), so the trial is a row.
+  const allShadow = join(L.T, 'machine-all-shadow.md');
+  writeFileSync(allShadow, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| lease-kinds | `port=shadow,slot=shadow,preview-build=shadow,merge=shadow,mem=shadow` | x |\n');
+  const clashNotes = noteBlock(run(clash, { env: { DESK_MACHINE: allShadow } }));
   const hhmm = (h) => new Date(T0 - h * 3600_000).toTimeString().slice(0, 5);
   const ends = (() => { const d = new Date(Date.now() + 5 * DAY * 1000); return `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()]} ${d.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()]}`; })();
   const leaseNote = (ls) => ls.flatMap((l, i) => (/^(note| {4}) {4}leases +/.test(l) ? [[l.replace(/^(note| {4}) {4}leases +/, ''), ls[i + 1].trim()].join(' / ')] : []));
@@ -3808,7 +3811,7 @@ try {
     [`2 clashes today: DS-806 was given port 3204 while DS-796 held it, at ${hhmm(2)}. / Leases are on trial, so it went through. The trial ends ${ends}.`,
       `1 clash today: DS-1's test run was given a heavy slot while DS-2's test run held it, at ${hhmm(3)}. / Leases are on trial, so it went through. The trial ends ${ends}.`].join('\n'));
   const portOn = join(L.T, 'machine-port-on.md');
-  writeFileSync(portOn, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| lease-kinds | `port=on` | x |\n');
+  writeFileSync(portOn, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| lease-kinds | `port=on,slot=shadow` | x |\n');
   t('DS-959 AC6 a kind that is on shows no note for its clashes or refusals, while a kind on trial still does',
     leaseNote(noteBlock(run(clash, { env: { DESK_MACHINE: portOn } }))).map((n) => n.split(' was given ')[1].split(' while ')[0]).join(), 'a heavy slot');
 
