@@ -3387,8 +3387,9 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   // A not-now or waiting on an item tickets wait behind names who owns it, as its text. An answer or
   // resume of "not now" puts a park off too, with no owner, so it is refused the same way, but only
   // where answer.mjs would put one off: a parked, unheld ticket with a question. A PR's answer or
-  // resume, a session's handback, and a worktree, triage or held item's answer put nothing off.
-  const viaAnswer = ['answer', 'resume'].includes(verb) && item.kind !== 'session' && item.kind !== 'pr'
+  // resume, a session's resume (its handback), and a worktree, triage or held item's answer put nothing
+  // off. A session item's answer goes to answer.mjs as any park's does, so it is checked.
+  const viaAnswer = ['answer', 'resume'].includes(verb) && !(item.kind === 'session' && verb === 'resume') && item.kind !== 'pr'
     && x.t.state === 'parked' && !!x.t.park?.question && !isHeld(x.t);
   const notNowAnswer = viaAnswer && NOT_NOW.test(text);
   const owner = notNowAnswer ? null : ownerOf(text);

@@ -4111,6 +4111,15 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-1112 AC1 a worktree item\'s resume starting "not now", with a ticket held behind it, is not refused for an owner',
     `${wtItem?.kind} ${/names who owns it/.test(wtResumed.line)}`, 'worktree false');
 
+  // A session item's answer goes to answer.mjs as any park's does, which puts it off on "not now", so
+  // with a ticket held behind it one with no owner is refused. Only its resume (a handback) is exempt.
+  put('ds1112s', { port: 4661, beat: 1, supervised: true, tickets: { 'S-1': parked('A', 30, VPL), 'H-1': behind('H-1', 'S-1') } });
+  N.record({ word: 'ds1112s', ticket: 'S-1', action: 'resume', text: 'Approved, go ahead and build it' });
+  const sItem = N.collect({ word: 'ds1112s' }).items.find((i) => i.t.key === 'S-1');
+  const sAnswered = N.record({ word: 'ds1112s', ticket: 'S-1', action: 'answer', text: 'not now' });
+  t('DS-1112 AC1 a session item\'s answer of "not now", with a ticket held behind it, is refused naming the 1',
+    `${sItem?.kind} ${sAnswered.ok} ${sAnswered.line.includes('it holds 1 ticket, so putting it off names who owns it')} ${registerOf('ds1112s').includes('S-1')}`, 'session false true false');
+
   put('ds600b', { port: 4651, beat: 1, supervised: true, tickets: { 'O-1': parked('A', 300, 'Older question?'), 'P-1': parked('A', 60, 'Which price?'), 'H-1': behind('H-1', 'P-1') } });
   const off3 = N.record({ word: 'ds600b', ticket: 'P-1', action: 'not-now', text: 'Ben Lavender' });
   const b = N.collect({ word: 'ds600b' });
