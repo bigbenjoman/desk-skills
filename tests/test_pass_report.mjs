@@ -263,7 +263,7 @@ const vsnap = (tickets, fields = {}) => {
   const pb = vsnap([{ key: 'S-7', state: 'parked', lane: 'A', park: { question: 'PRODUCTION BROKEN: checkout is down', clears_when: { kind: 'run-completed', run: 9 } } }]);
   t('DS-852 a production-broken park on a run is still pushed', j(decideVerdict(pb).filter((a) => a.type === 'push')),
     j([{ type: 'push', push: { key: 'urgent:o__r:S-7', text: 'S-7: PRODUCTION BROKEN: checkout is down' } }]));
-  // DS-209: an expedited ticket's park is pushed at once too, whatever it asks; one not expedited is not.
+  // An expedited ticket's park is pushed at once too, whatever it asks; one not expedited is not.
   const ex = vsnap([{ key: 'X-1', state: 'parked', lane: 'A', expedited: true, park: { question: 'which copy?' } },
     { key: 'N-1', state: 'parked', lane: 'A', park: { question: 'which copy?' } }]);
   t('DS-209 AC4 an expedited ticket\'s park is pushed at once, and a plain one is left for the digest', j(decideVerdict(ex).filter((a) => a.type === 'push')),

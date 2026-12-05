@@ -1886,6 +1886,14 @@ check "push AC3: a lane C ticket is not admitted, is handed to the digest as int
 check "push AC3: so are a blocking lint finding, open questions and size XL" \
   '[ "$rc_PB_1$rc_PQ_1$rc_PX_1" = 111111 ] && [ "$(handed PB-1)" = "handed: lint (blocking): no acceptance criteria" ] && [ "$(handed PQ-1)" = "handed: open question(s): which plan tier?" ] && [ "$(handed PX-1)" = "handed: size XL: it needs splitting before a worker takes it" ]'
 check "push AC3: no tick is started for a ticket not admitted" '[ "$(count "$T/wake.calls")" = 0 ]'
+# An expedited ticket a push hands on starts a tick at once, which pushes it (test_supervisor.sh).
+EXPEDITE=expedite config yes; keyrow; mkdir -p "$T/get"
+rec PE-1 C; jq -n '{key: "PE-1", fields: {labels: ["autopilot", "expedite"], summary: "Checkout 500s"}}' > "$T/get/PE-1.json"
+out=$(push PE-1); rc=$?
+for _ in $(seq 1 80); do [ "$(count "$T/wake.calls")" = 1 ] && break; sleep 0.25; done
+check "DS-209 AC1: a push handing on an expedited ticket starts a supervisor tick at once, its lines left for that tick" \
+  '[ $rc -eq 11 ] && [ "$(expd PE-1)" = "handed true Checkout 500s" ] && [ "$(count "$T/wake.calls")" = 1 ] && grep -q "handed PE-1 to the digest: lane C: needs a plan" "$T/state/intake.pushed"'
+: > "$T/wake.calls"; rm -f "$T/state/intake.pushed"; config yes; keyrow
 n=$(count "$T/triage.calls")
 out=$(push PU-1); rc=$?
 check "push AC4: a ticket already in the queue changes nothing, says so, and exits 0" '[ $rc -eq 0 ] && grep -q "^intake: PU-1 is already in batch b1 (triaged): nothing changed$" <<< "$out" && [ "$(count "$T/triage.calls")" = "$n" ]'

@@ -125,6 +125,7 @@ import {
 import {
   pushedAsks,
   raisedOf,
+  urgentPark,
 } from './question-arms.mjs';
 import {
   attachArchive,
@@ -773,10 +774,10 @@ function presentAsks({ list, groups, fresh, pushed, page, push, now }) {
   });
 }
 
-// Pushed at once, outside the check-in times: each parked ticket whose question reads production broken,
-// and each expedited one (`expedited`, config §3b Expedite label), which was declared unable to wait.
+// Pushed at once, outside the check-in times: each urgent park (question-arms.mjs urgentPark), an
+// expedited one marked so.
 export const urgentParks = (parked, slug) => parked
-  .filter((p) => p.expedited || PRODUCTION_BROKEN.test(p.question ?? ''))
+  .filter(urgentPark)
   .map((p) => ({ key: `urgent:${slug}:${p.key}`, text: `${p.key}${p.expedited ? ' (expedited)' : ''}: ${p.question}` }));
 
 // Marks a line of the latest page: the question or decision named by `match`, with `note`, after `trim`
