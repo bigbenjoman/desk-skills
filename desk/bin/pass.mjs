@@ -649,6 +649,7 @@ import {
 import { readLogLines } from './merge-log.mjs';
 import * as MS from './merge-stages.mjs';
 import { childRenames } from './migration-renames.mjs';
+import { shadowRead } from './mirror/shadow.mjs';
 import { launchAttempt } from './model-router-evidence.mjs';
 import {
   followGateHeld,
@@ -8003,10 +8004,16 @@ const prUnread = new Set();
 // as pr_status. `head_at` is when the head commit was committed, as GitHub holds it: desk-q's STARTS
 // counts a Merging row's age from it, so a restart or a migration does not reset it and a new head does.
 function readPrStatus(n) {
-  const raw = sh('gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,url,mergedAt,isDraft,reviewDecision,reviews,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,author,statusCheckRollup,commits,mergeCommit'], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  const args = ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,url,mergedAt,isDraft,reviewDecision,reviews,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,author,statusCheckRollup,commits,mergeCommit'];
+  // A read this pass already made is answered from it (PR_READS), and is not a live read to compare.
+  const live = PR_READS.before('gh', args) === undefined;
+  const raw = sh('gh', args, { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] });
   let v;
   try { v = JSON.parse(raw); } catch { return null; }
   if (!v?.state) return null;
+  // The mirror in shadow (mirror/shadow.mjs): an open PR's live read compared with the mirror's copy
+  // and logged; the status below is still the live read's.
+  if (live) shadowRead({ repo: GH_REPO, n, reader: 'pass', view: v, normalise: normaliseRollup });
   // gh writes a time GitHub has not set as the zero time, 0001-01-01.
   const time = (s) => (s && !s.startsWith('0001-') ? s : null);
   const checks = latestPerCheck(normaliseRollup(v.statusCheckRollup)).map((c) => ({ name: c.name, workflow: c.workflow ?? null, status: c.status, conclusion: c.conclusion, started: time(c.startedAt), completed: time(c.completedAt), runner: c.status !== 'queued', runId: c.runId ?? null, jobId: c.jobId ?? null, ...(c.runId == null && c.description ? { description: c.description.slice(0, 300) } : {}) }));
@@ -10209,6 +10216,7 @@ const handoffHoldOf = (key) => (held === PACE_HELD && spawnable.some((r) => r.ke
 function readMergeAnswer(n) {
   let v;
   try { v = JSON.parse(sh('gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'mergeable,mergeStateStatus'], { tolerant: true, fresh: true, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return null; }
+  shadowRead({ repo: GH_REPO, n, reader: 'pass', view: v });
   return v && typeof v === 'object' ? { mergeable: v.mergeable ?? null, mergeState: v.mergeStateStatus ?? null } : null;
 }
 runPhase({
