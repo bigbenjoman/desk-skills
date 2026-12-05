@@ -30,6 +30,7 @@ import { runItem } from './baseline.mjs';
 import { takesFiles } from './test-scope.mjs';
 import { normaliseRollup, parseStateChecks } from './gate.mjs';
 import { baseGateRed } from './pass/base-gate.mjs';
+import { logTaken } from './standing.mjs';
 
 const BIN = E.runBin();
 const started = new Date().toISOString();
@@ -82,15 +83,16 @@ function finish(extra = {}) {
   }
   if (!failures.length && pr != null && note == null) {
     const repo = E.ghRepo();
-    if (E.permission('pr-ready') === 'yes') {
+    if (E.classPerm('undraft') === 'yes') {
       try {
         execFileSync('gh', ['pr', 'ready', String(pr), '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
         ready = true;
+        try { logTaken(E.stateDir(), 'undraft', E.standingAnswer('undraft'), { what: `undrafted the base's PR #${pr}`, pr }); } catch { /* the log never undoes the undraft */ }
       } catch (e) {
         note = `PR #${pr} could not leave draft (${String(e.stderr ?? e.message).trim().split('\n').pop()}): gh pr ready ${pr} --repo ${repo}`;
       }
     } else {
-      note = `config §3 ${E.permissionKey('pr-ready')} is "${E.permission('pr-ready')}": undraft PR #${pr} yourself (gh pr ready ${pr} --repo ${repo})`;
+      note = `config §3 ${E.classKey('undraft')} is "${E.standingAnswer('undraft').answer}": undraft PR #${pr} yourself (gh pr ready ${pr} --repo ${repo})`;
     }
   }
   const gate = {
@@ -145,6 +147,10 @@ function gate() {
       : s.reason === 'permission' ? `${s.recreate ? `${BASE} is missing on origin (merged into ${SOURCE}, then deleted)` : `${BASE} is ${s.merged} commit(s) behind ${SOURCE}`} and config §3 ${key} is "${perm}", so it was not ${s.recreate ? 'recreated' : 'synced'}${perm === 'ask' ? ': run passes with AUTOPILOT_BASE_PUSH_APPROVED=1' : ''}`
         : `syncing ${BASE}: ${s.why}`);
     return;
+  }
+  // A push the base-push class took is listed under Taken for you where its standing row is yes.
+  if (!s.dry && (s.merged || s.recreated)) {
+    try { logTaken(STATE, 'base-push', E.standingAnswer('base-push'), { what: s.recreated ? `recreated ${BASE} at ${SOURCE}'s head and pushed it` : `merged ${s.merged} commit(s) from ${SOURCE} into ${BASE} and pushed it` }); } catch { /* the log never undoes the push */ }
   }
   sha = git(path, ['rev-parse', 'HEAD']);
   ours = path;
