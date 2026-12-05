@@ -3245,7 +3245,6 @@ function itemJson(i, now) {
     question: i.need, note: i.note || null, behind: i.behind ?? 0, production_broken: !!i.broken, repo_level: !!i.repoLevel,
     pr: Number.isInteger(pr) && pr > 0 ? pr : null,
     approve: approveOf(i.t),
-    ...(i.kind === 'usage' ? { resets_at: usageResetIso(i.r) } : {}),
     ...(i.kind === 'follow' ? { who: i.who } : {}),
     actions: i.actions.map(([action, why, note]) => ({ action, recommended: why != null, why: why ?? null, note: note ?? null, needs_text: needsText(i, action) })),
     contract: i.contract ?? null };
