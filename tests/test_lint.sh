@@ -3,7 +3,7 @@
 # layer: L2
 # Every tracked desk script, one file at a time: `bash -n` on each shell script (by extension or
 # shebang), `node --check` on each .mjs, and, when it is installed, `shellcheck -S warning` on each
-# shell script. DESK_REQUIRE_SHELLCHECK=1 (CI) makes a missing shellcheck a failure. Every suite's CPU
+# shell script. DESK_REQUIRE_SHELLCHECK=1 (CI, and an autopilot worker's run) makes a missing shellcheck a failure. Every suite's CPU
 # budget line names a ticket and stays under the cap.
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"
