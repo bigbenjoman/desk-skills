@@ -185,7 +185,7 @@ function take({ cls, pid, timeout, words, waited = 0, express = null, resumable 
   const t0 = Date.now();
   const sofar = () => waited + Math.round((Date.now() - t0) / 1000);
   const look = headroom(cls, pid, say);
-  const queue = { worktree: worktree(), cmd: commandHash(words), express: !!express, ...(callerClass() === 'repair' ? { priority: 'repair', reorder: priorityMode(E.machineValue) } : {}),
+  const queue = { worktree: worktree(), cmd: commandHash(words), express: !!express, ...(callerClass() === 'repair' ? { priority: 'repair' } : {}),
     ...(resumable ? { resumable } : {}) };
   const placeFields = (at) => (at ? { position: at.position, waiting: at.waiting } : {});
   try {
