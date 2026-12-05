@@ -338,6 +338,16 @@ t('every registered trip has a detector, or names the module that applies it', O
   run(C1, queueOf(...tickets, third));
   t('DS-1327 AC2 a rate already held asks nothing new, and another codex trip is still read', heldOf(C1).map((e) => e.trip), ['codex-dead-seats', 'own-step-error']);
 
+  // One call that is both the newest in a window over the rate and codex's own error: the held rate does not
+  // hide the step failure that cites the same call.
+  const C4 = 'acme__codex_same';
+  const c4 = repo(C4);
+  const tr4 = trialOf(C4);
+  codexLog(c4, 'F-1', [124, 124, 124, 0, 0, 0, 0, 0, 0, 1]);
+  run(C4, queueOf(onTicket(C4, 'F-1', 'codex', {}, tr4.id)));
+  run(C4, queueOf(onTicket(C4, 'F-1', 'codex', {}, tr4.id)));
+  t('DS-1327 a held rate trip does not hide an own-step-error citing the same call', heldOf(C4).map((e) => e.trip).sort(), ['codex-dead-seats', 'own-step-error']);
+
   const C2 = 'acme__codex_ok';
   const c2 = repo(C2);
   const tr2 = trialOf(C2);

@@ -343,7 +343,10 @@ export const RATE_DETECTORS = Object.freeze({
 export function findTrips({ slug, state, queue, states, events, now = Date.now(), registry = REGISTRY }) {
   const byLever = leverStatesIn(events, registry);
   // One record can trip each lever its ticket was on, so a citation is per lever.
-  const cited = new Set(events.filter((e) => e.kind === 'trip' || (e.kind === 'needs_you' && e.reason_code === 'trip_held')).map((e) => `${e.lever}|${e.evidence_file}|${e.evidence_line}`));
+  // A trip event cites its record for every trip; a held one only for the trip type it held, so a held rate
+  // trip does not hide another trip type that cites the same call.
+  const cited = new Set(events.filter((e) => e.kind === 'trip' || (e.kind === 'needs_you' && e.reason_code === 'trip_held')).map((e) => `${e.lever}|${e.kind === 'trip' ? '' : e.trip}|${e.evidence_file}|${e.evidence_line}`));
+  const isCited = (lever, trip, r) => cited.has(`${lever}||${r.file}|${r.line}`) || cited.has(`${lever}|${trip}|${r.file}|${r.line}`);
   const found = [];
   const cache = new Map();
   for (const [lever, reg] of Object.entries(registry)) {
@@ -362,7 +365,7 @@ export function findTrips({ slug, state, queue, states, events, now = Date.now()
       try { r = detect({ state, tickets, trip, cache }); } catch { r = null; }
       // A rate already held for this run of the state is no hit: it would take the lever's one hit each pass
       // and keep the per-ticket trips below from being read.
-      if (r && !cited.has(`${lever}|${r.file}|${r.line}`) && !rateAsked(events, lever, trip.id, s.id)) hit = { lever, trip: trip.id, from: s.state, from_id: s.id, ...r };
+      if (r && !isCited(lever, trip.id, r) && !rateAsked(events, lever, trip.id, s.id)) hit = { lever, trip: trip.id, from: s.state, from_id: s.id, ...r };
     }
     for (const t of hit ? [] : tickets) {
       for (const trip of reg.trips) {
@@ -370,7 +373,7 @@ export function findTrips({ slug, state, queue, states, events, now = Date.now()
         if (!detect) continue;
         let recs = [];
         try { recs = detect({ state, t, queue, lever, trip, now, cache, registry }); } catch { recs = []; }
-        const r = recs.find((x) => !cited.has(`${lever}|${x.file}|${x.line}`));
+        const r = recs.find((x) => !isCited(lever, trip.id, x));
         if (r) { hit = { lever, trip: trip.id, ticket: t.key, from: s.state, from_id: s.id, ...r }; break; }
       }
       if (hit) break;
@@ -403,7 +406,7 @@ export function applyTrips({ slug, name = slug, repo = null, decisionsState = ba
 // A rate trip `trip` on `lever` already held for Ben's call in the run of its state with id `fromId`.
 const rateAsked = (events, lever, trip, fromId) => events.some((y) => y.kind === 'needs_you' && y.reason_code === 'trip_held' && y.lever === lever && y.trip === trip && (y.from_id ?? null) === (fromId ?? null));
 
-const heldCites = (y, lever, file, line) => y.kind === 'needs_you' && y.reason_code === 'trip_held' && y.lever === lever && y.evidence_file === file && y.evidence_line === line;
+const heldCites = (y, lever, trip, file, line) => y.kind === 'needs_you' && y.reason_code === 'trip_held' && y.lever === lever && y.trip === trip && y.evidence_file === file && y.evidence_line === line;
 
 // The events trip `x` writes on the lever log `events` (read under its lock): the trip, then its
 // needs_you where it froze the lever or names an error or a defect. None while the lever is no longer in
@@ -422,7 +425,7 @@ export function tripEvents({ events, name, x, at, registry = REGISTRY }) {
   // Only a confirmed P0 (a blind audit's, which levers-audit.mjs hands in as `audit-p0`) turns a lever off
   // on one event. Any other single trip holds the lever and asks Ben, once for each record it cites.
   if (x.trip !== AUDIT_P0.id) {
-    if (events.some((y) => heldCites(y, x.lever, x.file, x.line))) return [];
+    if (events.some((y) => heldCites(y, x.lever, x.trip, x.file, x.line))) return [];
     // A rate trip cites the newest call in its window, so each new call would ask again: one ask for each
     // run of the state it was read in.
     if (RATE_DETECTORS[x.trip] && rateAsked(events, x.lever, x.trip, x.from_id)) return [];
