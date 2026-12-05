@@ -174,7 +174,7 @@ import { loginEnv, readSubscriptions, repoSubscription, tilde } from './logins.m
 import { loginOf } from './claude-logins.mjs';
 import { claimWorktree } from './claims.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
-import { agentLoaded, launchctl, launchdDomain as domain, loadAgent, platform, unloadAgent } from './run-by.mjs';
+import { agentLoaded, installArgs, launchctl, launchdDomain as domain, loadAgent, platform, supervisorSaid, supervisorState, undoInstall, unloadAgent } from './run-by.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PORT = 4823;
@@ -707,9 +707,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
 
   // One write in the repo's lane: `plan` reads desk's state in its turn and gives { args, shown, at,
-  // extra?, readBack?, changed? } to run `file` with, or { refuse }. The command's exit is the status;
-  // every run is audited. readBack(ran)'s fields join the body; with `changed`, a write that took tells
-  // the change stream at once.
+  // extra?, readBack?, changed? } to run `file` with, { refuse }, or { already } for a write already
+  // made, answered as one that took with nothing run. The command's exit is the status; every run is
+  // audited. readBack(ran)'s fields join the body; with `changed`, a write that took tells the change
+  // stream at once.
   async function runPlanned(res, path, slug, label, file, plan) {
     let done;
     try {
@@ -723,6 +724,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         const repo = (batches.find((r) => r.batch == null) ?? batches[0]).repo;
         const p = await plan({ Q, all, batches, repo });
         if (p.refuse) return p;
+        if (p.already) return { ran: { exit: 0, stdout: '', stderr: '', already: p.already } };
         const ran = await run(join(binDir(), file), p.args, p.at);
         audit(path, [file, ...p.shown], ran.exit, p.extra);
         if (p.changed && ran.exit === 0) feed.changed();
@@ -980,8 +982,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
 
   // POST /api/repos/<slug>/supervisor {on, confirm?}: supervisor.mjs install or uninstall in the repo's
-  // checkout, as desk-q's supervisor on and off run it. Off stops every pass, so it needs the repo's
-  // name typed, checked here against desk's state read in turn.
+  // checkout, as desk-q's supervisor on and off run it: on reads the agent's status first, so one
+  // installed keeps its interval, one loaded is left as it is, and a failed install from none is taken
+  // away (run-by.mjs installArgs, undoInstall). Off stops every pass, so it needs the repo's name typed,
+  // checked here against desk's state read in turn.
   async function setSupervisor(req, res, path, slugPart, query) {
     const body = await jsonOnly(req, res, query, SUPERVISOR_FIELDS);
     if (!body) return;
@@ -991,14 +995,26 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (typeof on !== 'boolean') return refuse(res, 400, 'on', 'on is true or false.');
     if (on && confirm !== undefined) return refuse(res, 400, 'confirm', 'Turning the supervisor on needs no typing.');
     if (!on && (typeof confirm !== 'string' || confirm.length > 200)) return refuse(res, 400, 'confirm', 'confirm is the repo\'s name, as typed.');
-    return runPlanned(res, path, slug, 'supervisor', 'supervisor.mjs', ({ Q, batches, repo }) => {
+    return runPlanned(res, path, slug, 'supervisor', 'supervisor.mjs', async ({ Q, batches, repo }) => {
       if (!on) { const no = typedRefusal(confirm, repo, 'Turning off the supervisor stops every pass'); if (no) return no; }
       const r = batches.find((b) => b.batch == null) ?? batches[0];
       let at;
       try { at = Q.checkoutOf(r, 'run its supervisor'); } catch (e) { return { refuse: [409, 'checkout', e.message] }; }
-      const args = [on ? 'install' : 'uninstall'];
-      return { args, shown: args, changed: true,
-        at: { cwd: at.cwd, env: { ...at.env, DESK_AUTOPILOT_STATE: r.stateDir, DESK_QUEUE: r.queuePath } } };
+      const spot = { cwd: at.cwd, env: { ...at.env, DESK_AUTOPILOT_STATE: r.stateDir, DESK_QUEUE: r.queuePath } };
+      if (!on) return { args: ['uninstall'], shown: ['uninstall'], changed: true, at: spot };
+      const sup = (args) => run(join(binDir(), 'supervisor.mjs'), args, spot);
+      const st = await sup(['status']);
+      const was = supervisorState(() => ({ out: supervisorSaid(st.stdout), err: supervisorSaid(st.stderr).join(' ') || `exited ${st.exit}` }));
+      if (!was.state) return { refuse: [409, 'supervisor', `Could not read ${repo}'s supervisor status: ${was.err}. Nothing changed.`] };
+      if (was.state === 'loaded') return { already: `The supervisor for ${repo} is already on, a pass every ${was.every}s.` };
+      const args = ['install', ...installArgs(was)];
+      return { args, shown: args, changed: true, at: spot,
+        readBack: async (ran) => {
+          if (!undoInstall(was, ran.exit)) return {};
+          const undo = await sup(['uninstall']);
+          audit(path, ['supervisor.mjs', 'uninstall'], undo.exit);
+          return { undone: undo.exit === 0 };
+        } };
     });
   }
 

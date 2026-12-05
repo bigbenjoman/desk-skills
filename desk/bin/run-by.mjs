@@ -128,9 +128,11 @@ export function runBySetting(raw = E.configValue('batches-run-by')) {
 // their `supervisor: ` prefix.  -> { code, out: [line], err }
 export function supervisorRun(sub, args = [], { cwd, env } = {}) {
   const p = spawnSync(process.execPath, [supervisorMjs(), sub, ...args], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  const said = (s) => String(s ?? '').trim().split('\n').filter(Boolean).map((l) => l.replace(/^supervisor: /, ''));
-  return { code: p.status, out: said(p.stdout), err: said(p.stderr).join(' ') || p.error?.message || `exited ${p.status ?? p.signal}` };
+  return { code: p.status, out: supervisorSaid(p.stdout), err: supervisorSaid(p.stderr).join(' ') || p.error?.message || `exited ${p.status ?? p.signal}` };
 }
+
+// supervisor.mjs's output as lines, without their `supervisor: ` prefix.
+export const supervisorSaid = (s) => String(s ?? '').trim().split('\n').filter(Boolean).map((l) => l.replace(/^supervisor: /, ''));
 
 // The agent's state from `supervisor.mjs status`: 'loaded', 'installed' (not loaded) or 'none', its
 // interval, and the log's last line. null, with the error, when status printed no agent line.
@@ -144,12 +146,17 @@ export function supervisorState(run = supervisorRun) {
   return { state: !m ? 'none' : m[2] === 'loaded' ? 'loaded' : 'installed', every: m?.[1] ?? null, last: at < 0 || at === s.out.length - 1 ? null : s.out.at(-1).trim() };
 }
 
-// Install an agent that is not loaded. One already installed keeps its interval: install writes the
-// default otherwise. A failed load can leave a new agent file behind; with none before, it goes again.
-//   -> install's { code, out, err }
+// Install's arguments for an agent in state `was`: one already installed keeps its interval, as install
+// writes the default otherwise.
+export const installArgs = (was) => (/^\d+$/.test(was.every ?? '') ? ['--interval', was.every] : []);
+// Whether an install that exited `code` leaves an agent file to take away: a failed load can leave a new
+// one behind, and with none before, it goes again.
+export const undoInstall = (was, code) => code !== 0 && was.state !== 'installed';
+
+// Install an agent that is not loaded, by installArgs and undoInstall.  -> install's { code, out, err }
 export function turnOn(was, run = supervisorRun) {
-  const s = run('install', /^\d+$/.test(was.every ?? '') ? ['--interval', was.every] : []);
-  if (s.code !== 0 && was.state !== 'installed') run('uninstall');
+  const s = run('install', installArgs(was));
+  if (undoInstall(was, s.code)) run('uninstall');
   return s;
 }
 

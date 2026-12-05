@@ -461,8 +461,23 @@ t('DS-740 AC10 0 workers is set as asked', [w0.status, last()?.argv], [200, ['se
 const sOff = await sup({ on: false, confirm: 'studia-web' });
 t('DS-740 AC12 with studia-web typed it runs supervisor.mjs uninstall in studia-web\'s checkout', [sOff.status, last()?.file, last()?.argv, realpathSync(last()?.cwd ?? T)],
   [200, 'supervisor.mjs', ['uninstall'], realpathSync(SW_ROOT)]);
+// Turning it on reads the agent's status first, as desk-q's supervisor on does (run-by.mjs turnOn).
+const AGENT = (s) => `supervisor: agent: ${s}\nsupervisor: log: none\n`;
+ctl({ status: { stdout: AGENT('not installed') } });
 const sOn = await sup({ on: true });
 t('DS-740 AC13 turning it on runs supervisor.mjs install, with no typing', [sOn.status, last()?.file, last()?.argv], [200, 'supervisor.mjs', ['install']]);
+ctl({ status: { stdout: AGENT('installed (every 600s), not loaded') } });
+t('DS-740 AC13 an agent installed but not loaded keeps its interval', [(await sup({ on: true })).status, last()?.argv], [200, ['install', '--interval', '600']]);
+ctl({ status: { stdout: AGENT('not installed') }, install: { exit: 1, stdout: '', stderr: 'supervisor: launchctl bootstrap failed\n' } });
+const sFail = await sup({ on: true });
+t('DS-740 AC13 an install that fails from no agent takes its agent file away again', [sFail.status, sFail.json?.undone, last()?.argv], [500, true, ['uninstall']]);
+const beforeLoaded = calls().length;
+ctl({ status: { stdout: AGENT('installed (every 180s), loaded') } });
+const sLoaded = await sup({ on: true });
+t('DS-740 AC13 a supervisor already on is left as it is', [sLoaded.status, typeof sLoaded.json?.already, calls().slice(beforeLoaded).map((c) => c.argv[0])], [200, 'string', ['status']]);
+ctl({ status: { stdout: 'nothing useful\n', exit: 1 } });
+t('DS-740 AC13 a status it cannot read is refused, and nothing is installed', [(await sup({ on: true })).status, last()?.argv], [409, ['status']]);
+ctl({});
 const qRead = await call('GET', '/api/repos/acme__studia-web', { headers: { Cookie: auth.Cookie, 'X-Desk-Load': auth['X-Desk-Load'] } });
 t('DS-740 the Queue read names its own batch\'s workers and cap for the stepper', [qRead.status, qRead.json?.controls?.cap, typeof qRead.json?.controls?.workers, typeof qRead.json?.controls?.running], [200, 3, 'number', 'number']);
 t('DS-740 a workers write read with GET is refused', (await call('GET', '/api/repos/acme__studia-web/workers', { headers: { Cookie: auth.Cookie, 'X-Desk-Load': auth['X-Desk-Load'] } })).status, 405);

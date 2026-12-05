@@ -32,9 +32,13 @@ async function open(q = queue(), answer = () => json({ exit: 0, stdout: '', stde
     }
     return json(q);
   });
-  render(<Queue path={`/repos/${q.slug}`} go={vi.fn()} snapshot={{ at: new Date(NOW).toISOString(), repos: [] }} get={get} />);
+  const draw = (at) => <Queue path={`/repos/${q.slug}`} go={vi.fn()} snapshot={{ at: new Date(at).toISOString(), repos: [] }} get={get} />;
+  const { rerender } = render(draw(NOW));
   await screen.findByRole('heading', { name: q.name, level: 1 });
-  return { posts, get };
+  // The queue read again, as a change on the stream makes it.
+  let reads = 0;
+  const reread = () => act(async () => { rerender(draw(NOW + ++reads)); });
+  return { posts, get, reread };
 }
 const rowsIn = (g) => [...document.querySelectorAll(`[data-group="${g}"] [data-row]`)].map((r) => r.dataset.row);
 const rowOf = (key) => document.querySelector(`[data-row="${key}"]`);
@@ -117,16 +121,29 @@ describe('moving a ticket', () => {
   });
 
   it('AC6 ⌥⇧↑ on the focused row sends it to the top, as a drag there would; ⌥⇧↓ to the bottom, ⌥↑ ⌥↓ one place', async () => {
-    const { posts } = await open();
+    const { posts, reread } = await open();
     const keys = [{ shiftKey: true, key: 'ArrowUp' }, { shiftKey: true, key: 'ArrowDown' }, { key: 'ArrowUp' }, { key: 'ArrowDown' }];
+    rowOf('DS-615').focus();
     for (const k of keys) {
-      rowOf('DS-615').focus();
-      await act(async () => { fireEvent.keyDown(rowOf('DS-615'), { altKey: true, ...k }); });
+      // Focused once: a move keeps the row it moved, so each press reaches it.
+      await act(async () => { fireEvent.keyDown(document.activeElement, { altKey: true, ...k }); });
+      expect(document.activeElement).toBe(rowOf('DS-615'));
+      await reread();
     }
     expect(posts.map(([, b]) => b.to)).toEqual([1, 'last', 5, 7]);
     // Without ⌥ the arrows move nothing.
     await act(async () => { fireEvent.keyDown(rowOf('DS-615'), { key: 'ArrowUp', shiftKey: true }); });
     expect(posts.length).toBe(4);
+  });
+
+  it('⌥↓ and ⌥⇧↓ on the last place in the batch move nothing, as ⌥↑ on the first does', async () => {
+    const epic = row('DS-700', 'ready', { pos: 9, batch: 'ds-691' });
+    const { posts } = await open({ ...queue(), rows: [row('DS-660', 'ready', { pos: 1 }), { ...DS615, pos: 2 }, epic] });
+    for (const k of [{ key: 'ArrowDown' }, { shiftKey: true, key: 'ArrowDown' }]) {
+      await act(async () => { fireEvent.keyDown(rowOf('DS-615'), { altKey: true, ...k }); });
+    }
+    await act(async () => { fireEvent.keyDown(rowOf('DS-660'), { altKey: true, key: 'ArrowUp' }); });
+    expect(posts).toEqual([]);
   });
 
   it('AC1 a drag onto the running row at position 1 puts the ticket first', async () => {
@@ -143,6 +160,19 @@ describe('moving a ticket', () => {
     expect(posts).toEqual([]);
     await act(async () => { drag('DS-700', 'DS-640'); });
     expect(posts).toEqual([]);
+  });
+
+  it('a move that took stays drawn where it went, and takes no other move, until the queue reads again', async () => {
+    const { posts, reread } = await open(queue(), () => json({ exit: 0, stdout: '', stderr: '', row: { ...DS615, pos: 1 } }));
+    await act(async () => { drag('DS-615', 'DS-640'); });
+    expect(rowsIn('ready')).toEqual(['DS-615', 'DS-660']);
+    expect(rowOf('DS-615').dataset.moving).toBeUndefined();
+    await act(async () => { fireEvent.keyDown(rowOf('DS-660'), { altKey: true, key: 'ArrowUp' }); });
+    expect(posts.length).toBe(1);
+    await reread();
+    expect(rowsIn('ready')).toEqual(['DS-660', 'DS-615']);
+    await act(async () => { fireEvent.keyDown(rowOf('DS-660'), { altKey: true, key: 'ArrowUp' }); });
+    expect(posts.length).toBe(2);
   });
 
   it('a move down is drawn where queue.mjs puts it, after the row it was dropped on', async () => {

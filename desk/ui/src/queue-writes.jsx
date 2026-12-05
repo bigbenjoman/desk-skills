@@ -4,6 +4,7 @@
 // answers, and goes back to its place when desk refuses it; the others wait for the command's exit.
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from './icons.jsx';
+import { postJson } from './subscription-writes.jsx';
 import { Button, clock, TypedConfirm, WriteButton } from './system.jsx';
 import { plural } from './words.js';
 
@@ -16,21 +17,8 @@ export const MOVED_MS = 4000;
 export const STAGE_MS = 1500;
 export const KEEP_PLACE = 'Running tickets keep their place';
 
-export async function postJson(get, url, body) {
-  try {
-    const r = await get(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    let b = null;
-    try { b = await r.json(); } catch { /* not JSON */ }
-    return { ok: r.ok, status: r.status, body: b };
-  } catch { return { ok: false, status: 0, body: null }; }
-}
-
-// What desk said when it refused: the server's reason, or the command's own words.
-export function refusalOf({ status, body }) {
-  if (!status) return "Desk couldn't reach its server, so nothing changed.";
-  const said = body?.error?.message ?? String(body?.stderr || body?.stdout || '').trim().replace(/^(queue|supervisor): /, '');
-  return said || `desk's command exited ${body?.exit ?? 'with an error'}, and said nothing.`;
-}
+// What desk said when it refused (postJson's message), without the command's own name before it.
+const refusalOf = (res) => res.message.replace(/^(queue|supervisor): /, '');
 
 // Where a move put the ticket, from its row read after it, and why it may still not start sooner.
 export function movedText(key, row) {
@@ -42,8 +30,10 @@ export function movedText(key, row) {
 
 // A move to `to` (a position, or 'last', counted in the batch of `row`, the row moved or dropped on),
 // drawn at once: { pending, note, alert, move, busy }. A refusal puts the row back; one because a pass
-// held the queue lock is tried again RETRIES times first.
-export function useMove(get, id) {
+// held the queue lock is tried again RETRIES times first. One that took stays drawn where it went
+// (`settled`) until the queue's `rows` are read again, or MOVED_MS passes, so the old order and its old
+// places are never shown or moved from in between.
+export function useMove(get, id, rows) {
   const [pending, setPending] = useState(null);
   const [note, setNote] = useState(null);
   const [alert, setAlert] = useState(null);
@@ -52,18 +42,22 @@ export function useMove(get, id) {
   const live = useRef(true);
   useEffect(() => () => { live.current = false; timers.current.forEach(clearTimeout); }, []);
   const later = (fn, ms) => { timers.current.push(setTimeout(fn, ms)); };
+  useEffect(() => { setPending((p) => (p?.settled ? null : p)); }, [rows]);
   const move = async (key, to, row, tries = 0) => {
     setWaiting(false); setAlert(null); setNote(null);
     setPending({ key, to });
     const res = await postJson(get, `/api/repos/${encodeURIComponent(id)}/move`, { key, to, batch: row?.batch ?? null });
     if (!live.current) return;
-    setPending(null);
-    if (res.ok) {
+    if (res.phase === 'done') {
+      const done = { key, to, settled: true };
+      setPending(done);
+      later(() => setPending((p) => (p === done ? null : p)), MOVED_MS);
       const text = movedText(key, res.body?.row);
       setNote(text);
       later(() => setNote((n) => (n === text ? null : n)), MOVED_MS);
       return;
     }
+    setPending(null);
     if (res.body?.lock && tries < RETRIES) {
       setWaiting(true);
       setAlert({ text: `Couldn't move ${key}: a pass holds the queue lock. Trying again in ${RETRY_MS / 1000} s.` });
@@ -113,7 +107,7 @@ export function Workers({ get, id, controls }) {
     setPhase({ kind: 'setting', text: `Setting workers to ${n}…` });
     const res = await postJson(get, `/api/repos/${encodeURIComponent(id)}/workers`, { n });
     if (!live.current) return;
-    if (res.ok) { setPhase({ kind: 'set', text: workersSet({ ...res.body, n }) }); return; }
+    if (res.phase === 'done') { setPhase({ kind: 'set', text: workersSet({ ...res.body, n }) }); return; }
     setStaged(null);
     setPhase({ kind: 'failed', text: `Couldn't set workers to ${n}: ${refusalOf(res)}` });
   };
@@ -176,7 +170,7 @@ export function useSupervisor(get, slug, repo, needsYou, done = () => {}) {
     setPhase({ kind: 'running', text: on ? 'Turning the supervisor on…' : 'Turning the supervisor off…' });
     const res = await postJson(get, `/api/repos/${encodeURIComponent(slug)}/supervisor`, on ? { on } : { on, confirm: typed });
     if (!live.current) return;
-    if (res.ok) { setPhase({ kind: 'done', on, text: on ? 'Supervisor on. The first pass runs within 3 min.' : null }); done(on); return; }
+    if (res.phase === 'done') { setPhase({ kind: 'done', on, text: on ? 'Supervisor on. The first pass runs within 3 min.' : null }); done(on); return; }
     setPhase({ kind: 'failed', text: `Couldn't turn the supervisor ${on ? 'on' : 'off'}: ${refusalOf(res)}` });
   };
   const waiting = needsYou ? ` ${needsYou === 1 ? '1 item already waits' : `${needsYou} items already wait`} for you here.` : '';
