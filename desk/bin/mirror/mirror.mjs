@@ -16,6 +16,8 @@
 //                                           wait for the repo's sequence number to pass <n>: { seq, changed };
 //                                           exit 1 when the timeout (60s) passed first
 //   node mirror.mjs install                 the service (service.mjs); run-by.mjs ensure installs it
+//   node mirror.mjs shadow [--hours <n>]    per gate field, how often the gate's and the pass's live reads
+//                                           disagreed with the mirror over the last n hours (24): shadow.mjs
 // <repo> is a slug (owner__name) or owner/name.
 //
 // Each cycle (a minute), for each repo: one conditional read of its open-PR list, which GitHub answers
@@ -24,7 +26,8 @@
 // repo: no read is fresh until then), every cycle while any PR has a check running, when the list read
 // says it changed (until a snapshot has read that change), and otherwise every SNAPSHOT_IDLE_MS. A
 // snapshot page GitHub fails with a 5xx or a timeout is asked again at half the size, down to MIN_PAGE,
-// and the repo's next snapshot starts at the size this one ended at. A snapshot GitHub fails is not tried
+// and the repo's next snapshot starts at the size this one ended at; after PAGE_GROW_AFTER snapshots in a
+// row succeed at a reduced size without stepping down, the size doubles, up to 100. A snapshot GitHub fails is not tried
 // again for 2, 4, 8, 16, then every 30 minutes (store.mjs snapshotBackoffMs), whatever makes it due. A
 // snapshot that got no HTTP answer at all is tried again the next cycle, with no back-off. A 304 with
 // nothing running and no change waiting for a snapshot counts every
@@ -45,7 +48,7 @@ import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as E from '../desk-env.mjs';
-import { ghCallPath, httpHeader, identityOf, splitHttp } from '../gh-calls.mjs';
+import { ghCallPath, httpHeader, identityOf, readCalls, splitHttp } from '../gh-calls.mjs';
 import { headersOf, readingOf, record as recordBudget } from '../gh-budget.mjs';
 import { readInstalled } from '../installed.mjs';
 import * as S from './store.mjs';
@@ -56,8 +59,9 @@ import { appAuth } from './app-token.mjs';
 export const JITTER_MS = 120 * 1000;
 const PAGE = 100, CONTEXTS = 50, THREADS = 20, REVIEWS = 20, MORE_THREADS = 100;
 // A snapshot page GitHub fails with a 5xx or a timeout (the query took too long) is asked again at half
-// as many PRs, down to MIN_PAGE.
-const MIN_PAGE = 10;
+// as many PRs, down to MIN_PAGE. After PAGE_GROW_AFTER snapshots in a row succeed at a reduced size with
+// no step-down, the next one asks for twice as many, up to PAGE.
+const MIN_PAGE = 10, PAGE_GROW_AFTER = 5;
 const tooHeavy = (a) => a.status >= 500 || (a.json?.errors ?? []).some((e) => /time(d)? ?out/i.test(e.message ?? ''));
 
 const ghRun = (args, env) => spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...(env ? { env } : {}) });
@@ -342,11 +346,24 @@ function cycleRepo({ slug, ghRepo }, ctx) {
   const backingOff = !!repo.backoff_until && now < Date.parse(repo.backoff_until);
   let snapped = false;
   if (due && !backingOff && bucketOpen(ctx, 'graphql')) {
-    const snap = snapshot(owner, name, ctx, repo.page ?? PAGE);
+    const size = repo.page ?? PAGE;
+    const snap = snapshot(owner, name, ctx, size);
     ctx.snapshots.push({ repo: ghRepo, calls: snap.calls ?? 0, cost: snap.cost ?? null, error: snap.error ?? null });
     // The next snapshot starts at the size this one ended at, so a run of failures does not ask for every
     // size again each time.
-    if (snap.page !== (repo.page ?? PAGE)) repo.page = snap.page;
+    if (snap.page !== size) repo.page = snap.page;
+    // A reduced size grows back once it has answered PAGE_GROW_AFTER snapshots in a row; a step-down, or
+    // a failure GitHub answered, starts the count again.
+    if (snap.page !== size || (snap.error && !snap.unanswered)) delete repo.page_successes;
+    else if (!snap.error && size < PAGE) {
+      repo.page_successes = (repo.page_successes ?? 0) + 1;
+      if (repo.page_successes >= PAGE_GROW_AFTER) {
+        const grown = Math.min(PAGE, size * 2);
+        ctx.log(`${ghRepo}: ${repo.page_successes} snapshots in a row answered at ${size} PRs a page, so the next asks for ${grown}`);
+        if (grown === PAGE) delete repo.page; else repo.page = grown;
+        delete repo.page_successes;
+      }
+    }
     if (snap.error) ctx.log(`${ghRepo}: the snapshot failed: ${snap.error}`);
     if (snap.error && !snap.unanswered) {
       const n = (repo.snapshot_failures ?? 0) + 1;
@@ -496,9 +513,6 @@ export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, au
   }
 }
 
-// A slug, from a slug or owner/name.
-const slugOf = (repo) => (String(repo).includes('/') ? (E.configuredRepos().find((r) => r.ghRepo === repo)?.slug ?? String(repo).replace('/', '__')) : String(repo));
-
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
@@ -513,13 +527,13 @@ if (isMain) {
       console.error('mirror: --timeout takes a number of seconds');
       process.exitCode = 2;
     } else if (cmd === 'read' && rest[0] && /^\d+$/.test(rest[1] ?? '')) {
-      const r = await C.read(slugOf(rest[0]), Number(rest[1]), { timeoutMs });
+      const r = await C.read(S.slugOf(rest[0]), Number(rest[1]), { timeoutMs });
       console.log(JSON.stringify(r));
       process.exitCode = r.value ? 0 : 1;
     } else if (cmd === 'touch' && rest[0] && /^\d+$/.test(rest[1] ?? '')) {
-      console.log(JSON.stringify(C.touch(slugOf(rest[0]), Number(rest[1]))));
+      console.log(JSON.stringify(C.touch(S.slugOf(rest[0]), Number(rest[1]))));
     } else if (cmd === 'refresh' && rest[0] && /^\d+$/.test(rest[1] ?? '')) {
-      const r = await C.refresh(slugOf(rest[0]), Number(rest[1]), { timeoutMs });
+      const r = await C.refresh(S.slugOf(rest[0]), Number(rest[1]), { timeoutMs });
       console.log(JSON.stringify(r));
       process.exitCode = r.refreshed ? 0 : 1;
     } else if (cmd === 'status') {
@@ -527,15 +541,20 @@ if (isMain) {
       console.log(JSON.stringify(r));
       process.exitCode = r.running ? 0 : 1;
     } else if (cmd === 'wait' && rest[0] && /^\d+$/.test(flag('--since') ?? '')) {
-      const r = await S.waitChange(slugOf(rest[0]), Number(flag('--since')), { timeoutMs });
+      const r = await S.waitChange(S.slugOf(rest[0]), Number(flag('--since')), { timeoutMs });
       console.log(JSON.stringify(r));
       process.exitCode = r.changed ? 0 : 1;
     } else if (cmd === 'install') {
       const r = install();
       console.log(JSON.stringify(r));
       process.exitCode = r.ok ? 0 : 1;
+    } else if (cmd === 'shadow' && /^\d+(\.\d+)?$/.test(flag('--hours') ?? '24')) {
+      const SH = await import('./shadow.mjs');
+      const to = new Date(), from = new Date(to.getTime() - Number(flag('--hours') ?? 24) * 3600000);
+      const dir = SH.logDir();
+      for (const l of SH.reportLines(readCalls(dir, from, to), { from, to, dir })) console.log(l);
     } else {
-      console.error('usage: mirror.mjs run | read <repo> <pr> [--timeout <s>] | touch <repo> <pr> | refresh <repo> <pr> [--timeout <s>] | status | wait <repo> --since <n> [--timeout <s>] | install');
+      console.error('usage: mirror.mjs run | read <repo> <pr> [--timeout <s>] | touch <repo> <pr> | refresh <repo> <pr> [--timeout <s>] | status | wait <repo> --since <n> [--timeout <s>] | install | shadow [--hours <n>]');
       process.exitCode = 2;
     }
   } catch (e) { console.error(`mirror: ${e.message}`); process.exitCode = 1; }
