@@ -112,6 +112,8 @@ const other = (f, change) => { const q = read(f); change(q); q.version = version
   t('DS-1151 a driver owner write flushed after the pass\'s record yields to it, unnamed', JSON.stringify([late.result.promotion, late.conflicts.length]), '[{"pr":11,"merged":false,"history":[]},0]');
   const both = mergeQueue(b, { promotion: { ...old, owner, pr: 12 } }, { promotion: { ...old, owner, pr: 13 } });
   t('DS-1151 two writers changing the rest of promotion still keep theirs and name it', `${both.result.promotion.pr} ${both.conflicts[0]?.field}`, '13 promotion');
+  const reset = mergeQueue({ promotion: null }, { promotion: { pr: 14, merged: false } }, { promotion: { owner: null } });
+  t('DS-1151 a stale owner clear over a promotion reset to null yields to the pass\'s replacement record', JSON.stringify([reset.result.promotion.pr, reset.conflicts.length]), '[14,0]');
   const tick = mergeQueue({ tickets: { A: { promotion: { a: 1, owner: 1 } } } }, { tickets: { A: { promotion: { a: 2, owner: 1 } } } }, { tickets: { A: { promotion: { a: 1, owner: 2 } } } });
   t('DS-1151 a ticket field of that name merges as before', `${tick.result.tickets.A.promotion.a} ${tick.conflicts[0]?.field}`, '1 promotion');
 }

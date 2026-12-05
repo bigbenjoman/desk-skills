@@ -214,9 +214,10 @@ const LATEST = ['updated_at'];
 // promotion.owner (promotion-owner.mjs). A write that changed only it never outweighs another writer's
 // change to the rest of the field, such as the pass's next promotion record, which is buffered until
 // its flush: the rest lands, keeping the owner write only where the other writer left the owner alone.
+// A field absent or null at base reads as empty, since an owner write there creates `{ owner }` alone.
 const DERIVED = { promotion: 'owner' };
 const objectLike = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
-const onlySub = (b, x, sub) => objectLike(b) && objectLike(x) && same({ ...b, [sub]: undefined }, { ...x, [sub]: undefined });
+const onlySub = (b, x, sub) => (b == null || objectLike(b)) && objectLike(x) && same({ ...b, [sub]: undefined }, { ...x, [sub]: undefined });
 
 // Lays the fields `mine` changed from `base` onto `out` (a copy of `theirs`), one field at a time. A
 // field `theirs` also changed, to another value, keeps theirs and is listed in `conflicts`, but for a
@@ -228,7 +229,7 @@ function mergeFields(base, mine, theirs, out, ticket, conflicts) {
       if (LATEST.includes(f)) { if (String(mine[f] ?? '') > String(theirs[f] ?? '')) out[f] = mine[f]; continue; }
       const sub = ticket === null ? DERIVED[f] : undefined;
       if (sub && onlySub(base[f], theirs[f], sub) && !onlySub(base[f], mine[f], sub)) {
-        if (!objectLike(mine[f]) || !same(base[f][sub], mine[f][sub])) { if (mine[f] === undefined) delete out[f]; else out[f] = mine[f]; continue; }
+        if (!objectLike(mine[f]) || !same(base[f]?.[sub], mine[f][sub])) { if (mine[f] === undefined) delete out[f]; else out[f] = mine[f]; continue; }
         out[f] = { ...mine[f], [sub]: theirs[f][sub] };
         if (out[f][sub] === undefined) delete out[f][sub];
         continue;
