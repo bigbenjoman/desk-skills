@@ -29,7 +29,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, realpathSync, statSync, writeFileSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { REFUSED_EXIT, REFUSED_PREFIX, reserve, settle } from './desk-spend.mjs';
+import { REFUSED_EXIT, REFUSED_PREFIX, repoName, reserve, settle } from './desk-spend.mjs';
 
 // The installed desk code this module belongs to: <release>/ for <release>/bin/host-actions.mjs.
 export const DESK_CODE = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -94,6 +94,8 @@ export const ALWAYS_ASK = Object.freeze(['eval', 'model-comparison', 'content-ge
 export const CALL_CLASSES = Object.freeze(['smoke', ...ALWAYS_ASK]);
 // The purposes a call may have without a live-behaviour criterion on its ticket: a fixture's recording.
 export const FIXTURE_PURPOSES = Object.freeze(['record', 'refresh']);
+// The one other purpose, which only a ticket with a live-behaviour criterion may give.
+export const LIVE_PURPOSE = 'live';
 // The most max_tokens a call may ask for when its ticket names no model.
 export const SMOKE_MAX_TOKENS = 1024;
 const CALL_PARAMS = Object.freeze({ model: 'string', max_tokens: 'integer', purpose: 'string', cents: 'integer' });
@@ -132,8 +134,11 @@ export function liveClauses(criterion) {
 export function paidCallCheck(def, params, { ticket = {}, smokeTier = [] } = {}) {
   if (ALWAYS_ASK.includes(def.class)) return { ask: `host action ${def.id} is a ${def.class} call, which always asks you, whatever the budgets say` };
   if (!def.priced) return { ask: `host action ${def.id} calls a provider with no priced run, which always asks you, whatever the budgets say` };
-  if (!FIXTURE_PURPOSES.includes(params.purpose) && !ticket.live) {
-    return { error: `host action ${def.id} refused: its purpose ${JSON.stringify(params.purpose)} is not recording or refreshing a fixture, and the ticket has no live-behaviour criterion. Replay the recorded fixture (host-${def.id}-<head>.json) instead, or ask again with purpose "record" if none is recorded` };
+  if (!FIXTURE_PURPOSES.includes(params.purpose) && params.purpose !== LIVE_PURPOSE) {
+    return { error: `host action ${def.id} refused: its purpose ${JSON.stringify(params.purpose)} is none of ${[...FIXTURE_PURPOSES, LIVE_PURPOSE].map((p) => `"${p}"`).join(', ')}` };
+  }
+  if (params.purpose === LIVE_PURPOSE && !ticket.live) {
+    return { error: `host action ${def.id} refused: its purpose is "live", and the ticket has no live-behaviour criterion. Replay the recorded fixture (host-${def.id}-<head>.json) instead, or ask again with purpose "record" if none is recorded` };
   }
   const tier = smokeTier.length ? smokeTier.join(', ') : 'none';
   if (!ticket.model && !smokeTier.includes(params.model)) return { error: `host action ${def.id} refused: model ${params.model} is outside config §4 Smoke tier (${tier}), and the ticket names no model` };
@@ -169,8 +174,11 @@ export function spendLedger({ repo, key, ceiling, dir }) {
 // A secret a handler needs: `secrets: { NAME: 'resolve:secretsmanager:<id>' }` in its definition, so the
 // id is desk's own code's and never a worker's parameter. It is resolved only as the handler is about to
 // run (runHandler), into NAME in that one process's environment, and redacted from all it prints.
+// A `{repo}` in the id is the repo's name as the spend rows write it (desk-spend.mjs repoName), so each
+// repo's call resolves its own key; a handler run with no repo named resolves nothing.
 const ENV_NAME = /^[A-Z_][A-Z0-9_]*$/;
-const SECRET_REF = /^resolve:secretsmanager:([A-Za-z0-9/_+=.@:-]{1,512})$/;
+const SECRET_REF = /^resolve:secretsmanager:((?:[A-Za-z0-9/_+=.@:-]|\{repo\}){1,512})$/;
+const REPO_TOKEN = '{repo}';
 const AWS_VARS = ['AWS_PROFILE', 'AWS_REGION', 'AWS_DEFAULT_REGION', 'AWS_CONFIG_FILE', 'AWS_SHARED_CREDENTIALS_FILE', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN'];
 const SECRET_TIMEOUT_MS = 30000;
 
@@ -237,10 +245,47 @@ const headRun = (mode) => (p, { dir, head, repo, base } = {}) => {
   };
 };
 const headTimeout = HEAD_LOCK_WAIT_S * 1000 + HEAD_RUN_LIMIT_MS + 5 * 60 * 1000;
+
+// gateway-broker makes one AI Gateway call with the repo's own test key (gateway-broker.mjs), so a
+// worker can record a model fixture without holding a key. Its input is a JSON file the worker
+// committed, read here from the repo's git objects at the head the pass read, never from the worktree.
+const BROKER = join(DESK_CODE, 'bin', 'gateway-broker.mjs');
+export const BROKER_INPUT_MAX = 256 * 1024;
+const PATH_PART = /^[A-Za-z0-9_@+][A-Za-z0-9._@+-]*$/;
+export const brokerInputPath = (p) => String(p ?? '').split('/').every((s) => PATH_PART.test(s) && s !== '.' && s !== '..');
+function brokerRun(p, { dir, head, repo } = {}) {
+  if (!/^[0-9a-f]{40}$/.test(String(head ?? ''))) throw new Error('it was given no head commit');
+  if (!repo) throw new Error('it was given no repo');
+  if (!brokerInputPath(p.input)) throw new Error(`its input ${JSON.stringify(p.input)} is not a file path inside the repo`);
+  const r = spawnSync('git', ['-C', repo, 'cat-file', 'blob', `${head}:${p.input}`], { maxBuffer: BROKER_INPUT_MAX, stdio: ['ignore', 'pipe', 'ignore'] });
+  if (r.error?.code === 'ENOBUFS') throw new Error(`its input ${p.input} is over ${BROKER_INPUT_MAX} bytes`);
+  if (r.error || r.status !== 0) throw new Error(`its input ${p.input} is not a file committed at ${head.slice(0, 9)}`);
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, 'input.json');
+  writeFileSync(file, r.stdout);
+  return {
+    bin: 'node',
+    args: [BROKER, '--model', p.model, '--max-tokens', String(p.max_tokens), '--cents', String(p.cents), '--input', file],
+    // The ledger the call settles in is the one the pass reserved in.
+    env: process.env.DESK_SPEND_DIR ? { DESK_SPEND_DIR: process.env.DESK_SPEND_DIR } : {},
+  };
+}
+export const GATEWAY_BROKER = Object.freeze({
+  id: 'gateway-broker', capability: 'capped-call', class: 'smoke', priced: true, bins: ['node'],
+  params: {
+    model: { type: 'string', max: 200 }, max_tokens: { type: 'integer', min: 1, max: 32000 }, purpose: { type: 'string', max: 20 },
+    cents: { type: 'integer', min: 1, max: 1000 }, input: { type: 'string', max: 300 },
+  },
+  secrets: { AI_GATEWAY_API_KEY: 'resolve:secretsmanager:desk/gateway-test-key/{repo}' },
+  timeoutMs: 5 * 60 * 1000,
+  run: brokerRun,
+});
+
 const SHIPPED = [
   { id: 'compare-pass', capability: 'read', bins: ['node'], params: {}, timeoutMs: headTimeout, run: headRun('compare-pass') },
   { id: 'replay', capability: 'read', bins: ['node'], params: { suite: { type: 'string', max: 100 } }, timeoutMs: headTimeout, run: headRun('replay') },
   { id: 'cpu-profile', capability: 'read', bins: ['node'], params: { suite: { type: 'string', max: 100 } }, timeoutMs: headTimeout, run: headRun('cpu-profile') },
+  GATEWAY_BROKER,
 ];
 // DESK_HOST_ACTIONS_REGISTRY, set only by desk's tests, names a module whose `handlers` stand in for
 // SHIPPED. It is read from the environment desk was started with, which no worker, request or config
@@ -407,7 +452,8 @@ export function spawnRefusal(def, spec, deskCode = DESK_CODE) {
 // run as DESK_SPEND_RESERVATION, for it to settle. A secret keyRefusal refuses, on any handler, runs
 // nothing; so does a paid run whose own environment holds a key, which only its secrets may carry.
 // `started` is true once the process was spawned.
-// `ctx` is what the pass knows of the request and passes on to the handler's run: { head, repo, base }.
+// `ctx` is what the pass knows of the request and passes on to the handler's run: { head, repo, base,
+// slug (the repo as owner/name) }.
 export function runHandler(def, params, { dir, deskCode = DESK_CODE, resolveSecret = awsSecret, reservation = null, ctx = {} } = {}) {
   const paid = def.capability === 'capped-call';
   if (paid && !reservation?.id) return { code: null, out: '', err: '', error: `handler ${def.id} makes a paid call and has no spend reservation, so it was given no key and nothing ran` };
@@ -419,7 +465,12 @@ export function runHandler(def, params, { dir, deskCode = DESK_CODE, resolveSecr
   if (inEnv) return { code: null, out: '', err: '', error: `handler ${def.id} refused, so nothing ran: its run's own environment, where ${inEnv.replace(/^secret /, '')}` };
   const secrets = [];
   for (const [name, ref] of Object.entries(def.secrets ?? {})) {
-    const id = SECRET_REF.exec(ref)[1];
+    let id = SECRET_REF.exec(ref)[1];
+    if (id.includes(REPO_TOKEN)) {
+      const repo = ctx.slug ? repoName(ctx.slug) : '';
+      if (!/^[a-z0-9._-]+$/.test(repo)) return { code: null, out: '', err: '', error: `handler ${def.id} names its secret by repo, and was given no repo` };
+      id = id.split(REPO_TOKEN).join(repo);
+    }
     let got;
     try { got = resolveSecret(id); } catch (e) { got = { error: e.message }; }
     if (!got?.value) return { code: null, out: '', err: '', error: redact(`handler ${def.id} could not resolve secret ${id}: ${got?.error ?? 'no value'}`, secrets) };
@@ -482,7 +533,7 @@ export function actionRecord(dir, key, head, id) {
 // finished run printed is also in `outFile`, for the pass to save as the ticket's fixture (live-read.mjs
 // saveFixture). A run the spend ledger refused carries that refusal as `spend`. The handler is given
 // the request's head, and `repo` (the checkout whose git objects hold it) and `base` (the ref its
-// merge base is taken with), where the pass names them.
+// merge base is taken with), where the pass names them, and `slug`, the repo as owner/name.
 //
 // A `capped-call` handler's request is first checked against `ticket` (ticketCallFacts of its ticket)
 // and `smokeTier` (paidCallCheck): a class that always asks comes back as `ask`, a refused call as an
@@ -490,7 +541,7 @@ export function actionRecord(dir, key, head, id) {
 // refusal comes back as `spend` and no key is resolved. A run that never started settles its
 // reservation at nothing; one that started settles it itself, or it counts at its reserved size.
 // -> { ok, handler, capability, out, outFile, error, spend?, ask?, capped? }.
-export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode = DESK_CODE, resolveSecret = awsSecret, repo, base: baseRef, ticket = {}, smokeTier = [], spend: ledger = null }) {
+export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode = DESK_CODE, resolveSecret = awsSecret, repo, base: baseRef, slug, ticket = {}, smokeTier = [], spend: ledger = null }) {
   const c = admitRequest(req, { enabled, dir, registry });
   const base = { key: req.key, head: req.head, handler: req.handler, capability: c.def?.capability ?? null };
   if (c.error) return { ok: false, handler: req.handler, capability: base.capability, out: '', outFile: null, error: c.error };
@@ -516,7 +567,7 @@ export function handleRequest(req, { enabled, dir, registry = REGISTRY, deskCode
   }
   const runDir = join(dir, 'run', `${req.key}-${req.head}-${c.def.id}`);
   let r = { code: null, out: '', err: '', error: `handler ${c.def.id} stopped before it started` };
-  try { r = runHandler(c.def, params, { dir: runDir, deskCode, resolveSecret, reservation, ctx: { head: req.head, repo, base: baseRef } }); } finally {
+  try { r = runHandler(c.def, params, { dir: runDir, deskCode, resolveSecret, reservation, ctx: { head: req.head, repo, base: baseRef, slug } }); } finally {
     // A ledger that cannot be written now leaves the reservation to count at its size until it expires.
     if (reservation && !r.started) try { ledger.settle(reservation.id, 0); } catch { /* counted until UNSETTLED_MS */ }
   }

@@ -14,11 +14,12 @@
 // stderr with exit 1; pass.mjs runs this for every unfinished ticket whose record has no `epic` key.
 //
 // Adds, for a tracker key:
-//   blockers     [{key, category, summary, type, resolution?, resolved?, assignee?, labels?, priority?}] — "is blocked by" (Blocks)
+//   blockers     [{key, category, summary, type, resolution?, resolved?, assignee?, updated?, labels?, priority?}] — "is blocked by" (Blocks)
 //                links, with the blocker's status category, summary and issue type, a Done one's
 //                resolution (name, null when none is set, absent when it could not be read) and resolution
 //                date (`resolved`, ISO, null when none is set, absent when it could not be read), an open one's assignee (display name,
-//                null when unassigned, absent when it could not be read), and its labels where §4
+//                null when unassigned, absent when it could not be read) and Jira `updated` time (ISO,
+//                absent when it could not be read), and its labels where §4
 //                Person-step labels or Person-input labels names any, an open one's priority (§4 Priority's field,
 //                absent when unset or not read: the wait graph reads post-launch from it), less any to its own epic (its parent epic or the
 //                batch's), which can never be Done before it
@@ -59,7 +60,8 @@ const jira = (args) => JSON.parse(execFileSync('desk-jira', [...args, '--json'],
 
 // `blockers` from the issue, less a link to the ticket's own epic, which is kept as own_epic_blockers.
 // Each open blocker is read for what a link does not carry: its assignee, by display name or null when
-// unassigned, so needs-you can tell whose it is to queue; and, where §4 Person-step labels or
+// unassigned, so needs-you can tell whose it is to queue; its Jira `updated` time, so the pass tries an
+// outside admit it was refused again once the blocker changes (outside_admit_tried); and, where §4 Person-step labels or
 // Person-input labels names any, its labels, so personStep can tell a blocker labelled as the person's
 // step. One that cannot be read gets neither: no `assignee` key, and it holds as an ordinary blocker.
 // A Done blocker is read once for its resolution (name, or null when none is set) and when it was
@@ -93,6 +95,7 @@ function setBlockers(rec, issue, fieldsOf = getFields) {
     const who = !f || typeof f !== 'object' ? undefined : f.assignee == null ? null : f.assignee.displayName;
     if (who === null || typeof who === 'string') b.assignee = who;
     if (labelled && Array.isArray(f?.labels)) b.labels = f.labels.map(String);
+    if (typeof f?.updated === 'string') b.updated = f.updated;
     const prio = f && typeof f === 'object' ? asText(f[priorityField()]) : null;
     if (prio) b.priority = prio;
   }
@@ -150,7 +153,7 @@ if (process.argv[2] === '--blockers') {
   if (!links.ok) notRead(links.why);
   const issues = links.issues;
   const wanted = [...new Set([...recs].flatMap(([key, { rec }]) => (issues.has(key) ? blockersToRead(rec, issues.get(key)) : [])))];
-  const details = wanted.length ? searchIssues(wanted, ['resolution', 'resolutiondate', ...(pField === 'priority' ? [] : [pField])]) : { ok: true, issues: new Map() };
+  const details = wanted.length ? searchIssues(wanted, ['resolution', 'resolutiondate', 'updated', ...(pField === 'priority' ? [] : [pField])]) : { ok: true, issues: new Map() };
   if (!details.ok) notRead(`their blockers' search failed: ${details.why}`);
   for (const [key, { path, rec }] of recs) {
     const issue = issues.get(key);
