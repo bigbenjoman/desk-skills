@@ -1,0 +1,184 @@
+// The Levers screen over a real Levers build: tests/levers-fixture.mjs, run in Node, writes the slices,
+// the static pages rendered from the same view, and desk-ui's own answer (desk/bin/desk-ui-levers.mjs) to
+// each GET /api/levers/<page>, so the screen and the static page are compared on the same fixture.
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { Levers, leversPage, linkTo, RANGE_KEY } from './levers.jsx';
+import { MergeAndParking } from './repos.jsx';
+
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+const NOW = Date.parse('2026-12-29T08:07:00.000Z'); // the fixture's build
+const ROOT = `${process.cwd()}/../..`; // the checkout, from desk/ui
+let OUT;
+
+beforeAll(() => {
+  OUT = mkdtempSync(join(tmpdir(), 'levers-ui-'));
+  execFileSync(process.execPath, [`${ROOT}/tests/levers-fixture.mjs`, OUT], { env: { ...process.env, HOME: join(OUT, 'home') }, stdio: 'pipe' });
+}, 60_000);
+
+afterEach(() => { cleanup(); localStorage.clear(); });
+
+// desk-ui's answer to GET /api/levers/<page>, `suffix` '@old' for 30 hours after the build.
+const answer = (page, suffix = '') => { try { return JSON.parse(readFileSync(join(OUT, 'api', `${page}${suffix}.json`), 'utf8')); } catch { return { status: 404, json: { error: { message: 'No such Levers page.' } } }; } };
+// The server's answer to each read, by URL.
+const server = (over = {}, suffix = '') => vi.fn(async (url) => {
+  if (over[url]) return over[url]();
+  const m = /^\/api\/levers\/([^?]+)$/.exec(url);
+  if (!m) return json({ error: { message: 'No such route.' } }, 404);
+  const r = answer(decodeURIComponent(m[1]), suffix);
+  return json(r.json, r.status);
+});
+const open = async (path, get = server(), go = vi.fn()) => {
+  const r = render(<Levers path={path} go={go} snapshot={{ levers: { built: { as_of: new Date(NOW).toISOString() } } }} get={get} />);
+  await waitFor(() => expect(document.querySelector('[data-body], [data-skeleton]')).toBeTruthy());
+  return { go, get, ...r };
+};
+const body = () => document.querySelector('[data-body]');
+const staticMain = (file) => readFileSync(join(OUT, 'pages', file), 'utf8').split('<main id="page-body" class="pb">\n')[1].split('\n</main>')[0];
+const text = (html) => { const d = document.createElement('div'); d.innerHTML = html; return d.textContent.replace(/\s+/g, ' ').trim(); };
+
+describe('Levers', () => {
+  it('AC1 /levers opens the Overview with the Overview, Levers, Trends and Changes tabs', async () => {
+    await open('/levers');
+    const tabs = [...document.querySelectorAll('.utabs a')].map((a) => a.textContent);
+    expect(tabs).toEqual(['Overview', `Levers ${answer('overview').json.levers}`, 'Trends', 'Changes 7 days']);
+    expect(document.querySelector('.utabs a[aria-current="page"]').textContent).toBe('Overview');
+    expect(document.querySelector('[data-stamp]').textContent).toBe('Built 08:07 · 3 min ago');
+  });
+
+  it('AC2 AC10 AC16 the Overview draws what the static Overview draws, number for number and word for word', async () => {
+    await open('/levers');
+    expect(body().innerHTML).toBe(staticMain('index.html'));
+    expect(text(body().innerHTML)).toBe(text(staticMain('index.html')));
+    const tiles = [...body().querySelectorAll('.tile .lb')].map((x) => x.textContent);
+    expect(tiles).toEqual(['Cost per ticket', 'Tokens per ticket', 'Time per ticket', 'Fix tries per ticket']);
+    expect(body().querySelectorAll('.chart [data-range-view="days"] .mkg').length).toBeLessThanOrEqual(5);
+    expect(body().querySelector('details.fold .t').textContent).toBe('How desk decides');
+    expect(body().querySelector('details.fold').open).toBe(false);
+  });
+
+  it('AC4 AC5 AC6 AC7 every other page is the static page’s own body', async () => {
+    for (const [path, file] of [['/levers/levers', 'levers.html'], ['/levers/preflight', 'lever-preflight.html'], ['/levers/trends', 'trends.html'], ['/levers/changes', 'changes.html']]) {
+      await open(path);
+      expect(body().innerHTML).toBe(staticMain(file));
+      cleanup();
+    }
+  });
+
+  it('AC5 a lever’s page carries its name and status in the crumb, under the Levers tab', async () => {
+    await open('/levers/preflight');
+    expect(document.querySelector('.crumb h1').textContent).toBe('preflight');
+    expect(document.querySelector('.crumb .badge').textContent).toMatch(/^Kept/);
+    expect(document.querySelector('.utabs a[aria-current="page"]').textContent).toMatch(/^Levers/);
+  });
+
+  it('AC14 one range drives every chart, and the choice is kept for the next visit', async () => {
+    await open('/levers/trends');
+    const shown = () => [...body().querySelectorAll('[data-range-view]')].filter((v) => !v.hidden).map((v) => v.getAttribute('data-range-view'));
+    expect(new Set(shown())).toEqual(new Set(['days']));
+    fireEvent.click(body().querySelector('[data-range="wbr"]'));
+    expect(new Set(shown())).toEqual(new Set(['wbr']));
+    expect(body().querySelector('[data-range="wbr"]').getAttribute('aria-checked')).toBe('true');
+    expect(localStorage.getItem(RANGE_KEY)).toBe('wbr');
+    cleanup();
+    await open('/levers');
+    expect(new Set(shown())).toEqual(new Set(['wbr']));
+  });
+
+  it('AC15 weeks and months before desk’s data starts are labelled, never drawn as 0', async () => {
+    await open('/levers/trends');
+    expect(body().querySelector('[data-range-view="wbr"] .tnote')?.textContent).toMatch(/^no data before/);
+  });
+
+  it('AC7 the kind filter shows only that kind of change', async () => {
+    await open('/levers/changes');
+    const visible = () => [...body().querySelectorAll('.ce')].filter((x) => !x.hidden).map((x) => x.getAttribute('data-kind'));
+    expect(new Set(visible()).size).toBeGreaterThan(1);
+    fireEvent.click(body().querySelector('[data-pick-kind="pr"]'));
+    expect(new Set(visible())).toEqual(new Set(['pr']));
+  });
+
+  it('a link between the pages opens it in the window', async () => {
+    const { go } = await open('/levers');
+    fireEvent.click(body().querySelector('a.tile'));
+    expect(go).toHaveBeenCalledWith('/levers/trends');
+    expect(linkTo('lever-failure-class.html#decide-x')).toEqual({ to: '/levers/failure-class', hash: 'decide-x' });
+    expect(linkTo('changes-2.html')).toEqual({ to: '/levers/changes/2', hash: '' });
+    expect([leversPage('/levers'), leversPage('/levers/changes/2'), leversPage('/levers/codex')]).toEqual(['overview', 'changes-2', 'lever-codex']);
+  });
+
+  it('AC8 (E) with no build yet, the page’s shape, never a bare spinner, and why', async () => {
+    const get = server({ '/api/levers/overview': () => json({ error: { code: 'unbuilt', message: 'view.json isn’t there, and desk has no earlier copy to show.' } }, 503) });
+    await open('/levers', get);
+    expect(document.querySelector('[data-skeleton] .tiles')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toBe('view.json isn’t there, and desk has no earlier copy to show.');
+    expect(document.querySelector('.stamp').textContent).toBe('Building for the first time…');
+  });
+
+  it('a lever desk doesn’t have, or a slice it can’t read, says so and is not a build in progress', async () => {
+    for (const [path, url, code, message, link, to] of [
+      ['/levers/gone', '/api/levers/lever-gone', 'not_found', 'desk has no lever named gone.', 'See every lever', '/levers/levers'],
+      ['/levers/changes/9', '/api/levers/changes-9', 'not_found', 'desk has no page 9 of changes.', 'See the latest changes', '/levers/changes'],
+      ['/levers', '/api/levers/overview', 'failed', 'Levers couldn’t build: The build ran out of time after 2 minutes.'],
+      ['/levers/trends', '/api/levers/trends', 'unread', 'trends.json couldn’t be read (Unexpected end of JSON input), and desk has no earlier copy to show.']]) {
+      const go = vi.fn();
+      render(<Levers path={path} go={go} snapshot={{ levers: { built: { as_of: new Date(NOW).toISOString() } } }} get={server({ [url]: () => json({ error: { code, message } }, code === 'not_found' ? 404 : 503) })} />);
+      await waitFor(() => expect(screen.getByRole('alert').textContent).toBe(message));
+      expect(document.querySelector('[data-skeleton], [aria-busy="true"]')).toBeNull();
+      expect(document.querySelector('.stamp')).toBeNull();
+      const back = link ? screen.getByText(link) : null;
+      expect(document.querySelectorAll('[data-problem] a').length).toBe(link ? 1 : 0);
+      if (back) { fireEvent.click(back); expect(go).toHaveBeenCalledWith(to); }
+      cleanup();
+    }
+  });
+
+  it('AC13 a slice desk can’t read shows the last good copy and says why', async () => {
+    const r = answer('trends');
+    const get = server({ '/api/levers/trends': () => json({ ...r.json, kept: { reason: 'trends.json isn’t there, so this is the last copy desk read.' } }) });
+    await open('/levers/trends', get);
+    expect(screen.getByText('trends.json isn’t there, so this is the last copy desk read.')).toBeTruthy();
+    expect(body().innerHTML).toBe(staticMain('trends.html'));
+  });
+
+  it('AC8 (B) out of date: the banner, and the page greyed', async () => {
+    await open('/levers', server({}, '@old'));
+    expect(document.querySelector('.banner.crit').textContent).toMatch(/^These numbers are out of date\. Nothing has rebuilt Levers since Tue 29 Dec, 08:07\./);
+    expect(document.querySelector('main.lv').getAttribute('data-age')).toBe('old');
+  });
+
+  it('AC11 a new build on the stream reads the page again', async () => {
+    const get = server();
+    const { rerender } = await open('/levers', get);
+    const reads = get.mock.calls.filter(([u]) => u === '/api/levers/overview').length;
+    rerender(<Levers path="/levers" go={vi.fn()} snapshot={{ levers: { built: { as_of: new Date(NOW + 60_000).toISOString() } } }} get={get} />);
+    await waitFor(() => expect(get.mock.calls.filter(([u]) => u === '/api/levers/overview').length).toBe(reads + 1));
+  });
+
+  it('every rule of the static page’s styles is in the screen’s', () => {
+    const src = readFileSync(`${ROOT}/desk/bin/levers-page.mjs`, 'utf8');
+    const css = src.split('const CSS = `')[1].split('`;')[0];
+    const mine = readFileSync(`${process.cwd()}/src/levers.css`, 'utf8');
+    const own = /^(:root|@media \(prefers-color-scheme|\*|body|a\{|h1,|\[hidden\]|\[id\]|\.page\{|#age-banner|body\[)/;
+    const missing = css.split('\n').filter((l) => l && !own.test(l) && l !== '}' && !l.startsWith('@media (max-width')).filter((l) => !mine.includes(l));
+    expect(missing).toEqual([]);
+  });
+});
+
+describe('Repos · merge time and parking (AC9)', () => {
+  it('two folds, closed on load with their headlines', async () => {
+    render(<MergeAndParking snapshot={{}} get={server()} />);
+    const folds = await screen.findAllByRole('group');
+    expect(folds.map((f) => f.open)).toEqual([false, false]);
+    expect([...document.querySelectorAll('[data-fold] [data-line]')].map((x) => x.textContent)).toEqual([
+      'desk-skills: desk’s own work takes 2.3h at the median, over 66 merged PRs',
+      'desk-skills this week: 20h parked over 5 tickets, 80% of it held on purpose',
+    ]);
+    const row = document.querySelector('[data-fold="merge"] tr[data-repo="desk-skills"]');
+    expect(row.textContent).toBe('desk-skills662.3h · 5.5h8m · 11m5m · 19m');
+  });
+});
