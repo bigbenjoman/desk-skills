@@ -159,7 +159,8 @@ function apiParts(rest) {
 // A query parameter whose value is a credential, by its name or by the value's own token form.
 const SECRET_PARAM = /(?:^|[_-])(?:token|secret|password|passwd|key|sig|signature|auth|authorization|credentials?|code)$/i;
 const SECRET_VALUE = /^(?:gh[pousr]_|github_pat_)/;
-export const REDACTED = '<redacted>';
+const REDACTED = '<redacted>';
+const decoded = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
 // An api path with the value of every credential parameter in its query string replaced by REDACTED.
 function redactQuery(path) {
   const q = path.indexOf('?');
@@ -168,9 +169,7 @@ function redactQuery(path) {
     const eq = p.indexOf('=');
     if (eq < 0) return p;
     const name = p.slice(0, eq);
-    let value = p.slice(eq + 1);
-    try { value = decodeURIComponent(value); } catch { /* kept as written */ }
-    return SECRET_PARAM.test(name) || SECRET_VALUE.test(value) ? `${name}=${REDACTED}` : p;
+    return SECRET_PARAM.test(decoded(name)) || SECRET_VALUE.test(decoded(p.slice(eq + 1))) ? `${name}=${REDACTED}` : p;
   });
   return `${path.slice(0, q)}?${params.join('&')}`;
 }

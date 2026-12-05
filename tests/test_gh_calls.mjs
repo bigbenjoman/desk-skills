@@ -205,6 +205,8 @@ t('DS-1383 AC3 commandOf keeps the query string', commandOf(['api', 'repos/a/b/a
 t('DS-1383 AC4 commandOf redacts each credential parameter, by name or by a token value',
   commandOf(['api', '-X', 'GET', 'repos/a/b/actions/runs?status=completed&access_token=abc123&client_secret=s3&sig=x&assignee=octo&q=ghp_abcdef']),
   'api repos/a/b/actions/runs?status=completed&access_token=<redacted>&client_secret=<redacted>&sig=<redacted>&assignee=octo&q=<redacted>');
+t('DS-1383 AC4 commandOf redacts a credential parameter whose name is percent-encoded',
+  commandOf(['api', 'repos/a/b/actions/runs?access%5Ftoken=abc123']), 'api repos/a/b/actions/runs?access%5Ftoken=<redacted>');
 t('apiOf', ['pr list', 'issue view', 'run view', 'api graphql', 'api user', 'auth token', 'auth status', '--version', 'label list', 'label create', 'release list']
   .map((c) => apiOf(c.split(' '))), ['graphql', 'graphql', 'rest', 'graphql', 'rest', 'none', 'rest', 'none', 'graphql', 'rest', 'rest']);
 t('repoOf: --repo=', repoOf(['pr', 'list', '--repo=a/b'], {}, T, () => null), 'a/b');
