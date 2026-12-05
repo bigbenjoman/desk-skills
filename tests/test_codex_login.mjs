@@ -176,6 +176,7 @@ if [ "$1" = auth ]; then [ -e "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/signed-out" 
 printf '%s' "\${CLAUDE_CONFIG_DIR-unset}" > "${T}/claude-dir"
 printf '%s' "\${ANTHROPIC_BASE_URL-unset} \${ANTHROPIC_AUTH_TOKEN-unset}" > "${T}/claude-reach"
 printf '%s\\n' "$@" > "${T}/claude-argv"
+p=$(printf '%s\\n' "$@" | grep -o '/[^ :]*commits\\.patch' | head -1); [ -n "$p" ] && cat "$p" > "${T}/claude-commits"
 echo x >> "${T}/claude-calls"
 if [ -e "\${CLAUDE_CONFIG_DIR}/at-limit" ]; then echo '{"type":"result","is_error":true,"api_error_status":429,"result":"You have hit your limit"}'; exit 1; fi
 echo '{"type":"result","is_error":false,"result":"CODEX_OK"}'
@@ -205,6 +206,26 @@ r = codex('finder', '--base', 'HEAD', 'Find bugs');
 t('DS-1279 AC1 a finder there, with no shell, is given the diff from --base as a file to Read',
   [r.status, claudeArgv().some((l) => /^- \S+branch\.diff: the output of `git diff HEAD\.\.\.HEAD`/.test(l)), claudeArgv().some((l) => /^- \S+commits\.patch: each commit of `HEAD\.\.HEAD`/.test(l)),
     claudeArgv().at(-1).startsWith('Where the brief names a range `<sha>..HEAD`, read only the commits after <sha>')], [0, true, true, true]);
+// A base merge's conflict resolution is in the commits file, so a round from 2 on reads it.
+const MG = join(T, 'merged');
+mkdirSync(MG, { recursive: true });
+const g = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@x.io', '-c', 'init.defaultBranch=main', ...a], { cwd: MG, encoding: 'utf8' });
+g('init', '-q');
+writeFileSync(join(MG, 'a.txt'), 'one\n');
+g('add', '.'); g('commit', '-qm', 'base');
+g('checkout', '-qb', 'feat');
+writeFileSync(join(MG, 'a.txt'), 'ours\n');
+g('commit', '-qam', 'ours');
+g('checkout', '-q', 'main');
+writeFileSync(join(MG, 'a.txt'), 'theirs\n');
+g('commit', '-qam', 'theirs');
+g('checkout', '-q', 'feat');
+g('merge', '-q', 'main');
+writeFileSync(join(MG, 'a.txt'), 'RESOLVED-BOTH\n');
+g('commit', '-qam', 'merge main');
+rmSync(join(T, 'claude-commits'), { force: true });
+r = codex('finder', '--cd', MG, '--base', 'main', 'Find bugs');
+t('DS-1279 a finder\'s commits file carries a base merge\'s conflict resolution', [r.status, read('claude-commits').includes('RESOLVED-BOTH'), read('claude-commits').includes('    merge main')], [0, true, true]);
 // DS-1279 AC3: the Claude reviewer cannot start: the review waits, and nothing runs on Codex.
 writeFileSync(join(CL, 'at-limit'), '');
 r = codex('refuter', 'x');

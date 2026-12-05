@@ -149,12 +149,14 @@ function withDiff(prompt, cd, base) {
   const git = (...a) => execFileSync('git', a, { cwd: cd ?? undefined, maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
   try {
     writeFileSync(branch, git('diff', `${base}...HEAD`));
-    writeFileSync(commits, git('log', '-p', '--reverse', '--format=commit %H%n%n    %s%n', `${base}..HEAD`));
+    // --cc: a merge commit's patch is its combined diff, the hunks its conflict resolution wrote, which
+    // a plain -p leaves out.
+    writeFileSync(commits, git('log', '-p', '--cc', '--reverse', '--format=commit %H%n%n    %s%n', `${base}..HEAD`));
   } catch (e) { rmSync(dir, { recursive: true, force: true }); say(`the diff from ${base} could not be saved for the finder: ${e.message.split('\n')[0]}`); return bare; }
   return { prompt: `${prompt}\n\n${noGit}. Saved for you in place of the git commands the brief names:\n`
     + `- ${branch}: the output of \`git diff ${base}...HEAD\`, the whole branch.\n`
-    + `- ${commits}: each commit of \`${base}..HEAD\`, oldest first, as \`commit <full SHA>\` and its patch.\n`
-    + 'Where the brief names a range `<sha>..HEAD`, read only the commits after <sha> in the second file; otherwise read the first. Then Read or Grep the files themselves.', dir };
+    + `- ${commits}: each commit of \`${base}..HEAD\`, oldest first, as \`commit <full SHA>\` and its patch (a merge commit's as the hunks its conflict resolution wrote).\n`
+    + 'Where the brief names a range `<sha>..HEAD`, read only the commits after <sha> in the second file; where <sha> is not a commit in it (a base-branch commit, such as a merge base), or the brief names no such range, read the first. Then Read or Grep the files themselves.', dir };
 }
 
 // The last probe result, per repo, in the state directory a worker is granted, and the Codex login it
