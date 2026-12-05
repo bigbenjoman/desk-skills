@@ -188,7 +188,10 @@ import {
   wrap,
   writeHidden,
 } from './desk-q-model.mjs';
-import { checkGoKey, goSubscriptions } from './go-usage.mjs';
+import {
+  checkGoKey,
+  goSubscriptions,
+} from './go-usage.mjs';
 import {
   currentRelease,
   readInstalled,
