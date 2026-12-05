@@ -23,8 +23,42 @@ permissions:
   contents: read
 
 jobs:
+  # Ticket branches are named feat/DS-NNNN-* too, and their PRs already run tests.yml. A branch is a
+  # feature base when any pull request, open or closed, has targeted it; a ticket branch never is. A
+  # lookup that fails runs the suites, as before. Named under `base tests /`, so base-red reads its run
+  # on a new base no PR targets yet as CI having run there (base-red.mjs noCi).
+  guard:
+    name: base tests / feature base
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      base: ${{ steps.lookup.outputs.base }}
+    steps:
+      - id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          if n=$(gh pr list --repo "$REPO" --base "$BRANCH" --state all --limit 1 --json number --jq length); then
+            if [ "${n:-0}" -gt 0 ]; then
+              echo "$BRANCH is a feature base: a pull request targets it, so its suites run"
+              echo base=true >> "$GITHUB_OUTPUT"
+            else
+              echo "::notice::$BRANCH is not a feature base: no pull request has ever targeted it, so its suites do not run"
+              echo base=false >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "::warning::the lookup of pull requests targeting $BRANCH failed, so its suites run as on a feature base"
+            echo base=true >> "$GITHUB_OUTPUT"
+          fi
+
   base:
     name: base tests
+    needs: guard
+    # Fail open: a guard job that failed outright leaves no answer, and the suites run.
+    if: ${{ !cancelled() && needs.guard.outputs.base != 'false' }}
     # What tests.yml's jobs ask for; its record job, the only one writing issues, runs on main alone.
     permissions:
       contents: read

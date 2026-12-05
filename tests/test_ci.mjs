@@ -225,9 +225,9 @@ t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-m
   const base = parseWorkflow(ownWf('base-tests.yml')), called = parseWorkflow(own);
   const push = mapping(base.on.block).push;
   t('AC1 the base workflow runs on each push to feat/** and on no other event', `${Object.keys(mapping(base.on.block)).join()} ${push && mapping(push.block).branches?.value}`, "push ['feat/**']");
-  t('AC1 its one job calls tests.yml', base.jobs.map((j) => `${j.id}=${unquote(j.keys.uses?.value ?? '')}`).join(' '), 'base=./.github/workflows/tests.yml');
+  t('AC1 its base job calls tests.yml', base.jobs.map((j) => `${j.id}=${unquote(j.keys.uses?.value ?? '')}`).join(' '), 'guard= base=./.github/workflows/tests.yml');
   t('AC1 tests.yml accepts the call', 'workflow_call' in mapping(called.on.block), true);
-  const checks = base.jobs.flatMap((j) => called.jobs.map((c) => `${checkNameOf(j)} / ${checkNameOf(c)}`));
+  const checks = base.jobs.filter((j) => j.keys.uses).flatMap((j) => called.jobs.map((c) => `${checkNameOf(j)} / ${checkNameOf(c)}`));
   t('AC2 none of its checks is the required tests, and its suite reports as base tests / tests', `${checks.includes('tests')} ${checks.includes('base tests / tests')}`, 'false true');
   // The plan's scope step, its script run with a stub node that prints the command it was given.
   const steps = jobSteps(called.jobs.find((j) => j.id === 'plan'));
@@ -291,6 +291,37 @@ t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-m
   t('DS-1359 AC2 a pull request keeps its own group, which cancels the run on its old head',
     [of(pr(7, 201)), of(pr(7, 202)), of(pr(8, 203))].join(' | '), 'tests-7 cancel=true | tests-7 cancel=true | tests-8 cancel=true');
   t('DS-1359 a feature base push calling tests.yml keeps a group of its own', of(push('refs/heads/feat/DS-1305-x', 301)), 'tests-301 cancel=false');
+}
+
+// The guard decides whether the pushed feat/** branch is a feature base (any pull request, open or
+// closed, has targeted it) before the suites run. Its step's own script runs here against a stub gh.
+{
+  const jobs = Object.fromEntries(parseWorkflow(ownWf('base-tests.yml')).jobs.map((j) => [j.id, j]));
+  const guard = jobs.guard, base = jobs.base;
+  const [step] = jobSteps(guard);
+  const env = Object.fromEntries(Object.entries(mapping(step.env.block)).map(([k, v]) => [k, v.value]));
+  const script = step.run.block.filter((l) => l.scalar).map((l) => l.text).join('\n');
+  const dir = scratch('desk-ci-guard-'), bin = join(dir, 'bin'), out = join(dir, 'out'), argv = join(dir, 'argv');
+  mkdirSync(bin);
+  // The stub answers `--json number --jq length` with the count it is given, or fails as gh does.
+  writeFileSync(join(bin, 'gh'), `#!/bin/sh\necho "$*" > "${argv}"\n[ "$GH_FAIL" = 1 ] && { echo 'HTTP 502' >&2; exit 1; }\necho "$GH_COUNT"\n`, { mode: 0o755 });
+  const guardRun = (count, fail = '0') => {
+    writeFileSync(out, '');
+    const log = execFileSync('bash', ['-e', '-c', script], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { PATH: `${bin}:${process.env.PATH}`, REPO: 'acme/x', BRANCH: 'feat/DS-9-x', GITHUB_OUTPUT: out, GH_COUNT: String(count), GH_FAIL: fail } });
+    return `${readFileSync(out, 'utf8').trim()} | ${log.trim()}`;
+  };
+  t('DS-1366 AC1 AC2 the guard asks for every PR, open or closed, targeting the pushed branch, with pull-requests: read only',
+    `${(guardRun(0), readFileSync(argv, 'utf8').trim())} | ${env.BRANCH} | ${Object.entries(mapping(guard.keys.permissions.block)).map(([k, v]) => `${k}=${v.value}`).join()}`,
+    'pr list --repo acme/x --base feat/DS-9-x --state all --limit 1 --json number --jq length | ${{ github.ref_name }} | pull-requests=read');
+  t('DS-1366 AC1 a branch no PR has targeted sets base=false and says it is not a feature base', guardRun(0),
+    'base=false | ::notice::feat/DS-9-x is not a feature base: no pull request has ever targeted it, so its suites do not run');
+  t('DS-1366 AC2 a branch a PR has targeted sets base=true', guardRun(1),
+    'base=true | feat/DS-9-x is a feature base: a pull request targets it, so its suites run');
+  t('DS-1366 AC3 a failed lookup sets base=true and says the lookup failed', guardRun(0, '1'),
+    'base=true | ::warning::the lookup of pull requests targeting feat/DS-9-x failed, so its suites run as on a feature base');
+  t('DS-1366 AC1 AC2 AC3 the suites need the guard and skip only on its false, failing open otherwise',
+    `${base.keys.needs?.value} ${unquote(base.keys.if?.value ?? '')}`, "guard ${{ !cancelled() && needs.guard.outputs.base != 'false' }}");
+  t('DS-1366 AC2 the suite check keeps its name', checkNameOf(base), 'base tests');
 }
 
 // A repo's declared AWS runner labels (.github/desk-ci.yml) are its cloud runners: a job that can
