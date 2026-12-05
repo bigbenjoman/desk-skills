@@ -167,10 +167,12 @@ import {
   readSubs,
   releaseCommand,
   repoCheckouts,
+  repoClassPerm,
   repoConfigValue,
   repoConfigValues,
   repoDirs,
   repoPermission,
+  repoPermissionOrUnset,
   repoPortClaims,
   repoStateOf,
   repoSubscriptions,
@@ -620,7 +622,7 @@ const repoLevers = (slug) => { try { return parseLevers(repoConfigValues(slug, '
 function holdContext(r) {
   const driver = mergeDriverHolder(r.stateDir) != null;
   let granted = false;
-  try { granted = mergeGrant(r.q, (id) => repoPermission(r.slug, id)).by != null; } catch { /* a grant that cannot be read is none */ }
+  try { granted = mergeGrant(r.q, (id) => repoPermissionOrUnset(r.slug, id)).by != null; } catch { /* a grant that cannot be read is none */ }
   const releases = driver || (granted && r.live && (r.q?.supervised === true || r.q?.pass?.by === 'supervisor'));
   const stage = (key) => { const s = rowStage(r.stateDir, r.q.tickets[key], r.last); return s.label ?? s.stage; };
   // Whether running ticket `key`'s worker said it finished, so only the next pass's record is left.
@@ -637,10 +639,11 @@ function holdContext(r) {
   const list = (id) => { try { const v = repoConfigValues(r.slug, id); return v && !isNone(v) ? v : []; } catch { return []; } };
   // The merge driver reruns a red check only where §3 ci-rerun is yes, and a fix try waits for those reruns.
   let reruns = false;
-  try { reruns = repoPermission(r.slug, 'ci-rerun') === 'yes'; } catch { /* a row that cannot be read is no */ }
-  // The pass syncs a batch base behind the default branch only where §3 batch-base-push is yes.
+  try { reruns = repoClassPerm(r.slug, 'ci-rerun') === 'yes'; } catch { /* a row that cannot be read is no */ }
+  // The pass syncs a batch base behind the default branch only where §3 batch-base-push is yes (or
+  // standing-base-push, where set).
   let basePush = 'no';
-  try { basePush = repoPermission(r.slug, 'batch-base-push'); } catch { /* a row that cannot be read is no */ }
+  try { basePush = repoClassPerm(r.slug, 'base-push'); } catch { /* a row that cannot be read is no */ }
   // An outside gate reviewer's open outage (gate-reviewer.mjs, the repo's record) and the §4 State checks
   // of kind external that read it: a PR red only on those waits on that reviewer, not on a rerun.
   const stateChecks = parseStateChecks(list('state-checks')).checks.filter((c) => c.kind === 'external');

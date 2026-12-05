@@ -1124,6 +1124,7 @@ import {
   stallMode,
   takeRelease,
 } from './stall-sentinel.mjs';
+import { logTaken } from './standing.mjs';
 import {
   deskSteps,
   relabelCall,
@@ -1767,7 +1768,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get lateTips() { return lateTips; },
   get setupTimes() { return setupTimes; },
 }));
-const uploadPerm = E.permission('pr-images');
+const uploadPerm = E.classPerm('upload');
 
 // A feature spine that finishes is checked, then parked for the person rather than left done: its PR
 // stays draft, and nothing held behind it is released until they approve it (queue.mjs approve).
@@ -2974,7 +2975,7 @@ function buildParkOf(t, question) {
     try { pr = JSON.parse(sh('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'open', '--json', 'number,isDraft,headRefOid,statusCheckRollup', '-q', '.[0]'], { tolerant: true }) || 'null'); } catch { pr = null; }
     return pr ? { state: 'OPEN', isDraft: pr.isDraft, checks: latestPerCheck(normaliseRollup(pr.statusCheckRollup)) } : null;
   };
-  const b = buildPark(question, readPr, { builds: buildRow.checks, rerun: E.permission('ci-rerun'), ...gateLists() });
+  const b = buildPark(question, readPr, { builds: buildRow.checks, rerun: E.classPerm('ci-rerun'), ...gateLists() });
   return b ? { ...b, pr: pr.number, head: pr.headRefOid } : null;
 }
 
@@ -3011,7 +3012,7 @@ const gateHandle = () => {
 // or unread. `grantedOnly` reads nothing from GitHub unless desk may undraft and merge it.
 function mergeParkOf(t, cond, { grantedOnly = false } = {}) {
   if (!t.branch || isSpine(t) || needsSession(t) || cond?.kind !== 'pr-merged' || cond.repo) return null;
-  const perm = E.permission('pr-ready');
+  const perm = E.classPerm('undraft');
   const ready = perm === 'ask' && queue().approved?.undraft === true ? 'yes' : perm;
   const merge = E.mergeGrant(queue());
   if (grantedOnly && (ready !== 'yes' || !merge.by)) return null;
@@ -3178,7 +3179,7 @@ function advanceLog(t) {
   const { size, mtimeMs } = statSync(path);
   return { path, h, raw, text: raw.toString(), size, mtimeMs };
 }
-const UPLOAD_GRANT = { perm: uploadPerm, key: E.permissionKey('pr-images'), command: join(SHOWN_BIN, 'upload-images.mjs') };
+const UPLOAD_GRANT = { perm: uploadPerm, key: E.classKey('upload'), command: join(SHOWN_BIN, 'upload-images.mjs') };
 // The stop row of a session this pass ended or found ended (stop-row.mjs), in its exit file: the
 // reaper's record of why it stopped. A ticket still running, or a cloud one, gets none; one the pass
 // moved on while its session lives with no pid to end gets one marked left_running.
@@ -4496,11 +4497,11 @@ if (BASE_RED) {
   else if (DRY) baseRedRepair = { key, state: 'to be admitted (dry run)' };
   else {
     const reran = baseReran(), timeouts = baseTimeouts();
-    const first = baseRerun(BASE_RED, { reran, timeouts, view: (id) => ghRun(id, 'jobs'), status: (id) => ghRun(id, 'status,conclusion'), perm: E.permission('ci-rerun'),
+    const first = baseRerun(BASE_RED, { reran, timeouts, view: (id) => ghRun(id, 'jobs'), status: (id) => ghRun(id, 'status,conclusion'), perm: E.classPerm('ci-rerun'),
       notes: (jobId) => jobAnnotations(GH_REPO, jobId), flaky: parseFlaky(E.configValues('flaky-checks')).flaky.map((x) => x.name) });
     const refused = [];
     if (first.rerun) {
-      for (const id of first.rerun) { const r = shOut('gh', ['run', 'rerun', id, '--repo', GH_REPO, '--failed']); if (!r.ok) refused.push(`run ${id}: ${r.out.split('\n').pop()}`); }
+      for (const id of first.rerun) { const r = shOut('gh', ['run', 'rerun', id, '--repo', GH_REPO, '--failed']); if (!r.ok) refused.push(`run ${id}: ${r.out.split('\n').pop()}`); else takenRerun(`reran run ${id} on the red base`); }
       // Kept whether GitHub took it or not, so a refusal is one try and the next pass admits the repair.
       const kept = timeouts.filter((t) => Date.now() - Date.parse(t?.at) < TIMEOUT_AGAIN_MS);
       try { writeFileSync(BASE_RERAN_FILE, `${JSON.stringify({ runs: [...new Set([...reran, ...first.rerun])].slice(-500), timeouts: [...kept, ...(first.timeouts ?? [])].slice(-200) }, null, 2)}\n`); } catch {}
@@ -6061,6 +6062,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
     handlers: {
       ...PHASE_HANDLERS,
       'base-line': (a) => { baseLines.push(a.line); },
+      taken: (a) => { try { logTaken(STATE, a.class, E.standingAnswer(a.class), { what: a.what }); } catch { /* the log never undoes the push */ } },
       'set-batch': (a) => q('set-batch', ...a.fields),
       behind: () => {
         fetchBase(quiet);
@@ -8392,8 +8394,16 @@ function withUntriggered(s) {
   return keep.length ? { ...s, ...Object.fromEntries(keep) } : s;
 }
 const DRIVER_DIR = join(STATE, 'merge-driver');
-// Takes a PR out of draft, and wakes the merge driver from its idle pause once it has.
-const readyPr = (a) => { const r = shOut('gh', ['pr', 'ready', String(a.pr), '--repo', GH_REPO]); if (r.ok) E.wakeMergeDriver(STATE); return r; };
+// Takes a PR out of draft, and wakes the merge driver from its idle pause once it has. Under config §3
+// standing-undraft yes, the undraft is listed under Taken for you (standing.mjs).
+const readyPr = (a) => {
+  const r = shOut('gh', ['pr', 'ready', String(a.pr), '--repo', GH_REPO]);
+  if (r.ok) {
+    E.wakeMergeDriver(STATE);
+    try { logTaken(STATE, 'undraft', E.standingAnswer('undraft'), { what: `undrafted PR #${a.pr}`, pr: a.pr, ticket: a.key ?? null }); } catch { /* the log never undoes the undraft */ }
+  }
+  return r;
+};
 const EVIDENCE_DIR = join(STATE, 'evidence-runs');
 // A run's status for evidence.mjs evidenceRecord, or null when gh cannot read it.
 const viewRun = (id) => { try { return clearsRead.run(id); } catch { return null; } };
@@ -8977,15 +8987,19 @@ let outageHeld = null, outageRerun = [];
 function readOutageHold() {
   try { const v = JSON.parse(readFileSync(OUTAGE_FILE, 'utf8')); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; }
 }
+// A rerun the ci-rerun class took, listed under Taken for you where its standing row is yes (standing.mjs).
+function takenRerun(what, { pr = null, ticket = null } = {}) {
+  try { logTaken(STATE, 'ci-rerun', E.standingAnswer('ci-rerun'), { what, pr, ticket }); } catch { /* the log never undoes the rerun */ }
+}
 function outageRerunRun(a) {
   if (DRY) { out.push(`outage (dry run): would re-run run ${a.run} on PR #${a.pr} (${a.key}) for "${a.name}"`); return { ok: false, why: 'a dry run' }; }
-  const perm = E.permission('ci-rerun');
-  if (perm !== 'yes') return { ok: false, why: `config §3 ${E.permissionKey('ci-rerun')} is "${perm}"` };
+  const perm = E.classPerm('ci-rerun');
+  if (perm !== 'yes') return { ok: false, why: `config §3 ${E.classKey('ci-rerun')} is "${perm}"` };
   // A deploy or preview rerun is a preview build, so it takes the PR's preview-build unit first, as rerun.sh does.
   const slot = a.branch ? previewSlot(null, a.branch) : {};
   if (slot.wait) return { ok: false, wait: true, why: slot.wait };
   const r = shOut('gh', ['run', 'rerun', String(a.run), '--repo', GH_REPO, '--failed']);
-  if (r.ok) keepSlot(slot, a.pr); else freeSlot(slot);
+  if (r.ok) { keepSlot(slot, a.pr); takenRerun(`reran run ${a.run} on PR #${a.pr} for "${a.name}"`, { pr: a.pr, ticket: a.key ?? null }); } else freeSlot(slot);
   return r.ok ? { ok: true } : { ok: false, why: r.out.split('\n').pop() };
 }
 // The spells the disk or /tmp was full, kept from pass to pass (fix-tries.mjs hostSpells), and the fix
@@ -9045,7 +9059,7 @@ runSteps({
 runSteps({
   name: 'outage',
   snapshot: () => ({ prs: [...drafts, ...undrafted], gate: gateLists(), stateChecks: stateRow.checks, was: readOutageHold(), now: Date.now(), unread: prUnread, dry: DRY, rowErrors: fixRowErrors, recorded: queue().platform_outage ?? null, base: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT,
-    baseRed: !!BASE_RED || (!BASE_GREEN_NOW && !!queue().base_red && (queue().base_red.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH), rerunsMax: configOr('outage-reruns-max'), ciRerun: E.permission('ci-rerun'),
+    baseRed: !!BASE_RED || (!BASE_GREEN_NOW && !!queue().base_red && (queue().base_red.branch ?? DEFAULT_BRANCH) === DEFAULT_BRANCH), rerunsMax: configOr('outage-reruns-max'), ciRerun: E.classPerm('ci-rerun'),
     staleOf: (t, p, names) => { const r = baseReads(p?.head); return r.refreshBase ? staleChecks(t, p.head, names, r.baseRead) : []; } }),
   decide: decideOutage,
   handlers: {
@@ -9072,7 +9086,7 @@ runSteps({
   snapshot: () => (!drafts.length ? { drafts } : {
     drafts: [...drafts], spine: qNow.spine, dry: DRY, at: PASS_AT, repo: GH_REPO, base: DEFAULT_BRANCH,
     cfg: {
-      perm: E.permission('pr-ready'), permKey: E.permissionKey('pr-ready'), approved: qNow.approved?.undraft === true, rerun: E.permission('ci-rerun'),
+      perm: E.classPerm('undraft'), permKey: E.classKey('undraft'), approved: qNow.approved?.undraft === true, rerun: E.classPerm('ci-rerun'),
       updateBranch: E.permission('pr-update-branch'),
       localReview: E.configValue('local-review'), clean: E.configValue('clean-verdict'), judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',
       conflictUnreviewed: E.permission('pr-conflict-unreviewed'), conflictReviewed: E.permission('pr-conflict-reviewed'),
@@ -9272,6 +9286,7 @@ function rerunBuilt(t, n, head, c, rec, ready = false) {
   for (const id of c.runs) {
     const r = shOut('gh', ['run', 'rerun', id, '--repo', GH_REPO, '--failed']);
     if (!r.ok) refused.push(`run ${id}: ${r.out.split('\n').pop()}`);
+    else takenRerun(`reran run ${id} on PR #${n} after its check build`, { pr: n, ticket: t.key });
   }
   markReran(BUILD_DIR, n, head, { ok: !refused.length, out: refused.join('; ') });
   if (!refused.length) {
@@ -9289,7 +9304,7 @@ function rerunBuilt(t, n, head, c, rec, ready = false) {
 // driver and the pass keep one record, cap and cooldown per head.
 // A ready PR's (c.ready: a state check that failed on a GitHub read error) goes the same way.
 function rerunDraft(t, n, head, c) {
-  const r = shOut('bash', [join(BIN, 'rerun.sh'), DRIVER_DIR, GH_REPO, String(n), head], { input: JSON.stringify({ gate: c.gate }), stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RERUN_PERM: E.permission('ci-rerun') } });
+  const r = shOut('bash', [join(BIN, 'rerun.sh'), DRIVER_DIR, GH_REPO, String(n), head], { input: JSON.stringify({ gate: c.gate }), stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, RERUN_PERM: E.classPerm('ci-rerun') } });
   const said = r.out.split('\n').filter(Boolean).join('; ');
   out.push(`${c.ready ? `fix tries: PR #${n} (${t.key}) is out of draft` : `undraft: PR #${n} (${t.key}) stays draft`}: ${c.why}${said ? ` (${said})` : ''}`);
 }
@@ -9401,13 +9416,13 @@ function fixReads(t, s, dirty, dirtyFiles) {
   const ctx = {
     // Out of draft, a §4 Check builds check is built as a draft's is, where §3 ci-rerun lets the pass.
     repo: GH_REPO, base: DEFAULT_BRANCH, ...gateLists(), ...clearsRows, stateChecks: stateRow.checks,
-    build: (failing, gate) => buildCall({ pending: gate?.pending ?? [], running: gate?.running, failing }, { builds: buildRow.checks, rerun: E.permission('ci-rerun'), built: (head) => buildRecord(BUILD_DIR, n, head), behind }, n, s.head, t),
+    build: (failing, gate) => buildCall({ pending: gate?.pending ?? [], running: gate?.running, failing }, { builds: buildRow.checks, rerun: E.classPerm('ci-rerun'), built: (head) => buildRecord(BUILD_DIR, n, head), behind }, n, s.head, t),
     ...driverReruns(n, s.head),
     // Only a merge driver the grant covers reruns a red check, running or started by the supervisor,
     // where §3 ci-rerun lets it (desk-q.mjs holdContext rerunsRun): without one a try waits on no rerun.
     rerunsRun: !!E.mergeGrant(queue()).by && (E.mergeDriverHolder(STATE) != null || queue().supervised === true || PASS_BY === 'supervisor')
-      && E.permission('ci-rerun') === 'yes',
-    rerunPerm: E.permission('ci-rerun'),
+      && E.classPerm('ci-rerun') === 'yes',
+    rerunPerm: E.classPerm('ci-rerun'),
     waived: (names) => waivedAt(n, s.head, s.checks, names),
     conflictFiles: () => (dirty ? dirtyFiles : conflictFiles(t.branch)),
     baseAt: () => baseAtOf(s.head),
@@ -9827,8 +9842,8 @@ if (!DRY) {
   try {
     // The repo's default branch, not a batch base: a feature batch lands on it through its promotion.
     const mode = revertFirstMode(E.configValue('revert-first')), trunk = E.configValue('default-branch') || DEFAULT_BRANCH;
-    out.push(...revertFirstStep({ state: STATE, queue: queue(), branch: trunk, mode, perm: E.permission('ci-rerun'),
-      io: revertIo({ state: STATE, repo: GH_REPO, branch: trunk, cwd: MAIN }) }));
+    out.push(...revertFirstStep({ state: STATE, queue: queue(), branch: trunk, mode, perm: E.classPerm('ci-rerun'),
+      io: revertIo({ state: STATE, repo: GH_REPO, branch: trunk, cwd: MAIN, taken: (what) => takenRerun(what) }) }));
   } catch (e) { out.push(`revert-first: not run (${String(e?.message ?? e).split('\n')[0]})`); }
 }
 // A lever that did visible harm on one of this batch's tickets is reverted in this repo every pass.
@@ -10390,7 +10405,7 @@ const epicNow = (() => {
     epicOn, due, promotion: qx.promotion ?? null, tickets: qx.tickets, epicPr,
     // The person-use floor is re-read here: the tickets and audits this pass started may have taken it.
     bf, baseFixLive, baseFix: baseFix != null, baseFixRoom: baseTryRoom(), noRoom: noBaseTryRoom(), baseWt,
-    readyPerm: E.permission('pr-ready'), readyKey: E.permissionKey('pr-ready'), base: BASE, source: SOURCE, repo: GH_REPO, dry: DRY,
+    readyPerm: E.classPerm('undraft'), readyKey: E.classKey('undraft'), base: BASE, source: SOURCE, repo: GH_REPO, dry: DRY,
   };
 })();
 // The review try the step starts, awaited once it has run.
