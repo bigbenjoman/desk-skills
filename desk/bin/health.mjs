@@ -3,8 +3,8 @@
 // as workers failing one by one.
 //
 // Each check, and when it is required:
-//   gh       `gh auth status --active`            always; at most hourly once it passes, meets the limit or
-//                                                 a confirmed sign-out, while gh's login is unchanged
+//   gh       `gh auth status --active`            always; at most hourly once it passes or meets the limit,
+//                                                 while gh's login is unchanged; any failure every run
 //                                                 (GH_LOGIN_TTL_MS, ghKept). The
 //                                                 limit's reset, and the line's
 //                                                 GitHub budget note, come from the machine's budget
@@ -171,17 +171,16 @@ const GH_SIGNED_OUT = /HTTP 401|bad credentials/i;
 const ghLimited = (out) => GH_LIMIT.test(out) && !GH_SIGNED_OUT.test(out);
 // The GitHub login check is not run again for an hour after it last checked the login (health.json
 // `gh_at`), while gh's login (identityOf, `gh_identity`) is unchanged: signing in again shows at once.
-// A pass or a used-up limit is kept; a sign-in failure only once a second run has confirmed it, as a
-// remote check is confirmed before it is told. A run that never reached GitHub checked nothing (no gh
-// to run, no connection, a server error), so it is run again as before.
+// Only a pass or a used-up limit is kept, neither of which holds a spawn. Any failure is run again on
+// the next run as before: a sign-out holds spawns, so signing in again must show on the next pass,
+// and a run that never reached GitHub (no gh, no connection, a server error) checked nothing.
 export const GH_LOGIN_TTL_MS = 60 * 60 * 1000;
 const ghLoginAge = (prev, now) => now - Date.parse(prev?.gh_at ?? '');
 function ghKept(prev, now, identity) {
   const r = prev?.results?.gh;
   const age = ghLoginAge(prev, now);
   if (!r || !(age >= 0 && age < GH_LOGIN_TTL_MS) || prev.gh_identity !== identity) return false;
-  if (r.ok || r.kind === 'limit') return true;
-  return r.kind === 'auth' && !r.missing && (prev.streak?.gh?.n ?? 0) >= 2;
+  return r.ok === true || r.kind === 'limit';
 }
 // A gh older than `--active` (Ubuntu 24.04's 2.45) refuses the flag, which is no sign-out: there the
 // check reads every account, as it did before the flag. install.sh falls back the same way.
@@ -312,12 +311,11 @@ function runCommand([cmd, ...args], timeoutMs, cmdEnv = undefined, keepOut = fal
     }, timeoutMs);
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { out += d; });
-    // `missing`: no such command, here or behind desk's gh wrapper (exit 127).
-    child.on('error', (e) => finish({ ok: false, why: e.code === 'ENOENT' ? `${cmd} not found` : e.message, kind: e.code === 'ENOENT' ? 'auth' : failureKind(e.message), ...(e.code === 'ENOENT' ? { missing: true } : {}) }));
+    child.on('error', (e) => finish({ ok: false, why: e.code === 'ENOENT' ? `${cmd} not found` : e.message, kind: e.code === 'ENOENT' ? 'auth' : failureKind(e.message) }));
     child.on('close', (code, signal) => {
       if (code === 0) finish(keepOut ? { ok: true, out: out.trim() } : { ok: true });
       const last = out.trim().split('\n').map((l) => l.trim()).filter(Boolean).at(-1);
-      finish({ ok: false, why: `${last ? `${last.slice(0, 160)}; ` : ''}exited ${code ?? signal}`, kind: failureKind(out), ...(code === 127 ? { missing: true } : {}), ...(ghLimited(out) ? { limited: true } : {}), ...(GH_NO_ACTIVE.test(out) ? { noActive: true } : {}) });
+      finish({ ok: false, why: `${last ? `${last.slice(0, 160)}; ` : ''}exited ${code ?? signal}`, kind: failureKind(out), ...(ghLimited(out) ? { limited: true } : {}), ...(GH_NO_ACTIVE.test(out) ? { noActive: true } : {}) });
     });
   });
 }

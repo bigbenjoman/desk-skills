@@ -454,8 +454,7 @@ check "DS-629 AC3 nor named under STALLED, nor pushed"       '! grep -q "Claude 
 SUBROW=b@example.com config yes yes; rm -f "$T/state/health.json"
 before=$(calls claude)
 pj
-check "DS-463 AC7 login b is checked in its own folder"     '[ "$(calls claude)" = $((before + 2)) ]'
-check "DS-463 AC7 the default login's result is unchanged"  'grep -q "health: all checks pass" <<< "$out"'
+check "DS-463 AC7 login b is checked in its own folder"     '[ "$(calls claude)" = $((before + 2)) ]'check "DS-463 AC7 the default login's result is unchanged"  'grep -q "health: all checks pass" <<< "$out"'
 check "DS-463 AC7 DS-629 AC4 the pinned login b is named signed out, with its sign-in command" 'grep -qF "health: Claude login b (~/.claude-logins/b) is signed out" <<< "$out" && grep -qF "sign it in, in another terminal: CLAUDE_CONFIG_DIR=~/.claude-logins/b claude, then /login" <<< "$out"'
 check "DS-463 AC7 and pushed under its own key"             '[[ "$(pushes)" =~ health:.+:claude:b ]]'
 rm -f "$HOME/.claude-logins/b/signed-out"; rm -f "$T/state/health.json"
@@ -1044,7 +1043,7 @@ hm 20
 check "DS-1268 AC2 20 minutes on, the login is not checked again" '[ "$(gcalls "auth status")" = 1 ] && grep -qF "GitHub login checked 20 min ago, kept for up to an hour" <<< "$out"'
 hm 60
 check "DS-1268 AC2 an hour on, it is checked again"              '[ "$(gcalls "auth status")" = 2 ]'
-# A used-up limit is kept for the hour too, and a sign-out once a second run has confirmed it.
+# A used-up limit is kept for the hour too; a sign-out, which holds spawns, never is.
 mode gh limit; fresh; hm 0; hm 20
 check "DS-1268 AC2 a used-up limit is not checked again within the hour" '[ "$(gcalls "auth status")" = 1 ] && grep -qF "the GitHub API rate limit is used up" <<< "$out"'
 mode gh ok; figure none; hm 70
@@ -1052,9 +1051,11 @@ check "DS-1268 AC2 past the hour it is checked again, and passes" '[ "$(gcalls "
 mode gh out; fresh; hm 0; hm 20
 check "DS-1268 AC2 a first sign-out is checked again before it is told" '[ "$(gcalls "auth status")" = 2 ]'
 hm 30
-check "DS-1268 AC2 a confirmed sign-out is not checked again within the hour" '[ "$(gcalls "auth status")" = 2 ] && grep -qF "GitHub login checked 10 min ago, kept for up to an hour" <<< "$out"'
-mode gh ok; GH_ID="login u" hm 40
-check "DS-1268 AC2 signing gh in as another login checks it again at once" '[ "$(gcalls "auth status")" = 3 ] && grep -q "recovered: gh" <<< "$out"'
+check "DS-1268 AC2 a confirmed sign-out is checked again on every run" '[ "$(gcalls "auth status")" = 3 ] && ! grep -q "GitHub login checked" <<< "$out"'
+mode gh ok; hm 40
+check "DS-1268 AC2 signing gh in again as the same login shows on the next run" '[ "$(gcalls "auth status")" = 4 ] && grep -q "recovered: gh" <<< "$out"'
+GH_ID="login u" hm 50
+check "DS-1268 AC2 signing gh in as another login checks it again at once" '[ "$(gcalls "auth status")" = 5 ]'
 # A run that never reached GitHub checked nothing, so the next run checks again: no connection, no gh.
 mode gh net; fresh; hm 0; mode gh ok; hm 20
 check "DS-1268 AC2 a check that did not reach GitHub is run again"  '[ "$(gcalls "auth status")" = 3 ]'
