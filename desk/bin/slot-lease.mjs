@@ -117,10 +117,11 @@ const resumableOf = (s) => { const m = /^([^:\s]+):([^:\s]+)$/.exec(String(s ?? 
 
 // The lock-exit-resume lever for a run of class `cls` (the header): `off`, or `<mode> <slug>:<ticket>`.
 // `env` is the process environment, `read` desk-env's exports. Anything that does not read is off.
-// A task worker (AUTOPILOT_TASK: a fix or base try, a review sweep) is off: the pass counts its try
-// and starts no resume for it, so a lock exit would spend the try with nothing run.
+// A task worker (AUTOPILOT_TASK: a fix or base try, a review sweep; or one resumed with
+// AUTOPILOT_NO_HANDOFF, as spawn-worker.sh tells them) is off: the pass counts its try and starts no
+// resume for it, so a lock exit would spend the try with nothing run.
 export function exitMode(cls, { env = process.env, read = E } = {}) {
-  if (env.DESK_AUTOPILOT_WORKER !== '1' || env.AUTOPILOT_TASK || !['test', 'tsc', 'light'].includes(cls)) return 'off';
+  if (env.DESK_AUTOPILOT_WORKER !== '1' || env.AUTOPILOT_TASK || env.AUTOPILOT_NO_HANDOFF || !['test', 'tsc', 'light'].includes(cls)) return 'off';
   const ticket = String(env.DESK_EXIT_KEY ?? '').trim();
   if (!/^[^:\s]+$/.test(ticket)) return 'off';
   try {

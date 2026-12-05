@@ -591,7 +591,7 @@ try {
     const envs = (profile) => {
       const leases = fresh('l'), locks = fresh('k');
       const base = caseEnv({ leases, locks, profile, extra: { DESK_REPO_OVERRIDE: 'acme/web', DESK_CACHE_DIR: fresh('c') } });
-      delete base.DESK_LOCK_HELD; delete base.DESK_AUTOPILOT_WORKER; delete base.DESK_EXIT_KEY; delete base.AUTOPILOT_TASK;
+      delete base.DESK_LOCK_HELD; delete base.DESK_AUTOPILOT_WORKER; delete base.DESK_EXIT_KEY; delete base.AUTOPILOT_TASK; delete base.AUTOPILOT_NO_HANDOFF;
       return { leases, holder: base, worker: { ...base, DESK_AUTOPILOT_WORKER: '1', DESK_EXIT_KEY: 'DS-1' } };
     };
     const requests = (env) => spawnSync(process.execPath, ['--input-type=module', '-e',
@@ -628,8 +628,9 @@ try {
       h.release(); await h.done;
       t('DS-1149 a run outside a worker, or of another class, reads off',
         [modeOf(e.holder), modeOf(e.worker, 'browser'), modeOf({ ...e.worker, DESK_EXIT_KEY: '' })], ['off', 'off', 'off']);
-      t('DS-1149 a task worker (a fix or base try, AUTOPILOT_TASK) reads off, so a busy lock never spends its try',
-        modeOf({ ...e.worker, DESK_EXIT_KEY: 'base-batch-x', AUTOPILOT_TASK: 'Fix the batch base' }), 'off');
+      t('DS-1149 a task worker (a fix or base try, AUTOPILOT_TASK), fresh or resumed (AUTOPILOT_NO_HANDOFF), reads off, so a busy lock never spends its try',
+        [modeOf({ ...e.worker, DESK_EXIT_KEY: 'base-batch-x', AUTOPILOT_TASK: 'Fix the batch base' }), modeOf({ ...e.worker, DESK_EXIT_KEY: 'base-batch-x', AUTOPILOT_NO_HANDOFF: '1' })],
+        ['off', 'off']);
     }
     // on reads as shadow without a queue that keeps the request.
     t('DS-1149 on with the slot kind in shadow, or lock-durable-requests off, reads shadow',
