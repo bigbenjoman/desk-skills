@@ -63,7 +63,11 @@
 //                                                 priority (filingPriority), workflow and run. Holds nothing
 //   mirror   the GitHub mirror's last cycle        while its daemon runs and is on: a note naming the App token
 //            (mirror/store.mjs app.json)          as unavailable, or each repo read on the gh login and why
-//                                                 (mirrorAppNotes). Holds nothing
+//                                                 (mirrorAppNotes); and this repo's snapshot failing
+//            (mirror/store.mjs <slug>/repo.json)  30 minutes or more in a row: one item
+//                                                 (`health:<slug>:mirror-snapshot`, mirrorSnapshotItem)
+//                                                 naming the repo, its last error, failure count and next
+//                                                 try, cleared by the first snapshot that answers. Holds nothing
 //
 // A check that does not answer within 20 seconds has failed, "timed out". A remote check that times
 // out or cannot reach its host is a network failure: it is run once more, 5 seconds later, before it
@@ -103,7 +107,8 @@ import { HOSTED_LABEL } from './desk-ci.mjs';
 import { FAILED } from './post-merge.mjs';
 import { priorityOf } from './candidates.mjs';
 import { tryLock, unlock, withDirLock, writeJsonAtomic } from './dir-lock.mjs';
-import { daemonRunning, mirrorRoot, readApp, readMirror } from './mirror/store.mjs';
+import { daemonRunning, mirrorRoot, readApp, readMirror, readRepo, snapshotFailing } from './mirror/store.mjs';
+import { SERVER_ERROR } from './clears-when.mjs';
 
 export const HEALTH_TTL_MS = 15 * 60 * 1000;
 export const CHECK_TIMEOUT_MS = 20 * 1000;
@@ -130,14 +135,16 @@ const HOLDS_NO_SPAWN = new Set(['browser']);
 // What a failed command's output says when the host could not be reached, as against a refused sign-in.
 // It is read over the whole output: a CLI often prints the connection error above a closing hint.
 const NETWORK = /timed? ?out|timeout|could not resolve|couldn't resolve|no such host|name resolution|getaddrinfo|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|network is unreachable|connection (refused|reset)|error connecting|failed to connect|unable to connect|could not connect|could not reach|internet connection|dial tcp|offline/i;
-// A host that answered with a server error (`HTTP 502`, `503 Service Unavailable`): reached, and no
-// sign-in. Read before NETWORK, as a 504's "Gateway Timeout" is the host's answer, not a lost connection.
-const SERVER = /\bHTTP(?:\/[\d.]+)?:? 5\d\d\b|\b5\d\d (?:Bad Gateway|Service Unavailable|Gateway Time-?out|Internal Server Error)\b|\bstatus(?: code)?:? 5\d\d\b/i;
-const failureKind = (out) => (SERVER.test(out ?? '') ? 'server' : NETWORK.test(out ?? '') ? 'network' : 'auth');
+// A host that answered with a server error (clears-when.mjs SERVER_ERROR): reached, and no sign-in.
+// Read before NETWORK, as a 504's "Gateway Timeout" is the host's answer, not a lost connection.
+const failureKind = (out) => (SERVER_ERROR.test(out ?? '') ? 'server' : NETWORK.test(out ?? '') ? 'network' : 'auth');
 // A server error is tried again after 5, 15 and 45 minutes, then three times longer each time up to a
 // day, and told as one item for the repo once the third retry has failed too. It holds no spawn.
 const SERVER_BACKOFF_MS = Object.freeze([5, 15, 45].map((m) => m * 60 * 1000));
 const SERVER_BACKOFF_CAP_MS = 24 * 60 * 60 * 1000;
+// How many tries that ladder has before it is told: a park waiting on GitHub backs off along it too
+// (pass.mjs clearsWhenOf), and goes to the person once it is spent.
+export const SERVER_BACKOFF_STEPS = SERVER_BACKOFF_MS.length;
 // How long after its `n`th failing try in a row a server error is tried again.
 export const serverDelay = (n) => Math.min(SERVER_BACKOFF_MS[n - 1] ?? SERVER_BACKOFF_MS.at(-1) * 3 ** (n - SERVER_BACKOFF_MS.length), SERVER_BACKOFF_CAP_MS);
 const serverTold = (b) => (b?.n ?? 0) > SERVER_BACKOFF_MS.length;
@@ -233,7 +240,8 @@ export function notRequired(id) {
     return t === 'jira' ? null : `§4 Tracker is "${t || 'unset'}"`;
   }
   if (id === 'codex' && off('codex-review')) return `config §3 ${E.permissionKey('codex-review')} is "${E.permission('codex-review')}"`;
-  if (id === 'browser' && off('pr-images')) return `config §3 ${E.permissionKey('pr-images')} is "${E.permission('pr-images')}"`;
+  // The upload class decides it (standing.mjs): its standing row where set, else pr-images.
+  if (id === 'browser' && E.classPerm('upload') === 'no') return `config §3 ${E.classKey('upload')} is "${E.standingAnswer('upload').answer}"`;
   return null;
 }
 
@@ -722,6 +730,22 @@ export function mirrorAppNotes({ root = mirrorRoot(), now = Date.now() } = {}) {
   return login.length ? [`GitHub mirror: ${login.map(([repo, r]) => `${repo} reads on the gh login (${r.why ?? 'no App token'})`).join('; ')}`] : [];
 }
 
+// The GitHub mirror's item for this repo while its snapshot has failed for 30 minutes or
+// more in a row (mirror/store.mjs snapshotFailing): { stall, push }, or null. None while no mirror
+// daemon runs, or it is off; it clears on the first snapshot that answers. It holds nothing.
+export function mirrorSnapshotItem(slug, { root = mirrorRoot(), now = Date.now() } = {}) {
+  const m = readMirror(root);
+  if (!daemonRunning(m, { now }) || m.on === false) return null;
+  const r = readRepo(slug, root);
+  const f = snapshotFailing(r, now);
+  if (!f) return null;
+  const what = `the GitHub mirror's snapshot of ${r.repo ?? slug} has failed ${f.failures} time${f.failures === 1 ? '' : 's'} in a row since ${f.since} (last: ${f.error}); it is tried again at ${f.next_try_at}, backing off up to 30 minutes`;
+  return {
+    stall: `health: ${what} — reads of its PRs from the mirror stay stale until one answers; nothing is held`,
+    push: { key: `health:${slug}:mirror-snapshot`, text: `desk ${slug}: ${what}. Reads of its PRs from the mirror stay stale until a snapshot answers; nothing is held` },
+  };
+}
+
 // Run the checks, or reuse the last run's results while they all passed under 15 minutes ago, and
 // say what a pass does with them: `failing` holds spawns, `line` is the report's one health line,
 // `stalls` the lines naming each failure told to the person and its fix, `push` one entry for each,
@@ -989,6 +1013,11 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const ticket = `"${draft.summary}"${draft.priority ? ` at ${draft.priority}` : ''}, naming the workflow and run`;
     stalls.push(`health: ${what} — a follow-up ticket is queued for filing: ${ticket}`);
     push.push({ key: `health:${slug}:deploy:${d.id}:${d.sha}`, text: `desk ${slug}: ${what}. Follow-up ticket to file: ${ticket}`, draft });
+  }
+  const mirrorItem = mirrorSnapshotItem(slug, { now });
+  if (mirrorItem) {
+    stalls.push(mirrorItem.stall);
+    push.push(mirrorItem.push);
   }
   return { off: false, reused, at, results, failing, holding, recovered, unconfirmed, notRequired: skip, line, stalls, push, reviewer: held, logins: loginResults, runner, deploy };
 }

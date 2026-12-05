@@ -23,6 +23,7 @@
 
 import { behaviourOf } from './behaviours.mjs';
 import { parseHostActions, REGISTRY, holdCheckIds } from './host-actions.mjs';
+import { PROD_ROWS, PROD_REFUSED_WHY } from './standing.mjs';
 
 // A config value a reader refuses rather than guesses at. desk-env re-exports it.
 export class DeskConfigError extends Error {}
@@ -45,6 +46,14 @@ export function parseCommandItem(item) {
   return { dir: '.', cmd: String(item).trim() };
 }
 
+// A §4 Local gate attestation item, `<suite> = [<dir>: ]<command>` (local-gate.mjs): the attestation name
+// a full, passing run of that command earns. -> { suite, dir, cmd } with cmd's spaces collapsed, or null.
+export function parseGateItem(item) {
+  const m = /^([^\s=]+)\s*=\s*(\S.*)$/.exec(String(item ?? '').trim());
+  if (!m || !/^[a-z0-9][a-z0-9-]*$/.test(m[1])) return null;
+  const { dir, cmd } = parseCommandItem(m[2]);
+  return { suite: m[1], dir, cmd: cmd.split(/\s+/).join(' ') };
+}
 // A §4 Test sign-in item, `<app dir>: <email>` or a bare email for the root: an existing development
 // user's address, never a password; `<app dir>: none` for an app that needs no sign-in.
 // -> { dir, email }, email null for `none`, or null where the rest is not one address.
@@ -122,13 +131,19 @@ export function gateReviewersOf(items) {
 
 // The §3 values a row takes beyond yes, ask and no: branch-delete's merged deletes a local branch only
 // once its PR merged and the base holds all it has (merged-branch.mjs).
-const EXTRA_VALUES = { 'branch-delete': ['merged'] };
-export const permValues = (key) => ['yes', ...(EXTRA_VALUES[key] ?? []), 'ask', 'no'];
-const permWords = (key) => [...permValues(key), 'never', 'stop'];
+// A standing row's tap raises one item with one action (standing.mjs), so only a class that has that
+// item takes it.
+const EXTRA_VALUES = { 'branch-delete': ['merged'], 'standing-merge': ['tap'], 'standing-base-push': ['tap'] };
+// The words a row reads but config refuses: a production class (standing.mjs) is never yes.
+const REFUSED_VALUES = Object.fromEntries(PROD_ROWS.map((row) => [row, ['yes']]));
+export const permValues = (key) => ['yes', ...(EXTRA_VALUES[key] ?? []), 'ask', 'no'].filter((w) => !REFUSED_VALUES[key]?.includes(w));
+const permWords = (key) => [...permValues(key), ...(REFUSED_VALUES[key] ?? []), 'never', 'stop'];
+// The refused word a §3 value of row `key` holds, or null (REFUSED_VALUES).
+export const permRefused = (key, v) => (REFUSED_VALUES[key]?.includes(permMatch(key, v)) ? permMatch(key, v) : null);
 // A §3 value's word, or null where the value holds none (a row whose value is not a permission).
 export const permMatch = (key, v) => new RegExp(`^(${permWords(key).join('|')})\\b`, 'i').exec(String(v).trim())?.[1].toLowerCase() ?? null;
 // A §3 value: one of permValues, or never or stop; anything else is a no.
-export const permValue = (key, v) => permMatch(key, v) ?? 'no';
+export const permValue = (key, v) => (permRefused(key, v) ? 'no' : permMatch(key, v) ?? 'no');
 
 // One §4 Field defaults item, `<field> = <value>` or `<field> = from parent`: { field, value } or
 // { field, parent: true }, or null for an item that is neither.
@@ -400,9 +415,14 @@ const oneOf = (...words) => matching(words.map((w) => `\`${w}\``).join(' or '), 
 const WHOLE = /^\d+$/;
 const NUMBER = /^\d+(\.\d+)?$/;
 const permType = (key) => {
-  const words = permWords(key);
+  const words = permWords(key).filter((w) => !REFUSED_VALUES[key]?.includes(w));
   const form = `${words.slice(0, -1).map((w) => `\`${w}\``).join(', ')} or \`${words.at(-1)}\``;
-  return { parse: (item) => { const m = permMatch(key, item); return m ? ok(m) : fail(`"${item}" is not ${form}`); } };
+  return { parse: (item) => {
+    const m = permMatch(key, item);
+    // Not fatal: the reader reads it as `no` (standing.mjs), never as yes.
+    if (m && permRefused(key, item)) return fail(`"${item}" is refused: ${PROD_REFUSED_WHY}, so it is ${form}`);
+    return m ? ok(m) : fail(`"${item}" is not ${form}`);
+  } };
 };
 // What follows a §4 Local services item's service name: nothing, or `:<port>`.
 const PORT_TAIL = /^\s*(?::\s*(\d{1,5}))?$/;
@@ -579,6 +599,9 @@ export const TYPES = Object.freeze({
   text: matching('text', () => true),
   perm: permType(null),
   'perm-merged': permType('branch-delete'),
+  // The standing rows (standing.mjs): a class with a tap item, one without, and a production class.
+  'perm-tap': permType('standing-merge'),
+  'perm-prod': permType('standing-prod-deploy'),
   whole: matching('a whole number', (s) => WHOLE.test(s), Number),
   'whole-or-none': matching('a whole number or `none`', (s) => WHOLE.test(s) || isNone(s), (s) => (isNone(s) ? 'none' : Number(s))),
   'sentry-rule': matching('`<query>; events >= <n>; users >= <n>` or `none`', (s) => isNone(s) || sentryRuleOf(s) != null, (s) => (isNone(s) ? 'none' : sentryRuleOf(s))),
@@ -633,6 +656,7 @@ export const TYPES = Object.freeze({
   'operator-check': itemsOf(parseOperatorChecks, 'checks', '`<check>: <what fixes it>`'),
   'live-read': itemsOf(parseLiveReads, 'reads', `${LIVE_READ_FORMS}, a name of letters, digits, . _ and -`),
   'host-action': itemsOf((items) => parseHostActions(items), 'ids', 'the id of a host action handler desk ships'),
+  'gate-suite': matching('`<suite> = [<dir>: ]<command>`, the suite of lowercase letters, digits and -', (s) => parseGateItem(s) != null, parseGateItem),
   'merge-hold': { parse(item) { const h = parseHolds([item])[0]; return !h ? fail(`"${item}" is not \`<glob>[#<key>]: <why>[; desk checks: <handler id>]\``) : h.refused ? fail(h.refused) : ok(h); } },
   'gate-reviewers': cell({ parse(items) { const r = gateReviewersOf(items); return r.bad.length ? fail(`"${items.join(' | ')}" is not one GitHub login per span, \`any\` or \`none\``, true) : ok(r.logins); } }),
 });
@@ -746,6 +770,10 @@ export const ROWS = Object.freeze([
   p('batch-base-push'), p('autopilot-judgement'), p('accept-review-gaps'), p('autopilot-reclaim'), p('machine-reboot'), p('desk-file-findings'),
   p('worker-dependency-install'), p('worker-screenshots'), p('worker-local-services', noServices), p('worker-web-read'),
   p('worker-workflow-dispatch'), p('worker-preview-db'), p('investigator-run', noSentry),
+  // §3 Standing answers (standing.mjs): unset, each class reads the rows above it read before.
+  p('standing-merge', { type: 'perm-tap', example: 'tap' }), p('standing-undraft'), p('standing-base-push', { type: 'perm-tap', example: 'tap' }),
+  p('standing-ci-rerun'), p('standing-upload'),
+  p('standing-prod-deploy', { type: 'perm-prod', example: 'ask' }), p('standing-prod-migration', { type: 'perm-prod', example: 'ask' }),
   // §3 Local and shared state
   p('db-per-ticket', noLocalDb), p('db-clone-staging', forces(LOCAL_DB_NONE, STAGING_NONE('there is no staging to clone'))),
   p('staging-write', forces(STAGING_NONE('there is no staging to write to'))),
@@ -898,6 +926,7 @@ export const ROWS = Object.freeze([
   l('build-cmd', '4', 'Build', 'command', ['pnpm build']),
   l('codegen-cmd', '4', 'Codegen', 'command', ['pnpm prisma generate']),
   l('pre-push-checks', '4', 'Pre-push checks', 'command', ['pnpm prisma generate', 'pnpm lint', 'pnpm typecheck']),
+  l('local-gate', '4', 'Local gate attestation', 'gate-suite', ['web = pnpm --filter web test', 'python = apps/api: uv run pytest'], dflt(['none'])),
   l('merged-tree-check-cmd', '4', 'Merged-tree check', 'command', ['apps/api: uv run python scripts/check_alembic_heads.py']),
   l('pr-description-checks', '4', 'PR-description checks', 'command', ['node scripts/check-pr-body.mjs']),
   l('env-files', '4', 'Env files', 'text', ['frontend/.env.local', 'portal/.env.local']),

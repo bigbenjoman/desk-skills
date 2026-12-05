@@ -54,7 +54,7 @@
 //                                       the pass prints unless that reviewer reads as down (gate-reviewer.mjs)
 //   judge {key, pr, head, gate, dispute, finding}   -> the ruling on a disputed review finding
 //                                       (dispute-judge.mjs ruleOn), or null where none was made
-import { prInConflict, resumeConflict, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS } from '../fix-tries.mjs';
+import { prInConflict, resumeConflict, conflictReadsMissing, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS } from '../fix-tries.mjs';
 import { reviewerGated, set, say, waitOn, judgeDisputes } from './shared.mjs';
 import { OUTAGE_MS, outageWait } from './deadlines.mjs';
 import { externalReview } from '../review-threads.mjs';
@@ -279,6 +279,7 @@ function* conflictRow(t, n, rows) {
 // Actions, beside `set` and `report` ("->" is what the handler returns):
 //   human-seen {key, pr}             -> as decideFixTries's
 //   conflict-files {key, branch}     -> as decideFixTries's
+//   base-at {key, head}              -> where the head stands, { base_sha, merge_base, merge_base_at? }, or null
 //   park {key, question}             park it, its handoff cleared and its handoff stage kept
 //   requeue {key}                    -> { ok, out }: queue.mjs requeue
 //   apply {key, pr, head, call, parked}   -> whether the try was written (the pass's applyFix, which
@@ -286,7 +287,7 @@ function* conflictRow(t, n, rows) {
 export function* decideResumeConflicts(s) {
   for (const { t, s: p, parked, notes } of s.resumes) {
     const n = p.pr;
-    const c = resumeConflict(t, p, { base: s.base, files: null, notes });
+    let c = resumeConflict(t, p, { base: s.base, files: null, notes });
     if (!c) {
       if (!parked || s.dry) continue;
       const rq = yield { type: 'requeue', key: t.key };
@@ -294,6 +295,9 @@ export function* decideResumeConflicts(s) {
       yield rq?.ok ? say(t.key, 'recovered', line) : waitOn(t.key, 'rerun', line);
       continue;
     }
+    // Where the head stands is read only for a PR in conflict, and judges its earlier tries as fixCall's does.
+    const baseAt = (yield { type: 'base-at', key: t.key, head: p.head }) ?? null;
+    if (baseAt) c = resumeConflict(t, p, { base: s.base, files: null, notes, baseAt });
     if (c.call === 'stuck') { yield* parkResume(t, parked, s.dry, `CONFLICT — ${c.why}: not resumed at Stage 7, which would push nothing. Resolve it on the PR's branch and push`); continue; }
     if (!c.noted) {
       const { perm, key } = yield* conflictRow(t, n, s.conflictRows);
@@ -301,7 +305,7 @@ export function* decideResumeConflicts(s) {
     }
     // The files are read only for a try that goes ahead.
     const files = yield { type: 'conflict-files', key: t.key, branch: p.branch ?? t.branch };
-    const call = resumeConflict(t, p, { base: s.base, files, notes });
+    const call = resumeConflict(t, p, { base: s.base, files, notes, baseAt });
     const wrote = yield { type: 'apply', key: t.key, pr: n, head: p.head, call, parked };
     // A try the pass did not write (its class waits, or a dry run) leaves a parked ticket parked; one
     // about to resume at Stage 7 is parked instead, as Stage 7 would push nothing.
@@ -315,6 +319,38 @@ function* parkResume(t, parked, dry, why) {
   yield { type: 'park', key: t.key, question: why };
   yield say(t.key, 'parked', `${t.key}: ${why}`);
 }
+
+// ---- a conflict try saved without where its head stood ----------------------
+// A conflict try whose base read failed when it was made (fix-tries.mjs conflictTriesMade) gets it
+// filled: its merge base from the compare of the base with the try's own head, which a fixed head keeps,
+// and the base's tip from the base's first-parent line as it stood when the try was made. A try whose
+// reads do not both come back is left as it is, and tried again next pass.
+// The snapshot: { tickets: [ticket], dry }.
+// Actions, beside `set` and `report` ("->" is what the handler returns):
+//   merge-base {key, head}           -> the head's merge base with the base, or null
+//   base-tip {key, at}               -> the base's first-parent tip at time `at`, or null
+//   fill {key, tries}                write the ticket's fix_tries
+export function* decideConflictReads(s) {
+  for (const t of s.tickets) {
+    const missing = conflictReadsMissing(t.fix_tries);
+    if (!missing.length) continue;
+    const tries = [...t.fix_tries];
+    const filled = [];
+    for (const { i, head, at } of missing) {
+      const merge_base = yield { type: 'merge-base', key: t.key, head };
+      const base_sha = merge_base ? yield { type: 'base-tip', key: t.key, at } : null;
+      if (!SHA.test(merge_base ?? '') || !SHA.test(base_sha ?? '')) continue;
+      tries[i] = { ...tries[i], base_sha, merge_base };
+      filled.push(tries[i].try ?? i + 1);
+    }
+    if (!filled.length) continue;
+    const line = `${t.key}: conflict ${filled.length > 1 ? 'tries' : 'try'} ${filled.join(', ')}, saved without ${filled.length > 1 ? 'their' : 'its'} base reads`;
+    if (s.dry) { yield say(t.key, 'recovered', `${line}: would fill them (dry run)`); continue; }
+    yield { type: 'fill', key: t.key, tries };
+    yield say(t.key, 'recovered', `${line}: filled`);
+  }
+}
+const SHA = /^[0-9a-f]{40}$/;
 
 function* fixTry(t, p, s) {
   const n = p.pr;

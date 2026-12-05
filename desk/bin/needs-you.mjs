@@ -52,7 +52,10 @@
 //                           the repo (queue.mjs transfer), its next worker on that batch's base; a batch
 //                           not running is refused, naming those that are
 //       approve | reject "<note>"   a feature spine's specs (queue.mjs approve or reject); approve on a
-//                           batch's `base-push` item records approved.base_push on its queue; approve
+//                           batch's `base-push` item records approved.base_push on its queue; on its
+//                           `approve-batch` item, the merge class's one tap (standing.mjs), approved.merge
+//                           pinned to the target and each PR's head the item shows (queue.mjs
+//                           approve-batch), refused if they changed since; approve
 //                           on a `gap:` item queues its proposed §3 row for the next /desk-setup
 //                           (config-gaps.mjs), and its done arms its tickets to requeue once the row is yes
 //       override <id> "<choice>"    a decision its worker took (digest.mjs override)
@@ -285,10 +288,13 @@ import {
   personStepLabels,
   psRows,
   releaseCommand,
+  repoClassKey,
+  repoClassPerm,
   repoConfigValue,
   repoConfigValues,
   repoDirs,
   repoPermission,
+  repoPermissionOrUnset,
   repoPermissionUnset,
   repoPortClaims,
   repoVerdictLogins,
@@ -482,6 +488,10 @@ import {
   check as templatesCheck,
   readRecord as templatesRecord,
 } from './repo-templates.mjs';
+import {
+  shownOf,
+  tapWaiting,
+} from './standing.mjs';
 import {
   RUNNER_FIX,
   UPLOAD_CRASHED,
@@ -1244,10 +1254,21 @@ const baseSyncRow = (r) => (r.q?.base_sync_stuck?.base ? { t: { key: BASE_SYNC_I
 // notStarted, base_fix.start) is one item, named by this: the conflict is the person's to resolve.
 const BASE_FIX_START_ITEM = 'base-fix-start';
 const baseFixStartRow = (r) => ((r.q?.base_fix?.start?.failed ?? 0) >= START_TRIES_MAX ? { t: { key: BASE_FIX_START_ITEM }, baseFixStart: true } : null);
-const batchRows = (r) => [baseSyncRow(r), baseFixStartRow(r), usageRow(r), basePushRow(r), subOffRow(r)].filter(Boolean);
+// A batch whose green PRs wait for the person's one tap to merge (the merge driver's merge_tap, under
+// the merge class's tap: standing.mjs) is one item, named by this, with one action: approve, which
+// pins each PR's head as the item shows it and the target (queue.mjs approve-batch). Its key carries a
+// digest of what it shows, so an answer naming the key read before a head moved or a PR joined finds
+// no item, and nothing is approved unseen.
+const APPROVE_BATCH_ITEM = 'approve-batch';
+const tapPin = (q) => { const w = tapWaiting(q); return w.length ? shownOf(q.merge_tap.target, w) : null; };
+const approveBatchRow = (r) => {
+  const shown = tapPin(r.q);
+  return shown ? { t: { key: `${APPROVE_BATCH_ITEM}:${createHash('sha256').update(shown).digest('hex').slice(0, 8)}` }, approveBatch: true, shown } : null;
+};
+const batchRows = (r) => [baseSyncRow(r), baseFixStartRow(r), usageRow(r), basePushRow(r), approveBatchRow(r), subOffRow(r)].filter(Boolean);
 // The base-sync, base-fix-start, base-push and subscription-off items desk-q counts, one per batch of a
 // repo row (each keyed in its batch, `b`): unlike a usage hold none lifts by itself, so each needs the person.
-const countedBatchRows = (r) => (r.batches ?? [r]).flatMap((b) => [baseSyncRow(b), baseFixStartRow(b), basePushRow(b), subOffRow(b)].filter(Boolean).map((x) => ({ ...x, b })));
+const countedBatchRows = (r) => (r.batches ?? [r]).flatMap((b) => [baseSyncRow(b), baseFixStartRow(b), basePushRow(b), approveBatchRow(b), subOffRow(b)].filter(Boolean).map((x) => ({ ...x, b })));
 
 // ---- repo-level items: one for the repo, not one per ticket ------------------------------------
 // A §3 row the repo's config does not set reads as `no`, so every ticket whose worker needed it parks
@@ -2450,7 +2471,7 @@ function ticketlessNeed(r, p) {
   if (p.fence === false) return 'has no desk fence, and no ticket owns it, so nothing will merge it: review it, then merge or close it yourself';
   // A batch's Stage 3 approval covers its own PRs only: the driver merges this one only under §3's own grant.
   let granted = false;
-  try { granted = mergeGrant(r.q, (id) => repoPermission(r.slug, id)).by === 'config'; } catch { /* a grant that cannot be read is none */ }
+  try { granted = mergeGrant(r.q, (id) => repoPermissionOrUnset(r.slug, id)).by === 'config'; } catch { /* a grant that cannot be read is none */ }
   if (!granted) return 'was opened by a desk session, and no ticket owns it, but config §3 autopilot-merge and pr-merge-green are not both yes, so desk does not merge it: review it, then merge or close it yourself';
   const prod = base === defaultOf(r) ? String(repoConfigValue(r.slug, 'main-deploys-prod') ?? '').trim().toLowerCase().split(/\s+/)[0] : 'no';
   if (prod !== 'no') {
@@ -2611,6 +2632,16 @@ function itemOf(r, x, reads = null, finds = reads) {
     const fixIt = s.check ? 'Merge it by hand in the base worktree, fix what the check fails' : 'Resolve the conflict by hand in the base worktree';
     return { kind: 'base-fix-start', need: `the ${s.check ? 'merged-tree' : 'conflict'} fix worker for ${base} in ${r.name ?? r.slug} could not be started in ${s.failed} tries, so ${stays}. The last try: ${s.why}. ${fixIt} and push ${base}`,
       actions: [['done', `once ${base} is pushed, the next pass finds it current and drops this item`], ['not-now']] };
+  }
+  if (x.approveBatch) {
+    const tap = r.q.merge_tap;
+    const heads = tapWaiting(r.q);
+    const n = heads.length;
+    const listed = andList(heads.map((h) => `#${h.pr} at ${h.sha.slice(0, 9)}`));
+    // `x.shown` is what the row's key pins (approveBatchRow), not a fresh read of the queue.
+    return { kind: 'approve-batch', shown: x.shown ?? shownOf(tap.target, heads),
+      need: `${n === 1 ? '1 PR' : `${n} PRs`} of ${r.name ?? r.slug} ${n === 1 ? 'is' : 'are'} green and ready to merge into ${tap.target}, and the merge driver merges ${n === 1 ? 'it' : 'them'} only on your tap: ${listed}`,
+      actions: [['approve', `merges ${n === 1 ? 'it' : 'each'} into ${tap.target} at the head shown, and only there: a PR whose head moves after this is asked again`]] };
   }
   if (x.basePush) {
     const a = r.q.base_push_ask;
@@ -2866,12 +2897,6 @@ function judged(r, x, register, reads = null) {
   return { item: shown === item ? counted : shown, l: { status: 'changed', entry: l.entry, line: changedLine(l.entry, [`actions ${was ? was.join(', ') : '(not recorded)'} → ${now.join(', ')}`]) } };
 }
 
-// Whether ticket `t`, held by open tickets outside its batch (desk-q's stuck), is put off with not-now
-// as this list judges it: one a moved blocker or a new action has brought back is not, and one listed
-// only because enough tickets wait behind it still is. `r` needs only the batch's slug, state directory
-// and queue (`q`), as pass.mjs has them.
-export const heldPutOff = (r, t, register = readRegister(r.stateDir)) => ['put_off', 'holding'].includes(judged(r, { t, k: 'stuck' }, register).l.status);
-
 // Records on a ticket's put-off entry the actions its item offers now, so one it gains later brings it
 // back (judged). answer.mjs and not-now.mjs add call it once they have put a question off, as this
 // file's not-now does: neither knows an item's actions. The batch is the one whose state directory is
@@ -3020,7 +3045,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
       if (l.status === 'dismissed') continue;
       // A put-off batch-wide hold is no ticket row, so a drop finds it in `off` as a repo-level item.
       if (l.status === 'put_off') { putOff++; if (!r.q.tickets?.[x.t.key]) off.push({ r, t: x.t, ...item, putOffKey: putOffKey(r, x.t, item), putOffDir: r.stateDir }); continue; }
-      const since = x.baseSync ? timeOf(r.q.base_sync_stuck.since) : x.baseFixStart ? timeOf(r.q.base_fix.start.since) : x.basePush ? timeOf(r.q.base_push_ask.since) : x.subOff ? timeOf(r.q.subscription_off.since) : timeOf(x.t.park?.since ?? (x.pr ? x.t.undraft?.at : null) ?? x.t.added_at);
+      const since = x.baseSync ? timeOf(r.q.base_sync_stuck.since) : x.baseFixStart ? timeOf(r.q.base_fix.start.since) : x.basePush ? timeOf(r.q.base_push_ask.since) : x.approveBatch ? timeOf(r.q.merge_tap.since) : x.subOff ? timeOf(r.q.subscription_off.since) : timeOf(x.t.park?.since ?? (x.pr ? x.t.undraft?.at : null) ?? x.t.added_at);
       const row = item.kind === 'parked' ? unsetRowOf(r, x.t, unsetIn) : null;
       if (row) {
         const id = `${r.slug}\t${row}`;
@@ -3461,10 +3486,10 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
       const rec = { call: 'filled', why: 'no screenshot cell is left in its body', action: null, sha: v.headRefOid ?? null, carried_from: null, pr, at: new Date(now).toISOString() };
       const m = queueCmd(r, ['set', ticket, 'stuck=null', `undraft=${JSON.stringify(rec)}`]);
       if (!m.ok) return say(false, `GitHub shows no screenshot cell left in PR #${pr}'s body, but recording it was refused: ${m.out}`);
-      // The pass undrafts it itself only as undraftCall's pr-ready gate allows; otherwise it comes back as the person's undraft.
-      const perm = repoPermission(r.slug, 'pr-ready');
+      // The pass undrafts it itself only as undraftCall's undraft-class gate allows; otherwise it comes back as the person's undraft.
+      const perm = repoClassPerm(r.slug, 'undraft');
       const next = perm === 'yes' || (perm === 'ask' && r.q?.approved?.undraft === true) ? 'the next pass takes it out of draft'
-        : `config §3 ${PERMISSION_KEYS['pr-ready']} is "${perm}", so the next pass leaves undrafting #${pr} to you`;
+        : `config §3 ${repoClassKey(r.slug, 'undraft')} is "${perm}", so the next pass leaves undrafting #${pr} to you`;
       return say(true, `GitHub shows no screenshot cell left in PR #${pr}'s body, so it is off your list; ${next}.`);
     }
     const check = { at: new Date(now).toISOString(), state: v.state, draft: v.isDraft === true, head: v.headRefOid ?? null, ...(cells ? { cells } : {}) };
@@ -3571,6 +3596,11 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
     }
     // queue.mjs's own lines: they name any undraft or merge left for the person to do.
     case 'approve': {
+      // Pinned to what this item shows: refused if the batch's PRs changed since it was read.
+      if (item.kind === 'approve-batch') {
+        const q = queueCmd(r, ['approve-batch', '--shown', item.shown]);
+        return q.ok ? say(true, q.out) : say(false, `approval refused: ${q.out}`);
+      }
       if (item.kind === 'base-push') {
         const q = queueCmd(r, ['set-batch', 'approved.base_push=true']);
         return q.ok ? say(true, 'base sync approved for the batch (approved.base_push on its queue): the next pass merges the base up to date, and every later sync runs without asking.') : say(false, `approval refused: ${q.out}`);
