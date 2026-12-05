@@ -48,6 +48,7 @@ import {
 import {
   listBatches,
   mergeAfterKinds,
+  orchestratorHolder,
   repoBatchKeys,
 } from './batches.mjs';
 import {
@@ -185,6 +186,7 @@ import {
   homeNeedsOf,
   logFresh,
   logWrittenAt,
+  olderPasses,
   workerLive,
 } from './desk-q-audit.mjs';
 import {
@@ -6052,11 +6054,23 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
     // named ones included. A pass audits only its own batch (`ownBatch`, desk-q audit --own-batch), so a
     // sibling batch's line, perhaps from a pass still spawning, is not held against it. A row that went
     // finishing since the pass began (its log written then, or within FRESH_LOG_MS before, when the pass
-    // still left it running) was counted by that pass, so it counts here too.
+    // still left it running) was counted by that pass, so it counts here too, as does a local worker
+    // queue.mjs stop parked after the pass wrote its line (`at` plus its `duration_ms`).
+    // Workers start only under the batch's orchestrator.lock (a pass, or queue.mjs stop): while another
+    // process than the pass running this audit holds it, the live count may be ahead of or behind the
+    // last pass's, so that figure is older than the one shown (`older`), and is not held against it.
     passRunning: batches.filter((b) => b.q && (!ownBatch || b.id === place.id)).map((b) => {
       const from = Date.parse(b.passLine?.at ?? '') - FRESH_LOG_MS;
+      const wrote = Date.parse(b.passLine?.at ?? '') + (Number(b.passLine?.duration_ms) || 0);
       const raced = (x) => x.k === 'finishing' && (logWrittenAt(b.stateDir, x.t.key) ?? -Infinity) >= from;
-      return { name: b.name, pass: b.passLine?.running ?? null, shown: all.filter((x) => of(x) === b && runningHere(x.t) && (groupOf(x.k) === 'running' || raced(x))).length };
+      // A cloud session queue.mjs stopCloud abandoned (`cloud.abandoned_at`, the stop's own time) held no
+      // local worker, whatever runsInCloud reads of it once abandoned.
+      const stoppedSince = (x) => x.t.state === 'parked' && x.t.park?.kind === 'stopped' && !runsInCloud(x.t)
+        && x.t.cloud?.abandoned_at !== x.t.park.since && Date.parse(x.t.park.since) >= wrote;
+      const holder = b.stateDir ? orchestratorHolder(b.stateDir) : null;
+      const older = holder != null && holder !== process.ppid && holder !== process.pid;
+      return { name: b.name, pass: b.passLine?.running ?? null, older,
+        shown: all.filter((x) => of(x) === b && ((runningHere(x.t) && (groupOf(x.k) === 'running' || raced(x))) || stoppedSince(x))).length };
     }),
     batches: batches.filter((b) => b.q).map((b) => ({ tickets: Object.values(b.q.tickets ?? {}), base_fix: b.q.base_fix ?? null,
       fresh: new Set(Object.values(b.q.tickets ?? {}).filter((t) => runningHere(t) && logFresh(b.stateDir, t.key)).map((t) => t.key)) })),
@@ -6095,12 +6109,14 @@ export function auditCommand(argv, now) {
   // The same read the screens counted their running workers by (workerGone).
   const reg = registryRead();
   const liveSids = liveSessions();
-  const out = [];
+  const out = [], notes = [];
   for (const [i, place] of places.entries()) {
-    const breaks = auditViews(auditInput(repos, place, { now, liveSids, homeChecks: i === 0, ownBatch }));
+    const input = auditInput(repos, place, { now, liveSids, homeChecks: i === 0, ownBatch });
+    const breaks = auditViews(input);
     out.push(...breaks.map((b) => `${b.invariant}: ${places.length > 1 ? `${place.word}: ` : ''}${b.text}`));
+    notes.push(...olderPasses(input.passRunning));
   }
-  const why = liveSids ? null : `workers not checked: ${reg.why ?? 'the session registry did not read'}`;
+  const why = [...(liveSids ? [] : [`workers not checked: ${reg.why ?? 'the session registry did not read'}`]), ...notes].join('; ') || null;
   if (out.length) return { code: 1, text: [...out, ...(why ? [`desk-q audit: ${why}`] : [])].join('\n') };
   return { code: 0, text: `desk-q audit: ${places.map((p) => p.word).join(', ') || 'no batch'} clean${why ? ` (${why})` : ''}` };
 }
