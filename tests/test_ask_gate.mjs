@@ -1,7 +1,11 @@
 // suite: ask gate (a park is the person's by the capability it names and what it spends, read in shadow)
 // layer: L1
 // covers: desk/bin/ask-gate.mjs
-import { gateOf, parkFields, textGate, shadowLine, askGateMode, limitsOf, CAPABILITIES, BEN, NOT_BEN } from '../desk/bin/ask-gate.mjs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { gateOf, parkFields, textGate, shadowLine, askGateMode, limitsOf, routeOf, alwaysAsk, effectiveMode, unreviewed, recordReview, wouldNotAsk, LOG, REVIEWS, CAPABILITIES, BEN, NOT_BEN } from '../desk/bin/ask-gate.mjs';
+import { createRegistry } from '../desk/bin/host-actions.mjs';
 import { ROWS } from '../desk/bin/config-schema.mjs';
 import { ASK_CATEGORIES } from '../desk/bin/decisions.mjs';
 let fails = 0;
@@ -120,6 +124,98 @@ t('the rollout row is off, shadow or on, shadow unset', [askGateMode('off'), ask
   t('AC4 the log records that the fields were missing', [bare.fields_missing, bare.agrees, 'text_false_positive' in bare], [true, true, false]);
   const rec = shadowLine({ at: 'T', ticket: 'X', question: 'q', fields: { recommended: { chose: 'split' } }, unreadable: ['u'], result: gateOf({ question: 'q', fields: { recommended: { chose: 'split' } } }) });
   t('the log names the recommended option and anything unreadable', [rec.recommended, rec.unreadable], ['split', ['u']]);
+}
+
+// ---- DS-1168: the gate turned on -----------------------------------------------------------------
+{
+  const run = () => ({ bin: 'node', args: [] });
+  const paidParams = { model: { type: 'string' }, max_tokens: { type: 'integer' }, purpose: { type: 'string' }, cents: { type: 'integer' } };
+  const reg = createRegistry([
+    { id: 'smoke-call', capability: 'capped-call', class: 'smoke', priced: true, bins: ['node'], params: paidParams, run },
+    { id: 'buy-credits', capability: 'capped-call', class: 'purchase', priced: true, bins: ['node'], params: paidParams, run },
+    { id: 'eval-run', capability: 'capped-call', class: 'eval', priced: true, bins: ['node'], params: paidParams, run },
+    { id: 'compare-pass', capability: 'read', bins: ['node'], run },
+    { id: 'record-fixture', capability: 'record', bins: ['node'], run },
+  ]);
+  const L = LIMITS.voicepa; // $0.10 a call, $20 a month, $4 spent
+  const on = (question, fields = {}) => routeOf({ question, fields }, L, 'on', { registry: reg });
+  const call = (id, cents) => `host action ${id} {"model": "m", "max_tokens": 10, "purpose": "record", "cents": ${cents}}`;
+
+  // AC1: money words alone, with no gated handler, are not asked at on.
+  const money = on('The Stripe webhook test costs about $0.006 in model spend. Run it? Not reached: the PR.');
+  t('AC1 a park with money words and no handler is not asked at on', [money.asked, money.why], [false, 'it names no host action handler with a gated capability']);
+  t('AC1 money words naming a read handler are not asked at on', on('The paid compare costs money: host action compare-pass {}').asked, false);
+  t('AC1 a record handler is never gated', on('host action record-fixture {}').asked, false);
+  t('AC1 at shadow the same park is routed as before', routeOf({ question: 'It costs $5. OK?', fields: {} }, L, 'shadow', { registry: reg }), null);
+
+  // AC2: a capped-call handler is asked as the test-spend rows say.
+  t('AC2 a capped call within the per-call limit and the budget is not asked', on(call('smoke-call', 8)).asked, false);
+  t('AC2 a capped call over the per-call limit is asked', [on(call('smoke-call', 30)).asked, on(call('smoke-call', 30)).cls], [true, 'over-budget']);
+  t('AC2 a capped call past the month\'s budget is asked', routeOf({ question: call('smoke-call', 5), fields: {} }, LIMITS['pr-ninja'], 'on', { registry: reg }).asked, true);
+  t('AC2 a capped call of a class that always asks is asked', on(call('eval-run', 1)).asked, true);
+  t('AC2 a capped call whose cents do not read is asked', on('host action smoke-call {"model": "m", "purpose": "record"}').asked, true);
+  t('AC2 an unknown handler is no gated capability', on('host action nope {}').asked, false);
+
+  // AC3: an acceptance-criterion change is asked at on; a stated capability only ever adds an ask.
+  t('AC3 an ac-change is asked at on', [on('Every option breaks AC2 as worded. Which?', parkFields({ capability: 'ac-change' }).fields).asked], [true]);
+  t('AC3 ac-change is a capability the park field reads', parkFields({ capability: 'AC-Change' }).fields.capability, 'ac-change');
+  t('a stated ask-category capability is still asked at on', on('Which wording?', { capability: 'legal' }).asked, true);
+  t('a stated capability of none does not make it asked', on('Which helper?', { capability: 'none' }).asked, false);
+
+  // AC4: each always-ask class is asked at every mode, whatever the fields say.
+  const ALWAYS = [
+    ['a production deploy', 'Everything is merged; deploy it to production when you are ready?', {}, 'production-deploy'],
+    ['a deploy capability', 'Shall I hand the redeploy to you?', { capability: 'deploy' }, 'production-deploy'],
+    ['a production migration', 'The new column needs its migration run against prod after #812 merges.', {}, 'production-migration'],
+    ['a production-migration capability', 'Apply it once #812 merges?', { capability: 'production-migration' }, 'production-migration'],
+    ['spend over a budget', 'Recording the fixture would go over the monthly budget. Go ahead?', { capability: 'none' }, 'over-budget'],
+    ['a stated spend over the per-call limit', 'One more call. Run it?', { usd: 0.3, capability: 'none' }, 'over-budget'],
+    ['a purchase', 'The sandbox needs a phone number bought from Twilio. Buy one?', { capability: 'none' }, 'purchase'],
+    ['a purchase handler', call('buy-credits', 1), {}, 'purchase'],
+  ];
+  for (const [label, q, f, cls] of ALWAYS) {
+    const got = ['off', 'shadow', 'on'].map((m) => routeOf({ question: q, fields: f }, L, m, { registry: reg }));
+    t(`AC4 ${label} is asked at off, shadow and on`, got.map((r) => [r?.asked, r?.cls]), [[true, cls], [true, cls], [true, cls]]);
+  }
+  t('AC4 alwaysAsk names nothing for an ordinary park', alwaysAsk({ question: 'Which helper should the product spec use?', fields: {} }, L, { registry: reg }), null);
+  t('AC4 "product" is not "prod"', alwaysAsk({ question: 'Deploy notes for the product page?', fields: {} }, L, { registry: reg }), null);
+
+  // The shadow line records what on would do.
+  const q = 'The smoke call costs $0.006. Run it?';
+  const line = shadowLine({ at: 'T', ticket: 'X', question: q, fields: {}, result: gateOf({ question: q, fields: {} }, L), route: on(q) });
+  t('the shadow line records what on would do', [line.today, line.on, wouldNotAsk(line)], [BEN, NOT_BEN, true]);
+  t('a line from before on was logged is read by its gate', [wouldNotAsk({ today: BEN, gate: NOT_BEN }), wouldNotAsk({ today: BEN, gate: BEN }), wouldNotAsk({ today: NOT_BEN, gate: NOT_BEN })], [true, false, false]);
+
+  // AC5: on is refused while a would-not-ask disagreement has no review.
+  const state = mkdtempSync(join(tmpdir(), 'ask-gate-'));
+  try {
+    t('AC5 on with no shadow log stands', effectiveMode(state, 'on'), { mode: 'on', refused: null });
+    const lines = [
+      { at: '2026-12-01T00:00:00Z', ticket: 'DS-1', today: BEN, gate: NOT_BEN, on: NOT_BEN, question: 'costs $1' },
+      { at: '2026-12-01T00:00:00Z', ticket: 'DS-2', today: BEN, gate: BEN, on: BEN, question: 'deploy to prod' },
+      { at: '2026-12-02T00:00:00Z', ticket: 'DS-3', today: BEN, gate: NOT_BEN, question: 'old line' },
+    ];
+    writeFileSync(join(state, LOG), lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
+    const refused = effectiveMode(state, 'on');
+    t('AC5 on is refused, read as shadow, while a would-not-ask line is unreviewed', [refused.mode, /2 parks/.test(refused.refused)], ['shadow', true]);
+    t('AC5 shadow and off are never refused', [effectiveMode(state, 'shadow'), effectiveMode(state, 'off')], [{ mode: 'shadow', refused: null }, { mode: 'off', refused: null }]);
+    t('AC5 the unreviewed list is the would-not-ask lines', unreviewed(state).map((l) => l.ticket), ['DS-1', 'DS-3']);
+    let err = null;
+    try { recordReview(state, { at: '2026-12-01T00:00:00Z', ticket: 'DS-2', verdict: 'yes' }); } catch (e) { err = e.message; }
+    t('AC5 a review needs a would-not-ask line', /no line/.test(err ?? ''), true);
+    try { recordReview(state, { at: '2026-12-01T00:00:00Z', ticket: 'DS-1', verdict: 'maybe' }); } catch (e) { err = e.message; }
+    t('AC5 a review is yes or no', /yes or no/.test(err ?? ''), true);
+    recordReview(state, { at: '2026-12-01T00:00:00Z', ticket: 'DS-1', verdict: 'yes' });
+    t('AC5 one review leaves one refusal', /1 park /.test(effectiveMode(state, 'on').refused ?? ''), true);
+    recordReview(state, { at: '2026-12-02T00:00:00Z', ticket: 'DS-3', verdict: 'No', note: 'should have asked' });
+    t('AC5 on stands once every disagreement is reviewed, a no included', effectiveMode(state, 'on'), { mode: 'on', refused: null });
+    t('AC5 the reviews are kept by line and ticket', readFileSync(join(state, REVIEWS), 'utf8').trim().split('\n').map((l) => { const r = JSON.parse(l); return [r.line_at, r.ticket, r.verdict]; }),
+      [['2026-12-01T00:00:00Z', 'DS-1', 'yes'], ['2026-12-02T00:00:00Z', 'DS-3', 'no']]);
+    mkdirSync(join(state, 'bad'));
+    mkdirSync(join(state, 'bad', LOG));
+    const closed = effectiveMode(join(state, 'bad'), 'on');
+    t('AC5 a log that cannot be read refuses on', [closed.mode, /could not be read/.test(closed.refused ?? '')], ['shadow', true]);
+  } finally { rmSync(state, { recursive: true, force: true }); }
 }
 
 console.log(fails ? `${fails} failed` : 'all passed');

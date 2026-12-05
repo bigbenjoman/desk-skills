@@ -7,10 +7,11 @@
 import { gapParts } from './accept-gaps.mjs';
 import { liveWaiters } from './admit-ledger.mjs';
 import {
-  askGateMode,
+  effectiveMode,
   gateOf,
   limitsOf,
   parkFields,
+  routeOf,
   shadowLine,
 } from './ask-gate.mjs';
 import {
@@ -2095,11 +2096,22 @@ function recommendsOf(t, question, log) {
   return r.ok ? r.decision : null;
 }
 
-// The ask gate's reading of a worker's park, beside the text classification it is routed by, logged
-// as one line of ask-gate.jsonl (ask-gate.mjs). At §3b "Ask gate" shadow, and for now on, it changes
-// nothing about how the park is routed; at off nothing is read.
+// §3b "Ask gate" as this pass runs it (ask-gate.mjs effectiveMode), read once: `on` with a would-not-ask
+// park unreviewed is refused, read as shadow, and said once in the report.
+let askGate = null;
+function askGateNow() {
+  if (askGate) return askGate;
+  askGate = effectiveMode(STATE, E.configValue('ask-gate'));
+  if (askGate.refused) report.inputs.push(askGate.refused);
+  return askGate;
+}
+
+// The ask gate's reading of a worker's park, beside the text classification, logged as one line of
+// ask-gate.jsonl with what `on` would do (ask-gate.mjs). Returns the park's route (routeOf), which
+// advance.mjs records as park.gate, or null where it is routed as before: at every mode an always-ask
+// class is asked, and at `on` the route decides; at off nothing is logged.
 function shadowAskGate(t, question, log, recommended) {
-  if (askGateMode(E.configValue('ask-gate')) === 'off') return;
+  const { mode } = askGateNow();
   const { fields, unreadable } = parkFields({
     capability: afterLastPark(log, 'AUTOPILOT_PARK_CAPABILITY'),
     usd: afterLastPark(log, 'AUTOPILOT_PARK_USD'),
@@ -2114,14 +2126,19 @@ function shadowAskGate(t, question, log, recommended) {
   // initialised further down the module, and reading it then throws (temporal dead zone).
   let slug = null;
   try { slug = E.repoSlug(); } catch { /* outside a repo: the default spend row */ }
-  const result = gateOf({ question, fields }, limitsOf(slug, ledger));
+  const limits = limitsOf(slug, ledger);
+  const route = routeOf({ question, fields }, limits, mode);
+  if (mode === 'off') return route;
+  const result = gateOf({ question, fields }, limits);
   for (const u of unreadable) report.inputs.push(`${t.key}: unreadable ask-gate field (${u}), read as none`);
-  if (DRY) return;
+  if (DRY) return route;
   try {
-    appendFileSync(join(STATE, 'ask-gate.jsonl'), `${JSON.stringify(shadowLine({ at: PASS_AT, ticket: t.key, question, fields, unreadable, result }))}\n`);
+    const line = shadowLine({ at: PASS_AT, ticket: t.key, question, fields, unreadable, result, route: routeOf({ question, fields }, limits, 'on') });
+    appendFileSync(join(STATE, 'ask-gate.jsonl'), `${JSON.stringify(line)}\n`);
   } catch (e) {
     report.inputs.push(`${t.key}: its ask-gate line was not written (${String(e?.message ?? e).split('\n')[0]})`);
   }
+  return route;
 }
 
 // A worker's park that asks for a force-push and names no lease SHA goes back to a worker, told to name
@@ -4107,6 +4124,8 @@ function settleDecisionsAsk(t) {
 function takeRecommended(t) {
   const d = parseDecision(JSON.stringify(t.park?.recommends ?? null));
   if (!d.ok) return false;
+  // The ask gate asks the person on it (ask-gate.mjs routeOf, recorded when it parked): never taken.
+  if (t.park.gate?.asked) return false;
   const byDefault = !takeable(d.decision, E.permission('autopilot-judgement'));
   if (byDefault && !defaultsAtCheckin(t, d.decision, { times: checkinTimesNow(), presented: listedByDigest })) return false;
   // An answer since it parked is the decider's to act on; the same park after an earlier take is the person's.

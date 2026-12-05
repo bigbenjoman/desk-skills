@@ -9,7 +9,8 @@
 //     that is not `yes`, is handed straight on, as is a waiting line for a ticket whose worker is running,
 //     which no decider tool acts on, and a park asking again what the park its last requeue cleared asked,
 //     with no answer since (queue.mjs requeue keeps that park as `prev_park`), and a park on a step only a
-//     person or another account takes (batch-state.mjs personOnlyStep), with no answer since it parked;
+//     person or another account takes (batch-state.mjs personOnlyStep), with no answer since it parked,
+//     and one the ask gate asks the person on (ask-gate.mjs routeOf, its park.gate), likewise;
 //   - under §3 autopilot-judgement yes, a line about a PR whose review gaps are the person's call, each
 //     recommended outside the ask categories, is taken for the person without a session (takeGaps):
 //     answered through needs-you record ... answer and logged, or, while its worker runs, logged and
@@ -132,6 +133,7 @@ export function deciderItems(v, q = {}, state = null, { baseSha = null } = {}) {
       round: (prev?.round ?? 0) + 1, prev, repeat: !!prev && samePark(prev.question, p.question, p.key),
       takenOnce: !!tickets[p.key]?.auto_answered && samePark(tickets[p.key].auto_answered.question, p.question, p.key),
       ...(tickets[p.key]?.park?.session_step ? { step: tickets[p.key].park.session_step } : {}),
+      ...(tickets[p.key]?.park?.gate ? { gate: tickets[p.key].park.gate } : {}),
       ...(restating(tickets[p.key]?.park?.clears_when) ? { restate: String(tickets[p.key].park.clears_when.text ?? '') } : {}),
     };
   });
@@ -229,6 +231,8 @@ export function presort(items, state = null, { judgement = null, workerMay = nul
       hand.push({ item, why: `the person approved a step no worker can run (${short(String(item.step.step))}): it goes to an interactive desk-ticket session` });
     } else if (item.kind === 'parked' && needsSession({ lane: item.lane, park: { question: item.text } })) {
       hand.push({ item, why: `lane ${item.lane} park: never requeued for a headless worker, it goes to an interactive desk-ticket session` });
+    } else if (item.kind === 'parked' && item.gate?.asked && !(state && item.since && answered(state, { ticket: item.ticket, at: item.since }))) {
+      hand.push({ item, why: `the ask gate asks you, with no answer since it parked: ${short(String(item.gate.why ?? ''))}` });
     } else if (item.kind === 'parked' && item.restate != null) {
       ask.push(item);
     } else if (item.kind === 'parked' && item.clears && personClears(JSON.parse(item.clears), item.text)) {
@@ -520,7 +524,13 @@ export function deciderPrompt({ slug, report, items, rules, bin, state = null, w
   const prevLines = (i) => (i.prev?.question ? [`  - park ${i.round}; the last requeue cleared park ${i.round - 1}: ${i.prev.question.replace(/\n/g, ' ')}`] : []);
   const questionLines = (i) => (i.questions ?? []).map((x) => `  - open question: ${x}`);
   const restateLines = (i) => (i.restate != null ? [`  - clears-when to restate: ${i.restate.replace(/\n/g, ' ')}`] : []);
-  const list = items.flatMap((i) => [`- id \`${i.id}\` · ${i.ticket} · ${i.kind}${i.lane ? ` · lane ${i.lane}` : ''}: ${i.text}`, ...restateLines(i), ...questionLines(i), ...prevLines(i), ...answerLines(i)]).join('\n');
+  const notAsked = (i) => i.kind === 'parked' && i.gate && !i.gate.asked;
+  const gateLines = (i) => (notAsked(i) ? [`  - not the person's by the ask gate: ${String(i.gate.why ?? '').replace(/\n/g, ' ')}`] : []);
+  const list = items.flatMap((i) => [`- id \`${i.id}\` · ${i.ticket} · ${i.kind}${i.lane ? ` · lane ${i.lane}` : ''}: ${i.text}`, ...restateLines(i), ...gateLines(i), ...questionLines(i), ...prevLines(i), ...answerLines(i)]).join('\n');
+  // Only at §3b "Ask gate" on, where an item carries the gate's reading, so a prompt without any reads as it always has.
+  const onGate = items.some(notAsked) ? [
+    '- an item marked "not the person\'s by the ask gate" names no step only the person may take (config §3b "Ask gate" is `on`, which reads what the parked step can do, not its words): money, production or other ask-category words in its question do not make it an ask category or a reason to hand it on. The other rules here still apply to it',
+  ] : [];
   // Only when an item's clears-when did not read, so a prompt without any reads as it always has.
   const onRestate = items.some((i) => i.restate != null) ? [
     `- an item with a "clears-when to restate" under it was parked with a condition no form reads, often a command or a sentence. Restate it once: where it names one fact a script can read, record that fact as one of the forms above (a \`gh pr view <n> … MERGED\` is \`pr <n> merged\`), keeping its meaning and adding nothing; where it names nothing a script can read (a person's answer, a comment, a sign-off), record \`none\` with \`node ${join(bin, 'queue.mjs')} clears-when <TICKET> none\`. Then deal with the item as the rest of these rules say: one now waiting on a recorded form is settled, and one recorded \`none\` goes to the person unless another rule settles it`,
@@ -563,6 +573,7 @@ export function deciderPrompt({ slug, report, items, rules, bin, state = null, w
     ...onRestate,
     ...onAnswers,
     ...onTake,
+    ...onGate,
     ...onWeb,
     ...onRepeats,
     '',
