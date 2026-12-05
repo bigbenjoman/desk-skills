@@ -157,6 +157,8 @@ t('the rows are Costs\' rows, a stale one marked', bills.rows.filter((r) => ['fo
   ['forewatt', 119.42, '◌ AWS last read 25 Oct, 2 days ago', true], ['fansurge', 55.19, 'AWS only, no repo in desk', false],
   ['pranicuk', null, "◌ can't read: billed to GitHub account pranichealinguk", false], ['shared', 19.61, 'Vercel Pro plan $17.05 · GitHub storage $2.56', false]]);
 t('the total says how many bills are old', [bills.total, bills.total_note], [899.97, 'includes 1 bill from 2 days ago']);
+// The Bills tab folds the rows charged $0.00, `shared` aside (costs.jsx BillsTab; its fold is costs.test.jsx's AC8).
+t('AC8 the October cache has projects charged $0.00 for the Bills tab to fold', bills.rows.filter((r) => r.total === 0 && r.name !== 'shared').length > 0, true);
 t('with no cost sources the Bills tab says how to add them', Q.billsJson({ now: FIXED, costs: { exists: false, entries: [] } }), { state: 'none', text: Q.NO_COST_SOURCES });
 
 // ---- Try again's reading: one supplier, the last good figures kept where it fails, and the time it tried

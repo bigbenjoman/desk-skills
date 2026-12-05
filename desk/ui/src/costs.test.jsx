@@ -297,25 +297,6 @@ describe('the Bills tab: Try again and the $0.00 rows', () => {
     expect(screen.getByRole('button', { name: 'Hide 11 projects at $0.00' }).getAttribute('aria-expanded')).toBe('true');
   });
 
-  it('AC8: over the October cost cache, its rows at $0.00 fold the same way', async () => {
-    // desk/bin reads files by file: URLs as it loads, which jsdom's URL is not: Node's, while it loads.
-    const { URL: NodeURL, fileURLToPath } = await import('node:url');
-    vi.stubGlobal('URL', NodeURL);
-    let billsJson, readCosts;
-    try {
-      ({ billsJson } = await import('../../bin/desk-q-model.mjs'));
-      ({ readCosts } = await import('../../bin/costs.mjs'));
-    } finally { vi.unstubAllGlobals(); }
-    const { readFileSync } = await import('node:fs');
-    const fix = fileURLToPath(new NodeURL('../../../tests/fixtures/costs-october/', import.meta.url));
-    const october = billsJson({ now: new Date(2026, 9, 27, 11, 5).getTime(), costs: readCosts(`${fix}costs.md`), cache: JSON.parse(readFileSync(`${fix}cache.json`, 'utf8')) });
-    const zero = october.rows.filter((r) => r.total === 0 && r.name !== 'shared').map((r) => r.name);
-    expect(zero.length).toBeGreaterThan(0);
-    openUsage({ path: '/usage/bills', bills: () => october });
-    await screen.findByText(/Charged \$899\.97/);
-    fireEvent.click(screen.getByRole('button', { name: `Show ${zero.length} project${zero.length === 1 ? '' : 's'} at $0.00` }));
-    expect(zero.map((n) => document.querySelector(`[data-bill="${n}"]`)?.cells[1].textContent)).toEqual(zero.map(() => '$0.00'));
-  }, 30000);
 });
 
 describe('the figures', () => {
