@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classify, lint, parseCiConfig } from '../desk/bin/desk-ci.mjs';
-import { parseWorkflow, mapping, checkNameOf, unquote, keyOf, blockAfter } from '../desk/bin/workflow-yaml.mjs';
+import { parseWorkflow, mapping, checkNameOf, unquote, keyOf, blockAfter, jobSteps } from '../desk/bin/workflow-yaml.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -215,8 +215,28 @@ t('a Dependabot branch to self-hosted fails; != and fromJSON forms pass', linted
 // This repo's own workflows: hosted labels only, so nothing to lint.
 const ownWf = (f) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../.github/workflows', f), 'utf8');
 const own = ownWf('tests.yml');
-t('own workflow classifies', placed(own), 'plan=self-hosted@31 bash32=self-hosted@102 shard=self-hosted@131 bash32_shard=self-hosted@197 tests=self-hosted@246 record=self-hosted@302');
+t('own workflow classifies', placed(own), 'plan=self-hosted@31 shard=self-hosted@123 bash32_shard=self-hosted@189 tests=self-hosted@238 record=self-hosted@295');
 t('own workflow lints clean', linted(own), '');
+
+// The bash 3.2 shards start straight after the plan, which runs the bash 3.2 check and builds bash 3.2
+// for them; the check fails nothing in the plan, and the tests job fails on it by name.
+{
+  const { jobs } = parseWorkflow(own);
+  const job = (id) => jobs.find((j) => j.id === id);
+  const needs = (id) => (job(id).keys.needs?.value ?? '').replace(/[[\]\s]/g, '');
+  const step = (id, name) => jobSteps(job(id)).find((s) => unquote(s.name?.value ?? '') === name);
+  const outputs = mapping(job('plan').keys.outputs.block);
+  const check = step('plan', 'Shell scripts under bash 3.2');
+  const aggregate = step('tests', 'Every shard passed');
+  t('AC1 the bash 3.2 shards need only the plan', needs('bash32_shard'), 'plan');
+  t('AC1 no job but the plan, the shards and the aggregate', jobs.map((j) => j.id).join(' '), 'plan shard bash32_shard tests record');
+  t('AC1 the plan builds bash 3.2 only when it plans bash 3.2 shards', step('plan', 'Build bash 3.2 for the shards')?.if?.value, "steps.bash32.outputs.matrix != ''");
+  t('AC2 the plan runs the bash 3.2 check, the scan always', /--scan-only \$SHELLS/.test(check?.run?.block.map((l) => l.text).join('\n')), true);
+  t('AC4 the check fails nothing in the plan, and is a plan output', `${check?.['continue-on-error']?.value} ${outputs.bash32_check?.value}`, 'true ${{ steps.bash32_check.outcome }}');
+  t('AC4 the aggregate reads it and fails naming it', `${mapping(aggregate.env.block).BASH32?.value} ${/\[ "\$BASH32" = success \][^\n]*bash 3\.2 check[^\n]*bad=1/.test(aggregate.run.block.map((l) => l.text).join('\n'))}`,
+    '${{ needs.plan.outputs.bash32_check }} true');
+  t('AC4 the aggregate needs the plan', needs('tests'), 'plan,shard,bash32_shard');
+}
 t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-macos.yml')) + linted(ownWf('ci-main-red.yml')) + linted(ownWf('base-tests.yml')), '');
 
 // The feature-base run: a push to feat/** calls tests.yml, so each of its checks reports as
