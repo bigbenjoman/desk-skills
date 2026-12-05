@@ -50,6 +50,7 @@ import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBa
 import { assignPin } from './levers-auto.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { QUEUE_COMMANDS, unknownQueueCommand } from './queue-commands.mjs';
+import { tapWaiting, shownOf } from './standing.mjs';
 import { coveredPark } from './covered.mjs';
 import { readyPromotion } from './promotion-owner.mjs';
 
@@ -1237,7 +1238,7 @@ function transfer(q, key, to, { sibling = false, handOver = false } = {}) {
 
 const [, , cmd, ...args] = process.argv;
 
-const WRITES = ['init', 'add', 'adopt', 'takeover', 'admit', 'hold', 'set', 'local', 'set-batch', 'park', 'clears-when', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'order', 'drop', 'merged', 'transfer', 'finish', 'withdraw'];
+const WRITES = ['init', 'add', 'adopt', 'takeover', 'admit', 'hold', 'set', 'local', 'set-batch', 'tap-merge', 'approve-batch', 'park', 'clears-when', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'order', 'drop', 'merged', 'transfer', 'finish', 'withdraw'];
 
 try {
 if (!Object.hasOwn(QUEUE_COMMANDS, cmd ?? '')) throw new Error(unknownQueueCommand(cmd));
@@ -1796,7 +1797,7 @@ switch (cmd) {
     const repo = ghRepo();
     const lines = [`${key} approved: the spine is done`];
     let needsPerson = false;
-    const undraft = readyPromotion(pr, repo);
+    const undraft = readyPromotion(pr, repo, { what: `undrafted spine ${key}'s PR #${pr}`, ticket: key });
     if (undraft.ready) {
       wakeMergeDriver(stateDir());
       lines.push(`PR #${pr} is ready for review`);
@@ -1850,6 +1851,42 @@ switch (cmd) {
     applySetBatch(q, args, setBase);
     save(q);
     console.log(`batch: ${args.join(' ')}`);
+    break;
+  }
+
+  // The merge driver, for a green PR the batch's tap approval does not cover at its head (standing.mjs):
+  // kept in `merge_tap` until the person approves, so needs-you shows the batch's PRs as one item. A
+  // PR whose head moved is kept at its new head; another target starts the list again.
+  case 'tap-merge': {
+    const [pr, sha, target] = args;
+    if (!/^\d+$/.test(pr ?? '') || !/^[0-9a-f]{40}$/i.test(sha ?? '') || !target) throw new Error('usage: queue.mjs tap-merge <PR> <40-hex head sha> <target branch>');
+    const was = q.merge_tap?.target === target ? q.merge_tap : null;
+    if (was?.heads?.[pr] === sha) { console.log(`#${pr} already waits for the batch's tap at ${sha.slice(0, 9)}`); break; }
+    q.merge_tap = { since: was?.since ?? new Date().toISOString(), batch: q.batch ?? null, target, heads: { ...(was?.heads ?? {}), [pr]: sha } };
+    save(q);
+    console.log(`#${pr} waits for the batch's tap at ${sha.slice(0, 9)} into ${target}`);
+    break;
+  }
+
+  // The person's one tap (needs-you.mjs approve-batch): approved.merge pins the batch, the target and
+  // each PR's head `merge_tap` holds, kept beside heads approved before for the same target. With
+  // --shown, the approval is refused unless `merge_tap` still holds exactly what the item showed
+  // (standing.mjs shownOf), so a PR added since is never approved unseen.
+  case 'approve-batch': {
+    const at = args.indexOf('--shown');
+    const shown = at >= 0 ? args[at + 1] : null;
+    if (!shown) throw new Error('usage: queue.mjs approve-batch --shown <target>:<pr>@<sha>,… (what the person was shown)');
+    const tap = q.merge_tap;
+    const waiting = tapWaiting(q);
+    if (!tap?.target || !waiting.length) throw new Error('no PR of this batch is waiting for a tap to merge');
+    const now = shownOf(tap.target, waiting);
+    if (shown !== now) throw new Error(`the batch's PRs changed since they were shown (shown ${shown}, now ${now}): list them again and approve what is shown then`);
+    const prev = q.approved?.merge && typeof q.approved.merge === 'object' && q.approved.merge.target === tap.target ? q.approved.merge.heads ?? {} : {};
+    q.approved = { ...(q.approved ?? {}), merge: { batch: q.batch ?? null, target: tap.target, heads: { ...prev, ...Object.fromEntries(waiting.map((h) => [String(h.pr), h.sha])) }, at: new Date().toISOString(), by: 'tap' } };
+    q.merge_tap = null;
+    save(q);
+    wakeMergeDriver();
+    console.log(`approved to merge into ${tap.target}, each at the head shown: ${waiting.map((h) => `#${h.pr} at ${h.sha.slice(0, 9)}`).join(', ')}; a PR whose head moves after this is asked again`);
     break;
   }
 

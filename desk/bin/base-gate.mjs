@@ -69,7 +69,7 @@ function finish(extra = {}) {
     if (r.why) note = r.why;
     else for (const n of r.red) failures.push(`promotion PR #${pr}'s required check "${n}" failed${r.draft ? '' : ' out of draft'}`);
   }
-  if (!failures.length && pr != null && note == null) ({ ready, note } = readyPromotion(pr, repo));
+  if (!failures.length && pr != null && note == null) ({ ready, note } = readyPromotion(pr, repo, { what: `undrafted the base's PR #${pr}` }));
   const gate = {
     state: failures.length ? 'failed' : 'passed', sha, started, finished: new Date().toISOString(), pid: process.pid,
     failures, close_out: null, pr, ready, note, slice: Q.gate?.slice ?? null, conflict, tree_check: treeCheck, ...extra,
@@ -122,6 +122,10 @@ function gate() {
       : s.reason === 'permission' ? `${s.recreate ? `${BASE} is missing on origin (merged into ${SOURCE}, then deleted)` : `${BASE} is ${s.merged} commit(s) behind ${SOURCE}`} and config §3 ${key} is "${perm}", so it was not ${s.recreate ? 'recreated' : 'synced'}${perm === 'ask' ? ': run passes with AUTOPILOT_BASE_PUSH_APPROVED=1' : ''}`
         : `syncing ${BASE}: ${s.why}`);
     return;
+  }
+  // A push the base-push class took is listed under Taken for you where its standing row is yes.
+  if (!s.dry && (s.merged || s.recreated)) {
+    try { logTaken(STATE, 'base-push', E.standingAnswer('base-push'), { what: s.recreated ? `recreated ${BASE} at ${SOURCE}'s head and pushed it` : `merged ${s.merged} commit(s) from ${SOURCE} into ${BASE} and pushed it` }); } catch { /* the log never undoes the push */ }
   }
   sha = git(path, ['rev-parse', 'HEAD']);
   ours = path;

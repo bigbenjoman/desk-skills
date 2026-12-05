@@ -34,6 +34,7 @@ import { execGit } from './remote-git.mjs';
 import { lastPromotionRecorded, orchestratorHolder } from './batches.mjs';
 import { normaliseRollup, parseStateChecks } from './gate.mjs';
 import { baseGateRed } from './pass/base-gate.mjs';
+import { logTaken } from './standing.mjs';
 
 export const OWNER_STALE_H = 24;
 export const DEFAULT_LAG_CAP_H = 24;
@@ -198,13 +199,14 @@ export function promotionChecks(pr, repo, view = null) {
   }
 }
 
-// Take PR <pr> (a promotion PR, or an approved spine's: queue.mjs approve) out of draft where config §3
-// pr-ready allows it. -> { ready, note }: note says why it was not, and what a person runs.
-export function readyPromotion(pr, repo) {
-  const perm = E.permission('pr-ready');
-  if (perm !== 'yes') return { ready: false, note: `config §3 ${E.permissionKey('pr-ready')} is "${perm}": undraft PR #${pr} yourself (gh pr ready ${pr} --repo ${repo})` };
+// Take PR <pr> (a promotion PR, or an approved spine's: queue.mjs approve) out of draft where the
+// undraft standing class allows it, logging it as taken (standing.mjs logTaken) as `what`, for `ticket`.
+// -> { ready, note }: note says why it was not, and what a person runs.
+export function readyPromotion(pr, repo, { what = `undrafted PR #${pr}`, ticket = null } = {}) {
+  if (E.classPerm('undraft') !== 'yes') return { ready: false, note: `config §3 ${E.classKey('undraft')} is "${E.standingAnswer('undraft').answer}": undraft PR #${pr} yourself (gh pr ready ${pr} --repo ${repo})` };
   try {
     execFileSync('gh', ['pr', 'ready', String(pr), '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'], timeout: GH_MS });
+    try { logTaken(E.stateDir(), 'undraft', E.standingAnswer('undraft'), { what, ticket, pr }); } catch { /* the log never undoes the undraft */ }
     return { ready: true, note: null };
   } catch (e) {
     return { ready: false, note: `PR #${pr} could not leave draft (${lastLine(e)}): gh pr ready ${pr} --repo ${repo}` };
@@ -271,7 +273,7 @@ async function drive(out = console.log) {
   if (!d.act) return 0;
   if (mode === 'shadow') { out(`#${r.pr} promotion PR (shadow): would ${d.act === 'sync' ? `sync ${base} with ${source}, ${s.lag.behind} commit(s) and over ${Math.floor(s.lag.hours)} hours behind (cap ${s.capH})` : 'undraft it, green with the base gate passed at its head'}`); return 0; }
   if (d.act === 'undraft') {
-    const u = readyPromotion(r.pr, repo);
+    const u = readyPromotion(r.pr, repo, { what: `undrafted the promotion PR #${r.pr}, green with the base gate passed at its head` });
     if (!u.ready) { out(`#${r.pr} promotion PR: green with the base gate passed at its head, not out of draft: ${u.note}`); return 0; }
     // The gate's record says so too, as when the base gate undrafts it.
     const w = setBatch('gate.ready=true', 'gate.note=null');
