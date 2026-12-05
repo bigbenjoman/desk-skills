@@ -3301,7 +3301,9 @@ function numberRows(repos, claude, codex, now) {
   let readings = [];
   const goSubs = list.filter((s) => s.tool === GO);
   if (goSubs.length) try { readings = goUsageBySubscription({ subs: goSubs, now }); } catch { /* an unreadable ledger: no data */ }
-  const go = goSubs.map((s) => ({ tool: GO, login: s, plan: s.plan ?? null, model: s.model ?? null, reading: readings.find((g) => g.login.dir === s.dir)?.reading ?? null,
+  const readingOf = (s) => readings.find((g) => g.login.dir === s.dir)?.reading ?? null;
+  // Its plan is its row's, else the plan table's that its reading names (go-usage.mjs goReading).
+  const go = goSubs.map((s) => ({ tool: GO, login: s, plan: s.plan ?? readingOf(s)?.plan ?? null, model: s.model ?? null, reading: readingOf(s),
     out: null, workers: runningOn(repos, s, { split: true, sub: { tool: GO, dir: s.dir } }), check: null, use: { def: null, isDefault: false, isFallback: false, pinned: [] } }));
   for (const x of go) x.limit = goLimit(x, now);
   const nOf = (x) => list.find((s) => s.tool === x.tool && s.dir === x.login.dir)?.n ?? null;

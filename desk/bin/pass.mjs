@@ -907,6 +907,7 @@ import {
   reviewVars,
   signedOut,
   startPick,
+  subscriptionCloudGap,
   taskPick,
 } from './pass/start-login.mjs';
 import {
@@ -5681,8 +5682,8 @@ const CLOUD_GAPS = new Map();
 let fallbackCloudFailed = null;
 const DEFAULT_PAST = !INHERITS && FALLBACK.held && FALLBACK.usable
   ? { why: `default login ${DEFAULT_LOGIN.name} is ${FALLBACK.full.why}, and fallback login ${FALLBACK_LOGIN.name} ${FALLBACK.usable}`, fix: null } : null;
-// No cloud session runs on OpenCode Go, so a repo that codes there runs its cloud-eligible tickets here.
-const GO_CLOUD_GAP = REPO_GO ? { why: `this repo codes on ${subTitle(REPO_GO.sub)}, and no cloud session runs on OpenCode Go` } : null;
+// A repo that codes on OpenCode Go or Codex runs its cloud-eligible tickets here (subscriptionCloudGap).
+const GO_CLOUD_GAP = subscriptionCloudGap(REPO_SUB, REPO_GO);
 function cloudGap() {
   if (GO_CLOUD_GAP) return GO_CLOUD_GAP;
   if (!INHERITS && ON_FALLBACK && fallbackCloudFailed) return fallbackCloudFailed;
@@ -7074,7 +7075,7 @@ async function spawnBaseFix({ wt, fix: asked }) {
   record({ running: sid, port, log_bytes: logBytes, idle_passes: 0, ...(pick.go ? { go: pick.go, model: workerEnv.AUTOPILOT_MODEL } : {}) });
   // In the file now, as a ticket's running write is, so a pass that ends early never loses the session.
   flushQueue();
-  report.spawned.push(`${key} port=${port} model=${model || 'default'}${pick.line} (${tryWhat(fix)} try ${fix.try} of ${fix.of} on ${BASE}${review ? `, PR #${fix.pr}` : ''}); ${preflightNote(pre.cost)}`);
+  report.spawned.push(`${key} port=${port} model=${workerEnv.AUTOPILOT_MODEL || 'default'}${pick.line} (${tryWhat(fix)} try ${fix.try} of ${fix.of} on ${BASE}${review ? `, PR #${fix.pr}` : ''}); ${preflightNote(pre.cost)}`);
 }
 // The rows below are used only after the spawns, but read here, before the first: a row that cannot be
 // read stops the pass before it starts a worker rather than after, and still lets it record what the

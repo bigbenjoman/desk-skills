@@ -310,7 +310,8 @@ export function goLimit(plans, arm) {
   if (m.plan.why) return { why: `${row} cannot be read: ${m.plan.why}` };
   const month = (m.served.windows ?? m.plan.windows).filter((w) => lower(w.unit) === 'usd').sort((a, b) => b.hours - a.hours)[0];
   if (!month || month.hours < MONTH_MIN_HOURS) return { why: `${row} gives it no monthly limit in usd` };
-  return { limit: month.size };
+  // The plan's name with it: an OpenCode Go subscription whose row names no plan reads it here (go-usage.mjs goReading).
+  return { limit: month.size, plan: m.plan.plan ?? null };
 }
 
 // One run's allowance from what each response reported.  -> { usd } | { why }

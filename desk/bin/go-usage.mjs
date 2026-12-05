@@ -10,7 +10,8 @@
 // window resets when the oldest spend it counts ages out of it.
 //
 // The key is judged by OpenCode's usage endpoint, which answers 401 to a key that is not valid and 403
-// to one with no Go subscription; its body is not read.
+// to one with no Go subscription; its body is not read. DESK_OPENCODE_USAGE_URL names another endpoint
+// (a test's), as DESK_OPENCODE_MODELS_URL does for the model list.
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,7 +59,8 @@ export function subscriptionLimit(sub, { rows = null, plansOf = loadPlans } = {}
 // null); a line whose spend was never recorded makes the windows unreadable (`why`), as it holds the bench.
 //   -> { five_hour, seven_day, monthly, at, none: [], why, account, plan, model, key, keyWhy }
 export function goReading({ sub, entries, limit, check = null, benchKey = benchGoKeyFile(), now = Date.now() }) {
-  const base = { five_hour: null, seven_day: null, monthly: null, at: null, none: [], why: null, account: accountOf(sub), plan: planOf(sub),
+  // Its plan is its row's, else the plan table's row that serves its model (bench-quota.mjs goLimit).
+  const base = { five_hour: null, seven_day: null, monthly: null, at: null, none: [], why: null, account: accountOf(sub), plan: planOf(sub) ?? limit?.plan ?? null,
     model: sub.model ?? null, key: check?.state ?? null, keyWhy: check?.why ?? null };
   const mine = sub.model ? subscriptionLines(entries, sub, benchKey).filter((e) => now - endedAt(e) < MONTH_MS) : [];
   if (!mine.length) return base;
@@ -87,7 +89,7 @@ export function goUsageBySubscription({ subs = goSubscriptions(), ledger = ledge
 // Whether OpenCode takes the subscription's key: one GET of its usage endpoint with it.
 //   -> { state: 'accepted' } | { state: 'refused' | 'missing' | 'error', why }
 export const GO_USAGE_URL = 'https://opencode.ai/inference/go/v1/usage';
-export async function checkGoKey(sub, { fetch = globalThis.fetch, url = GO_USAGE_URL, timeoutMs = 15000 } = {}) {
+export async function checkGoKey(sub, { fetch = globalThis.fetch, url = process.env.DESK_OPENCODE_USAGE_URL || GO_USAGE_URL, timeoutMs = 15000 } = {}) {
   const k = readKey(sub.dir);
   if (k.why) return { state: 'missing', why: k.why };
   const { key } = k;

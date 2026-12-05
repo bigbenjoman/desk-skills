@@ -159,6 +159,15 @@ export const taskPick = (ctx) => (ctx.repoSub?.codex ? ownPick(ctx) : repoLogin(
 // never on a Go repo's subscription model and key, which would run it on that model while it is counted
 // as Fable; other work that commits and pushes (`task`) on taskPick; anything else on the repo's login.
 export const startPick = (ctx, { task = false, fable = false } = {}) => (fable ? reviewPick(ctx) : task ? taskPick(ctx) : repoLogin(ctx));
+// Why no cloud session may start for this repo, or null: one that codes on an OpenCode Go subscription
+// (`repoGo`, go-usage.mjs goStartGate) or a Codex one (`repoSub.codex`), since a cloud session is claude
+// on the pass's login, which would take the work off that subscription. Its cloud-eligible tickets run
+// here instead, where they start there.   -> { why } | null
+export function subscriptionCloudGap(repoSub, repoGo) {
+  if (repoGo) return { why: `this repo codes on ${subTitle(repoGo.sub)}, and no cloud session runs on OpenCode Go` };
+  const c = repoSub?.codex;
+  return c ? { why: `this repo codes on ${c.n ? subTitle(c) : `Codex ${c.name}`}, and no cloud session runs on Codex` } : null;
+}
 export function noLogin(ctx, why) {
   if (ctx.noLoginWhy) return;
   ctx.noLoginWhy = why;

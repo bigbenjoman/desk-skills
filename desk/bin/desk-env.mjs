@@ -269,7 +269,7 @@ import { dollars, readSources, repoName as spendRepoName, sourcesFile, spendRow 
 import { fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
 import { platform, totalmem, freemem, release } from 'node:os';
-import { basename, dirname, join, resolve as resolvePath } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import net from 'node:net';
 import * as M from './machine.mjs';
 import * as B from './behaviours.mjs';

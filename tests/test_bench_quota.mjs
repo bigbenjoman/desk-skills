@@ -322,6 +322,10 @@ t('DS-1276 AC5 a window with room starts', G.goStartWhy(readA, now), null);
 t('DS-1276 AC5 the readings row gives the start gate\'s answer', G.goReadingsText([{ login: subB, reading: readB }], now).endsWith(` · starts nothing: at its 5-hour limit until ${resetText(secs(2, 5))}`), true);
 t('a subscription with room has no start refusal on its row', G.goReadingsText([{ login: subA, reading: readA }], now).includes('starts nothing'), false);
 t('a run whose spend was never recorded makes the reading unreadable, as it holds the bench', /has no allowance recorded/.test(G.goReading({ sub: subA, entries: [spent('u', 1, null)], limit: limit15, benchKey: keyA, now }).why), true);
+// DS-1274 (DS-1276 AC2): a row that names no plan takes the plan table's that serves its model.
+t('DS-1276 AC2 a row with no plan reads the plan table\'s', G.goReading({ sub: { ...subA, plan: null }, entries: goLines, limit: { limit: 15, plan: 'Go Plus' }, benchKey: keyA, now }).plan, 'Go Plus');
+t('DS-1276 AC2 the row\'s own plan comes first', G.goReading({ sub: subB, entries: goLines, limit: { limit: 15, plan: 'Go Plus' }, benchKey: keyA, now }).plan, 'Go');
+t('DS-1276 AC2 the plan table names its row\'s plan with the limit', JSON.stringify(Q.goLimit({ ok: true, path: 'p', plans: [{ provider: 'OpenCode', plan: 'Go Plus', windows: [{ name: 'monthly', hours: 720, size: 60, unit: 'usd' }], serves: [{ model: 'opencode-go/kimi-k3' }] }] }, { model: 'opencode-go/kimi-k3' })), JSON.stringify({ limit: 60, plan: 'Go Plus' }));
 // DS-1274: one unreadable line holds the subscription, however little its known lines spent, as the
 // bench gate holds the bench key, so no start goes past a cap the ledger cannot read.
 const unread = G.goReading({ sub: subB, entries: [...goLines, spent('u', 1, null, { keyFile: keyB })], limit: limit15, benchKey: keyA, now });
