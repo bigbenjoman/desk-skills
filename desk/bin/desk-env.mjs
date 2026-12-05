@@ -153,7 +153,7 @@
 //   node desk-env.mjs add-row <section> <§3 key | "row name"> <value> [<value>…] [--note "<text>"]
 //                                             add one row drift names MISSING, from the template, with that
 //                                             value (a list row: one span per value), and the row's
-//                                             template table where the config has none of it; prints
+//                                             template subsection or section where the config lacks it; prints
 //                                             ADDED, and a §3 row's perm read back
 //   node desk-env.mjs machine detect         print this computer's hardware, and what changed since the profile
 //   node desk-env.mjs machine propose         print the sizes the rules propose, with the arithmetic
@@ -444,16 +444,24 @@ function withConfigFileRows(parsed) {
 // Every table row of a config file's text, in order: the line it is on, its section, its table's
 // header (normalised) and the header's line, its cells and its label. `declared` marks a row of a
 // Key, Field or Role table: the rule ledger (§3c) and the review asks (§4) hold the user's own rows,
-// so they are not declared rows. parseConfigFile reads values from it; addTemplateRow places rows by it.
+// so they are not declared rows. `heads` holds every `##` and `###` heading: its line, level, and a key
+// that matches the same heading in another copy (a `##` by its section number, an unnumbered one by
+// its title, a `###` by its section and title). parseConfigFile reads values from it; addTemplateRow
+// places rows by it.
 function tableLines(text) {
-  const out = { sections: [], rows: [] };
-  let section = null, sub = null, header = null, table = null;
+  const out = { sections: [], rows: [], heads: [] };
+  let section = null, sub = null, header = null, table = null, hsec = null;
   text.split('\n').forEach((raw, i) => {
     const line = raw.trim();
-    const h = /^##\s+(\d+[a-z]?)[.)]?\s/i.exec(line);
-    if (h) { section = h[1].toLowerCase(); sub = null; header = null; out.sections.push(section); return; }
+    const g = /^##\s+(.+)$/.exec(line);
+    if (g) {
+      const n = /^(\d+[a-z]?)[.)]?\s/i.exec(g[1])?.[1]?.toLowerCase();
+      hsec = n ?? `#${norm(g[1])}`;
+      out.heads.push({ i, level: 2, key: hsec });
+      if (n) { section = n; sub = null; header = null; out.sections.push(section); return; }
+    }
     const s = /^###\s+(.+)$/.exec(line);
-    if (s) sub = norm(s[1]);
+    if (s) { sub = norm(s[1]); out.heads.push({ i, level: 3, key: `${hsec}/${sub}` }); }
     if (!section || !line.startsWith('|')) { header = null; return; }
     const cells = splitRow(line);
     if (cells.every((c) => /^:?-{2,}:?$/.test(c) || c === '')) return; // separator row
@@ -3020,54 +3028,51 @@ export function templateRowLine({ section, row, value, template = templatePath()
   return t ? withSetting(t, `\`${value}\``) : null;
 }
 
-// Where addTemplateRow puts a row whose template table the config has none of (a `###` table a release
-// added): the table's heading lines from the template (its `###` heading through its separator, and the
-// `##` section heading where the config lacks the section), after the config's last row of a template
-// table above it in the same section and the prose under that table, else at the end of the section;
-// a section the config lacks goes before the first section the template has after it, else at the end.
-// -> the splice arguments that put it there, with `line` (the row) after them.
-function tableSpot(lines, cRows, tRows, t, tLines, line) {
-  let start = t.table;
-  for (let k = t.table - 1; k >= 0; k--) {
-    const l = tLines[k].trim();
-    if (l.startsWith('|') || /^##\s/.test(l)) break;
-    if (/^###\s/.test(l)) { start = k; break; }
-  }
-  const head = tLines.slice(start, t.table + 2);
-  while (head.length && !head.at(-1).trim()) head.pop();
-  const earlier = new Set(tRows.filter((r) => r.section === t.section && r.table < t.table).map((r) => r.id));
-  const prior = cRows.filter((c) => c.section === t.section && earlier.has(c.id)).at(-1);
-  const secOf = (l) => /^##\s+(\d+[a-z]?)[.)]?\s/i.exec(l.trim())?.[1].toLowerCase() ?? null;
-  const secAt = lines.findIndex((l) => secOf(l) === t.section);
-  let at;
-  if (prior) {
-    // After the prior table and the prose under it: before the next heading.
-    at = prior.i + 1;
-    while (at < lines.length && !/^#{2,3}\s/.test(lines[at].trim())) at++;
-    while (at > prior.i + 1 && !lines[at - 1].trim()) at--;
-  }
-  else if (secAt >= 0) {
-    at = lines.findIndex((l, i) => i > secAt && /^##\s/.test(l.trim()));
-    if (at < 0) at = lines.length;
-    while (at > secAt + 1 && !lines[at - 1].trim()) at--;
-  } else {
-    const order = tLines.map(secOf).filter(Boolean);
-    const sh = tLines.find((l) => secOf(l) === t.section);
-    if (sh) head.unshift(sh.trim(), '');
-    // Before the config's first section the template has after this one, else at the end.
-    const after = new Set(order.slice(order.indexOf(t.section) + 1));
-    at = lines.findIndex((l) => after.has(secOf(l)));
-    if (at < 0) at = lines.length;
-    while (at > 0 && !lines[at - 1].trim()) at--;
-  }
-  return [at, 0, '', ...head, line, ...(lines[at]?.trim() ? [''] : [])];
+// Where the config lacks row `t`'s whole `##` section: the template's section heading, the `###`
+// heading over t's table where it has one, and the table's header with `line` as its one row, before the
+// config's first section the template has after it, else at the end. Null where the config has the
+// section (templateSubsection's case).  -> { at, block } | null
+function templateSection(tText, t, line, text) {
+  const tHeads = tableLines(tText).heads, cHeads = tableLines(text).heads;
+  if (cHeads.some((h) => h.level === 2 && h.key === t.section)) return null;
+  const sh = tHeads.find((h) => h.level === 2 && h.key === t.section);
+  if (!sh) return null;
+  const tLines = tText.split('\n');
+  const sub = tHeads.filter((h) => h.i > sh.i && h.i < t.table).at(-1);
+  const block = [tLines[sh.i].trim(), '', ...(sub?.level === 3 ? [tLines[sub.i].trim(), ''] : []), tLines[t.table], tLines[t.table + 1], line, ''];
+  const after = new Set(tHeads.filter((h) => h.level === 2 && h.i > sh.i).map((h) => h.key));
+  const next = cHeads.find((h) => h.level === 2 && after.has(h.key));
+  return { at: next ? next.i : text.split('\n').length, block };
+}
+
+// Where the config has no row of template row `t`'s table (whose rows are `peers`): the template's
+// `###` subsection holding it, from its heading to the line before the next heading, with `line` in t's
+// place and the table's other rows left out, and the config line it goes before: the first heading
+// after it in the template that the config has, else the end of its section. Null where the table has
+// no `###` heading of its own or the config already has that heading.  -> { at, block } | null
+function templateSubsection(tText, t, peers, line, text) {
+  const tHeads = tableLines(tText).heads;
+  const cHeads = tableLines(text).heads;
+  const start = tHeads.filter((h) => h.i < t.table).at(-1);
+  if (!start || start.level !== 3 || cHeads.some((h) => h.key === start.key)) return null;
+  const tLines = tText.split('\n');
+  const end = tHeads.find((h) => h.i > start.i)?.i ?? tLines.length;
+  const drop = new Set(peers.map((r) => r.i));
+  const block = tLines.slice(start.i, end).flatMap((l, j) => (start.i + j === t.i ? [line] : drop.has(start.i + j) ? [] : [l]));
+  const next = tHeads.filter((h) => h.i > start.i).map((h) => cHeads.find((c) => c.key === h.key)).find(Boolean);
+  if (next) return { at: next.i, block };
+  const sec = cHeads.findIndex((h) => h.level === 2 && h.key === start.key.split('/')[0]);
+  if (sec < 0) return null;
+  return { at: cHeads.slice(sec + 1).find((h) => h.level === 2)?.i ?? text.split('\n').length, block };
 }
 
 // Adds §<section> <row> (a §3 key, else the row's name) to the config as the template has it, with
 // `value` in its setting column (an array is one span per item, for a list row) and `note` after it,
 // placed after the nearest row above it in the
-// template's table that the config has (else before the nearest below). Only a row `drift` names as
-// MISSING: one the config has is refused, never overwritten. -> { section, label, line }
+// template's table that the config has (else before the nearest below). Where the config has no row
+// of that table, the template's subsection for it comes too (templateSubsection), and the section's
+// `##` heading where the config lacks the section (templateSection). Only a row `drift`
+// names as MISSING: one the config has is refused, never overwritten. -> { section, label, line }
 export function addTemplateRow({ config, section, row, value, note = '', template = templatePath() }) {
   const sec = String(section).replace(/^§/, '').toLowerCase();
   const id = norm(String(row).replace(/^"(.*)"$/, '$1'));
@@ -3076,7 +3081,8 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   const v = vs[0];
   if (!existsSync(template)) throw new DeskConfigError(`desk-env add-row: no template at ${template}: run ./install.sh, or set DESK_CONFIG_TEMPLATE`);
   if (!config || !existsSync(config)) throw new DeskConfigError(`desk-env add-row: no config at ${config ?? configPathHint()}: run /desk-setup`);
-  const tRows = tableRows(readFileSync(template, 'utf8'));
+  const tText = readFileSync(template, 'utf8');
+  const tRows = tableRows(tText);
   const t = tRows.find((r) => r.section === sec && r.id === id);
   if (!t) throw new DeskConfigError(`desk-env add-row: the template has no §${sec} row "${row}"`);
   const text = readFileSync(config, 'utf8');
@@ -3096,9 +3102,11 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   const k = peers.indexOf(t);
   const above = peers.slice(0, k).reverse().map(at).find(Boolean);
   const below = above ? null : peers.slice(k + 1).map(at).find(Boolean);
+  const sub = above || below ? null : templateSection(tText, t, line, text) ?? templateSubsection(tText, t, peers, line, text);
+  if (!above && !below && !sub) throw new DeskConfigError(`desk-env add-row: the config has no row of the template's table for §${sec} ${t.label} to sit beside: run /desk-setup`);
   const lines = text.split('\n');
-  if (above || below) lines.splice(above ? above.i + 1 : below.i, 0, line);
-  else lines.splice(...tableSpot(lines, cRows, tRows, t, readFileSync(template, 'utf8').split('\n'), line));
+  if (sub) lines.splice(sub.at, 0, ...sub.block);
+  else lines.splice(above ? above.i + 1 : below.i, 0, line);
   const tmp = `${config}.tmp-${process.pid}`;
   writeFileSync(tmp, lines.join('\n'));
   renameSync(tmp, config);

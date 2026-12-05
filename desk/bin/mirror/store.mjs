@@ -54,6 +54,12 @@ const SNAPSHOT_FAILING_TELL_MS = 30 * 60 * 1000;
 
 export const mirrorRoot = (env = process.env) => env.DESK_MIRROR_DIR || join(E.deskHome(), 'state', 'github');
 export const repoDir = (slug, root = mirrorRoot()) => join(root, slug);
+// A slug, from a slug or owner/name: the configured repo's, else owner__name.
+export function slugOf(repo) {
+  const s = String(repo);
+  if (!s.includes('/')) return s;
+  try { return E.configuredRepos().find((r) => r.ghRepo === s)?.slug ?? s.replace('/', '__'); } catch { return s.replace('/', '__'); }
+}
 
 const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 export const readMirror = (root = mirrorRoot()) => readJson(join(root, 'mirror.json'));

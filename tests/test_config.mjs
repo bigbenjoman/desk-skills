@@ -702,21 +702,45 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
   t('local gate: a value row given two values is refused', `${v.code} ${/takes one value, not 2/.test(v.err ?? '')}`, '4 true');
 }
 
-// DS-1389 AC4: add-row for a row whose template table the config lacks adds the table, not exit 4.
+// DS-1381: a row whose whole table the config lacks brings the template's subsection with it, the
+// table's other rows left out, before the next template heading the config has.
 {
   const realEnv = (c) => driftEnv({ DESK_CONFIG: c, DESK_CONFIG_TEMPLATE: join(ROOT, 'desk-config.md') });
   const tplText = readFileSync(join(ROOT, 'desk-config.md'), 'utf8');
+  const cut = (text, heading) => { const ls = text.split('\n'); const s = ls.indexOf(heading); const e = ls.findIndex((l, i) => i > s && /^##/.test(l)); return [...ls.slice(0, s), ...ls.slice(e)].join('\n'); };
+  const between = (text, from, to) => { const ls = text.split('\n'); return ls.slice(ls.indexOf(from), ls.indexOf(to)).join('\n'); };
   const c = join(T, 'standing.md');
-  writeFileSync(c, tplText.slice(0, tplText.indexOf('### Standing answers')) + tplText.slice(tplText.indexOf('### Local and shared state')));
   const run = (...args) => { try { return { code: 0, out: execFileSync('node', [BIN, 'add-row', ...args], { encoding: 'utf8', env: realEnv(c), stdio: 'pipe' }).trim() }; } catch (e) { return { code: e.status, err: String(e.stderr).trim() }; } };
-  const w = run('3', 'standing-merge', 'yes', '--note', 'set by you');
-  t('DS-1389 AC4 add-row adds the missing ### table with its row', `${w.code} ${w.out?.split('\n')[0]}`, '0 ADDED §3 standing-merge: | `standing-merge` | Merge a batch\'s green PRs (`yes`, `tap`, `ask` or `no`) | `ask` | `yes` (set by you) |');
-  const file = readFileSync(c, 'utf8');
-  const lines = file.split('\n');
-  const h = lines.indexOf('### Standing answers');
-  t('DS-1389 AC4 the table sits after the Autopilot table and its prose, before Local and shared state', `${h > lines.findIndex((l) => l.startsWith('`autopilot-worker-mode` values'))} ${h < lines.indexOf('### Local and shared state')} ${lines[h + 8]?.startsWith('| `standing-merge` ')}`, 'true true true');
-  t('DS-1389 AC4 a second row joins that table', `${run('3', 'standing-undraft', 'no').code} ${readFileSync(c, 'utf8').split('\n')[h + 9]?.startsWith('| `standing-undraft` ')}`, '0 true');
-  t('DS-1389 AC4 and desk-env reads it', execFileSync('node', [BIN, 'perm', 'standing-merge'], { encoding: 'utf8', env: realEnv(c) }).trim(), 'yes');
+  const driftOut = () => { try { return execFileSync('node', [BIN, 'drift'], { encoding: 'utf8', env: realEnv(c), stdio: 'pipe' }); } catch (e) { return String(e.stdout); } };
+  const heads = () => readFileSync(c, 'utf8').split('\n').filter((l) => l === '### Standing answers').length;
+  const at = (key) => readFileSync(c, 'utf8').split('\n').findIndex((l) => l.startsWith(`| \`${key}\` |`));
+  // The template's subsection with only standing-merge left in its table, set to yes (x).
+  const want = between(tplText, '### Standing answers', '### Local and shared state').split('\n')
+    .filter((l) => !/^\| `standing-/.test(l) || l.startsWith('| `standing-merge` |'))
+    .map((l) => (l.startsWith('| `standing-merge` |') ? l.replace(/`TODO` \|$/, '`yes` (x) |') : l)).join('\n');
+  t('DS-1381 the fixture template has a Standing answers table with a TODO standing-merge', want.includes('| `ask` | `yes` (x) |'), true);
+  writeFileSync(c, cut(tplText, '### Standing answers'));
+  t('DS-1381 the fixture config has no Standing answers heading', heads(), 0);
+  const w = run('3', 'standing-merge', 'yes', '--note', 'x');
+  t('DS-1381 AC1 add-row exits 0 and prints ADDED', `${w.code} ${(w.out ?? w.err).split('\n')[0].startsWith('ADDED §3 standing-merge: ')}`, '0 true');
+  t('DS-1381 AC1 the config holds the template\'s heading, intro, header and trailing prose with that one row, before Local and shared state',
+    between(readFileSync(c, 'utf8'), '### Standing answers', '### Local and shared state'), want);
+  t('DS-1381 AC1 desk-env perm reads it back', execFileSync('node', [BIN, 'perm', 'standing-merge'], { encoding: 'utf8', env: realEnv(c) }).trim(), 'yes');
+  const d = driftOut();
+  t('DS-1381 AC3 drift names no line for standing-merge', d.includes('standing-merge'), false);
+  t('DS-1381 AC3 drift still names each standing row not yet added', ['undraft', 'base-push', 'ci-rerun', 'upload', 'prod-deploy', 'prod-migration'].every((k) => d.includes(`MISSING  §3 standing-${k}:`)), true);
+  const u = run('3', 'standing-undraft', 'yes');
+  t('DS-1381 AC2 the next row goes in the same table, after standing-merge', `${u.code} ${at('standing-undraft') - at('standing-merge')}`, '0 1');
+  t('DS-1381 AC2 the config still has exactly one Standing answers heading', heads(), 1);
+  const rest = [['base-push', 'yes'], ['ci-rerun', 'yes'], ['upload', 'yes'], ['prod-deploy', 'ask'], ['prod-migration', 'ask']].map(([k, v]) => run('3', `standing-${k}`, v).code);
+  t('DS-1381 with all seven standing rows answered, drift prints no drift', `${rest.join(' ')} ${heads()} ${driftOut().trim()}`, '0 0 0 0 0 1 no drift');
+  // AC4: with the template's next heading missing too, it goes before the one after that, not at the end.
+  writeFileSync(c, cut(cut(tplText, '### Standing answers'), '### Local and shared state'));
+  const n = run('3', 'standing-merge', 'yes', '--note', 'x');
+  t('DS-1381 AC4 with no Local and shared state heading it goes before Not configurable', `${n.code} ${between(readFileSync(c, 'utf8'), '### Standing answers', '### Not configurable')}`, `0 ${want}`);
+  writeFileSync(c, readFileSync(c, 'utf8').replace(/### Standing answers[^]*?(?=### Not configurable)/, '### Standing answers\n\n'));
+  const e = run('3', 'standing-undraft', 'yes');
+  t('DS-1381 a config with the heading but no row of its table is refused, never given a second heading', `${e.code} ${heads()}`, '4 1');
 }
 
 // DS-568 AC4: a config with no §4 Person-step labels row is named MISSING against the real template, so
