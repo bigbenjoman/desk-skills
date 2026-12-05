@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classify, lint, parseCiConfig } from '../desk/bin/desk-ci.mjs';
-import { parseWorkflow, mapping, checkNameOf, unquote } from '../desk/bin/workflow-yaml.mjs';
+import { parseWorkflow, mapping, checkNameOf, unquote, keyOf, blockAfter } from '../desk/bin/workflow-yaml.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -215,7 +215,7 @@ t('a Dependabot branch to self-hosted fails; != and fromJSON forms pass', linted
 // This repo's own workflows: hosted labels only, so nothing to lint.
 const ownWf = (f) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../.github/workflows', f), 'utf8');
 const own = ownWf('tests.yml');
-t('own workflow classifies', placed(own), 'plan=self-hosted@29 bash32=self-hosted@100 shard=self-hosted@129 bash32_shard=self-hosted@195 tests=self-hosted@244 record=self-hosted@300');
+t('own workflow classifies', placed(own), 'plan=self-hosted@31 bash32=self-hosted@102 shard=self-hosted@131 bash32_shard=self-hosted@197 tests=self-hosted@246 record=self-hosted@302');
 t('own workflow lints clean', linted(own), '');
 t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-macos.yml')) + linted(ownWf('ci-main-red.yml')) + linted(ownWf('base-tests.yml')), '');
 
@@ -229,6 +229,50 @@ t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-m
   t('AC1 tests.yml accepts the call', 'workflow_call' in mapping(called.on.block), true);
   const checks = base.jobs.flatMap((j) => called.jobs.map((c) => `${checkNameOf(j)} / ${checkNameOf(c)}`));
   t('AC2 none of its checks is the required tests, and its suite reports as base tests / tests', `${checks.includes('tests')} ${checks.includes('base tests / tests')}`, 'false true');
+}
+
+// DS-1359: tests.yml's concurrency, evaluated for each kind of run. GitHub keeps one run in progress and
+// one waiting per group, and a run joining it replaces the waiting one; cancel-in-progress also cancels
+// the one in progress. The expressions are evaluated as GitHub does: == and != ignore case on strings,
+// && and || return an operand, and null renders as an empty string. Anything else they use throws.
+{
+  const wfl = parseWorkflow(own).lines;
+  const at = wfl.findIndex((l) => l.indent === 0 && keyOf(l)?.key === 'concurrency');
+  const conc = mapping(blockAfter(wfl, at));
+  const expr = (src, github) => {
+    const toks = src.match(/'(?:[^']|'')*'|[\w.-]+|==|!=|&&|\|\||[()!]|\S/g) ?? [];
+    let i = 0;
+    const eq = (a, b) => (typeof a === 'string' && typeof b === 'string' ? a.toLowerCase() === b.toLowerCase() : a === b);
+    const primary = () => {
+      const tk = toks[i++];
+      if (tk === '(') { const v = or(); if (toks[i++] !== ')') throw new Error(`unclosed ( in ${src}`); return v; }
+      if (tk === '!') return !primary();
+      if (tk?.startsWith("'")) return tk.slice(1, -1).replace(/''/g, "'");
+      if (!/^github(\.[\w-]+)*$/.test(tk ?? '')) throw new Error(`unexpected ${tk} in ${src}`);
+      return tk.split('.').slice(1).reduce((o, k) => o?.[k], github) ?? null;
+    };
+    const cmp = () => {
+      const a = primary();
+      if (toks[i] !== '==' && toks[i] !== '!=') return a;
+      const op = toks[i++];
+      return eq(a, primary()) === (op === '==');
+    };
+    const and = () => { let v = cmp(); while (toks[i] === '&&') { i++; const r = cmp(); if (v) v = r; } return v; };
+    const or = () => { let v = and(); while (toks[i] === '||') { i++; const r = and(); if (!v) v = r; } return v; };
+    const v = or();
+    if (i !== toks.length) throw new Error(`unexpected ${toks[i]} in ${src}`);
+    return v;
+  };
+  const value = (k, github) => unquote(conc[k]?.value ?? '').replace(/\$\{\{\s*([\s\S]*?)\s*\}\}/g, (_, e) => String(expr(e, github) ?? ''));
+  const of = (github) => `${value('group', github)} cancel=${value('cancel-in-progress', github)}`;
+  const push = (ref, run) => ({ event_name: 'push', ref, run_id: run, event: {} });
+  const pr = (n, run) => ({ event_name: 'pull_request', ref: `refs/pull/${n}/merge`, run_id: run, event: { pull_request: { number: n } } });
+  t('DS-1359 AC1 every push to main joins one group that never cancels the run in progress',
+    [of(push('refs/heads/main', 101)), of(push('refs/heads/main', 102)), of(push('refs/heads/main', 103))].join(' | '),
+    'tests-main cancel=false | tests-main cancel=false | tests-main cancel=false');
+  t('DS-1359 AC2 a pull request keeps its own group, which cancels the run on its old head',
+    [of(pr(7, 201)), of(pr(7, 202)), of(pr(8, 203))].join(' | '), 'tests-7 cancel=true | tests-7 cancel=true | tests-8 cancel=true');
+  t('DS-1359 a feature base push calling tests.yml keeps a group of its own', of(push('refs/heads/feat/DS-1305-x', 301)), 'tests-301 cancel=false');
 }
 
 // A repo's declared AWS runner labels (.github/desk-ci.yml) are its cloud runners: a job that can

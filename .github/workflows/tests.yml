@@ -16,9 +16,11 @@ permissions:
   contents: read
 
 # A newer push to a PR makes the run still going on the old head worthless, so cancel it.
-# Pushes to main each get their own group and always finish.
+# Pushes to main share one group that never cancels: the run in progress finishes, and a newer push
+# replaces the run still waiting (cancelled with no jobs, so its commit gets no `tests` check, which
+# the auto-release passes over). Anything else, a feature base's call included, gets its own group.
 concurrency:
-  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  group: tests-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main') || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
