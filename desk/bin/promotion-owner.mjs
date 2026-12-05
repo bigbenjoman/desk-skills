@@ -219,10 +219,13 @@ async function drive(out = console.log) {
   try { q = JSON.parse(readFileSync(qf, 'utf8')); } catch { return 0; }
   const p = q.promotion;
   const setBatch = (...pairs) => sh('node', [join(E.runBin(), 'queue.mjs'), 'set-batch', ...pairs], { env: process.env });
+  // Each owner write names the promotion PR it was read for, so queue.mjs writes it only while the batch
+  // still holds that record: one landing after a reset or a replacement is refused, never a new record.
+  const ownerWrite = (pr, value) => setBatch('--if-promotion-pr', String(pr ?? 'none'), `promotion.owner=${value}`);
   // A record left once the row is off or the PR is gone: cleared, so needs-you raises nothing from it.
   const clear = (why) => {
     if (!p?.owner) return 0;
-    const w = setBatch('promotion.owner=null');
+    const w = ownerWrite(p.pr, 'null');
     out(w.ok ? `#${p.owner.pr} promotion PR: owner record cleared (${why})` : `#${p.owner.pr} promotion PR: its owner record could not be cleared (${firstLine(w.out)}) — tried again next loop`);
     return 0;
   };
@@ -258,7 +261,7 @@ async function drive(out = console.log) {
   const d = decideOwner(s);
   if (!d) return 0;
   const r = d.record;
-  const setOwner = (rec) => setBatch(`promotion.owner=${JSON.stringify(rec)}`);
+  const setOwner = (rec) => ownerWrite(rec.pr, JSON.stringify(rec));
   if (d.changed) {
     const w = setOwner(r);
     out(w.ok ? `#${r.pr} promotion PR: owner ${r.owner}, next: ${r.next}${mode === 'shadow' ? ' (shadow)' : ''}`

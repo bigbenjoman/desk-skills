@@ -12,7 +12,7 @@ export const QUEUE_COMMANDS = Object.freeze({
   'backfill-holds': ['--dry-run'],
   set: ['--unless', '--merged'],
   local: ['--reason'],
-  'set-batch': [],
+  'set-batch': ['--if-promotion-pr'],
   park: ['--claimed-by'],
   'clears-when': ['--check'],
   requeue: ['--fresh', '--end-paused'],

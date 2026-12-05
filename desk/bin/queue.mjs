@@ -1835,7 +1835,18 @@ switch (cmd) {
     break;
   }
 
+  // --if-promotion-pr <n|none>: written only while the batch has a promotion record whose PR, read under
+  // the lock, is <n> (`none`: no PR number). The merge driver's owner writes pass the PR it read, so one
+  // landing after the promotion was reset or replaced never recreates a record the pass would not open over.
   case 'set-batch': {
+    const ifAt = args.indexOf('--if-promotion-pr');
+    if (ifAt >= 0) {
+      const want = String(args[ifAt + 1] ?? '');
+      const p = q.promotion;
+      const now = p && typeof p === 'object' ? String(p.pr ?? 'none') : null;
+      if (now !== want) throw new Error(`the batch's promotion is ${now == null ? 'not recorded' : `PR ${now}`} now, not ${want}, so it is not written (--if-promotion-pr ${want}): ${args.filter((_, i) => i !== ifAt && i !== ifAt + 1).join(' ')}`);
+      args.splice(ifAt, 2);
+    }
     applySetBatch(q, args, setBase);
     save(q);
     console.log(`batch: ${args.join(' ')}`);
