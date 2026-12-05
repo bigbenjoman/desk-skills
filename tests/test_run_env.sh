@@ -3,7 +3,7 @@
 # layer: L2
 # A desk worker runs tests/run.sh with its own DESK_* variables exported, which some suites read.
 # run.sh clears every DESK_* variable but DESK_REQUIRE_SHELLCHECK and DESK_REQUIRE_PLAYWRIGHT (CI's)
-# (which an autopilot worker's run, DESK_AUTOPILOT_WORKER=1, gets on: DS-1363) and DESK_COMPOSER_SMOKE
+# (which an autopilot worker's run, DESK_AUTOPILOT_WORKER=1, gets on) and DESK_COMPOSER_SMOKE
 # (an opt-in), and DATABASE_URL and DIRECT_DATABASE_URL, and every AUTOPILOT_* variable
 # (AUTOPILOT_TASK, ...) but the three it turns off, before any suite runs; tests/related.sh runs through run.sh, so its suites get
 # the same. Each suite's TMPDIR is a symlink to the real temporary directory, as on a Mac, even where
@@ -61,7 +61,7 @@ AUTOPILOT_WORKER_CAP=off"
 out=$(cat "$PROBE_AP")
 check "the suite sees no AUTOPILOT_TASK, only suite_env.sh's three AUTOPILOT_* switches, off" '[ "$out" = "$AP_ENV" ]'
 
-# DS-1363: an autopilot worker's run (DESK_AUTOPILOT_WORKER=1) gets CI's two DESK_REQUIRE_* switches
+# An autopilot worker's run (DESK_AUTOPILOT_WORKER=1) gets CI's two DESK_REQUIRE_* switches
 # though it set neither, so test_lint.sh, test_stitch.mjs and test_design.mjs fail without shellcheck or
 # desk's Playwright; a hand run sets neither, so they skip as before. Neither sees DESK_AUTOPILOT_WORKER.
 : > "$PROBE_OUT"
