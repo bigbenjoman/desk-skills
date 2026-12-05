@@ -33,6 +33,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sleepSync } from '../desk/bin/dir-lock.mjs';
 
 const STALE_MS = 36 * 3600e3;
 // The macOS runs the alarm reads, a page at a time: 500 is about 125 days of skips on a quiet main.
@@ -157,9 +158,8 @@ export function suiteIssue(kind, items, issue, run) {
 // repeating it would comment twice.
 const ATTEMPTS = 4;
 const retryable = (args) => args[0] === 'run' || (args[0] === 'api' && !args.some((a) => /^(-X|--method|-f|-F|--field|--raw-field|--input)/.test(a)));
-const pause = (ms) => { if (ms > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
-export function gh(args, env = process.env) {
-  const first = Number(env.RETRY_WAIT_MS ?? 2000);
+function gh(args) {
+  const first = Number(process.env.RETRY_WAIT_MS ?? 2000);
   for (let n = 1; ; n++) {
     try {
       return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -172,12 +172,12 @@ export function gh(args, env = process.env) {
         throw e;
       }
       console.error(`gh ${args.join(' ')}: attempt ${n} of ${ATTEMPTS} failed, trying again`);
-      pause(first * 2 ** (n - 1));
+      if (first > 0) sleepSync(first * 2 ** (n - 1));
     }
   }
 }
 const assignTo = (n, owner) => { try { gh(['issue', 'edit', String(n), '--add-assignee', owner]); } catch { console.log(`could not assign issue #${n} to ${owner}`); } };
-// Makes the label where it is missing. -> the number of its open issue (the oldest, where several are),
+// Makes the label where it is missing. -> its open issue's row (the oldest, where several are),
 // or null when none is open. Read through REST, not `gh issue list`: that answers from search, which
 // lags writes, so it can miss an issue opened seconds earlier.
 const openIssueRow = (label, color, description) => {
@@ -190,9 +190,9 @@ const openIssue = (...a) => openIssueRow(...a)?.number ?? null;
 // The failed tests push runs on main (`runs`, newest first) the open issue never recorded, oldest first: those
 // newer than the newest run whose URL the issue's body or comments name (the issue's own opening when it names
 // none), and whose URL is in none of them. An alarm run that died on a 5xx left such a run behind.
-export function unrecorded(runs, text, since, skip) {
+function unrecorded(runs, text, since, skip) {
   const named = runs.filter((r) => r.url && text.includes(r.url));
-  const cutoff = Math.max(Date.parse(since) || 0, ...named.map(at));
+  const cutoff = named.length ? Math.max(...named.map(at)) : Date.parse(since) || 0;
   return runs.filter((r) => FAILED.has(r.conclusion) && r.databaseId !== skip && !text.includes(r.url) && at(r) > cutoff).reverse();
 }
 // -> the new issue's number, read from the URL gh prints.
@@ -267,10 +267,16 @@ function alarm(env, now) {
   const row = openIssueRow(LABEL, 'B60205', 'a CI lane on main is red, cancelled or stale');
   const issue = row?.number ?? null;
   if (issue != null && tests.some((r) => FAILED.has(r.conclusion) && r.databaseId !== trigger?.databaseId)) {
-    const seen = JSON.parse(gh(['api', `repos/{owner}/{repo}/issues/${issue}/comments?per_page=100`])).map((c) => c.body).join('\n');
+    const seen = gh(['api', `repos/{owner}/{repo}/issues/${issue}/comments?per_page=100`, '--paginate', '--jq', '.[].body']);
     for (const r of unrecorded(tests, `${row.body ?? ''}\n${seen}`, row.created_at, trigger?.databaseId)) {
-      gh(['issue', 'comment', String(issue), '--body', recordedLate(r)]);
-      console.log(`recorded the earlier failed run ${r.url} on #${issue}`);
+      // A comment that fails to post leaves the run unrecorded for the next alarm run, and the current trigger is still handled.
+      try {
+        gh(['issue', 'comment', String(issue), '--body', recordedLate(r)]);
+        console.log(`recorded the earlier failed run ${r.url} on #${issue}`);
+      } catch (e) {
+        console.log(`could not record the earlier failed run ${r.url} on #${issue}: ${String(e.message).split('\n')[0]}`);
+        process.exitCode = 1;
+      }
     }
   }
   const d = decide({ lanes, issue, trigger, replaced });
