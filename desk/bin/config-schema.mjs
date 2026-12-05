@@ -850,6 +850,7 @@ export const ROWS = Object.freeze([
   v('stall-restart', '3b', 'Restart a hung worker', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('promotion-owner', '3b', 'Promotion owner', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('promotion-lag-cap', '3b', 'Promotion lag cap (hours)', 'number', '24', dflt('24')),
+  v('ask-gate', '3b', 'Ask gate', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('shadow-review', '3b', 'Shadow review of cloud PRs', 'on-off', 'on', behaviour('shadow-review')),
   // §4 Tracker
   v('tracker', '4', 'Tracker', 'tracker', 'jira'),
