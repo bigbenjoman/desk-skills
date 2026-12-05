@@ -1004,6 +1004,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (!on) return { args: ['uninstall'], shown: ['uninstall'], changed: true, at: spot };
       const sup = (args) => run(join(binDir(), 'supervisor.mjs'), args, spot);
       const st = await sup(['status']);
+      audit(path, ['supervisor.mjs', 'status'], st.exit);
       const was = supervisorState(() => ({ out: supervisorSaid(st.stdout), err: supervisorSaid(st.stderr).join(' ') || `exited ${st.exit}` }));
       if (!was.state) return { refuse: [409, 'supervisor', `Could not read ${repo}'s supervisor status: ${was.err}. Nothing changed.`] };
       if (was.state === 'loaded') return { already: `The supervisor for ${repo} is already on, a pass every ${was.every}s.` };
