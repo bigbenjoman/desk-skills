@@ -118,7 +118,7 @@ writeFileSync(printed, [
 ].join(''));
 const at = scanSession({ stateDir: state, key: 'AA-65', session: 'cmd1', log: printed, ask });
 t('AC3 the ask names the command whose output held the key, beside the session',
-  [asks.length, asks[3]?.includes('cmd1'), asks[3]?.includes('the output of Bash `node -e … \'.env.local\' …` ("whsec_")')], [4, true, true]);
+  [asks.length, asks[3]?.includes('cmd1'), asks[3]?.includes('the output of Bash `node -e …` ("whsec_")')], [4, true, true]);
 t('AC3 a key in a command\'s own input names that command, its key not shown',
   asks[3]?.includes('Bash `curl -H …`, in its own input ("whsec_")'), true);
 t('AC3 a file read names the file', asks[3]?.includes('the output of Read `/w/apps/web/test/fixture.json` ("xoxb-")'), true);
@@ -135,11 +135,14 @@ t('a long command is cut', callLabel('Bash', { command: `echo ${'ab '.repeat(80)
 // Only plain words are shown, so a credential no key prefix names stays out too.
 const PW = ['Hu', 'nt', 'er', '22', 'xQ'].join('');
 const unnamed = [
-  ['an assignment of a key variable shows its name only', `AWS_SECRET_ACCESS_KEY=${PW}${body} aws s3 ls`, 'Bash `AWS_SECRET_ACCESS_KEY=… aws s3 ls`'],
+  ['an assignment of a key variable shows its name only', `AWS_SECRET_ACCESS_KEY=${PW}${body} aws s3 ls`, 'Bash `AWS_SECRET_ACCESS_KEY=… aws …`'],
   ['a database URL\'s password', `psql postgres://app:${PW}@db/x?k=${WHSEC}`, 'Bash `psql …`'],
-  ['a bearer token', `curl -H "Authorization: Bearer eyJ${body}.${body}" localhost`, 'Bash `curl -H … localhost`'],
+  ['a bearer token', `curl -H "Authorization: Bearer eyJ${body}.${body}" localhost`, 'Bash `curl -H …`'],
+  ['a padded base64 credential is never taken for a variable name', `curl -H "Authorization: Basic dXNlcj${body}==" localhost`, 'Bash `curl -H …`'],
+  ['a padded base64 value at the start of a command', `B64${body}= base64 -d`, 'Bash `… -d`'],
+  ['a lower-case password as its own argument', 'sshpass -p hunter ssh host && printenv', 'Bash `sshpass -p … && printenv`'],
   ['a webhook key with a / early in its body', `echo whsec_ab/${body}`, 'Bash `echo …`'],
-  ['a short password with no prefix', `mysql -u root -p${PW}`, 'Bash `mysql -u root …`'],
+  ['a short password with no prefix', `mysql -u root -p${PW}`, 'Bash `mysql -u …`'],
 ];
 for (const [name, command, want] of unnamed) t(`callLabel: ${name}`, callLabel('Bash', { command }), want);
 t('a file path keeps its short parts and hides a long one', callLabel('Read', { file_path: `/Users/me/DS-1375/${PW}${body}/.env` }), 'Read `/Users/me/DS-1375/…/.env`');

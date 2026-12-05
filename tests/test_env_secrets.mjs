@@ -330,6 +330,12 @@ if (process.getuid?.() !== 0) {
     const rs = spawnSync('node', ['--input-type=module', '-e', seedJs], { cwd: bwt, env: { ...base, DESK_CONFIG: cfgRow(row) }, encoding: 'utf8' });
     t(`DS-1375 AC1 a base sync whose env files are all there takes their keys out (Env files ${row})`, [rs.status, held(bwt)], [0, []]);
   }
+  // A later sync, with nothing left to take out, leaves the files untouched, so the base gate's
+  // commands never read one part-written.
+  const ino = () => ['.env.local', 'apps/web/.env.local'].map((f) => statSync(join(bwt, f)).ino);
+  const was = ino();
+  const again = spawnSync('node', ['--input-type=module', '-e', seedJs], { cwd: bwt, env: { ...base, DESK_CONFIG: cfgRow('`.env.local`') }, encoding: 'utf8' });
+  t('DS-1375 a base sync with no key left to take out rewrites no env file', [again.status, ino()], [0, was]);
 
   // AC2: a worker in that worktree loads the env files and prints its environment. Its process starts
   // with the variables spawn-worker.sh clears (env-secrets.mjs names --keep-worker; test_lever_pin.mjs

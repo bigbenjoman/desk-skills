@@ -20,7 +20,7 @@
 // and with-lock.sh's install clear the rest. --keep-worker also leaves out, on Bedrock, the AWS
 // credentials the worker process signs in with: spawn-worker.sh clears the rest, and a worker's test
 // run or install clears those too (with-lock.sh).
-import { readFileSync, writeFileSync, statSync, lstatSync, unlinkSync, realpathSync } from 'node:fs';
+import { readFileSync, writeFileSync, statSync, lstatSync, renameSync, rmSync, realpathSync } from 'node:fs';
 import { dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -288,12 +288,17 @@ function cli([cmd, ...args]) {
       console.error(`env-secrets.mjs: ${dest} resolves outside ${here}; not writing it`);
       return 4;
     }
-    const { text, removed } = stripEnvText(readFileSync(src, 'utf8'));
+    const before = readFileSync(src, 'utf8');
+    const { text, removed } = stripEnvText(before);
     const mode = statSync(src).mode & 0o777;
-    // A link, symbolic or hard, is replaced, not written through: a hard link shares the original's contents.
     const was = lstatSync(dest, { throwIfNoEntry: false });
-    if (was && (was.isSymbolicLink() || was.nlink > 1)) unlinkSync(dest);
-    writeFileSync(dest, text, { mode });
+    // A file stripped where it is with nothing to take out is left untouched, so a command reading it
+    // meanwhile (a base worktree's gate) never sees it part-written.
+    if (was?.isFile() && was.nlink === 1 && resolve(src) === resolve(dest) && text === before) return 0;
+    // Written beside it and moved over it, so it is never seen part-written either. A link, symbolic or
+    // hard, is replaced so, not written through: a hard link shares the original's contents.
+    const tmp = `${dest}.desk-strip-${process.pid}`;
+    try { writeFileSync(tmp, text, { mode }); renameSync(tmp, dest); } catch (e) { rmSync(tmp, { force: true }); throw e; }
     for (const n of removed) console.log(n);
     return 0;
   }

@@ -2,8 +2,8 @@
 // means a key reached it somewhere desk did not strip. The pass reads each worker's stream-json log
 // when it finds the worker exited (pass.mjs recordWorkerHead), and a session whose log holds a key
 // gets one security ask on needs-you naming the session, its ticket, each key's prefix and the command
-// that printed it (transcriptSources, its plain words only): never more of a key than its prefix, so
-// the ask itself is safe to show and keep.
+// that printed it (transcriptSources, by its program and flags only): never more of a key than its
+// prefix, so the ask itself is safe to show and keep.
 //
 // What a session's log was read up to is kept in <state>/key-scan.json, so a log is read once however
 // many passes find its worker exited, and a resumed session's new lines are read when it exits again.
@@ -38,32 +38,41 @@ export const transcriptKeys = (text) => [...new Set(transcriptStrings(text).flat
 
 // Longest a command is shown in an ask: enough to tell one from another, short enough for needs-you.
 const SHOWN = 120;
-// A word shown as it is: lower-case letters and path punctuation, a flag's dashes and one trailing digit
-// (`python3`), so neither a generated key nor a password with a digit or capital; or a one-letter flag
-// (`-H`). A command's quotes and the shell's `|`, `;`, `&` and redirects stand alone and are shown too.
-const PLAIN = /^(-[A-Za-z]|-{0,2}[a-z._/][a-z._/-]{0,39}\d?)$/;
+// A program's name: lower-case letters and path punctuation and one trailing digit (`python3`).
+const PROGRAM = /^[a-z._/][a-z._/-]{0,39}\d?$/;
+// A flag with no value joined to it: `-H`, `--silent`.
+const FLAG = /^(-[A-Za-z]|--[a-z][a-z-]{1,30})$/;
+// The name of a variable a command sets: capitals, digits and `_`, with a `_` or short, so a base64
+// value ending in `=` padding is never taken for one.
+const VAR = /^[A-Z][A-Z0-9_]{0,63}$/;
+const varName = (n) => VAR.test(n) && (n.includes('_') || n.length <= 8) && !isSecret('', n);
+// The shell's `|`, `;`, `&` and redirects, each of which starts a new command.
 const SHELL = /^(\|\|?|&&?|;|[<>]{1,2})$/;
-const shownWord = (w) => SHELL.test(w) || (PLAIN.test(w) && !isSecret('', w));
-// A file path's part may hold capitals and digits (`DS-1375`) but is shown only while too short for a
-// generated key.
-const shownPart = (p) => shownWord(p) || (/^[\w.-]{1,15}$/.test(p) && !isSecret('', p));
+// A file path's part is shown when it is lower-case letters and punctuation, or holds capitals and
+// digits (`DS-1375`) but is too short for a generated key.
+const shownPart = (p) => (/^[a-z._-]{1,40}$/.test(p) || /^[\w.-]{1,15}$/.test(p)) && !isSecret('', p);
 const runs = (parts) => parts.filter((w, n) => w !== '…' || parts[n - 1] !== '…');
-// A tool call as the ask names it: a Bash command, a file read, a search, else the tool's name. Only
-// plain words are shown, each other run of words as `…`, so no credential reaches the ask whether
-// its key detector knows it or not (an assignment shows its name, `AWS_SECRET_ACCESS_KEY=…`).
+// A tool call as the ask names it: a file read or edit by its path, a command by its programs, their
+// flags and the names of the variables it sets, each other run of words as `…`, else the tool's name.
+// A command's arguments may hold a credential no key detector knows, so none is shown.
 export function callLabel(name, input) {
   const tool = String(name || 'a tool');
   const i = input && typeof input === 'object' ? input : {};
   const raw = [i.command, i.file_path, i.pattern, i.path, i.url, i.prompt].find((v) => typeof v === 'string' && v.trim());
   if (!raw) return tool;
+  let start = true;
+  const word = (w) => {
+    const bare = w.replace(/^["'`(]+|["'`);]+$/g, '');
+    if (SHELL.test(bare)) { start = true; return bare; }
+    const set = start && /^([^=]+)=/.exec(bare);
+    if (set) return varName(set[1]) ? `${set[1]}=…` : '…';
+    const program = start;
+    start = false;
+    return (program ? PROGRAM.test(bare) : FLAG.test(bare)) && !isSecret('', bare) ? bare : '…';
+  };
   const path = raw === i.file_path || raw === i.path;
   const shown = path ? runs(raw.trim().split('/').map((p) => (!p || shownPart(p) ? p : '…'))).join('/')
-    : runs(raw.trim().split(/\s+/).map((w) => {
-      const bare = w.replace(/^["'`(]+|["'`);]+$/g, '');
-      if (shownWord(bare)) return w;
-      const named = /^([A-Za-z_][A-Za-z0-9_]*)=/.exec(bare);
-      return named ? `${named[1]}=…` : '…';
-    })).join(' ');
+    : runs(raw.trim().split(/\s+/).map(word)).join(' ');
   return `${tool} \`${shown.length > SHOWN ? `${shown.slice(0, SHOWN)}…` : shown}\``;
 }
 
