@@ -122,7 +122,7 @@ export function waitOnly(log, from) {
 }
 
 // The starts in one log: a fresh session's, and each resume of it.
-function spawnStarts(logText) {
+export function spawnStarts(logText) {
   const starts = [];
   for (const line of logText.split('\n')) {
     if (!line.includes(SPAWN_EVENT)) continue;
@@ -134,7 +134,7 @@ function spawnStarts(logText) {
 }
 
 // The preflights in one log: how many, the cost of those that reported one, and how many did not.
-function preflightUsage(logText) {
+export function preflightUsage(logText) {
   const p = { n: 0, cost: 0, unknown: 0 };
   for (const line of logText.split('\n')) {
     if (!line.includes(PREFLIGHT_EVENT)) continue;
@@ -297,7 +297,7 @@ export function workerLogs(stateDir, key, since = null) {
 
 // A log holding nothing but preflights: the spawn after them was refused, so no worker ran in it. A
 // line of stderr is a worker that ran and died, so it is a run.
-const preflightOnly = (text) => text.split('\n').every((l) => {
+export const preflightOnly = (text) => text.split('\n').every((l) => {
   if (!l.trim()) return true;
   try { return JSON.parse(l)?.type === PREFLIGHT_EVENT; } catch { return false; }
 });

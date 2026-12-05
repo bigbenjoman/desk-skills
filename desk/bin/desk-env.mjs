@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-check
 // Shared resolver for the desk/bin scripts: one place that turns "who am I, where is the repo,
 // what am I allowed to do" into values, so no script hardcodes a person or a machine.
 //
@@ -209,7 +210,8 @@
 //                                             folders under ~/.claude-logins and ~/.codex-logins it does not list,
 //                                             and the usable ones (logins.mjs); then, per Claude login not off,
 //                                             the configured repos' checkouts it has not trusted, each with
-//                                             its one-time command (`untrusted` in --json)
+//                                             its one-time command (`untrusted` in --json); --folder <name>
+//                                             lists that unlisted folder whatever its check found
 //   node desk-env.mjs logins set <claude|codex> <name> <unused|fallback|off>
 //                                             set one login unused or off, or Claude's one fallback (new work
 //                                             of the repos following the default starts there while the
@@ -616,6 +618,14 @@ export function machineProfile() {
   if (machineCache === undefined) machineCache = M.readProfile(machineProfilePath());
   return machineCache;
 }
+// A long-lived process (desk-ui's server) drops what it read so the next read sees edits since.
+// Config files are re-read by their stat stamp already; this drops the machine profile and any pin.
+export function forgetReads() { machineCache = undefined; snapshot = null; }
+// A name in desk's state that workers write all the time and that changes no count: the log and
+// read-only clone folders (logs/, ref/) and any log file, a round rotateRound moved aside included
+// (`.log.round<n>`, `.gz` once compressed). Not any name with `.log.` in it: a repo slug keeps its dots.
+// desk-q's state stamp and desk-ui's watcher both skip it.
+export const quietStateName = (n) => n === 'logs' || n === 'ref' || /\.log(\.round\d+(\.gz)?)?$/.test(n);
 // The profile is read again on its next use, as a long-running reader needs after writing it.
 export const forgetMachineProfile = () => { machineCache = undefined; };
 // A profile value by key (hardware or sizing), or null.
@@ -684,7 +694,13 @@ export function configuredRepos(root = deskConfigRoot()) {
   try { slugs = readdirSync(join(root, 'repos')).sort(); } catch { return []; }
   return slugs.map((slug) => ({ slug, config: join(root, 'repos', slug, 'config.md') }))
     .filter((r) => existsSync(r.config))
-    .map((r) => ({ ...r, ghRepo: repoConfigValue(r.slug, 'gh-repo', root) ?? r.slug.replace('__', '/') }));
+    .map((r) => ({ ...r, ghRepo: ghRepoOfSlug(r.slug, root) }));
+}
+// Repo `slug`'s GitHub repo: its §0 GitHub repo, else its slug's (a `none` or unreadable row reads as unset).
+export function ghRepoOfSlug(slug, root = deskConfigRoot()) {
+  let v = null;
+  try { v = repoConfigValue(slug, 'gh-repo', root); } catch { /* unreadable: the slug's */ }
+  return v && !isNone(v) ? v : slug.replace('__', '/');
 }
 
 // Where a ticket's Jira Repository field (ticket-facts.mjs `repository`) sends it, matched against each
@@ -712,7 +728,8 @@ export function repoPlacement(repository, root = deskConfigRoot()) {
     const selfHit = [...labelsRow('other-names'), ...(self.slug ? labelsRow('other-names', self.slug, root) : [])].some(names);
     hits = repos.filter((r) => r.slug !== self.slug && labelsRow('other-names', r.slug, root).some(names));
     if (selfHit && !hits.length) return null;
-    if (selfHit) hits = [{ slug: self.slug ?? own ?? 'this repo' }, ...hits];
+    // This repo and another both answer to the name: ambiguous, so `hits` keeps only configured repos.
+    if (selfHit) return { repository, unknown: true, slugs: [self.slug ?? own ?? 'this repo', ...hits.map((r) => r.slug)] };
     otherName = true;
   }
   if (hits.length !== 1) return { repository, unknown: true, slugs: hits.map((r) => r.slug) };
@@ -1175,6 +1192,7 @@ export function commandItemProblem(cmd) {
 }
 
 // env -> config -> fallback. Identity-shaped values have no fallback and fail loudly.
+/** @param {{ env?: string, id?: string, fallback?: any, identity?: boolean }} opts */
 export function resolve({ env, id, fallback, identity = false }) {
   const fromEnv = env ? process.env[env] : undefined;
   if (!unset(fromEnv)) return expandHome(fromEnv);
@@ -1436,6 +1454,7 @@ export function codexRiskyPaths() {
 
 // Which tier a ticket's worker runs on, from its triage: a lane A or E ticket sized XS or S is
 // `standard`; lane B, size M and an unsized ticket are `high`.
+/** @param {{ lane?: string | null, size?: string | null }} [triage] */
 export function modelTier({ lane, size } = {}) {
   return ['A', 'E'].includes(String(lane ?? '').toUpperCase()) && ['XS', 'S'].includes(String(size ?? '').toUpperCase())
     ? 'standard' : 'high';
@@ -1877,6 +1896,8 @@ export function fileBudget(row = fileBudgetSpans()) { return fileBudgetOf(row); 
 // Tracker changed finishes as it started (trackerChangeLines says so when it changes).
 // -> { ok: true, kind } | { ok: false, error }
 export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+// A whole Jira issue key, as Jira writes one.
+export const JIRA_KEY = /^[A-Z][A-Z0-9_]*-\d+$/;
 // `--batch <name>` (or `--batch=<name>`) on any desk command names its batch as DESK_BATCH does, for a
 // caller whose exports do not outlive one shell call. It leaves argv before the command reads its own
 // arguments (up to a bare `--`, past which arguments belong to another command), and is set in the
@@ -1940,8 +1961,8 @@ export function repoQueueFiles({ archived = true } = {}) {
   return archived ? files.flatMap((f) => [f, f.replace(/\.json$/, '.archive.json')]) : files;
 }
 // The tickets queue (or archive) file `file` holds, read again only once it changes; {} when it cannot be read.
+const queueSeen = new Map();
 function queueTickets(file) {
-  const queueSeen = (queueTickets.seen ??= new Map());
   let st;
   try { st = statSync(file); } catch { return {}; }
   const stamp = `${st.mtimeMs}:${st.size}`;
@@ -1955,8 +1976,8 @@ function queueTickets(file) {
 // Whether one of this repo's batches holds `key`, live or archived.
 export const inRepoBatch = (key) => repoQueueFiles().some((f) => Object.hasOwn(queueTickets(f), key));
 // Whether GitHub issue `n` of §0 GitHub repo is open: asked once a process, and false where gh cannot say.
+const issueStates = new Map();
 function issueOpen(n) {
-  const issueStates = (issueOpen.states ??= new Map());
   if (!issueStates.has(n)) {
     let repo = null;
     try { repo = ghRepo(); } catch { /* no repo: no issue to read */ }
@@ -2432,15 +2453,18 @@ export function tmpfsUsage() {
 export const uuid = () => randomUUID();
 
 // Probe by connecting, which works the same on Linux and macOS and needs no ss/lsof.
-export function portInUse(port, timeoutMs = 400) {
-  const probe = (host) => new Promise((res) => {
+// Whether anything accepts a connection on host:port (a listener on the wildcard address counts).
+export function probePort(port, host, timeoutMs = 400) {
+  return new Promise((res) => {
     const s = net.connect({ port, host });
     const done = (v) => { s.destroy(); res(v); };
     s.setTimeout(timeoutMs, () => done(false));
     s.once('connect', () => done(true));
     s.once('error', () => done(false));
   });
-  return Promise.all([probe('127.0.0.1'), probe('::1')]).then((r) => r.some(Boolean));
+}
+export function portInUse(port, timeoutMs = 400) {
+  return Promise.all([probePort(port, '127.0.0.1', timeoutMs), probePort(port, '::1', timeoutMs)]).then((r) => r.some(Boolean));
 }
 
 // ---- the session's permission mode ---------------------------------------------------------
@@ -2547,6 +2571,10 @@ export function parseBudgetList(body) {
 // The api-key budgets of gateway source `source` ({ teamId, tokenSecret }), read with a Vercel access
 // token resolved from AWS Secrets Manager (`tokenSecret`, its id) as the check runs: no file holds it,
 // and no error names it. -> budgets; throws with the reason.
+/**
+ * @param {{ teamId?: string, tokenSecret?: string }} source
+ * @param {{ fetch?: typeof globalThis.fetch, resolveSecret?: (id: string) => { value?: string, error?: string } }} [opts]
+ */
 export async function listGatewayBudgets(source, { fetch = globalThis.fetch, resolveSecret } = {}) {
   if (!source?.tokenSecret) throw new Error('its gateway source names no tokenSecret (the Secrets Manager id of a Vercel access token)');
   const resolve = resolveSecret ?? (await import('./host-actions.mjs')).awsSecret;
@@ -3301,18 +3329,28 @@ function logRowChange(row, LL) {
 // One row as `get --json` reports it; `get` prints its value and `list` its items, so the three agree.
 //   { id, section, label, kind, type,
 //     set      whether the environment, the repo config or the machine profile gave the value
-//     source   'environment' | 'repo' | 'machine', or where nothing did, 'default' for a row whose
+//     source   'environment' | 'repo' | 'machine', or where nothing did, 'early' for a new behaviour's
+//              early-channel value (behaviours.mjs; not set), 'default' for a row whose
 //              reader still answers (default-branch, suite-weight) and 'unset' for one that does not
 //     value    what `get` prints (`perm` for a permission), null where it exits 3
 //     items    what `list` prints, null where it exits 3 or refuses the row; null for a permission
 //     parsed   the value as the row's type reads it, null where value is null or errors is not empty
 //     default  the schema's default, never substituted into value; null where it has none
 //     errors   [{ item, error, fatal }]: each item that does not fit the type, and list's refusal (fatal) }
+/** @typedef {{ item: string | null, error: string, fatal: boolean }} RowError */
+/**
+ * @typedef {{ section: string, label: string, kind: string, type: string, set: boolean,
+ *   source: 'environment' | 'repo' | 'machine' | 'early' | 'default' | 'unset', value: string | null, items: string[] | null,
+ *   parsed: unknown, default: unknown, errors: RowError[] }} ConfigRowJson
+ */
+/** @typedef {ConfigRowJson & { id: string }} ConfigRowRead */
 const ROW_ENTRY = new Map(ROWS.map((e) => [e.id, e]));
 const rowHead = (e) => ({ id: e.id, section: e.section, label: e.label, kind: e.kind, type: e.type });
+/** @returns {ConfigRowRead} */
 function readRow(id) {
   return PERMISSION_KEYS[id] ? permRow(id) : valueRow(id);
 }
+/** @returns {ConfigRowRead} */
 function permRow(id) {
   const parsed = parseConfig();
   const e = ROW_ENTRY.get(id);
@@ -3340,6 +3378,7 @@ function rowItems(id, rows = CONFIG_ROWS) {
 }
 // A declared row other than a permission. Its type is checked on the row's items where the value is
 // the row's own, and on the value itself where something else gave it (a cap, an override, a fallback).
+/** @returns {ConfigRowRead} */
 function valueRow(id) {
   const e = ROW_ENTRY.get(id);
   const { value, source, fromRow } = rowValue(id, DECLARED_ROWS);
@@ -3353,7 +3392,7 @@ function valueRow(id) {
   const errors = !refused ? checked.errors
     : readsAsList(e) ? checked.errors.map((x) => ({ ...x, error: refused.message }))
       : [{ item: null, error: refused.message, fatal: false }, ...checked.errors];
-  return { ...rowHead(e), set: !['default', 'unset', 'early'].includes(source), source, value, items,
+  return { ...rowHead(e), set: !['default', 'unset', 'early'].includes(source), source: /** @type {ConfigRowJson['source']} */ (source), value, items,
     parsed: errors.length ? null : checked.value, default: e.default ?? null, errors };
 }
 
@@ -3364,8 +3403,15 @@ function valueRow(id) {
 // caller learns the repo and its rows in one run. A DESK_CONFIG_FILE stands in for a missing config:
 // its rows are read and `config` is null. Asked for jira-required-fields as well, it adds
 // `required_fields`, what `required-fields` prints for every type the rules name (requiredFieldsByType).
+/** @typedef {{ slug: string, gh_repo: string, config: string, creds: string, exists: boolean }} WhereJson */
+/**
+ * What `desk-env get --json` prints.
+ * @typedef {{ where?: WhereJson, config: string | null, rows: Record<string, ConfigRowJson>,
+ *   required_fields?: { need: Record<string, string[]>, malformed: string[] } }} GetJson
+ */
 class GetJsonUsage extends Error {}
 export const SECTIONS = Object.freeze([...new Set(ROWS.map((e) => e.section))]);
+/** @returns {WhereJson} */
 function whereJson() {
   const r = currentRepo(); const p = configPathOrNull();
   return { slug: r.slug ?? '', gh_repo: r.ownerRepo ?? '', config: p ?? '', creds: repoConfigDir() ?? '', exists: !!(p && existsSync(p)) };
@@ -3384,6 +3430,7 @@ function checkIds(cmd, ids) {
   const unknown = ids.filter((id) => !ROW_ENTRY.has(id));
   if (unknown.length) throw new GetJsonUsage(`${cmd}: unknown config id ${unknown.map((id) => `"${id}"`).join(', ')} (the schema does not declare it)`);
 }
+/** @returns {GetJson & { noConfig?: boolean }} */
 function getJson(args) {
   const ids = [], named = [];
   let where = false;
@@ -3782,7 +3829,7 @@ if (isMain) {
         }
         const r = spawnSync('curl', ['-sS', '--fail-with-body', '-K', '-', `https://sentry.io/api/0/${rest[1]}`],
           { input: sentryCurlConfig(s), stdio: ['pipe', 'inherit', 'inherit'] });
-        if (r.error) { console.error(`desk-env sentry api: could not run curl: ${r.error.code ?? r.error.message}`); process.exit(1); }
+        if (r.error) { console.error(`desk-env sentry api: could not run curl: ${/** @type {NodeJS.ErrnoException} */ (r.error).code ?? r.error.message}`); process.exit(1); }
         process.exit(r.status ?? 1);
         break;
       }
@@ -4273,7 +4320,13 @@ if (isMain) {
           break;
         }
         if (sub === 'check') {
-          const r = L.checkLogins(subs);
+          const flag = rest.indexOf('--folder');
+          const folder = flag >= 0 ? rest[flag + 1] : null;
+          if (flag >= 0 && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(folder ?? '')) {
+            console.error('desk-env logins check: --folder takes the name of a folder under a logins folder, e.g. login-3');
+            process.exit(2);
+          }
+          const r = L.checkLogins(subs, { keep: folder ? L.TOOLS.map((t) => join(L.loginsFolder(t), folder)) : [] });
           // Each Claude login desk may start work on, and the configured repos' checkouts it has a
           // first-run prompt still to answer for.
           const checkouts = repoCheckouts();

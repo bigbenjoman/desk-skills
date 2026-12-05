@@ -83,7 +83,6 @@ import {
   binDir,
   costsPath,
   releaseDirOf,
-  repoConfigValue,
   subscriptionsPath,
 } from './desk-env.mjs';
 import {
@@ -100,6 +99,7 @@ import {
   OPT_GOOD,
   OPT_GREY,
   OPT_ON,
+  REREAD_MS,
   R_RUNS,
   SELECT_BG,
   STATE_SGR,
@@ -136,6 +136,7 @@ import {
   isCommand,
   isWrite,
   itemFor,
+  jiraBrowseOf,
   leversDue,
   loadOrRefuse,
   logPath,
@@ -163,6 +164,7 @@ import {
   sameAccountAs,
   scopeWord,
   segLine,
+  serverProbesLogin,
   shownRepos,
   shownState,
   staleReleaseLines,
@@ -185,6 +187,8 @@ import {
   wrap,
   writeHidden,
 } from './desk-q-model.mjs';
+import { serverModel } from './desk-q-server.mjs';
+import { schedulerFresh } from './desk-ui-probes.mjs';
 import {
   currentRelease,
   readInstalled,
@@ -238,8 +242,6 @@ export * from './desk-q-model.mjs';
 // ---- the interactive screen --------------------------------------------------------------------
 
 export const REFRESH_MS = 2000;
-// The longest an open screen goes without rereading the queues while nothing it stamps changes.
-export const REREAD_MS = 30 * 1000;
 const LOG_LINES = 40;
 const MOVE_KEYS = 'shift+↑↓ move · t top · b bottom · + − workers';
 const RESOLVE_KEY = 'n resolve';
@@ -265,9 +267,8 @@ export const NO_WHATS_NEW_HERE = "An epic has no What's new view: it is on esc, 
 export const onlyCosts = (name) => `${name} isn't set up in desk here, so it has only Costs.`;
 
 function jiraUrlFor(slug, key) {
-  const site = repoConfigValue(slug, 'jira-site');
-  if (!site || /^none$/i.test(site)) return null;
-  return `https://${site.replace(/^https?:\/\//, '').replace(/\/+$/, '')}/browse/${key}`;
+  const browse = jiraBrowseOf(slug);
+  return browse ? `${browse}${key}` : null;
 }
 
 // Text onto the clipboard: pbcopy on macOS, else wl-copy or xclip, else the terminal's own clipboard
@@ -420,6 +421,7 @@ export function interactive({
   opener = systemOpener, exit = (c) => process.exit(c), refreshMs = REFRESH_MS, clock = Date.now,
   probeMs = PROBE_EVERY_MS, probeWith = probe, costWith = startRefresh, loginsWith = deskEnvLogins, copier = (text) => systemCopier(text, output),
   addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
+  served = null, serverWith = serverModel, serverProbes = schedulerFresh,
   restart = restartInstalled,
 } = {}) {
   // The release it started on, and the installed one while that differs (withRelease), which r restarts on.
@@ -446,7 +448,12 @@ export function interactive({
     lastRead = { stamp, at: clock() };
     return out;
   };
-  let repos = reload();
+  // `servedAt`: the date of desk-ui's listing (`served`, desk-q-server.mjs) the screen opened on and
+  // refreshes from, every repo's; null once it reads the files, which it then does for good.
+  let servedAt = scope == null && served ? served.at : null;
+  let asking = false;
+  let repos = servedAt != null ? served.repos : reload();
+  if (servedAt != null) avail = availableGiB();
   if (scope != null) scope = repos[0].slug;
   const inScope = () => view?.slug != null && !['costs', 'usage', 'whatsnew'].includes(tab) && repos.some((x) => x.id === view.slug);
   function widen(always = false) {
@@ -1361,19 +1368,39 @@ export function interactive({
   output.write(ENTER_SCREEN);
   // Every tick redraws, as one build; the queues are reread only once the state stamp has changed, or
   // REREAD_MS has passed, so a heartbeat ageing past LIVE_MS or a countdown still moves.
-  timer = setInterval(() => oneBuild(() => {
+  const fileTick = () => {
     try {
       const stamp = stateStamp();
       if (lastRead == null || stamp !== lastRead.stamp || clock() - lastRead.at >= REREAD_MS) repos = reload(stamp);
     } catch (e) { msg = `Could not reread the queues: ${describeCrash(e)}`; }
-    draw();
-  }), refreshMs);
+  };
+  // Read from the server, a tick asks it for any newer listing, one ask at a time; a server that has
+  // stopped or will not answer in time hands the screen to the files.
+  const servedTick = () => {
+    if (asking) return;
+    asking = true;
+    serverWith({ since: servedAt }).catch(() => null).then((got) => oneBuild(() => {
+      asking = false;
+      if (done) return;
+      if (got?.repos) { repos = got.repos; servedAt = got.at; avail = availableGiB(); }
+      else if (!got?.same) { servedAt = null; fileTick(); }
+      draw();
+    }));
+  };
+  timer = setInterval(() => {
+    if (servedAt != null && scope == null) servedTick();
+    else oneBuild(() => { fileTick(); draw(); });
+  }, refreshMs);
   // Only while this screen is open: the usage probe, for each login no worker keeps fresh (probesDue),
-  // and the cost cache's reading, workers or not.
+  // and the cost cache's reading, workers or not. While desk-ui's server runs its probe loop (its
+  // heartbeat fresh, serverProbes) the server makes them and this screen shows the readings it writes,
+  // but for a login the server's probes leave out (serverProbesLogin): a folder only this screen's
+  // CLAUDE_CONFIG_DIR names, or one with no rule found under the logins folder. The server, started
+  // without CLAUDE_CONFIG_DIR, never probes those. With the heartbeat stale or gone, this screen probes by itself.
   probeTimer = setInterval(() => {
     const now = clock();
     // One at a time: the probe's start lock refuses a second caller in the same moment.
-    const due = probesDue(repos, { now });
+    const due = probesDue(repos, { now }).filter((p) => !serverProbes(now) || !serverProbesLogin(p.login));
     (async () => { for (const p of due) await probeWith({ now, ...p, done: () => { if (!done) draw(); } }).catch(() => {}); })();
     costCheck(costWith, now);
   }, probeMs);
@@ -1418,6 +1445,9 @@ if (isMain && process.argv[2] === 'rollback') {
   } catch (e) { console.error(e instanceof Usage ? e.message : `desk-q audit: ${describeCrash(e)}`); process.exitCode = 2; }
 } else if (isMain) {
   const argv = process.argv.slice(2);
+  // Every repo is read from desk-ui's server while it answers (desk-q-server.mjs); with one repo named,
+  // or no server, from the files.
+  const served = argv.includes('--help') || scopeWord(argv) != null ? null : await serverModel();
   try {
     // A terminal on both ends gets the screen; anything piped, --plain and a change typed in the
     // shell get the plain output.
@@ -1426,8 +1456,8 @@ if (isMain && process.argv[2] === 'rollback') {
       const word = scopeWord(argv);
       if (!process.stdin.isTTY || !process.stdout.isTTY || ['--plain', '--help', '--json'].some((f) => argv.includes(f))) return null;
       checkFlags(argv);
-      const start = target(loadOrRefuse(Date.now(), word), argv);
-      return start && !isCommand(start) ? interactive({ start, word }) : null;
+      const start = target(served?.repos ?? loadOrRefuse(Date.now(), word), argv);
+      return start && !isCommand(start) ? interactive({ start, word, served }) : null;
     });
     if (ui) {
       process.on('SIGTERM', () => ui.finish(143));
@@ -1435,7 +1465,7 @@ if (isMain && process.argv[2] === 'rollback') {
     } else {
       // Plain text says the same first, while this desk-q's release is not the installed one.
       const newer = ['--json', '--help'].some((f) => argv.includes(f)) ? null : newerRelease(startedRelease());
-      console.log([...(newer ? staleReleaseLines(newer, { plain: true }).map((l) => l.line) : []), run(argv)].join('\n'));
+      console.log([...(newer ? staleReleaseLines(newer, { plain: true }).map((l) => l.line) : []), run(argv, { repos: served?.repos })].join('\n'));
     }
   } catch (e) { console.error(e instanceof Usage ? e.message : describeCrash(e)); process.exit(1); }
 }

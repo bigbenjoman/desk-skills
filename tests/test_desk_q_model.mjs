@@ -1,4 +1,4 @@
-// suite: desk-q's model builds the home view's JSON on its own and loads no terminal code
+// suite: desk-q's model builds the home view's JSON on its own and loads no terminal code, with the health watchdog's failing checks
 // layer: L2
 // covers: desk/bin/desk-q-model.mjs desk/bin/desk-q.mjs
 // A Node process that imports desk-q-model.mjs alone builds home's JSON for a fixture repo under a
@@ -79,5 +79,30 @@ t('the hook saw the model\'s own imports (needs-you.mjs among them)', alone.load
 t('AC2 importing the model and building home loads neither node:readline nor desk-q.mjs', terminal(alone.loaded), []);
 t('importing desk-q.mjs does load both, so the hook would see them',
   terminal(run(DESK_Q, 'null').loaded).map((u) => u.replace(/^.*\//, '')).sort(), ['desk-q.mjs', 'node:readline']);
+
+// ---- home's usage percent: each window's use as windowUse reads it, null with no reading (DS-734) --
+const pctOf = (r, now) => (r?.at == null ? null : Object.fromEntries(['five_hour', 'seven_day'].map((k) => [k, r[k] && !r.none?.includes(k) ? (r[k].resetsAt * 1000 <= now ? 0 : Math.round(r[k].utilization * 100)) : null])));
+t('home\'s usage.pct is each window\'s use from its reading', fromModel.usage.pct, pctOf(fromModel.usage.reading, Date.parse(fromModel.generated_at)));
+const repoUsage = run(MODEL, '(() => { const now = Date.now(); const rs = m.loadRepos(now); return m.repoJson(rs, rs[0], { now }).usage; })()').out;
+t('the repo view carries usage.pct the same way', [Object.hasOwn(repoUsage, 'pct'), repoUsage.pct], [true, pctOf(repoUsage.reading, Date.now())]);
+
+// ---- home's health figure: the checks the health watchdog last found failing (DS-734) ------------
+t('with no health run recorded, nothing is failing', fromModel.health, { failing: [] });
+const stateDir = run(MODEL, 'm.loadRepos(Date.now())[0].stateDir').out;
+mkdirSync(stateDir, { recursive: true });
+writeFileSync(join(stateDir, 'health.json'), JSON.stringify({ at: new Date().toISOString(), results: {}, failing: ['jira', 'gh'] }));
+t('home names each check the batch\'s last health run found failing', run(MODEL, '(() => { const now = Date.now(); return m.homeJson(m.loadRepos(now), { now }).health; })()').out, { failing: ['gh', 'jira'] });
+
+// ---- The live session read crosses the wire, so a listing read from desk-ui never reads it again ----
+// The batch's read is stubbed (S-1 live); the listing goes through JSON as desk-ui serves it.
+const wired = run(MODEL, `(() => {
+  const rs = m.loadRepos(Date.now());
+  const once = () => new Set(['S-1']); once.read = () => ['S-1']; rs[0].sids = once;
+  const b = m.modelRepos(JSON.parse(JSON.stringify(m.modelWire(rs, 0))))[0];
+  const tk = (id) => ({ key: 'X', state: 'running', session_id: id });
+  return { read: [...b.sids()], live: b.ctx.gone(tk('S-1')), gone: b.ctx.gone(tk('S-2')) };
+})()`).out;
+t('the batch\'s live session read crosses modelWire, and its workers are judged by it', wired, { read: ['S-1'], live: false, gone: true });
+t('a batch whose sessions were never read carries none', run(MODEL, '"sids" in m.modelWire(m.loadRepos(Date.now()), 0).repos[0]').out, false);
 
 process.exit(fails ? 1 : 0);

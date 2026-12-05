@@ -723,8 +723,9 @@ t('DS-1002 an import() written with a space before its parenthesis is read as on
   fmtOn(restSpaced) === everyOn(restSpaced),
 ], [everyClaimer, 'some: test_lint.sh test_ns.mjs test_pass.mjs', true]);
 t('DS-1002 a foundational desk/bin/ module (untracked.mjs) is not narrowed by name', decide([{ status: 'M', path: 'desk/bin/untracked.mjs', names: { names: ['deskUntracked'] } }], real, { byName: true }).scope, 'full');
-// On this repo: an edit to desk-q.mjs's interactive, the screen its command line starts (its
-// checkFlags is desk-q-model.mjs's). Its command line reaches most of the module, and bin/desk-q, which
+// On this repo: an edit to desk-q.mjs's interactive, the screen its command line starts. (Its
+// checkFlags moved to desk-q-model.mjs with DS-954, a module desk-ui takes whole by import(), so an
+// edit there is not narrowed.) Its command line reaches most of the module, and bin/desk-q, which
 // launches it, is claimed through install.sh by most suites, so this narrows to few fewer suites than CI's.
 const deskQ = readFileSync(join(R, 'desk/bin/desk-q.mjs'), 'utf8');
 const screenEdit = deskQ.replace('  let scope = word;\n', '  let scope = word ?? null;\n');

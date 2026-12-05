@@ -364,6 +364,7 @@ export function repoBudget({ batch = null, running, wanted = 0, last = null, cap
 // counted by `sideOf(slug)`, which pass.mjs gives (levers-audit.mjs and shadow-review.mjs import too
 // much to import here without a cycle); without one they count as none. `priority` is its repo's Batch priority (repoPriority). `bootMs` is when
 // this computer last started (DESK_BOOT_TIME stands in for it, as in pass.mjs).
+/** @param {{ self?: string, now?: number, home?: string, stateRoot?: string, queues?: any[], bootMs?: number, sideOf?: (slug: string) => number }} [opts] */
 export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stateRoot = join(E.HOME, '.desk-autopilot'), queues = otherQueues({ self, home }),
   bootMs = bootTime(process.env.DESK_BOOT_TIME, Date.now(), uptime()), sideOf = () => 0 } = {}) {
   return queues.map(({ slug, batch = null, path, q, error }) => {

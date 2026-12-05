@@ -106,6 +106,8 @@ const spawnCtx = (state, extra = {}) => {
     report: { parked: [], paused: [], spawned: [], stalled: [] },
     q: (...args) => { rec.q.push(args); return true; },
     recordRunning: (key, sets) => { rec.running.push([key, sets]); return true; },
+    // No Desk conversation holds the worktree: the record runs as it would with no hold (pass.mjs recordUnlessTalk).
+    recordUnlessTalk: (key, wt, record) => record(),
     shOut: (cmd, args, opts) => {
       rec.spawns.push({ cmd, args, env: opts?.env ?? {} });
       return args.includes('preflight') ? { ok: true, out: '[preflight] pass\n[preflight] cost=0.01 turns=1' } : { ok: true, out: '[spawn] ticket=ok' };
