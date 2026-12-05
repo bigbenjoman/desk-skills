@@ -159,7 +159,6 @@ import {
   resolvePlan,
   resolveRepo,
   run,
-  runningOn,
   sameAccountAs,
   scopeWord,
   segLine,
@@ -167,6 +166,7 @@ import {
   shownState,
   staleReleaseLines,
   stateStamp,
+  stillNumbered,
   supervisorState,
   supplierPageParts,
   supplierParts,
@@ -175,7 +175,6 @@ import {
   target,
   ticketParts,
   timelineParts,
-  unusable,
   usageLines,
   usageOf,
   usageParts,
@@ -191,6 +190,10 @@ import {
 } from './installed.mjs';
 import { pageState } from './levers-refresh.mjs';
 import {
+  CODES_ON,
+  GO,
+  KIND_LABEL,
+  REVIEWS_ON,
   defaultLogin,
   dropNewFolder,
   login as makeLogin,
@@ -543,7 +546,7 @@ export function interactive({
       const x = s.rows.find((row) => row.id != null && row.id === selId) ?? s.rows.find((row) => row.id != null);
       if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter change subscription · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
       const copy = x?.fix ? ' · y copy command' : '';
-      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? 'd make default · ' : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
+      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? `c use for coding · ${newer ? '' : 'r use for reviews · '}` : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
     }
     if (tab === 'whatsnew' && hasTabs()) {
       if (!news) {
@@ -835,7 +838,7 @@ export function interactive({
       if (c.rule !== 'standby' && saving) return;
       stopAdding();
       selId = `login ${checkKey(a.tool, a.login.configDir)}`;
-      const said = `${c.email ?? a.label ?? 'The new account'} is added, unused. Press d on it to make it the default.`;
+      const said = `${c.email ?? a.label ?? 'The new account'} is added, unused. Press ${a.tool === 'codex' ? 'r on it to use it for reviews' : 'c on it to use it for coding'}.`;
       if (c.rule === 'standby') msg = said;
       else saveLogin(['set', a.tool, a.login.name, 'unused'], said, null);
     }
@@ -919,14 +922,18 @@ export function interactive({
     drop = null;
     msg = '';
     if (o.current) return;
-    const was = d.sub?.source === 'default' || !d.sub?.email ? 'default' : d.sub.email;
-    // A pin to an email no login here is signed in to can't be set again, so it can't be undone.
-    const lost = d.sub?.source === 'unknown email';
-    const undoes = lost ? `No undo: ${was} isn't signed in here.` : 'u undoes.';
+    // A pin to an OpenCode Go or Codex subscription (`d.pin`) is put back by its number. One no row
+    // numbers, one of a kind desk-env sets no coding pin to (a Codex pin written by hand: CODES_ON), or
+    // an email no login here is signed in to, can't be set again, so it can't be undone.
+    const pin = d.pin;
+    const was = pin ? pin.label : d.sub?.source === 'default' || !d.sub?.email ? 'default' : d.sub.email;
+    const unsettable = pin && !CODES_ON.includes(pin.tool);
+    const lost = pin ? pin.n == null || unsettable : d.sub?.source === 'unknown email';
+    const undoes = !lost ? 'u undoes.' : unsettable ? `No undo: desk can't pin coding to ${was} again.` : pin ? `No undo: ${was} has no number here.` : `No undo: ${was} isn't signed in here.`;
     const said = o.value === 'default'
-      ? `✓ ${d.name} follows the default${d.def ? `, ${d.def}` : ''}. ${undoes}\n  Saved to its config as | Subscription | default |.`
-      : `✓ ${d.name} is pinned to ${o.value}. Its next worker starts there. ${undoes}\n  Saved to its config as | Subscription | ${o.value} |. Pick Default to unpin.`;
-    const back = lost ? null : { args: ['set', d.slug, was], run: subscriptionWith,
+      ? `✓ ${d.name} follows the default${d.def ? `, ${d.def}` : ''}. ${undoes}\n  Saved in subscriptions.md.`
+      : `✓ ${d.name} is pinned to ${o.value}. Its next worker starts there. ${undoes}\n  Saved in subscriptions.md. Pick Default to unpin.`;
+    const back = lost ? null : pin ? { args: ['set', d.slug, 'coding', String(pin.n)], run: subscriptionWith, said: `${d.name} is pinned to ${was} again.` } : { args: ['set', d.slug, was], run: subscriptionWith,
       said: was === 'default' ? `${d.name} follows the default again.` : `${d.name} is pinned to ${was} again.` };
     saveLogin(['set', d.slug, o.value], said, back, subscriptionWith);
   }
@@ -943,24 +950,47 @@ export function interactive({
     if (['left', 'right', 'tab'].includes(key.name) || str === 'q') { drop = null; return false; }
     return true;
   }
-  // d: the selected login becomes its tool's default at once, the old default unused. The repos that
-  // follow the default move with it from their next worker; the old default's running workers finish there.
-  function makeDefault(x) {
-    const l = x.login, label = loginLabel(l), codex = l.tool === 'codex';
-    const was = x.use?.def;
-    if (x.use?.isDefault) { msg = `${label} is already the ${codex ? 'Codex ' : ''}default.`; return; }
-    if (unusable(x)) { msg = `${label} isn't signed in yet, so it can't be the default. Sign it in first.`; return; }
-    const follow = !codex && screen?.following?.length
-      ? ` ${andList(screen.following)} ${screen.following.length === 1 ? 'follows it from its' : 'follow it from their'} next worker.` : '';
-    const n = !codex && was ? runningOn(repos, was) : 0;
-    const finish = n ? `${n} running worker${n === 1 ? ' finishes' : 's finish'} on ${loginLabel(was)}. ` : '';
-    const said = `✓ ${label} is now the ${codex ? 'Codex ' : ''}default.${follow}\n  ${finish}u undoes.`;
-    saveLogin(['default', l.tool, l.name], said, was && { args: ['default', was.tool, was.name], said: `${loginLabel(was)} is the ${codex ? 'Codex ' : ''}default again.` });
+  // c or r: the selected subscription becomes the coding or reviews default at once (desk-env subscription
+  // default), the old one unused. The repos that follow the default move with it from their next worker;
+  // the old default's running workers finish there. A kind desk can't do that work on yet, a subscription
+  // desk won't use, or the default itself is refused with why, and nothing is written.
+  function useFor(role, x) {
+    const s = x.sub, coding = role === 'coding';
+    const Role = coding ? 'Coding' : 'Reviews';
+    if (coding ? s.codes : s.reviews) { msg = `${Role} already ${coding ? 'uses' : 'use'} ${s.name}.`; return; }
+    if (!(coding ? CODES_ON : REVIEWS_ON).includes(s.tool)) { msg = `${s.name} can't be chosen for ${role}: desk can't ${coding ? 'code' : 'review'} on ${KIND_LABEL[s.tool]} yet.`; return; }
+    if (s.no) { msg = `${s.name} can't be chosen for ${role}: desk won't use it until it is signed in again.${x.fix ? ' y copies the command that signs it in.' : ''}`; return; }
+    const was = screen?.defaults?.[role] ?? null;
+    // A found folder with no number goes through its tool's default, which leaves an OpenCode Go coding
+    // default in place: it would say coding moved while Go still codes.
+    if (coding && s.n == null && was?.tool === GO) { msg = `${s.name} can't be chosen for coding while ${was.name} codes: it has no number yet. Press c on a numbered Claude row first, then on this one.`; return; }
+    // A count desk does not keep (a Codex row's workers) is left out rather than read as 0.
+    const counts = [s.running != null ? `${s.running} worker${s.running === 1 ? '' : 's'} started on it` : null,
+      was?.running != null ? `${was.running} ${was.running === 1 ? 'is' : 'are'} finishing on ${was.name}` : null].filter(Boolean);
+    const said = `✓ ${Role} now ${coding ? 'uses' : 'use'} ${s.name}.${counts.length ? ` ${counts.join('; ')}.` : ''} u undoes.`;
+    // A found folder the file does not list has no number yet, so it goes through its tool's default. A
+    // number another terminal has since given to another subscription is not written to.
+    const args = s.n != null ? ['default', role, String(s.n)] : null;
+    if (args && !stillNumbered(s)) { msg = `The subscriptions changed since this screen was drawn, so ${s.name} was not chosen. Look again, then press ${coding ? 'c' : 'r'}.`; return; }
+    // The undo goes by number too, so desk-env still refuses an old default since turned off or signed
+    // out, and checks first that the number is still the old default's.
+    const back = was && { args: was.n != null ? ['default', role, String(was.n)] : ['default', was.tool, was.login.name], run: was.n != null ? subscriptionWith : loginsWith,
+      check: was.n != null ? () => stillNumbered(was) : null, said: `${Role} ${coding ? 'uses' : 'use'} ${was.name} again.` };
+    if (args) saveLogin(args, said, back, subscriptionWith);
+    else saveLogin(['default', x.login.tool, x.login.name], said, back);
   }
   // x: the login removed from this computer's subscriptions, unless it is the default or a repo runs on it.
+  // An OpenCode Go subscription goes by its number (desk-env subscription remove), which refuses one that
+  // holds a role and keeps its key file.
   function removeKey(x) {
+    if (x.sub?.tool === GO) {
+      if (x.sub.n == null) return;
+      if (!stillNumbered(x.sub)) { msg = `The subscriptions changed since this screen was drawn, so ${x.sub.name} was not removed. Look again, then press x.`; return; }
+      saveLogin(['remove', String(x.sub.n)], `${x.sub.name} is removed from this computer's subscriptions. Its key file is kept.`, null, subscriptionWith);
+      return;
+    }
     const l = x.login, label = loginLabel(l);
-    if (x.use?.isDefault) { msg = `${label} is the default. Make another subscription the default with d first.`; return; }
+    if (x.use?.isDefault) { msg = `${label} is the ${l.tool === 'codex' ? 'reviews' : 'coding'} default. Choose another for ${l.tool === 'codex' ? 'reviews with r' : 'coding with c'} first.`; return; }
     const on = x.use?.pinned ?? [];
     if (on.length) { msg = `${label} runs ${andList(on)}. Move ${andList(on)} to another subscription first.`; return; }
     const back = l.rule ? { args: ['set', l.tool, l.name, l.rule === 'off' ? 'off' : 'unused'], said: `${label} is back, ${l.rule === 'off' ? 'off' : 'unused'}.` } : null;
@@ -970,6 +1000,7 @@ export function interactive({
     if (saving) { msg = 'Still saving the last change.'; return; }
     if (k === 'u') {
       if (!undo) { msg = 'Nothing to undo.'; return; }
+      if (undo.check && !undo.check()) { undo = null; msg = 'The subscriptions changed since, so there is nothing to undo here. Choose again with c or r.'; return; }
       return saveLogin(undo.args, undo.said, null, undo.run);
     }
     if (k === 'y' && adding) {
@@ -987,7 +1018,7 @@ export function interactive({
       catch (e) { msg = `Could not copy the sign-in command (${describeCrash(e)}). Run it in another terminal: ${shell}`; }
       return;
     }
-    if (k === 'd') makeDefault(x);
+    if (k === 'c' || k === 'r') useFor(k === 'c' ? 'coding' : 'reviews', x);
     if (k === 'x') removeKey(x);
   }
 
@@ -1279,7 +1310,7 @@ export function interactive({
       // A ticket's keys name the PR of its selected blocker, and Usage's whether the selected login has a
       // sign-in command to copy, so a new selection there is a new screen.
       return (view.kind === 'ticket' || usageTab()) && selId !== was ? draw() : frame();
-    } else if (usageTab() && ['d', 'x', 'u', 'y'].includes(str)) usageKey(str, rows[sel]);
+    } else if (usageTab() && (['x', 'u', 'y'].includes(str) || (['c', 'r'].includes(str) && rows[sel]?.sub && !(str === 'r' && newer)))) usageKey(str, rows[sel]); // r restarts while a newer release waits, as its banner says
     else if (usageTab() && str === 'a') addKey(rows[sel]);
     else if (usageTab() && (key.name === 'return' || key.name === 'enter') && rows[sel]?.repo && !adding) openDrop(rows[sel]);
     else if (newsTab() && str === 'o') optInKey(rows[sel]);

@@ -67,6 +67,11 @@ EOF
 printf '#!/bin/sh\nexit 0\n' > "$T/stub/gh"
 chmod +x "$T/stub/claude" "$T/stub/gh"
 worker(){ ( sleep 300 & echo $! > "$T/pid" ); }
+# DS-1274: a Codex worker is in no Claude registry: the pass and the window find it in the process
+# table by its codex-worker.mjs command line (codex-worker.mjs withCodexSessions). cxworker starts one.
+mkdir -p "$T/cxw"; echo 'setTimeout(() => {}, 300000);' > "$T/cxw/codex-worker.mjs"
+cxworker(){ ( node "$T/cxw/codex-worker.mjs" run --session-id cx-1 >/dev/null 2>&1 & echo $! > "$T/cxpid" ); }
+cxalive(){ kill -0 "$(cat "$T/cxpid")" 2>/dev/null; }
 alive(){ kill -0 "$(cat "$T/pid")" 2>/dev/null; }
 
 # desk-skills: a scratch origin, the checkout cloned from it on main, and an install.sh that records
@@ -114,6 +119,7 @@ q set M-9 state=done
 config "Mon 06:30 UTC" ask
 worker
 q add M-0; q set M-0 state=running session_id=live-1 branch=fix/M-0 worktree="$T/wt/M-0"; mkdir -p "$T/wt/M-0"
+cxworker; q add M-C; q set M-C state=running session_id=cx-1 branch=fix/M-C worktree="$T/wt/M-C" 'login={"name":"own","config_dir":null,"codex":{"name":"codexmain","folder":"/cx","label":"Codex codexmain"}}'; mkdir -p "$T/wt/M-C"
 q add M-1; q set M-1 state=triaged branch=fix/M-1
 pj 2026-09-07T06:31:00Z
 check "AC1 no new worker starts"                            '[ "$(field M-1 state)" = triaged ]'
@@ -127,8 +133,11 @@ check "AC1 still draining inside the limit"                 'grep -q "^maintenan
 old=$(srchead); upstream two; new=$(git -C "$T/seed" rev-parse HEAD)
 pj 2026-09-07T07:01:00Z
 check "AC2 the worker is stopped at the limit"              '! alive'
+check "DS-1274 a Codex worker is stopped at the limit too, and set to start again as a fresh Codex build" \
+  '! cxalive && grep -q "M-C: stopped for the maintenance window; a Codex build has no session to resume, so it starts again as a fresh Codex build" <<< "$out" && [ "$(field M-C session_id)" = null ] && ! grep -q "M-C resumed" <<< "$out"'
+q set M-C state=done
 check "AC2 its session is kept and it is queued to resume"  '[ "$(field M-0 session_id)" = live-1 ] && [ "$(field M-0 resume_why)" = "stopped for the maintenance window" ]'
-check "AC2 the report names it"                             'grep -q "^maintenance: drained for 30 min, the 30 min limit: stopped M-0 (pid [0-9]*), each with its session kept" <<< "$out"'
+check "AC2 the report names it"                             'grep -q "^maintenance: drained for 30 min, the 30 min limit: stopped M-0 (pid [0-9]*), M-C (pid [0-9]*), each with its session kept" <<< "$out"'
 check "the stopped worker leaves a killed stop row, its ticket queued to resume" \
   'jq -e ".session == \"live-1\" and .stop.class == \"killed\" and .stop.end_marker_inferred == true and .stop.reaped == true and .stop.host_action == \"resume-maintenance\" and .stop.owner == \"desk\"" "$T/state/workers/M-0.exit.json" >/dev/null'
 check "AC3 desk-skills is pulled fast-forward"              '[ "$(srchead)" = "$new" ]'

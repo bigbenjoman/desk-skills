@@ -233,7 +233,10 @@ export function* decideSpawn(s) {
   }
   // A new session starts on the repo's subscription, or its fallback while new work runs there, a cloud
   // one too; a resumed one has its own, so it still goes ahead.
-  const pick = s.resume ? null : yield { type: 'login', key };
+  // A handoff or a fix try commits and pushes, so on a repo that codes on Codex it starts on Claude. A
+  // Fable escalation try runs on its own fixed Claude model, so on a Go or Codex repo it starts on Claude.
+  const fixing = !!(t.fix && !t.fix.finished);
+  const pick = s.resume ? null : yield { type: 'login', key, task: !!s.handoff || fixing, fable: fixing && t.fix.escalate === 'fable' };
   if (!s.resume && !pick) return yield { ...skip, why: 'no login could start a new session' };
   // Its place at start, with why: recorded on the ticket for desk-q, and location set to match. A new
   // local session does not record it here: its `start` verdict carries it, and pass.mjs records it
@@ -246,6 +249,9 @@ export function* decideSpawn(s) {
   const pushedFix = cloud && pushed?.kind === 'fix' ? { cloudFix: 'new', pushed: true } : {};
   if (cloud || s.resume || s.handoff) yield { type: 'place', key, ...placed, ...pushedFix };
   if (archiveHere) yield say(key, 'advanced', `${key}: ${archiveHere.why} (${archiveHere.done}; it stays on needs-you's archive list)`);
+  // A killed Codex build is not resumed: resumeKilled clears it for a fresh Codex build at the next pass
+  // and starts nothing, so it takes no slot from a ticket that would start now.
+  if (s.resume && t.login?.codex) return yield { type: 'start', key, how: 'resume' };
   yield { type: cloud ? 'take-cloud-slot' : 'take-slot', key };
   if (s.resume) return yield { type: 'start', key, how: 'resume' };
   if (s.handoff) return yield { type: 'start', key, how: cloud ? 'cloud-handoff' : 'handoff', pick };

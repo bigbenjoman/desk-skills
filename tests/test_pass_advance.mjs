@@ -140,6 +140,11 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   t('DS-1124 and beside the worker\'s own steps, only its own PR\'s upload step is kept', j(doneSets(declared)), j([`follow_on=${j([up(12), { step: 'mine', row: null }])}`]));
   const silent = advance(snap(ticket('F-6', { follow_on: [up(9), { step: 'other', row: null }] }), logOf('F-6', '', [said('working'), RESULT])), { 'open-pr': '12' });
   t('DS-1124 and so with no marker, done on the PR GitHub shows', j(silent.find((a) => a.type === 'done')?.sets), j([`follow_on=${j([{ step: 'other', row: null }])}`]));
+  // DS-1274: a Codex build that said it failed is failed, though its branch has a PR still open (a
+  // rebuild requeued with its PR kept): that PR is an earlier worker's, never this build's done.
+  const cxFailed = advance(snap(ticket('F-7'), logOf('F-7', '', [{ type: 'system', subtype: 'codex_progress' }, { type: 'result', subtype: 'codex_failed', is_error: true, result: 'codex build failed: codex exited 1' }])), { 'open-pr': '12' });
+  t('DS-1274 a failed Codex build is failed, not done on an open PR', j([types(cxFailed).includes('done'), types(cxFailed).includes('open-pr'), cxFailed.find((a) => a.type === 'fail')?.subtype]), j([false, false, 'codex_failed']));
+  t('DS-1274 its failure says the Codex build failed', /^its Codex build failed \(/.test(cxFailed.find((a) => a.type === 'fail')?.why ?? ''), true);
   const obj = run('F-3', 'AUTOPILOT_DONE: pr=12 jira=none follow_on={} said=x');
   t('issue-1549 AC2 an object is recorded unreadable on the ticket, its raw text kept', j(doneSets(obj)),
     j([`result.done=${j({ said: 'x' })}`, `follow_on_unreadable=${j({ raw: '{}', error: 'not a JSON array', at: new Date(NOW).toISOString() })}`]));
@@ -590,6 +595,15 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
     j(lines(bare, 'parked')), j([`A-1: ${Q} — incomplete: its park file carries no approve object`]));
   t('DS-839 AC4 and keeps no approve', sets(bare).some((f) => f.startsWith('park.approve=')), false);
   t('DS-839 a park with nothing to approve is reported as before', j(lines(advance(s, { approval: { approve: null, missing: null } }), 'parked')), j([`A-1: ${Q}`]));
+
+  // DS-1278 AC5: a review waiting on its reviews subscription is reported as that, naming the PR, the
+  // subscription and its reset, not as a generic question.
+  const RW = 'review waits for subscription #4 Codex Pro: the Codex default, codex-2, is at its limit until 2026-12-03T16:10:00.000Z';
+  const W = `AUTOPILOT_PARK: ${RW}`;
+  const ws = snap({ ...ticket('A-1'), fix: { kind: 'rereview', pr: 2167, try: 1, of: 2 } }, logOf('A-1', W, [said(W), RESULT]));
+  t('DS-1278 AC5 the pass report names the review wait, its PR, subscription and reset',
+    j(lines(advance(ws, { approval: { approve: null, missing: null } }), 'parked')),
+    j(['A-1: PR #2167\'s review waits for subscription #4 Codex Pro, at its limit until 2026-12-03T16:10:00.000Z; desk reviews it on no other subscription, and a pass requeues it at the reset']));
 }
 
 // DS-882: a park file field the park file does not declare is logged once, and the park is taken in as before.

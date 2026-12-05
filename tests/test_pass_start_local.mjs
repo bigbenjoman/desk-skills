@@ -6,7 +6,7 @@ import {
   writeBrief,
 } from '../desk/bin/pass/start-local.mjs';
 import { scratch } from './scratch.mjs';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -156,6 +156,56 @@ const spawnCtx = (state, extra = {}) => {
   t('AC3 the report line is the merge-base\'s', j(ctx.report.spawned),
     j(['DS-5 resumed after it was killed (1 of 2) — reboot or crash; session sid-old port=3238; preflight $0.01, 1 turn(s)']));
   t('AC3 it counts as running', ctx.runningKeys.has('DS-5'), true);
+}
+
+// DS-1277 AC4: a worker that started on an OpenCode Go subscription resumes on it, its key file and
+// model from its row, though the repo now codes on the Claude default.
+{
+  const { state, wt } = dirs();
+  const U = join(T, 'usage-ds1277');
+  mkdirSync(join(U, 'keys'), { recursive: true });
+  const EP = 'opencode-go/kimi-k3.1-pro';
+  const keyFile = join(U, 'keys', 'plus.key');
+  writeFileSync(keyFile, 'k-plus\n');
+  chmodSync(keyFile, 0o600);
+  writeFileSync(join(U, 'bench-providers.json'), j({ providers: { 'opencode-go': { base_url: 'https://opencode.ai/inference/go/anthropic', key_file: 'keys/plus.key' } } }));
+  const plans = join(U, 'plans.json');
+  writeFileSync(plans, j({ plans: [{ provider: 'OpenCode', plan: 'Go', price: 10, currency: 'USD', read: '2026-11-20', url: 'https://opencode.ai/docs/console/go',
+    windows: [{ name: 'monthly', hours: 720, size: 60, unit: 'usd' }], serves: [{ model: EP }] }] }));
+  writeFileSync(join(U, 'bench-results.jsonl'), `${j({ at: new Date().toISOString(), report: '/bench/report.md', plans, arms: [{ arm: 'go-kimi', model: EP }] })}\n`);
+  const subsFile = join(U, 'subscriptions.md');
+  writeFileSync(subsFile, ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', `| \`opencode-go\` | \`plus\` | \`${keyFile}\` | \`unused\` |`, '',
+    '| Name | Account | Plan | Model |', '|---|---|---|---|', `| \`plus\` | \`-\` | \`Go Plus\` | \`${EP}\` |`, ''].join('\n'));
+  const was = { usage: process.env.DESK_USAGE_DIR, subs: process.env.DESK_SUBSCRIPTIONS };
+  Object.assign(process.env, { DESK_USAGE_DIR: U, DESK_SUBSCRIPTIONS: subsFile });
+  const loginDir = join(T, 'login-ds1277');
+  mkdirSync(loginDir, { recursive: true });
+  const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir } });
+  const go = { n: 1, name: 'plus', key_file: keyFile, model: EP, label: '#1 Go Plus' };
+  await resumeKilled(ctx, { key: 'DS-8', worktree: wt, branch: 'feat/DS-8-x', session_id: 'sid-go', model: EP, resume: 'killed', resume_why: 'reboot or crash', resumes: 0,
+    login: { name: 'own', config_dir: loginDir, email: null, go } });
+  t('DS-1277 AC4 nothing waits or fails', j([rec.waits, rec.failed]), '[[],[]]');
+  t('DS-1277 AC4 the resume runs on the subscription it started on: its key file and model', j(rec.spawns.map((s) => [s.args.at(-1), s.env.AUTOPILOT_GO_KEY, s.env.AUTOPILOT_MODEL])),
+    j([['preflight', keyFile, EP], ['sid-go', keyFile, EP]]));
+  t('DS-1277 AC4 its report line names the subscription', ctx.report.spawned[0]?.includes('session sid-go port=3238 on #1 Go Plus;'), true);
+  for (const [k, v] of [['DESK_USAGE_DIR', was.usage], ['DESK_SUBSCRIPTIONS', was.subs]]) if (v == null) delete process.env[k]; else process.env[k] = v;
+}
+
+// DS-1274 (DS-1303): a killed Codex build has no session to resume: no claude resume starts, and it goes
+// back to triaged for a fresh Codex build, its kill counted on codex_restarts, which a fresh start keeps;
+// at the §3b cap it parks.
+{
+  const { state, wt } = dirs();
+  const codex = { n: 5, name: 'alt', folder: '/cx', label: '#5 Codex' };
+  const row = { key: 'DS-9', worktree: wt, branch: 'feat/DS-9-x', session_id: 'sid-cx', resume: 'pending', resume_why: 'reboot or crash', login: { name: 'own', config_dir: null, codex } };
+  const { ctx, rec } = spawnCtx(state, { loginDirOf: () => null });
+  await resumeKilled(ctx, row);
+  t('DS-1274 a killed Codex build starts no session', `${rec.spawns.length} ${rec.running.length}`, '0 0');
+  t('DS-1274 it is cleared for a fresh Codex build, its kill counted', JSON.stringify(rec.q), JSON.stringify([['set', 'DS-9', 'resume=null', 'resume_why=null', 'session_id=null', 'codex_restarts=1']]));
+  t('DS-1274 and the wait says so, naming its subscription', /starts again as a fresh Codex build on #5 Codex at the next pass/.test(rec.waits[0]?.[1] ?? ''), true);
+  const capped = spawnCtx(state, { loginDirOf: () => null, resumeRefusal: (x) => (x.resumes >= 2 ? { park: `killed again after ${x.resumes}` } : null) });
+  await resumeKilled(capped.ctx, { ...row, codex_restarts: 2 });
+  t('DS-1274 at the cap, counted by codex_restarts, it parks and starts nothing', JSON.stringify([capped.rec.q, capped.rec.spawns.length]), JSON.stringify([[['set', 'DS-9', 'resume=null'], ['park', 'DS-9', 'killed again after 2']], 0]));
 }
 
 // AC3: a killed worker whose worktree has gone is marked failed and nothing starts.
