@@ -209,7 +209,7 @@ export function loginEnv(l, env = process.env) {
 }
 
 // ---- the file --------------------------------------------------------------------------------
-const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+export const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const unquote = (s) => String(s ?? '').trim().replace(/^`(.*)`$/, '$1').trim();
 // The Fees table: each login's plan and monthly fee, as the person entered them in /desk-setup costs.
