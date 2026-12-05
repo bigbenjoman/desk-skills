@@ -258,6 +258,11 @@ const ownParks = (s) => Object.values(s.queue.tickets).filter((t) => t.state ===
     const ageing = ageingOf(t, s);
     return { t, p: { key: t.key, question: t.park?.question ?? '', ...(s.parkNotes.has(t.key) ? { note: s.parkNotes.get(t.key) } : {}), ...(ageing ? { ageing } : {}) } };
   });
+// Whether an ownParks park is the person's. One with a note is: the PR it waits on conflicts with its
+// base or was closed unmerged, so it cannot merge on its own and the condition a pass checks would never
+// hold. So is one that has waited past §3b's limit on something no PR or CI run settles, whatever its
+// note, and one whose condition no pass checks.
+const personsPark = ({ t, p }) => !!(p.note || p.ageing || !passChecks(t));
 export function verdictOf(s) {
   const r = s.report;
   const waiting = [
@@ -266,10 +271,7 @@ export function verdictOf(s) {
     ...r.personStalls,
     ...s.blocked.map((b) => `${b.key}: ${b.open_questions} question(s) open — answer with answer.mjs ${b.key} "<answer>"`),
   ];
-  // A park with a note is still the person's: the PR it waits on conflicts with its base or was closed
-  // unmerged, so it cannot merge on its own and the condition a pass checks would never hold. So is one
-  // that has waited past §3b's limit on something no PR or CI run settles, whatever its note.
-  const parked = ownParks(s).filter(({ t, p }) => p.note || p.ageing || !passChecks(t)).map(({ p }) => p);
+  const parked = ownParks(s).filter(personsPark).map(({ p }) => p);
   const idle = batchIdle(s.queue, (n) => s.prStates[n] ?? null) && !s.gatePending && !s.epicPending && !s.promotionPending && !s.followPending && !s.previewDbPending;
   const status = idle ? 'idle' : (waiting.length || parked.length) ? 'show_person' : s.spawned ? 'go_on' : 'nothing_yet';
   const needsYou = [...parked.map((p) => p.key), ...waiting.map((x) => x.split(':')[0])];
@@ -365,7 +367,9 @@ export function decideVerdict(s) {
   if (v.needsYou.length) acts.push(line(notifyLine(s.queue, v.needsYou)));
   else if (v.idle && waits) acts.push(line(`NOTIFY: nothing needs you — ${waits} park(s) wait on a condition a pass checks, and are requeued once it holds`));
   else if (v.idle) acts.push(line('NOTIFY: the batch is finished — nothing left to run'));
-  for (const p of urgentParks(ownParks(s).map(({ t, p }) => ({ ...p, expedited: !!t.expedited })), s.slug)) acts.push({ type: 'push', push: p });
+  // An expedited ticket's park is pushed only once it is the person's: one a pass settles on its own (a
+  // blocker's PR, a CI run) waits, and is pushed by a later pass if it becomes theirs.
+  for (const p of urgentParks(ownParks(s).map((o) => ({ ...o.p, expedited: !!o.t.expedited && personsPark(o) })), s.slug)) acts.push({ type: 'push', push: p });
   for (const p of heldGreenPushes(s.queue, s.slug, s.isRepair)) acts.push({ type: 'push', push: p });
   return acts;
 }
