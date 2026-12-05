@@ -1302,9 +1302,9 @@ let MAIN; let WORKTREES;
 // Before anything reads the default branch: a batch base (queue.mjs set-batch base=…) becomes
 // DESK_DEFAULT_BRANCH here, and setup-worktree, spawn-worker and the worker all inherit it.
 try { E.applyBatchBase(); MAIN = E.repoRoot(); WORKTREES = E.worktreesDir(); } catch (e) { refuse(e.message); }
-// Every gh this pass and what it starts (workers, the merge driver) run goes through the GitHub call
-// log's wrapper, unless the machine profile turns it off (gh-calls.mjs).
-process.env.PATH = ghCallPath(process.env.PATH, E.machineBehaviour);
+// Every gh this pass and what it starts (workers, the merge driver) run goes through desk's gh wrapper,
+// which logs it where the machine profile turns the GitHub call log on (gh-calls.mjs).
+process.env.PATH = ghCallPath(process.env.PATH);
 // Scripts this pass starts come from its own release; commands it shows a person name the live bin.
 const BIN = E.runBin();
 const SHOWN_BIN = E.binDir();
@@ -3451,7 +3451,7 @@ for (const t of Object.values(queue().tickets)) {
       spend: spendLedger({ repo: GH_REPO, key: t.key, ceiling: E.machineValue(SPEND_CEILING_KEY) }) };
   }
   const r = handleRequest({ key: t.key, head: c.head, handler: c.handler, params: c.params },
-    { enabled: hostRow.ids, dir: HOST_DIR, repo: MAIN, base: `origin/${DEFAULT_BRANCH}`, ...paid });
+    { enabled: hostRow.ids, dir: HOST_DIR, repo: MAIN, base: `origin/${DEFAULT_BRANCH}`, slug: GH_REPO, ...paid });
   // A paid call the spend ledger refused stops here: one ask naming the budget, and desk never runs it
   // again at this head (actionRecord above) or raises a budget on its own.
   const ask = hostActionAsk(c.handler, r);

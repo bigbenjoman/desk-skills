@@ -460,11 +460,11 @@ function tick() {
   const child = spawn(process.execPath, [join(HERE, 'supervisor.mjs'), 'tick', '--foreground'], { cwd: process.cwd(), env: process.env, detached: true, stdio: 'inherit' });
   child.unref();
 }
-// A foreground tick, however it was started, runs gh through the GitHub call log's wrapper where the
-// machine profile turns it on, and so does everything it starts (passes, the merge driver), each
-// logged with the background role unless it sets its own (gh-calls.mjs).
+// A foreground tick, however it was started, runs gh through desk's gh wrapper, and so does everything
+// it starts (passes, the merge driver), each logged with the background role unless it sets its own
+// where the machine profile turns the GitHub call log on (gh-calls.mjs).
 function backgroundGh() {
-  process.env.PATH = ghCallPath(process.env.PATH, E.machineBehaviour);
+  process.env.PATH = ghCallPath(process.env.PATH);
   process.env.DESK_GH_ROLE ||= 'background';
 }
 
