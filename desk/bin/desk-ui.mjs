@@ -95,6 +95,12 @@
 // ?settle=1 first checks GitHub, then, while it answers, runs the settling list: at most once a
 // minute, and a request while one runs gets that one's answer.
 //
+// Health and Decisions (desk-ui-health.mjs), both read from what the passes recorded, running nothing:
+//   GET /api/health                 { at, rows, failing, moving, total }: each check's row from every
+//                                   repo's newest health.json, then desk's own row
+//   GET /api/decisions?since=<ISO>  { since, checkin, items }: the calls taken since `since`, else since
+//                                   the latest check-in, newest first; a `since` that is no ISO time is 400
+//
 // First run: GET /api/setup is { installed, checkout, repos, found }: whether desk's commands are
 // installed, the checkout install.sh last ran from (~-relative), how many repos are configured, and,
 // while installed with none configured, the git repos directly under ~/studia ([{ name, path }]).
@@ -220,6 +226,9 @@ const VERB = /^[A-Za-z][A-Za-z0-9-]{0,39}$/;
 // How recent a put-off undo-not-now takes back: the Inbox's toast offers it for 10 s.
 const UNDO_MS = 2 * 60 * 1000;
 const RECORDED_MS = 6 * 60 * 60 * 1000;
+// A date and time with its zone, as toISOString writes one; anything Date.parse cannot read is refused too.
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/;
+const ISO_TIME = { test: (s) => ISO.test(s) && Number.isFinite(Date.parse(s)) };
 const MAX_RECORDED = 200;
 // Taken with an argument of their own that this route does not send: their own routes add them.
 const NOT_HERE = new Set(['override', 'move']);
@@ -1020,6 +1029,18 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     } catch (e) { console.error(`desk-ui: inbox: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
+  // GET /api/health and GET /api/decisions[?since=<ISO>].
+  async function healthRead(res, path, query) {
+    const since = query.get('since');
+    if (since !== null && !ISO_TIME.test(since)) return refuse(res, 400, 'since', 'since is an ISO time, as 2026-11-28T08:00:00.000Z.');
+    try {
+      const H = await import('./desk-ui-health.mjs');
+      const { all } = await loadAll();
+      const now = clock();
+      return send(res, 200, path === '/api/health' ? H.healthJson(all, { now }) : H.decisionsJson(all, { since: since && new Date(since).toISOString(), now }));
+    } catch (e) { console.error(`desk-ui: ${path.slice(5)}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+  }
+
   // A JSON object body with no query, holding only the fields `allowed` names (any, with `allowed`
   // null): -> the object, or null once refused.
   async function jsonOnly(req, res, query, allowed, max = MAX_BODY) {
@@ -1424,6 +1445,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         try { return send(res, 200, setup()); } catch (e) { console.error(`desk-ui: setup: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
       }
       if (path === '/api/inbox') return inbox(res, new URLSearchParams(query));
+      if (path === '/api/health' || path === '/api/decisions') return healthRead(res, path, new URLSearchParams(query));
       if (path === '/api/snapshot') {
         try { return send(res, 200, await snapshot()); } catch (e) { console.error(`desk-ui: snapshot: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
       }

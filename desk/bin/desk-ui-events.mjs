@@ -3,7 +3,9 @@
 // once per DEBOUNCE_MS, diffs it by repo slug and ticket key against the last one, and sends each
 // difference to every open window as its own event, numbered by the revision it makes:
 //   snapshot  { at, rev, ...desk-q's home view but its inputs, tickets: { <slug>: [row] } }  first, and after a gap
-//   home      { needs_you, machine, no_batch, usage, health, levers, subscriptions }   the machine-wide figures
+//   home      { needs_you, machine, no_batch, usage, levers, health, decisions, subscriptions }  the machine-wide figures;
+//             health { failing, total } and decisions { count, since } are the sidebar's badges (health is
+//             desk-q's { failing: [id] } where the badges' read fails)
 // `subscriptions` is desk-q-model's subscriptionsJson, the Usage & costs screen's figures. A usage
 // probe writes only a quiet .log, which the watcher leaves out, so the server's probe loop
 // (desk-ui-probes.mjs) calls the feed's changed() after each round.
@@ -62,18 +64,28 @@ export async function readModel(now) {
     tickets[s.slug] = Q.repoJson(repos, r, { now }).tickets.map(({ line, ...row }) => ({ ...row, stage: stage.get(row.key) ?? null }));
   }
   const batches = repos.filter((r) => r.queuePath).map((r) => ({ stateDir: r.stateDir, queuePath: r.queuePath, live: !!r.live }));
+  // The sidebar's Health and Decisions badges (desk-ui-health.mjs). A read that fails leaves them out,
+  // never the model.
+  const H = await import('./desk-ui-health.mjs');
+  try { Object.assign(body, H.badges(repos, { now })); } catch (e) { console.error(`desk-ui: events: badges: ${e.message}`); }
+  const slugs = repos.map((r) => r.slug).filter(Boolean);
+  const checkin = (at) => H.latestCheckin(slugs, at)?.id ?? null;
   // `wire` is the listing itself, which desk-q reads (GET /api/model); no event or snapshot carries it.
-  return { at: now, body, tickets, batches, wire: Q.modelWire(repos, now) };
+  return { at: now, body, tickets, batches, checkin: { id: checkin(now), of: checkin }, wire: Q.modelWire(repos, now) };
 }
-// Whether any batch's liveness has moved since the model was read, with nothing written.
-const livenessMoved = (model, now) => model.batches.some((b) => liveBeat(lastBeat(b.stateDir, b.queuePath), now) !== b.live);
+// Whether the clock alone has moved the model since it was read, with nothing written: a batch's
+// liveness, or a check-in passing, which starts the Decisions badge's count again.
+const livenessMoved = (model, now) => model.batches.some((b) => liveBeat(lastBeat(b.stateDir, b.queuePath), now) !== b.live)
+  || (!!model.checkin && model.checkin.of(now) !== model.checkin.id);
 
 // What a change compares: each figure, without the ones that move with the clock alone (a repo's ages,
 // the Levers page's text and age) or with free memory (the machine's room).
 const summaryKey = (s) => { if (!s) return 'null'; const { last_pass, all_done_by, ...rest } = s; return JSON.stringify(rest); };
-const homeOf = (body) => ({ needs_you: body.needs_you, machine: body.machine, no_batch: body.no_batch, usage: body.usage, health: body.health, levers: body.levers, subscriptions: body.subscriptions });
+const homeOf = (body) => ({ needs_you: body.needs_you, machine: body.machine, no_batch: body.no_batch, usage: body.usage, levers: body.levers,
+  health: body.health, decisions: body.decisions, subscriptions: body.subscriptions });
 const homeKey = (body) => JSON.stringify({ needs: body.needs_you, running: body.machine?.running, cap: body.machine?.cap, none: body.no_batch,
-  usage: body.usage, health: body.health, subscriptions: body.subscriptions, levers: body.levers && { state: body.levers.state, fault: body.levers.fault, page: body.levers.page, figures: body.levers.figures } });
+  usage: body.usage, levers: body.levers && { state: body.levers.state, fault: body.levers.fault, page: body.levers.page, figures: body.levers.figures },
+  health: body.health, decisions: body.decisions, subscriptions: body.subscriptions });
 
 // The events that take a window from `prev` to `next`.
 function diff(prev, next) {
