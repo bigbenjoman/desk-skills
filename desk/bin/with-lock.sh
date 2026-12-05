@@ -357,7 +357,9 @@ watch_admission() {
   node "$here/admission.mjs" watch "$name" --pid "$$" --marker "$wdir/$$" 9>&- </dev/null >/dev/null 2>&1 &
   admit_pid=$!
 }
-unwatch() { [ -z "$admit_pid" ] || kill "$admit_pid" 2>/dev/null; admit_pid=""; }
+# The watch is reaped here, its status unsaid: left for bash to reap while the script runs on (a run
+# granted its lease goes on to take a lock file), it says "Terminated" on the command's stderr.
+unwatch() { [ -z "$admit_pid" ] || { kill "$admit_pid" 2>/dev/null; wait "$admit_pid" 2>/dev/null; }; admit_pid=""; }
 # The run holds its lock: it waits no longer, and its command is told which lock and how long it waited.
 held() { unwatch; unqueue; w="$(waited_s)"; export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$w"; }
 # Says once that this run waits, with the lock's state ($1) and, for the test and light locks, who holds
@@ -407,24 +409,8 @@ granted() {
   if [ "$lease_mode" = shadow ] && node "$here/slot-lease.mjs" take "$name" --pid "$owner" --mode shadow --waited "$w" -- "$@" </dev/null >/dev/null 2>&1; then return 0; fi
   note grant
 }
-t0=$SECONDS
-if [ "$lease_mode" = on ]; then
-  # The lease's own queued, grant and gave-up lines carry this run's wait. A wait for the lease holds
-  # the same marker as one on the lock files, so admission looks at it the same way.
-  watch_admission
-  if [ -n "$timeout" ]; then node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout "$timeout" ${express:+--express "$elock.d"} -- "$@" </dev/null
-  else node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on ${express:+--express "$elock.d"} -- "$@" </dev/null; fi
-  rc=$?
-  unwatch
-  case $rc in
-    0) on_granted=$((SECONDS - t0)) ;;   # runs below, once it also holds a free lock file
-    10) w=$((SECONDS - t0)); took_express; granted "$$" "$@"; export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$w"; watch_caller; run_cmd "$@" ;;
-    75) exit 75 ;;
-    *) lease_mode=off; t0=$SECONDS ;;   # it said why: the lock files below, as with the kind off
-  esac
-fi
-
-# How many commands may hold this lock at once.
+# How many commands may hold this lock at once. Read before any lease is taken, so a run granted one
+# starts its command at once: the lock file it also holds is bounded by `ceiling`.
 slots=1
 if [ "$name" = test ] || [ "$name" = tsc ]; then
   want="${DESK_TEST_LOCK_SLOTS:-}"
@@ -452,6 +438,23 @@ case "$name" in
       fi ;;
     esac ;;
 esac
+t0=$SECONDS
+if [ "$lease_mode" = on ]; then
+  # The lease's own queued, grant and gave-up lines carry this run's wait. A wait for the lease holds
+  # the same marker as one on the lock files, so admission looks at it the same way.
+  watch_admission
+  if [ -n "$timeout" ]; then node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout "$timeout" ${express:+--express "$elock.d"} -- "$@" </dev/null
+  else node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on ${express:+--express "$elock.d"} -- "$@" </dev/null; fi
+  rc=$?
+  unwatch
+  case $rc in
+    0) on_granted=$((SECONDS - t0)) ;;   # runs below, once it also holds a free lock file
+    10) w=$((SECONDS - t0)); took_express; granted "$$" "$@"; export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$w"; watch_caller; run_cmd "$@" ;;
+    75) exit 75 ;;
+    *) lease_mode=off; t0=$SECONDS ;;   # it said why: the lock files below, as with the kind off
+  esac
+fi
+
 recheck="${DESK_ADMIT_RECHECK_S:-10}"
 # A leading zero is refused too: bash reads 08 as octal, and the arithmetic error would end the wait.
 case "$recheck" in ''|*[!0-9]*|0*) recheck=10 ;; esac

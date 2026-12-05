@@ -3848,7 +3848,10 @@ try {
   const both = dir('both');
   const b1 = take(both, 'port', '3204', DAY, 'acme/desk-skills standing DS-796');
   age(both, b1, 0, LATE); clashLog(both);
-  process.env.DESK_LEASE_DIR = both;
+  // In this process too every kind is on trial (DS-919): its profile is read again for the overview.
+  const EV = await import(pathToFileURL(join(dirname(BIN), 'desk-env.mjs')).href);
+  const wasMachine = process.env.DESK_MACHINE;
+  process.env.DESK_LEASE_DIR = both; process.env.DESK_MACHINE = allShadow; EV.forgetMachineProfile();
   const raw = Q.overview([], { now: Date.now(), avail: 30, width: 80 });
   delete process.env.DESK_LEASE_DIR;
   const narrow = lines(raw.replace(ANSI, ''));
@@ -3864,11 +3867,13 @@ try {
   t('DS-959 AC2 the command is bold', lastFrame(S959).some((l) => l.includes(`\x1b[1mdesk-env lease force-release ${b1} --reason <why>\x1b[22m`)), true);
   S959.ui.finish(0);
   delete process.env.DESK_LEASE_DIR;
+  if (wasMachine == null) delete process.env.DESK_MACHINE; else process.env.DESK_MACHINE = wasMachine;
+  EV.forgetMachineProfile();
   // The trial began 8 days ago with every kind in shadow: its day-7 question is counted once on the home screen.
   const due = dir('due');
   writeFileSync(join(due, 'leases.log.jsonl'), `${begun(8)}\n`);
   const youOf = (out) => Number(/^◆ (\d+) tickets? needs? you/m.exec(out)?.[1] ?? 0);
-  t('DS-959 AC9 the end of the trial adds one to the needs-you count', youOf(run(due)) - youOf(run(none)), 1);
+  t('DS-959 AC9 the end of the trial adds one to the needs-you count', youOf(run(due, { env: { DESK_MACHINE: allShadow } })) - youOf(run(none, { env: { DESK_MACHINE: allShadow } })), 1);
   for (const c of sleepers) c.kill();
 }
 
