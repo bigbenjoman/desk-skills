@@ -165,7 +165,8 @@ writeFileSync(regPath, registry);
 t('cli: a registry the base lacks is all added rows', check().out.split('\n')[0].startsWith('behaviour settings in desk/bin/behaviours.mjs: baseline-checks added'), true);
 const wf = parseWorkflow(readFileSync(join(ROOT, '.github', 'workflows', 'behaviour-change.yml'), 'utf8'));
 const types = mapping(mapping(wf.on?.block ?? []).pull_request?.block ?? []).types?.value ?? '';
-t('the workflow runs on pull requests, label changes included', types.replace(/[[\]\s]/g, '').split(',').sort(), ['labeled', 'opened', 'reopened', 'synchronize', 'unlabeled']);
+t('the workflow runs on pull requests, label changes and marking ready included', types.replace(/[[\]\s]/g, '').split(',').sort(), ['labeled', 'opened', 'ready_for_review', 'reopened', 'synchronize', 'unlabeled']);
+t('DS-1367 AC1 its job is skipped on a draft PR', wf.jobs.map((j) => j.keys.if?.value ?? ''), ['github.event.pull_request.draft != true']);
 const last = wf.jobs.length === 1 ? jobSteps(wf.jobs[0]).at(-1) : null;
 t('its one job ends running the check on the merge commit\'s base with the PR\'s labels',
   [last?.run?.value, unquote(mapping(last?.env?.block ?? []).LABELS?.value ?? '')],

@@ -9,6 +9,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classify, lint, parseCiConfig } from '../desk/bin/desk-ci.mjs';
 import { parseWorkflow, mapping, checkNameOf, unquote, jobSteps, keyOf, blockAfter } from '../desk/bin/workflow-yaml.mjs';
+import { runsOnReady } from '../desk/bin/gate.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -215,7 +216,7 @@ t('a Dependabot branch to self-hosted fails; != and fromJSON forms pass', linted
 // This repo's own workflows: hosted labels only, so nothing to lint.
 const ownWf = (f) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../.github/workflows', f), 'utf8');
 const own = ownWf('tests.yml');
-t('own workflow classifies', placed(own), 'plan=self-hosted@32 bash32=self-hosted@105 shard=self-hosted@134 bash32_shard=self-hosted@200 tests=self-hosted@249 record=self-hosted@305');
+t('own workflow classifies', placed(own), 'plan=self-hosted@34 bash32=self-hosted@108 shard=self-hosted@137 bash32_shard=self-hosted@203 tests=self-hosted@252 record=self-hosted@308');
 t('own workflow lints clean', linted(own), '');
 t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-macos.yml')) + linted(ownWf('ci-main-red.yml')) + linted(ownWf('base-tests.yml')), '');
 
@@ -291,6 +292,26 @@ t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-m
   t('DS-1359 AC2 a pull request keeps its own group, which cancels the run on its old head',
     [of(pr(7, 201)), of(pr(7, 202)), of(pr(8, 203))].join(' | '), 'tests-7 cancel=true | tests-7 cancel=true | tests-8 cancel=true');
   t('DS-1359 a feature base push calling tests.yml keeps a group of its own', of(push('refs/heads/feat/DS-1305-x', 301)), 'tests-301 cancel=false');
+}
+
+// A draft PR runs no job, so `tests` reads skipped; marking it ready runs them. The condition is true on a
+// push and a workflow_call, which carry no pull_request, so main and a feature base run every job.
+{
+  const called = parseWorkflow(own);
+  const on = mapping(called.on.block);
+  const types = String(mapping(on.pull_request?.block ?? []).types?.value ?? '').replace(/[[\]\s]/g, '').split(',').sort().join(' ');
+  t('DS-1367 AC2 AC4 tests.yml runs on a PR marked ready as well as each push to it', types, 'opened ready_for_review reopened synchronize');
+  t('DS-1367 AC5 tests.yml still runs on a push to main and as a call', `${mapping(on.push?.block ?? []).branches?.value} ${'workflow_call' in on}`, '[main] true');
+  const ifs = Object.fromEntries(called.jobs.map((j) => [j.id, j.keys.if?.value ?? '']));
+  const DRAFT = 'github.event.pull_request.draft != true';
+  t('DS-1367 AC1 plan, which every other job needs, is skipped on a draft', ifs.plan, DRAFT);
+  t('DS-1367 AC1 the tests aggregate, which runs always, is skipped on a draft', ifs.tests, `always() && ${DRAFT}`);
+  t('DS-1367 AC1 every other job waits on plan', called.jobs.filter((j) => j.id !== 'plan').every((j) => /\bplan\b/.test(String(j.keys.needs?.value ?? ''))), true);
+  // The merge driver holds a draft-era skip only where marking ready reruns its check (gate.mjs runsOnReady).
+  const wfs = ['tests.yml', 'behaviour-change.yml'].map((f) => ({ file: `.github/workflows/${f}`, text: ownWf(f) }));
+  // No runId, so a check no workflow read reports would read false: true means its workflow was found.
+  const onReady = (name) => runsOnReady({ name, status: 'completed', conclusion: 'skipped', runId: null }, wfs);
+  t('DS-1367 AC3 the merge driver reads tests and behaviour change as rerun on marking ready', `${onReady('tests')} ${onReady('behaviour change')}`, 'true true');
 }
 
 // A repo's declared AWS runner labels (.github/desk-ci.yml) are its cloud runners: a job that can
