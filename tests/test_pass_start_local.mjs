@@ -95,8 +95,8 @@ const seed = (state, key) => {
   writeBrief(briefCtx(state), lockResume, wt);
   const lockText = readFileSync(join(state, 'briefings', 'DS-5.md'), 'utf8');
   t('DS-1149 AC2 a lock resume is told to run its test command again first, not pointed at its older park',
-    [lockText.includes('Your last session ended waiting for the test lock, not on a question'), lockText.includes('Run that test command again as your next step'), lockText.includes('Which colour?')],
-    [true, true, false]);
+    j([lockText.includes('Your last session ended waiting for the test lock, not on a question'), lockText.includes('Run that test command again as your next step'), lockText.includes('Which colour?')]),
+    j([true, true, false]));
 }
 
 // The context a spawn reads, with every process and queue write stubbed and recorded.
