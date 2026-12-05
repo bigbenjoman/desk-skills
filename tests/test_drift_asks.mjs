@@ -56,6 +56,8 @@ t('#1363 each is a taken decision the check-in digest lists, saying how to chang
 const asks = readAsks(E.batchPaths('acme__lacks').state);
 t('#1363 the ask names only the row that needs the person, and points at /desk-setup\'s choices, not a typed value',
   asks.length === 1 && asks[0].text === 'config drift: desk abc12345 added a config row this repo\'s config lacks that need you: §4 "Staging". Run /desk-setup in the repo: it puts each to you as a choice, its recommendation first', true);
+t('DS-1389 AC2 a row that is not a standing row names its options too, and what desk does while unanswered',
+  `${asks[0].recommendation} | ${asks[0].if_silent}`, '§4 "Staging": set it to /desk-setup\'s recommendation (recommended): desk reads that value for the row from then on; or leave it: desk keeps reading it as unset, as it did before this release | nothing changes: an unset row reads as it did before this release');
 t('#1361 it records the rows it waits on', JSON.stringify([asks[0]?.settles, asks[0]?.rows]), JSON.stringify(['drift', ['§4 "Staging"']]));
 t('#1361 a repo with nothing missing gets no ask and no decision', `${readAsks(E.batchPaths('acme__full').state).length} ${decisions('acme__full').length}`, '0 0');
 

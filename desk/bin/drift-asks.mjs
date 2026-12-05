@@ -201,6 +201,9 @@ const standingOptions = (m) => {
   return `§3 ${m.label}: ${k.value} (recommended, keeps what desk does now: ${k.why}): ${DOES[k.value]?.(w) ?? `desk reads it as ${k.value}`}${alt}`;
 };
 
+// Any other row's options, each with what taking it changes.
+const otherOptions = (m) => `§${m.section} ${m.label}: set it to /desk-setup's recommendation (recommended): desk reads that value for the row from then on; or leave it: desk keeps reading it as unset, as it did before this release`;
+
 // The ask for MISSING rows that need the person: { text, rows, contract }, or null with none. Its
 // contract (needs-you-contract.mjs) says what each option changes and what desk does while unanswered.
 function askFor(left, short) {
@@ -213,7 +216,7 @@ function askFor(left, short) {
     why_you: standing.length
       ? `${standing.length === 1 ? 'this standing row changes' : 'these standing rows change'} what desk does on its own once set, so the value is yours${other.length ? `; ${other.map((m) => `§${m.section} ${m.label}`).join(', ')} ${other.length === 1 ? 'has' : 'have'} no value desk can read or restate` : ''}`
       : 'desk cannot read or restate a value for them',
-    recommendation: [...standing.map(standingOptions), ...(other.length ? [`${other.map((m) => `§${m.section} ${m.label}`).join(', ')}: take /desk-setup's recommendation for each`] : [])].join('. '),
+    recommendation: [...standing.map(standingOptions), ...other.map(otherOptions)].join('. '),
     if_silent: `nothing changes: ${standing.length ? `an unset standing row reads the rows it replaces (or ask, for a production class)${other.length ? ', and ' : ''}` : ''}${other.length ? 'an unset row reads as it did before this release' : ''}`,
   };
   return { text, rows, contract };
