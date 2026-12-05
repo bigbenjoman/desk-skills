@@ -973,5 +973,38 @@ const SLUG = 'acme__widgets';
   t('DS-1348 AC2 a 500 is retried smaller, down to 10', failOnce(500, 'ds1350e'), [[100, 50, 25, 12, 10], 10, iso(at(2))]);
 }
 
+// ---- DS-1379: a reduced snapshot page grows back after a run of successes --------------------------------
+// Every PR has a check running, so a snapshot is due each cycle; each cycle gives the first page size asked.
+const firstSizes = (root, w, mins) => mins.map((m) => { w.pages.length = 0; cycleAt(root, w, m); return w.pages[0] ?? null; });
+{
+  const root = join(T, 'ds1379');
+  const w = github(Array.from({ length: 30 }, (_, i) => node(i + 1, { running: true })));
+  S.writeRepo(SLUG, { repo: 'acme/widgets', page: 12 }, root);
+  logs = [];
+  t('DS-1379 AC1 five snapshots in a row at 12 make the next one ask for 24', firstSizes(root, w, [0, 1, 2, 3, 4, 5]), [12, 12, 12, 12, 12, 24]);
+  t('DS-1379 AC1 the growth is logged', logs.includes('acme/widgets: 5 snapshots in a row answered at 12 PRs a page, so the next asks for 24'), true);
+  t('DS-1379 AC1 the size keeps doubling after each run of five, capped at 100',
+    firstSizes(root, w, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]), [24, 24, 24, 24, 48, 48, 48, 48, 48, 96, 96, 96, 96, 96, 100]);
+  t('DS-1379 AC3 at 100 the snapshots stay at 100, with no page size or count kept',
+    [firstSizes(root, w, [21, 22, 23, 24, 25, 26]), 'page' in S.readRepo(SLUG, root), 'page_successes' in S.readRepo(SLUG, root)], [[100, 100, 100, 100, 100, 100], false, false]);
+  w.slowAbove = 50;
+  firstSizes(root, w, [27]);
+  const r = S.readRepo(SLUG, root);
+  t('DS-1379 AC2 a 502 after growing back halves the page again', [w.pages, r.page, r.page_successes], [[100, 50], 50, undefined]);
+}
+{
+  const root = join(T, 'ds1379b');
+  const w = github(Array.from({ length: 30 }, (_, i) => node(i + 1, { running: true })));
+  S.writeRepo(SLUG, { repo: 'acme/widgets', page: 12 }, root);
+  firstSizes(root, w, [0, 1, 2]);
+  const counted = S.readRepo(SLUG, root).page_successes;
+  w.snapshotFails = () => 422;
+  firstSizes(root, w, [3]);
+  w.snapshotFails = null;
+  const r = S.readRepo(SLUG, root);
+  t('DS-1379 AC4 a failure before five successes clears the count', [counted, r.page, r.page_successes, r.backoff_until], [3, 12, undefined, iso(at(5))]);
+  t('DS-1379 AC4 the count starts again from zero once the back-off ends', firstSizes(root, w, [5, 6, 7, 8, 9, 10]), [12, 12, 12, 12, 12, 24]);
+}
+
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
 console.log('all passed');
