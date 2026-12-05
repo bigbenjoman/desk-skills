@@ -3,13 +3,13 @@
 // queue reader, the PR from its GitHub read and the Jira ticket from its desk-jira read (desk-ui.mjs), so
 // no GitHub or Jira credential reaches the window.
 import { useEffect, useState } from 'react';
-import { StartPanel } from './conversations.jsx';
+import { StartPanel, startsOn } from './conversations.jsx';
 import { CostTab } from './costs.jsx';
 import { useRead } from './fetch-json.js';
 import { Icon } from './icons.jsx';
 import { TicketLink, typing } from './frame.jsx';
 import { inboxItemPath, ticketAt, ticketPath } from './routes.js';
-import { clock, dayClock } from './system.jsx';
+import { BUTTON, clock, dayClock } from './system.jsx';
 import { GateBlock, isJiraWrite } from './gate.jsx';
 import { WorkerLive } from './workers.jsx';
 import { listed, stageName } from './words.js';
@@ -73,8 +73,8 @@ export function stateLine(t) {
 
 const external = (url) => () => window.desk?.openExternal?.(url);
 const BTN = 'inline-flex h-8 items-center gap-1.5 rounded-md border border-border bg-background px-3 text-[13px] font-medium hover:bg-muted';
-const BTN_PRIMARY = 'inline-flex h-8 items-center gap-1.5 rounded-md border border-primary bg-primary px-3 text-[13px] font-medium text-primary-fg hover:opacity-90';
-const BTN_XS ='inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background px-2.5 text-[12.5px] font-medium hover:bg-muted';
+const BTN_PRIMARY = `inline-flex h-8 items-center gap-1.5 rounded-md border px-3 text-[13px] font-medium hover:opacity-90 ${BUTTON.primary}`;
+const BTN_XS = 'inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background px-2.5 text-[12.5px] font-medium hover:bg-muted';
 const LINK = 'rounded-sm text-[12.5px] font-medium text-foreground underline-offset-3 hover:underline';
 
 function Header({ t, tab, go, base, answer, converse }) {
@@ -388,7 +388,7 @@ export function TicketPage({ path, go, snapshot, routes = {}, get = (u, o) => fe
   // Open conversation (the header's button, or o) opens the Start sheet on this ticket beside the page,
   // once the Conversations route exists; Keep reading or Esc closes it, and another ticket starts shut.
   const [starting, setStarting] = useState(false);
-  const can = !!(routes.conversations && repo && t?.key === key);
+  const can = !!(routes.conversations && repo && t?.key === key && startsOn(key));
   useEffect(() => { setStarting(false); }, [name, key]);
   useEffect(() => {
     if (!can) return undefined;

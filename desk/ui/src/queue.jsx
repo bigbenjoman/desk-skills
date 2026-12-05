@@ -65,10 +65,12 @@ function State({ x }) {
 }
 
 // A row's key: a ticket's is its link by the link rule, an item about no ticket plain text.
-const Key = ({ x, browse, open = null }) => (TICKET_KEY.test(x.key) ? <TicketLink ticket={x.key} browse={browse} open={open} /> : <span className="font-mono text-xs">{x.key}</span>);
-// What clicking a row does: a ticket's row opens its ticket page, once that route exists; a step, an
-// ask or a check (a row with a `kind`) opens nothing.
-const pageOf = (x, open) => (open && !x.kind && TICKET_KEY.test(x.key) ? () => open(x.key) : null);
+// A GitHub issue or slug ticket's key has no Jira page, so only opens its ticket page.
+const Key = ({ x, browse, open = null }) => (TICKET_KEY.test(x.key) ? <TicketLink ticket={x.key} browse={browse} open={open} />
+  : open ? <TicketLink ticket={x.key} browse={null} open={open} /> : <span className="font-mono text-xs">{x.key}</span>);
+// What clicking a row does: a ticket's row, whatever its key's kind, opens its ticket page once that route
+// exists; a step, an ask or a check (a row with a `kind`) opens nothing.
+const pageOf = (x, open) => (open && !x.kind ? () => open(x.key) : null);
 
 // The groups in the list's order: id, heading, the state whose glyph and colour it takes, what an empty
 // one says, and whether it is drawn only when it has rows. For a session (the checks after merge a

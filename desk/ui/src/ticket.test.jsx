@@ -263,6 +263,15 @@ describe('Open conversation on the ticket page (DS-1044)', () => {
     expect(screen.getByRole('button', { name: 'Open conversation' }).className).toContain('bg-primary');
   });
 
+  it('a GitHub issue ticket, which the start routes do not read, offers neither the button nor o', async () => {
+    const issue = { ...DS563, key: 'issue-212', jira_browse: null };
+    open(issue, { path: '/t/desk-skills/issue-212', routes: CONV });
+    await screen.findByText(issue.title);
+    expect(screen.queryByRole('button', { name: 'Open conversation' })).toBeNull();
+    fireEvent.keyDown(window, { key: 'o' });
+    expect(sheet()).toBeNull();
+  });
+
   it('neither the button nor o opens anything until Conversations exists', async () => {
     open(DS563);
     await screen.findByText(DS563.title);

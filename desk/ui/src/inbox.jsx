@@ -11,7 +11,7 @@ import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidt
 import { Button, clock, Command, dayTime, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
-import { StartPanel } from './conversations.jsx';
+import { StartPanel, startsOn } from './conversations.jsx';
 
 export const KIND_TIPS = {
   parked: 'A worker stopped to ask you something.',
@@ -1262,7 +1262,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   // Open conversation (o) opens the Start sheet on the open item, beside its detail, once the
   // Conversations route exists; it follows the item j and k open, and closes with Keep reading or Esc.
   const currentSlug = current ? repoOf(snapshot, current.repo)?.slug ?? null : null;
-  const converse = routes.conversations && currentSlug ? () => setStarting(true) : null;
+  const converse = routes.conversations && currentSlug && startsOn(current.ticket) ? () => setStarting(true) : null;
   const panel = starting && converse ? current : null;
   useEffect(() => { if (!converse && starting) setStarting(false); }, [converse, starting]);
 

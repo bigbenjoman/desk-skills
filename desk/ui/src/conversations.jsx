@@ -235,6 +235,10 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
   );
 }
 
+// Whether the Start sheet can open on `ticket`: none (a conversation about the repo) or a tracker key, the
+// only kind the server's start routes read (desk-ui.mjs KEY). A GitHub issue or slug ticket has none yet.
+export const startsOn = (ticket) => ticket == null || /^[A-Z][A-Z0-9]+-\d+$/.test(ticket);
+
 // The Start sheet as the right-side panel (§8): beside an Inbox item, a ticket page or a worker, so what
 // the conversation is about stays in view. Keep reading closes it; a start opens the conversation.
 export function StartPanel({ slug, ticket, snapshot, get, go, onClose }) {

@@ -5,7 +5,7 @@
 // only when its card is opened (GET …/tickets/<KEY>/log?at=). The one write is Stop (§7.2 Actions):
 // POST …/tickets/<KEY>/stop, which runs queue.mjs stop <KEY> through the server's write path.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { StartPanel } from './conversations.jsx';
+import { StartPanel, startsOn } from './conversations.jsx';
 import { Icon } from './icons.jsx';
 import { Button, WriteButton, clock } from './system.jsx';
 import { listed, plural, stageName } from './words.js';
@@ -724,7 +724,7 @@ export function Workers({ path, go, snapshot, routes = {}, get = (u, o) => fetch
     const repo = (snapshot?.repos ?? []).find((r) => r.name === name);
     if (!repo) return <p className="p-5 text-sm text-muted-fg">No repo named {name} is set up in desk.</p>;
     const id = `${repo.slug}/${key}`;
-    const converse = routes.conversations ? () => setStarting(id) : null;
+    const converse = routes.conversations && startsOn(key) ? () => setStarting(id) : null;
     // Keyed by worker, so another worker's live view starts with none of this one's rounds or reads.
     return (
       <div className="flex min-h-full">

@@ -247,6 +247,15 @@ describe('a ticket row opens its ticket page (DS-1044)', () => {
     expect(without).not.toHaveBeenCalled();
   });
 
+  it('a GitHub issue ticket\'s row and key open its ticket page too', async () => {
+    const go = await mount({ ticket: () => null }, queue({ rows: [...ROWS, row('issue-212', 'ready')] }));
+    fireEvent.click(rowOf('issue-212').querySelector('[data-need]'));
+    expect(go.mock.calls).toEqual([['/t/desk-skills/issue-212']]);
+    go.mockClear();
+    fireEvent.click(within(rowOf('issue-212')).getByRole('link', { name: 'issue-212' }));
+    expect(go.mock.calls).toEqual([['/t/desk-skills/issue-212']]);
+  });
+
   it('the board\'s ticket keys open the ticket page too', async () => {
     const go = await mount({ ticket: () => null });
     press('v');
