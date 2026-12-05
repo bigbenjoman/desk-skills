@@ -282,8 +282,10 @@ import {
   whereOf,
 } from './levers-refresh.mjs';
 import {
+  CODES_ON,
   GO,
   KIND_LABEL,
+  REVIEWS_ON,
   claudeAccount,
   claudeJsonPath,
   codexAccount,
@@ -291,6 +293,7 @@ import {
   defaultLogin,
   defaultOf,
   fallbackOf,
+  goModelCommand,
   loginLabelOf,
   migrateLogins,
   multiAccount,
@@ -3288,6 +3291,19 @@ export function stillNumbered(sub) {
   const subs = listedSubs();
   return !!subs && numbered(subs).some((s) => s.n === sub.n && s.tool === sub.tool && s.dir === sub.login.dir);
 }
+// The number the next subscription added gets, or null when the file cannot be read.
+export function nextNumber() {
+  const subs = listedSubs();
+  return subs ? numbered(subs).length + 1 : null;
+}
+// Why `name` can't name a new OpenCode Go subscription, or null: logins.mjs goNameWhy, as a sentence.
+export function goNameRefusal(name) {
+  const why = Logins.goNameWhy(listedSubs() ?? {}, name);
+  return why ? `${why[0].toUpperCase()}${why.slice(1)}. Choose another name.` : null;
+}
+// The newest key check of each OpenCode Go subscription, by its key file (go-usage.mjs checkGoKey), which
+// desk-q fills as it checks: an accepted key's check carries OpenCode's own windows, which its row shows.
+export const goChecks = new Map();
 // Every row of the one table, in `desk-env subscription list`'s order: each Claude and Codex row given its
 // number `n` (null for a found folder the file does not list, which goes last), each OpenCode Go
 // subscription as a row of its own with its reading (go-usage.mjs), and each row's `pins`, the repos
@@ -3303,7 +3319,8 @@ function numberRows(repos, claude, codex, now) {
   const pinnedTo = (n, role) => (n == null ? [] : roles.repos.filter((r) => r[role].pinned && r[role].sub?.n === n).map((r) => repoName(repos, r.slug)));
   let readings = [];
   const goSubs = list.filter((s) => s.tool === GO);
-  if (goSubs.length) try { readings = goUsageBySubscription({ subs: goSubs, now }); } catch { /* an unreadable ledger: no data */ }
+  const checks = Object.fromEntries(goSubs.filter((s) => goChecks.has(s.dir)).map((s) => [s.name, goChecks.get(s.dir)]));
+  if (goSubs.length) try { readings = goUsageBySubscription({ subs: goSubs, checks, now }); } catch { /* an unreadable ledger: no data */ }
   const readingOf = (s) => readings.find((g) => g.login.dir === s.dir)?.reading ?? null;
   // Its plan is its row's, else the plan table's that its reading names (go-usage.mjs goReading).
   const go = goSubs.map((s) => ({ tool: GO, login: s, plan: s.plan ?? readingOf(s)?.plan ?? null, model: s.model ?? null, reading: readingOf(s),
@@ -3396,7 +3413,9 @@ function windowRead(x, k, now) {
   if (x.tool === GO) {
     if (!w) return null;
     const passed = w.resetsAt != null && w.resetsAt * 1000 <= now;
-    return { pct: passed ? 0 : Math.round(w.used), at: passed || w.resetsAt == null ? null : w.resetsAt * 1000 };
+    // OpenCode's status for the window, where its usage response gave one other than ok, is said before its use.
+    return { pct: passed ? 0 : Math.round(w.used), at: passed || w.resetsAt == null ? null : w.resetsAt * 1000,
+      status: !passed && w.status && w.status !== 'ok' ? w.status : null, limited: !passed && !!w.limited };
   }
   const { reset, pct } = windowUse(w ?? { utilization: 0, resetsAt: 0 }, now);
   return { pct, at: reset || !w ? null : w.resetsAt * 1000 };
@@ -3408,7 +3427,7 @@ function windowCell(x, k, now) {
   const u = windowRead(x, k, now);
   if (!u) return [['no data', GREY]];
   const off = x.login.rule === 'off';
-  return [[`${u.pct}%`, off ? GREY : u.pct >= 100 ? WARN : GOOD], ...(u.at == null ? [] : [[` ${resetText(u.at, now)}`, off ? GREY : null]])];
+  return [...(u.status ? [[`${u.status} `, off ? GREY : WARN]] : []), [`${u.pct}%`, off ? GREY : u.pct >= 100 || u.limited ? WARN : GOOD], ...(u.at == null ? [] : [[` ${resetText(u.at, now)}`, off ? GREY : null]])];
 }
 // Whether a row is a role's default, as numberRows set it. Claude's fallback is neither.
 const codesAll = (x) => !!x.codes;
@@ -3588,13 +3607,61 @@ const isAdding = (adding, x) => adding && x.login.tool === adding.tool && [addin
 // What desk-q calls a login being added: a Codex one by the label typed for it, a Claude one as the new
 // account, never by its folder's name, which reads as an account in the column of emails.
 const addingName = (a) => a.label ?? 'the new account';
-function addingRow(a, cols) {
-  const claude = a.tool === 'claude';
-  const name = claude ? a.first?.email ?? 'new account' : a.label ?? a.login.name;
+// The row of a subscription being added, or of one whose kind and name are still being chosen
+// (`picking`, { kind, name }): unused, its windows saying what it waits for. An OpenCode Go key
+// OpenCode refused says so there.
+function addingRow(a, cols, picking = null) {
+  const claude = a?.tool === 'claude', go = a?.tool === GO;
+  const name = !a ? picking.name || 'new subscription' : claude ? a.first?.email ?? 'new account' : a.label ?? a.login.name;
+  const wait = !a ? null : go ? (a.key === 'refused' ? ['◆ key refused: desk won\'t use it', YOU] : ['waiting for its key: steps below', GREY])
+    : [claude ? 'waiting for you to sign in…' : 'waiting for you to sign in: steps below', GREY];
   const segs = [['  ', null], ...fitCell([['', null]], U_NO), ...fitCell([[cut(name, cols.name - 1), null]], cols.name), ...fitCell([['—', GREY]], U_PLAN),
-    ...fitCell([['n/a', GREY]], cols.model), ...fitCell([['○', GREY]], U_ROLE), ...fitCell([['○', GREY]], U_ROLE),
-    ...fitCell([[claude ? 'waiting for you to sign in…' : 'waiting for you to sign in: steps below', GREY]], U_WINDOWS)];
+    ...fitCell([[a && !go ? 'n/a' : '—', GREY]], cols.model), ...fitCell([['○', GREY]], U_ROLE), ...fitCell([['○', GREY]], U_ROLE),
+    ...(wait ? fitCell([wait], U_WINDOWS) : [])];
   return { id: 'adding', segs: segs.filter(([s]) => s), line: segText(segs) };
+}
+// The kinds a adds, by the digit that picks each.
+export const ADD_KINDS = Object.freeze(['claude', 'codex', GO]);
+// "Which kind?" with the chosen kind bracketed, then the name as it is typed (`editing`, a cursor after it).
+function kindLines(kind, name, editing) {
+  const opts = ADD_KINDS.flatMap((k, i) => {
+    const on = k === kind, t = `${i + 1} ${KIND_LABEL[k]}`;
+    return [[on ? '[' : ' ', on ? BOLD : GREY], [t, on ? BOLD : null], [on ? ']' : ' ', on ? BOLD : GREY], [' ', null]];
+  });
+  return [segLine([['  Which kind?  ', null], ...opts]),
+    segLine([['  Name it       ', null], [`${name}${editing ? '_' : ''}`, BOLD], ['  shown until desk reads its account\'s email', GREY]])];
+}
+// While the kind and name are chosen: the fields, then what each kind does next.
+function pickPanel(p, w) {
+  const next = !p.kind ? 'Press 1, 2 or 3 to choose its kind. Claude signs in from a terminal and names itself by its email; Codex and OpenCode Go take a name first.'
+    : `Type a name for it, then press enter. ${p.kind === GO ? 'desk then says where to save its key.' : 'desk then shows the command that signs it in.'}`;
+  return [...kindLines(p.kind, p.name, true), '', ...leadLines('  ', [[next, GREY]], w)];
+}
+// A wall-clock time with its seconds, as "Last checked" says it.
+const clockSecs = (t) => new Date(t).toTimeString().slice(0, 8);
+// How to give the OpenCode Go subscription being added its key, and what the last key check found.
+function goAddPanel(a, w) {
+  const path = a.login.folder;
+  const roles = [...(CODES_ON.includes(GO) ? [[' To code with it, give it a benched model ', null], [goModelCommand(a.n), BOLD], [', then press ', null], ['c', BOLD], [' on it.', null]] : []),
+    ...(REVIEWS_ON.includes(GO) ? [[' Press ', null], ['r', BOLD], [' on it to review with it.', null]] : [])];
+  const found = a.checkedAt == null ? null
+    : a.key === 'refused' ? `OpenCode refused the key (${a.keyWhy?.replace(/^OpenCode answered /, '') ?? 'not valid'}). Save a new one in the file.`
+      : a.key === 'missing' ? (a.exists ? a.keyWhy : 'no file yet.')
+        : a.key === 'error' ? `${a.keyWhy}. desk tries again.` : 'OpenCode accepted the key.';
+  return [
+    ...kindLines(GO, a.label, false),
+    '',
+    bold(`  Add ${a.n != null ? `#${a.n} ` : ''}${KIND_LABEL[GO]} (${a.label})`),
+    '',
+    ...stepLines('1', [['Copy an API key from ', null], ['opencode.ai/console/go', HUE.cyan], [', signed in to the account you want to add.', null]], w),
+    ...stepLines('2', [['Save it on its own in this file (press ', null], ['y', BOLD], [' to copy the path):', null]], w),
+    { ...segLine([['        ', null], [path, HUE.cyan]]), whole: true },
+    ...leadLines('     ', [["Only desk's proxy reads it. desk never shows the key, and workers can't open the file.", GREY]], w),
+    ...stepLines('3', [[`Come back here. Within 10 seconds desk checks the key with OpenCode and adds ${a.label}, unused.`, null], ...roles], w),
+    '',
+    ...leadLines('  ', [['Claude and Codex sign in from a terminal instead: press 1 or 2 and desk shows the command to paste.', GREY]], w),
+    ...leadLines('  ', [[`Checking for the key every 10 seconds.${found ? ` Last checked ${clockSecs(a.checkedAt)}: ${found}` : ''}`, GREY]], w),
+  ];
 }
 // Lines of coloured runs wrapped to `w`, the first after `lead` and the rest under it.
 const leadLines = (lead, segs, w) => wrapSegs(segs, Math.max(20, w - lead.length)).map((l, i) => segLine([[i ? ' '.repeat(lead.length) : lead, null], ...l]));
@@ -3637,30 +3704,34 @@ function addPanel(a, w) {
 // were read. While a login is being added (`adding`), its row waits, unused, and the foot says how to sign
 // it in. `following` names the repos on the Claude default; `defaults` is each role's default row's `sub`
 // (loginRow), null with none. `selected` is the selected row's id.
-function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, drop = null, selected = null } = {}) {
+function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, selected = null } = {}) {
   const u = usageTable(repos, now, checked);
   const t = { ...u, claude: u.claude.filter((x) => !isAdding(adding, x)), codex: u.codex.filter((x) => !isAdding(adding, x)), all: u.all.filter((x) => !isAdding(adding, x)) };
   const w = width ?? 104;
   const cols = usageCols(width);
   const subRows = t.all.map((x) => loginRow(x, now, cols));
-  const waitingRow = adding ? [addingRow(adding, cols)] : [];
+  const waitingRow = adding || picking ? [addingRow(adding, cols, picking)] : [];
   const subTable = subRows.length || waitingRow.length ? [usageHead(cols), ...subRows, ...waitingRow] : [];
   const defaults = { coding: subRows.find((r) => r.sub.codes)?.sub ?? null, reviews: subRows.find((r) => r.sub.reviews)?.sub ?? null };
   // The repos sit under the subscriptions they run on, so ↓ from the last subscription selects the first
   // repo. A repo whose dropdown is open has it under its row, in place of the hint under the table.
   // While repos wait for a subscription at its limit, the notes saying so take the hint's place.
-  const x = !adding && drop ? u.repos.find((r) => r.slug === drop.slug) : null;
+  const busy = adding || picking;
+  const x = !busy && drop ? u.repos.find((r) => r.slug === drop.slug) : null;
   const d = x ? repoDropdown(x, t.claude, drop.at, now, t.all) : null;
-  const waiting = adding ? [] : waitingFor(t, u.repos);
+  const waiting = busy ? [] : waitingFor(t, u.repos);
   const waits = new Set(waiting.flatMap((wt) => wt.repos));
   const row = (r) => repoUseRow(r, r === x, waits.has(r));
-  const under = waiting.length ? [{ line: '' }, ...waitingLines(waiting, now, w)] : d || adding ? [] : [repoHint()];
+  const under = waiting.length ? [{ line: '' }, ...waitingLines(waiting, now, w)] : d || busy ? [] : [repoHint()];
   const repoRows = u.repos.length
     ? [repoUseHead(), ...u.repos.flatMap((r) => (r === x ? [row(r), ...dropdownRows(d)] : [row(r)])), ...under] : [];
   const rows = [subTable, repoRows].filter((b) => b.length).flatMap((b, i) => [...(i ? [{ line: '' }] : []), ...b]);
   const following = u.following;
-  const head = [...leadLines('', usageHeadline(t, now).segs, w), ''];
-  if (adding) return { head, rows, foot: ['', ...(adding.tool === 'claude' ? addAccountPanel(adding, w) : addPanel(adding, w))], following, defaults };
+  const choosing = picking || adding?.tool === GO;
+  const head = choosing ? ['Adding a subscription. It starts unused for both coding and reviews.', '']
+    : [...leadLines('', usageHeadline(t, now).segs, w), ''];
+  const panel = picking ? pickPanel(picking, w) : adding?.tool === GO ? goAddPanel(adding, w) : adding?.tool === 'claude' ? addAccountPanel(adding, w) : adding ? addPanel(adding, w) : null;
+  if (panel) return { head, rows, foot: ['', ...panel], following, defaults };
   const all = t.all;
   const key = t.claude.length <= 1 && t.codex.length <= 1
     ? leadLines('  ', [['If you have another Claude or Codex subscription, add it to code or review on it, or pin repos to it. Nothing moves to another subscription on its own. Press ', null], ['a', BOLD], [' to add a login.', null]], w)
