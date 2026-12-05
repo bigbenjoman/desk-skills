@@ -208,6 +208,10 @@ const { threw, calls } = withNoIo(() => {
     t('DS-1274 a finished Fable try is not one', j(asked({ kind: 'review', try: 2, of: 3, pr: 31, escalate: 'fable', finished: true })), j({ task: false, fable: false }));
     const resume = step(snap(ticket('A', { resume: 'pending' }), { resume: true }), { fresh: false, login: () => { throw new Error('read'); } });
     t('a resume starts on its own login', resume.verdict.how, 'resume');
+    // DS-1274: a killed Codex build is cleared for a fresh build, not resumed (start-local.mjs resumeKilled),
+    // so it reaches the resume start without taking a slot.
+    const cxKilled = step(snap(ticket('A', { resume: 'pending', login: { name: 'own', codex: { name: 'pro' } } }), { resume: true }), { fresh: false });
+    t('DS-1274 a killed Codex build takes no slot on its way to resumeKilled', j([cxKilled.verdict.how, types(cxKilled.actions).includes('take-slot')]), j(['resume', false]));
     t('a cloud ticket starts in the cloud', step(snap(ticket('A', { location: 'cloud' }))).verdict.how, 'cloud');
     const reviewBack = step(snap(ticket('A', { location: 'cloud', result: { pr: 31 }, fix: { kind: 'rereview', try: 1, of: 2, pr: 31 } })));
     t('#1003 a cloud ticket back for a review try on its PR is set up for a local worker', j([types(reviewBack.actions).includes('setup'), reviewBack.verdict.how]), j([true, 'local']));

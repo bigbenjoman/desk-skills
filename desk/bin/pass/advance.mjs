@@ -530,6 +530,14 @@ export function* decideAdvance(s) {
       yield* setAndSay(t.key, ['state=triaged', 'resume=pending', `resume_why=${killed}`], 'advanced', `${t.key} killed before it finished (${killed}): queued to resume`);
       return;
     }
+    // A Codex build that said it failed (codex-worker.mjs failed) built nothing to publish, so an open PR
+    // on its branch (a rebuild requeued with its PR kept) is an earlier worker's, never this one's done.
+    if (errorSubtype(log.text) === 'codex_failed') {
+      const code = yield { type: 'exit-code', key: t.key };
+      yield { type: 'decisions', key: t.key, pr: null };
+      yield { type: 'fail', key: t.key, why: `its Codex build failed (${workerEnd(log.text)}, ${exitText(code)})`, tail: ` — check ${log.path}`, subtype: 'codex_failed' };
+      return;
+    }
     // No marker is not evidence of failure. A worker can do everything and exit without
     // announcing it. Ask GitHub what actually exists before believing the silence. An open PR
     // means a PR exists, NOT that the review posted or that it merged — verify those separately.

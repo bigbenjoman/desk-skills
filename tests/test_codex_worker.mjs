@@ -10,7 +10,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SANDBOX_CONFIG } from '../desk/bin/codex-exec.mjs';
 import { CODEX_EFFORT, outcome, parkQuestion, preflightPlan, preflightVerdict, verdictLines, withCodexSessions, workerArgs, workerEnv } from '../desk/bin/codex-worker.mjs';
-import { workerMarkers } from '../desk/bin/harvest.mjs';
+import { endedNormally, errorSubtype, workerMarkers } from '../desk/bin/harvest.mjs';
+import { windowLive } from '../desk/bin/maintenance.mjs';
 import { repoSubscription } from '../desk/bin/logins.mjs';
 import { startsSession } from '../desk/bin/worker-stop.mjs';
 import { scratch } from './scratch.mjs';
@@ -81,6 +82,8 @@ const SECRETS = { GH_TOKEN: 'ghp_x', GITHUB_TOKEN: 'ghs_x', JIRA_API_TOKEN: 'j',
   t('a running Codex worker joins the live sessions, once, by its node process\'s pid', j(withCodexSessions(reg, rows).live.map((a) => `${a.sessionId}:${a.pid ?? ''}`)), j(['claude-1:', 'cx-1:8']));
   t('an unread registry stays unread', withCodexSessions({ live: null, why: 'x' }, rows).live, null);
   t('an unreadable process table leaves the registry as it was', withCodexSessions(reg, () => { throw new Error('ps'); }), reg);
+  // DS-1274: the maintenance window's own step (maintenance.mjs step) stops a Codex worker too.
+  t('DS-1274 the maintenance step\'s live sessions take the Codex workers in', j(windowLive({ read: () => reg, rows }).map((a) => a.sessionId)), j(['claude-1', 'cx-1']));
 }
 
 // AC6: each preflight check judged from the files it left.
@@ -187,6 +190,9 @@ const lastCall = () => JSON.parse(readFileSync(stubLog, 'utf8').trim().split('\n
   t('AC7 signed out waits with the sign-in command', `${s.status} ${p2.codex_wait?.kind} ${/codex login/.test(p2.question)}`, '0 signed-out true');
   const f = worker('run', { STUB_FAIL: 'panic' });
   t('any other failure says so and exits 1', `${f.status} ${/\[codex-worker\] FAILED: codex exited 1: panic/.test(f.stdout)}`, '1 true');
+  // DS-1274: it closes with a result event, so the pass reads it as ended, not as a worker killed mid-run
+  // that it would start again (harvest.mjs endedNormally, errorSubtype).
+  t('DS-1274 a failed build ends with an error result the pass reads as ended, not killed', `${endedNormally(f.stdout)} ${errorSubtype(f.stdout)}`, 'true codex_failed');
 }
 
 // AC6: the preflight proves its checks in the worktree, and names each that does not hold.
