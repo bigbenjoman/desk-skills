@@ -791,6 +791,8 @@ case "\$2" in
 esac
 echo "\$2" >> "$T/calls.actions"
 [ -f "$T/actions.delay" ] && sleep "\$(cat "$T/actions.delay")"
+# Every jobs read failing while $T/jobs.out exists (DS-1383).
+[ "\$f" = jobs ] && [ -f "$T/jobs.out" ] && { echo "gh: HTTP 502" >&2; exit 1; }
 # Another batch's health check writing the repo-wide record while this one's read runs.
 [ "\$f" = runners ] && [ -f "$T/runner.during" ] && mv "$T/runner.during" "$T/state/runner.json"
 [ "\$(cat "$T/mode.actions" 2>/dev/null || echo ok)" = out ] && { echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; }
@@ -967,7 +969,7 @@ queued 40 '["self-hosted","linux","arm64"]'; runners online
 # AC5: a store that does not parse, or holds no read, is read live.
 echo '{"ok": tr' > "$T/state/runner.json"; rm -f "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
 check "DS-1349 AC5 a runner.json that does not parse is read from GitHub" '[ "$(reads "runs?status=queued")" = 1 ] && [ "$(jq -r ".read.runs | length" "$T/state/runner.json")" = 1 ]'
-jq 'del(.read)' "$T/state/runner.json" > "$T/runner.noread" && mv "$T/runner.noread" "$T/state/runner.json"
+jq 'del(.read, .lists)' "$T/state/runner.json" > "$T/runner.noread" && mv "$T/runner.noread" "$T/state/runner.json"
 rm -f "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
 check "DS-1349 AC5 a runner.json with no stored read is read from GitHub" '[ "$(reads "runs?status=queued")" = 1 ]'
 # AC6: two passes that start together, each finding no fresh read, while GitHub answers slowly.
@@ -975,6 +977,39 @@ rm -f "$T/state/runner.json" "$T/state/batches/b1/health.json" "$T/state/batches
 hb b1 & hb b2 & wait
 rm -f "$T/actions.delay"
 check "DS-1349 AC6 two passes at once make one read, the second using the first's" '[ "$(reads "runs?status=queued")" = 1 ] && [ "$(hb_ok b1)" = true ] && [ "$(hb_ok b2)" = true ] && [ ! -e "$T/state/runner.json.reading" ]'
+
+# ---- DS-1383: each status's run list is read at most 6 times an hour, whatever fails after it -------
+# A job queued 40 minutes whose jobs read fails every time: no whole read is ever stored, so every pass
+# reads again, but the run lists it read stay stored for 10 minutes.
+queued 40 '["self-hosted","linux","arm64"]'; runners offline; : > "$T/jobs.out"
+rm -f "$T/state/runner.json" "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
+check "DS-1383 a failed jobs read stores no whole read, but keeps each run list it read" '[ "$(jq -r ".read // empty" "$T/state/runner.json")" = "" ] && [ "$(jq -r "(.lists.queued.runs | length), (.lists.in_progress.runs | length)" "$T/state/runner.json" | tr "\n" " ")" = "1 0 " ]'
+rm -f "$T/state/batches/b2/health.json"; : > "$T/calls.actions"; hb b2 3
+check "DS-1383 AC2 a run list stored under 10 minutes ago is not read again for that status" '[ "$(reads "runs?status=")" = 0 ] && [ "$(reads "/jobs")" = 1 ]'
+# AC1: four batches over an hour, each pass every 5 minutes, their clocks a minute apart, each running
+# its runner check afresh (as a missing runner makes every pass do).
+rm -f "$T/state/runner.json"; : > "$T/calls.actions"
+for m in 0 5 10 15 20 25 30 35 40 45 50 55; do
+  for b in 1 2 3 4; do rm -f "$T/state/batches/b$b/health.json"; hb "b$b" "$((m + b - 1))"; done
+done
+check "DS-1383 AC1 an hour of passes in four batches reads each status's run list at most 6 times" '[ "$(reads "runs?status=queued")" -le 6 ] && [ "$(reads "runs?status=in_progress")" -le 6 ] && [ "$(reads "/jobs")" = 48 ]'
+rm -f "$T/jobs.out"
+# The whole read, once it answers, is dated by the run lists it used (stored at minute 50), so it is
+# read again when they are.
+rm -f "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1 59
+check "DS-1383 a whole read made from stored run lists is dated by the oldest" '[ "$(reads "runs?status=")" = 0 ] && [ "$(jq -r .read.at "$T/state/runner.json")" = "$(jq -r .lists.queued.at "$T/state/runner.json")" ]'
+# desk-ci's latest completed run (readChecks) is the stored completed list while under 10 minutes old.
+ci_reads=$(node --input-type=module -e '
+  const { readChecks } = await import(process.argv[1]);
+  let n = 0;
+  const api = (p) => { if (/actions\/runs\?status=completed/.test(p)) { n++; return { workflow_runs: [{ id: 9, head_sha: "c0ffee" }] }; } return { check_runs: [] }; };
+  const file = process.argv[2], now = Date.now();
+  readChecks(api, "acme/widgets", "main", { listFile: file, now });
+  readChecks(api, "acme/widgets", "main", { listFile: file, now: now + 9 * 60000 });
+  const after = n;
+  readChecks(api, "acme/widgets", "main", { listFile: file, now: now + 11 * 60000 });
+  console.log(after, n);' "$B/desk-ci.mjs" "$T/state/runner.json")
+check "DS-1383 AC2 desk-ci reads the completed run list once in 10 minutes, then again" '[ "$ci_reads" = "1 2" ] && [ "$(jq -r .lists.completed.runs[0].head_sha "$T/state/runner.json")" = c0ffee ]'
 rm -f "$T/actions.queued.json" "$T/actions.jobs.json" "$T/actions.runners.json"
 
 echo "$PASS checks passed, $FAIL failed"
