@@ -4,6 +4,8 @@
 import { Conversations } from './conversations.jsx';
 import { Inbox } from './inbox.jsx';
 import { Settings } from './settings.jsx';
+import { Health } from './health.jsx';
+import { Decisions } from './decisions.jsx';
 import { TicketPage } from './ticket.jsx';
 import { ReposRoute } from './repos.jsx';
 import { Usage } from './usage.jsx';
@@ -37,7 +39,7 @@ export const PAGES = [
 
 // The ticket page, Repos and Conversations are read when a screen draws, not as this module loads:
 // each imports this, directly or through the frame.
-export const ROUTES = { inbox: Inbox, get repos() { return ReposRoute; }, workers: Workers, usage: Usage, settings: Settings, get conversations() { return Conversations; }, get ticket() { return TicketPage; } };
+export const ROUTES = { inbox: Inbox, get repos() { return ReposRoute; }, workers: Workers, usage: Usage, health: Health, decisions: Decisions, settings: Settings, get conversations() { return Conversations; }, get ticket() { return TicketPage; } };
 
 // The screen `path` opens, among those `routes` holds, or null.
 export const screenAt = (path, routes) =>

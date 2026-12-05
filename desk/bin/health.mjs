@@ -119,18 +119,20 @@ export const DEFAULT_DISK_FLOOR_GB = 20;
 const FLOOR_ROW = E.CONFIG_ROWS['disk-floor'].row;
 
 export const CHECKS = Object.freeze([
-  { id: 'gh', name: 'GitHub CLI', cmd: ['gh', 'auth', 'status', '--active'], fix: 'gh auth login' },
+  { id: 'gh', name: 'GitHub CLI', cmd: ['gh', 'auth', 'status', '--active'], fix: 'gh auth login', run: 'gh auth login' },
   { id: 'jira', name: 'Jira', cmd: ['desk-jira', 'whoami'], fix: 'renew the Jira API token with /desk-setup' },
-  { id: 'claude', name: 'Claude', cmd: ['claude', 'auth', 'status'], fix: 'claude auth login' },
-  { id: 'codex', name: 'Codex', cmd: ['codex', 'login', 'status'], fix: 'codex login' },
-  { id: 'browser', name: 'browser profile', fix: `${SIGNIN_CMD}, in a terminal on this machine's screen` },
+  { id: 'claude', name: 'Claude', cmd: ['claude', 'auth', 'status'], fix: 'claude auth login', run: 'claude auth login' },
+  { id: 'codex', name: 'Codex', cmd: ['codex', 'login', 'status'], fix: 'codex login', run: 'codex login' },
+  { id: 'browser', name: 'browser profile', fix: `${SIGNIN_CMD}, in a terminal on this machine's screen`, run: SIGNIN_CMD },
   { id: 'disk', name: 'free disk' },
   { id: 'database', name: 'local database' },
 ]);
+// `run`: the one command that fixes a check's sign-in, which the Health screen offers to copy
+// (desk-ui-health.mjs). A check with none is fixed by what its `fix` says.
 const byId = Object.fromEntries(CHECKS.map((c) => [c.id, c]));
 const isRemote = (id) => Boolean(byId[id]?.cmd);
 // Failing, these hold no spawn.
-const HOLDS_NO_SPAWN = new Set(['browser']);
+export const HOLDS_NO_SPAWN = new Set(['browser']);
 
 // What a failed command's output says when the host could not be reached, as against a refused sign-in.
 // It is read over the whole output: a CLI often prints the connection error above a closing hint.
@@ -348,15 +350,19 @@ async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false) {
     let r = first;
     delete r.kind;
     if (!r.ok && !engine.ok && engine.why === 'timed out') r.engine = await engineName(timeoutMs);
+    // The container this repo checked, kept so a reader with another repo's config (the Health screen)
+    // names the right one in the fix.
+    const container = perTicketDb(env).container;
+    const named = (x) => (x.ok ? x : { ...x, container });
     // Only an engine that answers can start the container.
-    if (r.ok || !engine.ok || !mayRestart) return r;
-    const started = await runCommand(['docker', 'start', perTicketDb(env).container], timeoutMs);
+    if (r.ok || !engine.ok || !mayRestart) return named(r);
+    const started = await runCommand(['docker', 'start', container], timeoutMs);
     for (let i = 0; started.ok && !r.ok && i < DB_RESTART_POLLS; i++) {
       await new Promise((res) => setTimeout(res, retryMs));
       r = await runCommand(dbCmd(env), timeoutMs);
       delete r.kind;
     }
-    return { ...r, restart: started.ok ? 'started' : `docker start failed: ${started.why}` };
+    return named({ ...r, restart: started.ok ? 'started' : `docker start failed: ${started.why}` });
   }
   // Both tries go through this, so a limit the retry meets is still a limit, not a sign-out.
   const attempt = async () => {
@@ -634,7 +640,7 @@ function deployDraft(branch, d) {
   return { summary: `Deploy failing on ${branch}: ${d.workflow} at ${String(d.sha).slice(0, 9)}`, priority: filingPriority(), workflow: d.workflow, run: d.url, sha: d.sha };
 }
 
-function readRecord(state) {
+export function readRecord(state) {
   try { return JSON.parse(readFileSync(healthFile(state), 'utf8')); } catch { return null; }
 }
 // The checks a batch's last health run recorded as failing, by id: none recorded is none failing.
@@ -677,12 +683,16 @@ async function engineName(timeoutMs) {
   return !ctx || ctx === 'default' ? 'Docker' : /^orbstack$/i.test(ctx) ? 'OrbStack' : ctx;
 }
 const notResponding = (r) => `Docker not responding: restart ${r.engine}`;
-const fixOf = (id, r) => {
+// `which` names the database container(s) where the caller knows better than this repo's config (the
+// Health screen, one row for several repos).
+export const fixOf = (id, r, which) => {
   if (id === 'disk') return `free space on ${r.path ?? 'the worktrees disk'}`;
   if (id === 'database' && r.engine) return `${notResponding(r)} (docker ps timed out); the queued tickets spawn on the first pass it answers`;
-  if (id === 'database' && r.capped) return `start Docker and the container ${perTicketDb().container}; desk restarted it ${DB_RESTARTS_PER_DAY} times today, its limit, and restarts it again no sooner than tomorrow; the queued tickets spawn on the first pass it answers`;
-  if (id === 'database') return `start Docker and the container ${perTicketDb().container}; the queued tickets spawn on the first pass it answers`;
+  const container = () => which ?? `the container ${r.container ?? perTicketDb().container}`;
+  if (id === 'database' && r.capped) return `start Docker and ${container()}; desk restarted it ${DB_RESTARTS_PER_DAY} times today, its limit, and restarts it again no sooner than tomorrow; the queued tickets spawn on the first pass it answers`;
+  if (id === 'database') return `start Docker and ${container()}; the queued tickets spawn on the first pass it answers`;
   if (r.kind === 'network') return `check this machine's connection to ${byId[id].name}; it is not reaching it, which is not a sign-in`;
+  if (r.kind === 'server') return `none needed: ${byId[id].name} answered with a server error, which is not a sign-in, and a later pass checks it again`;
   if (r.refused) return `${byId[id].fix}; ${REFUSED_ELSE}`;
   return byId[id].fix;
 };
@@ -702,13 +712,27 @@ export function markFailed(id, why, { state = E.stateDir(), slug = E.repoSlug(),
   const r = { ok: false, why };
   const failing = [...new Set([...(prev.failing ?? []), id])];
   const streak = { ...(prev.streak ?? {}), [id]: { kind: 'auth', n: (prev.streak?.[id]?.n ?? 0) + 1 } };
+  // The others failing already keep their count: this is no run of theirs.
+  const runs = { ...Object.fromEntries(Object.entries(prev.failing_runs ?? {}).filter(([f]) => failing.includes(f) || (f === 'reviewer' && prev.reviewer?.ok === false))), ...failingRuns(prev, [id], now) };
   mkdirSync(state, { recursive: true });
-  writeFileSync(healthFile(state), `${JSON.stringify({ ...prev, at: new Date(now).toISOString(), results: { ...(prev.results ?? {}), [id]: r }, failing, streak }, null, 2)}\n`);
+  writeFileSync(healthFile(state), `${JSON.stringify({ ...prev, at: new Date(now).toISOString(), results: { ...(prev.results ?? {}), [id]: r }, failing, streak, failing_runs: runs }, null, 2)}\n`);
   return {
     line: `health: ${failing.length} check(s) failing — ${failing.join(', ')} — holding new spawns (${id} failed during worktree setup)`,
     stall: stallOf(id, r),
     push: pushOf(slug, id, r),
   };
+}
+
+// How many runs in a row each failing check has failed, whatever its kind, and since when, by check id:
+// { <id>: { n, since } }, kept in health.json's `failing_runs` for the Health screen. Unlike the
+// streak, it counts the checks that hold no spawn (the browser) too. A check in `skipped` (a server
+// error waiting on its backoff) did not run, so it keeps its count.
+function failingRuns(prev, failing, now, skipped = new Set()) {
+  return Object.fromEntries(failing.map((id) => {
+    const was = prev?.failing_runs?.[id];
+    if (was && skipped.has(id)) return [id, was];
+    return [id, { n: (was?.n ?? 0) + 1, since: was?.since ?? new Date(now).toISOString() }];
+  }));
 }
 
 // How many runs in a row each failure has lasted, by check id (and `network` for every remote check
@@ -904,7 +928,9 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const answered = Object.keys(calls).length ? { calls } : {};
     const backingOff = serverIds.length ? { backoff } : {};
     const actions = { ...(runner ? { runner } : {}), ...(deploy ? { deploy } : {}) };
-    writeJsonAtomic(healthFile(state), { at, results, failing, streak, ...kept, ...rev, ...answered, ...backingOff, ...actions });
+    // The reviewer holds no spawn and is in no `failing`, but the Health screen shows its runs too.
+    const runs = failingRuns(prev, reviewerOut ? [...failing, 'reviewer'] : failing, now, waiting);
+    writeJsonAtomic(healthFile(state), { at, results, failing, streak, failing_runs: runs, ...kept, ...rev, ...answered, ...backingOff, ...actions });
     // Only a read that answered goes to the repo-wide record, and never over a later batch's read: a
     // failed read leaves the last answer, which the merge driver stops honouring RUNNER_HOLD_MS after it.
     if (runnerAnswered) {
