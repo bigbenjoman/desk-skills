@@ -17,7 +17,7 @@ import { notReached } from './park-words.mjs';
 import { prNames } from './recoveries.mjs';
 import { spineMerger } from './spine-check.mjs';
 import { isSpineOf, ownsSpecsOf, runsInCloud } from './pass/shared.mjs';
-import { parseClearsWhen, describeCond, CLEARS_WHEN_FORMS, runCheck, ownDraftWhy, withQuestion, personClears } from './clears-when.mjs';
+import { parseClearsWhen, describeCond, CLEARS_WHEN_FORMS, LOCK_KIND, runCheck, ownDraftWhy, withQuestion, personClears } from './clears-when.mjs';
 import { recordMerge, recordEstimateMerge, ghMergedPrs, describe as describeHistory, sizeOf } from './desk-q-eta.mjs';
 import { LIVE_MS, beatFile, parseNext } from './borrow.mjs';
 import { markRearmed } from './loop-tick.mjs';
@@ -610,7 +610,11 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   // fix try, a failed worker) ends the run: the next park is not asking again. So does one that clears
   // a stall: the pass parked it, the worker asked nothing. Its clears-when too, so a worker parking on the
   // same run again is not given that finished run as a timer (pass.mjs clearsWhenOf).
-  const prevPark = t.state === 'parked' && t.park?.question && !wedged
+  // A park on the lock (lock-exit-resume, clears-when `lock <class> free`) asked nothing: its worker only
+  // left the queue to the resume. It keeps the park before it as it was, so it is no round of its own and
+  // the next park is not read as a repeat of it.
+  const lockPark = t.state === 'parked' && t.park?.clears_when?.kind === LOCK_KIND;
+  const prevPark = lockPark ? (t.prev_park ?? null) : t.state === 'parked' && t.park?.question && !wedged
     ?{ question: String(t.park.question), since: t.park.since ?? null, requeued_at: new Date().toISOString(), round: (t.prev_park?.round ?? 0) + 1, clears_when: t.park.clears_when ?? null }
     : null;
   // A ticket admitted parked on its design kept its blockers in held_by (admit): it goes back behind the

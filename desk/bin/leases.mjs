@@ -46,7 +46,7 @@ import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { lock, sleepSync, unlock, writeJsonAtomic } from './dir-lock.mjs';
-import { DEFAULT_LEASE_MODE, LEASE_KINDS, LOCK_DURABLE_KEY, LOCK_HANDOFF_KEY, LOCK_HANDOFF_MIN, LOCK_ORDER_KEY, LOCK_PASS_LIMIT, LOCK_PASS_LIMIT_KEY, LOCK_STANDING_CAP_KEY, LOCK_STANDING_CAP_MIN, admissionRows, leaseKindsProblem, lockDurableOn, lockOrderMode, parseLeaseKinds, parseMeminfo, profileValue } from './machine.mjs';
+import { DEFAULT_LEASE_MODE, LEASE_KINDS, LOCK_DURABLE_KEY, LOCK_EXIT_KEY, LOCK_HANDOFF_KEY, LOCK_HANDOFF_MIN, LOCK_ORDER_KEY, LOCK_PASS_LIMIT, LOCK_PASS_LIMIT_KEY, LOCK_STANDING_CAP_KEY, LOCK_STANDING_CAP_MIN, admissionRows, leaseKindsProblem, lockDurableOn, lockExitMode, lockOrderMode, parseLeaseKinds, parseMeminfo, profileValue } from './machine.mjs';
 import { liveAdmits, poolRows, readLedger, startStamp } from './admit-ledger.mjs';
 
 const HOME = process.env.HOME || homedir();
@@ -398,6 +398,11 @@ const wantBrief = (w) => ({ want: w.want, kind: w.kind, key: w.key, pool: w.pool
   ...(w.resumable ? { resumable: w.resumable } : {}) });
 // The lock-durable-requests lever, and lock-handoff-min in ms, from the machine profile through `env`.
 const durableOn = (env) => { try { return lockDurableOn(env?.machineValue?.(LOCK_DURABLE_KEY)); } catch { return false; } };
+// Whether lock-exit-resume acts, read through `env` (desk-env's exports): the lever `on`, with the slot
+// kind on and durable requests on, so a worker's request outlives it for its resume. The one rule both
+// ends of the handoff read: slot-lease.mjs exitMode (the worker reclaims its request) and the pass (it
+// keeps the request for a lock park, else drops it). Throws where the profile cannot be read.
+export const lockExitActs = (env) => lockExitMode(env.machineValue(LOCK_EXIT_KEY)) === 'on' && kindMode('slot', env).mode === 'on' && durableOn(env);
 function handoffMs(env) {
   let v = null;
   try { v = env?.machineValue?.(LOCK_HANDOFF_KEY); } catch { /* unread: the default */ }
@@ -582,9 +587,9 @@ function advanceAway(store, log, env, t, caps = null, outside = null) {
 }
 // The resumable wants of `store` as the pass reads them.
 const requestRows = (store) => (store.wants ?? []).filter((w) => w.resumable).map((w) => ({ want: w.want, pool: w.pool, repo: w.resumable.repo, ticket: w.resumable.ticket,
-  arrived: w.arrived, away: w.away ?? null, offered: w.offered ?? null, passed: w.passed ?? null, misses: w.misses ?? 0, ...(w.requeued ? { requeued: w.requeued } : {}) }));
+  arrived: w.arrived, away: w.away ?? null, offered: w.offered ?? null, passed: w.passed ?? null, misses: w.misses ?? 0, idle: w.idle ?? null, ...(w.requeued ? { requeued: w.requeued } : {}) }));
 // The resumable requests in the queue, read without the store lock and changing nothing:
-// [{ want, pool, repo, ticket, arrived, away, offered, passed, misses, requeued? }]. Throws
+// [{ want, pool, repo, ticket, arrived, away, offered, passed, misses, idle, requeued? }]. Throws
 // LeaseStoreError when the store cannot be read.
 export const resumableRequests = ({ dir = leaseDir() } = {}) => requestRows(readStore(storeFile(dir)));
 // Under the store lock: lapses what has lapsed, keeps or drops wants whose owner exited as

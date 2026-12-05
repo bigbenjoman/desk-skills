@@ -1,6 +1,6 @@
 // suite: pass phase: lock requests (the resumable lock requests whose ticket has ended)
 // layer: L1
-import { decideLockRequests, endedWhy, LOCK_PARK_KIND } from '../desk/bin/pass/lock-requests.mjs';
+import { decideLockRequests, endedWhy, lockFree, LOCK_PARK_KIND } from '../desk/bin/pass/lock-requests.mjs';
 let fails = 0;
 const j = (x) => JSON.stringify(x);
 const t = (name, got, want) => { const ok = j(got) === j(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${j(got)}${ok ? '' : ` (want ${j(want)})`}`); };
@@ -32,6 +32,24 @@ t('DS-1178 a batch that does not read drops nothing, but the queue still moves o
 t('DS-1178 an unread store, or none waiting, does nothing', [decideLockRequests(snap({ requests: null })), decideLockRequests(snap({ requests: [] }))], [[], []]);
 const dry = decideLockRequests(snap({ dry: true }));
 t('DS-1178 a dry run drops nothing and moves nothing, and says what it would drop', [dry.map((a) => a.type).every((x) => x === 'out'), dry[0].line], [true, 'DS-1 lock request: DS-1 is done, so its lock request is dropped (dry run: would drop)']);
+
+// DS-1149: a `lock <class> free` park holds once the ticket's request is offered its slot, idle or gone.
+const at = { repo: 'acme__web', ticket: 'DS-3', pool: 'test' };
+const holds = (rows, o = at) => lockFree(rows, o).holds;
+t('DS-1149 AC2 the park clears once a slot is offered to its request', holds([req('DS-3', { offered: '2026-12-01T10:10:00Z' })]), true);
+t('DS-1149 an idle request (missed its handoffs) clears the park, so its resume asks again', holds([req('DS-3', { idle: '2026-12-01T10:20:00Z' })]), true);
+t('DS-1149 a request no longer in the queue clears the park', holds([req('DS-4')]), true);
+t('DS-1149 a request still waiting away does not clear it', holds([req('DS-3')]), false);
+t('DS-1149 a passed request (it missed its handoff, and a quiet pool never offers it again) clears it, so its resume asks again',
+  holds([req('DS-3', { passed: '2026-12-01T10:12:00Z' })]), true);
+t('DS-1149 a request a live run holds does not clear it', holds([req('DS-3', { away: null })]), false);
+t('DS-1149 another repo\'s request for the ticket is not its own', holds([req('DS-3', { repo: 'other__repo' })]), true);
+t('DS-1149 tsc and lint read the heavy pool, light the light pool',
+  [holds([req('DS-3')], { ...at, pool: 'tsc' }), holds([req('DS-3')], { ...at, pool: 'lint' }), holds([req('DS-3')], { ...at, pool: 'light' }),
+    holds([req('DS-3', { pool: 'slot:light' })], { ...at, pool: 'light' })], [false, false, true, false]);
+let threw = null;
+try { lockFree(null, at); } catch (e) { threw = e.message; }
+t('DS-1149 an unread store throws, so the check fails rather than clears', threw, 'the lease store could not be read');
 
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
 console.log('all passed');

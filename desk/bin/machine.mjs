@@ -147,6 +147,14 @@ export const LOCK_DURABLE_KEY = 'lock-durable-requests';
 export const lockDurableOn = (v) => String(v ?? '').trim() === 'on';
 export const LOCK_HANDOFF_KEY = 'lock-handoff-min';
 export const LOCK_HANDOFF_MIN = 10;
+// The lock-exit lever: an autopilot worker whose test, tsc or light run finds the lock busy leaves a
+// resumable request in the queue and ends its session parked until the slot is free (`on`), rather than
+// sitting in the queue holding its worker slot; `shadow` waits as before and logs a would-queue line.
+// `on` acts only with lease-kinds slot=on and lock-durable-requests on, and reads as shadow otherwise.
+// Anything else, and an unset row, reads as off.
+export const LOCK_EXIT_KEY = 'lock-exit-resume';
+const LOCK_EXIT_MODES = Object.freeze(['off', 'shadow', 'on']);
+export const lockExitMode = (v) => { const s = String(v ?? '').trim(); return LOCK_EXIT_MODES.includes(s) ? s : 'off'; };
 // Cloud cap: adjust from data (cloud-cap.mjs reads them). Here, as this file imports nothing: some
 // suites run it on its own.
 export const CLOUD_ADJUST_KEY = 'cloud-cap-adjust';
@@ -209,6 +217,8 @@ const BENCH_RULES = Object.freeze({
   [LOCK_DURABLE_KEY]: onOffRule(LOCK_DURABLE_KEY,
     'on keeps a resumable lock request in the queue when its owner exits, and holds a freed slot for its resume (with lease-kinds slot=on); off when unset'),
   [LOCK_HANDOFF_KEY]: { ok: (n) => n > 0, want: 'a number of minutes over 0', why: `minutes a slot freed for a resumable lock request waits for its resume before going to the next request; ${LOCK_HANDOFF_MIN} when unset` },
+  [LOCK_EXIT_KEY]: { text: true, problem: (v) => (LOCK_EXIT_MODES.includes(v) ? null : `\`${LOCK_EXIT_KEY}\` is "${v}": want off, shadow or on`),
+    why: 'on has a worker whose test, tsc or light run finds the lock busy leave a resumable request and end parked until a slot is free (with lease-kinds slot=on and lock-durable-requests on); shadow waits and logs a would-queue line; off when unset' },
   // The WSL page-cache reclaim (vmmem-reclaim.mjs): off unless `on`, its gap and interval 3 GB and 5
   // minutes when unset.
   'vmmem-reclaim': onOffRule('vmmem-reclaim',
@@ -249,7 +259,7 @@ const BENCH_RULES = Object.freeze({
 // fails on one that is not).
 export const ON_OFF_KEYS = Object.freeze(Object.keys(BENCH_RULES).filter((k) => BENCH_RULES[k].onOff));
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
-const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle']]);
+const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], [LOCK_EXIT_KEY, 'a worker waits for a busy lock'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle']]);
 
 // ---- lease kinds ------------------------------------------------------------------------------
 // The lease broker's kinds (leases.mjs takes its list from here, as this file cannot import it) and
