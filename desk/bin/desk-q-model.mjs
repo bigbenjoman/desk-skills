@@ -48,6 +48,7 @@ import {
 import {
   listBatches,
   mergeAfterKinds,
+  orchestratorHolder,
   repoBatchKeys,
 } from './batches.mjs';
 import {
@@ -211,7 +212,7 @@ import {
   when,
   wquantile,
 } from './desk-q-eta.mjs';
-import { alive, filePid, writeJsonAtomic } from './dir-lock.mjs';
+import { writeJsonAtomic } from './dir-lock.mjs';
 import { statusLines as findingsStatus } from './findings-log.mjs';
 import {
   FIX_TRIES_MAX,
@@ -6062,9 +6063,12 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
       const from = Date.parse(b.passLine?.at ?? '') - FRESH_LOG_MS;
       const wrote = Date.parse(b.passLine?.at ?? '') + (Number(b.passLine?.duration_ms) || 0);
       const raced = (x) => x.k === 'finishing' && (logWrittenAt(b.stateDir, x.t.key) ?? -Infinity) >= from;
-      const stoppedSince = (x) => x.t.state === 'parked' && x.t.park?.kind === 'stopped' && !runsInCloud(x.t) && Date.parse(x.t.park.since) >= wrote;
-      const holder = b.stateDir ? filePid(join(b.stateDir, 'orchestrator.lock')) : null;
-      const older = holder != null && holder !== process.ppid && holder !== process.pid && alive(holder);
+      // A cloud session queue.mjs stopCloud abandoned (`cloud.abandoned_at`, the stop's own time) held no
+      // local worker, whatever runsInCloud reads of it once abandoned.
+      const stoppedSince = (x) => x.t.state === 'parked' && x.t.park?.kind === 'stopped' && !runsInCloud(x.t)
+        && x.t.cloud?.abandoned_at !== x.t.park.since && Date.parse(x.t.park.since) >= wrote;
+      const holder = b.stateDir ? orchestratorHolder(b.stateDir) : null;
+      const older = holder != null && holder !== process.ppid && holder !== process.pid;
       return { name: b.name, pass: b.passLine?.running ?? null, older,
         shown: all.filter((x) => of(x) === b && ((runningHere(x.t) && (groupOf(x.k) === 'running' || raced(x))) || stoppedSince(x))).length };
     }),

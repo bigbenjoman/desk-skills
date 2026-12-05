@@ -241,6 +241,11 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
       '0 desk-q audit: shop clean (pass-running not checked for shop: a pass is under way, so its last pass\'s 1 running is older than the 2 shown)');
     t('DS-1369 AC3 so with no repo named', W.run('audit').code, 0);
   } finally { pass.kill(); }
+  // The pass auditing itself holds the lock as the audit's parent (pass.mjs spawns desk-q audit while it
+  // holds orchestrator.lock): its own line is not older, so the check still runs.
+  writeFileSync(join(W.state, 'orchestrator.lock'), JSON.stringify({ pid: process.pid, since: minsAgo(0) }));
+  t('DS-1369 a lock held by the audit\'s own parent (the pass auditing itself) still holds the view to its line', out(W.run('audit', 'shop')),
+    '1 pass-running: shop shows 2 local workers running, but its last pass counted 1 running');
   // A lock its holder left behind on dying is no pass under way.
   writeFileSync(join(W.state, 'orchestrator.lock'), JSON.stringify({ pid: 2 ** 22 + 7, since: minsAgo(5) }));
   t('DS-1369 a lock whose holder is gone still holds the view to the last pass', W.run('audit', 'shop').code, 1);
@@ -254,6 +259,13 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   const B = world({ tickets: { 'SH-1': RUNNING, 'SH-2': stopped(minsAgo(3)) }, line: { held_by: {}, cap: CAP, running: 2, duration_ms: 5000 }, agents: LIVE });
   t('DS-1369 one stopped before that pass began still breaks pass-running', out(B.run('audit', 'shop')),
     '1 pass-running: shop shows 1 local worker running, but its last pass counted 2 running');
+  // A cloud fix try on a PR handled here, out to its session, is no local worker: queue.mjs stopCloud
+  // parks it and records its session abandoned at the stop, which the shown side must not count.
+  const cs = minsAgo(0.5);
+  const cloudStop = { state: 'parked', location: 'cloud', session_id: null, stage: 'cloud', result: { pr: 77 },
+    cloud: { session: 'cs-1', pr_at: minsAgo(30), fix: { kind: 'review' }, abandoned_at: cs }, park: { question: `stopped by queue.mjs stop at ${cs}`, since: cs, kind: 'stopped' } };
+  const C = world({ tickets: { 'SH-1': RUNNING, 'SH-2': cloudStop }, line: { held_by: {}, cap: CAP, running: 1, duration_ms: 5000 }, agents: LIVE });
+  t('DS-1369 a cloud fix try stopped since the line is not counted as a local worker', out(C.run('audit', 'shop')), '0 desk-q audit: shop clean');
 }
 
 // ---- AC1/AC3: a ready row's hold against the last pass's held reason
