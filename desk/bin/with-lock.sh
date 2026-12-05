@@ -419,7 +419,8 @@ read_pool() {
     # desk-env reads the profile as every other caller does; with no profile, row or node it prints
     # nothing and the lock keeps one slot.
     [ -n "$want" ] || want="$(node "$here/desk-env.mjs" machine get test-lock-slots 2>/dev/null)"
-    case "$want" in ''|*[!0-9]*|0) ;; *) slots="$want" ;; esac
+    # Read as base 10: bash arithmetic on slots or ceiling (take_free's retry) reads 08 as octal and fails.
+    case "$want" in ''|*[!0-9]*) ;; *) want=$((10#$want)); [ "$want" -ge 1 ] && slots="$want" ;; esac
   fi
   # Headroom admission on (admission.mjs pool prints `on <floor> <ceiling>`): `slots` is the floor, and
   # the slots from there to `ceiling` are taken only on an admit. A ceiling at the floor has no slot to
