@@ -2,7 +2,7 @@
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { readFileSync } from 'node:fs';
-import { decideBaseGate, decideBaseRed, sliceLabel, baseGateRed, redChecks } from '../desk/bin/pass/base-gate.mjs';
+import { decideBaseGate, decideBaseRed, sliceLabel, baseGateRed, baseChecksHold, redChecks } from '../desk/bin/pass/base-gate.mjs';
 import { normaliseRollup, parseStateChecks } from '../desk/bin/gate.mjs';
 import { batchLine } from '../desk/bin/base-red.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
@@ -302,6 +302,22 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   const preview = [...lintRed, { name: 'preview', status: 'completed', conclusion: 'failure' }];
   t('redChecks without `only` counts a red check §4 Required checks does not name, less those set aside', j(redChecks(preview, { lists: { required }, aside: new Set(stateChecks.map((x) => x.name)) })), j(['Unit tests', 'preview']));
   t('redChecks with `only` keeps those names alone', j(redChecks(preview, { lists: { required }, only: ['preview'] })), j(['preview']));
+}
+
+// DS-1367 AC6: a draft promotion PR whose required `tests` CI skipped leaves draft on the gate's own run and
+// its base's push run, `base tests / tests`, passed on its head.
+{
+  const o = { required: ['tests'], baseChecks: ['base tests / tests'], draft: true };
+  const skipped = { name: 'tests', status: 'completed', conclusion: 'skipped' };
+  const base = (status, conclusion) => ({ name: 'base tests / tests', status, conclusion });
+  const hold = (cs, x = {}) => j(baseChecksHold(cs, { ...o, ...x }));
+  t('DS-1367 AC6 its base run passed: nothing holds it', hold([skipped, base('completed', 'success')]), j({ red: [], waiting: [] }));
+  t('DS-1367 AC6 its base run failed: red', hold([skipped, base('completed', 'failure')]), j({ red: ['base tests / tests'], waiting: [] }));
+  t('DS-1367 AC6 its base run still running: waited for', hold([skipped, base('in_progress', null)]), j({ red: [], waiting: ['base tests / tests'] }));
+  t('DS-1367 AC6 no base run on its head: waited for', hold([skipped]), j({ red: [], waiting: ['base tests / tests'] }));
+  t('DS-1367 AC6 a draft whose tests ran is held to them alone, as before', hold([{ ...skipped, conclusion: 'success' }]), j({ red: [], waiting: [] }));
+  t('DS-1367 AC6 out of draft, nothing is asked', hold([skipped], { draft: false }), j({ red: [], waiting: [] }));
+  t('DS-1367 AC6 §4 Base checks none asks nothing', hold([skipped], { baseChecks: [] }), j({ red: [], waiting: [] }));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
