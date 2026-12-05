@@ -162,6 +162,12 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   t('DS-1357 AC4 a promotion or epic PR this pass opens is opened from a synced base', types(sync(idle({}, { promotionDue: true }), { behind: 1 })).includes('sync'), true);
   t('DS-1357 AC4 a pass that will spawn syncs', types(sync(idle({}, { willSpawn: true }), { behind: 1 })).includes('sync'), true);
   t('DS-1357 AC5 a conflict fix recorded and not running syncs', types(sync(idle({ base_fix: { tries: [], running: null, start: '2026-11-18T10:00:00.000Z' } }), { behind: 1 })).includes('sync'), true);
+  const ended = { tries: [{ try: 1, head: 'h', files: ['src/a.ts'], outcome: 'ended with no marker' }], running: null, port: null };
+  t('DS-1357 AC5 so does one whose try ended without pushing, so the conflict is met again', types(sync(idle({ base_fix: ended }), { behind: 1 })).includes('sync'), true);
+  const working = { tries: [{ try: 1, head: 'h', files: ['src/a.ts'] }], running: 'sid-fix', port: 3299, log_bytes: 0, idle_passes: 0 };
+  const held = sync(idle({ base_fix: working }, { registry: registryView({ live: [{ sessionId: 'sid-fix', pid: 4321 }] }) }), { behind: 1 });
+  t('DS-1357 AC5 and one whose try runs is still shown resolving it, never deferred', j([lines(held).some((l) => l.startsWith('base sync: deferred')), written(held, 'base_sync_failing')?.state]), '[false,"running"]');
+  t('DS-1357 an epic PR review try on record alone does not hurry the sync', types(sync(idle({ base_fix: { tries: [{ kind: 'review', try: 1 }], running: null, port: null } }), { behind: 1 })).includes('sync'), false);
   const stale = { key: 'T-1', state: 'done', result: { pr: 7 }, pr_status: { pr: 7, state: 'OPEN', behind: { tests: true } } };
   t('DS-1357 AC6 an open child PR whose CI waits on the base syncs', types(sync(idle({ tickets: { 'T-1': stale } }), { behind: 1 })).includes('sync'), true);
   t('DS-1357 AC6 so does an open epic PR', types(sync(idle({}, { epicOpen: true }), { behind: 1 })).includes('sync'), true);

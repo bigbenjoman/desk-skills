@@ -23,7 +23,7 @@
 //                still spawn while its sync is blocked
 //   syncEvery    the sync interval in ms: a base only behind the default branch syncs once this long
 //                after its last sync (queue base_synced_at); 0 syncs it on every pass
-//   promotionDue this pass opens the promotion or epic PR (pass/promotion-pr.mjs decidePromotion)
+//   promotionDue this pass may open a promotion or epic PR (pass/promotion-pr.mjs promotionOpens)
 //   gateBusy     a base gate recorded as running still has its process
 //   resumeHeld   why a fix try's worker may not resume this pass, or null
 //   registry     the pass's session-registry read (pass/shared.mjs registryView)
@@ -124,7 +124,10 @@ export function* decideBaseSync(s) {
   const lastSynced = Date.parse(q.base_synced_at ?? '');
   const sinceSync = Number.isFinite(lastSynced) ? s.now - lastSynced : null;
   const every = s.syncEvery ?? 0;
-  const behindDue = behindNow && (every <= 0 || sinceSync == null || sinceSync >= every || behindBy > s.behindMax);
+  // A base with a merge try on record is still in conflict, running or not: the sync meets the conflict
+  // again, which starts its next try, hands it to the person or reports the running one.
+  const inConflict = (bf?.tries ?? []).some(mergeTry);
+  const behindDue = behindNow && (every <= 0 || sinceSync == null || sinceSync >= every || behindBy > s.behindMax || inConflict);
   // So does one whose conflict fix has not started (base_fix.start): the sync is what finds the conflict
   // resolved by hand, and drops the record. A promotion or epic PR this pass opens is opened from a
   // synced base; the base gate syncs the base itself before it checks it (base-gate.mjs).

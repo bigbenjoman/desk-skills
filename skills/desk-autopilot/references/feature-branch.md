@@ -34,8 +34,9 @@ reported" and nothing ever merges.
 has its own worktree, `<§2 Worktrees directory>/base-<branch>` (a plain `git worktree add`, no
 database or env files), on a detached HEAD at origin's base, so the primary checkout or another
 worktree having the branch checked out is left as it is and blocks nothing. Before a pass that will
-spawn, a pass that opens the promotion or epic PR, while a child PR's required check waits on the base
-or the epic PR is open, and while a conflict fix is recorded and not running, it merges §0 Default
+spawn, a pass that opens the promotion or epic PR (the next slice's too, once the last has merged),
+while a child PR's required check waits on the base or the epic PR is open, and while a conflict fix
+is recorded, it merges §0 Default
 branch into the base there as a merge commit (never a rebase, so running workers' bases stay valid)
 and pushes it, and the report says how many commits came in. A base that is only behind §0 Default
 branch syncs at most every 4 hours (`AUTOPILOT_BASE_SYNC_HOURS` overrides the number; 0 syncs it on
