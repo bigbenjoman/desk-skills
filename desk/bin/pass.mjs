@@ -902,11 +902,12 @@ import {
   preflightHitLimit,
   preflightNote,
   refusedOf,
-  repoLogin,
   reviewOf,
   reviewPick,
   reviewVars,
   signedOut,
+  startPick,
+  subscriptionCloudGap,
   taskPick,
 } from './pass/start-login.mjs';
 import {
@@ -5682,8 +5683,8 @@ const CLOUD_GAPS = new Map();
 let fallbackCloudFailed = null;
 const DEFAULT_PAST = !INHERITS && FALLBACK.held && FALLBACK.usable
   ? { why: `default login ${DEFAULT_LOGIN.name} is ${FALLBACK.full.why}, and fallback login ${FALLBACK_LOGIN.name} ${FALLBACK.usable}`, fix: null } : null;
-// No cloud session runs on OpenCode Go, so a repo that codes there runs its cloud-eligible tickets here.
-const GO_CLOUD_GAP = REPO_GO ? { why: `this repo codes on ${subTitle(REPO_GO.sub)}, and no cloud session runs on OpenCode Go` } : null;
+// A repo that codes on OpenCode Go or Codex runs its cloud-eligible tickets here (subscriptionCloudGap).
+const GO_CLOUD_GAP = subscriptionCloudGap(REPO_SUB, REPO_GO);
 function cloudGap() {
   if (GO_CLOUD_GAP) return GO_CLOUD_GAP;
   if (!INHERITS && ON_FALLBACK && fallbackCloudFailed) return fallbackCloudFailed;
@@ -7071,10 +7072,12 @@ async function spawnBaseFix({ wt, fix: asked }) {
   if (refused) { failed('could not be spawned', refused); return; }
   leaseToWorker(key, port, spawned.out);
   made[made.length - 1].session = sid;
-  record({ running: sid, port, log_bytes: logBytes, idle_passes: 0 });
+  // A try on the repo's OpenCode Go subscription keeps it and the model it runs on, so a resume runs
+  // there too, with its key file, as a ticket's row does (resumeBaseFix, start-local.mjs resumeKilled).
+  record({ running: sid, port, log_bytes: logBytes, idle_passes: 0, ...(pick.go ? { go: pick.go, model: workerEnv.AUTOPILOT_MODEL } : {}) });
   // In the file now, as a ticket's running write is, so a pass that ends early never loses the session.
   flushQueue();
-  report.spawned.push(`${key} port=${port} model=${model || 'default'}${pick.line} (${tryWhat(fix)} try ${fix.try} of ${fix.of} on ${BASE}${review ? `, PR #${fix.pr}` : ''}); ${preflightNote(pre.cost)}`);
+  report.spawned.push(`${key} port=${port} model=${workerEnv.AUTOPILOT_MODEL || 'default'}${pick.line} (${tryWhat(fix)} try ${fix.try} of ${fix.of} on ${BASE}${review ? `, PR #${fix.pr}` : ''}); ${preflightNote(pre.cost)}`);
 }
 // The rows below are used only after the spawns, but read here, before the first: a row that cannot be
 // read stops the pass before it starts a worker rather than after, and still lets it record what the
@@ -7111,10 +7114,16 @@ async function resumeBaseFix({ wt, why, ended, clear }) {
   if (!wt) return fail(why ?? 'the base worktree is gone');
   const loginDir = loginDirOf({ key, login: bf.login });
   const login = loginOf(loginDir);
-  const signedOutWhy = signedOut(CTX, login);
+  // A try started on an OpenCode Go subscription (spawnBaseFix) resumes on that subscription's key file
+  // and model, whatever the repo codes on now, and needs no Claude sign-in, as resumeKilled's ticket does.
+  const go = bf.go ?? null;
+  const signedOutWhy = go ? null : signedOut(CTX, login);
   if (signedOutWhy) return fail(signedOutWhy);
-  const model = models.off ? '' : models[tierFor({ key })];
-  const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...loginVars(CTX, loginDir) };
+  const model = go ? bf.model ?? go.model : models.off ? '' : models[tierFor({ key })];
+  // On an endpoint model it resumes there or not at all: while its endpoint refuses a start, it waits.
+  const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model, { keyFile: go?.key_file ?? null }) : null;
+  if (endpointWhy) { sayWait('rerun', `${key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
+  const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}), ...loginVars(CTX, loginDir) };
   const pre = preflight(CTX,key, wt, workerEnv);
   // Refused at the usage limit: the try stays running, paused, and the batch holds, as a ticket's does.
   if (pre.limit) {
@@ -7140,7 +7149,7 @@ async function resumeBaseFix({ wt, why, ended, clear }) {
   bf = { ...bf, port, log_bytes: logBytes, idle_passes: 0, ...clear };
   q('set-batch', `base_fix=${JSON.stringify(bf)}`);
   flushQueue();
-  report.spawned.push(`${key} resumed — ${ended}; session ${sid} port=${port}${INHERITS ? '' : ` login=${login.name}`} (conflict fix try ${tryNo(bf)} of ${FIX_TRIES_MAX} on ${BASE}); ${preflightNote(pre.cost)}`);
+  report.spawned.push(`${key} resumed — ${ended}; session ${sid} port=${port}${go ? ` on ${go.label}` : INHERITS ? '' : ` login=${login.name}`} (conflict fix try ${tryNo(bf)} of ${FIX_TRIES_MAX} on ${BASE}); ${preflightNote(pre.cost)}`);
 }
 if (baseFixResume) await resumeBaseFix(baseFixResume);
 
@@ -7470,8 +7479,10 @@ const SPAWN_HANDLERS = {
     try { return { ok: true, up: DRY ? UQ.inFlight(UQ.readUploadQueue(), QUEUE_FILE, a.key) : UQ.claimForSpawn(QUEUE_FILE, a.key) }; } catch (e) { return { ok: false, why: e.message }; }
   },
   'read-repos': () => (readRepoFailures ??= refreshReadRepos()),
-  login: (a) => {
-    const pick = a.task ? taskPick(CTX) : repoLogin(CTX);
+  login: (a, s) => {
+    // A round that resumes at a later stage (handoff.mjs resumedStage) commits and pushes, so it asks as
+    // such work: on a Codex repo it starts on Claude, whatever that Codex login's state (startPick).
+    const pick = startPick(CTX, { ...a, later: resumedStage(s.t) != null });
     if (!pick) loginRefused.push(a.key);
     return pick;
   },

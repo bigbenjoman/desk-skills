@@ -94,6 +94,25 @@ export async function resumeKilled(ctx, t) {
   const fail = (why) => {
     markFailed(t.key, `${ended}, and could not be resumed: ${why}`, { sets: ['resume=null', 'port=null', 'spawn_failed=true'] });
   };
+  // A Codex build (start-login.mjs codexPick) left no session claude can take up, and codex exec keeps
+  // none to resume: it starts again at the next pass as a fresh Codex build on the repo's subscription,
+  // in its kept worktree, as one that waited does (codex-worker.mjs run), never as a Claude resume.
+  // `codex_restarts`, which a fresh start keeps, counts its kills toward the same §3b cap as a resume.
+  if (t.login?.codex) {
+    const kills = t.codex_restarts ?? 0;
+    const capped = usage || maint || boot || budget ? null : resumeRefusal({ ...t, resumes: kills }, t.resume_why ?? 'reboot or crash');
+    if (capped?.fail) return fail(capped.fail);
+    if (capped?.park) {
+      q('set', t.key, 'resume=null');
+      q('park', t.key, capped.park);
+      report.parked.push(`${t.key}: ${capped.park}`);
+      return undefined;
+    }
+    if (DRY) return undefined;
+    q('set', t.key, 'resume=null', 'resume_why=null', 'session_id=null', `codex_restarts=${kills + (usage || maint || boot || budget ? 0 : 1)}`);
+    sayWait('rerun', `${t.key}: ${ended}; a Codex build has no session to resume, so it starts again as a fresh Codex build on ${t.login.codex.label ?? `Codex ${t.login.codex.name}`} at the next pass`);
+    return undefined;
+  }
   // The row may have changed while it waited for a slot.
   const stop = usage || maint || boot || budget ? null : resumeRefusal(t, t.resume_why ?? 'reboot or crash');
   if (stop?.fail) return fail(stop.fail);

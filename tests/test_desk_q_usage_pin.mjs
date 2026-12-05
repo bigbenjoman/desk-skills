@@ -197,6 +197,41 @@ t('picking an off subscription is not saved, saying it is off', f.find((l) => l.
 t('and forewatt\'s row is unchanged', `${configText() === before} | ${subRow()} | ${setOf(f)}`, 'true | default | ○ default');
 S.done();
 
+// ---- DS-1274: a repo pinned to an OpenCode Go subscription: no Claude option is its ✓, and u puts the
+// Go pin back by its number. Its account is a Claude login's email, which must not read as that login.
+writeFileSync(env.DESK_SUBSCRIPTIONS, readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8').replace('`spare@example.test` | `off` |', '`spare@example.test` | `unused` |')
+  .replace('| `codex` | `codexmain` | `~/.codex` | `-` | `default` |\n', `$&| \`opencode-go\` | \`plus\` | \`${join(T, 'plus.key')}\` | \`-\` | \`unused\` |\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| \`plus\` | \`spare@example.test\` | \`Go Plus\` | \`opencode-go/kimi-k3.1-pro\` |\n\n`));
+writeFileSync(join(T, 'plus.key'), 'k-plus\n', { mode: 0o600 });
+const goN = JSON.parse((await import('node:child_process')).execFileSync(process.execPath, [join(BIN, 'desk-env.mjs'), 'subscription', 'list', '--json'], { encoding: 'utf8' }))
+  .subscriptions.find((x) => x.kind === 'opencode-go')?.n;
+(await import('node:child_process')).execFileSync(process.execPath, [join(BIN, 'desk-env.mjs'), 'subscription', 'set', 'acme__forewatt', 'coding', String(goN)]);
+t('DS-1274 forewatt\'s coding is pinned to the Go subscription', subRow(), 'opencode-go plus');
+S = await usage();
+await S.press('\r');
+f = S.frame();
+t('DS-1274 its dropdown marks no option ✓, Default or a Claude login', f.filter((l) => l.startsWith(' '.repeat(18) + '│') && l.includes('✓')).length, 0);
+await S.press('4');
+f = await S.until(saved);
+t('DS-1274 picking spare pins it there, saying u undoes', `${subRow()} | ${message(f)?.[0]}`, 'claude spare | ✓ forewatt is pinned to spare@example.test. Its next worker starts there. u undoes.');
+await S.press('u');
+f = await S.until((x) => !x.includes('Saving…') && x.some((l) => l.includes('again.')));
+t('DS-1274 u puts the Go pin back, by its number', `${subRow()} | ${f.includes(`forewatt is pinned to #${goN} plus again.`)}`, 'opencode-go plus | true');
+S.done();
+
+// ---- DS-1274: a hand-written Codex coding pin: no Claude option ✓, and no undo is promised, since
+// desk-env sets no coding pin to Codex (CODES_ON) and would refuse to put it back.
+writeFileSync(env.DESK_SUBSCRIPTIONS, configText().replace(/^\| `acme__forewatt` \|.*$/m, '| `acme__forewatt` | `codex codexmain` | `-` |'));
+t('DS-1274 forewatt\'s coding is pinned to Codex by hand', subRow(), 'codex codexmain');
+S = await usage();
+await S.press('\r');
+t('DS-1274 its dropdown marks no option ✓', S.frame().filter((l) => l.startsWith(' '.repeat(18) + '│') && l.includes('✓')).length, 0);
+await S.press('4');
+f = await S.until(saved);
+t('DS-1274 picking spare says there is no undo', `${subRow()} | ${/No undo: desk can't pin coding to #\d+ codexmain again\./.test(message(f)?.join(' ') ?? '')}`, 'claude spare | true');
+await S.press('u');
+t('DS-1274 and u has nothing to undo', S.frame().includes('Nothing to undo.'), true);
+S.done();
+
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} FAILED` : 'all desk-q Usage pin checks passed');
 process.exit(fails ? 1 : 0);

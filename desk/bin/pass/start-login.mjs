@@ -154,6 +154,22 @@ export const reviewPick = (ctx) => (ctx.repoSub?.go || ctx.repoSub?.codex ? ownP
 export const reviewOf = (ctx, pick) => (pick?.go || pick?.codex ? ownPick(ctx) : pick);
 export const reviewVars = (vars) => (vars?.AUTOPILOT_GO_KEY || vars?.AUTOPILOT_CODEX_HOME ? {} : vars);
 export const taskPick = (ctx) => (ctx.repoSub?.codex ? ownPick(ctx) : repoLogin(ctx));
+// The login a new session starts on (spawn-loop.mjs's `login` step): a Fable escalation try
+// (fix-tries.mjs escalationStep) on its fixed Claude model and effort as a review does (reviewPick), so
+// never on a Go repo's subscription model and key, which would run it on that model while it is counted
+// as Fable; other work that commits and pushes (`task`: a handoff, a fix try, or `later`, a round that
+// resumes at a later stage, which pass.mjs runs on Claude on a Codex repo) on taskPick, so an off,
+// signed-out or capped Codex login holds none of it; anything else on the repo's login.
+export const startPick = (ctx, { task = false, fable = false, later = false } = {}) => (fable ? reviewPick(ctx) : task || later ? taskPick(ctx) : repoLogin(ctx));
+// Why no cloud session may start for this repo, or null: one that codes on an OpenCode Go subscription
+// (`repoGo`, go-usage.mjs goStartGate) or a Codex one (`repoSub.codex`), since a cloud session is claude
+// on the pass's login, which would take the work off that subscription. Its cloud-eligible tickets run
+// here instead, where they start there.   -> { why } | null
+export function subscriptionCloudGap(repoSub, repoGo) {
+  if (repoGo) return { why: `this repo codes on ${subTitle(repoGo.sub)}, and no cloud session runs on OpenCode Go` };
+  const c = repoSub?.codex;
+  return c ? { why: `this repo codes on ${c.n ? subTitle(c) : `Codex ${c.name}`}, and no cloud session runs on Codex` } : null;
+}
 export function noLogin(ctx, why) {
   if (ctx.noLoginWhy) return;
   ctx.noLoginWhy = why;

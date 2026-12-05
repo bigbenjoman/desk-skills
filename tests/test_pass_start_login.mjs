@@ -9,6 +9,8 @@ import {
   reviewOf,
   reviewPick,
   reviewVars,
+  startPick,
+  subscriptionCloudGap,
   taskPick,
 } from '../desk/bin/pass/start-login.mjs';
 import { signInCommand } from '../desk/bin/logins.mjs';
@@ -188,6 +190,13 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
     `login=${j({ name: 'own', config_dir: '/own', email: 'ben@x.io', go: { n: 6, name: 'plus', key_file: '/keys/plus.key', model: 'opencode-go/kimi-k3.1-pro', label: '#6 Go Plus' } })}`);
   t('DS-1277 no Claude login is checked, and nothing stalls', `${checked.length} ${stalls.length}`, '0 0');
 
+  // DS-1274: a Fable escalation try runs on its fixed Claude model, so on the Go repo it starts on the
+  // pass's own login, with no Go model or key in its variables; other work starts on the subscription.
+  const fable = startPick(goCtx({}).ctx, { task: true, fable: true });
+  t('DS-1274 a Fable escalation try on a Go repo starts on the pass\'s own Claude login, no Go model or key', j([fable?.login === own, fable?.vars, fable?.go ?? null, fable?.row]), j([true, {}, null, 'login=null']));
+  t('DS-1274 a Fable escalation try waits for no Go limit', startPick(goCtx({ why: 'at its monthly limit until Dec 31 00:00', kind: 'limit' }).ctx, { task: true, fable: true })?.login === own, true);
+  t('DS-1274 any other fix try on a Go repo starts on the subscription', j(startPick(goCtx({}).ctx, { task: true })?.vars), j({ AUTOPILOT_MODEL: 'opencode-go/kimi-k3.1-pro', AUTOPILOT_GO_KEY: '/keys/plus.key' }));
+
   const full = goCtx({ why: 'at its monthly limit until Dec 31 00:00', kind: 'limit' });
   t('DS-1277 AC8 at its monthly limit no worker starts', repoLogin(full.ctx), null);
   t('DS-1277 AC8 the repo shows it waiting for that subscription\'s reset, once, as a wait not a stall', `${full.waits.length} ${full.waits[0]?.[0]} ${full.stalls.length}`, '1 usage-reset 0');
@@ -272,6 +281,16 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
   t('DS-1303 a review on a Codex-coding repo starts on the pass\'s own login', `${reviewPick(ctx)?.login === own} ${j(reviewPick(ctx)?.vars)}`, 'true {}');
   t('DS-1303 a pick on the Codex login reads as the pass\'s own for work that pushes', `${j(reviewOf(ctx, pick)?.vars)} ${j(reviewVars(pick.vars))}`, '{} {}');
   t('DS-1303 a base fix or other task on a Codex repo takes the pass\'s own login', `${taskPick(ctx)?.login === own} ${j(taskPick(ctx)?.vars)}`, 'true {}');
+  // DS-1274: a round resuming at a later stage runs on Claude on a Codex repo, so a signed-out Codex
+  // login does not hold it, while a fresh build still waits for that login.
+  const outLater = codexCtx({ pro: { state: 'signed out' } });
+  t('DS-1274 a later-stage round on a Codex repo starts on the pass\'s own login, the Codex login signed out', `${startPick(outLater.ctx, { later: true })?.login === own} ${outLater.stalls.length}`, 'true 0');
+  t('DS-1274 a fresh build there still starts nothing', startPick(outLater.ctx, {}), null);
+  // DS-1274: no cloud session runs on Codex or OpenCode Go, so those repos' cloud-eligible tickets run here.
+  t('DS-1274 a Codex-coding repo has a cloud gap naming its subscription', subscriptionCloudGap({ codex: { name: 'pro' } }, null)?.why, 'this repo codes on Codex pro, and no cloud session runs on Codex');
+  t('DS-1274 a numbered one is named by number and plan', /^this repo codes on #1 Codex.*, and no cloud session runs on Codex$/.test(subscriptionCloudGap({ codex: { ...pro, n: 1 } }, null)?.why ?? ''), true);
+  t('DS-1274 a Go-coding repo has its own', /no cloud session runs on OpenCode Go$/.test(subscriptionCloudGap({ go: {} }, { sub: { tool: 'opencode-go', name: 'plus', folder: '/k', dir: '/k', n: 6, plan: 'Go Plus', account: null, model: 'opencode-go/kimi-k3.1-pro' } })?.why ?? ''), true);
+  t('DS-1274 a Claude repo has none', subscriptionCloudGap({ login: own }, null), null);
   const preOut = preflight({ shOut: () => ({ out: '[preflight] DS-1\n[preflight] usage-limit: #1 Codex is at its usage limit\n  LIMIT  FAIL (x)' }), bin: '/b', main: '/m', models: {} }, 'DS-1', '/wt', {});
   t('DS-1303 a preflight reads the usage-limit line\'s reason', `${preOut.limit} ${preOut.limitWhy}`, 'true #1 Codex is at its usage limit');
   // A sign-out only the preflight saw waits for a sign-in, as one codexPick saw does: never a failure.

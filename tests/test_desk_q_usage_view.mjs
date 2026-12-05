@@ -703,6 +703,20 @@ const GO_FULL = { five_hour: { used: 100, resetsAt: at(24, 16, 20) }, seven_day:
 const goSegs = goRow(GO_FULL).segs;
 t('DS-1280 AC5 a Go window at 100% is amber, one under it green', `${goSegs.find(([s]) => s === '100%')?.[1]} ${goSegs.find(([s]) => s === '20%')?.[1]}`, '38;5;180 38;5;108');
 t('DS-1280 AC4 the Go row reads each window its use then its reset', cells(goRow(GO_FULL).line), three('100% 16:20', '20% Mon 06:00', '12% 23 Nov'));
+// DS-1274 (DS-1280): a worker on an OpenCode Go or Codex subscription is that subscription's, by its row's
+// record, never the Claude login spawn-worker.sh recorded for it, and a base fix try's Go record counts too.
+// The Go row's WORKERS cell reads it; a Codex row's stays blank, as desk keeps no Codex count.
+{
+  const sd = join(T, 'runs-state');
+  const goKey = join(T, 'runs-plus.key'), cx = join(T, 'runs-codex');
+  const run = (key, login) => ({ k: 'running', t: { key, state: 'running', ...(login ? { login } : {}) } });
+  const runs = [{ name: 'runs', stateDir: sd, q: { base: 'feat/x', base_fix: { running: 'sid', go: { key_file: goKey, label: '#6 Go Plus' } } }, baseFixLive: true,
+    rows: [run('G-1', { name: 'own', config_dir: null, go: { key_file: goKey } }), run('G-2', { name: 'own', config_dir: null, go: { key_file: goKey } }),
+      run('C-1', { name: 'own', config_dir: null, codex: { folder: cx } }), run('A-1', null)] }];
+  t('DS-1274 the Go row counts the Go workers and the base fix try on it', JSON.stringify(M.runningOn(runs, { dir: goKey }, { split: true, sub: { tool: 'opencode-go', dir: goKey } })), JSON.stringify({ local: 3, cloud: 0 }));
+  t('DS-1274 a Codex worker is its subscription\'s, by its record', M.runningOn(runs, { dir: cx }, { sub: { tool: 'codex', dir: cx } }), 1);
+  t('DS-1274 the Claude login counts none of them as its own', M.runningOn(runs, { configDir: null }), 1);
+}
 const picker = M.dropdownRows({ options: [{ value: 'kimi@example.test', label: 'kimi@example.test', plan: 'Pro', reading: MONTHLY }], at: null, now: FIXED }).map((r) => r.line);
 t('DS-1227 AC3 the picker names a monthly window Mth, never month', `${picker.some((l) => l.includes('5h 5% · Mth 14%'))} ${picker.some((l) => /month/i.test(l))}`, 'true false');
 
