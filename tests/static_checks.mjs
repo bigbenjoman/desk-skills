@@ -1,0 +1,164 @@
+#!/usr/bin/env node
+// The static stage: the deterministic checks that take seconds yet most often failed a pull request
+// its review had passed, 8 to 12 minutes in, inside a test shard. CI runs them in the plan job, before
+// any shard (.github/workflows/tests.yml), and they serve as a pre-push check (config §4 Pre-push
+// checks). Each reads files only, and prints one line per problem naming the file:
+//
+//   imports  the modules in IMPORT_FILES keep the import shape of tests/import_order.mjs
+//   size     each skill core and worker contract stage file is within its byte cap (tests/skill_size.mjs)
+//   split    each skill split keeps every heading, row and paragraph of the old file (tests/split_cases.mjs)
+//   prose    the skills and agents make no code reference the prose baseline does not hold, and the
+//            baseline holds no entry that matches none (tests/prose_check.mjs)
+//   causes   the pass puts no waiting line on report.waiting or report.waits but through a cause on
+//            desk/bin/pass/causes.mjs's list (DS-1192)
+//   dead     no module nothing imports or runs, and no export only the suites use, but those the
+//            dead-code baseline holds, and the baseline holds no entry that matches none (tests/dead_code.mjs)
+//
+//   node tests/static_checks.mjs [--only <check>[,<check>...]] [--root <dir>]
+//
+// A problem line is `<check>: <file>[:<line>]: <problem>`, and each failing check ends with a line on
+// how to fix it. Exit 1 on any problem, 2 on a usage error, 0 otherwise. --root reads the files of
+// another tree (tests/test_static_checks.mjs runs each check on fixtures that way).
+import { readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { deadCheck } from './dead_code.mjs';
+import { fileProblems } from './import_order.mjs';
+import {
+  CORE_CAPS,
+  UNSPLIT,
+  coreCapProblems,
+  loadSkills,
+  loadStages,
+  sizeProblems,
+  stageSizeProblems,
+} from './skill_size.mjs';
+import { SPLITS } from './split_cases.mjs';
+import { checkSplit } from './split_check.mjs';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+
+// ---- imports
+export const IMPORT_FILES = ['desk/bin/pass.mjs', 'desk/bin/desk-q.mjs', 'desk/bin/desk-q-model.mjs', 'desk/bin/needs-you.mjs', 'desk/bin/digest.mjs', 'desk/bin/undraft.mjs'];
+export const importsCheck = (root) => fileProblems(IMPORT_FILES, (f) => readFileSync(join(root, f), 'utf8'));
+
+// ---- size: each core within the cap unless on UNSPLIT, also with its generated regions as the code
+// renders them, each core CORE_CAPS names within its own, and each worker contract stage file within
+// the cap.
+export async function sizeCheck(root) {
+  const skills = loadSkills(join(root, 'skills'));
+  const { regenerate } = await import('./prose_facts.mjs');
+  const plain = sizeProblems(skills, UNSPLIT);
+  const rendered = sizeProblems(skills.map((s) => ({ ...s, core: regenerate(s.core).text })), UNSPLIT)
+    .filter((p) => !plain.some((q) => q.split(' ')[0] === p.split(' ')[0]))
+    .map((p) => `${p}, with its generated regions as the code renders them (node tests/prose_facts.mjs --write)`);
+  return [...plain, ...rendered, ...coreCapProblems(skills, CORE_CAPS), ...stageSizeProblems(loadStages(join(root, 'skills')))]
+    .map((p) => (p.startsWith('UNSPLIT') || p.startsWith('CORE_CAPS') ? `tests/skill_size.mjs: ${p}` : `skills/${p}`));
+}
+
+// ---- split: checkSplit on each case, its failed assertions as problems.
+export function splitCheck(root, splits = SPLITS) {
+  const out = [];
+  for (const c of splits) {
+    const dir = join(root, 'skills', c.skill), refs = join(dir, 'references');
+    const core = readFileSync(join(dir, 'SKILL.md'), 'utf8');
+    const refFiles = readdirSync(refs).filter((f) => f.endsWith('.md')).sort();
+    // A split of a reference file (the worker contract) went into reference files only.
+    const files = [...(c.fixture ? [] : ['SKILL.md']), ...c.files(core, refFiles)];
+    const read = (f) => (f === 'SKILL.md' ? core : readFileSync(join(refs, f), 'utf8'));
+    const before = readFileSync(join(root, `tests/fixtures/${c.fixture ?? `${c.skill}-before-split.md`}`), 'utf8');
+    const t = (name, got, want) => {
+      if (JSON.stringify(got) !== JSON.stringify(want)) out.push(`skills/${c.skill}: ${name}: ${JSON.stringify(got)} (want ${JSON.stringify(want)}; the rest of the split's checks are in tests/${c.suite})`);
+    };
+    checkSplit({ t, label: c.label, before, files, read, headings: c.headings, minRows: c.minRows, rewritten: c.rewritten, depth: c.depth, shared: c.shared });
+  }
+  return out;
+}
+
+// ---- prose: the files' findings against the baseline (prose_check.mjs gate). The check's own lines
+// name each file and line.
+export async function proseCheck(root, { files, baseline } = {}) {
+  const P = await import('./prose_check.mjs');
+  const { markdownFiles } = await import('./command_shapes.mjs');
+  const { DEFAULT_PATHS } = await import('./prose_scan.mjs');
+  const paths = files ?? markdownFiles(DEFAULT_PATHS.map((p) => join(root, p)));
+  const { fresh, stale } = P.gate(P.check(paths, { root }), baseline ?? P.readBaseline(join(root, 'tests/fixtures/prose_baseline.json')), files && paths.map((p) => relative(root, p)));
+  return [...fresh.map(P.report), ...stale.map(P.staleReport)];
+}
+
+// ---- causes: the pass's source, as { path under desk/bin: text }.
+export const passSource = (root) => {
+  const bin = join(root, 'desk/bin');
+  const files = ['pass.mjs', ...readdirSync(join(bin, 'pass')).filter((f) => f.endsWith('.mjs')).sort().map((f) => `pass/${f}`)];
+  return Object.fromEntries(files.map((f) => [f, readFileSync(join(bin, f), 'utf8')]));
+};
+const hitsIn = (src, re) => Object.entries(src).flatMap(([f, s]) => s.split('\n').map((l, i) => [f, i + 1, l]).filter(([, , l]) => re.test(l)));
+// A line put on either list other than by report.say: a push, by name or by a computed list, or the list
+// taken into a name of its own (an alias or a destructure) where a push would not read as report's.
+const BYPASS = /report\.(waiting|waits)\.(push|unshift|splice)\(|report\[[^\]]*'(waiting|waits)'[^\]]*\]\.(push|unshift|splice)\(|=\s*(?:s\.)?report\.(waiting|waits)\s*[;,)]|\{[^}]*\b(waiting|waits)\b[^}]*\}\s*=\s*(?:s\.)?report\b/;
+const NAMED = /\b(?:sayWait|waitOn)\((?:[\w.?]+, )?'([a-z-]+)'/g;
+// Fewer causes named than this means the scan has stopped reading the pass's waiting lines.
+export const MIN_NAMED = 41;
+export function causesProblems(src, causes) {
+  const at = (f, n) => `desk/bin/${f}:${n}`;
+  const named = hitsIn(src, /\b(?:sayWait|waitOn)\(/).flatMap(([f, n, l]) => [...l.matchAll(NAMED)].map((m) => [f, n, m[1]]));
+  return [
+    ...hitsIn(src, BYPASS).filter(([f]) => f !== 'pass/causes.mjs').map(([f, n]) => `${at(f, n)}: puts a line on report.waiting or report.waits other than by report.say`),
+    ...hitsIn(src, /\bsay\((?:[^,()]+, )?'(waiting|waits)'/).map(([f, n]) => `${at(f, n)}: says a waiting line through the list-only say(), which names no cause`),
+    ...hitsIn(src, /list: '(waiting|waits)'/).filter(([, , l]) => !/cause/.test(l)).map(([f, n]) => `${at(f, n)}: a waiting action written out by hand names no cause`),
+    ...named.filter(([, , c]) => !Object.hasOwn(causes, c)).map(([f, n, c]) => `${at(f, n)}: names the cause '${c}', which is not on desk/bin/pass/causes.mjs's list`),
+    ...(named.length < MIN_NAMED ? [`desk/bin/pass.mjs: the pass names ${named.length} causes where it says its waiting lines, fewer than ${MIN_NAMED}: the scan has stopped reading them`] : []),
+  ];
+}
+async function causesCheck(root) {
+  const { CAUSES } = await import('../desk/bin/pass/causes.mjs');
+  return causesProblems(passSource(root), CAUSES);
+}
+
+const CHECKS = {
+  imports: { run: importsCheck, fix: 'Each named import of two or more names lists one name per line with a trailing comma, the names and the statements in code-point order of the module path: `node tests/import_order.mjs --fix <file>` rewrites a file into that shape.' },
+  size: { run: sizeCheck, fix: 'Move text out of the core into a reference file the core names (tests/skill_size.mjs holds the caps).' },
+  split: { run: splitCheck, fix: 'A split moves text word for word; a heading, row or paragraph a later ticket rewrote is listed under its skill in tests/split_cases.mjs.' },
+  prose: { run: proseCheck, fix: 'Fix the reference, or keep it with "<!-- prose-ok: <reason> -->" (prose) or "# prose-ok: <reason>" (shell); delete a baseline entry that no longer matches: the baseline only shrinks.' },
+  causes: { run: causesCheck, fix: 'Say a waiting line through report.say (sayWait) with a cause on desk/bin/pass/causes.mjs\'s list, which picks the list it goes on (DS-1192).' },
+  dead: { run: deadCheck, fix: 'Delete the module or export, or give it a consumer outside the suites; delete a baseline entry that no longer matches: the baseline only shrinks.' },
+};
+
+// Every check named, run in order: [{ name, problems }]. A check that throws reports that as its problem.
+async function runChecks(names = Object.keys(CHECKS), root = ROOT) {
+  const out = [];
+  for (const name of names) {
+    let problems;
+    try { problems = await CHECKS[name].run(root); } catch (e) { problems = [`the check could not run: ${e.message}`]; }
+    out.push({ name, problems });
+  }
+  return out;
+}
+
+const isMain = () => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+};
+if (isMain()) {
+  const args = process.argv.slice(2);
+  const usage = (why) => { console.error(`static_checks.mjs: ${why}\nusage: node tests/static_checks.mjs [--only <check>[,<check>...]] [--root <dir>]; checks: ${Object.keys(CHECKS).join(', ')}`); process.exit(2); };
+  let names = Object.keys(CHECKS), root = ROOT;
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--only' && args[i + 1]) names = args[++i].split(',');
+    else if (args[i] === '--root' && args[i + 1]) root = args[++i];
+    else usage(`unknown argument ${args[i]}`);
+  }
+  const unknown = names.filter((n) => !Object.hasOwn(CHECKS, n));
+  if (unknown.length) usage(`no check is named ${unknown.join(', ')}`);
+  const t0 = Date.now();
+  const results = await runChecks(names, root);
+  const failed = results.filter((r) => r.problems.length);
+  for (const { name, problems } of failed) {
+    for (const p of problems) console.log(`${name}: ${p}`);
+    console.log(`${name}: ${CHECKS[name].fix}`);
+  }
+  const secs = ((Date.now() - t0) / 1000).toFixed(1);
+  console.log(failed.length
+    ? `static checks: ${failed.map((r) => `${r.name} (${r.problems.length})`).join(', ')} failed, in ${secs}s`
+    : `static checks: ${names.join(', ')} passed, in ${secs}s`);
+  process.exit(failed.length ? 1 : 0);
+}

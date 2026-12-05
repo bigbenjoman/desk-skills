@@ -123,12 +123,30 @@ export const pausedLoginMoveOn = (v) => String(v ?? '').trim() === 'on';
 // default's. Off unless the row is exactly `on`: the default's line counts those repos.
 export const HOME_PINNED_LINES_KEY = 'home-pinned-login-lines';
 export const homePinnedLinesOn = (v) => String(v ?? '').trim() === 'on';
-// The lock-priority lever: a base sync's or red-main repair's run (lock-priority.mjs) takes the head of
-// the lock queue and is never skipped after a long wait. `log` only records the would-reorder lines,
-// `on` acts. Anything else, and an unset row, reads as off.
+// The lock-priority lever: with it `on`, a base sync's or red-main repair's run (lock-priority.mjs) is
+// never skipped after a long wait. Anything else, and an unset row, reads as off. Where a repair goes
+// in the queue is lock-order's.
 export const LOCK_PRIORITY_KEY = 'lock-priority-repair';
 const LOCK_PRIORITY_MODES = Object.freeze(['off', 'log', 'on']);
 export const lockPriorityMode = (v) => { const s = String(v ?? '').trim(); return LOCK_PRIORITY_MODES.includes(s) ? s : 'off'; };
+// The lock queue's order (leases.mjs poolOrder): `fifo` serves arrival order; `fifo-repair-bounded`
+// serves a repair's run before the standing ones, except a standing run repairs have passed over
+// lock-repair-pass-limit times, or one waiting past lock-standing-wait-cap-min, which goes before every
+// repair; `shadow` serves arrival order and logs what the bounded order would serve. Anything else,
+// and an unset row, reads as fifo.
+export const LOCK_ORDER_KEY = 'lock-order';
+const LOCK_ORDER_MODES =Object.freeze(['fifo', 'shadow', 'fifo-repair-bounded']);
+export const lockOrderMode = (v) => { const s = String(v ?? '').trim(); return LOCK_ORDER_MODES.includes(s) ? s : 'fifo'; };
+export const LOCK_PASS_LIMIT_KEY = 'lock-repair-pass-limit';
+export const LOCK_PASS_LIMIT = 2;
+export const LOCK_STANDING_CAP_KEY = 'lock-standing-wait-cap-min';
+export const LOCK_STANDING_CAP_MIN = 120;
+// The durable-request lever: a lock request marked resumable keeps its place in the queue when its owner
+// exits, and a slot that frees for it is held for its resume for lock-handoff-min minutes. Off unless `on`.
+export const LOCK_DURABLE_KEY = 'lock-durable-requests';
+export const lockDurableOn = (v) => String(v ?? '').trim() === 'on';
+export const LOCK_HANDOFF_KEY = 'lock-handoff-min';
+export const LOCK_HANDOFF_MIN = 10;
 // Cloud cap: adjust from data (cloud-cap.mjs reads them). Here, as this file imports nothing: some
 // suites run it on its own.
 export const CLOUD_ADJUST_KEY = 'cloud-cap-adjust';
@@ -177,9 +195,20 @@ const BENCH_RULES = Object.freeze({
   [HOME_PINNED_LINES_KEY]: onOffRule(HOME_PINNED_LINES_KEY,
     'on gives each Claude login a repo is pinned to a usage line on desk-q\'s home; off when unset, so the default\'s line counts those repos'),
   'gh-call-log': onOffRule('gh-call-log',
-    'on sends every gh a process desk starts runs through the wrapper that logs it to the machine\'s GitHub call log (gh-calls.mjs); off when unset, so gh runs directly'),
+    'on has desk\'s gh wrapper log every gh a process desk starts runs to the machine\'s GitHub call log (gh-calls.mjs); off when unset, so those calls go unlogged'),
+  'github-mirror': onOffRule('github-mirror',
+    'on has the GitHub mirror service (mirror/mirror.mjs) keep every configured repo\'s open PRs on disk; off when unset, so the service stays idle and reads nothing'),
   [LOCK_PRIORITY_KEY]: { text: true, problem: (v) => (LOCK_PRIORITY_MODES.includes(v) ? null : `\`${LOCK_PRIORITY_KEY}\` is "${v}": want off, log or on`),
-    why: 'log records where a base sync or red-main repair waiting for a lock slot would go to the head of the queue; on moves it there (with lease-kinds slot=on) and never skips its wait; off when unset' },
+    why: 'on never skips the lock wait of a base sync or red-main repair; off when unset (log reads as off: where a repair goes in the queue is lock-order\'s)' },
+  [LOCK_ORDER_KEY]: { text: true, problem: (v) => (LOCK_ORDER_MODES.includes(v) ? null : `\`${LOCK_ORDER_KEY}\` is "${v}": want ${LOCK_ORDER_MODES.join(', ')}`),
+    why: `fifo-repair-bounded serves a base sync or red-main repair waiting for a lock slot before the standing runs, but not before one repairs passed over ${LOCK_PASS_LIMIT_KEY} times or one waiting over ${LOCK_STANDING_CAP_KEY} (with lease-kinds slot=on); shadow keeps arrival order and logs what it would serve; fifo when unset` },
+  [LOCK_PASS_LIMIT_KEY]: { ok: (n) => Number.isInteger(n) && n >= 1, want: 'a whole number of times, 1 or more',
+    why: `times repairs may be served before a standing lock run that waited longer before it goes ahead of every repair, with lock-order fifo-repair-bounded; ${LOCK_PASS_LIMIT} when unset` },
+  [LOCK_STANDING_CAP_KEY]: { ok: (n) => n > 0, want: 'a number of minutes over 0',
+    why: `minutes a standing lock run may wait before it goes ahead of every repair, with lock-order fifo-repair-bounded; ${LOCK_STANDING_CAP_MIN} when unset` },
+  [LOCK_DURABLE_KEY]: onOffRule(LOCK_DURABLE_KEY,
+    'on keeps a resumable lock request in the queue when its owner exits, and holds a freed slot for its resume (with lease-kinds slot=on); off when unset'),
+  [LOCK_HANDOFF_KEY]: { ok: (n) => n > 0, want: 'a number of minutes over 0', why: `minutes a slot freed for a resumable lock request waits for its resume before going to the next request; ${LOCK_HANDOFF_MIN} when unset` },
   // The WSL page-cache reclaim (vmmem-reclaim.mjs): off unless `on`, its gap and interval 3 GB and 5
   // minutes when unset.
   'vmmem-reclaim': onOffRule('vmmem-reclaim',
@@ -220,7 +249,7 @@ const BENCH_RULES = Object.freeze({
 // fails on one that is not).
 export const ON_OFF_KEYS = Object.freeze(Object.keys(BENCH_RULES).filter((k) => BENCH_RULES[k].onOff));
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
-const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh runs directly, unlogged']]);
+const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle']]);
 
 // ---- lease kinds ------------------------------------------------------------------------------
 // The lease broker's kinds (leases.mjs takes its list from here, as this file cannot import it) and

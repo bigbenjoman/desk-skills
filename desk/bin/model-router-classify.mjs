@@ -22,6 +22,11 @@
 //   { status: 'assessed', model, model_requested, question_version, projection_version, cached,
 //     complexity: { value, confidence? }, ambiguity: { value }, verifiability: { value } }
 // A send is charged against request_limit_per_day from the moment it is reserved, whatever its outcome.
+// The ledger is the provider account's, shared by every repo on this machine, and counts per UTC day:
+// a day's cap is the lowest limit any of its reservations was taken under, so raising the limit, a
+// renewed approval or a restart never resets a day already counted. A reservation names its
+// assessment, and while one is unresolved (sent with no outcome recorded, a crashed send included) that
+// assessment takes no other reservation, on that day or any later one.
 // Run by hand, `node model-router-classify.mjs <TICKET>` assesses that ticket's triage record and prints
 // the result.
 import { createHash, randomUUID } from 'node:crypto';
@@ -32,7 +37,7 @@ import { coverageOf, openUnknowns, readQueue, readTriage } from './batch-state.m
 import { loadProviders, providersPath, readKey } from './bench-endpoint.mjs';
 import { GO } from './bench-quota.mjs';
 import { SAFE_ID, expandHome, queueFile, stateDir } from './desk-env.mjs';
-import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
+import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
 import { usageDir } from './usage-pace.mjs';
 
 export const PROVIDER = GO;
@@ -42,7 +47,6 @@ export const MODEL = 'jev-1.14';
 export const PROJECTION_VERSION = 1;
 export const QUESTION_VERSION = 1;
 export const MAX_RESPONSE_BYTES = 16 * 1024;
-const DAY_MS = 86_400_000;
 const CACHE_MAX = 500;
 
 export const settingsPath = (dir = usageDir()) => join(dir, 'model-router.json');
@@ -52,7 +56,7 @@ export const auditPath = (dir = usageDir()) => join(dir, 'model-router-audit.jso
 
 export const SKIP = Object.freeze(['shadow_off', 'settings_invalid', 'approval_absent', 'approval_revoked', 'approval_mismatch',
   'deadline_unset', 'request_limit_unset', 'billing_unverified', 'overage_enabled', 'quota_shared', 'quota_unverified',
-  'key_unreadable', 'projection_invalid', 'no_reservation']);
+  'key_unreadable', 'projection_invalid', 'no_reservation', 'reservation_pending']);
 export const UNAVAILABLE = Object.freeze(['timeout', 'transport_error', 'redirect', 'http_refused', 'response_too_large', 'malformed_response',
   'approval_withdrawn']);
 
@@ -148,8 +152,9 @@ export function decode(text) {
 
 export const plain = (o) => o && typeof o === 'object' && !Array.isArray(o);
 export const only = (o, keys) => plain(o) && Object.keys(o).every((k) => keys.includes(k));
-// `router` is the recommendation policy, which model-router.mjs reads and checks on its own.
-const TOP = ['shadow', 'approval', 'key_file', 'deadline_ms', 'request_limit_per_day', 'billing', 'router'];
+// `router` is the recommendation policy, which model-router.mjs reads and checks on its own, and
+// `observe` the shadow observer's (model-router-observe.mjs).
+const TOP = ['shadow', 'approval', 'key_file', 'deadline_ms', 'request_limit_per_day', 'billing', 'router', 'observe'];
 const APPROVAL = ['provider', 'origin', 'projection_version', 'approved_at', 'revoked_at'];
 const BILLING = ['limits_verified', 'overage', 'shares_quota_with_workers'];
 const posInt = (n, max) => Number.isInteger(n) && n > 0 && n <= max;
@@ -207,39 +212,74 @@ function sharesWorkerKey(keyFile, key, dir) {
 
 // The ledger's text, '' when it does not exist yet, null when it exists and cannot be read.
 const ledgerText = (path) => { try { return readFileSync(path, 'utf8'); } catch (e) { return e.code === 'ENOENT' ? '' : null; } };
-// Reservations in the last day not given back.
-function chargedIn(text, now) {
-  const rows = text.split('\n').flatMap((l) => { try { return l ? [JSON.parse(l)] : []; } catch { return []; } });
-  const released = new Set(rows.filter((l) => l.released).map((l) => l.id));
-  return rows.filter((l) => l.reserved && !released.has(l.id) && now - Date.parse(l.at) < DAY_MS).length;
+// A JSONL text's object rows, a torn or foreign line skipped.
+export const rowsOf = (text) => text.split('\n').flatMap((l) => { try { const r = l ? JSON.parse(l) : null; return plain(r) ? [r] : []; } catch { return []; } });
+const msOf = (at) => (typeof at === 'string' ? Date.parse(at) : NaN);
+export const utcDay = (ms) => new Date(ms).toISOString().slice(0, 10);
+const dayStart = (ms) => Date.parse(`${utcDay(ms)}T00:00:00.000Z`);
+
+// Reservations sent with no outcome recorded, on any day.
+const unsettled = (rows) => {
+  const settled = new Set(rows.filter((r) => r.released || r.resolved).map((r) => r.id));
+  return rows.filter((r) => r.reserved && !settled.has(r.id));
+};
+
+// The ledger as it stands for `now`'s UTC day: reservations charged to it, the cap fixed for it (the
+// lowest limit among its reservations and `limit`), and whether `assessment` has a send unresolved,
+// whichever day it was reserved on.
+function dayOf(text, now, limit, assessment) {
+  const rows = rowsOf(text);
+  const day = utcDay(now);
+  const released = new Set(rows.filter((r) => r.released).map((r) => r.id));
+  const today = rows.filter((r) => r.reserved && Number.isFinite(msOf(r.at)) && utcDay(msOf(r.at)) === day);
+  const cap = Math.min(limit, ...today.map((r) => r.limit).filter((n) => Number.isInteger(n) && n > 0));
+  return {
+    charged: today.filter((r) => !released.has(r.id)).length,
+    cap,
+    pending: !!assessment && unsettled(rows).some((r) => r.assessment === assessment),
+  };
 }
 // One row, on a line of its own even after a torn append.
 const appendRow = (path, text, row) => appendFileSync(path, `${text && !text.endsWith('\n') ? '\n' : ''}${JSON.stringify(row)}\n`);
 
-// A send's place against the limit, taken under the ledger's lock.
-//   -> its id | null when none is left or the ledger cannot be read
-export function reserve(limit, dir = usageDir(), now = Date.now()) {
+// A send's place against the day's cap, taken under the ledger's lock, for `assessment` (its key).
+//   -> { id } | { skip: 'no_reservation' } when none is left or the ledger cannot be read
+//              | { skip: 'reservation_pending' } when that assessment already has a send unresolved
+export function reserve(limit, dir = usageDir(), now = Date.now(), { assessment = null } = {}) {
   mkdirSync(dir, { recursive: true });
   const path = ledgerPath(dir);
   return withDirLock(`${path}.lock`, () => {
     const text = ledgerText(path);
-    if (text === null || chargedIn(text, now) >= limit) return null;
+    if (text === null) return { skip: 'no_reservation' };
+    const d = dayOf(text, now, limit, assessment);
+    if (d.pending) return { skip: 'reservation_pending' };
+    if (d.charged >= d.cap) return { skip: 'no_reservation' };
     const id = randomUUID();
-    appendRow(path, text, { at: new Date(now).toISOString(), id, reserved: true });
-    return id;
+    appendRow(path, text, { at: new Date(now).toISOString(), id, reserved: true, limit, ...(assessment ? { assessment } : {}) });
+    return { id };
   });
 }
 
-// Whether the reservations held, this one included, still fit a limit read since it was taken.
-function withinLimit(limit, dir, now) {
+// Whether reservation `id` is charged to `now`'s UTC day, and that day's reservations still fit a limit
+// read since it was taken. One taken just before midnight counts against no day it is sent on after.
+function withinLimit(id, limit, dir, now) {
   const text = ledgerText(ledgerPath(dir));
-  return text !== null && chargedIn(text, now) <= limit;
+  if (text === null) return false;
+  const mine = rowsOf(text).find((r) => r.reserved && r.id === id);
+  if (!mine || !Number.isFinite(msOf(mine.at)) || utcDay(msOf(mine.at)) !== utcDay(now)) return false;
+  const d = dayOf(text, now, limit, null);
+  return d.charged <= d.cap;
 }
 
 // Gives back a reservation whose request was never sent.
 export function release(id, dir = usageDir()) {
   const path = ledgerPath(dir);
   withDirLock(`${path}.lock`, () => appendRow(path, ledgerText(path) ?? '', { at: new Date().toISOString(), id, released: true }));
+}
+// Records that a sent reservation has its outcome; it stays charged.
+function settle(id, dir) {
+  const path = ledgerPath(dir);
+  try { withDirLock(`${path}.lock`, () => appendRow(path, ledgerText(path) ?? '', { at: new Date().toISOString(), id, resolved: true })); } catch { /* stays pending */ }
 }
 
 function readCache(dir) {
@@ -259,8 +299,43 @@ export function audit(result, dir = usageDir(), extra = {}) {
     ...(Number.isInteger(extra.http) ? { http: extra.http } : {}), ...(result.model ? { model: result.model } : {}),
     ...(result.status === 'assessed' ? { cached: result.cached } : {}),
     projection_version: PROJECTION_VERSION, question_version: QUESTION_VERSION };
-  try { mkdirSync(dir, { recursive: true }); appendFileSync(auditPath(dir), `${JSON.stringify(line)}\n`); } catch { /* audit is best effort */ }
+  try {
+    mkdirSync(dir, { recursive: true });
+    withDirLock(`${auditPath(dir)}.lock`, () => appendFileSync(auditPath(dir), `${JSON.stringify(line)}\n`));
+  } catch { /* audit is best effort */ }
   return line;
+}
+
+// Rewrites a JSONL file under its lock with only the rows `keep` accepts.  -> how many were removed
+export function keepLines(path, keep) {
+  if (!existsSync(path)) return 0;
+  return withDirLock(`${path}.lock`, () => {
+    const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean);
+    const kept = lines.filter((l) => { try { return keep(JSON.parse(l)); } catch { return false; } });
+    if (kept.length !== lines.length) writeTextAtomic(path, kept.length ? `${kept.join('\n')}\n` : '');
+    return lines.length - kept.length;
+  });
+}
+
+// Removes cache entries cached before `cutoff` (or with no time) and audit lines written before it, and
+// ledger rows older than both `cutoff` and the start of `now`'s UTC day, so every reservation that
+// counts today stays enforceable, keeping any unresolved reservation whatever its age.  -> { cache, audit, ledger }: how many of each were removed
+export function prune(cutoff, dir = usageDir(), now = Date.now()) {
+  const out = { cache: 0, audit: 0, ledger: 0 };
+  if (existsSync(cachePath(dir))) {
+    withDirLock(`${cachePath(dir)}.lock`, () => {
+      const entries = Object.entries(readCache(dir));
+      const kept = entries.filter(([, v]) => msOf(v?.cached_at) >= cutoff);
+      out.cache = entries.length - kept.length;
+      if (out.cache) writeJsonAtomic(cachePath(dir), { entries: Object.fromEntries(kept) });
+    });
+  }
+  out.audit = keepLines(auditPath(dir), (l) => msOf(l?.at) >= cutoff);
+  const floor = Math.min(cutoff, dayStart(now));
+  const text = ledgerText(ledgerPath(dir));
+  const pending = new Set(text ? unsettled(rowsOf(text)).filter((r) => r.assessment).map((r) => r.id) : []);
+  out.ledger = keepLines(ledgerPath(dir), (r) => msOf(r?.at) >= floor || (r?.reserved && pending.has(r.id)));
+  return out;
 }
 
 class Unavailable extends Error { constructor(reason, http) { super(reason); this.reason = reason; this.http = http; } }
@@ -309,32 +384,38 @@ async function send(body, key, deadlineMs, fetchImpl) {
 }
 
 // One assessment of a triage record.  -> a typed result (above); every path writes one audit line.
-//   opts: ticket (the record's queue entry), dir (the usage dir), fetch (the transport), now
-export async function assess(record, { ticket, dir = usageDir(), fetch: fetchImpl = globalThis.fetch, now = Date.now } = {}) {
+//   opts: ticket (the record's queue entry), and assessProjection's
+export const assess = (record, { ticket, ...opts } = {}) => assessProjection(project(record, ticket), opts);
+
+// One assessment of a projection already made.  -> a typed result (above); every path writes one audit line.
+//   opts: key (the assessment's key, which its cache entry and reservation carry; the request body's hash
+//   when absent), dir (the usage dir), fetch (the transport), now
+export async function assessProjection(state, { key = null, dir = usageDir(), fetch: fetchImpl = globalThis.fetch, now = Date.now } = {}) {
   const done = (result, extra) => { audit(result, dir, extra); return result; };
   const skip = (reason) => done({ status: 'skipped', reason });
   const first = authorise(dir);
   if (first.skip) return skip(first.skip);
-  const state = project(record, ticket);
   if (!validProjection(state)) return skip('projection_invalid');
   const body = requestBody(state);
-  const cacheKey = createHash('sha256').update(body).digest('hex');
+  const cacheKey = key ?? createHash('sha256').update(body).digest('hex');
   const hit = readCache(dir)[cacheKey];
-  if (hit) return done({ status: 'assessed', ...hit, cached: true });
-  const id = reserve(first.settings.request_limit_per_day, dir, now());
-  if (!id) return skip('no_reservation');
+  if (hit) { const { cached_at: _at, ...answers } = hit; return done({ status: 'assessed', ...answers, cached: true }); }
+  const r = reserve(first.settings.request_limit_per_day, dir, now(), { assessment: cacheKey });
+  if (r.skip) return skip(r.skip);
   const before = authorise(dir);
-  if (before.skip) { release(id, dir); return skip(before.skip); }
-  if (!withinLimit(before.settings.request_limit_per_day, dir, now())) { release(id, dir); return skip('no_reservation'); }
+  if (before.skip) { release(r.id, dir); return skip(before.skip); }
+  if (!withinLimit(r.id, before.settings.request_limit_per_day, dir, now())) { release(r.id, dir); return skip('no_reservation'); }
   let text;
   try { text = await send(body, before.key, before.settings.deadline_ms, fetchImpl); } catch (e) {
     if (!(e instanceof Unavailable)) throw e;
+    settle(r.id, dir);
     return done({ status: 'unavailable', reason: e.reason }, { http: e.http });
   }
+  settle(r.id, dir);
   if (authorise(dir).skip) return done({ status: 'unavailable', reason: 'approval_withdrawn' });
   const answers = decode(text);
   if (!answers) return done({ status: 'unavailable', reason: 'malformed_response' });
-  writeCache(dir, cacheKey, answers);
+  writeCache(dir, cacheKey, { ...answers, cached_at: new Date(now()).toISOString() });
   return done({ status: 'assessed', ...answers, cached: false });
 }
 

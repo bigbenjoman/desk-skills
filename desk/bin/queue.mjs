@@ -9,7 +9,7 @@
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, copyFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { isHeld, STOPPED_PREFIX, stoppedHold, capacityHold, capacityText, bareHold, bareHoldText, heldBehindOf, holdsAmong, dateHeld, badLabelText, spinePark, planPark, childDone, leftPark, LEFT_PREFIX, waitingOnMerge, waitingOnPark, lanePark, designPark, sizePark, triagePark, labelPark, personStepPark, personInputPark, blockerHold, triageGate, needsSession, neverStep, EXIT, crashShowsPerson, readQueue, readTriage, openQuestion, prStatusOf, checksRerun, failedWhy, ownPr, shippedSet, keyPattern, doneOnPr, mergedCurrent, UNTIL_PREFIX, untilHeld, untilWords } from './batch-state.mjs';
+import { isHeld, STOPPED_PREFIX, stoppedHold, capacityHold, capacityText, bareHold, bareHoldText, heldBehindOf, holdsAmong, dateHeld, badLabelText, spinePark, planPark, childDone, leftPark, LEFT_PREFIX, waitingOnMerge, waitingOnPark, lanePark, designPark, sizePark, triagePark, labelPark, personStepPark, personInputPark, blockerHold, triageGate, needsSession, neverStep, EXIT, crashShowsPerson, readQueue, readTriage, openQuestion, prStatusOf, checksRerun, failedWhy, ownPr, shippedSet, keyPattern, doneOnPr, mergedCurrent, stepLabel, UNTIL_PREFIX, untilHeld, untilWords } from './batch-state.mjs';
 import { parseUntil, describeUntil, UNTIL_FORMS } from './hold-until.mjs';
 import { saveAnswer, collectAnswers } from './briefing.mjs';
 import { handoffTarget, openPrOf, fetchPrHead, repointToPr, requeueStage, writeHandback, workerHeadRecord } from './handoff.mjs';
@@ -23,13 +23,13 @@ import { LIVE_MS, beatFile, parseNext } from './borrow.mjs';
 import { markRearmed } from './loop-tick.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { queueFile, stateDir, wakeMergeDriver, skillsDir, concurrencyLimits, SAFE_ID, BRANCH_NAME, PRODUCTION_BRANCH, configValue, configValues, repoRoot, rotateRound, sessionDefaultMode, DONTASK_WARNING,
-  ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf, deskHome } from './desk-env.mjs';
+  ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, classPerm, classKey, standingAnswer, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf, deskHome } from './desk-env.mjs';
 import { placement, featureRole, runsText, handOver } from './cloud-worker.mjs';
 import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './dir-lock.mjs';
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
 import { logMarkersOf, recordSessionStop } from './stop-row.mjs';
 import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs, recordedPr, mergedPrs } from './queue-store.mjs';
-import { gapsOnOpenPr, stuckAtHead, stuckFindings } from './fix-tries.mjs';
+import { gapsOnOpenPr, reviewOnlyRefusal, stuckAtHead, stuckFindings } from './fix-tries.mjs';
 import { gapsRoute } from './accept-gaps.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 import { execGit, REMOTE_GIT_MS } from './remote-git.mjs';
@@ -40,7 +40,7 @@ import { LEDGER_BY_ENV, queueDifference, ledgerOn, ledgerTarget } from './queue-
 import { addAsk } from './asks.mjs';
 import { isSha, append as ledgerAppend } from './ticket-ledger.mjs';
 import { closeTicket, stuckEvent } from './stuck-time.mjs';
-import { newPark, parkArgs, FINISHED, unfinished, toFront, layOrder, applySet, applySetBatch, holdForCapacity, releaseCapacity, CAPACITY_USAGE, LOCK_WAIT_MS } from './queue-writer.mjs';
+import { newPark, parkArgs, FINISHED, unfinished, toFront, layOrder, applySet, applySetBatch, holdForCapacity, releaseCapacity, CAPACITY_USAGE, LOCK_WAIT_MS, expediteLabel, toExpedited, expeditedFirst } from './queue-writer.mjs';
 import { followOnPending, postMergeUnmade, workerMarkers, lastStage, logStage, settleSteps, unreadableFollowOn } from './harvest.mjs';
 import { workerCalls, appendDecisions, noteLine, appendNotes } from './decisions.mjs';
 import { workerFindings, addFindings, unreadableNote } from './findings-log.mjs';
@@ -50,6 +50,7 @@ import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBa
 import { assignPin } from './levers-auto.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { QUEUE_COMMANDS, unknownQueueCommand } from './queue-commands.mjs';
+import { tapWaiting, shownOf, logTaken } from './standing.mjs';
 import { coveredPark } from './covered.mjs';
 
 crashShowsPerson((e) => console.error(`queue: ${e?.message ?? e}`));
@@ -573,6 +574,9 @@ function requeue(q, key, { handedBack = false, fresh = false } = {}) {
   // One adopted with its ticket (--filed, or a ticket key) takes fix and review tries on its PR's branch
   // like any batch PR (desk-env.mjs adoptedTicketless).
   if (adoptedTicketless(t)) throw new Error(`${key} is PR #${t.result?.pr ?? '?'}, adopted with no ticket, so no worker takes it: undraft it, review it or fix its checks on the PR itself, and the merge driver merges it once it is green`);
+  // A PR is reviewed once per head: a review-only try at a head with a verdict recorded, or an adopted PR's second there, is refused.
+  const reviewRefused = reviewOnlyRefusal(t);
+  if (reviewRefused) throw new Error(`${key}'s review-only try is refused: ${reviewRefused}. To send it a worker for other work, queue.mjs set ${key} fix=null first`);
   if (!t.adopted && !['A', 'B', 'D', 'E'].includes(t.lane)) throw new Error(`${key} is lane ${t.lane ?? '?'}, and only lanes A, B and E, and D with its canvas saved, go to a headless worker. Only if the user rules the lane wrong: queue.mjs set ${key} lane=<A, B or E>, then requeue`);
   // A standard-model worker that failed, or was stopped as stalled, comes back one step stronger
   // (config §3b Worker models). A park with a question keeps its model, and so does a ticket whose
@@ -1001,9 +1005,14 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
     ...(placed.where === 'cloud' ? { cloud_ok: true } : {}),
     added_at: new Date().toISOString(),
   };
+  // A ticket carrying config §3b "Expedite label" goes first in the spawn order (queue-writer.mjs
+  // toExpedited), and the pass may start it in one slot above the batch's own number (pass/eligibility.mjs).
+  const label = expediteLabel(configValue('expedite-label'));
+  const expedite = label && stepLabel(r.labels, [label]) ? `; ${toExpedited(q, key)}` : '';
   const merges = mergeAfter.length ? `; merges only once ${mergeAfter.join(', ')} ${mergeAfter.length === 1 ? 'is' : 'are'} Done` : '';
+  // `runs:` stays last: intake.mjs runsOf reads it from the end of this line.
   const runs = location === 'cloud' ? `; ${runsText(placed)}` : '';
-  return `${park && holds.length ? `${park}; then held behind ${holds.join(', ')}` : holds.length ? `held behind ${holds.join(', ')}` : park ?? `triaged${unknowns ? `, ${unknowns} question(s) open` : ''}`}${merges}${runs}`;
+  return `${park && holds.length ? `${park}; then held behind ${holds.join(', ')}` : holds.length ? `held behind ${holds.join(', ')}` : park ?? `triaged${unknowns ? `, ${unknowns} question(s) open` : ''}`}${merges}${expedite}${runs}`;
 }
 
 // The holds each lane, size or design park in `q` with no held_by should carry beside its park: its
@@ -1214,6 +1223,10 @@ function transfer(q, key, to, { sibling = false, handOver = false } = {}) {
   // `sibling` marks a child of another epic placed here on purpose (batches.mjs belongsElsewhere).
   tq.tickets[key].moved_from = { batch: from.name ?? null, base: baseOf(q), at: new Date().toISOString(), ...(sibling ? { sibling: true } : {}) };
   if (handOver) tq.supervised = true;
+  // An epic whose plan waits on the person notes where its child went: the supervisor's next plan tick
+  // discards the batch once no unfinished child is left (epic-plan.mjs actOnPlan), naming these.
+  const epicRow = q.epic && q.epic !== key ? q.tickets[q.epic] : null;
+  if (planPark(epicRow)) epicRow.moved_out = [...(Array.isArray(epicRow.moved_out) ? epicRow.moved_out : []), { key, to: batchWord(dest), base: dest.base, at: tq.tickets[key].moved_from.at }];
   // In both queues for an instant rather than in neither: a crash between the writes leaves it in two,
   // which batchHolding refuses naming both.
   writeQueue(dest.queue, tq);
@@ -1224,7 +1237,7 @@ function transfer(q, key, to, { sibling = false, handOver = false } = {}) {
 
 const [, , cmd, ...args] = process.argv;
 
-const WRITES = ['init', 'add', 'adopt', 'takeover', 'admit', 'hold', 'set', 'local', 'set-batch', 'park', 'clears-when', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'order', 'drop', 'merged', 'transfer', 'finish', 'withdraw'];
+const WRITES = ['init', 'add', 'adopt', 'takeover', 'admit', 'hold', 'set', 'local', 'set-batch', 'tap-merge', 'approve-batch', 'park', 'clears-when', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'order', 'drop', 'merged', 'transfer', 'finish', 'withdraw'];
 
 try {
 if (!Object.hasOwn(QUEUE_COMMANDS, cmd ?? '')) throw new Error(unknownQueueCommand(cmd));
@@ -1783,10 +1796,11 @@ switch (cmd) {
     const repo = ghRepo();
     const lines = [`${key} approved: the spine is done`];
     let needsPerson = false;
-    if (permission('pr-ready') === 'yes') {
+    if (classPerm('undraft') === 'yes') {
       try {
         execFileSync('gh', ['pr', 'ready', String(pr), '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
         wakeMergeDriver(stateDir());
+        try { logTaken(stateDir(), 'undraft', standingAnswer('undraft'), { what: `undrafted spine ${key}'s PR #${pr}`, ticket: key, pr }); } catch { /* the log never undoes the undraft */ }
         lines.push(`PR #${pr} is ready for review`);
       } catch (e) {
         needsPerson = true;
@@ -1794,7 +1808,7 @@ switch (cmd) {
       }
     } else {
       needsPerson = true;
-      lines.push(`config §3 ${permissionKey('pr-ready')} is "${permission('pr-ready')}": undraft PR #${pr} yourself (gh pr ready ${pr} --repo ${repo})`);
+      lines.push(`config §3 ${classKey('undraft')} is "${classPerm('undraft')}": undraft PR #${pr} yourself (gh pr ready ${pr} --repo ${repo})`);
     }
     const merger = spineMerger(q);
     if (merger.driver) {
@@ -1834,6 +1848,42 @@ switch (cmd) {
     break;
   }
 
+  // The merge driver, for a green PR the batch's tap approval does not cover at its head (standing.mjs):
+  // kept in `merge_tap` until the person approves, so needs-you shows the batch's PRs as one item. A
+  // PR whose head moved is kept at its new head; another target starts the list again.
+  case 'tap-merge': {
+    const [pr, sha, target] = args;
+    if (!/^\d+$/.test(pr ?? '') || !/^[0-9a-f]{40}$/i.test(sha ?? '') || !target) throw new Error('usage: queue.mjs tap-merge <PR> <40-hex head sha> <target branch>');
+    const was = q.merge_tap?.target === target ? q.merge_tap : null;
+    if (was?.heads?.[pr] === sha) { console.log(`#${pr} already waits for the batch's tap at ${sha.slice(0, 9)}`); break; }
+    q.merge_tap = { since: was?.since ?? new Date().toISOString(), batch: q.batch ?? null, target, heads: { ...(was?.heads ?? {}), [pr]: sha } };
+    save(q);
+    console.log(`#${pr} waits for the batch's tap at ${sha.slice(0, 9)} into ${target}`);
+    break;
+  }
+
+  // The person's one tap (needs-you.mjs approve-batch): approved.merge pins the batch, the target and
+  // each PR's head `merge_tap` holds, kept beside heads approved before for the same target. With
+  // --shown, the approval is refused unless `merge_tap` still holds exactly what the item showed
+  // (standing.mjs shownOf), so a PR added since is never approved unseen.
+  case 'approve-batch': {
+    const at = args.indexOf('--shown');
+    const shown = at >= 0 ? args[at + 1] : null;
+    if (!shown) throw new Error('usage: queue.mjs approve-batch --shown <target>:<pr>@<sha>,… (what the person was shown)');
+    const tap = q.merge_tap;
+    const waiting = tapWaiting(q);
+    if (!tap?.target || !waiting.length) throw new Error('no PR of this batch is waiting for a tap to merge');
+    const now = shownOf(tap.target, waiting);
+    if (shown !== now) throw new Error(`the batch's PRs changed since they were shown (shown ${shown}, now ${now}): list them again and approve what is shown then`);
+    const prev = q.approved?.merge && typeof q.approved.merge === 'object' && q.approved.merge.target === tap.target ? q.approved.merge.heads ?? {} : {};
+    q.approved = { ...(q.approved ?? {}), merge: { batch: q.batch ?? null, target: tap.target, heads: { ...prev, ...Object.fromEntries(waiting.map((h) => [String(h.pr), h.sha])) }, at: new Date().toISOString(), by: 'tap' } };
+    q.merge_tap = null;
+    save(q);
+    wakeMergeDriver();
+    console.log(`approved to merge into ${tap.target}, each at the head shown: ${waiting.map((h) => `#${h.pr} at ${h.sha.slice(0, 9)}`).join(', ')}; a PR whose head moves after this is asked again`);
+    break;
+  }
+
   // pass.mjs spawns eligible tickets in `.tickets` key order, so a released chain head has to move
   // to the front or it waits behind every independent ticket. A ticket the user placed stays put. With
   // --placed (the user's own --front) it is placed from then on, so the pass's re-sort leaves it there.
@@ -1864,9 +1914,16 @@ switch (cmd) {
     reorder(q, [...rest.slice(0, n - 1), key, ...rest.slice(n - 1)]);
     t.placed = true;
     delete t.placed_move;
+    // Moving an expedited ticket is the user's own call on it, so its place stands: it is no longer
+    // expedited, and goes neither first nor into an extra slot (config §3b Expedite label).
+    // Every other expedited ticket stays ahead of it.
+    const wasExpedited = !!t.expedited;
+    delete t.expedited;
+    expeditedFirst(q);
+    const at = unfinished(q).indexOf(key) + 1;
     t.updated_at = new Date().toISOString();
     save(q);
-    console.log(`${key} moved to position ${n} of ${order.length} in the spawn order and marked placed: front and requeue leave it there`);
+    console.log(`${key} moved to position ${at} of ${order.length} in the spawn order and marked placed: front and requeue leave it there${wasExpedited ? '; it is no longer expedited' : ''}${at !== n ? ` (not ${n}: the expedited tickets go first)` : ''}`);
     break;
   }
 
@@ -1922,6 +1979,8 @@ switch (cmd) {
     }
     const first = t.merged_at == null;
     t.merged_at ??= new Date(when).toISOString();
+    // A merged PR no longer waits on anyone: its held-green record (merge-driver.sh held_green) goes.
+    if (t.hold_green) t.hold_green = null;
     // A call naming no PR (the pass's own, finding the PR merged) never replaces a merge already recorded:
     // it would wipe who merged which PR at which head, as merged_at keeps the first merge time.
     if (pr != null || t.merge == null) {
@@ -2187,7 +2246,9 @@ function tableRows(q, { stages = true, asks = {} } = {}) {
     // A tier raised by a requeue shows until the ticket finishes, so the change is visible.
     const modelNote = t.model_note && ['triaged', 'running'].includes(t.state) ? `  (${t.model_note})` : '';
     const followNote = t.follow_on_unreadable ? `  ${unreadableFollowOn(t.follow_on_unreadable.raw)}` : '';
-    out.push({ key: t.key, label, tail: `${tail}${modelNote}${followNote}` });
+    // An expedited ticket (config §3b Expedite label) says so until it finishes.
+    const expediteNote = t.expedited && !FINISHED.includes(t.state) ? '  expedited' : '';
+    out.push({ key: t.key, label, tail: `${tail}${expediteNote}${modelNote}${followNote}` });
   }
   const parked = rows.filter((t) => t.state === 'parked' && !capacityHold(t) && !(isHeld(t) && (waitingOnMerge(q, t) || waitingOnPark(q, t)))).length;
   return { head, rows: out, parked };

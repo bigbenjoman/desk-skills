@@ -35,8 +35,9 @@
 //     (question-arms.mjs), an idle tick included;
 //   - once every batch has run, starts the repo's one merge driver (merge-driver.sh --all-batches) when a
 //     batch's pass left tickets to merge (where §3 autopilot-merge and pr-merge-green are both `yes`, or
-//     the batch's `approved.merge` is true where they are `yes` or `ask`: the driver reads it itself)
-//     and no driver holds the repo's lock, the standing batch's <state>/merge-driver/repo.lock.d (a batch's
+//     the batch's `approved.merge` is true where they are `yes` or `ask`: the driver reads it itself),
+//     or, under §3's own grant, the standing batch has a desk PR no ticket owns or §4 Dependabot merge
+//     admits a bump, with or without tickets, and no driver holds the repo's lock, the standing batch's <state>/merge-driver/repo.lock.d (a batch's
 //     own <state>/merge-driver.lock.d is a session's driver of that batch, which it leaves), its output in that batch's
 //     <state>/merge-driver.log. A running driver logs nothing; once the one it started has stopped, the
 //     next tick logs why from that log (and keeps it in the standing batch's supervisor.json), and after
@@ -116,6 +117,7 @@ import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting } from './
 import { admitCandidatesOn, slotCandidatesOn, CANDIDATES_EVERY_MS } from './candidates.mjs';
 import { actOnPlan } from './epic-plan.mjs';
 import { readCloseouts } from './closeout.mjs';
+import { admits } from './dependabot.mjs';
 import { postMergeDue } from './post-merge.mjs';
 import {
   STANDING_ROW,
@@ -128,7 +130,7 @@ import { outAt, pushClaim } from './needs-you.mjs';
 import { pushList } from './needs-you-contract.mjs';
 import { baseFixLive } from './desk-q-audit.mjs';
 import { auditEnded } from './levers-audit.mjs';
-import { readInstalled, oldCode, lockVersion, AGENTS, plistPath, unitDir, unitPath, readUnit, restartDriver, installedInterval, DEFAULT_PASS_INTERVAL_S } from './installed.mjs';
+import { readInstalled, oldCode, lockVersion, plistPath, unitDir, unitPath, readUnit, restartDriver, installedInterval, DEFAULT_PASS_INTERVAL_S, loadLaunchd, unitQuote } from './installed.mjs';
 import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, platform, runBySetting } from './run-by.mjs';
 import { notify as show } from './notify.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
@@ -170,24 +172,7 @@ const domain = launchdDomain;
 const launchctl = (...args) => spawnSync('launchctl', args, { encoding: 'utf8' });
 const loaded = supervisorLoaded;
 
-const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-function plistValue(v, pad) {
-  if (typeof v === 'boolean') return `${pad}<${v}/>`;
-  if (typeof v === 'number') return `${pad}<integer>${v}</integer>`;
-  if (Array.isArray(v)) return `${pad}<array>\n${v.map((x) => plistValue(x, `${pad}\t`)).join('\n')}\n${pad}</array>`;
-  if (v && typeof v === 'object') {
-    const rows = Object.entries(v).map(([k, x]) => `${pad}\t<key>${xml(k)}</key>\n${plistValue(x, `${pad}\t`)}`);
-    return `${pad}<dict>\n${rows.join('\n')}\n${pad}</dict>`;
-  }
-  return `${pad}<string>${xml(v)}</string>`;
-}
-function plist(job) {
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n${plistValue(job, '')}\n</plist>\n`;
-}
-
 // ---- systemd -----------------------------------------------------------------------------------
-// A value inside a unit's double quotes: systemd reads C escapes there and % as a specifier.
-const unitQuote = (v) => `"${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`;
 // The service runs one tick; the timer runs it at once when started (at install and at login) and an
 // interval after each run, the path unit whenever an entry in the exits folder changes, and systemd
 // starts no second run while one is still active. The tick returns at once, so a burst of exits (and the
@@ -281,17 +266,12 @@ function install(interval, reload = false) {
     // The tick leaves the merge driver behind it; launchd would otherwise kill it when the tick exits.
     AbandonProcessGroup: true,
   };
-  const text = plist(job);
-  const file = plistPath(slug);
-  if (!reload && existsSync(file) && readFileSync(file, 'utf8') === text && loaded(slug)) {
+  const r = loadLaunchd(job, plistPath(slug), { loaded: () => loaded(slug), reload });
+  if (r.error) die(r.error);
+  if (!r.changed) {
     console.log(`supervisor: ${label(slug)} is already installed and loaded, unchanged (every ${interval}s, log ${join(state, 'supervisor.log')})`);
     return;
   }
-  mkdirSync(AGENTS, { recursive: true });
-  if (loaded(slug)) launchctl('bootout', `${domain()}/${label(slug)}`);
-  writeFileSync(file, text);
-  const r = launchctl('bootstrap', domain(), file);
-  if (r.status !== 0) die(`launchctl bootstrap ${domain()} ${file} failed: ${(r.stderr || r.stdout || '').trim()}`);
   console.log(`supervisor: installed ${label(slug)}: a pass every ${interval}s and at login for a batch handed over at Stage 4 (queue.mjs set-batch supervised=true); log ${join(state, 'supervisor.log')}`);
 }
 
@@ -421,16 +401,30 @@ function toMerge(q) {
   return rows.filter((t) => t.state === 'done' && t.result?.pr != null && prOpen(t.result.pr)).map((t) => t.key);
 }
 // The desk PRs no ticket owns (the pass's ticketless_prs) the merge driver may merge: fenced and still
-// open, and only under §3's own grant, never a batch's Stage 3 approval (merge-driver.sh try_pr). A batch
-// with no tickets left is one the driver's sweep skips (merge-driver-repo.sh), so it wants none.
+// open, and only under §3's own grant, never a batch's Stage 3 approval (merge-driver.sh try_pr). A named
+// batch with no tickets left is one the driver's sweep skips (merge-driver-repo.sh), so it wants none; the
+// standing batch is swept with none.
 // Whether a base no live batch owns still has the handle's PRs waiting on the driver's light loop, as its
 // last sweep kept them (merge-driver-repo.sh), under §3's own grant: no queue records those PRs, so
 // after a reboot nothing else would start the driver for them.
 const lightWaiting = (state) => {
   try { return readFileSync(join(state, 'merge-driver', 'light-bases'), 'utf8').trim() !== '' && E.mergeGrant().by === 'config'; } catch { return false; }
 };
-const ticketlessToMerge = (q) => (E.mergeGrant(q).by !== 'config' || !Array.isArray(q.ticketless_prs) || !Object.keys(q.tickets ?? {}).length ? []
+const ticketlessToMerge = (q, standing = !E.batchName()) => (E.mergeGrant(q).by !== 'config' || !Array.isArray(q.ticketless_prs)
+  || (!standing && !Object.keys(q.tickets ?? {}).length) ? []
   : q.ticketless_prs.filter((p) => p?.pr != null && p.fence !== false && prOpen(p.pr)).map((p) => `#${p.pr}`));
+// Whether the standing batch wants the driver whatever its tickets: handed over under §3's own grant,
+// with a desk PR no ticket owns to merge, or §4 Dependabot merge admitting a bump, since only the
+// standing batch's loop lists Dependabot PRs (merge-driver.sh dependabot_prs). Read every tick, as an
+// idle batch runs no pass: after a reboot nothing else would start the driver for them.
+function standingWantsDriver(batches) {
+  const b = batches.find((x) => !x.name);
+  let q;
+  try { q = b && readQueue(b.queue); } catch { return false; }
+  if (!q || q.supervised !== true || E.mergeGrant(q).by !== 'config') return false;
+  if (ticketlessToMerge(q, true).length) return true;
+  try { return admits(E.configValue('dependabot-merge'), 'patch'); } catch { return false; }
+}
 
 // What a pass's verdict says needs the person, one item per ticket or entry, as pass.mjs's NOTIFY
 // line names them. An idle batch can still carry parked and failed tickets, named before the finish.
@@ -466,11 +460,11 @@ function tick() {
   const child = spawn(process.execPath, [join(HERE, 'supervisor.mjs'), 'tick', '--foreground'], { cwd: process.cwd(), env: process.env, detached: true, stdio: 'inherit' });
   child.unref();
 }
-// A foreground tick, however it was started, runs gh through the GitHub call log's wrapper where the
-// machine profile turns it on, and so does everything it starts (passes, the merge driver), each
-// logged with the background role unless it sets its own (gh-calls.mjs).
+// A foreground tick, however it was started, runs gh through desk's gh wrapper, and so does everything
+// it starts (passes, the merge driver), each logged with the background role unless it sets its own
+// where the machine profile turns the GitHub call log on (gh-calls.mjs).
 function backgroundGh() {
-  process.env.PATH = ghCallPath(process.env.PATH, E.machineBehaviour);
+  process.env.PATH = ghCallPath(process.env.PATH);
   process.env.DESK_GH_ROLE ||= 'background';
 }
 
@@ -507,9 +501,23 @@ const sentThisTick = new Set();
 // counts, since it never comes back: the check-in digest (its slot) and main's failed release (its
 // commit). An idle batch's stored keys never change, and would silence a repeat of any other. A refused
 // config row is recorded for the whole repo instead (configRefused).
+// A key that names what it is about is sent once ever: once sent it is kept for the repo, in
+// <repo state>/once-pushed.json (the newest ONCE_KEEP), so it is not sent again when it drops out of a
+// pass's pushes and comes back, as main's failed release does while main moves and stays red, nor by a
+// batch that was idle when it went out.
 const ONCE_EVER = ['digest:', 'release-failed-'];
+const ONCE_PUSHED = 'once-pushed.json';
+const ONCE_KEEP = 200;
+const onceEver = (key) => ONCE_EVER.some((p) => key.startsWith(p));
 const sentElsewhere = (state, key) => sentThisTick.has(key)
-  || (ONCE_EVER.some((p) => key.startsWith(p)) && tickStates.some((d) => d !== state && readState(d).notified.includes(key)));
+  || (onceEver(key) && (readRepoKeys(state, ONCE_PUSHED).includes(key) || tickStates.some((d) => d !== state && readState(d).notified.includes(key))));
+// Records the once-ever keys among `keys` as sent for the repo.
+function noteOnce(state, keys) {
+  const add = keys.filter(onceEver);
+  if (!add.length) return;
+  const had = readRepoKeys(state, ONCE_PUSHED);
+  try { writeRepoKeys(state, ONCE_PUSHED, [...new Set([...had, ...add])].slice(-ONCE_KEEP)); } catch { /* the batch's own list still holds it */ }
+}
 
 // Points this process, and every child it starts, at batch `name` (null for the standing batch).
 function enterBatch(name) {
@@ -783,7 +791,7 @@ function archived(b, standing) {
 }
 
 // A feature batch whose epic's plan the person answered (epic-plan.mjs actOnPlan): started, edited and
-// started, asked again, or discarded. A discarded batch's lines go in the standing batch's log, since
+// started, asked again, or discarded, as is one every child was moved out of. A discarded batch's lines go in the standing batch's log, since
 // its own log went with it. -> whether the batch is gone.
 function planAnswered(b, standing) {
   const lock = { take: () => { mkdirSync(b.state, { recursive: true }); return !takeLock(b.state); }, drop: () => dropLock(b.state) };
@@ -993,13 +1001,16 @@ function configRefused(state, s, log, intake) {
 // One notification for the pushes whose keys have not gone out, from this batch or another this tick:
 // -> { sent, line }. sent is false only when the notification failed, so the caller records nothing
 // and the next run tries again; line is what the log says, null with nothing to push. named(pushes)
-// names them in the log, and `again` is what tries again.
-function pushFresh(state, s, pushes, named, again) {
+// names them in the log, and `again` is what tries again. A `keep` push (report.mjs heldGreenPushes),
+// which the pass's verdict lists under `push_keep` and never in `push`, is never sent.
+function pushFresh(state, s, all, named, again) {
+  const pushes = all.filter((p) => !p.keep);
   const fresh = pushes.filter((p) => !s.notified.includes(p.key) && !sentElsewhere(state, p.key));
   if (!fresh.length) return { sent: true, line: pushes.length ? `notification: not sent, the last one already named ${named(pushes)}` : null };
   const { err, said } = notify(title(), fresh.map((p) => p.text).join(' · '));
   if (err) return { sent: false, line: `notification: failed (${err}) for ${named(fresh)}; the next ${again} tries again` };
   fresh.forEach((p) => sentThisTick.add(p.key));
+  noteOnce(state, fresh.map((p) => p.key));
   return { sent: true, line: `notification: ${said} for ${named(fresh)}` };
 }
 
@@ -1101,7 +1112,7 @@ function pushOnce(state, s, log, stamp, what, p) {
   if (sentElsewhere(state, p.key)) { s.notified.push(p.key); writeState(state, s); return; }
   const { err, said } = notify(title(), p.text);
   log([`== ${stamp()} ${what}: ${err ? `notification failed (${err}) for ${p.key}; the next tick tries again` : `notification ${said} for ${p.key}`}`]);
-  if (!err) { s.notified.push(p.key); sentThisTick.add(p.key); writeState(state, s); }
+  if (!err) { s.notified.push(p.key); sentThisTick.add(p.key); noteOnce(state, [p.key]); writeState(state, s); }
 }
 
 // An idle batch runs no pass, so a pass's scheduled steps run from here: `script step`, whose JSON
@@ -1177,7 +1188,10 @@ function runPass(state, q, s, log, stamp, intake = []) {
   const asks = due.push;
   const pushes = [...passPush.push, ...asks];
   for (const l of [...passPush.left, ...due.left]) out.push(`notification: ${l.key} left out, claimed by session ${l.session}`);
-  const items = pushes.map((p) => p.key);
+  // A key in the verdict's `push_keep` (report.mjs verdictPushes) is never sent, and stays among the keys
+  // sent only once it was sent, so green again at that head sends nothing.
+  const kept = (Array.isArray(v.push_keep) ? v.push_keep : []).filter((k) => typeof k === 'string' && s.notified.includes(k));
+  const items = [...new Set([...pushes.filter((p) => !p.keep).map((p) => p.key), ...kept])];
   const { sent, line } = pushFresh(state, s, pushes, (ps) => ps.map((p) => p.key).join(', '), 'pass');
   if (line) out.push(line);
   if (sent) out.push(...markPushed(state, asks, { queue: qf }));
@@ -1226,16 +1240,16 @@ function driverRound(batches) {
     if (lines.length) logTo(state)([`== ${stamp()} merge driver`, ...lines]);
     return;
   }
-  try { lines.push(...watchOrStart(state)); } finally { dropLock(state); }
+  try { lines.push(...watchOrStart(state, batches)); } finally { dropLock(state); }
   if (lines.length) logTo(state)([`== ${stamp()} merge driver`, ...lines]);
 }
-function watchOrStart(state) {
+function watchOrStart(state, batches) {
   const s = readState(state);
   const lines = [];
   const was = JSON.stringify(s.driver ?? null);
   const holder = driverHolder(state, E.REPO_DRIVER_LOCK);
   lines.push(...watchDriver(state, s, holder));
-  if (driverWanted && !holder) {
+  if (!holder && (driverWanted || standingWantsDriver(batches))) {
     // The driver takes in every batch's queue tickets and holds (held_by) on each sweep by itself. Its
     // output goes to its log from the first line, so what it says before it takes --log is kept too.
     const env = { ...process.env };

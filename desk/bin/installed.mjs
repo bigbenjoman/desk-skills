@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { namedBatches } from './batches.mjs';
 import { ghCallPath } from './gh-calls.mjs';
-import { supervisorLabel, backend, systemctl } from './run-by.mjs';
+import { supervisorLabel, backend, systemctl, launchdDomain } from './run-by.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const AGENTS = join(E.HOME, 'Library', 'LaunchAgents');
@@ -34,6 +34,47 @@ export const plistPath = (slug) => join(AGENTS, `${supervisorLabel(slug)}.plist`
 // The systemd user units, `<label>.service` and `<label>.timer`, where systemd reads a user's own.
 export const unitDir = () => join(process.env.XDG_CONFIG_HOME || join(E.HOME, '.config'), 'systemd', 'user');
 export const unitPath = (slug, kind) => join(unitDir(), `${supervisorLabel(slug)}.${kind}`);
+// A launchd job, `job` its keys and values, as plist text.
+const xml = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+function plistValue(v, pad) {
+  if (typeof v === 'boolean') return `${pad}<${v}/>`;
+  if (typeof v === 'number') return `${pad}<integer>${v}</integer>`;
+  if (Array.isArray(v)) return `${pad}<array>\n${v.map((x) => plistValue(x, `${pad}\t`)).join('\n')}\n${pad}</array>`;
+  if (v && typeof v === 'object') {
+    const rows = Object.entries(v).map(([k, x]) => `${pad}\t<key>${xml(k)}</key>\n${plistValue(x, `${pad}\t`)}`);
+    return `${pad}<dict>\n${rows.join('\n')}\n${pad}</dict>`;
+  }
+  return `${pad}<string>${xml(v)}</string>`;
+}
+export function plist(job) {
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n${plistValue(job, '')}\n</plist>\n`;
+}
+// Writes launchd job `job` to `file` and loads it in place of any loaded copy, or leaves it as it is
+// when the file already holds that definition and `loaded()` says it is loaded (unless `reload`).
+// `bootout` of a running job returns before launchd has torn it down, and a `bootstrap` then fails, so
+// it waits for the label to go (waitFor, up to WAIT_MS) and retries a failed bootstrap with back-off.
+//   -> { changed } | { error }
+const BOOTSTRAP_BACKOFF_MS = Number(process.env.DESK_BOOTSTRAP_BACKOFF_MS) || 500;
+const BOOTSTRAP_TRIES = 4;
+export function loadLaunchd(job, file, { loaded, reload = false }) {
+  const text = plist(job);
+  if (!reload && existsSync(file) && readFileSync(file, 'utf8') === text && loaded()) return { changed: false };
+  mkdirSync(AGENTS, { recursive: true });
+  if (loaded()) {
+    spawnSync('launchctl', ['bootout', `${launchdDomain()}/${job.Label}`], { encoding: 'utf8' });
+    waitFor(() => !loaded());
+  }
+  writeFileSync(file, text);
+  let r;
+  for (let i = 0; i < BOOTSTRAP_TRIES; i++) {
+    if (i) sleep(BOOTSTRAP_BACKOFF_MS * 2 ** (i - 1));
+    r = spawnSync('launchctl', ['bootstrap', launchdDomain(), file], { encoding: 'utf8' });
+    if (r.status === 0) return { changed: true };
+  }
+  return { error: `launchctl bootstrap ${launchdDomain()} ${file} failed ${BOOTSTRAP_TRIES} times: ${(r.stderr || r.stdout || '').trim().replace(/\s*\n\s*/g, ' ')}` };
+}
+// A value inside a systemd unit's double quotes: systemd reads C escapes there and % as a specifier.
+export const unitQuote = (v) => `"${String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`;
 // The seconds between a repo's supervisor passes when its install names none (supervisor.mjs install).
 export const DEFAULT_PASS_INTERVAL_S = 180;
 // The installed supervisor's interval in seconds: '?' for a plist or timer without one, null when not installed.
@@ -243,12 +284,11 @@ function runningDrivers(root) {
 // The update runs from any shell, perhaps one that worked another repo's batch, so the restarted
 // driver keeps none of its per-repo values: the repo's own config and queue decide them, as they do
 // for the supervisor's driver. An inherited DESK_DEFAULT_BRANCH would have it watch another base. Like the
-// supervisor's, it runs gh through the GitHub call log's wrapper where the machine profile turns it on,
-// with the background role (gh-calls.mjs).
+// supervisor's, it runs gh through desk's gh wrapper, with the background role (gh-calls.mjs).
 export function driverEnv(env = process.env) {
   const out = E.otherRepoEnv(env);
   for (const k of E.PER_REPO_ENV) delete out[k];
-  out.PATH = ghCallPath(out.PATH, E.machineBehaviour);
+  out.PATH = ghCallPath(out.PATH);
   out.DESK_GH_ROLE = 'background';
   return out;
 }
@@ -372,7 +412,7 @@ function loadedAgents(dir, units) {
   if (backend() === 'systemd') {
     for (const f of existsSync(units) ? readdirSync(units).sort() : []) {
       const label = UNIT.exec(f)?.[1];
-      if (!label || systemctl('is-active', '--quiet', `${label}.timer`).status !== 0) continue;
+      if (!label || !agentLoaded(label)) continue;
       const timer = join(units, `${label}.timer`);
       found.push({ label, ...readUnit(readFileSync(join(units, f), 'utf8'), existsSync(timer) ? readFileSync(timer, 'utf8') : '') });
     }
@@ -382,19 +422,33 @@ function loadedAgents(dir, units) {
     if (!AGENT.test(f)) continue;
     const p = readPlist(readFileSync(join(dir, f), 'utf8'));
     const label = p.label ?? f.replace(/\.plist$/, '');
-    if (spawnSync('launchctl', ['print', `gui/${process.getuid()}/${label}`]).status !== 0) continue;
+    if (!agentLoaded(label)) continue;
     found.push({ ...p, label });
   }
   return found;
 }
+const agentLoaded = (label) => (backend() === 'systemd'
+  ? systemctl('is-active', '--quiet', `${label}.timer`).status === 0
+  : spawnSync('launchctl', ['print', `${launchdDomain()}/${label}`]).status === 0);
+// The repo's name as desk-q shows it: owner/name where another configured repo shares its name. An
+// unreadable config elsewhere must not stop the other agents' reloads, so that falls back to the slug.
+const repoWord = (slug) => {
+  let slugs;
+  try { slugs = E.configuredRepos().map((r) => r.slug); } catch { return slug.replace('__', '/'); }
+  return slugs.includes(slug) ? E.shownNames(slugs)[slugs.indexOf(slug)] : E.shortName(slug);
+};
+// install.sh counts each `could not be reloaded` line as a warning.
 function reloadAgents(dir, units) {
   const lines = [];
   for (const { label, ...p } of loadedAgents(dir, units)) {
     if (!p.cwd || !existsSync(p.cwd)) { lines.push(`supervisor ${label}: not reloaded, its working directory ${p.cwd ?? '(none)'} is gone`); continue; }
     const env = { ...process.env, ...p.env, PATH: process.env.PATH };
     const r = spawnSync(process.execPath, [join(HERE, 'supervisor.mjs'), 'install', '--reload', ...(p.every ? ['--interval', String(p.every)] : [])], { cwd: p.cwd, env, encoding: 'utf8' });
-    lines.push(r.status === 0 ? `supervisor ${label}: rewritten with node ${process.execPath} and reloaded`
-      : `supervisor ${label}: could not be reloaded: ${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').pop()}`);
+    if (r.status === 0) { lines.push(`supervisor ${label}: rewritten with node ${process.execPath} and reloaded`); continue; }
+    const why = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').pop();
+    const off = agentLoaded(label) ? ''
+      : `. It is off now, so no passes run. Turn it back on: desk-q ${repoWord(label.slice(supervisorLabel('').length))} supervisor on`;
+    lines.push(`supervisor ${label}: could not be reloaded: ${off ? why.replace(/\.$/, '') : why}${off}`);
   }
   return lines;
 }

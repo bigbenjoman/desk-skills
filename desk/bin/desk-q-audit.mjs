@@ -11,7 +11,9 @@
 //               sessions in use; skipped when the registry cannot be read
 //   pass-running  the audited batch's local workers shown running equal its last pass's `running`
 //               (passes.jsonl), which counts every local ticket recorded running; a row that went
-//               finishing as the pass ran counts on both sides. Skipped for a line without the field
+//               finishing as the pass ran counts on both sides, and so does a worker stopped since
+//               the line. Skipped for a line without the field, and for a batch a pass (or queue.mjs
+//               stop) is under way on: its last line is then older than the count shown (olderPasses)
 //   ready-hold  every ready row's hold matches the hold the last pass recorded for that ticket
 //               (passes.jsonl `held_by`); skipped for a line from before the field
 //   finishing   no row reads finishing whose ticket has a fix try queued and not started
@@ -189,7 +191,7 @@ const checks = {
 
   // A pass runs the audit of its own batch straight after writing its line, so the queue it counted is
   // the one shown (auditInput passRunning).
-  'pass-running': (v) => (v.passRunning ?? []).filter((b) => Number.isInteger(b.pass) && b.shown !== b.pass)
+  'pass-running': (v) => (v.passRunning ?? []).filter((b) => Number.isInteger(b.pass) && !b.older && b.shown !== b.pass)
     .map((b) => `${b.name} shows ${b.shown} local worker${b.shown === 1 ? '' : 's'} running, but its last pass counted ${b.pass} running`),
 
   'ready-hold': (v) => (v.ready ?? []).flatMap((x) => {
@@ -245,6 +247,11 @@ const checks = {
   width: (v) => (v.lines ?? []).filter((l) => l.text.length > v.width)
     .map((l) => `${l.view} has a line ${l.text.length} wide at ${v.width} columns: ${l.text.slice(0, 60)}…`),
 };
+
+// What desk-q audit says of each batch whose last pass's figure is older than the count shown (a pass
+// under way on it), in place of holding the two against each other.
+export const olderPasses = (passRunning) => (passRunning ?? []).filter((b) => b.older && Number.isInteger(b.pass) && b.shown !== b.pass)
+  .map((b) => `pass-running not checked for ${b.name}: a pass is under way, so its last pass's ${b.pass} running is older than the ${b.shown} shown`);
 
 export function auditViews(v) {
   return INVARIANTS.flatMap((invariant) => checks[invariant](v).map((text) => ({ invariant, text })));

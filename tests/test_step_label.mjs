@@ -1,9 +1,9 @@
-// suite: step label (a worker's park naming a step desk runs is relabelled host or follow at harvest, with undo)
+// suite: step label (a worker's park naming a step desk runs is relabelled host at harvest, with undo)
 // layer: L1
 // covers: desk/bin/step-label.mjs desk/bin/queue-states.mjs
-// A park naming a §4 command, Check builds or Live reads entry is host, one naming a §4 Merge holds
-// routine is follow where the merge driver may run it, any other keeps its label, and an undo in the
-// digest puts the label back for good. The first case is a host step a worker parked as the person's.
+// A park naming a §4 command, Check builds or Live reads entry is host, any other keeps its label (a
+// merge hold names a handler id, never a command, so none is follow now), and an undo in the digest
+// puts the label back for good. The first case is a host step a worker parked as the person's.
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -27,17 +27,13 @@ const CONFIG = {
   'merge-holds': ['backend/**: build and push Lambda images first; desk runs: ./scripts/build-lambda-images-local.sh', 'infra/**: cdk changes need a deploy'],
 };
 const values = (id) => CONFIG[id] ?? null;
-const steps = deskSteps(values, 'yes');
+const steps = deskSteps(values);
 const label = (q) => stepLabel(q, steps)?.kind ?? null;
 
 t('every §4 command row, Check builds and Live reads entry is a host command, by its command text',
   steps.host.map((s) => `${s.row}: ${s.cmd}`),
   ['Typecheck: uv run mypy .', 'Lint: pnpm lint', 'Unit tests: bash tests/run.sh', 'Check builds: ./scripts/ensure-flows-image.sh', 'Live reads: ./scripts/fetch-gateway-models.sh staging']);
-t('a Merge holds item with a routine is a follow step; one with none is not',
-  steps.follow.map((s) => s.cmd), ['./scripts/build-lambda-images-local.sh']);
-t('AC2 no routine is a follow step where §3 merge-hold-routine is not yes: the merge driver runs none',
-  ['no', 'ask', undefined].map((p) => deskSteps(values, p).follow.length), [0, 0, 0]);
-t('a row that does not read gives nothing', deskSteps(() => { throw new Error('bad row'); }), { host: [], follow: [] });
+t('a row that does not read gives nothing', deskSteps(() => { throw new Error('bad row'); }), { host: [] });
 
 // A host command, parked by a worker as the person's input.
 const STEP = 'Ben: the flows image is stale on this machine, run `./scripts/ensure-flows-image.sh` on the host, then requeue (ben-input). Not reached: Stage 4 verify, the PR, the Jira comment';
@@ -47,7 +43,7 @@ const cases = [
   ['AC1 a Live reads command with its arguments', 'need ./scripts/fetch-gateway-models.sh staging run on the host', 'host'],
   ['AC1 a command whose spacing differs', 'run `uv  run   mypy .` in apps/api', 'host'],
   ['AC1 a command at the end of a sentence', 'Run ./scripts/ensure-flows-image.sh.', 'host'],
-  ['AC2 a park naming a Merge holds routine', 'Before merge, run ./scripts/build-lambda-images-local.sh for the backend change', 'follow'],
+  ['a park naming the command text of a Merge holds item desk refuses names nothing desk runs', 'Before merge, run ./scripts/build-lambda-images-local.sh for the backend change', null],
   ['AC3 a park naming nothing in §4', 'Which copy should the empty state use: "No results" or "Nothing here yet"?', null],
   ['AC3 a Merge holds item with no routine names nothing', 'infra/** changed: cdk changes need a deploy, who deploys?', null],
   ['AC3 a longer command than the row is not the row', 'run `pnpm lint:fix` on the branch', null],

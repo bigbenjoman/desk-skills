@@ -61,7 +61,7 @@ import { join } from 'node:path';
 // that fails parks with the CLI's error, and one that does not answer with the one-time command to run
 // on that login: it is never run locally instead without asking, but for a first session the fallback
 // failed to start, which runs here on the fallback (fallbackCloudLocal) rather than on the default.
-function cloudTicketText(ctx, key) {
+export function cloudTicketText(ctx, key) {
   const { E, state: STATE, shOut } = ctx;
   if (E.ticketKind(key).kind !== 'tracker') return readFileSync(join(STATE, 'tickets', `${key}.md`), 'utf8');
   const got = shOut('desk-jira', ['get', key]);
