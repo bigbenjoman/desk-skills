@@ -143,6 +143,51 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   t('an unreadable slice size is said in feature mode only', j([waiting(sync(snap({ feature: true }, { sliceBad: 'slice bad' }))), waiting(sync(snap({}, { sliceBad: 'slice bad' })))]), '[["slice bad"],[]]');
 }
 
+// DS-1357: a base that is only behind main syncs at most once per sync interval.
+{
+  const H = 3_600_000;
+  const EVERY = 4 * H;
+  const ago = (ms) => new Date(NOW - ms).toISOString();
+  // Behind by 1, synced an hour ago, nothing to spawn and nothing else that needs it.
+  const idle = (queue = {}, fields = {}) => snap({ base_synced_at: ago(H), ...queue }, { willSpawn: false, syncEvery: EVERY, ...fields });
+  const deferred = sync(idle(), { behind: 1 });
+  t('DS-1357 AC1 a base 1 behind, synced under 4 hours ago, with nothing that needs it, is not synced', types(deferred).includes('sync'), false);
+  t('DS-1357 AC1 and its base line says the sync is deferred and when it next syncs', lines(deferred)[0],
+    'base sync: deferred, feat/x is 1 commit(s) behind main and was last synced 1h00m ago; it next syncs at 2026-11-18 15:00 UTC, or sooner if a spawn, the base gate, a promotion, a child PR\'s CI or more than 20 commit(s) of lag needs it');
+  t('DS-1357 AC1 and it writes nothing and holds nothing', j([batchWrites(deferred), state(deferred).baseHold, state(deferred).baseNotSynced]), '[[],false,null]');
+  t('DS-1357 a current base says nothing of a deferral', lines(sync(idle(), { behind: 0 })).length, 0);
+  t('DS-1357 AC2 synced more than 4 hours ago, it syncs', types(sync(idle({ base_synced_at: ago(EVERY + 1) }), { behind: 1 })).includes('sync'), true);
+  t('DS-1357 AC2 and at 4 hours to the minute', types(sync(idle({ base_synced_at: ago(EVERY) }), { behind: 1 })).includes('sync'), true);
+  t('DS-1357 a base never recorded as synced syncs', types(sync(idle({ base_synced_at: undefined }), { behind: 1 })).includes('sync'), true);
+  t('DS-1357 AC3 more behind than it may lag, it syncs', types(sync(idle(), { behind: 21 })).includes('sync'), true);
+  t('DS-1357 AC3 and at the lag it may have, it waits', types(sync(idle(), { behind: 20 })).includes('sync'), false);
+  t('DS-1357 AC4 a promotion or epic PR this pass opens is opened from a synced base', types(sync(idle({}, { promotionDue: true }), { behind: 1 })).includes('sync'), true);
+  t('DS-1357 AC4 a pass that will spawn syncs', types(sync(idle({}, { willSpawn: true }), { behind: 1 })).includes('sync'), true);
+  t('DS-1357 AC5 a conflict fix recorded and not running syncs', types(sync(idle({ base_fix: { tries: [], running: null, start: '2026-11-18T10:00:00.000Z' } }), { behind: 1 })).includes('sync'), true);
+  const ended = { tries: [{ try: 1, head: 'h', files: ['src/a.ts'], outcome: 'ended with no marker' }], running: null, port: null };
+  t('DS-1357 AC5 so does one whose try ended without pushing, so the conflict is met again', types(sync(idle({ base_fix: ended }), { behind: 1 })).includes('sync'), true);
+  const working = { tries: [{ try: 1, head: 'h', files: ['src/a.ts'] }], running: 'sid-fix', port: 3299, log_bytes: 0, idle_passes: 0 };
+  const held = sync(idle({ base_fix: working }, { registry: registryView({ live: [{ sessionId: 'sid-fix', pid: 4321 }] }) }), { behind: 1 });
+  t('DS-1357 AC5 and one whose try runs is still shown resolving it, never deferred', j([lines(held).some((l) => l.startsWith('base sync: deferred')), written(held, 'base_sync_failing')?.state]), '[false,"running"]');
+  for (const k of ['base_sync_stuck', 'base_sync_failing', 'base_slot_wait', 'base_push_ask']) {
+    const was = sync(idle({ [k]: { since: 'x', base: 'feat/x', source: 'main', why: 'w' } }), { behind: 1 });
+    t(`DS-1357 a base whose last sync did not land (${k}) is tried again, never deferred`, j([types(was).includes('sync'), lines(was).some((l) => l.startsWith('base sync: deferred'))]), '[true,false]');
+  }
+  t('DS-1357 an epic PR review try on record alone does not hurry the sync', types(sync(idle({ base_fix: { tries: [{ kind: 'review', try: 1 }], running: null, port: null } }), { behind: 1 })).includes('sync'), false);
+  const stale = { key: 'T-1', state: 'done', result: { pr: 7 }, pr_status: { pr: 7, state: 'OPEN', behind: { tests: true } } };
+  t('DS-1357 AC6 an open child PR whose CI waits on the base syncs', types(sync(idle({ tickets: { 'T-1': stale } }), { behind: 1 })).includes('sync'), true);
+  t('DS-1357 AC6 so does an open epic PR', types(sync(idle({}, { epicOpen: true }), { behind: 1 })).includes('sync'), true);
+  t('DS-1357 AC7 an interval of 0 syncs a base behind on every pass', types(sync(idle({}, { syncEvery: 0 }), { behind: 1 })).includes('sync'), true);
+  // A plain string, which set-batch keeps as it is.
+  const syncedAt = (as) => batchWrites(as).find((w) => w.startsWith('base_synced_at='))?.slice('base_synced_at='.length);
+  const synced = sync(idle({ base_synced_at: ago(EVERY + 1) }), { behind: 1, sync: { ok: true, merged: 1 } });
+  t('DS-1357 a sync that lands records when', syncedAt(synced), new Date(NOW).toISOString());
+  t('DS-1357 so does one that finds the base current', syncedAt(sync(idle({}, { willSpawn: true }), { behind: 0, sync: { ok: true, merged: 0 } })), new Date(NOW).toISOString());
+  t('DS-1357 a sync that fails records nothing', syncedAt(sync(idle({}, { willSpawn: true }), { sync: { ok: false, reason: 'push', why: 'refused' } })), undefined);
+  t('DS-1357 nor does a dry run', syncedAt(sync(idle({}, { willSpawn: true, dry: true }), { sync: { ok: true, dry: true, merged: 1 } })), undefined);
+  t('DS-1357 with an interval of 0 nothing reads it, so nothing records it', syncedAt(sync(idle({}, { willSpawn: true, syncEvery: 0 }))), undefined);
+}
+
 // A conflict the sync meets.
 {
   const conflict = { ok: false, reason: 'conflict', files: ['src/a.ts'] };
