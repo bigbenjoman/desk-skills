@@ -8,7 +8,7 @@
 //
 //   import { renderPages, pageAge } from './levers-page.mjs'
 import { andList } from './desk-q-model.mjs';
-import { DECISION_RULE, KEPT_STATES as KEPT, OFF_STATES, REGISTRY, TESTING_STATES, isValued } from './lever-registry.mjs';
+import { DECISION_RULE, KEPT_STATES as KEPT, REGISTRY, TESTING_STATES, isValued } from './lever-registry.mjs';
 import { DAY_MS } from './day-keys.mjs';
 import { money } from './bench-report.mjs';
 import { LEVER_KINDS, leverSlice, leversSlice, overviewSlice, trendsSlice } from './levers-slices.mjs';
@@ -450,7 +450,9 @@ const WHAT = Object.freeze({
   'progress-budget': 'Gives a ticket fix tries while each one makes progress, up to six.',
 });
 const sampled = (c) => c.n !== undefined || c.min !== undefined;
-const offDate = (c, tz) => (c.turned_off_at ? dayMonth(c.turned_off_at, tz) : OFF_STATES.includes(c.state) && c.as_of ? dayMonth(c.as_of, tz) : null);
+// The day a lever went off, from its recorded turn-off time alone: the date of the evaluation that read it
+// later is not when it went off, so with none recorded there is no date.
+const offDate = (c, tz) => (c.turned_off_at ? dayMonth(c.turned_off_at, tz) : null);
 
 // One lever's standing from its cells (enrolled repos only) and the levers waiting on Ben: its group,
 // its main cell (kept first, then the largest sample) and whether it waits on him.

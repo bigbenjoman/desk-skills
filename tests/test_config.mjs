@@ -989,6 +989,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'shadow-review|3b|Shadow review of cloud PRs', // issue-1981
     'batch-priority|3b|Batch priority', // #1938
     'main-deploys-prod|4|Main deploys production', // DS-1121
+    'ask-gate|3b|Ask gate', // DS-1101
     'ticketless-label|4|Ticketless PR label', // DS-1212
     'production|4|Production', // DS-1165: post-merge reads it
     'sentry-anomaly-rule|3b|Sentry anomaly rule', // DS-210
