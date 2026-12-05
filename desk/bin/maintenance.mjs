@@ -140,7 +140,8 @@ function othersRunning(selfQueue, { self = false, selfView = null, where = () =>
 }
 
 // Stops one of this repo's workers by its registry pid, with its session kept, and queues it to
-// resume after the window (pass.mjs resumes `resume=maintenance` without counting it as a kill).
+// resume after the window (pass.mjs resumes `resume=maintenance` without counting it as a kill; a Codex
+// build, which keeps no session to resume, waits for a requeue instead: codex-attempt.mjs).
 // `live` is the session registry (null when it could not be read), `setQueue(key, fields)` -> {ok, why}.
 // A base conflict fix (runningWorkers) is stopped the same way, and its try kept open with
 // `resume: 'maintenance'`, so pass.mjs resumes it as the same try rather than ending it: `setBaseFix()`

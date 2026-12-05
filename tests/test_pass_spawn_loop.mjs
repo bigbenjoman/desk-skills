@@ -170,6 +170,17 @@ const { threw, calls } = withNoIo(() => {
     t('nor does a cloud ticket', types(step(snap(ticket('A', { location: 'cloud' }))).actions).includes('claim-upload'), false);
   }
 
+  // DS-1315 AC8: a resume asked of a Codex build waits with its reason, launching nothing.
+  {
+    const codex = { login: { name: 'a', codex: { n: 4, name: 'pro', folder: '/codex/pro', label: '#4 Codex Pro' } }, worktree: '/wt/A' };
+    const r = step(snap(ticket('A', { resume: 'pending', ...codex }), { resume: true }), { fresh: false });
+    t('DS-1315 AC8 a resume on a Codex build is a park-ask, saying why', `${r.verdict.type} ${/a Codex build on #4 Codex Pro cannot resume its session/.test(r.verdict.line)}`, 'park-ask true');
+    t('DS-1315 AC8 with no slot, login, setup or start: neither Codex nor Claude is launched',
+      types(r.actions).filter((x) => ['take-slot', 'take-cloud-slot', 'login', 'setup', 'start', 'place'].includes(x)).length, 0);
+    const claude = step(snap(ticket('A', { resume: 'pending', login: { name: 'a' } }), { resume: true }), { fresh: false });
+    t('a Claude worker\'s resume still starts', claude.verdict.how, 'resume');
+  }
+
   // AC8: a fresh candidate, and a read-only repo that could not be refreshed.
   {
     const bad = [{ repo: 'o/lib', why: 'fetch failed' }];
@@ -208,10 +219,6 @@ const { threw, calls } = withNoIo(() => {
     t('DS-1274 a finished Fable try is not one', j(asked({ kind: 'review', try: 2, of: 3, pr: 31, escalate: 'fable', finished: true })), j({ task: false, fable: false }));
     const resume = step(snap(ticket('A', { resume: 'pending' }), { resume: true }), { fresh: false, login: () => { throw new Error('read'); } });
     t('a resume starts on its own login', resume.verdict.how, 'resume');
-    // DS-1274: a killed Codex build is cleared for a fresh build, not resumed (start-local.mjs resumeKilled),
-    // so it reaches the resume start without taking a slot.
-    const cxKilled = step(snap(ticket('A', { resume: 'pending', login: { name: 'own', codex: { name: 'pro' } } }), { resume: true }), { fresh: false });
-    t('DS-1274 a killed Codex build takes no slot on its way to resumeKilled', j([cxKilled.verdict.how, types(cxKilled.actions).includes('take-slot')]), j(['resume', false]));
     t('a cloud ticket starts in the cloud', step(snap(ticket('A', { location: 'cloud' }))).verdict.how, 'cloud');
     const reviewBack = step(snap(ticket('A', { location: 'cloud', result: { pr: 31 }, fix: { kind: 'rereview', try: 1, of: 2, pr: 31 } })));
     t('#1003 a cloud ticket back for a review try on its PR is set up for a local worker', j([types(reviewBack.actions).includes('setup'), reviewBack.verdict.how]), j([true, 'local']));

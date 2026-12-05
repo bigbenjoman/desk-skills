@@ -256,10 +256,6 @@ q add U-6; q set U-6 state=triaged lane=A branch=fix/U-6 "worktree=$T/wt/U-6" se
 git -C "$T/repo" worktree add -q -b fix/U-6 "$T/wt/U-6"; echo "y" > "$T/wt/U-6/y.txt"
 q requeue U-6
 check "a ticket waiting to resume after a usage limit is requeued with its work committed" '[ $rc -eq 0 ] && [ "$(f U-6 resume)" = null ] && [ "$(f U-6 session_id)" = null ] && [ -z "$(git -C "$T/wt/U-6" status --porcelain)" ] && [[ "$out" == *"waiting to resume after a usage limit: its work so far is committed as"* ]]'
-# DS-1274: a Codex build's kill count (pass/start-local.mjs codex_restarts) starts over, so a requeue
-# gives the fresh worker the whole §3b allowance the park told the person it would.
-q add U-10; q set U-10 state=parked lane=A branch=fix/U-10 codex_restarts=2 'park=killed again after 2 resume(s)'; q requeue U-10
-check "DS-1274 a requeue clears a Codex build's kill count" '[ $rc -eq 0 ] && [ "$(f U-10 codex_restarts)" = null ] && [ "$(f U-10 state)" = "\"triaged\"" ]'
 # An unfinished fix try's paused worker leaves its changes uncommitted, at the head that worker left,
 # so the try spawns over them rather than being held on a commit no worker of it made.
 running U-7; q set U-7 "$PAUSED" 'fix={"try":1,"of":2,"kind":"review","pr":88}'; echo "z" > "$T/wt/U-7/z.txt"; heads0=$(heads U-7)
