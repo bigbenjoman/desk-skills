@@ -112,9 +112,8 @@ export function gateOf({ question, fields = {} }, limits = {}) {
 }
 
 // ---- at `on` ------------------------------------------------------------------------------------
-// The classes asked at every mode, whatever a park's fields, words or handler say: turning the gate on
-// never removes an ask that protects production or money.
-export const ALWAYS_ASK_CLASSES = Object.freeze(['production-deploy', 'production-migration', 'over-budget', 'purchase']);
+// The classes asked at every mode (CLASS_TEXT's keys), whatever a park's fields, words or handler say:
+// turning the gate on never removes an ask that protects production or money.
 const PROD = '(?:production|prod)\\b';
 const NEAR = '[^.?!\\n]{0,60}?';
 const ALWAYS_TERMS = [
