@@ -527,6 +527,17 @@ export function checkLogin(l, { claude = 'claude', codex = 'codex', env = proces
   return { ...out, state: 'signed in', email, plan: account.plan ?? 'unknown' };
 }
 
+// The email a checkLogin answer is signed in to, lower-cased, or null when signed out or unread.
+export const liveEmail = (check) => (check?.state === 'signed in' ? check.email?.toLowerCase() ?? null : null);
+// Why a checked login cannot take new work, or null: { kind: 'signed out' }, or, for a folder pinned to an
+// account (DS-528), { kind: 'wrong account', live } while it is signed in to another. An email the check
+// could not read is no other account: the preflight says what is wrong with such a login.
+export function loginUnusable(login, check) {
+  if (check.state === 'signed out') return { kind: 'signed out' };
+  const live = liveEmail(check);
+  return login.account && live && live !== login.account ? { kind: 'wrong account', live } : null;
+}
+
 // A Codex login's account as its folder's auth.json records it, with no call and no signature check:
 // the email and the https://api.openai.com/auth claim's chatgpt_plan_type, title-cased (pro -> Pro),
 // from the id_token's payload alone. The access and refresh tokens are never read out. Each is null
