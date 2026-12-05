@@ -99,7 +99,11 @@ EOF_JOBS
   [ -n "$all_ok" ] && ok="$ok$(printf '%s' "$g" | jq -r '.gate.failing[] | select(.runId == null) | .name')"
   printf '%s\n' "$names" >> "$SD/reruns-$1-$2"
   ok=$(printf '%s\n' "$ok" | awk 'NF && !seen[$0]++')
-  if [ -n "$ok" ]; then printf '%s\n' "$ok" >> "$SD/reruns-ok-$1-$2"; fi
+  if [ -n "$ok" ]; then
+    printf '%s\n' "$ok" >> "$SD/reruns-ok-$1-$2"
+    # Under config §3 standing-ci-rerun yes, listed under Taken for you (standing.mjs); never stops the rerun.
+    node "$RERUN_BIN/standing.mjs" taken ci-rerun "reran $(printf '%s' "$ok" | paste -sd ',' - | sed 's/,/, /g') on #$1 at ${2:0:9}" --pr "$1" >/dev/null 2>&1 || true
+  fi
 }
 
 # Run rather than sourced: the pass's call for one draft.

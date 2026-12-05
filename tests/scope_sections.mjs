@@ -72,6 +72,8 @@
 //                                                                included (tests/related.sh)
 //   node tests/scope_sections.mjs --files <path>...              decide for these paths, as modified
 //   node tests/scope_sections.mjs --full                         every suite (a push to main)
+//   node tests/scope_sections.mjs --push <ref>                   a push to <ref> (tests.yml): every suite for
+//                                                                refs/heads/main, else as --base origin/main
 //   add --json for the decision as JSON, or --github-output to append scope=, suites=, shells=, bash32=
 //   and unclaimed= to $GITHUB_OUTPUT. --l3-direct (tests/related.sh) runs an L3 suite only for a change it claims
 //   directly, and leaves one it reaches only through imports for CI: `ci` in the JSON, a ci= line, and
@@ -1191,6 +1193,22 @@ export function changesAgainst(root, base, head) {
   return changes;
 }
 
+// A push to `ref`. To main, every suite, as main's own pushes run them all. To any other branch (a feature
+// base: base-tests.yml calls tests.yml on each push to one), the change from main, read as a pull request's
+// is: everything since its merge base with origin/main. -> { changes, from } to decide on, or, where that
+// merge base cannot be read (main not fetched, no shared history), { d }: every suite, saying why.
+export const PUSH_MAIN = 'origin/main';
+export function pushChanges(root, map, ref) {
+  if (ref === 'refs/heads/main' || ref === 'main') return { d: fullScope(map, '--full') };
+  const branch = ref.replace(/^refs\/heads\//, '');
+  try { git(root, ['merge-base', PUSH_MAIN, 'HEAD']); } catch (e) {
+    const why = String(e.stderr ?? '').trim().split('\n')[0] || 'no commit in common';
+    return { d: fullScope(map, `the merge base of ${branch} with ${PUSH_MAIN} cannot be read (${why}), so every suite runs`) };
+  }
+  const changes = changesAgainst(root, PUSH_MAIN, 'HEAD');
+  return { changes, from: `${branch}'s change from main (since merge base ${changes.mergeBase.slice(0, 9)})` };
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const args = process.argv.slice(2);
   const opt = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : undefined; };
@@ -1219,15 +1237,18 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
   let changes;
   let d;
+  let from;
   if (args.includes('--full')) d = fullScope(map, '--full');
+  else if (opt('--push')) ({ changes, d, from } = pushChanges(root, map, opt('--push')));
   else if (args.includes('--files')) changes = args.slice(args.indexOf('--files') + 1).filter((a) => !a.startsWith('--')).map((path) => ({ status: 'M', path }));
   else if (opt('--base')) changes = changesAgainst(root, opt('--base'), args.includes('--worktree') ? undefined : opt('--head') ?? 'HEAD');
-  else { console.error('usage: scope_sections.mjs --base <ref> [--head <ref> | --worktree] | --files <path>... | --full [--json | --github-output]'); process.exit(2); }
+  else { console.error('usage: scope_sections.mjs --base <ref> [--head <ref> | --worktree] | --files <path>... | --full | --push <ref> [--json | --github-output]'); process.exit(2); }
   const l3Direct = args.includes('--l3-direct');
   const byName = args.includes('--by-name');
   // The base tree's map, read only where a file was deleted or renamed.
   const before = changes?.mergeBase && changes.some((c) => c.status === 'D' || c.status === 'R') ? treeMap(root, changes.mergeBase) : null;
   d ??= decide(changes, map, { l3Direct, byName, before });
+  if (from) d.reason = `${from}: ${d.reason}`;
   if (args.includes('--json')) console.log(JSON.stringify(d, null, 2));
   else {
     console.log(`scope: ${d.scope} (${d.reason})`);

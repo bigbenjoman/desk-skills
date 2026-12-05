@@ -45,7 +45,9 @@ the summary names it under `flaked:` (CI's `tests` job prints each shard's); fai
 fails with both runs printed. `test_compare_pass.sh` is never retried. `run.sh` finds every `tests/test_*.sh` and `tests/test_*.mjs` itself, so a new suite
 needs no edit there: give it a `# suite: <label>` line (`// suite: <label>` in `.mjs`) near the top.
 A suite that reads a directory rather than naming files says so with a `# covers: <glob>` line.
-`run.sh` starts every suite without the caller's `DESK_*` variables (bar CI's `DESK_REQUIRE_SHELLCHECK` and `DESK_REQUIRE_PLAYWRIGHT`),
+`run.sh` starts every suite without the caller's `DESK_*` variables (bar CI's `DESK_REQUIRE_SHELLCHECK` and `DESK_REQUIRE_PLAYWRIGHT`,
+which it also turns on in an autopilot worker, `DESK_AUTOPILOT_WORKER=1`, so a worker's run fails
+rather than skips where shellcheck or desk's Playwright is missing),
 `AUTOPILOT_*` variables (it sets its own three switches off) or `DATABASE_URL` and `DIRECT_DATABASE_URL`,
 so a desk worker's environment cannot reach a suite.
 

@@ -16,14 +16,17 @@ permissions:
   contents: read
 
 # A newer push to a PR makes the run still going on the old head worthless, so cancel it.
-# Pushes to main each get their own group and always finish.
+# Pushes to main share one group that never cancels: the run in progress finishes, and a newer push
+# replaces the run still waiting (cancelled with no jobs, so its commit gets no `tests` check, which
+# the auto-release passes over). Anything else, a feature base's call included, gets its own group.
 concurrency:
-  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  group: tests-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main') || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # A pull request runs the suites its change reaches (tests/scope_sections.mjs, which runs every suite
-  # when it cannot place a changed file); a push to main runs every suite. tests/plan_shards.mjs splits
+  # when it cannot place a changed file); a push to main runs every suite; a push to a feature base
+  # (base-tests.yml) runs the suites its change from main reaches, by the same rules. tests/plan_shards.mjs splits
   # them into parallel shards by the durations main's latest push run recorded, else the committed
   # tests/suite_durations.json.
   plan:
@@ -41,8 +44,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          # A pull request checks out its merge commit, whose first parent is the base it merges into.
-          fetch-depth: 2
+          # A pull request checks out its merge commit, whose first parent is the base it merges into. A
+          # push to a feature base fetches every branch's history, for its merge base with origin/main.
+          fetch-depth: ${{ github.event_name == 'push' && github.ref != 'refs/heads/main' && '0' || '2' }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -68,12 +72,13 @@ jobs:
         id: scope
         env:
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
         run: |
           if [ "$EVENT" = pull_request ]; then
             git diff --name-status -M HEAD^1...HEAD
             node tests/scope_sections.mjs --base HEAD^1 --head HEAD --github-output
           else
-            node tests/scope_sections.mjs --full --github-output
+            node tests/scope_sections.mjs --push "$REF" --github-output
           fi
       - name: Fetch main's durations
         env:
