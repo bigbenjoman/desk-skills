@@ -33,6 +33,10 @@ requeue its tickets.
   repo**. Where §4 Branch protection is `none`, `pr-merge-green` and `autopilot-merge` are
   Recommended at `ask`, not `yes`, and that option's description says the repo is unprotected:
   nothing on GitHub stops a red merge, so the agent's own check is the only one.
+- **A `MISSING` §3 `standing-*` row on a re-run** is Recommended at the value its `desk-env drift`
+  line names, the one that keeps what desk does now (the rows it reads while unset), with the
+  template's value as the next option; each option's description says what taking it changes.
+  Never offer the template's `ask` first over a `yes` desk acts on today.
 - After each round, echo the four answers in one line before the next round.
 
 **Starting from another repo** (`/desk-setup from <repo>`, or chosen at step 0), the §3 and §3b rows
