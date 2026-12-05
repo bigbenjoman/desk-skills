@@ -84,7 +84,7 @@ t('DS-1278 AC6 with the codex lever off (no codex settings recorded) none is req
 for (const [vendor, sub] of [['claude', '#2 Claude Ultra'], ['opencode-go', '#7 OpenCode Go Plus']]) {
   const byOther = base({ seats: [seat('correctness'), seat('codex', vendor)], codex: { finder: 'opus:medium', refuter: 'opus:low', subscription: sub } })
   t(`DS-1279 AC1 a ${vendor} reviewer's verdict is same-vendor and says it read the diff, naming its subscription`,
-    [marker(byOther).includes(' vendor=same-vendor '), heading(byOther).includes('codex did not read'), heading(byOther).endsWith(`same-vendor · codex finder opus at medium, refuter opus at low · reviewed by subscription ${sub}`)], [true, false, true])
+    [marker(byOther).includes(' vendor=same-vendor '), heading(byOther).includes('codex did not read'), heading(byOther).endsWith(`same-vendor · codex finder opus at medium, refuter opus at low · reviewed by subscription ${sub}`)].join(), 'true,false,true')
   t(`DS-1279 AC1 a ${vendor} reviewer's seat still needs its subscription`, refused(base({ seats: [seat('correctness'), seat('codex', vendor)], codex: { finder: 'opus:medium' } })), NEEDS_SUB)
 }
 const ACCEPT = { gap: 'AC3', by: 'bigbenjoman', at: '2026-12-01', url: 'https://github.com/o/r/pull/1#issuecomment-1' }
