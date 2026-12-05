@@ -66,6 +66,8 @@ t('AC5 an open blocker outside any batch holds', rulesVerdict({ blockers: [b('X-
 t('AC5 a Done blocker not on the base holds', rulesVerdict({ blockers: [b('X-1', 'done')] }, { landed: () => false })?.until, ['X-1']);
 t('AC5 a Done blocker on the base settles nothing', rulesVerdict({ blockers: [b('X-1', 'done')] }, { landed: () => true }), null);
 t('AC5 a Done blocker whose landing cannot be read settles nothing', rulesVerdict({ blockers: [b('X-1', 'done'), b('X-2')] }, { landed: () => null }), null);
+t('AC5 onto a named base (admit --base), an open blocker settles nothing: holdsFor frees one already there', rulesVerdict({ blockers: [b('X-1')] }, { ontoBase: true }), null);
+t('AC5 onto a named base, a Done blocker not on it still holds', rulesVerdict({ blockers: [b('X-1', 'done')] }, { ontoBase: true, landed: () => false })?.until, ['X-1']);
 t('AC5 two blockers are both named', rulesVerdict({ blockers: [b('X-1'), b('X-2', 'done')] }, { landed: () => false }).why, 'blocked by X-1, X-2, outside any batch, not yet landed: held until each lands');
 t('AC5 a blocker in this admission or a live batch waits there, not here',
   [rulesVerdict({ blockers: [b('X-1')] }, { peers: ['X-1'] }), rulesVerdict({ blockers: [b('X-1')] }, { inBatch: (k) => k === 'X-1' })], [null, null]);

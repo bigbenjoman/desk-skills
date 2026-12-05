@@ -516,11 +516,15 @@ function triageLeft(key, state, t) {
 // children, which need a record; DESK_TRIAGE_PEERS, the keys of this admission, whose blockers among them
 // are waited for here, so no rule holds a ticket on one. With `fills` (a by-hand admission, which runs
 // fillTicket on what triage drafted), DESK_TRIAGE_FILLS leaves the lint findings it fills to the model;
-// elsewhere nothing fills them, so a rule refuses on them before any model call.
-const withPeers = (env, keys, { fills = false } = {}) => {
+// elsewhere nothing fills them, so a rule refuses on them before any model call. With `base` (admit
+// --base), DESK_TRIAGE_BASE is the branch a blocker's landing is read on, and an open blocker is left to
+// joinFeature's holdsFor, which frees one whose code is already there.
+const withPeers = (env, keys, { fills = false, base = null } = {}) => {
   const out = { ...env, DESK_TRIAGE_ADMISSION: '1', DESK_TRIAGE_PEERS: [...keys].join(',') };
   if (fills) out.DESK_TRIAGE_FILLS = '1';
   else delete out.DESK_TRIAGE_FILLS;
+  if (base) out.DESK_TRIAGE_BASE = base;
+  else delete out.DESK_TRIAGE_BASE;
   return out;
 };
 // Run triage.sh for one ticket, in the batch `env` names, and wait for it.
@@ -1070,7 +1074,10 @@ async function joinFeature(key, epic, { by, say = () => {}, freeOnBase = false }
   if (!b) return { why: `batch ${epic} is no longer live: run /desk-admit ${key} again` };
   const began = Date.now();
   say(`triage: started ${key} in batch ${epic}`);
-  const t = await triageLater(key, b.state, withPeers(batchEnv(b), [key]));
+  // Admitted onto that base by name (freeOnBase), its rules leave an open blocker to holdsFor below.
+  let onBase = null;
+  if (freeOnBase) try { onBase = readQueueAt(b.queue).base ?? null; } catch { /* read again below, which says so */ }
+  const t = await triageLater(key, b.state, withPeers(batchEnv(b), [key], { base: onBase }));
   say(triageDone(key, t.rec, Date.now() - began));
   say(callsLine(key, t));
   // A rule settled it there with no model call: routed to its own repo, or kept out with the rule's reason.
@@ -1382,7 +1389,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
       if (taken(key)) { unsettled.delete(key); continue; }
       const start = Date.now();
       // Said here, not below, which may be busy starting an epic or joining a ticket to a batch.
-      inFlight.set(key, triageLater(key, state, withPeers(process.env, Object.keys(links), { fills: true })).then((t) => {
+      inFlight.set(key, triageLater(key, state, withPeers(process.env, Object.keys(links), { fills: true, base: onto ? base : null })).then((t) => {
         say(t.rule ? `triage: done ${key} settled by rule (${elapsed(Date.now() - start)})` : triageDone(key, t.rec, Date.now() - start));
         say(callsLine(key, t));
         return [key, t];

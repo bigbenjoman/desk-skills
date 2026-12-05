@@ -344,6 +344,12 @@ rm -f "$STUB_LOG".* "$FX" "$FXR"
 out=$(DESK_TRIAGE_ADMISSION=1 DESK_CONFIG="$T/config-jira-on.md" PATH="$T/jirastub:$PATH" bash "$B/triage.sh" FIX-1 2>&1); rc=$?
 check "DS-1136 AC5: at on, an admission blocked by a ticket not landed is held on it with no model call" \
   '[ $rc -eq 4 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$FX" ] && [ "$(jq -r .verdict "$FXR")" = hold ] && [ "$(jq -c .until "$FXR")" = "[\"X-1\"]" ] && [ "$(jq -r .model_calls "$FXR")" = 0 ] && [[ "$out" == *"SETTLED BY RULE: FIX-1 (hold): blocked by X-1"* ]]'
+# Admitted onto a named base (admit --base), the open blocker's code may already be on it: the rule leaves
+# it to intake's holdsFor and settles nothing, so the ticket is not held here.
+rm -f "$STUB_LOG".* "$FX" "$FXR"
+out=$(DESK_TRIAGE_ADMISSION=1 DESK_TRIAGE_BASE=feat/x DESK_CONFIG="$T/config-jira-on.md" PATH="$T/jirastub:$PATH" STUB_TICKET=FIX-1 STUB_LANE=A STUB_BRANCH=fix/FIX-1-it STUB_EXTRA=',"blocker_needs":{"X-1":{"needs":"build","why":"builds on it"}}' bash "$B/triage.sh" FIX-1 2>&1); rc=$?
+check "DS-1136 AC5: at on, an admission onto a named base is not held by the rule on an open blocker" \
+  '[ $rc -eq 0 ] && [ "$(jq -r .verdict "$FXR")" = null ] && [ "$(jq -r .settles "$FXR")" = false ] && [[ "$out" != *"SETTLED BY RULE"* ]]'
 # AC3: §4 Field defaults are filled before the model reads the ticket: written at on where §3 jira-edit
 # is yes, a dry run otherwise.
 defaults_cfg(){ awk -v edit="$2" '{print} /^\| `autopilot-workers` \|/ && edit {print "| `jira-edit` | Edit tickets | `yes` | `yes` |"} /^\| Other work id patterns \|/{print "| Field defaults | `customfield_10209 = Tech Debt` |"}' "$T/config-jira-$1.md"; }

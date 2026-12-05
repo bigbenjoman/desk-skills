@@ -33,7 +33,9 @@
 //      nothing does, so they refuse there, with no model call
 //   3. a Blocks link to a ticket in no batch and not in this call (DESK_TRIAGE_PEERS) that is open, or
 //      Done with its code not on the batch's base (intake.mjs landedOn): hold until each lands. A
-//      blocker that is the person's step, or whose landing cannot be read, settles nothing
+//      blocker that is the person's step, or whose landing cannot be read, settles nothing. Admitted onto
+//      a named base (admit --base, DESK_TRIAGE_BASE), that base is the one read, and an open blocker
+//      settles nothing: intake's holdsFor frees one whose code is already there
 // A ticket labelled as the person's step (labelPark) is admitted parked whatever its lint or links, so
 // only rule 1 applies to it.
 // The hard lane rules (hardLane): size L or XL, and a pending priority proposal (priority-proposal.mjs),
@@ -74,8 +76,11 @@ function blockingLint(rec, kind, sizeField, fills) {
 //   kind                  -> desk-env ticketKind's kind
 //   sizeField             -> §4 Size field's id (desk-env jiraSizeFieldId), or null
 //   fills                 -> whether this admission fills what fillable names (a by-hand one, DESK_TRIAGE_FILLS)
+//   ontoBase              -> whether this admission names its base (admit --base, DESK_TRIAGE_BASE): an open
+//                            blocker settles nothing, left to intake.mjs holdsFor's freeOnBase, which frees one
+//                            whose code is already on that base
 //   stepLabels, inputLabels -> config §4 Person-step and Person-input labels
-export function rulesVerdict(rec, { placement = () => null, landed = () => null, peers = [], inBatch = () => false, kind = 'tracker', sizeField = null, fills = false, stepLabels = [], inputLabels = [] } = {}) {
+export function rulesVerdict(rec, { placement = () => null, landed = () => null, peers = [], inBatch = () => false, kind = 'tracker', sizeField = null, fills = false, ontoBase = false, stepLabels = [], inputLabels = [] } = {}) {
   if (!rec || typeof rec !== 'object') return null;
   const p = rec.repository ? placement(rec.repository) : null;
   if (p?.unknown) {
@@ -94,6 +99,8 @@ export function rulesVerdict(rec, { placement = () => null, landed = () => null,
     if (b.category !== 'done') {
       // The person's step holds as its label or summary says (blockerHold), which the model may read.
       if (personStep(b, null, stepLabels, inputLabels)) return null;
+      // Onto a named base, an open blocker's code may already be there, which only holdsFor reads.
+      if (ontoBase) return null;
       until.push(b.key);
       continue;
     }
@@ -160,8 +167,12 @@ if (isMain) {
     process.exit(0);
   }
   const rec = JSON.parse(readFileSync(out, 'utf8'));
+  // The base a blocker must land on: the one an admit --base names (intake.mjs sets DESK_TRIAGE_BASE),
+  // else the standing queue's, else the default branch.
+  const ontoBase = String(process.env.DESK_TRIAGE_BASE ?? '').trim();
   let base = E.configValue('default-branch') || 'main';
-  try { const q = readQueue(E.queueFile()); base = q?.base ?? base; } catch { /* no queue: the default branch */ }
+  if (ontoBase) base = ontoBase;
+  else try { const q = readQueue(E.queueFile()); base = q?.base ?? base; } catch { /* no queue: the default branch */ }
   const { landedOn } = await import('./intake.mjs');
   const peers = String(process.env.DESK_TRIAGE_PEERS ?? '').split(',').map((s) => s.trim()).filter((s) => s && s !== key);
   const v = rulesVerdict(rec, {
@@ -172,6 +183,7 @@ if (isMain) {
     kind: kind.kind,
     sizeField: E.jiraSizeFieldId(),
     fills: process.env.DESK_TRIAGE_FILLS === '1',
+    ontoBase: !!ontoBase,
     stepLabels: E.personStepLabels(),
     inputLabels: E.personInputLabels(),
   });
