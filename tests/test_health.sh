@@ -987,7 +987,11 @@ cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 echo "\$*" >> "$T/calls.g1268"
 case "\$1 \$2" in
-  "auth status") [ "\$(cat "$T/mode.gh" 2>/dev/null || echo ok)" = limit ] && { echo "- Error: HTTP 403: API rate limit exceeded for user ID 1." >&2; exit 1; }; exit 0 ;;
+  "auth status") case "\$(cat "$T/mode.gh" 2>/dev/null || echo ok)" in
+      limit) echo "- Error: HTTP 403: API rate limit exceeded for user ID 1." >&2; exit 1 ;;
+      out) echo "You are not logged into any GitHub hosts." >&2; exit 1 ;;
+      net) echo "error connecting to api.github.com" >&2; exit 1 ;;
+    esac; exit 0 ;;
   "api user") echo agent-pullbot; exit 0 ;;
   "api rate_limit") echo 1795000000; exit 0 ;;
 esac
@@ -1005,7 +1009,7 @@ beat(){ mkdir -p "$T/mirror"; if [ "$1" = none ]; then rm -f "$T/mirror/mirror.j
 figure(){ mkdir -p "$T/mirror"; if [ "$1" = none ]; then rm -f "$T/mirror/budget.json"; else node -e 'const at = Number(process.argv[2]); require("fs").writeFileSync(process.argv[1], JSON.stringify({ "login t": { core: { readings: [{ limit: 5000, remaining: Number(process.argv[3]), used: 5000 - Number(process.argv[3]), reset: at / 1000 + 3600, at: new Date(at).toISOString(), source: "mirror" }] } } }))' "$T/mirror/budget.json" "$NOON" "$1"; fi; }
 FIGURE_RESET=$(node -e 'console.log(new Date(Number(process.argv[1]) + 3600000).toISOString())' "$NOON")
 # hm <minutes past noon>: one health run over the last run's record; $out its line, stalls and pushes.
-hm(){ json=$(DESK_MACHINE="$T/machine.md" DESK_MIRROR_DIR="$T/mirror" DESK_GH_IDENTITY="login t" node --input-type=module -e 'const { health } = await import(process.argv[1]); const h = await health({ now: Number(process.argv[2]) + Number(process.argv[3]) * 60000 }); console.log(JSON.stringify({ message: [h.line, ...h.stalls].join("\n"), push: h.push }))' "$B/health.mjs" "$NOON" "$1"); out=$(node -e 'const v = JSON.parse(process.argv[1]); console.log([v.message, ...v.push.map((p) => p.text)].join("\n"))' "$json"); }
+hm(){ json=$(DESK_MACHINE="$T/machine.md" DESK_MIRROR_DIR="$T/mirror" DESK_GH_IDENTITY="${GH_ID:-login t}" node --input-type=module -e 'const { health } = await import(process.argv[1]); const h = await health({ now: Number(process.argv[2]) + Number(process.argv[3]) * 60000 }); console.log(JSON.stringify({ message: [h.line, ...h.stalls].join("\n"), push: h.push }))' "$B/health.mjs" "$NOON" "$1"); out=$(node -e 'const v = JSON.parse(process.argv[1]); console.log([v.message, ...v.push.map((p) => p.text)].join("\n"))' "$json"); }
 gcalls(){ grep -c "^$1" "$T/calls.g1268" 2>/dev/null || true; }
 fresh(){ rm -f "$T/state/health.json"; : > "$T/calls.g1268"; }
 config yes yes
@@ -1039,11 +1043,19 @@ hm 20
 check "DS-1268 AC2 20 minutes on, the login is not checked again" '[ "$(gcalls "auth status")" = 1 ] && grep -qF "GitHub login checked 20 min ago, kept for up to an hour" <<< "$out"'
 hm 60
 check "DS-1268 AC2 an hour on, it is checked again"              '[ "$(gcalls "auth status")" = 2 ]'
-# A limit is kept for the hour too, until its reset passes.
+# Whatever the check found is kept for the hour: a used-up limit, and a sign-out.
 mode gh limit; fresh; hm 0; hm 20
-check "DS-1268 AC2 a used-up limit is not checked again before its reset" '[ "$(gcalls "auth status")" = 1 ] && grep -qF "the GitHub API rate limit is used up" <<< "$out"'
+check "DS-1268 AC2 a used-up limit is not checked again within the hour" '[ "$(gcalls "auth status")" = 1 ] && grep -qF "the GitHub API rate limit is used up" <<< "$out"'
 mode gh ok; figure none; hm 70
 check "DS-1268 AC2 past the hour it is checked again, and passes" '[ "$(gcalls "auth status")" = 2 ] && grep -q "recovered: gh" <<< "$out"'
+mode gh out; fresh; hm 0; hm 20
+check "DS-1268 AC2 a sign-out is not checked again within the hour" '[ "$(gcalls "auth status")" = 1 ] && grep -qF "GitHub login checked 20 min ago, kept for up to an hour" <<< "$out"'
+mode gh ok; GH_ID="login u" hm 30
+check "DS-1268 AC2 signing gh in as another login checks it again at once" '[ "$(gcalls "auth status")" = 2 ] && grep -q "recovered: gh" <<< "$out"'
+# A run that never reached GitHub checked nothing, so the next run checks again.
+mode gh net; fresh; hm 0; mode gh ok; hm 20
+check "DS-1268 AC2 a check that did not reach GitHub is run again"  '[ "$(gcalls "auth status")" = 3 ]'
+figure 4200
 
 # AC3: a reviewer login read today is not read again that day.
 EXTRA='| Gate reviewers | `agent-pullbot` |' config yes yes

@@ -53,7 +53,6 @@ import * as C from './client.mjs';
 import { install } from './service.mjs';
 import { appAuth } from './app-token.mjs';
 
-export const BEHAVIOUR = 'github-mirror';
 export const JITTER_MS = 120 * 1000;
 const PAGE = 100, CONTEXTS = 50, THREADS = 20, REVIEWS = 20, MORE_THREADS = 100;
 // A snapshot page GitHub fails with a 5xx or a timeout (the query took too long) is asked again at half
@@ -466,7 +465,7 @@ export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = gh
 // already running. `once` stops after one cycle (tests). `auth` is the App's identities
 // (app-token.mjs appAuth), which `mirror.mjs run` gives it; null reads on the gh login.
 export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, auth = null, rand = Math.random, clock = Date.now, sleep = (ms, since) => S.napUntilAsked(ms, root, since),
-  on = () => { E.forgetMachineProfile(); return E.machineBehaviour(BEHAVIOUR).value === 'on'; },
+  on = () => { E.forgetMachineProfile(); return S.mirrorOn(); },
   repos = () => E.configuredRepos(), commit = () => readInstalled()?.commit ?? null, once = false } = {}) {
   const was = S.readMirror(root);
   if (S.daemonRunning(was, { now: clock() }) && was.pid !== process.pid) { log(`another mirror daemon is running (pid ${was.pid}), so this one exits`); return 1; }

@@ -3,9 +3,9 @@
 // as workers failing one by one.
 //
 // Each check, and when it is required:
-//   gh       `gh auth status --active`            always; at most hourly while it passes or finds only the
-//                                                 API limit used up (GH_LOGIN_TTL_MS, ghKept), the limit
-//                                                 until its reset. The limit's reset, and the line's
+//   gh       `gh auth status --active`            always; at most hourly once it reaches GitHub, while gh's
+//                                                 login is unchanged (GH_LOGIN_TTL_MS, ghKept). The
+//                                                 limit's reset, and the line's
 //                                                 GitHub budget note, come from the machine's budget
 //                                                 figure while the mirror row is on and holds one
 //                                                 (budgetFigure), else from `gh api rate_limit`
@@ -117,7 +117,7 @@ import { HOSTED_LABEL } from './desk-ci.mjs';
 import { FAILED } from './post-merge.mjs';
 import { priorityOf } from './candidates.mjs';
 import { tryLock, unlock, withDirLock, writeJsonAtomic } from './dir-lock.mjs';
-import { daemonRunning, HELD_MS, mirrorRoot, readApp, readMirror, readRepo, snapshotFailing } from './mirror/store.mjs';
+import { daemonRunning, HELD_MS, mirrorOn, mirrorRoot, readApp, readMirror, readRepo, snapshotFailing } from './mirror/store.mjs';
 import { figure, readBudget } from './gh-budget.mjs';
 import { identityOf } from './gh-calls.mjs';
 import { SERVER_ERROR } from './clears-when.mjs';
@@ -168,14 +168,17 @@ const serverTold = (b) => (b?.n ?? 0) > SERVER_BACKOFF_MS.length;
 const GH_LIMIT = /rate limit exceeded/i;
 const GH_SIGNED_OUT = /HTTP 401|bad credentials/i;
 const ghLimited = (out) => GH_LIMIT.test(out) && !GH_SIGNED_OUT.test(out);
-// The GitHub login check, passing or finding only the API limit used up, is not run again for an hour
-// after it last ran (health.json `gh_at`); a limit whose reset has passed is checked again at once.
+// The GitHub login check is not run again for an hour after it last checked the login (health.json
+// `gh_at`), whatever it found, while gh's login (identityOf, `gh_identity`) is unchanged: signing in
+// again shows at once. A run that never reached GitHub (network, server) checked nothing, so it is
+// run again as before.
 export const GH_LOGIN_TTL_MS = 60 * 60 * 1000;
-function ghKept(prev, now) {
+const ghLoginAge = (prev, now) => now - Date.parse(prev?.gh_at ?? '');
+function ghKept(prev, now, identity) {
   const r = prev?.results?.gh;
-  const age = now - Date.parse(prev?.gh_at ?? '');
+  const age = ghLoginAge(prev, now);
   if (!r || !(age >= 0 && age < GH_LOGIN_TTL_MS)) return false;
-  return r.ok === true || (r.kind === 'limit' && now < Date.parse(r.reset ?? ''));
+  return !['network', 'server'].includes(r.kind) && prev.gh_identity === identity;
 }
 // A gh older than `--active` (Ubuntu 24.04's 2.45) refuses the flag, which is no sign-out: there the
 // check reads every account, as it did before the flag. install.sh falls back the same way.
@@ -188,18 +191,17 @@ const resetIso = (out) => {
   const at = Number(String(out ?? '').trim() || NaN);
   return Number.isFinite(at) && at > 0 ? new Date(at * 1000).toISOString() : null;
 };
-// Whether the machine profile has the GitHub mirror on (machine profile row github-mirror).
-const MIRROR_ROW = 'github-mirror';
-export const mirrorOn = () => { try { return E.machineBehaviour(MIRROR_ROW).value === 'on'; } catch { return false; } };
+// A machine profile that does not read leaves the mirror off here.
+const mirrorIsOn = () => { try { return mirrorOn(); } catch { return false; } };
 // The machine's budget figure (gh-budget.mjs) for `resource`'s bucket of whose token `cmdEnv` carries,
 // read from disk alone while the mirror is on: { remaining, limit, reset, age_s, ... }, or null (the
 // mirror off, or no answer read since the bucket's last reset), when the rate limit is read instead.
 export function budgetFigure(cmdEnv = process.env, { resource = 'core', root = mirrorRoot(), now = Date.now() } = {}) {
-  if (!mirrorOn()) return null;
+  if (!mirrorIsOn()) return null;
   try { return figure(readBudget(root)[identityOf(cmdEnv)]?.[resource], now); } catch { return null; }
 }
-async function ghLimitReset(timeoutMs, cmdEnv) {
-  const f = budgetFigure(cmdEnv ?? process.env);
+async function ghLimitReset(timeoutMs, cmdEnv, now = Date.now()) {
+  const f = budgetFigure(cmdEnv ?? process.env, { now });
   if (f) return new Date(f.reset * 1000).toISOString();
   const r = await runCommand(RATE_LIMIT_CMD, timeoutMs, cmdEnv, true);
   return r.ok ? resetIso(r.out) : null;
@@ -372,8 +374,8 @@ function diskCheck(env) {
 }
 
 // `mayRestart`: this run failing would be the database's DB_RESTART_AFTER-th in a row, with a restart
-// left today.
-async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false) {
+// left today. `now` is the run's clock, which a mirror budget figure is judged by.
+async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false, now = Date.now()) {
   if (id === 'browser') return browserCheck();
   if (id === 'disk') return diskCheck(env);
   // Local: no host to be unreachable, so never retried and never part of the network verdict.
@@ -399,7 +401,7 @@ async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false) {
     let r = await runCommand(byId[id].cmd, timeoutMs);
     if (id === 'gh' && r.noActive) r = await runCommand(GH_ALL_ACCOUNTS, timeoutMs);
     delete r.noActive;
-    if (id === 'gh' && r.limited) { delete r.limited; return { ...r, kind: 'limit', reset: await ghLimitReset(timeoutMs) }; }
+    if (id === 'gh' && r.limited) { delete r.limited; return { ...r, kind: 'limit', reset: await ghLimitReset(timeoutMs, undefined, now) }; }
     delete r.limited;
     return r;
   };
@@ -416,7 +418,7 @@ async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false) {
 // A login read on the local day `today` as the same account (`kept`, the last run's result, with its
 // `read_day`) is not read again that day: it is judged against the gate as it reads now.
 const REVIEWER_CMD =['gh', 'api', 'user', '--jq', '.login'];
-async function reviewerCheck(env, timeoutMs, retryMs, { kept = null, today = null } = {}) {
+async function reviewerCheck(env, timeoutMs, retryMs, { kept = null, today = null, now = Date.now() } = {}) {
   let gate, acct;
   try { gate = E.gateReviewers(); } catch (e) { return { ok: false, kind: 'config', why: e.message, fix: 'correct §4 Gate reviewers with /desk-update' }; }
   if (!gate) return null;
@@ -430,7 +432,7 @@ async function reviewerCheck(env, timeoutMs, retryMs, { kept = null, today = nul
   const read = { read_day: reuse ? kept.read_day : today, ...(reuse ? { kept: true } : {}) };
   if (!r.ok && r.kind === 'network') { await new Promise((res) => setTimeout(res, retryMs)); r = { ...(await run()), retried: true }; }
   // The account's API limit used up is no sign-in: noted, never told, and it clears at its reset.
-  if (!r.ok && r.limited) return { ok: false, kind: 'limit', gate, who, why: `gh api user as ${who}: the GitHub API limit is used up`, reset: await ghLimitReset(timeoutMs, cmdEnv) };
+  if (!r.ok && r.limited) return { ok: false, kind: 'limit', gate, who, why: `gh api user as ${who}: the GitHub API limit is used up`, reset: await ghLimitReset(timeoutMs, cmdEnv, now) };
   if (!r.ok) {
     const fix = r.kind === 'network' ? "check this machine's connection to GitHub; it is not reaching it, which is not a sign-in"
       : r.kind === 'server' ? 'none needed: GitHub answered with a server error, which is not a sign-in, and a later pass reads it again'
@@ -789,7 +791,7 @@ export function mirrorSnapshotItem(slug, { root = mirrorRoot(), now = Date.now()
 // cycle_at) is over HELD_MS old, or it has never beaten: { note, stall, push } naming the heartbeat's
 // age, or null. None while the mirror is off. It holds nothing.
 export function mirrorHeartbeatItem(slug, { root = mirrorRoot(), now = Date.now() } = {}) {
-  if (!mirrorOn()) return null;
+  if (!mirrorIsOn()) return null;
   const at = readMirror(root)?.cycle_at;
   const age = now - Date.parse(at ?? '');
   if (age <= HELD_MS) return null;
@@ -864,7 +866,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const retryMs = env.DESK_HEALTH_RETRY_MS != null && Number(env.DESK_HEALTH_RETRY_MS) >= 0 ? Number(env.DESK_HEALTH_RETRY_MS) : RETRY_DELAY_MS;
     const runnerTtl = env.DESK_RUNNER_READ_TTL_MS != null && Number(env.DESK_RUNNER_READ_TTL_MS) >= 0 ? Number(env.DESK_RUNNER_READ_TTL_MS) : RUNNER_READ_TTL_MS;
     waiting = new Set(wanted.filter((id) => prev?.results?.[id]?.kind === 'server' && now < Date.parse(prev.backoff?.[id]?.next ?? '')));
-    if (wanted.includes('gh') && ghKept(prev, now)) { waiting.add('gh'); ghKeptNow = true; }
+    if (wanted.includes('gh') && ghKept(prev, now, identityOf(env))) { waiting.add('gh'); ghKeptNow = true; }
     const due = wanted.filter((id) => !waiting.has(id));
     const heldRunner = holdsRunner(prev?.runner) ? prev.runner : null;
     // A cut read keeps the sets every batch holds, not just this one's: the pause it may lift is the
@@ -873,9 +875,9 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const heldBoth = [...(heldSets(heldRunner) ?? []), ...(holdsRunner(shared) ? heldSets(shared) ?? [] : [])];
     const held = heldBoth.length ? uniqueSets(heldBoth) : null;
     const [ran, ranLogins, ranReviewer, ranRunner, ranDeploy] = await Promise.all([
-      Promise.all(due.map((id) => runCheck(id, env, timeoutMs, retryMs, id === 'database' && restartDue && restarts.length < DB_RESTARTS_PER_DAY))),
+      Promise.all(due.map((id) => runCheck(id, env, timeoutMs, retryMs, id === 'database' && restartDue && restarts.length < DB_RESTARTS_PER_DAY, now))),
       Promise.all(others.map((l) => runCommand(byId.claude.cmd, timeoutMs, loginEnv(l, env)))),
-      reviewerWanted ? reviewerCheck(env, timeoutMs, retryMs, { kept: prev?.reviewer, today }) : null,
+      reviewerWanted ? reviewerCheck(env, timeoutMs, retryMs, { kept: prev?.reviewer, today, now }) : null,
       repo ? runnerCheck(repo, now, timeoutMs, held, { state, ttlMs: runnerTtl }) : null,
       repo && branch ? deployCheck(repo, branch, timeoutMs) : null,
     ]);
@@ -963,8 +965,8 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const backingOff = serverIds.length ? { backoff } : {};
     const actions = { ...(runner ? { runner } : {}), ...(deploy ? { deploy } : {}) };
     // When the GitHub login check last ran, which ghKept reads.
-    const ghAt = !wanted.includes('gh') ? null : waiting.has('gh') ? prev?.gh_at ?? null : at;
-    writeJsonAtomic(healthFile(state), { at, results, failing, streak, ...(ghAt ? { gh_at: ghAt } : {}), ...kept, ...rev, ...answered, ...backingOff, ...actions });
+    const gh = !wanted.includes('gh') ? {} : waiting.has('gh') ? { gh_at: prev?.gh_at, gh_identity: prev?.gh_identity } : { gh_at: at, gh_identity: identityOf(env) };
+    writeJsonAtomic(healthFile(state), { at, results, failing, streak, ...gh, ...kept, ...rev, ...answered, ...backingOff, ...actions });
     // Only a read that answered goes to the repo-wide record, and never over a later batch's read: a
     // failed read leaves the last answer, which the merge driver stops honouring RUNNER_HOLD_MS after it.
     if (runnerAnswered) {
@@ -984,7 +986,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
 
   const when = reused ? `checked ${Math.round(age / 60000)} min ago, reused` : 'checked now';
   const notes = [when];
-  if (ghKeptNow) notes.push(`GitHub login checked ${Math.round((now - Date.parse(prev.gh_at)) / 60000)} min ago, kept for up to an hour`);
+  if (ghKeptNow) notes.push(`GitHub login checked ${Math.round(ghLoginAge(prev, now) / 60000)} min ago, kept for up to an hour`);
   if (reviewer?.kept) notes.push(`reviewer login ${reviewer.login} read today, kept until tomorrow`);
   const budget = budgetFigure(env, { now });
   if (budget) notes.push(`GitHub budget: core ${budget.remaining} of ${budget.limit} left, resets at ${new Date(budget.reset * 1000).toISOString()} (from the mirror, ${budget.age_s}s old)`);
