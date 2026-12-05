@@ -9,8 +9,10 @@
 //   node candidates.mjs [--json]   the list (exit 0); 1 when the Jira search failed, 3 with no Jira
 //                                  tracker or project in the config, 2 on bad usage
 //
-// A Task is self-contained with no open "is blocked by" link and no parent epic whose feature batch is
-// live. A ticket already in a live batch, or whose summary or labels read as a decision or as access,
+// A Task is self-contained with no open "is blocked by" link and, unless it is the person's own, no
+// parent epic whose feature batch is live: the person's own child of such an epic is offered to join
+// that batch, where intake.mjs admit places it, as a feature batch never takes in a child added or
+// assigned after its plan. A ticket already in a live batch, or whose summary or labels read as a decision or as access,
 // key or infrastructure work outside the repo, is left out. Jira is searched a priority tier at a time, one
 // page each, until CHECK_MAX are found; of those, the first CHECK_MAX by priority are read from Jira
 // and GitHub:
@@ -124,9 +126,10 @@ function outsideWork(issue) {
 }
 
 // Why a searched issue is not a candidate, or null: it is in a live batch (`queued`), its summary or a
-// label reads as a decision or work outside the repo, or it is a Task with an open blocker or a parent
-// epic in `liveEpics`.
-export function leftOut(issue, { queued = new Set(), liveEpics = new Set() } = {}) {
+// label reads as a decision or work outside the repo, or it is a Task with an open blocker or, unless
+// it is the person's own (`own`), a parent epic in `liveEpics`. The person's own child of a live epic not
+// yet in its batch is a candidate: the admit (intake.mjs) places it into that epic's feature batch.
+export function leftOut(issue, { queued = new Set(), liveEpics = new Set() } = {}, { own = false } = {}) {
   if (queued.has(issue?.key)) return 'in a batch already';
   const out = outsideWork(issue);
   if (out) return out;
@@ -134,7 +137,7 @@ export function leftOut(issue, { queued = new Set(), liveEpics = new Set() } = {
   const open = blockersFact(issue).filter((b) => b.category !== 'done').map((b) => b.key);
   if (open.length) return `blocked by ${open.join(', ')}`;
   const parent = issue.fields?.parent?.key;
-  return parent && liveEpics.has(parent) ? `a child of epic ${parent}, whose feature batch is running` : null;
+  return parent && liveEpics.has(parent) && !own ? `a child of epic ${parent}, whose feature batch is running` : null;
 }
 
 // The flag each of triage's lint rules a candidate list names is said as.
@@ -190,8 +193,8 @@ const authorOf = (p) => String(p?.author?.login ?? '').trim() || null;
 // every open PR is someone else's). `ownOnly` lists only the person's own.
 // -> {ok, offered, onMain, left, unchecked, more, ownOnly} | {ok: false, why, ownOnly}. Each offered or on-main
 // entry is {key, type, priority, summary, rank, own, flags, overlap, blockers[, pr | commit][, openPr]},
-// `blockers` its "is blocked by" links as [{key, category}] and `openPr` the person's own open PR naming
-// it, for the batch to adopt.
+// `blockers` its "is blocked by" links as [{key, category}], `openPr` the person's own open PR naming
+// it, for the batch to adopt, and `epic` the parent epic whose live feature batch the admit places it in.
 export function listCandidates({ project, priority, person = null, handle = null, ownOnly = false, reads, now = Date.now(), checkMax = CHECK_MAX }) {
   const pr = priorityOf(priority);
   const fields = ['issuelinks', 'parent', 'created', ...(pr.field === 'priority' ? [] : [pr.field])];
@@ -213,7 +216,7 @@ export function listCandidates({ project, priority, person = null, handle = null
     if (!res?.ok) return { ok: false, why: res?.why ?? 'the Jira search failed', ownOnly };
     if (res.more) more = true;
     for (const i of res.issues) {
-      let why = leftOut(i, ctx);
+      let why = leftOut(i, ctx, { own: mine });
       if (!why) {
         if (open === undefined) open = reads.openPrs();
         const naming = (open ?? []).filter(prNames(i.key));
@@ -234,6 +237,8 @@ export function listCandidates({ project, priority, person = null, handle = null
     const c = { key: i.key, type: i.fields?.issuetype?.name ?? null, priority: valueOf(i.fields?.[pr.field]) || null,
       summary: i.fields?.summary ?? '', rank: rankOf(i, pr), own: own.has(i.key), flags: [], overlap: [],
       blockers: blockersFact(i).map((b) => ({ key: b.key, category: b.category })) };
+    const parent = i.fields?.parent?.key;
+    if (parent && ctx.liveEpics.has(parent)) c.epic = parent;
     const prs = reads.mergedPrs(i.key);
     const commits = reads.commits(i.key);
     const landed = onMain(i.key, { prs: prs ?? [], commits: commits ?? [] });
@@ -274,7 +279,7 @@ export function renderLines(r, { project }) {
   // then merges: /desk-admit would start a worker opening a second one.
   const adopt = (c) => (c.openPr != null ? [`adopt it with node ~/.claude/desk/bin/queue.mjs adopt ${c.key} ${c.openPr} --filed, not /desk-admit, which would open a second PR`] : []);
   const line = (c, i) => {
-    const n = [...notes(c), ...adopt(c)];
+    const n = [...(c.epic ? [`joins epic ${c.epic}'s feature batch`] : []), ...notes(c), ...adopt(c)];
     return `  ${i}. ${c.key}  ${c.priority ?? 'no priority'}  ${c.type ?? '?'}  ${c.summary}${n.length ? ` — ${n.join('; ')}` : ''}`;
   };
   if (mine.length) {
