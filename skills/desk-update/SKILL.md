@@ -92,7 +92,7 @@ skills-upstream plugins                   # each installed plugin vs its refresh
 skills-upstream index --quiet --name-only --check   # exit 1: skills still listed in full every turn
 jq -e '[.hooks.SessionStart[]?.hooks[]?.command] | any(test("desk-update-check"))' ~/.claude/settings.json
                                                     # false: no once-a-day update notice at session start
-jq -e '[.hooks.UserPromptSubmit, .hooks.PostToolUse, .hooks.Stop, .hooks.SessionStart, .hooks.PreCompact]
+jq -e '[.hooks.UserPromptSubmit, .hooks.PostToolUse, .hooks.Stop, .hooks.SessionStart, .hooks.PreCompact, .hooks.SessionEnd]
   | all([.[]?.hooks[]?.command] | any(test("desk-handoff")))' ~/.claude/settings.json
                                                     # false: no context handoff on one or more events
 eval "$(desk-env where)"                            # EXISTS=yes: the cwd is a configured repo
@@ -254,7 +254,7 @@ For the update notice: re-run `./install.sh` in a terminal, or register it the w
 `SessionStart` entry running `bash ~/.claude/hooks/desk-update-check.sh`, timeout 15, settings backed up
 first). For the context handoff: the same, or register it the way install.sh does (an entry running
 `python3 ~/.claude/hooks/desk-handoff.py`, timeout 15, on each of `UserPromptSubmit`, `PostToolUse`,
-`Stop`, `SessionStart` and `PreCompact` that lacks one, settings backed up first). For the name-only SETTING: `skills-upstream index --quiet --name-only` (it backs nothing up itself, so
+`Stop`, `SessionStart`, `PreCompact` and `SessionEnd` that lacks one, settings backed up first). For the name-only SETTING: `skills-upstream index --quiet --name-only` (it backs nothing up itself, so
 copy `~/.claude/settings.json` to `~/.claude/settings.json.bak-desk-<date>` first). For a chosen
 PLUGINS line: run `/desk-setup` §4b for this repo (`desk-setup plugins`), which asks which ones.
 For any other chosen `skipped by install.sh` row: run its `apply:` command; where that says

@@ -424,6 +424,14 @@ SETTINGS="$T/settings.json"
 EVENTS="$(sed -n 's/^HANDOFF_EVENTS="\(.*\)"$/\1/p' "$SRC/install.sh")"
 check "HANDOFF_EVENTS is read from install.sh, PreCompact among them" '[[ " $EVENTS " == *" PreCompact "* ]]'
 check "DS-1170 AC2: SessionEnd is among them"             '[[ " $EVENTS " == *" SessionEnd "* ]]'
+# DS-1382 AC1-AC3: desk-update's check and its by-hand instruction name the events install.sh registers
+UPD="$SRC/skills/desk-update/SKILL.md"
+sorted(){ tr ' ' '\n' | grep . | sort | tr '\n' ' '; }
+WANT="$(printf '%s' "$EVENTS" | sorted)"
+CHECK_EVS="$(grep -A1 -F '[.hooks.UserPromptSubmit' "$UPD" | grep -o '\.hooks\.[A-Za-z]*' | sed 's/^\.hooks\.//' | sorted)"
+HAND_EVS="$(grep -A1 -F 'python3 ~/.claude/hooks/desk-handoff.py' "$UPD" | grep -o '`[A-Z][A-Za-z]*`' | tr -d '`' | sorted)"
+check "DS-1382 AC1/AC2: desk-update's handoff check lists install.sh's events" '[ -n "$CHECK_EVS" ] && [ "$CHECK_EVS" = "$WANT" ]'
+check "DS-1382 AC3: desk-update's by-hand registration lists install.sh's events" '[ -n "$HAND_EVS" ] && [ "$HAND_EVS" = "$WANT" ]'
 printf '{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"mine.sh"}]}]}}\n' > "$SETTINGS"
 reg(){ rc=0; register_hook "$@" || rc=$?; out=$(cat "$SETTINGS" 2>/dev/null); }
 # shellcheck disable=SC2086
