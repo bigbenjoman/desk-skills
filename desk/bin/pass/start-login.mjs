@@ -129,8 +129,9 @@ function codexPick(ctx) {
     return null;
   }
   const codex = { n: sub.n ?? null, name: sub.name, folder: sub.dir, label };
-  // No Claude model: codex-worker.mjs sets Codex's own, so a drawn endpoint model never reaches it.
-  return { login: ctx.ownLogin, email: accountOf(sub), codex, vars: { AUTOPILOT_MODEL: '', AUTOPILOT_CODEX_HOME: sub.dir },
+  // No Claude model: codex-worker.mjs sets Codex's own, so a drawn endpoint model never reaches it. Its
+  // subscription's stable name goes on the attempt's start record (AUTOPILOT_CODEX_SUB).
+  return { login: ctx.ownLogin, email: accountOf(sub), codex, vars: { AUTOPILOT_MODEL: '', AUTOPILOT_CODEX_HOME: sub.dir, AUTOPILOT_CODEX_SUB: sub.name },
     row: `login=${JSON.stringify({ name: ctx.ownLogin.name, config_dir: ctx.ownLogin.configDir ?? null, email: accountOf(sub), codex })}`, line: ` on ${label} (codex exec)` };
 }
 // New work that waits for its subscription's reset (an OpenCode Go or Codex one), said once a pass as a
