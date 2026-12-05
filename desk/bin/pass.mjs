@@ -7,10 +7,10 @@
 import { gapParts } from './accept-gaps.mjs';
 import { liveWaiters } from './admit-ledger.mjs';
 import {
-  effectiveMode,
-  gateOf,
   LOG as ASK_GATE_LOG,
+  effectiveMode,
   gateNow,
+  gateOf,
   limitsOf,
   parkFields,
   routeOf,
