@@ -1,15 +1,8 @@
 // The Health screen (screen-spec 9.7): every check the passes last ran, failing ones first with why,
 // how long, what each holds and its fix, then desk's own row. Read from GET /api/health, again on each
 // snapshot and whenever the stream's health badge carries a new `rev`, so it moves as the passes record.
-import { useRead } from './read.js';
+import { useRead } from './connection.jsx';
 import { Command, clock } from './system.jsx';
-
-// What a failed `useRead` says, `what` naming the read. A server that didn't answer while the screen
-// already shows a read says nothing: the last good one stays until the next read lands.
-export function readError({ data, failed, status, error }, what) {
-  if (!failed || (status === null && data)) return null;
-  return error ?? (status === null ? `The server didn't answer, so ${what} can't be read.` : `desk can't read ${what}.`);
-}
 
 export function PageHead({ title, sub }) {
   return (
@@ -80,9 +73,10 @@ function PassingCheck({ row }) {
 }
 
 export function Health({ snapshot, get = (u, o) => fetch(u, o) }) {
-  const read = useRead(get, '/api/health', `${snapshot?.at} ${snapshot?.health?.rev}`);
-  const h = read.data;
-  const error = readError(read, 'the health checks');
+  // A read that fails after one answered keeps that answer and says nothing (connection.jsx useRead).
+  const read = useRead(get, '/api/health', `${snapshot?.at} ${snapshot?.health?.rev}`, "desk can't read the health checks.");
+  const h = read?.body ?? null;
+  const error = read?.error ?? null;
   const failing = h?.rows.filter((r) => r.state === 'failed' && r.id !== 'desk') ?? [];
   const desk = h?.rows.find((r) => r.id === 'desk');
   const rest = h?.rows.filter((r) => r.id !== 'desk' && r.state !== 'failed') ?? [];
@@ -90,7 +84,7 @@ export function Health({ snapshot, get = (u, o) => fetch(u, o) }) {
     <main className="flex h-full min-h-0 flex-col" aria-label="Health">
       <PageHead title="Health" sub={h && healthLine(h)} />
       <div className="flex max-w-[1080px] flex-col gap-4 overflow-auto p-5">
-        {!h && !read.failed && <p className="m-0 text-sm text-muted-fg">Reading the health checks…</p>}
+        {!h && !error && <p className="m-0 text-sm text-muted-fg">Reading the health checks…</p>}
         {error && <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{error}</p>}
         {failing.length > 0 && <ul className="m-0 flex list-none flex-col gap-3 p-0" aria-label="Failing checks">{failing.map((r) => <FailingCheck key={r.id} row={r} />)}</ul>}
         {h && (

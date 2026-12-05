@@ -428,6 +428,13 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
     // A head that has not passed leaves the newest commit before it that has, if any, to install.
     let to = head;
     let why = '';
+    // A check re-run to green on the head it notified a failure for ends that notice, before any wait
+    // or pin below can keep the head uninstalled: releaseState, and the Health screen's desk row, read
+    // it as main's check having failed.
+    if (c.state === 'success' && s.notified?.sha === head) {
+      delete s.notified;
+      save();
+    }
     if (c.state !== 'success') {
       const failed = c.state === 'failure';
       const p = newestPassed(git, src, base, head);

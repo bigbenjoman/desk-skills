@@ -729,10 +729,13 @@ check "DS-577 AC1 it names both logins"                                  'grep -
 check "DS-577 AC1 read from the default gh login with no Review account" '[ "$(lastdir)" = default ]'
 check "DS-577 AC3 it holds no spawn"                                     'grep -q "^health: all checks pass" <<< "$out" && grep -q "reviewer failing, holding review and fix tries on PRs red only on a verdict state check, not spawns" <<< "$out"'
 check "#881 a mismatch says the review the merge driver needs still goes" 'grep -qF "except the review a head with no clean verdict needs, which the merge driver counts though the gate does not" <<< "$out"'
+rvruns(){ node -e 'const h = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); const r = h.failing_runs?.reviewer; console.log(r ? `${r.n} ${!!r.since}` : "none")' "$T/state/health.json"; }
+check "DS-732 the failing reviewer's runs are kept in failing_runs, with since, for the Health screen" '[ "$(rvruns)" = "1 true" ]'
 
 echo agent-pullbot > "$T/ghuser"
 hl
 check "DS-577 AC4 the posting login listed: passes, nothing held or said" '[ "$rv" = null ] && [ -z "$(pushes)" ] && ! grep -qi reviewer <<< "$out"'
+check "DS-732 a passing reviewer leaves failing_runs" '[ "$(rvruns)" = none ]'
 
 EXTRA="$GATE_ROWS
 | Review account | \`agent-pullbot: $T/gh-pullbot\` |" config yes yes

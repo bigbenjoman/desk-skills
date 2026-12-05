@@ -89,7 +89,9 @@ function failingRow(id, failing) {
   const held = failing.filter((f) => holding(id, f.r));
   const lead = held.length ? held : failing;
   const r = lead[0].r;
-  const runs = Math.max(...failing.map((f) => f.rec.failing_runs?.[id]?.n ?? f.rec.streak?.[id]?.n ?? 1));
+  // The reviewer's count is in `failing_runs` from DS-732 on; a record written before it has only its
+  // `reviewer_streak`, which counts the runs of one kind of failure.
+  const runs = Math.max(...failing.map((f) => f.rec.failing_runs?.[id]?.n ?? f.rec.streak?.[id]?.n ?? f.rec.reviewer_streak?.[id]?.n ?? 1));
   const since = failing.map((f) => f.rec.failing_runs?.[id]?.since).filter(Boolean).sort()[0] ?? null;
   const fix = fixFor(id, lead);
   const run = ['network', 'limit', 'server'].includes(r.kind) || id === 'reviewer' ? null : RUN[id] ?? null;

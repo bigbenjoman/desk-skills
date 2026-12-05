@@ -706,7 +706,7 @@ export function markFailed(id, why, { state = E.stateDir(), slug = E.repoSlug(),
   const failing = [...new Set([...(prev.failing ?? []), id])];
   const streak = { ...(prev.streak ?? {}), [id]: { kind: 'auth', n: (prev.streak?.[id]?.n ?? 0) + 1 } };
   // The others failing already keep their count: this is no run of theirs.
-  const runs = { ...Object.fromEntries(Object.entries(prev.failing_runs ?? {}).filter(([f]) => failing.includes(f))), ...failingRuns(prev, [id], now) };
+  const runs = { ...Object.fromEntries(Object.entries(prev.failing_runs ?? {}).filter(([f]) => failing.includes(f) || (f === 'reviewer' && prev.reviewer?.ok === false))), ...failingRuns(prev, [id], now) };
   mkdirSync(state, { recursive: true });
   writeFileSync(healthFile(state), `${JSON.stringify({ ...prev, at: new Date(now).toISOString(), results: { ...(prev.results ?? {}), [id]: r }, failing, streak, failing_runs: runs }, null, 2)}\n`);
   return {
@@ -905,7 +905,9 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const answered = Object.keys(calls).length ? { calls } : {};
     const backingOff = serverIds.length ? { backoff } : {};
     const actions = { ...(runner ? { runner } : {}), ...(deploy ? { deploy } : {}) };
-    writeJsonAtomic(healthFile(state), { at, results, failing, streak, failing_runs: failingRuns(prev, failing, now, waiting), ...kept, ...rev, ...answered, ...backingOff, ...actions });
+    // The reviewer holds no spawn and is in no `failing`, but the Health screen shows its runs too.
+    const runs = failingRuns(prev, reviewerOut ? [...failing, 'reviewer'] : failing, now, waiting);
+    writeJsonAtomic(healthFile(state), { at, results, failing, streak, failing_runs: runs, ...kept, ...rev, ...answered, ...backingOff, ...actions });
     // Only a read that answered goes to the repo-wide record, and never over a later batch's read: a
     // failed read leaves the last answer, which the merge driver stops honouring RUNNER_HOLD_MS after it.
     if (runnerAnswered) {

@@ -123,6 +123,17 @@ health(WEB, { at: iso(10, 7), failing: [], results: ALL(),
 h = await read('/api/health');
 t('a reviewer told of repeated server errors leads its row over an untold one', [row(h, 'reviewer').why, row(h, 'reviewer').holds, row(h, 'reviewer').fix],
   ['HTTP 502 for two runs', 'holds review and fix tries on PRs red only on a verdict check, not spawns', 'check GitHub status']);
+// DS-732: the reviewer's runs and since come from failing_runs, as every check's do; a record from
+// before it falls back to its reviewer_streak count.
+health(WEB, { at: iso(10, 7), failing: [], results: ALL(), failing_runs: { reviewer: { n: 4, since: iso(9, 40) } }, reviewer_streak: { reviewer: { kind: 'server', n: 2 } },
+  reviewer: { ok: false, kind: 'server', why: 'HTTP 502 for four runs', fix: 'check GitHub status', told: true } });
+health(SKILLS, { at: iso(10, 7), failing: [], results: ALL() });
+h = await read('/api/health');
+t('DS-732 a reviewer failing for passes says how many and since when', [row(h, 'reviewer').runs, row(h, 'reviewer').since], [4, iso(9, 40)]);
+health(WEB, { at: iso(10, 7), failing: [], results: ALL(), reviewer_streak: { reviewer: { kind: 'server', n: 3 } },
+  reviewer: { ok: false, kind: 'server', why: 'HTTP 502', fix: 'check GitHub status', told: true } });
+h = await read('/api/health');
+t('DS-732 a record with only reviewer_streak still counts its runs', [row(h, 'reviewer').runs, row(h, 'reviewer').since], [3, null]);
 health(SKILLS, { at: iso(10, 2), results: ALL({ jira: undefined, database: undefined }), failing: [] });
 health(WEB, { at: iso(10, 7), results: ALL(), failing: [] });
 
@@ -225,6 +236,10 @@ const { markFailed } = await import('../desk/bin/health.mjs');
 markFailed('disk', 'no room', { state: STATE(WEB), slug: WEB, now: local(10, 9).getTime() });
 markFailed('disk', 'no room', { state: STATE(WEB), slug: WEB, now: local(10, 10).getTime() });
 t('markFailed counts the runs and keeps since', JSON.parse(readFileSync(join(STATE(WEB), 'health.json'), 'utf8')).failing_runs, { disk: { n: 2, since: iso(10, 9) } });
+health(WEB, { at: iso(10, 7), failing: [], results: ALL(), failing_runs: { reviewer: { n: 2, since: iso(10, 0) } }, reviewer: { ok: false, kind: 'mismatch', why: 'x', told: true } });
+markFailed('disk', 'no room', { state: STATE(WEB), slug: WEB, now: local(10, 9).getTime() });
+t('DS-732 markFailed keeps a failing reviewer\'s runs', JSON.parse(readFileSync(join(STATE(WEB), 'health.json'), 'utf8')).failing_runs,
+  { reviewer: { n: 2, since: iso(10, 0) }, disk: { n: 1, since: iso(10, 9) } });
 
 server.close();
 console.log(fails ? `${fails} failed` : 'all passed');
