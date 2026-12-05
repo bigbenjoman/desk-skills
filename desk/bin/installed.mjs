@@ -26,7 +26,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { namedBatches } from './batches.mjs';
 import { ghCallPath } from './gh-calls.mjs';
-import { agentLoaded, supervisorLabel, backend, systemctl, launchdDomain } from './run-by.mjs';
+import { supervisorLabel, backend, systemctl, launchdDomain } from './run-by.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const AGENTS = join(E.HOME, 'Library', 'LaunchAgents');
@@ -300,12 +300,11 @@ function runningDrivers(root) {
 // The update runs from any shell, perhaps one that worked another repo's batch, so the restarted
 // driver keeps none of its per-repo values: the repo's own config and queue decide them, as they do
 // for the supervisor's driver. An inherited DESK_DEFAULT_BRANCH would have it watch another base. Like the
-// supervisor's, it runs gh through the GitHub call log's wrapper where the machine profile turns it on,
-// with the background role (gh-calls.mjs).
+// supervisor's, it runs gh through desk's gh wrapper, with the background role (gh-calls.mjs).
 export function driverEnv(env = process.env) {
   const out = E.otherRepoEnv(env);
   for (const k of E.PER_REPO_ENV) delete out[k];
-  out.PATH = ghCallPath(out.PATH, E.machineBehaviour);
+  out.PATH = ghCallPath(out.PATH);
   out.DESK_GH_ROLE = 'background';
   return out;
 }
@@ -447,11 +446,10 @@ function loadedAgents(dir, units) {
 const agentLoaded = (label) => (backend() === 'systemd'
   ? systemctl('is-active', '--quiet', `${label}.timer`).status === 0
   : spawnSync('launchctl', ['print', `${launchdDomain()}/${label}`]).status === 0);
-// The repo's name as desk-q shows it: owner/name where another configured repo shares its name. An
-// unreadable config elsewhere must not stop the other agents' reloads, so that falls back to the slug.
+// The repo's name as desk-q shows it: owner/name where another configured repo shares its name.
+// configuredRepos reads an unreadable config by its slug rather than throwing, so one cannot stop this.
 const repoWord = (slug) => {
-  let slugs;
-  try { slugs = E.configuredRepos().map((r) => r.slug); } catch { return slug.replace('__', '/'); }
+  const slugs = E.configuredRepos().map((r) => r.slug);
   return slugs.includes(slug) ? E.shownNames(slugs)[slugs.indexOf(slug)] : E.shortName(slug);
 };
 // install.sh counts each `could not be reloaded` line as a warning.
