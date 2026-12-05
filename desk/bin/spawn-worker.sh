@@ -222,6 +222,22 @@ while IFS= read -r v; do [ -n "$v" ] && unset "$v"; done <<< "$KEYS"
 ENV_RC=0; ENV_OUT="$(cd "$WT" && bash "$BIN/copy-env.sh" --existing 2>&1)" || ENV_RC=$?
 [ "$ENV_RC" -eq 0 ] || printf '%s\n' "$ENV_OUT" >&2
 [ "$ENV_RC" -ne 3 ] || { echo "FAIL: an env file in $WT may still hold a key — refusing to spawn $TICKET" >&2; exit 1; }
+# A repo that codes on a Codex subscription (AUTOPILOT_CODEX_HOME, that login's folder, from pass.mjs):
+# a fresh ticket's worker is codex exec in its sandbox on that login (codex-worker.mjs), and so is its
+# preflight. Work that commits and pushes (a task, a resume, a later stage) runs on Claude: pass.mjs
+# sends it there, and a stray folder is dropped here for it. Its model and effort are Codex's own.
+CODEX_HOME_DIR=""
+if [ -n "${AUTOPILOT_CODEX_HOME:-}" ] && [ -z "${AUTOPILOT_TASK:-}${AUTOPILOT_RESUME:-}${AUTOPILOT_START_STAGE:-}" ]; then
+  command -v codex >/dev/null 2>&1 || { echo "FAIL: codex CLI not on PATH, and $TICKET codes on a Codex subscription — refusing to spawn" >&2; exit 1; }
+  CODEX_HOME_DIR="$AUTOPILOT_CODEX_HOME"
+  CODEX_ARGS=(--ticket "$TICKET" --wt "$WT" --codex-home "$CODEX_HOME_DIR" --state "$STATE")
+  if [ -n "${AUTOPILOT_PREFLIGHT:-}" ]; then
+    for p in "${TOOL_PROBES[@]}"; do CODEX_ARGS+=(--probe "$p"); done
+    exec node "$BIN/codex-worker.mjs" preflight "${CODEX_ARGS[@]}" </dev/null
+  fi
+  read -r MODEL EFFORT < <(node "$BIN/codex-worker.mjs" model </dev/null)
+fi
+unset AUTOPILOT_CODEX_HOME
 # With no tracker (config §4 Tracker `none`) there is no Jira step to prove reachable.
 TRACKER="$(desk_cfg tracker 2>/dev/null || echo unset)"
 CONFIG_NOTE=""
@@ -718,12 +734,23 @@ mkdir -p "$DESK_EXITS_DIR" 2>/dev/null || true
 endpoint_launch "$SID" ${AUTOPILOT_RESUME:+--resume}
 # A supervisor's tick deletes the files it has seen; with none installed, nothing older than a day is kept.
 find "$DESK_EXITS_DIR" -type f -mtime +0 -delete 2>/dev/null || true
-# ${arr[@]+"${arr[@]}"}: bash 3.2 (stock macOS) treats an empty array as unbound under set -u.
-desk_detach bash -c '"$@"; rc=$?; at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; rec="$(printf "{\"session\":\"%s\",\"code\":%d,\"at\":\"%s\"}" "$DESK_EXIT_SID" "$rc" "$at")"
+# Runs the worker, then writes its exit record and the wake-up file.
+EXIT_WRAP='"$@"; rc=$?; at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; rec="$(printf "{\"session\":\"%s\",\"code\":%d,\"at\":\"%s\"}" "$DESK_EXIT_SID" "$rc" "$at")"
 node "$DESK_STOP_MJS" exit "$DESK_EXIT_FILE" "$DESK_EXIT_SID" "$rc" "$at" </dev/null >/dev/null 2>&1 || printf "%s\n" "$rec" > "$DESK_EXIT_FILE"
 tmp="$DESK_EXITS_DIR/.$DESK_EXIT_KEY.$$.tmp"
 { printf "%s\n" "$rec" > "$tmp" && mv -f "$tmp" "$DESK_EXITS_DIR/$DESK_EXIT_KEY.$(date +%s).json"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null
-exit "$rc"' desk-worker \
+exit "$rc"'
+# A Codex coding worker: codex-worker.mjs run, detached the same way, its output appended to the log.
+if [ -n "$CODEX_HOME_DIR" ]; then
+  desk_detach bash -c "$EXIT_WRAP" desk-worker node "$BIN/codex-worker.mjs" run "${CODEX_ARGS[@]}" --session-id "$SID" --branch "$BRANCH" ${BRIEFING:+--brief "$BRIEFING"} \
+    >> "$LOG" 2>&1 < /dev/null &
+  disown $! 2>/dev/null || true
+  printf '[spawn] ticket=%s pid=? port=%s model=%s session=%s runner=codex%s\n' "$TICKET" "$PORT" "$MODEL" "$SID" "${AUTOPILOT_DRY_RUN:+ (dry run)}"
+  printf '[spawn] log=%s\n' "$LOG"
+  exit 0
+fi
+# ${arr[@]+"${arr[@]}"}: bash 3.2 (stock macOS) treats an empty array as unbound under set -u.
+desk_detach bash -c "$EXIT_WRAP" desk-worker \
   ${ENDPOINT_LAUNCH[@]+"${ENDPOINT_LAUNCH[@]}"} claude -p "$PROMPT" \
   "${RESUME_ARGS[@]}" \
   --name "$WORKER_NAME" \

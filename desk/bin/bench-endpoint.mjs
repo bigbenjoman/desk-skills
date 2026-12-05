@@ -31,10 +31,11 @@ import { armEnv, runClaude } from './bench.mjs';
 import { GO, armVendor, metered } from './bench-quota.mjs';
 import { expandHome } from './desk-env.mjs';
 import { readKey } from './logins.mjs';
-import { usageDir } from './usage-probe.mjs';
+import { providersPath } from './usage-files.mjs';
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
-export const providersPath = (dir = usageDir()) => join(dir, 'bench-providers.json');
+// The bench's providers file (usage-files.mjs).
+export { providersPath };
 
 // What would send claude to a Claude login, or a model or endpoint other than the arm's.
 export const CLAUDE_REACH = /^(ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN$|CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY)$|CLAUDE_CONFIG_DIR$)/;

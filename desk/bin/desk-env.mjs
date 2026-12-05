@@ -268,8 +268,8 @@ import { writeJsonAtomic } from './dir-lock.mjs';
 import { dollars, readSources, repoName as spendRepoName, sourcesFile, spendRow } from './desk-spend.mjs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
-import { homedir, platform, totalmem, freemem, release } from 'node:os';
-import { basename, dirname, join, resolve as resolvePath } from 'node:path';
+import { platform, totalmem, freemem, release } from 'node:os';
+import { basename, dirname, join } from 'node:path';
 import net from 'node:net';
 import * as M from './machine.mjs';
 import * as B from './behaviours.mjs';
@@ -283,16 +283,20 @@ import { capReach, reachText } from './jest-cap-reach.mjs';
 import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
 import { quantile } from './quantile.mjs';
 import { ticketIssue, withCloses } from './closing-keywords.mjs';
+import { answerOf as standingAnswerOf, permOf as standingPermOf, CLASSES as STANDING_CLASSES } from './standing.mjs';
 import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
-  permValues, permValue, permMatch, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
+  permValues, permValue, permMatch, permRefused, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
   EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
   signinPermissionsOf, testSigninOf, sentryRuleOf,
 } from './config-schema.mjs';
 
-export const HOME = process.env.HOME || homedir();
-export const expandHome = (p) => (typeof p === 'string' ? p.replace(/^~(?=\/|$)/, HOME) : p);
+import { HOME, benchGoKeyFile, expandHome, readResults as readBenchResults } from './usage-files.mjs';
+
+export { HOME, expandHome };
+// The bench's OpenCode Go key file (usage-files.mjs), or null.
+export { benchGoKeyFile };
 // Which files in a screenshot directory upload-images.mjs uploads, and so which mean it has images.
 export const SCREENSHOT_FILE = /\.(png|jpe?g)$/i;
 
@@ -1213,6 +1217,8 @@ export function permission(id) {
 }
 // Another repo's §3 row, by slug, read as permission() reads this repo's: no config is a `no`.
 export const repoPermission = (slug, id, root = deskConfigRoot()) => permissionIn(parseConfigFile(join(root, 'repos', slug, 'config.md')), id);
+// Another repo's §3 row as permissionOrUnset reads this repo's: null unset, and with no config.
+export const repoPermissionOrUnset = (slug, id, root = deskConfigRoot()) => permissionOrUnset(id, parseConfigFile(join(root, 'repos', slug, 'config.md')));
 // Whether a §3 row is absent from a config that exists: never asked, so it reads as `no`, and
 // /desk-update asks it (drift names it MISSING). A blank or TODO row is present: /desk-setup's to set.
 const rowMissing = (parsed, id) => parsed.exists && !parsed.sections?.['3']?.byKey[norm(PERMISSION_KEYS[id] ?? id)];
@@ -1268,22 +1274,46 @@ export function mergeDriverHolder(state, lock = 'merge-driver.lock.d') {
 // merged. `queue` is how the caller names queue.mjs.
 export const releaseCommand = (key, queue = 'queue.mjs') => `${queue} set ${key} state=triaged park=null held_by=null, then ${queue} front ${key}`;
 
-// Whether a batch's green PRs merge without the person: config §3 autopilot-merge and pr-merge-green
-// both `yes`, or each `yes` or `ask` with the batch's Stage 3 approval (the queue's approved.merge).
-// The approval lasts one batch: queue.mjs init starts the next without it. `why` names the rows, and
-// how the batch answered where they are `ask`. `perm` reads the rows: another repo's for desk-q.
+// A standing class's answer (standing.mjs answerOf): its config §3 standing-<class> row, else the rows
+// it read before. `parsed` is a config read (parseConfig): another repo's for desk-q.
+//   -> { answer: yes|tap|ask|no, by: row|legacy|default, why }
+export function standingAnswer(cls, parsed = parseConfig()) {
+  const raw = (id) => parsed.sections?.['3']?.byKey[norm(PERMISSION_KEYS[id])]?.value;
+  return standingAnswerOf(cls, { orUnset: (id) => permissionOrUnset(id, parsed), refused: (id) => !unset(raw(id)) && !!permRefused(PERMISSION_KEYS[id], raw(id)) });
+}
+// The class's answer as a reader of its older §3 row takes it: yes, ask or no (tap reads as ask).
+export const classPerm = (cls, parsed) => standingPermOf(standingAnswer(cls, parsed));
+// The §3 key that decides the class, for a message naming it: its standing row where set, else the
+// row it read before (the first, for merge).
+export const classKey = (cls, parsed) => {
+  const c = STANDING_CLASSES[cls];
+  return permissionKey(standingAnswer(cls, parsed).by === 'row' || !c.legacy ? c.row : c.legacy[0]);
+};
+// Another repo's, by slug.
+export const repoClassPerm = (slug, cls, root = deskConfigRoot()) => classPerm(cls, parseConfigFile(join(root, 'repos', slug, 'config.md')));
+export const repoClassKey = (slug, cls, root = deskConfigRoot()) => classKey(cls, parseConfigFile(join(root, 'repos', slug, 'config.md')));
+export const repoStandingAnswer = (slug, cls, root = deskConfigRoot()) => standingAnswer(cls, parseConfigFile(join(root, 'repos', slug, 'config.md')));
+
+// Whether a batch's green PRs merge without the person: the merge class's standing answer.
+//   yes  `config`: config §3 standing-merge is yes, or, unset, autopilot-merge and pr-merge-green are both yes
+//   tap  `batch`: the merge driver runs, and merges a PR only at the head and into the target the batch's
+//        tap approved (standing.mjs approvalCovers); one it does not cover is put to the person as one
+//        item for the batch. Unset, both rows `yes` or `ask` with merging approved at Stage 3 reads so:
+//        that approval named no head, so the first ready PRs are asked once with their heads shown.
+//   ask, no  null: the person merges.
+// The approval lasts one batch: queue.mjs init starts the next without it. `why` names the rows, and how
+// the batch answered. `orUnset` reads a row as permissionOrUnset does: another repo's for desk-q.
 //   -> { by: 'config' | 'batch' | null, why }
-const MERGE_GRANT_ROWS = ['autopilot-merge', 'pr-merge-green'];
-export function mergeGrant(q = readQueueOrNull(), perm = permission) {
-  const rows = MERGE_GRANT_ROWS.map((id) => ({ key: permissionKey(id), v: perm(id) }));
-  const said = (list) => `config §3 ${list.map((r) => `${r.key} is "${r.v}"`).join(' and ')}`;
-  if (rows.every((r) => r.v === 'yes')) return { by: 'config', why: said(rows) };
-  const off = rows.filter((r) => r.v !== 'yes' && r.v !== 'ask');
-  if (off.length) return { by: null, why: said(off) };
-  const asked = said(rows.filter((r) => r.v === 'ask'));
-  const a = q?.approved?.merge;
-  if (a === true) return { by: 'batch', why: `${asked}, and merging was approved for this batch at Stage 3` };
-  return { by: null, why: `${asked}${a === false ? ', and merging was declined for this batch at Stage 3' : ' with no batch approval'}` };
+export function mergeGrant(q = readQueueOrNull(), orUnset = (id) => permissionOrUnset(id)) {
+  const a = standingAnswerOf('merge', { orUnset });
+  const pinned = ' (each PR at the head and into the target the batch\'s tap approved)';
+  if (a.answer === 'yes') return { by: 'config', why: a.why };
+  if (a.answer === 'tap') return { by: 'batch', why: `${a.why}${pinned}` };
+  if (a.answer === 'no' || a.by === 'row') return { by: null, why: a.why };
+  const asked = a.why;
+  const m = q?.approved?.merge;
+  if (m === true || (m && typeof m === 'object')) return { by: 'batch', why: `${asked}, and merging was approved for this batch${pinned}` };
+  return { by: null, why: `${asked}${m === false ? ', and merging was declined for this batch at Stage 3' : ' with no batch approval'}` };
 }
 
 // The value a row's reader here falls back to when the row is unset: its schema entry's default.
@@ -1709,7 +1739,7 @@ export const BRANCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 // read, not only when set-batch writes it: production only ever takes promotion PRs.
 export const PRODUCTION_BRANCH = /^(production|prod|release)$/i;
 // The queue as it stands, or null when there is none or it does not parse.
-function readQueueOrNull() {
+export function readQueueOrNull() {
   try { return JSON.parse(readFileSync(queueFile(), 'utf8')); } catch { return null; }
 }
 export function batchBase() {
@@ -1767,9 +1797,13 @@ export const isBaseRedKey = (k, branch) => {
 // Whether a sync of the batch base may push it: §3 batch-base-push, unset meaning `ask`, which is one
 // approval per batch passed to every pass (and every base conflict fix worker) as
 // AUTOPILOT_BASE_PUSH_APPROVED=1. The pass, the base gate and the worker's settings all read it here.
+// Config §3 standing-base-push, where set, decides instead (standing.mjs): its tap is that same one
+// approval, asked as the batch's base-push item.
 export function basePushGrant() {
-  const perm = permissionOrUnset('batch-base-push') ?? 'ask';
-  return { perm, key: permissionKey('batch-base-push'), ok: perm === 'yes' || (perm === 'ask' && !!process.env.AUTOPILOT_BASE_PUSH_APPROVED) };
+  const a = standingAnswer('base-push');
+  const perm = standingPermOf(a);
+  const key = permissionKey(a.by === 'row' ? 'standing-base-push' : 'batch-base-push');
+  return { perm, key, ok: perm === 'yes' || (perm === 'ask' && !!process.env.AUTOPILOT_BASE_PUSH_APPROVED), standing: a };
 }
 export const skillsDir = () => expandHome(process.env.DESK_SKILLS_DIR ?? join(HOME, '.agents', 'skills'));
 export const lockDir = () => expandHome(process.env.DESK_LOCK_DIR ?? '/tmp');
@@ -3114,17 +3148,6 @@ function pinSlug() {
   if (p && dirname(dirname(p)) === join(deskConfigRoot(), 'repos')) return basename(dirname(p));
   return currentRepo().slug ?? null;
 }
-// The bench's OpenCode Go key file (bench-providers.json's opencode-go key_file, relative to that file),
-// or null. Read here, not through bench-endpoint.mjs: it imports this module, so importing it from the
-// subscription command never settles.
-export function benchGoKeyFile() {
-  const p = join(usageDirPath(), 'bench-providers.json');
-  try {
-    const f = JSON.parse(readFileSync(p, 'utf8'))?.providers?.['opencode-go']?.key_file;
-    return typeof f === 'string' && f.trim() ? resolvePath(dirname(p), expandHome(f.trim())) : null;
-  } catch { return null; }
-}
-const usageDirPath = () => expandHome(process.env.DESK_USAGE_DIR ?? join(HOME, '.desk-autopilot', 'usage'));
 // subscriptions.md as the subscription commands read it: with the bench's Go key as a subscription.
 // `L` is logins.mjs, which this module imports only when a command needs it.
 export const readSubs =(L, path = subscriptionsPath()) => L.withBenchGo(L.readSubscriptions(path), benchGoKeyFile());
@@ -4406,8 +4429,8 @@ if (isMain) {
           const read = readSubs(L, path);
           const target = said(() => L.subscriptionAt(read, rest[0]));
           if (target.tool !== L.GO) throw nothing(`only an OpenCode Go subscription takes a model, and ${L.subLabel(target)} is a ${L.KIND_LABEL[target.tool]} subscription`);
-          let benched = new Set();
-          try { benched = L.benchedModels(readFileSync(join(usageDirPath(), 'bench-results.jsonl'), 'utf8')); } catch { /* no bench run yet */ }
+          // The models any bench report ran, lowercased: a model with a bench result, passed or not.
+          const benched = new Set(readBenchResults().flatMap((r) => r.arms.map((a) => a?.model)).filter((m) => typeof m === 'string').map((m) => m.toLowerCase()));
           if (sub === 'model') {
             const model = rest[1].includes('/') ? rest[1] : `${L.GO}/${rest[1]}`;
             if (!L.isGoModel(model)) throw nothing(`${model} is not an OpenCode Go model, and ${L.subLabel(target)} sends its key to OpenCode Go alone: choose one of desk-env subscription models ${rest[0]}`);
@@ -4435,6 +4458,13 @@ if (isMain) {
             const s = { email: r.email, source: r.source, kind: L.GO, name: r.go.name, keyFile: r.go.folder, model: r.go.model ?? null };
             if (json) console.log(JSON.stringify(s, null, 2));
             else for (const [k, v] of [['SUBSCRIPTION', s.email], ['KIND', s.kind], ['NAME', s.name], ['KEY_FILE', s.keyFile], ['MODEL', s.model], ['SOURCE', s.source]]) console.log(`${k}=${shellQuote(v ?? '')}`);
+            break;
+          }
+          if (r.codex) {
+            // No Claude login: its workers run codex exec on this Codex login's folder.
+            const s = { email: r.email, source: r.source, kind: 'codex', name: r.codex.name, folder: r.codex.folder };
+            if (json) console.log(JSON.stringify(s, null, 2));
+            else for (const [k, v] of [['SUBSCRIPTION', s.email], ['KIND', s.kind], ['NAME', s.name], ['FOLDER', s.folder], ['SOURCE', s.source]]) console.log(`${k}=${shellQuote(v ?? '')}`);
             break;
           }
           if (!r.login) {

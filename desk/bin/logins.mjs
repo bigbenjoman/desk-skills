@@ -822,13 +822,15 @@ export function offSubscriptionLogin(subs, email) {
 // `pin`, in place of `value`, is a Repos table coding pin: a subscription by name, which resolves to a
 // listed Claude login or OpenCode Go row (an email pin resolves as `value` does); `pin` in the result
 // names it. A repo that codes on an OpenCode Go row, by its pin or as the coding default, has no login:
-// `go` is that row, and null otherwise.
+// `go` is that row, and null otherwise. One pinned to a Codex login has no Claude login either: `codex`
+// is that login (`off` too where it is set off), and null otherwise.
 //   -> { email, login, go, source: source | 'default' | 'unknown email', off, fallback }
 export function repoSubscription(subs, { value, source, pin = undefined }) {
   if (pin && !pin.email) {
     const s = pinTarget(subs, pin);
-    const named = { pin: pinWord(pin), fallback: null, go: null };
+    const named = { pin: pinWord(pin), fallback: null, go: null, codex: null };
     if (s?.tool === GO) return { ...named, email: s.account ?? null, login: null, go: s, source, off: null };
+    if (s?.tool === 'codex') return { ...named, email: accountOf(s), login: null, codex: s, source, off: s.rule === 'off' ? s : null };
     if (!s || s.tool !== 'claude') return { ...named, email: null, login: null, source: 'unknown email', off: null };
     // A folder bound to an account takes the repo's work only while it is signed in to it, as an email pin.
     if (s.account && claudeAccount(s).email?.toLowerCase() !== s.account) return { ...named, email: s.account, login: null, source: 'unknown email', off: null };
@@ -1220,19 +1222,6 @@ export function goModelIds(body) {
   const data = body?.data;
   if (!Array.isArray(data) || data.some((m) => typeof m?.id !== 'string' || !m.id)) throw new Error('it is not a model list ({"data": [{"id": …}, …]})');
   return data.filter((m) => m.type === undefined || m.type === 'chat').map((m) => `${GO}/${m.id}`);
-}
-// The models any bench report ran (bench-results.jsonl's text, one report a line), lowercased: a model
-// with a bench result, whether or not it passed. Not bench-gate.mjs's readResults: it imports
-// desk-env.mjs, so importing it from the subscription command never settles.
-export function benchedModels(text) {
-  const out = new Set();
-  for (const line of String(text ?? '').split('\n')) {
-    if (!line.trim()) continue;
-    let r = null;
-    try { r = JSON.parse(line); } catch { continue; }
-    for (const a of Array.isArray(r?.arms) ? r.arms : []) if (typeof a?.model === 'string') out.add(a.model.toLowerCase());
-  }
-  return out;
 }
 
 // ---- what the person is shown ----------------------------------------------------------------

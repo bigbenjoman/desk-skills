@@ -200,6 +200,12 @@ const { threw, calls } = withNoIo(() => {
     t('a new session with no login to start on is skipped without a slot', j([noLogin.verdict.type, types(noLogin.actions).includes('take-slot')]), j(['skip', false]));
     const handoff = step(snap(ticket('A', { handoff: 'pending' }), { handoff: true }), { fresh: false });
     t('a handoff starts on the repo login', j([handoff.verdict.how, handoff.verdict.pick === PICK]), j(['handoff', true]));
+    // DS-1274: a Fable escalation try asks for its login as one (start-login.mjs startPick), so a Go or
+    // Codex repo starts it on Claude; any other fix try asks as work that commits.
+    const asked = (fix) => { let a = null; step(snap(ticket('A', { fix })), { login: (x) => { a = x; return PICK; } }); return a && { task: a.task, fable: a.fable }; };
+    t('DS-1274 a Fable escalation try asks for its login as one', j(asked({ kind: 'review', try: 2, of: 3, pr: 31, escalate: 'fable', model: 'fable', effort: 'high' })), j({ task: true, fable: true }));
+    t('DS-1274 any other fix try asks as work that commits, not Fable', j(asked({ kind: 'review', try: 1, of: 3, pr: 31 })), j({ task: true, fable: false }));
+    t('DS-1274 a finished Fable try is not one', j(asked({ kind: 'review', try: 2, of: 3, pr: 31, escalate: 'fable', finished: true })), j({ task: false, fable: false }));
     const resume = step(snap(ticket('A', { resume: 'pending' }), { resume: true }), { fresh: false, login: () => { throw new Error('read'); } });
     t('a resume starts on its own login', resume.verdict.how, 'resume');
     t('a cloud ticket starts in the cloud', step(snap(ticket('A', { location: 'cloud' }))).verdict.how, 'cloud');

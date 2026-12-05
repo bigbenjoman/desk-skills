@@ -9,6 +9,8 @@ import {
   reviewOf,
   reviewPick,
   reviewVars,
+  startPick,
+  taskPick,
 } from '../desk/bin/pass/start-login.mjs';
 import { signInCommand } from '../desk/bin/logins.mjs';
 import { limitName } from '../desk/bin/usage-limit.mjs';
@@ -187,6 +189,13 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
     `login=${j({ name: 'own', config_dir: '/own', email: 'ben@x.io', go: { n: 6, name: 'plus', key_file: '/keys/plus.key', model: 'opencode-go/kimi-k3.1-pro', label: '#6 Go Plus' } })}`);
   t('DS-1277 no Claude login is checked, and nothing stalls', `${checked.length} ${stalls.length}`, '0 0');
 
+  // DS-1274: a Fable escalation try runs on its fixed Claude model, so on the Go repo it starts on the
+  // pass's own login, with no Go model or key in its variables; other work starts on the subscription.
+  const fable = startPick(goCtx({}).ctx, { task: true, fable: true });
+  t('DS-1274 a Fable escalation try on a Go repo starts on the pass\'s own Claude login, no Go model or key', j([fable?.login === own, fable?.vars, fable?.go ?? null, fable?.row]), j([true, {}, null, 'login=null']));
+  t('DS-1274 a Fable escalation try waits for no Go limit', startPick(goCtx({ why: 'at its monthly limit until Dec 31 00:00', kind: 'limit' }).ctx, { task: true, fable: true })?.login === own, true);
+  t('DS-1274 any other fix try on a Go repo starts on the subscription', j(startPick(goCtx({}).ctx, { task: true })?.vars), j({ AUTOPILOT_MODEL: 'opencode-go/kimi-k3.1-pro', AUTOPILOT_GO_KEY: '/keys/plus.key' }));
+
   const full = goCtx({ why: 'at its monthly limit until Dec 31 00:00', kind: 'limit' });
   t('DS-1277 AC8 at its monthly limit no worker starts', repoLogin(full.ctx), null);
   t('DS-1277 AC8 the repo shows it waiting for that subscription\'s reset, once, as a wait not a stall', `${full.waits.length} ${full.waits[0]?.[0]} ${full.stalls.length}`, '1 usage-reset 0');
@@ -233,6 +242,54 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
   const workIn = { work: { state: 'signed in', email: 'work@example.com' } };
   t('DS-1277 on a Claude-coding repo a review picks as repoLogin does', j(reviewPick(fakeCtx(workIn).ctx)), j(repoLogin(fakeCtx(workIn).ctx)));
   t('DS-1277 and its variables are kept', j(reviewVars({ AUTOPILOT_LOGIN_DIR: '/fb' })), j({ AUTOPILOT_LOGIN_DIR: '/fb' }));
+}
+
+// A repo that codes on a Codex subscription starts a fresh ticket's worker as codex exec on that login;
+// signed out or off it stalls, at its limit it waits, and none of them moves the work.
+{
+  const pro = { tool: 'codex', name: 'pro', folder: '~/.codex-logins/pro', dir: '/codex/pro', configDir: '/codex/pro', rule: 'in rotation', seq: 0 };
+  const codexCtx = (states, extra = {}) => {
+    const waits = [];
+    const made = fakeCtx(states, { repoSub: { login: null, codex: pro, email: null, source: 'row' }, fallbackLogin: null, subs: { logins: [pro], go: [] },
+      codexUntil: () => null, sayWait: (cause, line) => waits.push([cause, line]), ...extra });
+    return { ...made, waits };
+  };
+  const { ctx, stalls } = codexCtx({ pro: { state: 'signed in' } });
+  const pick = repoLogin(ctx);
+  t('DS-1303 AC1 a worker starts on the Codex login\'s folder, with no Claude model', j(pick?.vars), j({ AUTOPILOT_MODEL: '', AUTOPILOT_CODEX_HOME: '/codex/pro' }));
+  t('DS-1303 AC1 keeping the pass\'s own login for everything else', pick?.login, own);
+  t('DS-1303 AC1 its start line names the subscription', pick?.line, ' on #1 Codex (codex exec)');
+  t('DS-1303 and nothing stalls', stalls.length, 0);
+  t('DS-1303 its queue field records the Codex subscription', JSON.parse(pick.row.slice(6)).codex.folder, '/codex/pro');
+
+  const out = codexCtx({ pro: { state: 'signed out' } });
+  t('DS-1303 AC7 signed out starts nothing', repoLogin(out.ctx), null);
+  t('DS-1303 AC7 and tells the person, never moving the work', /codes on #1 Codex, which is signed out, .*it never moves to another subscription\. Sign it in/.test(out.stalls[0] ?? ''), true);
+  const off = codexCtx({}, { repoSub: { login: null, codex: { ...pro, rule: 'off' }, source: 'row' }, subs: { logins: [{ ...pro, rule: 'off' }], go: [] } });
+  t('DS-1303 set off starts nothing, naming the fix', repoLogin(off.ctx) === null && /desk-env logins set codex pro unused/.test(off.stalls[0] ?? ''), true);
+
+  const full = codexCtx({ pro: { state: 'signed in' } }, { codexUntil: () => Date.now() / 1000 + 3600 });
+  t('DS-1303 AC7 at its limit no worker starts', repoLogin(full.ctx), null);
+  t('DS-1303 AC7 it waits for that subscription\'s reset, as a wait not a stall', `${full.waits.length} ${full.waits[0]?.[0]} ${full.stalls.length} ${/new work waits for #1 Codex, which is at its usage limit until .*; it never moves to another subscription/.test(full.waits[0]?.[1] ?? '')}`, '1 usage-reset 0 true');
+
+  // A preflight refused at the limit waits there: no Claude login is probed, nothing falls back.
+  const late = codexCtx({ pro: { state: 'signed in' } }, { onRepoLogin: () => { throw new Error('probed a Claude login'); } });
+  const r = limitPreflight(late.ctx, 'DS-9', repoLogin(late.ctx), () => ({ failure: 'x', limit: true, limitWhy: '#1 Codex is at its usage limit', cost: {} }));
+  t('DS-1303 AC7 a Codex preflight at its limit waits, naming it, on no other subscription', /new work waits for #1 Codex, whose preflight was refused at its usage limit \(#1 Codex is at its usage limit\); it never moves/.test(r.wait ?? ''), true);
+
+  t('DS-1303 a review on a Codex-coding repo starts on the pass\'s own login', `${reviewPick(ctx)?.login === own} ${j(reviewPick(ctx)?.vars)}`, 'true {}');
+  t('DS-1303 a pick on the Codex login reads as the pass\'s own for work that pushes', `${j(reviewOf(ctx, pick)?.vars)} ${j(reviewVars(pick.vars))}`, '{} {}');
+  t('DS-1303 a base fix or other task on a Codex repo takes the pass\'s own login', `${taskPick(ctx)?.login === own} ${j(taskPick(ctx)?.vars)}`, 'true {}');
+  const preOut = preflight({ shOut: () => ({ out: '[preflight] DS-1\n[preflight] usage-limit: #1 Codex is at its usage limit\n  LIMIT  FAIL (x)' }), bin: '/b', main: '/m', models: {} }, 'DS-1', '/wt', {});
+  t('DS-1303 a preflight reads the usage-limit line\'s reason', `${preOut.limit} ${preOut.limitWhy}`, 'true #1 Codex is at its usage limit');
+  // A sign-out only the preflight saw waits for a sign-in, as one codexPick saw does: never a failure.
+  const outPre = preflight({ shOut: () => ({ out: '[preflight] DS-1\n[preflight] signed-out: #1 Codex is signed out: sign it in\n  SIGNIN FAIL (x)' }), bin: '/b', main: '/m', models: {} }, 'DS-1', '/wt', {});
+  t('DS-1303 AC7 a preflight reads the signed-out line', `${outPre.limit} ${outPre.signedOutWhy}`, 'false #1 Codex is signed out: sign it in');
+  const gone = codexCtx({ pro: { state: 'signed in' } });
+  const g = limitPreflight(gone.ctx, 'DS-9', repoLogin(gone.ctx), () => outPre);
+  t('DS-1303 AC7 a Codex preflight that finds it signed out waits for a sign-in, telling the person', `${g.noLogin} ${g.wait} ${/#1 Codex is signed out: sign it in/.test(gone.stalls[0] ?? '')}`, 'true null true');
+  const fixGone = codexCtx({ pro: { state: 'signed out' } });
+  t('DS-1303 a fix try or handoff on a Codex repo starts on the pass\'s own login even while Codex is signed out', taskPick(fixGone.ctx)?.login === own, true);
 }
 
 // DS-1277 AC10: a start on a Claude subscription names it by number and plan too.

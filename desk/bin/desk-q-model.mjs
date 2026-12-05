@@ -167,10 +167,12 @@ import {
   readSubs,
   releaseCommand,
   repoCheckouts,
+  repoClassPerm,
   repoConfigValue,
   repoConfigValues,
   repoDirs,
   repoPermission,
+  repoPermissionOrUnset,
   repoPortClaims,
   repoStateOf,
   repoSubscriptions,
@@ -447,6 +449,7 @@ import {
   basename,
   dirname,
   join,
+  resolve,
 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // The stage reader desk-q's table shares with queue.mjs get, kept on desk-q's exports for its callers.
@@ -620,7 +623,7 @@ const repoLevers = (slug) => { try { return parseLevers(repoConfigValues(slug, '
 function holdContext(r) {
   const driver = mergeDriverHolder(r.stateDir) != null;
   let granted = false;
-  try { granted = mergeGrant(r.q, (id) => repoPermission(r.slug, id)).by != null; } catch { /* a grant that cannot be read is none */ }
+  try { granted = mergeGrant(r.q, (id) => repoPermissionOrUnset(r.slug, id)).by != null; } catch { /* a grant that cannot be read is none */ }
   const releases = driver || (granted && r.live && (r.q?.supervised === true || r.q?.pass?.by === 'supervisor'));
   const stage = (key) => { const s = rowStage(r.stateDir, r.q.tickets[key], r.last); return s.label ?? s.stage; };
   // Whether running ticket `key`'s worker said it finished, so only the next pass's record is left.
@@ -637,10 +640,11 @@ function holdContext(r) {
   const list = (id) => { try { const v = repoConfigValues(r.slug, id); return v && !isNone(v) ? v : []; } catch { return []; } };
   // The merge driver reruns a red check only where §3 ci-rerun is yes, and a fix try waits for those reruns.
   let reruns = false;
-  try { reruns = repoPermission(r.slug, 'ci-rerun') === 'yes'; } catch { /* a row that cannot be read is no */ }
-  // The pass syncs a batch base behind the default branch only where §3 batch-base-push is yes.
+  try { reruns = repoClassPerm(r.slug, 'ci-rerun') === 'yes'; } catch { /* a row that cannot be read is no */ }
+  // The pass syncs a batch base behind the default branch only where §3 batch-base-push is yes (or
+  // standing-base-push, where set).
   let basePush = 'no';
-  try { basePush = repoPermission(r.slug, 'batch-base-push'); } catch { /* a row that cannot be read is no */ }
+  try { basePush = repoClassPerm(r.slug, 'base-push'); } catch { /* a row that cannot be read is no */ }
   // An outside gate reviewer's open outage (gate-reviewer.mjs, the repo's record) and the §4 State checks
   // of kind external that read it: a PR red only on those waits on that reviewer, not on a rerun.
   const stateChecks = parseStateChecks(list('state-checks')).checks.filter((c) => c.kind === 'external');
@@ -1554,18 +1558,26 @@ const machineDrivers = (repos, now = Date.now()) => {
   const dirs = new Set(withOthers(repos).flatMap((r) => r.batches ?? [r]).map((b) => b.stateDir).filter(Boolean));
   return [...dirs].filter((d) => driverUp({ stateDir: d }, now)).length;
 };
+// The OpenCode Go or Codex subscription a worker's session runs on, as its record names it (a ticket's
+// `login`, start-login.mjs goPick and codexPick; a base fix try's own record, pass.mjs spawnBaseFix):
+// { tool, dir }, or null for a session on a Claude login. Such a session keeps the pass's own Claude
+// login for everything else, so spawn-worker.sh records that login for it too.
+const subOfRun = (rec) => (rec?.go?.key_file ? { tool: GO, dir: resolve(rec.go.key_file) }
+  : rec?.codex?.folder ? { tool: 'codex', dir: resolve(rec.codex.folder) } : null);
 // The workers running on one Claude login, by the login spawn-worker.sh recorded for each
-// (claude-logins.mjs), a worker with no record on the default. A batch whose queue cannot be read
-// counts at its repo's cap. With `split`, { local, cloud }: a cloud session runs on the login too, but
-// holds no worker here.
-export function runningOn(repos, login, { split = false } = {}) {
+// (claude-logins.mjs), a worker with no record on the default, or with `sub` ({ tool, dir }) on that
+// OpenCode Go or Codex subscription, by its record (subOfRun). A worker on such a subscription is never a
+// Claude login's. A batch whose queue cannot be read counts at its repo's cap against a Claude login.
+// With `split`, { local, cloud }: a cloud session runs on the login too, but holds no worker here.
+export function runningOn(repos, login, { split = false, sub = null } = {}) {
   let local = 0, cloud = 0;
+  const mine = sub ? (k, rec) => { const s = subOfRun(rec); return s?.tool === sub.tool && s.dir === resolve(sub.dir); }
+    : (k, rec, dir) => !subOfRun(rec) && workerLoginDir(dir, k) === login.configDir;
   for (const r of withOthers(repos)) {
-    if (r.error) { local += r.cap ?? 0; continue; }
+    if (r.error) { if (!sub) local += r.cap ?? 0; continue; }
     for (const b of r.batches ?? [r]) {
-      const on = (k) => workerLoginDir(b.stateDir, k) === login.configDir;
-      for (const x of (b.rows ?? []).filter((y) => groupOf(y.k) === 'running' && on(y.t.key))) if (runsInCloud(x.t)) cloud++; else local++;
-      if (baseFixes(b) && on(baseFixKey(b.q.base ?? 'base'))) local++;
+      for (const x of (b.rows ?? []).filter((y) => groupOf(y.k) === 'running' && mine(y.t.key, y.t.login, b.stateDir))) if (runsInCloud(x.t)) cloud++; else local++;
+      if (baseFixes(b) && mine(baseFixKey(b.q.base ?? 'base'), b.q?.base_fix, b.stateDir)) local++;
     }
   }
   return split ? { local, cloud } : local + cloud;
@@ -3251,7 +3263,8 @@ function usageTable(repos, now, checked = null) {
   const claude = [...listed, ...gone].map((l) => ({ tool: 'claude', login: l, plan: accountOf(l).plan, reading: readUsage({ dirs, login: l, now }), out: holdOut(repos, l, now),
     workers: runningOn(repos, l, { split: true }), check: checkOf(l), use: useOf(l), multi }));
   const codex = codexLogins().map((l) => codexReading(l, now)).map((x) => ({ tool: 'codex', login: x.login, plan: accountOf(x.login).plan, reading: x.claude,
-    out: x.until != null ? { at: x.until, type: x.reading.five_hour?.limited ? 'five_hour' : 'seven_day' } : null, workers: null, check: checkOf(x.login), use: useOf(x.login) }));
+    out: x.until != null ? { at: x.until, type: x.reading.five_hour?.limited ? 'five_hour' : 'seven_day' } : null,
+    workers: null, check: checkOf(x.login), use: useOf(x.login) }));
   // One login of a tool is its default, whatever the file says.
   for (const list of [claude, codex]) if (list.length === 1) list[0].use = { ...list[0].use, def: list[0].login, isDefault: true };
   for (const x of claude) x.limit = limitOf(x, now);
@@ -3291,8 +3304,10 @@ function numberRows(repos, claude, codex, now) {
   let readings = [];
   const goSubs = list.filter((s) => s.tool === GO);
   if (goSubs.length) try { readings = goUsageBySubscription({ subs: goSubs, now }); } catch { /* an unreadable ledger: no data */ }
-  const go = goSubs.map((s) => ({ tool: GO, login: s, plan: s.plan ?? null, model: s.model ?? null, reading: readings.find((g) => g.login.dir === s.dir)?.reading ?? null,
-    out: null, workers: null, check: null, use: { def: null, isDefault: false, isFallback: false, pinned: [] } }));
+  const readingOf = (s) => readings.find((g) => g.login.dir === s.dir)?.reading ?? null;
+  // Its plan is its row's, else the plan table's that its reading names (go-usage.mjs goReading).
+  const go = goSubs.map((s) => ({ tool: GO, login: s, plan: s.plan ?? readingOf(s)?.plan ?? null, model: s.model ?? null, reading: readingOf(s),
+    out: null, workers: runningOn(repos, s, { split: true, sub: { tool: GO, dir: s.dir } }), check: null, use: { def: null, isDefault: false, isFallback: false, pinned: [] } }));
   for (const x of go) x.limit = goLimit(x, now);
   const nOf = (x) => list.find((s) => s.tool === x.tool && s.dir === x.login.dir)?.n ?? null;
   const toolOf = { coding: 'claude', reviews: 'codex' };
@@ -3476,18 +3491,24 @@ function repoUseRow(x, open = false, waits = false) {
 // A repo's subscription dropdown: Default (following `def`, the default's email), then each Claude
 // subscription desk knows the email of, with its plan and both windows. ✓ marks the repo's choice now
 // (`mark`, -1 with none), and `at` the option ↑↓ is on, null until moved, ↑↓ moving from the ✓ one.
-//   -> { slug, name, sub, def, options, mark, at, now }
-function repoDropdown(x, claude, at, now) {
+// A repo pinned to an OpenCode Go or Codex subscription has no Claude option ✓, whatever that
+// subscription's account, and `pin` is that subscription by its number in `all` (the view's rows), the
+// pin u puts back; its `n` is null where no row numbers it.
+//   -> { slug, name, sub, def, options, mark, at, now, pin: { n, label } | null }
+function repoDropdown(x, claude, at, now, all = []) {
   const def = claude.find((c) => c.use?.isDefault);
   const defEmail = def ? loginLabel(def.login) : null;
-  const pinned = x.sub?.source === 'default' ? null : x.sub?.email?.toLowerCase() ?? null;
+  const other = x.sub?.source === 'default' ? null : x.sub?.go ?? x.sub?.codex ?? null;
+  const n = other ? all.find((r) => r.tool === other.tool && r.login?.dir === other.dir)?.n ?? null : null;
+  const pin = other ? { n, label: n == null ? other.name : `#${n} ${other.name}` } : null;
+  const pinned = x.sub?.source === 'default' || other ? null : x.sub?.email?.toLowerCase() ?? null;
   const options = [{ value: 'default', label: 'Default', current: x.sub?.source === 'default', def: defEmail },
     ...claude.filter((c) => accountOf(c.login).email).map((c) => {
       const email = accountOf(c.login).email;
       return { value: email, label: email, current: email.toLowerCase() === pinned, plan: c.plan, reading: c.reading };
     })];
   const mark = options.findIndex((o) => o.current);
-  return { slug: x.slug, name: x.name, sub: x.sub, def: defEmail, options, mark, at: at == null ? null : Math.max(0, Math.min(options.length - 1, at)), now };
+  return { slug: x.slug, name: x.name, sub: x.sub, def: defEmail, options, mark, at: at == null ? null : Math.max(0, Math.min(options.length - 1, at)), now, pin };
 }
 // The digits that pick a dropdown's options: one key each, so 1 to 9 at most.
 const pickKeys = (d) => (d.options.length > 1 ? `1-${Math.min(9, d.options.length)}` : '1');
@@ -3629,7 +3650,7 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   // repo. A repo whose dropdown is open has it under its row, in place of the hint under the table.
   // While repos wait for a subscription at its limit, the notes saying so take the hint's place.
   const x = !adding && drop ? u.repos.find((r) => r.slug === drop.slug) : null;
-  const d = x ? repoDropdown(x, t.claude, drop.at, now) : null;
+  const d = x ? repoDropdown(x, t.claude, drop.at, now, t.all) : null;
   const waiting = adding ? [] : waitingFor(t, u.repos);
   const waits = new Set(waiting.flatMap((wt) => wt.repos));
   const row = (r) => repoUseRow(r, r === x, waits.has(r));

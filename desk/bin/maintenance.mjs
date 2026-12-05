@@ -29,6 +29,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { readRegistry } from './claude-logins.mjs';
+import { withCodexSessions } from './codex-worker.mjs';
 import { logFresh, workerLive } from './desk-q-audit.mjs';
 import { alive } from './dir-lock.mjs';
 import { ghMerged } from './merge-log.mjs';
@@ -703,7 +704,8 @@ if (isMain) {
   const running = runningWorkers(q);
   let live;
   const stop = (t) => {
-    if (live === undefined) live = readRegistry().live;
+    // A Codex worker is in no Claude registry: found in the process table, so it is stopped too.
+    if (live === undefined) live = withCodexSessions(readRegistry()).live;
     return stopForWindow(t, {
       live,
       kill: (pid) => spawnSync('kill', [String(pid)]),
