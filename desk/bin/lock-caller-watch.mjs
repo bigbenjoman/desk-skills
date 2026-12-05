@@ -12,8 +12,7 @@
 // watch. A caller ending ends the run: its whole process group, where nothing outside the run is in it,
 // and its descendants (lock-orphans.mjs endTarget), with SIGTERM, then SIGKILL after 10 s. A parent
 // already gone when the watch first looks (it started late, under load) ends the run the same way. A
-// run started with no parent but init, with no caller to watch, is left to the pass
-// (lock-orphans.mjs orphanReason).
+// run whose callers reach init with no owner is left to the pass (lock-orphans.mjs orphanReason).
 // It closes the lock's descriptor and its own output, so it never holds the lock or a reader's pipe.
 import { callersOf, endTarget, readRows } from './lock-orphans.mjs';
 
@@ -59,10 +58,8 @@ if (!me) process.exit(0);
 // exited before this watch first looked.
 if (parent > 1 && (me.ppid !== parent || !alive(parent))) { end(); process.exit(0); }
 const up = callersOf(run, rows0);
-// With the parent known and still there, a walk that reaches init through pass-through shells (a
-// launchd job's `sh -c`) still has callers to watch; without it, as before, only one with an owner.
-const callers = up?.owner || parent > 1 ? up?.callers ?? [parent] : [];
-if (!callers.length) process.exit(0);
+if (!up?.callers.length || !up.owner) process.exit(0);
+const callers = up.callers;
 
 const timer = setInterval(() => {
   if (!alive(run)) { clearInterval(timer); process.exit(0); }
