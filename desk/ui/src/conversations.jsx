@@ -392,7 +392,7 @@ const SERVER_LOST = "Desk's server restarted, so this view lost the live connect
 // One conversation: the seeded quote, the transcript as it streams, and the composer; or, once it is
 // no longer Ben's to type in, what happened and what he can do instead.
 export function Conversation({ c, name, get, go, Events = globalThis.EventSource }) {
-  const { t, quotes, opened, lost, reconnect, apply } = useTranscript(c.id, Events);
+  const { t, quotes, item, opened, lost, reconnect, apply } = useTranscript(c.id, Events);
   const [text, setText] = useState('');
   const [error, setError] = useState(null);
   const [handed, setHanded] = useState(null);
@@ -479,7 +479,7 @@ export function Conversation({ c, name, get, go, Events = globalThis.EventSource
       </header>
       <div ref={box} role="log" aria-label="Transcript" className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto px-5 py-4">
         {quotes.length > 0 && <SeededQuote quotes={quotes} />}
-        {opened && t.items.length === 0 && c.turns > 0 && (
+        {opened && t.items.length === 0 && (item ?? c).turns > 0 && (
           <p className="text-[12.5px] text-muted-fg">Desk's server restarted since the earlier messages, so they aren't shown here. Claude still has them.</p>
         )}
         {t.items.map((i, n) => (
