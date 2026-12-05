@@ -94,14 +94,19 @@ jobs:
         env:
           SUITES: ${{ steps.scope.outputs.suites }}
         run: node tests/plan_shards.mjs --suites "$SUITES" --jobs 3 --durations "$RUNNER_TEMP/durations/suite_durations.json" --github-output
-      # The chosen shell suites again, for the bash 3.2 shards: none, and no plan, unless the change
-      # touches a shell script or the bash 3.2 lane's wiring (every one on a push to main).
+      # The chosen shell suites again, for the bash 3.2 shards: none, and no plan, unless a pull request
+      # touches a shell script or the bash 3.2 lane's wiring. A push (to main, or a feature base through
+      # base-tests.yml) plans none: the macOS lane (nightly-macos.yml) is main's bash 3.2 run.
       - name: Plan the bash 3.2 shards
         id: bash32
         if: steps.scope.outputs.bash32 != ''
         env:
           SUITES: ${{ steps.scope.outputs.bash32 }}
-        run: node tests/plan_shards.mjs --suites "$SUITES" --jobs 3 --durations "$RUNNER_TEMP/durations/suite_durations.json" --github-output
+          EVENT: ${{ github.event_name }}
+        # Checked here as well as by the scope, so a push plans none whatever its scope lists.
+        run: |
+          [ "$EVENT" = pull_request ] || exit 0
+          node tests/plan_shards.mjs --suites "$SUITES" --jobs 3 --durations "$RUNNER_TEMP/durations/suite_durations.json" --github-output
       # The changed shell scripts and those the chosen suites run, against the stock macOS bash (3.2.57):
       # a scan for bash 4+ features that parse in 3.2 but fail when run (file reads only, so always),
       # and, when bash 3.2 shards are planned, `bash -n` in Docker. A failure here fails nothing in this
@@ -190,7 +195,7 @@ jobs:
 
   # The chosen shell suites run under bash 3.2.57 (.github/actions/bash32), so a script using a bash 4+
   # feature at run time fails its suite here as it would on a Mac. Skipped when the plan lists none: a
-  # change that touches no shell script nor this lane's wiring. CPU budgets are the Linux shards' to enforce.
+  # push, or a change that touches no shell script nor this lane's wiring. CPU budgets are the Linux shards' to enforce.
   # The plan job builds bash 3.2 once for these, and they start straight after it.
   bash32_shard:
     name: bash 3.2 shard ${{ matrix.shard }}/${{ matrix.of }}
@@ -266,6 +271,7 @@ jobs:
           MATRIX: ${{ needs.plan.outputs.matrix }}
           BASH32_SHARDS: ${{ needs.bash32_shard.result }}
           BASH32_MATRIX: ${{ needs.plan.outputs.bash32 }}
+          EVENT: ${{ github.event_name }}
         run: |
           bad=0
           [ "$PLAN" = success ] || { echo "plan: $PLAN"; bad=1; }
@@ -290,7 +296,9 @@ jobs:
             shards "bash 3.2 shard" "$BASH32_MATRIX" bash32
             [ "$BASH32_SHARDS" = success ] || { echo "bash 3.2 shards: $BASH32_SHARDS"; bad=1; }
           else
-            echo "bash 3.2 shards: skipped, the change touches no shell script"
+            # A push plans none (tests/scope_sections.mjs --full): main's bash 3.2 run is the macOS lane's.
+            if [ "$EVENT" = pull_request ]; then echo "bash 3.2 shards: skipped, the change touches no shell script"
+            else echo "bash 3.2 shards: not run on a push, the bash 3.2 run is left to the macOS lane (nightly-macos.yml)"; fi
             [ "$BASH32_SHARDS" = skipped ] || { echo "bash 3.2 shards: $BASH32_SHARDS, with none planned"; bad=1; }
           fi
           exit "$bad"
