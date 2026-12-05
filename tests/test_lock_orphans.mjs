@@ -142,7 +142,7 @@ try {
   {
     const s = spawnSync('sh', ['-c', 'sleep 300 >/dev/null 2>&1 & echo $!'], { encoding: 'utf8', detached: true });
     const late = Number(s.stdout.trim());
-    const w = spawnSync(process.execPath, [join(root, 'desk', 'bin', 'lock-caller-watch.mjs'), String(late), String(s.pid)], { encoding: 'utf8', timeout: 20000 });
+    const w = spawnSync(process.execPath, [join(root, 'desk', 'bin', 'lock-caller-watch.mjs'), String(late), String(s.pid)], { encoding: 'utf8', timeout: 20000, killSignal: 'SIGKILL' });
     t('AC4 a caller gone before its watch starts still has its run ended', [w.status, await until(() => !alive(late), 5000)], [0, true]);
     try { process.kill(late, 'SIGKILL'); } catch { /* ended */ }
   }
