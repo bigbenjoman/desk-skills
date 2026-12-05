@@ -421,7 +421,9 @@ async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false, now = D
 // not read), the sign-in's `auth` or `network` failure of `gh api user` as that account, or `limit`
 // (its GitHub API limit used up, with `reset`), which is noted and never told.
 // A login read on the local day `today` as the same account (`kept`, the last run's result, with its
-// `read_day`) is not read again that day: it is judged against the gate as it reads now.
+// `read_day`) is not read again that day: it is judged against the gate as it reads now. Only a read
+// the gate counted is kept, and only while gh's identity for that account (identityOf) is unchanged: a
+// mismatch holds review and fix tries, so switching gh to an account the gate counts shows at once.
 const REVIEWER_CMD =['gh', 'api', 'user', '--jq', '.login'];
 async function reviewerCheck(env, timeoutMs, retryMs, { kept = null, today = null, now = Date.now() } = {}) {
   let gate, acct;
@@ -432,9 +434,10 @@ async function reviewerCheck(env, timeoutMs, retryMs, { kept = null, today = nul
   // As review-post.mjs posts: the account's config directory with no token, else gh as it stands.
   const cmdEnv = acct ? accountEnv(acct, env) : undefined;
   const run = () => runCommand(REVIEWER_CMD, timeoutMs, cmdEnv, true);
-  const reuse = !!today && kept?.read_day === today && kept.who === who && !!kept.login;
+  const identity = identityOf(cmdEnv ?? env);
+  const reuse = !!today && kept?.ok === true && kept.read_day === today && kept.who === who && kept.identity === identity && !!kept.login;
   let r = reuse ? { ok: true, out: kept.login } : await run();
-  const read = { read_day: reuse ? kept.read_day : today, ...(reuse ? { kept: true } : {}) };
+  const read = { read_day: reuse ? kept.read_day : today, identity, ...(reuse ? { kept: true } : {}) };
   if (!r.ok && r.kind === 'network') { await new Promise((res) => setTimeout(res, retryMs)); r = { ...(await run()), retried: true }; }
   // The account's API limit used up is no sign-in: noted, never told, and it clears at its reset.
   if (!r.ok && r.limited) return { ok: false, kind: 'limit', gate, who, why: `gh api user as ${who}: the GitHub API limit is used up`, reset: await ghLimitReset(timeoutMs, cmdEnv, now) };

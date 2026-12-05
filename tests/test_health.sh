@@ -1111,9 +1111,15 @@ check "DS-1268 AC3 later that day it is not read again"           '[ "$(gcalls "
 EXTRA='| Gate reviewers | `anya-bot` |' config yes yes
 hm 40
 check "DS-1268 AC3 a kept login is judged against the gate as it reads now" '[ "$(gcalls "api user")" = 1 ] && grep -qF "the review gate counts anya-bot; desk posts verdicts as agent-pullbot" <<< "$out"'
+# A mismatch holds review and fix tries, so it is never kept: the next run reads the login again.
+hm 56
+check "DS-1268 AC3 a login the gate does not count is read again on the next run" '[ "$(gcalls "api user")" = 2 ] && grep -qF "the review gate counts anya-bot" <<< "$out"'
 EXTRA='| Gate reviewers | `agent-pullbot` |' config yes yes
 hm 1440
-check "DS-1268 AC3 the next day it is read again"                '[ "$(gcalls "api user")" = 2 ]'
+check "DS-1268 AC3 the next day it is read again"                '[ "$(gcalls "api user")" = 3 ]'
+# gh switched to another account: the kept login is not its, so it is read again at once.
+GH_ID="login u" hm 1460
+check "DS-1268 AC3 switching gh to another account reads the login again" '[ "$(gcalls "api user")" = 4 ]'
 config yes yes; rm -f "$T/machine.md"
 
 echo "$PASS checks passed, $FAIL failed"
