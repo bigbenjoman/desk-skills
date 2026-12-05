@@ -305,6 +305,7 @@ import {
   writerMade,
   writerSaid,
 } from './cloud-worker.mjs';
+import { withCodexSessions } from './codex-worker.mjs';
 import { ALIAS } from './config-schema.mjs';
 import {
   conflictTimes,
@@ -1161,6 +1162,7 @@ import {
   verdictHeld,
 } from './ticket-ledger.mjs';
 import { criteria as ticketCriteria } from './ticket-refresh.mjs';
+import { ticketText } from './ticket-text.mjs';
 import {
   settledLines as tmpfsSettled,
   tmpfsStep,
@@ -1507,7 +1509,7 @@ function exitCodeOf(key, sid) {
 // The session registry, read once a pass for every phase's snapshot (pass/shared.mjs registryView): a
 // failed read is unread, never empty, and leaves `live` null. It covers every Claude
 // login (claude-logins.mjs), and one login's failed read fails it.
-const REGISTRY = registryView(readRegistry());
+const REGISTRY = registryView(withCodexSessions(readRegistry()));
 const { read: registryOk, sessions: live } = REGISTRY;
 
 const Q = CTX.Q;
@@ -6542,13 +6544,7 @@ function reviewRun() {
 // that fails parks with the CLI's error, and one that does not answer with the one-time command to run
 // on that login: it is never run locally instead without asking, but for a first session the fallback
 // failed to start, which runs here on the fallback (fallbackCloudLocal) rather than on the default.
-function cloudTicketText(key) {
-  if (E.ticketKind(key).kind !== 'tracker') return readFileSync(join(STATE, 'tickets', `${key}.md`), 'utf8');
-  const got = shOut('desk-jira', ['get', key]);
-  if (!got.ok) throw new Error(`desk-jira get ${key}: ${got.out.split('\n').pop()}`);
-  const comments = shOut('desk-jira', ['comments', key]);
-  return `${got.out}\n\n## Comments\n\n${comments.ok ? comments.out : `(not read: ${comments.out.split('\n').pop()})`}`;
-}
+function cloudTicketText(key) { return ticketText(STATE, key, (args) => shOut('desk-jira', args)); }
 // The commit author a cloud session is told and its PR is checked against: §1 Git author, else the
 // repo's git user.name and user.email (what a local commit here is authored as), else null. A malformed
 // §1 row is left out, as a local worker refuses it, and the repo's config is not read in its place.
@@ -7473,7 +7469,7 @@ const SPAWN_HANDLERS = {
   },
   'read-repos': () => (readRepoFailures ??= refreshReadRepos()),
   login: (a) => {
-    const pick = repoLogin(CTX);
+    const pick = a.task ? taskPick(CTX) : repoLogin(CTX);
     if (!pick) loginRefused.push(a.key);
     return pick;
   },
@@ -7719,9 +7715,9 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // The attempt's route evidence (model-router-evidence.mjs), recorded once at whichever outcome it meets.
   const kind = t.fix && !t.fix.finished ? 'fix' : resumed.stage ? 'resumed' : startsFresh(t) ? 'fresh' : 'restarted';
   const launch = launchAttempt(STATE, t, { kind, configured: base, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
-  // Codex builds only a fresh start: a fix try or a round resumed at a later stage commits and pushes,
-  // which a Codex worker never does, so it runs on the pass's own login (start-login.mjs taskPick).
-  if (pick.codex && (resumed.stage || (t.fix && !t.fix.finished))) pick = reviewOf(CTX, pick);
+  // Codex builds only a fresh start: a round resumed at a later stage commits and pushes, which a Codex
+  // worker never does, so it runs on the pass's own login (a fix try already took it: taskPick).
+  if (pick.codex && resumed.stage) pick = reviewOf(CTX, pick);
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight. Refused on the
   // default, with new work moved to the fallback, this ticket starts there instead (limitPreflight);
   // otherwise the batch holds.

@@ -236,8 +236,8 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
   t('DS-1277 and its variables are kept', j(reviewVars({ AUTOPILOT_LOGIN_DIR: '/fb' })), j({ AUTOPILOT_LOGIN_DIR: '/fb' }));
 }
 
-// DS-1303: a repo that codes on a Codex subscription starts a fresh ticket's worker as codex exec on that
-// login; signed out or off it stalls, at its limit it waits, and none of them moves the work.
+// A repo that codes on a Codex subscription starts a fresh ticket's worker as codex exec on that login;
+// signed out or off it stalls, at its limit it waits, and none of them moves the work.
 {
   const pro = { tool: 'codex', name: 'pro', folder: '~/.codex-logins/pro', dir: '/codex/pro', configDir: '/codex/pro', rule: 'in rotation', seq: 0 };
   const codexCtx = (states, extra = {}) => {
@@ -274,6 +274,14 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
   t('DS-1303 a base fix or other task on a Codex repo takes the pass\'s own login', `${taskPick(ctx)?.login === own} ${j(taskPick(ctx)?.vars)}`, 'true {}');
   const preOut = preflight({ shOut: () => ({ out: '[preflight] DS-1\n[preflight] usage-limit: #1 Codex is at its usage limit\n  LIMIT  FAIL (x)' }), bin: '/b', main: '/m', models: {} }, 'DS-1', '/wt', {});
   t('DS-1303 a preflight reads the usage-limit line\'s reason', `${preOut.limit} ${preOut.limitWhy}`, 'true #1 Codex is at its usage limit');
+  // A sign-out only the preflight saw waits for a sign-in, as one codexPick saw does: never a failure.
+  const outPre = preflight({ shOut: () => ({ out: '[preflight] DS-1\n[preflight] signed-out: #1 Codex is signed out: sign it in\n  SIGNIN FAIL (x)' }), bin: '/b', main: '/m', models: {} }, 'DS-1', '/wt', {});
+  t('DS-1303 AC7 a preflight reads the signed-out line', `${outPre.limit} ${outPre.signedOutWhy}`, 'false #1 Codex is signed out: sign it in');
+  const gone = codexCtx({ pro: { state: 'signed in' } });
+  const g = limitPreflight(gone.ctx, 'DS-9', repoLogin(gone.ctx), () => outPre);
+  t('DS-1303 AC7 a Codex preflight that finds it signed out waits for a sign-in, telling the person', `${g.noLogin} ${g.wait} ${/#1 Codex is signed out: sign it in/.test(gone.stalls[0] ?? '')}`, 'true null true');
+  const fixGone = codexCtx({ pro: { state: 'signed out' } });
+  t('DS-1303 a fix try or handoff on a Codex repo starts on the pass\'s own login even while Codex is signed out', taskPick(fixGone.ctx)?.login === own, true);
 }
 
 // DS-1277 AC10: a start on a Claude subscription names it by number and plan too.

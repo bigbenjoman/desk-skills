@@ -9,8 +9,10 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SANDBOX_CONFIG } from '../desk/bin/codex-exec.mjs';
-import { CODEX_EFFORT, outcome, parkQuestion, preflightPlan, preflightVerdict, verdictLines, workerArgs, workerEnv } from '../desk/bin/codex-worker.mjs';
+import { CODEX_EFFORT, outcome, parkQuestion, preflightPlan, preflightVerdict, verdictLines, withCodexSessions, workerArgs, workerEnv } from '../desk/bin/codex-worker.mjs';
+import { workerMarkers } from '../desk/bin/harvest.mjs';
 import { repoSubscription } from '../desk/bin/logins.mjs';
+import { startsSession } from '../desk/bin/worker-stop.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -69,6 +71,16 @@ const SECRETS = { GH_TOKEN: 'ghp_x', GITHUB_TOKEN: 'ghs_x', JIRA_API_TOKEN: 'j',
   t('any other exit is a failure', outcome({ ...ok, code: 2, tail: 'panic' }, base).why, 'codex exited 2: panic');
   t('AC4 a git state that moved is a failure', outcome(ok, { ...base, moved: 'a -> b' }).kind, 'failed');
   t('AC7 a wait never moves to another subscription', /never moves to another subscription/.test(parkQuestion('DS-1', { kind: 'limit', why: 'x' }, { wt: '/wt', final: '/f' })), true);
+}
+
+// A running Codex worker is in no Claude registry: the pass reads it live from the process table.
+{
+  const reg = { live: [{ sessionId: 'claude-1' }] };
+  const rows = () => [{ pid: 7, args: 'bash -c x desk-worker node /d/codex-worker.mjs run --ticket DS-1 --session-id cx-1 --branch b' },
+    { pid: 8, args: 'node /d/codex-worker.mjs run --ticket DS-1 --session-id cx-1' }, { pid: 9, args: 'node /d/codex-worker.mjs preflight --ticket DS-2' }];
+  t('a running Codex worker joins the live sessions, once', j(withCodexSessions(reg, rows).live.map((a) => a.sessionId)), j(['claude-1', 'cx-1']));
+  t('an unread registry stays unread', withCodexSessions({ live: null, why: 'x' }, rows).live, null);
+  t('an unreadable process table leaves the registry as it was', withCodexSessions(reg, () => { throw new Error('ps'); }), reg);
 }
 
 // AC6: each preflight check judged from the files it left.
@@ -158,7 +170,9 @@ const lastCall = () => JSON.parse(readFileSync(stubLog, 'utf8').trim().split('\n
   t('AC5 its final message is saved beside the worker log', readFileSync(join(state, 'logs', 'DS-1.codex-final.md'), 'utf8'), 'changed src.txt');
   const park = JSON.parse(readFileSync(join(state, 'parks', 'DS-1.json'), 'utf8'));
   t('AC5 the ticket waits for the supervisor to publish it', `${park.codex_patch?.worktree === wt} ${/waits for the supervisor to check and publish them/.test(park.question)}`, 'true true');
-  t('AC5 said in the log as its park', r.stdout.split('\n').some((l) => l.startsWith('AUTOPILOT_PARK: codex patch: DS-1')), true);
+  const said = workerMarkers(r.stdout);
+  t('AC5 its stage and park reach the pass as markers harvest reads', `${said[0]?.join(': ')} ${said.some(([k, v]) => k === 'AUTOPILOT_PARK' && v.startsWith('codex patch: DS-1'))}`, 'AUTOPILOT_STAGE: 3/9 implement true');
+  t('its command line carries the session id, so queue.mjs stop finds it', startsSession(`node ${BIN}/codex-worker.mjs run --ticket DS-1 --session-id sid-1 --branch b`, 'sid-1'), true);
   git(wt, 'checkout', '--', 'src.txt');
 }
 
@@ -188,6 +202,8 @@ const lastCall = () => JSON.parse(readFileSync(stubLog, 'utf8').trim().split('\n
   t('AC6 its probes are cleared from the worktree and the sibling', `${existsSync(join(wt, '.codex-preflight'))} ${existsSync(join(main, '.codex-preflight-should-not-exist'))} ${git(wt, 'status', '--porcelain')}`, 'false false ');
   const lim = worker('preflight', { STUB_FAIL: 'You\'ve hit your usage limit' }, ['--probe', 'true']);
   t('AC7 a preflight at the limit says so on the usage-limit line', `${lim.status} ${/^\[preflight\] usage-limit: .* is at its usage limit$/m.test(lim.stdout)}`, '1 true');
+  const gone = worker('preflight', { STUB_FAIL: 'stream disconnected', STUB_SIGNIN: 'Not logged in' }, ['--probe', 'true']);
+  t('AC7 a preflight that finds it signed out says so on the signed-out line', `${gone.status} ${/^\[preflight\] signed-out: .* is signed out: sign it in/m.test(gone.stdout)}`, '1 true');
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

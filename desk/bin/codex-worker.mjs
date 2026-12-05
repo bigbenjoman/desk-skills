@@ -6,7 +6,7 @@
 //
 //   node codex-worker.mjs preflight --ticket <KEY> --wt <worktree> --codex-home <folder> --state <dir> [--probe <cmd>]...
 //   node codex-worker.mjs run       --ticket <KEY> --wt <worktree> --codex-home <folder> --state <dir>
-//                                   [--branch <name>] [--brief <file>]     (its output appended to the worker log)
+//                                   --session-id <sid> [--branch <name>] [--brief <file>]     (its output appended to the worker log)
 //   node codex-worker.mjs model     prints `<model> <effort>`
 //
 // The sandbox is workspace-write on the worktree alone (SANDBOX_CONFIG: no network, no approvals, neither
@@ -30,10 +30,12 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CODEX_MODEL, SANDBOX_CONFIG, codexExec, execArgs } from './codex-exec.mjs';
+import { CODEX_MODEL, SANDBOX_CONFIG, codexExec, codexVerdict, execArgs } from './codex-exec.mjs';
 import { codexReading } from './codex-login.mjs';
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
 import { checkLogin, numbered, readSubscriptions, signInCommand, subTitle, withBenchGo } from './logins.mjs';
+import { ticketText } from './ticket-text.mjs';
+import { processRows } from './worker-stop.mjs';
 
 export const CODEX_EFFORT = 'medium';
 // A run's ceiling: codex is ended with its process group past it.
@@ -67,19 +69,17 @@ const SIGNIN_TEXT = /not logged in|log ?in again|codex login|401|unauthori[sz]ed
 // How a codex call ended. `state()` is the login's sign-in state and `until()` when its limit lifts (epoch
 // seconds or null), each read only once codex has failed.
 //   -> { kind: 'patch' | 'limit' | 'signed-out' | 'failed', why }
-export function outcome({ code, timedOut, message, tail, error }, { label, signIn, state, until, now = Date.now(), timeout, moved = null }) {
-  if (error) return { kind: 'failed', why: `codex did not start: ${error}` };
+export function outcome(r, { label, signIn, state, until, now = Date.now(), timeout, moved = null }) {
+  const v = codexVerdict(r, timeout);
+  if (r.error) return { kind: 'failed', why: v.why };
   if (moved) return { kind: 'failed', why: `the worktree's git state changed while codex ran (${moved}), which its sandbox should have refused` };
-  if (timedOut) return { kind: 'failed', why: `codex timed out after ${timeout}s` };
-  if (code !== 0) {
-    const text = String(tail ?? '');
+  if (!r.timedOut && r.code !== 0) {
+    const text = String(r.tail ?? '');
     const lifts = until();
     if ((lifts && lifts * 1000 > now) || LIMIT_TEXT.test(text)) return { kind: 'limit', why: `${label} is at its usage limit${lifts && lifts * 1000 > now ? ` until ${new Date(lifts * 1000).toISOString()}` : ''}` };
     if (state() === 'signed out' || SIGNIN_TEXT.test(text)) return { kind: 'signed-out', why: `${label} is signed out: sign it in, in another terminal: ${signIn}` };
-    return { kind: 'failed', why: `codex exited ${code}: ${text.trim().split('\n').slice(-3).join(' | ') || 'no error text'}` };
   }
-  if (!String(message ?? '').trim()) return { kind: 'failed', why: 'codex wrote no final message' };
-  return { kind: 'patch', why: null };
+  return v.ok ? { kind: 'patch', why: null } : { kind: 'failed', why: v.why };
 }
 
 const sh = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -155,7 +155,7 @@ async function preflight(o, say = (l) => console.log(l)) {
     const end = r.code === 0 && !r.timedOut && !r.error ? null : outcome({ ...r, message: r.message || 'x' }, { label, signIn: signInCommand(sub), timeout: PREFLIGHT_TIMEOUT_S,
       state: () => checkLogin(sub).state, until: () => codexReading(sub).until });
     if (end?.kind === 'limit') { say(`[preflight] usage-limit: ${end.why}`); return fail(`  LIMIT  FAIL (${end.why}; it never moves to another subscription)`); }
-    if (end?.kind === 'signed-out') return fail(`  SIGNIN FAIL (${end.why})`);
+    if (end?.kind === 'signed-out') { say(`[preflight] signed-out: ${end.why}`); return fail(`  SIGNIN FAIL (${end.why}; it never moves to another subscription)`); }
     if (end) return fail(`  CODEX  FAIL (${end.why})`);
     const rows = preflightVerdict(plan);
     say('[preflight] cost=unknown turns=unknown');
@@ -167,11 +167,30 @@ async function preflight(o, say = (l) => console.log(l)) {
 }
 
 // ---- the run ----------------------------------------------------------------------------------
-// The ticket's text: its ticket file where it has one, else the tracker's description and comments.
-export function ticketText(state, key, jira = (args) => execFileSync('desk-jira', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 })) {
-  const file = join(state, 'tickets', `${key}.md`);
-  if (existsSync(file)) return readFileSync(file, 'utf8');
-  return `${jira(['get', key])}\n\n## Comments\n\n${jira(['comments', key])}`;
+const jiraOut = (args) => {
+  try { return { ok: true, out: execFileSync('desk-jira', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }).trim() }; }
+  catch (e) { return { ok: false, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message }; }
+};
+
+// A marker as the pass reads one: harvest.mjs reads only a log's JSON events, so it is written as an
+// assistant message's text, as a Claude worker's stream-json log carries it.
+const markerLine = (text) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+
+// A Codex worker is in no Claude session registry, so a registry read (claude-logins.mjs readRegistry)
+// gets each one running now added to its live list, found in the process table (worker-stop.mjs
+// processRows) by the session id on its command line, and the pass sees it running. Unread, or with
+// the process table unreadable, it is left as it was.
+export function withCodexSessions(registry, rows = processRows) {
+  if (!Array.isArray(registry?.live)) return registry;
+  let running;
+  try { running = rows(); } catch { return registry; }
+  const have = new Set(registry.live.map((a) => a.sessionId));
+  const add = [];
+  for (const r of running) {
+    const sid = /codex-worker\.mjs run .*--session-id (\S+)/.exec(r.args)?.[1];
+    if (sid && !have.has(sid)) { have.add(sid); add.push({ sessionId: sid, pid: r.pid, runner: 'codex' }); }
+  }
+  return add.length ? { ...registry, live: [...registry.live, ...add] } : registry;
 }
 
 export function workerPrompt({ key, wt, branch, base, ticket, brief }) {
@@ -198,10 +217,10 @@ async function run(o) {
   const label = subName(sub);
   const final = join(o.state, 'logs', `${o.ticket}.codex-final.md`);
   rmSync(final, { force: true });
-  console.log('AUTOPILOT_STAGE: 3/9 implement');
+  console.log(markerLine('AUTOPILOT_STAGE: 3/9 implement'));
   let ticket;
-  try { ticket = ticketText(o.state, o.ticket); } catch (e) {
-    console.log(`[codex-worker] FAILED: ${o.ticket}'s ticket text could not be read: ${String(e.stderr || e.message).trim().split('\n').pop()}`);
+  try { ticket = ticketText(o.state, o.ticket, jiraOut); } catch (e) {
+    console.log(`[codex-worker] FAILED: ${o.ticket}'s ticket text could not be read: ${String(e.message).trim().split('\n').pop()}`);
     return 1;
   }
   const brief = o.brief && existsSync(o.brief) ? readFileSync(o.brief, 'utf8') : '';
@@ -218,17 +237,18 @@ async function run(o) {
   const park = { question, ...(end.kind === 'patch' ? { codex_patch: { worktree: o.wt, final_message: final, subscription: label } } : { codex_wait: { kind: end.kind, subscription: label } }) };
   mkdirSync(join(o.state, 'parks'), { recursive: true });
   writeFileSync(join(o.state, 'parks', `${o.ticket}.json`), `${JSON.stringify(park, null, 2)}\n`);
-  console.log(`AUTOPILOT_PARK: ${question}`);
+  console.log(markerLine(`AUTOPILOT_PARK: ${question}`));
   return 0;
 }
 
-// argv -> { cmd, ticket, wt, 'codex-home', state, branch, brief, probe: [] }
+// argv -> { cmd, ticket, wt, 'codex-home', state, branch, brief, 'session-id', probe: [] }. A run's
+// --session-id is how the pass (withCodexSessions) and queue.mjs stop (worker-stop.mjs) find it.
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
   const o = { cmd, probe: [] };
   for (let i = 0; i < rest.length; i += 2) {
     const k = rest[i]?.replace(/^--/, '');
-    if (!['ticket', 'wt', 'codex-home', 'state', 'branch', 'brief', 'probe'].includes(k) || rest[i + 1] == null) throw new Error(`codex-worker: unknown or empty ${rest[i]}`);
+    if (!['ticket', 'wt', 'codex-home', 'state', 'branch', 'brief', 'session-id', 'probe'].includes(k) || rest[i + 1] == null) throw new Error(`codex-worker: unknown or empty ${rest[i]}`);
     if (k === 'probe') o.probe.push(rest[i + 1]); else o[k] = rest[i + 1];
   }
   if (cmd !== 'model' && ['ticket', 'wt', 'codex-home', 'state'].some((k) => !o[k])) throw new Error('codex-worker: want --ticket, --wt, --codex-home and --state');

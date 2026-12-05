@@ -31,6 +31,15 @@ export const SANDBOX_CONFIG = Object.freeze(['sandbox_workspace_write.network_ac
   'sandbox_workspace_write.exclude_tmpdir_env_var=true', 'sandbox_workspace_write.exclude_slash_tmp=true', 'approval_policy="never"']);
 const EXIT_FOR = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 };
 
+// A coding run's codexExec result -> { ok, why }: the bench's and a Codex worker's one reading of it.
+export function codexVerdict({ code, timedOut, message, tail, error }, timeout) {
+  if (error) return { ok: false, why: `could not run codex: ${error}` };
+  if (timedOut) return { ok: false, why: `timed out after ${timeout}s` };
+  if (code !== 0) return { ok: false, why: `codex exited ${code}: ${String(tail ?? '').trim().split('\n').slice(-3).join(' | ') || 'no error text'}` };
+  if (!String(message ?? '').trim()) return { ok: false, why: 'codex wrote no final message' };
+  return { ok: true, why: null };
+}
+
 // The exec arguments. `config` items are extra `-c key=value` overrides, after the effort. With no
 // model, neither model nor effort is passed, so ~/.codex/config.toml's apply.
 export function execArgs({ sandbox, cd = null, model = null, effort, last, prompt, config = [] }) {

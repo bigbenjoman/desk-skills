@@ -742,7 +742,7 @@ tmp="$DESK_EXITS_DIR/.$DESK_EXIT_KEY.$$.tmp"
 exit "$rc"'
 # A Codex coding worker: codex-worker.mjs run, detached the same way, its output appended to the log.
 if [ -n "$CODEX_HOME_DIR" ]; then
-  desk_detach bash -c "$EXIT_WRAP" desk-worker node "$BIN/codex-worker.mjs" run "${CODEX_ARGS[@]}" --branch "$BRANCH" ${BRIEFING:+--brief "$BRIEFING"} \
+  desk_detach bash -c "$EXIT_WRAP" desk-worker node "$BIN/codex-worker.mjs" run "${CODEX_ARGS[@]}" --session-id "$SID" --branch "$BRANCH" ${BRIEFING:+--brief "$BRIEFING"} \
     >> "$LOG" 2>&1 < /dev/null &
   disown $! 2>/dev/null || true
   printf '[spawn] ticket=%s pid=? port=%s model=%s session=%s runner=codex%s\n' "$TICKET" "$PORT" "$MODEL" "$SID" "${AUTOPILOT_DRY_RUN:+ (dry run)}"
