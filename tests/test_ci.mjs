@@ -229,7 +229,7 @@ t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-m
   t('AC1 tests.yml accepts the call', 'workflow_call' in mapping(called.on.block), true);
   const checks = base.jobs.flatMap((j) => called.jobs.map((c) => `${checkNameOf(j)} / ${checkNameOf(c)}`));
   t('AC2 none of its checks is the required tests, and its suite reports as base tests / tests', `${checks.includes('tests')} ${checks.includes('base tests / tests')}`, 'false true');
-  // DS-1358: GitHub keeps one run going and one pending per concurrency group, a newer push replacing
+  // GitHub keeps one run going and one pending per concurrency group, a newer push replacing
   // the pending one; cancel-in-progress false lets the started one finish.
   const group = base.concurrency && mapping(base.concurrency.block);
   t('DS-1358 AC1 one group per base, and a started run is never cancelled', `${unquote(group?.group?.value ?? '')} ${group?.['cancel-in-progress']?.value}`, 'base-tests-${{ github.ref }} false');

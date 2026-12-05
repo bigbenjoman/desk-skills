@@ -510,9 +510,11 @@ export const ETAG_MS = 24 * 60 * 60 * 1000;
 // GitHub does not count against the rate limit, is answered with the value kept beside that ETag. `jq`
 // is a gh-side projection, so stdout holds only what `pick` reads (a commit's own read carries every
 // file's patch); it gives a subset of the body, in the body's own shape. `pick` turns the body into the
-// value returned and kept. Null when the read failed, a spawn error (a cut stdout) included.
+// value returned and kept, keyed by the path and the projection, so a changed projection is never
+// answered with a value kept in the old shape. Null when the read failed, a spawn error (a cut stdout) included.
+export const etagKey = (path, jq = null) => `etag:${path}${jq ? `#${jq}` : ''}`;
 export function condGet(path, pick, cache = null, run = ghRun, jq = null) {
-  const key = `etag:${path}`, had = cache?.get(key);
+  const key = etagKey(path, jq), had = cache?.get(key);
   const r = run(['api', path, '-i', ...(had?.etag ? ['-H', `If-None-Match: ${had.etag}`] : []), ...(jq ? ['--jq', jq] : [])]);
   if (r?.error) return null;
   const { status, etag, body } = parseHttp(r?.stdout);
@@ -528,8 +530,7 @@ export { originIs, lsRemoteTip };
 // The gh-side projections condGet sends, each a subset of the REST body in its own shape.
 export const COMMIT_JQ = '{sha, parents: ((.parents // [])[:1] | map({sha}))}';
 export const RUNS_JQ = '{check_runs: (.check_runs | if type == "array" then map({name, status, conclusion, details_url, html_url}) else null end)}';
-export const PUSH_RUNS_JQ = '{total_count, workflow_runs: (.workflow_runs | if type == "array" then map({id}) else null end)}';
-export const WAITING_RUNS_JQ = '{total_count, workflow_runs: (.workflow_runs | if type == "array" then map({id, status}) else null end)}';
+export const PUSH_RUNS_JQ = '{total_count, workflow_runs: (.workflow_runs | if type == "array" then map({id, status}) else null end)}';
 // The REST reads for baseState. With `cache` (the one cachedRead keeps), every read goes conditionally
 // (condGet): the tip read by branch name and the check runs of a commit that not every required check
 // has run on, which a check that never runs on a push leaves the tip in on every loop; and, once
@@ -548,6 +549,10 @@ export function ghRead(repo, { cache = null, run = ghRun, viaGit = originIs(repo
     const r = run(['api', `repos/${repo}/actions/jobs/${id}/logs`]);
     return r?.error || r?.status !== 0 ? null : String(r.stdout ?? '');
   };
+  // The push workflow runs on `sha` (to `branch`, where given) as [{ id, status }]; null unread, as is more than a page.
+  const pushRuns = (sha) => condGet(`repos/${repo}/actions/runs?head_sha=${sha}${branch ? `&branch=${encodeURIComponent(branch)}` : ''}&event=push&per_page=100`,
+    (j) => (Array.isArray(j?.workflow_runs) && !(Number(j.total_count) > j.workflow_runs.length) ? j.workflow_runs.map((r) => ({ id: String(r?.id), status: r?.status ?? null })) : null),
+    cache, run, PUSH_RUNS_JQ);
   return {
     // From origin where this checkout's origin is the repo, else (or when that read fails) the REST API.
     tip: (branch) => (viaGit ? lsRemoteTip(branch) : null) ?? commit(branch),
@@ -580,18 +585,13 @@ export function ghRead(repo, { cache = null, run = ghRun, viaGit = originIs(repo
         (j) => (Array.isArray(j?.check_runs) ? j.check_runs.map((r) => ({ name: r?.name, status: r?.status, conclusion: r?.conclusion, url: r?.details_url ?? r?.html_url ?? null })) : null),
         cache, run, RUNS_JQ);
       if (!checks?.some((r) => runIdFrom(r.url))) return checks;
-      // Read after the check runs, so every run a check run names already exists. More than a page is unread.
-      const push = condGet(`repos/${repo}/actions/runs?head_sha=${sha}${branch ? `&branch=${encodeURIComponent(branch)}` : ''}&event=push&per_page=100`,
-        (j) => (Array.isArray(j?.workflow_runs) && !(Number(j.total_count) > j.workflow_runs.length) ? j.workflow_runs.map((r) => String(r?.id)) : null),
-        cache, run, PUSH_RUNS_JQ);
+      // Read after the check runs, so every run a check run names already exists.
+      const push = pushRuns(sha);
       if (!push) return null;
-      return checks.filter((r) => { const id = runIdFrom(r.url); return !id || push.includes(id); });
+      return checks.filter((r) => { const id = runIdFrom(r.url); return !id || push.some((p) => p.id === id); });
     },
-    // The push workflow runs on `sha` with their status, for noCi: read only where the tip has no run of
-    // a check, so with no cache. More than a page is unread.
-    waiting: (sha) => condGet(`repos/${repo}/actions/runs?head_sha=${sha}${branch ? `&branch=${encodeURIComponent(branch)}` : ''}&event=push&per_page=100`,
-      (j) => (Array.isArray(j?.workflow_runs) && !(Number(j.total_count) > j.workflow_runs.length) ? j.workflow_runs.map((r) => ({ id: String(r?.id), status: r?.status ?? null })) : null),
-      null, run, WAITING_RUNS_JQ),
+    // For noCi: read only where the tip has no run of a check.
+    waiting: pushRuns,
   };
 }
 

@@ -606,7 +606,7 @@ test('a base that could not be read keeps the record as it was', () => {
 
 // DS-970: the REST reads go conditionally, against a counting gh stub that answers 304 to the ETag it
 // last gave for a path, as GitHub does, and whose 304s the rate limit does not count.
-const { ghRead, condGet, parseHttp, COMMIT_JQ, RUNS_JQ, PUSH_RUNS_JQ, ETAG_MS } = await import('../desk/bin/base-red.mjs');
+const { ghRead, condGet, parseHttp, etagKey, COMMIT_JQ, RUNS_JQ, PUSH_RUNS_JQ, ETAG_MS } = await import('../desk/bin/base-red.mjs');
 const api = (store) => {
   const calls = [];
   const run = (args) => {
@@ -777,6 +777,17 @@ test('DS-1098 a check run naming no Actions run is kept; with none, the push run
   assert.equal(mixedState(many).state, 'unread');
 });
 
+test('DS-1358 the push runs are one read for the check runs and the waiting runs; one kept in an older shape is read again', () => {
+  const store = mixed([run('tests', 'failure', actionsUrl(30))]), kept = openCache(null);
+  for (const r of store[pushPath(sha('d'))].body.workflow_runs) r.status = 'completed';
+  // An id-only list kept under the path alone, as before the projection carried each run's status.
+  kept.set(`etag:${pushPath(sha('d'))}`, { etag: store[pushPath(sha('d'))].etag, value: ['30'] }, { ttl: ETAG_MS });
+  const gh = api(store), read = ghRead(R, { cache: kept, run: gh.run, viaGit: false, branch: 'main' });
+  assert.deepEqual(read.waiting(sha('d')), [{ id: '30', status: 'completed' }]);
+  assert.deepEqual(read.runs(sha('d')).map((r) => r.url), [actionsUrl(30)]);
+  assert.deepEqual(gh.calls.filter((c) => c.path === pushPath(sha('d'))).map((c) => [c.conditional, c.status]), [[false, 200], [true, 304]]);
+});
+
 // Recorded from GitHub for one main tip: filter=latest keeps a same-named check run per suite, and the
 // push runs' ids are the ones its Actions check runs' details_url name.
 test('DS-1098 on a recorded main tip only the push runs\' check runs are kept, not the workflow_run or schedule ones', () => {
@@ -813,8 +824,8 @@ if (hasJq) test('DS-970 each read sends its gh-side projection, and what it give
     [RUNS_JQ, { total_count: 2, check_runs: [{ name: 'tests', status: 'completed', conclusion: 'failure', details_url: 'u/1', html_url: 'h/1', output: { text: 'x'.repeat(5000) } }, { name: 'lint', status: 'queued', conclusion: null, html_url: 'h/2' }] }],
     [RUNS_JQ, { message: 'odd' }],
   ];
-  const pushBody = { total_count: 2, workflow_runs: [{ id: 30, event: 'push', head_commit: { message: 'x'.repeat(5000) } }, { id: 33, event: 'push' }] };
-  assert.deepEqual(JSON.parse(project(PUSH_RUNS_JQ, pushBody)), { total_count: 2, workflow_runs: [{ id: 30 }, { id: 33 }] });
+  const pushBody = { total_count: 2, workflow_runs: [{ id: 30, event: 'push', status: 'completed', head_commit: { message: 'x'.repeat(5000) } }, { id: 33, event: 'push', status: 'pending' }] };
+  assert.deepEqual(JSON.parse(project(PUSH_RUNS_JQ, pushBody)), { total_count: 2, workflow_runs: [{ id: 30, status: 'completed' }, { id: 33, status: 'pending' }] });
   for (const [expr, body] of bodies) {
     const answer = (txt) => () => ({ status: 0, stdout: `HTTP/2.0 200 OK\r\nEtag: W/"e"\r\n\r\n${txt}` });
     const call = (txt) => { const g = ghRead(R, { cache: null, run: answer(txt), viaGit: false }); return expr === COMMIT_JQ ? g.commit(sha('a')) : g.runs(sha('a')); };
@@ -837,7 +848,9 @@ test('DS-970 AC2 past CACHE_MS, when cachedRead\'s own entries expire, the whole
     assert.deepEqual(after.filter((c) => c.status !== 304), [], 'nothing but 304s');
   }
   // An ETag nothing has used for ETAG_MS is dropped.
-  assert.equal(openCache(path, { now: last + ETAG_MS + 1 }).get(`etag:${runsPath(sha('a'))}`), undefined);
+  const gone = openCache(path, { now: last + ETAG_MS + 1 });
+  assert.notEqual(openCache(path, { now: last }).get(etagKey(runsPath(sha('a')), RUNS_JQ)), undefined);
+  assert.equal(gone.get(etagKey(runsPath(sha('a')), RUNS_JQ)), undefined);
 });
 
 test('read-cache: an entry set with its own ttl outlives the cache\'s, and one without it does not', () => {
@@ -1012,7 +1025,7 @@ else process.exit(1);
     assert.equal(noCi({ state: 'green' }, { checks: [BASE], tipRuns: [], seen: seen(31), now }).state, 'green');
     assert.equal(NO_CI_MS, 30 * 60e3);
   });
-  // DS-1358: base-tests.yml keeps one run going and one waiting per base, and a waiting run posts no
+  // base-tests.yml keeps one run going and one waiting per base, and a waiting run posts no
   // check run until it starts, so a tip behind a long run has a push run waiting and no check run.
   test('DS-1358 AC3 AC4 a tip whose push run waits behind a running one is not no_ci; green from below it stays tip_pending', () => {
     const now = Date.parse('2026-12-04T10:00:00Z'), seen = { branch: 'feat/x', sha: sha('c'), at: new Date(now - 45 * 60e3).toISOString() };
@@ -1076,7 +1089,7 @@ else process.exit(1);
     writeFileSync(join(state, TIP_FILE), JSON.stringify({ branch: 'feat/x', sha: sha('c'), at: since }));
     assert.equal(check(sha('c'), []).state, 'no_ci');
     assert.deepEqual(Object.entries(liveNoCi(state, { branch: 'feat/x' })).filter(([k]) => k !== 'at'), [['branch', 'feat/x'], ['sha', sha('c')], ['since', since], ['checks', [BASE]]]);
-    // DS-1358 AC3: its base tests run waiting behind a running one, past the 30 minutes, is not no CI.
+    // Its base tests run waiting behind a running one, past the 30 minutes, is not no CI.
     writeFileSync(pushFile, JSON.stringify([{ id: 7, status: 'pending' }]));
     assert.equal(check(sha('c'), []).state, 'unknown');
     assert.equal(liveNoCi(state), null);
