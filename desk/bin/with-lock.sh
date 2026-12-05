@@ -455,7 +455,9 @@ if [ "$lease_mode" = on ]; then
     0) on_granted=$((SECONDS - t0)) ;;   # runs below, once it also holds a free lock file
     10) w=$((SECONDS - t0)); took_express; granted "$$" "$@"; export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$w"; watch_caller; run_cmd "$@" ;;
     75) exit 75 ;;
-    *) lease_mode=off; t0=$SECONDS ;;   # it said why: the lock files below, as with the kind off
+    # It said why: the lock files below, as with the kind off, sized afresh (the pool read before the
+    # wait may have shrunk since).
+    *) lease_mode=off; read_pool; t0=$SECONDS ;;
   esac
 fi
 
