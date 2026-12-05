@@ -103,6 +103,56 @@ test('a check found red stays red when a later read in the walk fails', () => {
   assert.deepEqual([commitFails.state, commitFails.checks.map((c) => c.name)], ['red', ['tests']]);
 });
 
+// DS-1384: a cancelled run is no read of the check. The walk passes over it to the check's newest
+// completed run that was not cancelled, so it neither starts a red spell nor keeps one going.
+const cancelled = (url) => run('tests', 'cancelled', url);
+test('DS-1384 AC1 main green under a cancelled newest run reads green, and no spell starts', () => {
+  const s = baseState({ required: ['tests'], branch: 'main', read: reader({
+    [sha('b')]: { parent: sha('a'), runs: [cancelled('u/2')] },
+    [sha('a')]: { parent: null, runs: [run('tests', 'success', 'u/1')] },
+  }) });
+  assert.deepEqual(s, { state: 'green', tip_pending: true });
+  assert.equal(nextRecord(null, s, { branch: 'main', merges: [], at: 'T1' }), null);
+});
+test('DS-1384 AC2 in a red spell, a later cancelled run leaves the end to the newest non-cancelled run', () => {
+  const failed = baseState({ required: ['tests'], branch: 'main', read: reader({ [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/1')] } }) });
+  const was = nextRecord(null, failed, { branch: 'main', merges: [], at: 'T1' });
+  // A success below the cancelled run ends the spell at that run.
+  const ended = baseState({ required: ['tests'], branch: 'main', was, read: reader({
+    [sha('c')]: { parent: sha('b'), runs: [cancelled('u/3')] },
+    [sha('b')]: { parent: sha('a'), runs: [run('tests', 'success', 'u/2')] },
+    [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/1')] },
+  }) });
+  assert.equal(ended.state, 'green');
+  assert.equal(nextRecord(was, ended, { branch: 'main', merges: [], at: 'T3' }), null);
+  // With no completed non-cancelled run since the failure, the failed run still decides: the spell goes on.
+  const going = baseState({ required: ['tests'], branch: 'main', was, read: reader({
+    [sha('b')]: { parent: sha('a'), runs: [cancelled('u/2')] },
+    [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/1')] },
+  }) });
+  assert.deepEqual(going.checks, [{ name: 'tests', sha: sha('a'), url: 'u/1' }]);
+  assert.equal(nextRecord(was, going, { branch: 'main', merges: [], at: 'T2' }).since, 'T1');
+});
+test('DS-1384 AC3 a failed run under a newer cancelled one reads red, from the failed run', () => {
+  const s = baseState({ required: ['tests'], branch: 'main', read: reader({
+    [sha('c')]: { parent: sha('b'), runs: [cancelled('u/7')] },
+    [sha('b')]: { parent: sha('a'), runs: [run('tests', 'failure', 'u/5'), cancelled('u/6')] },
+    [sha('a')]: { parent: null, runs: [run('tests', 'success', 'u/4')] },
+  }) });
+  assert.deepEqual(s, { state: 'red', sha: sha('c'), checks: [{ name: 'tests', sha: sha('b'), url: 'u/5' }] });
+  const rec = nextRecord(null, s, { branch: 'main', merges: [], at: 'T1' });
+  assert.deepEqual([rec.checks[0].sha, rec.checks[0].url], [sha('b'), 'u/5']);
+});
+test('DS-1384 AC4 a check whose only completed runs are cancelled is not red', () => {
+  const s = baseState({ required: ['tests'], branch: 'main', read: reader({
+    [sha('b')]: { parent: sha('a'), runs: [cancelled('u/2')] },
+    [sha('a')]: { parent: null, runs: [cancelled('u/1')] },
+  }) });
+  assert.equal(s.state, 'unknown');
+  assert.match(s.why, /no completed run of tests/);
+  assert.equal(nextRecord(null, s, { branch: 'main', merges: [], at: 'T1' }), null);
+});
+
 test('the last merges are the repo\'s merged events, newest first', () => {
   const ev = [
     { repo: 'acme/w', pr: '1', event: 'merged', ticket: 'A-1', sha: 's1', at: 't1' },
