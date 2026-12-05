@@ -29,6 +29,7 @@ import { declarations, ownedSpecs, specFilesAt, runSpecs, batchSpecPaths, idScop
 import { runItem } from './baseline.mjs';
 import { takesFiles } from './test-scope.mjs';
 import { withBaseSyncLock, promotionChecks, readyPromotion } from './promotion-owner.mjs';
+import { logTaken } from './standing.mjs';
 
 const BIN = E.runBin();
 const started = new Date().toISOString();

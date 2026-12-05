@@ -311,7 +311,15 @@ async function syncStep({ state, root, base, source, repo, r, lag, capH, out, se
     }
   }, { waitMs: 0 });
   const lead = `#${r.pr} promotion PR: ${base} was ${lag.behind} commit(s) and ${lag.hours.toFixed(1)} hours behind ${source}, past half its ${capH}-hour cap`;
-  if (res.ok) { out(`${lead}: synced${res.pushed ? ', merged and pushed' : ''}`); return 0; }
+  if (res.ok) {
+    // A push the base-push class took is listed under Taken for you where its standing row is yes, as
+    // the base gate's and the pass's are.
+    if (!res.dry && (res.merged || res.recreated)) {
+      try { logTaken(state, 'base-push', push.standing, { what: res.recreated ? `recreated ${base} at ${source}'s head and pushed it` : `merged ${res.merged} commit(s) from ${source} into ${base} and pushed it` }); } catch { /* the log never undoes the push */ }
+    }
+    out(`${lead}: synced${res.pushed ? ', merged and pushed' : ''}`);
+    return 0;
+  }
   if (res.reason === 'conflict') {
     setOwner({ ...r, next: conflictStep(base, source).next, since: new Date().toISOString() });
     out(`${lead}: the merge conflicts on ${(res.files ?? []).join(', ') || 'files not listed'}, so the pass's conflict-fix worker resolves it on ${base} with a merge commit, never a force-push`);
