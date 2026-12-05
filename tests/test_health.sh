@@ -999,16 +999,17 @@ rm -f "$T/jobs.out"
 rm -f "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1 59
 check "DS-1383 a whole read made from stored run lists is dated by the oldest" '[ "$(reads "runs?status=")" = 0 ] && [ "$(jq -r .read.at "$T/state/runner.json")" = "$(jq -r .lists.queued.at "$T/state/runner.json")" ]'
 # desk-ci's latest completed run (readChecks) is the stored completed list while under 10 minutes old.
-ci_reads=$(node --input-type=module -e '
-  const { readChecks } = await import(process.argv[1]);
+# Its paths go in the environment: desk-ci.mjs as argv[1] would run as its own command line.
+ci_reads=$(CI_BIN="$B/desk-ci.mjs" LIST_FILE="$T/state/runner.json" node --input-type=module -e '
+  const { readChecks } = await import(process.env.CI_BIN);
   let n = 0;
   const api = (p) => { if (/actions\/runs\?status=completed/.test(p)) { n++; return { workflow_runs: [{ id: 9, head_sha: "c0ffee" }] }; } return { check_runs: [] }; };
-  const file = process.argv[2], now = Date.now();
+  const file = process.env.LIST_FILE, now = Date.now();
   readChecks(api, "acme/widgets", "main", { listFile: file, now });
   readChecks(api, "acme/widgets", "main", { listFile: file, now: now + 9 * 60000 });
   const after = n;
   readChecks(api, "acme/widgets", "main", { listFile: file, now: now + 11 * 60000 });
-  console.log(after, n);' "$B/desk-ci.mjs" "$T/state/runner.json")
+  console.log(after, n);')
 check "DS-1383 AC2 desk-ci reads the completed run list once in 10 minutes, then again" '[ "$ci_reads" = "1 2" ] && [ "$(jq -r .lists.completed.runs[0].head_sha "$T/state/runner.json")" = c0ffee ]'
 rm -f "$T/actions.queued.json" "$T/actions.jobs.json" "$T/actions.runners.json"
 
