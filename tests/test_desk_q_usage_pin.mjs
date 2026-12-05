@@ -218,6 +218,20 @@ f = await S.until((x) => !x.includes('Saving…') && x.some((l) => l.includes('a
 t('DS-1274 u puts the Go pin back, by its number', `${subRow()} | ${f.includes(`forewatt is pinned to #${goN} plus again.`)}`, 'opencode-go plus | true');
 S.done();
 
+// ---- DS-1274: a hand-written Codex coding pin: no Claude option ✓, and no undo is promised, since
+// desk-env sets no coding pin to Codex (CODES_ON) and would refuse to put it back.
+writeFileSync(env.DESK_SUBSCRIPTIONS, configText().replace(/^\| `acme__forewatt` \|.*$/m, '| `acme__forewatt` | `codex codexmain` | `-` |'));
+t('DS-1274 forewatt\'s coding is pinned to Codex by hand', subRow(), 'codex codexmain');
+S = await usage();
+await S.press('\r');
+t('DS-1274 its dropdown marks no option ✓', S.frame().filter((l) => l.startsWith(' '.repeat(18) + '│') && l.includes('✓')).length, 0);
+await S.press('4');
+f = await S.until(saved);
+t('DS-1274 picking spare says there is no undo', `${subRow()} | ${/No undo: desk can't pin coding to #\d+ codexmain again\./.test(message(f)?.join(' ') ?? '')}`, 'claude spare | true');
+await S.press('u');
+t('DS-1274 and u has nothing to undo', S.frame().includes('Nothing to undo.'), true);
+S.done();
+
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} FAILED` : 'all desk-q Usage pin checks passed');
 process.exit(fails ? 1 : 0);

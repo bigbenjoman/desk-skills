@@ -249,6 +249,9 @@ export function* decideSpawn(s) {
   const pushedFix = cloud && pushed?.kind === 'fix' ? { cloudFix: 'new', pushed: true } : {};
   if (cloud || s.resume || s.handoff) yield { type: 'place', key, ...placed, ...pushedFix };
   if (archiveHere) yield say(key, 'advanced', `${key}: ${archiveHere.why} (${archiveHere.done}; it stays on needs-you's archive list)`);
+  // A killed Codex build is not resumed: resumeKilled clears it for a fresh Codex build at the next pass
+  // and starts nothing, so it takes no slot from a ticket that would start now.
+  if (s.resume && t.login?.codex) return yield { type: 'start', key, how: 'resume' };
   yield { type: cloud ? 'take-cloud-slot' : 'take-slot', key };
   if (s.resume) return yield { type: 'start', key, how: 'resume' };
   if (s.handoff) return yield { type: 'start', key, how: cloud ? 'cloud-handoff' : 'handoff', pick };

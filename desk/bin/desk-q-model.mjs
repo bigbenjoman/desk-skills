@@ -3494,13 +3494,13 @@ function repoUseRow(x, open = false, waits = false) {
 // A repo pinned to an OpenCode Go or Codex subscription has no Claude option ✓, whatever that
 // subscription's account, and `pin` is that subscription by its number in `all` (the view's rows), the
 // pin u puts back; its `n` is null where no row numbers it.
-//   -> { slug, name, sub, def, options, mark, at, now, pin: { n, label } | null }
+//   -> { slug, name, sub, def, options, mark, at, now, pin: { n, tool, label } | null }
 function repoDropdown(x, claude, at, now, all = []) {
   const def = claude.find((c) => c.use?.isDefault);
   const defEmail = def ? loginLabel(def.login) : null;
   const other = x.sub?.source === 'default' ? null : x.sub?.go ?? x.sub?.codex ?? null;
   const n = other ? all.find((r) => r.tool === other.tool && r.login?.dir === other.dir)?.n ?? null : null;
-  const pin = other ? { n, label: n == null ? other.name : `#${n} ${other.name}` } : null;
+  const pin = other ? { n, tool: other.tool, label: n == null ? other.name : `#${n} ${other.name}` } : null;
   const pinned = x.sub?.source === 'default' || other ? null : x.sub?.email?.toLowerCase() ?? null;
   const options = [{ value: 'default', label: 'Default', current: x.sub?.source === 'default', def: defEmail },
     ...claude.filter((c) => accountOf(c.login).email).map((c) => {
