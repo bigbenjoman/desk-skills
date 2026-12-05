@@ -233,12 +233,14 @@ export function syntheticRunner(endpoint, log = null) {
   };
 }
 
-// The case's checks in the workspace, their output to check-output.log in `dir`.  -> { status, why? }
-function runChecks(checks, wt, timeoutS, dir) {
+// The case's checks in the workspace, their output to check-output.log in `dir`. `wrap` puts each
+// check's command inside a containment adapter (model-router-paid.mjs).  -> { status, why? }
+function runChecks(checks, wt, timeoutS, dir, wrap = (argv) => argv) {
   const log = [];
   let failed = false;
   for (const c of checks) {
-    const r = spawnSync('sh', ['-c', c.run], { cwd: wt, encoding: 'utf8', timeout: timeoutS * 1000, env: { PATH: process.env.PATH, HOME: wt } });
+    const [cmd, ...args] = wrap(['sh', '-c', c.run], { wt });
+    const r = spawnSync(cmd, args, { cwd: wt, encoding: 'utf8', timeout: timeoutS * 1000, env: { PATH: process.env.PATH, HOME: wt } });
     log.push(`$ ${c.run}\n${r.stdout ?? ''}${r.stderr ?? ''}\nexit ${r.status ?? r.signal}\n`);
     writeFileSync(join(dir, 'check-output.log'), log.join('\n'));
     if (r.status === null) return { status: 'failed', why: 'the checks did not finish' };
@@ -248,19 +250,24 @@ function runChecks(checks, wt, timeoutS, dir) {
 }
 
 // One attempt of one arm in a fresh workspace from the staged tree, through the bench's run lifecycle.
-// The workspace's git repository is kept beside it, so the workspace holds only the tree.
+// The workspace's git repository is kept beside it, so the workspace holds only the tree. The runner is
+// given the attempt's observed digests (`opts.observed`: the workspace's tree, the request and the
+// input digest they make) before it starts; `wrap` contains the checks (runChecks).
 //   -> { record, result, dir }
-function attemptOnce({ plan, c, task, arm, attempt, staged, out, runner }) {
+export function attemptOnce({ plan, c, task, arm, attempt, staged, out, runner, wrap }) {
   const route = c.routes[arm];
   const dir = join(trialDir(out), 'runs', `${c.id}.${arm}.a${attempt}`);
   const parts = parseRoute(route);
   let input = null;
+  let observed = null;
   let r = {};
   const result = runInWorkspace({ dir, prefix: 'desk-trial-',
     result: { task: c.id, arm, attempt, model: parts.model, effort: parts.effort, status: 'failed', why: null, cost: null, tokens: null, attempts: [], ran_at: null },
     setup: (wt, parent) => {
       cpSync(staged, wt, { recursive: true });
-      input = inputDigest({ tree: treeDigest(wt), request: requestDigest(task.prompt, route), checks: c.checks, limits: plan.limits });
+      observed = { tree: treeDigest(wt), request: requestDigest(task.prompt, route) };
+      input = inputDigest({ tree: observed.tree, request: observed.request, checks: c.checks, limits: plan.limits });
+      observed.input = input;
       const env = { PATH: process.env.PATH, HOME: parent, GIT_CONFIG_NOSYSTEM: '1', GIT_DIR: join(parent, 'git'), GIT_WORK_TREE: wt,
         GIT_AUTHOR_NAME: 'trial', GIT_AUTHOR_EMAIL: 'trial@localhost', GIT_COMMITTER_NAME: 'trial', GIT_COMMITTER_EMAIL: 'trial@localhost' };
       for (const args of [['init', '-q'], ['add', '-A'], ['commit', '-q', '--allow-empty', '-m', 'staged']]) {
@@ -270,16 +277,16 @@ function attemptOnce({ plan, c, task, arm, attempt, staged, out, runner }) {
       return { baseline: 'HEAD', env };
     },
     run: (wt) => {
-      r = runner(task, { name: arm, route, attempt }, wt, null, { timeout: plan.limits.timeout_s }, dir);
+      r = runner(task, { name: arm, route, attempt }, wt, null, { timeout: plan.limits.timeout_s, observed }, dir);
       return { ok: r.ok, fields: { why: r.ok ? null : r.why ?? 'the attempt failed', cost: plain(r.cost) ? r.cost.incremental_usd ?? null : null } };
     },
-    score: (wt) => runChecks(c.checks, wt, plan.limits.timeout_s, dir) });
+    score: (wt) => runChecks(c.checks, wt, plan.limits.timeout_s, dir, wrap) });
   const completed = result.status === 'accepted' || result.status === 'rejected';
   const record = { v: PLAN_VERSION, plan_digest: plan.digest, id: `${c.id}.${arm}.${attempt}.build`, case: c.id, arm, attempt, phase: 'build',
     requested_route: route, observed_route: r.observed_route ?? null, input_digest: input, status: completed ? 'completed' : 'failed',
     accepted: completed ? result.status === 'accepted' : null, rubric: plan.rubric, rework: null, elapsed_ms: r.elapsed_ms ?? null,
     cost: plain(r.cost) ? { incremental_usd: r.cost.incremental_usd ?? null, subscription_usd: r.cost.subscription_usd ?? null } : null };
-  return { record, result, dir };
+  return { record, result, dir, observed, run: r };
 }
 
 // A frozen plan read back and checked.

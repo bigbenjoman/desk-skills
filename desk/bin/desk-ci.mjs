@@ -1402,7 +1402,8 @@ export function checkIsJob(check, name) {
 }
 
 // The branch events an `on:` names (pull_request, pull_request_target, push), each with its
-// `branches` and `branches-ignore` filters (null where unset), or null with no `on:` at all. `unread`
+// `branches` and `branches-ignore` filters (null where unset), and `types` where it names its activity
+// types (unset where it takes GitHub's default), or null with no `on:` at all. `unread`
 // marks a filter whose patterns hold a `[…]` class, which tokens() cannot keep whole. `called`: a
 // reusable workflow (`workflow_call`), which runs on whatever its caller runs on, PRs included.
 const BRANCH_EVENTS = ['pull_request', 'pull_request_target', 'push'];
@@ -1437,6 +1438,8 @@ export function branchEvents(on) {
       if (raw == null || hasClass(raw) || !e[field].length) e.unread = true;
       if (flow == null && field === 'branches') e.line = kv.line.n;
     }
+    const tf = /(?:^|[\s{,])["']?types["']?\s*:\s*\[([^\]]*)\]/.exec(k.value)?.[1], tk = keys.types;
+    if (tf != null || tk) e.types = tokens((tf != null ? `[${tf}]` : textOf(tk)).replace(/#.*$/gm, ''));
     return e;
   });
   return { called: 'workflow_call' in m || items.includes('workflow_call'), events };
