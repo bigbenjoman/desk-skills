@@ -1077,10 +1077,10 @@ else process.exit(1);
     assert.equal(check(sha('c'), []).state, 'no_ci');
     assert.deepEqual(Object.entries(liveNoCi(state, { branch: 'feat/x' })).filter(([k]) => k !== 'at'), [['branch', 'feat/x'], ['sha', sha('c')], ['since', since], ['checks', [BASE]]]);
     // DS-1358 AC3: its base tests run waiting behind a running one, past the 30 minutes, is not no CI.
-    writeFileSync(pushFile, JSON.stringify([{ id: 8, status: 'pending' }]));
+    writeFileSync(pushFile, JSON.stringify([{ id: 7, status: 'pending' }]));
     assert.equal(check(sha('c'), []).state, 'unknown');
     assert.equal(liveNoCi(state), null);
-    writeFileSync(pushFile, JSON.stringify([{ id: 8, status: 'completed' }]));
+    writeFileSync(pushFile, JSON.stringify([{ id: 7, status: 'completed' }]));
     assert.equal(check(sha('c'), []).state, 'no_ci');
     // A run on the head ends it.
     assert.equal(check(sha('c'), job(BASE, 'success')).state, 'green');
