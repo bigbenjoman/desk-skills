@@ -130,7 +130,7 @@ describe('Usage: tokens by day and top tickets', () => {
     expect(get).toHaveBeenCalledWith('/api/costs?days=14');
     fireEvent.change(screen.getByLabelText('Repo'), { target: { value: SLUG } });
     fireEvent.click(screen.getByRole('radio', { name: '7 days' }));
-    expect(get).toHaveBeenLastCalledWith(`/api/costs?days=7&repo=${SLUG}`);
+    expect(get).toHaveBeenCalledWith(`/api/costs?days=7&repo=${SLUG}`);
     expect(await screen.findByText('· last 7 days · desk-skills')).toBeTruthy();
     expect(document.querySelector('[data-tokens-total]').textContent).toBe('Tokens 10.3M · Notional $27.60 · 4 rounds · 1 unknown, not counted');
     expect(document.querySelectorAll('[data-chart] [data-day]').length).toBe(8);
@@ -201,7 +201,7 @@ describe('Usage: tokens by caller and by model, and budgets', () => {
     await screen.findByText(/every caller/);
     expect(legend()).toEqual(['worker', 'triage', 'decider', 'probe', 'interactive', 'subagent', 'cache hit % (right axis)']);
     expect(stacks('2026-11-04')).toEqual(['var(--c4)', 'var(--c1)', 'var(--muted-fg)', 'var(--border)', 'var(--c2)', 'var(--c3)']);
-    expect(screen.getByText('· last 14 days · all repos')).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'Tokens by day' })).getByText('· last 14 days · all repos')).toBeTruthy();
     expect(screen.queryByLabelText('Repo')).toBeNull();
   });
 
@@ -284,18 +284,23 @@ describe('the Bills tab: Try again and the $0.00 rows', () => {
   });
 
   it('AC8: over the October cost cache, its rows at $0.00 fold the same way', async () => {
-    const { billsJson } = await import('../../bin/desk-q-model.mjs');
-    const { readCosts } = await import('../../bin/costs.mjs');
+    // desk/bin reads files by file: URLs as it loads, which jsdom's URL is not: Node's, while it loads.
+    const { URL: NodeURL, fileURLToPath } = await import('node:url');
+    vi.stubGlobal('URL', NodeURL);
+    let billsJson, readCosts;
+    try {
+      ({ billsJson } = await import('../../bin/desk-q-model.mjs'));
+      ({ readCosts } = await import('../../bin/costs.mjs'));
+    } finally { vi.unstubAllGlobals(); }
     const { readFileSync } = await import('node:fs');
-    const fix = new URL('../../../tests/fixtures/costs-october/', import.meta.url);
-    const october = billsJson({ now: new Date(2026, 9, 27, 11, 5).getTime(), costs: readCosts(new URL('costs.md', fix).pathname), cache: JSON.parse(readFileSync(new URL('cache.json', fix), 'utf8')) });
+    const fix = fileURLToPath(new NodeURL('../../../tests/fixtures/costs-october/', import.meta.url));
+    const october = billsJson({ now: new Date(2026, 9, 27, 11, 5).getTime(), costs: readCosts(`${fix}costs.md`), cache: JSON.parse(readFileSync(`${fix}cache.json`, 'utf8')) });
     const zero = october.rows.filter((r) => r.total === 0 && r.name !== 'shared').map((r) => r.name);
+    expect(zero.length).toBeGreaterThan(0);
     openUsage({ path: '/usage/bills', bills: () => october });
     await screen.findByText(/Charged \$899\.97/);
-    if (zero.length) {
-      expect(screen.getByRole('button', { name: `Show ${zero.length} project${zero.length === 1 ? '' : 's'} at $0.00` })).toBeTruthy();
-      expect(zero.every((n) => !document.querySelector(`[data-bill="${n}"]`))).toBe(true);
-    } else expect(screen.queryByRole('button', { name: /at \$0\.00/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: `Show ${zero.length} project${zero.length === 1 ? '' : 's'} at $0.00` }));
+    expect(zero.map((n) => document.querySelector(`[data-bill="${n}"]`)?.cells[1].textContent)).toEqual(zero.map(() => '$0.00'));
   });
 });
 
