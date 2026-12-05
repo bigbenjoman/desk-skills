@@ -39,7 +39,7 @@ the gate and an unattended batch cannot ask; on a repo with no branch protection
 
 - **Never write a permission the user did not choose in this conversation.** Recommended, or
   another repo's answer, is the first option of the *question*, never the answer.
-- **Never fill a value you merely guessed.** Detected-then-confirmed is fine; guessed is not. A value read from the repo (a user its seed files create, its current settings), a template default that already applies while the row is unset, and a least-privilege `no` or `none` that matches what desk does now are not guesses: they are the Recommended option, and `drift-asks.mjs` sets them itself where an install finds the row missing.
+- **Never fill a value you merely guessed.** Detected-then-confirmed is fine; guessed is not. A value read from the repo (a user its seed files create, its current settings), a template default that already applies while the row is unset, a least-privilege `no` or `none` that matches what desk does now, and a §3 `standing-*` value that restates the rows it reads while unset are not guesses: they are the Recommended option, and `drift-asks.mjs` sets them itself where an install finds the row missing.
 - **Never change an existing config or settings file without a before/after**, and back up every
   `settings.json` / `settings.local.json` before touching it.
 - **Never ask for, echo or write a token.** The user writes credentials to `CREDS` themselves; you
@@ -201,6 +201,9 @@ location: a path only, never the token.
   refused it. Propose one plain command in its place, usually the logic moved into a repo script run
   as `bash <path>.sh`, and do not finish setup until the row has none. On §4 Local services it names
   an item with no compose service name first: write the name first (`search :8108`), not a script.
+- A `MISSING` §3 `standing-*` row's line names the value that keeps what desk does now (the rows
+  it reads while unset): offer that first as the Recommended option, the template's value after it,
+  each saying what it changes. Never offer the template's `ask` first over a `yes` desk acts on today.
 - Ask what they want to change instead of re-interviewing. The `MISSING` rows are asked; a
   `STALLS`, `GRANT` or `DONTASK` line is offered as a change, never made without an answer;
   nothing else is asked unless the user names it.

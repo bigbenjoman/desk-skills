@@ -152,8 +152,9 @@
 //                                             why it could not be read (PERMREAD); exit 1 if any
 //   node desk-env.mjs add-row <section> <§3 key | "row name"> <value> [<value>…] [--note "<text>"]
 //                                             add one row drift names MISSING, from the template, with that
-//                                             value (a list row: one span per value); prints ADDED, and a
-//                                             §3 row's perm read back
+//                                             value (a list row: one span per value), and the row's
+//                                             template table where the config has none of it; prints
+//                                             ADDED, and a §3 row's perm read back
 //   node desk-env.mjs machine detect         print this computer's hardware, and what changed since the profile
 //   node desk-env.mjs machine propose         print the sizes the rules propose, with the arithmetic
 //   node desk-env.mjs machine write [--drop-override <key>]...
@@ -2672,12 +2673,38 @@ export function startupDrift(parsed, root, stateDir = join(deskHome(), 'handoff'
   });
 }
 
+// What a §3 standing row (standing.mjs) the config lacks keeps desk doing: its class's answer from the
+// rows it reads while unset, the older rows or, for a production class, `ask`. -> { value, restates, why },
+// null for any other row. `restates` where writing `value` changes nothing desk does: every answer but
+// merge's `ask`, which while unset still merges a batch approved at Stage 3 and at the row merges none
+// (mergeGrant), so `tap`, which merges what the batch's one item approves, is the nearest and is the
+// person's to take.
+export function standingKeep(id, parsed) {
+  const cls = Object.keys(STANDING_CLASSES).find((c) => STANDING_CLASSES[c].row === id);
+  if (!cls) return null;
+  const a = standingAnswer(cls, parsed);
+  if (cls === 'merge' && a.answer === 'ask') return { value: 'tap', restates: false,
+    why: `${a.why}, so desk merges a batch's green PRs only once you approve the batch at Stage 3; tap keeps that as one item per batch, pinned to the heads it shows` };
+  return { value: a.answer, restates: true, why: a.why };
+}
+
+// A MISSING standing row's line: the value that keeps what desk does now first, the template's after it.
+const keepText = (k) => `; recommended ${k.value}, which keeps what desk does now (${k.why})${k.template && k.template !== k.value ? `; the template's ${k.template} is the alternative` : ''}`;
+
 export function configDrift({ config, template = templatePath(), root = null, home = HOME }) {
   if (!existsSync(template)) throw new DeskConfigError(`desk-env drift: no template at ${template}: run ./install.sh, or set DESK_CONFIG_TEMPLATE`);
   const parsed = parseConfigFile(config);
   const have = new Set(parsed.rows.map((r) => `${r.section}\t${r.id}`));
+  const tRows = tableRows(readFileSync(template, 'utf8'));
   const missing = parseConfigFile(template).rows.filter((r) => !have.has(`${r.section}\t${r.id}`))
-    .map(({ section, byKey, label }) => ({ section, label: byKey ? label : `"${label}"` }));
+    .map(({ section, byKey, label, id }) => {
+      const keep = section === '3' ? standingKeep(id, parsed) : null;
+      if (!keep) return { section, label: byKey ? label : `"${label}"` };
+      const t = tRows.find((r) => r.section === '3' && r.id === id);
+      const cell = (name) => (t?.cells[t.header.indexOf(name)] ?? '').trim();
+      return { section, label, keep: { ...keep, template: cellItems(cell('recommended'))[0] ?? null,
+        what: cell('capability').replace(/\s*\([^()]*\)\s*$/, '').replace(/`/g, '') } };
+    });
   const perm = (key) => parsed.sections['3']?.byKey[key]?.value?.trim().toLowerCase() ?? '';
   const stalls = [];
   if (/^yes\b/.test(perm('autopilot-workers'))) {
@@ -2957,7 +2984,7 @@ const startupLine = (s) => `STARTUP  §2 ${s.row} is ${s.pct}, but a fresh sessi
 
 export function driftLines({ missing, stalls, grants = [], budgets = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
   const lines = [
-    ...missing.map((m) => `MISSING  §${m.section} ${m.label}: the template has this row, the config does not`),
+    ...missing.map((m) => `MISSING  §${m.section} ${m.label}: the template has this row, the config does not${m.keep ? keepText(m.keep) : ''}`),
     ...invalid.map(invalidLine),
     ...conflicts.map(conflictLine),
     ...stalls.map((s) => `STALLS   §3 ${s.key} is ask with autopilot-workers yes: ${s.reason}`),
@@ -2993,6 +3020,49 @@ export function templateRowLine({ section, row, value, template = templatePath()
   return t ? withSetting(t, `\`${value}\``) : null;
 }
 
+// Where addTemplateRow puts a row whose template table the config has none of (a `###` table a release
+// added): the table's heading lines from the template (its `###` heading through its separator, and the
+// `##` section heading where the config lacks the section), after the config's last row of a template
+// table above it in the same section and the prose under that table, else at the end of the section;
+// a section the config lacks goes before the first section the template has after it, else at the end.
+// -> the splice arguments that put it there, with `line` (the row) after them.
+function tableSpot(lines, cRows, tRows, t, tLines, line) {
+  let start = t.table;
+  for (let k = t.table - 1; k >= 0; k--) {
+    const l = tLines[k].trim();
+    if (l.startsWith('|') || /^##\s/.test(l)) break;
+    if (/^###\s/.test(l)) { start = k; break; }
+  }
+  const head = tLines.slice(start, t.table + 2);
+  while (head.length && !head.at(-1).trim()) head.pop();
+  const earlier = new Set(tRows.filter((r) => r.section === t.section && r.table < t.table).map((r) => r.id));
+  const prior = cRows.filter((c) => c.section === t.section && earlier.has(c.id)).at(-1);
+  const secOf = (l) => /^##\s+(\d+[a-z]?)[.)]?\s/i.exec(l.trim())?.[1].toLowerCase() ?? null;
+  const secAt = lines.findIndex((l) => secOf(l) === t.section);
+  let at;
+  if (prior) {
+    // After the prior table and the prose under it: before the next heading.
+    at = prior.i + 1;
+    while (at < lines.length && !/^#{2,3}\s/.test(lines[at].trim())) at++;
+    while (at > prior.i + 1 && !lines[at - 1].trim()) at--;
+  }
+  else if (secAt >= 0) {
+    at = lines.findIndex((l, i) => i > secAt && /^##\s/.test(l.trim()));
+    if (at < 0) at = lines.length;
+    while (at > secAt + 1 && !lines[at - 1].trim()) at--;
+  } else {
+    const order = tLines.map(secOf).filter(Boolean);
+    const sh = tLines.find((l) => secOf(l) === t.section);
+    if (sh) head.unshift(sh.trim(), '');
+    // Before the config's first section the template has after this one, else at the end.
+    const after = new Set(order.slice(order.indexOf(t.section) + 1));
+    at = lines.findIndex((l) => after.has(secOf(l)));
+    if (at < 0) at = lines.length;
+    while (at > 0 && !lines[at - 1].trim()) at--;
+  }
+  return [at, 0, '', ...head, line, ...(lines[at]?.trim() ? [''] : [])];
+}
+
 // Adds §<section> <row> (a §3 key, else the row's name) to the config as the template has it, with
 // `value` in its setting column (an array is one span per item, for a list row) and `note` after it,
 // placed after the nearest row above it in the
@@ -3026,9 +3096,9 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   const k = peers.indexOf(t);
   const above = peers.slice(0, k).reverse().map(at).find(Boolean);
   const below = above ? null : peers.slice(k + 1).map(at).find(Boolean);
-  if (!above && !below) throw new DeskConfigError(`desk-env add-row: the config has no row of the template's table for §${sec} ${t.label} to sit beside: run /desk-setup`);
   const lines = text.split('\n');
-  lines.splice(above ? above.i + 1 : below.i, 0, line);
+  if (above || below) lines.splice(above ? above.i + 1 : below.i, 0, line);
+  else lines.splice(...tableSpot(lines, cRows, tRows, t, readFileSync(template, 'utf8').split('\n'), line));
   const tmp = `${config}.tmp-${process.pid}`;
   writeFileSync(tmp, lines.join('\n'));
   renameSync(tmp, config);

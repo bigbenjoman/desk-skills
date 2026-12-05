@@ -702,6 +702,23 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
   t('local gate: a value row given two values is refused', `${v.code} ${/takes one value, not 2/.test(v.err ?? '')}`, '4 true');
 }
 
+// DS-1389 AC4: add-row for a row whose template table the config lacks adds the table, not exit 4.
+{
+  const realEnv = (c) => driftEnv({ DESK_CONFIG: c, DESK_CONFIG_TEMPLATE: join(ROOT, 'desk-config.md') });
+  const tplText = readFileSync(join(ROOT, 'desk-config.md'), 'utf8');
+  const c = join(T, 'standing.md');
+  writeFileSync(c, tplText.slice(0, tplText.indexOf('### Standing answers')) + tplText.slice(tplText.indexOf('### Local and shared state')));
+  const run = (...args) => { try { return { code: 0, out: execFileSync('node', [BIN, 'add-row', ...args], { encoding: 'utf8', env: realEnv(c), stdio: 'pipe' }).trim() }; } catch (e) { return { code: e.status, err: String(e.stderr).trim() }; } };
+  const w = run('3', 'standing-merge', 'yes', '--note', 'set by you');
+  t('DS-1389 AC4 add-row adds the missing ### table with its row', `${w.code} ${w.out?.split('\n')[0]}`, '0 ADDED §3 standing-merge: | `standing-merge` | Merge a batch\'s green PRs (`yes`, `tap`, `ask` or `no`) | `ask` | `yes` (set by you) |');
+  const file = readFileSync(c, 'utf8');
+  const lines = file.split('\n');
+  const h = lines.indexOf('### Standing answers');
+  t('DS-1389 AC4 the table sits after the Autopilot table and its prose, before Local and shared state', `${h > lines.findIndex((l) => l.startsWith('`autopilot-worker-mode` values'))} ${h < lines.indexOf('### Local and shared state')} ${lines[h + 8]?.startsWith('| `standing-merge` ')}`, 'true true true');
+  t('DS-1389 AC4 a second row joins that table', `${run('3', 'standing-undraft', 'no').code} ${readFileSync(c, 'utf8').split('\n')[h + 9]?.startsWith('| `standing-undraft` ')}`, '0 true');
+  t('DS-1389 AC4 and desk-env reads it', execFileSync('node', [BIN, 'perm', 'standing-merge'], { encoding: 'utf8', env: realEnv(c) }).trim(), 'yes');
+}
+
 // DS-568 AC4: a config with no §4 Person-step labels row is named MISSING against the real template, so
 // /desk-setup asks for it (its step 1 says to, writing none when given none), and none reads as no labels.
 {
