@@ -523,7 +523,9 @@ const RELEASE = ['state=triaged', 'park=null', 'held_until=null', 'held_reason=n
   const holder = (h, fields = {}) => ({ key: 'P', state: 'parked', park: { question: 'which colour?', since: hoursAgo(h) }, collides_with: 'B|C', ...fields });
   const later = { key: 'B', state: 'done', result: { pr: 12 }, collides_with: 'P', merge_order: 'P|A' };
   const startHeld = held('C', 'P|A', { collides_with: 'P', overlap_held: 'P' });
-  const snap = (p, more = {}) => ({ tickets: byKey(p, later, startHeld, { key: 'A', state: 'running' }), triage: {}, feature: false, releaseMs: 12 * H, now: NOW, dry: false, ...more });
+  // Each held ticket's triage record reads, with no Jira blocker: one that does not read keeps its claims.
+  const read0 = { B: { blockers: [] }, C: { blockers: [] } };
+  const snap = (p, more = {}) => ({ tickets: byKey(p, later, startHeld, { key: 'A', state: 'running' }), feature: false, releaseMs: 12 * H, now: NOW, dry: false, ...more, triage: { ...read0, ...more.triage } });
   const run = (s) => drive(decideClaimRelease, s, {}, false);
   const fresh = run(snap(holder(11)));
   t('DS-1161 AC1 a ticket parked under the hours keeps its file claims', j(fresh), '[]');
@@ -563,6 +565,15 @@ const RELEASE = ['state=triaged', 'park=null', 'held_until=null', 'held_reason=n
   t('DS-1161 AC1 nor is one its container story hands it', j(inherited.filter((a) => a.type === 'set').map((a) => a.key)), '["B"]');
   const viaStory = run(snap(holder(13), { triage: { C: { blockers: [{ key: 'S' }] } }, containers: { S: { subtasks: ['P'], blocked_by: [] } } }));
   t('DS-1161 AC1 nor a subtask of a container story it is blocked by', j(viaStory.filter((a) => a.type === 'set').map((a) => a.key)), '["B"]');
+  // triage.sh sets a ticket's record aside for its run (up to 600 s), and a failed run leaves none: its
+  // Jira blockers cannot be read, so a parked one it shares files with must not be freed as a file claim.
+  const keyed = (as) => j(as.filter((a) => a.type === 'set').map((a) => a.key));
+  t('DS-1161 AC1 a ticket whose triage record does not read (mid-triage, or a failed run) keeps its claims', keyed(run(snap(holder(13), { triage: { B: null, C: null } }))), '[]');
+  t('DS-1161 AC1 so does one whose record has no blocker list read', keyed(run(snap(holder(13), { triage: { B: { facts_error: 'jira 503' }, C: { blockers: 'unread' } } }))), '[]');
+  t('DS-1161 AC1 only the ticket whose record does not read keeps them', keyed(run(snap(holder(13), { triage: { C: null } }))), '["B"]');
+  const heldGuard = old.find((a) => a.type === 'set' && a.key === 'C')?.when;
+  const setZ = { ...releasedC, held_by: 'P|Z' };
+  t('DS-1161 AC1 a person\'s set held_by=P|Z landing meanwhile keeps the release from being written', heldGuard(setZ, cur(setZ)), false);
   const noShare = run({ ...snap(holder(13)), tickets: byKey(holder(13), { ...later, collides_with: null }) });
   t('DS-1161 AC1 a merge order on a ticket it shares no file with is left', j(noShare), '[]');
   const feature = run(snap(holder(13), { feature: true }));

@@ -400,6 +400,22 @@ const other = (f, change) => { const q = read(f); change(q); q.version = version
   const q5 = read(heldZ);
   t('DS-1161 a person\'s hold naming another blocker before the flush keeps the ticket held', `${q5.tickets.C.state}|${q5.tickets.C.held_by}|${q5.tickets.C.park?.question}|${q5.tickets.C.freed_from ?? 'none'}|${r5.skipped.join(',')}`,
     'parked|P|Z|held by orchestrator: blocked by P, Z — starts once their PRs merge|none|C');
+  // A `queue.mjs set C held_by=P|Z` landing before the flush changes held_by alone (applySet frees
+  // nothing while a blocker is left), so park and overlap_held read as before: the guard reads held_by.
+  const heldGuard = () => claimReleaseStands(['P'], ['P'], heldPark, { read: 'P', wrote: '' });
+  const keptAlone = fixture({ version: 1, batch: 'b', tickets: { P, C: C1 } });
+  const w6 = queueWriter(keptAlone);
+  w6.apply(free, { when: heldGuard() });
+  const r6 = w6.flush();
+  t('DS-1161 a release guarded on held_by is kept with nothing written meanwhile', `${read(keptAlone).tickets.C.state}|${r6.skipped.length}`, 'triaged|0');
+  const setZ = fixture({ version: 1, batch: 'b', tickets: { P, C: C1, Z: tk('Z', { state: 'running' }) } });
+  const w7 = queueWriter(setZ);
+  w7.apply(free, { when: heldGuard() });
+  other(setZ, (x) => { x.tickets.C.held_by = 'P|Z'; });
+  const r7 = w7.flush();
+  const q7 = read(setZ);
+  t('DS-1161 a person\'s set held_by=P|Z before the flush keeps the ticket parked behind Z', `${q7.tickets.C.state}|${q7.tickets.C.held_by}|${q7.tickets.C.park?.question}|${q7.tickets.C.freed_from ?? 'none'}|${r7.skipped.join(',')}`,
+    `parked|P|Z|${heldPark.question}|none|C`);
 }
 
 rmSync(T, { recursive: true, force: true });

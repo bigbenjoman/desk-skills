@@ -636,7 +636,8 @@ export function decideMergeOrder(s) {
 // a person's `queue.mjs hold`, which takes its keys out of overlap_held, or one from a queue planned
 // before overlap_held was recorded. A key that is the other ticket's Jira blocker stays: one in its
 // triage record, or one its epic's container story hands it (batch-state.mjs inheritedBlockers), a
-// container blocker standing for each of its subtasks. So does a start hold in a feature batch, where the feature plan may
+// container blocker standing for each of its subtasks. A ticket whose triage record does not read, or
+// reads its links unread, keeps every claim on it: its Jira blockers cannot be told apart. So does a start hold in a feature batch, where the feature plan may
 // order the pair too. A park a session has claimed is being worked, so it keeps its claims. Once it
 // resumes, its branch meets what the others merged as any conflict does, and the conflict fix covers
 // the overlap.
@@ -657,10 +658,16 @@ export function decideMergeOrder(s) {
 // The guard on a release freeing the parked `freed`, `offHold` of them from a start hold, decided on the
 // ticket's park `park`: each of `offHold` still named in the ticket's overlap_held, its park still
 // `park` or null, and each of `freed` still parked with no session's claim. -> (ticket, queue) => boolean
-export function claimReleaseStands(offHold, freed, park = null) {
+// With `held` ({ read, wrote }: the held_by the release was decided on and the one it writes), the
+// ticket's held_by must also be one of those two: a `queue.mjs set C held_by=P|Z` landing meanwhile
+// keeps the person's held_by under the merge while the release's state=triaged and park=null land, so
+// it is taken back whole and C stays held by Z.
+export function claimReleaseStands(offHold, freed, park = null, held = null) {
   const read = JSON.stringify(park ?? null);
+  const heldOk = (x) => !held || [held.read, held.wrote].includes(blockersOf(x).join('|'));
   return (x, cur) => offHold.every((p) => keysOf(x.overlap_held).includes(p))
     && (offHold.length === 0 || x.park == null || JSON.stringify(x.park) === read)
+    && (offHold.length === 0 || heldOk(x))
     && freed.every((p) => { const h = cur?.tickets?.[p]; return h?.state === 'parked' && !h.park?.claim?.session; });
 }
 export function decideClaimRelease(s) {
@@ -672,13 +679,20 @@ export function decideClaimRelease(s) {
   if (!stale.size) return out;
   const hours = (k) => Math.floor((s.now - since(s.tickets[k])) / 3600e3);
   const containers = s.containers ?? {};
+  // A ticket whose triage record does not read (none, mid-triage: triage.sh sets it aside for the run,
+  // and a failed run leaves none), or reads its links as unread (facts_error, or blockers not a list),
+  // has Jira blockers this cannot see, so it keeps every claim on it. -> Set of keys, or null unread.
   const jiraOf = (k) => {
-    const own = Array.isArray(s.triage[k]?.blockers) ? s.triage[k].blockers : [];
+    const rec = s.triage?.[k];
+    if (!rec || typeof rec !== 'object' || rec.facts_error || (Object.hasOwn(rec, 'blockers') && !Array.isArray(rec.blockers))) return null;
+    const own = Array.isArray(rec.blockers) ? rec.blockers : [];
     return new Set(inheritedBlockers(k, own, containers).flatMap((b) => [b?.key, ...containerSubtasks(containers, b?.key)]));
   };
   for (const t of Object.values(s.tickets)) {
     const shares = keysOf(t.collides_with);
+    if (!shares.some((p) => stale.has(p))) continue;
     const jira = jiraOf(t.key);
+    if (!jira) continue;
     const claim = (p) => p !== t.key && stale.has(p) && shares.includes(p) && !jira.has(p);
     const order = keysOf(t.merge_order);
     const by = blockersOf(t);
@@ -689,12 +703,13 @@ export function decideClaimRelease(s) {
     const freed = [...new Set([...offOrder, ...offHold])];
     const what = `${t.key} no longer waits on ${freed.map((p) => `${p} (parked ${hours(p)} h)`).join(', ')} for the files they share`;
     if (s.dry) { out.push({ type: 'out', line: `file claims (dry run): ${what}` }); continue; }
+    const heldLeft = by.filter((p) => !offHold.includes(p)).join('|');
     const fields = [
       ...(offOrder.length ? [`merge_order=${order.filter((p) => !offOrder.includes(p)).join('|') || 'null'}`] : []),
-      ...(offHold.length ? [`held_by=${by.filter((p) => !offHold.includes(p)).join('|') || 'null'}`] : []),
+      ...(offHold.length ? [`held_by=${heldLeft || 'null'}`] : []),
       `freed_from=${[...new Set([...keysOf(t.freed_from), ...freed])].join('|')}`,
     ];
-    out.push({ ...set(t.key, ...fields), when: claimReleaseStands(offHold, freed, t.park) }, { type: 'out', key: t.key, line: `file claims released: ${what}, parked past §3b's ${s.releaseMs / 3600e3} h` });
+    out.push({ ...set(t.key, ...fields), when: claimReleaseStands(offHold, freed, t.park, { read: by.join('|'), wrote: heldLeft }) }, { type: 'out', key: t.key, line: `file claims released: ${what}, parked past §3b's ${s.releaseMs / 3600e3} h` });
   }
   return out;
 }
