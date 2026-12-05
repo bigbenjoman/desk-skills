@@ -175,18 +175,20 @@ t('rateLimitAnswer', [
   '',
 ].map(rateLimitAnswer), [true, false, true, true, true, false, true, false, false, false]);
 
+// Each `bash -c` below runs with --norc: its stdin is node's socketpair, which bash takes for a remote
+// shell and so sources /etc/bashrc and ~/.bashrc, and a macOS runner's ~/.bashrc rewrites PATH.
 // AC7: a gh outside desk is untouched: a PATH desk did not set resolves the person's own gh, desk/bin
 // holds no gh, and the wrapper lives only in its own folder, committed executable.
-const own = spawnSync('/bin/bash', ['-c', 'command -v gh'], { encoding: 'utf8', env: { PATH: `${STUB}:${BASE_PATH}` } }).stdout.trim();
+const own = spawnSync('/bin/bash', ['--norc', '-c', 'command -v gh'], { encoding: 'utf8', env: { PATH: `${STUB}:${BASE_PATH}` } }).stdout.trim();
 t('AC7 a shell desk did not start resolves its own gh', own, join(STUB, 'gh'));
 t('AC7 desk/bin itself holds no gh', existsSync(join(ROOT, 'desk', 'bin', 'gh')), false);
 const mode = spawnSync('git', ['ls-files', '-s', 'desk/bin/gh-shim/gh'], { cwd: ROOT, encoding: 'utf8' }).stdout;
 t('AC7 the wrapper is committed executable', mode.startsWith('100755'), true);
 
 // The worker's env file puts the wrapper back first after a profile reordered PATH.
-const envr = spawnSync('/bin/bash', ['-c', `. "${join(SHIM_DIR, 'env.sh')}"; printf %s "$PATH"`], { encoding: 'utf8', env: { PATH: `/opt/homebrew/bin:${SHIM_DIR}:/usr/bin:/bin`, DESK_GH_SHIM: SHIM_DIR } });
+const envr = spawnSync('/bin/bash', ['--norc', '-c', `. "${join(SHIM_DIR, 'env.sh')}"; printf %s "$PATH"`], { encoding: 'utf8', env: { PATH: `/opt/homebrew/bin:${SHIM_DIR}:/usr/bin:/bin`, DESK_GH_SHIM: SHIM_DIR } });
 t('the worker env file puts the wrapper first', envr.stdout.startsWith(`${SHIM_DIR}:/opt/homebrew/bin:`), true);
-const envn = spawnSync('/bin/bash', ['-c', `. "${join(SHIM_DIR, 'env.sh')}"; printf %s "$PATH"`], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } });
+const envn = spawnSync('/bin/bash', ['--norc', '-c', `. "${join(SHIM_DIR, 'env.sh')}"; printf %s "$PATH"`], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } });
 t('the worker env file without DESK_GH_SHIM changes nothing', envn.stdout, '/usr/bin:/bin');
 
 // What a line says.
