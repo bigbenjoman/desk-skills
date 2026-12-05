@@ -89,7 +89,10 @@ const CAP = { config: 3, effective: 3, why: null };
   t('DS-1376 AC4 the long blocker row and the long collision list audit with no width break', `${r.code} ${parseBreaks(r.out).filter((b) => b.invariant === 'width').map((b) => b.text).join(' | ')}`, '0 ');
   const page = (key) => W.run('shop', 'show', key, '--plain').out.split('\n');
   const blocker = page('SH-3').find((l) => /^ {2}◆ SH-2 /.test(l)) ?? '';
-  t('DS-1376 AC1 the blocker row names the merge hold and is cut with … at the screen\'s width', `${blocker.includes('#1384: only a person merges it: run the production migration')} ${blocker.endsWith('…')}`, 'true true');
+  // Drawn with no width (--plain) the row is whole, and wider than the audit's 175 columns, so the clean
+  // audit above is the row cut with … at the screen's width.
+  t('DS-1376 AC1 the blocker row names the merge hold, and whole it is wider than the audit\'s screen',
+    `${blocker.includes('#1384: only a person merges it: run the production migration')} ${blocker.length > 175}`, 'true true');
   const never = page('SH-4').filter((l) => /^(Never runs with| {16}\S)/.test(l));
   t('DS-1376 AC2 the 40-ticket list wraps onto lines of at most 96 columns, every ticket on them',
     `${never.length > 1} ${Math.max(...never.map((l) => l.length)) <= 96} ${never.join(' ').match(/SH-1\d\d/g)?.length}`, 'true true 40');
