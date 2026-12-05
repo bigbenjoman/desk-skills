@@ -141,6 +141,11 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   t('DS-1124 and beside the worker\'s own steps, only its own PR\'s upload step is kept', j(doneSets(declared)), j([`follow_on=${j([up(12), { step: 'mine', row: null }])}`]));
   const silent = advance(snap(ticket('F-6', { follow_on: [up(9), { step: 'other', row: null }] }), logOf('F-6', '', [said('working'), RESULT])), { 'open-pr': '12' });
   t('DS-1124 and so with no marker, done on the PR GitHub shows', j(silent.find((a) => a.type === 'done')?.sets), j([`follow_on=${j([{ step: 'other', row: null }])}`]));
+  // DS-1274: a Codex build that said it failed is failed, though its branch has a PR still open (a
+  // rebuild requeued with its PR kept): that PR is an earlier worker's, never this build's done.
+  const cxFailed = advance(snap(ticket('F-7'), logOf('F-7', '', [{ type: 'system', subtype: 'codex_progress' }, { type: 'result', subtype: 'codex_failed', is_error: true, result: 'codex build failed: codex exited 1' }])), { 'open-pr': '12' });
+  t('DS-1274 a failed Codex build is failed, not done on an open PR', j([types(cxFailed).includes('done'), types(cxFailed).includes('open-pr'), cxFailed.find((a) => a.type === 'fail')?.subtype]), j([false, false, 'codex_failed']));
+  t('DS-1274 its failure says the Codex build failed', /^its Codex build failed \(/.test(cxFailed.find((a) => a.type === 'fail')?.why ?? ''), true);
   const obj = run('F-3', 'AUTOPILOT_DONE: pr=12 jira=none follow_on={} said=x');
   t('issue-1549 AC2 an object is recorded unreadable on the ticket, its raw text kept', j(doneSets(obj)),
     j([`result.done=${j({ said: 'x' })}`, `follow_on_unreadable=${j({ raw: '{}', error: 'not a JSON array', at: new Date(NOW).toISOString() })}`]));

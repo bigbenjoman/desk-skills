@@ -156,6 +156,11 @@ export function stopForWindow(t, { live, kill, setQueue, setBaseFix }) {
   return r.ok ? { ok: true, pid: a?.pid } : { ok: false, why: `queue write refused: ${r.why}` };
 }
 
+// The live sessions the window's own step stops: the session registry's, and each Codex worker's from
+// the process table, which is in no Claude registry (codex-worker.mjs withCodexSessions). `read` is the
+// registry read, `rows` the process table.
+export const windowLive = ({ read = readRegistry, rows } = {}) => withCodexSessions(read(), rows).live;
+
 // ---- the steps' commands -----------------------------------------------------------------------
 const run = (cmd, args, opts = {}) => {
   const r = spawnSync(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts });
@@ -705,8 +710,7 @@ if (isMain) {
   const running = runningWorkers(q);
   let live;
   const stop = (t) => {
-    // A Codex worker is in no Claude registry: found in the process table, so it is stopped too.
-    if (live === undefined) live = withCodexSessions(readRegistry()).live;
+    if (live === undefined) live = windowLive();
     return stopForWindow(t, {
       live,
       kill: (pid) => spawnSync('kill', [String(pid)]),

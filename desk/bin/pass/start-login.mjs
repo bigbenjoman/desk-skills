@@ -162,6 +162,15 @@ export const taskPick = (ctx) => (ctx.repoSub?.codex ? ownPick(ctx) : repoLogin(
 // resumes at a later stage, which pass.mjs runs on Claude on a Codex repo) on taskPick, so an off,
 // signed-out or capped Codex login holds none of it; anything else on the repo's login.
 export const startPick = (ctx, { task = false, fable = false, later = false } = {}) => (fable ? reviewPick(ctx) : task || later ? taskPick(ctx) : repoLogin(ctx));
+// The login a local start runs on once resumeRound has said at which stage it starts: a round asked for
+// as a later stage (startPick `later`) on a Codex repo took the pass's own login, and one sent back to
+// Stage 0 (`stage` null: its worktree not kept, or its resume file refused) is a fresh build, which is
+// the Codex subscription's, never Claude's, so it is picked from the repo's subscription again (null,
+// with its stall or wait said, while that login cannot start one). A fix try (`fixing`) keeps its own.
+export function freshPick(ctx, pick, { stage, fixing = false }) {
+  if (!ctx.repoSub?.codex || pick?.codex || stage || fixing) return pick;
+  return repoLogin(ctx);
+}
 // Why no cloud session may start for this repo, or null: one that codes on an OpenCode Go subscription
 // (`repoGo`, go-usage.mjs goStartGate) or a Codex one (`repoSub.codex`), since a cloud session is claude
 // on the pass's login, which would take the work off that subscription. Its cloud-eligible tickets run
