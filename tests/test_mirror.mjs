@@ -413,6 +413,8 @@ const appCycle = (root, w, auth, min, repos = [ACME]) => M.cycle({ repos, root, 
     [list.path, mint.method, mint.path, mint.valid, mint.claims.iss, mint.claims.exp - mint.claims.iat], ['/app/installations?per_page=100', 'POST', '/app/installations/11/access_tokens', true, '6024934', 540]);
   t('DS-1255 AC1 the installation\'s rate-limit bucket is kept apart from the gh login\'s', Object.keys(S.readBuckets(root)).sort(), ['core@acme', 'graphql@acme']);
   t('DS-1255 AC1 app.json records the repo as read by the App', S.readApp(root).repos, { 'acme/widgets': { via: 'app', installation: 11 } });
+  t('DS-1245 the App\'s answers go to the machine\'s budget under the installation\'s identity, not the gh login\'s',
+    Object.keys(JSON.parse(readFileSync(join(root, 'budget.json'), 'utf8'))), ['app installation 11 (acme)']);
   t('DS-1255 AC6 the token never reaches the daemon\'s own environment, which writes would inherit', [process.env.GH_TOKEN ?? null, process.env.DESK_GH_IDENTITY ?? null], envBefore);
 
   // AC7: the token file is this user's alone, and holds no key.
