@@ -27,7 +27,7 @@ const READS = {
   'note-conflict': null, 'fix-log': { raw: Buffer.alloc(0), text: '', recent: false, bytes: 0 }, 'end-try': null, 'fix-login': { dir: '/login' }, lifted: false,
   landed: false,
 };
-const WRITES = ['report', 'base-line', 'set-batch', 'kill', 'usage-hold', 'usage-stop', 'drop-ref', 'fetch', 'synced', 'baseline', 'stop-row'];
+const WRITES = ['report', 'base-line', 'set-batch', 'kill', 'usage-hold', 'usage-stop', 'drop-ref', 'fetch', 'synced', 'baseline', 'stop-row', 'taken'];
 function drive(decide, s, answers = {}, reads = READS, writes = WRITES) {
   const handlers = Object.fromEntries([...Object.keys(reads), ...writes].map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : reads[type];
@@ -121,7 +121,9 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
 // When the base syncs, and what a sync that lands says.
 {
   const as = sync(snap());
-  t('a pass that will spawn syncs: lag, worktree, sync, then what it settled', j(types(as)), j(['behind', 'worktree', 'sync', 'base-line', 'synced']));
+  t('a pass that will spawn syncs: lag, worktree, sync, then what it settled', j(types(as)), j(['behind', 'worktree', 'sync', 'taken', 'base-line', 'synced']));
+  t('DS-1158 the merge it pushed is offered to Taken for you under the base-push class', j(as.filter((a) => a.type === 'taken').map((a) => [a.class, a.what])),
+    j([['base-push', 'merged 3 commit(s) from main into feat/x and pushed it']]));
   t('a sync that merged says so', lines(as)[0], 'base sync: merged 3 commit(s) from main into feat/x and pushed');
   t('the base worktree is kept for the rest of the pass', state(as).baseWt, WT);
   t('nothing to spawn and a current base syncs nothing', types(sync(snap({}, { willSpawn: false }), { behind: 0 })).includes('sync'), false);

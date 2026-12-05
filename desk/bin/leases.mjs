@@ -57,7 +57,9 @@ export const EXIT_USAGE = 2;
 export const EXIT_REFUSED = 3;
 export const EXIT_UNREADABLE = 4;
 export const EXIT_GAVE_UP = 75;
-export const KINDS = LEASE_KINDS;
+// prod (merge-lease.mjs prod) is a kind the broker takes but no profile row sets: it is always on
+// (kindMode), so the lease-kinds row, its trial and `lease mode` leave it out.
+export const KINDS = Object.freeze([...LEASE_KINDS, 'prod']);
 // test, tsc and lint share the heavy pool; browser is one slot, light its floor (lightLockSlots). job is tests/run.sh's
 // job tokens (job-token.mjs): one per suite it runs, with the machine profile's job-tokens row on.
 export const SLOTS = Object.freeze({ test: 'heavy', tsc: 'heavy', lint: 'heavy', browser: 'browser', light: 'light', job: 'job' });
@@ -118,6 +120,9 @@ const offCaps = (caps) => ({ ...caps, mem: caps.mem ?? Infinity });
 // A kind's mode from the machine profile's lease-kinds row: off, shadow or on. -> { mode, problem },
 // `problem` naming any entry the row holds that it does not know (null when none).
 export function kindMode(kind, env) {
+  // The prod kind is always on (merge-lease.mjs prod): a production action run twice at once cannot be
+  // undone, so no row turns it to shadow or off, and the lease trial never asks about it.
+  if (kind === 'prod') return { mode: 'on', problem: null };
   const raw = env.machineValue('lease-kinds');
   if (raw == null) return { mode: DEFAULT_LEASE_MODE, problem: null };
   return { mode: parseLeaseKinds(raw).modes[kind] ?? DEFAULT_LEASE_MODE, problem: leaseKindsProblem(raw) };
@@ -147,6 +152,10 @@ export function poolOf(kind, key, caps) {
     case 'merge':
       if (!/^[\w.-]+\/[\w.-]+@\S+$/.test(k)) throw usage(`a merge lease's key is <owner>/<repo>@<base>, not "${k}"`);
       return { pool: `merge:${k}`, key: k, capacity: 1, one: `merges into ${k}`, many: `merges into ${k}` };
+    // One production action at a time per repo (merge-lease.mjs prod, promotion.mjs prodHold).
+    case 'prod':
+      if (!/^[\w.-]+\/[\w.-]+$/.test(k)) throw usage(`a prod lease's key is <owner>/<repo>, not "${k}"`);
+      return { pool: `prod:${k}`, key: k, capacity: 1, one: `production actions in ${k}`, many: `production actions in ${k}` };
     default: // mem
       if (caps.mem == null) throw usage("a mem lease needs the machine profile's memory-ceiling-gb, which is unset (desk-env machine get memory-ceiling-gb)");
       return { pool: 'mem', key: k, capacity: caps.mem, one: '1 GiB of memory', many: 'GiB of memory' };
@@ -1121,7 +1130,7 @@ export function leaseCli(args, { env, dir = leaseDir(), out = (s) => console.log
       const { pos } = parseArgs(rest, []);
       if (pos.length > 1) throw usage('mode takes at most one kind');
       if (pos[0] != null && !KINDS.includes(pos[0])) throw usage(`unknown lease kind "${pos[0]}": want one of ${KINDS.join(', ')}`);
-      const kinds = pos.length ? pos : KINDS;
+      const kinds = pos.length ? pos : LEASE_KINDS;
       const { problem } = kindMode(kinds[0], env);
       if (problem) err(`desk-env lease: the machine profile's ${problem}`);
       for (const k of kinds) out(pos.length ? kindMode(k, env).mode : `${k}\t${kindMode(k, env).mode}`);
