@@ -256,7 +256,7 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
   };
   const { ctx, stalls } = codexCtx({ pro: { state: 'signed in' } });
   const pick = repoLogin(ctx);
-  t('DS-1303 AC1 a worker starts on the Codex login\'s folder, with no Claude model', j(pick?.vars), j({ AUTOPILOT_MODEL: '', AUTOPILOT_CODEX_HOME: '/codex/pro' }));
+  t('DS-1303 AC1 a worker starts on the Codex login\'s folder, with no Claude model', j(pick?.vars), j({ AUTOPILOT_MODEL: '', AUTOPILOT_CODEX_HOME: '/codex/pro', AUTOPILOT_CODEX_SUB: 'pro' }));
   t('DS-1303 AC1 keeping the pass\'s own login for everything else', pick?.login, own);
   t('DS-1303 AC1 its start line names the subscription', pick?.line, ' on #1 Codex (codex exec)');
   t('DS-1303 and nothing stalls', stalls.length, 0);

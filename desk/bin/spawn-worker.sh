@@ -226,10 +226,14 @@ ENV_RC=0; ENV_OUT="$(cd "$WT" && bash "$BIN/copy-env.sh" --existing 2>&1)" || EN
 # a fresh ticket's worker is codex exec in its sandbox on that login (codex-worker.mjs), and so is its
 # preflight. Work that commits and pushes (a task, a resume, a later stage) runs on Claude: pass.mjs
 # sends it there, and a stray folder is dropped here for it. Its model and effort are Codex's own.
+# AUTOPILOT_CODEX_SUB is that subscription's stable name, for the attempt's start record (DS-1315), and
+# AUTOPILOT_ATTEMPT the pass's launch attempt this start is.
 CODEX_HOME_DIR=""
+CODEX_SUB=""
 if [ -n "${AUTOPILOT_CODEX_HOME:-}" ] && [ -z "${AUTOPILOT_TASK:-}${AUTOPILOT_RESUME:-}${AUTOPILOT_START_STAGE:-}" ]; then
   command -v codex >/dev/null 2>&1 || { echo "FAIL: codex CLI not on PATH, and $TICKET codes on a Codex subscription — refusing to spawn" >&2; exit 1; }
   CODEX_HOME_DIR="$AUTOPILOT_CODEX_HOME"
+  CODEX_SUB="${AUTOPILOT_CODEX_SUB:-}"
   CODEX_ARGS=(--ticket "$TICKET" --wt "$WT" --codex-home "$CODEX_HOME_DIR" --state "$STATE")
   if [ -n "${AUTOPILOT_PREFLIGHT:-}" ]; then
     for p in "${TOOL_PROBES[@]}"; do CODEX_ARGS+=(--probe "$p"); done
@@ -237,7 +241,7 @@ if [ -n "${AUTOPILOT_CODEX_HOME:-}" ] && [ -z "${AUTOPILOT_TASK:-}${AUTOPILOT_RE
   fi
   read -r MODEL EFFORT < <(node "$BIN/codex-worker.mjs" model </dev/null)
 fi
-unset AUTOPILOT_CODEX_HOME
+unset AUTOPILOT_CODEX_HOME AUTOPILOT_CODEX_SUB
 # With no tracker (config §4 Tracker `none`) there is no Jira step to prove reachable.
 TRACKER="$(desk_cfg tracker 2>/dev/null || echo unset)"
 CONFIG_NOTE=""
@@ -665,8 +669,12 @@ fi
 # phase0-report.mjs, and its start, model and effort into the log for worker-cost.mjs. A record that
 # cannot be written never stops a spawn. AUTOPILOT_MODEL_FALLBACK (from pass.mjs) is the model the
 # worker-model lever drew that the CLI could not start on, so this start runs on the row's model, and
-# AUTOPILOT_FINDER_FALLBACK the same for the finder-model lever's finders.
+# AUTOPILOT_FINDER_FALLBACK the same for the finder-model lever's finders. The start names its attempt,
+# its runner, and a Codex build's subscription, which its exit and stop rows are read against.
+RUNNER=claude
+[ -z "$CODEX_HOME_DIR" ] || RUNNER=codex
 node "$BIN/phase0-report.mjs" spawn-line --ticket "$TICKET" --session "$SID" --stage "$START" --model "${MODEL:-default}" \
+  ${AUTOPILOT_ATTEMPT:+--attempt "$AUTOPILOT_ATTEMPT"} --runner "$RUNNER" ${CODEX_SUB:+--subscription "$CODEX_SUB"} \
   ${ENDPOINT:+--endpoint "${ENDPOINT%% *}" --endpoint-url "${ENDPOINT#* }"} \
   ${AUTOPILOT_MODEL_FALLBACK:+--model-fallback "$AUTOPILOT_MODEL_FALLBACK"} \
   ${AUTOPILOT_MODEL_FALLBACK_WHY:+--model-fallback-why "$AUTOPILOT_MODEL_FALLBACK_WHY"} \
@@ -743,6 +751,7 @@ exit "$rc"'
 # A Codex coding worker: codex-worker.mjs run, detached the same way, its output appended to the log.
 if [ -n "$CODEX_HOME_DIR" ]; then
   desk_detach bash -c "$EXIT_WRAP" desk-worker node "$BIN/codex-worker.mjs" run "${CODEX_ARGS[@]}" --session-id "$SID" --branch "$BRANCH" ${BRIEFING:+--brief "$BRIEFING"} \
+    ${AUTOPILOT_ATTEMPT:+--attempt "$AUTOPILOT_ATTEMPT"} ${CODEX_SUB:+--subscription "$CODEX_SUB"} \
     >> "$LOG" 2>&1 < /dev/null &
   disown $! 2>/dev/null || true
   printf '[spawn] ticket=%s pid=? port=%s model=%s session=%s runner=codex%s\n' "$TICKET" "$PORT" "$MODEL" "$SID" "${AUTOPILOT_DRY_RUN:+ (dry run)}"

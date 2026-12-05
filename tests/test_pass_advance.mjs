@@ -7,6 +7,7 @@ import { budgetStop } from '../desk/bin/harvest.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 import { parkApproval, parkFileFault } from '../desk/bin/batch-state.mjs';
 import { workerProcs } from '../desk/bin/worker-stop.mjs';
+import { withCodexSessions } from '../desk/bin/codex-worker.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
@@ -472,6 +473,20 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
     sets(advance(dead('K-2', {}, NOW - 48 * HOUR))).includes(`resume_why=${REBOOT}`), true);
   t('one whose log was written in the last 2 minutes is left running, not resumed',
     j(lines(advance(dead('K-3', {}, NOW - 30_000)), 'quiet')), j(['K-3: not in the session registry, but its log was written in the last 2 minutes — left running, checked again next pass']));
+  // DS-1315: a Codex build (its start login names a Codex subscription) is never resumed.
+  const CODEX = { login: { name: 'a', config_dir: null, email: null, codex: { n: 4, name: 'pro', folder: '/codex/pro', label: '#4 Codex Pro' } }, worktree: '/wt/CX-1' };
+  const gone = advance(dead('CX-1', CODEX));
+  const parked = gone.find((a) => a.type === 'park');
+  t('DS-1315 AC4 a Codex build gone with no exit record parks as interrupted, its worktree kept, never queued to resume',
+    j([!!parked?.killed, /Codex build on #4 Codex Pro was interrupted/.test(parked?.question), /worktree \/wt\/CX-1 is kept as it was for inspection/.test(parked?.question),
+      sets(gone).some((f) => /^(resume|state)=/.test(f)), gone.some((a) => a.type === 'fail')]), j([true, true, true, false, false]));
+  const exited = advance(dead('CX-2', CODEX), { 'exit-code': 1 });
+  t('DS-1315 AC4 one that left an exit code fails as any worker with no marker, never resumed',
+    j([exited.some((a) => a.type === 'fail'), sets(exited).some((f) => /^resume=/.test(f))]), j([true, false]));
+  const live = withCodexSessions({ live: [] }, () => [{ pid: 8, args: 'node /d/codex-worker.mjs run --ticket CX-3 --session-id sid-CX-3' }]);
+  const running = advance(snap(ticket('CX-3', CODEX), logOf('CX-3', '', [said('working')]), { sessions: live.live }));
+  t('DS-1315 AC3 after a supervisor restart, a running Codex build is read live from the process table and left running',
+    j(finishes(running).map((a) => a.type)), j([]));
   const spent = advance(dead('K-4', { resumes: 2 }));
   t('one resumed as often as §3b allows parks, naming the row', /^killed again .* the most config §3b "Resume a killed worker \(times\)" allows \(2\)/.test(spent.find((a) => a.type === 'park')?.question), true);
   const ended = (key) => snap(ticket(key), logOf(key, '', [said('working'), RESULT]));

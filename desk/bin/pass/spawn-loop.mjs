@@ -76,6 +76,7 @@
 //                                             try to its cloud session), cloud or local; a local one carries its
 //                                             place ({where, why}), recorded once it runs
 
+import { codexAttemptOf, resumeRefusedLine } from '../codex-attempt.mjs';
 import { set, say, waitOn, runsInCloud, startsInCloud, placeAtStart, pushedPlace, cloudCount, archiveRunsHere, ARCHIVE_WAIT_LOCAL_MS } from './shared.mjs';
 
 // Why a skip verdict left the ticket unstarted (its `why`), which the pass names when a fronted start
@@ -91,6 +92,10 @@ export function* decideSpawn(s) {
   const skip = { type: 'skip', key };
   const wait = (cause, line) => waitOn(key, cause, `${key}: ${line}`);
   if (s.stop) return yield { ...skip, stop: true };
+  // A resume asked of a Codex build (codex-attempt.mjs) waits with its reason, before any slot, login or
+  // setup: a Codex session cannot be resumed, and neither another Codex build nor a Claude worker may
+  // start on its worktree.
+  if (s.resume && codexAttemptOf(t)) return yield { type: 'park-ask', key, line: resumeRefusedLine(t) };
   // A fix try on a cloud PR sent to its live session takes no slot of either kind: that session is
   // running already. The checks that stop any fix try's spawn stop the send too.
   if (s.cloudFix === 'send') {

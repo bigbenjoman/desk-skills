@@ -170,6 +170,17 @@ const { threw, calls } = withNoIo(() => {
     t('nor does a cloud ticket', types(step(snap(ticket('A', { location: 'cloud' }))).actions).includes('claim-upload'), false);
   }
 
+  // DS-1315 AC8: a resume asked of a Codex build waits with its reason, launching nothing.
+  {
+    const codex = { login: { name: 'a', codex: { n: 4, name: 'pro', folder: '/codex/pro', label: '#4 Codex Pro' } }, worktree: '/wt/A' };
+    const r = step(snap(ticket('A', { resume: 'pending', ...codex }), { resume: true }), { fresh: false });
+    t('DS-1315 AC8 a resume on a Codex build is a park-ask, saying why', `${r.verdict.type} ${/a Codex build on #4 Codex Pro cannot resume its session/.test(r.verdict.line)}`, 'park-ask true');
+    t('DS-1315 AC8 with no slot, login, setup or start: neither Codex nor Claude is launched',
+      types(r.actions).filter((x) => ['take-slot', 'take-cloud-slot', 'login', 'setup', 'start', 'place'].includes(x)).length, 0);
+    const claude = step(snap(ticket('A', { resume: 'pending', login: { name: 'a' } }), { resume: true }), { fresh: false });
+    t('a Claude worker\'s resume still starts', claude.verdict.how, 'resume');
+  }
+
   // AC8: a fresh candidate, and a read-only repo that could not be refreshed.
   {
     const bad = [{ repo: 'o/lib', why: 'fetch failed' }];

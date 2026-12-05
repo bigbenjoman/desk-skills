@@ -4,15 +4,16 @@
 // A stub codex on PATH logs its arguments, working folder and environment, then acts on the prompt: a
 // build edits src.txt and writes its final message; the preflight's prompt has each check's command
 // run or its sandboxed result written, as STUB_BREAK says; STUB_FAIL makes it exit 1 with that text.
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SANDBOX_CONFIG } from '../desk/bin/codex-exec.mjs';
+import { CODEX_MODEL, SANDBOX_CONFIG } from '../desk/bin/codex-exec.mjs';
+import { spawnLine } from '../desk/bin/phase0-report.mjs';
+import { endProcs, processRows, recordExit, startsSession, stopsFile, workerProcs, writeStopRow } from '../desk/bin/worker-stop.mjs';
 import { CODEX_EFFORT, outcome, parkQuestion, preflightPlan, preflightVerdict, verdictLines, withCodexSessions, workerArgs, workerEnv } from '../desk/bin/codex-worker.mjs';
 import { workerMarkers } from '../desk/bin/harvest.mjs';
 import { repoSubscription } from '../desk/bin/logins.mjs';
-import { startsSession } from '../desk/bin/worker-stop.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -113,6 +114,15 @@ const ctl = fs.existsSync(${j(stubCtl)}) ? JSON.parse(fs.readFileSync(${j(stubCt
 const a = process.argv.slice(2);
 if (a[0] === 'login') { process.stdout.write(ctl.STUB_SIGNIN || 'Logged in'); process.exit(ctl.STUB_SIGNIN ? 1 : 0); }
 fs.appendFileSync(${j(stubLog)}, JSON.stringify({ args: a, cwd: process.cwd(), env: process.env }) + '\\n');
+if (ctl.STUB_PIDFILE) fs.writeFileSync(ctl.STUB_PIDFILE, String(process.pid));
+// A session log as codex writes one: its session_meta names the folder it ran in, its turn_context the model and effort.
+if (ctl.STUB_ROLLOUT) {
+  const d = path.join(process.env.CODEX_HOME, 'sessions', '2026', '12', '05');
+  fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(d, 'rollout-' + Date.now() + '.jsonl'), [{ type: 'session_meta', payload: { cwd: process.cwd() } },
+    { type: 'turn_context', payload: ctl.STUB_ROLLOUT }].map((e) => JSON.stringify(e)).join('\\n') + '\\n');
+}
+if (ctl.STUB_SLEEP) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ctl.STUB_SLEEP * 1000);
 if (ctl.STUB_FAIL) { process.stderr.write(ctl.STUB_FAIL); process.exit(1); }
 const prompt = a[a.length - 1], last = a[a.indexOf('--output-last-message') + 1];
 const broken = (ctl.STUB_BREAK || '').split(',');
@@ -187,6 +197,83 @@ const lastCall = () => JSON.parse(readFileSync(stubLog, 'utf8').trim().split('\n
   t('AC7 signed out waits with the sign-in command', `${s.status} ${p2.codex_wait?.kind} ${/codex login/.test(p2.question)}`, '0 signed-out true');
   const f = worker('run', { STUB_FAIL: 'panic' });
   t('any other failure says so and exits 1', `${f.status} ${/\[codex-worker\] FAILED: codex exited 1: panic/.test(f.stdout)}`, '1 true');
+}
+
+// DS-1315: the attempt's start, exit and stop records.
+const workers = join(state, 'workers');
+mkdirSync(workers, { recursive: true });
+const exitFile = join(workers, 'DS-1.exit.json');
+const runs = join(workers, 'DS-1.runs.jsonl');
+const readExit = () => JSON.parse(readFileSync(exitFile, 'utf8'));
+const startLine = (session, fields) => spawnLine({ ticket: 'DS-1', session, stage: '0/9', model: CODEX_MODEL, effort: CODEX_EFFORT, ...fields,
+  installed: { commit: 'c0ffee' }, levers: { on: [], unknown: [] }, claude: null, fingerprints: { fp: {}, missing: [] } });
+const started = (session, fields) => appendFileSync(runs, `${startLine(session, fields)}\n`);
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const waitFor = async (pred, ms = 10_000) => { for (const until = Date.now() + ms; Date.now() < until; await new Promise((r) => setTimeout(r, 50))) if (pred()) return true; return pred(); };
+{
+  const line = JSON.parse(startLine('sid-1', { attempt: 'att-1', runner: 'codex', subscription: 'pro' }));
+  t('DS-1315 AC1 a Codex start records the ticket, attempt, runner, subscription and requested model and effort',
+    j([line.ticket, line.session, line.attempt, line.runner, line.subscription, line.model, line.effort]), j(['DS-1', 'sid-1', 'att-1', 'codex', 'pro', CODEX_MODEL, CODEX_EFFORT]));
+  t('DS-1315 a Claude start names its runner and no subscription', j(Object.keys(JSON.parse(startLine('sid-c', { runner: 'claude' }))).filter((k) => ['runner', 'subscription', 'attempt'].includes(k))), j(['runner']));
+}
+{
+  started('sid-2', { attempt: 'att-2', runner: 'codex', subscription: 'pro' });
+  const r = worker('run', { STUB_ROLLOUT: { model: 'gpt-6.1-sol', effort: 'high' } }, ['--session-id', 'sid-2', '--attempt', 'att-2', '--subscription', 'pro']);
+  const e = readExit();
+  t('DS-1315 AC2 the exit records the observed model and effort and the reason against the attempt',
+    j([r.status, e.session, e.attempt, e.runner, e.subscription, e.reason, e.observed]), j([0, 'sid-2', 'att-2', 'codex', 'pro', 'patch', { model: 'gpt-6.1-sol', effort: 'high' }]));
+  recordExit(exitFile, 'sid-2', 0, '2026-12-05T12:00:00Z');
+  t('DS-1315 AC2 the wrapper\'s exit code is added, keeping that evidence', j([readExit().code, readExit().reason, readExit().observed?.effort]), j([0, 'patch', 'high']));
+  git(wt, 'checkout', '--', 'src.txt');
+}
+{
+  // AC7: the repo's coding pin moved to another subscription after the start: the start's name stands.
+  started('sid-7', { attempt: 'att-7', runner: 'codex', subscription: 'old-pro' });
+  worker('run', {}, ['--session-id', 'sid-7', '--attempt', 'att-7', '--subscription', 'new-pro']);
+  t('DS-1315 AC7 the exit stays on the subscription the attempt started on', readExit().subscription, 'old-pro');
+  writeStopRow(exitFile, 'sid-7', { at: '2026-12-05T12:00:00Z', by: 'test' });
+  const stop = JSON.parse(readFileSync(stopsFile(exitFile), 'utf8').trim().split('\n').pop());
+  t('DS-1315 AC7 and so does its stop row', j([stop.session, stop.attempt, stop.subscription]), j(['sid-7', 'att-7', 'old-pro']));
+  git(wt, 'checkout', '--', 'src.txt');
+}
+{
+  // A run whose session is no longer the ticket's latest start writes no park and no exit evidence.
+  started('sid-old', { attempt: 'att-old', runner: 'codex', subscription: 'pro' });
+  started('sid-new', { attempt: 'att-new', runner: 'codex', subscription: 'pro' });
+  rmSync(join(state, 'parks', 'DS-1.json'), { force: true });
+  const before = readFileSync(exitFile, 'utf8');
+  const r = worker('run', {}, ['--session-id', 'sid-old', '--attempt', 'att-old']);
+  t('DS-1315 a stale attempt says so, and writes neither a park nor exit evidence',
+    j([r.status, /\[codex-worker\] stale: session sid-old/.test(r.stdout), existsSync(join(state, 'parks', 'DS-1.json')), readFileSync(exitFile, 'utf8') === before]), j([0, true, false, true]));
+  git(wt, 'checkout', '--', 'src.txt');
+}
+{
+  // AC6: past its deadline, codex's process group is ended and a timeout recorded against the attempt.
+  started('sid-6', { attempt: 'att-6', runner: 'codex', subscription: 'pro' });
+  const pidFile = join(dir, 'stub-6.pid');
+  const r = worker('run', { STUB_SLEEP: 30, STUB_PIDFILE: pidFile }, ['--session-id', 'sid-6', '--attempt', 'att-6', '--timeout', '1']);
+  const pid = Number(readFileSync(pidFile, 'utf8'));
+  t('DS-1315 AC6 a run past its deadline is ended, its codex process gone', `${r.status} ${await waitFor(() => !alive(pid))}`, '1 true');
+  t('DS-1315 AC6 with a timeout recorded against the attempt', j([readExit().session, readExit().attempt, readExit().reason]), j(['sid-6', 'att-6', 'timeout']));
+}
+{
+  // AC5: a stop ends the running build's process group, and its stop row names the original attempt.
+  started('sid-5', { attempt: 'att-5', runner: 'codex', subscription: 'pro' });
+  const pidFile = join(dir, 'stub-5.pid');
+  writeFileSync(stubCtl, j({ STUB_SLEEP: 60, STUB_PIDFILE: pidFile }));
+  const child = spawn(process.execPath, [join(BIN, 'codex-worker.mjs'), 'run', '--ticket', 'DS-1', '--wt', wt, '--codex-home', codexHome, '--state', state, '--session-id', 'sid-5', '--attempt', 'att-5'],
+    { env: runEnv, cwd: wt, stdio: 'ignore' });
+  const closed = new Promise((r) => child.on('close', r));
+  await waitFor(() => existsSync(pidFile));
+  const pid = Number(readFileSync(pidFile, 'utf8'));
+  const target = workerProcs('sid-5', processRows());
+  const { left } = endProcs(target, { graceMs: 5000 });
+  await closed;
+  t('DS-1315 AC5 a stop ends the worker and its codex process', `${target.pids.includes(child.pid)} ${left.length} ${await waitFor(() => !alive(pid))}`, 'true 0 true');
+  writeStopRow(exitFile, 'sid-5', { at: '2026-12-05T12:00:00Z', by: 'queue.mjs stop' });
+  const stop = JSON.parse(readFileSync(stopsFile(exitFile), 'utf8').trim().split('\n').pop());
+  t('DS-1315 AC5 its stop row names the original attempt', j([stop.session, stop.attempt, stop.runner, stop.subscription, stop.by]), j(['sid-5', 'att-5', 'codex', 'pro', 'queue.mjs stop']));
+  git(wt, 'checkout', '--', 'src.txt');
 }
 
 // AC6: the preflight proves its checks in the worktree, and names each that does not hold.
