@@ -269,6 +269,30 @@ requeues it with the run's conclusion.
 any §4 Sentry row, §3b Sentry anomaly rule or §3b Investigations per day is unset, `none` or `0`.
 With §4 Sentry org `none` it is `no`.
 
+### Standing answers
+
+One row per routine action class desk takes: `yes` runs it and lists it under "Taken for you" in the
+check-in digest; `tap` raises one item with one action when it is due, and your approval covers only
+what that item showed; `ask` leaves each one to you; `no` never takes it.
+
+| Key | Capability | Recommended | Your setting |
+|---|---|---|---|
+| `standing-merge` | Merge a batch's green PRs (`yes`, `tap`, `ask` or `no`) | `ask` | `TODO` |
+| `standing-undraft` | Undraft a PR once its self-review is clean at head (`yes`, `ask` or `no`) | `ask` | `TODO` |
+| `standing-base-push` | Push a batch's base branch up to date (`yes`, `tap`, `ask` or `no`) | `ask` | `TODO` |
+| `standing-ci-rerun` | Re-run a cancelled or flaky CI run (`yes`, `ask` or `no`) | `ask` | `TODO` |
+| `standing-upload` | Upload a PR's screenshots through the signed-in browser (`yes`, `ask` or `no`) | `ask` | `TODO` |
+| `standing-prod-deploy` | Deploy to production (`ask` or `no`; `yes` is refused) | `ask` | `TODO` |
+| `standing-prod-migration` | Migrate a production database (`ask` or `no`; `yes` is refused) | `ask` | `TODO` |
+
+Unset, a class reads the rows it read before: merge `autopilot-merge` and `pr-merge-green`, undraft
+`pr-ready`, base push `batch-base-push`, CI rerun `ci-rerun`, upload `pr-images`; a production class
+reads as `ask`. Set, the standing row alone decides its class. `standing-merge` at `tap` (or unset,
+with merging approved for the batch at Stage 3) lets the merge driver run, but it merges a PR only at
+the head and into the target branch your tap approved: a PR whose head moved since is not merged, and
+one item asks again. A production action is never `yes`: at `ask` each run is one you approve, and it
+runs holding the production lease (`merge-lease.mjs prod`), so two never run at once in a repo.
+
 ### Local and shared state
 
 | Key | Capability | Recommended | Your setting |
