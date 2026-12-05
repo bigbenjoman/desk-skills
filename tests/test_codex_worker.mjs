@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { SANDBOX_CONFIG } from '../desk/bin/codex-exec.mjs';
 import { CODEX_EFFORT, outcome, parkQuestion, preflightPlan, preflightVerdict, verdictLines, withCodexSessions, workerArgs, workerEnv } from '../desk/bin/codex-worker.mjs';
 import { endedNormally, errorSubtype, workerMarkers } from '../desk/bin/harvest.mjs';
+import { windowLive } from '../desk/bin/maintenance.mjs';
 import { repoSubscription } from '../desk/bin/logins.mjs';
 import { startsSession } from '../desk/bin/worker-stop.mjs';
 import { scratch } from './scratch.mjs';
@@ -81,6 +82,8 @@ const SECRETS = { GH_TOKEN: 'ghp_x', GITHUB_TOKEN: 'ghs_x', JIRA_API_TOKEN: 'j',
   t('a running Codex worker joins the live sessions, once, by its node process\'s pid', j(withCodexSessions(reg, rows).live.map((a) => `${a.sessionId}:${a.pid ?? ''}`)), j(['claude-1:', 'cx-1:8']));
   t('an unread registry stays unread', withCodexSessions({ live: null, why: 'x' }, rows).live, null);
   t('an unreadable process table leaves the registry as it was', withCodexSessions(reg, () => { throw new Error('ps'); }), reg);
+  // DS-1274: the maintenance window's own step (maintenance.mjs step) stops a Codex worker too.
+  t('DS-1274 the maintenance step\'s live sessions take the Codex workers in', j(windowLive({ read: () => reg, rows }).map((a) => a.sessionId)), j(['claude-1', 'cx-1']));
 }
 
 // AC6: each preflight check judged from the files it left.
