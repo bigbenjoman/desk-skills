@@ -185,7 +185,7 @@ const BENCH_RULES = Object.freeze({
     why: 'share of the default login\'s 5-hour or 7-day window at which new work moves to the fallback login; 100 when unset' },
   // The lease broker's per-kind lever, read as text rather than a number.
   'lease-kinds': { text: true, problem: (v) => leaseKindsProblem(v),
-    why: 'off, shadow or on for each lease kind desk-env lease decides; a kind not named is shadow' },
+    why: 'off, shadow or on for each lease kind desk-env lease decides; a kind not named is on' },
   [EXPRESS_LANE_KEY]: onOffRule(EXPRESS_LANE_KEY,
     'on gives a small light run (tests/related.sh) one light slot of its own, outside light-lock-max; off when unset'),
   [JOB_TOKENS_KEY]: onOffRule(JOB_TOKENS_KEY,
@@ -257,10 +257,24 @@ const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off
 // The lease broker's kinds (leases.mjs takes its list from here, as this file cannot import it) and
 // the modes the lease-kinds row sets each to: off takes nothing, shadow grants and logs what it
 // would have refused, on refuses. A kind the row does not name, or names wrongly, reads as
-// DEFAULT_LEASE_MODE, so a typo never turns a kind on.
+// DEFAULT_LEASE_MODE, on, the protected state, so a typo never loosens the guard.
 export const LEASE_KINDS = Object.freeze(['port', 'slot', 'preview-build', 'merge', 'mem']);
 export const LEASE_MODES = Object.freeze(['off', 'shadow', 'on']);
-export const DEFAULT_LEASE_MODE = 'shadow';
+export const DEFAULT_LEASE_MODE = 'on';
+export const LEASE_KINDS_KEY = 'lease-kinds';
+// The lease-kinds row the proposal makes: every kind on.
+export const LEASE_KINDS_ALL_ON = LEASE_KINDS.map((k) => `${k}=on`).join(',');
+// Whether the row sets the slot kind itself, rather than leaving it to DEFAULT_LEASE_MODE.
+export const slotNamed = (raw) => parseLeaseKinds(raw).modes.slot != null;
+// The profile check's line while the slot kind is on only by default and a lock wrapper from an older
+// release, which reads it as shadow and so waits on the lock files alone, is waiting (leases.mjs
+// olderWaiters, [{ pid, release }]): the slot kind stays in shadow until each is gone, so no slot is
+// granted twice. Null when there is none.
+export function olderWaitersProblem(waiters) {
+  if (!waiters?.length) return null;
+  const each = waiters.map((w) => `${w.release ? `release ${w.release}` : 'an older release'}, pid ${w.pid}`).join('; ');
+  return `\`lease-kinds\` leaves slot on by default, but ${waiters.length === 1 ? 'a lock wrapper waits' : `${waiters.length} lock wrappers wait`} on the lock files alone (${each}): slot stays in shadow until ${waiters.length === 1 ? 'it is' : 'they are'} gone`;
+}
 // `port=on slot=shadow` (spaces or commas between entries) -> { modes: { kind: mode }, unknown: [entry] }.
 export function parseLeaseKinds(raw) {
   const modes = {}; const unknown = []; const garbled = new Set();
@@ -281,21 +295,29 @@ export function leaseKindsProblem(raw) {
   if (unknown.length) return `\`lease-kinds\` names ${unknown.length === 1 ? 'an entry' : 'entries'} it does not know: ${unknown.map((e) => `"${e}"`).join(', ')}: want ${want}`;
   return Object.keys(modes).length ? null : `\`lease-kinds\` is empty: want ${want}`;
 }
+// The machine profile check's line for a lease-kinds value: its problem and what a kind it names
+// wrongly reads as, or null.
+export function leaseKindsLine(raw) {
+  const p = raw == null ? null : leaseKindsProblem(raw);
+  return p ? `${p}; a kind it names wrongly reads as ${DEFAULT_LEASE_MODE}` : null;
+}
 // The checks on Sizing rows a person may have edited by hand, one line each: lease-kinds, the
 // admission rows, whose problems end with the locks granting as with lock-admission off, and the
 // express lane's and job tokens' rows.
 // A profile row's value as written (Sizing, else Hardware), TODO and all, or null.
 export const profileValue = (profile, k) => profile?.sizing?.[k]?.value ?? profile?.hardware?.[k]?.value ?? null;
-export function profileProblems(profile) {
+// `olderWaiters` is leases.mjs olderWaiters's, the lock wrappers of an older release waiting now.
+export function profileProblems(profile, { olderWaiters = [] } = {}) {
   const v = profile?.sizing?.['lease-kinds']?.value;
-  const bad = v == null ? null : leaseKindsProblem(v);
+  const bad = leaseKindsLine(v);
+  const older = v != null && slotNamed(v) ? null : olderWaitersProblem(olderWaiters);
   const admit = admissionRows((k) => profileValue(profile, k)).problems.map((p) => `${p}; the locks grant as with \`lock-admission\` off`);
   const levers = LEVER_ROWS.flatMap(([k, off]) => {
     const raw = profile?.sizing?.[k]?.value;
     const p = raw == null ? null : BENCH_RULES[k].problem(String(raw).trim());
     return p ? [`${p}; ${off}`] : [];
   });
-  return [...(bad ? [bad] : []), ...admit, ...levers];
+  return [...(bad ? [bad] : []), ...(older ? [older] : []), ...admit, ...levers];
 }
 // `bench-run-limit-<provider>`: the most runs the bench may start in a rolling week on a provider it
 // has no meter or allowance ledger for, which it otherwise refuses.
@@ -556,6 +578,7 @@ export function propose(hw, r = RULES) {
   add('light-run-gb', ADMISSION_FIXED['light-run-gb'], 'GB one light suite is counted as taking');
   add('admit-max-pressure', ADMISSION_FIXED['admit-max-pressure'], 'no run is let in above a floor at this memory pressure level or over (1 normal, 2 warn, 4 critical)');
   add('admit-ramp-s', ADMISSION_FIXED['admit-ramp-s'], 'seconds a run let in counts against the next, while its load and memory are not yet in the readings');
+  add(LEASE_KINDS_KEY, LEASE_KINDS_ALL_ON, 'every lease kind on: a second taker of a port, lock slot, preview build, merge or memory waits or is refused rather than sharing it; desk-env machine set lease-kinds=<kind>=shadow (or off) turns one back, and a re-write keeps what you set');
   return rows;
 }
 
@@ -699,7 +722,8 @@ export const sizesProposed = (profile) => Object.keys(profile?.hardware ?? {}).l
 export function rewrittenSizing(profile, proposal, drop = []) {
   const proposed = new Set(proposal.map((s) => s.key));
   const sizing = profile?.sizing ?? {};
-  const keeps = (k) => isOverride(sizing[k]) && !drop.includes(k);
+  // The lease-kinds row is a lever the person sets: a re-write keeps whatever the profile holds.
+  const keeps = (k) => (isOverride(sizing[k]) || (k === LEASE_KINDS_KEY && sizing[k] != null)) && !drop.includes(k);
   const overridden = proposal.map((s) => (keeps(s.key) ? { key: s.key, value: sizing[s.key].value, why: sizing[s.key].why } : s));
   // A proposed row that is another's value takes the override kept for that one, so the write never
   // leaves a ceiling under the floor it was proposed as.
@@ -723,6 +747,6 @@ export function hardwareChanges(profile, hw) {
 // Proposed sizes that differ from the profile's; an override is never one (sizingOverrides).
 export function sizingChanges(profile, proposal) {
   return proposal
-    .filter((s) => profile?.sizing?.[s.key] && !isOverride(profile.sizing[s.key]) && profile.sizing[s.key].value !== s.value)
+    .filter((s) => s.key !== LEASE_KINDS_KEY && profile?.sizing?.[s.key] && !isOverride(profile.sizing[s.key]) && profile.sizing[s.key].value !== s.value)
     .map((s) => ({ key: s.key, was: profile.sizing[s.key].value, now: s.value }));
 }

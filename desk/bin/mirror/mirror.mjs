@@ -63,7 +63,6 @@ import * as C from './client.mjs';
 import { install } from './service.mjs';
 import { appAuth } from './app-token.mjs';
 
-export const BEHAVIOUR = 'github-mirror';
 export const JITTER_MS = 120 * 1000;
 // Below the reserve, a repo is read at most this often.
 export const RESERVE_EVERY_MS = 5 * 60 * 1000;
@@ -540,7 +539,7 @@ export function logReserve(was, reserved, share, log) {
 // the share kept in reserve, read with the profile each cycle (RESERVE_SHARE with github-reserve on,
 // else 0); a repo going below it, or back above, is logged once.
 export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, auth = null, rand = Math.random, clock = Date.now, sleep = (ms, since) => S.napUntilAsked(ms, root, since),
-  on = () => { E.forgetMachineProfile(); return E.machineBehaviour(BEHAVIOUR).value === 'on'; },
+  on = () => { E.forgetMachineProfile(); return S.mirrorOn(); },
   reserve = () => (E.machineBehaviour(RESERVE_BEHAVIOUR).value === 'on' ? RESERVE_SHARE : 0),
   repos = () => E.configuredRepos(), commit = () => readInstalled()?.commit ?? null, once = false } = {}) {
   const was = S.readMirror(root);

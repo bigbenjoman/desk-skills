@@ -246,6 +246,7 @@ t('DS-185 a 22-minute-old pass whose next is in 5 minutes is live', B.liveBeat(b
 t('DS-185 nor is it stopped 9 minutes after that next pass was due', B.liveBeat(beat(22, -9), NOW), true);
 t('DS-185 but 11 minutes after it, it is', B.liveBeat(beat(22, -11), NOW), false);
 t('DS-185 with no next recorded, 15 minutes is still the line', [B.liveBeat(beat(14), NOW), B.liveBeat(beat(16), NOW)].join(), 'true,false');
+t('a pass the supervisor limits reads live until it is killed, past LIVE_MS', [B.liveBeat({ ...beat(18), until: NOW + 2 * 60e3 }, NOW), B.liveBeat({ ...beat(21), until: NOW - 60e3 }, NOW)].join(), 'true,false');
 t('DS-185 --next reads +seconds and ISO times, and nothing else', [B.parseNext('+600', NOW) - NOW, B.parseNext('2026-10-22T14:56:00Z'), B.parseNext('soon')].join(),
   `600000,${Date.parse('2026-10-22T14:56:00Z')},`);
 
