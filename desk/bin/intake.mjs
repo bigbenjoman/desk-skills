@@ -92,7 +92,8 @@ import { usagePace } from './usage-pace.mjs';
 import { readUsage } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue as readQueueAt, keyPattern, labelPark, personStepPark, blockerHold, startWithout, sizePark, holdThrough, mergedCurrent,
-  coveredWhy, lintBlocking, RULES_EXIT, rulesPath, callsLeft, modelCallsOf } from './batch-state.mjs';
+  coveredWhy, lintBlocking, RULES_EXIT, rulesPath, callsLeft, modelCallsOf, stepLabel } from './batch-state.mjs';
+import { expediteLabel } from './queue-writer.mjs';
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { loginIn, promotionStatus } from './gate.mjs';
@@ -139,9 +140,10 @@ export function readIntake(state) {
 }
 const writeIntake = (state, r) => writeFileSync(intakePath(state), `${JSON.stringify(r, null, 2)}\n`);
 
-// What the digest lists: every ticket intake handed on, with why.
+// What the digest lists: every ticket intake handed on, with why, and whether it is expedited (expediteOf).
 export const handedByIntake = (state) => Object.entries(readIntake(state).tickets)
-  .filter(([, e]) => e.outcome === 'handed').map(([ticket, e]) => ({ ticket, text: e.text, at: e.at }));
+  .filter(([, e]) => e.outcome === 'handed')
+  .map(([ticket, e]) => ({ ticket, text: e.text, at: e.at, ...(e.expedited ? { expedited: true, summary: e.summary ?? '' } : {}) }));
 
 // A missing design on a ticket triage found renders nothing (its `renders` false): the line says so,
 // with the files it changes, so desk-admit writes "No UI." with that reason into its Design section
@@ -703,13 +705,21 @@ const doneInSearch = (issue) => (issue?.fields?.status?.statusCategory?.key === 
 // What Jira says of the ticket before any triage: `done`, its status name when its status category is
 // done, else null, and `blockers`, its Blocks links (blockersFact), which order the triages. Only a
 // tracker key is read, and a read that fails is neither: triage reads the ticket and reports it.
+// `issue` is the read itself, for expediteOf.
 function readJira(key) {
-  const none = { done: null, blockers: [], epic: false };
+  const none = { done: null, blockers: [], epic: false, issue: null };
+  const issue = jiraIssue(key);
+  if (!issue) return none;
+  try { return { done: doneInSearch(issue), blockers: blockersFact(issue), epic: isEpic(issue.fields?.issuetype), issue }; } catch { return none; }
+}
+// The ticket as `desk-jira get --json` reads it: -> the issue, or null for a key that is not the
+// tracker's or a read that fails.
+function jiraIssue(key) {
   const k = E.ticketKind(key);
-  if (!k.ok || k.kind !== 'tracker') return none;
+  if (!k.ok || k.kind !== 'tracker') return null;
   const r = spawnSync('desk-jira', ['get', key, '--json'], { encoding: 'utf8', env: process.env, maxBuffer: 64 << 20 });
-  if (r.status !== 0) return none;
-  try { const issue = JSON.parse(r.stdout); return { done: doneInSearch(issue), blockers: blockersFact(issue), epic: isEpic(issue.fields?.issuetype) }; } catch { return none; }
+  if (r.status !== 0) return null;
+  try { return JSON.parse(r.stdout); } catch { return null; }
 }
 
 // Whether `path` is on origin's `base`, as the passes fetch it.
@@ -943,9 +953,21 @@ async function intake({ state, query, reg, now }) {
   return done({ started });
 }
 
-// Hands a ticket to the digest, its register entry written and the line said: -> (key, text).
-const handTo = ({ state, reg, now, handed, lines }) => (key, text) => {
-  reg.tickets[key] = { at: now.toISOString(), outcome: 'handed', text };
+// Whether ticket `key` carries config §3b Expedite label, read from Jira only where that row names one:
+// -> { expedited: true, summary } for one that does, else {}. The supervisor pushes such a ticket handed
+// on at once (supervisor.mjs expeditedHanded), not at the next check-in. `issue` is a read already made
+// this run (readJira), else it is read here.
+function expediteOf(key, issue) {
+  const label = expediteLabel(E.configValue('expedite-label'));
+  if (!label) return {};
+  const f = (issue ?? jiraIssue(key))?.fields ?? {};
+  return stepLabel(f.labels, [label]) ? { expedited: true, summary: String(f.summary ?? '') } : {};
+}
+
+// Hands a ticket to the digest, its register entry written and the line said: -> (key, text). `issues`
+// holds the Jira reads this run already made, by key.
+const handTo = ({ state, reg, now, handed, lines, issues = {} }) => (key, text) => {
+  reg.tickets[key] = { at: now.toISOString(), outcome: 'handed', text, ...expediteOf(key, issues[key]) };
   writeIntake(state, reg);
   handed.push(key);
   lines.push(`intake: handed ${key} to the digest: ${text}`);
@@ -953,10 +975,10 @@ const handTo = ({ state, reg, now, handed, lines }) => (key, text) => {
 
 // A ticket whose triage left no record: tried again by the next intake, or handed to the digest once it
 // has failed TRIAGE_TRIES intakes in a row. -> 'handed' or 'retry'. The caller writes the register.
-function triageFailed({ key, why, reg, now, lines, handed }) {
+function triageFailed({ key, why, reg, now, lines, handed, issue }) {
   const tries = (reg.tickets[key]?.tries ?? 0) + 1;
   if (tries >= TRIAGE_TRIES) {
-    reg.tickets[key] = { at: now.toISOString(), outcome: 'handed', text: `${why} (${tries} intakes in a row)`, tries };
+    reg.tickets[key] = { at: now.toISOString(), outcome: 'handed', text: `${why} (${tries} intakes in a row)`, tries, ...expediteOf(key, issue) };
     handed.push(key);
     lines.push(`intake: handed ${key} to the digest: ${why}, ${tries} intakes in a row`);
     return 'handed';
@@ -1489,7 +1511,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
 // ---- pushed by a producer ---------------------------------------------------------------------
 // A producer that raised a ticket from an event pushes its key: the same per-ticket path as standing
 // intake (its lock, register, batch gate, triage and checks), with no search and no interval, and a
-// supervisor tick started at once once it is admitted. -> {code, lines}: `code` is EXIT.GO_ON (0) when
+// supervisor tick started at once once it is admitted, or handed on expedited. -> {code, lines}: `code` is EXIT.GO_ON (0) when
 // it is admitted, or already in the queue, the register or another batch, or done in Jira;
 // EXIT.NOTHING_YET (10) when nothing is admitted yet and pushing again later may (a triage failure under
 // TRIAGE_TRIES, an intake that held the lock past PUSH_WAIT_MS, a queue that cannot be read); and
@@ -1507,7 +1529,9 @@ export async function pushTicket(key, { state = E.stateDir(), now = new Date() }
   const onWait = (pid) => process.stderr.write(`intake: ${key} waits for another intake to end (pid ${pid ?? '?'})\n`);
   const r = await withLock(state, () => pushOne(key, { state, now }), { waitMs: PUSH_WAIT_MS, onWait });
   if (r.ran === false) return { code: EXIT.NOTHING_YET, lines: [...r.lines, `intake: ${key} not admitted yet: push it again once that intake ends`] };
-  if (r.admitted) {
+  // An expedited ticket handed to the digest wakes a tick too, which pushes it (supervisor.mjs expeditedHanded).
+  const entry = r.admitted ? null : readIntake(state).tickets[key];
+  if (r.admitted || (entry?.outcome === 'handed' && entry.expedited)) {
     noteForTick(state, r.lines);
     r.lines.push(wakeSupervisor());
   }
@@ -1535,7 +1559,7 @@ async function pushOne(key, { state, now }) {
 
   const handed = [];
   const admitted = [];
-  const hand = handTo({ state, reg, now, handed, lines });
+  const hand = handTo({ state, reg, now, handed, lines, issues: { [key]: jira.issue } });
   const tri = triage(key, state, withPeers(process.env, [key]));
   lines.push(callsLine(key, tri));
   if (tri.rule) {
@@ -1544,7 +1568,7 @@ async function pushOne(key, { state, now }) {
   }
   const { rec, why } = tri;
   if (!rec) {
-    const t = triageFailed({ key, why, reg, now, lines, handed });
+    const t = triageFailed({ key, why, reg, now, lines, handed, issue: jira.issue });
     writeIntake(state, reg);
     return result(t === 'handed' ? EXIT.SHOW_PERSON : EXIT.NOTHING_YET);
   }
