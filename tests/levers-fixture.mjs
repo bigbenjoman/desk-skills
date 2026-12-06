@@ -119,7 +119,7 @@ export function writeBuild(dir, view) {
 // `node tests/levers-fixture.mjs <out>`: for a test that cannot load desk's Node modules itself (the
 // app's, under jsdom), writes the build to <out>/levers, the static pages to <out>/pages/<file>, and
 // desk-ui's answer to each GET /api/levers/<page> to <out>/api/<page>.json as { status, json }: 3 minutes
-// after the build, and as <page>@old.json 30 hours after it.
+// after the build, as <page>@stale.json 3 hours after it, and as <page>@old.json 30 hours after it.
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href && process.argv[2]) {
   const out = process.argv[2];
   const { renderPages } = await import('../desk/bin/levers-page.mjs');
@@ -129,7 +129,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href &
   writeBuild(dir, view);
   for (const [file, html] of Object.entries(renderPages(view))) w(join(out, 'pages', file), html);
   const names = ['overview', 'levers', 'trends', 'changes', 'ops', ...view.panels.board.levers.map((l) => `lever-${l.lever}`)];
-  for (const [suffix, after] of [['', 3 * MIN], ['@old', 30 * HOUR]]) {
+  for (const [suffix, after] of [['', 3 * MIN], ['@stale', 3 * HOUR], ['@old', 30 * HOUR]]) {
     const L = makeLevers({ dir: () => dir, now: () => NOW + after });
     for (const n of names) w(join(out, 'api', `${n}${suffix}.json`), JSON.stringify(n === 'ops' ? L.ops() : L.page(n)));
   }
