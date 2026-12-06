@@ -653,11 +653,14 @@ if (mode === 'triage') {
   // (shadow-review.mjs) does a cloud PR: no tracker or PR write is granted to either, whatever §3 says.
   const AUDIT = E.ticketKind(T).kind === 'audit';
   const AUDIT_NEVER = new Set(['pr-open', 'pr-edit', 'pr-self-review-comment', 'pr-reply', 'pr-update-branch', 'ci-rerun', 'jira-comment', 'jira-transition', 'jira-create', 'jira-edit']);
+  // A row a standing class decides (standing.mjs) is read through the class: its standing row where set.
+  const CLASS_OF = { 'ci-rerun': 'ci-rerun' };
   const grant = (id, rules, denyRules = rules) => {
     const audited = AUDIT && AUDIT_NEVER.has(id);
-    const p = audited ? 'never' : E.permission(id);
+    const cls = CLASS_OF[id];
+    const p = audited ? 'never' : cls ? E.classPerm(cls) : E.permission(id);
     if (p === 'yes') allow.push(...rules);
-    else { deny.push(...denyRules); denied.push(`${E.permissionKey(id)} (${audited ? 'an audit posts nothing' : setting(id)})`); }
+    else { deny.push(...denyRules); denied.push(`${cls ? E.classKey(cls) : E.permissionKey(id)} (${audited ? 'an audit posts nothing' : cls ? `"${E.standingAnswer(cls).answer}"` : setting(id)})`); }
     return p === 'yes';
   };
 

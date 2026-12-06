@@ -5,10 +5,10 @@
 // the top callers for an hour, REST and GraphQL apart, then by role and token identity. Scratch
 // directory only.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SHIM_DIR, apiOf, callerIn, callerOf, commandOf, ghCallPath, identityOf, readCalls, record, repoOf, reportLines, shimmedPath, windowOf } from '../desk/bin/gh-calls.mjs';
+import { SHIM_DIR, SWEPT_FILE, apiOf, callerIn, callerOf, commandOf, dropRateLimitAnswers, ghCacheDir, ghCallPath, identityOf, rateLimitAnswer, readCalls, record, repoOf, reportLines, shimmedPath, windowOf } from '../desk/bin/gh-calls.mjs';
 import { BEHAVIOURS, behaviourOf, registryProblems } from '../desk/bin/behaviours.mjs';
 import { localDay } from '../desk/bin/machine.mjs';
 import { scratch } from './scratch.mjs';
@@ -26,6 +26,7 @@ mkdirSync(STUB);
 // STUB_PIPE ends it by SIGPIPE, as a gh writing to a closed pipe ends.
 writeFileSync(join(STUB, 'gh'), `#!/bin/sh
 if [ -n "$STUB_PIPE" ]; then kill -PIPE $$; fi
+if [ -n "$STUB_ENTRY" ]; then if [ -e "$STUB_ENTRY" ]; then echo "entry: kept"; else echo "entry: gone"; fi; fi
 if [ "$1" = api ] && [ "$3" = -i ]; then printf 'HTTP/2.0 304 Not Modified\\r\\nEtag: "x"\\r\\n\\r\\n'; exit 1; fi
 echo "stub: $*"; echo "stub err" >&2; exit \${STUB_EXIT:-0}
 `);
@@ -68,7 +69,7 @@ t('AC1 the line has time, repo, caller, command and API', [typeof L[0].at, L[0].
 r = run(['api', 'repos/acme/widgets/commits?per_page=5'], { STUB_EXIT: '4' });
 L = lines();
 t('AC1 the exit code is gh\'s own', r.status, 4);
-t('AC1 a REST api path is logged as REST, without its query', [L[1].cmd, L[1].api, L[1].repo, L[1].exit], ['api repos/acme/widgets/commits', 'rest', 'acme/widgets', 4]);
+t('AC1 a REST api path is logged as REST, with its query (DS-1383)', [L[1].cmd, L[1].api, L[1].repo, L[1].exit], ['api repos/acme/widgets/commits?per_page=5', 'rest', 'acme/widgets', 4]);
 run(['api', 'graphql', '-f', 'query={ repository(owner: "a", name: "b") { id } }']);
 t('AC1 a graphql call is GraphQL, its repo read from the query', [lines()[2].api, lines()[2].repo], ['graphql', 'a/b']);
 t('AC1 the file is named for the local day', readdirSync(LOG).every((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)), true);
@@ -105,19 +106,25 @@ r = run(['pr', 'list'], { STUB_PIPE: '1' });
 t('a gh ended by SIGPIPE: exit 141, no unsettled await', [r.status, /unsettled/i.test(r.stderr)], [141, false]);
 t('a gh ended by SIGPIPE is logged', lines().at(-1)?.exit, 'signal SIGPIPE');
 
+// DS-1383 AC3 / AC4 through the wrapper: a run-list read keeps its filter, and a token never reaches the log.
+run(['api', 'repos/acme/widgets/actions/runs?status=queued&per_page=100']);
+run(['api', 'repos/acme/widgets/actions/runs?status=queued&access_token=abc123']);
+L = lines();
+t('DS-1383 AC3 a run-list read is logged with its query string', L.at(-2).cmd, 'api repos/acme/widgets/actions/runs?status=queued&per_page=100');
+t('DS-1383 AC4 a token in the query is redacted in the logged line', [L.at(-1).cmd, readdirSync(LOG).some((f) => readFileSync(join(LOG, f), 'utf8').includes('abc123'))],
+  ['api repos/acme/widgets/actions/runs?status=queued&access_token=<redacted>', false]);
+
 // AC5: no real gh is a loud failure naming gh.
 r = run(['pr', 'list'], { PATH: `${SHIM_DIR}:${BASE_PATH}` });
 t('AC5 no real gh: exit 127 naming the missing gh', [r.status, /the real gh was not found/.test(r.stderr)], [127, true]);
 r = run(['pr', 'list'], { DESK_REAL_GH: join(T, 'nope') });
 t('AC5 DESK_REAL_GH not executable: named', [r.status, r.stderr.includes(join(T, 'nope'))], [127, true]);
 
-// AC6: off in the machine profile, PATH has no wrapper folder, so the real gh runs directly; and a
-// process started while it was on stops logging once it is set off.
-const off = () => ({ value: 'off' }), on = () => ({ value: 'on' });
-t('AC6 on puts the wrapper first', ghCallPath('/opt/homebrew/bin:/usr/bin', on), `${SHIM_DIR}:/opt/homebrew/bin:/usr/bin`);
-t('AC6 on twice adds it once', ghCallPath(ghCallPath('/usr/bin', on), on), `${SHIM_DIR}:/usr/bin`);
-t('AC6 off removes any release\'s wrapper folder', ghCallPath(`/x/releases/abc/bin/gh-shim:/usr/bin:${SHIM_DIR}`, off), '/usr/bin');
-t('AC6 an unreadable profile leaves PATH alone', ghCallPath('/usr/bin', () => { throw new Error('bad'); }), '/usr/bin');
+// AC6: a process desk starts has this release's wrapper first on PATH, the log on or off, since the
+// wrapper also drops gh's cached rate-limit answers; off only stops the logging, read after each call.
+t('AC6 the wrapper goes first', ghCallPath('/opt/homebrew/bin:/usr/bin'), `${SHIM_DIR}:/opt/homebrew/bin:/usr/bin`);
+t('AC6 twice adds it once', ghCallPath(ghCallPath('/usr/bin')), `${SHIM_DIR}:/usr/bin`);
+t('AC6 another release\'s wrapper folder gives way to this one', ghCallPath(`/x/releases/abc/bin/gh-shim:/usr/bin:${SHIM_DIR}`), `${SHIM_DIR}:/usr/bin`);
 const n = lines().length;
 r = run(['pr', 'list'], { DESK_MACHINE: OFF, STUB_EXIT: '2' });
 t('AC6 set off while the wrapper is on PATH: gh runs as ever, nothing logged', [r.status, r.stdout, lines().length], [2, 'stub: pr list\n', n]);
@@ -125,24 +132,83 @@ const row = behaviourOf('gh-call-log');
 t('AC6 the behaviour is a machine row, off unless set on', [row?.where, row?.default], ['machine', 'off']);
 t('AC6 the registry still reads', registryProblems(BEHAVIOURS), []);
 
+// A rate-limit refusal gh cached is deleted before the next call that reaches the API, so gh asks
+// GitHub again; any other cached answer stays for gh to serve. A fake cache folder, as gh lays it out.
+const CACHE = join(T, 'xdg-cache');
+const http = (status, headers, body) => `HTTP/2.0 ${status}\r\n${headers.map((h) => `${h}\r\n`).join('')}\r\n${body}`;
+const LIMITED = http('403 Forbidden', ['Content-Type: application/json', 'X-Ratelimit-Remaining: 0', 'X-Ratelimit-Reset: 1764900000'],
+  '{"message":"API rate limit exceeded for user ID 1."}');
+const OK = http('200 OK', ['Content-Type: application/json', 'X-Ratelimit-Remaining: 4999'], '{"id":1}');
+const entry = (key, text) => { const f = join(CACHE, 'gh', key.slice(0, 2), key.slice(2, 4), key.slice(4)); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); return f; };
+const limitedAt = entry('ab12cdef01', LIMITED);
+const okAt = entry('cd34ef0123', OK);
+const before1351 = lines().length;
+r = run(['api', 'repos/acme/widgets', '--cache', '1h'], { XDG_CACHE_HOME: CACHE, STUB_ENTRY: limitedAt });
+t('AC1 the cached refusal is gone before gh runs, so gh asks GitHub', [r.status, r.stdout.split('\n')[0], existsSync(limitedAt)], [0, 'entry: gone', false]);
+t('AC2 an answer GitHub gave normally stays cached for gh to serve', existsSync(okAt), true);
+t('AC3 the call\'s line names the path deleted', lines().slice(before1351).map((x) => x.cacheRemoved), [[limitedAt]]);
+const again = entry('ab12cdef01', LIMITED);
+const before1351off = lines().length;
+r = run(['pr', 'list'], { XDG_CACHE_HOME: CACHE, DESK_MACHINE: OFF });
+t('AC1 with the call log off, a cached refusal is still deleted, and nothing logged', [r.status, existsSync(again), lines().length], [0, false, before1351off]);
+const untouched = entry('ab12cdef01', LIMITED);
+run(['version'], { XDG_CACHE_HOME: CACHE });
+t('a gh command that makes no API call leaves the cache alone', existsSync(untouched), true);
+run(['pr', 'list'], { XDG_CACHE_HOME: CACHE }); // deletes the entry the call above left
+run(['pr', 'list'], { XDG_CACHE_HOME: CACHE });
+t('a call with nothing to delete logs no cacheRemoved', 'cacheRemoved' in lines().at(-1), false);
+
+const SWEEP = join(T, 'sweep');
+const sweepEntry = (key, text, mtime) => { const f = join(SWEEP, key.slice(0, 2), key.slice(2, 4), key.slice(4)); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); if (mtime) utimesSync(f, mtime / 1000, mtime / 1000); return f; };
+const fresh = sweepEntry('0011aa', LIMITED);
+const runLog = join(SWEEP, 'run-log-1-2.zip');
+writeFileSync(runLog, LIMITED);
+const now1351 = Date.now();
+t('dropRateLimitAnswers deletes a refusal and returns its path, outside the entry layout nothing', [dropRateLimitAnswers(SWEEP, now1351), existsSync(runLog)], [[fresh], true]);
+t('dropRateLimitAnswers stamps when its sweep began', readFileSync(join(SWEEP, SWEPT_FILE), 'utf8'), String(now1351));
+const old = sweepEntry('0022bb', LIMITED, now1351 - 60000);
+const later = sweepEntry('0033cc', LIMITED, now1351 + 1000);
+t('dropRateLimitAnswers reads only what was written since the last sweep began', [dropRateLimitAnswers(SWEEP, now1351 + 2000), existsSync(old)], [[later], true]);
+t('dropRateLimitAnswers: no cache folder deletes nothing', dropRateLimitAnswers(join(T, 'no-cache')), []);
+t('ghCacheDir: XDG_CACHE_HOME, else ~/.cache, as gh finds it; GH_CACHE_DIR is not gh\'s', [ghCacheDir({ GH_CACHE_DIR: '/g', XDG_CACHE_HOME: '/x', HOME: '/h' }), ghCacheDir({ XDG_CACHE_HOME: '/x', HOME: '/h' }), ghCacheDir({ HOME: '/h' })], ['/x/gh', '/x/gh', '/h/.cache/gh']);
+t('rateLimitAnswer', [
+  LIMITED, OK,
+  http('429 Too Many Requests', ['Retry-After: 60'], '{}'),
+  http('403 Forbidden', ['X-Ratelimit-Remaining: 4000'], '{"message":"You have exceeded a secondary rate limit."}'),
+  http('403 Forbidden', ['Retry-After: 60'], '{}'),
+  http('403 Forbidden', ['X-Ratelimit-Remaining: 4000'], '{"message":"Resource not accessible by integration"}'),
+  http('200 OK', ['X-Ratelimit-Remaining: 0'], '{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}'),
+  http('200 OK', ['X-Ratelimit-Remaining: 0'], '{"data":{"viewer":{"login":"octo"}}}'),
+  http('404 Not Found', ['X-Ratelimit-Remaining: 0'], '{"message":"Not Found"}'),
+  '',
+].map(rateLimitAnswer), [true, false, true, true, true, false, true, false, false, false]);
+
+// Each `bash -c` below runs with --norc: its stdin is node's socketpair, which bash takes for a remote
+// shell and so sources /etc/bashrc and ~/.bashrc, and a macOS runner's ~/.bashrc rewrites PATH.
 // AC7: a gh outside desk is untouched: a PATH desk did not set resolves the person's own gh, desk/bin
 // holds no gh, and the wrapper lives only in its own folder, committed executable.
-const own = spawnSync('/bin/bash', ['-c', 'command -v gh'], { encoding: 'utf8', env: { PATH: `${STUB}:${BASE_PATH}` } }).stdout.trim();
+const own = spawnSync('/bin/bash', ['--norc', '-c', 'command -v gh'], { encoding: 'utf8', env: { PATH: `${STUB}:${BASE_PATH}` } }).stdout.trim();
 t('AC7 a shell desk did not start resolves its own gh', own, join(STUB, 'gh'));
 t('AC7 desk/bin itself holds no gh', existsSync(join(ROOT, 'desk', 'bin', 'gh')), false);
 const mode = spawnSync('git', ['ls-files', '-s', 'desk/bin/gh-shim/gh'], { cwd: ROOT, encoding: 'utf8' }).stdout;
 t('AC7 the wrapper is committed executable', mode.startsWith('100755'), true);
 
 // The worker's env file puts the wrapper back first after a profile reordered PATH.
-const envr = spawnSync('/bin/bash', ['-c', `. "${join(SHIM_DIR, 'env.sh')}"; printf %s "$PATH"`], { encoding: 'utf8', env: { PATH: `/opt/homebrew/bin:${SHIM_DIR}:/usr/bin:/bin`, DESK_GH_SHIM: SHIM_DIR } });
+const envr = spawnSync('/bin/bash', ['--norc', '-c', `. "${join(SHIM_DIR, 'env.sh')}"; printf %s "$PATH"`], { encoding: 'utf8', env: { PATH: `/opt/homebrew/bin:${SHIM_DIR}:/usr/bin:/bin`, DESK_GH_SHIM: SHIM_DIR } });
 t('the worker env file puts the wrapper first', envr.stdout.startsWith(`${SHIM_DIR}:/opt/homebrew/bin:`), true);
-const envn = spawnSync('/bin/bash', ['-c', `. "${join(SHIM_DIR, 'env.sh')}"; printf %s "$PATH"`], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } });
+const envn = spawnSync('/bin/bash', ['--norc', '-c', `. "${join(SHIM_DIR, 'env.sh')}"; printf %s "$PATH"`], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } });
 t('the worker env file without DESK_GH_SHIM changes nothing', envn.stdout, '/usr/bin:/bin');
 
 // What a line says.
 t('commandOf: porcelain', commandOf(['pr', 'view', '12', '--json', 'x']), 'pr view');
 t('commandOf: --repo before the command', commandOf(['-R', 'a/b', 'run', 'rerun', '78']), 'run rerun');
 t('commandOf: api with flags first', commandOf(['api', '-H', 'Accept: x', '--paginate', 'repos/a/b/pulls']), 'api repos/a/b/pulls');
+t('DS-1383 AC3 commandOf keeps the query string', commandOf(['api', 'repos/a/b/actions/runs?status=queued&per_page=100']), 'api repos/a/b/actions/runs?status=queued&per_page=100');
+t('DS-1383 AC4 commandOf redacts each credential parameter, by name or by a token value',
+  commandOf(['api', '-X', 'GET', 'repos/a/b/actions/runs?status=completed&access_token=abc123&client_secret=s3&sig=x&assignee=octo&q=ghp_abcdef']),
+  'api repos/a/b/actions/runs?status=completed&access_token=<redacted>&client_secret=<redacted>&sig=<redacted>&assignee=octo&q=<redacted>');
+t('DS-1383 AC4 commandOf redacts a credential parameter whose name is percent-encoded',
+  commandOf(['api', 'repos/a/b/actions/runs?access%5Ftoken=abc123']), 'api repos/a/b/actions/runs?access%5Ftoken=<redacted>');
 t('apiOf', ['pr list', 'issue view', 'run view', 'api graphql', 'api user', 'auth token', 'auth status', '--version', 'label list', 'label create', 'release list']
   .map((c) => apiOf(c.split(' '))), ['graphql', 'graphql', 'rest', 'graphql', 'rest', 'none', 'rest', 'none', 'graphql', 'rest', 'rest']);
 t('repoOf: --repo=', repoOf(['pr', 'list', '--repo=a/b'], {}, T, () => null), 'a/b');
@@ -192,6 +258,13 @@ const roleAt = rep.indexOf('By role:');
 const idAt = rep.indexOf('By token identity:');
 t('AC9 calls by role, REST and GraphQL', rep.slice(roleAt + 1, roleAt + 3).map((l) => l.trim()), ['58  background  (58 REST, 0 GraphQL)', '22  worker  (21 REST, 1 GraphQL)']);
 t('AC9 calls by token identity', rep.slice(idAt + 1, idAt + 3).map((l) => l.trim()), ['79  login octo  (79 REST, 0 GraphQL)', '1  app installation  (0 REST, 1 GraphQL)']);
+const heldRec = (api, min) => ({ at: at(min), caller: 'c11.mjs', role: 'background', identity: 'login octo', api, exit: 75, held: 'budget', counted: false });
+const hr = reportLines([...got, heldRec('rest', 3), heldRec('graphql', 4), heldRec('graphql', 6)], hour);
+const hRest = hr.findIndex((l) => l.startsWith('REST:'));
+t('DS-1246 a read held for the budget is not a call, not a 304, and is named apart',
+  [hr[hRest], hr[hRest + 1].trim(), hr[hr.findIndex((l) => l.startsWith('GraphQL:'))], hr[hr.indexOf('By role:') + 1].trim(), hr[hr.indexOf('By token identity:') + 1].trim()],
+  ['REST: 79 calls, 1 answered 304 and not counted; 1 more read held for an empty budget and not sent', '13  c11.mjs  (1 not counted)',
+    'GraphQL: 1 call; 2 more reads held for an empty budget and not sent', '58  background  (58 REST, 0 GraphQL)', '79  login octo  (79 REST, 0 GraphQL)']);
 t('AC3 windowOf refuses an hour it cannot read', (() => { try { windowOf('14:00'); return 'read'; } catch { return 'refused'; } })(), 'refused');
 const cli = spawnSync(process.execPath, [DESK_GH, 'calls', '--hour', '2026-12-02T14'], { encoding: 'utf8', env: { ...process.env, DESK_GH_LOG_DIR: RL } });
 t('AC3 desk-gh calls prints the report', [cli.status, cli.stdout.includes('REST: 79 calls'), cli.stdout.includes('GraphQL: 1 call'), cli.stdout.includes('By role:')], [0, true, true, true]);

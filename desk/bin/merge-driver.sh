@@ -8,7 +8,8 @@
 #            a §4 Ticket key pattern key, a §4 Other work id patterns id, or with §4 Tracker `none`
 #            `issue-<n>` or a lower-case kebab slug. Case-sensitive as written. These are the starting
 #            set: every loop also takes in each ticket in the queue (`queue.mjs admit`, a requeue), so a
-#            ticket that joins the batch mid-run is merged with no restart.
+#            ticket that joins the batch mid-run is merged with no restart. Only the standing batch's
+#            loop in an --all-batches sweep may pass it empty, for an empty standing queue.
 # --deps     space-separated succ:pred[,pred] — succ is released (state=triaged, moved to the front of
 #            the spawn order) once EVERY pred's PR has merged. Chain only real file collisions.
 # --log      append stdout and stderr to <state>/merge-driver.log (no value: the file is fixed).
@@ -225,15 +226,25 @@
 # person, unless its run started before an APPROVED review of the head or a clean verdict at it,
 # whichever is newer: that run read the PR before the approval, so its job is rerun once per head.
 # One of kind `verdict` the pass sends to a review worker (fix-tries.mjs verdictTry).
-# It NEVER undrafts, and never arms auto-merge (the platform's idea of green is not this one); an
+# It never undrafts a child PR, and never arms auto-merge (the platform's idea of green is not this one); an
 # armed auto-merge on a held PR, or one with feedback outstanding, is disarmed, and so is any armed
-# auto-merge while §4 Merge extra checks names a check (gate.mjs autoMergeHold).
+# auto-merge while §4 Merge extra checks names a check (gate.mjs autoMergeHold). The one PR it may undraft
+# is a feature batch's promotion PR, which it owns: once green with the base gate passed at its head,
+# under §3b "Promotion owner" on and §3 pr-ready (promotion-owner.mjs). Every loop, at most once every
+# 5 minutes, it records the batch's open promotion or epic PR's owner and next step on the queue's
+# promotion, and syncs a feature base that lags past half of §3b "Promotion lag cap (hours)".
 #
-# Refuses to start unless config §3 autopilot-merge AND pr-merge-green are both `yes`, or each is `yes`
-# or `ask` and the user approved merging this batch at Stage 3 (`queue.mjs set-batch approved.merge=true`),
-# or while another merge driver is running. It reads that again before every merge and stops once it no
-# longer holds (a new batch carries no approval). A merge made under the batch's approval is noted in
-# <state>/batch-notes.md. Where nothing grants it, the orchestrator reports green PRs and the user merges.
+# Refuses to start unless the merge class's standing answer lets it (desk-env mergeGrant, standing.mjs):
+# config §3 standing-merge `yes` or `tap`, or, unset, autopilot-merge AND pr-merge-green both `yes`, or
+# each `yes` or `ask` and the user approved merging this batch at Stage 3 (`queue.mjs set-batch
+# approved.merge=true`); or while another merge driver is running. It reads that again before every merge
+# and stops once it no longer holds (a new batch carries no approval). Short of `yes`, a PR merges only
+# at the head and into the target the batch's tap approved (`queue.mjs approve-batch`, recorded as
+# approved.merge { batch, target, heads }); one it does not cover is held and kept in the queue's
+# merge_tap (`queue.mjs tap-merge`), which needs-you shows as one item for the batch, so a head that
+# moved after the tap is asked again. A merge made under the batch's approval is noted in
+# <state>/batch-notes.md, and one under standing-merge `yes` in <state>/taken.jsonl (Taken for you).
+# Where nothing grants it, the orchestrator reports green PRs and the user merges.
 #
 # Environment, for tests and for checking by hand:
 #   MERGE_DRIVER_RELEASE_ONLY=1  one release pass, then exit 0
@@ -324,7 +335,12 @@ for t in $(printf '%s' "$TICKETS" | tr ',\n\t' '   '); do
   is_key "$t" || { echo "FAIL: --tickets entry: $(key_error "$t")" >&2; exit 2; }
   KEY_LIST+=("$t")
 done
-[ "${#KEY_LIST[@]}" -gt 0 ] || [ -n "$BASE_ONLY" ] || { echo "FAIL: --tickets is required and must name at least one ticket" >&2; exit 2; }
+# The loops with no ticket are a base's light loop (--base), and the standing batch's in a sweep
+# (merge-driver-repo.sh covers an empty standing queue): it still merges the PRs a loop takes in beside
+# its tickets, such as the desk PRs no ticket owns, and every loop takes in tickets that join the queue later.
+if [ "${#KEY_LIST[@]}" -eq 0 ] && [ -z "$BASE_ONLY" ] && { [ -z "${MERGE_DRIVER_SWEEP:-}" ] || [ -n "${DESK_BATCH:-}" ]; }; then
+  echo "FAIL: --tickets is required and must name at least one ticket" >&2; exit 2
+fi
 DEP_LIST=()
 for pair in $(printf '%s' "$DEPS" | tr '\n\t' '  '); do
   succ=${pair%%:*}; preds=${pair#*:}
@@ -406,7 +422,8 @@ if ! REQUIRED="$(desk_list required-checks 2>/dev/null)"; then
 fi
 desk_list merge-holds >/dev/null 2>&1 \
   || { echo "FAIL: config §4 Merge holds is not set — run /desk-setup (\`none\` if no path needs a person to merge it). Refusing to guess." >&2; exit 1; }
-RERUN_PERM="$(desk_perm ci-rerun)"
+# config §3 standing-ci-rerun where set, else ci-rerun (standing.mjs).
+RERUN_PERM="$(node "$DESK_ENV_DIR/standing.mjs" perm ci-rerun 2>/dev/null || echo no)"
 UPDATE_PERM="$(desk_perm pr-update-branch)"
 # Unset, ask and no all leave a hold's check unrun: only `yes` lets the driver run it unattended.
 ROUTINE_PERM="$(desk_perm merge-hold-routine)"
@@ -565,7 +582,7 @@ prs(){
   local st="$1"; shift
   local base="${PRS_BASE-$BASE_BRANCH}" any="${PRS_ANY:-}" author="$AUTHOR"
   [ -n "$any" ] && author=""
-  local map raw rc; if [ "$#" -gt 0 ]; then map="$(ticket_map "$@")"; else map="$(ticket_map "${KEY_LIST[@]}")"; fi || return 1
+  local map raw rc; if [ "$#" -gt 0 ]; then map="$(ticket_map "$@")"; else map="$(ticket_map ${KEY_LIST[@]+"${KEY_LIST[@]}"})"; fi || return 1
   # In a sweep, the author's open PRs on every base were read once for all the repo's batches.
   if [ "$st" = open ] && [ -n "$author" ] && [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then raw="$(cat "$MERGE_DRIVER_OPEN_PRS" 2>"$GH_ERR")"; rc=$?
   else
@@ -727,7 +744,7 @@ approval_clear(){ blocked_clear "$1" "approval:"; }
 # KEY_LIST, checked as a --tickets entry is. A refused id is logged once and never retried.
 REFUSED_KEYS=" "
 join_queue_tickets(){
-  local k keys known=" ${KEY_LIST[*]} "
+  local k keys known=" ${KEY_LIST[*]:-} "
   keys=$(node - "$DESK_QUEUE" <<'NODE'
 const fs = require('fs');
 try { for (const k of Object.keys(JSON.parse(fs.readFileSync(process.argv[2], 'utf8')).tickets || {})) console.log(k); }
@@ -885,6 +902,19 @@ lease_free(){ # lease_free <n>
   node "$DESK_RUN_BIN/leases.mjs" release "$MLEASE" --pid "$$" </dev/null >/dev/null 2>&1 || log "#$1 merge lease $MLEASE not released — it lapses at its TTL"
   MLEASE=""
 }
+# Whether the batch's tap approved PR <n> at <sha> into <target> (standing.mjs covers). Where it did not,
+# the PR is kept in the queue's merge_tap at that head (queue.mjs tap-merge), which needs-you shows as one
+# approve-batch item for the batch, and the PR is held this loop.
+tap_covered(){ # tap_covered <n> <sha> <target> <label>
+  local why
+  why=$(node "$DESK_RUN_BIN/standing.mjs" covers "$1" "$2" "$3" 2>&1) && return 0
+  if node "$Q" tap-merge "$1" "$2" "$3" >/dev/null 2>&1; then
+    log "#$1 $4 at ${2:0:9}, HELD for your one tap on this batch's merges: $why (needs-you approve-batch)"
+  else
+    log "#$1 $4 at ${2:0:9}, HELD: $why, and it could not be put to you on the queue — trying again next loop"
+  fi
+  return 1
+}
 # Turn off a PR's armed auto-merge (disarm <n> <its gate JSON>), and say so in the merge log, which
 # releases the hold an `armed` record keeps on it (merge-log.mjs): otherwise nothing would merge it.
 # 1 when GitHub refused to turn it off, so it is still armed: logged here for every caller, and each
@@ -1015,7 +1045,10 @@ stale_approval(){
     ok=""
     if [ -n "$jid" ]; then gh run rerun --job "$jid" --repo "$REPO" >/dev/null 2>&1 && ok=1
     elif [ -n "$rid" ]; then gh run rerun "$rid" --repo "$REPO" --failed >/dev/null 2>&1 && ok=1; fi
-    if [ -n "$ok" ]; then STALE="$STALE$name"$'\n'; else log "#$1 rerun of \"$name\" refused"; fi
+    if [ -n "$ok" ]; then
+      STALE="$STALE$name"$'\n'
+      node "$DESK_RUN_BIN/standing.mjs" taken ci-rerun "reran \"$name\" on #$1 at ${2:0:9}" --pr "$1" >/dev/null 2>&1 || true
+    else log "#$1 rerun of \"$name\" refused"; fi
   done <<EOF_STALE
 $reds
 EOF_STALE
@@ -1353,6 +1386,22 @@ EOF_EPIC
   esac
 }
 
+# The batch's open promotion or epic PR gets one owner record and next step on the queue's promotion,
+# and a feature batch's promotion PR, which this driver owns, has its steps taken: its base synced once
+# it lags past half of §3b "Promotion lag cap (hours)", and it is taken out of draft once green with the
+# base gate passed at its head (promotion-owner.mjs, under §3b "Promotion owner"). Looked at once every
+# PROMOTION_OWNER_SECS at most, since it reads the PR and fetches.
+PROMOTION_OWNER_SECS="${MERGE_DRIVER_PROMOTION_SECS:-300}"
+promotion_owner(){
+  local stamp="$SD/promotion-owner-at" now line
+  now=$(date +%s)
+  [ "$now" -ge $(( $(cat "$stamp" 2>/dev/null || echo 0) + PROMOTION_OWNER_SECS )) ] || return 0
+  echo "$now" > "$stamp"
+  while IFS= read -r line; do [ -n "$line" ] && log "$line"; done <<EOF_OWNER
+$(DESK_QUEUE="$DESK_QUEUE" DESK_STATE="$DESK_STATE" DESK_GH_REPO="$REPO" DESK_REPO_ROOT="$DESK_REPO_ROOT" node "$DESK_RUN_BIN/promotion-owner.mjs" drive 2>&1)
+EOF_OWNER
+}
+
 # The desk PRs no ticket owns that the pass recorded on the queue (pass/ticketless-prs.mjs), read against
 # the open PRs into the base: each one with desk's fence, out of draft, -> `<n>\t-\tticketless` to try.
 # One with no fence is listed only. One no longer open into the base is the next pass's to drop. It runs
@@ -1399,11 +1448,12 @@ base_prs(){
   printf '%s' "$raw" > "$SD/open-prs.json" || { echo 1 > "$SD/light-unread"; return 0; }
   # With each PR's head and checks, so an unchanged one reuses its verdict (pr_state).
   printf '%s' "$raw" > "$LIST_RAW" 2>/dev/null || true
-  rec=$(node --input-type=module - "$DESK_RUN_BIN" "$SD/open-prs.json" "$AUTHOR" "$BASE_BRANCH" "$DESK_DEFAULT_BRANCH" <<'NODE'
+  rec=$(node --input-type=module - "$DESK_RUN_BIN" "$SD/open-prs.json" "$AUTHOR" "$BASE_BRANCH" "$DESK_DEFAULT_BRANCH" \
+      "${MERGE_DRIVER_STANDING_LOOP:-}" "$DESK_QUEUE" <<'NODE'
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-const [bin, file, handle, base, home] = process.argv.slice(2);
+const [bin, file, handle, base, home, standingLoop, standingQueue] = process.argv.slice(2);
 const at = (f) => import(pathToFileURL(join(bin, f)).href);
 const { ticketlessPrs, repoOwners } = await at('pass/ticketless-prs.mjs');
 const { listBatches } = await at('batches.mjs');
@@ -1412,7 +1462,16 @@ const { tickets, heads, unread } = repoOwners(listBatches().filter((b) => exists
 // A queue that cannot be read hides which PRs its tickets own, so nothing here is judged unowned.
 if (unread.length) { console.error(`the queue ${unread.join(', ')} cannot be read, so which PRs its tickets own is unknown`); process.exit(3); }
 const prs = JSON.parse(readFileSync(file, 'utf8') || '[]');
-for (const p of ticketlessPrs({ prs, tickets, heads, handle, base })) console.log(`${p.pr}\t${p.fence === false ? 'no' : 'yes'}`);
+// An empty standing batch on this base runs its own loop this sweep too (merge-driver-repo.sh), which tries
+// the PRs its queue records as unowned: those are left to it, so no PR is tried twice in one sweep.
+let theirs = new Set();
+if (standingLoop) {
+  const q = readQueue(standingQueue);
+  if ((typeof q.base === 'string' && q.base.trim() ? q.base.trim() : home) === base) {
+    theirs = new Set((q.ticketless_prs ?? []).filter((p) => p?.pr != null).map((p) => String(p.pr)));
+  }
+}
+for (const p of ticketlessPrs({ prs, tickets, heads, handle, base })) if (!theirs.has(String(p.pr))) console.log(`${p.pr}\t${p.fence === false ? 'no' : 'yes'}`);
 NODE
 ) || { log "could not judge the PRs into $BASE_BRANCH" >&2; echo 1 > "$SD/light-unread"; return 0; }
   try_unowned "$rec" "$raw" "it is into $BASE_BRANCH, which no live batch owns," "into $BASE_BRANCH, which no live batch owns"
@@ -1447,8 +1506,10 @@ dependabot_prs(){
   row=$(dependabot_row)
   # At none no Dependabot PR is tried, so no ask the driver raised still stands.
   if [ "$row" = none ]; then dependabot_drop_asks "  "; return 0; fi
-  raw=$(gh pr list --repo "$REPO" --state open --author app/dependabot --base "$BASE_BRANCH" --limit 100 \
-      --json "number,title,isDraft,baseRefName,$PR_STATE_FIELDS" 2>/dev/null) || return 0
+  # Every author's PRs into the base, filtered to Dependabot's here: --author is a GitHub search
+  # (by_author). gh names a GitHub App's PR author app/<its slug>.
+  raw=$(gh pr list --repo "$REPO" --state open --base "$BASE_BRANCH" --limit "$PR_LIST_LIMIT" \
+      --json "number,title,isDraft,baseRefName,author,$PR_STATE_FIELDS" 2>/dev/null | by_author app/dependabot "$PR_LIST_LIMIT") || return 0
   # With each PR's state, so an unchanged one reuses its verdict (pr_state).
   printf '%s' "$raw" > "$LIST_DEPENDABOT" 2>/dev/null || true
   lines=$(printf '%s' "$raw" | node "$DEPENDABOT" list "$row" 2>/dev/null) || return 0
@@ -2089,6 +2150,9 @@ EOF_RESOLVE
     log "#$n $label at ${sha:0:9}, HELD: no ticket owns it, and desk may merge it only by the batch's Stage 3 approval (${grant#*"$TAB"}), which covers the batch's own PRs — a person merges it"
     return 1
   fi
+  # Under the batch's tap (standing.mjs), only at the head and into the target the person approved: any
+  # other waits in the queue's merge_tap, which needs-you shows as one item for the batch.
+  if [ "${grant%%"$TAB"*}" = batch ] && ! tap_covered "$n" "$sha" "$want" "$label"; then disarm "$n" "$g"; next_release "$n"; return 1; fi
   if [ -n "$DEPENDABOT_PR" ] && [ "$want" = "$(printf '%s' "$g" | jq -r '.defaultBranch // empty')" ] && [ "$(prod_row)" != no ] \
     && ! dependabot_tap "$n" "$sha" "$(printf '%s' "$g" | jq -r '.title // ""')" "$bump"; then
     disarm "$n" "$g"; next_release "$n"; return 1
@@ -2132,8 +2196,9 @@ EOF_RESOLVE
   fi
   # Already merged on GitHub since the gate read it: someone else merged it, so the merge log names them
   # as GitHub does (`github <login>`, `unknown` where it names none) at the head GitHub merged, and
-  # nothing is merged here (merge-log.mjs outside). Unmerged or unread, it merges as before.
-  if outside=$(${mcall[@]+"${mcall[@]}"} node "$DESK_RUN_BIN/merge-log.mjs" outside "$n" "$sha" ${key:+--ticket "$key"} --repo "$REPO" 2>/dev/null); then
+  # nothing is merged here (merge-log.mjs outside). Unmerged or unread, it merges as before. It is the
+  # merge's one confirming read, so the gh wrapper sends it whatever the budget (DESK_GH_CONFIRM).
+  if outside=$(${mcall[@]+"${mcall[@]}"} env DESK_GH_CONFIRM=1 node "$DESK_RUN_BIN/merge-log.mjs" outside "$n" "$sha" ${key:+--ticket "$key"} --repo "$REPO" 2>/dev/null); then
     lease_free "$n"; unit_done 0; rm -f "$SD/green-$n"
     log "#$n $outside — not merged by this driver"
     return 1
@@ -2161,6 +2226,8 @@ EOF_RESOLVE
       [ -f "$DESK_STATE/batch-notes.md" ] || printf '# Batch notes\n\n' > "$DESK_STATE/batch-notes.md"
       printf -- '- [%s] merged #%s at %s: %s\n' "${key:-no ticket}" "$n" "$sha" "${grant#*"$TAB"}" >> "$DESK_STATE/batch-notes.md"
     fi
+    # Under config §3 standing-merge yes, listed under Taken for you (standing.mjs).
+    node "$DESK_RUN_BIN/standing.mjs" taken merge "merged #$n at ${sha:0:9} into $want" ${key:+--ticket "$key"} --pr "$n" >/dev/null 2>&1 || true
     # The merge time on the ticket, and its line in the eta history (the epic PR's on the queue's
     # promotion, which releases what waits on the epic). A failure here never undoes the merge.
     # A child merged into a batch base is not on the default branch until its promotion PR merges.
@@ -2209,7 +2276,7 @@ EOF_RESOLVE
 
 if [ -n "$BASE_ONLY" ]; then
   [ -z "$SWEEP_FIRST" ] || log "merge driver up: repo=$REPO base=$BASE_BRANCH author=$AUTHOR light loop: no live batch owns this base, so desk-fenced PRs into it merge under the standing batch's grant (merge-by=$GRANT_BY) and the rest are listed only"
-elif [ -z "${MERGE_DRIVER_SWEEP:-}" ] || [ -n "$SWEEP_FIRST" ]; then log "merge driver up: repo=$REPO base=$BASE_BRANCH author=$AUTHOR tickets=[${KEY_LIST[*]}] deps=[${DEP_LIST[*]:-none}] method=$MERGE_METHOD merge-by=$GRANT_BY required=[$(printf '%s' "$REQUIRED" | paste -sd ',' -)] ci-rerun=$RERUN_PERM update-branch=$UPDATE_PERM feedback-first=$FEEDBACK_RAW flaky=[$(printf '%s' "$FLAKY" | cut -f1 | paste -sd ',' -)] state=[$(printf '%s' "$STATE_CHECKS" | cut -f1 | paste -sd ',' -)]"; fi
+elif [ -z "${MERGE_DRIVER_SWEEP:-}" ] || [ -n "$SWEEP_FIRST" ]; then log "merge driver up: repo=$REPO base=$BASE_BRANCH author=$AUTHOR tickets=[${KEY_LIST[*]:-}] deps=[${DEP_LIST[*]:-none}] method=$MERGE_METHOD merge-by=$GRANT_BY required=[$(printf '%s' "$REQUIRED" | paste -sd ',' -)] ci-rerun=$RERUN_PERM update-branch=$UPDATE_PERM feedback-first=$FEEDBACK_RAW flaky=[$(printf '%s' "$FLAKY" | cut -f1 | paste -sd ',' -)] state=[$(printf '%s' "$STATE_CHECKS" | cut -f1 | paste -sd ',' -)]"; fi
 # One release pass and out: for tests, and for checking by hand what would be released now.
 if [ -n "${MERGE_DRIVER_RELEASE_ONLY:-}" ]; then release_chain </dev/null; exit 0; fi
 # pause <secs> [<one-loop exit code>]: the wait between loops (merge-driver-lib.sh pause_for), or the
@@ -2284,6 +2351,7 @@ while true; do
   ready=$(printf '%s\n' "$list" | awk -F'\t' '$2 == "false" { print $1 "\t" $3 "\t-" }')
   epic=""; [ -n "$BASE_ONLY" ] || epic=$(epic_pr </dev/null)
   [ -n "$epic" ] && ready="${ready:+$ready$'\n'}$epic"
+  promotion_owner </dev/null
   # A desk PR no ticket owns is tried after the batch's own, and never twice where a ticket's key matched it.
   if [ -n "$BASE_ONLY" ]; then ticketless=$(base_prs </dev/null)
   else ticketless=$(ticketless_prs </dev/null | awk -F'\t' -v have=" $(printf '%s\n' "$list" | cut -f1 | paste -sd' ' -) " 'index(have, " " $1 " ") == 0'); fi
@@ -2330,7 +2398,7 @@ while true; do
   fi
   idle_reset; outcome 11
 
-  # A missing self-hosted runner any batch's health check recorded in the repo's runner.json (health.mjs
+  # A missing self-hosted runner any batch's health check recorded in the repo's runner.json (run-lists.mjs
   # runnerFile) pauses every merge here until a later check finds one online, or its last good read is
   # 30 minutes old (RUNNER_HOLD_MS).
   # The repo's state folder is the exits folder's parent (desk-env exitsDir, built on repoStateOf), so

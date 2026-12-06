@@ -14,7 +14,7 @@ export const touch = (slug, number, { root = S.mirrorRoot(), now = Date.now(), w
 
 // Why the daemon cannot serve a request before `deadline` (ms), or null when it may.
 function unservable(slug, { root, now, deadline, live }) {
-  const down = S.daemonDown(S.readMirror(root), { now, live });
+  const down = S.mirrorDown({ root, now, live });
   if (down) return down;
   if (!S.readRepo(slug, root)) return `the mirror does not keep ${slug}`;
   const resume = S.bucketResume(S.readBuckets(root)[S.repoBucket(slug, 'graphql', root)]);
@@ -29,7 +29,7 @@ function unservable(slug, { root, now, deadline, live }) {
 function checkTimeout(timeoutMs) {
   if (!Number.isFinite(timeoutMs) || timeoutMs < 0) throw new RangeError(`timeoutMs must be a number of milliseconds, 0 or more: ${timeoutMs}`);
 }
-async function served(slug, number, at, { root, timeoutMs, clock, live, poll }) {
+async function served(slug, number, at, { root, timeoutMs, clock, live, poll, display = false }) {
   const deadline = clock() + timeoutMs;
   for (;;) {
     const now = clock(), got = S.storedPr(slug, number, root);
@@ -40,16 +40,17 @@ async function served(slug, number, at, { root, timeoutMs, clock, live, poll }) 
       return { ...(r ?? { value: null, fetched_at: null, source: null, age_s: null, fingerprint: null }), stale: true, why: cannot, refreshed: false };
     }
     // A request the daemon dropped for an older copy (a race with a newer ask) is asked again.
-    if (!S.readRequest(slug, number, root)) S.writeRequest(slug, number, { at, why: 'asked again' }, root);
+    if (!S.readRequest(slug, number, root)) S.writeRequest(slug, number, { at, why: 'asked again', display }, root);
     await pause(Math.min(poll, Math.max(0, deadline - now)));
   }
 }
 
 // Asks the mirror for a copy of PR `number` fetched now or later, and waits for it (see served).
-export function refresh(slug, number, { root = S.mirrorRoot(), timeoutMs = 60 * 1000, clock = Date.now, live = alive, poll = 250, why = 'a refresh' } = {}) {
+// `display`: asked only to show the PR, so the daemon defers it while the bucket is below the reserve.
+export function refresh(slug, number, { root = S.mirrorRoot(), timeoutMs = 60 * 1000, clock = Date.now, live = alive, poll = 250, why = 'a refresh', display = false } = {}) {
   checkTimeout(timeoutMs);
-  const { at } = S.writeRequest(slug, number, { at: iso(clock()), why }, root);
-  return served(slug, number, at, { root, timeoutMs, clock, live, poll });
+  const { at } = S.writeRequest(slug, number, { at: iso(clock()), why, display }, root);
+  return served(slug, number, at, { root, timeoutMs, clock, live, poll, display });
 }
 
 // Reads PR `number` from the mirror, fetching it when the store cannot answer: one outside the open

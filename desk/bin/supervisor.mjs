@@ -35,8 +35,9 @@
 //     (question-arms.mjs), an idle tick included;
 //   - once every batch has run, starts the repo's one merge driver (merge-driver.sh --all-batches) when a
 //     batch's pass left tickets to merge (where §3 autopilot-merge and pr-merge-green are both `yes`, or
-//     the batch's `approved.merge` is true where they are `yes` or `ask`: the driver reads it itself)
-//     and no driver holds the repo's lock, the standing batch's <state>/merge-driver/repo.lock.d (a batch's
+//     the batch's `approved.merge` is true where they are `yes` or `ask`: the driver reads it itself),
+//     or, under §3's own grant, the standing batch has a desk PR no ticket owns or §4 Dependabot merge
+//     admits a bump, with or without tickets, and no driver holds the repo's lock, the standing batch's <state>/merge-driver/repo.lock.d (a batch's
 //     own <state>/merge-driver.lock.d is a session's driver of that batch, which it leaves), its output in that batch's
 //     <state>/merge-driver.log. A running driver logs nothing; once the one it started has stopped, the
 //     next tick logs why from that log (and keeps it in the standing batch's supervisor.json), and after
@@ -116,6 +117,7 @@ import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting } from './
 import { admitCandidatesOn, slotCandidatesOn, CANDIDATES_EVERY_MS } from './candidates.mjs';
 import { actOnPlan } from './epic-plan.mjs';
 import { readCloseouts } from './closeout.mjs';
+import { admits } from './dependabot.mjs';
 import { postMergeDue } from './post-merge.mjs';
 import {
   STANDING_ROW,
@@ -132,7 +134,7 @@ import { readInstalled, oldCode, lockVersion, plistPath, unitDir, unitPath, read
 import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, platform, runBySetting } from './run-by.mjs';
 import { notify as show } from './notify.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
-import { lastBeat, writeBeat, dueTick, loopFrom } from './borrow.mjs';
+import { lastBeat, writeBeat, dueTick, loopFrom, PASS_LIMIT_ENV } from './borrow.mjs';
 import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
 import { due as findingsDue } from './findings-log.mjs';
@@ -141,8 +143,11 @@ import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, prune
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_INTERVAL = DEFAULT_PASS_INTERVAL_S;
 const MIN_INTERVAL = 60;
-// A pass takes seconds; one still going after this is hung, and launchd or systemd starts no tick while one runs.
-const PASS_TIMEOUT_MS = 10 * 60 * 1000;
+// A pass still going after this is hung, and launchd or systemd starts no tick while one runs. A pass
+// can take many minutes: it starts workers one after another, each a minute and more (spawn-worker.sh's
+// preflight). The pass is given this limit (DESK_PASS_LIMIT_MS) and starts nothing that can wait past its
+// soft deadline (pass/soft-deadline.mjs), so it reaches its verdict inside it.
+const PASS_TIMEOUT_MS = 20 * 60 * 1000;
 // What an install passes on to the agent: the location roots, so the tick reads the same config and
 // scripts, and the config check's switch.
 const PASS_ON = ['DESK_HOME', 'DESK_CONFIG_ROOT', 'DESK_CONFIG_PREFLIGHT'];
@@ -399,16 +404,30 @@ function toMerge(q) {
   return rows.filter((t) => t.state === 'done' && t.result?.pr != null && prOpen(t.result.pr)).map((t) => t.key);
 }
 // The desk PRs no ticket owns (the pass's ticketless_prs) the merge driver may merge: fenced and still
-// open, and only under §3's own grant, never a batch's Stage 3 approval (merge-driver.sh try_pr). A batch
-// with no tickets left is one the driver's sweep skips (merge-driver-repo.sh), so it wants none.
+// open, and only under §3's own grant, never a batch's Stage 3 approval (merge-driver.sh try_pr). A named
+// batch with no tickets left is one the driver's sweep skips (merge-driver-repo.sh), so it wants none; the
+// standing batch is swept with none.
 // Whether a base no live batch owns still has the handle's PRs waiting on the driver's light loop, as its
 // last sweep kept them (merge-driver-repo.sh), under §3's own grant: no queue records those PRs, so
 // after a reboot nothing else would start the driver for them.
 const lightWaiting = (state) => {
   try { return readFileSync(join(state, 'merge-driver', 'light-bases'), 'utf8').trim() !== '' && E.mergeGrant().by === 'config'; } catch { return false; }
 };
-const ticketlessToMerge = (q) => (E.mergeGrant(q).by !== 'config' || !Array.isArray(q.ticketless_prs) || !Object.keys(q.tickets ?? {}).length ? []
+const ticketlessToMerge = (q, standing = !E.batchName()) => (E.mergeGrant(q).by !== 'config' || !Array.isArray(q.ticketless_prs)
+  || (!standing && !Object.keys(q.tickets ?? {}).length) ? []
   : q.ticketless_prs.filter((p) => p?.pr != null && p.fence !== false && prOpen(p.pr)).map((p) => `#${p.pr}`));
+// Whether the standing batch wants the driver whatever its tickets: handed over under §3's own grant,
+// with a desk PR no ticket owns to merge, or §4 Dependabot merge admitting a bump, since only the
+// standing batch's loop lists Dependabot PRs (merge-driver.sh dependabot_prs). Read every tick, as an
+// idle batch runs no pass: after a reboot nothing else would start the driver for them.
+function standingWantsDriver(batches) {
+  const b = batches.find((x) => !x.name);
+  let q;
+  try { q = b && readQueue(b.queue); } catch { return false; }
+  if (!q || q.supervised !== true || E.mergeGrant(q).by !== 'config') return false;
+  if (ticketlessToMerge(q, true).length) return true;
+  try { return admits(E.configValue('dependabot-merge'), 'patch'); } catch { return false; }
+}
 
 // What a pass's verdict says needs the person, one item per ticket or entry, as pass.mjs's NOTIFY
 // line names them. An idle batch can still carry parked and failed tickets, named before the finish.
@@ -444,11 +463,11 @@ function tick() {
   const child = spawn(process.execPath, [join(HERE, 'supervisor.mjs'), 'tick', '--foreground'], { cwd: process.cwd(), env: process.env, detached: true, stdio: 'inherit' });
   child.unref();
 }
-// A foreground tick, however it was started, runs gh through the GitHub call log's wrapper where the
-// machine profile turns it on, and so does everything it starts (passes, the merge driver), each
-// logged with the background role unless it sets its own (gh-calls.mjs).
+// A foreground tick, however it was started, runs gh through desk's gh wrapper, and so does everything
+// it starts (passes, the merge driver), each logged with the background role unless it sets its own
+// where the machine profile turns the GitHub call log on (gh-calls.mjs).
 function backgroundGh() {
-  process.env.PATH = ghCallPath(process.env.PATH, E.machineBehaviour);
+  process.env.PATH = ghCallPath(process.env.PATH);
   process.env.DESK_GH_ROLE ||= 'background';
 }
 
@@ -606,7 +625,9 @@ function intervalRound(named) {
   if (!named) enterBatch(null);
   // What pushes admitted since the last tick goes in this tick's report with intake's own lines. Push
   // leaves them in the state folder it ran in, which a tick pinned to a batch shares with it.
-  const intake = [...takePushed(E.stateDir()), ...runIntake()];
+  // Phase gates before intake, so a ticket a gate labels this tick is admitted in the same tick.
+  const intake = [...takePushed(E.stateDir()), ...(named ? [] : runGates()), ...runIntake()];
+  intake.push(...expeditedHanded(E.stateDir()));
   templateCheck(batches[0].state);
   spendCheck(batches[0].state);
   batches.forEach((b, i) => {
@@ -1020,6 +1041,16 @@ function runIntake() {
   }
 }
 
+// Phase gates (phase-gate.mjs step), under config §3b gate-advance: the lines for the report. It reads
+// only files until a gate is decided, when it reads and labels the admit list's tickets in Jira.
+const GATES_TIMEOUT_MS = 15 * 60 * 1000;
+function runGates() {
+  const r = spawnSync(process.execPath, [join(HERE, 'phase-gate.mjs'), 'step', '--json'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: GATES_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
+  try { return JSON.parse(String(r.stdout ?? '').trim()).lines ?? []; } catch {
+    return [`gates: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`];
+  }
+}
+
 // An idle batch runs no pass, but its parked questions still go out at each check-in: the tick runs
 // the check-in alone and pushes what it returns, once per key, as a pass's push would be.
 // An idle tick runs no pass, so it refreshes the batch's heartbeat itself (pass.mjs writes it on a
@@ -1090,6 +1121,30 @@ function idleUnblock(state, log, stamp) {
   if (sent) writeRepoKeys(state, UNBLOCK_PUSHED, [...had, p.key].slice(-UNBLOCK_KEEP));
 }
 
+// An expedited ticket (config §3b Expedite label) that intake or a push handed to the digest is pushed
+// at once, naming it, its summary and why, and is still listed by the next digest. Its key is the
+// ticket's, recorded for the repo in <repo state>/expedite-pushed.json once sent, so a later run handing
+// it on again sends nothing. That record keeps a key while intake's register still hands its ticket on,
+// however many there are: once-pushed.json keeps only its newest ONCE_KEEP keys, and a key it dropped
+// for a ticket still handed on would be sent again. -> the lines for the tick's report.
+const EXPEDITE_PUSHED = 'expedite-pushed.json';
+function expeditedHanded(state) {
+  const items = handedByIntake(state).filter((h) => h.expedited);
+  if (!items.length) return [];
+  const slug = E.repoSlug();
+  const pushes = items.map((h) => ({
+    key: `expedited:${slug}:${h.ticket}`,
+    text: `${h.ticket}${h.summary ? ` "${h.summary}"` : ''} is expedited but cannot run unattended, so it was handed to the digest: ${h.text}`,
+  }));
+  const live = new Set(pushes.map((p) => p.key));
+  const had = readRepoKeys(state, EXPEDITE_PUSHED).filter((k) => live.has(k));
+  const fresh = pushes.filter((p) => !had.includes(p.key));
+  if (!fresh.length) return [];
+  const { sent, line } = pushFresh(state, { notified: had }, fresh, (ps) => ps.map((p) => p.key.split(':').pop()).join(', '), 'tick');
+  if (sent) writeRepoKeys(state, EXPEDITE_PUSHED, [...had, ...fresh.map((p) => p.key)]);
+  return line ? [`intake: ${line}`] : [];
+}
+
 // Sends one push unless its key went out already, and records the key once it has.
 function pushOnce(state, s, log, stamp, what, p) {
   if (!p?.key || !p.text || s.notified.includes(p.key)) return;
@@ -1132,6 +1187,8 @@ function runPass(state, q, s, log, stamp, intake = []) {
   // The pass reads its time from it, so a read it records is at most the interval before the pass the
   // idle recheck starts (pass/parks.mjs decideOutsideHolds), however long each pass took to reach it.
   env.DESK_PASS_AT = startedAt;
+  // The limit the pass is killed at below, from which it works out its soft deadline (pass/soft-deadline.mjs).
+  env[PASS_LIMIT_ENV] = String(PASS_TIMEOUT_MS);
   // Before this batch's quiet pass is due (an exit woke the tick), pass.mjs --woken counts none.
   const passStart = Date.parse(startedAt);
   const woken = passStart - countedAt(state) < countDueMs();
@@ -1224,16 +1281,16 @@ function driverRound(batches) {
     if (lines.length) logTo(state)([`== ${stamp()} merge driver`, ...lines]);
     return;
   }
-  try { lines.push(...watchOrStart(state)); } finally { dropLock(state); }
+  try { lines.push(...watchOrStart(state, batches)); } finally { dropLock(state); }
   if (lines.length) logTo(state)([`== ${stamp()} merge driver`, ...lines]);
 }
-function watchOrStart(state) {
+function watchOrStart(state, batches) {
   const s = readState(state);
   const lines = [];
   const was = JSON.stringify(s.driver ?? null);
   const holder = driverHolder(state, E.REPO_DRIVER_LOCK);
   lines.push(...watchDriver(state, s, holder));
-  if (driverWanted && !holder) {
+  if (!holder && (driverWanted || standingWantsDriver(batches))) {
     // The driver takes in every batch's queue tickets and holds (held_by) on each sweep by itself. Its
     // output goes to its log from the first line, so what it says before it takes --log is kept too.
     const env = { ...process.env };

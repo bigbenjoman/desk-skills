@@ -3,12 +3,12 @@
 // covers: desk/bin/leases.mjs desk/bin/dir-lock.mjs skills/desk-pr/SKILL.md skills/desk-pr/references/opening.md skills/desk-autopilot/references/worker-contract-stage-5.md skills/desk-autopilot/references/merging.md
 // The real CLI against a scratch lease directory, with real child processes as owners. A reused pid is
 // a live owner whose recorded start time is a fixture, and a lease's age is set by rewriting its times.
-// Every kind is on unless a case says otherwise (with no lease-kinds row, every kind is shadow).
+// Every kind is on unless a case says otherwise (with no lease-kinds row, every kind is on: DS-919).
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { advanceRequests, capacities, claudeAncestor, dropRequests, kindMode, leaseCli, listRow, poolOf, release, releasePreviews, resumableRequests, sampleLoad, slotPools, tryAcquire, waitFields } from '../desk/bin/leases.mjs';
+import { advanceRequests, capacities, claudeAncestor, dropRequests, kindMode, leaseCli, listRow, olderWaiters, poolOf, release, releasePreviews, resumableRequests, sampleLoad, slotPools, tryAcquire, waitFields } from '../desk/bin/leases.mjs';
 import { decidePrStatus } from '../desk/bin/pass/pr-status.mjs';
 import { latestPerCheck, normaliseRollup } from '../desk/bin/gate.mjs';
 import { previewLabel, psRows } from '../desk/bin/desk-env.mjs';
@@ -35,7 +35,8 @@ const ALL_ON = 'port=on slot=on preview-build=on merge=on mem=on';
 const ON = machineWith({ 'lease-kinds': ALL_ON });
 const NO_MACHINE = join(S, 'no-machine.md');
 const env = (extra = {}) => {
-  const e = { ...process.env, HOME: S, DESK_MACHINE: ON, DESK_CONFIG: join(S, 'none.md'), ...extra };
+  // A scratch lock directory, so no real lock wrapper waiting on this machine turns the slot kind to shadow.
+  const e = { ...process.env, HOME: S, DESK_MACHINE: ON, DESK_CONFIG: join(S, 'none.md'), DESK_LOCK_DIR: join(S, 'locks'), ...extra };
   delete e.DESK_TEST_LOCK_SLOTS;
   return { ...e, ...extra };
 };
@@ -216,7 +217,7 @@ try {
   {
     const d = fresh(); const a = owner();
     const k = cli(d, ['acquire', 'socket', '4101', '--ttl', '900', '--pid', String(a.pid)]);
-    t('AC11: an unknown kind exits 2, named', `${k.code} ${k.err.split('\n')[0]}`, '2 desk-env lease: unknown lease kind "socket": want one of port, slot, preview-build, merge, mem');
+    t('AC11: an unknown kind exits 2, named', `${k.code} ${k.err.split('\n')[0]}`, '2 desk-env lease: unknown lease kind "socket": want one of port, slot, preview-build, merge, mem, prod');
     const ttl = cli(d, ['acquire', 'port', '4101', '--pid', String(a.pid)]);
     t('AC11: no TTL exits 2, named', `${ttl.code} ${ttl.err.split('\n')[0]}`, '2 desk-env lease: acquire needs --ttl <seconds>');
     t('AC11: nothing was taken', existsSync(join(d, 'leases.json')), false);
@@ -293,16 +294,64 @@ try {
   };
   const SHADOW_PORT = machineWith({ 'lease-kinds': 'port=shadow' });
 
-  // AC1: with no lease-kinds row, every kind is shadow.
+  // DS-919 AC1: with no lease-kinds row, every kind is on.
   {
     const d = fresh();
     const r = cli(d, ['mode'], { DESK_MACHINE: NO_MACHINE });
-    t('DS-908 AC1: every kind reads as shadow', r.out.split('\n'), ['port\tshadow', 'slot\tshadow', 'preview-build\tshadow', 'merge\tshadow', 'mem\tshadow']);
-    t('DS-908 AC1: one kind asked alone', cli(d, ['mode', 'merge'], { DESK_MACHINE: NO_MACHINE }).out, 'shadow');
-    t('DS-908 AC1: and in-process', kindMode('mem', { machineValue: () => null }).mode, 'shadow');
+    t('DS-919 AC1: with no lease-kinds row every kind reads as on', r.out.split('\n'), ['port\ton', 'slot\ton', 'preview-build\ton', 'merge\ton', 'mem\ton']);
+    t('DS-919 AC1: and nothing is named wrong', r.err, '');
+    t('DS-919 AC1: one kind asked alone', cli(d, ['mode', 'merge'], { DESK_MACHINE: NO_MACHINE }).out, 'on');
+    t('DS-919 AC1: and in-process, for every kind', ['port', 'slot', 'preview-build', 'merge', 'mem'].map((k) => kindMode(k, { machineValue: () => null }).mode), ['on', 'on', 'on', 'on', 'on']);
     const a = owner(); const b = owner();
     cli(d, ['acquire', 'port', '4130', '--ttl', '900', '--pid', String(a.pid)], { DESK_MACHINE: NO_MACHINE });
-    t('DS-908 AC1: so a second holder is granted', cli(d, ['acquire', 'port', '4130', '--ttl', '900', '--pid', String(b.pid)], { DESK_MACHINE: NO_MACHINE }).code, 0);
+    t('DS-919 AC1: so a second holder is refused', cli(d, ['acquire', 'port', '4130', '--ttl', '900', '--pid', String(b.pid)], { DESK_MACHINE: NO_MACHINE }).code, 3);
+  }
+
+  // DS-919 AC2: a row setting merge to shadow leaves merge in shadow and every other kind on.
+  {
+    const d = fresh();
+    const r = cli(d, ['mode'], { DESK_MACHINE: machineWith({ 'lease-kinds': 'merge=shadow' }) });
+    t('DS-919 AC2: merge reads as shadow, every other kind as on', r.out.split('\n'), ['port\ton', 'slot\ton', 'preview-build\ton', 'merge\tshadow', 'mem\ton']);
+    t('DS-919 AC2: and the merge driver\'s own read of it', kindMode('merge', { machineValue: () => 'merge=shadow' }).mode, 'shadow');
+  }
+
+  // DS-919 AC5: while the slot kind is on only by default, a lock wrapper of an older release waiting
+  // on the lock files (its waiting marker carries no .lease tag) keeps it in shadow, named with its pid.
+  {
+    const locks = join(S, `locks-${n++}`); const wdir = join(locks, 'desk-test.waiting');
+    mkdirSync(wdir, { recursive: true });
+    const old = owner(); const mine = owner();
+    writeFileSync(join(wdir, String(old.pid)), '');
+    writeFileSync(join(wdir, `${mine.pid}.lease`), ''); writeFileSync(join(wdir, String(mine.pid)), '');
+    const envOf = (raw) => ({ machineValue: () => raw, lockDir: () => locks });
+    const releaseOf = (pid) => (pid === old.pid ? 'a1b2c3d' : null);
+    const older = olderWaiters({ dir: locks, releaseOf });
+    t('DS-919 AC5: the untagged waiter is named with its release and pid, the tagged one is not', older, [{ pid: old.pid, release: 'a1b2c3d' }]);
+    // A run of this release granted while the markers are read takes its marker out, then its tag.
+    const leaving = owner();
+    writeFileSync(join(wdir, `${leaving.pid}.lease`), ''); writeFileSync(join(wdir, String(leaving.pid)), '');
+    const granting = (pid) => {
+      if (pid === leaving.pid) for (const f of [String(pid), `${pid}.lease`]) rmSync(join(wdir, f), { force: true });
+      return true;
+    };
+    t('DS-919 AC5: a run of this release leaving the queue as it is read is never named older', olderWaiters({ dir: locks, isAlive: granting, releaseOf }).map((w) => w.pid), [old.pid]);
+    leaving.kill(); await exited(leaving);
+    const m = kindMode('slot', envOf(null), { waiters: older });
+    t('DS-919 AC5: the slot kind stays in shadow while it waits', m.mode, 'shadow');
+    t('DS-919 AC5: and the problem names that release and its pid', m.problem, `\`lease-kinds\` leaves slot on by default, but a lock wrapper waits on the lock files alone (release a1b2c3d, pid ${old.pid}): slot stays in shadow until it is gone`);
+    t('DS-919 AC5: the profile check says the same', profileProblems({ sizing: {} }, { olderWaiters: older }), [m.problem]);
+    t('DS-919 AC5: read from the lock directory in-process too', kindMode('slot', envOf('port=on')).mode, 'shadow');
+    t('DS-919 AC5: every other kind stays on', kindMode('port', envOf(null)).mode, 'on');
+    t('DS-919 AC5: a row that sets slot on itself is not overridden', kindMode('slot', envOf('slot=on')).mode, 'on');
+    t('DS-919 AC5: nor is the profile check', profileProblems({ sizing: { 'lease-kinds': { value: 'slot=on' } } }, { olderWaiters: older }), []);
+    const r = cli(fresh(), ['mode', 'slot'], { DESK_MACHINE: NO_MACHINE, DESK_LOCK_DIR: locks });
+    t('DS-919 AC5: desk-env lease mode slot reads shadow and says why', `${r.out} | ${r.err.includes(`pid ${old.pid}`)}`, 'shadow | true');
+    old.kill(); await exited(old);
+    t('DS-919 AC5: once it has gone the slot kind is on', kindMode('slot', envOf(null)).mode, 'on');
+    t('DS-919 AC5: and its marker is cleared', readdirSync(wdir).sort(), [String(mine.pid), `${mine.pid}.lease`].sort());
+    mine.kill(); await exited(mine);
+    olderWaiters({ dir: locks });
+    t('DS-919 AC5: a tag whose waiter exited is cleared with its marker', readdirSync(wdir), []);
   }
 
   // AC2: in shadow a second holder is granted, and the log records the would-refuse naming both.
@@ -504,15 +553,20 @@ try {
     t('a reset of a store that reads is refused', cli(d, ['reset', '--reason', 'again']).code, 3);
   }
 
-  // AC17: an unknown kind or mode in lease-kinds reads as shadow, and is named.
+  // AC17, and DS-919 AC3: an unknown kind or mode in lease-kinds reads as on, and is named.
   {
     const d = fresh();
-    const bad = machineWith({ 'lease-kinds': 'port=on sockets=on slot=maybe' });
+    const bad = machineWith({ 'lease-kinds': 'port=shadow sockets=on slot=maybe' });
     const r = cli(d, ['mode'], { DESK_MACHINE: bad });
-    t('DS-908 AC17: a kind with an unknown mode reads as shadow, the known entry as set', r.out.split('\n').slice(0, 2), ['port\ton', 'slot\tshadow']);
-    t('a kind set on and also to an unknown mode reads as shadow', kindMode('port', { machineValue: () => 'port=on port=maybe' }).mode, 'shadow');
-    t('and so does one set to a mode that is not a word', kindMode('port', { machineValue: () => 'port=on port=on!' }).mode, 'shadow');
-    t('DS-908 AC17: the entries it does not know are named', r.err, 'desk-env lease: the machine profile\'s `lease-kinds` names entries it does not know: "sockets=on", "slot=maybe": want <kind>=<mode> entries, kinds port, slot, preview-build, merge, mem and modes off, shadow, on');
+    t('DS-919 AC3: a kind with an unknown mode reads as on, the known entry as set', r.out.split('\n').slice(0, 2), ['port\tshadow', 'slot\ton']);
+    t('DS-919 AC3: a kind set shadow and also to an unknown mode reads as on', kindMode('port', { machineValue: () => 'port=shadow port=maybe' }).mode, 'on');
+    t('DS-919 AC3: and so does one set to a mode that is not a word', kindMode('port', { machineValue: () => 'port=off port=off!' }).mode, 'on');
+    t('DS-919 AC3: the profile check names the entries and says they read as on', profileProblems({ sizing: { 'lease-kinds': { value: 'port=shadow sockets=on slot=maybe' } } }),
+      ['`lease-kinds` names entries it does not know: "sockets=on", "slot=maybe": want <kind>=<mode> entries, kinds port, slot, preview-build, merge, mem and modes off, shadow, on; a kind it names wrongly reads as on']);
+    t('DS-908 AC17: the entries it does not know are named, and what they read as', r.err, 'desk-env lease: the machine profile\'s `lease-kinds` names entries it does not know: "sockets=on", "slot=maybe": want <kind>=<mode> entries, kinds port, slot, preview-build, merge, mem and modes off, shadow, on; a kind it names wrongly reads as on');
+    const w = spawnSync(process.execPath, [join(root, 'desk/bin/slot-lease.mjs'), 'mode'], { encoding: 'utf8', env: env({ DESK_LEASE_DIR: d, DESK_MACHINE: bad }) });
+    t('DS-919 AC3: a lock wrapper\'s start reads the slot mode and names the entries on stderr', `${w.stdout.trim()} | ${w.stderr.trim()}`,
+      'on | with-lock.sh: the machine profile\'s `lease-kinds` names entries it does not know: "sockets=on", "slot=maybe": want <kind>=<mode> entries, kinds port, slot, preview-build, merge, mem and modes off, shadow, on; a kind it names wrongly reads as on');
   }
 
   // ---- DS-912: a PR's preview build takes a unit of its Vercel team's preview-build lease.
@@ -862,33 +916,104 @@ try {
       t('DS-981 AC5 the slot goes to B, past the waiter whose owner exited', !!ask(d, b, { wt: '/w/b' }).lease, true);
       t('DS-981 AC5 whose place is dropped, with why', [wants(d), log(d).filter((e) => e.event === 'drop').map((e) => [e.owner.pid, e.why])], [[], [[a.pid, 'owner exited']]]);
     }
-    // A repair's run goes ahead of the standing ones with lock-priority-repair on, and only logs where it would in log.
+    // The lock-order row: a repair's run goes ahead of the standing ones within its bounds with
+    // fifo-repair-bounded, and shadow only logs what that would serve.
     {
-      const askR = (d, o, { wt, reorder }) => tryAcquire({ kind: 'slot', key: 'light', units: 1, ttl: 600, label: `run ${o.pid}`, pid: o.pid, final: false, waited: 0,
-        queue: { worktree: wt, cmd: 'c1', express: false, ...(reorder ? { priority: 'repair', reorder } : {}) } }, { env: qenv(), dir: d, caps: caps1 });
-      const caseOf = (reorder) => { const d = fresh(); const x = holdOne(d); const s1 = owner(); const s2 = owner(); const r = owner(); return { d, x, s1, s2, r, reorder }; };
+      const oenv = (rows) => ({ machineValue: (k) => (k === 'lease-kinds' ? 'slot=on' : rows[k] ?? null), testLockSlots: () => 1, psRows });
+      const askR = (d, o, { wt, repair = false, rows = {}, now = Date.now, final = false, express = false, lane = null }) => tryAcquire({ kind: 'slot', key: 'light', units: 1, ttl: 600, label: `run ${o.pid}`, pid: o.pid, final, waited: final ? 60 : 0,
+        queue: { worktree: wt, cmd: 'c1', express, ...(repair ? { priority: 'repair' } : {}) } }, { env: oenv(rows), dir: d, caps: caps1, now, lane });
+      const done = (d, o, r) => release(r.lease.id, o.pid, { env: qenv(), dir: d });
+      const bounded = { 'lock-order': 'fifo-repair-bounded' };
       {
-        const { d, x, s1, s2, r } = caseOf('on');
-        askR(d, s1, { wt: '/w/s1' }); askR(d, s2, { wt: '/w/s2' });
-        const rr = askR(d, r, { wt: '/w/r', reorder: 'on' });
-        t('DS-1090 AC2 a repair arriving after two standing runs is first in the queue', rr.at, { position: 1, waiting: 3, held: 1, capacity: 1 });
-        t('DS-1090 AC2 a standing run is told it is behind the repair', askR(d, s1, { wt: '/w/s1' }).at.position, 2);
+        const d = fresh(); const x = holdOne(d); const s1 = owner(); const s2 = owner();
+        askR(d, s1, { wt: '/w/s1', rows: bounded }); askR(d, s2, { wt: '/w/s2', rows: bounded });
         free(d, x);
-        t('DS-1090 AC2 the slot that frees goes to the repair, not to the older standing runs', [askR(d, s1, { wt: '/w/s1' }).lease, !!askR(d, r, { wt: '/w/r', reorder: 'on' }).lease], [undefined, true]);
+        t('DS-1150 AC1 standing runs only: the slot goes to them in arrival order', [askR(d, s2, { wt: '/w/s2', rows: bounded }).lease, !!askR(d, s1, { wt: '/w/s1', rows: bounded }).lease], [undefined, true]);
       }
       {
-        const { d, s1, s2, r } = caseOf('log');
-        askR(d, s1, { wt: '/w/s1' }); askR(d, s2, { wt: '/w/s2' });
-        const rr = askR(d, r, { wt: '/w/r', reorder: 'log' });
-        askR(d, r, { wt: '/w/r', reorder: 'log' });
-        t('DS-1090 AC4 in log the queue order is unchanged: the repair stays last', rr.at.position, 3);
-        t('DS-1090 AC4 and one would-reorder line records where it would go', log(d).filter((e) => e.event === 'would-reorder').map((e) => [e.owner.pid, e.position, e.would_position]), [[r.pid, 3, 1]]);
+        const d = fresh(); const x = holdOne(d); const s1 = owner(); const s2 = owner(); const r = owner();
+        askR(d, s1, { wt: '/w/s1', rows: bounded }); askR(d, s2, { wt: '/w/s2', rows: bounded });
+        const rr = askR(d, r, { wt: '/w/r', repair: true, rows: bounded });
+        t('DS-1150 AC2 a repair arriving after two standing runs is first in the queue', rr.at, { position: 1, waiting: 3, held: 1, capacity: 1 });
+        t('DS-1150 AC2 a standing run is told it is behind the repair', askR(d, s1, { wt: '/w/s1', rows: bounded }).at.position, 2);
+        free(d, x);
+        t('DS-1150 AC2 the slot that frees goes to the repair, not to the older standing runs', [askR(d, s1, { wt: '/w/s1', rows: bounded }).lease, !!askR(d, r, { wt: '/w/r', repair: true, rows: bounded }).lease], [undefined, true]);
+        t('DS-1150 AC2 each standing run it passed over is logged', log(d).filter((e) => e.event === 'pass-over').map((e) => [e.owner.pid, e.passed_over]), [[s1.pid, 1], [s2.pid, 1]]);
       }
       {
-        const { d, s1, r } = caseOf('off');
+        // A starvation fixture: repairs keep arriving behind a standing run.
+        const d = fresh(); const x = holdOne(d); const s = owner(); const r1 = owner(); const r2 = owner(); const r3 = owner();
+        askR(d, s, { wt: '/w/s', rows: bounded });
+        askR(d, r1, { wt: '/w/r1', repair: true, rows: bounded });
+        free(d, x);
+        const g1 = askR(d, r1, { wt: '/w/r1', repair: true, rows: bounded });
+        askR(d, r2, { wt: '/w/r2', repair: true, rows: bounded });
+        done(d, r1, g1);
+        const g2 = askR(d, r2, { wt: '/w/r2', repair: true, rows: bounded });
+        t('DS-1150 AC3 two repairs in turn are served before the standing run', [!!g1.lease, !!g2.lease], [true, true]);
+        const r3at = askR(d, r3, { wt: '/w/r3', repair: true, rows: bounded });
+        t('DS-1150 AC3 once passed over twice, the standing run is ahead of the repair that arrives next', [askR(d, s, { wt: '/w/s', rows: bounded }).at.position, r3at.at.position], [1, 2]);
+        done(d, r2, g2);
+        t('DS-1150 AC3 and the slot that frees goes to it, not to the repair', [askR(d, r3, { wt: '/w/r3', repair: true, rows: bounded }).lease, !!askR(d, s, { wt: '/w/s', rows: bounded }).lease], [undefined, true]);
+      }
+      {
+        // An older standing run gives up while repairs pass a younger one twice, then takes its place back.
+        const d = fresh(); const x = holdOne(d); const a = owner(); const b = owner(); const r1 = owner(); const r2 = owner();
+        askR(d, a, { wt: '/w/a', rows: bounded }); askR(d, b, { wt: '/w/b', rows: bounded });
+        askR(d, a, { wt: '/w/a', rows: bounded, final: true });
+        askR(d, r1, { wt: '/w/r1', repair: true, rows: bounded });
+        free(d, x);
+        const g1 = askR(d, r1, { wt: '/w/r1', repair: true, rows: bounded });
+        askR(d, r2, { wt: '/w/r2', repair: true, rows: bounded });
+        done(d, r1, g1);
+        const g2 = askR(d, r2, { wt: '/w/r2', repair: true, rows: bounded });
+        const a2 = owner();
+        t('DS-1150 AC1 standing runs keep arrival order among themselves: the older one that rejoins is ahead of the one repairs passed over',
+          [!!g1.lease, !!g2.lease, askR(d, a2, { wt: '/w/a', rows: bounded }).at.position, askR(d, b, { wt: '/w/b', rows: bounded }).at.position], [true, true, 1, 2]);
+      }
+      {
+        const d = fresh(); holdOne(d); const s = owner(); const r = owner();
+        let taken = 0; const lane = () => { taken++; return true; };
+        askR(d, s, { wt: '/w/s', express: true, rows: bounded });
+        const rr = askR(d, r, { wt: '/w/r', repair: true, express: true, rows: bounded, lane });
+        t('DS-1150 the express lane still goes to its oldest small run, not to a younger small repair', [rr.lane, taken, rr.at.position], [undefined, 0, 1]);
+      }
+      {
+        const d = fresh(); const x = holdOne(d); const s = owner(); const r = owner();
+        askR(d, s, { wt: '/w/s', rows: bounded });
+        askR(d, r, { wt: '/w/r', repair: true, rows: bounded });
+        const later = () => Date.now() + 121 * 60_000;
+        t('DS-1150 AC4 under the standing wait cap, the repair is first', askR(d, s, { wt: '/w/s', rows: bounded }).at.position, 2);
+        free(d, x);
+        t('DS-1150 AC4 a standing run past the 2 h cap is served before the repair', [askR(d, r, { wt: '/w/r', repair: true, rows: bounded, now: later }).lease, !!askR(d, s, { wt: '/w/s', rows: bounded, now: later }).lease], [undefined, true]);
+      }
+      {
+        const d = fresh(); holdOne(d); const s = owner(); const r = owner();
+        const capped = { ...bounded, 'lock-standing-wait-cap-min': '1' };
+        askR(d, s, { wt: '/w/s', rows: capped });
+        t('DS-1150 AC4 lock-standing-wait-cap-min sets the cap', askR(d, r, { wt: '/w/r', repair: true, rows: capped, now: () => Date.now() + 2 * 60_000 }).at.position, 2);
+      }
+      {
+        const shadow = { 'lock-order': 'shadow' };
+        const d = fresh(); const x = holdOne(d); const s1 = owner(); const s2 = owner(); const r = owner();
+        askR(d, s1, { wt: '/w/s1', rows: shadow }); askR(d, s2, { wt: '/w/s2', rows: shadow });
+        const rr = askR(d, r, { wt: '/w/r', repair: true, rows: shadow });
+        t('DS-1150 AC5 in shadow the queue order is unchanged: the repair stays last', rr.at.position, 3);
+        free(d, x);
+        const ws = askR(d, s1, { wt: '/w/s1', rows: shadow });
+        t('DS-1150 AC5 in shadow the slot that frees goes to the oldest run', [askR(d, r, { wt: '/w/r', repair: true, rows: shadow }).lease, !!ws.lease], [undefined, true]);
+        t('DS-1150 AC5 and a would-serve line records the order the bounded one would serve', log(d).filter((e) => e.event === 'would-serve').map((e) => [e.owner.pid, e.order.map((o) => [o.owner.pid, o.caller])]),
+          [[s1.pid, [[r.pid, 'repair'], [s1.pid, 'standing'], [s2.pid, 'standing']]]]);
+        t('DS-1150 AC5 nothing is passed over in shadow', log(d).filter((e) => e.event === 'pass-over').length, 0);
+      }
+      {
+        const d = fresh(); holdOne(d); const s1 = owner(); const r = owner();
         askR(d, s1, { wt: '/w/s1' });
-        t('DS-1090 with the lever off a repair queues like any run, and logs nothing', [askR(d, r, { wt: '/w/r' }).at.position, log(d).filter((e) => e.event === 'would-reorder').length], [2, 0]);
+        t('DS-1150 with lock-order unset a repair queues like any run, and logs nothing', [askR(d, r, { wt: '/w/r', repair: true }).at.position, log(d).filter((e) => ['would-serve', 'pass-over'].includes(e.event)).length], [2, 0]);
       }
+      t('DS-1150 a lock-order row the profile check does not know reads as fifo, and is named', profileProblems({ sizing: { 'lock-order': { value: 'bounded' } } }).join(' | '),
+        '`lock-order` is "bounded": want fifo, shadow, fifo-repair-bounded; the lock queue stays first in, first out');
+      t('DS-1150 each lock-order value passes the check', ['fifo', 'shadow', 'fifo-repair-bounded'].map((value) => profileProblems({ sizing: { 'lock-order': { value } } }).length), [0, 0, 0]);
     }
     // AC7: small runs take the express lane oldest first among them; a free pool slot goes to the oldest waiter.
     {
@@ -973,9 +1098,9 @@ try {
     // a slot that frees for it waits lock-handoff-min (10 minutes here) for its resume.
     {
       const denv = (rows = {}) => ({ machineValue: (k) => ({ 'lease-kinds': 'slot=on', 'lock-durable-requests': 'on', ...rows })[k] ?? null, testLockSlots: () => 1, psRows });
-      const askD = (d, o, { wt = '/w/a', final = false, now = Date.now, resume = null, rows = {} } = {}) =>
+      const askD = (d, o, { wt = '/w/a', final = false, now = Date.now, resume = null, rows = {}, repair = false } = {}) =>
         tryAcquire({ kind: 'slot', key: 'light', units: 1, ttl: 600, label: `run ${o.pid}`, pid: o.pid, final, waited: final ? 60 : 0,
-          queue: { worktree: wt, cmd: 'c1', express: false, ...(resume ? { resumable: { repo: 'acme__web', ticket: resume } } : {}) } }, { env: denv(rows), dir: d, caps: caps1, now });
+          queue: { worktree: wt, cmd: 'c1', express: false, ...(repair ? { priority: 'repair' } : {}), ...(resume ? { resumable: { repo: 'acme__web', ticket: resume } } : {}) } }, { env: denv(rows), dir: d, caps: caps1, now });
       const holdD = (d, now = Date.now) => { const h = owner(); return { h, lease: askD(d, h, { wt: '/w/h', now }).lease }; };
       const freeD = (d, x, now = Date.now) => release(x.lease.id, x.h.pid, { env: denv(), dir: d, now });
       const events = (d, e) => log(d).filter((x) => x.event === e);
@@ -994,6 +1119,19 @@ try {
         const r2 = owner();
         const back = askD(d, r2, { wt: '/w/resume', resume: 'DS-1' });
         t('DS-1178 the resume takes its place back and is granted the held slot', [!!back.lease, events(d, 'resume').map((e) => [e.was.pid, e.owner.pid])], [true, [[r.pid, r2.pid]]]);
+      }
+      {
+        // lock-order fifo-repair-bounded: a slot held for a resume is not taken by a repair that arrives after.
+        const rows = { 'lock-order': 'fifo-repair-bounded' };
+        const d = fresh(); const x = holdD(d); const r = owner(); const b = owner(); const q = owner();
+        askD(d, r, { resume: 'DS-9', rows }); r.kill(); await exited(r);
+        askD(d, b, { wt: '/w/b', rows });
+        freeD(d, x);
+        askD(d, b, { wt: '/w/b', rows });
+        const g = askD(d, q, { wt: '/w/q', repair: true, rows });
+        t('DS-1150 a repair does not take the slot held for an away request\'s resume', [g.lease, g.at?.position, events(d, 'offer').length], [undefined, 2, 1]);
+        const back = askD(d, owner(), { wt: '/w/resume', resume: 'DS-9', rows });
+        t('DS-1150 and when the resume comes, it is granted that slot ahead of the repair', [!!back.lease, askD(d, q, { wt: '/w/q', repair: true, rows }).lease], [true, undefined]);
       }
       {
         const d = fresh(); holdD(d); const r = owner(); const b = owner();

@@ -480,4 +480,36 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   t('issue-1605 AC1 end to end through the reads: not base red', `${split.red.length} ${JSON.stringify(split.mine[0]?.own)}`, '0 ["DS-226 AC1 FileVault on is reported"]');
 }
 
+// Each base commit's check runs are read once and every job answered from that read, so a walk for a
+// job the base never runs costs one call per commit, shared by every job and PR, not one per job per
+// commit. With that read failing, each job is read by its name as before.
+{
+  const R = 'acme/widgets', TIP = 'd'.repeat(40), C2 = 'e'.repeat(40);
+  const line = [TIP, C2], parents = [C2, MB];
+  const all = (rows) => rows.map(([name, conclusion]) => JSON.stringify({ name, status: 'completed', conclusion, details_url: null })).join('\n');
+  const answers = {
+    [`repos/${R}/compare/main...${HEAD}`]: `${TIP}\t${MB}`,
+    [`repos/${R}/compare/${MB}...main?per_page=100`]: line.map((c, i) => `${c}\t${parents[i]}`).join('\n'),
+    [`repos/${R}/commits/${TIP}/check-runs?filter=latest&per_page=100`]: all([['plan', 'success']]),
+    [`repos/${R}/commits/${C2}/check-runs?filter=latest&per_page=100`]: all([['plan', 'success'], ['shard 1/2', 'success']]),
+    [`repos/${R}/commits/${MB}/check-runs?filter=latest&per_page=100`]: all([['shard 1/2', 'failure']]),
+  };
+  const byName = (sha, name, c) => { answers[`repos/${R}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&filter=latest&per_page=100`] = JSON.stringify(c ? [{ status: 'completed', conclusion: c }] : []); };
+  for (const sha of [...line, MB]) byName(sha, 'tests', null);
+  byName(TIP, 'shard 1/2', null); byName(C2, 'shard 1/2', 'success'); byName(MB, 'shard 1/2', 'failure');
+  const make = (drop = () => false) => {
+    const calls = [];
+    const gh = (args) => { calls.push(args[1]); return args[1] in answers && !drop(args[1]) ? { ok: true, out: answers[args[1]] } : { ok: false, out: '' }; };
+    return { br: makeBaseReads({ gh, repo: R, branch: 'main' }).forHead(HEAD), calls };
+  };
+  const { br, calls } = make();
+  const got = `${br.latestOnBase('tests')} ${br.latestOnBase('tests', { held: true })} ${br.repairedOnBase('tests')} ${br.latestOnBase('shard 1/2')} ${br.repairedOnBase('shard 1/2')} ${br.atMergeBase('shard 1/2')}`;
+  t('every job is answered from one read per base commit, as the by-name reads answered it', got, `null null null pass ${C2} fail`);
+  t('a job the base never runs and one it runs cost one call per commit in all', calls.filter((c) => c.includes('/check-runs')).length, 3);
+  t('no job is read by its name while the commit read works', calls.filter((c) => c.includes('check_name=')).length, 0);
+  const unread = make((u) => /check-runs\?filter=latest/.test(u));
+  const old = `${unread.br.latestOnBase('tests')} ${unread.br.latestOnBase('shard 1/2')} ${unread.br.repairedOnBase('shard 1/2')}`;
+  t('with the commit read failing, each job is read by its name as before', `${old} ${unread.calls.filter((c) => c.includes('check_name=tests&')).length}`, `null pass ${C2} 3`);
+}
+
 if (fails) { console.log(`${fails} check(s) failed`); process.exit(1); }

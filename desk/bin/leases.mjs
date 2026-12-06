@@ -10,9 +10,10 @@
 //                               to wait. A lock run's queued, grant, refuse and gave-up lines carry its
 //                               wait (waitFields), whatever the slot kind's mode. With a kind on, a
 //                               queued run's place: rejoin (a run taking back the place it gave up)
-//                               and drop (a place whose owner exited, or whose rejoin time passed), and
-//                               would-reorder (lock-priority-repair in log: a repair's want, which `on`
-//                               puts ahead of the standing ones, is logged once, the order unchanged). A
+//                               and drop (a place whose owner exited, or whose rejoin time passed);
+//                               with lock-order fifo-repair-bounded, pass-over (a repair served before a
+//                               standing want that waited longer), and in shadow, would-serve (at a grant,
+//                               the order fifo-repair-bounded would serve, where it differs). A
 //                               lock run's grant line names the release that took it (`release`). With
 //                               lock-durable-requests on, a resumable place: keep (its owner left, and it
 //                               stays), resume (its resume took it back), offer, miss, requeue and idle
@@ -28,8 +29,9 @@
 // exempt while its owner lives: the lock wrapper execs its command and nothing renews it. A lease
 // with no owner (a preview build, which runs on Vercel after its worker exits) lapses at its expiry.
 //
-// Each kind is off, shadow or on (the machine profile's lease-kinds row; unnamed kinds are shadow):
-// off takes nothing, shadow grants what on would refuse and logs a would-refuse, on refuses.
+// Each kind is off, shadow or on (the machine profile's lease-kinds row; unnamed kinds are on):
+// off takes nothing, shadow grants what on would refuse and logs a would-refuse, on refuses. The slot
+// kind on only by default stays in shadow while a lock wrapper of an older release waits (kindMode).
 //
 // Exit codes: 0 granted (or released, or already gone, or the kind is off), 2 usage, 3 refused,
 // 4 store unreadable, 75 gave up waiting (with-lock.sh's code).
@@ -38,15 +40,15 @@
 // through desk-env's top-level await never settles (node exits 13). What it needs from desk-env
 // (machineValue, testLockSlots, lightLockSlots, psRows) is passed in as `env`: desk-env passes its own, and this
 // file's CLI imports desk-env itself.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, unlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { lock, sleepSync, unlock, writeJsonAtomic } from './dir-lock.mjs';
-import { DEFAULT_LEASE_MODE, LEASE_KINDS, LOCK_DURABLE_KEY, LOCK_HANDOFF_KEY, LOCK_HANDOFF_MIN, admissionRows, leaseKindsProblem, lockDurableOn, parseLeaseKinds, parseMeminfo, profileValue } from './machine.mjs';
-import { liveAdmits, poolRows, readLedger, startStamp } from './admit-ledger.mjs';
+import { alive, lock, sleepSync, unlock, writeJsonAtomic } from './dir-lock.mjs';
+import { DEFAULT_LEASE_MODE, LEASE_KINDS, LOCK_DURABLE_KEY, LOCK_HANDOFF_KEY, LOCK_HANDOFF_MIN, LOCK_ORDER_KEY, LOCK_PASS_LIMIT, LOCK_PASS_LIMIT_KEY, LOCK_STANDING_CAP_KEY, LOCK_STANDING_CAP_MIN, admissionRows, leaseKindsLine, leaseKindsProblem, lockDurableOn, lockOrderMode, olderWaitersProblem, parseLeaseKinds, parseMeminfo, profileValue, slotNamed } from './machine.mjs';
+import { LOCK_OF, liveAdmits, liveWaiters, lockWaitingDir, poolRows, readLedger, startStamp } from './admit-ledger.mjs';
 
 const HOME = process.env.HOME || homedir();
 const expandHome = (p) => p.replace(/^~(?=\/|$)/, HOME);
@@ -56,7 +58,9 @@ export const EXIT_USAGE = 2;
 export const EXIT_REFUSED = 3;
 export const EXIT_UNREADABLE = 4;
 export const EXIT_GAVE_UP = 75;
-export const KINDS = LEASE_KINDS;
+// prod (merge-lease.mjs prod) is a kind the broker takes but no profile row sets: it is always on
+// (kindMode), so the lease-kinds row, its trial and `lease mode` leave it out.
+export const KINDS = Object.freeze([...LEASE_KINDS, 'prod']);
 // test, tsc and lint share the heavy pool; browser is one slot, light its floor (lightLockSlots). job is tests/run.sh's
 // job tokens (job-token.mjs): one per suite it runs, with the machine profile's job-tokens row on.
 export const SLOTS = Object.freeze({ test: 'heavy', tsc: 'heavy', lint: 'heavy', browser: 'browser', light: 'light', job: 'job' });
@@ -115,11 +119,69 @@ export const capacities = (env) => {
 const offCaps = (caps) => ({ ...caps, mem: caps.mem ?? Infinity });
 
 // A kind's mode from the machine profile's lease-kinds row: off, shadow or on. -> { mode, problem },
-// `problem` naming any entry the row holds that it does not know (null when none).
-export function kindMode(kind, env) {
+// `problem` naming any entry the row holds that it does not know and what such a kind reads as (null
+// when none). The slot kind on only by default stays in shadow while a lock wrapper of an older release
+// waits (olderWaiters, read where `env` has lockDir, as desk-env's exports do; `waiters` gives them),
+// and `problem` names each.
+export function kindMode(kind, env, { waiters = null } = {}) {
+  // The prod kind is always on (merge-lease.mjs prod): a production action run twice at once cannot be
+  // undone, so no row turns it to shadow or off, and the lease trial never asks about it.
+  if (kind === 'prod') return { mode: 'on', problem: null };
   const raw = env.machineValue('lease-kinds');
-  if (raw == null) return { mode: DEFAULT_LEASE_MODE, problem: null };
-  return { mode: parseLeaseKinds(raw).modes[kind] ?? DEFAULT_LEASE_MODE, problem: leaseKindsProblem(raw) };
+  const problem = leaseKindsLine(raw);
+  const mode = (raw == null ? null : parseLeaseKinds(raw).modes[kind]) ?? DEFAULT_LEASE_MODE;
+  if (kind === 'slot' && mode === 'on' && (raw == null || !slotNamed(raw)) && (waiters || typeof env.lockDir === 'function')) {
+    let older = waiters ?? [];
+    if (!waiters) try { older = olderWaiters({ dir: env.lockDir(), psRows: env.psRows }); } catch { /* unread: as on */ }
+    const said = olderWaitersProblem(older);
+    if (said) return { mode: 'shadow', problem: problem ? `${problem}; ${said}` : said };
+  }
+  return { mode, problem };
+}
+
+// ---- lock wrappers of an older release -------------------------------------------------------------
+// A lock run of this release that waits (with-lock.sh queue, slot-lease.mjs enqueue) writes
+// `<pid>.lease` beside its waiting marker `<pid>`: it reads a slot kind the lease-kinds row does not name
+// as on, so with the kind on it waits for a lease. A wrapper of an older release reads it as shadow and
+// waits on the lock files alone, and its marker has no tag. (With the kind on, a run granted its lease
+// also holds a free lock file, with-lock.sh, so such a wrapper queues behind it rather than beside it.)
+export const LEASE_TAG = '.lease';
+// The lock classes with a waiting directory of their own.
+const WAIT_CLASSES = Object.freeze([...new Set(Object.values(LOCK_OF))]);
+// The runs waiting for a lock in lock directory `dir` whose marker has no LEASE_TAG, as
+// [{ pid, release }], `release` the name of the release folder its script runs from (releaseOfPid), or
+// null where that does not read. A marker whose run has exited (admit-ledger.mjs liveWaiters, its start
+// time checked where `psRows` is given) is removed, and so is a tag whose run has exited. The tag goes in
+// before the marker and comes out after it, so a run is named only where, after the markers were read,
+// its tag is missing and then its marker still there: a run of this release leaving the queue between
+// those reads never reads as older.
+/** @param {{ dir?: string, psRows?: any, isAlive?: (pid: any) => boolean, releaseOf?: (pid: any) => string | null }} [o] */
+export function olderWaiters({ dir, psRows = null, isAlive = alive, releaseOf = releaseOfPid } = {}) {
+  const out = [];
+  for (const cls of WAIT_CLASSES) {
+    const wdir = lockWaitingDir(cls, dir);
+    const startsOf = psRows ? (pids) => ledgerStarts(pids, psRows) : null;
+    const live = liveWaiters(cls, dir, { isAlive, startsOf });
+    let names = [];
+    try { names = readdirSync(wdir); } catch { continue; }
+    const tagged = new Set(names.filter((n) => /^\d+\.lease$/.test(n)).map((n) => Number(n.slice(0, -LEASE_TAG.length))));
+    const untagged = (pid) => !existsSync(join(wdir, `${pid}${LEASE_TAG}`)) && existsSync(join(wdir, String(pid)));
+    for (const pid of live) if (!tagged.has(pid) && untagged(pid) && !out.some((w) => w.pid === pid)) out.push({ pid, release: releaseOf(pid) });
+    for (const pid of tagged) if (!isAlive(pid)) try { unlinkSync(join(wdir, `${pid}${LEASE_TAG}`)); } catch { /* gone already */ }
+  }
+  return out;
+}
+// The release folder (<desk home>/releases/<name>/bin) the script process `pid` runs from, read from
+// the file bash holds its script open on (descriptor 255): /proc on Linux, else lsof. -> name or null.
+export function releaseOfPid(pid) {
+  let path = null;
+  try { path = readlinkSync(`/proc/${pid}/fd/255`); } catch {
+    try {
+      const out = execFileSync('lsof', ['-a', '-p', String(pid), '-d', '255', '-Fn'], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+      path = out.split('\n').find((l) => l.startsWith('n'))?.slice(1) ?? null;
+    } catch { /* no lsof, or no such descriptor */ }
+  }
+  return /\/releases\/([^/]+)\/bin\/[^/]+$/.exec(path ?? '')?.[1] ?? null;
 }
 
 // The pool a lease of `kind` on `key` draws from: { pool, key, capacity, one, many }, `one` naming it
@@ -146,6 +208,10 @@ export function poolOf(kind, key, caps) {
     case 'merge':
       if (!/^[\w.-]+\/[\w.-]+@\S+$/.test(k)) throw usage(`a merge lease's key is <owner>/<repo>@<base>, not "${k}"`);
       return { pool: `merge:${k}`, key: k, capacity: 1, one: `merges into ${k}`, many: `merges into ${k}` };
+    // One production action at a time per repo (merge-lease.mjs prod, promotion.mjs prodHold).
+    case 'prod':
+      if (!/^[\w.-]+\/[\w.-]+$/.test(k)) throw usage(`a prod lease's key is <owner>/<repo>, not "${k}"`);
+      return { pool: `prod:${k}`, key: k, capacity: 1, one: `production actions in ${k}`, many: `production actions in ${k}` };
     default: // mem
       if (caps.mem == null) throw usage("a mem lease needs the machine profile's memory-ceiling-gb, which is unset (desk-env machine get memory-ceiling-gb)");
       return { pool: 'mem', key: k, capacity: caps.mem, one: '1 GiB of memory', many: 'GiB of memory' };
@@ -423,23 +489,62 @@ function sweepWants(store, log, starts, t, durable) {
   });
   if (!store.wants.length) delete store.wants;
 }
-// Pool `p`'s wants in the order they are served: arrival order, with a repair's want (lock-priority.mjs)
-// ahead of the standing ones where the lever is on for one waiting.
-function poolOrder(store, p) {
+// The lock-order row and its bounds from the machine profile through `env`: { mode, passLimit, capMs }.
+function lockOrder(env) {
+  const read = (k) => { try { return env?.machineValue?.(k); } catch { return null; } };
+  const pass = num(read(LOCK_PASS_LIMIT_KEY)), cap = num(read(LOCK_STANDING_CAP_KEY));
+  return { mode: lockOrderMode(read(LOCK_ORDER_KEY)), passLimit: pass != null && Number.isInteger(pass) && pass >= 1 ? pass : LOCK_PASS_LIMIT,
+    capMs: (cap != null && cap > 0 ? cap : LOCK_STANDING_CAP_MIN) * 60_000 };
+}
+// Whether want `x` can take a slot now: it is not away, or it is away and a slot is offered to it.
+const servable = (x) => x.away == null || x.offered != null;
+// Pool `p`'s wants in the order they are served at `t` under `order` (lockOrder): `inOrder` is arrival
+// order; `bounded` keeps the standing wants in arrival order and puts the repairs' wants (lock-priority.mjs)
+// before them, but after the last one that is overdue: passed over by repairs `passLimit` times, waiting
+// over `capMs`, or holding a slot offered for its resume, before or after the resume came (`handoff`).
+// `live` is `bounded` with lock-order fifo-repair-bounded, else `inOrder`.
+function poolOrder(store, p, order, t) {
   const inOrder = (store.wants ?? []).filter((x) => x.pool === p.pool && x.left == null).sort(byArrival);
-  const byPriority = [...inOrder.filter((x) => x.priority === 'repair'), ...inOrder.filter((x) => x.priority !== 'repair')];
-  return { inOrder, byPriority, live: inOrder.some((x) => x.priority === 'repair' && x.reorder === 'on') ? byPriority : inOrder };
+  if (order.mode === 'fifo') return { inOrder, bounded: inOrder, live: inOrder };
+  const overdue = (x) => servable(x) && (x.offered != null || x.handoff != null || (x.passedOver ?? 0) >= order.passLimit || t - placeOf(x) > order.capMs);
+  const standing = inOrder.filter((x) => x.priority !== 'repair');
+  const k = standing.findLastIndex(overdue) + 1;
+  const bounded = [...standing.slice(0, k), ...inOrder.filter((x) => x.priority === 'repair'), ...standing.slice(k)];
+  return { inOrder, bounded, live: order.mode === 'fifo-repair-bounded' ? bounded : inOrder };
+}
+// As want `w` of pool `p`, still queued, is granted under `order` at `t`: with lock-order
+// fifo-repair-bounded, a repair's grant passes over each standing want that arrived before it, counted
+// on that want and logged; in shadow, where the bounded order of the wants that can take a slot differs
+// from their arrival order, a would-serve line records the order the bounded one would serve them in.
+function settleOrder(store, log, p, w, order, t) {
+  if (order.mode === 'fifo') return;
+  const { inOrder, bounded } = poolOrder(store, p, order, t);
+  if (order.mode === 'shadow') {
+    const now = inOrder.filter(servable), would = bounded.filter(servable);
+    if (would.some((x, i) => x !== now[i])) {
+      log({ event: 'would-serve', ...wantBrief(w), served: w.want, would_serve: would[0].want, waiting: inOrder.length,
+        order: would.map((x) => ({ want: x.want, owner: x.owner, caller: x.priority === 'repair' ? 'repair' : 'standing' })) });
+    }
+    return;
+  }
+  if (w.priority !== 'repair') return;
+  for (const x of inOrder.slice(0, inOrder.indexOf(w))) {
+    if (x.priority === 'repair') continue;
+    x.passedOver = (x.passedOver ?? 0) + 1;
+    log({ event: 'pass-over', ...wantBrief(x), by: w.want, passed_over: x.passedOver, limit: order.passLimit });
+  }
 }
 // Moves pool `p`'s away wants on at `t`, with `held` units of it held, and returns the wants that count
 // ahead of those behind them, in order: every live one, and each away one offered or still waiting for
 // room. An away want room has freed for is offered it; one offered past `limit` ms misses and is passed;
 // a passed one is offered again once a slot frees after a grant (`refilled`), or after its second miss
-// goes to the back; after a miss there it is idle, counted by nobody and offered nothing.
-function advanceWants(store, log, p, held, t, limit) {
+// goes to the back; after a miss there it is idle, counted by nobody and offered nothing. `order` is
+// lockOrder's, the order the pool is served in.
+function advanceWants(store, log, p, held, t, limit, order) {
   const walk = () => {
     const counted = [];
     let ahead = 0, moved = false;
-    for (const w of poolOrder(store, p).live) {
+    for (const w of poolOrder(store, p, order, t).live) {
       const count = () => { counted.push(w); ahead += w.units; };
       if (w.away == null) { count(); continue; }
       const room = held + ahead + w.units <= p.capacity;
@@ -481,8 +586,8 @@ function advanceWants(store, log, p, held, t, limit) {
 }
 // After a grant in pool `p`, each passed want there waits for the slot after it.
 const refill = (store, p) => { for (const w of store.wants ?? []) if (w.pool === p.pool && w.passed != null) w.refilled = true; };
-// The fields a repair's want carries (lock-priority.mjs): its class, and the lever's mode where it queued.
-const repairOf = (q) => (q.priority === 'repair' && q.reorder && q.reorder !== 'off' ? { priority: 'repair', reorder: q.reorder } : {});
+// The field a repair's want carries (lock-priority.mjs): its class.
+const repairOf = (q) => (q.priority === 'repair' ? { priority: 'repair' } : {});
 // The want of a request owned by `owner`: its own live one, else (with `durable`) the away want its
 // resumable names, taken back at its place, else a given-up place from the same worktree and command,
 // taken back with its arrival, else a new one at the back.
@@ -495,14 +600,16 @@ function joinQueue(store, log, req, p, owner, t, durable) {
   const away = resumable && wants.find((w) => w.pool === p.pool && w.away != null && sameResume(w.resumable, resumable));
   if (away) {
     log({ event: 'resume', ...wantBrief(away), was: away.owner, away: away.away, ...(away.offered ? { offered: away.offered } : {}), owner });
-    for (const k of ['away', 'offered', 'passed', 'refilled', 'misses', 'idle', 'priority', 'reorder', 'reorderLogged']) delete away[k];
-    return Object.assign(away, { owner, units: req.units, label: req.label, worktree: q.worktree, cmd: q.cmd, express: !!q.express, ...repairOf(q) });
+    // A resume that comes for a slot held for it keeps that slot's hold as `handoff` (poolOrder).
+    const handoff = away.offered;
+    for (const k of ['away', 'offered', 'passed', 'refilled', 'misses', 'idle', 'priority', 'handoff']) delete away[k];
+    return Object.assign(away, { owner, units: req.units, label: req.label, worktree: q.worktree, cmd: q.cmd, express: !!q.express, ...repairOf(q), ...(handoff ? { handoff } : {}) });
   }
   const back = wants.filter((w) => w.pool === p.pool && w.left != null && w.worktree === q.worktree && w.cmd === q.cmd).sort(byArrival)[0];
   if (back) {
     log({ event: 'rejoin', ...wantBrief(back), was: back.owner, left: back.left, owner });
     delete back.left;
-    delete back.priority; delete back.reorder; delete back.reorderLogged;
+    delete back.priority;
     return Object.assign(back, { owner, units: req.units, label: req.label, express: !!q.express, ...repairOf(q), ...(resumable ? { resumable } : {}) });
   }
   const w = { want: `W-${randomBytes(5).toString('hex')}`, kind: req.kind, pool: p.pool, key: p.key, units: req.units, owner, label: req.label,
@@ -526,7 +633,7 @@ function advanceAway(store, log, env, t, caps = null, outside = null) {
   for (const w of pools.values()) {
     let p;
     try { p = poolOf(w.kind, w.key, c); } catch { continue; }
-    advanceWants(store, log, p, heldIn(store, p, outside ? outside(p, store.leases) : []).held, t, handoffMs(env));
+    advanceWants(store, log, p, heldIn(store, p, outside ? outside(p, store.leases) : []).held, t, handoffMs(env), lockOrder(env));
   }
 }
 // The resumable wants of `store` as the pass reads them.
@@ -703,25 +810,20 @@ export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env),
     const durable = durableOn(env);
     sweepWants(store, log, starts, t, durable);
     const w = joinQueue(store, log, req, p, owner, t, durable);
-    // A repair's want (lock-priority.mjs) goes ahead of the standing ones, behind older repairs. With the
-    // lever on the queue is that order; in log, it stays the arrival order and the would-be place is logged once.
-    const { inOrder, byPriority } = poolOrder(store, p);
-    if (w.priority === 'repair' && w.reorder === 'log' && !w.reorderLogged && byPriority.indexOf(w) < inOrder.indexOf(w)) {
-      w.reorderLogged = true;
-      log({ event: 'would-reorder', ...wantBrief(w), position: inOrder.indexOf(w) + 1, would_position: byPriority.indexOf(w) + 1, waiting: inOrder.length });
-    }
+    const order = lockOrder(env);
     const { held } = heldIn(store, p, off);
-    const counted = advanceWants(store, log, p, held, t, handoffMs(env));
-    const { live } = poolOrder(store, p);
+    const counted = advanceWants(store, log, p, held, t, handoffMs(env), order);
+    const { live, inOrder } = poolOrder(store, p, order, t);
     const i = live.indexOf(w);
     const ahead = counted.slice(0, counted.indexOf(w)).reduce((n, x) => n + x.units, 0);
     const at = { position: i + 1, waiting: live.length, held, capacity: p.capacity };
-    if (held + ahead + req.units > p.capacity && lane && w.express && live.find((x) => x.express && x.away == null) === w && lane()) {
+    // The express lane serves its small waiters oldest first, whatever lock-order says.
+    if (held + ahead + req.units > p.capacity && lane && w.express && inOrder.find((x) => x.express && x.away == null) === w && lane()) {
       leaveQueue(store, w);
       return { lane: true };
     }
     const r = place(store, log, req, p, owner, t, { mode, final: req.final, waited: req.waited, note, ahead, at: { position: at.position, waiting: at.waiting }, outside: off });
-    if (r.lease) { leaveQueue(store, w); refill(store, p); }
+    if (r.lease) { settleOrder(store, log, p, w, order, t); leaveQueue(store, w); refill(store, p); }
     else if (req.final && w.resumable) goAway(w, log, t, 'gave up waiting, and the request is resumable, so it keeps its place');
     else if (req.final) w.left = new Date(t).toISOString();
     return r.lease ? r : { ...r, at };
@@ -1079,7 +1181,7 @@ export function leaseCli(args, { env, dir = leaseDir(), out = (s) => console.log
       const { pos } = parseArgs(rest, []);
       if (pos.length > 1) throw usage('mode takes at most one kind');
       if (pos[0] != null && !KINDS.includes(pos[0])) throw usage(`unknown lease kind "${pos[0]}": want one of ${KINDS.join(', ')}`);
-      const kinds = pos.length ? pos : KINDS;
+      const kinds = pos.length ? pos : LEASE_KINDS;
       const { problem } = kindMode(kinds[0], env);
       if (problem) err(`desk-env lease: the machine profile's ${problem}`);
       for (const k of kinds) out(pos.length ? kindMode(k, env).mode : `${k}\t${kindMode(k, env).mode}`);

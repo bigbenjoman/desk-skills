@@ -40,7 +40,10 @@ export function readJsonOrRefuse(path, action) {
 }
 // The paths this module builds under a batch's state folder, `<KEY>` standing for the ticket. Every
 // one goes through statePath, which refuses a name not declared here.
-export const STATE_PATHS = Object.freeze({ triage: 'triage/<KEY>.json', parks: 'parks/<KEY>.json', answers: 'answers/<KEY>.txt' });
+export const STATE_PATHS = Object.freeze({
+  triage: 'triage/<KEY>.json', parks: 'parks/<KEY>.json', answers: 'answers/<KEY>.txt',
+  triageRules: 'triage/<KEY>.rules.json', triageCalls: 'triage/<KEY>.calls',
+});
 export function statePath(stateDir, name, key) {
   if (!Object.hasOwn(STATE_PATHS, name)) throw new Error(`not a declared state path: ${name}`);
   return join(stateDir, STATE_PATHS[name].split('<KEY>').join(key));
@@ -306,6 +309,16 @@ export const isHeld = (t) => t?.state === 'parked' && HELD_KINDS.includes(parkKi
 // this, so a lane C or D, size, design or step park held behind a sibling reads as held to all of them.
 export const holdsKept = (t) => isHeld(t) || (triagePark(t) && blockersOf(t).length > 0);
 
+// An epic's container stories (expand-parent.mjs `containers`: { <story>: { subtasks, blocked_by } }) hand
+// their Jira links to the subtasks that replaced them. A ticket's blockers are its own (`own`, its triage
+// record's) plus the blocked_by of the container it is a subtask of, and a blocker that is a container
+// stands for its subtasks (containerSubtasks).
+export const inheritedBlockers = (key, own, containers) => {
+  const box = Object.values(containers).find((c) => (c.subtasks ?? []).includes(key));
+  return [...own, ...(box?.blocked_by ?? [])];
+};
+export const containerSubtasks = (containers, key) => containers[key]?.subtasks ?? [];
+
 // A blocker outside the batch Done this long with its code merged only into another branch is raised to
 // the person (pass/parks.mjs `unpromoted`, needs-you's unpromoted item).
 export const UNPROMOTED_AFTER_MS = 24 * 3600_000;
@@ -427,6 +440,31 @@ export function designGap(r) {
 // read: neither saved on the base nor snapshotted.
 export function unreadCanvases(r) {
   return [...(r?.design?.canvases ?? []), ...(r?.design?.artifacts ?? [])].filter((c) => !c.saved && !c.snapshot).map((c) => c.url);
+}
+
+// triage-rules.mjs's exit for a ticket a rule settled, and its record beside the triage record. Here,
+// not there, so intake.mjs reads them without importing triage-rules.mjs, which imports intake.mjs.
+export const RULES_EXIT = 4;
+export const rulesPath = (stateDir, key) => statePath(stateDir, 'triageRules', key);
+// The model calls one triage.sh run of `key` counted, however it exited ($DESK_STATE/triage/<key>.calls),
+// or null when it left none.
+export const callsLeft = (stateDir, key) => {
+  let n = NaN;
+  try { n = Number.parseInt(readFileSync(statePath(stateDir, 'triageCalls', key), 'utf8').trim(), 10); } catch { /* none left */ }
+  return Number.isInteger(n) && n >= 0 ? n : null;
+};
+// The model calls a triage made, as every count of them reads it: its record's model_calls, else the count
+// it left (callsLeft), else 0 for a record written before calls were counted, and null with neither.
+export const modelCallsOf = (rec, calls) => (Number.isInteger(rec?.model_calls) ? rec.model_calls
+  : Number.isInteger(calls) ? calls : rec ? 0 : null);
+
+// The blocking lint findings that keep a ticket from a worker (intake.mjs, and triage-rules.mjs before the
+// model reads it). A canvas no worker can read is not a lint reason as well: the ticket is admitted
+// parked on it (designPark), which names it.
+export function lintBlocking(r) {
+  const unread = unreadCanvases(r);
+  return (Array.isArray(r?.lint) ? r.lint : []).filter((f) => f?.severity === 'blocking'
+    && !(f.rule === 'design' && unread.some((u) => String(f.message ?? '').includes(u))));
 }
 
 // The park for a ticket in any lane whose design no worker can read, or null: a session that can read
@@ -838,7 +876,7 @@ export const planFirstDue = (t, ms, now = Date.now()) => planFirst(t) && !planFi
 // The one item a batch's due plan-first tickets make, as needs-you lists it and the digest asks it: its
 // lead words, and the not-now key it is put off under, which the same tickets in any order keep.
 export const planFirstWaits = (keys) => `${keys.length} plan-first ticket${keys.length === 1 ? ' waits' : 's wait'} for a session`;
-export const planFirstPutOff = (keys) => ({ question: 'plan-first waiting', inputs: { waiting: [...keys].sort().join(', ') } });
+export const planFirstPutOff = (keys) => ({ ticket: 'plan-first', cause: 'waiting', subject: '', question: 'plan-first waiting', inputs: { waiting: [...keys].sort().join(', ') } });
 
 // A park a pass settles without the person: its recorded clears-when is one a script reads, no step of
 // the person's makes it hold, and a worker rather than a session takes the ticket on once it does. A

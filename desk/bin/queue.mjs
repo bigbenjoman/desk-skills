@@ -9,7 +9,7 @@
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, copyFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { isHeld, STOPPED_PREFIX, stoppedHold, capacityHold, capacityText, bareHold, bareHoldText, heldBehindOf, holdsAmong, dateHeld, badLabelText, spinePark, planPark, childDone, leftPark, LEFT_PREFIX, waitingOnMerge, waitingOnPark, lanePark, designPark, sizePark, triagePark, labelPark, personStepPark, personInputPark, blockerHold, triageGate, needsSession, neverStep, EXIT, crashShowsPerson, readQueue, readTriage, openQuestion, prStatusOf, checksRerun, failedWhy, ownPr, shippedSet, keyPattern, doneOnPr, mergedCurrent, UNTIL_PREFIX, untilHeld, untilWords } from './batch-state.mjs';
+import { isHeld, STOPPED_PREFIX, stoppedHold, capacityHold, capacityText, bareHold, bareHoldText, heldBehindOf, holdsAmong, dateHeld, badLabelText, spinePark, planPark, childDone, leftPark, LEFT_PREFIX, waitingOnMerge, waitingOnPark, lanePark, designPark, sizePark, triagePark, labelPark, personStepPark, personInputPark, blockerHold, triageGate, needsSession, neverStep, EXIT, crashShowsPerson, readQueue, readTriage, openQuestion, prStatusOf, checksRerun, failedWhy, ownPr, shippedSet, keyPattern, doneOnPr, mergedCurrent, stepLabel, UNTIL_PREFIX, untilHeld, untilWords } from './batch-state.mjs';
 import { parseUntil, describeUntil, UNTIL_FORMS } from './hold-until.mjs';
 import { saveAnswer, collectAnswers } from './briefing.mjs';
 import { handoffTarget, openPrOf, fetchPrHead, repointToPr, requeueStage, writeHandback, workerHeadRecord } from './handoff.mjs';
@@ -40,17 +40,20 @@ import { LEDGER_BY_ENV, queueDifference, ledgerOn, ledgerTarget } from './queue-
 import { addAsk } from './asks.mjs';
 import { isSha, append as ledgerAppend } from './ticket-ledger.mjs';
 import { closeTicket, stuckEvent } from './stuck-time.mjs';
-import { newPark, parkArgs, FINISHED, unfinished, toFront, layOrder, applySet, applySetBatch, holdForCapacity, releaseCapacity, CAPACITY_USAGE, LOCK_WAIT_MS } from './queue-writer.mjs';
+import { newPark, parkArgs, FINISHED, unfinished, toFront, layOrder, applySet, applySetBatch, holdForCapacity, releaseCapacity, CAPACITY_USAGE, LOCK_WAIT_MS, expediteLabel, toExpedited, expeditedFirst } from './queue-writer.mjs';
 import { followOnPending, postMergeUnmade, workerMarkers, lastStage, logStage, settleSteps, unreadableFollowOn } from './harvest.mjs';
 import { workerCalls, appendDecisions, noteLine, appendNotes } from './decisions.mjs';
 import { workerFindings, addFindings, unreadableNote } from './findings-log.mjs';
-import { SESSION_ID, transcriptOf, claimQuestion } from './claims.mjs';
+import { SESSION_ID, transcriptOf, claimQuestion, claimLive, claimHours } from './claims.mjs';
+import { readRegister, claimOf } from './not-now.mjs';
 import { projectsDirs, readRegistry } from './claude-logins.mjs';
 import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBatches, ownRows, mergeAfterKinds, batchOnBase, settleStarted, clearStartMark } from './batches.mjs';
 import { assignPin } from './levers-auto.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { QUEUE_COMMANDS, unknownQueueCommand } from './queue-commands.mjs';
+import { tapWaiting, shownOf } from './standing.mjs';
 import { coveredPark } from './covered.mjs';
+import { readyPromotion } from './promotion-owner.mjs';
 
 crashShowsPerson((e) => console.error(`queue: ${e?.message ?? e}`));
 
@@ -1004,9 +1007,14 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
     ...(placed.where === 'cloud' ? { cloud_ok: true } : {}),
     added_at: new Date().toISOString(),
   };
+  // A ticket carrying config §3b "Expedite label" goes first in the spawn order (queue-writer.mjs
+  // toExpedited), and the pass may start it in one slot above the batch's own number (pass/eligibility.mjs).
+  const label = expediteLabel(configValue('expedite-label'));
+  const expedite = label && stepLabel(r.labels, [label]) ? `; ${toExpedited(q, key)}` : '';
   const merges = mergeAfter.length ? `; merges only once ${mergeAfter.join(', ')} ${mergeAfter.length === 1 ? 'is' : 'are'} Done` : '';
+  // `runs:` stays last: intake.mjs runsOf reads it from the end of this line.
   const runs = location === 'cloud' ? `; ${runsText(placed)}` : '';
-  return `${park && holds.length ? `${park}; then held behind ${holds.join(', ')}` : holds.length ? `held behind ${holds.join(', ')}` : park ?? `triaged${unknowns ? `, ${unknowns} question(s) open` : ''}`}${merges}${runs}`;
+  return `${park && holds.length ? `${park}; then held behind ${holds.join(', ')}` : holds.length ? `held behind ${holds.join(', ')}` : park ?? `triaged${unknowns ? `, ${unknowns} question(s) open` : ''}`}${merges}${expedite}${runs}`;
 }
 
 // The holds each lane, size or design park in `q` with no held_by should carry beside its park: its
@@ -1231,7 +1239,7 @@ function transfer(q, key, to, { sibling = false, handOver = false } = {}) {
 
 const [, , cmd, ...args] = process.argv;
 
-const WRITES = ['init', 'add', 'adopt', 'takeover', 'admit', 'hold', 'set', 'local', 'set-batch', 'park', 'clears-when', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'order', 'drop', 'merged', 'transfer', 'finish', 'withdraw'];
+const WRITES = ['init', 'add', 'adopt', 'takeover', 'admit', 'hold', 'set', 'local', 'set-batch', 'tap-merge', 'approve-batch', 'park', 'clears-when', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'order', 'drop', 'merged', 'transfer', 'finish', 'withdraw'];
 
 try {
 if (!Object.hasOwn(QUEUE_COMMANDS, cmd ?? '')) throw new Error(unknownQueueCommand(cmd));
@@ -1499,6 +1507,9 @@ switch (cmd) {
     if (dateHeld(t)) t.held_label = null;
     const all = [...new Set([...blockersOf(t), ...preds])];
     t.held_by = all.join('|');
+    // A hold named here is the person's, not a shared file's: a parked holder's file-claim release
+    // (pass/parks.mjs decideClaimRelease) lifts only the overlap_held ones.
+    if (t.overlap_held) t.overlap_held = String(t.overlap_held).split('|').filter((k) => k && !preds.includes(k)).join('|') || null;
     t.state = 'parked';
     if (!keeps) t.park = heldPark(all);
     t.updated_at = new Date().toISOString();
@@ -1790,18 +1801,13 @@ switch (cmd) {
     const repo = ghRepo();
     const lines = [`${key} approved: the spine is done`];
     let needsPerson = false;
-    if (permission('pr-ready') === 'yes') {
-      try {
-        execFileSync('gh', ['pr', 'ready', String(pr), '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
-        wakeMergeDriver(stateDir());
-        lines.push(`PR #${pr} is ready for review`);
-      } catch (e) {
-        needsPerson = true;
-        lines.push(`PR #${pr} could not leave draft (${String(e.stderr ?? e.message).trim().split('\n').pop()}): gh pr ready ${pr} --repo ${repo}`);
-      }
+    const undraft = readyPromotion(pr, repo, { what: `undrafted spine ${key}'s PR #${pr}`, ticket: key });
+    if (undraft.ready) {
+      wakeMergeDriver(stateDir());
+      lines.push(`PR #${pr} is ready for review`);
     } else {
       needsPerson = true;
-      lines.push(`config §3 ${permissionKey('pr-ready')} is "${permission('pr-ready')}": undraft PR #${pr} yourself (gh pr ready ${pr} --repo ${repo})`);
+      lines.push(undraft.note);
     }
     const merger = spineMerger(q);
     if (merger.driver) {
@@ -1834,10 +1840,57 @@ switch (cmd) {
     break;
   }
 
+  // --if-promotion-pr <n|none>: written only while the batch has a promotion record whose PR, read under
+  // the lock, is <n> (`none`: no PR number). The merge driver's owner writes pass the PR it read, so one
+  // landing after the promotion was reset or replaced never recreates a record the pass would not open over.
   case 'set-batch': {
+    const ifAt = args.indexOf('--if-promotion-pr');
+    if (ifAt >= 0) {
+      const want = String(args[ifAt + 1] ?? '');
+      const p = q.promotion;
+      const now = p && typeof p === 'object' ? String(p.pr ?? 'none') : null;
+      if (now !== want) throw new Error(`the batch's promotion is ${now == null ? 'not recorded' : `PR ${now}`} now, not ${want}, so it is not written (--if-promotion-pr ${want}): ${args.filter((_, i) => i !== ifAt && i !== ifAt + 1).join(' ')}`);
+      args.splice(ifAt, 2);
+    }
     applySetBatch(q, args, setBase);
     save(q);
     console.log(`batch: ${args.join(' ')}`);
+    break;
+  }
+
+  // The merge driver, for a green PR the batch's tap approval does not cover at its head (standing.mjs):
+  // kept in `merge_tap` until the person approves, so needs-you shows the batch's PRs as one item. A
+  // PR whose head moved is kept at its new head; another target starts the list again.
+  case 'tap-merge': {
+    const [pr, sha, target] = args;
+    if (!/^\d+$/.test(pr ?? '') || !/^[0-9a-f]{40}$/i.test(sha ?? '') || !target) throw new Error('usage: queue.mjs tap-merge <PR> <40-hex head sha> <target branch>');
+    const was = q.merge_tap?.target === target ? q.merge_tap : null;
+    if (was?.heads?.[pr] === sha) { console.log(`#${pr} already waits for the batch's tap at ${sha.slice(0, 9)}`); break; }
+    q.merge_tap = { since: was?.since ?? new Date().toISOString(), batch: q.batch ?? null, target, heads: { ...(was?.heads ?? {}), [pr]: sha } };
+    save(q);
+    console.log(`#${pr} waits for the batch's tap at ${sha.slice(0, 9)} into ${target}`);
+    break;
+  }
+
+  // The person's one tap (needs-you.mjs approve-batch): approved.merge pins the batch, the target and
+  // each PR's head `merge_tap` holds, kept beside heads approved before for the same target. With
+  // --shown, the approval is refused unless `merge_tap` still holds exactly what the item showed
+  // (standing.mjs shownOf), so a PR added since is never approved unseen.
+  case 'approve-batch': {
+    const at = args.indexOf('--shown');
+    const shown = at >= 0 ? args[at + 1] : null;
+    if (!shown) throw new Error('usage: queue.mjs approve-batch --shown <target>:<pr>@<sha>,… (what the person was shown)');
+    const tap = q.merge_tap;
+    const waiting = tapWaiting(q);
+    if (!tap?.target || !waiting.length) throw new Error('no PR of this batch is waiting for a tap to merge');
+    const now = shownOf(tap.target, waiting);
+    if (shown !== now) throw new Error(`the batch's PRs changed since they were shown (shown ${shown}, now ${now}): list them again and approve what is shown then`);
+    const prev = q.approved?.merge && typeof q.approved.merge === 'object' && q.approved.merge.target === tap.target ? q.approved.merge.heads ?? {} : {};
+    q.approved = { ...(q.approved ?? {}), merge: { batch: q.batch ?? null, target: tap.target, heads: { ...prev, ...Object.fromEntries(waiting.map((h) => [String(h.pr), h.sha])) }, at: new Date().toISOString(), by: 'tap' } };
+    q.merge_tap = null;
+    save(q);
+    wakeMergeDriver();
+    console.log(`approved to merge into ${tap.target}, each at the head shown: ${waiting.map((h) => `#${h.pr} at ${h.sha.slice(0, 9)}`).join(', ')}; a PR whose head moves after this is asked again`);
     break;
   }
 
@@ -1871,9 +1924,16 @@ switch (cmd) {
     reorder(q, [...rest.slice(0, n - 1), key, ...rest.slice(n - 1)]);
     t.placed = true;
     delete t.placed_move;
+    // Moving an expedited ticket is the user's own call on it, so its place stands: it is no longer
+    // expedited, and goes neither first nor into an extra slot (config §3b Expedite label).
+    // Every other expedited ticket stays ahead of it.
+    const wasExpedited = !!t.expedited;
+    delete t.expedited;
+    expeditedFirst(q);
+    const at = unfinished(q).indexOf(key) + 1;
     t.updated_at = new Date().toISOString();
     save(q);
-    console.log(`${key} moved to position ${n} of ${order.length} in the spawn order and marked placed: front and requeue leave it there`);
+    console.log(`${key} moved to position ${at} of ${order.length} in the spawn order and marked placed: front and requeue leave it there${wasExpedited ? '; it is no longer expedited' : ''}${at !== n ? ` (not ${n}: the expedited tickets go first)` : ''}`);
     break;
   }
 
@@ -1985,6 +2045,21 @@ switch (cmd) {
     const t = ticket(q, key);
     // A running ticket's worker is in its worktree, so that is left where it is.
     const running = t.state === 'running';
+    // --if-unclaimed (reconcile's conditional drop): a session that claimed the ticket after reconcile read it
+    // keeps its record, checked here under the lock. Both claims count while live: the queue's park claim
+    // (not one whose changes are uncommitted and transcript gone) and needs-you's register claim.
+    // Every other drop is the caller's decision and is not refused.
+    if (args.includes('--if-unclaimed')) {
+      const pc = t.park?.claim;
+      let who = pc?.session && !pc.dirty_at ? pc.session : null;
+      if (!who) {
+        try {
+          const c = claimOf(readRegister(stateDir()), key);
+          if (c && claimLive(transcriptOf(c.session), c.at, claimHours().hours)) who = c.session;
+        } catch { /* an unreadable register holds no claim */ }
+      }
+      if (who) throw new Error(`${key} is claimed by interactive session ${who}, which is working it: leave it to that session: nothing dropped`);
+    }
     const removed = running ? null : dropWorktree(key, t);
     delete q.tickets[key];
     // The person's step never merges, so a hold behind it here would never release. Dropped, it is held
@@ -2196,7 +2271,9 @@ function tableRows(q, { stages = true, asks = {} } = {}) {
     // A tier raised by a requeue shows until the ticket finishes, so the change is visible.
     const modelNote = t.model_note && ['triaged', 'running'].includes(t.state) ? `  (${t.model_note})` : '';
     const followNote = t.follow_on_unreadable ? `  ${unreadableFollowOn(t.follow_on_unreadable.raw)}` : '';
-    out.push({ key: t.key, label, tail: `${tail}${modelNote}${followNote}` });
+    // An expedited ticket (config §3b Expedite label) says so until it finishes.
+    const expediteNote = t.expedited && !FINISHED.includes(t.state) ? '  expedited' : '';
+    out.push({ key: t.key, label, tail: `${tail}${expediteNote}${modelNote}${followNote}` });
   }
   const parked = rows.filter((t) => t.state === 'parked' && !capacityHold(t) && !(isHeld(t) && (waitingOnMerge(q, t) || waitingOnPark(q, t)))).length;
   return { head, rows: out, parked };

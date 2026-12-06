@@ -28,8 +28,8 @@ import { baseSyncSlot, openPrLookup } from './preview-slot.mjs';
 import { declarations, ownedSpecs, specFilesAt, runSpecs, batchSpecPaths, idScope } from './spine-check.mjs';
 import { runItem } from './baseline.mjs';
 import { takesFiles } from './test-scope.mjs';
-import { normaliseRollup, parseStateChecks } from './gate.mjs';
-import { baseGateRed } from './pass/base-gate.mjs';
+import { withBaseSyncLock, promotionChecks, readyPromotion } from './promotion-owner.mjs';
+import { logTaken } from './standing.mjs';
 
 const BIN = E.runBin();
 const started = new Date().toISOString();
@@ -48,22 +48,6 @@ let conflict = null;
 let treeCheck = null;
 const git = (cwd, args) => { try { return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
 
-// The promotion PR's red §4 Required checks (baseGateRed): { red, draft }, or { why } where they could
-// not be read, which leaves the PR as it is.
-function promotionChecks(pr) {
-  try {
-    const repo = E.ghRepo();
-    const v = JSON.parse(execFileSync('gh', ['pr', 'view', String(pr), '--repo', repo, '--json', 'isDraft,statusCheckRollup'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
-    const list = (id) => { const x = E.configValues(id); return x && !E.isNone(x) ? x : []; };
-    const { checks: stateChecks, errors } = parseStateChecks(E.configValues('state-checks'));
-    if (errors.length) return { why: `config §4 State checks does not parse (${errors.join(', ')}), so PR #${pr}'s checks were not read: run /desk-setup` };
-    const draft = v.isDraft === true;
-    return { red: baseGateRed(normaliseRollup(v.statusCheckRollup ?? []), { required: list('required-checks'), stateChecks, draft }), draft };
-  } catch (e) {
-    return { why: `PR #${pr}'s checks could not be read (${String(e.stderr ?? e.message).trim().split('\n').pop()}), so it was left as it is: gh pr checks ${pr}` };
-  }
-}
-
 // Whatever happens, the queue gets a result: a gate that dies silently would hold the batch for ever.
 function finish(extra = {}) {
   // An install or a lint fixer can write to the base worktree, and the next sync refuses a dirty one.
@@ -75,24 +59,18 @@ function finish(extra = {}) {
   const pr = Q.promotion?.pr ?? null;
   let ready = false;
   let note = null;
+  // The promotion PR's red §4 Required checks, and its undraft: the same reads the merge driver takes
+  // (promotion-owner.mjs promotionChecks, readyPromotion).
+  let repo = null;
   if (pr != null) {
-    const r = promotionChecks(pr);
+    try { repo = E.ghRepo(); } catch (e) { note = `PR #${pr}'s checks could not be read (${e.message}), so it was left as it is: gh pr checks ${pr}`; }
+  }
+  if (pr != null && repo) {
+    const r = promotionChecks(pr, repo);
     if (r.why) note = r.why;
     else for (const n of r.red) failures.push(`promotion PR #${pr}'s required check "${n}" failed${r.draft ? '' : ' out of draft'}`);
   }
-  if (!failures.length && pr != null && note == null) {
-    const repo = E.ghRepo();
-    if (E.permission('pr-ready') === 'yes') {
-      try {
-        execFileSync('gh', ['pr', 'ready', String(pr), '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
-        ready = true;
-      } catch (e) {
-        note = `PR #${pr} could not leave draft (${String(e.stderr ?? e.message).trim().split('\n').pop()}): gh pr ready ${pr} --repo ${repo}`;
-      }
-    } else {
-      note = `config §3 ${E.permissionKey('pr-ready')} is "${E.permission('pr-ready')}": undraft PR #${pr} yourself (gh pr ready ${pr} --repo ${repo})`;
-    }
-  }
+  if (!failures.length && pr != null && note == null) ({ ready, note } = readyPromotion(pr, repo, { what: `undrafted the base's PR #${pr}` }));
   const gate = {
     state: failures.length ? 'failed' : 'passed', sha, started, finished: new Date().toISOString(), pid: process.pid,
     failures, close_out: null, pr, ready, note, slice: Q.gate?.slice ?? null, conflict, tree_check: treeCheck, ...extra,
@@ -136,7 +114,7 @@ function gate() {
   // for a build in flight: the gate runs in the background.
   const repo = E.ghRepo();
   const slot = baseSyncSlot(BASE, { repo, openPr: openPrLookup(repo), wait: E.PREVIEW_WAIT_S });
-  const s = syncBase({ path, base: BASE, branch: SOURCE, push, check: mergedTreeCheck(), slot });
+  const s = withBaseSyncLock(STATE, BASE, () => syncBase({ path, base: BASE, branch: SOURCE, push, check: mergedTreeCheck(), slot }));
   if (!s.ok) {
     if (s.reason === 'conflict' || s.reason === 'check') conflict = s.files;
     if (s.reason === 'check') treeCheck = s.check;
@@ -145,6 +123,10 @@ function gate() {
       : s.reason === 'permission' ? `${s.recreate ? `${BASE} is missing on origin (merged into ${SOURCE}, then deleted)` : `${BASE} is ${s.merged} commit(s) behind ${SOURCE}`} and config §3 ${key} is "${perm}", so it was not ${s.recreate ? 'recreated' : 'synced'}${perm === 'ask' ? ': run passes with AUTOPILOT_BASE_PUSH_APPROVED=1' : ''}`
         : `syncing ${BASE}: ${s.why}`);
     return;
+  }
+  // A push the base-push class took is listed under Taken for you where its standing row is yes.
+  if (!s.dry && (s.merged || s.recreated)) {
+    try { logTaken(STATE, 'base-push', E.standingAnswer('base-push'), { what: s.recreated ? `recreated ${BASE} at ${SOURCE}'s head and pushed it` : `merged ${s.merged} commit(s) from ${SOURCE} into ${BASE} and pushed it` }); } catch { /* the log never undoes the push */ }
   }
   sha = git(path, ['rev-parse', 'HEAD']);
   ours = path;

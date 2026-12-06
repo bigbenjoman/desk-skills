@@ -90,6 +90,8 @@ const a = process.argv.slice(2);
 const at = (f) => a[a.indexOf(f) + 1];
 fs.appendFileSync('$T/ghlog', a.join(' ') + '\n');
 const file = (n, ext = 'json') => '$T/ep/' + n + '.' + ext;
+// DS-1246: desk's gh wrapper holding a read for an empty bucket, exit 75.
+if (a[0] === 'pr' && a[1] === 'list' && fs.existsSync('$T/ep/list.held')) { console.error('desk gh wrapper: this background read was not sent'); process.exit(75); }
 if (a[0] === 'pr' && a[1] === 'view' && fs.existsSync(file(a[2]))) {
   const p = JSON.parse(fs.readFileSync(file(a[2]), 'utf8'));
   console.log(at('--jq') === '.state' ? p.state : JSON.stringify(p));
@@ -118,6 +120,10 @@ node "$B/queue.mjs" set T-1 state=done result.pr=801 merged_at=2026-11-06T10:00:
 echo '{"state":"MERGED","mergedAt":"2026-11-06T10:00:00Z"}' > "$T/ep/801.json"
 node "$B/queue.mjs" add T-2 >/dev/null
 node "$B/queue.mjs" set T-2 state=parked 'park={"question":"held by orchestrator: behind T-1, E-8"}' 'held_by=T-1|E-8' held_outside=E-8 >/dev/null
+touch "$T/ep/list.held"; pass
+check "DS-1246 AC5 a held list of the promotion PRs is unread: nothing created or recorded, and the pass says why" \
+  '! grep -q "^pr create" "$T/ghlog" && [ "$(jq -r .promotion.pr "$DESK_QUEUE")" = null ] && [ "$(jq -r .promotion.why "$DESK_QUEUE")" = null ] && [[ "$out" == *"epic PR: not opened this pass — its PRs could not be listed (desk gh wrapper: this background read was not sent); nothing pushed or recorded"* ]] && [[ "$out" != *"epic PR: not opened —"* ]]'
+rm -f "$T/ep/list.held"
 touch "$T/ep/create.fail"; pass
 check "DS-508 AC4 an epic PR that cannot be opened is put to the person with the reason, exit 11, never 10" \
   '[ $rc -eq 11 ] && [[ "${out#*WAITING ON YOU}" == *"epic PR: not opened — gh pr create failed: GraphQL: Resource not accessible by integration. Every child has merged into feat/x, and nothing lands on main until it is open"* ]]'
@@ -275,15 +281,15 @@ Q1="requeue me once the hotfix is on main and main has been merged into feat/x"
 Q2="requeue me once main is merged into feat/x, then build the image"
 fresh bparks; node "$B/queue.mjs" set-batch concurrency=0 >/dev/null; node "$B/queue.mjs" set T-1 state=done >/dev/null
 waitpark W-1 "$Q1"; waitpark W-2 "$Q2"; node "$B/not-now.mjs" add W-2 "$Q2" >/dev/null 2>&1
-put_off(){ node "$B/not-now.mjs" check "$1" >/dev/null 2>&1; [ $? -eq 3 ]; }
-check "DS-542 a put-off park starts in the not-now register" 'put_off "$Q2"'
+put_off(){ node "$B/not-now.mjs" check "$1" "$2" >/dev/null 2>&1; [ $? -eq 3 ]; }
+check "DS-542 a put-off park starts in the not-now register" 'put_off W-2 "$Q2"'
 pass
 check "DS-542 AC1 with nothing to spawn, main is merged into the base and pushed" 'origin_has_main && [[ "$out" == *"base sync: merged 2 commit(s) from main into feat/x and pushed"* ]] && [[ "$out" != *"spawned:"* ]]'
 check "DS-542 AC2 the park on the base containing main is requeued in the same pass, naming the condition" \
   '[ "$(jq -r ".tickets[\"W-1\"].state" "$DESK_QUEUE")" = triaged ] && [[ "$out" == *"W-1: \"the batch base contains main\" holds: requeued"* ]]'
 check "DS-542 AC2 the next worker is told what cleared it" '[ "$(jq -r ".tickets[\"W-1\"].cleared.what" "$DESK_QUEUE")" = "the batch base contains main" ]'
 check "DS-542 AC3 a put-off one is requeued and its not-now entry lifted" \
-  '[ "$(jq -r ".tickets[\"W-2\"].state" "$DESK_QUEUE")" = triaged ] && [[ "$out" == *"W-2: \"the batch base contains main\" holds: requeued, its not-now entry lifted"* ]] && ! put_off "$Q2"'
+  '[ "$(jq -r ".tickets[\"W-2\"].state" "$DESK_QUEUE")" = triaged ] && [[ "$out" == *"W-2: \"the batch base contains main\" holds: requeued, its not-now entry lifted"* ]] && ! put_off W-2 "$Q2"'
 
 fresh bparkconflict; conflict; node "$B/queue.mjs" set-batch concurrency=0 >/dev/null; node "$B/queue.mjs" set T-1 state=done >/dev/null
 waitpark W-3 "$Q1"; tip=$(origin_tip); pass

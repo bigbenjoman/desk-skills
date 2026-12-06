@@ -47,7 +47,8 @@ jobs:
         with:
           node-version: 24
       # The static stage (tests/static_checks.mjs): import order, the core size caps, the split survival
-      # check, the prose baseline and the pass's cause routing. File reads only, done in seconds, so a
+      # check, the prose baseline, the pass's cause routing and dead code (a module nothing imports or
+      # runs, an export only the suites use). File reads only, done in seconds, so a
       # pull request that breaks one fails here, before any shard starts, rather than minutes into one.
       - name: Static checks
         run: node tests/static_checks.mjs
@@ -59,6 +60,10 @@ jobs:
       - name: The script line counts do not rise
         if: github.event_name == 'pull_request'
         run: node tests/script_line_counts.mjs --base HEAD^1
+      # The dead-code baseline only shrinks.
+      - name: The dead-code baseline does not grow
+        if: github.event_name == 'pull_request'
+        run: node tests/dead_code_guard.mjs --base HEAD^1
       - name: Choose the suites
         id: scope
         env:
@@ -120,6 +125,28 @@ jobs:
         uses: ./.github/actions/bash32
         with:
           on-path: 'false'
+
+  # tsc checks the files desk/tsconfig.json names that start with `// @ts-check` against their JSDoc
+  # types. TypeScript is pinned here and installed outside the checkout, so desk itself still has no
+  # package.json and no node_modules.
+  types:
+    name: types
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TS: typescript@5.9.3
+      NODE_TYPES: '@types/node@24.10.1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install TypeScript
+        run: npm install --prefix "$RUNNER_TEMP/ts" --no-audit --no-fund "$TS" "$NODE_TYPES"
+      - name: Type check
+        run: '"$RUNNER_TEMP/ts/node_modules/.bin/tsc" -p desk/tsconfig.json --typeRoots "$RUNNER_TEMP/ts/node_modules/@types" --pretty false'
 
   shard:
     name: shard ${{ matrix.shard }}/${{ matrix.of }}
@@ -238,7 +265,7 @@ jobs:
   # cancelled or skipped shard turns it red rather than leaving it skipped.
   tests:
     name: tests
-    needs: [plan, bash32, shard, bash32_shard]
+    needs: [plan, bash32, types, shard, bash32_shard]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -257,6 +284,7 @@ jobs:
         env:
           PLAN: ${{ needs.plan.result }}
           BASH32: ${{ needs.bash32.result }}
+          TYPES: ${{ needs.types.result }}
           SHARDS: ${{ needs.shard.result }}
           MATRIX: ${{ needs.plan.outputs.matrix }}
           BASH32_SHARDS: ${{ needs.bash32_shard.result }}
@@ -265,6 +293,7 @@ jobs:
           bad=0
           [ "$PLAN" = success ] || { echo "plan: $PLAN"; bad=1; }
           [ "$BASH32" = success ] || { echo "bash 3.2 check: $BASH32"; bad=1; }
+          [ "$TYPES" = success ] || { echo "type check: $TYPES"; bad=1; }
           # Each shard of matrix $2 by its result file results/$3-<n>.txt, named "$1 <n>/<of>".
           shards() {
             of=$(printf '%s' "$2" | jq -r '.include | length' 2>/dev/null)

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Runs every desk-skills regression test. Each test uses a throwaway HOME and git repos; nothing
-# touches your real ~/.claude, ~/.config/desk, repos, Jira or GitHub. Written for bash 3.2 (stock
+# touches your real ~/.claude, ~/.config/desk, ~/.desk-autopilot, repos, Jira or GitHub. Every suite
+# starts with a HOME of the run's own (below), so one that sets none still cannot reach the live desk
+# state. Written for bash 3.2 (stock
 # macOS /bin/bash) as well as 4+/5.
 #   tests/run.sh                          every suite
 #   tests/run.sh test_jira.sh test_ci.mjs only those suites (file names or paths under tests/), plus
@@ -82,6 +84,8 @@ if [ "${TEST_JOB_TOKENS:-}" != held ] && [ -f "$jt_bin" ] && [ "$(node "$jt_bin"
   for v in DESK_LEASE_DIR DESK_MACHINE DESK_CONFIG_ROOT DESK_TEST_LOCK_SLOTS DESK_LOCK_DIR; do
     eval "jv=\${$v-}"; [ -z "$jv" ] || jt_env="$jt_env export $v=$(printf %q "$jv");"
   done
+  # And the caller's HOME, which the suites do not get (below): the machine's job pool is under it.
+  jt_env="$jt_env export HOME=$(printf %q "$HOME");"
 fi
 export TEST_JOB_TOKENS=held
 # shellcheck source=suite_env.sh
@@ -89,7 +93,10 @@ export TEST_JOB_TOKENS=held
 # Where the run's record goes ($TEST_RUNS_LOG, set empty for none). A run.sh a suite starts records
 # nothing: only the outer run is a run.
 runs_log=${TEST_RUNS_LOG-$HOME/.desk-autopilot/test-runs.jsonl}; export TEST_RUNS_LOG=
-OUT="$(mktemp -d "${TMPDIR:-/tmp}/desk-test.XXXXXX")" || exit 1
+# A Mac's TMPDIR ends in a slash; without it here, every suite's paths would carry a // that the paths
+# a program prints back (normalised) do not.
+tmp_root=${TMPDIR:-/tmp}; tmp_root=${tmp_root%/}
+OUT="$(mktemp -d "$tmp_root/desk-test.XXXXXX")" || exit 1
 OUTR="$(cd "$OUT" && pwd -P)" || exit 1
 # Every suite's TMPDIR is a symlink to the real temporary directory, as a Mac's /var/folders is (under
 # /var, itself a link to /private/var), so a test that confuses a path with its resolved form fails
@@ -97,6 +104,23 @@ OUTR="$(cd "$OUT" && pwd -P)" || exit 1
 # it leaves running can be told from its neighbours' (stray_drivers.sh).
 ln -s "$(cd "${TMPDIR:-/tmp}" && pwd -P)" "$OUT/tmp" || exit 1
 export TMPDIR="$OUT/tmp"
+# Where the system's mktemp makes up a name outside TMPDIR (macOS 27), suites get lib/tmpdir_mktemp's
+# first on PATH, which passes it -p "$TMPDIR": what a suite leaves running is then found in its own.
+mt=$(TMPDIR="$OUTR" mktemp -d) && case "$mt" in "$OUTR"/*) ;; *) export PATH="$T/lib/tmpdir_mktemp:$PATH" ;; esac
+rm -rf "$mt"
+# Every suite starts with a HOME of the run's own, not the caller's. Desk's scripts find the live state
+# (~/.desk-autopilot/<slug>, the queue under ~/.claude/desk) from HOME once no DESK_* variable names it,
+# and a worker's checkout resolves to the live repo's slug: a suite that spawns one without setting its
+# own HOME would read and write the person's real register (DS-1110, twice on 30 Nov and once on 1 Dec).
+# Only what suites need from the caller's HOME is linked in: git's identity, and desk's pinned Playwright
+# with its browsers (install.sh's ~/.claude/desk/playwright, where CI installs it too).
+suite_home="$OUT/home"; mkdir -p "$suite_home" || exit 1
+for p in .gitconfig .claude/desk/playwright Library/Caches/ms-playwright .cache/ms-playwright; do
+  [ -e "$HOME/$p" ] || continue
+  mkdir -p "$(dirname "$suite_home/$p")" && ln -s "$HOME/$p" "$suite_home/$p"
+done
+export HOME="$suite_home"
+unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME
 # shellcheck source=lib/stray_drivers.sh
 . "$T/lib/stray_drivers.sh"
 # The run's template repos (tests/lib/repo_template.sh): built once, shared by every suite in it. Not

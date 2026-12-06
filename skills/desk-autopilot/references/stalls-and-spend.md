@@ -58,6 +58,15 @@ is neither parked nor requeued. Hung again at the same head, it is not restarted
 to the person, naming the restart. Each step is in `stall-restart.jsonl`: read a week of shadow lines
 against their session logs before setting `on`.
 
+**Waits code can settle are settled by code** (`pass.mjs`, config §3b "Reconcile typed
+waits", unset `off`, and one row per rule). Straight after the clears-when checks, each pass records
+done a waiting ticket that is Done in Jira with its own PR merged, drops a step of the person's marked
+Done and clears its not-now, releases a hold whose blockers are all on the base, types an unreadable
+clears-when naming one other ticket as `ticket <KEY> done` (one naming several is said once and left),
+and retries a failed ticket on a timer or changed evidence, at most twice per ticket, failure class
+and head, putting the third failure to the person. Each settle is in `reconcile.jsonl` and the digest's
+Taken for you; at `shadow` the pass changes nothing and says each would-do once.
+
 **Every ask is recorded step by step where the ledger lever is on** (`ask-ledger.mjs`). An ask is a
 park handed to the person or the decider, keyed `<KEY>:<park.since>`. The ticket ledger records it
 raised, presented (by push, the check-in digest or the decider), answered (by the person, with the
@@ -145,6 +154,21 @@ flight is unknown). With a frozen plan
 and its paired results (the format is at the top of `desk/bin/model-router-report.mjs`) it adds case
 counts by tier, cost per acceptance with its coverage, paired differences with a seeded bootstrap
 interval, and a verdict: `inconclusive`, `no_go`, or `eligible_for_confirmation`, never a go.
+`desk/bin/model-router-trial.mjs` makes that plan and its results in one pilot folder, on this computer
+and with no provider call: `prepare --spec <spec.json> --tasks <tasks.json> --out <dir>` freezes the
+approved disagreements, thresholds, digests and exposure limits before any outcome; `run --out <dir>
+--synthetic <endpoint.json>` is a fixture trial, each arm's attempts in throwaway workspaces with blind
+sheets; and `report --out <dir>` writes both reports there, never to the live bench results ledger.
+`desk/bin/model-router-paid.mjs run --out <dir>` runs the same plan on the provider, started by hand
+and only behind the person's `approval.json` beside the plan. That file binds the plan digest, the
+desk revision, the routes, the fixed provider endpoints and prices, and each charged account's
+declared hard cap, overage and isolation from live workers. Anything it does not cover is refused
+with a typed refusal before any request. So is an attempt with no room left under the trial or
+account limit, or one whose staged input no longer matches the grant. Every reservation, request,
+usage figure, refusal and attempt goes to the trial's own `paid/ledger.jsonl`, and an unknown charge
+keeps its reservation. The worker and scorer run only inside containment adapters that pass
+denied-operation probes. None of desk's own adapters passes them yet, so on this computer a paid run
+is refused as `containment_unverified`.
 
 **The effort each worker session runs at is config §3b "Worker effort"** (`desk-env effort <start>`
 prints it), read only with the `effort` lever on (config §3b "Phase 0 levers"). Off, no `--effort` is

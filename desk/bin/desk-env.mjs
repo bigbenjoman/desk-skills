@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// @ts-check
 // Shared resolver for the desk/bin scripts: one place that turns "who am I, where is the repo,
 // what am I allowed to do" into values, so no script hardcodes a person or a machine.
 //
@@ -150,9 +151,11 @@
 //                                             user for an app it runs (NOSIGNIN); and, read from Clerk, each
 //                                             §4 Test sign-in permissions name that user lacks (NOPERM), or
 //                                             why it could not be read (PERMREAD); exit 1 if any
-//   node desk-env.mjs add-row <section> <§3 key | "row name"> <value> [--note "<text>"]
+//   node desk-env.mjs add-row <section> <§3 key | "row name"> <value> [<value>…] [--note "<text>"]
 //                                             add one row drift names MISSING, from the template, with that
-//                                             value; prints ADDED, and a §3 row's perm read back
+//                                             value (a list row: one span per value), and the row's
+//                                             template subsection or section where the config lacks it; prints
+//                                             ADDED, and a §3 row's perm read back
 //   node desk-env.mjs machine detect         print this computer's hardware, and what changed since the profile
 //   node desk-env.mjs machine propose         print the sizes the rules propose, with the arithmetic
 //   node desk-env.mjs machine write [--drop-override <key>]...
@@ -260,9 +263,10 @@ import { capReach, reachText } from './jest-cap-reach.mjs';
 import { KNOWN_UNTRACKED, treeStatus } from './untracked.mjs';
 import { quantile } from './quantile.mjs';
 import { ticketIssue, withCloses } from './closing-keywords.mjs';
+import { answerOf as standingAnswerOf, permOf as standingPermOf, CLASSES as STANDING_CLASSES } from './standing.mjs';
 import {
   PERMISSION_KEYS, CONFIG_ROWS, MACHINE_FALLBACK, ROWS, norm, DeskConfigError, isNone, mixesNone, parseCommandItem, parseServicePort, SERVICE_PORT_FORM,
-  permValues, permValue, permMatch, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
+  permValues, permValue, permMatch, permRefused, requiredFieldsIn, requiredFieldsByType, parseBudget, EXTRA_MODELS, parseWorkerModels, parseWorkerLocation, parseCloudEnv, LEVERS, LEVERS_AUTO, MODEL_BASELINE, legacyModelValue, ALIAS, leverRow, leverWords, parseLevers,
   EFFORTS, RESUME_STAGES, EFFORT_STARTS, parseWorkerEffort, CODEX_ROLES, CODEX_EFFORTS, CODEX_DEFAULTS, parseCodexReview, parseCodexRiskyPaths, notRepoGlobs, spawnGateOf,
   fileBudget as fileBudgetOf, gitAuthorOf, reviewAccountOf, gateReviewersOf, checkRow, DECLARED_ROWS, readsAsList, forcedRows,
   signinPermissionsOf, testSigninOf, sentryRuleOf,
@@ -441,16 +445,24 @@ function withConfigFileRows(parsed) {
 // Every table row of a config file's text, in order: the line it is on, its section, its table's
 // header (normalised) and the header's line, its cells and its label. `declared` marks a row of a
 // Key, Field or Role table: the rule ledger (§3c) and the review asks (§4) hold the user's own rows,
-// so they are not declared rows. parseConfigFile reads values from it; addTemplateRow places rows by it.
+// so they are not declared rows. `heads` holds every `##` and `###` heading: its line, level, and a key
+// that matches the same heading in another copy (a `##` by its section number, an unnumbered one by
+// its title, a `###` by its section and title). parseConfigFile reads values from it; addTemplateRow
+// places rows by it.
 function tableLines(text) {
-  const out = { sections: [], rows: [] };
-  let section = null, sub = null, header = null, table = null;
+  const out = { sections: [], rows: [], heads: [] };
+  let section = null, sub = null, header = null, table = null, hsec = null;
   text.split('\n').forEach((raw, i) => {
     const line = raw.trim();
-    const h = /^##\s+(\d+[a-z]?)[.)]?\s/i.exec(line);
-    if (h) { section = h[1].toLowerCase(); sub = null; header = null; out.sections.push(section); return; }
+    const g = /^##\s+(.+)$/.exec(line);
+    if (g) {
+      const n = /^(\d+[a-z]?)[.)]?\s/i.exec(g[1])?.[1]?.toLowerCase();
+      hsec = n ?? `#${norm(g[1])}`;
+      out.heads.push({ i, level: 2, key: hsec });
+      if (n) { section = n; sub = null; header = null; out.sections.push(section); return; }
+    }
     const s = /^###\s+(.+)$/.exec(line);
-    if (s) sub = norm(s[1]);
+    if (s) { sub = norm(s[1]); out.heads.push({ i, level: 3, key: `${hsec}/${sub}` }); }
     if (!section || !line.startsWith('|')) { header = null; return; }
     const cells = splitRow(line);
     if (cells.every((c) => /^:?-{2,}:?$/.test(c) || c === '')) return; // separator row
@@ -695,6 +707,8 @@ export function repoPlacement(repository, root = deskConfigRoot()) {
   try { own = configValue('gh-repo'); } catch { /* no config here: the remote decides */ }
   const repos = configuredRepos(root);
   if (names(self.ownerRepo) || names(own) || repos.some((r) => r.slug === self.slug && names(r.ghRepo))) return null;
+  // A hit naming this repo is no configured one, so it may carry no ghRepo or config.
+  /** @type {{ slug: string, ghRepo?: string, config?: string }[]} */
   let hits = repos.filter((r) => r.slug !== self.slug && names(r.ghRepo));
   let otherName = false;
   if (!hits.length) {
@@ -762,7 +776,8 @@ export function triagePlacement(rec, root = deskConfigRoot()) {
 }
 
 // Admits `key` into the other configured repo `p` (repoPlacement's answer) by intake.mjs admit, run in
-// that repo's checkout with nothing of this repo's in its environment: {ok, line} or {ok: false, why, cmd}.
+// that repo's checkout with nothing of this repo's in its environment: {ok, line} or {ok: false, why, cmd},
+// with `busy` true when that repo's intake was running, so nothing there refused it.
 export function admitInRepo(p, key, { by }) {
   const intake = join(runBin(), 'intake.mjs');
   // This repo's copy is dropped once the admit is made, so it does not refuse it (batches.mjs belongsElsewhere).
@@ -777,10 +792,14 @@ export function admitInRepo(p, key, { by }) {
   try { out = JSON.parse(String(x.stdout ?? '').trim().split('\n').pop()); } catch { /* no report: the exit and stderr say why */ }
   const mine = (out?.lines ?? []).filter((l) => l.includes(key));
   if (x.status === 0 && out?.admitted?.includes(key)) return { ok: true, line: mine.find((l) => /^admitted /.test(l)) ?? `admitted ${key}` };
+  // An epic is admitted there as its own feature batch, listed under `epics`, not `admitted`.
+  if (x.status === 0 && out?.epics?.includes(key)) return { ok: true, line: `started epic ${key}'s feature batch` };
   // Already in one of that repo's batches (its own intake, or a person, admitted it there first).
   const there = mine.find((l) => l.startsWith(`${key} is already in batch `));
   if (x.status === 0 && there) return { ok: true, line: there };
   const why = out?.error ?? mine.at(-1) ?? (x.error?.message || String(x.stderr ?? '').trim().split('\n').pop() || `intake.mjs exited ${x.status}`);
+  // That repo's intake was busy (its lock held past the wait): nothing was refused, so it is tried again.
+  if (out?.ran === false && !out.error) return { ok: false, busy: true, why: (out.lines ?? []).at(-1) ?? `${p.ghRepo}'s intake is busy`, cmd };
   return { ok: false, why, cmd };
 }
 
@@ -1164,6 +1183,7 @@ export function commandItemProblem(cmd) {
 }
 
 // env -> config -> fallback. Identity-shaped values have no fallback and fail loudly.
+/** @param {{ env?: string, id?: string, fallback?: any, identity?: boolean }} opts */
 export function resolve({ env, id, fallback, identity = false }) {
   const fromEnv = env ? process.env[env] : undefined;
   if (!unset(fromEnv)) return expandHome(fromEnv);
@@ -1190,6 +1210,8 @@ export function permission(id) {
 }
 // Another repo's §3 row, by slug, read as permission() reads this repo's: no config is a `no`.
 export const repoPermission = (slug, id, root = deskConfigRoot()) => permissionIn(parseConfigFile(join(root, 'repos', slug, 'config.md')), id);
+// Another repo's §3 row as permissionOrUnset reads this repo's: null unset, and with no config.
+export const repoPermissionOrUnset = (slug, id, root = deskConfigRoot()) => permissionOrUnset(id, parseConfigFile(join(root, 'repos', slug, 'config.md')));
 // Whether a §3 row is absent from a config that exists: never asked, so it reads as `no`, and
 // /desk-update asks it (drift names it MISSING). A blank or TODO row is present: /desk-setup's to set.
 const rowMissing = (parsed, id) => parsed.exists && !parsed.sections?.['3']?.byKey[norm(PERMISSION_KEYS[id] ?? id)];
@@ -1245,22 +1267,46 @@ export function mergeDriverHolder(state, lock = 'merge-driver.lock.d') {
 // merged. `queue` is how the caller names queue.mjs.
 export const releaseCommand = (key, queue = 'queue.mjs') => `${queue} set ${key} state=triaged park=null held_by=null, then ${queue} front ${key}`;
 
-// Whether a batch's green PRs merge without the person: config §3 autopilot-merge and pr-merge-green
-// both `yes`, or each `yes` or `ask` with the batch's Stage 3 approval (the queue's approved.merge).
-// The approval lasts one batch: queue.mjs init starts the next without it. `why` names the rows, and
-// how the batch answered where they are `ask`. `perm` reads the rows: another repo's for desk-q.
+// A standing class's answer (standing.mjs answerOf): its config §3 standing-<class> row, else the rows
+// it read before. `parsed` is a config read (parseConfig): another repo's for desk-q.
+//   -> { answer: yes|tap|ask|no, by: row|legacy|default, why }
+export function standingAnswer(cls, parsed = parseConfig()) {
+  const raw = (id) => parsed.sections?.['3']?.byKey[norm(PERMISSION_KEYS[id])]?.value;
+  return standingAnswerOf(cls, { orUnset: (id) => permissionOrUnset(id, parsed), refused: (id) => !unset(raw(id)) && !!permRefused(PERMISSION_KEYS[id], raw(id)) });
+}
+// The class's answer as a reader of its older §3 row takes it: yes, ask or no (tap reads as ask).
+export const classPerm = (cls, parsed) => standingPermOf(standingAnswer(cls, parsed));
+// The §3 key that decides the class, for a message naming it: its standing row where set, else the
+// row it read before (the first, for merge).
+export const classKey = (cls, parsed) => {
+  const c = STANDING_CLASSES[cls];
+  return permissionKey(standingAnswer(cls, parsed).by === 'row' || !c.legacy ? c.row : c.legacy[0]);
+};
+// Another repo's, by slug.
+export const repoClassPerm = (slug, cls, root = deskConfigRoot()) => classPerm(cls, parseConfigFile(join(root, 'repos', slug, 'config.md')));
+export const repoClassKey = (slug, cls, root = deskConfigRoot()) => classKey(cls, parseConfigFile(join(root, 'repos', slug, 'config.md')));
+export const repoStandingAnswer = (slug, cls, root = deskConfigRoot()) => standingAnswer(cls, parseConfigFile(join(root, 'repos', slug, 'config.md')));
+
+// Whether a batch's green PRs merge without the person: the merge class's standing answer.
+//   yes  `config`: config §3 standing-merge is yes, or, unset, autopilot-merge and pr-merge-green are both yes
+//   tap  `batch`: the merge driver runs, and merges a PR only at the head and into the target the batch's
+//        tap approved (standing.mjs approvalCovers); one it does not cover is put to the person as one
+//        item for the batch. Unset, both rows `yes` or `ask` with merging approved at Stage 3 reads so:
+//        that approval named no head, so the first ready PRs are asked once with their heads shown.
+//   ask, no  null: the person merges.
+// The approval lasts one batch: queue.mjs init starts the next without it. `why` names the rows, and how
+// the batch answered. `orUnset` reads a row as permissionOrUnset does: another repo's for desk-q.
 //   -> { by: 'config' | 'batch' | null, why }
-const MERGE_GRANT_ROWS = ['autopilot-merge', 'pr-merge-green'];
-export function mergeGrant(q = readQueueOrNull(), perm = permission) {
-  const rows = MERGE_GRANT_ROWS.map((id) => ({ key: permissionKey(id), v: perm(id) }));
-  const said = (list) => `config §3 ${list.map((r) => `${r.key} is "${r.v}"`).join(' and ')}`;
-  if (rows.every((r) => r.v === 'yes')) return { by: 'config', why: said(rows) };
-  const off = rows.filter((r) => r.v !== 'yes' && r.v !== 'ask');
-  if (off.length) return { by: null, why: said(off) };
-  const asked = said(rows.filter((r) => r.v === 'ask'));
-  const a = q?.approved?.merge;
-  if (a === true) return { by: 'batch', why: `${asked}, and merging was approved for this batch at Stage 3` };
-  return { by: null, why: `${asked}${a === false ? ', and merging was declined for this batch at Stage 3' : ' with no batch approval'}` };
+export function mergeGrant(q = readQueueOrNull(), orUnset = (id) => permissionOrUnset(id)) {
+  const a = standingAnswerOf('merge', { orUnset });
+  const pinned = ' (each PR at the head and into the target the batch\'s tap approved)';
+  if (a.answer === 'yes') return { by: 'config', why: a.why };
+  if (a.answer === 'tap') return { by: 'batch', why: `${a.why}${pinned}` };
+  if (a.answer === 'no' || a.by === 'row') return { by: null, why: a.why };
+  const asked = a.why;
+  const m = q?.approved?.merge;
+  if (m === true || (m && typeof m === 'object')) return { by: 'batch', why: `${asked}, and merging was approved for this batch${pinned}` };
+  return { by: null, why: `${asked}${m === false ? ', and merging was declined for this batch at Stage 3' : ' with no batch approval'}` };
 }
 
 // The value a row's reader here falls back to when the row is unset: its schema entry's default.
@@ -1399,6 +1445,7 @@ export function codexRiskyPaths() {
 
 // Which tier a ticket's worker runs on, from its triage: a lane A or E ticket sized XS or S is
 // `standard`; lane B, size M and an unsized ticket are `high`.
+/** @param {{ lane?: string | null, size?: string | null }} [triage] */
 export function modelTier({ lane, size } = {}) {
   return ['A', 'E'].includes(String(lane ?? '').toUpperCase()) && ['XS', 'S'].includes(String(size ?? '').toUpperCase())
     ? 'standard' : 'high';
@@ -1686,7 +1733,7 @@ export const BRANCH_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 // read, not only when set-batch writes it: production only ever takes promotion PRs.
 export const PRODUCTION_BRANCH = /^(production|prod|release)$/i;
 // The queue as it stands, or null when there is none or it does not parse.
-function readQueueOrNull() {
+export function readQueueOrNull() {
   try { return JSON.parse(readFileSync(queueFile(), 'utf8')); } catch { return null; }
 }
 export function batchBase() {
@@ -1744,9 +1791,13 @@ export const isBaseRedKey = (k, branch) => {
 // Whether a sync of the batch base may push it: §3 batch-base-push, unset meaning `ask`, which is one
 // approval per batch passed to every pass (and every base conflict fix worker) as
 // AUTOPILOT_BASE_PUSH_APPROVED=1. The pass, the base gate and the worker's settings all read it here.
+// Config §3 standing-base-push, where set, decides instead (standing.mjs): its tap is that same one
+// approval, asked as the batch's base-push item.
 export function basePushGrant() {
-  const perm = permissionOrUnset('batch-base-push') ?? 'ask';
-  return { perm, key: permissionKey('batch-base-push'), ok: perm === 'yes' || (perm === 'ask' && !!process.env.AUTOPILOT_BASE_PUSH_APPROVED) };
+  const a = standingAnswer('base-push');
+  const perm = standingPermOf(a);
+  const key = permissionKey(a.by === 'row' ? 'standing-base-push' : 'batch-base-push');
+  return { perm, key, ok: perm === 'yes' || (perm === 'ask' && !!process.env.AUTOPILOT_BASE_PUSH_APPROVED), standing: a };
 }
 export const skillsDir = () => expandHome(process.env.DESK_SKILLS_DIR ?? join(HOME, '.agents', 'skills'));
 export const lockDir = () => expandHome(process.env.DESK_LOCK_DIR ?? '/tmp');
@@ -1899,8 +1950,8 @@ export function repoQueueFiles({ archived = true } = {}) {
   return archived ? files.flatMap((f) => [f, f.replace(/\.json$/, '.archive.json')]) : files;
 }
 // The tickets queue (or archive) file `file` holds, read again only once it changes; {} when it cannot be read.
+const queueSeen = new Map();
 function queueTickets(file) {
-  const queueSeen = (queueTickets.seen ??= new Map());
   let st;
   try { st = statSync(file); } catch { return {}; }
   const stamp = `${st.mtimeMs}:${st.size}`;
@@ -1914,8 +1965,8 @@ function queueTickets(file) {
 // Whether one of this repo's batches holds `key`, live or archived.
 export const inRepoBatch = (key) => repoQueueFiles().some((f) => Object.hasOwn(queueTickets(f), key));
 // Whether GitHub issue `n` of §0 GitHub repo is open: asked once a process, and false where gh cannot say.
+const issueStates = new Map();
 function issueOpen(n) {
-  const issueStates = (issueOpen.states ??= new Map());
   if (!issueStates.has(n)) {
     let repo = null;
     try { repo = ghRepo(); } catch { /* no repo: no issue to read */ }
@@ -2506,6 +2557,10 @@ export function parseBudgetList(body) {
 // The api-key budgets of gateway source `source` ({ teamId, tokenSecret }), read with a Vercel access
 // token resolved from AWS Secrets Manager (`tokenSecret`, its id) as the check runs: no file holds it,
 // and no error names it. -> budgets; throws with the reason.
+/**
+ * @param {{ teamId?: string, tokenSecret?: string }} source
+ * @param {{ fetch?: typeof globalThis.fetch, resolveSecret?: (id: string) => { value?: string, error?: string } }} [opts]
+ */
 export async function listGatewayBudgets(source, { fetch = globalThis.fetch, resolveSecret } = {}) {
   if (!source?.tokenSecret) throw new Error('its gateway source names no tokenSecret (the Secrets Manager id of a Vercel access token)');
   const resolve = resolveSecret ?? (await import('./host-actions.mjs')).awsSecret;
@@ -2640,12 +2695,38 @@ export function startupDrift(parsed, root, stateDir = join(deskHome(), 'handoff'
   });
 }
 
+// What a §3 standing row (standing.mjs) the config lacks keeps desk doing: its class's answer from the
+// rows it reads while unset, the older rows or, for a production class, `ask`. -> { value, restates, why },
+// null for any other row. `restates` where writing `value` changes nothing desk does: every answer but
+// merge's `ask`, which while unset still merges a batch approved at Stage 3 and at the row merges none
+// (mergeGrant), so `tap`, which merges what the batch's one item approves, is the nearest and is the
+// person's to take.
+export function standingKeep(id, parsed) {
+  const cls = Object.keys(STANDING_CLASSES).find((c) => STANDING_CLASSES[c].row === id);
+  if (!cls) return null;
+  const a = standingAnswer(cls, parsed);
+  if (cls === 'merge' && a.answer === 'ask') return { value: 'tap', restates: false,
+    why: `${a.why}, so desk merges a batch's green PRs only once you approve the batch at Stage 3; tap keeps that as one item per batch, pinned to the heads it shows` };
+  return { value: a.answer, restates: true, why: a.why };
+}
+
+// A MISSING standing row's line: the value that keeps what desk does now first, the template's after it.
+const keepText = (k) => `; recommended ${k.value}, which keeps what desk does now (${k.why})${k.template && k.template !== k.value ? `; the template's ${k.template} is the alternative` : ''}`;
+
 export function configDrift({ config, template = templatePath(), root = null, home = HOME }) {
   if (!existsSync(template)) throw new DeskConfigError(`desk-env drift: no template at ${template}: run ./install.sh, or set DESK_CONFIG_TEMPLATE`);
   const parsed = parseConfigFile(config);
   const have = new Set(parsed.rows.map((r) => `${r.section}\t${r.id}`));
+  const tRows = tableRows(readFileSync(template, 'utf8'));
   const missing = parseConfigFile(template).rows.filter((r) => !have.has(`${r.section}\t${r.id}`))
-    .map(({ section, byKey, label }) => ({ section, label: byKey ? label : `"${label}"` }));
+    .map(({ section, byKey, label, id }) => {
+      const keep = section === '3' ? standingKeep(id, parsed) : null;
+      if (!keep) return { section, label: byKey ? label : `"${label}"` };
+      const t = tRows.find((r) => r.section === '3' && r.id === id);
+      const cell = (name) => (t?.cells[t.header.indexOf(name)] ?? '').trim();
+      return { section, label, keep: { ...keep, template: cellItems(cell('recommended'))[0] ?? null,
+        what: cell('capability').replace(/\s*\([^()]*\)\s*$/, '').replace(/`/g, '') } };
+    });
   const perm = (key) => parsed.sections['3']?.byKey[key]?.value?.trim().toLowerCase() ?? '';
   const stalls = [];
   if (/^yes\b/.test(perm('autopilot-workers'))) {
@@ -2925,7 +3006,7 @@ const startupLine = (s) => `STARTUP  §2 ${s.row} is ${s.pct}, but a fresh sessi
 
 export function driftLines({ missing, stalls, grants = [], budgets = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
   const lines = [
-    ...missing.map((m) => `MISSING  §${m.section} ${m.label}: the template has this row, the config does not`),
+    ...missing.map((m) => `MISSING  §${m.section} ${m.label}: the template has this row, the config does not${m.keep ? keepText(m.keep) : ''}`),
     ...invalid.map(invalidLine),
     ...conflicts.map(conflictLine),
     ...stalls.map((s) => `STALLS   §3 ${s.key} is ask with autopilot-workers yes: ${s.reason}`),
@@ -2961,38 +3042,85 @@ export function templateRowLine({ section, row, value, template = templatePath()
   return t ? withSetting(t, `\`${value}\``) : null;
 }
 
+// Where the config lacks row `t`'s whole `##` section: the template's section heading, the `###`
+// heading over t's table where it has one, and the table's header with `line` as its one row, before the
+// config's first section the template has after it, else at the end. Null where the config has the
+// section (templateSubsection's case).  -> { at, block } | null
+function templateSection(tText, t, line, text) {
+  const tHeads = tableLines(tText).heads, cHeads = tableLines(text).heads;
+  if (cHeads.some((h) => h.level === 2 && h.key === t.section)) return null;
+  const sh = tHeads.find((h) => h.level === 2 && h.key === t.section);
+  if (!sh) return null;
+  const tLines = tText.split('\n');
+  const sub = tHeads.filter((h) => h.i > sh.i && h.i < t.table).at(-1);
+  const block = [tLines[sh.i].trim(), '', ...(sub?.level === 3 ? [tLines[sub.i].trim(), ''] : []), tLines[t.table], tLines[t.table + 1], line, ''];
+  const after = new Set(tHeads.filter((h) => h.level === 2 && h.i > sh.i).map((h) => h.key));
+  const next = cHeads.find((h) => h.level === 2 && after.has(h.key));
+  return { at: next ? next.i : text.split('\n').length, block };
+}
+
+// Where the config has no row of template row `t`'s table (whose rows are `peers`): the template's
+// `###` subsection holding it, from its heading to the line before the next heading, with `line` in t's
+// place and the table's other rows left out, and the config line it goes before: the first heading
+// after it in the template that the config has, else the end of its section. Null where the table has
+// no `###` heading of its own or the config already has that heading.  -> { at, block } | null
+function templateSubsection(tText, t, peers, line, text) {
+  const tHeads = tableLines(tText).heads;
+  const cHeads = tableLines(text).heads;
+  const start = tHeads.filter((h) => h.i < t.table).at(-1);
+  if (!start || start.level !== 3 || cHeads.some((h) => h.key === start.key)) return null;
+  const tLines = tText.split('\n');
+  const end = tHeads.find((h) => h.i > start.i)?.i ?? tLines.length;
+  const drop = new Set(peers.map((r) => r.i));
+  const block = tLines.slice(start.i, end).flatMap((l, j) => (start.i + j === t.i ? [line] : drop.has(start.i + j) ? [] : [l]));
+  const next = tHeads.filter((h) => h.i > start.i).map((h) => cHeads.find((c) => c.key === h.key)).find(Boolean);
+  if (next) return { at: next.i, block };
+  const sec = cHeads.findIndex((h) => h.level === 2 && h.key === start.key.split('/')[0]);
+  if (sec < 0) return null;
+  return { at: cHeads.slice(sec + 1).find((h) => h.level === 2)?.i ?? text.split('\n').length, block };
+}
+
 // Adds §<section> <row> (a §3 key, else the row's name) to the config as the template has it, with
-// `value` in its setting column and `note` after it, placed after the nearest row above it in the
-// template's table that the config has (else before the nearest below). Only a row `drift` names as
-// MISSING: one the config has is refused, never overwritten. -> { section, label, line }
+// `value` in its setting column (an array is one span per item, for a list row) and `note` after it,
+// placed after the nearest row above it in the
+// template's table that the config has (else before the nearest below). Where the config has no row
+// of that table, the template's subsection for it comes too (templateSubsection), and the section's
+// `##` heading where the config lacks the section (templateSection). Only a row `drift`
+// names as MISSING: one the config has is refused, never overwritten. -> { section, label, line }
 export function addTemplateRow({ config, section, row, value, note = '', template = templatePath() }) {
   const sec = String(section).replace(/^§/, '').toLowerCase();
   const id = norm(String(row).replace(/^"(.*)"$/, '$1'));
-  const v = String(value ?? '').trim();
-  if (!v || v.includes('`') || /\n/.test(v)) throw new DeskConfigError('desk-env add-row: the value must be one line with no backticks');
+  const vs = [].concat(value ?? '').map((x) => String(x ?? '').trim());
+  if (!vs.length || vs.some((x) => !x || x.includes('`') || /\n/.test(x))) throw new DeskConfigError('desk-env add-row: each value must be one line with no backticks');
+  const v = vs[0];
   if (!existsSync(template)) throw new DeskConfigError(`desk-env add-row: no template at ${template}: run ./install.sh, or set DESK_CONFIG_TEMPLATE`);
   if (!config || !existsSync(config)) throw new DeskConfigError(`desk-env add-row: no config at ${config ?? configPathHint()}: run /desk-setup`);
-  const tRows = tableRows(readFileSync(template, 'utf8'));
+  const tText = readFileSync(template, 'utf8');
+  const tRows = tableRows(tText);
   const t = tRows.find((r) => r.section === sec && r.id === id);
   if (!t) throw new DeskConfigError(`desk-env add-row: the template has no §${sec} row "${row}"`);
   const text = readFileSync(config, 'utf8');
   const cRows = tableRows(text);
   const at = (r) => cRows.find((c) => c.section === r.section && c.id === r.id);
   if (at(t)) throw new DeskConfigError(`desk-env add-row: the config already has §${sec} ${t.label}; change it with /desk-setup`);
+  const entry = ROWS.find((r) => r.section === sec && norm(r.label) === t.id);
+  if (vs.length > 1 && (sec === '3' || !entry || !readsAsList(entry))) throw new DeskConfigError(`desk-env add-row: §${sec} ${t.label} takes one value, not ${vs.length}`);
   // A §3 row whose Recommended value is a permission takes a permission: a typo would read as `no`.
   if (sec === '3' && t.header[0] === 'key') {
     const rec = cellItems(t.cells[t.header.indexOf('recommended')] ?? '')[0] ?? '';
     const takes = permValues(t.label);
     if (takes.includes(rec.split(/[\s(]/)[0].toLowerCase()) && !takes.includes(v.split(/[\s(]/)[0])) throw new DeskConfigError(`desk-env add-row: §3 ${t.label} takes ${takes.slice(0, -1).join(', ')} or ${takes.at(-1)}, not "${v}"`);
   }
-  const line = withSetting(t, `\`${v}\`${note.trim() ? ` (${note.trim().replace(/\n/g, ' ')})` : ''}`);
+  const line = withSetting(t, `${vs.map((x) => `\`${x}\``).join(' ')}${note.trim() ? ` (${note.trim().replace(/\n/g, ' ')})` : ''}`);
   const peers = tRows.filter((r) => r.table === t.table);
   const k = peers.indexOf(t);
   const above = peers.slice(0, k).reverse().map(at).find(Boolean);
   const below = above ? null : peers.slice(k + 1).map(at).find(Boolean);
-  if (!above && !below) throw new DeskConfigError(`desk-env add-row: the config has no row of the template's table for §${sec} ${t.label} to sit beside: run /desk-setup`);
+  const sub = above || below ? null : templateSection(tText, t, line, text) ?? templateSubsection(tText, t, peers, line, text);
+  if (!above && !below && !sub) throw new DeskConfigError(`desk-env add-row: the config has no row of the template's table for §${sec} ${t.label} to sit beside: run /desk-setup`);
   const lines = text.split('\n');
-  lines.splice(above ? above.i + 1 : below.i, 0, line);
+  if (sub) lines.splice(sub.at, 0, ...sub.block);
+  else lines.splice(above ? above.i + 1 : below.i, 0, line);
   const tmp = `${config}.tmp-${process.pid}`;
   writeFileSync(tmp, lines.join('\n'));
   renameSync(tmp, config);
@@ -3187,18 +3315,28 @@ function logRowChange(row, LL) {
 // One row as `get --json` reports it; `get` prints its value and `list` its items, so the three agree.
 //   { id, section, label, kind, type,
 //     set      whether the environment, the repo config or the machine profile gave the value
-//     source   'environment' | 'repo' | 'machine', or where nothing did, 'default' for a row whose
+//     source   'environment' | 'repo' | 'machine', or where nothing did, 'early' for a new behaviour's
+//              early-channel value (behaviours.mjs; not set), 'default' for a row whose
 //              reader still answers (default-branch, suite-weight) and 'unset' for one that does not
 //     value    what `get` prints (`perm` for a permission), null where it exits 3
 //     items    what `list` prints, null where it exits 3 or refuses the row; null for a permission
 //     parsed   the value as the row's type reads it, null where value is null or errors is not empty
 //     default  the schema's default, never substituted into value; null where it has none
 //     errors   [{ item, error, fatal }]: each item that does not fit the type, and list's refusal (fatal) }
+/** @typedef {{ item: string | null, error: string, fatal: boolean }} RowError */
+/**
+ * @typedef {{ section: string, label: string, kind: string, type: string, set: boolean,
+ *   source: 'environment' | 'repo' | 'machine' | 'early' | 'default' | 'unset', value: string | null, items: string[] | null,
+ *   parsed: unknown, default: unknown, errors: RowError[] }} ConfigRowJson
+ */
+/** @typedef {ConfigRowJson & { id: string }} ConfigRowRead */
 const ROW_ENTRY = new Map(ROWS.map((e) => [e.id, e]));
 const rowHead = (e) => ({ id: e.id, section: e.section, label: e.label, kind: e.kind, type: e.type });
+/** @returns {ConfigRowRead} */
 function readRow(id) {
   return PERMISSION_KEYS[id] ? permRow(id) : valueRow(id);
 }
+/** @returns {ConfigRowRead} */
 function permRow(id) {
   const parsed = parseConfig();
   const e = ROW_ENTRY.get(id);
@@ -3226,6 +3364,7 @@ function rowItems(id, rows = CONFIG_ROWS) {
 }
 // A declared row other than a permission. Its type is checked on the row's items where the value is
 // the row's own, and on the value itself where something else gave it (a cap, an override, a fallback).
+/** @returns {ConfigRowRead} */
 function valueRow(id) {
   const e = ROW_ENTRY.get(id);
   const { value, source, fromRow } = rowValue(id, DECLARED_ROWS);
@@ -3239,7 +3378,7 @@ function valueRow(id) {
   const errors = !refused ? checked.errors
     : readsAsList(e) ? checked.errors.map((x) => ({ ...x, error: refused.message }))
       : [{ item: null, error: refused.message, fatal: false }, ...checked.errors];
-  return { ...rowHead(e), set: !['default', 'unset', 'early'].includes(source), source, value, items,
+  return { ...rowHead(e), set: !['default', 'unset', 'early'].includes(source), source: /** @type {ConfigRowJson['source']} */ (source), value, items,
     parsed: errors.length ? null : checked.value, default: e.default ?? null, errors };
 }
 
@@ -3250,8 +3389,15 @@ function valueRow(id) {
 // caller learns the repo and its rows in one run. A DESK_CONFIG_FILE stands in for a missing config:
 // its rows are read and `config` is null. Asked for jira-required-fields as well, it adds
 // `required_fields`, what `required-fields` prints for every type the rules name (requiredFieldsByType).
+/** @typedef {{ slug: string, gh_repo: string, config: string, creds: string, exists: boolean }} WhereJson */
+/**
+ * What `desk-env get --json` prints.
+ * @typedef {{ where?: WhereJson, config: string | null, rows: Record<string, ConfigRowJson>,
+ *   required_fields?: { need: Record<string, string[]>, malformed: string[] } }} GetJson
+ */
 class GetJsonUsage extends Error {}
 export const SECTIONS = Object.freeze([...new Set(ROWS.map((e) => e.section))]);
+/** @returns {WhereJson} */
 function whereJson() {
   const r = currentRepo(); const p = configPathOrNull();
   return { slug: r.slug ?? '', gh_repo: r.ownerRepo ?? '', config: p ?? '', creds: repoConfigDir() ?? '', exists: !!(p && existsSync(p)) };
@@ -3270,6 +3416,7 @@ function checkIds(cmd, ids) {
   const unknown = ids.filter((id) => !ROW_ENTRY.has(id));
   if (unknown.length) throw new GetJsonUsage(`${cmd}: unknown config id ${unknown.map((id) => `"${id}"`).join(', ')} (the schema does not declare it)`);
 }
+/** @returns {GetJson & { noConfig?: boolean }} */
 function getJson(args) {
   const ids = [], named = [];
   let where = false;
@@ -3668,7 +3815,7 @@ if (isMain) {
         }
         const r = spawnSync('curl', ['-sS', '--fail-with-body', '-K', '-', `https://sentry.io/api/0/${rest[1]}`],
           { input: sentryCurlConfig(s), stdio: ['pipe', 'inherit', 'inherit'] });
-        if (r.error) { console.error(`desk-env sentry api: could not run curl: ${r.error.code ?? r.error.message}`); process.exit(1); }
+        if (r.error) { console.error(`desk-env sentry api: could not run curl: ${/** @type {NodeJS.ErrnoException} */ (r.error).code ?? r.error.message}`); process.exit(1); }
         process.exit(r.status ?? 1);
         break;
       }
@@ -3892,8 +4039,8 @@ if (isMain) {
         const i = args.indexOf('--note');
         const note = i >= 0 ? args[i + 1] ?? '' : '';
         const pos = i >= 0 ? [...args.slice(0, i), ...args.slice(i + 2)] : args;
-        if (pos.length !== 3) throw new Error('usage: desk-env.mjs add-row <section> <§3 key | "row name"> <value> [--note "<text>"]');
-        const r = addTemplateRow({ config: configPathOrNull(), section: pos[0], row: pos[1], value: pos[2], note });
+        if (pos.length < 3) throw new Error('usage: desk-env.mjs add-row <section> <§3 key | "row name"> <value> [<value>…] [--note "<text>"]');
+        const r = addTemplateRow({ config: configPathOrNull(), section: pos[0], row: pos[1], value: pos.slice(2), note });
         console.log(`ADDED §${r.section} ${r.label}: ${r.line}`);
         if (r.section === '3' && PERMISSION_KEYS[norm(r.label)]) console.log(`perm ${norm(r.label)} = ${permission(norm(r.label))}`);
         break;
@@ -4056,7 +4203,9 @@ if (isMain) {
         if (sub === 'detect') {
           for (const k of M.HARDWARE_KEYS) console.log(`${k.padEnd(18)} ${hw[k]}`);
           if (!profile) { console.log(`\nno profile at ${path}: desk-env machine propose shows the sizes it would write`); break; }
-          const problems = M.profileProblems(profile);
+          let olderWaiters = [];
+          try { olderWaiters = (await import('./leases.mjs')).olderWaiters({ dir: lockDir(), psRows }); } catch { /* unread: none named */ }
+          const problems = M.profileProblems(profile, { olderWaiters });
           if (problems.length) console.log(`\nrows in ${path} it cannot read (desk-env machine set <key>=<value> rewrites one):`);
           for (const p of problems) console.log(`  ${p}`);
           // Listed before the no-sizes stop: `machine set` can start a profile holding only an override.
@@ -4285,7 +4434,7 @@ if (isMain) {
         break;
       }
       case 'lease':
-        process.exit((await import('./leases.mjs')).leaseCli(args, { env: { machineValue, testLockSlots, lightLockSlots, psRows } }));
+        process.exit((await import('./leases.mjs')).leaseCli(args, { env: { machineValue, testLockSlots, lightLockSlots, psRows, lockDir } }));
       case 'preview-slot': {
         // preview-slot [--wait <seconds>] <label>: take the preview-build slot before a push, waiting
         // for the build in flight (default PREVIEW_WAIT_S). Exit 0 taken or nothing to take, 3 refused, 75

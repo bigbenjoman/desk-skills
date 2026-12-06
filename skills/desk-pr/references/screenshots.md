@@ -30,23 +30,23 @@ Reviewers cut oversized tables on request ("do we need 24 images?").
 Pick the two or three widths that carry the change, say in the line above the table that the other
 widths were verified by measurement, and put the numbers in Testing. A ticket asking for "screenshots
 at each breakpoint" does not override this. **The one exception is a ticket with a saved canvas**
-(below): it shows every breakpoint, collapsed.
+(below): it shows every board's width, collapsed.
 
-### A ticket with a saved canvas: every breakpoint, canvas beside build
+### A ticket with a saved canvas: every board's width, canvas beside build
 
 When the ticket builds from a Claude Design canvas saved in the repo (`<§2 Design canvases
 directory>/<EPIC or KEY>/`, whose `source.json` lists the ticket), the width cap above does not
 apply. The canvas is the specification, so the reviewer sees it next to the built page at every
 size:
 
-- **Rows**: one per width in §5 Breakpoints (`desk-env list breakpoints`; unset is desk-design's
-  default `390` `768` `1024` `1280` `1440`, and `none` leaves only the drawn widths), plus each
-  board's own drawn width where it is not a breakpoint. If `source.json` has no `screens` record (a re-save of a new
-  version drops it) or `source.screens.breakpoints` differs from the row, run `desk-design render`
-  (desk-ticket `design-canvas.md`, "A Claude Design canvas is saved into the repo") before capturing.
+- **Rows**: the board's own drawn width, plus each width the ticket's Design section names (§5
+  Breakpoints adds none). A saved design holds no screenshots: if the folder has no
+  `screens/screens.json`, or its `version` is not `source.json`'s, or it lacks a named width, run
+  `desk-design render` with `--widths` for the named ones (desk-ticket `design-canvas.md`, "Render the
+  saved folder you build from") before capturing.
 - **Canvas cell**: the board's image at that width, `screens/<board>@<width>.png` from
-  `source.screens.images` (its `drawn` flag says whether the designer drew that width or the browser
-  reflowed the board to it). Copy each into `<dir>/captures/` as `canvas-<board>-<width>.png`, where
+  `screens/screens.json`'s `images` (its `drawn` flag says whether the designer drew that width, or
+  it is the browser's reflow, `not drawn by the designer`). Copy each into `<dir>/captures/` as `canvas-<board>-<width>.png`, where
   `<dir>` is `<§2 Handoff directory>/<TICKET>/`, or an autopilot worker's screenshot directory (it
   has no `cp`: do it in the capture script). Names stay to letters, digits and `-`: the stitched
   image is named after the board, and the upload matches each cell by the alt text GitHub writes
@@ -98,7 +98,7 @@ readable.
 
 One collapsed section per board the ticket uses (the README's ticket-to-board table): its stitched
 images, one per theme, then its results as a text table, with the counts in the summary so a
-reviewer sees the outcome without opening it. No cell names a per-width capture: every breakpoint
+reviewer sees the outcome without opening it. No cell names a per-width capture: every width
 reaches the PR inside its board's stitched image.
 
 ```markdown
