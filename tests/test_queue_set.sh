@@ -278,6 +278,25 @@ for v in none ''; do
   check "DS-208 AC8 the label row \"${v:-unset}\": nothing is expedited" '[ $rc -eq 0 ] && [ "$(exp X-1)" = false ] && [[ "$o" != *expedited* ]]'
 done
 
+# DS-1407: a ticket left `queued` with lane "?" beside its triage record is admitted from that record in
+# place, keeping its slot, its levers pin and when it was added; one already admitted is still refused.
+field(){ node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).tickets[process.argv[2]][process.argv[3]]))' "$DESK_QUEUE" "$1" "$2"; }
+qe init stale; qe add F-1; qe add Q-1; qe add L-1
+qe set Q-1 'levers={"effort":"high"}' added_at=2026-11-28T08:04:00Z
+tri Q-1 '["autopilot"]'
+qe admit Q-1; o=$out; order
+check "DS-1407 AC1/AC4 a queued ticket with a triage record is admitted in place" '[ $rc -eq 0 ] && [ "$(field Q-1 state)" = "\"triaged\"" ] && [ "$(field Q-1 lane)" = "\"A\"" ] && [ "$out" = "F-1 Q-1 L-1" ] && [[ "$o" == "admitted Q-1 in place of its queued entry: triaged"* ]]'
+check "DS-1407 AC1 it keeps its levers pin and when it was added" '[ "$(field Q-1 levers)" = "{\"effort\":\"high\"}" ] && [ "$(field Q-1 added_at)" = "\"2026-11-28T08:04:00Z\"" ]'
+qe admit Q-1
+check "DS-1407 one admitted already is still refused" '[ $rc -ne 0 ] && [[ "$out" == *"Q-1 is already in the queue (triaged)"* ]]'
+qe admit L-1
+check "DS-1407 a queued ticket with no triage record is refused, naming triage.sh" '[ $rc -ne 0 ] && [[ "$out" == *"no triage record for L-1: run triage.sh L-1 first"* ]] && [ "$(field L-1 state)" = "\"queued\"" ]'
+tri A-9 '["autopilot"]'
+qe add A-9
+check "DS-1407 AC3 an add with no lane, of a ticket with a triage record, admits it from the record" '[ $rc -eq 0 ] && [ "$(field A-9 state)" = "\"triaged\"" ] && [ "$(field A-9 lane)" = "\"A\"" ] && [[ "$out" == "admitted A-9: triaged"* ]]'
+qe add A-8 Bug B
+check "DS-1407 an add naming its lane is left as it was" '[ $rc -eq 0 ] && [ "$(field A-8 state)" = "\"queued\"" ] && [ "$(field A-8 lane)" = "\"B\"" ]'
+
 rm -rf "$T"
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
