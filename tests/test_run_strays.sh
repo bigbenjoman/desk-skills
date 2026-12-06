@@ -55,13 +55,14 @@ check "AC2: and the guard stopped it" '! alive leak_script'
 
 # A process's HOME is read from its environment, which macOS 27 shows no one (ps -E prints none, and
 # the kernel's KERN_PROCARGS2 no longer carries it): there the guard has a driver's script and log only.
+# Whether the system shows it is asked of ps itself, never of _sd_home, the code under test.
 ( HOME="$T/envprobe" sleep 5 >/dev/null 2>&1 & echo $! > "$T/envprobe.pid" ); command -p sleep 0.2
-if [ "$(_sd_home "$(cat "$T/envprobe.pid")")" = "$T/envprobe" ]; then
+if [ -d /proc/$$ ] || command -p ps -E -ww -o command= -p "$(cat "$T/envprobe.pid")" 2>/dev/null | grep -q " HOME=$T/envprobe"; then
   out=$(bash "$R/tests/run.sh" -j 1 test_leak_home.sh 2>&1); rc=$?
   check "AC2: a driver left running with its HOME in the suite's temp dir fails the run, and is stopped" \
     '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -q "outlived it" && ! alive leak_home'
 else
-  echo "skip AC2: a driver's HOME in the suite's temp dir: this system shows no process's environment"
+  echo "SKIP AC2: a driver's HOME in the suite's temp dir: this system shows no process's environment"
 fi
 
 out=$(bash "$R/tests/run.sh" -j 1 test_leak_log.sh 2>&1); rc=$?
