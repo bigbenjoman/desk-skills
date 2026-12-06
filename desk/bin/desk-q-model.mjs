@@ -452,8 +452,9 @@ export { LIVE_MS };
 const GROUP_OF = { queued: 'waiting', unadmitted: 'needs', stuck: 'needs', failed: 'needs', finishing: 'waiting', checks: 'merging', held: 'waiting' };
 const groupOf = (k) => GROUP_OF[k] ?? k;
 const unadmittedKey = (k) => k === 'queued' || k === 'unadmitted';
-// The commands that admit a ticket left queued: admit refuses a key already in the queue.
-const admitCmds = (key) => [`node ~/.claude/desk/bin/queue.mjs drop ${key}`, `node ~/.claude/desk/bin/queue.mjs admit ${key}`];
+// The commands that admit a ticket left queued in batch `r`: out of its own batch, then /desk-admit,
+// which triages it afresh, routes it and holds it behind its blockers (admit skips none of them).
+const admitCmds = (r, key) => [`node ~/.claude/desk/bin/queue.mjs${r.batch ? ` --batch ${r.batch}` : ''} drop ${key}`, `/desk-admit ${key}`];
 // A reason key draws as its group: the same glyph, word and colour (STATE_SGR), unless it has a word of its own.
 const byGroup = (m) => { for (const k of Object.keys(GROUP_OF)) m[k] ??= m[groupOf(k)]; return m; };
 // Every label desk-q can draw, by state key; exported for the test that each one shown has key text.
@@ -626,7 +627,7 @@ function holdContext(r) {
   // The Jira status category ticket `key`'s triage record last read for its blocker `b`, or undefined.
   const blockerCategory = (key, b) => (triageOf(r, key)?.blockers ?? []).find((x) => x?.key === b)?.category;
   // Whether queued ticket `t` has a triage record and a pass has run since it was added (one with no
-  // added_at is older than any pass): plan-batch's seeding never set it, so nothing admits it.
+  // added_at is taken as older than any pass): nothing moves a queued ticket on from there.
   const unadmitted = (t) => triageOf(r, t.key) != null && r.last != null && !(Date.parse(t.added_at ?? '') >= r.last);
   // The base the pass sends a conflict's fix try against: the batch's own, else the repo's default.
   let base = typeof r.q?.base === 'string' ? r.q.base.trim() : '';
@@ -4730,7 +4731,7 @@ function needSegs(r, x, now = Date.now()) {
   if (k === 'needs') return [[t.state === 'parked' ? (t.park?.question ?? 'parked') : `${t.open_questions} triage question(s) open: answer them`, null]];
   if (k === 'failed') return [[stoppedText(t), null]];
   if (k === 'queued') return [['not admitted yet: no pass starts it until it is', null]];
-  if (k === 'unadmitted') return [['not admitted, so no pass starts it: drop and admit it', null]];
+  if (k === 'unadmitted') return [['not admitted, so no pass starts it: drop it, then /desk-admit it', null]];
   return [['', null]];
 }
 // Why the pass's re-sort moved an unstarted row ahead (pass.mjs resort_why), or null.
@@ -5225,10 +5226,10 @@ function moveOf(r, row, k, t, h, now) {
       lead: `Answer, in ${r.name}, and the orchestrator decides whether to requeue it${at ? ` (a requeue resumes it at Stage ${at})` : ''}:`, cmds: [answerCmd(t.key)] };
   }
   if (k === 'failed') return { text: `Needs you: its worker stopped: ${failedWhy(t)}`, lead: `Requeue it, in ${r.name}, or drop it:`, cmds: [`node ~/.claude/desk/bin/queue.mjs requeue ${t.key}`] };
-  if (k === 'queued') return { text: 'Not admitted yet: it is in the queue, but no pass starts it until it is admitted. Still not admitted after the next pass, it needs you.' };
+  if (k === 'queued') return { text: 'Not admitted yet: it is in the queue, but no pass starts it until it is admitted. Once it has a triage record and is still not admitted after a pass, it needs you.' };
   if (k === 'unadmitted') {
     return { text: 'Needs you. Not admitted: it has a triage record, but its queue entry has stayed queued since before the last pass, and no pass starts a queued ticket.',
-      lead: `Admit it from its triage record, in ${r.name}:`, cmds: admitCmds(t.key) };
+      lead: `Take it out of the queue, then admit it again, which triages it afresh and holds it behind its blockers, in ${r.name}:`, cmds: admitCmds(r, t.key) };
   }
   if (r.workers === 0) return { text: 'Will not start: workers are set to 0. Raise them with +.' };
   return { text: `Moves without you: it ${readyWhy(r, t)}.` };

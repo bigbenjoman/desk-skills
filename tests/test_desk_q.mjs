@@ -2758,7 +2758,7 @@ t('DS-1408 AC1 a queued ticket is not under Ready and says it is not admitted ye
 t('DS-1408 AC1 its page does not say it starts now, and says it is not admitted',
   `${/Starts +now/.test(page1408('U-2'))} ${/Starts +not until it is admitted/.test(page1408('U-2'))} ${/Not admitted yet/.test(page1408('U-2'))}`, 'false true true');
 t('DS-1408 AC2 one with a triage record, queued since before the last pass, needs you with the admit',
-  `${/U-1 +◆ needs you .*not admitted/.test(fxRow(q1408, 'U-1'))} ${page1408('U-1').includes('queue.mjs drop U-1')} ${page1408('U-1').includes('queue.mjs admit U-1')} ${/Starts +now/.test(page1408('U-1'))}`,
+  `${/U-1 +◆ needs you .*not admitted/.test(fxRow(q1408, 'U-1'))} ${page1408('U-1').includes('queue.mjs drop U-1')} ${page1408('U-1').includes('/desk-admit U-1')} ${/Starts +now/.test(page1408('U-1'))}`,
   'true true true false');
 t('DS-1408 AC3 the lane shown is the queue\'s, not the triage record\'s', `${/lane \?/.test(page1408('U-1'))} ${/lane A/.test(page1408('U-1'))}`, 'true false');
 t('DS-1408 AC4 queued with lane ? and a triage record renders as not admitted', `${Q.shownState(r1408().q, r1408().q.tickets['U-1'], r1408().ctx)} ${Q.shownState(r1408().q, r1408().q.tickets['U-2'], r1408().ctx)}`, 'unadmitted queued');
