@@ -451,8 +451,8 @@ import {
   missingText,
 } from './needs-you-contract.mjs';
 import {
-  NOT_NOW,
   DEFAULT_DAYS,
+  NOT_NOW,
   addClaim,
   addPutOff,
   changedLine,
