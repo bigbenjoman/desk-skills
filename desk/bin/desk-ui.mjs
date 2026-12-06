@@ -50,6 +50,17 @@
 //                                 repo's checkout, only while that batch records <KEY> running (409 and
 //                                 nothing runs otherwise). The body adds `before` and `after`, the ticket's
 //                                 { state, held, stage, at } read just before the command and just after
+//   POST /api/repos/<id>/move {key, to, batch?}   queue.mjs move <KEY> <to> on the batch of the Queue <id>
+//                                 holding <KEY>, to a position from 1 or `last` within that batch; `batch`
+//                                 (null for the standing one), when sent, must be it. The body adds `row`, <KEY>'s
+//                                 Queue row read after a move that took, and `lock`, true when queue.mjs
+//                                 refused because another process (a pass) held the queue's lock
+//   POST /api/repos/<id>/workers {n}              queue.mjs set-batch concurrency=<n> concurrency_by=user on
+//                                 the Queue <id>'s own batch, as desk-q <repo> workers <n> does; n above the
+//                                 repo's cap is 400 and runs nothing. The body adds n, running (its workers
+//                                 running now), room (how many more this machine could start) and next_pass_at
+//   POST /api/repos/<slug>/supervisor {on, confirm?}  supervisor.mjs install (on) or uninstall, in the repo's
+//                                 checkout; turning it off needs confirm, the repo's name as typed
 //   POST /api/repos/<slug>/tickets/<KEY>/undo-not-now {}          not-now.mjs clear "<question>", in that batch's
 //                                 state: the newest entry the not-now register holds for <KEY>, put off in
 //                                 the last UNDO_MS; none is 400 and runs nothing
@@ -80,8 +91,12 @@
 // checkout and cached for 30 s, its HTML sanitised here; or why it can't be (no Jira site, a refused token).
 // GET …/<KEY>/cost is its rounds in the token log (token-log.mjs ticketRounds), for the Cost tab.
 //
-// Usage & costs: GET /api/costs?days=7|14&repo=<slug> is { tokens, infra }: the token log's window
-// (token-log.mjs tokensView, each top ticket's `open` saying whether its ticket page resolves) and this month's charges (desk-q-model.mjs billsJson), both read from disk.
+// Usage & costs: GET /api/costs?days=7|14&repo=<slug> is { tokens, infra, budgets }: the token log's window
+// (token-log.mjs tokensView, each top ticket's `open` saying whether its ticket page resolves), this month's charges (desk-q-model.mjs billsJson),
+// both read from disk, and each repo's batch budget and its current batch's spend (budgetRows).
+// GET /api/costs/callers?days=7|14 is every caller's tokens from the session transcripts (cache-report.mjs callerView).
+//   POST /api/costs/refresh {supplier}   cost-cache.mjs refresh --supplier <supplier> [--force], the Bills
+//                                 tab's Try again: one at a time across the machine, forced except for AWS
 //
 // The Repos screen: GET /api/repos is { repos, no_batch, not_set_up }: desk-q's home view's rows with
 // --all, the repos set up with no batch, and each folder under the config root's repos/ with no config.md
@@ -184,8 +199,9 @@ import { AGENTS, forwardOnMain, gitIn, oldCode, readInstalled, runningVersion } 
 import { claudeAccount, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { claimWorktree } from './claims.mjs';
+import { SUPPLIERS } from './costs.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
-import { agentLoaded, launchctl, launchdDomain as domain, loadAgent, platform, unloadAgent } from './run-by.mjs';
+import { agentLoaded, installArgs, launchctl, launchdDomain as domain, loadAgent, platform, supervisorSaid, supervisorState, undoInstall, unloadAgent } from './run-by.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PORT = 4823;
@@ -271,10 +287,10 @@ const grantsBatch = (item, action) => item.kind === 'base-push' && action === 'a
 // 'ask' where a batch grant would let them, 'off' where the config never does.
 // `why` is the config's reason, as mergeGrant gives it.
 function mergeGrantState(r) {
-  const perm = (id) => E.repoPermissionOrUnset(r.slug, id);
-  const now = E.mergeGrant(r.q, perm);
+  const orUnset = (id) => E.repoPermissionOrUnset(r.slug, id);
+  const now = E.mergeGrant(r.q, orUnset);
   if (now.by) return { state: now.by, why: now.why };
-  return { state: E.mergeGrant({ ...r.q, approved: { ...(r.q?.approved ?? {}), merge: true } }, perm).by ? 'ask' : 'off', why: now.why };
+  return { state: E.mergeGrant({ ...r.q, approved: { ...(r.q?.approved ?? {}), merge: true } }, orUnset).by ? 'ask' : 'off', why: now.why };
 }
 // The repo's name typed as confirm, for a write that grants a whole batch; anything else is refused.
 const typedRefusal = (confirm, repo, what) => (confirm === repo ? null
@@ -282,6 +298,11 @@ const typedRefusal = (confirm, repo, what) => (confirm === repo ? null
 const STATUS = { 0: 200, 10: 202, 11: 409 };
 // desk-env's subscription writes refuse with exit 1 or 4 (a DeskConfigError) and leave every file as it
 // was, so those are 409, shown as written; a usage error (2) or anything else is 500.
+const MOVE_FIELDS = new Set(['key', 'to', 'batch']);
+const WORKERS_FIELDS = new Set(['n']);
+const SUPERVISOR_FIELDS = new Set(['on', 'confirm']);
+// queue.mjs's refusal when another process held the queue's lock past its wait (queue.mjs lock()).
+const LOCK_HELD = /\bthe queue is locked by pid\b/;
 const SUB_STATUS = { 0: 200, 1: 409, 4: 409 };
 const SUB_FIELDS = new Set(['to']);
 const LOGIN_FIELDS = new Set(['op', 'tool', 'name', 'rule']);
@@ -294,7 +315,34 @@ const SUB_EMAIL = /^[^\s@-][^\s@]{0,99}@[^\s@]{1,100}$/;
 const SUBS_LANE = ':subscriptions';
 // How long an added subscription's sign-in is waited for (screen-spec §11.4, the canvas's 10 min).
 export const ADD_WAIT_MS = 10 * 60 * 1000;
+// Try again on the Bills tab reads one supplier again (cost-cache.mjs refresh --supplier), one reading
+// at a time across the machine. Forced, so a supplier read under an hour ago is read anyway, except AWS:
+// each Cost Explorer request is billed, so it keeps cost-cache's own once-a-day rule.
+const COSTS_LANE = ':costs';
+const COST_FIELDS = new Set(['supplier']);
+// The By caller split reads every session transcript, which takes seconds: once per window this often.
+const CALLERS_MS = 5 * 60 * 1000;
 const binDir =() => (testHome() && process.env.DESK_UI_TEST_BIN) || HERE;
+
+// Each repo's batch budget and what its current batch has spent, as the pass weighs them (desk-env
+// batchBudgetOf; spent is its tickets' cost): the live batch whose pass ran last, else the last to run,
+// the standing batch (batch null) included. `all` is loadRepos's batches; `raw(slug)` is the budget
+// with no queue's own.
+//   -> [{ slug, name, batch, budget_usd, spent_usd, used } | { slug, name, budget_usd: null } | { slug, name, error }]
+export function budgetRows(all, raw = (slug) => E.batchBudgetRaw(slug)) {
+  const slugs = [...new Set(all.map((r) => r.slug))];
+  return slugs.map((slug) => {
+    const own = all.filter((r) => r.slug === slug);
+    const name = own[0].name;
+    const last = (r) => Number(r.last) || 0;
+    const cur = own.filter((r) => r.q).sort((a, b) => Number(!!b.live) - Number(!!a.live) || last(b) - last(a))[0] ?? null;
+    let b;
+    try { const { raw: v, label } = E.batchBudgetOf(cur?.q, () => raw(slug) ?? 'none'); b = E.parseBudget(v, label); } catch (e) { return { slug, name, error: e.message.replace(/^desk: /, '') }; }
+    if (b.off) return { slug, name, budget_usd: null };
+    const spent = Object.values(cur?.q?.tickets ?? {}).reduce((n, t) => n + (Number(t?.cost) || 0), 0);
+    return { slug, name, batch: cur?.batch ?? null, budget_usd: b.usd, spent_usd: spent, used: Math.round((100 * spent) / b.usd) };
+  });
+}
 const auditFile = () => join(logDir(), 'audit.jsonl');
 
 // A desk command at `file`, through no shell: { exit, stdout, stderr }, exit null when it did not exit with a code.
@@ -737,7 +785,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
 
   // One write in the repo's lane: `plan` reads desk's state in its turn and gives { args, shown, at,
-  // extra? } to run `file` with, or { refuse }. The command's exit is the status; every run is audited.
+  // extra?, readBack?, changed? } to run `file` with, { refuse }, or { already } for a write already
+  // made, answered as one that took with nothing run. The command's exit is the status; every run is
+  // audited. readBack(ran)'s fields join the body; with `changed`, a write that took tells the change
+  // stream at once.
   async function runPlanned(res, path, slug, label, file, plan) {
     let done;
     try {
@@ -751,14 +802,19 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         const repo = (batches.find((r) => r.batch == null) ?? batches[0]).repo;
         const p = await plan({ Q, all, batches, repo });
         if (p.refuse) return p;
+        if (p.already) return { ran: { exit: 0, stdout: '', stderr: '', already: p.already } };
         const ran = await run(join(binDir(), file), p.args, p.at);
         audit(path, [file, ...p.shown], ran.exit, p.extra);
-        return { ran: p.readBack ? { ...ran, ...p.readBack() } : ran };
+        if (p.changed && ran.exit === 0) feed.changed();
+        return { ran: p.readBack ? { ...ran, ...(await p.readBack(ran)) } : ran };
       });
     } catch (e) { console.error(`desk-ui: ${label}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     if (done.refuse) return refuse(res, ...done.refuse);
     return send(res, STATUS[done.ran.exit] ?? 500, done.ran);
   }
+
+  // A write run on one batch's queue and state, from outside any repo's checkout.
+  const batchEnv = (r) => ({ env: { ...E.otherRepoEnv(), DESK_QUEUE: r.queuePath, DESK_AUTOPILOT_STATE: r.stateDir } });
 
   // POST …/batch/approve: a grant for one batch, only once the repo's name is typed as confirm. The
   // window's own check is not trusted: the typed text is checked here, against desk's state read in turn.
@@ -780,7 +836,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const { state, why } = mergeGrantState(r);
       if (state !== 'ask') return { refuse: [409, 'grant', state === 'off' ? `A batch grant would not let desk merge here: ${why}. Nothing ran.` : `${r.name} merges its green PRs already: ${why}. Nothing ran.`] };
       const args = ['set-batch', `approved.${grant}=true`];
-      return { args, shown: args, at: { env: { ...E.otherRepoEnv(), DESK_QUEUE: r.queuePath, DESK_AUTOPILOT_STATE: r.stateDir } }, extra: { batch: r.word } };
+      return { args, shown: args, at: batchEnv(r), extra: { batch: r.word } };
     });
   }
 
@@ -923,6 +979,124 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     });
   }
 
+  // The Queue writes name a Queue by its id: the repo's slug for its standing batch, or <slug>:<batch>.
+  // -> { id, slug } or null for one that is not an id at all.
+  const queueId = (idPart) => {
+    let id;
+    try { id = decodeURIComponent(idPart); } catch { return null; }
+    return id && id.length <= 300 ? { id, slug: id.split(':')[0] } : null;
+  };
+  // One Queue as the page shows it, read again after a write: what it says about the change.
+  const queueNow = async (id, now = clock()) => {
+    const { Q, all } = await loadAll(now);
+    const place = Q.repoPlace(all, id);
+    return { Q, all, page: place ? Q.queuePageJson(place, { now }) : null };
+  };
+  // What the Queue's workers control sets: its own batch's worker count, cap and workers running, which
+  // on a repo's merged row (its standing batch beside an epic's) are not the row's totals. null with no batch.
+  const controlsOf = (Q, own, place, page, now) => {
+    if (!own?.q) return null;
+    const w = (own === place ? page : Q.queuePageJson(own, { now })).figures?.workers;
+    return w ? { workers: own.workers ?? 0, cap: own.cap, running: w.running } : null;
+  };
+
+  // POST /api/repos/<id>/move {key, to, batch?}: queue.mjs move on the batch holding <KEY>. A position
+  // counts within that batch, so `batch` (the batch of the row it was dropped on, null for the standing
+  // one) must be it. A refusal because a pass held the queue's lock is told apart from any other by
+  // queue.mjs's own words, as `lock`.
+  async function moveTicket(req, res, path, idPart, query) {
+    const body = await jsonOnly(req, res, query, MOVE_FIELDS);
+    if (!body) return;
+    const q = queueId(idPart);
+    if (!q) return refuse(res, 400, 'repo', 'That is not a repo.');
+    const { key, to, batch } = body;
+    if (typeof key !== 'string' || !E.SAFE_ID.test(key) || key.includes('..') || key.startsWith('-')) return refuse(res, 400, 'ticket', 'That is not a ticket key.');
+    if (!(to === 'last' || (Number.isInteger(to) && to >= 1 && to <= 100000))) return refuse(res, 400, 'to', 'to is a position from 1, or last.');
+    if (!(batch === undefined || batch === null || (typeof batch === 'string' && batch.length <= 200))) return refuse(res, 400, 'batch', 'batch is the batch of the row it was dropped on, or null.');
+    return runPlanned(res, path, q.slug, 'move', 'queue.mjs', async ({ all }) => {
+      const place = all.find((r) => r.id === q.id && r.slug === q.slug);
+      if (!place) return { refuse: [404, 'repo', 'That is not a configured repo or batch.'] };
+      const h = await holding(all, q.slug, key);
+      if (h.refuse) return { refuse: h.refuse[0] === 404 ? [409, 'ticket', `${key} is in no batch of ${place.repo ?? place.name}, so nothing moved.`] : h.refuse };
+      const { r } = h;
+      if (place.batch != null && r !== place) return { refuse: [409, 'ticket', `${key} is not in ${place.name}, so nothing moved.`] };
+      if (batch !== undefined && (r.batch ?? null) !== batch) return { refuse: [409, 'batch', `${key} is in another batch, whose places are counted apart, so nothing moved.`] };
+      const args = ['move', key, String(to)];
+      return { args, shown: args, extra: { batch: r.word ?? null }, at: batchEnv(r), changed: true,
+        readBack: async (ran) => (ran.exit === 0
+          ? { row: (await queueNow(q.id)).page?.rows.find((x) => x.key === key && !x.kind) ?? null, lock: false }
+          : { lock: LOCK_HELD.test(ran.stderr) }) };
+    });
+  }
+
+  // POST /api/repos/<id>/workers {n}: the Queue's own batch's worker count, as desk-q's workers command
+  // sets it. Above the repo's cap is refused here, as desk-q refuses it; above the machine's room goes
+  // ahead, and the answer says how many could start.
+  async function setWorkers(req, res, path, idPart, query) {
+    const body = await jsonOnly(req, res, query, WORKERS_FIELDS);
+    if (!body) return;
+    const q = queueId(idPart);
+    if (!q) return refuse(res, 400, 'repo', 'That is not a repo.');
+    const { n } = body;
+    if (!(Number.isInteger(n) && n >= 0 && n <= 1000)) return refuse(res, 400, 'n', 'n is a whole number of workers from 0.');
+    return runPlanned(res, path, q.slug, 'workers', 'queue.mjs', ({ all }) => {
+      const r = all.find((b) => b.id === q.id && b.slug === q.slug);
+      if (!r) return { refuse: [404, 'repo', 'That is not a configured repo or batch.'] };
+      if (!r.q) return { refuse: [409, 'batch', `${r.name} has no batch yet, so it has no workers to set.`] };
+      if (n > r.cap) return { refuse: [400, 'n', `${r.cap} is this repo's cap. Change the cap in /desk-setup.`] };
+      const args = ['set-batch', `concurrency=${n}`, 'concurrency_by=user'];
+      return { args, shown: args, extra: { batch: r.word ?? null }, at: batchEnv(r), changed: true,
+        readBack: async (ran) => {
+          if (ran.exit !== 0) return {};
+          const now = clock();
+          const { Q, all: after } = await loadAll(now);
+          // The batch whose count was set: its workers, and its own next pass, not a sibling batch's.
+          const own = after.filter((b) => b.id === q.id);
+          const c = controlsOf(Q, own[0], null, null, now);
+          return { n, running: c?.running ?? 0, room: Q.homeJson(after, { all: true, now }).machine.room,
+            next_pass_at: nextPassAt(own, now) };
+        } };
+    });
+  }
+
+  // POST /api/repos/<slug>/supervisor {on, confirm?}: supervisor.mjs install or uninstall in the repo's
+  // checkout, as desk-q's supervisor on and off run it: on reads the agent's status first, so one
+  // installed keeps its interval, one loaded is left as it is, and a failed install from none is taken
+  // away (run-by.mjs installArgs, undoInstall). Off stops every pass, so it needs the repo's name typed,
+  // checked here against desk's state read in turn.
+  async function setSupervisor(req, res, path, slugPart, query) {
+    const body = await jsonOnly(req, res, query, SUPERVISOR_FIELDS);
+    if (!body) return;
+    let slug;
+    try { slug = decodeURIComponent(slugPart); } catch { return refuse(res, 400, 'repo', 'That is not a configured repo.'); }
+    const { on, confirm } = body;
+    if (typeof on !== 'boolean') return refuse(res, 400, 'on', 'on is true or false.');
+    if (on && confirm !== undefined) return refuse(res, 400, 'confirm', 'Turning the supervisor on needs no typing.');
+    if (!on && (typeof confirm !== 'string' || confirm.length > 200)) return refuse(res, 400, 'confirm', 'confirm is the repo\'s name, as typed.');
+    return runPlanned(res, path, slug, 'supervisor', 'supervisor.mjs', async ({ Q, batches, repo }) => {
+      if (!on) { const no = typedRefusal(confirm, repo, 'Turning off the supervisor stops every pass'); if (no) return no; }
+      const r = batches.find((b) => b.batch == null) ?? batches[0];
+      let at;
+      try { at = Q.checkoutOf(r, 'run its supervisor'); } catch (e) { return { refuse: [409, 'checkout', e.message] }; }
+      const spot = { cwd: at.cwd, env: { ...at.env, DESK_AUTOPILOT_STATE: r.stateDir, DESK_QUEUE: r.queuePath } };
+      if (!on) return { args: ['uninstall'], shown: ['uninstall'], changed: true, at: spot };
+      const sup = (args) => run(join(binDir(), 'supervisor.mjs'), args, spot);
+      const st = await sup(['status']);
+      audit(path, ['supervisor.mjs', 'status'], st.exit);
+      const was = supervisorState(() => ({ out: supervisorSaid(st.stdout), err: supervisorSaid(st.stderr).join(' ') || `exited ${st.exit}` }));
+      if (!was.state) return { refuse: [409, 'supervisor', `Could not read ${repo}'s supervisor status: ${was.err}. Nothing changed.`] };
+      if (was.state === 'loaded') return { already: `The supervisor for ${repo} is already on, a pass every ${was.every}s.` };
+      const args = ['install', ...installArgs(was)];
+      return { args, shown: args, changed: true, at: spot,
+        readBack: async (ran) => {
+          if (!undoInstall(was, ran.exit)) return {};
+          const undo = await sup(['uninstall']);
+          audit(path, ['supervisor.mjs', 'uninstall'], undo.exit);
+          return { undone: undo.exit === 0 };
+        } };
+    });
+  }
+
   // A repo's required, advisory and known flaky checks (§4), by name, as the PR & CI tab labels them.
   async function checkKinds(slug) {
     const G = await import('./gate.mjs');
@@ -993,11 +1167,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // One repo's or named batch's Queue (desk-q-model.mjs queuePageJson): <id> is the snapshot's repos[].id
   // or one of its batches[].id (<slug>:<batch>).
   async function queueRead(res, idPart) {
-    let id;
-    try { id = decodeURIComponent(idPart); } catch { return refuse(res, 400, 'repo', 'That is not a repo.'); }
     // Only ever compared with the loaded repos' and batches' ids, which desk made (a remote-less repo's
     // slug may hold a space), so any id no repo has is a 404 rather than a pattern's 400.
-    if (!id || id.length > 300) return refuse(res, 400, 'repo', 'That is not a repo.');
+    const id = queueId(idPart)?.id;
+    if (!id) return refuse(res, 400, 'repo', 'That is not a repo.');
     try {
       // One time for the load and the page, so the header's done figure (loadRepos) and the Done rows
       // (queuePageJson) judge "today" at the same instant.
@@ -1005,7 +1178,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const { Q, all } = await loadAll(now);
       const r = Q.repoPlace(all, id);
       if (!r) return refuse(res, 404, 'repo', 'That is not a configured repo or batch.');
-      return send(res, 200, Q.queuePageJson(r, { now }));
+      const page = Q.queuePageJson(r, { now });
+      return send(res, 200, { ...page, controls: controlsOf(Q, all.find((b) => b.id === id), r, page, now) });
     } catch (e) { console.error(`desk-ui: queue: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
 
@@ -1380,8 +1554,55 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const now = clock();
       const tokens = tokensView({ repo, days, now });
       tokens.top = await withPages(tokens.top);
-      return send(res, 200, { tokens, infra: billsJson({ now }) });
+      return send(res, 200, { tokens, infra: billsJson({ now }), budgets: await budgetsRead() });
     } catch (e) { console.error(`desk-ui: costs: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's costs; see the server log."); }
+  }
+  // Each repo's budget row (budgetRows), or null when desk's state can't be read.
+  async function budgetsRead() {
+    try { return budgetRows((await loadAll()).all); } catch (e) { console.error(`desk-ui: costs: budgets: ${e.message}`); return null; }
+  }
+
+  // GET /api/costs/callers?days=7|14: every caller's tokens by day and over the window, from every
+  // session transcript (cache-report.mjs --json), read in a child so the server never waits on it, at most
+  // once per CALLERS_MS for each window; a read already running is shared.
+  const callers = new Map(); // days -> { at, read: Promise<{ status, body }> }
+  async function callersRead(res, params) {
+    const days = Number(params.get('days') ?? 14);
+    if (![7, 14].includes(days)) return refuse(res, 400, 'days', 'days is 7 or 14.');
+    const had = callers.get(days);
+    if (!had || clock() - had.at >= CALLERS_MS) {
+      const read = run(join(binDir(), 'cache-report.mjs'), ['--json', '--days', String(days)], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS).then((r) => {
+        try { if (r.exit === 0) return { status: 200, body: JSON.parse(r.stdout) }; } catch { /* not JSON */ }
+        console.error(`desk-ui: callers: cache-report exited ${r.exit}: ${r.stderr.trim().slice(0, 300)}`);
+        callers.delete(days);
+        return { status: 500, body: { error: { code: 'read', message: "Could not read the session transcripts; see the server log." } } };
+      });
+      callers.set(days, { at: clock(), read });
+    }
+    const { status, body } = await callers.get(days).read;
+    return send(res, status, body);
+  }
+
+  // POST /api/costs/refresh {supplier}: cost-cache.mjs refresh --supplier <supplier>, forced except for
+  // AWS, in the costs lane. The answer adds `at`, when it ended, and `result`, what cost-cache said of
+  // that supplier ('read', or "didn't answer: <why>" where the reading failed and the last good figures stay).
+  async function refreshCosts(req, res, path, query) {
+    const body = await jsonOnly(req, res, query, COST_FIELDS);
+    if (!body) return;
+    const { supplier } = body;
+    if (typeof supplier !== 'string' || !SUPPLIERS.includes(supplier)) return refuse(res, 400, 'supplier', `supplier is one of ${SUPPLIERS.join(', ')}.`);
+    const args = ['refresh', '--supplier', supplier, ...(supplier === 'aws' ? [] : ['--force'])];
+    let ran;
+    try {
+      ran = await inLane(COSTS_LANE, async () => {
+        const r = await run(join(binDir(), 'cost-cache.mjs'), args, { env: E.otherRepoEnv() });
+        audit(path, ['cost-cache.mjs', ...args], r.exit);
+        return r;
+      });
+    } catch (e) { console.error(`desk-ui: cost refresh: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
+    let result = null;
+    try { result = JSON.parse(ran.stdout)[supplier] ?? null; } catch { /* not JSON */ }
+    return send(res, ran.exit === 0 ? 200 : 500, { ...ran, result, at: new Date(clock()).toISOString() });
   }
 
   // Each top ticket with `open`: whether its ticket page resolves (holding, as ticketRead finds it).
@@ -1533,10 +1754,16 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (st) return method === 'POST' ? stopWorker(req, res, path, st[1], st[2], query) : refuse(res, 405, 'method', 'POST only.');
       const g = path.match(/^\/api\/repos\/([^/]+)\/batch\/approve$/);
       if (g) return method === 'POST' ? grantBatch(req, res, path, g[1], query) : refuse(res, 405, 'method', 'POST only.');
+      const qw = path.match(/^\/api\/repos\/([^/]+)\/(move|workers|supervisor)$/);
+      if (qw) {
+        if (method !== 'POST') return refuse(res, 405, 'method', 'POST only.');
+        return (qw[2] === 'move' ? moveTicket : qw[2] === 'workers' ? setWorkers : setSupervisor)(req, res, path, qw[1], query);
+      }
       const sb = path.match(/^\/api\/repos\/([^/]+)\/subscription$/);
       if (sb) return method === 'POST' ? setSubscription(req, res, path, sb[1], query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/logins') return method === 'POST' ? loginWrite(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/terminal') return method === 'POST' ? openFolder(req, res, query) : refuse(res, 405, 'method', 'POST only.');
+      if (path === '/api/costs/refresh') return method === 'POST' ? refreshCosts(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/sessions') {
         if (method === 'POST') return startConversation(req, res, query);
         if (method === 'GET') return send(res, 200, { items: broker.list() });
@@ -1554,6 +1781,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const ct = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/cost$/);
       if (ct) return ticketCostRead(res, ct[1], ct[2]);
       if (path === '/api/costs') return costsRead(res, new URLSearchParams(query));
+      if (path === '/api/costs/callers') return callersRead(res, new URLSearchParams(query));
       const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?|\/(jira))?$/);
       if (tk?.[5]) return ticketRead(res, tk[1], tk[2], 'jira');
       if (tk) return ticketRead(res, tk[1], tk[2], tk[3], tk[4]);
