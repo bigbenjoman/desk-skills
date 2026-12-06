@@ -138,9 +138,9 @@ t('DS-1393 AC1 a refused call: gh\'s stderr and exit code pass through', [r.stat
 t('DS-1393 AC1 its line holds the first line of its stderr', [lines().at(-1).cmd, lines().at(-1).stderr], ['pr view', 'GraphQL: API rate limit already exceeded for user ID 1.']);
 t('DS-1393 AC2 one graphql rateLimit read and one rate_limit read, each with -i', probes().sort(), ['api -i rate_limit', `api graphql -i -f query=${PROBE_QUERY}`]);
 let probed = refusalsIn(MIRROR, new Date(0), new Date(Date.now() + 60000));
-t('DS-1393 AC2 budget.log holds both reads\' x-ratelimit-resource, -used and -reset headers, with the call', [probed.length, probed[0]?.identity, probed[0]?.cmd, probed[0]?.caller, probed[0]?.stderr,
+t('DS-1393 AC2 budget.log holds both reads\' x-ratelimit-resource, -used and -reset headers, with the call', [probed.length, probed[0]?.identity, probed[0]?.cmd, probed[0]?.bucket, probed[0]?.caller, probed[0]?.stderr,
   probed[0]?.graphql?.headers, probed[0]?.rate_limit?.headers],
-[1, 'login octo', 'pr view', 'fake-pass.mjs', 'GraphQL: API rate limit already exceeded for user ID 1.',
+[1, 'login octo', 'pr view', 'graphql', 'fake-pass.mjs', 'GraphQL: API rate limit already exceeded for user ID 1.',
   { 'x-ratelimit-resource': 'graphql', 'x-ratelimit-used': '5000', 'x-ratelimit-reset': '1764903900' },
   { 'x-ratelimit-resource': 'core', 'x-ratelimit-used': '3', 'x-ratelimit-reset': '1764903480' }]);
 t('DS-1393 AC2 and what their bodies count', [probed[0]?.graphql?.rateLimit, probed[0]?.rate_limit?.resources?.graphql],
@@ -376,6 +376,17 @@ t('DS-1393 AC6 each refusal names the counter that refused it and its reset, bes
   '    the GraphQL probe failed: no answer in 5s; the rate_limit probe failed: gh exited 1: x',
 ]);
 t('DS-1393 AC6 no probe, no section', refusalLines([]), []);
+// A REST call is refused by its own bucket, as rate_limit reads it, not by the GraphQL probe's counter; a
+// secondary limit is no counter at all.
+const rateLimitRead = { status: 200, headers: P1.rate_limit.headers, resources: { graphql: { used: 0, reset: 1764903480 }, core: { used: 5000, reset: 1764903600 } } };
+const restRef = { at: 0, identity: 'login octo', cmd: 'api repos/a/b', bucket: 'core', stderr: 'gh: API rate limit exceeded for user ID 1. (HTTP 403)', graphql: P1.graphql, rate_limit: rateLimitRead };
+const secRef = { ...restRef, cmd: 'pr view', bucket: 'graphql', stderr: 'gh: You have exceeded a secondary rate limit. (HTTP 403)' };
+t('DS-1393 AC6 a REST refusal names the core counter; a secondary limit names none',
+  refusalLines([restRef, secRef, { ...restRef, rate_limit: { error: 'gh exited 1: x' } }]).filter((l) => l.startsWith('    ')), [
+    `    refused by the core counter (rate_limit): used 5,000, resets ${clk(1764903600)}`,
+    `    a secondary rate limit, which no counter shows; the token's own graphql counter (rate_limit): used 0, resets ${clk(1764903480)}`,
+    '    the rate_limit probe failed: gh exited 1: x',
+  ]);
 const cli2 = spawnSync(process.execPath, [DESK_GH, 'calls', '--hour', '2026-12-02T14', '--hours', '2'], { encoding: 'utf8', env: { ...process.env, DESK_GH_LOG_DIR: RL, DESK_MIRROR_DIR: RB } });
 t('DS-1393 desk-gh calls --hours: points by hour and the refusals probed', [cli2.status, cli2.stdout.includes('GraphQL points by hour'), cli2.stdout.includes('Rate-limit refusals probed (budget.log, at most one probe a minute per token): 2')], [0, true, true]);
 

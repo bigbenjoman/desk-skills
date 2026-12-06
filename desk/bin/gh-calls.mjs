@@ -40,6 +40,7 @@ import { constants as osConstants, homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { httpHeader, splitHttp } from './http-answer.mjs';
 import { isClaudeProcess } from './leases.mjs';
 import { passThrough } from './lock-orphans.mjs';
 import { localDay } from './machine.mjs';
@@ -77,15 +78,7 @@ export const SWEPT_FILE = '.desk-rate-limit-sweep';
 const SWEEP_SLACK_MS = 5000;
 const HEAD_BYTES = 8192;
 
-// An HTTP response as gh prints it (`gh api -i`) or caches it: the status line, the headers, a blank
-// line, the body. -> { status, head, body }, status null where there is no status line.
-export function splitHttp(out) {
-  const s = String(out ?? ''), cut = /\r?\n\r?\n/.exec(s);
-  const head = cut ? s.slice(0, cut.index) : s, body = cut ? s.slice(cut.index + cut[0].length) : '';
-  return { status: Number(/^HTTP\/[\d.]+ (\d{3})/.exec(head)?.[1]) || null, head, body };
-}
-// The value of header `name` in splitHttp's head, any case, trimmed. -> the value, or null.
-export const httpHeader = (head, name) => new RegExp(`^${name}:[ \\t]*(.+?)[ \\t]*$`, 'im').exec(head)?.[1] ?? null;
+export { httpHeader, splitHttp };
 // What `gh api -i` printed. gh exits non-zero on a 304, so the status is read from here rather than
 // from its exit code. -> { status, etag, body }.
 export function parseHttp(out) {
@@ -477,7 +470,7 @@ async function probe(args, line, caller, env) {
   try {
     const [B, S] = await Promise.all([import('./gh-budget.mjs'), import('./mirror/store.mjs')]);
     const clean = { ...env, PATH: shimmedPath(env.PATH, false) };
-    await B.probeRefusal(identityOf(env), { refused: { cmd: commandOf(args), caller, stderr: line }, gh: realGh(env), env: clean, root: S.mirrorRoot(env) });
+    await B.probeRefusal(identityOf(env), { refused: { cmd: commandOf(args), bucket: bucketOf(args), caller, stderr: line }, gh: realGh(env), env: clean, root: S.mirrorRoot(env) });
   } catch { /* the call stands */ }
 }
 

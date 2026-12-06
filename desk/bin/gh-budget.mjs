@@ -42,6 +42,7 @@ import { appendFileSync, mkdirSync, readFileSync, realpathSync, renameSync, stat
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tryLock, unlock, withDirLock, writeJsonAtomic } from './dir-lock.mjs';
+import { splitHttp } from './http-answer.mjs';
 // Not gh-calls.mjs, which loads this from inside its own top-level await: its caller passes the
 // identity, the real gh and an env whose PATH holds no wrapper.
 import { mirrorDown, mirrorRoot } from './mirror/store.mjs';
@@ -94,13 +95,13 @@ export function logLine(line, { root = mirrorRoot(), now = Date.now() } = {}) {
   } catch { return false; }
 }
 
-// An answer's head (the status line and headers `gh api -i` prints, as gh-calls.mjs splitHttp cuts it) as
+// An answer's head (the status line and headers `gh api -i` prints, as http-answer.mjs splitHttp cuts it) as
 // { resource, limit, remaining, used, reset, request_id, retry_after, headers }, `headers` every
 // x-ratelimit-* header as GitHub sent it. Numbers are null where the header is missing.
+const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 export function headersOf(head) {
   const h = String(head ?? '');
   const get = (name) => new RegExp(`^${name}:[ \\t]*(.+?)[ \\t]*$`, 'im').exec(h)?.[1] ?? null;
-  const num = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
   const headers = {};
   for (const m of h.matchAll(/^(x-ratelimit-[\w-]+):[ \t]*(.+?)[ \t]*$/gim)) headers[m[1].toLowerCase()] = m[2];
   return {
@@ -383,7 +384,6 @@ export const PROBE_QUERY = '{ rateLimit { used remaining resetAt } }';
 export const PROBE_HEADERS = ['x-ratelimit-resource', 'x-ratelimit-used', 'x-ratelimit-reset'];
 const PROBE_MARK = ': refusal probe ';
 const probeFile = (root) => join(root, 'budget-probe.json');
-const num = (v) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Number(v) : null);
 
 // Whether this process probes `identity`'s refusal now: true, noted in budget-probe.json, unless one was
 // made in the last PROBE_EVERY_MS or another process holds the claim.
@@ -404,17 +404,16 @@ function claimProbe(root, identity, now) {
 // where missing), and its body's JSON. A read gh printed nothing for -> { error }.
 function probeRead(r) {
   if (r.error) return { error: r.error };
-  const s = String(r.out ?? ''), cut = /\r?\n\r?\n/.exec(s);
-  if (!s.trim()) return { error: `gh exited ${r.code}${r.err?.trim() ? `: ${firstLine(r.err)}` : ' and printed nothing'}` };
-  const head = cut ? s.slice(0, cut.index) : s, body = cut ? s.slice(cut.index + cut[0].length) : '';
+  if (!String(r.out ?? '').trim()) return { error: `gh exited ${r.code}${r.err?.trim() ? `: ${firstLine(r.err)}` : ' and printed nothing'}` };
+  const { status, head, body } = splitHttp(r.out);
   const h = headersOf(head).headers;
   let json = null;
   try { json = JSON.parse(body); } catch { /* no counts below */ }
-  return { status: Number(/^HTTP\/[\d.]+ (\d{3})/.exec(head)?.[1]) || null, headers: Object.fromEntries(PROBE_HEADERS.map((k) => [k, h[k] ?? null])), json };
+  return { status, headers: Object.fromEntries(PROBE_HEADERS.map((k) => [k, h[k] ?? null])), json };
 }
 
-// Probes the counter that refused `identity`'s call (above), `refused` ({ cmd, caller, stderr }) naming
-// the call, by `gh`, the real gh's absolute path, with `env`. -> the line's object, or null where
+// Probes the counter that refused `identity`'s call (above), `refused` ({ cmd, bucket, caller, stderr })
+// naming the call and the bucket it spends from (gh-calls.mjs bucketOf), by `gh`, the real gh's absolute path, with `env`. -> the line's object, or null where
 // another probe was made for `identity` this minute or there is no gh. Never throws.
 export async function probeRefusal(identity, { refused = {}, gh = null, env = process.env, root = mirrorRoot(), now = () => Date.now() } = {}) {
   try {
@@ -423,7 +422,7 @@ export async function probeRefusal(identity, { refused = {}, gh = null, env = pr
     const rl = g.json?.data?.rateLimit;
     const graphql = g.error ? g : { status: g.status, headers: g.headers, ...(rl ? { rateLimit: { used: num(rl.used), remaining: num(rl.remaining), resetAt: rl.resetAt ?? null } } : {}) };
     const counts = (res) => (res ? { used: num(res.used), remaining: num(res.remaining), reset: num(res.reset) } : null);
-    const resources = Object.fromEntries(['graphql', 'core'].map((k) => [k, counts(r.json?.resources?.[k])]).filter(([, v]) => v));
+    const resources = Object.fromEntries(['graphql', 'core', 'search'].map((k) => [k, counts(r.json?.resources?.[k])]).filter(([, v]) => v));
     const rateLimit = r.error ? r : { status: r.status, headers: r.headers, ...(Object.keys(resources).length ? { resources } : {}) };
     const probe = { ...refused, graphql, rate_limit: rateLimit };
     logLine(`${identity}${PROBE_MARK}${JSON.stringify(probe)}`, { root, now: now() });
@@ -480,23 +479,33 @@ export function reportLines(budget, { now = Date.now(), down = null } = {}) {
 }
 
 // The refusal probes (refusalsIn) as report lines: per refusal, when, whose token and the call, then the
-// counter that refused it (the GraphQL probe's x-ratelimit-resource, used and reset) beside the token's
-// own counter for that resource as rate_limit reads it, each reset in local time. [] for none.
+// counter that refused it beside the token's own counter for that resource as rate_limit reads it, each
+// reset in local time. A GraphQL call's (or one logged before `bucket`) is the GraphQL probe's
+// x-ratelimit-resource, used and reset; a REST or search call's is its bucket as rate_limit reads it; a
+// secondary limit is no counter, so only the token's own is shown. [] for none.
 export function refusalLines(probes) {
   if (!probes.length) return [];
   const at = (s) => (num(s) == null ? '?' : clock(num(s) * 1000));
   const lines = ['', `Rate-limit refusals probed (budget.log, at most one probe a minute per token): ${probes.length}`];
   for (const p of probes) {
     lines.push(`  ${clock(p.at)}  ${p.identity}${p.cmd ? `, ${p.cmd}` : ''}${p.caller ? ` by ${p.caller}` : ''}${p.stderr ? `: ${p.stderr}` : ''}`);
-    const g = p.graphql ?? {}, h = g.headers ?? {};
-    const res = h['x-ratelimit-resource'] ?? 'graphql';
-    const rl = g.rateLimit ? ` (rateLimit: used ${n(g.rateLimit.used)}, ${n(g.rateLimit.remaining)} left, resets ${g.rateLimit.resetAt ? clock(Date.parse(g.rateLimit.resetAt)) : '?'})` : '';
-    const refusedBy = g.error ? `the GraphQL probe failed: ${g.error}` : `refused by the ${res} counter: used ${n(h['x-ratelimit-used'])}, resets ${at(h['x-ratelimit-reset'])}${rl}`;
-    const r = p.rate_limit ?? {}, own = r.resources?.[res];
-    const token = r.error ? `the rate_limit probe failed: ${r.error}`
-      : own ? `the token's own ${res} counter (rate_limit): used ${n(own.used)}, resets ${at(own.reset)}`
-        : `the token's rate_limit counter: ${r.headers?.['x-ratelimit-resource'] ?? '?'}, used ${n(r.headers?.['x-ratelimit-used'])}, resets ${at(r.headers?.['x-ratelimit-reset'])}`;
-    lines.push(`    ${refusedBy}; ${token}`);
+    const r = p.rate_limit ?? {};
+    const counter = (c) => `used ${n(c.used)}, resets ${at(c.reset)}`;
+    const token = (res) => (r.error ? `the rate_limit probe failed: ${r.error}`
+      : r.resources?.[res] ? `the token's own ${res} counter (rate_limit): ${counter(r.resources[res])}`
+        : `the token's rate_limit counter: ${r.headers?.['x-ratelimit-resource'] ?? '?'}, used ${n(r.headers?.['x-ratelimit-used'])}, resets ${at(r.headers?.['x-ratelimit-reset'])}`);
+    const bucket = p.bucket ?? 'graphql';
+    if (/secondary rate limit/i.test(p.stderr ?? '')) {
+      lines.push(`    a secondary rate limit, which no counter shows; ${token(bucket)}`);
+    } else if (bucket !== 'graphql') {
+      lines.push(`    ${r.error ? `the rate_limit probe failed: ${r.error}` : r.resources?.[bucket] ? `refused by the ${bucket} counter (rate_limit): ${counter(r.resources[bucket])}` : `refused by the ${bucket} counter, which the rate_limit read does not show`}`);
+    } else {
+      const g = p.graphql ?? {}, h = g.headers ?? {};
+      const res = h['x-ratelimit-resource'] ?? 'graphql';
+      const rl = g.rateLimit ? ` (rateLimit: used ${n(g.rateLimit.used)}, ${n(g.rateLimit.remaining)} left, resets ${g.rateLimit.resetAt ? clock(Date.parse(g.rateLimit.resetAt)) : '?'})` : '';
+      const refusedBy = g.error ? `the GraphQL probe failed: ${g.error}` : `refused by the ${res} counter: ${counter({ used: h['x-ratelimit-used'], reset: h['x-ratelimit-reset'] })}${rl}`;
+      lines.push(`    ${refusedBy}; ${token(res)}`);
+    }
   }
   return lines;
 }
