@@ -50,7 +50,7 @@ const baseCtx = (state, extra = {}) => {
     q: (...args) => { rec.q.push(args); return ''; },
     flushQueue: () => { rec.flushes++; },
     fresh: { epic: null },
-    out: [], baseLines: [],
+    baseOut: [], baseLines: [],
     BASE: 'feature/x', SOURCE: 'main', BASE_FIX_KEY: KEY,
     bf: null, attempts: 0, borrowLock: null, lockWhy: null,
     BORROW: { on: false }, MACHINE_CAP: null, SIBLINGS: false,
@@ -86,7 +86,7 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   t('AC2 its try is recorded running, as at the merge-base', j(rec.q), j([['set-batch', `base_fix=${j({
     tries: [{ try: 1, head: 'abc123', source: 'def456', files: ['a.mjs'], at: AT, session: 'sid-new' }], running: 'sid-new', port: 3240, log_bytes: 0, idle_passes: 0 })}`]]));
   t('AC2 the report line is the merge-base\'s', j(ctx.report.spawned), j([`${KEY} port=3240 model=opus (conflict fix try 1 of 3 on feature/x); ${PRE}`]));
-  t('AC2 nothing failed or waited', `${ctx.report.failed.length} ${rec.waits.length} ${ctx.out.length}`, '0 0 0');
+  t('AC2 nothing failed or waited', `${ctx.report.failed.length} ${rec.waits.length} ${ctx.baseOut.length}`, '0 0 0');
   t('AC2 the ticket file is the base fix ticket', readFileSync(join(state, 'tickets', `${KEY}.md`), 'utf8'),
     baseFixTicket({ key: KEY, base: 'feature/x', source: 'main', epic: null, fix: mergeFix }));
   t('AC2 an earlier try\'s handoff is set aside', `${existsSync(handoffPath(state, KEY))} ${existsSync(`${handoffPath(state, KEY)}.old`)}`, 'false true');
@@ -106,7 +106,7 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   const bf = { tries: [], running: null, port: null, start: { try: 1, files: ['a.mjs'], since: AT, passes: 1, failed: 0, why: 'the test lock is busy' } };
   t('AC2 a held try records its start and nothing else', j(rec.q), j([['set-batch', `base_fix=${j(bf)}`]]));
   t('AC2 and the context carries it', j(ctx.bf), j(bf));
-  t('AC2 the base line is the merge-base\'s', j(ctx.out), j(['base conflict fix: held, the test lock is busy']));
+  t('AC2 the base line is the merge-base\'s', j(ctx.baseOut), j(['base conflict fix: held, the test lock is busy']));
   t('AC2 and nothing ran', `${rec.calls.length} ${ctx.attempts}`, '0 0');
 }
 
@@ -115,7 +115,7 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   const { state, wt } = dirs();
   const { ctx, rec } = baseCtx(state, { dry: true });
   await spawnBaseFix(ctx, { wt, fix: mergeFix });
-  t('AC2 a dry run says it', j(ctx.out), j([`base conflict fix (dry run): would start try 1 of 3 on feature/x in ${wt}`]));
+  t('AC2 a dry run says it', j(ctx.baseOut), j([`base conflict fix (dry run): would start try 1 of 3 on feature/x in ${wt}`]));
   t('AC2 and writes or runs nothing', `${rec.q.length} ${rec.calls.length}`, '0 0');
 }
 
@@ -188,7 +188,7 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   const { state, wt } = dirs();
   const { ctx, rec } = baseCtx(state, { dry: true, bf: { tries: [{ try: 1 }], running: 'sid-old' } });
   await resumeBaseFix(ctx, { wt, why: null, ended: 'stopped', clear: {} });
-  t('AC3 a dry run says it and writes nothing', `${j(ctx.out)} ${rec.q.length}`, `${j(['base conflict fix (dry run): would resume session sid-old on feature/x, which stopped'])} 0`);
+  t('AC3 a dry run says it and writes nothing', `${j(ctx.baseOut)} ${rec.q.length}`, `${j(['base conflict fix (dry run): would resume session sid-old on feature/x, which stopped'])} 0`);
 }
 
 // A try paused at a 5-hour limit on a login new work has moved off (the repo's subscription is now

@@ -1799,7 +1799,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get borrowLock() { return borrowLock; },
   set borrowLock(v) { borrowLock = v; },
   get lockWhy() { return lockWhy; },
-  get out() { return out; },
+  get baseOut() { return baseOut; },
   get mainGit() { return mainGit; },
   get importOnlyIn() { return importOnlyIn; },
   get CONFLICTS_FILE() { return CONFLICTS_FILE; },
@@ -5786,6 +5786,8 @@ const gateFixDue = E.batchBase() != null && !fresh.base_fix?.running
 const BASE = E.batchBase();
 const SOURCE = E.configValue('default-branch');
 const baseLines = [];
+// A base try's held or dry-run line (pass/start-basefix.mjs): in baseLines until the report's `out` exists.
+let baseOut = baseLines;
 // Why this pass did not sync the base, for a park waiting on it ("parks waiting on the base"); null when it did,
 // or had no need to.
 let baseNotSynced = null;
@@ -8018,6 +8020,7 @@ const previewDbPending = readPreviewRecords(STATE).length > 0;
 // The decisions are pass/report.mjs: the report's opening here, its lines after the promotion ledger
 // below, then the groups and the verdict.
 const out = [];
+baseOut = out;
 const OUT_HANDLERS = { ...PHASE_HANDLERS, out: (a) => out.push(a.line) };
 runPhase({
   name: 'report',
