@@ -63,19 +63,21 @@ const merged = (key) => ({ key, state: 'done', merged_at: at(-1000) });
   t('AC2 one outside the batch on the base releases it', verbs(run(outside, { landed: { landed: false, onBase: true, open: [] } })), j([['AB-1', 'release']]));
   const away = run(snap(byKey(held('AB-1', 'AB-2|AB-9', { held_outside: 'AB-9' }), merged('AB-2')), { triage: outside.triage }), { landed: { landed: false, onBase: true, open: [] } });
   t('a hold on a blocker in no batch is undone by a set, which queue.mjs hold would refuse', away.settles[0].undo,
-    `queue.mjs set AB-1 state=parked held_by=AB-2|AB-9 held_outside=AB-9 park.kind=hold "park.question=${HELD_PREFIX}: blocked by AB-2, AB-9"`);
+    `queue.mjs set AB-1 state=parked "held_by=AB-2|AB-9" "held_outside=AB-9" park.kind=hold "park.question=${HELD_PREFIX}: blocked by AB-2, AB-9"`);
   t('a precondition: a ticket held behind no blocker', releaseLanded.preconditions({ key: 'AB-1', blockers: [], base: 'main' }).why, 'AB-1 is held behind no blocker');
   t('a precondition: a blocker left unread', releaseLanded.preconditions({ key: 'AB-1', blockers: [{ key: 'AB-2', landed: null }], base: 'main' }).why, 'AB-2 has not landed on main (not read)');
 
-  // AC6
-  const again = run({ ...s, ledger: r.ledger, passAt: at(60000) });
+  // AC6: held again by a person, the ticket was written after the release
+  const reheld = (by = 'AB-2|AB-3') => snap(byKey(held('AB-1', by, { updated_at: at(30000) }), merged('AB-2'), merged('AB-3')));
+  const again = run({ ...reheld(), ledger: r.ledger, passAt: at(60000) });
   t('AC6 released once and held again behind the same blockers, it is not released again', verbs(again), '[]');
+  t('AC6 a release whose queue write was lost (the ticket unwritten since) runs again', verbs(run({ ...s, ledger: r.ledger, passAt: at(60000) })), j([['AB-1', 'release']]));
   t('AC6 and says why once', j(again.notes.map((n) => n.line.replace(/ at \S+ /, ' at <t> '))), j(['hold kept: it was released behind AB-2, AB-3 at <t> and held again since, so it is not released again']));
   t('AC6 held behind other blockers, it is released', verbs(run({ ...snap(byKey(held('AB-1', 'AB-2'), merged('AB-2'))), ledger: r.ledger })), j([['AB-1', 'release']]));
   t('AC6 a refused release runs again', verbs(run({ ...s, ledger: run(s, { settle: false }).ledger })), j([['AB-1', 'release']]));
-  const later = run({ ...s, ledger: r.ledger, passAt: at(90 * 24 * 3600 * 1000) });
+  const later = run({ ...reheld(), ledger: r.ledger, passAt: at(90 * 24 * 3600 * 1000) });
   t('AC6 nor months later, after what was said has aged out', j([verbs(later), Object.keys(later.ledger.ran).length]), j(['[]', 1]));
-  t('AC6 its blockers in another order are the same state', verbs(run({ ...snap(byKey(held('AB-1', 'AB-3|AB-2'), merged('AB-2'), merged('AB-3'))), ledger: r.ledger })), '[]');
+  t('AC6 its blockers in another order are the same state', verbs(run({ ...reheld('AB-3|AB-2'), ledger: r.ledger })), '[]');
   t('what it did is forgotten once its ticket leaves the queue', Object.keys(run({ ...snap(byKey(merged('AB-2'))), ledger: r.ledger }).ledger.ran).length, 0);
 
   const shadow = run(snap(s.tickets, { modes: modes('off', { [RELEASE_LANDED]: 'shadow' }) }));
@@ -135,6 +137,8 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
   unmet('a fix try pending', { tickets: byKey(doneBy({ fix: { kind: 'review', pr: 10 } })) }, {}, 'a fix try on PR #10 is still to run');
   t('AC5 each failure is logged once', run({ ...s, prs: [pr(10, { body: '' })], ledger: run({ ...s, prs: [pr(10, { body: '' })] }).ledger }).notes.length, 0);
   t('a PR no ticket here owns is not read', run({ ...s, prs: [pr(10, { title: 'other', headRefName: 'feat/other' })] }).reads.length, 0);
+  const elsewhere = { key: 'AB-1', state: 'done', branch: 'feat/AB-1-thing', merged_pr: [8], result: { pr: 10 }, pr_status: { pr: 10, url: 'https://github.com/x/y/pull/10', state: 'MERGED' } };
+  t('nor one whose number the ticket recorded for another repo\'s PR', run({ ...s, tickets: byKey(elsewhere), prs: [pr(10, { title: 'other', headRefName: 'feat/other' })] }).reads.length, 0);
   t('nor one that only names the key in its title', run({ ...s, prs: [pr(10, { title: 'feat: AB-2 builds on AB-1', headRefName: 'feat/AB-2-more' })] }).reads.length, 0);
   t('a PR on a branch naming its key is its own', run({ ...s, tickets: byKey(doneBy({ branch: null })), prs: [pr(10, { headRefName: 'fix/AB-1-again' })] }).settles.length, 1);
   t('a ticket with nothing merged supersedes nothing', run({ ...s, tickets: byKey({ key: 'AB-1', state: 'triaged', branch: 'feat/AB-1-thing' }) }).reads.length, 0);

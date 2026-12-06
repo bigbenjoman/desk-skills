@@ -50,7 +50,7 @@ export const releaseLanded = Object.freeze({
   undo: (s) => {
     const by = s.blockers.map((b) => b.key);
     if (!s.outside?.length) return `queue.mjs hold ${s.key} ${by.join(' ')}`;
-    return `queue.mjs set ${s.key} state=parked held_by=${by.join('|')} held_outside=${s.outside.join('|')} park.kind=hold "park.question=${HELD_PREFIX}: blocked by ${by.join(', ')}"`;
+    return `queue.mjs set ${s.key} state=parked "held_by=${by.join('|')}" "held_outside=${s.outside.join('|')}" park.kind=hold "park.question=${HELD_PREFIX}: blocked by ${by.join(', ')}"`;
   },
 });
 
@@ -81,12 +81,15 @@ export const closeSuperseded = Object.freeze({
   undo: (s) => `gh pr reopen ${s.pr.number}${s.repo ? ` --repo ${s.repo}` : ''}`,
 });
 
-// The ticket of `tickets` whose PR `p` is, by its head branch or a PR it recorded, never by a title that
-// names a key (another ticket's PR may); null where none is, or more than one is.
-export function prTicket(p, tickets) {
+// The ticket of `tickets` whose PR `p` (in `repo`, §0 GitHub repo) is, by its head branch or a PR it
+// recorded, never by a title that names a key (another ticket's PR may); null where none is, or more than
+// one is. A recorded number its PR status names in another repo is that repo's PR, not `p`.
+export function prTicket(p, tickets, repo) {
   const n = Number(p.number);
+  const here = repoOfPr(`https://github.com/${repo}/pull/`);
+  const recorded = (t, x) => { const r = recordedPr(t, x); return !r.url || repoOfPr(r.url) === here; };
   const own = tickets.filter((t) => (t.branch && t.branch === p.headRefName)
-    || [t.result?.pr, t.draft_pr, t.pr_status?.pr].some((x) => x != null && Number(x) === n)
+    || [t.result?.pr, t.draft_pr, t.pr_status?.pr].some((x) => x != null && Number(x) === n && recorded(t, x))
     || new RegExp(keyPattern(String(t.key))).test(String(p.headRefName ?? '')));
   return own.length === 1 ? own[0] : null;
 }

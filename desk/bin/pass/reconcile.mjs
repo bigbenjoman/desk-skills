@@ -176,15 +176,18 @@ function* landedHold(t, s, truths) {
   const pre = releaseLanded.preconditions(st);
   if (!pre.ok) { yield* noteOnce(s, rule, `${t.key}|unmet|${pre.why}`, t.key, `hold kept: ${pre.why}`); return false; }
   const ran = ranId(rule, t.key, [...by].sort().join(','));
-  if (s.ledger.ran[ran]) {
-    yield* noteOnce(s, rule, `${ran}|again`, t.key, `hold kept: it was released behind ${by.join(', ')} at ${s.ledger.ran[ran].at} and held again since, so it is not released again`);
+  // Held again since the release, by a person, when the ticket was written after it: one unchanged since
+  // (`was`, its updated_at at the release) is a release whose queue write was lost, so it runs again.
+  const prior = s.ledger.ran[ran];
+  if (prior && (t.updated_at ?? null) !== (prior.was ?? null)) {
+    yield* noteOnce(s, rule, `${ran}|again`, t.key, `hold kept: it was released behind ${by.join(', ')} at ${prior.at} and held again since, so it is not released again`);
     return false;
   }
   st.outside = String(t.held_outside ?? '').split('|').filter((k) => k && by.includes(k));
   const undo = releaseLanded.undo(st);
   const done = yield* settle(s, rule, { id: `${t.key}|${by.join(',')}`, key: t.key, ...releaseLanded.act(st), category: 'engineering', undo,
     would: `would release its hold: ${what} (undo: ${undo})`, did: `hold released: ${what} (undo: ${undo})`, ...ask });
-  if (done) s.ledger.ran[ran] = { at: s.passAt, key: t.key };
+  if (done) s.ledger.ran[ran] = { at: s.passAt, key: t.key, was: t.updated_at ?? null };
   return done;
 }
 
@@ -193,7 +196,7 @@ function* landedHold(t, s, truths) {
 function* supersededPrs(s) {
   const tickets = Object.values(s.tickets);
   for (const p of s.prs ?? []) {
-    const t = prTicket(p, tickets);
+    const t = prTicket(p, tickets, s.repo);
     const by = t ? supersedingPr(t, p.number, s.repo) : null;
     if (by == null) continue;
     const ran = ranId(CLOSE_SUPERSEDED, `#${p.number}`, p.headRefOid);
