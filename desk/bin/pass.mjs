@@ -875,6 +875,11 @@ import {
   unpushedIn,
   verdictHandle,
 } from './pass/shared.mjs';
+import {
+  PASS_LIMIT_ENV,
+  softDeadline,
+  softGate,
+} from './pass/soft-deadline.mjs';
 import { decideSpawn } from './pass/spawn-loop.mjs';
 import {
   abandonCloud,
@@ -1284,13 +1289,15 @@ const CODES = { go_on: EXIT.GO_ON, nothing_yet: EXIT.NOTHING_YET, show_person: E
 // It goes in the pass's last queue write, with every change not yet written: -> the report lines of
 // that write's refusals and of fields another writer had changed, which the verdict adds.
 let RECORDS = false;
+// Whether the pass's last write archives the tickets done with: not where it left merged PRs unread.
+let ARCHIVE = true;
 function recordPass(f) {
   if (!RECORDS) return [];
   try {
     const prev = QW.view().pass ?? {};
     const rec = { ...prev, at: PASS_AT, by: PASS_BY, ...(PASS_BY === 'session' ? { session_at: PASS_AT } : {}), ...f(prev) };
     if (!QW.apply(['set-batch', `pass=${JSON.stringify(rec)}`]).ok) return [];
-    return writeLines(QW.flush({ archive: true }));
+    return writeLines(QW.flush({ archive: ARCHIVE }));
   } catch { return []; /* advisory: the verdict still goes out */ }
 }
 function verdict(status, message, fields = {}) {
@@ -1419,9 +1426,13 @@ claim();
 // A heartbeat per queue file closes that window; queue.mjs treats one fresher than 15 minutes as live.
 // A pass with no --next, as one run by hand is, keeps the loop's session (loopCarried) and the loop's
 // tick still to come (loopTick, as `tick`: `next` stays unset), so it never reads as a stall.
+// A pass the supervisor gives a hard limit records when it is killed at (`until`), so its batch reads live
+// for as long as it runs, past LIVE_MS too (borrow.mjs stoppedAt).
 try {
   const prev = lastBeat(STATE, QUEUE_FILE);
-  writeBeat(STATE, QUEUE_FILE, { batch: JSON.parse(readFileSync(QUEUE_FILE, 'utf8')).batch ?? null, next: NEXT, loop: loopCarried(prev, { next: NEXT }), tick: loopTick(prev, { next: NEXT }) });
+  const limit = Number(process.env[PASS_LIMIT_ENV]);
+  writeBeat(STATE, QUEUE_FILE, { batch: JSON.parse(readFileSync(QUEUE_FILE, 'utf8')).batch ?? null, next: NEXT, loop: loopCarried(prev, { next: NEXT }), tick: loopTick(prev, { next: NEXT }),
+    until: Number.isFinite(limit) && limit > 0 ? performance.timeOrigin + limit : null });
 } catch { /* advisory */ }
 
 // A PR read made twice in one pass through sh or shOut is answered from the first (pr-reads.mjs).
@@ -1539,6 +1550,10 @@ const PHASE_HANDLERS = {
 };
 // A line under WAITING ON YOU or "waiting, nothing for you to do", by its cause.
 const sayWait = (cause, line) => report.say(cause, line);
+// The soft deadline (pass/soft-deadline.mjs), from the hard limit the supervisor kills this pass at and
+// the time this process started, as the supervisor's timer did: past it, SOFT.defer(what) is true for
+// the work that can wait for the next pass, and says so once, as waiting on the next pass.
+const SOFT = softGate({ deadline: softDeadline(process.env[PASS_LIMIT_ENV], performance.timeOrigin), say: (l) => sayWait('rerun', l) });
 // The snapshot every phase starts from, read as the phase starts.
 const baseSnapshot = () => phaseSnapshot({ tickets: queue().tickets, registry: REGISTRY, now: Date.now() });
 
@@ -7374,7 +7389,12 @@ const priorityHeldBy = (t, ahead) => {
   for (const l of lapsed) sayWait('priority', priorityLapseLine(t.key, l, PRIORITY_MAX.hours, PRIORITY_MAX_ROW));
   return hold;
 };
+// Set where the soft deadline stopped the loop below, which the why-idle line names as its reason.
+let softStop = false;
 for (const step of deferringOrder(spawnable, (x) => x.key)) {
+  // Past the soft deadline no further ticket is started: each start can take a minute and more (its
+  // worktree, its preflight), and the ones not reached stay queued for the next pass, as at a usage stop.
+  if (SOFT.defer('starting workers: the tickets not yet started stay queued')) { softStop = true; break; }
   // A fronted start passed over is named once the ticket that took a local slot after it runs.
   for (const l of FRONT_SLOTS.settle(runningKeys)) sayWait('slot', l);
   const t = step.item;
@@ -9343,8 +9363,12 @@ const repoGql = (query, vars = {}) => {
 }
 // Each merged ticket's PR time by stage (merge-stages.mjs stagesStep), read from its GitHub timeline
 // once it has merged, a few a pass, into the repo's merge-stages.jsonl and, with the ledger lever on,
-// the ledger.
-if (!DRY) {
+// the ledger. Both reads take the live tickets' merged PRs not yet recorded, so past the soft deadline they
+// are left to the next pass, which reads the same ones: this pass archives nothing (ARCHIVE), as an
+// archived ticket is read by neither.
+const mergedReadsDeferred = !DRY && SOFT.defer('merge stages and review misses: the merged PRs not yet read stay due');
+if (mergedReadsDeferred) ARCHIVE = false;
+if (!DRY && !mergedReadsDeferred) {
   let desk = null, clean = null, outages = [], required = [];
   try { desk = E.verdictLogins(); clean = E.configValue('clean-verdict'); required = E.configValues('required-checks') ?? []; } catch { /* unread: no desk rounds */ }
   try { outages = GR.readRecord(E.repoStateOf(STATE)).outages ?? []; } catch { /* none recorded */ }
@@ -9724,7 +9748,10 @@ function auditMergeCommit(item) {
 // The room the pass counted, less what it has spawned since, within the batch's own number less its base
 // conflict fix, running or started this pass: for a blind audit, and for a shadow review. A higher Batch
 // priority claim's slots are not its room either.
-const reviewRoom = () => (lowMemory || usageStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
+// Past the soft deadline neither starts: the item stays queued, untried, for the next pass (levers-audit.mjs
+// and shadow-review.mjs read a room reason as that), and a shadow review's merge hold stays on meanwhile.
+const reviewRoom = () => (SOFT.defer('blind audits and shadow reviews: none is started, each stays queued') ? 'deferred: past soft deadline'
+  : lowMemory || usageStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
   || attempts >= reviewSlots() ? 'no room'
   : PRIORITY_ROOM - localSpawned() <= 0 || attempts >= PRIORITY_ROOM ? PRIORITY_LINE : null);
 // A blind audit leaves the slot kept for a shadow review holding a merge (SHADOW_AHEAD).
@@ -9821,8 +9848,9 @@ if (!DRY) {
   saveUsage();
 }
 if (auditDue && !baseKeepsLock) borrowLock?.release();
-// The levers are evaluated once a day across every repo, by the first pass to take its lock.
-if (!DRY) {
+// The levers are evaluated once a day across every repo, by the first pass to take its lock: past the
+// soft deadline, by a later one, as the day's evaluation stays due until one records it.
+if (!DRY && !SOFT.defer('the daily levers evaluation: it stays due')) {
   try { const ev = evaluateDue(); if (ev.line) out.push(ev.line); } catch (e) { out.push(`levers evaluate: not run (${String(e?.message ?? e).split('\n')[0]})`); }
 }
 const readPr = (n) => {
@@ -10673,7 +10701,7 @@ const runningEnd = Object.values(qEnd.tickets).filter(runningHere);
 {
   const idleWhy = whyIdle({
     spawned: report.spawned.length, unspawned: unspawnedKeys,
-    hold: HOLD, usage: !!(USAGE_HOLD || usageStop), mem: memStop, login: CTX.noLoginWhy ? { why: CTX.noLoginWhy, keys: loginRefused } : null, priority: priorityHeld,
+    hold: HOLD, usage: !!(USAGE_HOLD || usageStop), mem: memStop, soft: softStop, login: CTX.noLoginWhy ? { why: CTX.noLoginWhy, keys: loginRefused } : null, priority: priorityHeld,
     archive: eligible.filter((r) => archiveHeld(r)).map((r) => r.key), lockQueue: lockQueueHeld, collisions: heldBack.map((r) => r.key), cloud: cloudFull,
     slotted: slotFull, slotsStarted: slotsAllStarted,
     said: [...report.waiting, ...report.waits, ...report.stalled], running: runningEnd.length, concurrency,
@@ -10707,7 +10735,7 @@ const mergeGapsEnd = mergeGaps(Object.values(qEnd.tickets));
 const ledgerLate = [];
 let ledgerRec = {};
 if (!DRY && ledgerOn()) {
-  ledgerLate.push(...writeLines(QW.flush({ archive: true })));
+  ledgerLate.push(...writeLines(QW.flush({ archive: ARCHIVE })));
   const missed = [...report.failed, ...ledgerLate].filter((l) => l.startsWith(MISSED_PREFIX)).length;
   let check;
   try { check = queueDifference(QUEUE_FILE, { seed: true, by: 'pass', waitMs: LOCK_WAIT_MS }); }
@@ -10756,6 +10784,8 @@ if (!DRY) {
       archive: eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged' && archiveHeld(r)).map((r) => r.key), order: Object.keys(fresh.tickets) }),
     // The suite-bound tickets the test-lock queue held, which held_by counts under slots.
     ...(lockQueueHeld.length ? { test_lock: [...lockQueueHeld] } : {}),
+    // The work this pass left to the next one, past its soft deadline (pass/soft-deadline.mjs).
+    ...(SOFT.deferred.length ? { deferred: [...SOFT.deferred] } : {}),
     priority: Object.fromEntries(priorityKeys.map((k) => [k, priorityHeld[k]])),
     // `started`: the starts this pass counted against its slots.
     cap: effectiveCap({ config: LIMITS.cap, machineCap: MACHINE_CAP, memRoom: memBudget(MEM_POOL).room, running: running.length, started: attempts }),
