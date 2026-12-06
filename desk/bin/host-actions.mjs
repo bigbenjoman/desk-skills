@@ -107,7 +107,7 @@ export const parseSmokeTier = (items) => (items || []).map((x) => String(x ?? ''
 // whether one of its acceptance criteria is about live behaviour (a criterion with the word "live" that
 // does not rule it out, as "no live calls" does). `criteriaOf(text)` gives the criteria lines
 // (ticket-refresh.mjs criteria). Only the ticket's own text counts: what follows the `## Comments` line
-// desk appends to it (pass.mjs cloudTicketText, ticket-refresh.mjs issueText) is anyone's comment.
+// desk appends to it (pass/start-cloud.mjs cloudTicketText, ticket-refresh.mjs issueText) is anyone's comment.
 // -> { model, live }
 export function ticketCallFacts(text, criteriaOf) {
   const all = String(text ?? '').split('\n');
