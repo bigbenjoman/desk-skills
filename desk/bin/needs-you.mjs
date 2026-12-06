@@ -182,7 +182,6 @@ import {
   removeAsk,
 } from './asks.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
-import { admits as dependabotAdmits, bumpLevel as dependabotLevel } from './dependabot.mjs';
 import { makeBaseReads } from './base-reads.mjs';
 import {
   MERGES_SHOWN,
@@ -274,6 +273,10 @@ import {
   queuedRows,
 } from './config-gaps.mjs';
 import { settledCriteria } from './decisions-change.mjs';
+import {
+  admits as dependabotAdmits,
+  bumpLevel as dependabotLevel,
+} from './dependabot.mjs';
 import {
   canonicalUrl,
   savedAt,
