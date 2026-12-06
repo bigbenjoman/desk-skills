@@ -98,6 +98,20 @@ const CAP = { config: 3, effective: 3, why: null };
     `${never.length > 1} ${Math.max(...never.map((l) => l.length)) <= 96} ${never.join(' ').match(/SH-1\d\d/g)?.length}`, 'true true 40');
 }
 
+// ---- DS-1376 AC4: a ticket holding up 14 others, a Holding up list wider than the audit's 175
+// columns written on one line, wraps between tickets onto lines within the page's width
+{
+  const waiting = Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`SH-${200 + i}`, { state: 'parked', held_by: 'SH-2', park: { question: 'held by orchestrator: blocked by SH-2' } }]));
+  const W = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY, ...waiting }, line: { held_by: {}, cap: CAP }, agents: LIVE });
+  const r = W.run('audit', 'shop');
+  t('DS-1376 AC4 the 14-ticket Holding up list audits with no width break', `${r.code} ${parseBreaks(r.out).filter((b) => b.invariant === 'width').map((b) => b.text).join(' | ')}`, '0 ');
+  const page = W.run('shop', 'show', 'SH-2', '--plain').out.split('\n');
+  const at = page.findIndex((l) => l.startsWith('Holding up  '));
+  const held = at < 0 ? [] : page.slice(at, page.indexOf('', at));
+  t('DS-1376 AC4 Holding up wraps onto lines of at most 96 columns, every waiting ticket on them, the last saying they wait',
+    `${held.length > 1} ${Math.max(...held.map((l) => l.length)) <= 96} ${held.join(' ').match(/SH-2\d\d/g)?.length} ${held.at(-1)?.endsWith('wait on this ticket')}`, 'true true 14 true');
+}
+
 // ---- AC1/AC3: workers running against the live worker sessions
 {
   // issue-1785: a registry with 0 live sessions and 1 stale running row shows 0 running, so the

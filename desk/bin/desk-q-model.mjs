@@ -5395,9 +5395,19 @@ function ticketParts(r, key, { width = null, jiraUrl = null, now = Date.now(), c
   }
   // The tickets waiting on this one, each with its state, so acting here shows what it unblocks.
   const holds = r.rows.filter((x) => x.t.key !== key && blockersOf(x.t).includes(key));
+  // A ticket holding many wraps between them onto lines under the first, each within the page's width.
   if (holds.length) {
-    const each = holds.flatMap((x, i) => [...(i ? [[', ', null]] : []), [`${LABEL[x.k][0]} ${x.t.key}`, STATE_SGR[x.k] ?? null], [` (${LABEL[x.k].slice(2)})`, DIM]]);
-    out.push(segLine([['Holding up', DIM], ['  ', null], ...each, [` ${holds.length === 1 ? 'waits' : 'wait'} on this ticket`, null]]), '');
+    const lead = 'Holding up  ';
+    const each = holds.map((x, i) => [[`${LABEL[x.k][0]} ${x.t.key}`, STATE_SGR[x.k] ?? null], [` (${LABEL[x.k].slice(2)})`, DIM],
+      i < holds.length - 1 ? [',', null] : [` ${holds.length === 1 ? 'waits' : 'wait'} on this ticket`, null]]);
+    let line = [['Holding up', DIM], ['  ', null]], len = lead.length, bare = true;
+    for (const g of each) {
+      const glen = g.reduce((a, [s]) => a + s.length, 0);
+      if (!bare && len + 1 + glen > ww) { out.push(segLine(line)); line = [[pad('', lead.length), null]]; len = lead.length; bare = true; }
+      const segs = cutSegs([...(bare ? [] : [[' ', null]]), ...g], ww - len);
+      line.push(...segs); len += segs.reduce((a, [s]) => a + s.length, 0); bare = false;
+    }
+    out.push(segLine(line), '');
   }
   // Each field's label grey in a column of its own. One too long for the line wraps under its value,
   // in its first run's colour; a branch or a path is kept whole.
