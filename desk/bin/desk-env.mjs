@@ -4198,7 +4198,9 @@ if (isMain) {
         if (sub === 'detect') {
           for (const k of M.HARDWARE_KEYS) console.log(`${k.padEnd(18)} ${hw[k]}`);
           if (!profile) { console.log(`\nno profile at ${path}: desk-env machine propose shows the sizes it would write`); break; }
-          const problems = M.profileProblems(profile);
+          let olderWaiters = [];
+          try { olderWaiters = (await import('./leases.mjs')).olderWaiters({ dir: lockDir(), psRows }); } catch { /* unread: none named */ }
+          const problems = M.profileProblems(profile, { olderWaiters });
           if (problems.length) console.log(`\nrows in ${path} it cannot read (desk-env machine set <key>=<value> rewrites one):`);
           for (const p of problems) console.log(`  ${p}`);
           // Listed before the no-sizes stop: `machine set` can start a profile holding only an override.
@@ -4427,7 +4429,7 @@ if (isMain) {
         break;
       }
       case 'lease':
-        process.exit((await import('./leases.mjs')).leaseCli(args, { env: { machineValue, testLockSlots, lightLockSlots, psRows } }));
+        process.exit((await import('./leases.mjs')).leaseCli(args, { env: { machineValue, testLockSlots, lightLockSlots, psRows, lockDir } }));
       case 'preview-slot': {
         // preview-slot [--wait <seconds>] <label>: take the preview-build slot before a push, waiting
         // for the build in flight (default PREVIEW_WAIT_S). Exit 0 taken or nothing to take, 3 refused, 75

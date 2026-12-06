@@ -231,7 +231,10 @@ check "DS-924 AC4 past the deadline it exits 75, says it timed out waiting for a
 # The same through the real with-lock.sh, on a scratch lock and lease directory with one test slot.
 rm -f "$WL"; rmdir "$HOME/.claude/desk/bin"; ln -s "$(cd "$S/../desk/bin" && pwd -P)" "$HOME/.claude/desk/bin"
 mkdir -p "$T/locks" "$T/leases"
-export DESK_LOCK_DIR="$T/locks" DESK_LEASE_DIR="$T/leases" DESK_TEST_LOCK_SLOTS=1 DESK_MACHINE="$T/no-machine.md" DESK_CONFIG="$T/no-config.md"
+# The slot kind in shadow, so the wrapper waits on its lock files as these checks read it: with no
+# lease-kinds row the kind is on (DS-919) and the run waits for a lease instead.
+printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `slot=shadow` | test |\n' > "$T/slot-shadow.md"
+export DESK_LOCK_DIR="$T/locks" DESK_LEASE_DIR="$T/leases" DESK_TEST_LOCK_SLOTS=1 DESK_MACHINE="$T/slot-shadow.md" DESK_CONFIG="$T/no-config.md"
 M="$T/held"
 bash "$WL" test -- sh -c ": > '$M'; while [ ! -e '$M.go' ]; do sleep 0.1; done" & holder=$!
 for _ in $(seq 1 100); do [ -e "$M" ] && break; sleep 0.1; done

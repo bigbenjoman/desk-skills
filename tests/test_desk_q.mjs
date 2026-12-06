@@ -3811,7 +3811,10 @@ try {
     JSON.stringify({ at: new Date().toISOString(), event: 'refuse', kind: 'port', key: '3206', units: 1 }),
   ].join('\n')}\n`);
   const clash = dir('clash'); clashLog(clash);
-  const clashNotes = noteBlock(run(clash));
+  // Every kind on trial: with no lease-kinds row every kind is on (DS-919), so the trial is a row.
+  const allShadow = join(L.T, 'machine-all-shadow.md');
+  writeFileSync(allShadow, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| lease-kinds | `port=shadow,slot=shadow,preview-build=shadow,merge=shadow,mem=shadow` | x |\n');
+  const clashNotes = noteBlock(run(clash, { env: { DESK_MACHINE: allShadow } }));
   const hhmm = (h) => new Date(T0 - h * 3600_000).toTimeString().slice(0, 5);
   const ends = (() => { const d = new Date(Date.now() + 5 * DAY * 1000); return `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()]} ${d.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()]}`; })();
   const leaseNote = (ls) => ls.flatMap((l, i) => (/^(note| {4}) {4}leases +/.test(l) ? [[l.replace(/^(note| {4}) {4}leases +/, ''), ls[i + 1].trim()].join(' / ')] : []));
@@ -3820,7 +3823,7 @@ try {
     [`2 clashes today: DS-806 was given port 3204 while DS-796 held it, at ${hhmm(2)}. / Leases are on trial, so it went through. The trial ends ${ends}.`,
       `1 clash today: DS-1's test run was given a heavy slot while DS-2's test run held it, at ${hhmm(3)}. / Leases are on trial, so it went through. The trial ends ${ends}.`].join('\n'));
   const portOn = join(L.T, 'machine-port-on.md');
-  writeFileSync(portOn, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| lease-kinds | `port=on` | x |\n');
+  writeFileSync(portOn, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| lease-kinds | `port=on,slot=shadow` | x |\n');
   t('DS-959 AC6 a kind that is on shows no note for its clashes or refusals, while a kind on trial still does',
     leaseNote(noteBlock(run(clash, { env: { DESK_MACHINE: portOn } }))).map((n) => n.split(' was given ')[1].split(' while ')[0]).join(), 'a heavy slot');
 
@@ -3857,7 +3860,10 @@ try {
   const both = dir('both');
   const b1 = take(both, 'port', '3204', DAY, 'acme/desk-skills standing DS-796');
   age(both, b1, 0, LATE); clashLog(both);
-  process.env.DESK_LEASE_DIR = both;
+  // In this process too every kind is on trial (DS-919): its profile is read again for the overview.
+  const EV = await import(pathToFileURL(join(dirname(BIN), 'desk-env.mjs')).href);
+  const wasMachine = process.env.DESK_MACHINE;
+  process.env.DESK_LEASE_DIR = both; process.env.DESK_MACHINE = allShadow; EV.forgetMachineProfile();
   const raw = Q.overview([], { now: Date.now(), avail: 30, width: 80 });
   delete process.env.DESK_LEASE_DIR;
   const narrow = lines(raw.replace(ANSI, ''));
@@ -3873,11 +3879,13 @@ try {
   t('DS-959 AC2 the command is bold', lastFrame(S959).some((l) => l.includes(`\x1b[1mdesk-env lease force-release ${b1} --reason <why>\x1b[22m`)), true);
   S959.ui.finish(0);
   delete process.env.DESK_LEASE_DIR;
+  if (wasMachine == null) delete process.env.DESK_MACHINE; else process.env.DESK_MACHINE = wasMachine;
+  EV.forgetMachineProfile();
   // The trial began 8 days ago with every kind in shadow: its day-7 question is counted once on the home screen.
   const due = dir('due');
   writeFileSync(join(due, 'leases.log.jsonl'), `${begun(8)}\n`);
   const youOf = (out) => Number(/^◆ (\d+) tickets? needs? you/m.exec(out)?.[1] ?? 0);
-  t('DS-959 AC9 the end of the trial adds one to the needs-you count', youOf(run(due)) - youOf(run(none)), 1);
+  t('DS-959 AC9 the end of the trial adds one to the needs-you count', youOf(run(due, { env: { DESK_MACHINE: allShadow } })) - youOf(run(none, { env: { DESK_MACHINE: allShadow } })), 1);
   for (const c of sleepers) c.kill();
 }
 
