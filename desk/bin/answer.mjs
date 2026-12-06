@@ -74,9 +74,10 @@ if (argv[0] === '--apply') {
     process.exit(EXIT.SHOW_PERSON);
   }
   const stamp = new Date().toISOString();
+  // Marked first, under the file's lock: a lock that stays busy fails here with nothing saved.
+  markApplied(stateDir(), m.id, m.evidence, stamp);
   saveAnswer(stateDir(), key, m.entry.answer, stamp);
   await parkEffects(key, stateDir(), { text: m.entry.answer, approve: false, by: 'default', session: null, stamp });
-  markApplied(stateDir(), m.id, m.evidence, stamp);
   console.log(`${key}: answered with your answer of ${m.entry.at}: ${m.entry.answer}`);
   process.exit(0);
 }

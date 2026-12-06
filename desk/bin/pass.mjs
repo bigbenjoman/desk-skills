@@ -2186,7 +2186,7 @@ function shadowAskGate(t, question, log, recommended) {
   });
   // The capability the worker names is kept on the park at every mode, so no recorded answer is applied
   // to it (recorded-answers.mjs neverApplies), an ac-change included.
-  if (fields.capability && fields.capability !== NO_CAPABILITY && !DRY) q('set', t.key, `park.capability=${JSON.stringify(fields.capability)}`);
+  if (fields.capability && fields.capability !== NO_CAPABILITY && !DRY) q('set', t.key, `park.capability=${fields.capability}`);
   // The limits and the month's spend come from desk-spend.mjs, the same rows and ledger `desk-spend
   // reserve` grants against.
   let ledger = [];
@@ -3652,12 +3652,14 @@ function applyRecordedAnswer(t) {
   if (m?.verdict !== 'apply') return false;
   const what = `your answer of ${String(m.entry.at).slice(0, 10)} ("${m.entry.answer}") to the same ticket, cause and subject, its evidence unchanged`;
   if (RECORDED_MODE !== 'on') {
-    if (shadowOnce(STATE, m.id, m.evidence, PASS_AT)) report.clears.push(`recorded answers (shadow): ${t.key}: would apply ${what}`);
+    try {
+      if (shadowOnce(STATE, m.id, m.evidence, PASS_AT)) report.clears.push(`recorded answers (shadow): ${t.key}: would apply ${what}`);
+    } catch (e) { report.clears.push(`recorded answers (shadow): ${t.key}: not said (${lastLine(e.message)})`); }
     return false;
   }
   flushQueue();
   const ans = shOut('node', [join(BIN, 'answer.mjs'), '--apply', t.key]);
-  if (!ans.ok) { report.failed.push(`${t.key}: ${what} was not applied (${lastLine(ans.out)})`); return false; }
+  if (!ans.ok) { report.failed.push(`${t.key}: ${what} was not applied (${lastLine(ans.out)}) — Recommended: answer it yourself; the next pass tries the recorded answer again only if nothing was saved`); return false; }
   const rq = qRun(['requeue', t.key]);
   if (!rq.ok) {
     const rec = `Recommended: requeue it (queue.mjs requeue ${t.key}): the answer is in its briefing`;
