@@ -2037,11 +2037,23 @@ dated('s685', 5685, { hours: twelveHours, tickets: { 'DS-685': { ...heldBy('OPS-
   t('DS-685 AC5 held behind the person\'s step outside the batch: needs you, and the row names the step; behind a code ticket outside it: waiting',
     ['DS-685', 'DS-686'].map((k) => { const x = r685.rows.find((y) => y.t.key === k); return `${x?.k} ${Q.holdOf(r685.q, x?.t, r685.ctx).text}`; }).join(' / '),
     'needs waits to start on your step OPS-7: take it and move it to Done in Jira / waiting behind CODE-1, outside this batch, until it is Done and on main');
-  // Counted once, through its step item, but drawn under Needs you, never Put off.
+  // Counted once, through its step item, and drawn under Waiting behind it, never Put off (DS-1376:
+  // drawn under Needs you, it made that section a row longer than the header's count).
   const s685 = lines(Q.repoScreen(r685, { now: FIXED }));
   const groupOf685 = (key) => { let g = null; for (const l of s685) { const h = l.match(/^ {2}(Needs you|Put off|Waiting|Ready|Running|Merging) · \d+$/); if (h) g = h[1]; else if (new RegExp(`^ +\\S+ {2}${key} `).test(l)) return g; } return null; };
-  t('DS-685 AC5 on the repo screen the ticket held on the person\'s step is under Needs you, not Put off',
-    `${groupOf685('DS-685')} ${s685.some((l) => /^ {2}Put off · /.test(l))}`, 'Needs you false');
+  t('DS-685 AC5 DS-1376 AC3 on the repo screen the ticket held on the person\'s step is under Waiting, not Put off',
+    `${groupOf685('DS-685')} ${s685.some((l) => /^ {2}Put off · /.test(l))}`, 'Waiting false');
+  // The header's needs-you count and Waiting count each equal the rows under that heading, as desk-q audit
+  // reads them: the Queue's rows alone, from its first heading to the blank line before the key.
+  const { sectionsOf, headerCounts } = await import('../desk/bin/desk-q-audit.mjs');
+  const q685 = s685.slice(s685.findIndex((l) => /^ {2}(Running|Ready|Merging|Waiting|Held by the orchestrator|Needs you|For a session|Put off) · \d+$/.test(l)));
+  const end685 = q685.findIndex((l) => !l.trim());
+  const sec685 = sectionsOf(end685 < 0 ? q685 : q685.slice(0, end685)), head685 = headerCounts(s685.find((l) => l.includes('need you') || l.includes('needs you') || l.includes('nothing needs you')) ?? '');
+  t('DS-1376 AC3 the header counts what Needs you and Waiting list',
+    ['Needs you', 'Waiting'].map((n) => `${n} ${head685[n]} ${sec685[n]?.rows ?? 0}`).join(' / '), 'Needs you 1 1 / Waiting 2 2');
+  // Waiting holds the step-held row too, which waits on a person's step, not a ticket, so no note says
+  // every waiting row waits on one ticket.
+  t('DS-1376 waitCause names no one ticket while Waiting holds a step-held row', Q.waitCause(r685), null);
 }
 const starts541 = (key) => (lines(Q.repoScreen(r541(), { now: FIXED })).find((x) => new RegExp(`^ +\\d+ {2}${key} `).test(x)) ?? '').slice(83, 96).trim();
 const T541 = Q.forecastOf(r541(), { now: FIXED }).T;
