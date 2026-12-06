@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pin a repo's coding</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#141416}
+a{color:#5fb3c4}a:hover{color:#8fd3e2}
+.win{width:1200px;height:720px;box-sizing:border-box;background:#1c1c1e;border:1px solid #3a3a3c;border-radius:12px;overflow:hidden;display:flex;flex-direction:column;font-family:Menlo,"SF Mono",Monaco,monospace;font-size:13px;line-height:17px;color:#d6d6d6}
+.chrome{height:28px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;background:#2a2a2c;color:#b8b8b8;font-family:-apple-system,"SF Pro Text",system-ui,sans-serif;font-size:13px}
+.dot{width:12px;height:12px;border-radius:50%;background:#555558}
+.tabs{flex:none;display:flex;gap:6px;padding:6px 10px;background:#232325}
+.tab{flex:1;height:26px;border-radius:13px;background:#2c2c2e;color:#8e8e93;font-family:-apple-system,system-ui,sans-serif;font-size:12px;display:flex;align-items:center;justify-content:center}
+.tab.on{background:#3a3a3c;color:#e6e6e6}
+.scr{flex:1;padding:8px 14px 0;overflow:hidden}
+.ln{display:block;height:17px;white-space:pre}
+.sel{background:#2f2f32}
+.gl{display:inline-block;width:1ch;text-align:center;overflow:visible}
+.cl{display:inline-block;white-space:pre;overflow:hidden;vertical-align:top}
+.n{width:25ch}.id{width:3ch}.k{width:7ch}.pl{width:14ch}.md{width:15ch}.co{width:10ch}.rv{width:10ch}.h5{width:12ch}.h7{width:16ch}.mo{width:12ch}.seg{display:inline-block;width:26ch;white-space:pre}.wk{width:7ch}
+.rn{width:16ch}.ro{width:32ch}.rb{width:32ch}.rw{width:9ch}.rr{width:7ch}
+.g{color:#9e9e9e}.gr{color:#8fc06a}.p{color:#c58af9}.c{color:#5fb3c4}.b{font-weight:700;color:#f2f2f2}.am{color:#e5b567}.inv{background:#ececec;color:#1c1c1e}
+.m{display:inline-block;width:62px;height:13px;background:#3a3a3c;vertical-align:-2px}
+.m i{display:block;height:13px;background:#8fc06a}
+
+.menu{margin:0 0 0 18ch;width:66ch;background:#262628;border:1px solid #444447;border-radius:4px;padding:2px 0}
+.mi{display:block;height:17px;white-space:pre;padding:0 1ch}
+.mi.on{background:#3a3a3c}
+.mh{display:block;height:17px;white-space:pre;padding:0 1ch;color:#9e9e9e}
+.foot{flex:none;padding:6px 14px 10px;white-space:pre;color:#cfcfcf}
+</style>
+</helmet>
+<div class="win">
+<div class="chrome"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span style="margin-left:8px">desk-q</span></div>
+<div class="tabs"><span class="tab on">desk-q</span><span class="tab">Desk-needs-you skill in desk-skills</span><span class="tab">Desk update skill</span></div>
+<div class="scr">
+<span class="ln"><span class="b">desk-q</span> · 15:04</span>
+<span class="ln">1 Queue  2 Timeline  3 By day  4 Epics  5 Costs  <span class="inv">6 Usage</span>  7 What's new</span>
+<span class="ln"> </span>
+<span class="ln">Coding uses <span class="b">#6 Go Plus</span> (ben.lavender1@gmail.com). Reviews use <span class="b">#4 Codex</span> (ben@studia.io). Press <span class="b">c</span> or <span class="b">r</span> on a row to change either.</span>
+<span class="ln"> </span>
+<span class="ln b">  <span class="cl id">#</span><span class="cl n">SUBSCRIPTION</span><span class="cl pl">PLAN</span><span class="cl md">MODEL</span><span class="cl co">CODING</span><span class="cl rv">REVIEWS</span><span class="cl h5">5 HOUR</span><span class="cl h7">7 DAY</span><span class="cl mo">MONTH</span><span class="cl wk">WORKERS</span></span>
+<span class="ln">  <span class="cl id">1</span><span class="cl n">ben.lavender1@gmail.com</span><span class="cl pl">Claude Ultra</span><span class="cl md g">n/a</span><span class="cl co g"><span class="gl">○</span></span><span class="cl rv g"><span class="gl">○</span></span><span class="cl h5 g">n/a</span><span class="cl h7"><span class="pc gr">25%</span> Tue 06:00</span><span class="cl mo g">n/a</span><span class="cl wk">7</span></span>
+<span class="ln">  <span class="cl id">2</span><span class="cl n">ben@studia.io</span><span class="cl pl">Claude Ultra</span><span class="cl md g">n/a</span><span class="cl co g"><span class="gl">○</span></span><span class="cl rv g"><span class="gl">○</span></span><span class="cl h5 g">no data</span><span class="cl h7 g">no data</span><span class="cl mo g">n/a</span><span class="cl wk"></span></span>
+<span class="ln">  <span class="cl id">3</span><span class="cl n">ben.lavender@studia.io</span><span class="cl pl">Claude Ultra</span><span class="cl md g">n/a</span><span class="cl co g"><span class="gl">○</span></span><span class="cl rv g"><span class="gl">○</span></span><span class="cl h5 g">no data</span><span class="cl h7 g">no data</span><span class="cl mo g">n/a</span><span class="cl wk"></span></span>
+<span class="ln">  <span class="cl id">4</span><span class="cl n">ben@studia.io</span><span class="cl pl">Codex</span><span class="cl md g">n/a</span><span class="cl co g"><span class="gl">○</span></span><span class="cl rv gr"><span class="gl">◉</span> all</span><span class="cl h5 g">n/a</span><span class="cl h7"><span class="pc gr">31%</span> Mon 10:26</span><span class="cl mo g">n/a</span><span class="cl wk">2</span></span>
+<span class="ln">  <span class="cl id">5</span><span class="cl n">gmail</span><span class="cl pl">Codex</span><span class="cl md g">n/a</span><span class="cl co g"><span class="gl">○</span></span><span class="cl rv g"><span class="gl">○</span></span><span class="p">◆ signed out: desk won't use it</span></span>
+<span class="ln">  <span class="cl id">6</span><span class="cl n">ben.lavender1@gmail.com</span><span class="cl pl">Go Plus</span><span class="cl md">kimi-k3.1-pro</span><span class="cl co gr"><span class="gl">◉</span> all</span><span class="cl rv g"><span class="gl">○</span></span><span class="cl h5"><span class="pc gr">21%</span> 19:50</span><span class="cl h7"><span class="pc gr">25%</span> Mon 06:00</span><span class="cl mo"><span class="pc gr">14%</span> 23 Dec</span><span class="cl wk">11</span></span>
+<span class="ln">  <span class="cl id">7</span><span class="cl n">ben@studia.io</span><span class="cl pl">Go</span><span class="cl md">kimi-k3.1-pro</span><span class="cl co g"><span class="gl">○</span></span><span class="cl rv g"><span class="gl">○</span></span><span class="cl h5"><span class="pc gr">0%</span> 16:05</span><span class="cl h7"><span class="pc gr">5%</span> Thu 11:40</span><span class="cl mo"><span class="pc gr">3%</span> 09 Dec</span><span class="cl wk"></span></span>
+<span class="ln"> </span>
+<span class="ln b">  <span class="cl rn">REPO</span><span class="cl ro">CODES ON</span><span class="cl rb">REVIEWED BY</span><span class="cl rw">WORKERS</span><span class="cl rr">READY</span></span>
+<span class="ln">  <span class="cl rn">ai-agents</span><span class="cl ro"><span class="g">default ·</span> #6 Go Plus <span class="g">▾</span></span><span class="cl rb"><span class="g">default ·</span> #4 Codex <span class="g">▾</span></span><span class="cl rw">3</span><span class="cl rr">0</span></span>
+<span class="ln sel">› <span class="cl rn">studia-web</span><span class="cl ro"><span class="g">default ·</span> #6 Go Plus <span class="g">▴</span></span><span class="cl rb"><span class="g">default ·</span> #4 Codex <span class="g">▾</span></span><span class="cl rw">4</span><span class="cl rr">1</span></span>
+<div class="menu">
+<span class="mh">studia-web codes on</span>
+<span class="mi">This computer's default: #6 Go Plus · ben.lavender1@gmail.com        <span class="gr">✓</span></span>
+<span class="mi">Pin to #1 Claude Ultra · ben.lavender1@gmail.com · 7d 25%</span>
+<span class="mi">Pin to #2 Claude Ultra · ben@studia.io · unused</span>
+<span class="mi on">Pin to #4 Codex · ben@studia.io · 7d 31%</span>
+<span class="mi">Pin to #7 Go · ben@studia.io · month 3%</span>
+<span class="mi g">Add a subscription…</span>
+</div>
+<span class="ln"> </span>
+<span class="ln g">  Any subscription can code. studia-web's reviews also use #4 Codex (ben@studia.io), so the same</span>
+<span class="ln g">  subscription would write and review its code. desk allows it and marks the repo <span class="am">same reviewer</span>.</span>
+<span class="ln g">  Runs: desk-env subscription set studia-web coding codex:ben@studia.io</span>
+<span class="ln g">  New workers start there from studia-web's next pass. Its 4 running workers stay on #6 Go Plus.</span>
+</div>
+<div class="foot">↑↓ choose · enter pin studia-web's coding · esc close</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":720}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

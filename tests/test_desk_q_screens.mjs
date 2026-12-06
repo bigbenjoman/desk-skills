@@ -184,8 +184,9 @@ t('AC3 the ticket page gives the whole hold: the file and its places; a gone clo
   [lead('S-4').includes('waits for S-1 (collides on desk/bin/x.mjs, 1 of 1 place taken)'), lead('S-5').includes('archive cloud session')], [true, false]);
 t('AC7 the workers on a login split into the local one and the cloud session', Q.runningOn(shown, { configDir: null }, { split: true }), { local: 1, cloud: 1 });
 // The default login runs held's worker and screens' local one and cloud session; screens' row has its own two.
+// The login's row opens with its subscription number (DS-1280's # column).
 t('AC7 the Usage tab splits WORKERS into local and cloud, on the login and on the repo',
-  [screens[175].Usage.some((l) => /^. default\s.*\s2 · ☁ 1$/.test(l)), screens[175].Usage.some((l) => /^ {2}screens\s.*\s1 · ☁ 1\s+5$/.test(l))], [true, true]);
+  [screens[175].Usage.some((l) => /^. \d+\s+default\s.*\s2 · ☁ 1$/.test(l)), screens[175].Usage.some((l) => /^ {2}screens\s.*\s1 · ☁ 1\s+5$/.test(l))], [true, true]);
 
 // ---- AC3: home counts as having no free slot only the ready tickets a slot alone holds
 const home = Q.overview(Q.loadRepos(NOW), { now: NOW, avail: 30 }).split('\n');

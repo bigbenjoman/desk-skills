@@ -16,6 +16,7 @@
 // 124 timed out (`codex-exec: timed out after <n>s` on stderr: the review records the seat as died,
 // "timed out"), 127 codex did not start, 1 no final message, 2 usage.
 import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,7 +24,22 @@ import { fileURLToPath } from 'node:url';
 import { globToRegExp } from './gate.mjs';
 
 export const KILL_GRACE_MS = 5000;
+// The model desk codes on with Codex: the bench's implementation runs and a Codex coding worker.
+export const CODEX_MODEL = 'gpt-6.1-sol';
+// A coding run's workspace-write sandbox, the command line's `-c` overrides: only the workspace is
+// writable, with no network, no approval asked, and neither temporary folder codex adds by default.
+export const SANDBOX_CONFIG = Object.freeze(['sandbox_workspace_write.network_access=false',
+  'sandbox_workspace_write.exclude_tmpdir_env_var=true', 'sandbox_workspace_write.exclude_slash_tmp=true', 'approval_policy="never"']);
 const EXIT_FOR = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 };
+
+// A coding run's codexExec result -> { ok, why }: the bench's and a Codex worker's one reading of it.
+export function codexVerdict({ code, timedOut, message, tail, error }, timeout) {
+  if (error) return { ok: false, why: `could not run codex: ${error}` };
+  if (timedOut) return { ok: false, why: `timed out after ${timeout}s` };
+  if (code !== 0) return { ok: false, why: `codex exited ${code}: ${String(tail ?? '').trim().split('\n').slice(-3).join(' | ') || 'no error text'}` };
+  if (!String(message ?? '').trim()) return { ok: false, why: 'codex wrote no final message' };
+  return { ok: true, why: null };
+}
 
 // The exec arguments. `config` items are extra `-c key=value` overrides, after the effort. With no
 // model, neither model nor effort is passed, so ~/.codex/config.toml's apply.
@@ -36,11 +52,23 @@ export function execArgs({ sandbox, cd = null, model = null, effort, last, promp
 // Runs codex with `args` (whose --output-last-message is `last`).
 //   -> Promise<{ code, timedOut, message, tail, error }>: `tail` is the end of codex's stderr, `error`
 //      why it did not start (code 127), else null.
-export function codexExec({ args, last, env = process.env, cwd = undefined, timeout }) {
+export async function codexExec({ args, last, env = process.env, cwd = undefined, timeout }) {
+  const r = await groupExec({ bin: 'codex', args, env, cwd, timeout });
+  let message = '';
+  if (!r.error) try { message = readFileSync(last, 'utf8'); } catch { /* no final message */ }
+  return { code: r.code, timedOut: r.timedOut, message, tail: r.tail, error: r.error };
+}
+
+// Runs `bin` with `args` in its own process group, stdin closed, ended with the group at the timeout.
+// With `out`, its stdout is collected and returned as `stdout`; otherwise it is dropped.
+//   -> Promise<{ code, timedOut, stdout, tail, error }>
+export function groupExec({ bin, args, env = process.env, cwd = undefined, timeout, out = false }) {
   return new Promise((resolve) => {
-    const child = spawn('codex', args, { stdio: ['ignore', 'ignore', 'pipe'], detached: true, env, cwd });
+    const child = spawn(bin, args, { stdio: ['ignore', out ? 'pipe' : 'ignore', 'pipe'], detached: true, env, cwd });
     let tail = '';
+    let stdout = '';
     child.stderr.on('data', (d) => { tail = (tail + d).slice(-4000); });
+    if (out) child.stdout.on('data', (d) => { stdout += d; });
     const group = (sig) => { try { process.kill(-child.pid, sig); } catch { /* already gone */ } };
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; group('SIGTERM'); setTimeout(() => group('SIGKILL'), KILL_GRACE_MS).unref(); }, timeout * 1000);
@@ -54,14 +82,12 @@ export function codexExec({ args, last, env = process.env, cwd = undefined, time
       for (const [sig, h] of handlers) process.off(sig, h);
       resolve(r);
     };
-    child.on('error', (e) => settle({ code: 127, timedOut: false, message: '', tail, error: e.message }));
+    child.on('error', (e) => settle({ code: 127, timedOut: false, stdout: '', tail, error: e.message }));
     child.on('close', (code, signal) => {
-      // codex itself has closed, but a descendant that ignored the SIGTERM would outlive the grace
-      // timer, which is unref'd: end the group now.
+      // The command itself has closed, but a descendant that ignored the SIGTERM would outlive the
+      // grace timer, which is unref'd: end the group now.
       if (timedOut) group('SIGKILL');
-      let message = '';
-      try { message = readFileSync(last, 'utf8'); } catch { /* no final message */ }
-      settle({ code: code ?? (signal ? 128 : 1), timedOut, message, tail, error: null });
+      settle({ code: code ?? (signal ? 128 : 1), timedOut, stdout, tail, error: null });
     });
   });
 }
@@ -116,19 +142,59 @@ export async function readOnlyCall({ prompt, cd = null, model = null, effort, en
   finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
+// The tools a review call on claude has: it reads the checkout, and runs and writes nothing.
+export const CLAUDE_REVIEW_TOOLS = 'Read,Grep,Glob';
+// One read-only review call's claude arguments: print mode, its answer as one JSON result, the
+// read-only tools alone, no settings or MCP servers from any folder, and no session kept. With no
+// effort, none is passed (an OpenCode Go model takes none). `deny`: permission rules loaded as the
+// call's only settings, which keep the reviewer from reading a credential (desk-codex.mjs).
+export function claudeArgs({ prompt, model = null, effort = null, deny = [] }) {
+  return ['-p', '--output-format', 'json', '--tools', CLAUDE_REVIEW_TOOLS, '--allowedTools', CLAUDE_REVIEW_TOOLS,
+    '--permission-mode', 'dontAsk', '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence',
+    ...(deny.length ? ['--settings', JSON.stringify({ permissions: { deny } })] : []),
+    ...(model ? ['--model', model] : []), ...(effort ? ['--effort', effort] : []), '--', prompt];
+}
+
+// One read-only review call on claude, in `cd`: on a Claude login (its environment, `env`), or, with
+// `go` ({ keyFile, model }), through worker-endpoint.mjs on that OpenCode Go subscription's key and
+// model (claude is given the model after its `opencode-go/`, as a Go worker is), its spend on that
+// subscription's ledger lines. `message` is the result's text; `limit` is true where the account
+// answered HTTP 429, and `refused` names why worker-endpoint or its proxy started nothing.
+//   -> Promise<{ code, timedOut, message, tail, error, limit, refused }>
+const ENDPOINT = fileURLToPath(new URL('./worker-endpoint.mjs', import.meta.url));
+const REFUSED = /(?:worker-endpoint: )?(refusing to start [^\n]*|could not start the endpoint proxy[^\n]*|could not run [^\n]*)/;
+export async function claudeReviewCall({ prompt, cd = null, model = null, effort = null, deny = [], env = process.env, timeout, go = null, bin = 'claude', node = process.execPath }) {
+  const dir = go ? mkdtempSync(join(tmpdir(), 'review-go-')) : null;
+  const args = claudeArgs({ prompt, model: go ? go.model.slice(go.model.indexOf('/') + 1) : model, effort: go ? null : effort, deny });
+  const call = go
+    ? { bin: node, args: [ENDPOINT, 'run', '--ticket', 'review', '--session', randomUUID(), '--model', go.model, '--config-dir', join(dir, 'config'), '--key-file', go.keyFile, '--', bin, ...args] }
+    : { bin, args };
+  try {
+    const r = await groupExec({ ...call, env, cwd: cd ?? undefined, timeout, out: true });
+    const refused = go && r.code !== 0 ? REFUSED.exec(r.tail)?.[1] ?? null : null;
+    let j = null;
+    try { j = JSON.parse(r.stdout.trim().split('\n').at(-1)); } catch { /* not a result */ }
+    const failed = j?.is_error === true;
+    return { code: r.code === 0 && failed ? 1 : r.code, timedOut: r.timedOut, message: failed ? '' : String(j?.result ?? ''),
+      tail: failed ? `${r.tail}\n${String(j.result ?? '')}` : r.tail, error: r.error, limit: j?.api_error_status === 429, refused };
+  } finally {
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // A review call's outcome, as a CLI reports it: the final message on stdout, why it failed on stderr
 // (`label` after each reason), and the exit code: 127 not started, 124 timed out, codex's own, 1 an
 // answer `refuse` turns down (by default an empty one). Sets process.exitCode, never process.exit: a
 // pipe write on macOS is asynchronous, and exiting at once would cut a long final message short.
 //   -> whether codex answered
-export function reportCall({ code, timedOut, message, tail, error }, { say, timeout, label = '', refuse = (m) => (m.trim() ? null : 'with no final message') }) {
+export function reportCall({ code, timedOut, message, tail, error }, { say, timeout, label = '', refuse = (m) => (m.trim() ? null : 'with no final message'), tool = 'codex' }) {
   const at = label ? ` (${label})` : '';
-  if (error) { say(`codex did not start: ${error}`); process.exitCode = 127; return false; }
+  if (error) { say(`${tool} did not start: ${error}`); process.exitCode = 127; return false; }
   if (timedOut) { say(`timed out after ${timeout}s${at}`); process.exitCode = 124; return false; }
   if (message) process.stdout.write(message.endsWith('\n') ? message : `${message}\n`);
-  if (code !== 0) { say(`codex exited ${code}${at}: ${tail.trim().split('\n').slice(-5).join(' | ') || 'no error text'}`); process.exitCode = code; return false; }
+  if (code !== 0) { say(`${tool} exited ${code}${at}: ${tail.trim().split('\n').slice(-5).join(' | ') || 'no error text'}`); process.exitCode = code; return false; }
   const why = refuse(message);
-  if (why) { say(`codex answered ${why}${at}`); process.exitCode = 1; return false; }
+  if (why) { say(`${tool} answered ${why}${at}`); process.exitCode = 1; return false; }
   process.exitCode = 0;
   return true;
 }

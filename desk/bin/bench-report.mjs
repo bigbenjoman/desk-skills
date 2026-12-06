@@ -32,7 +32,7 @@ import { GO, OWN_USE, armVendor } from './bench-quota.mjs';
 import { tallyChecks, UNFINISHED } from './bench-checks.mjs';
 import { MODEL_PRICES, modelFamily } from './worker-cost.mjs';
 import { usdAt } from './cache-report.mjs';
-import { usageDir } from './usage-pace.mjs';
+import { resultsPath } from './usage-files.mjs';
 
 const USAGE = 'usage: bench-report.mjs --tasks <file.json> [--out <dir>] [--blind <dir>] [--baseline <file>] [--plans <file>] [--baseline-arm <arm>]';
 export const NOT_SCORED = 'not scored';
@@ -461,9 +461,8 @@ export function renderReport({ out, run, joined, judge = null, baseline, plans =
   return { text: `${text.join('\n')}\n`, compared: same, figures };
 }
 
-// The bench results file: one line per report written, machine-wide, which the levers gate reads
-// (bench-gate.mjs) to tell whether an endpoint model has passed the bench.
-export const resultsPath = (dir = usageDir()) => join(dir, 'bench-results.jsonl');
+// The bench results file (usage-files.mjs).
+export { resultsPath };
 
 // The arm a report's endpoint models are judged against, from its arms ({ arm, vendor }) in arm order:
 // `named` where given, which must be one of its arms on Claude; else its one arm on Claude; else, of
