@@ -5,8 +5,7 @@
 // script running (a failing step, no checkout found, and a no-op block), the hosts and variable names
 // from env files, the smoke checks from §4 rows, the smoke verdict, and cloud-smoke.mjs running the
 // smoke. Scratch directories only.
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, MODE_DROPDOWN, versionOf, REGISTRY_MIRROR, SMOKE_FILE, SHARED_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD, NO_SETUP_LINE, defaultEnvironmentOf, defaultEnvCheck, cloudLoginsOf } from '../desk/bin/cloud-env.mjs';
@@ -149,7 +148,7 @@ t('issue-1857 AC2 a clone that fails is said and the script goes on', [r.status,
   const pin = reviewBlock(head);
   t('DS-1372 AC1 a pinned block fetches the installed commit, as valid bash, and clones nothing', [spawnSync('bash', ['-n', '-c', pin]).status, pin.includes(`fetch --quiet --depth 1 'https://github.com/bigbenjoman/desk-skills.git' ${head}`), pin.includes('git clone'), setupScript(bare, 'acme/bare', { review: true, desk: head }).includes(pin)], [0, true, false, true]);
   t('DS-1372 AC1 a commit that is not a full one keeps the default branch\'s tip', [reviewBlock('release-2026-11'), reviewBlock(head.slice(0, 12))].every((b) => b === rb), true);
-  const out = join(mkdtempSync(join(tmpdir(), 'ds1372-')), 'market');
+  const out = join(S, 'ds1372-market');
   const src = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
   r = spawnSync('bash', ['-c', pin.replace("'https://github.com/bigbenjoman/desk-skills.git'", `'file://${src}'`).replace("'/opt/desk-skills-marketplace'", `'${out}'`)], { encoding: 'utf8' });
   let v = null; try { v = JSON.parse(readFileSync(join(out, 'desk', '.claude-plugin', 'plugin.json'), 'utf8')).version; } catch { /* not built */ }
