@@ -153,8 +153,9 @@
 //                                             why it could not be read (PERMREAD); exit 1 if any
 //   node desk-env.mjs add-row <section> <§3 key | "row name"> <value> [<value>…] [--note "<text>"]
 //                                             add one row drift names MISSING, from the template, with that
-//                                             value (a list row: one span per value); prints ADDED, and a
-//                                             §3 row's perm read back
+//                                             value (a list row: one span per value), and the row's
+//                                             template subsection or section where the config lacks it; prints
+//                                             ADDED, and a §3 row's perm read back
 //   node desk-env.mjs machine detect         print this computer's hardware, and what changed since the profile
 //   node desk-env.mjs machine propose         print the sizes the rules propose, with the arithmetic
 //   node desk-env.mjs machine write [--drop-override <key>]...
@@ -2708,12 +2709,38 @@ export function startupDrift(parsed, root, stateDir = join(deskHome(), 'handoff'
   });
 }
 
+// What a §3 standing row (standing.mjs) the config lacks keeps desk doing: its class's answer from the
+// rows it reads while unset, the older rows or, for a production class, `ask`. -> { value, restates, why },
+// null for any other row. `restates` where writing `value` changes nothing desk does: every answer but
+// merge's `ask`, which while unset still merges a batch approved at Stage 3 and at the row merges none
+// (mergeGrant), so `tap`, which merges what the batch's one item approves, is the nearest and is the
+// person's to take.
+export function standingKeep(id, parsed) {
+  const cls = Object.keys(STANDING_CLASSES).find((c) => STANDING_CLASSES[c].row === id);
+  if (!cls) return null;
+  const a = standingAnswer(cls, parsed);
+  if (cls === 'merge' && a.answer === 'ask') return { value: 'tap', restates: false,
+    why: `${a.why}, so desk merges a batch's green PRs only once you approve the batch at Stage 3; tap keeps that as one item per batch, pinned to the heads it shows` };
+  return { value: a.answer, restates: true, why: a.why };
+}
+
+// A MISSING standing row's line: the value that keeps what desk does now first, the template's after it.
+const keepText = (k) => `; recommended ${k.value}, which keeps what desk does now (${k.why})${k.template && k.template !== k.value ? `; the template's ${k.template} is the alternative` : ''}`;
+
 export function configDrift({ config, template = templatePath(), root = null, home = HOME }) {
   if (!existsSync(template)) throw new DeskConfigError(`desk-env drift: no template at ${template}: run ./install.sh, or set DESK_CONFIG_TEMPLATE`);
   const parsed = parseConfigFile(config);
   const have = new Set(parsed.rows.map((r) => `${r.section}\t${r.id}`));
+  const tRows = tableRows(readFileSync(template, 'utf8'));
   const missing = parseConfigFile(template).rows.filter((r) => !have.has(`${r.section}\t${r.id}`))
-    .map(({ section, byKey, label }) => ({ section, label: byKey ? label : `"${label}"` }));
+    .map(({ section, byKey, label, id }) => {
+      const keep = section === '3' ? standingKeep(id, parsed) : null;
+      if (!keep) return { section, label: byKey ? label : `"${label}"` };
+      const t = tRows.find((r) => r.section === '3' && r.id === id);
+      const cell = (name) => (t?.cells[t.header.indexOf(name)] ?? '').trim();
+      return { section, label, keep: { ...keep, template: cellItems(cell('recommended'))[0] ?? null,
+        what: cell('capability').replace(/\s*\([^()]*\)\s*$/, '').replace(/`/g, '') } };
+    });
   const perm = (key) => parsed.sections['3']?.byKey[key]?.value?.trim().toLowerCase() ?? '';
   const stalls = [];
   if (/^yes\b/.test(perm('autopilot-workers'))) {
@@ -2993,7 +3020,7 @@ const startupLine = (s) => `STARTUP  §2 ${s.row} is ${s.pct}, but a fresh sessi
 
 export function driftLines({ missing, stalls, grants = [], budgets = [], unlisted = [], invalid = [], conflicts = [], noDev = [], unbound = [], noCap = [], weight = null, jobKeyed = [], startup = [], dontAsk }) {
   const lines = [
-    ...missing.map((m) => `MISSING  §${m.section} ${m.label}: the template has this row, the config does not`),
+    ...missing.map((m) => `MISSING  §${m.section} ${m.label}: the template has this row, the config does not${m.keep ? keepText(m.keep) : ''}`),
     ...invalid.map(invalidLine),
     ...conflicts.map(conflictLine),
     ...stalls.map((s) => `STALLS   §3 ${s.key} is ask with autopilot-workers yes: ${s.reason}`),
@@ -3029,6 +3056,23 @@ export function templateRowLine({ section, row, value, template = templatePath()
   return t ? withSetting(t, `\`${value}\``) : null;
 }
 
+// Where the config lacks row `t`'s whole `##` section: the template's section heading, the `###`
+// heading over t's table where it has one, and the table's header with `line` as its one row, before the
+// config's first section the template has after it, else at the end. Null where the config has the
+// section (templateSubsection's case).  -> { at, block } | null
+function templateSection(tText, t, line, text) {
+  const tHeads = tableLines(tText).heads, cHeads = tableLines(text).heads;
+  if (cHeads.some((h) => h.level === 2 && h.key === t.section)) return null;
+  const sh = tHeads.find((h) => h.level === 2 && h.key === t.section);
+  if (!sh) return null;
+  const tLines = tText.split('\n');
+  const sub = tHeads.filter((h) => h.i > sh.i && h.i < t.table).at(-1);
+  const block = [tLines[sh.i].trim(), '', ...(sub?.level === 3 ? [tLines[sub.i].trim(), ''] : []), tLines[t.table], tLines[t.table + 1], line, ''];
+  const after = new Set(tHeads.filter((h) => h.level === 2 && h.i > sh.i).map((h) => h.key));
+  const next = cHeads.find((h) => h.level === 2 && after.has(h.key));
+  return { at: next ? next.i : text.split('\n').length, block };
+}
+
 // Where the config has no row of template row `t`'s table (whose rows are `peers`): the template's
 // `###` subsection holding it, from its heading to the line before the next heading, with `line` in t's
 // place and the table's other rows left out, and the config line it goes before: the first heading
@@ -3054,7 +3098,8 @@ function templateSubsection(tText, t, peers, line, text) {
 // `value` in its setting column (an array is one span per item, for a list row) and `note` after it,
 // placed after the nearest row above it in the
 // template's table that the config has (else before the nearest below). Where the config has no row
-// of that table, the template's subsection for it comes too (templateSubsection). Only a row `drift`
+// of that table, the template's subsection for it comes too (templateSubsection), and the section's
+// `##` heading where the config lacks the section (templateSection). Only a row `drift`
 // names as MISSING: one the config has is refused, never overwritten. -> { section, label, line }
 export function addTemplateRow({ config, section, row, value, note = '', template = templatePath() }) {
   const sec = String(section).replace(/^§/, '').toLowerCase();
@@ -3085,7 +3130,7 @@ export function addTemplateRow({ config, section, row, value, note = '', templat
   const k = peers.indexOf(t);
   const above = peers.slice(0, k).reverse().map(at).find(Boolean);
   const below = above ? null : peers.slice(k + 1).map(at).find(Boolean);
-  const sub = above || below ? null : templateSubsection(tText, t, peers, line, text);
+  const sub = above || below ? null : templateSection(tText, t, line, text) ?? templateSubsection(tText, t, peers, line, text);
   if (!above && !below && !sub) throw new DeskConfigError(`desk-env add-row: the config has no row of the template's table for §${sec} ${t.label} to sit beside: run /desk-setup`);
   const lines = text.split('\n');
   if (sub) lines.splice(sub.at, 0, ...sub.block);
