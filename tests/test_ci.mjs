@@ -253,10 +253,11 @@ t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-m
   const base = parseWorkflow(ownWf('base-tests.yml')), called = parseWorkflow(own);
   const push = mapping(base.on.block).push;
   t('AC1 the base workflow runs on each push to feat/** and on no other event', `${Object.keys(mapping(base.on.block)).join()} ${push && mapping(push.block).branches?.value}`, "push ['feat/**']");
-  t('AC1 its base job calls tests.yml', base.jobs.map((j) => `${j.id}=${unquote(j.keys.uses?.value ?? '')}`).join(' '), 'guard= base=./.github/workflows/tests.yml');
+  t('AC1 a gate job, then one job calling tests.yml', base.jobs.map((j) => `${j.id}=${unquote(j.keys.uses?.value ?? '')}`).join(' '), 'gate= base=./.github/workflows/tests.yml');
   t('AC1 tests.yml accepts the call', 'workflow_call' in mapping(called.on.block), true);
-  const checks = base.jobs.filter((j) => j.keys.uses).flatMap((j) => called.jobs.map((c) => `${checkNameOf(j)} / ${checkNameOf(c)}`));
-  t('AC2 none of its checks is the required tests, and its suite reports as base tests / tests', `${checks.includes('tests')} ${checks.includes('base tests / tests')}`, 'false true');
+  const suite = base.jobs.find((j) => j.id === 'base');
+  const checks = [suite].flatMap((j) => called.jobs.map((c) => `${checkNameOf(j)} / ${checkNameOf(c)}`));
+  t('AC2 none of its checks is the required tests, and its suite reports as base tests / tests', `${checks.includes('tests')} ${checks.includes('base tests / tests')} ${base.jobs.map(checkNameOf).includes('tests')}`, 'false true false');
   // The plan's scope step, its script run with a stub node that prints the command it was given.
   const steps = jobSteps(called.jobs.find((j) => j.id === 'plan'));
   const scope = steps.find((s) => s.id?.value === 'scope');
@@ -342,35 +343,55 @@ t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-m
   t('DS-1367 AC3 the merge driver reads tests and behaviour change as rerun on marking ready', `${onReady('tests')} ${onReady('behaviour change')}`, 'true true');
 }
 
-// The guard decides whether the pushed feat/** branch is a feature base (any pull request, open or
-// closed, has targeted it) before the suites run. Its step's own script runs here against a stub gh.
+// The gate decides whether the pushed feat/** branch is a batch base before the suite runs (main's
+// #2284, which replaced DS-1366's guard). Its step, run as the runner runs it (bash -e -o pipefail)
+// against a stub gh that answers the two PR reads from the environment: PRs into the branch (INTO, a
+// count) and open PRs from it (HEADS, "<base>\t<title>" lines, from the second read on when HEADS_LATE
+// is set), FAIL failing them.
 {
-  const jobs = Object.fromEntries(parseWorkflow(ownWf('base-tests.yml')).jobs.map((j) => [j.id, j]));
-  const guard = jobs.guard, base = jobs.base;
-  const [step] = jobSteps(guard);
-  const env = Object.fromEntries(Object.entries(mapping(step.env.block)).map(([k, v]) => [k, v.value]));
-  const script = step.run.block.filter((l) => l.scalar).map((l) => l.text).join('\n');
-  const dir = scratch('desk-ci-guard-'), bin = join(dir, 'bin'), out = join(dir, 'out'), argv = join(dir, 'argv');
-  mkdirSync(bin);
-  // The stub answers `--json number --jq length` with the count it is given, or fails as gh does.
-  writeFileSync(join(bin, 'gh'), `#!/bin/sh\necho "$*" > "${argv}"\n[ "$GH_FAIL" = 1 ] && { echo 'HTTP 502' >&2; exit 1; }\necho "$GH_COUNT"\n`, { mode: 0o755 });
-  const guardRun = (count, fail = '0') => {
+  const base = parseWorkflow(ownWf('base-tests.yml'));
+  const suite = base.jobs.find((j) => j.id === 'base');
+  // Fail safe: the suite is skipped only on the gate's explicit false, never when the gate failed or
+  // answered nothing.
+  t('the suite needs the gate and runs unless it answered false', `${suite.keys.needs?.value} ${unquote(suite.keys.if?.value ?? '')}`,
+    "gate ${{ !cancelled() && needs.gate.outputs.run != 'false' }}");
+  t('DS-1366 AC2 the suite check keeps its name', checkNameOf(suite), 'base tests');
+  const gate = base.jobs.find((j) => j.id === 'gate');
+  const body = (jobSteps(gate).find((s) => s.id?.value === 'decide')?.run?.block ?? []).map((l) => l.text).join('\n');
+  const dir = scratch('desk-base-gate-');
+  mkdirSync(join(dir, 'bin'));
+  writeFileSync(join(dir, 'bin/gh'), `#!/bin/bash
+case "$*" in
+  *state=all*) [ -n "$FAIL" ] && exit 1; echo "\${INTO:-0}" ;;
+  *state=open*) n=$(cat "$CALLS" 2>/dev/null || echo 0); echo $((n + 1)) > "$CALLS"
+    { [ -z "$HEADS_LATE" ] || [ "$n" -ge 1 ]; } && [ -n "$HEADS" ] && printf '%b\\n' "$HEADS"; exit 0 ;;
+esac
+`, { mode: 0o755 });
+  let runs = 0;
+  const decide = (env) => {
+    const out = join(dir, `out${++runs}`);
     writeFileSync(out, '');
-    const log = execFileSync('bash', ['-e', '-c', script], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: { PATH: `${bin}:${process.env.PATH}`, REPO: 'acme/x', BRANCH: 'feat/DS-9-x', GITHUB_OUTPUT: out, GH_COUNT: String(count), GH_FAIL: fail } });
-    return `${readFileSync(out, 'utf8').trim()} | ${log.trim()}`;
+    const log = execFileSync('bash', ['-e', '-o', 'pipefail', '-c', body], { encoding: 'utf8', env: {
+      PATH: `${join(dir, 'bin')}:${process.env.PATH}`, GITHUB_OUTPUT: out, CALLS: join(dir, `calls${runs}`),
+      REPO: 'acme/w', OWNER: 'acme', BRANCH: 'feat/DS-9-x', DEFAULT: 'main', CREATED: 'false', WAIT: '0', ...env } });
+    return `${readFileSync(out, 'utf8').trim()} ${log.trim().split('\n').pop().replace(/^feat\/DS-9-x: /, '')}`;
   };
-  t('DS-1366 AC1 AC2 the guard asks for every PR, open or closed, targeting the pushed branch, with pull-requests: read only',
-    `${(guardRun(0), readFileSync(argv, 'utf8').trim())} | ${env.BRANCH} | ${Object.entries(mapping(guard.keys.permissions.block)).map(([k, v]) => `${k}=${v.value}`).join()}`,
-    'pr list --repo acme/x --base feat/DS-9-x --state all --limit 1 --json number --jq length | ${{ github.ref_name }} | pull-requests=read');
-  t('DS-1366 AC1 a branch no PR has targeted sets base=false and says it is not a feature base', guardRun(0),
-    'base=false | ::notice::feat/DS-9-x is not a feature base: no pull request has ever targeted it, so its suites do not run');
-  t('DS-1366 AC2 a branch a PR has targeted sets base=true', guardRun(1),
-    'base=true | feat/DS-9-x is a feature base: a pull request targets it, so its suites run');
-  t('DS-1366 AC3 a failed lookup sets base=true and says the lookup failed', guardRun(0, '1'),
-    'base=true | ::warning::the lookup of pull requests targeting feat/DS-9-x failed, so its suites run as on a feature base');
-  t('DS-1366 AC1 AC2 AC3 the suites need the guard and skip only on its false, failing open otherwise',
-    `${base.keys.needs?.value} ${unquote(base.keys.if?.value ?? '')}`, "guard ${{ !cancelled() && needs.guard.outputs.base != 'false' }}");
-  t('DS-1366 AC2 the suite check keeps its name', checkNameOf(base), 'base tests');
+  t('a branch some PR merges into is a batch base: the suite runs', decide({ INTO: '1', HEADS: 'main\\tDS-9: promote feat/DS-9-x to main' }),
+    'run=true the suite runs: a PR merges into it, so it is a batch base');
+  t('a ticket branch whose open PR goes into a feature base skips the suite', decide({ HEADS: 'feat/DS-1-base\\tfeat(x): DS-9 a thing' }),
+    'run=false no suite: it is a ticket branch: its open PR runs tests, and no PR merges into it');
+  t('a ticket branch whose open PR goes into main skips the suite', decide({ HEADS: 'main\\tfix(y): DS-9 another' }),
+    'run=false no suite: it is a ticket branch: its open PR runs tests, and no PR merges into it');
+  t('a base with only its promotion PR open still runs the suite', decide({ HEADS: 'main\\tDS-9: promote feat/DS-9-x to main' }),
+    'run=true the suite runs: its open PR into main is a promotion ("DS-9: promote feat/DS-9-x to main")');
+  t('a base whose promotion PR has the ticketless title (no key) still runs the suite', decide({ HEADS: 'main\\tfeat: promote feat/DS-9-x to main' }),
+    'run=true the suite runs: its open PR into main is a promotion ("feat: promote feat/DS-9-x to main")');
+  t('a branch with no PR at all runs the suite', decide({}), 'run=true the suite runs: no open PR is from it, so it may be a batch base');
+  t('a PR read that fails runs the suite', decide({ FAIL: '1' }), 'run=true the suite runs: the PRs into it could not be read');
+  t('a branch just created is read again, and a ticket PR opened meanwhile skips the suite',
+    decide({ CREATED: 'true', HEADS_LATE: '1', HEADS: 'main\\tfeat(z): DS-9 z' }), 'run=false no suite: it is a ticket branch: its open PR runs tests, and no PR merges into it');
+  t('an existing branch with no open PR is not read again', decide({ HEADS_LATE: '1', HEADS: 'main\\tfeat(z): DS-9 z' }),
+    'run=true the suite runs: no open PR is from it, so it may be a batch base');
 }
 
 // A repo's declared AWS runner labels (.github/desk-ci.yml) are its cloud runners: a job that can

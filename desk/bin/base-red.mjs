@@ -395,8 +395,8 @@ export const NO_CI_FILE = 'base-no-ci.json';
 // group behind a running one is, and it posts no check run until it starts, so the tip has CI coming.
 export const waitingRun = (runs) => Array.isArray(runs) && runs.some((r) => typeof r?.status === 'string' && r.status.toLowerCase() !== 'completed');
 // A completed run from the workflow job a check reports under (`<job>` or `<job> / …` for a check named
-// `<job> / <called>`) is CI having run there too, skipped included: base-tests.yml's guard runs on every
-// push and skips the suites on a new base no pull request targets yet.
+// `<job> / <called>`) is CI having run there too, skipped included: base-tests.yml's gate runs on every
+// push and skips the `base tests` job where it reads the branch as a ticket's.
 const callerOf = (name) => (name.includes(' / ') ? name.slice(0, name.indexOf(' / ')) : null);
 export function noCi(s, { checks, tipRuns, seen, waiting = null, now = Date.now() }) {
   if (!(s.state === 'unknown' || (s.state === 'green' && s.tip_pending)) || !Array.isArray(tipRuns) || !seen) return s;
