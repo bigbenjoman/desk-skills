@@ -204,7 +204,7 @@ export function postMergeDue({ state, queue, now = Date.now() }) {
 // another branch (`branch` names the default) whose promotion has not merged is not there yet: it has
 // no runs to read. Given `repo` (origin's owner/name), a ticket whose PR url names another repo is left
 // out (repoJudge, with `resolveRepo`).
-// `targets` and `deploys` are shipRecords'; with no target configured, no deployment is read.
+// `targets` and `deploys` are shipReader's; with no target configured, no deployment is read.
 // The reads stop at `budgetMs` on `clock`, or at `deadline` (epoch ms on that clock) if sooner.
 // -> {ran, written: [records], line}
 export function postMergeScan({ state, queue, now = Date.now(), ...rest }) {
@@ -247,7 +247,7 @@ function scan({ queue, have, at, now, append, log, runs, latest = () => null, br
     // A merge's own commit and the one that put it on the default branch: a deployment of either holds it.
     const shas = (m) => [...new Set([m.own, landing({ ...m, promotion: m.shipPromotion }, commits)?.sha].filter(Boolean))];
     const shipping = targets.length && deploys ? merges.map((m) => ({ ...m, shas: shas(m), from: watchFrom(m) })) : [];
-    const reader = shipping.length ? shipReader({ merges: shipping, have, targets, deploys, at }) : null;
+    const reader = shipping.length ? shipReader({ merges: shipping, have, targets, deploys, at, over: () => clock() >= stopAt }) : null;
     const unread = [];
     merges.forEach((m, i) => {
       if (clock() >= stopAt) { left.push(m); return; }
@@ -261,7 +261,7 @@ function scan({ queue, have, at, now, append, log, runs, latest = () => null, br
         }
       }
       if (reader) {
-        try { reader.judge(shipping[i]); } catch (e) { ships.unread.push(firstLine(e)); }
+        try { if (!reader.judge(shipping[i])) left.push(m); } catch (e) { ships.unread.push(firstLine(e)); }
       }
     });
     if (unread.length) why.push(`default-branch runs not read: ${unread.join('; ')}`);
@@ -272,10 +272,8 @@ function scan({ queue, have, at, now, append, log, runs, latest = () => null, br
   const unrecovered = [];
   const found = findRecords({ merges, commits, runs: runList, at }).map(({ workflow_id: wf, ...r }) => {
     if (r.kind !== 'red_main' || wf == null) return r;
-    if (!newest.has(wf)) {
-      if (clock() >= stopAt) { newest.set(wf, null); unrecovered.push(`workflow ${wf}: past the scan's time budget`); }
-      else { try { newest.set(wf, latest(wf)); } catch (e) { newest.set(wf, null); unrecovered.push(`workflow ${wf}: ${firstLine(e)}`); } }
-    }
+    // One read a workflow, never held to the budget: a red run whose workflow went green is said so.
+    if (!newest.has(wf)) { try { newest.set(wf, latest(wf)); } catch (e) { newest.set(wf, null); unrecovered.push(`workflow ${wf}: ${firstLine(e)}`); } }
     const g = newest.get(wf);
     return g?.conclusion === 'success' && Date.parse(g.created_at) > Date.parse(r.run.created_at)
       ? { ...r, kind: 'red_recovered', green: { id: g.id, url: g.url, created_at: g.created_at } } : r;
@@ -291,7 +289,9 @@ function scan({ queue, have, at, now, append, log, runs, latest = () => null, br
     if (r.kind === 'red_main') red.add(k); else if (r.kind === 'red_recovered') red.delete(k);
   }
   const redOf = (m) => [...red].some((k) => k.startsWith(`${mergeKey(m)}|`));
-  const closed = runsRead.filter((m) => now - Date.parse(m.landed_at ?? m.merged_at) > RED_HOURS * 3_600_000 + RUN_SLACK_MS && !redOf(m)).map(runsKey);
+  // A run still going is read again, however long it runs.
+  const going = (m) => (runList ?? []).some((r) => r.sha === m.sha && (r.status ? r.status !== 'completed' : r.conclusion == null));
+  const closed = runsRead.filter((m) => now - Date.parse(m.landed_at ?? m.merged_at) > RED_HOURS * 3_600_000 + RUN_SLACK_MS && !redOf(m) && !going(m)).map(runsKey);
   const record = { kind: 'scan', at, complete, ...(complete ? {} : { why: why.join('; ') }),
     ...(ships.unread.length ? { deploys_unread: ships.unread.join('; ') } : {}), ...(ships.unshipped.length ? { unshipped: ships.unshipped } : {}),
     ...(left.length ? { left: left.map(mergeKey) } : {}), ...(closed.length ? { runs_done: closed } : {}) };

@@ -4,7 +4,8 @@ import { rmSync, readFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { postMergeScan, postMergeDue, readPostMerge, revertedPr, landedPr, gitLog, ghRuns, ghLatest, postMergePath } from '../desk/bin/post-merge.mjs';
-import { shipTargets, shipTimes, ghDeploys, shipRecords } from '../desk/bin/ship-times.mjs';
+import { shipTargets, shipTimes, ghDeploys, shipReader } from '../desk/bin/ship-times.mjs';
+const shipRecords = (a) => { const r = shipReader(a); a.merges.forEach(r.judge); return r.done(); };
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };

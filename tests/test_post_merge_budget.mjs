@@ -21,7 +21,7 @@ const queue = { tickets: Object.fromEntries(Array.from({ length: N }, (_, i) => 
   { merged_at: iso(NOW - (i + 1) * H), pr_status: { pr: i + 1, merge_commit: sha(i + 1) } }])) };
 const commits = Array.from({ length: N }, (_, i) => ({ sha: sha(i + 1), at: iso(NOW - (i + 1) * H), subject: `feat: ${i + 1} (#${i + 1})`, first: true }));
 
-// The 6 Dec loop: a pass whose scan's GitHub reads take longer than the supervisor lets the pass run.
+// A pass whose scan's GitHub reads take longer than the supervisor lets the pass run.
 // Each pass is a process the "supervisor" kills at its timeout; a pass that gets past the scan prints
 // `spawn`, as it would go on to start workers. The scan's reads each take 40ms, so the whole scan takes
 // 2.4s against a 1.5s pass timeout; its budget is 300ms.
@@ -115,6 +115,33 @@ t('AC2 a pass killed mid-scan has its scan recorded, incomplete', `${k.signal} $
   postMergeScan({ state: st, queue: one, log, runs: () => { asked++; return red; }, now: NOW });
   postMergeScan({ state: st, queue: one, log, runs: () => { asked++; return red; }, latest: () => ({ id: 2, url: 'g', conclusion: 'success', created_at: iso(NOW) }), now: NOW + SCAN_EVERY_MS });
   t('a red merge\'s runs are read again until its recovery is recorded', `${asked} ${readPostMerge(st).filter((r) => r.kind !== 'scan').map((r) => r.kind).join()}`, '2 red_main,red_recovered');
+}
+
+// The budget holds inside one merge too: its walk back through deployments stops at it, and the merge is
+// left for the next scan rather than half-read.
+{
+  const one = { tickets: { 'T-W': { merged_at: iso(NOW - 40 * H), pr_status: { pr: 9, merge_commit: sha(9) } } } };
+  const deps = Array.from({ length: 20 }, (_, i) => ({ id: 20 - i, sha: sha(9), environment: 'production', created_at: iso(NOW - (i + 1) * H), url: `https://example.com/d/${20 - i}` }));
+  let at = NOW;
+  const deploys = { environments: () => ['production'], list: () => deps, contains: () => true,
+    statuses: (id) => { at += 60_000; return [{ state: 'success', created_at: deps.find((d) => d.id === id).created_at, log_url: 'https://example.com/d' }]; } };
+  const st = join(tmp, 'walk');
+  const r = postMergeScan({ state: st, queue: one, log: () => [{ sha: sha(9), at: iso(NOW - 40 * H), subject: 'feat (#9)', first: true }], runs: () => [],
+    targets: ['prod'], deploys, clock: () => at, budgetMs: 5 * 60_000, now: NOW });
+  const sc = readPostMerge(st).filter((x) => x.kind === 'scan').at(-1);
+  t('AC1 a merge whose deployment walk outruns the budget stops inside it', `${at - NOW <= 5 * 60_000} ${r.written.length}`, 'true 0');
+  t('AC4 and is left for the next scan', sc.left?.join(), 'T-W#9');
+}
+// A run still going when its window closes is read again until it ends.
+{
+  const one = { tickets: { 'T-G': { merged_at: iso(NOW - 40 * H), pr_status: { pr: 10, merge_commit: sha(10) } } } };
+  const log = () => [{ sha: sha(10), at: iso(NOW - 40 * H), subject: 'feat (#10)', first: true }];
+  const st = join(tmp, 'going');
+  let asked = 0;
+  const run = (status, conclusion) => () => { asked++; return [{ id: 5, name: 'CI', url: 'u', status, conclusion, created_at: iso(NOW - 39 * H), event: 'push', workflow_id: 3 }]; };
+  postMergeScan({ state: st, queue: one, log, runs: run('in_progress', null), now: NOW });
+  postMergeScan({ state: st, queue: one, log, runs: run('completed', 'failure'), now: NOW + SCAN_EVERY_MS });
+  t('a run still going when the window closed is read again, and its failure recorded', `${asked} ${readPostMerge(st).filter((x) => x.kind === 'red_main').length}`, '2 1');
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

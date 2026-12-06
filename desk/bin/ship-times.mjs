@@ -82,24 +82,19 @@ const from = (m) => m.from ?? m.merged_at;
 // The records a scan adds for `merges` ([{ticket, pr, merged_at, from?, shas}]), given those already kept.
 // `deploys` reads GitHub: environments(), list(name, sinceIso), statuses(id), and contains(shas, sha),
 // true, false or null where it cannot tell. -> { written, unshipped: [{target, why, tickets}], unread }
-export function shipRecords({ merges, have, targets, deploys, at }) {
-  const reader = shipReader({ merges, have, targets, deploys, at });
-  for (const m of merges) reader.judge(m);
-  return reader.done();
-}
-
-// shipRecords one merge at a time, so a scan can stop between two: `judge(m)` answers merge m (one of
-// `merges`) on every target, and `done()` gives the records for every merge judged.
+// The records are given one merge at a time, so a scan can stop between two: `judge(m)` answers merge m
+// (one of `merges`) on every target, and `done()` gives the records for every merge judged. Once `over()`
+// is true no further GitHub or git read starts, and `judge` returns false for a merge it did not finish.
 // A merge already recorded as shipped to a target is not walked back again: only a rollback can change it.
-export function shipReader({ merges, have, targets, deploys, at }) {
+export function shipReader({ merges, have, targets, deploys, at, over = () => false }) {
   const out = { written: [], unshipped: [], unread: [] };
   const kept = new Map(have.filter((r) => r.kind === 'shipped' || r.kind === 'rolled_back').map((r) => [stateKey(r), r]));
-  const shippedTo = (m, target) => kept.get(stateKey({ ticket: m.ticket, pr: m.pr, target }))?.kind === 'shipped';
+  const STOP = Symbol('past the time budget');
+  const read = (f) => (...a) => { if (over()) throw STOP; return f(...a); };
   const memo = new Map();
-  const statuses = (id) => { if (!memo.has(id)) memo.set(id, deploys.statuses(id)); return memo.get(id); };
-  // Listed from the earliest merge still to be walked back; with none, the newest deployments are enough.
-  const walked = merges.filter((m) => targets.some((target) => !shippedTo(m, target)));
-  const since = new Date(Math.min(...(walked.length ? walked.map((m) => Date.parse(from(m))) : [Date.parse(at)])) - HOUR_MS).toISOString();
+  const statuses = (id) => { if (!memo.has(id)) memo.set(id, read(deploys.statuses)(id)); return memo.get(id); };
+  const contains = read(deploys.contains);
+  const since = new Date(Math.min(...merges.map((m) => Date.parse(from(m)))) - HOUR_MS).toISOString();
   const missed = new Map();
   const not = (target, why, ticket) => {
     const k = `${target}|${why}`;
@@ -112,14 +107,16 @@ export function shipReader({ merges, have, targets, deploys, at }) {
   const environmentsOf = (target) => {
     if (!listed.has(target)) {
       try {
-        names ??= deploys.environments();
-        listed.set(target, names.filter(NAMED[target]).map((name) => ({ name, list: deploys.list(name, since) })));
-      } catch (e) { out.unread.push(`${TARGETS[target]} deployments: ${firstLine(e)}`); listed.set(target, null); }
+        names ??= read(deploys.environments)();
+        listed.set(target, names.filter(NAMED[target]).map((name) => ({ name, list: read(deploys.list)(name, since) })));
+      } catch (e) { if (e === STOP) throw e; out.unread.push(`${TARGETS[target]} deployments: ${firstLine(e)}`); listed.set(target, null); }
     }
     return listed.get(target);
   };
   const judgeOne = (m) => {
-    if (!merges.length || !targets.length) return;
+    try { judgeTargets(m); return true; } catch (e) { if (e === STOP) return false; throw e; }
+  };
+  const judgeTargets = (m) => {
     for (const target of targets) {
       const environments = environmentsOf(target);
       if (!environments) continue;
@@ -128,8 +125,8 @@ export function shipReader({ merges, have, targets, deploys, at }) {
       const shipped = last?.kind === 'shipped';
       if (!m.shas.length) { if (!shipped) not(target, 'no merge commit is known for it', m.ticket); continue; }
       let v;
-      try { v = judge({ merge: m, environments, statuses, contains: deploys.contains, kept: shipped }); }
-      catch (e) { out.unread.push(`#${m.pr} on ${TARGETS[target]}: ${firstLine(e)}`); continue; }
+      try { v = judge({ merge: m, environments, statuses, contains, kept: shipped }); }
+      catch (e) { if (e === STOP) throw e; out.unread.push(`#${m.pr} on ${TARGETS[target]}: ${firstLine(e)}`); continue; }
       if (v.state === 'live') {
         if (!shipped) out.written.push({ kind: 'shipped', ...rec, [`${target}_at`]: v.at, url: v.url, deployment: v.deployment, at });
       } else if (shipped) {
