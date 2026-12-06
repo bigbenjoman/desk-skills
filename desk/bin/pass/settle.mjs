@@ -1,0 +1,82 @@
+// Settle verbs: mechanical fixes the pass makes itself, each behind preconditions code checks, each
+// logged with how to undo it. The reconcile step (pass/reconcile.mjs) gathers each verb's reads and calls
+// it; a verb starts no process and reads nothing itself. No settle verb is a command a decider is given.
+//
+// A verb is { id, preconditions(state) -> { ok, why }, act(state) -> the settle action's fields,
+// undo(state) -> the command that undoes it }. `why` names the first precondition that failed.
+//
+// Config §3b has one row per verb (its id): off, shadow or on, unset off. At shadow the verb changes
+// nothing and logs one would-do line. A PR close is also under config §3 pr-close-superseded: at yes
+// the PR is closed, at ask the person is given one item for it and it stays open, at no it is left.
+import { DESK_PR_FENCE } from './ticketless-prs.mjs';
+import { loginIn } from '../gate.mjs';
+import { mergedPrs } from '../queue-store.mjs';
+
+export const RELEASE_LANDED = 'settle-release-landed';
+export const CLOSE_SUPERSEDED = 'settle-close-superseded';
+export const SETTLE_ROWS = Object.freeze([RELEASE_LANDED, CLOSE_SUPERSEDED]);
+// The §3 row a PR close is asked under.
+export const CLOSE_GRANT = 'pr-close-superseded';
+
+const MODES = ['off', 'shadow', 'on'];
+// Each verb's mode, from `read(rowId)`: unset or unknown is off.
+export function settleModes(read) {
+  return Object.fromEntries(SETTLE_ROWS.map((r) => {
+    const v = String(read(r) ?? '').trim().toLowerCase();
+    return [r, MODES.includes(v) ? v : 'off'];
+  }));
+}
+
+// What a verb remembers it did, so the same verb on the same target at the same head runs once.
+export const ranId = (verb, target, head) => `${verb}|${target}|${head ?? ''}`;
+
+const ok = { ok: true, why: null };
+const no = (why) => ({ ok: false, why });
+
+// A held ticket whose every blocker has landed on its base is released.
+//   state: { key, blockers: [{ key, landed }], base }, `landed` true, false or null where it was not read
+export const releaseLanded = Object.freeze({
+  id: RELEASE_LANDED,
+  preconditions(s) {
+    if (!s.blockers?.length) return no(`${s.key} is held behind no blocker`);
+    const unmet = s.blockers.find((b) => b.landed !== true);
+    if (unmet) return no(`${unmet.key} has not landed on ${s.base}${unmet.landed == null ? ' (not read)' : ''}`);
+    return ok;
+  },
+  act: () => ({ verb: 'release' }),
+  undo: (s) => `queue.mjs hold ${s.key} ${s.blockers.map((b) => b.key).join(' ')}`,
+});
+
+// An open desk PR of a ticket whose work another PR for the same ticket has merged is closed unmerged.
+//   state: { pr: { number, body, author, baseRefName, createdAt }, ticket, by: { pr, state, mergedAt } (the
+//   superseding PR as read now; state null where unread), handle (desk's logins, comma-joined), base, repo }
+export const closeSuperseded = Object.freeze({
+  id: CLOSE_SUPERSEDED,
+  preconditions(s) {
+    const n = s.pr.number;
+    if (!String(s.pr.body ?? '').includes(DESK_PR_FENCE)) return no(`PR #${n} carries no desk fence, so a person may have opened it`);
+    const author = s.pr.author?.login ?? null;
+    if (!author || !loginIn(author, s.handle)) return no(`PR #${n} was opened by ${author ?? 'an unread account'}, not by desk's account`);
+    if (s.pr.baseRefName !== s.base) return no(`PR #${n} is into ${s.pr.baseRefName}, not ${s.base}`);
+    if (s.by.state !== 'MERGED') return no(`PR #${s.by.pr}, which would supersede it, has not merged (${s.by.state ? `it is ${s.by.state.toLowerCase()}` : 'it could not be read'})`);
+    const opened = Date.parse(s.pr.createdAt ?? ''), merged = Date.parse(s.by.mergedAt ?? '');
+    if (!Number.isFinite(opened) || !Number.isFinite(merged)) return no(`when PR #${n} opened or PR #${s.by.pr} merged could not be read`);
+    if (opened >= merged) return no(`PR #${n} was opened after PR #${s.by.pr} merged, so it is later work`);
+    if (s.ticket.state === 'running') return no(`a worker is running on ${s.ticket.key}`);
+    if (s.ticket.fix && !s.ticket.fix.finished && Number(s.ticket.fix.pr) === Number(n)) return no(`a fix try on PR #${n} is still to run`);
+    return ok;
+  },
+  act: (s) => ({
+    verb: 'close', pr: s.pr.number,
+    comment: `desk is closing this PR unmerged: PR #${s.by.pr} for ${s.ticket.key} merged${s.by.mergedAt ? ` at ${s.by.mergedAt}` : ''} and supersedes it.`
+      + ` To reopen it: \`${closeSuperseded.undo(s)}\`, or the Reopen button below.\n(${s.ticket.key}/desk-autopilot ${CLOSE_SUPERSEDED})`,
+  }),
+  undo: (s) => `gh pr reopen ${s.pr.number}${s.repo ? ` --repo ${s.repo}` : ''}`,
+});
+
+// The merged PR that supersedes open PR `n` of ticket `t`: the PR it was recorded done by, else its
+// latest recorded merge, where that is another PR. Null where none is recorded.
+export function supersedingPr(t, n) {
+  const own = [t?.done_by?.pr, ...mergedPrs(t).map((m) => m.pr).reverse()].filter((x) => x != null && Number(x) !== Number(n));
+  return own.length ? Number(own[0]) : null;
+}
