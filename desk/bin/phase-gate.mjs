@@ -76,7 +76,10 @@ export function merged(gate, times) {
   return { missing, last, lastKey };
 }
 
-export const windowOf = (gate, last, rec = {}) => ({ name: 'current', from: last, to: rec.extended?.until ?? last + gate.window_days * DAY_MS });
+// The extension recorded for the window that starts at `last`, or null: a later merge (a ticket that
+// went round again) starts a new window, which the old extension does not cover.
+export const extensionOf = (rec, last) => (rec.extended && rec.extended.from === last ? rec.extended : null);
+export const windowOf = (gate, last, rec = {}) => ({ name: 'current', from: last, to: extensionOf(rec, last)?.until ?? last + gate.window_days * DAY_MS });
 export const baselineOf = (gate) => rangeWindow('baseline', `${gate.baseline.from}..${gate.baseline.to}`);
 
 // The gate's figures and metrics over `w`: { checks, verdict, metrics, baseline }.
@@ -106,7 +109,7 @@ export function decide({ gate, times, rec = {}, now = Date.now(), read }) {
   if (now < w.to) return { kind: 'waiting', until: w.to, ...m };
   const { records, cycle } = read();
   const j = judge(gate, records, w, cycle);
-  if (j.verdict === 'too few to judge' && !rec.extended) {
+  if (j.verdict === 'too few to judge' && !extensionOf(rec, m.last)) {
     const why = j.checks.filter((c) => c.verdict === 'too few').map((c) => c.text).join('; ');
     return { kind: 'extend', until: w.to + gate.window_days * DAY_MS, why, ...m };
   }
@@ -164,8 +167,10 @@ export function admit({ gate, rec, mode, jira = deskJira, now = Date.now(), save
     try {
       const t = jira.get(key);
       const b = blockedWhy(gate, key, t.text);
-      if (b) { rec.admit[key] = { status: 'blocked', at, ...b }; lines.push(`gate ${gate.id}: ${key} not labelled: ${b.why === 'precondition' ? `its Verification starts "${b.line.slice(0, 80)}"` : `decision ${b.decision} is not recorded as decided by Ben`}`); continue; }
-      if (mode === 'dry') { rec.admit[key] = { status: 'would-label', at }; continue; }
+      // `tried` rides along, so undo still removes a label written before the tick that saved it died.
+      const own = tried ? { tried: true } : {};
+      if (b) { rec.admit[key] = { status: 'blocked', at, ...b, ...own }; lines.push(`gate ${gate.id}: ${key} not labelled: ${b.why === 'precondition' ? `its Verification starts "${b.line.slice(0, 80)}"` : `decision ${b.decision} is not recorded as decided by Ben`}`); continue; }
+      if (mode === 'dry') { rec.admit[key] = { status: 'would-label', at, ...own }; continue; }
       if (t.labels.includes(LABEL)) { rec.admit[key] = { status: tried ? 'labelled' : 'already', at }; save(); continue; }
       tried = true;
       rec.admit[key] = { status: 'labelling', at };
@@ -232,10 +237,12 @@ function stepLocked({ gate, state, mode, times, read, jira = deskJira, now = Dat
   const lines = [];
   const say = (line) => { if (rec.said !== line) { rec.said = line; lines.push(line); } };
   if (d.kind === 'undone') return [];
+  const stale = rec.extended && d.last != null && !extensionOf(rec, d.last);
+  if (stale) delete rec.extended;
   if (d.kind === 'unmerged') say(`gate ${gate.id}: waiting on ${d.missing.length} of ${gate.measured.length} measured tickets to merge (${d.missing.join(', ')})`);
   else if (d.kind === 'waiting') say(`gate ${gate.id}: decided after ${when(d.until)} (${rec.extended ? 'the window extended once' : `${gate.window_days} days after the last merge, ${d.lastKey}`}); waiting on nobody`);
   else if (d.kind === 'extend') {
-    rec.extended = { at: when(now), until: d.until, why: d.why };
+    rec.extended = { at: when(now), from: d.last, until: d.until, why: d.why };
     say(`gate ${gate.id}: too few to judge (${d.why}); the window is extended once by ${gate.window_days} days, decided after ${when(d.until)}; waiting on nobody`);
   } else if (d.kind === 'verdict') {
     Object.assign(rec, { gate: gate.id, verdict: d.verdict, mode, decided_at: when(now), window: d.window, baseline: d.baseline, cycle: d.cycle,
@@ -250,7 +257,7 @@ function stepLocked({ gate, state, mode, times, read, jira = deskJira, now = Dat
     rec.asked = a.id;
     lines.push(`gate ${gate.id}: needs-you item ${a.id} raised with the re-plan report`);
   }
-  if (lines.length || d.kind === 'extend' || d.kind === 'verdict') save();
+  if (lines.length || stale || d.kind === 'extend' || d.kind === 'verdict') save();
   return lines;
 }
 
@@ -266,7 +273,11 @@ export const repoGates = (gates, repo) => gates.filter((g) => !g.repo || g.repo 
 export const readRecords = (slug = E.repoSlug()) => ({ records: G.gather(), cycle: G.cycleOf(slug) });
 export function configMode() { try { return gateMode(E.configValue('gate-advance')); } catch { return DEFAULT_MODE; } }
 
-export function step({ gates = null, state = E.stateDir(), mode = configMode(), times = null, read = null, jira = deskJira, now = Date.now() } = {}) {
+// A gate is the repo's, not a batch's: its record, lock and undo live in the repo's state folder, so a
+// command run with DESK_BATCH set reads the record the supervisor's standing tick wrote.
+const gateState = () => E.repoStateOf(E.stateDir());
+
+export function step({ gates = null, state = gateState(), mode = configMode(), times = null, read = null, jira = deskJira, now = Date.now() } = {}) {
   if (mode === 'off') return [];
   gates ??= repoGates(loadGates(), E.ghRepo());
   if (!gates.length) return [];
@@ -334,7 +345,7 @@ function dryText(gate, { times, read, jira, state, now }) {
 export function cli(argv, { out = console.log, err = console.error, gates = null, state = null, times = null, read = null, jira = deskJira, now = Date.now() } = {}) {
   const [cmd, id, ...rest] = argv;
   const all = () => gates ?? repoGates(loadGates(), E.ghRepo());
-  const st = () => state ?? E.stateDir();
+  const st = () => state ?? gateState();
   if (cmd === 'step') {
     const lines = step({ gates: gates ?? undefined, state: st(), times: times ?? undefined, read: read ?? undefined, jira, now });
     out(argv.includes('--json') ? JSON.stringify({ lines }) : lines.join('\n'));

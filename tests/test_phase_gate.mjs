@@ -132,6 +132,17 @@ t('a ticket requeued for rework since its merge is not merged, whatever the merg
   P.stepGate({ gate: { ...GATE, decision_blocked: {} }, state: killed, mode: 'on', times: TIMES, read: reader(), jira: j2, now: DUE + 1 });
   t('a label a killed step wrote is the gate\'s on the next tick, and undo removes it',
     [P.readRec(killed, '0-1').admit['B-1'].status, P.undo({ gate: GATE, state: killed, jira: j2, now: DUE + 2 }).includes('gate 0-1: removed autopilot from B-1')], ['labelled', true]);
+  // The ticket gains a Precondition, or the row goes to dry, before the next tick: the label stays the gate's.
+  const s = scratch('phase-gate-');
+  mkdirSync(join(s, 'gates'), { recursive: true });
+  writeFileSync(P.recPath(s, '0-1'), JSON.stringify({ verdict: 'pass', mode: 'on', decided_at: iso(DUE), admit: { 'B-1': { status: 'labelling' } } }));
+  const j3 = jiraOf({ 'B-1': 'h2. Verification\n* Precondition: x' }, ['B-1']);
+  P.stepGate({ gate: { ...GATE, decision_blocked: {} }, state: s, mode: 'on', times: TIMES, read: reader(), jira: j3, now: DUE + 1 });
+  t('a label a killed step wrote stays the gate\'s when the next tick finds the ticket blocked, and undo removes it',
+    [P.readRec(s, '0-1').admit['B-1'].status, P.undo({ gate: GATE, state: s, jira: j3, now: DUE + 2 }).includes('gate 0-1: removed autopilot from B-1')], ['blocked', true]);
+  const dryRec = { verdict: 'pass', admit: { 'B-1': { status: 'labelling' } } };
+  P.admit({ gate: { ...GATE, decision_blocked: {} }, rec: dryRec, mode: 'dry', jira: jiraOf({}, ['B-1']), now: DUE + 1 });
+  t('and a dry pass over it keeps it the gate\'s', [dryRec.admit['B-1'].status, P.ownLabel(dryRec.admit['B-1'])], ['would-label', true]);
 }
 
 // Step and undo each hold the gate's lock.
@@ -159,6 +170,19 @@ t('a ticket requeued for rework since its merge is not merged, whatever the merg
   const r2 = P.readRec(state, '0-1');
   t('AC8: still too few after the extension is a fail with a re-plan report and one needs-you item, and nothing labelled',
     [r2.verdict, existsSync(P.reportPath(state, '0-1')), ask.asked, labels(jira), after.some((l) => /needs-you item 1/.test(l))], ['fail', true, ['fail'], [], true]);
+}
+{
+  // Extended, then A-2 goes round again and merges after the extension ended: a new window, not a fail.
+  const state = scratch('phase-gate-');
+  const ask = asker();
+  P.stepGate({ gate: GATE, state, mode: 'on', times: TIMES, read: reader({ repair: 5 }), jira: jiraOf(), now: DUE, ask });
+  const remerged = new Map([['A-1', at(10)], ['A-2', at(26)]]);
+  const lines = P.stepGate({ gate: GATE, state, mode: 'on', times: remerged, read: reader({ repair: 5 }), jira: jiraOf(), now: at(26, 11), ask });
+  const rec = P.readRec(state, '0-1');
+  t('a re-merge after an extension starts a full window: no verdict, the old extension dropped',
+    [rec.verdict ?? null, rec.extended ?? null, ask.asked, lines.length === 1 && /7 days after the last merge, A-2/.test(lines[0])], [null, null, [], true]);
+  P.stepGate({ gate: GATE, state, mode: 'on', times: remerged, read: reader({ repair: 5 }), jira: jiraOf(), now: at(33, 11), ask });
+  t('and that window can still be extended once', [P.readRec(state, '0-1').verdict ?? null, P.readRec(state, '0-1').extended?.until], [null, at(40)]);
 }
 {
   const state = scratch('phase-gate-');
@@ -259,6 +283,11 @@ t('gates.json holds Gate 0 to 1 with its admit list, next gate and an empty deci
   const other = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'phase-gate.mjs'), 'step', '--json'], {
     encoding: 'utf8', timeout: 60_000, env: { ...env, HOME: join(root, 'home'), DESK_CONFIG_ROOT: join(root, 'cfg'), DESK_REPO_OVERRIDE: 'acme/widgets',
       DESK_AUTOPILOT_STATE: join(root, 'other'), DESK_MERGE_LOG: mergeLog, DESK_LEASE_DIR: join(root, 'leases'), DESK_QUEUE: join(root, 'queue.json') } });
+  const inBatch = spawnSync(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'gate.mjs'), 'decide', '0-1'], {
+    encoding: 'utf8', timeout: 60_000, env: { ...env, HOME: join(root, 'home'), DESK_CONFIG_ROOT: join(root, 'cfg'), DESK_REPO_OVERRIDE: 'bigbenjoman/desk-skills',
+      DESK_AUTOPILOT_STATE: join(state, 'batches', 'b1'), DESK_MERGE_LOG: mergeLog, DESK_LEASE_DIR: join(root, 'leases'), DESK_QUEUE: join(root, 'queue.json') } });
+  t('a gate command run inside a named batch uses the repo\'s gate record, not the batch\'s',
+    [inBatch.status, /^gate 0-1: FAIL/m.test(inBatch.stdout), P.readRec(state, '0-1').verdict, existsSync(join(state, 'batches', 'b1', 'gates'))], [0, true, 'fail', false]);
   t('another repo\'s supervisor decides no gate of this one', [other.stdout.trim(), existsSync(join(root, 'other', 'gates'))], ['{"lines":[]}', false]);
 }
 
