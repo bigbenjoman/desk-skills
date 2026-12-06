@@ -33,8 +33,10 @@ function outcome(statuses) {
   return { at: statuses.filter((s) => s.state === 'success').at(-1).created_at, active: statuses[0].state === 'success' };
 }
 
-// One environment's answer for a merge. `list` is its deployments, newest first.
-function onEnvironment({ merge, list, statuses, contains }) {
+// One environment's answer for a merge. `list` is its deployments, newest first. `kept` (a merge already
+// recorded as shipped) asks only whether the newest successful deployment is still active and holds it:
+// no deployment older than that is read for it again.
+function onEnvironment({ merge, list, statuses, contains, kept = false }) {
   const done = (d) => outcome(statuses(d.id));
   const holds = (d) => {
     const h = contains(merge.shas, d.sha);
@@ -47,6 +49,7 @@ function onEnvironment({ merge, list, statuses, contains }) {
   if (!head) return { state: 'none' };
   if (!done(head).active) return { state: 'off', why: 'newest successful deployment was made inactive' };
   if (!holds(head)) return { state: 'off', why: 'newest successful deployment does not contain the merge' };
+  if (kept) return { state: 'live', kept: true };
   let first = head;
   for (const d of list.slice(i + 1)) {
     // A deployment made before the merge cannot contain it (an hour's slack for clocks).
@@ -63,8 +66,8 @@ function onEnvironment({ merge, list, statuses, contains }) {
 
 // A target's answer for a merge over its environments [{name, list}] (a monorepo has one per app):
 // live on any is live, from the earliest. -> {state: 'live', at, url, deployment} | {state: 'off'|'none', why?}
-function judge({ merge, environments, statuses, contains }) {
-  const each = environments.map((e) => onEnvironment({ merge, list: e.list, statuses, contains }));
+function judge({ merge, environments, statuses, contains, kept }) {
+  const each = environments.map((e) => onEnvironment({ merge, list: e.list, statuses, contains, kept }));
   const live = each.filter((x) => x.state === 'live').sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   return live[0] ?? each.find((x) => x.state === 'off') ?? { state: 'none' };
 }
@@ -80,12 +83,23 @@ const from = (m) => m.from ?? m.merged_at;
 // `deploys` reads GitHub: environments(), list(name, sinceIso), statuses(id), and contains(shas, sha),
 // true, false or null where it cannot tell. -> { written, unshipped: [{target, why, tickets}], unread }
 export function shipRecords({ merges, have, targets, deploys, at }) {
+  const reader = shipReader({ merges, have, targets, deploys, at });
+  for (const m of merges) reader.judge(m);
+  return reader.done();
+}
+
+// shipRecords one merge at a time, so a scan can stop between two: `judge(m)` answers merge m (one of
+// `merges`) on every target, and `done()` gives the records for every merge judged.
+// A merge already recorded as shipped to a target is not walked back again: only a rollback can change it.
+export function shipReader({ merges, have, targets, deploys, at }) {
   const out = { written: [], unshipped: [], unread: [] };
-  if (!merges.length || !targets.length) return out;
   const kept = new Map(have.filter((r) => r.kind === 'shipped' || r.kind === 'rolled_back').map((r) => [stateKey(r), r]));
+  const shippedTo = (m, target) => kept.get(stateKey({ ticket: m.ticket, pr: m.pr, target }))?.kind === 'shipped';
   const memo = new Map();
   const statuses = (id) => { if (!memo.has(id)) memo.set(id, deploys.statuses(id)); return memo.get(id); };
-  const since = new Date(Math.min(...merges.map((m) => Date.parse(from(m)))) - HOUR_MS).toISOString();
+  // Listed from the earliest merge still to be walked back; with none, the newest deployments are enough.
+  const walked = merges.filter((m) => targets.some((target) => !shippedTo(m, target)));
+  const since = new Date(Math.min(...(walked.length ? walked.map((m) => Date.parse(from(m))) : [Date.parse(at)])) - HOUR_MS).toISOString();
   const missed = new Map();
   const not = (target, why, ticket) => {
     const k = `${target}|${why}`;
@@ -93,23 +107,31 @@ export function shipRecords({ merges, have, targets, deploys, at }) {
     missed.get(k).tickets.push(ticket);
   };
   let names = null;
-  for (const target of targets) {
-    let environments;
-    try {
-      names ??= deploys.environments();
-      environments = names.filter(NAMED[target]).map((name) => ({ name, list: deploys.list(name, since) }));
-    } catch (e) { out.unread.push(`${TARGETS[target]} deployments: ${firstLine(e)}`); continue; }
-    for (const m of merges) {
+  const listed = new Map();
+  // A target's environments with their deployments, read once a scan; null where they could not be read.
+  const environmentsOf = (target) => {
+    if (!listed.has(target)) {
+      try {
+        names ??= deploys.environments();
+        listed.set(target, names.filter(NAMED[target]).map((name) => ({ name, list: deploys.list(name, since) })));
+      } catch (e) { out.unread.push(`${TARGETS[target]} deployments: ${firstLine(e)}`); listed.set(target, null); }
+    }
+    return listed.get(target);
+  };
+  const judgeOne = (m) => {
+    if (!merges.length || !targets.length) return;
+    for (const target of targets) {
+      const environments = environmentsOf(target);
+      if (!environments) continue;
       const rec = { target, ticket: m.ticket, pr: m.pr, merged_at: m.merged_at };
       const last = kept.get(stateKey(rec));
       const shipped = last?.kind === 'shipped';
       if (!m.shas.length) { if (!shipped) not(target, 'no merge commit is known for it', m.ticket); continue; }
       let v;
-      try { v = judge({ merge: m, environments, statuses, contains: deploys.contains }); }
+      try { v = judge({ merge: m, environments, statuses, contains: deploys.contains, kept: shipped }); }
       catch (e) { out.unread.push(`#${m.pr} on ${TARGETS[target]}: ${firstLine(e)}`); continue; }
       if (v.state === 'live') {
-        // Another deployment than the one kept: rolled back and redeployed between two scans.
-        if (!shipped || last.deployment?.id !== v.deployment.id) out.written.push({ kind: 'shipped', ...rec, [`${target}_at`]: v.at, url: v.url, deployment: v.deployment, at });
+        if (!shipped) out.written.push({ kind: 'shipped', ...rec, [`${target}_at`]: v.at, url: v.url, deployment: v.deployment, at });
       } else if (shipped) {
         // No deployment record at all is not evidence of a rollback.
         if (v.state === 'off') out.written.push({ kind: 'rolled_back', ...rec, why: v.why, at });
@@ -118,9 +140,8 @@ export function shipRecords({ merges, have, targets, deploys, at }) {
           : `no deployment record on a ${TARGETS[target]} environment (a workflow run is not one)`, m.ticket);
       }
     }
-  }
-  out.unshipped = [...missed.values()];
-  return out;
+  };
+  return { judge: judgeOne, done: () => ({ ...out, unshipped: [...missed.values()] }) };
 }
 
 // A ticket's recorded times for PR `pr`, each with its evidence link:

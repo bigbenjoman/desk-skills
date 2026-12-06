@@ -1,0 +1,120 @@
+// suite: post-merge watch under a time budget (a slow scan stops, records itself and lets the pass go on)
+// layer: L2
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { postMergeScan, readPostMerge, SCAN_EVERY_MS } from '../desk/bin/post-merge.mjs';
+import { scratch } from './scratch.mjs';
+let fails = 0;
+const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
+
+const NOW = Date.parse('2026-12-06T16:00:00Z');
+const H = 3_600_000;
+const iso = (ms) => new Date(ms).toISOString();
+const tmp = scratch('post-merge-budget-');
+const sha = (n) => n.toString(16).padStart(40, '0');
+
+// N merged tickets, each with its merge commit on the default branch.
+const N = 60;
+const queue = { tickets: Object.fromEntries(Array.from({ length: N }, (_, i) => [`T-${i + 1}`,
+  { merged_at: iso(NOW - (i + 1) * H), pr_status: { pr: i + 1, merge_commit: sha(i + 1) } }])) };
+const commits = Array.from({ length: N }, (_, i) => ({ sha: sha(i + 1), at: iso(NOW - (i + 1) * H), subject: `feat: ${i + 1} (#${i + 1})`, first: true }));
+
+// The 6 Dec loop: a pass whose scan's GitHub reads take longer than the supervisor lets the pass run.
+// Each pass is a process the "supervisor" kills at its timeout; a pass that gets past the scan prints
+// `spawn`, as it would go on to start workers. The scan's reads each take 40ms, so the whole scan takes
+// 2.4s against a 1.5s pass timeout; its budget is 300ms.
+const passState = join(tmp, 'pass');
+const pass = join(tmp, 'pass.mjs');
+writeFileSync(join(tmp, 'queue.json'), JSON.stringify({ queue, commits }));
+writeFileSync(pass, `
+import { readFileSync } from 'node:fs';
+import { postMergeScan } from ${JSON.stringify(fileURLToPath(new URL('../desk/bin/post-merge.mjs', import.meta.url)))};
+const { queue, commits } = JSON.parse(readFileSync(${JSON.stringify(join(tmp, 'queue.json'))}, 'utf8'));
+const slow = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40);
+const r = postMergeScan({ state: ${JSON.stringify(passState)}, queue, log: () => commits, runs: () => { slow(); return []; },
+  budgetMs: 300, now: Number(process.argv[2]) });
+console.log(JSON.stringify({ ran: r.ran, line: r.line }));
+console.log('spawn');
+`);
+const runPass = (at) => spawnSync(process.execPath, [pass, String(at)], { encoding: 'utf8', timeout: 1500 });
+const first = runPass(NOW);
+t('AC5 a pass whose scan would outrun the pass timeout is not killed', first.error?.code ?? first.status, 0);
+t('AC1 it reaches the step after the scan', /^spawn$/m.test(first.stdout), true);
+const scans = readPostMerge(passState).filter((r) => r.kind === 'scan');
+t('AC2 the scan is recorded, incomplete', scans.at(-1)?.complete, false);
+t('AC2 saying it stopped at its budget', /stopped at its time budget/.test(scans.at(-1)?.why), true);
+const said = (() => { try { return JSON.parse(first.stdout.split('\n')[0]).line; } catch { return ''; } })();
+t('AC6 the pass line names how many merges were read and how many are left', /\d+ of 60 merges read, \d+ left for the next scan/.test(said), true);
+const second = runPass(NOW + 10 * 60_000);
+t('AC5 the next pass does not rescan', (() => { try { return JSON.parse(second.stdout.split('\n')[0]).ran; } catch { return null; } })(), false);
+t('AC5 and reaches the step after the scan', /^spawn$/m.test(second.stdout), true);
+
+// The budget runs on the scan's clock: a fake one that each read moves on a minute.
+const fake = () => { let at = NOW; return { clock: () => at, tick: (ms) => { at += ms; } }; };
+const readsOf = (state, { clock, tick }, opts = {}) => {
+  const asked = [];
+  const r = postMergeScan({ state, queue, log: () => commits, runs: (s) => { asked.push(s); tick(60_000); return []; }, clock, budgetMs: 5 * 60_000, now: NOW, ...opts });
+  return { ...r, asked, scan: readPostMerge(state).filter((x) => x.kind === 'scan').at(-1) };
+};
+const s1 = join(tmp, 'resume');
+const a = readsOf(s1, fake());
+t('AC1 a scan stops at its budget', a.asked.length, 5);
+t('AC4 the scan record names the merges left', a.scan.left?.length, N - 5);
+t('AC2 the next scan is due a day later, not sooner', readsOf(s1, fake(), { now: NOW + SCAN_EVERY_MS - 1 }).ran, false);
+const b = readsOf(s1, fake(), { now: NOW + SCAN_EVERY_MS });
+t('AC4 the next scan starts from the merges the last one did not read', b.asked.some((s) => a.asked.includes(s)), false);
+let state = s1, at = NOW + SCAN_EVERY_MS, seen = new Set([...a.asked, ...b.asked]), scansRun = 2;
+while (seen.size < N && scansRun < 20) { at += SCAN_EVERY_MS; scansRun++; for (const s of readsOf(state, fake(), { now: at }).asked) seen.add(s); }
+t('AC4 every merge is read within a few scans', `${seen.size} ${scansRun}`, `${N} 12`);
+
+// A scan whose pass ends past its soft deadline: the deadline is the budget's end.
+const d = readsOf(join(tmp, 'deadline'), fake(), { deadline: NOW + 2 * 60_000 });
+t('AC1 a scan stops at the pass deadline when it comes before the budget', d.asked.length, 2);
+
+// A scan that throws, or a pass killed mid-scan, still leaves a scan record: the next is a day off.
+const thrown = join(tmp, 'thrown');
+// A log that answers with no list is a bug the scan does not catch where it reads it.
+const th = postMergeScan({ state: thrown, queue, log: () => null, runs: () => [], now: NOW });
+t('AC2 a scan that throws still writes a scan record', readPostMerge(thrown).filter((r) => r.kind === 'scan').every((r) => r.complete === false), true);
+t('AC2 and the next pass does not rerun it', postMergeScan({ state: thrown, queue, log: () => commits, runs: () => [], now: NOW + H }).ran, false);
+t('AC2 the throw is said, not raised', typeof th.line, 'string');
+const killed = join(tmp, 'killed');
+const k = spawnSync(process.execPath, ['--input-type=module', '-e', `
+import { postMergeScan } from ${JSON.stringify(fileURLToPath(new URL('../desk/bin/post-merge.mjs', import.meta.url)))};
+postMergeScan({ state: ${JSON.stringify(killed)}, queue: ${JSON.stringify(queue)}, log: () => ${JSON.stringify(commits)}, runs: () => { process.kill(process.pid, 'SIGKILL'); }, now: ${NOW} });
+`], { encoding: 'utf8' });
+t('AC2 a pass killed mid-scan has its scan recorded, incomplete', `${k.signal} ${readPostMerge(killed).filter((r) => r.kind === 'scan').map((r) => r.complete).join()}`, 'SIGKILL false');
+
+// AC3: a merge already recorded as shipped is not walked back through its deployments again; only the
+// newest successful one is checked, which every merge shares.
+{
+  const one = { tickets: { 'T-S': { merged_at: iso(NOW - 40 * H), pr_status: { pr: 7, merge_commit: sha(7) } } } };
+  const deps = [5, 4, 3, 2, 1].map((id) => ({ id, sha: sha(7), environment: 'production', created_at: iso(NOW - (40 - id * 5) * H), url: `https://example.com/d/${id}` }));
+  const asked = [];
+  const deploys = { environments: () => ['production'], list: () => deps, contains: () => true,
+    statuses: (id) => { asked.push(id); return [{ state: 'success', created_at: deps.find((d) => d.id === id).created_at, log_url: `https://example.com/d/${id}` }]; } };
+  const st = join(tmp, 'shipped');
+  const scanAt = (at) => { asked.length = 0; return postMergeScan({ state: st, queue: one, log: () => [{ sha: sha(7), at: iso(NOW - 40 * H), subject: 'feat (#7)', first: true }], runs: () => [], targets: ['prod'], deploys, now: at }); };
+  const r1 = scanAt(NOW);
+  t('AC3 the first scan walks back to the first deployment holding the merge', `${r1.written.map((r) => r.deployment?.id).join()} ${asked.length}`, '1 5');
+  scanAt(NOW + SCAN_EVERY_MS);
+  t('AC3 once shipped, a later scan reads only the newest deployment', asked.join(), '5');
+  const runsAsked = [];
+  postMergeScan({ state: st, queue: one, log: () => [{ sha: sha(7), at: iso(NOW - 40 * H), subject: 'feat (#7)', first: true }], runs: (x) => { runsAsked.push(x); return []; }, now: NOW + 2 * SCAN_EVERY_MS });
+  t('AC3 and its runs, read once past their red window, are not read again', runsAsked.length, 0);
+}
+// A merge with a red run not yet recovered keeps having its runs read, so its recovery is still seen.
+{
+  const one = { tickets: { 'T-R': { merged_at: iso(NOW - 40 * H), pr_status: { pr: 8, merge_commit: sha(8) } } } };
+  const st = join(tmp, 'red');
+  const log = () => [{ sha: sha(8), at: iso(NOW - 40 * H), subject: 'feat (#8)', first: true }];
+  const red = [{ id: 1, name: 'CI', url: 'u', conclusion: 'failure', created_at: iso(NOW - 39 * H), event: 'push', workflow_id: 3 }];
+  let asked = 0;
+  postMergeScan({ state: st, queue: one, log, runs: () => { asked++; return red; }, now: NOW });
+  postMergeScan({ state: st, queue: one, log, runs: () => { asked++; return red; }, latest: () => ({ id: 2, url: 'g', conclusion: 'success', created_at: iso(NOW) }), now: NOW + SCAN_EVERY_MS });
+  t('a red merge\'s runs are read again until its recovery is recorded', `${asked} ${readPostMerge(st).filter((r) => r.kind !== 'scan').map((r) => r.kind).join()}`, '2 red_main,red_recovered');
+}
+
+if (fails) { console.log(`${fails} failed`); process.exit(1); }
