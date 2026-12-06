@@ -443,6 +443,10 @@ t('DS-745 AC5 AC6 with its worker running there, the Start sheet reads a fresh c
 t('DS-745 reading the Start sheet started nothing', starts().length, nW + 1);
 t('DS-744 a conversation whose child is gone does not start again in a worktree a worker now runs in',
   [(await message(w1.json.id, 'still there?')).json?.error?.code, starts().length], ['folder', nW + 1]);
+const nH = handoffs.length;
+const wH = await post(`/api/sessions/${w1.json.id}/handoff`, {});
+t('DS-746 AC3 nor is it handed off to Terminal there: Terminal is not asked, and it stays as it was',
+  [wH.status, wH.json?.error?.code, handoffs.length, (await item(w1.json.id))?.handedOffAt ?? null], [409, 'folder', nH, null]);
 await call('DELETE', `/api/sessions/${w1.json.id}`, { headers: auth });
 t('DS-745 an ended conversation is listed with the time it ended', typeof (await item(w1.json.id))?.endedAt, 'string');
 const w4 = await start({ purpose: 'ticket', repo: 'acme__studia-web', ticket: 'SV-3844' });

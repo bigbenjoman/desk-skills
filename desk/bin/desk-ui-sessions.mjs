@@ -346,6 +346,10 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     if (handing.has(id)) return [409, { error: { code: 'handing_off', message: 'This conversation is already being handed off to Terminal.' } }];
     handing.add(id);
     try {
+      // With no child, it no longer holds its folder against the pass (heldFolders), so a worker may run
+      // there now: Terminal carries it on there only while nobody does, as a message would (send).
+      const held = live.has(id) ? null : await busy(e, () => {});
+      if (held) return [409, { error: { code: 'folder', message: `${held}, so this conversation cannot carry on there in Terminal. Start a new one.` } }];
       await stopChild(id);
       const command = handoffCommand(e);
       const exit = await open(command);
