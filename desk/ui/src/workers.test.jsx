@@ -512,3 +512,28 @@ describe('the sidebar', () => {
     expect(await screen.findByText('DS-682')).toBeTruthy();
   });
 });
+
+describe('Open conversation about this worker (DS-1044)', () => {
+  const mount = (routes) => {
+    const s = server({ workers: [worker('DS-676')], ready: [], next_pass_at: null });
+    render(<Workers path="/workers/desk-skills/DS-676" go={vi.fn()} snapshot={SNAP} routes={routes} get={s.get} Events={s.Events} />);
+    return s;
+  };
+
+  it('AC8 in DS-676\'s focused view, Open conversation about this worker opens the Start sheet on DS-676 beside it', async () => {
+    const s = mount({ conversations: () => null });
+    fireEvent.click(await screen.findByRole('button', { name: 'Open conversation about this worker' }));
+    const sheet = document.querySelector('[data-start-panel]');
+    expect(within(sheet).getByRole('heading', { name: 'Start a conversation about DS-676' })).toBeTruthy();
+    expect(s.get).toHaveBeenCalledWith(`/api/sessions/start?repo=${SLUG}&ticket=DS-676`);
+    expect(document.querySelector('[data-stream]')).toBeTruthy();
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Keep reading' }));
+    expect(document.querySelector('[data-start-panel]')).toBeNull();
+  });
+
+  it('draws no Open conversation about this worker until Conversations exists', async () => {
+    mount({});
+    await screen.findByRole('button', { name: 'Stop worker…' });
+    expect(screen.queryByRole('button', { name: 'Open conversation about this worker' })).toBeNull();
+  });
+});

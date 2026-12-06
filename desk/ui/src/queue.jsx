@@ -68,7 +68,12 @@ function State({ x }) {
 }
 
 // A row's key: a ticket's is its link by the link rule, an item about no ticket plain text.
-const Key = ({ x, browse }) => (TICKET_KEY.test(x.key) ? <TicketLink ticket={x.key} browse={browse} /> : <span className="font-mono text-xs">{x.key}</span>);
+// A GitHub issue or slug ticket's key has no Jira page, so only opens its ticket page.
+const Key = ({ x, browse, open = null }) => (TICKET_KEY.test(x.key) ? <TicketLink ticket={x.key} browse={browse} open={open} />
+  : open ? <TicketLink ticket={x.key} browse={null} open={open} /> : <span className="font-mono text-xs">{x.key}</span>);
+// What clicking a row does: a ticket's row, whatever its key's kind, opens its ticket page once that route
+// exists; a step, an ask or a check (a row with a `kind`) opens nothing.
+const pageOf = (x, open) => (open && !x.kind ? () => open(x.key) : null);
 
 // The groups in the list's order: id, heading, the state whose glyph and colour it takes, what an empty
 // one says, and whether it is drawn only when it has rows. For a session (the checks after merge a
@@ -125,7 +130,7 @@ const movable = (x) => !x.kind && (x.group === 'ready' || x.group === 'waiting')
 // one included, so a drop on the row at 1 puts the ticket first.
 const dropsOn = (x, from) => from && from.key !== x.key && !x.kind && x.pos != null && (x.batch ?? null) === from.batch;
 
-function List({ q, name, open, known, mover }) {
+function List({ q, name, open, known, page, mover }) {
   const [toggled, setToggled] = useState({});
   // The row being dragged, { key, batch }: read by the drop in the same event turn as the drag's start, so not state.
   const dragging = useRef(null);
@@ -165,17 +170,20 @@ function List({ q, name, open, known, mover }) {
   const row = (x, i) => {
     const can = movable(x);
     const moving = pending?.key === x.key && !pending.settled && !x.kind;
+    const click = pageOf(x, page);
     return (
     <tr key={rowKey(x, i)} data-row={x.key} data-kind={x.kind} data-moving={moving || undefined} tabIndex={can ? 0 : undefined}
       onKeyDown={can ? keys(x) : undefined} onDragOver={(e) => { if (dropsOn(x, dragging.current)) e.preventDefault(); }}
-      onDrop={drop(x)}
-      className={`group border-b border-faint align-top hover:bg-muted ${moving ? 'border-l-2 border-l-run' : ''}`}>
+      onDrop={drop(x)} onClick={click ?? undefined}
+      className={`group border-b border-faint align-top hover:bg-muted ${click ? 'cursor-pointer' : ''} ${moving ? 'border-l-2 border-l-run' : ''}`}>
       <td className="w-10 px-2 py-2 text-right font-mono text-xs whitespace-nowrap text-muted-fg tabular-nums" title={keepsPlace(x) ? KEEP_PLACE : undefined}>
-        <GripCell movable={can} moving={moving} busy={busy}
-          onDragStart={(e) => { e.dataTransfer?.setData('text/plain', x.key); dragging.current = { key: x.key, batch: x.batch ?? null }; }} onDragEnd={() => { dragging.current = null; }} />
+        {/* A click on the grip is the start of a move, not the row's click. */}
+        <span onClick={stopping}><GripCell movable={can} moving={moving} busy={busy}
+          onDragStart={(e) => { e.dataTransfer?.setData('text/plain', x.key); dragging.current = { key: x.key, batch: x.batch ?? null }; }} onDragEnd={() => { dragging.current = null; }} /></span>
         {moving ? null : x.pos ?? '–'}
       </td>
-      <td className="px-3 py-2 whitespace-nowrap"><Key x={x} browse={q.jira_browse} /></td>
+      {/* The key's own click (⌘-click opens Jira) stays its own, not the row's too. */}
+      <td className="px-3 py-2 whitespace-nowrap"><span onClick={stopping}><Key x={x} browse={q.jira_browse} open={click} /></span></td>
       <td className="px-3 py-2"><State x={x} /></td>
       <td className="max-w-[44ch] px-3 py-2" data-need=""><Need x={x} known={known} open={open} browse={q.jira_browse} /></td>
       <td className="px-3 py-2 whitespace-nowrap tabular-nums">{x.starts}</td>
@@ -203,7 +211,7 @@ function List({ q, name, open, known, mover }) {
   );
 }
 
-function Board({ q, open, known }) {
+function Board({ q, open, known, page }) {
   const done = q.rows.filter((x) => x.group === 'done').length;
   return (
     <div className="flex min-w-0 flex-col gap-3 p-5">
@@ -220,7 +228,7 @@ function Board({ q, open, known }) {
               {rows.map((x, i) => (
                 <article key={rowKey(x, i)} data-kind={x.kind} className="flex flex-col gap-1.5 rounded-md border border-border bg-card px-3 py-2.5 text-[12.5px]">
                   <span className="flex items-center gap-2">
-                    <Key x={x} browse={q.jira_browse} />
+                    <Key x={x} browse={q.jira_browse} open={pageOf(x, page)} />
                     {(x.lane || x.size) && <span className="rounded-sm border border-border px-1 text-[11px] text-muted-fg">{[x.lane, x.size].filter(Boolean).join(' · ')}</span>}
                   </span>
                   {x.title && <span className="line-clamp-2 text-[13px] leading-[18px]">{x.title}</span>}
@@ -293,7 +301,7 @@ export function Queue(props) {
   return <QueueOf key={id} {...props} id={id} raw={raw} />;
 }
 
-function QueueOf({ id, raw, go, snapshot, get = (u, o) => fetch(u, o), now = Date.now() }) {
+function QueueOf({ id, raw, go, snapshot, routes = {}, get =(u, o) => fetch(u, o), now = Date.now() }) {
   const read = useRead(get, `/api/repos/${encodeURIComponent(id)}`, snapshot);
   const [view, setView] = useState('list');
   useEffect(() => {
@@ -316,6 +324,8 @@ function QueueOf({ id, raw, go, snapshot, get = (u, o) => fetch(u, o), now = Dat
   if (read.error) return <p role="alert" className="p-5 text-sm">{read.error}</p>;
   if (q.error) return <p role="alert" className="p-5 text-sm">desk can't read {name}'s queue: {q.error}</p>;
   const open = (key) => go(ticketPath(q.repo, key));
+  // A row's own ticket page, drawn only once the ticket route exists (§1.9).
+  const page = routes.ticket ? open : null;
   const known = new Set(q.rows.flatMap((x) => [x.key, ...(x.behind ?? []), ...(x.holders ?? [])]));
   const off = turned ? turned.off : !!readOff;
   const shown = { ...q, rows: placed(q.rows, mover.pending) };
@@ -343,7 +353,7 @@ function QueueOf({ id, raw, go, snapshot, get = (u, o) => fetch(u, o), now = Dat
           <span className="text-fail" aria-hidden="true">▲</span> {text}
         </p>
       ))}
-      {view === 'board' ? <Board q={q} open={open} known={known} /> : <List q={shown} name={name} open={open} known={known} mover={mover} />}
+      {view === 'board' ? <Board q={q} open={open} known={known} page={page} /> : <List q={shown} name={name} open={open} known={known} page={page} mover={mover} />}
     </div>
   );
 }

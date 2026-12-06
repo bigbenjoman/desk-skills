@@ -5,6 +5,7 @@
 // only when its card is opened (GET …/tickets/<KEY>/log?at=). The one write is Stop (§7.2 Actions):
 // POST …/tickets/<KEY>/stop, which runs queue.mjs stop <KEY> through the server's write path.
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { StartPanel, startsOn } from './conversations.jsx';
 import { Icon } from './icons.jsx';
 import { Button, WriteButton, clock } from './system.jsx';
 import { listed, plural, stageName } from './words.js';
@@ -541,7 +542,8 @@ function Facts({ rows }) {
 
 // One worker's live view: the stage stepper, what it is doing, its stream and its facts. `embedded` is
 // the ticket page's Live tab, under the ticket's own header.
-export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = false, title = null, workers = null, reload = null }) {
+// `converse`, where given, is Open conversation about this worker.
+export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = false, title = null, workers = null, reload = null, converse = null }) {
   const now = useNow();
   const own = useWorkers(get, 0, workers);
   const read = own.read;
@@ -697,9 +699,10 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
               ['Log', w?.log && <span className="font-mono text-xs" title={w.log}>{w.log}</span>],
             ]} />
           </section>
-          {(w && !w.base_fix) || s.result ? (
+          {(w && !w.base_fix) || s.result || converse ? (
             <section aria-label="Actions" className="flex flex-col gap-2">
               {embedded && held && <p data-state-line="" className="m-0 text-[13px] font-medium text-needs">◆ held <span className="font-normal">{heldLine(held, label)}</span></p>}
+              {converse && <div><button type="button" className={OUTLINE} onClick={converse}>Open conversation about this worker</button></div>}
               {w && !held && !w.base_fix && <div><StopButton w={w} s={s} label="Stop worker…" variant="outline" trigger={trigger} /></div>}
               <StopPanel w={w ?? { slug, key: ticket }} s={s} back={trigger} />
             </section>
@@ -710,15 +713,27 @@ export function WorkerLive({ slug, repo, ticket, get, go, Events, embedded = fal
   );
 }
 
-// /workers and /workers/<repo>/<KEY>: <repo> is the snapshot's repos[].name.
-export function Workers({ path, go, snapshot, get = (u, o) => fetch(u, o), Events = globalThis.EventSource }) {
+// /workers and /workers/<repo>/<KEY>: <repo> is the snapshot's repos[].name. A worker's view opens the
+// Start sheet on its ticket beside it (Open conversation about this worker), once the Conversations
+// route exists; forking the worker's own session is the conversation transcript's to add.
+export function Workers({ path, go, snapshot, routes = {}, get = (u, o) => fetch(u, o), Events = globalThis.EventSource }) {
   const [, , name, key] = path.split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
   const { read, reload } = useWorkers(get, snapshot?.machine?.running ?? null);
+  const [starting, setStarting] = useState(null);
   if (name && key) {
     const repo = (snapshot?.repos ?? []).find((r) => r.name === name);
     if (!repo) return <p className="p-5 text-sm text-muted-fg">No repo named {name} is set up in desk.</p>;
+    const id = `${repo.slug}/${key}`;
+    const converse = routes.conversations && startsOn(key) ? () => setStarting(id) : null;
     // Keyed by worker, so another worker's live view starts with none of this one's rounds or reads.
-    return <WorkerLive key={`${repo.slug}/${key}`} slug={repo.slug} repo={name} ticket={key} get={get} go={go} Events={Events} workers={read} reload={reload} />;
+    return (
+      <div className="flex min-h-full">
+        <div className="flex min-w-0 grow flex-col">
+          <WorkerLive key={id} slug={repo.slug} repo={name} ticket={key} get={get} go={go} Events={Events} workers={read} reload={reload} converse={converse} />
+        </div>
+        {converse && starting === id && <StartPanel slug={repo.slug} ticket={key} snapshot={snapshot} get={get} go={go} onClose={() => setStarting(null)} />}
+      </div>
+    );
   }
   return <Grid read={read} snapshot={snapshot} go={go} get={get} reload={reload} Events={Events} />;
 }
