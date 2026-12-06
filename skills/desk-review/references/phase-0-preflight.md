@@ -62,6 +62,12 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   `desk-codex: on subscription <label>` (`#4 Codex Pro`): add `"subscription": "<label>"` to `codex`,
   so the verdict names the subscription that reviewed it. Exit 75 means no Codex login can take the call (the
   subscription is off, a pin names none, or its kind cannot review yet): codex is unusable for this run (below).
+- **A Claude login or an OpenCode Go subscription can be the reviews subscription.** desk-codex then runs
+  every probe, finder and refuter call there (`claude -p`, read-only tools), never on Codex, and each
+  call also prints `desk-codex: vendor <claude|opencode-go>` (`settings` adds ` vendor=<v>`). Record
+  that vendor for the `codex` seat and as `refuted_by` for its refutations: the run reads
+  `same-vendor` under the core's rule, which is what it is, and needs no **proceed**. A call that
+  cannot start there exits 76, as below.
 - **Exit 76 means the review waits**: the repo's reviews subscription is at its limit or signed out,
   and desk reviews the PR on no other subscription, same-vendor included. Do not fall back: stop the
   review and post nothing. Interactively, tell the user what it printed and when to run it again. A
