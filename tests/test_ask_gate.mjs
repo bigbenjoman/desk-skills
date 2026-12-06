@@ -1,14 +1,14 @@
 // suite: ask gate (a park is the person's by the capability it names and what it spends, read in shadow)
 // layer: L1
 // covers: desk/bin/ask-gate.mjs
-import { appendFileSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { appendFileSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { gateOf, parkFields, textGate, shadowLine, askGateMode, limitsOf, routeOf, alwaysAsk, effectiveMode, unreviewed, recordReview, wouldNotAsk, onOf, LOG, REVIEWS, CAPABILITIES, BEN, NOT_BEN } from '../desk/bin/ask-gate.mjs';
 import { settlesByScript } from '../desk/bin/batch-state.mjs';
 import { createRegistry } from '../desk/bin/host-actions.mjs';
 import { ROWS } from '../desk/bin/config-schema.mjs';
 import { ASK_CATEGORIES } from '../desk/bin/decisions.mjs';
+import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -215,7 +215,7 @@ t('the rollout row is off, shadow or on, shadow unset', [askGateMode('off'), ask
   t('the shadow line records the mode the pass ran at', shadowLine({ at: 'T', ticket: 'X', question: q, fields: {}, result: gateOf({ question: q, fields: {} }, L), route: on(q), mode: 'on' }).mode, 'on');
 
   // AC5: on is refused while a would-not-ask disagreement has no review.
-  const state = mkdtempSync(join(tmpdir(), 'ask-gate-'));
+  const state = scratch('ask-gate-');
   try {
     t('AC5 on with no shadow log stands', effectiveMode(state, 'on'), { mode: 'on', refused: null });
     const lines = [
