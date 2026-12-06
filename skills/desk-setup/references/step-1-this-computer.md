@@ -13,7 +13,10 @@ The machine profile, `~/.config/desk/machine.md`, records both and is shared by 
   whose third column is the arithmetic behind each size. Say in one line what the rules are (memory
   less 8 GB for the OS is the ceiling; autopilot workers at ~3 GB each from it; test workers capped
   at the performance cores plus half the efficiency cores, shared by the test lock slots; headroom
-  admission for the locks proposed `off`). A `warning:` line after the sizes names rows whose lock
+  admission for the locks proposed `off`; every lease kind proposed `on` in `lease-kinds`, so a
+  second taker of a port, lock slot, preview build, merge or memory waits rather than sharing it,
+  and `desk-env machine set lease-kinds=<kind>=shadow` (or `off`) turns one back, which a re-write
+  keeps). A `warning:` line after the sizes names rows whose lock
   ceilings would run more test workers than twice the counted cores: show it as it prints. **Write
   nothing until the user confirms**; then `desk-env machine write`. Any size they want different is
   an override, set afterwards with `desk-env machine set <key>=<value> --reason "<why>"`, which

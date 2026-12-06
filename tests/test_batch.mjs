@@ -250,6 +250,17 @@ r = cli('queue.mjs', ['--batch', 'X-5', 'set-batch', 'promotion.pr=42']);
 t('DS-312 AC5 the promotion PR is recorded on X-5', r.code === 0 && readQ('X-5').promotion?.pr === 42, true);
 t('DS-312 AC5 and not on the standing batch', readFileSync(standingQ, 'utf8'), standingBefore);
 
+// DS-1151: the merge driver's owner write names the promotion PR it read, and is refused once the
+// record is reset or replaced, so a late clear never recreates a promotion the pass would not reopen.
+r = cli('queue.mjs', ['--batch', 'X-5', 'set-batch', '--if-promotion-pr', '42', 'promotion.owner={"pr":42,"owner":"driver"}']);
+t('DS-1151 an owner write for the PR the batch holds is written', r.code === 0 && readQ('X-5').promotion?.owner?.owner === 'driver', true);
+r = cli('queue.mjs', ['--batch', 'X-5', 'set-batch', '--if-promotion-pr', '41', 'promotion.owner=null']);
+t('DS-1151 one for another PR is refused, naming both', r.code !== 0 && r.out.includes('PR 42 now, not 41') && readQ('X-5').promotion?.owner?.owner === 'driver', true);
+cli('queue.mjs', ['--batch', 'X-5', 'set-batch', 'promotion=null']);
+r = cli('queue.mjs', ['--batch', 'X-5', 'set-batch', '--if-promotion-pr', '42', 'promotion.owner=null']);
+t('DS-1151 one landing after the promotion was reset is refused, and no record is recreated', r.code !== 0 && readQ('X-5').promotion === null, true);
+cli('queue.mjs', ['--batch', 'X-5', 'set-batch', 'promotion.pr=42']);
+
 // AC7: plain tickets with no epic: Stage 0's init takes the standing slot as before, and X-5 is left alone.
 const x5Before = readFileSync(namedQ('X-5'), 'utf8');
 r = cli('queue.mjs', ['init', 'plain-1']);

@@ -722,6 +722,8 @@ export function repoPlacement(repository, root = deskConfigRoot()) {
   try { own = configValue('gh-repo'); } catch { /* no config here: the remote decides */ }
   const repos = configuredRepos(root);
   if (names(self.ownerRepo) || names(own) || repos.some((r) => r.slug === self.slug && names(r.ghRepo))) return null;
+  // A hit naming this repo is no configured one, so it may carry no ghRepo or config.
+  /** @type {{ slug: string, ghRepo?: string, config?: string }[]} */
   let hits = repos.filter((r) => r.slug !== self.slug && names(r.ghRepo));
   let otherName = false;
   if (!hits.length) {
@@ -1324,8 +1326,14 @@ const rowDefault = (id) => ROWS.find((e) => e.id === id).default;
 // The §3b spend guards, each read by parseBudget (config-schema.mjs).
 export const workerBudget = () => parseBudget(resolve({ env: 'AUTOPILOT_BUDGET_USD', id: 'worker-budget', fallback: rowDefault('worker-budget') }), 'the per-worker budget');
 export const BATCH_BUDGET_LABEL = 'the batch budget';
-export const batchBudgetRaw = () => resolve({ env: 'AUTOPILOT_BATCH_BUDGET_USD', id: 'batch-budget', fallback: rowDefault('batch-budget') });
+// $AUTOPILOT_BATCH_BUDGET_USD, else config §3b (`slug`'s repo's where given, else this repo's), else the default.
+export const batchBudgetRaw = (slug = null) => (slug == null
+  ? resolve({ env: 'AUTOPILOT_BATCH_BUDGET_USD', id: 'batch-budget', fallback: rowDefault('batch-budget') })
+  : resolve({ env: 'AUTOPILOT_BATCH_BUDGET_USD', fallback: () => repoConfigValue(slug, 'batch-budget') ?? rowDefault('batch-budget') }));
 export const batchBudget = () => parseBudget(batchBudgetRaw(), BATCH_BUDGET_LABEL);
+// The budget a batch runs under, as the pass weighs it: {raw, label}, its queue's `budget_usd`, else `raw()`.
+export const batchBudgetOf = (queue, raw = batchBudgetRaw) => (queue?.budget_usd != null
+  ? { raw: queue.budget_usd, label: "the queue's budget_usd" } : { raw: raw(), label: BATCH_BUDGET_LABEL });
 
 // §3b Worker models, Worker location and Phase 0 levers, each read by its grammar in config-schema.mjs.
 export const workerModels = () => parseWorkerModels(resolve({ id: 'worker-models', fallback: rowDefault('worker-models') }));
@@ -4217,7 +4225,9 @@ if (isMain) {
         if (sub === 'detect') {
           for (const k of M.HARDWARE_KEYS) console.log(`${k.padEnd(18)} ${hw[k]}`);
           if (!profile) { console.log(`\nno profile at ${path}: desk-env machine propose shows the sizes it would write`); break; }
-          const problems = M.profileProblems(profile);
+          let olderWaiters = [];
+          try { olderWaiters = (await import('./leases.mjs')).olderWaiters({ dir: lockDir(), psRows }); } catch { /* unread: none named */ }
+          const problems = M.profileProblems(profile, { olderWaiters });
           if (problems.length) console.log(`\nrows in ${path} it cannot read (desk-env machine set <key>=<value> rewrites one):`);
           for (const p of problems) console.log(`  ${p}`);
           // Listed before the no-sizes stop: `machine set` can start a profile holding only an override.
@@ -4452,7 +4462,7 @@ if (isMain) {
         break;
       }
       case 'lease':
-        process.exit((await import('./leases.mjs')).leaseCli(args, { env: { machineValue, testLockSlots, lightLockSlots, psRows } }));
+        process.exit((await import('./leases.mjs')).leaseCli(args, { env: { machineValue, testLockSlots, lightLockSlots, psRows, lockDir } }));
       case 'preview-slot': {
         // preview-slot [--wait <seconds>] <label>: take the preview-build slot before a push, waiting
         // for the build in flight (default PREVIEW_WAIT_S). Exit 0 taken or nothing to take, 3 refused, 75
