@@ -578,6 +578,7 @@ export function heldText(hold) {
 //   lockQueue     keys the test-lock queue held
 //   collisions    keys held on a file's budget beside a running ticket (the report's held-back line)
 //   cloud         keys placed in the cloud whose cloud starts were full or shut off this pass
+//   soft          the spawn loop stopped at the pass's soft deadline (pass/soft-deadline.mjs)
 //   slotted       keys the spawn loop refused a local slot, deferred retries included
 //   slotsStarted  false where some of those slots went to starts that never came up
 //   said          the pass's report lines (report.waiting, report.waits, report.stalled)
@@ -590,7 +591,8 @@ export function whyIdle(s) {
   const n = s.unspawned.length;
   const lead = `why idle: ${n} eligible ticket(s) spawned nothing`;
   const whole = (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
-    ?? (s.usage ? 'the usage limit was met this pass' : s.mem ? 'a local start was refused its memory share, so no other local ticket started' : null);
+    ?? (s.usage ? 'the usage limit was met this pass' : s.mem ? 'a local start was refused its memory share, so no other local ticket started'
+      : s.soft ? 'the pass was past its soft deadline, so it started none; the next pass does' : null);
   if (whole) return { line: `${lead} — ${whole}`, unexplained: [] };
   const groups = new Map();
   const add = (why, key) => groups.set(why, [...(groups.get(why) ?? []), key]);
