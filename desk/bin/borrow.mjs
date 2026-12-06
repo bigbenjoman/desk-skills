@@ -99,7 +99,7 @@ export const beatFile = (stateDir, queuePath) => join(stateDir, 'orchestrators',
 // (loopTick's { at, from }, written as `tick` and `tick_pass`, the loop pass that recorded it), so a
 // pass run by hand leaves `next` unset and the loop still reads armed. Advisory: a failed write is
 // ignored.
-export function writeBeat(stateDir, queuePath, { batch = null, next = null, pass = Date.now(), now = Date.now(), loop = null, tick = null } = {}) {
+export function writeBeat(stateDir, queuePath, { batch = null, next = null, pass = Date.now(), now = Date.now(), loop = null, tick = null, until = null } = {}) {
   const session = process.env.CLAUDE_CODE_SESSION_ID || null;
   const iso = (t) => (t == null ? null : new Date(t).toISOString());
   try {
@@ -107,6 +107,7 @@ export function writeBeat(stateDir, queuePath, { batch = null, next = null, pass
     writeFileSync(beatFile(stateDir, queuePath), JSON.stringify({
       queue: queuePath, batch, pid: process.pid, at: iso(now), pass: iso(pass), ...(next == null ? {} : { next: iso(next) }),
       ...(next == null && tick != null ? { tick: iso(tick.at), tick_pass: iso(tick.from) } : {}), ...(session ? { session } : {}), ...(loop ? { loop } : {}),
+      ...(until == null ? {} : { until: iso(until) }),
     }));
   } catch { /* advisory */ }
 }
@@ -152,7 +153,7 @@ export function parseNext(word, now = Date.now()) {
 // The newest heartbeat on `queuePath`: pass.mjs (and a supervisor's idle tick) writes one per queue
 // file into the state directory, so only that queue's count. `next` is the pass or tick planned after,
 // where one was recorded; `pass` is when the last pass ran (`at` for a beat that does not say).
-//   -> { at, next, pass, tick, tickPass } in epoch ms (each but at null when none), with `session` the
+//   -> { at, next, pass, tick, tickPass, until } in epoch ms (each but at null when none), with `session` the
 //      Claude Code session it was written in and `loop` the session whose /loop runs the batch (each
 //      null with none), or null with no heartbeat
 export function lastBeat(stateDir, queuePath) {
@@ -166,9 +167,11 @@ export function lastBeat(stateDir, queuePath) {
       const tick = hb.tick == null ? NaN : Date.parse(hb.tick);
       const tickPass = hb.tick_pass == null ? NaN : Date.parse(hb.tick_pass);
       const pass = 'pass' in hb ? Date.parse(hb.pass ?? '') : at;
+      const until = hb.until == null ? NaN : Date.parse(hb.until);
       if (hb.queue === queuePath && Number.isFinite(at) && (last == null || at > last.at)) {
         last = { at, next: Number.isFinite(next) ? next : null, pass: Number.isFinite(pass) ? pass : null, session: typeof hb.session === 'string' ? hb.session : null,
-          loop: typeof hb.loop === 'string' ? hb.loop : null, tick: Number.isFinite(tick) ? tick : null, tickPass: Number.isFinite(tickPass) ? tickPass : null };
+          loop: typeof hb.loop === 'string' ? hb.loop : null, tick: Number.isFinite(tick) ? tick : null, tickPass: Number.isFinite(tickPass) ? tickPass : null,
+          until: Number.isFinite(until) ? until : null };
       }
     } catch { /* a torn heartbeat is no heartbeat */ }
   }
@@ -177,8 +180,11 @@ export function lastBeat(stateDir, queuePath) {
 
 // A batch is live while its last pass is fresher than LIVE_MS, or while the next pass it recorded (or
 // the loop's tick a pass run by hand carried) is not yet PASS_GRACE_MS overdue: an orchestrator waiting
-// longer than LIVE_MS between passes has not gone. stoppedAt is when a beat stops reading live (epoch ms).
-export const stoppedAt = (beat) => Math.max(beat.at + LIVE_MS, dueTick(beat) != null ? dueTick(beat) + PASS_GRACE_MS : -Infinity);
+// longer than LIVE_MS between passes has not gone. A pass the supervisor gives a hard limit records when
+// it is killed at (`until`), and reads live until then however long past LIVE_MS it runs.
+// stoppedAt is when a beat stops reading live (epoch ms).
+export const stoppedAt = (beat) => Math.max(beat.at + LIVE_MS, dueTick(beat) != null ? dueTick(beat) + PASS_GRACE_MS : -Infinity,
+  Number.isFinite(beat.until) ? beat.until : -Infinity);
 export const liveBeat = (beat, now = Date.now()) => beat != null && now < stoppedAt(beat);
 // Whether queue `q`'s last pass found the batch idle (pass.mjs `idle_at`): a session ends its loop then,
 // though that pass's beat still reads live for LIVE_MS.
