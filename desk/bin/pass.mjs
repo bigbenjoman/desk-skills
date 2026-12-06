@@ -787,6 +787,11 @@ import {
   runSteps,
 } from './pass/run-phase.mjs';
 import {
+  CLOSE_GRANT,
+  CLOSE_SUPERSEDED,
+  settleModes,
+} from './pass/settle.mjs';
+import {
   FRESH_LOG_MS,
   FROM_ZERO,
   LIMIT_GRACE_MS,
@@ -3038,7 +3043,7 @@ function mergedPrList() {
 // without them, and reviewsUnread says so.
 function openPrList() {
   return (openPrList.read ??= memo())('open', () => {
-    const fields = 'number,title,url,headRefName,baseRefName,body,createdAt,author,isCrossRepository';
+    const fields = 'number,title,url,headRefName,headRefOid,baseRefName,body,createdAt,author,isCrossRepository';
     const read = (json) => {
       for (let limit = 500; ; limit *= 2) {
         const out = readOrThrow('gh pr list --state open', 'gh',
@@ -3207,7 +3212,8 @@ runClears(false);
 // The decision is pass/reconcile.mjs decideReconcile: the typed waits code settles each pass, under
 // config §3b "Reconcile typed waits" and a row per rule. Its reads and verbs are the handlers below.
 // What it remembers is <state>/reconcile.json, and every line it says is logged in reconcile.jsonl.
-const RECONCILE_MODES = ruleModes((id) => E.configValue(id));
+// The settle verbs (pass/settle.mjs) run in this step too, each under its own §3b row.
+const RECONCILE_MODES = { ...ruleModes((id) => E.configValue(id)), ...settleModes((id) => E.configValue(id)) };
 // §4 Ticket key pattern as a regex source, null where the row is none, TODO or blank: it is then no pattern.
 const ticketPatternRow = () => { const v = String(E.configValue('ticket-pattern') ?? '').trim(); return !v || E.isNone(v) || /^todo\b/i.test(v) ? null : v; };
 // The standing line of each failed ticket the step retries or has raised, said in place of the pass's
@@ -3255,6 +3261,7 @@ const RECONCILE_VERBS = {
   requeue: (a) => { const r = qRun(['requeue', a.key]); return r.ok ? null : r.out; },
   // The item is the ticket's standing line (reconcileFailed): raising it only records it.
   raise: () => null,
+  close: (a) => { const r = shOut('gh', ['pr', 'close', String(a.pr), '--repo', GH_REPO, '--comment', a.comment]); return r.ok ? null : r.out; },
 };
 if (anyRule(RECONCILE_MODES)) {
   const file = join(STATE, 'reconcile.json');
@@ -3266,8 +3273,14 @@ if (anyRule(RECONCILE_MODES)) {
       const { tickets } = queue();
       let ledger = null;
       try { ledger = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none kept yet */ }
+      // The open PRs a superseded close may act on: only read while that verb is not off. Unread, none.
+      let prs = [];
+      if (RECONCILE_MODES[CLOSE_SUPERSEDED] !== 'off') {
+        try { prs = openPrList().prs.filter((p) => p.baseRefName === DEFAULT_BRANCH && !p.isCrossRepository); } catch { prs = []; }
+      }
       return { tickets, triage: Object.fromEntries(Object.keys(tickets).map((k) => [k, triageRec(k)])), modes: RECONCILE_MODES, ledger, passAt: PASS_AT,
         base: DEFAULT_BRANCH, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(),
+        prs, handle: conflictHandle, repo: GH_REPO, closeGrant: E.permission(CLOSE_GRANT),
         trackerKeys: new Set(Object.keys(tickets).filter((k) => { const x = E.ticketKind(k); return onJira && x.ok && x.kind === 'tracker'; })) };
     },
     decide: decideReconcile,
@@ -3281,6 +3294,8 @@ if (anyRule(RECONCILE_MODES)) {
         } catch (e) { return { error: e.message }; }
       },
       tracker: (a) => { if (!onJira) return null; try { return clearsRead.ticket(a.key); } catch { return null; } },
+      'pr-state': (a) => { try { const v = clearsRead.pr(Number(a.pr)); return v?.state ? { state: String(v.state).toUpperCase(), mergedAt: v.mergedAt || null } : null; } catch { return null; } },
+      wait: (a) => { sayWait(a.cause, a.line); },
       evidence: (a, s) => {
         const t = s.tickets[a.key];
         const head = t.worktree && existsSync(t.worktree) ? revParse(t.worktree, 'HEAD') : (t.branch && revParse(MAIN, `refs/heads/${t.branch}`)) || 'none';
@@ -9483,6 +9498,8 @@ runSteps({
       return readVerdict(fb.payload, { handle: conflictHandle, clean: E.configValue('clean-verdict'), carry });
     },
     ready: readyPr,
+    unready: (a) => shOut('gh', ['pr', 'ready', String(a.pr), '--undo', '--repo', GH_REPO]),
+    'set-batch': (a) => q('set-batch', ...a.fields),
     'start-try': (a) => { epicTry = startBaseTry(a.fix); },
     merger: () => spineMerger(queue()),
     'driver-running': () => E.mergeDriverHolder(STATE) != null,

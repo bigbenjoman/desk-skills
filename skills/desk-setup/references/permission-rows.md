@@ -119,7 +119,7 @@ a row changes, say which of these applies.
 | `linked-issues.mjs` | `gh-close-linked-issue` (unset reads as `no`: the issue is named as ready to close) |
 | `issue-close.mjs` | `gh-issue-close` (unset reads as `no`: the issue is named as ready to close) |
 | `merged-branch.mjs` | `branch-delete` (`merged` or `yes` deletes a merged ticket's branches that hold nothing the base lacks; `ask` names each with its command; unset reads as `no`) |
-| `pass.mjs` | `autopilot-workers`, `pr-images`, `ci-rerun` (a draft's cancelled or timed-out runs), `batch-base-push` (unset is `ask`), `accept-review-gaps` (unset is `no`); through `maintenance.mjs`, `machine-reboot` (unset is `ask`); through `desk-findings.mjs`, `desk-file-findings` |
+| `pass.mjs` | `autopilot-workers`, `pr-images`, `ci-rerun` (a draft's cancelled or timed-out runs), `batch-base-push` (unset is `ask`), `accept-review-gaps` (unset is `no`), `pr-close-superseded` (unset is `no`); through `maintenance.mjs`, `machine-reboot` (unset is `ask`); through `desk-findings.mjs`, `desk-file-findings` |
 | `desk-findings.mjs` (from the pass and the supervisor's idle tick) | `desk-file-findings` (unset reads as `no`: findings are logged, nothing is filed) |
 | `triage.sh` | `autopilot-workers` (`yes` or `ask`: triage is read-only and foreground) |
 | `spawn-worker.sh` | `autopilot-workers`, `codex-review` |
@@ -204,6 +204,7 @@ rows). `investigator-run` is read by the Sentry watcher once it ships.
 | Key | Recommended | Unlocks | Exposes | Other options | Rules |
 |---|---|---|---|---|---|
 | `pr-update-branch` | yes | behind-main PRs refreshed server-side before merge | a new CI run. _Reach_: any PR | ask | `Bash(gh pr update-branch *)` |
+| `pr-close-superseded` | ask (needs-you lists each superseded PR with its close command, and it stays open) | under §3b "Settle: close superseded PRs", the pass closes an open desk PR of a ticket another PR for the same ticket has since merged for, with a comment saying how to reopen it | a PR closed unmerged under your name while you are away. Only a PR into the batch's base carrying desk's body fence, opened by desk's account before the superseding PR merged, with no worker or fix try on it; each close is logged with `gh pr reopen` to undo it | yes · no (logged; nothing is closed or listed) | — (the script reads the row and runs `gh pr close` itself) |
 | `pr-conflict-unreviewed` | yes | DIRTY PRs, and PRs the merge driver holds for failing §4 Merged-tree check, fixed and re-reviewed without a round-trip | a resolution nobody else has read yet | ask | — |
 | `pr-conflict-reviewed` | ask | — | a silent resolution can revert a reviewer's merged work | yes | — |
 | `ci-rerun` | yes | a cancelled run or known flake retried, completed runs only | CI minutes; a rerun on a live run cancels it. _Reach_: any run; the skill checks it completed | ask | `Bash(gh run rerun *)` |
