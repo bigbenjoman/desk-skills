@@ -10,8 +10,9 @@
 // the PR is closed, at ask the person is given one item for it and it stays open, at no it is left.
 import { DESK_PR_FENCE } from './ticketless-prs.mjs';
 import { loginIn } from '../gate.mjs';
-import { mergedPrs } from '../queue-store.mjs';
-import { keyPattern } from '../batch-state.mjs';
+import { mergedPrs, recordedPr } from '../queue-store.mjs';
+import { HELD_PREFIX, keyPattern } from '../batch-state.mjs';
+import { repoOfPr } from './pr-status.mjs';
 
 export const RELEASE_LANDED = 'settle-release-landed';
 export const CLOSE_SUPERSEDED = 'settle-close-superseded';
@@ -35,7 +36,8 @@ const ok = { ok: true, why: null };
 const no = (why) => ({ ok: false, why });
 
 // A held ticket whose every blocker has landed on its base is released.
-//   state: { key, blockers: [{ key, landed }], base }, `landed` true, false or null where it was not read
+//   state: { key, blockers: [{ key, landed }], outside, base }, `landed` true, false or null where it was not
+//   read, `outside` the blockers held in no batch (held_outside), which queue.mjs hold refuses
 export const releaseLanded = Object.freeze({
   id: RELEASE_LANDED,
   preconditions(s) {
@@ -45,7 +47,11 @@ export const releaseLanded = Object.freeze({
     return ok;
   },
   act: () => ({ verb: 'release' }),
-  undo: (s) => `queue.mjs hold ${s.key} ${s.blockers.map((b) => b.key).join(' ')}`,
+  undo: (s) => {
+    const by = s.blockers.map((b) => b.key);
+    if (!s.outside?.length) return `queue.mjs hold ${s.key} ${by.join(' ')}`;
+    return `queue.mjs set ${s.key} state=parked held_by=${by.join('|')} held_outside=${s.outside.join('|')} park.kind=hold "park.question=${HELD_PREFIX}: blocked by ${by.join(', ')}"`;
+  },
 });
 
 // An open desk PR of a ticket whose work another PR for the same ticket has merged is closed unmerged.
@@ -85,9 +91,16 @@ export function prTicket(p, tickets) {
   return own.length === 1 ? own[0] : null;
 }
 
-// The merged PR that supersedes open PR `n` of ticket `t`: the PR it was recorded done by, else its
-// latest recorded merge, where that is another PR. Null where none is recorded.
-export function supersedingPr(t, n) {
-  const own = [t?.done_by?.pr, ...mergedPrs(t).map((m) => m.pr).reverse()].filter((x) => x != null && Number(x) !== Number(n));
+// The PR in `repo` (§0 GitHub repo) that may supersede open PR `n` of ticket `t`, whose merge the caller
+// reads: the PR it was recorded done by, else its own PR (result.pr, as a replacement shipped outside its
+// worker is recorded) where its PR status names it in this repo, else its latest kept merge, where that is
+// another PR. A merge kept with another repo's url is that repo's PR, whose number here is some other PR,
+// so it is never one. Null where none is.
+export function supersedingPr(t, n, repo) {
+  const here = repoOfPr(`https://github.com/${repo}/pull/`);
+  const current = t?.result?.pr != null ? recordedPr(t, t.result.pr) : null;
+  const kept = mergedPrs(t).filter((m) => !m.url || repoOfPr(m.url) === here).map((m) => m.pr).reverse();
+  const own = [t?.done_by?.pr, current?.url && repoOfPr(current.url) === here ? current.pr : null, ...kept]
+    .filter((x) => x != null && Number(x) !== Number(n));
   return own.length ? Number(own[0]) : null;
 }

@@ -61,6 +61,9 @@ const merged = (key) => ({ key, state: 'done', merged_at: at(-1000) });
   const outside = snap(byKey(held('AB-1', 'AB-9')), { triage: { 'AB-1': { blockers: [{ key: 'AB-9', category: 'indeterminate' }] } } });
   t('AC2 a blocker outside the batch that is not on the base holds and is named', j(run(outside).notes.map((n) => n.line)), j(['hold kept: AB-9 has not landed on main']));
   t('AC2 one outside the batch on the base releases it', verbs(run(outside, { landed: { landed: false, onBase: true, open: [] } })), j([['AB-1', 'release']]));
+  const away = run(snap(byKey(held('AB-1', 'AB-2|AB-9', { held_outside: 'AB-9' }), merged('AB-2')), { triage: outside.triage }), { landed: { landed: false, onBase: true, open: [] } });
+  t('a hold on a blocker in no batch is undone by a set, which queue.mjs hold would refuse', away.settles[0].undo,
+    `queue.mjs set AB-1 state=parked held_by=AB-2|AB-9 held_outside=AB-9 park.kind=hold "park.question=${HELD_PREFIX}: blocked by AB-2, AB-9"`);
   t('a precondition: a ticket held behind no blocker', releaseLanded.preconditions({ key: 'AB-1', blockers: [], base: 'main' }).why, 'AB-1 is held behind no blocker');
   t('a precondition: a blocker left unread', releaseLanded.preconditions({ key: 'AB-1', blockers: [{ key: 'AB-2', landed: null }], base: 'main' }).why, 'AB-2 has not landed on main (not read)');
 
@@ -70,6 +73,10 @@ const merged = (key) => ({ key, state: 'done', merged_at: at(-1000) });
   t('AC6 and says why once', j(again.notes.map((n) => n.line.replace(/ at \S+ /, ' at <t> '))), j(['hold kept: it was released behind AB-2, AB-3 at <t> and held again since, so it is not released again']));
   t('AC6 held behind other blockers, it is released', verbs(run({ ...snap(byKey(held('AB-1', 'AB-2'), merged('AB-2'))), ledger: r.ledger })), j([['AB-1', 'release']]));
   t('AC6 a refused release runs again', verbs(run({ ...s, ledger: run(s, { settle: false }).ledger })), j([['AB-1', 'release']]));
+  const later = run({ ...s, ledger: r.ledger, passAt: at(90 * 24 * 3600 * 1000) });
+  t('AC6 nor months later, after what was said has aged out', j([verbs(later), Object.keys(later.ledger.ran).length]), j(['[]', 1]));
+  t('AC6 its blockers in another order are the same state', verbs(run({ ...snap(byKey(held('AB-1', 'AB-3|AB-2'), merged('AB-2'), merged('AB-3'))), ledger: r.ledger })), '[]');
+  t('what it did is forgotten once its ticket leaves the queue', Object.keys(run({ ...snap(byKey(merged('AB-2'))), ledger: r.ledger }).ledger.ran).length, 0);
 
   const shadow = run(snap(s.tickets, { modes: modes('off', { [RELEASE_LANDED]: 'shadow' }) }));
   t('shadow: one would-do line and nothing done', j([shadow.settles.length, shadow.settles[0].shadow, shadow.settles[0].would]),
@@ -92,8 +99,13 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
   t('AC3 with a comment saying how to reopen it', r.settles[0].comment.includes('To reopen it: `gh pr reopen 10 --repo o/r`'), true);
   t('AC3 naming the PR that merged', r.settles[0].comment.startsWith(`desk is closing this PR unmerged: PR #20 for AB-1 merged at ${at(-1000)} and supersedes it.`), true);
   t('AC3 logged with how to undo it', r.settles[0].did, 'PR #10 closed unmerged: PR #20 for AB-1 merged and supersedes it (undo: gh pr reopen 10 --repo o/r)');
-  t('AC3 a recorded merge of its own supersedes it too', supersedingPr({ merged_pr: [{ pr: 7 }, 8] }, 10), 8);
-  t('AC3 the open PR is never its own superseder', supersedingPr({ merged_pr: [10] }, 10), null);
+  t('AC3 a recorded merge of its own supersedes it too', supersedingPr({ merged_pr: [{ pr: 7 }, 8] }, 10, 'o/r'), 8);
+  t('AC3 the open PR is never its own superseder', supersedingPr({ merged_pr: [10] }, 10, 'o/r'), null);
+  t('AC3 nor is a merge kept from another repo, whose number here is another PR', supersedingPr({ merged_pr: [8, { pr: 9, url: 'https://github.com/x/y/pull/9' }] }, 10, 'o/r'), 8);
+  t('AC3 a merge kept with this repo\'s url counts', supersedingPr({ merged_pr: [{ pr: 9, url: 'https://github.com/O/r/pull/9' }] }, 10, 'o/r'), 9);
+  const shipped = { result: { pr: 12 }, pr_status: { pr: 12, url: 'https://github.com/o/r/pull/12', state: 'MERGED' } };
+  t('AC3 a replacement shipped outside its worker (its own result.pr) supersedes it', supersedingPr(shipped, 10, 'o/r'), 12);
+  t('AC3 but not where its status names another repo', supersedingPr({ ...shipped, pr_status: { ...shipped.pr_status, url: 'https://github.com/x/y/pull/12' } }, 10, 'o/r'), null);
 
   // AC4
   const ask = run({ ...s, closeGrant: 'ask' });
@@ -131,6 +143,7 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
   const again = run({ ...s, ledger: r.ledger, passAt: at(60000) });
   t('AC6 closed once at this head, it is not closed again (reopened by a person)', j([again.settles.length, again.reads.length]), j([0, 0]));
   t('AC6 a new head is another state', verbs(run({ ...s, prs: [pr(10, { headRefOid: 'b'.repeat(40) })], ledger: r.ledger })), j([['AB-1', 'close']]));
+  t('AC6 a reopened PR is not closed again months later', run({ ...s, ledger: r.ledger, passAt: at(90 * 24 * 3600 * 1000) }).settles.length, 0);
 
   const shadow = run({ ...s, modes: modes('off', { [CLOSE_SUPERSEDED]: 'shadow' }), closeGrant: 'ask' });
   t('shadow: one would-do line, whatever §3 says, and nothing raised', j([shadow.settles.length, shadow.settles[0].shadow, shadow.waits.length]), j([1, true, 0]));
