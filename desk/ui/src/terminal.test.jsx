@@ -124,6 +124,15 @@ describe('a skill in a terminal inside Desk', () => {
     await waitFor(() => expect(document.querySelector('[data-start-sheet]')).toBeTruthy());
   });
 
+  it('a stream the server refuses shows the terminal as disconnected, with Reconnect', async () => {
+    await panel({ get: api({ terminals: { available: true, items: [RUNNING] } }) });
+    await waitFor(() => expect(streams).toHaveLength(1));
+    act(() => { streams[0].readyState = 2; streams[0].onerror(); });
+    expect(document.querySelector('[data-lost]')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(streams).toHaveLength(2));
+  });
+
   it('AC4 with terminals unavailable, Desk is not offered for the skill and Terminal is', async () => {
     const get = api({ terminals: { available: false, items: [] } });
     await panel({ get, kind: 'session' });

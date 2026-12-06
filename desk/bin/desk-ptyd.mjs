@@ -78,17 +78,22 @@ export function knownSessions() {
   }
   return ids;
 }
-// The folders a terminal may run in: each configured repo's checkout, or a folder in its worktrees one.
-function allowedCwd(dir) {
+// The configured repo whose checkout `dir` is, or whose worktrees folder holds it. -> { slug, dir } with
+// `dir` resolved, or null.
+export function repoOfDir(dir) {
   const r = real(dir);
-  if (!r || !isDir(r)) return null;
+  if (!r) return null;
   for (const { slug } of E.configuredRepos()) {
     const d = E.repoDirs(slug);
     const root = d.root && real(d.root), trees = d.worktrees && real(d.worktrees);
-    if (root && r === root) return r;
-    if (trees && r.startsWith(`${trees}${sep}`)) return r;
+    if ((root && r === root) || (trees && r.startsWith(`${trees}${sep}`))) return { slug, dir: r };
   }
   return null;
+}
+// The folders a terminal may run in: each configured repo's checkout, or a folder in its worktrees one.
+function allowedCwd(dir) {
+  const at = repoOfDir(dir);
+  return at && isDir(at.dir) ? at.dir : null;
 }
 const skillInstalled = (name) => [join(E.HOME, '.claude', 'skills', name, 'SKILL.md'), join(E.HOME, '.agents', 'skills', name, 'SKILL.md')].some((f) => existsSync(f));
 

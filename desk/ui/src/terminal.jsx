@@ -52,12 +52,12 @@ export function useTerminals(get, again = 0) {
   }, [get, again]);
   return s;
 }
-// The running terminal a skill opened about `ticket`, newest first, or null.
-export const liveTerminal = (items, ticket) => (ticket ? items.filter((t) => t.ticket === ticket && t.state === 'running')
+// The running terminal a skill opened about `ticket` in repo `slug`, newest first, or null.
+export const liveTerminal = (items, slug, ticket) => (ticket ? items.filter((t) => t.repo === slug && t.ticket === ticket && t.state === 'running')
   .sort((a, b) => Date.parse(b.startedAt ?? 0) - Date.parse(a.startedAt ?? 0))[0] ?? null : null);
 export const terminalTitle = (t) => [t.ticket, t.skill && `/${t.skill}`].filter(Boolean).join(' · ') || 'Terminal';
 
-const LOST = "Desk's server restarted, so this view lost the live connection. The terminal itself may still be running.";
+const LOST = "This view lost its live connection to the terminal. The terminal itself may still be running.";
 const GONE = "Desk's terminal service stopped, so this terminal ended with it.";
 
 // One terminal. `onClose` closes the panel and leaves the terminal running; `onAgain` starts the skill afresh.
@@ -78,7 +78,7 @@ export function TerminalPanel({ t, get, onClose = null, onAgain = null, Events =
   }, [get, t.id]);
 
   useEffect(() => {
-    let live = true, es = null, ro = null, timer = null, tm = null, sent = Promise.resolve(), size = null;
+    let live = true, ended = false, es = null, ro = null, timer = null, tm = null, sent = Promise.resolve(), size = null;
     setLost(false); setGone(false);
     (async () => {
       tm = await open(box.current);
@@ -111,8 +111,9 @@ export function TerminalPanel({ t, get, onClose = null, onAgain = null, Events =
         });
         es.addEventListener('data', (m) => { const d = parse(m.data); if (d?.data) tm.write(bytes(d.data)); });
         es.addEventListener('exit', (m) => { const d = parse(m.data); setState('exited'); setCode(d?.code ?? null); });
-        es.addEventListener('gone', () => { es.close(); if (live) setGone(true); });
-        es.onerror = () => { if (!live || es.readyState === 2) return; es.close(); setLost(true); };
+        es.addEventListener('gone', () => { ended = true; es.close(); if (live) setGone(true); });
+        // A dropped stream, or one the server refused (it is then already closed), loses the view.
+        es.onerror = () => { if (!live || ended) return; ended = true; es.close(); setLost(true); };
       }
       tm.focus();
     })();

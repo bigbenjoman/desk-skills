@@ -11,22 +11,26 @@ const TIMEOUT_MS = 10 * 1000;
 export function makeTerminals({ socket, log = (l) => console.error(l) } = {}) {
   let sock = null, ready = null, buf = '', next = 1;
   const pending = new Map(); // re -> { resolve, timer }
-  const watchers = new Map(); // terminal id -> Set of onEvent, one per viewer
+  const watchers = new Map(); // terminal id -> Map of onEvent -> { held }, one per viewer
 
   const unavailable = (message = 'Desk\'s terminals are unavailable: the pty daemon is not running.') => ({ ok: false, error: { code: 'unavailable', message } });
   function drop() {
     sock = null; ready = null; buf = '';
     for (const [re, p] of pending) { clearTimeout(p.timer); pending.delete(re); p.resolve(unavailable('The pty daemon closed the connection.')); }
-    for (const [id, set] of watchers) { watchers.delete(id); for (const on of set) try { on({ ev: 'gone', id }); } catch { /* the watcher's own */ } }
+    for (const [id, set] of watchers) { watchers.delete(id); for (const on of set.keys()) try { on({ ev: 'gone', id }); } catch { /* the watcher's own */ } }
   }
   function onLine(line) {
     let m;
     try { m = JSON.parse(line); } catch { return; }
-    if (m?.ev) { for (const on of watchers.get(m.id) ?? []) try { on(m); } catch (e) { log(`desk-ui: terminals: ${e.message}`); } return; }
+    if (m?.ev) {
+      for (const [on, w] of watchers.get(m.id) ?? []) if (!w.held) try { on(m); } catch (e) { log(`desk-ui: terminals: ${e.message}`); }
+      return;
+    }
     const p = pending.get(m?.re);
     if (!p) return;
     pending.delete(m.re); clearTimeout(p.timer);
     const { re: _re, ...rest } = m;
+    p.answered?.();
     p.resolve(rest);
   }
   function connected() {
@@ -45,13 +49,14 @@ export function makeTerminals({ socket, log = (l) => console.error(l) } = {}) {
     return ready;
   }
   // One request to the daemon: -> its answer ({ ok, ... }), never a throw.
-  async function request(op, body = {}) {
+  // `answered` runs as the answer's line is read, before any line after it.
+  async function request(op, body = {}, answered = null) {
     if (!(await connected()) || !sock) return unavailable();
     const re = next++;
     return new Promise((resolve) => {
       const timer = setTimeout(() => { pending.delete(re); resolve(unavailable('The pty daemon did not answer.')); }, TIMEOUT_MS);
       timer.unref();
-      pending.set(re, { resolve, timer });
+      pending.set(re, { resolve, timer, answered });
       sock.write(`${JSON.stringify({ ...body, re, op })}\n`);
     });
   }
@@ -60,12 +65,14 @@ export function makeTerminals({ socket, log = (l) => console.error(l) } = {}) {
   // `onEvent` gets { ev: 'data', id, data (base64) }, { ev: 'exit', id, code, signal }, or { ev: 'gone', id } when the daemon goes.
   // The watcher is set before the request: the daemon's first output can arrive in the same read as
   // its answer, and is handed on before the answer's promise settles. Each viewer attaches on its own
-  // and gets its own scrollback; one connection carries them all.
+  // and gets its own scrollback; one connection carries them all, so while another viewer watches, the
+  // events read before this viewer's answer are already in its scrollback: it is held until then.
   async function attach(id, onEvent) {
-    const set = watchers.get(id) ?? new Set();
-    set.add(onEvent);
+    const set = watchers.get(id) ?? new Map();
+    const w = { held: true };
+    set.set(onEvent, w);
     watchers.set(id, set);
-    const r = await request('attach', { id });
+    const r = await request('attach', { id }, () => { w.held = false; });
     if (!r.ok) forget(id, onEvent);
     return r;
   }

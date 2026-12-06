@@ -183,7 +183,7 @@
 //   GET /api/terminals   { available, items: [{ id, skill, ticket, repo, cwd, state, code, startedAt }] }
 //   POST /api/terminals {repo, skill, ticket?, login?, cols?, rows?, place?}   openSkill: 201 { id, sessionId,
 //        pid, cwd, subscription }, or with place `terminal` { command } once Terminal opened it there
-//   POST /api/terminals/<id>/stdin {data}   keystrokes, as text; /resize {cols, rows}   both 202
+//   POST /api/terminals/<id>/stdin {data}   keystrokes, as text; /resize {cols, rows}; /kill {}   all 202
 //   GET /api/events?terminal=<id>   its output as a stream, under /api/events' guard: `backfill`
 //        ({ scrollback, state, code }), then `data` ({ data }, base64), `exit` and `gone`
 import { createServer } from 'node:http';
@@ -207,7 +207,7 @@ import * as S from './desk-ui-settings.mjs';
 import { makeWorkerStreams, resultBody, roundEvents } from './desk-ui-worker.mjs';
 import { priorityOf } from './candidates.mjs';
 import { makeTerminals } from './desk-ui-terminals.mjs';
-import { socketPath as ptydSocket } from './desk-ptyd.mjs';
+import { repoOfDir, socketPath as ptydSocket } from './desk-ptyd.mjs';
 import { AGENTS, forwardOnMain, gitIn, oldCode, readInstalled, runningVersion } from './installed.mjs';
 import { claudeAccount, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
@@ -480,7 +480,7 @@ const MAX_STDIN = 16_000;
 const MAX_STDIN_BODY = 128 * 1024;
 // openSkill's refusal codes (its own checks, chooseLogin's and the daemon's) as HTTP statuses.
 const OPEN_STATUS = { place: 400, skill: 400, ticket: 400, login: 400, repo: 400, argv: 400, cwd: 400, env: 400,
-  checkout: 409, running: 409, subscription: 409, usage_limit: 429, limit: 429, unavailable: 503, claude: 503 };
+  checkout: 409, running: 409, busy: 409, subscription: 409, usage_limit: 429, limit: 429, unavailable: 503, claude: 503 };
 const TERMINAL_STATUS = { not_found: 404, exited: 409, data: 400, unavailable: 503 };
 const EMAIL = /^[^\s@`]{1,128}@[^\s@`]{1,128}\.[^\s@`]{1,63}$/;
 const MAX_MESSAGE = 16000;
@@ -1357,6 +1357,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (batches.some((b) => b.q?.tickets?.[ticket]?.state === 'running')) return no('running', `A worker is running ${ticket} in its worktree, so nothing opened: wait for it to finish.`);
       const rec = batches.map((b) => b.q?.tickets?.[ticket]).find(Boolean);
       cwd = claimWorktree({ ...rec, key: ticket }, E.repoDirs(slug).worktrees) ?? root;
+      // The Start sheet offers no copy for a skill (startPlan's `copy`), so a worktree in use refuses it.
+      if (cwd !== root && (broker.inFolder(cwd) || claimHeld(cwd))) return no('busy', `${ticket}'s worktree is in use by a conversation or a worker starting, so nothing opened. Try again once it is free.`);
     }
     const chosen = chooseLogin(Q, all, slug, main.repo, other, 'terminal');
     if (chosen.refuse) return no(chosen.refuse[1], chosen.refuse[2]);
@@ -1374,20 +1376,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return r.ok ? { ...r, cwd: tilde(cwd), subscription: chosen.email } : r;
   }
 
-  // The configured repo whose checkout or worktrees folder holds `dir`, by slug, or null.
-  function repoOfDir(dir) {
-    const real = (p) => { try { return realpathSync(p); } catch { return null; } };
-    for (const { slug } of E.configuredRepos()) {
-      const d = E.repoDirs(slug);
-      const root = d.root && real(d.root), trees = d.worktrees && real(d.worktrees);
-      if ((root && dir === root) || (trees && dir.startsWith(`${trees}${sep}`))) return slug;
-    }
-    return null;
-  }
   // A terminal as GET /api/terminals lists it: the skill and ticket its prompt names (none for a resume).
   function terminalItem(t) {
     const m = /^\/(desk-[a-z][a-z0-9-]*)(?: (\S+))?/.exec(t.argv?.at(-1) ?? '');
-    return { id: t.id, skill: m?.[1] ?? null, ticket: m?.[2] && KEY.test(m[2]) ? m[2] : null, repo: repoOfDir(t.cwd),
+    return { id: t.id, skill: m?.[1] ?? null, ticket: m?.[2] && KEY.test(m[2]) ? m[2] : null, repo: repoOfDir(t.cwd)?.slug ?? null,
       cwd: tilde(t.cwd), state: t.state, code: t.code ?? null, startedAt: t.startedAt };
   }
   // GET /api/terminals: { available, items }, available false (and no items) while no daemon answers.
@@ -1407,13 +1399,16 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const { ok: _ok, ...out } = r;
     return send(res, 201, out);
   }
-  // POST /api/terminals/<id>/stdin {data} and /resize {cols, rows}.
+  // POST /api/terminals/<id>/stdin {data}, /resize {cols, rows}, and /kill {}, the Start sheet's Cancel start.
   async function terminalRoute(req, res, method, id, sub, query) {
     if (!TERMINAL_ID.test(id)) return refuse(res, 404, 'not_found', 'No such terminal.');
-    if (sub !== 'stdin' && sub !== 'resize') return refuse(res, 404, 'not_found', 'No such route.');
+    if (sub !== 'stdin' && sub !== 'resize' && sub !== 'kill') return refuse(res, 404, 'not_found', 'No such route.');
     if (method !== 'POST') return refuse(res, 405, 'method', 'POST only.');
     let r;
-    if (sub === 'stdin') {
+    if (sub === 'kill') {
+      if (!(await jsonOnly(req, res, query, new Set()))) return undefined;
+      r = await terminals.kill(id);
+    } else if (sub === 'stdin') {
       const body = await jsonOnly(req, res, query, new Set(['data']), MAX_STDIN_BODY);
       if (!body) return undefined;
       if (typeof body.data !== 'string' || !body.data || body.data.length > MAX_STDIN) return refuse(res, 400, 'data', `data is text of 1 to ${MAX_STDIN} characters.`);
