@@ -210,7 +210,9 @@ export function* decideBaseSync(s) {
     // it holds, until that login's reset, days off for a weekly limit. The try ends instead, spending
     // none (base-fix.mjs countedTry), and a new one starts on the login new work starts on: for a merge
     // try at the next conflict this pass meets, and for an epic PR review or promotion check try at the
-    // same head, which the ended try does not count as tried.
+    // same head, which the ended try does not count as tried. One whose limit lifted is resumed there
+    // instead (resumeBaseFix), and a resume that login refuses again, at that limit or another its log
+    // does not name, ends the try the same way in the same pass (pass/start-basefix.mjs).
     const from = awaitsLift || paused ? yield { type: 'fix-login', login: bf.login } : null;
     const up = awaitsLift && (yield { type: 'lifted', limit: atLimit, login: from });
     const movedOff = awaitsLift && !up && !!s.repoLogin && !!from && !sameLogin(s.repoLogin, from);
