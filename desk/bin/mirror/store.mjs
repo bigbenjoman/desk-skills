@@ -6,12 +6,23 @@
 //                                  rewritten every cycle (its heartbeat)
 //   <root>/buckets.json            { <resource>: { limit, remaining, reset, at, resume_at } } from the
 //                                  rate-limit headers of the mirror's own answers, the gh login's under
-//                                  the resource's name and an App installation's as <resource>@<owner>
+//                                  the resource's name and an App installation's as <resource>@<owner>:
+//                                  its gate on its reads
+//   <root>/budget.json             the machine's budget per token identity, which every process reads
+//                                  (gh-budget.mjs, which owns it and its log)
 //   <root>/app.json                { at, available, why, repos: { <owner/name>: { via: 'app', installation }
 //                                    | { via: 'login', why } } }: who the last cycle read each repo as
 //   <root>/app-tokens.json         the App's installation tokens, mode 0600 (app-token.mjs)
-//   <root>/<slug>/repo.json        { repo, etag, list_at, list_status, snapshot_at, snapshot_cost,
-//                                    snapshot_calls, running, synced_at }
+//   <root>/<slug>/repo.json        { repo, etag, list_at, list_status, list_pending, snapshot_at,
+//                                    snapshot_cost, snapshot_calls, running, synced_at, page,
+//                                    page_successes, snapshot_failures, snapshot_failed_since,
+//                                    snapshot_error, backoff_ms, backoff_until }: list_pending while a
+//                                  changed list has not been snapshotted; `page` the snapshot's page size
+//                                  where a 5xx or a timeout cut it (mirror.mjs MIN_PAGE), and
+//                                  page_successes the snapshots in a row it has answered since (mirror.mjs
+//                                  PAGE_GROW_AFTER); the snapshot_failures and
+//                                  backoff_* fields while its snapshot is failing (snapshotBackoffMs),
+//                                  gone on the first success
 //   <root>/<slug>/prs.json         { at, prs: { <n>: { value, fetched_at, source, fingerprint } } }
 //   <root>/<slug>/closed.json      { prs: { <n>: { value, fetched_at, source, fingerprint } } }: PRs fetched
 //                                  on request that are closed or merged (value null: GitHub has no such PR)
@@ -35,9 +46,20 @@ export const CYCLE_MS = 60 * 1000;
 export const SNAPSHOT_IDLE_MS = 5 * 60 * 1000;
 // A stored PR older than this, or one the daemon has not reconciled since it started, reads as stale.
 export const STALE_MS = 3 * CYCLE_MS;
+// After a repo's snapshot fails n times in a row, the next is not tried for 2^n minutes, up to 30.
+const SNAPSHOT_BACKOFF_MAX_MS = 30 * 60 * 1000;
+export const snapshotBackoffMs = (n) => Math.min(2 ** Math.max(1, n) * 60 * 1000, SNAPSHOT_BACKOFF_MAX_MS);
+// A snapshot failing this long in a row is named in status and raised as a health item.
+const SNAPSHOT_FAILING_TELL_MS = 30 * 60 * 1000;
 
 export const mirrorRoot = (env = process.env) => env.DESK_MIRROR_DIR || join(E.deskHome(), 'state', 'github');
 export const repoDir = (slug, root = mirrorRoot()) => join(root, slug);
+// A slug, from a slug or owner/name: the configured repo's, else owner__name.
+export function slugOf(repo) {
+  const s = String(repo);
+  if (!s.includes('/')) return s;
+  try { return E.configuredRepos().find((r) => r.ghRepo === s)?.slug ?? s.replace('/', '__'); } catch { return s.replace('/', '__'); }
+}
 
 const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 export const readMirror = (root = mirrorRoot()) => readJson(join(root, 'mirror.json'));
@@ -137,6 +159,8 @@ export function daemonDown(m, { now = Date.now(), live = alive } = {}) {
   if (m.on === false) return 'the mirror is off on this computer (machine profile row github-mirror)';
   return null;
 }
+// Why no mirror is reading GitHub under `root`, or null while one is (daemonDown on its mirror.json).
+export const mirrorDown = ({ root = mirrorRoot(), now, live } = {}) => daemonDown(readMirror(root), { now, live });
 // When a buckets.json entry `b` that is empty lets requests through again (ms), or NaN while it is not empty.
 export const bucketResume = (b) => (b?.remaining === 0 ? (b.resume_at ? Date.parse(b.resume_at) : b.reset * 1000) : NaN);
 // The buckets.json name of `resource`'s bucket for reads as `owner`'s App installation, or as the gh
@@ -150,14 +174,29 @@ export function repoBucket(slug, resource, root = mirrorRoot()) {
   return bucketName(resource, app ? ghRepo.split('/')[0] : null);
 }
 
+// The repo's snapshot as failing, from its repo.json `r`: { error, failures, since, next_try_at }, or
+// null while it is not.
+export const snapshotFailure = (r) => (r?.snapshot_failures
+  ? { error: r.snapshot_error ?? null, failures: r.snapshot_failures, since: r.snapshot_failed_since ?? null, next_try_at: r.backoff_until ?? null }
+  : null);
+// snapshotFailure, only once it has failed for SNAPSHOT_FAILING_TELL_MS or more in a row.
+export function snapshotFailing(r, now = Date.now()) {
+  const f = snapshotFailure(r);
+  return f && now - Date.parse(f.since) >= SNAPSHOT_FAILING_TELL_MS ? f : null;
+}
+const failingWords = (f) => `its snapshot is failing (${f.error}; ${f.failures} tr${f.failures === 1 ? 'y' : 'ies'} since ${f.since}, the next at ${f.next_try_at})`;
+
 // Why the mirror's copy of a repo is not fresh, or null when it is: no daemon running, one idle
 // because the machine profile has it off, or one that has not snapshotted the repo since it started
-// (a daemon's first snapshot of each repo reconciles it).
+// (a daemon's first snapshot of each repo reconciles it), saying so when its snapshot is failing.
 export function repoStale(slug, { root = mirrorRoot(), now = Date.now(), live = alive } = {}) {
   const m = readMirror(root), r = readRepo(slug, root);
   const down = daemonDown(m, { now, live });
   if (down) return down;
-  if (!r?.snapshot_at || Date.parse(r.snapshot_at) < Date.parse(m.started_at)) return 'the mirror has not reconciled this repo since it started';
+  if (!r?.snapshot_at || Date.parse(r.snapshot_at) < Date.parse(m.started_at)) {
+    const f = snapshotFailure(r);
+    return `the mirror has not reconciled this repo since it started${f ? `: ${failingWords(f)}` : ''}`;
+  }
   return null;
 }
 
@@ -170,6 +209,10 @@ export function readPr(slug, number, { root = mirrorRoot(), now = Date.now(), li
   const { p } = storedPr(slug, number, root) ?? {};
   return p ? prAnswer(slug, number, p, { root, now, live }) : null;
 }
+const oldWhy = (slug, age, root) => {
+  const f = snapshotFailure(readRepo(slug, root));
+  return `fetched ${age}s ago, over ${STALE_MS / 1000}s${f ? `: ${failingWords(f)}` : ''}`;
+};
 // readPr's answer for `p`, a stored entry already read (storedPr), so the store is not read for it again.
 export function prAnswer(slug, number, p, { root = mirrorRoot(), now = Date.now(), live = alive } = {}) {
   const age = Math.max(0, Math.round((now - Date.parse(p.fetched_at)) / 1000));
@@ -177,14 +220,15 @@ export function prAnswer(slug, number, p, { root = mirrorRoot(), now = Date.now(
   const why = repoStale(slug, { root, now, live })
     ?? (asksPast(asked, p) ? `asked at ${asked.at} (${asked.why}) for a copy newer than this one` : null)
     ?? (p.value === null ? `GitHub has no PR ${number} in this repo` : null)
-    ?? (p.value.state !== 'MERGED' && age * 1000 > STALE_MS ? `fetched ${age}s ago, over ${STALE_MS / 1000}s` : null);
+    ?? (p.value.state !== 'MERGED' && age * 1000 > STALE_MS ? oldWhy(slug, age, root) : null);
   return { value: p.value, fetched_at: p.fetched_at, source: p.source, age_s: age, stale: why != null, why, fingerprint: p.fingerprint };
 }
 
 // The mirror's status from disk alone, so it answers at once whether or not a daemon runs: { running,
 // mode ('on', 'off' or 'not running'), heartbeat_at (its last cycle), pid, started_at, why, repos:
-// [{ slug, repo, synced_at, snapshot_at, list_at, seq, requests }] }. `synced_at` is when the repo's
-// copy was last confirmed whole: a snapshot, or an unchanged list with no check running.
+// [{ slug, repo, synced_at, snapshot_at, list_at, seq, requests, snapshot_failing }] }. `synced_at` is
+// when the repo's copy was last confirmed whole: a snapshot, or an unchanged list with no check running.
+// `snapshot_failing` is snapshotFailing's { error, failures, since, next_try_at }, or null.
 export function status({ root = mirrorRoot(), now = Date.now(), live = alive } = {}) {
   const m = readMirror(root), running = daemonRunning(m, { now, live });
   const asked = readRequests(root);
@@ -192,7 +236,7 @@ export function status({ root = mirrorRoot(), now = Date.now(), live = alive } =
   try { dirs = readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name).sort(); } catch { /* no store yet */ }
   const repos = dirs.map((slug) => [slug, readRepo(slug, root)]).filter(([, r]) => r).map(([slug, r]) => ({
     slug, repo: r.repo ?? null, synced_at: r.synced_at ?? r.snapshot_at ?? null, snapshot_at: r.snapshot_at ?? null, list_at: r.list_at ?? null,
-    seq: readSeq(slug, root), requests: asked.filter((q) => q.slug === slug).length,
+    seq: readSeq(slug, root), requests: asked.filter((q) => q.slug === slug).length, snapshot_failing: snapshotFailing(r, now),
   }));
   const why = running ? null : m ? `no mirror daemon is running; its last heartbeat was ${m.cycle_at}` : 'no mirror daemon has run on this computer';
   return { running, mode: running ? (m.on === false ? 'off' : 'on') : 'not running', heartbeat_at: m?.cycle_at ?? null, pid: m?.pid ?? null, started_at: m?.started_at ?? null, why, repos };

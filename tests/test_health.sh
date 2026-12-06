@@ -548,7 +548,7 @@ cat > "$T/stub/docker" <<EOF
 echo "\$@" >> "$T/calls.docker"
 [ "\$1 \$2" = "context show" ] && { cat "$T/ctx.docker" 2>/dev/null || echo orbstack; exit 0; }
 m=\$(cat "$T/mode.docker" 2>/dev/null || echo ok)
-[ "\$m" = hang ] && { sleep 5; exit 0; }
+[ "\$m" = hang ] && { sleep 30; exit 0; }
 [ "\$1" = ps ] && exit 0
 [ "\$1" = start ] && { [ "\$m" = down ] && echo ok > "$T/mode.docker"; echo "\$2"; exit 0; }
 case "\$m" in down|stuck) echo "/var/run/postgresql:5432 - no response"; exit 2 ;; esac
@@ -568,12 +568,14 @@ pj
 check "DS-589 AC1 the container not answering holds the spawn" '[ "$(field H-7 state)" = triaged ] && [ "$(calls docker)" = 2 ] && grep -q "health: 1 check(s) failing — database — holding new spawns" <<< "$out"'
 check "DS-589 AC1 one item naming the container, told at once" 'grep -qF "health: local database (docker exec acme-pg pg_isready) failed:" <<< "$out" && grep -qF "start Docker and the container acme-pg" <<< "$out" && [[ "$(pushes)" =~ ^health:.+:database$ ]]'
 check "DS-1028 AC2 docker answering with no container: no Docker-not-responding hint" 'grep -q "^ps -q$" "$T/calls.docker" && ! grep -q "Docker not responding" <<< "$json"'
-# DS-1028: the engine itself hangs, pg_isready and docker ps both, past a 500 ms timeout.
+# DS-1028: the engine itself hangs, pg_isready and docker ps both, past a 500 ms timeout. A hang lasts
+# 30 s and the pass must end within 20, so one probe left running fails it while a loaded runner's slow
+# pass does not.
 mode docker hang
 t0=$(date +%s)
 DESK_HEALTH_TIMEOUT_MS=500 pj
 t1=$(date +%s)
-check "DS-1028 AC3 the hung probe is ended at its timeout and the pass carries on" '[ $((t1 - t0)) -lt 5 ] && [ "$(field H-7 state)" = triaged ] && grep -q "health: 1 check(s) failing — database — holding new spawns" <<< "$out"'
+check "DS-1028 AC3 the hung probe is ended at its timeout and the pass carries on" '[ $((t1 - t0)) -lt 20 ] && [ "$(field H-7 state)" = triaged ] && grep -q "health: 1 check(s) failing — database — holding new spawns" <<< "$out"'
 check "DS-1028 AC1 the health line names the engine"  'grep -q "health: 1 check(s) failing — database — .*Docker not responding: restart OrbStack" <<< "$out"'
 check "DS-1028 AC1 the stall and the alert name it"    'grep -qF "fix: Docker not responding: restart OrbStack (docker ps timed out)" <<< "$out" && [[ "$(pushes)" =~ ^health:.+:database$ ]] && [[ "$json" == *"Fix: Docker not responding: restart OrbStack"* ]] && ! grep -qF "start Docker and the container" <<< "$json"'
 echo colima > "$T/ctx.docker"
@@ -771,6 +773,8 @@ rm -f "$T/state/health.json"; pj
 check "DS-577 AC4 once the check passes the hold is lifted"               '[ "$(jf H-20 gate_hold)" = null ] && ! grep -q "H-20: GATE" <<< "$out"'
 
 # ---- DS-1129: the repo's self-hosted runners and deploy workflows, from a runners fixture --------
+# Every pass here reads the Actions API afresh, as the shared read (DS-1349, below) is off.
+export DESK_RUNNER_READ_TTL_MS=0
 # gh api answers the Actions reads from $T/actions.<queued|jobs|runners|deploys>.json, logging each
 # path, or refuses them all while $T/mode.actions holds out. Runs other than 77 read their jobs from
 # $T/actions.jobs.other.json while it exists.
@@ -786,6 +790,9 @@ case "\$2" in
   *) exit 0 ;;
 esac
 echo "\$2" >> "$T/calls.actions"
+[ -f "$T/actions.delay" ] && sleep "\$(cat "$T/actions.delay")"
+# Every jobs read failing while $T/jobs.out exists (DS-1383).
+[ "\$f" = jobs ] && [ -f "$T/jobs.out" ] && { echo "gh: HTTP 502" >&2; exit 1; }
 # Another batch's health check writing the repo-wide record while this one's read runs.
 [ "\$f" = runners ] && [ -f "$T/runner.during" ] && mv "$T/runner.during" "$T/state/runner.json"
 [ "\$(cat "$T/mode.actions" 2>/dev/null || echo ok)" = out ] && { echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; }
@@ -843,7 +850,7 @@ rm -f "$T/state/health.json"; runners offline; ha
 check "DS-1129 a queued run is read before older in-progress runs past the cut" '[[ "$keys" =~ :runner ]] && [ "$(runner_ok)" = false ] && [ "$(runner_rec)" = false ]'
 rec_before=$(cat "$T/state/runner.json")
 rm -f "$T/actions.queued.json"; ha
-check "DS-1129 a read cut short that finds no stuck job is unread, never ok, so the pause holds" '[ "$(runner_ok)" = false ] && [[ "$keys" =~ :runner ]] && [ "$(cat "$T/state/runner.json")" = "$rec_before" ] && grep -qF "runner check could not read the repo'\''s Actions (read the jobs of only the oldest 30 of 31 runs waiting 15 minutes or more); keeping its last result" <<< "$out"'
+check "DS-1129 a read cut short that finds no stuck job is unread, never ok, so the pause holds" '[ "$(runner_ok)" = false ] && [[ "$keys" =~ :runner ]] && [ "$(cat "$T/state/runner.json")" = "$rec_before" ] && grep -qF "runner check could not read the repo'\''s Actions (read the jobs of only the oldest 5 of 31 runs waiting 15 minutes or more); keeping its last result" <<< "$out"'
 runners online; ha
 check "DS-1129 AC2 a read cut short clears the pause once the missing runner is back online" '[ "$(runner_ok)" = true ] && [ "$(runner_rec)" = true ] && ! [[ "$keys" =~ :runner ]]'
 # Two missing runners: run 77 holds an arm64 job (older) and an x64 job, each with its runner offline.
@@ -912,6 +919,99 @@ DEP_FIXED='{"workflow_id":5,"name":"Deploy production","path":".github/workflows
 rm -f "$T/state/health.json"; deploys "$DEP_FIXED,$DEP_FAIL,$CI_FAIL"; ha
 check "DS-1129 a later deploy run that passed leaves no item"                '! [[ "$keys" =~ :deploy: ]]'
 rm -f "$T/state/health.json" "$T/actions.deploys.json" "$T/actions.runners.json" "$T/actions.jobs.json"
+
+# ---- DS-1349: one Actions read per repo per 10 minutes, shared by every batch ---------------------
+unset DESK_RUNNER_READ_TTL_MS
+# hb <batch> [minutes]: one health run as that batch of the repo, its clock that many minutes ahead.
+hb(){ DESK_AUTOPILOT_STATE="$T/state/batches/$1" node --input-type=module -e 'const { health } = await import(process.argv[1]); await health({ now: Date.now() + Number(process.argv[2]) * 60000 })' "$B/health.mjs" "${2:-0}" > /dev/null; }
+hb_ok(){ jq -r '.runner.ok' "$T/state/batches/$1/health.json"; }
+reads(){ grep -c "$1" "$T/calls.actions"; }
+rm -f "$T/state/runner.json"; queued 40 '["self-hosted","linux","arm64"]'; runners offline; : > "$T/calls.actions"
+hb b1; hb b2 2; hb b3 5; hb b4 9
+check "DS-1349 AC1 four batches within 10 minutes read the repo's runs once" '[ "$(reads "runs?status=queued")" = 1 ] && [ "$(reads "runs?status=in_progress")" = 1 ] && [ "$(reads "/jobs")" = 1 ] && [ "$(reads "/runners")" = 1 ]'
+check "DS-1349 AC4 a stored missing runner keeps every batch's merges paused" '[ "$(hb_ok b1)" = false ] && [ "$(hb_ok b2)" = false ] && [ "$(hb_ok b4)" = false ] && [ "$(runner_rec)" = false ]'
+check "DS-1349 the stored read sits beside the finding in runner.json" '[ "$(jq -r "(.read.runs | length), (.read.jobsOf | length), (.read.jobs | length), (.read.runners | length)" "$T/state/runner.json" | tr "\n" " ")" = "1 1 1 1 " ]'
+check "DS-1349 a finding from a stored read is dated by that read, which the merge driver counts its 30 minutes from" '[ "$(jq -r .runner.checked "$T/state/batches/b4/health.json")" = "$(jq -r .read.at "$T/state/runner.json")" ] && [ "$(jq -r .checked "$T/state/runner.json")" = "$(jq -r .read.at "$T/state/runner.json")" ]'
+read_at=$(jq -r .read.at "$T/state/runner.json")
+rm -f "$T/state/batches/b1/health.json"; hb b1 11
+check "DS-1349 AC2 a read older than 10 minutes is read again and stored with its time" '[ "$(reads "runs?status=queued")" = 2 ] && [ "$(jq -r .read.at "$T/state/runner.json")" != "$read_at" ] && [ "$(hb_ok b1)" = false ]'
+runners online; : > "$T/calls.actions"
+rm -f "$T/state/batches/b2/health.json"; hb b2 12
+check "DS-1349 a pass within 10 minutes of the last read uses it, the runner state it found included" '[ "$(reads "runs?status=")" = 0 ] && [ "$(reads "/runners")" = 0 ] && [ "$(hb_ok b2)" = false ]'
+# AC3: 31 runs waiting: 30 in progress for an hour, whose jobs all started, and run 77 queued.
+node -e 'const at = new Date(Date.now() - 60 * 60000).toISOString(); console.log(JSON.stringify({ workflow_runs: Array.from({ length: 30 }, (_, i) => ({ id: i + 1, name: "Long", created_at: at })) }))' > "$T/actions.inprogress.json"
+printf '{"jobs":[{"name":"build","status":"in_progress","labels":["self-hosted","linux","arm64"],"created_at":"%s"}]}\n' "$(ago 60)" > "$T/actions.jobs.other.json"
+rm -f "$T/state/runner.json" "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
+check "DS-1349 AC3 jobs are read for at most the oldest 5 runs, the rest unread" '[ "$(reads "/jobs")" = 5 ] && [ "$(jq -r "(.read.jobsOf | length), (.read.runs | length)" "$T/state/runner.json" | tr "\n" " ")" = "5 31 " ] && grep -q "/runs/77/jobs" "$T/calls.actions" && [ "$(hb_ok b1)" = null ]'
+# A queued run 6 minutes old, which will wait 15 within the read's 10, takes no job read from the
+# oldest runs that have waited already.
+queued 6 '["self-hosted","linux","arm64"]'
+rm -f "$T/state/runner.json" "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
+check "DS-1349 AC3 runs that have waited 15 minutes take the 5 job reads before younger ones" '[ "$(reads "/jobs")" = 5 ] && ! grep -q "/runs/77/jobs" "$T/calls.actions" && [ "$(jq -r "(.read.jobsOf | length), (.read.runs | length)" "$T/state/runner.json" | tr "\n" " ")" = "5 31 " ]'
+# Five in-progress runs an hour old take the job reads while a queued run is 14 minutes old. Once it
+# has waited 15, a live read would read its jobs first, so a pass reads that run's jobs onto the stored
+# read rather than leave it unread, and later passes use it.
+node -e 'const at = new Date(Date.now() - 60 * 60000).toISOString(); console.log(JSON.stringify({ workflow_runs: Array.from({ length: 5 }, (_, i) => ({ id: i + 1, name: "Long", created_at: at })) }))' > "$T/actions.inprogress.json"
+queued 14 '["self-hosted","linux","arm64"]'; runners offline
+rm -f "$T/state/runner.json" "$T/state/batches/b1/health.json" "$T/state/batches/b2/health.json" "$T/state/batches/b3/health.json"; : > "$T/calls.actions"
+hb b1; hb b2 2; hb b3 3
+check "DS-1349 a queued run reaching 15 minutes past the job reads has its jobs read, as a live read would" '[ "$(hb_ok b1)" = true ] && [ "$(hb_ok b2)" = false ] && [ "$(hb_ok b3)" = false ] && [ "$(runner_rec)" = false ]'
+check "DS-1349 only that run's jobs are read, onto the stored read" '[ "$(reads "runs?status=queued")" = 1 ] && [ "$(reads "/jobs")" = 6 ] && [ "$(reads "/runs/77/jobs")" = 1 ] && [ "$(jq -r ".read.jobsOf | length" "$T/state/runner.json")" = 6 ]'
+queued 40 '["self-hosted","linux","arm64"]'; runners online
+rm -f "$T/actions.inprogress.json" "$T/actions.jobs.other.json"
+# A job 12 minutes queued when the read is stored has waited 15 by a pass 3 minutes later, which
+# finds it stuck from the stored read, as a live read then would.
+queued 12 '["self-hosted","linux","arm64"]'; runners offline
+rm -f "$T/state/runner.json" "$T/state/batches/b1/health.json" "$T/state/batches/b2/health.json"; : > "$T/calls.actions"; hb b1
+hb b2 3
+check "DS-1349 a stored read holds a job not yet 15 minutes queued, which a later pass counts once it is" '[ "$(hb_ok b1)" = true ] && [ "$(hb_ok b2)" = false ] && [ "$(reads "runs?status=queued")" = 1 ] && [ "$(runner_rec)" = false ]'
+queued 40 '["self-hosted","linux","arm64"]'; runners online
+# AC5: a store that does not parse, or holds no read, is read live.
+echo '{"ok": tr' > "$T/state/runner.json"; rm -f "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
+check "DS-1349 AC5 a runner.json that does not parse is read from GitHub" '[ "$(reads "runs?status=queued")" = 1 ] && [ "$(jq -r ".read.runs | length" "$T/state/runner.json")" = 1 ]'
+jq 'del(.read, .lists)' "$T/state/runner.json" > "$T/runner.noread" && mv "$T/runner.noread" "$T/state/runner.json"
+rm -f "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
+check "DS-1349 AC5 a runner.json with no stored read is read from GitHub" '[ "$(reads "runs?status=queued")" = 1 ]'
+# AC6: two passes that start together, each finding no fresh read, while GitHub answers slowly.
+rm -f "$T/state/runner.json" "$T/state/batches/b1/health.json" "$T/state/batches/b2/health.json"; : > "$T/calls.actions"; echo 1 > "$T/actions.delay"
+hb b1 & hb b2 & wait
+rm -f "$T/actions.delay"
+check "DS-1349 AC6 two passes at once make one read, the second using the first's" '[ "$(reads "runs?status=queued")" = 1 ] && [ "$(hb_ok b1)" = true ] && [ "$(hb_ok b2)" = true ] && [ ! -e "$T/state/runner.json.reading" ]'
+
+# ---- DS-1383: each status's run list is read at most 6 times an hour, whatever fails after it -------
+# A job queued 40 minutes whose jobs read fails every time: no whole read is ever stored, so every pass
+# reads again, but the run lists it read stay stored for 10 minutes.
+queued 40 '["self-hosted","linux","arm64"]'; runners offline; : > "$T/jobs.out"
+rm -f "$T/state/runner.json" "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1
+check "DS-1383 a failed jobs read stores no whole read, but keeps each run list it read" '[ "$(jq -r ".read // empty" "$T/state/runner.json")" = "" ] && [ "$(jq -r "(.lists.queued.runs | length), (.lists.in_progress.runs | length)" "$T/state/runner.json" | tr "\n" " ")" = "1 0 " ]'
+rm -f "$T/state/batches/b2/health.json"; : > "$T/calls.actions"; hb b2 3
+check "DS-1383 AC2 a run list stored under 10 minutes ago is not read again for that status" '[ "$(reads "runs?status=")" = 0 ] && [ "$(reads "/jobs")" = 1 ]'
+# AC1: four batches over an hour, each pass every 5 minutes, their clocks a minute apart, each running
+# its runner check afresh (as a missing runner makes every pass do).
+rm -f "$T/state/runner.json"; : > "$T/calls.actions"
+for m in 0 5 10 15 20 25 30 35 40 45 50 55; do
+  for b in 1 2 3 4; do rm -f "$T/state/batches/b$b/health.json"; hb "b$b" "$((m + b - 1))"; done
+done
+check "DS-1383 AC1 an hour of passes in four batches reads each status's run list at most 6 times" '[ "$(reads "runs?status=queued")" -le 6 ] && [ "$(reads "runs?status=in_progress")" -le 6 ] && [ "$(reads "/jobs")" = 48 ]'
+rm -f "$T/jobs.out"
+# The whole read, once it answers, is dated by the run lists it used (stored at minute 50), so it is
+# read again when they are.
+rm -f "$T/state/batches/b1/health.json"; : > "$T/calls.actions"; hb b1 59
+check "DS-1383 a whole read made from stored run lists is dated by the oldest" '[ "$(reads "runs?status=")" = 0 ] && [ "$(jq -r .read.at "$T/state/runner.json")" = "$(jq -r .lists.queued.at "$T/state/runner.json")" ]'
+# desk-ci's latest completed run (readChecks) is the stored completed list while under 10 minutes old.
+# Its paths go in the environment: desk-ci.mjs as argv[1] would run as its own command line.
+ci_reads=$(CI_BIN="$B/desk-ci.mjs" LIST_FILE="$T/state/runner.json" node --input-type=module -e '
+  const { readChecks } = await import(process.env.CI_BIN);
+  let n = 0;
+  const api = (p) => { if (/actions\/runs\?status=completed/.test(p)) { n++; return { workflow_runs: [{ id: 9, head_sha: "c0ffee" }] }; } return { check_runs: [] }; };
+  const file = process.env.LIST_FILE, now = Date.now();
+  readChecks(api, "acme/widgets", "main", { listFile: file, now });
+  readChecks(api, "acme/widgets", "main", { listFile: file, now: now + 9 * 60000 });
+  const after = n;
+  readChecks(api, "acme/widgets", "main", { listFile: file, now: now + 11 * 60000 });
+  console.log(after, n);')
+check "DS-1383 AC2 desk-ci reads the completed run list once in 10 minutes, then again" '[ "$ci_reads" = "1 2" ] && [ "$(jq -r .lists.completed.runs[0].head_sha "$T/state/runner.json")" = c0ffee ]'
+rm -f "$T/actions.queued.json" "$T/actions.jobs.json" "$T/actions.runners.json"
 
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

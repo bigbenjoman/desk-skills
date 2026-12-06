@@ -37,7 +37,7 @@ for (const [slug, gh] of [[AA, 'sophos-education/ai-agents'], [DS, 'bigbenjoman/
 `);
 }
 
-const { assignPin, leverStatesIn } = await import('../desk/bin/levers-auto.mjs');
+const { assignPin, exposureOf, leverStatesIn } = await import('../desk/bin/levers-auto.mjs');
 const { read, logFile } = await import('../desk/bin/lever-log.mjs');
 const { REGISTRY } = await import('../desk/bin/lever-registry.mjs');
 const { recordLeverDecision } = await import('../desk/bin/lever-changes.mjs');
@@ -227,6 +227,22 @@ t('AC5 exits 0, and the override records to trial', [r5.status, e5.kind, e5.to, 
 t('AC5 the lever reads on trial', leverStatesIn(events(AA)).wrappers.state, 'trial');
 const p5 = admit('AA-5');
 t('AC5 the next ticket admitted draws a wrappers arm under the new trial', [['on', 'off'].includes(p5.arms.wrappers), p5.trial_ids.wrappers], [true, `${AA}/wrappers/${e5.id}`]);
+
+// ---- DS-1329: trial --share starts a quality-risk trial at a step of its ramp ----------------------------
+paused();
+const rS = levers('decide', 'ai-agents', 'codex', 'trial', '--share', '50%');
+const [oS, rampS] = events(AA).slice(-2);
+const tidS = `${AA}/codex/${oS.id}`;
+t('DS-1329 --share 50%: exits 0, an override to trial then one ramp by ben to 0.5 for the new trial id', [rS.status, oS.kind, oS.to, rampS.kind, rampS.lever, rampS.actor, rampS.to, rampS.trial_id], [0, 'override', 'trial', 'ramp', 'codex', 'ben', 0.5, tidS]);
+t('DS-1329 the trial reads at 0.5, the ramp\'s last step, and the next ticket draws under that trial', [exposureOf(events(AA), { key: 'codex', id: tidS }, REGISTRY.codex.ramp).share, exposureOf(events(AA), { key: 'codex', id: tidS }, REGISTRY.codex.ramp).step, admit('AA-30').trial_ids.codex], [0.5, 2, tidS]);
+t('DS-1329 its decision line names the share', [decisions(AA).at(-1).id, decisions(AA).at(-1).share], [oS.decision_id, 0.5]);
+paused();
+levers('decide', 'ai-agents', 'codex', 'trial', '--share=0.25');
+t('DS-1329 --share=0.25 is read the same way', events(AA).at(-1).to, 0.25);
+paused();
+const sS = [raw(AA), decisions(AA).length];
+const refusedS = [['wrappers', 'trial', '--share', '0.5'], ['codex', 'off', '--share', '0.5'], ['codex', 'trial', '--share', '0.4'], ['codex', 'trial', '--share']].map((a) => levers('decide', 'ai-agents', ...a).status);
+t('DS-1329 a low-risk lever, a choice other than trial, a share off the ramp, or no value exits 2 and writes nothing', [refusedS, raw(AA), decisions(AA).length], [[2, 2, 2, 2], ...sS]);
 
 // ---- AC6 to AC8: refusals that write nothing --------------------------------------------------------------
 paused();

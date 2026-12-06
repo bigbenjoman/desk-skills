@@ -5,7 +5,8 @@
 // ask naming the session, the ticket and each key's prefix only. Scratch state directory only.
 import { writeFileSync, appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { scanSession, transcriptKeys, keyScanPath } from '../desk/bin/pass/key-scan.mjs';
+import { keyPrefixesIn } from '../desk/bin/env-secrets.mjs';
+import { scanSession, transcriptKeys, transcriptSources, callLabel, keyScanPath } from '../desk/bin/pass/key-scan.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -42,7 +43,7 @@ t('a later pass finding the same worker exited does not ask again', asks.length,
 appendFileSync(log, assistant('Carrying on with no keys.'));
 scanSession({ stateDir: state, key: 'AA-60', session: '933cbb5a', log, ask });
 t('a resumed session is read from where the last read stopped, so its old key is not asked twice', asks.length, 1);
-appendFileSync(log, toolResult(`token ghp_${body}`));
+appendFileSync(log, toolResult(`token ghp_${body}${body}`));
 scanSession({ stateDir: state, key: 'AA-60', session: '933cbb5a', log, ask });
 t('a key its new lines hold is asked, naming only the new prefix', [asks.length, asks[1]?.includes('"ghp_"'), asks[1]?.includes('"sk-"')], [2, true, false]);
 
@@ -57,6 +58,112 @@ let threw = false;
 try { scanSession({ stateDir: state, key: 'AA-63', session: 'flaky1', log: flaky, ask: () => { throw new Error('asks.json locked'); } }); } catch { threw = true; }
 const retried = scanSession({ stateDir: state, key: 'AA-63', session: 'flaky1', log: flaky, ask });
 t('an ask that throws leaves the log to be read again, so the next pass still asks', [threw, retried?.prefixes, asks.length], [true, ['sk-'], 3]);
+
+// Repo fixtures and grep patterns are not keys: only what follows a prefix counts, against that provider's minimum.
+const falseAlerts = [
+  "const WEBHOOKS = ['https://hooks.slack.com/', 'https://discord.com/api/webhooks/', 'https://discordapp.com/api/webhooks/'];",
+  "envOf('sk_test_abc\\u0001')",
+  "GH_TOKEN: 'ghs_INSTALLATION'",
+  'https://hooks.slack.com/x',
+  'sk-xxxx|github_pat_|xoxb-',
+];
+for (const text of falseAlerts) t(`no prefix in ${text}`, keyPrefixesIn(text), []);
+const fixtures = join(state, 'AA-64.log');
+writeFileSync(fixtures, falseAlerts.map((s, i) => (i % 2 ? assistant(s) : toolResult(s))).join(''));
+t('a session reading those fixtures and patterns raises no security ask',
+  [scanSession({ stateDir: state, key: 'AA-64', session: 'fixtures1', log: fixtures, ask }), asks.length], [null, 3]);
+
+const b36 = `${body}${body}`.slice(0, 36);
+const real = [
+  ['ghp_', `ghp_${b36}`], ['gho_', `gho_${b36}`], ['ghu_', `ghu_${b36}`], ['ghs_', `ghs_${b36}`], ['ghr_', `ghr_${b36}`],
+  ['sk_live_', `sk_live_${body}`], ['sk_test_', `sk_test_${body}`], ['rk_live_', `rk_live_${body}`], ['rk_test_', `rk_test_${body}`],
+  ['https://hooks.slack.com/', `https://hooks.slack.com/services/T0123ABCD/B0123ABCD/${body}`],
+  ['https://hooks.slack.com/', `https://hooks.slack.com/workflows/T0123ABCD/A0123ABCD/123456789012345678/${body}`],
+  ['https://hooks.slack.com/', `https://hooks.slack.com/triggers/T0123ABCD/1234567890123/${body}`],
+  ['https://hooks.slack.com/', `https://hooks.slack.com/actions/T0123ABCD/1234567890123/${body}`],
+  ['https://hooks.slack.com/', `https://hooks.slack.com/actions/A0123ABCD/1234567890123/${body}`],
+  ['https://hooks.slack.com/', `https://hooks.slack.com/app/T0123ABCD/1234567890123/${body}`],
+  ['https://discord.com/api/webhooks/', `https://discord.com/api/webhooks/123456789012345678/${body}${body}${body}`],
+  ['https://discordapp.com/api/webhooks/', `https://discordapp.com/api/webhooks/123456789012345678/${body}${body}${body}`],
+  ['AKIA', `AKIA${body.toUpperCase().slice(0, 16)}`],
+  // DS-1378 AC2 to AC4: OpenAI project, Anthropic and OpenRouter keys are still keys.
+  ['sk-', `sk-proj-${body}`],
+  ['sk-', `sk-ant-api03-${body}${body}-${body}_${body}AA`],
+  ['sk-', `sk-or-v1-${'0123456789abcdef'.repeat(4)}`],
+  ['SG.', `SG.${body.slice(0, 22)}.${body}${body}`],
+  ['sk.', `sk.${body}.${body}`],
+  ['pat', `pat${body.slice(0, 14)}.${'0123456789abcdef'.repeat(4)}`],
+  ['dp.', `dp.st.prd.${body}`],
+  // Every other prefix the scanner knows, with a generated key's body after it.
+  ...['whsec_', 'xoxb-', 'xoxp-', 'xoxa-', 'xoxe-', 'xapp-', 'ASIA', 'AIza', 'github_pat_', 'glpat-', 'npm_', 'hf_', 'shpat_',
+    'shpss_', 'shpca_', 'shppa_', 'gsk_', 'lin_api_', 'sntrys_', 'sntryu_', 'sq0csp-', 'sq0atp-', 'xoxs-', 'xoxr-', 'secret_',
+    'ntn_', 'r8_', 'figd_', 'glc_', 'glsa_', 'pypi-'].map((p) => [p, `${p}${body}`]),
+];
+for (const [prefix, key] of real) {
+  t(`a real-shaped ${prefix} key still gives its prefix, alone and inside a |-joined line`,
+    [keyPrefixesIn(key), keyPrefixesIn(`sk-xxxx|${key}|xoxb-`)], [[prefix], [prefix]]);
+}
+// DS-1378 AC1: a fixture of lower-case words of up to 12 letters or digits joined by hyphens, 24 or more
+// characters long, is not a key.
+const hyphenated = `sk-${['test', 'dummy', 'gateway', 'key', '0001'].join('-')}`;
+t('DS-1378 AC1 an sk- fixture of short lower-case words joined by hyphens gives nothing, in a line too',
+  [hyphenated.length - 3 >= 24, keyPrefixesIn(hyphenated), keyPrefixesIn(`const KEY = '${hyphenated}';`)], [true, [], []]);
+t('the fixture ending a question or an exclamation gives nothing',
+  [keyPrefixesIn(`is ${hyphenated}? yes`), keyPrefixesIn(`use ${hyphenated}!`)], [[], []]);
+t('one with a part of 13 still gives sk-', keyPrefixesIn(`sk-test-dummy-${'a'.repeat(13)}-0001`), ['sk-']);
+const hex = '0123456789abcdef';
+t('an sk- body holding a lower-case UUID (sk-lf-<uuid>) still gives sk-',
+  keyPrefixesIn(`sk-lf-${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12)}-${hex.slice(0, 4)}-${hex.slice(4)}`), ['sk-']);
+t('a ghs_ key of 35 characters after the prefix gives nothing; one of 36 gives ghs_',
+  [keyPrefixesIn(`ghs_${b36.slice(0, 35)}`), keyPrefixesIn(`ghs_${b36}`)], [[], ['ghs_']]);
+
+// DS-1375 AC3: the ask names the command that printed a key, not only the session, and holds no more
+// of any key than its prefix, the command's own text included.
+const WHSEC = `whsec_${body}`;
+const toolUse = (id, name, input) => line({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
+const resultOf = (id, text) => line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: text }] }, tool_use_result: { stdout: text } });
+const printed = join(state, 'AA-65.log');
+writeFileSync(printed, [
+  toolUse('toolu_1', 'Bash', { command: 'git status --short' }), resultOf('toolu_1', 'M desk/bin/x.mjs'),
+  toolUse('toolu_2', 'Bash', { command: 'node -e "require(\'dotenv\').config({ path: \'.env.local\' }); console.log(process.env)"' }),
+  resultOf('toolu_2', `{ LOG_LEVEL: 'debug', CLERK_WEBHOOK_SECRET: '${WHSEC}' }`),
+  toolUse('toolu_3', 'Bash', { command: `curl -H 'svix-signature: ${WHSEC}' localhost:3274` }), resultOf('toolu_3', 'ok'),
+  toolUse('toolu_4', 'Read', { file_path: '/w/apps/web/test/fixture.json' }), resultOf('toolu_4', `{"secret": "${SLACK}"}`),
+].join(''));
+const at = scanSession({ stateDir: state, key: 'AA-65', session: 'cmd1', log: printed, ask });
+t('AC3 the ask names the command whose output held the key, beside the session',
+  [asks.length, asks[3]?.includes('cmd1'), asks[3]?.includes('the output of Bash `node -e …` ("whsec_")')], [4, true, true]);
+t('AC3 a key in a command\'s own input names that command, its key not shown',
+  asks[3]?.includes('Bash `curl -H …`, in its own input ("whsec_")'), true);
+t('AC3 a file read names the file', asks[3]?.includes('the output of Read `/w/apps/web/test/fixture.json` ("xoxb-")'), true);
+t('AC3 a call that printed no key is not named', asks[3]?.includes('git status'), false);
+t('AC3 the ask still holds no more of any key than its prefix', [body, body.slice(0, 6)].some((s) => asks[3]?.includes(s)), false);
+t('AC3 the scan returns each source', at?.sources?.map((s) => s.prefixes), [['whsec_'], ['whsec_'], ['xoxb-']]);
+const later = join(state, 'AA-66.log');
+writeFileSync(later, resultOf('toolu_9', `STRIPE_WEBHOOK_SECRET=${WHSEC}`));
+t('a result whose call was in an earlier read is named by its id',
+  transcriptSources(readFileSync(later, 'utf8')), [{ prefixes: ['whsec_'], source: 'the output of a tool call (toolu_9) from an earlier part of the log' }]);
+t('a call whose input holds a private key shows none of it',
+  callLabel('Bash', { command: 'printf "-----BEGIN RSA PRIVATE KEY-----\\nabc"' }), 'Bash `printf …`');
+t('a long command is cut', callLabel('Bash', { command: `echo ${'ab '.repeat(80)}` }).length < 140, true);
+// Only plain words are shown, so a credential no key prefix names stays out too.
+const PW = ['Hu', 'nt', 'er', '22', 'xQ'].join('');
+const unnamed = [
+  ['an assignment of a key variable shows its name only', `AWS_SECRET_ACCESS_KEY=${PW}${body} aws s3 ls`, 'Bash `AWS_SECRET_ACCESS_KEY=… aws …`'],
+  ['a database URL\'s password', `psql postgres://app:${PW}@db/x?k=${WHSEC}`, 'Bash `psql …`'],
+  ['a bearer token', `curl -H "Authorization: Bearer eyJ${body}.${body}" localhost`, 'Bash `curl -H …`'],
+  ['a padded base64 credential is never taken for a variable name', `curl -H "Authorization: Basic dXNlcj${body}==" localhost`, 'Bash `curl -H …`'],
+  ['a padded base64 value at the start of a command', `B64${body}= base64 -d`, 'Bash `… -d`'],
+  ['a lower-case password as its own argument', 'sshpass -p hunter ssh host && printenv', 'Bash `sshpass -p … && printenv`'],
+  ['a webhook key with a / early in its body', `echo whsec_ab/${body}`, 'Bash `echo …`'],
+  ['a short password with no prefix', `mysql -u root -p${PW}`, 'Bash `mysql -u …`'],
+];
+for (const [name, command, want] of unnamed) t(`callLabel: ${name}`, callLabel('Bash', { command }), want);
+t('a file path keeps its short parts and hides a long one', callLabel('Read', { file_path: `/Users/me/DS-1375/${PW}${body}/.env` }), 'Read `/Users/me/DS-1375/…/.env`');
+const leaky = join(state, 'AA-67.log');
+writeFileSync(leaky, toolUse('toolu_7', 'Bash', { command: `API_SECRET=${PW} node -e "console.log(process.env)"` }) + resultOf('toolu_7', `X=${WHSEC}`));
+scanSession({ stateDir: state, key: 'AA-67', session: 'cmd2', log: leaky, ask });
+t('the ask holds no credential from the command that printed a key', [asks.at(-1)?.includes('API_SECRET=…'), asks.at(-1)?.includes(PW)], [true, false]);
 
 console.log(`key-scan: ${fails ? `${fails} failed` : 'all passed'}`);
 process.exit(fails ? 1 : 0);

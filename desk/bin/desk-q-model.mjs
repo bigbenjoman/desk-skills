@@ -48,6 +48,7 @@ import {
 import {
   listBatches,
   mergeAfterKinds,
+  orchestratorHolder,
   repoBatchKeys,
 } from './batches.mjs';
 import {
@@ -165,10 +166,12 @@ import {
   psRows,
   releaseCommand,
   repoCheckouts,
+  repoClassPerm,
   repoConfigValue,
   repoConfigValues,
   repoDirs,
   repoPermission,
+  repoPermissionOrUnset,
   repoPortClaims,
   repoStateOf,
   repoSubscriptions,
@@ -185,6 +188,7 @@ import {
   homeNeedsOf,
   logFresh,
   logWrittenAt,
+  olderPasses,
   workerLive,
 } from './desk-q-audit.mjs';
 import {
@@ -344,7 +348,10 @@ import {
   mergedPr,
   readPostMerge,
 } from './post-merge.mjs';
-import { blockersOf } from './queue-states.mjs';
+import {
+  FINISHED,
+  blockersOf,
+} from './queue-states.mjs';
 import {
   attachArchive,
   everyTicket,
@@ -601,7 +608,7 @@ const repoLevers = (slug) => { try { return parseLevers(repoConfigValues(slug, '
 function holdContext(r) {
   const driver = mergeDriverHolder(r.stateDir) != null;
   let granted = false;
-  try { granted = mergeGrant(r.q, (id) => repoPermission(r.slug, id)).by != null; } catch { /* a grant that cannot be read is none */ }
+  try { granted = mergeGrant(r.q, (id) => repoPermissionOrUnset(r.slug, id)).by != null; } catch { /* a grant that cannot be read is none */ }
   const releases = driver || (granted && r.live && (r.q?.supervised === true || r.q?.pass?.by === 'supervisor'));
   const stage = (key) => { const s = rowStage(r.stateDir, r.q.tickets[key], r.last); return s.label ?? s.stage; };
   // Whether running ticket `key`'s worker said it finished, so only the next pass's record is left.
@@ -618,10 +625,11 @@ function holdContext(r) {
   const list = (id) => { try { const v = repoConfigValues(r.slug, id); return v && !isNone(v) ? v : []; } catch { return []; } };
   // The merge driver reruns a red check only where §3 ci-rerun is yes, and a fix try waits for those reruns.
   let reruns = false;
-  try { reruns = repoPermission(r.slug, 'ci-rerun') === 'yes'; } catch { /* a row that cannot be read is no */ }
-  // The pass syncs a batch base behind the default branch only where §3 batch-base-push is yes.
+  try { reruns = repoClassPerm(r.slug, 'ci-rerun') === 'yes'; } catch { /* a row that cannot be read is no */ }
+  // The pass syncs a batch base behind the default branch only where §3 batch-base-push is yes (or
+  // standing-base-push, where set).
   let basePush = 'no';
-  try { basePush = repoPermission(r.slug, 'batch-base-push'); } catch { /* a row that cannot be read is no */ }
+  try { basePush = repoClassPerm(r.slug, 'base-push'); } catch { /* a row that cannot be read is no */ }
   // An outside gate reviewer's open outage (gate-reviewer.mjs, the repo's record) and the §4 State checks
   // of kind external that read it: a PR red only on those waits on that reviewer, not on a rerun.
   const stateChecks = parseStateChecks(list('state-checks')).checks.filter((c) => c.kind === 'external');
@@ -4717,6 +4725,9 @@ const placedMoved = (x) => {
 // A sweep with no PR yet (pass.mjs sweep, spawn-order.mjs isSweep): it holds no other ticket, and waits
 // for its files to be quiet before it starts.
 const sweepRow = (x) => !x.pr && !!x.t.sweep;
+// An unfinished expedited ticket (config §3b Expedite label, queue-writer.mjs toExpedited): first in the
+// spawn order, and it may take one slot above the batch's own number.
+const expeditedRow = (x) => !!x.t.expedited && !FINISHED.includes(x.t.state);
 const detail = (r, x) => needSegs(r, x).map((s) => s[0]).join('');
 export { detail as needText };
 // Why an unmerged PR needs the person, as prNeed's `why` ({ code, … }), or null when it does not.
@@ -5036,8 +5047,8 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...(ww ? [[[pad(wait(x), ww), waitSgr(x)]]] : []),
     // A PR's detail runs to one space before STARTS, so "#164 · tests (macos-latest): no runner, 14m ·
     // 1 of 2 done" keeps as much as it can. A put-off row's is grey.
-    // A sweep says so first, where a long reason cannot cut it.
-    fitSegs((sweepRow(x) ? [['sweep · ', GREY]] : []).concat(gk(x) === PUT_OFF ? needSegs(of(x), x, now).map(([t]) => [t, GREY]) : needSegs(of(x), x, now))
+    // A sweep says so first, where a long reason cannot cut it, and so does an expedited ticket.
+    fitSegs((expeditedRow(x) ? [['expedited · ', null]] : []).concat(sweepRow(x) ? [['sweep · ', GREY]] : []).concat(gk(x) === PUT_OFF ? needSegs(of(x), x, now).map(([t]) => [t, GREY]) : needSegs(of(x), x, now))
       .concat(placedMoved(x) ? [[` · moved ${placedMoved(x)}`, GREY]] : resortedWhy(x) ? [[` · moved up: ${resortedWhy(x)}`, GREY]] : []), nw - (x.pr ? 1 : 2), nw),
     ...tailCells(w, starts(x), ships(x), tt(summary(x))),
   ], width), { kind: 'ticket', slug: of(x).id, key: x.t.key, ...(epic ? { epic } : {}) });
@@ -5053,6 +5064,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   const personMerges = list.some((x) => groupOf(gk(x)) === 'merging' && x.pr && personMerge(x.t));
   const foot = !shownKs.length ? ['  No unfinished tickets.'] : ['', ...stateKey(shownKs, width, { personMerges })];
   if (list.some((x) => x.t.placed)) foot.push('', '* placed by you: letting it start or a requeue leaves it where it is');
+  if (list.some(expeditedRow)) foot.push('', 'expedited: carries the expedite label, so it starts first and may take one slot above the batch\'s own number (§3b Expedite label)');
   if (list.some(sweepRow)) foot.push('', 'sweep: a change across many files; it holds no other ticket and starts once its files are quiet (§3b Sweep: files in scope)');
   if (list.some(resortedWhy)) foot.push('', '^ moved up by the pass\'s re-sort, so the whole queue finishes soonest');
   if (list.some(placedMoved)) foot.push('', '~ placed by you, then moved by the pass from the place you gave it to this one, so the whole queue finishes that much sooner (§3b Queue order: placed tickets is move-and-say)');
@@ -6045,11 +6057,23 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
     // named ones included. A pass audits only its own batch (`ownBatch`, desk-q audit --own-batch), so a
     // sibling batch's line, perhaps from a pass still spawning, is not held against it. A row that went
     // finishing since the pass began (its log written then, or within FRESH_LOG_MS before, when the pass
-    // still left it running) was counted by that pass, so it counts here too.
+    // still left it running) was counted by that pass, so it counts here too, as does a local worker
+    // queue.mjs stop parked after the pass wrote its line (`at` plus its `duration_ms`).
+    // Workers start only under the batch's orchestrator.lock (a pass, or queue.mjs stop): while another
+    // process than the pass running this audit holds it, the live count may be ahead of or behind the
+    // last pass's, so that figure is older than the one shown (`older`), and is not held against it.
     passRunning: batches.filter((b) => b.q && (!ownBatch || b.id === place.id)).map((b) => {
       const from = Date.parse(b.passLine?.at ?? '') - FRESH_LOG_MS;
+      const wrote = Date.parse(b.passLine?.at ?? '') + (Number(b.passLine?.duration_ms) || 0);
       const raced = (x) => x.k === 'finishing' && (logWrittenAt(b.stateDir, x.t.key) ?? -Infinity) >= from;
-      return { name: b.name, pass: b.passLine?.running ?? null, shown: all.filter((x) => of(x) === b && runningHere(x.t) && (groupOf(x.k) === 'running' || raced(x))).length };
+      // A cloud session queue.mjs stopCloud abandoned (`cloud.abandoned_at`, the stop's own time) held no
+      // local worker, whatever runsInCloud reads of it once abandoned.
+      const stoppedSince = (x) => x.t.state === 'parked' && x.t.park?.kind === 'stopped' && !runsInCloud(x.t)
+        && x.t.cloud?.abandoned_at !== x.t.park.since && Date.parse(x.t.park.since) >= wrote;
+      const holder = b.stateDir ? orchestratorHolder(b.stateDir) : null;
+      const older = holder != null && holder !== process.ppid && holder !== process.pid;
+      return { name: b.name, pass: b.passLine?.running ?? null, older,
+        shown: all.filter((x) => of(x) === b && ((runningHere(x.t) && (groupOf(x.k) === 'running' || raced(x))) || stoppedSince(x))).length };
     }),
     batches: batches.filter((b) => b.q).map((b) => ({ tickets: Object.values(b.q.tickets ?? {}), base_fix: b.q.base_fix ?? null,
       fresh: new Set(Object.values(b.q.tickets ?? {}).filter((t) => runningHere(t) && logFresh(b.stateDir, t.key)).map((t) => t.key)) })),
@@ -6088,12 +6112,14 @@ export function auditCommand(argv, now) {
   // The same read the screens counted their running workers by (workerGone).
   const reg = registryRead();
   const liveSids = liveSessions();
-  const out = [];
+  const out = [], notes = [];
   for (const [i, place] of places.entries()) {
-    const breaks = auditViews(auditInput(repos, place, { now, liveSids, homeChecks: i === 0, ownBatch }));
+    const input = auditInput(repos, place, { now, liveSids, homeChecks: i === 0, ownBatch });
+    const breaks = auditViews(input);
     out.push(...breaks.map((b) => `${b.invariant}: ${places.length > 1 ? `${place.word}: ` : ''}${b.text}`));
+    notes.push(...olderPasses(input.passRunning));
   }
-  const why = liveSids ? null : `workers not checked: ${reg.why ?? 'the session registry did not read'}`;
+  const why = [...(liveSids ? [] : [`workers not checked: ${reg.why ?? 'the session registry did not read'}`]), ...notes].join('; ') || null;
   if (out.length) return { code: 1, text: [...out, ...(why ? [`desk-q audit: ${why}`] : [])].join('\n') };
   return { code: 0, text: `desk-q audit: ${places.map((p) => p.word).join(', ') || 'no batch'} clean${why ? ` (${why})` : ''}` };
 }

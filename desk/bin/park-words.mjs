@@ -146,6 +146,14 @@ export const GRANT_WORDS = {
   'autopilot-judgement': 'make product, design and wording calls',
   'accept-review-gaps': 'accept review gaps for you',
   'desk-file-findings': "file desk's own defects as issues",
+  // The standing answers (standing.mjs): what desk may take for you without asking each time.
+  'standing-merge': 'merge PRs without asking each time',
+  'standing-undraft': 'mark PRs ready without asking each time',
+  'standing-base-push': 'push the batch base without asking each time',
+  'standing-ci-rerun': 'rerun CI without asking each time',
+  'standing-upload': 'add screenshots to PRs without asking each time',
+  'standing-prod-deploy': 'deploy to production',
+  'standing-prod-migration': 'run a production migration',
 };
 
 // Edges a grant id or a desk word must not touch, so one inside a path, a branch or a package name
