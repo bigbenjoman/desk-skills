@@ -180,6 +180,12 @@
 // so they outlive this server. server.terminals.openSkill({ repo, skill, ticket? }) opens /<skill>
 // [ticket] in the ticket's worktree on the repo's subscription; attach answers with the last 256 KB.
 // GET /api/meta's features.ptyd is false while no daemon answers: Desk then has no terminals.
+//   GET /api/terminals   { available, items: [{ id, skill, ticket, repo, cwd, state, code, startedAt }] }
+//   POST /api/terminals {repo, skill, ticket?, login?, cols?, rows?, place?}   openSkill: 201 { id, sessionId,
+//        pid, cwd, subscription }, or with place `terminal` { command } once Terminal opened it there
+//   POST /api/terminals/<id>/stdin {data}   keystrokes, as text; /resize {cols, rows}   both 202
+//   GET /api/events?terminal=<id>   its output as a stream, under /api/events' guard: `backfill`
+//        ({ scrollback, state, code }), then `data` ({ data }, base64), `exit` and `gone`
 import { createServer } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -189,9 +195,9 @@ import { dirname, extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
-import { makeFeed } from './desk-ui-events.mjs';
+import { frame, makeFeed, openStream } from './desk-ui-events.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
-import { ID as SESSION_ID, claimLock, makeBroker, registryPath, seedOf, shownArgs } from './desk-ui-sessions.mjs';
+import { ID as SESSION_ID, claimLock, makeBroker, registryPath, seedOf, shellWord, shownArgs } from './desk-ui-sessions.mjs';
 import { isHeld, tryLock, unlock } from './dir-lock.mjs';
 import { runningHere } from './pass/shared.mjs';
 import { dirUsers, processCwds, usersText } from './suite-wait.mjs';
@@ -467,6 +473,15 @@ const START_FIELDS = new Set(['purpose', 'repo', 'ticket', 'mode', 'login']);
 const FOLDER_FIELDS = new Set(['folder']);
 const PURPOSES = new Set(['park', 'ticket', 'blank']);
 const SKILL = /^desk-[a-z][a-z0-9-]{0,40}$/;
+const TERMINAL_ID = /^[a-f0-9]{16}$/;
+const TERMINAL_FIELDS = new Set(['repo', 'skill', 'ticket', 'login', 'cols', 'rows', 'place']);
+// A keystroke batch or a paste: at most 3 bytes a character stays under the daemon's 64 KB write.
+const MAX_STDIN = 16_000;
+const MAX_STDIN_BODY = 128 * 1024;
+// openSkill's refusal codes (its own checks, chooseLogin's and the daemon's) as HTTP statuses.
+const OPEN_STATUS = { place: 400, skill: 400, ticket: 400, login: 400, repo: 400, argv: 400, cwd: 400, env: 400,
+  checkout: 409, running: 409, subscription: 409, usage_limit: 429, limit: 429, unavailable: 503, claude: 503 };
+const TERMINAL_STATUS = { not_found: 404, exited: 409, data: 400, unavailable: 503 };
 const EMAIL = /^[^\s@`]{1,128}@[^\s@`]{1,128}\.[^\s@`]{1,63}$/;
 const MAX_MESSAGE = 16000;
 const MAX_MESSAGE_BODY = 6 * MAX_MESSAGE + 1024;
@@ -1321,11 +1336,13 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // ticket's worktree (the one the queue recorded, else <§2 Worktrees directory>/<ticket>) where it has
   // one, else the repo's checkout;
   // refused while a worker runs the ticket. The argv is built here; the daemon checks it again.
-  // `o` is { repo: slug, skill, ticket?, login?, cols?, rows? }. -> the daemon's answer ({ ok, id,
-  // sessionId, pid } plus cwd and subscription) or { ok: false, error: { code, message } }
+  // `o` is { repo: slug, skill, ticket?, login?, cols?, rows?, place? }. -> the daemon's answer ({ ok, id,
+  // sessionId, pid } plus cwd and subscription) or { ok: false, error: { code, message } }. With place
+  // `terminal` the same command opens in Terminal instead: -> { ok, command } once osascript ran it.
   async function openSkill(o = {}) {
     const no = (code, message) => ({ ok: false, error: { code, message } });
-    const { repo: slug, skill, ticket, login: other, cols, rows } = o;
+    const { repo: slug, skill, ticket, login: other, cols, rows, place = 'desk' } = o;
+    if (place !== 'desk' && place !== 'terminal') return no('place', 'place is desk or terminal.');
     if (typeof skill !== 'string' || !SKILL.test(skill)) return no('skill', 'skill is a desk skill\'s name.');
     if (ticket !== undefined && (typeof ticket !== 'string' || !KEY.test(ticket))) return no('ticket', 'ticket is a ticket key.');
     if (other !== undefined && (typeof other !== 'string' || !EMAIL.test(other))) return no('login', 'login is the email of one of this computer\'s subscriptions.');
@@ -1346,9 +1363,90 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const argv = ['claude', `/${skill}${ticket ? ` ${ticket}` : ''}`];
     // DESK_REPO_ROOT stays the primary checkout, as a worker's does, even when claude runs in a worktree.
     const env = { DESK_REPO_DIR: cwd, DESK_REPO_ROOT: root, ...(chosen.login.configDir ? { CLAUDE_CONFIG_DIR: chosen.login.configDir } : {}) };
+    if (place === 'terminal') {
+      const command = [`cd ${shellWord(cwd)} &&`, ...Object.entries(env).map(([k, v]) => `${k}=${shellWord(v)}`), 'claude', shellWord(argv[1])].join(' ');
+      const exit = await handoff(command);
+      audit('terminal', ['osascript', '<skill>', command], exit, { repo: slug, ticket: ticket ?? null, subscription: chosen.email });
+      return exit === 0 ? { ok: true, command, cwd: tilde(cwd), subscription: chosen.email } : no('osascript', "Terminal didn't open. See the server log.");
+    }
     const r = await terminals.open({ argv, cwd, env, cols, rows });
     audit('terminal', argv, r.ok ? 'started' : null, { repo: slug, ticket: ticket ?? null, subscription: chosen.email, id: r.id ?? null, refused: r.ok ? null : r.error?.code ?? null });
     return r.ok ? { ...r, cwd: tilde(cwd), subscription: chosen.email } : r;
+  }
+
+  // The configured repo whose checkout or worktrees folder holds `dir`, by slug, or null.
+  function repoOfDir(dir) {
+    const real = (p) => { try { return realpathSync(p); } catch { return null; } };
+    for (const { slug } of E.configuredRepos()) {
+      const d = E.repoDirs(slug);
+      const root = d.root && real(d.root), trees = d.worktrees && real(d.worktrees);
+      if ((root && dir === root) || (trees && dir.startsWith(`${trees}${sep}`))) return slug;
+    }
+    return null;
+  }
+  // A terminal as GET /api/terminals lists it: the skill and ticket its prompt names (none for a resume).
+  function terminalItem(t) {
+    const m = /^\/(desk-[a-z][a-z0-9-]*)(?: (\S+))?/.exec(t.argv?.at(-1) ?? '');
+    return { id: t.id, skill: m?.[1] ?? null, ticket: m?.[2] && KEY.test(m[2]) ? m[2] : null, repo: repoOfDir(t.cwd),
+      cwd: tilde(t.cwd), state: t.state, code: t.code ?? null, startedAt: t.startedAt };
+  }
+  // GET /api/terminals: { available, items }, available false (and no items) while no daemon answers.
+  async function terminalsRead(res) {
+    const r = await terminals.list();
+    if (!r.ok) return send(res, 200, { available: false, items: [] });
+    try { return send(res, 200, { available: true, items: r.items.map(terminalItem) }); } catch (e) { console.error(`desk-ui: terminals: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+  }
+  // POST /api/terminals: openSkill, with the daemon's or the check's refusal as its HTTP status.
+  async function terminalStart(req, res, query) {
+    const body = await jsonOnly(req, res, query, TERMINAL_FIELDS);
+    if (!body) return undefined;
+    if ([body.cols, body.rows].some((n) => n !== undefined && !Number.isInteger(n))) return refuse(res, 400, 'size', 'cols and rows are whole numbers.');
+    let r;
+    try { r = await openSkill(body); } catch (e) { console.error(`desk-ui: terminals: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    if (!r.ok) return refuse(res, OPEN_STATUS[r.error.code] ?? 500, r.error.code, r.error.message);
+    const { ok: _ok, ...out } = r;
+    return send(res, 201, out);
+  }
+  // POST /api/terminals/<id>/stdin {data} and /resize {cols, rows}.
+  async function terminalRoute(req, res, method, id, sub, query) {
+    if (!TERMINAL_ID.test(id)) return refuse(res, 404, 'not_found', 'No such terminal.');
+    if (sub !== 'stdin' && sub !== 'resize') return refuse(res, 404, 'not_found', 'No such route.');
+    if (method !== 'POST') return refuse(res, 405, 'method', 'POST only.');
+    let r;
+    if (sub === 'stdin') {
+      const body = await jsonOnly(req, res, query, new Set(['data']), MAX_STDIN_BODY);
+      if (!body) return undefined;
+      if (typeof body.data !== 'string' || !body.data || body.data.length > MAX_STDIN) return refuse(res, 400, 'data', `data is text of 1 to ${MAX_STDIN} characters.`);
+      r = await terminals.write(id, body.data);
+    } else {
+      const body = await jsonOnly(req, res, query, new Set(['cols', 'rows']));
+      if (!body) return undefined;
+      const { cols, rows } = body;
+      if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 10 || cols > 500 || rows < 5 || rows > 300) return refuse(res, 400, 'size', 'cols is 10 to 500 and rows 5 to 300.');
+      r = await terminals.resize(id, cols, rows);
+    }
+    if (!r.ok) return refuse(res, TERMINAL_STATUS[r.error?.code] ?? 500, r.error?.code ?? 'terminal', r.error?.message ?? 'The pty daemon refused it.');
+    return send(res, 202, { ok: true });
+  }
+  // GET /api/events?terminal=<id>: a `backfill` event ({ scrollback, state, code }, the last 256 KB as
+  // base64), then `data` ({ data }), `exit` ({ code, signal }) and `gone` once the daemon goes.
+  async function terminalStream(res, id) {
+    if (!TERMINAL_ID.test(id)) return refuse(res, 404, 'not_found', 'No such terminal.');
+    let open = false, ended = false;
+    const early = [];
+    const put = (f, last) => { if (ended) return; res.write(f); if (last) { ended = true; res.end(); } };
+    const on = (ev) => {
+      const f = ev.ev === 'data' ? frame('data', { data: ev.data }) : ev.ev === 'exit' ? frame('exit', { code: ev.code ?? null, signal: ev.signal ?? null }) : frame('gone', {});
+      if (open) put(f, ev.ev === 'gone'); else early.push([f, ev.ev === 'gone']);
+    };
+    res.on('close', () => { ended = true; terminals.detach(id, on); });
+    const r = await terminals.attach(id, on);
+    if (!r.ok) return refuse(res, r.error?.code === 'not_found' ? 404 : 503, r.error?.code ?? 'unavailable', r.error?.code === 'not_found' ? 'No such terminal.' : r.error?.message);
+    openStream(res, { ...BASE_HEADERS, 'X-Desk-Boot': boot });
+    put(frame('backfill', { scrollback: r.scrollback ?? '', state: r.state ?? null, code: r.code ?? null }));
+    open = true;
+    for (const [f, last] of early) put(f, last);
+    return undefined;
   }
 
   // The repo `slug` as a conversation about it reads it: its queue batches, its checkout and its name.
@@ -1796,6 +1894,13 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (path === '/api/sessions/start') return method === 'GET' ? startPlan(res, query) : refuse(res, 405, 'method', 'GET only.');
       const c = path.match(/^\/api\/sessions\/([^/]+)(?:\/([^/]+))?$/);
       if (c) return sessionRoute(req, res, method, c[1], c[2], query);
+      if (path === '/api/terminals') {
+        if (method === 'POST') return terminalStart(req, res, query);
+        if (method === 'GET') return terminalsRead(res);
+        return refuse(res, 405, 'method', 'GET or POST only.');
+      }
+      const tm = path.match(/^\/api\/terminals\/([^/]+)\/([^/]+)$/);
+      if (tm) return terminalRoute(req, res, method, tm[1], tm[2], query);
       if (path === '/api/settings' || path.startsWith('/api/settings/')) return settingsRoute(req, res, path, method, query);
       if (!reading) return refuse(res, 405, 'method', 'Not allowed.');
       const lg = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/log$/);
@@ -1840,6 +1945,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
           if (!SESSION_ID.test(talking) || !broker.subscribe(talking, res, { ...BASE_HEADERS, 'X-Desk-Boot': boot })) return refuse(res, 404, 'not_found', 'No such conversation.');
           return undefined;
         }
+        const term = new URLSearchParams(query).get('terminal');
+        if (term != null) return terminalStream(res, term);
         const opened = await feed.subscribe(req, res, { headers: { ...BASE_HEADERS, 'X-Desk-Boot': boot }, query: new URLSearchParams(query) });
         return opened || refuse(res, 500, 'read', "Could not read desk's state; see the server log.");
       }

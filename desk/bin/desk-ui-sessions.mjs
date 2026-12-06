@@ -89,7 +89,7 @@ export const userMessage = (text) => ({ type: 'user', message: { role: 'user', c
 export const interruptMessage = (requestId) => ({ type: 'control_request', request_id: requestId, request: { subtype: 'interrupt' } });
 
 // A path as one shell word.
-const shellWord = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+export const shellWord = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 // The command Terminal runs to carry a conversation on: in its folder, on its login, resuming its
 // session once a message was sent (before that Claude Code holds nothing to resume).
 export function handoffCommand(e) {

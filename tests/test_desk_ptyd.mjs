@@ -136,13 +136,39 @@ function call(port, method, path, { headers = {}, body } = {}) {
     req.end();
   });
 }
+// An event stream: { events: [{ event, data }], close }.
+function stream(port, path, headers) {
+  const events = [];
+  let req;
+  const opened = new Promise((resolve) => {
+    req = request({ host: '127.0.0.1', port, method: 'GET', path, agent: false, headers: { Host: `127.0.0.1:${port}`, ...headers } }, (res) => {
+      let buf = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => {
+        buf += d;
+        for (let i = buf.indexOf('\n\n'); i >= 0; i = buf.indexOf('\n\n')) {
+          const block = buf.slice(0, i); buf = buf.slice(i + 2);
+          const ev = /^event: (.*)$/m.exec(block)?.[1], data = /^data: (.*)$/m.exec(block)?.[1];
+          if (ev) events.push({ event: ev, data: JSON.parse(data) });
+        }
+      });
+      resolve(res.statusCode);
+    });
+    req.on('error', () => resolve(null));
+    req.end();
+  });
+  return { events, opened, close: () => req.destroy() };
+}
+const handoffs = [];
 async function serverOn(port) {
-  const server = UI.makeServer({ p: port, log: () => {}, ptyd: SOCK });
+  const server = UI.makeServer({ p: port, log: () => {}, ptyd: SOCK, handoff: async (command) => { handoffs.push(command); return 0; } });
   await new Promise((r) => server.listen(port, '127.0.0.1', r));
   const ORIGIN = `http://127.0.0.1:${port}`;
   const r = await call(port, 'POST', '/api/auth/exchange', { headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
   const auth = { Origin: ORIGIN, Cookie: String(r.headers['set-cookie'] ?? '').split(';')[0], 'X-Desk-Load': r.json?.loadToken ?? '' };
   server.meta = async () => (await call(port, 'GET', '/api/meta', { headers: auth })).json;
+  server.api = (method, path, body) => call(port, method, path, { headers: { ...auth, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+  server.stream = (path) => stream(port, path, auth);
   return server;
 }
 const closeServer = (s) => new Promise((r) => { s.close(() => r()); s.closeAllConnections?.(); });
@@ -197,6 +223,27 @@ await B.terminals.detach(opened.id, onB);
 await B.terminals.write(opened.id, 'one-left\n');
 t('one viewer detaching leaves the other getting output', [await until(() => Buffer.concat(seenC).toString().includes('echo:one-left')), Buffer.concat(seenB).toString().includes('echo:one-left')], [true, false]);
 
+// ---- the window's routes: list, stream, keystrokes and size over HTTP
+const listedHttp = await B.api('GET', '/api/terminals');
+t('GET /api/terminals lists the terminal with its skill, ticket and repo', [listedHttp.status, listedHttp.json?.available, (listedHttp.json?.items ?? []).map((i) => [i.id, i.skill, i.ticket, i.repo, i.state])],
+  [200, true, [[opened.id, 'desk-ticket', 'SV-3880', 'acme__studia-web', 'running']]]);
+const sse = B.stream(`/api/events?terminal=${opened.id}`);
+t('the terminal\'s stream opens', await sse.opened, 200);
+const sseOut = () => sse.events.flatMap((e) => (e.event === 'backfill' ? [e.data.scrollback] : e.event === 'data' ? [e.data.data] : [])).map((b) => Buffer.from(b, 'base64').toString('utf8')).join('');
+t('the stream starts with the earlier output as its backfill', await until(() => sse.events[0]?.event === 'backfill' && sseOut().includes('echo:one-left')), true);
+const typed = await B.api('POST', `/api/terminals/${opened.id}/stdin`, { data: 'typed\r' });
+t('keystrokes posted reach claude, and its output the stream', [typed.status, await until(() => sseOut().includes('echo:typed'))], [202, true]);
+t('a resize is taken', (await B.api('POST', `/api/terminals/${opened.id}/resize`, { cols: 90, rows: 30 })).status, 202);
+t('a size out of range is refused', (await B.api('POST', `/api/terminals/${opened.id}/resize`, { cols: 2, rows: 30 })).json?.error?.code, 'size');
+t('stdin with another field is refused', (await B.api('POST', `/api/terminals/${opened.id}/stdin`, { data: 'x', argv: ['sh'] })).status, 400);
+t('a terminal that is not one is 404', [(await B.api('POST', '/api/terminals/0123456789abcdef/stdin', { data: 'x' })).status, (await B.api('POST', '/api/terminals/..%2f/stdin', { data: 'x' })).status], [404, 404]);
+sse.close();
+const terminalStart = await B.api('POST', '/api/terminals', { repo: 'acme__studia-web', skill: 'desk-ticket', ticket: 'SV-3880', place: 'terminal' });
+t('with place terminal the skill opens in Terminal, in its worktree on the repo\'s subscription', [terminalStart.status, handoffs.length, handoffs[0]],
+  [201, 1, `cd '${TREE}' && DESK_REPO_DIR='${TREE}' DESK_REPO_ROOT='${ROOT}' CLAUDE_CONFIG_DIR='${OPS}' claude '/desk-ticket SV-3880'`]);
+t('a running worker\'s ticket is refused over HTTP as 409', (await B.api('POST', '/api/terminals', { repo: 'acme__studia-web', skill: 'desk-ticket', ticket: 'SV-3881' })).status, 409);
+t('a request naming a command is refused and starts nothing', [(await B.api('POST', '/api/terminals', { repo: 'acme__studia-web', skill: 'desk-ticket', argv: ['sh'] })).status, starts().length], [400, 1]);
+
 // ---- AC3: anything but claude with a desk skill, or --resume of a known session, is refused and nothing runs
 const before = starts().length;
 const refusals = [
@@ -229,8 +276,9 @@ t('AC3 nothing ran for any of them', [starts().length - before, existsSync(join(
 const resumed = await raw.open({ argv: ['claude', '--resume', opened.sessionId], cwd: TREE });
 t('a resume of a session the daemon opened runs', [resumed.ok, await until(() => starts().length === before + 1), starts().at(-1)?.argv], [true, true, ['--resume', opened.sessionId]]);
 await raw.kill(resumed.id);
-const movedOpen = await B.terminals.openSkill({ repo: 'acme__studia-web', skill: 'desk-ticket', ticket: 'SV-3882' });
-t('a ticket opens in the worktree the queue recorded for it', [movedOpen.ok, await until(() => starts().at(-1)?.cwd === realpathSync(MOVED)), starts().at(-1)?.repoDir], [true, true, MOVED]);
+const movedHttp = await B.api('POST', '/api/terminals', { repo: 'acme__studia-web', skill: 'desk-ticket', ticket: 'SV-3882', cols: 100, rows: 30 });
+const movedOpen = { ok: movedHttp.status === 201, id: movedHttp.json?.id };
+t('POST /api/terminals opens a ticket in the worktree the queue recorded for it', [movedHttp.status, await until(() => starts().at(-1)?.cwd === realpathSync(MOVED)), starts().at(-1)?.repoDir], [201, true, MOVED]);
 if (movedOpen.ok) await raw.kill(movedOpen.id);
 
 // ---- the daemon gone: the server reports terminals unavailable and refuses to open one
@@ -239,6 +287,9 @@ await until(() => daemon.exitCode !== null);
 t('SIGTERM ends the daemon and its terminals', [daemon.exitCode, await until(() => !alive(s1.pid))], [0, true]);
 t('/api/meta says terminals are unavailable with no daemon', (await B.meta())?.features, { ptyd: false });
 t('opening one is refused as unavailable', [(await B.terminals.openSkill({ repo: 'acme__studia-web', skill: 'desk-ticket', ticket: 'SV-3880' })).error?.code], ['unavailable']);
+const gone = await B.api('GET', '/api/terminals');
+t('GET /api/terminals says unavailable with no daemon', [gone.status, gone.json], [200, { available: false, items: [] }]);
+t('and POST /api/terminals is 503', (await B.api('POST', '/api/terminals', { repo: 'acme__studia-web', skill: 'desk-ticket', ticket: 'SV-3880' })).status, 503);
 raw.stop();
 await closeServer(B);
 
