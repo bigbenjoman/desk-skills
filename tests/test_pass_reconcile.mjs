@@ -5,6 +5,7 @@ import { decideReconcile, ruleModes, anyRule, keysNamed, RULES, RETRY_WAIT_MS } 
 import { HELD_PREFIX } from '../desk/bin/batch-state.mjs';
 import { renderPage } from '../desk/bin/digest.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
+import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -97,9 +98,8 @@ const prose = (key, text) => ({ key, state: 'parked', park: { question: 'waiting
   const c = run(off, { tracker: 'done' }).settles[0];
   t('AC5 a finished step in no batch loses its not-now', j([c?.verb, c?.putOff, c?.dir]), j(['clear-put-off', { ticket: 'step:AB-5', cause: 'step', subject: 'Run the step AB-5', question: 'Run the step AB-5' }, '/s']));
   // The object clearPutOff takes keys the register entry the step was put off under.
-  const { mkdtempSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
   const { addPutOff, putOffEntry, clearPutOff } = await import('../desk/bin/not-now.mjs');
-  const dir = mkdtempSync(join(tmpdir(), 'nn-'));
+  const dir = scratch('nn-');
   addPutOff(putOffEntry({ question: 'Run the step AB-5', ticket: 'step:AB-5', cause: 'step' }), dir);
   t('AC5 clearPutOff clears the step put-off from the settle payload', clearPutOff(c.putOff, dir).ok, true);
 }
