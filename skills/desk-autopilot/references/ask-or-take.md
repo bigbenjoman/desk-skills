@@ -58,11 +58,15 @@ register, `<state>/not-now.jsonl` (`not-now.mjs`), with the date and the inputs 
 ticket, a PR head SHA, config rows, an external value it read, whatever the question names. Each
 entry belongs to one ticket, cause and subject (a park's: its ticket and question), so two tickets
 parked on the same words are put off apart. Putting it off only hides it until a deadline, 7 days
-after it was put off (putting it off again moves the deadline); it never releases or changes the work
-it holds. A question in the register whose inputs are unchanged is not asked again before then: the
-digest lists it once under `Put off`, with the date, and its ticket stays parked without counting as
-waiting on the user. One whose inputs changed is asked, with a line saying what changed since it was
-put off, and one past its deadline is asked again, said once in the pass's `WAITING ON YOU`.
+after it was put off, or as long as the answer says (`not now 30d`, `not now 2w`); putting it off
+again moves the deadline. It never releases or changes the work it holds. A question in the register
+whose inputs are unchanged is not asked again before then: the digest lists it once under `Put off`,
+with the date, and its ticket stays parked without counting as waiting on the user. One whose inputs
+changed is asked, with a line saying what changed since it was put off, and one past its deadline is
+asked again, said once in the pass's `WAITING ON YOU` with its age and how many tickets it holds.
+Once what it held has settled (its ticket no longer parked on that question, or for anything else
+its work merged, and no ticket held behind it), the pass clears it without a word (§3b "Reconcile:
+cleared put-offs").
 
 - **A worker** names a park's inputs on the line after it, as
   `AUTOPILOT_PARK_INPUTS: {"ticket": "ABC-1", "pr-head": "3f2a…"}` (a flat object of plain values;
