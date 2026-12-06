@@ -54,7 +54,12 @@ import {
   CHECKIN_TIME,
   checkinTimesOf,
 } from './config-schema.mjs';
-import { readHanded, readDeciderLog, settleCounts, settleLines } from './decider.mjs';
+import {
+  readDeciderLog,
+  readHanded,
+  settleCounts,
+  settleLines,
+} from './decider.mjs';
 import { readDecisions } from './decisions.mjs';
 import * as E from './desk-env.mjs';
 import {
