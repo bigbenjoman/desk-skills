@@ -257,7 +257,9 @@ describe('Levers', () => {
     expect(ce.getAttribute('data-undo-repo')).toBe('desk-skills');
     const leverName = ce.getAttribute('data-undo-lever');
     fireEvent.click(ce.querySelector('[data-undo]'));
-    await waitFor(() => expect(document.querySelector('[data-undone="ok"]')).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-undone="done"]')).toBeTruthy());
+    // Undone, the change's Undo is gone until the next build: a second levers undo would reverse the first.
+    expect(ce.querySelector('[data-undo]')).toBeNull();
     const call = get.mock.calls.find(([u]) => u === '/api/repos/acme__desk-skills/levers');
     expect(JSON.parse(call[1].body)).toEqual({ op: 'undo', lever: leverName });
     expect(document.querySelector('[data-undone] span').textContent).toBe(`Ran levers undo desk-skills ${leverName}`);

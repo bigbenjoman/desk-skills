@@ -13,6 +13,17 @@ const shellPath = (p) => {
   const rest = p.slice(home.length);
   return home + (/^[A-Za-z0-9._/-]+$/.test(rest) ? rest : `'${rest.replaceAll("'", "'\\''")}'`);
 };
+// A write's result, from a write route's answer: exit 0 done, 10 nothing, 11 refused, else failed, with the
+// command's output as written, or the server's reason when it ran nothing.
+export async function resultOf(r) {
+  let body = null;
+  try { body = await r.json(); } catch { /* not JSON */ }
+  const exit = body?.exit;
+  const phase = exit === 0 ? 'done' : exit === 10 ? 'nothing' : exit === 11 ? 'refused' : 'failed';
+  const message = body?.error?.message ?? ([body?.stdout, body?.stderr].filter(Boolean).join('\n').trim() || `Desk's server answered ${r.status}. See the server log.`);
+  return { phase, out: typeof body?.stdout === 'string' ? body.stdout.replace(/\n$/, '') : '', message, code: body?.error?.code ?? null };
+}
+
 // A snapshot's time as the window shows it, 10:06.
 export const clock =(at) => new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 // A time with its day, 3 Nov 10:06; today's as `today` then the clock, `today 10:06` by default.

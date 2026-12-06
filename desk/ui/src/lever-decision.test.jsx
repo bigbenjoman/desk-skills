@@ -8,7 +8,7 @@ import { json } from './test-server.js';
 const repo = (name) => ({ id: `acme__${name}`, slug: `acme__${name}`, name, error: null, needs_you: 0, production_broken: [] });
 const snapshot = { at: new Date().toISOString(), needs_you: { count: 1 }, machine: { running: 0 }, repos: [repo('ai-agents'), repo('desk-skills')] };
 const CODEX = {
-  id: 'lever:ai-agents:codex', key: 'codex', kind: 'lever', repo: 'ai-agents', question: 'codex was turned off twice in ai-agents and is paused until you decide',
+  id: 'lever:ai-agents:codex:2026-12-04T08:00:00.000Z', key: 'codex', kind: 'lever', repo: 'ai-agents', question: 'codex was turned off twice in ai-agents and is paused until you decide',
   since: new Date(Date.now() - 33 * 3_600_000).toISOString(), actions: [], lever: 'codex', pair: false, text: 'codex turned off twice: its own step failed on both tickets.',
   choices: [{ choice: 'off', command: 'levers decide ai-agents codex off' }, { choice: 'trial', command: 'levers decide ai-agents codex trial' }],
   everywhere: ['ai-agents', 'desk-skills'],
@@ -83,11 +83,12 @@ describe('the Inbox lever item', () => {
   });
 
   it('AC9 Turn off in 2 repos runs levers decide once per repo, each with its own ✓ or ✕', async () => {
-    const s = await open(server({ 'acme__desk-skills': { decide: { exit: 2, stdout: '', stderr: 'levers: desk-skills\'s Phase 0 levers row is not auto' } } }));
+    const answers = { 'acme__desk-skills': { decide: { exit: 2, stdout: '', stderr: 'levers: desk-skills\'s Phase 0 levers row is not auto' } } };
+    const s = await open(server(answers));
     choose('Turn codex off everywhere');
     press('Turn off in 2 repos…');
     fireEvent.click(within(document.querySelector('[data-confirm]')).getByRole('button', { name: 'Turn off in 2 repos' }));
-    await waitFor(() => expect(document.querySelector('[data-recorded]')).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-outcome="failed"]')).toBeTruthy());
     expect(s.posts.map((p) => [p.url, p.body])).toEqual([
       ['/api/repos/acme__ai-agents/levers', { op: 'decide', lever: 'codex', choice: 'off' }],
       ['/api/repos/acme__desk-skills/levers', { op: 'decide', lever: 'codex', choice: 'off' }],
@@ -96,6 +97,27 @@ describe('the Inbox lever item', () => {
     expect(document.querySelector('[data-run="ai-agents"] span span').textContent).toBe('✓');
     expect(document.querySelector('[data-run="desk-skills"] span span').textContent).toBe('✕');
     expect(document.querySelector('[data-run="desk-skills"] pre').textContent).toBe('levers: desk-skills\'s Phase 0 levers row is not auto');
+    // One repo refused, so nothing reads as recorded, and the headline names only that repo.
+    expect(document.querySelector('[data-recorded]')).toBeNull();
+    expect(document.querySelector('[data-outcome="failed"] span').textContent).toBe('Nothing was recorded for codex in desk-skills.');
+    // Running it again runs levers decide only where it wasn't recorded, keeping ai-agents' ✓.
+    answers['acme__desk-skills'].decide = { exit: 0, stdout: 'levers: decide ok\n', stderr: '' };
+    press('Turn off in 2 repos…');
+    fireEvent.click(within(document.querySelector('[data-confirm]')).getByRole('button', { name: 'Turn off in 2 repos' }));
+    await waitFor(() => expect(document.querySelector('[data-recorded]')).toBeTruthy());
+    expect(s.posts.slice(2).map((p) => p.url)).toEqual(['/api/repos/acme__desk-skills/levers']);
+    expect([...document.querySelectorAll('[data-run][data-ok]')].map((x) => x.dataset.run)).toEqual(['ai-agents', 'desk-skills']);
+  });
+
+  it('a decision on a pair offers no Undo: levers undo takes one lever', async () => {
+    const pair = { ...CODEX, id: 'lever:ai-agents:codex+effort:', key: 'codex+effort', lever: 'codex+effort', pair: true, everywhere: null, question: 'codex+effort in ai-agents needs your decision' };
+    const s = server();
+    s.get.mockImplementation(async (url, o) => (o?.method === 'POST' ? json({ exit: 0, stdout: 'levers: ok\n', stderr: '' }) : json({ ...LIST, items: [pair] })));
+    await open(s);
+    choose('Keep codex\\+effort off in ai-agents');
+    press('Keep it off');
+    await waitFor(() => expect(document.querySelector('[data-recorded]')).toBeTruthy());
+    expect(screen.queryByRole('button', { name: 'Undo this decision' })).toBeNull();
   });
 
   it('AC10 Undo this decision runs levers undo and shows its output as written', async () => {
@@ -118,7 +140,7 @@ describe('the Inbox lever item', () => {
     await waitFor(() => expect(document.querySelector('[data-outcome="failed"]')).toBeTruthy());
     await act(async () => {});
     expect(document.querySelector('[data-recorded]')).toBeNull();
-    expect(document.querySelector('[data-item="lever:ai-agents:codex"]')).toBeTruthy();
+    expect(document.querySelector(`[data-item="${CODEX.id}"]`)).toBeTruthy();
     expect(document.querySelector('[data-outcome="failed"] pre').textContent).toBe('levers: ai-agents\'s lever log could not be written');
   });
 });

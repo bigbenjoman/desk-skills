@@ -19,9 +19,10 @@
 //        and stuck_time panels: { generated_at, merge: { line, stages, rows, note } | null,
 //        parked: { line, weeks } | null }, each figure already in words.
 import { readFileSync, statSync } from 'node:fs';
-import { basename, join, sep } from 'node:path';
+import { join } from 'node:path';
 import { autopilotRoot, leversDir } from './levers-view.mjs';
 import { deskHead, failureNote, pageParts } from './levers-page.mjs';
+import { inputOf } from './levers-refresh.mjs';
 import { KEPT_STATES, TESTING_STATES } from './lever-registry.mjs';
 import { STAGES, fmt } from './merge-stages.mjs';
 import { causeName, fmtHours } from './stuck-time.mjs';
@@ -29,16 +30,15 @@ import { causeName, fmtHours } from './stuck-time.mjs';
 const PAGE = /^(?:(overview|levers|trends)|changes(?:-([1-9]\d{0,3}))?|lever-([A-Za-z0-9][A-Za-z0-9_-]{0,63}))$/;
 const LAST_CHANGES = 5;
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
-const HOUR_MS = 60 * 60 * 1000;
 const TIMES = ['', 'once', 'twice'];
 
 // What stopped a build, as the window's banner says it: the input line it couldn't read, named by its
-// file and the repo whose state holds it, or the failure's own words.
+// file and the repo whose state holds it (levers-refresh.mjs inputOf), or the failure's own words.
 export function failedWords(error, repos = [], root = autopilotRoot()) {
-  if (!error?.file) return `${String(error?.message ?? 'The build stopped with no result').replace(/^./, (c) => c.toUpperCase()).replace(/\.?$/, '.')}`;
-  const r = repos.find((x) => x.config === error.file || error.file.startsWith(`${join(root, x.slug)}${sep}`));
-  const file = `${basename(error.file)}${r ? ` in ${r.name}` : ''}`;
-  return error.line ? `Line ${error.line} of ${file} can’t be read.` : `${file} can’t be read.`;
+  const at = inputOf(error, repos, root);
+  if (!at) return `${String(error?.message ?? 'The build stopped with no result').replace(/^./, (c) => c.toUpperCase()).replace(/\.?$/, '.')}`;
+  const file = `${at.file}${at.repo ? ` in ${at.repo}` : ''}`;
+  return at.line ? `Line ${at.line} of ${file} can’t be read.` : `${file} can’t be read.`;
 }
 const failedSentence = (why, shown) => `Couldn’t rebuild Levers. ${why} Showing the last good build, from ${shown}.`;
 
@@ -68,11 +68,10 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
     return out;
   };
   const headOf = (view, failed) => deskHead(view, { now: now(), failed: failed ? failureNote(failed, view.tz ?? 'UTC') : null });
-  // The page's header, with the window's sentence for a build that failed in the last hour.
+  // The page's header, with the window's sentence for a failed build while the static banner names it.
   const withFailed = (view, failed) => {
     const head = headOf(view, failed);
-    const recent = failed && now() - Date.parse(failed.at) <= HOUR_MS;
-    return { ...head, ...(recent ? { failed: failedSentence(failedWords(failed.error ?? { message: failed.where }, view.repos), head.built) } : {}) };
+    return { ...head, ...(head.banner_kind === 'failed' ? { failed: failedSentence(failedWords(failed.error ?? { message: failed.where }, view.repos), head.built) } : {}) };
   };
 
   // -> { status, json }
@@ -144,7 +143,8 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
       const question = i.pair ? `${name} in ${i.repo} needs your decision`
         : i.turned_off ? `${name} was turned off${n > 1 ? ` ${TIMES[n] ?? `${n} times`}` : ''} in ${i.repo} and is paused until you decide`
           : `${name} in ${i.repo} needs your decision`;
-      return [{ id: `lever:${i.repo}:${name}`, key: name, kind: 'lever', repo: i.repo, question, since: i.at ?? null, actions: [],
+      // Two questions on one lever in one repo are two items, told apart by when each was asked.
+      return [{ id: `lever:${i.repo}:${name}:${i.at ?? ''}`, key: name, kind: 'lever', repo: i.repo, question, since: i.at ?? null, actions: [],
         lever: name, pair: !!i.pair, text: i.text ?? null, choices, everywhere: others.length ? [i.repo, ...others] : null }];
     });
   }

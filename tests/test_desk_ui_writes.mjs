@@ -505,8 +505,11 @@ ctl({ undo: { stdout: 'levers: desk-skills wrappers: undone\n' } });
 const u1 = await lever({ op: 'undo', lever: 'wrappers' });
 t('DS-712 AC10 AC11 an undo runs levers undo <repo> <lever>', [u1.status, last()?.argv, u1.json.stdout], [200, ['undo', 'desk-skills', 'wrappers'], 'levers: desk-skills wrappers: undone\n']);
 t('DS-712 a pair is decided by its key', [(await lever({ op: 'decide', lever: 'codex+effort', choice: 'off' })).status, last()?.argv], [200, ['decide', 'desk-skills', 'codex+effort', 'off']]);
+t('DS-712 a value with a slash, as the registry names it, is one argument', [(await lever({ op: 'decide', lever: 'worker-model', choice: 'opencode-go/kimi-k3.1-pro' })).status, last()?.argv],
+  [200, ['decide', 'desk-skills', 'worker-model', 'opencode-go/kimi-k3.1-pro']]);
 const leverCalls = calls().length;
 const refusals = [
+  [{ op: 'undo', lever: 'codex+effort' }, 'lever'],
   [{ op: 'drop', lever: 'codex' }, 'op'], [{ op: 'decide', lever: '--all', choice: 'off' }, 'lever'], [{ op: 'decide', lever: 'codex' }, 'choice'],
   [{ op: 'decide', lever: 'codex', choice: '-x' }, 'choice'], [{ op: 'undo', lever: 'codex', choice: 'off' }, 'choice'], [{ op: 'undo', lever: 'codex', extra: 1 }, 'fields'],
 ];

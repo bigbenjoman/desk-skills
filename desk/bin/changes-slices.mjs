@@ -14,19 +14,18 @@ import { localDay } from './desk-env.mjs';
 import { addDays, keyMs } from './day-keys.mjs';
 import { ROWS, norm } from './config-schema.mjs';
 import { changeBytes, changeWhat, claudeTitle, entryRepos } from './levers-page.mjs';
-import { KEPT_STATES } from './lever-registry.mjs';
-import { STATE_KINDS } from './lever-log.mjs';
+import { isStateChange, undoable } from './lever-log.mjs';
 
 // The lever changes `levers undo <repo> <lever>` reverses: each lever's latest state change in a repo,
-// where that is desk's keep or Ben's own call. -> the set of those changes
-function undoable(all) {
+// where levers undo would reverse it (lever-log.mjs undoable). -> the set of those changes
+function undoableChanges(all) {
   const latest = new Map();
   for (const e of all) {
-    if (!STATE_KINDS.includes(e.kind) || e.to == null || !e.lever || e.repo === '*' || (e.levers ?? []).length > 1) continue;
+    if (!isStateChange(e) || !e.lever || e.repo === '*' || (e.levers ?? []).length > 1) continue;
     const k = `${e.repo}\t${e.lever}`;
     if (!latest.has(k) || Date.parse(latest.get(k).at) < Date.parse(e.at)) latest.set(k, e);
   }
-  return new Set([...latest.values()].filter((e) => e.kind === 'override' || (e.kind === 'transition' && KEPT_STATES.includes(e.to))));
+  return new Set([...latest.values()].filter(undoable));
 }
 
 const VERSION = 1;
@@ -179,7 +178,7 @@ export function changesSlices(view, { now = Date.now() } = {}) {
   const log = view.panels?.change_log ?? {};
   const levers = view.panels?.changes ?? {};
   const fromLog = log.entries ?? [];
-  const undo = undoable(levers.all ?? []);
+  const undo = undoableChanges(levers.all ?? []);
   const entries = [
     ...fromLog.filter((e) => e.kind === 'pr').map((e) => ({
       id: idOf(e, e.pr ?? e.sha), kind: 'pr', at: e.at, day: e.day, repo: e.repo,

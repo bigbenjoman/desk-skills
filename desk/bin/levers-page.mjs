@@ -1298,8 +1298,11 @@ function headOf(view, { now, failed = null }) {
 // `stamp`), sub (the line beside the title) }.
 export function deskHead(view, { now, failed = null }) {
   const h = headOf(view, { now, failed });
-  return { age: h.age, built: h.built, banner: h.banner, levers: h.names.length, counts: h.counts, stamp_class: h.stamp_class, sub: SUB };
+  return { age: h.age, built: h.built, banner: h.banner, banner_kind: bannerKind(h.banner), levers: h.names.length, counts: h.counts, stamp_class: h.stamp_class, sub: SUB };
 }
+// Which banner bannerHtml drew, read from it, so the Desk window shows the same one in its own words:
+// 'failed', 'old', 'stale' or null.
+const bannerKind = (html) => (!html ? null : html.includes('class="banner crit"') ? 'old' : html.includes('couldn’t update') ? 'failed' : 'stale');
 
 function shell(view, { page, tab, title, crumb = null, body, now, extraHead = {} }) {
   const tz = view.tz ?? 'UTC';

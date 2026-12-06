@@ -337,7 +337,9 @@ const COST_FIELDS = new Set(['supplier']);
 // A lever decision or undo (levers.mjs): a lever, or a pair as <a>+<b>, and a choice as the item offers it.
 const LEVER_FIELDS = new Set(['op', 'lever', 'choice']);
 const LEVER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(\+[A-Za-z0-9][A-Za-z0-9_-]{0,63})?$/;
-const CHOICE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,39}$/;
+// A choice is a lever's value as the registry names it, which may hold a slash (opencode-go/kimi-k3.1-pro);
+// levers checks it against the registry itself. It goes to levers as one argument, never through a shell.
+const CHOICE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$/;
 // levers exits 0 once recorded (or with nothing to undo), 2 on a refusal that wrote nothing.
 const LEVER_STATUS = { 0: 200, 2: 409 };
 // The Levers rebuild runs one at a time across the machine.
@@ -848,6 +850,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const { op, lever, choice } = body;
     if (op !== 'decide' && op !== 'undo') return refuse(res, 400, 'op', 'op is decide or undo.');
     if (typeof lever !== 'string' || !LEVER.test(lever)) return refuse(res, 400, 'lever', "lever is a lever's name, as Levers shows it.");
+    if (op === 'undo' && lever.includes('+')) return refuse(res, 400, 'lever', 'levers undo takes one lever: a call on a pair is changed by deciding it again.');
     if (op === 'decide' ? !(typeof choice === 'string' && CHOICE.test(choice)) : choice !== undefined) {
       return refuse(res, 400, 'choice', op === 'decide' ? 'A decision names its choice, as the Inbox offers it.' : 'An undo takes no choice.');
     }
@@ -1296,9 +1299,11 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       }
       // An action the record route takes only with the repo's name typed says so, as confirm: 'typed'.
       const items = (list.items ?? []).map((i) => ({ ...i, actions: (i.actions ?? []).map((a) => (grantsBatch(i, a.action) ? { ...a, confirm: 'typed' } : a)) }));
-      // The levers waiting on Ben, from the last Levers build: needs-you does not list them.
-      try { items.push(...(await leversOf()).inboxItems()); } catch (e) { console.error(`desk-ui: inbox: levers: ${e.message}`); }
-      return send(res, 200, { ...list, items, grants, settled_at: inboxState.settledAt, github: inboxState.github,
+      // The levers waiting on Ben, from the last Levers build: needs-you neither lists nor counts them.
+      let leverItems = [];
+      try { leverItems = (await leversOf()).inboxItems(); } catch (e) { console.error(`desk-ui: inbox: levers: ${e.message}`); }
+      items.push(...leverItems);
+      return send(res, 200, { ...list, items, count: (list.count ?? 0) + leverItems.length, grants, settled_at: inboxState.settledAt, github: inboxState.github,
         next_pass_at: nextPassAt(all, now), next_checkin_at: iso(await nextCheckinOf(all.map((r) => r.slug), now)), recorded });
     } catch (e) { console.error(`desk-ui: inbox: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }

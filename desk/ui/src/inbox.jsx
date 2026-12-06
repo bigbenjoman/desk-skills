@@ -9,11 +9,11 @@
 // undone with levers undo, through desk-ui's levers route (lever-decision.jsx).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidth, waited } from './frame.jsx';
-import { Button, clock, Command, TypedConfirm, useCopy, WriteButton } from './system.jsx';
+import { Button, clock, Command, resultOf, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
 import { StartPanel, startsOn } from './conversations.jsx';
-import { decideCommand, LeverDetail } from './lever-decision.jsx';
+import { decideCommand, LeverDetail, runLever, undoCommand } from './lever-decision.jsx';
 
 export const KIND_TIPS = {
   parked: 'A worker stopped to ask you something.',
@@ -937,16 +937,6 @@ function PutOff({ toast, undo }) {
   );
 }
 
-// A write's result, from the record route's answer: exit 0 done, 10 nothing, 11 refused, else failed.
-async function resultOf(r) {
-  let body = null;
-  try { body = await r.json(); } catch { /* not JSON */ }
-  const exit = body?.exit;
-  const phase = exit === 0 ? 'done' : exit === 10 ? 'nothing' : exit === 11 ? 'refused' : 'failed';
-  const message = body?.error?.message ?? ([body?.stdout, body?.stderr].filter(Boolean).join('\n').trim() || `Desk's server answered ${r.status}. See the server log.`);
-  return { phase, out: typeof body?.stdout === 'string' ? body.stdout.replace(/\n$/, '') : '', message, code: body?.error?.code ?? null };
-}
-
 // `get` is the window's fetch, `snapshot` the live one: a change to its needs-you figures reads the list
 // again. `go` opens another screen, and `path` is the route it was opened on: /inbox/<item id>
 // (Desk.app's popover) opens that item, /inbox/repo/<name> (a Repos needs-you cell) the list filtered
@@ -992,7 +982,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     finally { if (settling) { busy.current = false; setChecking(false); } }
   }, [get]);
 
-  const figures = JSON.stringify([snapshot?.needs_you, (snapshot?.repos ?? []).map((r) => [r.slug, r.needs_you, r.production_broken])]);
+  // A new Levers build can add or answer a lever item, so it reads the list again too.
+  const figures = JSON.stringify([snapshot?.needs_you, (snapshot?.repos ?? []).map((r) => [r.slug, r.needs_you, r.production_broken]), snapshot?.levers?.built?.as_of]);
   useEffect(() => { load(false); }, [load, figures]);
 
   // An item Desk recorded leaves the list at once, before needs-you's next read drops it. Once a read
@@ -1182,32 +1173,28 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     setGroupRun((g) => ({ ...g, phase: 'over', at: new Date().toISOString() }));
   };
   // A lever item's answer: levers decide in each repo the option names, one after another, each with its
-  // own result. It is recorded once the item's own repo's run is; until then the item stays.
-  const leverRun = async (repo, body) => {
-    const slug = repoOf(snapshot, repo)?.slug;
-    if (!slug) return { phase: 'failed', out: '', message: `Desk can't find ${repo} among its repos, so it can't run this.` };
-    try {
-      return await resultOf(await get(`/api/repos/${encodeURIComponent(slug)}/levers`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
-    } catch { return { phase: 'failed', out: '', message: "Desk couldn't reach its server, so nothing ran. Try again once it's back." }; }
-  };
+  // own result. It is recorded once every repo's run is; until then the item stays, and running the same
+  // option again runs only the repos not yet recorded, keeping each ✓.
   const decideLever = async (item, option) => {
-    if (results[item.id]?.phase === 'busy') return;
+    const was = results[item.id];
+    if (was?.phase === 'busy') return;
     const next = nextOf(item.id);
-    const runs = [];
-    setResults((r) => ({ ...r, [item.id]: { phase: 'busy', item, option, runs } }));
-    for (const repo of option.repos) {
-      const res = await leverRun(repo, { op: 'decide', lever: item.lever, choice: option.choice });
+    const kept = was?.option?.id === option.id ? (was.runs ?? []).filter((x) => x.phase === 'done') : [];
+    const runs = [...kept];
+    const order = (xs) => [...xs].sort((a, b) => option.repos.indexOf(a.repo) - option.repos.indexOf(b.repo));
+    setResults((r) => ({ ...r, [item.id]: { phase: 'busy', item, option, runs: order(runs) } }));
+    for (const repo of option.repos.filter((x) => !kept.some((k) => k.repo === x))) {
+      const res = await runLever(get, snapshot, repo, { op: 'decide', lever: item.lever, choice: option.choice });
       runs.push({ repo, command: decideCommand(repo, item.lever, option.choice), ...res });
-      setResults((r) => ({ ...r, [item.id]: { ...r[item.id], runs: [...runs] } }));
+      setResults((r) => ({ ...r, [item.id]: { ...r[item.id], runs: order(runs) } }));
     }
-    const own = runs.find((x) => x.repo === item.repo);
-    setResults((r) => ({ ...r, [item.id]: { ...r[item.id], phase: own?.phase === 'done' ? 'done' : 'failed', at: new Date().toISOString(), next } }));
+    const all = runs.every((x) => x.phase === 'done');
+    setResults((r) => ({ ...r, [item.id]: { ...r[item.id], phase: all ? 'done' : 'failed', at: new Date().toISOString(), next } }));
   };
   const undoLever = async (item) => {
-    const command = `levers undo ${item.repo} ${item.lever}`;
+    const command = undoCommand(item.repo, item.lever);
     setResults((r) => ({ ...r, [item.id]: { ...r[item.id], undo: { phase: 'busy', command } } }));
-    const res = await leverRun(item.repo, { op: 'undo', lever: item.lever });
+    const res = await runLever(get, snapshot, item.repo, { op: 'undo', lever: item.lever });
     setResults((r) => ({ ...r, [item.id]: { ...r[item.id], ...(res.phase === 'done' ? { phase: 'undone' } : {}), undo: { command, ...res } } }));
   };
   // e: put the open item off at once, with 10 s to take it back.
