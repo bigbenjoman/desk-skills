@@ -45,12 +45,12 @@ check "pass soft deadline: the pass still writes its metrics line, recording wha
   '[ "$(wc -l < "$T/state-sd/passes.jsonl")" -eq 1 ] && tail -n 1 "$T/state-sd/passes.jsonl" | jq -e ".spawned == 0 and .deferred == [\"starting workers: the tickets not yet started stay queued\", \"merge stages and review misses: the merged PRs not yet read stay due\", \"the daily levers evaluation: it stays due\"]" >/dev/null'
 check "pass soft deadline: the why-idle line gives the deadline as the reason, so no desk finding says the ticket has none" \
   'echo "$jout" | grep -q "the pass was past its soft deadline, so it started none" && ! echo "$jout" | grep -q "no reason recorded"'
-check "pass soft deadline: its heartbeat records when the supervisor kills it, so its batch reads live until then" \
-  'jq -e ".until != null and (.until >= .pass)" "$T"/state-sd/orchestrators/*.json >/dev/null'
 # The control: under a limit not yet near, the same ticket starts, and nothing is deferred.
 out=$(DESK_PASS_LIMIT_MS=1200000 node "$B/pass.mjs" 2>&1)
 check "pass soft deadline: before it, the same ticket starts and nothing is said deferred" \
   '[ "$(field SD-1 state)" = "\"running\"" ] && ! echo "$out" | grep -q "deferred: past soft deadline" && ! tail -n 1 "$T/state-sd/passes.jsonl" | jq -e "has(\"deferred\")" >/dev/null'
+check "pass soft deadline: its heartbeat records when the supervisor kills it, about the limit after the pass, so its batch reads live until then" \
+  'node -e "const b = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")); const d = Date.parse(b.until) - Date.parse(b.pass); process.exit(d > 1100e3 && d <= 1200e3 ? 0 : 1)" "$T"/state-sd/orchestrators/*.json'
 
 # ---- DS-346: a queued branch with a convention placeholder left in, and no worktree yet, is
 # rebuilt from the key and the triage summary before the worktree is set up. A kept worktree's is not.

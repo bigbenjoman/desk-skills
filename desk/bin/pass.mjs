@@ -1275,13 +1275,15 @@ const CODES = { go_on: EXIT.GO_ON, nothing_yet: EXIT.NOTHING_YET, show_person: E
 // It goes in the pass's last queue write, with every change not yet written: -> the report lines of
 // that write's refusals and of fields another writer had changed, which the verdict adds.
 let RECORDS = false;
+// Whether the pass's last write archives the tickets done with: not where it left merged PRs unread.
+let ARCHIVE = true;
 function recordPass(f) {
   if (!RECORDS) return [];
   try {
     const prev = QW.view().pass ?? {};
     const rec = { ...prev, at: PASS_AT, by: PASS_BY, ...(PASS_BY === 'session' ? { session_at: PASS_AT } : {}), ...f(prev) };
     if (!QW.apply(['set-batch', `pass=${JSON.stringify(rec)}`]).ok) return [];
-    return writeLines(QW.flush({ archive: true }));
+    return writeLines(QW.flush({ archive: ARCHIVE }));
   } catch { return []; /* advisory: the verdict still goes out */ }
 }
 function verdict(status, message, fields = {}) {
@@ -9300,9 +9302,12 @@ const repoGql = (query, vars = {}) => {
 }
 // Each merged ticket's PR time by stage (merge-stages.mjs stagesStep), read from its GitHub timeline
 // once it has merged, a few a pass, into the repo's merge-stages.jsonl and, with the ledger lever on,
-// the ledger. Both reads take the merged PRs not yet recorded, so past the soft deadline they are left to
-// the next pass, which reads the same ones.
-if (!DRY && !SOFT.defer('merge stages and review misses: the merged PRs not yet read stay due')) {
+// the ledger. Both reads take the live tickets' merged PRs not yet recorded, so past the soft deadline they
+// are left to the next pass, which reads the same ones: this pass archives nothing (ARCHIVE), as an
+// archived ticket is read by neither.
+const mergedReadsDeferred = !DRY && SOFT.defer('merge stages and review misses: the merged PRs not yet read stay due');
+if (mergedReadsDeferred) ARCHIVE = false;
+if (!DRY && !mergedReadsDeferred) {
   let desk = null, clean = null, outages = [], required = [];
   try { desk = E.verdictLogins(); clean = E.configValue('clean-verdict'); required = E.configValues('required-checks') ?? []; } catch { /* unread: no desk rounds */ }
   try { outages = GR.readRecord(E.repoStateOf(STATE)).outages ?? []; } catch { /* none recorded */ }
@@ -10666,7 +10671,7 @@ const mergeGapsEnd = mergeGaps(Object.values(qEnd.tickets));
 const ledgerLate = [];
 let ledgerRec = {};
 if (!DRY && ledgerOn()) {
-  ledgerLate.push(...writeLines(QW.flush({ archive: true })));
+  ledgerLate.push(...writeLines(QW.flush({ archive: ARCHIVE })));
   const missed = [...report.failed, ...ledgerLate].filter((l) => l.startsWith(MISSED_PREFIX)).length;
   let check;
   try { check = queueDifference(QUEUE_FILE, { seed: true, by: 'pass', waitMs: LOCK_WAIT_MS }); }
