@@ -26,7 +26,8 @@ for (const k of ['DESK_REPO_OVERRIDE', 'DESK_SLUG', 'DESK_STATE', 'DESK_REPO_DIR
   'DESK_AUTOPILOT_STATE', 'DESK_CONFIG', 'DESK_SUBSCRIPTION', 'COLORFGBG', 'COLORTERM', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'DESK_AUTOPILOT_WORKER', 'AUTOPILOT_MIN_AVAIL_GB']) delete process.env[k];
 Object.assign(process.env, env);
 for (const d of [env.DESK_LOCK_DIR, env.DESK_USAGE_DIR, join(H, '.claude')]) mkdirSync(d, { recursive: true });
-const machine = (cap) => writeFileSync(env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | \`2 / ${cap}\` | x |\n`);
+// Every lease kind on trial, as before DS-919 made an unnamed kind on: the lease trial's ask below needs one in shadow.
+const machine = (cap) => writeFileSync(env.DESK_MACHINE, `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | \`2 / ${cap}\` | x |\n| lease-kinds | \`port=shadow,slot=shadow,preview-build=shadow,merge=shadow,mem=shadow\` | x |\n`);
 machine(7);
 
 const NOW = Date.now();
@@ -378,7 +379,7 @@ const H2 = home1783(['pairone', 'pairtwo']);
 t('issue-1783 AC3 two repos with one item each: the header counts 2', /^◆ 2 tickets need you\b/.test(H2.header), true);
 t('issue-1783 AC3 each cell 1, and the key line 2', [H2.cell('pairone'), H2.cell('pairtwo'), H2.key], ['1', '1', 'all 2']);
 t('issue-1783 AC2 and the audit finds no needs break', `${H2.json} ${H2.audit}`, '2 ');
-// A lease trial past its days, every kind in shadow (no lease-kinds row), asks one more question, in
+// A lease trial past its days, every kind in shadow (the profile's lease-kinds row), asks one more question, in
 // the first row home shows: live, it counts there in every figure, the ships tabs' header too.
 mkdirSync(join(H, '.desk-autopilot', 'machine'), { recursive: true });
 writeFileSync(join(H, '.desk-autopilot', 'machine', 'leases.log.jsonl'), `${JSON.stringify({ at: iso(NOW - 8 * 24 * HOUR), event: 'grant', kind: 'port' })}\n`);

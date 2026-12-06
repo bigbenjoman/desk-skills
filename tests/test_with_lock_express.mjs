@@ -145,8 +145,9 @@ try {
     t('DS-980 AC3 slot lease on: the pool full, a large run waits for it (75)', big.status, 75);
     const t0 = Date.now();
     const lane = await hold(c.small, ['light', '--timeout', '30'], { ms: 8000 });
+    // The pool's holder, granted its lease, also holds slot 1's lock file, so an older wrapper queues behind it.
     t('DS-980 AC2 slot lease on: the pool full and the lane free, a small run starts at once in the lane',
-      [lane.started(), Date.now() - t0 < 8000, /takes the express lane$/m.test(lane.err()), holding(c)], [true, true, true, ['express']]);
+      [lane.started(), Date.now() - t0 < 8000, /takes the express lane$/m.test(lane.err()), holding(c)], [true, true, true, [1, 'express']]);
     t('DS-980 AC7 slot lease on: its grant line names the express lane', grants(c), ['pool', 'express']);
     const second = wl(c.small, ['light', '--timeout', '3', '--', 'true']);
     t('DS-980 AC4 slot lease on: a second small run waits while the pool and the lane are held (75)', second.status, 75);
