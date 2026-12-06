@@ -19,6 +19,8 @@
 //   - a park with a recorded clears-when waits on it, neither handed on nor given to a session;
 //   - a park whose clears-when no form read goes to a session to restate as a form, or as none; once a
 //     session has seen it, or none will, the supervisor records it none (restateKeys);
+//   - of the rest, under config §3b "Decider: judgement items only" at `on`, one a code step settles once
+//     that step's preconditions hold is left to it (judgementSort);
 //   - the rest go to the session, unless already handed and not answered since (an answer through
 //     answer.mjs, which the ticket's briefing records), and an answered one goes with its answers;
 //   - what the session does not report settled is handed on with its reason, unless the usage limit
@@ -34,7 +36,9 @@ import { saveAnswer } from './briefing.mjs';
 import { CLEARS_WHEN_FORMS, asksStep, describeCond, personClears, recorded, restating } from './clears-when.mjs';
 import { acceptCall, personsCall, recommendedOf } from './accept-gaps.mjs';
 import { takeableGap } from './fix-tries.mjs';
-import { needsSession, passRuns, planPark, leftPark, personOnlyStep, LEFT_PREFIX, moveTargetsOf, targetsText, moveOffer, openUnknowns } from './batch-state.mjs';
+import { needsSession, passRuns, planPark, leftPark, personOnlyStep, LEFT_PREFIX, moveTargetsOf, targetsText, moveOffer, openUnknowns, isHeld, mergedCurrent, failedWhy } from './batch-state.mjs';
+import { blockersOf } from './queue-states.mjs';
+import { parkClass, WAITING_CLASSES } from './failure-class.mjs';
 import { questionKey, readRegister, lookup } from './not-now.mjs';
 import { usageLimit } from './usage-limit.mjs';
 import { callLogin } from './call-login.mjs';
@@ -276,6 +280,140 @@ export function presort(items, state = null, { judgement = null, workerMay = nul
     } else ask.push(item);
   }
   return { hand, ask, waits, drop, take };
+}
+
+// ---- judgement items only ------------------------------------------------------------------------
+// Config §3b "Decider: judgement items only" (decider-judgement-only: off, shadow, on; unset is shadow).
+// What presort would give a session is sorted by its cause class (judgementSort). One a code step
+// settles once that step's preconditions hold (CODE_SETTLES) is left to the step at `on`, and at
+// `shadow` still goes to the session, logged as one it would have left. One in the judgement list
+// (JUDGEMENT_CAUSES) goes to the session, and one in neither goes too, logged as unclassified. At `off`
+// nothing is sorted.
+export const JUDGEMENT_ROW = 'decider-judgement-only';
+const JUDGEMENT_MODES = ['off', 'shadow', 'on'];
+export const judgementMode = (raw) => { const v = String(raw ?? '').trim().toLowerCase(); return JUDGEMENT_MODES.includes(v) ? v : 'shadow'; };
+
+// The cause classes a pass step settles by code, each with the preconditions read from `c`: {tickets
+// (the queue's), modes (pass/reconcile.mjs ruleModes), retries (reconcile.json's)}. A recorded
+// clears-when (presort's `waits`) and a done ticket's line (`drop`) are settled by code before this.
+export const CODE_SETTLES = Object.freeze([
+  {
+    cause: 'dependency wait', rule: 'reconcile-landed-hold', what: 'every blocker of its hold has merged its current work, so a pass releases it',
+    holds: (i, c) => {
+      const t = c.tickets?.[i.ticket];
+      const by = blockersOf(t ?? {});
+      return c.modes?.['reconcile-landed-hold'] === 'on' && isHeld(t) && by.length > 0 && by.every((k) => mergedCurrent(c.tickets, k));
+    },
+  },
+  {
+    cause: 'failed, on a retry timer', rule: 'reconcile-retry', what: 'it failed with retries left at its class and head, so a pass requeues it on its timer or on changed evidence',
+    holds: (i, c) => {
+      const t = c.tickets?.[i.ticket];
+      if (c.modes?.['reconcile-retry'] !== 'on' || t?.state !== 'failed' || WAITING_CLASSES.includes(parkClass(failedWhy(t)).class)) return false;
+      const r = c.retries?.[i.ticket];
+      return !r || (r.due != null && r.refused !== String(t.failed?.at ?? t.updated_at ?? ''));
+    },
+  },
+]);
+
+// The causes only a reading of prose against the ticket's intent settles, which no rule encodes.
+export const JUDGEMENT_CAUSES = Object.freeze([
+  { cause: 'failure unexplained after timed retries', test: /\bFAILED \d+ times\b/ },
+  { cause: 'acceptance-criteria change', test: /\bacceptance criteri(?:on|a)\b|\bAC ?\d+\b/i },
+  { cause: 'scope conflict', test: /\bscope\b|\bconflicts? with (?:[A-Z][A-Z0-9]*-\d+|another ticket|the ticket)\b/ },
+  { cause: 'product question', test: /\b(?:product|design|copy|wording|pricing|catalog(?:ue)?)\b[^\n]{0,60}?\b(?:call|decision|question|ruling|choice|data)\b|\bRecommended\b|\(recommended\)/i },
+]);
+// An item's judgement cause, read from its text, its open questions and the gaps it quotes, or null.
+export function judgementCause(item) {
+  const s = [item?.text, ...(item?.questions ?? []), item?.gapText].filter(Boolean).join('\n');
+  return JUDGEMENT_CAUSES.find((j) => j.test.test(s))?.cause ?? null;
+}
+
+// presort's `ask` sorted under `mode`: {ask (still for a session), code: [{item, cause, rule, what}],
+// judgement: [{item, cause}], unclassified: [item]}. `code` is left out of `ask` only at `on`.
+export function judgementSort(items, mode, c = {}) {
+  const out = { ask: [], code: [], judgement: [], unclassified: [] };
+  if (mode === 'off') return { ...out, ask: [...items] };
+  for (const item of items) {
+    const s = CODE_SETTLES.find((r) => r.holds(item, c));
+    if (s) {
+      out.code.push({ item, cause: s.cause, rule: s.rule, what: s.what });
+      if (mode !== 'on') out.ask.push(item);
+      continue;
+    }
+    out.ask.push(item);
+    const j = judgementCause(item);
+    if (j) out.judgement.push({ item, cause: j });
+    else out.unclassified.push(item);
+  }
+  return out;
+}
+
+// ---- the decider log -----------------------------------------------------------------------------
+// <state>/decider.jsonl, what the weekly settle counts read (settleCounts): a row per session reaped
+// ({kind: 'session', id, items, settled, changed, cost}), per repeat park the first time it is listed
+// ({kind: 'repeat', ticket, since}), per item a session was given with no cause class ({kind:
+// 'unclassified', ticket, item, text}), and at shadow per item a code step would have settled
+// ({kind: 'would-skip', ticket, item, rule}). Every row has its `at`.
+export const deciderLogPath = (state) => join(state, 'decider.jsonl');
+export function readDeciderLog(state) {
+  let text = '';
+  try { text = readFileSync(deciderLogPath(state), 'utf8'); } catch { return []; }
+  return text.split('\n').flatMap((l) => { if (!l) return []; try { const v = JSON.parse(l); return v && typeof v === 'object' ? [v] : []; } catch { return []; } });
+}
+export function logDecider(state, rows) {
+  if (!rows.length) return;
+  mkdirSync(state, { recursive: true });
+  appendFileSync(deciderLogPath(state), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+}
+
+// The repeat parks among `items` not logged yet, as rows: each park once, by its ticket and when it parked.
+export function repeatRows(state, items, now = new Date()) {
+  const seen = new Set(readDeciderLog(state).filter((r) => r.kind === 'repeat').map((r) => `${r.ticket}\0${r.since}`));
+  return items.filter((i) => i.kind === 'parked' && i.repeat && !seen.has(`${i.ticket}\0${i.since}`))
+    .map((i) => ({ at: now.toISOString(), kind: 'repeat', ticket: i.ticket, since: i.since ?? null }));
+}
+
+// Whether the queue `q` now holds `item`'s ticket otherwise than when it was listed (liveState): in
+// another state, parked afresh, gone, or waiting on a clears-when it did not have. An unread queue says no.
+export function stateChanged(item, q) {
+  if (!q?.tickets || item.kind === 'batch') return false;
+  const t = q.tickets[item.ticket];
+  if (!t) return true;
+  const parked = t.state === 'parked';
+  if (JSON.stringify([parked ? 'parked' : t.state ?? null, parked ? t.park?.since ?? null : null]) !== liveState(item)) return true;
+  return item.kind === 'parked' && condKey(t.park?.clears_when) !== item.clears;
+}
+
+// A reaped session's row: of what it says it settled (outcome), how many tickets the queue `q` holds
+// otherwise since. One the usage limit refused settled nothing.
+export const sessionRow = (rec, o, q, now = new Date()) => ({
+  at: now.toISOString(), kind: 'session', id: rec.id, items: rec.items?.length ?? 0,
+  settled: o.kept ? 0 : o.settled.length, changed: o.kept ? 0 : o.settled.filter((x) => stateChanged(x.item, q)).length,
+  cost: o.cost ?? null, ...(o.kept ? { kept: true } : {}),
+});
+
+// One window's settle counts, [from, to) in ms: `code`, the reconcile step's settles in the decision
+// log (`decisions`, source reconcile); `deciderChanged`, the tickets decider sessions settled with a
+// state change; `noChange`, the sessions that changed none; `sessions`; `repeats`, repeat parks.
+export function settleCounts(log, decisions, from, to) {
+  const inWin = (at) => { const t = Date.parse(at); return t >= from && t < to; };
+  const sessions = log.filter((r) => r.kind === 'session' && inWin(r.at));
+  return {
+    code: decisions.filter((d) => d.source === 'reconcile' && inWin(d.at)).length,
+    deciderChanged: sessions.reduce((n, r) => n + (Number(r.changed) || 0), 0),
+    noChange: sessions.filter((r) => !Number(r.changed)).length,
+    sessions: sessions.length,
+    repeats: log.filter((r) => r.kind === 'repeat' && inWin(r.at)).length,
+  };
+}
+const SETTLE_LINES = [['code', 'code settles'], ['deciderChanged', 'decider settles with a state change'], ['noChange', 'decider sessions with no state change'], ['repeats', 'repeat parks'], ['sessions', 'decider sessions']];
+// The counts as lines, this window against the one before ({now, before}, each settleCounts'), or none
+// where both are empty: `- code settles: 4 (week before 2, +2)`.
+export function settleLines(cmp, { label = 'week before' } = {}) {
+  if (!cmp || SETTLE_LINES.every(([k]) => !cmp.now[k] && !cmp.before[k])) return [];
+  const delta = (a, b) => (a === b ? 'same' : `${a > b ? '+' : ''}${a - b}`);
+  return SETTLE_LINES.map(([k, name]) => `- ${name}: ${cmp.now[k]} (${label} ${cmp.before[k]}, ${delta(cmp.now[k], cmp.before[k])})`);
 }
 
 // ---- taking a recommended review gap ---------------------------------------------------------------

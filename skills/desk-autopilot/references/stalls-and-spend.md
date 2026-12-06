@@ -67,6 +67,15 @@ and retries a failed ticket on a timer or changed evidence, at most twice per ti
 and head, putting the third failure to the person. Each settle is in `reconcile.jsonl` and the digest's
 Taken for you; at `shadow` the pass changes nothing and says each would-do once.
 
+**The decider gets judgement items only** (`decider.mjs judgementSort`, config §3b "Decider: judgement
+items only", unset `shadow`). Before a session starts, each item is sorted by its cause. One a code step
+settles once that step's preconditions hold (a hold whose blockers have all merged, a failure with
+retries left, each under its reconcile row at `on`) is left to that step at `on`. One in the judgement list
+(an acceptance-criteria change, a scope conflict, a product question, a failure still unexplained after its
+timed retries) goes to the session, and so does one in neither, logged as `unclassified` in
+`decider.jsonl`. At `shadow` each item still goes, and each it would have left is logged as
+`would-skip`. The session's settings are no wider for it.
+
 **Every ask is recorded step by step where the ledger lever is on** (`ask-ledger.mjs`). An ask is a
 park handed to the person or the decider, keyed `<KEY>:<park.since>`. The ticket ledger records it
 raised, presented (by push, the check-in digest or the decider), answered (by the person, with the

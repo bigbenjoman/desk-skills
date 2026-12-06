@@ -44,8 +44,9 @@
 //     2 failed starts in a row sends one notification naming the repo and the reason;
 //   - when a pass exits needing the person, hands what the recovery rules never settle to the check-in
 //     digest and starts one headless decider session (decider.mjs) for the rest, unless one is still
-//     running; each tick stops a decider past its time, and records what an ended one cost, settled
-//     and handed on, in the log and the batch notes;
+//     running, leaving to code what a code step settles under config §3b "Decider: judgement items
+//     only"; each tick stops a decider past its time, and records what an ended one cost, settled
+//     and handed on, in the log and the batch notes, and in decider.jsonl what the weekly settle counts read;
 //   - first, where config §3b "Intake query" names a query, runs standing intake (intake.mjs) at most
 //     every 15 minutes: it admits the new tickets a worker can take, starting a batch handed over at
 //     once if none is live, and its lines go into the tick's report, after those of any ticket a
@@ -139,7 +140,9 @@ import { lastBeat, writeBeat, dueTick, loopFrom, PASS_LIMIT_ENV } from './borrow
 import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
 import { due as findingsDue } from './findings-log.mjs';
-import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine, takeGaps, gapTextWanted, withGapText } from './decider.mjs';
+import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine, takeGaps, gapTextWanted, withGapText,
+  JUDGEMENT_ROW, judgementMode, judgementSort, logDecider, repeatRows, sessionRow } from './decider.mjs';
+import { ruleModes } from './pass/reconcile.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_INTERVAL = DEFAULT_PASS_INTERVAL_S;
@@ -1443,6 +1446,7 @@ function reapDecider(state, s, now = new Date()) {
   // ran never reached it, so it still counts as one since the hand-over and reaches the next session.
   const repeated = handItems(state, o.handed, new Date(Math.floor((Date.parse(rec.started) || now.getTime()) / 1000) * 1000)).filter((x) => x.repeats);
   noteOutcome(state, o, now);
+  logDecider(state, [sessionRow(rec, o, q, now)]);
   s.decider = null;
   s.settled = o.settled.map((x) => ({ id: x.item.id, was: liveState(x.item) }));
   // A queue that could not be read says nothing of which parks are gone.
@@ -1482,7 +1486,16 @@ function decide(state, s, v, q, now = new Date()) {
     const r = spawnSync(process.execPath, [join(HERE, 'needs-you.mjs'), 'list', E.repoSlug(), '--json', '--no-settle'], { cwd: process.cwd(), encoding: 'utf8' });
     try { withGapText(items, JSON.parse(r.stdout).items); } catch { lines.push(`decider: needs-you's list could not be read for the review gaps it quotes (${String(r.stderr || r.stdout || '').trim().split('\n').pop() || `exit ${r.status}`}), so each such line is sorted as before`); }
   }
-  const { hand, ask, waits, drop, take } = presort(items, state, { judgement, workerMay: (row) => E.permission(row) === 'yes' });
+  logDecider(state, repeatRows(state, items, now));
+  const { hand, ask: forSession, waits, drop, take } = presort(items, state, { judgement, workerMay: (row) => E.permission(row) === 'yes' });
+  // Sorted by cause class under config §3b "Decider: judgement items only" (decider.mjs judgementSort):
+  // at `on`, one a code step settles once its preconditions hold is left to that step.
+  const row = (id) => { try { return E.configValue(id); } catch { return null; } };
+  const mode = judgementMode(row(JUDGEMENT_ROW));
+  let retries = {};
+  try { retries = JSON.parse(readFileSync(join(state, 'reconcile.json'), 'utf8'))?.retries ?? {}; } catch { /* none kept yet */ }
+  const sorted = judgementSort(forSession, mode, { tickets: q.tickets ?? {}, modes: ruleModes(row), retries });
+  const ask = sorted.ask;
   // A PR's review gaps the person's call, each recommended outside the ask categories, are taken for the
   // person under autopilot-judgement yes and logged (decider.mjs takeGaps): off the digest, unless taking
   // one is refused or it was taken once already, which hands it on.
@@ -1503,6 +1516,12 @@ function decide(state, s, v, q, now = new Date()) {
   if (waiting.length) {
     dropHanded(state, waiting.map((i) => i.id));
     lines.push(`decider: taken off the digest, each waits on its recorded clears-when: ${waiting.map((i) => i.ticket).join(', ')}`);
+  }
+  // Nor one a code step settles, at `on`.
+  if (mode === 'on' && sorted.code.length) {
+    const off = sorted.code.filter((x) => handedNow[x.item.id]).map((x) => x.item.id);
+    if (off.length) dropHanded(state, off);
+    lines.push(`decider: left to code, as a pass settles each: ${sorted.code.map((x) => `${x.item.ticket} (${x.rule}: ${x.what})`).join(', ')}`);
   }
   // Nor is a done ticket's line, which nothing is left to act on.
   const doneNow = drop.filter((i) => handedNow[i.id]);
@@ -1541,6 +1560,15 @@ function decide(state, s, v, q, now = new Date()) {
   if (started.wait) return [...lines, `decider: not started, ${started.wait}; ${fresh.map((i) => i.ticket).join(', ')} wait for the next decider`, ...restampRestate(fresh, now)];
   s.decider = started;
   lines.push(...asksOf(fresh, q, [raised, () => ({ step: 'presented', via: 'decider', ref: started.id })]));
+  const at = now.toISOString();
+  const wouldSkip = mode === 'shadow' ? sorted.code.filter((x) => freshIds.has(x.item.id)) : [];
+  const unclassified = sorted.unclassified.filter((i) => freshIds.has(i.id));
+  logDecider(state, [
+    ...wouldSkip.map((x) => ({ at, kind: 'would-skip', ticket: x.item.ticket, item: x.item.id, rule: x.rule })),
+    ...unclassified.map((i) => ({ at, kind: 'unclassified', ticket: i.ticket, item: i.id, text: i.text })),
+  ]);
+  if (wouldSkip.length) lines.push(`decider (shadow): would have left to code, as a pass settles each: ${wouldSkip.map((x) => `${x.item.ticket} (${x.rule})`).join(', ')}`);
+  if (unclassified.length) lines.push(`decider: given with no cause class, logged as unclassified: ${unclassified.map((i) => i.ticket).join(', ')}`);
   return [...lines, `decider: started (pid ${s.decider.pid})${s.decider.login ? ` on login ${s.decider.login}` : ''} for ${fresh.map((i) => i.ticket).join(', ')}; its output is ${s.decider.out}`];
 }
 
