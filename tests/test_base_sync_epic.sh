@@ -146,9 +146,10 @@ check "DS-634 and a verdict it posted with no findings line is noted missing in 
 check "DS-508 AC2 a try that ended with no clean review at the same head goes to the person, exit 11" \
   '[ $rc -eq 11 ] && [[ "${out#*WAITING ON YOU}" == *"EPIC PR: #300 stays draft: no clean review at eeeeeeeeeeee after 1 review try; the last try finished: pr=300 jira=none"* ]] && [ "$(grep -c "^base-feat-x " "$T/spawns")" = 1 ]'
 review "p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0"; pass
-check "DS-508 AC2 a clean review at its head takes it out of draft" 'grep -q "^pr ready 300 --repo acme/widgets" "$T/ghlog" && [ "$(jq -r .isDraft "$T/ep/300.json")" = false ]'
-pass
-check "DS-508 AC3 out of draft with no merge driver granted, it is put to the person naming the rows, exit 11" \
+check "DS-1392 AC1 a clean review at its head, with no merge driver granted, leaves it a draft and puts the step to the person" \
+  '! grep -q "^pr ready 300 " "$T/ghlog" && [ "$(jq -r .isDraft "$T/ep/300.json")" = true ] && [ $rc -eq 11 ] && [[ "${out#*WAITING ON YOU}" == *"EPIC PR: #300 stays draft: no merge driver merges it (config §3 autopilot-merge"* ]]'
+jq '.isDraft = false' "$T/ep/300.json" > "$T/ep/300.tmp" && mv "$T/ep/300.tmp" "$T/ep/300.json"; pass
+check "DS-508 AC3 a PR the person took out of draft, with no merge driver granted, is put to the person naming the rows, exit 11, and not put back" \
   '[ $rc -eq 11 ] && [[ "${out#*WAITING ON YOU}" == *"EPIC PR: #300 is out of draft, but no merge driver merges it (config §3 autopilot-merge"* ]]'
 echo '{"state":"MERGED","mergedAt":"2026-11-07T09:00:00Z"}' > "$T/ep/300.json"; pass
 check "DS-508 AC6 once the epic PR merges, it is recorded and the epic is lifted from the held ticket" \

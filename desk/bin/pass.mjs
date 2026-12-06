@@ -10033,6 +10033,8 @@ runSteps({
       return readVerdict(fb.payload, { handle: conflictHandle, clean: E.configValue('clean-verdict'), carry });
     },
     ready: readyPr,
+    unready: (a) => shOut('gh', ['pr', 'ready', String(a.pr), '--undo', '--repo', GH_REPO]),
+    'set-batch': (a) => q('set-batch', ...a.fields),
     'start-try': (a) => { epicTry = startBaseTry(a.fix); },
     merger: () => spineMerger(queue()),
     'driver-running': () => E.mergeDriverHolder(STATE) != null,
