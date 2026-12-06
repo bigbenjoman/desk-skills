@@ -624,6 +624,7 @@ export const TYPES = Object.freeze({
   'overlap-holds': oneOf('merge', 'start'),
   'done-when': oneOf('merge', 'production'),
   'off-shadow-on': oneOf('off', 'shadow', 'on'),
+  'off-dry-on': oneOf('off', 'dry', 'on'),
   'batches-run-by': oneOf('supervisor', 'session'),
   'batch-priority': oneOf('normal', 'high'),
   'ai-attribution': oneOf('forbidden', 'allowed'),
@@ -860,6 +861,7 @@ export const ROWS = Object.freeze([
   v('promotion-owner', '3b', 'Promotion owner', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('promotion-lag-cap', '3b', 'Promotion lag cap (hours)', 'number', '24', dflt('24')),
   v('ask-gate', '3b', 'Ask gate', 'off-shadow-on', 'shadow', dflt('shadow')),
+  v('gate-advance', '3b', 'Phase gate advance', 'off-dry-on', 'on', dflt('on')),
   v('shadow-review', '3b', 'Shadow review of cloud PRs', 'on-off', 'on', behaviour('shadow-review')),
   // §4 Tracker
   v('tracker', '4', 'Tracker', 'tracker', 'jira'),
