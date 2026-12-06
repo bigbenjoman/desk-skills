@@ -134,7 +134,7 @@ import { readInstalled, oldCode, lockVersion, plistPath, unitDir, unitPath, read
 import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, platform, runBySetting } from './run-by.mjs';
 import { notify as show } from './notify.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
-import { lastBeat, writeBeat, dueTick, loopFrom } from './borrow.mjs';
+import { lastBeat, writeBeat, dueTick, loopFrom, PASS_LIMIT_ENV } from './borrow.mjs';
 import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
 import { due as findingsDue } from './findings-log.mjs';
@@ -143,8 +143,11 @@ import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, prune
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_INTERVAL = DEFAULT_PASS_INTERVAL_S;
 const MIN_INTERVAL = 60;
-// A pass takes seconds; one still going after this is hung, and launchd or systemd starts no tick while one runs.
-const PASS_TIMEOUT_MS = 10 * 60 * 1000;
+// A pass still going after this is hung, and launchd or systemd starts no tick while one runs. A pass
+// can take many minutes: it starts workers one after another, each a minute and more (spawn-worker.sh's
+// preflight). The pass is given this limit (DESK_PASS_LIMIT_MS) and starts nothing that can wait past its
+// soft deadline (pass/soft-deadline.mjs), so it reaches its verdict inside it.
+const PASS_TIMEOUT_MS = 20 * 60 * 1000;
 // What an install passes on to the agent: the location roots, so the tick reads the same config and
 // scripts, and the config check's switch.
 const PASS_ON = ['DESK_HOME', 'DESK_CONFIG_ROOT', 'DESK_CONFIG_PREFLIGHT'];
@@ -624,6 +627,7 @@ function intervalRound(named) {
   // leaves them in the state folder it ran in, which a tick pinned to a batch shares with it.
   // Phase gates before intake, so a ticket a gate labels this tick is admitted in the same tick.
   const intake = [...takePushed(E.stateDir()), ...(named ? [] : runGates()), ...runIntake()];
+  intake.push(...expeditedHanded(E.stateDir()));
   templateCheck(batches[0].state);
   spendCheck(batches[0].state);
   batches.forEach((b, i) => {
@@ -1117,6 +1121,30 @@ function idleUnblock(state, log, stamp) {
   if (sent) writeRepoKeys(state, UNBLOCK_PUSHED, [...had, p.key].slice(-UNBLOCK_KEEP));
 }
 
+// An expedited ticket (config §3b Expedite label) that intake or a push handed to the digest is pushed
+// at once, naming it, its summary and why, and is still listed by the next digest. Its key is the
+// ticket's, recorded for the repo in <repo state>/expedite-pushed.json once sent, so a later run handing
+// it on again sends nothing. That record keeps a key while intake's register still hands its ticket on,
+// however many there are: once-pushed.json keeps only its newest ONCE_KEEP keys, and a key it dropped
+// for a ticket still handed on would be sent again. -> the lines for the tick's report.
+const EXPEDITE_PUSHED = 'expedite-pushed.json';
+function expeditedHanded(state) {
+  const items = handedByIntake(state).filter((h) => h.expedited);
+  if (!items.length) return [];
+  const slug = E.repoSlug();
+  const pushes = items.map((h) => ({
+    key: `expedited:${slug}:${h.ticket}`,
+    text: `${h.ticket}${h.summary ? ` "${h.summary}"` : ''} is expedited but cannot run unattended, so it was handed to the digest: ${h.text}`,
+  }));
+  const live = new Set(pushes.map((p) => p.key));
+  const had = readRepoKeys(state, EXPEDITE_PUSHED).filter((k) => live.has(k));
+  const fresh = pushes.filter((p) => !had.includes(p.key));
+  if (!fresh.length) return [];
+  const { sent, line } = pushFresh(state, { notified: had }, fresh, (ps) => ps.map((p) => p.key.split(':').pop()).join(', '), 'tick');
+  if (sent) writeRepoKeys(state, EXPEDITE_PUSHED, [...had, ...fresh.map((p) => p.key)]);
+  return line ? [`intake: ${line}`] : [];
+}
+
 // Sends one push unless its key went out already, and records the key once it has.
 function pushOnce(state, s, log, stamp, what, p) {
   if (!p?.key || !p.text || s.notified.includes(p.key)) return;
@@ -1159,6 +1187,8 @@ function runPass(state, q, s, log, stamp, intake = []) {
   // The pass reads its time from it, so a read it records is at most the interval before the pass the
   // idle recheck starts (pass/parks.mjs decideOutsideHolds), however long each pass took to reach it.
   env.DESK_PASS_AT = startedAt;
+  // The limit the pass is killed at below, from which it works out its soft deadline (pass/soft-deadline.mjs).
+  env[PASS_LIMIT_ENV] = String(PASS_TIMEOUT_MS);
   // Before this batch's quiet pass is due (an exit woke the tick), pass.mjs --woken counts none.
   const passStart = Date.parse(startedAt);
   const woken = passStart - countedAt(state) < countDueMs();

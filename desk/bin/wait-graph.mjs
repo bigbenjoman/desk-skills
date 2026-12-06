@@ -181,7 +181,7 @@ function cyclesOf(nodes) {
 // one pass's report stands for all of them.
 const cyclesDir = () => join(E.HOME, '.desk-autopilot', 'wait-graph', 'cycles');
 // A claim still undelivered this long after it was taken is a pass's that died before printing its
-// verdict (supervisor.mjs ends a pass at 10 minutes), so the cycle is reported again.
+// verdict (supervisor.mjs ends a pass at 20 minutes, PASS_TIMEOUT_MS), so the cycle is reported again.
 const CLAIM_MS = 30 * 60 * 1000;
 
 // The pass's report-only lines for cycles not reported before: one per cycle, on the first pass of any
