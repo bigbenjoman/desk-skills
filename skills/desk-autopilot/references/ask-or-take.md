@@ -65,7 +65,7 @@ with the date, and its ticket stays parked without counting as waiting on the us
 changed is asked, with a line saying what changed since it was put off, and one past its deadline is
 asked again, said once in the pass's `WAITING ON YOU` with its age and how many tickets it holds.
 Once what it held has settled (its ticket no longer parked on that question, or for anything else
-its work merged or done with no PR left open, and no ticket held behind it), the pass clears it without a word (§3b "Reconcile:
+its work merged or done with no PR, and no ticket held behind it), the pass clears it without a word (§3b "Reconcile:
 cleared put-offs").
 
 - **A worker** names a park's inputs on the line after it, as

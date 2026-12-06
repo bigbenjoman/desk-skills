@@ -124,6 +124,7 @@ const prose = (key, text) => ({ key, state: 'parked', park: { question: 'waiting
   const open = { key: 'AB-1', state: 'done', result: { pr: 7 }, pr_status: { pr: 7, state: 'OPEN' } };
   t('DS-1111 AC1 a put-off PR is kept while it is unmerged', cleared(byKey(open), [pr]).length, 0);
   t('DS-1111 AC1 and cleared once it has merged', cleared(byKey({ ...open, merged_at: at(-1000) }), [pr]).length, 1);
+  t('DS-1111 AC1 a put-off PR closed unmerged is kept: drop or requeue is still open', cleared(byKey({ ...open, pr_status: { pr: 7, state: 'CLOSED' } }), [pr]).length, 0);
   t('DS-1111 AC1 a put-off on a ticket done with no PR is cleared', cleared(byKey({ key: 'AB-1', state: 'done' }), [off('AB-1', 'AB-1 failed', { cause: 'failed', subject: '' })]).length, 1);
   t('DS-1111 AC1 at shadow nothing is cleared', run(snap(answered, { putOffs: [off('AB-1', 'Which colour?')], putOffDir: '/s', modes: modes('on', { 'reconcile-put-off-cleared': 'shadow' }) })).settles.map((a) => a.shadow).join(), 'true');
 }

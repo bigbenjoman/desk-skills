@@ -21,7 +21,7 @@
 //   failed {key, cause, line}   the standing line of a failed ticket this step retries or has raised
 //   ledger {ledger}             what the step remembers between passes (<state>/reconcile.json)
 import { createHash } from 'node:crypto';
-import { isHeld, spinePark, leftPark, stoppedHold, dateHeld, personStepPark, mergedCurrent, failedWhy, heldBehindOf, ticketFinished } from '../batch-state.mjs';
+import { isHeld, spinePark, leftPark, stoppedHold, dateHeld, personStepPark, mergedCurrent, failedWhy, heldBehindOf } from '../batch-state.mjs';
 import { closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { outsideLanded } from './parks.mjs';
 import { blockersOf } from '../queue-states.mjs';
@@ -180,8 +180,8 @@ function* typedClears(t, s, ledger) {
 }
 
 // Whether what put-off `e` hid has settled: the ticket it is keyed to is no longer parked on that
-// question (a park's put-off) or has its current work merged or is done with no PR left open (any
-// other's), and no ticket of `tickets`
+// question (a park's put-off) or has its current work merged or is done with no PR (any other's: a PR
+// closed unmerged still waits on drop or requeue), and no ticket of `tickets`
 // is still held behind it. A put-off for a ticket not in `tickets` is left: nothing here says what
 // became of it.
 export function putOffCleared(e, tickets) {
@@ -189,7 +189,7 @@ export function putOffCleared(e, tickets) {
   if (!t || e.claim) return false;
   const own = (e.cause ?? 'park') === 'park'
     ? !(t.state === 'parked' && entryKey({ ticket: t.key, question: t.park?.question ?? '' }) === entryKey(e))
-    : mergedCurrent(tickets, t.key) || ticketFinished(t);
+    : mergedCurrent(tickets, t.key) || (t.state === 'done' && t.result?.pr == null);
   return own && heldBehindOf({ tickets }, t.key).size === 0;
 }
 // A put-off whose hold has cleared is removed, and nothing is said to the person.
