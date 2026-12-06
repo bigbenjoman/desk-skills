@@ -43,6 +43,8 @@ check "pass soft deadline: the pass still prints its JSON verdict, naming the de
   'echo "$jout" | jq -e "(.status | type == \"string\") and .status != \"error\" and (.message | test(\"deferred: past soft deadline — starting workers\"))" >/dev/null'
 check "pass soft deadline: the pass still writes its metrics line, recording what it deferred: the starts, then the merged-PR reads and the daily levers evaluation" \
   '[ "$(wc -l < "$T/state-sd/passes.jsonl")" -eq 1 ] && tail -n 1 "$T/state-sd/passes.jsonl" | jq -e ".spawned == 0 and .deferred == [\"starting workers: the tickets not yet started stay queued\", \"merge stages and review misses: the merged PRs not yet read stay due\", \"the daily levers evaluation: it stays due\"]" >/dev/null'
+check "pass soft deadline: the why-idle line gives the deadline as the reason, so no desk finding says the ticket has none" \
+  'echo "$jout" | grep -q "the pass was past its soft deadline, so it started none" && ! echo "$jout" | grep -q "no reason recorded"'
 # The control: under a limit not yet near, the same ticket starts, and nothing is deferred.
 out=$(DESK_PASS_LIMIT_MS=1200000 node "$B/pass.mjs" 2>&1)
 check "pass soft deadline: before it, the same ticket starts and nothing is said deferred" \

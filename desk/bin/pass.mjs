@@ -1410,10 +1410,15 @@ claim();
 // A heartbeat per queue file closes that window; queue.mjs treats one fresher than 15 minutes as live.
 // A pass with no --next, as one run by hand is, keeps the loop's session (loopCarried) and the loop's
 // tick still to come (loopTick, as `tick`: `next` stays unset), so it never reads as a stall.
+let BEAT = null;
 try {
   const prev = lastBeat(STATE, QUEUE_FILE);
-  writeBeat(STATE, QUEUE_FILE, { batch: JSON.parse(readFileSync(QUEUE_FILE, 'utf8')).batch ?? null, next: NEXT, loop: loopCarried(prev, { next: NEXT }), tick: loopTick(prev, { next: NEXT }) });
+  BEAT = { batch: JSON.parse(readFileSync(QUEUE_FILE, 'utf8')).batch ?? null, next: NEXT, pass: Date.now(), loop: loopCarried(prev, { next: NEXT }), tick: loopTick(prev, { next: NEXT }) };
+  writeBeat(STATE, QUEUE_FILE, BEAT);
 } catch { /* advisory */ }
+// The same heartbeat written again with `at` now, the pass's own time kept: a pass can run longer than
+// LIVE_MS (supervisor.mjs PASS_TIMEOUT_MS is above it), and its batch must not read as stopped while it does.
+const keepBeat = () => { if (BEAT) writeBeat(STATE, QUEUE_FILE, BEAT); };
 
 // A PR read made twice in one pass through sh or shOut is answered from the first (pr-reads.mjs).
 const PR_READS = prReads();
@@ -1533,7 +1538,7 @@ const sayWait = (cause, line) => report.say(cause, line);
 // The soft deadline (pass/soft-deadline.mjs), from the hard limit the supervisor kills this pass at and
 // the time this process started, as the supervisor's timer did: past it, SOFT.defer(what) is true for
 // the work that can wait for the next pass, and says so once, as waiting on the next pass.
-const SOFT = softGate({ deadline: softDeadline(process.env[PASS_LIMIT_ENV], performance.timeOrigin), say: (l) => sayWait('rerun', l) });
+const SOFT = softGate({ deadline: softDeadline(process.env[PASS_LIMIT_ENV], performance.timeOrigin), say: (l) => { keepBeat(); sayWait('rerun', l); } });
 // The snapshot every phase starts from, read as the phase starts.
 const baseSnapshot = () => phaseSnapshot({ tickets: queue().tickets, registry: REGISTRY, now: Date.now() });
 
@@ -7331,10 +7336,13 @@ const priorityHeldBy = (t, ahead) => {
   for (const l of lapsed) sayWait('priority', priorityLapseLine(t.key, l, PRIORITY_MAX.hours, PRIORITY_MAX_ROW));
   return hold;
 };
+// Set where the soft deadline stopped the loop below, which the why-idle line names as its reason.
+let softStop = false;
 for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // Past the soft deadline no further ticket is started: each start can take a minute and more (its
   // worktree, its preflight), and the ones not reached stay queued for the next pass, as at a usage stop.
-  if (SOFT.defer('starting workers: the tickets not yet started stay queued')) break;
+  if (SOFT.defer('starting workers: the tickets not yet started stay queued')) { softStop = true; break; }
+  keepBeat();
   // A fronted start passed over is named once the ticket that took a local slot after it runs.
   for (const l of FRONT_SLOTS.settle(runningKeys)) sayWait('slot', l);
   const t = step.item;
@@ -10626,7 +10634,7 @@ const runningEnd = Object.values(qEnd.tickets).filter(runningHere);
 {
   const idleWhy = whyIdle({
     spawned: report.spawned.length, unspawned: unspawnedKeys,
-    hold: HOLD, usage: !!(USAGE_HOLD || usageStop), mem: memStop, login: CTX.noLoginWhy ? { why: CTX.noLoginWhy, keys: loginRefused } : null, priority: priorityHeld,
+    hold: HOLD, usage: !!(USAGE_HOLD || usageStop), mem: memStop, soft: softStop, login: CTX.noLoginWhy ? { why: CTX.noLoginWhy, keys: loginRefused } : null, priority: priorityHeld,
     archive: eligible.filter((r) => archiveHeld(r)).map((r) => r.key), lockQueue: lockQueueHeld, collisions: heldBack.map((r) => r.key), cloud: cloudFull,
     slotted: slotFull, slotsStarted: slotsAllStarted,
     said: [...report.waiting, ...report.waits, ...report.stalled], running: runningEnd.length, concurrency,

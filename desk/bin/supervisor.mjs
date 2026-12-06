@@ -139,16 +139,15 @@ import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
 import { due as findingsDue } from './findings-log.mjs';
 import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine, takeGaps, gapTextWanted, withGapText } from './decider.mjs';
+import { PASS_LIMIT_ENV } from './pass/soft-deadline.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_INTERVAL = DEFAULT_PASS_INTERVAL_S;
 const MIN_INTERVAL = 60;
 // A pass still going after this is hung, and launchd or systemd starts no tick while one runs. A pass
-// does not take seconds: one measured on a standing batch (5 Dec 2026) spent 1m40s on its reads, 7 min
-// starting five workers one after another (about 85 s each, mostly spawn-worker.sh's preflight), and was
-// still on its post-spawn reads when the 10 minutes this was then killed it, so it logged no verdict and
-// wrote no passes.jsonl line. The pass is given this limit (DESK_PASS_LIMIT_MS) and starts nothing that
-// can wait past its soft deadline (pass/soft-deadline.mjs), so it reaches its verdict inside it.
+// can take many minutes: it starts workers one after another, each a minute and more (spawn-worker.sh's
+// preflight). The pass is given this limit (DESK_PASS_LIMIT_MS) and starts nothing that can wait past its
+// soft deadline (pass/soft-deadline.mjs), so it reaches its verdict inside it.
 const PASS_TIMEOUT_MS = 20 * 60 * 1000;
 // What an install passes on to the agent: the location roots, so the tick reads the same config and
 // scripts, and the config check's switch.
@@ -1154,7 +1153,7 @@ function runPass(state, q, s, log, stamp, intake = []) {
   // idle recheck starts (pass/parks.mjs decideOutsideHolds), however long each pass took to reach it.
   env.DESK_PASS_AT = startedAt;
   // The limit the pass is killed at below, from which it works out its soft deadline (pass/soft-deadline.mjs).
-  env.DESK_PASS_LIMIT_MS = String(PASS_TIMEOUT_MS);
+  env[PASS_LIMIT_ENV] = String(PASS_TIMEOUT_MS);
   // Before this batch's quiet pass is due (an exit woke the tick), pass.mjs --woken counts none.
   const passStart = Date.parse(startedAt);
   const woken = passStart - countedAt(state) < countDueMs();
