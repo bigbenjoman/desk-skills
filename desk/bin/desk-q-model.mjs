@@ -767,9 +767,10 @@ function blockerHold(q, key, b, ctx, seen) {
 // The walk is the wait graph's, over this queue alone (wait-graph.mjs queueGraph).
 export const waitRoots = (q, t) => queueGraph(q).rootsFrom(q, unmergedBlockers(q, t), t.key);
 // What a repo row's waiting tickets all wait on, where that is one ticket and nothing else of the row is
-// ready or running: `all 23 wait on VPL-511 (PR #954, your merge)`. null otherwise.
-export function waitCause(r) {
-  if (r.error || !r.rows || count(r, 'ready')) return null;
+// ready or running: `all 23 wait on VPL-511 (PR #954, your merge)`. null otherwise, and while Waiting
+// also holds needsCount's stepRows (`nc`, waitingCount), each behind an item Needs you lists, not a ticket.
+export function waitCause(r, nc = countOf(r)) {
+  if (r.error || !r.rows || count(r, 'ready') || nc?.stepRows?.length) return null;
   const waiting = [...r.rows, ...(r.prs ?? [])].filter((x) => groupOf(x.k) === 'waiting');
   if (!waiting.length) return null;
   const roots = new Map();
@@ -1683,6 +1684,11 @@ export function serverProbesLogin(login) {
 }
 // The repo's tickets and unmerged PRs in Needs you: what its count is, and what /desk-needs-you asks about.
 export const needsRows = (r) => [...r.rows, ...(r.prs ?? [])].filter((x) => groupOf(x.k) === 'needs');
+// Waiting's count, from needsCount's figures `nc`: the rows in a waiting state, and needsCount's
+// stepRows, each held only behind an item Needs you lists (a person's step, a blocker with no PR, plan-
+// first work). That item is what needs the person and is counted once, so the ticket behind it is drawn
+// under Waiting (repoParts), and every count of Needs you equals its rows.
+const waitingCount = (r, nc) => count(r, 'waiting') + (nc?.stepRows?.length ?? 0);
 // The repo's needsCount where it has one to count (a readable batch, or a session's ask), else null.
 const countOf = (r) => (r.error || (!r.q && !r.asks?.length) ? null : needsCount(r));
 // A check for a session nobody has taken on is something for the user too, though not counted as needing them.
@@ -4324,7 +4330,7 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
     // note shows, WAIT's last column is its mark on each row it names, so every count still lines up.
     const n = ([, k, cw]) => {
       if (k === 'needs') { const y = needs.get(r); return [[rpad(needsCell(y), cw), y.shown ? STATE_SGR.needs : DIM]]; }
-      const c = k === 'done' ? r.done : count(r, k), sgr = c ? (k === 'done' ? null : STATE_SGR[k]) : DIM;
+      const c = k === 'done' ? r.done : k === 'waiting' ? waitingCount(r, needs.get(r)) : count(r, k), sgr = c ? (k === 'done' ? null : STATE_SGR[k]) : DIM;
       if (k !== 'waiting' || !marks) return [[rpad(c, cw), sgr]];
       return [[rpad(c, cw - 1), sgr], quiet.marked.has(r.slug) ? [THROTTLE_MARK, quiet.shared.sgr] : [' ', null]];
     };
@@ -4363,7 +4369,7 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   // What a narrow table left out: merging counts, in cyan, then ready tickets with no free slot.
   const ok = list.filter((r) => !r.error);
   // A row whose WAIT is all behind one ticket says which.
-  for (const r of ok) { const c = waitCause(r); if (c) notes.push({ tag: `· ${r.name}`, sgr: STATE_SGR.waiting, text: [[`${c}.`, null]] }); }
+  for (const r of ok) { const c = waitCause(r, needs.get(r)); if (c) notes.push({ tag: `· ${r.name}`, sgr: STATE_SGR.waiting, text: [[`${c}.`, null]] }); }
   if (lay.drop.includes('MERGING')) {
     for (const r of ok.filter((x) => count(x, 'merging'))) {
       const m = count(r, 'merging');
@@ -4618,7 +4624,7 @@ function countsLine(r, now = Date.now()) {
   const cloud = cloudRunning(r);
   // A capacity hold is counted apart from Waiting, as the Queue lists it.
   const held = [...r.rows, ...(r.prs ?? [])].filter((x) => x.k === 'held').length;
-  const n = (k) => count(r, k) - (k === 'waiting' ? held : 0);
+  const n = (k) => (k === 'waiting' ? waitingCount(r, nc) - held : count(r, k));
   const text = (k) => (k === 'running' && cloud ? `${LABEL[k][0]} ${n(k) - cloud} local · ☁ ${cloud} cloud` : `${LABEL[k][0]} ${n(k)} ${k}`);
   for (const k of SHOWN.filter((g) => g !== 'needs')) if (n(k)) segs.push(['  ', null], [text(k), STATE_SGR[k]]);
   if (held) segs.push(['  ', null], [`${LABEL.held[0]} ${held} held`, STATE_SGR.held]);
@@ -5103,11 +5109,12 @@ const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r:
 // A capacity hold (held) is a row of Waiting's, listed in a group of its own after it.
 const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Held by the orchestrator', 'held'], ['Needs you', 'needs'], ['For a session', AFTER], ['Put off', PUT_OFF]];
 const queueGroup = (k) => (k === 'held' ? k : groupOf(k));
-// needsCount's rows (and stepRows, held by a person's step) are those not put off: the rest of Needs
-// you is Put off. `gk` is the state key a row draws as, PUT_OFF for a put-off Needs you row.
+// needsCount's rows are those not put off: the rest of Needs you is Put off, but for its stepRows, each
+// held only behind an item Needs you lists, drawn under Waiting behind it (waitingCount). `gk` is the
+// state key a row draws as: 'waiting' for a stepRow, PUT_OFF for a put-off Needs you row.
 function needsGroups(r) {
-  const nc = needsCount(r), asked = new Set([...nc.rows, ...nc.stepRows]);
-  return { nc, gk: (x) => (groupOf(x.k) === 'needs' && !asked.has(x) ? PUT_OFF : x.k) };
+  const nc = needsCount(r), asked = new Set(nc.rows), behind = new Set(nc.stepRows);
+  return { nc, gk: (x) => (groupOf(x.k) !== 'needs' || asked.has(x) ? x.k : behind.has(x) ? 'waiting' : PUT_OFF) };
 }
 
 // `width` is the terminal's: titles take what the row has left, rather than a fixed 60. `epic` keeps
@@ -5424,10 +5431,12 @@ function moveOf(r, row, k, t, h, now) {
 }
 
 // One blocker in the batch, as a row: its glyph and key in its state's colour, then, where it needs
-// the user, what to do with the action bold, else its state and its title or its PR's checks.
-function blockerRow(r, key, b, kw, now) {
+// the user, what to do with the action bold, else its state and its title or its PR's checks. A row
+// longer than `max` columns is cut with …, so a long reason never wraps; with no `max`, it is whole.
+function blockerRow(r, key, b, kw, now, max = null) {
+  const fit = (segs) => (max == null ? segs : cutSegs(segs, max));
   const bt = r.q.tickets[b];
-  if (!bt) return segRow(null, [[`  ◆ ${pad(b, kw)}  `, YOU_BOLD], ['not in this queue: ', null], ['let it start', BOLD]], null);
+  if (!bt) return segRow(null, fit([[`  ◆ ${pad(b, kw)}  `, YOU_BOLD], ['not in this queue: ', null], ['let it start', BOLD]]), null);
   const bk = shownState(r.q, bt, r.ctx);
   const bh = blockerHold(r.q, key, b, r.ctx, new Set([key]));
   const open = { kind: 'ticket', slug: r.id, key: b };
@@ -5436,10 +5445,10 @@ function blockerRow(r, key, b, kw, now) {
   const text = bh.k === 'needs' ? bh.text : m ? `${bh.name}: ${m.segs[0][0]}${m.segs.length > 1 ? m.segs.at(-1)[0] : ''}` : null;
   if (text) {
     const at = text.lastIndexOf(': ');
-    return segRow(b, [[`  ◆ ${pad(b, kw)}  `, YOU_BOLD], [text.slice(0, at + 2), null], [text.slice(at + 2), BOLD]], open);
+    return segRow(b, fit([[`  ◆ ${pad(b, kw)}  `, YOU_BOLD], [text.slice(0, at + 2), null], [text.slice(at + 2), BOLD]]), open);
   }
   const what = prRow(bt) ? prSegs(r, bt, now) : [[cut(triageOf(r, b)?.summary ?? '', 70), null]];
-  return segRow(b, [[`  ${LABEL[bk][0]} ${pad(b, kw)}  `, STATE_SGR[bk] ?? null], [pad(LABEL[bk].slice(2), STATE_W - 2), STATE_SGR[bk] ?? null], ...what], open);
+  return segRow(b, fit([[`  ${LABEL[bk][0]} ${pad(b, kw)}  `, STATE_SGR[bk] ?? null], [pad(LABEL[bk].slice(2), STATE_W - 2), STATE_SGR[bk] ?? null], ...what]), open);
 }
 
 // Flags from triage and the last pass that bear on whether to let the ticket run.
@@ -5582,7 +5591,7 @@ function ticketParts(r, key, { width = null, jiraUrl = null, now = Date.now(), c
       if (shows('a')) for (const b of merged) rows.push(segRow(b, [[`  ✓ ${pad(b, kw)}  `, GOOD], [cut(triageOf(r, b)?.summary ?? '', 70), null]], { kind: 'ticket', slug: r.id, key: b }));
     }
     for (const b of unmerged) {
-      rows.push(blockerRow(r, key, b, kw, now));
+      rows.push(blockerRow(r, key, b, kw, now, width == null ? null : Math.max(20, width - 2)));
       const bt = r.q.tickets[b];
       if (bt && landing(bt)) rows.push(...checkLines(r, bt, now, width == null));
     }
@@ -5600,9 +5609,19 @@ function ticketParts(r, key, { width = null, jiraUrl = null, now = Date.now(), c
   }
   // The tickets waiting on this one, each with its state, so acting here shows what it unblocks.
   const holds = r.rows.filter((x) => x.t.key !== key && blockersOf(x.t).includes(key));
+  // A ticket holding many wraps between them onto lines under the first, each within the page's width.
   if (holds.length) {
-    const each = holds.flatMap((x, i) => [...(i ? [[', ', null]] : []), [`${LABEL[x.k][0]} ${x.t.key}`, STATE_SGR[x.k] ?? null], [` (${LABEL[x.k].slice(2)})`, DIM]]);
-    out.push(segLine([['Holding up', DIM], ['  ', null], ...each, [` ${holds.length === 1 ? 'waits' : 'wait'} on this ticket`, null]]), '');
+    const lead = 'Holding up  ';
+    const each = holds.map((x, i) => [[`${LABEL[x.k][0]} ${x.t.key}`, STATE_SGR[x.k] ?? null], [` (${LABEL[x.k].slice(2)})`, DIM],
+      i < holds.length - 1 ? [',', null] : [` ${holds.length === 1 ? 'waits' : 'wait'} on this ticket`, null]]);
+    let line = [['Holding up', DIM], ['  ', null]], len = lead.length, bare = true;
+    for (const g of each) {
+      const glen = g.reduce((a, [s]) => a + s.length, 0);
+      if (!bare && len + 1 + glen > ww) { out.push(segLine(line)); line = [[pad('', lead.length), null]]; len = lead.length; bare = true; }
+      const segs = cutSegs([...(bare ? [] : [[' ', null]]), ...g], ww - len);
+      line.push(...segs); len += segs.reduce((a, [s]) => a + s.length, 0); bare = false;
+    }
+    out.push(segLine(line), '');
   }
   // Each field's label grey in a column of its own. One too long for the line wraps under its value,
   // in its first run's colour; a branch or a path is kept whole.
@@ -6193,11 +6212,11 @@ function repoFigures(r, needs, now, checkin) {
   const id = { id: r.id, slug: r.slug, name: r.name };
   if (r.error) return { ...id, error: r.error };
   return { ...id, error: null, live: !!r.live, last_pass_at: isoOf(r.last), last_pass: lastPass(r, now)[0],
-    running: count(r, 'running'), ready: count(r, 'ready'), merging: count(r, 'merging'), waiting: count(r, 'waiting'),
+    running: count(r, 'running'), ready: count(r, 'ready'), merging: count(r, 'merging'), waiting: waitingCount(r, needs),
     needs_you: needs.shown, put_off: needs.putOff, for_session: checksOf(needs), done: r.done,
     workers: { running: workersRunning(r), allowed: r.workers, cap: r.cap, cap_now: capNow(r)?.n ?? r.cap, cap_why: capNow(r)?.why ?? null, ready_no_slot: Math.max(0, unslotted(r)),
       ready_no_place: placeless(r) },
-    all_done_by: queueDone(r, now, checkin), wait_cause: waitCause(r) ?? null,
+    all_done_by: queueDone(r, now, checkin), wait_cause: waitCause(r, needs) ?? null,
     batches: (r.batches ?? []).filter((b) => b.batch).map((b) => ({ id: b.id, name: b.word, running: count(b, 'running'), needs_you: needsCount(b).shown })),
     production_broken: needs.rows.filter((x) => PRODUCTION_BROKEN.test(x.t.park?.question ?? '')).map((x) => x.t.key),
     jira_browse: jiraBrowseOf(r.slug),
