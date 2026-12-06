@@ -711,11 +711,15 @@ threads_raw(){
   printf '%s' "$THREADS_RAW"
 }
 # Prints true once GitHub has resolved the thread. <n>, the thread's PR, has its kept threads dropped
-# first: a resolve need not move the PR's updatedAt (review-threads.mjs dropThreads).
+# after the resolve, so a read the pass kept meanwhile goes too: a resolve need not move the PR's
+# updatedAt (review-threads.mjs dropThreads).
 resolve_thread(){ # resolve_thread <thread id> <n>
+  local ok rc=0
+  ok=$(gh api graphql -f id="$1" -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}' \
+    --jq '.data.resolveReviewThread.thread.isResolved' 2>/dev/null) || rc=$?
   node "$THREADS" drop --repo "$REPO" --pr "$2" --cache-dir "${DESK_CACHE_DIR:-}" 2>/dev/null || true
-  gh api graphql -f id="$1" -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}' \
-    --jq '.data.resolveReviewThread.thread.isResolved' 2>/dev/null
+  printf '%s' "$ok"
+  return "$rc"
 }
 # The epic PR's key is the epic's, which is no ticket: its note goes on the queue's promotion.
 EPIC_KEY=""

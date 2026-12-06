@@ -8639,8 +8639,6 @@ function resolveThread(id) {
 function settleWorked(t, n, head, worked) {
   if (DRY) { out.push(`fix tries (dry run): would reply on and resolve ${worked.length} thread(s) fix try ${t.fix.try} worked on PR #${n} (${t.key})`); return []; }
   const replied = [...(t.fix.replied ?? [])], resolved = [...(t.fix.resolved ?? [])];
-  // A reply or resolve here changes what the PR's kept threads say, and a resolve need not move updatedAt.
-  if (worked.length) dropThreads(E.cacheDir(), GH_REPO, n);
   for (const x of worked) {
     if (!replied.includes(x.id)) {
       const r = replyThread(x.id, feedbackReply(t.fix, head));
@@ -8651,6 +8649,9 @@ function settleWorked(t, n, head, worked) {
     if (r.ok) resolved.push(x.id);
     else out.push(`fix tries: PR #${n} (${t.key}): thread ${x.text} could not be resolved (${r.why}); the next pass tries again`);
   }
+  // The replies and resolves change what the PR's kept threads say, and a resolve need not move updatedAt.
+  // Dropped after them, so a read the merge driver kept meanwhile goes too.
+  if (worked.length) dropThreads(E.cacheDir(), GH_REPO, n);
   q('set', t.key, `fix.replied=${JSON.stringify(replied)}`, `fix.resolved=${JSON.stringify(resolved)}`);
   t.fix = { ...t.fix, replied, resolved };
   const now = worked.filter((x) => resolved.includes(x.id));
@@ -8680,7 +8681,6 @@ function answerAddressed(t, n, head, threads, resolve) {
   if (DRY) { if (threads.length) out.push(`fix tries (dry run): would reply on ${threads.length} thread(s) fix try ${t.fix.try}'s commit addressed on PR #${n} (${t.key})${resolve ? ' and resolve them' : ''}`); return null; }
   const now = [];
   let all = true;
-  if (threads.length) dropThreads(E.cacheDir(), GH_REPO, n);
   for (const x of threads) {
     const r = replyThread(x.id, x.body);
     if (!r.ok) { all = false; out.push(`fix tries: PR #${n} (${t.key}): thread ${x.text} could not be replied on (${r.why}); the next pass tries again`); continue; }
@@ -8689,6 +8689,7 @@ function answerAddressed(t, n, head, threads, resolve) {
     const v = resolveThread(x.id);
     if (!v.ok) out.push(`fix tries: PR #${n} (${t.key}): thread ${x.text} was replied on but could not be resolved (${v.why}); it waits on its reviewer`);
   }
+  if (threads.length) dropThreads(E.cacheDir(), GH_REPO, n);
   const answered = [...(t.fix.answered ?? []), ...now];
   q('set', t.key, `fix.answered=${JSON.stringify(answered)}`, ...(all ? ['fix.answer_done=true'] : []));
   t.fix = { ...t.fix, answered, ...(all ? { answer_done: true } : {}) };

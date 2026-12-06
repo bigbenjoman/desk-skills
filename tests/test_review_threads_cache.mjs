@@ -1,4 +1,4 @@
-// suite: review-threads cache (a PR's threads are read again only when its head, updatedAt or unresolved count changed, DS-1398)
+// suite: review-threads cache (a PR's threads are read again only when its head or updatedAt changed, DS-1398)
 // layer: L2
 // covers: desk/bin/review-threads.mjs
 // cachedThreads as the pass calls it, and `review-threads.mjs fetch` as merge-driver.sh runs it, against a
@@ -25,7 +25,7 @@ const read = () => { calls++; return { ok: true, out: now }; };
 const pass = (fp) => cachedThreads({ dir: cache, repo: REPO, n: 7, ...fp, read });
 const texts = (r) => JSON.parse(r.out).data.repository.pullRequest.reviewThreads.nodes.map((x) => x.comments.nodes[0].body);
 
-t('the key needs a head and updatedAt', [threadsKey({ head: HEAD }), threadsKey({ head: HEAD, updated: T0 }), threadsKey({ head: HEAD, updated: T0, unresolved: 2 })], [null, `${HEAD}@${T0}#-`, `${HEAD}@${T0}#2`]);
+t('the key needs a head and updatedAt', [threadsKey({ head: HEAD }), threadsKey({ head: HEAD, updated: T0 })], [null, `${HEAD}@${T0}`]);
 
 // AC1: an unchanged PR is answered from the disk cache with no GitHub call.
 pass({ head: HEAD, updated: T0 });
@@ -37,14 +37,11 @@ t('DS-1398 AC1 and is answered from the cache', [again.ok, again.cached, texts(a
 now = payload(HEAD, 'first comment', 'a new comment');
 const moved = pass({ head: HEAD, updated: T1 });
 t('DS-1398 AC2 a new comment (updatedAt moved) is read from GitHub', [calls, texts(moved)], [2, ['first comment', 'a new comment']]);
-// The unresolved count, where the caller has it, keys the entry too.
-pass({ head: HEAD, updated: T1, unresolved: 3 });
-t('DS-1398 a changed unresolved count is read from GitHub', calls, 3);
 // A new head is a new key; a payload for another head than the key's is never kept.
 const NEW = 'b'.repeat(40);
 pass({ head: NEW, updated: T1 });
 pass({ head: NEW, updated: T1 });
-t('DS-1398 a payload for another head is not kept under the key', calls, 5);
+t('DS-1398 a payload for another head is not kept under the key', calls, 4);
 // No fingerprint: read every time, nothing written.
 const before = calls;
 pass({});

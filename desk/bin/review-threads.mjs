@@ -10,7 +10,7 @@
 //     (the review-reuse lever is read from KEY's pin in the queue; with no pin, or no KEY, the row.
 //     On a cloud ticket KEY's own PR n, the login that opened it counts with the handle: verdictHandle)
 //   review-threads.mjs approved --clean "<row>" < payload.json   (approvedAt)
-//   review-threads.mjs fetch --repo <owner/name> --pr <n> [--cache-dir <dir>] [--head <sha> --updated <iso> [--unresolved <count>]] [--cached-exit <code>]
+//   review-threads.mjs fetch --repo <owner/name> --pr <n> [--cache-dir <dir>] [--head <sha> --updated <iso>] [--cached-exit <code>]
 //     prints THREADS_QUERY's payload for PR n, from the disk cache where the PR is unchanged (cachedThreads);
 //     with --cached-exit, an answer from the cache exits <code>, so the caller knows it was not a live read
 //   review-threads.mjs drop --repo <owner/name> --pr <n> [--cache-dir <dir>]   (dropThreads)
@@ -52,20 +52,19 @@ export const THREADS_QUERY = `query($owner:String!,$name:String!,$n:Int!){reposi
 
 // ---- a PR's THREADS_QUERY payload, kept on disk while the PR is unchanged ----
 // The pass and the merge driver share one file per PR, <cache dir>/review-threads/<owner>__<name>-<n>.json
-// (read-cache.mjs), keyed on the PR's head SHA, updatedAt and unresolved-thread count as the caller's own
-// status read gave them (the count null where that read has none). A new comment or review moves
-// updatedAt, so the next read with the new value goes to GitHub. A caller with no head or updatedAt reads
-// GitHub every time. Desk's own reply or resolve drops the PR's file (dropThreads), since a resolve need
-// not move updatedAt. An entry also lapses after read-cache's CACHE_MS, like any other read kept there.
-export const threadsKey = ({ head, updated, unresolved = null } = {}) =>
-  (head && updated ? `${head}@${updated}#${unresolved ?? '-'}` : null);
+// (read-cache.mjs), keyed on the PR's head SHA and updatedAt as the caller's own status read gave them.
+// A new comment or review moves updatedAt, so the next read with the new value goes to GitHub. A caller
+// with no head or updatedAt reads GitHub every time. Desk's own reply or resolve drops the PR's file
+// (dropThreads), since a resolve need not move updatedAt. An entry also lapses after read-cache's
+// CACHE_MS, like any other read kept there.
+export const threadsKey = ({ head, updated } = {}) => (head && updated ? `${head}@${updated}` : null);
 export const threadsCachePath = (dir, repo, n) =>
   (dir && /^[^/\s]+\/[^/\s]+$/.test(repo ?? '') && /^\d+$/.test(String(n ?? '')) ? join(dir, 'review-threads', `${repo.replace('/', '__')}-${n}.json`) : null);
 const payloadHead = (out) => { try { return JSON.parse(out)?.data?.repository?.pullRequest?.headRefOid ?? null; } catch { return null; } };
 // read() -> { ok, out } is the live read, sent where no entry stands for the key. Only a payload for the
 // key's head is kept. -> read()'s answer, or { ok: true, out, cached: true } from the file.
-export function cachedThreads({ dir, repo, n, head, updated, unresolved = null, read, now = Date.now() }) {
-  const key = threadsKey({ head, updated, unresolved });
+export function cachedThreads({ dir, repo, n, head, updated, read, now = Date.now() }) {
+  const key = threadsKey({ head, updated });
   const path = key ? threadsCachePath(dir, repo, n) : null;
   const c = path ? openCache(path, { now }) : null;
   const kept = c?.get(key);
@@ -254,12 +253,12 @@ if (!isMain) { /* imported */ } else if (a[0] === 'query') {
   const read = () => {
     try { return { ok: true, out: execFileSync('gh', ['api', 'graphql', '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `n=${n}`, '-f', `query=${THREADS_QUERY}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) }; } catch { return { ok: false, out: '' }; }
   };
-  const r = cachedThreads({ dir: at('--cache-dir') || null, repo, n, head: at('--head') || null, updated: at('--updated') || null, unresolved: at('--unresolved') || null, read });
+  const r = cachedThreads({ dir: at('--cache-dir') || null, repo, n, head: at('--head') || null, updated: at('--updated') || null, read });
   if (!r.ok) process.exit(1);
   process.stdout.write(r.out);
   if (r.cached && /^\d+$/.test(at('--cached-exit') ?? '')) process.exitCode = Number(at('--cached-exit'));
 } else if (a[0] === 'drop') {
   dropThreads(at('--cache-dir') || null, at('--repo'), at('--pr'));
 } else {
-  console.error('usage: review-threads.mjs query | read --handle <login> --clean "<row>" [--pr <n> [--ticket <KEY>] [--repo <owner/name>]] < payload.json | verdict --handle <login> --clean "<row>" --base <branch> --pr <n> [--ticket <KEY>] < payload.json | approved --clean "<row>" < payload.json | fetch --repo <owner/name> --pr <n> [--cache-dir <dir>] [--head <sha> --updated <iso> [--unresolved <count>]] [--cached-exit <code>] | drop --repo <owner/name> --pr <n> [--cache-dir <dir>]'); process.exit(2);
+  console.error('usage: review-threads.mjs query | read --handle <login> --clean "<row>" [--pr <n> [--ticket <KEY>] [--repo <owner/name>]] < payload.json | verdict --handle <login> --clean "<row>" --base <branch> --pr <n> [--ticket <KEY>] < payload.json | approved --clean "<row>" < payload.json | fetch --repo <owner/name> --pr <n> [--cache-dir <dir>] [--head <sha> --updated <iso>] [--cached-exit <code>] | drop --repo <owner/name> --pr <n> [--cache-dir <dir>]'); process.exit(2);
 }
