@@ -4,8 +4,8 @@
 // takes the pass context (pass/ctx.mjs) first and reads from it, at the call, the pass's state and
 // helpers by their pass.mjs names (STATE, DRY and MAIN as its state, dry and main). `bf`, the queue's
 // base_fix record, `attempts` and `borrowLock` are read and set on the context, as the pass changes
-// them around these calls, and `out` is read only where a line goes in it, as the pass declares it after
-// its first base try.
+// them around these calls. A held or dry-run line goes in `baseOut`: the base's lines until the pass
+// declares its report's `out`, which comes after its first base try, then `out`.
 import {
   FIX_TRIES_MAX,
   START_TRIES_MAX,
@@ -136,12 +136,12 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   // without it, so two passes could each take the same last slot: take it now and count again under it.
   if (!review && !DRY && !ctx.borrowLock && lockWhy == null && (BORROW.on || MACHINE_CAP != null || SIBLINGS)) {
     const none = await sharedRoom(ctx);
-    if (none) { ctx.out.push(`base ${tryWhat(fix)}: starts once a worker may (none may this pass: ${none})`); waited(none); return; }
+    if (none) { ctx.baseOut.push(`base ${tryWhat(fix)}: starts once a worker may (none may this pass: ${none})`); waited(none); return; }
   }
   // A base try runs suites as a ticket's worker does, so it takes a unit of the test lock gate's room
   // first: with room for one, a pass starts the base try or a ticket, not both.
-  if (takeLockRoom(['test', 'light'])) { ctx.out.push(`base ${tryWhat(fix)}: held, ${LOCK_QUEUE.line}`); waited(LOCK_QUEUE.line); return; }
-  if (DRY) { ctx.out.push(`base ${tryWhat(fix)} (dry run): would start try ${fix.try} of ${fix.of} on ${BASE} in ${wt}`); return; }
+  if (takeLockRoom(['test', 'light'])) { ctx.baseOut.push(`base ${tryWhat(fix)}: held, ${LOCK_QUEUE.line}`); waited(LOCK_QUEUE.line); return; }
+  if (DRY) { ctx.baseOut.push(`base ${tryWhat(fix)} (dry run): would start try ${fix.try} of ${fix.of} on ${BASE} in ${wt}`); return; }
   // No login to start on: no try is spent, and the next pass looks again.
   const pick = repoLogin(ctx);
   if (!pick) { waited('no Claude login this repo may start a worker on'); return; }
@@ -226,7 +226,7 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
     loginDirOf, models, tierFor, logPreflight, memHeld, sayWait, freePort, shOut, spawnRefusal, leaseToWorker } = ctx;
   const key = BASE_FIX_KEY;
   const sid = ctx.bf.running;
-  if (DRY) { ctx.out.push(`base conflict fix (dry run): would resume session ${sid} on ${BASE}, which ${ended}`); return; }
+  if (DRY) { ctx.baseOut.push(`base conflict fix (dry run): would resume session ${sid} on ${BASE}, which ${ended}`); return; }
   const fail = (reason) => {
     const outcome = `could not be resumed after it ${ended}: ${reason}`;
     endTry(outcome, wt);

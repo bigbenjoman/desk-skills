@@ -1,0 +1,370 @@
+#!/usr/bin/env node
+// Phase gates: once every ticket a gate measures has merged and its window has elapsed, the gate is
+// decided from its metrics, and a pass admits the next phase by adding the autopilot label, which
+// standing intake then admits. The supervisor runs `step` each tick, before intake.
+//
+//   node phase-gate.mjs step [--json]        every gate in gates.json, under config §3b gate-advance
+//   node phase-gate.mjs decide <id> [--dry]  one gate now; --dry prints the verdict it would record (as
+//                                            if decided now while it is not due) and the would-label
+//                                            list, and writes nothing
+//   node phase-gate.mjs undo <id>            remove only the labels the step added, logging each
+//   gate.mjs decide … / gate.mjs undo …      the same
+//
+// The gates are rows of gates.json beside this file: the measured tickets, window_days, the baseline,
+// the admit list, the next gate ticket and decision_blocked ({ <ticket>: <decision id> }). Each gate's
+// record is <state>/gates/<id>.json; a fail also writes the re-plan report <state>/gates/<id>.md, and
+// undo appends one line per removal to <state>/gates/<id>.log.
+//
+// A ticket merged is one the repo's queues record merged_at for, or the merge log records merged; the
+// window runs window_days from the last of those merges. A window that elapses with a caller class short
+// of MIN_WAITS waits (or any other criterion too few to judge) is extended once by window_days; still
+// too few after that is a fail. gate-advance `off` reads nothing, `dry` records the verdict and the
+// would-label list and writes neither Jira nor a needs-you item, and `on` (unset) labels on a pass and
+// raises one needs-you item on a fail. A verdict is recorded once; a dry verdict is admitted from as
+// recorded once the row is `on`. A ticket is never labelled while it is decision-blocked with no
+// Decisions line saying Ben decided it, or while its Verification starts with a Precondition line.
+import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as E from './desk-env.mjs';
+import * as G from './gate-report.mjs';
+import { rangeWindow } from './cache-report.mjs';
+import { repoTickets } from './batches.mjs';
+import { reworked } from './batch-state.mjs';
+import { sections } from './desk-design.mjs';
+import { readLog } from './merge-log.mjs';
+import { addAsk } from './asks.mjs';
+import { withDirLock, writeTextAtomic } from './dir-lock.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+export const GATES_FILE = join(HERE, 'gates.json');
+export const LABEL = 'autopilot';
+export const MODES = Object.freeze(['off', 'dry', 'on']);
+export const DEFAULT_MODE = 'on';
+const DAY_MS = 86_400_000;
+
+export function gateMode(raw) {
+  const v = String(Array.isArray(raw) ? raw[0] ?? '' : raw ?? '').trim().toLowerCase();
+  return MODES.includes(v) ? v : DEFAULT_MODE;
+}
+
+export function loadGates(file = GATES_FILE) {
+  const g = JSON.parse(readFileSync(file, 'utf8'))?.gates;
+  if (!Array.isArray(g)) throw new Error(`${file} has no gates list`);
+  return g;
+}
+
+// ---- merges and the window -----------------------------------------------------------------------
+// Each ticket's last merge in ms, from queue tickets' merged_at and the merge log's merged events (the
+// log is machine-wide: only `repo`'s, where one is given). A queue ticket gone round again since its
+// merge (batch-state.mjs reworked) has not merged its current work, so it is not merged at all.
+export function mergeTimes({ tickets = [], log = [], repo = null }) {
+  const out = new Map();
+  const note = (key, at) => { const ms = Date.parse(at ?? ''); if (key && Number.isFinite(ms) && !(out.get(key) >= ms)) out.set(key, ms); };
+  for (const t of tickets) note(t.key, t.merged_at);
+  for (const e of log) if (e?.event === 'merged' && (!repo || e.repo === repo)) note(e.ticket, e.at);
+  for (const t of tickets) if (reworked(t)) out.delete(t.key);
+  return out;
+}
+
+// { missing: [keys not merged], last: ms | null, lastKey }
+export function merged(gate, times) {
+  const missing = gate.measured.filter((k) => !times.has(k));
+  let last = null, lastKey = null;
+  for (const k of gate.measured) if (times.has(k) && !(last >= times.get(k))) { last = times.get(k); lastKey = k; }
+  return { missing, last, lastKey };
+}
+
+// The extension recorded for the window that starts at `last`, or null: a later merge (a ticket that
+// went round again) starts a new window, which the old extension does not cover.
+export const extensionOf = (rec, last) => (rec.extended && rec.extended.from === last ? rec.extended : null);
+export const windowOf = (gate, last, rec = {}) => ({ name: 'current', from: last, to: extensionOf(rec, last)?.until ?? last + gate.window_days * DAY_MS });
+export const baselineOf = (gate) => rangeWindow('baseline', `${gate.baseline.from}..${gate.baseline.to}`);
+
+// The gate's figures and metrics over `w`: { checks, verdict, metrics, baseline }.
+export function judge(gate, records, w, cycle) {
+  const base = baselineOf(gate);
+  if (!base) throw new Error(`gate ${gate.id}: its baseline ${gate.baseline?.from}..${gate.baseline?.to} is not a range of days`);
+  const baseline = G.figuresOf(records, base), current = G.figuresOf(records, w);
+  const g = G.gate({ baseline, current, cycleS: cycle.s });
+  const cls = current.locks.all.classes, was = baseline.locks.all.classes;
+  const metrics = {
+    repair_lock_wait_p90_s: { value: cls.repair.p90, waits: cls.repair.n, threshold: cycle.s, rule: 'under one pass cycle' },
+    standing_lock_wait_p90_s: { value: cls.standing.p90, waits: cls.standing.n, threshold: was.standing.p90, baseline_waits: was.standing.n, rule: 'not worse than the baseline' },
+    false_stalls_per_day: { value: current.stalls.perDay, open: current.stalls.open, threshold: baseline.stalls.perDay == null ? null : baseline.stalls.perDay * (1 - G.FALSE_STALL_CUT),
+      baseline: baseline.stalls.perDay, rule: `down at least ${G.FALSE_STALL_CUT * 100}% on the baseline` },
+  };
+  return { verdict: g.verdict, checks: g.checks, metrics, baseline: { from: base.from, to: base.to } };
+}
+
+// What the gate is at `now`, from its record `rec`: { kind: off | undone | decided | unmerged | waiting | extend | verdict, … }.
+// `read` gives the records and cycle (gate-report.mjs gather and cycleOf), read only once the window has elapsed.
+export function decide({ gate, times, rec = {}, now = Date.now(), read }) {
+  if (rec.undone) return { kind: 'undone' };
+  if (rec.verdict) return { kind: 'decided' };
+  const m = merged(gate, times);
+  if (m.missing.length) return { kind: 'unmerged', ...m };
+  const w = windowOf(gate, m.last, rec);
+  if (now < w.to) return { kind: 'waiting', until: w.to, ...m };
+  const { records, cycle } = read();
+  const j = judge(gate, records, w, cycle);
+  if (j.verdict === 'too few to judge' && !extensionOf(rec, m.last)) {
+    const why = j.checks.filter((c) => c.verdict === 'too few').map((c) => c.text).join('; ');
+    return { kind: 'extend', until: w.to + gate.window_days * DAY_MS, why, ...m };
+  }
+  const verdict = j.verdict === 'pass' ? 'pass' : 'fail';
+  return { kind: 'verdict', ...j, ...m, verdict, window: { from: w.from, to: w.to }, cycle,
+    ...(j.verdict === 'too few to judge' ? { why: 'too few to judge after the window was extended once' } : {}) };
+}
+
+// ---- Jira: who may be labelled ---------------------------------------------------------------------
+// The lines of `text`'s section `name`, as desk-design.mjs sections splits it (in wiki text `# item` is a
+// numbered item, not a heading).
+const sectionLines = (text, name) => sections(text).find((s) => s.name.toLowerCase() === name.toLowerCase())?.lines.map((l) => l.text) ?? [];
+const bare = (l) => l.replace(/^\s*(?:[*#-]+|\d+[.)])\s*/, '').trim();
+
+// Why ticket `key` (its description `text`) is not labelled, or null: its Verification starts with a
+// Precondition line, or the gate lists it as decision-blocked and no Decisions line says Ben decided it.
+export function blockedWhy(gate, key, text) {
+  const first = sectionLines(text, 'Verification').map(bare).find(Boolean) ?? '';
+  if (/^precondition\b/i.test(first)) return { why: 'precondition', line: first };
+  const decision = gate.decision_blocked?.[key];
+  if (!decision) return null;
+  const word = new RegExp(`\\b${String(decision).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
+  const decided = sectionLines(text, 'Decisions').some((l) => word.test(l) && /\bBen\b/.test(l) && /\bdecided\b/i.test(l));
+  return decided ? null : { why: 'decision', decision };
+}
+
+export const admitKeys = (gate) => [...new Set([...gate.admit, ...(gate.next_gate ? [gate.next_gate] : [])])];
+
+// desk-jira on PATH, as the pass calls it.
+const runJira = (args) => {
+  const r = spawnSync('desk-jira', args, { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 << 20 });
+  if (r.status !== 0) throw new Error(`${r.stderr ?? ''}${r.error?.message ?? ''}`.trim().split('\n').pop() || `desk-jira ${args[0]} exited ${r.status}`);
+  return r.stdout;
+};
+export const deskJira = {
+  get: (key) => { const f = JSON.parse(runJira(['get', key, '--json']))?.fields ?? {}; return { labels: Array.isArray(f.labels) ? f.labels : [], text: String(f.description ?? '') }; },
+  label: (key, op) => { runJira(['labels', key, op, LABEL]); },
+};
+
+// Each admit ticket not yet settled, read and (at `on`) labelled: rec.admit[key] is labelling (saved
+// before the Jira write), labelled, already (it carried the label first: never removed by undo), blocked,
+// would-label (dry) or error (tried again next tick; `tried` once a label write was attempted). `save`
+// stores the record around each label write, so a step killed mid-list never leaves a label its record
+// does not own. -> lines said.
+export const ownLabel = (v) => v?.status === 'labelled' || v?.status === 'labelling' || v?.tried === true;
+export function admit({ gate, rec, mode, jira = deskJira, now = Date.now(), save = () => {} }) {
+  rec.admit ??= {};
+  const lines = [];
+  const settled = new Set(['labelled', 'already', 'blocked', ...(mode === 'dry' ? ['would-label'] : [])]);
+  for (const key of admitKeys(gate)) {
+    const was = rec.admit[key];
+    if (settled.has(was?.status)) continue;
+    const at = new Date(now).toISOString();
+    let tried = ownLabel(was);
+    try {
+      const t = jira.get(key);
+      const b = blockedWhy(gate, key, t.text);
+      // `tried` rides along, so undo still removes a label written before the tick that saved it died.
+      const own = tried ? { tried: true } : {};
+      if (b) { rec.admit[key] = { status: 'blocked', at, ...b, ...own }; lines.push(`gate ${gate.id}: ${key} not labelled: ${b.why === 'precondition' ? `its Verification starts "${b.line.slice(0, 80)}"` : `decision ${b.decision} is not recorded as decided by Ben`}`); continue; }
+      if (mode === 'dry') { rec.admit[key] = { status: 'would-label', at, ...own }; continue; }
+      if (t.labels.includes(LABEL)) { rec.admit[key] = { status: tried ? 'labelled' : 'already', at }; save(); continue; }
+      tried = true;
+      rec.admit[key] = { status: 'labelling', at };
+      save();
+      jira.label(key, 'add');
+      rec.admit[key] = { status: 'labelled', at };
+      save();
+      lines.push(`gate ${gate.id}: labelled ${key} ${LABEL}`);
+    } catch (e) {
+      rec.admit[key] = { status: 'error', at, error: String(e?.message ?? e).slice(0, 200), ...(tried ? { tried: true } : {}) };
+      lines.push(`gate ${gate.id}: ${key} not labelled yet (${rec.admit[key].error}); the next tick tries again`);
+    }
+  }
+  rec.decision_blocked = Object.entries(rec.admit).filter(([, v]) => v.status === 'blocked').map(([key, v]) => ({ key, ...v }));
+  if (mode === 'dry') rec.would_label = Object.entries(rec.admit).filter(([, v]) => v.status === 'would-label').map(([k]) => k);
+  return lines;
+}
+
+// ---- records -----------------------------------------------------------------------------------------
+export const recPath = (state, id) => join(state, 'gates', `${id}.json`);
+export const reportPath = (state, id) => join(state, 'gates', `${id}.md`);
+export const undoLog = (state, id) => join(state, 'gates', `${id}.log`);
+// Step, decide and undo each read and replace the record, so each holds the gate's lock throughout.
+export const lockPath = (state, id) => join(state, 'gates', `${id}.lock`);
+const withGate = (state, id, waitMs, fn) => withDirLock(lockPath(state, id), fn, { waitMs });
+const STEP_LOCK_WAIT_MS = 10_000;
+const UNDO_LOCK_WAIT_MS = 20 * 60_000;
+export function readRec(state, id) { try { return JSON.parse(readFileSync(recPath(state, id), 'utf8')) ?? {}; } catch { return {}; } }
+const writeRec = (state, id, rec) => writeTextAtomic(recPath(state, id), `${JSON.stringify(rec, null, 2)}\n`);
+
+const day = (ms) => E.localDay(ms);
+const when = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
+const checksText = (checks) => checks.map((c) => `${c.text}: ${c.verdict}`).join('; ');
+
+export function reportText(gate, rec) {
+  return [`# Gate ${gate.id}: ${rec.verdict.toUpperCase()}`, '',
+    `Decided ${rec.decided_at} over ${day(rec.window.from)}..${day(rec.window.to - 1)}${rec.extended ? ' (extended once)' : ''}, against the baseline ${gate.baseline.from}..${gate.baseline.to}. One cycle is ${G.secs(rec.cycle.s)} (${rec.cycle.from}).`,
+    ...(rec.why ? ['', `Why: ${rec.why}.`] : []), '', '## Criteria', ...rec.checks.map((c) => `- ${c.text}: ${c.verdict}`), '',
+    '## Recommendation', gate.on_fail ?? 'Re-plan before the next phase is admitted.', '',
+    `Nothing was admitted: the ${gate.admit.length} tickets on the admit list${gate.next_gate ? ` and ${gate.next_gate}` : ''} stay unlabelled.`, ''].join('\n');
+}
+
+// The needs-you item a fail raises, once.
+export function failAsk(gate, rec, state, now) {
+  const failed = rec.checks.filter((c) => c.verdict !== 'pass').map((c) => c.text).join('; ');
+  const text = `Gate ${gate.id} failed (${failed}); re-plan before Phase ${gate.id.split('-')[1]} is admitted. Report: ${reportPath(state, gate.id)}`;
+  return addAsk(state, text, now, { contract: {
+    blocked: `the ${gate.admit.length} tickets gate ${gate.id} admits${gate.next_gate ? ` and ${gate.next_gate}` : ''}`,
+    why_you: 'a failed gate is re-planned by you; desk admits nothing on a fail',
+    recommendation: gate.on_fail ?? 'Re-plan before the next phase is admitted.',
+    if_silent: 'nothing is admitted and the next phase waits',
+  } });
+}
+
+// One tick for one gate, under the gate's lock (throws when another holds it past lockWaitMs). -> lines
+// said this tick. `said` keeps the last status line so a waiting gate says its line once, not every tick.
+export function stepGate({ lockWaitMs = STEP_LOCK_WAIT_MS, ...o }) {
+  return withGate(o.state, o.gate.id, lockWaitMs, () => stepLocked(o));
+}
+function stepLocked({ gate, state, mode, times, read, jira = deskJira, now = Date.now(), ask = failAsk }) {
+  const rec = readRec(state, gate.id);
+  const save = () => writeRec(state, gate.id, rec);
+  const d = decide({ gate, times, rec, now, read });
+  const lines = [];
+  const say = (line) => { if (rec.said !== line) { rec.said = line; lines.push(line); } };
+  if (d.kind === 'undone') return [];
+  const stale = rec.extended && d.last != null && !extensionOf(rec, d.last);
+  if (stale) delete rec.extended;
+  if (d.kind === 'unmerged') say(`gate ${gate.id}: waiting on ${d.missing.length} of ${gate.measured.length} measured tickets to merge (${d.missing.join(', ')})`);
+  else if (d.kind === 'waiting') say(`gate ${gate.id}: decided after ${when(d.until)} (${rec.extended ? 'the window extended once' : `${gate.window_days} days after the last merge, ${d.lastKey}`}); waiting on nobody`);
+  else if (d.kind === 'extend') {
+    rec.extended = { at: when(now), from: d.last, until: d.until, why: d.why };
+    say(`gate ${gate.id}: too few to judge (${d.why}); the window is extended once by ${gate.window_days} days, decided after ${when(d.until)}; waiting on nobody`);
+  } else if (d.kind === 'verdict') {
+    Object.assign(rec, { gate: gate.id, verdict: d.verdict, mode, decided_at: when(now), window: d.window, baseline: d.baseline, cycle: d.cycle,
+      checks: d.checks, metrics: d.metrics, last_merge: { key: d.lastKey, at: when(d.last) }, ...(d.why ? { why: d.why } : {}) });
+    lines.push(`gate ${gate.id}: ${d.verdict.toUpperCase()}${mode === 'dry' ? ' (dry: nothing written to Jira)' : ''}: ${checksText(d.checks)}${d.why ? `; ${d.why}` : ''}`);
+    if (d.verdict === 'fail') { mkdirSync(dirname(reportPath(state, gate.id)), { recursive: true }); writeFileSync(reportPath(state, gate.id), reportText(gate, rec)); rec.report = reportPath(state, gate.id); }
+    save();
+  }
+  if (rec.verdict === 'pass') lines.push(...admit({ gate, rec, mode, jira, now, save }));
+  if (rec.verdict === 'fail' && mode === 'on' && rec.asked == null) {
+    const a = ask(gate, rec, state, now);
+    rec.asked = a.id;
+    lines.push(`gate ${gate.id}: needs-you item ${a.id} raised with the re-plan report`);
+  }
+  if (lines.length || stale || d.kind === 'extend' || d.kind === 'verdict') save();
+  return lines;
+}
+
+// ---- reading the real records ---------------------------------------------------------------------
+export function readTimes(slug = E.repoSlug(), repo = E.ghRepo()) {
+  let tickets = [], log = [];
+  try { tickets = repoTickets(slug); } catch { /* no batches */ }
+  try { log = readLog(); } catch { /* no merge log */ }
+  return mergeTimes({ tickets, log, repo });
+}
+// A gate is its own repo's: the supervisor runs for every repo on the computer, each with its own Jira.
+export const repoGates = (gates, repo) => gates.filter((g) => !g.repo || g.repo === repo);
+export const readRecords = (slug = E.repoSlug()) => ({ records: G.gather(), cycle: G.cycleOf(slug) });
+export function configMode() { try { return gateMode(E.configValue('gate-advance')); } catch { return DEFAULT_MODE; } }
+
+// A gate is the repo's, not a batch's: its record, lock and undo live in the repo's state folder, so a
+// command run with DESK_BATCH set reads the record the supervisor's standing tick wrote.
+const gateState = () => E.repoStateOf(E.stateDir());
+
+export function step({ gates = null, state = gateState(), mode = configMode(), times = null, read = null, jira = deskJira, now = Date.now() } = {}) {
+  if (mode === 'off') return [];
+  gates ??= repoGates(loadGates(), E.ghRepo());
+  if (!gates.length) return [];
+  const t = times ?? readTimes();
+  const r = read ?? (() => readRecords());
+  const out = [];
+  for (const gate of gates) {
+    try { out.push(...stepGate({ gate, state, mode, times: t, read: r, jira, now })); } catch (e) {
+      out.push(`gate ${gate.id}: not decided this tick (${String(e?.message ?? e).split('\n')[0]}); the next tick tries again`);
+    }
+  }
+  return out;
+}
+
+// gate.mjs undo: each label the step added (or was writing when it stopped) is removed and logged; the
+// record is marked undone first, so the step never labels again from it. Waits for a running step's
+// lock. -> lines.
+export function undo({ lockWaitMs = UNDO_LOCK_WAIT_MS, ...o }) {
+  return withGate(o.state, o.gate.id, lockWaitMs, () => undoLocked(o));
+}
+function undoLocked({ gate, state, jira = deskJira, now = Date.now() }) {
+  const rec = readRec(state, gate.id);
+  if (!rec.verdict) return [`gate ${gate.id}: no verdict recorded, nothing to undo`];
+  rec.undone ??= { at: when(now) };
+  writeRec(state, gate.id, rec);
+  const lines = [];
+  for (const [key, v] of Object.entries(rec.admit ?? {})) {
+    if (!ownLabel(v) || v.removed_at) continue;
+    try {
+      jira.label(key, 'remove');
+      v.removed_at = when(now);
+      mkdirSync(dirname(undoLog(state, gate.id)), { recursive: true });
+      appendFileSync(undoLog(state, gate.id), `${JSON.stringify({ at: v.removed_at, gate: gate.id, key, removed: LABEL })}\n`);
+      lines.push(`gate ${gate.id}: removed ${LABEL} from ${key}`);
+    } catch (e) { lines.push(`gate ${gate.id}: ${key} still labelled (${String(e?.message ?? e).slice(0, 200)}); run undo again`); }
+    writeRec(state, gate.id, rec);
+  }
+  if (!lines.length) lines.push(`gate ${gate.id}: no label the step added is left to remove`);
+  return lines;
+}
+
+// ---- CLI ---------------------------------------------------------------------------------------------
+export const USAGE = 'usage: phase-gate.mjs step [--json] | decide <id> [--dry] | undo <id>';
+function dryText(gate, { times, read, jira, state, now }) {
+  const rec = readRec(state, gate.id);
+  const d = decide({ gate, times, rec: { ...rec, verdict: null, undone: null }, now, read });
+  const out = [`gate ${gate.id}: ${d.kind === 'unmerged' ? `${d.missing.length} measured tickets not merged (${d.missing.join(', ')})`
+    : d.kind === 'waiting' ? `due after ${when(d.until)}` : d.kind === 'extend' ? `due now: the window would be extended once (${d.why})` : 'due now'}`];
+  if (rec.verdict) out.push(`recorded: ${rec.verdict} at ${rec.decided_at}${rec.undone ? `, undone at ${rec.undone.at}` : ''}`);
+  // As if decided now: the window so far from the last merge among those merged.
+  if (d.last == null) return out.join('\n');
+  const w = d.kind === 'verdict' ? d.window : { name: 'current', from: d.last, to: Math.max(now, d.last + 1) };
+  const { records, cycle } = read();
+  const j = judge(gate, records, w, cycle);
+  out.push(`${d.kind === 'verdict' || d.kind === 'extend' ? 'verdict' : 'if decided now'} over ${day(w.from)}..${day(w.to - 1)}: ${j.verdict.toUpperCase()}: ${checksText(j.checks)}`);
+  out.push(...Object.entries(j.metrics).map(([k, m]) => `  ${k}: ${m.value == null ? '-' : Number(m.value).toFixed(2)} (threshold ${m.threshold == null ? '-' : Number(m.threshold).toFixed(2)}, ${m.rule})`));
+  const scratch = {};
+  admit({ gate, rec: scratch, mode: 'dry', jira, now });
+  out.push(`would label (${scratch.would_label.length}): ${scratch.would_label.join(' ') || 'none'}`);
+  for (const b of scratch.decision_blocked) out.push(`not labelled: ${b.key} (${b.why === 'precondition' ? b.line : `decision ${b.decision}`})`);
+  for (const [k, v] of Object.entries(scratch.admit)) if (v.status === 'error') out.push(`unread: ${k} (${v.error})`);
+  return out.join('\n');
+}
+
+export function cli(argv, { out = console.log, err = console.error, gates = null, state = null, times = null, read = null, jira = deskJira, now = Date.now() } = {}) {
+  const [cmd, id, ...rest] = argv;
+  const all = () => gates ?? repoGates(loadGates(), E.ghRepo());
+  const st = () => state ?? gateState();
+  if (cmd === 'step') {
+    const lines = step({ gates: gates ?? undefined, state: st(), times: times ?? undefined, read: read ?? undefined, jira, now });
+    out(argv.includes('--json') ? JSON.stringify({ lines }) : lines.join('\n'));
+    return 0;
+  }
+  if (cmd !== 'decide' && cmd !== 'undo') { err(USAGE); return 2; }
+  const gate = id && all().find((g) => g.id === id);
+  if (!gate) { err(id ? `no gate ${id} in ${GATES_FILE}` : USAGE); return 2; }
+  if (cmd === 'undo') { out(undo({ gate, state: st(), jira, now }).join('\n')); return 0; }
+  if (rest.includes('--dry')) { out(dryText(gate, { times: times ?? readTimes(), read: read ?? (() => readRecords()), jira, state: st(), now })); return 0; }
+  const mode = configMode();
+  if (mode === 'off') { out(`gate ${gate.id}: gate-advance is off, nothing decided`); return 0; }
+  out(stepGate({ gate, state: st(), mode, times: times ?? readTimes(), read: read ?? (() => readRecords()), jira, now }).join('\n') || `gate ${gate.id}: nothing new`);
+  return 0;
+}
+
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+if (isMain) {
+  try { process.exitCode = cli(process.argv.slice(2)); } catch (e) { console.error(`phase-gate: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }
+}

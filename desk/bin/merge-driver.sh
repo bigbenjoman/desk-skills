@@ -2207,8 +2207,9 @@ EOF_RESOLVE
   fi
   # Already merged on GitHub since the gate read it: someone else merged it, so the merge log names them
   # as GitHub does (`github <login>`, `unknown` where it names none) at the head GitHub merged, and
-  # nothing is merged here (merge-log.mjs outside). Unmerged or unread, it merges as before.
-  if outside=$(${mcall[@]+"${mcall[@]}"} node "$DESK_RUN_BIN/merge-log.mjs" outside "$n" "$sha" ${key:+--ticket "$key"} --repo "$REPO" 2>/dev/null); then
+  # nothing is merged here (merge-log.mjs outside). Unmerged or unread, it merges as before. It is the
+  # merge's one confirming read, so the gh wrapper sends it whatever the budget (DESK_GH_CONFIRM).
+  if outside=$(${mcall[@]+"${mcall[@]}"} env DESK_GH_CONFIRM=1 node "$DESK_RUN_BIN/merge-log.mjs" outside "$n" "$sha" ${key:+--ticket "$key"} --repo "$REPO" 2>/dev/null); then
     lease_free "$n"; unit_done 0; rm -f "$SD/green-$n"
     log "#$n $outside — not merged by this driver"
     return 1
