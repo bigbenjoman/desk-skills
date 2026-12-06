@@ -142,7 +142,7 @@ export function pushedAsks(state, queue = null) {
 // Whether call `d` (a parsed decision) must never apply by default: a product call, one a check-in
 // default never takes (ask-defaults.mjs neverDefault: money, legal, production, customer copy), or a
 // fact only the person holds, such as who owns something.
-const neverDefaults = (d) => {
+export const neverDefaults = (d) => {
   const text = `${d.question} ${d.options.join(' ')}`;
   return d.category === 'product' || neverDefault(text, d.chose) != null || askCategoryIn(`${text} ${d.chose}`) === 'user-fact';
 };

@@ -163,10 +163,17 @@ const HEAD = { head: 'aaaaaaaaaaaa', base: 'bbbbbbbbbbbb' };
 // ---- DS-1120 AC5 and AC6: an item a rule raises carries that rule's own recommendation, or is refused ----
 t('DS-1120 AC5 every rule defines its recommendation', RULES.every((r) => typeof RECOMMENDS[r] === 'string' && RECOMMENDS[r].trim() !== ''), true);
 t('DS-1120 AC5 a refused settle\'s item is its line with the rule\'s text',
-  raisedItem('reconcile-landed-hold', 'AB-1', 'AB-1: reconcile reconcile-landed-hold was refused (queue busy)').line,
+  raisedItem('reconcile-landed-hold', { key: 'AB-1' }, 'AB-1: reconcile reconcile-landed-hold was refused (queue busy)').line,
   `AB-1: reconcile reconcile-landed-hold was refused (queue busy) — Recommended: ${RECOMMENDS['reconcile-landed-hold']}`);
-t('DS-1120 AC6 an item with no recommendation is refused', j(raisedItem('reconcile-new', 'AB-1', 'x')), j({ ok: false, why: 'rule reconcile-new defines no recommendation, so its item was refused' }));
-t('DS-1120 AC6 and so is one whose rule\'s text is blank', raisedItem('reconcile-retry', 'AB-1', 'x', { 'reconcile-retry': '' }).ok, false);
+{
+  const s = snap(byKey(prose('AB-3', 'once AB-7 has shipped')));
+  const [a] = run(s).settles;
+  t('DS-1120 AC5 a refused typed-clears names the ticket it waits on, never its own',
+    raisedItem(a.rule, a, 'AB-3: refused').line, 'AB-3: refused — Recommended: restate its clears-when as ticket AB-7 done, the one ticket it waits on, or as none');
+}
+t('DS-1120 AC6 an item with no recommendation is refused', j(raisedItem('reconcile-new', { key: 'AB-1' }, 'x')), j({ ok: false, why: 'rule reconcile-new defines no recommendation, so its item was refused' }));
+t('DS-1120 AC6 and so is one whose rule\'s text is blank', raisedItem('reconcile-retry', { key: 'AB-1' }, 'x', { 'reconcile-retry': '' }).ok, false);
+t('DS-1120 AC6 and one whose text needs the option its item lacks', raisedItem('reconcile-typed-clears', { key: 'AB-1' }, 'x').ok, false);
 
 const quiet = withNoIo(() => run(snap(byKey(held('AB-1', 'AB-2'), { key: 'AB-2', state: 'done', merged_at: at(-1) }))).settles.length);
 t('the decision does no IO', j([quiet.out, quiet.threw, quiet.calls]), j([1, null, []]));

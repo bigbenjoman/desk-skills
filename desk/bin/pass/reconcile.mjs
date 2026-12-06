@@ -51,20 +51,23 @@ export function ruleModes(read) {
 export const anyRule = (modes) => Object.values(modes).some((m) => m !== 'off');
 
 // What each rule recommends the person do with an item it raises to them: its settle refused, or, for
-// the retry rule, its retries spent. Written per rule, never by a model; <KEY> is the item's ticket.
+// the retry rule, its retries spent. Written per rule, never by a model; <KEY> is the item's ticket and
+// <OPTION> the option its settle would have taken.
 export const RECOMMENDS = Object.freeze({
   'reconcile-done-merged': 'record it done: its own PR merged and it is Done in Jira',
   'reconcile-person-step': 'drop it from the batch and clear its not-now: your step is Done in Jira',
   'reconcile-landed-hold': 'release its hold: every blocker it waits on is on the base',
-  'reconcile-typed-clears': 'restate its clears-when as ticket <KEY> done for the one ticket it waits on, or as none',
+  'reconcile-typed-clears': 'restate its clears-when as <OPTION>, the one ticket it waits on, or as none',
   'reconcile-retry': 'read its log, then finish it by hand or drop it; requeue it (queue.mjs requeue <KEY>) only once the failure is understood',
 });
-// An item rule `rule` raises for ticket `key`: {ok: true, line} with the rule's recommendation after
-// `line`, or {ok: false, why} where the rule defines none, so no item reaches the person without one.
-export function raisedItem(rule, key, line, recommends = RECOMMENDS) {
-  const rec = recommends[rule];
+// An item rule `rule` raises for `{key, option}`: {ok: true, line} with the rule's recommendation after
+// `line`, or {ok: false, why} where the rule defines none or its text needs an option the item lacks,
+// so no item reaches the person without one.
+export function raisedItem(rule, { key, option = null }, line, recommends = RECOMMENDS) {
+  const rec = String(recommends[rule] ?? '').trim();
   if (!rec) return { ok: false, why: `rule ${rule} defines no recommendation, so its item was refused` };
-  return { ok: true, line: `${line} — Recommended: ${rec.replaceAll('<KEY>', key)}` };
+  if (rec.includes('<OPTION>') && !option) return { ok: false, why: `rule ${rule}'s recommendation names the option it settles, and its item gave none, so it was refused` };
+  return { ok: true, line: `${line} — Recommended: ${rec.replaceAll('<KEY>', key).replaceAll('<OPTION>', option ?? '')}` };
 }
 
 // A failed ticket is requeued on a timer at most twice per ticket, failure class and head, the first
@@ -288,7 +291,9 @@ function* retry(t, s, ledger) {
   }
   const at = String(ev.head).slice(0, 9);
   if (r.failures >= FAILURES_MAX) {
-    const { line } = raisedItem('reconcile-retry', t.key, `${t.key}: FAILED ${r.failures} times (${cause}) at head ${at}: ${why}`);
+    const item = raisedItem('reconcile-retry', { key: t.key }, `${t.key}: FAILED ${r.failures} times (${cause}) at head ${at}: ${why}`);
+    if (!item.ok) { yield { type: 'note', rule: 'reconcile-retry', id: `${t.key}|refused`, key: t.key, line: item.why }; return; }
+    const { line } = item;
     if (r.raised !== r.sig) {
       const raised = yield* settle(s, 'reconcile-retry', {
         id: `${t.key}|${cause}|${r.head}|${r.sig}|raise`, key: t.key, verb: 'raise', category: 'engineering',

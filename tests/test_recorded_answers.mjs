@@ -1,6 +1,6 @@
 // suite: recorded answers (the person's answer to a park kept on its ticket, cause and subject with its evidence, and applied by the pass to the same park on the same evidence)
 // layer: L2
-// covers: desk/bin/recorded-answers.mjs desk/bin/answer.mjs desk/bin/queue-writer.mjs desk/bin/digest.mjs
+// covers: desk/bin/recorded-answers.mjs desk/bin/answer.mjs desk/bin/digest.mjs
 // answer.mjs runs as a process against fixture queues in scratch state; the module's reads in process.
 import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -22,7 +22,6 @@ Object.assign(process.env, { HOME: join(T, 'home'), DESK_CONFIG: CONFIG, DESK_HO
 
 const R = await import('../desk/bin/recorded-answers.mjs');
 const { ASK_BY_ENV } = await import('../desk/bin/ask-ledger.mjs');
-const { parkArgs, newPark } = await import('../desk/bin/queue-writer.mjs');
 const { renderPage } = await import('../desk/bin/digest.mjs');
 
 let fails = 0;
@@ -83,21 +82,43 @@ function batch(key, p) {
 {
   const tk = (key, p) => ({ key, park: p });
   const st = join(T, 'ac3');
-  for (const [key, p] of [['M-1', park(SINCE, { recommends: { question: 'q', options: ['a', 'b'], chose: 'a', category: 'money' } })],
+  const call = (category, more = {}) => ({ question: 'Which copy?', options: ['the short one', 'the long one'], chose: 'the short one', category, ...more });
+  for (const [key, p] of [['M-1', park(SINCE, { recommends: call('money') })],
     ['M-2', { question: 'Raise the plan price to £12 or keep £10?', since: SINCE }],
-    ['M-3', park(SINCE, { cause_class: 'ac-change' })],
-    ['M-4', { question: 'post the comment below on ABC-9? awaiting approval', since: SINCE }]]) {
+    ['M-3', park(SINCE, { capability: 'ac-change' })],
+    ['M-4', { question: 'post the comment below on ABC-9? awaiting approval', since: SINCE }],
+    ['M-5', park(SINCE, { capability: 'deploy' })],
+    ['M-6', park(SINCE, { gate: { mode: 'on', asked: true, why: 'it is a production deploy' } })],
+    ['M-7', park(SINCE, { approve: { kind: 'jira-comment', target: 'ABC-9', body: 'Shipped.' } })],
+    ['M-8', park(SINCE, { recommends: call('product') })]]) {
     R.recordAnswer(st, { ticket: key, park: p, text: 'yes', by: 'person', at: SINCE });
     t(`AC3 ${key}: an earlier answer is not applied`, R.matchRecorded(st, tk(key, { ...p, since: LATER }))?.verdict, 'blocked');
   }
   t('AC3 an ask category on the recommended call says which', R.neverApplies(park(SINCE, { recommends: { category: 'legal' } })), 'it is in the legal ask category, which is never answered by default');
-  t('AC3 an ac-change park says so', R.neverApplies(park(SINCE, { cause_class: 'ac-change' })), 'it proposes changing the ticket\'s acceptance criteria');
-  t('AC3 a worker or rule types a park ac-change with --cause-class', j(parkArgs(['--cause-class', 'ac-change', 'drop', 'AC3?'])), j({ question: 'drop AC3?', kind: null, lacks: null, causeClass: 'ac-change' }));
-  t('AC3 and the park record carries it', newPark('drop AC3?', SINCE, null, null, 'ac-change').cause_class, 'ac-change');
-  let why = null;
-  try { parkArgs(['--cause-class', 'other', 'q']); } catch (e) { why = e.message; }
-  t('AC3 any other cause class is refused', why, 'bad cause class "other" (want: ac-change)');
-  t('AC3 a park typed nothing carries no cause class', 'cause_class' in newPark('which copy?', SINCE), false);
+  t('AC3 an ac-change park, named as AUTOPILOT_PARK_CAPABILITY names it, says so', R.neverApplies(park(SINCE, { capability: 'ac-change' })), 'it proposes changing the ticket\'s acceptance criteria');
+  t('AC3 a park whose worker named no capability is not held by it', R.neverApplies(park(SINCE, { capability: 'none' })), null);
+  t('AC3 one the ask gate puts to the person says so', R.neverApplies(park(SINCE, { gate: { asked: true, why: 'a deploy is always asked' } })), 'the ask gate puts it to you (a deploy is always asked)');
+  t('AC3 a product call is never default', R.neverApplies(park(SINCE, { recommends: call('product') })), 'its product call is one desk never takes for you');
+  t('AC3 an ask category named only in the answer still blocks it', R.neverApplies(park(SINCE), 'yes, refund the customer £40') != null, true);
+}
+
+// ---- the same key and evidence on another question is not this answer ----
+{
+  const st = join(T, 'other');
+  const q1 = { question: 'PR #42 is red on its e2e job: rerun it or fix the selector first?', since: SINCE, inputs: { ticket: 'RA-9', 'pr-head': 'abc123' } };
+  const q2 = { question: 'PR #42: keep the helper in utils or move it into the service?', since: LATER, inputs: { ticket: 'RA-9', 'pr-head': 'abc123' } };
+  R.recordAnswer(st, { ticket: 'RA-9', park: q1, text: 'rerun it', by: 'person', at: SINCE });
+  t('a different question on the same ticket, PR and inputs gets no recorded answer', R.matchRecorded(st, { key: 'RA-9', park: q2 }), null);
+  t('nor a line showing it', R.earlierAnswerLine(st, { key: 'RA-9', park: q2 }), null);
+  t('the question itself on the same inputs still applies', R.matchRecorded(st, { key: 'RA-9', park: { ...q1, since: LATER } })?.verdict, 'apply');
+}
+
+// ---- writes take the file's lock and leave no temporary file ----
+{
+  const st = join(T, 'lock');
+  for (const k of ['L-1', 'L-2', 'L-3']) R.recordAnswer(st, { ticket: k, park: park(SINCE), text: k, by: 'person', at: SINCE });
+  t('every answer recorded in turn is kept', Object.values(R.readRecorded(st).answers).map((a) => a.answer).sort().join(','), 'L-1,L-2,L-3');
+  t('and the lock is let go', existsSync(`${R.recordedPath(st)}.lock`), false);
 }
 
 // ---- AC4: a decider take, a default and an applied answer are never kept as the person's ----

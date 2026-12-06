@@ -8,6 +8,7 @@ import { gapParts } from './accept-gaps.mjs';
 import { liveWaiters } from './admit-ledger.mjs';
 import {
   LOG as ASK_GATE_LOG,
+  NO_CAPABILITY,
   effectiveMode,
   gateOf,
   limitsOf,
@@ -111,7 +112,6 @@ import {
   openQuestion,
   ownPr,
   parkApproval,
-  parkCauseClass,
   parkFileFault,
   parkKind,
   parkKindOf,
@@ -2184,6 +2184,9 @@ function shadowAskGate(t, question, log, recommended) {
     gate: afterLastPark(log, 'AUTOPILOT_PARK_GATE'),
     recommended,
   });
+  // The capability the worker names is kept on the park at every mode, so no recorded answer is applied
+  // to it (recorded-answers.mjs neverApplies), an ac-change included.
+  if (fields.capability && fields.capability !== NO_CAPABILITY && !DRY) q('set', t.key, `park.capability=${JSON.stringify(fields.capability)}`);
   // The limits and the month's spend come from desk-spend.mjs, the same rows and ledger `desk-spend
   // reserve` grants against.
   let ledger = [];
@@ -2557,8 +2560,7 @@ const ADVANCE_HANDLERS = {
   },
   park: (a) => {
     const lacks = a.from ? parkLacks(STATE, a.key, a.from) : null;
-    const typed = a.from ? parkCauseClass(STATE, a.key, a.from) : null;
-    q('park', a.key, ...kindArgs(a), ...(lacks ? ['--lacks', lacks] : []), ...(typed ? ['--cause-class', typed] : []), a.question);
+    q('park', a.key, ...kindArgs(a), ...(lacks ? ['--lacks', lacks] : []), a.question);
   },
   'build-park': (a, s) => buildParkOf(s.t, a.question),
   'merge-park': (a, s) => {
@@ -3335,8 +3337,9 @@ if (anyRule(RECONCILE_MODES)) {
         }
         const why = RECONCILE_VERBS[a.verb](a);
         if (why) {
-          const item = raisedItem(a.rule, a.key, `${a.key}: reconcile ${a.rule} was refused (${lastLine(why)})`);
-          report.failed.push(item.ok ? item.line : `${a.key}: reconcile ${a.rule} was refused (${lastLine(why)}), and ${item.why}`);
+          const item = raisedItem(a.rule, a, `${a.key}: reconcile ${a.rule} was refused (${lastLine(why)})`);
+          if (item.ok) report.failed.push(item.line);
+          else { report.clears.push(`reconcile ${a.rule}: ${a.key}: refused (${lastLine(why)}), raised to no one: ${item.why}`); reconcileLog(a, item.why); }
           return false;
         }
         report.clears.push(`reconcile ${a.rule}: ${a.key}: ${a.did}`);
@@ -3657,8 +3660,9 @@ function applyRecordedAnswer(t) {
   if (!ans.ok) { report.failed.push(`${t.key}: ${what} was not applied (${lastLine(ans.out)})`); return false; }
   const rq = qRun(['requeue', t.key]);
   if (!rq.ok) {
-    q('set', t.key, `park.recovery=${JSON.stringify(`its recorded answer was applied, but the requeue was refused (${lastLine(rq.out)})`)}`);
-    report.recovered.push(`${t.key}: applied ${what}, but the requeue was refused (${lastLine(rq.out)}): left parked`);
+    const rec = `Recommended: requeue it (queue.mjs requeue ${t.key}): the answer is in its briefing`;
+    q('set', t.key, `park.recovery=${JSON.stringify(`its recorded answer was applied, but the requeue was refused (${lastLine(rq.out)}). ${rec}`)}`);
+    report.recovered.push(`${t.key}: applied ${what}, but the requeue was refused (${lastLine(rq.out)}): left parked. ${rec}`);
     return true;
   }
   const decision = { question: t.park.question, options: [m.entry.answer, 'ask you again'], chose: m.entry.answer, category: appliedCategory(t.park) };

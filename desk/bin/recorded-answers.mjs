@@ -1,24 +1,30 @@
 // The person's answers to parks, kept so the same question is not put to them twice while nothing has
 // changed. Each answer is keyed on its ticket, cause class and subject (pass/reconcile.mjs waitSubject)
-// and carries the evidence hash of the park it answered: its park inputs, else its question's words.
-// A park arriving later with the same key and the same evidence is answered with it by the pass
-// (answer.mjs --apply), once per evidence; one whose evidence changed shows the earlier answer instead.
+// and carries the evidence hash of the park it answered: its question's words, and its park inputs
+// where the worker gave any. A park arriving later asking the same question (decider.mjs samePark) on
+// the same key and evidence is answered with it by the pass (answer.mjs --apply), once per evidence;
+// one whose evidence changed shows the earlier answer instead.
 //
 // Only the person's own answer is recorded: a decider take, a default and an applied answer never are.
-// None applies to a park in an ask category (decisions.mjs ASK_CATEGORIES), one awaiting approval of a
-// write or asking for a refused step, or one flagged as changing the ticket's acceptance criteria.
+// None applies to a park naming a capability only the person exercises (an ac-change included), one the
+// ask gate puts to them, one in a never-default category (an ask category, a product call, accepting a
+// review gap), or one awaiting approval of a write or asking for a refused step.
 //
 // Config §3b "Apply recorded answers" (apply-recorded-answers: off, shadow, on; unset is off).
-import { existsSync, readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { waitSubject } from './pass/reconcile.mjs';
 import { inputsHash, questionKey } from './not-now.mjs';
-import { ASK_CATEGORIES, TAKE_CATEGORIES, askCategoryIn } from './decisions.mjs';
+import { ASK_CATEGORIES, TAKE_CATEGORIES, askCategoryIn, parseDecision } from './decisions.mjs';
 import { asksApproval, refusedStep } from './batch-state.mjs';
+import { AC_CHANGE, NO_CAPABILITY } from './ask-gate.mjs';
+import { neverDefault } from './ask-defaults.mjs';
+import { neverDefaults } from './question-arms.mjs';
+import { samePark } from './decider.mjs';
+import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 
 export const MODE_ROW = 'apply-recorded-answers';
-export const AC_CHANGE = 'ac-change';
 const MODES = ['off', 'shadow', 'on'];
 export const applyMode = (raw) => { const v = String(raw ?? '').trim().toLowerCase(); return MODES.includes(v) ? v : 'off'; };
 
@@ -31,19 +37,27 @@ export function answerKey(ticket, question) {
   const subject = waitSubject(ticket, question);
   return { id: sha(subject), subject };
 }
-// What a park's answer rests on: its inputs where the worker gave any, else the words of its question.
+// What a park's answer rests on: the words of its question, and its inputs where the worker gave any.
 export function evidenceOf(park) {
   const inputs = park?.inputs && typeof park.inputs === 'object' ? park.inputs : null;
-  return inputs && Object.keys(inputs).length ? `inputs:${inputsHash(inputs)}` : `question:${questionKey(park?.question ?? '')}`;
+  const words = `question:${questionKey(park?.question ?? '')}`;
+  return inputs && Object.keys(inputs).length ? `inputs:${inputsHash(inputs)}|${words}` : words;
 }
 
-// Why a recorded answer never applies to `park`, or null where one may.
-export function neverApplies(park) {
+// Why a recorded answer `answer` never applies to `park`, or null where it may.
+export function neverApplies(park, answer = '') {
   const q = String(park?.question ?? '');
-  if (park?.cause_class === AC_CHANGE) return 'it proposes changing the ticket\'s acceptance criteria';
-  const cat = ASK_CATEGORIES.includes(park?.recommends?.category) ? park.recommends.category : askCategoryIn(q);
+  const cap = park?.capability;
+  if (cap === AC_CHANGE) return 'it proposes changing the ticket\'s acceptance criteria';
+  if (cap && cap !== NO_CAPABILITY) return `it names the capability ${cap}, which only you exercise`;
+  if (park?.gate?.asked) return `the ask gate puts it to you${park.gate.why ? ` (${park.gate.why})` : ''}`;
+  const cat = ASK_CATEGORIES.includes(park?.recommends?.category) ? park.recommends.category : askCategoryIn(`${q} ${answer}`);
   if (cat) return `it is in the ${cat} ask category, which is never answered by default`;
-  if (asksApproval(q)) return 'it awaits approval of an exact write';
+  const d = parseDecision(JSON.stringify(park?.recommends ?? null));
+  if (d.ok && neverDefaults(d)) return `its ${d.decision.category} call is one desk never takes for you`;
+  const never = neverDefault(q, answer);
+  if (never) return never;
+  if (park?.approve || asksApproval(q)) return 'it awaits approval of an exact write';
   if (refusedStep(q)) return 'it asks for a step the config refuses workers';
   return null;
 }
@@ -51,11 +65,15 @@ export function neverApplies(park) {
 export function readRecorded(state) {
   try { const f = JSON.parse(readFileSync(recordedPath(state), 'utf8')); return f && typeof f.answers === 'object' ? f : { answers: {} }; } catch { return { answers: {} }; }
 }
-function writeRecorded(state, f) {
+// fn(file) under the file's lock, written back when it returns true: answer.mjs and the pass both write it.
+function update(state, fn) {
   mkdirSync(state, { recursive: true });
-  const path = recordedPath(state);
-  writeFileSync(`${path}.tmp`, `${JSON.stringify(f, null, 2)}\n`);
-  renameSync(`${path}.tmp`, path);
+  return withDirLock(`${recordedPath(state)}.lock`, () => {
+    const f = readRecorded(state);
+    const changed = fn(f);
+    if (changed) writeJsonAtomic(recordedPath(state), f);
+    return changed;
+  });
 }
 
 // Records the person's answer `text` to `park` of `ticket`, replacing any earlier one on its key.
@@ -63,44 +81,45 @@ function writeRecorded(state, f) {
 export function recordAnswer(state, { ticket, park, text, by, at = new Date().toISOString() }) {
   if (by !== 'person' || !String(park?.question ?? '').trim() || !String(text ?? '').trim()) return false;
   const { id, subject } = answerKey(ticket, park.question);
-  const f = readRecorded(state);
-  f.answers[id] = { ticket, subject, question: park.question, evidence: evidenceOf(park), answer: String(text).trim(), at, applied: [] };
-  writeRecorded(state, f);
-  return true;
+  return update(state, (f) => {
+    f.answers[id] = { ticket, subject, question: park.question, evidence: evidenceOf(park), answer: String(text).trim(), at, applied: [] };
+    return true;
+  });
 }
 
-// What a recorded answer does for parked ticket `t`: null where none is recorded on its key, else
-// {id, entry, evidence, verdict, why}, verdict one of apply, changed (its evidence moved), blocked
-// (neverApplies) or spent (applied once already on this evidence, so the park is the person's).
+// What a recorded answer does for parked ticket `t`: null where none is recorded on its key for the
+// same question, else {id, entry, evidence, verdict, why}, verdict one of apply, changed (its evidence
+// moved), blocked (neverApplies) or spent (applied once already on this evidence, so the park is the
+// person's).
 export function matchRecorded(state, t) {
   const park = t?.park;
   if (!park?.question) return null;
   const { id } = answerKey(t.key, park.question);
   const entry = readRecorded(state).answers[id];
-  if (!entry) return null;
+  if (!entry || !samePark(entry.question, park.question, t.key)) return null;
   const evidence = evidenceOf(park);
-  const never = neverApplies(park);
+  const never = neverApplies(park, entry.answer);
   const verdict = never ? 'blocked' : entry.evidence !== evidence ? 'changed' : (entry.applied ?? []).some((a) => a.evidence === evidence) ? 'spent' : 'apply';
   const why = { blocked: never, changed: 'its evidence has changed since', spent: 'it was applied once already on this evidence, and the ticket parked on it again', apply: null }[verdict];
   return { id, entry, evidence, verdict, why };
 }
 
 export function markApplied(state, id, evidence, at = new Date().toISOString()) {
-  const f = readRecorded(state);
-  if (!f.answers[id]) return false;
-  f.answers[id].applied = [...(f.answers[id].applied ?? []), { evidence, at }];
-  writeRecorded(state, f);
-  return true;
+  return update(state, (f) => {
+    if (!f.answers[id]) return false;
+    f.answers[id].applied = [...(f.answers[id].applied ?? []), { evidence, at }];
+    return true;
+  });
 }
 
 // At shadow, each answer that would apply is said once per evidence: true the first time.
 export function shadowOnce(state, id, evidence, at = new Date().toISOString()) {
-  const f = readRecorded(state);
-  const e = f.answers[id];
-  if (!e || (e.shadowed ?? []).some((s) => s.evidence === evidence)) return false;
-  e.shadowed = [...(e.shadowed ?? []), { evidence, at }];
-  writeRecorded(state, f);
-  return true;
+  return update(state, (f) => {
+    const e = f.answers[id];
+    if (!e || (e.shadowed ?? []).some((s) => s.evidence === evidence)) return false;
+    e.shadowed = [...(e.shadowed ?? []), { evidence, at }];
+    return true;
+  });
 }
 
 // The category an applied answer is logged under: the park's recommended call's, else engineering.
