@@ -134,12 +134,11 @@ import { readInstalled, oldCode, lockVersion, plistPath, unitDir, unitPath, read
 import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, platform, runBySetting } from './run-by.mjs';
 import { notify as show } from './notify.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
-import { lastBeat, writeBeat, dueTick, loopFrom } from './borrow.mjs';
+import { lastBeat, writeBeat, dueTick, loopFrom, PASS_LIMIT_ENV } from './borrow.mjs';
 import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
 import { due as findingsDue } from './findings-log.mjs';
 import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine, takeGaps, gapTextWanted, withGapText } from './decider.mjs';
-import { PASS_LIMIT_ENV } from './pass/soft-deadline.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_INTERVAL = DEFAULT_PASS_INTERVAL_S;

@@ -23,6 +23,9 @@ import { whole } from './leases.mjs';
 import { drainLimit, DRAIN_ROW } from './maintenance.mjs';
 import { latestLine } from './pass-metrics.mjs';
 import { bootTime, readyToStart, rebootReady, runningHere, startsInCloud } from './pass/shared.mjs';
+// The variable the supervisor names a pass's hard limit in, which the heartbeat's `until` comes from. From
+// here, not pass/soft-deadline.mjs, for supervisor.mjs: suites run a copy of it beside linked modules.
+export { PASS_LIMIT_ENV } from './pass/soft-deadline.mjs';
 
 // A heartbeat fresher than this is a live batch: queue.mjs init, desk-q and borrowing all use it,
 // desk-q and borrowing through liveBeat, which also counts a recorded next pass still to come.
