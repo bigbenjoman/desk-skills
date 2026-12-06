@@ -30,8 +30,7 @@ import { baseSyncSlot, openPrLookup } from './preview-slot.mjs';
 import { declarations, ownedSpecs, specFilesAt, runSpecs, batchSpecPaths, idScope } from './spine-check.mjs';
 import { runItem } from './baseline.mjs';
 import { takesFiles } from './test-scope.mjs';
-import { normaliseRollup, parseStateChecks } from './gate.mjs';
-import { baseGateRed, baseChecksHold } from './pass/base-gate.mjs';
+import { withBaseSyncLock, promotionChecks, readyPromotion } from './promotion-owner.mjs';
 import { logTaken } from './standing.mjs';
 import { sleepSync } from './dir-lock.mjs';
 
@@ -56,24 +55,6 @@ let conflict = null;
 let treeCheck = null;
 const git = (cwd, args) => { try { return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
 
-// The promotion PR's red §4 Required checks (baseGateRed) and, on a draft CI skipped, its §4 Base checks
-// (baseChecksHold): { red, base, draft }, or { why } where they could not be read, which leaves the PR as it is.
-function promotionChecks(pr) {
-  try {
-    const repo = E.ghRepo();
-    const v = JSON.parse(execFileSync('gh', ['pr', 'view', String(pr), '--repo', repo, '--json', 'isDraft,statusCheckRollup'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
-    const list = (id) => { const x = E.configValues(id); return x && !E.isNone(x) ? x : []; };
-    const { checks: stateChecks, errors } = parseStateChecks(E.configValues('state-checks'));
-    if (errors.length) return { why: `config §4 State checks does not parse (${errors.join(', ')}), so PR #${pr}'s checks were not read: run /desk-setup` };
-    const draft = v.isDraft === true;
-    const checks = normaliseRollup(v.statusCheckRollup ?? []);
-    const required = list('required-checks');
-    return { red: baseGateRed(checks, { required, stateChecks, draft }), base: baseChecksHold(checks, { required, baseChecks: list('base-checks'), draft }), draft };
-  } catch (e) {
-    return { why: `PR #${pr}'s checks could not be read (${String(e.stderr ?? e.message).trim().split('\n').pop()}), so it was left as it is: gh pr checks ${pr}` };
-  }
-}
-
 // Whatever happens, the queue gets a result: a gate that dies silently would hold the batch for ever.
 function finish(extra = {}) {
   // An install or a lint fixer can write to the base worktree, and the next sync refuses a dirty one.
@@ -85,37 +66,30 @@ function finish(extra = {}) {
   const pr = Q.promotion?.pr ?? null;
   let ready = false;
   let note = null;
+  // The promotion PR's red §4 Required checks, its §4 Base checks on a draft CI skipped, and its
+  // undraft: the same reads the merge driver takes (promotion-owner.mjs promotionChecks, readyPromotion).
+  let repo = null;
   if (pr != null) {
-    let r = promotionChecks(pr);
+    try { repo = E.ghRepo(); } catch (e) { note = `PR #${pr}'s checks could not be read (${e.message}), so it was left as it is: gh pr checks ${pr}`; }
+  }
+  if (pr != null && repo) {
+    let r = promotionChecks(pr, repo);
     // Its base's full suite on CI started with the push this run synced, so it is waited for, bounded,
     // once the gate's own run has passed.
     for (const until = Date.now() + BASE_CHECKS_WAIT_MS; !failures.length && !r.why && r.base.waiting.length && Date.now() < until;) {
       sleepSync(BASE_CHECKS_POLL_MS);
-      r = promotionChecks(pr);
+      r = promotionChecks(pr, repo);
     }
     if (r.why) note = r.why;
     else {
       for (const n of r.red) failures.push(`promotion PR #${pr}'s required check "${n}" failed${r.draft ? '' : ' out of draft'}`);
       for (const n of r.base.red) failures.push(`promotion PR #${pr}'s base check "${n}" did not pass on its head, and CI does not run on the draft`);
       if (r.base.waiting.length && !failures.length) {
-        note = `PR #${pr} stays draft: CI does not run on a draft, and its §4 Base checks ${r.base.waiting.map((n) => `"${n}"`).join(', ')} had not passed on its head after ${BASE_CHECKS_WAIT_MS / 60000} minutes: once ${r.base.waiting.length > 1 ? 'they pass' : 'it passes'}, gh pr ready ${pr} --repo ${E.ghRepo()}`;
+        note = `PR #${pr} stays draft: CI does not run on a draft, and its §4 Base checks ${r.base.waiting.map((n) => `"${n}"`).join(', ')} had not passed on its head after ${BASE_CHECKS_WAIT_MS / 60000} minutes: once ${r.base.waiting.length > 1 ? 'they pass' : 'it passes'}, gh pr ready ${pr} --repo ${repo}`;
       }
     }
   }
-  if (!failures.length && pr != null && note == null) {
-    const repo = E.ghRepo();
-    if (E.classPerm('undraft') === 'yes') {
-      try {
-        execFileSync('gh', ['pr', 'ready', String(pr), '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
-        ready = true;
-        try { logTaken(E.stateDir(), 'undraft', E.standingAnswer('undraft'), { what: `undrafted the base's PR #${pr}`, pr }); } catch { /* the log never undoes the undraft */ }
-      } catch (e) {
-        note = `PR #${pr} could not leave draft (${String(e.stderr ?? e.message).trim().split('\n').pop()}): gh pr ready ${pr} --repo ${repo}`;
-      }
-    } else {
-      note = `config §3 ${E.classKey('undraft')} is "${E.standingAnswer('undraft').answer}": undraft PR #${pr} yourself (gh pr ready ${pr} --repo ${repo})`;
-    }
-  }
+  if (!failures.length && pr != null && note == null) ({ ready, note } = readyPromotion(pr, repo, { what: `undrafted the base's PR #${pr}` }));
   const gate = {
     state: failures.length ? 'failed' : 'passed', sha, started, finished: new Date().toISOString(), pid: process.pid,
     failures, close_out: null, pr, ready, note, slice: Q.gate?.slice ?? null, conflict, tree_check: treeCheck, ...extra,
@@ -159,7 +133,7 @@ function gate() {
   // for a build in flight: the gate runs in the background.
   const repo = E.ghRepo();
   const slot = baseSyncSlot(BASE, { repo, openPr: openPrLookup(repo), wait: E.PREVIEW_WAIT_S });
-  const s = syncBase({ path, base: BASE, branch: SOURCE, push, check: mergedTreeCheck(), slot });
+  const s = withBaseSyncLock(STATE, BASE, () => syncBase({ path, base: BASE, branch: SOURCE, push, check: mergedTreeCheck(), slot }));
   if (!s.ok) {
     if (s.reason === 'conflict' || s.reason === 'check') conflict = s.files;
     if (s.reason === 'check') treeCheck = s.check;
