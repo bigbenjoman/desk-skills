@@ -858,6 +858,7 @@ export const ROWS = Object.freeze([
   v('reconcile-landed-hold', '3b', 'Reconcile: landed blockers', 'off-shadow-on', 'on', dflt('on')),
   v('reconcile-typed-clears', '3b', 'Reconcile: prose waits on one ticket', 'off-shadow-on', 'on', dflt('on')),
   v('reconcile-retry', '3b', 'Reconcile: retry failed tickets', 'off-shadow-on', 'on', dflt('on')),
+  v('reconcile-put-off-cleared', '3b', 'Reconcile: cleared put-offs', 'off-shadow-on', 'on', dflt('on')),
   v('promotion-owner', '3b', 'Promotion owner', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('promotion-lag-cap', '3b', 'Promotion lag cap (hours)', 'number', '24', dflt('24')),
   v('ask-gate', '3b', 'Ask gate', 'off-shadow-on', 'shadow', dflt('shadow')),

@@ -655,7 +655,6 @@ import {
 import {
   NOT_NOW,
   clearPutOff,
-  expiredLine,
   expiredUnsurfaced,
   lookup,
   markMigrationReported,
@@ -663,6 +662,7 @@ import {
   parseInputs,
   readRegister,
   refreshInputs,
+  resurfacedLine,
 } from './not-now.mjs';
 import { parkCauseOf } from './park-cause.mjs';
 import {
@@ -768,6 +768,7 @@ import {
 import {
   anyRule,
   decideReconcile,
+  putOffCleared,
   ruleModes,
 } from './pass/reconcile.mjs';
 import {
@@ -1574,10 +1575,14 @@ if (!DRY) {
 // on the first pass after, and recorded on its entry (resurfaced_at). It holds nothing, so nothing is released.
 // An archive item's sessions stay hidden by their own marks (keptBySession), so its entry is not said to resurface.
 // One put off again, or recorded by another pass, since this pass read the register is not said either.
+// One whose hold has cleared is not said where the reconcile step clears it this pass (putOffCleared).
+// The line gives its age and how many of this batch's tickets wait behind its ticket.
 if (!DRY) {
-  for (const e of expiredUnsurfaced(REGISTER, Date.parse(PASS_AT)).filter((x) => !keptBySession(x))) {
+  const { tickets } = queue();
+  const clearing = ruleModes((id) => E.configValue(id))['reconcile-put-off-cleared'] === 'on';
+  for (const e of expiredUnsurfaced(REGISTER, Date.parse(PASS_AT)).filter((x) => !keptBySession(x) && !(clearing && putOffCleared(x, tickets)))) {
     try { if (!markResurfaced(e, STATE, PASS_AT)) continue; } catch (err) { report.failed.push(`not-now register: ${e.ticket || '-'}'s resurfacing not recorded (${err.message})`); continue; }
-    sayWait('answer', `${e.ticket || '-'}: ${e.question} — ${expiredLine(e)} It is no longer put off.`);
+    sayWait('answer', `${e.ticket || '-'}: ${e.question} — ${resurfacedLine(e, e.ticket ? heldBehindOf({ tickets }, e.ticket).size : 0, Date.parse(PASS_AT))} It is no longer put off.`);
   }
 }
 // A park the person put off with the same inputs: it stays parked, and is not asked again.
@@ -3921,6 +3926,8 @@ const stepPutOffs = () => [...new Set([STATE, E.batchName() ? resolve(STATE, '..
   const reg = readRegister(dir);
   return reg.ok ? [...reg.entries.values()].filter((e) => String(e.ticket ?? '').startsWith('step:') && e.question).map((e) => ({ ticket: e.ticket, question: e.question, cause: e.cause ?? null, subject: e.subject ?? null, dir })) : [];
 });
+// This batch's put-offs, read as they stand now (a resurfacing this pass recorded included).
+const batchPutOffs = () => { const reg = readRegister(STATE, { write: false }); return reg.ok ? [...reg.entries.values()].filter((e) => !e.claim && e.ticket && e.question) : []; };
 // Releases `key` as releaseCommand does (`extra` fields ride on the set), then moves it to the front.
 // -> the queue's two results: `set`, and `front` (null where the set was refused).
 const releaseSteps = (key, extra = []) => {
@@ -3964,7 +3971,7 @@ if (anyRule(RECONCILE_MODES)) {
       let ledger = null;
       try { ledger = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none kept yet */ }
       return { tickets, triage: Object.fromEntries(Object.keys(tickets).map((k) => [k, triageRec(k)])), modes: RECONCILE_MODES, ledger, passAt: PASS_AT,
-        base: DEFAULT_BRANCH, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(),
+        base: DEFAULT_BRANCH, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(), putOffs: batchPutOffs(), putOffDir: STATE,
         trackerKeys: new Set(Object.keys(tickets).filter((k) => { const x = E.ticketKind(k); return onJira && x.ok && x.kind === 'tracker'; })) };
     },
     decide: decideReconcile,
@@ -3992,8 +3999,10 @@ if (anyRule(RECONCILE_MODES)) {
         }
         const why = RECONCILE_VERBS[a.verb](a);
         if (why) { report.failed.push(`${a.key}: reconcile ${a.rule} was refused (${lastLine(why)})`); return false; }
-        report.clears.push(`reconcile ${a.rule}: ${a.key}: ${a.did}`);
         reconcileLog(a, a.did);
+        // A quiet settle tells the person nothing: it is in reconcile.jsonl only.
+        if (a.quiet) return true;
+        report.clears.push(`reconcile ${a.rule}: ${a.key}: ${a.did}`);
         const decision = { question: a.question, options: [a.option, 'leave it as it was'], chose: a.option, category: a.category };
         appendDecisions([{ ...decisionEntry({ decision, ticket: a.key, run: `reconcile:${PASS_AT}`, repo: GH_REPO, pr: a.pr ?? null, at: PASS_AT, source: 'reconcile' }), rule: a.rule }], STATE);
         return true;

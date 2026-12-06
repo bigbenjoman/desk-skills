@@ -91,8 +91,9 @@ Leave `"<text>"` off for every action but `answer`, `resume`, `reject`, `overrid
 - **`open`** (lane C or D) and **`admit`**: record nothing; show the line naming the
   `/desk-ticket` or `/desk-admit`.
 - **`not-now`**: puts it in the not-now register; `list` and `left` hide it until its
-  question, blocker or PR head changes or it gains an action. One holding a ticket stays listed
-  and needs an owner: ask the user: `not-now "<owner>"`.
+  question, blocker or PR head changes or it gains an action, or for a week; `not-now "30d"` (or
+  `2w`) puts it off that long instead. One holding a ticket stays listed and needs an owner: ask
+  the user: `not-now "<owner>"` (or `"30d <owner>"`).
 - **`waiting`**: as `not-now`, until the PR gets an approval or its head moves.
 - **A refusal** (exit 11): show the line; offer to answer differently or skip it.
 
