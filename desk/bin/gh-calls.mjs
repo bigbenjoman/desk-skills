@@ -566,13 +566,17 @@ export function windowOf(hour, now = new Date()) {
 const hm = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 // The report's lines: the top `top` callers by count for REST and for GraphQL, each with how many of its
 // calls GitHub answered 304 and so did not count; then the API calls by role and by token identity (a
-// line from before those fields reads as unknown).
+// line from before those fields reads as unknown). A read the budget held was never sent, so it is not a
+// call: each API's line says how many were held, apart from its calls.
 export function reportLines(records, { from, to, top = 10, dir = '' } = {}) {
   const lines = [`GitHub calls from ${localDay(from)} ${hm(from)} to ${localDay(to) === localDay(from) ? '' : `${localDay(to)} `}${hm(to)} (local time)${dir ? `, from ${dir}` : ''}`];
+  const held = records.filter((r) => r.held);
+  records = records.filter((r) => !r.held);
   for (const [api, label] of [['rest', 'REST'], ['graphql', 'GraphQL']]) {
     const rows = records.filter((r) => r.api === api);
     const free = rows.filter((r) => r.counted === false).length;
-    lines.push('', `${label}: ${rows.length} call${rows.length === 1 ? '' : 's'}${free ? `, ${free} answered 304 and not counted` : ''}`);
+    const kept = held.filter((r) => r.api === api).length;
+    lines.push('', `${label}: ${rows.length} call${rows.length === 1 ? '' : 's'}${free ? `, ${free} answered 304 and not counted` : ''}${kept ? `; ${kept} more read${kept === 1 ? '' : 's'} held for an empty budget and not sent` : ''}`);
     if (!rows.length) continue;
     const by = new Map();
     for (const r of rows) {
