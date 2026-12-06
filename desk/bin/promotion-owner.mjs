@@ -190,9 +190,11 @@ export function promotionRed(view, { required = [], stateChecks = [] } = {}) {
 // which leaves the PR as it is.
 export function promotionChecks(pr, repo, view = null) {
   const list = (id) => { const x = E.configValues(id); return x && !E.isNone(x) ? x : []; };
-  const { checks: stateChecks, errors } = parseStateChecks(E.configValues('state-checks'));
-  if (errors.length) return { why: `config §4 State checks does not parse (${errors.join(', ')}), so PR #${pr}'s checks were not read: run /desk-setup` };
+  // Config is read inside the try too: a row that throws leaves the PR as it is with a reason, never a
+  // base gate that dies before it records its result.
   try {
+    const { checks: stateChecks, errors } = parseStateChecks(E.configValues('state-checks'));
+    if (errors.length) return { why: `config §4 State checks does not parse (${errors.join(', ')}), so PR #${pr}'s checks were not read: run /desk-setup` };
     const v = view ?? JSON.parse(execFileSync('gh', ['pr', 'view', String(pr), '--repo', repo, '--json', 'isDraft,statusCheckRollup'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: GH_MS }));
     const required = list('required-checks');
     const r = promotionRed(v, { required, stateChecks });
