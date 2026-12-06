@@ -296,7 +296,6 @@ import {
   recentCount,
   repeatBaseConflicts,
 } from './conflict-record.mjs';
-import { mainFirstMode } from './main-first.mjs';
 import {
   answered,
   answers,
@@ -617,6 +616,7 @@ import {
   pausedLoginMoveOn,
   setSizingRows,
 } from './machine.mjs';
+import { mainFirstMode } from './main-first.mjs';
 import {
   DRAIN_ROW,
   drainLimit,
