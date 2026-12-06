@@ -218,18 +218,19 @@ f = await S.until((x) => !x.includes('Saving…') && x.some((l) => l.includes('a
 t('DS-1274 u puts the Go pin back, by its number', `${subRow()} | ${f.includes(`forewatt is pinned to #${goN} plus again.`)}`, 'opencode-go plus | true');
 S.done();
 
-// ---- DS-1274: a hand-written Codex coding pin: no Claude option ✓, and no undo is promised, since
-// desk-env sets no coding pin to Codex (CODES_ON) and would refuse to put it back.
+// ---- DS-1274: a Codex coding pin: no Claude option ✓, and, since desk codes on Codex (DS-1304 AC6),
+// u puts it back by its number.
 writeFileSync(env.DESK_SUBSCRIPTIONS, configText().replace(/^\| `acme__forewatt` \|.*$/m, '| `acme__forewatt` | `codex codexmain` | `-` |'));
-t('DS-1274 forewatt\'s coding is pinned to Codex by hand', subRow(), 'codex codexmain');
+t('DS-1274 forewatt\'s coding is pinned to Codex', subRow(), 'codex codexmain');
 S = await usage();
 await S.press('\r');
 t('DS-1274 its dropdown marks no option ✓', S.frame().filter((l) => l.startsWith(' '.repeat(18) + '│') && l.includes('✓')).length, 0);
 await S.press('4');
 f = await S.until(saved);
-t('DS-1274 picking spare says there is no undo', `${subRow()} | ${/No undo: desk can't pin coding to #\d+ codexmain again\./.test(message(f)?.join(' ') ?? '')}`, 'claude spare | true');
+t('DS-1304 AC6 picking spare says u undoes', `${subRow()} | ${(message(f)?.join(' ') ?? '').includes('u undoes.')}`, 'claude spare | true');
 await S.press('u');
-t('DS-1274 and u has nothing to undo', S.frame().includes('Nothing to undo.'), true);
+f = await S.until((x) => !x.includes('Saving…') && x.some((l) => l.includes('again.')));
+t('DS-1304 AC6 u puts the Codex pin back, by its number', `${subRow()} | ${/forewatt is pinned to #\d+ codexmain again\./.test(f.join(' '))}`, 'codex codexmain | true');
 S.done();
 
 rmSync(T, { recursive: true, force: true });

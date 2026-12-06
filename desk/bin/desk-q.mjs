@@ -930,7 +930,7 @@ export function interactive({
     msg = '';
     if (o.current) return;
     // A pin to an OpenCode Go or Codex subscription (`d.pin`) is put back by its number. One no row
-    // numbers, one of a kind desk-env sets no coding pin to (a Codex pin written by hand: CODES_ON), or
+    // numbers, one of a kind desk-env sets no coding pin to (a pin written by hand: CODES_ON), or
     // an email no login here is signed in to, can't be set again, so it can't be undone.
     const pin = d.pin;
     const was = pin ? pin.label : d.sub?.source === 'default' || !d.sub?.email ? 'default' : d.sub.email;

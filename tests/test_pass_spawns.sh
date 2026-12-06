@@ -1518,6 +1518,47 @@ check "DS-496 AC2 a 5xx on the pass's own push records the push as what clears t
   '[ "$(field P-3 state)" = "\"parked\"" ] && [ "$(field P-3 park.recovery)" = null ] && [ "$(field P-3 park.clears_when)" = "{\"kind\":\"push-ok\",\"branch\":\"fix/P-3\"}" ] && echo "$first" | grep -qF "P-3: parked on a refused push or draft PR with its PR body in the log, but GitHub still answers 5xx: left parked, and each pass tries the push until it can requeue it" && echo "$out" | grep -qF "P-3: waiting on \"git push origin fix/P-3 succeeds\" (GitHub still answers 5xx): left parked"'
 rm "$T/rc-503"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-496 AC2 and the next pass pushes it and requeues it for the steps its park named" '[ "$(git -C "$T/rc-origin.git" rev-parse refs/heads/fix/P-3)" = "$(git -C "$T/wt/P-3" rev-parse HEAD)" ] && [ "$(field P-3 state)" != "\"parked\"" ] && [ "$(field P-3 state)" != "\"done\"" ] && echo "$out" | grep -qF "P-3: \"git push origin fix/P-3 succeeds\" holds: requeued"'
+# ---- DS-1304: a Codex worker's patch, parked for the supervisor (codex-worker.mjs codex_patch), is checked
+# and published by the pass: C-1's is allowed, C-2's writes .env, C-3 changed nothing, C-4's pre-push fails.
+mkdir -p "$T/state-rc/parks"
+codex_park() { # <key> [<change>...]: a worktree on fix/<key> with the changes uncommitted, and its park
+  git -C "$T/repo" worktree add -q -b "fix/$1" "$T/wt/$1" main; local k=$1; shift
+  for f in "$@"; do mkdir -p "$(dirname "$T/wt/$k/$f")"; echo "$k" > "$T/wt/$k/$f"; done
+  printf 'Changed %s. Ran its tests: 2 passed.\n' "$*" > "$T/state-rc/logs/$k.codex-final.md"
+  local cq="codex patch: $k's changes are left uncommitted in $T/wt/$k; it waits for the supervisor to check and publish them. Not reached: the check, commit, push, PR, review and Jira steps"
+  q add "$k"; q set "$k" lane=A "branch=fix/$k" "worktree=$T/wt/$k"; q park "$k" "$cq"
+  jq -n --arg q "$cq" --arg wt "$T/wt/$k" --arg f "$T/state-rc/logs/$k.codex-final.md" --arg title "feat: $k make c" \
+    '{question: $q, codex_patch: {worktree: $wt, final_message: $f, subscription: "#4 Codex pro", n: 4, plan: "pro", title: $title}}' > "$T/state-rc/parks/$k.json"; }
+codex_park C-1 src/c.txt
+codex_park C-2 src/c.txt .env
+codex_park C-3
+codex_park C-4 src/c.txt scripts/desk/pre-push.sh
+printf '#!/bin/sh\necho "pre-push: FAIL  pnpm typecheck (1s, exit 2)" >&2\nexit 1\n' > "$T/wt/C-4/scripts/desk/pre-push.sh"
+cp "$T/stub/gh" "$T/stub/gh.rc"
+cat > "$T/stub/gh" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/rc-gh.log"
+case "\$*" in
+  "pr create"*) echo "https://github.com/acme/widgets/pull/92" ;;
+esac
+exit 0
+EOF
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1304 AC1 an allowed Codex patch is committed on the ticket's branch and pushed" \
+  '[ -z "$(git -C "$T/wt/C-1" status --porcelain)" ] && [ "$(git -C "$T/rc-origin.git" rev-parse refs/heads/fix/C-1)" = "$(git -C "$T/wt/C-1" rev-parse HEAD)" ] && [ "$(git -C "$T/wt/C-1" show --name-only --format= HEAD)" = src/c.txt ]'
+check "DS-1304 AC1 its draft PR is opened and the ticket recorded done on it, its tracker steps due" \
+  'grep -qE "^pr create --repo acme/widgets --draft --base main --head fix/C-1 --title feat: C-1 make c --body-file " "$T/rc-gh.log" && [ "$(field C-1 state)" = "\"done\"" ] && [ "$(field C-1 result.pr)" = 92 ] && [ "$(field C-1 tracker_by)" = "\"codex\"" ] && [ "$(field C-1 codex_built.n)" = 4 ]'
+check "DS-1304 AC4 its commit and PR body name the subscription by number and plan" \
+  'git -C "$T/wt/C-1" log -1 --format=%B | grep -qF "Coded by Codex subscription #4 (plan: pro)" && head -1 "$T/state-rc/pr-bodies/C-1.md" | grep -qF "C-1, coded by Codex subscription #4 (plan: pro)"'
+check "DS-1304 AC2 a patch writing .env commits and pushes nothing, and parks naming the path" \
+  '[ "$(git -C "$T/wt/C-2" rev-parse HEAD)" = "$(git -C "$T/repo" rev-parse main)" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-2 >/dev/null && [ "$(field C-2 state)" = "\"parked\"" ] && field C-2 park.question | grep -qF ".env (an env file, which a worker may not read or write)"'
+check "DS-1304 AC3 an empty patch pushes nothing and parks with the worker's final message" \
+  '! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-3 >/dev/null && field C-3 park.question | grep -qF "its Codex worker finished with no changes, so nothing was committed or pushed. Codex'"'"'s final message: Changed . Ran its tests"'
+check "DS-1304 AC5 a failing pre-push check pushes nothing and parks naming the command" \
+  '! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-4 >/dev/null && [ "$(field C-4 state)" = "\"parked\"" ] && field C-4 park.question | grep -qF "but the repo'"'"'s pre-push check \`pnpm typecheck\` failed, so nothing was pushed"'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1304 a second pass publishes nothing again" '[ "$(grep -c "^pr create.*fix/C-" "$T/rc-gh.log")" = 1 ] && [ "$(field C-2 state)" = "\"parked\"" ]'
+for k in 1 2 3 4; do q set "C-$k" state=done; done; mv "$T/stub/gh.rc" "$T/stub/gh"
 # #1532 AC4: the live red spell's repair, its worker failed with the fix committed and not pushed while main
 # is still red, has its branch pushed and its draft opened by the pass (pushRepairFix), not asked about.
 RK="base-red-main-20261126175511"; MS=$(git -C "$T/repo" rev-parse main)

@@ -106,6 +106,7 @@ import {
   localDay,
   mergedTailPr,
   mergedTailSteps,
+  codexPatchOf,
   needsSession,
   openQuestion,
   ownPr,
@@ -287,6 +288,8 @@ import {
   writerSaid,
 } from './cloud-worker.mjs';
 import { withCodexSessions } from './codex-worker.mjs';
+import { codexFixUp } from './codex-attempt.mjs';
+import { checkPatch, codedBy, commitMessage, deniedQuestion, emptyQuestion, fixCommitMessage, prBody as codexPrBody, prePushFailure, prePushQuestion } from './codex-publish.mjs';
 import { ALIAS } from './config-schema.mjs';
 import {
   conflictTimes,
@@ -4014,6 +4017,84 @@ function finishPush(t) {
   report.done.push(`${t.key}: ${prVerdict(r.pr, t)}; PR #${r.pr} pushed and opened as a draft by the pass from its worker's PR body; what else its park named is not done: ${shortQ(t.park.question)}`);
   return true;
 }
+// A Codex worker's patch parked for the supervisor (codex-worker.mjs `codex_patch`), published as a
+// Claude worker's Stages 7 and 8 would publish its branch: checked (codex-publish.mjs checkPatch: no
+// path a worker may not write, and not empty), committed naming the subscription that coded it, put
+// through the repo's pre-push checks, then pushed and opened as a draft PR with the tracker steps due
+// (pass/tracker-steps.mjs), or, for a review fix-up, pushed to the PR it is for. An empty patch, a
+// denied path or a failing check parks the ticket saying so, with nothing pushed. Its commit is kept
+// on the park (codex_committed), so a push tried again on a later pass is not read as an empty patch.
+// -> true when it acted on the ticket (published, parked again or left parked), false when it has no patch.
+function publishCodexPatch(t) {
+  const rec = codexPatchOf(STATE, t.key, t.park?.question);
+  if (!rec) return false;
+  const wt = t.worktree && existsSync(t.worktree) ? t.worktree : null;
+  const left = (why) => {
+    q('set', t.key, `park.recovery=${JSON.stringify(why)}`);
+    report.recovered.push(`${t.key}: its Codex patch was not published, as ${why}: left parked`);
+    return true;
+  };
+  const parkAgain = (question, what) => { q('park', t.key, question); report.recovered.push(`${t.key}: ${what}`); return true; };
+  if (!wt || !t.branch) return left('its worktree or branch is gone or not recorded');
+  if (resolve(wt) !== resolve(rec.worktree)) return left(`its patch names ${rec.worktree}, not its worktree ${wt}`);
+  const on = sh('git', ['-C', wt, 'symbolic-ref', '--short', '-q', 'HEAD'], { tolerant: true });
+  if (on !== t.branch) return left(`its worktree is on ${on || 'a detached HEAD'}, not ${t.branch}`);
+  const fixPr = rec.fix_pr ?? null;
+  const rows = ['git-push', ...(fixPr ? [] : ['pr-open'])].filter((k) => E.permission(k) !== 'yes');
+  if (rows.length) return left(`config §3 ${rows.map((k) => `${k} is "${E.permission(k)}"`).join(' and ')}`);
+  let final = '';
+  try { final = readFileSync(rec.final_message, 'utf8'); } catch { /* none kept */ }
+  let committed = t.park?.codex_committed ?? null;
+  if (!committed || dirtyTree(wt)) {
+    let envFiles = [];
+    try { const v = E.configValues('env-files'); envFiles = v && !E.isNone(v) ? v : []; } catch { /* no row */ }
+    let check;
+    try { check = checkPatch(wt, { envFiles }); } catch (e) { return left(`its patch could not be read (${lastLine(e.message)})`); }
+    if (check.kind === 'empty') return parkAgain(emptyQuestion(t.key, final), 'its Codex worker finished with no changes: parked with its final message, nothing pushed');
+    if (check.kind === 'denied') return parkAgain(deniedQuestion(t.key, check.denied), `its Codex patch touches ${check.denied.map((d) => d.path).join(', ')}, which a worker may not write: parked naming each, nothing committed or pushed`);
+    const add = shOut('git', ['-C', wt, 'add', '-A']);
+    const commit = add.ok ? shOut('git', ['-C', wt, 'commit', '-q', '-m', fixPr ? fixCommitMessage(t.key, fixPr, rec) : commitMessage(rec.title || `feat: ${t.key}`, rec)]) : add;
+    if (!commit.ok) return left(`its commit was refused (${lastLine(commit.out)})`);
+    committed = sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true });
+    q('set', t.key, `park.codex_committed=${committed}`);
+  }
+  // The repo's pre-push checks, on the commit about to be pushed, as desk-pr runs them before a push.
+  const script = join(wt, 'scripts', 'desk', 'pre-push.sh');
+  let checksSet = false;
+  try { const v = E.configValues('pre-push-checks'); checksSet = !!v?.length && !E.isNone(v); } catch { /* unset */ }
+  if (checksSet && !existsSync(script)) return parkAgain(prePushQuestion(t.key, 'scripts/desk/pre-push.sh (config §4 Pre-push checks is set, but the script is not in the tree)', committed), 'its Codex patch is committed, but the pre-push script is missing: parked, nothing pushed');
+  if (existsSync(script)) {
+    const pre = shOut('bash', [script, '--head'], { cwd: wt, timeout: 60 * 60 * 1000 });
+    if (!pre.ok) {
+      const cmd = prePushFailure(pre.out) ?? `scripts/desk/pre-push.sh --head (${lastLine(pre.out)})`;
+      return parkAgain(prePushQuestion(t.key, cmd, committed), `its Codex patch is committed, but the pre-push check \`${cmd}\` failed: parked naming it, nothing pushed`);
+    }
+  }
+  const built = `codex_built=${JSON.stringify({ n: rec.n ?? null, plan: rec.plan ?? null })}`;
+  if (fixPr) {
+    const push = shOut('git', ['-C', wt, 'push', 'origin', t.branch]);
+    if (!push.ok && (push.unreached || transientPush(push.out))) {
+      report.recovered.push(`${t.key}: its Codex review fix-up is committed, but ${push.unreached ? `the push got no answer (${lastLine(push.out)})` : 'GitHub still answers 5xx'}: the next pass tries the push again`);
+      return true;
+    }
+    if (!push.ok) return left(`git push origin ${t.branch} was refused (${lastLine(push.out)})`);
+    q('set', t.key, ...doneOnPr(fixPr, { summary: `review fix-up pushed to PR #${fixPr} by the pass from its Codex worker's patch (${codedBy(rec)})` }), built);
+    report.done.push(`${t.key}: its Codex review fix-up (${codedBy(rec)}) checked, committed and pushed to PR #${fixPr} by the pass`);
+    return true;
+  }
+  const r = pushDraft(t, {
+    title: rec.title || null,
+    body: codexPrBody({ key: t.key, rec, final, paths: sh('git', ['-C', wt, 'show', '--name-only', '--format=', 'HEAD'], { tolerant: true }).split('\n').filter(Boolean) }),
+    summary: (n) => `draft PR #${n} opened by the pass from its Codex worker's patch (${codedBy(rec)})`,
+    fields: ['tracker_steps=due', 'tracker_by=codex', built],
+  });
+  if (r.unlisted != null) { report.recovered.push(`${t.key}: its Codex patch is committed, but its PRs could not be listed (${r.unlisted}): the next pass tries again`); return true; }
+  if (r.wait) { report.recovered.push(`${t.key}: its Codex patch is committed, but ${r.wait}: the next pass tries the push again`); return true; }
+  if (r.why && r.pushed) { report.recovered.push(`${t.key}: ${r.why}: the next pass tries again`); return true; }
+  if (r.why) return left(r.why);
+  report.done.push(`${t.key}: ${prVerdict(r.pr, t)}; its Codex patch (${codedBy(rec)}) checked, committed, pushed and opened as draft PR #${r.pr} by the pass; its tracker steps follow`);
+  return true;
+}
 // `gh <create>` with §4 Ticketless PR label added where `waiver` (desk-env ticketlessLabelFor) gives one,
 // through desk-env createLabelled; a label left off, and why, is a report line.
 // -> shOut's answer for the create that stands.
@@ -4237,6 +4318,7 @@ for (const t of DRY ? [] : Object.values(queue().tickets)) {
   if (t.park?.recovery) continue;
   if (settleDecisionsAsk(t)) continue;
   if (recorded(t.park?.clears_when)) continue;
+  if (publishCodexPatch(t)) continue;
   if (finishPush(t)) continue;
   takeRecommended(t);
 }
@@ -7415,6 +7497,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_ATTEMPT: launch.attempt, ...(resumed.stage ? { AUTOPILOT_START_STAGE: resumed.stage } : {}),
       // A fix try's worker is given the fix as its task, in place of working the ticket from Stage 0.
       ...(t.fix && !t.fix.finished && !resumed.stage ? { AUTOPILOT_TASK: fixTask(t, reviewRun()) } : {}),
+      // A review fix-up on a Codex-built PR that took the Codex subscription runs as a Codex worker on it.
+      ...(pick.codex && !resumed.stage && codexFixUp(t) ? { AUTOPILOT_CODEX_FIX: String(t.fix.pr) } : {}),
       ...(DRY ? { AUTOPILOT_DRY_RUN: '1' } : {}) },
   });
   const refused = spawnRefusal(spawned.out);
@@ -7615,6 +7699,7 @@ runSteps({
     comment: E.permission('jira-comment'), commentRow: E.permissionKey('jira-comment'),
     move: E.permission('jira-transition'), moveRow: E.permissionKey('jira-transition'),
     review: String(E.configValue('review-state') ?? '').trim(), done: String(E.configValue('done-state') ?? '').trim(),
+    inProgress: String(E.configValue('in-progress-state') ?? '').trim(),
   }),
   decide: decideTrackerSteps,
   handlers: TRACKER_HANDLERS,

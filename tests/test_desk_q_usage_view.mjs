@@ -372,8 +372,15 @@ t('u with nothing to undo says so', S.frame().includes('Nothing to undo.'), true
 await S.pick('alt');
 before = subsText();
 await S.press('c');
+f = await S.until((x) => checked(x) && x.some((l) => l.startsWith('✓')));
+t('DS-1304 AC6 c on a Codex subscription makes it the coding default, in the Coding table, the Claude default kept',
+  `${subsText().includes('| Coding default |\n|---|\n| `codex alt` |')} ${ruleIn('claude', 'personal')} ${said(f).includes('✓ Coding now uses #5 Codex (alt).')}`, 'true default true');
+await S.press('u');
+f = await S.until((x) => checked(x) && x.some((l) => l.includes('again.')));
+t('DS-1304 AC6 u: the Claude default codes again, the Coding table gone', `${subsText().includes('## Coding')} ${said(f).includes('Coding uses #1 Claude Ultra (me@example.test) again.')}`, 'false true');
+subscriptions(PINNED);
 await sleep(200);
-t('DS-1280 c on a Codex subscription is refused, the file unchanged', `${subsText() === before} ${said(S.frame()).includes("#5 Codex (alt) can't be chosen for coding: desk can't code on Codex yet.")}`, 'true true');
+before = subsText();
 await S.press('r');
 f = await S.until((x) => checked(x) && x.some((l) => l.startsWith('✓')));
 t('DS-1280 AC7 r on codex alt makes it the reviews default, the coding default unchanged',
