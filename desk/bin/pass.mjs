@@ -455,6 +455,7 @@ import {
   untriggeredChecks,
   workflowsCache,
 } from './gate.mjs';
+import { jitterMs } from './gh-budget.mjs';
 import { ghCallPath } from './gh-calls.mjs';
 import { goStartGate } from './go-usage.mjs';
 import {
@@ -481,7 +482,6 @@ import {
   settleSteps,
   workerMarkers,
 } from './harvest.mjs';
-import { jitterMs } from './gh-budget.mjs';
 import {
   MISMATCH_WORDS,
   SERVER_BACKOFF_STEPS,
