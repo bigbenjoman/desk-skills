@@ -6,7 +6,7 @@
 import { writeFileSync, appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { keyPrefixesIn } from '../desk/bin/env-secrets.mjs';
-import { scanSession, transcriptKeys, keyScanPath } from '../desk/bin/pass/key-scan.mjs';
+import { scanSession, transcriptKeys, transcriptSources, callLabel, keyScanPath } from '../desk/bin/pass/key-scan.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -116,6 +116,54 @@ t('an sk- body holding a lower-case UUID (sk-lf-<uuid>) still gives sk-',
   keyPrefixesIn(`sk-lf-${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12)}-${hex.slice(0, 4)}-${hex.slice(4)}`), ['sk-']);
 t('a ghs_ key of 35 characters after the prefix gives nothing; one of 36 gives ghs_',
   [keyPrefixesIn(`ghs_${b36.slice(0, 35)}`), keyPrefixesIn(`ghs_${b36}`)], [[], ['ghs_']]);
+
+// DS-1375 AC3: the ask names the command that printed a key, not only the session, and holds no more
+// of any key than its prefix, the command's own text included.
+const WHSEC = `whsec_${body}`;
+const toolUse = (id, name, input) => line({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
+const resultOf = (id, text) => line({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: text }] }, tool_use_result: { stdout: text } });
+const printed = join(state, 'AA-65.log');
+writeFileSync(printed, [
+  toolUse('toolu_1', 'Bash', { command: 'git status --short' }), resultOf('toolu_1', 'M desk/bin/x.mjs'),
+  toolUse('toolu_2', 'Bash', { command: 'node -e "require(\'dotenv\').config({ path: \'.env.local\' }); console.log(process.env)"' }),
+  resultOf('toolu_2', `{ LOG_LEVEL: 'debug', CLERK_WEBHOOK_SECRET: '${WHSEC}' }`),
+  toolUse('toolu_3', 'Bash', { command: `curl -H 'svix-signature: ${WHSEC}' localhost:3274` }), resultOf('toolu_3', 'ok'),
+  toolUse('toolu_4', 'Read', { file_path: '/w/apps/web/test/fixture.json' }), resultOf('toolu_4', `{"secret": "${SLACK}"}`),
+].join(''));
+const at = scanSession({ stateDir: state, key: 'AA-65', session: 'cmd1', log: printed, ask });
+t('AC3 the ask names the command whose output held the key, beside the session',
+  [asks.length, asks[3]?.includes('cmd1'), asks[3]?.includes('the output of Bash `node -e …` ("whsec_")')], [4, true, true]);
+t('AC3 a key in a command\'s own input names that command, its key not shown',
+  asks[3]?.includes('Bash `curl -H …`, in its own input ("whsec_")'), true);
+t('AC3 a file read names the file', asks[3]?.includes('the output of Read `/w/apps/web/test/fixture.json` ("xoxb-")'), true);
+t('AC3 a call that printed no key is not named', asks[3]?.includes('git status'), false);
+t('AC3 the ask still holds no more of any key than its prefix', [body, body.slice(0, 6)].some((s) => asks[3]?.includes(s)), false);
+t('AC3 the scan returns each source', at?.sources?.map((s) => s.prefixes), [['whsec_'], ['whsec_'], ['xoxb-']]);
+const later = join(state, 'AA-66.log');
+writeFileSync(later, resultOf('toolu_9', `STRIPE_WEBHOOK_SECRET=${WHSEC}`));
+t('a result whose call was in an earlier read is named by its id',
+  transcriptSources(readFileSync(later, 'utf8')), [{ prefixes: ['whsec_'], source: 'the output of a tool call (toolu_9) from an earlier part of the log' }]);
+t('a call whose input holds a private key shows none of it',
+  callLabel('Bash', { command: 'printf "-----BEGIN RSA PRIVATE KEY-----\\nabc"' }), 'Bash `printf …`');
+t('a long command is cut', callLabel('Bash', { command: `echo ${'ab '.repeat(80)}` }).length < 140, true);
+// Only plain words are shown, so a credential no key prefix names stays out too.
+const PW = ['Hu', 'nt', 'er', '22', 'xQ'].join('');
+const unnamed = [
+  ['an assignment of a key variable shows its name only', `AWS_SECRET_ACCESS_KEY=${PW}${body} aws s3 ls`, 'Bash `AWS_SECRET_ACCESS_KEY=… aws …`'],
+  ['a database URL\'s password', `psql postgres://app:${PW}@db/x?k=${WHSEC}`, 'Bash `psql …`'],
+  ['a bearer token', `curl -H "Authorization: Bearer eyJ${body}.${body}" localhost`, 'Bash `curl -H …`'],
+  ['a padded base64 credential is never taken for a variable name', `curl -H "Authorization: Basic dXNlcj${body}==" localhost`, 'Bash `curl -H …`'],
+  ['a padded base64 value at the start of a command', `B64${body}= base64 -d`, 'Bash `… -d`'],
+  ['a lower-case password as its own argument', 'sshpass -p hunter ssh host && printenv', 'Bash `sshpass -p … && printenv`'],
+  ['a webhook key with a / early in its body', `echo whsec_ab/${body}`, 'Bash `echo …`'],
+  ['a short password with no prefix', `mysql -u root -p${PW}`, 'Bash `mysql -u …`'],
+];
+for (const [name, command, want] of unnamed) t(`callLabel: ${name}`, callLabel('Bash', { command }), want);
+t('a file path keeps its short parts and hides a long one', callLabel('Read', { file_path: `/Users/me/DS-1375/${PW}${body}/.env` }), 'Read `/Users/me/DS-1375/…/.env`');
+const leaky = join(state, 'AA-67.log');
+writeFileSync(leaky, toolUse('toolu_7', 'Bash', { command: `API_SECRET=${PW} node -e "console.log(process.env)"` }) + resultOf('toolu_7', `X=${WHSEC}`));
+scanSession({ stateDir: state, key: 'AA-67', session: 'cmd2', log: leaky, ask });
+t('the ask holds no credential from the command that printed a key', [asks.at(-1)?.includes('API_SECRET=…'), asks.at(-1)?.includes(PW)], [true, false]);
 
 console.log(`key-scan: ${fails ? `${fails} failed` : 'all passed'}`);
 process.exit(fails ? 1 : 0);
