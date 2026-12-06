@@ -30,7 +30,8 @@ import { fileURLToPath } from 'node:url';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { keys, prClosed } from './queue-store.mjs';
 import { unpromotedHolds } from './batch-state.mjs';
-import { HUMAN_CAPABILITY, causeOfStuck } from './park-cause.mjs';
+import { HUMAN_CAPABILITY, REVIEW_WAIT, causeOfStuck } from './park-cause.mjs';
+import { reviewWaitOf } from './review-wait.mjs';
 
 const fileOf = (state) => join(state, 'stuck-intervals.jsonl');
 const linksFile = (state) => join(state, 'stuck-links.json');
@@ -57,9 +58,10 @@ const parkWhy = (p) => ({ ...(p?.park_cause ? { park_cause: p.park_cause } : {})
 // The causes a park's kind and class do not name: a done ticket whose open PR a merge hold keeps, a
 // ticket waiting on the person's own step, a park whose question the person put off, and a hold
 // behind a blocker merged only into a branch that is not yet on the default branch.
-export const MERGE_HELD = 'merge-held', PERSON_WAIT = 'person-wait', PUT_OFF = 'put-off', UNPROMOTED = 'unpromoted';
-// The causes a parked ticket's park stands under: its kind's and class's, or one of the four above.
-const parkish = (cause) => String(cause).startsWith('park: ') || [MERGE_HELD, PERSON_WAIT, PUT_OFF, UNPROMOTED].includes(cause);
+// And a review waiting on its repo's reviews subscription, at its limit or signed out (review-wait.mjs).
+export const MERGE_HELD = 'merge-held', PERSON_WAIT = 'person-wait', PUT_OFF = 'put-off', UNPROMOTED = 'unpromoted', REVIEW_WAITS = 'review-waits';
+// The causes a parked ticket's park stands under: its kind's and class's, or one of the five above.
+const parkish = (cause) => String(cause).startsWith('park: ') || [MERGE_HELD, PERSON_WAIT, PUT_OFF, UNPROMOTED, REVIEW_WAITS].includes(cause);
 
 // When queue ticket `t` finished, as an ISO time (`now` where it records none), or null while it has
 // not: failed, or done with no PR of its own, or done on a PR that merged or closed unmerged. Its latest
@@ -84,6 +86,7 @@ export function waitCause(t, { kind = null, putOff = false, personHold = false, 
   if (t?.state === 'parked') {
     if (kind === 'person-step' || personHold) return PERSON_WAIT;
     if (putOff) return PUT_OFF;
+    if (reviewWaitOf(t.park)) return REVIEW_WAITS;
     return unpromotedHolds(t, ms(now)).length ? UNPROMOTED : null;
   }
   if (t?.state !== 'done' || t.result?.pr == null || finishedAt(t, now) != null) return null;
@@ -334,6 +337,7 @@ function parkCauseOfInterval(e) {
   if (e.park_cause) return e.park_cause;
   if (e.cause === UNPROMOTED) return 'dependency wait';
   if (e.cause === PERSON_WAIT || e.cause === PUT_OFF) return 'other';
+  if (e.cause === REVIEW_WAITS) return REVIEW_WAIT;
   return causeOfStuck(e.cause);
 }
 
@@ -386,6 +390,7 @@ const CAUSE_NAMES = {
   'base red': 'base branch red', 'gate reviewer down': 'outside reviewer down', usage: 'usage limit', lock: "waiting for the repo's shared-cap lock",
   'memory: low available': 'low memory', maintenance: 'maintenance window', budget: 'batch budget', 'health check': 'health check failing', config: 'a config row',
   [MERGE_HELD]: 'held for a merge', [PERSON_WAIT]: 'waiting on your step', [PUT_OFF]: 'question put off', [UNPROMOTED]: 'blocker not yet on the default branch',
+  [REVIEW_WAITS]: 'review waiting on its subscription',
 };
 export const causeName = (cause) => CAUSE_NAMES[cause]
   ?? String(cause).replace(/^memory harm: (.*)$/, 'memory harm ($1)').replace(/^park: ([^(]*?)( \((.*)\))?$/, (_, kind, __, cls) => `parked: ${kind}${cls ? `, ${cls}` : ''}`);
