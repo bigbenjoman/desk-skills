@@ -39,8 +39,9 @@ lock_take(){
 }
 
 # signed_out <rc> <gh's stderr file>: whether a gh call failed because gh is signed out (gh's own exit
-# code for it, or a 401).
-signed_out(){ [ "$1" -eq 4 ] || grep -qiE 'gh auth login|not logged in|HTTP 401|bad credentials' "$2" 2>/dev/null; }
+# code for it, or a 401). Never a read the gh wrapper held for an empty budget (exit 75, gh-budget.mjs
+# BUDGET_EXIT), which is unread: whatever its message says, it is not a sign-in problem.
+signed_out(){ [ "$1" -ne 75 ] && { [ "$1" -eq 4 ] || grep -qiE 'gh auth login|not logged in|HTTP 401|bad credentials' "$2" 2>/dev/null; }; }
 # gh_err_line <gh's stderr file> -> its last line that says anything, cut to 300 characters, or "no error
 # text" where it holds none: what a failed read is logged with.
 gh_err_line(){ local l; l=$(grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -1 | cut -c1-300); printf '%s' "${l:-no error text}"; }

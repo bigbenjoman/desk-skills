@@ -1,3 +1,5 @@
 #!/usr/bin/env bash
 # The gh of every process desk starts (gh-calls.mjs): the real gh, by absolute path, its call logged.
+# Exit 75 is reserved: a worker's or background process's read not sent because its GitHub rate-limit
+# bucket is empty (gh-budget.mjs BUDGET_EXIT). A caller reads it as unread, never as signed out or 404.
 exec node "$(dirname "${BASH_SOURCE[0]}")/../gh-calls.mjs" wrap "$@"

@@ -50,7 +50,7 @@ const baseCtx = (state, extra = {}) => {
     q: (...args) => { rec.q.push(args); return ''; },
     flushQueue: () => { rec.flushes++; },
     fresh: { epic: null },
-    out: [], baseLines: [],
+    baseOut: [], baseLines: [],
     BASE: 'feature/x', SOURCE: 'main', BASE_FIX_KEY: KEY,
     bf: null, attempts: 0, borrowLock: null, lockWhy: null,
     BORROW: { on: false }, MACHINE_CAP: null, SIBLINGS: false,
@@ -86,7 +86,7 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   t('AC2 its try is recorded running, as at the merge-base', j(rec.q), j([['set-batch', `base_fix=${j({
     tries: [{ try: 1, head: 'abc123', source: 'def456', files: ['a.mjs'], at: AT, session: 'sid-new' }], running: 'sid-new', port: 3240, log_bytes: 0, idle_passes: 0 })}`]]));
   t('AC2 the report line is the merge-base\'s', j(ctx.report.spawned), j([`${KEY} port=3240 model=opus (conflict fix try 1 of 3 on feature/x); ${PRE}`]));
-  t('AC2 nothing failed or waited', `${ctx.report.failed.length} ${rec.waits.length} ${ctx.out.length}`, '0 0 0');
+  t('AC2 nothing failed or waited', `${ctx.report.failed.length} ${rec.waits.length} ${ctx.baseOut.length}`, '0 0 0');
   t('AC2 the ticket file is the base fix ticket', readFileSync(join(state, 'tickets', `${KEY}.md`), 'utf8'),
     baseFixTicket({ key: KEY, base: 'feature/x', source: 'main', epic: null, fix: mergeFix }));
   t('AC2 an earlier try\'s handoff is set aside', `${existsSync(handoffPath(state, KEY))} ${existsSync(`${handoffPath(state, KEY)}.old`)}`, 'false true');
@@ -106,7 +106,7 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   const bf = { tries: [], running: null, port: null, start: { try: 1, files: ['a.mjs'], since: AT, passes: 1, failed: 0, why: 'the test lock is busy' } };
   t('AC2 a held try records its start and nothing else', j(rec.q), j([['set-batch', `base_fix=${j(bf)}`]]));
   t('AC2 and the context carries it', j(ctx.bf), j(bf));
-  t('AC2 the base line is the merge-base\'s', j(ctx.out), j(['base conflict fix: held, the test lock is busy']));
+  t('AC2 the base line is the merge-base\'s', j(ctx.baseOut), j(['base conflict fix: held, the test lock is busy']));
   t('AC2 and nothing ran', `${rec.calls.length} ${ctx.attempts}`, '0 0');
 }
 
@@ -115,7 +115,7 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   const { state, wt } = dirs();
   const { ctx, rec } = baseCtx(state, { dry: true });
   await spawnBaseFix(ctx, { wt, fix: mergeFix });
-  t('AC2 a dry run says it', j(ctx.out), j([`base conflict fix (dry run): would start try 1 of 3 on feature/x in ${wt}`]));
+  t('AC2 a dry run says it', j(ctx.baseOut), j([`base conflict fix (dry run): would start try 1 of 3 on feature/x in ${wt}`]));
   t('AC2 and writes or runs nothing', `${rec.q.length} ${rec.calls.length}`, '0 0');
 }
 
@@ -188,7 +188,113 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   const { state, wt } = dirs();
   const { ctx, rec } = baseCtx(state, { dry: true, bf: { tries: [{ try: 1 }], running: 'sid-old' } });
   await resumeBaseFix(ctx, { wt, why: null, ended: 'stopped', clear: {} });
-  t('AC3 a dry run says it and writes nothing', `${j(ctx.out)} ${rec.q.length}`, `${j(['base conflict fix (dry run): would resume session sid-old on feature/x, which stopped'])} 0`);
+  t('AC3 a dry run says it and writes nothing', `${j(ctx.baseOut)} ${rec.q.length}`, `${j(['base conflict fix (dry run): would resume session sid-old on feature/x, which stopped'])} 0`);
+}
+
+// A try paused at a 5-hour limit on a login new work has moved off (the repo's subscription is now
+// another): that limit lifted, so the pass resumes it, and the resume's preflight is refused again, at
+// the login's weekly limit. Nothing in its log names that limit, so waiting would read the 5-hour one as
+// lifted on every pass and hold the base, and every spawn, until the weekly reset. The try ends in the
+// same pass instead, spending none, and the next starts on the repo's login.
+const LOGIN5 = { name: 'login-5', dir: '/logins/login-5', configDir: '/logins/login-5' };
+const LOGIN3 = { name: 'login-3', dir: '/logins/login-3', configDir: '/logins/login-3' };
+const WEEKLY = { type: 'seven_day', resetsAt: Date.parse('2026-12-08T08:00:00Z') / 1000 };
+const refusedPre = (rec) => (cmd, args, opts) => {
+  rec.calls.push({ cmd, args, env: opts?.env ?? {} });
+  return args.includes('preflight') ? { ok: true, out: '[preflight] K\n[preflight] cost=0 turns=1\n[preflight] usage-limit: the account is at its usage limit (weekly limit, resets Dec 8 at 8am)' } : { ok: true, out: '[spawn] ticket=ok' };
+};
+const limitCtx = (state, bf, repo, extra = {}) => {
+  const { ctx, rec } = baseCtx(state, { bf, inherits: false, ...extra });
+  rec.notes = [];
+  rec.probes = [];
+  let repoLogin = repo;
+  rec.landedAsked = [];
+  Object.defineProperty(ctx, 'REPO_LOGIN', { get: () => repoLogin, configurable: true });
+  Object.assign(ctx, {
+    landed: (sha) => { rec.landedAsked.push(sha); return false; },
+    report: { ...ctx.report, advanced: [] },
+    loginDirOf: () => LOGIN5.configDir,
+    checkLogin: () => ({ state: 'signed in' }),
+    shOut: refusedPre(rec),
+    onRepoLogin: (l) => !!repoLogin && l?.dir === repoLogin.dir,
+    probeOnce: (l) => { rec.probes.push(l.dir); return { ok: false, limit: WEEKLY }; },
+    noteLimit: (l, lim) => rec.notes.push([l.dir, lim]),
+    endTry: (outcome, wt, x) => rec.ended.push([outcome, wt, x]),
+    fallBackMidPass: () => false,
+    usageHold: null, usageStop: false,
+    ...extra,
+  });
+  return { ctx, rec, toFallback: (l) => { repoLogin = l; } };
+};
+{
+  const { state, wt } = dirs();
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null, idle_passes: 100 };
+  const { ctx, rec } = limitCtx(state, bf, LOGIN3);
+  const ended = 'exited at the 5-hour usage limit, which lifted (its reset at 2026-12-05 06:40 UTC passed)';
+  await resumeBaseFix(ctx, { wt, why: null, ended, clear: { resume_limits: 1 } });
+  const outcome = `${ended}, but its resume was refused at the weekly usage limit until 2026-12-08 08:00 UTC on login login-5, which new work has moved off, so it ends`;
+  t('moved off: a resume refused on a login new work moved off ends its try, spending none', j(rec.ended), j([[outcome, wt, { usage_moved: true }]]));
+  t('moved off: its stop row says so, owned by desk', j(rec.stops), j([[KEY, 'sid-old', { outcome, extra: { usage_moved: true } }]]));
+  t('moved off: the weekly limit is noted for login-5, from its probe', j([rec.probes, rec.notes]), j([[LOGIN5.dir], [[LOGIN5.dir, WEEKLY]]]));
+  t('moved off: its preflight is logged once', rec.logged.length, 1);
+  t('moved off: no session is resumed, and nothing holds the batch', `${rec.calls.length} ${ctx.report.spawned.length} ${ctx.usageStop} ${ctx.usageHold}`, '1 0 false null');
+  t('moved off: the report says the next try starts on the login new work starts on', j(ctx.report.advanced), j([`${KEY}: ${outcome}; it spends no try, and the next starts on the login new work starts on`]));
+  t('moved off: nothing is reported paused or failed', `${ctx.report.paused.length} ${ctx.report.failed.length}`, '0 0');
+}
+// The same refusal on the repo's own login holds the batch, as before: the try is not ended.
+{
+  const { state, wt } = dirs();
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
+  const { ctx, rec } = limitCtx(state, bf, LOGIN5);
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
+  t('own login: a resume refused on the repo\'s login ends no try', rec.ended.length, 0);
+  t('own login: the batch holds on the limit its probe names', j([ctx.usageStop, ctx.usageHold?.type, ctx.usageHold?.preflight]), j([true, 'seven_day', KEY]));
+  t('own login: nothing is resumed', ctx.report.spawned.length, 0);
+}
+// Refused on the repo's login while a fallback takes new work over mid-pass: that login is no longer
+// the one new work starts on, so the try moves off at once, rather than wait a pass for the base sync.
+{
+  const { state, wt } = dirs();
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
+  const FB = { name: 'login-4', dir: '/logins/login-4' };
+  const { ctx, rec, toFallback } = limitCtx(state, bf, LOGIN5);
+  ctx.fallBackMidPass = () => { toFallback(FB); return true; };
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
+  t('fallback: a resume refused as new work moves to the fallback ends its try, spending none', j(rec.ended.map((e) => e[2])), j([{ usage_moved: true }]));
+  t('fallback: its preflight is logged once, and nothing holds the batch', `${rec.logged.length} ${ctx.usageStop}`, '1 false');
+}
+
+// With no login for new work at all (REPO_LOGIN null) nothing could start in the try's place, so it
+// waits on its own login rather than end.
+{
+  const { state, wt } = dirs();
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
+  const { ctx, rec } = limitCtx(state, bf, null);
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
+  t('no repo login: the try is not ended', `${rec.ended.length} ${rec.stops.length}`, '0 0');
+  t('no repo login: it waits on its own login, holding nothing', `${ctx.report.paused.length} ${ctx.usageStop} ${rec.logged.length}`, '1 false 1');
+}
+// A merge try whose push landed on origin's base before it paused ends with `landed`, as the base sync's
+// end of a try records it, so the next conflict starts its tries afresh.
+{
+  const { state, wt } = dirs();
+  const bf = { tries: [{ try: 2, head: 'abc123', source: 'def456', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
+  const { ctx, rec } = limitCtx(state, bf, LOGIN3);
+  ctx.landed = (sha) => { rec.landedAsked.push(sha); return true; };
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
+  t('landed: the ended try carries landed beside usage_moved', j([rec.landedAsked, rec.ended.map((e) => e[2])]), j([['def456'], [{ usage_moved: true, landed: true }]]));
+}
+// After the move-off the next try starts on the repo's login, not the one the ended try ran on.
+{
+  const { state, wt } = dirs();
+  const { ctx, rec } = baseCtx(state, {
+    inherits: false, ownLogin: { dir: '/own', configDir: '/own' }, repoSub: { login: LOGIN3 }, onFallback: false,
+    checkLogin: () => ({ state: 'signed in', email: null }), health: {},
+    bf: { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old', outcome: 'moved', usage_moved: true }], running: null, port: null },
+  });
+  await spawnBaseFix(ctx, { wt, fix: { ...mergeFix, try: 1 } });
+  t('restart: the next try spawns on the repo\'s login', j(rec.calls.map((c) => c.env.AUTOPILOT_LOGIN_DIR)), j([LOGIN3.configDir, LOGIN3.configDir]));
+  t('restart: and reports it', ctx.report.spawned[0]?.includes(' login=login-3 '), true);
 }
 
 // AC4: a conflict between two tickets' files goes on the conflict record, import-only files marked.
