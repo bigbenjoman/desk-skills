@@ -10,7 +10,7 @@
 // endpoint with that subscription's model and key, through worker-endpoint.mjs).
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
 import { codexLogins, codexReading, readCodexUsage } from './codex-usage.mjs';
-import { GO, KIND_LABEL, REVIEWS_ON, SHORT_KIND, checkLogin, isGoModel, loginEnv, loginUnusable, numbered, pinWord, planOf, readKey, readSubscriptions, repoRole, subLabel, titleCase, withBenchGo } from './logins.mjs';
+import { GO, KIND_LABEL, REVIEWS_ON, SHORT_KIND, checkLogin, goModelCommand, isGoModel, loginEnv, loginUnusable, numbered, pinWord, planOf, readKey, readSubscriptions, repoRole, subLabel, titleCase, withBenchGo } from './logins.mjs';
 import { goFullWindow, goReading, goStartWhy, subscriptionLimit } from './go-usage.mjs';
 import { CLAUDE_REACH } from './bench-endpoint.mjs';
 import { ledgerPath, readLedger } from './bench-quota.mjs';
@@ -84,7 +84,7 @@ export function codexCallLogin({ env = process.env, slug = null, held = null, no
   if (!sub) return dead(role.pinned || subs.reviewer ? 'names no subscription (desk-env subscription list)' : 'is not listed (desk-env subscription list)');
   if (!REVIEWS_ON.includes(sub.tool)) return dead(`is ${KIND_LABEL[sub.tool]}, and desk cannot review on ${KIND_LABEL[sub.tool]} yet`);
   if (sub.tool === GO) {
-    if (!isGoModel(sub.model)) return dead(`has no OpenCode Go model to review with (desk-env subscription model ${sub.n} <model>)`);
+    if (!isGoModel(sub.model)) return dead(`has no OpenCode Go model to review with (${goModelCommand(sub.n)})`);
     const w = goWait(sub, { now });
     return w ? wait(w.why, w.until) : { ...keep, runner: 'claude', login: sub };
   }

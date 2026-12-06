@@ -413,6 +413,9 @@ rmSync(join(SPARE, '.signed-out'));
 await O.pick('spare@example.test', '\x1b[A');
 t('x acts on the selected login', O.frame().find((l) => l.startsWith('›'))?.slice(5, 23), 'spare@example.test');
 await O.press('x');
+f = O.frame();
+t('DS-1281 AC6 x asks first, naming the login', `${f.at(-1).includes('spare@example.test')} ${f.at(-1).endsWith("from this computer's subscriptions?  y / n")}`, 'true true');
+await O.press('y');
 f = await O.until(checked);
 t('DS-472 AC9 x removes the login, and the footer says its folder and sign-in stay', footer(f, 'spare@example.test is removed'),
   'spare@example.test is removed from the rules for this computer. Its folder and sign-in are left as they are. u undoes.');

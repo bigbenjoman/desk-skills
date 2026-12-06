@@ -1,10 +1,12 @@
-// suite: desk-q Usage view adds an account or login (a, y, esc and the wait for its sign-in)
+// suite: desk-q Usage view adds a subscription of any kind (a, its kind and name, y, esc and the wait for
+// its sign-in or key), and x removes one once confirmed
 // layer: L2
-// desk-q's view 6 adding a Claude account and a Codex login, under a throwaway HOME, DESK_HOME, DESK_CONFIG_ROOT,
-// DESK_LOCK_DIR, DESK_USAGE_DIR and subscriptions file, with fake claude and codex binaries the account
-// check (desk-env logins check) calls. A test signs a new folder in partway through the wait by writing
-// what the fake binary reads. Drawn at 126 columns (the subscriptions' table in full) under NO_COLOR.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+// desk-q's view 6 adding a Claude account, a Codex login and an OpenCode Go key, under a throwaway HOME,
+// DESK_HOME, DESK_CONFIG_ROOT, DESK_LOCK_DIR, DESK_USAGE_DIR and subscriptions file, with fake claude and
+// codex binaries the account check (desk-env logins check) calls and a fake OpenCode answer for the Go key
+// check. A test signs a new folder in partway through the wait by writing what the fake binary reads.
+// Drawn at 126 columns (the subscriptions' table in full) under NO_COLOR.
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -25,7 +27,8 @@ if [ -f "$f" ]; then echo '{"loggedIn": true}'; exit 0; fi
 echo '{"loggedIn": false}'; exit 1
 `, { mode: 0o755 });
 writeFileSync(join(T, 'bin', 'codex'), '#!/bin/sh\nd="${CODEX_HOME:-$HOME/.codex}"\n[ -f "$d/auth.json" ] || exit 1\necho "Logged in"\n', { mode: 0o755 });
-const env = { HOME: H, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
+// The config root is the real one's place under HOME, so an OpenCode Go key file shows as ~/.config/desk/….
+const env = { HOME: H, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(H, '.config', 'desk'), DESK_MACHINE: join(T, 'machine.md'),
   DESK_LOCK_DIR: join(T, 'locks'), DESK_USAGE_DIR: join(T, 'usage'), DESK_SUBSCRIPTIONS: join(T, 'subscriptions.md'), DESK_PLATFORM: 'darwin',
   DESK_SKILLS_DIR: join(T, 'skills'), PATH: `${join(T, 'bin')}:${process.env.PATH}` };
 for (const k of ['DESK_REPO_OVERRIDE', 'DESK_SLUG', 'DESK_STATE', 'DESK_REPO_DIR', 'DESK_REPO_ROOT', 'DESK_WORKTREES_DIR', 'DESK_DEFAULT_BRANCH', 'DESK_BATCH',
@@ -49,6 +52,7 @@ const subsText = () => (existsSync(env.DESK_SUBSCRIPTIONS) ? readFileSync(env.DE
 writeFileSync(env.DESK_SUBSCRIPTIONS, '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `codex` | `codexmain` | `~/.codex` | `default` |\n');
 
 const Q = await import(join(BIN, 'desk-q.mjs'));
+const { checkGoKey } = await import(join(BIN, 'go-usage.mjs'));
 const { callLogin } = await import(join(BIN, 'call-login.mjs'));
 const { readSubscriptions } = await import(join(BIN, 'logins.mjs'));
 const { PassThrough } = await import('node:stream');
@@ -83,6 +87,8 @@ const row = (sel, n, name, plan, rest = null) => `${sel ? '›' : ' '} ${cellPad
 const head = (l) => l?.slice(5, 79) ?? null;
 const has = (f, s) => f.some((l) => l.includes(s));
 const squash = (ls) => ls.join(' ').replace(/\s+/g, ' ').trim();
+// Text the frame wraps to its width (the panel's last check, the footer), its wrapped lines joined.
+const hasWrapped = (f, s) => squash(f).includes(s);
 // The panel's numbered step, its wrapped lines joined: from the line "  <n>  " to the next blank or numbered one.
 // The panel is under the table, whose rows start with their numbers too, so the last such line is the step.
 const stepText = (f, n) => {
@@ -116,6 +122,15 @@ t('and the keys offer a', f.at(-1).includes('a add ·'), true);
 await onClaude(A);
 t('~/.claude\'s row is selected', A.frame().find((l) => l.startsWith('›'))?.slice(5, 20), 'me@example.test');
 await A.press('a');
+f = A.frame();
+// DS-1281 AC1: a adds a new row, selected, and asks which kind it is and its name.
+t('DS-1281 AC1 a new row appears, selected', f.find((l) => l.startsWith('›'))?.slice(5, 21), 'new subscription');
+t('DS-1281 AC1 it asks which kind', squash([f.find((l) => l.startsWith('  Which kind?')) ?? '']), 'Which kind? 1 Claude 2 Codex 3 OpenCode Go');
+t('DS-1281 AC1 with a name field', squash([f.find((l) => l.startsWith('  Name it')) ?? '']), "Name it _ shown until desk reads its account's email");
+t('DS-1281 AC1 the keys', f.at(-1), '1 2 3 choose a kind · enter add · esc cancel');
+t('DS-1281 AC1 nothing is written yet', subsText().includes('login-1'), false);
+// DS-1281 AC5: kind 1 shows the terminal sign-in command, as before.
+await A.press('1');
 f = A.frame();
 t('AC6 the panel is titled', has(f, '  ADD A CLAUDE ACCOUNT'), true);
 t('AC6 its first step signs ~/.claude\'s account in to a folder of its own', stepText(f, 1),
@@ -158,7 +173,7 @@ await sleep(20);
 await B.press('6');
 await B.until((x) => has(x, 'a add ·'));
 await onClaude(B);
-await B.press('a');
+await B.press('a', '1');
 f = B.frame();
 t('AC1 a new account row waits for its sign-in, selected', waitingRow(f), row(1, '', 'new account', '—', 'waiting for you to sign in…'));
 t('AC1 the panel is titled', has(f, '  ADD A CLAUDE ACCOUNT'), true);
@@ -179,7 +194,7 @@ t('AC2 the file gains the folder pinned on standby', pinRow('login-3', 'third@ex
 t('AC2 view 6 shows it as an account row', head(rowOf(f, 'third@example.test')), head(row(1, '', 'third@example.test', 'Claude Max 5x')));
 
 // ---- AC3: a folder signed in to an account desk already has is not added, and the panel keeps waiting
-await B.press('a');
+await B.press('a', '1');
 t('AC3 the next account gets the next folder', folderOf(B.frame()), 'login-4');
 account(join(L('login-4'), '.claude.json'), 'new@example.test', 'Pro');
 f = await B.until((x) => has(x, "That's new@example.test"));
@@ -195,20 +210,20 @@ t('AC10 the accounts pinned so far stay', ['login-1', 'login-2', 'login-3'].ever
 t('AC10 and the file reads back with no errors', readSubscriptions(env.DESK_SUBSCRIPTIONS).errors.length, 0);
 B.done();
 
-// ---- a on the CODEX table asks for the label first
+// ---- kind 2 takes a name before any command
 const E = open();
 await sleep(20);
 await E.press('6');
 await E.until((x) => has(x, 'a add ·'));
-for (let i = 0; i < 6 && !E.frame().find((l) => l.startsWith('›'))?.includes('codexmain'); i++) await E.press(DOWN);
-t('the Codex login is selected', E.frame().find((l) => l.startsWith('›'))?.slice(5, 14), 'codexmain');
-await E.press('a');
+await E.press('a', '\r');
+t('enter before a kind is chosen asks for one', has(E.frame(), 'Press 1, 2 or 3 to choose its kind first, or esc to cancel.'), true);
+await E.press('2');
 f = E.frame();
-t('a on a Codex row asks for the label before any command', `${f.at(-1).startsWith('Label for the new Codex login:')} ${has(f, 'CODEX_HOME=')}`, 'true false');
+t('kind 2 asks for its name before any command', `${squash([f.find((l) => l.startsWith('  Which kind?')) ?? ''])} ${has(f, 'CODEX_HOME=')}`, 'Which kind? 1 Claude [2 Codex] 3 OpenCode Go false');
 await E.press('\r');
-t('an empty label is refused', has(E.frame(), 'Type a label first, or esc to cancel.'), true);
+t('an empty name is refused', has(E.frame(), 'Type a name first, or esc to cancel.'), true);
 await E.press(...'work codex');
-t('the label shows as it is typed', E.frame().at(-1).startsWith('Label for the new Codex login: work codex'), true);
+t('the name shows as it is typed', squash([E.frame().find((l) => l.startsWith('  Name it')) ?? '']).startsWith('Name it work codex_'), true);
 await E.press('\r');
 f = E.frame();
 const CODEX_NEW = join(H, '.codex-logins', 'login-2');
@@ -231,14 +246,107 @@ const C = open();
 await sleep(20);
 await C.press('6');
 await C.until((x) => has(x, 'a add ·'));
-for (let i = 0; i < 8 && !C.frame().find((l) => l.startsWith('›'))?.includes('codexmain'); i++) await C.press(DOWN);
-await C.press('a', ...'spare', '\r');
+await C.press('a', '2', ...'spare', '\r');
 const CODEX_3 = join(H, '.codex-logins', 'login-3');
 t('a second new Codex login gets login-3, its folder made', existsSync(join(CODEX_3, 'desk-label')), true);
 await C.press(ESC);
 f = await C.until((x) => has(x, 'Cancelled:'));
 t('esc removes the folder desk made, which held only its label', `${existsSync(CODEX_3)} ${has(f, 'Cancelled: spare is not added.')}`, 'false true');
 C.done();
+
+// ---- DS-1281: kind 3 adds an OpenCode Go subscription once OpenCode accepts the key saved for it.
+// OpenCode's answer (go-usage.mjs checkGoKey): 200 takes the key, with its usage response's windows as
+// recorded in fixtures/opencode-go-usage.json, and 401 refuses it.
+const GO_USAGE = JSON.parse(readFileSync(new URL('./fixtures/opencode-go-usage.json', import.meta.url), 'utf8'));
+let goStatus = 200;
+const goFetch = async () => ({ status: goStatus, ok: goStatus === 200, json: async () => GO_USAGE.body });
+const KEY = join(H, '.config', 'desk', 'opencode-logins', 'work-kimi.key');
+const G = open({ goKeyWith: (s) => checkGoKey(s, { fetch: goFetch }) });
+await sleep(20);
+await G.press('6');
+await G.until((x) => has(x, 'a add ·'));
+await G.press('a', '3', ...'work-kimi');
+t('DS-1281 kind 3 is chosen and the name typed', `${squash([G.frame().find((l) => l.startsWith('  Which kind?')) ?? ''])} | ${squash([G.frame().find((l) => l.startsWith('  Name it')) ?? ''])}`,
+  "Which kind? 1 Claude 2 Codex [3 OpenCode Go] | Name it work-kimi_ shown until desk reads its account's email");
+await G.press('\r');
+f = await G.until((x) => has(x, 'Last checked'));
+const goN = /Add #(\d+) OpenCode Go \(work-kimi\)/.exec(f.join('\n'))?.[1] ?? null;
+t('DS-1281 AC2 the panel is titled with the number it will get', goN != null, true);
+t('DS-1281 AC2 step 1 is where to copy a key', stepText(f, 1), '1 Copy an API key from opencode.ai/console/go, signed in to the account you want to add.');
+t('DS-1281 AC2 step 2 is the file to save it in, alone', stepText(f, 2),
+  "2 Save it on its own in this file (press y to copy the path): ~/.config/desk/opencode-logins/work-kimi.key Only desk's proxy reads it. desk never shows the key, and workers can't open the file.");
+t('DS-1281 AC2 step 3 is to come back', stepText(f, 3),
+  `3 Come back here. Within 10 seconds desk checks the key with OpenCode and adds work-kimi, unused. To code with it, give it a benched model desk-env subscription model ${goN} <model>, then press c on it. Press r on it to review with it.`);
+t('DS-1281 AC2 the check found no file yet', has(f, 'Checking for the key every 10 seconds. Last checked 09:00:00: no file yet.'), true);
+t('DS-1281 AC2 its row waits for the key, selected', f.find((l) => l.startsWith('›'))?.includes('waiting for its key: steps below'), true);
+t('DS-1281 AC2 the keys', f.at(-1), '1 2 3 choose a kind · y copy the path · esc stop adding');
+await G.press('y');
+t('DS-1281 AC2 y copies the path', G.copied.at(-1), '~/.config/desk/opencode-logins/work-kimi.key');
+t('DS-1281 nothing is written while the key is awaited', subsText().includes('work-kimi'), false);
+
+// ---- DS-1281 AC4: a key OpenCode refuses: the row says so and the panel stays
+goStatus = 401;
+// desk-q made the keys' folder, open to you only, so step 2's path can be saved to on a first add.
+t('DS-1281 AC2 the keys folder is made, owner only', existsSync(dirname(KEY)) && (statSync(dirname(KEY)).mode & 0o777).toString(8), '700');
+writeFileSync(KEY, ['sk', 'refused'].join('-'), { mode: 0o600 });
+f = await G.until((x) => has(x, '◆ key refused'));
+t('DS-1281 AC4 the row reads key refused', f.find((l) => l.includes('◆ key refused'))?.includes("◆ key refused: desk won't use it"), true);
+t('DS-1281 AC4 the panel stays open', has(f, `Add #${goN} OpenCode Go (work-kimi)`), true);
+t('DS-1281 AC4 and says what the check found', hasWrapped(f,'OpenCode refused the key (401: the key is not valid). Save a new one in the file.'), true);
+t('DS-1281 AC4 nothing is written', subsText().includes('work-kimi'), false);
+
+// ---- DS-1281 AC3: OpenCode accepts the key: the subscription is written, unused for coding and reviews
+goStatus = 200;
+f = await G.until((x) => has(x, 'work-kimi is added'));
+t('DS-1281 AC3 the file lists it', /^\| `opencode-go` \| `work-kimi` \|/m.test(subsText()), true);
+t('DS-1281 AC3 its row: name, plan, no model yet, unused for coding and reviews', head(rowOf(f, 'work-kimi')),
+  `${cellPad('work-kimi', 25)}${cellPad('Go', 14)}${cellPad('not set', 15)}${cellPad('○', 10)}${cellPad('○', 10)}`);
+t('DS-1281 AC3 its windows are OpenCode\'s: 5-hour 0%, 7-day 24%, monthly 12%, each with its reset',
+  (rowOf(f, 'work-kimi')?.slice(79).match(/\d+%/g) ?? []).join(' '), '0% 24% 12%');
+t('DS-1281 AC3 each window names its reset', (rowOf(f, 'work-kimi')?.slice(79).match(/% \S/g) ?? []).length, 3);
+t('DS-1281 AC3 with the number the panel gave it', rowOf(f, 'work-kimi')?.slice(2, 5).trim(), goN);
+t('DS-1281 AC3 selected, and the footer says it is added', `${rowOf(f, 'work-kimi')?.[0]} ${has(f, 'work-kimi is added, unused for coding and reviews.')}`, '› true');
+t('DS-1281 AC3 the wait is over', has(f, 'Add #'), false);
+t('DS-1281 AC3 the line says how to code with it', hasWrapped(f, `To code with it, give it a benched model (desk-env subscription model ${goN} <model>), then press c on it.`), true);
+// A name differing only in case is refused: on a case-insensitive disk it is the same key file.
+await G.press('a', '3', ...'Work-Kimi', '\r');
+t('DS-1281 a name differing only in case is refused', `${has(G.frame(), 'There is already an OpenCode Go subscription named work-kimi. Choose another name.')} ${has(G.frame(), 'Add #')}`, 'true false');
+// A lone esc is read as one only once no key follows it within the escape timeout, so wait for it to land.
+await G.press(ESC);
+f = await G.until((x) => !has(x, 'Which kind?'));
+t('DS-1281 esc on the picker selects again the row selected before a', rowOf(f, 'work-kimi')?.[0], '›');
+
+// ---- DS-1281 AC6 and AC7: x asks first, naming the subscription; y removes it and keeps the key file
+await G.press('x');
+f = G.frame();
+t('DS-1281 AC6 x asks to confirm, naming it', f.at(-1), `Remove #${goN} Go (work-kimi) from this computer's subscriptions?  y / n`);
+await G.press('n');
+t('DS-1281 AC6 n keeps it', `${!!rowOf(G.frame(), 'work-kimi')} ${/`work-kimi`/.test(subsText())}`, 'true true');
+await G.press('x', 'y');
+f = await G.until((x) => has(x, 'is removed'));
+t('DS-1281 AC7 the row is removed', rowOf(f, 'work-kimi'), null);
+t('DS-1281 AC7 the line says the key file is kept on disk', hasWrapped(f,`#${goN} Go (work-kimi) is removed from this computer's subscriptions. Its key file ~/.config/desk/opencode-logins/work-kimi.key is kept on disk.`), true);
+t('DS-1281 AC7 and it is', existsSync(KEY), true);
+
+// ---- DS-1281: esc while the key is awaited writes nothing
+await G.press('a', '3', ...'spare-go', '\r');
+await G.until((x) => has(x, 'Add #'));
+await G.press(ESC);
+f = await G.until((x) => has(x, 'Cancelled:'));
+t('DS-1281 esc stops adding and writes nothing', `${has(f, 'Cancelled: spare-go is not added.')} ${subsText().includes('spare-go')}`, 'true false');
+// A name that is not one is refused before any wait.
+await G.press('a', '3', ...'bad name', '\r');
+t('DS-1281 a name with a space is refused', `${has(G.frame(), '"bad name" is not a name: use letters, digits, dots, dashes or underscores. Choose another name.')} ${has(G.frame(), 'Add #')}`, 'true false');
+await G.press(ESC);
+await G.until((x) => !has(x, 'Which kind?'));
+// Once a kind is chosen, a digit is the name's: 1 starts no Claude sign-in.
+await G.press('a', '3', ...'1-go');
+f = G.frame();
+t('DS-1281 a name may start with 1, 2 or 3 once the kind is chosen', `${squash([f.find((l) => l.startsWith('  Which kind?')) ?? ''])} | ${squash([f.find((l) => l.startsWith('  Name it')) ?? '']).startsWith('Name it 1-go_')}`,
+  'Which kind? 1 Claude 2 Codex [3 OpenCode Go] | true');
+t('DS-1281 and the keys say a name is typed', f.at(-1), 'type a name · enter add · esc cancel');
+await G.press(ESC);
+G.done();
 
 // ---- a save still running holds back the next write: desk-env rewrites the whole subscriptions file
 let checkOut = '{"logins":[]}';
@@ -250,12 +358,12 @@ await sleep(20);
 await W.press('6');
 await W.until((x) => has(x, 'a add ·'));
 await onClaude(W);
-await W.press('a');
+await W.press('a', '1');
 const held = folderOf(W.frame());
 const BEGUN = L(held ?? 'missing');
 mkdirSync(BEGUN, { recursive: true });
 writeFileSync(join(BEGUN, 'begun'), '');
-await W.press('\x1b[A', 'x');
+await W.press('\x1b[A', 'x', 'y');
 t('a removal on another row is saving', writes.map((w) => w.args[0]).join(), 'remove');
 await W.press(ESC);
 f = await W.until((x) => has(x, 'Still saving the last change.'));
@@ -274,7 +382,7 @@ await sleep(20);
 await V.press('6');
 await V.until((x) => has(x, 'a add ·'));
 await onClaude(V);
-await V.press('a', '\x1b[A', 'x');
+await V.press('a', '1', '\x1b[A', 'x', 'y');
 t('a removal is saving as the folder signs in', writes.length, 1);
 checkOut = JSON.stringify({ logins: [{ tool: 'claude', configDir: BEGUN, state: 'signed in', rule: null, email: 'held@example.test' }] });
 await sleep(150);
@@ -297,10 +405,10 @@ await R.press('6');
 await answer([]);
 await R.until((x) => has(x, 'a add ·'));
 await onClaude(R);
-await R.press('a');
+await R.press('a', '1');
 const raced = folderOf(R.frame());
 const inFlight = checks.length;
-await R.press('\x1b[A', 'x');
+await R.press('\x1b[A', 'x', 'y');
 t('DS-1004 a removal is saving while a check is in flight', `${writes.length} ${checks.length}`, `1 ${inFlight}`);
 const standby = [{ tool: 'claude', configDir: L(raced ?? 'missing'), state: 'signed in', rule: 'standby', email: 'raced@example.test' }];
 await answer(standby);
@@ -322,7 +430,7 @@ await sleep(20);
 await N.press('6');
 await N.until((x) => has(x, 'a add ·'));
 await onClaude(N);
-await N.press('a');
+await N.press('a', '1');
 f = N.frame();
 t('AC5 with no file the first step signs ~/.claude\'s account in', stepText(f, 1),
   '1 In another terminal, run CLAUDE_CONFIG_DIR=~/.claude-logins/login-1 claude, then type /login and sign in to me@example.test.');
@@ -331,7 +439,7 @@ f = await N.until((x) => has(x, 'Cancelled:'));
 t('AC10 esc before the first sign-in writes no file', existsSync(env.DESK_SUBSCRIPTIONS), false);
 // a on a Claude row: the selection fell where the waiting row was.
 for (let i = 0; i < 6 && !N.frame().find((l) => l.startsWith('›'))?.includes('me@example.test'); i++) await N.press('\x1b[A');
-await N.press('a');
+await N.press('a', '1');
 t('AC10 a again starts the first add over', folderOf(N.frame()), 'login-1');
 account(join(L('login-1'), '.claude.json'), 'me@example.test', 'Ultra');
 f = await N.until((x) => folderOf(x) === 'login-2');
