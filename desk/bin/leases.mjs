@@ -155,6 +155,7 @@ const WAIT_CLASSES = Object.freeze([...new Set(Object.values(LOCK_OF))]);
 // before the marker and comes out after it, so a run is named only where, after the markers were read,
 // its tag is missing and then its marker still there: a run of this release leaving the queue between
 // those reads never reads as older.
+/** @param {{ dir?: string, psRows?: any, isAlive?: (pid: any) => boolean, releaseOf?: (pid: any) => string | null }} [opts] */
 export function olderWaiters({ dir, psRows = null, isAlive = alive, releaseOf = releaseOfPid } = {}) {
   const out = [];
   for (const cls of WAIT_CLASSES) {
