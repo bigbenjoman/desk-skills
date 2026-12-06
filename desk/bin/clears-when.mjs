@@ -230,7 +230,8 @@ const waitsOnSignOff = (q) => WAITS_ON_SIGN_OFF.test(String(q ?? ''));
 const ASKS_CHOICE = /\?(?=[\s"'`)\]”’*]|$)|\b(?:should|shall) (?:we|I)\b|\bdo you (?:want|prefer)\b|\bwould you (?:like|rather|prefer)\b|\bplease advise\b|(?<!(?<!\bof\b[^;!?\n]*)\b(?:run|CI|it|results?|jobs?|workflows?|checks?|logs?|builds?|tests?|suites?|#?\d+)\s+(?:to|will|would|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)(?<!(?:^|[.;!?\n]\s*)(?:GitHub\s+Actions|GitHub|Actions)\s+(?:will|would|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)\b(?:advise|let me know|tell me)\b[^;!?\n]*?\b(?:whether|which|if)\b/i;
 const QUOTED_SPAN = /`[^`\n]*`|(?<=\b(?:tests?|specs?|checks?|jobs?|steps?|workflows?|named|titled|called)\s+)(?:"[^"\n]*"|“[^”\n]*”|'(?:[^'\n]|'(?=\w))*'(?!\w)|‘(?:[^’\n]|’(?=\w))*’(?!\w))/gi;
 // { cond, why }: the timer, and for a backoff why no reset was used; null where there is none.
-export function transientTimer(question, now, { ghReset, backoffMs } = {}) {
+// `ghJitter(resetMs)`, where given, is added to the reset a GitHub rate limit waits for (ms).
+export function transientTimer(question, now, { ghReset, backoffMs, ghJitter = null } = {}) {
   const q = String(question ?? '');
   if (asksStep(q) || [q.replace(QUOTED_SPAN, '""'), q.replace(QUOTED_SPAN, (s) => s.replaceAll('?', ''))].some((t) => ASKS_CHOICE.test(t)) || /\bapprov(?:e|al|ed)\b/i.test(q) || new RegExp(`\\b(?:needs? to|has to|must|then)\\s+(?:${ASK_VERB}|(?:merge|review|confirm|decide)\\b|(?:sign|log)\\s+in\\b)`, 'i').test(q)) return null;
   const after = (at) => ({ kind: 'after', at: new Date(at).toISOString() });
@@ -239,6 +240,7 @@ export function transientTimer(question, now, { ghReset, backoffMs } = {}) {
   const ghRate = !(at > now) && GH_RATE.test(q);
   const read = ghRate && ghReset ? ghReset() ?? null : null;
   if (ghRate && ghReset) at = Date.parse(read ?? '');
+  if (at > now && ghJitter && GH_RATE.test(q)) at += ghJitter(at);
   if (at > now) return { cond: capAfter(after(at), now) };
   const run = CI_RUN.exec(q);
   if (run) return { cond: { kind: 'run-completed', run: Number(run[1]) } };

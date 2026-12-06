@@ -101,6 +101,11 @@
 // (`health:<slug>:<id>`); whoever sends the pass's pushes sends a key once, so a check that stays
 // failing is not pushed again, and one that recovers and fails again is.
 //
+// With the machine profile row github-budget-hold on (off when unset), the GitHub budget holds new
+// spawns too (`budgetHold`, read afresh on every run): while the machine's core or GraphQL figure is
+// below the reserve github-reserve keeps (with that row off, used up) and resets over 10 minutes from
+// now, until that reset. No figure read (the mirror off, or no answer since the reset) holds nothing.
+//
 // AUTOPILOT_HEALTH_CHECKS=off skips them (the report says so); DESK_FREE_DISK_GB stands in for the
 // free-disk figure, DESK_HEALTH_TIMEOUT_MS for the 20 seconds and DESK_HEALTH_RETRY_MS for the 5,
 // in tests.
@@ -121,7 +126,7 @@ import { FAILED } from './post-merge.mjs';
 import { priorityOf } from './candidates.mjs';
 import { tryLock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { daemonRunning, HELD_MS, mirrorOn, mirrorRoot, readApp, readMirror, readRepo, snapshotFailing } from './mirror/store.mjs';
-import { figure, readBudget } from './gh-budget.mjs';
+import { figure, readBudget, RESERVE_BEHAVIOUR, RESERVE_SHARE, SHOWN, SPAWN_HOLD_BEHAVIOUR, spawnHold } from './gh-budget.mjs';
 import { identityOf } from './gh-calls.mjs';
 import { SERVER_ERROR } from './clears-when.mjs';
 import { BUDGET_EXIT } from './gh-budget.mjs';
@@ -205,6 +210,23 @@ const mirrorIsOn = () => { try { return mirrorOn(); } catch { return false; } };
 export function budgetFigure(cmdEnv = process.env, { resource = 'core', root = mirrorRoot(), now = Date.now() } = {}) {
   if (!mirrorIsOn()) return null;
   try { return figure(readBudget(root)[identityOf(cmdEnv)]?.[resource], now); } catch { return null; }
+}
+// Whether the machine profile's github-budget-hold row is on (off when unset, or a profile that does not read).
+const rowOn = (name) => { try { return E.machineBehaviour(name).value === 'on'; } catch { return false; } };
+export const budgetHoldOn = () => rowOn(SPAWN_HOLD_BEHAVIOUR);
+// The budget hold on new worker spawns (gh-budget.mjs spawnHold), from the machine's core and GraphQL
+// figures for `cmdEnv`'s token, against the reserve the github-reserve row keeps (none while it is off,
+// when only an empty bucket holds): { resource, remaining, limit, kept, reset (s), until (ISO), text },
+// `text` the line saying so, or null where the row is off, nothing is low, or no figure reads
+// (budgetFigure: the mirror off, or no answer read), when spawns go as without the row.
+export function budgetHold(cmdEnv = process.env, { root = mirrorRoot(), now = Date.now() } = {}) {
+  if (!budgetHoldOn()) return null;
+  const figs = Object.fromEntries(SHOWN.map((resource) => [resource, budgetFigure(cmdEnv, { resource, root, now })]));
+  const h = spawnHold(figs, { share: rowOn(RESERVE_BEHAVIOUR) ? RESERVE_SHARE : 0, now });
+  if (!h) return null;
+  const until = new Date(h.reset * 1000).toISOString();
+  const name = h.resource === 'graphql' ? 'GraphQL' : h.resource;
+  return { ...h, until, text: `the GitHub budget holds new spawns until its reset at ${until}: ${name} has ${h.remaining} of ${h.limit} left, ${h.kept ? `under the ${h.kept} kept in reserve` : 'used up'} (machine profile row ${SPAWN_HOLD_BEHAVIOUR})` };
 }
 async function ghLimitReset(timeoutMs, cmdEnv, now = Date.now()) {
   const f = budgetFigure(cmdEnv ?? process.env, { now });
@@ -827,7 +849,7 @@ export function mirrorHeartbeatItem(slug, { root = mirrorRoot(), now = Date.now(
 // and `unconfirmed` the remote failures rechecked before they are told.
 export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = Date.now(), env = process.env } = {}) {
   if (/^off$/i.test(env.AUTOPILOT_HEALTH_CHECKS ?? '')) {
-    return { off: true, failing: [], holding: [], recovered: [], unconfirmed: [], stalls: [], push: [], reviewer: null, line: 'health: checks off (AUTOPILOT_HEALTH_CHECKS=off)' };
+    return { off: true, failing: [], holding: [], budgetHold: null, recovered: [], unconfirmed: [], stalls: [], push: [], reviewer: null, line: 'health: checks off (AUTOPILOT_HEALTH_CHECKS=off)' };
   }
   const reviewerWanted = (() => { try { return E.gateReviewers() != null; } catch { return true; } })();
   const skip = Object.fromEntries(CHECKS.map((c) => [c.id, notRequired(c.id)]).filter(([, why]) => why));
@@ -1007,6 +1029,9 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   if (reviewer?.kept) notes.push(`reviewer login ${reviewer.login} read today, kept until tomorrow`);
   const budget = budgetFigure(env, { now });
   if (budget) notes.push(`GitHub budget: core ${budget.remaining} of ${budget.limit} left, resets at ${new Date(budget.reset * 1000).toISOString()} (from the mirror, ${budget.age_s}s old)`);
+  // Read on every run, never reused: it is a disk read, and a hold lifts at its reset.
+  const budgetHeld = budgetHold(env, { now });
+  if (budgetHeld) notes.push(budgetHeld.text);
   const heartbeat = mirrorHeartbeatItem(slug, { now });
   if (heartbeat) notes.push(heartbeat.note);
   if (failing.includes('database') && results.database.engine) notes.push(notResponding(results.database));
@@ -1104,7 +1129,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     stalls.push(item.stall);
     push.push(item.push);
   }
-  return { off: false, reused, at, results, failing, holding, recovered, unconfirmed, notRequired: skip, line, stalls, push, reviewer: held, logins: loginResults, runner, deploy };
+  return { off: false, reused, at, results, failing, holding, budgetHold: budgetHeld, recovered, unconfirmed, notRequired: skip, line, stalls, push, reviewer: held, logins: loginResults, runner, deploy };
 }
 
 // Why a health run (`rec`: health()'s result or its health.json record) found the API refusing a real

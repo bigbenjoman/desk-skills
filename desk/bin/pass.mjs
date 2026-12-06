@@ -481,9 +481,11 @@ import {
   settleSteps,
   workerMarkers,
 } from './harvest.mjs';
+import { jitterMs } from './gh-budget.mjs';
 import {
   MISMATCH_WORDS,
   SERVER_BACKOFF_STEPS,
+  budgetHoldOn,
   ghLimitResetNow,
   health,
   markFailed as markHealthFailed,
@@ -2122,7 +2124,10 @@ function clearsWhenOf(t, log, question) {
   }
   const prev = t.prev_park?.clears_when;
   const step = prev?.kind === 'after' && Number(prev.github_wait) > 0 ? Number(prev.github_wait) + 1 : 1;
-  const wait = transientTimer(question, now, { ghReset: () => ghLimitResetNow(), backoffMs: serverDelay(step) });
+  // With the GitHub budget hold on, a park on GitHub's limit waits its reset plus the ticket's share of
+  // up to 2 minutes (gh-budget.mjs jitterMs), so the tickets it held do not all start the moment it resets.
+  const ghJitter = budgetHoldOn() ? (atMs) => jitterMs(t.key, Math.round(atMs / 1000)) : null;
+  const wait = transientTimer(question, now, { ghReset: () => ghLimitResetNow(), backoffMs: serverDelay(step), ghJitter });
   const onGitHub = wait?.cond.kind === 'after' && githubWait(question);
   const timer = onGitHub ? { ...wait.cond, github_wait: step } : wait?.cond ?? null;
   if (onGitHub && step > SERVER_BACKOFF_STEPS) {
@@ -5110,7 +5115,7 @@ let ELIGIBILITY = null;
 runSteps({
   name: 'eligibility',
   snapshot: () => ({
-    tickets: fresh.tickets, budget: BUDGET, modelsBad, checkin: CHECKIN, health: { stalls: HEALTH.stalls, holding: HEALTH.holding },
+    tickets: fresh.tickets, budget: BUDGET, modelsBad, checkin: CHECKIN, health: { stalls: HEALTH.stalls, holding: HEALTH.holding, budgetHold: HEALTH.budgetHold ?? null },
     pace: { bad: PACE.bad, hold: PACE.hold, line: PACE.line }, paceProbe,
     memory: { low: lowMemory, avail: availGB, hold: GATE.hold, start: GATE.start, dropTo: GATE.dropTo, harm: harmWhy }, lockQueue: LOCK_QUEUE,
     spawnGrant: { may: maySpawn, key: HEADLESS_KEY, perm: headlessPerm, queueBin: join(SHOWN_BIN, 'queue.mjs') },
