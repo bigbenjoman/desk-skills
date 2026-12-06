@@ -12,22 +12,23 @@
 //   request  {"version": 1, "ticket", "kind": "scope" | "prior-art", "question", "text": the ticket's
 //            text and comments, "repo": {"name": owner/name, "root", "base": the ref to read code on}}
 //   reply    {"verdict": "pass" | "fail" | "unsure", "evidence": [strings], "confidence": 0 to 1}
-// A reply that does not match is no verdict; a command that fails or passes its timeout
+// A reply that does not match, or is over 1 MiB, is no verdict; a command that fails or passes its timeout
 // (DESK_TRIAGE_CHECKER_TIMEOUT_S, default 300 seconds) is logged, and triage proceeds on the code rules
 // either way. Nothing here settles a ticket: a verdict that disagrees with the code rules'
-// (triage-rules.mjs, DS-1136) is logged, and the code rule wins.
+// (triage-rules.mjs) is logged, and a rule that settled the ticket wins.
 //
 // `run` writes $DESK_STATE/triage/<TICKET>.semantic.json, and the same result as `semantic` on the
 // rules record when there is one (the record of a ticket a rule settled). It always exits 0 once it
-// has run: a checker never stops triage. `--kept` is a kept record's run (inputs unchanged): it asks
-// nothing, and the record keeps the answers from its triage.
+// has run: a checker never stops triage. `--kept` is a kept record's run (inputs unchanged): where
+// that triage asked the checker it asks nothing, and the record keeps those answers; a record made with
+// the checker off is asked now.
 import { readFileSync, realpathSync, writeFileSync, mkdirSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { isNone, parseCommandItem } from './config-schema.mjs';
-import { rulesPath } from './batch-state.mjs';
+import { rulesPath, statePath } from './batch-state.mjs';
 
 export const VERSION = 1;
 export const KINDS = Object.freeze(['scope', 'prior-art']);
@@ -62,8 +63,12 @@ export function parseReply(raw) {
   return { reply: { verdict: r.verdict, evidence: r.evidence.map((x) => x.trim()).filter(Boolean), confidence: r.confidence } };
 }
 
-// Runs `cmd` in `cwd` with `request` on stdin. -> {stdout} on exit 0, else {error}. A command past
-// `timeoutMs` is stopped with its whole process group, so a child it started cannot hold the reply open.
+export const MAX_REPLY = 1 << 20;
+
+// Runs `cmd` in `cwd` with `request` on stdin. -> {stdout} on exit 0 ({stdout: null, tooBig: true} for
+// a reply over MAX_REPLY bytes), else {error}. A command past `timeoutMs` is stopped with its whole
+// process group, and 2 seconds later the answer is given whatever still holds its pipes open (a helper it
+// started in a group of its own).
 export function askChecker(cmd, request, { cwd = process.cwd(), timeoutMs = 300_000, env = process.env } = {}) {
   return new Promise((done) => {
     let child;
@@ -73,29 +78,47 @@ export function askChecker(cmd, request, { cwd = process.cwd(), timeoutMs = 300_
     const err = [];
     let size = 0;
     let timedOut = false;
+    let over = false;
+    let grace = null;
     const kill = (sig) => { try { process.kill(-child.pid, sig); } catch { /* already gone */ } };
-    const timer = setTimeout(() => { timedOut = true; kill('SIGTERM'); setTimeout(() => kill('SIGKILL'), 2000).unref(); }, timeoutMs);
-    child.stdout.on('data', (b) => { size += b.length; if (size <= 1 << 20) out.push(b); });
+    const finish = (r) => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      clearTimeout(grace);
+      for (const s of [child.stdin, child.stdout, child.stderr]) s?.destroy();
+      child.unref();
+      done(r);
+    };
+    const late = () => ({ error: `it passed its timeout of ${Math.round(timeoutMs / 1000)}s` });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      kill('SIGTERM');
+      grace = setTimeout(() => { kill('SIGKILL'); finish(late()); }, 2000);
+    }, timeoutMs);
+    child.stdout.on('data', (b) => { size += b.length; if (size <= MAX_REPLY) out.push(b); });
     child.stderr.on('data', (b) => { err.push(b); });
     child.stdin.on('error', () => { /* a command that never reads its request */ });
-    child.on('error', (e) => { clearTimeout(timer); done({ error: `it could not start (${e.message})` }); });
+    child.on('error', (e) => finish({ error: `it could not start (${e.message})` }));
     child.on('close', (code, signal) => {
-      clearTimeout(timer);
       const last = Buffer.concat(err).toString('utf8').trim().split('\n').pop();
-      if (timedOut) done({ error: `it passed its timeout of ${Math.round(timeoutMs / 1000)}s` });
-      else if (code !== 0) done({ error: `it exited ${code ?? signal}${last ? `: ${last}` : ''}` });
-      else done({ stdout: Buffer.concat(out).toString('utf8') });
+      if (timedOut) finish(late());
+      else if (code !== 0) finish({ error: `it exited ${code ?? signal}${last ? `: ${last}` : ''}` });
+      else if (size > MAX_REPLY) finish({ stdout: null, tooBig: true });
+      else finish({ stdout: Buffer.concat(out).toString('utf8') });
     });
     child.stdin.end(`${JSON.stringify(request)}\n`);
   });
 }
 
-// What the code rules settled (the rules record's verdict) against what a verdict implies: `pass` would
-// admit a ticket here as written, which a rule that routes, refuses or holds it contradicts. A `fail`
-// stops it too, and `unsure`, or no rule verdict, contradicts nothing. -> the disagreement, or null.
+// The rules record's verdict against what a checker verdict implies: `pass` would admit a ticket here as
+// written, which a rule that routes, refuses or holds it contradicts. A `fail` stops it too, and
+// `unsure`, or no rule verdict, contradicts nothing. `settles` says whether the rule acted (config §3b
+// "Triage rules first" `on`, at an admission); otherwise the model triages the ticket. -> the
+// disagreement, or null.
 export function disagreement(kind, reply, rules) {
   if (!reply || reply.verdict !== 'pass' || !rules?.verdict) return null;
-  return { kind, checker: reply.verdict, rule: rules.verdict, why: rules.why ?? null };
+  return { kind, checker: reply.verdict, rule: rules.verdict, why: rules.why ?? null, settles: rules.settles === true };
 }
 
 // The ticket's text and comments, read as triage reads them.
@@ -119,7 +142,7 @@ export async function semanticChecks({ key, checker, text, repo, rules, cwd, tim
   const results = await Promise.all(KINDS.map(async (kind) => {
     const got = await ask(checker.cmd, requestFor({ ticket: key, kind, text, repo }), { cwd: resolve(cwd, checker.dir), timeoutMs });
     if (got.error) return { kind, verdict: null, failed: true, why: `the checker failed: ${got.error}` };
-    const p = parseReply(got.stdout);
+    const p = got.tooBig ? { why: `it is over ${MAX_REPLY} bytes` } : parseReply(got.stdout);
     if (p.why) return { kind, verdict: null, why: `no verdict: the reply does not match the reply schema (${p.why})` };
     return { kind, ...p.reply };
   }));
@@ -133,7 +156,7 @@ export async function semanticChecks({ key, checker, text, repo, rules, cwd, tim
     const d = disagreement(r.kind, r, rules);
     if (d) {
       disagreements.push(d);
-      lines.push(`[semantic] ${key}  ${r.kind}: the checker says ${d.checker}, which disagrees with rule ${d.rule}${d.why ? ` (${d.why})` : ''}: the code rule wins`);
+      lines.push(`[semantic] ${key}  ${r.kind}: the checker says ${d.checker}, which disagrees with rule ${d.rule}${d.why ? ` (${d.why})` : ''}: ${d.settles ? 'the code rule wins' : 'the rule did not settle it, so the model triages it'}`);
     }
   }
   const failures = results.filter((r) => r.failed).map((r) => ({ kind: r.kind, why: r.why }));
@@ -175,7 +198,7 @@ if (isMain) {
   if (!checker) {
     console.log(`[semantic] ${key}  checks skipped: ${ROW} is off, so triage runs on the code rules`);
     result = { checker: 'off', results: [], failures: [], disagreements: [] };
-  } else if (rest.includes('--kept')) {
+  } else if (rest.includes('--kept') && readJson(statePath(state, 'triage', key))?.semantic?.checker === 'on') {
     console.log(`[semantic] ${key}  inputs unchanged: the checker's answers from its triage are kept`);
     process.exit(0);
   } else {

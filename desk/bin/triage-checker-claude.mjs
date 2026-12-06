@@ -4,8 +4,8 @@
 // request on stdin and prints one reply on stdout, as any checker command does, and runs one read-only
 // `claude -p` on the login a new worker would start on (call-login.mjs), as triage's own passes do. A
 // subscription no login here is signed in to runs nothing: it exits 1 saying why, and triage proceeds
-// on the code rules. Its reply is printed as the model wrote it, so one that is not the reply's JSON is
-// no verdict to triage-checker.mjs.
+// on the code rules. It prints the JSON object in the model's answer, without any code fence or prose
+// around it, so an answer with no reply-shaped JSON is no verdict to triage-checker.mjs.
 //
 // The ticket's triage settings ($DESK_STATE/workers/<TICKET>.triage.settings.json, which triage.sh
 // writes before it asks) allow the read-only git commands, so with them it can read the base and its
@@ -58,6 +58,5 @@ if (r.error) fail(`claude could not start (${r.error.message})`);
 let text;
 try { text = JSON.parse(r.stdout).result; } catch { fail(`claude exited ${r.status} with no result${r.stderr ? `: ${r.stderr.trim().split('\n').pop()}` : ''}`); }
 if (typeof text !== 'string') fail(`claude exited ${r.status} with no result`);
-// The model's JSON, less any code fence or prose around it.
 const m = /\{[\s\S]*\}/.exec(text);
 process.stdout.write(`${m ? m[0] : text}\n`);

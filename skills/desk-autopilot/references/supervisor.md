@@ -176,7 +176,7 @@ logs that it skipped them. Set to a command (`triage-checker.mjs` has the reques
 asks it after the rules whether the ticket's scope matches the code and whether it repeats earlier
 work, records the answers as the record's `semantic` and gives them to its model as advice. A reply
 off the schema is no verdict, a checker that fails or times out is logged, and a verdict that
-disagrees with a rule's is logged while the rule wins: admission never waits on the checker.
+disagrees with a rule's is logged, and a rule that settles the ticket wins: admission never waits on the checker.
 `triage-checker-claude.mjs` is a reference checker that asks Claude on the login new workers use.
 
 #### Raising a ticket from an event: push

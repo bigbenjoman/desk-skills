@@ -181,7 +181,7 @@ RULES_RC=0
 (cd "$MAIN" && node "$DESK_RUN_BIN/triage-rules.mjs" "$TICKET") || RULES_RC=$?
 # The semantic checks (triage-checker.mjs, config §4 "Triage semantic checker"): whether the scope
 # matches the code and whether it repeats earlier work, asked of the checker command after the rules, so
-# a verdict that disagrees with theirs is logged and the rule wins. Off, it logs that they were skipped.
+# a verdict that disagrees with theirs is logged, and a rule that settles the ticket wins. Off, it logs that they were skipped.
 # A checker that fails, times out or answers off the schema is logged, and triage goes on regardless.
 SEMANTIC="$STATE/triage/$TICKET.semantic.json"
 rm -f "$SEMANTIC"
