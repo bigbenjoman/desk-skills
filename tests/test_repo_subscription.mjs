@@ -11,7 +11,6 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scratch } from './scratch.mjs';
-import { CODES_ON } from '../desk/bin/logins.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -287,7 +286,10 @@ const rmc = run(['logins', 'remove', 'codex', 'cx1'], ENV);
 t('DS-1304 the Codex coding default cannot be removed', rmc.code !== 0 && /is the (coding|Codex) default/.test(rmc.err), true);
 const dc1 = sub(['default', 'coding', '1']);
 t('DS-1304 a Claude login as the coding default drops the Coding table', `${dc1.code} ${readFileSync(S2, 'utf8').includes('## Coding')} ${listed().subscriptions[0].coding}`, '0 false default');
-t('DS-1304 AC6 the refusal is left only for a kind desk cannot code on', CODES_ON.join(' '), 'claude codex opencode-go');
+sub(['set', 'studia-web', 'coding', '5']);
+const rm5 = run(['logins', 'remove', 'codex', 'cx2'], ENV);
+t('DS-1304 a Codex login pinned only for coding cannot be removed, naming the repo', `${rm5.code !== 0} ${rm5.err.includes('acme__studia-web')}`, 'true true');
+sub(['set', 'studia-web', 'coding', '2']);
 snap = readFileSync(S2, 'utf8');
 t('DS-1279 a Go subscription with no model is refused as a reviews pin', unchanged(sub(['set', 'ai-agents', 'reviews', '6']), '#6 opencode-go gmail codes with no model yet') && readFileSync(S2, 'utf8') === snap, true);
 const r2 = sub(['default', 'reviews', '2']);

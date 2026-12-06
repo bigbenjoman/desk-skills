@@ -289,6 +289,7 @@ import {
 } from './cloud-worker.mjs';
 import { codexFixUp } from './codex-attempt.mjs';
 import {
+  SUPERVISOR_MARK,
   checkPatch,
   codedBy,
   commitMessage,
@@ -298,6 +299,8 @@ import {
   prBody as codexPrBody,
   prePushFailure,
   prePushQuestion,
+  secretQuestion,
+  secretsIn,
 } from './codex-publish.mjs';
 import { withCodexSessions } from './codex-worker.mjs';
 import { ALIAS } from './config-schema.mjs';
@@ -4054,7 +4057,7 @@ function publishCodexPatch(t) {
   if (rows.length) return left(`config §3 ${rows.map((k) => `${k} is "${E.permission(k)}"`).join(' and ')}`);
   let final = '';
   try { final = readFileSync(rec.final_message, 'utf8'); } catch { /* none kept */ }
-  let committed = t.park?.codex_committed ?? null;
+  let committed = t.park?.codex_committed ?? (dirtyTree(wt) ? null : madeCommit(wt, t.branch, fixPr));
   if (!committed || dirtyTree(wt)) {
     let envFiles = [];
     try { const v = E.configValues('env-files'); envFiles = v && !E.isNone(v) ? v : []; } catch { /* no row */ }
@@ -4063,31 +4066,43 @@ function publishCodexPatch(t) {
     if (check.kind === 'empty') return parkAgain(emptyQuestion(t.key, final), 'its Codex worker finished with no changes: parked with its final message, nothing pushed');
     if (check.kind === 'denied') return parkAgain(deniedQuestion(t.key, check.denied), `its Codex patch touches ${check.denied.map((d) => d.path).join(', ')}, which a worker may not write: parked naming each, nothing committed or pushed`);
     const add = shOut('git', ['-C', wt, 'add', '-A']);
+    if (add.ok) {
+      const diff = shOut('git', ['-C', wt, 'diff', '--cached', '--no-color', '--no-ext-diff', '-U0'], { maxBuffer: 256 * 1024 * 1024 });
+      const added = diff.out.split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).join('\n');
+      const hits = diff.ok ? secretsIn(wt, { envFiles, added, final }) : [{ where: 'the patch', what: `its diff could not be read (${lastLine(diff.out)})` }];
+      if (hits.length) {
+        shOut('git', ['-C', wt, 'reset', '-q']);
+        return parkAgain(secretQuestion(t.key, hits), `its Codex patch or final message holds what looks like a key: parked, nothing committed or pushed`);
+      }
+    }
     const commit = add.ok ? shOut('git', ['-C', wt, 'commit', '-q', '-m', fixPr ? fixCommitMessage(t.key, fixPr, rec) : commitMessage(rec.title || `feat: ${t.key}`, rec)]) : add;
     if (!commit.ok) return left(`its commit was refused (${lastLine(commit.out)})`);
     committed = sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true });
     q('set', t.key, `park.codex_committed=${committed}`);
   }
+  // The checks can outlast the pass: past its soft deadline they wait for the next one, which finds the
+  // commit again (madeCommit) should this pass's record of it be lost.
+  if (SOFT.defer(`${t.key}'s Codex patch checks: it stays parked, committed, for the next pass`)) return true;
   // The repo's pre-push checks, on the commit about to be pushed, as desk-pr runs them before a push.
   const script = join(wt, 'scripts', 'desk', 'pre-push.sh');
   let checksSet = false;
   try { const v = E.configValues('pre-push-checks'); checksSet = !!v?.length && !E.isNone(v); } catch { /* unset */ }
   if (checksSet && !existsSync(script)) return parkAgain(prePushQuestion(t.key, 'scripts/desk/pre-push.sh (config §4 Pre-push checks is set, but the script is not in the tree)', committed), 'its Codex patch is committed, but the pre-push script is missing: parked, nothing pushed');
   if (existsSync(script)) {
-    const pre = shOut('bash', [script, '--head'], { cwd: wt, timeout: 60 * 60 * 1000 });
+    const pre = shOut('bash', [script, '--head'], { cwd: wt, timeout: 10 * 60 * 1000 });
     if (!pre.ok) {
       const cmd = prePushFailure(pre.out) ?? `scripts/desk/pre-push.sh --head (${lastLine(pre.out)})`;
       return parkAgain(prePushQuestion(t.key, cmd, committed), `its Codex patch is committed, but the pre-push check \`${cmd}\` failed: parked naming it, nothing pushed`);
     }
   }
-  const built = `codex_built=${JSON.stringify({ n: rec.n ?? null, plan: rec.plan ?? null })}`;
+  const built = `codex_built=${JSON.stringify({ n: rec.n ?? null, plan: rec.plan ?? null, subscription: rec.subscription ?? null })}`;
   if (fixPr) {
-    const push = shOut('git', ['-C', wt, 'push', 'origin', t.branch]);
-    if (!push.ok && (push.unreached || transientPush(push.out))) {
-      report.recovered.push(`${t.key}: its Codex review fix-up is committed, but ${push.unreached ? `the push got no answer (${lastLine(push.out)})` : 'GitHub still answers 5xx'}: the next pass tries the push again`);
+    const push = slotPush(t, fixPr);
+    if (push.wait) {
+      report.recovered.push(`${t.key}: its Codex review fix-up is committed, but ${push.wait}: the next pass tries the push again`);
       return true;
     }
-    if (!push.ok) return left(`git push origin ${t.branch} was refused (${lastLine(push.out)})`);
+    if (push.why) return left(push.why);
     q('set', t.key, ...doneOnPr(fixPr, { summary: `review fix-up pushed to PR #${fixPr} by the pass from its Codex worker's patch (${codedBy(rec)})` }), built);
     report.done.push(`${t.key}: its Codex review fix-up (${codedBy(rec)}) checked, committed and pushed to PR #${fixPr} by the pass`);
     return true;
@@ -4104,6 +4119,28 @@ function publishCodexPatch(t) {
   if (r.why) return left(r.why);
   report.done.push(`${t.key}: ${prVerdict(r.pr, t)}; its Codex patch (${codedBy(rec)}) checked, committed, pushed and opened as draft PR #${r.pr} by the pass; its tracker steps follow`);
   return true;
+}
+// A commit the supervisor already made from this patch, whose park record (codex_committed) a pass
+// killed mid-check lost: HEAD carries SUPERVISOR_MARK and is not yet on what the patch goes to (the PR's
+// branch for a review fix-up, else the default branch).   -> its SHA, or null
+function madeCommit(wt, branch, fixPr) {
+  const msg = shOut('git', ['-C', wt, 'log', '-1', '--format=%B', 'HEAD']);
+  if (!msg.ok || !msg.out.includes(SUPERVISOR_MARK)) return null;
+  if (shOut('git', ['-C', wt, 'merge-base', '--is-ancestor', 'HEAD', fixPr ? `origin/${branch}` : `origin/${DEFAULT_BRANCH}`]).ok) return null;
+  return sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true }) || null;
+}
+// One push of a ticket's branch under the preview-build slot, kept on a push that went (on PR `pr`'s
+// label where it is open) and given back on one that did not: pushDraft's and a Codex fix-up's push.
+//   -> {} pushed | { wait } (a slot, or no answer or a 5xx: try again later) | { why } refused
+function slotPush(t, pr = null) {
+  const slot = previewSlot(t, t.branch);
+  const push = slot.wait ? null : shOut('git', ['-C', t.worktree, 'push', 'origin', t.branch]);
+  if (push) { if (push.ok) keepSlot(slot, pr); else freeSlot(slot); }
+  if (slot.wait || (!push.ok && (push.unreached || transientPush(push.out)))) {
+    return { wait: slot.wait ? `the push ${slot.wait}` : (push.unreached ? `the push got no answer (${lastLine(push.out)})` : 'GitHub still answers 5xx') };
+  }
+  if (!push.ok) return { why: `git push origin ${t.branch} was refused (${lastLine(push.out)})` };
+  return {};
 }
 // `gh <create>` with §4 Ticketless PR label added where `waiver` (desk-env ticketlessLabelFor) gives one,
 // through desk-env createLabelled; a label left off, and why, is a report line.
@@ -4130,13 +4167,8 @@ function pushDraft(t, { title, body, summary, refuse = () => null, fields = [] }
   const open = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'all', '--json', 'number', '-q', '.[0].number']);
   if (!open.ok) return { unlisted: lastLine(open.out) };
   if (/^\d+$/.test(open.out)) return { why: `PR #${open.out} already exists from ${t.branch}` };
-  const slot = previewSlot(t, t.branch);
-  const push = slot.wait ? null : shOut('git', ['-C', wt, 'push', 'origin', t.branch]);
-  if (push) { if (push.ok) keepSlot(slot); else freeSlot(slot); }
-  if (slot.wait || (!push.ok && (push.unreached || transientPush(push.out)))) {
-    return { wait: slot.wait ? `the push ${slot.wait}` : (push.unreached ? `the push got no answer (${lastLine(push.out)})` : 'GitHub still answers 5xx') };
-  }
-  if (!push.ok) return { why: `git push origin ${t.branch} was refused (${lastLine(push.out)})` };
+  const push = slotPush(t);
+  if (push.wait || push.why) return push;
   // A key with no ticket (a red-base repair, a slug) opens titled in the repo's conventional form and
   // carrying §4 Ticketless PR label, so a PR-title gate wanting a key or that waiver passes unattended.
   const waiver = E.ticketlessLabelFor(t.key);

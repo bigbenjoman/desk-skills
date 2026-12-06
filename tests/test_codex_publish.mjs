@@ -4,7 +4,20 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { checkPatch, codedBy, commitMessage, deniedQuestion, emptyQuestion, fixCommitMessage, prBody, prePushFailure, prePushQuestion, titleFrom } from '../desk/bin/codex-publish.mjs';
+import {
+  checkPatch,
+  codedBy,
+  commitMessage,
+  deniedQuestion,
+  emptyQuestion,
+  fixCommitMessage,
+  prBody,
+  prePushFailure,
+  prePushQuestion,
+  secretQuestion,
+  secretsIn,
+  titleFrom,
+} from '../desk/bin/codex-publish.mjs';
 import { codexMark, cloudMark, decideTrackerSteps } from '../desk/bin/pass/tracker-steps.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -51,10 +64,14 @@ mkdirSync(other);
   writeFileSync(join(wt, '.claude', 'settings.json'), '{}\n');
   symlinkSync(other, join(wt, 'to-other'));
   symlinkSync('/etc/hosts', join(wt, 'to-etc'));
+  for (const d of ['.githooks', '.husky', 'scripts/desk', 'tools/hooks']) { mkdirSync(join(wt, d), { recursive: true }); writeFileSync(join(wt, d, 'x'), 'x\n'); }
+  git(wt, 'config', 'core.hooksPath', 'tools/hooks');
   const c = checkPatch(wt, { envFiles: ['config.secrets'] });
   const why = Object.fromEntries((c.denied ?? []).map((d) => [d.path, d.why]));
   t('AC2 a denied patch names each path, and only those', `${c.kind} ${j(Object.keys(why).sort())}`,
-    `denied ${j(['.claude/settings.json', '.env', 'apps/web/.env.local', 'config.secrets', 'to-etc', 'to-other'])}`);
+    `denied ${j(['.claude/settings.json', '.env', '.githooks/x', '.husky/x', 'apps/web/.env.local', 'config.secrets', 'scripts/desk/x', 'to-etc', 'to-other', 'tools/hooks/x'])}`);
+  t('the git hooks and pre-push checks the supervisor runs are denied', why['scripts/desk/x'], "the repo's git hooks or pre-push checks (scripts/desk/), which the supervisor runs outside the Codex sandbox");
+  t('... the worktree\'s own core.hooksPath too', why['tools/hooks/x'], "the repo's git hooks or pre-push checks (tools/hooks/), which the supervisor runs outside the Codex sandbox");
   t('AC2 an env file is named as one', why['.env'], 'an env file, which a worker may not read or write');
   t('AC2 a §4 Env files path is too', why['config.secrets'], 'an env file, which a worker may not read or write');
   t('AC2 the worktree\'s .claude/ folder is denied', why['.claude/settings.json'], "the worktree's .claude/ folder, which a worker may not write");
@@ -71,6 +88,20 @@ mkdirSync(other);
   const q = emptyQuestion('DS-9', 'I could not find the file the ticket names.\n\nNothing changed.');
   t('AC3 the park carries the worker\'s final message', q, "DS-9: its Codex worker finished with no changes, so nothing was committed or pushed. Codex's final message: I could not find the file the ticket names. Nothing changed.. Not reached: the commit, push, PR, review and Jira steps");
   t('AC3 a missing final message is said', /Codex's final message: \(none\)/.test(emptyQuestion('DS-9', '')), true);
+}
+
+// ---- a key in the patch or the final message is never published --------------------------------------
+{
+  const wt = tree('keys');
+  writeFileSync(join(wt, '.env.local'), 'DB_PASSWORD="correct-horse-battery"\nPORT=3000\n');
+  const key = `gh${'p_'}${'A1'.repeat(18)}`;
+  t('a provider-shaped key in the added lines is found, by its prefix only', j(secretsIn(wt, { added: `+const k = '${key}';` })), j([{ where: 'the patch', what: 'ghp_' }]));
+  t('a value from one of the worktree\'s env files is found', j(secretsIn(wt, { added: '+pw: correct-horse-battery' })), j([{ where: 'the patch', what: 'a value from an env file' }]));
+  t('... in the final message too', secretsIn(wt, { final: `I used ${key}` })[0]?.where, "codex's final message");
+  t('a short setting is not a key', j(secretsIn(wt, { added: '+port: 3000' })), '[]');
+  const q = secretQuestion('DS-9', secretsIn(wt, { added: `+${key}` }));
+  t('the park names where, never the value', `${q.includes('the patch holds what looks like a key (ghp_)')} ${q.includes(key)}`, 'true false');
+  t('an empty patch\'s park withholds a final message holding a key', emptyQuestion('DS-9', `see ${key}`).includes('(withheld: it holds what looks like a key)'), true);
 }
 
 // ---- AC4: the subscription by number and plan ------------------------------------------------------
@@ -121,7 +152,9 @@ function steps(tickets, s = {}, answers = {}) {
   t('AC1 the PR-link comment names the subscription', post?.body, `PR #12, opened by the desk supervisor from a patch coded by Codex subscription #4 (plan: pro): https://github.com/acme/web/pull/12 ${codexMark('DS-9')}`);
   t('AC1 with §4 Review state none, the ticket moves to the in-progress state', a.find((x) => x.type === 'transition')?.id, '21');
   t('AC1 already in progress, it is not moved', steps({ 'DS-9': codex }, {}, { status: 'In Progress' }).some((x) => x.type === 'transition'), false);
-  t('AC1 with a Review state, it moves there, as a Claude worker\'s Stage 8 does', steps({ 'DS-9': codex }, { review: 'In Review' }).find((x) => x.type === 'transition')?.id, '31');
+  t('AC1 with a Review state, it moves to in progress and then there, as a Claude worker\'s Stages 2 and 8 do', steps({ 'DS-9': codex }, { review: 'In Review' }).filter((x) => x.type === 'transition').map((x) => x.id).join(' '), '21 31');
+  t('AC1 already in progress, it moves on to the Review state only', steps({ 'DS-9': codex }, { review: 'In Review' }, { status: 'In Progress' }).filter((x) => x.type === 'transition').map((x) => x.id).join(' '), '31');
+  t('the comment names an unnumbered subscription as the PR does', steps({ 'DS-9': { ...codex, codex_built: { plan: 'pro', subscription: 'cx1' } } }).find((x) => x.type === 'post-once')?.body.includes(`coded by ${codedBy({ plan: 'pro', subscription: 'cx1' })}:`), true);
   const cloud = steps({ 'DS-8': { key: 'DS-8', tracker_steps: 'due', result: { pr: 11 } } });
   t('a cloud PR keeps its own comment and makes no move with Review state none', `${cloud.find((x) => x.type === 'post-once')?.mark === cloudMark('DS-8')} ${cloud.some((x) => x.type === 'transition')}`, 'true false');
 }

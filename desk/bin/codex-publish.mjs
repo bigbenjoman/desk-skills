@@ -6,29 +6,44 @@
 // The check refuses a path a Claude worker's settings deny it (worker-settings.mjs): the worktree's git
 // metadata and its `.claude/` folder (the harness write-protects it), a product env file (its dotenv
 // names, env-secrets.mjs, and §4 Env files), and anything outside the worktree, which a patch can only
-// reach by a link: desk state, credentials and another ticket's worktree are all outside it.
+// reach by a link: desk state, credentials and another ticket's worktree are all outside it. It also
+// refuses the code the supervisor itself runs, outside the sandbox, on the commit and push: the repo's
+// git hooks and its pre-push checks. And since the sandbox limits writes, not reads, nothing is
+// published whose added lines or final message hold what looks like a key (secretsIn).
 import { execFileSync } from 'node:child_process';
-import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { envFileRels } from './desk-lines.mjs';
-import { isEnvFileName } from './env-secrets.mjs';
+import { isEnvFileName, isSecret, keyPrefixesIn } from './env-secrets.mjs';
 
 const gitOut = (wt, ...a) => execFileSync('git', ['-C', wt, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 
 // Every path the patch changes, added, deleted or untracked, relative to the worktree (a rename as its
 // two sides). Ignored files are not part of it: a commit never takes them.
-export function patchPaths(wt, read = () => gitOut(wt, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames')) {
-  return read().split('\0').filter(Boolean).map((e) => e.slice(3)).filter(Boolean);
+export function patchPaths(wt) {
+  return gitOut(wt, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames')
+    .split('\0').filter(Boolean).map((e) => e.slice(3)).filter(Boolean);
+}
+
+// The folders of code the supervisor runs on the commit and push: the hooks folders desk-setup and
+// husky use, the worktree's own core.hooksPath where it is inside the worktree, and scripts/desk.
+function runsOutside(wt) {
+  let hooks = null;
+  try { hooks = gitOut(wt, 'config', '--get', 'core.hooksPath').trim(); } catch { /* unset */ }
+  const own = hooks ? relative(resolve(wt), resolve(wt, hooks)) : null;
+  return ['.githooks', '.husky', 'scripts/desk', ...(own && !own.startsWith('..') && !own.startsWith(sep) ? [own.split(sep).join('/')] : [])];
 }
 
 const inside = (root, p) => p === root || p.startsWith(`${root}${sep}`);
 const real = (p) => { try { return realpathSync(p); } catch { return null; } };
 
 // Why path `rel` of the patch in `wt` is one a Claude worker could not have written, or null.
-export function deniedWhy(wt, rel, { envFiles = [] } = {}) {
+export function deniedWhy(wt, rel, { envFiles = [], outside = runsOutside(wt) } = {}) {
   const parts = rel.split('/');
   if (parts[0] === '.git') return "the worktree's git metadata";
   if (parts[0] === '.claude') return "the worktree's .claude/ folder, which a worker may not write";
+  const ran = outside.find((d) => rel === d || rel.startsWith(`${d}/`));
+  if (ran) return `the repo's git hooks or pre-push checks (${ran}/), which the supervisor runs outside the Codex sandbox`;
   if (isEnvFileName(basename(rel)) || envFileRels(envFiles).includes(rel)) return 'an env file, which a worker may not read or write';
   const root = real(wt) ?? resolve(wt);
   const abs = join(wt, rel);
@@ -43,10 +58,44 @@ export function deniedWhy(wt, rel, { envFiles = [] } = {}) {
 }
 
 // The check: -> { kind: 'empty' } | { kind: 'denied', denied: [{ path, why }] } | { kind: 'ok', paths }
-export function checkPatch(wt, { envFiles = [], paths = patchPaths(wt) } = {}) {
+export function checkPatch(wt, { envFiles = [] } = {}) {
+  const paths = patchPaths(wt);
   if (!paths.length) return { kind: 'empty' };
-  const denied = paths.map((path) => ({ path, why: deniedWhy(wt, path, { envFiles }) })).filter((d) => d.why);
+  const outside = runsOutside(wt);
+  const denied = paths.map((path) => ({ path, why: deniedWhy(wt, path, { envFiles, outside }) })).filter((d) => d.why);
   return denied.length ? { kind: 'denied', denied } : { kind: 'ok', paths };
+}
+
+// The values of the worktree's env files a key could be copied from: each one isSecret names, 8
+// characters or more.
+function envValues(wt, envFiles) {
+  let root = [];
+  try { root = readdirSync(wt).filter(isEnvFileName); } catch { /* none */ }
+  const out = [];
+  for (const rel of new Set([...root, ...envFileRels(envFiles)])) {
+    let text = '';
+    try { text = readFileSync(join(wt, rel), 'utf8'); } catch { continue; }
+    for (const line of text.split('\n')) {
+      const m = /^\s*(?:export\s+)?([A-Za-z_][\w.-]*)\s*=\s*(.*)$/.exec(line);
+      const v = m?.[2].trim().replace(/^(["'])(.*)\1$/, '$2');
+      if (v && v.length >= 8 && isSecret(m[1], v)) out.push(v);
+    }
+  }
+  return out;
+}
+
+// What looks like a key in the patch's added lines or codex's final message: a provider's key shape
+// (keyPrefixesIn) or a value of one of the worktree's env files. Never the value itself.
+//   -> [{ where, what }]
+export function secretsIn(wt, { envFiles = [], added = '', final = '' } = {}) {
+  const values = envValues(wt, envFiles);
+  const hits = [];
+  for (const [where, text] of [['the patch', added], ["codex's final message", final]]) {
+    const kinds = keyPrefixesIn(text);
+    if (values.some((v) => text.includes(v))) kinds.push('a value from an env file');
+    if (kinds.length) hits.push({ where, what: kinds.join(', ') });
+  }
+  return hits;
 }
 
 // The subscription that coded it, by number and plan: "Codex subscription #4 (plan: pro)".
@@ -65,9 +114,11 @@ export function titleFrom(key, text) {
   return `${type}: ${key} ${summary || 'Codex build'}`.trim().slice(0, 200);
 }
 
-// The commit message: the PR's title, and the subscription that coded it.
-export const commitMessage = (title, rec) => `${title}\n\nCoded by ${codedBy(rec)} with codex exec; checked, committed and pushed by the desk supervisor.\n`;
-export const fixCommitMessage = (key, pr, rec) => `fix: ${key} review fix-up on PR #${pr}\n\nCoded by ${codedBy(rec)} with codex exec; checked, committed and pushed by the desk supervisor.\n`;
+// The commit message: the PR's title, and the subscription that coded it. SUPERVISOR_MARK in it tells a
+// commit the supervisor made from a patch (pass.mjs madeCommit).
+export const SUPERVISOR_MARK = 'checked, committed and pushed by the desk supervisor';
+export const commitMessage = (title, rec) => `${title}\n\nCoded by ${codedBy(rec)} with codex exec; ${SUPERVISOR_MARK}.\n`;
+export const fixCommitMessage = (key, pr, rec) => `fix: ${key} review fix-up on PR #${pr}\n\nCoded by ${codedBy(rec)} with codex exec; ${SUPERVISOR_MARK}.\n`;
 
 // The draft PR's body (§5 PR body: intro, Changes, Testing), from codex's final message.
 export function prBody({ key, rec, final, paths }) {
@@ -88,6 +139,8 @@ const NOT_REACHED = 'Not reached: the commit, push, PR, review and Jira steps';
 const firstLines = (text, max = 600) => { const s = String(text ?? '').trim().replace(/\s+/g, ' '); return s.length > max ? `${s.slice(0, max)}…` : s; };
 
 // The park questions the check and the publish end in.
-export const emptyQuestion = (key, final) => `${key}: its Codex worker finished with no changes, so nothing was committed or pushed. Codex's final message: ${firstLines(final) || '(none)'}. ${NOT_REACHED}`;
+const shown = (final) => (keyPrefixesIn(final).length ? '(withheld: it holds what looks like a key)' : firstLines(final) || '(none)');
+export const emptyQuestion = (key, final) => `${key}: its Codex worker finished with no changes, so nothing was committed or pushed. Codex's final message: ${shown(final)}. ${NOT_REACHED}`;
+export const secretQuestion = (key, hits) => `${key}: its Codex patch was not published, as ${hits.map((h) => `${h.where} holds what looks like a key (${h.what})`).join(' and ')}, so nothing was committed or pushed: check the worktree by hand. ${NOT_REACHED}`;
 export const deniedQuestion = (key, denied) => `${key}: its Codex patch touches ${denied.length === 1 ? 'a path' : 'paths'} a worker may not write, so nothing was committed or pushed: ${denied.map((d) => `${d.path} (${d.why})`).join('; ')}. ${NOT_REACHED}`;
 export const prePushQuestion = (key, cmd, sha) => `${key}: its Codex patch is committed at ${String(sha).slice(0, 12)}, but the repo's pre-push check \`${cmd}\` failed, so nothing was pushed. Not reached: the push, PR, review and Jira steps`;

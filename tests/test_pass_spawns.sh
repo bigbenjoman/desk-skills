@@ -1532,8 +1532,11 @@ codex_park() { # <key> [<change>...]: a worktree on fix/<key> with the changes u
 codex_park C-1 src/c.txt
 codex_park C-2 src/c.txt .env
 codex_park C-3
-codex_park C-4 src/c.txt scripts/desk/pre-push.sh
+codex_park C-4 src/c.txt
+# C-4's branch carries the repo's own failing pre-push script: a patch may not change it (it runs outside the sandbox).
+mkdir -p "$T/wt/C-4/scripts/desk"
 printf '#!/bin/sh\necho "pre-push: FAIL  pnpm typecheck (1s, exit 2)" >&2\nexit 1\n' > "$T/wt/C-4/scripts/desk/pre-push.sh"
+git -C "$T/wt/C-4" add scripts/desk/pre-push.sh; git -C "$T/wt/C-4" -c user.name=t -c user.email=t@example.test commit -q -m "the repo's pre-push script"
 cp "$T/stub/gh" "$T/stub/gh.rc"
 cat > "$T/stub/gh" <<EOF
 #!/bin/sh

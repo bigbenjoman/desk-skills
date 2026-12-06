@@ -23,6 +23,7 @@
 //   { type: 'transitions', key }             → { ok, list: [{ id, to }], out }
 //   { type: 'transition', key, id }          → { ok, out }
 import { set, say, waitOn, sameState as same } from './shared.mjs';
+import { codedBy } from '../codex-publish.mjs';
 import { isNone } from '../desk-env.mjs';
 import { moveToReview } from './review-move.mjs';
 
@@ -31,15 +32,16 @@ export const codexMark = (key) => `(${key}/desk-autopilot codex PR)`;
 
 // Whose PR it is (`tracker_by`): a cloud session's, or one the pass published from a Codex worker's patch
 // (pass.mjs publishCodexPatch), which named the subscription that coded it (`codex_built`). A Codex
-// ticket was never moved by a worker, so with §4 Review state unset it moves to §4 In-progress state,
-// where a Claude worker's Stage 2 leaves it.
+// ticket was never moved by a worker, so it moves to §4 In-progress state, where a Claude worker's Stage
+// 2 leaves it, and then on to §4 Review state where that is set, as its Stage 8 does.
+//   -> { what, mark, targets: the states it moves through in order, opened }
 function flavour(t, s) {
+  const given = (x) => !!x && !isNone(x);
   if (t.tracker_by === 'codex') {
-    const c = t.codex_built ?? {};
-    return { what: 'Codex PR', mark: codexMark(t.key), target: s.review && !isNone(s.review) ? s.review : s.inProgress,
-      opened: `opened by the desk supervisor from a patch coded by Codex subscription ${c.n != null ? `#${c.n}` : '(unnumbered)'} (plan: ${c.plan || 'not recorded'})` };
+    return { what: 'Codex PR', mark: codexMark(t.key), targets: [s.inProgress, s.review].filter(given),
+      opened: `opened by the desk supervisor from a patch coded by ${codedBy(t.codex_built)}` };
   }
-  return { what: 'cloud PR', mark: cloudMark(t.key), target: s.review, opened: 'opened by a cloud session' };
+  return { what: 'cloud PR', mark: cloudMark(t.key), targets: [s.review].filter(given), opened: 'opened by a cloud session' };
 }
 
 export function* decideTrackerSteps(s) {
@@ -47,7 +49,7 @@ export function* decideTrackerSteps(s) {
     if (t.tracker_steps !== 'due') continue;
     const pr = t.result?.pr;
     const f = flavour(t, s);
-    if (s.dry) { yield say(t.key, 'advanced', `${t.key} tracker steps (dry run): would comment ${f.what} #${pr} and move it to ${f.target || '§4 Review state'}`); continue; }
+    if (s.dry) { yield say(t.key, 'advanced', `${t.key} tracker steps (dry run): would comment ${f.what} #${pr} and move it to ${f.targets.join(', then ') || '§4 Review state'}`); continue; }
     if (!s.tracker.has(t.key) || pr == null) { yield set(t.key, 'tracker_steps=none'); continue; }
     const body = `PR #${pr}, ${f.opened}: https://github.com/${s.repo}/pull/${pr} ${f.mark}`;
     const did = []; const asks = []; let failed = null;
@@ -57,14 +59,16 @@ export function* decideTrackerSteps(s) {
       if (!r?.ok) failed = r?.read === false ? `its comments could not be read (${r?.out})` : `the PR-link comment was refused (${r?.out})`;
       else if (r.posted) did.push(`commented the link to PR #${pr}`);
     }
-    if (!failed && f.target && !isNone(f.target)) {
-      // With the row not yes the move is the person's whatever the status, so it is not read first.
+    // With the row not yes the move is the person's whatever the status, so it is not read first, and
+    // only the last state is put to them. Each move reads the status again; one that cannot be made
+    // stops the rest.
+    for (const target of s.move === 'yes' ? f.targets : f.targets.slice(-1)) {
+      if (failed) break;
       const st = s.move === 'yes' ? yield { type: 'status', key: t.key } : { ok: true, status: null };
-      if (!st?.ok || (s.move === 'yes' && !st.status)) failed = `its status could not be read (${st?.out})`;
-      else if (s.move !== 'yes' || (!same(st.status, f.target) && !same(st.status, s.done) && !(s.review && same(st.status, s.review)))) {
-        const m = yield* moveToReview({ key: t.key, from: st.status, review: f.target, move: s.move, moveRow: s.moveRow });
-        if (m.did) did.push(m.did); else if (m.ask) asks.push(m.ask); else if (m.failed) failed = m.failed;
-      }
+      if (!st?.ok || (s.move === 'yes' && !st.status)) { failed = `its status could not be read (${st?.out})`; break; }
+      if (s.move === 'yes' && (same(st.status, target) || same(st.status, s.done) || (s.review && same(st.status, s.review)))) continue;
+      const m = yield* moveToReview({ key: t.key, from: st.status, review: target, move: s.move, moveRow: s.moveRow });
+      if (m.did) did.push(m.did); else if (m.ask) { asks.push(m.ask); break; } else if (m.failed) failed = m.failed;
     }
     if (failed) { yield say(t.key, 'failed', `${t.key}: ${f.what} #${pr}'s tracker steps not all made, ${failed}: tried again next pass`); continue; }
     yield set(t.key, `tracker_steps=${s.now}`);
