@@ -5,13 +5,15 @@
 // cause are answered as a group, one record per checked member in turn; drop takes an inline confirm. A
 // park holding a Jira or GitHub write is approved as written (answer.mjs --approve through the answer
 // route), and a grant for a whole batch (a base push's approve, merging every green PR) goes only once the
-// repo's name is typed.
+// repo's name is typed. A lever item (from the last Levers build) is answered with levers decide and
+// undone with levers undo, through desk-ui's levers route (lever-decision.jsx).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidth, waited } from './frame.jsx';
 import { Button, clock, Command, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
 import { StartPanel, startsOn } from './conversations.jsx';
+import { decideCommand, LeverDetail } from './lever-decision.jsx';
 
 export const KIND_TIPS = {
   parked: 'A worker stopped to ask you something.',
@@ -1179,6 +1181,35 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     }
     setGroupRun((g) => ({ ...g, phase: 'over', at: new Date().toISOString() }));
   };
+  // A lever item's answer: levers decide in each repo the option names, one after another, each with its
+  // own result. It is recorded once the item's own repo's run is; until then the item stays.
+  const leverRun = async (repo, body) => {
+    const slug = repoOf(snapshot, repo)?.slug;
+    if (!slug) return { phase: 'failed', out: '', message: `Desk can't find ${repo} among its repos, so it can't run this.` };
+    try {
+      return await resultOf(await get(`/api/repos/${encodeURIComponent(slug)}/levers`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
+    } catch { return { phase: 'failed', out: '', message: "Desk couldn't reach its server, so nothing ran. Try again once it's back." }; }
+  };
+  const decideLever = async (item, option) => {
+    if (results[item.id]?.phase === 'busy') return;
+    const next = nextOf(item.id);
+    const runs = [];
+    setResults((r) => ({ ...r, [item.id]: { phase: 'busy', item, option, runs } }));
+    for (const repo of option.repos) {
+      const res = await leverRun(repo, { op: 'decide', lever: item.lever, choice: option.choice });
+      runs.push({ repo, command: decideCommand(repo, item.lever, option.choice), ...res });
+      setResults((r) => ({ ...r, [item.id]: { ...r[item.id], runs: [...runs] } }));
+    }
+    const own = runs.find((x) => x.repo === item.repo);
+    setResults((r) => ({ ...r, [item.id]: { ...r[item.id], phase: own?.phase === 'done' ? 'done' : 'failed', at: new Date().toISOString(), next } }));
+  };
+  const undoLever = async (item) => {
+    const command = `levers undo ${item.repo} ${item.lever}`;
+    setResults((r) => ({ ...r, [item.id]: { ...r[item.id], undo: { phase: 'busy', command } } }));
+    const res = await leverRun(item.repo, { op: 'undo', lever: item.lever });
+    setResults((r) => ({ ...r, [item.id]: { ...r[item.id], ...(res.phase === 'done' ? { phase: 'undone' } : {}), undo: { command, ...res } } }));
+  };
   // e: put the open item off at once, with 10 s to take it back.
   const putOff = async (item) => {
     const o = item.actions.find((a) => a.action === 'not-now');
@@ -1360,6 +1391,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
             {!data ? <DetailSkeleton />
               : groupCause && (groupRunOf || groupMembers.length) ? <GroupDetail key={sel} cause={groupCause} members={groupMembers} snapshot={snapshot} compact={compact}
                 run={groupRunOf} apply={applyGroup} />
+              : current?.kind === 'lever' && current.choices ? <LeverDetail key={current.id} item={current} result={results[current.id] ?? null}
+                decide={decideLever} undo={undoLever} go={go} />
               : current ? <Detail key={current.id} item={current} snapshot={snapshot} compact={compact} step={step}
                 result={results[current.id] ?? null} record={record} approve={approve} grant={grant} grants={data.grants}
                 greens={items.filter((i) => i.batch === current.batch && i.cause === current.cause && current.cause != null).length}

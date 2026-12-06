@@ -14,6 +14,20 @@ import { localDay } from './desk-env.mjs';
 import { addDays, keyMs } from './day-keys.mjs';
 import { ROWS, norm } from './config-schema.mjs';
 import { changeBytes, changeWhat, claudeTitle, entryRepos } from './levers-page.mjs';
+import { KEPT_STATES } from './lever-registry.mjs';
+import { STATE_KINDS } from './lever-log.mjs';
+
+// The lever changes `levers undo <repo> <lever>` reverses: each lever's latest state change in a repo,
+// where that is desk's keep or Ben's own call. -> the set of those changes
+function undoable(all) {
+  const latest = new Map();
+  for (const e of all) {
+    if (!STATE_KINDS.includes(e.kind) || e.to == null || !e.lever || e.repo === '*' || (e.levers ?? []).length > 1) continue;
+    const k = `${e.repo}\t${e.lever}`;
+    if (!latest.has(k) || Date.parse(latest.get(k).at) < Date.parse(e.at)) latest.set(k, e);
+  }
+  return new Set([...latest.values()].filter((e) => e.kind === 'override' || (e.kind === 'transition' && KEPT_STATES.includes(e.to))));
+}
 
 const VERSION = 1;
 const PAGE_DAYS = 7;
@@ -165,6 +179,7 @@ export function changesSlices(view, { now = Date.now() } = {}) {
   const log = view.panels?.change_log ?? {};
   const levers = view.panels?.changes ?? {};
   const fromLog = log.entries ?? [];
+  const undo = undoable(levers.all ?? []);
   const entries = [
     ...fromLog.filter((e) => e.kind === 'pr').map((e) => ({
       id: idOf(e, e.pr ?? e.sha), kind: 'pr', at: e.at, day: e.day, repo: e.repo,
@@ -183,6 +198,7 @@ export function changesSlices(view, { now = Date.now() } = {}) {
           id: idOf(x, `${e.kind}|${e.lever ?? (e.levers ?? []).join(',')}|${j(e.to)}`), ...x, day: localDay(Date.parse(e.at), tz), title: changeWhat(e),
           note: noteOf(e), change: e.kind, lever: e.lever ?? null, levers: e.levers ?? (e.lever ? [e.lever] : []), from: e.from ?? null, to: e.to ?? null,
           ticket: e.ticket ?? null, eval_id: e.eval_id ?? null, before: null, after: null, why: { figures: 'a lever change is measured on its lever’s page' },
+          ...(undo.has(e) ? { undo: true } : {}),
         };
       }),
   ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || (a.id < b.id ? -1 : 1));
