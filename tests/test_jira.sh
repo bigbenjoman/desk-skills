@@ -296,6 +296,15 @@ both() { local d="$1" one two; shift
 for d in "$A" "$C" "$P" "$T/repos/n" "$T/repos/unset" "$T/state"; do
   check "DS-933 AC2 where in ${d##*/} reads as the separate reads do" 'both "$d" where && both "$d" where --dir'
 done
+# A rollback can make current a release from before desk-env-cli.mjs, without rewriting the
+# desk-jira copied to ~/.local/bin; it then reads through desk-env.mjs, the command line there.
+mkdir -p "$T/oldrel"; ln -s "$SRC/desk/bin/desk-env.mjs" "$T/oldrel/desk-env.mjs"
+oldrel() { local d="$1" one two; shift
+  one=$(cd "$d" && "$J" "$@" 2>&1; echo "rc=$?"); two=$(cd "$d" && DESK_ENV_MJS="$T/oldrel/desk-env.mjs" "$J" "$@" 2>&1; echo "rc=$?")
+  [ "$one" = "$two" ] || { printf '  this release:\n%s\n  only desk-env.mjs:\n%s\n' "$one" "$two"; return 1; }; }
+check "DS-1305: with only desk-env.mjs in the release, where reads the repo's config as before" 'oldrel "$P" where && oldrel "$C" where'
+n0=$(creates)
+check "DS-1305:  … and a create its field rules refuse is refused the same way" 'oldrel "$P" create bug s body.md customfield_10207=P0 --no-lint && [ "$(creates)" -eq "$n0" ]'
 for ty in Story BUG task Epic ÉVOLUTION; do
   n0=$(creates)
   check "DS-933 AC2 create $ty in a repo of mixed rules is refused as the separate reads refuse it" 'both "$P" create "$ty" s body.md customfield_10207=P0 --no-lint && [ "$(creates)" -eq "$n0" ]'

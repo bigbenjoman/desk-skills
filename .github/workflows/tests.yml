@@ -226,7 +226,7 @@ jobs:
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bash32 != '' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 40 # held to 40 with every full-scope job (tests/test_ci_shards.mjs); its slowest shard takes about 15 minutes
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.bash32) }}
