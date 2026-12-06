@@ -979,7 +979,8 @@ describe('items that answer differently', () => {
       'browser-signin': ['done', 'not-now'], 'upload-page': ['done', 'not-now'], 'lease-trial': ['done', 'not-now'], ask: ['Plan2', 'A', 'done', 'not-now'],
       proposal: ['promote', 'reject', 'not-now'], 'ci-red': ['done', 'not-now'], ticketless: ['done', 'not-now'], 'cloud-archive': ['done', 'not-now'], stalled: ['done', 'not-now'],
       'subscription-off': ['done', 'not-now'], 'base-sync': ['done', 'not-now'], 'base-fix-start': ['done', 'not-now'], 'login-trust': ['done', 'not-now'],
-      'person-use-hold': ['done', 'not-now'], promote: ['go', 'not-now'], 'promotion-refused': ['done', 'not-now'], 'approve-batch': ['approve'] };
+      'person-use-hold': ['done', 'not-now'], promote: ['go', 'not-now'], 'promotion-refused': ['done', 'not-now'],
+      'approve-batch': ['approve'] };
     // Every kind needs-you.mjs sets, as a literal or through its named constant, has a fixture here.
     // Vitest runs in desk/ui, and jsdom's import.meta.url is not a file URL.
     const src = readFileSync(`${process.cwd()}/../bin/needs-you.mjs`, 'utf8');
