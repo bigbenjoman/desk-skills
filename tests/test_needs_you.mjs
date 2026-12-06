@@ -898,6 +898,17 @@ t('#1434 a review gap whose pick is not to accept it goes to the decider as befo
   const gq = { tickets: { 'G-3': { park: { gate: { mode: 'on', asked: false, why: 'w' } } }, 'G-4': { park: { gate: { mode: 'on', asked: true, why: 'w', cls: 'production-deploy' } } } } };
   const gates = (mode) => D0.deciderItems(gv, gq, null, { askGate: mode }).map((i) => i.gate?.asked ?? null);
   t('DS-1168 the decider carries a park\'s route only while it stands at the mode now', JSON.stringify([gates('on'), gates('shadow')]), JSON.stringify([[false, true], [null, true]]));
+  // An asked park waiting on a host action or live read: no pass runs it, so once answered it goes to the
+  // session, never to the waits a pass settles.
+  const { saveAnswer } = await import('../desk/bin/briefing.mjs');
+  const GS = join(T, 'ds1168-gate-state');
+  mkdirSync(GS, { recursive: true });
+  const since = '2026-12-06T10:00:00.000Z';
+  const hostItem = (ticket) => ({ kind: 'parked', lane: 'A', ticket, text: 'host action gateway-broker {"model": "m"}', since, clears: JSON.stringify({ kind: 'host-action', handler: 'gateway-broker', head: 'abc' }), gate: { mode: 'on', asked: true, why: 'ac-change is asked' } });
+  saveAnswer(GS, 'G-6', 'yes, run it', '2026-12-06T11:00:00.000Z');
+  const hosts = presort([hostItem('G-5'), hostItem('G-6')], GS);
+  t('DS-1168 an asked host-action park goes to the person until answered, then to the session, never to the waits',
+    `${hosts.hand.map((h) => h.item.ticket)} ${hosts.ask.map((i) => i.ticket)} ${hosts.waits.length}`, 'G-5 G-6 0');
 }
 t('DS-322 AC2 a stopped worker whose park names lane C offers open, not requeue (DS-556: asking to leave the queue, it recommends drop)', `${kappa['K-4']?.kind} ${offers('K-4')} ${kappa['K-4']?.actions[1][2]}`, `stopped drop,open,not-now ${SESSION_REASON}`);
 t('DS-556 AC3 a stopped worker whose park says it has no worker work, in no lane C, recommends drop over requeue', `${kappa['K-9']?.kind} ${firstOf('K-9')} ${offers('K-9')} ${kappa['K-9']?.actions[1][2]}`,

@@ -34,7 +34,7 @@ import { saveAnswer } from './briefing.mjs';
 import { CLEARS_WHEN_FORMS, asksStep, describeCond, personClears, recorded, restating } from './clears-when.mjs';
 import { acceptCall, personsCall, recommendedOf } from './accept-gaps.mjs';
 import { takeableGap } from './fix-tries.mjs';
-import { needsSession, planPark, leftPark, personOnlyStep, LEFT_PREFIX, moveTargetsOf, targetsText, moveOffer, openUnknowns } from './batch-state.mjs';
+import { needsSession, passRuns, planPark, leftPark, personOnlyStep, LEFT_PREFIX, moveTargetsOf, targetsText, moveOffer, openUnknowns } from './batch-state.mjs';
 import { questionKey, readRegister, lookup } from './not-now.mjs';
 import { usageLimit } from './usage-limit.mjs';
 import { callLogin } from './call-login.mjs';
@@ -238,6 +238,10 @@ export function presort(items, state = null, { judgement = null, workerMay = nul
       hand.push({ item, why: `lane ${item.lane} park: never requeued for a headless worker, it goes to an interactive desk-ticket session` });
     } else if (item.kind === 'parked' && item.gate?.asked && !(state && item.since && answered(state, { ticket: item.ticket, at: item.since }))) {
       hand.push({ item, why: `the ask gate asks you, with no answer since it parked: ${short(String(item.gate.why ?? ''))}` });
+    } else if (item.kind === 'parked' && item.gate?.asked && item.clears && passRuns(JSON.parse(item.clears).kind)) {
+      // Answered (the branch above hands on one that is not): no pass runs the read or handler for a park
+      // the gate asks on (batch-state.mjs waitingOnRead), so none settles it. The session acts on the answer.
+      ask.push(item);
     } else if (item.kind === 'parked' && item.restate != null) {
       ask.push(item);
     } else if (item.kind === 'parked' && item.clears && personClears(JSON.parse(item.clears), item.text)) {
