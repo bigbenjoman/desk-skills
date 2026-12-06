@@ -1,21 +1,20 @@
 #!/usr/bin/env node
-// pr-states.mjs --repo <owner/name> [--page <n>] < PR list JSON -> the same list on stdout, each PR with
+// pr-states.mjs --repo <owner/name> < PR list JSON -> the same list on stdout, each PR with
 // the state fields a merge driver reuses a verdict on (merge-driver-lib.sh PR_STATE_FIELDS): headRefOid,
 // mergeStateStatus, reviewDecision, autoMergeRequest and statusCheckRollup, shaped as
 // `gh pr list --json` gives them.
 //
 // Why: `gh pr list --json ...,statusCheckRollup` reads every listed PR's checks in pages of 100, which
-// GitHub's GraphQL times out (HTTP 502/504 after about 11 seconds) on a repo with many open PRs, old
-// ones with long check histories above all: sophos-education/studia-web's 118 stopped every merge for
-// two days. A driver now lists every author's open PRs without their checks, which is cheap, keeps the
-// author's, and reads the checks of only those here, PAGE (default 20) PRs to a query by number.
+// GitHub's GraphQL times out (HTTP 502/504) once many PRs are open, old ones with long check histories
+// above all. So a driver lists every author's open PRs without their checks, keeps the author's, and
+// reads the checks of only those here, PAGE PRs to a query by number.
 //
 // A page GitHub answers with a server error or a timeout is split in two and each half asked once more.
 // A PR whose page still fails keeps the fields it was listed with and none of these: the driver's gate
 // then reads it afresh (merge-driver.sh pr_state reuses no verdict without a statusCheckRollup list).
-// Exit 0 when every page answered; otherwise the list is still printed, gh's last error line goes to
-// stderr, and the exit is 4 where gh was signed out (merge-driver-lib.sh signed_out), else 1. Input
-// that is not a JSON list is exit 2 with nothing printed.
+// A partial answer (gh exits 1 when GitHub's reply carries errors beside its data) keeps every PR it
+// does give. Exit 0 when every page answered; otherwise the list is still printed, gh's last error
+// line goes to stderr, and the exit is 1. Input that is not a JSON list is exit 2 with nothing printed.
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -45,30 +44,30 @@ export function stateOf(p) {
 // A failure worth a smaller page: a server error, a timeout or a dropped connection, never a refusal.
 const SPLITS = /HTTP 50[0-9]|timed? ?out|timeout|EOF|connection reset|stream error/i;
 
-// readStates(repo, numbers, { run, page }) -> { states: Map<n, state>, err: null | { line, rc } }.
+// readStates(repo, numbers, { run }) -> { states: Map<n, state>, err: null | gh's last error line }.
 // run(args) -> { status, stdout, stderr }, gh's.
-export function readStates(repo, numbers, { run = ghRun, page = PAGE } = {}) {
+export function readStates(repo, numbers, { run = ghRun } = {}) {
   const [owner, name] = String(repo).split('/');
   const states = new Map();
   let err = null;
   const ask = (nums, split) => {
     const r = run(['api', 'graphql', '-f', `query=${statesQuery(nums)}`, '-F', `owner=${owner}`, '-F', `name=${name}`]);
     let data = null;
-    if (r.status === 0) { try { data = JSON.parse(r.stdout)?.data?.repository ?? null; } catch { data = null; } }
-    if (!data) {
-      const line = String(r.stderr || r.stdout || '').trim().split('\n').filter(Boolean).pop() || `gh exited ${r.status}`;
-      if (split && nums.length > 1 && SPLITS.test(line)) {
+    try { data = JSON.parse(r.stdout)?.data?.repository ?? null; } catch { data = null; }
+    if (r.status !== 0 || !data) {
+      const line = String(r.stderr || '').trim().split('\n').filter(Boolean).pop() || `gh exited ${r.status}`;
+      if (!data && split && nums.length > 1 && SPLITS.test(line)) {
         const h = Math.ceil(nums.length / 2);
         ask(nums.slice(0, h), false); ask(nums.slice(h), false);
         return;
       }
-      err = { line, rc: r.status === 4 || /gh auth login|not logged in|HTTP 401|bad credentials/i.test(line) ? 4 : 1 };
-      return;
+      err = line;
+      if (!data) return;
     }
     // A PR GitHub gave no node for (null: gone, or a partial answer) keeps its listed fields.
     for (const n of nums) { const p = data[`p${Number(n)}`]; if (p) states.set(Number(n), stateOf(p)); }
   };
-  for (let i = 0; i < numbers.length; i += page) ask(numbers.slice(i, i + page), true);
+  for (let i = 0; i < numbers.length; i += PAGE) ask(numbers.slice(i, i + PAGE), true);
   return { states, err };
 }
 
@@ -84,16 +83,15 @@ export function withStates(list, repo, opts = {}) {
 function main(argv) {
   const at = (f) => { const i = argv.indexOf(f); return i >= 0 ? argv[i + 1] : undefined; };
   const repo = at('--repo');
-  const page = Number(at('--page') ?? process.env.MERGE_DRIVER_STATE_PAGE ?? PAGE);
-  if (!repo || !/^[^/\s]+\/[^/\s]+$/.test(repo) || !Number.isInteger(page) || page < 1) {
-    process.stderr.write('usage: pr-states.mjs --repo <owner/name> [--page <n>] < PR list JSON\n'); return 2;
+  if (!repo || !/^[^/\s]+\/[^/\s]+$/.test(repo)) {
+    process.stderr.write('usage: pr-states.mjs --repo <owner/name> < PR list JSON\n'); return 2;
   }
   let list;
   try { list = JSON.parse(readFileSync(0, 'utf8')); } catch { list = null; }
   if (!Array.isArray(list)) { process.stderr.write('pr-states: input is not a PR list\n'); return 2; }
-  const { list: out, err } = withStates(list, repo, { page });
+  const { list: out, err } = withStates(list, repo);
   process.stdout.write(JSON.stringify(out));
-  if (err) { process.stderr.write(`${err.line}\n`); return err.rc; }
+  if (err) { process.stderr.write(`${err}\n`); return 1; }
   return 0;
 }
 

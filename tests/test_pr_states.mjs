@@ -53,12 +53,18 @@ t('a page that times out is split in two and each half answers', [calls.map((c) 
 calls = [];
 r = P.withStates(list.slice(0, 20), 'acme/widgets', { run: fake((nums) => (nums.includes(3) ? 'HTTP 502: Bad Gateway' : null), calls) });
 t('a half that still fails keeps its PRs without state, and says gh\'s error', [calls.map((c) => c.length), r.err, r.list.filter((p) => p.statusCheckRollup).length, r.list.find((p) => p.number === 3).headRefOid],
-  [[20, 10, 10], { line: 'HTTP 502: Bad Gateway', rc: 1 }, 10, undefined]);
+  [[20, 10, 10], 'HTTP 502: Bad Gateway', 10, undefined]);
 calls = [];
 r = P.withStates(list.slice(0, 20), 'acme/widgets', { run: fake(() => 'GraphQL: API rate limit already exceeded for user ID 1.', calls) });
-t('a refusal for the rate limit is not split', [calls.length, r.err.line], [1, 'GraphQL: API rate limit already exceeded for user ID 1.']);
-r = P.withStates(list.slice(0, 2), 'acme/widgets', { run: fake(() => 'To get started with GitHub CLI, please run:  gh auth login') });
-t('a signed-out gh is exit 4', r.err.rc, 4);
+t('a refusal for the rate limit is not split', [calls.length, r.err], [1, 'GraphQL: API rate limit already exceeded for user ID 1.']);
+// gh exits 1 when GitHub's reply carries errors beside its data (an alias it could not resolve).
+const partial = (args) => {
+  const nums = numsOf(args);
+  return { status: 1, stderr: 'gh: Could not resolve to a PullRequest with the number of 2.',
+    stdout: JSON.stringify({ data: { repository: Object.fromEntries(nums.map((n) => [`p${n}`, n === 2 ? null : node(n)])) }, errors: [{ type: 'NOT_FOUND', path: ['repository', 'p2'] }] }) };
+};
+r = P.withStates(list.slice(0, 3), 'acme/widgets', { run: partial });
+t('a partial answer keeps every PR it gives, and says gh\'s error', [r.list.map((p) => Boolean(p.statusCheckRollup)), r.err], [[true, false, true], 'gh: Could not resolve to a PullRequest with the number of 2.']);
 
 // ---- the CLI -----------------------------------------------------------------------------------
 const T = scratch('pr-states-');

@@ -1149,7 +1149,7 @@ close_merged(){
   if [ "$CLOSE_PERM" != yes ]; then log "#$n $key left as it is: config §3 jira-close-own-merged is $CLOSE_PERM"; return 0; fi
   case "$DONE_STATE" in ''|TODO*|none) log "#$n $key not moved: config §4 Done state is not set — run /desk-setup"; return 0 ;; esac
   if ! open=$(PRS_BASE='' PRS_ANY=1 prs open "$key"); then
-    log "#$n $key not moved to $DONE_STATE: open PRs could not be listed ($(tail -1 "$GH_ERR" 2>/dev/null))"; return 0
+    log "#$n $key not moved to $DONE_STATE: open PRs could not be listed ($(gh_err_line "$GH_ERR"))"; return 0
   fi
   open=$(printf '%s\n' "$open" | awk -F'\t' -v n="$n" '$1 != "" && $1 != n { printf "%s#%s", s, $1; s = " " }')
   if [ -n "$open" ]; then log "#$n $key left as it is: $open still open on the key"; return 0; fi
@@ -1569,7 +1569,7 @@ note_repairs(){
   if [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then
     raw=$(jq -c --arg b "$BASE_BRANCH" '[.[] | select(.baseRefName == $b)]' "$MERGE_DRIVER_OPEN_PRS" 2>/dev/null) || return 0
   else
-    raw=$(open_prs "$REPO" "$BASE_BRANCH" "$AUTHOR" "$PR_LIST_LIMIT" number,baseRefName,author states) || return 0
+    raw=$(open_prs "$REPO" "$BASE_BRANCH" "$AUTHOR" "$PR_LIST_LIMIT" number,baseRefName,author,headRefOid,mergeStateStatus) || return 0
   fi
   while IFS="$TAB" read -r n sha ms; do
     [ -n "$n" ] || continue
@@ -2319,7 +2319,7 @@ while true; do
   if [ -n "$BASE_ONLY" ]; then list=""; rc=0; else list=$(PRS_RAW="$LIST_RAW" prs open); rc=$?; fi
   # Signed out, every later loop fails the same way, so the driver stops and says so: the supervisor
   # reads this line as the reason, rather than a driver that runs and never merges.
-  if [ "$rc" -eq 4 ]; then log "FAIL: gh is signed out ($(tail -1 "$GH_ERR" 2>/dev/null)) — nothing can merge until \`gh auth login\`; stopping"; exit 1; fi
+  if [ "$rc" -eq 4 ]; then log "FAIL: gh is signed out ($(gh_err_line "$GH_ERR")) — nothing can merge until \`gh auth login\`; stopping"; exit 1; fi
   [ "$rc" -eq 0 ] || { log "could not list PRs (gh: $(gh_err_line "$GH_ERR"))"; pause 120 1; continue; }
   [ ! -s "$GH_ERR.states" ] || log "could not read the checks of every listed PR (gh: $(gh_err_line "$GH_ERR.states")); each one unread is gated afresh"
   note_repairs </dev/null

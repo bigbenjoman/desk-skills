@@ -383,6 +383,8 @@ check "health: a list failing under 30 minutes is no item" '[ "$(hitem 2026-12-0
 h=$(hitem 2026-12-04T08:50:00Z)
 check "health: a list failing 30 minutes or more is one item naming the repo, the error and the count" 'echo "$h" | grep -q "^health:$SLUG:merge-list " && echo "$h" | grep -q "acme/widgets" && echo "$h" | grep -q "HTTP 504" && echo "$h" | grep -q "2 times in a row since 2026-12-04T08:14:00Z"'
 check "health: a record no driver has written in 15 minutes is no item" '[ "$(hitem 2026-12-04T09:10:00Z)" = none ]'
+# A record written within 15 minutes carries its run over a restart; an older one is a run that ended.
+jq --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.at = $at' "$LREC" > "$LREC.t" && mv "$LREC.t" "$LREC"
 # GitHub's rate limit spent: no narrower list would answer either, so none is tried.
 echo "GraphQL: API rate limit already exceeded for user ID 1." > "$T/gh.listbroken"
 sweep
@@ -390,6 +392,11 @@ check "a list refused for the rate limit tries no batch's own list and pauses 12
 rm -f "$T/gh.listbroken"
 sweep
 check "the first list that answers clears the record and says the run is over" '[ ! -e "$LREC" ] && echo "$out" | grep -q "the open PR list answered again, after 3 failure(s) in a row since 2026-12-04T08:14:00Z"'
+printf '{"repo":"acme/widgets","since":"2026-12-01T00:00:00Z","failures":9,"error":"old","at":"2026-12-01T00:30:00Z"}' > "$LREC"
+echo "HTTP 504: We couldn't respond to your request in time." > "$T/gh.listbroken"
+sweep; rm -f "$T/gh.listbroken"
+check "a record no driver has written in 15 minutes is dropped at start: one failure then is the first of a new run" 'echo "$out" | grep -q "could not list the open PRs (1 in a row since 20" && ! echo "$out" | grep -q "since 2026-12-01" && [ "$(jq -r .failures "$LREC")" = 1 ]'
+sweep
 # The checks read failing: the PRs are listed without them, said with gh's error, and gated afresh.
 touch "$T/gh.statesbroken"
 sweep

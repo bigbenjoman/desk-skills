@@ -164,10 +164,13 @@ say(){
 # never folded away by say(), and kept in the repo's <state>/merge-list-failing.json ({ repo, since,
 # failures, error, at }), which health.mjs (mergeListItem) tells the person once it has failed for
 # 30 minutes in a row. The first list that answers clears it.
-# A driver restarted mid-run (each new install restarts it) carries the run on from the record.
+# A driver restarted mid-run (each new install restarts it) carries the run on from the record, while
+# it was written in the last 15 minutes (health.mjs MERGE_LIST_STALE_MS); an older one is a run that
+# ended with a stopped driver, so it is dropped rather than counted on.
 LIST_RECORD="${R_STATE%/batches/*}/merge-list-failing.json"
-LIST_FAILS=$(jq -r '.failures // 0 | floor' "$LIST_RECORD" 2>/dev/null) || LIST_FAILS=0
+LIST_FAILS=$(jq -r 'select(now - (.at | fromdateiso8601) < 900) | .failures // 0 | floor' "$LIST_RECORD" 2>/dev/null) || LIST_FAILS=0
 case "$LIST_FAILS" in ''|*[!0-9]*) LIST_FAILS=0 ;; esac
+[ "$LIST_FAILS" -gt 0 ] || rm -f "$LIST_RECORD"
 LIST_SINCE=""; [ "$LIST_FAILS" -eq 0 ] || LIST_SINCE=$(jq -r '.since // empty' "$LIST_RECORD" 2>/dev/null)
 list_failed(){
   local now; now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -237,8 +240,8 @@ EOF_P
 
   # Every author's open PRs, the author's kept here: gh's --author is a GitHub search, refused while
   # searches are though ordinary reads still work. Listed without their checks, which is cheap however
-  # many PRs are open: asked with them, GitHub's GraphQL timed the list out (HTTP 502/504) on a repo of
-  # 118 open PRs, and no batch merged for two days. Then only the author's are read for their checks and
+  # many PRs are open: asked with them, GitHub's GraphQL times the list out (HTTP 502/504) once many PRs
+  # are open. Then only the author's are read for their checks and
   # review decision (pr-states.mjs, a few to a query), so a loop reuses an unchanged PR's verdict.
   shared="$OPEN_PRS"; kept_bases=""
   raw=$(gh pr list --repo "$R_REPO" --state open --limit "$LIST_LIMIT" \
