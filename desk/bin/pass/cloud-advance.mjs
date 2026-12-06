@@ -31,6 +31,7 @@ import {
   sendCloud,
   sessionIdle,
   staleDesk,
+  staleDeskId,
   stripAttribution,
   unfinishedMark,
 } from '../cloud-worker.mjs';
@@ -43,7 +44,7 @@ import {
 } from '../desk-q-eta.mjs';
 import { commentMarkers } from '../dispute-judge.mjs';
 import { ticketShotDir } from '../evidence.mjs';
-import { findingEntry } from '../findings-log.mjs';
+import { findingEntry, hasFinding } from '../findings-log.mjs';
 import {
   isBot,
   latestPerCheck,
@@ -288,9 +289,10 @@ export function fetchCloudShots(ctx, t, ref) {
 
 // The desk a cloud session ran, as its PR body names it (cloud-worker.mjs deskCommitOf): a desk finding
 // where it is older than the installed release, judged against the checkout that release was installed
-// from (installed.json `from`).
+// from (installed.json `from`). Reported once per installed release (staleDeskId), not once per PR: a
+// later PR on the same stale build, this pass or a later one, adds nothing.
 function cloudDesk(ctx, t, pr, body) {
-  const { report, deskFindings } = ctx;
+  const { report, deskFindings, state: STATE } = ctx;
   const reported = deskCommitOf(body);
   const installed = readInstalled();
   const older = (a, b) => {
@@ -300,8 +302,11 @@ function cloudDesk(ctx, t, pr, body) {
   };
   const finding = staleDesk({ key: t.key, pr, reported, installed: installed?.commit, older });
   if (!finding) return;
-  deskFindings.push(findingEntry({ finding, source: 'pass', ticket: t.key }));
-  report.advanced.push(`${t.key}: ${finding.what}: logged as a desk finding`);
+  const { release, ...fields } = finding;
+  const id = staleDeskId(release);
+  if (deskFindings.some((e) => e.id === id) || hasFinding(STATE, id)) return;
+  deskFindings.push(findingEntry({ finding: fields, source: 'pass', ticket: t.key, id }));
+  report.advanced.push(`${t.key}: ${finding.what}: logged as a desk finding, once for this release`);
 }
 
 // Cloud PR `pr` (its `view`) its session marked unfinished (`mark`): the ticket stays running at stage

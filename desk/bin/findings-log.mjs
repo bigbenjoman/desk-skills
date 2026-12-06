@@ -43,11 +43,15 @@ export function parseFinding(raw) {
   return { ok: true, finding: { what, evidence, fix } };
 }
 
-// A finding as its log entry. The id is its content and ticket, so one a pass reads again is not logged twice.
-export function findingEntry({ finding, source, ticket = null, at = new Date().toISOString() }) {
-  const id = createHash('sha256').update(JSON.stringify([ticket, finding.what, finding.evidence, finding.fix])).digest('hex').slice(0, 12);
+// A finding as its log entry. The id is its content and ticket, so one a pass reads again is not logged
+// twice; `id` replaces it where the finding is one of a kind whatever its evidence (cloud-worker.mjs staleDeskId).
+export function findingEntry({ finding, source, ticket = null, at = new Date().toISOString(), id: given = null }) {
+  const id = given ?? createHash('sha256').update(JSON.stringify([ticket, finding.what, finding.evidence, finding.fix])).digest('hex').slice(0, 12);
   return { id, at, source, ticket, ...finding };
 }
+
+// Whether the log at `dir` already holds the entry with id `id`.
+export const hasFinding = (dir, id) => readLines(findingsPath(dir)).some((e) => e.id === id);
 
 // Appends the entries the log does not already hold; returns those it appended.
 export function addFindings(entries, dir) {

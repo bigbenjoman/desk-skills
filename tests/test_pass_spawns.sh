@@ -580,7 +580,10 @@ git init -q "$T/deskrel"; git -C "$T/deskrel" commit -q --allow-empty -m one; gi
 REL_OLD=$(git -C "$T/deskrel" rev-parse --short=12 HEAD~1); REL_NEW=$(git -C "$T/deskrel" rev-parse HEAD)
 jq -cn --arg c "$REL_NEW" --arg f "$T/deskrel" '{ commit: $c, dirty: false, at: "2026-11-28T10:00:00Z", from: $f }' > "$DESK_HOME/installed.json"
 cloud_issue 904 94 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #904\n\n<!-- desk-commit: 0.0.0-%s -->' "$REL_OLD")"
-check "issue-1779 AC2 AC3 a cloud session on an older desk commit is logged as a desk finding from the pass" 'jq -e --arg o "$REL_OLD" "select(.ticket == \"issue-904\" and .source == \"pass\" and (.what | contains(\"ran desk \" + \$o + \", older than the installed release\")))" "$T/state-cl/findings.jsonl" >/dev/null && echo "$out" | grep -qF "issue-904: the cloud session for issue-904 ran desk $REL_OLD"'
+check "issue-1779 AC2 AC3 a cloud session on an older desk commit is logged as a desk finding from the pass" 'jq -e --arg o "$REL_OLD" --arg n "${REL_NEW:0:12}" "select(.ticket == \"issue-904\" and .source == \"pass\" and (.what | contains(\"older than the installed release \" + \$n)) and (.what | contains(\"ran desk \" + \$o)))" "$T/state-cl/findings.jsonl" >/dev/null && echo "$out" | grep -qF "issue-904: cloud sessions ran a desk older than the installed release ${REL_NEW:0:12} (first seen: the session for issue-904 ran desk $REL_OLD)"'
+# DS-1372 AC3: another cloud PR on a desk older than the same release adds no second finding and no second report.
+cloud_issue 907 97 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #907\n\n<!-- desk-commit: %s -->' "$REL_OLD")"
+check "DS-1372 AC3 a second stale cloud PR on the same release is not reported again" '[ "$(field issue-907 state)" = "\"done\"" ] && [ "$(grep -c "older than the installed release" "$T/state-cl/findings.jsonl")" = 1 ] && ! echo "$out" | grep -q "older than the installed release"'
 cloud_issue 905 95 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #905\n\n<!-- desk-commit: %s -->' "${REL_NEW:0:12}")"
 check "issue-1779 AC2 one on the installed release is no finding" '[ "$(field issue-905 state)" = "\"done\"" ] && ! grep -q "issue-905" "$T/state-cl/findings.jsonl"'
 cloud_issue 906 96 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #906\n\n<!-- desk-commit: none -->')"
