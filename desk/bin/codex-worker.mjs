@@ -35,7 +35,7 @@ import { CODEX_MODEL, SANDBOX_CONFIG, codexExec, codexVerdict, execArgs } from '
 import { codexReading } from './codex-usage.mjs';
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
 import { checkLogin, numbered, planOf, readSubscriptions, signInCommand, subTitle, withBenchGo } from './logins.mjs';
-import { titleFrom } from './codex-publish.mjs';
+import { WORKER_ENV_KEEP, titleFrom } from './codex-publish.mjs';
 import { ticketText } from './ticket-text.mjs';
 import { codexRanAt, sessionLog } from './codex-usage.mjs';
 import { mergeExit, processRows, runsFile, startOf, supersededBy } from './worker-stop.mjs';
@@ -45,12 +45,10 @@ export const CODEX_EFFORT = 'medium';
 export const RUN_TIMEOUT_S = 3 * 60 * 60;
 export const PREFLIGHT_TIMEOUT_S = 300;
 const PROGRESS_MS = 60_000;
-// The only variables a Codex worker inherits: none holds a key, and a test run still finds its tools.
-const KEEP = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_[A-Z_]+|TERM|TZ|TMPDIR|DESK_DEFAULT_BRANCH)$/;
-
-// The environment codex runs in: the allow-list above, on the subscription's folder, as a worker.
+// The environment codex runs in: the allow-list (codex-publish.mjs WORKER_ENV_KEEP: none holds a key,
+// and a test run still finds its tools), on the subscription's folder, as a worker.
 export function workerEnv(env, codexHome) {
-  const kept = Object.fromEntries(Object.entries(env).filter(([k, v]) => KEEP.test(k) && typeof v === 'string'));
+  const kept = Object.fromEntries(Object.entries(env).filter(([k, v]) => WORKER_ENV_KEEP.test(k) && typeof v === 'string'));
   return { ...kept, CODEX_HOME: codexHome, DESK_AUTOPILOT_WORKER: '1' };
 }
 

@@ -6,6 +6,7 @@ import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   checkPatch,
+  checksEnv,
   codedBy,
   commitMessage,
   deniedQuestion,
@@ -105,6 +106,15 @@ mkdirSync(other);
   t('... or an env file\'s value, as secretsIn finds', emptyQuestion('DS-9', 'pw is correct-horse-battery', { withheld: secretsIn(wt, { final: 'pw is correct-horse-battery' }).length > 0 }).includes('correct-horse'), false);
   writeFileSync(join(wt, '.env'), 'API_KEY="line-one-is-long-enough\nline-two-is-long-enough"\n');
   t('a value running over several lines is found by each of its lines', secretsIn(wt, { added: '+line-two-is-long-enough' })[0]?.what, 'a value from an env file');
+  writeFileSync(join(wt, '.env.test'), 'stripe.secret=plain-generic-value-1234\napi-token=another-plain-value-5678\n');
+  t('a value under a name with dots is found, as dotenv reads the name', secretsIn(wt, { added: '+x = plain-generic-value-1234' })[0]?.what, 'a value from an env file');
+  t('... and with hyphens', secretsIn(wt, { final: 'used another-plain-value-5678' })[0]?.what, 'a value from an env file');
+}
+
+// ---- the pre-push checks' environment ------------------------------------------------------------------
+{
+  const env = checksEnv({ PATH: '/bin', HOME: '/h', GH_TOKEN: 'tok', ANTHROPIC_API_KEY: 'x', AWS_SECRET_ACCESS_KEY: 'y', DESK_CONFIG: '/c.md', DESK_HOME: '/d', DESK_API_TOKEN: 'z', NPM_TOKEN: 'n' });
+  t('the checks get the worker\'s allow-list and desk\'s config paths, and no token', j(Object.keys(env).sort()), j(['DESK_AUTOPILOT_WORKER', 'DESK_CONFIG', 'DESK_HOME', 'GIT_TERMINAL_PROMPT', 'HOME', 'PATH']));
 }
 
 // ---- AC4: the subscription by number and plan ------------------------------------------------------

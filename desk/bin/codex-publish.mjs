@@ -8,17 +8,35 @@
 // names, env-secrets.mjs, and §4 Env files), and anything outside the worktree, which a patch can only
 // reach by a link: desk state, credentials and another ticket's worktree are all outside it. It also
 // refuses the code the supervisor itself runs, outside the sandbox, on the commit and push: the repo's
-// git hooks and its pre-push checks. That refusal reads paths as git names them; what stops a hook or
-// a changed script running whatever the path is pass.mjs: it commits and pushes with hooks off and
-// runs the default branch's pre-push script, never the worktree's. And since the sandbox limits
-// writes, not reads, nothing is published whose patch or final message holds what looks like a key
-// (secretsIn).
+// git hooks and its pre-push script. That refusal reads paths as git names them; what stops a hook or
+// a changed pre-push script running whatever the path is pass.mjs: it commits and pushes with hooks
+// off and runs the default branch's pre-push script, never the worktree's. The commands that script
+// runs (§4 Pre-push checks) do run code the patch can change (package scripts, tests) outside the
+// sandbox, so pass.mjs runs them in checksEnv: the worker's own allow-list, with no key or token in
+// it. And since the sandbox limits writes, not reads, nothing is published whose patch, file names or
+// final message hold what looks like a key (secretsIn).
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { envEntries } from './cloud-env.mjs';
 import { envFileRels } from './desk-lines.mjs';
 import { isEnvFileName, isSecret, keyPrefixesIn } from './env-secrets.mjs';
+
+// The only variables a Codex worker inherits (codex-worker.mjs workerEnv): none holds a key, and a test
+// run still finds its tools.
+export const WORKER_ENV_KEEP = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_[A-Z_]+|TERM|TZ|TMPDIR|DESK_DEFAULT_BRANCH)$/;
+
+// The DESK_ variables that place desk's config, state and locks, which the pre-push script's desk-env
+// and with-lock.sh read: paths and names, never a key.
+const CHECKS_DESK_KEEP = /^DESK_(HOME|CONFIG|CONFIG_FILE|CONFIG_ROOT|AUTOPILOT_STATE|QUEUE|BATCH|REPO_DIR|REPO_OVERRIDE|SKILLS_DIR|LOCK_DIR|MACHINE)$/;
+
+// The environment the supervisor runs a patch's pre-push checks in: the worker's allow-list, plus the
+// DESK_ variables above where none holds a key, marked as a worker's, and with git never prompting.
+export function checksEnv(env = process.env) {
+  const kept = Object.entries(env).filter(([k, v]) => typeof v === 'string'
+    && (WORKER_ENV_KEEP.test(k) || (CHECKS_DESK_KEEP.test(k) && !isSecret(k, v))));
+  return { ...Object.fromEntries(kept), DESK_AUTOPILOT_WORKER: '1', GIT_TERMINAL_PROMPT: '0' };
+}
 
 const gitOut = (wt, ...a) => execFileSync('git', ['-C', wt, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 
@@ -79,7 +97,7 @@ function envValues(wt, envFiles) {
   for (const rel of new Set([...root, ...envFileRels(envFiles)])) {
     let text = '';
     try { text = readFileSync(join(wt, rel), 'utf8'); } catch { continue; }
-    for (const { name, raw } of envEntries(text)) {
+    for (const { name, raw } of envEntries(text, { dotted: true })) {
       const v = raw.trim().replace(/^(["'`])([\s\S]*)\1$/, '$2');
       if (v.length < 8 || !isSecret(name, v)) continue;
       out.push(v, ...v.split('\n').map((l) => l.trim()).filter((l) => l.length >= 16 && l !== v));

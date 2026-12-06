@@ -1519,12 +1519,13 @@ check "DS-496 AC2 a 5xx on the pass's own push records the push as what clears t
 rm "$T/rc-503"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-496 AC2 and the next pass pushes it and requeues it for the steps its park named" '[ "$(git -C "$T/rc-origin.git" rev-parse refs/heads/fix/P-3)" = "$(git -C "$T/wt/P-3" rev-parse HEAD)" ] && [ "$(field P-3 state)" != "\"parked\"" ] && [ "$(field P-3 state)" != "\"done\"" ] && echo "$out" | grep -qF "P-3: \"git push origin fix/P-3 succeeds\" holds: requeued"'
 # ---- DS-1304: a Codex worker's patch, parked for the supervisor (codex-worker.mjs codex_patch), is checked
-# and published by the pass: C-1's is allowed, C-2's writes .env, C-3 changed nothing, C-4's pre-push fails.
+# and published by the pass: C-1's is allowed, C-2's writes .env, C-3 changed nothing, C-4's pre-push fails,
+# C-5 adds an empty file named like a key, C-6's pre-push is killed with no exit status.
 mkdir -p "$T/state-rc/parks"
 # The repo's pre-push script, on the default branch (the pass runs that copy, never the worktree's):
-# it fails C-4's branch only.
+# it fails C-4's branch, kills itself on C-6's, and records the token it was given on every other.
 mkdir -p "$T/rc-other/scripts/desk"
-printf '#!/bin/sh\n[ "$(git rev-parse --abbrev-ref HEAD)" = fix/C-4 ] || { echo "pre-push: checks passed in 0s"; exit 0; }\necho "pre-push: FAIL  pnpm typecheck (1s, exit 2)" >&2\nexit 1\n' > "$T/rc-other/scripts/desk/pre-push.sh"
+printf '#!/bin/sh\nb=$(git rev-parse --abbrev-ref HEAD)\n[ "$b" = fix/C-6 ] && kill -9 $$\n[ "$b" = fix/C-4 ] || { echo "$b ${GH_TOKEN:-unset}" >> "%s"; echo "pre-push: checks passed in 0s"; exit 0; }\necho "pre-push: FAIL  pnpm typecheck (1s, exit 2)" >&2\nexit 1\n' "$T/rc-prepush-env" > "$T/rc-other/scripts/desk/pre-push.sh"
 git -C "$T/rc-other" add scripts/desk/pre-push.sh; git -C "$T/rc-other" commit -q -m "the repo's pre-push script"; git -C "$T/rc-other" push -q origin HEAD:main 2>/dev/null
 git -C "$T/repo" fetch -q origin
 codex_park() { # <key> [<change>...]: a worktree on fix/<key> with the changes uncommitted, and its park
@@ -1539,6 +1540,8 @@ codex_park C-1 src/c.txt
 codex_park C-2 src/c.txt .env
 codex_park C-3
 codex_park C-4 src/c.txt
+codex_park C-5 src/c.txt; : > "$T/wt/C-5/gh""p_$(printf 'A1%.0s' $(seq 18))"
+codex_park C-6 src/c.txt
 cp "$T/stub/gh" "$T/stub/gh.rc"
 cat > "$T/stub/gh" <<EOF
 #!/bin/sh
@@ -1548,7 +1551,7 @@ case "\$*" in
 esac
 exit 0
 EOF
-out=$(node "$B/pass.mjs" 2>&1)
+out=$(GH_TOKEN=tok-the-checks-must-not-see node "$B/pass.mjs" 2>&1)
 check "DS-1304 AC1 an allowed Codex patch is committed on the ticket's branch and pushed" \
   '[ -z "$(git -C "$T/wt/C-1" status --porcelain)" ] && [ "$(git -C "$T/rc-origin.git" rev-parse refs/heads/fix/C-1)" = "$(git -C "$T/wt/C-1" rev-parse HEAD)" ] && [ "$(git -C "$T/wt/C-1" show --name-only --format= HEAD)" = src/c.txt ]'
 check "DS-1304 AC1 its draft PR is opened and the ticket recorded done on it, its tracker steps due" \
@@ -1561,9 +1564,14 @@ check "DS-1304 AC3 an empty patch pushes nothing and parks with the worker's fin
   '! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-3 >/dev/null && field C-3 park.question | grep -qF "its Codex worker finished with no changes, so nothing was committed or pushed. Codex'"'"'s final message: Changed . Ran its tests"'
 check "DS-1304 AC5 a failing pre-push check pushes nothing and parks naming the command" \
   '! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-4 >/dev/null && [ "$(field C-4 state)" = "\"parked\"" ] && field C-4 park.question | grep -qF "but the repo'"'"'s pre-push check \`pnpm typecheck\` failed, so nothing was pushed"'
+check "DS-1304 the pre-push checks run without the pass's tokens (checksEnv)" '[ "$(grep "^fix/C-1 " "$T/rc-prepush-env")" = "fix/C-1 unset" ]'
+check "DS-1304 an empty new file named like a key commits and pushes nothing, and parks" \
+  '[ "$(git -C "$T/wt/C-5" rev-parse HEAD)" = "$(git -C "$T/repo" rev-parse main)" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-5 >/dev/null && [ "$(field C-5 state)" = "\"parked\"" ] && field C-5 park.question | grep -qF "looks like a key (ghp_)"'
+check "DS-1304 a pre-push run killed with no exit status parks as failed, not deferred to the next pass" \
+  '! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-6 >/dev/null && [ "$(field C-6 state)" = "\"parked\"" ] && field C-6 park.question | grep -qF "killed with no exit status"'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1304 a second pass publishes nothing again" '[ "$(grep -c "^pr create.*fix/C-" "$T/rc-gh.log")" = 1 ] && [ "$(field C-2 state)" = "\"parked\"" ]'
-for k in 1 2 3 4; do q set "C-$k" state=done; done; mv "$T/stub/gh.rc" "$T/stub/gh"
+for k in 1 2 3 4 5 6; do q set "C-$k" state=done; done; mv "$T/stub/gh.rc" "$T/stub/gh"
 # #1532 AC4: the live red spell's repair, its worker failed with the fix committed and not pushed while main
 # is still red, has its branch pushed and its draft opened by the pass (pushRepairFix), not asked about.
 RK="base-red-main-20261126175511"; MS=$(git -C "$T/repo" rev-parse main)

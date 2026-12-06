@@ -291,6 +291,7 @@ import { codexFixUp } from './codex-attempt.mjs';
 import {
   SUPERVISOR_MARK,
   checkPatch,
+  checksEnv,
   codedBy,
   commitMessage,
   deniedQuestion,
@@ -1472,7 +1473,7 @@ const shOut = (cmd, args, { fresh, ...opts } = {}) => {
   const kept = beforeRun(cmd, args, fresh);
   if (kept !== undefined) return { ok: true, out: kept };
   try { const out = execGit(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim(); PR_READS.after(cmd, args, out); return { ok: true, out }; }
-  catch (e) { return { ok: false, code: e.status ?? null, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message, ...(e.unreached ? { unreached: true } : {}) }; }
+  catch (e) { return { ok: false, code: e.status ?? null, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message, ...(e.unreached ? { unreached: true } : {}), ...(e.code === 'ETIMEDOUT' ? { timedOut: true } : {}) }; }
 };
 // shOut's output, or a throw naming `what` and the last line it printed. Declared here, before the
 // first phase runs: a phase's handlers run as the module loads.
@@ -4068,10 +4069,13 @@ function publishCodexPatch(t) {
     const add = shOut('git', ['-C', wt, 'add', '-A']);
     if (add.ok) {
       // Every staged file as text, whatever .gitattributes says (--text, no textconv or external diff),
-      // its `+++ b/<path>` line included, so a key in a file's name or in a binary file is seen too.
+      // its `+++ b/<path>` line included, so a key in a binary file is seen too; and every staged file's
+      // name, as --name-only lists it, since a new empty file has no `+++` line at all.
       const diff = shOut('git', ['-C', wt, 'diff', '--cached', '--text', '--no-textconv', '--no-ext-diff', '--no-color', '--no-renames', '-U0'], { maxBuffer: 256 * 1024 * 1024 });
-      const added = diff.out.split('\n').filter((l) => l.startsWith('+')).join('\n');
-      const hits = diff.ok ? secretsIn(wt, { envFiles, added, final }) : [{ where: 'the patch', what: `its diff could not be read (${lastLine(diff.out)})` }];
+      const names = shOut('git', ['-C', wt, 'diff', '--cached', '--name-only', '-z', '--no-renames'], { maxBuffer: 64 * 1024 * 1024 });
+      const added = [...diff.out.split('\n').filter((l) => l.startsWith('+')), ...names.out.split('\0').filter(Boolean)].join('\n');
+      const unread = !diff.ok ? diff : !names.ok ? names : null;
+      const hits = unread ? [{ where: 'the patch', what: `its diff could not be read (${lastLine(unread.out)})` }] : secretsIn(wt, { envFiles, added, final });
       if (hits.length) {
         shOut('git', ['-C', wt, 'reset', '-q']);
         return parkAgain(secretQuestion(t.key, hits), `its Codex patch or final message holds what looks like a key: parked, nothing committed or pushed`);
@@ -4100,10 +4104,20 @@ function publishCodexPatch(t) {
   if (base.ok) {
     mkdirSync(dirname(script), { recursive: true });
     writeFileSync(script, `${base.out}\n`);
-    const pre = shOut('bash', [script, '--head'], { cwd: wt, timeout: room });
-    if (!pre.ok && pre.code == null) { report.recovered.push(later); return true; }
+    // Run in checksEnv, not the pass's environment: the checks run code the patch can change.
+    const pre = shOut('bash', [script, '--head'], { cwd: wt, timeout: room, env: checksEnv(), maxBuffer: 256 * 1024 * 1024 });
+    if (!pre.ok && pre.timedOut) {
+      // A run cut off for time waits for the next pass, CHECK_CUTOFFS times at most: a check that always
+      // runs past its time parks rather than deferring every pass.
+      const cutoffs = (Number(t.park?.codex_check_cutoffs) || 0) + 1;
+      if (cutoffs >= CHECK_CUTOFFS) return parkAgain(prePushQuestion(t.key, `scripts/desk/pre-push.sh --head (cut off for time on ${cutoffs} passes, the last after ${Math.round(room / 1000)}s)`, committed), `its Codex patch is committed, but its pre-push checks ran past their time on ${cutoffs} passes: parked, nothing pushed`);
+      q('set', t.key, `park.codex_check_cutoffs=${cutoffs}`);
+      report.recovered.push(`${later} (cut off for time, ${cutoffs} of ${CHECK_CUTOFFS})`);
+      return true;
+    }
     if (!pre.ok) {
-      const cmd = prePushFailure(pre.out) ?? `scripts/desk/pre-push.sh --head (${lastLine(pre.out)})`;
+      // A run killed with no exit status (a signal, or its output past maxBuffer) failed: it parks too.
+      const cmd = prePushFailure(pre.out) ?? `scripts/desk/pre-push.sh --head (${pre.code == null ? 'killed with no exit status: ' : ''}${lastLine(pre.out)})`;
       return parkAgain(prePushQuestion(t.key, cmd, committed), `its Codex patch is committed, but the pre-push check \`${cmd}\` failed: parked naming it, nothing pushed`);
     }
   }
@@ -4144,10 +4158,12 @@ function madeCommit(wt, branch, fixPr) {
 }
 // Git hooks off, for a commit or push of a Codex patch, which could have changed one.
 const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
+// The passes a Codex patch's pre-push checks may be cut off for time on before it parks.
+const CHECK_CUTOFFS = 3;
 // One push of a ticket's branch under the preview-build slot, kept on a push that went (on PR `pr`'s
 // label where it is open) and given back on one that did not: pushDraft's and a Codex fix-up's push.
 // `noHooks` pushes with the repo's hooks off.
-//   -> {} pushed | { wait } (a slot, or no answer or a 5xx: try again later) | { why } refused
+//   -> { slot } pushed (its slot, for keepSlot once the PR is open) | { wait } (a slot, or no answer or a 5xx: try again later) | { why } refused
 function slotPush(t, pr = null, { noHooks = false } = {}) {
   const slot = previewSlot(t, t.branch);
   const push = slot.wait ? null : shOut('git', ['-C', t.worktree, ...(noHooks ? [...NO_HOOKS, 'push', '--no-verify'] : ['push']), 'origin', t.branch]);
@@ -4156,7 +4172,7 @@ function slotPush(t, pr = null, { noHooks = false } = {}) {
     return { wait: slot.wait ? `the push ${slot.wait}` : (push.unreached ? `the push got no answer (${lastLine(push.out)})` : 'GitHub still answers 5xx') };
   }
   if (!push.ok) return { why: `git push origin ${t.branch} was refused (${lastLine(push.out)})` };
-  return {};
+  return { slot };
 }
 // `gh <create>` with §4 Ticketless PR label added where `waiver` (desk-env ticketlessLabelFor) gives one,
 // through desk-env createLabelled; a label left off, and why, is a report line.
@@ -4198,7 +4214,7 @@ function pushDraft(t, { title, body, summary, refuse = () => null, fields = [], 
   const made = labelledCreate(create, waiver, t.key, () => shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'open', '--json', 'url', '-q', '.[0].url']));
   const n = /\/pull\/(\d+)/.exec(made.out)?.[1];
   if (!made.ok || !n) return { why: `${t.branch} was pushed, but gh pr create failed (${lastLine(made.out)})`, pushed: true };
-  keepSlot(slot, n);
+  keepSlot(push.slot, n);
   q('set', t.key, ...doneOnPr(n, { draft: true, summary: summary(n) }), ...fields);
   return { pr: n };
 }

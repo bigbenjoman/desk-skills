@@ -338,7 +338,11 @@ const closeAt = (s, q, from) => {
 // An env file's assignments, in order: each `NAME=` (or `export NAME=`) line's name and raw value. A
 // quoted value left open at the end of its line runs on to the line that closes it, and those lines
 // are the value's (a PEM key's body, say), never names of their own. -> [{ name, raw }]
-export function envEntries(text) {
+// `dotted` also takes a name with dots or hyphens (`stripe.secret`), as dotenv readers and
+// env-secrets.mjs do.
+export function envEntries(text, { dotted = false } = {}) {
+  const name = dotted ? '[A-Za-z_][A-Za-z0-9_.-]*' : '[A-Za-z_][A-Za-z0-9_]*';
+  const assign = new RegExp(`^\\s*(?:export\\s+)?(${name})\\s*=\\s*(.*)$`);
   const out = [];
   let open = null;
   for (const line of String(text ?? '').split(/\r?\n/)) {
@@ -347,7 +351,7 @@ export function envEntries(text) {
       if (closeAt(line, open.q, 0) >= 0) open = null;
       continue;
     }
-    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+    const m = assign.exec(line);
     if (!m) continue;
     const entry = { name: m[1], raw: m[2] };
     out.push(entry);
