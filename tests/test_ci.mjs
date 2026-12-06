@@ -216,7 +216,7 @@ t('a Dependabot branch to self-hosted fails; != and fromJSON forms pass', linted
 // This repo's own workflows: hosted labels only, so nothing to lint.
 const ownWf = (f) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../.github/workflows', f), 'utf8');
 const own = ownWf('tests.yml');
-t('own workflow classifies', placed(own), 'plan=self-hosted@34 types=self-hosted@133 shard=self-hosted@153 bash32_shard=self-hosted@219 tests=self-hosted@268 record=self-hosted@327');
+t('own workflow classifies', placed(own), 'plan=self-hosted@34 types=self-hosted@138 shard=self-hosted@158 bash32_shard=self-hosted@224 tests=self-hosted@273 record=self-hosted@335');
 t('own workflow lints clean', linted(own), '');
 
 // The bash 3.2 shards start straight after the plan, which runs the bash 3.2 check and builds bash 3.2
