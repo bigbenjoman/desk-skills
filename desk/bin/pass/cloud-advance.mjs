@@ -82,8 +82,13 @@ export function advanceCloud(ctx, t) {
   const c = t.cloud ?? {};
   // A session whose details were not recorded after it started has only `started` (spawnCloud).
   const where = c.url ?? c.session ?? '(its session URL was not recorded)';
+  // A failed read (a held one, exit 75, included) is unread, never "no PR": `unread` keeps the session
+  // from being nudged or flagged on it this pass.
+  let unread = false;
   const read = (args) => {
-    try { return JSON.parse(sh('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'all', ...args, '--json', 'number,title,url,headRefName,createdAt'], { tolerant: true }) || '[]'); } catch { return []; }
+    const out = sh('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'all', ...args, '--json', 'number,title,url,headRefName,createdAt']);
+    if (out.startsWith('ERROR: ')) { unread = true; return []; }
+    try { return JSON.parse(out || '[]'); } catch { unread = true; return []; }
   };
   // The PRs naming the key in their title, from the pass's shared open and merged lists (openPrList,
   // mergedPrList), never a GitHub search; an unread list adds none.
@@ -93,6 +98,10 @@ export function advanceCloud(ctx, t) {
   // A fix try out to the session reads its own PR, for a push past the head the try was made for.
   const pr = c.fix ? cloudFixPr(ctx, t, c, where) : findCloudPr([...read(['--head', t.branch ?? '']), ...titled()], { key: t.key, branch: t.branch, since: c.started });
   if (!pr && c.fix) return;
+  if (!pr && unread) {
+    report.quiet.push(`${t.key}: cloud session ${where}: GitHub's read of its PRs failed, so it is neither nudged nor flagged this pass`);
+    return;
+  }
   if (!pr) {
     if (cloudNudged(ctx, t, c, where)) return;
     const since = `${wallTime(Math.max(0, Date.now() - Date.parse(c.started)) || 0)} since it started`;
@@ -432,7 +441,9 @@ export function cloudStuck(ctx, t, c) {
   const { state: STATE } = ctx;
   const eta = cloudEtaOf(ctx, t);
   if (!cloudStall({ started: c.started, eta, retried: c.retried_at })) return null;
-  const lastPush = branchPushedAt(ctx, t);
+  // A failed read is never "nothing pushed", as in cloudNudged: the session waits for a pass that reads it.
+  const lastPush = branchPushedAt(ctx, t, { strict: true });
+  if (lastPush === undefined) return null;
   const s = cloudStall({ started: c.started, eta, lastPush, retried: c.retried_at });
   if (!s) return null;
   const was = eta.from === 'estimate' ? 'its saved estimate' : `the typical slot time for its size (${sizeOf(STATE, t.key)})`;

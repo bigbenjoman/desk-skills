@@ -104,5 +104,17 @@ const pushed = (calls) => calls.filter((c) => c.includes('push')).length;
     'K-1: cloud PR #12 breaks this repo\'s commit and PR rules (a Co-Authored-By trailer naming Claude or Anthropic in the PR body; noreply@anthropic.com in the PR body), which the pass removes, but this is a dry run; tried again next pass']]));
 }
 
+// A PR list read that failed (a held one, exit 75, included) is unread, never "no PR": the session is
+// neither nudged nor flagged, and nothing is recorded (main's DS-1246, carried into the moved code).
+{
+  const state = stateDir();
+  const { ctx, rec } = cloudCtx(state, { view: view({}) });
+  ctx.sh = (cmd, args) => { rec.calls.push([cmd, ...args]); return cmd === 'gh' && args[1] === 'list' ? 'ERROR: exit 75 held' : ''; };
+  advanceCloud(ctx, ticket());
+  t('an unread PR list is said quietly', j(ctx.report.quiet),
+    j(['K-1: cloud session https://claude.ai/code/session_01: GitHub\'s read of its PRs failed, so it is neither nudged nor flagged this pass']));
+  t('and nothing is recorded, nudged or flagged', `${rec.q.length} ${ctx.report.stalled.length} ${ctx.report.advanced.length}`, '0 0 0');
+}
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

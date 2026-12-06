@@ -1,0 +1,32 @@
+{
+  "gates": [
+    {
+      "id": "0-1",
+      "repo": "bigbenjoman/desk-skills",
+      "ticket": "DS-1189",
+      "metrics": "lock-wait-false-stalls",
+      "criteria": [
+        "repair lock wait p90 under one pass cycle",
+        "standing lock wait p90 not worse than the baseline",
+        "false NOT PROGRESSING hand-backs down at least 90% on the baseline"
+      ],
+      "measured": [
+        "DS-1091", "DS-1092", "DS-1093", "DS-1094", "DS-1095", "DS-1096", "DS-1099", "DS-1100", "DS-1101", "DS-1102",
+        "DS-1104", "DS-1172", "DS-1179", "DS-1180", "DS-1181", "DS-1182", "DS-1183", "DS-1184", "DS-1185", "DS-1186",
+        "DS-1187", "DS-1188"
+      ],
+      "window_days": 7,
+      "baseline": { "from": "2026-11-24", "to": "2026-11-28" },
+      "admit": [
+        "DS-1173", "DS-1105", "DS-1106", "DS-1107", "DS-1108", "DS-1109", "DS-1110", "DS-1111", "DS-1112", "DS-1113",
+        "DS-1114", "DS-1115", "DS-1116", "DS-1117", "DS-1118", "DS-1119", "DS-1120", "DS-1174", "DS-1121", "DS-1122",
+        "DS-1123", "DS-1124", "DS-1125", "DS-1126", "DS-1127", "DS-1128", "DS-1129", "DS-1130", "DS-1131", "DS-1132",
+        "DS-1133", "DS-1134", "DS-1135", "DS-1136", "DS-1175", "DS-1137", "DS-1138", "DS-1171",
+        "DS-1192", "DS-1193", "DS-1194", "DS-1195", "DS-1196"
+      ],
+      "next_gate": "DS-1190",
+      "decision_blocked": {},
+      "on_fail": "Keep Phase 1 unadmitted and re-plan Phase 0 from the re-plan report, aimed at the criteria it names as failed or too few to judge. Once the re-plan's tickets are filed, give them a gate row of their own in desk/bin/gates.json."
+    }
+  ]
+}
