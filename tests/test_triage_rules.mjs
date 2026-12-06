@@ -108,6 +108,30 @@ t('AC5 a hold on an epic not Done clears once its epic PR merged',
   holdStill(onEpic, 'main', { category: () => 'indeterminate', landed: () => false, epic: (k) => k === 'E-1' }), { holds: false });
 t('AC5 an epic merged frees only itself', holdStill(held, 'main', { category: () => 'new', landed: () => true, epic: (k) => k === 'X-1' }),
   { holds: true, why: 'X-2 is not done' });
+// The rule that held it reads the same epicMerged as holdStill: with the row at on, a ticket blocked only by
+// an epic whose promotion merged (Jira not Done) is not held, so holdStill's release is not undone by the
+// rule holding it again on the next intake (the release-and-hold loop).
+{
+  const epicB = { key: 'E-1', category: 'indeterminate', summary: 'the epic', type: 'Epic' };
+  let merged = false;
+  const reader = (k) => k === 'E-1' && merged;
+  const intake = (entry) => {
+    if (entry?.outcome === 'held' && holdStill(entry, 'main', { category: () => 'indeterminate', landed: () => true, epic: reader }).holds) return entry;
+    const v = rulesVerdict({ blockers: [epicB] }, { epicMerged: reader });
+    const settles = rulesMode('on') === 'on' && !!v;
+    return settles && v.verdict === 'hold' ? { outcome: 'held', until: v.until, base: 'main' } : { outcome: 'triaged' };
+  };
+  const first = intake(null);
+  t('AC5 before its epic PR merges, an open epic blocker holds by rule', first, { outcome: 'held', until: ['E-1'], base: 'main' });
+  merged = true;
+  t('AC5 at on, a ticket blocked only by an epic whose promotion merged (Jira not Done) is not held',
+    rulesVerdict({ blockers: [epicB] }, { epicMerged: reader }), null);
+  const second = intake(first);
+  t('AC5 the intake after the merge releases the hold and the rule does not hold it again', second, { outcome: 'triaged' });
+  t('AC5 and a further intake does not hold it either: no loop', intake(second), { outcome: 'triaged' });
+  t('AC5 an epic merged frees only itself in the rule too',
+    rulesVerdict({ blockers: [epicB, b('X-1')] }, { epicMerged: reader })?.until, ['X-1']);
+}
 const { epicMerged } = await import('../desk/bin/batches.mjs');
 const epicQ = (merged_at) => ({ epic: 'E-1', base: 'feat/e-1', promotion: { pr: 7, merged_at } });
 t("epicMerged reads the epic's own batch's recorded merge",

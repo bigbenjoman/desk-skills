@@ -37,7 +37,9 @@
 //      (DESK_TRIAGE_BASE: admit --base's branch, or the base of the batch admit --into names) is the one
 //      read. Admitted onto it by --base (DESK_TRIAGE_FREE_ON_BASE), an open blocker (not an epic) whose
 //      code git finds on that base with no PR of it left open holds nothing, as intake's holdsFor frees
-//      it; one not there holds, and one whose reading fails settles nothing
+//      it; one not there holds, and one whose reading fails settles nothing. An epic not Done whose batch
+//      recorded its epic PR merged (batches.mjs epicMerged) has landed and holds nothing, as intake's
+//      holdStill releases it: an epic is never transitioned, so holding on it would release and hold again
 // A ticket labelled as the person's step (labelPark) is admitted parked whatever its lint or links, so
 // only rule 1 applies to it.
 // The hard lane rules (hardLane): size L or XL, and a pending priority proposal (priority-proposal.mjs),
@@ -48,7 +50,7 @@ import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { labelPark, personStep, lintBlocking, readQueue, sizePark, RULES_EXIT, rulesPath } from './batch-state.mjs';
-import { listBatches } from './batches.mjs';
+import { epicMerged as epicMergedOf, listBatches } from './batches.mjs';
 import { fillable } from './ticket-fill.mjs';
 import { isEpic } from './desk-q-eta.mjs';
 
@@ -84,8 +86,10 @@ function blockingLint(rec, kind, sizeField, fills) {
 //                            holdsFor's freeOnBase frees it
 //   onBase(key)           -> whether open blocker key's code is on the base with no PR of it left open: true,
 //                            false, or null when it cannot be read (intake.mjs blockerTruth)
+//   epicMerged(key)       -> whether not-Done blocker key is an epic whose batch recorded its epic PR merged
+//                            (batches.mjs epicMerged, the reader intake.mjs holdStill releases a hold by)
 //   stepLabels, inputLabels -> config §4 Person-step and Person-input labels
-export function rulesVerdict(rec, { placement = () => null, landed = () => null, peers = [], inBatch = () => false, kind = 'tracker', sizeField = null, fills = false, ontoBase = false, onBase = () => null, stepLabels = [], inputLabels = [] } = {}) {
+export function rulesVerdict(rec, { placement = () => null, landed = () => null, peers = [], inBatch = () => false, kind = 'tracker', sizeField = null, fills = false, ontoBase = false, onBase = () => null, epicMerged = () => false, stepLabels = [], inputLabels = [] } = {}) {
   if (!rec || typeof rec !== 'object') return null;
   const p = rec.repository ? placement(rec.repository) : null;
   if (p?.unknown) {
@@ -102,6 +106,8 @@ export function rulesVerdict(rec, { placement = () => null, landed = () => null,
   for (const b of Array.isArray(rec.blockers) ? rec.blockers : []) {
     if (!b?.key || peers.includes(b.key) || inBatch(b.key)) continue;
     if (b.category !== 'done') {
+      // An epic is never transitioned to Done: one whose epic PR merged has landed, as holdStill reads it.
+      if (epicMerged(b.key)) continue;
       // The person's step holds as its label or summary says (blockerHold), which the model may read.
       if (personStep(b, null, stepLabels, inputLabels)) return null;
       // Onto a named base, an open blocker whose code is already there holds nothing (holdsFor's
@@ -196,6 +202,7 @@ if (isMain) {
     fills: process.env.DESK_TRIAGE_FILLS === '1',
     ontoBase: freeOnBase,
     onBase: (k) => { const t = blockerTruth(k, base); return t.onBase === null ? null : t.onBase === true && !t.open.length; },
+    epicMerged: (k) => epicMergedOf(k),
     stepLabels: E.personStepLabels(),
     inputLabels: E.personInputLabels(),
   });
