@@ -213,10 +213,10 @@ check "DS-1061 AC3 with person-use on and its floor full, the base sync's confli
 out=$(AUTOPILOT_DRY_RUN=1 node "$B/pass.mjs" 2>&1); rc=$?
 check "DS-1390 AC1 a dry run with a conflict fix try due says it would start it, and finishes the pass" \
   '[[ "$out" == *"base conflict fix (dry run): would start try 1 of 2 on feat/x in $C/wt/base-feat-x"* ]] && [[ "$out" != *"pass.mjs crashed"* ]] && ! grep -q "^base-" "$T/spawns"'
+: > "$T/spawns"; fresh bheld; feature; fixrow yes; conflict; age_probes
 # A second run waits, this repo's own, so the queue is at its hold and this repo has used its share.
 mkdir -p "$T/stub-full"; printf ' 9103     1 /bin/bash /home/u/.claude/desk/bin/with-lock.sh test --cwd . -- bash tests/run.sh\n' >> "$T/ps-lq.out"
 printf '#!/bin/sh\nprintf "p9103\\ncbash\\nfcwd\\nn%s/repo\\n"\n' "$C" > "$T/stub-full/lsof"; chmod +x "$T/stub-full/lsof"
-: > "$T/spawns"; fresh bheld; feature; fixrow yes; conflict; age_probes
 out=$(PATH="$T/stub-full:$T/stub-lq:$PATH" AUTOPILOT_LOCK_QUEUE=on DESK_LOCK_DIR="$T/locks-lq" node "$B/pass.mjs" 2>&1); rc=$?
 check "DS-1390 AC2 a conflict fix try due with the test lock held says it is held, and finishes the pass" \
   '[[ "$out" == *"base conflict fix: held, "* ]] && [[ "$out" != *"pass.mjs crashed"* ]] && ! grep -q "^base-" "$T/spawns"'
