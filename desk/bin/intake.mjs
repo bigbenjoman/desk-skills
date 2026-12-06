@@ -96,7 +96,7 @@ import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { loginIn, promotionStatus } from './gate.mjs';
-import { belongsElsewhere, liveBatch, finished, prOpen, listBatches, slotFor, promotedEpicBatch, batchEnv, batchOnBase, settleStarted, clearStartMark } from './batches.mjs';
+import { belongsElsewhere, epicMerged, liveBatch, finished, prOpen, listBatches, slotFor, promotedEpicBatch, batchEnv, batchOnBase, settleStarted, clearStartMark } from './batches.mjs';
 import { startEpic, clearAbandoned, elapsed, triageDone, triageRun } from './epic-plan.mjs';
 import { triageCalls, decisionEntry, appendDecisions } from './decisions.mjs';
 import { tryLockFile, unlockFile } from './dir-lock.mjs';
@@ -580,13 +580,15 @@ function jiraCategory(key) {
 // The typed condition a `held` register entry waits on, checked in code with no model call: each blocker
 // in its `until` Done in Jira with its code on `base` (landedOn). -> {holds: true, why} while one is open,
 // Done but not landed, or cannot be read (checked again by the next intake); {holds: false} once each has
-// landed, when the ticket is triaged again. `category` and `landed` are read once a blocker per run.
-export function holdStill(entry, base, { category = jiraCategory, landed = (k, b) => landedOn(k, b) } = {}) {
+// landed, when the ticket is triaged again. An epic is never transitioned to Done (its close-out is the
+// orchestrator's), so one not Done whose batch recorded its epic PR merged (batches.mjs epicMerged) has
+// landed, as the pass's outside holds read it. `category`, `landed` and `epic` are read once a blocker per run.
+export function holdStill(entry, base, { category = jiraCategory, landed = (k, b) => landedOn(k, b), epic = (k) => epicMerged(k) } = {}) {
   const waits = [];
   for (const k of Array.isArray(entry?.until) ? entry.until : []) {
     const c = category(k);
     if (c == null) { waits.push(`${k}'s Jira status cannot be read`); continue; }
-    if (c !== 'done') { waits.push(`${k} is not done`); continue; }
+    if (c !== 'done') { if (!epic(k)) waits.push(`${k} is not done`); continue; }
     const l = landed(k, base);
     if (l === null) waits.push(`whether ${k} has landed on ${base} cannot be read`);
     else if (l === false) waits.push(`${k} is done but not on ${base} yet`);
@@ -600,7 +602,7 @@ export const holdBase = (entry, standing, live) => ((entry?.batch && !live.has(e
 // holdStill with each blocker's reads made once (`cache`, a Map kept for one run).
 const cachedReads = (cache = new Map()) => {
   const once = (tag, f) => (...a) => { const id = `${tag}:${a.join('@')}`; if (!cache.has(id)) cache.set(id, f(...a)); return cache.get(id); };
-  return { category: once('c', jiraCategory), landed: once('l', (k, b) => landedOn(k, b)) };
+  return { category: once('c', jiraCategory), landed: once('l', (k, b) => landedOn(k, b)), epic: once('e', (k) => epicMerged(k)) };
 };
 
 // How many triages /desk-admit runs at once: config §3b "Triage concurrency" (a whole number, 0 read as

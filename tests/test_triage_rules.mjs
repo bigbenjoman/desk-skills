@@ -99,6 +99,21 @@ t('AC5 a hold whose blocker cannot be read holds, to check again', [
 ], [true, true]);
 t('AC5 a hold clears once each blocker is Done and on the base', holdStill(held, 'main', { category: () => 'done', landed: () => true }), { holds: false });
 t('AC5 the base the hold names is the one checked', (() => { let on = null; holdStill(held, 'feat/x', { category: () => 'done', landed: (k, b) => { on = b; return true; } }); return on; })(), 'feat/x');
+// An epic is never transitioned to Done, so a hold on one outside any batch lifts once its batch recorded
+// its epic PR merged, as the pass's outside holds read it (batches.mjs epicMerged).
+const onEpic = { outcome: 'held', until: ['E-1'], base: 'main' };
+t('AC5 a hold on an epic not Done holds while its epic PR has not merged',
+  holdStill(onEpic, 'main', { category: () => 'indeterminate', landed: () => true, epic: () => false }), { holds: true, why: 'E-1 is not done' });
+t('AC5 a hold on an epic not Done clears once its epic PR merged',
+  holdStill(onEpic, 'main', { category: () => 'indeterminate', landed: () => false, epic: (k) => k === 'E-1' }), { holds: false });
+t('AC5 an epic merged frees only itself', holdStill(held, 'main', { category: () => 'new', landed: () => true, epic: (k) => k === 'X-1' }),
+  { holds: true, why: 'X-2 is not done' });
+const { epicMerged } = await import('../desk/bin/batches.mjs');
+const epicQ = (merged_at) => ({ epic: 'E-1', base: 'feat/e-1', promotion: { pr: 7, merged_at } });
+t("epicMerged reads the epic's own batch's recorded merge",
+  [epicMerged('E-1', { own: epicQ('2026-12-01T00:00:00Z') }), epicMerged('E-1', { own: epicQ(null) }), epicMerged('E-1', { own: { ...epicQ('x'), feature: true } })],
+  [true, false, false]);
+t('epicMerged outside a repo finds no batch', epicMerged('E-1', { own: { epic: 'E-2' }, slug: null }), false);
 // AC7: every admission's model calls, a failed triage's included, and an epic's start.
 t('AC7 a rule makes none, a record says its own, a failed triage the count it left',
   [modelCalls({ rule: {} }), modelCalls({ rec: { model_calls: 2 }, calls: 5 }), modelCalls({ why: 'failed', calls: 1 }), modelCalls({ why: 'failed', calls: null }), modelCalls({ rec: {} })],
