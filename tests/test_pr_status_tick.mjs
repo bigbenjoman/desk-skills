@@ -71,13 +71,17 @@ const tickFile = join(W, B.TICK_FILE);
 B.writeTick(tickFile, { repo: 'acme/widgets', at: iso(Date.now()), prs: { 7: view(7), 9: view(9) }, queries: [{ prs: [7, 9], cost: 1 }] });
 
 let floor = 48900;
-// One batch's pass, its queue holding `tickets` ({ key: pr }), with DESK_PR_TICK naming `tick` (none: unset).
+// One batch's pass, its queue holding `tickets` ({ key: pr, or { pr, ...more of the ticket } }), with
+// DESK_PR_TICK naming `tick` (none: unset).
 function pass(name, tickets, tick) {
   const state = join(W, name);
   mkdirSync(join(state, 'logs'), { recursive: true });
   mkdirSync(join(state, 'locks'), { recursive: true });
   const q = join(state, 'queue.json');
-  writeFileSync(q, JSON.stringify({ version: 1, batch: name, tickets: Object.fromEntries(Object.entries(tickets).map(([key, pr]) => [key, { key, state: 'done', branch: `b${pr}`, result: { pr } }])) }));
+  writeFileSync(q, JSON.stringify({ version: 1, batch: name, tickets: Object.fromEntries(Object.entries(tickets).map(([key, x]) => {
+    const { pr, ...more } = typeof x === 'object' ? x : { pr: x };
+    return [key, { key, state: 'done', branch: `b${pr}`, result: { pr }, ...more }];
+  })) }));
   const r = spawnSync(process.execPath, [join(BIN, 'pass.mjs')], { encoding: 'utf8', cwd: repo, timeout: 120000,
     env: { ...gitEnv, PATH: `${stub}:${process.env.PATH}`, DESK_CONFIG: config, DESK_QUEUE: q, DESK_AUTOPILOT_STATE: state, DESK_MACHINE: join(W, 'no-machine.md'),
       DESK_LOCK_DIR: join(state, 'locks'), WT_DIR: join(W, 'wt'), AUTOPILOT_HEALTH_CHECKS: 'off', AUTOPILOT_ORCHESTRATOR: 'test', AUTOPILOT_MIN_AVAIL_GB: '0',
@@ -97,6 +101,9 @@ t('AC2 neither pass reads a PR the tick covers from GitHub', [a.views(7), b.view
 t('AC2 each keeps the tick\'s status on its ticket', [a.pr('A-1')?.state, a.pr('A-1')?.isDraft, a.pr('A-1')?.head, b.pr('B-1')?.state, b.pr('B-1')?.head], ['OPEN', false, 'h7', 'OPEN', 'h9']);
 t('AC3 a PR opened after the tick\'s read is read live, once', a.views(8), 1);
 t('AC3 and its status is the live read\'s', [a.pr('A-2')?.state, a.pr('A-2')?.head], ['OPEN', 'h8']);
+// A fix try whose worker finished after the tick may have pushed since: its PR is read live.
+const fixed = pass('fix-finished', { 'E-1': { pr: 7, fix: { kind: 'review', at: iso(Date.now() - 600000), pr: 7, head: 'h7' } } }, tickFile);
+t('a PR whose fix try finished after the tick is read live, not from the tick', [fixed.views(7), fixed.pr('E-1')?.isDraft], [1, true]);
 const alone = pass('by-hand', { 'C-1': 7 }, null);
 t('a pass the supervisor did not start reads its PR live', [alone.views(7), alone.pr('C-1')?.isDraft], [1, true]);
 const other = join(W, 'other-tick.json');

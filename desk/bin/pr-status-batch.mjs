@@ -13,6 +13,8 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { writeTextAtomic } from './dir-lock.mjs';
 import { ownPr } from './batch-state.mjs';
+import { prsQuery } from './mirror/mirror.mjs';
+import { REVIEW_NODE, REVIEWS_LAST } from './mirror/store.mjs';
 
 export const CHUNK = 50;
 export const TICK_FILE = 'pr-status-tick.json';
@@ -21,20 +23,24 @@ export const TICK_ENV = 'DESK_PR_TICK';
 export const TICK_MAX_MS = 30 * 60 * 1000;
 // While mirror reads are on, a mirror copy older than this gives way to the tick's batched read.
 export const MIRROR_MAX_AGE_S = 90;
-const CONTEXTS = 100, REVIEWS = 100;
+const CONTEXTS = 100;
+// One query's gh call is ended after this, so a hung call cannot hold the supervisor's round.
+export const QUERY_TIMEOUT_MS = 60 * 1000;
 // gh prints a time GitHub has not set, and an empty enum, as these.
 const ZERO_TIME = '0001-01-01T00:00:00Z';
 
-const lit = JSON.stringify;
+// The fields of each PR, under the mirror's named-PR query (mirror.mjs prsQuery) and with its review
+// node. Not the mirror's own fields: a status context's description is left out, as gh pr view has none,
+// and the PR's author carries its type.
 const FIELDS = `state url mergedAt isDraft reviewDecision mergeable mergeStateStatus headRefOid headRefName baseRefName baseRefOid
-  author { login } mergeCommit { oid }
-  reviews(last: ${REVIEWS}) { totalCount nodes { id author { login } body state submittedAt commit { oid } } }
+  author { __typename login } mergeCommit { oid }
+  reviews(last: ${REVIEWS_LAST}) { totalCount nodes { ${REVIEW_NODE} } }
   commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { contexts(first: ${CONTEXTS}) { pageInfo { hasNextPage }
     nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } }
       ... on StatusContext { context state targetUrl createdAt } } } } } } }`;
-// Named PRs in one query, each under the alias `pr<n>`, with the query's rate-limit cost.
-export const statusQuery = (owner, name, numbers) => `query { rateLimit { cost remaining resetAt }
-  repository(owner: ${lit(owner)}, name: ${lit(name)}) { ${numbers.map((n) => `pr${Number(n)}: pullRequest(number: ${Number(n)}) { ${FIELDS} }`).join(' ')} } }`;
+// A PR author's login as gh prints it: an account that is not a user (an App's bot) as app/<login>.
+// A review's author gh prints as GitHub gives it.
+const loginOf = (a) => (a?.login && a.__typename && a.__typename !== 'User' ? `app/${a.login}` : a?.login ?? '');
 
 // A status check rollup node as gh's PR export writes it (cli/cli api/export_pr.go).
 function rollupNode(c) {
@@ -59,17 +65,19 @@ export function viewOf(node) {
     reviews: (node.reviews?.nodes ?? []).map((r) => ({ id: r.id ?? '', author: { login: r.author?.login ?? '' }, body: r.body ?? '', state: r.state ?? '',
       submittedAt: r.submittedAt ?? null, commit: { oid: r.commit?.oid ?? '' } })),
     mergeable: node.mergeable ?? '', mergeStateStatus: node.mergeStateStatus ?? '', headRefOid: node.headRefOid ?? '', headRefName: node.headRefName ?? '',
-    baseRefName: node.baseRefName ?? '', baseRefOid: node.baseRefOid ?? '', author: { login: node.author?.login ?? '' },
+    baseRefName: node.baseRefName ?? '', baseRefOid: node.baseRefOid ?? '', author: { login: loginOf(node.author) },
     statusCheckRollup: contexts ? contexts.map(rollupNode) : null,
     commits: commit ? [{ oid: commit.oid, committedDate: commit.committedDate ?? null }] : [],
     mergeCommit: node.mergeCommit?.oid ? { oid: node.mergeCommit.oid } : null,
   };
 }
 
-const ghRun = (args) => spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+const ghRun = (args) => spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+  timeout: QUERY_TIMEOUT_MS, killSignal: 'SIGKILL' });
 
 // The status of each of `numbers` in repo `repo` (owner/name), CHUNK PRs to a query. `run(args)` is gh,
-// -> { status, stdout, stderr }. A query GitHub answers with errors still gives the PRs it answered.
+// -> { status, stdout, stderr, error? }. A query GitHub answers with errors still gives the PRs it
+// answered; after a query that timed out none is sent, and the PRs left are read live.
 //   -> { views: { <n>: view }, queries: [{ prs, cost, error? }] }; a PR not in views is read live.
 export function readStatuses({ repo, numbers, run = ghRun }) {
   const [owner, name] = String(repo).split('/');
@@ -77,7 +85,8 @@ export function readStatuses({ repo, numbers, run = ghRun }) {
   const list = [...new Set(numbers.map(Number).filter((n) => Number.isInteger(n) && n > 0))];
   for (let i = 0; i < list.length; i += CHUNK) {
     const prs = list.slice(i, i + CHUNK);
-    const r = run(['api', 'graphql', '-f', `query=${statusQuery(owner, name, prs)}`]);
+    const r = run(['api', 'graphql', '-f', `query=${prsQuery(owner, name, prs, FIELDS)}`]);
+    if (r?.error?.code === 'ETIMEDOUT') { queries.push({ prs, cost: null, error: `no answer in ${QUERY_TIMEOUT_MS / 1000}s` }); break; }
     let json = null;
     try { json = JSON.parse(String(r?.stdout ?? '')); } catch { /* unanswered */ }
     const found = json?.data?.repository;

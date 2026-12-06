@@ -917,7 +917,10 @@ import {
   prMergedAt,
   readPostMerge,
 } from './post-merge.mjs';
-import { prReads } from './pr-reads.mjs';
+import {
+  mayChangePr,
+  prReads,
+} from './pr-reads.mjs';
 import {
   TICK_ENV,
   readTick,
@@ -1399,7 +1402,9 @@ try {
 // A PR read made twice in one pass through sh or shOut is answered from the first (pr-reads.mjs).
 const PR_READS = prReads();
 // The supervisor tick's batched PR status read (pr-status-batch.mjs), by PR number: empty for a pass the
-// supervisor did not start. Dropped with PR_READS once the pass moves a ref, as both predate the move.
+// supervisor did not start. It predates anything pushed since, so it is dropped whole once the pass
+// pushes, writes to GitHub or syncs its base, and a PR is dropped from it once its worker's finish is
+// read (readPrStatus's `live`, and the done and fix-finished steps): that worker may have pushed since.
 const PR_TICK = readTick(process.env[TICK_ENV], GH_REPO);
 // `fresh: true` on a read that decides a write: it is always made, as the PR may have changed since
 // outside the pass (a background base gate, the merge driver, a person), and what it reads is kept.
@@ -1408,6 +1413,7 @@ let refsMoved = 0;
 const REF_MOVES = new Set(['fetch', 'push', 'pull', 'merge', 'reset', 'update-ref', 'rebase']);
 const beforeRun = (cmd, args, fresh) => {
   if (cmd === 'git' && REF_MOVES.has(args[args[0] === '-C' ? 2 : 0])) refsMoved++;
+  if ((cmd === 'gh' || cmd === 'git') && mayChangePr(cmd, args)) PR_TICK.clear();
   return fresh ? undefined : PR_READS.before(cmd, args);
 };
 // A fresh gh read is the live read that confirms a write, so the gh wrapper sends it even on an empty
@@ -2552,8 +2558,8 @@ const ADVANCE_HANDLERS = {
     try { return prOwner(a.pr); } catch { return null; }
   },
   'pr-verdict': (a, s) => prVerdict(a.pr, verdictTicket(a, s)),
-  'pr-conflict': (a, s) => { const v = confirmedStatus(readPrStatus(a.pr), s.t?.pr_status); return v?.state === 'OPEN' && prInConflict(v) ? { base: v.base ?? DEFAULT_BRANCH } : null; },
-  done: (a, s) => recordDone(CTX, s.t, { log: s.log.path, h: s.log.h, pr: a.pr, summary: a.summary, line: a.line, sets: a.sets }),
+  'pr-conflict': (a, s) => { const v = confirmedStatus(readPrStatus(a.pr, { finished: true }), s.t?.pr_status); return v?.state === 'OPEN' && prInConflict(v) ? { base: v.base ?? DEFAULT_BRANCH } : null; },
+  done: (a, s) => (PR_TICK.delete(Number(a.pr)), recordDone(CTX, s.t, { log: s.log.path, h: s.log.h, pr: a.pr, summary: a.summary, line: a.line, sets: a.sets })),
   'then-stage': (a, s) => thenStage(s.t, { log: s.log.path, h: s.log.h, pr: a.pr, stage: a.stage, line: a.line }),
   'settle-links': (a, s) => settleLinks(s.t, s.log.path),
   'park-links': (a, s) => parkLinks(s.t, a.needs, a.pr),
@@ -4340,7 +4346,7 @@ runSteps({
     const n = ownPr(t);
     // Confirmed as the Stage 7 DONE's conflict read is ('pr-conflict'), or the two disagree and a parked
     // ticket is requeued to a Stage 7 that parks it again.
-    const s = n == null ? null : confirmedStatus(readPrStatus(n), t.pr_status);
+    const s = n == null ? null : confirmedStatus(readPrStatus(n, { finished: true }), t.pr_status);
     if (!s) continue;
     const since = t.last_round?.at ?? t.prev_park?.since ?? null;
     const briefPath = join(STATE, 'briefings', `${t.key}.md`);
@@ -7385,9 +7391,12 @@ const prStates = {};
 const prUnread = new Set();
 // Each done ticket's PR is read once a pass (pass/pr-status.mjs decidePrStatus), and kept on the ticket
 // as pr_status (statusOfView). A PR the supervisor tick's batched read covers (pr-status-batch.mjs) is
-// answered from it with no GitHub read; any other is read live.
-function readPrStatus(n) {
+// answered from it with no GitHub read; any other is read live. So is one read `finished`, just after
+// its worker finished (it may have pushed since the tick), which drops it from the tick's read for the
+// rest of the pass.
+function readPrStatus(n, { finished = false } = {}) {
   const args = ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,url,mergedAt,isDraft,reviewDecision,reviews,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,author,statusCheckRollup,commits,mergeCommit'];
+  if (finished) PR_TICK.delete(Number(n));
   let v = PR_TICK.get(Number(n));
   // A read this pass already made is answered from it (PR_READS), and is not a live read to compare.
   const live = !v && PR_READS.before('gh', args) === undefined;
@@ -7618,6 +7627,8 @@ runSteps({
     ...OUT_HANDLERS,
     'fix-finished': (a) => {
       const t = qNow.tickets[a.key];
+      // Its worker, or the rebuild landed below, may have pushed since the tick's read.
+      PR_TICK.delete(Number(t?.result?.pr));
       // A rebuild the pass could not land yet keeps its try open, so the next pass's step lands it.
       if (landRebuild(t)) return;
       q('set', a.key, `fix.finished=${a.at}`); t.fix.finished = a.at;

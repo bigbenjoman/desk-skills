@@ -107,9 +107,10 @@ export const snapshotQuery = (owner, name, page = PAGE) => `query($after: String
 export const threadsQuery = (owner, name, number) => `query($after: String) { rateLimit { cost remaining resetAt }
   repository(owner: ${lit(owner)}, name: ${lit(name)}) { pullRequest(number: ${Number(number)}) {
     reviewThreads(first: ${MORE_THREADS}, after: $after) { pageInfo { hasNextPage endCursor } nodes { ${S.THREAD_NODE} } } } } }`;
-// Named PRs, open or not, in one query: each under the alias `pr<n>`.
-export const prsQuery = (owner, name, numbers) => `query { rateLimit { cost remaining resetAt }
-  repository(owner: ${lit(owner)}, name: ${lit(name)}) { ${numbers.map((n) => `pr${Number(n)}: pullRequest(number: ${Number(n)}) { ${PR_FIELDS} }`).join(' ')} } }`;
+// Named PRs, open or not, in one query: each under the alias `pr<n>`, with `fields` of each (the
+// mirror's own by default; the supervisor tick's status read gives its own, pr-status-batch.mjs).
+export const prsQuery = (owner, name, numbers, fields = PR_FIELDS) => `query { rateLimit { cost remaining resetAt }
+  repository(owner: ${lit(owner)}, name: ${lit(name)}) { ${numbers.map((n) => `pr${Number(n)}: pullRequest(number: ${Number(n)}) { ${fields} }`).join(' ')} } }`;
 
 const PENDING = new Set(['PENDING', 'EXPECTED']);
 // One snapshot node as the store keeps it. `more` is the rest of its review threads, where it had more

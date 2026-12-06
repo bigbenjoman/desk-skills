@@ -33,7 +33,7 @@ const head = (s) => `h${s.n}`;
 const gql = (s) => ({
   state: s.state, url: `https://github.com/${REPO}/pull/${s.n}`, mergedAt: s.merged ? iso(NOW - 60000) : null, isDraft: s.draft,
   reviewDecision: s.decision, mergeable: s.mergeable, mergeStateStatus: s.mergeState, headRefOid: head(s), headRefName: `fix/K-${s.n}`,
-  baseRefName: 'main', baseRefOid: 'base1', author: { login: 'me' }, mergeCommit: s.merged ? { oid: `m${s.n}` } : null,
+  baseRefName: 'main', baseRefOid: 'base1', author: { __typename: s.app ? 'Bot' : 'User', login: s.app ?? 'me' }, mergeCommit: s.merged ? { oid: `m${s.n}` } : null,
   reviews: { totalCount: s.reviews.length, nodes: s.reviews.map(([login, state, commit], i) => ({ id: `R${s.n}-${i}`, author: { login }, body: `review ${i}`, state, submittedAt: iso(NOW - 120000), commit: { oid: commit } })) },
   commits: { nodes: [{ commit: { oid: head(s), committedDate: iso(NOW - 3600000), statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [
     ...s.checks.map(([name, status, conclusion, wf], i) => ({ __typename: 'CheckRun', name, status, conclusion, startedAt: status === 'QUEUED' ? null : iso(NOW - 600000),
@@ -50,7 +50,8 @@ const ghView = (s) => ({
   reviews: s.reviews.map(([login, state, commit], i) => ({ id: `R${s.n}-${i}`, author: { login }, authorAssociation: 'OWNER', body: `review ${i}`, submittedAt: iso(NOW - 120000),
     includesCreatedEdit: false, reactionGroups: [], state, commit: { oid: commit } })),
   mergeable: s.mergeable, mergeStateStatus: s.mergeState, headRefOid: head(s), headRefName: `fix/K-${s.n}`, baseRefName: 'main', baseRefOid: 'base1',
-  author: { id: 'U_1', is_bot: false, login: 'me', name: 'Me' },
+  // gh prints an App's PR author as app/<slug> (seen on cli/cli#15205, Dependabot's).
+  author: s.app ? { is_bot: true, login: `app/${s.app}` } : { id: 'U_1', is_bot: false, login: 'me', name: 'Me' },
   statusCheckRollup: [
     ...s.checks.map(([name, status, conclusion, wf], i) => ({ __typename: 'CheckRun', completedAt: conclusion ? iso(NOW - 300000) : ZERO, conclusion: conclusion ?? '',
       detailsUrl: `https://github.com/${REPO}/actions/runs/${900 + i}/job/${100 + i}`, name, startedAt: status === 'QUEUED' ? ZERO : iso(NOW - 600000), status, workflowName: wf ?? '' })),
@@ -119,6 +120,10 @@ function fakeGh(nodes, { missing = [], fail = false } = {}) {
   t('the line says how many are left to the passes', B.tickLine([10, 11, 12, 13], r), 'PR status: 1 of 4 open ticket PRs read in 1 query (cost 1); 3 left to each pass\'s live read; GitHub said: Could not resolve to a PullRequest with the number of 13.');
   const failed = B.readStatuses({ repo: REPO, numbers: [10, 11], run: fakeGh({}, { fail: true }).run });
   t('a query GitHub did not answer gives no views, and says why', [Object.keys(failed.views), failed.queries], [[], [{ prs: [10, 11], cost: null, error: 'HTTP 502: Bad Gateway' }]]);
+  let sent = 0;
+  const hung = B.readStatuses({ repo: REPO, numbers: Array.from({ length: 60 }, (_, i) => 201 + i), run: () => (sent++, { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } }) });
+  t('a query that timed out sends no more, and leaves every PR to the live read', [sent, Object.keys(hung.views).length, hung.queries.map((q) => [q.prs.length, q.error])],
+    [1, 0, [[50, `no answer in ${B.QUERY_TIMEOUT_MS / 1000}s`]]]);
 }
 
 // ---- AC4: the batched read gives the same status, and the same pass decisions, as readPrStatus's read ----
@@ -156,6 +161,11 @@ function fakeGh(nodes, { missing = [], fail = false } = {}) {
   t('AC4 the pass decides the same from the batched read: every action, in order', b.acts, a.acts);
   t('AC4 and those decisions are the fixtures\' own: a draft, six ready, a merge recorded',
     [a.lists.drafts.map((d) => d.t.key), a.lists.undrafted.length, a.acts.filter((x) => x.type === 'merged').map((x) => x.key), a.lists.prStates[8]], [['K-1'], 6, ['K-8'], 'MERGED']);
+  // A PR an App opened: gh names its author app/<slug>, so the batched read must too, or the pass reads
+  // the PR as opened by another account than the live read does.
+  const bot = spec(9, { app: 'desk-bot' });
+  const botView = B.readStatuses({ repo: REPO, numbers: [9], run: fakeGh({ 9: gql(bot) }).run }).views[9];
+  t('AC4 a PR an App opened: its author reads as gh prints it', [botView.author.login, statusOfView(botView, 9, { now: at })], ['app/desk-bot', statusOfView(ghView(bot), 9, { now: at })]);
 }
 
 // ---- the tick file: written by the supervisor, read by each pass in that tick ------------------------
