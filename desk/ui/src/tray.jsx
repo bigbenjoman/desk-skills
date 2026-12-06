@@ -5,7 +5,7 @@
 // Open Desk bring Desk's window to the front (window.desk.trayOpen); Start it starts the server's job.
 import { useCallback, useEffect, useState } from 'react';
 import { useColorScheme, usePrefs } from './color-scheme.js';
-import { machineLine, waited } from './frame.jsx';
+import { failingCount, machineLine, waited } from './frame.jsx';
 import { Icon } from './icons.jsx';
 import { ageTone, brokenFirst, hoursOf, waitedText } from './inbox.jsx';
 import { kept } from './kept.js';
@@ -44,7 +44,7 @@ export async function readGlance({ get = (u) => fetch(u), store = globalThis.cac
 
 function Health({ health }) {
   if (!health) return null;
-  const n = health.failing?.length ?? 0;
+  const n = failingCount(health);
   return n
     ? <span data-health="" className="ml-auto inline-flex h-[22px] shrink-0 items-center gap-1 rounded-full bg-fail-bg px-2 text-xs font-medium text-fail ring-1 ring-inset ring-fail-bd"><span aria-hidden="true">✕</span>{plural(n, 'check')} failing</span>
     : <span data-health="" className="ml-auto inline-flex shrink-0 items-center gap-1.5 text-xs font-medium text-done"><span aria-hidden="true" className="size-[7px] rounded-full bg-done" />Healthy</span>;

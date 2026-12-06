@@ -1,8 +1,11 @@
 // The screens the frame can open, in the sidebar's order, each with its ⌘ shortcut (screen-spec §2.3, §13).
 // A screen's sidebar item, shortcut and any button that opens it are drawn only once ROUTES holds it:
 // each screen's story adds its `id: Component` there. A screen is given { path, go, snapshot, get, routes }.
+import { Conversations } from './conversations.jsx';
 import { Inbox } from './inbox.jsx';
 import { Settings } from './settings.jsx';
+import { Health } from './health.jsx';
+import { Decisions } from './decisions.jsx';
 import { TicketPage } from './ticket.jsx';
 import { ReposRoute } from './repos.jsx';
 import { Usage } from './usage.jsx';
@@ -34,9 +37,9 @@ export const PAGES = [
   { id: 'ticket', path: '/t', label: 'Ticket', title: (path) => ticketAt(path)?.key ?? 'Ticket' },
 ];
 
-// The ticket page and Repos are read when a screen draws, not as this module loads: they import the
-// frame, which imports this.
-export const ROUTES = { inbox: Inbox, get repos() { return ReposRoute; }, workers: Workers, usage: Usage, settings: Settings, get ticket() { return TicketPage; } };
+// The ticket page, Repos and Conversations are read when a screen draws, not as this module loads:
+// each imports this, directly or through the frame.
+export const ROUTES = { inbox: Inbox, get repos() { return ReposRoute; }, workers: Workers, usage: Usage, health: Health, decisions: Decisions, settings: Settings, get conversations() { return Conversations; }, get ticket() { return TicketPage; } };
 
 // The screen `path` opens, among those `routes` holds, or null.
 export const screenAt = (path, routes) =>
@@ -49,6 +52,9 @@ export const linkTarget = (route, routes) => (typeof route === 'string' && scree
 // The sidebar screens `routes` holds, in order, Settings apart: what the sidebar, the rail and the
 // palette's Go to commands list.
 export const shownScreens = (routes) => SCREENS.filter((s) => routes[s.id] && s.id !== 'settings');
+
+// Where one conversation is.
+export const conversationPath = (id) => `/conversations/${encodeURIComponent(id)}`;
 
 // Where a ticket's page is, for a repo named `repo` (the snapshot's repos[].name).
 export const ticketPath = (repo, key) => `/t/${encodeURIComponent(repo)}/${encodeURIComponent(key)}`;

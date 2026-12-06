@@ -481,6 +481,8 @@ t('the popover may open only the Inbox, and only the popover may ask',
     await g.ipc['desk:tray-open'](from(gWin), '/inbox'), await g.ipc['desk:tray-close'](from(gWin))], [false, false, false, false, false]);
 g.shortcuts['Control+Alt+D']();
 t('Esc closes the popover', [await g.ipc['desk:tray-close'](from(pop)), pop.visible], [true, false]);
+t('DS-745 AC10 Default place for conversations is kept in the app\'s own preferences file, and only as one word',
+  [(await g.ipc['desk:prefs-set'](from(gWin), { conversations: 'terminal' }))?.conversations, await g.ipc['desk:prefs-set'](from(gWin), { conversations: 'Terminal; rm' })], ['terminal', false]);
 await g.ipc['desk:prefs-set'](from(gWin), { theme: 'dark' });
 t('the popover reads the app\'s preferences for its theme, and no other page may',
   [(await g.ipc['desk:prefs-get'](from(pop, `${ORIGIN}/?view=tray`)))?.theme, await g.ipc['desk:prefs-get'](from(pop, 'https://evil.example/')),

@@ -689,6 +689,59 @@ a = addRow(conf({ b3: false }), '3b', 'Worker models', 'default');
 t('DS-389 a §3b row is added by its name, before the row below it', `${a.code} ${a.file.split('\n').findIndex((l) => l.startsWith('| Worker models'))} ${a.file.split('\n').findIndex((l) => l.startsWith('| Check-in times'))}`,
   `0 ${a.file.split('\n').findIndex((l) => l.startsWith('| Check-in times')) - 1} ${a.file.split('\n').findIndex((l) => l.startsWith('| Check-in times'))}`);
 t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
+{
+  const realEnv = (c) => driftEnv({ DESK_CONFIG: c, DESK_CONFIG_TEMPLATE: join(ROOT, 'desk-config.md') });
+  const c = join(T, 'gate.md');
+  writeFileSync(c, `${P4}| Pre-push checks | \`none\` |\n`);
+  const run = (...args) => { try { return { code: 0, out: execFileSync('node', [BIN, 'add-row', ...args], { encoding: 'utf8', env: realEnv(c), stdio: 'pipe' }).trim() }; } catch (e) { return { code: e.status, err: String(e.stderr).trim() }; } };
+  const w = run('4', 'Local gate attestation', 'web = pnpm --filter web test', 'python = apps/data/scripts/test-like-ci.sh', '--note', 'set by you');
+  t('local gate: add-row writes a list row one span per value', w.out, 'ADDED §4 Local gate attestation: | Local gate attestation | `web = pnpm --filter web test` `python = apps/data/scripts/test-like-ci.sh` (set by you) |');
+  const items = execFileSync('node', [BIN, 'list', 'local-gate'], { encoding: 'utf8', env: realEnv(c) }).trim().split('\n');
+  t('local gate: and desk-env reads both items back', items.join(' | '), 'web = pnpm --filter web test | python = apps/data/scripts/test-like-ci.sh');
+  const v = run('4', 'Merge method', 'merge', 'squash');
+  t('local gate: a value row given two values is refused', `${v.code} ${/takes one value, not 2/.test(v.err ?? '')}`, '4 true');
+}
+
+// DS-1381: a row whose whole table the config lacks brings the template's subsection with it, the
+// table's other rows left out, before the next template heading the config has.
+{
+  const realEnv = (c) => driftEnv({ DESK_CONFIG: c, DESK_CONFIG_TEMPLATE: join(ROOT, 'desk-config.md') });
+  const tplText = readFileSync(join(ROOT, 'desk-config.md'), 'utf8');
+  const cut = (text, heading) => { const ls = text.split('\n'); const s = ls.indexOf(heading); const e = ls.findIndex((l, i) => i > s && /^##/.test(l)); return [...ls.slice(0, s), ...ls.slice(e)].join('\n'); };
+  const between = (text, from, to) => { const ls = text.split('\n'); return ls.slice(ls.indexOf(from), ls.indexOf(to)).join('\n'); };
+  const c = join(T, 'standing.md');
+  const run = (...args) => { try { return { code: 0, out: execFileSync('node', [BIN, 'add-row', ...args], { encoding: 'utf8', env: realEnv(c), stdio: 'pipe' }).trim() }; } catch (e) { return { code: e.status, err: String(e.stderr).trim() }; } };
+  const driftOut = () => { try { return execFileSync('node', [BIN, 'drift'], { encoding: 'utf8', env: realEnv(c), stdio: 'pipe' }); } catch (e) { return String(e.stdout); } };
+  const heads = () => readFileSync(c, 'utf8').split('\n').filter((l) => l === '### Standing answers').length;
+  const at = (key) => readFileSync(c, 'utf8').split('\n').findIndex((l) => l.startsWith(`| \`${key}\` |`));
+  // The template's subsection with only standing-merge left in its table, set to yes (x).
+  const want = between(tplText, '### Standing answers', '### Local and shared state').split('\n')
+    .filter((l) => !/^\| `standing-/.test(l) || l.startsWith('| `standing-merge` |'))
+    .map((l) => (l.startsWith('| `standing-merge` |') ? l.replace(/`TODO` \|$/, '`yes` (x) |') : l)).join('\n');
+  t('DS-1381 the fixture template has a Standing answers table with a TODO standing-merge', want.includes('| `ask` | `yes` (x) |'), true);
+  writeFileSync(c, cut(tplText, '### Standing answers'));
+  t('DS-1381 the fixture config has no Standing answers heading', heads(), 0);
+  const w = run('3', 'standing-merge', 'yes', '--note', 'x');
+  t('DS-1381 AC1 add-row exits 0 and prints ADDED', `${w.code} ${(w.out ?? w.err).split('\n')[0].startsWith('ADDED §3 standing-merge: ')}`, '0 true');
+  t('DS-1381 AC1 the config holds the template\'s heading, intro, header and trailing prose with that one row, before Local and shared state',
+    between(readFileSync(c, 'utf8'), '### Standing answers', '### Local and shared state'), want);
+  t('DS-1381 AC1 desk-env perm reads it back', execFileSync('node', [BIN, 'perm', 'standing-merge'], { encoding: 'utf8', env: realEnv(c) }).trim(), 'yes');
+  const d = driftOut();
+  t('DS-1381 AC3 drift names no line for standing-merge', d.includes('standing-merge'), false);
+  t('DS-1381 AC3 drift still names each standing row not yet added', ['undraft', 'base-push', 'ci-rerun', 'upload', 'prod-deploy', 'prod-migration'].every((k) => d.includes(`MISSING  §3 standing-${k}:`)), true);
+  const u = run('3', 'standing-undraft', 'yes');
+  t('DS-1381 AC2 the next row goes in the same table, after standing-merge', `${u.code} ${at('standing-undraft') - at('standing-merge')}`, '0 1');
+  t('DS-1381 AC2 the config still has exactly one Standing answers heading', heads(), 1);
+  const rest = [['base-push', 'yes'], ['ci-rerun', 'yes'], ['upload', 'yes'], ['prod-deploy', 'ask'], ['prod-migration', 'ask']].map(([k, v]) => run('3', `standing-${k}`, v).code);
+  t('DS-1381 with all seven standing rows answered, drift prints no drift', `${rest.join(' ')} ${heads()} ${driftOut().trim()}`, '0 0 0 0 0 1 no drift');
+  // AC4: with the template's next heading missing too, it goes before the one after that, not at the end.
+  writeFileSync(c, cut(cut(tplText, '### Standing answers'), '### Local and shared state'));
+  const n = run('3', 'standing-merge', 'yes', '--note', 'x');
+  t('DS-1381 AC4 with no Local and shared state heading it goes before Not configurable', `${n.code} ${between(readFileSync(c, 'utf8'), '### Standing answers', '### Not configurable')}`, `0 ${want}`);
+  writeFileSync(c, readFileSync(c, 'utf8').replace(/### Standing answers[^]*?(?=### Not configurable)/, '### Standing answers\n\n'));
+  const e = run('3', 'standing-undraft', 'yes');
+  t('DS-1381 a config with the heading but no row of its table is refused, never given a second heading', `${e.code} ${heads()}`, '4 1');
+}
 
 // DS-568 AC4: a config with no §4 Person-step labels row is named MISSING against the real template, so
 // /desk-setup asks for it (its step 1 says to, writing none when given none), and none reads as no labels.
@@ -973,10 +1026,12 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'handoff-requeue|3b|Requeue an unstarted handoff', // DS-1185
     'stall-sentinel|3b|Stall sentinel', // DS-1182
     'stall-hours|3b|Stall hours', // DS-1182
+    "file-claim-release-hours|3b|Release a parked ticket's file claims after (hours)", // DS-1161
     'test-run-deadline|4|Test run deadline (minutes)', // DS-1173
     'shadow-review|3b|Shadow review of cloud PRs', // issue-1981
     'batch-priority|3b|Batch priority', // #1938
     'main-deploys-prod|4|Main deploys production', // DS-1121
+    'ask-gate|3b|Ask gate', // DS-1101
     'ticketless-label|4|Ticketless PR label', // DS-1212
     'production|4|Production', // DS-1165: post-merge reads it
     'sentry-anomaly-rule|3b|Sentry anomaly rule', // DS-210
@@ -993,8 +1048,10 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'cloud-idle-nudge|3b|Nudge an idle cloud session after (minutes)', // issue-1974
     'stall-restart|3b|Restart a hung worker', // DS-1105
     'smoke-tier|4|Smoke tier', // DS-1176
+    'local-gate|4|Local gate attestation',
   ];
-  const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run']; // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
+  const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run', // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
+    'standing-merge', 'standing-undraft', 'standing-base-push', 'standing-ci-rerun', 'standing-upload', 'standing-prod-deploy', 'standing-prod-migration']; // DS-1158
   const sorted = (a) => [...a].sort().join('\n');
   const rowsNow = Object.entries(CONFIG_ROWS).map(([id, r]) => [id, r.section, r.row, ...(r.table ? ['table'] : [])].join('|'));
   t('DS-867 AC4 CONFIG_ROWS holds exactly the ids, sections and rows it held, and the ones added since', sorted(rowsNow), sorted([...BEFORE_ROWS, ...ADDED_ROWS]));
@@ -1031,6 +1088,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
   // One good and one bad item per type: [type, good, bad or null where nothing is refused, fatal].
   const CASES = [
     ['text', 'anything at all', null], ['perm', 'ask', 'maybe', false], ['perm-merged', 'merged', 'gone', false],
+    ['perm-tap', 'tap', 'tapped', false], ['perm-prod', 'ask', 'yes', false], // DS-1158
     ['whole', '4', 'four', false], ['whole-or-none', 'none', '-1', false], ['sentry-rule', 'is:unresolved; events >= 1; users >= 1', 'is:unresolved', false], ['promotion-slice', '5', '11', false],
     ['number', '1.5', 'soon', false], ['number-or-off', 'off', 'on', false], ['gb', '16', '0', false], ['port', '3228', '70000', false],
     ['subagent-cap', 'no cap', 'lots', false], ['concurrency', '2 / 3', 'two', false], ['times', '08:00, 17:00', 'morning', false],
@@ -1049,6 +1107,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['operator-check', 'Flows image: ./build.sh', 'Flows image', false], ['live-read', 'gateway-models: ./fetch.sh', 'gateway/models: ./fetch.sh', false],
     ['host-action', 'none', './fetch.sh staging', false],
     ['merge-hold', 'package.json#scripts: changes CI', 'package.json#scripts: changes CI; desk runs: ./ci.sh', false],
+    ['gate-suite', 'python = apps/data: ./t.sh', 'pnpm test', false],
   ];
   t('DS-869 a merge-hold item parses to parseHolds\' hold', JSON.stringify(TYPES['merge-hold'].parse('package.json#scripts: changes CI').value),
     JSON.stringify({ glob: 'package.json#scripts', path: 'package.json', key: 'scripts', why: 'changes CI', handler: null, refused: null }));

@@ -5,11 +5,12 @@
 //
 //   import { tryLock, lock, unlock, withDirLock, lockPid, alive } from './dir-lock.mjs'
 //   tryLock(dir)                                         -> true once taken, else the holder's pid (or null)
+//   isHeld(dir, { maxAgeMs })                            -> whether tryLock would find it held, taking nothing
 //   lock(dir, { waitMs, pollMs, maxAgeMs, timeout })     -> returns once held, or throws timeout(pid)
 //   unlock(dir?)                                         -> lets go of dir, or of every lock this process holds
 //   withDirLock(dir, fn, opts)                           -> fn()'s result, the lock held around it (lock()'s opts)
 //   tryLockFile(file, fields) / unlockFile(file?)        -> the same, for a lock that is a {pid} JSON file
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fchmodSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const held = new Set();
@@ -45,6 +46,9 @@ function clearStale(dir, isStale = () => stale(dir)) {
   finally { rmSync(clearing, { recursive: true, force: true }); }
   return true;
 }
+
+// Whether `dir` is held now, read without taking it: by tryLock's rule, a stale lock is free.
+export const isHeld = (dir, { maxAgeMs = 0 } = {}) => existsSync(dir) && !stale(dir, lockPid, 60_000, maxAgeMs);
 
 // Takes `dir` without waiting: true once taken, else the holder's pid (null when it has written none
 // yet). A stale lock is cleared and taken; one another taker is clearing counts as held. maxAgeMs as
@@ -123,12 +127,26 @@ process.on('exit', () => unlockFile());
 // Writes `text` to `file` through a temporary file and a rename, so a reader that takes no lock always
 // sees one whole version. With `mode`, the temporary file has that mode before any text is in it (a
 // left-over one included), so the file is never readable more widely, not even before the rename.
+// The text goes through the one descriptor that created the file, so a mode read-only for its owner
+// (0400, 0440) still writes; a failed write removes the temporary file.
 export function writeTextAtomic(file, text, { mode } = {}) {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp.${process.pid}`;
-  if (mode != null) { writeFileSync(tmp, '', { mode }); chmodSync(tmp, mode); }
-  writeFileSync(tmp, text);
-  renameSync(tmp, file); // atomic within the same filesystem
+  if (mode == null) { writeFileSync(tmp, text); renameSync(tmp, file); return; }
+  rmSync(tmp, { force: true }); // a left-over one may be wider, or read-only, and is never reopened
+  let fd;
+  try {
+    fd = openSync(tmp, 'wx', mode);
+    fchmodSync(fd, mode); // the umask may have narrowed it
+    writeSync(fd, text);
+    closeSync(fd);
+    fd = undefined;
+    renameSync(tmp, file); // atomic within the same filesystem
+  } catch (e) {
+    if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ }
+    rmSync(tmp, { force: true });
+    throw e;
+  }
 }
 
 // writeTextAtomic of `obj` as JSON.

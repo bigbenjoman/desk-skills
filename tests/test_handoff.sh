@@ -424,6 +424,26 @@ SETTINGS="$T/settings.json"
 EVENTS="$(sed -n 's/^HANDOFF_EVENTS="\(.*\)"$/\1/p' "$SRC/install.sh")"
 check "HANDOFF_EVENTS is read from install.sh, PreCompact among them" '[[ " $EVENTS " == *" PreCompact "* ]]'
 check "DS-1170 AC2: SessionEnd is among them"             '[[ " $EVENTS " == *" SessionEnd "* ]]'
+# DS-1382 AC1-AC3: desk-update's check and its by-hand instruction name the events install.sh registers
+UPD="$SRC/skills/desk-update/SKILL.md"
+sorted(){ tr ' ' '\n' | grep . | sort | tr '\n' ' '; }
+WANT="$(printf '%s' "$EVENTS" | sorted)"
+CHECK_LINE="$(grep -F "jq -r '.hooks as \$h" "$UPD")"
+CHECK_EVS="$(printf '%s' "$CHECK_LINE" | grep -o '"[A-Z][A-Za-z]*"' | tr -d '"' | sorted)"
+HAND_EVS="$(grep -A1 -F 'python3 ~/.claude/hooks/desk-handoff.py' "$UPD" | grep -o '`[A-Z][A-Za-z]*`' | tr -d '`' | sorted)"
+check "DS-1382 AC1/AC2: desk-update's handoff check lists install.sh's events" '[ -n "$CHECK_EVS" ] && [ "$CHECK_EVS" = "$WANT" ]'
+check "DS-1382 AC3: desk-update's by-hand registration lists install.sh's events" '[ -n "$HAND_EVS" ] && [ "$HAND_EVS" = "$WANT" ]'
+if command -v jq >/dev/null 2>&1; then
+  FILT="$(printf '%s' "$CHECK_LINE" | sed "s/^jq -r '\(.*\)' ~\/\.claude\/settings\.json\$/\1/")"
+  hooks_for(){ for e in "$@"; do printf '"%s":[{"hooks":[{"type":"command","command":"python3 /h/desk-handoff.py"}]}],' "$e"; done; }
+  six="$(hooks_for $EVENTS)"; five="$(hooks_for ${EVENTS/ SessionEnd/})"
+  printf '{"hooks":{%s"Other":[]}}\n' "$five" > "$T/five.json"
+  printf '{"hooks":{%s"Other":[]}}\n' "$six" > "$T/six.json"
+  printf '{"model":"opus"}\n' > "$T/none.json"
+  check "DS-1382 AC1: the check prints SessionEnd for a settings.json without it" '[ "$(jq -r "$FILT" "$T/five.json")" = "SessionEnd" ]'
+  check "DS-1382 AC2: the check prints nothing with all six events registered" '[ -z "$(jq -r "$FILT" "$T/six.json")" ]'
+  check "DS-1382 AC1: the check prints every event when no hooks are set" '[ "$(jq -r "$FILT" "$T/none.json" | sorted)" = "$WANT" ]'
+fi
 printf '{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"mine.sh"}]}]}}\n' > "$SETTINGS"
 reg(){ rc=0; register_hook "$@" || rc=$?; out=$(cat "$SETTINGS" 2>/dev/null); }
 # shellcheck disable=SC2086
