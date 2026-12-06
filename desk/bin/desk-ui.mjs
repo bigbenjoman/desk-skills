@@ -1267,7 +1267,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     }
     if (sub !== undefined) return refuse(res, 404, 'not_found', 'No such route.');
     if (method !== 'DELETE') return refuse(res, 405, 'method', 'DELETE only.');
-    broker.end(id);
+    if (!broker.end(id)) return refuse(res, 409, 'handing_off', 'This conversation is being handed off to Terminal.');
     return send(res, 200, { id, state: 'ended' });
   }
 

@@ -359,9 +359,10 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     } finally { handing.delete(id); }
   }
 
+  // -> false when there is no such conversation, or it is being handed off (Terminal is about to run in its copy)
   function end(id) {
     const e = find(id);
-    if (!e) return false;
+    if (!e || handing.has(id)) return false;
     if (e.state !== 'ended') { e.state = 'ended'; e.endedAt = now(); }
     if (!live.has(id)) dropCopy(e);
     save();
@@ -372,7 +373,7 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
   // Ends each open conversation with no turn running and nothing sent or answered for IDLE_MS.
   function check() {
     const t = now();
-    const idle = open().filter((e) => e.state !== 'running' && e.state !== 'starting' && t - e.lastActiveAt >= IDLE_MS);
+    const idle = open().filter((e) => e.state !== 'running' && e.state !== 'starting' && !handing.has(e.id) && t - e.lastActiveAt >= IDLE_MS);
     for (const e of idle) end(e.id);
     return idle.map((e) => e.id);
   }

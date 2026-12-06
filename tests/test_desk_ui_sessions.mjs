@@ -585,6 +585,10 @@ await until(() => handoffs.length === 2);
 const [busySend, busyAgain] = [await message(v1.json.id, 'one more thing'), await post(`/api/sessions/${v1.json.id}/handoff`, {})];
 t('DS-746 AC3 while Terminal opens, no message is taken and no second hand-off starts',
   [busySend.status, busySend.json?.error?.code, busyAgain.status, busyAgain.json?.error?.code, handoffs.length], [409, 'handing_off', 409, 'handing_off', 2]);
+NOW += 31 * 60 * 1000;
+const busyEnd = await call('DELETE', `/api/sessions/${v1.json.id}`, { headers: auth });
+t('DS-746 AC3 nor is it ended meanwhile, by Ben or by the idle sweep, so the folder Terminal opens in stays',
+  [busyEnd.status, server.sessions.check().includes(v1.json.id), (await item(v1.json.id))?.state], [409, false, 'waiting']);
 openTerminal();
 handoffGate = null;
 const h3 = await h3p;
