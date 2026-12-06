@@ -1,6 +1,6 @@
-// suite: desk-ui conversations (POST/GET /api/sessions, messages, the subscription, the limits, resume and the idle end, the transcript stream, stop and hand-off)
+// suite: desk-ui conversations (POST/GET /api/sessions, messages, the subscription, the limits, resume and the idle end, the transcript stream, stop and hand-off, the permission relay)
 // layer: L2
-// covers: desk/bin/desk-ui.mjs desk/bin/desk-ui-sessions.mjs desk/bin/desk-ui-frames.mjs
+// covers: desk/bin/desk-ui.mjs desk/bin/desk-ui-sessions.mjs desk/bin/desk-ui-frames.mjs desk/bin/desk-ui-approve.mjs
 // desk-ui's server, made in this process on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT, with
 // three Claude logins signed in to their accounts and a stub `claude` first on PATH that records its
 // argv, its login folder and every stream-json line it reads, and answers each message with a result
@@ -89,6 +89,8 @@ process.stdin.on('data', (d) => {
     const m = JSON.parse(line);
     // An interrupt is taken, as Claude Code answers the SDK's.
     if (m.type === 'control_request') { process.stdout.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id } }) + '\\n'); continue; }
+    // A call outside the allow-list, asked about through the relay the command names (DS-704).
+    if (existsSync(dir + '/permit')) { require(${JSON.stringify(join(STUBS, 'permit-stub.cjs'))})(dir); continue; }
     // A crash whose last stderr line arrives after it exited: a process it started still holds stderr.
     if (existsSync(dir + '/crash')) {
       process.stderr.write('Error: 529 overloaded_error\\n');
@@ -103,6 +105,45 @@ process.stdin.on('data', (d) => {
 process.stdin.on('end', () => { appendFileSync(dir + '/exits.jsonl', JSON.stringify({ pid: process.pid }) + '\\n'); process.exit(0); });
 `);
 chmodSync(join(STUBS, 'claude'), 0o755);
+// While `permit` holds a command, each message is a turn that asks to run it with Bash: Claude Code's
+// tool_use, then the permission-prompt tool's call to the relay its --mcp-config names, over MCP as
+// Claude Code makes it. The answer goes to permits.jsonl; an allowed command "runs" into ran.jsonl,
+// with the input the relay handed back; then the turn's result, with the call as a denial if denied.
+writeFileSync(join(STUBS, 'permit-stub.cjs'), String.raw`const { appendFileSync, readFileSync } = require('node:fs');
+const { spawn } = require('node:child_process');
+let n = 0;
+module.exports = function permit(dir) {
+  const command = readFileSync(dir + '/permit', 'utf8');
+  const toolUseId = 'toolu_P' + (++n);
+  const out = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+  out({ type: 'assistant', message: { id: 'msg_' + toolUseId, role: 'assistant', content: [{ type: 'tool_use', id: toolUseId, name: 'Bash', input: { command } }] } });
+  const argv = process.argv.slice(2);
+  const cfg = JSON.parse(argv[argv.indexOf('--mcp-config') + 1]).mcpServers.desk_ui;
+  const tool = argv[argv.indexOf('--permission-prompt-tool') + 1].split('__')[2];
+  const relay = spawn(cfg.command, cfg.args, { env: { ...process.env, ...cfg.env }, stdio: ['pipe', 'pipe', 'inherit'] });
+  const send = (m) => relay.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
+  let buf = '';
+  relay.stdout.setEncoding('utf8');
+  relay.stdout.on('data', (d) => {
+    buf += d;
+    for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
+      const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
+      if (m.id === 1) {
+        send({ method: 'notifications/initialized' });
+        send({ id: 2, method: 'tools/call', params: { name: tool, arguments: { tool_name: 'Bash', input: { command }, tool_use_id: toolUseId } } });
+      }
+      if (m.id === 2) {
+        const answer = JSON.parse(m.result.content[0].text);
+        appendFileSync(dir + '/permits.jsonl', JSON.stringify({ pid: process.pid, toolUseId, answer }) + '\n');
+        if (answer.behavior === 'allow') appendFileSync(dir + '/ran.jsonl', JSON.stringify({ pid: process.pid, command: answer.updatedInput.command }) + '\n');
+        relay.stdin.end();
+        out({ type: 'result', subtype: 'success', is_error: false, permission_denials: answer.behavior === 'allow' ? [] : [{ tool_name: 'Bash', tool_use_id: toolUseId, tool_input: { command } }] });
+      }
+    }
+  });
+  send({ id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'stub', version: '0' } } });
+};
+`);
 const lines = (f) => (existsSync(join(T, f)) ? readFileSync(join(T, f), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 const starts = () => lines('starts.jsonl');
 const inputs = (pid) => lines('input.jsonl').filter((l) => l.pid === pid).map((l) => JSON.parse(l.line));
@@ -220,9 +261,15 @@ t('AC2 Claude runs with ops@studia.example\'s login folder', s1?.configDir, OPS)
 t('AC2 with no API key from the server\'s environment', s1?.apiKey, null);
 t('AC2 in studia-web\'s checkout', s1?.cwd.endsWith('/checkouts/acme__studia-web'), true);
 
-// ---- AC8: the command never skips permissions and passes no permission-prompt tool
+// ---- AC8: the command never skips permissions; DS-704 AC7: and names Desk's relay as its permission-prompt tool
+const after = (argv, flag) => argv?.[argv.indexOf(flag) + 1];
 t('AC8 the permission mode is default', s1?.argv.slice(s1.argv.indexOf('--permission-mode'), s1.argv.indexOf('--permission-mode') + 2), ['--permission-mode', 'default']);
-t('AC8 no flag skips permissions or adds a prompt tool or tools', s1?.argv.filter((a) => /dangerously|permission-prompt-tool|allowed-?tools|add-dir|mcp-config|settings/i.test(a)), []);
+t('AC8 no flag skips permissions or adds tools', s1?.argv.filter((a) => /dangerously|allowed-?tools|add-dir|settings/i.test(a)), []);
+t('DS-704 AC7 the permission-prompt tool is Desk\'s relay', after(s1?.argv, '--permission-prompt-tool'), 'mcp__desk_ui__approve');
+const mcp1 = (() => { try { return JSON.parse(after(s1?.argv, '--mcp-config')); } catch { return null; } })();
+t('DS-704 AC7 its one MCP server is desk-ui-approve.mjs, run by this node',
+  [Object.keys(mcp1?.mcpServers ?? {}), mcp1?.mcpServers?.desk_ui?.command, mcp1?.mcpServers?.desk_ui?.args?.map((a) => a.split('/').pop())], [['desk_ui'], process.execPath, ['desk-ui-approve.mjs']]);
+t('DS-704 AC7 which names this conversation, by a token of its own', [mcp1?.mcpServers?.desk_ui?.env?.DESK_UI_APPROVE_ID, /^[a-f0-9]{48}$/.test(mcp1?.mcpServers?.desk_ui?.env?.DESK_UI_APPROVE_TOKEN ?? '')], [a1.json?.id, true]);
 t('AC8 it starts a fresh session with the id the server chose', s1?.argv.includes('--session-id') && !s1.argv.includes('--resume'), true);
 
 // ---- AC3: desk-skills' subscription at its limit, no other named: 429, nothing starts
@@ -273,6 +320,7 @@ t('AC12 one line per conversation started', audits().length, 4);
 const l1 = audits()[0];
 t('AC12 it names the purpose, repo, ticket and subscription', [l1.purpose, l1.repo, l1.ticket, l1.subscription, l1.argv[0]], ['park', 'acme__studia-web', 'SV-3844', 'ops@studia.example', 'claude']);
 t('AC12 the seed text never reaches the audit log', readFileSync(AUDIT, 'utf8').includes('hero image') || readFileSync(AUDIT, 'utf8').includes('Why is this parked'), false);
+t('DS-704 AC7 nor does the relay\'s token: the log names the relay only', [readFileSync(AUDIT, 'utf8').includes(mcp1?.mcpServers?.desk_ui?.env?.DESK_UI_APPROVE_TOKEN ?? '-'), after(l1.argv, '--mcp-config')], [false, '<relay>']);
 
 // ---- AC10: the server restarts; Ben's next message resumes the conversation from its last completed turn
 const sessionId = a1.json.sessionId;
@@ -609,6 +657,82 @@ const hAudit = readFileSync(AUDIT, 'utf8').trim().split('\n').map((l) => JSON.pa
 t('DS-746 AC3 each Terminal it was asked to open is audited with its command and exit', hAudit.map((l) => [l.argv.slice(0, 2), l.argv[2] === handoffs.at(-1), l.exit]),
   [[['osascript', '<handoff>'], true, 1], [['osascript', '<handoff>'], true, 0]]);
 sv.close();
+
+// ---- DS-704: a command outside the allow-list asks Ben in the conversation, through the relay
+const PERMIT = 'pnpm --filter merl test robin-sentry';
+const permits = () => lines('permits.jsonl');
+const ran = () => lines('ran.jsonl');
+const asksIn = (s) => framesIn(s).filter((f) => f.type === 'permission_request');
+const answer = (id, body) => post(`/api/sessions/${id}/permission`, body);
+const waitsIn = (s) => framesIn(s).filter((f) => f.type === 'state' && f.state === 'waiting').length;
+writeFileSync(join(T, 'permit'), PERMIT);
+const p1 = await start({ purpose: 'park', repo: 'acme__studia-web', ticket: 'SV-3844' });
+const ps = await stream(p1.json.id);
+await until(() => ps.events.length >= 1);
+await message(p1.json.id, 'Run the robin-sentry tests');
+await until(() => asksIn(ps).length === 1);
+const ask1 = asksIn(ps)[0];
+t('DS-704 AC1 Claude\'s call reaches the transcript as a permission request for the command',
+  [ask1?.tool, ask1?.input, ask1?.toolUseId, /^[a-f0-9]{16}$/.test(ask1?.requestId ?? '')], ['Bash', { command: PERMIT }, 'toolu_P1', true]);
+await until(() => false, 300);
+t('DS-704 AC1 and Claude takes no further step until Ben answers',
+  [permits().length, ran().length, framesIn(ps).some((f) => f.type === 'result'), (await item(p1.json.id))?.state], [0, 0, false, 'running']);
+t('DS-704 AC4 a conversation seeded from Jira and GitHub says so on its card', ask1?.seeded, true);
+t('DS-704 a decision is allow or deny, and nothing else', [(await answer(p1.json.id, { requestId: ask1.requestId, decision: 'always' })).status,
+  (await answer(p1.json.id, { requestId: ask1.requestId, decision: 'allow', remember: true })).status, (await answer(p1.json.id, { requestId: 'x', decision: 'allow' })).status], [400, 400, 400]);
+t('DS-704 a card not waiting is not answered', (await answer(p1.json.id, { requestId: 'a'.repeat(16), decision: 'allow' })).status, 409);
+t('DS-704 none of those ran it', [permits().length, ran().length], [0, 0]);
+
+// AC2: Allow once runs it once; the next request for it asks again
+const pw1 = waitsIn(ps);
+const allow1 = await answer(p1.json.id, { requestId: ask1.requestId, decision: 'allow' });
+t('DS-704 AC2 Allow once is taken', [allow1.status, allow1.json?.decision], [200, 'allow']);
+await until(() => waitsIn(ps) === pw1 + 1);
+t('DS-704 AC2 the command runs once, as Claude asked for it', ran().map((r) => r.command), [PERMIT]);
+t('DS-704 AC2 Claude was told it may, with its own input, and nothing more', permits()[0]?.answer, { behavior: 'allow', updatedInput: { command: PERMIT } });
+t('DS-704 AC2 the card reads answered, and Claude carries on to the end of its turn',
+  [framesIn(ps).find((f) => f.type === 'permission'), framesIn(ps).some((f) => f.type === 'result'), (await item(p1.json.id))?.state],
+  [{ type: 'permission', requestId: ask1.requestId, decision: 'allow' }, true, 'waiting']);
+t('DS-704 AC2 it is answered once', (await answer(p1.json.id, { requestId: ask1.requestId, decision: 'allow' })).status, 409);
+const pAudit = readFileSync(AUDIT, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((l) => l.route === `/api/sessions/${p1.json.id}/permission`);
+t('DS-704 AC2 the answer is audited with the tool\'s name, never its command', [pAudit.map((l) => l.argv), readFileSync(AUDIT, 'utf8').includes('robin-sentry')], [[['permission', 'allow', 'Bash']], false]);
+await message(p1.json.id, 'Run them again');
+await until(() => asksIn(ps).length === 2);
+const ask2 = asksIn(ps)[1];
+t('DS-704 AC2 Claude\'s next request for the same command shows a new card', [ask2?.requestId !== ask1.requestId, ask2?.input, ask2?.toolUseId], [true, { command: PERMIT }, 'toolu_P2']);
+
+// AC3: Deny runs nothing, and Claude carries on without it
+const pw2 = waitsIn(ps);
+const deny2 = await answer(p1.json.id, { requestId: ask2.requestId, decision: 'deny' });
+await until(() => permits().length === 2 && waitsIn(ps) === pw2 + 1);
+t('DS-704 AC3 Deny is taken, and the command does not run', [deny2.status, ran().length], [200, 1]);
+t('DS-704 AC3 Claude is told it was denied', [permits()[1]?.answer.behavior, typeof permits()[1]?.answer.message], ['deny', 'string']);
+t('DS-704 AC3 and carries on to the end of its turn', [framesIn(ps).filter((f) => f.type === 'result').length, (await item(p1.json.id))?.state], [2, 'waiting']);
+ps.close();
+await call('DELETE', `/api/sessions/${p1.json.id}`, { headers: auth });
+
+// AC4: a conversation with nothing seeded says nothing about one-at-a-time; ending it withdraws its card
+const p4 = await start({ purpose: 'blank', repo: 'acme__studia-web' });
+const p4s = await stream(p4.json.id);
+await until(() => p4s.events.length >= 1);
+await message(p4.json.id, 'Run the tests');
+await until(() => asksIn(p4s).length === 1);
+t('DS-704 AC4 a conversation not seeded from Jira or GitHub is not marked so', asksIn(p4s)[0]?.seeded, false);
+const sp4 = starts().find((s) => s.argv.includes(p4.json.sessionId));
+const env4 = JSON.parse(after(sp4?.argv, '--mcp-config')).mcpServers.desk_ui.env;
+const { ask: relayAsk } = await import(pathToFileURL(join(BIN, 'desk-ui-approve.mjs')).href);
+const forged = await relayAsk({ socket: env4.DESK_UI_APPROVE_SOCKET, id: env4.DESK_UI_APPROVE_ID, token: 'f'.repeat(48) }, { tool: 'Bash', input: { command: 'rm -rf ~' }, toolUseId: 'toolu_X' }).answer;
+const elsewhere = await relayAsk({ socket: env4.DESK_UI_APPROVE_SOCKET, id: p1.json.id, token: env4.DESK_UI_APPROVE_TOKEN }, { tool: 'Bash', input: { command: 'rm -rf ~' }, toolUseId: 'toolu_Y' }).answer;
+t('DS-704 a relay without its conversation\'s token, or naming another conversation, is denied and draws no card',
+  [JSON.parse(forged).behavior, JSON.parse(elsewhere).behavior, asksIn(p4s).length], ['deny', 'deny', 1]);
+const held4 = relayAsk({ socket: env4.DESK_UI_APPROVE_SOCKET, id: p4.json.id, token: env4.DESK_UI_APPROVE_TOKEN }, { tool: 'Bash', input: { command: 'make' }, toolUseId: 'toolu_Z' });
+await until(() => asksIn(p4s).length === 2);
+await call('DELETE', `/api/sessions/${p4.json.id}`, { headers: auth });
+await until(() => framesIn(p4s).filter((f) => f.type === 'permission').length === 2);
+t('DS-704 ending the conversation withdraws its cards, and each call waiting on one is denied, never run',
+  [framesIn(p4s).filter((f) => f.type === 'permission').map((f) => f.decision), JSON.parse(await held4.answer).behavior, ran().length], [['cancelled', 'cancelled'], 'deny', 1]);
+p4s.close();
+rmSync(join(T, 'permit'));
 
 // AC7: Claude exits with code 1
 writeFileSync(join(T, 'crash'), '');

@@ -15,13 +15,20 @@
 // What the child writes is drawn as frames (desk-ui-frames.mjs), kept in memory for as long as this
 // server runs and sent to each stream open on the conversation (subscribe), with a `state` frame each
 // time its state, exit or hand-off changes and a `user` frame for each message the person sent.
+// A tool call the repo's settings neither allow nor deny asks the person (DS-704): the child's
+// permission-prompt tool is desk-ui-approve.mjs, which reaches this server on its relay socket, a
+// `permission_request` frame draws the card, and answer() sends back allow or deny for that one call,
+// drawn as a `permission` frame. A conversation seeded from Jira or GitHub text says so on each card.
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createSocketServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { alive } from './dir-lock.mjs';
 import { frame, openStream } from './desk-ui-events.mjs';
-import { framesOf } from './desk-ui-frames.mjs';
+import { framesOf, inputOf } from './desk-ui-frames.mjs';
 
 const MAX_LIVE = 4;
 const MAX_STARTS = 10;
@@ -70,18 +77,34 @@ export function realPathOf(dir) {
   }
 }
 
+// The permission relay: the MCP server each child starts, and the tool its permission prompts go to.
+export const APPROVE = join(dirname(fileURLToPath(import.meta.url)), 'desk-ui-approve.mjs');
+export const PROMPT_TOOL = 'mcp__desk_ui__approve';
+// The `--mcp-config` naming the relay for one child: the socket it reaches this server on, and the
+// conversation and token it names itself by. `relay` null gives the placeholder the audit log shows.
+export function relayConfig(relay) {
+  if (!relay) return '<relay>';
+  return JSON.stringify({ mcpServers: { desk_ui: { type: 'stdio', command: process.execPath, args: [APPROVE],
+    env: { DESK_UI_APPROVE_SOCKET: relay.socket, DESK_UI_APPROVE_ID: relay.id, DESK_UI_APPROVE_TOKEN: relay.token } } } });
+}
+
 // The command a conversation runs, all of it built here. Permissions stay Claude Code's own for the
-// login and checkout: the default mode, no prompt tool, so a command outside the allow-list is refused.
-// Once a message has been sent the session id is Claude Code's, so it is resumed, never claimed again,
-// even when the restart came before that first turn finished.
-export function sessionArgs(e) {
+// login and checkout, in the default mode, and never skipped: a tool call they neither allow nor deny
+// goes to the relay, which asks the person. Once a message has been sent the session id is Claude
+// Code's, so it is resumed, never claimed again, even when the restart came before that first turn finished.
+export function sessionArgs(e, relay = null) {
   return ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
-    '--permission-mode', 'default', '--effort', 'medium',
+    '--permission-mode', 'default', '--permission-prompt-tool', PROMPT_TOOL, '--mcp-config', relayConfig(relay), '--effort', 'medium',
     ...(e.turns > 0 || e.sent ? ['--resume', e.sessionId] : ['--session-id', e.sessionId]),
     ...(e.seed ? ['--append-system-prompt', e.seed] : [])];
 }
-// The same, as the audit log names it: the seed is the ticket's text, so it is not copied there.
+// The same, as the audit log names it: the seed is the ticket's text, so it is not copied there, and
+// the relay's token is never written down.
 export const shownArgs = (e) => sessionArgs(e).map((a) => (a === e.seed ? '<seed>' : a));
+// Whether a conversation's seed quotes Jira or GitHub text (seedOf's sources), so each card it shows
+// allows one call at a time and says why.
+export const seededFrom = (quotes) => (Array.isArray(quotes) ? quotes : []).some((q) => /^(jira|github) /.test(String(q?.source ?? '')));
+const sameToken = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 // One stream-json user message holding only the person's own text.
 export const userMessage = (text) => ({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } });
@@ -183,12 +206,88 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
   const find = (id) => items.find((e) => e.id === id) ?? null;
   const open = () => items.filter((e) => e.state !== 'ended');
 
+  // ---- the permission relay: one socket for this server, in a folder only this user can open, and a
+  // token for each running child, which its relay names itself with.
+  const tokens = new Map(); // conversation id -> its running child's relay token
+  const asks = new Map(); // request id -> { id, conn, tool }: a card waiting on the person
+  let relay = null; // a promise of { dir, socket, server }, or of null when it could not listen
+  function relayUp() {
+    relay ??= new Promise((done) => {
+      let dir;
+      try { dir = mkdtempSync(join(tmpdir(), 'desk-ui-')); } catch (err) { log(`desk-ui: relay: ${err.message}`); done(null); return; }
+      const socket = join(dir, 'approve.sock');
+      const server = createSocketServer(onRelay);
+      server.on('error', (err) => { log(`desk-ui: relay: ${err.message}`); done(null); });
+      server.listen(socket, () => done({ dir, socket, server }));
+      server.unref();
+    });
+    return relay;
+  }
+  // One relay connection asks about one call: its first line names the conversation, and it waits.
+  function onRelay(conn) {
+    let buf = '';
+    conn.setEncoding('utf8');
+    conn.on('error', () => {});
+    const onData = (d) => {
+      buf += d;
+      if (buf.length > MAX_LINE) { conn.destroy(); return; }
+      const i = buf.indexOf('\n');
+      if (i < 0) return;
+      conn.off('data', onData);
+      let m;
+      try { m = JSON.parse(buf.slice(0, i)); } catch { conn.destroy(); return; }
+      asked(conn, m);
+    };
+    conn.on('data', onData);
+  }
+  // A card for the call, in the conversation whose running child holds the token; anything else is denied.
+  function asked(conn, m) {
+    const e = typeof m?.id === 'string' ? find(m.id) : null;
+    if (!e || e.state === 'ended' || !live.has(e.id) || !sameToken(tokens.get(e.id), m.token) || typeof m.tool !== 'string' || !m.tool) {
+      conn.end(`${JSON.stringify({ decision: 'deny' })}\n`);
+      return;
+    }
+    const requestId = randomBytes(8).toString('hex');
+    const tool = m.tool.slice(0, 200);
+    asks.set(requestId, { id: e.id, conn, tool });
+    // Claude withdrew it (an interrupt, or its child ended) before the person answered.
+    conn.on('close', () => {
+      if (asks.get(requestId)?.conn !== conn) return;
+      asks.delete(requestId);
+      emit(e, { type: 'permission', requestId, decision: 'cancelled' });
+    });
+    e.lastActiveAt = now();
+    emit(e, { type: 'permission_request', requestId, toolUseId: typeof m.toolUseId === 'string' ? m.toolUseId.slice(0, 200) : null,
+      tool, input: inputOf(m.input), seeded: !!e.seeded });
+  }
+  // The person's answer to card `requestId` in conversation `id`: `allow` runs that one call, `deny`
+  // refuses it. -> [status, body]
+  function answer(id, requestId, decision) {
+    const e = find(id);
+    if (!e) return [404, { error: { code: 'not_found', message: 'No such conversation.' } }];
+    const a = typeof requestId === 'string' ? asks.get(requestId) : null;
+    if (!a || a.id !== id) return [409, { error: { code: 'answered', message: 'That request was already answered or withdrawn.' } }];
+    asks.delete(requestId);
+    a.conn.end(`${JSON.stringify({ decision })}\n`);
+    emit(e, { type: 'permission', requestId, decision });
+    e.lastActiveAt = now();
+    return [200, { id, requestId, decision, tool: a.tool }];
+  }
+  // Withdraws every card conversation `id` shows: its relay hears a denial.
+  function withdraw(id) {
+    for (const a of asks.values()) if (a.id === id) a.conn.destroy();
+  }
+
   // Starts the child for `e` (a fresh session, or a resume once a message was sent). -> null, or the spawn error.
-  function attach(e) {
+  async function attach(e) {
+    const r = await relayUp();
+    const token = randomBytes(24).toString('hex');
     let child;
-    try { child = spawn(claude, sessionArgs(e), { cwd: e.cwd, env: envOf(e), shell: false, stdio: ['pipe', 'pipe', 'pipe'] }); }
-    catch (err) { return Promise.resolve(err); }
+    // With no relay socket, the relay denies every call it is asked about.
+    try { child = spawn(claude, sessionArgs(e, { socket: r?.socket ?? '', id: e.id, token }), { cwd: e.cwd, env: envOf(e), shell: false, stdio: ['pipe', 'pipe', 'pipe'] }); }
+    catch (err) { return err; }
     live.set(e.id, child);
+    tokens.set(e.id, token);
     let buf = '';
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (d) => {
@@ -203,6 +302,8 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     child.on('exit', (code, signal) => {
       if (live.get(e.id) !== child) return;
       live.delete(e.id);
+      if (tokens.get(e.id) === token) tokens.delete(e.id);
+      withdraw(e.id);
       e.pid = null;
       if (e.state === 'ended') dropCopy(e);
       // Exiting with an error is Claude stopping, whatever it was doing; the panel shows its last words.
@@ -220,7 +321,7 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     });
     return new Promise((resolve) => {
       child.once('spawn', () => { e.pid = child.pid; save(); resolve(null); });
-      child.once('error', (x) => { if (live.get(e.id) === child) live.delete(e.id); resolve(x); });
+      child.once('error', (x) => { if (live.get(e.id) === child) { live.delete(e.id); tokens.delete(e.id); } resolve(x); });
     });
   }
   function onLine(e, line) {
@@ -276,7 +377,7 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     const t = now();
     const e = { id: randomBytes(16).toString('hex'), sessionId: randomUUID(), purpose: c.purpose, slug: c.slug, repo: c.repo,
       ticket: c.ticket ?? null, subscription: c.subscription ?? null, configDir: c.configDir ?? null, cwd: c.cwd, seed: c.seed,
-      quotes: Array.isArray(c.quotes) ? c.quotes : [], copy: c.copy ?? null, state: 'starting', server: process.pid, turns: 0, startedAt: t, lastActiveAt: t };
+      quotes: Array.isArray(c.quotes) ? c.quotes : [], seeded: seededFrom(c.quotes), copy: c.copy ?? null, state: 'starting', server: process.pid, turns: 0, startedAt: t, lastActiveAt: t };
     items.push(e);
     prune();
     save();
@@ -370,6 +471,7 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     if (e.state !== 'ended') { e.state = 'ended'; e.endedAt = now(); }
     if (!live.has(id)) dropCopy(e);
     save();
+    withdraw(id);
     stopChild(id);
     return true;
   }
@@ -417,11 +519,15 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
       child.stdin.end();
     }
     save();
+    for (const a of asks.values()) a.conn.destroy();
+    asks.clear();
+    tokens.clear();
+    relay?.then((r) => { if (!r) return; r.server.close(); try { rmSync(r.dir, { recursive: true, force: true }); } catch { /* gone */ } });
     for (const v of views.values()) { for (const res of v.subs) res.end(); v.subs.clear(); }
   }
 
   // Whether another open conversation's child runs, or is starting, in `dir`.
   const inFolder = (dir) => open().some((e) => e.cwd === dir && (live.has(e.id) || e.state === 'starting'));
 
-  return { start, send, interrupt, handoff, end, check, list, stop, find, room, inFolder, subscribe };
+  return { start, send, interrupt, handoff, end, check, list, stop, find, room, inFolder, subscribe, answer };
 }

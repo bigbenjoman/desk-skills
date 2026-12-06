@@ -154,6 +154,9 @@
 //   POST /api/sessions/<id>/handoff {target?: terminal}   opens Terminal running `claude --resume <its
 //        session id>` in its folder on its login, through osascript with the command as its one argument;
 //        once it opened, the conversation's child stops and it is ended here. -> { command, handedOffAt }
+//   POST /api/sessions/<id>/permission {requestId, decision: allow|deny}   answers the permission card
+//        `requestId` (a `permission_request` frame): allow runs that one call once, deny refuses it; 409
+//        when it was already answered or withdrawn. Audited with the tool's name, never its input.
 //   DELETE /api/sessions/<id>               ends it; its transcript is kept
 //   GET /api/events?session=<id>            its transcript as a stream, under /api/events' guard: a
 //        `backfill` event ({ item, quotes, frames }: what this server drew of it), then a `frame` event
@@ -1439,6 +1442,16 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (method !== 'POST') return refuse(res, 405, 'method', 'POST only.');
       if (!(await jsonOnly(req, res, query, new Set()))) return;
       const [status, out] = broker.interrupt(id);
+      return send(res, status, out);
+    }
+    if (sub === 'permission') {
+      if (method !== 'POST') return refuse(res, 405, 'method', 'POST only.');
+      const body = await jsonOnly(req, res, query, new Set(['requestId', 'decision']));
+      if (!body) return;
+      if (typeof body.requestId !== 'string' || !/^[a-f0-9]{16}$/.test(body.requestId)) return refuse(res, 400, 'requestId', 'requestId names a permission card.');
+      if (body.decision !== 'allow' && body.decision !== 'deny') return refuse(res, 400, 'decision', 'decision is allow or deny.');
+      const [status, out] = broker.answer(id, body.requestId, body.decision);
+      if (status === 200) audit(`/api/sessions/${id}/permission`, ['permission', out.decision, out.tool], 0, { id });
       return send(res, status, out);
     }
     if (sub === 'handoff') {

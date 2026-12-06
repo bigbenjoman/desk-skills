@@ -7,6 +7,9 @@
 //   result       { costUsd, turns, isError, denials }     denials: [{ toolUseId, tool, input }], the
 //                                                         calls the repo's settings refused this turn,
 //                                                         their input unclipped
+// The broker adds two of its own, from the permission relay (desk-ui-sessions.mjs):
+//   permission_request { requestId, toolUseId, tool, input, seeded }   a call waiting on the person
+//   permission         { requestId, decision }   allow | deny, or cancelled when Claude withdrew it
 // Nothing here runs anything, and it imports only log-tool-calls.mjs, which imports nothing, so the
 // panel's tests read the same frames.
 import { resultsIn } from './log-tool-calls.mjs';
@@ -16,7 +19,7 @@ const INPUT_MAX = 2048;
 
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
 // A tool call's input as the card shows it: each string field clipped to `max`, nothing nested kept.
-function inputOf(input, max = INPUT_MAX) {
+export function inputOf(input, max = INPUT_MAX) {
   const out = {};
   for (const [k, v] of Object.entries(input && typeof input === 'object' ? input : {})) {
     if (typeof v === 'string') out[k] = clip(v, max);
