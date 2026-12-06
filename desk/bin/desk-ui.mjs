@@ -170,7 +170,7 @@ import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { makeFeed } from './desk-ui-events.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
-import { ID as SESSION_ID, claimLock, makeBroker, registryPath, seedPrompt, shownArgs } from './desk-ui-sessions.mjs';
+import { ID as SESSION_ID, claimLock, makeBroker, registryPath, seedOf, shownArgs } from './desk-ui-sessions.mjs';
 import { isHeld, tryLock, unlock } from './dir-lock.mjs';
 import { runningHere } from './pass/shared.mjs';
 import { dirUsers, processCwds, usersText } from './suite-wait.mjs';
@@ -1205,7 +1205,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     let started;
     try {
       started = await broker.start({ purpose, slug, repo: name, ticket, subscription: email, configDir: login.configDir ?? null, cwd: folder.cwd, copy: folder.copy,
-        seed: seedPrompt({ repo: name, ticket, purpose }, Array.isArray(quotes) ? quotes : []) });
+        ...seedOf({ repo: name, ticket, purpose }, quotes) });
     } finally { folder.release?.(); }
     if (started.refuse) {
       if (folder.copy) rmSync(folder.copy, { recursive: true, force: true });

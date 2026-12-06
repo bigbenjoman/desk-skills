@@ -305,9 +305,30 @@ describe('a conversation', () => {
     expect(screen.getByRole('button', { name: 'Send' }).disabled).toBe(true);
     await act(async () => { fireEvent.keyDown(window, { key: '.', metaKey: true }); });
     expect(calls(p.get)).toEqual([['POST', `/api/sessions/${ID}/interrupt`, {}]]);
-    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+    // Still Claude's until the server says the turn ended: no send can race the interrupt.
+    expect(screen.getByRole('button', { name: 'Stopping…' }).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Send' }).disabled).toBe(true);
+    await p.frame({ type: 'state', state: 'waiting', exit: null, handedOffAt: null });
+    expect(screen.queryByRole('button', { name: /^Stop/ })).toBeNull();
     await act(async () => { fireEvent.keyDown(screen.getByRole('textbox', { name: 'Message to Claude' }), { key: 'Enter', metaKey: true }); });
     expect(calls(p.get).at(-1)).toEqual(['POST', `/api/sessions/${ID}/messages`, { text: 'Use the fixture' }]);
+  });
+
+  it('AC6 from Start, the panel reads Starting Claude while the server starts it, and Cancel start ends it', async () => {
+    let answer;
+    const started = new Promise((r) => { answer = r; });
+    const base = api();
+    const get = vi.fn((url, init) => (url === '/api/sessions' && init?.method === 'POST' ? started : base(url, init)));
+    const onClose = vi.fn();
+    const onStarted = vi.fn();
+    await sheet({ slug: 'studia__studia-web', ticket: 'SV-3844', get, onClose, onStarted });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Start conversation' })); });
+    expect(screen.getByRole('status').textContent).toBe('Starting Claude in studia-web… (ops@studia.example)');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Cancel start' })); });
+    expect(onClose).toHaveBeenCalled();
+    await act(async () => { answer(json({ id: 'a'.repeat(32), subscription: 'ops@studia.example', state: 'waiting' }, 201)); });
+    expect(get.mock.calls.at(-1)).toEqual([`/api/sessions/${'a'.repeat(32)}`, { method: 'DELETE' }]);
+    expect(onStarted).not.toHaveBeenCalled();
   });
 
   it('AC6 while Claude starts, says where and on which subscription, with Cancel start', async () => {

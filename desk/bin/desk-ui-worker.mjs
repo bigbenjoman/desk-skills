@@ -27,6 +27,7 @@ import { closeSync, openSync, readFileSync, readSync, statSync, watch } from 'no
 import { basename, dirname } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { markersIn, saidIn } from './harvest.mjs';
+import { frame, openStream } from './desk-ui-events.mjs';
 import { resultsIn } from './log-tool-calls.mjs';
 import { workerLogs } from './worker-cost.mjs';
 
@@ -246,8 +247,6 @@ function enqueue(queue, e) {
   if (queue.length > MAX_QUEUE) queue.shift();
 }
 
-const frame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-
 // The server's worker streams. `pollMs` is the tests' stand-in.
 export function makeWorkerStreams({ pollMs = POLL_MS, tilde = (p) => p } = {}) {
   const now = Date.now;
@@ -289,8 +288,7 @@ export function makeWorkerStreams({ pollMs = POLL_MS, tilde = (p) => p } = {}) {
 
   // Opens one window's stream on `watches` ([{ key, file }]).
   function subscribe(res, watches, headers = {}) {
-    res.writeHead(200, { ...headers, 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', Connection: 'close' });
-    res.flushHeaders?.();
+    openStream(res, headers);
     const c = { res, queue: [], sent: [], timer: null, ping: null };
     clients.add(c);
     const end = () => { clearTimeout(c.timer); clearInterval(c.ping); clients.delete(c); release(c); };

@@ -89,7 +89,12 @@ process.stdin.on('data', (d) => {
     const m = JSON.parse(line);
     // An interrupt is taken, as Claude Code answers the SDK's.
     if (m.type === 'control_request') { process.stdout.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id } }) + '\\n'); continue; }
-    if (existsSync(dir + '/crash')) { process.stderr.write('Error: 529 overloaded_error\\nAPI Error: Overloaded\\n'); process.exit(1); }
+    // A crash whose last stderr line arrives after it exited: a process it started still holds stderr.
+    if (existsSync(dir + '/crash')) {
+      process.stderr.write('Error: 529 overloaded_error\\n');
+      require('node:child_process').spawn('sh', ['-c', 'sleep 0.3; printf "API Error: Overloaded\\\\n" >&2'], { stdio: ['ignore', 'ignore', 'inherit'] });
+      process.exit(1);
+    }
     // A turn's stream-json, replayed from the file the test names, before its result.
     if (existsSync(dir + '/replay')) process.stdout.write(readFileSync(readFileSync(dir + '/replay', 'utf8'), 'utf8'));
     else if (!existsSync(dir + '/silent')) process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }) + '\\n');
@@ -127,9 +132,10 @@ let NOW = Date.now();
 const chat = { now: () => NOW, checkMs: 3_600_000 };
 let server;
 // Terminal, for a hand-off: records each command it is asked to run and answers `handoffExit`.
-const handoffs = [];
-let handoffExit = 0;
-const handoff = async (command) => { handoffs.push(command); return handoffExit; };
+// `handoffSaw` the pids of the stub claudes that had exited when it was asked; `handoffGate` holds it open.
+const handoffs = [], handoffSaw = [];
+let handoffExit = 0, handoffGate = null;
+const handoff = async (command) => { handoffs.push(command); handoffSaw.push(lines('exits.jsonl').map((x) => x.pid)); await handoffGate; return handoffExit; };
 const listen = () => new Promise((resolve) => { server = UI.makeServer({ p: PORT, log: () => {}, chat, pr: { gh }, jira: { jira }, handoff }); server.listen(PORT, '127.0.0.1', resolve); });
 await listen();
 
@@ -569,9 +575,19 @@ t('DS-746 AC5 and the conversation waits for Ben again', (await item(v1.json.id)
 handoffExit = 1;
 const hNo = await post(`/api/sessions/${v1.json.id}/handoff`, { target: 'terminal' });
 t('DS-746 AC3 when Terminal does not open, the conversation stays here', [hNo.status, (await item(v1.json.id))?.state], [502, 'waiting']);
+t('DS-746 AC3 Desk\'s own Claude has stopped before Terminal is asked to resume the session', handoffSaw.at(-1)?.includes(sv1.pid), true);
 handoffExit = 0;
 t('DS-746 AC3 a hand-off goes only to Terminal', (await post(`/api/sessions/${v1.json.id}/handoff`, { target: 'ghostty' })).status, 400);
-const h3 = await post(`/api/sessions/${v1.json.id}/handoff`, {});
+let openTerminal;
+handoffGate = new Promise((r) => { openTerminal = r; });
+const h3p = post(`/api/sessions/${v1.json.id}/handoff`, {});
+await until(() => handoffs.length === 2);
+const [busySend, busyAgain] = [await message(v1.json.id, 'one more thing'), await post(`/api/sessions/${v1.json.id}/handoff`, {})];
+t('DS-746 AC3 while Terminal opens, no message is taken and no second hand-off starts',
+  [busySend.status, busySend.json?.error?.code, busyAgain.status, busyAgain.json?.error?.code, handoffs.length], [409, 'handing_off', 409, 'handing_off', 2]);
+openTerminal();
+handoffGate = null;
+const h3 = await h3p;
 const ran = /^cd '(.+)' && CLAUDE_CONFIG_DIR='(.+)' claude --resume (\S+)$/.exec(handoffs.at(-1) ?? '');
 t('DS-746 AC3 Terminal runs claude --resume with that session id, in its folder on its login',
   [h3.status, h3.json?.command === handoffs.at(-1), real(ran?.[1] ?? ''), ran?.[2], ran?.[3]], [200, true, real(sv1.cwd), OPS, v1.json.sessionId]);
@@ -592,7 +608,7 @@ const c7 = await start({ purpose: 'blank', repo: 'acme__studia-web' });
 const cs = await stream(c7.json.id);
 await until(() => cs.events.length >= 1);
 await message(c7.json.id, 'hello');
-await until(() => framesIn(cs).some((f) => f.state === 'exited'));
+await until(() => framesIn(cs).some((f) => f.state === 'exited' && /Overloaded$/.test(f.exit?.stderr ?? '')));
 const crashed = { code: 1, stderr: 'Error: 529 overloaded_error\nAPI Error: Overloaded' };
 t('DS-746 AC7 Claude exiting 1 is listed with its stderr as written', [(await item(c7.json.id))?.state, (await item(c7.json.id))?.exit], ['exited', crashed]);
 t('DS-746 AC7 and the panel is told', framesIn(cs).at(-1), { type: 'state', state: 'exited', exit: crashed, handedOffAt: null });

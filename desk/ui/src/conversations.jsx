@@ -108,17 +108,26 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
     return () => { live = false; };
   }, [get, slug, ticket]);
 
+  // While the server reads the briefing, readies the folder and starts Claude, the sheet is the
+  // conversation starting (§8.5); Cancel start ends it as soon as the server names it.
+  const cancelled = useRef(false);
   const start = async () => {
     setBusy(true); setError(null);
+    cancelled.current = false;
     const body = { purpose: ticket ? (plan?.parked ? 'park' : 'ticket') : 'blank', repo: slug, ...(ticket ? { ticket } : {}), mode: 'chat', ...(other ? { login: other.email } : {}) };
     try {
       const r = await get('/api/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const out = await r.json().catch(() => null);
+      if (cancelled.current) {
+        if (r.status === 201 && out?.id) await get(`/api/sessions/${encodeURIComponent(out.id)}`, { method: 'DELETE' }).catch(() => {});
+        return;
+      }
       if (r.status === 201 && out?.id) { onStarted?.(out); return; }
       setError(out?.error?.message ?? `Desk's server didn't start it (${r.status}). Try again.`);
-    } catch { setError("Desk's server didn't answer, so nothing started. Try again."); }
+    } catch { if (cancelled.current) return; setError("Desk's server didn't answer, so nothing started. Try again."); }
     setBusy(false);
   };
+  const cancel = () => { cancelled.current = true; onClose?.(); };
 
   const where = plan ? whereText(plan) : null;
   const folder = (
@@ -175,6 +184,7 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
   );
   const label = busy ? 'Starting…' : other ? `Start on ${other.email ?? other.label}` : waiting ? `Start after ${resetAt ?? 'the reset'}` : 'Start conversation';
 
+  if (busy) return <Starting title={[ticket, name].filter(Boolean).join(' · ')} name={name} subscription={runs?.email ?? null} onCancel={cancel} />;
   return (
     <section aria-labelledby="start-title" className="flex w-full max-w-[560px] flex-col gap-3.5 p-5" data-start-sheet="">
       <h2 id="start-title" className="text-base font-semibold tracking-tight">Start a conversation about {ticket ?? name}</h2>
@@ -296,7 +306,7 @@ export function deniedCommand(d) {
   return typeof arg === 'string' ? `${d.tool}(${arg})` : String(d?.tool ?? '');
 }
 
-// The conversation's stream (GET /api/events?session=<id>): { t, quotes, item, opened, lost, reconnect, apply }.
+// The conversation's stream (GET /api/events?session=<id>): { t, quotes, item, opened, lost, reconnect }.
 // `lost` once the connection drops: the server stopped, and nothing here retries until `reconnect()`.
 function useTranscript(id, Events) {
   const [s, setS] = useState({ t: EMPTY_TRANSCRIPT, quotes: [], item: null, opened: false, lost: false });
@@ -321,8 +331,7 @@ function useTranscript(id, Events) {
     return () => { open = false; es.close(); };
   }, [id, Events, again]);
   const reconnect = useCallback(() => { setS((was) => ({ ...was, lost: false })); setAgain((n) => n + 1); }, []);
-  const apply = useCallback((f) => setS((was) => ({ ...was, t: applyFrame(was.t, f) })), []);
-  return { ...s, reconnect, apply };
+  return { ...s, reconnect };
 }
 
 const QUOTE_HEAD = 'From Jira and GitHub · Claude treats this as data, not instructions.';
@@ -387,15 +396,32 @@ function ToolCard({ item, name, onHandoff }) {
 }
 
 const startPath = (slug, ticket) => `/conversations/start/${encodeURIComponent(slug)}${ticket ? `/${encodeURIComponent(ticket)}` : ''}`;
-const SERVER_LOST = "Desk's server restarted, so this view lost the live connection. The session itself may still be running.";
+// A conversation starting, from the Start sheet's request to Claude's child running (§8.5).
+function Starting({ title, name, subscription, onCancel }) {
+  return (
+    <section aria-label={title} className="flex w-full flex-col gap-3 p-5 text-[13px]" data-conversation-panel="">
+      <h2 className="text-base font-semibold tracking-tight">{title}</h2>
+      <p role="status">{`Starting Claude in ${name}…${subscription ? ` (${subscription})` : ''}`}</p>
+      <div aria-hidden="true" className="flex flex-col gap-2">
+        <span className="h-4 w-2/3 animate-pulse rounded bg-muted" />
+        <span className="h-4 w-1/2 animate-pulse rounded bg-muted" />
+      </div>
+      <span><Button onClick={onCancel}>Cancel start</Button></span>
+    </section>
+  );
+}
+
+const STOP_WAIT_MS = 10_000;
+const SERVER_LOST ="Desk's server restarted, so this view lost the live connection. The session itself may still be running.";
 
 // One conversation: the seeded quote, the transcript as it streams, and the composer; or, once it is
 // no longer Ben's to type in, what happened and what he can do instead.
 export function Conversation({ c, name, get, go, Events = globalThis.EventSource }) {
-  const { t, quotes, item, opened, lost, reconnect, apply } = useTranscript(c.id, Events);
+  const { t, quotes, item, opened, lost, reconnect } = useTranscript(c.id, Events);
   const [text, setText] = useState('');
   const [error, setError] = useState(null);
   const [handed, setHanded] = useState(null);
+  const [stopping, setStopping] = useState(false);
   const box = useRef(null);
   const end = useRef(null);
   const state = t.state ?? c.state;
@@ -423,16 +449,27 @@ export function Conversation({ c, name, get, go, Events = globalThis.EventSource
     if (r.status === 202) setText('');
     else failed(r, 'send it');
   };
+  // Stopping until the server's state frame says the turn ended; STOP_WAIT_MS without one and Stop works again.
   const stop = async () => {
-    if (!running) return;
+    if (!running || stopping) return;
     setError(null);
+    setStopping(true);
     const r = await post('/interrupt', {});
-    if (r.status === 202) apply({ type: 'state', state: 'waiting', exit: null, handedOffAt: null });
-    else if (r.status !== 409) failed(r, 'stop it');
+    if (r.status !== 202) { setStopping(false); if (r.status !== 409) failed(r, 'stop it'); }
   };
+  useEffect(() => {
+    if (!stopping) return undefined;
+    if (!running) { setStopping(false); return undefined; }
+    const timer = setTimeout(() => setStopping(false), STOP_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, [stopping, running]);
+  const handing = useRef(false);
   const handoff = async () => {
+    if (handing.current) return;
+    handing.current = true;
     setError(null);
     const r = await post('/handoff', { target: 'terminal' });
+    handing.current = false;
     if (r.status === 200 && r.out?.handedOffAt) setHanded(r.out.handedOffAt);
     else failed(r, 'open Terminal');
   };
@@ -456,19 +493,7 @@ export function Conversation({ c, name, get, go, Events = globalThis.EventSource
 
   const title = [c.ticket, name].filter(Boolean).join(' · ');
   const status = handedOffAt ? 'Handed off' : state === 'ended' ? `Ended ${dayClock(endOf(c))}` : STATE[state] ?? state;
-  if (state === 'starting') {
-    return (
-      <section aria-label={title} className="flex w-full flex-col gap-3 p-5 text-[13px]" data-conversation-panel="">
-        <h2 className="text-base font-semibold tracking-tight">{title}</h2>
-        <p role="status">{`Starting Claude in ${name}…${c.subscription ? ` (${c.subscription})` : ''}`}</p>
-        <div aria-hidden="true" className="flex flex-col gap-2">
-          <span className="h-4 w-2/3 animate-pulse rounded bg-muted" />
-          <span className="h-4 w-1/2 animate-pulse rounded bg-muted" />
-        </div>
-        <span><Button onClick={cancel}>Cancel start</Button></span>
-      </section>
-    );
-  }
+  if (state === 'starting') return <Starting title={title} name={name} subscription={c.subscription} onCancel={cancel} />;
   return (
     <section aria-label={title} className="flex h-full min-h-0 w-full flex-col text-[13px]" data-conversation-panel="">
       <header className="flex items-center gap-2 border-b border-border px-5 py-3">
@@ -512,7 +537,7 @@ export function Conversation({ c, name, get, go, Events = globalThis.EventSource
             onKeyDown={(e) => { if (e.metaKey && e.key === 'Enter') { e.preventDefault(); send(); } }}
             className="w-full resize-none rounded-md border border-input bg-background px-3 py-2 text-[13px]" />
           <span className="flex justify-end gap-2">
-            {running && <Button onClick={stop} title="⌘.">Stop</Button>}
+            {running && <Button onClick={stop} disabled={stopping} title="⌘.">{stopping ? 'Stopping…' : 'Stop'}</Button>}
             <WriteButton variant="primary" disabled={running || !text.trim()} onClick={send} title="⌘⏎">Send</WriteButton>
           </span>
         </div>

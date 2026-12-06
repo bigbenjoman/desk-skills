@@ -5,23 +5,25 @@
 //   assistant    { messageId, content: Block[] }          text { text } | tool_use { id, name, input }
 //   tool_result  { toolUseId, summary, isError }          summary at most SUMMARY_MAX characters
 //   result       { costUsd, turns, isError, denials }     denials: [{ toolUseId, tool, input }], the
-//                                                         calls the repo's settings refused this turn
-// Nothing here runs anything or imports anything, so the panel's tests read the same frames.
+//                                                         calls the repo's settings refused this turn,
+//                                                         their input unclipped
+// Nothing here runs anything, and it imports only log-tool-calls.mjs, which imports nothing, so the
+// panel's tests read the same frames.
+import { resultsIn } from './log-tool-calls.mjs';
+
 export const SUMMARY_MAX = 4096;
 const INPUT_MAX = 2048;
 
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
-// A tool call's input as the card shows it: each string field clipped, nothing nested kept.
-function inputOf(input) {
+// A tool call's input as the card shows it: each string field clipped to `max`, nothing nested kept.
+function inputOf(input, max = INPUT_MAX) {
   const out = {};
   for (const [k, v] of Object.entries(input && typeof input === 'object' ? input : {})) {
-    if (typeof v === 'string') out[k] = clip(v, INPUT_MAX);
+    if (typeof v === 'string') out[k] = clip(v, max);
     else if (typeof v === 'number' || typeof v === 'boolean') out[k] = v;
   }
   return out;
 }
-const textOf = (content) => (typeof content === 'string' ? content
-  : Array.isArray(content) ? content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n') : '');
 
 // `at` holds what one line needs from the lines before it: the message the deltas belong to.
 //   -> the frames `line` makes, [] for one Desk does not draw
@@ -43,24 +45,17 @@ export function framesOf(m, at = {}) {
       : b?.type === 'tool_use' && typeof b.id === 'string' ? [{ type: 'tool_use', id: b.id, name: String(b.name ?? ''), input: inputOf(b.input) }] : []));
     return content.length ? [{ type: 'assistant', messageId: m.message.id ?? null, content }] : [];
   }
-  if (m.type === 'user' && !m.parent_tool_use_id && Array.isArray(m.message?.content)) {
-    return m.message.content.filter((b) => b?.type === 'tool_result' && typeof b.tool_use_id === 'string')
-      .map((b) => ({ type: 'tool_result', toolUseId: b.tool_use_id, summary: clip(textOf(b.content), SUMMARY_MAX), isError: b.is_error === true }));
+  if (m.type === 'user' && !m.parent_tool_use_id) {
+    return resultsIn(m).filter((r) => typeof r.id === 'string')
+      .map((r) => ({ type: 'tool_result', toolUseId: r.id, summary: clip(r.text, SUMMARY_MAX), isError: r.failed }));
   }
   if (m.type === 'result') {
     const denials = (Array.isArray(m.permission_denials) ? m.permission_denials : [])
       .filter((d) => d && typeof d.tool_use_id === 'string')
-      .map((d) => ({ toolUseId: d.tool_use_id, tool: String(d.tool_name ?? ''), input: inputOf(d.tool_input) }));
+      // Whole, not clipped: Copy command copies it to run in Terminal.
+      .map((d) => ({ toolUseId: d.tool_use_id, tool: String(d.tool_name ?? ''), input: inputOf(d.tool_input, Infinity) }));
     return [{ type: 'result', costUsd: typeof m.total_cost_usd === 'number' ? m.total_cost_usd : null, turns: Number.isInteger(m.num_turns) ? m.num_turns : null,
       isError: m.is_error === true, denials }];
   }
   return [];
-}
-
-// The quotes a conversation was seeded with, read back from its system prompt (seedPrompt): [{ source, text }].
-export function quotesOf(seed) {
-  const out = [];
-  const re = /<quoted source="([^"]*)">\n([\s\S]*?)\n<\/quoted>/g;
-  for (let m = re.exec(String(seed ?? '')); m; m = re.exec(String(seed ?? ''))) out.push({ source: m[1], text: m[2].replace(/&lt;(\/?)quoted/gi, '<$1quoted') });
-  return out;
 }
