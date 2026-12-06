@@ -91,6 +91,33 @@ const other = (f, change) => { const q = read(f); change(q); q.version = version
   t('two different reorders keep theirs and name the order', `${Object.keys(m2.result.tickets).join('')} ${m2.conflicts[0]?.field}`, 'BAC order');
 }
 
+// DS-1151: the merge driver's promotion.owner write never clobbers the pass's buffered next promotion
+// record, whichever writes first, and two writers' other promotion changes still conflict as before.
+{
+  const old = { pr: 10, merged: false, history: [] };
+  const owner = { pr: 10, owner: 'driver', next: 'its checks go green at its head' };
+  const f = fixture({ version: 1, batch: 'b', base: 'feat/x', promotion: { ...old, owner }, tickets: {} });
+  const w = queueWriter(f);
+  w.apply(['set-batch', `promotion=${JSON.stringify({ pr: 11, merged: false, history: [{ pr: 10 }] })}`]);
+  other(f, (q) => { q.promotion.owner = null; });
+  const r = w.flush();
+  const q = read(f);
+  t('DS-1151 the pass\'s next promotion record lands over the driver\'s owner clear', `${q.promotion.pr} ${q.promotion.history.length}`, '11 1');
+  t('DS-1151 and no conflict is named', r.conflicts.length, 0);
+  t('DS-1151 the owner record for the old PR is not carried onto the new one', 'owner' in q.promotion, false);
+  const b = { promotion: { ...old, owner } };
+  const subs = mergeQueue(b, { promotion: { ...old, owner, pr: 12 } }, { promotion: { ...old, owner: null } });
+  t('DS-1151 a pass change to the rest of promotion keeps the driver\'s owner write it left alone', JSON.stringify([subs.result.promotion.pr, subs.result.promotion.owner, subs.conflicts.length]), '[12,null,0]');
+  const late = mergeQueue(b, { promotion: { ...old, owner: { ...owner, next: 'x' } } }, { promotion: { pr: 11, merged: false, history: [] } });
+  t('DS-1151 a driver owner write flushed after the pass\'s record yields to it, unnamed', JSON.stringify([late.result.promotion, late.conflicts.length]), '[{"pr":11,"merged":false,"history":[]},0]');
+  const both = mergeQueue(b, { promotion: { ...old, owner, pr: 12 } }, { promotion: { ...old, owner, pr: 13 } });
+  t('DS-1151 two writers changing the rest of promotion still keep theirs and name it', `${both.result.promotion.pr} ${both.conflicts[0]?.field}`, '13 promotion');
+  const reset = mergeQueue({ promotion: null }, { promotion: { pr: 14, merged: false } }, { promotion: { owner: null } });
+  t('DS-1151 a stale owner clear over a promotion reset to null yields to the pass\'s replacement record', JSON.stringify([reset.result.promotion.pr, reset.conflicts.length]), '[14,0]');
+  const tick = mergeQueue({ tickets: { A: { promotion: { a: 1, owner: 1 } } } }, { tickets: { A: { promotion: { a: 2, owner: 1 } } } }, { tickets: { A: { promotion: { a: 1, owner: 2 } } } });
+  t('DS-1151 a ticket field of that name merges as before', `${tick.result.tickets.A.promotion.a} ${tick.conflicts[0]?.field}`, '1 promotion');
+}
+
 // A set on a condition: made while it holds, left out when another writer changed the ticket first.
 {
   const park = { question: 'Ship it?', inputs: { 'pr-head': 'h1' } };

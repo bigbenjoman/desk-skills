@@ -263,6 +263,16 @@ const vsnap = (tickets, fields = {}) => {
   const pb = vsnap([{ key: 'S-7', state: 'parked', lane: 'A', park: { question: 'PRODUCTION BROKEN: checkout is down', clears_when: { kind: 'run-completed', run: 9 } } }]);
   t('DS-852 a production-broken park on a run is still pushed', j(decideVerdict(pb).filter((a) => a.type === 'push')),
     j([{ type: 'push', push: { key: 'urgent:o__r:S-7', text: 'S-7: PRODUCTION BROKEN: checkout is down' } }]));
+  // An expedited ticket's park is pushed at once too, whatever it asks; one not expedited is not.
+  const ex = vsnap([{ key: 'X-1', state: 'parked', lane: 'A', expedited: true, park: { question: 'which copy?' } },
+    { key: 'N-1', state: 'parked', lane: 'A', park: { question: 'which copy?' } }]);
+  t('DS-209 AC4 an expedited ticket\'s park is pushed at once, and a plain one is left for the digest', j(decideVerdict(ex).filter((a) => a.type === 'push')),
+    j([{ type: 'push', push: { key: 'urgent:o__r:X-1', text: 'X-1 (expedited): which copy?' } }]));
+  // Only once the park is the person's: one a pass settles waits, unless a note makes it theirs.
+  const exRun = { key: 'X-2', state: 'parked', lane: 'A', expedited: true, park: { question: 'X-2?', clears_when: { kind: 'checks-pass', pr: 12 } } };
+  t('DS-209 AC4 an expedited park a pass settles (checks passing) is not pushed', j(decideVerdict(vsnap([exRun])).filter((a) => a.type === 'push')), '[]');
+  t('DS-209 AC4 it is pushed once a note makes it the person\'s', j(decideVerdict(vsnap([exRun], { parkNotes: new Map([['X-2', 'PR #12 was closed unmerged']]) })).filter((a) => a.type === 'push')),
+    j([{ type: 'push', push: { key: 'urgent:o__r:X-2', text: 'X-2 (expedited): X-2?' } }]));
   // An idle batch whose only park waits on a run is not finished.
   const idleRun = vsnap([waits('S-1', { kind: 'run-completed', run: 44719886024 }), { key: 'D-1', state: 'done', result: { pr: 5 } }], { prStates: { 5: 'MERGED' } });
   t('DS-852 AC1 an idle batch waiting on a run is idle', verdictOf(idleRun).idle, true);
@@ -488,6 +498,8 @@ const vsnap = (tickets, fields = {}) => {
   t('DS-1132 AC2 a hold on every spawn is the reason, said in its own words', whyIdle({ ...base, hold: memory }).line,
     'why idle: 6 eligible ticket(s) spawned nothing — memory: 2.0G available, under the 4G spawn gate');
   t('DS-1132 AC2 so is the usage limit met mid-pass', j(whyIdle({ ...base, usage: true })), j({ line: 'why idle: 6 eligible ticket(s) spawned nothing — the usage limit was met this pass', unexplained: [] }));
+  t('a spawn loop stopped at the pass\'s soft deadline is the reason, so no ticket is logged as unexplained', j(whyIdle({ ...base, soft: true })),
+    j({ line: 'why idle: 6 eligible ticket(s) spawned nothing — the pass was past its soft deadline, so it started none; the next pass does', unexplained: [] }));
   t('DS-1132 AC2 no login to start on is the reason for the tickets it stopped, and only those',
     j(whyIdle({ ...base, unspawned: ['C', 'F', 'K'], login: { why: 'this repo\'s subscription is signed out', keys: ['F'] } })),
     j({ line: 'why idle: 3 eligible ticket(s) spawned nothing — C: held by the test lock queue; F: no login could start a new session: this repo\'s subscription is signed out; K: no reason recorded', unexplained: ['K'] }));
