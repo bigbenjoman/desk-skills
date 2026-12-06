@@ -17,6 +17,15 @@ export const DRAFTED_NOTE = 'Drafted by desk from the proposal: reviewed like an
 const NO_DESIGN = /^no design link and no "No UI\." line/;
 
 const blocking = (rec, rule, re = null) => (rec.lint ?? []).some((f) => f.severity === 'blocking' && f.rule === rule && (!re || re.test(f.message)));
+// Whether /desk-admit may fill lint finding `f` from triage's record for a ticket of `kind` (desk-env
+// ticketKind's), so a rule run before triage (triage-rules.mjs) leaves it for the model: a GitHub issue's
+// or a ticket file's criteria and design (fillTicket), and a Jira ticket's missing "No UI." line and, where
+// §4 Size field (`sizeField`) is set, its unset Size (fillJira).
+export function fillable(f, kind, { sizeField = null } = {}) {
+  if (['issue', 'work-id', 'slug'].includes(kind)) return f?.rule === 'criteria' || f?.rule === 'design';
+  if (kind !== 'tracker') return false;
+  return (f?.rule === 'design' && NO_DESIGN.test(String(f.message ?? ''))) || (f?.rule === 'size' && !!sizeField);
+}
 // Triage's drafted criteria: null where it drafted none (the ticket had criteria, or an older record),
 // [] where the ticket's text states no testable outcome.
 export const draftedCriteria = (rec) => (Array.isArray(rec?.drafted_criteria)
