@@ -276,14 +276,22 @@ function RepoRow({ name, title, running, needs, under = null, open, on }) {
   );
 }
 
+// How many health checks fail: the Health badge's count (desk-ui-health.mjs badges), or desk-q's list of
+// failing ids where the server could not read the badges.
+export const failingCount = (health) => (Array.isArray(health?.failing) ? health.failing.length : health?.failing ?? 0);
+
 // What the sidebar and the rail both draw: the shipped screens in order, Settings apart (or null
 // until it ships), and each screen's badge count.
 const navOf = (snapshot, routes) => ({
   screens: shownScreens(routes),
   settings: routes.settings ? SCREENS.find((s) => s.id === 'settings') : null,
-  badge: { inbox: snapshot?.needs_you?.count, workers: snapshot?.machine?.running },
+  badge: { inbox: snapshot?.needs_you?.count, workers: snapshot?.machine?.running, health: snapshot?.health && failingCount(snapshot.health), decisions: snapshot?.decisions?.count },
   usage: usageBadge(snapshot?.subscriptions),
 });
+// How the sidebar words a badge where the bare count would not say what it counts (screen-spec 2.3):
+// Health's failing checks as "✕ 1 failing", Decisions' as "12 new".
+const BADGE_TEXT = { health: (n) => `✕ ${n} failing`, decisions: (n) => `${n} new` };
+const BADGE_TONE = { inbox: 'text-needs', health: 'text-fail' };
 
 // Usage & costs' figure: the fullest window a repo runs on, amber from 85%.
 function UsageFigure({ u, rail = false }) {
@@ -322,7 +330,7 @@ function Sidebar({ snapshot, path, routes, go, reach, nav: { screens, settings, 
         {badge[s.id] > 0 && (
           <span className="ml-auto flex gap-1.5 text-xs font-medium tabular-nums">
             {s.id === 'inbox' && broken && <span className="font-semibold text-fail" title="Production is broken">!</span>}
-            <span className={s.id === 'inbox' ? 'text-needs' : 'text-muted-fg'} data-badge={s.id}>{badge[s.id]}</span>
+            <span className={BADGE_TONE[s.id] ?? 'text-muted-fg'} data-badge={s.id}>{BADGE_TEXT[s.id]?.(badge[s.id]) ?? badge[s.id]}</span>
           </span>
         )}
         {s.id === 'usage' && <UsageFigure u={usage} />}
@@ -365,7 +373,7 @@ function Rail({ path, go, reach, nav: { screens, settings, badge, usage } }) {
         {s.icon ? <Icon name={s.icon} /> : <span className="text-xs font-semibold">{s.label[0]}</span>}
         {badge[s.id] > 0 && (
           <span data-badge={s.id}
-            className={`absolute top-[3px] right-px h-4 min-w-4 rounded-lg px-1 text-center text-[10px] leading-4 font-semibold ${s.id === 'inbox' ? 'bg-needs-solid text-[#1c1917]' : 'bg-muted text-foreground ring-1 ring-inset ring-border'}`}>
+            className={`absolute top-[3px] right-px h-4 min-w-4 rounded-lg px-1 text-center text-[10px] leading-4 font-semibold ${s.id === 'inbox' ? 'bg-needs-solid text-[#1c1917]' : s.id === 'health' ? 'bg-fail-bg text-fail ring-1 ring-inset ring-fail-bd' : 'bg-muted text-foreground ring-1 ring-inset ring-border'}`}>
             {countText(badge[s.id])}
           </span>
         )}

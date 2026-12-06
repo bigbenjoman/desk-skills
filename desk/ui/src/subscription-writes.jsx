@@ -216,8 +216,8 @@ export function PickResult({ res, undo }) {
 }
 
 // Picks for every repo: `pick(r, to, undoing)` runs one; `results` by repo slug; ⌘Z undoes the last
-// pick that took while its result shows.
-export function useRepoPicks(get) {
+// pick that took while its result shows, so only while `shown` (the repo table is on screen).
+export function useRepoPicks(get, shown = true) {
   const [results, setResults] = useState({});
   const [last, setLast] = useState(null); // slug of the pick ⌘Z undoes
   const pick = async (r, to, undoing = false) => {
@@ -234,7 +234,7 @@ export function useRepoPicks(get) {
     pick({ slug, name: res.repo, source: res.to === 'default' ? 'default' : 'row', email: res.to }, res.prev, true);
   };
   useEffect(() => {
-    if (!last) return undefined;
+    if (!last || !shown) return undefined;
     const key = (e) => {
       // A select has no undo of its own, and the repo's menu keeps focus after a pick.
       const typing = /^(INPUT|TEXTAREA)$/.test(e.target?.tagName ?? '') || e.target?.isContentEditable;

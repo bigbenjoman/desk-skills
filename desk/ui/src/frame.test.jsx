@@ -316,6 +316,40 @@ describe('only the screens that exist', () => {
   });
 });
 
+describe('Health ⌘7 and Decisions ⌘8 (DS-732)', () => {
+  const routes = { ...SOME, health: page('Health'), decisions: page('Decisions') };
+  const snap = () => ({ ...fixture(), health: { failing: 1, total: 9 }, decisions: { count: 12, since: new Date(2026, 10, 26, 8, 0).toISOString() } });
+
+  it('both screens ship in the app\'s routes', async () => {
+    const { ROUTES } = await import('./routes.js');
+    expect([typeof ROUTES.health, typeof ROUTES.decisions]).toEqual(['function', 'function']);
+  });
+
+  it('AC8 ⌘7 opens Health from any screen, and the sidebar lists Health ⌘7 with its failing count', async () => {
+    await open({ routes, snapshot: snap() });
+    cmd('1');
+    expect(screen.getByText('Inbox page')).toBeTruthy();
+    cmd('7');
+    expect(screen.getByText('Health page')).toBeTruthy();
+    const item = within(nav()).getByRole('button', { name: /Health/ });
+    expect(item.getAttribute('title')).toBe('Health ⌘7');
+    expect(item.querySelector('[data-badge="health"]').textContent).toBe('✕ 1 failing');
+  });
+
+  it('AC9 ⌘8 opens Decisions from any screen, and the sidebar lists Decisions ⌘8 with its new count, live', async () => {
+    const s = await open({ routes, snapshot: snap() });
+    cmd('7');
+    cmd('8');
+    expect(screen.getByText('Decisions page')).toBeTruthy();
+    const item = within(nav()).getByRole('button', { name: /Decisions/ });
+    expect(item.getAttribute('title')).toBe('Decisions ⌘8');
+    expect(item.querySelector('[data-badge="decisions"]').textContent).toBe('12 new');
+    s.send('home', { decisions: { count: 13, since: snap().decisions.since }, health: { failing: 0, total: 9 } });
+    expect(item.querySelector('[data-badge="decisions"]').textContent).toBe('13 new');
+    expect(document.querySelector('[data-badge="health"]')).toBeNull();
+  });
+});
+
 describe('the window is dragged by its top edge', () => {
   it('a system card, with no frame, keeps a 40 px drag strip', async () => {
     window.innerWidth = 1440;

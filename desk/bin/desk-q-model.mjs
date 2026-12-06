@@ -2480,7 +2480,24 @@ function staleReads(x, now) {
     .map((r) => ({ ...r, days: -calendarDays(r.at, now), failedToday: r.failedAt != null && r.failedAt > r.at && calendarDays(r.failedAt, now) === 0 }))
     .sort((a, b) => b.days - a.days);
 }
+// Every charged figure not read today, each with its name.
+const staleFigures = (c, now) => c.names.filter((x) => x.total != null).flatMap((x) => staleReads(x, now).map((r) => ({ ...r, name: x.name })));
 export { andList };
+
+// This month's charges as Costs, Home and the Bills tab read them: null with no cost sources, else
+// { fc, c } (c null when nothing could be read) and what a row's words need: each name's suppliers,
+// the names with no repo, and the shared row's note.
+function chargeModel({ costs, cache }) {
+  if (!costs.exists || !costs.entries.length) return null;
+  const fc = forCosts(cache, costs);
+  const c = chargesByName({ cache: fc, names: [...new Set(costs.entries.map((e) => e.name))] });
+  return {
+    fc, c,
+    suppliersOf: (name) => SUPPLIERS.filter((s) => costs.entries.some((e) => e.name === name && e.supplier === s)),
+    repoless: new Set(costs.entries.filter((e) => !costs.entries.some((o) => o.name === e.name && o.repo)).map((e) => e.name)),
+    sharedNote: c?.sharedParts.length ? c.sharedParts.map((p) => `${SUPPLIER_LABEL[p.supplier]} ${p.label} ${usd(p.total)}`).join(' · ') : null,
+  };
+}
 
 // What a row's figure leaves out, one tag: a bill that can't be read, a figure not read today, use
 // AWS credits covered, a name with no repo, CI minutes GitHub discounted in full, a Neon org on the
@@ -2509,7 +2526,7 @@ const chargedSegs = (c) => [[usd(c.total), BOLD], [` in ${monthText(c.period)}`,
   ...c.suppliers.flatMap((s, i) => [i ? [' · ', GREY] : BAR, [`${SUPPLIER_LABEL[s.supplier]} `, GREY], [usd(s.total), BOLD]])];
 // How many figures were not read today, and the oldest: "1 bill from 2 days ago"; null with none.
 function staleBills(c, now) {
-  const stale = c.names.filter((x) => x.total != null).flatMap((x) => staleReads(x, now));
+  const stale = staleFigures(c, now);
   if (!stale.length) return null;
   const most = Math.max(...stale.map((r) => r.days));
   return `${stale.length} bill${stale.length === 1 ? '' : 's'} from ${stale.every((r) => r.days === most) ? '' : 'up to '}${daysAgo(most)}`;
@@ -2527,10 +2544,9 @@ function budgetNotes(costs, cache, period) {
 // Home's notes on this month's costs: the Actions budget used up, and the use AWS credits are
 // covering. The charges themselves are on Costs.
 function homeCost({ costs = readCosts(costsPath()), cache = readCache() } = {}) {
-  if (!costs.exists || !costs.entries.length) return { notes: [] };
-  const fc = forCosts(cache, costs);
-  const c = chargesByName({ cache: fc, names: [...new Set(costs.entries.map((e) => e.name))] });
-  if (!c) return { notes: [] };
+  const m = chargeModel({ costs, cache });
+  if (!m?.c) return { notes: [] };
+  const { fc, c } = m;
   const covered = c.names.filter((x) => x.credits > 0).map((x) => x.name);
   return {
     notes: [...budgetNotes(costs, fc, c.period), ...(c.credits > 0 ? [warnNote('▲ credits',
@@ -2546,9 +2562,9 @@ function costsParts(repos, { now = Date.now(), costs = readCosts(costsPath()), c
   const foot = pinUsage ? [] : ['', ...usageLines(usageOf(repos, now, shownRepos(repos, false)), { now })];
   const use = useThisMonth(useRead, now);
   const subsBlock = [...subscriptionLines(repos, { use, subs, width }), ...cloudCostLines(repos, width), ...cloudEndedLines(repos, width, now)];
-  if (!costs.exists || !costs.entries.length) return { head: [NO_COST_SOURCES], rows: [], foot: [...useOnlyLines(repos, use, width), ...subsBlock, ...foot] };
-  const fc = forCosts(cache, costs);
-  const c = chargesByName({ cache: fc, names: [...new Set(costs.entries.map((e) => e.name))] });
+  const m = chargeModel({ costs, cache });
+  if (!m) return { head: [NO_COST_SOURCES], rows: [], foot: [...useOnlyLines(repos, use, width), ...subsBlock, ...foot] };
+  const { fc, c, suppliersOf, repoless } = m;
   const unread = unreadSources({ cache: fc, costs });
   if (!c) return { head: noFigureHead(unread, costs, fc, width), rows: [], foot: [...useOnlyLines(repos, use, width), ...subsBlock, ...foot] };
   const charged = segLine(fitRuns([['charged ', GREY], ...chargedSegs(c)], width));
@@ -2562,16 +2578,14 @@ function costsParts(repos, { now = Date.now(), costs = readCosts(costsPath()), c
   const aw = Math.max(10, usd(c.total).length + 3);
   const uw = Math.max(LIST_HEAD.length + 2, ...Object.values(use?.repos ?? {}).map((u) => usd(u.claude + u.codex).length + 3));
   const useCell = (x) => (!use ? [] : [[rpad(x.slug && use.repos[x.slug] ? usd(use.repos[x.slug].claude + use.repos[x.slug].codex) : x.name === 'shared' ? '' : '–', uw), GREY]]);
-  const suppliersOf = (name) => SUPPLIERS.filter((s) => costs.entries.some((e) => e.name === name && e.supplier === s));
-  const repoless = new Set(costs.entries.filter((e) => !costs.entries.some((o) => o.name === e.name && o.repo)).map((e) => e.name));
-  const sharedTag = c.sharedParts.length ? [c.sharedParts.map((p) => `${SUPPLIER_LABEL[p.supplier]} ${p.label} ${usd(p.total)}`).join(' · '), GREY] : null;
+  const sharedTag = m.sharedNote ? [m.sharedNote, GREY] : null;
   const rows = lines.map((x) => {
     const tag = x.name === 'shared' ? sharedTag : x.useOnly ? ['no cost sources', GREY] : costTag(x, { now, suppliersOf, repoless });
     const open = x.name === 'shared' || x.useOnly ? null : { kind: 'costs', ...costPlace(repos, costs, x.name) };
     const r = segRow(`cost ${x.name}`, fitRuns([[`  ${pad(x.name, nw)}`, null], x.total == null ? [rpad('–', aw), GREY] : [rpad(usd(x.total), aw), null], ...useCell(x), ...(tag ? [['  ', null], tag] : [])], width), open);
     return { ...r, bill: x.name === 'shared' || x.useOnly ? null : billOf(x, { costs }) };
   });
-  const stale = c.names.filter((x) => x.total != null).flatMap((x) => staleReads(x, now).map((r) => ({ ...r, name: x.name })));
+  const stale = staleFigures(c, now);
   const old = staleBills(c, now);
   const includes = old ? [['  ', null], [`includes ${old}`, GREY]] : [];
   const notes = [
@@ -2586,6 +2600,39 @@ function costsParts(repos, { now = Date.now(), costs = readCosts(costsPath()), c
   const useTotal = use ? [[rpad(usd(Object.values(use.repos).reduce((a, u) => a + u.claude + u.codex, 0)), uw), GREY]] : [];
   return { head: [charged, '', bold(`  ${pad('REPO', nw)}${rpad('CHARGED', aw)}${use ? rpad(LIST_HEAD, uw) : ''}`)], rows,
     foot: [segLine(fitRuns([[`  ${pad('total', nw)}`, GREY], [rpad(usd(c.total), aw), BOLD], ...useTotal, ...includes], width)), ...(notes.length ? ['', ...noteLines(notes, Math.max(nw, noteWidth(notes)), width)] : []), ...subsBlock, ...foot] };
+}
+
+// The desk app's Bills tab (screen-spec §11.2): the figures Costs above shows, from the same reading,
+// as words. `header` is Costs' charged line, `rows` its table with each row's tag as `note` (`stale`
+// where it is a figure not read today), and `stale` one sentence per supplier with figures not read
+// today, oldest first: "hasn't answered" only where a reading failed since its last good one, and "up
+// to" where its figures' ages differ. `state` is `ok`, or `none` / `unread` with `text` saying why
+// there is no figure.
+export function billsJson({ now = Date.now(), costs = readCosts(costsPath()), cache = readCache() } = {}) {
+  const m = chargeModel({ costs, cache });
+  if (!m) return { state: 'none', text: NO_COST_SOURCES };
+  const { fc, c, suppliersOf, repoless } = m;
+  if (!c) return { state: 'unread', text: allUnread({ cache: fc, costs }) ? NO_COST_READABLE : NO_COST_READING };
+  const month = monthText(c.period).replace('–', '-');
+  const header = `Charged ${usd(c.total)} in ${month}${c.suppliers.map((s) => ` · ${SUPPLIER_LABEL[s.supplier]} ${usd(s.total)}`).join('')}`;
+  const rows = c.names.map((x) => {
+    const tag = costTag(x, { now, suppliersOf, repoless });
+    return { name: x.name, total: x.total, note: tag?.[0] ?? null, stale: staleReads(x, now).length > 0 };
+  });
+  if (c.shared != null) rows.push({ name: 'shared', total: c.shared, note: m.sharedNote, stale: false });
+  const reads = staleFigures(c, now);
+  const stale = SUPPLIERS.map((s) => reads.filter((r) => r.supplier === s)).filter((rs) => rs.length).map((rs) => {
+    const oldest = rs.reduce((a, r) => (r.days > a.days ? r : a));
+    const { days } = oldest;
+    const n = rs.length;
+    const failed = rs.some((r) => r.failedAt != null && r.failedAt > r.at);
+    const label = SUPPLIER_LABEL[oldest.supplier];
+    const since = failed ? `${label} hasn't answered since ${dayMonth(oldest.at)}` : `${label} was last read on ${dayMonth(oldest.at)}`;
+    const age = `${rs.every((r) => r.days === days) ? '' : 'up to '}${days} day${days === 1 ? '' : 's'} old`;
+    return { supplier: oldest.supplier, figures: n, days, text: `${since}, so ${n} figure${n === 1 ? ' is' : 's are'} ${age}.` };
+  }).sort((a, b) => b.days - a.days);
+  return { state: 'ok', header, total: c.total, period: c.period, month, suppliers: c.suppliers.map((s) => ({ supplier: s.supplier, label: SUPPLIER_LABEL[s.supplier], total: s.total })),
+    rows, total_note: staleBills(c, now) ? `includes ${staleBills(c, now)}` : null, stale };
 }
 
 // ---- Claude and Codex subscriptions on Costs ---------------------------------------------------
