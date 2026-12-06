@@ -2560,7 +2560,7 @@ function othersListed(r, read, now) {
   // its bump level, so only such a PR is not left untouched; any other is listed.
   let row = '';
   let base = '';
-  try { row = String(repoConfigValue(r.slug, 'dependabot-merge') ?? '').trim().toLowerCase(); base = defaultOf(r); } catch { /* unread: listed as before */ }
+  try { row = String(repoConfigValue(r.slug, 'dependabot-merge') ?? '').trim().toLowerCase(); base = r.q?.base ?? defaultOf(r); } catch { /* unread: listed as before */ }
   const dependabot = (p) => /^(app\/)?dependabot(\[bot\])?$/i.test(p.author.login) && base !== '' && p.baseRefName === base
     && dependabotAdmits(row, dependabotLevel(p.title));
   const prs = read(r) ?? [];
