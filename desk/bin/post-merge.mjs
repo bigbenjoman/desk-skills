@@ -212,7 +212,7 @@ export function postMergeScan({ state, queue, now = Date.now(), ...rest }) {
   if (now - lastScan(have) < SCAN_EVERY_MS) return { ran: false, written: [], line: null };
   const at = new Date(now).toISOString();
   const append = (lines) => { mkdirSync(state, { recursive: true }); appendFileSync(postMergePath(state), lines.map((l) => `${JSON.stringify(l)}\n`).join('')); };
-  append([{ kind: 'scan', at, complete: false, why: 'not finished: the pass ended before the scan did' }]);
+  append([{ kind: 'scan', at, complete: false, why: 'started: the scan line after this one is its result, and with none the pass ended mid-scan' }]);
   try { return scan({ state, queue, have, at, now, append, ...rest }); }
   catch (e) {
     append([{ kind: 'scan', at, complete: false, why: `stopped by an error: ${firstLine(e)}` }]);
