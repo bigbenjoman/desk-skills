@@ -124,6 +124,7 @@ import { daemonRunning, HELD_MS, mirrorOn, mirrorRoot, readApp, readMirror, read
 import { figure, readBudget } from './gh-budget.mjs';
 import { identityOf } from './gh-calls.mjs';
 import { SERVER_ERROR } from './clears-when.mjs';
+import { BUDGET_EXIT } from './gh-budget.mjs';
 import { RUN_LIST_TTL_MS, readRunnerRecord, runListPath, runnerFile, storedRunList, storeRunList, updateRunnerRecord } from './run-lists.mjs';
 
 export const HEALTH_TTL_MS = 15 * 60 * 1000;
@@ -318,7 +319,9 @@ function runCommand([cmd, ...args], timeoutMs, cmdEnv = undefined, keepOut = fal
     child.on('close', (code, signal) => {
       if (code === 0) finish(keepOut ? { ok: true, out: out.trim() } : { ok: true });
       const last = out.trim().split('\n').map((l) => l.trim()).filter(Boolean).at(-1);
-      finish({ ok: false, why: `${last ? `${last.slice(0, 160)}; ` : ''}exited ${code ?? signal}`, kind: failureKind(out), ...(ghLimited(out) ? { limited: true } : {}), ...(GH_NO_ACTIVE.test(out) ? { noActive: true } : {}) });
+      // A read desk's gh wrapper held for an empty budget (exit BUDGET_EXIT) is the API limit used up, as
+      // GitHub's own refusal is: never a sign-in.
+      finish({ ok: false, why: `${last ? `${last.slice(0, 160)}; ` : ''}exited ${code ?? signal}`, kind: failureKind(out), ...(ghLimited(out) || (cmd === 'gh' && code === BUDGET_EXIT) ? { limited: true } : {}), ...(GH_NO_ACTIVE.test(out) ? { noActive: true } : {}) });
     });
   });
 }

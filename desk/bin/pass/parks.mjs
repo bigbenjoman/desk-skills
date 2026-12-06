@@ -447,6 +447,15 @@ export function* decideOutsideBlockers(s) {
 // disk, so it is asked once per pass; the GitHub read it makes for an archived batch whose merge
 // nothing recorded keeps its answer in that archive (pass.mjs epicMerged) and so has its own interval.
 //
+// Whether a blocker in no batch has landed, from its triage record `b` and blockerTruth `truth`: one Done
+// in Jira once its code is on the base, any other once a PR naming it is on the base and none is open.
+// An epic not Done lands only through its epic PR, never this.
+export const outsideLanded = (b, truth) => {
+  if (!b || closedUnlanded(b)) return false;
+  if (b.category === 'done') return truth?.landed === true;
+  return !isEpic({ name: b.type }) && truth?.onBase === true && !truth.open?.length;
+};
+
 // The snapshot: tickets, epic, triage (as for person-step holds), defaultBranch (the batch's base),
 // repoDefault (the repo's default branch), now (in ms), dry.
 export function* decideOutsideHolds(s) {
@@ -495,7 +504,7 @@ export function* decideOutsideHolds(s) {
       if (!done.has(p) && isEpic({ name: linked(p).type })) continue;
       const truth = yield* ask('landed', p);
       // Not Done in Jira: git alone lifts it, once a PR naming it is on the base and none is still open.
-      if (!done.has(p)) { if (truth?.onBase === true && !truth.open?.length) mergedNow.push(p); continue; }
+      if (!done.has(p)) { if (outsideLanded(linked(p), truth)) mergedNow.push(p); continue; }
       const isLanded = truth === undefined ? undefined : truth?.landed ?? null;
       if (isLanded === true) { landedNow.push(p); continue; }
       // A read that failed, or one not asked because this ticket's were read within the interval,

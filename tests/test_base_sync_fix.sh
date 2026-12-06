@@ -207,6 +207,26 @@ out=$(AUTOPILOT_PERSON_USE=on AUTOPILOT_PERSON_USE_PS="$T/ps-pu.out" AUTOPILOT_P
 check "DS-1061 AC3 with person-use on and its floor full, the base sync's conflict fix try 1 starts that pass" \
   'grep -q "^base-feat-x .*conflict fix try 1 of 2 on feat/x" "$T/spawns" && [[ "$out" == *"local cap 0"* ]] && [[ "$out" != *"starts once a worker may"* ]]'
 
+# DS-1390: the base fix start and resume run before the report's lines exist, so a try that is held or
+# a dry run says why through the base's lines and the pass carries on to its end.
+: > "$T/spawns"; fresh bdry; feature; fixrow yes; conflict; age_probes
+out=$(AUTOPILOT_DRY_RUN=1 node "$B/pass.mjs" 2>&1); rc=$?
+check "DS-1390 AC1 a dry run with a conflict fix try due says it would start it, and finishes the pass" \
+  '[[ "$out" == *"base conflict fix (dry run): would start try 1 of 2 on feat/x in $C/wt/base-feat-x"* ]] && [[ "$out" != *"pass.mjs crashed"* ]] && ! grep -q "^base-" "$T/spawns"'
+: > "$T/spawns"; fresh bheld; feature; fixrow yes; conflict; age_probes
+# A second run waits, this repo's own, so the queue is at its hold and this repo has used its share.
+# The sync holds the try on the test lock before spawnBaseFix, whose own held line is only reached later.
+mkdir -p "$T/stub-full"; printf ' 9103     1 /bin/bash /home/u/.claude/desk/bin/with-lock.sh test --cwd . -- bash tests/run.sh\n' >> "$T/ps-lq.out"
+printf '#!/bin/sh\nprintf "p9103\\ncbash\\nfcwd\\nn%s/repo\\n"\n' "$C" > "$T/stub-full/lsof"; chmod +x "$T/stub-full/lsof"
+out=$(PATH="$T/stub-full:$T/stub-lq:$PATH" AUTOPILOT_LOCK_QUEUE=on DESK_LOCK_DIR="$T/locks-lq" node "$B/pass.mjs" 2>&1); rc=$?
+check "DS-1390 AC2 a conflict fix try due with the test lock held says it is held on the lock, and finishes the pass" \
+  '[[ "$out" == *"Conflict fix try 1 of 2 starts once a worker may (none may this pass: test lock queue: "* ]] && [[ "$out" == *"why idle: "* ]] && [[ "$out" != *"pass.mjs crashed"* ]] && ! grep -q "^base-" "$T/spawns"'
+: > "$T/spawns"; fresh bdryresume; feature; fixrow yes
+conflict; pass; sid=$(jq -r .base_fix.running "$DESK_QUEUE"); limit_event "$(( $(date +%s) - 60 ))"; age_log; age_probes
+out=$(AUTOPILOT_DRY_RUN=1 node "$B/pass.mjs" 2>&1); rc=$?
+check "DS-1390 AC3 a dry run with a try at a lifted usage limit says it would resume it, and finishes the pass" \
+  '[[ "$out" == *"base conflict fix (dry run): would resume session $sid on feat/x, which exited at the 5-hour usage limit"* ]] && [[ "$out" != *"pass.mjs crashed"* ]] && ! grep -q "RESUME" "$T/spawns"'
+
 # DS-1034 AC2: a spawn of the fix worker that is refused spends no try, and the next pass tries again;
 # after 3 refused starts the conflict is the person's, naming the file and why.
 cat > "$T/desk/bin/spawn-worker.sh" <<EOF
