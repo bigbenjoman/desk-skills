@@ -306,6 +306,16 @@ export const isHeld = (t) => t?.state === 'parked' && HELD_KINDS.includes(parkKi
 // this, so a lane C or D, size, design or step park held behind a sibling reads as held to all of them.
 export const holdsKept = (t) => isHeld(t) || (triagePark(t) && blockersOf(t).length > 0);
 
+// An epic's container stories (expand-parent.mjs `containers`: { <story>: { subtasks, blocked_by } }) hand
+// their Jira links to the subtasks that replaced them. A ticket's blockers are its own (`own`, its triage
+// record's) plus the blocked_by of the container it is a subtask of, and a blocker that is a container
+// stands for its subtasks (containerSubtasks).
+export const inheritedBlockers = (key, own, containers) => {
+  const box = Object.values(containers).find((c) => (c.subtasks ?? []).includes(key));
+  return [...own, ...(box?.blocked_by ?? [])];
+};
+export const containerSubtasks = (containers, key) => containers[key]?.subtasks ?? [];
+
 // A blocker outside the batch Done this long with its code merged only into another branch is raised to
 // the person (pass/parks.mjs `unpromoted`, needs-you's unpromoted item).
 export const UNPROMOTED_AFTER_MS = 24 * 3600_000;

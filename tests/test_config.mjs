@@ -1022,10 +1022,13 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'merge-extra-checks|4|Merge extra checks', // DS-1188
     'base-checks|4|Base checks', // DS-1184
     'revert-first|3b|Revert first on a red post-merge lane', // DS-1187
+    'promotion-owner|3b|Promotion owner', // DS-1151
+    'promotion-lag-cap|3b|Promotion lag cap (hours)', // DS-1151
     'done-when|4|Done when', // DS-1166
     'handoff-requeue|3b|Requeue an unstarted handoff', // DS-1185
     'stall-sentinel|3b|Stall sentinel', // DS-1182
     'stall-hours|3b|Stall hours', // DS-1182
+    "file-claim-release-hours|3b|Release a parked ticket's file claims after (hours)", // DS-1161
     'test-run-deadline|4|Test run deadline (minutes)', // DS-1173
     'shadow-review|3b|Shadow review of cloud PRs', // issue-1981
     'batch-priority|3b|Batch priority', // #1938
