@@ -4,7 +4,7 @@
 import { appendFileSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { gateOf, parkFields, textGate, shadowLine, askGateMode, limitsOf, routeOf, alwaysAsk, effectiveMode, unreviewed, recordReview, wouldNotAsk, onOf, LOG, REVIEWS, CAPABILITIES, BEN, NOT_BEN } from '../desk/bin/ask-gate.mjs';
-import { settlesByScript } from '../desk/bin/batch-state.mjs';
+import { settlesByScript, waitingOnRead } from '../desk/bin/batch-state.mjs';
 import { createRegistry } from '../desk/bin/host-actions.mjs';
 import { ROWS } from '../desk/bin/config-schema.mjs';
 import { ASK_CATEGORIES } from '../desk/bin/decisions.mjs';
@@ -200,6 +200,13 @@ t('the rollout row is off, shadow or on, shadow unset', [askGateMode('off'), ask
   // never read it as one a pass settles.
   const waitingPark = (gate) => ({ state: 'parked', park: { question: 'q', clears_when: { kind: 'pr-merged', pr: 8 }, ...(gate ? { gate } : {}) } });
   t('a park the gate asks on is not settled by a script', [settlesByScript(waitingPark(null)), settlesByScript(waitingPark({ asked: true, cls: 'purchase' })), settlesByScript(waitingPark({ asked: false }))], [true, false, true]);
+  // Nor does the pass run the live read or host action an asked park waits on: the pass.mjs loops and
+  // the report read it through waitingOnRead.
+  const hostPark = (gate) => ({ state: 'parked', park: { question: 'q', clears_when: { kind: 'host-action', handler: 'gateway-broker', head: 'abc' }, ...(gate ? { gate } : {}) } });
+  const readPark = (gate) => ({ state: 'parked', park: { question: 'q', clears_when: { kind: 'live-read', reads: ['gateway-models'], head: 'abc' }, ...(gate ? { gate } : {}) } });
+  t('the pass runs no read or handler for a park the gate asks on',
+    [waitingOnRead(hostPark(null)), waitingOnRead(hostPark({ asked: true, cls: 'ac-change' })), waitingOnRead(hostPark({ asked: false })), waitingOnRead(readPark(null)), waitingOnRead(readPark({ asked: true, cls: 'production-deploy' }))],
+    [true, false, true, true, false]);
 
   // The shadow line records what on would do.
   const q = 'The smoke call costs $0.006. Run it?';
