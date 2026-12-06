@@ -407,6 +407,18 @@ verdict "{\"status\":\"show_person\",\"code\":11,\"message\":\"x\",\"waiting\":[
 check "DS-1157 AC4: so green at that head is its one push" '[ "$(count "$T/notify.calls")" = 5 ] && tail -1 "$T/notify.calls" | grep -q "J: PR #5 is green at def"'
 verdict "$NOTHING"; out=$(tick)
 
+# ---- DS-209: an expedited ticket intake or a push hands to the digest is pushed at once ----------
+# handed_reg <at>: intake's register with X-1 handed on expedited, with its summary, and N-1 handed on plain.
+handed_reg(){ printf '{"last_run":null,"tickets":{"X-1":{"at":"%s","outcome":"handed","text":"lane C: needs a plan","expedited":true,"summary":"Checkout 500s on retry"},"N-1":{"at":"%s","outcome":"handed","text":"size XL: it needs splitting"}}}\n' "$1" "$1" > "$T/state/intake.json"; }
+handed_reg 2026-12-04T09:00:00.000Z; out=$(tick)
+check "DS-209 AC1: an expedited ticket handed on is one notification naming it, its summary and why" '[ "$(count "$T/notify.calls")" = 6 ] && tail -1 "$T/notify.calls" | grep -q "|desk: acme__widgets|X-1 \"Checkout 500s on retry\" is expedited but cannot run unattended, so it was handed to the digest: lane C: needs a plan|$" && grep -q "^intake: notification: sent for X-1$" "$LOG"'
+check "DS-209 AC3: a ticket handed on that is not expedited sends nothing" '! grep -q "N-1" "$T/notify.calls"'
+check "DS-209 AC1: the item is still in the register the digest lists" 'node --input-type=module -e "import { handedByIntake } from \"$B/intake.mjs\"; process.exit(handedByIntake(\"$T/state\").some((h) => h.ticket === \"X-1\" && h.expedited) ? 0 : 1)"'
+out=$(tick)
+handed_reg 2026-12-04T10:00:00.000Z; out=$(tick)
+check "DS-209 AC2: the same ticket handed on again by a later run sends no second notification" '[ "$(count "$T/notify.calls")" = 6 ]'
+rm -f "$T/state/intake.json"; verdict "$NOTHING"; out=$(tick)
+
 # ---- DS-736: Desk.app shows them while it runs, and Settings · Notifications -------------------
 # The heartbeat names this shell ($$), which is alive; Desk's preferences sit where Electron keeps them.
 NDIR="$HOME/.desk-autopilot/ui"; OUTBOX="$NDIR/notify-outbox.jsonl"; PREFS="$HOME/Library/Application Support/Desk/preferences.json"

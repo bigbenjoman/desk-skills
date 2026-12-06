@@ -3443,6 +3443,22 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('DS-786 negative: a red record for an earlier promotion PR is not listed', items().some((i) => i.t.key.startsWith('promotion:')), false);
 }
 
+// DS-1151: a promotion PR whose owner has not moved its step for a day is one item naming owner and
+// step; none once the PR is merged, and none beside a promotion:<n> item for the same PR.
+{
+  const owner = { pr: 1151, owner: 'driver', next: 'the base gate passes at its head', owned: true, head: 'a'.repeat(40), since: minsAgo(25 * 60), mode: 'on' };
+  const batch = (promotion) => ({ batch: { base: 'feat/VPL-1151', feature: true, epic: 'VPL-1151', promotion } });
+  const keys = () => N.collect({ word: 'own1151' }).items.map((i) => i.t.key).join();
+  put('own1151', { port: 4151, beat: 1, supervised: true, tickets: {}, ...batch({ pr: 1151, owner }) });
+  const it = N.collect({ word: 'own1151' }).items.find((i) => i.t.key === 'promotion-owner:1151');
+  t('DS-1151 AC6 a day unmoved is one item naming the owner and the step', /Its owner is the merge driver, and its next step is: the base gate passes at its head/.test(it?.need ?? ''), true);
+  put('own1151', { port: 4151, beat: 1, supervised: true, tickets: {}, ...batch({ pr: 1151, owner, merged: [{ pr: 1151 }] }) });
+  t('DS-1151 AC6 negative: none once feature mode records it merged', keys(), '');
+  const red = { pr: 1151, head: 'a'.repeat(40), checks: ['Unit tests'], tried: 2, since: minsAgo(30), why: 'still red after 2 check tries' };
+  put('own1151', { port: 4151, beat: 1, supervised: true, tickets: {}, ...batch({ pr: 1151, owner, red }) });
+  t('DS-1151 AC6 negative: a PR with a promotion item gets no second one', keys(), 'promotion:1151');
+}
+
 // DS-784: a child of a feature batch merged into the batch base is out only once a promotion PR that
 // merged after it has taken it to the default branch, and its follow item is held until then.
 {
