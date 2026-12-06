@@ -1,6 +1,6 @@
 // suite: mirror-shadow (the gate's and the pass's live PR reads compared with the GitHub mirror's copy, and the report)
 // layer: L3
-// covers: desk/bin/mirror/shadow.mjs desk/bin/mirror/store.mjs desk/bin/gate.mjs desk/bin/pass.mjs
+// covers: desk/bin/mirror/shadow.mjs desk/bin/mirror/store.mjs desk/bin/gate.mjs desk/bin/pass.mjs desk/bin/review-threads.mjs
 // A stub mirror store (a daemon record naming this process, so it reads as running) holding matching,
 // differing, old, stale and missing copies; the gate's and the pass's `gh pr view` answers as fixtures;
 // the real `gate.mjs pr` and `held` and the real pass.mjs against a fake gh, with and without a running
@@ -32,12 +32,14 @@ const NOW = Date.parse('2026-12-03T12:00:00Z');
 const iso = (ms) => new Date(ms).toISOString();
 const SLUG = 'acme__widgets';
 // A GraphQL node as the mirror's snapshot reads it (mirror.mjs prOf).
-const node = (n, { head = 'h1', draft = false, merge = 'CLEAN', review = null, checks = [['tests', 'COMPLETED', 'SUCCESS']], complete = true } = {}) => ({
-  number: n, title: `PR ${n}`, isDraft: draft, author: { login: 'octo' }, headRefName: `b${n}`, headRefOid: head, baseRefName: 'main',
+const node = (n, { head = 'h1', headAt = NOW - 3600000, draft = false, merge = 'CLEAN', review = null, checks = [['tests', 'COMPLETED', 'SUCCESS']], complete = true,
+  workflow = 'ci', base = 'b1', reviews = [], threads = [] } = {}) => ({
+  number: n, title: `PR ${n}`, isDraft: draft, author: { login: 'octo' }, headRefName: `b${n}`, headRefOid: head, baseRefName: 'main', baseRefOid: base, mergeCommit: null,
   updatedAt: iso(NOW), mergeStateStatus: merge, mergeable: 'MERGEABLE', reviewDecision: review, autoMergeRequest: null,
-  latestReviews: { nodes: [] }, reviewThreads: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] },
-  commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { state: 'SUCCESS', contexts: { totalCount: checks.length, pageInfo: { hasNextPage: !complete },
-    nodes: checks.map(([name, status, conclusion]) => ({ __typename: 'CheckRun', name, status, conclusion, startedAt: iso(NOW - 600000), completedAt: conclusion ? iso(NOW - 300000) : null, detailsUrl: 'https://github.com/acme/widgets/actions/runs/9/job/1' })) } } } }] },
+  reviews: { nodes: reviews }, reviewThreads: { totalCount: threads.length, pageInfo: { hasNextPage: false }, nodes: threads },
+  commits: { nodes: [{ commit: { oid: head, committedDate: iso(headAt), statusCheckRollup: { state: 'SUCCESS', contexts: { totalCount: checks.length, pageInfo: { hasNextPage: !complete },
+    nodes: checks.map(([name, status, conclusion]) => ({ __typename: 'CheckRun', name, status, conclusion, startedAt: iso(NOW - 600000), completedAt: conclusion ? iso(NOW - 300000) : null,
+      detailsUrl: 'https://github.com/acme/widgets/actions/runs/9/job/1', checkSuite: { workflowRun: { workflow: { name: workflow } } } })) } } } }] },
 });
 // A mirror root with a daemon running (this process), the repo reconciled, and PRs stored as `prs`
 // gives them: { <n>: { node, fetchedAgo (ms) } }.
@@ -76,7 +78,7 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
   });
   const same = rec(root, 1, gateView(1));
   t('AC1 a matching copy fetched 60s ago: compared, no mismatch', pick(same), { result: 'compared', skip: undefined, age_s: 60, mismatches: [] });
-  t('AC1 every gate field the read carries is compared', same.fields, ['head_sha', 'head_ref', 'base_ref', 'draft', 'merge_state', 'review_decision', 'auto_merge', 'checks']);
+  t('AC1 every gate field the read carries is compared', same.fields, ['head_sha', 'head_ref', 'base_ref', 'draft', 'merge_state', 'review_decision', 'auto_merge', 'checks', 'check_workflows']);
   // The live check finished 10s ago, after the mirror fetched its copy 90s ago.
   const diff = rec(root, 2, gateView(2, { checks: [['tests', 'COMPLETED', 'SUCCESS', NOW - 10000]] }));
   t('AC1 a differing copy: each field with the live and the mirror value, and the age', pick(diff), { result: 'compared', skip: undefined, age_s: 90, mismatches: [
@@ -95,12 +97,13 @@ const pick = (r) => r && { result: r.result, skip: r.skip, age_s: r.age_s, misma
   const p = mirror('ac1-pass', { 4: { node: node(4, { head: 'old' }), fetchedAgo: 30000 }, 5: { node: node(5, { head: 'old' }), fetchedAgo: 30000 } });
   const newer = rec(p, 4, passView(4, { head: 'new', headAt: NOW - 10000 }), 'pass');
   t('AC1 the pass compares mergeable and not auto-merge', [newer.fields.includes('mergeable'), newer.fields.includes('auto_merge')], [true, false]);
-  t('AC1 a head pushed after the mirror fetched: explained by its age', pick(newer).mismatches, [['head_sha', 'new', 'old', true]]);
-  t('AC1 a head committed before the mirror fetched: not explained', pick(rec(p, 5, passView(5, { head: 'new', headAt: NOW - 600000 }), 'pass')).mismatches, [['head_sha', 'new', 'old', false]]);
+  t('AC1 a head pushed after the mirror fetched: explained by its age', pick(newer).mismatches, [['head_sha', 'new', 'old', true], ['head_at', iso(NOW - 10000), iso(NOW - 3600000), true]]);
+  t('AC1 a head committed before the mirror fetched: not explained', pick(rec(p, 5, passView(5, { head: 'new', headAt: NOW - 600000 }), 'pass')).mismatches,
+    [['head_sha', 'new', 'old', false], ['head_at', iso(NOW - 600000), iso(NOW - 3600000), false]]);
   t('AC1 a closed or merged PR (which the mirror never holds) logs nothing', rec(p, 4, passView(4, { state: 'MERGED' }), 'pass'), null);
   // A review submitted after the fetch explains a review decision the mirror lacks.
-  const rv = rec(p, 4, passView(4, { head: 'old', review: 'APPROVED', reviews: [{ state: 'APPROVED', submittedAt: iso(NOW - 5000) }] }), 'pass');
-  t('AC1 a review decision changed by a review after the fetch: explained', pick(rv).mismatches, [['review_decision', 'APPROVED', null, true]]);
+  const rv = rec(p, 4, passView(4, { head: 'old', review: 'APPROVED', reviews: [{ id: 'R9', author: { login: 'rev' }, body: 'ok', state: 'APPROVED', submittedAt: iso(NOW - 5000), commit: { oid: 'old' } }] }), 'pass');
+  t('AC1 a review decision changed by a review after the fetch: explained', pick(rv).mismatches.find((m) => m[0] === 'review_decision'), ['review_decision', 'APPROVED', null, true]);
 
   // shadowRead writes the record to the day's file and returns it; the live read is untouched.
   const dir = join(T, 'log-ac1');
@@ -196,6 +199,50 @@ function liveMirror(name, n, value) {
 const loggedIn = (dir) => readCalls(dir, new Date(Date.now() - 86400000), new Date(Date.now() + 60000));
 const stub = join(T, 'stub');
 
+// ---- DS-1391 AC9: the widened fields are compared, a mismatch in each named and counted per field ---------
+{
+  const review = (id, at, head = 'h1') => ({ id, author: { login: 'rev' }, body: `review ${id}`, state: 'COMMENTED', submittedAt: iso(at), commit: { oid: head } });
+  const thread = (opener) => ({ id: 'T1', isResolved: false, path: 'a.js', line: 3, originalLine: 3,
+    comments: { nodes: [{ author: { login: 'rev' }, body: 'P1: a finding', pullRequestReview: { id: opener, commit: { oid: 'h1' } } }] },
+    latest: { nodes: [{ author: { login: 'rev' }, body: 'P1: a finding', createdAt: iso(NOW - 7200000) }] } });
+  const reviews = [review('RA', NOW - 7200000), review('RB', NOW - 7000000)];
+  const root = mirror('ac9', { 1: { node: node(1, { workflow: 'nightly', reviews }), fetchedAgo: 30000 }, 2: { node: node(2, { reviews }), fetchedAgo: 30000 } });
+  const fieldsOf = (r) => pick(r).mismatches.map(([f]) => f);
+  const wf = rec(root, 1, gateView(1));
+  t('DS-1391 AC9 a check\'s workflow name: named, with the line each side holds', pick(wf).mismatches, [['check_workflows', ['tests <- ci'], ['tests <- nightly'], false]]);
+  const base = rec(root, 2, { ...passView(2, { reviews }), baseRefOid: 'b2', mergeCommit: { oid: 'm2' } }, 'pass');
+  t('DS-1391 AC9 the base commit and the merge commit: each named', [fieldsOf(base), base.fields.includes('base_sha'), base.fields.includes('merge_commit')], [['base_sha', 'merge_commit'], true, true]);
+  t('DS-1391 AC9 the head commit\'s time: named', fieldsOf(rec(root, 2, passView(2, { reviews, headAt: NOW - 60000 }), 'pass')), ['head_at']);
+  const newer = rec(root, 2, passView(2, { reviews: [...reviews, review('RC', NOW - 5000)] }), 'pass');
+  t('DS-1391 AC9 a review the mirror lacks: named, only that review\'s line, explained by its time',
+    pick(newer).mismatches.map(([f, l, m, e]) => [f, l.length, l[0].startsWith('RC rev COMMENTED'), m, e]), [['reviews', 1, true, [], true]]);
+  t('DS-1391 AC9 the gate\'s latestReviews are not every review, so they are not compared', rec(root, 2, { ...gateView(2), latestReviews: [review('RB', NOW - 7000000)] }).fields.includes('reviews'), false);
+
+  // The threads read: review-threads.mjs readThreads, given the PR, compares its live payload (reader threads).
+  const { readThreads } = await import('../desk/bin/review-threads.mjs');
+  const live = liveMirror('ac9-threads', 3, prOf(node(3, { reviews, threads: [thread('RA')] })));
+  const dir = join(T, 'log-ac9');
+  const env = { DESK_MIRROR_DIR: process.env.DESK_MIRROR_DIR, DESK_MIRROR_SHADOW_DIR: process.env.DESK_MIRROR_SHADOW_DIR };
+  Object.assign(process.env, { DESK_MIRROR_DIR: live, DESK_MIRROR_SHADOW_DIR: dir });
+  const payload = (opener) => ({ data: { repository: { pullRequest: { headRefOid: 'h1', reviewDecision: null, reviews: { nodes: reviews }, reviewThreads: { nodes: [thread(opener)] } } } } });
+  const read = readThreads(payload('RB'), { handle: 'me', clean: '', shadow: { repo: 'acme/widgets', n: 3 } });
+  readThreads(payload('RA'), { handle: 'me', clean: '', shadow: { repo: 'acme/widgets', n: 3 } });
+  readThreads(payload('RB'), { handle: 'me', clean: '' });
+  for (const [k, v] of Object.entries(env)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  const logged = loggedIn(dir);
+  t('DS-1391 AC9 the threads read is still decided on the live payload', read.left.map((x) => x.id), ['T1']);
+  t('DS-1391 AC9 each threads read given its PR is logged once, as reader threads, comparing its head, reviews and threads',
+    logged.map((r) => [r.reader, r.pr, r.fields]), [['threads', 3, ['head_sha', 'review_decision', 'reviews', 'threads']], ['threads', 3, ['head_sha', 'review_decision', 'reviews', 'threads']]]);
+  const opener = logged[0].mismatches;
+  t('DS-1391 AC9 a thread opened by another review: named as a threads mismatch, each side\'s line',
+    opener.map((m) => [m.field, m.live.length, /review RB on h1/.test(m.live[0]), /review RA on h1/.test(m.mirror[0]), m.explained]), [['threads', 1, true, true, false]]);
+  t('DS-1391 AC9 the same thread on both sides: no mismatch', logged[1].mismatches, []);
+  const s = SH.summarise([wf, base, newer, ...logged]);
+  t('DS-1391 AC9 the report counts each new field\'s mismatches apart',
+    ['check_workflows', 'base_sha', 'merge_commit', 'reviews', 'threads'].map((f) => [f, s.fields[f]?.mismatched]),
+    [['check_workflows', 1], ['base_sha', 1], ['merge_commit', 1], ['reviews', 1], ['threads', 1]]);
+}
+
 // ---- the real gate.mjs pr, against a fake gh: the same verdict and gh calls with or without the mirror ----
 {
   mkdirSync(stub, { recursive: true });
@@ -231,7 +278,7 @@ if (a[0] === 'pr' && a[1] === 'view') {
   t('AC4 with the mirror off the gate logs nothing', existsSync(join(T, 'gate-log-off')), false);
   t('AC1 the gate logs the head and draft its live read and the mirror disagree on, the head explained by its commit time',
     loggedIn(join(T, 'gate-log-on')).map((r) => [r.reader, r.pr, r.mismatches.map((m) => [m.field, m.live, m.mirror, m.explained])]),
-    [['gate', 1, [['head_sha', 'h1', 'h0', true], ['draft', false, true, null]]]]);
+    [['gate', 1, [['head_sha', 'h1', 'h0', true], ['draft', false, true, null], ['head_at', iso(nowMs - 5000), iso(NOW - 3600000), true]]]]);
   // gate.mjs held reads the head and base live too, with no commit time to judge the head by.
   const held = gate(live, join(T, 'gh-held.log'), join(T, 'gate-log-held'), 'held');
   t('AC1 gate.mjs held logs its head and base read', [held.status, loggedIn(join(T, 'gate-log-held')).map((r) => [r.reader, r.fields, r.mismatches.map((m) => [m.field, m.explained])])],
@@ -252,7 +299,8 @@ if (a[0] === 'pr' && a[1] === 'view') {
   const config = join(W, 'config.md');
   writeFileSync(config, ['## 0. Repo', '| Field | Value |', '|---|---|', '| GitHub repo | `acme/widgets` |', '| Default branch | `main` |', '',
     '## 2. Paths', '| Field | Value |', '|---|---|', `| Primary repo root | \`${repo}\` |`, `| Worktrees directory | \`${join(W, 'wt')}\` |`, ''].join('\n'));
-  writeFileSync(join(W, 'view.json'), JSON.stringify({ ...passView(7, { headAt: Date.now() - 3600000 }), url: 'https://github.com/acme/widgets/pull/7', mergedAt: null,
+  const headAt = Date.now() - 3600000;
+  writeFileSync(join(W, 'view.json'), JSON.stringify({ ...passView(7, { headAt }), url: 'https://github.com/acme/widgets/pull/7', mergedAt: null,
     baseRefOid: 'b1', author: { login: 'me' }, mergeCommit: null }));
   // No real claude for the pass to ask about sessions or usage.
   writeFileSync(join(stub, 'claude'), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
@@ -276,7 +324,7 @@ if (a[0] === 'pr' && a[1] === 'view') {
     return { calls: calls.split('\n').filter((l) => l.startsWith('pr view 7 ')), logged: loggedIn(join(state, 'shadow')) };
   };
   const off = pass('pass-off', join(T, 'pass-none'));
-  const on = pass('pass-on', liveMirror('pass-live', 7, prOf(node(7, { draft: true }))));
+  const on = pass('pass-on', liveMirror('pass-live', 7, prOf(node(7, { draft: true, headAt }))));
   t('the pass reads its done ticket\'s PR', off.calls.some((l) => l.includes('--json state,url,')), true);
   t('AC1 the pass logs the draft its live read and the mirror disagree on, once for its one live read',
     on.logged.map((r) => [r.reader, r.pr, r.mismatches.map((m) => [m.field, m.live, m.mirror])]), [['pass', 7, [['draft', false, true]]]]);

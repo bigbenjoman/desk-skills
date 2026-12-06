@@ -4,7 +4,8 @@
 // in, resolves the threads `resolve` names, and holds the PR on what is `left`:
 //
 //   review-threads.mjs query      the GraphQL query the payload answers
-//   review-threads.mjs read --handle <§1 GitHub handle[,§4 Review account]> --clean "<§4 Clean review verdict>" [--pr <n> --ticket <KEY>] < payload.json
+//   review-threads.mjs read --handle <§1 GitHub handle[,§4 Review account]> --clean "<§4 Clean review verdict>" [--pr <n> [--ticket <KEY>] [--repo <owner/name>]] < payload.json
+//     (with --repo and --pr, the payload is a live read of that PR, compared with the mirror's copy: readThreads `shadow`)
 //   review-threads.mjs verdict --handle <handle> --clean "<row>" --base <base branch> --pr <n> [--ticket <KEY>] < payload.json
 //     (the review-reuse lever is read from KEY's pin in the queue; with no pin, or no KEY, the row.
 //     On a cloud ticket KEY's own PR n, the login that opened it counts with the handle: verdictHandle)
@@ -35,6 +36,7 @@ import { leverOnFor } from './lever-pin.mjs';
 import { LOCAL_MARKERS } from '../templates/scripts/desk/review-gate.mjs';
 import { loginIn } from './gate.mjs';
 import { verdictHandle } from './pass/shared.mjs';
+import { shadowRead } from './mirror/shadow.mjs';
 
 export const THREADS_QUERY = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){
   headRefOid reviewDecision
@@ -58,10 +60,12 @@ const firstLine = (s) => String(s ?? '').split(/\r?\n/).map((l) => l.trim()).fin
 // payload: the GraphQL response. handle: §1 GitHub handle, or desk-env's verdictLogins list. clean: the §4 Clean review verdict row; a
 // plain-text row is read against every count the verdict's marker writes, and an unset one settles nothing.
 // `review` is the handle's latest desk-review when its verdict is at the head and not clean
-// ({ id, verdict, body }), else null.
-export function readThreads(payload, { handle, clean }) {
+// ({ id, verdict, body }), else null. With `shadow` ({ repo, n }: the read is PR n of repo, live from
+// GitHub), the read is compared with the mirror's copy and logged (mirror/shadow.mjs, reader 'threads').
+export function readThreads(payload, { handle, clean, shadow = null }) {
   const pr = payload?.data?.repository?.pullRequest;
   if (!pr) return null;
+  if (shadow?.repo && shadow.n != null) shadowRead({ repo: shadow.repo, n: shadow.n, reader: 'threads', view: pr });
   const reviews = pr.reviews?.nodes ?? [];
   const row = String(clean ?? '').trim();
   const latest = handle && rowSet(row) ? latestReview(reviews, handle) : null;
@@ -181,7 +185,8 @@ if (!isMain) { /* imported */ } else if (a[0] === 'query') {
   console.log(THREADS_QUERY);
 } else if (a[0] === 'read') {
   let r = null;
-  try { r = readThreads(JSON.parse(readFileSync(0, 'utf8')), { handle: handleFor(ticketOf()), clean: at('--clean') }); } catch { /* unreadable: null */ }
+  const shadow = at('--repo') && /^\d+$/.test(at('--pr') ?? '') ? { repo: at('--repo'), n: Number(at('--pr')) } : null;
+  try { r = readThreads(JSON.parse(readFileSync(0, 'utf8')), { handle: handleFor(ticketOf()), clean: at('--clean'), shadow }); } catch { /* unreadable: null */ }
   if (!r) { console.error('review-threads: no pull request in the payload'); process.exit(1); }
   console.log(JSON.stringify(r));
 } else if (a[0] === 'verdict') {
@@ -210,5 +215,5 @@ if (!isMain) { /* imported */ } else if (a[0] === 'query') {
   if (!r) { console.error('review-threads: no pull request in the payload'); process.exit(1); }
   console.log(JSON.stringify(r));
 } else {
-  console.error('usage: review-threads.mjs query | read --handle <login> --clean "<row>" [--pr <n> --ticket <KEY>] < payload.json | verdict --handle <login> --clean "<row>" --base <branch> --pr <n> [--ticket <KEY>] < payload.json | approved --clean "<row>" < payload.json'); process.exit(2);
+  console.error('usage: review-threads.mjs query | read --handle <login> --clean "<row>" [--pr <n> [--ticket <KEY>] [--repo <owner/name>]] < payload.json | verdict --handle <login> --clean "<row>" --base <branch> --pr <n> [--ticket <KEY>] < payload.json | approved --clean "<row>" < payload.json'); process.exit(2);
 }

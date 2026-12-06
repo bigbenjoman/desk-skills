@@ -57,7 +57,9 @@ import { install } from './service.mjs';
 import { appAuth } from './app-token.mjs';
 
 export const JITTER_MS = 120 * 1000;
-const PAGE = 100, CONTEXTS = 50, THREADS = 20, REVIEWS = 20, MORE_THREADS = 100;
+// REVIEWS is the last 100, as review-threads.mjs THREADS_QUERY asks, so a thread's opening review is
+// among them wherever it is in the live read.
+const PAGE = 100, CONTEXTS = 50, THREADS = 20, REVIEWS = 100, MORE_THREADS = 100;
 // A snapshot page GitHub fails with a 5xx or a timeout (the query took too long) is asked again at half
 // as many PRs, down to MIN_PAGE. After PAGE_GROW_AFTER snapshots in a row succeed at a reduced size with
 // no step-down, the next one asks for twice as many, up to PAGE.
@@ -80,13 +82,18 @@ export function answerOf(r) {
 }
 
 const lit = JSON.stringify;
-const PR_FIELDS = `number title state mergedAt closedAt isDraft author { login } headRefName headRefOid baseRefName updatedAt
-  mergeStateStatus mergeable reviewDecision autoMergeRequest { enabledAt mergeMethod }
-  latestReviews(first: ${REVIEWS}) { nodes { author { login } state submittedAt } }
-  reviewThreads(first: ${THREADS}) { totalCount pageInfo { hasNextPage endCursor } nodes { isResolved } }
-  commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: ${CONTEXTS}) { totalCount pageInfo { hasNextPage }
-    nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt detailsUrl }
-      ... on StatusContext { context state targetUrl createdAt } } } } } } }`;
+// A review thread as review-threads.mjs THREADS_QUERY reads it: its first comment and the review that
+// opened it, and its latest comment.
+const THREAD_FIELDS = `id isResolved path line originalLine
+  comments(first: 1) { nodes { author { login } body pullRequestReview { id commit { oid } } } }
+  latest: comments(last: 1) { nodes { author { login } body createdAt } }`;
+const PR_FIELDS = `number title url body createdAt state mergedAt closedAt isDraft author { login } headRefName headRefOid baseRefName baseRefOid
+  updatedAt mergeCommit { oid } mergeStateStatus mergeable reviewDecision autoMergeRequest { enabledAt mergeMethod }
+  reviews(last: ${REVIEWS}) { nodes { id author { login } body state submittedAt commit { oid } } }
+  reviewThreads(first: ${THREADS}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${THREAD_FIELDS} } }
+  commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: ${CONTEXTS}) { totalCount pageInfo { hasNextPage }
+    nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } }
+      ... on StatusContext { context state description targetUrl createdAt } } } } } } }`;
 // The snapshot: a page of a repo's open PRs (`page` of them), oldest first, with what the gate and the
 // merge driver read of each. The repo is written into the query, not passed as a variable, so the call
 // log can name it.
@@ -97,33 +104,38 @@ export const snapshotQuery = (owner, name, page = PAGE) => `query($after: String
 // A PR's review threads past those the snapshot carried.
 export const threadsQuery = (owner, name, number) => `query($after: String) { rateLimit { cost remaining resetAt }
   repository(owner: ${lit(owner)}, name: ${lit(name)}) { pullRequest(number: ${Number(number)}) {
-    reviewThreads(first: ${MORE_THREADS}, after: $after) { pageInfo { hasNextPage endCursor } nodes { isResolved } } } } }`;
+    reviewThreads(first: ${MORE_THREADS}, after: $after) { pageInfo { hasNextPage endCursor } nodes { ${THREAD_FIELDS} } } } } }`;
 // Named PRs, open or not, in one query: each under the alias `pr<n>`.
 export const prsQuery = (owner, name, numbers) => `query { rateLimit { cost remaining resetAt }
   repository(owner: ${lit(owner)}, name: ${lit(name)}) { ${numbers.map((n) => `pr${Number(n)}: pullRequest(number: ${Number(n)}) { ${PR_FIELDS} }`).join(' ')} } }`;
 
 const PENDING = new Set(['PENDING', 'EXPECTED']);
 // One snapshot node as the store keeps it. `more` is the rest of its review threads, where it had more
-// than the snapshot carried: { unresolved, complete }.
+// than the snapshot carried: { nodes, complete }.
 export function prOf(n, more = null) {
   const commit = n.commits?.nodes?.[0]?.commit;
   const roll = commit?.statusCheckRollup, ctx = roll?.contexts, th = n.reviewThreads;
   const contexts = (ctx?.nodes ?? []).map((c) => (c.__typename === 'StatusContext'
-    ? { kind: 'status', name: c.context, status: PENDING.has(c.state) ? 'PENDING' : 'COMPLETED', conclusion: PENDING.has(c.state) ? null : c.state, started_at: c.createdAt ?? null, completed_at: null, url: c.targetUrl ?? null }
-    : { kind: 'check', name: c.name, status: c.status, conclusion: c.conclusion ?? null, started_at: c.startedAt ?? null, completed_at: c.completedAt ?? null, url: c.detailsUrl ?? null }));
+    ? { kind: 'status', name: c.context, status: PENDING.has(c.state) ? 'PENDING' : 'COMPLETED', conclusion: PENDING.has(c.state) ? null : c.state, started_at: c.createdAt ?? null, completed_at: null, url: c.targetUrl ?? null, description: c.description ?? null }
+    : { kind: 'check', name: c.name, status: c.status, conclusion: c.conclusion ?? null, started_at: c.startedAt ?? null, completed_at: c.completedAt ?? null, url: c.detailsUrl ?? null, workflow: c.checkSuite?.workflowRun?.workflow?.name ?? null }));
   const firstPage = th?.pageInfo?.hasNextPage ? false : true;
+  const list = [...(th?.nodes ?? []), ...(more?.nodes ?? [])].map(S.threadOf);
+  const headAt = commit && (!n.headRefOid || commit.oid === n.headRefOid) ? commit.committedDate ?? null : null;
   return {
-    number: n.number, title: n.title ?? null, state: n.state ?? null, merged_at: n.mergedAt ?? null, closed_at: n.closedAt ?? null,
+    number: n.number, title: n.title ?? null, url: n.url ?? null, body: n.body ?? null, created_at: n.createdAt ?? null,
+    state: n.state ?? null, merged_at: n.mergedAt ?? null, closed_at: n.closedAt ?? null,
     draft: !!n.isDraft, author: n.author?.login ?? null,
-    head_ref: n.headRefName ?? null, head_sha: n.headRefOid ?? commit?.oid ?? null, base_ref: n.baseRefName ?? null, updated_at: n.updatedAt ?? null,
+    head_ref: n.headRefName ?? null, head_sha: n.headRefOid ?? commit?.oid ?? null, head_at: headAt,
+    base_ref: n.baseRefName ?? null, base_sha: n.baseRefOid ?? null, merge_commit: n.mergeCommit?.oid ?? null, updated_at: n.updatedAt ?? null,
     merge_state: n.mergeStateStatus ?? null, mergeable: n.mergeable ?? null, review_decision: n.reviewDecision ?? null,
     auto_merge: n.autoMergeRequest ? { enabled_at: n.autoMergeRequest.enabledAt ?? null, method: n.autoMergeRequest.mergeMethod ?? null } : null,
     checks: { state: roll?.state ?? null, complete: !ctx?.pageInfo?.hasNextPage, contexts },
-    reviews: (n.latestReviews?.nodes ?? []).map((r) => ({ author: r.author?.login ?? null, state: r.state, submitted_at: r.submittedAt ?? null })),
+    reviews: (n.reviews?.nodes ?? []).map(S.reviewOf),
     threads: {
       total: th?.totalCount ?? 0,
-      unresolved: (th?.nodes ?? []).filter((t) => !t.isResolved).length + (more?.unresolved ?? 0),
+      unresolved: list.filter((t) => !t.resolved).length,
       complete: firstPage || !!more?.complete,
+      list,
     },
   };
 }
@@ -184,23 +196,24 @@ function gh(ctx, args) {
   return answerOf(ctx.run(args, envOf(ctx.as)));
 }
 
-// The rest of one PR's review threads, after `cursor`. -> { unresolved, complete, calls }
+// The rest of one PR's review threads, after `cursor`: their GraphQL nodes. -> { nodes, complete, calls }
 function moreThreads(owner, name, number, cursor, ctx) {
-  let unresolved = 0, calls = 0;
+  const nodes = [];
+  let calls = 0;
   for (let after = cursor; after;) {
-    if (!bucketOpen(ctx, 'graphql')) return { unresolved, complete: false, calls };
+    if (!bucketOpen(ctx, 'graphql')) return { nodes, complete: false, calls };
     const a = gh(ctx, ['api', 'graphql', '-i', '-f', `query=${threadsQuery(owner, name, number)}`, '-f', `after=${after}`]);
     calls++;
     noteRate(ctx, a, 'graphql');
     const conn = a.json?.data?.repository?.pullRequest?.reviewThreads;
     if (a.status !== 200 || a.json?.errors?.length || !conn) {
       ctx.log(`${owner}/${name}#${number}: the rest of its review threads could not be read: ${failure(a)}`);
-      return { unresolved, complete: false, calls };
+      return { nodes, complete: false, calls };
     }
-    unresolved += (conn.nodes ?? []).filter((t) => !t.isResolved).length;
+    nodes.push(...(conn.nodes ?? []));
     after = conn.pageInfo?.hasNextPage ? conn.pageInfo.endCursor : null;
   }
-  return { unresolved, complete: true, calls };
+  return { nodes, complete: true, calls };
 }
 
 // One snapshot of a repo's open PRs, `page` to a query, every request held to the graphql bucket. A page
