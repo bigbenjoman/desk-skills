@@ -102,6 +102,9 @@ mkdirSync(other);
   const q = secretQuestion('DS-9', secretsIn(wt, { added: `+${key}` }));
   t('the park names where, never the value', `${q.includes('the patch holds what looks like a key (ghp_)')} ${q.includes(key)}`, 'true false');
   t('an empty patch\'s park withholds a final message holding a key', emptyQuestion('DS-9', `see ${key}`).includes('(withheld: it holds what looks like a key)'), true);
+  t('... or an env file\'s value, as secretsIn finds', emptyQuestion('DS-9', 'pw is correct-horse-battery', { withheld: secretsIn(wt, { final: 'pw is correct-horse-battery' }).length > 0 }).includes('correct-horse'), false);
+  writeFileSync(join(wt, '.env'), 'API_KEY="line-one-is-long-enough\nline-two-is-long-enough"\n');
+  t('a value running over several lines is found by each of its lines', secretsIn(wt, { added: '+line-two-is-long-enough' })[0]?.what, 'a value from an env file');
 }
 
 // ---- AC4: the subscription by number and plan ------------------------------------------------------

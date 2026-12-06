@@ -8,11 +8,15 @@
 // names, env-secrets.mjs, and §4 Env files), and anything outside the worktree, which a patch can only
 // reach by a link: desk state, credentials and another ticket's worktree are all outside it. It also
 // refuses the code the supervisor itself runs, outside the sandbox, on the commit and push: the repo's
-// git hooks and its pre-push checks. And since the sandbox limits writes, not reads, nothing is
-// published whose added lines or final message hold what looks like a key (secretsIn).
+// git hooks and its pre-push checks. That refusal reads paths as git names them; what stops a hook or
+// a changed script running whatever the path is pass.mjs: it commits and pushes with hooks off and
+// runs the default branch's pre-push script, never the worktree's. And since the sandbox limits
+// writes, not reads, nothing is published whose patch or final message holds what looks like a key
+// (secretsIn).
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { envEntries } from './cloud-env.mjs';
 import { envFileRels } from './desk-lines.mjs';
 import { isEnvFileName, isSecret, keyPrefixesIn } from './env-secrets.mjs';
 
@@ -67,7 +71,7 @@ export function checkPatch(wt, { envFiles = [] } = {}) {
 }
 
 // The values of the worktree's env files a key could be copied from: each one isSecret names, 8
-// characters or more.
+// characters or more, and each line of 16 or more of a value that runs over several.
 function envValues(wt, envFiles) {
   let root = [];
   try { root = readdirSync(wt).filter(isEnvFileName); } catch { /* none */ }
@@ -75,10 +79,10 @@ function envValues(wt, envFiles) {
   for (const rel of new Set([...root, ...envFileRels(envFiles)])) {
     let text = '';
     try { text = readFileSync(join(wt, rel), 'utf8'); } catch { continue; }
-    for (const line of text.split('\n')) {
-      const m = /^\s*(?:export\s+)?([A-Za-z_][\w.-]*)\s*=\s*(.*)$/.exec(line);
-      const v = m?.[2].trim().replace(/^(["'])(.*)\1$/, '$2');
-      if (v && v.length >= 8 && isSecret(m[1], v)) out.push(v);
+    for (const { name, raw } of envEntries(text)) {
+      const v = raw.trim().replace(/^(["'`])([\s\S]*)\1$/, '$2');
+      if (v.length < 8 || !isSecret(name, v)) continue;
+      out.push(v, ...v.split('\n').map((l) => l.trim()).filter((l) => l.length >= 16 && l !== v));
     }
   }
   return out;
@@ -139,8 +143,9 @@ const NOT_REACHED = 'Not reached: the commit, push, PR, review and Jira steps';
 const firstLines = (text, max = 600) => { const s = String(text ?? '').trim().replace(/\s+/g, ' '); return s.length > max ? `${s.slice(0, max)}…` : s; };
 
 // The park questions the check and the publish end in.
-const shown = (final) => (keyPrefixesIn(final).length ? '(withheld: it holds what looks like a key)' : firstLines(final) || '(none)');
-export const emptyQuestion = (key, final) => `${key}: its Codex worker finished with no changes, so nothing was committed or pushed. Codex's final message: ${shown(final)}. ${NOT_REACHED}`;
+// `withheld`: secretsIn found a key in the final message, so the park does not quote it.
+const shown = (final, withheld) => (withheld || keyPrefixesIn(final).length ? '(withheld: it holds what looks like a key)' : firstLines(final) || '(none)');
+export const emptyQuestion = (key, final, { withheld = false } = {}) => `${key}: its Codex worker finished with no changes, so nothing was committed or pushed. Codex's final message: ${shown(final, withheld)}. ${NOT_REACHED}`;
 export const secretQuestion = (key, hits) => `${key}: its Codex patch was not published, as ${hits.map((h) => `${h.where} holds what looks like a key (${h.what})`).join(' and ')}, so nothing was committed or pushed: check the worktree by hand. ${NOT_REACHED}`;
 export const deniedQuestion = (key, denied) => `${key}: its Codex patch touches ${denied.length === 1 ? 'a path' : 'paths'} a worker may not write, so nothing was committed or pushed: ${denied.map((d) => `${d.path} (${d.why})`).join('; ')}. ${NOT_REACHED}`;
 export const prePushQuestion = (key, cmd, sha) => `${key}: its Codex patch is committed at ${String(sha).slice(0, 12)}, but the repo's pre-push check \`${cmd}\` failed, so nothing was pushed. Not reached: the push, PR, review and Jira steps`;

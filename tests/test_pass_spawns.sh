@@ -1521,6 +1521,12 @@ check "DS-496 AC2 and the next pass pushes it and requeues it for the steps its 
 # ---- DS-1304: a Codex worker's patch, parked for the supervisor (codex-worker.mjs codex_patch), is checked
 # and published by the pass: C-1's is allowed, C-2's writes .env, C-3 changed nothing, C-4's pre-push fails.
 mkdir -p "$T/state-rc/parks"
+# The repo's pre-push script, on the default branch (the pass runs that copy, never the worktree's):
+# it fails C-4's branch only.
+mkdir -p "$T/rc-other/scripts/desk"
+printf '#!/bin/sh\n[ "$(git rev-parse --abbrev-ref HEAD)" = fix/C-4 ] || { echo "pre-push: checks passed in 0s"; exit 0; }\necho "pre-push: FAIL  pnpm typecheck (1s, exit 2)" >&2\nexit 1\n' > "$T/rc-other/scripts/desk/pre-push.sh"
+git -C "$T/rc-other" add scripts/desk/pre-push.sh; git -C "$T/rc-other" commit -q -m "the repo's pre-push script"; git -C "$T/rc-other" push -q origin HEAD:main 2>/dev/null
+git -C "$T/repo" fetch -q origin
 codex_park() { # <key> [<change>...]: a worktree on fix/<key> with the changes uncommitted, and its park
   git -C "$T/repo" worktree add -q -b "fix/$1" "$T/wt/$1" main; local k=$1; shift
   for f in "$@"; do mkdir -p "$(dirname "$T/wt/$k/$f")"; echo "$k" > "$T/wt/$k/$f"; done
@@ -1533,10 +1539,6 @@ codex_park C-1 src/c.txt
 codex_park C-2 src/c.txt .env
 codex_park C-3
 codex_park C-4 src/c.txt
-# C-4's branch carries the repo's own failing pre-push script: a patch may not change it (it runs outside the sandbox).
-mkdir -p "$T/wt/C-4/scripts/desk"
-printf '#!/bin/sh\necho "pre-push: FAIL  pnpm typecheck (1s, exit 2)" >&2\nexit 1\n' > "$T/wt/C-4/scripts/desk/pre-push.sh"
-git -C "$T/wt/C-4" add scripts/desk/pre-push.sh; git -C "$T/wt/C-4" -c user.name=t -c user.email=t@example.test commit -q -m "the repo's pre-push script"
 cp "$T/stub/gh" "$T/stub/gh.rc"
 cat > "$T/stub/gh" <<EOF
 #!/bin/sh
