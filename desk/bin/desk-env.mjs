@@ -293,7 +293,7 @@ import {
   signinPermissionsOf, testSigninOf, sentryRuleOf,
 } from './config-schema.mjs';
 
-import { HOME, benchGoKeyFile, expandHome, readResults as readBenchResults } from './usage-files.mjs';
+import { HOME, benchGoKeyFile, benchedModels, expandHome } from './usage-files.mjs';
 
 export { HOME, expandHome };
 // The bench's OpenCode Go key file (usage-files.mjs), or null.
@@ -4507,8 +4507,7 @@ if (isMain) {
           const read = readSubs(L, path);
           const target = said(() => L.subscriptionAt(read, rest[0]));
           if (target.tool !== L.GO) throw nothing(`only an OpenCode Go subscription takes a model, and ${L.subLabel(target)} is a ${L.KIND_LABEL[target.tool]} subscription`);
-          // The models any bench report ran, lowercased: a model with a bench result, passed or not.
-          const benched = new Set(readBenchResults().flatMap((r) => r.arms.map((a) => a?.model)).filter((m) => typeof m === 'string').map((m) => m.toLowerCase()));
+          const benched = benchedModels();
           if (sub === 'model') {
             const model = rest[1].includes('/') ? rest[1] : `${L.GO}/${rest[1]}`;
             if (!L.isGoModel(model)) throw nothing(`${model} is not an OpenCode Go model, and ${L.subLabel(target)} sends its key to OpenCode Go alone: choose one of desk-env subscription models ${rest[0]}`);
