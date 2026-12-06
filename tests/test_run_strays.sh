@@ -26,6 +26,7 @@ printf '#!/usr/bin/env node\nsetInterval(function () {}, 1000);\n' > "$T/bin/mer
 R="$T/repo"; mkdir -p "$R/tests/lib" "$R/hooks"
 cat "$S/run.sh" > "$R/tests/run.sh"; cat "$S/suite_env.sh" > "$R/tests/suite_env.sh"
 cat "$S/lib/stray_drivers.sh" > "$R/tests/lib/stray_drivers.sh"
+mkdir -p "$R/tests/lib/tmpdir_mktemp"; cp -p "$S/lib/tmpdir_mktemp/mktemp" "$R/tests/lib/tmpdir_mktemp/mktemp"
 printf 'print("ok stub hook")\n' > "$R/hooks/deny-ai-attribution.py"
 # probe <name> <how>: a suite that starts the fake driver detached, its pid in $PROBE/<name>.pid, and
 # passes. <how> is script (a copy of it in the suite's temp dir), home (its HOME there) or log (its
@@ -42,7 +43,7 @@ i=0; while [ \$i -lt 50 ] && ! ps -o args= -p "\$(cat "\$PROBE/$1.pid")" | grep 
 echo "ok probe $1"
 EOF
 }
-probe leak_script script; probe leak_home home; probe leak_log log; probe tidy script tidy; probe leak_once home once
+probe leak_script script; probe leak_home home; probe leak_log log; probe tidy script tidy; probe leak_once script once
 git init -q -b main "$R"; git -C "$R" add -A; git -C "$R" -c user.email=t@example.com -c user.name=t commit -q -m init
 export PROBE="$T"
 
@@ -54,9 +55,17 @@ check "AC2: a driver left running from a script in the suite's temp dir fails th
   '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -q "FAIL a merge-driver.sh the suite started outlived it" && printf "%s\n" "$out" | grep -q "failed suites: test_leak_script.sh"'
 check "AC2: and the guard stopped it" '! alive leak_script'
 
-out=$(bash "$R/tests/run.sh" -j 1 test_leak_home.sh 2>&1); rc=$?
-check "AC2: a driver left running with its HOME in the suite's temp dir fails the run, and is stopped" \
-  '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -q "outlived it" && ! alive leak_home'
+# A process's HOME is read from its environment, which macOS 27 shows no one (ps -E prints none, and
+# the kernel's KERN_PROCARGS2 no longer carries it): there the guard has a driver's script and log only.
+# Whether the system shows it is asked of ps itself, never of _sd_home, the code under test.
+( HOME="$T/envprobe" sleep 5 >/dev/null 2>&1 & echo $! > "$T/envprobe.pid" ); command -p sleep 0.2
+if [ -d /proc/$$ ] || command -p ps -E -ww -o command= -p "$(cat "$T/envprobe.pid")" 2>/dev/null | grep -q " HOME=$T/envprobe"; then
+  out=$(bash "$R/tests/run.sh" -j 1 test_leak_home.sh 2>&1); rc=$?
+  check "AC2: a driver left running with its HOME in the suite's temp dir fails the run, and is stopped" \
+    '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -q "outlived it" && ! alive leak_home'
+else
+  echo "SKIP AC2: a driver's HOME in the suite's temp dir: this system shows no process's environment"
+fi
 
 out=$(bash "$R/tests/run.sh" -j 1 test_leak_log.sh 2>&1); rc=$?
 check "AC2: a driver left running with its log in the suite's temp dir fails the run, and is stopped" \

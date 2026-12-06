@@ -103,6 +103,67 @@ test('a check found red stays red when a later read in the walk fails', () => {
   assert.deepEqual([commitFails.state, commitFails.checks.map((c) => c.name)], ['red', ['tests']]);
 });
 
+const cancelled = (url) => run('tests', 'cancelled', url);
+test('DS-1384 AC1 main green under a cancelled newest run reads green, and no spell starts', () => {
+  const s = baseState({ required: ['tests'], branch: 'main', read: reader({
+    [sha('b')]: { parent: sha('a'), runs: [cancelled('u/2')] },
+    [sha('a')]: { parent: null, runs: [run('tests', 'success', 'u/1')] },
+  }) });
+  assert.deepEqual(s, { state: 'green', tip_pending: true });
+  assert.equal(nextRecord(null, s, { branch: 'main', merges: [], at: 'T1' }), null);
+});
+test('DS-1384 AC2 in a red spell, a later cancelled run leaves the end to the newest non-cancelled run', () => {
+  const failed = baseState({ required: ['tests'], branch: 'main', read: reader({ [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/1')] } }) });
+  const was = nextRecord(null, failed, { branch: 'main', merges: [], at: 'T1' });
+  // A success below the cancelled run ends the spell at that run.
+  const ended = baseState({ required: ['tests'], branch: 'main', was, read: reader({
+    [sha('c')]: { parent: sha('b'), runs: [cancelled('u/3')] },
+    [sha('b')]: { parent: sha('a'), runs: [run('tests', 'success', 'u/2')] },
+    [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/1')] },
+  }) });
+  assert.equal(ended.state, 'green');
+  assert.equal(nextRecord(was, ended, { branch: 'main', merges: [], at: 'T3' }), null);
+  // With no completed non-cancelled run since the failure, the failed run still decides: the spell goes on.
+  const going = baseState({ required: ['tests'], branch: 'main', was, read: reader({
+    [sha('b')]: { parent: sha('a'), runs: [cancelled('u/2')] },
+    [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/1')] },
+  }) });
+  assert.deepEqual(going.checks, [{ name: 'tests', sha: sha('a'), url: 'u/1' }]);
+  assert.equal(nextRecord(was, going, { branch: 'main', merges: [], at: 'T2' }).since, 'T1');
+});
+test('DS-1384 AC3 a failed run under a newer cancelled one reads red, from the failed run', () => {
+  const s = baseState({ required: ['tests'], branch: 'main', read: reader({
+    [sha('c')]: { parent: sha('b'), runs: [cancelled('u/7')] },
+    [sha('b')]: { parent: sha('a'), runs: [run('tests', 'failure', 'u/5'), cancelled('u/6')] },
+    [sha('a')]: { parent: null, runs: [run('tests', 'success', 'u/4')] },
+  }) });
+  assert.deepEqual(s, { state: 'red', sha: sha('c'), checks: [{ name: 'tests', sha: sha('b'), url: 'u/5' }] });
+  const rec = nextRecord(null, s, { branch: 'main', merges: [], at: 'T1' });
+  assert.deepEqual([rec.checks[0].sha, rec.checks[0].url], [sha('b'), 'u/5']);
+});
+test('DS-1384 AC4 a check whose only completed runs are cancelled is not red', () => {
+  const s = baseState({ required: ['tests'], branch: 'main', read: reader({
+    [sha('b')]: { parent: sha('a'), runs: [cancelled('u/2')] },
+    [sha('a')]: { parent: null, runs: [cancelled('u/1')] },
+  }) });
+  assert.equal(s.state, 'unknown');
+  assert.match(s.why, /no completed run of tests/);
+  assert.equal(nextRecord(null, s, { branch: 'main', merges: [], at: 'T1' }), null);
+});
+test('DS-1384 AC2 a spell whose failed run is below a walk of cancelled runs goes on, as the record had it', () => {
+  const failed = baseState({ required: ['tests'], branch: 'main', read: reader({ [sha('a')]: { parent: null, runs: [run('tests', 'failure', 'u/1')] } }) });
+  const was = nextRecord(null, failed, { branch: 'main', merges: [], at: 'T1' });
+  const walk = {};
+  const shas = 'fedcb'.split('').slice(0, WALK);
+  shas.forEach((c, i) => { walk[sha(c)] = { parent: sha(shas[i + 1] ?? 'a'), runs: [cancelled(`u/c${i}`)] }; });
+  walk[sha('a')] = { parent: null, runs: [run('tests', 'failure', 'u/1')] };
+  const going = baseState({ required: ['tests'], branch: 'main', was, read: reader(walk) });
+  assert.deepEqual([going.state, going.checks], ['red', was.checks]);
+  assert.equal(nextRecord(was, going, { branch: 'main', merges: [], at: 'T2' }).since, 'T1');
+  // With no spell to go on, the same walk is not red (AC4).
+  assert.equal(baseState({ required: ['tests'], branch: 'main', read: reader(walk) }).state, 'unknown');
+});
+
 test('the last merges are the repo\'s merged events, newest first', () => {
   const ev = [
     { repo: 'acme/w', pr: '1', event: 'merged', ticket: 'A-1', sha: 's1', at: 't1' },
@@ -331,6 +392,16 @@ test('DS-989 AC4 a kept red read older than five minutes is read afresh: a rerun
   assert.equal(loop(path, read, t0 + RED_KEEP_MS).state, 'red');
   assert.equal(loop(path, read, t0 + RED_KEEP_MS + 1).state, 'green');
   assert.equal(calls.runs, 2);
+});
+
+test('DS-1384 a kept list holding a cancelled run is read afresh past five minutes: a rerun that failed on the same tip shows', () => {
+  const path = join(scratch('base-red-cache-'), 'base-runs.json');
+  const commits = { [sha('g')]: { parent: sha('f'), runs: [cancelled('u/c')] }, [sha('f')]: { parent: null, runs: [run('tests', 'success')] } };
+  const { read } = counted(commits, { tip: sha('g') });
+  assert.equal(loop(path, read, t0).state, 'green');
+  commits[sha('g')].runs = [run('tests', 'failure', 'u/r')];
+  assert.equal(loop(path, read, t0 + RED_KEEP_MS).state, 'green');
+  assert.equal(loop(path, read, t0 + RED_KEEP_MS + 1).state, 'red');
 });
 
 test('DS-989 a tip read with no parent (git ls-remote) takes it from a commit read, kept for the next loop', () => {
@@ -783,7 +854,7 @@ test('DS-1358 the push runs are one read for the check runs and the waiting runs
   // An id-only list kept under the path alone, as before the projection carried each run's status.
   kept.set(`etag:${pushPath(sha('d'))}`, { etag: store[pushPath(sha('d'))].etag, value: ['30'] }, { ttl: ETAG_MS });
   const gh = api(store), read = ghRead(R, { cache: kept, run: gh.run, viaGit: false, branch: 'main' });
-  assert.deepEqual(read.waiting(sha('d')), [{ id: '30', status: 'completed' }]);
+  assert.deepEqual(read.waiting(sha('d')), [{ id: '30', status: 'completed', conclusion: null }]);
   assert.deepEqual(read.runs(sha('d')).map((r) => r.url), [actionsUrl(30)]);
   assert.deepEqual(gh.calls.filter((c) => c.path === pushPath(sha('d'))).map((c) => [c.conditional, c.status]), [[false, 200], [true, 304]]);
 });
@@ -800,6 +871,38 @@ test('DS-1098 on a recorded main tip only the push runs\' check runs are kept, n
   const kept = ghRead(repo, { cache: null, run: gh.run, viaGit: false, branch: 'main' }).runs(rec.sha);
   assert.deepEqual(kept.map((r) => r.name).sort(), ['bash 3.2', 'macOS plan', 'macOS shard 1/4', 'macOS shard 2/4', 'macOS shard 3/4', 'macOS shard 4/4',
     'plan', 'shard 1/6', 'shard 2/6', 'shard 3/6', 'shard 4/6', 'shard 5/6', 'shard 6/6']);
+});
+
+// Recorded from GitHub for a main commit whose one push run was cancelled: its `tests` summary job runs
+// always, so it concluded failure for the shards cancelled under it, while `record main` passed.
+const cancelledMain = (below) => {
+  const rec = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'base-red-main-cancelled.json'), 'utf8'));
+  const repo = 'bigbenjoman/desk-skills', parent = sha('b'), url = `https://github.com/${repo}/actions/runs/9/job/1`;
+  const store = {
+    [`repos/${repo}/commits/main`]: commitAt(rec.sha, parent),
+    [`repos/${repo}/commits/${parent}`]: commitAt(parent, null),
+    [`repos/${repo}/commits/${rec.sha}/check-runs?filter=latest&per_page=100`]: { etag: 'W/"rc"', body: rec.check_runs },
+    [`repos/${repo}/actions/runs?head_sha=${rec.sha}&branch=main&event=push&per_page=100`]: { etag: 'W/"rp"', body: rec.push_runs },
+    [`repos/${repo}/commits/${parent}/check-runs?filter=latest&per_page=100`]: runsAt('b', [run('tests', below, url)]),
+    [`repos/${repo}/actions/runs?head_sha=${parent}&branch=main&event=push&per_page=100`]: { etag: 'W/"pb"', body: { total_count: 1, workflow_runs: [{ id: 9, conclusion: below }] } },
+  };
+  return { rec, url, read: ghRead(repo, { cache: null, run: api(store).run, viaGit: false, branch: 'main' }) };
+};
+test('DS-1384 on a recorded cancelled main run the failed summary check reads cancelled, and its passes stand', () => {
+  const { rec, read } = cancelledMain('success');
+  const kept = read.runs(rec.sha), of = (n) => kept.filter((r) => r.name === n).map((r) => r.conclusion);
+  assert.deepEqual([of('tests'), of('record main'), of('plan'), of('shard 1/6')], [['cancelled'], ['success'], ['success'], ['cancelled']]);
+});
+test('DS-1384 AC1 AC3 AC4 the merge driver\'s read of main passes over a cancelled push run to the run below it', () => {
+  assert.deepEqual(baseState({ required: ['tests'], branch: 'main', read: cancelledMain('success').read }), { state: 'green', tip_pending: true });
+  const red = cancelledMain('failure');
+  assert.deepEqual(baseState({ required: ['tests'], branch: 'main', read: red.read }), { state: 'red', sha: red.rec.sha, checks: [{ name: 'tests', sha: sha('b'), url: red.url }] });
+  assert.equal(baseState({ required: ['tests'], branch: 'main', read: cancelledMain('cancelled').read }).state, 'unknown');
+});
+test('DS-1384 condGet: a value kept under another projection is read in full, then kept under this one', () => {
+  const c = openCache(null), gh = api({ p: { etag: 'W/"x"', body: { a: 1 } } });
+  for (const jq of ['old', 'new', 'new']) condGet('p', (j) => j, c, gh.run, jq);
+  assert.deepEqual(gh.calls.map((x) => [x.conditional, x.status]), [[false, 200], [false, 200], [true, 304]]);
 });
 
 // jq stands in for gh's own (gojq): the projections use nothing the two differ on.
@@ -824,8 +927,8 @@ if (hasJq) test('DS-970 each read sends its gh-side projection, and what it give
     [RUNS_JQ, { total_count: 2, check_runs: [{ name: 'tests', status: 'completed', conclusion: 'failure', details_url: 'u/1', html_url: 'h/1', output: { text: 'x'.repeat(5000) } }, { name: 'lint', status: 'queued', conclusion: null, html_url: 'h/2' }] }],
     [RUNS_JQ, { message: 'odd' }],
   ];
-  const pushBody = { total_count: 2, workflow_runs: [{ id: 30, event: 'push', status: 'completed', head_commit: { message: 'x'.repeat(5000) } }, { id: 33, event: 'push', status: 'pending' }] };
-  assert.deepEqual(JSON.parse(project(PUSH_RUNS_JQ, pushBody)), { total_count: 2, workflow_runs: [{ id: 30, status: 'completed' }, { id: 33, status: 'pending' }] });
+  const pushBody = { total_count: 2, workflow_runs: [{ id: 30, event: 'push', status: 'completed', conclusion: 'cancelled', head_commit: { message: 'x'.repeat(5000) } }, { id: 33, event: 'push', status: 'pending' }] };
+  assert.deepEqual(JSON.parse(project(PUSH_RUNS_JQ, pushBody)), { total_count: 2, workflow_runs: [{ id: 30, status: 'completed', conclusion: 'cancelled' }, { id: 33, status: 'pending', conclusion: null }] });
   for (const [expr, body] of bodies) {
     const answer = (txt) => () => ({ status: 0, stdout: `HTTP/2.0 200 OK\r\nEtag: W/"e"\r\n\r\n${txt}` });
     const call = (txt) => { const g = ghRead(R, { cache: null, run: answer(txt), viaGit: false }); return expr === COMMIT_JQ ? g.commit(sha('a')) : g.runs(sha('a')); };
@@ -1053,17 +1156,21 @@ else process.exit(1);
     noCi(unknown, { checks: [BASE], tipRuns: [{ name: BASE, status: 'queued' }], seen, waiting: () => { asked++; return []; }, now });
     assert.equal(asked, 0);
   });
-  test('DS-1366 AC4 noCi: a new base no PR targets, whose guard ran and skipped the suites, is not no_ci; a run still going or another workflow\'s is', () => {
+  // base-tests.yml's `base gate` job skips the `base tests` job on a branch it reads as a ticket's.
+  test('DS-1366 AC4 noCi: a tip whose base tests job the gate skipped is not no_ci; a run still going, the gate alone or another workflow\'s is', () => {
     const now = Date.parse('2026-12-05T10:00:00Z'), seen = { branch: 'feat/x', sha: sha('a'), at: new Date(now - 60 * 60e3).toISOString() };
     const unknown = { state: 'unknown', why: 'w' };
-    const guard = { name: 'base tests / feature base', status: 'completed', conclusion: 'success' };
+    const gate = { name: 'base gate', status: 'completed', conclusion: 'success' };
     const skipped = { name: 'base tests', status: 'completed', conclusion: 'skipped' };
-    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [guard, skipped], seen, now }), unknown);
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [gate, skipped], seen, now }), unknown);
     assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [skipped], seen, now }), unknown);
-    assert.equal(noCi({ state: 'green', tip_pending: true }, { checks: [BASE], tipRuns: [guard], seen, now }).state, 'green');
-    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [{ ...guard, status: 'in_progress', conclusion: null }], seen, now }).state, 'no_ci');
+    assert.equal(noCi({ state: 'green', tip_pending: true }, { checks: [BASE], tipRuns: [skipped], seen, now }).state, 'green');
+    // Another job of the called workflow, under `base tests / `, is CI having run there too.
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [{ name: 'base tests / plan', status: 'completed', conclusion: 'success' }], seen, now }), unknown);
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [{ ...skipped, status: 'in_progress', conclusion: null }], seen, now }).state, 'no_ci');
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [gate], seen, now }).state, 'no_ci');
     assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [{ name: 'base testsuite', status: 'completed', conclusion: 'success' }], seen, now }).state, 'no_ci');
-    assert.equal(noCi(unknown, { checks: ['tests'], tipRuns: [guard], seen, now }).state, 'no_ci');
+    assert.equal(noCi(unknown, { checks: ['tests'], tipRuns: [skipped], seen, now }).state, 'no_ci');
   });
   test('DS-1184 AC3 AC4 AC5 the driver\'s check on a feature base: red and green by its base check, no_ci 30 minutes on with none, cleared by a run', () => {
     const dir = scratch('base-red-feature-'), bin = join(dir, 'bin'), state = join(dir, 'state'), runsFile = join(dir, 'runs.json'), tipFile = join(dir, 'tip'), pushFile = join(dir, 'push.json');

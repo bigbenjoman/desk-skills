@@ -69,7 +69,7 @@ t('AC1 the line has time, repo, caller, command and API', [typeof L[0].at, L[0].
 r = run(['api', 'repos/acme/widgets/commits?per_page=5'], { STUB_EXIT: '4' });
 L = lines();
 t('AC1 the exit code is gh\'s own', r.status, 4);
-t('AC1 a REST api path is logged as REST, without its query', [L[1].cmd, L[1].api, L[1].repo, L[1].exit], ['api repos/acme/widgets/commits', 'rest', 'acme/widgets', 4]);
+t('AC1 a REST api path is logged as REST, with its query (DS-1383)', [L[1].cmd, L[1].api, L[1].repo, L[1].exit], ['api repos/acme/widgets/commits?per_page=5', 'rest', 'acme/widgets', 4]);
 run(['api', 'graphql', '-f', 'query={ repository(owner: "a", name: "b") { id } }']);
 t('AC1 a graphql call is GraphQL, its repo read from the query', [lines()[2].api, lines()[2].repo], ['graphql', 'a/b']);
 t('AC1 the file is named for the local day', readdirSync(LOG).every((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)), true);
@@ -105,6 +105,14 @@ const before = lines().length;
 r = run(['pr', 'list'], { STUB_PIPE: '1' });
 t('a gh ended by SIGPIPE: exit 141, no unsettled await', [r.status, /unsettled/i.test(r.stderr)], [141, false]);
 t('a gh ended by SIGPIPE is logged', lines().at(-1)?.exit, 'signal SIGPIPE');
+
+// DS-1383 AC3 / AC4 through the wrapper: a run-list read keeps its filter, and a token never reaches the log.
+run(['api', 'repos/acme/widgets/actions/runs?status=queued&per_page=100']);
+run(['api', 'repos/acme/widgets/actions/runs?status=queued&access_token=abc123']);
+L = lines();
+t('DS-1383 AC3 a run-list read is logged with its query string', L.at(-2).cmd, 'api repos/acme/widgets/actions/runs?status=queued&per_page=100');
+t('DS-1383 AC4 a token in the query is redacted in the logged line', [L.at(-1).cmd, readdirSync(LOG).some((f) => readFileSync(join(LOG, f), 'utf8').includes('abc123'))],
+  ['api repos/acme/widgets/actions/runs?status=queued&access_token=<redacted>', false]);
 
 // AC5: no real gh is a loud failure naming gh.
 r = run(['pr', 'list'], { PATH: `${SHIM_DIR}:${BASE_PATH}` });
@@ -175,24 +183,32 @@ t('rateLimitAnswer', [
   '',
 ].map(rateLimitAnswer), [true, false, true, true, true, false, true, false, false, false]);
 
+// Each `bash -c` below runs with --norc: its stdin is node's socketpair, which bash takes for a remote
+// shell and so sources /etc/bashrc and ~/.bashrc, and a macOS runner's ~/.bashrc rewrites PATH.
 // AC7: a gh outside desk is untouched: a PATH desk did not set resolves the person's own gh, desk/bin
 // holds no gh, and the wrapper lives only in its own folder, committed executable.
-const own = spawnSync('/bin/bash', ['-c', 'command -v gh'], { encoding: 'utf8', env: { PATH: `${STUB}:${BASE_PATH}` } }).stdout.trim();
+const own = spawnSync('/bin/bash', ['--norc', '-c', 'command -v gh'], { encoding: 'utf8', env: { PATH: `${STUB}:${BASE_PATH}` } }).stdout.trim();
 t('AC7 a shell desk did not start resolves its own gh', own, join(STUB, 'gh'));
 t('AC7 desk/bin itself holds no gh', existsSync(join(ROOT, 'desk', 'bin', 'gh')), false);
 const mode = spawnSync('git', ['ls-files', '-s', 'desk/bin/gh-shim/gh'], { cwd: ROOT, encoding: 'utf8' }).stdout;
 t('AC7 the wrapper is committed executable', mode.startsWith('100755'), true);
 
 // The worker's env file puts the wrapper back first after a profile reordered PATH.
-const envr = spawnSync('/bin/bash', ['-c', `. "${join(SHIM_DIR, 'env.sh')}"; printf %s "$PATH"`], { encoding: 'utf8', env: { PATH: `/opt/homebrew/bin:${SHIM_DIR}:/usr/bin:/bin`, DESK_GH_SHIM: SHIM_DIR } });
+const envr = spawnSync('/bin/bash', ['--norc', '-c', `. "${join(SHIM_DIR, 'env.sh')}"; printf %s "$PATH"`], { encoding: 'utf8', env: { PATH: `/opt/homebrew/bin:${SHIM_DIR}:/usr/bin:/bin`, DESK_GH_SHIM: SHIM_DIR } });
 t('the worker env file puts the wrapper first', envr.stdout.startsWith(`${SHIM_DIR}:/opt/homebrew/bin:`), true);
-const envn = spawnSync('/bin/bash', ['-c', `. "${join(SHIM_DIR, 'env.sh')}"; printf %s "$PATH"`], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } });
+const envn = spawnSync('/bin/bash', ['--norc', '-c', `. "${join(SHIM_DIR, 'env.sh')}"; printf %s "$PATH"`], { encoding: 'utf8', env: { PATH: '/usr/bin:/bin' } });
 t('the worker env file without DESK_GH_SHIM changes nothing', envn.stdout, '/usr/bin:/bin');
 
 // What a line says.
 t('commandOf: porcelain', commandOf(['pr', 'view', '12', '--json', 'x']), 'pr view');
 t('commandOf: --repo before the command', commandOf(['-R', 'a/b', 'run', 'rerun', '78']), 'run rerun');
 t('commandOf: api with flags first', commandOf(['api', '-H', 'Accept: x', '--paginate', 'repos/a/b/pulls']), 'api repos/a/b/pulls');
+t('DS-1383 AC3 commandOf keeps the query string', commandOf(['api', 'repos/a/b/actions/runs?status=queued&per_page=100']), 'api repos/a/b/actions/runs?status=queued&per_page=100');
+t('DS-1383 AC4 commandOf redacts each credential parameter, by name or by a token value',
+  commandOf(['api', '-X', 'GET', 'repos/a/b/actions/runs?status=completed&access_token=abc123&client_secret=s3&sig=x&assignee=octo&q=ghp_abcdef']),
+  'api repos/a/b/actions/runs?status=completed&access_token=<redacted>&client_secret=<redacted>&sig=<redacted>&assignee=octo&q=<redacted>');
+t('DS-1383 AC4 commandOf redacts a credential parameter whose name is percent-encoded',
+  commandOf(['api', 'repos/a/b/actions/runs?access%5Ftoken=abc123']), 'api repos/a/b/actions/runs?access%5Ftoken=<redacted>');
 t('apiOf', ['pr list', 'issue view', 'run view', 'api graphql', 'api user', 'auth token', 'auth status', '--version', 'label list', 'label create', 'release list']
   .map((c) => apiOf(c.split(' '))), ['graphql', 'graphql', 'rest', 'graphql', 'rest', 'none', 'rest', 'none', 'graphql', 'rest', 'rest']);
 t('repoOf: --repo=', repoOf(['pr', 'list', '--repo=a/b'], {}, T, () => null), 'a/b');

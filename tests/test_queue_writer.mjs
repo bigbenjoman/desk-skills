@@ -91,6 +91,33 @@ const other = (f, change) => { const q = read(f); change(q); q.version = version
   t('two different reorders keep theirs and name the order', `${Object.keys(m2.result.tickets).join('')} ${m2.conflicts[0]?.field}`, 'BAC order');
 }
 
+// DS-1151: the merge driver's promotion.owner write never clobbers the pass's buffered next promotion
+// record, whichever writes first, and two writers' other promotion changes still conflict as before.
+{
+  const old = { pr: 10, merged: false, history: [] };
+  const owner = { pr: 10, owner: 'driver', next: 'its checks go green at its head' };
+  const f = fixture({ version: 1, batch: 'b', base: 'feat/x', promotion: { ...old, owner }, tickets: {} });
+  const w = queueWriter(f);
+  w.apply(['set-batch', `promotion=${JSON.stringify({ pr: 11, merged: false, history: [{ pr: 10 }] })}`]);
+  other(f, (q) => { q.promotion.owner = null; });
+  const r = w.flush();
+  const q = read(f);
+  t('DS-1151 the pass\'s next promotion record lands over the driver\'s owner clear', `${q.promotion.pr} ${q.promotion.history.length}`, '11 1');
+  t('DS-1151 and no conflict is named', r.conflicts.length, 0);
+  t('DS-1151 the owner record for the old PR is not carried onto the new one', 'owner' in q.promotion, false);
+  const b = { promotion: { ...old, owner } };
+  const subs = mergeQueue(b, { promotion: { ...old, owner, pr: 12 } }, { promotion: { ...old, owner: null } });
+  t('DS-1151 a pass change to the rest of promotion keeps the driver\'s owner write it left alone', JSON.stringify([subs.result.promotion.pr, subs.result.promotion.owner, subs.conflicts.length]), '[12,null,0]');
+  const late = mergeQueue(b, { promotion: { ...old, owner: { ...owner, next: 'x' } } }, { promotion: { pr: 11, merged: false, history: [] } });
+  t('DS-1151 a driver owner write flushed after the pass\'s record yields to it, unnamed', JSON.stringify([late.result.promotion, late.conflicts.length]), '[{"pr":11,"merged":false,"history":[]},0]');
+  const both = mergeQueue(b, { promotion: { ...old, owner, pr: 12 } }, { promotion: { ...old, owner, pr: 13 } });
+  t('DS-1151 two writers changing the rest of promotion still keep theirs and name it', `${both.result.promotion.pr} ${both.conflicts[0]?.field}`, '13 promotion');
+  const reset = mergeQueue({ promotion: null }, { promotion: { pr: 14, merged: false } }, { promotion: { owner: null } });
+  t('DS-1151 a stale owner clear over a promotion reset to null yields to the pass\'s replacement record', JSON.stringify([reset.result.promotion.pr, reset.conflicts.length]), '[14,0]');
+  const tick = mergeQueue({ tickets: { A: { promotion: { a: 1, owner: 1 } } } }, { tickets: { A: { promotion: { a: 2, owner: 1 } } } }, { tickets: { A: { promotion: { a: 1, owner: 2 } } } });
+  t('DS-1151 a ticket field of that name merges as before', `${tick.result.tickets.A.promotion.a} ${tick.conflicts[0]?.field}`, '1 promotion');
+}
+
 // A set on a condition: made while it holds, left out when another writer changed the ticket first.
 {
   const park = { question: 'Ship it?', inputs: { 'pr-head': 'h1' } };
@@ -354,6 +381,68 @@ const other = (f, change) => { const q = read(f); change(q); q.version = version
   t('issue-1840 a ticket started meanwhile keeps its pin', `${q.tickets.D.location}|${q.tickets.D.pinned}`, `local|${R}`);
   t('issue-1840 a ticket with a start placement is not a trust pin to clear', trustPinned(tk('E', { location: 'local', pinned: R, start_place: { where: 'local' } }), R), false);
   t('issue-1840 no reason, no trust pin', trustPinned(tk('F', { location: 'local' }), R), false);
+}
+
+// DS-1161: a parked ticket's file-claim release (pass/parks.mjs claimReleaseStands) is checked again under
+// the lock, where the ticket already holds the release, and a `queue.mjs hold` landing meanwhile wins.
+{
+  const { claimReleaseStands } = await import('../desk/bin/pass/parks.mjs');
+  const P = tk('P', { state: 'parked', park: { question: 'which colour?' } });
+  const C = tk('C', { state: 'parked', park: { question: 'held: blocked by P|A' }, held_by: 'P|A', overlap_held: 'P' });
+  const release = ['set', 'C', 'held_by=A', 'freed_from=P'];
+  const plain = fixture({ version: 1, batch: 'b', tickets: { P, C, A: tk('A', { state: 'running' }) } });
+  const w = queueWriter(plain);
+  w.apply(release, { when: claimReleaseStands(['P'], ['P'], C.park) });
+  const r = w.flush();
+  const q = read(plain);
+  t('DS-1161 a release with nothing written meanwhile is kept under the lock', `${q.tickets.C.held_by}|${q.tickets.C.freed_from}|${r.skipped.length}`, 'A|P|0');
+  const raced = fixture({ version: 1, batch: 'b', tickets: { P, C, A: tk('A', { state: 'running' }) } });
+  const w2 = queueWriter(raced);
+  w2.apply(release, { when: claimReleaseStands(['P'], ['P'], C.park) });
+  other(raced, (x) => { x.tickets.C.overlap_held = null; });
+  const r2 = w2.flush();
+  const q2 = read(raced);
+  t('DS-1161 a person\'s hold landing before the flush keeps its blocker, and nothing names it freed', `${q2.tickets.C.held_by}|${q2.tickets.C.freed_from ?? 'none'}|${r2.skipped.join(',')}`, 'P|A|none|C');
+  const resumed = fixture({ version: 1, batch: 'b', tickets: { P, C, A: tk('A', { state: 'running' }) } });
+  const w3 = queueWriter(resumed);
+  w3.apply(release, { when: claimReleaseStands(['P'], ['P'], C.park) });
+  other(resumed, (x) => { x.tickets.P.state = 'running'; x.tickets.P.park = null; });
+  t('DS-1161 nor is one kept when the parked ticket resumes before the flush', w3.flush().skipped.join(','), 'C');
+  // Held behind P alone, the release frees C (state=triaged park=null). A `queue.mjs hold C Z` landing
+  // before the flush leaves P in overlap_held but writes held_by=P|Z and a new park: the release is undone.
+  const heldPark = { question: 'held by orchestrator: blocked by P — starts once their PRs merge', kind: 'hold' };
+  const C1 = tk('C', { state: 'parked', park: heldPark, held_by: 'P', overlap_held: 'P' });
+  const free = ['set', 'C', 'held_by=null', 'freed_from=P'];
+  const alone = fixture({ version: 1, batch: 'b', tickets: { P, C: C1 } });
+  const w4 = queueWriter(alone);
+  w4.apply(free, { when: claimReleaseStands(['P'], ['P'], heldPark) });
+  const r4 = w4.flush();
+  const q4 = read(alone);
+  t('DS-1161 a release that frees its ticket is kept under the lock', `${q4.tickets.C.state}|${q4.tickets.C.held_by ?? 'none'}|${q4.tickets.C.park ?? 'none'}|${r4.skipped.length}`, 'triaged|none|none|0');
+  const heldZ = fixture({ version: 1, batch: 'b', tickets: { P, C: C1, Z: tk('Z', { state: 'running' }) } });
+  const w5 = queueWriter(heldZ);
+  w5.apply(free, { when: claimReleaseStands(['P'], ['P'], heldPark) });
+  other(heldZ, (x) => { x.tickets.C.held_by = 'P|Z'; x.tickets.C.park = { question: 'held by orchestrator: blocked by P, Z — starts once their PRs merge', kind: 'hold' }; });
+  const r5 = w5.flush();
+  const q5 = read(heldZ);
+  t('DS-1161 a person\'s hold naming another blocker before the flush keeps the ticket held', `${q5.tickets.C.state}|${q5.tickets.C.held_by}|${q5.tickets.C.park?.question}|${q5.tickets.C.freed_from ?? 'none'}|${r5.skipped.join(',')}`,
+    'parked|P|Z|held by orchestrator: blocked by P, Z — starts once their PRs merge|none|C');
+  // A `queue.mjs set C held_by=P|Z` landing before the flush changes held_by alone (applySet frees
+  // nothing while a blocker is left), so park and overlap_held read as before: the guard reads held_by.
+  const heldGuard = () => claimReleaseStands(['P'], ['P'], heldPark, { read: 'P', wrote: '' });
+  const keptAlone = fixture({ version: 1, batch: 'b', tickets: { P, C: C1 } });
+  const w6 = queueWriter(keptAlone);
+  w6.apply(free, { when: heldGuard() });
+  const r6 = w6.flush();
+  t('DS-1161 a release guarded on held_by is kept with nothing written meanwhile', `${read(keptAlone).tickets.C.state}|${r6.skipped.length}`, 'triaged|0');
+  const setZ = fixture({ version: 1, batch: 'b', tickets: { P, C: C1, Z: tk('Z', { state: 'running' }) } });
+  const w7 = queueWriter(setZ);
+  w7.apply(free, { when: heldGuard() });
+  other(setZ, (x) => { x.tickets.C.held_by = 'P|Z'; });
+  const r7 = w7.flush();
+  const q7 = read(setZ);
+  t('DS-1161 a person\'s set held_by=P|Z before the flush keeps the ticket parked behind Z', `${q7.tickets.C.state}|${q7.tickets.C.held_by}|${q7.tickets.C.park?.question}|${q7.tickets.C.freed_from ?? 'none'}|${r7.skipped.join(',')}`,
+    `parked|P|Z|${heldPark.question}|none|C`);
 }
 
 rmSync(T, { recursive: true, force: true });

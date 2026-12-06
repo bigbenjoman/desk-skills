@@ -94,7 +94,10 @@ export TEST_JOB_TOKENS=held
 # Where the run's record goes ($TEST_RUNS_LOG, set empty for none). A run.sh a suite starts records
 # nothing: only the outer run is a run.
 runs_log=${TEST_RUNS_LOG-$HOME/.desk-autopilot/test-runs.jsonl}; export TEST_RUNS_LOG=
-OUT="$(mktemp -d "${TMPDIR:-/tmp}/desk-test.XXXXXX")" || exit 1
+# A Mac's TMPDIR ends in a slash; without it here, every suite's paths would carry a // that the paths
+# a program prints back (normalised) do not.
+tmp_root=${TMPDIR:-/tmp}; tmp_root=${tmp_root%/}
+OUT="$(mktemp -d "$tmp_root/desk-test.XXXXXX")" || exit 1
 OUTR="$(cd "$OUT" && pwd -P)" || exit 1
 # Every suite's TMPDIR is a symlink to the real temporary directory, as a Mac's /var/folders is (under
 # /var, itself a link to /private/var), so a test that confuses a path with its resolved form fails
@@ -102,6 +105,10 @@ OUTR="$(cd "$OUT" && pwd -P)" || exit 1
 # it leaves running can be told from its neighbours' (stray_drivers.sh).
 ln -s "$(cd "${TMPDIR:-/tmp}" && pwd -P)" "$OUT/tmp" || exit 1
 export TMPDIR="$OUT/tmp"
+# Where the system's mktemp makes up a name outside TMPDIR (macOS 27), suites get lib/tmpdir_mktemp's
+# first on PATH, which passes it -p "$TMPDIR": what a suite leaves running is then found in its own.
+mt=$(TMPDIR="$OUTR" mktemp -d) && case "$mt" in "$OUTR"/*) ;; *) export PATH="$T/lib/tmpdir_mktemp:$PATH" ;; esac
+rm -rf "$mt"
 # Every suite starts with a HOME of the run's own, not the caller's. Desk's scripts find the live state
 # (~/.desk-autopilot/<slug>, the queue under ~/.claude/desk) from HOME once no DESK_* variable names it,
 # and a worker's checkout resolves to the live repo's slug: a suite that spawns one without setting its

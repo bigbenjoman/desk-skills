@@ -217,9 +217,13 @@
 # person, unless its run started before an APPROVED review of the head or a clean verdict at it,
 # whichever is newer: that run read the PR before the approval, so its job is rerun once per head.
 # One of kind `verdict` the pass sends to a review worker (fix-tries.mjs verdictTry).
-# It NEVER undrafts, and never arms auto-merge (the platform's idea of green is not this one); an
+# It never undrafts a child PR, and never arms auto-merge (the platform's idea of green is not this one); an
 # armed auto-merge on a held PR, or one with feedback outstanding, is disarmed, and so is any armed
-# auto-merge while §4 Merge extra checks names a check (gate.mjs autoMergeHold).
+# auto-merge while §4 Merge extra checks names a check (gate.mjs autoMergeHold). The one PR it may undraft
+# is a feature batch's promotion PR, which it owns: once green with the base gate passed at its head,
+# under §3b "Promotion owner" on and §3 pr-ready (promotion-owner.mjs). Every loop, at most once every
+# 5 minutes, it records the batch's open promotion or epic PR's owner and next step on the queue's
+# promotion, and syncs a feature base that lags past half of §3b "Promotion lag cap (hours)".
 #
 # Refuses to start unless the merge class's standing answer lets it (desk-env mergeGrant, standing.mjs):
 # config §3 standing-merge `yes` or `tap`, or, unset, autopilot-merge AND pr-merge-green both `yes`, or
@@ -1373,6 +1377,22 @@ EOF_EPIC
   esac
 }
 
+# The batch's open promotion or epic PR gets one owner record and next step on the queue's promotion,
+# and a feature batch's promotion PR, which this driver owns, has its steps taken: its base synced once
+# it lags past half of §3b "Promotion lag cap (hours)", and it is taken out of draft once green with the
+# base gate passed at its head (promotion-owner.mjs, under §3b "Promotion owner"). Looked at once every
+# PROMOTION_OWNER_SECS at most, since it reads the PR and fetches.
+PROMOTION_OWNER_SECS="${MERGE_DRIVER_PROMOTION_SECS:-300}"
+promotion_owner(){
+  local stamp="$SD/promotion-owner-at" now line
+  now=$(date +%s)
+  [ "$now" -ge $(( $(cat "$stamp" 2>/dev/null || echo 0) + PROMOTION_OWNER_SECS )) ] || return 0
+  echo "$now" > "$stamp"
+  while IFS= read -r line; do [ -n "$line" ] && log "$line"; done <<EOF_OWNER
+$(DESK_QUEUE="$DESK_QUEUE" DESK_STATE="$DESK_STATE" DESK_GH_REPO="$REPO" DESK_REPO_ROOT="$DESK_REPO_ROOT" node "$DESK_RUN_BIN/promotion-owner.mjs" drive 2>&1)
+EOF_OWNER
+}
+
 # The desk PRs no ticket owns that the pass recorded on the queue (pass/ticketless-prs.mjs), read against
 # the open PRs into the base: each one with desk's fence, out of draft, -> `<n>\t-\tticketless` to try.
 # One with no fence is listed only. One no longer open into the base is the next pass's to drop. It runs
@@ -1477,8 +1497,10 @@ dependabot_prs(){
   row=$(dependabot_row)
   # At none no Dependabot PR is tried, so no ask the driver raised still stands.
   if [ "$row" = none ]; then dependabot_drop_asks "  "; return 0; fi
-  raw=$(gh pr list --repo "$REPO" --state open --author app/dependabot --base "$BASE_BRANCH" --limit 100 \
-      --json "number,title,isDraft,baseRefName,$PR_STATE_FIELDS" 2>/dev/null) || return 0
+  # Every author's PRs into the base, filtered to Dependabot's here: --author is a GitHub search
+  # (by_author). gh names a GitHub App's PR author app/<its slug>.
+  raw=$(gh pr list --repo "$REPO" --state open --base "$BASE_BRANCH" --limit "$PR_LIST_LIMIT" \
+      --json "number,title,isDraft,baseRefName,author,$PR_STATE_FIELDS" 2>/dev/null | by_author app/dependabot "$PR_LIST_LIMIT") || return 0
   # With each PR's state, so an unchanged one reuses its verdict (pr_state).
   printf '%s' "$raw" > "$LIST_DEPENDABOT" 2>/dev/null || true
   lines=$(printf '%s' "$raw" | node "$DEPENDABOT" list "$row" 2>/dev/null) || return 0
@@ -2305,6 +2327,7 @@ while true; do
   ready=$(printf '%s\n' "$list" | awk -F'\t' '$2 == "false" { print $1 "\t" $3 "\t-" }')
   epic=""; [ -n "$BASE_ONLY" ] || epic=$(epic_pr </dev/null)
   [ -n "$epic" ] && ready="${ready:+$ready$'\n'}$epic"
+  promotion_owner </dev/null
   # A desk PR no ticket owns is tried after the batch's own, and never twice where a ticket's key matched it.
   if [ -n "$BASE_ONLY" ]; then ticketless=$(base_prs </dev/null)
   else ticketless=$(ticketless_prs </dev/null | awk -F'\t' -v have=" $(printf '%s\n' "$list" | cut -f1 | paste -sd' ' -) " 'index(have, " " $1 " ") == 0'); fi
@@ -2351,7 +2374,7 @@ while true; do
   fi
   idle_reset; outcome 11
 
-  # A missing self-hosted runner any batch's health check recorded in the repo's runner.json (health.mjs
+  # A missing self-hosted runner any batch's health check recorded in the repo's runner.json (run-lists.mjs
   # runnerFile) pauses every merge here until a later check finds one online, or its last good read is
   # 30 minutes old (RUNNER_HOLD_MS).
   # The repo's state folder is the exits folder's parent (desk-env exitsDir, built on repoStateOf), so

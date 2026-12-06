@@ -16,6 +16,8 @@
 //                                           wait for the repo's sequence number to pass <n>: { seq, changed };
 //                                           exit 1 when the timeout (60s) passed first
 //   node mirror.mjs install                 the service (service.mjs); run-by.mjs ensure installs it
+//   node mirror.mjs shadow [--hours <n>]    per gate field, how often the gate's and the pass's live reads
+//                                           disagreed with the mirror over the last n hours (24): shadow.mjs
 // <repo> is a slug (owner__name) or owner/name.
 //
 // Each cycle (a minute), for each repo: one conditional read of its open-PR list, which GitHub answers
@@ -46,7 +48,7 @@ import { spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as E from '../desk-env.mjs';
-import { ghCallPath, httpHeader, identityOf, splitHttp } from '../gh-calls.mjs';
+import { ghCallPath, httpHeader, identityOf, readCalls, splitHttp } from '../gh-calls.mjs';
 import { headersOf, readingOf, record as recordBudget } from '../gh-budget.mjs';
 import { readInstalled } from '../installed.mjs';
 import * as S from './store.mjs';
@@ -54,7 +56,6 @@ import * as C from './client.mjs';
 import { install } from './service.mjs';
 import { appAuth } from './app-token.mjs';
 
-export const BEHAVIOUR = 'github-mirror';
 export const JITTER_MS = 120 * 1000;
 const PAGE = 100, CONTEXTS = 50, THREADS = 20, REVIEWS = 20, MORE_THREADS = 100;
 // A snapshot page GitHub fails with a 5xx or a timeout (the query took too long) is asked again at half
@@ -481,7 +482,7 @@ export function cycle({ repos, root = S.mirrorRoot(), now = Date.now(), run = gh
 // already running. `once` stops after one cycle (tests). `auth` is the App's identities
 // (app-token.mjs appAuth), which `mirror.mjs run` gives it; null reads on the gh login.
 export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, auth = null, rand = Math.random, clock = Date.now, sleep = (ms, since) => S.napUntilAsked(ms, root, since),
-  on = () => { E.forgetMachineProfile(); return E.machineBehaviour(BEHAVIOUR).value === 'on'; },
+  on = () => { E.forgetMachineProfile(); return S.mirrorOn(); },
   repos = () => E.configuredRepos(), commit = () => readInstalled()?.commit ?? null, once = false } = {}) {
   const was = S.readMirror(root);
   if (S.daemonRunning(was, { now: clock() }) && was.pid !== process.pid) { log(`another mirror daemon is running (pid ${was.pid}), so this one exits`); return 1; }
@@ -512,9 +513,6 @@ export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, au
   }
 }
 
-// A slug, from a slug or owner/name.
-const slugOf = (repo) => (String(repo).includes('/') ? (E.configuredRepos().find((r) => r.ghRepo === repo)?.slug ?? String(repo).replace('/', '__')) : String(repo));
-
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
@@ -529,13 +527,13 @@ if (isMain) {
       console.error('mirror: --timeout takes a number of seconds');
       process.exitCode = 2;
     } else if (cmd === 'read' && rest[0] && /^\d+$/.test(rest[1] ?? '')) {
-      const r = await C.read(slugOf(rest[0]), Number(rest[1]), { timeoutMs });
+      const r = await C.read(S.slugOf(rest[0]), Number(rest[1]), { timeoutMs });
       console.log(JSON.stringify(r));
       process.exitCode = r.value ? 0 : 1;
     } else if (cmd === 'touch' && rest[0] && /^\d+$/.test(rest[1] ?? '')) {
-      console.log(JSON.stringify(C.touch(slugOf(rest[0]), Number(rest[1]))));
+      console.log(JSON.stringify(C.touch(S.slugOf(rest[0]), Number(rest[1]))));
     } else if (cmd === 'refresh' && rest[0] && /^\d+$/.test(rest[1] ?? '')) {
-      const r = await C.refresh(slugOf(rest[0]), Number(rest[1]), { timeoutMs });
+      const r = await C.refresh(S.slugOf(rest[0]), Number(rest[1]), { timeoutMs });
       console.log(JSON.stringify(r));
       process.exitCode = r.refreshed ? 0 : 1;
     } else if (cmd === 'status') {
@@ -543,15 +541,20 @@ if (isMain) {
       console.log(JSON.stringify(r));
       process.exitCode = r.running ? 0 : 1;
     } else if (cmd === 'wait' && rest[0] && /^\d+$/.test(flag('--since') ?? '')) {
-      const r = await S.waitChange(slugOf(rest[0]), Number(flag('--since')), { timeoutMs });
+      const r = await S.waitChange(S.slugOf(rest[0]), Number(flag('--since')), { timeoutMs });
       console.log(JSON.stringify(r));
       process.exitCode = r.changed ? 0 : 1;
     } else if (cmd === 'install') {
       const r = install();
       console.log(JSON.stringify(r));
       process.exitCode = r.ok ? 0 : 1;
+    } else if (cmd === 'shadow' && /^\d+(\.\d+)?$/.test(flag('--hours') ?? '24')) {
+      const SH = await import('./shadow.mjs');
+      const to = new Date(), from = new Date(to.getTime() - Number(flag('--hours') ?? 24) * 3600000);
+      const dir = SH.logDir();
+      for (const l of SH.reportLines(readCalls(dir, from, to), { from, to, dir })) console.log(l);
     } else {
-      console.error('usage: mirror.mjs run | read <repo> <pr> [--timeout <s>] | touch <repo> <pr> | refresh <repo> <pr> [--timeout <s>] | status | wait <repo> --since <n> [--timeout <s>] | install');
+      console.error('usage: mirror.mjs run | read <repo> <pr> [--timeout <s>] | touch <repo> <pr> | refresh <repo> <pr> [--timeout <s>] | status | wait <repo> --since <n> [--timeout <s>] | install | shadow [--hours <n>]');
       process.exitCode = 2;
     }
   } catch (e) { console.error(`mirror: ${e.message}`); process.exitCode = 1; }

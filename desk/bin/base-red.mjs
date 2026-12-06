@@ -140,7 +140,11 @@ export function readBaseNow({ repo, branch, checks = configChecks(branch).checks
 // `no_work`, the passes passed over ({ name, sha, url }). read.files(url), where given, names the test
 // files a failing run's log shows, kept on its check as `files` for the next read.work. read.jobs(url),
 // where given, names the other failed jobs of the run, kept on its check as `jobs`.
-const skippedRun = (r) => String(r?.status ?? '').toLowerCase() === 'completed' && String(r?.conclusion ?? '').toLowerCase() === 'skipped';
+// A cancelled run is no read of its check, so the walk passes over it. A check `was` holds red whose only
+// completed runs in the walk were cancelled stays red as `was` had it: its newest run that was not
+// cancelled is below the walk.
+const doneAs = (r, conclusion) => String(r?.status ?? '').toLowerCase() === 'completed' && String(r?.conclusion ?? '').toLowerCase() === conclusion;
+const skippedRun = (r) => doneAs(r, 'skipped');
 export function baseState({ required, branch, read, was = null }) {
   if (!required.length) return { state: 'none' };
   const unread = (why) => ({ state: 'unread', why });
@@ -149,7 +153,7 @@ export function baseState({ required, branch, read, was = null }) {
   const tip = c.sha, left = new Set(required), red = [], seen = new Set(), onTip = new Set();
   const wasRed = new Map(was?.branch === branch ? (was.checks ?? []).map((x) => [x.name, x]) : []);
   // `idle`: checks whose every pass from the tip down so far did nothing, so a pass below them stands for the tip.
-  const noWork = [], idle = new Set();
+  const noWork = [], idle = new Set(), cancelledOnly = new Set();
   for (let i = 0; i < WALK && c && left.size; i++) {
     const runs = read.runs(c.sha);
     // A read that fails after a check was found red leaves the base red: that failure stands.
@@ -162,6 +166,7 @@ export function baseState({ required, branch, read, was = null }) {
         // A skipped job of a check it holds red did nothing, as a pass with no work does.
         const skip = wasRed.has(name) ? mine.find(skippedRun) : null;
         if (skip) { noWork.push({ name, sha: c.sha, url: skip.url ?? null }); if (i === 0) idle.add(name); continue; }
+        if (wasRed.has(name) && mine.some((r) => doneAs(r, 'cancelled'))) cancelledOnly.add(name);
         if (i > 0) idle.delete(name);
         continue;
       }
@@ -185,7 +190,7 @@ export function baseState({ required, branch, read, was = null }) {
     if (!c) { if (red.length) break; return unread(`a commit on ${branch} could not be read`); }
   }
   // A check whose only passes in the walk did nothing stays red as it was.
-  for (const name of [...left]) if (noWork.some((w) => w.name === name)) { red.push(wasRed.get(name)); left.delete(name); }
+  for (const name of [...left]) if (noWork.some((w) => w.name === name) || cancelledOnly.has(name)) { red.push(wasRed.get(name)); left.delete(name); }
   const idleRed = noWork.filter((w) => red.some((x) => x.name === w.name));
   if (red.length) return { state: 'red', sha: tip, checks: red, ...(idleRed.length ? { no_work: idleRed } : {}) };
   const absent = [...left].filter((n) => !seen.has(n)), pending = [...left].filter((n) => seen.has(n));
@@ -390,8 +395,8 @@ export const NO_CI_FILE = 'base-no-ci.json';
 // group behind a running one is, and it posts no check run until it starts, so the tip has CI coming.
 export const waitingRun = (runs) => Array.isArray(runs) && runs.some((r) => typeof r?.status === 'string' && r.status.toLowerCase() !== 'completed');
 // A completed run from the workflow job a check reports under (`<job>` or `<job> / …` for a check named
-// `<job> / <called>`) is CI having run there too, skipped included: base-tests.yml's guard runs on every
-// push and skips the suites on a new base no pull request targets yet.
+// `<job> / <called>`) is CI having run there too, skipped included: base-tests.yml's gate runs on every
+// push and skips the `base tests` job where it reads the branch as a ticket's.
 const callerOf = (name) => (name.includes(' / ') ? name.slice(0, name.indexOf(' / ')) : null);
 export function noCi(s, { checks, tipRuns, seen, waiting = null, now = Date.now() }) {
   if (!(s.state === 'unknown' || (s.state === 'green' && s.tip_pending)) || !Array.isArray(tipRuns) || !seen) return s;
@@ -472,10 +477,11 @@ export const untestedWords = (r) => `${r.branch}'s last green run tested nothing
 // A list holding a failure is kept only RED_KEEP_MS, not the cache's whole lifetime: a rerun of a red
 // run on the same commit (by hand, or the pass's) changes it (the check-runs read, filter=latest, gives
 // the rerun's newest attempt), and the driver holds every merge until it reads that, while a green list
-// stays as it is.
+// stays as it is. A list holding a cancelled run is kept the same way: the walk passes over that run, and
+// a rerun of it on the same commit can fail.
 const completed = (runs) => Array.isArray(runs) && runs.length > 0 && runs.every((r) => String(r?.status ?? '').toLowerCase() === 'completed');
 export const RED_KEEP_MS = 5 * 60 * 1000;
-const anyFailed = (runs) => runs.some((r) => FAILED.has(String(r?.conclusion ?? '').toLowerCase()));
+const readAgain = (runs) => runs.some((r) => { const c = String(r?.conclusion ?? '').toLowerCase(); return FAILED.has(c) || c === 'cancelled'; });
 export function cachedRead(read, cache, required = [], { now = Date.now() } = {}) {
   let tipSha = null;
   const keep = (c) => { if (c && cache.get(`commit:${c.sha}`) === undefined) cache.set(`commit:${c.sha}`, c.parent ?? null); return c; };
@@ -497,11 +503,11 @@ export function cachedRead(read, cache, required = [], { now = Date.now() } = {}
     waiting: read.waiting,
     runs: (sha) => {
       const kept = cache.get(`runs:${sha}`);
-      // A bare list is a green one; one holding a failure was kept before red lists were dated, and is read again.
-      if (Array.isArray(kept) && !anyFailed(kept)) return kept;
+      // A bare list is a green one; one holding a failure or a cancelled run was kept before such lists were dated, and is read again.
+      if (Array.isArray(kept) && !readAgain(kept)) return kept;
       if (kept?.red != null && now - kept.red <= RED_KEEP_MS && Array.isArray(kept.runs)) return kept.runs;
       const runs = read.runs(sha);
-      if (completed(runs) && (sha !== tipSha || required.every((name) => runs.some((r) => r?.name === name)))) cache.set(`runs:${sha}`, anyFailed(runs) ? { red: now, runs } : runs);
+      if (completed(runs) && (sha !== tipSha || required.every((name) => runs.some((r) => r?.name === name)))) cache.set(`runs:${sha}`, readAgain(runs) ? { red: now, runs } : runs);
       return runs;
     },
   };
@@ -520,6 +526,7 @@ export const ETAG_MS = 24 * 60 * 60 * 1000;
 // file's patch); it gives a subset of the body, in the body's own shape. `pick` turns the body into the
 // value returned and kept, keyed by the path and the projection, so a changed projection is never
 // answered with a value kept in the old shape. Null when the read failed, a spawn error (a cut stdout) included.
+// A value kept under another projection is under another key, so a projection that reads more is read in full.
 export const etagKey = (path, jq = null) => `etag:${path}${jq ? `#${jq}` : ''}`;
 export function condGet(path, pick, cache = null, run = ghRun, jq = null) {
   const key = etagKey(path, jq), had = cache?.get(key);
@@ -538,14 +545,16 @@ export { originIs, lsRemoteTip };
 // The gh-side projections condGet sends, each a subset of the REST body in its own shape.
 export const COMMIT_JQ = '{sha, parents: ((.parents // [])[:1] | map({sha}))}';
 export const RUNS_JQ = '{check_runs: (.check_runs | if type == "array" then map({name, status, conclusion, details_url, html_url}) else null end)}';
-export const PUSH_RUNS_JQ = '{total_count, workflow_runs: (.workflow_runs | if type == "array" then map({id, status}) else null end)}';
+export const PUSH_RUNS_JQ = '{total_count, workflow_runs: (.workflow_runs | if type == "array" then map({id, status, conclusion}) else null end)}';
 // The REST reads for baseState. With `cache` (the one cachedRead keeps), every read goes conditionally
 // (condGet): the tip read by branch name and the check runs of a commit that not every required check
 // has run on, which a check that never runs on a push leaves the tip in on every loop; and, once
 // cachedRead's own entries expire, the walk below the tip, which then costs only 304s.
 // A commit's check runs are only its push runs' (to `branch`, where given): the check-runs read names
 // no event, so a pull_request run on a commit the base shares (a promotion PR's head) is dropped by its
-// Actions run id. A check run naming no Actions run is kept, as no event can be read for it.
+// Actions run id. A check run naming no Actions run is kept, as no event can be read for it. A failed
+// check run of a push run that was cancelled reads as cancelled: a summary job that runs always fails
+// when the shards it needs were cancelled, though nothing failed.
 export function ghRead(repo, { cache = null, run = ghRun, viaGit = originIs(repo), branch = null } = {}) {
   const commit = (ref) => condGet(`repos/${repo}/commits/${encodeURIComponent(ref)}`,
     (c) => (SHA.test(c?.sha ?? '') ? { sha: c.sha, parent: c.parents?.[0]?.sha ?? null } : null),
@@ -557,9 +566,9 @@ export function ghRead(repo, { cache = null, run = ghRun, viaGit = originIs(repo
     const r = run(['api', `repos/${repo}/actions/jobs/${id}/logs`]);
     return r?.error || r?.status !== 0 ? null : String(r.stdout ?? '');
   };
-  // The push workflow runs on `sha` (to `branch`, where given) as [{ id, status }]; null unread, as is more than a page.
+  // The push workflow runs on `sha` (to `branch`, where given) as [{ id, status, conclusion }]; null unread, as is more than a page.
   const pushRuns = (sha) => condGet(`repos/${repo}/actions/runs?head_sha=${sha}${branch ? `&branch=${encodeURIComponent(branch)}` : ''}&event=push&per_page=100`,
-    (j) => (Array.isArray(j?.workflow_runs) && !(Number(j.total_count) > j.workflow_runs.length) ? j.workflow_runs.map((r) => ({ id: String(r?.id), status: r?.status ?? null })) : null),
+    (j) => (Array.isArray(j?.workflow_runs) && !(Number(j.total_count) > j.workflow_runs.length) ? j.workflow_runs.map((r) => ({ id: String(r?.id), status: r?.status ?? null, conclusion: r?.conclusion ?? null })) : null),
     cache, run, PUSH_RUNS_JQ);
   return {
     // From origin where this checkout's origin is the repo, else (or when that read fails) the REST API.
@@ -596,7 +605,10 @@ export function ghRead(repo, { cache = null, run = ghRun, viaGit = originIs(repo
       // Read after the check runs, so every run a check run names already exists.
       const push = pushRuns(sha);
       if (!push) return null;
-      return checks.filter((r) => { const id = runIdFrom(r.url); return !id || push.some((p) => p.id === id); });
+      const ids = new Set(push.map((p) => p.id));
+      const cancelled = new Set(push.filter((p) => String(p.conclusion ?? '').toLowerCase() === 'cancelled').map((p) => p.id));
+      return checks.filter((r) => { const id = runIdFrom(r.url); return !id || ids.has(id); })
+        .map((r) => (cancelled.has(runIdFrom(r.url)) && FAILED.has(String(r.conclusion ?? '').toLowerCase()) ? { ...r, conclusion: 'cancelled' } : r));
     },
     // For noCi: read only where the tip has no run of a check.
     waiting: pushRuns,

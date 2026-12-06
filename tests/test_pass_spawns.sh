@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: pass: spawns (memory, branches, other batches, cloud workers, busy worktrees, recoveries, links, collisions, screenshot uploads)
 # layer: L3
-# budget: 205 DS-943 (136 whole pass.mjs runs, each about 1.3 CPU s with its queue.mjs children; 155-169 s on CI at 124 runs)
+# budget: 205 DS-943 (138 whole pass.mjs runs, each about 1.3 CPU s with its queue.mjs children; 155-169 s on CI at 124 runs)
 # pass.mjs deciding what starts: the memory ladder, a branch with a placeholder left in, --batch,
 # cloud workers, a state=running write the queue refuses, a kept worktree in use, routine recoveries,
 # read-only repo clones, issue links, post-merge steps, fix tries on a moved head, and per-file
@@ -29,6 +29,28 @@ check "DS-271 AC3 the memory line has no runner segment" 'echo "$out" | grep -qE
 q add M-3; q set M-3 state=triaged; q set-batch concurrency=3
 out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-271 AC3 held for memory, the pass writes no waiting marker" '[ "$(field M-3 state)" = "\"triaged\"" ] && [ "$(ls "$MT")" = ci.json ]'
+
+# ---- the soft deadline: a pass the supervisor gives a limit (DESK_PASS_LIMIT_MS) starts no worker past
+# 80% of it, and still prints its verdict and writes its metrics line. A 1 ms limit is past at once.
+export DESK_QUEUE="$T/queue-sd.json" DESK_AUTOPILOT_STATE="$T/state-sd"
+mkdir -p "$T/state-sd/logs"
+q init sd; q set-batch concurrency=2
+q add SD-1; q set SD-1 state=triaged branch=fix/SD-1
+jout=$(DESK_PASS_LIMIT_MS=1 node "$B/pass.mjs" --json 2>/dev/null)
+check "pass soft deadline: past it, the triaged ticket is not started and stays queued for the next pass" \
+  '[ "$(field SD-1 state)" = "\"triaged\"" ] && [ "$(field SD-1 session_id)" = null ]'
+check "pass soft deadline: the pass still prints its JSON verdict, naming the deferred start" \
+  'echo "$jout" | jq -e "(.status | type == \"string\") and .status != \"error\" and (.message | test(\"deferred: past soft deadline — starting workers\"))" >/dev/null'
+check "pass soft deadline: the pass still writes its metrics line, recording what it deferred: the starts, then the merged-PR reads and the daily levers evaluation" \
+  '[ "$(wc -l < "$T/state-sd/passes.jsonl")" -eq 1 ] && tail -n 1 "$T/state-sd/passes.jsonl" | jq -e ".spawned == 0 and .deferred == [\"starting workers: the tickets not yet started stay queued\", \"merge stages and review misses: the merged PRs not yet read stay due\", \"the daily levers evaluation: it stays due\"]" >/dev/null'
+check "pass soft deadline: the why-idle line gives the deadline as the reason, so no desk finding says the ticket has none" \
+  'echo "$jout" | grep -q "the pass was past its soft deadline, so it started none" && ! echo "$jout" | grep -q "no reason recorded"'
+# The control: under a limit not yet near, the same ticket starts, and nothing is deferred.
+out=$(DESK_PASS_LIMIT_MS=1200000 node "$B/pass.mjs" 2>&1)
+check "pass soft deadline: before it, the same ticket starts and nothing is said deferred" \
+  '[ "$(field SD-1 state)" = "\"running\"" ] && ! echo "$out" | grep -q "deferred: past soft deadline" && ! tail -n 1 "$T/state-sd/passes.jsonl" | jq -e "has(\"deferred\")" >/dev/null'
+check "pass soft deadline: its heartbeat records when the supervisor kills it, about the limit after the pass, so its batch reads live until then" \
+  'node -e "const b = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")); const d = Date.parse(b.until) - Date.parse(b.pass); process.exit(d > 1100e3 && d <= 1200e3 ? 0 : 1)" "$T"/state-sd/orchestrators/*.json'
 
 # ---- DS-346: a queued branch with a convention placeholder left in, and no worktree yet, is
 # rebuilt from the key and the triage summary before the worktree is set up. A kept worktree's is not.
@@ -1397,9 +1419,8 @@ cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 echo "\$*" >> "$T/rc-gh.log"
 case "\$*" in
-  *"--state merged --search D-1 in:title"*) echo '[{"number":8,"title":"fix(x): D-10 other","headRefName":"fix/D-10"},{"number":88,"title":"fix(x): D-1 add x","headRefName":"fix/D-1-again"}]' ;;
-  *"--state merged --search D-2 in:title"*) echo '[{"number":89,"title":"fix(x): D-2 add x","headRefName":"fix/D-2-again"}]' ;;
-  *"--state merged --search"*) echo '[]' ;;
+  *"--search"*|*"--author"*) echo 'GraphQL: API rate limit exceeded for search' >&2; exit 1 ;;
+  *"--state merged "*) echo '[{"number":8,"title":"fix(x): D-10 other","headRefName":"fix/D-10"},{"number":88,"title":"fix(x): D-1 add x","headRefName":"fix/D-1-again"},{"number":89,"title":"fix(x): D-2 add x","headRefName":"fix/D-2-again"}]' ;;
   "pr create"*) echo "https://github.com/acme/widgets/pull/91" ;;
 esac
 exit 0
@@ -1828,10 +1849,10 @@ check "DS-785 the pass keeps the merged PR's merge commit, which needs-you judge
 check "DS-570 a review that left none, or one by anyone but the §1 handle, adds no follow-on step" \
   '[ "$(field PM-2 merged_at)" != null ] && [ "$(field PM-2 follow_on)" = null ] && [ "$(field PM-3 follow_on)" = null ] && [ "$(pending PM-3)" = false ]'
 : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
-# The one call a settled pass still makes is DS-836's list of the handle's open PRs (ticketless PRs): it
-# reads no merged PR again.
+# The one call a settled pass still makes is the pass's one open-PR list (DS-1334 AC5), which the
+# ticketless PRs step filters: it reads no merged PR again.
 # A merged PR's stage read (merge-stages.mjs) is the next of the backlog each pass, never one read before.
-check "DS-570 the next pass reads no PR again and adds no step twice" '! grep -v "^pr list .* --author ben " "$T/gh-calls" | grep -v "mergedAt timelineItems" | grep -q . &&[ "$(field PM-1 follow_on.length)" = 2 ] && [ "$(field PM-10 follow_on.length)" = 2 ] && [ "$(field PM-11 follow_on.length)" = 3 ] && [ "$(field PM-13 follow_on.length)" = 3 ] && [ "$(field PM-14 follow_on.length)" = 3 ]'
+check "DS-570 the next pass reads no PR again and adds no step twice" '! grep -v "^pr list .* --state open --limit [0-9]* --json number,title,url," "$T/gh-calls" | grep -v "mergedAt timelineItems" | grep -q . &&[ "$(field PM-1 follow_on.length)" = 2 ] && [ "$(field PM-10 follow_on.length)" = 2 ] && [ "$(field PM-11 follow_on.length)" = 3 ] && [ "$(field PM-13 follow_on.length)" = 3 ] && [ "$(field PM-14 follow_on.length)" = 3 ]'
 # A merge recorded before the pass read it still gains its steps: the merge driver's (merged_at set, its
 # kept status still open), and needs-you's done or a hand-shipped ticket's (the kept status set merged,
 # carrying the criteria an earlier read of the open PR kept).
@@ -2109,9 +2130,8 @@ cat > "$T/stub/gh" <<'EOF'
 case "$*" in
   "pr view 701 "*|"pr view 703 "*|"pr view 704 "*|"pr view 705 "*) echo '{"state":"MERGED","isDraft":false,"mergedAt":"2026-11-12T09:01:00Z"}' ;;
   "pr view 702 "*) echo '{"state":"OPEN","isDraft":true,"mergedAt":null}' ;;
-  *"--state merged --search MT-1 in:title"*) echo '[{"number":701,"title":"fix(x): MT-1 add x","headRefName":"fix/MT-1"}]' ;;
-  *"--state merged --search MT-5 in:title"*) echo '[{"number":705,"title":"fix(x): MT-5 add x","headRefName":"fix/MT-5"}]' ;;
-  "pr list --repo "*" --state merged --limit "*" --json number,headRefName,mergedAt,url") echo '[{"number":701,"headRefName":"fix/MT-1","mergedAt":"2099-01-01T09:01:00Z"},{"number":704,"headRefName":"fix/MT-4","mergedAt":"2099-01-01T09:01:00Z"}]' ;;
+  *"--search"*|*"--author"*) echo 'GraphQL: API rate limit exceeded for search' >&2; exit 1 ;;
+  "pr list --repo "*" --state merged --limit "*" --json number,title,headRefName,mergedAt,url,createdAt") echo '[{"number":701,"title":"fix(x): MT-1 add x","headRefName":"fix/MT-1","mergedAt":"2099-01-01T09:01:00Z"},{"number":704,"title":"fix(x): MT-4 add x","headRefName":"fix/MT-4","mergedAt":"2099-01-01T09:01:00Z"},{"number":705,"title":"fix(x): MT-5 add x","headRefName":"fix/MT-5","mergedAt":"2099-01-01T09:01:00Z"}]' ;;
   "pr list"*) echo '[]' ;;
 esac
 exit 0

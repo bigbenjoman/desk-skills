@@ -103,7 +103,10 @@ gate, the usage pace and every other hold on spawning leave room (`desk/bin/pass
 Nothing running is stopped for it. The report says it started in the extra slot, or names the gate
 that held it. desk-q and the status table mark it `expedited`. `queue.mjs move` on it is the user's
 own call: it becomes an ordinary placed ticket. A `front` or `move` of any other ticket lands
-behind the expedited ones. Unset or `none`, nothing is expedited.
+behind the expedited ones. One intake or a push hands to the digest instead, or one whose worker
+parks on a step that is the person's, is pushed at once rather than left for the next check-in (*The
+check-in digest*). Unset or
+`none`, nothing is expedited.
 
 ### Dependencies from Jira links
 

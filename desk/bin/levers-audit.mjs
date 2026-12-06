@@ -30,7 +30,7 @@
 import { existsSync, mkdirSync, readFileSync, appendFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { batchPaths, expandHome, workerModels } from './desk-env.mjs';
-import { REGISTRY, armOn, armOff } from './lever-registry.mjs';
+import { REGISTRY, AUDIT_P0, armOn, armOff } from './lever-registry.mjs';
 import { appendWith, read, stampAfter } from './lever-log.mjs';
 import { leverStatesIn, pairTrial, qualityTrials, isPairKey, trialId } from './levers-auto.mjs';
 import { REVERTIBLE, applyTrips, tripEvents, lines as rowsOf } from './levers-trips.mjs';
@@ -47,7 +47,7 @@ import { withDirLock, writeJsonAtomic } from './dir-lock.mjs';
 export const ACTOR = 'audit';
 export const EVERY = 5;
 export const BUDGET_SHARE = 0.05;
-export const TRIP = 'audit-p0';
+export const TRIP = AUDIT_P0.id;
 // A spawn that fails this many times is left failed rather than tried every pass.
 export const SPAWN_TRIES = 3;
 // A spawn a crashed pass left part way is tried again after this long.

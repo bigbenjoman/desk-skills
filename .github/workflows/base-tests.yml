@@ -9,6 +9,22 @@ name: base tests
 # check. One run per base goes at a time and one waits: a push that lands while one waits replaces it,
 # and a run that started always finishes. base-red reads the newest completed run of the base's newest
 # commits, so a commit whose waiting run was replaced is read through the commit above it.
+#
+# desk's ticket branches are named feat/<KEY>-<slug> too, and each of their pushes already runs tests.yml
+# on its PR, so the gate job first asks GitHub whether the pushed branch is a ticket's. Only a branch
+# that is plainly one skips the suite; anything in doubt runs it, since a base left unchecked is worse
+# than a duplicate run:
+#   - any PR, of any state, into the branch: a batch base, the suite runs;
+#   - else an open PR from it into another feature branch: a ticket into a batch base, skipped;
+#   - else an open PR from it into the default branch with no "promote" in its title, in any case: a
+#     ticket into main, skipped. Every promotion title desk writes holds the word: "<KEY>: promote
+#     <branch> to <default>" (pass/promotion-pr.mjs promotionTitle), and the ticketless forms with no
+#     key, "promote <branch> to <default>" behind a type prefix (desk-env.mjs ticketlessTitle, from
+#     pass.mjs and needs-you.mjs). Keep the match that loose: a ticket titled "promote" only costs a
+#     duplicate run, while a narrower match would leave a ticketless base unchecked;
+#   - else (no open PR from it, a promotion PR, an unreadable answer, or the gate itself failing) it runs.
+# A branch just created whose PR is not open yet is read once more after a minute, as a worker pushes
+# its branch first and opens the PR straight after.
 on:
   push:
     branches: ['feat/**']
@@ -23,42 +39,57 @@ permissions:
   contents: read
 
 jobs:
-  # Ticket branches are named feat/DS-NNNN-* too, and their PRs already run tests.yml. A branch is a
-  # feature base when any pull request, open or closed, has targeted it; a ticket branch never is. A
-  # lookup that fails runs the suites, as before. Named under `base tests /`, so base-red reads its run
-  # on a new base no PR targets yet as CI having run there (base-red.mjs noCi).
-  guard:
-    name: base tests / feature base
+  gate:
+    name: base gate
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       pull-requests: read
     outputs:
-      base: ${{ steps.lookup.outputs.base }}
+      run: ${{ steps.decide.outputs.run }}
     steps:
-      - id: lookup
+      - name: Is this a batch base?
+        id: decide
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
           BRANCH: ${{ github.ref_name }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+          CREATED: ${{ github.event.created }}
+          WAIT: '60'
         run: |
-          if n=$(gh pr list --repo "$REPO" --base "$BRANCH" --state all --limit 1 --json number --jq length); then
-            if [ "${n:-0}" -gt 0 ]; then
-              echo "$BRANCH is a feature base: a pull request targets it, so its suites run"
-              echo base=true >> "$GITHUB_OUTPUT"
+          decide() {
+            echo "run=$1" >> "$GITHUB_OUTPUT"
+            if [ "$1" = true ]; then echo "$BRANCH: the suite runs: $2"; else echo "$BRANCH: no suite: $2"; fi
+            exit 0
+          }
+          for attempt in 1 2; do
+            into=$(gh api -X GET "repos/$REPO/pulls" -f state=all -f base="$BRANCH" -F per_page=1 --jq 'length') \
+              || decide true "the PRs into it could not be read"
+            [ "$into" = 0 ] || decide true "a PR merges into it, so it is a batch base"
+            heads=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f head="$OWNER:$BRANCH" -F per_page=100 --jq '.[] | [.base.ref, .title] | @tsv') \
+              || decide true "the open PRs from it could not be read"
+            [ -n "$heads" ] && break
+            if [ "$attempt" = 1 ] && [ "$CREATED" = true ]; then
+              echo "$BRANCH was just created and has no open PR yet: reading again in ${WAIT}s"
+              sleep "$WAIT"
             else
-              echo "::notice::$BRANCH is not a feature base: no pull request has ever targeted it, so its suites do not run"
-              echo base=false >> "$GITHUB_OUTPUT"
+              decide true "no open PR is from it, so it may be a batch base"
             fi
-          else
-            echo "::warning::the lookup of pull requests targeting $BRANCH failed, so its suites run as on a feature base"
-            echo base=true >> "$GITHUB_OUTPUT"
-          fi
+          done
+          while IFS=$'\t' read -r base title; do
+            if [ "$base" = "$DEFAULT" ] && printf '%s\n' "$title" | grep -qi 'promote'; then
+              decide true "its open PR into $DEFAULT is a promotion (\"$title\")"
+            fi
+          done <<< "$heads"
+          decide false "it is a ticket branch: its open PR runs tests, and no PR merges into it"
 
   base:
     name: base tests
-    needs: guard
-    # Fail open: a guard job that failed outright leaves no answer, and the suites run.
-    if: ${{ !cancelled() && needs.guard.outputs.base != 'false' }}
+    needs: gate
+    # Runs unless the gate answered false: a gate that failed or answered nothing runs the suite.
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     # What tests.yml's jobs ask for; its record job, the only one writing issues, runs on main alone.
     permissions:
       contents: read

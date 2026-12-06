@@ -158,10 +158,12 @@ case "$1 $2" in
     *"--status completed"*) cat "${T}/runs-$w.json" ;;
     *) if [ -f "${T}/live-$w.json" ]; then cat "${T}/live-$w.json"; else echo '[]'; fi ;;
   esac ;;
-  "run view") cat "${T}/jobs-$3.json" ;;
+  "run view") if [ -f "${T}/flaky-$3" ]; then n=$(cat "${T}/flaky-$3"); echo $((n+1)) > "${T}/flaky-$3"; if [ "$n" -lt "$(cat "${T}/flaky-$3.limit")" ]; then echo "HTTP $(cat "${T}/flaky-$3.code"): Server Error (https://api.github.com/x)" >&2; exit 1; fi; fi; cat "${T}/jobs-$3.json" ;;
+  "issue comment") if [ -f "${T}/comment-fails" ]; then case "$*" in *"Recorded late"*) echo "HTTP 500: Server Error (https://api.github.com/x)" >&2; exit 1 ;; esac; fi ;;
   "issue list") echo '[]' ;;
   "issue create") printf '[{"number":42}]' > "${T}/created-$4.json"; echo "https://github.com/acme/x/issues/42" ;;
 esac
+case "$1 $2" in "api repos/{owner}/{repo}/issues/"*"/comments"*) if [ -f "${T}/comments.txt" ]; then cat "${T}/comments.txt"; fi ;; esac
 case "$1 $2" in "api repos/{owner}/{repo}/issues?labels="*)
   case "$2" in *ci-slow*) l=ci-slow; f=issues-slow.json ;; *ci-flaky*) l=ci-flaky; f=issues-flaky.json ;; *) l=ci-main-red; f=issues.json ;; esac
   if [ -f "${T}/created-$l.json" ]; then cat "${T}/created-$l.json"; else cat "${T}/$f"; fi ;;
@@ -178,7 +180,7 @@ exit 0
   const cli = (args, env = {}, keep = false) => {
     if (!keep) forget();
     writeFileSync(LOG, '');
-    const out = execFileSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { PATH: `${BIN}:${process.env.PATH}`, GH_REPO: 'acme/x', OWNER: 'owner1', GITHUB_OUTPUT: join(T, 'out'), ...env } });
+    const out = execFileSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { PATH: `${BIN}:${process.env.PATH}`, GH_REPO: 'acme/x', OWNER: 'owner1', RETRY_WAIT_MS: '0', GITHUB_OUTPUT: join(T, 'out'), ...env } });
     return { out, gh: readFileSync(LOG, 'utf8').trim().split('\n') };
   };
   put('runs-tests.yml.json', [{ databaseId: 1, conclusion: 'success', event: 'push', url: 'u1', headSha: 'aaaaaaa', createdAt: live(1) }]);
@@ -294,6 +296,59 @@ exit 0
   const red12 = cli(['nightly-due', '--head', 'eeeeeee']);
   t('DS-1308 AC2 nightly-due: past a replaced run, a red run tested main\'s head, skip', red12.out.trim(), 'due=false');
   t('DS-1308 nightly-due: reads jobs only until the run that tested a commit', red12.gh.filter((l) => l.startsWith('run view')).join(' | '), 'run view 13 --json jobs | run view 12 --json jobs');
+
+  // A 5xx on a read is retried, a 4xx is not, and a later alarm run records the failure an earlier one missed.
+  const flaky = (id, code, limit) => { writeFileSync(join(T, `flaky-${id}`), '0'); writeFileSync(join(T, `flaky-${id}.limit`), String(limit)); writeFileSync(join(T, `flaky-${id}.code`), code); };
+  const fail = { databaseId: 31, conclusion: 'failure', event: 'push', url: 'u31', headSha: '3131313', createdAt: live(1) };
+  put('runs-tests.yml.json', [fail]);
+  put('runs-nightly-macos.yml.json', [{ databaseId: 3, conclusion: 'success', event: 'push', url: 'u3', headSha: 'ddddddd', createdAt: live(1) }]);
+  put('jobs-3.json', { jobs: [{ name: PLAN_JOB, conclusion: 'success' }, { name: 'macOS shard 1/4', conclusion: 'success' }] });
+  put('issues.json', [{ number: 9, body: 'opened', created_at: live(5) }]);
+  const trig = { RUN_ID: '31', RUN_NAME: 'tests', RUN_EVENT: 'push', RUN_URL: 'u31', RUN_SHA: '3131313', RUN_CONCLUSION: 'failure', RUN_CREATED: live(1) };
+  const views = () => readFileSync(LOG, 'utf8').split('\n').filter((l) => l === 'run view 3 --json jobs').length;
+  const raw = (extra) => spawnSync(process.execPath, [SCRIPT, 'alarm'], { encoding: 'utf8', env: { PATH: `${BIN}:${process.env.PATH}`, GH_REPO: 'acme/x', OWNER: 'owner1', RETRY_WAIT_MS: '0', ...extra } });
+  flaky(3, '502', 1);
+  const r1 = cli(['alarm'], trig);
+  t('DS-1385 AC1 a 502 on a jobs read, then success: the failure is recorded, the step passes', [views(), r1.gh.some((l) => /^issue comment 9 --body \*\*tests\*\* finished \*\*failure\*\* on main at 3131313: u31/.test(l))].join(), '2,true');
+  flaky(3, '502', 99);
+  writeFileSync(LOG, '');
+  const r2 = raw(trig);
+  t('DS-1385 AC2 every attempt 502: 4 attempts, then non-zero naming the read', [views(), r2.status, /gh run view 3 --json jobs failed after 4 attempts/.test(r2.stderr)].join(), '4,1,true');
+  flaky(3, '404', 99);
+  writeFileSync(LOG, '');
+  const r3 = raw(trig);
+  t('DS-1385 AC4 a 404 is not retried', [views(), r3.status].join(), '1,1');
+  rmSync(join(T, 'flaky-3'));
+  // The earlier alarm run for run 31 died: the next one (run 32 passed) finds 31 named nowhere on the issue.
+  put('runs-tests.yml.json', [{ databaseId: 32, conclusion: 'success', event: 'push', url: 'u32', headSha: '3232323', createdAt: live(0.5) }, fail]);
+  const late = /^issue comment 9 --body \*\*tests\*\* finished \*\*failure\*\* on main at 3131313: u31\n\nRecorded late/m;
+  t('DS-1385 AC3 a later alarm run records the failed run an earlier one missed', cli(['alarm'], { RUN_ID: '32', RUN_NAME: 'tests', RUN_EVENT: 'push', RUN_URL: 'u32', RUN_SHA: '3232323', RUN_CONCLUSION: 'success', RUN_CREATED: live(0.5) }).gh.join('\n').match(late) !== null, true);
+  t('DS-1385 AC3 the daily check records it too', cli(['alarm']).gh.join('\n').match(late) !== null, true);
+  writeFileSync(join(T, 'comments.txt'), 'tests failed: u31\n');
+  const commented = cli(['alarm']);
+  t('DS-1385 AC3 a run a comment already names is not recorded again', commented.gh.some((l) => /Recorded late/.test(l)), false);
+  t('DS-1385 AC3 every page of the issue\'s comments is read', commented.gh.some((l) => /^api repos\/\{owner\}\/\{repo\}\/issues\/9\/comments\?per_page=100 --paginate/.test(l)), true);
+  rmSync(join(T, 'comments.txt'));
+  // A run that failed after the one the issue names but before the issue opened (two pushes overlapped) is recorded too.
+  put('runs-tests.yml.json', [{ databaseId: 32, conclusion: 'success', event: 'push', url: 'u32', headSha: '3232323', createdAt: live(0.5) }, fail, { databaseId: 30, conclusion: 'success', event: 'push', url: 'u30', headSha: '3030303', createdAt: live(2) }]);
+  put('issues.json', [{ number: 9, body: 'opened: u30', created_at: live(0.8) }]);
+  t('DS-1385 AC3 a run that failed after the run the issue names but before it opened is recorded', cli(['alarm']).gh.join('\n').match(late) !== null, true);
+  // A comment that cannot be posted fails the alarm before the trigger's comment, which would name a newer run and hide this one.
+  put('runs-tests.yml.json', [fail, { databaseId: 29, conclusion: 'failure', event: 'push', url: 'u29', headSha: '2929292', createdAt: live(1.5) }, { databaseId: 28, conclusion: 'success', event: 'push', url: 'u28', headSha: '2828282', createdAt: live(3) }]);
+  put('issues.json', [{ number: 9, body: 'opened: u28', created_at: live(5) }]);
+  writeFileSync(join(T, 'comment-fails'), '');
+  writeFileSync(LOG, '');
+  const unposted = raw(trig);
+  rmSync(join(T, 'comment-fails'));
+  t('DS-1385 AC3 a comment that fails to post fails the alarm and leaves the trigger\'s comment for the next run', [unposted.status, /^issue comment 9 --body \*\*tests\*\* finished \*\*failure\*\* on main at 3131313: u31\n(?!\nRecorded)/m.test(readFileSync(LOG, 'utf8'))].join(), '1,false');
+  put('issues.json', [{ number: 9, body: 'opened: u28', created_at: live(5) }]);
+  const again = cli(['alarm'], trig).gh.join('\n');
+  t('DS-1385 AC3 the next alarm run then records both', [again.includes(': u29\n\nRecorded late'), again.includes('on main at 3131313: u31\n\nRed now')].join(), 'true,true');
+  put('runs-tests.yml.json', [fail, { databaseId: 30, conclusion: 'failure', event: 'push', url: 'u30', headSha: '3030303', createdAt: live(9) }]);
+  put('issues.json', [{ number: 9, body: 'opened: u31', created_at: live(5) }]);
+  t('DS-1385 AC3 a run older than the one the issue names is not recorded', cli(['alarm']).gh.some((l) => /Recorded late/.test(l)), false);
+  put('issues.json', []);
+  put('runs-tests.yml.json', [{ databaseId: 1, conclusion: 'success', event: 'push', url: 'u1', headSha: 'aaaaaaa', createdAt: live(1) }]);
 
   // The record job's issues, from a push run's shard results: no ci-slow issue open, a ci-flaky one is.
   const RES = join(T, 'results'); mkdirSync(RES);

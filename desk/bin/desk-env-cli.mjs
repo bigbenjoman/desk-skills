@@ -140,8 +140,9 @@
 //                                             why it could not be read (PERMREAD); exit 1 if any
 //   node desk-env.mjs add-row <section> <§3 key | "row name"> <value> [<value>…] [--note "<text>"]
 //                                             add one row drift names MISSING, from the template, with that
-//                                             value (a list row: one span per value); prints ADDED, and a
-//                                             §3 row's perm read back
+//                                             value (a list row: one span per value), and the row's
+//                                             template subsection or section where the config lacks it; prints
+//                                             ADDED, and a §3 row's perm read back
 //   node desk-env.mjs machine detect         print this computer's hardware, and what changed since the profile
 //   node desk-env.mjs machine propose         print the sizes the rules propose, with the arithmetic
 //   node desk-env.mjs machine write [--drop-override <key>]...
@@ -242,7 +243,7 @@ import {
   configRepoRoot, configRows, configValue, configValues, configuredRepos, costsPath, credsDir, currentRepo, defaultBranch, deskConfigRoot,
   driftLines, driftValues, fallbackAt, finderModel, forcedIn, forcedLine, getJson, ghRepoSettings, git, gitAuthor, githubGrantDrift,
   harmRecord, harmSample, harmStep, harmThresholds, heavyProcesses, leverOn, leverStates, leverValue, levers, leversFrozen, lightLockSlots,
-  lockFor, logEveryRepo, logRowChange, machineProfile, machineProfilePath, machineValue, machineWhy, memStatusLine, mergeGrant, parseConfig,
+  lockDir, lockFor, logEveryRepo, logRowChange, machineProfile, machineProfilePath, machineValue, machineWhy, memStatusLine, mergeGrant, parseConfig,
   parseConfigFile, permission, permissionOrUnset, pinConfig, portClashes, portInUse, positiveInt, previewSlotArgs, proposePort, psRows,
   readHarmRecord, readStops, reclaimLogFile, reclaimSettings, releaseChannel, repoBudgetDrift, repoCheckouts, repoPortClaims, repoRoot, repoSlug,
   repoSubscriptions, requiredFields, reviewRows, rowItems, rowValue, rssGiB, runBin, sentryConfig, sentryCurlConfig, sessionDefaultMode,
@@ -592,7 +593,7 @@ try {
       }
       const r = spawnSync('curl', ['-sS', '--fail-with-body', '-K', '-', `https://sentry.io/api/0/${rest[1]}`],
         { input: sentryCurlConfig(s), stdio: ['pipe', 'inherit', 'inherit'] });
-      if (r.error) { console.error(`desk-env sentry api: could not run curl: ${r.error.code ?? r.error.message}`); process.exit(1); }
+      if (r.error) { console.error(`desk-env sentry api: could not run curl: ${/** @type {NodeJS.ErrnoException} */ (r.error).code ?? r.error.message}`); process.exit(1); }
       process.exit(r.status ?? 1);
       break;
     }
@@ -980,7 +981,9 @@ try {
       if (sub === 'detect') {
         for (const k of M.HARDWARE_KEYS) console.log(`${k.padEnd(18)} ${hw[k]}`);
         if (!profile) { console.log(`\nno profile at ${path}: desk-env machine propose shows the sizes it would write`); break; }
-        const problems = M.profileProblems(profile);
+        let olderWaiters = [];
+        try { olderWaiters = (await import('./leases.mjs')).olderWaiters({ dir: lockDir(), psRows }); } catch { /* unread: none named */ }
+        const problems = M.profileProblems(profile, { olderWaiters });
         if (problems.length) console.log(`\nrows in ${path} it cannot read (desk-env machine set <key>=<value> rewrites one):`);
         for (const p of problems) console.log(`  ${p}`);
         // Listed before the no-sizes stop: `machine set` can start a profile holding only an override.
@@ -1209,7 +1212,7 @@ try {
       break;
     }
     case 'lease':
-      process.exit((await import('./leases.mjs')).leaseCli(args, { env: { machineValue, testLockSlots, lightLockSlots, psRows } }));
+      process.exit((await import('./leases.mjs')).leaseCli(args, { env: { machineValue, testLockSlots, lightLockSlots, psRows, lockDir } }));
     case 'preview-slot': {
       // preview-slot [--wait <seconds>] <label>: take the preview-build slot before a push, waiting
       // for the build in flight (default PREVIEW_WAIT_S). Exit 0 taken or nothing to take, 3 refused, 75

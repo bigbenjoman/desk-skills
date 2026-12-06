@@ -52,8 +52,18 @@ export const snapshotBackoffMs = (n) => Math.min(2 ** Math.max(1, n) * 60 * 1000
 // A snapshot failing this long in a row is named in status and raised as a health item.
 const SNAPSHOT_FAILING_TELL_MS = 30 * 60 * 1000;
 
+// Whether the machine profile has the GitHub mirror on: its row github-mirror.
+export const MIRROR_BEHAVIOUR = 'github-mirror';
+export const mirrorOn = () => E.machineBehaviour(MIRROR_BEHAVIOUR).value === 'on';
+
 export const mirrorRoot = (env = process.env) => env.DESK_MIRROR_DIR || join(E.deskHome(), 'state', 'github');
 export const repoDir = (slug, root = mirrorRoot()) => join(root, slug);
+// A slug, from a slug or owner/name: the configured repo's, else owner__name.
+export function slugOf(repo) {
+  const s = String(repo);
+  if (!s.includes('/')) return s;
+  try { return E.configuredRepos().find((r) => r.ghRepo === s)?.slug ?? s.replace('/', '__'); } catch { return s.replace('/', '__'); }
+}
 
 const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 export const readMirror = (root = mirrorRoot()) => readJson(join(root, 'mirror.json'));

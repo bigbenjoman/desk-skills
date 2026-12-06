@@ -5,7 +5,11 @@
 //                                            in the repo's lever log, and one line in its decision log
 //                                            with the same id. A lever with more than two arms takes
 //                                            one of its values or trial, never off
-//   levers decide <repo> <a+b> off|trial     Ben's call on the repo's ended pair trial of a with b:
+//   levers decide <repo> <lever> trial --share <s>
+//                                            as trial, for a quality-risk lever, starting the new trial at
+//                                            share <s> of the ramp (0.25 or 50%, say) rather than its first:
+//                                            one `ramp` event, actor ben, for the new trial id
+//   levers decide <repo> <a+b> off|trial    Ben's call on the repo's ended pair trial of a with b:
 //                                            trial tests it again under a new trial id, off leaves it
 //                                            ended; one `pair` event, actor ben, and one decision line
 //   levers undo <repo> <lever>               reverses the lever's latest change there: desk's adopt is
@@ -28,7 +32,7 @@ import { batchPaths, configuredRepos, deskConfigRoot, leverRow, repoConfigValues
 import { auditP0Replay } from './levers-audit.mjs';
 import { KEPT_STATES, PAIR_CHOICES, REGISTRY, decideChoices, isValued } from './lever-registry.mjs';
 import { appendChecked, isStateChange, read, spendsNeedsYou, stampAfter as stamp } from './lever-log.mjs';
-import { isPairKey, leverStatesIn, pairKey, pairTrial } from './levers-auto.mjs';
+import { exposureOf, isPairKey, leverStatesIn, pairKey, pairTrial, trialId } from './levers-auto.mjs';
 import { CATEGORY, VALUES, choicesOf, recordLeverDecision } from './lever-changes.mjs';
 import { appendDecisions } from './decisions.mjs';
 import { readDecisions } from './digest.mjs';
@@ -115,15 +119,40 @@ function logDecision(state, entry) {
   }
 }
 
+const pct = (v) => `${Math.round(v * 100)}%`;
+
+// The share a `--share` value names: a fraction (0.5) or a percentage (50%). -> a number, or NaN.
+export function parseShare(text) {
+  const s = String(text ?? '').trim();
+  if (!/^\d+(\.\d+)?%?$/.test(s)) return NaN;
+  return s.endsWith('%') ? Number(s.slice(0, -1)) / 100 : Number(s);
+}
+
+// Refuses a `share` levers decide cannot start `lever`'s trial at: one with no ramp (a low-risk lever),
+// a choice other than trial, or a share that is not one of the ramp's steps.
+function checkShare(lever, choice, share, registry) {
+  if (share == null) return;
+  const steps = registry[lever].ramp?.ramp;
+  if (!Array.isArray(steps)) refuse(`levers decide: --share is for a quality-risk lever, whose trial ramps its share; ${lever} is drawn on for a fixed share`);
+  if (choice !== 'trial') refuse(`levers decide: --share sets the share a trial starts at, so it goes with trial, not "${choice}"`);
+  if (!steps.includes(share)) refuse(`levers decide: ${lever}'s trial ramps through ${steps.map(pct).join(', ')}, so --share is one of those, not ${Number.isFinite(share) ? pct(share) : 'that'}`);
+}
+
 // Ben's call on `lever` in `repo`: `off` or `trial`, or one of a valued lever's values. A pair's key
-// (`a+b`) in place of a lever is his call on its ended pair trial (decidePair). -> { event, entry, repo, text }
-export function decide({ repo, lever, choice, configRoot = deskConfigRoot(), now = new Date(), registry = REGISTRY }) {
-  if (isPairKey(lever)) return decidePair({ repo, key: lever, choice, configRoot, now, registry });
+// (`a+b`) in place of a lever is his call on its ended pair trial (decidePair). With `share`, a
+// quality-risk lever's new trial starts at that step of its ramp: one `ramp` event for the trial id the
+// override begins, which exposureOf reads as the trial's share. -> { event, ramp, entry, repo, text }
+export function decide({ repo, lever, choice, share = null, configRoot = deskConfigRoot(), now = new Date(), registry = REGISTRY }) {
+  if (isPairKey(lever)) {
+    if (share != null) refuse('levers decide: --share is for one lever\'s trial, not a pair\'s');
+    return decidePair({ repo, key: lever, choice, configRoot, now, registry });
+  }
   const r = resolveRepo(repo, configRoot);
   checkLever(lever, registry);
   const choices = decideChoices(lever, registry);
   if (!choices.includes(choice)) refuse(`levers decide: the choice ${isValued(registry[lever]) ? `for ${lever}, which has more than two arms, is one of its values or trial (${choices.join(', ')})` : `is ${choices.join(' or ')}`}, not "${choice}"`);
   if (choice === 'trial' && !registry[lever].trialled) refuse(`levers decide: ${lever} is not trialled; name it in the repo's Phase 0 levers row to turn it on`);
+  checkShare(lever, choice, share, registry);
   checkRow(r, lever, configRoot);
   const state = batchPaths(r.slug).state;
   let pending = null;
@@ -141,16 +170,39 @@ export function decide({ repo, lever, choice, configRoot = deskConfigRoot(), now
     };
   }, registry);
   const event = written ?? pending;
+  // The share goes in before the decision line, so a run stopped between the two is finished by the
+  // same command: the override is found pending, and a ramp already written for its trial is not repeated.
+  const ramp = share == null ? null : startShare({ r, lever, share, override: event, now, registry });
   const entry = {
-    id: event.decision_id, at: event.at, repo: r.ghRepo, ticket: null, question: `Is ${lever} ${choice} in ${r.name}?`,
+    id: event.decision_id, at: event.at, repo: r.ghRepo, ticket: null, question: `Is ${lever} ${choice}${share == null ? '' : ` at ${pct(share)}`} in ${r.name}?`,
     options: [choice, ...choices.filter((c) => c !== choice)], chose: choice, category: CATEGORY, pr: null, source: 'levers', run: null,
-    by: BY_HAND, slug: r.slug, lever,
+    by: BY_HAND, slug: r.slug, lever, ...(share == null ? {} : { share }),
   };
   logDecision(state, entry);
   return {
-    event, entry, repo: r,
-    text: `levers decide: override recorded in ${r.name}/levers.jsonl (${lever} → ${choice}, actor ${BY_HAND}, decision ${event.decision_id}) · decision logged in decisions.jsonl`,
+    event, ramp, entry, repo: r,
+    text: `levers decide: override recorded in ${r.name}/levers.jsonl (${lever} → ${choice}${share == null ? '' : ` at ${pct(share)} of tickets`}, actor ${BY_HAND}, decision ${event.decision_id}) · decision logged in decisions.jsonl`,
   };
+}
+
+// Writes the `ramp` event that starts the trial `override` began at `share`: its trial id is the one
+// admission draws under (levers-auto.mjs trialId over the lever's state), so it must still be that
+// trial. -> the ramp event, written now or by an earlier run of the same command.
+function startShare({ r, lever, share, override, now, registry }) {
+  let found = null;
+  const written = appendFrom(r.slug, (events) => {
+    const s = leverStatesIn(events, registry)[lever];
+    if (s.state !== 'trial' || s.id !== override.id) return { why: `${lever}'s trial in ${r.name} changed before its share was set (it is ${s.state} now), so no share was written: decide it again` };
+    const id = trialId(r.slug, lever, s);
+    found = events.find((e) => e.kind === 'ramp' && e.lever === lever && e.trial_id === id && e.to === share) ?? null;
+    if (found) return null;
+    const from = exposureOf(events, { key: lever, id }, registry[lever].ramp, undefined, registry).share;
+    return {
+      kind: 'ramp', lever, actor: BY_HAND, reason_code: 'ben_override', at: stamp(events, now), from, to: share, trial_id: id,
+      decision_id: override.decision_id, reason: `trial started at ${pct(share)} of ${r.name}'s tickets by hand with levers decide`,
+    };
+  }, registry);
+  return written ?? found;
 }
 
 // Ben's call on the repo's ended pair trial `key` (levers-auto.mjs pairKey): `trial` tests it again, one
@@ -316,17 +368,26 @@ export function undo({ repo, lever, configRoot = deskConfigRoot(), now = new Dat
   return { event, entry, relisted: items, replayed, repo: r, text };
 }
 
-const USAGE = 'usage: levers decide <repo> <lever> off|trial|<value> · levers undo <repo> <lever>';
+const USAGE = 'usage: levers decide <repo> <lever> off|trial|<value> [--share <s>] · levers undo <repo> <lever>';
+
+// `--share <s>` or `--share=<s>` from the arguments after the choice. -> { share, ok }
+function shareArg(extra) {
+  if (!extra.length) return { share: null, ok: true };
+  if (extra.length === 1 && extra[0].startsWith('--share=')) return { share: parseShare(extra[0].slice(8)), ok: true };
+  if (extra.length === 2 && extra[0] === '--share') return { share: parseShare(extra[1]), ok: true };
+  return { share: null, ok: false };
+}
 
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 })();
 if (isMain) {
   const [cmd, repo, lever, choice, ...extra] = process.argv.slice(2);
-  const ok = !extra.length && repo && lever && ((cmd === 'decide' && choice) || (cmd === 'undo' && choice == null));
+  const { share, ok: shareOk } = cmd === 'decide' ? shareArg(extra) : { share: null, ok: !extra.length };
+  const ok = shareOk && repo && lever && ((cmd === 'decide' && choice) || (cmd === 'undo' && choice == null));
   if (!ok) { console.error(USAGE); process.exit(2); }
   try {
-    const r = cmd === 'decide' ? decide({ repo, lever, choice }) : undo({ repo, lever });
+    const r = cmd === 'decide' ? decide({ repo, lever, choice, share }) : undo({ repo, lever });
     console.log(r.text);
   } catch (e) {
     console.error(e.message);

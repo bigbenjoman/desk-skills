@@ -192,6 +192,12 @@ export DESK_CONFIG="$T/config.md"
 plan KAN-61 KAN-62 KAN-63
 check "DS-1031 AC5: Overlap holds start holds the starts as before, with no merge-order hold" \
   '[ "$(qg KAN-63 .held_by)" = "KAN-61|KAN-62" ] && [ "$(jq -r "[.tickets[].merge_order] | unique | join(\",\")" "$DESK_QUEUE")" = "" ] && ! printf "%s" "$out" | grep -q "MERGE-ORDER" && printf "%s\n" "$out" | grep -q "must run sequentially"'
+check "DS-1161: a start hold for a shared file alone is named in overlap_held, which a parked holder's file-claim release may lift" \
+  '[ "$(qg KAN-63 .overlap_held)" = "KAN-61|KAN-62" ] && [ "$(qg KAN-61 .overlap_held)" = null ]'
+rec KAN-95 surface src/s95 "$(nb KAN-96)"; rec KAN-96 relocate src/s95
+plan KAN-95 KAN-96
+check "DS-1161: a start hold a Jira link also makes is not in overlap_held, so no file-claim release lifts it" \
+  '[ "$(qg KAN-95 .held_by)" = KAN-96 ] && [ "$(qg KAN-95 .overlap_held)" = null ]'
 
 # ---- issue-1771 AC2: seeding parks a ticket triage found mostly covered, as /desk-admit refuses it ------
 # cov <KEY> <covered> <total>: the record gains one existing_coverage finding on apps/vera/e2e.
