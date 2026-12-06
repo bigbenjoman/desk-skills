@@ -555,10 +555,12 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
       for (const s of g.sessions) lines.push(`- \`${s.ticket}\`: being worked in session ${s.session}`);
       lines.push('');
     }
-    if (g.decisions.length) {
-      lines.push('### Decisions taken', '');
-      for (const d of g.decisions) {
-        lines.push(`- [ ] \`${d.ticket}\` ${d.category}: ${d.question} Chose **${d.chose}** (options: ${d.options.join(' · ')})${d.pr ? ` [PR](${d.pr})` : ''} · id \`${d.id}\``);
+    // A reconcile settle (pass/reconcile.mjs) is listed apart, with the rule that fired.
+    for (const [heading, listed] of [['Decisions taken', g.decisions.filter((d) => d.source !== 'reconcile')], ['Taken for you', g.decisions.filter((d) => d.source === 'reconcile')]]) {
+      if (!listed.length) continue;
+      lines.push(`### ${heading}`, '');
+      for (const d of listed) {
+        lines.push(`- [ ] \`${d.ticket}\` ${d.rule ? `rule \`${d.rule}\`, ` : ''}${d.category}: ${d.question} Chose **${d.chose}** (options: ${d.options.join(' · ')})${d.pr ? ` [PR](${d.pr})` : ''} · id \`${d.id}\``);
         lines.push(`  override: \`node ${cmd} override ${g.slug} ${d.id} "<choice>"\``);
       }
       lines.push('');

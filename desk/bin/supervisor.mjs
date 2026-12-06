@@ -105,6 +105,7 @@ import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
+import { effectiveMode } from './ask-gate.mjs';
 import { psRows } from './ps-rows.mjs';
 import { ghCallPath } from './gh-calls.mjs';
 import { startTimes } from './leases.mjs';
@@ -625,7 +626,8 @@ function intervalRound(named) {
   if (!named) enterBatch(null);
   // What pushes admitted since the last tick goes in this tick's report with intake's own lines. Push
   // leaves them in the state folder it ran in, which a tick pinned to a batch shares with it.
-  const intake = [...takePushed(E.stateDir()), ...runIntake()];
+  // Phase gates before intake, so a ticket a gate labels this tick is admitted in the same tick.
+  const intake = [...takePushed(E.stateDir()), ...(named ? [] : runGates()), ...runIntake()];
   intake.push(...expeditedHanded(E.stateDir()));
   templateCheck(batches[0].state);
   spendCheck(batches[0].state);
@@ -1037,6 +1039,16 @@ function runIntake() {
   const r =spawnSync(process.execPath, [join(HERE, 'intake.mjs'), 'run', '--json'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: INTAKE_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
   try { return JSON.parse(String(r.stdout ?? '').trim()).lines ?? []; } catch {
     return [`intake: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`];
+  }
+}
+
+// Phase gates (phase-gate.mjs step), under config §3b gate-advance: the lines for the report. It reads
+// only files until a gate is decided, when it reads and labels the admit list's tickets in Jira.
+const GATES_TIMEOUT_MS = 15 * 60 * 1000;
+function runGates() {
+  const r = spawnSync(process.execPath, [join(HERE, 'phase-gate.mjs'), 'step', '--json'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: GATES_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 });
+  try { return JSON.parse(String(r.stdout ?? '').trim()).lines ?? []; } catch {
+    return [`gates: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`];
   }
 }
 
@@ -1456,7 +1468,7 @@ function baseHead(q, v) {
 // the rest that is neither handed on and unanswered nor waiting on a decider already running.
 function decide(state, s, v, q, now = new Date()) {
   if (v.status === 'error') return [];
-  const items = deciderItems(v, q, state, { baseSha: baseHead(q, v) });
+  const items = deciderItems(v, q, state, { baseSha: baseHead(q, v), askGate: effectiveMode(state, E.configValue('ask-gate')).mode });
   const { back } = pruneHanded(state, items, now);
   const lines = back.length ? [`decider: listed again within 24 h of leaving the digest, so not handed on again: ${back.map((e) => `${e.ticket} (repeat ${e.repeats})`).join(', ')}`] : [];
   // What the last session settled, checked against this pass only.

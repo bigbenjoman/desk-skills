@@ -53,9 +53,12 @@ import { tryLabel } from './fix-tries.mjs';
 // A claimed ticket is released only by the claims loop, once its session is idle and its worktree
 // clean, so a condition that holds never hands it to a worker under a live session. A ticket left in a
 // finished feature batch is the person's to move, whatever its earlier park waited on.
-const clearable = (t) => {
+// A park the ask gate asks the person on (park.gate, ask-gate.mjs routeOf) is theirs, whatever its
+// condition: never requeued off it until they answer (settleClear's answered park).
+const clearable = (t, s) => {
   const c = t.park?.clears_when;
-  return !(t.state !== 'parked' || isHeld(t) || spinePark(t) || leftPark(t) || t.park?.claim?.session || !recorded(c) || passRuns(c.kind));
+  return !(t.state !== 'parked' || isHeld(t) || spinePark(t) || leftPark(t) || t.park?.claim?.session || !recorded(c) || passRuns(c.kind)
+    || (t.park?.gate?.asked && !s.answered?.has(t.key)));
 };
 // "base contains <branch>" is checked after the base sync, so the pass that syncs the base also
 // requeues what waited on it ("parks waiting on the base").
@@ -82,7 +85,7 @@ export function decideLapsedRestates(s) {
 // other than a not-now).
 export function* decideClears(s) {
   for (const t of Object.values(s.tickets)) {
-    if (clearable(t) && (t.park.clears_when.kind === BASE_CONTAINS) === s.onBase) yield* settleClear(t, s);
+    if (clearable(t, s) && (t.park.clears_when.kind === BASE_CONTAINS) === s.onBase) yield* settleClear(t, s);
     else if (!s.onBase && foreignOf(t)) yield* settleForeign(t, foreignOf(t), s);
   }
 }
@@ -444,6 +447,15 @@ export function* decideOutsideBlockers(s) {
 // disk, so it is asked once per pass; the GitHub read it makes for an archived batch whose merge
 // nothing recorded keeps its answer in that archive (pass.mjs epicMerged) and so has its own interval.
 //
+// Whether a blocker in no batch has landed, from its triage record `b` and blockerTruth `truth`: one Done
+// in Jira once its code is on the base, any other once a PR naming it is on the base and none is open.
+// An epic not Done lands only through its epic PR, never this.
+export const outsideLanded = (b, truth) => {
+  if (!b || closedUnlanded(b)) return false;
+  if (b.category === 'done') return truth?.landed === true;
+  return !isEpic({ name: b.type }) && truth?.onBase === true && !truth.open?.length;
+};
+
 // The snapshot: tickets, epic, triage (as for person-step holds), defaultBranch (the batch's base),
 // repoDefault (the repo's default branch), now (in ms), dry.
 export function* decideOutsideHolds(s) {
@@ -492,7 +504,7 @@ export function* decideOutsideHolds(s) {
       if (!done.has(p) && isEpic({ name: linked(p).type })) continue;
       const truth = yield* ask('landed', p);
       // Not Done in Jira: git alone lifts it, once a PR naming it is on the base and none is still open.
-      if (!done.has(p)) { if (truth?.onBase === true && !truth.open?.length) mergedNow.push(p); continue; }
+      if (!done.has(p)) { if (outsideLanded(linked(p), truth)) mergedNow.push(p); continue; }
       const isLanded = truth === undefined ? undefined : truth?.landed ?? null;
       if (isLanded === true) { landedNow.push(p); continue; }
       // A read that failed, or one not asked because this ticket's were read within the interval,

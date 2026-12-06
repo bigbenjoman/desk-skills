@@ -177,13 +177,17 @@ put off, and one past its deadline is asked again, said once in the pass's `WAIT
   its words (`ask-gate.mjs`, §3b "Ask gate"):
   `AUTOPILOT_PARK_CAPABILITY: <capability>`, one of `money`, `legal`, `production`, `customer-copy`,
   `user-fact`, `production-migration`, `deploy`, `third-party-registration` (an IAM role, an OAuth
-  client, a webhook, an API key), `sign-off` or `user-credential`, or `none` where the step needs
+  client, a webhook, an API key), `sign-off`, `user-credential` or `ac-change` (every option breaks
+  an acceptance criterion as worded), or `none` where the step needs
   none of them; `AUTOPILOT_PARK_USD: <dollars>` for a paid call, its estimate in USD; and
   `AUTOPILOT_PARK_GATE: ben` or `desk`, your own reading of whether it is the person's. A capability
   in the list, or a paid call over the repo's per-call limit in `desk/bin/desk-spend.mjs`'s spend row or past what is left this
   month of its monthly budget (the ledger's spend), makes the park the person's; one with none of these lines is
   read from its words. At `shadow` the pass only logs both readings, one line per park in
-  `ask-gate.jsonl` in the state directory, and routes the park as before.
+  `ask-gate.jsonl` in the state directory, and routes the park as before. At `on` words alone
+  never make a park the person's: a §4 Host actions handler it names is asked as its capability
+  says, and a capability above makes it asked. A production deploy, a production migration, a spend
+  over a budget or a purchase is asked at every value.
 - **You and interactive sessions** check before asking, and record a "not now" the user gives in
   the conversation (an answer through `answer.mjs` or the digest is recorded for you):
 

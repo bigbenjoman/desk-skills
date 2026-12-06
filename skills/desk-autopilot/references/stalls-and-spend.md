@@ -58,6 +58,15 @@ is neither parked nor requeued. Hung again at the same head, it is not restarted
 to the person, naming the restart. Each step is in `stall-restart.jsonl`: read a week of shadow lines
 against their session logs before setting `on`.
 
+**Waits code can settle are settled by code** (`pass.mjs`, config §3b "Reconcile typed
+waits", unset `off`, and one row per rule). Straight after the clears-when checks, each pass records
+done a waiting ticket that is Done in Jira with its own PR merged, drops a step of the person's marked
+Done and clears its not-now, releases a hold whose blockers are all on the base, types an unreadable
+clears-when naming one other ticket as `ticket <KEY> done` (one naming several is said once and left),
+and retries a failed ticket on a timer or changed evidence, at most twice per ticket, failure class
+and head, putting the third failure to the person. Each settle is in `reconcile.jsonl` and the digest's
+Taken for you; at `shadow` the pass changes nothing and says each would-do once.
+
 **Every ask is recorded step by step where the ledger lever is on** (`ask-ledger.mjs`). An ask is a
 park handed to the person or the decider, keyed `<KEY>:<park.since>`. The ticket ledger records it
 raised, presented (by push, the check-in digest or the decider), answered (by the person, with the
