@@ -31,9 +31,9 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PREFIX, promotedAt, ticketFinished } from './batch-state.mjs';
+import { readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PREFIX, promotedAt, ticketFinished, epicBatch, prStatusOf } from './batch-state.mjs';
 import { blockersOf } from './queue-states.mjs';
-import { listBatches, onlyKeptTriage, finished, prState, prMergedAt, lastPromotion, lastPromotionRecorded, orchestratorHolder, supervisorHolder, batchEnv } from './batches.mjs';
+import { listBatches, onlyKeptTriage, finished, prState, prMergedAt, lastPromotion, lastPromotionRecorded, recordFirst, orchestratorHolder, supervisorHolder, batchEnv } from './batches.mjs';
 import { readHanded, handItems, dropHanded } from './decider.mjs';
 import { admissionRefusal, workflowsCache } from './gate.mjs';
 import { followOnPending, postMergeUnmade } from './harvest.mjs';
@@ -193,6 +193,9 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
   if (!b?.name) return none;
   let q;
   try { q = readQueue(b.queue); } catch { return none; /* the tick says the queue is unreadable */ }
+  // A PR the queue records as merged or closed is not read again (DS-1395): an idle batch's tick
+  // otherwise read every PR of it on each tick.
+  ({ state, mergedAt } = recordFirst(q, { state, mergedAt }));
   const p = q.promotion?.pr;
   const ps = p != null ? state(p) : null;
   const rows = Object.values(q.tickets ?? {});
@@ -203,8 +206,13 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
   // A merged promotion ends the batch only when it was the last slice, as pass/promotion-pr.mjs nextPromotion
   // decides; an earlier merged slice is followed by the next one. It is decided here too, since no
   // pass runs for a batch that went idle before its last promotion merged.
+  // Recorded as the last: a pass recorded it so, or it is an epic batch's one epic PR, recorded merged.
+  // Then a ticket finished with nothing merged (no PR of its own, or its PR recorded closed) has
+  // nothing left to promote, and does not keep the batch (DS-1395).
+  const recordedLast = lastPromotionRecorded(q) || (epicBatch(q) && !!q.promotion?.merged_at);
+  const unmerged = (t) => t.state === 'done' && !t.merged_at && (t.result?.pr == null ? !t.done_by : prStatusOf(t)?.state === 'CLOSED');
   const last = ps === 'MERGED' && (lastPromotion(q.tickets, mergedAt(p))
-    || (lastPromotionRecorded(q) && lastPromotion(Object.fromEntries(kept.map((t) => [t.key, t])), mergedAt(p))));
+    || (recordedLast && lastPromotion(Object.fromEntries(kept.filter((t) => !unmerged(t)).map((t) => [t.key, t])), mergedAt(p))));
   const shut = last || ps === 'CLOSED';
   // A batch with no promotion PR, or only an earlier merged slice, also ends once its base holds
   // nothing to promote (emptyBase). An unread promotion PR keeps it.

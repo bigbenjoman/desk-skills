@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { IDLE_RECHECK_MS, epicBatch, personStep, personStepPark, readQueue, ticketFinished, triageGate } from './batch-state.mjs';
+import { IDLE_RECHECK_MS, epicBatch, personStep, personStepPark, prStatusOf, readQueue, reworked, ticketFinished, triageGate } from './batch-state.mjs';
 import { archivedOf, everyTicket } from './queue-store.mjs';
 import { batchIdentity } from './stuck-time.mjs';
 
@@ -175,6 +175,33 @@ export function prState(n) {
 export const prOpen = (n) => !['MERGED', 'CLOSED'].includes(prState(n));
 // When PR `n` merged, or null.
 export const prMergedAt = (n) => prField(n, 'mergedAt') || null;
+// PR `n` as batch queue `q` records it, asking GitHub nothing: { state: 'MERGED' | 'CLOSED', mergedAt }
+// for its promotion PR recorded merged (promotion.merged, or an epic PR's promotion.merged_at) or a
+// ticket PR finished on record (batch-state.mjs ticketFinished), else null, and the caller reads it.
+// A PR the queue records as merged or closed is never read again (DS-1395).
+export function recordedPr(q, n) {
+  if (n == null) return null;
+  const same = (x) => x != null && String(x) === String(n);
+  const p = q?.promotion;
+  if (same(p?.pr)) {
+    const m = (p.merged ?? []).find((x) => same(x?.pr));
+    if (m) return { state: 'MERGED', mergedAt: m.merged_at ?? null };
+    return p.merged_at ? { state: 'MERGED', mergedAt: p.merged_at } : null;
+  }
+  for (const t of Object.values(q?.tickets ?? {})) {
+    if (!same(t.result?.pr)) continue;
+    const s = prStatusOf(t);
+    if (['MERGED', 'CLOSED'].includes(s?.state)) return { state: s.state, mergedAt: s.state === 'MERGED' ? (s.merged_at ?? t.merged_at ?? null) : null };
+    if (t.state === 'done' && t.merged_at && !reworked(t)) return { state: 'MERGED', mergedAt: t.merged_at };
+  }
+  return null;
+}
+// prState and prMergedAt that take batch `q`'s record first, and read GitHub only for a PR it does not
+// record as merged or closed. -> { state, mergedAt }
+export const recordFirst = (q, { state = prState, mergedAt = prMergedAt } = {}) => ({
+  state: (n) => recordedPr(q, n)?.state ?? state(n),
+  mergedAt: (n) => { const r = recordedPr(q, n); return r ? r.mergedAt ?? mergedAt(n) : mergedAt(n); },
+});
 
 // Whether epic `key`'s batch, `own` (a queue, or null) or the repo's batch named for it, recorded its epic
 // PR merged. The epic itself is never transitioned, so this is how a hold on an epic not Done in Jira lifts
@@ -225,7 +252,9 @@ export const lastPromotionRecorded = (q) => q?.promotion?.pr != null && (q.promo
 function promoted(q) {
   const p = q?.promotion?.pr;
   if (p == null) return false;
-  return lastPromotionRecorded(q) || (prState(p) === 'MERGED' && lastPromotion(q.tickets, prMergedAt(p)));
+  if (lastPromotionRecorded(q)) return true;
+  const read = recordFirst(q);
+  return read.state(p) === 'MERGED' && lastPromotion(q.tickets, read.mergedAt(p));
 }
 
 // The environment that points queue.mjs and triage.sh at named batch `b` (listBatches), whatever this
@@ -260,7 +289,8 @@ const finishedBy = (q, open) => {
   const any = rows.length > 0 || Object.keys(archivedOf(q)).length > 0;
   return !q.base && any && rows.every((t) => t.state === 'done') && !rows.some((t) => t.result?.pr != null && open(t));
 };
-export const finished = (q) => finishedBy(q, (t) => prOpen(t.result.pr));
+// A PR the queue records as merged or closed is not read (recordedPr).
+export const finished = (q) => finishedBy(q, (t) => !recordedPr(q, t.result.pr) && prOpen(t.result.pr));
 // finished as the queue records it, asking GitHub nothing, for a caller that runs on every refresh: a PR
 // the queue does not record as merged or closed counts as open.
 export const finishedOnRecord = (q) => finishedBy(q, (t) => !ticketFinished(t));
