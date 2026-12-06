@@ -1045,6 +1045,8 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'sentry-projects|4|Sentry projects', // DS-210
     'sentry-environment|4|Sentry environment', // DS-210
     'sentry-token-file|4|Sentry token file', // DS-210
+    ...['auto-reconcile|3b|Reconcile typed waits', 'reconcile-done-merged|3b|Reconcile: Done and merged', 'reconcile-person-step|3b|Reconcile: your finished steps',
+      'reconcile-landed-hold|3b|Reconcile: landed blockers', 'reconcile-typed-clears|3b|Reconcile: prose waits on one ticket', 'reconcile-retry|3b|Reconcile: retry failed tickets'], // DS-1106
     'dependabot-merge|4|Dependabot merge', // DS-1155
     'codex-risky-paths|3b|Codex risky paths',
     'promotion-cmd|4|Promotion command', // DS-1164
@@ -1054,6 +1056,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'smoke-tier|4|Smoke tier', // DS-1176
     'local-gate|4|Local gate attestation',
     'aws-watch-home|4|AWS fallback watch home',
+    'gate-advance|3b|Phase gate advance', // DS-1189
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run', // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
     'standing-merge', 'standing-undraft', 'standing-base-push', 'standing-ci-rerun', 'standing-upload', 'standing-prod-deploy', 'standing-prod-migration']; // DS-1158
@@ -1099,7 +1102,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['subagent-cap', 'no cap', 'lots', false], ['concurrency', '2 / 3', 'two', false], ['times', '08:00, 17:00', 'morning', false],
     ['yes-no', 'no', 'maybe', false], ['on-off', 'on', 'yes', false], ['tracker', 'none', 'linear', false],
     ['merge-method', 'rebase', 'squash-merge', false], ['suite-weight', 'heavy', 'medium', false], ['status-table', 'quiet', 'loud', false], ['queue-priority', 'strict', 'high', false],
-    ['placed-order', 'move-and-say', 'move', false], ['overlap-holds', 'start', 'starts', false], ['done-when', 'production', 'deploy', false], ['off-shadow-on', 'shadow', 'dry-run', false],
+    ['placed-order', 'move-and-say', 'move', false], ['overlap-holds', 'start', 'starts', false], ['done-when', 'production', 'deploy', false], ['off-shadow-on', 'shadow', 'dry-run', false], ['off-dry-on', 'dry', 'shadow', false], // DS-1189
     ['batches-run-by', 'session', 'cron', false], ['batch-priority', 'high', 'urgent', false], ['ai-attribution', 'allowed', 'sometimes', false], ['dependabot-merge', 'minor', 'major', false], ['regex', 'KAN-[0-9]+', 'KAN-[0-9', false],
     ['command', 'apps/api: uv run pytest', null], ['test-signin', 'apps/portal: dev@example.test', 'apps/portal: hunter2', false], ['signin-permissions', 'apps/portal: HELP_ARTICLES, ADMIN', 'apps/portal: help articles', false],['preview-db', 'delete: neonctl branches delete {db}', 'delete: x {name}', false], ['service-port', 'search: 8108', 'Typesense on port 8108', false],
     ['required-fields', 'Bug: customfield_1', 'customfield_1', false], ['field-defaults', 'customfield_1 = from parent', 'customfield_1', false], ['lever', 'codex, effort', 'turbo', false],
