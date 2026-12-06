@@ -35,8 +35,12 @@
 set -euo pipefail
 
 DESK_ENV_MJS="${DESK_ENV_MJS:-$HOME/.claude/desk/bin/desk-env.mjs}"
-# desk-env's command line, beside the module: every config read below runs it.
+# desk-env's command line, beside the module: every config read below runs it. A rollback
+# (install.sh --rollback, release-watch) can make current a release from before desk-env-cli.mjs,
+# without rewriting this copy in ~/.local/bin; desk-env.mjs is the command line there (and hands on
+# to desk-env-cli.mjs where both exist), so it runs that, as the desk-env PATH shim does.
 DESK_ENV_CLI="${DESK_ENV_CLI:-$(dirname "$DESK_ENV_MJS")/desk-env-cli.mjs}"
+[[ -r "$DESK_ENV_CLI" ]] || DESK_ENV_CLI="$DESK_ENV_MJS"
 
 # `owner/name` from any git remote URL. The FALLBACK for when desk-env.mjs is missing, and a port of
 # its ownerRepoFromUrl: any host (ssh aliases included), trailing slashes and .git dropped, and the

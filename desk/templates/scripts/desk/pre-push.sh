@@ -18,6 +18,8 @@
 set -uo pipefail
 DESK_HOME="${DESK_HOME:-$HOME/.claude/desk}"
 ENV_MJS="$DESK_HOME/bin/desk-env-cli.mjs"
+# A release from before desk-env-cli.mjs (current after a rollback) has the command line in desk-env.mjs.
+[ -f "$ENV_MJS" ] || ENV_MJS="$DESK_HOME/bin/desk-env.mjs"
 WITH_LOCK="$DESK_HOME/bin/with-lock.sh"
 say() { echo "pre-push: $*" >&2; }
 
