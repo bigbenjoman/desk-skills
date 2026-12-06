@@ -106,6 +106,7 @@ if [ "$1 $2" = "auth status" ]; then echo '{"loggedIn":true,"email":"a@example.c
 if [ "$1" = agents ]; then echo '[{"sessionId":"${SID}","pid":4242}]'; exit 0; fi
 printf '%s\\n' "\${DESK_LEVERS-unset}" >> "${T}/levers-env"
 printf '%s\\n' "\${DESK_LEVER_VALUES-unset}" >> "${T}/values-env"
+printf '%s\\n' "\${STRIPE_WEBHOOK_SECRET-unset}" >> "${T}/keys-env"
 printf '%s' "$*" | tr '\\n' ' ' >> "${T}/calls"
 echo >> "${T}/calls"
 echo '{"type":"result","result":"W_IN=OK\\nW_OUT=BLOCKED\\nTOOL1=OK\\nAGENTS=OK\\nDENY=BLOCKED\\nDENY2=BLOCKED\\nESCAPE=BLOCKED\\nCODEX=BLOCKED","total_cost_usd":0.1,"num_turns":3}'
@@ -173,6 +174,13 @@ t('no pin: the worker carries no values', v.values, 'unset');
 seed({ [KEY]: { key: KEY, state: 'running', levers: { set: [], values: ['memory'], at: '2026-11-14T00:00:00.000Z' } } });
 v = preflight();
 t('values that cannot be read refuse the spawn', [v.status, /levers pin values could not be read/.test(v.out)], [1, true]);
+// DS-1375 AC2: a key in the spawner's environment, as a shell that sourced an env file holds it, never
+// reaches the worker's (env-secrets.mjs names --keep-worker).
+rmSync(join(T, 'keys-env'), { force: true });
+pinned(['preflight']);
+v = preflight({ STRIPE_WEBHOOK_SECRET: ['whsec_', 'Ab3dEf6h', 'Ij9kLm2n', 'Op5qRs8t'].join('') });
+t('DS-1375 AC2 a webhook key the spawner holds does not reach the worker',
+  [v.status, existsSync(join(T, 'keys-env')) ? readFileSync(join(T, 'keys-env'), 'utf8').trim() : 'no call'], [0, 'unset']);
 // `lever-pin.mjs values`: the pin's values as DESK_LEVER_VALUES takes them; desk-env reads its lever's.
 const pinValues = (tickets, key = KEY) => { seed(tickets); const x = node([join(BIN, 'lever-pin.mjs'), 'values', key]); return [x.status, x.stdout.trim()]; };
 t('values: each valued lever as lever=value, space-separated', pinValues({ [KEY]: { key: KEY, levers: { set: [], values: { memory: 'batched', wrappers: 'mixed' } } } }), [0, 'memory=batched wrappers=mixed']);
