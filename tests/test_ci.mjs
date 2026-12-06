@@ -216,7 +216,7 @@ t('a Dependabot branch to self-hosted fails; != and fromJSON forms pass', linted
 // This repo's own workflows: hosted labels only, so nothing to lint.
 const ownWf = (f) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../.github/workflows', f), 'utf8');
 const own = ownWf('tests.yml');
-t('own workflow classifies', placed(own), 'plan=self-hosted@34 shard=self-hosted@129 bash32_shard=self-hosted@195 tests=self-hosted@244 record=self-hosted@301');
+t('own workflow classifies', placed(own), 'plan=self-hosted@34 types=self-hosted@133 shard=self-hosted@153 bash32_shard=self-hosted@219 tests=self-hosted@268 record=self-hosted@327');
 t('own workflow lints clean', linted(own), '');
 
 // The bash 3.2 shards start straight after the plan, which runs the bash 3.2 check and builds bash 3.2
@@ -230,7 +230,7 @@ t('own workflow lints clean', linted(own), '');
   const check = step('plan', 'Shell scripts under bash 3.2');
   const aggregate = step('tests', 'Every shard passed');
   t('AC1 the bash 3.2 shards need only the plan', needs('bash32_shard'), 'plan');
-  t('AC1 no job but the plan, the shards and the aggregate', jobs.map((j) => j.id).join(' '), 'plan shard bash32_shard tests record');
+  t('AC1 no job but the plan, the type check, the shards and the aggregate', jobs.map((j) => j.id).join(' '), 'plan types shard bash32_shard tests record');
   t('AC1 the plan builds bash 3.2 only when it plans bash 3.2 shards', step('plan', 'Build bash 3.2 for the shards')?.if?.value, "steps.bash32.outputs.matrix != ''");
   t('AC3 a failed shared build fails nothing in the plan', step('plan', 'Build bash 3.2 for the shards')?.['continue-on-error']?.value, 'true');
   t('AC3 each bash 3.2 shard still builds or restores its own, on its PATH', jobSteps(job('bash32_shard')).filter((s) => s.uses?.value === './.github/actions/bash32').map((s) => s.with?.block?.length ?? 0).join(), '0');
@@ -241,7 +241,9 @@ t('own workflow lints clean', linted(own), '');
   t('AC4 the check fails nothing in the plan, and is a plan output', `${check?.['continue-on-error']?.value} ${outputs.bash32_check?.value}`, 'true ${{ steps.bash32_check.outcome }}');
   t('AC4 the aggregate reads it and fails naming it', `${mapping(aggregate.env.block).BASH32?.value} ${/\[ "\$BASH32" = success \][^\n]*bash 3\.2 check[^\n]*bad=1/.test(aggregate.run.block.map((l) => l.text).join('\n'))}`,
     '${{ needs.plan.outputs.bash32_check }} true');
-  t('AC4 the aggregate needs the plan', needs('tests'), 'plan,shard,bash32_shard');
+  t('AC4 the aggregate needs the plan', needs('tests'), 'plan,types,shard,bash32_shard');
+  t('DS-1347 the aggregate fails naming a type check that did not pass', `${mapping(aggregate.env.block).TYPES?.value} ${/\[ "\$TYPES" = success \][^\n]*type check[^\n]*bad=1/.test(aggregate.run.block.map((l) => l.text).join('\n'))}`,
+    '${{ needs.types.result }} true');
 }
 t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-macos.yml')) + linted(ownWf('ci-main-red.yml')) + linted(ownWf('base-tests.yml')), '');
 
@@ -331,7 +333,8 @@ t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-m
   const DRAFT = 'github.event.pull_request.draft != true';
   t('DS-1367 AC1 plan, which every other job needs, is skipped on a draft', ifs.plan, DRAFT);
   t('DS-1367 AC1 the tests aggregate, which runs always, is skipped on a draft', ifs.tests, `always() && ${DRAFT}`);
-  t('DS-1367 AC1 every other job waits on plan', called.jobs.filter((j) => j.id !== 'plan').every((j) => /\bplan\b/.test(String(j.keys.needs?.value ?? ''))), true);
+  t('DS-1367 AC1 the type check, which needs nothing, is skipped on a draft', ifs.types, DRAFT);
+  t('DS-1367 AC1 every other job waits on plan', called.jobs.filter((j) => j.id !== 'plan' && j.id !== 'types').every((j) => /\bplan\b/.test(String(j.keys.needs?.value ?? ''))), true);
   // The merge driver holds a draft-era skip only where marking ready reruns its check (gate.mjs runsOnReady).
   const wfs = ['tests.yml', 'behaviour-change.yml'].map((f) => ({ file: `.github/workflows/${f}`, text: ownWf(f) }));
   // No runId, so a check no workflow read reports would read false: true means its workflow was found.

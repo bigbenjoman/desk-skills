@@ -164,7 +164,9 @@ field(){ node -e 'const t = JSON.parse(require("fs").readFileSync(process.argv[1
 pushes(){ node -e 'const v = JSON.parse(process.argv[1]); console.log(v.push.map((p) => p.key).filter((k) => k.startsWith("health:")).join(" "))' "$json"; }
 # Make the last results 16 minutes old, so the next pass runs the checks again but still knows what
 # failed last time (the 15-minute reuse is AC9's own case).
-stale(){ [ -f "$T/state/health.json" ] && node -e 'const f = process.argv[1]; const h = JSON.parse(require("fs").readFileSync(f, "utf8")); h.at = new Date(Date.now() - 16 * 60000).toISOString(); require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/health.json"; }
+# It also ages the GitHub login check past its hour and drops the day of the reviewer login read, so
+# every check runs again.
+stale(){ [ -f "$T/state/health.json" ] && node -e 'const f = process.argv[1]; const h = JSON.parse(require("fs").readFileSync(f, "utf8")); h.at = new Date(Date.now() - 16 * 60000).toISOString(); if (h.gh_at) h.gh_at = new Date(Date.now() - 61 * 60000).toISOString(); if (h.reviewer) delete h.reviewer.read_day; require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/health.json"; }
 # One pass: $json is its verdict, $out its report.
 pj(){ stale; json=$(node "$B/pass.mjs" --json 2>/dev/null); out=$(node -e 'console.log(JSON.parse(process.argv[1]).message)' "$json"); }
 calls(){ if [ -f "$T/calls.$1" ]; then wc -l < "$T/calls.$1" | tr -d ' '; else echo 0; fi; }
@@ -1012,6 +1014,113 @@ ci_reads=$(CI_BIN="$B/desk-ci.mjs" LIST_FILE="$T/state/runner.json" node --input
   console.log(after, n);')
 check "DS-1383 AC2 desk-ci reads the completed run list once in 10 minutes, then again" '[ "$ci_reads" = "1 2" ] && [ "$(jq -r .lists.completed.runs[0].head_sha "$T/state/runner.json")" = c0ffee ]'
 rm -f "$T/actions.queued.json" "$T/actions.jobs.json" "$T/actions.runners.json"
+
+# ---- DS-1268: the GitHub budget and the mirror's heartbeat come from the mirror -------------------
+# gh logs every call to $T/calls.g1268: `auth status` answers per $T/mode.gh (ok or limit), `api user`
+# with agent-pullbot and `api rate_limit` with a core reset of 1795000000. The machine profile and the
+# mirror's store are scratch files; the clock is today's local noon plus the minutes given to hm.
+cat > "$T/stub/gh" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/calls.g1268"
+case "\$1 \$2" in
+  "auth status") case "\$(cat "$T/mode.gh" 2>/dev/null || echo ok)" in
+      limit) echo "- Error: HTTP 403: API rate limit exceeded for user ID 1." >&2; exit 1 ;;
+      out) echo "You are not logged into any GitHub hosts." >&2; exit 1 ;;
+      net) echo "error connecting to api.github.com" >&2; exit 1 ;;
+      missing) exit 127 ;;
+    esac; exit 0 ;;
+  "api user") echo agent-pullbot; exit 0 ;;
+  "api rate_limit") echo 1795000000; exit 0 ;;
+esac
+exit 0
+EOF
+chmod +x "$T/stub/gh"
+for c in claude codex desk-jira gh; do mode "$c" ok; done
+NOON=$(node -e 'const d = new Date(); d.setHours(12, 0, 0, 0); console.log(d.getTime())')
+# mirror <on|off>: the machine profile row github-mirror.
+mirror(){ printf '# Machine profile\n\n## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `github-mirror` | `%s` | test |\n' "$1" > "$T/machine.md"; }
+# beat <minutes before noon>: the mirror's last heartbeat; `none` removes it.
+beat(){ mkdir -p "$T/mirror"; if [ "$1" = none ]; then rm -f "$T/mirror/mirror.json"; else node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ pid: 999999, started_at: new Date(0).toISOString(), cycle_at: new Date(Number(process.argv[2]) - Number(process.argv[3]) * 60000).toISOString(), on: true }))' "$T/mirror/mirror.json" "$NOON" "$1"; fi; }
+# figure <remaining>: the machine's core figure for the gh login, read at noon and resetting an hour on;
+# `none` leaves no figure.
+figure(){ mkdir -p "$T/mirror"; if [ "$1" = none ]; then rm -f "$T/mirror/budget.json"; else node -e 'const at = Number(process.argv[2]); require("fs").writeFileSync(process.argv[1], JSON.stringify({ "login t": { core: { readings: [{ limit: 5000, remaining: Number(process.argv[3]), used: 5000 - Number(process.argv[3]), reset: at / 1000 + 3600, at: new Date(at).toISOString(), source: "mirror" }] } } }))' "$T/mirror/budget.json" "$NOON" "$1"; fi; }
+FIGURE_RESET=$(node -e 'console.log(new Date(Number(process.argv[1]) + 3600000).toISOString())' "$NOON")
+# hm <minutes past noon>: one health run over the last run's record; $out its line, stalls and pushes.
+hm(){ json=$(DESK_MACHINE="$T/machine.md" DESK_MIRROR_DIR="$T/mirror" DESK_GH_IDENTITY="${GH_ID:-login t}" node --input-type=module -e 'const { health } = await import(process.argv[1]); const h = await health({ now: Number(process.argv[2]) + Number(process.argv[3]) * 60000 }); console.log(JSON.stringify({ message: [h.line, ...h.stalls].join("\n"), push: h.push }))' "$B/health.mjs" "$NOON" "$1"); out=$(node -e 'const v = JSON.parse(process.argv[1]); console.log([v.message, ...v.push.map((p) => p.text)].join("\n"))' "$json"); }
+gcalls(){ grep -c "^$1" "$T/calls.g1268" 2>/dev/null || true; }
+fresh(){ rm -f "$T/state/health.json"; : > "$T/calls.g1268"; }
+config yes yes
+
+# AC6 / AC5: the mirror row off. No mirror check, and the limit's reset is read from GitHub as before.
+mirror off; beat 30; figure 0; mode gh limit; fresh; hm 0
+check "DS-1268 AC6 the mirror row off: no mirror check shown"   '! grep -q "GitHub mirror" <<< "$out" && ! [[ "$(pushes)" =~ :mirror ]]'
+check "DS-1268 AC5 the mirror row off: the rate limit is read as before" '[ "$(gcalls "api rate_limit")" = 1 ] && grep -qF "it resets at 2026-11-18T11:06:40.000Z" <<< "$out" && ! grep -q "GitHub budget" <<< "$out"'
+
+# AC1: the mirror on with a budget figure: remaining and reset from it, and no rate-limit read.
+mirror on; beat 1; fresh; hm 0
+check "DS-1268 AC1 the limit's reset comes from the mirror's figure, with no rate-limit read" '[ "$(gcalls "api rate_limit")" = 0 ] && grep -qF "GitHub CLI: the GitHub API rate limit is used up, not a sign-in; it resets at $FIGURE_RESET" <<< "$out"'
+check "DS-1268 AC1 the health line reports the figure's remaining and reset" 'grep -qF "GitHub budget: core 0 of 5000 left, resets at $FIGURE_RESET (from the mirror, 0s old)" <<< "$out"'
+check "DS-1268 AC4 a heartbeat a minute old is not red"          '! grep -q "GitHub mirror red" <<< "$out" && ! [[ "$(pushes)" =~ :mirror ]]'
+# AC5: the mirror on but no figure read: the rate limit is read as before.
+figure none; fresh; hm 0
+check "DS-1268 AC5 no figure from the mirror: the rate limit is read as before" '[ "$(gcalls "api rate_limit")" = 1 ] && grep -qF "it resets at 2026-11-18T11:06:40.000Z" <<< "$out" && ! grep -q "GitHub budget" <<< "$out"'
+
+# AC4: the mirror on, its heartbeat 11 minutes old, or none ever.
+mode gh ok; figure 4200; beat 11; fresh; hm 0
+check "DS-1268 AC4 a heartbeat over 10 minutes old is red, with its age" 'grep -q "^health: .*GitHub mirror red: the GitHub mirror.s last heartbeat was 11 min ago" <<< "$out" && [[ "$(pushes)" =~ health:[^\ ]+:mirror ]]'
+check "DS-1268 AC4 it holds nothing"                             'grep -qF "reads from the mirror stay stale until it beats again; nothing is held" <<< "$out"'
+beat none; fresh; hm 0
+check "DS-1268 AC4 a mirror that has never beaten is red"        'grep -qF "GitHub mirror red: the GitHub mirror has never beaten on this computer" <<< "$out"'
+beat 1
+
+# AC2: a login check under an hour old is not run again; one an hour old is.
+fresh; hm 0
+check "DS-1268 AC2 the first run checks the login"               '[ "$(gcalls "auth status")" = 1 ] && grep -qF "GitHub budget: core 4200 of 5000 left" <<< "$out"'
+hm 20
+check "DS-1268 AC2 20 minutes on, the login is not checked again" '[ "$(gcalls "auth status")" = 1 ] && grep -qF "GitHub login checked 20 min ago, kept for up to an hour" <<< "$out"'
+hm 60
+check "DS-1268 AC2 an hour on, it is checked again"              '[ "$(gcalls "auth status")" = 2 ]'
+# A used-up limit is kept for the hour too; a sign-out, which holds spawns, never is.
+mode gh limit; fresh; hm 0; hm 20
+check "DS-1268 AC2 a used-up limit is not checked again within the hour" '[ "$(gcalls "auth status")" = 1 ] && grep -qF "the GitHub API rate limit is used up" <<< "$out"'
+mode gh ok; figure none; hm 70
+check "DS-1268 AC2 past the hour it is checked again, and passes" '[ "$(gcalls "auth status")" = 2 ] && grep -q "recovered: gh" <<< "$out"'
+mode gh out; fresh; hm 0; hm 20
+check "DS-1268 AC2 a first sign-out is checked again before it is told" '[ "$(gcalls "auth status")" = 2 ]'
+hm 30
+check "DS-1268 AC2 a confirmed sign-out is checked again on every run" '[ "$(gcalls "auth status")" = 3 ] && ! grep -q "GitHub login checked" <<< "$out"'
+mode gh ok; hm 40
+check "DS-1268 AC2 signing gh in again as the same login shows on the next run" '[ "$(gcalls "auth status")" = 4 ] && grep -q "recovered: gh" <<< "$out"'
+# 16 minutes on, past the 15-minute reuse of a passing run, still inside the login check's hour.
+GH_ID="login u" hm 56
+check "DS-1268 AC2 signing gh in as another login checks it again at once" '[ "$(gcalls "auth status")" = 5 ]'
+# A run that never reached GitHub checked nothing, so the next run checks again: no connection, no gh.
+mode gh net; fresh; hm 0; mode gh ok; hm 20
+check "DS-1268 AC2 a check that did not reach GitHub is run again"  '[ "$(gcalls "auth status")" = 3 ]'
+mode gh missing; fresh; hm 0; hm 20; hm 30
+check "DS-1268 AC2 a missing gh is never kept"                     '[ "$(gcalls "auth status")" = 3 ]'
+mode gh ok
+figure 4200
+
+# AC3: a reviewer login read today is not read again that day.
+EXTRA='| Gate reviewers | `agent-pullbot` |' config yes yes
+fresh; hm 0
+check "DS-1268 AC3 the first run reads the reviewer login"       '[ "$(gcalls "api user")" = 1 ]'
+hm 20
+check "DS-1268 AC3 later that day it is not read again"           '[ "$(gcalls "api user")" = 1 ] && grep -qF "reviewer login agent-pullbot read today, kept until tomorrow" <<< "$out" && ! [[ "$(pushes)" =~ :reviewer ]]'
+EXTRA='| Gate reviewers | `anya-bot` |' config yes yes
+hm 40
+check "DS-1268 AC3 a kept login is judged against the gate as it reads now" '[ "$(gcalls "api user")" = 1 ] && grep -qF "the review gate counts anya-bot; desk posts verdicts as agent-pullbot" <<< "$out"'
+# A mismatch holds review and fix tries, so it is never kept: the next run reads the login again.
+hm 56
+check "DS-1268 AC3 a login the gate does not count is read again on the next run" '[ "$(gcalls "api user")" = 2 ] && grep -qF "the review gate counts anya-bot" <<< "$out"'
+EXTRA='| Gate reviewers | `agent-pullbot` |' config yes yes
+hm 1440
+check "DS-1268 AC3 the next day it is read again"                '[ "$(gcalls "api user")" = 3 ]'
+# gh switched to another account: the kept login is not its, so it is read again at once.
+GH_ID="login u" hm 1460
+check "DS-1268 AC3 switching gh to another account reads the login again" '[ "$(gcalls "api user")" = 4 ]'
+config yes yes; rm -f "$T/machine.md"
 
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

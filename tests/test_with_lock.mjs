@@ -296,7 +296,8 @@ try {
       const b = run(env, ['light', '--', 'true']);
       await until(() => of(env, 'queued').length === 1);
       const wdir = join(env.DESK_LOCK_DIR, 'desk-light.waiting');
-      const marks = readdirSync(wdir).map((p) => [readFileSync(join(wdir, p), 'utf8'), ledgerStarts([Number(p)], psRows).get(Number(p))]);
+      // Only the markers: a run of this release also writes `<pid>.lease` beside its marker (DS-919).
+      const marks = readdirSync(wdir).filter((p) => /^\d+$/.test(p)).map((p) => [readFileSync(join(wdir, p), 'utf8'), ledgerStarts([Number(p)], psRows).get(Number(p))]);
       t(`#1480 AC3 ${label}: the waiting run's marker holds its process start time`, marks.length === 1 && !!marks[0][0] && marks[0][0] === marks[0][1], true);
       const c = run(env, ['light', '--', 'true']);
       await until(() => of(env, 'queued').length === 2);

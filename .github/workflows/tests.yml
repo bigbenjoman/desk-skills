@@ -126,6 +126,30 @@ jobs:
         with:
           on-path: 'false'
 
+  # tsc checks the files desk/tsconfig.json names that start with `// @ts-check` against their JSDoc
+  # types. TypeScript is pinned here and installed outside the checkout, so desk itself still has no
+  # package.json and no node_modules.
+  # It needs nothing, so it starts with the plan; a draft PR skips it as it skips the plan.
+  types:
+    name: types
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TS: typescript@5.9.3
+      NODE_TYPES: '@types/node@24.10.1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install TypeScript
+        run: npm install --prefix "$RUNNER_TEMP/ts" --no-audit --no-fund "$TS" "$NODE_TYPES"
+      - name: Type check
+        run: '"$RUNNER_TEMP/ts/node_modules/.bin/tsc" -p desk/tsconfig.json --typeRoots "$RUNNER_TEMP/ts/node_modules/@types" --pretty false'
+
   shard:
     name: shard ${{ matrix.shard }}/${{ matrix.of }}
     needs: plan
@@ -243,7 +267,7 @@ jobs:
   # cancelled or skipped shard turns it red rather than leaving it skipped, except on a draft PR.
   tests:
     name: tests
-    needs: [plan, shard, bash32_shard]
+    needs: [plan, types, shard, bash32_shard]
     if: always() && github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -262,6 +286,7 @@ jobs:
         env:
           PLAN: ${{ needs.plan.result }}
           BASH32: ${{ needs.plan.outputs.bash32_check }}
+          TYPES: ${{ needs.types.result }}
           SHARDS: ${{ needs.shard.result }}
           MATRIX: ${{ needs.plan.outputs.matrix }}
           BASH32_SHARDS: ${{ needs.bash32_shard.result }}
@@ -271,6 +296,7 @@ jobs:
           [ "$PLAN" = success ] || { echo "plan: $PLAN"; bad=1; }
           # The plan job's bash 3.2 check, which fails nothing there; unrun when the plan did not finish.
           [ "$BASH32" = success ] || [ "$PLAN" != success ] || { echo "bash 3.2 check (the plan's \"Shell scripts under bash 3.2\" step): $BASH32"; bad=1; }
+          [ "$TYPES" = success ] || { echo "type check: $TYPES"; bad=1; }
           # Each shard of matrix $2 by its result file results/$3-<n>.txt, named "$1 <n>/<of>".
           shards() {
             of=$(printf '%s' "$2" | jq -r '.include | length' 2>/dev/null)
