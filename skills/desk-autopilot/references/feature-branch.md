@@ -56,7 +56,7 @@ lag the pass cannot count (a base ref never fetched) holds nothing and is report
 sync left to a conflict fix try holds the same way. Feature mode here is the decision `plan-batch`
 recorded on the queue when it seeded (`feature`), not whatever `feature.json` names.
 
-**Under §3b "Feature main first"** (`desk-env get feature-main-first`; unset is `off`), in any mode,
+**Under §3b "Feature main first"** (unset is `off`), in any mode,
 a base still more than those 20 commits behind after the pass's sync step (the base gate ran, or the
 sync waits for the preview-build slot) starts no new ticket until it syncs, at `on`; and each file
 the base's sync conflicted on at two base heads within 14 days (`conflicts.jsonl`, `desk/bin/conflict-record.mjs`
