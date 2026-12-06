@@ -202,6 +202,7 @@ import {
   claimQuestion,
   claimWorktree,
   clearsWhenMaxMs,
+  fileClaimReleaseMs,
   transcriptOf,
   uncommitted,
 } from './claims.mjs';
@@ -746,6 +747,7 @@ import {
 import { scanSession } from './pass/key-scan.mjs';
 import { decideLockRequests } from './pass/lock-requests.mjs';
 import {
+  decideClaimRelease,
   decideClears,
   decideDateHolds,
   decideLapsedRestates,
@@ -1510,8 +1512,16 @@ const deskFindings = [];
 const selfReviewOffSaid = new Set();
 // The handlers every phase's actions share (pass/run-phase.mjs): a queue write and a report line, a
 // waiting one on the list its cause says (pass/causes.mjs reportAction).
+// A set carrying `when` (ticket, queue) => boolean is written only while it holds, now and again under
+// the lock (queue-writer.mjs applyIf).
 const PHASE_HANDLERS = {
-  set: (a) => q('set', a.key, ...a.fields),
+  set: (a) => {
+    if (!a.when) return q('set', a.key, ...a.fields);
+    const args = ['set', a.key, ...a.fields];
+    const w = QW.apply(args, { when: a.when });
+    if (!w.ok) report.failed.push(refusedLine(args, 'not recorded', w.why));
+    return w.ok && !w.skipped ? w.out : '';
+  },
   report: reportAction(report),
 };
 // A line under WAITING ON YOU or "waiting, nothing for you to do", by its cause.
@@ -8041,6 +8051,37 @@ runPhase({
   handlers: OUT_HANDLERS,
   report,
 });
+// ---- a parked ticket's file claims -----------------------------------------
+// The decision is pass/parks.mjs decideClaimRelease. Before the held tickets are read, so a hold it
+// leaves with no blocker is released this pass. `containers` is expand-parent.mjs's map of this batch's
+// epic, whose container stories hand their Jira blockers to their subtasks (plan-batch.mjs).
+const epicContainers = (epic) => {
+  if (!epic) return {};
+  try {
+    const x = JSON.parse(readFileSync(join(E.stateDir(), 'expansion.json'), 'utf8'));
+    return x.parent === epic ? (x.containers ?? {}) : {};
+  } catch { return {}; }
+};
+// A release's line (keyed) is said only once its guarded write is made and kept under the lock.
+const claimLines = new Map();
+runPhase({
+  name: 'file claims',
+  snapshot: () => {
+    const s = holdsSnapshot({ feature: queue().feature === true, releaseMs: fileClaimReleaseMs(), now: PASS_MS });
+    return { ...s, containers: epicContainers(s.epic) };
+  },
+  decide: decideClaimRelease,
+  handlers: {
+    ...OUT_HANDLERS,
+    set: (a) => { if (PHASE_HANDLERS.set(a)) claimLines.set(a.key, []); },
+    out: (a) => (a.key ? claimLines.get(a.key)?.push(a.line) : out.push(a.line)),
+  },
+  report,
+});
+if (claimLines.size) {
+  const f = flushQueue();
+  for (const [k, ls] of claimLines) if (f.ok && !f.skipped.includes(k)) out.push(...ls);
+}
 // Held tickets. Each finished blocker's PR is looked up once per pass, so a hold behind a PR that was
 // closed unmerged, or a blocker that finished with no PR, surfaces instead of waiting for ever.
 const qNow = queue();
