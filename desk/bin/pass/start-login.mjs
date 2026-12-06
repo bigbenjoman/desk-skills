@@ -15,7 +15,7 @@
 import { repoSlug } from '../desk-env.mjs';
 import { loginUnusable } from '../fallback-login.mjs';
 import { refusedIn } from '../health.mjs';
-import { codexReading } from '../codex-login.mjs';
+import { codexReading } from '../codex-usage.mjs';
 import { accountOf, isGoModel, numbered, signInCommand, subTitle } from '../logins.mjs';
 import { limitName } from '../usage-limit.mjs';
 import { join } from 'node:path';

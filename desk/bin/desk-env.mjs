@@ -4474,7 +4474,7 @@ if (isMain) {
           const target = said(() => L.subscriptionAt(read, rest[1]));
           const why = L.takeRefusal(target, role);
           if (why) throw nothing(why);
-          const r = said(() => (role === 'coding' ? L.setCodingDefault(read, target) : L.setDefault(read, { tool: target.tool, who: target.name })));
+          const r = said(() => (role === 'coding' ? L.setCodingDefault(read, target) : L.setReviewsDefault(read, target)));
           console.log(writeWithBackup(path, r.text));
           const was = r.was && L.numbered(read).find((s) => s.tool === r.was.tool && s.dir === r.was.dir);
           console.log(`${role}: ${L.subLabel(target)} is the default${was ? `; ${L.subLabel(was)} no longer is` : ''}`);

@@ -55,7 +55,9 @@ const env = () => {
   const e = { ...process.env };
   for (const k of Object.keys(e)) if (/^(DESK_|AUTOPILOT_)/.test(k) || ['CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'OPENAI_API_KEY'].includes(k)) delete e[k];
   return { ...e, HOME: H, PATH: `${join(T, 'bin')}:${process.env.PATH}`, DESK_CONFIG: CFG, DESK_AUTOPILOT_STATE: join(T, 'state'),
-    DESK_CONFIG_ROOT: join(H, '.config', 'desk'), DESK_SUBSCRIPTIONS: SUBS, DESK_REPO_OVERRIDE: 'acme/widgets' };
+    DESK_CONFIG_ROOT: join(H, '.config', 'desk'), DESK_SUBSCRIPTIONS: SUBS, DESK_REPO_OVERRIDE: 'acme/widgets',
+    // As in a worker coding on an OpenCode Go subscription: its proxy, which a Claude reviewer must not use.
+    ANTHROPIC_BASE_URL: 'http://127.0.0.1:9', ANTHROPIC_AUTH_TOKEN: 'proxy-token' };
 };
 const read = (f) => (existsSync(join(T, f)) ? readFileSync(join(T, f), 'utf8') : null);
 const count = (f) => (read(f) ?? '').split('\n').filter(Boolean).length;
@@ -164,9 +166,99 @@ newReview();
 pinned([['acme__widgets', 'codex gone']], ['codex-2', 'default']);
 r = codex('refuter', 'x');
 t('DS-1278 a pin naming no subscription: exit 75, and the call does not move to the default', [r.status, r.calls, /acme__widgets's reviewer pin, codex gone, names no subscription/.test(r.err)], [75, 0, true]);
-pinned([['acme__widgets', 'claude default']], ['codex-2', 'default']);
+// DS-1279 AC1: a reviewer pin on a Claude login: every call runs on claude under that login's folder,
+// read-only, at opus, and names the subscription and the vendor the verdict records.
+const CL = join(H, '.claude-logins', 'rev');
+mkdirSync(CL, { recursive: true });
+writeFileSync(join(CL, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'r@x.io', planDisplayName: 'Claude Ultra' } }));
+writeFileSync(join(T, 'bin', 'claude'), `#!/usr/bin/env bash
+if [ "$1" = auth ]; then [ -e "\${CLAUDE_CONFIG_DIR:-$HOME/.claude}/signed-out" ] && { echo '{"loggedIn":false}'; exit 1; }; echo '{"loggedIn":true}'; exit 0; fi
+printf '%s' "\${CLAUDE_CONFIG_DIR-unset}" > "${T}/claude-dir"
+printf '%s' "\${ANTHROPIC_BASE_URL-unset} \${ANTHROPIC_AUTH_TOKEN-unset}" > "${T}/claude-reach"
+printf '%s\\n' "$@" > "${T}/claude-argv"
+p=$(printf '%s\\n' "$@" | grep -o '/[^ :]*commits\\.patch' | head -1); [ -n "$p" ] && cat "$p" > "${T}/claude-commits"
+echo x >> "${T}/claude-calls"
+if [ -e "\${CLAUDE_CONFIG_DIR}/at-limit" ]; then echo '{"type":"result","is_error":true,"api_error_status":429,"result":"You have hit your limit"}'; exit 1; fi
+echo '{"type":"result","is_error":false,"result":"CODEX_OK"}'
+`);
+chmodSync(join(T, 'bin', 'claude'), 0o755);
+const claudeRow = `| claude | rev | ${CL} | unused |`;
+const withClaude = (pin) => {
+  pinned([['acme__widgets', pin]], ['codex-2', 'default']);
+  writeFileSync(SUBS, readFileSync(SUBS, 'utf8').replace(/(\| codex \| codex-2 [^\n]*\n)/, `$1${claudeRow}\n`));
+};
+newReview();
+rmSync(join(T, 'claude-calls'), { force: true });
+withClaude('claude rev');
+r = codex('probe');
+const claudeArgv = () => read('claude-argv').trim().split('\n');
+t('DS-1279 AC1 the probe runs on claude, on the pinned login\'s folder, and codex is not run', [r.status, r.out, r.calls, read('claude-dir'), count('claude-calls')], [0, 'CODEX_OK\n', 0, CL, 1]);
+t('DS-1279 AC1 it names the subscription and the vendor the verdict records', [r.sub, /^desk-codex: vendor claude$/m.test(r.err)], ['#2 Claude Ultra', true]);
+r = codex('refuter', 'Refute: a.ts:1');
+const pairOf = (flag) => claudeArgv()[claudeArgv().indexOf(flag) + 1];
+t('DS-1279 AC1 the refuter runs read-only on claude, at opus and the refuter\'s effort, the prompt after --',
+  [r.status, r.out, claudeArgv()[0], pairOf('--tools'), pairOf('--permission-mode'), pairOf('--model'), pairOf('--effort'), claudeArgv().slice(-2), read('claude-dir')],
+  [0, 'CODEX_OK\n', '-p', 'Read,Grep,Glob', 'dontAsk', 'opus', 'low', ['--', 'Refute: a.ts:1'], CL]);
+t('DS-1279 AC1 it runs on that login alone: the caller\'s endpoint proxy and token are not passed on', read('claude-reach'), 'unset unset');
+t('DS-1279 AC1 its tools may not read the login\'s own credentials', JSON.parse(pairOf('--settings')).permissions.deny.includes(`Read(/${join(CL, '.credentials.json')})`), true);
+t('DS-1279 AC1 settings prints the models the roles run at there, and the vendor', codex('settings').out, 'finder=opus:medium refuter=opus:low timeout=5 vendor=claude\n');
+r = codex('finder', '--base', 'HEAD', 'Find bugs');
+t('DS-1279 AC1 a finder there, with no shell, is given the diff from --base as a file to Read',
+  [r.status, claudeArgv().some((l) => /^- \S+branch\.diff: the output of `git diff HEAD\.\.\.HEAD`/.test(l)), claudeArgv().some((l) => /^- \S+commits\.patch: each commit of `HEAD\.\.HEAD`/.test(l)),
+    claudeArgv().at(-1).startsWith('Where the brief names a range `<sha>..HEAD`, read only the commits after <sha>')], [0, true, true, true]);
+// A base merge's conflict resolution is in the commits file, so a round from 2 on reads it.
+const MG = join(T, 'merged');
+mkdirSync(MG, { recursive: true });
+const g = (...a) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@x.io', '-c', 'init.defaultBranch=main', ...a], { cwd: MG, encoding: 'utf8' });
+g('init', '-q');
+writeFileSync(join(MG, 'a.txt'), 'one\n');
+g('add', '.'); g('commit', '-qm', 'base');
+g('checkout', '-qb', 'feat');
+writeFileSync(join(MG, 'a.txt'), 'ours\n');
+g('commit', '-qam', 'ours');
+g('checkout', '-q', 'main');
+writeFileSync(join(MG, 'a.txt'), 'theirs\n');
+g('commit', '-qam', 'theirs');
+g('checkout', '-q', 'feat');
+g('merge', '-q', 'main');
+writeFileSync(join(MG, 'a.txt'), 'RESOLVED-BOTH\n');
+g('commit', '-qam', 'merge main');
+rmSync(join(T, 'claude-commits'), { force: true });
+r = codex('finder', '--cd', MG, '--base', 'main', 'Find bugs');
+t('DS-1279 a finder\'s commits file carries a base merge\'s conflict resolution', [r.status, read('claude-commits').includes('RESOLVED-BOTH'), read('claude-commits').includes('    merge main')], [0, true, true]);
+// DS-1279 AC3: the Claude reviewer cannot start: the review waits, and nothing runs on Codex.
+writeFileSync(join(CL, 'at-limit'), '');
 r = codex('refuter', 'x');
-t('DS-1278 a pin on a kind desk cannot review on yet: exit 75 and codex is not run', [r.status, r.calls, /desk cannot review on Claude yet/.test(r.err)], [75, 0, true]);
+t('DS-1279 AC3 an account answering 429: exit 76, the review waits, codex is not run', [r.status, r.calls, /the review waits: answered that it is at its usage limit/.test(r.err)], [76, 0, true]);
+const claudeQ = r.err.match(/^desk-codex: park question: (.+)$/m)?.[1] ?? '';
+t('DS-1279 AC3 its park question is a review wait naming the Claude subscription', [reviewWaitOf({ question: claudeQ })?.subscription, parkCauseOf({ question: claudeQ }).cause], ['#2 Claude Ultra', REVIEW_WAIT]);
+rmSync(join(CL, 'at-limit'));
+writeFileSync(join(CL, 'signed-out'), '');
+newReview();
+r = codex('probe');
+t('DS-1279 AC3 a signed-out Claude reviewer: exit 76 before any call, and codex is not run', [r.status, r.calls, /acme__widgets's reviewer pin, #2 claude rev, is not signed in/.test(r.err)], [76, 0, true]);
+rmSync(join(CL, 'signed-out'));
+// A Claude reviewer pinned to an account (multi-account mode) signed in to another: it waits, and no
+// diff goes through that other account; signed in to its own, it reviews.
+const accountPinned = (acct) => writeFileSync(SUBS, `| Tool | Name | Folder | Account | Rule |\n|---|---|---|---|---|\n| codex | codex-2 | ${dir('codex-2')} | - | default |\n| claude | rev | ${CL} | ${acct} | unused |\n\n| Repo | Coding | Reviews |\n|---|---|---|\n| acme__widgets | - | claude rev |\n`);
+newReview();
+accountPinned('other@x.io');
+rmSync(join(T, 'claude-calls'), { force: true });
+r = codex('probe');
+t('DS-1279 AC3 a Claude reviewer signed in to another account than its pin: exit 76, nothing runs on it or on codex',
+  [r.status, r.calls, count('claude-calls'), /is signed in to r@x\.io instead of other@x\.io/.test(r.err)], [76, 0, 0, true]);
+newReview();
+accountPinned('r@x.io');
+r = codex('probe');
+t('DS-1279 AC1 signed in to its own pinned account, it reviews', [r.status, r.out, count('claude-calls')], [0, 'CODEX_OK\n', 1]);
+// DS-1279 AC2: an OpenCode Go reviews default with no model reviews on nothing, not on Codex.
+newReview();
+writeFileSync(SUBS, `| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| codex | codex-2 | ${dir('codex-2')} | default |\n| opencode-go | go7 | ${join(H, 'go7.key')} | unused |\n\n| Reviews default |\n|---|\n| opencode-go go7 |\n`);
+r = codex('refuter', 'x');
+t('DS-1279 AC2 a Go reviews default with no model: exit 75, and codex is not run', [r.status, r.calls, /the reviews default, #2 opencode-go go7, has no OpenCode Go model/.test(r.err)], [75, 0, true]);
+writeFileSync(SUBS, `${readFileSync(SUBS, 'utf8')}\n## OpenCode Go\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| go7 | - | Go | opencode-go/kimi-k3.1-pro |\n`);
+r = codex('refuter', 'x');
+t('DS-1279 AC3 a Go reviews default with no key: the review waits, and codex is not run', [r.status, r.calls, /the reviews default, #2 opencode-go go7, has no key desk can use/.test(r.err)], [76, 0, true]);
 // DS-1278 AC5: the pinned subscription at its limit: the review waits, and is not reviewed on the default.
 newReview();
 pinned([['acme__widgets', 'codex codex-3']], ['codex-2', 'default'], ['codex-3', 'unused']);

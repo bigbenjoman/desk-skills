@@ -28,6 +28,6 @@ export function reviewWaitOf(park) {
 // The words a row or report line gives it: the subscription, why it waits, and that nothing moves it.
 export function reviewWaitText(w, { pr = null, clock = (iso) => iso } = {}) {
   const on = `${pr ? `PR #${pr}'s ` : ''}review waits for subscription ${w.subscription}`;
-  const why = w.until ? `at its limit until ${clock(w.until)}` : 'signed out: sign it in (desk-env logins check)';
+  const why = w.until ? `at its limit until ${clock(w.until)}` : /\b(not signed in|signed out)\b/.test(w.why) ? 'signed out: sign it in (desk-env logins check)' : w.why.replace(/^.*?, (?=is |has |could |answered )/, '');
   return `${on}, ${why}; desk reviews it on no other subscription${w.until ? ', and a pass requeues it at the reset' : ''}`;
 }

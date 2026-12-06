@@ -131,3 +131,24 @@ export function readCodexUsage({ login, now = Date.now() }) {
 // Every Codex login with its reading.  -> [{ login, reading }]
 export const codexUsageByLogin = ({ now = Date.now() } = {}) =>
   codexLogins().map((login) => ({ login, reading: readCodexUsage({ login, now }) }));
+
+// A Codex window in a Claude reading's shape.
+const asClaude = (w) => (w ? { utilization: w.used / 100, resetsAt: w.resetsAt } : null);
+
+// When a reading's limit lifts, in epoch seconds: the latest reset of a window at its limit, or null
+// with none at its limit. A window past its reset is already no reading (readCodexUsage).
+function benchedUntil(reading) {
+  const out = ['five_hour', 'seven_day'].map((k) => reading?.[k]).filter((w) => w?.limited).map((w) => w.resetsAt);
+  return out.length ? Math.max(...out) : null;
+}
+
+// A Codex login's newest reading and when its limit lifts. `claude` is the reading in a Claude reading's
+// shape.   -> { login, reading, claude, until }
+// It lives here, beside readCodexUsage, rather than in codex-login.mjs, whose reviewer readers import
+// usage-probe.mjs: a module usage-probe.mjs reaches (maintenance.mjs through codex-worker.mjs) that
+// imported codex-login.mjs for this would close an import cycle.
+export function codexReading(login, now = Date.now()) {
+  const reading = readCodexUsage({ login, now });
+  return { login, reading, until: benchedUntil(reading),
+    claude: { five_hour: asClaude(reading.five_hour), seven_day: asClaude(reading.seven_day), at: reading.at, none: reading.none } };
+}
