@@ -1,7 +1,7 @@
 // The Levers screen over a real Levers build: tests/levers-fixture.mjs, run in Node, writes the slices,
 // the static pages rendered from the same view, and desk-ui's own answer (desk/bin/desk-ui-levers.mjs) to
 // each GET /api/levers/<page>, so the screen and the static page are compared on the same fixture.
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -35,11 +35,21 @@ const server = (over = {}, suffix = '') => vi.fn(async (url) => {
 const open = async (path, get = server(), go = vi.fn()) => {
   const r = render(<Levers path={path} go={go} snapshot={{ levers: { built: { as_of: new Date(NOW).toISOString() } } }} get={get} />);
   await waitFor(() => expect(document.querySelector('[data-body], [data-skeleton]')).toBeTruthy());
+  await act(async () => {}); // the body's effects, as a person sees it
   return { go, get, ...r };
 };
 const body = () => document.querySelector('[data-body]');
 const staticMain = (file) => readFileSync(join(OUT, 'pages', file), 'utf8').split('<main id="page-body" class="pb">\n')[1].split('\n</main>')[0];
 const text = (html) => { const d = document.createElement('div'); d.innerHTML = html; return d.textContent.replace(/\s+/g, ' ').trim(); };
+// Markup as the DOM holds it, so the page's file and the screen's body compare alike: parsed and written
+// back (`hidden` as `hidden=""`, `&#39;` as `'`), without the hidden and style attributes the screen
+// sets as the static page's script does.
+const markup = (html) => {
+  const d = document.createElement('div');
+  d.innerHTML = html;
+  for (const el of d.querySelectorAll('[hidden], [style]')) { el.removeAttribute('hidden'); el.removeAttribute('style'); }
+  return d.innerHTML;
+};
 
 describe('Levers', () => {
   it('AC1 /levers opens the Overview with the Overview, Levers, Trends and Changes tabs', async () => {
@@ -52,7 +62,7 @@ describe('Levers', () => {
 
   it('AC2 AC10 AC16 the Overview draws what the static Overview draws, number for number and word for word', async () => {
     await open('/levers');
-    expect(body().innerHTML).toBe(staticMain('index.html'));
+    expect(markup(body().innerHTML)).toBe(markup(staticMain('index.html')));
     expect(text(body().innerHTML)).toBe(text(staticMain('index.html')));
     const tiles = [...body().querySelectorAll('.tile .lb')].map((x) => x.textContent);
     expect(tiles).toEqual(['Cost per ticket', 'Tokens per ticket', 'Time per ticket', 'Fix tries per ticket']);
@@ -64,7 +74,7 @@ describe('Levers', () => {
   it('AC4 AC5 AC6 AC7 every other page is the static page’s own body', async () => {
     for (const [path, file] of [['/levers/levers', 'levers.html'], ['/levers/preflight', 'lever-preflight.html'], ['/levers/trends', 'trends.html'], ['/levers/changes', 'changes.html']]) {
       await open(path);
-      expect(body().innerHTML).toBe(staticMain(file));
+      expect(markup(body().innerHTML)).toBe(markup(staticMain(file)));
       cleanup();
     }
   });
@@ -122,7 +132,7 @@ describe('Levers', () => {
 
   it('AC8 (D) missing number: the tile shows “—” and why, never 0, as the static Overview does', async () => {
     await open('/levers', server({ '/api/levers/overview': () => json(answer('overview', '@missing').json) }));
-    expect(body().innerHTML).toBe(staticMain('index@missing.html'));
+    expect(markup(body().innerHTML)).toBe(markup(staticMain('index@missing.html')));
     const tile = [...body().querySelectorAll('.tile')].find((t) => t.querySelector('.lb').textContent === 'Cost per ticket');
     expect(tile.querySelector('.v').textContent).toBe('—');
     expect(tile.querySelector('.st').textContent).toBe('Not recorded');
@@ -132,8 +142,11 @@ describe('Levers', () => {
 
   it('AC8 (F) empty: no repo enrolled says nothing is tested, naming the repos, with no tiles or chart', async () => {
     await open('/levers', server({ '/api/levers/overview': () => json(answer('overview', '@empty').json) }));
-    expect(body().innerHTML).toBe(staticMain('index@empty.html'));
-    expect(body().querySelector('.verdict h2').textContent).toBe('desk isn’t testing anything in desk-skills, ai-agents and studia-web.');
+    expect(markup(body().innerHTML)).toBe(markup(staticMain('index@empty.html')));
+    const head = body().querySelector('.verdict h2').textContent;
+    expect(head).toMatch(/^desk isn’t testing anything in .+ and .+\.$/);
+    for (const repo of ['desk-skills', 'ai-agents', 'studia-web']) expect(head).toContain(repo);
+    expect(body().querySelector('.verdict p').textContent).toMatch(/^Levers are set to none for .+, so every ticket there runs the way it did before levers\./);
     expect(body().querySelector('.tiles, .card.chart')).toBeNull();
   });
 
@@ -177,7 +190,7 @@ describe('Levers', () => {
     const get = server({ '/api/levers/trends': () => json({ ...r.json, kept: { reason: 'trends.json isn’t there, so this is the last copy desk read.' } }) });
     await open('/levers/trends', get);
     expect(screen.getByText('trends.json isn’t there, so this is the last copy desk read.')).toBeTruthy();
-    expect(body().innerHTML).toBe(staticMain('trends.html'));
+    expect(markup(body().innerHTML)).toBe(markup(staticMain('trends.html')));
   });
 
   it('AC8 (B) out of date: the banner, and the page greyed', async () => {

@@ -54,8 +54,11 @@ function Skeleton({ why }) {
 // Changes filters, a style the window's policy will not apply from markup, and an anchor opened.
 function useBody(ref, html, hash) {
   const [range, setRange] = useState(() => (kept('localStorage', RANGE_KEY) === 'wbr' ? 'wbr' : 'days'));
-  const [pick, setPick] = useState({ kind: '', ba: false, repo: '' });
-  useEffect(() => { setPick({ kind: '', ba: false, repo: '' }); }, [html]);
+  // The Changes filters belong to the body they were picked on: a new body starts with none. Held with
+  // that body rather than reset by an effect, so a pick made before the effect runs isn't undone by it.
+  const [picked, setPicked] = useState({ html: null, kind: '', ba: false, repo: '' });
+  const pick = picked.html === html ? picked : { html, kind: '', ba: false, repo: '' };
+  const setPick = (f) => setPicked((x) => ({ ...f(x.html === html ? x : { kind: '', ba: false, repo: '' }), html }));
   useEffect(() => {
     const root = ref.current;
     if (!root) return;
@@ -74,7 +77,7 @@ function useBody(ref, html, hash) {
     for (const el of ces) el.hidden = !!((pick.kind && el.getAttribute('data-kind') !== pick.kind) || (pick.ba && !el.hasAttribute('data-ba')) || outOfRepo(el));
     const none = root.querySelector('.ch-none');
     if (none) none.hidden = ces.some((el) => !el.hidden);
-  }, [ref, html, range, pick]);
+  }, [ref, html, range, pick.kind, pick.ba, pick.repo]);
   useEffect(() => {
     const el = hash && ref.current?.querySelector(`[id="${CSS.escape(hash)}"]`);
     if (!el) return;
@@ -132,10 +135,18 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
     else if (b.hasAttribute('data-pick-kind')) setPick((x) => ({ ...x, kind: b.getAttribute('data-pick-kind') }));
     else if (b.hasAttribute('data-copy')) copyCommand(b);
   };
-  const onChange = (e) => {
-    if (e.target.matches('[data-only-ba]')) setPick((x) => ({ ...x, ba: e.target.checked }));
-    else if (e.target.matches('[data-pick-repo]')) setPick((x) => ({ ...x, repo: e.target.value }));
-  };
+  // The filters' own change events, heard natively: React's onChange doesn't report a change from a
+  // select or checkbox in markup it didn't create.
+  useEffect(() => {
+    const root = ref.current;
+    if (!root) return undefined;
+    const onChange = (e) => {
+      if (e.target.matches('[data-only-ba]')) setPick((x) => ({ ...x, ba: e.target.checked }));
+      else if (e.target.matches('[data-pick-repo]')) setPick((x) => ({ ...x, repo: e.target.value }));
+    };
+    root.addEventListener('change', onChange);
+    return () => root.removeEventListener('change', onChange);
+  });
 
   const tab = p?.tab ?? (page.startsWith('lever-') ? 'levers' : page.startsWith('changes') ? 'changes' : page);
   const count = p?.counts ?? {};
@@ -176,7 +187,7 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
         </div>
       )}
       {/* The body is the static page's own markup, every value escaped where it is drawn. */}
-      {p &&<div ref={ref} className="pb" data-body="" onClick={onClick} onChange={onChange} dangerouslySetInnerHTML={{ __html: p.body }} />}
+      {p &&<div ref={ref} className="pb" data-body="" onClick={onClick} dangerouslySetInnerHTML={{ __html: p.body }} />}
     </main>
   );
 }
