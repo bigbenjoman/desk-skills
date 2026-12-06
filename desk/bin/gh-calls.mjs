@@ -162,11 +162,30 @@ function apiParts(rest) {
   return { endpoint, query, include };
 }
 
-// The words naming the gh command, `pr view` or `api <path>` (its query string dropped).
+// A query parameter whose value is a credential, by its name or by the value's own token form.
+const SECRET_PARAM = /(?:^|[_-])(?:token|secret|password|passwd|key|sig|signature|auth|authorization|credentials?|code)$/i;
+const SECRET_VALUE = /^(?:gh[pousr]_|github_pat_)/;
+const REDACTED = '<redacted>';
+const decoded = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+// An api path with the value of every credential parameter in its query string replaced by REDACTED.
+function redactQuery(path) {
+  const q = path.indexOf('?');
+  if (q < 0) return path;
+  const params = path.slice(q + 1).split('&').map((p) => {
+    const eq = p.indexOf('=');
+    if (eq < 0) return p;
+    const name = p.slice(0, eq);
+    return SECRET_PARAM.test(decoded(name)) || SECRET_VALUE.test(decoded(p.slice(eq + 1))) ? `${name}=${REDACTED}` : p;
+  });
+  return `${path.slice(0, q)}?${params.join('&')}`;
+}
+
+// The words naming the gh command, `pr view` or `api <path>` (its query string kept, credentials
+// redacted, so a log line tells reads of one endpoint with different filters apart).
 export function commandOf(args) {
   if (args[0] === 'api') {
     const { endpoint } = apiParts(args.slice(1));
-    return `api ${String(endpoint ?? '').replace(/\?.*$/, '')}`.trim();
+    return `api ${redactQuery(String(endpoint ?? ''))}`.trim();
   }
   const words = [];
   for (let i = 0; i < args.length && words.length < 2; i++) {
@@ -512,10 +531,13 @@ export async function wrap(args, env = process.env) {
 
 // ---- the report --------------------------------------------------------------------------------------
 
-// Every record in `dir` with `from` <= at < `to`, reading the day files those times fall on.
+// Every record in `dir` with `from` <= at < `to`, reading the day files those times fall on. The days
+// step by calendar date, not by 24 hours, so a 23-hour clock-change day is not stepped over.
 export function readCalls(dir, from, to) {
   const days = new Set();
-  for (let t = from.getTime() - 86400000; t <= to.getTime() + 86400000; t += 86400000) days.add(localDay(new Date(t)));
+  const d = new Date(from.getTime() - 86400000);
+  d.setHours(12, 0, 0, 0);
+  for (const end = to.getTime() + 86400000; d.getTime() <= end; d.setDate(d.getDate() + 1)) days.add(localDay(d));
   const out = [];
   for (const day of [...days].sort()) {
     let text;

@@ -213,7 +213,7 @@ export function openPrOf({ key, pr = null, repo, worktree, naming: byName = true
   if (!byName) return null;
   let naming;
   try {
-    naming = prsNaming(repo, 'open', key, { fields: 'title,isCrossRepository', inTitle: true, search: false, limit: 500, ...(worktree && existsSync(worktree) ? { cwd: worktree } : {}) }).filter(ownOpen);
+    naming = prsNaming(repo, 'open', key, { fields: 'title,isCrossRepository', inTitle: true,...(worktree && existsSync(worktree) ? { cwd: worktree } : {}) }).filter(ownOpen);
   } catch { return null; }
   return naming.length === 1 ? as(naming[0], false) : null;
 }
