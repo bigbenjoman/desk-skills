@@ -1196,6 +1196,11 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   t('DS-1194 AC1 in feature mode a moved ticket is not held behind the spine', `${p.standing['MF-13']?.held_by ?? null} ${p.standing['MF-14']?.held_by ?? null}`, 'null null');
   r = cli('queue.mjs', ['--batch', 'MF-1', 'transfer', 'MF-15', 'standing', '--main-first']);
   t('DS-1194 transfer --main-first refuses a criterion owner in the batch\'s feature plan', `${r.code !== 0} ${r.out.includes('MF-15 owns the spec of AC1 in this batch\'s feature plan')} ${'MF-15' in (JSON.parse(readFileSync(standingQ, 'utf8')).tickets ?? {})}`, 'true true false');
+  // Feature mode off in the queue (the spine parked at triage): the feature.json draft still names MF-15,
+  // but the queue's owner table is the plan in force, so the owner guard does not refuse the move.
+  writeQ('MF-1', { ...readQ('MF-1'), feature: false, owners: null });
+  r = cli('queue.mjs', ['--batch', 'MF-1', 'transfer', 'MF-15', 'standing', '--main-first']);
+  t('DS-1194 transfer --main-first reads criterion owners from the queue, not the feature.json draft', `${r.out.includes('owns the spec of')} ${existsSync(join(namedS('MF-1'), 'feature.json'))}`, 'false true');
   // The spine linked as blocked by the owner it must also hold: asked as a cycle through the spine, never dropped.
   p = mfPlan('on', { feature: true, spine: { blockers: [{ key: 'MF-11', category: 'new' }], blocker_needs: { 'MF-11': { needs: 'build', why: 'r' } } } });
   t('DS-1194 in feature mode a kept owner the spine waits on is asked about as a cycle, not started before the spine',
