@@ -127,7 +127,7 @@ const PAID = '(?:(?:[\\w.-]+ ){0,2}(?:paid|pro|premium)\\b(?: \\w+)?|(?:\\w+ )?(
 // A period inside a name ("Fly.io") does not end the clause; one before a space or the end does.
 const PRICED = '(?:[^.?!\\n]|\\.(?=\\w)){0,40}?(?:[$£€]\\s?\\d+|\\d+\\s?(?:usd|gbp|eur)\\b|\\/\\s?(?:mo|month|yr|year)\\b|per (?:month|year|seat)\\b|\\bplan\\b|\\btier\\b)';
 const ALWAYS_TERMS = [
-  ['production-deploy', new RegExp(`\\b${SHIP}\\b${NEAR}\\b${PROD}|\\b${PROD}${NEAR}\\b(?:deploy\\w*|redeploy\\w*|release|rollout)\\b|\\bgo(?:es|ing)? live\\b`, 'i')],
+  ['production-deploy', new RegExp(`\\b${SHIP}\\b${NEAR}\\b${PROD}|\\b${PROD}${NEAR}\\b${SHIP}\\b|\\bgo(?:es|ing)? live\\b`, 'i')],
   ['production-migration', new RegExp(`\\b${MIGRATE}\\b${NEAR}\\b${PROD}|\\b${PROD}${NEAR}\\b${MIGRATE}`, 'i')],
   ['purchase', new RegExp(`\\b(?:purchas\\w*|buy|buying|bought|(?:subscrib\\w*|sign(?:ing)? up|upgrad\\w*) (?:to|for) (?:(?:a |an |the |our )?${PAID}|${PRICED})|(?:creat\\w*|start\\w*|renew\\w*|order\\w*|pay\\w* for) (?:a |an |the |our )?${PAID}|order(?:ing)? (?:a |the )?(?:domain|licen[cs]e|seat)s?)\\b`, 'i')],
   ['over-budget', /\b(?:over|past|exceed\w*|beyond|above|outside)\s+(?:the |its |a |this |that |our |your )?(?:[\w-]+ ){0,2}(?:budget|spend (?:cap|limit|ceiling)|per-call limit)\b|\bbudget\w* (?:is |was |has been )?(?:spent|exhausted|used up|reached)\b|\bstopped on the spend budget\b/i],

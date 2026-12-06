@@ -176,6 +176,9 @@ t('the rollout row is off, shadow or on, shadow unset', [askGateMode('off'), ask
     ['a migration on the live database', 'Run the migration on the live database?', {}, 'production-migration'],
     ['a push to prod', 'All green. Push this to prod?', {}, 'production-deploy'],
     ['going live', 'The flag is ready. Go live tonight?', {}, 'production-deploy'],
+    ['a production-first promote', 'On production, promote this build?', {}, 'production-deploy'],
+    ['a production-first ship', 'production: ship it?', {}, 'production-deploy'],
+    ['a production-first push', 'For prod, push the tag?', {}, 'production-deploy'],
     ['a subscription', 'The test needs us to subscribe to the paid plan. OK?', {}, 'purchase'],
   ];
   for (const [label, q, f, cls] of ALWAYS) {
