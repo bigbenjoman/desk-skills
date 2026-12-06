@@ -121,3 +121,29 @@ describe('the Repos table', () => {
     expect((await screen.findByRole('alert')).textContent).toBe("The server didn't answer. The table shows the last snapshot.");
   });
 });
+
+describe('the Needs-you cell (DS-1044)', () => {
+  const home = { ...HOME, repos: HOME.repos.map((r) => (r.name === 'desk-skills' ? { ...r, needs_you: 3 } : r)) };
+  const mount = (routes) => {
+    const get = vi.fn(async (url) => (url === '/api/repos' ? json(home) : json({}, 404)));
+    const go = vi.fn();
+    render(<Repos path="/repos" go={go} snapshot={{ at: ago(0), repos: home.repos }} routes={routes} get={get} />);
+    return go;
+  };
+
+  it('AC3 clicking the desk-skills row\'s Needs-you cell opens the Inbox filtered to desk-skills, not its Queue', () => {
+    const go = mount({ inbox: () => null });
+    fireEvent.click(within(cell('acme__desk-skills', 'needs')).getByRole('button', { name: '◆ 3' }));
+    expect(go.mock.calls).toEqual([['/inbox/repo/desk-skills']]);
+    go.mockClear();
+    fireEvent.click(cell('acme__desk-skills', 'needs'));
+    expect(go.mock.calls).toEqual([['/inbox/repo/desk-skills']]);
+  });
+
+  it('until the Inbox exists, the cell is no link and opens the Queue as the rest of the row does', () => {
+    const without = mount({});
+    expect(within(cell('acme__desk-skills', 'needs')).queryByRole('button')).toBeNull();
+    fireEvent.click(cell('acme__desk-skills', 'needs'));
+    expect(without).toHaveBeenCalledWith('/repos/acme__desk-skills');
+  });
+});

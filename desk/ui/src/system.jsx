@@ -24,7 +24,7 @@ export const dayClock = (at, today = 'today ') => {
 // A time with its weekday, Tue 08:00: a reset or a projection.
 export const dayTime = (at) => `${new Date(at).toLocaleDateString('en-GB', { weekday: 'short' })} ${clock(at)}`;
 
-const BUTTON = {
+export const BUTTON = {
   primary: 'border-primary bg-primary text-primary-fg',
   outline: 'border-border bg-background text-foreground',
   secondary: 'border-border bg-secondary text-secondary-fg',
