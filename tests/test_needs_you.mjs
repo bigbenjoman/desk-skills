@@ -3448,10 +3448,10 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   put('app1152', { port: 4152, beat: 1, supervised: true, tickets: {}, ...batch({ pr: 1152, owner }) });
   const it = items().find((i) => i.t.key === `promotion-approve:1152@${head}`);
   t('DS-1152 AC5 one prod-gate item, keyed by its head', items().map((i) => i.t.key).join(), `promotion-approve:1152@${head}`);
-  t('DS-1152 AC5 it names the approve command (the standing batch: no DESK_BATCH)', /by running `node ~\/\.claude\/desk\/bin\/promotion-owner\.mjs approve 1152` in /.test(it?.need ?? ''), true);
+  t('DS-1152 AC5 it names the approve command (the standing batch: no DESK_BATCH)', new RegExp(`by running \`node ~/\\.claude/desk/bin/promotion-owner\\.mjs approve 1152 ${head} main\` in `).test(it?.need ?? ''), true);
   t('DS-1152 AC5 it says the merge is only on the approval of that commit and target', /is green at bbbbbbbbbbbb, but merging it into main deploys production .*only on your approval of that commit and target/.test(it?.need ?? ''), true);
-  put('app1152', { port: 4152, beat: 1, supervised: true, tickets: {}, ...batch({ pr: 1152, owner }, { promotion_approval: { pr: 1152, head: old, target: 'main', void: true, void_head: head } }) });
-  t('DS-1152 AC4 a void approval is named, and asked again', /^Your approval at cccccccccccc is void: its head has moved since\. promotion PR #1152/.test(items().find((i) => i.t.key === `promotion-approve:1152@${head}`)?.need ?? ''), true);
+  put('app1152', { port: 4152, beat: 1, supervised: true, tickets: {}, ...batch({ pr: 1152, owner }, { promotion_approval: { pr: 1152, head: old, target: 'main' } }) });
+  t('DS-1152 AC4 a void approval is named, and asked again', /^Your approval at cccccccccccc into main is void: its head or target has moved since\. promotion PR #1152/.test(items().find((i) => i.t.key === `promotion-approve:1152@${head}`)?.need ?? ''), true);
   put('app1152', { port: 4152, beat: 1, supervised: true, tickets: {}, ...batch({ pr: 1152, owner: { ...owner, gate: undefined, next: 'a person merges it' } }) });
   t('DS-1152 AC6 negative: without the gate it is the stale-owner item, as before', items().map((i) => i.t.key).join(), 'promotion-owner:1152');
   put('app1152', { port: 4152, beat: 1, supervised: true, tickets: {}, ...batch({ pr: 1152, owner: { ...owner, mode: 'shadow' } }) });

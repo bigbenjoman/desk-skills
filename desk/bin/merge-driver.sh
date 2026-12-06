@@ -224,9 +224,10 @@
 # under §3b "Promotion owner" on and §3 pr-ready (promotion-owner.mjs). Every loop, at most once every
 # 5 minutes, it records the batch's open promotion or epic PR's owner and next step on the queue's
 # promotion, and syncs a feature base that lags past half of §3b "Promotion lag cap (hours)". Under
-# §3b "Promotion merge" yes it merges that promotion PR once out of draft and green, pinned to its head:
-# on the row alone into the default branch where §4 Main deploys production is no, else only at the head
-# and target the person approved (promotion-owner.mjs approve).
+# §3b "Promotion merge" yes it merges that promotion PR once out of draft and green, on the merge path
+# every merge takes (promotion_pr), pinned to its head: on the row alone into the default branch where
+# §4 Main deploys production is no, else only at the head and target the person approved
+# (promotion-owner.mjs approve, covers). Under the row yes the epic PR takes the same grant.
 #
 # Refuses to start unless the merge class's standing answer lets it (desk-env mergeGrant, standing.mjs):
 # config §3 standing-merge `yes` or `tap`, or, unset, autopilot-merge AND pr-merge-green both `yes`, or
@@ -1397,6 +1398,24 @@ $(DESK_QUEUE="$DESK_QUEUE" DESK_STATE="$DESK_STATE" DESK_GH_REPO="$REPO" DESK_RE
 EOF_OWNER
 }
 
+# A feature batch's promotion PR whose owner record, under §3b Promotion owner on, says the driver merges
+# it (§3b Promotion merge, promotion-owner.mjs) -> `<n>\t<key>\tpromotion` to try, on the merge path
+# every merge takes. try_pr reads the grant again (promotion_covered) before it merges.
+promotion_pr(){
+  jq -r 'select(.feature == true and .promotion.pr != null and (.promotion.merged_at // null) == null
+    and .promotion.owner.pr == .promotion.pr and .promotion.owner.mode == "on" and (.promotion.owner.merge // null) != null)
+    | "\(.promotion.pr)\t\(.epic // "promotion")\tpromotion"' "$DESK_QUEUE" 2>/dev/null || true
+}
+
+# promotion_covered <n> <sha> <target> <kind> -> 0 when the batch's promotion or epic PR may merge at
+# <sha> into <target> now (promotion-owner.mjs covers: §3b Promotion merge and its approval, read afresh).
+promotion_covered(){
+  local why
+  why=$(DESK_QUEUE="$DESK_QUEUE" node "$DESK_RUN_BIN/promotion-owner.mjs" covers "$4" "$1" "$2" "$3" 2>&1) && { PROMO_GRANT="$why"; return 0; }
+  log "#$1 $4 PR at ${2:0:9}, HELD: ${why:-its grant could not be read}"
+  return 1
+}
+
 # The desk PRs no ticket owns that the pass recorded on the queue (pass/ticketless-prs.mjs), read against
 # the open PRs into the base: each one with desk's fence, out of draft, -> `<n>\t-\tticketless` to try.
 # One with no fence is listed only. One no longer open into the base is the next pass's to drop. It runs
@@ -1815,7 +1834,9 @@ CONFIRM_DUE=""; CONFIRM_PR=""
 confirm_due(){ if [ -z "$CONFIRM_DUE" ] || [ "$2" -lt "$CONFIRM_DUE" ]; then CONFIRM_DUE="$2"; CONFIRM_PR="$1"; fi; }
 try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
   local n="$1" key="$2" g pst kept sha ms state holds met carried="" bare nbare bare_more hold_checks="" fb decision unresolved held settled tid text green_at out waived label grant steps="" firsts="" review_required awaiting verdict carried_from carried_range want="$BASE_BRANCH" view="" mat="" head="" pbase="" bump="" owner="a desk PR no ticket owns"
-  EPIC_KEY=""; [ "${3:-}" = epic ] && EPIC_KEY="$key"
+  # A feature's promotion PR merges the base into §0 Default branch as the epic PR does, under its key.
+  EPIC_KEY=""; PROMO_KIND=""; PROMO_GRANT=""
+  case "${3:-}" in epic|promotion) EPIC_KEY="$key"; PROMO_KIND="$3" ;; esac
   # A Dependabot PR has no ticket either: it takes the gate of a desk PR no ticket owns, with its bump checked too.
   DEPENDABOT_PR=""; if [ "${3:-}" = dependabot ]; then DEPENDABOT_PR=1; owner="a Dependabot PR"; fi
   TICKETLESS=""; if [ "${3:-}" = ticketless ] || [ -n "$DEPENDABOT_PR" ]; then TICKETLESS=1; key=""; fi
@@ -2118,6 +2139,9 @@ EOF_RESOLVE
   checks_current "$n" "$sha" "$key" || { [ -e "$SD/updated-$n-$sha" ] || next_release "$n"; return 1; }
   # The epic PR too: §0 Default branch may have gained a migration since the base's last sync.
   if ! tree_checked "$n" "$sha" "$key" "$want"; then next_release "$n"; return 1; fi
+  # The promotion or epic PR under §3b Promotion merge: on its row, or the person's approval of this head
+  # and target, read afresh (promotion-owner.mjs covers).
+  if [ -n "$PROMO_KIND" ] && ! promotion_covered "$n" "$sha" "$want" "$PROMO_KIND"; then disarm "$n" "$g"; next_release "$n"; return 1; fi
   # Last of the gate, so the person is asked only about a PR that would merge otherwise.
   # A Dependabot PR's is its tap, after the grant below, so the person is never offered a merge desk may not make.
   if [ -z "$DEPENDABOT_PR" ] && [ -n "$TICKETLESS" ] && [ "$want" = "$(printf '%s' "$g" | jq -r '.defaultBranch // empty')" ] && prod_gate "$n" "$sha"; then disarm "$n" "$g"; next_release "$n"; return 1; fi
@@ -2160,6 +2184,16 @@ EOF_RESOLVE
   if [ -z "$EPIC_KEY" ] && [ "$want" != "$(printf '%s' "$g" | jq -r '.defaultBranch // empty')" ]; then
     base_unit "$n" "$want" || return 1
   fi
+  # GitHub pins a merge to its head, never to its target: the promotion or epic PR's target and head are
+  # read once more right before it, so a retarget since the gate read is not merged into.
+  local mmethod="$MERGE_METHOD" live
+  if [ -n "$PROMO_KIND" ]; then
+    live=$(gh pr view "$n" --repo "$REPO" --json baseRefName,headRefOid 2>/dev/null | jq -r '"\(.baseRefName) \(.headRefOid)"' 2>/dev/null)
+    if [ "$live" != "$want $sha" ]; then unit_done 0; log "#$n NOT merged: it is now ${live:-unread}, not $want at ${sha:0:9} as evaluated — read again next loop"; return 1; fi
+    # A promotion PR carries its base's history, so it lands as a merge commit, never squashed.
+    [ "$PROMO_KIND" = promotion ] && mmethod=merge
+    [ -n "$PROMO_GRANT" ] && [ "$PROMO_GRANT" != "as before" ] && log "#$n $PROMO_KIND PR at ${sha:0:9} into $want: merging $PROMO_GRANT"
+  fi
   if [ -n "$waived" ]; then log "#$n WAIVED $waived at ${sha:0:9}: §4 Known flaky checks, still red after 2 reruns, no listed path touched — merging (pinned to that commit)"
   else log "#$n gate GREEN at ${sha:0:9} — merging (pinned to that commit)"; fi
   # The ledger check, the merge and its record happen inside one merge lease hold for this base.
@@ -2183,7 +2217,7 @@ EOF_RESOLVE
     log "#$n $outside — not merged by this driver"
     return 1
   fi
-  out=$(${mcall[@]+"${mcall[@]}"} gh pr merge "$n" --repo "$REPO" "--$MERGE_METHOD" --match-head-commit "$sha" 2>&1); mrc=$?
+  out=$(${mcall[@]+"${mcall[@]}"} gh pr merge "$n" --repo "$REPO" "--$mmethod" --match-head-commit "$sha" 2>&1); mrc=$?
   if [ -n "$MLEASE_ENFORCED" ] && { [ "$mrc" -eq 124 ] || [ "$mrc" -eq 137 ]; }; then
     # Its claim stays in the merge log, so no other merger takes the PR before GitHub is read again. It
     # may have merged, so a base's preview unit is kept for the build that would start.
@@ -2332,6 +2366,8 @@ while true; do
   epic=""; [ -n "$BASE_ONLY" ] || epic=$(epic_pr </dev/null)
   [ -n "$epic" ] && ready="${ready:+$ready$'\n'}$epic"
   promotion_owner </dev/null
+  promo=""; [ -n "$BASE_ONLY" ] || promo=$(promotion_pr </dev/null)
+  [ -n "$promo" ] && ready="${ready:+$ready$'\n'}$promo"
   # A desk PR no ticket owns is tried after the batch's own, and never twice where a ticket's key matched it.
   if [ -n "$BASE_ONLY" ]; then ticketless=$(base_prs </dev/null)
   else ticketless=$(ticketless_prs </dev/null | awk -F'\t' -v have=" $(printf '%s\n' "$list" | cut -f1 | paste -sd' ' -) " 'index(have, " " $1 " ") == 0'); fi

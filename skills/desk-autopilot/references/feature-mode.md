@@ -232,12 +232,15 @@ none and raises no item; `on` takes the steps.
 
 **A green promotion PR merges without a hand merge only where §3b Promotion merge is `yes`.** Unset or
 `no`, a person merges it, as before. At `yes`, under Promotion owner `on`, the driver merges it once it
-is out of draft and green, always with `gh pr merge --merge --match-head-commit <head>`. Into the
-default branch with §4 Main deploys production `no`, the row is the grant. Anywhere else, it merges
-only on the person's approval: `node ~/.claude/desk/bin/promotion-owner.mjs approve <pr>` (with
-`DESK_BATCH` for a named batch) reads the PR's live head and target and records them as the batch's
-`promotion_approval`, and the driver merges only while both still match. A push or a new target makes
-the approval void (`void: true`), so it can never merge a commit the person did not see.
+is out of draft and green, on the merge path every merge takes (desk's green, §4 Merge holds, the
+merged-tree check, the merge grant and lease), always with `gh pr merge --merge --match-head-commit
+<head>`, its target read again just before. A promotion whose children carried §4 Merge holds into the
+base stays the person's. Into the default branch with §4 Main deploys production `no`, the row is the
+grant. Anywhere else, it merges only on the person's approval: `node
+~/.claude/desk/bin/promotion-owner.mjs approve <pr> <head> <target>` (with `DESK_BATCH` for a named
+batch), as the needs-you item gives it, records them as the batch's `promotion_approval` only while the
+PR is still at that head and target, and the driver merges only while both still match. An approval at
+another head or target is void, so it can never merge a commit the person did not see.
 `/desk-needs-you` lists one `promotion-approve:<n>@<head>` item from the moment the step waits on the
 person, naming a void approval where there was one, and its key moves with the head, so a push asks
-again.
+again. Under the row `yes`, an epic batch's epic PR takes the same grant before it merges.

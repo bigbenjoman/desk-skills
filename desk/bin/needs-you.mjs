@@ -1849,11 +1849,12 @@ function ownerItems(r) {
 }
 
 // ---- a green promotion PR waiting on the person's approval (promotion-owner.mjs prodGateOf) ----------
-// Under §3b "Promotion merge" yes, a feature's green promotion PR the driver may not merge on the row
-// alone (it goes elsewhere than the default branch, or §4 Main deploys production is not no) is one `pr`
-// item, `promotion-approve:<n>@<head>`, from the moment the driver records the step. Its key names the
-// head, so a push asks again rather than standing on an answer to an older commit. `approve <n>` records
-// the PR's live head and target; done records nothing: the item goes once the driver merges it.
+// Under §3b "Promotion merge" yes, a batch's green promotion or epic PR the driver may not merge on the
+// row alone (it goes elsewhere than the default branch, or §4 Main deploys production is not no) is one
+// `pr` item, `promotion-approve:<n>@<head>`, from the moment the driver records the step. Its key names
+// the head, so a push asks again rather than standing on an answer to an older commit. `approve <n>
+// <head> <target>` records the head and target shown, and refuses once the PR has moved from them; done
+// records nothing: the item goes once the driver merges it.
 const PROMOTION_APPROVE = 'promotion-approve:';
 function prodGateItems(r) {
   const g = prodGateOf(r.q);
@@ -1861,8 +1862,8 @@ function prodGateItems(r) {
   const base = r.q.base ?? 'the base', head = String(g.head ?? ''), target = g.target ?? defaultOf(r);
   const prod = String(repoConfigValue(r.slug, 'main-deploys-prod') ?? '').trim().toLowerCase().split(/\s+/)[0];
   const why = target !== defaultOf(r) ? `it goes into ${target}, not ${defaultOf(r)}` : `merging it into ${target} deploys production (§4 Main deploys production is ${prod || 'unset'})`;
-  const was = g.voided ? `Your approval at ${String(g.voided.head).slice(0, 12)} is void: its head has moved since. ` : '';
-  const cmd = `${r.batch != null ? `DESK_BATCH=${r.batch} ` : ''}node ~/.claude/desk/bin/promotion-owner.mjs approve ${g.pr}`;
+  const was = g.voided ? `Your approval at ${String(g.voided.head).slice(0, 12)} into ${g.voided.target} is void: its head or target has moved since. ` : '';
+  const cmd = `${r.batch != null ? `DESK_BATCH=${r.batch} ` : ''}node ~/.claude/desk/bin/promotion-owner.mjs approve ${g.pr} ${head} ${target}`;
   return [{ r, t: { key: `${PROMOTION_APPROVE}${g.pr}@${head}` }, behind: 0,
     item: { kind: 'pr', promotionApprove: g.pr, head, target,
       need: `${was}promotion PR #${g.pr} (${base} into ${target}) is green at ${head.slice(0, 12)}, but ${why}, so the merge driver merges it only on your approval of that commit and target. Review it, then approve it by running \`${cmd}\` in ${repoDirs(r.slug).root ?? `${r.slug}'s checkout`}, or merge it yourself`,
@@ -3917,7 +3918,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   if (i.planFirst) return say(true, `nothing recorded. Open the batch's session, or an interactive one in ${rootOf(i.r)}, and run /desk-ticket ${i.ticket}: it claims ${i.ticket}${i.planFirst.length > 1 ? `, and ${andList(i.planFirst.slice(1))} wait for a session to take ${i.planFirst.length === 2 ? 'it' : 'them'} on` : ''}.`);
   if (i.promotion != null) return say(true, `noted: the next pass reads promotion PR #${i.promotion}'s checks again, and this item goes once they pass.`);
   if (i.promotionOwner != null) return say(true, `noted: the merge driver reads promotion PR #${i.promotionOwner} again, and this item goes once its state moves.`);
-  if (i.promotionApprove != null) return say(true, `nothing recorded: done is not an approval. The merge driver reads promotion PR #${i.promotionApprove} again, and this item goes once it is merged; to have desk merge it, run promotion-owner.mjs approve ${i.promotionApprove} as the item says.`);
+  if (i.promotionApprove != null) return say(true, `nothing recorded: done is not an approval. The merge driver reads promotion PR #${i.promotionApprove} again, and this item goes once it is merged; to have desk merge it, run promotion-owner.mjs approve ${i.promotionApprove} ${i.head} ${i.target} as the item says.`);
   if (i.kind === 'promote') return standingGo(i, say);
   if (i.kind === 'promotion-refused') {
     try { clearRefused(i.r.stateDir); } catch (e) { return say(false, `it could not be cleared (${one(e.message)}), so it stays on your list.`); }
