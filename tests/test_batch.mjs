@@ -1244,5 +1244,30 @@ t('a bare requeue finds the ticket in its named batch and refuses it', r.code !=
 r = cli('queue.mjs', ['requeue', '--fresh', 'RQ-5']);
 t('requeue --fresh <TICKET> finds the ticket in its named batch and restarts it', r.code === 0 && r.out.includes('from Stage 0') && readQ('RQ-1').tickets['RQ-5'].state === 'triaged' ? true : r.out, true);
 
+// DS-1168: a yes to a park the ask gate asked on a host action releases its gate, so the pass's loop
+// (waitingOnRead) runs the handler; a no records clears-when none, and the pass never runs it.
+{
+  const { saveAnswer } = await import('../desk/bin/briefing.mjs');
+  const { waitingOnRead } = await import('../desk/bin/batch-state.mjs');
+  const since = '2026-12-06T10:00:00.000Z';
+  const hostPark = () => ({ question: 'host action gateway-broker {"model": "m"}', since, clears_when: { kind: 'host-action', handler: 'gateway-broker', head: 'abc' }, gate: { mode: 'on', asked: true, why: 'w' } });
+  writeQ('GY-1', { epic: 'GY-1', base: 'feat/gy-1', tickets: {
+    'GY-2': { key: 'GY-2', state: 'parked', lane: 'A', park: hostPark() },
+    'GY-3': { key: 'GY-3', state: 'parked', lane: 'A', park: hostPark() },
+    'GY-4': { key: 'GY-4', state: 'parked', lane: 'A', park: { question: 'which copy?', since, clears_when: { kind: 'pr-merged', pr: 5 }, gate: { mode: 'on', asked: true, why: 'w' } } },
+  } });
+  mkdirSync(namedS('GY-1'), { recursive: true });
+  r = cli('queue.mjs', ['gate-yes', 'GY-2']);
+  t('DS-1168 gate-yes refuses a park with no answer since it parked, and the pass still runs nothing', r.code !== 0 && r.out.includes('no answer from the person') && !waitingOnRead(readQ('GY-1').tickets['GY-2']), true);
+  for (const k of ['GY-2', 'GY-3', 'GY-4']) saveAnswer(namedS('GY-1'), k, k === 'GY-3' ? 'no' : 'yes', '2026-12-06T11:00:00.000Z');
+  r = cli('queue.mjs', ['gate-yes', 'GY-2']);
+  const g2 = readQ('GY-1').tickets['GY-2'];
+  t('DS-1168 after a yes, gate-yes releases the gate and the pass runs the handler', r.code === 0 && g2.park.gate.asked === false && !!g2.park.gate.yes_at && waitingOnRead(g2) ? true : r.out, true);
+  r = cli('queue.mjs', ['clears-when', 'GY-3', 'none']);
+  t('DS-1168 after a no, clears-when none: the pass never runs the handler', r.code === 0 && !waitingOnRead(readQ('GY-1').tickets['GY-3']) ? true : r.out, true);
+  r = cli('queue.mjs', ['gate-yes', 'GY-4']);
+  t('DS-1168 gate-yes refuses a park that waits on nothing a pass runs', r.code !== 0 && r.out.includes('not a live read or host action') && readQ('GY-1').tickets['GY-4'].park.gate.asked === true, true);
+}
+
 if (fails) { console.log(`\n${fails} failure(s)`); process.exit(1); }
 console.log('\nall passed');

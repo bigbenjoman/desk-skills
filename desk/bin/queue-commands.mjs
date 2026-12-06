@@ -17,6 +17,7 @@ export const QUEUE_COMMANDS = Object.freeze({
   'approve-batch': ['--shown'],
   park: ['--claimed-by'],
   'clears-when': ['--check'],
+  'gate-yes': [],
   requeue: ['--fresh', '--end-paused'],
   stop: [],
   handback: [],

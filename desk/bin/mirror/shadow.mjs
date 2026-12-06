@@ -1,5 +1,6 @@
-// The mirror in shadow: the gate (gate.mjs pr) and the pass (pass.mjs readPrStatus) keep reading each PR
-// from GitHub and deciding on that live read; after each read of an open PR they compare its gate fields
+// The mirror in shadow: the gate (gate.mjs pr), the pass (pass.mjs readPrStatus) and the review threads
+// read (review-threads.mjs readThreads, reader 'threads', for the merge driver and the pass) keep reading
+// each PR from GitHub and deciding on that live read; after each read of an open PR they compare its gate fields
 // with the mirror's copy (store.mjs readPr) and log the comparison, so a report can say whether the
 // mirror is safe to read instead. Nothing here is ever read for a decision.
 //
@@ -15,16 +16,19 @@
 // Comparing reads files only, never GitHub, and never throws.
 //
 // A mismatch's `changed_at` is the latest time the live read carries for that field's change: a check's
-// completion or start, the head commit's time, a review's submission, auto-merge's enabling; for the
-// merge state and mergeability, which GitHub derives from those, the latest of them all. The mirror's
+// completion or start, the head commit's time, a review's submission, a thread's latest comment,
+// auto-merge's enabling; for the merge state and mergeability, which GitHub derives from those, the
+// latest of them all. The mirror's
 // age `explained` the mismatch (true) when that time is after the mirror fetched its copy, and did not
-// (false) when it is before. Where the read carries no such time (draft, base and head branch always;
+// (false) when it is before. Where the read carries no such time (draft, base and head branch, base
+// and merge commit always;
 // a read that asked for no checks, commits or reviews) `explained` is null, and the report counts it
 // apart, as one it cannot judge.
 //
 // The day files are the GitHub call log's (gh-calls.mjs appendRecord and readCalls), in their own folder.
 //
 // CLI: node mirror.mjs shadow [--hours <n>] prints the report over the last n hours (24).
+import { createHash } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 // gate.mjs normaliseRollup comes in as `normalise` from each caller rather than imported here: gate.mjs
@@ -39,21 +43,34 @@ export const logDir = (env = process.env) => env.DESK_MIRROR_SHADOW_DIR || join(
 const time = (s) => (s && !String(s).startsWith('0001-') ? s : null);
 const latest = (...ts) => ts.flat().filter(Boolean).reduce((a, b) => (a == null || Date.parse(b) > Date.parse(a) ? b : a), null);
 const entry = (c) => `${c.name}: ${c.status}/${c.conclusion ?? '-'}`;
-const sortedEntries = (checks) => checks.map(entry).sort();
 // The mirror's stored contexts as statusCheckRollup nodes, so both sides go through normaliseRollup.
 const rollupOf = (contexts) => (contexts ?? []).map((c) => (c.kind === 'status'
-  ? { __typename: 'StatusContext', context: c.name, state: c.conclusion ?? 'PENDING', targetUrl: c.url ?? null, startedAt: c.started_at ?? null }
-  : { __typename: 'CheckRun', name: c.name, status: c.status, conclusion: c.conclusion ?? null, startedAt: c.started_at ?? null, completedAt: c.completed_at ?? null, detailsUrl: c.url ?? null }));
+  ? { __typename: 'StatusContext', context: c.name, state: c.conclusion ?? 'PENDING', targetUrl: c.url ?? null, startedAt: c.started_at ?? null, description: c.description ?? null }
+  : { __typename: 'CheckRun', name: c.name, status: c.status, conclusion: c.conclusion ?? null, startedAt: c.started_at ?? null, completedAt: c.completed_at ?? null, detailsUrl: c.url ?? null, workflowName: c.workflow ?? null }));
 
-// The gate fields a live `gh pr view --json …` read carries, each { value, changed_at }, in the
-// mirror's names. Only the fields that read asked for: the gate's view has no mergeable, the pass's
-// no auto-merge.
+// The list fields, each item one line, so a mismatch records only the lines one side holds. A body is
+// its short hash, so the log never carries one.
+const digest = (s) => (s == null ? '-' : createHash('sha256').update(String(s)).digest('hex').slice(0, 8));
+const workflowLine = (c) => `${c.name} <- ${c.workflow ?? '-'}`;
+const reviewLine = (r) => `${r.id ?? '-'} ${r.author ?? '-'} ${r.state ?? '-'} at ${r.submitted_at ?? '-'} on ${r.commit ?? '-'} body ${digest(r.body)}`;
+const threadLine = (t) => [`${t.id ?? '-'} ${t.resolved ? 'resolved' : 'open'} ${t.path ?? '-'}:${t.line ?? '-'}/${t.original_line ?? '-'}`,
+  `first ${t.first?.author ?? '-'} body ${digest(t.first?.body)} review ${t.first?.review?.id ?? '-'} on ${t.first?.review?.commit ?? '-'}`,
+  `latest ${t.latest?.author ?? '-'} at ${t.latest?.at ?? '-'} body ${digest(t.latest?.body)}`].join(', ');
+const LIST_FIELDS = new Set(['check_workflows', 'reviews', 'threads']);
+// gh pr view gives a list; a GraphQL payload (review-threads.mjs THREADS_QUERY) a connection's nodes.
+const nodesOf = (x) => (Array.isArray(x) ? x : x?.nodes ?? []);
+
+// The gate fields a live read carries, each { value, changed_at }, in the mirror's names: a
+// `gh pr view --json …` read, or a THREADS_QUERY pullRequest. Only the fields that read asked for: the
+// gate's view has no mergeable, the pass's no auto-merge, and only the threads read has review threads.
+// `reviews` only where the read has every review (not latestReviews).
 export function liveFields(v, normalise) {
   const has = (k) => Object.prototype.hasOwnProperty.call(v, k);
   const checks = has('statusCheckRollup') ? normalise(v.statusCheckRollup) : [];
   const checkTimes = checks.map((c) => time(c.completedAt) ?? time(c.startedAt));
-  const headAt = time((v.commits ?? []).find((c) => c?.oid && c.oid === v.headRefOid)?.committedDate);
-  const reviewAt = latest((v.reviews ?? v.latestReviews ?? []).map((r) => time(r?.submittedAt)));
+  const headAt = time(nodesOf(v.commits).find((c) => c?.oid && c.oid === v.headRefOid)?.committedDate);
+  const reviews = nodesOf(has('reviews') ? v.reviews : v.latestReviews);
+  const reviewAt = latest(reviews.map((r) => time(r?.submittedAt)));
   const anyAt = latest(checkTimes, headAt, reviewAt);
   const f = {};
   if (has('headRefOid')) f.head_sha = { value: v.headRefOid ?? null, changed_at: headAt };
@@ -65,6 +82,15 @@ export function liveFields(v, normalise) {
   if (has('reviewDecision')) f.review_decision = { value: v.reviewDecision || null, changed_at: reviewAt };
   if (has('autoMergeRequest')) f.auto_merge = { value: !!v.autoMergeRequest, changed_at: time(v.autoMergeRequest?.enabledAt) };
   if (has('statusCheckRollup')) f.checks = { value: checks, changed_at: null };
+  if (has('statusCheckRollup')) f.check_workflows = { value: checks.map(workflowLine), changed_at: latest(checkTimes) };
+  if (has('baseRefOid')) f.base_sha = { value: v.baseRefOid || null, changed_at: null };
+  if (has('mergeCommit')) f.merge_commit = { value: v.mergeCommit?.oid ?? null, changed_at: null };
+  if (has('commits') && has('headRefOid')) f.head_at = { value: headAt, changed_at: headAt };
+  if (has('reviews')) f.reviews = { value: reviews.map((r) => reviewLine(S.reviewOf(r))), changed_at: reviewAt };
+  if (has('reviewThreads')) {
+    const threads = nodesOf(v.reviewThreads).map(S.threadOf);
+    f.threads = { value: threads.map(threadLine), changed_at: latest(threads.map((t) => time(t.latest?.at)), reviewAt) };
+  }
   return f;
 }
 
@@ -80,29 +106,49 @@ function mirrorValue(p, field, normalise) {
     case 'review_decision': return p.review_decision || null;
     case 'auto_merge': return !!p.auto_merge;
     case 'checks': return normalise(rollupOf(p.checks?.contexts));
+    case 'check_workflows': return normalise(rollupOf(p.checks?.contexts)).map(workflowLine);
+    case 'base_sha': return p.base_sha ?? null;
+    case 'merge_commit': return p.merge_commit ?? null;
+    case 'head_at': return time(p.head_at);
+    case 'reviews': return (p.reviews ?? []).map(reviewLine);
+    case 'threads': return (p.threads?.list ?? []).map(threadLine);
     default: return undefined;
   }
 }
 
-// What differs between two check lists, each side as `<name>: <status>/<conclusion>` lines (a check
-// on both sides as many times as it ran): { live, mirror } the lines only that side holds.
-function checksDiff(live, mirror) {
-  const left = sortedEntries(live), right = sortedEntries(mirror);
-  const rest = [...right];
+// Whether the mirror holds all of a list field, so a comparison of it means something: every check, and
+// every review thread (a copy stored before threads were kept whole holds none).
+const mirrorWhole = (p, field) => (field === 'checks' || field === 'check_workflows' ? p.checks?.complete !== false
+  : field === 'threads' ? p.threads?.complete !== false && Array.isArray(p.threads?.list) : true);
+
+// What differs between two lists of lines, each line on a side as many times as it is there:
+// { live, mirror } the lines only that side holds.
+function linesDiff(left, right) {
+  const rest = [...right].sort();
   const onlyLive = [];
-  for (const e of left) { const i = rest.indexOf(e); if (i >= 0) rest.splice(i, 1); else onlyLive.push(e); }
+  for (const e of [...left].sort()) { const i = rest.indexOf(e); if (i >= 0) rest.splice(i, 1); else onlyLive.push(e); }
   return { live: onlyLive, mirror: rest };
 }
+// What differs between two check lists, each side as `<name>: <status>/<conclusion>` lines (a check
+// on both sides as many times as it ran).
+const checksDiff = (live, mirror) => linesDiff(live.map(entry), mirror.map(entry));
 
 // Compares a live read's fields with the mirror's stored PR value `p`, fetched at `fetchedAt`.
-// -> { fields, mismatches }. The checks are compared only where the mirror holds every one of them.
+// -> { fields, mismatches }. The checks and the review threads are compared only where the mirror holds
+// every one of them.
 export function compareFields(live, p, fetchedAt, normalise) {
   const fields = [], mismatches = [];
   // null where the read carries no time for the change: the report cannot say either way.
   const after = (t) => (t == null ? null : Date.parse(t) > Date.parse(fetchedAt));
   for (const [field, { value, changed_at: changedAt }] of Object.entries(live)) {
+    if (!mirrorWhole(p, field)) continue;
+    if (LIST_FIELDS.has(field)) {
+      fields.push(field);
+      const d = linesDiff(value, mirrorValue(p, field, normalise));
+      if (d.live.length || d.mirror.length) mismatches.push({ field, live: d.live, mirror: d.mirror, changed_at: changedAt, explained: after(changedAt) });
+      continue;
+    }
     if (field === 'checks') {
-      if (p.checks?.complete === false) continue;
       fields.push(field);
       const d = checksDiff(value, mirrorValue(p, field, normalise));
       if (!d.live.length && !d.mirror.length) continue;
@@ -128,7 +174,7 @@ export function shadowActive({ root = S.mirrorRoot(), now = Date.now(), live } =
   } catch { return false; }
 }
 
-// The comparison for one live read `view` of PR `n` in repo `slug` by `reader` ('gate' or 'pass'):
+// The comparison for one live read `view` of PR `n` in repo `slug` by `reader` ('gate', 'pass' or 'threads'):
 // the log record, or null where none is logged (the PR not open, no mirror daemon running, or the
 // mirror off). Reads files only.
 export function shadowRecord({ slug, n, reader, view, normalise, root = S.mirrorRoot(), now = Date.now(), live } = {}) {
