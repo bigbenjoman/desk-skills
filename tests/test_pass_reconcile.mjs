@@ -121,8 +121,10 @@ const prose = (key, text) => ({ key, state: 'parked', park: { question: 'waiting
   t('DS-1111 AC1 not while a ticket is still held behind it', cleared(byKey({ key: 'AB-1', state: 'queued' }, held('AB-2', 'AB-1')), [off('AB-1', 'Which colour?')]).length, 0);
   t('DS-1111 AC1 a ticket in no batch here is left', cleared({}, [off('AB-9', 'Which colour?')]).length, 0);
   const pr = off('AB-1', 'AB-1 pr', { cause: 'pr', subject: '' });
-  t('DS-1111 AC1 a put-off PR is kept while it is unmerged', cleared(byKey({ key: 'AB-1', state: 'done' }), [pr]).length, 0);
-  t('DS-1111 AC1 and cleared once it has merged', cleared(byKey({ key: 'AB-1', state: 'done', merged_at: at(-1000) }), [pr]).length, 1);
+  const open = { key: 'AB-1', state: 'done', result: { pr: 7 }, pr_status: { pr: 7, state: 'OPEN' } };
+  t('DS-1111 AC1 a put-off PR is kept while it is unmerged', cleared(byKey(open), [pr]).length, 0);
+  t('DS-1111 AC1 and cleared once it has merged', cleared(byKey({ ...open, merged_at: at(-1000) }), [pr]).length, 1);
+  t('DS-1111 AC1 a put-off on a ticket done with no PR is cleared', cleared(byKey({ key: 'AB-1', state: 'done' }), [off('AB-1', 'AB-1 failed', { cause: 'failed', subject: '' })]).length, 1);
   t('DS-1111 AC1 at shadow nothing is cleared', run(snap(answered, { putOffs: [off('AB-1', 'Which colour?')], putOffDir: '/s', modes: modes('on', { 'reconcile-put-off-cleared': 'shadow' }) })).settles.map((a) => a.shadow).join(), 'true');
 }
 

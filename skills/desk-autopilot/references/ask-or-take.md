@@ -65,7 +65,7 @@ with the date, and its ticket stays parked without counting as waiting on the us
 changed is asked, with a line saying what changed since it was put off, and one past its deadline is
 asked again, said once in the pass's `WAITING ON YOU` with its age and how many tickets it holds.
 Once what it held has settled (its ticket no longer parked on that question, or for anything else
-its work merged, and no ticket held behind it), the pass clears it without a word (§3b "Reconcile:
+its work merged or done with no PR left open, and no ticket held behind it), the pass clears it without a word (§3b "Reconcile:
 cleared put-offs").
 
 - **A worker** names a park's inputs on the line after it, as
@@ -193,11 +193,12 @@ cleared put-offs").
 
 ```
 node ~/.claude/desk/bin/not-now.mjs check <TICKET> "<question>" --inputs '{"ticket": "ABC-1"}'
-node ~/.claude/desk/bin/not-now.mjs add <TICKET> "<question>" --inputs '{"ticket": "ABC-1"}'
+node ~/.claude/desk/bin/not-now.mjs add <TICKET> "<question>" --inputs '{"ticket": "ABC-1"}' [--for 30d]
 ```
 
   `check` exits 3 for a question put off with the same inputs (do not ask it), and 0 to ask, printing
-  the what-changed line to put in the question when there is one. An entry stops holding the question back once its
+  the what-changed line to put in the question when there is one. `add` puts it off for a week, or
+  for the length the user named with `--for` (`30d`, `2w`). An entry stops holding the question back once its
   inputs change or its deadline passes, and goes when the user answers the question or clears it (`not-now.mjs clear <TICKET> "<question>"`, or `ask-again` from the digest).
   A register that cannot be read puts nothing off: every question is asked as it
   would be without one, and each pass reports it under `WAITING ON YOU`. A register from before

@@ -1576,13 +1576,26 @@ if (!DRY) {
 // An archive item's sessions stay hidden by their own marks (keptBySession), so its entry is not said to resurface.
 // One put off again, or recorded by another pass, since this pass read the register is not said either.
 // One whose hold has cleared is not said where the reconcile step clears it this pass (putOffCleared).
-// The line gives its age and how many of this batch's tickets wait behind its ticket.
+// The line gives its age and how many of this batch's tickets wait behind its ticket; a person's step
+// (`step:<KEY>`) holds those waiting on KEY to start or to merge, and those behind them.
 if (!DRY) {
   const { tickets } = queue();
+  const heldCount = (key) => {
+    if (!key) return 0;
+    if (!key.startsWith('step:')) return heldBehindOf({ tickets }, key).size;
+    const step = key.slice('step:'.length);
+    const held = heldBehindOf({ tickets }, step);
+    for (const t of Object.values(tickets)) {
+      if (t.merged_at || t.state === 'failed' || !keysOf(t.merge_after).includes(step)) continue;
+      held.add(t.key);
+      heldBehindOf({ tickets }, t.key).forEach((k) => held.add(k));
+    }
+    return held.size;
+  };
   const clearing = ruleModes((id) => E.configValue(id))['reconcile-put-off-cleared'] === 'on';
   for (const e of expiredUnsurfaced(REGISTER, Date.parse(PASS_AT)).filter((x) => !keptBySession(x) && !(clearing && putOffCleared(x, tickets)))) {
     try { if (!markResurfaced(e, STATE, PASS_AT)) continue; } catch (err) { report.failed.push(`not-now register: ${e.ticket || '-'}'s resurfacing not recorded (${err.message})`); continue; }
-    sayWait('answer', `${e.ticket || '-'}: ${e.question} — ${resurfacedLine(e, e.ticket ? heldBehindOf({ tickets }, e.ticket).size : 0, Date.parse(PASS_AT))} It is no longer put off.`);
+    sayWait('answer', `${e.ticket || '-'}: ${e.question} — ${resurfacedLine(e, heldCount(e.ticket), Date.parse(PASS_AT))} It is no longer put off.`);
   }
 }
 // A park the person put off with the same inputs: it stays parked, and is not asked again.

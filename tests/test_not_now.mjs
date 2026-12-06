@@ -106,6 +106,7 @@ t('clearing what is not there is refused', clearPutOff({ ticket: 'V-7', question
   t('DS-1111 none named is the default week, the text kept', of('Priya'), '{"days":7,"rest":"Priya"}');
   t('DS-1111 a number that is not a duration is not one', of('not now 3dB louder'), '{"days":7,"rest":"not now 3dB louder"}');
   t('DS-1111 nor is zero', of('0d'), '{"days":7,"rest":"0d"}');
+  t('DS-1111 a length past 999 days is capped, so a forwarded "not now <n>d" reads back the same', `${putOffFor('143w').days} ${putOffFor(`not now ${putOffFor('143w').days}d`).days}`, '999 999');
   const at = '2026-01-01T09:00:00.000Z';
   const day = 86400000;
   t('DS-1111 AC2 a resurfacing gives its age and what it holds', resurfacedLine({ at, deadline: '2026-01-08T09:00:00.000Z' }, 3, Date.parse(at) + 8 * day),
@@ -425,6 +426,12 @@ t('a bad ticket id is refused with exit 11', run(['add', '../x', Q]).code, 11);
 t('DS-1110 check without a ticket is refused with the usage', run(['check', Q]).code, 11);
 t('DS-1110 the key is the ticket\'s, cause\'s and question\'s', JSON.parse(readFileSync(notNowPath(sdir), 'utf8').trim()).key, entryKey({ ticket: 'V-7', question: Q }));
 t('DS-1110 migrate --dry-run prints the counts', run(['migrate', '--dry-run']).out.trim(), 'dry run: 0 legacy entries would move to keys by ticket, cause and subject; 1 put off after, 0 past their deadline, 0 with no ticket');
+{
+  run(['add', 'V-9', Q, '--for', '30d']);
+  const e = readFileSync(notNowPath(sdir), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).find((x) => x.ticket === 'V-9');
+  t('DS-1111 AC4 add --for 30d puts it off for thirty days', Math.round((Date.parse(e?.deadline) - Date.parse(e?.at)) / 86400000), 30);
+  t('DS-1111 add --for refuses what is not a length', run(['add', 'V-9', Q, '--for', 'soon']).code, 11);
+}
 
 // issue-1687: a session's claim on a needs-you item is an entry of its own, read by claimOf, cleared by
 // clearClaim, never put off, and left out of `list`.
