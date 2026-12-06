@@ -139,14 +139,41 @@ export function bumpSeq(slug, root = mirrorRoot()) {
   return n;
 }
 
+// The GraphQL selections reviewOf and threadOf read: the last REVIEWS_LAST reviews, each a REVIEW_NODE, and
+// a THREAD_NODE, a review thread with its first comment (and the review that opened it) and its latest.
+// review-threads.mjs THREADS_QUERY and the mirror's queries are both built from them, so the live read
+// and the mirror's copy ask for the same fields.
+export const REVIEWS_LAST = 100;
+export const REVIEW_NODE = 'id author { login } body state submittedAt commit { oid }';
+export const THREAD_NODE = `id isResolved isOutdated path line originalLine
+  comments(first: 1) { nodes { author { login } body pullRequestReview { id commit { oid } } } }
+  latest: comments(last: 1) { nodes { author { login } body createdAt } }`;
+
+// A review thread as the store keeps it, from a THREAD_NODE:
+// { id, resolved, path, line, original_line, first: { author, body, review: { id, commit } | null } | null,
+//   latest: { author, body, at } | null }, `first` its opening comment and `review` the review that opened it.
+export function threadOf(t) {
+  const c = t?.comments?.nodes?.[0], l = t?.latest?.nodes?.[0], r = c?.pullRequestReview;
+  return {
+    id: t?.id ?? null, resolved: !!t?.isResolved, path: t?.path ?? null, line: t?.line ?? null, original_line: t?.originalLine ?? null,
+    first: c ? { author: c.author?.login ?? null, body: c.body ?? null, review: r ? { id: r.id ?? null, commit: r.commit?.oid ?? null } : null } : null,
+    latest: l ? { author: l.author?.login ?? null, body: l.body ?? null, at: l.createdAt ?? null } : null,
+  };
+}
+// A review as the store keeps it, from a REVIEW_NODE or gh pr view's: { id, author, state, body,
+// submitted_at, commit }.
+export const reviewOf = (r) => ({ id: r?.id ?? null, author: r?.author?.login ?? null, state: r?.state ?? null, body: r?.body ?? null,
+  submitted_at: r?.submittedAt ?? null, commit: r?.commit?.oid ?? null });
+
 const short = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex').slice(0, 8);
 // A PR's fingerprint, `<head>.<checks>.<reviews>.<threads>`: its head commit, then a short hash of each
 // of its check rollup, its reviews and its review threads, so two reads of one PR differ exactly where
-// one of those four did.
+// one of those four did. Each review counts by its id and submit time too, so a second review by the same
+// author in the same state changes it.
 export function fingerprint(pr) {
   const checks = [pr?.checks?.state ?? null, pr?.checks?.complete ?? null,
     (pr?.checks?.contexts ?? []).map((c) => `${c.name}:${c.status}:${c.conclusion}`).sort()];
-  const reviews = [pr?.review_decision ?? null, (pr?.reviews ?? []).map((r) => `${r.author}:${r.state}`).sort()];
+  const reviews = [pr?.review_decision ?? null, (pr?.reviews ?? []).map((r) => `${r.author}:${r.state}:${r.id ?? ''}:${r.submitted_at ?? ''}`).sort()];
   const threads = [pr?.threads?.total ?? null, pr?.threads?.unresolved ?? null, pr?.threads?.complete ?? null];
   return `${String(pr?.head_sha ?? '').slice(0, 12)}.${short(checks)}.${short(reviews)}.${short(threads)}`;
 }
