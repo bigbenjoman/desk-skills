@@ -651,5 +651,26 @@ t('DS-308 pass AC6: and prints no repo workers line', /repo workers/.test(out), 
   t('issue-1747 18:44 the machine budget line is unchanged with no machine total', B.machineSpawnedLine('machine budget: none', { all: null, spawned: 2 }), 'machine budget: none');
 }
 
+// A slot is kept for another batch only for a ticket it could start: one its own spawn
+// eligibility admits, and one its last pass did not hold on a running ticket's files.
+{
+  fresh();
+  repo('acme__a', { share: 2, running: 0 });
+  const tickets = {
+    'Y-1': { key: 'Y-1', state: 'triaged', open_questions: 0 },
+    'Y-2': { key: 'Y-2', state: 'triaged', open_questions: 0, cycle_link: 'Y-1' },
+    'Y-3': { key: 'Y-3', state: 'triaged', open_questions: 0 },
+    'Y-4': { key: 'Y-4', state: 'triaged', open_questions: 1 },
+    'Y-5': { key: 'Y-5', state: 'parked', park: { question: 'held by orchestrator: blocked by Y-1', kind: 'hold' } },
+  };
+  named('acme__a', 'Y', JSON.stringify({ tickets }));
+  const ready = () => B.otherBatches({ self: queuePath('acme__a'), now: NOW }).find((o) => o.batch === 'Y').ready;
+  t('DS-1161 AC3 a ticket in a blocker cycle, one with a question open and a held one are not startable', ready(), 2);
+  const state = join(env.HOME, '.desk-autopilot', 'acme__a', 'batches', 'Y');
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, 'passes.jsonl'), `${JSON.stringify({ held_by: { 'Y-3': 'collision', 'Y-1': 'slots' } })}\n`);
+  t('DS-1161 AC3 nor is one its last pass held on a running ticket\'s files, while one held for slots is', ready(), 1);
+}
+
 console.log(fails ? `${fails} FAILED` : 'all borrow checks passed');
 process.exit(fails ? 1 : 0);
