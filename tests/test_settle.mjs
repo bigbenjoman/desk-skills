@@ -123,6 +123,8 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
   unmet('a fix try pending', { tickets: byKey(doneBy({ fix: { kind: 'review', pr: 10 } })) }, {}, 'a fix try on PR #10 is still to run');
   t('AC5 each failure is logged once', run({ ...s, prs: [pr(10, { body: '' })], ledger: run({ ...s, prs: [pr(10, { body: '' })] }).ledger }).notes.length, 0);
   t('a PR no ticket here owns is not read', run({ ...s, prs: [pr(10, { title: 'other', headRefName: 'feat/other' })] }).reads.length, 0);
+  t('nor one that only names the key in its title', run({ ...s, prs: [pr(10, { title: 'feat: AB-2 builds on AB-1', headRefName: 'feat/AB-2-more' })] }).reads.length, 0);
+  t('a PR on a branch naming its key is its own', run({ ...s, tickets: byKey(doneBy({ branch: null })), prs: [pr(10, { headRefName: 'fix/AB-1-again' })] }).settles.length, 1);
   t('a ticket with nothing merged supersedes nothing', run({ ...s, tickets: byKey({ key: 'AB-1', state: 'triaged', branch: 'feat/AB-1-thing' }) }).reads.length, 0);
 
   // AC6

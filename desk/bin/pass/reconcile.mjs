@@ -34,8 +34,7 @@ import { subjectOf } from '../decider.mjs';
 import { questionKey } from '../not-now.mjs';
 import { normaliseLine } from '../evidence.mjs';
 import { UNREADABLE } from '../clears-when.mjs';
-import { releaseLanded, closeSuperseded, supersedingPr, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, CLOSE_GRANT } from './settle.mjs';
-import { ownerOf } from './ticketless-prs.mjs';
+import { releaseLanded, closeSuperseded, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, CLOSE_GRANT } from './settle.mjs';
 
 export const MASTER_ROW = 'auto-reconcile';
 export const RULES = Object.freeze(['reconcile-done-merged', 'reconcile-person-step', 'reconcile-landed-hold', 'reconcile-typed-clears', 'reconcile-retry']);
@@ -193,7 +192,7 @@ function* landedHold(t, s, truths) {
 function* supersededPrs(s) {
   const tickets = Object.values(s.tickets);
   for (const p of s.prs ?? []) {
-    const t = s.tickets[ownerOf(p, tickets)];
+    const t = prTicket(p, tickets);
     const by = t ? supersedingPr(t, p.number) : null;
     if (by == null) continue;
     const ran = ranId(CLOSE_SUPERSEDED, `#${p.number}`, p.headRefOid);

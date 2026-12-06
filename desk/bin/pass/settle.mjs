@@ -11,6 +11,7 @@
 import { DESK_PR_FENCE } from './ticketless-prs.mjs';
 import { loginIn } from '../gate.mjs';
 import { mergedPrs } from '../queue-store.mjs';
+import { keyPattern } from '../batch-state.mjs';
 
 export const RELEASE_LANDED = 'settle-release-landed';
 export const CLOSE_SUPERSEDED = 'settle-close-superseded';
@@ -73,6 +74,16 @@ export const closeSuperseded = Object.freeze({
   }),
   undo: (s) => `gh pr reopen ${s.pr.number}${s.repo ? ` --repo ${s.repo}` : ''}`,
 });
+
+// The ticket of `tickets` whose PR `p` is, by its head branch or a PR it recorded, never by a title that
+// names a key (another ticket's PR may); null where none is, or more than one is.
+export function prTicket(p, tickets) {
+  const n = Number(p.number);
+  const own = tickets.filter((t) => (t.branch && t.branch === p.headRefName)
+    || [t.result?.pr, t.draft_pr, t.pr_status?.pr].some((x) => x != null && Number(x) === n)
+    || new RegExp(keyPattern(String(t.key))).test(String(p.headRefName ?? '')));
+  return own.length === 1 ? own[0] : null;
+}
 
 // The merged PR that supersedes open PR `n` of ticket `t`: the PR it was recorded done by, else its
 // latest recorded merge, where that is another PR. Null where none is recorded.
