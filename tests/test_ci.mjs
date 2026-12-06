@@ -310,6 +310,8 @@ esac
     'run=false no suite: it is a ticket branch: its open PR runs tests, and no PR merges into it');
   t('a base with only its promotion PR open still runs the suite', decide({ HEADS: 'main\\tDS-9: promote feat/DS-9-x to main' }),
     'run=true the suite runs: its open PR into main is a promotion ("DS-9: promote feat/DS-9-x to main")');
+  t('a base whose promotion PR has the ticketless title (no key) still runs the suite', decide({ HEADS: 'main\\tfeat: promote feat/DS-9-x to main' }),
+    'run=true the suite runs: its open PR into main is a promotion ("feat: promote feat/DS-9-x to main")');
   t('a branch with no PR at all runs the suite', decide({}), 'run=true the suite runs: no open PR is from it, so it may be a batch base');
   t('a PR read that fails runs the suite', decide({ FAIL: '1' }), 'run=true the suite runs: the PRs into it could not be read');
   t('a branch just created is read again, and a ticket PR opened meanwhile skips the suite',

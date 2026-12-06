@@ -13,8 +13,12 @@ name: base tests
 # than a duplicate run:
 #   - any PR, of any state, into the branch: a batch base, the suite runs;
 #   - else an open PR from it into another feature branch: a ticket into a batch base, skipped;
-#   - else an open PR from it into the default branch whose title is not a promotion's ("<KEY>: promote
-#     <branch> to <default>", pass/promotion-pr.mjs promotionTitle): a ticket into main, skipped;
+#   - else an open PR from it into the default branch with no "promote" in its title, in any case: a
+#     ticket into main, skipped. Every promotion title desk writes holds the word: "<KEY>: promote
+#     <branch> to <default>" (pass/promotion-pr.mjs promotionTitle), and the ticketless forms with no
+#     key, "promote <branch> to <default>" behind a type prefix (desk-env.mjs ticketlessTitle, from
+#     pass.mjs and needs-you.mjs). Keep the match that loose: a ticket titled "promote" only costs a
+#     duplicate run, while a narrower match would leave a ticketless base unchecked;
 #   - else (no open PR from it, a promotion PR, an unreadable answer, or the gate itself failing) it runs.
 # A branch just created whose PR is not open yet is read once more after a minute, as a worker pushes
 # its branch first and opens the PR straight after.
