@@ -6340,7 +6340,7 @@ export function queuePageJson(r, { now = Date.now(), checkin = false } = {}) {
     unreadable: (r.unreadable ?? []).map(unreadableText) };
   if (r.error) return { ...id, error: r.error, figures: null, passes: null, rows: [] };
   const { nc, gk } = needsGroups(r);
-  // A row put off reads as put off, as desk-q labels it (LABEL[gk(x)]).
+  // A row put off reads as put off, and a step-held one as waiting, as desk-q labels them (LABEL[gk(x)]).
   const item = (k) => (it) => {
     const { need, what } = itemTexts(r, it);
     return { key: itemKey(it.t, it.item), kind: it.item.kind ?? 'item', group: k, state: k === AFTER || k === PUT_OFF ? k : 'needs', pos: null, need,
@@ -6355,7 +6355,7 @@ export function queuePageJson(r, { now = Date.now(), checkin = false } = {}) {
   const of = (x) => x.b ?? r;
   const row = (x) => {
     const b = of(x), F = Fs.get(b), t = x.t, tr = triageOf(b, t.key) ?? {};
-    return { key: t.key, group: groupOf(gk(x)), state: gk(x) === PUT_OFF ? PUT_OFF : x.k, pos: x.pos ?? null, need: segText(needSegs(b, x, now)),
+    return { key: t.key, group: groupOf(gk(x)), state: gk(x), pos: x.pos ?? null, need: segText(needSegs(b, x, now)),
       holders: x.k === 'ready' ? holdersOf(b, t) : [], behind: unmergedBlockers(b.q, t),
       starts: startsText(b, F, x, now), ships: shipsText(F, x, now), title: summaryOf({ r: b, x }) || null,
       lane: rowLane(b, t), size: tr.size ?? null };
