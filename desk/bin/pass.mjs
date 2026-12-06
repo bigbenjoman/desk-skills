@@ -1808,6 +1808,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get BASE_FIX_KEY() { return BASE_FIX_KEY; },
   get endTry() { return endTry; },
   get recordBaseStopRow() { return recordBaseStopRow; },
+  noteLimit,
 }));
 const uploadPerm = E.classPerm('upload');
 

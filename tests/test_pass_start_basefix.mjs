@@ -191,6 +191,76 @@ const mergeFix = { try: 1, of: 3, head: 'abc123', source: 'def456', files: ['a.m
   t('AC3 a dry run says it and writes nothing', `${j(ctx.out)} ${rec.q.length}`, `${j(['base conflict fix (dry run): would resume session sid-old on feature/x, which stopped'])} 0`);
 }
 
+// A try paused at a 5-hour limit on a login new work has moved off (the repo's subscription is now
+// another): that limit lifted, so the pass resumes it, and the resume's preflight is refused again, at
+// the login's weekly limit. Nothing in its log names that limit, so waiting would read the 5-hour one as
+// lifted on every pass and hold the base, and every spawn, until the weekly reset. The try ends in the
+// same pass instead, spending none, and the next starts on the repo's login.
+const LOGIN5 = { name: 'login-5', dir: '/logins/login-5', configDir: '/logins/login-5' };
+const LOGIN3 = { name: 'login-3', dir: '/logins/login-3', configDir: '/logins/login-3' };
+const WEEKLY = { type: 'seven_day', resetsAt: Date.parse('2026-12-08T08:00:00Z') / 1000 };
+const refusedPre = (rec) => (cmd, args, opts) => {
+  rec.calls.push({ cmd, args, env: opts?.env ?? {} });
+  return args.includes('preflight') ? { ok: true, out: '[preflight] K\n[preflight] cost=0 turns=1\n[preflight] usage-limit: the account is at its usage limit (weekly limit, resets Dec 8 at 8am)' } : { ok: true, out: '[spawn] ticket=ok' };
+};
+const limitCtx = (state, bf, repo, extra = {}) => {
+  const { ctx, rec } = baseCtx(state, { bf, inherits: false, ...extra });
+  rec.notes = [];
+  rec.probes = [];
+  let repoLogin = repo;
+  Object.assign(ctx, {
+    report: { ...ctx.report, advanced: [] },
+    loginDirOf: () => LOGIN5.configDir,
+    checkLogin: () => ({ state: 'signed in' }),
+    shOut: refusedPre(rec),
+    onRepoLogin: (l) => !!repoLogin && l?.dir === repoLogin.dir,
+    probeOnce: (l) => { rec.probes.push(l.dir); return { ok: false, limit: WEEKLY }; },
+    noteLimit: (l, lim) => rec.notes.push([l.dir, lim]),
+    endTry: (outcome, wt, x) => rec.ended.push([outcome, wt, x]),
+    fallBackMidPass: () => false,
+    usageHold: null, usageStop: false,
+    ...extra,
+  });
+  return { ctx, rec, toFallback: (l) => { repoLogin = l; } };
+};
+{
+  const { state, wt } = dirs();
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null, idle_passes: 100 };
+  const { ctx, rec } = limitCtx(state, bf, LOGIN3);
+  const ended = 'exited at the 5-hour usage limit, which lifted (its reset at 2026-12-05 06:40 UTC passed)';
+  await resumeBaseFix(ctx, { wt, why: null, ended, clear: { resume_limits: 1 } });
+  const outcome = `${ended}, but its resume was refused at the weekly usage limit until 2026-12-08 08:00 UTC on login login-5, which new work has moved off, so it ends`;
+  t('moved off: a resume refused on a login new work moved off ends its try, spending none', j(rec.ended), j([[outcome, wt, { usage_moved: true }]]));
+  t('moved off: its stop row says so, owned by desk', j(rec.stops), j([[KEY, 'sid-old', { outcome, extra: { usage_moved: true } }]]));
+  t('moved off: the weekly limit is noted for login-5, from its probe', j([rec.probes, rec.notes]), j([[LOGIN5.dir], [[LOGIN5.dir, WEEKLY]]]));
+  t('moved off: its preflight is logged once', rec.logged.length, 1);
+  t('moved off: no session is resumed, and nothing holds the batch', `${rec.calls.length} ${ctx.report.spawned.length} ${ctx.usageStop} ${ctx.usageHold}`, '1 0 false null');
+  t('moved off: the report says the next try starts on the login new work starts on', j(ctx.report.advanced), j([`${KEY}: ${outcome}; it spends no try, and the next starts on the login new work starts on`]));
+  t('moved off: nothing is reported paused or failed', `${ctx.report.paused.length} ${ctx.report.failed.length}`, '0 0');
+}
+// The same refusal on the repo's own login holds the batch, as before: the try is not ended.
+{
+  const { state, wt } = dirs();
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
+  const { ctx, rec } = limitCtx(state, bf, LOGIN5);
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
+  t('own login: a resume refused on the repo\'s login ends no try', rec.ended.length, 0);
+  t('own login: the batch holds on the limit its probe names', j([ctx.usageStop, ctx.usageHold?.type, ctx.usageHold?.preflight]), j([true, 'seven_day', KEY]));
+  t('own login: nothing is resumed', ctx.report.spawned.length, 0);
+}
+// Refused on the repo's login while a fallback takes new work over mid-pass: that login is no longer
+// the one new work starts on, so the try moves off at once, rather than wait a pass for the base sync.
+{
+  const { state, wt } = dirs();
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
+  const FB = { name: 'login-4', dir: '/logins/login-4' };
+  const { ctx, rec, toFallback } = limitCtx(state, bf, LOGIN5);
+  ctx.fallBackMidPass = () => { toFallback(FB); return true; };
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
+  t('fallback: a resume refused as new work moves to the fallback ends its try, spending none', j(rec.ended.map((e) => e[2])), j([{ usage_moved: true }]));
+  t('fallback: its preflight is logged once, and nothing holds the batch', `${rec.logged.length} ${ctx.usageStop}`, '1 false');
+}
+
 // AC4: a conflict between two tickets' files goes on the conflict record, import-only files marked.
 {
   const { state } = dirs();
