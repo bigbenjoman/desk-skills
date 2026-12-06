@@ -13,8 +13,11 @@
 //
 // A PR that cannot be read at start (no such PR, gh signed out) prints the error once and exits 1.
 // After that a failed read is retried, and only MAX_MISSES in a row end the watch the same way.
+// A read the gh wrapper held for an empty GitHub budget (exit BUDGET_EXIT) is unread, never a failure:
+// it neither ends the watch at start nor counts as a miss, and the watch reads again next interval.
 // `checks` and `head` also end on a PR that merges or closes, since what they wait on cannot follow.
 import { normaliseRollup, latestPerCheck, evaluateGate, readRuns, gh } from './gate.mjs';
+import { BUDGET_EXIT } from './gh-budget.mjs';
 
 const MAX_MISSES = 5;
 const USAGE = 'usage: pr-watch.mjs checks <n> | head <n> <sha> | merged <n> [--repo owner/name] [--interval s]';
@@ -63,13 +66,15 @@ async function main(argv) {
   const repo = repoArg || (await import('./desk-env.mjs')).ghRepo();
   const done = cmd === 'checks' ? (pr) => checksDone(pr, repo) : cmd === 'head' ? (pr) => headMoved(pr, sha) : ended;
   let misses = 0;
-  for (let first = true; ; first = false) {
+  for (let first = true; ; ) {
     try {
       const line = done(readPr(n, repo));
       misses = 0;
+      first = false;
       if (line) { console.log(line); return 0; }
     } catch (e) {
-      if (first || ++misses >= MAX_MISSES) {
+      if (e?.status === BUDGET_EXIT) { /* unread: neither the start's failure nor a miss */ }
+      else if (first || ++misses >= MAX_MISSES) {
         console.log(`pr-watch: PR #${n} in ${repo}${first ? '' : ` (${misses} reads in a row)`}: ${ghError(e)}`);
         return 1;
       }

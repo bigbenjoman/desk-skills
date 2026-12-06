@@ -825,7 +825,7 @@ export function offSubscriptionLogin(subs, email) {
 // `go` is that row, and null otherwise. One pinned to a Codex login has no Claude login either: `codex`
 // is that login (`off` too where it is set off), and null otherwise.
 //   -> { email, login, go, source: source | 'default' | 'unknown email', off, fallback }
-export function repoSubscription(subs, { value, source, pin = undefined }) {
+export function repoSubscription(subs, { value = undefined, source, pin = undefined }) {
   if (pin && !pin.email) {
     const s = pinTarget(subs, pin);
     const named = { pin: pinWord(pin), fallback: null, go: null, codex: null };

@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SHIM_DIR, SWEPT_FILE, apiOf, callerIn, callerOf, commandOf, dropRateLimitAnswers, ghCacheDir, ghCallPath, identityOf, rateLimitAnswer, readCalls, record, repoOf, reportLines, shimmedPath, windowOf } from '../desk/bin/gh-calls.mjs';
+import { SHIM_DIR, SWEPT_FILE, apiOf, callerIn, callerOf, commandOf, dropRateLimitAnswers, ghCacheDir, ghCallPath, graphqlCost, identityOf, rateLimitAnswer, readCalls, record, repoOf, reportLines, shimmedPath, windowOf } from '../desk/bin/gh-calls.mjs';
 import { BEHAVIOURS, behaviourOf, registryProblems } from '../desk/bin/behaviours.mjs';
 import { localDay } from '../desk/bin/machine.mjs';
 import { scratch } from './scratch.mjs';
@@ -228,6 +228,15 @@ t('callerOf: the nearest ancestor naming a script', callerOf(50, () => table), '
 t('callerOf: a process table it cannot read', callerOf(50, () => { throw new Error('ps'); }), 'unknown');
 t('record: no API call is not counted', record({ args: ['auth', 'token'], exit: 0, caller: 'x', env: { HOME: T } }).counted, false);
 
+// A GraphQL query's reported cost, as the mirror's snapshot asks for it first (rateLimit { cost … }).
+const gqlAnswer = 'HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 4990\r\n\r\n{"data":{"rateLimit":{"cost":3,"remaining":4990,"resetAt":"2026-12-03T11:00:00Z"},"repository":{}}}';
+t('DS-1391 AC10 graphqlCost reads the cost a query reported', [graphqlCost(gqlAnswer), graphqlCost('HTTP/2.0 200 OK\r\n\r\n{"data":{"repository":{}}}')], [3, null]);
+const costed = record({ args: ['api', 'graphql', '-i', '-f', 'query=x'], exit: 0, cost: graphqlCost(gqlAnswer), caller: 'mirror.mjs', env: { HOME: T } });
+t('DS-1391 AC10 a GraphQL call\'s record carries its cost; a REST one never does', [costed.cost, 'cost' in record({ args: ['api', 'repos/a/b'], exit: 0, cost: 3, caller: 'x', env: { HOME: T } })], [3, false]);
+const costRep = reportLines([{ ...costed, at: new Date().toISOString() }, { ...costed, cost: 5 }, { ...costed, caller: 'pass.mjs', cost: undefined }], windowOf('2026-12-02T14'));
+t('DS-1391 AC10 the report sums each GraphQL caller\'s reported cost', costRep.filter((l) => /mirror|pass/.test(l)).map((l) => l.trim()).slice(0, 2),
+  ['2  mirror.mjs  (query cost 8 over 2 calls)', '1  pass.mjs']);
+
 // AC3, AC9: the report's top 10 callers for an hour, REST and GraphQL apart, then by role and identity.
 const RL = join(T, 'report');
 mkdirSync(RL);
@@ -258,6 +267,13 @@ const roleAt = rep.indexOf('By role:');
 const idAt = rep.indexOf('By token identity:');
 t('AC9 calls by role, REST and GraphQL', rep.slice(roleAt + 1, roleAt + 3).map((l) => l.trim()), ['58  background  (58 REST, 0 GraphQL)', '22  worker  (21 REST, 1 GraphQL)']);
 t('AC9 calls by token identity', rep.slice(idAt + 1, idAt + 3).map((l) => l.trim()), ['79  login octo  (79 REST, 0 GraphQL)', '1  app installation  (0 REST, 1 GraphQL)']);
+const heldRec = (api, min) => ({ at: at(min), caller: 'c11.mjs', role: 'background', identity: 'login octo', api, exit: 75, held: 'budget', counted: false });
+const hr = reportLines([...got, heldRec('rest', 3), heldRec('graphql', 4), heldRec('graphql', 6)], hour);
+const hRest = hr.findIndex((l) => l.startsWith('REST:'));
+t('DS-1246 a read held for the budget is not a call, not a 304, and is named apart',
+  [hr[hRest], hr[hRest + 1].trim(), hr[hr.findIndex((l) => l.startsWith('GraphQL:'))], hr[hr.indexOf('By role:') + 1].trim(), hr[hr.indexOf('By token identity:') + 1].trim()],
+  ['REST: 79 calls, 1 answered 304 and not counted; 1 more read held for an empty budget and not sent', '13  c11.mjs  (1 not counted)',
+    'GraphQL: 1 call; 2 more reads held for an empty budget and not sent', '58  background  (58 REST, 0 GraphQL)', '79  login octo  (79 REST, 0 GraphQL)']);
 t('AC3 windowOf refuses an hour it cannot read', (() => { try { windowOf('14:00'); return 'read'; } catch { return 'refused'; } })(), 'refused');
 const cli = spawnSync(process.execPath, [DESK_GH, 'calls', '--hour', '2026-12-02T14'], { encoding: 'utf8', env: { ...process.env, DESK_GH_LOG_DIR: RL } });
 t('AC3 desk-gh calls prints the report', [cli.status, cli.stdout.includes('REST: 79 calls'), cli.stdout.includes('GraphQL: 1 call'), cli.stdout.includes('By role:')], [0, true, true, true]);

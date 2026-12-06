@@ -291,6 +291,7 @@ cat > "$T/jirastub/desk-jira" <<EOF
 case "\$1" in
   get) [ "\$2" = FIX-1 ] && cat "$T/fix-1.json" || printf '{"key":"%s","fields":{"labels":[]}}\n' "\$2" ;;
   lint) echo '[]' ;;
+  fill-defaults) echo "\$* model-ran=\$([ -f "\$STUB_LOG.0" ] && echo yes || echo no)" >> "$T/fill.calls"; echo "filled \$2 from §4 Field defaults - read back:" ;;
   *) echo '[]' ;;
 esac
 EOF
@@ -312,6 +313,105 @@ printf '{"key":"FIX-1","fields":{"summary":"Fix it","labels":["lp-proposed-p1"],
 jtriage ''
 check "issue-1222: triage records a pending priority proposal the ticket's label carries" \
   '[ $rc -eq 0 ] && [ "$(jq -c .priority_proposal "$T/state/triage/FIX-1.json")" = "{\"label\":\"lp-proposed-p1\",\"to\":\"P1\",\"line\":\"Promote to P1, or reject within one working day.\"}" ]'
+
+# DS-1136: the rules run before the model (triage-rules.mjs), by config §3b "Triage rules first".
+rules_row(){ printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Triage rules first | `shadow` | `%s` |\n' "$1"; }
+{ cat "$T/config-jira.md"; rules_row on; } > "$T/config-jira-on.md"
+{ cat "$T/config-jira.md"; rules_row shadow; } > "$T/config-jira-shadow.md"
+FX="$T/state/triage/FIX-1.json"; FXR="$T/state/triage/FIX-1.rules.json"
+jrules(){ rm -f "$STUB_LOG".* "$FX" "$FXR"; out=$(DESK_CONFIG="$T/config-jira-$1.md" PATH="$T/jirastub:$PATH" STUB_TICKET=FIX-1 STUB_LANE="${2:-A}" STUB_BRANCH=fix/FIX-1-it STUB_EXTRA="${3:-}" bash "$B/triage.sh" FIX-1 2>&1); rc=$?; }
+# AC6: FIX-1 still carries its pending priority proposal, a hard lane rule.
+jrules on A
+check "DS-1136 AC6: at on, a pending priority proposal sets lane C in code and the lane challenge does not run" \
+  '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [ ! -f "$STUB_LOG.1" ] && [ "$(jq -r .lane "$FX")" = C ] && [ "$(jq -r .lane_before_rule "$FX")" = A ] && [ "$(jq -r .lane_challenge.verdict "$FX")" = CONFIRM ] && [[ "$(jq -r .lane_reason "$FX")" == "rule: a pending priority proposal (to P1)"* ]]'
+check "DS-1136 AC7: the record and the log say it made one model call" \
+  '[ "$(jq -r .model_calls "$FX")" = 1 ] && [[ "$out" == *"[triage] FIX-1  model calls: 1"* ]] && [ "$(jq -r .rules.hard_lane.lane "$FX")" = C ]'
+# Kept (inputs unchanged), the rule's lane stands while the rule still sets it; with the row at shadow the
+# model's own lane is triaged again.
+krules(){ rm -f "$STUB_LOG".*; out=$(DESK_CONFIG="$T/config-jira-$1.md" PATH="$T/jirastub:$PATH" STUB_TICKET=FIX-1 STUB_LANE=A STUB_BRANCH=fix/FIX-1-it bash "$B/triage.sh" FIX-1 2>&1); rc=$?; }
+krules on
+check "DS-1136 AC6: a kept record keeps the rule's lane while the rule sets it, with no model call" \
+  '[ $rc -eq 0 ] && [ ! -f "$STUB_LOG.0" ] && [[ "$out" == *"inputs unchanged since its triage"* ]] && [ "$(jq -r .lane "$FX")" = C ] && [ "$(jq -r .model_calls "$FX")" = 0 ]'
+krules shadow
+check "DS-1136 AC6: a rule's lane is not kept once the row is at shadow: the model triages it again" \
+  '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [[ "$out" == *"inputs unchanged, but its lane was set by a rule that no longer sets it: triaging again"* ]] && [ "$(jq -r .lane "$FX")" = A ] && [ "$(jq -r .lane_before_rule "$FX")" = null ]'
+jrules shadow C
+check "DS-1136 AC6: at shadow the hard lane is recorded beside the model's, which is challenged as before" \
+  '[ $rc -eq 0 ] && [ -f "$STUB_LOG.1" ] && [ "$(jq -r .rules.mode "$FX")" = shadow ] && [ "$(jq -r .rules.hard_lane.lane "$FX")" = C ] && [ "$(jq -r .lane_before_rule "$FX")" = null ] && [ "$(jq -r .model_calls "$FX")" = 2 ]'
+# AC5: FIX-1 blocked by X-1, open and in no batch.
+printf '{"key":"FIX-1","fields":{"summary":"Fix it","labels":[],"issuelinks":[%s]}}\n' "$(link X-1 new)" > "$T/fix-1.json"
+rm -f "$STUB_LOG".* "$FX" "$FXR"
+out=$(DESK_TRIAGE_ADMISSION=1 DESK_CONFIG="$T/config-jira-on.md" PATH="$T/jirastub:$PATH" bash "$B/triage.sh" FIX-1 2>&1); rc=$?
+check "DS-1136 AC5: at on, an admission blocked by a ticket not landed is held on it with no model call" \
+  '[ $rc -eq 4 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$FX" ] && [ "$(jq -r .verdict "$FXR")" = hold ] && [ "$(jq -c .until "$FXR")" = "[\"X-1\"]" ] && [ "$(jq -r .model_calls "$FXR")" = 0 ] && [[ "$out" == *"SETTLED BY RULE: FIX-1 (hold): blocked by X-1"* ]]'
+# Joining a named batch's base (admit --into: DESK_TRIAGE_BASE without DESK_TRIAGE_FREE_ON_BASE), the
+# open blocker still holds, on that base, with no model call.
+rm -f "$STUB_LOG".* "$FX" "$FXR"
+out=$(DESK_TRIAGE_ADMISSION=1 DESK_TRIAGE_BASE=feat/x DESK_CONFIG="$T/config-jira-on.md" PATH="$T/jirastub:$PATH" bash "$B/triage.sh" FIX-1 2>&1); rc=$?
+check "DS-1136 AC5: at on, an admission into a named batch's base is held on an open blocker there, with no model call" \
+  '[ $rc -eq 4 ] && [ ! -f "$STUB_LOG.0" ] && [ "$(jq -r .verdict "$FXR")" = hold ] && [ "$(jq -r .base "$FXR")" = feat/x ] && [ "$(jq -r .model_calls "$FXR")" = 0 ]'
+# Onto a base admit --base names (ontoBase), an open blocker is freed only where its code is already on
+# that base with no PR of it left open (holdsFor's freeOnBase): one not there is held with no model call,
+# one whose reading fails settles nothing, and an epic is never read so.
+rv(){ node -e '
+import(process.argv[2]).then(({ rulesVerdict }) => {
+  const [type, on] = process.argv.slice(3); const asked = [];
+  const v = rulesVerdict({ blockers: [{ key: "X-1", category: "new", type }] }, { ontoBase: true, onBase: (k) => { asked.push(k); return JSON.parse(on); } });
+  console.log(`${v?.verdict ?? "none"} ${(v?.until ?? []).join(",")} asked=${asked.join(",")}`);
+});' rv "$B/triage-rules.mjs" "$1" "$2"; }
+check "DS-1136 AC5: onto a named base, an open blocker not on it is held by the rule, no model needed" '[ "$(rv Task false)" = "hold X-1 asked=X-1" ]'
+check "DS-1136 AC5: onto a named base, an open blocker whose code is already on it holds nothing" '[ "$(rv Task true)" = "none  asked=X-1" ]'
+check "DS-1136 AC5: onto a named base, an open blocker whose landing cannot be read settles nothing" '[ "$(rv Task null)" = "none  asked=X-1" ]'
+check "DS-1136 AC5: onto a named base, an open epic blocker is held without reading its code, as holdsFor does" '[ "$(rv Epic true)" = "hold X-1 asked=" ]'
+# AC3: §4 Field defaults are filled before the model reads the ticket: written at on where §3 jira-edit
+# is yes, a dry run otherwise.
+defaults_cfg(){ awk -v edit="$2" '{print} /^\| `autopilot-workers` \|/ && edit {print "| `jira-edit` | Edit tickets | `yes` | `yes` |"} /^\| Other work id patterns \|/{print "| Field defaults | `customfield_10209 = Tech Debt` |"}' "$T/config-jira-$1.md"; }
+defaults_cfg on 1 > "$T/config-jira-defaults.md"; defaults_cfg on '' > "$T/config-jira-defaults-noedit.md"
+rm -f "$T/fill.calls"
+# FIX-1 is still blocked by X-1 (AC5 above), so the model's record carries its call.
+X1_CALL=',"blocker_needs":{"X-1":{"needs":"build","why":"builds on it"}}'
+jrules defaults A "$X1_CALL"
+check "DS-1136 AC3: at on with jira-edit yes, a blank required field is filled from §4 Field defaults before the model is called" \
+  '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [ "$(cat "$T/fill.calls")" = "fill-defaults FIX-1 model-ran=no" ] && [[ "$out" == *"[rules] FIX-1 filled FIX-1 from §4 Field defaults"* ]]'
+rm -f "$T/fill.calls"
+jrules defaults-noedit A "$X1_CALL"
+check "DS-1136 AC3: without jira-edit it is a dry run, said, and nothing is written" \
+  '[ $rc -eq 0 ] && [ "$(cat "$T/fill.calls")" = "fill-defaults FIX-1 --dry-run model-ran=no" ]'
+rm -f "$T/fill.calls" "$T/config-jira-defaults.md" "$T/config-jira-defaults-noedit.md"
+jrules on A "$X1_CALL"
+check "DS-1136: at on, outside an admission, the model triages it and the rule's verdict is recorded" \
+  '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [ "$(jq -r .rules.verdict "$FX")" = hold ] && [ "$(jq -r .model_calls "$FX")" = 1 ]'
+# AC4 on a ticket file: a line leaving a decision open is a blocking finding /desk-admit does not fill.
+printf '# lint-thing\n\nSource: the user\n\n## Outcome\n\nWhich store it reads is TBD.\n' > "$T/state/tickets/lint-thing.md"
+{ cat "$T/config.md"; rules_row on; } > "$T/config-on.md"
+{ cat "$T/config.md"; rules_row shadow; } > "$T/config-shadow.md"
+LX="$T/state/triage/lint-thing.json"; LXR="$T/state/triage/lint-thing.rules.json"
+rm -f "$STUB_LOG".* "$LX" "$LXR"
+# A by-hand admission (DESK_TRIAGE_FILLS), which fills the missing criteria and design, so only the open
+# decision refuses it.
+out=$(DESK_TRIAGE_ADMISSION=1 DESK_TRIAGE_FILLS=1 DESK_CONFIG="$T/config-on.md" bash "$B/triage.sh" lint-thing 2>&1); rc=$?
+check "DS-1136 AC4: at on, an admission with a blocking lint finding is refused with its line and no model call" \
+  '[ $rc -eq 4 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$LX" ] && [ "$(jq -r .verdict "$LXR")" = refuse ] && [[ "$(jq -r .why "$LXR")" == "lint (blocking): line "*"TBD"* ]] && [[ "$out" == *"SETTLED BY RULE: lint-thing (refuse): lint (blocking): line "* ]]'
+rm -f "$STUB_LOG".* "$LX" "$LXR"
+out=$(DESK_TRIAGE_ADMISSION=1 DESK_CONFIG="$T/config-shadow.md" STUB_TICKET=lint-thing STUB_LANE=A STUB_BRANCH=fix/lint-thing bash "$B/triage.sh" lint-thing 2>&1); rc=$?
+check "DS-1136: at shadow the model triages it, its record carrying the rules' refuse and one model call" \
+  '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [ "$(jq -r .rules.verdict "$LX")" = refuse ] && [ "$(jq -r .model_calls "$LX")" = 1 ] && [[ "$out" == *"[rules] lint-thing shadow: rule refuse"* ]]'
+rm -f "$STUB_LOG".* "$LX" "$LXR"
+{ cat "$T/config.md"; rules_row off; } > "$T/config-off.md"
+out=$(DESK_TRIAGE_ADMISSION=1 DESK_CONFIG="$T/config-off.md" STUB_TICKET=lint-thing STUB_LANE=A STUB_BRANCH=fix/lint-thing bash "$B/triage.sh" lint-thing 2>&1); rc=$?
+check "DS-1136: at off no rules record is written, and the model calls are still counted" \
+  '[ $rc -eq 0 ] && [ ! -f "$LXR" ] && [ "$(jq -r .rules "$LX")" = null ] && [ "$(jq -r .model_calls "$LX")" = 1 ]'
+# A kept record (inputs unchanged, DS-1137) runs the rules too: its run made no model call, and at on an
+# admission they settle is settled though the record would have been kept.
+rm -f "$STUB_LOG".*
+out=$(DESK_CONFIG="$T/config-shadow.md" bash "$B/triage.sh" lint-thing 2>&1); rc=$?
+check "DS-1136 AC7: a kept record's run records no model call, and the rules' verdict beside it" \
+  '[ $rc -eq 0 ] && [ ! -f "$STUB_LOG.0" ] && [[ "$out" == *"inputs unchanged since its triage"* ]] && [ "$(jq -r .model_calls "$LX")" = 0 ] && [ "$(jq -r .rules.verdict "$LX")" = refuse ]'
+rm -f "$STUB_LOG".*
+out=$(DESK_TRIAGE_ADMISSION=1 DESK_TRIAGE_FILLS=1 DESK_CONFIG="$T/config-on.md" bash "$B/triage.sh" lint-thing 2>&1); rc=$?
+check "DS-1136 AC4: at on, an admission a rule settles is settled before a kept record is reused" \
+  '[ $rc -eq 4 ] && [ ! -f "$STUB_LOG.0" ] && [[ "$out" != *"inputs unchanged"* ]] && [[ "$out" == *"SETTLED BY RULE: lint-thing (refuse): lint (blocking): line "* ]] && [ -f "$LX" ]'
+rm -f "$STUB_LOG".* "$LX" "$LXR" "$T/state/tickets/lint-thing.md"
 
 # The challenge (AC5) on a lane C fixture: its prompt carries AC1 to AC3, a DOWNGRADE moves the ticket
 # to A or B and keeps its ben_steps, and a CONFIRM on an L-sized ticket keeps C (AC3).
