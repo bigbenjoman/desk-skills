@@ -38,7 +38,7 @@
 //   node promotion-owner.mjs approve <pr> <head> <target>
 //                                       records the person's approval of the batch's promotion PR <pr>
 //                                       at the head and target they were shown, while it is still there
-//                                       (run in the repo; DESK_BATCH names a named batch).
+//                                       (run in the repo; --batch <name> or DESK_BATCH names a named batch).
 //   node promotion-owner.mjs covers <promotion|epic> <pr> <head> <target>
 //                                       exit 0 where the driver may merge it there now (mergeCovered).
 import { readFileSync, realpathSync } from 'node:fs';
@@ -454,7 +454,7 @@ export function approve(prArg, headArg, targetArg, { out = console.log, err = co
   const p = q.promotion;
   const batch = E.batchName();
   if (p?.pr == null || String(p.pr) !== String(pr)) {
-    err(`PR #${pr} is not the open promotion PR of ${batch ? `batch ${batch}` : 'the standing batch'} (${p?.pr != null ? `that is #${p.pr}` : 'it records none'}), so nothing was recorded${batch ? '' : ': set DESK_BATCH to the batch whose promotion it is'}`);
+    err(`PR #${pr} is not the open promotion PR of ${batch ? `batch ${batch}` : 'the standing batch'} (${p?.pr != null ? `that is #${p.pr}` : 'it records none'}), so nothing was recorded${batch ? '' : ': add --batch <name> for the batch whose promotion it is'}`);
     return 1;
   }
   if (promotionFinished(p)) { err(`PR #${pr} has already merged, so nothing was recorded`); return 1; }
