@@ -115,8 +115,7 @@ t('a closed epic PR is the person\'s', j(lines(drive(decideEpicPr, epicSnap({ ep
   const step = (answers, fields = {}) => clean(fields, answers).filter((a) => a.type !== 'feedback' && a.type !== 'verdict' && a.type !== 'merger');
   t('AC1 a person step with every child merged and a clean review leaves it a draft: no ready', j(step({ merger: { driver: false, rows: '§3 pr-merge-green is "no"' } }).map((a) => a.type === 'ready' ? 'READY' : a.line)),
     j(['EPIC PR: #7 stays draft: no merge driver merges it (§3 pr-merge-green is "no"), so the merge is yours. Marking it ready starts its one full CI run, so mark it ready once the step is done. https://x/7']));
-  t('AC1 a merge the driver holds keeps it a draft', j(lines(step({}, { promotion: { pr: 7, url: 'https://x/7', merge_blocked: 'a merge hold' } }))),
-    j(['EPIC PR: #7 stays draft: the merge driver holds it: a merge hold. Marking it ready starts its one full CI run, so mark it ready once the step is done. https://x/7']));
+  t('a note the merge driver wrote does not keep it a draft: the driver clears it only out of draft', j(step({}, { promotion: { pr: 7, url: 'https://x/7', merge_blocked: 'a merge hold' } }).map((a) => a.type)), '["ready","set-batch","out"]');
   t('AC1 holds carried by children keep it a draft', j(lines(step({}, { tickets: { A: kid('A', { merged_at: '2026-11-18T10:00:00Z', promotion_hold: 'sign-off' }) } }))),
     j(['epic PR #7: stays draft, its children carried holds into it']));
   t('without §3 pr-ready it is put to the person', j(lines(clean({ readyPerm: 'ask' }))), j(['EPIC PR: #7 has a clean review at its head, but config §3 pr-ready is "ask": mark it ready (gh pr ready 7 --repo o/r). https://x/7']));
@@ -148,7 +147,8 @@ t('a closed epic PR is the person\'s', j(lines(drive(decideEpicPr, epicSnap({ ep
   t('AC2 the record that the pass readied it is cleared', j(back({}, noDriver).filter((a) => a.type === 'set-batch')), j([{ type: 'set-batch', fields: ['promotion.ready_by_pass=null'] }]));
   t('a ready epic PR the person readied is left alone', j(lines(back({ promotion: { pr: 7, url: 'https://x/7' } }, noDriver))),
     j(['EPIC PR: #7 is out of draft, but no merge driver merges it (§3 pr-merge-green is "no"): merge it yourself once it is green, pinned to its head (gh pr merge 7 --repo o/r --match-head-commit <sha>). https://x/7']));
-  t('without §3 pr-ready it is not put back', j(lines(back({ readyPerm: 'ask' }, noDriver)).length), '1');
+  t('without §3 pr-ready it is not put back', j(types(back({ readyPerm: 'ask' }, noDriver))), '["merger","report"]');
+  t('a merge the driver holds does not put it back: only a PR out of draft gets its note cleared', j(types(back({ promotion: { pr: 7, url: 'https://x/7', ready_by_pass: true, merge_blocked: 'a merge hold' } }, { merger: { driver: true } }))), '["merger","report"]');
   t('a failed undo is said and tried again', j(lines(back({}, { ...noDriver, unready: { ok: false, out: 'HTTP 500' } }))), j(['epic PR #7: gh pr ready --undo failed (HTTP 500); the next pass tries again']));
   t('a dry run does not put it back', j(types(back({ dry: true }, noDriver))), '["merger","out"]');
   t('AC4 with no person step it stays as it was: nothing is undone', j(types(back({}, { merger: { driver: true }, 'driver-running': true }))), '["merger","driver-running","out"]');

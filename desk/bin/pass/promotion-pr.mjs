@@ -213,11 +213,11 @@ export function* decideEpicPr(s) {
 const READY_COST = 'Marking it ready starts its one full CI run, so mark it ready once the step is done.';
 
 // The step only a person can take between the epic PR and its merge, or null: no merge driver to merge
-// it, a merge the driver holds, or holds its children carried into the base (said by promotionHoldLine
-// there, so `quiet`). `merger` is the answer to the `merger` read.
+// it, or holds its children carried into the base (said by promotionHoldLine there, so `quiet`).
+// `merger` is the answer to the `merger` read. A merge the driver holds is not one: the driver gates
+// only a PR out of draft, so a note it wrote would never clear on a draft.
 function personStep(s, p, merger) {
   if (!merger?.driver) return { why: `no merge driver merges it (${merger?.rows ?? 'unread'}), so the merge is yours` };
-  if (p.merge_blocked) return { why: `the merge driver holds it: ${p.merge_blocked}` };
   if (promotionHolds(Object.values(s.tickets), p.since ?? null).length) return { why: 'its children carried holds into it', quiet: true };
   return null;
 }
