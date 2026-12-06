@@ -28,12 +28,16 @@ const C = await import('../desk/bin/mirror/client.mjs');
 // ---- the stub GitHub ----------------------------------------------------------------------------
 // One repo's open PRs as GraphQL nodes; the list's ETag changes whenever they do. Each answer carries
 // its bucket's rate-limit headers, as GitHub's do.
+// Review thread i of PR n, as THREADS_QUERY asks for it: opened by review R<n>, answered since.
+const threadNode = (n, i, resolved) => ({ id: `T${n}-${i}`, isResolved: resolved, path: `f${i}.js`, line: i + 1, originalLine: i + 2,
+  comments: { nodes: [{ author: { login: 'rev' }, body: `finding ${i}`, pullRequestReview: { id: `R${n}`, commit: { oid: `c${n}` } } }] },
+  latest: { nodes: [{ author: { login: 'octo' }, body: `fixed ${i}`, createdAt: '2026-12-03T00:00:00Z' }] } });
 const node = (n, { running = false, threads = 0, head = `sha${n}`, check = 'SUCCESS', state = 'OPEN' } = {}) => ({
   number: n, title: `PR ${n}`, state, isDraft: false, author: { login: 'octo' }, headRefName: `b${n}`, headRefOid: head, baseRefName: 'main',
   updatedAt: '2026-12-03T00:00:00Z', mergeStateStatus: 'CLEAN', mergeable: 'MERGEABLE', reviewDecision: null, autoMergeRequest: null,
-  latestReviews: { nodes: [] },
+  reviews: { nodes: [] },
   reviewThreads: { totalCount: threads, pageInfo: { hasNextPage: threads > 20, endCursor: threads > 20 ? `t${n}` : null },
-    nodes: Array.from({ length: Math.min(threads, 20) }, (_, i) => ({ isResolved: i % 2 === 0 })) },
+    nodes: Array.from({ length: Math.min(threads, 20) }, (_, i) => threadNode(n, i, i % 2 === 0)) },
   commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { state: running ? 'PENDING' : check,
     contexts: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ __typename: 'CheckRun', name: 'tests', status: running ? 'IN_PROGRESS' : 'COMPLETED', conclusion: running ? null : check }] } } } }] },
 });
@@ -82,7 +86,7 @@ function github(prs, { threadsFail = false, closed = [], refused = () => false, 
       w.calls.push({ kind: 'threads', n, after });
       if (w.threadsFail) return answer(502, 'graphql', { message: 'Bad gateway' });
       const p = w.prs.find((x) => x.number === n);
-      const rest = Array.from({ length: p.reviewThreads.totalCount - 20 }, () => ({ isResolved: false }));
+      const rest = Array.from({ length: p.reviewThreads.totalCount - 20 }, (_, i) => threadNode(n, 20 + i, false));
       return answer(200, 'graphql', { data: { rateLimit: { cost: 1 }, repository: { pullRequest: { reviewThreads: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: rest } } } } });
     }
     const from = after ? Number(after.slice(1)) : 0;
@@ -176,15 +180,76 @@ const cycleAt = (root, w, min, started = T0) => M.cycle({ repos: [REPO], root, n
   const w = github([node(1, { threads: 45 }), node(2, { threads: 4 })]);
   cycleAt(root, w, 0);
   const th = S.readPrs('acme__widgets', root).prs['1'].value.threads;
+  const summary = ({ total, unresolved, complete }) => ({ total, unresolved, complete });
   t('AC10 the remaining threads are read in the same cycle, after the snapshot\'s', w.calls.filter((c) => c.kind === 'threads'), [{ kind: 'threads', n: 1, after: 't1' }]);
-  t('AC10 the summary then counts every thread', th, { total: 45, unresolved: 10 + 25, complete: true });
-  t('AC10 a PR within 20 threads needs no second read', S.readPrs('acme__widgets', root).prs['2'].value.threads, { total: 4, unresolved: 2, complete: true });
+  t('AC10 the summary then counts every thread', summary(th), { total: 45, unresolved: 10 + 25, complete: true });
+  t('AC10 a PR within 20 threads needs no second read', summary(S.readPrs('acme__widgets', root).prs['2'].value.threads), { total: 4, unresolved: 2, complete: true });
+  // DS-1391 AC5: the threads past the first page carry every field the first page's do.
+  t('DS-1391 AC5 every thread is stored, in order, past the snapshot\'s first page too', [th.list.length, th.list.map((x) => x.id).join() === Array.from({ length: 45 }, (_, i) => `T1-${i}`).join()], [45, true]);
+  t('DS-1391 AC5 a thread from the second read carries the AC4 fields', th.list[44], { id: 'T1-44', resolved: false, path: 'f44.js', line: 45, original_line: 46,
+    first: { author: 'rev', body: 'finding 44', review: { id: 'R1', commit: 'c1' } }, latest: { author: 'octo', body: 'fixed 44', at: '2026-12-03T00:00:00Z' } });
   const root2 = join(T, 'ac10b');
   const w2 = github([node(1, { threads: 45 })], { threadsFail: true });
   logs = [];
   cycleAt(root2, w2, 0);
-  t('AC10 a summary whose rest could not be read stays marked incomplete', S.readPrs('acme__widgets', root2).prs['1'].value.threads, { total: 45, unresolved: 10, complete: false });
+  t('AC10 a summary whose rest could not be read stays marked incomplete', summary(S.readPrs('acme__widgets', root2).prs['1'].value.threads), { total: 45, unresolved: 10, complete: false });
   t('AC10 and says so', logs.some((l) => /acme\/widgets#1: the rest of its review threads could not be read/.test(l)), true);
+}
+
+// ---- DS-1391: the stored PR carries what the gate, the merge driver and the pass read ---------------------
+{
+  const run = (name, workflow) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: '2026-12-03T00:00:00Z', completedAt: '2026-12-03T00:05:00Z',
+    detailsUrl: 'https://github.com/acme/widgets/actions/runs/9/job/1', checkSuite: { workflowRun: { workflow: { name: workflow } } } });
+  const review = (id, head, at) => ({ id, author: { login: 'rev' }, body: `review ${id}`, state: 'COMMENTED', submittedAt: at, commit: { oid: head } });
+  const n = {
+    ...node(5, { threads: 1 }), url: 'https://github.com/acme/widgets/pull/5', body: 'Closes DS-1', createdAt: '2026-12-01T00:00:00Z', baseRefOid: 'base5', mergeCommit: null,
+    reviews: { nodes: [review('A', 'h1', '2026-12-02T01:00:00Z'), review('B', 'h1', '2026-12-02T02:00:00Z'), review('C', 'sha5', '2026-12-02T03:00:00Z')] },
+  };
+  n.reviewThreads.nodes[0].isResolved = false;
+  n.commits.nodes[0].commit.committedDate = '2026-12-02T00:30:00Z';
+  n.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [run('build', 'ci'), run('build', 'nightly'),
+    { __typename: 'StatusContext', context: 'deploy', state: 'FAILURE', description: 'Deployment has failed', targetUrl: 'https://deploy.example/1', createdAt: '2026-12-03T00:00:00Z' }];
+  const p = M.prOf(n);
+  t('DS-1391 AC1 two checks of one name: each stored with the workflow that reported it', p.checks.contexts.filter((c) => c.kind === 'check').map((c) => [c.name, c.workflow]), [['build', 'ci'], ['build', 'nightly']]);
+  t('DS-1391 AC2 a status context keeps its description', p.checks.contexts.find((c) => c.kind === 'status').description, 'Deployment has failed');
+  t('DS-1391 AC3 every review, in GitHub\'s order, with its id, author, state, body, time and commit', p.reviews, [
+    { id: 'A', author: 'rev', state: 'COMMENTED', body: 'review A', submitted_at: '2026-12-02T01:00:00Z', commit: 'h1' },
+    { id: 'B', author: 'rev', state: 'COMMENTED', body: 'review B', submitted_at: '2026-12-02T02:00:00Z', commit: 'h1' },
+    { id: 'C', author: 'rev', state: 'COMMENTED', body: 'review C', submitted_at: '2026-12-02T03:00:00Z', commit: 'sha5' }]);
+  t('DS-1391 AC4 an unresolved thread opened by a review carries its id, place, opener and latest comment', p.threads.list, [{ id: 'T5-0', resolved: false, path: 'f0.js', line: 1, original_line: 2,
+    first: { author: 'rev', body: 'finding 0', review: { id: 'R5', commit: 'c5' } }, latest: { author: 'octo', body: 'fixed 0', at: '2026-12-03T00:00:00Z' } }]);
+  t('DS-1391 AC6 an open PR: its URL, body, creation time, base commit, no merge commit and its head\'s commit time',
+    [p.url, p.body, p.created_at, p.base_sha, p.merge_commit, p.head_at], ['https://github.com/acme/widgets/pull/5', 'Closes DS-1', '2026-12-01T00:00:00Z', 'base5', null, '2026-12-02T00:30:00Z']);
+  t('DS-1391 AC6 a merged PR: its merge commit', M.prOf({ ...n, state: 'MERGED', mergeCommit: { oid: 'm5' } }).merge_commit, 'm5');
+  // AC7, AC8: the fingerprint moves with a second review in the same state by the same author, and only then.
+  const again = { ...p, reviews: [...p.reviews, { ...p.reviews[2], id: 'D', submitted_at: '2026-12-02T04:00:00Z' }] };
+  t('DS-1391 AC7 a second review by the same author, same state, same head: the fingerprint changes', S.fingerprint(again) !== S.fingerprint(p), true);
+  t('DS-1391 AC8 the same fields read again: the same fingerprint', S.fingerprint(M.prOf(JSON.parse(JSON.stringify(n)))), S.fingerprint(p));
+  // The queries ask GitHub for each of these.
+  const q = M.snapshotQuery('acme', 'widgets');
+  t('DS-1391 the snapshot query asks for every widened field',
+    ['url body createdAt', 'baseRefOid', 'mergeCommit { oid }', 'committedDate', 'checkSuite { workflowRun { workflow { name } } }', 'description', 'reviews(last: 100) { nodes { id author { login } body state submittedAt commit { oid } } }',
+      'pullRequestReview { id commit { oid } }', 'latest: comments(last: 1) { nodes { author { login } body createdAt } }', 'id isResolved isOutdated path line originalLine'].filter((s) => !q.includes(s)), []);
+  // The live threads read asks for the same review and thread fields, so both sides of the shadow compare carry them.
+  const { THREADS_QUERY } = await import('../desk/bin/review-threads.mjs');
+  t('DS-1391 review-threads.mjs THREADS_QUERY asks for the reviews and threads as the mirror does',
+    [`reviews(last:100){nodes{${S.REVIEW_NODE}}}`, `reviewThreads(first:100){nodes{${S.THREAD_NODE}}}`].filter((s) => !THREADS_QUERY.includes(s)), []);
+  t('DS-1391 AC5 so do the queries for the rest of a PR\'s threads and for named PRs',
+    [M.threadsQuery('acme', 'widgets', 5).includes('pullRequestReview { id commit { oid } }'), M.prsQuery('acme', 'widgets', [5]).includes('checkSuite { workflowRun')], [true, true]);
+
+  // AC10: a snapshot of 100 open PRs, the widened query asked at a smaller page where GitHub refuses it,
+  // and its reported cost what the call log reads (gh-calls.mjs graphqlCost).
+  const { graphqlCost } = await import('../desk/bin/gh-calls.mjs');
+  const root = join(T, 'widened-100');
+  const w = github(Array.from({ length: 100 }, (_, i) => ({ ...JSON.parse(JSON.stringify(n)), number: i + 1 })), { slowAbove: 50 });
+  const costs = [];
+  const run0 = w.run;
+  w.run = (args, env) => { const r = run0(args, env); if (args.includes('graphql')) costs.push(graphqlCost(r.stdout)); return r; };
+  logs = [];
+  cycleAt(root, w, 0);
+  t('DS-1391 AC10 a page GitHub refuses as too heavy is asked again at half the size', w.pages, [100, 50, 50]);
+  t('DS-1391 AC10 every open PR is stored, widened', [Object.keys(S.readPrs('acme__widgets', root).prs).length, S.readPrs('acme__widgets', root).prs['100'].value.reviews.length], [100, 3]);
+  t('DS-1391 AC10 each answered page\'s reported cost is what the call log reads, and the snapshot keeps their sum', [costs.filter((c) => c != null), S.readRepo('acme__widgets', root).snapshot_cost], [[3, 3], 6]);
 }
 
 // ---- AC5: an empty bucket ----------------------------------------------------------------------------

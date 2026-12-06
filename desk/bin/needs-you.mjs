@@ -212,6 +212,7 @@ import {
   noWorkerWork,
   openQuestion,
   ownPr,
+  passRuns,
   personOnlyStep,
   planFirst,
   planFirstPutOff,
@@ -3390,7 +3391,17 @@ function answerClearsPark(r, t, text, now) {
 // pass settles (answerClearsPark), null for any other: a pass requeues one of those it finds answered
 // (pass.mjs answeredPark), so only there does a refused requeue get tried again.
 function requeueAnswered(r, ticket, w, say, now, cond = null) {
-  const step = readQueue(r.queuePath).tickets?.[ticket]?.park?.session_step;
+  const park = readQueue(r.queuePath).tickets?.[ticket]?.park;
+  const step = park?.session_step;
+  // A park the ask gate asked on that waits on a live read or host action a pass runs: a requeued
+  // worker cannot run that step, so it would park on it again, asked again. The yes releases the gate
+  // instead (queue.mjs gate-yes), leaving the park for the pass to run the step and requeue it.
+  if (!step && park?.gate?.asked && passRuns(park.clears_when?.kind)) {
+    const g = queueCmd(r, ['gate-yes', ticket]);
+    return g.ok
+      ? say(true, 'answer recorded and its ask gate released: the next pass runs the step its park waits on and requeues it with the output.')
+      : say(false, `answer recorded, but releasing its ask gate was refused: ${g.out}`);
+  }
   if (step) return say(true, `answer recorded; not requeued, because no worker can run the step you approved (${one(step.step)}): run it in an interactive session, then say done and it goes back to a worker with the step recorded done.`);
   if (w.by === 'session') {
     // Marked answered, so desk-q shows it waiting on that session rather than needing the person.

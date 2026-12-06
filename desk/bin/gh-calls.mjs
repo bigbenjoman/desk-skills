@@ -4,12 +4,13 @@
 // machine's log, a file a local day, kept KEEP_DAYS:
 //
 //   ~/.desk-autopilot/machine/gh-calls/<YYYY-MM-DD>.jsonl      (DESK_GH_LOG_DIR overrides the folder)
-//   { at, repo, caller, role, identity, cmd, api, exit, counted[, status][, cacheRemoved] }
+//   { at, repo, caller, role, identity, cmd, api, exit, counted[, status][, cost][, cacheRemoved] }
 //
 // `api` is rest, graphql or none (a gh command that makes no API call), read from the command, not the
 // wire. `counted` is false for a call GitHub answered 304, which its rate limit does not count, and for
 // one making no API call; `status` is the HTTP status where gh printed it (`gh api -i`, which is how
-// desk's conditional reads ask: base-red.mjs condGet). `role` is DESK_GH_ROLE (background, worker or
+// desk's conditional reads ask: base-red.mjs condGet); `cost` the query cost a `gh api -i` GraphQL answer
+// reported, where the query asked for `rateLimit { cost }` (the mirror's do). `role` is DESK_GH_ROLE (background, worker or
 // mirror), else interactive; `identity` names whose token gh used, never the token (identityOf). A log
 // that cannot be written is skipped in silence: the gh call's own result never depends on it.
 //
@@ -369,13 +370,23 @@ export function identityOf(env = process.env) {
   return 'unknown';
 }
 
-// A log record for one call.
+// The cost GitHub reported for a GraphQL query that asked for `rateLimit { cost … }`, from what
+// `gh api -i` printed (the wrapper keeps the head and the start of the body, where a query that asks for
+// it first has it), or null where it is not there.
+export function graphqlCost(out) {
+  const { body } = splitHttp(out);
+  const m = /"rateLimit"\s*:\s*\{[^{}]*?"cost"\s*:\s*(\d+)/.exec(body);
+  return m ? Number(m[1]) : null;
+}
+
+// A log record for one call. `cost`: a GraphQL query's reported cost (graphqlCost), where it had one.
 // `held` is 'budget' for a read the wrapper did not send (readHold), which GitHub never saw.
-export function record({ args, exit, status = null, cacheRemoved = [], held = null, at = new Date(), env = process.env, cwd = process.cwd(), caller = null, gitRemote = () => null }) {
+export function record({ args, exit, status = null, cost = null, cacheRemoved = [], held = null, at = new Date(), env = process.env, cwd = process.cwd(), caller = null, gitRemote = () => null }) {
   const api = apiOf(args);
   const rec = { at: at.toISOString(), repo: repoOf(args, env, cwd, gitRemote), caller: caller ?? callerOf(),
     role: env.DESK_GH_ROLE || 'interactive', identity: identityOf(env), cmd: commandOf(args), api, exit };
   if (status != null) rec.status = status;
+  if (api === 'graphql' && cost != null) rec.cost = cost;
   if (held) rec.held = held;
   rec.counted = api !== 'none' && status !== 304 && !held;
   if (cacheRemoved.length) rec.cacheRemoved = cacheRemoved;
@@ -408,8 +419,9 @@ async function logCall(args, { exit, head, cacheRemoved = [], held = null, env }
   try { on = E.machineBehaviour(BEHAVIOUR).value === 'on'; } catch { /* left on */ }
   if (!on) return;
   const status = head == null ? null : parseHttp(head).status;
+  const cost = head == null ? null : graphqlCost(head);
   const gitRemote = () => { try { return E.currentRepo().ownerRepo; } catch { return null; } };
-  appendRecord(record({ args, exit, status, cacheRemoved, held, env, gitRemote }));
+  appendRecord(record({ args, exit, status, cost, cacheRemoved, held, env, gitRemote }));
 }
 
 // Whether the machine's budget holds this call (gh-budget.mjs readHold): a read (isRead) by a worker or
@@ -565,9 +577,10 @@ export function windowOf(hour, now = new Date()) {
 
 const hm = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 // The report's lines: the top `top` callers by count for REST and for GraphQL, each with how many of its
-// calls GitHub answered 304 and so did not count; then the API calls by role and by token identity (a
-// line from before those fields reads as unknown). A read the budget held was never sent, so it is not a
-// call: each API's line says how many were held, apart from its calls.
+// calls GitHub answered 304 and so did not count, and the query cost its calls reported (the mirror's
+// snapshot among them); then the API calls by role and by token identity (a line from before those
+// fields reads as unknown). A read the budget held was never sent, so it is not a call: each API's line
+// says how many were held, apart from its calls.
 export function reportLines(records, { from, to, top = 10, dir = '' } = {}) {
   const lines = [`GitHub calls from ${localDay(from)} ${hm(from)} to ${localDay(to) === localDay(from) ? '' : `${localDay(to)} `}${hm(to)} (local time)${dir ? `, from ${dir}` : ''}`];
   const held = records.filter((r) => r.held);
@@ -580,13 +593,19 @@ export function reportLines(records, { from, to, top = 10, dir = '' } = {}) {
     if (!rows.length) continue;
     const by = new Map();
     for (const r of rows) {
-      const c = by.get(r.caller ?? 'unknown') ?? { n: 0, free: 0 };
+      const c = by.get(r.caller ?? 'unknown') ?? { n: 0, free: 0, cost: 0, costed: 0 };
       c.n++; if (r.counted === false) c.free++;
+      if (Number.isFinite(r.cost)) { c.cost += r.cost; c.costed++; }
       by.set(r.caller ?? 'unknown', c);
     }
     const ranked = [...by].sort((a, b) => b[1].n - a[1].n || a[0].localeCompare(b[0])).slice(0, top);
     const w = String(ranked[0][1].n).length;
-    for (const [caller, c] of ranked) lines.push(`  ${String(c.n).padStart(w)}  ${caller}${c.free ? `  (${c.free} not counted)` : ''}`);
+    // A GraphQL caller whose queries reported their cost: the points those calls cost, in all.
+    const costWords = (c) => (c.costed ? `query cost ${c.cost} over ${c.costed} call${c.costed === 1 ? '' : 's'}` : '');
+    for (const [caller, c] of ranked) {
+      const notes = [c.free ? `${c.free} not counted` : '', costWords(c)].filter(Boolean);
+      lines.push(`  ${String(c.n).padStart(w)}  ${caller}${notes.length ? `  (${notes.join('; ')})` : ''}`);
+    }
     if (by.size > top) lines.push(`  … and ${by.size - top} more caller${by.size - top === 1 ? '' : 's'}`);
   }
   const api = records.filter((r) => r.api === 'rest' || r.api === 'graphql');

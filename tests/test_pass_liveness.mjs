@@ -1,0 +1,121 @@
+// suite: pass liveness: a running worker's exit, its handoff to a fresh session, and its done record
+// layer: L1
+import {
+  HANDOFF_STAGES,
+  handoffPath,
+  raisedThreshold,
+} from '../desk/bin/handoff.mjs';
+import {
+  exitCodeOf,
+  handedOff,
+  recordDone,
+} from '../desk/bin/pass/liveness.mjs';
+import { RESUME_OR_ZERO } from '../desk/bin/pass/shared.mjs';
+import { scratch } from './scratch.mjs';
+import {
+  mkdirSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+let fails = 0;
+const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const j = (x) => JSON.stringify(x);
+
+const T = scratch('desk-pass-liveness-');
+let n = 0;
+const stateDir = () => { const s = join(T, `state-${++n}`); mkdirSync(join(s, 'handoffs'), { recursive: true }); mkdirSync(join(s, 'workers'), { recursive: true }); return s; };
+const brief = (state, extra = {}) => writeFileSync(handoffPath(state, 'K-1'), j({ ticket: 'K-1', stage: '4b', criteria: ['AC1: it works'], ...extra }));
+
+// The context pass.mjs builds, with every process and queue write stubbed and recorded. `git` answers
+// each git command the handoff runs in the worktree.
+const liveCtx = (state, { git = () => '' } = {}) => {
+  const rec = { q: [], git: [], logged: [], waits: [], closes: [], scoped: [] };
+  const ctx = {
+    state, dry: false, DEFAULT_BRANCH: 'main',
+    E: { ticketKind: () => ({ kind: 'tracker' }), deskHome: () => join(state, 'home') },
+    report: { advanced: [], parked: [], done: [] },
+    q: (...args) => { rec.q.push(args); return ''; },
+    queue: () => ({ tickets: {} }),
+    sh: (cmd, args) => { rec.git.push(args.slice(2)); return git(args.slice(2)); },
+    sayWait: (cause, line) => rec.waits.push([cause, line]),
+    logDecisions: (tk, log, pr) => rec.logged.push([tk.key, log, pr]),
+    handoffRefusal: () => null,
+    handoffPr: () => null,
+    prAtHandoff: () => null,
+    applyFix: () => { throw new Error('no review try is sent on these handoffs'); },
+    closesOnPr: (tk, pr) => rec.closes.push([tk.key, pr]),
+    recordScope: (tk) => rec.scoped.push(tk.key),
+    isSpine: () => false,
+    parkSpine: () => { throw new Error('not a spine'); },
+    ownsSpecs: () => false,
+    checkOwned: () => { throw new Error('owns no specs'); },
+  };
+  return { ctx, rec };
+};
+const LOG = '/logs/K-1.log';
+const H = 'tokens in=10 out=20 notional=$1.25';
+
+// AC3: a worker that handed off at the end of Stage 4 is queued for a fresh session from Stage 4b, with
+// the queue writes and report line the merge-base made.
+{
+  const state = stateDir();
+  brief(state);
+  const { ctx, rec } = liveCtx(state, { git: () => 'abc123' });
+  const tk = { key: 'K-1', worktree: '/wt/K-1', branch: 'task/K-1-x', handoff_cost: '0.50', handoffs: 1 };
+  handedOff(ctx, tk, '4b', { log: LOG, h: H, imgs: '/imgs/K-1', stopped: '' });
+  t('AC3 its decisions are logged', j(rec.logged), j([['K-1', LOG, null]]));
+  t('AC3 the handoff\'s queue writes are the merge-base\'s', j(rec.q), j([['set', 'K-1', 'state=triaged', 'handoff=pending', 'handoff_stage=4b', 'handoff_mid=null', 'handoff_repeats=null',
+    'handoff_mid_runs=null', 'handoffs=2', 'handoff_head=abc123', 'handoff_stuck=0', 'handoff_cost=1.75', 'images_dir=/imgs/K-1']]));
+  t('AC3 the report line is the merge-base\'s', j(ctx.report.advanced), j([`K-1 handed off at the end of Stage ${HANDOFF_STAGES['4b']}: queued for a fresh session from Stage 4b`]));
+  t('AC3 only its head was read', j(rec.git), j([['rev-parse', 'HEAD']]));
+  t('AC3 nothing parked or waiting', `${ctx.report.parked.length} ${rec.waits.length}`, '0 0');
+}
+
+// AC3: the third handoff in a row partway through one stage, with no commit of its own since the last,
+// parks the ticket with the merge-base's writes and line.
+{
+  const state = stateDir();
+  brief(state, { left: ['finish the review round'], context: 52, threshold: 45 });
+  const git = (args) => (args[0] === 'rev-parse' ? 'def456' : '0');
+  const { ctx, rec } = liveCtx(state, { git });
+  const tk = { key: 'K-1', worktree: '/wt/K-1', branch: 'task/K-1-x', handoff_mid: '4b', handoff_repeats: 1, handoff_head: 'abc123', handoff_stage: '4b', handoff_pct: 60 };
+  handedOff(ctx, tk, 'Stage 4b', { log: LOG, h: H, imgs: null, stopped: '' });
+  const next = raisedThreshold(60);
+  const why = 'handed off partway through Stage 4b 3 times in a row on context (52% used; handoff-threshold 45), so no session was spawned: its sessions leave Stage 4b no further. ' +
+    `${RESUME_OR_ZERO(tk, '4b', next != null && next <= 60 ? { cap: 60 } : { next })}`;
+  t('AC3 a repeat clears its run and parks, as at the merge-base', j(rec.q),
+    j([['set', 'K-1', 'handoff_mid=null', 'handoff_repeats=null', 'handoff_mid_runs=null', 'handoff_stuck=null'], ['park', 'K-1', why]]));
+  t('AC3 and is reported parked', j(ctx.report.parked), j([`K-1: ${why}`]));
+  t('AC3 its own commits since the last handoff were counted', j(rec.git[1]?.slice(0, 5)), j(['rev-list', '--count', '--no-merges', '--cherry-pick', '--right-only']));
+}
+
+// AC3: a handoff to a stage no session starts at parks, naming it.
+{
+  const state = stateDir();
+  const { ctx, rec } = liveCtx(state);
+  handedOff(ctx, { key: 'K-1' }, 'lunch', { log: LOG, h: H, imgs: null, stopped: '' });
+  t('AC3 an unknown stage parks', rec.q[0]?.[0] === 'park' && rec.q[0][2].startsWith('handed off to "lunch", which no session starts at'), true);
+}
+
+// A finished ticket is recorded done with its cost so far, its decisions, its closing line and its scope.
+{
+  const state = stateDir();
+  const { ctx, rec } = liveCtx(state);
+  recordDone(ctx, { key: 'K-1', handoff_cost: '0.50' }, { log: LOG, h: H, pr: 7, summary: 'opened PR #7', line: 'PR #7 opened', sets: ['tracker_steps=due'] });
+  t('done: its writes are the merge-base\'s', j(rec.q), j([['set', 'K-1', 'cost=1.75'],
+    ['set', 'K-1', 'state=done', 'handoff_stage=null', 'result.summary=opened PR #7', 'result.pr=7', 'tracker_steps=due']]));
+  t('done: reported, its PR checked for a closing line and its scope recorded', `${j(ctx.report.done)} ${j(rec.closes)} ${j(rec.scoped)}`, `${j(['K-1: PR #7 opened'])} ${j([['K-1', 7]])} ${j(['K-1'])}`);
+}
+
+// The exit code the spawn recorded counts only for the session it names.
+{
+  const state = stateDir();
+  writeFileSync(join(state, 'workers', 'K-1.exit.json'), j({ session: 'sid-1', code: 3 }));
+  const { ctx } = liveCtx(state);
+  t('exit code: its own session\'s', exitCodeOf(ctx, 'K-1', 'sid-1'), 3);
+  t('exit code: none for another session', exitCodeOf(ctx, 'K-1', 'sid-2'), null);
+  t('exit code: none where nothing was recorded', exitCodeOf(ctx, 'K-2', 'sid-1'), null);
+}
+
+if (fails) { console.log(`${fails} failed`); process.exit(1); }
+console.log('all passed');

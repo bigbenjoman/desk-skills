@@ -392,8 +392,10 @@ export function* decideAdvance(s) {
       : yield { type: 'clears-when', key: t.key, question };
     const reg = yield { type: 'register', key: t.key, question, cond: cleared };
     const recommends = yield { type: 'recommends', key: t.key, question };
-    // The ask gate reads the park beside its text classification, and logs both (ask-gate.mjs).
-    if (!wedged) yield { type: 'ask-gate', key: t.key, question, recommends };
+    // The ask gate reads the park beside its text classification, and logs both (ask-gate.mjs). Its
+    // route, where it has one, is kept on the park as it was read now: the pass and the decider ask
+    // the person on it.
+    const gate = wedged ? null : yield { type: 'ask-gate', key: t.key, question, recommends };
     // The write it waits for the person to approve, verbatim from its park file, or what that file lacks.
     // The report carries the whole text, so Stage 6c relays it from there rather than the log.
     const approval = yield { type: 'approval', key: t.key, question };
@@ -406,6 +408,7 @@ export function* decideAdvance(s) {
     // A merge question keeps the park's words as its follow-on too, so a merge by hand still lists them.
     yield set(t.key, `park.inputs=${JSON.stringify(reg.inputs)}`, `park.clears_when=${JSON.stringify(cleared)}`,
       ...(recommends ? [`park.recommends=${JSON.stringify(recommends)}`] : []), ...(approve ? [`park.approve=${JSON.stringify(approve)}`] : []),
+      ...(gate ? [`park.gate=${JSON.stringify(gate)}`] : []),
       ...(merging?.call === 'ask' ? [parkFollowOn(park, t.follow_on)] : []));
     // An answer given in that window found no park to act on (answer.mjs early_answer): applied to this
     // park now that it is recorded with its date and inputs, so its ask is answered and its grant or

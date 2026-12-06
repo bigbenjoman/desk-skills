@@ -62,7 +62,7 @@ function parity(text, list) {
   return out;
 }
 
-t('the switch handles every listed command (39: DS-1158 added tap-merge and approve-batch)', Object.keys(QUEUE_COMMANDS).length, 39);
+t('the switch handles every listed command (40: DS-1158 added tap-merge and approve-batch, DS-1168 gate-yes)', Object.keys(QUEUE_COMMANDS).length, 40);
 t('the switch and its flags equal QUEUE_COMMANDS', parity(source, QUEUE_COMMANDS), []);
 
 // A branch that adds a command, or a flag read, without the list fails naming it.
