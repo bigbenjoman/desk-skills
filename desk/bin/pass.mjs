@@ -294,7 +294,9 @@ import {
   loweredBy,
   readConflicts,
   recentCount,
+  repeatBaseConflicts,
 } from './conflict-record.mjs';
+import { mainFirstMode } from './main-first.mjs';
 import {
   answered,
   answers,
@@ -5992,6 +5994,8 @@ const gateAlive = (g) => {
 // most this many commits behind the default branch, and holds every spawn past it.
 // AUTOPILOT_BASE_BEHIND_MAX overrides it with a whole number.
 const BASE_BEHIND_MAX = /^\d+$/.test(process.env.AUTOPILOT_BASE_BEHIND_MAX ?? '') ? Number(process.env.AUTOPILOT_BASE_BEHIND_MAX) : 20;
+// Config §3b "Feature main first" (main-first.mjs), read by the base sync below.
+const MAIN_FIRST = (() => { try { return mainFirstMode(E.configValue('feature-main-first')); } catch (e) { return { mode: 'off', bad: String(e?.message ?? e).split('\n')[0] }; } })();
 let baseHold = false;
 // Why a base outside feature mode holds, for the pass's verdict.
 let baseLag = null;
@@ -6141,6 +6145,8 @@ if (BASE && SOURCE && BASE !== SOURCE) {
     name: 'base sync',
     snapshot: () => ({
       queue: fresh, base: BASE, source: SOURCE, willSpawn: (slots > 0 && spawnableLocal.length > 0) || (cloudSlots > 0 && spawnableCloud.length > 0), frozen: spawnable.length, epicOpen: epicPr?.state === 'OPEN', sliceBad: SLICE.bad,
+      mainFirst: MAIN_FIRST.mode, mainFirstBad: MAIN_FIRST.bad,
+      repeats: MAIN_FIRST.mode === 'off' ? [] : repeatBaseConflicts(readConflicts(conflictsPath(STATE)).entries, BASE_FIX_KEY, Date.now()),
       behindMax: BASE_BEHIND_MAX, gateBusy, resumeHeld: (held === PACE_HELD ? null : held) ?? (lowMemory ? 'low memory' : null),
       registry: REGISTRY, fixKey: BASE_FIX_KEY, fixRoom: baseFixRoom, noFixRoom: noBaseFixRoom(), conflictPerm: E.permission('pr-conflict-unreviewed'),
       push: BASE_PUSH, passBy: PASS_BY, passAt: PASS_AT, usageHold: USAGE_HOLD, repoLogin: REPO_LOGIN, baselineOn, dry: DRY, now: Date.now(), woken: WOKEN,

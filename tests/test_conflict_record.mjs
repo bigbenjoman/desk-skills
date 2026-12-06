@@ -3,7 +3,7 @@
 import { readFileSync, writeFileSync, mkdirSync, chmodSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { conflictsPath, readConflicts, recordConflicts, conflictTimes, loweredBy, recentCount, importOnly, CONFLICT_WINDOW_MS } from '../desk/bin/conflict-record.mjs';
+import { conflictsPath, readConflicts, recordConflicts, conflictTimes, loweredBy, recentCount, importOnly, CONFLICT_WINDOW_MS, repeatBaseConflicts } from '../desk/bin/conflict-record.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -185,6 +185,23 @@ if (w.error) t('a write that fails says so and records nothing', `${w.recorded.l
 else console.log('SKIP a read-only folder is writable here (running as root)');
 chmodSync(join(dir, 'ro'), 0o700);
 rmSync(dir, { recursive: true, force: true });
+
+// DS-1194 AC3: a file a batch base's sync conflicted on at two base heads within 14 days repeats. One
+// conflict the sync stays stuck on is recorded again at each default-branch commit, at one base head.
+{
+  const at = (days) => new Date(ago(days)).toISOString();
+  const sync = (file, head, source, days, ticket = 'base-feat-x') => ({ file, ticket, pr: null, head, source, at: at(days) });
+  const entries = [
+    sync('src/a.ts', 'h1', 's1', 10), sync('src/a.ts', 'h2', 's2', 1),
+    sync('src/b.ts', 'h1', 's1', 3), sync('src/b.ts', 'h1', 's2', 2), sync('src/b.ts', 'h1', 's3', 1),
+    sync('src/c.ts', 'h0', 's0', 15), sync('src/c.ts', 'h2', 's2', 1),
+    sync('src/d.ts', 'h1', 's1', 2, 'base-feat-y'), sync('src/d.ts', 'h2', 's2', 1, 'base-feat-y'),
+    { file: 'src/e.ts', ticket: 'DS-1', pr: 7, head: 'p1', at: at(2) }, { file: 'src/e.ts', ticket: 'DS-2', pr: 8, head: 'p2', at: at(1) },
+  ];
+  t('DS-1194 AC3 two base heads within 14 days repeat; one head met at many commits, an older one, another base\'s and PR conflicts do not',
+    JSON.stringify(repeatBaseConflicts(entries, 'base-feat-x', NOW)), JSON.stringify([{ file: 'src/a.ts', heads: 2, last: at(1) }]));
+  t('DS-1194 AC3 nothing recorded, nothing repeats', JSON.stringify(repeatBaseConflicts([], 'base-feat-x', NOW)), '[]');
+}
 
 console.log(fails ? `${fails} failed` : 'all checks passed');
 process.exit(fails ? 1 : 0);
