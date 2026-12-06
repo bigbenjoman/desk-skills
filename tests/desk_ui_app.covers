@@ -1,3 +1,4 @@
+desk/bin/desk-ui-frames.mjs
 desk/ui/**
 desk/ui/public/sw.js
 desk/ui/src/build.test.js

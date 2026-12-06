@@ -108,7 +108,12 @@ function diff(prev, next) {
 }
 
 const mono = () => performance.now();
-const frame = (event, data, id = null) => `${id == null ? '' : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+// One server-sent event, and the head every Desk stream opens with (this feed, workers', a conversation's).
+export const frame = (event, data, id = null) => `${id == null ? '' : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+export function openStream(res, headers = {}) {
+  res.writeHead(200, { ...headers, 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', Connection: 'close' });
+  res.flushHeaders?.();
+}
 
 // The feed one server holds. `build(now)` reads the model (readModel), `stale(model, now)` says the clock
 // alone has changed it (livenessMoved), `now` is the clock both read, and `onBuild(at)` hears when each
@@ -234,8 +239,7 @@ export function makeFeed({ build = readModel, stale = livenessMoved, now = Date.
     if (!m) return false;
     const after = since(req, query);
     const floor = held.length ? held[0].id - 1 : rev;
-    res.writeHead(200, { ...headers, 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no', Connection: 'close' });
-    res.flushHeaders?.();
+    openStream(res, headers);
     const c = { res, ping: null };
     clients.add(c);
     res.on('close', () => drop(c)); // the window went away (a request's own 'close' fires once it is read)

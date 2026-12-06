@@ -150,7 +150,14 @@
 //        made under `copies` and removed once it ends, and `folder` names the repo's checkout; `busy`
 //        says who works in the worktree (worker, process or conversation); `worker` that the ticket's worker runs.
 //   POST /api/sessions/<id>/messages {text}  the person's next message; resumes one a restart ended
+//   POST /api/sessions/<id>/interrupt {}     stops the turn running (409 when none is)
+//   POST /api/sessions/<id>/handoff {target?: terminal}   opens Terminal running `claude --resume <its
+//        session id>` in its folder on its login, through osascript with the command as its one argument;
+//        once it opened, the conversation's child stops and it is ended here. -> { command, handedOffAt }
 //   DELETE /api/sessions/<id>               ends it; its transcript is kept
+//   GET /api/events?session=<id>            its transcript as a stream, under /api/events' guard: a
+//        `backfill` event ({ item, quotes, frames }: what this server drew of it), then a `frame` event
+//        for each frame as it comes (desk-ui-frames.mjs, desk-ui-sessions.mjs)
 //
 // Workers (screen-spec §7, desk-ui-worker.mjs): the running workers and their logs, read only; a worker
 // is stopped through the stop write above.
@@ -184,7 +191,7 @@ import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { makeFeed } from './desk-ui-events.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
-import { ID as SESSION_ID, claimLock, makeBroker, registryPath, seedPrompt, shownArgs } from './desk-ui-sessions.mjs';
+import { ID as SESSION_ID, claimLock, makeBroker, registryPath, seedOf, shownArgs } from './desk-ui-sessions.mjs';
 import { isHeld, tryLock, unlock } from './dir-lock.mjs';
 import { runningHere } from './pass/shared.mjs';
 import { dirUsers, processCwds, usersText } from './suite-wait.mjs';
@@ -580,7 +587,8 @@ const openFile = (file) => new Promise((resolve) => {
 
 // `events` passes options to the change stream's feed (makeFeed): the tests' clock and intervals.
 // `terminal(dir)` opens Terminal for /api/terminal (openTerminal), `signin(command)` for an added
-// subscription's sign-in (openSignIn), and `github()` checks GitHub before
+// subscription's sign-in (openSignIn), `handoff(command)` for a conversation handed off to Terminal
+// (openSignIn, which runs any one command there), and `github()` checks GitHub before
 // the Inbox settles (probeGitHub); the tests pass stubs. `settings` holds Settings' stand-ins:
 // `check(src, sha)` for main's tests check (releaseCheck), `updates()` for the skill and plugin count
 // (readUpdates), `open(file)` for the install log (openFile), `appEveryMs` for the app build's watch and
@@ -590,7 +598,7 @@ const openFile = (file) => new Promise((resolve) => {
 // the same to its Jira reader (makeJiraReader): a desk-jira stub and clock.
 // `workers` passes options to the worker log streams (makeWorkerStreams): the tests' rate and poll.
 // `ptyd` names the pty daemon's socket (desk-ptyd.mjs socketPath).
-export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, signin = openSignIn, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket() } = {}) {
+export function makeServer({ p = port(), log = (line) => console.log(line), events = {}, terminal = openTerminal, signin = openSignIn, handoff = openSignIn, github = probeGitHub, chat = {}, pr = {}, jira = {}, settings = {}, workers = {}, ptyd = ptydSocket() } = {}) {
   const origin = `http://${HOST}:${p}`;
   const hosts = new Set([`${HOST}:${p}`, `localhost:${p}`]);
   const sessions = new Map(); // session id -> { load, expires }
@@ -1383,7 +1391,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     let started;
     try {
       started = await broker.start({ purpose, slug, repo: name, ticket, subscription: email, configDir: login.configDir ?? null, cwd: folder.cwd, copy: folder.copy,
-        seed: seedPrompt({ repo: name, ticket, purpose }, Array.isArray(quotes) ? quotes : []) });
+        ...seedOf({ repo: name, ticket, purpose }, quotes) });
     } finally { folder.release?.(); }
     if (started.refuse) {
       if (folder.copy) rmSync(folder.copy, { recursive: true, force: true });
@@ -1427,9 +1435,25 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const [status, out] = await broker.send(id, body.text);
       return send(res, status, out);
     }
+    if (sub === 'interrupt') {
+      if (method !== 'POST') return refuse(res, 405, 'method', 'POST only.');
+      if (!(await jsonOnly(req, res, query, new Set()))) return;
+      const [status, out] = broker.interrupt(id);
+      return send(res, status, out);
+    }
+    if (sub === 'handoff') {
+      if (method !== 'POST') return refuse(res, 405, 'method', 'POST only.');
+      const body = await jsonOnly(req, res, query, new Set(['target']));
+      if (!body) return;
+      if (body.target !== undefined && body.target !== 'terminal') return refuse(res, 400, 'target', 'target is terminal.');
+      const [status, out] = await broker.handoff(id, handoff);
+      if (out.command) audit(`/api/sessions/${id}/handoff`, ['osascript', '<handoff>', out.command], out.exit ?? null, { id });
+      const { exit, ...shown } = out;
+      return send(res, status, shown);
+    }
     if (sub !== undefined) return refuse(res, 404, 'not_found', 'No such route.');
     if (method !== 'DELETE') return refuse(res, 405, 'method', 'DELETE only.');
-    broker.end(id);
+    if (!broker.end(id)) return refuse(res, 409, 'handing_off', 'This conversation is being handed off to Terminal.');
     return send(res, 200, { id, state: 'ended' });
   }
 
@@ -1811,6 +1835,11 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         if (from !== origin) return refuse(res, 403, 'origin', `Requests must come from ${origin}.`);
         const watching = new URLSearchParams(query).get('watch');
         if (watching != null) return workerStream(req, res, watching);
+        const talking = new URLSearchParams(query).get('session');
+        if (talking != null) {
+          if (!SESSION_ID.test(talking) || !broker.subscribe(talking, res, { ...BASE_HEADERS, 'X-Desk-Boot': boot })) return refuse(res, 404, 'not_found', 'No such conversation.');
+          return undefined;
+        }
         const opened = await feed.subscribe(req, res, { headers: { ...BASE_HEADERS, 'X-Desk-Boot': boot }, query: new URLSearchParams(query) });
         return opened || refuse(res, 500, 'read', "Could not read desk's state; see the server log.");
       }
