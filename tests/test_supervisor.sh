@@ -531,6 +531,14 @@ notified=$(count "$T/notify.calls")
 echo '{"status":"sent","push":{"key":"digest:2026-10-23T17:00","text":"Check-in 17:00: 1 question(s)"}}' > "$T/checkin.json"
 out=$(tick); out=$(tick)
 check "DS-140: an idle batch still pushes the check-in, once, and runs no pass" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && tail -1 "$T/notify.calls" | grep -q "|Check-in 17:00: 1 question(s)|$" && [ "$(count "$T/pass.calls")" = 2 ]'
+# A check-in Settings · Notifications holds back still counts as told for the repo.
+PREFS="$HOME/Library/Application Support/Desk/preferences.json"; mkdir -p "$(dirname "$PREFS")"
+printf '{"notifications":{"off":["digest"],"quiet":null,"muted":[],"sender":"desk"}}\n' > "$PREFS"
+notified=$(count "$T/notify.calls")
+echo '{"status":"sent","push":{"key":"digest:2026-10-23T20:00","text":"Check-in 20:00"}}' > "$T/checkin.json"
+out=$(tick)
+check "DS-1356 AC3: a check-in held back by Settings · Notifications is recorded in once-pushed.json" '[ "$(count "$T/notify.calls")" = "$notified" ] && grep -q "idle check-in: notification not shown for digest:2026-10-23T20:00 (turned off)$" "$LOG" && grep -rqF "digest:2026-10-23T20:00" --include=once-pushed.json "$T"'
+rm -rf "$HOME/Library/Application Support/Desk"
 rm -f "$T/checkin.json"
 touch "$T/checkin.hangs"; s0=$SECONDS
 out=$(DESK_CHECKIN_TIMEOUT_MS=1000 tick); rc=$?
@@ -997,6 +1005,20 @@ printf '%s\n' "$NOTHING" > "$T/verdict.X-1.json"; verdict "$(pv "$RF")"; notifie
 out=$(mtick)
 pv "$RF" > "$T/verdict.X-1.json"; out=$(mtick)
 check "DS-309: a failed release another batch sent on an earlier tick goes out once" '[ "$(count "$T/notify.calls")" = $((notified + 1)) ] && tail -1 "$T/notify.calls" | grep -q "|desk: acme__widgets|main tests check failed on def|$"'
+# A failed release Settings · Notifications held back counts as told for the repo. The standing
+# batch's pass pushes it while the repo is muted; on the next tick, unmuted, the standing batch has
+# dropped it and X-1 pushes it: only once-pushed.json still knows it went.
+RH='{"key":"release-failed-ghi","text":"main tests check failed on ghi"}'
+PREFS="$HOME/Library/Application Support/Desk/preferences.json"; mkdir -p "$(dirname "$PREFS")"
+printf '{"notifications":{"off":[],"quiet":null,"muted":["acme__widgets"],"sender":"desk"}}\n' > "$PREFS"
+printf '%s\n' "$NOTHING" > "$T/verdict.X-1.json"; verdict "$(pv "$RH")"; notified=$(count "$T/notify.calls")
+out=$(mtick)
+check "DS-1356 AC1: a failed release held back by Settings · Notifications is recorded in once-pushed.json" '[ "$(count "$T/notify.calls")" = "$notified" ] && grep -q "^notification: not shown for release-failed-ghi (muted)$" "$SS/supervisor.log" && grep -rqF "release-failed-ghi" --include=once-pushed.json "$T"'
+printf '{"notifications":{"off":[],"quiet":null,"muted":[],"sender":"desk"}}\n' > "$PREFS"
+verdict "$NOTHING"; pv "$RH" > "$T/verdict.X-1.json"
+out=$(mtick)
+check "DS-1356 AC2: once unmuted, another batch pushing that held-back failed release sends nothing" '[ "$(count "$T/notify.calls")" = "$notified" ] && ! jq -e ".notified | index(\"release-failed-ghi\")" "$SS/supervisor.json" >/dev/null &&grep -q "notification: not sent, the last one already named release-failed-ghi" "$XS/supervisor.log"'
+rm -rf "$HOME/Library/Application Support/Desk"
 rm -f "$T/verdict.X-1.json"
 verdict "$NOTHING"; printf 'not json\n' > "$T/verdict.standing.json"; : > "$T/pass.batches"
 out=$(mtick); rc=$?
