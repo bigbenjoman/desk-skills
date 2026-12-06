@@ -217,3 +217,49 @@ describe('reading the queue', () => {
     expect([0, 5, 59, 60, 125, 1440 * 3].map((m) => passAgo(ago(m), NOW))).toEqual(['just now', '5m ago', '59m ago', '1h ago', '2h ago', '3d ago']);
   });
 });
+
+describe('a ticket row opens its ticket page (DS-1044)', () => {
+  const mount = async (routes, q = queue()) => {
+    const get = vi.fn(async () => json(q));
+    const go = vi.fn();
+    render(<Queue path="/repos/acme__desk-skills" go={go} snapshot={{ at: ago(0), repos: [] }} routes={routes} get={get} />);
+    await screen.findByRole('heading', { name: 'desk-skills', level: 1 });
+    return go;
+  };
+  const rowOf = (key) => document.querySelector(`[data-row="${key}"]`);
+
+  it('AC4 clicking a ticket row opens its ticket page', async () => {
+    const go = await mount({ ticket: () => null });
+    fireEvent.click(rowOf('DS-660').querySelector('[data-need]'));
+    expect(go.mock.calls).toEqual([['/t/desk-skills/DS-660']]);
+    go.mockClear();
+    fireEvent.click(within(rowOf('DS-660')).getByRole('link', { name: 'DS-660' }));
+    expect(go.mock.calls).toEqual([['/t/desk-skills/DS-660']]);
+  });
+
+  it('a row that is not a ticket, or a window with no ticket page yet, opens nothing', async () => {
+    const go = await mount({ ticket: () => null }, queue({ rows: [...ROWS, item('desk-skills:deploy', 'step', 'needs')] }));
+    fireEvent.click(rowOf('desk-skills:deploy'));
+    expect(go).not.toHaveBeenCalled();
+    cleanup();
+    const without = await mount({});
+    fireEvent.click(rowOf('DS-660'));
+    expect(without).not.toHaveBeenCalled();
+  });
+
+  it('a GitHub issue ticket\'s row and key open its ticket page too', async () => {
+    const go = await mount({ ticket: () => null }, queue({ rows: [...ROWS, row('issue-212', 'ready')] }));
+    fireEvent.click(rowOf('issue-212').querySelector('[data-need]'));
+    expect(go.mock.calls).toEqual([['/t/desk-skills/issue-212']]);
+    go.mockClear();
+    fireEvent.click(within(rowOf('issue-212')).getByRole('link', { name: 'issue-212' }));
+    expect(go.mock.calls).toEqual([['/t/desk-skills/issue-212']]);
+  });
+
+  it('the board\'s ticket keys open the ticket page too', async () => {
+    const go = await mount({ ticket: () => null });
+    press('v');
+    fireEvent.click(within(document.querySelector('[data-column="ready"]')).getByRole('link', { name: 'DS-660' }));
+    expect(go).toHaveBeenCalledWith('/t/desk-skills/DS-660');
+  });
+});

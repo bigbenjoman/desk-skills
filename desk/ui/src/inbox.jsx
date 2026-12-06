@@ -11,6 +11,7 @@ import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidt
 import { Button, clock, Command, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
+import { StartPanel, startsOn } from './conversations.jsx';
 
 export const KIND_TIPS = {
   parked: 'A worker stopped to ask you something.',
@@ -499,7 +500,7 @@ function DropConfirm({ name, busy, keep, drop }) {
   );
 }
 
-function Detail({ item, snapshot, compact, step, result, record, approve, grant, grants, greens, next, nextPass, nextCheckin }) {
+function Detail({ item, snapshot, compact, step, result, record, approve, grant, grants, greens, next, nextPass, nextCheckin, converse }) {
   const [chosen, setChosenRaw] = useKept(`inbox:chosen:${questionKey(item)}`, null);
   const [confirm, setConfirm] = useState(false);
   const [text, setText] = useKept(`inbox:draft:${questionKey(item)}`, '');
@@ -678,6 +679,7 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
           {result?.phase === 'granted' && <Granted item={item} result={result} />}
         </section>)}</>}
         <div className="flex flex-wrap gap-1.5 text-[12.5px]">
+          {converse && <Button variant="outline" onClick={converse}>Open conversation<span className="ml-2"><Kbd>o</Kbd></span></Button>}
           {item.pr != null && <span className="inline-flex h-7 items-center rounded-md border border-border px-2"><ExternalLink text={`PR #${item.pr}`} url={gh ? `https://github.com/${gh}/pull/${item.pr}` : null} where="GitHub" /></span>}
           {jira && <span className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2"><TicketLink ticket={ticket} browse={repo.jira_browse} /> in Jira</span>}
         </div>
@@ -906,6 +908,8 @@ function Stamp({ data, checking, check }) {
   );
 }
 
+const LINK = 'font-medium text-foreground underline decoration-ring underline-offset-2';
+
 // "7 workers are running. The next pass is at 10:11, and the next check-in is at 17:00."
 export function quietLine(running, nextPass, nextCheckin) {
   const w = running ? `${running} worker${running === 1 ? ' is' : 's are'} running.` : 'No workers are running.';
@@ -943,8 +947,9 @@ async function resultOf(r) {
 
 // `get` is the window's fetch, `snapshot` the live one: a change to its needs-you figures reads the list
 // again. `go` opens another screen, and `path` is the route it was opened on: /inbox/<item id>
-// (Desk.app's popover) opens that item.
-export function Inbox({ get, snapshot, go, path = '/inbox' }) {
+// (Desk.app's popover) opens that item, /inbox/repo/<name> (a Repos needs-you cell) the list filtered
+// to that repo. `routes` holds the screens that exist: a link to one is drawn only once it does.
+export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
   const [data, setData] = useState(null);
   const [results, setResults] = useState({});
   const [toast, setToast] = useState(null);
@@ -959,6 +964,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox' }) {
   const [filtersOpen, setFiltersOpen] = useKept('inbox:filters-open', false);
   const [groupRun, setGroupRun] = useState(null);
   const [folded, setFolded] = useState({});
+  // The Start sheet, open as a panel beside the open item's detail (o).
+  const [starting, setStarting] = useState(false);
   const compact = useWidth() < COMPACT_BELOW;
   const busy = useRef(false);
   const lastSettle = useRef(-Infinity);
@@ -1076,6 +1083,15 @@ export function Inbox({ get, snapshot, go, path = '/inbox' }) {
     // The popover read the list afresh; this window's copy may predate the item (a red main moves no
     // snapshot figure, so nothing re-read it), so read again and the selection resolves once it lists it.
     if (data && !data.items?.some((i) => i.id === id)) load(false);
+  }, [path]);
+  // /inbox/repo/<name>, a Repos needs-you cell, shows only that repo's items.
+  useEffect(() => {
+    const m = /^\/inbox\/repo\/([^/]+)$/.exec(path ?? '');
+    if (!m) return;
+    let repo = null;
+    try { repo = decodeURIComponent(m[1]); } catch { repo = null; }
+    go?.('/inbox');
+    if (repo) { setRepoF(repo); setKindF(''); }
   }, [path]);
   // /inbox/<repo>/<KEY>/<kind>, a desk:// link or a clicked notification's route, opens that ticket's
   // item once the list is read: a production break first, then one of that kind, then any of the
@@ -1202,6 +1218,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox' }) {
       if (e.key === 'j' || e.key === 'k') { e.preventDefault(); step(e.key === 'j' ? 1 : -1); }
       else if (e.key === 'r') { e.preventDefault(); load(true); }
       else if (e.key === 'e' && current) { e.preventDefault(); putOff(current); }
+      else if (e.key === 'o' && converse) { e.preventDefault(); converse(); }
+      else if (e.key === 'Escape' && panel) { e.preventDefault(); setStarting(false); }
       else if (e.key === 'Escape' && results[sel]?.phase !== 'busy' && !(groupRun?.phase === 'busy' && sel === GROUP + groupRun.cause)) { setSel(null); setGone(null); }
     };
     window.addEventListener('keydown', key);
@@ -1222,6 +1240,12 @@ export function Inbox({ get, snapshot, go, path = '/inbox' }) {
   const oldest = items.reduce((m, i) => (!m || hoursOf(i) > hoursOf(m) ? i : m), null);
   const current = items.find((i) => i.id === sel) ?? results[sel]?.item ?? null;
   const gh = data?.github;
+  // Open conversation (o) opens the Start sheet on the open item, beside its detail, once the
+  // Conversations route exists; it follows the item j and k open, and closes with Keep reading or Esc.
+  const currentSlug = current ? repoOf(snapshot, current.repo)?.slug ?? null : null;
+  const converse = routes.conversations && currentSlug && startsOn(current.ticket) ? () => setStarting(true) : null;
+  const panel = starting && converse ? current : null;
+  useEffect(() => { if (!converse && starting) setStarting(false); }, [converse, starting]);
 
   const rowOf = (i, indent = false) => (
     <Row key={i.id} item={i} on={i.id === sel} compact={compact} showRepo={!repoF} select={() => select(i.id)} indent={indent}
@@ -1255,6 +1279,14 @@ export function Inbox({ get, snapshot, go, path = '/inbox' }) {
         <span aria-hidden="true" className="text-[28px] text-done">✓</span>
         <h2 className="text-lg font-semibold tracking-tight">Nothing needs you</h2>
         <p className="max-w-[40ch] text-[13.5px] leading-[21px] text-muted-fg">{quietLine(snapshot?.machine?.running ?? 0, data.next_pass_at, data.next_checkin_at)}</p>
+        {(routes.workers || routes.decisions) && (
+          <p className="flex gap-4 text-[13.5px]" data-empty-links="">
+            {routes.workers && <button type="button" onClick={() => go?.('/workers')} className={LINK}>See workers</button>}
+            {routes.decisions && <button type="button" onClick={() => go?.('/decisions')} className={LINK}>
+              See decisions taken{Number.isSafeInteger(snapshot?.decisions?.count) ? ` (${snapshot.decisions.count})` : ''}
+            </button>}
+          </p>
+        )}
       </div>
     );
   } else if (data && !shown.length) {
@@ -1316,12 +1348,15 @@ export function Inbox({ get, snapshot, go, path = '/inbox' }) {
         </div>
       )}
       <div className="flex min-h-0 flex-1">
+        {/* The Start sheet takes the list's room, so the item's question stays in view beside it. */}
+        {!panel && (
         <div className={`flex min-h-0 flex-col overflow-auto ${compact ? 'w-100 shrink-0' : 'min-w-110 flex-1'}`} data-list="">
           {list}
           {data?.put_off > 0 && <p className="flex h-[30px] shrink-0 items-center gap-2 pr-3.5 pl-[22px] text-xs font-medium text-muted-fg">Put off · {data.put_off} <span className="font-normal">left out until they change</span></p>}
         </div>
+        )}
         {(!data || items.length > 0 || current || gone || groupRunOf) && (
-          <div className={`flex min-h-0 flex-col overflow-hidden border-l border-border ${compact ? 'min-w-142 flex-1' : 'w-130 shrink-0'}`} data-detail="">
+          <div className={`flex min-h-0 flex-col overflow-hidden ${panel ? 'min-w-0 flex-1' : `border-l border-border ${compact ? 'min-w-142 flex-1' : 'w-130 shrink-0'}`}`} data-detail="">
             {!data ? <DetailSkeleton />
               : groupCause && (groupRunOf || groupMembers.length) ? <GroupDetail key={sel} cause={groupCause} members={groupMembers} snapshot={snapshot} compact={compact}
                 run={groupRunOf} apply={applyGroup} />
@@ -1329,11 +1364,12 @@ export function Inbox({ get, snapshot, go, path = '/inbox' }) {
                 result={results[current.id] ?? null} record={record} approve={approve} grant={grant} grants={data.grants}
                 greens={items.filter((i) => i.batch === current.batch && i.cause === current.cause && current.cause != null).length}
                 next={results[current.id]?.next ?? null}
-                nextPass={data.next_pass_at} nextCheckin={data.next_checkin_at} />
+                nextPass={data.next_pass_at} nextCheckin={data.next_checkin_at} converse={converse} />
                 : gone ? <Gone gone={gone} next={gone.next && items.some((i) => i.id === gone.next.id) ? gone.next : (items[0] ?? null)} step={step} />
                   : <p className="m-auto max-w-[36ch] text-center text-[13px] text-muted-fg">Choose an item to read its question, or press <Kbd>j</Kbd> to open the first.</p>}
           </div>
         )}
+        {panel && <StartPanel slug={currentSlug} ticket={panel.ticket ?? undefined} snapshot={snapshot} get={get} go={go} onClose={() => setStarting(false)} />}
       </div>
       {toast && <PutOff key={toast.id + (toast.error ? ':error' : '')} toast={toast} undo={undo} />}
     </main>

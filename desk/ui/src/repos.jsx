@@ -1,12 +1,12 @@
 // The Repos screen (screen-spec §4), at /repos: one row per repo with desk-q's home figures, each named
 // batch under its repo, and any repo whose setup was never finished. Read only. A row opens its Queue
-// (/repos/<id>, queue.jsx). The rows come from the server's home read (desk-ui.mjs GET /api/repos), the
+// (/repos/<id>, queue.jsx), and a repo's Needs-you cell the Inbox filtered to that repo. The rows come from the server's home read (desk-ui.mjs GET /api/repos), the
 // live snapshot's until it answers. Under the table, merge time by stage and time parked by cause, each a
 // fold closed on its headline (GET /api/levers/ops).
 import { useId } from 'react';
 import { fullName, TicketLink } from './frame.jsx';
 import { useRead } from './connection.jsx';
-import { ticketPath } from './routes.js';
+import { inboxRepoPath, ticketPath } from './routes.js';
 import { Queue, passLine } from './queue.jsx';
 import { TEXT } from './ticket.jsx';
 
@@ -65,9 +65,11 @@ function LastPass({ r }) {
   );
 }
 
-function RepoRow({ r, go }) {
+function RepoRow({ r, go, routes }) {
   const openTicket = (key) => go(ticketPath(r.name, key));
   const open = () => go(`/repos/${r.id}`);
+  // The Needs-you cell opens the Inbox filtered to this repo, rather than the row's Queue.
+  const inbox = r.needs_you > 0 && routes?.inbox ? (e) => { e.stopPropagation(); go(inboxRepoPath(r.name)); } : null;
   if (r.error) {
     return (
       <tr data-repo={r.id} className="border-b border-faint">
@@ -84,8 +86,9 @@ function RepoRow({ r, go }) {
       <td className="px-3 py-2 text-right tabular-nums">{r.ready}</td>
       <td className="px-3 py-2 text-right tabular-nums">{r.merging}</td>
       <td className="px-3 py-2 text-right tabular-nums">{r.waiting}</td>
-      <td className="px-3 py-2 whitespace-nowrap" data-cell="needs">
-        {r.needs_you > 0 ? <span className="font-medium text-needs">◆ {r.needs_you}</span> : DASH}
+      <td className="px-3 py-2 whitespace-nowrap" data-cell="needs" onClick={inbox ?? undefined}>
+        {inbox ? <button type="button" title={`Open ${r.name}'s items in the Inbox`} className="rounded-sm font-medium text-needs hover:underline">◆ {r.needs_you}</button>
+          : r.needs_you > 0 ? <span className="font-medium text-needs">◆ {r.needs_you}</span> : DASH}
         {r.put_off > 0 && <span className="ml-1.5 text-xs text-muted-fg">+{r.put_off} put off</span>}
       </td>
       <td className="px-3 py-2 text-right tabular-nums">{r.done}</td>
@@ -189,7 +192,7 @@ export function MergeAndParking({ snapshot, get }) {
   );
 }
 
-export function Repos({ go, snapshot, get = (u, o) => fetch(u, o) }) {
+export function Repos({ go, snapshot, routes = {}, get = (u, o) => fetch(u, o) }) {
   const read = useRead(get, '/api/repos', snapshot);
   const home = read?.body ?? null;
   const repos = sortRepos(home?.repos ?? snapshot?.repos ?? []);
@@ -221,7 +224,7 @@ export function Repos({ go, snapshot, get = (u, o) => fetch(u, o) }) {
               </tr>
             </thead>
             <tbody>
-              {repos.flatMap((r) => [<RepoRow key={r.id} r={r} go={go} />, ...(r.error ? [] : (r.batches ?? []).map((b) => <BatchRow key={b.id} b={b} go={go} />))])}
+              {repos.flatMap((r) => [<RepoRow key={r.id} r={r} go={go} routes={routes} />, ...(r.error ? [] : (r.batches ?? []).map((b) => <BatchRow key={b.id} b={b} go={go} />))])}
               {idle.map((name) => (
                 <tr key={`idle ${name}`} data-repo={name} className="border-b border-faint text-muted-fg">
                   <td className="px-3 py-2">{name}</td><td colSpan={COLS.length - 1} className="px-3 py-2">no batch yet</td>
