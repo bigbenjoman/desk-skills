@@ -128,6 +128,22 @@ running R-8 session_id=s-gone8
 before=$(sum); q requeue R-8
 check "a link asked for before a resume is left to the pass"              '[ $rc -ne 0 ] && [[ "$out" == *"R-8 is running"* ]] && [ "$(sum)" = "$before" ]'
 
+# DS-1149 AC3: a park on the lock (lock-exit-resume) asked nothing, so its requeue keeps the park before it.
+q add L-1; q set L-1 state=triaged lane=A
+q set L-1 state=parked 'park={"question":"waiting for a test lock slot","since":"2026-11-11T10:00:00.000Z","clears_when":{"kind":"lock","pool":"test"}}' \
+  'prev_park={"question":"which colour?","since":"2026-11-10T10:00:00.000Z","requeued_at":"2026-11-10T11:00:00.000Z","round":2,"clears_when":null}'
+q requeue L-1
+check "DS-1149 AC3 a lock park is requeued, and keeps the park before it as prev_park, its round unchanged" \
+  '[ $rc -eq 0 ] && [ "$(f L-1 state)" = "\"triaged\"" ] && [ "$(f L-1 prev_park.question)" = "\"which colour?\"" ] && [ "$(f L-1 prev_park.round)" = 2 ]'
+q add L-2; q set L-2 state=triaged lane=A
+q set L-2 state=parked 'park={"question":"waiting for a test lock slot","clears_when":{"kind":"lock","pool":"test"}}'
+q requeue L-2
+check "DS-1149 AC3 a first park on the lock leaves no prev_park, so the next park is no repeat" '[ $rc -eq 0 ] && [ "$(f L-2 prev_park)" = null ]'
+q add L-3; q set L-3 state=triaged lane=A
+q set L-3 state=parked 'park={"question":"which colour?","clears_when":{"kind":"pr-merged","pr":4}}'
+q requeue L-3
+check "DS-1149 any other park is kept as prev_park as before" '[ $rc -eq 0 ] && [ "$(f L-3 prev_park.question)" = "\"which colour?\"" ] && [ "$(f L-3 prev_park.round)" = 1 ]'
+
 rm -rf "$T"
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

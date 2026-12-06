@@ -201,7 +201,7 @@ say "AUTOPILOT_PARK: needs a force-push of feat/F-3. Approve?" "AUTOPILOT_PARK_I
 say "AUTOPILOT_PARK: should I merge rather than force-push?" > "$T/state/logs/F-4.log"
 say "AUTOPILOT_PARK: needs a force-push of feat/F-5, which my settings deny. Approve?" > "$T/state/logs/F-5.log"
 out=$(node "$B/queue.mjs" clears-when E-2 "when it rains" 2>&1); rc=$?
-check "queue.mjs clears-when refuses a condition it cannot read, naming the forms" '[ $rc -ne 0 ] && grep -q "pr <n> merged, pr <n> ready, ticket <KEY> done, variable <NAME> set, run <id> completed, git push origin <branch> succeeds, base contains <branch>, pr <n> reviewed by <login> at head, file <path> exists, ticket <KEY> in <repo> batch, check \"<name>\" on pr <n> passes, commit <sha> on <branch>, gh pr view <n> \[--repo <owner/name>\] reports MERGED, after <ISO time>, or none" <<< "$out"'
+check "queue.mjs clears-when refuses a condition it cannot read, naming the forms" '[ $rc -ne 0 ] && grep -q "pr <n> merged, pr <n> ready, ticket <KEY> done, variable <NAME> set, run <id> completed, git push origin <branch> succeeds, base contains <branch>, pr <n> reviewed by <login> at head, file <path> exists, ticket <KEY> in <repo> batch, check \"<name>\" on pr <n> passes, commit <sha> on <branch>, gh pr view <n> \[--repo <owner/name>\] reports MERGED, after <ISO time>, lock <class> free, or none" <<< "$out"'
 # DS-563 AC4: a worker checks its line before it ends, through queue.mjs or the clears-when.mjs its settings allow.
 out=$(node "$B/queue.mjs" clears-when --check "when the fix PR is merged to main" 2>&1); rc=$?
 check "DS-563 AC4 queue.mjs clears-when --check on an unreadable line exits non-zero and prints the forms, one a line" \
@@ -1081,5 +1081,28 @@ check "DS-1094 a ? inside a quoted test name, or a which or whether that asks no
   '[ "$r2" = "{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}|{\"kind\":\"run-completed\",\"run\":991}" ]'
 check "Ask or take carries each form beside its example" 'while IFS= read -r row; do grep -qxF "  $row" "$contract" || exit 1; done < <(tail -n +2 <<< "$rows")'
 check "and the worker contract's core sends the worker to that table, and to --check" 'grep -qF "table of forms" "$S/../skills/desk-autopilot/references/autopilot-worker-contract.md" && grep -qF "shows, and run \`clears-when.mjs --check\` on it first." "$S/../skills/desk-autopilot/references/autopilot-worker-contract.md"'
+
+# DS-1149: the park with-lock.sh tells a worker to end on under lock-exit-resume.
+r=$(node --input-type=module -e "
+import { parseClearsWhen, checkCond, describeCond } from '$B/clears-when.mjs';
+import { lockFree } from '$B/pass/lock-requests.mjs';
+const c = (s) => JSON.stringify(parseClearsWhen(s).cond ?? null);
+const seen = [];
+// The queue as the pass reads it: A's test request offered a slot, its light request still waiting.
+const rows = [
+  { repo: 'o__r', ticket: 'A', pool: 'slot:heavy', away: '2026-11-18T11:00:00.000Z', offered: '2026-11-18T11:55:00.000Z', passed: null, idle: null },
+  { repo: 'o__r', ticket: 'A', pool: 'slot:light', away: '2026-11-18T11:00:00.000Z', offered: null, passed: null, idle: null },
+];
+const read = { lock: (pool) => { seen.push(pool); return { holds: lockFree(rows, { repo: 'o__r', ticket: 'A', pool }).holds }; } };
+console.log([c('lock test free'), c('the light lock is free'), c('Lock TSC free'), c('lock browser free'),
+  describeCond({ kind: 'lock', pool: 'test' }),
+  JSON.stringify(checkCond({ kind: 'lock', pool: 'test' }, read)), JSON.stringify(checkCond({ kind: 'lock', pool: 'light' }, read)), seen.join(','),
+  JSON.stringify(checkCond({ kind: 'lock', pool: 'test' }, { lock: (pool) => lockFree(null, { repo: 'o__r', ticket: 'A', pool }) }))].join('|'));
+")
+check "DS-1149 lock <class> free reads as a lock park on that pool, in either word order; a browser lock is no such form" \
+  '[ "$(cut -d"|" -f1-4 <<< "$r")" = "{\"kind\":\"lock\",\"pool\":\"test\"}|{\"kind\":\"lock\",\"pool\":\"light\"}|{\"kind\":\"lock\",\"pool\":\"tsc\"}|null" ]'
+check "DS-1149 it is described as the slot its request waits for" '[ "$(cut -d"|" -f5 <<< "$r")" = "a test lock slot free for its request" ]'
+check "DS-1149 AC2 it holds once the queue offers that pool's request a slot, not while it waits, and an unread queue is a failed check, not a clear" \
+  '[ "$(cut -d"|" -f6- <<< "$r")" = "{\"holds\":true}|{\"holds\":false}|test,light|{\"error\":\"the lease store could not be read\"}" ]'
 
 echo "clears-when: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

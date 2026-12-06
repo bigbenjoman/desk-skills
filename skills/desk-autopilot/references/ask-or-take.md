@@ -89,7 +89,8 @@ put off, and one past its deadline is asked again, said once in the pass's `WAIT
   queued in a running batch of that repo on this computer, `check "<name>" on pr <n> passes` for
   that check green on the PR's head (several quoted names joined by `and`), `commit <sha> on
   <branch>` for origin's branch holding it, `after <ISO time>` for that time to pass, with its zone
-  (`Z` or an offset), or `none`), or
+  (`Z` or an offset), `lock <class> free` only where with-lock.sh exited 76 and told you to, or
+  `none`), or
   `queue.mjs clears-when <TICKET> "<condition>"` from you or the decider, is stored as the park's
   `clears_when` (`clears-when.mjs`). It names the one fact the park waits on, never a guess, and is
   left out (or `none`) when only a person can settle it. A `file <path> exists` is read against the
@@ -120,6 +121,7 @@ put off, and one past its deadline is asked again, said once in the pass's `WAIT
   | `commit <sha> on <branch>` | `commit 4f2a9c1 on main` |
   | `gh pr view <n> [--repo <owner/name>] reports MERGED` | `gh pr view 812 --repo acme/web reports MERGED` |
   | `after <ISO time>` | `after 2026-12-01T10:00:00Z` |
+  | `lock <class> free` | `lock test free` |
   | `none` | `none` |
 
   **Three waits that could never clear are refused as the pass harvests them** (`--check` refuses

@@ -42,6 +42,7 @@ import { keysOf } from '../desk-q-model.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { INTAKE_EVERY_MS } from '../intake.mjs';
 import { LINKS_MADE, ownWords, deskSteps, parkFollowOn, set, say, foreignParkPr } from './shared.mjs';
+import { LOCK_PARK_KIND } from './lock-requests.mjs';
 import { redraftable, unrunFields } from '../fix-tries.mjs';
 import { tryLabel } from './fix-tries.mjs';
 
@@ -207,6 +208,11 @@ function* requeueCleared(t, what, lead, s) {
   const wasPutOff = s.putOff.has(t.key);
   const rq = yield { type: 'requeue', key: t.key };
   if (rq.ok && what) yield set(t.key, `cleared=${JSON.stringify({ what })}`);
+  // A park on its lock (lock-exit-resume) cleared as a slot is held for its request: requeued at the
+  // front like any cleared park, its resume starts as the same run, keeping its handoff counters
+  // (pass.mjs recordRunning's spawn reads lock_resume), so the exit counts as no handoff.
+  const lock = what && t.park?.clears_when?.kind === LOCK_PARK_KIND ? t.park.clears_when : null;
+  if (rq.ok && lock) yield set(t.key, `lock_resume=${JSON.stringify({ pool: lock.pool, at: s.passAt })}`);
   // A park put off with not-now that clears is no longer put off: the same question parked again is
   // asked, and desk-needs-you no longer lists it under Put off.
   let lifted = '';

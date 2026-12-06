@@ -12,10 +12,31 @@
 //   repo      this repo's slug
 //   dry       a dry run
 
+import { LOCK_KIND } from '../clears-when.mjs';
+import { SLOTS } from '../leases.mjs';
 import { runsInCloud } from './shared.mjs';
 
 // The park.clears_when kind of a ticket parked until its lock slot is granted.
-export const LOCK_PARK_KIND = 'lock';
+export const LOCK_PARK_KIND = LOCK_KIND;
+
+// Whether a `lock <class> free` park holds (clears-when.mjs), from the queue's resumable requests
+// (`rows`, leases.mjs advanceRequests' or resumableRequests' rows, null where unread): the ticket's
+// request in that class's pool is offered a slot, so its resume takes it; or it is passed or idle,
+// offered a slot again only after another run's grant there (leases.mjs advanceWants), which a quiet
+// pool never gives, so only a resume that asks again can; or it is gone (dropped, or the lever turned
+// off), so the resume queues afresh. It does not hold while the request waits away for room. Throws
+// where the queue could not be read, so the check is said to have failed rather than to hold.
+export function lockFree(rows, { repo, ticket, pool }) {
+  if (!Array.isArray(rows)) throw new Error('the lease store could not be read');
+  const slot = `slot:${SLOTS[pool] ?? pool}`;
+  const r = rows.find((x) => x.repo === repo && x.ticket === ticket && x.pool === slot);
+  if (!r) return { holds: true, note: 'its request is no longer in the queue, so its resume asks again' };
+  if (r.offered != null) return { holds: true, note: `a slot was offered to its request at ${r.offered}` };
+  if (r.idle != null) return { holds: true, note: 'its request missed its handoffs and is offered no more slots, so its resume asks again' };
+  if (r.passed != null) return { holds: true, note: 'its request missed its handoff and waits for another grant, so its resume asks again' };
+  if (r.away == null) return { holds: false, note: 'its request is held by a live run' };
+  return { holds: false, note: 'its request waits in the queue' };
+}
 
 // Why ticket `t` will not resume its lock request, or null while it may.
 export function endedWhy(key, t) {
