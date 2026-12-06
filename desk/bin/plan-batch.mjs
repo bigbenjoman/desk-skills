@@ -521,13 +521,18 @@ for (let grew = true; grew;) {
 }
 // Feature main first at `on`: each ticket it names joins the standing batch alone. What it blocks here
 // stays, held until it is Done and on this base (leaveBehind). One that cannot move stays, as does one
-// pruned below; mainStay names why.
+// pruned below; mainStay names why. So does one waiting on a blocker in a sibling epic's batch: the
+// standing batch would not hold it behind that blocker, so it stays and keeps that hold (the sibling
+// holds, below).
 const mainStay = {};  // ticket -> why a ticket Feature main first names stays
 if (MAIN_ON) {
   for (const [t, why] of Object.entries(mainFirst)) {
     const own = owned(t);
+    const sibs = (siblings[t] ?? []).map((s) => s.k);
     const cant = moves[t] ? `it joins ${batchName(moves[t])} (config §3b "Epic sibling sync" yes)`
-      : standingDown ?? (own.length ? `it owns the spec of ${own.join(', ')} in the feature plan, which only this batch's base can make pass` : cannotMove(byKey[t], true));
+      : standingDown ?? (own.length ? `it owns the spec of ${own.join(', ')} in the feature plan, which only this batch's base can make pass`
+        : sibs.length ? `it waits on ${sibs.join(', ')} in a sibling epic's batch, which the standing batch would not hold it behind`
+        : cannotMove(byKey[t], true));
     if (cant) mainStay[t] = cant;
     else { moves[t] = STANDING; moveWhy[t] = `to land on ${SOURCE} first: ${why}`; }
   }

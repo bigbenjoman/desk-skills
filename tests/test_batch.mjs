@@ -1099,9 +1099,9 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
 // a §4 Refactor label, or moves code out of a file an open standing-batch ticket lists joins the standing
 // batch, and what it blocks in the plan stays, held until it is Done and on the base.
 {
-  const mfCfg = (row, specs = false) => {
-    const f = join(T, `mf-config-${row}${specs ? '-specs' : ''}.md`);
-    writeFileSync(f, `${readFileSync(base.DESK_CONFIG, 'utf8')}\n## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Feature main first | \`shadow\` | \`${row}\` |\n\n## 4. Tracker\n\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Ticket key pattern | \`MF-[0-9]+\` |\n| Local database | \`none\` |\n${specs ? '| Acceptance specs | `node spec.mjs {ids}` |\n' : ''}`);
+  const mfCfg = (row, specs = false, sib = false) => {
+    const f = join(T, `mf-config-${row}${specs ? '-specs' : ''}${sib ? '-sib' : ''}.md`);
+    writeFileSync(f, `${readFileSync(base.DESK_CONFIG, 'utf8')}\n## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Feature main first | \`shadow\` | \`${row}\` |\n${sib ? '| Epic sibling sync | `no` | `yes` |\n' : ''}\n## 4. Tracker\n\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Ticket key pattern | \`MF-[0-9]+\` |\n| Local database | \`none\` |\n${specs ? '| Acceptance specs | `node spec.mjs {ids}` |\n' : ''}`);
     return f;
   };
   // On the default branch: src/mf-shared.ts, which standing-batch ticket S-77 also lists, and src/mf-only.ts.
@@ -1205,6 +1205,23 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   p = mfPlan('on', { feature: true, spine: { blockers: [{ key: 'MF-11', category: 'new' }], blocker_needs: { 'MF-11': { needs: 'build', why: 'r' } } } });
   t('DS-1194 in feature mode a kept owner the spine waits on is asked about as a cycle, not started before the spine',
     `${p.code !== 0} ${p.msg.includes('so the queue is not seeded: 1 question(s) on the owner table')} ${'MF-11' in p.here}`, 'true true false');
+  // In feature mode at "Epic sibling sync" yes, a refactor that needs a ticket queued in a sibling epic's
+  // batch stays, held on it here: the standing batch would not hold it behind that ticket.
+  setUp();
+  rmSync(dirname(namedQ('MF-2')), { recursive: true, force: true }); rmSync(namedS('MF-2'), { recursive: true, force: true });
+  writeQ('MF-2', { epic: 'MF-2', base: 'feat/mf-2', tickets: { 'MF-21': { key: 'MF-21', state: 'running', lane: 'A' } } });
+  writeFileSync(join(namedS('MF-1'), 'triage', 'MF-10.json'), JSON.stringify({ ticket: 'MF-10', type: 'Story', lane: 'A', lane_reason: 'r', summary: 'the spine', size: 'S', change_kind: 'surface',
+    branch: 'feat/MF-10', files_in_scope: ['src/MF-10.spec.ts'], unknowns: [], blockers: [], epic: { key: 'MF-1' } }));
+  writeFileSync(join(namedS('MF-1'), 'triage', 'MF-18.json'), JSON.stringify({ ticket: 'MF-18', type: 'Task', lane: 'A', lane_reason: 'r', summary: 's', size: 'S', change_kind: 'surface',
+    branch: 'feat/MF-18', files_in_scope: ['src/MF-18.ts'], unknowns: [], labels: ['refactor'], epic: { key: 'MF-1' },
+    blockers: [{ key: 'MF-21', category: 'new' }], blocker_needs: { 'MF-21': { needs: 'build', why: 'it moves what that adds' } } }));
+  writeFileSync(join(namedS('MF-1'), 'expansion.json'), JSON.stringify({ parent: 'MF-1', containers: {}, criteria: [{ id: 'AC1', text: 'one' }] }));
+  writeFileSync(join(namedS('MF-1'), 'feature.json'), JSON.stringify({ epic: 'MF-1', spine: 'MF-10', owners: { AC1: 'MF-15' } }));
+  r = cli('plan-batch.mjs', ['--json', '--batch', 'MF-1', 'MF-10', 'MF-15', 'MF-18'], { DESK_CONFIG: mfCfg('on', true, true), AUTOPILOT_WRITE_QUEUE: '1' });
+  t('DS-1194 in feature mode a refactor waiting on a ticket in a sibling epic\'s batch stays, held on it, and the plan says why',
+    `${'MF-18' in readQ('MF-1').tickets} ${'MF-18' in (JSON.parse(readFileSync(standingQ, 'utf8')).tickets ?? {})} ${readQ('MF-1').tickets['MF-18']?.held_outside} ${r.out.includes('it waits on MF-21 in a sibling epic\'s batch, which the standing batch would not hold it behind')}`,
+    'true false MF-21 true');
+  rmSync(dirname(namedQ('MF-2')), { recursive: true, force: true }); rmSync(namedS('MF-2'), { recursive: true, force: true });
 
   r = cli('queue.mjs', ['--batch', 'MF-1', 'transfer', 'MF-11', 'X-9', '--main-first']);
   t('DS-1194 transfer --main-first refuses any batch but the standing one', r.code !== 0 && r.out.includes('--main-first moves a ticket into the standing batch only'), true);
