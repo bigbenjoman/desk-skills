@@ -229,7 +229,11 @@ const cycleAt = (root, w, min, started = T0) => M.cycle({ repos: [REPO], root, n
   const q = M.snapshotQuery('acme', 'widgets');
   t('DS-1391 the snapshot query asks for every widened field',
     ['url body createdAt', 'baseRefOid', 'mergeCommit { oid }', 'committedDate', 'checkSuite { workflowRun { workflow { name } } }', 'description', 'reviews(last: 100) { nodes { id author { login } body state submittedAt commit { oid } } }',
-      'pullRequestReview { id commit { oid } }', 'latest: comments(last: 1) { nodes { author { login } body createdAt } }', 'id isResolved path line originalLine'].filter((s) => !q.includes(s)), []);
+      'pullRequestReview { id commit { oid } }', 'latest: comments(last: 1) { nodes { author { login } body createdAt } }', 'id isResolved isOutdated path line originalLine'].filter((s) => !q.includes(s)), []);
+  // The live threads read asks for the same review and thread fields, so both sides of the shadow compare carry them.
+  const { THREADS_QUERY } = await import('../desk/bin/review-threads.mjs');
+  t('DS-1391 review-threads.mjs THREADS_QUERY asks for the reviews and threads as the mirror does',
+    [`reviews(last:100){nodes{${S.REVIEW_NODE}}}`, `reviewThreads(first:100){nodes{${S.THREAD_NODE}}}`].filter((s) => !THREADS_QUERY.includes(s)), []);
   t('DS-1391 AC5 so do the queries for the rest of a PR\'s threads and for named PRs',
     [M.threadsQuery('acme', 'widgets', 5).includes('pullRequestReview { id commit { oid } }'), M.prsQuery('acme', 'widgets', [5]).includes('checkSuite { workflowRun')], [true, true]);
 

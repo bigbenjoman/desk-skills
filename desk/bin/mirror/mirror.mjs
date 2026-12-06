@@ -57,9 +57,7 @@ import { install } from './service.mjs';
 import { appAuth } from './app-token.mjs';
 
 export const JITTER_MS = 120 * 1000;
-// REVIEWS is the last 100, as review-threads.mjs THREADS_QUERY asks, so a thread's opening review is
-// among them wherever it is in the live read.
-const PAGE = 100, CONTEXTS = 50, THREADS = 20, REVIEWS = 100, MORE_THREADS = 100;
+const PAGE = 100, CONTEXTS = 50, THREADS = 20, MORE_THREADS = 100;
 // A snapshot page GitHub fails with a 5xx or a timeout (the query took too long) is asked again at half
 // as many PRs, down to MIN_PAGE. After PAGE_GROW_AFTER snapshots in a row succeed at a reduced size with
 // no step-down, the next one asks for twice as many, up to PAGE.
@@ -82,15 +80,10 @@ export function answerOf(r) {
 }
 
 const lit = JSON.stringify;
-// A review thread as review-threads.mjs THREADS_QUERY reads it: its first comment and the review that
-// opened it, and its latest comment.
-const THREAD_FIELDS = `id isResolved path line originalLine
-  comments(first: 1) { nodes { author { login } body pullRequestReview { id commit { oid } } } }
-  latest: comments(last: 1) { nodes { author { login } body createdAt } }`;
 const PR_FIELDS = `number title url body createdAt state mergedAt closedAt isDraft author { login } headRefName headRefOid baseRefName baseRefOid
   updatedAt mergeCommit { oid } mergeStateStatus mergeable reviewDecision autoMergeRequest { enabledAt mergeMethod }
-  reviews(last: ${REVIEWS}) { nodes { id author { login } body state submittedAt commit { oid } } }
-  reviewThreads(first: ${THREADS}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${THREAD_FIELDS} } }
+  reviews(last: ${S.REVIEWS_LAST}) { nodes { ${S.REVIEW_NODE} } }
+  reviewThreads(first: ${THREADS}) { totalCount pageInfo { hasNextPage endCursor } nodes { ${S.THREAD_NODE} } }
   commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: ${CONTEXTS}) { totalCount pageInfo { hasNextPage }
     nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt detailsUrl checkSuite { workflowRun { workflow { name } } } }
       ... on StatusContext { context state description targetUrl createdAt } } } } } } }`;
@@ -104,7 +97,7 @@ export const snapshotQuery = (owner, name, page = PAGE) => `query($after: String
 // A PR's review threads past those the snapshot carried.
 export const threadsQuery = (owner, name, number) => `query($after: String) { rateLimit { cost remaining resetAt }
   repository(owner: ${lit(owner)}, name: ${lit(name)}) { pullRequest(number: ${Number(number)}) {
-    reviewThreads(first: ${MORE_THREADS}, after: $after) { pageInfo { hasNextPage endCursor } nodes { ${THREAD_FIELDS} } } } } }`;
+    reviewThreads(first: ${MORE_THREADS}, after: $after) { pageInfo { hasNextPage endCursor } nodes { ${S.THREAD_NODE} } } } } }`;
 // Named PRs, open or not, in one query: each under the alias `pr<n>`.
 export const prsQuery = (owner, name, numbers) => `query { rateLimit { cost remaining resetAt }
   repository(owner: ${lit(owner)}, name: ${lit(name)}) { ${numbers.map((n) => `pr${Number(n)}: pullRequest(number: ${Number(n)}) { ${PR_FIELDS} }`).join(' ')} } }`;

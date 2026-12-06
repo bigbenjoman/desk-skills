@@ -135,7 +135,17 @@ export function bumpSeq(slug, root = mirrorRoot()) {
   return n;
 }
 
-// A review thread as the store keeps it, from a GraphQL node in review-threads.mjs THREADS_QUERY's shape:
+// The GraphQL selections reviewOf and threadOf read: the last REVIEWS_LAST reviews, each a REVIEW_NODE, and
+// a THREAD_NODE, a review thread with its first comment (and the review that opened it) and its latest.
+// review-threads.mjs THREADS_QUERY and the mirror's queries are both built from them, so the live read
+// and the mirror's copy ask for the same fields.
+export const REVIEWS_LAST = 100;
+export const REVIEW_NODE = 'id author { login } body state submittedAt commit { oid }';
+export const THREAD_NODE = `id isResolved isOutdated path line originalLine
+  comments(first: 1) { nodes { author { login } body pullRequestReview { id commit { oid } } } }
+  latest: comments(last: 1) { nodes { author { login } body createdAt } }`;
+
+// A review thread as the store keeps it, from a THREAD_NODE:
 // { id, resolved, path, line, original_line, first: { author, body, review: { id, commit } | null } | null,
 //   latest: { author, body, at } | null }, `first` its opening comment and `review` the review that opened it.
 export function threadOf(t) {
@@ -146,7 +156,7 @@ export function threadOf(t) {
     latest: l ? { author: l.author?.login ?? null, body: l.body ?? null, at: l.createdAt ?? null } : null,
   };
 }
-// A review as the store keeps it, from a GraphQL node or gh pr view's: { id, author, state, body,
+// A review as the store keeps it, from a REVIEW_NODE or gh pr view's: { id, author, state, body,
 // submitted_at, commit }.
 export const reviewOf = (r) => ({ id: r?.id ?? null, author: r?.author?.login ?? null, state: r?.state ?? null, body: r?.body ?? null,
   submitted_at: r?.submittedAt ?? null, commit: r?.commit?.oid ?? null });

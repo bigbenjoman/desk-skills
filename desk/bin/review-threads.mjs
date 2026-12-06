@@ -37,13 +37,12 @@ import { LOCAL_MARKERS } from '../templates/scripts/desk/review-gate.mjs';
 import { loginIn } from './gate.mjs';
 import { verdictHandle } from './pass/shared.mjs';
 import { shadowRead } from './mirror/shadow.mjs';
+import { REVIEWS_LAST, REVIEW_NODE, THREAD_NODE } from './mirror/store.mjs';
 
 export const THREADS_QUERY = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){
   headRefOid reviewDecision
-  reviews(last:100){nodes{id author{login} body state submittedAt commit{oid}}}
-  reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine
-    comments(first:1){nodes{author{login} body pullRequestReview{id commit{oid}}}}
-    latest:comments(last:1){nodes{author{login} body createdAt}}}}}}}`;
+  reviews(last:${REVIEWS_LAST}){nodes{${REVIEW_NODE}}}
+  reviewThreads(first:100){nodes{${THREAD_NODE}}}}}}`;
 
 // An open review thread as the pass names it: { id, path, line, first (its first comment's first line), by
 // (who opened it), on (the commit the review that opened it was at, or null), text, last }, `last` its
