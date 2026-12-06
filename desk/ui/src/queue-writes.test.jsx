@@ -21,8 +21,9 @@ const queue = ({ name = 'desk-skills', slug = 'acme__desk-skills', controls = { 
   passes: { live: true, last: new Date(NOW).toISOString(), next: null, run_by: 'supervisor', supervisor_off: false, ...passes },
 });
 
-// The server: the queue read, and each POST answered by `answer(route, body)` (a Response, or a promise of one).
-async function open(q = queue(), answer = () => json({ exit: 0, stdout: '', stderr: '' })) {
+// The server: the queue read, answered by `read()`, and each POST answered by `answer(route, body)` (a
+// Response, or a promise of one).
+async function open(q = queue(), answer = () => json({ exit: 0, stdout: '', stderr: '' }), read = () => json(q)) {
   const posts = [];
   const get = vi.fn(async (url, o) => {
     if (o?.method === 'POST') {
@@ -30,7 +31,7 @@ async function open(q = queue(), answer = () => json({ exit: 0, stdout: '', stde
       posts.push([url.replace(`/api/repos/${q.slug}/`, ''), body]);
       return answer(url.split('/').pop(), body);
     }
-    return json(q);
+    return read();
   });
   const draw = (at) => <Queue path={`/repos/${q.slug}`} go={vi.fn()} snapshot={{ at: new Date(at).toISOString(), repos: [] }} get={get} />;
   const { rerender } = render(draw(NOW));
@@ -229,6 +230,29 @@ describe('the workers stepper', () => {
     fireEvent.click(within(group).getByRole('button', { name: 'More workers' }));
     await act(async () => { fireEvent.keyDown(group, { key: 'Enter' }); });
     expect(posts).toEqual([['workers', { n: 5 }], ['workers', { n: 4 }]]);
+  });
+
+  it('a read already on its way when the count was set does not undo it', async () => {
+    const q = queue();
+    let slow = null;
+    // A held read answers with the queue as it was when the read went out.
+    const read = () => { const r = json(q); return slow ? slow.p.then(() => r) : r; };
+    const { posts, reread } = await open(q, () => json({ exit: 0, stdout: '', stderr: '', n: 5, running: 4, room: 20, next_pass_at: null }), read);
+    slow = deferred();
+    await reread();
+    const group = screen.getByRole('group', { name: 'Workers' });
+    fireEvent.click(within(group).getByRole('button', { name: 'More workers' }));
+    await act(async () => { fireEvent.keyDown(group, { key: 'Enter' }); });
+    expect(posts).toEqual([['workers', { n: 5 }]]);
+    // The read that went out before the set lands, still saying 4.
+    const held = slow;
+    slow = null;
+    await act(async () => { held.resolve(); await held.p; });
+    await act(async () => {});
+    expect(group.querySelector('output').textContent).toBe('5');
+    q.controls = { workers: 3, cap: 30, running: 4 };
+    await reread();
+    expect(group.querySelector('output').textContent).toBe('3');
   });
 
   it('Enter sets the staged count at once', async () => {

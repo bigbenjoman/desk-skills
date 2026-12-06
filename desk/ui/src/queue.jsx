@@ -236,7 +236,7 @@ function Board({ q, open, known }) {
   );
 }
 
-function Header({ q, name, view, setView, go, now, get, id, sup, off }) {
+function Header({ q, readAt, name, view, setView, go, now, get, id, sup, off }) {
   const f = q.figures ?? {};
   const line = passLine({ ...(q.passes ?? {}), supervisor_off: off }, f.last_pass, now);
   const counts = [
@@ -266,7 +266,7 @@ function Header({ q, name, view, setView, go, now, get, id, sup, off }) {
           </p>
         </div>
         <div className="ml-auto flex items-start gap-4">
-          {q.controls && <Workers key={id} get={get} id={id} controls={q.controls} />}
+          {q.controls && <Workers key={id} get={get} id={id} controls={q.controls} readAt={readAt} />}
           <span className="inline-flex rounded-md bg-muted p-0.5" role="group" aria-label="View">{seg('list', 'list', 'List')}{seg('board', 'kanban', 'Board')}</span>
         </div>
       </div>
@@ -321,7 +321,7 @@ function QueueOf({ id, raw, go, snapshot, get = (u, o) => fetch(u, o), now = Dat
   const shown = { ...q, rows: placed(q.rows, mover.pending) };
   return (
     <div className="flex min-h-full flex-col">
-      <Header q={q} name={name} view={view} setView={setView} go={go} now={now} get={get} id={id} sup={sup} off={off} />
+      <Header q={q} readAt={read.at} name={name} view={view} setView={setView} go={go} now={now} get={get} id={id} sup={sup} off={off} />
       {sup.confirm}
       {mover.note && <p role="status" data-moved="" className="m-0 border-b border-border px-5 py-2 text-[13px]">{mover.note}</p>}
       {mover.alert && (

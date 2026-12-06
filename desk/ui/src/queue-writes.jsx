@@ -3,6 +3,7 @@
 // command) and the supervisor (supervisor.mjs install | uninstall). Only a move is drawn before desk
 // answers, and goes back to its place when desk refuses it; the others wait for the command's exit.
 import { useEffect, useRef, useState } from 'react';
+import { readsStarted } from './connection.jsx';
 import { Icon } from './icons.jsx';
 import { postJson } from './subscription-writes.jsx';
 import { Button, clock, TypedConfirm, WriteButton } from './system.jsx';
@@ -93,28 +94,27 @@ export function workersSet({ n, running = 0, room = null, next_pass_at: next = n
 
 // The workers stepper (§5.5): each click stages a count, set STAGE_MS after the last or on Enter. 0 is a
 // pause, asked in place first. Above the repo's cap + is off.
-export function Workers({ get, id, controls }) {
+export function Workers({ get, id, controls, readAt }) {
   const { workers: current, cap } = controls;
   const [staged, setStaged] = useState(null);
   const [phase, setPhase] = useState(null);
   const timer = useRef(null);
   const live = useRef(true);
-  // The read in hand when desk set the count, so the next read can be told from it.
-  const latest = useRef(controls);
-  latest.current = controls;
-  const setOver = useRef(null);
+  // How many reads had gone out when desk answered that it set the count.
+  const setAt = useRef(0);
   useEffect(() => () => { live.current = false; clearTimeout(timer.current); }, []);
-  // A count set stays shown until the queue reads again, then the read's count shows, whatever it is: a
-  // count another writer set since is the one the next click builds on.
+  // A count set stays shown until a queue read that went out after it lands, then that read's count
+  // shows, whatever it is: a count another writer set since is the one the next click builds on. A read
+  // already on its way when desk answered may predate the write, so it does not count.
   useEffect(() => {
-    if (phase?.kind === 'set' && staged != null && (staged === current || controls !== setOver.current)) setStaged(null);
-  }, [controls, current, staged, phase]);
+    if (phase?.kind === 'set' && staged != null && (staged === current || readAt > setAt.current)) setStaged(null);
+  }, [current, readAt, staged, phase]);
   const value = staged ?? current;
   const send = async (n) => {
     setPhase({ kind: 'setting', text: `Setting workers to ${n}…` });
     const res = await postJson(get, `/api/repos/${encodeURIComponent(id)}/workers`, { n });
     if (!live.current) return;
-    if (res.phase === 'done') { setOver.current = latest.current; setPhase({ kind: 'set', text: workersSet({ ...res.body, n }) }); return; }
+    if (res.phase === 'done') { setAt.current = readsStarted(); setPhase({ kind: 'set', text: workersSet({ ...res.body, n }) }); return; }
     setStaged(null);
     setPhase({ kind: 'failed', text: `Couldn't set workers to ${n}: ${refusalOf(res)}` });
   };
