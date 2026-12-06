@@ -49,7 +49,9 @@
 //   - first, where config §3b "Intake query" names a query, runs standing intake (intake.mjs) at most
 //     every 15 minutes: it admits the new tickets a worker can take, starting a batch handed over at
 //     once if none is live, and its lines go into the tick's report, after those of any ticket a
-//     producer pushed since the last tick (intake.mjs push, which starts a tick at once);
+//     producer pushed since the last tick (intake.mjs push, which starts a tick at once); then admits
+//     again a ticket refused as already covered whose question the person answered build, or narrow
+//     once its Jira ticket was edited (intake.mjs readmit);
 //   - once a pass reports the batch idle, runs no pass and starts no driver until the queue changes
 //     (a new batch, or a ticket admitted or requeued into this one), a park is answered (answer.mjs),
 //     or, with anything parked, failed or held behind a blocker in no batch (held_outside), or a PR
@@ -114,7 +116,7 @@ import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, superv
 import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
-import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting } from './intake.mjs';
+import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting, coveredAnswers } from './intake.mjs';
 import { admitCandidatesOn, slotCandidatesOn, CANDIDATES_EVERY_MS } from './candidates.mjs';
 import { actOnPlan } from './epic-plan.mjs';
 import { readCloseouts } from './closeout.mjs';
@@ -138,10 +140,12 @@ import { limitName, resetText } from './usage-limit.mjs';
 import { lastBeat, writeBeat, dueTick, loopFrom, PASS_LIMIT_ENV } from './borrow.mjs';
 import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
-import { due as findingsDue } from './findings-log.mjs';
+import { due as filingDue, retryDue } from './findings-log.mjs';
 import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine, takeGaps, gapTextWanted, withGapText } from './decider.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+// A filing run is due, or a filed ticket's admit refused only for now is due again.
+const findingsDue = (state) => filingDue(state) || retryDue(state).length > 0;
 const DEFAULT_INTERVAL = DEFAULT_PASS_INTERVAL_S;
 const MIN_INTERVAL = 60;
 // A pass still going after this is hung, and launchd or systemd starts no tick while one runs. A pass
@@ -627,7 +631,7 @@ function intervalRound(named) {
   // What pushes admitted since the last tick goes in this tick's report with intake's own lines. Push
   // leaves them in the state folder it ran in, which a tick pinned to a batch shares with it.
   // Phase gates before intake, so a ticket a gate labels this tick is admitted in the same tick.
-  const intake = [...takePushed(E.stateDir()), ...(named ? [] : runGates()), ...runIntake()];
+  const intake = [...takePushed(E.stateDir()), ...(named ? [] : runGates()), ...runIntake(), ...(named ? [] : runReadmit())];
   intake.push(...expeditedHanded(E.stateDir()));
   templateCheck(batches[0].state);
   spendCheck(batches[0].state);
@@ -1039,6 +1043,16 @@ function runIntake() {
   const r =spawnSync(process.execPath, [join(HERE, 'intake.mjs'), 'run', '--json'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: INTAKE_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
   try { return JSON.parse(String(r.stdout ?? '').trim()).lines ?? []; } catch {
     return [`intake: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`];
+  }
+}
+
+// A ticket refused as already covered whose question the person answered build or narrow is admitted
+// again (intake.mjs readmit), with no /desk-admit: the child runs only while such an answer waits.
+function runReadmit() {
+  try { if (!coveredAnswers(E.stateDir()).length) return []; } catch { return []; }
+  const r = spawnSync(process.execPath, [join(HERE, 'intake.mjs'), 'readmit', '--json'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: INTAKE_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
+  try { return JSON.parse(String(r.stdout ?? '').trim().split('\n').filter((l) => l.startsWith('{')).pop()).lines ?? []; } catch {
+    return [`intake: readmit failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`];
   }
 }
 

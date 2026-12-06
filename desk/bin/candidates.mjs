@@ -32,12 +32,14 @@
 // own as ready to admit (slotLines), and with config §3b "Propose candidates for a free slot" on, the
 // unassigned ones too, read at most every CANDIDATES_EVERY_MS and kept in <state>/candidates.json
 // between reads. With §3b "Admit candidates for a free slot" on as well, the pass admits the first
-// candidate that passes admitRefusal's checks, one a run (admitRun).
+// candidate that passes admitRefusal's checks, one a run (admitRun). With it off, one of the person's
+// own listed there for OWN_WAIT_MS puts one needs-you item naming them (ownWaitLines).
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
+import { addAsk, readAsks, removeAsk } from './asks.mjs';
 import { jiraSearch } from './jira-search.mjs';
 import { blockersFact, MERGED_WINDOW } from './desk-q-eta.mjs';
 import { keyPattern } from './batch-state.mjs';
@@ -368,10 +370,57 @@ export function slotLines({ state, now = Date.now(), dry = false, ownOnly = fals
   let kept = null;
   try { kept = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none kept yet */ }
   if (!Array.isArray(kept?.lines) || !(now - Date.parse(kept.at) < CANDIDATES_EVERY_MS) || Boolean(kept.own_only) !== ownOnly) {
-    kept = { at: new Date(now).toISOString(), own_only: ownOnly, lines: list({ ownOnly }).lines };
+    const got = list({ ownOnly });
+    const own = (got.result?.ok ? got.result.offered ?? [] : []).filter((c) => c.own).map((c) => c.key);
+    kept = { at: new Date(now).toISOString(), own_only: ownOnly, lines: got.lines, own };
     if (!dry) { try { writeFileSync(file, `${JSON.stringify(kept, null, 2)}\n`); } catch { /* read again next pass */ } }
   }
   return kept.lines.map((l) => `free slot: ${l}`);
+}
+
+// The person's own tickets the kept listing names (slotLines), [] before one is kept.
+export function slotOwn(state) {
+  try { const k = JSON.parse(readFileSync(join(state, 'candidates.json'), 'utf8')).own; return Array.isArray(k) ? k.filter((x) => typeof x === 'string') : []; } catch { return []; }
+}
+
+// The person's own assigned tickets listed under "free slot:" while nothing admits them (§3b "Admit
+// candidates for a free slot" off, or "Propose candidates", which it needs): each is timed from the
+// first pass that lists it, in <state>/own-waiting.json, the clock starting again when no pass has
+// listed it for OWN_GAP_MS. Once one has been listed OWN_WAIT_MS, one needs-you item names every one
+// that has, and offers turning the rows on or admitting them; it replaces the one before it, is asked
+// once for each ticket, and goes once they are admitted (settles: 'admit'). `admits` is both rows on.
+// `asks` ({add, list, remove}) are asks.mjs's on the repo's state folder. -> the pass's lines.
+export const OWN_WAIT_FILE = 'own-waiting.json';
+export const OWN_WAIT_MS = 24 * 60 * 60 * 1000;
+export const OWN_GAP_MS = 60 * 60 * 1000;
+export const OWN_WAIT_PREFIX = 'Waiting for a free slot with nothing to admit it:';
+export function ownWaitText(keys, { proposeOn }) {
+  const one = keys.length === 1;
+  const rows = proposeOn ? 'config §3b "Admit candidates for a free slot" is off' : 'config §3b "Admit candidates for a free slot" and "Propose candidates for a free slot", which it needs, are off';
+  return `${OWN_WAIT_PREFIX} ${keys.join(', ')}, your own assigned ticket${one ? '' : 's'}, ${one ? 'has' : 'have'} been listed for a free slot for over ${OWN_WAIT_MS / 3_600_000} hours, and ${rows}. Turn ${proposeOn ? 'it' : 'both'} on so a pass admits one into a free slot, or admit ${one ? 'it' : 'them'} now with /desk-admit ${keys.join(' ')}.`;
+}
+export function ownWaitLines({ state, own, now = Date.now(), dry = false, admits, proposeOn,
+  asks = { add: (text, keys) => addAsk(E.repoStateOf(state), text, now, { until: keys, settles: 'admit' }), list: () => readAsks(E.repoStateOf(state)), remove: (id) => removeAsk(E.repoStateOf(state), id) } }) {
+  const file = join(state, OWN_WAIT_FILE);
+  let kept = {};
+  try { kept = JSON.parse(readFileSync(file, 'utf8')) ?? {}; } catch { /* none kept yet */ }
+  const fresh = now - Date.parse(kept.seen) < OWN_GAP_MS;
+  const before = fresh ? kept.since ?? {} : {};
+  const since = admits ? {} : Object.fromEntries(own.map((k) => [k, before[k] ?? new Date(now).toISOString()]));
+  const waited = Object.keys(since).filter((k) => now - Date.parse(since[k]) >= OWN_WAIT_MS);
+  const asked = (kept.asked ?? []).filter((k) => own.includes(k));
+  const lines = [];
+  if (waited.some((k) => !asked.includes(k)) && !dry) {
+    try {
+      const text = ownWaitText(waited, { proposeOn });
+      for (const a of asks.list()) if (String(a.text ?? '').startsWith(OWN_WAIT_PREFIX) && a.text !== text) asks.remove(a.id);
+      asks.add(text, waited);
+      asked.push(...waited.filter((k) => !asked.includes(k)));
+      lines.push(`free slot: needs-you: ${waited.join(', ')} listed for over ${OWN_WAIT_MS / 3_600_000} hours with nothing to admit ${waited.length === 1 ? 'it' : 'them'}`);
+    } catch (e) { lines.push(`free slot: needs-you could not be told ${waited.join(', ')} wait${waited.length === 1 ? 's' : ''} (${e.message}); the next pass tries again`); }
+  }
+  if (!dry) { try { writeFileSync(file, `${JSON.stringify({ seen: new Date(now).toISOString(), since, asked }, null, 2)}\n`); } catch { /* timed again next pass */ } }
+  return lines;
 }
 
 // Config §3b "Admit candidates for a free slot": on, or off for anything else. The pass admits only with
