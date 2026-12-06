@@ -403,6 +403,7 @@ import {
   uploadPause,
   uploadQueueFile,
 } from './upload-queue.mjs';
+import { benchedModels } from './usage-files.mjs';
 import {
   limitName,
   limitWord,
@@ -3443,8 +3444,10 @@ function planText(x) {
   if (x.tool === 'codex') return KIND_LABEL.codex;
   return !x.plan ? KIND_LABEL.claude : /^claude\b/i.test(x.plan) ? x.plan : `${KIND_LABEL.claude} ${x.plan}`;
 }
+// A model as the MODEL column names it, without OpenCode Go's prefix.
+export const goShort = (model) => model.replace(`${GO}/`, '');
 // MODEL: the model an OpenCode Go subscription codes with, by OpenCode's own id; n/a for any other.
-const modelRun = (x) => (x.tool !== GO ? ['n/a', GREY] : x.model ? [x.model.replace(`${GO}/`, ''), null] : ['not set', GREY]);
+const modelRun = (x) => (x.tool !== GO ? ['n/a', GREY] : x.model ? [goShort(x.model), null] : ['not set', GREY]);
 // What messages and the headline call a subscription: its number, plan and account, as
 // "#6 Go Plus (ben@example.com)"; `parts` gives the first two and the account apart.
 const subAccount = (x) => (x.tool === GO ? x.login.account ?? x.login.name : loginLabel(x.login));
@@ -3484,7 +3487,7 @@ export function loginRow(x, now, cols = usageCols(null)) {
     ...fitCell([[cut(plan ?? '—', U_PLAN - 1), plan ? null : GREY]], U_PLAN), ...fitCell([[cut(m, cols.model - 1), mk]], cols.model),
     ...fitCell([roleCell(codesAll(x), x.pins?.coding ?? x.use?.pinned ?? [])], U_ROLE), ...fitCell([roleCell(reviewsAll(x), x.pins?.reviews ?? [])], U_ROLE), ...windows];
   const sub = { n: x.n ?? null, tool: x.tool, login: x.login, name: subName(x), codes: codesAll(x), reviews: reviewsAll(x),
-    running: x.workers ? x.workers.local + (x.workers.cloud ?? 0) : null, no };
+    running: x.workers ? x.workers.local + (x.workers.cloud ?? 0) : null, no, model: x.model ?? null };
   return { id: rowId(x), segs: segs.filter(([s]) => s), line: segText(segs), login: x.login, check: x.check, use: x.use, fix: x.tool === GO ? null : fixCommand(x), sub };
 }
 const usageHead = (cols) => bold(`  ${pad('#', U_NO)}${pad('SUBSCRIPTION', cols.name)}${pad('PLAN', U_PLAN)}${pad('MODEL', cols.model)}${pad('CODING', U_ROLE)}${pad('REVIEWS', U_ROLE)}`
@@ -3531,29 +3534,70 @@ function repoDropdown(x, claude, at, now, all = []) {
 }
 // The digits that pick a dropdown's options: one key each, so 1 to 9 at most.
 const pickKeys = (d) => (d.options.length > 1 ? `1-${Math.min(9, d.options.length)}` : '1');
+// An option box's pieces, shared by the repo dropdown and the model menu: a blue edge `w` wide after
+// `lead`, a row between blue bars, and an option's hues, on the highlight when it is the one ↑↓ is on.
+const boxEdge = (lead, w, l, r) => ({ segs: [lead, [`${l}${'─'.repeat(w)}${r}`, HUE.blue]], line: `${lead[0]}${l}${'─'.repeat(w)}${r}` });
+const boxRow = (lead, inner) => { const segs = [lead, ['│', HUE.blue], ...inner, ['│', HUE.blue]]; return { segs: segs.filter(([s]) => s), line: segText(segs) }; };
+const optHue = (on) => (base) => (!on ? base : base === BOLD ? OPT_BOLD : base === GREY ? OPT_GREY : base === GOOD ? OPT_GOOD : OPT_ON);
+const optFill = (on) => ([s, c]) => [s, c ?? (on ? OPT_ON : null)];
 // The dropdown's lines, boxed in blue under the RUNS ON column, and the line of keys under the box.
 const DROP_IN = 2 + R_REPO, DROP_W = 58;
 export function dropdownRows(d) {
   const lead = [' '.repeat(DROP_IN), null];
-  const edge = (l, r) => ({ segs: [lead, [`${l}${'─'.repeat(DROP_W)}${r}`, HUE.blue]], line: `${lead[0]}${l}${'─'.repeat(DROP_W)}${r}` });
+  const edge = (l, r) => boxEdge(lead, DROP_W, l, r);
   const pct = (o, k) => {
     const r = o.reading;
     return r?.at == null || r.none?.includes(k) ? '—' : `${windowUse(r[k] ?? { utilization: 0, resetsAt: 0 }, d.now).pct}%`;
   };
   const option = (o, i) => {
     const on = i === d.at;
-    const k = (base) => (!on ? base : base === BOLD ? OPT_BOLD : base === GREY ? OPT_GREY : OPT_ON);
+    const k = optHue(on);
     const name = [[cut(o.label, 23), k(on ? BOLD : null)], ...(o.current ? [[' ✓', on ? OPT_GOOD : GOOD]] : [])];
     const rest = o.value === 'default' ? fitCell([[o.def ? `→ ${o.def}` : '', k(GREY)]], 28)
       : [...fitCell([[o.plan ?? '—', k(o.plan ? null : GREY)]], 9),
         ...fitCell([['5h ', k(GREY)], [pct(o, 'five_hour'), k(null)], [` · ${WINDOW_LABELS[longWindow(o.reading)]} `, k(GREY)], [pct(o, longWindow(o.reading)), k(null)]], 19)];
-    const inner = [[' ', k(null)], ...fitCell([[on ? '›' : String(i + 1), k(on ? BOLD : GREY)]], 2), ...fitCell(name, 26), ...rest, [' ', k(null)]]
-      .map(([s, c]) => [s, c ?? (on ? OPT_ON : null)]);
-    const segs = [lead, ['│', HUE.blue], ...inner, ['│', HUE.blue]];
-    return { segs: segs.filter(([s]) => s), line: segText(segs), opt: i };
+    const inner = [[' ', k(null)], ...fitCell([[on ? '›' : String(i + 1), k(on ? BOLD : GREY)]], 2), ...fitCell(name, 26), ...rest, [' ', k(null)]].map(optFill(on));
+    return { ...boxRow(lead, inner), opt: i };
   };
   const keys = [lead, [' ✓', GOOD], [' now · ', GREY], [pickKeys(d), BOLD], [' or ', GREY], ['↑↓ enter', BOLD], [' choose · ', GREY], ['esc', BOLD], [' close', GREY]];
   return [edge('┌', '┐'), ...d.options.map(option), edge('└', '┘'), { segs: keys, line: segText(keys) }];
+}
+// The bench run "Bench a model…" shows, on `model` or a placeholder: the frozen task set's Claude baseline
+// beside an endpoint arm on the model, then the report whose results line marks it benched.
+export const benchCommand = (model = `${GO}/<model>`) => 'node ~/.claude/desk/bin/bench.mjs --tasks ~/.config/desk/bench/ds-535/tasks.json'
+  + ` --arm opus --arm go=${model} --max-budget-usd <usd>, then node ~/.claude/desk/bin/bench-report.mjs --tasks ~/.config/desk/bench/ds-535/tasks.json`;
+// A Go subscription's model menu (m), from desk-q's `menu`: { n, name, model, at, models, error },
+// `models` null while OpenCode's list is read. Its options are each model OpenCode offers the account,
+// benched or not, ✓ on the one it codes with, then Bench a model…. A list that could not be read lists
+// the current model alone. `at` is the option ↑↓ is on, the ✓ one until moved.
+//   -> { n, name, model, sub, options: [{ model, label, benched, current } | { bench, label }], at, loading, error }
+export function modelMenu(menu) {
+  const listed = menu.error ? (menu.model ? [{ model: menu.model, benched: benchedModels(usageDir()).has(menu.model.toLowerCase()), current: true }] : []) : menu.models ?? [];
+  const options = menu.models == null && !menu.error ? []
+    : [...listed.map((o) => ({ model: o.model, label: goShort(o.model), benched: !!o.benched, current: o.model === menu.model })), { bench: true, label: 'Bench a model…' }];
+  const mark = Math.max(0, options.findIndex((o) => o.current));
+  return { n: menu.n, name: menu.name, model: menu.model, sub: menu.sub, options, loading: menu.models == null && !menu.error, error: !!menu.error,
+    at: options.length ? Math.max(0, Math.min(options.length - 1, menu.at ?? mark)) : 0 };
+}
+// The model menu's lines, boxed in blue under the Go row's MODEL column: its heading, a line per option
+// (benched green, not benched grey, ✓ on the current), and a line saying the list is being read or could
+// not be.
+const MENU_W = 74;
+export function modelMenuRows(m, cols = usageCols(null)) {
+  const lead = [' '.repeat(2 + U_NO + cols.name + U_PLAN), null];
+  const edge = (l, r) => boxEdge(lead, MENU_W, l, r);
+  const boxed = (inner) => boxRow(lead, fitCell(inner, MENU_W));
+  const head = (my) => boxed([[` ${my}`, GREY]]);
+  const option = (o, i) => {
+    const on = i === m.at;
+    const k = optHue(on);
+    const status = o.bench ? [['', null]] : o.benched ? [['benched', k(GOOD)]] : [["not benched: desk won't run it on tickets", k(GREY)]];
+    const inner = [[' ', k(null)], [on ? '› ' : '  ', k(on ? BOLD : null)], ...fitCell([[cut(o.label, 26), k(o.bench || !o.benched ? GREY : on ? BOLD : null)]], 27), ...fitCell(status, 42),
+      [o.current ? '✓' : ' ', k(GOOD)], [' ', k(null)]].map(optFill(on));
+    return { ...boxed(inner), mopt: i };
+  };
+  const note = m.loading ? [head('Reading the models OpenCode offers…')] : m.error ? [head('Could not read OpenCode\'s model list, so only this one is listed.')] : [];
+  return [edge('┌', '┐'), head(`${m.name.replace(/ \([^()]*\)$/, '')} codes with`), ...m.options.map(option), ...note, edge('└', '┘')];
 }
 // The grey line under the repo table, saying how to change a repo's subscription.
 const repoHint = () => segLine([['  Select a repo and press ', GREY], ['enter', BOLD], [', or click its subscription, to change which one it runs on.', GREY]]);
@@ -3704,14 +3748,17 @@ function addPanel(a, w) {
 // were read. While a login is being added (`adding`), its row waits, unused, and the foot says how to sign
 // it in. `following` names the repos on the Claude default; `defaults` is each role's default row's `sub`
 // (loginRow), null with none. `selected` is the selected row's id.
-function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, selected = null } = {}) {
+function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, menu = null, selected = null } = {}) {
   const u = usageTable(repos, now, checked);
   const t = { ...u, claude: u.claude.filter((x) => !isAdding(adding, x)), codex: u.codex.filter((x) => !isAdding(adding, x)), all: u.all.filter((x) => !isAdding(adding, x)) };
   const w = width ?? 104;
   const cols = usageCols(width);
   const subRows = t.all.map((x) => loginRow(x, now, cols));
+  // A Go row whose model menu is open has it under its row.
+  const goAt = !adding && !picking && menu ? subRows.findIndex((r) => r.sub.tool === GO && r.sub.n === menu.n) : -1;
+  const m = goAt >= 0 ? modelMenu(menu) : null;
   const waitingRow = adding || picking ? [addingRow(adding, cols, picking)] : [];
-  const subTable = subRows.length || waitingRow.length ? [usageHead(cols), ...subRows, ...waitingRow] : [];
+  const subTable = subRows.length || waitingRow.length ? [usageHead(cols), ...subRows.flatMap((r, i) => (i === goAt ? [r, ...modelMenuRows(m, cols)] : [r])), ...waitingRow] : [];
   const defaults = { coding: subRows.find((r) => r.sub.codes)?.sub ?? null, reviews: subRows.find((r) => r.sub.reviews)?.sub ?? null };
   // The repos sit under the subscriptions they run on, so ↓ from the last subscription selects the first
   // repo. A repo whose dropdown is open has it under its row, in place of the hint under the table.
@@ -3748,7 +3795,7 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   const readLine = dim(read.length ? `  Read at ${resetText(Math.max(...read), now)} from worker logs.` : '  No login has a reading yet.');
   const tagW = Math.max(14, ...notes.map((n) => n.tag.length + 1));
   const blocks = [key, accountLines(t, rows, selected, w), notes.length ? noteLines(notes, tagW, w) : [], [readLine]].filter((b) => b.length);
-  return { head, rows, foot: blocks.flatMap((b) => ['', ...b]), following, drop: d, defaults };
+  return { head, rows, foot: blocks.flatMap((b) => ['', ...b]), following, drop: d, menu: m, defaults };
 }
 
 // ---- What's new ------------------------------------------------------------------------------

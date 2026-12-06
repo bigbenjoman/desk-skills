@@ -117,6 +117,7 @@ import {
   andList,
   apply,
   auditCommand,
+  benchCommand,
   checkFlags,
   checkKey,
   costCheck,
@@ -135,6 +136,7 @@ import {
   freeTextAction,
   goChecks,
   goNameRefusal,
+  goShort,
   hhmm,
   isCommand,
   isWrite,
@@ -493,6 +495,9 @@ export function interactive({
   let picking = null, adding = null, addTimer = null, goChecking = false, selBeforeAdd = null;
   // A repo's subscription dropdown, open: { slug, at }, `at` the option ↑↓ is on (null: the ✓ one).
   let drop = null;
+  // A Go subscription's model menu, open: { id, n, name, model, sub, at, models, error }, `models` null
+  // while OpenCode's list is read (desk-q-model.mjs modelMenu).
+  let menu = null, menuId = 0;
   // A needs-you item being resolved: { word, key, phase, item, action, text, question }. `phase` is
   // loading (its options being read), pick (the options strip), text (a line to type `action`'s text
   // in) or recording; `question` an open question, whose answer line opens first.
@@ -553,17 +558,19 @@ export function interactive({
     keepTab();
     if (tab === 'usage' && hasTabs()) {
       if (!checking && (checkedAt == null || now - checkedAt >= CHECK_EVERY_MS)) checkLogins();
-      const s = usageParts(repos, { now, width: w, checked, adding, picking, drop, selected: selId });
+      const s = usageParts(repos, { now, width: w, checked, adding, picking, drop, menu, selected: selId });
       // While a name is typed every printable key is the name's.
       if (picking) return { badge: '', ...s, keys: picking.kind ? 'type a name · enter add · esc cancel' : '1 2 3 choose a kind · enter add · esc cancel' };
       if (adding?.tool === GO) return { badge: '', ...s, keys: '1 2 3 choose a kind · y copy the path · esc stop adding' };
       if (adding) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · y copy command · esc stop adding · : command · q quit` };
+      if (s.menu) return { badge: '', ...s, keys: '↑↓ choose · enter code with this model · esc close · q quit' };
       // The digits pick while it is open, so only ←→ change view.
       if (s.drop) return { badge: '', ...s, keys: `↑↓ choose · ←→ view · ${pickKeys(s.drop)} pick · enter save · esc close · q quit` };
       const x = s.rows.find((row) => row.id != null && row.id === selId) ?? s.rows.find((row) => row.id != null);
       if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter change subscription · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
       const copy = x?.fix ? ' · y copy command' : '';
-      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? `c use for coding · ${newer ? '' : 'r use for reviews · '}` : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
+      const model = x?.sub?.tool === GO ? 'm model · ' : '';
+      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? `c use for coding · ${newer ? '' : 'r use for reviews · '}${model}` : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
     }
     if (tab === 'whatsnew' && hasTabs()) {
       if (!news) {
@@ -729,7 +736,7 @@ export function interactive({
     stack.push({ view, sel, selId, tab });
     view = p.place; if (p.tab) tab = p.tab;
     keepTab();
-    sel = 0; selId = null; scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null;
+    sel = 0; selId = null; scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null;
   }
   // The selection comes back only to the view it was made on: another view's rows are other rows.
   // Up from a repo's Costs, home's Costs select that repo's row.
@@ -738,7 +745,7 @@ export function interactive({
     const name = bySupplier() ? costName() : null;
     if (p) { view = p.view; keepTab(); if (p.tab === tab) ({ sel, selId } = p); else { sel = 0; selId = null; } }
     if (name && view.kind === 'overview' && tab === 'costs') { sel = 0; selId = `cost ${name}`; }
-    scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null;
+    scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null;
   }
   // A place reached directly (the command line, :, the breadcrumb) gets the places above it to Esc to.
   function goPlace(v) {
@@ -751,7 +758,7 @@ export function interactive({
     if (['epic', 'ticket', 'log'].includes(kind)) up({ kind: 'repo', slug });
     if (epic && kind !== 'epic') up({ kind: 'epic', slug, epic });
     if (kind === 'log') up({ kind: 'ticket', slug, key, ...(epic ? { epic } : {}) });
-    view = p.place; sel = 0; selId = null; scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null;
+    view = p.place; sel = 0; selId = null; scroll = null; msg = ''; zoom = 'auto'; unfold = new Set(); drop = null; menu = null;
     keepTab();
   }
   // A view this place lacks leaves the view as it is and says why. A supplier's screen is Costs: another
@@ -759,7 +766,7 @@ export function interactive({
   function setTab(id) {
     if (!tabOk(id)) { msg = ['cost', 'supplier'].includes(view.kind) ? onlyCosts(view.name) : id === 'costs' ? NO_COSTS_HERE : id === 'usage' ? NO_USAGE_HERE : id === 'whatsnew' ? NO_WHATS_NEW_HERE : NO_EPICS_HERE; return; }
     if (view.kind === 'supplier') { if (id !== 'costs') { back(); setTab(id); } return; }
-    tab = id; sel = 0; selId = null; scroll = null; msg = ''; undo = null; drop = null;
+    tab = id; sel = 0; selId = null; scroll = null; msg = ''; undo = null; drop = null; menu = null;
   }
 
   // ---- Usage's keys ----
@@ -1041,11 +1048,18 @@ export function interactive({
     const d = screen?.drop;
     if (!d) { drop = null; return false; }
     if (/^[1-9]$/.test(str ?? '')) { if (Number(str) <= d.options.length) pickOption(d, Number(str) - 1); return true; }
-    if (key.name === 'up' || key.name === 'down') { drop = { ...drop, at: Math.max(0, Math.min(d.options.length - 1, (d.at ?? d.mark) + (key.name === 'up' ? -1 : 1))) }; return true; }
     // enter before any move keeps the ✓ choice, as picking it does.
-    if (key.name === 'return' || key.name === 'enter') { if (d.at == null) drop = null; else pickOption(d, d.at); return true; }
-    if (key.name === 'escape') { drop = null; return true; }
-    if (['left', 'right', 'tab'].includes(key.name) || str === 'q') { drop = null; return false; }
+    return listKey(str, key, { from: d.at ?? d.mark, count: d.options.length, move: (at) => { drop = { ...drop, at }; },
+      choose: () => { if (d.at == null) drop = null; else pickOption(d, d.at); }, close: () => { drop = null; } });
+  }
+  // The keys an open list of options shares (the dropdown, the model menu): ↑↓ `move` from option `from`
+  // of `count`, enter chooses, esc closes, and ←→, tab and q close it and go on to do what they do.
+  // -> true when the key was the list's.
+  function listKey(str, key, { from, count, move, choose, close }) {
+    if (key.name === 'up' || key.name === 'down') { if (count) move(Math.max(0, Math.min(count - 1, from + (key.name === 'up' ? -1 : 1)))); return true; }
+    if (key.name === 'return' || key.name === 'enter') { choose(); return true; }
+    if (key.name === 'escape') { close(); return true; }
+    if (['left', 'right', 'tab'].includes(key.name) || str === 'q') { close(); return false; }
     return true;
   }
   // c or r: the selected subscription becomes the coding or reviews default at once (desk-env subscription
@@ -1080,6 +1094,48 @@ export function interactive({
       check: was.n != null ? () => stillNumbered(was) : null, said: `${Role} ${coding ? 'uses' : 'use'} ${was.name} again.` };
     if (args) saveLogin(args, said, back, subscriptionWith);
     else saveLogin(['default', x.login.tool, x.login.name], said, back);
+  }
+  // m: a Go row's model menu opens under it, listing the models OpenCode offers its account (desk-env
+  // subscription models), read in the background. Any other kind takes no model, and says so.
+  function openModels(x) {
+    const s = x.sub;
+    if (s.tool !== GO) { msg = `Only OpenCode Go subscriptions take a model. ${s.name} is a ${KIND_LABEL[s.tool]} subscription.`; return; }
+    if (saving) { msg = 'Still saving the last change.'; return; }
+    if (s.n == null) return;
+    const id = ++menuId;
+    menu = { id, n: s.n, name: s.name, model: s.model, sub: s, at: null, models: null, error: false };
+    msg = '';
+    subscriptionWith(['models', String(s.n), '--json'], (r) => {
+      if (done || menu?.id !== id) return;
+      let models = null;
+      try { if (r.code === 0) models = JSON.parse(r.out).models; } catch { /* read as unreadable below */ }
+      menu = Array.isArray(models) ? { ...menu, models } : { ...menu, error: true };
+      draw();
+    });
+  }
+  // A model menu option chosen (`m`, the screen's): a benched model becomes the subscription's (desk-env
+  // subscription model), u putting the old one back; one not benched changes nothing and the menu stays
+  // open; Bench a model… shows the bench run; the ✓ one closes the menu.
+  function chooseModel(m, i) {
+    const o = m.options[i];
+    if (!o) return;
+    if (o.bench) { menu = null; msg = `To bench a model, run ${benchCommand()}. Once it has a result, choose it here with m.`; return; }
+    if (o.current) { menu = null; msg = ''; return; }
+    if (!o.benched) { msg = `${o.label} is not benched, so desk won't run it on tickets. Bench it first: ${benchCommand(o.model)}`; return; }
+    menu = null;
+    if (!stillNumbered(m.sub)) { msg = `The subscriptions changed since this screen was drawn, so ${m.name}'s model was not changed. Look again, then press m.`; return; }
+    const old = m.model ? goShort(m.model) : null;
+    const said = `✓ ${m.name} now codes with ${o.label}. Running workers finish on ${old ?? 'the model they started with'}; new workers use ${o.label}.${old ? ' u undoes.' : ''}`;
+    const back = old ? { args: ['model', String(m.n), m.model], run: subscriptionWith, check: () => stillNumbered(m.sub), said: `${m.name} codes with ${old} again.` } : null;
+    saveLogin(['model', String(m.n), o.model], said, back, subscriptionWith);
+  }
+  // The keys while the model menu is open: ↑↓ move, enter chooses, esc closes, q quits, and a change of
+  // view closes it. -> true when the key was the menu's.
+  function menuKey(str, key) {
+    const m = screen?.menu;
+    if (!m) { menu = null; return false; }
+    return listKey(str, key, { from: m.at, count: m.options.length, move: (at) => { menu = { ...menu, at }; },
+      choose: () => chooseModel(m, m.at), close: () => { menu = null; msg = ''; } });
   }
   // x: the login removed from this computer's subscriptions once y confirms it, unless it is the default or
   // a repo runs on it. An OpenCode Go subscription goes by its number (desk-env subscription remove), which
@@ -1269,7 +1325,7 @@ export function interactive({
       if (!p) return;
       setTab(p.id);
     } else if (line === layout.levers) {
-      if (drop) drop = null;
+      drop = null; menu = null;
       openLevers();
     } else {
       const i = line - layout.pinned + layout.top - layout.first;
@@ -1277,6 +1333,9 @@ export function interactive({
       // With a dropdown open, a click on an option picks it and one anywhere else closes it.
       if (drop && screen.drop && screen.rows[i]?.opt != null && col >= DROP_IN && col < DROP_IN + DROP_W + 2) { pickOption(screen.drop, screen.rows[i].opt); return draw(); }
       if (drop) drop = null;
+      // With the model menu open, a click on a model chooses it as enter does, and one anywhere else closes it.
+      if (menu && screen.menu && screen.rows[i]?.mopt != null) { chooseModel(screen.menu, screen.rows[i].mopt); return draw(); }
+      menu = null;
       if (!pickable(screen.rows[i])) return draw();
       sel = i; selId = screen.rows[i]?.id ?? null;
       const o = screen.rows[i]?.open;
@@ -1394,6 +1453,7 @@ export function interactive({
       return draw();
     }
     if (drop && usageTab() && dropKey(str, key)) return draw();
+    if (menu && usageTab() && menuKey(str, key)) return draw();
     // On a repo's Queue the selected ticket moves within its own batch; on a ticket's screen, that
     // ticket. On a Timeline or By day nothing moves: the order is set on the Queue, and the dates follow.
     const queueView = (view.kind === 'repo' && tab === 'queue') || view.kind === 'ticket';
@@ -1431,6 +1491,7 @@ export function interactive({
       // sign-in command to copy, so a new selection there is a new screen.
       return (view.kind === 'ticket' || usageTab()) && selId !== was ? draw() : frame();
     } else if (usageTab() && (['x', 'u', 'y'].includes(str) || (['c', 'r'].includes(str) && rows[sel]?.sub && !(str === 'r' && newer)))) usageKey(str, rows[sel]); // r restarts while a newer release waits, as its banner says
+    else if (usageTab() && str === 'm' && rows[sel]?.sub && !adding) openModels(rows[sel]);
     else if (usageTab() && str === 'a') addKey(rows[sel]);
     else if (usageTab() && (key.name === 'return' || key.name === 'enter') && rows[sel]?.repo && !adding) openDrop(rows[sel]);
     else if (newsTab() && str === 'o') optInKey(rows[sel]);

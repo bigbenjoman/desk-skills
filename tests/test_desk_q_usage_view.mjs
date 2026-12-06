@@ -5,11 +5,11 @@
 // a throwaway HOME, DESK_HOME, DESK_CONFIG_ROOT, DESK_LOCK_DIR and DESK_USAGE_DIR, with fake claude and
 // codex binaries the account check calls. The c and r keys run desk-env subscription default, undo and
 // remove desk-env's logins commands. Drawn at 126 columns under NO_COLOR. One check or more per
-// acceptance criterion of DS-472, DS-623, DS-624 and DS-1280, and for DS-625's drawn states.
+// acceptance criterion of DS-472, DS-623, DS-624, DS-1280 and DS-1283, and for DS-625's drawn states.
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scratch } from './scratch.mjs';
 import { localDay } from '../desk/bin/machine.mjs';
 
@@ -643,9 +643,9 @@ t('DS-1280 AC3 a subscription a repo pins coding to reads ● 1 repo under CODIN
 await G.pick('ben@x.io');
 before = subsText();
 await G.press('c');
-await sleep(300);
+f = await G.until((x) => said(x).includes('has no key desk can use'));
 t('DS-1280 c on a Go row whose key file others can read says why, the file unchanged',
-  `${subsText() === before} ${said(G.frame()).includes('has no key desk can use')}`, 'true true');
+  `${subsText() === before} ${said(f).includes('has no key desk can use')}`, 'true true');
 G.done();
 // DS-1277 lets desk code on OpenCode Go: with its key file readable only by its owner, c makes the Go
 // row the coding default, and every cell, the headline and c read that, not the Claude default.
@@ -654,21 +654,97 @@ const goDefault = () => /^\| `opencode-go` \| `gmail` \|.*\| `default` \|$/m.tes
 const G2 = await usage();
 await G2.pick('ben@x.io');
 await G2.press('c');
-await sleep(300);
-f = G2.frame();
+f = await G2.until((x) => !x.includes('Saving…') && said(x).includes('✓ Coding now uses #6') && useOf(x, 'ben@x.io') === '◉ all');
 t('DS-1280 AC6 c on the Go row makes it the coding default', `${goDefault()} ${said(f).includes('✓ Coding now uses #6 Go Plus (ben@x.io).')}`, 'true true');
 t('DS-1280 AC3 the Go coding default reads ◉ all under CODING, the Claude default ○', `${useOf(f, 'ben@x.io')} | ${useOf(f, 'me@example.test')}`, '◉ all | ○');
 t('DS-1280 the headline names the Go row as what codes', headline(f).startsWith('Coding uses #6 Go Plus (ben@x.io). '), true);
 await G2.press('c');
-await sleep(300);
-t('DS-1280 c on the Go row again says it already codes, the file unchanged', `${goDefault()} ${said(G2.frame()).includes('Coding already uses #6 Go Plus (ben@x.io).')}`, 'true true');
+f = await G2.until((x) => said(x).includes('Coding already uses #6'));
+t('DS-1280 c on the Go row again says it already codes, the file unchanged', `${goDefault()} ${said(f).includes('Coding already uses #6 Go Plus (ben@x.io).')}`, 'true true');
 await G2.pick('me@example.test', '\x1b[A');
 await G2.press('c');
-await sleep(300);
-f = G2.frame();
+f = await G2.until((x) => !x.includes('Saving…') && said(x).includes('✓ Coding now uses #1') && useOf(x, 'me@example.test') === '◉ all');
 t('DS-1280 c on the Claude row moves coding back from Go', `${goDefault()} ${said(f).includes('✓ Coding now uses #1 Claude Ultra (me@example.test).')} ${useOf(f, 'me@example.test')} | ${useOf(f, 'ben@x.io')}`,
   'false true ◉ all | ○');
 G2.done();
+
+// ---- DS-1283: m on a Go row opens a menu of the models OpenCode offers it, benched or not. OpenCode's
+// list is a fixture file desk-env reads in place of its URL; the bench results mark two models benched.
+const MODELS = join(T, 'models.json');
+writeFileSync(MODELS, JSON.stringify({ object: 'list', data: [{ id: 'kimi-k3.1-pro', type: 'chat' }, { id: 'glm-5', type: 'chat' }, { id: 'qwen-4', type: 'chat' }] }));
+writeFileSync(join(env.DESK_USAGE_DIR, 'bench-results.jsonl'), `${JSON.stringify({ arms: [{ model: 'opus' }, { model: 'opencode-go/kimi-k3.1-pro' }, { model: 'opencode-go/glm-5' }] })}\n`);
+process.env.DESK_OPENCODE_MODELS_URL = pathToFileURL(MODELS).href;
+const goModel = () => /^\| `gmail` \| `ben@x\.io` \| `Go Plus` \| `([^`]+)` \|$/m.exec(subsText())?.[1] ?? null;
+// The menu's lines, from its top edge to its bottom one, and the line of an option naming `name`.
+const menuOf = (fr) => { const a = fr.findIndex((l) => l.includes('┌──')); return a < 0 ? [] : fr.slice(a, fr.findIndex((l, i) => i > a && l.includes('└──')) + 1); };
+const optionOf = (fr, name) => menuOf(fr).find((l) => new RegExp(`│ [› ] ${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} `).test(l)) ?? null;
+const M1 = await usage();
+await M1.pick('me@example.test', '\x1b[A');
+await M1.press('m');
+t('DS-1283 AC5 m on a Claude row says only OpenCode Go subscriptions take a model, and opens nothing',
+  `${said(M1.frame()).includes('Only OpenCode Go subscriptions take a model. #1 Claude Ultra (me@example.test) is a Claude subscription.')} ${menuOf(M1.frame()).length}`, 'true 0');
+await M1.pick('codexmain');
+await M1.press('m');
+t('DS-1283 AC5 and on a Codex row', said(M1.frame()).includes('is a Codex subscription.'), true);
+await M1.pick('ben@x.io');
+t('DS-1283 the keys on a Go row offer m', M1.frame().slice(-2).join(' ').includes('m model · '), true);
+await M1.press('m');
+f = await M1.until((x) => x.some((l) => l.includes('Bench a model…')));
+const menu1 = menuOf(f);
+t('DS-1283 AC1 the menu is headed "#6 Go Plus codes with"', menu1[1]?.includes('│ #6 Go Plus codes with '), true);
+t('DS-1283 AC1 the model it codes with: benched, ✓', /benched +✓ │$/.test(optionOf(f, 'kimi-k3.1-pro') ?? ''), true);
+t('DS-1283 AC1 another benched model: benched, no ✓', /│ {3}glm-5 +benched {2,}│$/.test(optionOf(f, 'glm-5') ?? ''), true);
+t('DS-1283 AC1 a model with no bench result: not benched', optionOf(f, 'qwen-4')?.includes("not benched: desk won't run it on tickets"), true);
+t('DS-1283 AC1 Bench a model… is last', menu1.at(-2)?.includes('│   Bench a model…'), true);
+t('DS-1283 AC1 the ✓ model is the one ↑↓ starts on', optionOf(f, 'kimi-k3.1-pro')?.includes('│ › kimi-k3.1-pro'), true);
+t('DS-1283 the keys while it is open', f.at(-1), '↑↓ choose · enter code with this model · esc close · q quit');
+// AC3: qwen-4 highlighted, enter: nothing written, the menu stays, the line says to bench it.
+before = subsText();
+await M1.press(DOWN);
+await M1.press(DOWN);
+await M1.press('\r');
+f = await M1.until((x) => said(x).includes('qwen-4 is not benched'));
+t('DS-1283 AC3 enter on a model not benched changes nothing and says to bench it first',
+  `${subsText() === before} ${said(f).includes("qwen-4 is not benched, so desk won't run it on tickets. Bench it first: node ~/.claude/desk/bin/bench.mjs")} ${menuOf(f).length > 0}`, 'true true true');
+// AC2: glm-5 chosen.
+await M1.press('\x1b[A');
+await M1.press('\r');
+f = await M1.until((x) => !x.includes('Saving…') && said(x).includes('✓ #6'));
+t('DS-1283 AC2 a benched model chosen becomes the subscription\'s', goModel(), 'opencode-go/glm-5');
+t('DS-1283 AC2 the line says running workers finish on the old model and new ones use the new',
+  said(f).includes('✓ #6 Go Plus (ben@x.io) now codes with glm-5. Running workers finish on kimi-k3.1-pro; new workers use glm-5. u undoes.'), true);
+t('DS-1283 AC2 the menu closes and the MODEL cell reads glm-5', `${menuOf(f).length} ${rowOf(f, 'ben@x.io')?.slice(44, 59).trimEnd()}`, '0 glm-5');
+await M1.press('u');
+f = await M1.until((x) => !x.includes('Saving…') && said(x).includes('again.'));
+t('DS-1283 u puts the old model back', `${goModel()} ${said(f).includes('#6 Go Plus (ben@x.io) codes with kimi-k3.1-pro again.')}`, 'opencode-go/kimi-k3.1-pro true');
+// AC4: Bench a model… shows the bench command.
+await M1.press('m');
+await M1.until((x) => x.some((l) => l.includes('Bench a model…')));
+for (let i = 0; i < 3; i++) await M1.press(DOWN);
+await M1.press('\r');
+f = await M1.until((x) => said(x).includes('To bench a model, run'));
+t('DS-1283 AC4 Bench a model… shows the bench command, the menu closed',
+  `${said(f).includes('To bench a model, run node ~/.claude/desk/bin/bench.mjs --tasks')} ${menuOf(f).length}`, 'true 0');
+// esc closes it, nothing written.
+before = subsText();
+await M1.press('m');
+await M1.until((x) => x.some((l) => l.includes('Bench a model…')));
+await M1.press('\x1b');
+await sleep(700);
+t('DS-1283 esc closes the menu, nothing written', `${menuOf(M1.frame()).length} ${subsText() === before}`, '0 true');
+M1.done();
+// AC6: OpenCode's list cannot be read: the current model alone, saying so.
+process.env.DESK_OPENCODE_MODELS_URL = pathToFileURL(join(T, 'no-such-models.json')).href;
+const M2 = await usage();
+await M2.pick('ben@x.io');
+await M2.press('m');
+f = await M2.until((x) => x.some((l) => l.includes('Bench a model…')));
+t('DS-1283 AC6 an unreadable list: the current model alone, benched and ✓, then Bench a model…',
+  `${/benched +✓ │$/.test(optionOf(f, 'kimi-k3.1-pro') ?? '')} ${optionOf(f, 'glm-5')} ${menuOf(f).length}`, 'true null 6');
+t('DS-1283 AC6 and the menu says the list could not be read', menuOf(f).some((l) => l.includes("Could not read OpenCode's model list, so only this one is listed.")), true);
+M2.done();
+delete process.env.DESK_OPENCODE_MODELS_URL;
+rmSync(join(env.DESK_USAGE_DIR, 'bench-results.jsonl'));
 writeFileSync(env.DESK_SUBSCRIPTIONS, goBefore);
 rmSync(join(H, '.config'), { recursive: true, force: true });
 
