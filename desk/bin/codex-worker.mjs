@@ -7,6 +7,7 @@
 //   node codex-worker.mjs preflight --ticket <KEY> --wt <worktree> --codex-home <folder> --state <dir> [--probe <cmd>]...
 //   node codex-worker.mjs run       --ticket <KEY> --wt <worktree> --codex-home <folder> --state <dir>
 //                                   --session-id <sid> [--branch <name>] [--brief <file>]     (its output appended to the worker log)
+//                                   [--attempt <id>] [--subscription <name>]
 //   node codex-worker.mjs model     prints `<model> <effort>`
 //
 // The sandbox is workspace-write on the worktree alone (SANDBOX_CONFIG: no network, no approvals, neither
@@ -35,7 +36,8 @@ import { codexReading } from './codex-usage.mjs';
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
 import { checkLogin, numbered, readSubscriptions, signInCommand, subTitle, withBenchGo } from './logins.mjs';
 import { ticketText } from './ticket-text.mjs';
-import { processRows } from './worker-stop.mjs';
+import { codexRanAt, sessionLog } from './codex-usage.mjs';
+import { mergeExit, processRows, runsFile, startOf, supersededBy } from './worker-stop.mjs';
 
 export const CODEX_EFFORT = 'medium';
 // A run's ceiling: codex is ended with its process group past it.
@@ -214,6 +216,10 @@ export function parkQuestion(key, end, { wt, final }) {
   return `${key} waits: ${end.why}; it never moves to another subscription. Not reached: the build, its check, commit, push, PR, review and Jira steps`;
 }
 
+// How a run ended, for its exit record: `timeout` when codex ran past its ceiling and codexExec ended its
+// process group, else the outcome's kind (patch, limit, signed-out, failed).
+export const exitReason = (r, end) => (r.timedOut ? 'timeout' : end.kind);
+
 // A build that failed, said, and closed with a result event (is_error, subtype codex_failed): the pass
 // reads a log with no result event as a worker killed mid-run (harvest.mjs endedNormally,
 // pass/advance.mjs) and would start the same failing build again, so this one ends as failed.
@@ -248,6 +254,25 @@ async function run(o) {
   const after = head();
   const end = outcome(r, { label, signIn: signInCommand(sub), timeout: RUN_TIMEOUT_S, moved: before !== after ? `${before} -> ${after}` : null,
     state: () => checkLogin(sub).state, until: () => codexReading(sub).until });
+  // The attempt's exit evidence, against the attempt and subscription its start recorded. A run whose
+  // start a later one superseded is a stale attempt: the newer one owns the worktree, so it writes
+  // neither evidence nor a park, and its patch is never published.
+  const exitFile = join(o.state, 'workers', `${o.ticket}.exit.json`);
+  const sid = o['session-id'];
+  const newer = sid ? supersededBy(runsFile(exitFile), sid) : null;
+  if (newer) {
+    console.log(`[codex-worker] stale: session ${sid} was superseded by ${o.ticket}'s later start ${newer.session}; it writes no park or exit evidence`);
+    return 0;
+  }
+  if (sid) {
+    const own = startOf(runsFile(exitFile), sid);
+    let observed = { model: null, effort: null };
+    try { const log = sessionLog(sub.dir, o.wt, started); if (log) ({ model: observed.model, effort: observed.effort } = codexRanAt(readFileSync(log, 'utf8'))); } catch { /* no session evidence */ }
+    try {
+      mergeExit(exitFile, sid, { ...(o.attempt ?? own?.attempt ? { attempt: o.attempt ?? own.attempt } : {}), runner: 'codex',
+        subscription: own?.subscription ?? o.subscription ?? sub.name, reason: exitReason(r, end), observed });
+    } catch (e) { console.log(`[codex-worker] ${o.ticket}'s exit evidence could not be written: ${e.message}`); }
+  }
   if (end.kind === 'failed') return failed(end.why);
   const question = parkQuestion(o.ticket, end, { wt: o.wt, final });
   const park = { question, ...(end.kind === 'patch' ? { codex_patch: { worktree: o.wt, final_message: final, subscription: label } } : { codex_wait: { kind: end.kind, subscription: label } }) };
@@ -257,18 +282,18 @@ async function run(o) {
   return 0;
 }
 
-// argv -> { cmd, ticket, wt, 'codex-home', state, branch, brief, 'session-id', probe: [] }. A run's
-// --session-id is how the pass (withCodexSessions) and queue.mjs stop (worker-stop.mjs) find it.
+// argv -> { cmd, ticket, wt, 'codex-home', state, branch, brief, 'session-id', attempt, subscription, probe: [] }.
+// A run's --session-id is how the pass (withCodexSessions) and queue.mjs stop (worker-stop.mjs) find it;
+// --attempt and --subscription are its start's (spawn-worker.sh).
 export function parseArgs(argv) {
   const [cmd, ...rest] = argv;
   const o = { cmd, probe: [] };
   for (let i = 0; i < rest.length; i += 2) {
     const k = rest[i]?.replace(/^--/, '');
-    if (!['ticket', 'wt', 'codex-home', 'state', 'branch', 'brief', 'session-id', 'probe'].includes(k) || rest[i + 1] == null) throw new Error(`codex-worker: unknown or empty ${rest[i]}`);
+    if (!['ticket', 'wt', 'codex-home', 'state', 'branch', 'brief', 'session-id', 'attempt', 'subscription', 'probe'].includes(k) || rest[i + 1] == null) throw new Error(`codex-worker: unknown or empty ${rest[i]}`);
     if (k === 'probe') o.probe.push(rest[i + 1]); else o[k] = rest[i + 1];
   }
-  if (cmd !== 'model' && ['ticket', 'wt', 'codex-home', 'state'].some((k) => !o[k])) throw new Error('codex-worker: want --ticket, --wt, --codex-home and --state');
-  return o;
+  if (cmd !== 'model' && ['ticket', 'wt', 'codex-home', 'state'].some((k) => !o[k])) throw new Error('codex-worker: want --ticket, --wt, --codex-home and --state');  return o;
 }
 
 const isMain = (() => {

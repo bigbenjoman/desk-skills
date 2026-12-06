@@ -63,6 +63,7 @@
 //   uncommitted {key}              -> how many files git status lists in the worktree, or null unread
 //   fail {key, why, tail, subtype} mark the ticket failed, with the error its session ended in (or null)
 import { expandHome, SCREENSHOT_FILE } from '../desk-env.mjs';
+import { codexAttemptOf, interruptedQuestion } from '../codex-attempt.mjs';
 import { LIVE_READ, HOST_ACTION, needsSession, unnamedForcePush, approvalText } from '../batch-state.mjs';
 import { endedNormally, followOnIn, unreadableFollowOn, workerEnd, budgetStop, hostFault, errorSubtype } from '../harvest.mjs';
 import { noteLine } from '../decisions.mjs';
@@ -521,14 +522,29 @@ export function* decideAdvance(s) {
     // Killed mid-run, PR open or not: resumed in its own session by the spawn, ahead of new
     // tickets, unless config §3b refuses another resume.
     const killed = !wedged && !endedNormally(log.text) && t.session_id ? (log.mtimeMs < s.bootMs ? REBOOT : DIED) : null;
-    const stop = killed ? resumeRefusal(s.resume, t, killed) : null;
+    // A Codex build cannot be resumed (codex-attempt.mjs): it is never queued to resume.
+    const codex = killed ? codexAttemptOf(t) : null;
+    const stop = killed && !codex ? resumeRefusal(s.resume, t, killed) : null;
     // A log written in the last two minutes, since this computer started, is a worker the registry
     // has not caught up with, not a dead one: resuming it would put two processes on one session.
     if (killed && killed !== REBOOT && s.now - log.mtimeMs < FRESH_LOG_MS) {
       yield say(t.key, 'quiet', `${t.key}: not in the session registry, but its log was written in the last 2 minutes — left running, checked again next pass`);
       return;
     }
-    if (killed && !stop) {
+    // A Codex build whose process is gone with no exit record was interrupted: it waits with its
+    // worktree kept for inspection. One with an exit code ended on its own, and fails below as any
+    // worker that left no marker.
+    if (codex) {
+      const code = yield { type: 'exit-code', key: t.key };
+      if (code == null) {
+        const question = interruptedQuestion(t);
+        yield { type: 'decisions', key: t.key, pr: null };
+        yield { type: 'park', key: t.key, question, killed: true };
+        yield say(t.key, 'parked', `${t.key}: ${question}`);
+        return;
+      }
+    }
+    if (killed && !stop && !codex) {
       yield* setAndSay(t.key, ['state=triaged', 'resume=pending', `resume_why=${killed}`], 'advanced', `${t.key} killed before it finished (${killed}): queued to resume`);
       return;
     }

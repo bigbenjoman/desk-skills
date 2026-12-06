@@ -76,6 +76,7 @@
 //                                             try to its cloud session), cloud or local; a local one carries its
 //                                             place ({where, why}), recorded once it runs
 
+import { codexAttemptOf, resumeRefusedLine } from '../codex-attempt.mjs';
 import { set, say, waitOn, runsInCloud, startsInCloud, placeAtStart, pushedPlace, cloudCount, archiveRunsHere, ARCHIVE_WAIT_LOCAL_MS } from './shared.mjs';
 
 // Why a skip verdict left the ticket unstarted (its `why`), which the pass names when a fronted start
@@ -91,6 +92,10 @@ export function* decideSpawn(s) {
   const skip = { type: 'skip', key };
   const wait = (cause, line) => waitOn(key, cause, `${key}: ${line}`);
   if (s.stop) return yield { ...skip, stop: true };
+  // A resume asked of a Codex build (codex-attempt.mjs) waits with its reason, before any slot, login or
+  // setup: a Codex session cannot be resumed, and neither another Codex build nor a Claude worker may
+  // start on its worktree.
+  if (s.resume && codexAttemptOf(t)) return yield { type: 'park-ask', key, line: resumeRefusedLine(t) };
   // A fix try on a cloud PR sent to its live session takes no slot of either kind: that session is
   // running already. The checks that stop any fix try's spawn stop the send too.
   if (s.cloudFix === 'send') {
@@ -249,9 +254,6 @@ export function* decideSpawn(s) {
   const pushedFix = cloud && pushed?.kind === 'fix' ? { cloudFix: 'new', pushed: true } : {};
   if (cloud || s.resume || s.handoff) yield { type: 'place', key, ...placed, ...pushedFix };
   if (archiveHere) yield say(key, 'advanced', `${key}: ${archiveHere.why} (${archiveHere.done}; it stays on needs-you's archive list)`);
-  // A killed Codex build is not resumed: resumeKilled clears it for a fresh Codex build at the next pass
-  // and starts nothing, so it takes no slot from a ticket that would start now.
-  if (s.resume && t.login?.codex) return yield { type: 'start', key, how: 'resume' };
   yield { type: cloud ? 'take-cloud-slot' : 'take-slot', key };
   if (s.resume) return yield { type: 'start', key, how: 'resume' };
   if (s.handoff) return yield { type: 'start', key, how: cloud ? 'cloud-handoff' : 'handoff', pick };

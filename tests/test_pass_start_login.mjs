@@ -258,7 +258,7 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
   };
   const { ctx, stalls } = codexCtx({ pro: { state: 'signed in' } });
   const pick = repoLogin(ctx);
-  t('DS-1303 AC1 a worker starts on the Codex login\'s folder, with no Claude model', j(pick?.vars), j({ AUTOPILOT_MODEL: '', AUTOPILOT_CODEX_HOME: '/codex/pro' }));
+  t('DS-1303 AC1 a worker starts on the Codex login\'s folder, with no Claude model', j(pick?.vars), j({ AUTOPILOT_MODEL: '', AUTOPILOT_CODEX_HOME: '/codex/pro', AUTOPILOT_CODEX_SUB: 'pro' }));
   t('DS-1303 AC1 keeping the pass\'s own login for everything else', pick?.login, own);
   t('DS-1303 AC1 its start line names the subscription', pick?.line, ' on #1 Codex (codex exec)');
   t('DS-1303 and nothing stalls', stalls.length, 0);
@@ -289,7 +289,7 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
   t('DS-1274 a fresh build there still starts nothing', startPick(outLater.ctx, {}), null);
   // A round asked for as a later stage that resumeRound sends back to Stage 0 is a fresh Codex build again.
   const own0 = startPick(ctx, { later: true });
-  t('DS-1274 a later-stage round sent back to Stage 0 is picked on the Codex subscription again', j(freshPick(ctx, own0, { stage: null })?.vars), j({ AUTOPILOT_MODEL: '', AUTOPILOT_CODEX_HOME: '/codex/pro' }));
+  t('DS-1274 a later-stage round sent back to Stage 0 is picked on the Codex subscription again', j(freshPick(ctx, own0, { stage: null })?.vars), j({ AUTOPILOT_MODEL: '', AUTOPILOT_CODEX_HOME: '/codex/pro', AUTOPILOT_CODEX_SUB: 'pro' }));
   t('DS-1274 and with that login signed out it waits, starting nothing on Claude', freshPick(outLater.ctx, startPick(outLater.ctx, { later: true }), { stage: null }), null);
   t('DS-1274 one that does resume keeps the pass\'s own login', freshPick(ctx, own0, { stage: '4' }) === own0, true);
   t('DS-1274 a fix try keeps its own login', freshPick(ctx, own0, { stage: null, fixing: true }) === own0, true);
