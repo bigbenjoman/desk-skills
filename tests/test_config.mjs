@@ -1028,6 +1028,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'handoff-requeue|3b|Requeue an unstarted handoff', // DS-1185
     'stall-sentinel|3b|Stall sentinel', // DS-1182
     'stall-hours|3b|Stall hours', // DS-1182
+    'triage-rules-first|3b|Triage rules first', // DS-1136
     "file-claim-release-hours|3b|Release a parked ticket's file claims after (hours)", // DS-1161
     'test-run-deadline|4|Test run deadline (minutes)', // DS-1173
     'shadow-review|3b|Shadow review of cloud PRs', // issue-1981

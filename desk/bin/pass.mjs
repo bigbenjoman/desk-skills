@@ -73,7 +73,6 @@ import {
   EXIT,
   HELD_PREFIX,
   HOST_ACTION,
-  IDLE_RECHECK_MS,
   LIVE_READ,
   Refusal,
   SPINE_APPROVAL_PREFIX,
@@ -138,6 +137,7 @@ import {
   withLeaseInput,
 } from './batch-state.mjs';
 import {
+  epicMerged,
   lastPromotionRecorded,
   listBatches,
   mergeAfterKinds,
@@ -7805,38 +7805,8 @@ if (onJira && !E.batchName() && queue().supervised === true && running.length < 
 // ---- outside holds -------------------------------------------------------
 // The decision is pass/parks.mjs decideOutsideHolds; whether a blocker landed (blockerTruth), is an epic
 // whose PR merged, or is in another repo, are the handlers below.
-// Whether epic `key`'s batch, `qO` itself or the repo's batch named for it, recorded its epic PR merged.
-// The supervisor archives a batch whose epic PR merged before its own pass runs, so a merge nothing
-// recorded (a person merged it) is read from GitHub in the archived copy, under batches/.done/. Each
-// read is kept beside that copy (promotion-read.json): a merged PR is not asked again, and an open or
-// closed one (the person may reopen it, as the epic PR step asks) only once IDLE_RECHECK_MS has passed,
-// however many tickets, passes or admissions wait on the epic.
-const archivedPrState = (dir, pr) => {
-  const file = join(dir, 'promotion-read.json');
-  let kept = null;
-  try { kept = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none kept yet */ }
-  if (kept && String(kept.pr) === String(pr) && (kept.state === 'MERGED' || PASS_NOW - Date.parse(kept.at) < IDLE_RECHECK_MS)) return kept.state;
-  const state = batchPrState(pr);
-  if (state) try { writeFileSync(file, `${JSON.stringify({ pr, state, at: new Date(PASS_NOW).toISOString() })}\n`); } catch { /* asked again next time */ }
-  return state;
-};
-const epicMerged = (qO, key) => {
-  const merged = (x) => epicBatch(x) && x.epic === key && !!x.promotion?.merged_at;
-  if (qO.epic === key) return merged(qO);
-  if (REPO_SLUG == null) return false;
-  const [standing, ...named] = listBatches(REPO_SLUG);
-  const b = named.find((x) => x.name === key);
-  try { if (b && existsSync(b.queue)) return merged(readQueue(b.queue)); } catch { return false; }
-  const done = join(dirname(standing.queue), E.BATCHES_DIR, '.done');
-  let dirs = [];
-  try { dirs = readdirSync(done).filter((d) => d === key || d.startsWith(`${key}.`)); } catch { return false; }
-  return dirs.some((d) => {
-    try {
-      const x = readQueue(join(done, d, 'queue.json'));
-      return merged(x) || (epicBatch(x) && x.epic === key && x.promotion?.pr != null && archivedPrState(join(done, d), x.promotion.pr) === 'MERGED');
-    } catch { return false; }
-  });
-};
+// Whether an epic's batch, this one or the repo's batch named for it, recorded its epic PR merged:
+// batches.mjs epicMerged, which intake's rule holds read too (holdStill).
 // A configured repo other than this one is where key's Jira Repository field places it.
 const inOtherRepo = (key) => { const a = E.repoPlacement(triageRec(key)?.repository); return !!a && !a.unknown; };
 runSteps({
@@ -7845,7 +7815,7 @@ runSteps({
   decide: decideOutsideHolds,
   handlers: {
     ...EPIC_HANDLERS,
-    'epic-merged': (a, s) => epicMerged(s.q, a.key),
+    'epic-merged': (a, s) => epicMerged(a.key, { own: s.q, slug: REPO_SLUG, now: PASS_NOW }),
     'other-repo': (a) => inOtherRepo(a.key),
     landed: (a) => blockerTruth(a.key, DEFAULT_BRANCH, REPO_DEFAULT),
     unpromoted: (a) => unpromotedBase(a.key, a.into),
