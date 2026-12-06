@@ -1811,6 +1811,8 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get BASE_FIX_KEY() { return BASE_FIX_KEY; },
   get endTry() { return endTry; },
   get recordBaseStopRow() { return recordBaseStopRow; },
+  noteLimit,
+  landed: (sha) => baseHolds(sha),
 }));
 const uploadPerm = E.classPerm('upload');
 
@@ -6028,6 +6030,10 @@ function baseWtHolds(path) {
 // Ends base_fix's last try with `outcome` (and `extra` on its record): its review rounds are recorded,
 // the record drops its session and port, and the try's merge is dropped from base worktree `path`,
 // where there is one, once what it committed is kept on keptRef and named on the try as `kept`.
+// Whether origin's base holds commit `sha`: a try's push landed there.
+function baseHolds(sha) {
+  return sh('git', ['-C', MAIN, 'rev-list', '--count', `origin/${BASE}..${sha}`], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] }) === '0';
+}
 function endTry(outcome, path, extra = {}) {
   recordEpicFindings(join(STATE, 'logs', `${BASE_FIX_KEY}.log`));
   const n = bf.tries.length;
@@ -6174,7 +6180,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
         return { raw, text: raw.toString(), recent, bytes };
       },
       kill: (a) => { sh('kill', [String(a.pid)], { tolerant: true }); },
-      landed: (a) => sh('git', ['-C', MAIN, 'rev-list', '--count', `origin/${BASE}..${a.sha}`], quiet) === '0',
+      landed: (a) => baseHolds(a.sha),
       'end-try': (a) => {
         if (a.left && !DRY) noteLimit(a.left.login, a.left.limit);
         const sid = bf?.running;
