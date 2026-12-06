@@ -195,16 +195,23 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
 // body } once it answers, { url, error } when it refuses (its message, else `refused`) or does not
 // answer, null before the first answer and while `url` is null. A read that fails after one answered
 // keeps the answer.
+// How many reads have gone out. A read's `at` above this number went out after it was taken, so a write's
+// caller can tell a read that may predate the write from one that cannot.
+let started = 0;
+export const readsStarted = () => started;
+
 export function useRead(get, url, again, refused = "desk can't read this.") {
   const [read, setRead] = useState(null);
   useEffect(() => {
     if (!url) return undefined;
     let live = true;
+    // Which request this is, in the order they went out (readsStarted).
+    const at = ++started;
     (async () => {
       try {
         const r = await get(url);
         const body = await r.json();
-        if (live) setRead(r.ok ? { url, body } : { url, error: body?.error?.message ?? refused });
+        if (live) setRead(r.ok ? { url, body, at } : { url, error: body?.error?.message ?? refused });
       } catch { if (live) setRead((was) => (was?.url === url ? was : { url, error: "The server didn't answer." })); }
     })();
     return () => { live = false; };

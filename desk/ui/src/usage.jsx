@@ -6,7 +6,7 @@
 // server's probe loop keeps fresh, drawn again every 30 s so the stamp and the pace move with the clock;
 // tokens and charges from GET /api/costs (costs.jsx).
 import { useEffect, useState } from 'react';
-import { BillsTab, TokensCard, TopTickets, useCosts } from './costs.jsx';
+import { BillsTab, Budgets, ByCaller, TokensCard, TopTickets, useCallers, useCosts } from './costs.jsx';
 import { Icon } from './icons.jsx';
 import { ticketPath } from './routes.js';
 import { Button, dayTime } from './system.jsx';
@@ -319,7 +319,10 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = (u, o) =
   const tab = path === '/usage/bills' ? 'bills' : 'usage';
   const [days, setDays] = useState(14);
   const [repo, setRepo] = useState(null);
-  const [costs] = useCosts(get, days, repo);
+  const [view, setView] = useState('repo');
+  const [costs, refreshCosts] = useCosts(get, days, repo);
+  // The transcripts are read only while the Usage tab shows: Usage stays mounted on Bills.
+  const [callers] = useCallers(get, days, tab === 'usage');
   const repos = snapshot?.repos ?? [];
   const picks = useRepoPicks(get, tab === 'usage');
   const [adding, setAdding] = useState(false);
@@ -332,8 +335,12 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = (u, o) =
   // What workers spent, from the token log: drawn whether or not the subscriptions have been read.
   const spend = (
     <div className="grid items-start gap-4 min-[1100px]:grid-cols-[1fr_360px]">
-      <TokensCard read={costs} days={days} setDays={setDays} repo={repo} setRepo={setRepo} repos={repos} />
-      <TopTickets read={costs} repos={repos} open={(name, key) => go(ticketPath(name, key))} />
+      <TokensCard read={costs} callers={callers} days={days} setDays={setDays} repo={repo} setRepo={setRepo} repos={repos} view={view} setView={setView} />
+      <div className="flex min-w-0 flex-col gap-4">
+        <TopTickets read={costs} repos={repos} open={(name, key) => go(ticketPath(name, key))} />
+        <ByCaller read={callers} days={days} />
+        <Budgets read={costs} />
+      </div>
     </div>
   );
   return (
@@ -348,7 +355,7 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = (u, o) =
           ))}
         </nav>
       </div>
-      {tab === 'bills' ? <BillsTab read={costs} /> : !subs || subs.error ? (
+      {tab === 'bills' ? <BillsTab read={costs} get={get} refresh={refreshCosts} /> : !subs || subs.error ? (
         <div className="flex max-w-[1180px] flex-col gap-6 p-5">
           {!subs ? <p className="m-0 text-[13px] text-muted-fg">Waiting for the server's first usage reading.</p> : (
             <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px]" data-subs-error="">

@@ -651,6 +651,7 @@ function intervalRound(named) {
   // What pushes admitted since the last tick goes in this tick's report with intake's own lines. Push
   // leaves them in the state folder it ran in, which a tick pinned to a batch shares with it.
   const intake = [...takePushed(E.stateDir()), ...runIntake()];
+  intake.push(...expeditedHanded(E.stateDir()));
   templateCheck(batches[0].state);
   try {
     const f = flushUnread({ show });
@@ -1145,6 +1146,30 @@ function idleUnblock(state, log, stamp) {
   if (!line || had.includes(p.key)) return;
   log([`== ${stamp()} idle unblock: ${line}`]);
   if (sent) writeRepoKeys(state, UNBLOCK_PUSHED, [...had, p.key].slice(-UNBLOCK_KEEP));
+}
+
+// An expedited ticket (config §3b Expedite label) that intake or a push handed to the digest is pushed
+// at once, naming it, its summary and why, and is still listed by the next digest. Its key is the
+// ticket's, recorded for the repo in <repo state>/expedite-pushed.json once sent, so a later run handing
+// it on again sends nothing. That record keeps a key while intake's register still hands its ticket on,
+// however many there are: once-pushed.json keeps only its newest ONCE_KEEP keys, and a key it dropped
+// for a ticket still handed on would be sent again. -> the lines for the tick's report.
+const EXPEDITE_PUSHED = 'expedite-pushed.json';
+function expeditedHanded(state) {
+  const items = handedByIntake(state).filter((h) => h.expedited);
+  if (!items.length) return [];
+  const slug = E.repoSlug();
+  const pushes = items.map((h) => ({
+    key: `expedited:${slug}:${h.ticket}`,
+    text: `${h.ticket}${h.summary ? ` "${h.summary}"` : ''} is expedited but cannot run unattended, so it was handed to the digest: ${h.text}`,
+  }));
+  const live = new Set(pushes.map((p) => p.key));
+  const had = readRepoKeys(state, EXPEDITE_PUSHED).filter((k) => live.has(k));
+  const fresh = pushes.filter((p) => !had.includes(p.key));
+  if (!fresh.length) return [];
+  const { sent, line } = pushFresh(state, { notified: had }, fresh, (ps) => ps.map((p) => p.key.split(':').pop()).join(', '), 'tick');
+  if (sent) writeRepoKeys(state, EXPEDITE_PUSHED, [...had, ...fresh.map((p) => p.key)]);
+  return line ? [`intake: ${line}`] : [];
 }
 
 // Sends one push unless its key went out already, and records the key once it has.
