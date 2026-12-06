@@ -1,5 +1,5 @@
 // suite: phase gate (a gate decided from its metrics once its tickets merged and its window passed, the admit, undo)
-// layer: L1
+// layer: L2
 // covers: desk/bin/phase-gate.mjs, desk/bin/gates.json
 // phase-gate.mjs over fixture merge times and gate-report records, with a stubbed Jira: not merged, the
 // window not yet passed, a pass and its admit (decision-blocked and Precondition tickets left out), the
