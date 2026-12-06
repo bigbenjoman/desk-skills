@@ -1141,6 +1141,13 @@ function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = f
   if (!existsSync(recFile)) throw new Error(`no triage record for ${key}: run triage.sh ${key} first. Nothing was moved`);
   const r = readTriage(stateDir(), key);
   const epic = r.epic?.key;
+  // A criterion's owner in this batch's feature plan makes its spec pass on this base, and no other child may.
+  if (mainFirst) {
+    const fp = join(stateDir(), 'feature.json');
+    let owns = [];
+    try { owns = existsSync(fp) ? Object.entries(JSON.parse(readFileSync(fp, 'utf8')).owners ?? {}).filter(([, k]) => k === key).map(([id]) => id) : []; } catch { /* no readable plan owns nothing */ }
+    if (owns.length) throw new Error(`${key} owns the spec of ${owns.join(', ')} in this batch's feature plan, which only this base can make pass: name another owner first. Nothing was moved`);
+  }
   const epicHeld = epic && epic !== name && running.some((b) => b.name === epic);
   if (epicHeld && !sibling && !(mainFirst && name == null)) throw new Error(`${key} is a child of epic ${epic}, whose feature batch ${epic} is running: it joins that batch, never another. Nothing was moved`);
   lock(`${dest.queue}.lock`);

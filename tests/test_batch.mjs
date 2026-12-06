@@ -1125,6 +1125,8 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     rmSync(dirname(namedQ('MF-1')), { recursive: true, force: true }); rmSync(namedS('MF-1'), { recursive: true, force: true });
     writeQ('MF-1', { epic: 'MF-1', base: 'feat/mf-1', tickets: {} });
     writeFileSync(standingQ, JSON.stringify({ version: 1, batch: 'standing-mf', supervised: true, tickets: standingRunning, ...standing }));
+    const archive = standingQ.replace(/\.json$/, '.archive.json');
+    if (standing.archived) writeFileSync(archive, JSON.stringify({ version: 1, tickets: standing.archived })); else rmSync(archive, { force: true });
     mkdirSync(join(standingState, 'triage'), { recursive: true });
     writeFileSync(join(standingState, 'triage', 'S-77.json'), JSON.stringify({ ticket: 'S-77', lane: 'A', files_in_scope: ['src/mf-shared.ts'] }));
     mkdirSync(join(namedS('MF-1'), 'triage'), { recursive: true });
@@ -1134,11 +1136,11 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
     }
   };
   // `feature`: the batch runs in feature mode, spine MF-10, with AC1 owned by MF-15 and AC2 by MF-11.
-  const mfPlan = (row, { standing, feature = false } = {}) => {
+  const mfPlan = (row, { standing, feature = false, spine = {} } = {}) => {
     setUp(standing);
     if (feature) {
       writeFileSync(join(namedS('MF-1'), 'triage', 'MF-10.json'), JSON.stringify({ ticket: 'MF-10', type: 'Story', lane: 'A', lane_reason: 'r', summary: 'the spine', size: 'S', change_kind: 'surface',
-        branch: 'feat/MF-10', files_in_scope: ['src/MF-10.spec.ts'], unknowns: [], blockers: [], epic: { key: 'MF-1' } }));
+        branch: 'feat/MF-10', files_in_scope: ['src/MF-10.spec.ts'], unknowns: [], blockers: [], epic: { key: 'MF-1' }, ...spine }));
       writeFileSync(join(namedS('MF-1'), 'expansion.json'), JSON.stringify({ parent: 'MF-1', containers: {}, criteria: [{ id: 'AC1', text: 'one' }, { id: 'AC2', text: 'two' }] }));
       writeFileSync(join(namedS('MF-1'), 'feature.json'), JSON.stringify({ epic: 'MF-1', spine: 'MF-10', owners: { AC1: 'MF-15', AC2: 'MF-11' } }));
     }
@@ -1175,6 +1177,7 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   // A standing batch that has finished, or runs on a base of its own, takes no ticket: each stays, unparked.
   for (const [name, standing, why] of [
     ['has finished', { tickets: { 'S-1': { key: 'S-1', state: 'done' } } }, 'the standing batch has finished'],
+    ['has finished and archived every row', { tickets: {}, archived: { 'S-1': { key: 'S-1', state: 'done', result: { pr: 5 }, pr_status: { state: 'MERGED' } } } }, 'the standing batch has finished'],
     ['runs on a base', { base: 'feat/other' }, 'the standing batch runs on feat/other, not main'],
   ]) {
     p = mfPlan('on', { standing });
@@ -1191,6 +1194,12 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   t('DS-1194 AC1 in feature mode the refactor owning AC2 stays, held behind the spine, and the plan says why',
     `${p.here['MF-11']?.held_by} ${p.msg.includes('it owns the spec of AC2 in the feature plan')}`, 'MF-10 true');
   t('DS-1194 AC1 in feature mode a moved ticket is not held behind the spine', `${p.standing['MF-13']?.held_by ?? null} ${p.standing['MF-14']?.held_by ?? null}`, 'null null');
+  r = cli('queue.mjs', ['--batch', 'MF-1', 'transfer', 'MF-15', 'standing', '--main-first']);
+  t('DS-1194 transfer --main-first refuses a criterion owner in the batch\'s feature plan', `${r.code !== 0} ${r.out.includes('MF-15 owns the spec of AC1 in this batch\'s feature plan')} ${'MF-15' in (JSON.parse(readFileSync(standingQ, 'utf8')).tickets ?? {})}`, 'true true false');
+  // The spine linked as blocked by the owner it must also hold: asked as a cycle through the spine, never dropped.
+  p = mfPlan('on', { feature: true, spine: { blockers: [{ key: 'MF-11', category: 'new' }], blocker_needs: { 'MF-11': { needs: 'build', why: 'r' } } } });
+  t('DS-1194 in feature mode a kept owner the spine waits on is asked about as a cycle, not started before the spine',
+    `${p.code !== 0} ${p.msg.includes('so the queue is not seeded: 1 question(s) on the owner table')} ${'MF-11' in p.here}`, 'true true false');
 
   r = cli('queue.mjs', ['--batch', 'MF-1', 'transfer', 'MF-11', 'X-9', '--main-first']);
   t('DS-1194 transfer --main-first refuses any batch but the standing one', r.code !== 0 && r.out.includes('--main-first moves a ticket into the standing batch only'), true);

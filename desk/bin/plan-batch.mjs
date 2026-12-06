@@ -15,7 +15,7 @@
 import { readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
-import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, triageGate, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse, inheritedBlockers, containerSubtasks, ticketFinished } from './batch-state.mjs';
+import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, triageGate, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse, readQueue, inheritedBlockers, containerSubtasks, ticketFinished } from './batch-state.mjs';
 import { coveredPark } from './covered.mjs';
 import { stateDir, runBin, queueFile, jiraName, githubHandle, configValue, configValues, isNone, batchBase, permission, ticketKind, SAFE_ID, workerLocation, workerBudget, levers, ghRepo,
   cloudEnvironment, repoPlacement, admitInRepo, personStepLabels, personInputLabels, refactorLabels, scopeEntry } from './desk-env.mjs';
@@ -381,7 +381,8 @@ if (onBase && onBase !== SOURCE) {
   let tq = null;
   if (!sb || resolve(sb.queue) === resolve(queueFile()) || !existsSync(sb.queue)) standingDown = 'the standing batch is not running';
   else {
-    try { tq = JSON.parse(readFileSync(sb.queue, 'utf8')); } catch (e) { standingDown = `the standing batch's queue could not be read (${e.message})`; }
+    // With its archive, as transfer reads it: a drained standing batch has archived every row.
+    try { tq = readQueue(sb.queue); } catch (e) { standingDown = `the standing batch's queue could not be read (${e.message})`; }
     if (tq && finished(tq)) standingDown = 'the standing batch has finished';
     else if (tq?.base && tq.base !== SOURCE) standingDown = `the standing batch runs on ${tq.base}, not ${SOURCE}`;
   }
@@ -405,6 +406,11 @@ if (onBase && onBase !== SOURCE) {
     if (why) mainFirst[r.ticket] = why;
   }
 }
+// The criteria `t` owns in the feature plan. Their owner makes the spec pass on this base, and no other
+// child may (spine-check.mjs), so it stays, held behind the spine like any child.
+const owned = (t) => (feature?.on ? Object.entries(feature.plan?.owners ?? {}).filter(([, k]) => k === t).map(([id]) => id) : []);
+// Whether the moves below may take `t` to the standing batch: until they decide, it is not held behind the spine.
+const mayJoinStanding = (t) => MAIN_ON && !!mainFirst[t] && !standingDown && !owned(t).length;
 
 if (feature?.on && feature.plan) {
   const { criteria, plan, spine } = feature;
@@ -427,7 +433,7 @@ if (feature?.on && feature.plan) {
       else if (o && child(o)) { holdBehind(o, p, `${id}: completes what ${p} contributes`); tableHolds.add(`${o}>${p}`); }
     }
   }
-  if (feature.filed) for (const r of admitted) if (r.ticket !== spine && !(MAIN_ON && mainFirst[r.ticket])) holdBehind(r.ticket, spine, 'feature spine');
+  if (feature.filed) for (const r of admitted) if (r.ticket !== spine && !mayJoinStanding(r.ticket)) holdBehind(r.ticket, spine, 'feature spine');
 }
 
 // A cycle can never release, so everything on one is parked for the user to fix the links. Every
@@ -518,8 +524,6 @@ for (let grew = true; grew;) {
 // pruned below; mainStay names why.
 const mainStay = {};  // ticket -> why a ticket Feature main first names stays
 if (MAIN_ON) {
-  // A criterion's owner makes its spec pass on this base, and no other child may (spine-check.mjs), so it stays.
-  const owned = (t) => (feature?.on ? Object.entries(feature.plan?.owners ?? {}).filter(([, k]) => k === t).map(([id]) => id) : []);
   for (const [t, why] of Object.entries(mainFirst)) {
     const own = owned(t);
     const cant = moves[t] ? `it joins ${batchName(moves[t])} (config §3b "Epic sibling sync" yes)`
@@ -576,7 +580,12 @@ const waitsOn = (t, p) => {
   return false;
 };
 // A ticket Feature main first named that stays is a child like any other: held behind the spine again.
-const holdOnSpine = (t) => { if (feature?.filed && t !== feature.spine && !waitsOn(feature.spine, t)) holdBehind(t, feature.spine, 'feature spine'); };
+// Where the spine already waits on it, that hold would close a cycle: asked, as a cycle through the spine is.
+const holdOnSpine = (t) => {
+  if (!feature?.filed || t === feature.spine || preds[t]?.includes(feature.spine)) return;
+  if (waitsOn(feature.spine, t)) featureQs.push(`the spine ${feature.spine} waits on ${t}, which stays in this batch and so must wait on the spine: drop the link, or choose another spine`);
+  else holdBehind(t, feature.spine, 'feature spine');
+};
 for (const [t, why] of Object.entries(mainStay)) {
   holdOnSpine(t);
   note(t, `stays in this batch, though ${mainFirst[t]} (config §3b "${MAIN_FIRST_ROW}" on): ${why}`);
