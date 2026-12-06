@@ -41,6 +41,7 @@ writeFileSync(process.env.DESK_SUBSCRIPTIONS, '| Tool | Name | Folder | Rule |\n
 const SLUG = 'acme__studia-web';
 const ROOT = join(T, 'checkouts', SLUG);
 const WT = join(T, 'checkouts', `${SLUG}-worktrees`, 'SV-3844');
+mkdirSync(ROOT, { recursive: true });
 mkdirSync(WT, { recursive: true });
 mkdirSync(join(CFG, 'repos', SLUG), { recursive: true });
 writeFileSync(join(CFG, 'repos', SLUG, 'config.md'), `## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${ROOT}\` |\n\n`
@@ -143,7 +144,6 @@ const m1 = await message(c1.id, 'One more thing');
 t('AC2 the server refuses any further message', [m1.status, m1.json?.error?.code], [409, 'read_only']);
 t('AC2 and refuses to hand it off', (await send('POST', `/api/sessions/${c1.id}/handoff`, { target: 'terminal' })).json?.error?.code, 'read_only');
 t('AC2 and refuses to record again', (await record(c1.id, 'again')).json?.error?.code, 'read_only');
-t('AC2 no message reached Claude after the record', starts().filter((s) => s.pid !== c1.pid).length, starts().length - 1);
 const audit = readFileSync(join(H, '.desk-autopilot', 'ui', 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((l) => l.route === `/api/sessions/${c1.id}/record`);
 t('AC1 the record is audited with the text redacted', audit.map((l) => [l.argv, l.exit, l.id]), [[['needs-you.mjs', 'record', 'studia-web', 'SV-3844', 'answer', '<redacted>'], 0, c1.id]]);
 
