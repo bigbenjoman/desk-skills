@@ -1,7 +1,7 @@
 // suite: promotion-owner (every open promotion PR has one owner and next step; the driver owns a feature's)
 // layer: L1
 // covers: desk/bin/promotion-owner.mjs
-import { ownerMode, lagCapHours, baseLag, decideOwner, staleOwner, staleLine, withBaseSyncLock, promotionFinished, promotionRed, conflictStep, OWNER_STALE_H, baseBusy } from '../desk/bin/promotion-owner.mjs';
+import { ownerMode, lagCapHours, baseLag, decideOwner, staleOwner, staleLine, withBaseSyncLock, promotionFinished, promotionRed, conflictStep, OWNER_STALE_H, baseBusy, mergeOn, prodOff, approvalCovers, prodGateOf } from '../desk/bin/promotion-owner.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : `: ${JSON.stringify(got)} (want ${JSON.stringify(want)})`}`); };
@@ -83,6 +83,36 @@ t('DS-1151 AC5 green without the base gate: no', decideOwner(snap({ green: true 
 t('DS-1151 AC5 gate passed, not green: waits on its checks', decideOwner(snap({ gatePassed: true })).record.next, 'its checks go green at its head');
 t('DS-1151 AC5 children still to merge: not yet', decideOwner(snap({ green: true, gatePassed: true, childrenDone: false })).act, null);
 t('DS-1151 AC5 out of draft and green: the person merges it', decideOwner(snap({ green: true, gatePassed: true, pr: { state: 'OPEN', isDraft: false, head: HEAD } })).record.next, 'a person merges it');
+
+// DS-1152: merging an out-of-draft green promotion PR, pinned to its head and target.
+const OLD = 'e'.repeat(40);
+const ready = (o = {}) => snap({ green: true, gatePassed: true, pr: { state: 'OPEN', isDraft: false, head: HEAD, base: 'main' }, ...o });
+const ok = (o) => { const d = decideOwner(ready(o)); return [d.act, d.by ?? null, d.record.next, d.record.gate ?? null]; };
+const appr = (o = {}) => ({ pr: 40, head: HEAD, target: 'main', by: 'ben', at: iso(NOW), ...o });
+t('rows: Promotion merge is yes only at yes', [mergeOn('yes'), mergeOn(' Yes (ok)'), mergeOn('no'), mergeOn(null), mergeOn('maybe')], [true, true, false, false, false]);
+t('rows: Main deploys production is off only at no', [prodOff('no'), prodOff('yes'), prodOff(null), prodOff('TODO')], [true, false, false, false]);
+t('DS-1152 AC1 merge yes, prod no, green: the driver merges it on the row', ok({ merge: true, prodOff: true }), ['merge', 'standing', 'the merge driver merges it', null]);
+t('DS-1152 AC1 negative: a draft is undrafted first, never merged', decideOwner(snap({ green: true, gatePassed: true, merge: true, prodOff: true })).act, 'undraft');
+t('DS-1152 AC1 negative: red is never merged', ok({ merge: true, prodOff: true, green: false })[0], null);
+t('DS-1152 AC1 negative: into a branch other than the default it needs an approval', ok({ merge: true, prodOff: true, pr: { state: 'OPEN', isDraft: false, head: HEAD, base: 'release' } }), [null, null, 'a person approves merging it at its head', 'prod']);
+t('DS-1152 AC6 merge unset: the person merges it, as today', ok({ prodOff: true }), [null, null, 'a person merges it', null]);
+t('DS-1152 AC6 merge unset: an approval merges nothing', ok({ approval: appr() })[0], null);
+t('DS-1152 AC5 prod yes, no approval: waits on the person, nothing merges', ok({ merge: true }), [null, null, 'a person approves merging it at its head', 'prod']);
+t('DS-1152 AC5 the record names the target', decideOwner(ready({ merge: true })).record.target, 'main');
+const gateRec = { ...decideOwner(ready({ merge: true })).record, since: iso(NOW - 48 * H) };
+t('DS-1152 AC5 the prod gate is one item from the start, never a stale-owner one', [prodGateOf({ promotion: { pr: 40, owner: gateRec } })?.head, staleOwner({ promotion: { pr: 40, owner: gateRec } }, NOW)], [HEAD, null]);
+t('DS-1152 AC5 no prod-gate item in shadow', prodGateOf({ promotion: { pr: 40, owner: { ...gateRec, mode: 'shadow' } } }), null);
+t('DS-1152 AC3 an approval at its head and target: merged on it', ok({ merge: true, approval: appr() }), ['merge', 'approval', 'the merge driver merges it at the head you approved', null]);
+t('DS-1152 AC3 an approval of another target: refused', ok({ merge: true, approval: appr({ target: 'release' }) })[0], null);
+t('DS-1152 AC3 an approval of another PR: refused, and not voided', [ok({ merge: true, approval: appr({ pr: 39 }) })[0], decideOwner(ready({ merge: true, approval: appr({ pr: 39 }) })).voids], [null, false]);
+t('DS-1152 AC3 an approval already void: refused', ok({ merge: true, approval: appr({ void: true }) })[0], null);
+t('approvalCovers: the exact PR, head and target', [approvalCovers(appr(), 40, HEAD, 'main'), approvalCovers(appr(), '40', HEAD, 'main'), approvalCovers(appr(), 40, OLD, 'main'), approvalCovers(appr(), 40, HEAD, 'dev'), approvalCovers(null, 40, HEAD, 'main')], [true, true, false, false, false]);
+const moved2 = decideOwner(ready({ merge: true, approval: appr({ head: OLD }) }));
+t('DS-1152 AC4 the head moved since the approval: void, nothing merges, asked again', [moved2.voids, moved2.act, moved2.record.gate], [true, null, 'prod']);
+t('DS-1152 AC4 a moved target voids it too', decideOwner(ready({ merge: true, approval: appr({ target: 'release' }) })).voids, true);
+t('DS-1152 AC4 a matching approval is not void', decideOwner(ready({ merge: true, approval: appr() })).voids, false);
+t('DS-1152 AC4 the item names the void approval', prodGateOf({ promotion: { pr: 40, owner: gateRec }, promotion_approval: appr({ head: OLD, void: true }) })?.voided?.head, OLD);
+t('DS-1152 a lag unread keeps the gate it recorded', decideOwner(ready({ merge: true, lag: null, promotion: { pr: 40, owner: gateRec } })).record.gate, 'prod');
 
 // AC6: an owner that has not moved its state for 24 hours is one item naming owner and next.
 const old = { ...a1.record, since: iso(NOW - OWNER_STALE_H * H) };

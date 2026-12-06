@@ -223,7 +223,10 @@
 # is a feature batch's promotion PR, which it owns: once green with the base gate passed at its head,
 # under §3b "Promotion owner" on and §3 pr-ready (promotion-owner.mjs). Every loop, at most once every
 # 5 minutes, it records the batch's open promotion or epic PR's owner and next step on the queue's
-# promotion, and syncs a feature base that lags past half of §3b "Promotion lag cap (hours)".
+# promotion, and syncs a feature base that lags past half of §3b "Promotion lag cap (hours)". Under
+# §3b "Promotion merge" yes it merges that promotion PR once out of draft and green, pinned to its head:
+# on the row alone into the default branch where §4 Main deploys production is no, else only at the head
+# and target the person approved (promotion-owner.mjs approve).
 #
 # Refuses to start unless the merge class's standing answer lets it (desk-env mergeGrant, standing.mjs):
 # config §3 standing-merge `yes` or `tap`, or, unset, autopilot-merge AND pr-merge-green both `yes`, or
@@ -1380,7 +1383,8 @@ EOF_EPIC
 # The batch's open promotion or epic PR gets one owner record and next step on the queue's promotion,
 # and a feature batch's promotion PR, which this driver owns, has its steps taken: its base synced once
 # it lags past half of §3b "Promotion lag cap (hours)", and it is taken out of draft once green with the
-# base gate passed at its head (promotion-owner.mjs, under §3b "Promotion owner"). Looked at once every
+# base gate passed at its head, and merged under §3b "Promotion merge" (promotion-owner.mjs, under §3b
+# "Promotion owner"). Looked at once every
 # PROMOTION_OWNER_SECS at most, since it reads the PR and fetches.
 PROMOTION_OWNER_SECS="${MERGE_DRIVER_PROMOTION_SECS:-300}"
 promotion_owner(){

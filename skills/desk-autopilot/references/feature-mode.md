@@ -229,3 +229,15 @@ owner and the step, unless the PR already has a `promotion:<n>` item. The driver
 once the PR merges or closes. §3b Promotion owner sets the mode: `off` clears any record and does
 nothing else; `shadow` (the default) records the owner and logs each step it would take, but takes
 none and raises no item; `on` takes the steps.
+
+**A green promotion PR merges without a hand merge only where §3b Promotion merge is `yes`.** Unset or
+`no`, a person merges it, as before. At `yes`, under Promotion owner `on`, the driver merges it once it
+is out of draft and green, always with `gh pr merge --merge --match-head-commit <head>`. Into the
+default branch with §4 Main deploys production `no`, the row is the grant. Anywhere else, it merges
+only on the person's approval: `node ~/.claude/desk/bin/promotion-owner.mjs approve <pr>` (with
+`DESK_BATCH` for a named batch) reads the PR's live head and target and records them as the batch's
+`promotion_approval`, and the driver merges only while both still match. A push or a new target makes
+the approval void (`void: true`), so it can never merge a commit the person did not see.
+`/desk-needs-you` lists one `promotion-approve:<n>@<head>` item from the moment the step waits on the
+person, naming a void approval where there was one, and its key moves with the head, so a push asks
+again.

@@ -11,7 +11,16 @@
 // worker, which merges on the base and never force-pushes, and takes the PR out of draft once its
 // checks pass as the base gate reads them (promotionChecks, readyPromotion: the base gate's own) and
 // the gate passed at its head. An epic PR is the pass's (it opens, reviews and undrafts it; the driver
-// merges it as a child), so the driver only records it. Merging a promotion PR stays out of this.
+// merges it as a child), so the driver only records it.
+//
+// Merging a feature's promotion PR, out of draft and green, is the driver's only under config §3b
+// "Promotion merge" yes; unset or no, a person merges it, as before. With the row yes, the driver merges
+// it pinned to its head (`gh pr merge --merge --match-head-commit`) where it goes into the default branch
+// and §4 "Main deploys production" is no: a standing yes. Anywhere else it merges only on the person's
+// approval, recorded by `approve <pr>` as the batch's `promotion_approval` = { pr, head, target, by, at }
+// from the PR's live head and base, and only while the PR's head and target still match it. An approval
+// whose PR head or target has moved is void (`void: true`, `void_head`), and the step is one needs-you
+// item, `promotion-approve:<n>@<head>`, asking again at the new head (prodGateOf).
 //
 // `since` is when the owner, the next step or the PR's head last changed. One unchanged for
 // OWNER_STALE_H hours, on a step that is the owner's to take (`owned`; children still to merge into the
@@ -24,6 +33,10 @@
 //
 //   node promotion-owner.mjs drive      one driver loop's look at the batch's promotion PR; prints the
 //                                       lines for the driver's log. Reads DESK_QUEUE and DESK_STATE.
+//   node promotion-owner.mjs approve <pr>
+//                                       records the person's approval of the batch's promotion PR <pr>
+//                                       at its live head and target (run in the repo; DESK_BATCH names a
+//                                       named batch).
 import { readFileSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -40,7 +53,24 @@ export const OWNER_STALE_H = 24;
 export const DEFAULT_LAG_CAP_H = 24;
 export const MODE_ROW = 'promotion-owner';
 export const LAG_CAP_ROW = 'promotion-lag-cap';
+export const MERGE_ROW = 'promotion-merge';
+export const PROD_ROW = 'main-deploys-prod';
 const HOUR = 3_600_000;
+
+// A yes-no row's first word: only `yes` (or `no`) counts; unset or anything else is neither.
+const word = (raw) => String(raw ?? '').trim().toLowerCase().split(/\s+/)[0];
+// §3b "Promotion merge": yes lets the driver merge; unset or anything else is no.
+export const mergeOn = (raw) => word(raw) === 'yes';
+// §4 "Main deploys production": only `no` says a merge into the default branch deploys nothing.
+export const prodOff = (raw) => word(raw) === 'no';
+
+// The batch's recorded approval, where it is for promotion PR `pr` and still stands (not void).
+const approvalOf = (a, pr) => (a && a.pr != null && String(a.pr) === String(pr) && !a.void ? a : null);
+// Whether approval `a` covers PR `pr` at `head` into `target`: the exact commit and target it recorded.
+export const approvalCovers = (a, pr, head, target) => {
+  const x = approvalOf(a, pr);
+  return !!x && !!head && !!target && x.head === head && x.target === target;
+};
 
 // §3b "Promotion owner": off, shadow or on; unset or anything else is shadow.
 export const ownerMode = (raw) => {
@@ -72,25 +102,34 @@ export function baseLag(log, nowMs) {
 //   lag          baseLag, or null unread;  capH  the lag cap in hours
 //   baseFix      a base conflict fix is open (base_fix running, or a try due to start)
 //   gateBusy     the base gate is running in the base worktree
+//   merge        §3b "Promotion merge" is yes (mergeOn)
+//   prodOff      §4 "Main deploys production" is no (prodOff)
+//   approval     the batch's promotion_approval, or null
 //   base, source, mode, now
-// -> null with no open PR, else { record, act: 'sync' | 'undraft' | null, stale, changed }
+// pr.base is the PR's target branch. -> null with no open PR, else { record, act: 'sync' | 'undraft' |
+// 'merge' | null, by: 'standing' | 'approval' (a merge's grant), stale, changed, voids } where `voids`
+// says the recorded approval of this PR no longer matches its head or target, so it is void.
 export function decideOwner(s) {
   const p = s.promotion ?? {};
   if (p.pr == null || promotionFinished(p) || s.pr?.state !== 'OPEN') return null;
+  const a = approvalOf(s.approval, p.pr);
+  const voids = !!a && (a.head !== (s.pr.head ?? null) || a.target !== (s.pr.base ?? null));
   const prev = p.owner?.pr === p.pr ? p.owner : null;
   const owner = prev?.owner ?? (s.feature ? 'driver' : 'pass');
   // A feature promotion whose lag could not be read (a fetch that failed or ran out) takes no step this
   // loop and keeps the one recorded, its since included: a sync that is due must not read as no lag.
   const unread = s.feature && !s.lag;
   const fresh = s.feature ? featureStep(s, prev) : epicStep(s);
-  const step = unread ? (prev ? { next: prev.next, owned: prev.owned } : { ...fresh, act: null }) : fresh;
+  const step = unread ? (prev ? { next: prev.next, owned: prev.owned, ...(prev.gate ? { gate: prev.gate } : {}) } : { ...fresh, act: null }) : fresh;
   const head = s.pr.head ?? null;
   const same = prev && prev.owner === owner && prev.next === step.next && (prev.head ?? null) === head;
   const since = same ? prev.since : new Date(s.now).toISOString();
-  const record = { pr: p.pr, owner, next: step.next, owned: step.owned, head, since, mode: s.mode };
+  // A step waiting on the person's approval names the target, so its needs-you item can say it.
+  const gate = step.gate ? { gate: step.gate, target: s.pr.base ?? null } : {};
+  const record = { pr: p.pr, owner, next: step.next, owned: step.owned, head, since, mode: s.mode, ...gate };
   const stale = !!staleOwner({ promotion: { ...p, owner: record } }, s.now);
-  const changed = !prev || !same || prev.owned !== step.owned || prev.mode !== s.mode;
-  return { record, act: step.act ?? null, stale, changed };
+  const changed = !prev || !same || prev.owned !== step.owned || prev.mode !== s.mode || (prev.target ?? null) !== (record.target ?? null);
+  return { record, act: step.act ?? null, ...(step.by ? { by: step.by } : {}), stale, changed, voids };
 }
 
 // The promotion has landed: merged_at set, or the pass recorded its PR among the merged promotions
@@ -117,7 +156,18 @@ function featureStep(s, prev) {
     if (!s.green) return { next: 'its checks go green at its head', owned: true };
     return { next: 'undraft it', owned: true, act: 'undraft' };
   }
-  return s.green ? { next: 'a person merges it', owned: true } : { next: 'its checks go green at its head', owned: true };
+  return s.green ? mergeStep(s) : { next: 'its checks go green at its head', owned: true };
+}
+
+// Out of draft and green: who merges it. Under "Promotion merge" yes the driver does, on a standing yes
+// where it goes into the default branch and that deploys nothing, else only at the head and into the
+// target the person approved; any other approval is the person's to give.
+function mergeStep(s) {
+  if (!s.merge) return { next: 'a person merges it', owned: true };
+  const head = s.pr.head ?? null, target = s.pr.base ?? null;
+  if (s.prodOff && target && target === s.source && head) return { next: 'the merge driver merges it', owned: true, act: 'merge', by: 'standing' };
+  if (approvalCovers(s.approval, s.promotion.pr, head, target)) return { next: 'the merge driver merges it at the head you approved', owned: true, act: 'merge', by: 'approval' };
+  return { next: 'a person approves merging it at its head', owned: true, gate: 'prod' };
 }
 
 // An epic PR, which the pass opens, reviews and undrafts, and the driver merges as it merges a child.
@@ -128,14 +178,26 @@ function epicStep(s) {
 
 // The queue's owner record once it is one needs-you item: under "Promotion owner" on, for the open PR
 // it was written for, on a step the owner's to take, unmoved for OWNER_STALE_H hours. -> the record
-// with `hours` it has stood, or null.
+// with `hours` it has stood, or null. A step waiting on the person's approval is prodGateOf's item from
+// the start, so it is never a second one here.
 export function staleOwner(q, now = Date.now()) {
   const p = q?.promotion, o = p?.owner;
-  if (!o || o.pr == null || o.pr !== p.pr || promotionFinished(p) || o.mode !== 'on' || !o.owned) return null;
+  if (!o || o.pr == null || o.pr !== p.pr || promotionFinished(p) || o.mode !== 'on' || !o.owned || o.gate === 'prod') return null;
   const since = Date.parse(o.since);
   if (!(now - since >= OWNER_STALE_H * HOUR)) return null;
   return { ...o, hours: Math.floor((now - since) / HOUR) };
 }
+// The queue's owner record once it waits on the person's approval of the merge (`gate: 'prod'`), under
+// "Promotion owner" on, for the open PR it was written for. -> { pr, head, target, since, voided }, where
+// `voided` is an approval of this PR the driver found void (its head or target moved), or null.
+export function prodGateOf(q) {
+  const p = q?.promotion, o = p?.owner;
+  if (!o || o.pr == null || o.pr !== p.pr || promotionFinished(p) || o.mode !== 'on' || o.gate !== 'prod') return null;
+  const a = q.promotion_approval;
+  const voided = a && a.void && String(a.pr) === String(o.pr) ? a : null;
+  return { pr: o.pr, head: o.head ?? null, target: o.target ?? null, since: o.since, voided };
+}
+
 // Who the owner is, in words.
 export const ownerWords = (owner) => (owner === 'driver' ? 'the merge driver' : owner === 'pass' ? 'the pass' : owner);
 
@@ -237,9 +299,9 @@ async function drive(out = console.log) {
   if (promotionFinished(p)) return clear(`#${p.pr} merged`);
   const repo = process.env.DESK_GH_REPO;
   const root = process.env.DESK_REPO_ROOT || process.cwd();
-  const v = sh('gh', ['pr', 'view', String(p.pr), '--repo', repo, '--json', 'state,isDraft,headRefOid,statusCheckRollup']);
+  const v = sh('gh', ['pr', 'view', String(p.pr), '--repo', repo, '--json', 'state,isDraft,headRefOid,baseRefName,statusCheckRollup']);
   let view = null, pr = null;
-  try { view = JSON.parse(v.out); pr = { state: view.state, isDraft: view.isDraft === true, head: view.headRefOid ?? null }; } catch { /* unread */ }
+  try { view = JSON.parse(v.out); pr = { state: view.state, isDraft: view.isDraft === true, head: view.headRefOid ?? null, base: view.baseRefName ?? null }; } catch { /* unread */ }
   if (!pr) { out(`#${p.pr} promotion PR: could not be read for its owner record — tried again next loop`); return 0; }
   if (pr.state !== 'OPEN') return clear(`#${p.pr} is ${String(pr.state).toLowerCase()}`);
   const feature = q.feature === true;
@@ -259,11 +321,22 @@ async function drive(out = console.log) {
     capH: lagCapHours(E.configValue(LAG_CAP_ROW)),
     baseFix: !!(bf?.running || bf?.start),
     gateBusy: q.gate?.state === 'running',
+    merge: mergeOn(E.configValue(MERGE_ROW)),
+    prodOff: prodOff(E.configValue(PROD_ROW)),
+    approval: q.promotion_approval ?? null,
   };
   const d = decideOwner(s);
   if (!d) return 0;
   const r = d.record;
   const setOwner = (rec) => ownerWrite(rec.pr, JSON.stringify(rec));
+  // An approval whose PR has moved head or target is void, whatever the mode: it never merges, and the
+  // person is asked again at the new head.
+  if (d.voids) {
+    const a = s.approval;
+    const w = setBatch('--if-promotion-pr', String(r.pr), `promotion_approval=${JSON.stringify({ ...a, void: true, void_head: pr.head, void_target: pr.base, void_at: new Date(now).toISOString() })}`);
+    out(w.ok ? `#${r.pr} promotion PR: the approval at ${String(a.head).slice(0, 9)} into ${a.target} is void: the PR is now at ${String(pr.head).slice(0, 9)} into ${pr.base}, so it is not merged on it`
+      : `#${r.pr} promotion PR: the approval at ${String(a.head).slice(0, 9)} no longer matches its head or target, and could not be marked void (${firstLine(w.out)}) — it is not merged on it, and is tried again next loop`);
+  }
   if (d.changed) {
     const w = setOwner(r);
     out(w.ok ? `#${r.pr} promotion PR: owner ${r.owner}, next: ${r.next}${mode === 'shadow' ? ' (shadow)' : ''}`
@@ -271,7 +344,15 @@ async function drive(out = console.log) {
   }
   if (d.stale) out(staleLine(r, base, source));
   if (!d.act) return 0;
-  if (mode === 'shadow') { out(`#${r.pr} promotion PR (shadow): would ${d.act === 'sync' ? `sync ${base} with ${source}, ${s.lag.behind} commit(s) and over ${Math.floor(s.lag.hours)} hours behind (cap ${s.capH})` : 'undraft it, green with the base gate passed at its head'}`); return 0; }
+  const grant = d.by === 'approval' ? `on your approval of ${String(pr.head).slice(0, 9)} into ${pr.base}` : `on §3b Promotion merge yes, with §4 Main deploys production no`;
+  if (mode === 'shadow') { out(`#${r.pr} promotion PR (shadow): would ${d.act === 'sync' ? `sync ${base} with ${source}, ${s.lag.behind} commit(s) and over ${Math.floor(s.lag.hours)} hours behind (cap ${s.capH})` : d.act === 'merge' ? `merge it into ${pr.base} pinned to ${String(pr.head).slice(0, 9)}, ${grant}` : 'undraft it, green with the base gate passed at its head'}`); return 0; }
+  if (d.act === 'merge') {
+    // Pinned to the head read and judged here: a push since is refused by GitHub, never merged unchecked.
+    const m = sh('gh', ['pr', 'merge', String(r.pr), '--repo', repo, '--merge', '--match-head-commit', pr.head]);
+    out(m.ok ? `#${r.pr} promotion PR: green, merged into ${pr.base} pinned to ${String(pr.head).slice(0, 9)}, ${grant}`
+      : `#${r.pr} promotion PR: green, but the merge into ${pr.base} at ${String(pr.head).slice(0, 9)} was refused (${firstLine(m.out)}) — read again next loop`);
+    return 0;
+  }
   if (d.act === 'undraft') {
     const u = readyPromotion(r.pr, repo, { what: `undrafted the promotion PR #${r.pr}, green with the base gate passed at its head` });
     if (!u.ready) { out(`#${r.pr} promotion PR: green with the base gate passed at its head, not out of draft: ${u.note}`); return 0; }
@@ -329,9 +410,41 @@ async function syncStep({ state, root, base, source, repo, r, lag, capH, out, se
   return 0;
 }
 
+// The person's approval of the batch's promotion PR <pr>, recorded from the PR's live head and target
+// (never from what an item showed earlier), so it can only ever merge the commit and target the PR has
+// now. -> an exit code; prints what was recorded, or why not.
+export function approve(prArg, { out = console.log, err = console.error } = {}) {
+  if (!/^\d+$/.test(String(prArg ?? ''))) { err('usage: promotion-owner.mjs approve <pr>'); return 2; }
+  const pr = Number(prArg);
+  let q;
+  try { q = JSON.parse(readFileSync(E.queueFile(), 'utf8')); } catch (e) { err(`the batch's queue could not be read (${lastLine(e)}), so nothing was recorded`); return 1; }
+  const p = q.promotion;
+  const batch = E.batchName();
+  if (p?.pr == null || String(p.pr) !== String(pr)) {
+    err(`PR #${pr} is not the open promotion PR of ${batch ? `batch ${batch}` : 'the standing batch'} (${p?.pr != null ? `that is #${p.pr}` : 'it records none'}), so nothing was recorded${batch ? '' : ': set DESK_BATCH to the batch whose promotion it is'}`);
+    return 1;
+  }
+  if (promotionFinished(p)) { err(`PR #${pr} has already merged, so nothing was recorded`); return 1; }
+  const repo = E.ghRepo();
+  const v = sh('gh', ['pr', 'view', String(pr), '--repo', repo, '--json', 'state,headRefOid,baseRefName']);
+  let view = null;
+  try { view = JSON.parse(v.out); } catch { /* unread */ }
+  if (!view?.headRefOid || !view?.baseRefName) { err(`PR #${pr} could not be read (${firstLine(v.out)}), so nothing was recorded`); return 1; }
+  if (view.state !== 'OPEN') { err(`PR #${pr} is ${String(view.state).toLowerCase()}, so nothing was recorded`); return 1; }
+  const rec = { pr, head: view.headRefOid, target: view.baseRefName, by: E.configValue('github-handle') || process.env.USER || 'person', at: new Date().toISOString() };
+  const w = sh('node', [join(E.runBin(), 'queue.mjs'), 'set-batch', '--if-promotion-pr', String(pr), `promotion_approval=${JSON.stringify(rec)}`], { env: process.env });
+  if (!w.ok) { err(`the approval could not be recorded (${firstLine(w.out)})`); return 1; }
+  const on = mergeOn(E.configValue(MERGE_ROW));
+  out(`recorded your approval of promotion PR #${pr} at ${rec.head.slice(0, 12)} into ${rec.target}: ${on
+    ? 'the merge driver merges it once green, pinned to that head, and only while its head and target still match; a push or a new target voids it'
+    : `but §3b Promotion merge is not yes, so the merge driver does not merge it: merge it yourself (gh pr merge ${pr} --repo ${repo} --merge --match-head-commit ${rec.head})`}`);
+  return 0;
+}
+
 const isMain = () => { try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } };
 if (isMain()) {
-  const [cmd] = process.argv.slice(2);
-  if (cmd !== 'drive') { console.error('usage: promotion-owner.mjs drive'); process.exit(2); }
+  const [cmd, arg] = process.argv.slice(2);
+  if (cmd === 'approve') process.exit(approve(arg));
+  if (cmd !== 'drive') { console.error('usage: promotion-owner.mjs drive | approve <pr>'); process.exit(2); }
   process.exit(await drive());
 }
