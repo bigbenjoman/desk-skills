@@ -2184,12 +2184,8 @@ EOF_RESOLVE
   if [ -z "$EPIC_KEY" ] && [ "$want" != "$(printf '%s' "$g" | jq -r '.defaultBranch // empty')" ]; then
     base_unit "$n" "$want" || return 1
   fi
-  # GitHub pins a merge to its head, never to its target: the promotion or epic PR's target and head are
-  # read once more right before it, so a retarget since the gate read is not merged into.
   local mmethod="$MERGE_METHOD" live
   if [ -n "$PROMO_KIND" ]; then
-    live=$(gh pr view "$n" --repo "$REPO" --json baseRefName,headRefOid 2>/dev/null | jq -r '"\(.baseRefName) \(.headRefOid)"' 2>/dev/null)
-    if [ "$live" != "$want $sha" ]; then unit_done 0; log "#$n NOT merged: it is now ${live:-unread}, not $want at ${sha:0:9} as evaluated — read again next loop"; return 1; fi
     # A promotion PR carries its base's history, so it lands as a merge commit, never squashed.
     [ "$PROMO_KIND" = promotion ] && mmethod=merge
     [ -n "$PROMO_GRANT" ] && [ "$PROMO_GRANT" != "as before" ] && log "#$n $PROMO_KIND PR at ${sha:0:9} into $want: merging $PROMO_GRANT"
@@ -2216,6 +2212,17 @@ EOF_RESOLVE
     lease_free "$n"; unit_done 0; rm -f "$SD/green-$n"
     log "#$n $outside — not merged by this driver"
     return 1
+  fi
+  # GitHub pins a merge to its head, never to its target: the promotion or epic PR's target and head are
+  # read once more right before it, after every wait above, so a retarget since the gate read is not
+  # merged into.
+  if [ -n "$PROMO_KIND" ]; then
+    live=$(gh pr view "$n" --repo "$REPO" --json baseRefName,headRefOid 2>/dev/null | jq -r '"\(.baseRefName) \(.headRefOid)"' 2>/dev/null)
+    if [ "$live" != "$want $sha" ]; then
+      node "$DESK_RUN_BIN/merge-log.mjs" record "$n" "$sha" --by "$MERGER" --event failed ${key:+--ticket "$key"} --why "now ${live:-unread}, not $want at $sha" --repo "$REPO" >/dev/null 2>&1
+      lease_free "$n"; unit_done 0
+      log "#$n NOT merged: it is now ${live:-unread}, not $want at ${sha:0:9} as evaluated — read again next loop"; return 1
+    fi
   fi
   out=$(${mcall[@]+"${mcall[@]}"} gh pr merge "$n" --repo "$REPO" "--$mmethod" --match-head-commit "$sha" 2>&1); mrc=$?
   if [ -n "$MLEASE_ENFORCED" ] && { [ "$mrc" -eq 124 ] || [ "$mrc" -eq 137 ]; }; then

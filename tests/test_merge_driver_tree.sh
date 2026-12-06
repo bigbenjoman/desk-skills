@@ -230,8 +230,9 @@ po_ready(){
   : > "$T/merges.log"; rm -f "$SD"/green-* "$SD/promotion-owner-at"; q init promotion-merge
   q set-batch base=feat/TC feature=true 'promotion={"pr":701}' "gate={\"state\":\"passed\",\"sha\":\"$SHAFT\"}"
   q add T-71 Story A; q set T-71 branch=fix/T-71 state=done result.pr=710 merged_at=2026-11-06T10:00:00Z
+  # mergedAt: the time the fake gh gives once it is merged (read only after a merge).
   jq -n --arg s "$SHAFT" --arg pl "$T/vp-701.json" \
-    '{ "701": { head: "feat/TC", base: "main", sha: $s, state: "open", draft: false, title: "Feature: promote feat/TC to main", payload: $pl, checks: [["test", "SUCCESS"]] } }' > "$T/prs.json"
+    '{ "701": { head: "feat/TC", base: "main", sha: $s, state: "open", draft: false, title: "Feature: promote feat/TC to main", payload: $pl, checks: [["test", "SUCCESS"]], mergedAt: "2026-12-06T09:00:00Z" } }' > "$T/prs.json"
 }
 promoloop(){ RV_TICKETS="T-71"; RV_CONFIG="$T/config-po.md"; MERGE_DRIVER_PROMOTION_SECS=0 rvloop; RV_CONFIG=""; }
 merged_at(){ grep "^$1 " "$T/merges.log" | cut -d' ' -f3; }
@@ -248,7 +249,7 @@ po_merge yes no; po_ready; promo2
 check "DS-1152 AC1: Promotion merge yes, main deploys prod no: merged on the merge path, pinned to its head" \
   '[ "$(merged)" = 701 ] && [ "$(merged_at 701)" = "$SHAFT" ] && echo "$out" | grep -q "#701 promotion PR at ${SHAFT:0:9} into main: merging on §3b Promotion merge yes, with §4 Main deploys production no" && echo "$out" | grep -q "#701 gate GREEN at ${SHAFT:0:9}"'
 check "DS-1152 AC1: as a merge commit, never squashed" 'grep -q "^pr merge 701 --repo acme/widgets --merge --match-head-commit $SHAFT" "$T/gh.log"'
-check "DS-1152 AC1: its merge is recorded on the queue's promotion" '[ "$(jq -r ".promotion.merged_at // empty" "$DESK_QUEUE")" != "" ]'
+check "DS-1152 AC1: its merge is recorded on the queue's promotion" '[ "$(jq -r ".promotion.merged_at // empty" "$DESK_QUEUE")" = 2026-12-06T09:00:00Z ] && echo "$out" | grep -q "#701 epic PR merged: recorded on the queue"'
 po_merge yes no; po_ready; q set T-71 'promotion_hold=infra — infra/**'; promo2
 check "DS-1152 C3: a promotion whose children carried §4 Merge holds is left to a person, on the row too" \
   '[ -z "$(merged)" ] && [ "$(jq -r .promotion.owner.next "$DESK_QUEUE")" = "a person merges it: its children carried §4 Merge holds into feat/TC" ]'
