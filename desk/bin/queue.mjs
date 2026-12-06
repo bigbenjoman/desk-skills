@@ -23,7 +23,7 @@ import { LIVE_MS, beatFile, parseNext } from './borrow.mjs';
 import { markRearmed } from './loop-tick.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { queueFile, stateDir, wakeMergeDriver, skillsDir, concurrencyLimits, SAFE_ID, BRANCH_NAME, PRODUCTION_BRANCH, configValue, configValues, repoRoot, rotateRound, sessionDefaultMode, DONTASK_WARNING,
-  ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, classPerm, classKey, standingAnswer, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf, deskHome } from './desk-env.mjs';
+  ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf, deskHome } from './desk-env.mjs';
 import { placement, featureRole, runsText, handOver } from './cloud-worker.mjs';
 import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './dir-lock.mjs';
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
@@ -51,8 +51,9 @@ import { belongsElsewhere, useTicketBatch, listBatches, finished, otherRunningBa
 import { assignPin } from './levers-auto.mjs';
 import { leverOnFor } from './lever-pin.mjs';
 import { QUEUE_COMMANDS, unknownQueueCommand } from './queue-commands.mjs';
-import { tapWaiting, shownOf, logTaken } from './standing.mjs';
+import { tapWaiting, shownOf } from './standing.mjs';
 import { coveredPark } from './covered.mjs';
+import { readyPromotion } from './promotion-owner.mjs';
 
 crashShowsPerson((e) => console.error(`queue: ${e?.message ?? e}`));
 
@@ -1506,6 +1507,9 @@ switch (cmd) {
     if (dateHeld(t)) t.held_label = null;
     const all = [...new Set([...blockersOf(t), ...preds])];
     t.held_by = all.join('|');
+    // A hold named here is the person's, not a shared file's: a parked holder's file-claim release
+    // (pass/parks.mjs decideClaimRelease) lifts only the overlap_held ones.
+    if (t.overlap_held) t.overlap_held = String(t.overlap_held).split('|').filter((k) => k && !preds.includes(k)).join('|') || null;
     t.state = 'parked';
     if (!keeps) t.park = heldPark(all);
     t.updated_at = new Date().toISOString();
@@ -1797,19 +1801,13 @@ switch (cmd) {
     const repo = ghRepo();
     const lines = [`${key} approved: the spine is done`];
     let needsPerson = false;
-    if (classPerm('undraft') === 'yes') {
-      try {
-        execFileSync('gh', ['pr', 'ready', String(pr), '--repo', repo], { stdio: ['ignore', 'pipe', 'pipe'] });
-        wakeMergeDriver(stateDir());
-        try { logTaken(stateDir(), 'undraft', standingAnswer('undraft'), { what: `undrafted spine ${key}'s PR #${pr}`, ticket: key, pr }); } catch { /* the log never undoes the undraft */ }
-        lines.push(`PR #${pr} is ready for review`);
-      } catch (e) {
-        needsPerson = true;
-        lines.push(`PR #${pr} could not leave draft (${String(e.stderr ?? e.message).trim().split('\n').pop()}): gh pr ready ${pr} --repo ${repo}`);
-      }
+    const undraft = readyPromotion(pr, repo, { what: `undrafted spine ${key}'s PR #${pr}`, ticket: key });
+    if (undraft.ready) {
+      wakeMergeDriver(stateDir());
+      lines.push(`PR #${pr} is ready for review`);
     } else {
       needsPerson = true;
-      lines.push(`config §3 ${classKey('undraft')} is "${classPerm('undraft')}": undraft PR #${pr} yourself (gh pr ready ${pr} --repo ${repo})`);
+      lines.push(undraft.note);
     }
     const merger = spineMerger(q);
     if (merger.driver) {
@@ -1842,7 +1840,18 @@ switch (cmd) {
     break;
   }
 
+  // --if-promotion-pr <n|none>: written only while the batch has a promotion record whose PR, read under
+  // the lock, is <n> (`none`: no PR number). The merge driver's owner writes pass the PR it read, so one
+  // landing after the promotion was reset or replaced never recreates a record the pass would not open over.
   case 'set-batch': {
+    const ifAt = args.indexOf('--if-promotion-pr');
+    if (ifAt >= 0) {
+      const want = String(args[ifAt + 1] ?? '');
+      const p = q.promotion;
+      const now = p && typeof p === 'object' ? String(p.pr ?? 'none') : null;
+      if (now !== want) throw new Error(`the batch's promotion is ${now == null ? 'not recorded' : `PR ${now}`} now, not ${want}, so it is not written (--if-promotion-pr ${want}): ${args.filter((_, i) => i !== ifAt && i !== ifAt + 1).join(' ')}`);
+      args.splice(ifAt, 2);
+    }
     applySetBatch(q, args, setBase);
     save(q);
     console.log(`batch: ${args.join(' ')}`);

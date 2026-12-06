@@ -20,9 +20,10 @@
 // and with-lock.sh's install clear the rest. --keep-worker also leaves out, on Bedrock, the AWS
 // credentials the worker process signs in with: spawn-worker.sh clears the rest, and a worker's test
 // run or install clears those too (with-lock.sh).
-import { readFileSync, writeFileSync, statSync, lstatSync, unlinkSync, realpathSync } from 'node:fs';
+import { readFileSync, statSync, lstatSync, realpathSync } from 'node:fs';
 import { dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeTextAtomic } from './dir-lock.mjs';
 
 // A name that is a key whatever its value, even one shaped like a public value (PUBLIC_VALUE).
 const STRONG_NAME = /(_PASS|_PASSWD|_PWD|_CREDENTIALS?)$|(^|_)SECRET|PASSWORD|PASSPHRASE/i;
@@ -116,13 +117,19 @@ function tails(w) {
 // A generated key's shape: 16 characters or more, with a digit or capital past the first `skip`,
 // or 24 or more of any kind.
 function keyShaped(w, skip = 4) { return w.length >= 24 || (w.length >= 16 && /[0-9A-Z]/.test(w.slice(skip))); }
+// An `sk-` body of short lower-case words or numbers joined by hyphens, a sentence's `?` or `!` after
+// it allowed, is a test fixture in free text, not a key: a provider's generated `sk-` body has a capital,
+// a part longer than 12, or a UUID (`sk-lf-<uuid>`), which stays a key.
+const SK_FIXTURE = /^[a-z0-9]{1,12}(-[a-z0-9]{1,12})*[?!]*$/;
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
+const skFixture = (b) => SK_FIXTURE.test(b) && !UUID.test(b);
 // `|` separates words too, so a regex alternation of prefixes (`sk-x|xoxb-`) is not one long word.
 function words(text) { return text.split(/[\s,;"'`()<>[\]{}|]+/).flatMap(tails); }
 // A word that starts with a key prefix and is shaped like a generated key up to the first `.`, `:`, `/`
 // or `@` past its prefix, where a host or URL goes on (`sk-learn-inference.default.svc`, `SG.…@smtp…`):
 // no listed key holds one past its prefix but SendGrid's, whose first part alone is a key's length.
 // Strict (free text) measures only what follows the prefix: a provider's own body (KEY_BODY), else a
-// key's shape. -> the key's prefix, or null.
+// key's shape, never an `sk-` fixture (skFixture). -> the key's prefix, or null.
 function keyWord(w, strict = false) {
   const whole = WHOLE_VALUE.find(([r]) => r.test(w));
   if (whole) return whole[1];
@@ -131,7 +138,10 @@ function keyWord(w, strict = false) {
   const rest = w.slice(p[0].length);
   if (strict && KEY_BODY.has(p[0])) return KEY_BODY.get(p[0]).test(rest) ? p[0] : null;
   const cut = rest.search(/[.:/@]/);
-  if (strict) return keyShaped(cut < 0 ? rest : rest.slice(0, cut), 0) ? p[0] : null;
+  if (strict) {
+    const b = cut < 0 ? rest : rest.slice(0, cut);
+    return keyShaped(b, 0) && !(p[0] === 'sk-' && skFixture(b)) ? p[0] : null;
+  }
   return keyShaped(cut < 0 ? w : w.slice(0, p[0].length + cut)) ? p[0] : null;
 }
 const holdsKey = (text) => SECRET_ANYWHERE.test(text)
@@ -288,12 +298,16 @@ function cli([cmd, ...args]) {
       console.error(`env-secrets.mjs: ${dest} resolves outside ${here}; not writing it`);
       return 4;
     }
-    const { text, removed } = stripEnvText(readFileSync(src, 'utf8'));
+    const before = readFileSync(src, 'utf8');
+    const { text, removed } = stripEnvText(before);
     const mode = statSync(src).mode & 0o777;
-    // A link, symbolic or hard, is replaced, not written through: a hard link shares the original's contents.
     const was = lstatSync(dest, { throwIfNoEntry: false });
-    if (was && (was.isSymbolicLink() || was.nlink > 1)) unlinkSync(dest);
-    writeFileSync(dest, text, { mode });
+    // A file stripped where it is with nothing to take out is left untouched, so a command reading it
+    // meanwhile (a base worktree's gate) never sees it part-written.
+    if (was?.isFile() && was.nlink === 1 && resolve(src) === resolve(dest) && text === before) return 0;
+    // Written beside it and moved over it, so it is never seen part-written either. A link, symbolic or
+    // hard, is replaced so, not written through: a hard link shares the original's contents.
+    writeTextAtomic(dest, text, { mode });
     for (const n of removed) console.log(n);
     return 0;
   }

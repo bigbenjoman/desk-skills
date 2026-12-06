@@ -702,6 +702,47 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
   t('local gate: a value row given two values is refused', `${v.code} ${/takes one value, not 2/.test(v.err ?? '')}`, '4 true');
 }
 
+// DS-1381: a row whose whole table the config lacks brings the template's subsection with it, the
+// table's other rows left out, before the next template heading the config has.
+{
+  const realEnv = (c) => driftEnv({ DESK_CONFIG: c, DESK_CONFIG_TEMPLATE: join(ROOT, 'desk-config.md') });
+  const tplText = readFileSync(join(ROOT, 'desk-config.md'), 'utf8');
+  const cut = (text, heading) => { const ls = text.split('\n'); const s = ls.indexOf(heading); const e = ls.findIndex((l, i) => i > s && /^##/.test(l)); return [...ls.slice(0, s), ...ls.slice(e)].join('\n'); };
+  const between = (text, from, to) => { const ls = text.split('\n'); return ls.slice(ls.indexOf(from), ls.indexOf(to)).join('\n'); };
+  const c = join(T, 'standing.md');
+  const run = (...args) => { try { return { code: 0, out: execFileSync('node', [BIN, 'add-row', ...args], { encoding: 'utf8', env: realEnv(c), stdio: 'pipe' }).trim() }; } catch (e) { return { code: e.status, err: String(e.stderr).trim() }; } };
+  const driftOut = () => { try { return execFileSync('node', [BIN, 'drift'], { encoding: 'utf8', env: realEnv(c), stdio: 'pipe' }); } catch (e) { return String(e.stdout); } };
+  const heads = () => readFileSync(c, 'utf8').split('\n').filter((l) => l === '### Standing answers').length;
+  const at = (key) => readFileSync(c, 'utf8').split('\n').findIndex((l) => l.startsWith(`| \`${key}\` |`));
+  // The template's subsection with only standing-merge left in its table, set to yes (x).
+  const want = between(tplText, '### Standing answers', '### Local and shared state').split('\n')
+    .filter((l) => !/^\| `standing-/.test(l) || l.startsWith('| `standing-merge` |'))
+    .map((l) => (l.startsWith('| `standing-merge` |') ? l.replace(/`TODO` \|$/, '`yes` (x) |') : l)).join('\n');
+  t('DS-1381 the fixture template has a Standing answers table with a TODO standing-merge', want.includes('| `ask` | `yes` (x) |'), true);
+  writeFileSync(c, cut(tplText, '### Standing answers'));
+  t('DS-1381 the fixture config has no Standing answers heading', heads(), 0);
+  const w = run('3', 'standing-merge', 'yes', '--note', 'x');
+  t('DS-1381 AC1 add-row exits 0 and prints ADDED', `${w.code} ${(w.out ?? w.err).split('\n')[0].startsWith('ADDED §3 standing-merge: ')}`, '0 true');
+  t('DS-1381 AC1 the config holds the template\'s heading, intro, header and trailing prose with that one row, before Local and shared state',
+    between(readFileSync(c, 'utf8'), '### Standing answers', '### Local and shared state'), want);
+  t('DS-1381 AC1 desk-env perm reads it back', execFileSync('node', [BIN, 'perm', 'standing-merge'], { encoding: 'utf8', env: realEnv(c) }).trim(), 'yes');
+  const d = driftOut();
+  t('DS-1381 AC3 drift names no line for standing-merge', d.includes('standing-merge'), false);
+  t('DS-1381 AC3 drift still names each standing row not yet added', ['undraft', 'base-push', 'ci-rerun', 'upload', 'prod-deploy', 'prod-migration'].every((k) => d.includes(`MISSING  §3 standing-${k}:`)), true);
+  const u = run('3', 'standing-undraft', 'yes');
+  t('DS-1381 AC2 the next row goes in the same table, after standing-merge', `${u.code} ${at('standing-undraft') - at('standing-merge')}`, '0 1');
+  t('DS-1381 AC2 the config still has exactly one Standing answers heading', heads(), 1);
+  const rest = [['base-push', 'yes'], ['ci-rerun', 'yes'], ['upload', 'yes'], ['prod-deploy', 'ask'], ['prod-migration', 'ask']].map(([k, v]) => run('3', `standing-${k}`, v).code);
+  t('DS-1381 with all seven standing rows answered, drift prints no drift', `${rest.join(' ')} ${heads()} ${driftOut().trim()}`, '0 0 0 0 0 1 no drift');
+  // AC4: with the template's next heading missing too, it goes before the one after that, not at the end.
+  writeFileSync(c, cut(cut(tplText, '### Standing answers'), '### Local and shared state'));
+  const n = run('3', 'standing-merge', 'yes', '--note', 'x');
+  t('DS-1381 AC4 with no Local and shared state heading it goes before Not configurable', `${n.code} ${between(readFileSync(c, 'utf8'), '### Standing answers', '### Not configurable')}`, `0 ${want}`);
+  writeFileSync(c, readFileSync(c, 'utf8').replace(/### Standing answers[^]*?(?=### Not configurable)/, '### Standing answers\n\n'));
+  const e = run('3', 'standing-undraft', 'yes');
+  t('DS-1381 a config with the heading but no row of its table is refused, never given a second heading', `${e.code} ${heads()}`, '4 1');
+}
+
 // DS-568 AC4: a config with no §4 Person-step labels row is named MISSING against the real template, so
 // /desk-setup asks for it (its step 1 says to, writing none when given none), and none reads as no labels.
 {
@@ -981,10 +1022,13 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'merge-extra-checks|4|Merge extra checks', // DS-1188
     'base-checks|4|Base checks', // DS-1184
     'revert-first|3b|Revert first on a red post-merge lane', // DS-1187
+    'promotion-owner|3b|Promotion owner', // DS-1151
+    'promotion-lag-cap|3b|Promotion lag cap (hours)', // DS-1151
     'done-when|4|Done when', // DS-1166
     'handoff-requeue|3b|Requeue an unstarted handoff', // DS-1185
     'stall-sentinel|3b|Stall sentinel', // DS-1182
     'stall-hours|3b|Stall hours', // DS-1182
+    "file-claim-release-hours|3b|Release a parked ticket's file claims after (hours)", // DS-1161
     'test-run-deadline|4|Test run deadline (minutes)', // DS-1173
     'shadow-review|3b|Shadow review of cloud PRs', // issue-1981
     'batch-priority|3b|Batch priority', // #1938

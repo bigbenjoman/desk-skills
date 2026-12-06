@@ -3,7 +3,8 @@
 // questions and the decisions taken since the last digest, and one push notification naming the
 // counts. Every repo's pass calls checkin(); a machine-wide lock and the last digest's slot make the
 // first pass past a slot the only one to build it, and a slot no pass saw is covered by the next one.
-// Only a park reading `PRODUCTION BROKEN: …` is pushed between check-ins (urgentParks), but for an ask
+// Only a park reading `PRODUCTION BROKEN: …` or an expedited ticket's park is pushed between check-ins
+// (urgentParks), and an expedited ticket intake hands on (supervisor.mjs), but for an ask
 // its question-handling arm pushes as it is handed on (question-arms.mjs); the page still lists that
 // one, but it is not fresh, so it sets off no second push.
 //
@@ -124,6 +125,7 @@ import {
 import {
   pushedAsks,
   raisedOf,
+  urgentPark,
 } from './question-arms.mjs';
 import {
   attachArchive,
@@ -783,10 +785,11 @@ function presentAsks({ list, groups, fresh, pushed, page, push, now }) {
   });
 }
 
-// Pushed at once, outside the check-in times: each parked ticket whose question reads production broken.
+// Pushed at once, outside the check-in times: each urgent park (question-arms.mjs urgentPark), an
+// expedited one marked so.
 export const urgentParks = (parked, slug) => parked
-  .filter((p) => PRODUCTION_BROKEN.test(p.question ?? ''))
-  .map((p) => ({ key: `urgent:${slug}:${p.key}`, text: `${p.key}: ${p.question}` }));
+  .filter(urgentPark)
+  .map((p) => ({ key: `urgent:${slug}:${p.key}`, text: `${p.key}${p.expedited ? ' (expedited)' : ''}: ${p.question}` }));
 
 // Marks a line of the latest page: the question or decision named by `match`, with `note`, after `trim`
 // takes off what no longer applies.
