@@ -1326,8 +1326,14 @@ const rowDefault = (id) => ROWS.find((e) => e.id === id).default;
 // The §3b spend guards, each read by parseBudget (config-schema.mjs).
 export const workerBudget = () => parseBudget(resolve({ env: 'AUTOPILOT_BUDGET_USD', id: 'worker-budget', fallback: rowDefault('worker-budget') }), 'the per-worker budget');
 export const BATCH_BUDGET_LABEL = 'the batch budget';
-export const batchBudgetRaw = () => resolve({ env: 'AUTOPILOT_BATCH_BUDGET_USD', id: 'batch-budget', fallback: rowDefault('batch-budget') });
+// $AUTOPILOT_BATCH_BUDGET_USD, else config §3b (`slug`'s repo's where given, else this repo's), else the default.
+export const batchBudgetRaw = (slug = null) => (slug == null
+  ? resolve({ env: 'AUTOPILOT_BATCH_BUDGET_USD', id: 'batch-budget', fallback: rowDefault('batch-budget') })
+  : resolve({ env: 'AUTOPILOT_BATCH_BUDGET_USD', fallback: () => repoConfigValue(slug, 'batch-budget') ?? rowDefault('batch-budget') }));
 export const batchBudget = () => parseBudget(batchBudgetRaw(), BATCH_BUDGET_LABEL);
+// The budget a batch runs under, as the pass weighs it: {raw, label}, its queue's `budget_usd`, else `raw()`.
+export const batchBudgetOf = (queue, raw = batchBudgetRaw) => (queue?.budget_usd != null
+  ? { raw: queue.budget_usd, label: "the queue's budget_usd" } : { raw: raw(), label: BATCH_BUDGET_LABEL });
 
 // §3b Worker models, Worker location and Phase 0 levers, each read by its grammar in config-schema.mjs.
 export const workerModels = () => parseWorkerModels(resolve({ id: 'worker-models', fallback: rowDefault('worker-models') }));

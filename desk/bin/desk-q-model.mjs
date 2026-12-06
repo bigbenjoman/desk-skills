@@ -2611,8 +2611,8 @@ function costsParts(repos, { now = Date.now(), costs = readCosts(costsPath()), c
 // The desk app's Bills tab (screen-spec §11.2): the figures Costs above shows, from the same reading,
 // as words. `header` is Costs' charged line, `rows` its table with each row's tag as `note` (`stale`
 // where it is a figure not read today), and `stale` one sentence per supplier with figures not read
-// today, oldest first: "hasn't answered" only where a reading failed since its last good one, and "up
-// to" where its figures' ages differ. `state` is `ok`, or `none` / `unread` with `text` saying why
+// today, oldest first: "hasn't answered" only where a reading failed since its last good one, with
+// that failure's time, and "up to" where its figures' ages differ. `state` is `ok`, or `none` / `unread` with `text` saying why
 // there is no figure.
 export function billsJson({ now = Date.now(), costs = readCosts(costsPath()), cache = readCache() } = {}) {
   const m = chargeModel({ costs, cache });
@@ -2631,11 +2631,13 @@ export function billsJson({ now = Date.now(), costs = readCosts(costsPath()), ca
     const oldest = rs.reduce((a, r) => (r.days > a.days ? r : a));
     const { days } = oldest;
     const n = rs.length;
-    const failed = rs.some((r) => r.failedAt != null && r.failedAt > r.at);
+    const fails = rs.filter((r) => r.failedAt != null && r.failedAt > r.at).map((r) => r.failedAt);
     const label = SUPPLIER_LABEL[oldest.supplier];
-    const since = failed ? `${label} hasn't answered since ${dayMonth(oldest.at)}` : `${label} was last read on ${dayMonth(oldest.at)}`;
+    const since = fails.length ? `${label} hasn't answered since ${dayMonth(oldest.at)}` : `${label} was last read on ${dayMonth(oldest.at)}`;
     const age = `${rs.every((r) => r.days === days) ? '' : 'up to '}${days} day${days === 1 ? '' : 's'} old`;
-    return { supplier: oldest.supplier, figures: n, days, text: `${since}, so ${n} figure${n === 1 ? ' is' : 's are'} ${age}.` };
+    // `tried_at`: the last reading that failed, which the Bills tab's stale alert shows as its last try.
+    return { supplier: oldest.supplier, figures: n, days, text: `${since}, so ${n} figure${n === 1 ? ' is' : 's are'} ${age}.`,
+      tried_at: fails.length ? new Date(Math.max(...fails.map((v) => new Date(v).getTime()))).toISOString() : null };
   }).sort((a, b) => b.days - a.days);
   return { state: 'ok', header, total: c.total, period: c.period, month, suppliers: c.suppliers.map((s) => ({ supplier: s.supplier, label: SUPPLIER_LABEL[s.supplier], total: s.total })),
     rows, total_note: staleBills(c, now) ? `includes ${staleBills(c, now)}` : null, stale };

@@ -80,8 +80,12 @@
 // checkout and cached for 30 s, its HTML sanitised here; or why it can't be (no Jira site, a refused token).
 // GET …/<KEY>/cost is its rounds in the token log (token-log.mjs ticketRounds), for the Cost tab.
 //
-// Usage & costs: GET /api/costs?days=7|14&repo=<slug> is { tokens, infra }: the token log's window
-// (token-log.mjs tokensView, each top ticket's `open` saying whether its ticket page resolves) and this month's charges (desk-q-model.mjs billsJson), both read from disk.
+// Usage & costs: GET /api/costs?days=7|14&repo=<slug> is { tokens, infra, budgets }: the token log's window
+// (token-log.mjs tokensView, each top ticket's `open` saying whether its ticket page resolves), this month's charges (desk-q-model.mjs billsJson),
+// both read from disk, and each repo's batch budget and its current batch's spend (budgetRows).
+// GET /api/costs/callers?days=7|14 is every caller's tokens from the session transcripts (cache-report.mjs callerView).
+//   POST /api/costs/refresh {supplier}   cost-cache.mjs refresh --supplier <supplier> [--force], the Bills
+//                                 tab's Try again: one at a time across the machine, forced except for AWS
 //
 // The Repos screen: GET /api/repos is { repos, no_batch, not_set_up }: desk-q's home view's rows with
 // --all, the repos set up with no batch, and each folder under the config root's repos/ with no config.md
@@ -178,6 +182,7 @@ import { AGENTS, forwardOnMain, gitIn, oldCode, readInstalled, runningVersion } 
 import { claudeAccount, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { claimWorktree } from './claims.mjs';
+import { SUPPLIERS } from './costs.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 import { agentLoaded, launchctl, launchdDomain as domain, loadAgent, platform, unloadAgent } from './run-by.mjs';
 
@@ -288,7 +293,34 @@ const SUB_EMAIL = /^[^\s@-][^\s@]{0,99}@[^\s@]{1,100}$/;
 const SUBS_LANE = ':subscriptions';
 // How long an added subscription's sign-in is waited for (screen-spec §11.4, the canvas's 10 min).
 export const ADD_WAIT_MS = 10 * 60 * 1000;
+// Try again on the Bills tab reads one supplier again (cost-cache.mjs refresh --supplier), one reading
+// at a time across the machine. Forced, so a supplier read under an hour ago is read anyway, except AWS:
+// each Cost Explorer request is billed, so it keeps cost-cache's own once-a-day rule.
+const COSTS_LANE = ':costs';
+const COST_FIELDS = new Set(['supplier']);
+// The By caller split reads every session transcript, which takes seconds: once per window this often.
+const CALLERS_MS = 5 * 60 * 1000;
 const binDir =() => (testHome() && process.env.DESK_UI_TEST_BIN) || HERE;
+
+// Each repo's batch budget and what its current batch has spent, as the pass weighs them (desk-env
+// batchBudgetOf; spent is its tickets' cost): the live batch whose pass ran last, else the last to run,
+// the standing batch (batch null) included. `all` is loadRepos's batches; `raw(slug)` is the budget
+// with no queue's own.
+//   -> [{ slug, name, batch, budget_usd, spent_usd, used } | { slug, name, budget_usd: null } | { slug, name, error }]
+export function budgetRows(all, raw = (slug) => E.batchBudgetRaw(slug)) {
+  const slugs = [...new Set(all.map((r) => r.slug))];
+  return slugs.map((slug) => {
+    const own = all.filter((r) => r.slug === slug);
+    const name = own[0].name;
+    const last = (r) => Number(r.last) || 0;
+    const cur = own.filter((r) => r.q).sort((a, b) => Number(!!b.live) - Number(!!a.live) || last(b) - last(a))[0] ?? null;
+    let b;
+    try { const { raw: v, label } = E.batchBudgetOf(cur?.q, () => raw(slug) ?? 'none'); b = E.parseBudget(v, label); } catch (e) { return { slug, name, error: e.message.replace(/^desk: /, '') }; }
+    if (b.off) return { slug, name, budget_usd: null };
+    const spent = Object.values(cur?.q?.tickets ?? {}).reduce((n, t) => n + (Number(t?.cost) || 0), 0);
+    return { slug, name, batch: cur?.batch ?? null, budget_usd: b.usd, spent_usd: spent, used: Math.round((100 * spent) / b.usd) };
+  });
+}
 const auditFile = () => join(logDir(), 'audit.jsonl');
 
 // A desk command at `file`, through no shell: { exit, stdout, stderr }, exit null when it did not exit with a code.
@@ -1368,8 +1400,55 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const now = clock();
       const tokens = tokensView({ repo, days, now });
       tokens.top = await withPages(tokens.top);
-      return send(res, 200, { tokens, infra: billsJson({ now }) });
+      return send(res, 200, { tokens, infra: billsJson({ now }), budgets: await budgetsRead() });
     } catch (e) { console.error(`desk-ui: costs: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's costs; see the server log."); }
+  }
+  // Each repo's budget row (budgetRows), or null when desk's state can't be read.
+  async function budgetsRead() {
+    try { return budgetRows((await loadAll()).all); } catch (e) { console.error(`desk-ui: costs: budgets: ${e.message}`); return null; }
+  }
+
+  // GET /api/costs/callers?days=7|14: every caller's tokens by day and over the window, from every
+  // session transcript (cache-report.mjs --json), read in a child so the server never waits on it, at most
+  // once per CALLERS_MS for each window; a read already running is shared.
+  const callers = new Map(); // days -> { at, read: Promise<{ status, body }> }
+  async function callersRead(res, params) {
+    const days = Number(params.get('days') ?? 14);
+    if (![7, 14].includes(days)) return refuse(res, 400, 'days', 'days is 7 or 14.');
+    const had = callers.get(days);
+    if (!had || clock() - had.at >= CALLERS_MS) {
+      const read = run(join(binDir(), 'cache-report.mjs'), ['--json', '--days', String(days)], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS).then((r) => {
+        try { if (r.exit === 0) return { status: 200, body: JSON.parse(r.stdout) }; } catch { /* not JSON */ }
+        console.error(`desk-ui: callers: cache-report exited ${r.exit}: ${r.stderr.trim().slice(0, 300)}`);
+        callers.delete(days);
+        return { status: 500, body: { error: { code: 'read', message: "Could not read the session transcripts; see the server log." } } };
+      });
+      callers.set(days, { at: clock(), read });
+    }
+    const { status, body } = await callers.get(days).read;
+    return send(res, status, body);
+  }
+
+  // POST /api/costs/refresh {supplier}: cost-cache.mjs refresh --supplier <supplier>, forced except for
+  // AWS, in the costs lane. The answer adds `at`, when it ended, and `result`, what cost-cache said of
+  // that supplier ('read', or "didn't answer: <why>" where the reading failed and the last good figures stay).
+  async function refreshCosts(req, res, path, query) {
+    const body = await jsonOnly(req, res, query, COST_FIELDS);
+    if (!body) return;
+    const { supplier } = body;
+    if (typeof supplier !== 'string' || !SUPPLIERS.includes(supplier)) return refuse(res, 400, 'supplier', `supplier is one of ${SUPPLIERS.join(', ')}.`);
+    const args = ['refresh', '--supplier', supplier, ...(supplier === 'aws' ? [] : ['--force'])];
+    let ran;
+    try {
+      ran = await inLane(COSTS_LANE, async () => {
+        const r = await run(join(binDir(), 'cost-cache.mjs'), args, { env: E.otherRepoEnv() });
+        audit(path, ['cost-cache.mjs', ...args], r.exit);
+        return r;
+      });
+    } catch (e) { console.error(`desk-ui: cost refresh: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
+    let result = null;
+    try { result = JSON.parse(ran.stdout)[supplier] ?? null; } catch { /* not JSON */ }
+    return send(res, ran.exit === 0 ? 200 : 500, { ...ran, result, at: new Date(clock()).toISOString() });
   }
 
   // Each top ticket with `open`: whether its ticket page resolves (holding, as ticketRead finds it).
@@ -1525,6 +1604,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (sb) return method === 'POST' ? setSubscription(req, res, path, sb[1], query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/logins') return method === 'POST' ? loginWrite(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/terminal') return method === 'POST' ? openFolder(req, res, query) : refuse(res, 405, 'method', 'POST only.');
+      if (path === '/api/costs/refresh') return method === 'POST' ? refreshCosts(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/sessions') {
         if (method === 'POST') return startConversation(req, res, query);
         if (method === 'GET') return send(res, 200, { items: broker.list() });
@@ -1542,6 +1622,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const ct = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/cost$/);
       if (ct) return ticketCostRead(res, ct[1], ct[2]);
       if (path === '/api/costs') return costsRead(res, new URLSearchParams(query));
+      if (path === '/api/costs/callers') return callersRead(res, new URLSearchParams(query));
       const tk = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)(?:\/(pr)(?:\/jobs\/(\d{1,20})\/log)?|\/(jira))?$/);
       if (tk?.[5]) return ticketRead(res, tk[1], tk[2], 'jira');
       if (tk) return ticketRead(res, tk[1], tk[2], tk[3], tk[4]);
