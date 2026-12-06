@@ -140,7 +140,7 @@ check "DS-796 AC2 a merge time a little after its only PR's records that PR, not
 # The machine caps this batch at 3 workers, and five tickets remain: the shipped ones took no slot.
 check "DS-404 tickets recorded done take no slot: the cap's three workers spawned" '[ "$(wc -l < "$T/spawned" | tr -d " ")" = 3 ]'
 check "DS-1332 AC3 the merged PRs are read once a pass, with no GitHub search" \
-  '[ "$(grep -c -- "--state merged --limit .* --json number,headRefName,mergedAt,url" "$T/lists")" = 1 ] && ! grep -q "merged:>=" "$T/lists"'
+  '[ "$(grep -c -- "--state merged --limit .* --json number,title,headRefName,mergedAt,url,createdAt" "$T/lists")" = 1 ] && ! grep -qE -- "merged:>=|--search|--author" "$T/lists"'
 # Those three finish, and a second pass spawns the other two.
 while read -r k; do q set "$k" state=done; done < "$T/spawned"
 out=$(node "$B/pass.mjs" 2>&1)

@@ -247,8 +247,10 @@ watch_caller() {
   [ -z "$outer" ] && [ -z "$watching" ] || return 0
   watching=1
   # Started from /, never from the run's directory: the watch outlives the run by up to a poll, and a
-  # process working in a worktree holds it from a spawn (pass.mjs busyWorktree).
-  (cd / && exec node "$here/lock-caller-watch.mjs" "$$") 9>&- </dev/null >/dev/null 2>&1 &
+  # process working in a worktree holds it from a spawn (pass.mjs busyWorktree). $PPID is the parent
+  # this script started under, fixed before the command runs, so a caller that dies before the watch
+  # has looked is still seen as gone.
+  (cd / && exec node "$here/lock-caller-watch.mjs" "$$" "$PPID") 9>&- </dev/null >/dev/null 2>&1 &
 }
 # The command knows it already runs inside a slot of this lock, so a script that takes a slot itself
 # (tests/related.sh) does not wait for a second one behind its own.

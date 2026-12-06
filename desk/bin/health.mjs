@@ -54,9 +54,11 @@
 //                                                 first run finding no such job clears it. A read that fails
 //                                                 keeps it for up to RUNNER_HOLD_MS from its last good read
 //                                                 The Actions read itself is stored in runner.json and used
-//                                                 by every batch of the repo for RUNNER_READ_TTL_MS (10 min),
+//                                                 by every batch of the repo for RUN_LIST_TTL_MS (10 min),
 //                                                 one pass reading while the others wait; it reads the jobs
-//                                                 of the oldest QUEUED_RUNS_READ (5) waiting runs
+//                                                 of the oldest QUEUED_RUNS_READ (5) waiting runs. Each run
+//                                                 list is also stored alone as it answers (run-lists.mjs),
+//                                                 so a later read failing costs it no second read
 //   deploy   the default branch's latest run of   one that failed is one item per workflow and head commit
 //            each workflow whose name or file     (`health:<slug>:deploy:<workflow id>:<sha>`) carrying the
 //            says deploy                          follow-up ticket's draft, queued for filing: its summary,
@@ -106,9 +108,10 @@ import { sessionFile } from './find-playwright.mjs';
 import { HOSTED_LABEL } from './desk-ci.mjs';
 import { FAILED } from './post-merge.mjs';
 import { priorityOf } from './candidates.mjs';
-import { tryLock, unlock, withDirLock, writeJsonAtomic } from './dir-lock.mjs';
+import { tryLock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { daemonRunning, mirrorRoot, readApp, readMirror, readRepo, snapshotFailing } from './mirror/store.mjs';
 import { SERVER_ERROR } from './clears-when.mjs';
+import { RUN_LIST_TTL_MS, readRunnerRecord, runListPath, runnerFile, storedRunList, storeRunList, updateRunnerRecord } from './run-lists.mjs';
 
 export const HEALTH_TTL_MS = 15 * 60 * 1000;
 export const CHECK_TIMEOUT_MS = 20 * 1000;
@@ -418,24 +421,13 @@ const JOB_READS_AT_ONCE = 5;
 const DEPLOY_WORKFLOW = /deploy/i;
 // The repo-wide record of the runner check, beside every batch's state, which each batch's merge
 // driver reads (merge-driver.sh), so one batch's finding pauses them all. Its `read` is the last
-// Actions read, which every batch of the repo uses for RUNNER_READ_TTL_MS rather than reading again.
-export const runnerFile = (state) => join(E.repoStateOf(state), 'runner.json');
-const readRunnerFile = (state) => { try { return JSON.parse(readFileSync(runnerFile(state), 'utf8')); } catch { return null; } };
-export const RUNNER_READ_TTL_MS = 10 * 60 * 1000;
+// Actions read, which every batch of the repo uses for RUN_LIST_TTL_MS rather than reading again.
+const readRunnerFile = (state) => readRunnerRecord(runnerFile(state));
+// A stored read and a batch's finding never overwrite each other (run-lists.mjs updateRunnerRecord).
+const updateRunnerFile = (state, change) => updateRunnerRecord(runnerFile(state), change);
 // Held while one pass reads the Actions API, so a pass starting meanwhile waits for its read.
 const runnerReadLock = (state) => `${runnerFile(state)}.reading`;
 const RUNNER_READ_WAIT_MS = 2 * 60 * 1000;
-// runner.json changed under its write lock, so a stored read and a batch's finding never overwrite
-// each other: change(current record) gives the new record, or null to leave it. A lock not taken
-// leaves the file as it was, as a failed read does.
-function updateRunnerFile(state, change) {
-  try {
-    withDirLock(`${runnerFile(state)}.lock`, () => {
-      const next = change(readRunnerFile(state));
-      if (next) writeJsonAtomic(runnerFile(state), next);
-    });
-  } catch { /* left as it was */ }
-}
 const uniqueSets = (sets) => [...new Map(sets.map((l) => [l.join(), l])).values()];
 async function ghRead(path, timeoutMs) {
   const r = await runCommand(['gh', 'api', path], timeoutMs, undefined, true);
@@ -490,15 +482,18 @@ const readRunners = async (repo, timeoutMs) => {
 // then the next to wait, up to QUEUED_RUNS_READ), `jobs` those jobs, and the runners, read whenever a
 // job was kept or a run was left unread. Each pass applies the wait with its own clock (runnerCheck).
 // -> { at, runs, jobsOf, jobs, runners } or { why } where a read failed.
-async function readActions(repo, now, timeoutMs, ttlMs) {
+// The read is dated by its oldest run list, as a list may be one stored by an earlier pass (run-lists.mjs).
+async function readActions(repo, state, now, timeoutMs, ttlMs) {
   const soon = (x) => now + ttlMs - queuedAt(x) >= RUNNER_WAIT_MS;
   // A run is in progress once any of its jobs started, while a later job still waits for its runner.
   // A queued run has a job waiting by definition, so queued runs are read before in-progress ones.
   const eligible = [];
+  let at = now;
   for (const status of ['queued', 'in_progress']) {
-    const runs = await ghRead(`repos/${repo}/actions/runs?status=${status}&per_page=${PAGE}`, timeoutMs);
+    const runs = await runList(repo, status, state, now, timeoutMs, ttlMs);
     if (runs.why) return { why: runs.why };
-    eligible.push(...[].concat(runs.v.workflow_runs ?? []).filter(soon).map((r) => ({ ...r, queued: status === 'queued' }))
+    at = Math.min(at, runs.at);
+    eligible.push(...runs.runs.filter(soon).map((r) => ({ ...r, queued: status === 'queued' }))
       .sort((a, b) => queuedAt(a) - queuedAt(b)));
   }
   const old = choose(eligible, now);
@@ -512,7 +507,21 @@ async function readActions(repo, now, timeoutMs, ttlMs) {
     ({ runners } = rr);
   }
   const runs = eligible.map((r) => ({ id: r.id, name: r.name ?? null, created_at: new Date(queuedAt(r)).toISOString(), queued: r.queued }));
-  return { at: new Date(now).toISOString(), runs, jobsOf: old.map((r) => r.id), jobs, runners };
+  return { at: new Date(at).toISOString(), runs, jobsOf: old.map((r) => r.id), jobs, runners };
+}
+
+// The repo's run list of `status`: the one stored under ttlMs ago, else read and stored at once, so a
+// read after it that fails (a jobs or runners read) does not cost this list a second read.
+// -> { at (ms), runs } or { why }.
+async function runList(repo, status, state, now, timeoutMs, ttlMs) {
+  const file = runnerFile(state);
+  const stored = storedRunList(file, status, { now, perPage: PAGE, ttlMs });
+  if (stored) return stored;
+  const r = await ghRead(runListPath(repo, status, PAGE), timeoutMs);
+  if (r.why) return { why: r.why };
+  const runs = [].concat(r.v.workflow_runs ?? []);
+  if (ttlMs > 0) storeRunList(file, status, runs, { now, perPage: PAGE });
+  return { at: now, runs };
 }
 
 // The runs a read at `now` would choose whose jobs the stored read did not read: a run that has come
@@ -545,7 +554,7 @@ const pause = (ms) => new Promise((res) => setTimeout(res, ms));
 // lacks, or the whole read once stale, and a pass finding the lock held waits for that and uses it. A
 // failed read is not stored, so the next pass reads again. ttlMs 0 reads every time.
 async function sharedRead(repo, state, now, timeoutMs, ttlMs) {
-  if (!(ttlMs > 0)) return readActions(repo, now, timeoutMs, ttlMs);
+  if (!(ttlMs > 0)) return readActions(repo, state, now, timeoutMs, ttlMs);
   const lockDir = runnerReadLock(state);
   const until = Date.now() + RUNNER_READ_WAIT_MS;
   const usable = (r) => (r && !unreadChosen(r, now).length ? r : null);
@@ -556,12 +565,12 @@ async function sharedRead(repo, state, now, timeoutMs, ttlMs) {
       try {
         const fresh = freshRead(readRunnerFile(state), now, ttlMs);
         if (usable(fresh)) return fresh;
-        const read = fresh ? await topUp(repo, fresh, unreadChosen(fresh, now), timeoutMs, ttlMs) : await readActions(repo, now, timeoutMs, ttlMs);
+        const read = fresh ? await topUp(repo, fresh, unreadChosen(fresh, now), timeoutMs, ttlMs) : await readActions(repo, state, now, timeoutMs, ttlMs);
         if (!read.why) updateRunnerFile(state, (rec) => ({ ...(rec ?? {}), read }));
         return read;
       } finally { unlock(lockDir); }
     }
-    if (Date.now() >= until) return readActions(repo, now, timeoutMs, ttlMs);
+    if (Date.now() >= until) return readActions(repo, state, now, timeoutMs, ttlMs);
     await pause(200);
   }
 }
@@ -804,7 +813,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   } else {
     const timeoutMs = Number(env.DESK_HEALTH_TIMEOUT_MS) > 0 ? Number(env.DESK_HEALTH_TIMEOUT_MS) : CHECK_TIMEOUT_MS;
     const retryMs = env.DESK_HEALTH_RETRY_MS != null && Number(env.DESK_HEALTH_RETRY_MS) >= 0 ? Number(env.DESK_HEALTH_RETRY_MS) : RETRY_DELAY_MS;
-    const runnerTtl = env.DESK_RUNNER_READ_TTL_MS != null && Number(env.DESK_RUNNER_READ_TTL_MS) >= 0 ? Number(env.DESK_RUNNER_READ_TTL_MS) : RUNNER_READ_TTL_MS;
+    const runnerTtl = env.DESK_RUNNER_READ_TTL_MS != null && Number(env.DESK_RUNNER_READ_TTL_MS) >= 0 ? Number(env.DESK_RUNNER_READ_TTL_MS) : RUN_LIST_TTL_MS;
     waiting = new Set(wanted.filter((id) => prev?.results?.[id]?.kind === 'server' && now < Date.parse(prev.backoff?.[id]?.next ?? '')));
     const due = wanted.filter((id) => !waiting.has(id));
     const heldRunner = holdsRunner(prev?.runner) ? prev.runner : null;
@@ -916,7 +925,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
         if (newer && runner.ok) return null;
         const blocked = newer ? { blocked: uniqueSets([...runner.blocked ?? [], ...heldSets(was) ?? []]) } : {};
         // The stored Actions read is kept beside the finding, for every batch's next check.
-        return { at, ...runner, ...blocked, ...(was?.read ? { read: was.read } : {}) };
+        return { at, ...runner, ...blocked, ...(was?.read ? { read: was.read } : {}), ...(was?.lists ? { lists: was.lists } : {}) };
       });
     }
   }

@@ -335,6 +335,7 @@ import {
   logBreaks,
 } from './desk-q-audit.mjs';
 import {
+  MERGED_WINDOW,
   MIN_HISTORY,
   buildHistory,
   describe as describeHistory,
@@ -499,7 +500,6 @@ import {
   handoffPath,
   handoffStage,
   handoffTarget,
-  openPrOf,
   raisedThreshold,
   readHandoff,
   replaceUnreadable,
@@ -649,6 +649,7 @@ import {
 import { readLogLines } from './merge-log.mjs';
 import * as MS from './merge-stages.mjs';
 import { childRenames } from './migration-renames.mjs';
+import { shadowRead } from './mirror/shadow.mjs';
 import { launchAttempt } from './model-router-evidence.mjs';
 import {
   followGateHeld,
@@ -1010,9 +1011,10 @@ import {
 import {
   RECOMMENDS_MARK,
   mergedNaming,
+  ownOpenNaming,
   parkRecommends,
+  prNames,
   prTitleIn,
-  prsNaming,
   pushPark,
   recommendedAnswer,
   takeable,
@@ -2215,12 +2217,13 @@ const MID_STAGE_CEILING = 6;
 const handoffPctEnv = (t) => (t.handoff_pct != null ? { DESK_HANDOFF_PCT: String(t.handoff_pct) } : {});
 
 // The PR a Stage 7 or 4b handoff works on: the one the ticket recorded, else the one open PR whose head
-// is its branch, since a PR the session opened itself is not recorded on the ticket yet. Null with none.
+// is its branch, since a PR the session opened itself is not recorded on the ticket yet. Null with none,
+// or where GitHub cannot be read. The unrecorded one is matched in the pass's one open-PR list
+// (openPrList), never a list of its own per ticket.
 function handoffPr(t) {
   const own = ownPr(t);
   if (own != null) return own;
-  const open = openPrOf({ key: t.key, repo: GH_REPO, worktree: t.worktree });
-  return open?.head === t.branch ? open.number : null;
+  try { return ownOpenNaming(openPrList().prs, t.key, t.branch); } catch { return null; }
 }
 
 function handedOff(t, said, { log, h, imgs, stopped }) {
@@ -2478,8 +2481,13 @@ function advanceCloud(t) {
   const read = (args) => {
     try { return JSON.parse(sh('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'all', ...args, '--json', 'number,title,url,headRefName,createdAt'], { tolerant: true }) || '[]'); } catch { return []; }
   };
+  // The PRs naming the key in their title, from the pass's shared open and merged lists (openPrList,
+  // mergedPrList), never a GitHub search; an unread list adds none.
+  const titled = () => [openPrList, mergedPrList].flatMap((list) => {
+    try { const l = list(); return Array.isArray(l) ? l : l.prs; } catch { return []; }
+  });
   // A fix try out to the session reads its own PR, for a push past the head the try was made for.
-  const pr = c.fix ? cloudFixPr(t, c, where) : findCloudPr([...read(['--head', t.branch ?? '']), ...read(['--search', `${t.key} in:title`])], { key: t.key, branch: t.branch, since: c.started });
+  const pr = c.fix ? cloudFixPr(t, c, where) : findCloudPr([...read(['--head', t.branch ?? '']), ...titled()], { key: t.key, branch: t.branch, since: c.started });
   if (!pr && c.fix) return;
   if (!pr) {
     if (cloudNudged(t, c, where)) return;
@@ -3622,9 +3630,47 @@ const statusPr = (t, here) => {
   if (s?.pr == null || foreign({ url: s.url }, here)) return null;
   return { pr: Number(s.pr), later: Date.parse(s.at) > Date.parse(t.merged_at), merged: s.state === 'MERGED', mergedAt: Date.parse(s.merged_at) };
 };
-// How many of the newest merged PRs shippedElsewhere reads, as many as the search it replaced returned: a
-// PR opened before them is not seen.
-const MERGED_WINDOW = 1000;
+// The repo's PR lists the pass shares, each read once a pass for every ticket and step and matched here,
+// never by a GitHub search (--search, --author): searches have a far tighter limit than ordinary reads.
+// Function declarations with their memo made on first use, as a phase may call them before the module's
+// later constants are declared. Each throws where GitHub cannot be read, and a later call throws again.
+//
+// The newest MERGED_WINDOW merged PRs (gh lists them newest-created first, so a PR opened before them is
+// not seen): [{ number, title, headRefName, mergedAt, url, createdAt }]. shippedElsewhere, the duplicate
+// check and a cloud ticket's PR read it.
+function mergedPrList() {
+  return (mergedPrList.read ??= memo())('merged', () => {
+    const prs = JSON.parse(readOrThrow('gh pr list --state merged', 'gh',
+      ['pr', 'list', '--repo', GH_REPO, '--state', 'merged', '--limit', String(MERGED_WINDOW), '--json', 'number,title,headRefName,mergedAt,url,createdAt'],
+      { maxBuffer: 64 << 20 }) || '[]');
+    return Array.isArray(prs) ? prs : [];
+  });
+}
+// Every open PR on the repo, by anyone and into any base: { prs: [{ number, title, url, headRefName,
+// baseRefName, body, createdAt, author, isCrossRepository, reviewRequests }], reviewsUnread }. The one
+// open-PR list a pass sends: the ticketless step, the tracker Done step, a cloud ticket's PR read and a
+// handoff's unrecorded PR (handoffPr) each filter it.
+// gh pages through PRs up to --limit, and a list that fills it may have left some out, so it is read again
+// at twice the limit until one comes back short. The pending review requests are asked for in the same
+// read; a token that cannot read a team reviewer fails that read (DS-1235), so it is then read once more
+// without them, and reviewsUnread says so.
+function openPrList() {
+  return (openPrList.read ??= memo())('open', () => {
+    const fields = 'number,title,url,headRefName,baseRefName,body,createdAt,author,isCrossRepository';
+    const read = (json) => {
+      for (let limit = 500; ; limit *= 2) {
+        const out = readOrThrow('gh pr list --state open', 'gh',
+          ['pr', 'list', '--repo', GH_REPO, '--state', 'open', '--limit', String(limit), '--json', json], { maxBuffer: 256 << 20 });
+        const prs = JSON.parse(out || '[]');
+        if (!Array.isArray(prs)) throw new Error('gh pr list --state open: not a PR list');
+        if (prs.length < limit) return prs;
+        if (limit >= 64000) throw new Error(`gh pr list --state open: ${limit} or more open PRs, so the list may be cut short`);
+      }
+    };
+    try { return { prs: read(`${fields},reviewRequests`).map((p) => ({ ...p, reviewRequests: p.reviewRequests ?? [] })), reviewsUnread: false }; }
+    catch { return { prs: read(fields), reviewsUnread: true }; }
+  });
+}
 function shippedElsewhere(t) {
   const recorded = [...(t.result?.pr != null ? [recordedPr(t, t.result.pr)] : []), ...mergedPrs(t)];
   let here, status, mine;
@@ -3636,11 +3682,8 @@ function shippedElsewhere(t) {
   judge(hereRepo());
   try {
     const since = Math.max(...[Date.parse(t.added_at), mine.size ? Date.parse(t.merged_at) : NaN].filter((n) => !Number.isNaN(n)), -Infinity);
-    // The newest merged PRs, read once a pass for every ticket and matched here, never by a GitHub search,
-    // whose limit is far tighter than ordinary reads. gh lists them newest-created first.
-    const prs = cached('merged-prs', () => JSON.parse(readOrThrow('gh pr list --state merged', 'gh',
-      ['pr', 'list', '--repo', GH_REPO, '--state', 'merged', '--limit', String(MERGED_WINDOW), '--json', 'number,headRefName,mergedAt,url'])));
-    const list = Array.isArray(prs) ? prs : [];
+    // The pass's one merged-PR list (mergedPrList), matched here.
+    const list = mergedPrList();
     const seen = list.find((p) => p?.url)?.url;
     if (seen) judge(repoOfPr(seen));
     const at = Date.parse(t.merged_at);
@@ -3858,10 +3901,8 @@ function dropDuplicate(t) {
   const remoteHead = onOrigin.ok ? onOrigin.out : null;
   if (!local.ok && !remoteHead) return checked();
   if (remoteHead && !addsNothing(remoteHead)) return checked();
-  const found = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'merged', '--search', `${t.key} in:title`, '--json', 'number,title,headRefName', '--limit', '20']);
-  if (!found.ok) { report.recovered.push(`${t.key}: its branch ${t.branch} adds nothing to ${DEFAULT_BRANCH}, but merged PRs could not be listed (${lastLine(found.out)}): left parked`); return false; }
-  let prs = [];
-  try { prs = JSON.parse(found.out || '[]'); } catch { /* none read */ }
+  let prs;
+  try { prs = mergedPrList(); } catch (e) { report.recovered.push(`${t.key}: its branch ${t.branch} adds nothing to ${DEFAULT_BRANCH}, but merged PRs could not be listed (${lastLine(String(e?.message ?? e))}): left parked`); return false; }
   const pr = mergedNaming(t.key, prs);
   if (!pr) return checked();
   const wt = t.worktree && existsSync(t.worktree) ? t.worktree : null;
@@ -8009,10 +8050,16 @@ const prUnread = new Set();
 // as pr_status. `head_at` is when the head commit was committed, as GitHub holds it: desk-q's STARTS
 // counts a Merging row's age from it, so a restart or a migration does not reset it and a new head does.
 function readPrStatus(n) {
-  const raw = sh('gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,url,mergedAt,isDraft,reviewDecision,reviews,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,author,statusCheckRollup,commits,mergeCommit'], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] });
+  const args = ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,url,mergedAt,isDraft,reviewDecision,reviews,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,author,statusCheckRollup,commits,mergeCommit'];
+  // A read this pass already made is answered from it (PR_READS), and is not a live read to compare.
+  const live = PR_READS.before('gh', args) === undefined;
+  const raw = sh('gh', args, { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] });
   let v;
   try { v = JSON.parse(raw); } catch { return null; }
   if (!v?.state) return null;
+  // The mirror in shadow (mirror/shadow.mjs): an open PR's live read compared with the mirror's copy
+  // and logged; the status below is still the live read's.
+  if (live) shadowRead({ repo: GH_REPO, n, reader: 'pass', view: v, normalise: normaliseRollup });
   // gh writes a time GitHub has not set as the zero time, 0001-01-01.
   const time = (s) => (s && !s.startsWith('0001-') ? s : null);
   const checks = latestPerCheck(normaliseRollup(v.statusCheckRollup)).map((c) => ({ name: c.name, workflow: c.workflow ?? null, status: c.status, conclusion: c.conclusion, started: time(c.startedAt), completed: time(c.completedAt), runner: c.status !== 'queued', runId: c.runId ?? null, jobId: c.jobId ?? null, ...(c.runId == null && c.description ? { description: c.description.slice(0, 300) } : {}) }));
@@ -8310,9 +8357,10 @@ const DONE_HANDLERS = {
   },
   // Every PR open on the key, by anyone, on any base, but the merged one, as the merge driver lists them:
   // its branch or title names the key.
+  // The pass's one open-PR list (openPrList), shared with the ticketless step, matched to the key here.
   'open-prs': (a) => {
     try {
-      const list = prsNaming(GH_REPO, 'open', a.key, { fields: 'title', inTitle: true, search: false, limit: 500 });
+      const list = openPrList().prs.filter(prNames(a.key));
       return { ok: true, prs: list.filter((p) => Number(p.number) !== Number(a.pr)).map((p) => p.number) };
     } catch (e) { return { ok: false, prs: [], out: lastLine(String(e?.stderr || e?.message || e)) }; }
   },
@@ -10132,22 +10180,13 @@ runPhase({
     const { tickets, heads, unread } = repoOwners(others, readQueue, { tickets: Object.values(qx.tickets), heads: qx.base ? [qx.base] : [] });
     // A batch whose queue cannot be read may own any of the PRs, so the record then only loses PRs
     // (ownersUnread): one a readable ticket has adopted since still leaves it, and none is added.
+    // The pass's one open-PR list (openPrList), shared with the tracker Done step: decideTicketless keeps
+    // the handle's PRs into the base. Where the review requests could not be read with it (DS-1235), each
+    // PR keeps the wait recorded for it.
     let prs = null;
-    if (handle) {
-      const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'open', '--base', DEFAULT_BRANCH, '--author', handle, '--limit', '200',
-        '--json', 'number,title,headRefName,baseRefName,body,createdAt,author']);
-      try { prs = r.ok ? JSON.parse(r.out || '[]') : null; } catch { prs = null; }
-    }
-    // The pending review requests are read apart (DS-1235): a token that cannot read a team reviewer
-    // fails only this read, and each PR then keeps the wait recorded for it.
     let reviewsUnread = false;
-    if (prs?.length) {
-      const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'open', '--base', DEFAULT_BRANCH, '--author', handle, '--limit', '200',
-        '--json', 'number,reviewRequests']);
-      let byPr = null;
-      try { byPr = r.ok ? new Map(JSON.parse(r.out || '[]').map((x) => [Number(x.number), x.reviewRequests])) : null; } catch { byPr = null; }
-      if (byPr) prs = prs.map((p) => ({ ...p, reviewRequests: byPr.get(Number(p.number)) ?? [] }));
-      else reviewsUnread = true;
+    if (handle) {
+      try { ({ prs, reviewsUnread } = openPrList()); } catch { prs = null; }
     }
     return { prs, tickets, heads, base: DEFAULT_BRANCH, handle, recorded: qx.ticketless_prs ?? null, reviewsUnread, ownersUnread: unread.length > 0, dry: DRY };
   },
@@ -10215,6 +10254,7 @@ const handoffHoldOf = (key) => (held === PACE_HELD && spawnable.some((r) => r.ke
 function readMergeAnswer(n) {
   let v;
   try { v = JSON.parse(sh('gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'mergeable,mergeStateStatus'], { tolerant: true, fresh: true, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return null; }
+  shadowRead({ repo: GH_REPO, n, reader: 'pass', view: v });
   return v && typeof v === 'object' ? { mergeable: v.mergeable ?? null, mergeState: v.mergeStateStatus ?? null } : null;
 }
 runPhase({
