@@ -8607,7 +8607,7 @@ function readFeedback(n, gate = false, t = null) {
   try {
     const payload = JSON.parse(r.out);
     const clean = E.configValue('clean-verdict');
-    const read = readThreads(payload, { handle: verdictHandle(t, n, conflictHandle), clean });
+    const read = readThreads(payload, { handle: verdictHandle(t, n, conflictHandle), clean, shadow: { repo: GH_REPO, n } });
     const g = gate && gateHandle();
     return read && { ...read, payload, ...(gate ? { gateReview: (g && readThreads(payload, { handle: g, clean })?.review) || null } : {}) };
   } catch { return null; }

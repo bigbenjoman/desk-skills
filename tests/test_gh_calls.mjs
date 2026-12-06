@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SHIM_DIR, SWEPT_FILE, apiOf, callerIn, callerOf, commandOf, dropRateLimitAnswers, ghCacheDir, ghCallPath, identityOf, rateLimitAnswer, readCalls, record, repoOf, reportLines, shimmedPath, windowOf } from '../desk/bin/gh-calls.mjs';
+import { SHIM_DIR, SWEPT_FILE, apiOf, callerIn, callerOf, commandOf, dropRateLimitAnswers, ghCacheDir, ghCallPath, graphqlCost, identityOf, rateLimitAnswer, readCalls, record, repoOf, reportLines, shimmedPath, windowOf } from '../desk/bin/gh-calls.mjs';
 import { BEHAVIOURS, behaviourOf, registryProblems } from '../desk/bin/behaviours.mjs';
 import { localDay } from '../desk/bin/machine.mjs';
 import { scratch } from './scratch.mjs';
@@ -227,6 +227,15 @@ const table = [{ pid: 50, ppid: 40, args: '/bin/zsh -c gh pr view' }, { pid: 40,
 t('callerOf: the nearest ancestor naming a script', callerOf(50, () => table), 'pass.mjs');
 t('callerOf: a process table it cannot read', callerOf(50, () => { throw new Error('ps'); }), 'unknown');
 t('record: no API call is not counted', record({ args: ['auth', 'token'], exit: 0, caller: 'x', env: { HOME: T } }).counted, false);
+
+// A GraphQL query's reported cost, as the mirror's snapshot asks for it first (rateLimit { cost … }).
+const gqlAnswer = 'HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 4990\r\n\r\n{"data":{"rateLimit":{"cost":3,"remaining":4990,"resetAt":"2026-12-03T11:00:00Z"},"repository":{}}}';
+t('DS-1391 AC10 graphqlCost reads the cost a query reported', [graphqlCost(gqlAnswer), graphqlCost('HTTP/2.0 200 OK\r\n\r\n{"data":{"repository":{}}}')], [3, null]);
+const costed = record({ args: ['api', 'graphql', '-i', '-f', 'query=x'], exit: 0, cost: graphqlCost(gqlAnswer), caller: 'mirror.mjs', env: { HOME: T } });
+t('DS-1391 AC10 a GraphQL call\'s record carries its cost; a REST one never does', [costed.cost, 'cost' in record({ args: ['api', 'repos/a/b'], exit: 0, cost: 3, caller: 'x', env: { HOME: T } })], [3, false]);
+const costRep = reportLines([{ ...costed, at: new Date().toISOString() }, { ...costed, cost: 5 }, { ...costed, caller: 'pass.mjs', cost: undefined }], windowOf('2026-12-02T14'));
+t('DS-1391 AC10 the report sums each GraphQL caller\'s reported cost', costRep.filter((l) => /mirror|pass/.test(l)).map((l) => l.trim()).slice(0, 2),
+  ['2  mirror.mjs  (query cost 8 over 2 calls)', '1  pass.mjs']);
 
 // AC3, AC9: the report's top 10 callers for an hour, REST and GraphQL apart, then by role and identity.
 const RL = join(T, 'report');
