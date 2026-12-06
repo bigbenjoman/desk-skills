@@ -698,6 +698,8 @@ case "\$1 \$2" in
   "api user") echo "\${GH_CONFIG_DIR:-default}" >> "$T/calls.ghuser"; echo "\${GH_TOKEN-unset}" >> "$T/calls.ghtoken"
     [ "\$(cat "$T/mode.ghuser" 2>/dev/null || echo ok)" = out ] && { echo "To get started with GitHub CLI, please run:  gh auth login" >&2; exit 4; }
     [ "\$(cat "$T/mode.ghuser" 2>/dev/null || echo ok)" = limit ] && { echo "gh: API rate limit exceeded for user ID 111733264. (HTTP 403)" >&2; exit 1; }
+    # Desk's gh wrapper holding the read for an empty bucket (DS-1246): exit 75, no GitHub words.
+    [ "\$(cat "$T/mode.ghuser" 2>/dev/null || echo ok)" = held ] && { echo "desk gh wrapper: this background read was not sent" >&2; exit 75; }
     cat "$T/ghuser"; exit 0 ;;
   # Each account's own core reset: the Review account's differs from gh as it stands.
   "api rate_limit") [ "\${GH_CONFIG_DIR:-}" = "$T/gh-pullbot" ] && echo 1795000000 || echo 1700000000; exit 0 ;;
@@ -753,6 +755,9 @@ check "DS-577 AC6 it names the sign-in error and its sign-in command"    'grep -
 mode ghuser limit
 hl
 check "DS-969 AC3 the reviewer's API limit used up is noted with its own reset, not told as a sign-in" '[ "$rv" = null ] && [ -z "$(pushes)" ] && ! grep -q "gh auth login" <<< "$out" && grep -qF "reviewer: the GitHub API rate limit is used up, not a sign-in; it resets at 2026-11-18T11:06:40.000Z; not holding review or fix tries" <<< "$out"'
+mode ghuser held
+hl
+check "DS-1246 F1 a reviewer read desk's gh wrapper held (exit 75) is the limit, never a sign-in" '[ "$rv" = null ] && [ -z "$(pushes)" ] && ! grep -q "gh auth login" <<< "$out" && grep -qF "reviewer: the GitHub API rate limit is used up, not a sign-in" <<< "$out"'
 mode ghuser ok
 EXTRA='| Gate reviewers | `agent pullbot` |' config yes yes
 hl

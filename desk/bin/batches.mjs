@@ -6,7 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { personStep, personStepPark, readQueue, ticketFinished, triageGate } from './batch-state.mjs';
+import { IDLE_RECHECK_MS, epicBatch, personStep, personStepPark, readQueue, ticketFinished, triageGate } from './batch-state.mjs';
 import { archivedOf, everyTicket } from './queue-store.mjs';
 import { batchIdentity } from './stuck-time.mjs';
 
@@ -180,6 +180,41 @@ export function prState(n) {
 export const prOpen = (n) => !['MERGED', 'CLOSED'].includes(prState(n));
 // When PR `n` merged, or null.
 export const prMergedAt = (n) => prField(n, 'mergedAt') || null;
+
+// Whether epic `key`'s batch, `own` (a queue, or null) or the repo's batch named for it, recorded its epic
+// PR merged. The epic itself is never transitioned, so this is how a hold on an epic not Done in Jira lifts
+// (the pass's outside holds, and intake's rule holds, holdStill). The supervisor archives a batch whose
+// epic PR merged before its own pass runs, so a merge nothing recorded (a person merged it) is read from
+// GitHub in the archived copy, under batches/.done/. Each read is kept beside that copy
+// (promotion-read.json): a merged PR is not asked again, and an open or closed one (the person may reopen
+// it, as the epic PR step asks) only once IDLE_RECHECK_MS has passed since `now`.
+export function epicMerged(key, { own = null, slug, now = Date.now(), state = prState } = {}) {
+  const merged = (x) => epicBatch(x) && x.epic === key && !!x.promotion?.merged_at;
+  if (own?.epic === key) return merged(own);
+  if (slug === null) return false; // outside a repo there are no batches
+  let standing, named;
+  try { [standing, ...named] = listBatches(slug ?? E.repoSlug()); } catch { return false; }
+  const b = named.find((x) => x.name === key);
+  try { if (b && existsSync(b.queue)) return merged(readQueue(b.queue)); } catch { return false; }
+  const done = join(dirname(standing.queue), E.BATCHES_DIR, '.done');
+  let dirs = [];
+  try { dirs = readdirSync(done).filter((d) => d === key || d.startsWith(`${key}.`)); } catch { return false; }
+  const archived = (dir, pr) => {
+    const file = join(dir, 'promotion-read.json');
+    let kept = null;
+    try { kept = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none kept yet */ }
+    if (kept && String(kept.pr) === String(pr) && (kept.state === 'MERGED' || now - Date.parse(kept.at) < IDLE_RECHECK_MS)) return kept.state;
+    const s = state(pr);
+    if (s) try { writeFileSync(file, `${JSON.stringify({ pr, state: s, at: new Date(now).toISOString() })}\n`); } catch { /* asked again next time */ }
+    return s;
+  };
+  return dirs.some((d) => {
+    try {
+      const x = readQueue(join(done, d, 'queue.json'));
+      return merged(x) || (epicBatch(x) && x.epic === key && x.promotion?.pr != null && archived(join(done, d), x.promotion.pr) === 'MERGED');
+    } catch { return false; }
+  });
+}
 
 // Whether a promotion PR that merged at `mergedAt` was a feature batch's last: every ticket had merged
 // into the base before it. A child merged after it still has to be promoted.
