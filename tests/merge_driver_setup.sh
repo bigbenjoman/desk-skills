@@ -74,7 +74,8 @@ if (fs.existsSync('$T/gh.signedout')) { console.error('To get started with GitHu
 if (fs.existsSync('$T/gh.broken')) { console.error('error connecting to api.github.com'); process.exit(1); }
 // A shell command run once, so the queue changes mid-loop: gh.midloop at the review read, between a PR's
 // gate and its merge; gh.atlist at the PR list, once the queue's tickets are read and before any gate.
-const hook = a[0] === 'api' && a.includes('graphql') ? '$T/gh.midloop' : a[1] === 'list' ? '$T/gh.atlist' : null;
+const states = a[0] === 'api' && a.includes('graphql') && a.some((x) => x.includes('query PrStates'));
+const hook = a[0] === 'api' && a.includes('graphql') && !states ? '$T/gh.midloop' : a[1] === 'list' ? '$T/gh.atlist' : null;
 if (hook && fs.existsSync(hook)) {
   const c = fs.readFileSync(hook, 'utf8');
   fs.rmSync(hook);
@@ -99,6 +100,10 @@ if (a[0] === 'pr' && a[1] === 'list') {
       body: p.body ?? '', createdAt: '2026-11-29T10:00:00Z', author: { login: p.author ?? 'tester' } }))
     // Only the fields --json names, as gh returns them, so a read of a field never asked for shows.
     .map((o) => (at('--json') ? Object.fromEntries(at('--json').split(',').map((k) => [k, o[k]])) : o));
+  // GitHub's GraphQL times out a list asking every PR's checks once it is long (HTTP 504 after about 11s on
+  // 118 open PRs): here, past 30 PRs. gh.listbroken: the list of every base (no --base) fails with what it holds.
+  if (String(at('--json') ?? '').includes('statusCheckRollup') && listed.length > 30) { console.error('HTTP 504: We couldn\'t respond to your request in time. (https://api.github.com/graphql)'); process.exit(1); }
+  if (!a.includes('--base') && fs.existsSync('$T/gh.listbroken')) { console.error(fs.readFileSync('$T/gh.listbroken', 'utf8').trim()); process.exit(1); }
   // -q '.[0].number': the first PR's number, or nothing, as gh prints it.
   if (at('-q') === '.[0].number') console.log(listed[0]?.number ?? ''); else out(listed);
   // gh.afterdependabot: a shell command run once, after the Dependabot list has answered and before any gate.
@@ -133,6 +138,18 @@ if (a[0] === 'pr' && a[1] === 'list') {
   out({ number: Number(a[2]), title: p.title ?? 't', headRefOid: p.sha, headRefName: p.head, baseRefName: p.base, isDraft: p.draft,
     state: p.state.toUpperCase(), mergeable: p.mergeState === 'DIRTY' ? 'CONFLICTING' : 'MERGEABLE', mergeStateStatus: p.mergeState ?? 'CLEAN', reviewDecision: (p.feedback ?? '').split(' ')[0], autoMergeRequest: p.autoMerge ? { enabledAt: '2026-01-01T00:00:00Z' } : null,
     statusCheckRollup: rollup(p) });
+} else if (states) {
+  // pr-states.mjs's page: each PR p<n> by number, as GitHub answers it; gh.statesbroken fails every page.
+  if (fs.existsSync('$T/gh.statesbroken')) { console.error('HTTP 502: Bad Gateway (https://api.github.com/graphql)'); process.exit(1); }
+  const q = a.find((x) => x.includes('query PrStates'));
+  const repo = {};
+  for (const [, n] of q.matchAll(/p(\d+):pullRequest/g)) {
+    const p = prs[n];
+    repo['p' + n] = p ? { number: Number(n), headRefOid: p.sha, mergeStateStatus: p.mergeState ?? 'CLEAN', reviewDecision: (p.feedback ?? '').split(' ')[0] || null,
+      autoMergeRequest: p.autoMerge ? { enabledAt: '2026-01-01T00:00:00Z' } : null,
+      commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: rollup(p).map(({ workflowName, ...c }) => ({ ...c, checkSuite: { workflowRun: { workflow: { name: workflowName } } } })) } } } }] } } : null;
+  }
+  out({ data: { repository: repo } });
 } else if (a[0] === 'api' && fs.existsSync('$T/api-out.json') && JSON.parse(fs.readFileSync('$T/api-out.json', 'utf8'))[a[1]] !== undefined) {
   // api-out.json: an endpoint's output as gh prints it with its --jq already applied (the base reads
   // stale-base.mjs makes, base-reads.mjs); a null one is a read GitHub refuses.

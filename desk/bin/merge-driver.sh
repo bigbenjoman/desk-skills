@@ -576,13 +576,15 @@ prs(){
   local map raw rc; if [ "$#" -gt 0 ]; then map="$(ticket_map "$@")"; else map="$(ticket_map ${KEY_LIST[@]+"${KEY_LIST[@]}"})"; fi || return 1
   # In a sweep, the author's open PRs on every base were read once for all the repo's batches.
   if [ "$st" = open ] && [ -n "$author" ] && [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then raw="$(cat "$MERGE_DRIVER_OPEN_PRS" 2>"$GH_ERR")"; rc=$?
+  elif [ "$st" = open ]; then
+    # Every author's, filtered to the author here (open_prs), with only theirs read for their checks.
+    raw="$(open_prs "$REPO" "$base" "$author" "$PR_LIST_LIMIT" number,title,headRefName,baseRefName,isDraft,author ${PRS_RAW:+states})"; rc=$?
   else
     # Every author's, filtered to the author here: --author is a GitHub search (by_author).
     raw="$(gh pr list --repo "$REPO" --state "$st" ${base:+--base "$base"} --limit "$PR_LIST_LIMIT" \
-        --json "number,title,headRefName,baseRefName,isDraft,author${PRS_RAW:+,$PR_STATE_FIELDS}" 2>"$GH_ERR")"; rc=$?
+        --json "number,title,headRefName,baseRefName,isDraft,author" 2>"$GH_ERR")"; rc=$?
     if [ "$rc" -eq 0 ]; then
-      local lim=0; [ "$st" = open ] && lim="$PR_LIST_LIMIT"
-      raw="$(printf '%s' "$raw" | by_author "$author" "$lim" 2>"$GH_ERR")" || rc=1
+      raw="$(printf '%s' "$raw" | by_author "$author" 0 2>"$GH_ERR")" || rc=1
     fi
   fi
   if [ "$rc" -ne 0 ]; then
@@ -1433,9 +1435,8 @@ EOF_UNOWNED
 # loop's. Runs in a $( ) too.
 base_prs(){
   local raw rec
-  # Every author's PRs into the base, filtered to the author here: --author is a GitHub search (by_author).
-  raw=$(gh pr list --repo "$REPO" --state open --base "$BASE_BRANCH" --limit "$PR_LIST_LIMIT" \
-      --json "number,title,headRefName,baseRefName,isDraft,body,createdAt,author,$PR_STATE_FIELDS" 2>/dev/null | by_author "$AUTHOR" "$PR_LIST_LIMIT") || { log "could not list the PRs into $BASE_BRANCH" >&2; echo 1 > "$SD/light-unread"; return 0; }
+  # Every author's PRs into the base, filtered to the author here: --author is a GitHub search (open_prs).
+  raw=$(open_prs "$REPO" "$BASE_BRANCH" "$AUTHOR" "$PR_LIST_LIMIT" number,title,headRefName,baseRefName,isDraft,body,createdAt,author states) || { log "could not list the PRs into $BASE_BRANCH" >&2; echo 1 > "$SD/light-unread"; return 0; }
   printf '%s' "$raw" > "$SD/open-prs.json" || { echo 1 > "$SD/light-unread"; return 0; }
   # With each PR's head and checks, so an unchanged one reuses its verdict (pr_state).
   printf '%s' "$raw" > "$LIST_RAW" 2>/dev/null || true
@@ -1498,9 +1499,8 @@ dependabot_prs(){
   # At none no Dependabot PR is tried, so no ask the driver raised still stands.
   if [ "$row" = none ]; then dependabot_drop_asks "  "; return 0; fi
   # Every author's PRs into the base, filtered to Dependabot's here: --author is a GitHub search
-  # (by_author). gh names a GitHub App's PR author app/<its slug>.
-  raw=$(gh pr list --repo "$REPO" --state open --base "$BASE_BRANCH" --limit "$PR_LIST_LIMIT" \
-      --json "number,title,isDraft,baseRefName,author,$PR_STATE_FIELDS" 2>/dev/null | by_author app/dependabot "$PR_LIST_LIMIT") || return 0
+  # (open_prs). gh names a GitHub App's PR author app/<its slug>.
+  raw=$(open_prs "$REPO" "$BASE_BRANCH" app/dependabot "$PR_LIST_LIMIT" number,title,isDraft,baseRefName,author states) || return 0
   # With each PR's state, so an unchanged one reuses its verdict (pr_state).
   printf '%s' "$raw" > "$LIST_DEPENDABOT" 2>/dev/null || true
   lines=$(printf '%s' "$raw" | node "$DEPENDABOT" list "$row" 2>/dev/null) || return 0
@@ -1569,8 +1569,7 @@ note_repairs(){
   if [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then
     raw=$(jq -c --arg b "$BASE_BRANCH" '[.[] | select(.baseRefName == $b)]' "$MERGE_DRIVER_OPEN_PRS" 2>/dev/null) || return 0
   else
-    raw=$(gh pr list --repo "$REPO" --state open ${BASE_BRANCH:+--base "$BASE_BRANCH"} --limit "$PR_LIST_LIMIT" \
-        --json number,headRefOid,mergeStateStatus,author 2>/dev/null | by_author "$AUTHOR" "$PR_LIST_LIMIT") || return 0
+    raw=$(open_prs "$REPO" "$BASE_BRANCH" "$AUTHOR" "$PR_LIST_LIMIT" number,baseRefName,author states) || return 0
   fi
   while IFS="$TAB" read -r n sha ms; do
     [ -n "$n" ] || continue
@@ -2316,12 +2315,13 @@ while true; do
   if [ -z "$BASE_ONLY" ]; then join_queue_tickets; release_chain; fi
 
   # The light loop's list, with each PR's state, is kept by base_prs below.
-  rm -f "$LIST_RAW" "$LIST_DEPENDABOT" "$LIST_EPIC"; CONFIG_TAG=$(config_tag)
+  rm -f "$LIST_RAW" "$LIST_DEPENDABOT" "$LIST_EPIC" "$GH_ERR.states"; CONFIG_TAG=$(config_tag)
   if [ -n "$BASE_ONLY" ]; then list=""; rc=0; else list=$(PRS_RAW="$LIST_RAW" prs open); rc=$?; fi
   # Signed out, every later loop fails the same way, so the driver stops and says so: the supervisor
   # reads this line as the reason, rather than a driver that runs and never merges.
   if [ "$rc" -eq 4 ]; then log "FAIL: gh is signed out ($(tail -1 "$GH_ERR" 2>/dev/null)) — nothing can merge until \`gh auth login\`; stopping"; exit 1; fi
-  [ "$rc" -eq 0 ] || { log "could not list PRs"; pause 120 1; continue; }
+  [ "$rc" -eq 0 ] || { log "could not list PRs (gh: $(gh_err_line "$GH_ERR"))"; pause 120 1; continue; }
+  [ ! -s "$GH_ERR.states" ] || log "could not read the checks of every listed PR (gh: $(gh_err_line "$GH_ERR.states")); each one unread is gated afresh"
   note_repairs </dev/null
   drafts=$(printf '%s\n' "$list" | awk -F'\t' '$2 == "true" { printf "#%s ", $1 }'); [ -n "$drafts" ] && log "draft (still reviewing): $drafts"
   ready=$(printf '%s\n' "$list" | awk -F'\t' '$2 == "false" { print $1 "\t" $3 "\t-" }')
