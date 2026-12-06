@@ -115,14 +115,23 @@ else bad "imports: --fix does not write the checked shape: $(diff "$BT/fixed.mjs
 # A suite makes its temp dir with a template under ${TMPDIR:-/tmp}. macOS's mktemp -d with no
 # template ignores $TMPDIR and lands under /var/folders, outside the TMPDIR run.sh's stray guard scans,
 # so a merge driver a suite leaks there is never found. bare_mktemp prints file:line for each bare use.
+# A line that means to call it bare, such as run.sh's probe of whether a bare mktemp -d honours TMPDIR
+# (a template would hide the answer), says so with a "# bare-mktemp: probe" comment and its reason.
 bare_mktemp(){ grep -nHE -e 'mktemp -d[[:space:]]*($|[);&|])' "$@" | while IFS= read -r l; do
-  f=${l%%:*}; r=${l#*:}; echo "$f:${r%%:*}: mktemp -d with no template (use mktemp -d \"\${TMPDIR:-/tmp}/<name>.XXXXXX\")"; done; }
+  f=${l%%:*}; r=${l#*:}; case "${r#*:}" in *'# bare-mktemp: probe'*) continue ;; esac
+  echo "$f:${r%%:*}: mktemp -d with no template (use mktemp -d \"\${TMPDIR:-/tmp}/<name>.XXXXXX\")"; done; }
 printf 'T="$(mktemp %s)"\n' -d > "$BT/bare.sh"
 printf 'T="$(mktemp %s "${TMPDIR:-/tmp}/x.XXXXXX")"\n' -d > "$BT/templated.sh"
 out=$(bare_mktemp "$BT/bare.sh")
 if grep -qF "$BT/bare.sh:1: mktemp -d with no template" <<< "$out"; then ok "DS-1336 AC3 mktemp: a bare mktemp -d fails, naming the file and line"
 else bad "DS-1336 AC3 mktemp: a bare mktemp -d is not refused by file and line: $out"; fi
 [ -z "$(bare_mktemp "$BT/templated.sh")" ] && ok "DS-1336 mktemp: a mktemp -d with a template under TMPDIR passes" || bad "DS-1336 mktemp: a templated mktemp -d is refused"
+printf 'T="$(mktemp %s)" # bare-mktemp: probe, the bare call is what is under test\n' -d > "$BT/marked.sh"
+printf 'T="$(mktemp %s)" # bare-mktemp is fine here\n' -d > "$BT/near_marked.sh"
+[ -z "$(bare_mktemp "$BT/marked.sh")" ] && ok "mktemp: a bare mktemp -d marked '# bare-mktemp: probe' passes" || bad "mktemp: a bare mktemp -d marked as a probe is refused"
+out=$(bare_mktemp "$BT/bare.sh" "$BT/near_marked.sh")
+if grep -qF "$BT/bare.sh:1: mktemp -d with no template" <<< "$out" && grep -qF "$BT/near_marked.sh:1: mktemp -d with no template" <<< "$out"; then ok "mktemp: an unmarked bare mktemp -d still fails, as does one whose comment is not the probe marker"
+else bad "mktemp: an unmarked bare mktemp -d passes beside the marker: $out"; fi
 if out=$(bare_mktemp "$S"/*.sh "$S"/*.mjs "$S"/lib/*.sh) && [ -z "$out" ]; then ok "DS-1336 AC2 mktemp: no suite makes a temp dir with a bare mktemp -d"
 else while IFS= read -r l; do bad "mktemp $l"; done <<< "$out"; fi
 
