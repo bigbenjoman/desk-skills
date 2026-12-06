@@ -1156,17 +1156,21 @@ else process.exit(1);
     noCi(unknown, { checks: [BASE], tipRuns: [{ name: BASE, status: 'queued' }], seen, waiting: () => { asked++; return []; }, now });
     assert.equal(asked, 0);
   });
-  test('DS-1366 AC4 noCi: a new base no PR targets, whose guard ran and skipped the suites, is not no_ci; a run still going or another workflow\'s is', () => {
+  // base-tests.yml's `base gate` job skips the `base tests` job on a branch it reads as a ticket's.
+  test('DS-1366 AC4 noCi: a tip whose base tests job the gate skipped is not no_ci; a run still going, the gate alone or another workflow\'s is', () => {
     const now = Date.parse('2026-12-05T10:00:00Z'), seen = { branch: 'feat/x', sha: sha('a'), at: new Date(now - 60 * 60e3).toISOString() };
     const unknown = { state: 'unknown', why: 'w' };
-    const guard = { name: 'base tests / feature base', status: 'completed', conclusion: 'success' };
+    const gate = { name: 'base gate', status: 'completed', conclusion: 'success' };
     const skipped = { name: 'base tests', status: 'completed', conclusion: 'skipped' };
-    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [guard, skipped], seen, now }), unknown);
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [gate, skipped], seen, now }), unknown);
     assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [skipped], seen, now }), unknown);
-    assert.equal(noCi({ state: 'green', tip_pending: true }, { checks: [BASE], tipRuns: [guard], seen, now }).state, 'green');
-    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [{ ...guard, status: 'in_progress', conclusion: null }], seen, now }).state, 'no_ci');
+    assert.equal(noCi({ state: 'green', tip_pending: true }, { checks: [BASE], tipRuns: [skipped], seen, now }).state, 'green');
+    // Another job of the called workflow, under `base tests / `, is CI having run there too.
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [{ name: 'base tests / plan', status: 'completed', conclusion: 'success' }], seen, now }), unknown);
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [{ ...skipped, status: 'in_progress', conclusion: null }], seen, now }).state, 'no_ci');
+    assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [gate], seen, now }).state, 'no_ci');
     assert.equal(noCi(unknown, { checks: [BASE], tipRuns: [{ name: 'base testsuite', status: 'completed', conclusion: 'success' }], seen, now }).state, 'no_ci');
-    assert.equal(noCi(unknown, { checks: ['tests'], tipRuns: [guard], seen, now }).state, 'no_ci');
+    assert.equal(noCi(unknown, { checks: ['tests'], tipRuns: [skipped], seen, now }).state, 'no_ci');
   });
   test('DS-1184 AC3 AC4 AC5 the driver\'s check on a feature base: red and green by its base check, no_ci 30 minutes on with none, cleared by a run', () => {
     const dir = scratch('base-red-feature-'), bin = join(dir, 'bin'), state = join(dir, 'state'), runsFile = join(dir, 'runs.json'), tipFile = join(dir, 'tip'), pushFile = join(dir, 'push.json');
