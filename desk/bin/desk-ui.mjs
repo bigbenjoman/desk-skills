@@ -120,6 +120,12 @@
 //   GET /api/decisions?since=<ISO>  { since, checkin, items }: the calls taken since `since`, else since
 //                                   the latest check-in, newest first; a `since` that is no ISO time is 400
 //
+// Levers (desk-ui-levers.mjs), read from the slices the Levers build writes, running nothing:
+//   GET /api/levers/<page>          one Levers page (overview, levers, trends, changes, changes-<n>,
+//                                   lever-<name>): its slice, the parts the static page draws from it and
+//                                   its age; an unreadable slice answers with the last good copy and why
+//   GET /api/levers/ops             the Repos screen's merge time by stage and time parked by cause
+//
 // First run: GET /api/setup is { installed, checkout, repos, found }: whether desk's commands are
 // installed, the checkout install.sh last ran from (~-relative), how many repos are configured, and,
 // while installed with none configured, the git repos directly under ~/studia ([{ name, path }]).
@@ -594,6 +600,12 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const boot = randomBytes(8).toString('hex');
   const feed = makeFeed(events);
   const clock = events.now ?? Date.now; // the feed's, which dates each model it reads
+  // The Levers reads (desk-ui-levers.mjs), loaded with the first one: they import the Levers build.
+  let levers = null;
+  const leversRead = async (page) => {
+    levers ??= (await import('./desk-ui-levers.mjs')).makeLevers({ now: clock });
+    return page === 'ops' ? levers.ops() : levers.page(page);
+  };
   const prs = makePrReader(pr);
   const streams = makeWorkerStreams({ tilde, ...workers });
   const jiras = makeJiraReader(jira);
@@ -1782,6 +1794,13 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       }
       if (path === '/api/inbox') return inbox(res, new URLSearchParams(query));
       if (path === '/api/health' || path === '/api/decisions') return healthRead(res, path, new URLSearchParams(query));
+      const lv = path.match(/^\/api\/levers\/([^/]+)$/);
+      if (lv) {
+        try {
+          const r = await leversRead(lv[1]);
+          return send(res, r.status, r.json);
+        } catch (e) { console.error(`desk-ui: levers: ${e.message}`); return refuse(res, 500, 'read', "Could not read the Levers pages; see the server log."); }
+      }
       if (path === '/api/snapshot') {
         try { return send(res, 200, await snapshot()); } catch (e) { console.error(`desk-ui: snapshot: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
       }

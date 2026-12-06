@@ -191,15 +191,15 @@ export function useConnection({ get = (u, o) => fetch(u, o), Events = globalThis
   return { ...state, retry, dismiss };
 }
 
-// What the server says at `url`, read again whenever `again` moves (the snapshot, or its time): { url,
-// body } once it answers, { url, error } when it refuses (its message, else `refused`) or does not
-// answer, null before the first answer and while `url` is null. A read that fails after one answered
-// keeps the answer.
 // How many reads have gone out. A read's `at` above this number went out after it was taken, so a write's
 // caller can tell a read that may predate the write from one that cannot.
 let started = 0;
 export const readsStarted = () => started;
 
+// What the server says at `url`, read again whenever `again` moves (the snapshot, or its time): { url,
+// body, at } once it answers, { url, error, code } when it refuses (its message, else `refused`, and its
+// error code) or { url, error } when it does not answer, null before the first answer and while `url`
+// is null. A read that fails after one answered keeps the answer.
 export function useRead(get, url, again, refused = "desk can't read this.") {
   const [read, setRead] = useState(null);
   useEffect(() => {
@@ -211,7 +211,7 @@ export function useRead(get, url, again, refused = "desk can't read this.") {
       try {
         const r = await get(url);
         const body = await r.json();
-        if (live) setRead(r.ok ? { url, body, at } : { url, error: body?.error?.message ?? refused });
+        if (live) setRead(r.ok ? { url, body, at } : { url, error: body?.error?.message ?? refused, code: body?.error?.code ?? null });
       } catch { if (live) setRead((was) => (was?.url === url ? was : { url, error: "The server didn't answer." })); }
     })();
     return () => { live = false; };
