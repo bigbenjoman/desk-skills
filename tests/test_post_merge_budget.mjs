@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { postMergeScan, readPostMerge, SCAN_EVERY_MS } from '../desk/bin/post-merge.mjs';
+import { ghDeploys, PastBudget } from '../desk/bin/ship-times.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -142,6 +143,48 @@ t('AC2 a pass killed mid-scan has its scan recorded, incomplete', `${k.signal} $
   postMergeScan({ state: st, queue: one, log, runs: run('in_progress', null), now: NOW });
   postMergeScan({ state: st, queue: one, log, runs: run('completed', 'failure'), now: NOW + SCAN_EVERY_MS });
   t('a run still going when the window closed is read again, and its failure recorded', `${asked} ${readPostMerge(st).filter((x) => x.kind === 'red_main').length}`, '2 1');
+}
+
+// A merge whose walk alone outruns the budget goes behind the merges not started, so it holds none up.
+{
+  const two = { tickets: { 'T-X': { merged_at: iso(NOW - 40 * H), pr_status: { pr: 11, merge_commit: sha(11) } },
+    'T-Y': { merged_at: iso(NOW - 30 * H), pr_status: { pr: 12, merge_commit: sha(12) } } } };
+  const log = () => [{ sha: sha(11), at: iso(NOW - 40 * H), subject: 'x (#11)', first: true }, { sha: sha(12), at: iso(NOW - 30 * H), subject: 'y (#12)', first: true }];
+  const deps = Array.from({ length: 20 }, (_, i) => ({ id: 20 - i, sha: sha(11), environment: 'production', created_at: iso(NOW - (i + 1) * H), url: 'https://example.com/d' }));
+  const st = join(tmp, 'starve');
+  const scanOnce = (now) => {
+    let at = NOW;
+    const asked = [];
+    postMergeScan({ state: st, queue: two, log, runs: (s) => { asked.push(s); return []; }, targets: ['prod'], now, clock: () => at, budgetMs: 5 * 60_000,
+      deploys: { environments: () => ['production'], list: () => deps, contains: (shas, head) => shas.includes(head),
+        statuses: (id) => { at += 60_000; return [{ state: 'success', created_at: deps.find((d) => d.id === id).created_at, log_url: 'https://example.com/d' }]; } } });
+    return { asked, left: readPostMerge(st).filter((x) => x.kind === 'scan').at(-1).left };
+  };
+  const first = scanOnce(NOW);
+  t('a merge stopped part-way is left behind the merges not started', first.left?.join(), 'T-Y#12,T-X#11');
+  t('so the next scan reads the merge behind it', scanOnce(NOW + SCAN_EVERY_MS).asked.includes(sha(12)), true);
+}
+// Listing deployments starts no page once the budget has run out.
+{
+  let pagesRead = 0;
+  const gh = () => { pagesRead++; return JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ id: pagesRead * 1000 + i, created_at: iso(NOW - i * 60_000) }))); };
+  let threw = null;
+  try { ghDeploys('o/r', tmp, gh).list('production', iso(NOW - 100 * H), () => pagesRead >= 2); } catch (e) { threw = e; }
+  t('AC1 a deployment listing stops between pages at the budget', `${threw instanceof PastBudget} ${pagesRead}`, 'true 2');
+}
+// A red run's recovery is looked up past the budget, but not past the pass's deadline.
+{
+  const one = { tickets: { 'T-Z': { merged_at: iso(NOW - 10 * H), pr_status: { pr: 13, merge_commit: sha(13) } } } };
+  const log = () => [{ sha: sha(13), at: iso(NOW - 10 * H), subject: 'z (#13)', first: true }];
+  const red = () => [{ id: 7, name: 'CI', url: 'u', status: 'completed', conclusion: 'failure', created_at: iso(NOW - 9 * H), event: 'push', workflow_id: 4 }];
+  let looked = 0;
+  const latest = () => { looked++; return null; };
+  let at = NOW;
+  postMergeScan({ state: join(tmp, 'rec-budget'), queue: one, log, runs: () => { at += 10 * 60_000; return red(); }, latest, clock: () => at, budgetMs: 5 * 60_000, now: NOW });
+  t('a recovery lookup runs past the budget', looked, 1);
+  at = NOW;
+  postMergeScan({ state: join(tmp, 'rec-deadline'), queue: one, log, runs: () => { at += 10 * 60_000; return red(); }, latest, clock: () => at, deadline: NOW + 5 * 60_000, now: NOW });
+  t('but not past the pass\'s deadline', `${looked} ${/workflow 4: past the pass's deadline/.test(readPostMerge(join(tmp, 'rec-deadline')).filter((x) => x.kind === 'scan').at(-1).why)}`, '1 true');
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

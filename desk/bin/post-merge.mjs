@@ -238,6 +238,7 @@ function scan({ queue, have, at, now, append, log, runs, latest = () => null, br
   let runList = null;
   const runsRead = [];
   const left = [];
+  const partial = [];
   let ships = { written: [], unshipped: [], unread: [] };
   if (merges.length) {
     // An hour early, so a merge commit dated a moment before the PR's merge time is in the log.
@@ -261,10 +262,13 @@ function scan({ queue, have, at, now, append, log, runs, latest = () => null, br
         }
       }
       if (reader) {
-        try { if (!reader.judge(shipping[i])) left.push(m); } catch (e) { ships.unread.push(firstLine(e)); }
+        try { if (!reader.judge(shipping[i])) partial.push(m); } catch (e) { ships.unread.push(firstLine(e)); }
       }
     });
     if (unread.length) why.push(`default-branch runs not read: ${unread.join('; ')}`);
+    // A merge stopped part-way goes behind the ones not started, so a walk longer than the budget holds
+    // up no other merge.
+    left.push(...partial);
     if (left.length) why.push(`stopped at its time budget: ${merges.length - left.length} of ${merges.length} merges read, ${left.length} left for the next scan`);
     if (reader) { const done = reader.done(); ships = { ...done, unread: [...done.unread, ...ships.unread] }; }
   }
@@ -272,8 +276,12 @@ function scan({ queue, have, at, now, append, log, runs, latest = () => null, br
   const unrecovered = [];
   const found = findRecords({ merges, commits, runs: runList, at }).map(({ workflow_id: wf, ...r }) => {
     if (r.kind !== 'red_main' || wf == null) return r;
-    // One read a workflow, never held to the budget: a red run whose workflow went green is said so.
-    if (!newest.has(wf)) { try { newest.set(wf, latest(wf)); } catch (e) { newest.set(wf, null); unrecovered.push(`workflow ${wf}: ${firstLine(e)}`); } }
+    // One read a workflow, past the budget but never the pass's deadline: a red run whose workflow went
+    // green is said so, and one not looked up keeps its merge's runs read until it is.
+    if (!newest.has(wf)) {
+      if (deadline != null && clock() >= deadline) { newest.set(wf, null); unrecovered.push(`workflow ${wf}: past the pass's deadline`); }
+      else { try { newest.set(wf, latest(wf)); } catch (e) { newest.set(wf, null); unrecovered.push(`workflow ${wf}: ${firstLine(e)}`); } }
+    }
     const g = newest.get(wf);
     return g?.conclusion === 'success' && Date.parse(g.created_at) > Date.parse(r.run.created_at)
       ? { ...r, kind: 'red_recovered', green: { id: g.id, url: g.url, created_at: g.created_at } } : r;

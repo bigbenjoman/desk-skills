@@ -89,8 +89,7 @@ const from = (m) => m.from ?? m.merged_at;
 export function shipReader({ merges, have, targets, deploys, at, over = () => false }) {
   const out = { written: [], unshipped: [], unread: [] };
   const kept = new Map(have.filter((r) => r.kind === 'shipped' || r.kind === 'rolled_back').map((r) => [stateKey(r), r]));
-  const STOP = Symbol('past the time budget');
-  const read = (f) => (...a) => { if (over()) throw STOP; return f(...a); };
+  const read = (f) => (...a) => { if (over()) throw new PastBudget(); return f(...a); };
   const memo = new Map();
   const statuses = (id) => { if (!memo.has(id)) memo.set(id, read(deploys.statuses)(id)); return memo.get(id); };
   const contains = read(deploys.contains);
@@ -108,13 +107,13 @@ export function shipReader({ merges, have, targets, deploys, at, over = () => fa
     if (!listed.has(target)) {
       try {
         names ??= read(deploys.environments)();
-        listed.set(target, names.filter(NAMED[target]).map((name) => ({ name, list: read(deploys.list)(name, since) })));
-      } catch (e) { if (e === STOP) throw e; out.unread.push(`${TARGETS[target]} deployments: ${firstLine(e)}`); listed.set(target, null); }
+        listed.set(target, names.filter(NAMED[target]).map((name) => ({ name, list: read(deploys.list)(name, since, over) })));
+      } catch (e) { if (e instanceof PastBudget) throw e; out.unread.push(`${TARGETS[target]} deployments: ${firstLine(e)}`); listed.set(target, null); }
     }
     return listed.get(target);
   };
   const judgeOne = (m) => {
-    try { judgeTargets(m); return true; } catch (e) { if (e === STOP) return false; throw e; }
+    try { judgeTargets(m); return true; } catch (e) { if (e instanceof PastBudget) return false; throw e; }
   };
   const judgeTargets = (m) => {
     for (const target of targets) {
@@ -126,7 +125,7 @@ export function shipReader({ merges, have, targets, deploys, at, over = () => fa
       if (!m.shas.length) { if (!shipped) not(target, 'no merge commit is known for it', m.ticket); continue; }
       let v;
       try { v = judge({ merge: m, environments, statuses, contains, kept: shipped }); }
-      catch (e) { if (e === STOP) throw e; out.unread.push(`#${m.pr} on ${TARGETS[target]}: ${firstLine(e)}`); continue; }
+      catch (e) { if (e instanceof PastBudget) throw e; out.unread.push(`#${m.pr} on ${TARGETS[target]}: ${firstLine(e)}`); continue; }
       if (v.state === 'live') {
         if (!shipped) out.written.push({ kind: 'shipped', ...rec, [`${target}_at`]: v.at, url: v.url, deployment: v.deployment, at });
       } else if (shipped) {
@@ -153,10 +152,15 @@ export function shipTimes(records, ticket, pr) {
   return out;
 }
 
-// Every page of a GitHub list, newest first, until a short page or `enough(rows)`.
-function pages(gh, path, rowsOf, enough = () => false) {
+// A read not started because the scan's time budget had run out.
+export class PastBudget extends Error { constructor() { super('past the time budget'); } }
+
+// Every page of a GitHub list, newest first, until a short page or `enough(rows)`; no page is started
+// once `over()` is true.
+function pages(gh, path, rowsOf, enough = () => false, over = () => false) {
   const all = [];
   for (let page = 1; page <= MAX_PAGES; page++) {
+    if (page > 1 && over()) throw new PastBudget();
     const rows = rowsOf(JSON.parse(gh(['api', `${path}${path.includes('?') ? '&' : '?'}per_page=${PAGE}&page=${page}`])));
     all.push(...rows);
     if (rows.length < PAGE || enough(rows)) return all;
@@ -174,12 +178,12 @@ function gitContains(cwd, shas, head) {
   return shas.some((s) => git('merge-base', '--is-ancestor', s, head) === 0);
 }
 
-// The reader shipRecords takes, over GitHub's API for `repo` and the checkout at `cwd`.
+// The reader shipReader takes, over GitHub's API for `repo` and the checkout at `cwd`.
 export function ghDeploys(repo, cwd, gh = ghRead) {
   return {
     environments: () => pages(gh, `repos/${repo}/environments`, (r) => r.environments ?? []).map((e) => e.name),
-    list: (name, since) => pages(gh, `repos/${repo}/deployments?environment=${encodeURIComponent(name)}`, (r) => r,
-      (rows) => Date.parse(rows.at(-1).created_at) < Date.parse(since))
+    list: (name, since, over) => pages(gh, `repos/${repo}/deployments?environment=${encodeURIComponent(name)}`, (r) => r,
+      (rows) => Date.parse(rows.at(-1).created_at) < Date.parse(since), over)
       .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at)),
     statuses: (id) => JSON.parse(gh(['api', `repos/${repo}/deployments/${id}/statuses?per_page=${PAGE}`]))
       .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id),
