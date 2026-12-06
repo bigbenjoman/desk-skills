@@ -34,7 +34,8 @@
 //   baselineOn   config §4 Baseline checks is on
 //   mainFirst    config §3b "Feature main first" as read: off, shadow or on;  mainFirstBad  the row
 //                said as unreadable, or null
-//   repeats      the files the base's sync conflicted on at two base heads within 14 days
+//   repeats      the files the base's sync conflicted on at REPEAT_HEADS base heads within REPEAT_WINDOW_MS
+//                (conflict-record.mjs repeatBaseConflicts)
 //                (conflict-record.mjs repeatBaseConflicts), [] at off
 //   dry          a dry run
 //   now          the time, in ms
@@ -78,6 +79,7 @@ import { behindPrs } from '../desk-q-model.mjs';
 import { summary } from '../baseline.mjs';
 import { QUIET_PASSES, WEDGE_PASSES, sameLogin, liftedHow, untilText, resumeText, pausedOn, usageHeldText, tryWhat, tryNo, waitOn as waitOnFor, SLOT_FRONT_MS } from './shared.mjs';
 import { MAIN_FIRST_ROW } from '../main-first.mjs';
+import { REPEAT_WINDOW_MS } from '../conflict-record.mjs';
 
 // What endTry kept of the last try, for its report line.
 const keptNote = (x) => (!x?.kept ? '' : x.kept.ref ? `; its unpushed ${String(x.kept.sha).slice(0, 12)} is kept on ${x.kept.ref}`
@@ -441,7 +443,7 @@ export function* decideBaseSync(s) {
   // slot) starts no new ticket until it syncs; one whose sync is blocked holds as above.
   if (mainFirst !== 'off') {
     for (const r of s.repeats ?? []) {
-      yield waitOn('step', `main first: syncing ${SOURCE} into ${BASE} conflicted on ${r.file} at ${r.heads} base heads within 14 days, the last ${String(r.last).slice(0, 10)}: land this batch's change to ${r.file} on ${SOURCE} first, so the next sync stops meeting it (config §3b "${MAIN_FIRST_ROW}" ${mainFirst})`);
+      yield waitOn('step', `main first: syncing ${SOURCE} into ${BASE} conflicted on ${r.file} at ${r.heads} base heads within ${REPEAT_WINDOW_MS / 86400000} days, the last ${String(r.last).slice(0, 10)}: land this batch's change to ${r.file} on ${SOURCE} first, so the next sync stops meeting it (config §3b "${MAIN_FIRST_ROW}" ${mainFirst})`);
     }
     if (!baseHold && !synced && behindBy !== null && behindBy > s.behindMax) {
       const past = `${lag}, more than the ${s.behindMax} it may lag, and not synced this pass`;

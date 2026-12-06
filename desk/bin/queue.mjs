@@ -1146,6 +1146,8 @@ function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = f
   lock(`${dest.queue}.lock`);
   const tq = readQueue(dest.queue);
   if (finished(tq)) throw new Error(`${batchWord(dest)} finished meanwhile. Nothing was moved`);
+  // Main first lands the ticket on the default branch, so a standing batch on a base of its own is no destination.
+  if (mainFirst && baseOf(tq) !== baseOf({})) throw new Error(`${batchWord(dest)} runs on ${baseOf(tq)}, not ${baseOf({})}, so ${key} would not land on ${baseOf({})} first. Nothing was moved`);
   if (tq.tickets && Object.hasOwn(tq.tickets, key)) throw new Error(`${key} is already in ${batchWord(dest)} (${tq.tickets[key].state}). Nothing was moved`);
   tq.tickets ??= {};
   if (sibling && !tq.epic) throw new Error(`${batchWord(dest)} names no epic, so it is no sibling epic's batch: move ${key} without --sibling. Nothing was moved`);

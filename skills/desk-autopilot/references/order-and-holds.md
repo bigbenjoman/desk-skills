@@ -136,7 +136,8 @@ is seeded (`queue.mjs transfer <KEY> standing --main-first`, which a child of a 
 may make; its row records `moved_from.main_first`), and nothing goes with it: a ticket in the plan
 with a Jira link to it stays, held until it is Done and on the base, as an outside `build` blocker is,
 and one with no link of its own is asked about. One that cannot move (parked, asked a question,
-running, with a PR here, on a cycle, or held behind a ticket that stays) stays, held behind the spine
+running, with a PR here, on a cycle, held behind a ticket that stays, owning a criterion's spec in
+the feature plan, or with no standing batch running on the default branch to join) stays, held behind the spine
 like any child, the plan naming why; a move refused at seeding parks it asking whether to move it by
 hand. At `shadow` the plan says what would move and moves nothing.
 
