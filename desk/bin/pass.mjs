@@ -71,7 +71,6 @@ import {
   EXIT,
   HELD_PREFIX,
   HOST_ACTION,
-  IDLE_RECHECK_MS,
   LIVE_READ,
   Refusal,
   SPINE_APPROVAL_PREFIX,
@@ -136,6 +135,7 @@ import {
   withLeaseInput,
 } from './batch-state.mjs';
 import {
+  epicMerged,
   lastPromotionRecorded,
   listBatches,
   mergeAfterKinds,
@@ -1424,11 +1424,14 @@ const beforeRun = (cmd, args, fresh) => {
   if (cmd === 'git' && REF_MOVES.has(args[args[0] === '-C' ? 2 : 0])) refsMoved++;
   return fresh ? undefined : PR_READS.before(cmd, args);
 };
+// A fresh gh read is the live read that confirms a write, so the gh wrapper sends it even on an empty
+// GitHub budget (gh-calls.mjs, DESK_GH_CONFIRM); every other read a background pass makes may be held.
+const confirming = (cmd, fresh, opts) => (cmd === 'gh' && fresh ? { ...opts, env: { ...(opts.env ?? process.env), DESK_GH_CONFIRM: '1' } } : opts);
 // A git call that reaches a remote is bounded (remote-git.mjs), so a hung remote costs a pass one limit.
 const sh = (cmd, args, { fresh, ...opts } = {}) => {
   const kept = beforeRun(cmd, args, fresh);
   if (kept !== undefined) return kept;
-  try { const out = execGit(cmd, args, { encoding: 'utf8', ...opts }).trim(); PR_READS.after(cmd, args, out); return out; }
+  try { const out = execGit(cmd, args, confirming(cmd, fresh, { encoding: 'utf8', ...opts })).trim(); PR_READS.after(cmd, args, out); return out; }
   catch (e) { return opts.tolerant ? '' : `ERROR: ${e.message}`; }
 };
 // The preview-build slot a push of ticket `t`'s `branch` takes first, labelled with the branch's open PR
@@ -1444,7 +1447,7 @@ function keepSlot(slot, pr = null) { keepPreviewSlot(slot, { repo: GH_REPO, pr }
 const shOut = (cmd, args, { fresh, ...opts } = {}) => {
   const kept = beforeRun(cmd, args, fresh);
   if (kept !== undefined) return { ok: true, out: kept };
-  try { const out = execGit(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim(); PR_READS.after(cmd, args, out); return { ok: true, out }; }
+  try { const out = execGit(cmd, args, confirming(cmd, fresh, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts })).trim(); PR_READS.after(cmd, args, out); return { ok: true, out }; }
   catch (e) { return { ok: false, code: e.status ?? null, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message, ...(e.unreached ? { unreached: true } : {}) }; }
 };
 // shOut's output, or a throw naming `what` and the last line it printed. Declared here, before the
@@ -2528,8 +2531,13 @@ function advanceCloud(t) {
   const c = t.cloud ?? {};
   // A session whose details were not recorded after it started has only `started` (spawnCloud).
   const where = c.url ?? c.session ?? '(its session URL was not recorded)';
+  // A failed read (a held one, exit 75, included) is unread, never "no PR": `unread` keeps the session
+  // from being nudged or flagged on it this pass.
+  let unread = false;
   const read = (args) => {
-    try { return JSON.parse(sh('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'all', ...args, '--json', 'number,title,url,headRefName,createdAt'], { tolerant: true }) || '[]'); } catch { return []; }
+    const out = sh('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'all', ...args, '--json', 'number,title,url,headRefName,createdAt']);
+    if (out.startsWith('ERROR: ')) { unread = true; return []; }
+    try { return JSON.parse(out || '[]'); } catch { unread = true; return []; }
   };
   // The PRs naming the key in their title, from the pass's shared open and merged lists (openPrList,
   // mergedPrList), never a GitHub search; an unread list adds none.
@@ -2539,6 +2547,10 @@ function advanceCloud(t) {
   // A fix try out to the session reads its own PR, for a push past the head the try was made for.
   const pr = c.fix ? cloudFixPr(t, c, where) : findCloudPr([...read(['--head', t.branch ?? '']), ...titled()], { key: t.key, branch: t.branch, since: c.started });
   if (!pr && c.fix) return;
+  if (!pr && unread) {
+    report.quiet.push(`${t.key}: cloud session ${where}: GitHub's read of its PRs failed, so it is neither nudged nor flagged this pass`);
+    return;
+  }
   if (!pr) {
     if (cloudNudged(t, c, where)) return;
     const since = `${wallTime(Math.max(0, Date.now() - Date.parse(c.started)) || 0)} since it started`;
@@ -2935,7 +2947,9 @@ function cloudNudged(t, c, where) {
 function cloudStuck(t, c) {
   const eta = cloudEtaOf(t);
   if (!cloudStall({ started: c.started, eta, retried: c.retried_at })) return null;
-  const lastPush = branchPushedAt(t);
+  // A failed read is never "nothing pushed", as in cloudNudged: the session waits for a pass that reads it.
+  const lastPush = branchPushedAt(t, { strict: true });
+  if (lastPush === undefined) return null;
   const s = cloudStall({ started: c.started, eta, lastPush, retried: c.retried_at });
   if (!s) return null;
   const was = eta.from === 'estimate' ? 'its saved estimate' : `the typical slot time for its size (${sizeOf(STATE, t.key)})`;
@@ -6300,7 +6314,14 @@ function openPromotion(path, carry, title) {
       `(gh pr create --repo ${GH_REPO} --draft --base ${SOURCE} --head ${BASE} --title "${epic ? title : E.ticketlessTitle(title.replace(/^Feature: /, ''), { type: 'feat' })}"${!epic && E.ticketlessLabelFor('')?.label ? ` --label ${E.ticketlessLabelFor('').label}` : ''}), then record it: queue.mjs set-batch promotion.pr=<number>`);
   };
   const prUrl = (n) => `https://github.com/${GH_REPO}/pull/${n}`;
-  const existing = sh('gh', ['pr', 'list', '--repo', GH_REPO, '--head', BASE, '--base', SOURCE, '--state', 'open', '--json', 'number', '--jq', '.[0].number'], { tolerant: true });
+  // DS-1246 AC5: a list read that failed, a held one (exit 75) included, is unread, never "none open":
+  // nothing is committed, created or recorded, and a later pass reads it again.
+  const listed = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', BASE, '--base', SOURCE, '--state', 'open', '--json', 'number', '--jq', '.[0].number']);
+  if (!listed.ok) {
+    baseLines.push(`${label}: not opened this pass — its PRs could not be listed (${lastLine(listed.out)}); nothing pushed or recorded, and a later pass reads them again`);
+    return;
+  }
+  const existing = listed.out;
   if (/^\d+$/.test(existing)) {
     record({ pr: Number(existing), url: prUrl(existing) });
     baseLines.push(`${label} #${existing} (${BASE} → ${SOURCE}) was already open: recorded`);
@@ -6331,9 +6352,16 @@ function openPromotion(path, carry, title) {
     `It stays draft while the batch runs. Each time ${SLICE.size} children have merged into \`${BASE}\` since the last promotion, a child labelled \`milestone\` merges, or the last child merges, the base gate merges \`${SOURCE}\` in and runs every acceptance spec and the repo's Typecheck, Lint and Unit tests there, and marks it ready only when they pass. Merging it is a person's call; once it merges, the next promotion PR opens for the children still to come.`,
   ].join('\n');
   // A promotion PR for no epic key carries §4 Ticketless PR label, as a repair does (pushDraft).
+  let unlisted = null;
   const made = labelledCreate(['pr', 'create', '--repo', GH_REPO, '--draft', '--base', SOURCE, '--head', BASE, '--title', epic ? title : E.ticketlessTitle(title.replace(/^Feature: /, ''), { type: 'feat' }), '--body', body],
     E.ticketlessLabelFor(epic ?? ''), label,
-    () => shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', BASE, '--base', SOURCE, '--state', 'open', '--json', 'url', '-q', '.[0].url']));
+    () => { const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', BASE, '--base', SOURCE, '--state', 'open', '--json', 'url', '-q', '.[0].url']); if (!r.ok) unlisted = lastLine(r.out); return r; });
+  // DS-1246 AC5: a failed create whose recovery read was unread may have opened it anyway, so it is not
+  // recorded as unopened: a later pass lists its PRs again.
+  if (!made.ok && unlisted != null) {
+    baseLines.push(`${label}: not recorded this pass — gh pr create failed (${lastLine(made.out)}), and its PRs could not be listed to see whether it opened (${unlisted}); a later pass reads them again`);
+    return;
+  }
   const url = /https?:\/\/\S+\/pull\/\d+/.exec(made.out)?.[0];
   if (!made.ok || !url) { notOpened(`gh pr create failed: ${made.out.split('\n').filter(Boolean).pop() ?? 'no output'}`); return; }
   const n = Number(/\/pull\/(\d+)/.exec(url)[1]);
@@ -7793,38 +7821,8 @@ if (onJira && !E.batchName() && queue().supervised === true && running.length < 
 // ---- outside holds -------------------------------------------------------
 // The decision is pass/parks.mjs decideOutsideHolds; whether a blocker landed (blockerTruth), is an epic
 // whose PR merged, or is in another repo, are the handlers below.
-// Whether epic `key`'s batch, `qO` itself or the repo's batch named for it, recorded its epic PR merged.
-// The supervisor archives a batch whose epic PR merged before its own pass runs, so a merge nothing
-// recorded (a person merged it) is read from GitHub in the archived copy, under batches/.done/. Each
-// read is kept beside that copy (promotion-read.json): a merged PR is not asked again, and an open or
-// closed one (the person may reopen it, as the epic PR step asks) only once IDLE_RECHECK_MS has passed,
-// however many tickets, passes or admissions wait on the epic.
-const archivedPrState = (dir, pr) => {
-  const file = join(dir, 'promotion-read.json');
-  let kept = null;
-  try { kept = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none kept yet */ }
-  if (kept && String(kept.pr) === String(pr) && (kept.state === 'MERGED' || PASS_NOW - Date.parse(kept.at) < IDLE_RECHECK_MS)) return kept.state;
-  const state = batchPrState(pr);
-  if (state) try { writeFileSync(file, `${JSON.stringify({ pr, state, at: new Date(PASS_NOW).toISOString() })}\n`); } catch { /* asked again next time */ }
-  return state;
-};
-const epicMerged = (qO, key) => {
-  const merged = (x) => epicBatch(x) && x.epic === key && !!x.promotion?.merged_at;
-  if (qO.epic === key) return merged(qO);
-  if (REPO_SLUG == null) return false;
-  const [standing, ...named] = listBatches(REPO_SLUG);
-  const b = named.find((x) => x.name === key);
-  try { if (b && existsSync(b.queue)) return merged(readQueue(b.queue)); } catch { return false; }
-  const done = join(dirname(standing.queue), E.BATCHES_DIR, '.done');
-  let dirs = [];
-  try { dirs = readdirSync(done).filter((d) => d === key || d.startsWith(`${key}.`)); } catch { return false; }
-  return dirs.some((d) => {
-    try {
-      const x = readQueue(join(done, d, 'queue.json'));
-      return merged(x) || (epicBatch(x) && x.epic === key && x.promotion?.pr != null && archivedPrState(join(done, d), x.promotion.pr) === 'MERGED');
-    } catch { return false; }
-  });
-};
+// Whether an epic's batch, this one or the repo's batch named for it, recorded its epic PR merged:
+// batches.mjs epicMerged, which intake's rule holds read too (holdStill).
 // A configured repo other than this one is where key's Jira Repository field places it.
 const inOtherRepo = (key) => { const a = E.repoPlacement(triageRec(key)?.repository); return !!a && !a.unknown; };
 runSteps({
@@ -7833,7 +7831,7 @@ runSteps({
   decide: decideOutsideHolds,
   handlers: {
     ...EPIC_HANDLERS,
-    'epic-merged': (a, s) => epicMerged(s.q, a.key),
+    'epic-merged': (a, s) => epicMerged(a.key, { own: s.q, slug: REPO_SLUG, now: PASS_NOW }),
     'other-repo': (a) => inOtherRepo(a.key),
     landed: (a) => blockerTruth(a.key, DEFAULT_BRANCH, REPO_DEFAULT),
     unpromoted: (a) => unpromotedBase(a.key, a.into),
