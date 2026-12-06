@@ -691,7 +691,7 @@ check "DS-1170 AC2: with none queued, a session ending says nothing" '[ $rc -eq 
 out=$(printf '{"hook_event_name":"SessionEnd","session_id":"se3","cwd":"%s"}' "$P/sub" | DESK_HOME="$D2" QUEUED_OUT=x python3 "$HOOK" 2>&1); rc=$?
 check "DS-1170 AC2: a refused queued command (exit 11) says nothing" '[ $rc -eq 0 ] && [ -z "$out" ]'
 
-# DS-1305: a rollback can make current a release from before desk-env-cli.mjs, without rewriting this
+# A rollback can make current a release from before desk-env-cli.mjs, without rewriting this
 # hook; there desk-env.mjs is the command line, so the hook still reads the threshold through it.
 D3="$T/desk-old"; mkdir -p "$D3/bin"; ln -s "$SRC/desk/bin/desk-env.mjs" "$D3/bin/desk-env.mjs"
 config '`45`'; transcript "$T/rb.jsonl" 100000

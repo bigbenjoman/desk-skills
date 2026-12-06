@@ -238,7 +238,7 @@ commit j; head_run
 release held2; wait "$holder"; rm -f "$DESK_MACHINE"; push origin main
 check "a pass with a check skipped on the lock is not recorded" '[ $rc -eq 0 ] && [ "$ran" = "gen tc lint " ]'
 
-# DS-1305: a rollback can make current a release from before desk-env-cli.mjs; a repo's committed hook
+# A rollback can make current a release from before desk-env-cli.mjs; a repo's committed hook
 # then reads its checks through desk-env.mjs, the command line there, rather than pushing unchecked.
 mkdir -p "$T/desk-old/bin"
 for f in "$SRC"/desk/bin/*; do [ "${f##*/}" = desk-env-cli.mjs ] || ln -s "$f" "$T/desk-old/bin/${f##*/}"; done

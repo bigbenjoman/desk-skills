@@ -1,7 +1,7 @@
 // suite: CI full-scope jobs (every job that runs every suite takes its suites from plan_shards, within 40 minutes)
 // layer: L1
-// DS-1338 AC3: reads every .github/workflows/*.yml. A job that runs suites (tests/ci_shard.sh, ci_shard_run.sh, run.sh
-// or related.sh) must take them from tests/plan_shards.mjs: a step of its own that writes the matrix, or a
+// DS-1338 AC3: reads every .github/workflows/*.yml. A job that runs suites (tests/ci_shard.sh, run.sh or
+// related.sh, or ci_shard_run.sh) must take them from tests/plan_shards.mjs: a step of its own that writes the matrix, or a
 // matrix that is the output of the `needs` job whose step does. It must have timeout-minutes of 40 or less.
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -41,7 +41,7 @@ for (const f of files) {
   }
 }
 t('AC3 the workflows run suites in at least one job (the reader finds them)', full > 0, true);
-// The Linux shards tests.yml requires run tests/ci_shard_run.sh (DS-1312): the reader must see both.
+// The Linux shards tests.yml requires run tests/ci_shard_run.sh: the reader must see both.
 for (const id of ['shard', 'bash32_shard']) t(`AC3 the reader checks tests.yml job ${id}`, checked.includes(`tests.yml ${id}`), true);
 
 // The reader on fixtures: an unsharded job, a slow one, one whose plan step only fetches and one with a

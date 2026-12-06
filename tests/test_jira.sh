@@ -296,7 +296,7 @@ both() { local d="$1" one two; shift
 for d in "$A" "$C" "$P" "$T/repos/n" "$T/repos/unset" "$T/state"; do
   check "DS-933 AC2 where in ${d##*/} reads as the separate reads do" 'both "$d" where && both "$d" where --dir'
 done
-# DS-1305: a rollback can make current a release from before desk-env-cli.mjs, without rewriting the
+# A rollback can make current a release from before desk-env-cli.mjs, without rewriting the
 # desk-jira copied to ~/.local/bin; it then reads through desk-env.mjs, the command line there.
 mkdir -p "$T/oldrel"; ln -s "$SRC/desk/bin/desk-env.mjs" "$T/oldrel/desk-env.mjs"
 oldrel() { local d="$1" one two; shift
