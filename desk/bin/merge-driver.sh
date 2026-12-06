@@ -663,9 +663,10 @@ seen(){ printf '%s\t%s\n' "$1" "$2" >> "$SEEN"; }
 # The PR's review decision and unresolved threads, as review-threads.mjs reads them (one JSON line):
 # those a clean desk-review verdict at the head settles are in `resolve`, the rest in `left`. Nothing
 # when GitHub could not be read. An empty reviewDecision is not an approval. <key> is the PR's ticket: on
-# a cloud ticket's own PR the login that opened it counts with VERDICT_BY, as in head_verdict.
+# a cloud ticket's own PR the login that opened it counts with VERDICT_BY, as in head_verdict. The read is
+# also compared with the mirror's copy while a mirror runs (mirror/shadow.mjs, reader threads).
 feedback(){ # feedback <n> [<key>]
-  threads_raw "$1" | node "$THREADS" read --handle "$VERDICT_BY" --clean "$CLEAN_ROW" ${2:+--pr "$1" --ticket "$2"} 2>/dev/null
+  threads_raw "$1" | node "$THREADS" read --handle "$VERDICT_BY" --clean "$CLEAN_ROW" --pr "$1" --repo "$REPO" ${2:+--ticket "$2"} 2>/dev/null
 }
 # Whether a clean review stands at the head, as review-threads.mjs readVerdict says (one JSON line).
 # Nothing when GitHub could not be read. <key> is the PR's ticket, whose pin gives the review-reuse lever,

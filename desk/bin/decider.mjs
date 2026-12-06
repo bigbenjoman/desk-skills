@@ -9,7 +9,8 @@
 //     that is not `yes`, is handed straight on, as is a waiting line for a ticket whose worker is running,
 //     which no decider tool acts on, and a park asking again what the park its last requeue cleared asked,
 //     with no answer since (queue.mjs requeue keeps that park as `prev_park`), and a park on a step only a
-//     person or another account takes (batch-state.mjs personOnlyStep), with no answer since it parked;
+//     person or another account takes (batch-state.mjs personOnlyStep), with no answer since it parked,
+//     and one the ask gate asks the person on (ask-gate.mjs routeOf, its park.gate), likewise;
 //   - under §3 autopilot-judgement yes, a line about a PR whose review gaps are the person's call, each
 //     recommended outside the ask categories, is taken for the person without a session (takeGaps):
 //     answered through needs-you record ... answer and logged, or, while its worker runs, logged and
@@ -33,7 +34,7 @@ import { saveAnswer } from './briefing.mjs';
 import { CLEARS_WHEN_FORMS, asksStep, describeCond, personClears, recorded, restating } from './clears-when.mjs';
 import { acceptCall, personsCall, recommendedOf } from './accept-gaps.mjs';
 import { takeableGap } from './fix-tries.mjs';
-import { needsSession, planPark, leftPark, personOnlyStep, LEFT_PREFIX, moveTargetsOf, targetsText, moveOffer, openUnknowns } from './batch-state.mjs';
+import { needsSession, passRuns, planPark, leftPark, personOnlyStep, LEFT_PREFIX, moveTargetsOf, targetsText, moveOffer, openUnknowns } from './batch-state.mjs';
 import { questionKey, readRegister, lookup } from './not-now.mjs';
 import { usageLimit } from './usage-limit.mjs';
 import { callLogin } from './call-login.mjs';
@@ -119,10 +120,15 @@ export function samePark(a, b, ticket = '') {
 // whole question.
 // The base sync line carries `baseSha`, origin's head of the batch base, as its `base`: one handed on
 // is dropped once that moves (pruneHanded), so a new base gets one new session.
-export function deciderItems(v, q = {}, state = null, { baseSha = null } = {}) {
+// `askGate` is the mode §3b "Ask gate" runs at now (ask-gate.mjs effectiveMode). A park's recorded
+// route (park.gate) that asks is carried at every mode, so a mode change never drops an ask; one that
+// does not ask only while the gate is on.
+export function deciderItems(v, q = {}, state = null, { baseSha = null, askGate = null } = {}) {
   const tickets = q.tickets ?? {};
   const parked = (Array.isArray(v?.parked) ? v.parked : []).map((p) => {
     const prev = tickets[p.key]?.prev_park ?? null;
+    const recorded = tickets[p.key]?.park?.gate;
+    const gate = recorded && (recorded.asked || askGate === 'on') ? recorded : null;
     const subject = subjectOf(p.question, p.key);
     const plain = `${p.question ?? ''}${p.note ? ` (${p.note})` : ''}`;
     return {
@@ -132,6 +138,7 @@ export function deciderItems(v, q = {}, state = null, { baseSha = null } = {}) {
       round: (prev?.round ?? 0) + 1, prev, repeat: !!prev && samePark(prev.question, p.question, p.key),
       takenOnce: !!tickets[p.key]?.auto_answered && samePark(tickets[p.key].auto_answered.question, p.question, p.key),
       ...(tickets[p.key]?.park?.session_step ? { step: tickets[p.key].park.session_step } : {}),
+      ...(gate ? { gate } : {}),
       ...(restating(tickets[p.key]?.park?.clears_when) ? { restate: String(tickets[p.key].park.clears_when.text ?? '') } : {}),
     };
   });
@@ -229,6 +236,13 @@ export function presort(items, state = null, { judgement = null, workerMay = nul
       hand.push({ item, why: `the person approved a step no worker can run (${short(String(item.step.step))}): it goes to an interactive desk-ticket session` });
     } else if (item.kind === 'parked' && needsSession({ lane: item.lane, park: { question: item.text } })) {
       hand.push({ item, why: `lane ${item.lane} park: never requeued for a headless worker, it goes to an interactive desk-ticket session` });
+    } else if (item.kind === 'parked' && item.gate?.asked && !(state && item.since && answered(state, { ticket: item.ticket, at: item.since }))) {
+      hand.push({ item, why: `the ask gate asks you, with no answer since it parked: ${short(String(item.gate.why ?? ''))}` });
+    } else if (item.kind === 'parked' && item.gate?.asked && item.clears && passRuns(JSON.parse(item.clears).kind)) {
+      // Answered (the branch above hands on one that is not): no pass runs the read or handler for a park
+      // the gate asks on (batch-state.mjs waitingOnRead), so none settles it. The session acts on the answer:
+      // a yes releases the gate (queue.mjs gate-yes) so the pass runs the step, a no records clears-when none.
+      ask.push(item);
     } else if (item.kind === 'parked' && item.restate != null) {
       ask.push(item);
     } else if (item.kind === 'parked' && item.clears && personClears(JSON.parse(item.clears), item.text)) {
@@ -498,6 +512,7 @@ export function deciderSettings({ bin, state, judgement = null }) {
         `Bash(node ${join(bin, 'queue.mjs')} requeue:*)`,
         `Bash(node ${join(bin, 'needs-you.mjs')} move:*)`,
         `Bash(node ${join(bin, 'queue.mjs')} clears-when:*)`,
+        `Bash(node ${join(bin, 'queue.mjs')} gate-yes:*)`,
         `Bash(node ${join(bin, 'queue.mjs')} render)`,
         ...(judgement === 'yes' ? [
           `Bash(node ${join(bin, 'answer.mjs')} --taken:*)`,
@@ -515,12 +530,29 @@ export function deciderSettings({ bin, state, judgement = null }) {
   };
 }
 
+// Whether an item's clears-when (a JSON string) is a live read or host action a pass runs.
+const passRunsOf = (clears) => { try { return !!clears && passRuns(JSON.parse(clears)?.kind); } catch { return false; } };
+
 export function deciderPrompt({ slug, report, items, rules, bin, state = null, webRead = false, targets = [], judgement = null }) {
   const answerLines = (i) => (i.answers ?? []).map((a) => `  - answered ${a.at}: ${a.text.replace(/\n/g, '\n    ')}`);
   const prevLines = (i) => (i.prev?.question ? [`  - park ${i.round}; the last requeue cleared park ${i.round - 1}: ${i.prev.question.replace(/\n/g, ' ')}`] : []);
   const questionLines = (i) => (i.questions ?? []).map((x) => `  - open question: ${x}`);
   const restateLines = (i) => (i.restate != null ? [`  - clears-when to restate: ${i.restate.replace(/\n/g, ' ')}`] : []);
-  const list = items.flatMap((i) => [`- id \`${i.id}\` · ${i.ticket} · ${i.kind}${i.lane ? ` · lane ${i.lane}` : ''}: ${i.text}`, ...restateLines(i), ...questionLines(i), ...prevLines(i), ...answerLines(i)]).join('\n');
+  const notAsked = (i) => i.kind === 'parked' && i.gate && !i.gate.asked;
+  const gateLines = (i) => (notAsked(i) ? [`  - not the person's by the ask gate: ${String(i.gate.why ?? '').replace(/\n/g, ' ')}`] : []);
+  const gateYes = (i) => i.kind === 'parked' && i.gate?.asked && i.answers?.length && passRunsOf(i.clears);
+  const gateYesLines = (i) => (gateYes(i) ? ['  - asked by the ask gate on a step only a pass runs (a live read or host action)'] : []);
+  const list = items.flatMap((i) => [`- id \`${i.id}\` · ${i.ticket} · ${i.kind}${i.lane ? ` · lane ${i.lane}` : ''}: ${i.text}`, ...restateLines(i), ...gateLines(i), ...gateYesLines(i), ...questionLines(i), ...prevLines(i), ...answerLines(i)]).join('\n');
+  // Only when such an item is answered, so a prompt without any reads as it always has. A requeued
+  // worker cannot run the step, so it would park on it again and be asked again: the yes releases the
+  // gate instead, and the pass runs the step itself (queue.mjs gate-yes).
+  const onGateYes = items.some(gateYes) ? [
+    `- an item marked "asked by the ask gate on a step only a pass runs" is answered: never requeue it, since its worker cannot run that step and would only park on it again. Where the answer says yes to the step, release its gate with \`node ${join(bin, 'queue.mjs')} gate-yes <TICKET>\`, so the next pass runs the step and requeues the ticket with its output, and settle the item. Where the answer says no, record \`node ${join(bin, 'queue.mjs')} clears-when <TICKET> none\`, which leaves the park the person's, and hand the item on with the answer as its \`why\`. Where the answer is neither, hand it on`,
+  ] : [];
+  // Only at §3b "Ask gate" on, where an item carries the gate's reading, so a prompt without any reads as it always has.
+  const onGate = items.some(notAsked) ? [
+    '- an item marked "not the person\'s by the ask gate" names no step only the person may take (config §3b "Ask gate" is `on`, which reads what the parked step can do, not its words): money, production or other ask-category words in its question do not make it an ask category or a reason to hand it on. The other rules here still apply to it',
+  ] : [];
   // Only when an item's clears-when did not read, so a prompt without any reads as it always has.
   const onRestate = items.some((i) => i.restate != null) ? [
     `- an item with a "clears-when to restate" under it was parked with a condition no form reads, often a command or a sentence. Restate it once: where it names one fact a script can read, record that fact as one of the forms above (a \`gh pr view <n> … MERGED\` is \`pr <n> merged\`), keeping its meaning and adding nothing; where it names nothing a script can read (a person's answer, a comment, a sign-off), record \`none\` with \`node ${join(bin, 'queue.mjs')} clears-when <TICKET> none\`. Then deal with the item as the rest of these rules say: one now waiting on a recorded form is settled, and one recorded \`none\` goes to the person unless another rule settles it`,
@@ -562,7 +594,9 @@ export function deciderPrompt({ slug, report, items, rules, bin, state = null, w
     `- for a parked ticket you hand on that waits on something a script can read, record it so a later pass settles it with no session: \`node ${join(bin, 'queue.mjs')} clears-when <TICKET> "<${CLEARS_WHEN_FORMS}>"\``,
     ...onRestate,
     ...onAnswers,
+    ...onGateYes,
     ...onTake,
+    ...onGate,
     ...onWeb,
     ...onRepeats,
     '',
