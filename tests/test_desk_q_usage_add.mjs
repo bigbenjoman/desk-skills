@@ -276,7 +276,7 @@ t('DS-1281 AC2 step 1 is where to copy a key', stepText(f, 1), '1 Copy an API ke
 t('DS-1281 AC2 step 2 is the file to save it in, alone', stepText(f, 2),
   "2 Save it on its own in this file (press y to copy the path): ~/.config/desk/opencode-logins/work-kimi.key Only desk's proxy reads it. desk never shows the key, and workers can't open the file.");
 t('DS-1281 AC2 step 3 is to come back', stepText(f, 3),
-  `3 Come back here. Within 10 seconds desk checks the key with OpenCode and adds work-kimi, unused. To code with it, give it a benched model desk-env subscription model ${goN} <model>, then press c on it.`);
+  `3 Come back here. Within 10 seconds desk checks the key with OpenCode and adds work-kimi, unused. To code with it, give it a benched model desk-env subscription model ${goN} <model>, then press c on it. Press r on it to review with it.`);
 t('DS-1281 AC2 the check found no file yet', has(f, 'Checking for the key every 10 seconds. Last checked 09:00:00: no file yet.'), true);
 t('DS-1281 AC2 its row waits for the key, selected', f.find((l) => l.startsWith('›'))?.includes('waiting for its key: steps below'), true);
 t('DS-1281 AC2 the keys', f.at(-1), '1 2 3 choose a kind · y copy the path · esc stop adding');
