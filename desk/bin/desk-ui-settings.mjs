@@ -12,16 +12,33 @@ import { uiFailedFile, uiStampFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { gitIn, mainCommitsBetween, readInstalled } from './installed.mjs';
 import { readSubscriptions, tilde } from './logins.mjs';
+import { answerOf as standingAnswerOf } from './standing.mjs';
 
 const short = (sha) => String(sha ?? '').slice(0, 8);
 const yes = (v) => /^yes\b/i.test(String(v ?? '').trim());
 
-// What §3 pr-merge-green does, as desk-env mergeGrant reads it with autopilot-merge. `perm(id)` reads
-// the repo's §3 rows. Settings has no batch, so mergeGrant is asked with no batch and with one that
+// A standing class's own row, where set, decides over the legacy row Settings shows (standing.mjs
+// answerOf): its meaning, then the row that decided. `orUnset(id)` reads the repo's §3 rows as
+// permissionOrUnset does: null unset.
+const standingRow = (cls, orUnset) => {
+  const a = standingAnswerOf(cls, { orUnset });
+  return a.by === 'row' ? a : null;
+};
+const decidedBy = (a) => ` (${a.why.replace(/^config §3 /, '')}, which decides over this row)`;
+
+// What §3 pr-merge-green does, as desk-env mergeGrant reads it: standing-merge where set, else with
+// autopilot-merge. Settings has no batch, so mergeGrant is asked with no batch and with one that
 // approved merging at Stage 3, and the second is said, not read.
-export function mergeMeaning(v, perm) {
-  if (E.mergeGrant(null, perm).by === 'config') return 'Workers merge a PR once its checks pass.';
-  if (E.mergeGrant({ approved: { merge: true } }, perm).by === 'batch') {
+export function mergeMeaning(v, orUnset) {
+  const s = standingRow('merge', orUnset);
+  if (s) {
+    if (s.answer === 'yes') return `Workers merge a PR once its checks pass${decidedBy(s)}.`;
+    if (s.answer === 'tap') return `Workers merge a PR once its checks pass and you have approved its head in the batch${decidedBy(s)}.`;
+    if (s.answer === 'ask') return `Desk asks you before each merge${decidedBy(s)}.`;
+    return `A person merges each PR${decidedBy(s)}.`;
+  }
+  if (E.mergeGrant(null, orUnset).by === 'config') return 'Workers merge a PR once its checks pass.';
+  if (E.mergeGrant({ approved: { merge: true } }, orUnset).by === 'batch') {
     return `Workers merge on green only in a batch you approve merging for at Stage 3${v === 'ask' ? '; otherwise desk asks you before each merge' : ''}.`;
   }
   if (v === 'yes') return "A PR merges once its checks pass, in a session you run; workers leave theirs for you (autopilot-merge isn't yes).";
@@ -29,18 +46,26 @@ export function mergeMeaning(v, perm) {
   return 'A person merges each PR.';
 }
 
+// What §3 pr-ready does, as the pass reads it (classPerm('undraft')): standing-undraft where set.
+export function undraftMeaning(v, orUnset) {
+  const s = standingRow('undraft', orUnset);
+  const on = s ? s.answer === 'yes' : yes(v);
+  return `${on ? 'Workers take PRs out of draft when checks pass' : 'PRs stay in draft until a person undrafts them'}${s ? decidedBy(s) : ''}.`;
+}
+
 // ---- a repo's desk setup (§9.3) -----------------------------------------------------------------
 
 export const NOT_SET = "Desk can't use this until it's set.";
 const nonzero = (v) => /[1-9]/.test(String(v ?? ''));
 const dollars = (v) => (/^\d+(\.\d+)?$/.test(String(v)) ? `$${v}` : String(v));
-// The rows Settings shows, in §9.3's groups. `meaning(value, values, perm)` says what the set value
-// does; `perm(id)` reads another §3 row of the same repo.
+// The rows Settings shows, in §9.3's groups. `meaning(value, values, orUnset)` says what the set value
+// does; `orUnset(id)` reads another §3 row of the same repo, null unset. A row with a `standing` class
+// is shown with its meaning even unset, where that class's own row is set and so decides.
 export const REPO_ROWS = [
   // §3's rows are permissions (permissionOrUnset), the rest config rows (repoConfigValue).
-  { group: 'Autonomy (§3)', id: 'pr-merge-green', label: 'Merge on green', perm: true, meaning: (v, _, perm) => mergeMeaning(v, perm) },
-  { group: 'Autonomy (§3)', id: 'pr-ready', label: 'Undraft PRs', perm: true,
-    meaning: (v) => (yes(v) ? 'Workers take PRs out of draft when checks pass.' : 'PRs stay in draft until a person undrafts them.') },
+  { group: 'Autonomy (§3)', id: 'pr-merge-green', label: 'Merge on green', perm: true, standing: 'merge', meaning: (v, _, orUnset) => mergeMeaning(v, orUnset) },
+  { group: 'Autonomy (§3)', id: 'pr-ready', label: 'Undraft PRs', perm: true, standing: 'undraft',
+    meaning: (v, _, orUnset) => undraftMeaning(v, orUnset) },
   { group: 'Autonomy (§3)', id: 'autopilot-judgement', label: 'Take judgement calls', perm: true,
     meaning: (v) => (yes(v) ? 'Workers take product, design and wording calls themselves, and log each one.' : 'Workers ask you before a product, design or wording call.') },
   { group: 'Capacity (§3b)', id: 'concurrency', label: 'Concurrency cap',
@@ -65,13 +90,16 @@ export function repoSettings(slug, root = E.deskConfigRoot()) {
   if (!existsSync(join(root, 'repos', slug, 'config.md'))) {
     return { slug, name, error: `Can't read ${name}'s desk setup (desk-config.md missing). Run /desk-setup to create it.` };
   }
-  const perm = (id) => E.repoPermissionOrUnset(slug, id, root);
+  const orUnset = (id) => E.repoPermissionOrUnset(slug, id, root);
   const rows = REPO_ROWS.map((r) => {
     const values = r.list ? (E.repoConfigValues(slug, r.id, root) ?? []) : null;
     const raw = r.list ? (values.length ? values.join(', ') : null)
       : r.perm ? E.repoPermissionOrUnset(slug, r.id, root) : E.repoConfigValue(slug, r.id, root);
-    if (raw == null || raw === '') return { group: r.group, id: r.id, label: r.label, value: 'Not set', meaning: NOT_SET, set: false };
-    return { group: r.group, id: r.id, label: r.label, value: r.value ? r.value(raw) : String(raw), meaning: r.meaning(raw, values, perm), set: true };
+    if (raw == null || raw === '') {
+      const decides = r.standing && standingRow(r.standing, orUnset);
+      return { group: r.group, id: r.id, label: r.label, value: 'Not set', meaning: decides ? r.meaning(raw, values, orUnset) : NOT_SET, set: false };
+    }
+    return { group: r.group, id: r.id, label: r.label, value: r.value ? r.value(raw) : String(raw), meaning: r.meaning(raw, values, orUnset), set: true };
   });
   return { slug, name, rows };
 }

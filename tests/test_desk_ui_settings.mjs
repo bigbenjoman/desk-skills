@@ -82,9 +82,8 @@ const web = await get('/api/settings/repos/studia__studia-web');
 const row = (id) => web.rows.find((r) => r.id === id);
 t('AC1 each row shows its value and meaning', [row('pr-merge-green'), row('pr-ready').value, row('concurrency').meaning, row('worker-budget').value],
   [{ group: 'Autonomy (§3)', id: 'pr-merge-green', label: 'Merge on green', value: 'ask', meaning: 'Desk asks you before each merge.', set: true }, 'yes', 'Up to 30 workers for this repo.', '$25']);
-// Merge on green reads with autopilot-merge, as desk-env mergeGrant does, with standing-merge unset
-// (null, as repoPermissionOrUnset reads it), so the two legacy rows decide.
-const merge = (green, auto) => S.mergeMeaning(green, (id) => (id === 'standing-merge' ? null : id === 'pr-merge-green' ? green : auto));
+// Merge on green reads with autopilot-merge, as desk-env mergeGrant does (standing-merge unset here).
+const merge = (green, auto) => S.mergeMeaning(green, (id) => (id === 'pr-merge-green' ? green : id === 'autopilot-merge' ? auto : null));
 t('Merge on green\'s meaning follows mergeGrant: both rows, and a batch\'s Stage 3 approval', [
   merge('yes', 'yes'), merge('yes', 'ask'), merge('ask', 'yes'), merge('ask', 'ask'), merge('yes', 'no'), merge('ask', 'no'), merge('no', 'yes'),
 ], [
@@ -95,6 +94,30 @@ t('Merge on green\'s meaning follows mergeGrant: both rows, and a batch\'s Stage
   "A PR merges once its checks pass, in a session you run; workers leave theirs for you (autopilot-merge isn't yes).",
   'Desk asks you before each merge.',
   'A person merges each PR.',
+]);
+// A standing row, where set, decides over the legacy rows Settings shows (standing.mjs answerOf).
+const rows3 = (o) => (id) => o[id] ?? null;
+t('Merge on green\'s meaning names standing-merge where it is set, whatever pr-merge-green says', [
+  S.mergeMeaning('yes', rows3({ 'standing-merge': 'no', 'pr-merge-green': 'yes', 'autopilot-merge': 'yes' })),
+  S.mergeMeaning('no', rows3({ 'standing-merge': 'yes', 'pr-merge-green': 'no' })),
+  S.mergeMeaning('yes', rows3({ 'standing-merge': 'tap', 'pr-merge-green': 'yes' })),
+  S.mergeMeaning('yes', rows3({ 'standing-merge': 'ask', 'pr-merge-green': 'yes', 'autopilot-merge': 'yes' })),
+], [
+  'A person merges each PR (standing-merge is "no", which decides over this row).',
+  'Workers merge a PR once its checks pass (standing-merge is "yes", which decides over this row).',
+  'Workers merge a PR once its checks pass and you have approved its head in the batch (standing-merge is "tap", which decides over this row).',
+  'Desk asks you before each merge (standing-merge is "ask", which decides over this row).',
+]);
+t('Undraft PRs\' meaning follows standing-undraft where set, else pr-ready', [
+  S.undraftMeaning('yes', rows3({ 'pr-ready': 'yes' })),
+  S.undraftMeaning('no', rows3({ 'pr-ready': 'no' })),
+  S.undraftMeaning('yes', rows3({ 'standing-undraft': 'no', 'pr-ready': 'yes' })),
+  S.undraftMeaning(null, rows3({ 'standing-undraft': 'yes' })),
+], [
+  'Workers take PRs out of draft when checks pass.',
+  'PRs stay in draft until a person undrafts them.',
+  'PRs stay in draft until a person undrafts them (standing-undraft is "no", which decides over this row).',
+  'Workers take PRs out of draft when checks pass (standing-undraft is "yes", which decides over this row).',
 ]);
 t('AC1 the Jira site row reads Not set, and why it matters', row('jira-site'),
   { group: 'People', id: 'jira-site', label: 'Jira site', value: 'Not set', meaning: "Desk can't use this until it's set.", set: false });

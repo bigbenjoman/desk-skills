@@ -270,10 +270,10 @@ const grantsBatch = (item, action) => item.kind === 'base-push' && action === 'a
 // 'ask' where a batch grant would let them, 'off' where the config never does.
 // `why` is the config's reason, as mergeGrant gives it.
 function mergeGrantState(r) {
-  const perm = (id) => E.repoPermissionOrUnset(r.slug, id);
-  const now = E.mergeGrant(r.q, perm);
+  const orUnset = (id) => E.repoPermissionOrUnset(r.slug, id);
+  const now = E.mergeGrant(r.q, orUnset);
   if (now.by) return { state: now.by, why: now.why };
-  return { state: E.mergeGrant({ ...r.q, approved: { ...(r.q?.approved ?? {}), merge: true } }, perm).by ? 'ask' : 'off', why: now.why };
+  return { state: E.mergeGrant({ ...r.q, approved: { ...(r.q?.approved ?? {}), merge: true } }, orUnset).by ? 'ask' : 'off', why: now.why };
 }
 // The repo's name typed as confirm, for a write that grants a whole batch; anything else is refused.
 const typedRefusal = (confirm, repo, what) => (confirm === repo ? null
