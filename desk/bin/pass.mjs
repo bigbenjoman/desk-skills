@@ -770,7 +770,6 @@ import {
   decideReconcile,
   ruleModes,
 } from './pass/reconcile.mjs';
-import { settleModes, CLOSE_GRANT, CLOSE_SUPERSEDED } from './pass/settle.mjs';
 import {
   decideSupersededRepairs,
   greenRead,
@@ -809,6 +808,11 @@ import {
   runPhase,
   runSteps,
 } from './pass/run-phase.mjs';
+import {
+  CLOSE_GRANT,
+  CLOSE_SUPERSEDED,
+  settleModes,
+} from './pass/settle.mjs';
 import {
   FRESH_LOG_MS,
   FROM_ZERO,
