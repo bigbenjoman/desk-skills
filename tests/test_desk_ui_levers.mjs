@@ -1,5 +1,5 @@
 // suite: desk-ui Levers reads (GET /api/levers/<page>, GET /api/levers/ops) and the stream's Levers change
-// layer: L2
+// layer: L1
 // covers: desk/bin/desk-ui-levers.mjs desk/bin/desk-ui.mjs desk/bin/desk-ui-events.mjs desk/bin/levers-page.mjs
 // The server on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT and a free port, over a Levers build
 // written by tests/levers-fixture.mjs, so nothing reads your real state.
