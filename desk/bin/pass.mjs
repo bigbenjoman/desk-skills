@@ -294,7 +294,6 @@ import {
   workerCalls,
 } from './decisions.mjs';
 import * as E from './desk-env.mjs';
-import { DEFAULT_PASS_INTERVAL_S, installedInterval } from './installed.mjs';
 import {
   ghIssueCreate,
   ghRun as ghFindingsRun,
@@ -501,6 +500,10 @@ import {
   spendLedger,
   ticketCallFacts,
 } from './host-actions.mjs';
+import {
+  DEFAULT_PASS_INTERVAL_S,
+  installedInterval,
+} from './installed.mjs';
 import {
   INTAKE_EVERY_MS,
   MAX_TRIAGE,
