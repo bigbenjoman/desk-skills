@@ -17,10 +17,11 @@ import { uptime } from 'node:os';
 import { join, resolve } from 'node:path';
 import * as E from './desk-env.mjs';
 import { startDue } from './base-fix.mjs';
-import { batchConcurrency, describeCrash, isHeld, readJsonOrRefuse } from './batch-state.mjs';
+import { batchConcurrency, describeCrash, readJsonOrRefuse } from './batch-state.mjs';
 import { namedBatches } from './batches.mjs';
 import { whole } from './leases.mjs';
 import { drainLimit, DRAIN_ROW } from './maintenance.mjs';
+import { latestLine } from './pass-metrics.mjs';
 import { bootTime, readyToStart, rebootReady, runningHere, startsInCloud } from './pass/shared.mjs';
 
 // A heartbeat fresher than this is a live batch: queue.mjs init, desk-q and borrowing all use it,
@@ -183,9 +184,12 @@ export const liveBeat = (beat, now = Date.now()) => beat != null && now < stoppe
 // though that pass's beat still reads live for LIVE_MS.
 export const idlePass = (q) => q?.pass?.idle_at != null && q.pass.idle_at === q.pass.at;
 
+// The state directory of `slug`'s standing batch, or of its named `batch`, under `stateRoot`.
+const batchStateDir = (stateRoot, slug, batch) => join(stateRoot, slug, ...(batch ? [E.BATCHES_DIR, batch] : []));
+
 // Whether otherQueues() entry `o` has an orchestrator with a live beat.
 export const queueLive = (o, { now = Date.now(), stateRoot = join(E.HOME, '.desk-autopilot') } = {}) =>
-  liveBeat(lastBeat(join(stateRoot, o.slug, ...(o.batch ? [E.BATCHES_DIR, o.batch] : [])), o.path), now);
+  liveBeat(lastBeat(batchStateDir(stateRoot, o.slug, o.batch), o.path), now);
 
 // Every batch's queue under $DESK_HOME/repos but `self`, read and never written: each repo's standing
 // batch, then its named batches (this repo's own included), in slug order. Each is
@@ -280,13 +284,17 @@ export function machineSpawnedLine(line, { all, spawned }) {
   return `${line}; ${all + spawned} running after this pass started ${workers(spawned)}`;
 }
 
-// A ticket another batch could start now on a local slot: ready to start (no question open, no cycle
-// link), not held, not one that starts in a cloud session, which takes none of these slots, and not
-// one stopped for a planned reboot that its own pass still holds (pass/eligibility.mjs rebootWaits,
-// pass/shared.mjs rebootReady): until the restart or its repo's drain limit it starts nothing.
+// A ticket another batch could start now on a local slot: one its own pass's spawn eligibility admits by
+// its record (pass/shared.mjs readyToStart: triaged, so not held, no question open, no blocker cycle),
+// not one that starts in a cloud session, which takes none of these slots, not one that batch's last
+// pass held on a running ticket's files (`held`, its metrics line's held_by), which waits for that ticket
+// to finish, and not one stopped for a planned reboot that its own pass still holds
+// (pass/eligibility.mjs rebootWaits, pass/shared.mjs rebootReady): until the restart or its repo's
+// drain limit it starts nothing.
+//   held     that batch's last metrics line's held_by, { <key>: <cause> }
 //   reboot   { bootMs, drainMins, now } as that repo's pass reads them
 const rebootWaiting = (t, reboot) => t.resume === 'reboot' && !!rebootReady(t, { ...reboot, drainRow: DRAIN_ROW }).wait;
-const isReady = (t, reboot) => readyToStart(t) && !isHeld(t) && !startsInCloud(t) && !rebootWaiting(t, reboot);
+const isReady = (t, held, reboot) => readyToStart(t) && !startsInCloud(t) && held?.[t.key] !== 'collision' && !rebootWaiting(t, reboot);
 // The causes of a pass's hold on every spawn (pass/report.mjs holdOf) that a free slot or memory lifts:
 // a batch held by any other (a budget, a grant, its base, the test lock) cannot take the slots it claims.
 export const CAP_HOLDS = new Set(['harm', 'memory', 'machine', 'repo-cap']);
@@ -370,10 +378,11 @@ export function otherBatches({ self, now = Date.now(), home = E.deskHome(), stat
   return queues.map(({ slug, batch = null, path, q, error }) => {
     if (error) return { slug, batch, error };
     const tickets = Object.values(q.tickets ?? {});
+    const held = latestLine(batchStateDir(stateRoot, slug, batch))?.held_by;
     // Its repo's own drain limit, read only when one of its tickets stopped for a reboot.
     const drainMins = () => { try { return drainLimit(E.repoConfigValue(slug, 'maintenance-drain')).minutes; } catch { return drainLimit(null).minutes; } };
     let reboot = null;
-    const ready = (t) => isReady(t, t.resume === 'reboot' ? (reboot ??= { bootMs, drainMins: drainMins(), now }) : null);
+    const ready = (t) => isReady(t, held, t.resume === 'reboot' ? (reboot ??= { bootMs, drainMins: drainMins(), now }) : null);
     const limits = E.concurrencyLimits(E.repoConfigValue(slug, 'concurrency'));
     return {
       slug,
