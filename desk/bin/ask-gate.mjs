@@ -119,12 +119,13 @@ const PROD = '(?:production|prod|live (?:account|database|db|data|site|system|en
 const NEAR = '[^.?!\\n]{0,60}?';
 // A "db push" is a migration, never a deploy, whichever side of "production" it sits.
 const SHIP = '(?:deploy\\w*|redeploy\\w*|releas\\w*|promot\\w*|ship\\w*|(?<!db )push\\w*|roll\\w* out|rollout)';
-const MIGRATE = '(?:migrat\\w*|db push|schema change\\w*|backfill\\w*)';
+const MIGRATE = '(?:migrat\\w*|db push\\w*|schema change\\w*|backfill\\w*)';
 // A paid plan or subscription, as a purchase names it, a vendor's named one included ("Vercel Pro"):
 // never a bare "subscribe to" (webhook events).
 const PAID = '(?:(?:[\\w.-]+ ){0,2}(?:paid|pro|premium)\\b(?: \\w+)?|(?:\\w+ )?(?:subscription|licen[cs]e)s?)';
 // A price or a plan named after a subscribe, sign-up or upgrade: "Subscribe to Vercel ($20/month)".
-const PRICED = '[^.?!\\n]{0,40}?(?:[$£€]\\s?\\d+|\\d+\\s?(?:usd|gbp|eur)\\b|\\/\\s?(?:mo|month|yr|year)\\b|per (?:month|year|seat)\\b|\\bplan\\b|\\btier\\b)';
+// A period inside a name ("Fly.io") does not end the clause; one before a space or the end does.
+const PRICED = '(?:[^.?!\\n]|\\.(?=\\w)){0,40}?(?:[$£€]\\s?\\d+|\\d+\\s?(?:usd|gbp|eur)\\b|\\/\\s?(?:mo|month|yr|year)\\b|per (?:month|year|seat)\\b|\\bplan\\b|\\btier\\b)';
 const ALWAYS_TERMS = [
   ['production-deploy', new RegExp(`\\b${SHIP}\\b${NEAR}\\b${PROD}|\\b${PROD}${NEAR}\\b(?:deploy\\w*|redeploy\\w*|release|rollout)\\b|\\bgo(?:es|ing)? live\\b`, 'i')],
   ['production-migration', new RegExp(`\\b${MIGRATE}\\b${NEAR}\\b${PROD}|\\b${PROD}${NEAR}\\b${MIGRATE}`, 'i')],

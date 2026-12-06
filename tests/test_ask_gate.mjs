@@ -187,11 +187,11 @@ t('the rollout row is off, shadow or on, shadow unset', [askGateMode('off'), ask
   t('AC4 "product" is not "prod"', alwaysAsk({ question: 'Deploy notes for the product page?', fields: {} }, L, { registry: reg }), null);
 
   // Word order and wording the always-ask words must still read.
-  t('AC4 a production db push is asked whichever word comes first', [alwaysAsk({ question: 'Run production Prisma db push?', fields: {} }, L, { registry: reg })?.cls, alwaysAsk({ question: 'Run the db push on production?', fields: {} }, L, { registry: reg })?.cls], ['production-migration', 'production-migration']);
+  t('AC4 a production db push is asked whichever word comes first', [alwaysAsk({ question: 'Run production Prisma db push?', fields: {} }, L, { registry: reg })?.cls, alwaysAsk({ question: 'Run the db push on production?', fields: {} }, L, { registry: reg })?.cls, alwaysAsk({ question: 'Run the db pushes against production?', fields: {} }, L, { registry: reg })?.cls], ['production-migration', 'production-migration', 'production-migration']);
   t('AC4 creating a paid subscription is a purchase', alwaysAsk({ question: 'Create the paid subscription?', fields: {} }, L, { registry: reg })?.cls, 'purchase');
   t('AC4 a named vendor plan is a purchase, priced or not',
-    ['Subscribe to Vercel Pro ($20/month)?', 'Subscribe to Vercel Pro?', 'Upgrade to the Vercel team plan?', 'Sign up for Resend at $20 per month?'].map((question) => alwaysAsk({ question, fields: {} }, L, { registry: reg })?.cls),
-    ['purchase', 'purchase', 'purchase', 'purchase']);
+    ['Subscribe to Vercel Pro ($20/month)?', 'Subscribe to Vercel Pro?', 'Upgrade to the Vercel team plan?', 'Sign up for Resend at $20 per month?', 'Sign up for Fly.io at $20/month?'].map((question) => alwaysAsk({ question, fields: {} }, L, { registry: reg })?.cls),
+    ['purchase', 'purchase', 'purchase', 'purchase', 'purchase']);
   t('AC4 a push to production is still a deploy', alwaysAsk({ question: 'Push the release to production?', fields: {} }, L, { registry: reg })?.cls, 'production-deploy');
   t('subscribing to webhook events is no purchase', alwaysAsk({ question: 'Should we subscribe to Stripe webhook events in the local fixture?', fields: {} }, L, { registry: reg }), null);
   t('a plan for the work is no purchase', alwaysAsk({ question: 'Create a plan for the refactor, or start the business logic first?', fields: {} }, L, { registry: reg }), null);
