@@ -292,10 +292,8 @@ check "DS-1407 one admitted already is still refused" '[ $rc -ne 0 ] && [[ "$out
 qe admit L-1
 check "DS-1407 a queued ticket with no triage record is refused, naming triage.sh" '[ $rc -ne 0 ] && [[ "$out" == *"no triage record for L-1: run triage.sh L-1 first"* ]] && [ "$(field L-1 state)" = "\"queued\"" ]'
 tri A-9 '["autopilot"]'
-qe add A-9
-check "DS-1407 AC3 an add with no lane, of a ticket with a triage record, admits it from the record" '[ $rc -eq 0 ] && [ "$(field A-9 state)" = "\"triaged\"" ] && [ "$(field A-9 lane)" = "\"A\"" ] && [[ "$out" == "admitted A-9: triaged"* ]]'
-qe add A-8 Bug B
-check "DS-1407 an add naming its lane is left as it was" '[ $rc -eq 0 ] && [ "$(field A-8 state)" = "\"queued\"" ] && [ "$(field A-8 lane)" = "\"B\"" ]'
+qe add A-9; o=$out; qe admit A-9
+check "DS-1407 AC3 an add beside a triage record says the record waits on admit, and admit then applies it" '[[ "$o" == "added A-9, queued: its triage record is not applied until queue.mjs admit A-9"* ]] && [ $rc -eq 0 ] && [ "$(field A-9 state)" = "\"triaged\"" ] && [ "$(field A-9 lane)" = "\"A\"" ]'
 
 rm -rf "$T"
 echo "$PASS checks passed, $FAIL failed"

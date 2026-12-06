@@ -1380,8 +1380,6 @@ switch (cmd) {
     // The key names files (logs, parks, briefings, worker settings): never a path.
     if (!SAFE_ID.test(key) || key.includes('..')) throw new Error(`'${key}' is not usable as a ticket id (letters, digits, . _ - only; no ..)`);
     if (Object.hasOwn(q.tickets, key)) { console.log(`${key} already in the queue (${q.tickets[key].state}) — not re-adding`); break; }
-    // Added with no lane, a ticket triage has a record for is admitted from it, never left blank as `queued`.
-    if (args.length < 3 && existsSync(join(stateDir(), 'triage', `${key}.json`))) { console.log(await admitRecorded(q, key, { recordHolds: true })); break; }
     const elsewhere = belongsElsewhere(key);
     if (elsewhere) throw new Error(elsewhere.why);
     q.tickets[key] = {
@@ -1392,7 +1390,10 @@ switch (cmd) {
       added_at: new Date().toISOString(),
     };
     save(q);
-    console.log(`added ${key}`);
+    // A ticket triage has a record for is still only queued: admit applies the record in place, and a
+    // pass does once it has waited a pass interval.
+    const recorded = existsSync(join(stateDir(), 'triage', `${key}.json`));
+    console.log(`added ${key}${recorded ? `, queued: its triage record is not applied until queue.mjs admit ${key}, which a pass runs once it has waited a pass interval` : ''}`);
     break;
   }
 
