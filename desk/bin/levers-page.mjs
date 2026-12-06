@@ -866,11 +866,15 @@ function entryHtml(e, page, nowMs) {
   } else {
     detail = `<p class="note">${esc(cap(e.why?.figures ?? 'No before-and-after recorded'))}.</p>`;
   }
-  const html = (d) => `<details class="ce" id="change-${esc(e.id)}" data-kind="${esc(e.kind)}"${ba ? ' data-ba' : ''}><summary><span class="w num">${esc(clock(e.at, tz))}</span><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="note repo">${esc(clip(e.repo))}</span><span class="t">${esc(clip(e.title))}</span><span class="r">${right}</span></summary><div class="cd">${d}</div></details>`;
+  const html = (d) => `<details class="ce" id="change-${esc(e.id)}" data-kind="${esc(e.kind)}" data-repos="${esc(entryRepos(e).join(' '))}"${ba ? ' data-ba' : ''}><summary><span class="w num">${esc(clock(e.at, tz))}</span><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="note repo">${esc(clip(e.repo))}</span><span class="t">${esc(clip(e.title))}</span><span class="r">${right}</span></summary><div class="cd">${d}</div></details>`;
   const full = html(detail);
   // Whatever a change holds, it takes at most ENTRY_BYTES of a page, so a page of them stays under 300 KB.
   return Buffer.byteLength(full) <= ENTRY_BYTES ? full : html('<p class="note">Too long to show here: desk-changes lists it in full.</p>');
 }
+
+// The repos one change is in, for the Changes page's repo filter: a settings change's every repo, and
+// none for a change to every repo, which every repo's filter keeps.
+export const entryRepos = (e) => (e.repos ?? (e.repo && e.repo !== 'every repo' ? [e.repo] : [])).map(String);
 
 // The bytes one change takes on a Changes page in time zone `tz` as of `nowMs`: changes-slices.mjs
 // splits a busy week by it.
@@ -883,7 +887,11 @@ function changesBody(page, pages, nowMs) {
     .filter(([k, , n]) => k === '' || n).map(([k, l, n], i) => `<button type="button" data-pick-kind="${k}" aria-pressed="${i === 0}">${l}${k ? ` <span class="c">${n}</span>` : ''}</button>`).join('');
   // A busy week split across pages (changes-slices.mjs PAGE_BYTES) names which part this page is.
   const range = `${dayLabel(page.from_day)} to ${dayLabel(page.to_day)}${page.parts > 1 ? `, part ${page.part} of ${page.parts}` : ''}`;
-  const head = `<div class="thead"><div class="seg" role="group" aria-label="Kind of change">${chips}</div><label class="chk"><input type="checkbox" data-only-ba> Only changes with a before-and-after</label><span class="note end">${plural(page.counts.all, 'change')} · ${esc(range)} · newest first</span></div>`
+  // The repo filter lists every repo with a change in the window (changes-slices.mjs), or, on a page
+  // built before it did, every repo on this page.
+  const repos = page.repos ?? [...new Set(page.days.flatMap((d) => d.entries.flatMap(entryRepos)))].sort();
+  const repoPick = repos.length ? `<select class="rsel" data-pick-repo aria-label="Repo"><option value="">All repos</option>${repos.map((r) => `<option value="${esc(r)}">${esc(r)}</option>`).join('')}</select>` : '';
+  const head = `<div class="thead">${repoPick}<div class="seg" role="group" aria-label="Kind of change">${chips}</div><label class="chk"><input type="checkbox" data-only-ba> Only changes with a before-and-after</label><span class="note end">${plural(page.counts.all, 'change')} · ${esc(range)} · newest first</span></div>`
     + '<p class="note">A before-and-after is not a test: other changes landed in the same days.</p>';
   const days = page.days.map((d) => {
     const label = d.day === today && (page.week ?? page.page) === 1 ? `Today, ${dayLabel(d.day)}` : dayLong(d.day);
@@ -896,7 +904,7 @@ function changesBody(page, pages, nowMs) {
     const more = rest.length ? `<details class="more"><summary class="lnk">Show ${esc(restLabel)} from ${esc(dayLabel(d.day))}</summary>${rest.map((e) => entryHtml(e, page, nowMs)).join('')}</details>` : '';
     return `<section class="card day" aria-label="${esc(label)}"><h2 class="dh">${esc(label)}${sub}</h2>${shown}${more}</section>`;
   }).join('');
-  const body = page.days.length ? `${days}<p class="empty note ch-none" hidden>No change of this kind on this page.</p>` : `<div class="card day"><p class="empty note">Nothing changed how desk works between ${esc(range)}.</p></div>`;
+  const body = page.days.length ? `${days}<p class="empty note ch-none" hidden>No change on this page matches these filters.</p>` : `<div class="card day"><p class="empty note">Nothing changed how desk works between ${esc(range)}.</p></div>`;
   const pager = `<nav class="pager" aria-label="Pages of changes"><span class="note">Page ${page.page} of ${page.pages}</span><span class="end"></span>${page.page > 1 ? `<a class="btn out sm" href="${changesFile(page.page - 1)}">Newer</a>` : '<span class="btn out sm dis" aria-disabled="true">Newer</span>'}${page.page < page.pages ? `<a class="btn out sm" href="${changesFile(page.page + 1)}">Older</a>` : '<span class="btn out sm dis" aria-disabled="true">Older</span>'}</nav>`;
   return `${notes(page)}${head}${body}${pager}`;
 }
@@ -1113,6 +1121,7 @@ code{font-size:12.5px;background:var(--muted);padding:1px 5px;border-radius:4px}
 .seg button+button{border-left:1px solid var(--border)}
 .seg button[aria-pressed="true"]{background:var(--muted);color:var(--foreground)}
 .chk{display:inline-flex;align-items:center;gap:8px;font-size:13px}
+.rsel{height:32px;border:1px solid var(--border);border-radius:6px;background:var(--background);color:var(--foreground);padding:0 8px;font:500 13px/1 var(--font-sans);box-shadow:var(--sh-sm);cursor:pointer}
 .day{overflow:hidden}
 .dh{font-size:13px;font-weight:600;padding:10px 16px;background:var(--subtle);border-bottom:1px solid var(--border)}
 .ce{border-bottom:1px solid var(--border)}
@@ -1216,11 +1225,12 @@ Array.prototype.forEach.call(copies, function (b) {
     else select();
   });
 });
-var pick = { kind: '', ba: false };
+var pick = { kind: '', ba: false, repo: '' };
 function apply() {
   Array.prototype.forEach.call(document.querySelectorAll('.ce'), function (el) {
     var k = el.getAttribute('data-kind');
-    el.hidden = !!((pick.kind && k !== pick.kind) || (pick.ba && el.getAttribute('data-ba') === null));
+    var rs = (el.getAttribute('data-repos') || '').split(' ').filter(Boolean);
+    el.hidden = !!((pick.kind && k !== pick.kind) || (pick.ba && el.getAttribute('data-ba') === null) || (pick.repo && rs.length && rs.indexOf(pick.repo) < 0));
   });
   var none = document.querySelector('.ch-none');
   if (none) none.hidden = Array.prototype.some.call(document.querySelectorAll('.ce'), function (el) { return !el.hidden; });
@@ -1235,6 +1245,8 @@ Array.prototype.forEach.call(kinds, function (b) {
 });
 var only = document.querySelector('[data-only-ba]');
 if (only) only.addEventListener('change', function () { pick.ba = only.checked; apply(); });
+var repo = document.querySelector('[data-pick-repo]');
+if (repo) repo.addEventListener('change', function () { pick.repo = repo.value; apply(); });
 function reveal() {
   var id = decodeURIComponent(window.location.hash.slice(1));
   for (var el = id && document.getElementById(id); el; el = el.parentElement) if (el.tagName === 'DETAILS') el.open = true;

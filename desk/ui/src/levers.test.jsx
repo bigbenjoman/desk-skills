@@ -102,6 +102,41 @@ describe('Levers', () => {
     expect(new Set(visible())).toEqual(new Set(['pr']));
   });
 
+  it('AC7 the repo filter shows only that repo’s changes, as on board 6', async () => {
+    await open('/levers/changes');
+    const pickRepo = body().querySelector('select[data-pick-repo]');
+    expect([...pickRepo.options].map((o) => o.textContent)).toEqual(['All repos', 'ai-agents', 'desk-skills']);
+    const visible = () => [...body().querySelectorAll('.ce')].filter((x) => !x.hidden);
+    const all = visible().length;
+    fireEvent.change(pickRepo, { target: { value: 'ai-agents' } });
+    expect(visible().length).toBeGreaterThan(0);
+    expect(visible().length).toBeLessThan(all);
+    // A change to every repo names none and stays; every other one is ai-agents'.
+    expect(visible().every((x) => ['', 'ai-agents'].includes(x.getAttribute('data-repos')))).toBe(true);
+    fireEvent.click(body().querySelector('[data-pick-kind="pr"]'));
+    expect(visible().length).toBe(0);
+    expect(body().querySelector('.ch-none').hidden).toBe(false);
+    fireEvent.change(pickRepo, { target: { value: '' } });
+    expect(visible().length).toBeGreaterThan(0);
+  });
+
+  it('AC8 (D) missing number: the tile shows “—” and why, never 0, as the static Overview does', async () => {
+    await open('/levers', server({ '/api/levers/overview': () => json(answer('overview', '@missing').json) }));
+    expect(body().innerHTML).toBe(staticMain('index@missing.html'));
+    const tile = [...body().querySelectorAll('.tile')].find((t) => t.querySelector('.lb').textContent === 'Cost per ticket');
+    expect(tile.querySelector('.v').textContent).toBe('—');
+    expect(tile.querySelector('.st').textContent).toBe('Not recorded');
+    expect(tile.querySelector('.cmp').textContent).toMatch(/so desk shows none rather than a guess\.$/);
+    expect(tile.textContent).not.toMatch(/\$0\.00|\b0\b/);
+  });
+
+  it('AC8 (F) empty: no repo enrolled says nothing is tested, naming the repos, with no tiles or chart', async () => {
+    await open('/levers', server({ '/api/levers/overview': () => json(answer('overview', '@empty').json) }));
+    expect(body().innerHTML).toBe(staticMain('index@empty.html'));
+    expect(body().querySelector('.verdict h2').textContent).toBe('desk isn’t testing anything in desk-skills, ai-agents and studia-web.');
+    expect(body().querySelector('.tiles, .card.chart')).toBeNull();
+  });
+
   it('a link between the pages opens it in the window', async () => {
     const { go } = await open('/levers');
     fireEvent.click(body().querySelector('a.tile'));

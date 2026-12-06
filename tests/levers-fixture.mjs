@@ -26,7 +26,7 @@ const REPOS = [
   { slug: 'acme__ai-agents', gh: 'acme/ai-agents' },
   { slug: 'acme__studia-web', gh: 'acme/studia-web' },
 ];
-const config = (gh) => `# desk config\n\n## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | \`${gh}\` |\n\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Phase 0 levers | \`none\` | \`auto\` |\n`;
+const config = (gh, levers = 'auto') => `# desk config\n\n## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | \`${gh}\` |\n\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Phase 0 levers | \`none\` | \`${levers}\` |\n`;
 const BASELINE = `PHASE 0 BASELINE: bigbenjoman__desk-skills, the 7 day(s) from 2026-11-06T15:23:07.463Z to 2026-11-13T15:23:07.463Z. Read-only: nothing is fetched, reset, checked out or written.
 
 total (red CI counts every failed run in the repo, not only batch branches):
@@ -74,13 +74,14 @@ const LOGS = {
 };
 const changeLogs = (r) => ({ log: { window_days: 7, entries: LOGS[r.name] ?? [] }, error: null });
 
-// The view, on a fresh scratch machine each call.
-export function sixWeeks() {
+// The view, on a fresh scratch machine each call. `levers` is every repo's levers row: `none` is board 2's
+// empty state (F), no repo enrolled.
+export function sixWeeks({ levers = 'auto' } = {}) {
   const base = scratch('levers-fixture-');
   const configRoot = join(base, 'config');
   const root = join(base, 'autopilot');
   for (const r of REPOS) {
-    w(join(configRoot, 'repos', r.slug, 'config.md'), config(r.gh));
+    w(join(configRoot, 'repos', r.slug, 'config.md'), config(r.gh, levers));
     const sup = join(root, r.slug, 'supervisor.json');
     w(sup, '{}\n');
     utimesSync(sup, new Date(NOW - MIN), new Date(NOW - MIN));
@@ -95,6 +96,16 @@ export function sixWeeks() {
     { name: 'desk-skills', prs: 66, stages: { desk: { n: 66, median: 138, p75: 330 }, undraft: { n: 60, median: 8, p75: 11 }, merge: { n: 66, median: 5, p75: 19 } }, outage: 0 }] };
   view.panels.stuck_time = { repos: [{ name: 'desk-skills', weeks: [{ week: '2026-W53', hours: 20, tickets: 5, causes: [],
     groups: { stalled: { hours: 4, tickets: 2, causes: [{ cause: 'usage', hours: 4, tickets: 2, link: null }] }, held: { hours: 16, tickets: 3, causes: [{ cause: 'merge-held', hours: 16, tickets: 3, link: null }] } } }] }] };
+  return view;
+}
+
+// Board 2's missing number (D): the same six weeks, with no ticket's cost recorded to date, as
+// levers-view.mjs words it when tickets merged but none has the figure.
+export function missingCost() {
+  const view = sixWeeks();
+  const cost = view.panels.trends.metrics.cost;
+  cost.callouts = { ...cost.callouts, to_date: null };
+  cost.reasons = { ...cost.reasons, to_date: 'tickets merged, none with this figure recorded' };
   return view;
 }
 
@@ -121,5 +132,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href &
   for (const [suffix, after] of [['', 3 * MIN], ['@old', 30 * HOUR]]) {
     const L = makeLevers({ dir: () => dir, now: () => NOW + after });
     for (const n of names) w(join(out, 'api', `${n}${suffix}.json`), JSON.stringify(n === 'ops' ? L.ops() : L.page(n)));
+  }
+  // Board 2's missing number (D) and empty (F) states: their own builds, written as
+  // levers@<state>/, pages/index@<state>.html and api/overview@<state>.json.
+  for (const [state, v] of [['missing', missingCost()], ['empty', sixWeeks({ levers: 'none' })]]) {
+    const d = join(out, `levers@${state}`);
+    writeBuild(d, v);
+    w(join(out, 'pages', `index@${state}.html`), renderPages(v)['index.html']);
+    w(join(out, 'api', `overview@${state}.json`), JSON.stringify(makeLevers({ dir: () => d, now: () => NOW + 3 * MIN }).page('overview')));
   }
 }
