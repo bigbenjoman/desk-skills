@@ -8,7 +8,7 @@
 // repo's name is typed.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidth, waited } from './frame.jsx';
-import { Button, clock, Command, dayTime, TypedConfirm, useCopy, WriteButton } from './system.jsx';
+import { Button, clock, Command, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
 import { StartPanel, startsOn } from './conversations.jsx';
@@ -23,7 +23,6 @@ export const KIND_TIPS = {
   stopped: 'A worker stopped and needs requeue or drop.',
   pr: 'A pull request needs a person, often to merge.',
   worktree: "The ticket's folder is in use by something else.",
-  usage: 'A usage limit is holding work.',
   'base-push': 'Pushing to the base branch needs your approval.',
   config: "The repo's desk setup is missing a value.",
   templates: 'A PR or ticket template is missing.',
@@ -87,10 +86,9 @@ const UNDO_MS = 10_000;
 const READ_MS = 1000;
 
 // The detail's answer cards: needs-you's actions, each run through record, except a PR merge hold's
-// (opening the PR comes first) and a usage hold's (waiting is not-now; moving the repo is Usage & costs').
-// An action the server marks confirm: 'typed' (a base push's approve), and a merge grant for the batch,
-// each ask for the repo's name typed first.
-function optionsOf(item, repo, gh, grants) {
+// (opening the PR comes first). An action the server marks confirm: 'typed' (a base push's approve),
+// and a merge grant for the batch, each ask for the repo's name typed first.
+function optionsOf(item, gh, grants) {
   const base = item.actions.map((a) => (a.confirm === 'typed'
     ? { ...a, id: a.action, label: 'approve for this batch', run: 'record', grant: 'base_push' }
     : { ...a, id: a.action, label: a.action, run: 'record' }));
@@ -104,17 +102,6 @@ function optionsOf(item, repo, gh, grants) {
       { ...done, label: 'done: I merged it', recommended: false, why: null, note: null },
       ...grant,
       ...base.filter((o) => o !== done).map((o) => ({ ...o, recommended: false })),
-    ];
-  }
-  if (item.kind === 'usage' && base.some((o) => o.action === 'not-now')) {
-    const when = item.resets_at ? dayTime(item.resets_at) : null;
-    const n = repo?.ready ?? 0;
-    const who = n ? `The ${n} ticket${n === 1 ? '' : 's'} start${n === 1 ? 's' : ''}` : 'Its tickets start';
-    return [
-      { id: 'wait', label: when ? `Wait until ${when}` : 'Wait for the reset', action: 'not-now', run: 'record', recommended: true, needs_text: false, note: null,
-        why: `${who} ${when ? `at ${when}` : 'once the limit resets'}. Nothing else changes.` },
-      { id: 'usage', label: 'Open Subscriptions in Usage & costs', run: 'go', path: '/usage', recommended: false, needs_text: false, note: null,
-        why: `Pin ${item.repo} to another subscription there.` },
     ];
   }
   return base;
@@ -137,8 +124,6 @@ function primaryLabel(item, o, nextCheckin) {
   const key = item.ticket ?? item.key;
   if (!o) return 'Record answer';
   if (o.run === 'open') return `Open #${item.pr} on GitHub`;
-  if (o.run === 'go') return 'Open Usage & costs';
-  if (o.id === 'wait') return o.label;
   if (o.run === 'grant') return 'Grant merging for this batch…';
   if (o.grant === 'base_push') return 'Approve for this batch…';
   const verb = o.action.split(' ')[0];
@@ -373,7 +358,7 @@ function Recorded({ item, result, next, nextPass }) {
         <div className="flex flex-col">
           <span className="font-semibold">{answer ? `Answer sent to ${key} at ${at}.`
             : dropped ? `Dropped ${key} at ${at}. Its worktree was removed. /desk-admit brings it back.`
-              : `Recorded: ${result.label ?? result.action} for ${key} at ${at}.`}</span>
+              : `Recorded: ${result.action} for ${key} at ${at}.`}</span>
           {answer && <span>{nextPass ? `The worker picks it up at the next pass (${clock(nextPass)}).` : 'The worker picks it up at the next pass.'}</span>}
         </div>
       </div>
@@ -469,7 +454,7 @@ function AnswerCard({ c, on, name, choose, text, setText, press, field, free }) 
       <input type="radio" name={`answer ${name}`} value={c.id} checked={on} onChange={choose} className="mt-0.5 size-4 accent-foreground" />
       <div className="flex min-w-0 grow flex-col">
         <span className="flex items-center gap-2 text-[13.5px] font-medium">
-          {c.run === 'open' || c.run === 'go' ? <span aria-hidden="true" className="text-muted-fg">↗</span> : null}
+          {c.run === 'open' ? <span aria-hidden="true" className="text-muted-fg">↗</span> : null}
           {c.label}
           {c.recommended && <span className="rounded-md border border-border px-1.5 text-[11px] font-medium text-foreground">Recommended</span>}
           <span className="ml-auto">{c.n != null && <Kbd>{c.n}</Kbd>}</span>
@@ -515,7 +500,7 @@ function DropConfirm({ name, busy, keep, drop }) {
   );
 }
 
-function Detail({ item, snapshot, compact, step, result, record, approve, grant, grants, greens, go, next, nextPass, nextCheckin, converse }) {
+function Detail({ item, snapshot, compact, step, result, record, approve, grant, grants, greens, next, nextPass, nextCheckin, converse }) {
   const [chosen, setChosenRaw] = useKept(`inbox:chosen:${questionKey(item)}`, null);
   const [confirm, setConfirm] = useState(false);
   const [text, setText] = useKept(`inbox:draft:${questionKey(item)}`, '');
@@ -536,7 +521,7 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
   const ticket = item.ticket;
   const jira = ticket && repo?.jira_browse ? `${repo.jira_browse}${ticket}` : null;
   // A number key only chooses: drop's selects it, and the drop itself waits for the confirm.
-  const options = optionsOf(item, repo, gh, grants).map((o, i) => ({ ...o, n: i + 1 }));
+  const options = optionsOf(item, gh, grants).map((o, i) => ({ ...o, n: i + 1 }));
   const recommended = options.some((o) => o.recommended);
   const o = options.find((x) => x.id === chosen) ?? null;
   const busy = result?.phase === 'busy';
@@ -575,7 +560,6 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
     if (gate) { approve(item); return; }
     if (!o) return;
     if (o.run === 'open') window.desk?.openExternal?.(o.url);
-    else if (o.run === 'go') go?.(o.path);
     else if (o.grant) setAsking(o);
     else if (isDrop(item, o)) setConfirm(true);
     else record(item, o, o.needs_text ? text : undefined);
@@ -678,7 +662,7 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
           {confirm && isDrop(item, o) ? <DropConfirm name={ticket ?? item.key} busy={busy} keep={keep} drop={drop} /> : (
           <div className="mt-1 flex flex-wrap items-center gap-3" data-actions="">
             <span className="inline-flex" title={busy ? undefined : (why ?? undefined)}>
-              {o?.run === 'open' || o?.run === 'go'
+              {o?.run === 'open'
                 ? <Button variant="primary" disabled={!!why} onClick={act}>{primaryLabel(item, o, nextCheckin)}{o.run === 'open' && <span aria-hidden="true" className="ml-1">↗</span>}<span className="ml-2"><Kbd>⏎</Kbd></span></Button>
                 : <WriteButton variant="primary" disabled={!!why || busy} aria-busy={busy || undefined} onClick={act}>
                   {busy ? <><Ring /><span className="ml-1.5">{result.approving ? 'Approving…' : result.granting ? 'Granting…' : ANSWERS.has(result.action.split(' ')[0]) ? 'Sending answer…' : 'Recording…'}</span></> : <>{primaryLabel(item, o, nextCheckin)}<span className="ml-2"><Kbd>⏎</Kbd></span></>}
@@ -691,8 +675,6 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
           {command && <div data-runs="" className="truncate font-mono text-[11.5px] leading-4 text-muted-fg" title={command}>Runs: {command}</div>}
           {o?.run === 'grant' && <div data-runs="" className="truncate font-mono text-[11.5px] leading-4 text-muted-fg">Runs: {grantCommand(o.grant)} (on {item.repo}'s batch)</div>}
           {o?.run === 'open' && o.url && <div data-opens="" className="truncate font-mono text-[11.5px] leading-4 text-muted-fg">Opens: {o.url}</div>}
-          {o?.run === 'go' && <div data-opens="" className="font-mono text-[11.5px] leading-4 text-muted-fg">Opens: Usage &amp; costs</div>}
-          {item.kind === 'usage' && <p className="text-[12.5px] text-muted-fg">Every subscription change happens in Usage &amp; costs, not here.</p>}
           <Outcome result={result} again={again} />
           {result?.phase === 'granted' && <Granted item={item} result={result} />}
         </section>)}</>}
@@ -719,7 +701,7 @@ function Detail({ item, snapshot, compact, step, result, record, approve, grant,
 const GROUP = 'group:';
 // The text a cause names, by the key needs-you builds (<slug>:<kind>:<what>), where it reads as words.
 const CAUSE_WORDS = { approval: (w) => w, 'pr-gate': (w) => w, 'pr-hold': (w) => w, 'person-step': (w) => w,
-  outside: (w) => `Held by ${w.split('|').join(', ')}, outside the batch.`, usage: () => KIND_TIPS.usage };
+  outside: (w) => `Held by ${w.split('|').join(', ')}, outside the batch.` };
 // The question a group shares: its members' own where they all ask the same, else what the cause names,
 // else the oldest member's.
 function groupQuestion(cause, members) {
@@ -729,10 +711,9 @@ function groupQuestion(cause, members) {
   return words || oldestOf(members).question;
 }
 // The answers a group offers: those every member's own detail offers and records here, in the first
-// member's order, so a usage hold's done (which it never shows) is not one. Drop is never one: it is one
-// ticket's, behind its own confirm.
+// member's order. Drop is never one: it is one ticket's, behind its own confirm.
 function groupOptions(members) {
-  const offers = members.map((m) => new Set(optionsOf(m, null, null).filter((o) => o.run === 'record').map((o) => o.action)));
+  const offers = members.map((m) => new Set(optionsOf(m, null).filter((o) => o.run === 'record').map((o) => o.action)));
   return members[0].actions
     .filter((a) => a.action.split(' ')[0] !== 'drop' && members.every((m, i) => {
       const own = m.actions.find((x) => x.action === a.action);
@@ -1163,7 +1144,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     const approving = confirm !== undefined;
     return post(item, ticketRoute(item, 'record'),
       { action: option.action, ...(text === undefined ? {} : { text }), batch: item.batch, ...(approving ? { confirm } : {}) },
-      { action: option.action, label: option.id === 'wait' ? option.label : null, approving }, 'recorded', (res) => {
+      { action: option.action, approving }, 'recorded', (res) => {
         // An instruction (admit, a plan-first start) exits 0 having recorded nothing: the item stays.
         const first = res.out.split('\n')[0];
         if (res.phase === 'done' && (NOTHING_RECORDED.test(first) || (option.action === 'done' && NOTED_DONE.test(first)))) return { ...res, phase: 'nothing' };
@@ -1379,7 +1360,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
             {!data ? <DetailSkeleton />
               : groupCause && (groupRunOf || groupMembers.length) ? <GroupDetail key={sel} cause={groupCause} members={groupMembers} snapshot={snapshot} compact={compact}
                 run={groupRunOf} apply={applyGroup} />
-              : current ? <Detail key={current.id} item={current} snapshot={snapshot} compact={compact} step={step} go={go}
+              : current ? <Detail key={current.id} item={current} snapshot={snapshot} compact={compact} step={step}
                 result={results[current.id] ?? null} record={record} approve={approve} grant={grant} grants={data.grants}
                 greens={items.filter((i) => i.batch === current.batch && i.cause === current.cause && current.cause != null).length}
                 next={results[current.id]?.next ?? null}
