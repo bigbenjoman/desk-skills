@@ -154,6 +154,12 @@
 //   POST /api/sessions/<id>/handoff {target?: terminal}   opens Terminal running `claude --resume <its
 //        session id>` in its folder on its login, through osascript with the command as its one argument;
 //        once it opened, the conversation's child stops and it is ended here. -> { command, handedOffAt }
+//   POST /api/sessions/<id>/record {text}   records its ticket's answer with the record route's command,
+//        needs-you.mjs record <batch> <KEY> answer <text>, answered as that route answers (exit and output,
+//        200/202/409 by exit). On exit 0 it is read-only from then on (`recorded`: { at, by, line,
+//        resumesAt }, resumesAt the next pass), its child stopped and every later message refused (409
+//        read_only), because the worker resumes in its folder. A session that runs that record itself,
+//        successfully, is read-only the same way once its turn ends.
 //   DELETE /api/sessions/<id>               ends it; its transcript is kept
 //   GET /api/events?session=<id>            its transcript as a stream, under /api/events' guard: a
 //        `backfill` event ({ item, quotes, frames }: what this server drew of it), then a `frame` event
@@ -191,7 +197,7 @@ import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { makeFeed } from './desk-ui-events.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
-import { ID as SESSION_ID, claimLock, makeBroker, registryPath, seedOf, shownArgs } from './desk-ui-sessions.mjs';
+import { ID as SESSION_ID, claimLock, makeBroker, recordLine, registryPath, seedOf, shownArgs } from './desk-ui-sessions.mjs';
 import { isHeld, tryLock, unlock } from './dir-lock.mjs';
 import { runningHere } from './pass/shared.mjs';
 import { dirUsers, processCwds, usersText } from './suite-wait.mjs';
@@ -630,6 +636,12 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (held.why) return held.why;
       try { claim(); } finally { held.release(); }
       return null;
+    },
+    // The session recorded its ticket's answer itself: the Inbox reads needs-you again, and the panel
+    // says when the worker resumes.
+    onRecorded: async (e) => {
+      feed.changed();
+      return nextPassAt((await loadAll()).all.filter((r) => r.slug === e.slug), clock());
     } });
   // The terminals live in the pty daemon, so they outlast this server; it only asks for them.
   const terminals = makeTerminals({ socket: ptyd });
@@ -1425,6 +1437,29 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     return send(res, 200, { ...plan, copy: true, copies: tilde(copiesDir()), busy, branch: head.exit === 0 ? head.stdout.trim() || null : null });
   }
 
+  // POST /api/sessions/<id>/record: the conversation's ticket's answer, recorded with the record route's
+  // own command (needs-you.mjs record <batch> <KEY> answer <text>) in the repo's write lane. Exit 0 marks
+  // the conversation recorded and ends it, as the worker resumes in its folder; any other exit leaves it
+  // live, and the command's output is answered as written.
+  async function recordFromChat(res, path, id, text) {
+    const held = broker.holdForRecord(id);
+    if (held.refuse) return refuse(res, ...held.refuse);
+    const e = broker.find(id);
+    let rec = null;
+    try {
+      return await runPlanned(res, path, e.slug, 'record', WRITES.record, async ({ repo, batches }) => {
+        const p = await planRecord(repo, e.ticket, { action: 'answer', text });
+        if (p.refuse) return p;
+        return { ...p, changed: true, extra: { id },
+          readBack: async (ran) => {
+            if (ran.exit !== 0) return {};
+            rec = { line: recordLine(ran.stdout), resumesAt: nextPassAt(batches, clock()) };
+            return { recorded: held.done(rec) };
+          } };
+      });
+    } finally { if (!rec) held.done(null); }
+  }
+
   async function sessionRoute(req, res, method, id, sub, query) {
     if (!SESSION_ID.test(id) || !broker.find(id)) return refuse(res, 404, 'not_found', 'No such conversation.');
     if (sub === 'messages') {
@@ -1450,6 +1485,13 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (out.command) audit(`/api/sessions/${id}/handoff`, ['osascript', '<handoff>', out.command], out.exit ?? null, { id });
       const { exit, ...shown } = out;
       return send(res, status, shown);
+    }
+    if (sub === 'record') {
+      if (method !== 'POST') return refuse(res, 405, 'method', 'POST only.');
+      const body = await jsonOnly(req, res, query, new Set(['text']), MAX_WRITE_BODY);
+      if (!body) return;
+      if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > MAX_TEXT) return refuse(res, 400, 'text', `An answer is text of at most ${MAX_TEXT} characters.`);
+      return recordFromChat(res, `/api/sessions/${id}/record`, id, body.text);
     }
     if (sub !== undefined) return refuse(res, 404, 'not_found', 'No such route.');
     if (method !== 'DELETE') return refuse(res, 405, 'method', 'DELETE only.');

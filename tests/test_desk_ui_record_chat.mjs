@@ -1,0 +1,192 @@
+// suite: desk-ui recording a park's answer from a conversation (POST /api/sessions/<id>/record, the session recording it itself, read-only after)
+// layer: L2
+// covers: desk/bin/desk-ui.mjs desk/bin/desk-ui-sessions.mjs
+// desk-ui's server, made in this process on a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT, with a stub
+// `claude` first on PATH (each message answered with a result, or the turn the `replay` file names) and
+// DESK_UI_TEST_BIN pointing at a stub needs-you.mjs that records its argv and exits as ctl.json says.
+// SV-3844 is parked in studia-web, and its worktree exists, so a conversation about it runs there.
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { request } from 'node:http';
+import { createServer } from 'node:net';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { scratch } from './scratch.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
+const freePort = () => new Promise((resolve) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
+const until = async (ok, ms = 5000) => { for (let i = 0; i < ms / 25 && !(await ok()); i++) await new Promise((r) => setTimeout(r, 25)); return ok(); };
+
+const T = scratch('desk-ui-record-chat-');
+const H = join(T, 'home');
+const CFG = join(T, 'config');
+const DH = join(T, 'deskhome');
+const STUBS = join(T, 'bin');
+const WRITES = join(T, 'writes');
+const PORT = await freePort();
+const TOKEN = `tok${'e5'.repeat(30)}`;
+
+for (const k of ['CLAUDE_CONFIG_DIR', 'DESK_SUBSCRIPTION', 'DESK_AUTOPILOT_WORKER', 'DESK_CONFIG', 'DESK_REPO_DIR', 'DESK_REPO_ROOT', 'DESK_REPO_OVERRIDE', 'DESK_SLUG', 'DESK_BATCH', 'DESK_STATE', 'DESK_QUEUE', 'DESK_AUTOPILOT_STATE']) delete process.env[k];
+Object.assign(process.env, { HOME: H, DESK_HOME: DH, DESK_CONFIG_ROOT: CFG, DESK_MACHINE: join(T, 'machine.md'), DESK_SUBSCRIPTIONS: join(T, 'subscriptions.md'),
+  DESK_UI_TEST_PORT: String(PORT), DESK_UI_TEST_BIN: WRITES, DESK_UI_STUB_DIR: T, PATH: `${STUBS}:${process.env.PATH}` });
+mkdirSync(CFG, { recursive: true });
+writeFileSync(join(CFG, 'ui-token'), `${TOKEN}\n`, { mode: 0o600 });
+writeFileSync(process.env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
+mkdirSync(join(H, '.claude'), { recursive: true });
+writeFileSync(join(H, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'ben@example.com', planDisplayName: 'Max' } }));
+writeFileSync(process.env.DESK_SUBSCRIPTIONS, '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `default` | `~/.claude` | `default` |\n');
+
+// studia-web, with SV-3844 parked on a question and its worktree made; its batch's next pass is NEXT.
+const SLUG = 'acme__studia-web';
+const ROOT = join(T, 'checkouts', SLUG);
+const WT = join(T, 'checkouts', `${SLUG}-worktrees`, 'SV-3844');
+mkdirSync(WT, { recursive: true });
+mkdirSync(join(CFG, 'repos', SLUG), { recursive: true });
+writeFileSync(join(CFG, 'repos', SLUG, 'config.md'), `## 2. Paths\n\n| Field | Value |\n|---|---|\n| Primary repo root | \`${ROOT}\` |\n\n`
+  + '## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | `3000` | `3700` |\n| Autopilot worker concurrency | `2 / 3` | `2 / 3` |\n');
+const QUEUE = join(DH, 'repos', SLUG, 'queue.json');
+mkdirSync(dirname(QUEUE), { recursive: true });
+writeFileSync(QUEUE, JSON.stringify({ version: 1, batch: 'w', concurrency: 2, tickets: { 'SV-3844': { key: 'SV-3844', state: 'parked', park: { question: 'Which colour?' } } } }));
+const NEXT = new Date(Date.now() + 17 * 60e3).toISOString();
+const STATE = join(H, '.desk-autopilot', SLUG);
+mkdirSync(join(STATE, 'orchestrators'), { recursive: true });
+writeFileSync(join(STATE, 'orchestrators', 'q.json'), JSON.stringify({ queue: QUEUE, batch: 'w', pid: process.pid, at: new Date().toISOString(), pass: new Date().toISOString(), next: NEXT }));
+
+// ---- the stub claude: each message answered with a result, or with the turn the `replay` file names
+mkdirSync(STUBS, { recursive: true });
+writeFileSync(join(STUBS, 'claude'), `#!/usr/bin/env node
+const { appendFileSync, existsSync, readFileSync } = require('node:fs');
+const dir = process.env.DESK_UI_STUB_DIR;
+appendFileSync(dir + '/starts.jsonl', JSON.stringify({ pid: process.pid, cwd: process.cwd() }) + '\\n');
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (d) => {
+  buf += d;
+  for (let i = buf.indexOf('\\n'); i >= 0; i = buf.indexOf('\\n')) {
+    buf = buf.slice(i + 1);
+    if (existsSync(dir + '/replay')) process.stdout.write(readFileSync(readFileSync(dir + '/replay', 'utf8'), 'utf8'));
+    else process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }) + '\\n');
+  }
+});
+process.stdin.on('end', () => { appendFileSync(dir + '/exits.jsonl', JSON.stringify({ pid: process.pid }) + '\\n'); process.exit(0); });
+`);
+chmodSync(join(STUBS, 'claude'), 0o755);
+// ---- the stub needs-you.mjs record the write runs (the list it reads first is needs-you's own)
+mkdirSync(WRITES, { recursive: true });
+writeFileSync(join(WRITES, 'needs-you.mjs'), `import { appendFileSync, readFileSync } from 'node:fs';
+const dir = process.env.DESK_UI_STUB_DIR;
+let c = {};
+try { c = JSON.parse(readFileSync(dir + '/ctl.json', 'utf8')); } catch {}
+appendFileSync(dir + '/calls.jsonl', JSON.stringify(process.argv.slice(2)) + '\\n');
+process.stdout.write(c.stdout ?? '');
+process.stderr.write(c.stderr ?? '');
+process.exit(c.exit ?? 0);
+`);
+const ctl = (o) => writeFileSync(join(T, 'ctl.json'), JSON.stringify(o));
+const lines = (f) => (existsSync(join(T, f)) ? readFileSync(join(T, f), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
+const starts = () => lines('starts.jsonl');
+const exited = (pid) => lines('exits.jsonl').some((x) => x.pid === pid);
+const RECORDED = 'studia-web SV-3844: answer recorded and requeued; the next pass can spawn it.';
+
+const UI = await import(pathToFileURL(join(BIN, 'desk-ui.mjs')).href);
+const { heldFolders, registryPath } = await import(pathToFileURL(join(BIN, 'desk-ui-sessions.mjs')).href);
+const server = UI.makeServer({ p: PORT, log: () => {}, chat: { seed: async () => [{ source: 'desk park', text: 'Which colour?' }] } });
+await new Promise((resolve) => server.listen(PORT, '127.0.0.1', resolve));
+
+const ORIGIN = `http://127.0.0.1:${PORT}`;
+function call(method, path, { headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port: PORT, method, path, agent: false, headers: { Host: `127.0.0.1:${PORT}`, ...headers } }, (res) => {
+      let text = '';
+      res.on('data', (d) => { text += d; });
+      res.on('end', () => { let json = null; try { json = JSON.parse(text); } catch { /* not JSON */ } resolve({ status: res.statusCode, json, headers: res.headers }); });
+    });
+    req.on('error', reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+}
+const ex = await call('POST', '/api/auth/exchange', { headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
+t('the window signs in', ex.status, 200);
+const auth = { Origin: ORIGIN, 'Content-Type': 'application/json', Cookie: String(ex.headers['set-cookie'] ?? '').split(';')[0], 'X-Desk-Load': ex.json?.loadToken };
+const send = (method, path, body) => call(method, path, { headers: auth, body: body === undefined ? undefined : JSON.stringify(body) });
+const item = async (id) => ((await send('GET', '/api/sessions')).json?.items ?? []).find((i) => i.id === id);
+const record = (id, text) => send('POST', `/api/sessions/${id}/record`, { text });
+const message = (id, text) => send('POST', `/api/sessions/${id}/messages`, { text });
+// A conversation about SV-3844 that has had one turn, waiting for Ben: -> { id, pid }
+async function talked() {
+  const before = starts().length;
+  const r = await send('POST', '/api/sessions', { purpose: 'park', repo: SLUG, ticket: 'SV-3844' });
+  if (r.status !== 201) throw new Error(`start answered ${r.status}: ${JSON.stringify(r.json)}`);
+  await until(() => starts().length > before);
+  const pid = starts().at(-1).pid;
+  await message(r.json.id, 'Which colour does the hero want?');
+  await until(async () => (await item(r.json.id))?.turns === 1);
+  return { id: r.json.id, pid };
+}
+
+// ---- AC1, AC2: Record answer runs needs-you's record, and the chat turns read-only
+ctl({ stdout: `${RECORDED}\n`, exit: 0 });
+const c1 = await talked();
+t('AC2 the conversation runs in SV-3844\'s worktree', starts().at(-1).cwd.endsWith('/acme__studia-web-worktrees/SV-3844'), true);
+t('the text must be an answer', (await record(c1.id, '   ')).status, 400);
+const r1 = await record(c1.id, 'Use teal, as the brand sheet says.');
+t('AC1 the record answers 200 with needs-you\'s output as written', [r1.status, r1.json?.exit, r1.json?.stdout], [200, 0, `${RECORDED}\n`]);
+t('AC1 it ran needs-you.mjs record with the answer as one argument', lines('calls.jsonl').at(-1), ['record', 'studia-web', 'SV-3844', 'answer', 'Use teal, as the brand sheet says.']);
+t('AC1 AC2 it answers what it recorded, by Ben, with the next pass', [r1.json?.recorded?.by, r1.json?.recorded?.line, r1.json?.recorded?.resumesAt], ['you', RECORDED, NEXT]);
+const i1 = await item(c1.id);
+t('AC2 the conversation is recorded and ended', [i1?.state, i1?.recorded?.by, i1?.recorded?.resumesAt], ['ended', 'you', NEXT]);
+t('AC2 its child is stopped, so the folder is the worker\'s', await until(() => exited(c1.pid)), true);
+t('AC2 and no conversation holds the worktree', heldFolders(registryPath(H)).filter((h) => h.cwd === WT), []);
+const m1 = await message(c1.id, 'One more thing');
+t('AC2 the server refuses any further message', [m1.status, m1.json?.error?.code], [409, 'read_only']);
+t('AC2 and refuses to hand it off', (await send('POST', `/api/sessions/${c1.id}/handoff`, { target: 'terminal' })).json?.error?.code, 'read_only');
+t('AC2 and refuses to record again', (await record(c1.id, 'again')).json?.error?.code, 'read_only');
+t('AC2 no message reached Claude after the record', starts().filter((s) => s.pid !== c1.pid).length, starts().length - 1);
+const audit = readFileSync(join(H, '.desk-autopilot', 'ui', 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((l) => l.route === `/api/sessions/${c1.id}/record`);
+t('AC1 the record is audited with the text redacted', audit.map((l) => [l.argv, l.exit, l.id]), [[['needs-you.mjs', 'record', 'studia-web', 'SV-3844', 'answer', '<redacted>'], 0, c1.id]]);
+
+// ---- AC6: a refused record leaves the chat live
+ctl({ stderr: 'needs-you: SV-3844 is not parked any more, so nothing was recorded.\n', exit: 11 });
+const c6 = await talked();
+const r6 = await record(c6.id, 'Use teal.');
+t('AC6 a refusal (exit 11) is 409 with its words as written', [r6.status, r6.json?.exit, r6.json?.stderr, r6.json?.recorded ?? null], [409, 11, 'needs-you: SV-3844 is not parked any more, so nothing was recorded.\n', null]);
+const i6 = await item(c6.id);
+t('AC6 the chat stays live', [i6?.state, i6?.recorded], ['waiting', null]);
+const m6 = await message(c6.id, 'Then what now?');
+t('AC6 and takes the next message', m6.status, 202);
+await until(async () => (await item(c6.id))?.turns === 2);
+await send('DELETE', `/api/sessions/${c6.id}`);
+await until(() => exited(c6.pid));
+
+// ---- AC3, AC4: the session runs the record itself
+const turn = (tool) => [
+  { type: 'assistant', message: { id: 'msg_1', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: "node ~/.claude/desk/bin/needs-you.mjs record studia-web SV-3844 answer 'Use teal.'" } }] } },
+  { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', is_error: tool.error, content: tool.out }] } },
+  { type: 'assistant', message: { id: 'msg_2', content: [{ type: 'text', text: 'Recorded.' }] } },
+  { type: 'result', subtype: 'success', is_error: false },
+].map((l) => JSON.stringify(l)).join('\n') + '\n';
+writeFileSync(join(T, 'failed.jsonl'), turn({ error: true, out: 'needs-you: refused (exit 11)' }));
+writeFileSync(join(T, 'took.jsonl'), turn({ error: false, out: `${RECORDED}\nMESSAGE (no batch name recorded): requeue SV-3844` }));
+const c3 = await talked();
+writeFileSync(join(T, 'replay'), join(T, 'failed.jsonl'));
+await message(c3.id, 'Record it yourself.');
+await until(async () => (await item(c3.id))?.turns === 2);
+t('AC3 a record the session ran that failed leaves the chat live', [(await item(c3.id))?.state, (await item(c3.id))?.recorded], ['waiting', null]);
+writeFileSync(join(T, 'replay'), join(T, 'took.jsonl'));
+await message(c3.id, 'Try again.');
+await until(async () => (await item(c3.id))?.state === 'ended');
+const i3 = await item(c3.id);
+t('AC3 one that took turns the chat read-only once its turn ends', [i3?.state, i3?.recorded?.by], ['ended', 'session']);
+t('AC4 it keeps the record line, without the MESSAGE line', i3?.recorded?.line, RECORDED);
+t('AC4 and when the worker resumes', await until(async () => (await item(c3.id))?.recorded?.resumesAt === NEXT), true);
+t('AC3 its child is stopped', await until(() => exited(c3.pid)), true);
+t('AC3 the server refuses any further message', (await message(c3.id, 'And now?')).json?.error?.code, 'read_only');
+t('the record route itself was not run for it', lines('calls.jsonl').length, 2);
+
+server.sessions.stop();
+server.closeAllConnections();
+server.close();
+console.log(fails ? `\n${fails} failed` : '\nall passed');
+process.exit(fails ? 1 : 0);

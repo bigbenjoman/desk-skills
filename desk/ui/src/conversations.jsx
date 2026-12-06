@@ -253,7 +253,8 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
 //   { kind: 'text', messageId, text, live }     Claude's reply, `live` while it still streams
 //   { kind: 'tool', id, name, input, result, denial }   a tool call, its result once back, and the
 //                                               repo's settings' refusal of it, if they refused it
-export const EMPTY_TRANSCRIPT = { items: [], state: null, exit: null, handedOffAt: null };
+// `recorded` is the answer recorded from it, once one is: { at, by: 'you' | 'session', line, resumesAt }.
+export const EMPTY_TRANSCRIPT = { items: [], state: null, exit: null, handedOffAt: null, recorded: null };
 export function applyFrame(t, f) {
   const items = [...t.items];
   const last = items.at(-1);
@@ -289,7 +290,7 @@ export function applyFrame(t, f) {
       }
       return { ...t, items: items.map((x) => (x.kind === 'text' && x.live ? { ...x, live: false } : x)) };
     case 'state':
-      return { ...t, state: f.state, exit: f.exit ?? null, handedOffAt: f.handedOffAt ?? null };
+      return { ...t, state: f.state, exit: f.exit ?? null, handedOffAt: f.handedOffAt ?? null, recorded: f.recorded ?? null };
     default:
       return t;
   }
@@ -319,7 +320,8 @@ function useTranscript(id, Events) {
       let d;
       try { d = JSON.parse(m.data); } catch { return; }
       const frames = Array.isArray(d?.frames) ? d.frames : [];
-      const t = frames.reduce(applyFrame, { ...EMPTY_TRANSCRIPT, state: d?.item?.state ?? null, exit: d?.item?.exit ?? null, handedOffAt: d?.item?.handedOffAt ?? null });
+      const t = frames.reduce(applyFrame, { ...EMPTY_TRANSCRIPT, state: d?.item?.state ?? null, exit: d?.item?.exit ?? null, handedOffAt: d?.item?.handedOffAt ?? null,
+        recorded: d?.item?.recorded ?? null });
       setS({ t, quotes: Array.isArray(d?.quotes) ? d.quotes : [], item: d?.item ?? null, opened: true, lost: false });
     });
     es.addEventListener('frame', (m) => {
@@ -411,6 +413,69 @@ function Starting({ title, name, subscription, onCancel }) {
   );
 }
 
+// ---- recording the answer from the chat (§8.2 Outcome bar, Read-only after recording) ----------------
+
+const MAX_ANSWER = 2000;
+// What the record route answered, as the Inbox reads it: exit 0 recorded, 10 nothing changed, 11 refused,
+// anything else (or the server's own refusal) failed. `out` is the command's output as written.
+async function recordResult(r) {
+  let body = null;
+  try { body = await r.json(); } catch { /* not JSON */ }
+  const exit = body?.exit;
+  const phase = exit === 0 ? 'done' : exit === 10 ? 'nothing' : exit === 11 ? 'refused' : 'failed';
+  const out = [body?.stdout, body?.stderr].filter(Boolean).join('\n').trim();
+  return { phase, out: out || body?.error?.message || `Desk's server answered ${r.status}. See the server log.`, recorded: body?.recorded ?? null };
+}
+
+// The sticky bar above the composer of a conversation about a parked ticket: Claude's latest reply as the
+// drafted answer, which Ben edits and records. Recording runs needs-you's record through the server, as
+// the Inbox's answer does; a refusal shows as written and keeps what he typed.
+function OutcomeBar({ ticket, draft, setDraft, busy, running, result, onRecord }) {
+  const why = running ? 'Claude is still working: record once this turn ends.' : null;
+  return (
+    <section aria-labelledby="outcome-title" className="mx-5 mb-2 flex flex-col gap-2 rounded-lg border border-border bg-background px-3.5 py-3 shadow-sm" data-outcome-bar="">
+      <h3 id="outcome-title" className="text-[13.5px] font-semibold">{`Record this as the answer to ${ticket}?`}</h3>
+      <textarea aria-labelledby="outcome-title" aria-describedby="outcome-help" rows={3} maxLength={MAX_ANSWER} value={draft} disabled={busy}
+        onChange={(e) => setDraft(e.target.value)}
+        className="w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-[13px]" />
+      <span id="outcome-help" className="flex text-xs text-muted-fg">
+        Don't paste tokens or passwords. This text is saved and passed on as written.
+        {draft.length > 1500 && <span className="ml-auto tabular-nums">{draft.length.toLocaleString('en-GB')} / 2,000</span>}
+      </span>
+      {result && result.phase !== 'done' && (
+        <div role={result.phase === 'nothing' ? 'status' : 'alert'} data-record-outcome={result.phase}
+          className={`flex flex-col gap-1.5 rounded-md border px-3 py-2 text-[13px] ${result.phase === 'nothing' ? 'border-border bg-subtle' : 'border-fail-bd bg-fail-bg'}`}>
+          <span className="font-semibold">{result.phase === 'nothing' ? 'Nothing changed:' : result.phase === 'refused' ? "Desk didn't record that" : "Desk couldn't record that"}</span>
+          <pre className="m-0 font-mono text-[12.5px] break-words whitespace-pre-wrap">{result.out}</pre>
+        </div>
+      )}
+      <span className="flex flex-wrap items-center gap-2">
+        <WriteButton variant="primary" disabled={busy || running || !draft.trim()} aria-busy={busy || undefined} onClick={onRecord} title={why ?? undefined}>
+          {busy ? 'Recording…' : 'Record answer'}
+        </WriteButton>
+        <span className="text-[12.5px] text-muted-fg">{why ?? "Recording ends this conversation's write access; the worker resumes in this folder."}</span>
+      </span>
+    </section>
+  );
+}
+
+// The answer recorded from this conversation, at the end of its transcript.
+function RecordedNote({ recorded, ticket }) {
+  const at = clock(Date.parse(recorded.at));
+  const session = recorded.by === 'session';
+  return (
+    <div role="status" className="flex flex-col gap-1.5 rounded-lg border border-done-bd bg-done-bg px-3.5 py-3 text-[13px]" data-recorded={recorded.by}>
+      <span className="font-semibold">{session ? '✓ The session recorded:' : `✓ Recorded at ${at}: answer ${ticket}.`}</span>
+      {recorded.line && <pre className="m-0 font-mono text-[12.5px] break-words whitespace-pre-wrap" data-record-line="">{recorded.line}</pre>}
+      {session && <span>{`at ${at}.`}</span>}
+    </div>
+  );
+}
+
+// What replaces the composer once an answer is recorded: the worker resumes in this folder at the next pass.
+const readOnlyText = (resumesAt) => `The worker resumes in this folder ${resumesAt ? `at ${clock(Date.parse(resumesAt))}` : 'at the next pass'}, so this conversation is now read-only. `
+  + "Two sessions writing in one worktree would undo each other's work. You can still read and copy everything here.";
+
 const STOP_WAIT_MS = 10_000;
 const SERVER_LOST ="Desk's server restarted, so this view lost the live connection. The session itself may still be running.";
 
@@ -427,8 +492,15 @@ export function Conversation({ c, name, get, go, Events = globalThis.EventSource
   const state = t.state ?? c.state;
   const exit = t.exit ?? c.exit ?? null;
   const handedOffAt = handed ?? t.handedOffAt ?? c.handedOffAt ?? null;
+  // The outcome bar's answer: Claude's latest reply until Ben edits it, then what he typed.
+  const [edited, setEdited] = useState(null);
+  const [recording, setRecording] = useState(null);
+  const recorded = recording?.recorded ?? t.recorded ?? c.recorded ?? null;
   const running = state === 'running';
-  const open = state !== 'ended' && state !== 'exited' && !handedOffAt && !lost;
+  const open = state !== 'ended' && state !== 'exited' && !handedOffAt && !lost && !recorded;
+  const reply = t.items.findLast((i) => i.kind === 'text' && !i.live)?.text ?? '';
+  const draft = edited ?? reply.slice(0, MAX_ANSWER);
+  const answerable = c.purpose === 'park' && !!c.ticket && open && (edited != null || !!reply);
   const lastUser = t.items.findLastIndex((i) => i.kind === 'user');
   const typing = running && lastUser >= 0 && lastUser === t.items.length - 1;
 
@@ -473,6 +545,19 @@ export function Conversation({ c, name, get, go, Events = globalThis.EventSource
     if (r.status === 200 && r.out?.handedOffAt) setHanded(r.out.handedOffAt);
     else failed(r, 'open Terminal');
   };
+  const record = async () => {
+    const text = draft.trim() ? draft : '';
+    if (!text || running || recording?.phase === 'busy') return;
+    setError(null);
+    setRecording({ phase: 'busy' });
+    let res;
+    try {
+      res = await recordResult(await get(`/api/sessions/${encodeURIComponent(c.id)}/record`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) }));
+    } catch { res = { phase: 'failed', out: "Desk's server didn't answer, so nothing was recorded. Try again." }; }
+    // Only a record that took ends the conversation (its state frame says so too); anything else leaves it
+    // live, the draft as it was.
+    setRecording(res);
+  };
   const cancel = async () => {
     try { await get(`/api/sessions/${encodeURIComponent(c.id)}`, { method: 'DELETE' }); } catch { /* the list shows it still live */ }
     go('/conversations');
@@ -492,7 +577,7 @@ export function Conversation({ c, name, get, go, Events = globalThis.EventSource
   }, []);
 
   const title = [c.ticket, name].filter(Boolean).join(' · ');
-  const status = handedOffAt ? 'Handed off' : state === 'ended' ? `Ended ${dayClock(endOf(c))}` : STATE[state] ?? state;
+  const status = recorded ? 'Read-only' : handedOffAt ? 'Handed off' : state === 'ended' ? `Ended ${dayClock(endOf(c))}` : STATE[state] ?? state;
   if (state === 'starting') return <Starting title={title} name={name} subscription={c.subscription} onCancel={cancel} />;
   return (
     <section aria-label={title} className="flex h-full min-h-0 w-full flex-col text-[13px]" data-conversation-panel="">
@@ -513,10 +598,16 @@ export function Conversation({ c, name, get, go, Events = globalThis.EventSource
               : <ToolCard key={n} item={i} name={name} onHandoff={handoff} />
         ))}
         {typing && <span role="status" aria-label="Claude is typing" className="flex gap-1 text-muted-fg" data-typing=""><span className="animate-pulse">●</span><span className="animate-pulse">●</span><span className="animate-pulse">●</span></span>}
+        {recorded && <RecordedNote recorded={recorded} ticket={c.ticket} />}
         <span ref={end} />
       </div>
       {error && <p role="alert" className="mx-5 mb-2 rounded-md border border-fail-bd bg-fail-bg px-3 py-2">{error}</p>}
-      {handedOffAt ? (
+      {answerable && (
+        <OutcomeBar ticket={c.ticket} draft={draft} setDraft={setEdited} busy={recording?.phase === 'busy'} running={running} result={recording} onRecord={record} />
+      )}
+      {recorded ? (
+        <p role="status" className="border-t border-border bg-subtle px-5 py-3" data-read-only="">{readOnlyText(recorded.resumesAt)}</p>
+      ) : handedOffAt ? (
         <p role="status" className="border-t border-border px-5 py-3 text-muted-fg" data-handed-off="">{`Handed off at ${clock(Date.parse(handedOffAt))}. This panel is now read-only.`}</p>
       ) : lost ? (
         <div role="alert" className="flex flex-col gap-2 border-t border-border px-5 py-3" data-lost="">
