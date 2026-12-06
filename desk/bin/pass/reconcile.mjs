@@ -32,19 +32,7 @@ import { questionKey } from '../not-now.mjs';
 import { normaliseLine } from '../evidence.mjs';
 import { UNREADABLE } from '../clears-when.mjs';
 
-export const MASTER_ROW = 'auto-reconcile';
-export const RULES = Object.freeze(['reconcile-done-merged', 'reconcile-person-step', 'reconcile-landed-hold', 'reconcile-typed-clears', 'reconcile-retry']);
-const RANK = { off: 0, shadow: 1, on: 2 };
-const modeOf = (raw, unset) => { const v = String(raw ?? '').trim().toLowerCase(); return Object.hasOwn(RANK, v) ? v : unset; };
-// Each rule's mode, from `read(rowId)`: the lower of the master row (unset is off) and its own (unset is on).
-export function ruleModes(read) {
-  const master = modeOf(read(MASTER_ROW), 'off');
-  return Object.fromEntries(RULES.map((r) => {
-    const own = modeOf(read(r), 'on');
-    return [r, RANK[own] < RANK[master] ? own : master];
-  }));
-}
-export const anyRule = (modes) => Object.values(modes).some((m) => m !== 'off');
+export { MASTER_ROW, RULES, ruleModes, anyRule } from '../reconcile-modes.mjs';
 
 // A failed ticket is requeued on a timer at most twice per ticket, failure class and head, the first
 // RETRY_WAIT_MS[0] after the pass that first saw the failure; the failure after those is the person's.
