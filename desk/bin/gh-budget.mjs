@@ -26,10 +26,17 @@
 // the call it checked for never waits on it. With no daemon running, or no reading, there is no
 // figure, and that is logged at most once a minute per identity.
 //
+// An empty bucket holds reads (readHold): the gh wrapper fails a worker's read at once with BUDGET_EXIT
+// until the bucket resets, and a background process's until the reset plus its share of HOLD_JITTER_MS,
+// so they do not all go the moment it resets. Writes, and a read made to confirm a write, are never
+// held (gh-calls.mjs), nor is anything with no figure. With the machine profile's `github-reserve` row
+// on, the mirror keeps RESERVE_SHARE of each bucket in reserve (belowReserve; mirror.mjs).
+//
 //   node gh-budget.mjs report [--no-refresh]    each identity's core and GraphQL figure, with its age
 //                                               and, where a bucket has more than one, every reading
 //   node gh-budget.mjs refresh <resource>       ensure, for the identity this environment's token is
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,6 +50,18 @@ export const MISSING_EVERY_MS = 60 * 1000;
 export const SAME_RESET_S = 2;
 export const KEEP = 6;
 export const REFUSED_FALLBACK_S = 60;
+// The exit code of a gh read the wrapper did not send because its bucket is empty (readHold): neither
+// gh's own codes (1 error, 2 cancelled, 4 signed out, 8 checks pending) nor a shell's (126, 127, 128+).
+// Callers read it as "not read", never as signed out or no such thing (merge-driver-lib.sh signed_out,
+// pr-watch.mjs). gh-shim/gh names it too.
+export const BUDGET_EXIT = 75;
+// A background process's read of an empty bucket waits out the reset plus up to this long, its own
+// share of it (jitterMs), so the processes held on one reset do not all go at once.
+export const HOLD_JITTER_MS = 120 * 1000;
+// The machine profile's row that keeps a reserve of each bucket for writes and the person's own
+// sessions (the mirror reads less below it: mirror.mjs), and the share of the limit kept when it is on.
+export const RESERVE_BEHAVIOUR = 'github-reserve';
+export const RESERVE_SHARE = 0.15;
 const LOG_MAX_BYTES = 1024 * 1024;
 const REFRESH_TIMEOUT_MS = 5 * 1000;
 export const SHOWN = ['core', 'graphql'];
@@ -134,6 +153,9 @@ export function readingsFromRateLimit(json, now = Date.now()) {
 }
 
 const live = (r, now) => Number.isFinite(r?.reset) && r.reset * 1000 > now;
+// An empty reading is kept HOLD_JITTER_MS past its reset, for a background read's hold (readHold); no
+// figure reads it once its reset has passed.
+const keptAt = (r, now) => live(r, now) || (r?.remaining === 0 && Number.isFinite(r?.reset) && r.reset * 1000 + HOLD_JITTER_MS > now);
 // When a reading was last seen to hold: its own time, or a later one that found its refusal standing.
 const seen = (r) => Math.max(Date.parse(r.at), Date.parse(r.checked_at ?? r.at));
 // Of two readings for one reset, the one to keep: a refusal over one that was not, which only dates it
@@ -144,9 +166,10 @@ function kept(was, r) {
   return seen(r) >= seen(was) ? r : was;
 }
 // A bucket's readings with `r` added: one per reset (within SAME_RESET_S, kept); none whose reset has
-// passed; at most KEEP, the latest seen first, never dropping a refused one.
+// passed, but for an empty one in its HOLD_JITTER_MS after; at most KEEP, the latest seen first, never
+// dropping a refused one.
 export function addReading(readings, r, now = Date.now()) {
-  let list = (readings ?? []).filter((x) => live(x, now));
+  let list = (readings ?? []).filter((x) => keptAt(x, now));
   if (live(r, now)) {
     const same = list.find((x) => Math.abs(x.reset - r.reset) <= SAME_RESET_S);
     list = same ? list.map((x) => (x === same ? kept(same, r) : x)) : [...list, r];
@@ -188,6 +211,43 @@ export function figure(bucket, now = Date.now()) {
     remaining: Math.min(...rs.map((r) => r.remaining)), limit: newest.limit, reset: Math.max(...rs.map((r) => r.reset)),
     at, age_s: Math.max(0, Math.round((now - Date.parse(at)) / 1000)), readings: rs,
   };
+}
+
+// A bucket's figure as below the reserve: its remaining under `share` of its limit. -> { remaining,
+// limit, reset, kept } (`kept` the reserve, in calls), or null where it is not, or there is no figure
+// (`f` null) or no limit to take a share of.
+export function belowReserve(f, share = RESERVE_SHARE) {
+  if (!f || !(share > 0) || !Number.isFinite(f.limit) || f.limit <= 0) return null;
+  const kept = Math.ceil(f.limit * share);
+  return f.remaining < kept ? { remaining: f.remaining, limit: f.limit, reset: f.reset, kept } : null;
+}
+
+// A background process's share of HOLD_JITTER_MS for a reset, the same for every read one process
+// makes (`seed`, its pid) and spread over 0 to HOLD_JITTER_MS across processes. -> ms
+export function jitterMs(seed, reset) {
+  const h = createHash('sha256').update(`${seed}:${reset}`).digest();
+  return Math.floor((h.readUInt32BE(0) / 0xffffffff) * HOLD_JITTER_MS);
+}
+
+// Whether a read from `resource` by a process in `role` is held for an empty bucket, from `budget`
+// (budget.json as read) under `identity`. A worker's read is held while the bucket's figure reads 0 left,
+// until its reset; a background one's until that reset plus its jitterMs share (`seed`), read from the
+// empty readings kept past their reset too. Any other role, no figure and no empty reading hold nothing.
+// -> { resource, until (ms), reset (s) } or null.
+export function readHold({ budget, identity, resource, role, now = Date.now(), seed = process.ppid }) {
+  if ((role !== 'worker' && role !== 'background') || !resource) return null;
+  const readings = budget?.[identity]?.[resource]?.readings ?? [];
+  if (role === 'worker') {
+    const f = figure({ readings }, now);
+    if (!f || f.remaining !== 0) return null;
+    const reset = Math.max(...f.readings.filter((r) => r.remaining === 0).map((r) => r.reset));
+    return { resource, until: reset * 1000, reset };
+  }
+  const empty = readings.filter((r) => keptAt(r, now) && r.remaining === 0);
+  if (!empty.length) return null;
+  const reset = Math.max(...empty.map((r) => r.reset));
+  const until = reset * 1000 + jitterMs(seed, reset);
+  return until > now ? { resource, until, reset } : null;
 }
 
 const lockDir = (root, name) => join(root, `budget-${name}.lock`);

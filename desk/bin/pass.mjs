@@ -71,7 +71,6 @@ import {
   EXIT,
   HELD_PREFIX,
   HOST_ACTION,
-  IDLE_RECHECK_MS,
   LIVE_READ,
   Refusal,
   SPINE_APPROVAL_PREFIX,
@@ -136,6 +135,7 @@ import {
   withLeaseInput,
 } from './batch-state.mjs';
 import {
+  epicMerged,
   lastPromotionRecorded,
   listBatches,
   mergeAfterKinds,
@@ -217,7 +217,10 @@ import {
   transientTimer,
   withQuestion,
 } from './clears-when.mjs';
-import { readCloseouts } from './closeout.mjs';
+import {
+  noteCloseout,
+  readCloseouts,
+} from './closeout.mjs';
 import {
   closesIssue,
   strayClosings,
@@ -762,6 +765,11 @@ import {
   epicPending as epicPendingOf,
   epicState,
 } from './pass/promotion-pr.mjs';
+import {
+  anyRule,
+  decideReconcile,
+  ruleModes,
+} from './pass/reconcile.mjs';
 import {
   decideSupersededRepairs,
   greenRead,
@@ -1423,11 +1431,14 @@ const beforeRun = (cmd, args, fresh) => {
   if (cmd === 'git' && REF_MOVES.has(args[args[0] === '-C' ? 2 : 0])) refsMoved++;
   return fresh ? undefined : PR_READS.before(cmd, args);
 };
+// A fresh gh read is the live read that confirms a write, so the gh wrapper sends it even on an empty
+// GitHub budget (gh-calls.mjs, DESK_GH_CONFIRM); every other read a background pass makes may be held.
+const confirming = (cmd, fresh, opts) => (cmd === 'gh' && fresh ? { ...opts, env: { ...(opts.env ?? process.env), DESK_GH_CONFIRM: '1' } } : opts);
 // A git call that reaches a remote is bounded (remote-git.mjs), so a hung remote costs a pass one limit.
 const sh = (cmd, args, { fresh, ...opts } = {}) => {
   const kept = beforeRun(cmd, args, fresh);
   if (kept !== undefined) return kept;
-  try { const out = execGit(cmd, args, { encoding: 'utf8', ...opts }).trim(); PR_READS.after(cmd, args, out); return out; }
+  try { const out = execGit(cmd, args, confirming(cmd, fresh, { encoding: 'utf8', ...opts })).trim(); PR_READS.after(cmd, args, out); return out; }
   catch (e) { return opts.tolerant ? '' : `ERROR: ${e.message}`; }
 };
 // The preview-build slot a push of ticket `t`'s `branch` takes first, labelled with the branch's open PR
@@ -1443,7 +1454,7 @@ function keepSlot(slot, pr = null) { keepPreviewSlot(slot, { repo: GH_REPO, pr }
 const shOut = (cmd, args, { fresh, ...opts } = {}) => {
   const kept = beforeRun(cmd, args, fresh);
   if (kept !== undefined) return { ok: true, out: kept };
-  try { const out = execGit(cmd, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts }).trim(); PR_READS.after(cmd, args, out); return { ok: true, out }; }
+  try { const out = execGit(cmd, args, confirming(cmd, fresh, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts })).trim(); PR_READS.after(cmd, args, out); return { ok: true, out }; }
   catch (e) { return { ok: false, code: e.status ?? null, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message, ...(e.unreached ? { unreached: true } : {}) }; }
 };
 // shOut's output, or a throw naming `what` and the last line it printed. Declared here, before the
@@ -1788,7 +1799,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get borrowLock() { return borrowLock; },
   set borrowLock(v) { borrowLock = v; },
   get lockWhy() { return lockWhy; },
-  get out() { return out; },
+  get baseOut() { return baseOut; },
   get mainGit() { return mainGit; },
   get importOnlyIn() { return importOnlyIn; },
   get CONFLICTS_FILE() { return CONFLICTS_FILE; },
@@ -1808,6 +1819,8 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   get BASE_FIX_KEY() { return BASE_FIX_KEY; },
   get endTry() { return endTry; },
   get recordBaseStopRow() { return recordBaseStopRow; },
+  noteLimit,
+  landed: (sha) => baseHolds(sha),
 }));
 const uploadPerm = E.classPerm('upload');
 
@@ -2525,8 +2538,13 @@ function advanceCloud(t) {
   const c = t.cloud ?? {};
   // A session whose details were not recorded after it started has only `started` (spawnCloud).
   const where = c.url ?? c.session ?? '(its session URL was not recorded)';
+  // A failed read (a held one, exit 75, included) is unread, never "no PR": `unread` keeps the session
+  // from being nudged or flagged on it this pass.
+  let unread = false;
   const read = (args) => {
-    try { return JSON.parse(sh('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'all', ...args, '--json', 'number,title,url,headRefName,createdAt'], { tolerant: true }) || '[]'); } catch { return []; }
+    const out = sh('gh', ['pr', 'list', '--repo', GH_REPO, '--state', 'all', ...args, '--json', 'number,title,url,headRefName,createdAt']);
+    if (out.startsWith('ERROR: ')) { unread = true; return []; }
+    try { return JSON.parse(out || '[]'); } catch { unread = true; return []; }
   };
   // The PRs naming the key in their title, from the pass's shared open and merged lists (openPrList,
   // mergedPrList), never a GitHub search; an unread list adds none.
@@ -2536,6 +2554,10 @@ function advanceCloud(t) {
   // A fix try out to the session reads its own PR, for a push past the head the try was made for.
   const pr = c.fix ? cloudFixPr(t, c, where) : findCloudPr([...read(['--head', t.branch ?? '']), ...titled()], { key: t.key, branch: t.branch, since: c.started });
   if (!pr && c.fix) return;
+  if (!pr && unread) {
+    report.quiet.push(`${t.key}: cloud session ${where}: GitHub's read of its PRs failed, so it is neither nudged nor flagged this pass`);
+    return;
+  }
   if (!pr) {
     if (cloudNudged(t, c, where)) return;
     const since = `${wallTime(Math.max(0, Date.now() - Date.parse(c.started)) || 0)} since it started`;
@@ -2932,7 +2954,9 @@ function cloudNudged(t, c, where) {
 function cloudStuck(t, c) {
   const eta = cloudEtaOf(t);
   if (!cloudStall({ started: c.started, eta, retried: c.retried_at })) return null;
-  const lastPush = branchPushedAt(t);
+  // A failed read is never "nothing pushed", as in cloudNudged: the session waits for a pass that reads it.
+  const lastPush = branchPushedAt(t, { strict: true });
+  if (lastPush === undefined) return null;
   const s = cloudStall({ started: c.started, eta, lastPush, retried: c.retried_at });
   if (!s) return null;
   const was = eta.from === 'estimate' ? 'its saved estimate' : `the typical slot time for its size (${sizeOf(STATE, t.key)})`;
@@ -3377,33 +3401,41 @@ if (deskFindings.length && !DRY) addFindings(deskFindings, STATE);
 // file is left for it, and one older than the ticket's place in this queue is stale and goes unread.
 // A note whose change this pass records goes only once that change is in the file: a write that is
 // refused, or that another writer's change to the ticket overrides, leaves it for the next pass.
-const closedOut = [];
-for (const c of readCloseouts(STATE)) {
-  if (c.queue && c.queue !== QUEUE_FILE) continue;
-  const t = queue().tickets[c.ticket];
-  const stale = t?.added_at && Date.parse(t.added_at) > Date.parse(c.at);
-  const how = `closed out from an interactive session (${c.how === 'done' ? 'moved to Done' : 'merged'}${c.pr ? `, PR #${c.pr}` : ''})`;
-  if (t?.state === 'running' && !stale) { report.advanced.push(`${t.key}: ${how} while its worker runs; recorded once the worker ends`); continue; }
-  if (t && t.state !== 'done' && !stale) {
-    const before = report.failed.length;
-    // A merge closed out with its PR is that PR's shipped record (shipped_pr), as the merge driver's is: the
-    // PR status step then takes the merged PR as the ticket's own, whatever branch it was opened from.
-    q('set', t.key, 'state=done', 'park=null', 'handoff_stage=null', `result.summary=${how}`, ...(c.pr ? [`result.pr=${c.pr}`] : []),
-      ...(c.pr && c.how !== 'done' ? [`shipped_pr=${c.pr}`] : []));
-    if (report.failed.length !== before) continue;
-    closedOut.push({ c, line: `${t.key}: ${how}` });
-    continue;
-  }
-  try { unlinkSync(c.file); } catch { /* gone */ }
-}
-if (closedOut.length) {
-  const r = flushQueue();
-  for (const { c, line } of closedOut) {
-    if (!r.ok || r.conflicts.some((x) => x.ticket === c.ticket)) continue;
-    report.done.push(line);
+// The reconcile step writes the same note and records it in its own pass (`only`, that ticket's), its
+// `by` saying so in place of an interactive session. -> the keys recorded done
+function recordCloseouts(only = null) {
+  const closedOut = [];
+  const recorded = [];
+  for (const c of readCloseouts(STATE)) {
+    if ((c.queue && c.queue !== QUEUE_FILE) || (only && c.ticket !== only.ticket)) continue;
+    const t = queue().tickets[c.ticket];
+    const stale = t?.added_at && Date.parse(t.added_at) > Date.parse(c.at);
+    const how = `closed out ${only?.by ?? 'from an interactive session'} (${c.how === 'done' ? 'moved to Done' : 'merged'}${c.pr ? `, PR #${c.pr}` : ''})`;
+    if (t?.state === 'running' && !stale) { report.advanced.push(`${t.key}: ${how} while its worker runs; recorded once the worker ends`); continue; }
+    if (t && t.state !== 'done' && !stale) {
+      const before = report.failed.length;
+      // A merge closed out with its PR is that PR's shipped record (shipped_pr), as the merge driver's is: the
+      // PR status step then takes the merged PR as the ticket's own, whatever branch it was opened from.
+      q('set', t.key, 'state=done', 'park=null', 'handoff_stage=null', `result.summary=${how}`, ...(c.pr ? [`result.pr=${c.pr}`] : []),
+        ...(c.pr && c.how !== 'done' ? [`shipped_pr=${c.pr}`] : []));
+      if (report.failed.length !== before) continue;
+      closedOut.push({ c, line: `${t.key}: ${how}` });
+      continue;
+    }
     try { unlinkSync(c.file); } catch { /* gone */ }
   }
+  if (closedOut.length) {
+    const r = flushQueue();
+    for (const { c, line } of closedOut) {
+      if (!r.ok || r.conflicts.some((x) => x.ticket === c.ticket)) continue;
+      report.done.push(line);
+      recorded.push(c.ticket);
+      try { unlinkSync(c.file); } catch { /* gone */ }
+    }
+  }
+  return recorded;
 }
+recordCloseouts();
 
 // ---- live reads ---------------------------------------------------------------------
 // A park waiting on the §4 Live reads it named (liveReadOf, at harvest). Not started yet (no `base`):
@@ -3867,6 +3899,117 @@ const runClears = (onBase) => runSteps({
   report,
 });
 runClears(false);
+
+// ---- reconcile --------------------------------------------------------------------
+// The decision is pass/reconcile.mjs decideReconcile: the typed waits code settles each pass, under
+// config §3b "Reconcile typed waits" and a row per rule. Its reads and verbs are the handlers below.
+// What it remembers is <state>/reconcile.json, and every line it says is logged in reconcile.jsonl.
+const RECONCILE_MODES = ruleModes((id) => E.configValue(id));
+// §4 Ticket key pattern as a regex source, null where the row is none, TODO or blank: it is then no pattern.
+const ticketPatternRow = () => { const v = String(E.configValue('ticket-pattern') ?? '').trim(); return !v || E.isNone(v) || /^todo\b/i.test(v) ? null : v; };
+// The standing line of each failed ticket the step retries or has raised, said in place of the pass's
+// own FAILED line below.
+const reconcileFailed = new Map();
+const reconcileLog = (a, what) => {
+  if (DRY) return;
+  mkdirSync(STATE, { recursive: true });
+  appendFileSync(join(STATE, 'reconcile.jsonl'), `${JSON.stringify({ at: PASS_AT, rule: a.rule, ticket: a.key, id: a.id, what })}\n`);
+};
+// The put-off step items (needs-you `step:<KEY>`), which are the repo's, kept in the standing batch's
+// register; a named batch's own is read too.
+const stepPutOffs = () => [...new Set([STATE, E.batchName() ? resolve(STATE, '..', '..') : STATE])].flatMap((dir) => {
+  const reg = readRegister(dir);
+  return reg.ok ? [...reg.entries.values()].filter((e) => String(e.ticket ?? '').startsWith('step:') && e.question).map((e) => ({ ticket: e.ticket, question: e.question, cause: e.cause ?? null, subject: e.subject ?? null, dir })) : [];
+});
+// Releases `key` as releaseCommand does (`extra` fields ride on the set), then moves it to the front.
+// -> the queue's two results: `set`, and `front` (null where the set was refused).
+const releaseSteps = (key, extra = []) => {
+  const [setArgs, frontArgs] = E.releaseCommand(key, '').split(/, then /).map((x) => x.trim().split(/\s+/));
+  const set = qTry([...setArgs, ...extra]);
+  return { set, front: set.ok ? qTry(frontArgs) : null };
+};
+const RECONCILE_VERBS = {
+  release: (a) => {
+    const { set, front } = releaseSteps(a.key, ['held_outside=null', 'outside_read=null']);
+    if (!set.ok) return set.out;
+    if (!front.ok) report.failed.push(`${a.key}: released, but not moved to the front (${lastLine(front.out)})`);
+    return null;
+  },
+  closeout: (a) => {
+    noteCloseout({ queue: QUEUE_FILE, state: STATE, ticket: a.key, pr: a.pr, now: new Date(PASS_AT) });
+    return recordCloseouts({ ticket: a.key, by: 'by the reconcile step' }).includes(a.key) ? null : 'its close-out was not recorded';
+  },
+  set: (a) => { const r = qTry(['set', a.key, ...a.fields]); return r.ok ? null : r.out; },
+  drop: (a) => {
+    const reg = readRegister(STATE);
+    const r = qRun(['drop', a.key, '--if-unclaimed']);
+    if (!r.ok) return r.out;
+    for (const e of reg.ok ? reg.entries.values() : []) if (e.ticket === a.key && e.question) clearPutOff({ ticket: e.ticket, cause: e.cause ?? null, subject: e.subject ?? null, question: e.question }, STATE);
+    return null;
+  },
+  // a.putOff: {ticket, cause, subject, question}
+  'clear-put-off': (a) => { const r = clearPutOff(a.putOff, a.dir); return r.ok ? null : r.why; },
+  requeue: (a) => { const r = qRun(['requeue', a.key]); return r.ok ? null : r.out; },
+  // The item is the ticket's standing line (reconcileFailed): raising it only records it.
+  raise: () => null,
+};
+if (anyRule(RECONCILE_MODES)) {
+  const file = join(STATE, 'reconcile.json');
+  const via = String(E.configValue('default-branch') ?? '').trim() || 'main';
+  const revParse = (cwd, ref) => { const r = shOut('git', ['-C', cwd, 'rev-parse', '--verify', '-q', `${ref}^{commit}`]); return r.ok ? r.out.trim() : null; };
+  runSteps({
+    name: 'reconcile',
+    snapshot: () => {
+      const { tickets } = queue();
+      let ledger = null;
+      try { ledger = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none kept yet */ }
+      return { tickets, triage: Object.fromEntries(Object.keys(tickets).map((k) => [k, triageRec(k)])), modes: RECONCILE_MODES, ledger, passAt: PASS_AT,
+        base: DEFAULT_BRANCH, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(),
+        trackerKeys: new Set(Object.keys(tickets).filter((k) => { const x = E.ticketKind(k); return onJira && x.ok && x.kind === 'tracker'; })) };
+    },
+    decide: decideReconcile,
+    handlers: {
+      landed: (a) => blockerTruth(a.key, DEFAULT_BRANCH, via),
+      'merged-pr': (a, s) => {
+        const t = s.tickets[a.key];
+        try {
+          const open = [t.result?.pr, t.draft_pr, t.pr_status?.pr].filter((n) => n != null).some((n) => clearsRead.pr(Number(n)).state === 'OPEN');
+          return { pr: open ? null : ownMergedPr(t) };
+        } catch (e) { return { error: e.message }; }
+      },
+      tracker: (a) => { if (!onJira) return null; try { return clearsRead.ticket(a.key); } catch { return null; } },
+      evidence: (a, s) => {
+        const t = s.tickets[a.key];
+        const head = t.worktree && existsSync(t.worktree) ? revParse(t.worktree, 'HEAD') : (t.branch && revParse(MAIN, `refs/heads/${t.branch}`)) || 'none';
+        return { head, base: revParse(MAIN, `origin/${DEFAULT_BRANCH}`) };
+      },
+      settle: (a) => {
+        if (a.shadow || DRY) {
+          const line = `reconcile (${a.shadow ? 'shadow' : 'dry run'}) ${a.rule}: ${a.key}: ${a.would}`;
+          report.clears.push(line);
+          reconcileLog(a, a.would);
+          return false;
+        }
+        const why = RECONCILE_VERBS[a.verb](a);
+        if (why) { report.failed.push(`${a.key}: reconcile ${a.rule} was refused (${lastLine(why)})`); return false; }
+        report.clears.push(`reconcile ${a.rule}: ${a.key}: ${a.did}`);
+        reconcileLog(a, a.did);
+        const decision = { question: a.question, options: [a.option, 'leave it as it was'], chose: a.option, category: a.category };
+        appendDecisions([{ ...decisionEntry({ decision, ticket: a.key, run: `reconcile:${PASS_AT}`, repo: GH_REPO, pr: a.pr ?? null, at: PASS_AT, source: 'reconcile' }), rule: a.rule }], STATE);
+        return true;
+      },
+      note: (a) => { report.clears.push(`reconcile ${a.rule}: ${a.key}: ${a.line}`); reconcileLog(a, a.line); },
+      failed: (a) => { reconcileFailed.set(a.key, a); },
+      ledger: (a) => {
+        if (DRY) return;
+        mkdirSync(STATE, { recursive: true });
+        writeFileSync(`${file}.tmp`, `${JSON.stringify(a.ledger)}\n`);
+        renameSync(`${file}.tmp`, file);
+      },
+    },
+    report,
+  });
+}
 
 // ---- review gaps the person accepted on the PR ------------------------------------
 // A PR left for the person on gaps only their own comment accepts (accept-gaps.mjs) is read each pass;
@@ -5643,6 +5786,8 @@ const gateFixDue = E.batchBase() != null && !fresh.base_fix?.running
 const BASE = E.batchBase();
 const SOURCE = E.configValue('default-branch');
 const baseLines = [];
+// A base try's held or dry-run line (pass/start-basefix.mjs): in baseLines until the report's `out` exists.
+let baseOut = baseLines;
 // Why this pass did not sync the base, for a park waiting on it ("parks waiting on the base"); null when it did,
 // or had no need to.
 let baseNotSynced = null;
@@ -6014,6 +6159,10 @@ function baseWtHolds(path) {
 // Ends base_fix's last try with `outcome` (and `extra` on its record): its review rounds are recorded,
 // the record drops its session and port, and the try's merge is dropped from base worktree `path`,
 // where there is one, once what it committed is kept on keptRef and named on the try as `kept`.
+// Whether origin's base holds commit `sha`: a try's push landed there.
+function baseHolds(sha) {
+  return sh('git', ['-C', MAIN, 'rev-list', '--count', `origin/${BASE}..${sha}`], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] }) === '0';
+}
 function endTry(outcome, path, extra = {}) {
   recordEpicFindings(join(STATE, 'logs', `${BASE_FIX_KEY}.log`));
   const n = bf.tries.length;
@@ -6160,7 +6309,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
         return { raw, text: raw.toString(), recent, bytes };
       },
       kill: (a) => { sh('kill', [String(a.pid)], { tolerant: true }); },
-      landed: (a) => sh('git', ['-C', MAIN, 'rev-list', '--count', `origin/${BASE}..${a.sha}`], quiet) === '0',
+      landed: (a) => baseHolds(a.sha),
       'end-try': (a) => {
         if (a.left && !DRY) noteLimit(a.left.login, a.left.limit);
         const sid = bf?.running;
@@ -6286,7 +6435,14 @@ function openPromotion(path, carry, title) {
       `(gh pr create --repo ${GH_REPO} --draft --base ${SOURCE} --head ${BASE} --title "${epic ? title : E.ticketlessTitle(title.replace(/^Feature: /, ''), { type: 'feat' })}"${!epic && E.ticketlessLabelFor('')?.label ? ` --label ${E.ticketlessLabelFor('').label}` : ''}), then record it: queue.mjs set-batch promotion.pr=<number>`);
   };
   const prUrl = (n) => `https://github.com/${GH_REPO}/pull/${n}`;
-  const existing = sh('gh', ['pr', 'list', '--repo', GH_REPO, '--head', BASE, '--base', SOURCE, '--state', 'open', '--json', 'number', '--jq', '.[0].number'], { tolerant: true });
+  // DS-1246 AC5: a list read that failed, a held one (exit 75) included, is unread, never "none open":
+  // nothing is committed, created or recorded, and a later pass reads it again.
+  const listed = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', BASE, '--base', SOURCE, '--state', 'open', '--json', 'number', '--jq', '.[0].number']);
+  if (!listed.ok) {
+    baseLines.push(`${label}: not opened this pass — its PRs could not be listed (${lastLine(listed.out)}); nothing pushed or recorded, and a later pass reads them again`);
+    return;
+  }
+  const existing = listed.out;
   if (/^\d+$/.test(existing)) {
     record({ pr: Number(existing), url: prUrl(existing) });
     baseLines.push(`${label} #${existing} (${BASE} → ${SOURCE}) was already open: recorded`);
@@ -6317,9 +6473,16 @@ function openPromotion(path, carry, title) {
     `It stays draft while the batch runs. Each time ${SLICE.size} children have merged into \`${BASE}\` since the last promotion, a child labelled \`milestone\` merges, or the last child merges, the base gate merges \`${SOURCE}\` in and runs every acceptance spec and the repo's Typecheck, Lint and Unit tests there, and marks it ready only when they pass. Merging it is a person's call; once it merges, the next promotion PR opens for the children still to come.`,
   ].join('\n');
   // A promotion PR for no epic key carries §4 Ticketless PR label, as a repair does (pushDraft).
+  let unlisted = null;
   const made = labelledCreate(['pr', 'create', '--repo', GH_REPO, '--draft', '--base', SOURCE, '--head', BASE, '--title', epic ? title : E.ticketlessTitle(title.replace(/^Feature: /, ''), { type: 'feat' }), '--body', body],
     E.ticketlessLabelFor(epic ?? ''), label,
-    () => shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', BASE, '--base', SOURCE, '--state', 'open', '--json', 'url', '-q', '.[0].url']));
+    () => { const r = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', BASE, '--base', SOURCE, '--state', 'open', '--json', 'url', '-q', '.[0].url']); if (!r.ok) unlisted = lastLine(r.out); return r; });
+  // DS-1246 AC5: a failed create whose recovery read was unread may have opened it anyway, so it is not
+  // recorded as unopened: a later pass lists its PRs again.
+  if (!made.ok && unlisted != null) {
+    baseLines.push(`${label}: not recorded this pass — gh pr create failed (${lastLine(made.out)}), and its PRs could not be listed to see whether it opened (${unlisted}); a later pass reads them again`);
+    return;
+  }
   const url = /https?:\/\/\S+\/pull\/\d+/.exec(made.out)?.[0];
   if (!made.ok || !url) { notOpened(`gh pr create failed: ${made.out.split('\n').filter(Boolean).pop() ?? 'no output'}`); return; }
   const n = Number(/\/pull\/(\d+)/.exec(url)[1]);
@@ -7779,38 +7942,8 @@ if (onJira && !E.batchName() && queue().supervised === true && running.length < 
 // ---- outside holds -------------------------------------------------------
 // The decision is pass/parks.mjs decideOutsideHolds; whether a blocker landed (blockerTruth), is an epic
 // whose PR merged, or is in another repo, are the handlers below.
-// Whether epic `key`'s batch, `qO` itself or the repo's batch named for it, recorded its epic PR merged.
-// The supervisor archives a batch whose epic PR merged before its own pass runs, so a merge nothing
-// recorded (a person merged it) is read from GitHub in the archived copy, under batches/.done/. Each
-// read is kept beside that copy (promotion-read.json): a merged PR is not asked again, and an open or
-// closed one (the person may reopen it, as the epic PR step asks) only once IDLE_RECHECK_MS has passed,
-// however many tickets, passes or admissions wait on the epic.
-const archivedPrState = (dir, pr) => {
-  const file = join(dir, 'promotion-read.json');
-  let kept = null;
-  try { kept = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none kept yet */ }
-  if (kept && String(kept.pr) === String(pr) && (kept.state === 'MERGED' || PASS_NOW - Date.parse(kept.at) < IDLE_RECHECK_MS)) return kept.state;
-  const state = batchPrState(pr);
-  if (state) try { writeFileSync(file, `${JSON.stringify({ pr, state, at: new Date(PASS_NOW).toISOString() })}\n`); } catch { /* asked again next time */ }
-  return state;
-};
-const epicMerged = (qO, key) => {
-  const merged = (x) => epicBatch(x) && x.epic === key && !!x.promotion?.merged_at;
-  if (qO.epic === key) return merged(qO);
-  if (REPO_SLUG == null) return false;
-  const [standing, ...named] = listBatches(REPO_SLUG);
-  const b = named.find((x) => x.name === key);
-  try { if (b && existsSync(b.queue)) return merged(readQueue(b.queue)); } catch { return false; }
-  const done = join(dirname(standing.queue), E.BATCHES_DIR, '.done');
-  let dirs = [];
-  try { dirs = readdirSync(done).filter((d) => d === key || d.startsWith(`${key}.`)); } catch { return false; }
-  return dirs.some((d) => {
-    try {
-      const x = readQueue(join(done, d, 'queue.json'));
-      return merged(x) || (epicBatch(x) && x.epic === key && x.promotion?.pr != null && archivedPrState(join(done, d), x.promotion.pr) === 'MERGED');
-    } catch { return false; }
-  });
-};
+// Whether an epic's batch, this one or the repo's batch named for it, recorded its epic PR merged:
+// batches.mjs epicMerged, which intake's rule holds read too (holdStill).
 // A configured repo other than this one is where key's Jira Repository field places it.
 const inOtherRepo = (key) => { const a = E.repoPlacement(triageRec(key)?.repository); return !!a && !a.unknown; };
 runSteps({
@@ -7819,7 +7952,7 @@ runSteps({
   decide: decideOutsideHolds,
   handlers: {
     ...EPIC_HANDLERS,
-    'epic-merged': (a, s) => epicMerged(s.q, a.key),
+    'epic-merged': (a, s) => epicMerged(a.key, { own: s.q, slug: REPO_SLUG, now: PASS_NOW }),
     'other-repo': (a) => inOtherRepo(a.key),
     landed: (a) => blockerTruth(a.key, DEFAULT_BRANCH, REPO_DEFAULT),
     unpromoted: (a) => unpromotedBase(a.key, a.into),
@@ -7887,6 +8020,7 @@ const previewDbPending = readPreviewRecords(STATE).length > 0;
 // The decisions are pass/report.mjs: the report's opening here, its lines after the promotion ledger
 // below, then the groups and the verdict.
 const out = [];
+baseOut = out;
 const OUT_HANDLERS = { ...PHASE_HANDLERS, out: (a) => out.push(a.line) };
 runPhase({
   name: 'report',
@@ -9814,10 +9948,8 @@ const releasedNow = [];
 // Releases `t` as releaseCommand does and moves it to the front, saying `why` it was released.
 // -> null once released, or the queue's refusal of the release.
 const releaseNow = (t, why) => {
-  const [setArgs, frontArgs] = E.releaseCommand(t.key, '').split(/, then /).map((s) => s.trim().split(/\s+/));
-  const set = qTry(setArgs);
+  const { set, front } = releaseSteps(t.key);
   if (!set.ok) return set.out.split('\n').pop();
-  const front = qTry(frontArgs);
   releasedNow.push(t);
   out.push(`released: ${t.key}, ${why}${front.ok ? `; ${front.out.split('\n').pop()}` : `, but it was not moved to the front (${front.out.split('\n').pop()})`}`);
   return null;
@@ -9889,7 +10021,9 @@ if (parkNotes.size) out.push(`PARK NOTES: ${[...parkNotes].map(([k, n]) => `${k}
 // printed under `failed:` with their reason, and reach the verdict's `waiting` from there.
 const failedThisPass = new Set(report.failed.map((x) => x.split(':')[0]));
 for (const t of Object.values(qNow.tickets).filter((r) => r.state === 'failed' && !failedThisPass.has(r.key))) {
-  sayWait('step', `${t.key}: FAILED (${failedWhy(t)}) — requeue it (queue.mjs requeue ${t.key}), finish it by hand, or drop it`);
+  const kept = reconcileFailed.get(t.key);
+  if (kept) sayWait(kept.cause, kept.line);
+  else sayWait('step', `${t.key}: FAILED (${failedWhy(t)}) — requeue it (queue.mjs requeue ${t.key}), finish it by hand, or drop it`);
 }
 
 // ---- base gate -------------------------------------------------------------

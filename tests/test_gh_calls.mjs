@@ -267,6 +267,13 @@ const roleAt = rep.indexOf('By role:');
 const idAt = rep.indexOf('By token identity:');
 t('AC9 calls by role, REST and GraphQL', rep.slice(roleAt + 1, roleAt + 3).map((l) => l.trim()), ['58  background  (58 REST, 0 GraphQL)', '22  worker  (21 REST, 1 GraphQL)']);
 t('AC9 calls by token identity', rep.slice(idAt + 1, idAt + 3).map((l) => l.trim()), ['79  login octo  (79 REST, 0 GraphQL)', '1  app installation  (0 REST, 1 GraphQL)']);
+const heldRec = (api, min) => ({ at: at(min), caller: 'c11.mjs', role: 'background', identity: 'login octo', api, exit: 75, held: 'budget', counted: false });
+const hr = reportLines([...got, heldRec('rest', 3), heldRec('graphql', 4), heldRec('graphql', 6)], hour);
+const hRest = hr.findIndex((l) => l.startsWith('REST:'));
+t('DS-1246 a read held for the budget is not a call, not a 304, and is named apart',
+  [hr[hRest], hr[hRest + 1].trim(), hr[hr.findIndex((l) => l.startsWith('GraphQL:'))], hr[hr.indexOf('By role:') + 1].trim(), hr[hr.indexOf('By token identity:') + 1].trim()],
+  ['REST: 79 calls, 1 answered 304 and not counted; 1 more read held for an empty budget and not sent', '13  c11.mjs  (1 not counted)',
+    'GraphQL: 1 call; 2 more reads held for an empty budget and not sent', '58  background  (58 REST, 0 GraphQL)', '79  login octo  (79 REST, 0 GraphQL)']);
 t('AC3 windowOf refuses an hour it cannot read', (() => { try { windowOf('14:00'); return 'read'; } catch { return 'refused'; } })(), 'refused');
 const cli = spawnSync(process.execPath, [DESK_GH, 'calls', '--hour', '2026-12-02T14'], { encoding: 'utf8', env: { ...process.env, DESK_GH_LOG_DIR: RL } });
 t('AC3 desk-gh calls prints the report', [cli.status, cli.stdout.includes('REST: 79 calls'), cli.stdout.includes('GraphQL: 1 call'), cli.stdout.includes('By role:')], [0, true, true, true]);
