@@ -117,6 +117,8 @@
 //     exit 1 naming the row when it does not parse
 //   node gate.mjs why <job id> [--repo owner/name] print the first failure the job annotated, as `pr`
 //     gives a state check's why (nothing when it has none); exit 1 when its annotations cannot be read
+//   node gate.mjs decide <gate> [--dry] | undo <gate>   a phase gate, decided or its admit undone
+//     (phase-gate.mjs, which holds that logic)
 //   node gate.mjs offline-record <state dir> <seen file> [--keep] [--replace-base <branch>] [--keep-base <branch>]… [--keep-batch] [--drop <pr>]  write
 //     <state>/offline-runners.json from the driver's loop: <seen file> holds one gate.offline entry per
 //     line, each with its `pr` (and the light loop's `base`); none removes the record. --keep, for a loop
@@ -125,7 +127,7 @@
 //     --keep, a light loop's: only the runs of the bases named stay, and the batch loop's (no base) only
 //     with --keep-batch, so a base or batch no loop runs any more is not kept fresh by another's. --keep-base,
 //     without --keep: a batch loop's full read, which keeps only the runs of each light loop's base it names. --drop: a PR that merged, whose runs go
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1272,8 +1274,14 @@ if (isMain) {
       const rec = offlineRecord(drop ? seen.filter((o) => String(o.pr) !== drop) : seen);
       if (rec) { mkdirSync(state, { recursive: true }); writeFileSync(join(state, OFFLINE_FILE), `${JSON.stringify(rec)}\n`); }
       else rmSync(join(state, OFFLINE_FILE), { force: true });
+    } else if (cmd === 'decide' || cmd === 'undo') {
+      // Phase gates: `decide <gate> [--dry]`, `undo <gate>`. phase-gate.mjs runs as its own process: it
+      // imports this file (through gate-report.mjs), so importing it from here never settles.
+      const r = spawnSync(process.execPath, [fileURLToPath(new URL('./phase-gate.mjs', import.meta.url)), cmd, ...rest], { stdio: 'inherit' });
+      if (r.error) throw r.error;
+      process.exitCode = r.status ?? 1;
     } else {
-      console.error('usage: gate.mjs pr <number> [--repo owner/name] | gate.mjs held <number> | gate.mjs holds <file> | gate.mjs hold-kind [<item>…] | gate.mjs flaky | gate.mjs state | gate.mjs why <job id> | gate.mjs offline-record <state dir> <seen file>');
+      console.error('usage: gate.mjs pr <number> [--repo owner/name] | gate.mjs held <number> | gate.mjs holds <file> | gate.mjs hold-kind [<item>…] | gate.mjs flaky | gate.mjs state | gate.mjs why <job id> | gate.mjs offline-record <state dir> <seen file> | gate.mjs decide <gate> [--dry] | gate.mjs undo <gate>');
       process.exit(2);
     }
   } catch (e) {
