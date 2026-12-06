@@ -214,6 +214,23 @@ describe('the workers stepper', () => {
     expect(document.querySelector('[data-workers-note]').textContent).toBe('Workers set to 6. Up to 2 more start at the next pass (10:11).');
   });
 
+  it('a count set shows until the queue reads again, then the read\'s count, and the next click builds on that', async () => {
+    const q = queue();
+    const { posts, reread } = await open(q, () => json({ exit: 0, stdout: '', stderr: '', n: 5, running: 4, room: 20, next_pass_at: null }));
+    const group = screen.getByRole('group', { name: 'Workers' });
+    fireEvent.click(within(group).getByRole('button', { name: 'More workers' }));
+    await act(async () => { fireEvent.keyDown(group, { key: 'Enter' }); });
+    expect(posts).toEqual([['workers', { n: 5 }]]);
+    expect(group.querySelector('output').textContent).toBe('5');
+    // Another writer set 3 before the queue read again.
+    q.controls = { workers: 3, cap: 30, running: 4 };
+    await reread();
+    expect(group.querySelector('output').textContent).toBe('3');
+    fireEvent.click(within(group).getByRole('button', { name: 'More workers' }));
+    await act(async () => { fireEvent.keyDown(group, { key: 'Enter' }); });
+    expect(posts).toEqual([['workers', { n: 5 }], ['workers', { n: 4 }]]);
+  });
+
   it('Enter sets the staged count at once', async () => {
     const { posts } = await open();
     const group = screen.getByRole('group', { name: 'Workers' });

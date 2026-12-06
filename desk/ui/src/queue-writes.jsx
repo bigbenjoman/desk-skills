@@ -99,15 +99,22 @@ export function Workers({ get, id, controls }) {
   const [phase, setPhase] = useState(null);
   const timer = useRef(null);
   const live = useRef(true);
+  // The read in hand when desk set the count, so the next read can be told from it.
+  const latest = useRef(controls);
+  latest.current = controls;
+  const setOver = useRef(null);
   useEffect(() => () => { live.current = false; clearTimeout(timer.current); }, []);
-  // A count set stays shown until the queue read again says it.
-  useEffect(() => { if (phase?.kind === 'set' && staged === current) setStaged(null); }, [current, staged, phase]);
+  // A count set stays shown until the queue reads again, then the read's count shows, whatever it is: a
+  // count another writer set since is the one the next click builds on.
+  useEffect(() => {
+    if (phase?.kind === 'set' && staged != null && (staged === current || controls !== setOver.current)) setStaged(null);
+  }, [controls, current, staged, phase]);
   const value = staged ?? current;
   const send = async (n) => {
     setPhase({ kind: 'setting', text: `Setting workers to ${n}…` });
     const res = await postJson(get, `/api/repos/${encodeURIComponent(id)}/workers`, { n });
     if (!live.current) return;
-    if (res.phase === 'done') { setPhase({ kind: 'set', text: workersSet({ ...res.body, n }) }); return; }
+    if (res.phase === 'done') { setOver.current = latest.current; setPhase({ kind: 'set', text: workersSet({ ...res.body, n }) }); return; }
     setStaged(null);
     setPhase({ kind: 'failed', text: `Couldn't set workers to ${n}: ${refusalOf(res)}` });
   };
