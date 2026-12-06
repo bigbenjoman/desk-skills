@@ -609,8 +609,11 @@ import {
 import { readLogLines } from './merge-log.mjs';
 import * as MS from './merge-stages.mjs';
 import { childRenames } from './migration-renames.mjs';
+import {
+  DEGRADED_ENV as MIRROR_DEGRADED_ENV,
+  prRead as mirrorPrRead,
+} from './mirror/reads.mjs';
 import { shadowRead } from './mirror/shadow.mjs';
-import { DEGRADED_ENV as MIRROR_DEGRADED_ENV, prRead as mirrorPrRead } from './mirror/reads.mjs';
 import { launchAttempt } from './model-router-evidence.mjs';
 import {
   followGateHeld,
