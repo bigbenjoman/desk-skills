@@ -251,14 +251,22 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   // try again, holding the base worktree, and every spawn the base sync holds, until that login's next
   // reset. The try ends now instead, spending none (usage_moved), as the base sync ends one paused on
   // such a login (pass/batch-base.mjs), and the next conflict starts a try on the login new work starts on.
+  // With no login for new work at all (REPO_LOGIN null: the subscription names none, or one set off)
+  // nothing could start in its place, so it waits on its own login, as the base sync's moved-off branch
+  // requires a repo login too.
   if (pre.limit) {
     const moved = ctx.onRepoLogin(login) && preflightHitLimit(ctx, { key }, pre.cost, login);
     if (ctx.onRepoLogin(login)) return undefined;
+    if (!ctx.REPO_LOGIN) { preflightHitLimit(ctx, { key }, pre.cost, login); return undefined; }
     if (!moved) ctx.logPreflight(key, pre.cost);
     const limit = ctx.probeOnce(login)?.limit ?? null;
     if (limit) ctx.noteLimit(login, limit);
+    // A merge try whose push put the default branch it merged on origin's base settled that conflict, so
+    // the next one starts its tries afresh (base-fix.mjs liveTries), as the base sync's end of a try says.
+    const trying = ctx.bf.tries?.[ctx.bf.tries.length - 1];
+    const landed = mergeTry(trying) && !!trying?.source && ctx.landed(trying.source);
     const outcome = `${ended}, but its resume was refused at ${limitName(limit?.type ?? 'unknown')}${limit ? untilText(limit) : ''} on login ${login.name ?? login.dir}, which new work has moved off, so it ends`;
-    const extra = { usage_moved: true };
+    const extra = { usage_moved: true, ...(landed ? { landed: true } : {}) };
     endTry(outcome, wt, extra);
     recordBaseStopRow(key, sid, { outcome, extra });
     report.advanced.push(`${key}: ${outcome}; it spends no try, and the next starts on the login new work starts on`);

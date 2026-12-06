@@ -208,7 +208,10 @@ const limitCtx = (state, bf, repo, extra = {}) => {
   rec.notes = [];
   rec.probes = [];
   let repoLogin = repo;
+  rec.landedAsked = [];
+  Object.defineProperty(ctx, 'REPO_LOGIN', { get: () => repoLogin, configurable: true });
   Object.assign(ctx, {
+    landed: (sha) => { rec.landedAsked.push(sha); return false; },
     report: { ...ctx.report, advanced: [] },
     loginDirOf: () => LOGIN5.configDir,
     checkLogin: () => ({ state: 'signed in' }),
@@ -259,6 +262,39 @@ const limitCtx = (state, bf, repo, extra = {}) => {
   await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
   t('fallback: a resume refused as new work moves to the fallback ends its try, spending none', j(rec.ended.map((e) => e[2])), j([{ usage_moved: true }]));
   t('fallback: its preflight is logged once, and nothing holds the batch', `${rec.logged.length} ${ctx.usageStop}`, '1 false');
+}
+
+// With no login for new work at all (REPO_LOGIN null) nothing could start in the try's place, so it
+// waits on its own login rather than end.
+{
+  const { state, wt } = dirs();
+  const bf = { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
+  const { ctx, rec } = limitCtx(state, bf, null);
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
+  t('no repo login: the try is not ended', `${rec.ended.length} ${rec.stops.length}`, '0 0');
+  t('no repo login: it waits on its own login, holding nothing', `${ctx.report.paused.length} ${ctx.usageStop} ${rec.logged.length}`, '1 false 1');
+}
+// A merge try whose push landed on origin's base before it paused ends with `landed`, as the base sync's
+// end of a try records it, so the next conflict starts its tries afresh.
+{
+  const { state, wt } = dirs();
+  const bf = { tries: [{ try: 2, head: 'abc123', source: 'def456', at: AT, session: 'sid-old' }], running: 'sid-old', port: null };
+  const { ctx, rec } = limitCtx(state, bf, LOGIN3);
+  ctx.landed = (sha) => { rec.landedAsked.push(sha); return true; };
+  await resumeBaseFix(ctx, { wt, why: null, ended: 'exited at the 5-hour usage limit, which lifted', clear: {} });
+  t('landed: the ended try carries landed beside usage_moved', j([rec.landedAsked, rec.ended.map((e) => e[2])]), j([['def456'], [{ usage_moved: true, landed: true }]]));
+}
+// After the move-off the next try starts on the repo's login, not the one the ended try ran on.
+{
+  const { state, wt } = dirs();
+  const { ctx, rec } = baseCtx(state, {
+    inherits: false, ownLogin: { dir: '/own', configDir: '/own' }, repoSub: { login: LOGIN3 }, onFallback: false,
+    checkLogin: () => ({ state: 'signed in', email: null }), health: {},
+    bf: { tries: [{ try: 1, head: 'abc123', at: AT, session: 'sid-old', outcome: 'moved', usage_moved: true }], running: null, port: null },
+  });
+  await spawnBaseFix(ctx, { wt, fix: { ...mergeFix, try: 1 } });
+  t('restart: the next try spawns on the repo\'s login', j(rec.calls.map((c) => c.env.AUTOPILOT_LOGIN_DIR)), j([LOGIN3.configDir, LOGIN3.configDir]));
+  t('restart: and reports it', ctx.report.spawned[0]?.includes(' login=login-3 '), true);
 }
 
 // AC4: a conflict between two tickets' files goes on the conflict record, import-only files marked.
