@@ -23,10 +23,11 @@
 // which says reverts and red runs may have been missed. The deployments whose outcome can no longer
 // change are kept in <state>/ship-deploys.json (shipReader's `final`), rewritten by each scan, so the next
 // scan does not read them again.
-import { readFileSync, existsSync, appendFileSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync, existsSync, appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { everyTicket } from './queue-store.mjs';
+import { writeJsonAtomic } from './dir-lock.mjs';
 import { promotionPr } from './batch-state.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
 import { configValue, ownerRepoFromUrl } from './desk-env.mjs';
@@ -55,11 +56,6 @@ export function readShipDeploys(state) {
     const d = JSON.parse(readFileSync(join(state, DEPLOYS_FILE), 'utf8'));
     return d && typeof d === 'object' && !Array.isArray(d) ? d : {};
   } catch { return {}; }
-}
-function writeShipDeploys(state, final) {
-  const path = join(state, DEPLOYS_FILE);
-  writeFileSync(`${path}.tmp`, JSON.stringify(final));
-  renameSync(`${path}.tmp`, path);
 }
 
 export function readPostMerge(state) {
@@ -293,7 +289,7 @@ function scan({ state, queue, have, at, now, append, log, runs, latest = () => n
     if (reader) {
       const { final, ...done } = reader.done();
       ships = { ...done, unread: [...done.unread, ...ships.unread] };
-      try { writeShipDeploys(state, final); } catch (e) { ships.unread.push(`${DEPLOYS_FILE} not written: ${firstLine(e)}`); }
+      try { writeJsonAtomic(join(state, DEPLOYS_FILE), final); } catch (e) { ships.unread.push(`${DEPLOYS_FILE} not written: ${firstLine(e)}`); }
     }
   }
   const newest = new Map();
