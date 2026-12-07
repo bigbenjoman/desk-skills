@@ -29,6 +29,7 @@ import { ownRow, ownPerm, rowUnset, ownTicket, ownPlan, unownedLine, askLine } f
 import { perTicketDb } from './health.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { leverOnFor } from './lever-pin.mjs';
+import { ownedIds } from './spine-check.mjs';
 import { SPAWN_ORDER_RULE, KEEP_ORDER_RULE, bySpawnOrder, blockersFirst, reach, plannedFiles, strongGroups, sweepFiles } from './spawn-order.mjs';
 
 const AS_JSON = process.argv.includes('--json');
@@ -408,7 +409,7 @@ if (onBase && onBase !== SOURCE) {
 }
 // The criteria `t` owns in the feature plan. Their owner makes the spec pass on this base, and no other
 // child may (spine-check.mjs), so it stays, held behind the spine like any child.
-const owned = (t) => (feature?.on ? Object.entries(feature.plan?.owners ?? {}).filter(([, k]) => k === t).map(([id]) => id) : []);
+const owned = (t) => (feature?.on ? ownedIds(feature.plan?.owners, t) : []);
 // Whether the moves below may take `t` to the standing batch: until they decide, it is not held behind the spine.
 const mayJoinStanding = (t) => MAIN_ON && !!mainFirst[t] && !standingDown && !owned(t).length;
 
