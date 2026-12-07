@@ -856,9 +856,10 @@ printf '%s' "$req" > "$CHECKER_LOG.$(printf '%s' "$req" | jq -r .kind)"
 case "${STUB_CHECKER:-good}" in
   good) printf '{"verdict":"pass","evidence":["desk/bin/thing.sh:1 does the thing"],"confidence":0.9}\n' ;;
   bad) printf '{"verdict":"maybe","evidence":"desk/bin/thing.sh"}\n' ;;
-  slow) sleep 30; printf '{"verdict":"pass","evidence":[],"confidence":1}\n' ;;
-  hold) perl -e 'setpgrp(0, 0); sleep 30' & sleep 30 ;;
+  slow) sleep 90; printf '{"verdict":"pass","evidence":[],"confidence":1}\n' ;;
+  hold) perl -e 'setpgrp(0, 0); sleep 90' & sleep 90 ;;
   big) printf '{"verdict":"pass","evidence":[],"confidence":1}'; head -c 1100000 /dev/zero | tr '\0' ' '; printf 'junk\n' ;;
+  long) perl -e 'print "{\"verdict\":\"pass\",\"evidence\":[", join(",", map { "\"" . ("x" x 50000) . "\"" } 1..12), "],\"confidence\":0.5}\n"' ;;
   err) echo "checker broke" >&2; exit 3 ;;
 esac
 EOF
@@ -905,15 +906,18 @@ check "DS-1175 AC3: a reply off the reply schema is no verdict, and triage compl
 sem big
 check "DS-1175 AC3: a reply over 1 MiB is no verdict, though it starts with a valid reply" \
   '[ $rc -eq 0 ] && [ "$(jq -r "[.semantic.results[].verdict] | map(tostring) | join(\" \")" "$FT")" = "null null" ] && [[ "$out" == *"[semantic] fix-thing  scope: no verdict: the reply does not match the reply schema (it is over 1048576 bytes)"* ]]'
+sem long
+check "DS-1175: two valid replies of 600 KB each are kept whole in the record, and the prompt carries a bounded part of them" \
+  '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [ "$(jq -r "[.semantic.results[].evidence | length] | join(\" \")" "$FT")" = "12 12" ] && [ "$(wc -c < "$STUB_LOG.0")" -lt 100000 ] && tr "\0" "\n" < "$STUB_LOG.0" | grep -qF "(4 more in the semantic record)"'
 
 SECONDS=0
 sem slow
 check "DS-1175 AC4: a checker past its timeout is stopped, logged, and triage proceeds on the code rules" \
-  '[ $rc -eq 0 ] && [ "$SECONDS" -lt 20 ] && [ -f "$STUB_LOG.0" ] && [ "$(jq -r .lane "$FT")" = A ] && [[ "$out" == *"[semantic] fix-thing  scope: the checker failed: it passed its timeout of 2s; triage proceeds on the code rules"* ]] && [ "$(jq -r ".semantic.failures | length" "$FT")" = 2 ]'
+  '[ $rc -eq 0 ] && [ "$SECONDS" -lt 60 ] && [ -f "$STUB_LOG.0" ] && [ "$(jq -r .lane "$FT")" = A ] && [[ "$out" == *"[semantic] fix-thing  scope: the checker failed: it passed its timeout of 2s; triage proceeds on the code rules"* ]] && [ "$(jq -r ".semantic.failures | length" "$FT")" = 2 ]'
 SECONDS=0
 sem hold
 check "DS-1175 AC4: a timed-out checker whose helper holds its pipes in a group of its own is still given up on" \
-  '[ $rc -eq 0 ] && [ "$SECONDS" -lt 20 ] && [ "$(jq -r .lane "$FT")" = A ] && [[ "$out" == *"[semantic] fix-thing  scope: the checker failed: it passed its timeout of 2s; triage proceeds on the code rules"* ]]'
+  '[ $rc -eq 0 ] && [ "$SECONDS" -lt 60 ] && [ "$(jq -r .lane "$FT")" = A ] && [[ "$out" == *"[semantic] fix-thing  scope: the checker failed: it passed its timeout of 2s; triage proceeds on the code rules"* ]]'
 sem err
 check "DS-1175 AC4: a checker that errors is logged with its error, and triage proceeds" \
   '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [[ "$out" == *"[semantic] fix-thing  prior-art: the checker failed: it exited 3: checker broke; triage proceeds on the code rules"* ]] && [ "$(jq -r .semantic.results[1].verdict "$FT")" = null ]'

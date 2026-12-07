@@ -29,6 +29,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { isNone, parseCommandItem } from './config-schema.mjs';
 import { rulesPath, statePath } from './batch-state.mjs';
+import { ticketText } from './ticket-text.mjs';
 
 export const VERSION = 1;
 export const KINDS = Object.freeze(['scope', 'prior-art']);
@@ -121,14 +122,20 @@ export function disagreement(kind, reply, rules) {
   return { kind, checker: reply.verdict, rule: rules.verdict, why: rules.why ?? null, settles: rules.settles === true };
 }
 
-// The ticket's text and comments, read as triage reads them.
-function ticketText(key) {
+// The ticket's text and comments: a GitHub issue's from gh, else as ticket-text.mjs reads them (the
+// tracker's description and comments, or the ticket file).
+const jiraOut = (args) => {
+  try { return { ok: true, out: execFileSync('desk-jira', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 }).trim() }; }
+  catch (e) { return { ok: false, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message }; }
+};
+function readTicket(key) {
   const kind = E.ticketKind(key);
   if (!kind.ok) throw new Error(kind.error ?? `${key} is not a ticket id`);
-  const run = (bin, args) => execFileSync(bin, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 });
-  if (kind.kind === 'tracker') return `${run('desk-jira', ['get', key])}\n${run('desk-jira', ['comments', key])}`;
-  if (kind.kind === 'issue') return run('gh', ['issue', 'view', key.replace(/^issue-/, ''), '--repo', E.ghRepo(), '--comments']);
-  return readFileSync(join(E.stateDir(), 'tickets', `${key}.md`), 'utf8');
+  if (kind.kind === 'issue') {
+    return execFileSync('gh', ['issue', 'view', key.replace(/^issue-/, ''), '--repo', E.ghRepo(), '--comments'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 });
+  }
+  return ticketText(E.stateDir(), key, jiraOut);
 }
 
 const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
@@ -163,11 +170,23 @@ export async function semanticChecks({ key, checker, text, repo, rules, cwd, tim
   return { result: { checker: 'on', results: results.map(({ failed, ...r }) => r), failures, disagreements }, lines };
 }
 
+// The prompt carries at most PROMPT_EVIDENCE items of evidence per answer, each cut at
+// PROMPT_EVIDENCE_CHARS: triage passes its prompt as one argument, which the OS caps (128 KiB on Linux),
+// and a reply may be up to MAX_REPLY. The semantic record keeps every reply whole.
+export const PROMPT_EVIDENCE = 8;
+export const PROMPT_EVIDENCE_CHARS = 400;
+const clip = (s) => (s.length > PROMPT_EVIDENCE_CHARS ? `${s.slice(0, PROMPT_EVIDENCE_CHARS)}… (cut)` : s).replace(/\s*\n\s*/g, ' ');
+
 // The checker's verdicts as a section of triage's prompt, or '' with none.
 export function promptSection(sem) {
   const got = (sem?.results ?? []).filter((r) => r.verdict);
   if (!got.length) return '';
-  const each = got.map((r) => `- ${r.kind}: ${r.verdict} (confidence ${r.confidence})${r.evidence?.length ? `\n${r.evidence.map((e) => `  - ${e}`).join('\n')}` : ''}`);
+  const evidence = (ev = []) => {
+    const lines = ev.slice(0, PROMPT_EVIDENCE).map((e) => `  - ${clip(e)}`);
+    if (ev.length > PROMPT_EVIDENCE) lines.push(`  - (${ev.length - PROMPT_EVIDENCE} more in the semantic record)`);
+    return lines.length ? `\n${lines.join('\n')}` : '';
+  };
+  const each = got.map((r) => `- ${r.kind}: ${r.verdict} (confidence ${r.confidence})${evidence(r.evidence)}`);
   return `**A semantic checker's answers** (${ROW}): advice, not a rule. Check each against the code before you rely on it, and where you find it wrong, say so in \`lane_reason\` or \`prior_art\`.\n\n${each.join('\n')}\n`;
 }
 
@@ -203,7 +222,7 @@ if (isMain) {
     process.exit(0);
   } else {
     let text = null;
-    try { text = ticketText(key); } catch (e) {
+    try { text = readTicket(key); } catch (e) {
       const why = String(e?.stderr ?? e?.message ?? e).trim().split('\n').pop();
       console.log(`[semantic] ${key}  the checker was not asked: the ticket's text could not be read (${why}); triage proceeds on the code rules`);
       result = { checker: 'on', results: [], failures: KINDS.map((kind) => ({ kind, why: `the ticket's text could not be read (${why})` })), disagreements: [] };
