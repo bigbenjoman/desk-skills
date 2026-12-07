@@ -1495,7 +1495,7 @@ function decide(state, s, v, q, now = new Date()) {
   const pattern = row('ticket-pattern');
   let ran = {};
   try { ran = JSON.parse(readFileSync(join(state, 'reconcile.json'), 'utf8'))?.ran ?? {}; } catch { /* none kept yet */ }
-  const sorted = judgementSort(forSession, mode, { tickets: q.tickets ?? {}, modes: { ...ruleModes(row), ...settleModes(row) }, pattern: pattern && !E.isNone(pattern) ? pattern : null, ran });
+  const sorted = judgementSort(forSession, mode, { tickets: q.tickets ?? {}, modes: { ...ruleModes(row), ...settleModes(row) }, pattern: pattern && !E.isNone(pattern) && !/^todo\b/i.test(String(pattern).trim()) ? pattern : null, ran });
   const ask = sorted.ask;
   // A PR's review gaps the person's call, each recommended outside the ask categories, are taken for the
   // person under autopilot-judgement yes and logged (decider.mjs takeGaps): off the digest, unless taking

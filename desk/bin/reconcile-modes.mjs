@@ -60,7 +60,3 @@ export function clearsKeys(t, pattern) {
   return keysNamed(c.text, pattern).filter((k) => k !== String(t.key).toUpperCase());
 }
 export const typedKey = (keys, pattern) => (keys?.length === 1 && pattern && new RegExp(`^(?:${pattern})$`, 'i').test(keys[0]) ? keys[0] : null);
-
-// A failed ticket's standing line while the retry rule holds a requeue for it: the pass prints it only then.
-export const retryTimerLine = (key, why, due) => `${key}: FAILED (${why}) — reconcile requeues it at ${due}, or sooner on changed evidence`;
-export const isRetryTimerLine = (line, key) => String(line ?? '').startsWith(`${key}: FAILED (`) && / — reconcile requeues it at \S+, or sooner on changed evidence$/.test(String(line));

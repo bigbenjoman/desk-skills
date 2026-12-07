@@ -32,7 +32,7 @@ import { parkClass, WAITING_CLASSES } from '../failure-class.mjs';
 import { subjectOf } from '../decider.mjs';
 import { questionKey } from '../not-now.mjs';
 import { normaliseLine } from '../evidence.mjs';
-import { claimed, ownPark, landedHoldBlockers, clearsKeys, typedKey, retryTimerLine, landedRule, heldAgain } from '../reconcile-modes.mjs';
+import { claimed, ownPark, landedHoldBlockers, clearsKeys, typedKey, landedRule, heldAgain } from '../reconcile-modes.mjs';
 import { releaseLanded, closeSuperseded, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, CLOSE_GRANT } from './settle.mjs';
 
 export { MASTER_ROW, RULES, ruleModes, anyRule, keysNamed } from '../reconcile-modes.mjs';
@@ -266,7 +266,7 @@ function* retry(t, s, ledger) {
     if (s.modes['reconcile-retry'] === 'on') r.refused = episode;
   }
   if (s.modes['reconcile-retry'] === 'on' && r.refused !== episode) {
-    yield { type: 'failed', key: t.key, cause: 'timer', line: retryTimerLine(t.key, why, r.due) };
+    yield { type: 'failed', key: t.key, cause: 'timer', line: `${t.key}: FAILED (${why}) — reconcile requeues it at ${r.due}, or sooner on changed evidence` };
   }
 }
 
