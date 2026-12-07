@@ -12,12 +12,15 @@
 //   merged-pr {key}   -> {pr: the ticket's own merged PR with none of its PRs open, or null}, or {error}
 //   tracker {key}     -> the ticket's Jira status category, or null where it cannot be read
 //   evidence {key}    -> {head, base}: a failed ticket's branch head and the base's head, each null unread
+//   pr-state {pr}     -> { state: OPEN | CLOSED | MERGED, mergedAt }, or null unread
 //   settle {rule, shadow, id, key, verb, would, did, question, option, category, ...}
 //                     -> whether the verb was carried out. verb: release | closeout {pr} | set {fields} |
-//                        drop | clear-put-off {putOff, dir} | requeue | raise. At shadow nothing is
-//                        carried out, and `would` is logged. `question`, `option` and `category` are its
-//                        entry in the decision log
-//   note {rule, id, key, line}  a line said once and changing nothing (an untyped park)
+//                        drop | clear-put-off {putOff, dir} | requeue | raise | close {pr, comment}. At
+//                        shadow nothing is carried out, and `would` is logged. `question`, `option` and
+//                        `category` are its entry in the decision log
+//   note {rule, id, key, line}  a line said once and changing nothing (an untyped park, a precondition
+//                               a settle verb found unmet)
+//   wait {key, cause, line}     a line for the person this pass (a PR close §3 asks for)
 //   failed {key, cause, line}   the standing line of a failed ticket this step retries or has raised
 //   ledger {ledger}             what the step remembers between passes (<state>/reconcile.json)
 import { createHash } from 'node:crypto';
@@ -29,7 +32,8 @@ import { parkClass, WAITING_CLASSES } from '../failure-class.mjs';
 import { subjectOf } from '../decider.mjs';
 import { questionKey } from '../not-now.mjs';
 import { normaliseLine } from '../evidence.mjs';
-import { claimed, ownPark, landedHoldBlockers, clearsKeys, typedKey, retryTimerLine } from '../reconcile-modes.mjs';
+import { claimed, ownPark, landedHoldBlockers, clearsKeys, typedKey, retryTimerLine, landedRule, heldAgain } from '../reconcile-modes.mjs';
+import { releaseLanded, closeSuperseded, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, CLOSE_GRANT } from './settle.mjs';
 
 export { MASTER_ROW, RULES, ruleModes, anyRule, keysNamed } from '../reconcile-modes.mjs';
 
@@ -118,30 +122,83 @@ function* hasLanded(t, p, s, truths) {
   if (!b || closedUnlanded(b) || (b.category !== 'done' && isEpic({ name: b.type }))) return false;
   return outsideLanded(b, yield* truth());
 }
+// A line said once while its id is kept (SAID_KEEP_MS).
+function* noteOnce(s, rule, id, key, line) {
+  if (s.ledger.said[id]) return;
+  s.ledger.said[id] = s.passAt;
+  yield { type: 'note', rule, id, key, line };
+}
 function* landedHold(t, s, truths) {
   const by = landedHoldBlockers(t);
   if (!by.length) return false;
-  for (const p of by) if (!(yield* hasLanded(t, p, s, truths))) return false;
+  const rule = landedRule(s.modes);
   const what = `${by.join(', ')} landed on ${s.base}`;
-  return yield* settle(s, 'reconcile-landed-hold', {
-    id: `${t.key}|${by.join(',')}`, key: t.key, verb: 'release', category: 'engineering',
-    would: `would release its hold: ${what}`, did: `hold released: ${what}`,
-    question: `${t.key} was held behind ${by.join(', ')}, and ${what}: release it?`, option: 'release it',
-  });
+  const ask = { question: `${t.key} was held behind ${by.join(', ')}, and ${what}: release it?`, option: 'release it' };
+  if (rule !== RELEASE_LANDED) {
+    for (const p of by) if (!(yield* hasLanded(t, p, s, truths))) return false;
+    return yield* settle(s, rule, { id: `${t.key}|${by.join(',')}`, key: t.key, verb: 'release', category: 'engineering',
+      would: `would release its hold: ${what}`, did: `hold released: ${what}`, ...ask });
+  }
+  // Read up to the first blocker not landed; those after it are left unread.
+  const read = [];
+  for (const p of by) {
+    const landed = yield* hasLanded(t, p, s, truths);
+    read.push({ key: p, landed });
+    if (!landed) break;
+  }
+  const st = { key: t.key, base: s.base, blockers: [...read, ...by.slice(read.length).map((key) => ({ key, landed: null }))] };
+  const pre = releaseLanded.preconditions(st);
+  if (!pre.ok) { yield* noteOnce(s, rule, `${t.key}|unmet|${pre.why}`, t.key, `hold kept: ${pre.why}`); return false; }
+  const ran = ranId(rule, t.key, [...by].sort().join(','));
+  if (heldAgain(t, by, s.ledger.ran)) {
+    yield* noteOnce(s, rule, `${ran}|again`, t.key, `hold kept: it was released behind ${by.join(', ')} at ${s.ledger.ran[ran].at} and held again since, so it is not released again`);
+    return false;
+  }
+  st.outside = String(t.held_outside ?? '').split('|').filter((k) => k && by.includes(k));
+  const undo = releaseLanded.undo(st);
+  const done = yield* settle(s, rule, { id: `${t.key}|${by.join(',')}`, key: t.key, ...releaseLanded.act(st), category: 'engineering', undo,
+    would: `would release its hold: ${what} (undo: ${undo})`, did: `hold released: ${what} (undo: ${undo})`, ...ask });
+  if (done) s.ledger.ran[ran] = { at: s.passAt, key: t.key, was: t.updated_at ?? null };
+  return done;
+}
+
+// An open desk PR whose ticket another PR has since merged for is closed, once per PR and head. Where
+// config §3 pr-close-superseded is ask the person is given it each pass and it stays open; at no it is left.
+function* supersededPrs(s) {
+  const tickets = Object.values(s.tickets);
+  for (const p of s.prs ?? []) {
+    const t = prTicket(p, tickets, s.repo);
+    const by = t ? supersedingPr(t, p.number, s.repo) : null;
+    if (by == null) continue;
+    const ran = ranId(CLOSE_SUPERSEDED, `#${p.number}`, p.headRefOid);
+    if (s.ledger.ran[ran]) continue;
+    const st = { pr: p, ticket: t, by: { pr: by, ...((yield { type: 'pr-state', pr: by }) ?? { state: null, mergedAt: null }) }, handle: s.handle, base: s.base, repo: s.repo };
+    const pre = closeSuperseded.preconditions(st);
+    if (!pre.ok) { yield* noteOnce(s, CLOSE_SUPERSEDED, `#${p.number}|unmet|${pre.why}`, t.key, `PR #${p.number} not closed: ${pre.why}`); continue; }
+    const what = `PR #${by} for ${t.key} merged and supersedes it`;
+    const grant = s.closeGrant ?? 'no';
+    if (s.modes[CLOSE_SUPERSEDED] === 'on' && grant !== 'yes') {
+      if (grant === 'ask') yield { type: 'wait', key: t.key, cause: 'grant', line: `${t.key}: PR #${p.number} is superseded (${what}): close it unmerged with \`gh pr close ${p.number} --repo ${s.repo}\`, or set config §3 ${CLOSE_GRANT} to yes for desk to close such PRs; it stays open until then` };
+      else yield* noteOnce(s, CLOSE_SUPERSEDED, `#${p.number}|grant|${grant}`, t.key, `PR #${p.number} not closed: ${what}, but config §3 ${CLOSE_GRANT} is ${grant}`);
+      continue;
+    }
+    const undo = closeSuperseded.undo(st);
+    const done = yield* settle(s, CLOSE_SUPERSEDED, { id: `#${p.number}|${p.headRefOid ?? ''}`, key: t.key, ...closeSuperseded.act(st), category: 'engineering', undo,
+      would: `would close PR #${p.number} unmerged: ${what} (undo: ${undo})`, did: `PR #${p.number} closed unmerged: ${what} (undo: ${undo})`,
+      question: `${t.key}'s PR #${p.number} is superseded (${what}): close it unmerged?`, option: 'close it unmerged' });
+    if (done) s.ledger.ran[ran] = { at: s.passAt, key: t.key };
+  }
 }
 
 // An unreadable clears-when naming exactly one other ticket waits on that ticket being done. One naming
 // several is left as it is, and said once for its ticket, cause and subject.
-function* typedClears(t, s, ledger) {
+function* typedClears(t, s) {
   // Other tickets only: its own key names nothing it waits on. A token of another project's shape counts, so a doubtful wait is left.
   const keys = clearsKeys(t, s.ticketPattern);
   if (!keys) return;
   const c = t.park.clears_when;
   if (keys.length >= 2) {
-    const id = `untyped|${waitSubject(t.key, c.text)}`;
-    if (ledger.said[id]) return;
-    ledger.said[id] = s.passAt;
-    yield { type: 'note', rule: 'reconcile-typed-clears', id, key: t.key, line: `untyped: its clears-when "${c.text}" names ${keys.join(', ')}, so it is left as it is` };
+    yield* noteOnce(s, 'reconcile-typed-clears', `untyped|${waitSubject(t.key, c.text)}`, t.key, `untyped: its clears-when "${c.text}" names ${keys.join(', ')}, so it is left as it is`);
     return;
   }
   const key = typedKey(keys, s.ticketPattern);
@@ -215,10 +272,16 @@ function* retry(t, s, ledger) {
 
 // The snapshot: tickets, triage (each ticket's triage record), modes (ruleModes), ledger (what the last
 // passes left), passAt (ISO), base (the batch's base), trackerKeys, ticketPattern (§4 Ticket key pattern),
-// stepPutOffs ([{ticket: 'step:<KEY>', question, dir}], the put-off step items).
+// stepPutOffs ([{ticket: 'step:<KEY>', question, dir}], the put-off step items). For the settle verbs
+// (pass/settle.mjs), whose modes are in `modes` too: prs (the open PRs into the base, as the pass lists
+// them, with headRefOid), handle (desk's logins), repo (§0 GitHub repo) and closeGrant (§3 pr-close-superseded).
 export function* decideReconcile(s) {
-  const kept = Object.entries(s.ledger?.said ?? {}).filter(([, at]) => Date.parse(s.passAt) - Date.parse(at) < SAID_KEEP_MS);
-  const ledger = { said: Object.fromEntries(kept), retries: { ...s.ledger?.retries } };
+  const fresh = ([, at]) => Date.parse(s.passAt) - Date.parse(at) < SAID_KEEP_MS;
+  const kept = Object.entries(s.ledger?.said ?? {}).filter(fresh);
+  // What a settle verb did is kept while its ticket is in the queue, never aged out with what was said:
+  // a person's undo (a hold put back, a PR reopened) must stay theirs however long it stands.
+  const ran = Object.entries(s.ledger?.ran ?? {}).filter(([, r]) => r?.key && s.tickets[r.key]);
+  const ledger = { said: Object.fromEntries(kept), retries: { ...s.ledger?.retries }, ran: Object.fromEntries(ran) };
   for (const k of Object.keys(ledger.retries)) if (!s.tickets[k] || s.tickets[k].state === 'done') delete ledger.retries[k];
   const view = { ...s, ledger };
   const truths = new Map();
@@ -226,10 +289,11 @@ export function* decideReconcile(s) {
     if (t.state === 'done' || t.state === 'running') continue;
     if (on(s, 'reconcile-done-merged') && (yield* doneMerged(t, view))) continue;
     if (on(s, 'reconcile-person-step') && (yield* personStepTicket(t, view))) continue;
-    if (on(s, 'reconcile-landed-hold') && (yield* landedHold(t, view, truths))) continue;
-    if (on(s, 'reconcile-typed-clears')) yield* typedClears(t, view, ledger);
+    if (on(s, landedRule(s.modes)) &&(yield* landedHold(t, view, truths))) continue;
+    if (on(s, 'reconcile-typed-clears')) yield* typedClears(t, view);
     if (on(s, 'reconcile-retry') && t.state === 'failed') yield* retry(t, view, ledger);
   }
   if (on(s, 'reconcile-person-step')) yield* personStepPutOffs(view);
+  if ((s.modes[CLOSE_SUPERSEDED] ?? 'off') !== 'off') yield* supersededPrs(view);
   yield { type: 'ledger', ledger };
 }

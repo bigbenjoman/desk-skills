@@ -20,6 +20,26 @@ export function ruleModes(read) {
 }
 export const anyRule = (modes) => Object.values(modes).some((m) => m !== 'off');
 
+// The settle verbs' rows (pass/settle.mjs has the verbs), here for the same reason as the rules'.
+export const RELEASE_LANDED = 'settle-release-landed';
+export const CLOSE_SUPERSEDED = 'settle-close-superseded';
+export const SETTLE_ROWS = Object.freeze([RELEASE_LANDED, CLOSE_SUPERSEDED]);
+// Each verb's mode, from `read(rowId)`: unset or unknown is off.
+export function settleModes(read) {
+  return Object.fromEntries(SETTLE_ROWS.map((r) => [r, modeOf(read(r), 'off')]));
+}
+// What a verb remembers it did, so the same verb on the same target at the same head runs once.
+export const ranId = (verb, target, head) => `${verb}|${target}|${head ?? ''}`;
+// Landed holds are released by the settle verb where its row is not off, else by the reconcile rule.
+export const landedRule = (modes) => ((modes?.[RELEASE_LANDED] ?? 'off') !== 'off' ? RELEASE_LANDED : 'reconcile-landed-hold');
+// Whether the settle verb released `t` behind the blockers `by` and it was held again since, by a person:
+// the ticket written after the release. One unchanged since (`was`, its updated_at at the release) is a
+// release whose queue write was lost, so it runs again. `ran` is the reconcile ledger's.
+export function heldAgain(t, by, ran) {
+  const prior = ran?.[ranId(RELEASE_LANDED, t.key, [...by].sort().join(','))];
+  return !!prior && (t.updated_at ?? null) !== (prior.was ?? null);
+}
+
 export const claimed = (t) => !!t?.park?.claim?.session;
 // A parked ticket the step may act on: not one a session holds, nor a spine's or finished batch's park.
 export const ownPark = (t) => t?.state === 'parked' && !claimed(t) && !spinePark(t) && !leftPark(t);

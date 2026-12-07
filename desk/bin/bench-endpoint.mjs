@@ -23,20 +23,22 @@
 // `claude_priced_usd` and its `cost` is null, so it spends nothing of --total-budget-usd (bench.mjs
 // counts only Claude arms' cost there). Its allowance is the provider's (bench-quota.mjs). On OpenCode
 // Go, the proxy also records each response's opencode.allowance for the result's `opencode_allowance`.
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { armEnv, runClaude } from './bench.mjs';
 import { GO, armVendor, metered } from './bench-quota.mjs';
 import { expandHome } from './desk-env.mjs';
-import { usageDir } from './usage-probe.mjs';
+import { readKey } from './logins.mjs';
+import { providersPath } from './usage-files.mjs';
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
-export const providersPath = (dir = usageDir()) => join(dir, 'bench-providers.json');
+// The bench's providers file (usage-files.mjs).
+export { providersPath };
 
 // What would send claude to a Claude login, or a model or endpoint other than the arm's.
-const CLAUDE_REACH = /^(ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN$|CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY)$|CLAUDE_CONFIG_DIR$)/;
+export const CLAUDE_REACH = /^(ANTHROPIC_|CLAUDE_CODE_OAUTH_TOKEN$|CLAUDE_CODE_USE_(BEDROCK|VERTEX|FOUNDRY)$|CLAUDE_CONFIG_DIR$)/;
 const ANTHROPIC_HOST = /(^|\.)(anthropic\.com|claude\.ai|claude\.com)$/i;
 const LOCAL_HOST = /^(127\.0\.0\.1|localhost|\[::1\])$/;
 const HEADER_NAME = /^[A-Za-z0-9-]+$/;
@@ -52,16 +54,8 @@ export function baseUrlProblem(raw) {
   return null;
 }
 
-// The provider's key from its key file.  -> { key } | { why }, naming the file and the fix
-export function readKey(file) {
-  const fix = `chmod 600 ${file}`;
-  if (!existsSync(file)) return { why: `the key file ${file} does not exist: write the provider's key into it, then ${fix}` };
-  const mode = statSync(file).mode & 0o777;
-  if (mode & 0o077) return { why: `the key file ${file} is open to group or others (mode ${mode.toString(8)}): ${fix}` };
-  const key = readFileSync(file, 'utf8').trim();
-  if (!key) return { why: `the key file ${file} is empty: write the provider's key into it, then ${fix}` };
-  return { key };
-}
+// The provider's key from its key file (logins.mjs readKey).
+export { readKey };
 
 // The environment for one run: `env` without anything that reaches a Claude login, on a fresh config
 // folder, with the endpoint and model and the provider's headers. No key: the proxy adds its own token.

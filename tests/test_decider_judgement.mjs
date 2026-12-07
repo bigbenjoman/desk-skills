@@ -14,7 +14,7 @@ import {
   readDeciderLog, logDecider, repeatRows, stateChanged, sessionRow, settleCounts, settleLines, deciderSettings,
 } from '../desk/bin/decider.mjs';
 import { UNREADABLE } from '../desk/bin/clears-when.mjs';
-import { ruleModes, retryTimerLine, isRetryTimerLine } from '../desk/bin/reconcile-modes.mjs';
+import { ruleModes, settleModes, ranId, retryTimerLine, isRetryTimerLine } from '../desk/bin/reconcile-modes.mjs';
 import { checkin, DEFAULT_TIMES } from '../desk/bin/digest.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -86,6 +86,16 @@ t('AC1 a wait naming two tickets is not left to code',
 t('AC1 a wait on one ticket is not left to code with no ticket pattern', leftOut('T1', { ...ctx, pattern: null }), false);
 t('AC1 a failure with the pass\'s own FAILED line (no requeue held) is not left to code', leftOut('F2'), false);
 t('AC1 the timer line of a ticket no longer failed is not left to code', leftOut('F1', { ...ctx, tickets: { ...tickets, F1: { ...tickets.F1, state: 'queued' } } }), false);
+// The settle verb takes landed holds over where its row is not off (reconcile-modes.mjs landedRule).
+const withVerb = (m) => ({ ...ctx, modes: { ...ON, ...settleModes((id) => (id === 'settle-release-landed' ? m : null)) } });
+t('AC1 the settle verb at on leaves the landed hold to code', leftOut('H1', withVerb('on')), true);
+t('AC1 the settle verb at shadow keeps the hold from code, as the reconcile rule no longer releases it', leftOut('H1', withVerb('shadow')), false);
+t('AC1 the settle verb at on runs whatever the master row says', leftOut('H1', { ...withVerb('on'), modes: { ...SHADOW, 'settle-release-landed': 'on' } }), true);
+const ranH1 = (was) => ({ [ranId('settle-release-landed', 'H1', 'B1')]: { at: '2026-11-30T00:00:00Z', key: 'H1', was } });
+t('AC1 a hold put back after the settle verb released it is not left to code',
+  leftOut('H1', { ...withVerb('on'), tickets: { ...tickets, H1: { ...tickets.H1, updated_at: '2026-12-01T00:00:00Z' } }, ran: ranH1('2026-11-30T00:00:00Z') }), false);
+t('AC1 a release whose queue write was lost (ticket unchanged since) is still left to code',
+  leftOut('H1', { ...withVerb('on'), tickets: { ...tickets, H1: { ...tickets.H1, updated_at: '2026-11-30T00:00:00Z' } }, ran: ranH1('2026-11-30T00:00:00Z') }), true);
 t('the three code rules are listed', CODE_SETTLES.map((r) => r.rule).join(','), 'reconcile-landed-hold,reconcile-typed-clears,reconcile-retry');
 
 // ---- AC2: the judgement list goes to the decider ----

@@ -37,7 +37,7 @@ import { CLEARS_WHEN_FORMS, asksStep, describeCond, personClears, recorded, rest
 import { acceptCall, personsCall, recommendedOf } from './accept-gaps.mjs';
 import { takeableGap } from './fix-tries.mjs';
 import { needsSession, passRuns, planPark, leftPark, personOnlyStep, LEFT_PREFIX, moveTargetsOf, targetsText, moveOffer, openUnknowns, mergedCurrent } from './batch-state.mjs';
-import { landedHoldBlockers, clearsKeys, typedKey, isRetryTimerLine } from './reconcile-modes.mjs';
+import { landedHoldBlockers, clearsKeys, typedKey, isRetryTimerLine, landedRule, heldAgain, RELEASE_LANDED } from './reconcile-modes.mjs';
 import { revertFirstMode } from './revert-first.mjs';
 import { compareLine } from './stop-review.mjs';
 import { questionKey, readRegister, lookup } from './not-now.mjs';
@@ -294,8 +294,9 @@ export const JUDGEMENT_ROW = 'decider-judgement-only';
 export const judgementMode = (raw) => revertFirstMode(raw);
 
 // The cause classes a pass step settles by code, each with the preconditions read from `c`: {tickets
-// (the queue's), modes (reconcile-modes.mjs ruleModes), pattern (§4 Ticket key pattern)}, through the
-// predicates the reconcile step itself uses (reconcile-modes.mjs). A recorded clears-when (presort's
+// (the queue's), modes (reconcile-modes.mjs ruleModes and settleModes), pattern (§4 Ticket key pattern),
+// ran (reconcile.json's)}, through the predicates the reconcile step itself uses (reconcile-modes.mjs).
+// A landed hold is the settle verb's where its row is not off (landedRule). A recorded clears-when (presort's
 // `waits`) and a done ticket's line (`drop`) are settled by code before this. The reconcile rules that
 // read the tracker first (done-merged, person-step) are not here: a pass runs them before its verdict,
 // so one whose read held was settled there, and one whose settle was refused is the person's.
@@ -303,8 +304,10 @@ export const CODE_SETTLES = Object.freeze([
   {
     cause: 'dependency wait', rule: 'reconcile-landed-hold', what: 'every blocker of its hold has merged its current work, so a pass releases it',
     holds: (i, c) => {
-      const by = landedHoldBlockers(c.tickets?.[i.ticket]);
-      return c.modes?.['reconcile-landed-hold'] === 'on' && by.length > 0 && by.every((k) => mergedCurrent(c.tickets, k));
+      const t = c.tickets?.[i.ticket];
+      const by = landedHoldBlockers(t);
+      const rule = landedRule(c.modes);
+      return c.modes?.[rule] === 'on' && by.length > 0 && by.every((k) => mergedCurrent(c.tickets, k)) && !(rule === RELEASE_LANDED && heldAgain(t, by, c.ran));
     },
   },
   {
