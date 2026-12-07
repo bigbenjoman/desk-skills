@@ -489,6 +489,23 @@ rmSync(dirname(namedQ('X-12')), { recursive: true, force: true });
   } });
   a = counted('R-1', {});
   t('DS-1395 a ticket merged after the recorded promotion: kept, with no read', `${a.archived} ${(a.asked ?? ['unread']).join(' ')}`, 'false ');
+  // An epic PR recorded merged with a child still queued: the child opens the next epic PR, so the batch
+  // is kept and the child is neither moved nor parked.
+  writeQ('R-1', { epic: 'R-1', base: 'feat/r-1', promotion: { pr: 9, merged_at: MERGED_AT }, tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, merged_at: before },
+    'R-6': { key: 'R-6', state: 'queued' },
+  } });
+  a = counted('R-1', {});
+  t('DS-1395 an epic PR recorded merged, a child still queued: kept, the child left queued', `${a.archived} ${readQ('R-1').tickets['R-6'].state}`, 'false queued');
+  // A reworked ticket whose later PR merged after the epic PR (merge.at) still has to be promoted, even
+  // with a no-PR ticket beside it.
+  writeQ('R-1', { epic: 'R-1', base: 'feat/r-1', promotion: { pr: 9, merged_at: MERGED_AT }, tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 23 }, merged_at: before, merged_pr: [20], merge: { pr: 23, at: '2026-10-30T13:00:00Z' },
+      pr_status: { pr: 23, state: 'MERGED', merged_at: '2026-10-30T13:00:00Z' } },
+    'R-5': { key: 'R-5', state: 'done', result: { summary: 'nothing to change' } },
+  } });
+  a = counted('R-1', {});
+  t('DS-1395 a rework merged after the recorded epic PR: kept, with no read', `${a.archived} ${(a.asked ?? ['unread']).join(' ')}`, 'false ');
   // AC4: a PR the queue records as open is still read.
   writeQ('R-1', { epic: 'R-1', base: 'feat/r-1', promotion: { pr: 9 }, tickets: {
     'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, pr_status: { pr: 20, state: 'OPEN' } },
@@ -514,6 +531,13 @@ rmSync(dirname(namedQ('X-12')), { recursive: true, force: true });
     'R-4': { key: 'R-4', state: 'done', result: { pr: 22 }, pr_status: { pr: 22, state: 'CLOSED' } } } }), 'true 0');
   t('DS-1395 AC4 a ticket PR recorded open is still read', fin({ tickets: {
     'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, pr_status: { pr: 20, state: 'OPEN' } } } }), 'false 1');
+  // A ticket done on another repo's PR #20 never speaks for this repo's open PR #20.
+  t('DS-1395 another repo\'s merged PR of the same number: this repo\'s is still read', fin({ tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, merged_at: before, pr_status: { pr: 20, state: 'MERGED', url: 'https://github.com/other/repo/pull/20' } },
+    'R-6': { key: 'R-6', state: 'done', result: { pr: 20 }, pr_status: { pr: 20, state: 'OPEN' } } } }), 'false 1');
+  // A PR the pass still owes a reopen may be open again, so it is read.
+  t('DS-1395 a PR recorded closed that owes a reopen is read', fin({ tickets: {
+    'R-4': { key: 'R-4', state: 'done', result: { pr: 22 }, reopening: 22, pr_status: { pr: 22, state: 'CLOSED' } } } }), 'false 1');
 }
 
 // DS-523 AC3: a ticket left in a batch ready to archive is never archived with it. After a last
