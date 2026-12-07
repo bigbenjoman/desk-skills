@@ -509,8 +509,8 @@ check "DS-960 a base whose suites mint no SID_SUFFIX runs one after the other" '
 # The whole replay takes over 1000 CPU seconds (9 to 17 minutes), so it runs only on a main push
 # (a push, schedule or workflow_dispatch event in GitHub Actions), or where PASS_CMP_FULL=1 opts in.
 # A pull request and a local run replay one small suite instead, and so does a run PASS_CMP_FULL=0
-# opts out: the macOS lane (nightly-macos.yml), whose 40-minute shards the whole replay cannot fit in
-# (DS-1412). The trees are directories, so the replay never touches the cache.
+# opts out: the macOS lane (nightly-macos.yml), whose 40-minute shards the whole replay cannot fit in.
+# The trees are directories, so the replay never touches the cache.
 full=
 if [ "${PASS_CMP_FULL:-}" = 1 ]; then full=1
 elif [ "${PASS_CMP_FULL:-}" = 0 ]; then full=

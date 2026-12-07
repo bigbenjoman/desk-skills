@@ -57,8 +57,8 @@ jobs:
         id: shards
         if: steps.due.outputs.due == 'true'
         # --jobs as ci_shard.sh below runs them, and the committed durations, where test_compare_pass.sh
-        # is its smoke replay: the only one this lane runs (PASS_CMP_FULL below; tests/test_plan_shards.mjs
-        # holds the slowest planned lane inside timeout-minutes).
+        # is its smoke replay: the only one this lane runs (PASS_CMP_FULL below). Those are Linux
+        # timings; tests/test_ci_shards.mjs holds the slowest planned lane inside timeout-minutes.
         run: node tests/plan_shards.mjs --shards 4 --jobs 2 --github-output
 
   shard:
@@ -83,7 +83,7 @@ jobs:
           SUITES: ${{ matrix.suites }}
           HOOK: ${{ matrix.hook }}
           # The smoke replay only: the whole one takes longer than a shard's 40 minutes on this
-          # runner (DS-1412), and Linux main pushes run it (tests.yml).
+          # runner, and Linux main pushes run it (tests.yml).
           PASS_CMP_FULL: '0'
         run: |
           bash --version | head -1
