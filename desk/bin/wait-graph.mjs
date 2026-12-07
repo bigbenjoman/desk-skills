@@ -333,9 +333,19 @@ export const breakOf = (r) => { const b = BREAKS[r.dead?.why] ?? BREAKS['post-la
 
 // The dead roots holding tickets of the batch at `stateDir`, most held first.
 export const deadRoots = (graph, stateDir) => graph.roots.filter((r) => r.dead && [...r.behind].some((id) => graph.nodes.get(id)?.stateDir === stateDir));
-// The pass's lines for them at shadow: what needs-you would list. Nothing at off or on.
-export const deadLines = (graph, stateDir, mode) => (mode !== 'shadow' ? [] : deadRoots(graph, stateDir).map((r) =>
-  `WAIT-GRAPH DEAD ROOT (shadow ${DEAD_ROOTS_ROW}): needs-you would list ${r.key} once, holding ${r.count} ticket(s), ${deadWords(r)}; its break: ${breakOf(r).text}`));
+// The pass's lines for them at shadow: what needs-you would list. Nothing at off or on. With `file`, each
+// root is said once while it stays dead for the same reason: the roots said are kept there, and one that
+// clears is dropped, so it is said again if it dies again. A dry run writes nothing.
+export function deadLines(graph, stateDir, mode, { file = null, dry = false } = {}) {
+  if (mode !== 'shadow') return [];
+  const roots = deadRoots(graph, stateDir).map((r) => ({ r, id: `${r.key}|${deadWords(r)}` }));
+  let said = [];
+  if (file) try { said = JSON.parse(readFileSync(file, 'utf8')).said ?? []; } catch { /* none said yet */ }
+  const now = roots.map((x) => x.id);
+  if (file && !dry && JSON.stringify(now) !== JSON.stringify(said)) try { writeFileSync(file, `${JSON.stringify({ said: now })}\n`); } catch { /* said again next pass */ }
+  return roots.filter((x) => !said.includes(x.id)).map(({ r }) =>
+    `WAIT-GRAPH DEAD ROOT (shadow ${DEAD_ROOTS_ROW}): needs-you would list ${r.key} once, holding ${r.count} ticket(s), ${deadWords(r)}; its break: ${breakOf(r).text}`);
+}
 
 // Every batch of every configured repo read from disk, as buildGraph takes them. `own` ({ repo,
 // stateDir, q }) stands in for the batch read at `own.stateDir`, as a pass holds its queue in memory.

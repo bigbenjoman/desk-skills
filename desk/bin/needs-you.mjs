@@ -528,6 +528,7 @@ import {
   buildGraph,
   deadRootsMode,
   deadWords,
+  loadBatches,
   onDisk,
 } from './wait-graph.mjs';
 import {
@@ -2646,8 +2647,11 @@ function personHoldItems(batches, now = Date.now()) {
 // A root that will not clear by itself (post-launch, or its question put off) holding tickets is one item,
 // `dead-root:<ROOT>`, however many batches wait on it: listed in the first batch in `inScope` holding a
 // ticket behind it, and naming the break its dead rule recommends, with the command that frees each ticket
-// there held on it directly. The graph is built over `batches`. done records nothing: the item goes once
-// nothing waits on the root or it is no longer dead.
+// there held on it directly. The graph is built over `batches` and every other batch of every configured
+// repo on disk, so the list, the count and a recorded answer, each loading its own scope, find the same
+// roots. done records nothing: the item goes once nothing waits on the root or it is no longer dead.
+// not-now holds while the root stays dead the same way, kept in the standing batch's folder, so every
+// scope of the repo and its count read one register.
 const DEAD_ROOT = 'dead-root:';
 function deadRootItems(batches, inScope = batches) {
   const on = new Map();
@@ -2655,7 +2659,13 @@ function deadRootItems(batches, inScope = batches) {
   const shown = new Map(inScope.filter((b) => !b.error && b.q && isOn(b.slug)).map((b) => [b.stateDir, b]));
   if (!shown.size) return [];
   let graph;
-  try { graph = buildGraph(batches.filter((b) => !b.error && b.q).map((b) => onDisk(b.slug, b.batch ?? null, b.stateDir, b.q))); } catch { return []; }
+  try {
+    const live = batches.filter((b) => !b.error && b.q);
+    const have = new Set(live.map((b) => resolve(b.stateDir)));
+    let rest = [];
+    try { rest = loadBatches().batches.filter((b) => !have.has(resolve(b.stateDir))); } catch { /* no other repo read: the scope's own batches */ }
+    graph = buildGraph([...live.map((b) => onDisk(b.slug, b.batch ?? null, b.stateDir, b.q)), ...rest]);
+  } catch { return []; }
   return graph.roots.filter((root) => root.dead).flatMap((root) => {
     const held = [...root.behind].map((id) => graph.nodes.get(id));
     const first = held.find((n) => shown.has(n.stateDir));
@@ -2668,8 +2678,9 @@ function deadRootItems(batches, inScope = batches) {
     const direct = held.filter((n) => n.stateDir === r.stateDir && n.waits.includes(root.id)).map((n) => n.t);
     const cmds = b.verb === 'release' && direct.length ? ` (${direct.map((t) => freeCommand(t, root.key)).join('; ')})` : '';
     const since = Math.min(...held.map((n) => timeOf(n.t?.park?.since ?? n.t?.added_at) ?? Infinity));
-    return [{ r, dir: r.stateDir, behind: held.length, t: { key: `${DEAD_ROOT}${root.key}` }, item: { kind: 'dead-root', repoLevel: true, deadRoot: root.key,
+    return [{ r, dir: standingDir(r), behind: held.length, t: { key: `${DEAD_ROOT}${root.key}` }, item: { kind: 'dead-root', repoLevel: true, deadRoot: root.key,
       need: `${about} will not clear by itself: it is ${deadWords(root)}, and ${andList(keys)} wait${keys.length === 1 ? 's' : ''} behind it. Recommended break: ${b.text}${cmds}`,
+      putOffNeed: `${root.key} ${deadWords(root)}`,
       blocked: `${andList(keys)}, behind ${root.key}`, recommendation: b.text,
       actions: [['done', 'once nothing waits on it, or it is no longer post-launch or put off, the next read drops this item; done records nothing'], ['not-now']],
       since: Number.isFinite(since) ? since : null } }];

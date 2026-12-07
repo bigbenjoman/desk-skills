@@ -5630,6 +5630,17 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   t('DS-1140 AC1 its contract carries the break as the recommendation', dead[0]?.contract?.recommendation, 'release the tickets behind it from LATE-1, or bring LATE-1 before launch if they truly need it');
   t('DS-1140 AC1 desk-q counts it once', N.needsCount(loadRepos().find((r) => r.name === 'deadroot')).items.filter((s) => s.item.kind === 'dead-root').length, 1);
   t('DS-1140 AC1 done records nothing, and says when it goes', N.record({ word: 'deadroot', ticket: 'dead-root:LATE-1', action: 'done' }).ok, true);
+  // not-now is kept for the root while it stays dead, in the standing batch's register, so the list and the
+  // count both leave it out, even once the free command for a held ticket reads differently.
+  N.record({ word: 'deadroot', ticket: 'dead-root:LATE-1', action: 'not-now' });
+  const q =queueOf('deadroot'); q.tickets['DR-2'].held_outside = null; writeFileSync(join(env.DESK_HOME, 'repos', 'acme__deadroot', 'queue.json'), JSON.stringify(q));
+  t('DS-1140 not-now on a dead root holds in the list and the count',
+    `${N.collect({ word: 'deadroot' }).items.some((i) => i.kind === 'dead-root')} ${N.needsCount(loadRepos().find((r) => r.name === 'deadroot')).items.some((s) => s.item.kind === 'dead-root')}`, 'false false');
+  // A ticket in another repo held behind DR-3 waits on the same root: answering it there, a scope that
+  // loads only that repo, still finds the root through the first repo's batch on disk.
+  put('deadroot2', { port: 4121, beat: 1, supervised: true, deadRoots: 'on', tickets: { 'DQ-1': heldOn('DR-3', 5, { held_outside: 'DR-3' }) } });
+  t('DS-1140 a dead root reached through another repo is listed there, and an answer in that repo finds it',
+    `${N.collect({ word: 'deadroot2' }).items.filter((i) => i.kind === 'dead-root').map((i) => i.t.key).join()} ${N.record({ word: 'deadroot2', ticket: 'dead-root:LATE-1', action: 'done' }).ok}`, 'dead-root:LATE-1 true');
   world('shadow');
   t('DS-1140 at shadow needs-you lists no dead root', N.collect({ word: 'deadroot' }).items.some((i) => i.kind === 'dead-root'), false);
 }

@@ -3244,16 +3244,19 @@ runClears(false);
 // The settle verbs (pass/settle.mjs) run in this step too, each under its own §3b row.
 const RECONCILE_MODES = { ...ruleModes((id) => E.configValue(id)), ...settleModes((id) => E.configValue(id)) };
 const DEAD_ROOTS = deadRootsMode(E.configValue(DEAD_ROOTS_ROW));
-// The wait graph over every batch of every repo, built once for this step's edge-owner reads.
+// The wait graph over every batch of every repo, this batch read as `q`: { graph, unread }.
+function passGraph(q) {
+  const { batches, unread } = loadBatches({ own: { repo: E.repoSlug(), batch: E.batchName(), stateDir: STATE, q } });
+  let person = null;
+  try { person = E.jiraName(); } catch { /* no name set: an outside root assigned to the person shows their name */ }
+  return { graph: buildGraph(batches, { person, prWhy }), unread };
+}
+// Built once for this step's edge-owner reads.
 let reconcileGraph = null;
-const edgeGraph = () => {
-  if (!reconcileGraph) {
-    let person = null;
-    try { person = E.jiraName(); } catch { /* no name set: an outside root assigned to the person shows their name */ }
-    reconcileGraph = buildGraph(loadBatches({ own: { repo: E.repoSlug(), batch: E.batchName(), stateDir: STATE, q: queue() } }).batches, { person, prWhy });
-  }
-  return reconcileGraph;
-};
+const edgeGraph = () => (reconcileGraph ??= passGraph(queue()).graph);
+// Who moves a held ticket's blocker next, for reconcile and the outside holds; null where the graph could
+// not be built, and the step then keeps the hold.
+const edgeOwner = (a) => { try { return edgeGraph().ownerFrom(STATE, a.blocker); } catch { return null; } };
 // §4 Ticket key pattern as a regex source, null where the row is none, TODO or blank: it is then no pattern.
 const ticketPatternRow = () => { const v = String(E.configValue('ticket-pattern') ?? '').trim(); return !v || E.isNone(v) || /^todo\b/i.test(v) ? null : v; };
 // The standing line of each failed ticket the step retries or has raised, said in place of the pass's
@@ -3336,8 +3339,7 @@ if (anyRule(RECONCILE_MODES)) {
       tracker: (a) => { if (!onJira) return null; try { return clearsRead.ticket(a.key); } catch { return null; } },
       'pr-state': (a) => { try { const v = clearsRead.pr(Number(a.pr)); return v?.state ? { state: String(v.state).toUpperCase(), mergedAt: v.mergedAt || null } : null; } catch { return null; } },
       wait: (a) => { sayWait(a.cause, a.line); },
-      // Null where the graph could not be built: the step then keeps the hold.
-      'edge-owner': (a) => { try { return edgeGraph().ownerFrom(STATE, a.blocker); } catch { return null; } },
+      'edge-owner': edgeOwner,
       evidence: (a, s) => {
         const t = s.tickets[a.key];
         const head = t.worktree && existsSync(t.worktree) ? revParse(t.worktree, 'HEAD') : (t.branch && revParse(MAIN, `refs/heads/${t.branch}`)) || 'none';
@@ -7368,10 +7370,11 @@ if (onJira && !E.batchName() && queue().supervised === true && running.length < 
 const inOtherRepo = (key) => { const a = E.repoPlacement(triageRec(key)?.repository); return !!a && !a.unknown; };
 runSteps({
   name: 'outside holds',
-  snapshot: () => ({ ...holdsSnapshot({ defaultBranch: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT, now: PASS_NOW }), q: queue() }),
+  snapshot: () => ({ ...holdsSnapshot({ defaultBranch: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT, now: PASS_NOW }), q: queue(), deadRoots: DEAD_ROOTS }),
   decide: decideOutsideHolds,
   handlers: {
     ...EPIC_HANDLERS,
+    'edge-owner': edgeOwner,
     'epic-merged': (a, s) => epicMerged(a.key, { own: s.q, slug: REPO_SLUG, now: PASS_NOW }),
     'other-repo': (a) => inOtherRepo(a.key),
     landed: (a) => blockerTruth(a.key, DEFAULT_BRANCH, REPO_DEFAULT),
@@ -9956,13 +9959,10 @@ runPhase({
 // each cycle once, recorded as reported once the verdict is printed.
 let cycleReport = null;
 try {
-  const { batches: graphBatches, unread } = loadBatches({ own: { repo: SLUG, batch: E.batchName(), stateDir: STATE, q: qEnd } });
-  let person = null;
-  try { person = E.jiraName(); } catch { /* no name set: an outside root assigned to the person shows their name */ }
-  const graph = buildGraph(graphBatches, { person, prWhy });
-  const l = compareLine(graph, heldRoots(qEnd, needsYou), STATE);
+  const { graph, unread } = passGraph(qEnd);
+  const l =compareLine(graph, heldRoots(qEnd, needsYou), STATE);
   if (l) lines.push(`${l}${unread.length ? ` (${unread.length} queue(s) not read)` : ''}`);
-  lines.push(...deadLines(graph, STATE, DEAD_ROOTS));
+  lines.push(...deadLines(graph, STATE, DEAD_ROOTS, { file: join(STATE, 'wait-graph-dead.json'), dry: DRY }));
   cycleReport = reportCycles(graph, { complete: !unread.length, dry: DRY });
   lines.push(...cycleReport.lines);
 } catch (e) { lines.push(`wait graph: not built (${String(e?.message ?? e).split('\n')[0]})`); }

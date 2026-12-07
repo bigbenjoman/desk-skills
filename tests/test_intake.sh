@@ -533,6 +533,21 @@ rec DR-1 A '"blockers":[{"key":"LATE-1","category":"new","priority":"Post-launch
 out=$(admit DR-1); rc=$?
 check "DS-1140 AC2: a ticket whose root is dead is sent back with a desk-waits line naming the root and its break" \
   '[ $rc -eq 11 ] && grep -q "^not admitted DR-1: desk-waits: DR-1 would wait on LATE-1, which will not clear: it is post-launch (priority Post-launch). Break it first: release the tickets behind it from LATE-1" <<< "$out" && [ "$(qget tickets.DR-1)" = undefined ]'
+# With no queue yet, the ticket that would start the standing batch is checked as well.
+mv "$DESK_QUEUE" "$DESK_QUEUE.aside"
+rec DR-4 A '"blockers":[{"key":"LATE-4","category":"new","priority":"Post-launch"}]'
+out=$(admit DR-4); rc=$?
+check "DS-1140 AC2 with no queue yet: the first ticket is sent back too, not admitted on an unread queue" \
+  '[ $rc -eq 11 ] && grep -q "^not admitted DR-4: desk-waits: DR-4 would wait on LATE-4, which will not clear" <<< "$out" && [ ! -e "$DESK_QUEUE" ]'
+mv "$DESK_QUEUE.aside" "$DESK_QUEUE"
+# Only a blocker placement holds it on counts: one triage called not needed holds nothing, dead or not.
+JUDGEMENT=yes DEAD_ROOTS=on config yes '`none`'
+rec DR-5 A '"blockers":[{"key":"LATE-5","category":"new","type":"Story","priority":"Post-launch"}],"blocker_needs":{"LATE-5":{"needs":"none","why":"touches none of its files"}}'
+out=$(admit DR-5); rc=$?
+check "DS-1140 AC2 a dead blocker triage called not needed does not send it back: it holds nothing" \
+  '[ $rc -eq 0 ] && ! grep -q "desk-waits" <<< "$out" && [ "$(qget tickets.DR-5)" != undefined ]'
+node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"utf8")); delete q.tickets["DR-5"]; f.writeFileSync(p,JSON.stringify(q))' "$DESK_QUEUE"
+DEAD_ROOTS=on config yes '`none`'
 DEAD_ROOTS=shadow config yes '`none`'
 rec DR-2 A '"blockers":[{"key":"LATE-2","category":"new","priority":"Post-launch"}]'
 out=$(admit DR-2); rc=$?

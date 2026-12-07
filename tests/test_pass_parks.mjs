@@ -24,7 +24,7 @@ function L(landed, open = [], onBase = landed) { return { landed, onBase, open }
 // action), else from READS. A plain decision runs through runPhase, a generator through runSteps.
 const READS = {
   'merge-park': null, check: { holds: false }, 'own-merged': { pr: null }, 'other-merged': null, 'drop-worktree': null, 'tail-after-merge': false, write: true, requeue: { ok: true, out: '' }, 'pr-verdict': null,
-  'lift-put-off': { ok: true }, 'read-blockers': { unread: [], why: '' }, triage: {}, 'epic-merged': false, 'other-repo': false, landed: L(false), 'landed-here': false, unpromoted: null,
+  'lift-put-off': { ok: true }, 'read-blockers': { unread: [], why: '' }, triage: {}, 'epic-merged': false, 'other-repo': false, landed: L(false), 'landed-here': false, unpromoted: null, 'edge-owner': null,
 };
 const WRITES = ['set', 'report', 'front', 'park', 'date-line', 'epic-line'];
 function drive(decide, s, answers = {}, steps = true) {
@@ -326,7 +326,17 @@ const RELEASE = ['state=triaged', 'park=null', 'held_until=null', 'held_reason=n
   t('DS-1107 every linked blocker, Done in Jira or not, is asked whether it landed', j(asked), '["X-1","X-2"]');
   t('one that landed is lifted, the rest still hold, and when they were read is kept', j(sets(as)), j(['held_by=X-2', 'held_outside=X-2', stamp]));
   t('and it says so', lines(as, 'epic-line')[0], 'outside hold: A: X-1 Done and on main; still held behind X-2');
-  const all = drive(decideOutsideHolds, { ...s, triage: { A: { blockers: [rec.blockers[0]] } } }, { landed: L(true) });
+  // DS-1140 AC4: under wait-graph-dead-roots at on, a landed blocker the wait graph gives the person keeps its hold.
+  const owner = (who, outside = false) => ({ landed: (a) => L(a.key === 'X-1'), 'edge-owner': (a) => (a.blocker === 'X-1' ? { owner: who, outside } : null) });
+  const mine = drive(decideOutsideHolds, { ...s, deadRoots: 'on' }, owner('person'));
+  t('DS-1140 AC4 a landed outside blocker that is the person\'s to move keeps the hold at on', j(sets(mine)), j([stamp]));
+  t('DS-1140 AC3 one that is desk\'s is lifted as before', j(sets(drive(decideOutsideHolds, { ...s, deadRoots: 'on' }, owner('desk')))), j(['held_by=X-2', 'held_outside=X-2', stamp]));
+  t('DS-1140 one outside every batch is lifted as before', j(sets(drive(decideOutsideHolds, { ...s, deadRoots: 'on' }, owner('person', true)))), j(['held_by=X-2', 'held_outside=X-2', stamp]));
+  const shadowed = drive(decideOutsideHolds, { ...s, deadRoots: 'shadow' }, owner('person'));
+  t('DS-1140 at shadow it is lifted as before, and the line says it would have been kept',
+    `${j(sets(shadowed))} ${lines(shadowed, 'epic-line')[0]}`, `${j(['held_by=X-2', 'held_outside=X-2', stamp])} outside hold (shadow wait-graph-dead-roots): would keep A held behind X-1: it is yours to move next in the wait graph`);
+  t('DS-1140 at off the owner is never asked', types(drive(decideOutsideHolds, s, owner('person'))).includes('edge-owner'), false);
+  const all =drive(decideOutsideHolds, { ...s, triage: { A: { blockers: [rec.blockers[0]] } } }, { landed: L(true) });
   t('lifting the last releases it to the front', j(types(all.filter((a) => !['epic-merged', 'other-repo', 'landed'].includes(a.type)))), j(['set', 'front', 'epic-line']));
   // A release by hand leaves held_outside behind; a capacity hold set since is ended only by queue.mjs release.
   const cap = { key: 'A', state: 'parked', park: { question: 'held for capacity: other work', kind: 'capacity', from: 'triaged' }, held_outside: 'X-1' };

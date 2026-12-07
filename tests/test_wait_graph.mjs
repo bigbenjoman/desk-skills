@@ -297,6 +297,16 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     j(['WAIT-GRAPH DEAD ROOT (shadow wait-graph-dead-roots): needs-you would list P once, holding 2 ticket(s), post-launch (priority Post-launch)',
       'WAIT-GRAPH DEAD ROOT (shadow wait-graph-dead-roots): needs-you would list O-1 once, holding 1 ticket(s), post-launch (priority Post-launch)']));
   t('DS-1140 negative control: at off and on the pass says nothing', deadLines(g, '/s/r', 'on').length + deadLines(g, '/s/r', 'off').length, 0);
+  {
+    const { mkdtempSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const file = `${mkdtempSync(`${tmpdir()}/dead-lines-`)}/said.json`;
+    const said = (gr, o = {}) => deadLines(gr, '/s/r', 'shadow', { file, ...o }).length;
+    t('DS-1140 with its file, a dry run says each root and remembers none', `${said(g, { dry: true })} ${said(g, { dry: true })}`, '2 2');
+    t('DS-1140 with its file, each dead root is said once, not on every pass', `${said(g)} ${said(g)}`, '2 0');
+    const gone = buildGraph([batch('r', '/s/r', { 'H-3': held('O-1', { held_outside: 'O-1' }) }, { triage: { 'H-3': { blockers: [{ key: 'O-1', category: 'new', priority: 'Post-launch' }] } } })]);
+    t('DS-1140 a root that cleared is said again once it is dead again', `${said(gone)} ${said(g)}`, '0 1');
+  }
   t('DS-1140 the row reads off, shadow or on, anything else off', j(['on', ' Shadow ', 'yes', null].map(deadRootsMode)), j(['on', 'shadow', 'off', 'off']));
 
   // A ticket not yet admitted: its blockers, through a chain, end at a dead root; its own record names an outside one post-launch.

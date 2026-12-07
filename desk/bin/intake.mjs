@@ -92,7 +92,7 @@ import { usagePace } from './usage-pace.mjs';
 import { readUsage } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue as readQueueAt, keyPattern, labelPark, personStepPark, blockerHold, startWithout, sizePark, holdThrough, mergedCurrent,
-  coveredWhy, lintBlocking, RULES_EXIT, rulesPath, callsLeft, modelCallsOf, stepLabel } from './batch-state.mjs';
+  coveredWhy, lintBlocking, RULES_EXIT, rulesPath, callsLeft, modelCallsOf, spineHolds, stepLabel } from './batch-state.mjs';
 import { expediteLabel } from './queue-writer.mjs';
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
@@ -191,17 +191,20 @@ export function intakeReasons(r) {
 // Blockers not yet done, by key.
 const openBlockers = (r) => (Array.isArray(r.blockers) ? r.blockers : []).filter((b) => b.category !== 'done').map((b) => b.key);
 
-// Under config §3b wait-graph-dead-roots, a ticket whose open blockers end at a dead root of the wait graph
+// The blockers a placement holds a ticket on (holdsFor): in the batch, outside it, and the person's steps
+// holding its merge. One triage let it start without, or already on the base, holds nothing.
+const holdKeys = (holds) => [...holds.held, ...holds.outside, ...holds.merge];
+
+// Under config §3b wait-graph-dead-roots, a ticket whose holds (`keys`) end at a dead root of the wait graph
 // would wait on it for ever, so it is sent back with one desk-waits line naming the root and its break.
-// At shadow the line says it would have been, and the ticket is admitted as before. `graph` stands in for
-// every batch read from disk, the one at `state` with its queue. -> { send, line } or null.
-export function deadWait(key, rec, { state, graph = null, mode = deadRootsMode(E.configValue(DEAD_ROOTS_ROW)) } = {}) {
-  const open = openBlockers(rec ?? {});
-  if (mode === 'off' || !open.length) return null;
+// At shadow the line says it would have been, and the ticket is admitted as before. `q` is the queue of the
+// batch at `stateDir` it joins, null for one not started yet, which reads as empty. -> { send, line } or null.
+function deadWait(key, rec, { stateDir, batch, q, keys }) {
+  const mode = deadRootsMode(E.configValue(DEAD_ROOTS_ROW));
+  if (mode === 'off' || !keys.length) return null;
   let roots;
   try {
-    const g = graph ?? buildGraph(loadBatches({ own: { repo: E.repoSlug(), batch: E.batchName(), stateDir: state, q: readQueueAt(E.queueFile()) } }).batches);
-    roots = g.deadFrom(state, open, rec.blockers);
+    roots = buildGraph(loadBatches({ own: { repo: E.repoSlug(), batch, stateDir, q: q ?? { tickets: {} } } }).batches).deadFrom(stateDir, keys, rec.blockers);
   } catch (e) { return { send: false, line: `desk-waits: whether ${key} waits on a dead root could not be read (${String(e?.message ?? e).split('\n')[0]}), so it is admitted as before` }; }
   if (!roots.length) return null;
   const [r] = roots;
@@ -820,6 +823,8 @@ function placeOne(key, rec, { started, by, now, mayStart = true, session = false
   const holds = holdsFor(rec, startNew ? {} : cur?.tickets ?? {}, base);
   const reasons = reasonsAgainst(rec, holds);
   if (reasons.length) return { reasons };
+  const dead = deadWait(key, rec, { stateDir: E.stateDir(), batch: E.batchName(), q: startNew ? null : cur, keys: holdKeys(holds) });
+  if (dead?.send) return { dead: dead.line };
   let batch = cur?.batch;
   if (startNew) {
     const st = startStanding(cur, now);
@@ -827,7 +832,8 @@ function placeOne(key, rec, { started, by, now, mayStart = true, session = false
     batch = started = st.name;
   }
   const a = admitHeld(key, holds, by);
-  return a.held ? { batch, base, held: a.held, outside: a.outside, merge: a.merge, gates: a.gates, free: a.free, runs: a.runs, started: startNew ? started : null, note: epicFinishedNote(rec), sessionRun: !startNew && (sessionRun(cur) || joinFinished) } : { admitFailed: a.why, started: startNew ? started : null };
+  const deadNote = dead?.line ?? null;
+  return a.held ? { batch, base, held: a.held, outside: a.outside, merge: a.merge, gates: a.gates, free: a.free, runs: a.runs, started: startNew ? started : null, note: epicFinishedNote(rec), sessionRun: !startNew && (sessionRun(cur) || joinFinished), deadNote } : { admitFailed: a.why, started: startNew ? started : null, deadNote };
 }
 
 async function intake({ state, query, reg, now }) {
@@ -1035,10 +1041,9 @@ function ruleSettle(key, rule, { state, reg, now, by, lines, hand }) {
 // or start_failed, and `stop` says nothing more may be placed this run.
 async function settle(key, rec, { state, reg, now, by, started, lines, admitted, hand }) {
   const out = (result, extra = {}) => ({ result, started, stop: false, ...extra });
-  const dead = deadWait(key, rec, { state });
-  if (dead?.send) { hand(key, dead.line); return out('handed'); }
-  if (dead) lines.push(`intake: ${dead.line}`);
   const r = placeOne(key, rec, { started, by, now });
+  if (r.dead) { hand(key, r.dead); return out('handed'); }
+  if (r.deadNote) lines.push(`intake: ${r.deadNote}`);
   if (r.unreadable) { lines.push(`intake: admits nothing more: ${r.unreadable}`); return out('retry', { stop: true }); }
   if (r.closed) { lines.push(waitFor(r.cur)); return out('closed', { stop: true }); }
   if (r.elsewhere?.unreadable) { lines.push(`intake: not admitted: ${r.elsewhere.why}; the next intake tries again`); return out('retry'); }
@@ -1150,6 +1155,10 @@ async function joinFeature(key, epic, { by, say = () => {}, freeOnBase = false }
   const holds = holdsFor(t.rec, fq.tickets ?? {}, base, { freeOnBase });
   const reasons = reasonsAgainst(t.rec, holds);
   if (reasons.length) return { why: reasons.join('; ') };
+  // Held behind the spine as well, which queue.mjs adds (--hold-spine).
+  const dead = deadWait(key, t.rec, { stateDir: b.state, batch: b.name, q: fq, keys: [...new Set([...spineHolds(fq, key), ...holdKeys(holds)])] });
+  if (dead?.send) return { why: dead.line };
+  if (dead) say(dead.line);
   // queue.mjs adds the spine and an epic still waiting on its drafted plan (--hold-spine).
   const a = queueCmdIn(batchEnv(b), ['admit', key, '--by', by, '--hold-spine', ...holdArgs(holds)]);
   if (a.status !== 0) return { why: lastLine(a) };
@@ -1368,10 +1377,9 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
       if (o.assigned) assigned.push(key);
       say(o.line);
     }
-    const dead = deadWait(key, rec, { state });
-    if (dead?.send) return refuse(key, dead.line);
-    if (dead) say(dead.line);
     let r = into ? { elsewhere: { route: into, why: `${key} was named for batch ${into}` } } : placeOne(key, rec, { started, by, now, mayStart, session, bySession });
+    if (r.dead) return refuse(key, r.dead);
+    if (r.deadNote) say(r.deadNote);
     if (r.started) { started = r.started; say(`started standing batch ${started}, handed to the supervisor`); }
     // An epic started while this ticket was in triage took it into its feature batch.
     const there = inBatch(key, r.elsewhere?.held, r.elsewhere?.batch);
