@@ -3574,7 +3574,7 @@ function repoMenu(x, role, all, at, now, pick = null) {
   const ok = all.filter(takes);
   const options = [{ value: 'default', label: `This computer's default: ${def ? `#${def.n} ${planText(def)}` : 'none'}`, current: !!cur && !cur.pinned },
     ...ok.map((s) => ({ value: String(s.n), n: s.n, sub: s, label: `Pin to #${s.n} ${planText(s)}`, current: !!cur?.pinned && cur.n === s.n, usage: usageText(s, now) })),
-    { add: true, label: 'Add a subscription…' }];
+    { add: true, value: 'add', label: 'Add a subscription…' }];
   const mark = options.findIndex((o) => o.current);
   const was = cur?.n == null ? null : all.find((s) => s.n === cur.n) ?? null;
   // The pin u writes back: none where no number names it, or desk-env would refuse it now.
@@ -3583,7 +3583,7 @@ function repoMenu(x, role, all, at, now, pick = null) {
   const found = pick == null ? -1 : options.findIndex((o) => o.value === pick);
   const to = pick == null ? at : found < 0 ? null : found;
   return { slug: x.slug, name: x.name, role, options, mark, at: to == null ? null : Math.max(0, Math.min(options.length - 1, to)), now, pin,
-    was: was ? `#${was.n} ${planText(was)}` : cur?.label ?? null, wasSub: pin && was ? was : null, def: def ? `#${def.n} ${planText(def)}` : null,
+    was: was ? `#${was.n} ${planText(was)}` : cur?.label ?? null, wasSub: pin && pin !== 'default' && was ? was : null, def: def ? `#${def.n} ${planText(def)}` : null,
     why: cur?.n == null ? 'has no number here' : 'cannot be chosen now' };
 }
 // A subscription's usage as a menu says it, "5h 12% · 7d 40%": the windows it has a reading of, two at most.
