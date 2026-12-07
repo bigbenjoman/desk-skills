@@ -80,7 +80,7 @@ t('AC1 a wait a session claims is not left to code, as reconcile never types it'
 t('AC1 a wait naming two tickets is not left to code',
   leftOut('T1', { ...ctx, tickets: { ...tickets, T1: { ...tickets.T1, park: { ...tickets.T1.park, clears_when: { kind: UNREADABLE, text: 'once DS-7 and DS-8 land' } } } } }), false);
 t('AC1 a wait on one ticket is not left to code with no ticket pattern', leftOut('T1', { ...ctx, pattern: null }), false);
-t('AC1 a failure with the pass\'s own FAILED line (no requeue held) is not left to code', leftOut('F2'), false);
+t('AC1 a failure with the pass\'s own failed-ticket line (no requeue held) is not left to code', leftOut('F2'), false);
 // Only the park is left to code, never a line the pass prints about its ticket: a settle it was refused is the person's.
 const refusals = deciderItems({ waiting: [
   'H1: reconcile settle-release-landed was refused (queue.mjs: the queue is locked)',
@@ -185,10 +185,12 @@ t('AC4 once per repo, not per batch', page.split('### Settles:').length - 1, 1);
 t('a later slot the same week leaves it out', readFileSync((await run(at('2026-11-30', '17:01'))).page, 'utf8').includes('### Settles:'), false);
 
 // ---- AC5: the session's allowed commands are no wider than at this ticket's start ----
+// The list as the default branch holds it: this ticket adds nothing to it. `gate-yes` came from main
+// (DS-1168), not from this ticket.
 const AT_START = {
-  null: ['Bash(node /b/queue.mjs requeue:*)', 'Bash(node /b/needs-you.mjs move:*)', 'Bash(node /b/queue.mjs clears-when:*)', 'Bash(node /b/queue.mjs render)',
+  null: ['Bash(node /b/queue.mjs requeue:*)', 'Bash(node /b/needs-you.mjs move:*)', 'Bash(node /b/queue.mjs clears-when:*)', 'Bash(node /b/queue.mjs gate-yes:*)', 'Bash(node /b/queue.mjs render)',
     'Bash(desk-jira get:*)', 'Bash(gh pr view:*)', 'Read(//s/**)', 'Grep(//s/**)', 'Glob(//s/**)'],
-  yes: ['Bash(node /b/queue.mjs requeue:*)', 'Bash(node /b/needs-you.mjs move:*)', 'Bash(node /b/queue.mjs clears-when:*)', 'Bash(node /b/queue.mjs render)',
+  yes: ['Bash(node /b/queue.mjs requeue:*)', 'Bash(node /b/needs-you.mjs move:*)', 'Bash(node /b/queue.mjs clears-when:*)', 'Bash(node /b/queue.mjs gate-yes:*)', 'Bash(node /b/queue.mjs render)',
     'Bash(node /b/answer.mjs --taken:*)', 'Bash(node /b/decisions.mjs log --source decider:*)',
     'Bash(desk-jira get:*)', 'Bash(gh pr view:*)', 'Read(//s/**)', 'Grep(//s/**)', 'Glob(//s/**)'],
 };
