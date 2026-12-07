@@ -279,6 +279,7 @@ import {
   deniedQuestion,
   emptyQuestion,
   fixCommitMessage,
+  movedQuestion,
   prBody as codexPrBody,
   prePushFailure,
   prePushQuestion,
@@ -3565,9 +3566,13 @@ function publishCodexPatch(t) {
       return parkAgain(prePushQuestion(t.key, cmd, committed), `its Codex patch is committed, but the pre-push check \`${cmd}\` failed: parked naming it, nothing pushed`);
     }
   }
+  // The checks ran code the patch can change, and a resumed pass skips the scans on a clean tree: only the
+  // commit the scans passed is pushed, by its SHA, and only while the worktree still holds it unchanged.
+  const tip = sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true });
+  if (tip !== committed || dirtyTree(wt)) return parkAgain(movedQuestion(t.key, committed, tip), `its Codex patch's worktree changed after the commit its checks passed (${String(committed).slice(0, 12)}): parked, nothing pushed`);
   const built = `codex_built=${JSON.stringify({ n: rec.n ?? null, plan: rec.plan ?? null, subscription: rec.subscription ?? null })}`;
   if (fixPr) {
-    const push = slotPush(t, fixPr, { noHooks: true });
+    const push = slotPush(t, fixPr, { noHooks: true, sha: committed });
     if (push.wait) {
       report.recovered.push(`${t.key}: its Codex review fix-up is committed, but ${push.wait}: the next pass tries the push again`);
       return true;
@@ -3579,10 +3584,11 @@ function publishCodexPatch(t) {
   }
   const r = pushDraft(t, {
     title: rec.title || null,
-    body: codexPrBody({ key: t.key, rec, final, paths: sh('git', ['-C', wt, 'show', '--name-only', '--format=', 'HEAD'], { tolerant: true }).split('\n').filter(Boolean) }),
+    body: codexPrBody({ key: t.key, rec, final, paths: sh('git', ['-C', wt, 'show', '--name-only', '--format=', committed], { tolerant: true }).split('\n').filter(Boolean) }),
     summary: (n) => `draft PR #${n} opened by the pass from its Codex worker's patch (${codedBy(rec)})`,
     fields: ['tracker_steps=due', 'tracker_by=codex', built],
     noHooks: true,
+    sha: committed,
   });
   if (r.unlisted != null) { report.recovered.push(`${t.key}: its Codex patch is committed, but its PRs could not be listed (${r.unlisted}): the next pass tries again`); return true; }
   if (r.wait) { report.recovered.push(`${t.key}: its Codex patch is committed, but ${r.wait}: the next pass tries the push again`); return true; }
@@ -3606,11 +3612,11 @@ const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
 const CHECK_CUTOFFS = 3;
 // One push of a ticket's branch under the preview-build slot, kept on a push that went (on PR `pr`'s
 // label where it is open) and given back on one that did not: pushDraft's and a Codex fix-up's push.
-// `noHooks` pushes with the repo's hooks off.
+// `noHooks` pushes with the repo's hooks off; `sha` pushes that commit to the branch, not the branch's tip.
 //   -> { slot } pushed (its slot, for keepSlot once the PR is open) | { wait } (a slot, or no answer or a 5xx: try again later) | { why } refused
-function slotPush(t, pr = null, { noHooks = false } = {}) {
+function slotPush(t, pr = null, { noHooks = false, sha = null } = {}) {
   const slot = previewSlot(t, t.branch);
-  const push = slot.wait ? null : shOut('git', ['-C', t.worktree, ...(noHooks ? [...NO_HOOKS, 'push', '--no-verify'] : ['push']), 'origin', t.branch]);
+  const push = slot.wait ? null : shOut('git', ['-C', t.worktree, ...(noHooks ? [...NO_HOOKS, 'push', '--no-verify'] : ['push']), 'origin', sha ? `${sha}:refs/heads/${t.branch}` : t.branch]);
   if (push) { if (push.ok) keepSlot(slot, pr); else freeSlot(slot); }
   if (slot.wait || (!push.ok && (push.unreached || transientPush(push.out)))) {
     return { wait: slot.wait ? `the push ${slot.wait}` : (push.unreached ? `the push got no answer (${lastLine(push.out)})` : 'GitHub still answers 5xx') };
@@ -3631,7 +3637,7 @@ function labelledCreate(create, waiver, key, opened) {
 // caller's own not to, read after the §3 rows; `title` falls back to the branch's last commit subject.
 // -> { pr } | { why } (refused; `pushed` where the branch went and only gh pr create failed) | { wait } (a
 //    slot, or a push with no answer or a 5xx: try again later) | { unlisted } (its PRs could not be listed)
-function pushDraft(t, { title, body, summary, refuse = () => null, fields = [], noHooks = false }) {
+function pushDraft(t, { title, body, summary, refuse = () => null, fields = [], noHooks = false, sha = null }) {
   const wt = t.worktree;
   const rows = pushRowsDenied();
   if (rows.length) return { why: `config §3 ${rows.map((k) => `${k} is "${E.permission(k)}"`).join(' and ')}`, grant: true };
@@ -3643,7 +3649,7 @@ function pushDraft(t, { title, body, summary, refuse = () => null, fields = [], 
   const open = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'all', '--json', 'number', '-q', '.[0].number']);
   if (!open.ok) return { unlisted: lastLine(open.out) };
   if (/^\d+$/.test(open.out)) return { why: `PR #${open.out} already exists from ${t.branch}` };
-  const push = slotPush(t, null, { noHooks });
+  const push = slotPush(t, null, { noHooks, sha });
   if (push.wait || push.why) return push;
   // A key with no ticket (a red-base repair, a slug) opens titled in the repo's conventional form and
   // carrying §4 Ticketless PR label, so a PR-title gate wanting a key or that waiver passes unattended.

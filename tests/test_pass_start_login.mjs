@@ -321,6 +321,7 @@ const reviewCtx = (limited, { onFallback = false, movable = true, fbState = fbIn
   t('DS-1304 AC7 so is a review-feedback try', codexFixUp({ ...built, fix: { kind: 'feedback', pr: 7 } }), true);
   t('DS-1304 a conflict or capture try is not', [codexFixUp({ ...built, fix: { kind: 'conflict', pr: 7 } }), codexFixUp({ ...built, fix: { kind: 'capture', pr: 7 } })].join(' '), 'false false');
   t('DS-1304 nor a finished one, a Fable escalation, or a Claude-built PR\'s', [codexFixUp({ ...built, fix: { kind: 'review', finished: 'x' } }), codexFixUp({ ...built, fix: { kind: 'review', escalate: 'fable' } }), codexFixUp({ fix: { kind: 'review' } })].join(' '), 'false false false');
+  t('DS-1304 nor a clean rebuild, which builds and commits on a branch of its own', codexFixUp({ ...built, fix: { kind: 'review', escalate: 'clean' } }), false);
 }
 
 // DS-1277 AC10: a start on a Claude subscription names it by number and plan too.
