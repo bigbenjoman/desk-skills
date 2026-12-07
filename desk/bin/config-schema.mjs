@@ -947,6 +947,7 @@ export const ROWS = Object.freeze([
   l('local-gate', '4', 'Local gate attestation', 'gate-suite', ['web = pnpm --filter web test', 'python = apps/api: uv run pytest'], dflt(['none'])),
   l('merged-tree-check-cmd', '4', 'Merged-tree check', 'command', ['apps/api: uv run python scripts/check_alembic_heads.py']),
   l('pr-description-checks', '4', 'PR-description checks', 'command', ['node scripts/check-pr-body.mjs']),
+  v('triage-semantic-checker', '4', 'Triage semantic checker', 'command', 'node ~/.claude/desk/bin/triage-checker-claude.mjs', dflt('off')),
   l('env-files', '4', 'Env files', 'text', ['frontend/.env.local', 'portal/.env.local']),
   l('test-signin', '4', 'Test sign-in', 'test-signin', ['dev-user@example.test', 'apps/portal: portal-dev@example.test']),
   l('test-signin-permissions', '4', 'Test sign-in permissions', 'signin-permissions', ['apps/portal/apps/web: HELP_ARTICLES, ADMIN'], dflt(['none'])),
