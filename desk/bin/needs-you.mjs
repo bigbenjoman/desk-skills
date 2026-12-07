@@ -523,6 +523,14 @@ import {
   waitingPrs,
 } from './upload-queue.mjs';
 import {
+  DEAD_ROOTS_ROW,
+  breakOf,
+  buildGraph,
+  deadRootsMode,
+  deadWords,
+  onDisk,
+} from './wait-graph.mjs';
+import {
   execFileSync,
   spawnSync,
 } from 'node:child_process';
@@ -2634,6 +2642,40 @@ function personHoldItems(batches, now = Date.now()) {
   });
 }
 
+// ---- a dead root of the wait graph (wait-graph.mjs), under §3b wait-graph-dead-roots at on ---------------
+// A root that will not clear by itself (post-launch, or its question put off) holding tickets is one item,
+// `dead-root:<ROOT>`, however many batches wait on it: listed in the first batch in `inScope` holding a
+// ticket behind it, and naming the break its dead rule recommends, with the command that frees each ticket
+// there held on it directly. The graph is built over `batches`. done records nothing: the item goes once
+// nothing waits on the root or it is no longer dead.
+const DEAD_ROOT = 'dead-root:';
+function deadRootItems(batches, inScope = batches) {
+  const on = new Map();
+  const isOn = (slug) => { if (!on.has(slug)) on.set(slug, deadRootsMode(repoConfigValue(slug, DEAD_ROOTS_ROW)) === 'on'); return on.get(slug); };
+  const shown = new Map(inScope.filter((b) => !b.error && b.q && isOn(b.slug)).map((b) => [b.stateDir, b]));
+  if (!shown.size) return [];
+  let graph;
+  try { graph = buildGraph(batches.filter((b) => !b.error && b.q).map((b) => onDisk(b.slug, b.batch ?? null, b.stateDir, b.q))); } catch { return []; }
+  return graph.roots.filter((root) => root.dead).flatMap((root) => {
+    const held = [...root.behind].map((id) => graph.nodes.get(id));
+    const first = held.find((n) => shown.has(n.stateDir));
+    if (!first) return [];
+    const r = shown.get(first.stateDir);
+    const rec = (triageOf(r, first.key)?.blockers ?? []).find((x) => x?.key === root.key);
+    const about = `${root.key}${rec?.summary ? ` ("${one(rec.summary)}")` : ''}`;
+    const keys = held.map((n) => n.key);
+    const b = breakOf(root);
+    const direct = held.filter((n) => n.stateDir === r.stateDir && n.waits.includes(root.id)).map((n) => n.t);
+    const cmds = b.verb === 'release' && direct.length ? ` (${direct.map((t) => freeCommand(t, root.key)).join('; ')})` : '';
+    const since = Math.min(...held.map((n) => timeOf(n.t?.park?.since ?? n.t?.added_at) ?? Infinity));
+    return [{ r, dir: r.stateDir, behind: held.length, t: { key: `${DEAD_ROOT}${root.key}` }, item: { kind: 'dead-root', repoLevel: true, deadRoot: root.key,
+      need: `${about} will not clear by itself: it is ${deadWords(root)}, and ${andList(keys)} wait${keys.length === 1 ? 's' : ''} behind it. Recommended break: ${b.text}${cmds}`,
+      blocked: `${andList(keys)}, behind ${root.key}`, recommendation: b.text,
+      actions: [['done', 'once nothing waits on it, or it is no longer post-launch or put off, the next read drops this item; done records nothing'], ['not-now']],
+      since: Number.isFinite(since) ? since : null } }];
+  });
+}
+
 // One item's kind, its one-line need and its actions, the recommended one first with its reason.
 // `reads` (READS) lets a draft's need quote the gaps its review lists; without it none is read.
 // `finds` (READS) lets a stopped or outside-held ticket's merged PR in another repo be looked for on
@@ -3020,7 +3062,7 @@ export function needsCount(r) {
   const own = (r.batches ?? [r]).filter((x) => x.q);
   for (const s of [...signinItems(own, own), ...trustItems(own, own), ...pageItems(own, { home: true })]) place(s, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: not counted.
-  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...personHoldItems(own), ...ticketlessItems(own), ...cloudItems(own), ...proposalItems(own)]) {
+  for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...personHoldItems(own), ...deadRootItems(own), ...ticketlessItems(own), ...cloudItems(own), ...proposalItems(own)]) {
     if (!s.item.waitingOn) place(s, s.dir);
   }
   return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, follows, checking };
@@ -3137,6 +3179,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   }
   for (const s of stalledItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of personHoldItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of deadRootItems(repos, inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir, s.behind);
   for (const s of signinItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of trustItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of pageItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
@@ -3408,7 +3451,7 @@ export const TEXT_ACTIONS = { answer: 'needs', resume: 'needs', reject: 'needs',
 // `by` 'decider' marks an answer the decider took for the person (record answer --by decider): its PR
 // comment, ask-ledger entry and fix say so, and answer.mjs keeps it out of the ticket's Decisions.
 export function record({ word, ticket, action, text = '', by = null, now = Date.now(), repos = loadRepos(now, word), reads = READS }) {
-  if (ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === PERSON_HOLD || ticket === PAGE || ticket === LEASE_TRIAL || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(PROPOSAL)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
+  if (ticket.startsWith(UNSET) || ticket.startsWith(GAP) || ticket.startsWith(STEP) || ticket.startsWith(FOLLOW) || ticket.startsWith(LINK) || ticket.startsWith(UNPROMOTED) || ticket.startsWith(NOPR) || ticket === PLAN_FIRST || ticket.startsWith(PROMOTION) || ticket.startsWith(PROMOTION_OWNER) || ticket.startsWith(PROMOTE) || ticket.startsWith(BASE_RED) || ticket.startsWith(BASE_NO_CI) || ticket.startsWith(OFFLINE_RUNNER) || ticket === TEMPLATES || ticket === ARTIFACTS || ticket === REVIEWER || ticket === STALLED || ticket.startsWith(`${STALLED}:`) || ticket === PERSON_HOLD || ticket.startsWith(DEAD_ROOT) || ticket === PAGE || ticket === LEASE_TRIAL || ticket.startsWith(`${SIGNIN}:`) || ticket.startsWith(`${TRUST}:`) || ticket.startsWith(ASK) || ticket.startsWith(CI_RED) || ticket.startsWith(TICKETLESS) || ticket.startsWith(`${CLOUD_ARCHIVE}:`) || ticket.startsWith(PROPOSAL)) return recordRepoItem({ word, ticket, action, text, now, repos, reads });
   // A ticket is in one batch at most, so the batch named that holds it is the one its answer goes to.
   const { named, scope } = batchesNamed(repos, word);
   const r = scope.find((b) => b.q?.tickets?.[ticket]) ?? named;
@@ -3923,6 +3966,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   }
   if (i.kind === STALLED) return say(true, 'noted: this item goes once a pass runs again; done records nothing.');
   if (i.kind === PERSON_HOLD) return say(true, 'noted: the next pass reads the mode again, and this item goes once it is off; done records nothing.');
+  if (i.kind === 'dead-root') return say(true, `noted: this item goes once nothing waits on ${i.deadRoot}, or it is no longer post-launch or put off; done records nothing.`);
   if (i.kind === 'base-red') return baseRedDone(i, reads ?? READS, say);
   if (i.kind === 'offline-runner') return say(true, 'noted: the merge driver reads the runs again each loop, and this item goes once none waits on that runner; done records nothing.');
   if (i.kind === 'base-no-ci') return say(true, 'noted: the merge driver reads the base again each loop, and this item goes once its head has a run; done records nothing.');

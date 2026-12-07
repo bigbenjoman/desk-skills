@@ -54,7 +54,8 @@ ${GH_ISSUE_EDIT:+| \`gh-issue-edit\` | Edit an issue body | \`ask\` | \`$GH_ISSU
 | Triage concurrency | \`1\` | \`${TRIAGE_K:-TODO}\` |
 | Batches run by | \`supervisor\` | \`${RUN_BY:-supervisor}\` |
 ${WORKER_LOC:+| Worker location | \`local\` | \`$WORKER_LOC\` |
-}${EXPEDITE:+| Expedite label | \`none\` | \`$EXPEDITE\` |}
+}${EXPEDITE:+| Expedite label | \`none\` | \`$EXPEDITE\` |
+}${DEAD_ROOTS:+| Wait graph: dead roots | \`shadow\` | \`$DEAD_ROOTS\` |}
 EOF
 }
 config yes
@@ -525,6 +526,23 @@ rec H-2 A '"unknowns":["which tier?"]'; rec H-3 C
 out=$(admit H-2 H-3); rc=$?
 check "admit: a ticket failing a check is refused to the person with why, exit 11" '[ $rc -eq 11 ] && grep -q "^not admitted H-2: open question(s): which tier?$" <<< "$out" && grep -q "^not admitted H-3: lane C: needs a plan$" <<< "$out"'
 check "admit: a refused ticket is not queued or handed to the digest" '[ "$(qget tickets.H-2)" = undefined ] && [ "$(handed H-2)" = none ]'
+
+# A ticket whose blocker is a dead root of the wait graph (post-launch here) would wait on it for ever.
+DEAD_ROOTS=on config yes '`none`'
+rec DR-1 A '"blockers":[{"key":"LATE-1","category":"new","priority":"Post-launch"}]'
+out=$(admit DR-1); rc=$?
+check "DS-1140 AC2: a ticket whose root is dead is sent back with a desk-waits line naming the root and its break" \
+  '[ $rc -eq 11 ] && grep -q "^not admitted DR-1: desk-waits: DR-1 would wait on LATE-1, which will not clear: it is post-launch (priority Post-launch). Break it first: release the tickets behind it from LATE-1" <<< "$out" && [ "$(qget tickets.DR-1)" = undefined ]'
+DEAD_ROOTS=shadow config yes '`none`'
+rec DR-2 A '"blockers":[{"key":"LATE-2","category":"new","priority":"Post-launch"}]'
+out=$(admit DR-2); rc=$?
+check "DS-1140 at shadow it is admitted as before, and the line says it would have been sent back" \
+  '[ $rc -eq 0 ] && [ "$(qget tickets.DR-2.state)" = parked ] && grep -q "^desk-waits: DR-2 would wait on LATE-2, .*(shadow wait-graph-dead-roots: admitted as before)$" <<< "$out"'
+config yes '`none`'
+rec DR-3 A '"blockers":[{"key":"LATE-3","category":"new","priority":"Post-launch"}]'
+out=$(admit DR-3); rc=$?
+check "DS-1140 negative control: at off nothing reads the wait graph" '[ $rc -eq 0 ] && ! grep -q "desk-waits" <<< "$out"'
+node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"utf8")); delete q.tickets["DR-2"]; delete q.tickets["DR-3"]; f.writeFileSync(p,JSON.stringify(q))' "$DESK_QUEUE"
 
 # Another person's PR for a ticket: an open one refuses it, naming the PR and its author; one only merged
 # reads as done. desk's own PRs, and a merged PR that only mentions it in its body, do not count.

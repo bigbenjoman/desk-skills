@@ -13,6 +13,7 @@
 //   tracker {key}     -> the ticket's Jira status category, or null where it cannot be read
 //   evidence {key}    -> {head, base}: a failed ticket's branch head and the base's head, each null unread
 //   pr-state {pr}     -> { state: OPEN | CLOSED | MERGED, mergedAt }, or null unread
+//   edge-owner {key, blocker} -> the wait graph's { owner, outside } for blocker of held ticket key
 //   settle {rule, shadow, id, key, verb, would, did, question, option, category, ...}
 //                     -> whether the verb was carried out. verb: release | closeout {pr} | set {fields} |
 //                        drop | clear-put-off {putOff, dir} | requeue | raise | close {pr, comment}. At
@@ -35,6 +36,7 @@ import { questionKey } from '../not-now.mjs';
 import { normaliseLine } from '../evidence.mjs';
 import { UNREADABLE } from '../clears-when.mjs';
 import { releaseLanded, closeSuperseded, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, CLOSE_GRANT } from './settle.mjs';
+import { DEAD_ROOTS_ROW } from '../wait-graph.mjs';
 
 export const MASTER_ROW = 'auto-reconcile';
 export const RULES = Object.freeze(['reconcile-done-merged', 'reconcile-person-step', 'reconcile-landed-hold', 'reconcile-typed-clears', 'reconcile-retry']);
@@ -153,6 +155,23 @@ function* noteOnce(s, rule, id, key, line) {
 }
 // Landed holds are released by the settle verb where its row is not off, else by the reconcile rule.
 const landedRule = (s) => ((s.modes[RELEASE_LANDED] ?? 'off') !== 'off' ? RELEASE_LANDED : 'reconcile-landed-hold');
+// Under config §3b wait-graph-dead-roots, a landed blocker whose next move the wait graph gives the person
+// (`edge-owner`) is the person's edge, and the pass never releases the hold on it; one outside every batch
+// that has landed has no move left, so it is desk's. An owner that could not be read keeps the hold. At
+// shadow it is said once and the hold goes on as before. -> whether the hold is kept.
+function* personEdge(t, by, s, rule) {
+  const mode = s.deadRoots ?? 'off';
+  if (mode === 'off') return false;
+  for (const p of by) {
+    const o = yield { type: 'edge-owner', key: t.key, blocker: p };
+    if (o && (o.owner !== 'person' || o.outside)) continue;
+    const line = o ? `${p} is yours to move next in the wait graph, so the pass never releases ${t.key} from it`
+      : `who moves ${p} next could not be read from the wait graph, so ${t.key} is not released from it this pass`;
+    yield* noteOnce(s, rule, `${t.key}|person-edge|${p}|${mode}`, t.key, mode === 'on' ? `hold kept: ${line}` : `(shadow ${DEAD_ROOTS_ROW}) would keep the hold: ${line}`);
+    if (mode === 'on') return true;
+  }
+  return false;
+}
 function* landedHold(t, s, truths) {
   if (!isHeld(t) || stoppedHold(t) || dateHeld(t) || claimed(t)) return false;
   const by = blockersOf(t);
@@ -162,6 +181,7 @@ function* landedHold(t, s, truths) {
   const ask = { question: `${t.key} was held behind ${by.join(', ')}, and ${what}: release it?`, option: 'release it' };
   if (rule !== RELEASE_LANDED) {
     for (const p of by) if (!(yield* hasLanded(t, p, s, truths))) return false;
+    if (yield* personEdge(t, by, s, rule)) return false;
     return yield* settle(s, rule, { id: `${t.key}|${by.join(',')}`, key: t.key, verb: 'release', category: 'engineering',
       would: `would release its hold: ${what}`, did: `hold released: ${what}`, ...ask });
   }
@@ -175,6 +195,7 @@ function* landedHold(t, s, truths) {
   const st = { key: t.key, base: s.base, blockers: [...read, ...by.slice(read.length).map((key) => ({ key, landed: null }))] };
   const pre = releaseLanded.preconditions(st);
   if (!pre.ok) { yield* noteOnce(s, rule, `${t.key}|unmet|${pre.why}`, t.key, `hold kept: ${pre.why}`); return false; }
+  if (yield* personEdge(t, by, s, rule)) return false;
   const ran = ranId(rule, t.key, [...by].sort().join(','));
   // Held again since the release, by a person, when the ticket was written after it: one unchanged since
   // (`was`, its updated_at at the release) is a release whose queue write was lost, so it runs again.

@@ -20,7 +20,8 @@ const snap = (tickets, more = {}) => ({ tickets, triage: {}, modes: modes('off',
   trackerKeys: new Set(), ticketPattern: 'AB-[0-9]+', stepPutOffs: [], prs: [], handle: 'desk-bot', repo: 'o/r', closeGrant: 'yes', ...more });
 
 const READS = { landed: { landed: false, onBase: false, open: [] }, 'merged-pr': { pr: null }, tracker: 'indeterminate', evidence: { head: null, base: null },
-  'pr-state': { state: 'MERGED', mergedAt: at(-1000) }, settle: true, note: undefined, wait: undefined, failed: undefined, ledger: undefined };
+  'pr-state': { state: 'MERGED', mergedAt: at(-1000) }, settle: true, note: undefined, wait: undefined, failed: undefined, ledger: undefined,
+  'edge-owner': { owner: 'desk', outside: false } };
 function run(s, answers = {}) {
   const handlers = Object.fromEntries(Object.keys(READS).map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : READS[type];
@@ -85,6 +86,26 @@ const merged = (key) => ({ key, state: 'done', merged_at: at(-1000) });
     j([1, true, 'would release its hold: AB-2, AB-3 landed on main (undo: queue.mjs hold AB-1 AB-2 AB-3)']));
   t('off: the reconcile rule releases it as before', run(snap(s.tickets, { modes: modes('on') })).settles[0].rule, 'reconcile-landed-hold');
   t('off, with reconcile off too: nothing is read', run(snap(s.tickets, { modes: modes('off') })).actions.length, 1);
+
+  // DS-1140: under wait-graph-dead-roots, who moves each landed blocker next decides whether the pass may release it.
+  const owners = (m) => ({ 'edge-owner': (a) => m[a.blocker] ?? { owner: 'desk', outside: false } });
+  const onRow = { ...s, deadRoots: 'on' };
+  const desk = run(onRow);
+  t('DS-1140 AC3 a desk-owned edge whose preconditions hold is released through the settle step', j(desk.settles.map((a) => [a.key, a.verb, a.rule])), j([['AB-1', 'release', RELEASE_LANDED]]));
+  t('DS-1140 AC3 each blocker\'s owner is read', desk.actions.filter((a) => a.type === 'edge-owner').map((a) => a.blocker).join(','), 'AB-2,AB-3');
+  const ben = run(onRow, owners({ 'AB-3': { owner: 'person', outside: false } }));
+  t('DS-1140 AC4 a person-owned edge is never released', verbs(ben), '[]');
+  t('DS-1140 AC4 and the pass says why, once', j(ben.notes.map((n) => n.line)), j(['hold kept: AB-3 is yours to move next in the wait graph, so the pass never releases AB-1 from it']));
+  t('DS-1140 AC4 nor on the next pass', verbs(run({ ...onRow, ledger: ben.ledger }, owners({ 'AB-3': { owner: 'person', outside: false } }))), '[]');
+  t('DS-1140 AC4 nor under the reconcile rule', verbs(run({ ...onRow, modes: modes('on') }, owners({ 'AB-3': { owner: 'person', outside: false } }))), '[]');
+  t('DS-1140 an owner the graph could not read keeps the hold', verbs(run(onRow, { 'edge-owner': null })), '[]');
+  t('DS-1140 an outside blocker assigned to the person that has landed has no move left: released',
+    verbs(run(onRow, owners({ 'AB-3': { owner: 'person', outside: true } }))), j([['AB-1', 'release']]));
+  const shadowEdge = run({ ...s, deadRoots: 'shadow' }, owners({ 'AB-3': { owner: 'person', outside: false } }));
+  t('DS-1140 shadow: the person\'s edge is released as before, and the pass says it would have kept it',
+    j([verbs(shadowEdge), shadowEdge.notes.map((n) => n.line)]),
+    j([j([['AB-1', 'release']]), ['(shadow wait-graph-dead-roots) would keep the hold: AB-3 is yours to move next in the wait graph, so the pass never releases AB-1 from it']]));
+  t('DS-1140 off: no owner is read', run(s).actions.filter((a) => a.type === 'edge-owner').length, 0);
 }
 
 // ---- close a superseded PR ----

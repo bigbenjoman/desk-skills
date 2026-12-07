@@ -139,6 +139,19 @@ export function buildGraph(batches, { person = null, prWhy = null } = {}) {
       const s = stateOfQ(batches, q);
       return new Set([...ends(keys.map((k) => resolveKey(s, k)), new Set(self == null ? [] : [idOf(s, self)]))].map((id) => nodes.get(id).key));
     },
+    // Who moves next on the node `key` names from the batch at `stateDir`: { owner, outside } (ownerOf).
+    ownerFrom: (stateDir, key) => {
+      const n = nodes.get(resolveKey(stateDir, key));
+      return { owner: ownerOf(n, batches, person, prWhy), outside: !!n.outside };
+    },
+    // The dead roots a chain of waits from `keys` in the batch at `stateDir` ends at, as roots are listed:
+    // a ticket not yet in the batch reads them so before it is admitted. `entries` are its own triage
+    // record's blockers, which name an outside blocker's priority and labels as a held ticket's would.
+    deadFrom: (stateDir, keys, entries = []) => [...ends(keys.map((k) => resolveKey(stateDir, k)))].flatMap((id) => {
+      const n = nodes.get(id);
+      const dead = deadOf(n, batches, (Array.isArray(entries) ? entries : []).filter((e) => e?.key === n.key));
+      return dead ? [{ ...rootOf(n, batches, person, prWhy), dead }] : [];
+    }),
     // Whether following waits from `from` in queue `q`'s batch reaches `key` there.
     reaches: (q, from, key) => {
       if (from === key) return true;
@@ -283,9 +296,9 @@ const nearBatches = (n, batches) => [...new Set([n.b, ...batches.filter((b) => T
 // record's priority or labels, or a held ticket's record of it as a blocker, name post-launch;
 // { why: 'put off', by, at } where its park's question is put off with the inputs it has now, as the
 // pass reads it (pass.mjs putOff).
-function deadOf(n, batches) {
+function deadOf(n, batches, extra = []) {
   const own = nearBatches(n, batches).map((b) => b.triage?.(n.key)).find(Boolean);
-  const entries = blockerEntries(n, batches);
+  const entries = [...blockerEntries(n, batches), ...extra];
   const list = (x) => (Array.isArray(x) ? x : []);
   const labels = [...list(own?.labels), ...entries.flatMap((e) => list(e.labels))].map(String);
   const prio = [own?.priority, ...entries.map((e) => e.priority)].find((p) => p != null);
@@ -299,6 +312,30 @@ function deadOf(n, batches) {
   }
   return null;
 }
+
+// Config §3b "Wait graph: dead roots": off, shadow or on, unset off. At on, needs-you lists each dead root
+// holding tickets once with its break, admit sends back a ticket that would wait on one, and the pass
+// never releases a hold from a blocker whose next move is the person's. At shadow each only says it would.
+export const DEAD_ROOTS_ROW = 'wait-graph-dead-roots';
+export const deadRootsMode = (raw) => { const v = String(raw ?? '').trim().toLowerCase(); return ['off', 'shadow', 'on'].includes(v) ? v : 'off'; };
+
+// The break each dead rule recommends. A post-launch blocker lands after the tickets waiting on it are
+// due, so the wait is the thing to drop; a put-off question is the person's own to take up again.
+export const BREAKS = Object.freeze({
+  'post-launch': { verb: 'release', text: (r) => `release the tickets behind it from ${r.key}, or bring ${r.key} before launch if they truly need it` },
+  'put off': { verb: 'answer', text: (r) => `answer ${r.key}'s put-off question, or release the tickets behind it from ${r.key} if they do not need it` },
+});
+// Why root `r` is dead, in words.
+export const deadWords = (r) => (r.dead?.why === 'post-launch' ? `post-launch (${r.dead.from})`
+  : `put off${r.dead?.by ? ` by ${r.dead.by}` : ''}${r.dead?.at ? ` at ${r.dead.at}` : ''}`);
+// The break root `r`'s dead rule recommends: { verb, text }.
+export const breakOf = (r) => { const b = BREAKS[r.dead?.why] ?? BREAKS['post-launch']; return { verb: b.verb, text: b.text(r) }; };
+
+// The dead roots holding tickets of the batch at `stateDir`, most held first.
+export const deadRoots = (graph, stateDir) => graph.roots.filter((r) => r.dead && [...r.behind].some((id) => graph.nodes.get(id)?.stateDir === stateDir));
+// The pass's lines for them at shadow: what needs-you would list. Nothing at off or on.
+export const deadLines = (graph, stateDir, mode) => (mode !== 'shadow' ? [] : deadRoots(graph, stateDir).map((r) =>
+  `WAIT-GRAPH DEAD ROOT (shadow ${DEAD_ROOTS_ROW}): needs-you would list ${r.key} once, holding ${r.count} ticket(s), ${deadWords(r)}; its break: ${breakOf(r).text}`));
 
 // Every batch of every configured repo read from disk, as buildGraph takes them. `own` ({ repo,
 // stateDir, q }) stands in for the batch read at `own.stateDir`, as a pass holds its queue in memory.
@@ -320,7 +357,7 @@ export function loadBatches({ slugs = E.configuredRepos().map((r) => r.slug), ow
   if (own) out.unshift(onDisk(own.repo, own.batch ?? null, own.stateDir, own.q));
   return { batches: out, unread };
 }
-function onDisk(repo, batch, stateDir, q) {
+export function onDisk(repo, batch, stateDir, q) {
   // Read only, like the rest of the graph: never write a migration into any batch's register, even
   // the pass's own, which a dry run must leave untouched. The entries still come back migrated.
   const reg = readRegister(stateDir, { write: false });

@@ -104,6 +104,7 @@ function put(name, r) {
     // Plan-first work is listed at once unless a world sets its own wait.
     `| Plan-first wait before needs-you (hours) | \`4\` | \`${r.planFirstWait ?? 0}\` |\n` +
     (r.levers ? `| Phase 0 levers | \`none\` | \`${r.levers}\` |\n` : '') +
+    (r.deadRoots ? `| Wait graph: dead roots | \`shadow\` | \`${r.deadRoots}\` |\n` : '') +
     (r.required ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Required checks | ${r.required.map((c) => `\`${c}\``).join(', ')} |\n` : '') +
     (r.holds ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Merge holds | ${r.holds.map((h) => `\`${h}\``).join(', ')} |\n` : '') +
     (r.gateReviewers ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Gate reviewers | \`${r.gateReviewers}\` |\n` : '') +
@@ -5610,6 +5611,27 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   const moved = N.record({ word: 'promoretarget1164', ticket: `promote:acme__promoretarget1164:${SHA}@origin/production`, action: 'go' });
   const keptT = JSON.parse(readFileSync(join(env.HOME, '.desk-autopilot', 'acme__promoretarget1164', 'promotion.json'), 'utf8'));
   t('DS-1164 AC6 a go on the target shown, after a pass moved the item to another target, records and promotes nothing', `${moved.ok} ${(keptT.approvals ?? []).length}`, 'false 0');
+}
+
+// ---- DS-1140 AC1: a dead root of the wait graph holding tickets is one item, with the break its rule recommends
+// Last, so no check above counts its world among every repo's.
+{
+  const heldOn = (by, m, more = {}) => ({ state: 'parked', lane: 'A', held_by: by, park: { question: `held by orchestrator: blocked by ${by} — starts once their PRs merge`, since: minsAgo(m) }, ...more });
+  const world = (deadRoots) => put('deadroot', { port: 4120, beat: 1, supervised: true, deadRoots, tickets: {
+    'DR-1': heldOn('LATE-1', 30, { held_outside: 'LATE-1' }), 'DR-2': heldOn('LATE-1', 20, { held_outside: 'LATE-1' }), 'DR-3': heldOn('DR-1', 10),
+  }, triage: { 'DR-1': { blockers: [{ key: 'LATE-1', category: 'new', priority: 'Post-launch', summary: 'Ship the archive' }] } } });
+  world('on');
+  const dead = N.collect({ word: 'deadroot' }).items.filter((i) => i.kind === 'dead-root');
+  t('DS-1140 AC1 a dead root holding three tickets is one item', dead.map((i) => `${i.t.key} ${i.behind}`).join(), 'dead-root:LATE-1 3');
+  t(`DS-1140 AC1 it names the root, why it is dead and what waits on it (${dead[0]?.need})`,
+    dead[0]?.need.startsWith('LATE-1 ("Ship the archive") will not clear by itself: it is post-launch (priority Post-launch), and DR-1, DR-2 and DR-3 wait behind it.'), true);
+  t('DS-1140 AC1 with the break its rule recommends, and the command that frees each ticket held on it directly',
+    /Recommended break: release the tickets behind it from LATE-1, or bring LATE-1 before launch if they truly need it \(queue\.mjs [^;]*DR-1[^;]*; queue\.mjs [^)]*DR-2/.test(dead[0]?.need ?? ''), true);
+  t('DS-1140 AC1 its contract carries the break as the recommendation', dead[0]?.contract?.recommendation, 'release the tickets behind it from LATE-1, or bring LATE-1 before launch if they truly need it');
+  t('DS-1140 AC1 desk-q counts it once', N.needsCount(loadRepos().find((r) => r.name === 'deadroot')).items.filter((s) => s.item.kind === 'dead-root').length, 1);
+  t('DS-1140 AC1 done records nothing, and says when it goes', N.record({ word: 'deadroot', ticket: 'dead-root:LATE-1', action: 'done' }).ok, true);
+  world('shadow');
+  t('DS-1140 at shadow needs-you lists no dead root', N.collect({ word: 'deadroot' }).items.some((i) => i.kind === 'dead-root'), false);
 }
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');

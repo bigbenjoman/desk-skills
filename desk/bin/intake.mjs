@@ -103,6 +103,7 @@ import { triageCalls, decisionEntry, appendDecisions } from './decisions.mjs';
 import { tryLockFile, unlockFile } from './dir-lock.mjs';
 import { ownRow, ownPerm, rowUnset, readAssignee, ownTicket, ownPlan, unownedLine, askLine } from './own-ticket.mjs';
 import { DRAFTED_NOTE, changesClause, draftedCriteria, fillTicket, noTestableOutcome, numberedCriteria } from './ticket-fill.mjs';
+import { DEAD_ROOTS_ROW, breakOf, buildGraph, deadRootsMode, deadWords, loadBatches } from './wait-graph.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const INTAKE_EVERY_MS = 15 * 60 * 1000;
@@ -189,6 +190,25 @@ export function intakeReasons(r) {
 
 // Blockers not yet done, by key.
 const openBlockers = (r) => (Array.isArray(r.blockers) ? r.blockers : []).filter((b) => b.category !== 'done').map((b) => b.key);
+
+// Under config §3b wait-graph-dead-roots, a ticket whose open blockers end at a dead root of the wait graph
+// would wait on it for ever, so it is sent back with one desk-waits line naming the root and its break.
+// At shadow the line says it would have been, and the ticket is admitted as before. `graph` stands in for
+// every batch read from disk, the one at `state` with its queue. -> { send, line } or null.
+export function deadWait(key, rec, { state, graph = null, mode = deadRootsMode(E.configValue(DEAD_ROOTS_ROW)) } = {}) {
+  const open = openBlockers(rec ?? {});
+  if (mode === 'off' || !open.length) return null;
+  let roots;
+  try {
+    const g = graph ?? buildGraph(loadBatches({ own: { repo: E.repoSlug(), batch: E.batchName(), stateDir: state, q: readQueueAt(E.queueFile()) } }).batches);
+    roots = g.deadFrom(state, open, rec.blockers);
+  } catch (e) { return { send: false, line: `desk-waits: whether ${key} waits on a dead root could not be read (${String(e?.message ?? e).split('\n')[0]}), so it is admitted as before` }; }
+  if (!roots.length) return null;
+  const [r] = roots;
+  const more = roots.length > 1 ? ` (and ${roots.length - 1} more dead root${roots.length === 2 ? '' : 's'}: ${roots.slice(1).map((x) => x.key).join(', ')})` : '';
+  const line = `desk-waits: ${key} would wait on ${r.key}, which will not clear: it is ${deadWords(r)}${more}. Break it first: ${breakOf(r).text}; then /desk-admit ${key} again`;
+  return mode === 'on' ? { send: true, line } : { send: false, line: `${line} (shadow ${DEAD_ROOTS_ROW}: admitted as before)` };
+}
 
 // `gh pr list` on `repo` with `args`, as an array, or null when GitHub cannot be read.
 const ghPrList = (repo, args) => {
@@ -1015,6 +1035,9 @@ function ruleSettle(key, rule, { state, reg, now, by, lines, hand }) {
 // or start_failed, and `stop` says nothing more may be placed this run.
 async function settle(key, rec, { state, reg, now, by, started, lines, admitted, hand }) {
   const out = (result, extra = {}) => ({ result, started, stop: false, ...extra });
+  const dead = deadWait(key, rec, { state });
+  if (dead?.send) { hand(key, dead.line); return out('handed'); }
+  if (dead) lines.push(`intake: ${dead.line}`);
   const r = placeOne(key, rec, { started, by, now });
   if (r.unreadable) { lines.push(`intake: admits nothing more: ${r.unreadable}`); return out('retry', { stop: true }); }
   if (r.closed) { lines.push(waitFor(r.cur)); return out('closed', { stop: true }); }
@@ -1345,6 +1368,9 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
       if (o.assigned) assigned.push(key);
       say(o.line);
     }
+    const dead = deadWait(key, rec, { state });
+    if (dead?.send) return refuse(key, dead.line);
+    if (dead) say(dead.line);
     let r = into ? { elsewhere: { route: into, why: `${key} was named for batch ${into}` } } : placeOne(key, rec, { started, by, now, mayStart, session, bySession });
     if (r.started) { started = r.started; say(`started standing batch ${started}, handed to the supervisor`); }
     // An epic started while this ticket was in triage took it into its feature batch.
