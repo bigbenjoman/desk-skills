@@ -135,6 +135,20 @@ of it, so a step in the batch that triage calls `build` holds the build, not onl
 (`queue.mjs transfer`) into a batch holding that blocker keeps the merge-only gate while Jira reads the
 blocker Done, so the gate lifts only once the blocker's code is on the base.
 
+A blocker in no batch whose code merged into another running batch's base, and not into this one,
+is one the outside rows above would wait on until that base is promoted. With §3b "Auto-unblock" and
+"Unblock: move to the blocker's base" both `on` (`desk-env get auto-unblock`, `unblock-base-move`),
+the pass moves the waiting ticket into that batch (`pass/unblock.mjs`, through `queue.mjs transfer`),
+where its hold lifts once that batch's pass reads the blocker landed. This covers a held ticket
+(`held_outside`) and a built one whose open PR's merge waits on it (`merge_after`). The built one
+moves with `--retarget`: it stays done, its PR is moved onto that base pinned to its recorded head,
+its worktree is kept, and its blockers there hold its merge (`merge_order`, `merge_after`). Only a PR
+desk opened moves; one adopted, on another branch or by another account is left alone, and the
+report says so. A move the transfer refuses (a worktree holding work origin lacks, a hold that
+cannot go) is listed under WAITING ON YOU every pass, with the exact `queue.mjs transfer` command.
+At `shadow` the report lists each move it would make. A ticket's blockers are read from GitHub at
+most once every 30 minutes (`base_move.read`).
+
 A ticket parked for its lane (C, D), its size (L, XL) or its design is planned like any other: its
 blockers go in `held_by` (and `held_outside`) **beside its park**, and the plan reads `HELD (blocked
 by … , and parked: <its park>)`. The park wins and it is **never in `--deps`**, so a release can never
