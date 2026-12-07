@@ -16,11 +16,13 @@ import { HELD_PREFIX, keyPattern } from '../batch-state.mjs';
 import { repoOfPr } from './pr-status.mjs';
 import { blockersFact } from '../desk-q-eta.mjs';
 import { projectOf } from '../link-requests.mjs';
+import { fixesFor } from '../base-format.mjs';
 
 export const RELEASE_LANDED = 'settle-release-landed';
 export const CLOSE_SUPERSEDED = 'settle-close-superseded';
 export const LINK_MIRROR = 'settle-link-mirror';
-export const SETTLE_ROWS = Object.freeze([RELEASE_LANDED, CLOSE_SUPERSEDED, LINK_MIRROR]);
+export const BASE_FORMAT = 'settle-base-format';
+export const SETTLE_ROWS = Object.freeze([RELEASE_LANDED, CLOSE_SUPERSEDED, LINK_MIRROR, BASE_FORMAT]);
 // The §3 row a PR close is asked under.
 export const CLOSE_GRANT = 'pr-close-superseded';
 // The §3 row a mirrored link is made or removed under.
@@ -135,6 +137,35 @@ export const linkMirror = Object.freeze({
 // How often one ticket's description and links are read again, and how many issues one cycle check reads.
 export const MIRROR_EVERY_MS = 15 * 60 * 1000;
 export const MIRROR_WALK_MAX = 30;
+
+// A batch base red only on checks a format or codegen run fixes has those commands run on it, and what
+// they change pushed as a fast-forward (base-format.mjs runBaseFormat), once per red head.
+//   state: { branch, sha (the red head), batchBase (the batch's base, or null), checks (the red record's
+//   [{ name, jobs? }]), fixChecks (parseFixChecks of §4 "Checks a format or codegen run fixes"), commands
+//   ({ format, codegen }: each row's [{ dir, cmd }]), push ({ ok, key, perm }, basePushGrant), fixRunning
+//   (a base fix try's worker is live in the base worktree), ran (what an earlier pass did at this head, or null) }
+const ROW_NAME = { format: '§4 Format', codegen: '§4 Codegen' };
+export const baseFormat = Object.freeze({
+  id: BASE_FORMAT,
+  preconditions(s) {
+    if (!s.batchBase || s.branch !== s.batchBase) return no(`${s.branch} is not a batch's base`);
+    if (s.fixChecks?.errors?.length) return no(`config §4 "Checks a format or codegen run fixes" does not parse: ${s.fixChecks.errors.join(', ')}`);
+    const { fixes, unmapped } = fixesFor(s.checks, s.fixChecks?.checks);
+    if (unmapped.length) return no(`${unmapped.map((n) => `"${n}"`).join(', ')} ${unmapped.length === 1 ? 'is' : 'are'} red, and no format or codegen run fixes ${unmapped.length === 1 ? 'it' : 'them'}`);
+    if (!fixes.length) return no('no red check is named');
+    const unset = fixes.find((f) => !s.commands?.[f]?.length);
+    if (unset) return no(`${ROW_NAME[unset]} is not set, so nothing fixes ${unset === 'format' ? 'the formatting' : 'the generated files'}`);
+    if (!s.push?.ok) return no(`config §3 ${s.push?.key ?? 'batch-base-push'} is "${s.push?.perm ?? 'unset'}", so desk may not push the base`);
+    if (s.fixRunning) return no(`a base fix try is running in ${s.branch}'s worktree`);
+    if (s.ran) return no(`it ran at ${String(s.sha).slice(0, 12)} already (${s.ran.outcome})`);
+    return ok;
+  },
+  act(s) {
+    const { fixes } = fixesFor(s.checks, s.fixChecks.checks);
+    return { verb: 'base-format', fixes, items: fixes.flatMap((fix) => s.commands[fix].map((c) => ({ fix, ...c }))) };
+  },
+  undo: (s, commit) => `git revert --no-edit ${commit}, then git push origin HEAD:refs/heads/${s.branch}`,
+});
 
 // The ticket of `tickets` whose PR `p` (in `repo`, §0 GitHub repo) is, by its head branch or a PR it
 // recorded, never by a title that names a key (another ticket's PR may); null where none is, or more than
