@@ -39,7 +39,6 @@
 //   mainFirst    config §3b "Feature main first" as read: off, shadow or on;  mainFirstBad  the row
 //                said as unreadable, or null
 //   repeats      the files the base's sync conflicted on at REPEAT_HEADS base heads within REPEAT_WINDOW_MS
-//                (conflict-record.mjs repeatBaseConflicts)
 //                (conflict-record.mjs repeatBaseConflicts), [] at off
 //   dry          a dry run
 //   now          the time, in ms

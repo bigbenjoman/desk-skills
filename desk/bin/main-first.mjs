@@ -2,6 +2,7 @@
 // changing. plan-batch.mjs sends a ticket that would from such a batch to the standing batch
 // (mainFirstWhy); the pass names a file its base sync keeps conflicting on (conflict-record.mjs
 // repeatBaseConflicts) and holds spawns on a base past its lag (pass/batch-base.mjs).
+import { stepLabel } from './batch-state.mjs';
 import { isSweep } from './spawn-order.mjs';
 
 export const MAIN_FIRST_ROW = 'Feature main first';
@@ -27,7 +28,7 @@ export function mainFirstMode(raw) {
 // has; that counts only for a file an open standing-batch ticket also lists.
 export function mainFirstWhy(rec, paths, { sweepAt, labels, onDefault, standing }) {
   if (isSweep(rec, sweepAt)) return 'it is a sweep (config §3b "Sweep: files in scope")';
-  const label = (Array.isArray(rec?.labels) ? rec.labels : []).map((l) => String(l).trim().toLowerCase()).find((l) => labels.includes(l));
+  const label = stepLabel(rec?.labels, labels);
   if (label) return `it is labelled ${label} (config §4 Refactor labels)`;
   if (!onDefault) return null;
   const added = paths.filter((p) => !onDefault.has(p));
