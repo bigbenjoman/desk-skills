@@ -1,11 +1,11 @@
-// suite: desk-q Usage view pins a repo (enter or a click opens its dropdown, 1-N or ↑↓ enter save, esc, u)
+// suite: desk-q Usage view pins a repo's coding and reviewer (enter, c or r or a click opens a menu, 1-N or ↑↓ enter save, esc, u)
 // layer: L2
-// desk-q's view 6 changing a repo's Subscription row from its dropdown, under a throwaway HOME, DESK_HOME,
+// desk-q's view 6 changing a repo's coding or reviews pin from its menu, under a throwaway HOME, DESK_HOME,
 // DESK_CONFIG_ROOT, DESK_LOCK_DIR, DESK_USAGE_DIR and subscriptions file, with fake claude and codex
 // binaries the account check calls. A pick runs desk-env's subscription set for real, writing the fixture
-// repo's pin to the subscriptions file's Repos table. Drawn at 126 columns (the subscriptions' table in full) under NO_COLOR. One check or more per DS-625 acceptance criterion
-// that a key, a click or a save drives.
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+// repo's pin to the subscriptions file's Repos table. Drawn at 126 columns under NO_COLOR. One check or more
+// per DS-1282 acceptance criterion that a key, a click or a save drives.
+import { chmodSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
@@ -18,7 +18,9 @@ const T = scratch('desk-q-usage-pin-');
 const H = join(T, 'home');
 mkdirSync(join(T, 'bin'));
 writeFileSync(join(T, 'bin', 'launchctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-writeFileSync(join(T, 'bin', 'claude'), '#!/bin/sh\necho \'{"loggedIn": true}\'\n', { mode: 0o755 });
+// A Claude folder named in $T/signedout answers as signed out.
+const claudeBin = (out, slow = false) => writeFileSync(join(T, 'bin', 'claude'), `#!/bin/sh\n${slow ? 'sleep 1\n' : ''}case "$CLAUDE_CONFIG_DIR" in ${out ? `*${out}*) echo '{"loggedIn": false}';; ` : ''}*) echo '{"loggedIn": true}';; esac\n`, { mode: 0o755 });
+claudeBin(null);
 writeFileSync(join(T, 'bin', 'codex'), '#!/bin/sh\necho "Logged in"\n', { mode: 0o755 });
 const env = { HOME: H, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
   DESK_LOCK_DIR: join(T, 'locks'), DESK_USAGE_DIR: join(T, 'usage'), DESK_SUBSCRIPTIONS: join(T, 'subscriptions.md'), DESK_PLATFORM: 'darwin',
@@ -35,6 +37,17 @@ const account = (path, email, plan) => writeFileSync(path, JSON.stringify({ oaut
 account(join(PERSONAL, '.claude.json'), 'me@example.test', 'Ultra');
 account(join(WORK, '.claude.json'), 'work@example.test', 'Max 5x');
 account(join(SPARE, '.claude.json'), 'spare@example.test', 'Pro');
+// A login's probe log holding one reading a minute before FIXED, its windows resetting in 2 and 50 hours.
+const FIXED = new Date(2026, 9, 24, 9, 0).getTime();
+const reading = (key, five, seven) => {
+  const path = join(env.DESK_USAGE_DIR, `probe.${key}.log`);
+  writeFileSync(path, `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: {
+    five_hour: { utilization: five, resetsAt: FIXED / 1000 + 7200 }, seven_day: { utilization: seven, resetsAt: FIXED / 1000 + 180000 } } } })}\n`);
+  utimesSync(path, (FIXED - 60000) / 1000, (FIXED - 60000) / 1000);
+};
+reading('personal', 0.31, 0.61);
+reading('work', 0.58, 0.72);
+// #1 personal (the coding default), #2 work, #3 spare, #4 codexmain (the reviews default: Codex).
 writeFileSync(env.DESK_SUBSCRIPTIONS, '| Tool | Name | Folder | Account | Rule |\n|---|---|---|---|---|\n'
   + '| `claude` | `personal` | `~/.claude-logins/personal` | `me@example.test` | `default` |\n| `claude` | `work` | `~/.claude-logins/work` | `work@example.test` | `unused` |\n'
   + '| `claude` | `spare` | `~/.claude-logins/spare` | `spare@example.test` | `unused` |\n| `codex` | `codexmain` | `~/.codex` | `-` | `default` |\n');
@@ -43,22 +56,22 @@ writeFileSync(env.DESK_SUBSCRIPTIONS, '| Tool | Name | Folder | Account | Rule |
 const CONFIG = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__forewatt', 'config.md');
 mkdirSync(dirname(CONFIG), { recursive: true });
 writeFileSync(CONFIG, '## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Preferred dev-server port | `3000` | `3100` |\n');
-// The pin is kept in the subscriptions file's Repos table: forewatt's coding cell, `-` read as default.
+// The pins are kept in the subscriptions file's Repos table: forewatt's coding and reviews cells, `-` read as default.
 const configText = () => readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
-const subRow = () => { const c = (/^\| `acme__forewatt` \| `([^`]+)` \|/m.exec(configText()) ?? [])[1] ?? null; return c === '-' ? 'default' : c; };
+const pins = () => { const m = /^\| `acme__forewatt` \| `([^`]+)` \| `([^`]+)` \|/m.exec(configText()); return m ? [m[1], m[2]].map((c) => (c === '-' ? 'default' : c)) : ['default', 'default']; };
+const pinText = () => pins().join(' | ');
 
 const Q = await import(join(BIN, 'desk-q.mjs'));
 const { PassThrough } = await import('node:stream');
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 const DOWN = '\x1b[B', ESC = '\x1b';
-const FIXED = new Date(2026, 9, 24, 9, 0).getTime();
 // desk-env's subscription command run for real, each call counted, so a check can say nothing was written.
-const { execFile } = await import('node:child_process');
+const { execFile, execFileSync } = await import('node:child_process');
 let writes = 0;
 const subscriptionWith = (args, done) => {
   writes++;
-  execFile(process.execPath, [join(BIN, 'desk-env.mjs'), 'subscription', ...args], (e, out, err) => done({ code: e ? (e.code ?? 1) : 0, out, err }));
+  execFile(process.execPath, [join(BIN, 'desk-env-cli.mjs'), 'subscription', ...args], (e, out, err) => done({ code: e ? (e.code ?? 1) : 0, out, err }));
 };
 
 function open() {
@@ -75,163 +88,170 @@ function open() {
 }
 // A repo row's name is 2 columns in; a subscription row's 5, after its number.
 const rowOf = (f, name) => f.find((l) => l.slice(2).startsWith(`${name} `) || (/^. [ \d]{3}/.test(l) && l.slice(5).startsWith(`${name} `))) ?? null;
-const setOf = (f) => rowOf(f, 'forewatt')?.slice(46, 59).trimEnd() ?? null;
-// A subscription row's CODING cell.
-const useOf = (f, name) => rowOf(f, name)?.slice(59, 69).trimEnd() ?? null;
+// forewatt's CODES ON and REVIEWED BY cells, and what follows READY.
+const codesOf = (f) => rowOf(f, 'forewatt')?.slice(18, 47).trimEnd() ?? null;
+const reviewsOf = (f) => rowOf(f, 'forewatt')?.slice(47, 76).trimEnd() ?? null;
+const endOf = (f) => rowOf(f, 'forewatt')?.slice(76).trim().replace(/^\d+\s+\d+\s*/, '') ?? null;
+// The open menu's option lines, without its box.
+const menuOf = (f) => { const a = f.findIndex((l) => l.includes('┌──')); return a < 0 ? [] : f.slice(a + 1, f.findIndex((l, i) => i > a && l.includes('└──'))).map((l) => l.replace(/^\s*│ ?/, '').replace(/\s*│\s*$/, '')); };
 const isOpen = (f) => f.some((l) => l.includes('┌──'));
 const saved = (f) => !f.includes('Saving…') && f.some((l) => l.startsWith('✓') || l.startsWith('Not saved:'));
 const message = (f) => { const i = f.findIndex((l) => l.startsWith('✓')); return i < 0 ? null : [f[i], f[i + 1]]; };
-// view 6, with forewatt selected
-async function usage() {
+const CHECKING = 'Checking which subscriptions are signed in…';
+// view 6, with forewatt selected. A menu offers no login the account check has not answered for, so unless
+// `settle` is false a menu is opened and closed first, once the check has answered.
+async function usage(settle = true) {
   const u = open();
   await sleep(20);
   await u.press('6');
   await u.until((x) => x.some((l) => l.startsWith('  Read at') || l.startsWith('  No login')));
-  for (let i = 0; i < 8 && !u.frame().find((l) => l.startsWith('›'))?.slice(2).startsWith('forewatt '); i++) await u.press(DOWN);
+  for (let i = 0; i < 12 && !u.frame().find((l) => l.startsWith('›'))?.slice(2).startsWith('forewatt '); i++) await u.press(DOWN);
+  if (settle) {
+    await u.press('c');
+    await u.until((x) => isOpen(x) && !x.some((l) => l.includes(CHECKING)));
+    await u.press(ESC);
+  }
   return u;
 }
 
-// ---- AC4, AC5, AC14: 4 pins forewatt to spare, option 4
+// ---- AC1: the repo table, a blank line under the subscriptions
 let S = await usage();
 let f = S.frame();
-t('forewatt starts on the default', `${setOf(f)} | ${useOf(f, 'spare@example.test')}`, '○ default | ○');
+const head = f.findIndex((l) => /^ {2}REPO +CODES ON +REVIEWED BY +WORKERS +READY$/.test(l));
+t('AC1 a repo table headed REPO, CODES ON, REVIEWED BY, WORKERS and READY', head >= 0, true);
+t('AC1 a blank line separates it from the subscriptions', f[head - 1], '');
+t('AC1 forewatt follows the default for coding', codesOf(f), 'default · #1 Claude Ultra ▾');
+t('AC1 and for reviews, Codex', reviewsOf(f), 'default · #4 Codex ▾');
+t('AC1 the old SET and RUNS ON columns are gone', f.some((l) => /RUNS ON|\bSET\b/.test(l)), false);
+
+// ---- AC2: its CODES ON menu
 await S.press('\r');
-t('enter opens its dropdown', isOpen(S.frame()), true);
+f = S.frame();
+t('enter opens its CODES ON menu', isOpen(f), true);
+t('AC2 the menu names the role and the repo', f.some((l) => l.includes('CODES ON for forewatt')), true);
+t('AC2 it lists the default first, a pin to each signed-in subscription with its usage, then Add', menuOf(f).slice(1).map((l) => l.replace(/\s+/g, ' ').trim()).join(' | '),
+  "1 This computer's default: #1 Claude Ultra ✓ | 2 Pin to #1 Claude Ultra 5h 31% · 7d 61% | 3 Pin to #2 Claude Max 5x 5h 58% · 7d 72% | 4 Pin to #3 Claude Pro no data | 5 Add a subscription…");
+t('AC2 the repo\'s cell shows the menu open, ▴', codesOf(f), 'default · #1 Claude Ultra ▴');
+
+// ---- AC3: 4 pins forewatt's coding to #3
 await S.press('4');
 f = await S.until(saved);
-t('AC4 4: forewatt\'s coding is pinned to the spare login', subRow(), 'claude spare');
-t('AC4 the dropdown closes', isOpen(f), false);
-t('AC4 its SET reads ● pinned, and spare\'s CODING goes up by one', `${setOf(f)} | ${useOf(f, 'spare@example.test')}`, '● pinned | ● 1 repo');
-t('AC5 the message lines', message(f)?.join('\n'),
-  '✓ forewatt is pinned to spare@example.test. Its next worker starts there. u undoes.\n  Saved in subscriptions.md. Pick Default to unpin.');
-t('AC14 a repo row selected after a save: the keys offer u', f.at(-1), '↑↓ select · ←→ or 1–7 view · enter change subscription · a add · u undo · : command · q quit');
+t('AC3 4: forewatt\'s coding is pinned to #3, its reviews unchanged', pinText(), 'claude spare | default');
+t('AC3 the menu closes and the cell reads pinned', `${isOpen(f)} | ${codesOf(f)}`, 'false | pinned · #3 Claude Pro ▾');
+t('AC3 the message says when new workers start and that running ones stay', message(f)?.join('\n'),
+  '✓ forewatt is pinned to #3 Claude Pro. u undoes.\n  New workers start there from its next pass; its running workers stay where they are.');
+t('AC3 a repo row selected after a save: the keys offer u', f.at(-1)?.trimEnd(), '↑↓ select · ←→ or 1–7 view · enter or c change coding · r change reviewer · a add · u undo · : command · q quit');
 
-// ---- AC10: u puts it back on the default
+// ---- u puts it back on the default
 await S.press('u');
 f = await S.until((x) => !x.includes('Saving…') && x.some((l) => l.includes('again.')));
-t('AC10 u: forewatt\'s row is default again', subRow(), 'default');
-t('AC10 its SET reads ○ default', setOf(f), '○ default');
-t('AC10 the message says so', f.includes('forewatt follows the default again.'), true);
+t('u: forewatt follows the default again', `${pinText()} | ${codesOf(f)}`, 'default | default | default · #1 Claude Ultra ▾');
+t('u says so', f.includes('forewatt follows the default again.'), true);
 
-// ---- AC6: ↓ to spare and enter, as AC4
-await S.press('\r', DOWN, DOWN, DOWN);
-t('AC6 ↓ moves the choice down the options', S.frame().some((l) => /│ › spare@example\.test/.test(l)), true);
+// ---- AC4: r opens REVIEWED BY, ↓ enter pins the reviewer
+await S.press('r');
+f = S.frame();
+t('AC4 r opens its REVIEWED BY menu, whose first option is the default', `${f.some((l) => l.includes('REVIEWED BY for forewatt'))} | ${menuOf(f)[1]?.replace(/\s+/g, ' ').trim()}`,
+  "true | 1 This computer's default: #4 Codex ✓");
+t('AC4 the reviewer can be Codex: it is offered', menuOf(f).some((l) => /Pin to #4 Codex/.test(l)), true);
+await S.press(DOWN, DOWN, DOWN);
+t('AC4 ↓ moves the choice down the options', menuOf(f).length > 0 && S.frame().some((l) => /│ › Pin to #3 Claude Pro/.test(l)), true);
 await S.press('\r');
 f = await S.until(saved);
-t('AC6 enter: forewatt\'s coding is pinned to the spare login', subRow(), 'claude spare');
-t('AC6 the dropdown closes and its SET reads ● pinned', `${isOpen(f)} | ${setOf(f)}`, 'false | ● pinned');
+t('AC4 enter: forewatt\'s reviewer is pinned to #3, its coding unchanged', pinText(), 'default | claude spare');
+t('AC4 the cell reads pinned', reviewsOf(f), 'pinned · #3 Claude Pro ▾');
+t('AC4 the message', message(f)?.join('\n'),
+  '✓ forewatt\'s reviewer is pinned to #3 Claude Pro. u undoes.\n  New reviews start there from its next pass; reviews already running stay where they are.');
 
-// ---- AC9: 1 puts a pinned repo back on the default
-await S.press('\r');
-t('AC3 the ✓ is on spare, not on Default', `${S.frame().some((l) => /│ 1 +Default +→/.test(l))} | ${S.frame().some((l) => /│ 4 +spare@example\.test ✓/.test(l))}`, 'true | true');
+// ---- AC5: the coder and the reviewer one subscription: "same reviewer"
+t('AC5 a coder that is not the reviewer has no same reviewer', endOf(f), '');
+await S.press('c', '4');
+f = await S.until((x) => !x.includes('Saving…') && x.some((l) => l.startsWith('✓ forewatt is pinned')));
+t('AC5 coding and reviews both on #3: the row ends same reviewer', `${pinText()} | ${endOf(f)}`, 'claude spare | claude spare | same reviewer');
+
+// ---- 1 puts a pinned role back on the default
+await S.press('c');
+t('the ✓ is on #3, not on the default', `${S.frame().some((l) => /│ 1 +This computer's default: #1 Claude Ultra *│/.test(l))} | ${S.frame().some((l) => /│ 4 +Pin to #3 Claude Pro ✓/.test(l))}`, 'true | true');
 await S.press('1');
 f = await S.until((x) => !x.includes('Saving…') && x.some((l) => l.startsWith('✓ forewatt follows')));
-t('AC9 1: forewatt\'s coding follows the default', subRow(), 'default');
-t('AC9 its SET reads ○ default', setOf(f), '○ default');
-t('AC9 the message lines', message(f)?.join('\n'), '✓ forewatt follows the default, me@example.test. u undoes.\n  Saved in subscriptions.md.');
+t('1: forewatt\'s coding follows the default', pinText(), 'default | claude spare');
+t('its message', message(f)?.join('\n'),
+  '✓ forewatt follows the default, #1 Claude Ultra. u undoes.\n  New workers start there from its next pass; its running workers stay where they are.');
+t('and the row no longer ends same reviewer', endOf(f), '');
 
-// ---- AC7: esc closes, the config unchanged
+// ---- esc closes, the config unchanged
 let before = configText(), wrote = writes;
-await S.press('\r');
+await S.press('r');
 await S.press(ESC);
 f = S.frame();
-t('AC7 esc closes the dropdown', isOpen(f), false);
-t('AC7 and forewatt\'s config is unchanged', `${configText() === before} | ${writes - wrote} writes`, 'true | 0 writes');
+t('esc closes the menu', isOpen(f), false);
+t('and forewatt\'s config is unchanged', `${configText() === before} | ${writes - wrote} writes`, 'true | 0 writes');
 
-// ---- AC11: picking the ✓ option closes it and writes nothing
-await S.press('\r', '1');
+// ---- the ✓ option closes it and writes nothing
+await S.press('c', '1');
 await sleep(300);
 f = S.frame();
-t('AC11 1 on the ✓ Default closes the dropdown', isOpen(f), false);
-t('AC11 and forewatt\'s config is unchanged, nothing written', `${configText() === before} | ${writes - wrote} writes`, 'true | 0 writes');
-t('AC11 with nothing saved', f.includes('Saving…') || saved(f), false);
+t('1 on the ✓ default closes the menu', isOpen(f), false);
+t('and nothing is written', `${configText() === before} | ${writes - wrote} writes | ${f.includes('Saving…') || saved(f)}`, 'true | 0 writes | false');
 
-// ---- AC8: a click on forewatt's RUNS ON cell opens its dropdown
+// ---- a click on a role's cell opens its menu
 const y = f.indexOf(rowOf(f, 'forewatt')) + 1;
 await S.press(`\x1b[<0;${2 + 16 + 3};${y}M`);
 f = S.frame();
-t('AC8 a click on its RUNS ON cell opens the dropdown under it', `${isOpen(f)} | ${f[y].includes('┌──')}`, 'true | true');
+t('a click on the CODES ON cell opens its menu under the row', `${f.some((l) => l.includes('CODES ON for forewatt'))} | ${f[y].includes('┌──')}`, 'true | true');
+await S.press(ESC);
+await S.press(`\x1b[<0;${2 + 16 + 29 + 3};${y}M`);
+t('a click on the REVIEWED BY cell opens its menu', S.frame().some((l) => l.includes('REVIEWED BY for forewatt')), true);
 
-// ---- AC12: a config that cannot be written: Not saved, the row unchanged
+// ---- a config that cannot be written: Not saved, the row unchanged
 // The file and its folder read-only, so neither a write in place nor a rename over it can land.
 chmodSync(env.DESK_SUBSCRIPTIONS, 0o444);
 chmodSync(dirname(env.DESK_SUBSCRIPTIONS), 0o555);
-await S.press('4');
+await S.press('3');
 f = await S.until(saved);
 chmodSync(dirname(env.DESK_SUBSCRIPTIONS), 0o755);
 chmodSync(env.DESK_SUBSCRIPTIONS, 0o644);
 // The backup copied from the read-only file took its mode; the next save copies over it.
 if (existsSync(`${env.DESK_SUBSCRIPTIONS}.bak`)) chmodSync(`${env.DESK_SUBSCRIPTIONS}.bak`, 0o644);
-t('AC12 the message begins Not saved: with the reason', /^Not saved: \S/.test(f.find((l) => l.startsWith('Not saved:')) ?? ''), true);
-t('AC12 forewatt\'s row is unchanged', `${subRow()} | ${setOf(f)}`, 'default | ○ default');
+t('the message begins Not saved: with the reason', /^Not saved: \S/.test(f.find((l) => l.startsWith('Not saved:')) ?? ''), true);
+t('and the row is unchanged', `${pinText()} | ${reviewsOf(f)}`, 'default | claude spare | pinned · #3 Claude Pro ▾');
 
 // ---- a click beside the box, on an option's line, closes it and picks nothing
-await S.press('\r');
+await S.press('c');
 f = S.frame();
-const line4 = f.findIndex((l) => /│ 4 +spare@example\.test/.test(l)) + 1;
+const line3 = f.findIndex((l) => /│ 3 +Pin to #2/.test(l)) + 1;
 wrote = writes;
-await S.press(`\x1b[<0;1;${line4}M`);
+await S.press(`\x1b[<0;1;${line3}M`);
 await sleep(300);
-t('a click left of the box closes the dropdown and writes nothing', `${isOpen(S.frame())} | ${writes - wrote} writes | ${subRow()}`, 'false | 0 writes | default');
-S.done();
+t('a click left of the box closes the menu and writes nothing', `${isOpen(S.frame())} | ${writes - wrote} writes | ${pinText()}`, 'false | 0 writes | default | claude spare');
 
-// ---- a pin to an email no login here has: the pick says there is no undo, and u has nothing to undo
-writeFileSync(env.DESK_SUBSCRIPTIONS, configText().replace(/^\| `acme__forewatt` \|.*$/m, '| `acme__forewatt` | `gone@example.test` | `-` |'));
-t('forewatt is pinned to an email with no login here', subRow(), 'gone@example.test');
-S = await usage();
-await S.press('\r', '1');
-f = await S.until(saved);
-t('picking Default from it says there is no undo', message(f)?.[0], '✓ forewatt follows the default, me@example.test. No undo: gone@example.test isn\'t signed in here.');
-await S.press('u');
-t('and u has nothing to undo', S.frame().includes('Nothing to undo.'), true);
-S.done();
-
-// ---- a pick of an off subscription: Not saved, saying it is off, the row unchanged
-writeFileSync(env.DESK_SUBSCRIPTIONS, readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8').replace('| `~/.claude-logins/spare` | `spare@example.test` | `unused` |', '| `~/.claude-logins/spare` | `spare@example.test` | `off` |'));
-before = configText();
-S = await usage();
-await S.press('\r', '4');
-f = await S.until(saved);
-// The footer is cut to the screen's width; desk-env's whole message is checked in test_repo_subscription.
-t('picking an off subscription is not saved, saying it is off', f.find((l) => l.startsWith('Not saved:'))?.startsWith('Not saved: spare@example.test is off (claude spare), so desk starts no new work on it'), true);
-t('and forewatt\'s row is unchanged', `${configText() === before} | ${subRow()} | ${setOf(f)}`, 'true | default | ○ default');
-S.done();
-
-// ---- DS-1274: a repo pinned to an OpenCode Go subscription: no Claude option is its ✓, and u puts the
-// Go pin back by its number. Its account is a Claude login's email, which must not read as that login.
-writeFileSync(env.DESK_SUBSCRIPTIONS, readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8').replace('`spare@example.test` | `off` |', '`spare@example.test` | `unused` |')
-  .replace('| `codex` | `codexmain` | `~/.codex` | `-` | `default` |\n', `$&| \`opencode-go\` | \`plus\` | \`${join(T, 'plus.key')}\` | \`-\` | \`unused\` |\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| \`plus\` | \`spare@example.test\` | \`Go Plus\` | \`opencode-go/kimi-k3.1-pro\` |\n\n`));
-writeFileSync(join(T, 'plus.key'), 'k-plus\n', { mode: 0o600 });
-const goN = JSON.parse((await import('node:child_process')).execFileSync(process.execPath, [join(BIN, 'desk-env.mjs'), 'subscription', 'list', '--json'], { encoding: 'utf8' }))
-  .subscriptions.find((x) => x.kind === 'opencode-go')?.n;
-(await import('node:child_process')).execFileSync(process.execPath, [join(BIN, 'desk-env.mjs'), 'subscription', 'set', 'acme__forewatt', 'coding', String(goN)]);
-t('DS-1274 forewatt\'s coding is pinned to the Go subscription', subRow(), 'opencode-go plus');
-S = await usage();
-await S.press('\r');
+// ---- Add a subscription… starts the add
+await S.press('c', '5');
 f = S.frame();
-t('DS-1274 its dropdown marks no option ✓, Default or a Claude login', f.filter((l) => l.startsWith(' '.repeat(18) + '│') && l.includes('✓')).length, 0);
-await S.press('4');
-f = await S.until(saved);
-t('DS-1274 picking spare pins it there, saying u undoes', `${subRow()} | ${message(f)?.[0]}`, 'claude spare | ✓ forewatt is pinned to spare@example.test. Its next worker starts there. u undoes.');
-await S.press('u');
-f = await S.until((x) => !x.includes('Saving…') && x.some((l) => l.includes('again.')));
-t('DS-1274 u puts the Go pin back, by its number', `${subRow()} | ${f.includes(`forewatt is pinned to #${goN} plus again.`)}`, 'opencode-go plus | true');
+t('Add a subscription… closes the menu and asks which kind', `${isOpen(f)} | ${f.some((l) => l.includes('Which kind?'))}`, 'false | true');
+await S.press(ESC);
 S.done();
 
-// ---- DS-1274: a Codex coding pin: no Claude option ✓, and, since desk codes on Codex (DS-1304 AC6),
-// u puts it back by its number.
-writeFileSync(env.DESK_SUBSCRIPTIONS, configText().replace(/^\| `acme__forewatt` \|.*$/m, '| `acme__forewatt` | `codex codexmain` | `-` |'));
-t('DS-1274 forewatt\'s coding is pinned to Codex', subRow(), 'codex codexmain');
+// ---- AC6: a signed-out subscription is not offered
+claudeBin('spare');
 S = await usage();
-await S.press('\r');
-t('DS-1274 its dropdown marks no option ✓', S.frame().filter((l) => l.startsWith(' '.repeat(18) + '│') && l.includes('✓')).length, 0);
-await S.press('4');
-f = await S.until(saved);
-t('DS-1304 AC6 picking spare says u undoes', `${subRow()} | ${(message(f)?.join(' ') ?? '').includes('u undoes.')}`, 'claude spare | true');
-await S.press('u');
-f = await S.until((x) => !x.includes('Saving…') && x.some((l) => l.includes('again.')));
-t('DS-1304 AC6 u puts the Codex pin back, by its number', `${subRow()} | ${/forewatt is pinned to #\d+ codexmain again\./.test(f.join(' '))}`, 'codex codexmain | true');
+await S.press('c');
+f = S.frame();
+t('AC6 a signed-out subscription is not offered in a menu', `${menuOf(f).some((l) => /#3/.test(l))} | ${menuOf(f).some((l) => /Pin to #2/.test(l))}`, 'false | true');
+await S.press(ESC, 'r');
+t('AC6 nor in the reviewer menu', menuOf(S.frame()).some((l) => /#3/.test(l)), false);
 S.done();
+
+// ---- until the account check answers, no login is offered, and the menu says so
+claudeBin('spare', true);
+S = await usage(false);
+await S.press('c');
+f = S.frame();
+t('AC6 before the check answers: no pin is offered and the footer says it is checking', `${menuOf(f).some((l) => /Pin to/.test(l))} | ${f.some((l) => l.includes(CHECKING))}`, 'false | true');
+f = await S.until((x) => menuOf(x).some((l) => /Pin to #2/.test(l)));
+t('AC6 once it has: the signed-in logins are offered, the signed-out one not, and the footer is clear', `${menuOf(f).some((l) => /Pin to #2/.test(l))} | ${menuOf(f).some((l) => /#3/.test(l))} | ${f.some((l) => l.includes(CHECKING))}`, 'true | false | false');
+S.done();
+claudeBin(null);
 
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} FAILED` : 'all desk-q Usage pin checks passed');

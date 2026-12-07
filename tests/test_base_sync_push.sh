@@ -289,7 +289,7 @@ baseline(){
   git -C "$C/seed" add tc.sh errors.txt; git -C "$C/seed" commit -q -m "a base with an error"; git -C "$C/seed" push -q origin feat/x
 }
 mkdir -p "$T/lock"; export DESK_LOCK_DIR="$T/lock"; ln -s "$B/with-lock.sh" "$T/desk/bin/with-lock.sh"
-DESK_ENV="node $B/desk-env.mjs"
+DESK_ENV="node $B/desk-env-cli.mjs"
 
 # AC1: the first pass that spawns records the base's errors, gives the count, and briefs the worker.
 baseline record; pass
@@ -378,7 +378,7 @@ vercel(){
   printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `preview-build=%s` | test |\n' "$1" > "$C/machine.md"
   export DESK_MACHINE="$C/machine.md" DESK_LEASE_DIR="$C/leases"
 }
-held(){ node "$B/desk-env.mjs" lease acquire preview-build acme --ttl 600 --no-owner --label "another PR's push" >/dev/null 2>&1; }
+held(){ node "$B/desk-env-cli.mjs" lease acquire preview-build acme --ttl 600 --no-owner --label "another PR's push" >/dev/null 2>&1; }
 lease_log(){ cat "$C/leases/"*.jsonl 2>/dev/null; }
 base_units(){ node "$B/leases.mjs" list --json 2>/dev/null | jq -c 'select(.label == "acme/widgets@feat/x")'; }
 fresh slotbusy; vercel on; held; tip=$(origin_tip); pass

@@ -129,7 +129,7 @@ t('AC13 printed as found, no rule', checkLines(noFile, join(T, 'no-such.md')).so
 const SUBS = join(T, 'config', 'subscriptions.md');
 const env = { ...process.env, PATH: `${FB}:${process.env.PATH}`, HOME: H, DESK_CONFIG_ROOT: join(T, 'config') };
 for (const k of ['DESK_CONFIG', 'DESK_REPO_DIR', 'DESK_REPO_ROOT', 'DESK_MACHINE', 'DESK_SUBSCRIPTIONS', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'DESK_AUTOPILOT_WORKER']) delete env[k];
-const cli = (...a) => new Promise((res) => execFile('node', [join(BIN, 'desk-env.mjs'), 'logins', ...a], { env, cwd: T, encoding: 'utf8' },
+const cli = (...a) => new Promise((res) => execFile('node', [join(BIN, 'desk-env-cli.mjs'), 'logins', ...a], { env, cwd: T, encoding: 'utf8' },
   (err, stdout, stderr) => res({ rc: err ? err.code ?? 1 : 0, out: stdout + stderr })));
 mkdirSync(join(T, 'config'), { recursive: true });
 writeFileSync(SUBS, FILE);
@@ -375,7 +375,7 @@ function scenario(file, signed = {}) {
   const path = join(cfg, 'subscriptions.md');
   if (file !== null) writeFileSync(path, file);
   const e = { ...env, HOME: home, DESK_CONFIG_ROOT: cfg };
-  const run = (...a) => new Promise((res) => execFile('node', [join(BIN, 'desk-env.mjs'), 'logins', ...a], { env: e, cwd: T, encoding: 'utf8' },
+  const run = (...a) => new Promise((res) => execFile('node', [join(BIN, 'desk-env-cli.mjs'), 'logins', ...a], { env: e, cwd: T, encoding: 'utf8' },
     (err, stdout, stderr) => res({ rc: err ? err.code ?? 1 : 0, out: stdout, err: stderr })));
   const read = () => { process.env.HOME = home; const r = readSubscriptions(path); process.env.HOME = H; return r; };
   return { home, path, run, read, text: () => readFileSync(path, 'utf8'), has: () => existsSync(path) };
@@ -556,7 +556,7 @@ t('a login a repo\'s Subscription row runs on cannot be turned off', /acme__widg
 const workerEnv = { ...env, DESK_AUTOPILOT_WORKER: '1' };
 let held;
 writeFileSync(SUBS, OLD);
-c = await new Promise((res) => execFile('node', [join(BIN, 'desk-env.mjs'), 'logins', 'list'], { env: workerEnv, cwd: T, encoding: 'utf8' }, (err, stdout) => res({ rc: err ? 1 : 0, out: stdout })));
+c = await new Promise((res) => execFile('node', [join(BIN, 'desk-env-cli.mjs'), 'logins', 'list'], { env: workerEnv, cwd: T, encoding: 'utf8' }, (err, stdout) => res({ rc: err ? 1 : 0, out: stdout })));
 t('migrate a worker is shown the migrated rules and writes nothing', `${c.rc} ${/^claude\s+login-2\s.*default$/m.test(c.out)} ${readFileSync(SUBS, 'utf8') === OLD}`, '0 true true');
 
 // A login set off beside a default is kept off: only the older rules migrate.
@@ -583,7 +583,7 @@ held = readFileSync(SUBS, 'utf8');
 c = await cli('remove', 'claude', 'login-3');
 t('default AC9 removing the default is refused', `${c.rc} ${/make another subscription the default first/.test(c.out)}`, '1 true');
 t('default AC9 and the file is unchanged', readFileSync(SUBS, 'utf8'), held);
-c = await new Promise((res) => execFile('node', [join(BIN, 'desk-env.mjs'), 'logins', 'default', 'claude', 'login-2'], { env: workerEnv, cwd: T, encoding: 'utf8' }, (err, stdout, stderr) => res({ rc: err ? err.code ?? 1 : 0, out: stdout + stderr })));
+c = await new Promise((res) => execFile('node', [join(BIN, 'desk-env-cli.mjs'), 'logins', 'default', 'claude', 'login-2'], { env: workerEnv, cwd: T, encoding: 'utf8' }, (err, stdout, stderr) => res({ rc: err ? err.code ?? 1 : 0, out: stdout + stderr })));
 t('default AC10 refused to a worker as set is', `${c.rc} ${readFileSync(SUBS, 'utf8') === held}`, '4 true');
 for (const rule of ['off', 'unused']) {
   c = await cli('set', 'claude', 'login-3', rule);
@@ -613,7 +613,7 @@ c = await cli('check');
 t('default AC11 a found folder is listed as unused', `${/^claude\s+login-9\s.*unused$/m.test(c.out)} ${/standby/.test(c.out)}`, 'true false');
 // AC12: no file and one Claude login: ~/.claude is the default, and nothing is written.
 const empty = join(T, 'empty-config');
-c = await new Promise((res) => execFile('node', [join(BIN, 'desk-env.mjs'), 'logins', 'list'], { env: { ...env, DESK_CONFIG_ROOT: empty }, cwd: T, encoding: 'utf8' }, (err, stdout) => res({ out: stdout })));
+c = await new Promise((res) => execFile('node', [join(BIN, 'desk-env-cli.mjs'), 'logins', 'list'], { env: { ...env, DESK_CONFIG_ROOT: empty }, cwd: T, encoding: 'utf8' }, (err, stdout) => res({ out: stdout })));
 t('default AC12 no file: ~/.claude is the Claude default', /^claude\s+default\s+~\/\.claude\s+default$/m.test(c.out), true);
 t('default AC12 and no file is written', existsSync(join(empty, 'subscriptions.md')), false);
 

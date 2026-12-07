@@ -87,6 +87,7 @@ import {
   subscriptionsPath,
 } from './desk-env.mjs';
 import {
+  ADD_KINDS,
   BAND,
   BOLD,
   DIM,
@@ -100,7 +101,7 @@ import {
   OPT_GOOD,
   OPT_GREY,
   OPT_ON,
-  R_RUNS,
+  R_ROLE,
   SELECT_BG,
   STATE_SGR,
   SUPPLIER_BILL,
@@ -133,6 +134,8 @@ import {
   forecastOf,
   forgetLogins,
   freeTextAction,
+  goChecks,
+  goNameRefusal,
   goShort,
   hhmm,
   isCommand,
@@ -145,6 +148,7 @@ import {
   needsList,
   needsText,
   needsYouEnv,
+  nextNumber,
   noSupervisor,
   openLeversPage,
   overviewParts,
@@ -187,6 +191,10 @@ import {
   writeHidden,
 } from './desk-q-model.mjs';
 import {
+  checkGoKey,
+  goSubscriptions,
+} from './go-usage.mjs';
+import {
   currentRelease,
   readInstalled,
 } from './installed.mjs';
@@ -198,6 +206,9 @@ import {
   REVIEWS_ON,
   defaultLogin,
   dropNewFolder,
+  goKeyPath,
+  goKeysFolder,
+  goModelCommand,
   login as makeLogin,
   makeLabelledFolder,
   multiAccount,
@@ -205,6 +216,7 @@ import {
   nextLoginFolder,
   readSubscriptions,
   signInParts,
+  tilde,
 } from './logins.mjs';
 import {
   PROBE_EVERY_MS,
@@ -226,6 +238,7 @@ import {
 } from 'node:child_process';
 import {
   existsSync,
+  mkdirSync,
   readFileSync,
   realpathSync,
 } from 'node:fs';
@@ -250,7 +263,6 @@ const MOVE_KEYS = 'shift+↑↓ move · t top · b bottom · + − workers';
 const RESOLVE_KEY = 'n resolve';
 // The question before the supervisor goes off, in the terminal's own text colour with its keys bold.
 export const askLine = (name) => segLine([[`Turn off the supervisor for ${name}? Running workers finish.  `, null], ['y', BOLD], [' / ', null], ['n', BOLD]]);
-const labelLine = (text) => segLine([['Label for the new Codex login: ', BOLD], [text, null], ['  enter add · esc cancel', DIM]]);
 const ESC = '\x1b[';
 // Mouse reporting in SGR form (1000 + 1006), so a click on the breadcrumb, a tab or a row arrives
 // as ESC [ < button ; column ; row M.
@@ -286,7 +298,7 @@ function systemCopier(text, out = null) {
 
 // `desk-env logins <args>` (or `subscription <args>`) in the background, so a check that calls each
 // login's CLI, or a rule change that checks first, never holds the screen. done({ code, out, err }).
-const DESK_ENV_MJS = join(dirname(fileURLToPath(import.meta.url)), 'desk-env.mjs');
+const DESK_ENV_MJS = join(dirname(fileURLToPath(import.meta.url)), 'desk-env-cli.mjs');
 const deskEnvLogins = (args, done) => deskEnvRun(['logins', ...args], done);
 // What a desk-env logins run that migrated the file printed (the dated backup, each row's before and
 // after, why ~/.claude moved), as lines for the message, or [] when it moved and changed nothing.
@@ -339,7 +351,7 @@ function restartInstalled() {
 // often whatever is shown, so a sign-in shows well within a minute.
 const CHECK_EVERY_MS = 60_000;
 const ADD_CHECK_MS = 10_000;
-// The longest label a Codex login can be given: the name column's width.
+// The longest name a new Codex or OpenCode Go subscription can be given: the name column's width.
 const LABEL_MAX = U_NAME - 1;
 
 // What undoes each code that sets more than a colour; a colour alone is undone by 39, and a dimmed
@@ -381,7 +393,7 @@ function step(rows, i, d) {
 // A keys line, each key bold: "↑↓ select · enter open · q quit". One wider than the terminal goes on
 // two, "move" (select, open, view, back, scroll) then "act" (the rest), each breaking between keys
 // rather than losing the last ones.
-const KEY = /^(←→ or 1–7|\+ −|\S+) (.+)$/;
+const KEY = /^(←→ or 1–7|\+ −|1 2 3|\S+) (.+)$/;
 const MOVES_ON = new RegExp(`^(select|choose|open(?! the bill|${Object.values(SUPPLIER_BILL).map((t) => ` ${t}`).join('|')})|view|back|scroll)\\b`);
 function keyLines(s, w) {
   const items = s.split(' · ').map((k) => { const m = KEY.exec(k); return m ? [m[1], m[2]] : [k, '']; });
@@ -425,7 +437,7 @@ export function interactive({
   opener = systemOpener, exit = (c) => process.exit(c), refreshMs = REFRESH_MS, clock = Date.now,
   probeMs = PROBE_EVERY_MS, probeWith = probe, costWith = startRefresh, loginsWith = deskEnvLogins, copier = (text) => systemCopier(text, output),
   addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
-  restart = restartInstalled,
+  restart = restartInstalled, goKeyWith = checkGoKey,
 } = {}) {
   // The release it started on, and the installed one while that differs (withRelease), which r restarts on.
   const started = startedRelease();
@@ -476,11 +488,15 @@ export function interactive({
   // one runs. `saving` while a rule change or removal runs, `saveGen` counting the saves begun, and
   // `recheck` once a check that overlapped a save was dropped; `undo`, what u puts back.
   let checked = null, checkedAt = null, checking = false, saving = false, saveGen = 0, recheck = false, undo = null;
-  // Adding a login: `typed`, a Codex login's label as it is typed, then `adding` (as isAdding describes)
-  // until the check finds it signed in or esc stops it, the check rerun by `addTimer`.
-  let typed = null, adding = null, addTimer = null;
+  // Adding a subscription: `picking` ({ kind, name }) while its kind and name are chosen, then `adding`
+  // (as isAdding describes) until the check finds it signed in, or its OpenCode Go key accepted, or esc
+  // stops it, the check rerun by `addTimer`; `goChecking` while a Go key check runs. `selBeforeAdd`, the
+  // row selected when a was pressed, is selected again when esc cancels the picking.
+  let picking = null, adding = null, addTimer = null, goChecking = false, selBeforeAdd = null;
   // A repo's subscription dropdown, open: { slug, at }, `at` the option ↑↓ is on (null: the ✓ one).
   let drop = null;
+  // What a role menu says until the account check has answered: it offers no login it has not seen signed in.
+  const CHECKING = 'Checking which subscriptions are signed in…';
   // A Go subscription's model menu, open: { id, n, name, model, sub, at, models, error }, `models` null
   // while OpenCode's list is read (desk-q-model.mjs modelMenu).
   let menu = null, menuId = 0;
@@ -544,13 +560,16 @@ export function interactive({
     keepTab();
     if (tab === 'usage' && hasTabs()) {
       if (!checking && (checkedAt == null || now - checkedAt >= CHECK_EVERY_MS)) checkLogins();
-      const s = usageParts(repos, { now, width: w, checked, adding, drop, menu, selected: selId });
+      const s = usageParts(repos, { now, width: w, checked, adding, picking, drop, menu, selected: selId });
+      // While a name is typed every printable key is the name's.
+      if (picking) return { badge: '', ...s, keys: picking.kind ? 'type a name · enter add · esc cancel' : '1 2 3 choose a kind · enter add · esc cancel' };
+      if (adding?.tool === GO) return { badge: '', ...s, keys: '1 2 3 choose a kind · y copy the path · esc stop adding' };
       if (adding) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · y copy command · esc stop adding · : command · q quit` };
       if (s.menu) return { badge: '', ...s, keys: '↑↓ choose · enter code with this model · esc close · q quit' };
       // The digits pick while it is open, so only ←→ change view.
       if (s.drop) return { badge: '', ...s, keys: `↑↓ choose · ←→ view · ${pickKeys(s.drop)} pick · enter save · esc close · q quit` };
       const x = s.rows.find((row) => row.id != null && row.id === selId) ?? s.rows.find((row) => row.id != null);
-      if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter change subscription · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
+      if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter or c change coding · r change reviewer · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
       const copy = x?.fix ? ' · y copy command' : '';
       const model = x?.sub?.tool === GO ? 'm model · ' : '';
       return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? `c use for coding · ${newer ? '' : 'r use for reviews · '}${model}` : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
@@ -675,7 +694,7 @@ export function interactive({
     // usage lines stay put above it and the keys, a blank line above them.
     // A message's lines are split at `\n`, each wrapped under its own indent.
     const said = String(msg ?? '').split('\n').flatMap((p) => { const lead = /^ */.exec(p)[0]; return wrap(p, w - lead.length).map((l) => lead + l); });
-    const status = [...(screen.usage ? ['', ...screen.usage.map(fit)] : []), ...[...said, ...(typed != null ? [labelLine(typed)] : ask ? [askLine(ask.name)] : cmd != null ? [`:${cmd}`] : resolveLine(w) ?? keyLines(screen.keys, w))].filter(Boolean).map(fit)];
+    const status = [...(screen.usage ? ['', ...screen.usage.map(fit)] : []), ...[...said, ...(ask ? [ask.line ?? askLine(ask.name)] : cmd != null ? [`:${cmd}`] : resolveLine(w) ?? keyLines(screen.keys, w))].filter(Boolean).map(fit)];
     const room = Math.max(1, h - status.length - pinned.length);
     const first = 1 + head.length;
     let top = 0;
@@ -769,7 +788,8 @@ export function interactive({
       }
       checkedAt = clock();
       try { checked = new Map(JSON.parse(r.out).logins.map((l) => [checkKey(l.tool, l.configDir), l])); } catch { checked = null; }
-      if (!done && adding) addChecked();
+      if (checked && msg === CHECKING) msg = '';
+      if (!done && adding && adding.tool !== GO) addChecked();
       if (!done) settleAccounts();
       if (!done && usageTab()) draw();
     });
@@ -870,35 +890,116 @@ export function interactive({
   }
   // esc while waiting: the row goes, and so does the folder desk made for it while it holds only its
   // label. A folder the sign-in began is removed from the rules instead, so it is not found again.
+  // An OpenCode Go subscription being added is written only once its key is accepted, so esc writes
+  // nothing; a key file saved meanwhile stays on disk, and the line says so.
   function stopWaiting() {
     if (saving) { msg = 'Still saving the last change.'; return; }
     const a = adding;
     stopAdding();
     selId = null;
     const name = addingName(a);
+    if (a.tool === GO) { msg = `Cancelled: ${name} is not added.${existsSync(a.login.dir) ? ` Its key file ${a.login.folder} is left on disk.` : ''}`; return; }
     if (!existsSync(a.login.dir) || dropNewFolder(a.login.dir)) { msg = `Cancelled: ${name} is not added.`; return; }
     saveLogin(['remove', a.tool, a.login.name], `Cancelled: ${name} is not added. Its folder ${a.login.folder} is left as it is.`, null);
   }
-  // a: a Codex login when the CODEX table's row is selected, which asks for its label first; else a Claude one.
-  function addKey(x) {
-    if (adding) { msg = `Still waiting for ${addingName(adding)} to be signed in: esc cancels adding it.`; return; }
+  // a: a new row, its kind and name chosen under the table (pickKey).
+  function addKey() {
+    if (adding) { msg = `Still waiting for ${addingName(adding)}${adding.tool === GO ? '\'s key' : ' to be signed in'}: esc cancels adding it.`; return; }
     if (saving) { msg = 'Still saving the last change.'; return; }
-    if (x?.login?.tool !== 'codex') return startAdding('claude');
-    typed = '';
-    msg = 'Type a label for the new Codex login. desk-q lists it by its email once it is signed in, or by this label where it has none.';
+    picking = { kind: null, name: '' };
+    selBeforeAdd = selId;
+    selId = 'adding';
+    msg = '';
   }
-  function labelKey(str, key) {
+  // A kind picked: Claude starts at once, as it names itself by its email; Codex and OpenCode Go take a
+  // name first. While an OpenCode Go key is awaited, 1 or 2 drops it for that kind, but not while it saves.
+  function chooseKind(kind, name = '') {
+    if (adding?.tool === GO) {
+      if (kind === GO) return;
+      if (saving) { msg = 'Still saving the last change.'; return; }
+      stopAdding();
+    }
+    if (kind === 'claude') { picking = null; return startAdding('claude'); }
+    if (name) { picking = null; return kind === GO ? startGo(name) : startAdding('codex', name); }
+    picking = { kind, name: '' };
+    msg = '';
+  }
+  // The keys while the kind and name are chosen: 1 2 3 pick the kind until one is picked, enter adds,
+  // esc cancels, and anything else printable is the name's, a name's leading digit included.
+  function pickKey(str, key) {
+    const p = picking;
+    if (key.name === 'escape') { picking = null; selId = selBeforeAdd; msg = ''; return draw(); }
+    if (/^[123]$/.test(str ?? '') && !p.kind) { chooseKind(ADD_KINDS[Number(str) - 1]); return draw(); }
     if (key.name === 'return' || key.name === 'enter') {
-      const name = typed.trim();
-      if (!name) { msg = 'Type a label first, or esc to cancel.'; return frame(); }
-      typed = null;
-      startAdding('codex', name);
+      const name = p.name.trim();
+      if (!p.kind) msg = 'Press 1, 2 or 3 to choose its kind first, or esc to cancel.';
+      else if (!name) msg = 'Type a name first, or esc to cancel.';
+      else if (p.kind === GO && goNameRefusal(name)) msg = goNameRefusal(name);
+      else chooseKind(p.kind, name);
       return draw();
     }
-    if (key.name === 'escape') { typed = null; msg = ''; return draw(); }
-    if (key.name === 'backspace') typed = typed.slice(0, -1);
-    else if (str && !key.ctrl && !key.meta && str.length === 1 && str >= ' ' && typed.length < LABEL_MAX) typed += str;
-    return frame();
+    if (key.name === 'backspace') picking = { ...p, name: p.name.slice(0, -1) };
+    else if (str && !key.ctrl && !key.meta && str.length === 1 && str >= ' ' && p.name.length < LABEL_MAX) picking = { ...p, name: p.name + str };
+    return draw();
+  }
+  // OpenCode Go subscription `name`: its row waits while its key file is checked with OpenCode now and
+  // every addCheckMs; desk-env subscription add writes it once OpenCode accepts the key. The keys' folder
+  // is made here, open to you only, so the path step 2 gives can be saved to on a first add.
+  function startGo(name) {
+    const dir = goKeyPath(name);
+    try { mkdirSync(goKeysFolder(), { recursive: true, mode: 0o700 }); } catch { /* the check says what it finds */ }
+    adding = { tool: GO, login: { tool: GO, name, dir, folder: tilde(dir) }, label: name, n: nextNumber(), key: null, keyWhy: null, checkedAt: null, exists: false };
+    selId = 'adding';
+    msg = '';
+    clearInterval(addTimer);
+    addTimer = setInterval(() => { if (!done && adding?.tool === GO && !goChecking && !saving) checkGoAdd(); }, addCheckMs);
+    checkGoAdd();
+  }
+  function checkGoAdd() {
+    const a = adding;
+    goChecking = true;
+    Promise.resolve().then(() => goKeyWith(a.login)).catch((e) => ({ state: 'error', why: describeCrash(e) })).then((c) => {
+      goChecking = false;
+      if (done || adding?.tool !== GO || adding.login.dir !== a.login.dir) return;
+      // Kept, so the row it is saved as shows the windows OpenCode's answer gave at once.
+      goChecks.set(a.login.dir, c);
+      adding = { ...adding, key: c.state, keyWhy: c.why ?? null, checkedAt: clock(), exists: existsSync(a.login.dir) };
+      if (c.state === 'accepted' && !saving) saveGo(adding);
+      if (usageTab()) draw();
+    });
+  }
+  // On each probe tick, every saved OpenCode Go subscription's key is checked again, one at a time, so its
+  // row shows OpenCode's windows as they are now (goChecks). One still running skips the tick.
+  let goUsageChecking = false;
+  function goUsageCheck() {
+    if (goUsageChecking) return;
+    let subs = [];
+    try { subs = goSubscriptions(); } catch { return; }
+    if (!subs.length) return;
+    goUsageChecking = true;
+    (async () => {
+      for (const s of subs) {
+        const c = await Promise.resolve().then(() => goKeyWith(s)).catch((e) => ({ state: 'error', why: describeCrash(e) }));
+        // A check that failed keeps the last answer OpenCode gave, rather than blanking the row.
+        if (c.state !== 'error' || !goChecks.has(s.dir)) goChecks.set(s.dir, c);
+      }
+    })().finally(() => { goUsageChecking = false; if (!done && usageTab()) draw(); });
+  }
+  function saveGo(a) {
+    saveStarted();
+    msg = 'Saving…';
+    subscriptionWith(['add', GO, a.label], (r) => {
+      if (adding?.tool === GO && adding.login.dir === a.login.dir) stopAdding();
+      if (r.code === 0) {
+        selId = `sub ${GO} ${a.login.dir}`;
+        // The number desk-env gave it ("#5 opencode-go work-kimi: added…"): another add or removal during
+        // the wait moves it off the one the panel showed.
+        const n = /^#(\d+) /m.exec(r.out ?? '')?.[1] ?? null;
+        msg = `${a.label} is added, unused for coding and reviews.${CODES_ON.includes(GO) ? ` To code with it, give it a benched model (${goModelCommand(n)}), then press c on it.` : ''}`;
+      } else msg = notSaved(r);
+      saveEnded();
+      if (!done) draw();
+    });
   }
   const notSaved = (r) => `Not saved: ${(r.err || r.out).trim().split('\n').filter(Boolean).at(-1)?.replace(/^(logins|desk-env subscription set): /, '') ?? `desk-env exited ${r.code}`}`;
   // A login made the default, given a rule or removed, then the footer says what changed (`said`,
@@ -916,33 +1017,35 @@ export function interactive({
     });
   }
   // enter on a repo row, or a click on its RUNS ON cell: its subscription dropdown opens under it.
-  function openDrop(x) {
+  function openDrop(x, role = 'coding') {
     if (saving) { msg = 'Still saving the last change.'; return; }
-    drop = { slug: x.repo.slug, at: null };
-    msg = '';
+    drop = { slug: x.repo.slug, role, at: null, pick: null };
+    msg = checked ? '' : CHECKING;
   }
-  // An option picked from the open dropdown (`d`, the screen's): the repo's Subscription row written,
-  // u putting back what it was. The option already ✓ closes the dropdown and writes nothing.
+  // An option picked from the open role menu (`d`, the screen's): the repo's coding or reviews pin written
+  // by subscription number, u putting back what it was. The option already ✓ closes the menu and writes
+  // nothing; "Add a subscription…" starts adding one instead.
   function pickOption(d, i) {
     const o = d.options[i];
     if (!o) return;
     drop = null;
     msg = '';
+    if (o.add) return addKey();
     if (o.current) return;
-    // A pin to an OpenCode Go or Codex subscription (`d.pin`) is put back by its number. One no row
-    // numbers, one of a kind desk-env sets no coding pin to (a pin written by hand: CODES_ON), or
-    // an email no login here is signed in to, can't be set again, so it can't be undone.
-    const pin = d.pin;
-    const was = pin ? pin.label : d.sub?.source === 'default' || !d.sub?.email ? 'default' : d.sub.email;
-    const unsettable = pin && !CODES_ON.includes(pin.tool);
-    const lost = pin ? pin.n == null || unsettable : d.sub?.source === 'unknown email';
-    const undoes = !lost ? 'u undoes.' : unsettable ? `No undo: desk can't pin coding to ${was} again.` : pin ? `No undo: ${was} has no number here.` : `No undo: ${was} isn't signed in here.`;
-    const said = o.value === 'default'
-      ? `✓ ${d.name} follows the default${d.def ? `, ${d.def}` : ''}. ${undoes}\n  Saved in subscriptions.md.`
-      : `✓ ${d.name} is pinned to ${o.value}. Its next worker starts there. ${undoes}\n  Saved in subscriptions.md. Pick Default to unpin.`;
-    const back = lost ? null : pin ? { args: ['set', d.slug, 'coding', String(pin.n)], run: subscriptionWith, said: `${d.name} is pinned to ${was} again.` } : { args: ['set', d.slug, was], run: subscriptionWith,
-      said: was === 'default' ? `${d.name} follows the default again.` : `${d.name} is pinned to ${was} again.` };
-    saveLogin(['set', d.slug, o.value], said, back, subscriptionWith);
+    const coding = d.role === 'coding';
+    // A number another terminal has since given to another subscription is not written to.
+    if (o.sub && !stillNumbered(o.sub)) { msg = `The subscriptions changed since this screen was drawn, so ${o.label.replace(/^Pin to /, '')} was not chosen. Look again, then choose it.`; return; }
+    // A pin no number names, or desk-env would refuse now, can't be written again, so it can't be undone.
+    const lost = d.pin == null;
+    const undoes = lost ? `No undo: ${d.was ?? 'its old pin'} ${d.why}.` : 'u undoes.';
+    const then = coding ? 'New workers start there from its next pass; its running workers stay where they are.'
+      : 'New reviews start there from its next pass; reviews already running stay where they are.';
+    const who = `${d.name}${coding ? '' : "'s reviewer"}`;
+    const to = o.value === 'default' ? `follows the default${d.def ? `, ${d.def}` : ''}` : `is pinned to ${o.label.replace(/^Pin to /, '')}`;
+    const said = `✓ ${who} ${to}. ${undoes}\n  ${then}`;
+    const back = lost ? null : { args: ['set', d.slug, d.role, d.pin], run: subscriptionWith, check: d.wasSub ? () => stillNumbered(d.wasSub) : null,
+      said: `${who} ${d.pin === 'default' ? 'follows the default again' : `is pinned to ${d.was ?? `#${d.pin}`} again`}.` };
+    saveLogin(['set', d.slug, d.role, o.value], said, back, subscriptionWith);
   }
   // The keys while a dropdown is open: 1-N pick, ↑↓ move, enter saves, esc closes, q quits, and a change
   // of view closes it. -> true when the key was the dropdown's.
@@ -951,7 +1054,7 @@ export function interactive({
     if (!d) { drop = null; return false; }
     if (/^[1-9]$/.test(str ?? '')) { if (Number(str) <= d.options.length) pickOption(d, Number(str) - 1); return true; }
     // enter before any move keeps the ✓ choice, as picking it does.
-    return listKey(str, key, { from: d.at ?? d.mark, count: d.options.length, move: (at) => { drop = { ...drop, at }; },
+    return listKey(str, key, { from: d.at ?? d.mark, count: d.options.length, move: (at) => { drop = { ...drop, at, pick: d.options[at]?.value ?? null }; },
       choose: () => { if (d.at == null) drop = null; else pickOption(d, d.at); }, close: () => { drop = null; } });
   }
   // The keys an open list of options shares (the dropdown, the model menu): ↑↓ `move` from option `from`
@@ -1043,20 +1146,31 @@ export function interactive({
     return listKey(str, key, { from: m.at, count: m.options.length, move: (at) => { menu = { ...menu, at }; },
       choose: () => chooseModel(m, m.at), close: () => { menu = null; msg = ''; } });
   }
-  // x: the login removed from this computer's subscriptions, unless it is the default or a repo runs on it.
-  // An OpenCode Go subscription goes by its number (desk-env subscription remove), which refuses one that
-  // holds a role and keeps its key file.
+  // x: the login removed from this computer's subscriptions once y confirms it, unless it is the default or
+  // a repo runs on it. An OpenCode Go subscription goes by its number (desk-env subscription remove), which
+  // refuses one that holds a role and keeps its key file.
   function removeKey(x) {
+    const name = x.sub?.name ?? loginLabel(x.login);
     if (x.sub?.tool === GO) {
       if (x.sub.n == null) return;
+    } else {
+      const l = x.login, label = loginLabel(l);
+      if (x.use?.isDefault) { msg = `${label} is the ${l.tool === 'codex' ? 'reviews' : 'coding'} default. Choose another for ${l.tool === 'codex' ? 'reviews with r' : 'coding with c'} first.`; return; }
+      const on = x.use?.pinned ?? [];
+      if (on.length) { msg = `${label} runs ${andList(on)}. Move ${andList(on)} to another subscription first.`; return; }
+    }
+    msg = '';
+    ask = { line: segLine([[`Remove ${name} from this computer's subscriptions?  `, null], ['y', BOLD], [' / ', null], ['n', BOLD]]), run: () => removeNow(x) };
+  }
+  function removeNow(x) {
+    if (saving) { msg = 'Still saving the last change.'; return; }
+    if (x.sub?.tool === GO) {
       if (!stillNumbered(x.sub)) { msg = `The subscriptions changed since this screen was drawn, so ${x.sub.name} was not removed. Look again, then press x.`; return; }
-      saveLogin(['remove', String(x.sub.n)], `${x.sub.name} is removed from this computer's subscriptions. Its key file is kept.`, null, subscriptionWith);
+      const kept = existsSync(x.sub.login.dir) ? ` Its key file ${x.sub.login.folder} is kept on disk.` : '';
+      saveLogin(['remove', String(x.sub.n)], `${x.sub.name} is removed from this computer's subscriptions.${kept}`, null, subscriptionWith);
       return;
     }
     const l = x.login, label = loginLabel(l);
-    if (x.use?.isDefault) { msg = `${label} is the ${l.tool === 'codex' ? 'reviews' : 'coding'} default. Choose another for ${l.tool === 'codex' ? 'reviews with r' : 'coding with c'} first.`; return; }
-    const on = x.use?.pinned ?? [];
-    if (on.length) { msg = `${label} runs ${andList(on)}. Move ${andList(on)} to another subscription first.`; return; }
     const back = l.rule ? { args: ['set', l.tool, l.name, l.rule === 'off' ? 'off' : 'unused'], said: `${label} is back, ${l.rule === 'off' ? 'off' : 'unused'}.` } : null;
     saveLogin(['remove', l.tool, l.name], `${label} is removed from the rules for this computer. Its folder and sign-in are left as they are.${back ? ' u undoes.' : ''}`, back);
   }
@@ -1066,6 +1180,12 @@ export function interactive({
       if (!undo) { msg = 'Nothing to undo.'; return; }
       if (undo.check && !undo.check()) { undo = null; msg = 'The subscriptions changed since, so there is nothing to undo here. Choose again with c or r.'; return; }
       return saveLogin(undo.args, undo.said, null, undo.run);
+    }
+    if (k === 'y' && adding?.tool === GO) {
+      const path = adding.login.folder;
+      try { copier(path); msg = `Copied the path ${path}. Save the key there on its own, or esc to cancel adding ${adding.label}.`; }
+      catch (e) { msg = `Could not copy the path (${describeCrash(e)}). Save the key in ${path}.`; }
+      return;
     }
     if (k === 'y' && adding) {
       const { shell } = signInParts(adding.login);
@@ -1200,7 +1320,7 @@ export function interactive({
   // A left click on the breadcrumb goes to that place, on the tab line to that view, on home's Levers
   // line opens the Levers page as v does, on a row selects and opens it. The wheel moves the selection as the arrows do.
   function onMouse(b, x, y) {
-    if (done || !layout || cmd != null || typed != null || ask || resolveOpen()) return;
+    if (done || !layout || cmd != null || picking || ask || resolveOpen()) return;
     if (b === 64 || b === 65) return onKey(undefined, { name: b === 64 ? 'up' : 'down' });
     if ((b & ~(4 | 8 | 16)) !== 0) return;
     const col = x - 1, line = y - 1;
@@ -1229,7 +1349,7 @@ export function interactive({
       sel = i; selId = screen.rows[i]?.id ?? null;
       const o = screen.rows[i]?.open;
       if (o) go(o);
-      else if (usageTab() && screen.rows[i].repo && !adding && col >= DROP_IN && col < DROP_IN + R_RUNS) openDrop(screen.rows[i]);
+      else if (usageTab() && screen.rows[i].repo && !adding && col >= DROP_IN && col < DROP_IN + 2 * R_ROLE) openDrop(screen.rows[i], col < DROP_IN + R_ROLE ? 'coding' : 'reviews');
     }
     draw();
   }
@@ -1332,10 +1452,11 @@ export function interactive({
       else if (str && !key.ctrl && !key.meta && str.length === 1 && str >= ' ') cmd += str;
       return frame();
     }
-    if (typed != null) return labelKey(str, key);
+    if (picking && usageTab()) return pickKey(str, key);
+    if (adding?.tool === GO && usageTab() && /^[123]$/.test(str ?? '')) { chooseKind(ADD_KINDS[Number(str) - 1], adding.label); return draw(); }
     if (resolveOpen()) { resolveInput(str, key); return frame(); }
     if (ask) {
-      if (str === 'y') { const v = ask.v; ask = null; act(v); }
+      if (str === 'y') { const a = ask; ask = null; if (a.run) a.run(); else act(a.v); }
       else if (str === 'n' || key.name === 'escape') { ask = null; msg = ''; }
       else return;
       return draw();
@@ -1381,7 +1502,7 @@ export function interactive({
     } else if (usageTab() && (['x', 'u', 'y'].includes(str) || (['c', 'r'].includes(str) && rows[sel]?.sub && !(str === 'r' && newer)))) usageKey(str, rows[sel]); // r restarts while a newer release waits, as its banner says
     else if (usageTab() && str === 'm' && rows[sel]?.sub && !adding) openModels(rows[sel]);
     else if (usageTab() && str === 'a') addKey(rows[sel]);
-    else if (usageTab() && (key.name === 'return' || key.name === 'enter') && rows[sel]?.repo && !adding) openDrop(rows[sel]);
+    else if (usageTab() && (key.name === 'return' || key.name === 'enter' || str === 'c' || (str === 'r' && !newer)) && rows[sel]?.repo && !adding) openDrop(rows[sel], str === 'r' ? 'reviews' : 'coding');
     else if (newsTab() && str === 'o') optInKey(rows[sel]);
     else if (newsTab() && (key.name === 'return' || key.name === 'enter')) { if (rows[sel]?.setting) msg = detailText(rows[sel].setting); }
     else if (key.name === 'return' || key.name === 'enter') { const o = rows[sel]?.open; if (o) go(o); }
@@ -1476,6 +1597,7 @@ export function interactive({
     const due = probesDue(repos, { now });
     (async () => { for (const p of due) await probeWith({ now, ...p, done: () => { if (!done) draw(); } }).catch(() => {}); })();
     costCheck(costWith, now);
+    goUsageCheck();
   }, probeMs);
   // Opened on Costs, the check runs at once rather than at the timer's first tick.
   if (start?.kind === 'costs') costCheck(costWith, clock());

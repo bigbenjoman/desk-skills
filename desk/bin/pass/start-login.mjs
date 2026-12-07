@@ -16,7 +16,7 @@ import { repoSlug } from '../desk-env.mjs';
 import { loginUnusable } from '../fallback-login.mjs';
 import { refusedIn } from '../health.mjs';
 import { codexReading } from '../codex-usage.mjs';
-import { accountOf, isGoModel, numbered, signInCommand, subTitle } from '../logins.mjs';
+import { accountOf, goModelCommand, isGoModel, numbered, signInCommand, subTitle } from '../logins.mjs';
 import { limitName } from '../usage-limit.mjs';
 import { join } from 'node:path';
 
@@ -89,7 +89,7 @@ function goPick(ctx) {
   const label = subTitle(sub);
   const slug = repoSlug();
   if (!isGoModel(sub.model)) {
-    noLogin(ctx, `${slug} codes on ${label}, which codes with ${sub.model ? `${sub.model}, not an OpenCode Go model` : 'no model yet'}, so nothing new starts for ${slug}; it never moves to another subscription. Choose one: desk-env subscription model ${sub.n} <model>`);
+    noLogin(ctx, `${slug} codes on ${label}, which codes with ${sub.model ? `${sub.model}, not an OpenCode Go model` : 'no model yet'}, so nothing new starts for ${slug}; it never moves to another subscription. Choose one: ${goModelCommand(sub.n)}`);
     return null;
   }
   if (kind === 'limit') {

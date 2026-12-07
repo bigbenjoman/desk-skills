@@ -10,8 +10,10 @@
 // window resets when the oldest spend it counts ages out of it.
 //
 // The key is judged by OpenCode's usage endpoint, which answers 401 to a key that is not valid and 403
-// to one with no Go subscription; its body is not read. DESK_OPENCODE_USAGE_URL names another endpoint
-// (a test's), as DESK_OPENCODE_MODELS_URL does for the model list.
+// to one with no Go subscription. A 200's body gives each window's status, percent used and reset
+// (parseGoUsage), and where a check carries them they stand over the ledger's figures; it gives no
+// email, plan or allowance, so the plan is still the row's or the plan table's. DESK_OPENCODE_USAGE_URL
+// names another endpoint (a test's), as DESK_OPENCODE_MODELS_URL does for the model list.
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -62,6 +64,8 @@ export function goReading({ sub, entries, limit, check = null, benchKey = benchG
   // Its plan is its row's, else the plan table's row that serves its model (bench-quota.mjs goLimit).
   const base = { five_hour: null, seven_day: null, monthly: null, at: null, none: [], why: null, account: accountOf(sub), plan: planOf(sub) ?? limit?.plan ?? null,
     model: sub.model ?? null, key: check?.state ?? null, keyWhy: check?.why ?? null };
+  // OpenCode's own figures, where its usage response gave them, stand over the ledger's.
+  if (check?.usage) return { ...base, ...check.usage, at: check.at ?? now };
   const mine = sub.model ? subscriptionLines(entries, sub, benchKey).filter((e) => now - endedAt(e) < MONTH_MS) : [];
   if (!mine.length) return base;
   const at = Math.max(...mine.map(endedAt));
@@ -86,8 +90,30 @@ export function goUsageBySubscription({ subs = goSubscriptions(), ledger = ledge
   return subs.map((sub) => ({ login: sub, reading: goReading({ sub, entries, limit: subscriptionLimit(sub, { rows: read, plansOf }), check: checks[sub.name] ?? null, now }) }));
 }
 
-// Whether OpenCode takes the subscription's key: one GET of its usage endpoint with it.
-//   -> { state: 'accepted' } | { state: 'refused' | 'missing' | 'error', why }
+// OpenCode's usage response, checked field by field as tests/fixtures/opencode-go-usage.json records it:
+// { usage: { rolling, weekly, monthly } }, each { status, percent, resetsAt (ISO) }. Its rolling window is
+// Go's 5-hour one. A window it leaves out is null; anything else malformed reads as no usage at all, with
+// why, rather than a guess.   -> { windows: { five_hour, seven_day, monthly } } | { why }
+const GO_USAGE_WINDOWS = Object.freeze({ rolling: 'five_hour', weekly: 'seven_day', monthly: 'monthly' });
+export function parseGoUsage(body) {
+  const u = body?.usage;
+  if (!u || typeof u !== 'object' || Array.isArray(u)) return { why: 'its usage response has no usage object' };
+  const windows = { five_hour: null, seven_day: null, monthly: null };
+  for (const [name, k] of Object.entries(GO_USAGE_WINDOWS)) {
+    const w = u[name];
+    if (w == null) continue;
+    const at = typeof w.resetsAt === 'string' ? Date.parse(w.resetsAt) : NaN;
+    if (typeof w.status !== 'string' || !w.status || !Number.isFinite(w.percent) || w.percent < 0 || !Number.isFinite(at)) {
+      return { why: `its usage response's ${name} window is not { status, percent, resetsAt }` };
+    }
+    windows[k] = { used: w.percent, resetsAt: Math.ceil(at / 1000), status: w.status, limited: w.percent >= 100 || w.status !== 'ok' };
+  }
+  return { windows };
+}
+
+// Whether OpenCode takes the subscription's key: one GET of its usage endpoint with it, and on a 200 its
+// windows as that response gives them (parseGoUsage), `usage` null with `usageWhy` where it cannot be read.
+//   -> { state: 'accepted', usage, usageWhy, at } | { state: 'refused' | 'missing' | 'error', why }
 export const GO_USAGE_URL = 'https://opencode.ai/inference/go/v1/usage';
 export async function checkGoKey(sub, { fetch = globalThis.fetch, url = process.env.DESK_OPENCODE_USAGE_URL || GO_USAGE_URL, timeoutMs = 15000 } = {}) {
   const k = readKey(sub.dir);
@@ -101,7 +127,12 @@ export async function checkGoKey(sub, { fetch = globalThis.fetch, url = process.
   catch (e) { return { state: 'error', why: `OpenCode could not be reached: ${e?.cause?.code ?? e?.name ?? 'error'}` }; }
   if (r.status === 401) return { state: 'refused', why: 'OpenCode answered 401: the key is not valid' };
   if (r.status === 403) return { state: 'refused', why: 'OpenCode answered 403: the key has no Go subscription' };
-  if (r.ok) return { state: 'accepted' };
+  if (r.ok) {
+    let body = null;
+    try { body = typeof r.json === 'function' ? await r.json() : null; } catch { /* not JSON: no usage */ }
+    const p = parseGoUsage(body);
+    return { state: 'accepted', usage: p.windows ?? null, usageWhy: p.why ?? null, at: Date.now() };
+  }
   return { state: 'error', why: `OpenCode answered HTTP ${r.status}` };
 }
 
@@ -140,7 +171,7 @@ export async function goStartGate(row, { subs = goSubscriptions(), check = check
 // why the start gate would start nothing on it, where it would not.
 function windowText(k, w) {
   if (!w) return `${WINDOW_LABELS[k]} no data`;
-  if (w.limited) return `${WINDOW_LABELS[k]} at its limit until ${resetText(w.resetsAt)}`;
+  if (w.limited) return `${WINDOW_LABELS[k]} at its limit${w.status && w.status !== 'ok' ? ` (${w.status})` : ''} until ${resetText(w.resetsAt)}`;
   return `${WINDOW_LABELS[k]} ${Math.round(w.used)}%${w.resetsAt ? `, resets ${resetText(w.resetsAt)}` : ''}`;
 }
 export function goReadingsText(rows, now = Date.now()) {

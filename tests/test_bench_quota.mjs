@@ -307,6 +307,29 @@ t('a key file of two lines is refused by name, the key never printed, and nothin
 writeFileSync(keyA, 'k-plus\n');
 const leak = await G.checkGoKey(subA, { fetch: async () => { throw Object.assign(new TypeError('"Bearer k-plus" is an invalid header value'), { cause: { code: 'ERR_INVALID_ARG' } }); } });
 t('a failed fetch names its code, never its message, which can quote the key', JSON.stringify([leak.state, leak.why.includes('k-plus'), leak.why]), JSON.stringify(['error', false, 'OpenCode could not be reached: ERR_INVALID_ARG']));
+// DS-1281 AC3 (as amended 2026-12-05): an accepted key's check carries OpenCode's own windows, from its
+// usage response as recorded in fixtures/opencode-go-usage.json, and the row shows them over the ledger's.
+const usageFx = JSON.parse(readFileSync(new URL('./fixtures/opencode-go-usage.json', import.meta.url), 'utf8'));
+const isoSecs = (s) => Math.ceil(Date.parse(s) / 1000);
+const fxWin = (name) => usageFx.body.usage[name];
+const withUsage = await G.checkGoKey(subA, { fetch: async () => ({ status: 200, ok: true, json: async () => usageFx.body }) });
+t('DS-1281 AC3 the recorded usage response gives each window its status, percent and reset', JSON.stringify([withUsage.state, withUsage.usageWhy, withUsage.usage]), JSON.stringify(['accepted', null, {
+  five_hour: { used: fxWin('rolling').percent, resetsAt: isoSecs(fxWin('rolling').resetsAt), status: 'ok', limited: false },
+  seven_day: { used: fxWin('weekly').percent, resetsAt: isoSecs(fxWin('weekly').resetsAt), status: 'ok', limited: false },
+  monthly: { used: fxWin('monthly').percent, resetsAt: isoSecs(fxWin('monthly').resetsAt), status: 'ok', limited: false } }]));
+const fxRead = G.goReading({ sub: subA, entries: goLines, limit: limit15, check: withUsage, benchKey: keyA, now });
+t('DS-1281 AC3 OpenCode\'s windows stand over the ledger\'s, with its plan', JSON.stringify([fxRead.five_hour.used, fxRead.seven_day.used, fxRead.monthly.used, fxRead.plan, fxRead.at != null]),
+  JSON.stringify([0, 24, 12, 'Go Plus', true]));
+t('DS-1281 AC3 a subscription that ran nothing still shows OpenCode\'s windows', G.goReading({ sub: { ...subB, name: 'fresh', dir: join(T, 'keys', 'fresh.key'), n: 9 }, entries: goLines, limit: limit15, check: withUsage, benchKey: keyA, now }).seven_day.used, 24);
+t('DS-1281 a body with no usage object reads as no usage, saying why, and the key still accepted', JSON.stringify(G.parseGoUsage({ error: 'x' })), JSON.stringify({ why: 'its usage response has no usage object' }));
+t('DS-1281 a malformed window is not guessed at', G.parseGoUsage({ usage: { weekly: { status: 'ok', percent: '24', resetsAt: 'x' } } }).why, 'its usage response\'s weekly window is not { status, percent, resetsAt }');
+t('DS-1281 a window left out is no data', JSON.stringify(G.parseGoUsage({ usage: { weekly: fxWin('weekly') } }).windows.five_hour), 'null');
+const notJson = await G.checkGoKey(subA, { fetch: async () => ({ status: 200, ok: true, json: async () => { throw new SyntaxError('x'); } }) });
+t('DS-1281 a 200 that is not JSON still accepts the key, with no usage', JSON.stringify([notJson.state, notJson.usage]), JSON.stringify(['accepted', null]));
+const limitedUse = G.parseGoUsage({ usage: { ...usageFx.body.usage, rolling: { status: 'rate_limited', percent: 100, resetsAt: new Date(now + 2 * H).toISOString() } } }).windows;
+const limitedRead = G.goReading({ sub: subA, entries: [], limit: limit15, check: { state: 'accepted', usage: limitedUse, at: now }, benchKey: keyA, now });
+t('DS-1281 a window OpenCode says is not ok holds the start gate until its reset', G.goStartWhy(limitedRead, now), `at its 5-hour limit until ${resetText(Math.ceil((now + 2 * H) / 1000))}`);
+t('DS-1281 and the readings row names OpenCode\'s status', G.goReadingsText([{ login: subA, reading: limitedRead }], now).includes('5h at its limit (rate_limited) until'), true);
 const refusedRead = G.goReading({ sub: subA, entries: goLines, limit: limit15, check: refused, benchKey: keyA, now });
 t('DS-1276 AC3 a refused key starts nothing, whatever its windows say', G.goStartWhy(refusedRead, now), 'key refused (OpenCode answered 401: the key is not valid)');
 t('DS-1276 AC3 and its row says so, and that desk starts nothing on it', [/^#6 plus  a@example\.com · Go Plus · opencode-go\/kimi-k3 · key refused · 5h 10%/, / · starts nothing: key refused \(OpenCode answered 401: the key is not valid\)$/]

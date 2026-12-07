@@ -7,7 +7,7 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { watch, off, status, watchedRepos, queuedAws, onAws, fallbackIssue, appTokenVar, FALLBACK_VAR, WATCHED_VAR, STUCK_MS } from '../desk/bin/aws-fallback.mjs';
+import { watch, off, status, watchHome, watchedRepos, queuedAws, onAws, fallbackIssue, appTokenVar, FALLBACK_VAR, WATCHED_VAR, STUCK_MS, HOME_REPO } from '../desk/bin/aws-fallback.mjs';
 import { parseWorkflow, jobSteps, mapping } from '../desk/bin/workflow-yaml.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -166,6 +166,23 @@ t('the workflow mints one App token per owner from the App secrets, and hands ea
   mints.every((m) => watchEnv[appTokenVar(m.with.owner?.value ?? '')]?.value === `\${{ steps.${m.id}.outputs.token }}`),
   watchEnv.FALLBACK_TOKEN?.value,
 ], [['bigbenjoman', 'Sophos-Education'], true, true, '${{ secrets.DESK_AWS_FALLBACK_TOKEN }}']);
+const wf = parseWorkflow(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../.github/workflows/aws-fallback-watch.yml'), 'utf8'));
+const on = mapping(wf.on.block);
+const called = mapping(on.workflow_call?.block ?? []);
+const checkout = steps.find((s) => s.uses?.value.startsWith('actions/checkout@'));
+t('DS-1373 AC1/AC2 the watch keeps its schedule and dispatch, and is callable with the three secrets and the watched repos as an input', [
+  Object.keys(on),
+  Object.entries(mapping(called.secrets?.block ?? [])).map(([k, v]) => [k, mapping(v.block).required?.value]),
+  Object.keys(mapping(called.inputs?.block ?? [])),
+  watchEnv[WATCHED_VAR]?.value,
+  mapping(checkout?.with?.block ?? []).repository?.value,
+], [
+  ['schedule', 'workflow_dispatch', 'workflow_call'],
+  [['DESK_GH_APP_ID', 'true'], ['DESK_GH_APP_PRIVATE_KEY', 'true'], ['DESK_AWS_FALLBACK_TOKEN', 'true']],
+  ['watched-repos'],
+  '${{ inputs.watched-repos || vars.DESK_AWS_WATCHED_REPOS }}',
+  'bigbenjoman/desk-skills',
+]);
 
 // ---- AC4: off ---------------------------------------------------------------------------------
 let present = true;
@@ -189,6 +206,10 @@ t('AC7 status: every watched repo, on since when or off, and the last watchdog r
 const st2 = [];
 status({ api: fakeApi({}).api, repos: ['acme/app'], home: 'acme/desk-skills', log: (l) => st2.push(l) });
 t('AC7 status of one repo, before the watchdog has ever run', st2.at(-1), 'cannot read the watchdog\'s runs on acme/desk-skills: gh api -X GET repos/acme/desk-skills/actions/workflows/aws-fallback-watch.yml/runs?per_page=1: Not Found (HTTP 404)');
+t('DS-1373 AC3 the watchdog\'s home is §4 AWS fallback watch home where it is set', watchHome(() => 'acme/ops'), 'acme/ops');
+t('DS-1373 AC4 with no home set, or no config to read, it is desk-skills', [watchHome(() => null), watchHome(() => ''), watchHome(() => { throw new Error('no config'); })], Array(3).fill('bigbenjoman/desk-skills'));
+t('the default home is the schema row\'s default, the one place it is written', HOME_REPO, 'bigbenjoman/desk-skills');
+t('DS-1373 a home that is not owner/name is refused, not guessed', (() => { try { return watchHome(() => 'acme'); } catch (e) { return e.message; } })(), '§4 AWS fallback watch home wants owner/name, not acme');
 t('the issue body tells how to turn it off', fallbackIssue({ repo: 'acme/app', at: 'T', job: job(1, 2, 3), runs: [2] }).body.includes('desk-ci.mjs aws-fallback off --repo acme/app'), true);
 
 // ---- desk-ci.mjs aws-fallback, end to end against a fake gh ------------------------------------
@@ -213,6 +234,10 @@ esac
   const o = cli('off', '--repo', 'acme/app');
   t('desk-ci.mjs aws-fallback off deletes the variable', readFileSync(LOG, 'utf8').includes(`api -H Accept: application/vnd.github+json -X DELETE repos/acme/app/actions/variables/${FALLBACK_VAR}`), true);
   t('and, reading it back still on, says it is not off and fails', [o.status, /not off/.test(o.stdout)], [1, true]);
+  const ROWS = join(T, 'rows.json');
+  writeFileSync(ROWS, JSON.stringify({ 'aws-watch-home': 'acme/ops' }));
+  spawnSync(process.execPath, [DESK_CI, 'aws-fallback', 'status', '--repo', 'acme/app'], { encoding: 'utf8', env: { ...process.env, PATH: `${BIN}:${process.env.PATH}`, DESK_CONFIG_FILE: ROWS } });
+  t('DS-1373 AC3 desk-ci.mjs aws-fallback status reads the watchdog\'s runs in the configured home', readFileSync(LOG, 'utf8').includes('repos/acme/ops/actions/workflows/aws-fallback-watch.yml/runs?per_page=1'), true);
   t('desk-ci.mjs aws-fallback off wants --repo', cli('off').status, 2);
   t('desk-ci.mjs aws-fallback with no subcommand prints the usage', [cli().status, /aws-fallback off --repo/.test(cli().stderr)], [2, true]);
 } finally { rmSync(T, { recursive: true, force: true }); }
