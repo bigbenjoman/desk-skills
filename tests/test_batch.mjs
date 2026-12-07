@@ -550,7 +550,8 @@ writeQ('X-9', { epic: 'X-9', base: 'feat/x-9', promotion: lastRecorded, tickets:
   'X-11': { key: 'X-11', state: 'triaged' },
 } });
 mkdirSync(join(namedS('X-9'), 'triage'), { recursive: true });
-writeFileSync(join(namedS('X-9'), 'triage', 'X-11.json'), JSON.stringify({ ticket: 'X-11', type: 'Task', lane: 'A', lane_reason: 'r', summary: 's', branch: 'fix/X-11', files_in_scope: ['f/X-11'], unknowns: [], blockers: [] }));
+// A child of the epic itself (DS-1138: transfer lets the archive move it, as it always has).
+writeFileSync(join(namedS('X-9'), 'triage', 'X-11.json'), JSON.stringify({ ticket: 'X-11', type: 'Task', lane: 'A', lane_reason: 'r', summary: 's', branch: 'fix/X-11', files_in_scope: ['f/X-11'], unknowns: [], blockers: [], epic: { key: 'X-9' } }));
 a = res(archive('X-9', { 9: 'MERGED', 10: 'MERGED' }));
 t('DS-523 AC3 a ticket left after the last promotion: the batch is archived', a.archived, true);
 t('DS-523 AC3 the ticket is in the standing batch', JSON.parse(readFileSync(standingQ, 'utf8')).tickets['X-11']?.state, 'triaged');
@@ -894,15 +895,6 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   t('DS-1138 a PR GitHub reads at another head is not moved', `${r.code !== 0} ${r.out.includes(`PR #55's head is fffffffff on GitHub, not ${head.slice(0, 9)} as recorded`)} ${r.edits === ''} ${r.same}`, 'true true true true');
   r = move('RT-7', { retarget: false });
   t('DS-1138 without --retarget a ticket with a PR still refuses, naming the flag', `${r.code !== 0} ${r.out.includes('or move it with --retarget')} ${r.same}`, 'true true true');
-
-  // A child of the epic whose feature batch it is in never leaves it, PR or not.
-  writeQ('EP-1', { epic: 'EP-1', base: 'feat/ep-1', supervised: true, tickets: { 'EP-2': { key: 'EP-2', state: 'triaged' } } });
-  mkdirSync(join(namedS('EP-1'), 'triage'), { recursive: true });
-  writeFileSync(join(namedS('EP-1'), 'triage', 'EP-2.json'), JSON.stringify({ ticket: 'EP-2', type: 'Task', lane: 'A', lane_reason: 'r', summary: 's', branch: 'feat/EP-2', files_in_scope: ['f/EP-2'], unknowns: [], blockers: [], epic: { key: 'EP-1' } }));
-  const epicWas = `${readFileSync(standingQ, 'utf8')}\n${readFileSync(namedQ('EP-1'), 'utf8')}`;
-  r = cli('queue.mjs', ['--batch', 'EP-1', 'transfer', 'EP-2', 'standing']);
-  t('DS-1138 a child of the epic whose batch it is in is not moved out of it',
-    `${r.code !== 0} ${r.out.includes('EP-2 is a child of epic EP-1, whose feature batch it is in: it stays there, never another')} ${`${readFileSync(standingQ, 'utf8')}\n${readFileSync(namedQ('EP-1'), 'utf8')}` === epicWas}`, 'true true true');
 }
 
 // DS-689: a file §4 Append-only paths covers is no collision, at admit or in plan-batch; any other

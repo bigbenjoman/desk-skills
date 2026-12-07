@@ -58,6 +58,24 @@ t('the rule is on under an on master when unset', modes('on', null)[BASE_MOVE], 
   // an epic child never leaves its feature batch for the standing one.
   const feature = run(snap(s.tickets, s.triage, { defaultBranch: 'feat/E-1' }), { unpromoted: { branch: 'main', state: 'none' }, running: [{ name: null, base: 'main' }] });
   t('a blocker on the default branch moves nothing out of a feature batch', j([feature.of('transfer').length, feature.of('epic-line').length]), j([0, 0]));
+  // Nor does a blocker on another batch's base move a child of the batch's own epic, or hand it on: it
+  // stays in its feature batch, so nothing is read for it either.
+  const child = run(snap(s.tickets, { 'DS-704': { ...rec('DS-700'), epic: { key: 'E-1' } } }, { defaultBranch: 'feat/E-1', epic: 'E-1' }));
+  t('a child of this feature batch\'s epic is neither read, moved nor handed on', j([child.of('unpromoted').length, child.of('transfer').length, child.of('report').length, child.of('epic-line').length]), j([0, 0, 0, 0]));
+  const other = run(snap(s.tickets, { 'DS-704': { ...rec('DS-700'), epic: { key: 'E-2' } } }, { defaultBranch: 'feat/E-1', epic: 'E-1' }));
+  t('a ticket of another epic in a feature batch still moves', other.of('transfer').length, 1);
+  // A condition hold the person set stays here: a move would drop it.
+  const until = run(snap(byKey(held('DS-704', 'DS-700', { held_until: 'DS-650 merged', held_reason: 'r' })), s.triage));
+  t('a ticket under a hold --until condition is not moved', until.of('transfer').length, 0);
+}
+
+// ---- blockers on two other bases: no one batch has them all, so nothing moves ----
+{
+  const two = { blockers: [{ key: 'DS-700', category: 'indeterminate', type: 'Story' }, { key: 'DS-701', category: 'indeterminate', type: 'Story' }] };
+  const on = (a, b) => ({ unpromoted: (x) => ({ branch: x.key === 'DS-700' ? a : b, state: 'none' }), running: [...RUNNING, { name: 'DS-692', base: 'feat/DS-692' }] });
+  const s = snap(byKey(built('DS-705', 'DS-700|DS-701')), { 'DS-705': two });
+  t('its PR\'s blockers on two other bases: it is not moved', run(s, on('feat/DS-691', 'feat/DS-692')).of('transfer').length, 0);
+  t('both on one other base: it moves there', j(run(s, on('feat/DS-691', 'feat/DS-691')).of('transfer').map((a) => a.to)), j(['DS-691']));
 }
 
 // ---- AC1 a built ticket's PR goes with it, retargeted ----

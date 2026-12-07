@@ -7,8 +7,8 @@
 //
 // The rule, "Unblock: move to the blocker's base" (unblock-base-move): a ticket held behind a blocker in
 // no batch (held_outside), or one whose open PR's merge waits on one (merge_after), where that blocker's
-// code merged into the base of another running batch and has not reached this batch's base, joins that
-// batch (queue.mjs transfer), where its hold lifts once that batch's pass reads it landed. An open PR
+// code merged into the base of another running batch and has not reached this batch's base (every such
+// blocker on that one base), joins that batch (queue.mjs transfer), where its hold lifts once that batch's pass reads it landed. An open PR
 // goes with it (transfer --retarget), moved onto that base pinned to its recorded head, but only a PR desk
 // opened: one adopted, on another branch or by another account is left alone, and said so. A move the
 // transfer refuses (a worktree holding work origin lacks, a hold that cannot go) is handed to the person
@@ -55,8 +55,8 @@ export function outsideWaits(t, rec, tickets) {
 export const moveCommand = (queueBin, batch, key, to, retarget) =>
   `node ${queueBin}${batch ? ` --batch ${batch}` : ''} transfer ${key} ${to ?? 'standing'}${retarget ? ' --retarget' : ''}`;
 
-// The snapshot: tickets, triage (each ticket's record), defaultBranch (this batch's base), repoDefault
-// (the repo's default branch), modes
+// The snapshot: tickets, epic (this batch's epic, if a feature batch), triage (each ticket's record),
+// defaultBranch (this batch's base), repoDefault (the repo's default branch), modes
 // (unblockModes), now (in ms), dry, logins (E.verdictLogins), queueBin, batch (this batch's name, null
 // for standing).
 export function* decideBaseMoves(s) {
@@ -67,6 +67,10 @@ export function* decideBaseMoves(s) {
   const asked = new Map();
   let running;
   for (const t of Object.values(s.tickets)) {
+    // A child of this feature batch's epic stays in it: its blockers reach it through the feature base.
+    if (s.epic && s.triage[t.key]?.epic?.key === s.epic) continue;
+    // A condition the person set (hold --until) does not go with a move: it stays here under it.
+    if (t.held_until) continue;
     const waits = outsideWaits(t, s.triage[t.key] ?? null, s.tickets);
     if (!waits.length) continue;
     // Read within the interval, the blocker and branch it found stand, if it still waits on that blocker.
@@ -76,14 +80,17 @@ export function* decideBaseMoves(s) {
       if (!kept.blocker || !waits.includes(kept.blocker)) continue;
       found = { blocker: kept.blocker, branch: kept.branch };
     } else {
+      const elsewhere = new Map();
       for (const p of waits) {
         if (!asked.has(p)) asked.set(p, yield { type: 'unpromoted', key: p, into: s.defaultBranch });
         const u = asked.get(p);
         // A branch already promoted into this base brings the code here: the outside holds lift it. So
         // does the repo's default branch, which a feature base syncs from.
         const synced = u?.branch === s.repoDefault && s.defaultBranch !== s.repoDefault;
-        if (u?.branch && u.state !== 'merged' && !synced) { found = { blocker: p, branch: u.branch }; break; }
+        if (u?.branch && u.state !== 'merged' && !synced && !elsewhere.has(u.branch)) elsewhere.set(u.branch, p);
       }
+      // Blockers on two other bases: no one batch has them all, and a move to either would move it back.
+      if (elsewhere.size === 1) { const [[branch, blocker]] = elsewhere; found = { blocker, branch }; }
       if (!s.dry) yield set(t.key, `base_move=${JSON.stringify({ read: new Date(s.now).toISOString(), ...(found ?? {}) })}`);
     }
     if (!found) continue;

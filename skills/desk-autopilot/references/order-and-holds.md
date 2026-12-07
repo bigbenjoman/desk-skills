@@ -146,7 +146,9 @@ its worktree is kept, and its blockers there hold its merge (`merge_order`, `mer
 desk opened moves; one adopted, on another branch or by another account is left alone, and the
 report says so. A move the transfer refuses (a worktree holding work origin lacks, a hold that
 cannot go) is listed under WAITING ON YOU every pass, with the exact `queue.mjs transfer` command.
-At `shadow` the report lists each move it would make. A ticket's blockers are read from GitHub at
+Nothing moves a child of the feature batch's own epic (its blockers reach it through the feature
+base), a ticket under a `hold --until` condition, or one whose blockers sit on two other bases, which
+no single batch brings together. At `shadow` the report lists each move it would make. A ticket's blockers are read from GitHub at
 most once every 30 minutes (`base_move.read`).
 
 A ticket parked for its lane (C, D), its size (L, XL) or its design is planned like any other: its

@@ -1235,8 +1235,6 @@ function transfer(q, key, to, { sibling = false, handOver = false, retarget = fa
   const epic = r.epic?.key;
   const epicHeld = epic && epic !== name && running.some((b) => b.name === epic);
   if (epicHeld && !sibling) throw new Error(`${key} is a child of epic ${epic}, whose feature batch ${epic} is running: it joins that batch, never another. Nothing was moved`);
-  // Nor does it leave its own epic's batch, which otherRunning leaves out, unless to a sibling epic's.
-  if (epic && q.epic === epic && !sibling) throw new Error(`${key} is a child of epic ${epic}, whose feature batch it is in: it stays there, never another. Nothing was moved`);
   lock(`${dest.queue}.lock`);
   const tq = readQueue(dest.queue);
   if (finished(tq)) throw new Error(`${batchWord(dest)} finished meanwhile. Nothing was moved`);
