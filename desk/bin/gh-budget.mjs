@@ -66,6 +66,10 @@ export const HOLD_JITTER_MS = 120 * 1000;
 // sessions (the mirror reads less below it: mirror.mjs), and the share of the limit kept when it is on.
 export const RESERVE_BEHAVIOUR = 'github-reserve';
 export const RESERVE_SHARE = 0.15;
+// The share this machine keeps in reserve: RESERVE_SHARE while the github-reserve row is on, else 0.
+// `rowOf` reads a machine profile row (desk-env.mjs machineBehaviour), passed in as this file loads no
+// config; a profile that does not read throws, and each caller reads that as no reserve.
+export const reserveShare = (rowOf) => (rowOf(RESERVE_BEHAVIOUR)?.value === 'on' ? RESERVE_SHARE : 0);
 // The machine profile's row that holds new worker spawns while a bucket is low (spawnHold; health.mjs
 // budgetHold), and how near a low bucket's reset must be for it to hold none: a worker started then
 // meets a refilled bucket by the time it first reads.
@@ -251,6 +255,10 @@ export function jitterMs(seed, reset) {
   const h = createHash('sha256').update(`${seed}:${reset}`).digest();
   return Math.floor((h.readUInt32BE(0) / 0xffffffff) * HOLD_JITTER_MS);
 }
+
+// The delay a ticket parked on GitHub's limit adds to the reset it waits for (clears-when.mjs
+// transientTimer's ghJitter): its jitterMs share, where the spawn hold is `on`, else none (null).
+export const parkJitter = (key, on) => (on ? (atMs) => jitterMs(key, Math.round(atMs / 1000)) : null);
 
 // Whether a read from `resource` by a process in `role` is held for an empty bucket, from `budget`
 // (budget.json as read) under `identity`. A worker's read is held while the bucket's figure reads 0 left,

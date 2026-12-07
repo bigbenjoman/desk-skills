@@ -1066,12 +1066,12 @@ mirror on; beat 1; fresh; hm 0
 check "DS-1268 AC1 the limit's reset comes from the mirror's figure, with no rate-limit read" '[ "$(gcalls "api rate_limit")" = 0 ] && grep -qF "GitHub CLI: the GitHub API rate limit is used up, not a sign-in; it resets at $FIGURE_RESET" <<< "$out"'
 check "DS-1268 AC1 the health line reports the figure's remaining and reset" 'grep -qF "GitHub budget: core 0 of 5000 left, resets at $FIGURE_RESET (from the mirror, 0s old)" <<< "$out"'
 check "DS-1268 AC4 a heartbeat a minute old is not red"          '! grep -q "GitHub mirror red" <<< "$out" && ! [[ "$(pushes)" =~ :mirror ]]'
-check "DS-1252 AC1 the budget hold row unset: the line names no hold" '! grep -q "GitHub budget holds" <<< "$out"'
-# DS-1252: with github-budget-hold on and core used up an hour from its reset, the line says it holds.
+check "DS-1252 AC1 the budget hold row unset: the line names no hold" 'grep -qF "GitHub budget: core 0 of 5000 left" <<< "$out" && ! grep -q "GitHub budget holds" <<< "$out"'
+# With github-budget-hold on and core used up an hour from its reset, the line says it holds.
 printf '| `github-budget-hold` | `on` | test |\n' >> "$T/machine.md"; fresh; hm 0
 check "DS-1252 AC2 the hold on: the health line says it holds new spawns until the reset" 'grep -qF "the GitHub budget holds new spawns until its reset at $FIGURE_RESET: core has 0 of 5000 left, used up" <<< "$out"'
 hm 50
-check "DS-1252 AC2 10 minutes from the reset, it holds no longer"  '! grep -q "GitHub budget holds" <<< "$out"'
+check "DS-1252 AC2 10 minutes from the reset, it holds no longer"  'grep -qF "GitHub budget: core 0 of 5000 left" <<< "$out" && ! grep -q "GitHub budget holds" <<< "$out"'
 mirror on
 # AC5: the mirror on but no figure read: the rate limit is read as before.
 figure none; fresh; hm 0

@@ -126,7 +126,7 @@ import { FAILED } from './post-merge.mjs';
 import { priorityOf } from './candidates.mjs';
 import { tryLock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { daemonRunning, HELD_MS, mirrorOn, mirrorRoot, readApp, readMirror, readRepo, snapshotFailing } from './mirror/store.mjs';
-import { figure, readBudget, RESERVE_BEHAVIOUR, RESERVE_SHARE, SHOWN, SPAWN_HOLD_BEHAVIOUR, spawnHold } from './gh-budget.mjs';
+import { figure, readBudget, reserveShare, SHOWN, SPAWN_HOLD_BEHAVIOUR, spawnHold } from './gh-budget.mjs';
 import { identityOf } from './gh-calls.mjs';
 import { SERVER_ERROR } from './clears-when.mjs';
 import { BUDGET_EXIT } from './gh-budget.mjs';
@@ -212,8 +212,7 @@ export function budgetFigure(cmdEnv = process.env, { resource = 'core', root = m
   try { return figure(readBudget(root)[identityOf(cmdEnv)]?.[resource], now); } catch { return null; }
 }
 // Whether the machine profile's github-budget-hold row is on (off when unset, or a profile that does not read).
-const rowOn = (name) => { try { return E.machineBehaviour(name).value === 'on'; } catch { return false; } };
-export const budgetHoldOn = () => rowOn(SPAWN_HOLD_BEHAVIOUR);
+export const budgetHoldOn = () => { try { return E.machineBehaviour(SPAWN_HOLD_BEHAVIOUR).value === 'on'; } catch { return false; } };
 // The budget hold on new worker spawns (gh-budget.mjs spawnHold), from the machine's core and GraphQL
 // figures for `cmdEnv`'s token, against the reserve the github-reserve row keeps (none while it is off,
 // when only an empty bucket holds): { resource, remaining, limit, kept, reset (s), until (ISO), text },
@@ -222,7 +221,8 @@ export const budgetHoldOn = () => rowOn(SPAWN_HOLD_BEHAVIOUR);
 export function budgetHold(cmdEnv = process.env, { root = mirrorRoot(), now = Date.now() } = {}) {
   if (!budgetHoldOn()) return null;
   const figs = Object.fromEntries(SHOWN.map((resource) => [resource, budgetFigure(cmdEnv, { resource, root, now })]));
-  const h = spawnHold(figs, { share: rowOn(RESERVE_BEHAVIOUR) ? RESERVE_SHARE : 0, now });
+  const share = (() => { try { return reserveShare(E.machineBehaviour); } catch { return 0; } })();
+  const h = spawnHold(figs, { share, now });
   if (!h) return null;
   const until = new Date(h.reset * 1000).toISOString();
   const name = h.resource === 'graphql' ? 'GraphQL' : h.resource;
@@ -849,7 +849,8 @@ export function mirrorHeartbeatItem(slug, { root = mirrorRoot(), now = Date.now(
 // and `unconfirmed` the remote failures rechecked before they are told.
 export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = Date.now(), env = process.env } = {}) {
   if (/^off$/i.test(env.AUTOPILOT_HEALTH_CHECKS ?? '')) {
-    return { off: true, failing: [], holding: [], budgetHold: null, recovered: [], unconfirmed: [], stalls: [], push: [], reviewer: null, line: 'health: checks off (AUTOPILOT_HEALTH_CHECKS=off)' };
+    // The budget hold is the machine row's, not a check, so the switch leaves it standing.
+    return { off: true, failing: [], holding: [], budgetHold: budgetHold(env, { now }), recovered: [], unconfirmed: [], stalls: [], push: [], reviewer: null, line: 'health: checks off (AUTOPILOT_HEALTH_CHECKS=off)' };
   }
   const reviewerWanted = (() => { try { return E.gateReviewers() != null; } catch { return true; } })();
   const skip = Object.fromEntries(CHECKS.map((c) => [c.id, notRequired(c.id)]).filter(([, why]) => why));

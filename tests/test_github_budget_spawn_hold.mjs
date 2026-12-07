@@ -1,7 +1,7 @@
 // suite: github-budget-spawn-hold (the opt-in machine row that holds new spawns while the GitHub budget is low)
 // layer: L1
 // covers: desk/bin/gh-budget.mjs desk/bin/health.mjs desk/bin/pass/eligibility.mjs desk/bin/clears-when.mjs desk/bin/behaviours.mjs desk/bin/machine.mjs
-// DS-1252. Scripted budget files and machine profiles in a scratch directory, on a fixed clock: the
+// Scripted budget files and machine profiles in a scratch directory, on a fixed clock: the
 // pure hold (spawnHold), health.mjs's read of it (budgetHold), the pass's spawn gate (decideEligibility)
 // and the jitter a park on GitHub's limit waits (transientTimer). Nothing touches GitHub or your real ~/.claude.
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -79,11 +79,11 @@ profile({ 'github-mirror': 'off', 'github-budget-hold': 'on' });
 t('AC4 the mirror off, so no figure: nothing held', hold(), null);
 profile({ 'github-mirror': 'on', 'github-budget-hold': 'on' });
 t('AC4 another token\'s figure is not this one\'s', H.budgetHold({ DESK_GH_IDENTITY: 'login u' }, { now: NOW }), null);
-t('health() with its checks off (AUTOPILOT_HEALTH_CHECKS=off) holds nothing',
-  await (async () => {
-    const r = await H.health({ state: join(T, 'state'), slug: 'acme__widgets', now: NOW, env: { ...process.env, ...ENV, AUTOPILOT_HEALTH_CHECKS: 'off' } });
-    return r.budgetHold;
-  })(), null);
+const checksOff = async () => (await H.health({ state: join(T, 'state'), slug: 'acme__widgets', now: NOW, env: { ...process.env, ...ENV, AUTOPILOT_HEALTH_CHECKS: 'off' } })).budgetHold;
+t('AC2 health() with its checks off (AUTOPILOT_HEALTH_CHECKS=off) still holds while the row is on', (await checksOff())?.until, iso(S + 3600));
+profile({ 'github-mirror': 'on' });
+t('AC1 health() with its checks off and the row unset holds nothing', await checksOff(), null);
+profile({ 'github-mirror': 'on', 'github-budget-hold': 'on' });
 
 // ---- the pass's spawn gate ---------------------------------------------------------------------------
 const snap = (tickets, more = {}) => ({
@@ -117,10 +117,9 @@ t('AC4 a snapshot with no budget hold read spawns as today', e.spawnHeld, null);
 const now = Date.parse('2026-12-01T08:00:00Z');
 const RESET = '2026-12-01T09:00:00.000Z';
 const q = 'gh pr view failed: GraphQL: API rate limit already exceeded for user ID 1.';
-const jit = (key) => (atMs) => B.jitterMs(key, Math.round(atMs / 1000));
 const at = (question, o) => Date.parse(transientTimer(question, now, { ghReset: () => RESET, ...o })?.cond.at ?? '');
-t('AC3 the hold off: requeued at the reset, as today', at(q, {}), Date.parse(RESET));
-const delays = ['DS-1', 'DS-2', 'DS-3', 'DS-4', 'DS-5'].map((k) => at(q, { ghJitter: jit(k) }) - Date.parse(RESET));
+t('AC3 the hold off: no jitter, so requeued at the reset, as today', [B.parkJitter('DS-1', false), at(q, { ghJitter: B.parkJitter('DS-1', false) })], [null, Date.parse(RESET)]);
+const delays = ['DS-1', 'DS-2', 'DS-3', 'DS-4', 'DS-5'].map((k) => at(q, { ghJitter: B.parkJitter(k, true) }) - Date.parse(RESET));
 t('AC3 the hold on: each ticket waits the reset plus 0 to 120 seconds', delays.every((d) => d >= 0 && d <= 120000), true);
 t('AC3 the tickets held on one reset do not all go together', new Set(delays).size > 1, true);
 t('AC3 a reset the question names gets the delay too', at('the GitHub API rate limit is used up; gh pr create failed. It resets at 2026-12-01T10:00:00Z', { ghJitter: () => 30000 }), Date.parse('2026-12-01T10:00:30Z'));
