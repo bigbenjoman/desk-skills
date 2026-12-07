@@ -205,6 +205,7 @@ import {
 import {
   RESTATE_MS,
   UNREADABLE,
+  baseHasBranch,
   capAfter,
   checkCond,
   checksWhy,
@@ -217,6 +218,7 @@ import {
   queuedIn,
   recorded,
   transientTimer,
+  withGhJitter,
   withQuestion,
 } from './clears-when.mjs';
 import {
@@ -455,6 +457,7 @@ import {
   untriggeredChecks,
   workflowsCache,
 } from './gate.mjs';
+import { parkJitter } from './gh-budget.mjs';
 import { ghCallPath } from './gh-calls.mjs';
 import { goStartGate } from './go-usage.mjs';
 import {
@@ -484,6 +487,7 @@ import {
 import {
   MISMATCH_WORDS,
   SERVER_BACKOFF_STEPS,
+  budgetHoldOn,
   ghLimitResetNow,
   health,
   markFailed as markHealthFailed,
@@ -796,7 +800,11 @@ import {
 import {
   CLOSE_GRANT,
   CLOSE_SUPERSEDED,
+  LINK_GRANT,
+  issueOf,
+  linkArgs,
   settleModes,
+  unlinkArgs,
 } from './pass/settle.mjs';
 import {
   FRESH_LOG_MS,
@@ -2118,14 +2126,19 @@ function clearsWhenOf(t, log, question) {
     report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" recorded as ${describeCond(p.cond)}, where its question says`);
   }
   const now = Date.parse(PASS_AT);
+  // With the GitHub budget hold on, a park on GitHub's limit waits its reset plus the ticket's share of
+  // up to 2 minutes (gh-budget.mjs jitterMs), so the tickets it held do not all start the moment it resets:
+  // the reset the worker wrote as its clears-when, or else the one read for it.
+  const ghJitter = parkJitter(t.key, budgetHoldOn());
   if (p.ok && recorded(p.cond)) {
-    const capped = capAfter(p.cond, now);
-    if (capped !== p.cond) report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" is more than a day away: recorded as ${describeCond(capped)}`);
+    const cond = withGhJitter(p.cond, question, ghJitter);
+    const capped = capAfter(cond, now);
+    if (capped !== cond) report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" is more than a day away: recorded as ${describeCond(capped)}`);
     return capped;
   }
   const prev = t.prev_park?.clears_when;
   const step = prev?.kind === 'after' && Number(prev.github_wait) > 0 ? Number(prev.github_wait) + 1 : 1;
-  const wait = transientTimer(question, now, { ghReset: () => ghLimitResetNow(), backoffMs: serverDelay(step) });
+  const wait = transientTimer(question, now, { ghReset: () => ghLimitResetNow(), backoffMs: serverDelay(step), ghJitter });
   const onGitHub = wait?.cond.kind === 'after' && githubWait(question);
   const timer = onGitHub ? { ...wait.cond, github_wait: step } : wait?.cond ?? null;
   if (onGitHub && step > SERVER_BACKOFF_STEPS) {
@@ -2979,12 +2992,10 @@ const clearsRead = {
     const source = E.configValue('default-branch');
     const base = E.batchBase() ?? source;
     if (base === branch) return { holds: true };
-    cached(`fetch:${base}:${branch}`, () => readOrThrow(`git fetch ${base} ${branch}`, 'git',
-      ['-C', MAIN, 'fetch', '-q', 'origin', `refs/heads/${base}:refs/remotes/origin/${base}`, `refs/heads/${branch}:refs/remotes/origin/${branch}`]));
-    const n = Number(readOrThrow(`git rev-list origin/${base}..origin/${branch}`, 'git', ['-C', MAIN, 'rev-list', '--count', `origin/${base}..origin/${branch}`]));
-    if (!n) return { holds: true };
     const why = branch === source && baseNotSynced ? `, and the base did not sync this pass: ${baseNotSynced}` : '';
-    return { holds: false, note: `${base} is ${n} commit(s) behind ${branch}${why}` };
+    // A branch deleted after its PR merged is read through that PR.
+    const merged = (b) => JSON.parse(readOrThrow(`gh pr list --head ${b}`, 'gh', ['pr', 'list', '--repo', GH_REPO, '--head', b, '--state', 'merged', '--json', 'number,mergeCommit,headRefOid']) || '[]');
+    return cached(`base-contains:${base}:${branch}`, () => baseHasBranch((args) => shOut('git', ['-C', MAIN, ...args]), base, branch, { merged, why }));
   },
   link: (l) => linkThere(cached(`links:${l.key}`, () => JSON.parse(readOrThrow(`desk-jira get ${l.key}`, 'desk-jira', ['get', l.key, '--json']))?.fields?.issuelinks), l),
   reviews: (n) => cached(`reviews:${n}`, () => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,reviews']))),
@@ -3305,6 +3316,8 @@ const RECONCILE_VERBS = {
   // The item is the ticket's standing line (reconcileFailed): raising it only records it.
   raise: () => null,
   close: (a) => { const r = shOut('gh', ['pr', 'close', String(a.pr), '--repo', GH_REPO, '--comment', a.comment]); return r.ok ? null : r.out; },
+  link: (a) => { const r = shOut('desk-jira', linkArgs(a.key, a.other)); return r.ok && linkMade(r.out) ? null : r.out; },
+  unlink: (a) => { const r = shOut('desk-jira', unlinkArgs(a.key, a.other)); return r.ok && /^(unlinked|not linked): /m.test(r.out) ? null : r.out; },
 };
 if (anyRule(RECONCILE_MODES)) {
   const file = join(STATE, 'reconcile.json');
@@ -3323,7 +3336,7 @@ if (anyRule(RECONCILE_MODES)) {
       }
       return { tickets, triage: Object.fromEntries(Object.keys(tickets).map((k) => [k, triageRec(k)])), modes: RECONCILE_MODES, deadRoots: DEAD_ROOTS, ledger, passAt: PASS_AT,
         base: DEFAULT_BRANCH, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(),
-        prs, handle: conflictHandle, repo: GH_REPO, closeGrant: E.permission(CLOSE_GRANT),
+        prs, handle: conflictHandle, repo: GH_REPO, closeGrant: E.permission(CLOSE_GRANT), linkGrant: E.permission(LINK_GRANT),
         trackerKeys: new Set(Object.keys(tickets).filter((k) => { const x = E.ticketKind(k); return onJira && x.ok && x.kind === 'tracker'; })) };
     },
     decide: decideReconcile,
@@ -3338,6 +3351,13 @@ if (anyRule(RECONCILE_MODES)) {
       },
       tracker: (a) => { if (!onJira) return null; try { return clearsRead.ticket(a.key); } catch { return null; } },
       'pr-state': (a) => { try { const v = clearsRead.pr(Number(a.pr)); return v?.state ? { state: String(v.state).toUpperCase(), mergedAt: v.mergedAt || null } : null; } catch { return null; } },
+      // Jira answers 404 for an issue that does not exist; any other failure is unread.
+      issue: (a) => {
+        if (!onJira) return null;
+        const r = shOut('desk-jira', ['get', a.key, '--json']);
+        if (!r.ok) return /^HTTP 404 /m.test(r.out) ? { exists: false } : null;
+        try { return issueOf(JSON.parse(r.out)); } catch { return null; }
+      },
       wait: (a) => { sayWait(a.cause, a.line); },
       'edge-owner': edgeOwner,
       evidence: (a, s) => {
@@ -5128,7 +5148,7 @@ let ELIGIBILITY = null;
 runSteps({
   name: 'eligibility',
   snapshot: () => ({
-    tickets: fresh.tickets, budget: BUDGET, modelsBad, checkin: CHECKIN, health: { stalls: HEALTH.stalls, holding: HEALTH.holding },
+    tickets: fresh.tickets, budget: BUDGET, modelsBad, checkin: CHECKIN, health: { stalls: HEALTH.stalls, holding: HEALTH.holding, budgetHold: HEALTH.budgetHold ?? null },
     pace: { bad: PACE.bad, hold: PACE.hold, line: PACE.line }, paceProbe,
     memory: { low: lowMemory, avail: availGB, hold: GATE.hold, start: GATE.start, dropTo: GATE.dropTo, harm: harmWhy }, lockQueue: LOCK_QUEUE,
     spawnGrant: { may: maySpawn, key: HEADLESS_KEY, perm: headlessPerm, queueBin: join(SHOWN_BIN, 'queue.mjs') },
@@ -5201,7 +5221,7 @@ const promotionChecksDue = baseWorkerMay && promoRed != null && !fresh.base_fix?
   && promotionChecksCall(fresh.base_fix, { pr: promoPr.pr, head: promoPr.head, failing: promoRed }, { alive: false, push: BASE_PUSH }).call === 'spawn';
 // A blind audit due in the repo (levers-audit.mjs) claims its one slot too, within the batch's own
 // number, where this pass could start it; runAudits defers it under pacing rather than starting it.
-const auditDue = !DRY && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE.hold && !usageStop
+const auditDue = !DRY && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE.hold && !usageStop && !HEALTH.budgetHold
   && running.length + (fresh.base_fix?.running ? 1 : 0) < concurrency
   && (() => { try { return Object.values(E.leverStates({}).states).includes('auto') && auditWanted(REPO_SLUG); } catch { return false; } })();
 // The person is using this computer (person-use.mjs): while the keyboard or mouse has had input within
@@ -9094,9 +9114,11 @@ function auditMergeCommit(item) {
 // The room the pass counted, less what it has spawned since, within the batch's own number less its base
 // conflict fix, running or started this pass: for a blind audit, and for a shadow review. A higher Batch
 // priority claim's slots are not its room either.
+// While the GitHub budget holds spawns (health.mjs budgetHold) neither starts either: both are local workers.
 // Past the soft deadline neither starts: the item stays queued, untried, for the next pass (levers-audit.mjs
 // and shadow-review.mjs read a room reason as that), and a shadow review's merge hold stays on meanwhile.
 const reviewRoom = () => (SOFT.defer('blind audits and shadow reviews: none is started, each stays queued') ? 'deferred: past soft deadline'
+  : HEALTH.budgetHold ? HEALTH.budgetHold.text
   : lowMemory || usageStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
   || attempts >= reviewSlots() ? 'no room'
   : PRIORITY_ROOM - localSpawned() <= 0 || attempts >= PRIORITY_ROOM ? PRIORITY_LINE : null);
