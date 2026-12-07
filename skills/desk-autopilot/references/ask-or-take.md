@@ -76,6 +76,10 @@ put off, and one past its deadline is asked again, said once in the pass's `WAIT
   keeps it beside the park's cause (`park-cause.mjs`), and `desk-q parks` counts parks by cause and
   by what they lacked, so desk can grant it or run it itself. A park with no `lacks` has it read from
   its question. A park awaiting approval of a write names that write as `approve`, not `lacks`.
+- **A park proposing to change the ticket's acceptance criteria says so in the park file** as
+  `"cause_class": "ac-change"`. The pass applies the person's earlier answer to a park asking the same
+  thing on the same inputs (§3b "Apply recorded answers"), but never to an ac-change park, so the
+  person rules on each change to the criteria themselves.
 - **An input may be a list of plain values**, as `{"conflict-files": ["a.ts", "b.ts"]}`, stored
   joined (`a.ts, b.ts`); a nested object is not. Inputs that cannot be read are logged under the
   pass's `park inputs:` and read as none: the park is asked as usual, with no notice for the person to clear.

@@ -54,15 +54,16 @@ export function coerce(v) {
 // A new park, with its kind (`kind` where the writer names one, else the one its question opens as), its
 // failure class (failure-class.mjs parkClass) whether or not the lever is on, and its cause
 // (park-cause.mjs), with `lacks` where it needed a human capability that is named: the worker's own
-// (`lacks`) where it gave one, else the one its question names.
-export const newPark = (question, since = new Date().toISOString(), kind = null, lacks = null) => {
+// (`lacks`) where it gave one, else the one its question names, and `cause_class` where it was typed.
+export const newPark = (question, since = new Date().toISOString(), kind = null, lacks = null, causeClass = null) => {
   const park = { question, since, kind: PARK_KINDS.includes(kind) ? kind : parkKindOf(question), ...parkClass(question) };
   const c = parkCauseOf({ ...park, lacks });
-  return { ...park, cause: c.cause, ...(c.lacks ? { lacks: c.lacks } : {}) };
+  return { ...park, cause: c.cause, ...(c.lacks ? { lacks: c.lacks } : {}), ...(causeClass ? { cause_class: causeClass } : {}) };
 };
 
-// `park <KEY> [--kind <kind>] [--lacks <capability>] <question…>`'s arguments after the key:
-// { question, kind, lacks }. A kind that is not one of PARK_KINDS is refused, and so is an empty lacks.
+// `park <KEY> [--kind <kind>] [--lacks <capability>] [--cause-class ac-change] <question…>`'s arguments
+// after the key: { question, kind, lacks }, with `causeClass` where one is given. A kind that is not one
+// of PARK_KINDS is refused, and so are an empty lacks and any cause class but ac-change.
 export function parkArgs(args) {
   const rest = [...args];
   const take = (flag) => {
@@ -76,8 +77,13 @@ export function parkArgs(args) {
   if (kind != null && !PARK_KINDS.includes(kind)) throw new Error(`bad park kind "${kind}" (want: ${PARK_KINDS.join('|')})`);
   const lacks = take('--lacks');
   if (lacks != null && !lacks.trim()) throw new Error('--lacks wants the command or permission the worker lacked');
-  return { question: rest.join(' '), kind, lacks };
+  const causeClass = take('--cause-class');
+  if (causeClass != null && !TYPED_CAUSES.includes(causeClass)) throw new Error(`bad cause class "${causeClass}" (want: ${TYPED_CAUSES.join('|')})`);
+  return { question: rest.join(' '), kind, lacks, ...(causeClass ? { causeClass } : {}) };
 }
+// The cause classes a worker or rule types a park with: ac-change, a park proposing to change the
+// ticket's acceptance criteria, which no recorded answer is applied to (recorded-answers.mjs).
+export const TYPED_CAUSES = Object.freeze(['ac-change']);
 
 // The states a capacity hold takes a ticket from, and its release returns it to.
 export const CAPACITY_FROM = ['queued', 'triaged'];
@@ -321,7 +327,7 @@ export function queueWriter(file, { waitMs = LOCK_WAIT_MS } = {}) {
     let out;
     try {
       if (cmd === 'set') { const freed = applySet(t, more); out = `${key}: ${more.join(' ')}${freed}`; }
-      else if (cmd === 'park') { const p = parkArgs(more); t.state = 'parked'; t.park = newPark(p.question, undefined, p.kind, p.lacks); out = `${key} parked`; }
+      else if (cmd === 'park') { const p = parkArgs(more); t.state = 'parked'; t.park = newPark(p.question, undefined, p.kind, p.lacks, p.causeClass); out = `${key} parked`; }
       else out = `${key} ${toFront(mine, key)}`;
     } catch (e) { return { ok: false, why: e.message }; }
     ops.push(args);

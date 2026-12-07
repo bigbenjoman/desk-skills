@@ -111,6 +111,7 @@ import {
   openQuestion,
   ownPr,
   parkApproval,
+  parkCauseClass,
   parkFileFault,
   parkKind,
   parkKindOf,
@@ -748,6 +749,7 @@ import {
 import {
   anyRule,
   decideReconcile,
+  raisedItem,
   ruleModes,
 } from './pass/reconcile.mjs';
 import {
@@ -1001,6 +1003,13 @@ import {
   pruneReadRepos,
   refreshReadRepos,
 } from './read-repos.mjs';
+import {
+  MODE_ROW as RECORDED_ROW,
+  appliedCategory,
+  applyMode,
+  matchRecorded,
+  shadowOnce,
+} from './recorded-answers.mjs';
 import {
   RECOMMENDS_MARK,
   mergedNaming,
@@ -2548,7 +2557,8 @@ const ADVANCE_HANDLERS = {
   },
   park: (a) => {
     const lacks = a.from ? parkLacks(STATE, a.key, a.from) : null;
-    q('park', a.key, ...kindArgs(a), ...(lacks ? ['--lacks', lacks] : []), a.question);
+    const typed = a.from ? parkCauseClass(STATE, a.key, a.from) : null;
+    q('park', a.key, ...kindArgs(a), ...(lacks ? ['--lacks', lacks] : []), ...(typed ? ['--cause-class', typed] : []), a.question);
   },
   'build-park': (a, s) => buildParkOf(s.t, a.question),
   'merge-park': (a, s) => {
@@ -3324,7 +3334,11 @@ if (anyRule(RECONCILE_MODES)) {
           return false;
         }
         const why = RECONCILE_VERBS[a.verb](a);
-        if (why) { report.failed.push(`${a.key}: reconcile ${a.rule} was refused (${lastLine(why)})`); return false; }
+        if (why) {
+          const item = raisedItem(a.rule, a.key, `${a.key}: reconcile ${a.rule} was refused (${lastLine(why)})`);
+          report.failed.push(item.ok ? item.line : `${a.key}: reconcile ${a.rule} was refused (${lastLine(why)}), and ${item.why}`);
+          return false;
+        }
         report.clears.push(`reconcile ${a.rule}: ${a.key}: ${a.did}`);
         reconcileLog(a, a.did);
         const decision = { question: a.question, options: [a.option, 'leave it as it was'], chose: a.option, category: a.category };
@@ -3623,6 +3637,36 @@ function settleDecisionsAsk(t) {
   return true;
 }
 
+// A park asking what the person already answered for the same ticket, cause class and subject, on the
+// same evidence (recorded-answers.mjs): their answer is applied (answer.mjs --apply), the ticket
+// requeued, and the call listed under Taken for you. Config §3b apply-recorded-answers: at shadow the
+// pass says once what it would apply and changes nothing.
+const RECORDED_MODE = applyMode(E.configValue(RECORDED_ROW));
+function applyRecordedAnswer(t) {
+  if (RECORDED_MODE === 'off') return false;
+  if (t.park.since && answered(STATE, { ticket: t.key, at: t.park.since })) return false;
+  const m = matchRecorded(STATE, t);
+  if (m?.verdict !== 'apply') return false;
+  const what = `your answer of ${String(m.entry.at).slice(0, 10)} ("${m.entry.answer}") to the same ticket, cause and subject, its evidence unchanged`;
+  if (RECORDED_MODE !== 'on') {
+    if (shadowOnce(STATE, m.id, m.evidence, PASS_AT)) report.clears.push(`recorded answers (shadow): ${t.key}: would apply ${what}`);
+    return false;
+  }
+  flushQueue();
+  const ans = shOut('node', [join(BIN, 'answer.mjs'), '--apply', t.key]);
+  if (!ans.ok) { report.failed.push(`${t.key}: ${what} was not applied (${lastLine(ans.out)})`); return false; }
+  const rq = qRun(['requeue', t.key]);
+  if (!rq.ok) {
+    q('set', t.key, `park.recovery=${JSON.stringify(`its recorded answer was applied, but the requeue was refused (${lastLine(rq.out)})`)}`);
+    report.recovered.push(`${t.key}: applied ${what}, but the requeue was refused (${lastLine(rq.out)}): left parked`);
+    return true;
+  }
+  const decision = { question: t.park.question, options: [m.entry.answer, 'ask you again'], chose: m.entry.answer, category: appliedCategory(t.park) };
+  appendDecisions([{ ...decisionEntry({ decision, ticket: t.key, run: `recorded-answer:${PASS_AT}`, repo: GH_REPO, pr: null, at: PASS_AT, source: 'recorded-answer' }), rule: RECORDED_ROW }], STATE);
+  report.recovered.push(`${t.key}: applied ${what}, and requeued; listed under Taken for you`);
+  return true;
+}
+
 // A take call parked with a recommended option: answer it with that option, requeue, log the call. One
 // the pass may not take applies by default at the first check-in pass after a digest listed it, where
 // the ticket's question-handling arm says so (question-arms.mjs defaultsAtCheckin): logged so the
@@ -3700,6 +3744,7 @@ for (const t of DRY ? [] : Object.values(queue().tickets)) {
   if (settleDecisionsAsk(t)) continue;
   if (recorded(t.park?.clears_when)) continue;
   if (finishPush(t)) continue;
+  if (applyRecordedAnswer(t)) continue;
   takeRecommended(t);
 }
 // A relabelled step the person replied undo to in the digest (step-label.mjs undoOf): its own label is

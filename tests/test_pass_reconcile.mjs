@@ -1,7 +1,7 @@
 // suite: pass phase: reconcile (the waits code settles: done and merged, person steps, landed holds, typed clears-when, failure retries)
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { decideReconcile, ruleModes, anyRule, keysNamed, RULES, RETRY_WAIT_MS } from '../desk/bin/pass/reconcile.mjs';
+import { decideReconcile, ruleModes, anyRule, keysNamed, RULES, RETRY_WAIT_MS, RECOMMENDS, raisedItem } from '../desk/bin/pass/reconcile.mjs';
 import { HELD_PREFIX } from '../desk/bin/batch-state.mjs';
 import { renderPage } from '../desk/bin/digest.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
@@ -129,6 +129,7 @@ const HEAD = { head: 'aaaaaaaaaaaa', base: 'bbbbbbbbbbbb' };
   const still = run(snap(failed('e3'), { ledger: third.ledger, passAt: at(2e8) }), { evidence: { ...HEAD, base: 'cccccccccccc' } });
   t('AC8 not raised or requeued again', verbs(still), '[]');
   t('AC8 the item keeps its wording', still.failed[0]?.line === third.failed[0]?.line && !!third.failed[0]?.line, true);
+  t('DS-1120 AC5 the raised item carries the recommendation its rule defines', third.failed[0]?.line?.endsWith(` — Recommended: ${RECOMMENDS['reconcile-retry'].replaceAll('<KEY>', 'AB-1')}`), true);
   const fourth = run(snap(failed('e4'), { ledger: third.ledger, passAt: at(3e8) }));
   t('AC8 the same evidence failing again is not raised again', verbs(fourth), '[]');
   const decision = run(snap(failed('e1', 'needs your approval')), {});
@@ -158,6 +159,14 @@ const HEAD = { head: 'aaaaaaaaaaaa', base: 'bbbbbbbbbbbb' };
   t('AC10 with the rule that fired', page.includes('`AB-1` rule `reconcile-landed-hold`'), true);
   t('AC10 and not as a session\'s decision', page.includes('### Decisions taken'), false);
 }
+
+// ---- DS-1120 AC5 and AC6: an item a rule raises carries that rule's own recommendation, or is refused ----
+t('DS-1120 AC5 every rule defines its recommendation', RULES.every((r) => typeof RECOMMENDS[r] === 'string' && RECOMMENDS[r].trim() !== ''), true);
+t('DS-1120 AC5 a refused settle\'s item is its line with the rule\'s text',
+  raisedItem('reconcile-landed-hold', 'AB-1', 'AB-1: reconcile reconcile-landed-hold was refused (queue busy)').line,
+  `AB-1: reconcile reconcile-landed-hold was refused (queue busy) — Recommended: ${RECOMMENDS['reconcile-landed-hold']}`);
+t('DS-1120 AC6 an item with no recommendation is refused', j(raisedItem('reconcile-new', 'AB-1', 'x')), j({ ok: false, why: 'rule reconcile-new defines no recommendation, so its item was refused' }));
+t('DS-1120 AC6 and so is one whose rule\'s text is blank', raisedItem('reconcile-retry', 'AB-1', 'x', { 'reconcile-retry': '' }).ok, false);
 
 const quiet = withNoIo(() => run(snap(byKey(held('AB-1', 'AB-2'), { key: 'AB-2', state: 'done', merged_at: at(-1) }))).settles.length);
 t('the decision does no IO', j([quiet.out, quiet.threw, quiet.calls]), j([1, null, []]));

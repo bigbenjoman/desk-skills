@@ -221,9 +221,17 @@ export function parkApproval(stateDir, key, question) {
       : 'its park file carries no approve object ({"kind", "target", "body"}) holding the exact text to approve' };
 }
 
-// The fields a worker's park file declares: its question, the write it awaits approval of, and the
-// command or permission it lacked, where a human capability is what it parked on.
-const PARK_FILE_FIELDS = Object.freeze({ question: null, approve: Object.freeze([...APPROVE_FIELDS]), lacks: null });
+// The fields a worker's park file declares: its question, the write it awaits approval of, the
+// command or permission it lacked, where a human capability is what it parked on, and its typed cause
+// class (`ac-change`, where it proposes changing the ticket's acceptance criteria).
+const PARK_FILE_FIELDS = Object.freeze({ question: null, approve: Object.freeze([...APPROVE_FIELDS]), lacks: null, cause_class: null });
+
+// The typed cause class ticket `key`'s park file gives (`ac-change`), or null: none, another value, or
+// a file on another question than the one parked on.
+export function parkCauseClass(stateDir, key, question) {
+  const v = currentPark(stateDir, key, question).rec?.cause_class;
+  return v === 'ac-change' ? v : null;
+}
 
 // The command or permission ticket `key`'s park file says its worker lacked, or null: none given, or a
 // file on another question than the one parked on.
