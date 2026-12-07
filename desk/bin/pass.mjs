@@ -796,6 +796,8 @@ import {
 import {
   CLOSE_GRANT,
   CLOSE_SUPERSEDED,
+  issueOf,
+  LINK_GRANT,
   settleModes,
 } from './pass/settle.mjs';
 import {
@@ -3288,6 +3290,8 @@ const RECONCILE_VERBS = {
   // The item is the ticket's standing line (reconcileFailed): raising it only records it.
   raise: () => null,
   close: (a) => { const r = shOut('gh', ['pr', 'close', String(a.pr), '--repo', GH_REPO, '--comment', a.comment]); return r.ok ? null : r.out; },
+  link: (a) => { const r = shOut('desk-jira', ['link', a.key, 'blocked-by', a.other]); return r.ok && linkMade(r.out) ? null : r.out; },
+  unlink: (a) => { const r = shOut('desk-jira', ['unlink', a.key, a.other, 'Blocks']); return r.ok && /^(unlinked|not linked): /m.test(r.out) ? null : r.out; },
 };
 if (anyRule(RECONCILE_MODES)) {
   const file = join(STATE, 'reconcile.json');
@@ -3306,7 +3310,7 @@ if (anyRule(RECONCILE_MODES)) {
       }
       return { tickets, triage: Object.fromEntries(Object.keys(tickets).map((k) => [k, triageRec(k)])), modes: RECONCILE_MODES, ledger, passAt: PASS_AT,
         base: DEFAULT_BRANCH, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(),
-        prs, handle: conflictHandle, repo: GH_REPO, closeGrant: E.permission(CLOSE_GRANT),
+        prs, handle: conflictHandle, repo: GH_REPO, closeGrant: E.permission(CLOSE_GRANT), linkGrant: E.permission(LINK_GRANT),
         trackerKeys: new Set(Object.keys(tickets).filter((k) => { const x = E.ticketKind(k); return onJira && x.ok && x.kind === 'tracker'; })) };
     },
     decide: decideReconcile,
@@ -3321,6 +3325,13 @@ if (anyRule(RECONCILE_MODES)) {
       },
       tracker: (a) => { if (!onJira) return null; try { return clearsRead.ticket(a.key); } catch { return null; } },
       'pr-state': (a) => { try { const v = clearsRead.pr(Number(a.pr)); return v?.state ? { state: String(v.state).toUpperCase(), mergedAt: v.mergedAt || null } : null; } catch { return null; } },
+      // Jira answers 404 for an issue that does not exist; any other failure is unread.
+      issue: (a) => {
+        if (!onJira) return null;
+        const r = shOut('desk-jira', ['get', a.key, '--json']);
+        if (!r.ok) return /^HTTP 404 /m.test(r.out) ? { exists: false } : null;
+        try { return issueOf(JSON.parse(r.out)); } catch { return null; }
+      },
       wait: (a) => { sayWait(a.cause, a.line); },
       evidence: (a, s) => {
         const t = s.tickets[a.key];
