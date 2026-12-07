@@ -34,7 +34,7 @@
 import { realpathSync, readFileSync, existsSync } from 'node:fs';
 import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseCiConfig, CI_CONFIG, ghCall, awsSet } from './desk-ci.mjs';
+import { parseCiConfig, CI_CONFIG, ghCall, awsSet, readJobs } from './desk-ci.mjs';
 import { configValue } from './desk-env.mjs';
 import { ROWS } from './config-schema.mjs';
 
@@ -109,23 +109,26 @@ function liveRuns(read, repo) {
 }
 
 // Cancels a run and, once it has finished, re-runs its cancelled jobs (and only those, so a job that
-// already passed does not run twice), so they pick their runners again. -> true when re-run.
+// already passed does not run twice), so they pick their runners again. -> 'rerun'; 'pending' when it
+// was cancelled but not re-run (not finished in time, or the re-run failed); 'failed' when not cancelled.
 function restart(read, write, repo, id, sleep, log) {
+  try { write(`repos/${repo}/actions/runs/${id}/cancel`, { method: 'POST' }); } catch (e) {
+    if (e.status !== 409) { log(`${repo}: run ${id} could not be cancelled: ${msg(e)}`); return 'failed'; }
+  }
   try {
-    try { write(`repos/${repo}/actions/runs/${id}/cancel`, { method: 'POST' }); } catch (e) { if (e.status !== 409) throw e; }
     for (let i = 0; i < CANCEL_POLLS; i++) {
       if (read(`repos/${repo}/actions/runs/${id}`).status === 'completed') {
         write(`repos/${repo}/actions/runs/${id}/rerun-failed-jobs`, { method: 'POST' });
         log(`${repo}: run ${id} cancelled and its cancelled jobs re-run`);
-        return true;
+        return 'rerun';
       }
       sleep(POLL_MS);
     }
     log(`${repo}: run ${id} cancelled but not finished after ${(CANCEL_POLLS * POLL_MS) / 1000} s, so not re-run`);
   } catch (e) {
-    log(`${repo}: run ${id} could not be cancelled and re-run: ${msg(e)}`);
+    log(`${repo}: run ${id} cancelled but not re-run: ${msg(e)}`);
   }
-  return false;
+  return 'pending';
 }
 
 const issueTitle = (repo) => `AWS fallback on for ${repo}`;
@@ -195,7 +198,7 @@ function watchRepo({ read, write, issueApi, home, repo, now, sleep, log }) {
   }
   log(`${repo}: AWS fallback turned on: ${oldest.name} queued since ${oldest.created_at ?? oldest.started_at}`);
   const n = openIssue(issueApi, home, repo, fallbackIssue({ repo, at: new Date(now).toISOString(), job: oldest, runs }), log);
-  const left = runs.filter((id) => !restart(read, write, repo, id, sleep, log));
+  const left = runs.filter((id) => restart(read, write, repo, id, sleep, log) !== 'rerun');
   if (left.length && n != null) {
     try {
       issueApi(`repos/${home}/issues/${n}/comments`, { method: 'POST', body: { body: `Not re-run (the cancel or the re-run failed, or the cancel had not finished; the watchdog's log says which): ${left.join(', ')}. Cancel and re-run them by hand.` } });
@@ -292,7 +295,9 @@ function dayMinutes(read, repo, aws, cache, now) {
         const attempt = String(r.run_attempt ?? 1);
         const [was, m] = String(cache[r.id] ?? '').split(':');
         if (r.status === 'completed' && was === attempt) { runs[r.id] = cache[r.id]; minutes += Number(m) || 0; continue; }
-        const got = awsMinutes(read(`repos/${repo}/actions/runs/${r.id}/jobs?filter=all&per_page=100`)?.jobs ?? [], aws, from, now);
+        const jobs = readJobs(read, repo, r.id);
+        if (!jobs) throw new Error(`cannot read the jobs of run ${r.id}`);
+        const got = awsMinutes(jobs, aws, from, now);
         if (r.status === 'completed') runs[r.id] = `${attempt}:${Math.round(got * 100) / 100}`;
         minutes += got;
       }
@@ -302,12 +307,42 @@ function dayMinutes(read, repo, aws, cache, now) {
   return { minutes, runs };
 }
 
-// DESK_CI_OVERFLOW_STATE's value -> { day, runs, drained }; anything unreadable starts afresh.
+// DESK_CI_OVERFLOW_STATE's value -> { day, runs, drained, pending }; anything unreadable starts afresh.
 function readState(value, now) {
   let s;
   try { s = JSON.parse(value ?? ''); } catch { s = null; }
   const today = s?.day === dayOf(now);
-  return { runs: today && s.runs && typeof s.runs === 'object' ? s.runs : {}, drained: typeof s?.drained === 'string' ? s.drained : null };
+  return {
+    runs: today && s.runs && typeof s.runs === 'object' ? s.runs : {},
+    drained: typeof s?.drained === 'string' ? s.drained : null,
+    pending: Array.isArray(s?.pending) ? s.pending.filter(Number.isSafeInteger) : [],
+  };
+}
+
+// The runs an earlier check cancelled but could not re-run (restart's 'pending'), each tried again: its
+// cancelled jobs re-run once it has finished cancelled, unless a newer run of its workflow on its branch
+// has replaced it (re-running it would cancel that one); dropped once it finished any other way.
+// -> { pending: the ids still waiting, failed: whether a read or re-run failed }
+function retryPending(read, write, repo, ids, log) {
+  let failed = false;
+  const pending = ids.filter((id) => {
+    try {
+      const run = read(`repos/${repo}/actions/runs/${id}`);
+      if (run.status !== 'completed') return true;
+      if (run.conclusion !== 'cancelled') { log(`${repo}: run ${id} finished ${run.conclusion}, nothing to re-run`); return false; }
+      const newest = read(`repos/${repo}/actions/workflows/${run.workflow_id}/runs?branch=${encodeURIComponent(run.head_branch ?? '')}&event=${run.event}&per_page=1`)?.workflow_runs?.[0];
+      if (newest && newest.id !== id) { log(`${repo}: run ${id} not re-run: run ${newest.id} has replaced it`); return false; }
+      write(`repos/${repo}/actions/runs/${id}/rerun-failed-jobs`, { method: 'POST' });
+      log(`${repo}: run ${id}, cancelled by an earlier check, has its cancelled jobs re-run`);
+      return false;
+    } catch (e) {
+      if (e.status === 404) { log(`${repo}: run ${id} is gone, nothing to re-run`); return false; }
+      log(`${repo}: run ${id} still not re-run: ${msg(e)}`);
+      failed = true;
+      return true;
+    }
+  });
+  return { pending, failed };
 }
 
 // DESK_CI_OVERFLOW_CAP's value -> the cap in minutes: DEFAULT_CAP when unset or not a positive number.
@@ -349,8 +384,13 @@ export function overflow({ env, read, write, issueApi, aws, now, sleep, log }) {
   if (fallback.on) { log(`${repo}: unchanged, its AWS fallback is on, so no job runs on AWS`); return 0; }
   const day = dayOf(now);
   const used = `${Math.round(usage.minutes)} of ${cap} AWS minutes used on ${day}`;
-  const next = { day, runs: usage.runs, drained: null };
+  const next = { day, runs: usage.runs, drained: null, pending: [] };
   let code = 0;
+  if (state.pending.length) {
+    const r = retryPending(read, write, repo, state.pending, log);
+    next.pending = r.pending;
+    if (r.failed) code = 1;
+  }
   try {
     if (cur.on && usage.minutes > cap) {
       write(`repos/${repo}/actions/variables/${OVERFLOW_VAR}`, { method: 'DELETE' });
@@ -371,7 +411,12 @@ export function overflow({ env, read, write, issueApi, aws, now, sleep, log }) {
     } else {
       setVar(write, repo, OVERFLOW_VAR, cur, 'on');
       log(`${repo}: overflow turned on: ${q.queued} hosted jobs queued, ${q.oldest.name} since ${q.oldest.created_at ?? q.oldest.started_at} (${used})`);
-      if (q.restart.filter((id) => !restart(read, write, repo, id, sleep, log)).length) code = 1;
+      for (const id of q.restart) {
+        const r = restart(read, write, repo, id, sleep, log);
+        if (r === 'pending') next.pending.push(id);
+        else if (r === 'failed') code = 1;
+      }
+      if (next.pending.length) log(`${repo}: run(s) ${next.pending.join(', ')} not re-run yet: each check tries again`);
     }
   } catch (e) { log(`${repo}: ${msg(e)}`); code = 1; }
   try { setVar(write, repo, STATE_VAR, stateVar, JSON.stringify(next)); } catch (e) { log(`${repo}: could not save ${STATE_VAR}: ${msg(e)}`); code = 1; }

@@ -116,7 +116,7 @@ measures:
 
 | desk-skills | The check |
 |---|---|
-| overflow off, a job queued on a GitHub-hosted `ubuntu-*` label for over 10 minutes, and at least 6 such jobs queued | sets `DESK_CI_OVERFLOW` to `on`, then cancels each `tests.yml` or `base-tests.yml` run with a hosted job queued and no job started, and re-runs its cancelled jobs, so they pick the AWS label. A run with a job already going is left: cancelling it would lose that job's work |
+| overflow off, a job queued on a GitHub-hosted `ubuntu-*` label for over 10 minutes, and at least 6 such jobs queued | sets `DESK_CI_OVERFLOW` to `on`, then cancels each `tests.yml` or `base-tests.yml` run with a hosted job queued and no job started, and re-runs its cancelled jobs, so they pick the AWS label. A run with a job already going is left: cancelling it would lose that job's work. A run still finishing its cancel after a minute (its `tests` job runs `always()`) is saved, and each later check re-runs it once it has finished, unless a newer run on its branch has replaced it |
 | overflow on, and no job on any label queued over 3 minutes (an AWS runner takes a minute or two to boot) | records when that began, and turns overflow off once it has lasted 30 minutes |
 | overflow on, and the day's AWS minutes (UTC) over the cap | turns overflow off and opens an issue `CI overflow off for <repo>: over the daily AWS cap on <day>` |
 | overflow off and over the cap | leaves it off, whatever queues, until the next UTC day |
@@ -127,7 +127,8 @@ cap is the repo variable `DESK_CI_OVERFLOW_CAP` in minutes a day (default 10,000
 m7g.xlarge). The minutes are the AWS jobs' run time in the runs of `tests.yml`, `base-tests.yml` and
 `ci-overflow.yml` created since the day before, each job counted once and only within the day; a
 completed run is read once per attempt, and the repo variable `DESK_CI_OVERFLOW_STATE` keeps those
-counts and when the queue drained (losing it costs a re-read, nothing more). Job time is not the
+counts, when the queue drained and the cancelled runs still to re-run (losing it costs a re-read, and
+any such run is left to re-run by hand). Job time is not the
 instance's: boot and idle time are on the AWS bill but not in the count. A `ci:aws` pull request still
 runs on AWS over the cap.
 

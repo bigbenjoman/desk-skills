@@ -235,7 +235,7 @@ const ovRoutes = ({ vars = {}, live = {}, day = {} } = {}) => {
   for (const wf of [...OVERFLOW_WORKFLOWS, 'ci-overflow.yml']) {
     const runs = day[wf] ?? [];
     r[wfRuns(wf)] = { workflow_runs: runs.map(({ jobs: _, ...run }) => run) };
-    for (const run of runs) r[`repos/${OWN}/actions/runs/${run.id}/jobs?filter=all&per_page=100`] = { jobs: run.jobs ?? [] };
+    for (const run of runs) r[`repos/${OWN}/actions/runs/${run.id}/jobs?filter=all&per_page=100&page=1`] = { jobs: run.jobs ?? [], total_count: (run.jobs ?? []).length };
   }
   return r;
 };
@@ -288,6 +288,32 @@ for (const [why, jobs] of [
   t(`DS-1403 AC4 ${why}: overflow stays off`, [r.writes, r.code, /^acme\/desk-skills: overflow off: /.test(r.log[0])], [[], 0, true]);
 }
 
+// AC4: a run cancelled but not finished within the poll (its always() tests job still running) is
+// saved, and each later check re-runs it once it has finished cancelled.
+const unfinished = runOverflow({ ...ovRoutes({ live: { 40: { jobs: queue(6, 11) } } }), [`repos/${OWN}/actions/runs/40`]: { id: 40, status: 'in_progress' } });
+t('DS-1403 AC4 a cancel not finished in time: no re-run yet, the run saved, and the check passes',
+  [unfinished.writes, unfinished.state?.pending, unfinished.code, unfinished.log.some((l) => /run\(s\) 40 not re-run yet/.test(l))], [[ON, `POST repos/${OWN}/actions/runs/40/cancel`], [40], 0, true]);
+const RERUN = `POST repos/${OWN}/actions/runs/40/rerun-failed-jobs`;
+const pendingState = JSON.stringify({ day: '2026-11-21', runs: {}, drained: null, pending: [40] });
+const later = (run, newest = 40) => runOverflow({
+  ...ovRoutes({ vars: { [OVERFLOW_VAR]: 'on', [STATE_VAR]: pendingState } }),
+  [`repos/${OWN}/actions/runs/40`]: run,
+  [`repos/${OWN}/actions/workflows/7/runs?branch=feat%2Fx&event=pull_request&per_page=1`]: { workflow_runs: [{ id: newest }] },
+});
+const done = { id: 40, status: 'completed', conclusion: 'cancelled', workflow_id: 7, head_branch: 'feat/x', event: 'pull_request' };
+const l1 = later(done);
+t('DS-1403 AC4 the next check: finished cancelled, so its cancelled jobs re-run and it is dropped', [l1.writes, l1.state?.pending, l1.code], [[RERUN], [], 0]);
+const l2 = later({ ...done, status: 'in_progress' });
+t('DS-1403 AC4 the next check: still finishing, so kept for the one after', [l2.writes, l2.state?.pending], [[], [40]]);
+const l3 = later(done, 41);
+t('DS-1403 AC4 a newer run on its branch has replaced it: not re-run, which would cancel that one', [l3.writes, l3.state?.pending, /run 41 has replaced it/.test(l3.log[0])], [[], [], true]);
+const l4 = later({ ...done, conclusion: 'success' });
+t('DS-1403 AC4 re-run by someone else and finished: dropped', [l4.writes, l4.state?.pending], [[], []]);
+const l5 = later(apiErr);
+t('DS-1403 AC4 its read fails: kept, and the check fails', [l5.writes, l5.state?.pending, l5.code], [[], [40], 1]);
+const l6 = runOverflow(ovRoutes({ vars: { [OVERFLOW_VAR]: 'on', [STATE_VAR]: pendingState } }));
+t('DS-1403 AC4 a saved run that is gone: dropped', [l6.writes, l6.state?.pending, l6.code], [[], [], 0]);
+
 // AC5: overflow on, and no job queued over BOOT_MS for 30 minutes, turns it off.
 const drainedAt = (min) => JSON.stringify({ day: '2026-11-21', runs: {}, drained: ago(min) });
 const booting = { 50: { jobs: [{ ...hostedJob(301, 50, BOOT_MS / 60e3 - 1), labels: [AWS] }] } };
@@ -331,6 +357,11 @@ const cr = runOverflow(ovRoutes({ vars: { [OVERFLOW_VAR]: 'on', [STATE_VAR]: cac
 t('DS-1403 minutes: a cached run is not read again, a re-run and a running one are', ['60', '61', '62', '63'].map((id) => cr.reads.some((c) => c.includes(`runs/${id}/jobs?filter=all`))), [false, true, true, true]);
 t('DS-1403 minutes: the cache keeps completed runs by attempt, never a running one', cr.state?.runs, { 60: '1:280', 61: '2:15', 63: '1:1' });
 t('DS-1403 minutes: 280 + 15 + 4 + 1 = 300 is over a cap of 298, with the check\'s own runs counted', cr.writes, [OFF]);
+const many = Array.from({ length: 101 }, (_, i) => awsJob(1000 + i, 64, 3, 1));
+const twoPages = runOverflow({ ...ovRoutes({ vars: { [OVERFLOW_VAR]: 'on' }, day: { 'tests.yml': [{ id: 64, status: 'completed', run_attempt: 1 }] } }),
+  [`repos/${OWN}/actions/runs/64/jobs?filter=all&per_page=100&page=1`]: { jobs: many.slice(0, 100), total_count: 101 },
+  [`repos/${OWN}/actions/runs/64/jobs?filter=all&per_page=100&page=2`]: { jobs: many.slice(100), total_count: 101 } }, { env: { ...OV_ENV, DESK_CI_OVERFLOW_CAP: '201' } });
+t('DS-1403 minutes: a run of over 100 jobs is read page by page (101 x 2 = 202, over a cap of 201)', [twoPages.state?.runs, twoPages.writes], [{ 64: '1:202' }, [OFF]]);
 
 // The rest: no token, no labels, the fallback on, an unreadable repo.
 t('DS-1403 no overflow token: nothing read or written, the run fails naming the secret', (() => { const r = runOverflow(ovRoutes(), { env: { GITHUB_REPOSITORY: OWN } }); return [r.tokens, r.code, /DESK_CI_OVERFLOW_TOKEN/.test(r.log[0])]; })(), [[], 1, true]);
@@ -341,30 +372,10 @@ const broken = runOverflow({ ...ovRoutes({ live: { 40: { jobs: queue(6, 30) } } 
 t('DS-1403 a read that fails: nothing written, and the run fails', [broken.writes, broken.state, broken.code], [[], null, 1]);
 t('DS-1403 the state is saved on every check that read the repo', [a4.state?.day, a6u.state?.day], ['2026-11-21', '2026-11-21']);
 
-// AC3: every job of tests.yml and base-tests.yml picks the AWS label exactly when the ticket says.
-// The expression is evaluated as GitHub does: == and != ignore case on strings, && and || return an
-// operand, a missing property is null, and contains() reads an array of `*` values.
-const evalExpr = (src, ctx) => {
-  const toks = src.match(/'(?:[^']|'')*'|[\w.*\[\]-]+|==|!=|&&|\|\||[(),!]/g) ?? [];
-  let i = 0;
-  const eq = (a, b) => (typeof a === 'string' && typeof b === 'string' ? a.toLowerCase() === b.toLowerCase() : a === b);
-  const path = (p) => p.split('.').reduce((o, k) => (k === '*' ? (Array.isArray(o) ? o : []) : Array.isArray(o) ? o.map((x) => x?.[k]) : o?.[k]), ctx) ?? null;
-  const primary = () => {
-    const tk = toks[i++];
-    if (tk === '(') { const v = or(); i++; return v; }
-    if (tk === '!') return !primary();
-    if (tk?.startsWith("'")) return tk.slice(1, -1).replace(/''/g, "'");
-    if (tk === 'contains') { i++; const hay = or(); i++; const needle = or(); i++; return Array.isArray(hay) ? hay.some((h) => eq(h, needle)) : String(hay ?? '').toLowerCase().includes(String(needle).toLowerCase()); }
-    if (!/^(github|vars)\./.test(tk ?? '')) throw new Error(`unexpected ${tk}`);
-    return path(tk);
-  };
-  const cmp = () => { const a = primary(); if (toks[i] !== '==' && toks[i] !== '!=') return a; const op = toks[i++]; return eq(a, primary()) === (op === '=='); };
-  const and = () => { let v = cmp(); while (toks[i] === '&&') { i++; const r = cmp(); if (v) v = r; } return v; };
-  const or = () => { let v = and(); while (toks[i] === '||') { i++; const r = and(); if (!v) v = r; } return v; };
-  const v = or();
-  if (i !== toks.length) throw new Error(`unexpected ${toks[i]} in ${src}`);
-  return v;
-};
+// AC3: every job of tests.yml and base-tests.yml carries the one runs-on expression, pinned here as
+// reviewed. Only GitHub evaluates it, so which runner each kind of run lands on is checked on a live
+// run labelled ci:aws, not by a second evaluator here.
+const ADMIT = "${{ github.actor == 'dependabot[bot]' && 'ubuntu-latest' || vars.DESK_AWS_FALLBACK != 'on' && github.event.pull_request.user.login != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.DESK_CI_OVERFLOW == 'on' || contains(github.event.pull_request.labels.*.name, 'ci:aws')) && 'studia-linux-arm64-4cpu' || 'ubuntu-latest' }}";
 const ownWf = (f) => parseWorkflow(readFileSync(join(ROOT, '.github/workflows', f), 'utf8'));
 const runsOn = (j) => unquote(j.keys['runs-on']?.value ?? '');
 const ciJobs = ['tests.yml', 'base-tests.yml'].flatMap((f) => ownWf(f).jobs.filter((j) => j.keys['runs-on']).map((j) => ({ f, j })));
@@ -373,17 +384,8 @@ t('DS-1403 AC3 every job in tests.yml and base-tests.yml has the one runs-on exp
 t('DS-1403 AC3 job names are unchanged, so the required tests check is the same', ciJobs.map(({ j }) => checkNameOf(j)).join(' | '), 'plan | types | shard ${{ matrix.shard }}/${{ matrix.of }} | bash 3.2 shard ${{ matrix.shard }}/${{ matrix.of }} | tests | record main | base gate');
 const ownAws = parseCiConfig(readFileSync(join(ROOT, '.github/desk-ci.yml'), 'utf8')).awsLabels;
 t('DS-1403 desk-ci.yml declares the AWS label the expression picks', ownAws, [AWS]);
-const pick = ({ vars = {}, event = 'pull_request', actor = 'ben', labels = [], fork = false, author = actor } = {}) => evalExpr(exprs[0].replace(/^\$\{\{\s*|\s*\}\}$/g, ''), {
-  vars, github: { actor, event_name: event, repository: OWN, event: event === 'pull_request' ? { pull_request: { user: { login: author }, labels: labels.map((name) => ({ name })), head: { repo: fork === null ? null : { full_name: fork ? 'eve/desk-skills' : OWN } } } } : {} },
-});
-const OVF = { [OVERFLOW_VAR]: 'on' };
-t('DS-1403 AC3 overflow on: a same-repo pull request, a push to main and a feature base push run on AWS',
-  [pick({ vars: OVF }), pick({ vars: OVF, event: 'push' })], [AWS, AWS]);
-t('DS-1403 AC3 a pull request labelled ci:aws runs on AWS with overflow off', pick({ labels: ['autopilot', 'ci:aws'] }), AWS);
-t('DS-1403 AC3 otherwise hosted: overflow off, a fork, a deleted fork, Dependabot as actor or author, the AWS fallback on', [
-  pick(), pick({ event: 'push' }), pick({ vars: OVF, fork: true, labels: ['ci:aws'] }), pick({ vars: OVF, fork: null }), pick({ vars: OVF, actor: 'dependabot[bot]' }),
-  pick({ vars: OVF, author: 'dependabot[bot]' }), pick({ vars: { ...OVF, [FALLBACK_VAR]: 'on' }, labels: ['ci:aws'] }), pick({ vars: { [OVERFLOW_VAR]: 'yes' } }),
-], Array(8).fill('ubuntu-latest'));
+t('DS-1403 AC3 the expression is the reviewed admission rule: hosted for Dependabot, a fork or the fallback on; AWS on overflow or ci:aws', exprs[0], ADMIT);
+t('DS-1403 AC3 the rule reads the variables the check writes', [ADMIT.includes(`vars.${OVERFLOW_VAR} == 'on'`), ADMIT.includes(`vars.${FALLBACK_VAR} != 'on'`), ADMIT.includes(`'${AWS}'`)], [true, true, true]);
 
 // AC7: the check is scheduled on the AWS label, gated until the runners take this repo's jobs.
 const ov = ownWf('ci-overflow.yml');
@@ -391,7 +393,7 @@ const ovJob = ov.jobs[0];
 const ovStep = jobSteps(ovJob).find((s) => s.run?.value === 'node desk/bin/aws-fallback.mjs overflow');
 const ovEnv = mapping(ovStep?.env?.block ?? []);
 t('DS-1403 AC7 every 10 minutes and by hand', [Object.keys(mapping(ov.on.block)), /\*\/10 \* \* \* \*/.test(mapping(ov.on.block).schedule?.block?.[0]?.text ?? '')], [['schedule', 'workflow_dispatch'], true]);
-t('DS-1403 AC7 it runs on the declared AWS label, outside the hosted pool', evalExpr(runsOn(ovJob).replace(/^\$\{\{\s*|\s*\}\}$/g, ''), { github: { actor: 'ben' } }), AWS);
+t('DS-1403 AC7 it runs on the declared AWS label, outside the hosted pool (hosted only for Dependabot, which the schedule never is)', runsOn(ovJob), `\${{ github.actor == 'dependabot[bot]' && 'ubuntu-latest' || '${AWS}' }}`);
 t('DS-1403 AC7 only while DESK_CI_OVERFLOW_WATCH is on and the fallback is off', unquote(ovJob.keys.if?.value ?? ''), "vars.DESK_CI_OVERFLOW_WATCH == 'on' && vars.DESK_AWS_FALLBACK != 'on'");
 t('DS-1403 AC7 the check gets GH_TOKEN, its own repo-scoped write token and the cap', [ovEnv.GH_TOKEN?.value, ovEnv.OVERFLOW_TOKEN?.value, ovEnv.DESK_CI_OVERFLOW_CAP?.value],
   ['${{ github.token }}', '${{ secrets.DESK_CI_OVERFLOW_TOKEN }}', '${{ vars.DESK_CI_OVERFLOW_CAP }}']);
