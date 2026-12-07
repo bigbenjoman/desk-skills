@@ -251,6 +251,14 @@ export function transientTimer(question, now, { ghReset, backoffMs, ghJitter = n
   return why ? { cond: after(now + backoffMs), why } : null;
 }
 
+// A worker's own `after <time>` on a park GitHub's rate limit stopped (the form ask-or-take.md tells it to
+// write) waits `ghJitter(atMs)` past that time too, as transientTimer's reset does; any other `cond` as it is.
+export function withGhJitter(cond, question, ghJitter) {
+  const at = cond?.kind === 'after' ? Date.parse(cond.at) : NaN;
+  if (!ghJitter || !Number.isFinite(at) || !GH_RATE.test(String(question ?? ''))) return cond;
+  return { ...cond, at: new Date(at + ghJitter(at)).toISOString() };
+}
+
 const STATE_PREFIX = /^\$(?:DESK_STATE|\{DESK_STATE\})(?:\/|$)/;
 // A relative path that climbs out of where it is read from (`..`) names somewhere else.
 const climbs = (p) => posix.normalize(p).split('/')[0] === '..';

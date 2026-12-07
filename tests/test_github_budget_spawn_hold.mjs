@@ -23,7 +23,7 @@ const H = await import('../desk/bin/health.mjs');
 const E = await import('../desk/bin/desk-env.mjs');
 const { runSteps } = await import('../desk/bin/pass/run-phase.mjs');
 const { decideEligibility } = await import('../desk/bin/pass/eligibility.mjs');
-const { transientTimer } = await import('../desk/bin/clears-when.mjs');
+const { transientTimer, withGhJitter } = await import('../desk/bin/clears-when.mjs');
 const { BEHAVIOURS, behaviourOf, registryProblems } = await import('../desk/bin/behaviours.mjs');
 
 const NOW = Date.parse('2026-12-06T12:00:00Z');
@@ -124,6 +124,12 @@ t('AC3 the hold on: each ticket waits the reset plus 0 to 120 seconds', delays.e
 t('AC3 the tickets held on one reset do not all go together', new Set(delays).size > 1, true);
 t('AC3 a reset the question names gets the delay too', at('the GitHub API rate limit is used up; gh pr create failed. It resets at 2026-12-01T10:00:00Z', { ghJitter: () => 30000 }), Date.parse('2026-12-01T10:00:30Z'));
 t('AC3 a Claude usage reset gets no GitHub delay', transientTimer('Claude usage limit reached; it resets at 2026-12-01T10:00:00Z', now, { ghJitter: () => 30000 })?.cond.at, '2026-12-01T10:00:00.000Z');
+// A worker that writes the reset as its own clears-when (ask-or-take.md's `after <the reset time>`).
+const own = { kind: 'after', at: RESET };
+t('AC3 the hold on: a worker\'s own `after <reset>` waits the delay too', withGhJitter(own, q, () => 30000).at, '2026-12-01T09:00:30.000Z');
+t('AC3 the hold off: a worker\'s own `after <reset>` as written', withGhJitter(own, q, B.parkJitter('DS-1', false)), own);
+t('AC3 an `after` on a Claude usage park gets no GitHub delay', withGhJitter(own, 'Claude usage limit reached', () => 30000), own);
+t('AC3 a clears-when that is not a time is left as it is', withGhJitter({ kind: 'run-completed', run: 7 }, q, () => 30000), { kind: 'run-completed', run: 7 });
 
 // ---- the machine row ---------------------------------------------------------------------------------
 const row = behaviourOf('github-budget-hold');

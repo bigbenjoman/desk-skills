@@ -217,6 +217,7 @@ import {
   queuedIn,
   recorded,
   transientTimer,
+  withGhJitter,
   withQuestion,
 } from './clears-when.mjs';
 import {
@@ -2117,16 +2118,19 @@ function clearsWhenOf(t, log, question) {
     report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" recorded as ${describeCond(p.cond)}, where its question says`);
   }
   const now = Date.parse(PASS_AT);
+  // With the GitHub budget hold on, a park on GitHub's limit waits its reset plus the ticket's share of
+  // up to 2 minutes (gh-budget.mjs jitterMs), so the tickets it held do not all start the moment it resets:
+  // the reset the worker wrote as its clears-when, or else the one read for it.
+  const ghJitter = parkJitter(t.key, budgetHoldOn());
   if (p.ok && recorded(p.cond)) {
-    const capped = capAfter(p.cond, now);
-    if (capped !== p.cond) report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" is more than a day away: recorded as ${describeCond(capped)}`);
+    const cond = withGhJitter(p.cond, question, ghJitter);
+    const capped = capAfter(cond, now);
+    if (capped !== cond) report.clears.push(`${t.key}: clears-when "${String(raw).trim()}" is more than a day away: recorded as ${describeCond(capped)}`);
     return capped;
   }
   const prev = t.prev_park?.clears_when;
   const step = prev?.kind === 'after' && Number(prev.github_wait) > 0 ? Number(prev.github_wait) + 1 : 1;
-  // With the GitHub budget hold on, a park on GitHub's limit waits its reset plus the ticket's share of
-  // up to 2 minutes (gh-budget.mjs jitterMs), so the tickets it held do not all start the moment it resets.
-  const wait = transientTimer(question, now, { ghReset: () => ghLimitResetNow(), backoffMs: serverDelay(step), ghJitter: parkJitter(t.key, budgetHoldOn()) });
+  const wait = transientTimer(question, now, { ghReset: () => ghLimitResetNow(), backoffMs: serverDelay(step), ghJitter });
   const onGitHub = wait?.cond.kind === 'after' && githubWait(question);
   const timer = onGitHub ? { ...wait.cond, github_wait: step } : wait?.cond ?? null;
   if (onGitHub && step > SERVER_BACKOFF_STEPS) {
