@@ -28,21 +28,21 @@ t('a timed-out scheduled run is red', mac(run('timed_out', 9, { event: 'schedule
 t('a cancelled push run is red', mac(run('cancelled', 1), run('success', 3)).red, true);
 t('a later green push supersedes a cancelled scheduled run', mac(run('success', 1), run('cancelled', 9, { event: 'schedule' })).red, false);
 const stale = mac(run('success', 40));
-t('a run over 36 h old is red', stale.red, true);
+t('a run over 12 h old is red', stale.red, true);
 t('and says it is stale, with the age', /stale: the latest run that finished started 40 h ago/.test(stale.line), true);
-t('35 h is still fresh', mac(run('success', 35)).red, false);
+t('DS-1309 AC5 a run 13 h old is stale', /stale: the latest run that finished started 13 h ago/.test(mac(run('success', 13)).line), true);
+t('11 h is still fresh', mac(run('success', 11)).red, false);
 t('the age is the latest not-cancelled run, past a cancelled one', /started 50 h ago/.test(mac(run('cancelled', 2), run('success', 50)).line), true);
 t('only cancelled runs: red and stale', /stale: no run on main finished without being cancelled/.test(mac(run('cancelled', 2), run('cancelled', 26)).line), true);
 t('no run at all is red', mac().red, true);
-// The gate skips a schedule after a lane run under 24 h old, so up to about 48 h can pass between suite
-// runs; a push in that gap finishes its tests run before its macOS run, which is then running.
-t('over 36 h old with a run on main in progress: not stale', macosLane([run('success', 40)], NOW, true).red, false);
+// A run on main in progress is the latest run, so the lane is not stale while it runs.
+t('over 12 h old with a run on main in progress: not stale', macosLane([run('success', 40)], NOW, true).red, false);
 t('a run in progress does not hide a failure', macosLane([run('failure', 40)], NOW, true).red, true);
 // A scheduled run that skipped the suite is no result; it keeps the lane fresh only on the commit last tested.
 t('a skipped schedule run on another commit does not freshen a stale lane', mac(run('success', 1, { event: 'schedule', skipped: true, headSha: 'fedcba9876' }), run('success', 40)).red, true);
 t('DS-1308 a skip on the commit last tested keeps a quiet main fresh', mac(run('success', 1, { event: 'schedule', skipped: true }), run('success', 40)).red, false);
 t('DS-1308 but not a red one', mac(run('success', 1, { event: 'schedule', skipped: true }), run('failure', 40)).red, true);
-t('DS-1308 a skip older than 36 h keeps nothing fresh', mac(run('success', 37, { event: 'schedule', skipped: true }), run('success', 40)).red, true);
+t('DS-1308 a skip older than 12 h keeps nothing fresh', mac(run('success', 13,{ event: 'schedule', skipped: true }), run('success', 40)).red, true);
 t('DS-1308 a replaced run on that commit is no skip', mac(run('cancelled', 1, { skipped: true }), run('success', 40)).red, true);
 t('nor hide a red one', mac(run('success', 1, { event: 'schedule', skipped: true }), run('failure', 20)).red, true);
 t('a skipped schedule run over a green lane is green', mac(run('success', 1, { event: 'schedule', skipped: true }), run('success', 20)).red, false);

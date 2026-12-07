@@ -35,7 +35,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { sleepSync } from '../desk/bin/dir-lock.mjs';
 
-const STALE_MS = 36 * 3600e3;
+// The lane runs every 6 hours, so two missed runs read stale.
+const STALE_MS = 12 * 3600e3;
 // The macOS runs the alarm reads, a page at a time: 500 is about 125 days of skips on a quiet main.
 const MACOS_PAGES = [50, 500];
 const LABEL = 'ci-main-red';
