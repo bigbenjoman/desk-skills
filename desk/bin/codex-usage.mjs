@@ -7,7 +7,7 @@
 // name no account, so a reading is the login's whose folder it was read from. Nothing here reads
 // auth.json; logins.mjs codexAccount reads only the id_token's payload (email and plan), never the
 // access or refresh token.
-import { closeSync, openSync, readFileSync, readdirSync, readSync, statSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import * as zlib from 'node:zlib';
 import { subscriptionsPath } from './desk-env.mjs';
@@ -106,6 +106,30 @@ export function rolloutLogs(codexDir) {
   return logs;
 }
 
+const same = (a, b) => { if (a === b) return true; try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
+
+// The rollout under `codexDir`/sessions, written since `since` (ms), whose session_meta cwd is `wt`.
+export function sessionLog(codexDir, wt, since) {
+  const hits = [];
+  // A run's own log is still plain: Codex compresses only older ones.
+  for (const { path: p, st } of rolloutLogs(codexDir) ?? []) {
+    if (p.endsWith('.zst') || st.mtimeMs < since - 1000) continue;
+    let first;
+    try { first = JSON.parse(readFileSync(p, 'utf8').split('\n', 1)[0]); } catch { continue; }
+    if (first?.type === 'session_meta' && typeof first.payload?.cwd === 'string' && same(first.payload.cwd, wt)) hits.push({ p, at: st.mtimeMs });
+  }
+  return hits.sort((a, b) => b.at - a.at)[0]?.p ?? null;
+}
+
+// The model and effort a session's own log says it ran at (its first turn_context).
+export function codexRanAt(text) {
+  const tc = String(text).split('\n').map((l) => { try { return JSON.parse(l); } catch { return null; } }).find((e) => e?.type === 'turn_context')?.payload;
+  const named = (v) => (typeof v === 'string' && v ? v : null);
+  const model = named(tc?.model), effort = named(tc?.effort ?? tc?.reasoning_effort);
+  const missing = [!model && 'model', !effort && 'effort'].filter(Boolean);
+  return { model, effort, why: !tc ? 'the session\'s log has no turn_context event' : missing.length ? `the session's log names no ${missing.join(' or ')}` : null };
+}
+
 // One Codex login's newest reading, by the reading's own time, from the session logs under its own
 // folder. Logs are read newest-written first, stopping at one last written before the newest reading so
 // far: it cannot hold a newer one. A window whose reset has passed is no reading (null, and not in
@@ -131,3 +155,24 @@ export function readCodexUsage({ login, now = Date.now() }) {
 // Every Codex login with its reading.  -> [{ login, reading }]
 export const codexUsageByLogin = ({ now = Date.now() } = {}) =>
   codexLogins().map((login) => ({ login, reading: readCodexUsage({ login, now }) }));
+
+// A Codex window in a Claude reading's shape.
+const asClaude = (w) => (w ? { utilization: w.used / 100, resetsAt: w.resetsAt } : null);
+
+// When a reading's limit lifts, in epoch seconds: the latest reset of a window at its limit, or null
+// with none at its limit. A window past its reset is already no reading (readCodexUsage).
+function benchedUntil(reading) {
+  const out = ['five_hour', 'seven_day'].map((k) => reading?.[k]).filter((w) => w?.limited).map((w) => w.resetsAt);
+  return out.length ? Math.max(...out) : null;
+}
+
+// A Codex login's newest reading and when its limit lifts. `claude` is the reading in a Claude reading's
+// shape.   -> { login, reading, claude, until }
+// It lives here, beside readCodexUsage, rather than in codex-login.mjs, whose reviewer readers import
+// usage-probe.mjs: a module usage-probe.mjs reaches (maintenance.mjs through codex-worker.mjs) that
+// imported codex-login.mjs for this would close an import cycle.
+export function codexReading(login, now = Date.now()) {
+  const reading = readCodexUsage({ login, now });
+  return { login, reading, until: benchedUntil(reading),
+    claude: { five_hour: asClaude(reading.five_hour), seven_day: asClaude(reading.seven_day), at: reading.at, none: reading.none } };
+}
