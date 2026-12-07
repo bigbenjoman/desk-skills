@@ -54,7 +54,7 @@ writeFileSync(env.DESK_SUBSCRIPTIONS, '| Tool | Name | Folder | Rule |\n|---|---
 const Q = await import(join(BIN, 'desk-q.mjs'));
 const { checkGoKey } = await import(join(BIN, 'go-usage.mjs'));
 const { callLogin } = await import(join(BIN, 'call-login.mjs'));
-const { readSubscriptions } = await import(join(BIN, 'logins.mjs'));
+const { makeLabelledFolder, readSubscriptions } = await import(join(BIN, 'logins.mjs'));
 const { PassThrough } = await import('node:stream');
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
@@ -239,6 +239,8 @@ writeFileSync(join(CODEX_NEW, 'auth.json'), '{}');
 f = await E.until((x) => has(x, 'work codex is added'));
 t('once signed in the row shows its label, unused in both roles', head(rowOf(f, 'work codex')), head(row(1, '', 'work codex', 'Codex')));
 t('and the footer says it is added', has(f, 'work codex is added, unused. Press r on it to use it for reviews.'), true);
+// DS-1416 AC1: with a subscriptions file, the add lists the folder it made, unused, rather than leaving it found.
+t('DS-1416 AC1 the file gains its row, unused', /^\| `codex` \| `login-2` \| `~\/\.codex-logins\/login-2` \| [^|]+ \| `unused` \|$/m.test(subsText()), true);
 E.done();
 
 // ---- esc on a Codex login takes away the folder desk made for it
@@ -384,7 +386,7 @@ await V.until((x) => has(x, 'a add ·'));
 await onClaude(V);
 await V.press('a', '1', '\x1b[A', 'x', 'y');
 t('a removal is saving as the folder signs in', writes.length, 1);
-checkOut = JSON.stringify({ logins: [{ tool: 'claude', configDir: BEGUN, state: 'signed in', rule: null, email: 'held@example.test' }] });
+checkOut = JSON.stringify({ logins: [{ tool: 'claude', configDir: BEGUN, state: 'signed in', rule: null, source: 'found', email: 'held@example.test' }] });
 await sleep(150);
 f = V.frame();
 t('the sign-in starts no second write during that save', writes.length, 1);
@@ -448,6 +450,94 @@ f = await N.until((x) => has(x, 'Cancelled: the new account is not added.'));
 t('AC10 esc on the second step keeps the first folder pinned', pinRow('login-1', 'me@example.test', 'default').test(subsText()), true);
 t('AC10 and the file reads back with no errors', readSubscriptions(env.DESK_SUBSCRIPTIONS).errors.length, 0);
 N.done();
+
+// ---- DS-1416 AC6: the add decides whether to write by whether the file lists the folder, not by its rule
+t('DS-1416 AC6 a found folder, standby as the file exists, is listed unused', JSON.stringify(Q.addWrite('codex', 'login-3', { state: 'signed in', rule: 'standby', source: 'found' })), '["set","codex","login-3","unused"]');
+t('DS-1416 AC6 one the file lists already writes nothing', Q.addWrite('codex', 'login-3', { state: 'signed in', rule: 'standby', source: 'file' }), null);
+
+// ---- DS-1416 AC2: a Codex add with no subscriptions file writes one, the login unused
+const sel = (f) => f.find((l) => l.startsWith('›')) ?? '';
+const selectRow = async (u, name) => { for (let i = 0; i < 12 && !sel(u.frame()).slice(5).startsWith(`${name} `); i++) await u.press(DOWN); };
+// A row's REVIEWS and CODING cells: after its number, name, plan and model.
+const reviewsCell = (l) => l?.slice(69, 79).trim() ?? null;
+const codingCell = (l) => l?.slice(59, 69).trim() ?? null;
+rmSync(env.DESK_SUBSCRIPTIONS);
+const P = open();
+await sleep(20);
+await P.press('6');
+await P.until((x) => has(x, 'a add ·'));
+await P.press('a', '2', ...'solo codex', '\r');
+const solo = /CODEX_HOME=~\/\.codex-logins\/(login-\d+)/.exec(P.frame().join('\n'))?.[1] ?? 'missing';
+writeFileSync(join(H, '.codex-logins', solo, 'auth.json'), '{}');
+f = await P.until((x) => has(x, 'solo codex is added'));
+t('DS-1416 AC2 with no file, the add says it is added', hasWrapped(f, 'solo codex is added, unused. Press r on it to use it for reviews.'), true);
+t('DS-1416 AC2 and writes the file with the login unused', new RegExp(`^\\| \`codex\` \\| \`${solo}\` \\| \`~/\\.codex-logins/${solo}\` \\| [^|]+ \\| \`unused\` \\|$`, 'm').test(subsText()), true);
+P.done();
+
+// ---- DS-1416 AC3: r on a signed-in Codex folder the file does not list lists it, then makes it the reviews default
+const SPARE = join(H, '.codex-logins', 'login-7');
+makeLabelledFolder(SPARE, 'spare codex');
+writeFileSync(join(SPARE, 'auth.json'), '{}');
+t('DS-1416 the spare folder is not listed', /login-7/.test(subsText()), false);
+const S = open();
+await sleep(20);
+await S.press('6');
+await S.until((x) => rowOf(x, 'spare codex') && has(x, 'a add ·'));
+await selectRow(S, 'spare codex');
+await S.press('r');
+f = await S.until((x) => has(x, 'Reviews now use') || has(x, "Can't use"));
+t('DS-1416 AC3 r says reviews now use it', hasWrapped(f, '✓ Reviews now use Codex (spare codex). u undoes.'), true);
+t('DS-1416 AC3 its row is written, unused for coding', /^\| `codex` \| `login-7` \| `~\/\.codex-logins\/login-7` \|/m.test(subsText()), true);
+f = await S.until((x) => reviewsCell(rowOf(x, 'spare codex')) === '◉ all');
+t('DS-1416 AC3 and it is the reviews default', reviewsCell(rowOf(f, 'spare codex')), '◉ all');
+await S.press('u');
+f = await S.until((x) => has(x, 'again.'));
+t('DS-1416 AC3 u puts reviews back', reviewsCell(rowOf(await S.until((x) => reviewsCell(rowOf(x, 'spare codex')) === '○'), 'spare codex')), '○');
+S.done();
+
+// ---- DS-1416 AC5: an unlisted row whose listing desk-env refuses writes nothing else, and says why on its row
+const SPARE2 = join(H, '.codex-logins', 'login-8');
+makeLabelledFolder(SPARE2, 'other codex');
+writeFileSync(join(SPARE2, 'auth.json'), '{}');
+const refusedWrites = [];
+const F = open({ loginsWith: (args, done) => {
+  if (args[0] === 'check') return done({ code: 0, err: '', out: JSON.stringify({ logins: [{ tool: 'codex', name: 'login-8', folder: '~/.codex-logins/login-8', configDir: SPARE2, rule: 'standby', source: 'found', state: 'signed in' }] }) });
+  refusedWrites.push(args);
+  done({ code: 1, out: '', err: 'logins: the subscriptions file has rows desk cannot read; fix them first.' });
+} });
+const fileBefore = subsText();
+await sleep(20);
+await F.press('6');
+await F.until((x) => rowOf(x, 'other codex') && has(x, 'a add ·'));
+await selectRow(F, 'other codex');
+await F.press('r');
+f = await F.until((x) => has(x, "Can't use"));
+t('DS-1416 AC5 only the listing was tried', JSON.stringify(refusedWrites), '[["set","codex","login-8","unused"]]');
+t('DS-1416 AC5 nothing is written', subsText(), fileBefore);
+t('DS-1416 AC5 its row says why', rowOf(f, 'other codex')?.slice(79).trim().startsWith("◆ can't use for reviews: the subscriptions file has rows"), true);
+t('DS-1416 AC5 and the footer too', hasWrapped(f, "Can't use Codex (other codex) for reviews: the subscriptions file has rows desk cannot read; fix them first."), true);
+F.done();
+rmSync(SPARE2, { recursive: true, force: true });
+
+// ---- DS-1416 AC4: c on a signed-in Claude folder the file does not list lists it, then makes it the coding default
+rmSync(env.DESK_SUBSCRIPTIONS);
+rmSync(join(H, '.claude-logins'), { recursive: true, force: true });
+account(join(L('login-5'), '.claude.json'), 'other@example.test', 'Max');
+const G = open();
+await sleep(20);
+await G.press('6');
+await G.until((x) => rowOf(x, 'other@example.test') && has(x, 'a add ·'));
+await selectRow(G, 'other@example.test');
+await G.press('c');
+f = await G.until((x) => has(x, 'Coding now uses') || has(x, "Can't use"));
+t('DS-1416 AC4 c says coding now uses it', hasWrapped(f, '✓ Coding now uses Claude Max (other@example.test).') && hasWrapped(f, 'u undoes.'), true);
+t('DS-1416 AC4 its row is written', /^\| `claude` \| `login-5` \| `~\/\.claude-logins\/login-5` \|/m.test(subsText()), true);
+f = await G.until((x) => codingCell(rowOf(x, 'other@example.test')) === '◉ all');
+t('DS-1416 AC4 and it is the coding default', codingCell(rowOf(f, 'other@example.test')), '◉ all');
+await G.press('u');
+f = await G.until((x) => has(x, 'again.') || has(x, 'Not saved') || has(x, 'nothing to undo'));
+t('DS-1416 AC4 u puts coding back', hasWrapped(f, 'Coding uses') && hasWrapped(f, 'again.'), true);
+G.done();
 
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} FAILED` : 'all desk-q Usage add-an-account checks passed');
