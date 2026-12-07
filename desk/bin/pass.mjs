@@ -796,8 +796,8 @@ import {
 import {
   CLOSE_GRANT,
   CLOSE_SUPERSEDED,
-  issueOf,
   LINK_GRANT,
+  issueOf,
   settleModes,
 } from './pass/settle.mjs';
 import {
