@@ -69,6 +69,26 @@ gh_pr_list(){
     *) gh pr list "$@" ;;
   esac
 }
+# gh_pr_view <n> --repo <owner/name> --json <fields>: one PR as gh_pr_list reads a list: with MIRROR_MODE
+# on, the mirror's copy with its `fingerprint`, or exit 3 (unread this loop, a refresh asked) or 1 (a
+# field its copy lacks); read live and marked where the mirror says to, or degraded; off, as gh gives it.
+gh_pr_view(){
+  local a prev="" repo="" fields="" out rc
+  for a in "$@"; do
+    case "$prev" in --repo|-R) repo="$a" ;; --json) fields="$a" ;; esac
+    prev="$a"
+  done
+  case "${MIRROR_MODE:-off}" in
+    on) if [ -n "$repo" ] && [ -n "$fields" ]; then
+          out=$(node "$MIRROR_READS" view "$repo" "$1" --json "$fields"); rc=$?
+          if [ "$rc" -eq 2 ]; then DESK_GH_MIRROR=degraded gh pr view "$@"; return; fi
+          [ "$rc" -ne 0 ] || printf '%s\n' "$out"
+          return "$rc"
+        else gh pr view "$@"; fi ;;
+    degraded) DESK_GH_MIRROR=degraded gh pr view "$@" ;;
+    *) gh pr view "$@" ;;
+  esac
+}
 
 # pause_for <secs>: the wait itself. The sleep runs in the background, since `wait` returns as soon as
 # TERM arrives where a foreground sleep would not.

@@ -91,6 +91,7 @@ gated(){ grep -c "^run list .*--commit $1" "$T/gh.log"; }
 SHA301=e301111111111111111111111111111111111111; SHA302=e302222222222222222222222222222222222222
 SHA303=e303333333333333333333333333333333333333; SHA304=e304444444444444444444444444444444444444
 SHA305=e305555555555555555555555555555555555555; MOVED=f302222222222222222222222222222222222222
+SHA306=e306666666666666666666666666666666666666; SHA307=e307777777777777777777777777777777777777
 # The fields of the merge's one confirming read (gh-confirm.mjs, merge-log.mjs ghMerged with `more`).
 CONFIRM_FIELDS=state,headRefOid,mergedBy,isDraft,reviewDecision,statusCheckRollup
 
@@ -111,6 +112,23 @@ jq --arg s "$MOVED" '.["302"].sha = $s' "$T/prs.json" > "$T/prs.tmp" && mv "$T/p
 rvloop
 check "DS-1248 AC4: GitHub's head moved after the mirror's copy: not merged, and gated again next loop" \
   '[ -z "$(merged)" ] && echo "$out" | grep -q "#302 is open at $MOVED on GitHub, not e30222222, the head its gate read — not merging; gated again next loop"'
+
+# ---- AC4: the live read shows a draft since the mirror's copy: not merged, and the claim is closed -----------
+tl_prs ac4d "306|$SHA306|SUCCESS"
+rvloop
+jq '.["306"].draft = true' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+rvloop
+check "DS-1248 AC4: a PR the live read shows a draft, at the gate's head, is not merged on the copy's verdict" \
+  '[ -z "$(merged)" ] && echo "$out" | grep -q "#306 at e30666666: GitHub'\''s live read says it is a draft since the copy its gate read — not merging; gated again next loop" && ! echo "$out" | grep -q "claim was not closed"'
+
+# ---- AC4: with reads on, a live read that fails before the merge holds it: the copy alone is never merged on --
+tl_prs ac4u "307|$SHA307|SUCCESS"
+rvloop
+touch "$T/gh.confirmfail"; rvloop; rm -f "$T/gh.confirmfail"
+check "DS-1248 AC4: the confirming read failing, a verdict on the mirror's copy is not merged" \
+  '[ -z "$(merged)" ] && echo "$out" | grep -q "#307 could not be read live before its merge (.*), and its verdict rests on the GitHub mirror'\''s copy — not merging it this loop"'
+rvloop
+check "DS-1248 AC4: and once GitHub answers, it merges, its earlier claim closed" 'grep -qx "307 main $SHA307" "$T/merges.log"'
 
 # ---- AC5: a copy over 2 minutes old is unread, and nothing is read live --------------------------------------
 tl_prs ac5 "303|$SHA303|SUCCESS"

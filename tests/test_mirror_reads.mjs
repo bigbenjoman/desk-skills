@@ -25,7 +25,7 @@ process.env.DESK_MACHINE = join(T, 'no-machine.md');
 const S = await import('../desk/bin/mirror/store.mjs');
 const RD = await import('../desk/bin/mirror/reads.mjs');
 const { prOf } = await import('../desk/bin/mirror/mirror.mjs');
-const { readThreads, readVerdict, THREADS_QUERY } = await import('../desk/bin/review-threads.mjs');
+const { readThreads, readVerdict } = await import('../desk/bin/review-threads.mjs');
 const { record } = await import('../desk/bin/gh-calls.mjs');
 const GC = await import('../desk/bin/gh-confirm.mjs');
 
@@ -101,7 +101,8 @@ function mirror(name, prs, { beat = 10000, on = true, synced = 30000, daemon = t
   t('AC5 and a fresh copy is asked of the mirror', [S.readRequest(SLUG, 2, root)?.at, S.readRequest(SLUG, 2, root)?.why], [iso(NOW), 'a read found its copy fetched 150s ago, over 120s']);
   t('AC5 a PR the mirror holds no copy of is unread and asked for', [RD.prRead('acme/widgets', 3, { root, now: NOW, mode: ON }).source, !!S.readRequest(SLUG, 3, root)], ['unread', true]);
   t('a merged PR\'s copy reads however old it is', RD.prRead('acme/widgets', 4, { root, now: NOW, mode: ON }).source, 'mirror');
-  t('a copy holding only the first of its checks reads live', RD.prRead('acme/widgets', 5, { root, now: NOW, mode: ON }), { source: 'live', mode: 'on', why: 'the mirror holds only the first of its checks' });
+  t('a copy holding only the first of its checks reads live', RD.prRead('acme/widgets', 5, { root, now: NOW, mode: ON }), { source: 'live', mode: 'degraded', why: 'the mirror holds only the first of its checks' });
+  t('but a read of its review threads alone takes that copy', RD.threadsRead('acme/widgets', 5, { root, now: NOW, mode: ON }).source, 'mirror');
   t('AC9 with the row off, every read is live', RD.prRead('acme/widgets', 1, { root, now: NOW, mode: { mode: 'off', why: 'x' } }).source, 'live');
 }
 
@@ -115,6 +116,14 @@ function mirror(name, prs, { beat = 10000, on = true, synced = 30000, daemon = t
   t('AC7 the list carries every field the driver reads from gh pr list', Object.keys(l.list[1]).filter((k) => ['number', 'title', 'headRefName', 'baseRefName', 'isDraft', 'author', 'body', 'createdAt', 'headRefOid', 'mergeStateStatus', 'reviewDecision', 'autoMergeRequest', 'statusCheckRollup'].includes(k)).length, 13);
   t('AC7 a list of one base', RD.listRead('acme/widgets', { base: 'main', root, now: NOW, mode: ON }).list.map((p) => p.number), [1]);
   t('AC5 a list the mirror last confirmed 3 minutes ago is unread', RD.listRead('acme/widgets', { root: mirror('list-old', {}, { synced: 180000 }), now: NOW, mode: ON }).source, 'unread');
+  // A fresh list holding one PR the mirror left old (a process asked it to fetch that one again).
+  const mixed = mirror('list-mixed', { 1: { node: fixture(1).node, fetchedAgo: 30000 }, 2: { node: fixture(2).node, fetchedAgo: 150000 } });
+  const ml = RD.listRead('acme/widgets', { root: mixed, now: NOW, mode: ON, fields: ['number', 'headRefOid'] });
+  t('AC5 a PR whose own copy is old is listed unread, with no fingerprint to reuse a verdict on, and asked for again',
+    [ml.list.map((p) => [p.number, p.unread ?? false, !!p.fingerprint]), !!S.readRequest(SLUG, 2, mixed), !!S.readRequest(SLUG, 1, mixed)], [[[2, true, false], [1, false, true]], true, false]);
+  t('a list asked for some fields gives those and its fingerprint', Object.keys(ml.list[1]), ['number', 'headRefOid', 'fingerprint']);
+  t('a field the mirror\'s copy does not hold is refused, as gh refuses one', (() => { try { RD.listRead('acme/widgets', { root: mixed, now: NOW, mode: ON, fields: ['number', 'milestone'] }); return null; } catch (e) { return e.message; } })(),
+    'the mirror\'s copy of a PR has no milestone');
 
   const review = (id, sha, body) => ({ id, author: { login: 'tester' }, body, state: 'COMMENTED', submittedAt: iso(NOW - 7200000), commit: { oid: sha } });
   const thread = (id, opener, resolved = false) => ({ id, isResolved: resolved, path: 'a.js', line: 3, originalLine: 3,
@@ -129,7 +138,6 @@ function mirror(name, prs, { beat = 10000, on = true, synced = 30000, daemon = t
   t('AC6 the threads read from the mirror settle and hold exactly the threads the live read does',
     readThreads(m.payload, { handle: 'tester', clean }), readThreads(f.threads, { handle: 'tester', clean }));
   t('AC6 and give the same review verdict at the head', readVerdict(m.payload, { handle: 'tester', clean }), readVerdict(f.threads, { handle: 'tester', clean }));
-  t('the live query and the mirror\'s payload hold the same review and thread fields', /reviewThreads\(first:100\)/.test(THREADS_QUERY), true);
 }
 
 // ---- the call log: a confirming read and a degraded read are marked ------------------------------------------
@@ -151,12 +159,22 @@ function mirror(name, prs, { beat = 10000, on = true, synced = 30000, daemon = t
   t('AC4 already merged on GitHub: recorded as someone else\'s merge, not merged again', [done.code, done.line, JSON.parse(readFileSync(path, 'utf8')).by], [5, 'merged\talready merged on GitHub by github octo', 'github octo']);
   // The loop's state of the PR (merge-driver.sh pr_state): its review decision and checks, each a JSON array.
   const state = { sha, review: 'APPROVED', checks: [JSON.stringify(['CheckRun', 'lint', 'ci', 'COMPLETED', 'FAILURE']), JSON.stringify(['CheckRun', 'test', 'ci', 'COMPLETED', 'SUCCESS'])] };
-  const live = (over) => read({ merged: false, head: sha, state: 'OPEN', draft: false, review: 'APPROVED', rollup: [{ name: 'lint', conclusion: 'FAILURE' }, { name: 'test', conclusion: 'SUCCESS' }], ...over });
+  const live = (over) => read({ merged: false, head: sha, state: 'OPEN', draft: false, review: 'APPROVED', rollup: [{ name: 'lint', workflowName: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' }, { name: 'test', workflowName: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }], ...over });
   const at = (over) => GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, state, read: live(over) });
   t('AC4 at the gate\'s head, nothing moved since the loop\'s state (a check failing then too): merged', at({}), { code: 0, line: `ok\t${sha}` });
   t('AC4 at the gate\'s head but a draft, closed, its review decision changed or a check newly failed: not merged',
-    [at({ draft: true }), at({ state: 'CLOSED' }), at({ review: 'CHANGES_REQUESTED' }), at({ rollup: [{ name: 'test', conclusion: 'FAILURE' }] }), at({ rollup: [{ context: 'deploy', state: 'ERROR' }] })].map((r) => r.line),
-    ['changed\tit is a draft', 'changed\tit is closed', 'changed\tits review decision is CHANGES_REQUESTED, not APPROVED', 'changed\ttest failed', 'changed\tdeploy failed']);
+    [at({ draft: true }), at({ state: 'CLOSED' }), at({ review: 'CHANGES_REQUESTED' }), at({ rollup: [{ name: 'test', workflowName: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' }] }), at({ rollup: [{ context: 'deploy', state: 'ERROR' }] }),
+      at({ rollup: [{ name: 'test', workflowName: 'ci', status: 'COMPLETED', conclusion: 'STALE' }] })].map((r) => r.line),
+    ['changed\tit is a draft', 'changed\tit is closed', 'changed\tits review decision is CHANGES_REQUESTED, not APPROVED', 'changed\tci / test failed', 'changed\tdeploy failed', 'changed\tci / test failed']);
+  // The gate judges a check by its latest run (gate.mjs latestPerCheck): a check whose older run failed and
+  // whose latest passed in the loop's state, failing again on a newer run, is a new failure.
+  const run = (id, conclusion) => JSON.stringify(['CheckRun', 'lint', 'ci', 'COMPLETED', conclusion, `https://github.com/acme/widgets/actions/runs/${id}/job/${id}`, null, null]);
+  const rerun = { sha, review: 'APPROVED', checks: [run(1, 'FAILURE'), run(2, 'SUCCESS')] };
+  const lint = (id, conclusion) => ({ name: 'lint', workflowName: 'ci', status: 'COMPLETED', conclusion, detailsUrl: `https://github.com/acme/widgets/actions/runs/${id}/job/${id}` });
+  t('AC4 a check failing again on its latest run, after an older failure and a pass, is a new failure',
+    [GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, state: rerun, read: live({ rollup: [lint(1, 'FAILURE'), lint(2, 'SUCCESS'), lint(3, 'FAILURE')] }) }).line,
+      GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, state: rerun, read: live({ rollup: [lint(1, 'FAILURE'), lint(2, 'SUCCESS')] }) }).line],
+    ['changed\tci / lint failed', `ok\t${sha}`]);
   t('AC4 with no loop state, only a draft or closed PR is held back', [GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, read: live({ review: 'CHANGES_REQUESTED' }) }).code, GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, read: live({ draft: true }) }).code], [0, 3]);
 }
 

@@ -121,7 +121,8 @@ if (a[0] === 'pr' && a[1] === 'list') {
   // merge-log.mjs's read (ghMerged): a PR's "premergedBy" (someone merged it since the gate, "" naming
   // nobody) reads MERGED at its "premergedHead" (else its sha); otherwise its own state. The merger is
   // "premergedBy" or "mergedBy", null (or "") for none, tester where unset. The merge's confirming read
-  // (gh-confirm.mjs) asks for its draft state, review decision and checks too.
+  // (gh-confirm.mjs) asks for its draft state, review decision and checks too; gh.confirmfail fails it.
+  if (at('--json') !== 'state,headRefOid,mergedBy' && fs.existsSync('$T/gh.confirmfail')) { console.error('HTTP 502: Bad Gateway'); process.exit(1); }
   const p = prs[a[2]] ?? {};
   const m = p.premergedBy ?? p.mergedBy;
   const o = { state: 'premergedBy' in p ? 'MERGED' : String(p.state ?? '').toUpperCase(), headRefOid: p.premergedHead ?? p.sha ?? null,

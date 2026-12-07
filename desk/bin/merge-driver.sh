@@ -638,7 +638,7 @@ pr_state(){
   for f in "$LIST_RAW" "$LIST_DEPENDABOT" "$LIST_EPIC"; do [ ! -s "$f" ] || lists+=("$f"); done
   [ "${#lists[@]}" -gt 0 ] || return 0
   jq -cs --argjson n "$1" --arg cfg "$CONFIG_TAG" 'add | [.[] | select(.number == $n and (.headRefOid // "") != "" and (.statusCheckRollup | type) == "array")][0] // empty
-    | { sha: .headRefOid, merge: (.mergeStateStatus // ""), review: (.reviewDecision // ""), auto: (.autoMergeRequest != null), title: (.title // ""), base: .baseRefName, cfg: $cfg, fp: (.fingerprint // null),
+    | { sha: .headRefOid, merge: (.mergeStateStatus // ""), review: (.reviewDecision // ""), auto: (.autoMergeRequest != null), title: (.title // ""), base: .baseRefName, cfg: (if .unread then "unread" else $cfg end), fp: (.fingerprint // null),
         queued: any(.statusCheckRollup[]; (.status // "") | ascii_upcase | test("^(QUEUED|PENDING|WAITING|REQUESTED)$")),
         checks: ([.statusCheckRollup[] | [.__typename, (.name // .context), .workflowName, .status, (.conclusion // .state), (.detailsUrl // .targetUrl), .startedAt, .completedAt] | tojson] | sort) }' \
     "${lists[@]}" 2>/dev/null
@@ -1260,11 +1260,16 @@ check_off_note(){
   more=$(printf '%s\n' "$2" | tail -n +2 | cut -f1 | awk 'NF { printf "%s`%s`", s, $0; s = ", " }')
   queue_note "$1" "merge hold: $(printf '%s' "$first" | cut -f2); check \`$(printf '%s' "$first" | cut -f1)\` not run: $3${more:+ (it also names $more)}"
 }
-# run_checks <n> <sha> <key> <checks> -> 0 once each check has passed at <sha> and the PR's head is still
-# <sha>. <checks> is lines `<handler id>\t<hold>`. Each is desk's own handler (host-actions.mjs
+# merge_unclaim <n> <sha> <key> <why>: closes this driver's merge-log claim on PR <n> at <sha> with a
+# `failed` event, for a merge it gave up before `gh pr merge`.
+merge_unclaim(){
+  node "$DESK_RUN_BIN/merge-log.mjs" record "$1" "$2" --by "$MERGER" --event failed ${3:+--ticket "$3"} --why "not merged: $4" --repo "$REPO" >/dev/null 2>&1 \
+    || log "#$1 its claim was not closed in the merge log"
+}
+# run_checks <n> <sha> <key> <checks> -> 0 once each check has passed at <sha>. <checks> is lines `<handler id>\t<hold>`. Each is desk's own handler (host-actions.mjs
 # hold-check), run with no shell from a fresh folder the driver owns, given the repo, the PR and the head.
 run_checks(){
-  local n="$1" sha="$2" key="$3" rec="$SD/hold-check-$1-$2" id hold why head
+  local n="$1" sha="$2" key="$3" rec="$SD/hold-check-$1-$2" id hold why
   if [ ! -f "$rec.ok" ]; then
     while IFS="$TAB" read -r id hold; do
       [ -n "$id" ] || continue
@@ -1282,9 +1287,8 @@ $4
 EOF_CHECKS
     touch "$rec.ok"
   fi
-  # The check read this commit: a head that moved meanwhile is a different change.
-  head=$(gh pr view "$n" --repo "$REPO" --json headRefOid 2>/dev/null | jq -r '.headRefOid // empty')
-  if [ "$head" != "$sha" ]; then log "#$n head is ${head:-unreadable}, not ${sha:0:9} where its check ran — not merging"; return 1; fi
+  # The check read this commit: a head that moved meanwhile is a different change, which the merge's one
+  # confirming read (gh-confirm.mjs, after this) refuses, and the merge is pinned to this commit.
 }
 # held_green <key> <n> <sha> <gate state> [<hold>]: a PR held for a person records its head once it is
 # green there (hold_green), for the pass's one push per head. A check rerunning or red at that same head
@@ -1372,8 +1376,9 @@ EOF_EPIC
   # so not one requeued since its first merge) would land on §0 Default branch half done, so the PR
   # waits for it.
   if [ "$open" != - ]; then log "epic PR #$n HELD: child(ren) $open not yet closed out (merged into $BASE_BRANCH, or dropped from the batch)" >&2; return 0; fi
-  # Read with its state, so an unchanged epic PR reuses its verdict (pr_state).
-  st=$(gh pr view "$n" --repo "$REPO" --json "number,state,isDraft,title,baseRefName,$PR_STATE_FIELDS" 2>/dev/null) || st=""
+  # Read with its state, so an unchanged epic PR reuses its verdict (pr_state): from the mirror with its
+  # fingerprint where reads are on (gh_pr_view).
+  st=$(gh_pr_view "$n" --repo "$REPO" --json "number,state,isDraft,title,baseRefName,$PR_STATE_FIELDS" 2>/dev/null) || st=""
   [ -z "$st" ] || printf '%s' "$st" | jq -c '[.]' > "$LIST_EPIC" 2>/dev/null || true
   st=$(printf '%s' "$st" | jq -r '"\(.state) \(.isDraft)"' 2>/dev/null)
   [ -n "$st" ] || { log "epic PR #$n could not be read — not merging it this loop" >&2; return 0; }
@@ -2170,7 +2175,7 @@ EOF_RESOLVE
   if [ -n "$reused" ] && person_waits "$n" "$sha"; then
     rm -f "$SD/person-$n"; confirm_due "$n" "$(date +%s)"
     log "#$n $label at ${sha:0:9}: nothing waits on a person now, and its verdict was reused while one did — read afresh before merging"
-    return 1
+    next_release "$n"; return 1
   fi
   rm -f "$SD/person-$n"
   # Last before the merge, so a check never runs for a PR that would not merge after it. The row is
@@ -2218,17 +2223,19 @@ EOF_RESOLVE
   # (pr_state): not merged on that verdict. Unread: a verdict that rests on the mirror's copy (the gate's
   # `read`, or mirror reads on) is never merged on alone, so it waits; otherwise it merges as before,
   # pinned to the head the gate read.
+  # A merge it gives up here closes its claim (a `failed` event), so the claim neither holds off another
+  # merger nor credits this driver with a merge someone else makes meanwhile.
   conf=$(${mcall[@]+"${mcall[@]}"} node "$DESK_RUN_BIN/gh-confirm.mjs" merge "$n" "$sha" ${pst:+--state "$pst"} ${key:+--ticket "$key"} --repo "$REPO" 2>/dev/null); crc=$?
   case "$crc" in
     0) ;;
     5) lease_free "$n"; unit_done 0; rm -f "$SD/green-$n"
        log "#$n ${conf#*"$TAB"} — not merged by this driver"; return 1 ;;
-    3) lease_free "$n"; unit_done 0; rm -f "$SD/green-$n" "$SD/verdict-$n.json"
+    3) lease_free "$n"; unit_done 0; rm -f "$SD/green-$n" "$SD/verdict-$n.json"; merge_unclaim "$n" "$sha" "$key" "${conf#*"$TAB"}"
        if [ "${conf%%"$TAB"*}" = moved ]; then log "#$n is open at ${conf#*"$TAB"} on GitHub, not ${sha:0:9}, the head its gate read — not merging; gated again next loop"
        else log "#$n at ${sha:0:9}: GitHub's live read says ${conf#*"$TAB"} since the copy its gate read — not merging; gated again next loop"; fi
        return 1 ;;
     *) if [ "$MIRROR_MODE" = on ] || [ "$(printf '%s' "$g" | jq -r '.read // empty' 2>/dev/null)" = mirror ]; then
-         lease_free "$n"; unit_done 0
+         lease_free "$n"; unit_done 0; merge_unclaim "$n" "$sha" "$key" "the live read before the merge failed"
          log "#$n could not be read live before its merge (${conf#*"$TAB"}), and its verdict rests on the GitHub mirror's copy — not merging it this loop"; return 1
        fi ;;
   esac

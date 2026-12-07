@@ -18,6 +18,7 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
+import { FAILED, latestPerCheck, normaliseRollup } from './gate.mjs';
 import { ghMerged, recordOutside, sameHead } from './merge-log.mjs';
 
 export const CONFIRM_ENV = Object.freeze({ DESK_GH_CONFIRM: '1' });
@@ -26,11 +27,20 @@ export const CONFIRM_ENV = Object.freeze({ DESK_GH_CONFIRM: '1' });
 export const confirmPr = (repo, pr, { env = process.env, run } = {}) =>
   ghMerged(repo, pr, { more: true, env: { ...env, ...CONFIRM_ENV }, ...(run ? { run } : {}) });
 
-const FAILED = new Set(['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'ERROR']);
-const failedLive = (rollup) => rollup.filter((c) => FAILED.has(String(c.conclusion ?? c.state ?? '').toUpperCase())).map((c) => c.name ?? c.context);
-// The failed checks in a pr_state's `checks` (each a JSON array: type, name, workflow, status, conclusion or state, …).
-const failedIn = (checks) => checks.map((s) => { try { return JSON.parse(s); } catch { return []; } })
-  .filter((c) => FAILED.has(String(c[4] ?? '').toUpperCase())).map((c) => c[1]);
+// The checks failed on their latest run, as the gate judges them (gate.mjs FAILED, latestPerCheck), each
+// as `<workflow> / <name>`, from statusCheckRollup nodes.
+const failed = (nodes) => latestPerCheck(normaliseRollup(nodes))
+  .filter((c) => c.status === 'completed' && FAILED.has(c.conclusion)).map((c) => (c.workflow ? `${c.workflow} / ${c.name}` : c.name));
+// A pr_state `checks` entry (merge-driver.sh pr_state: a JSON array of type, name, workflow, status,
+// conclusion or state, link, startedAt, completedAt) back as the rollup node it was read from.
+const nodeOf = (s) => {
+  let c; try { c = JSON.parse(s); } catch { return null; }
+  if (!Array.isArray(c)) return null;
+  const [type, name, workflowName, status, conclusion, link, startedAt, completedAt] = c;
+  return type === 'StatusContext'
+    ? { context: name, state: conclusion, targetUrl: link }
+    : { name, workflowName, status, conclusion, detailsUrl: link, startedAt, completedAt };
+};
 
 // Why the live read `g` differs from `state` (the PR as the loop read it) in what a merge rests on, or null.
 export function changedFrom(g, state) {
@@ -39,8 +49,8 @@ export function changedFrom(g, state) {
   if (!state) return null;
   const was = state.review || 'NONE';
   if ((g.review || 'NONE') !== was) return `its review decision is ${g.review || 'NONE'}, not ${was}`;
-  const before = new Set(failedIn(Array.isArray(state.checks) ? state.checks : []));
-  const now = failedLive(g.rollup ?? []).filter((n) => !before.has(n));
+  const before = new Set(failed((Array.isArray(state.checks) ? state.checks : []).map(nodeOf).filter(Boolean)));
+  const now = failed(g.rollup ?? []).filter((n) => !before.has(n));
   return now.length ? `${now.join(', ')} failed` : null;
 }
 

@@ -4,7 +4,7 @@
 // profile's `github-mirror-reads` row on. Each read is one of:
 //
 //   mirror    the mirror's copy, fetched at most FRESH_MS ago, in the shape the caller reads from gh
-//             (viewOf: `gh pr view --json`, listOf: `gh pr list --json`, threadsPayload: the THREADS_QUERY
+//             (viewOf: `gh pr view --json`, listRead: `gh pr list --json`, threadsPayload: the THREADS_QUERY
 //             answer), so the caller decides on it exactly as on a live read
 //   unread    the copy is older than FRESH_MS, marked stale, or missing: the mirror is asked to fetch it
 //             again (a request file, client.mjs), and the caller treats the PR as unread for this loop.
@@ -22,7 +22,10 @@
 //                                                the open PRs as `gh pr list --json` gives them, each
 //                                                with its `fingerprint`; exit 3 unread, 2 read live, 1 a
 //                                                field the mirror's copy does not hold
-//   node reads.mjs threads <repo> <pr>           the PR's THREADS_QUERY answer; exit 3 unread, 2 read live
+//   node reads.mjs view <repo> <pr> --json <fields>
+//                                                the PR as `gh pr view --json <fields>` gives it, with its
+//                                                `fingerprint`; exits as list does
+//   node reads.mjs threads <repo> <pr>          the PR's THREADS_QUERY answer; exit 3 unread, 2 read live
 // An unread or live answer prints its why on stderr.
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -94,10 +97,15 @@ export function listRead(repo, { base = null, fields = null, root = S.mirrorRoot
     ?? (!prs ? 'no copy of its open PRs in the mirror' : null)
     ?? (!(now - Date.parse(synced) <= FRESH_MS) ? `the mirror last confirmed its open PRs at ${synced ?? 'no time'}, over ${FRESH_MS / 1000}s ago` : null);
   if (why) return { source: 'unread', why };
+  // A PR whose own copy is older than FRESH_MS (the mirror left it so to fetch it again, as a process
+  // asked) is listed, marked `unread` with no fingerprint, so no kept verdict is reused on it.
   const list = Object.values(prs.prs ?? {}).filter((e) => e?.value && e.value.state === 'OPEN' && (!base || e.value.base_ref === base))
     .sort((a, b) => b.value.number - a.value.number).map((e) => {
       const v = viewOf(e.value);
-      return { ...(fields ? Object.fromEntries(fields.map((f) => [f, v[f]])) : v), fingerprint: e.fingerprint ?? null };
+      const shown = fields ? Object.fromEntries(fields.map((f) => [f, v[f]])) : v;
+      if (now - Date.parse(e.fetched_at) <= FRESH_MS) return { ...shown, fingerprint: e.fingerprint ?? null };
+      ask(slug, e.value.number, now, root, `its copy fetched at ${e.fetched_at ?? 'no time'}, over ${FRESH_MS / 1000}s ago`);
+      return { ...shown, fingerprint: null, unread: true };
     });
   return { source: 'mirror', list };
 }
@@ -164,6 +172,11 @@ if (isMain) {
     try { process.exitCode = answer(listRead(repo, { base: flag('--base'), fields: flag('--json')?.split(',') ?? null }), (r) => r.list); }
     catch (e) { console.error(`reads: ${e.message}`); process.exitCode = 1; }
   }
+  else if (cmd === 'view' && repo && /^\d+$/.test(n ?? '') && flag('--json')) {
+    const fields = flag('--json').split(','), missing = fields.filter((f) => !VIEW_FIELDS.includes(f));
+    if (missing.length) { console.error(`reads: the mirror's copy of a PR has no ${missing.join(', ')}`); process.exitCode = 1; }
+    else process.exitCode = answer(prRead(repo, Number(n)), (r) => ({ ...Object.fromEntries(fields.map((f) => [f, r.view[f]])), fingerprint: r.fingerprint ?? null }));
+  }
   else if (cmd === 'threads' && repo && /^\d+$/.test(n ?? '')) process.exitCode = answer(threadsRead(repo, Number(n)), (r) => r.payload);
-  else { console.error('usage: reads.mjs mode | list <repo> [--base <branch>] [--json <fields>] | threads <repo> <pr>'); process.exitCode = 2; }
+  else { console.error('usage: reads.mjs mode | list <repo> [--base <branch>] [--json <fields>] | view <repo> <pr> --json <fields> | threads <repo> <pr>'); process.exitCode = 2; }
 }
