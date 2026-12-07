@@ -14,7 +14,7 @@ let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const BIN = join(ROOT, 'desk', 'bin', 'desk-env.mjs');
+const BIN = join(ROOT, 'desk', 'bin', 'desk-env-cli.mjs');
 const tpl = readFileSync(join(ROOT, 'desk-config.md'), 'utf8');
 const rowsMd = readFileSync(join(ROOT, 'skills', 'desk-setup', 'references', 'permission-rows.md'), 'utf8');
 const T = scratch('desk-sentry-');

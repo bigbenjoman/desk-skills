@@ -10,10 +10,26 @@ name: aws fallback watch
 # step here, or whose token could not be minted, is logged unchecked and fails the run. The
 # DESK_AWS_FALLBACK_TOKEN secret, a fine-grained token with Variables and Actions write on the watched
 # repos, is used only for the writes: the fallback variable, and cancelling and re-running runs.
+# A repo in the watched org can run it instead, from its own aws-fallback-watch.yml calling this one
+# with its own three secrets and its DESK_AWS_WATCHED_REPOS as the watched-repos input; the issue then
+# opens in that repo (skills/desk-ci/references/aws-fallback.md).
 on:
   schedule:
     - cron: '*/10 * * * *'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      watched-repos:
+        description: The repos to watch, comma-separated owner/name (the caller's DESK_AWS_WATCHED_REPOS)
+        type: string
+        required: true
+    secrets:
+      DESK_GH_APP_ID:
+        required: true
+      DESK_GH_APP_PRIVATE_KEY:
+        required: true
+      DESK_AWS_FALLBACK_TOKEN:
+        required: true
 
 permissions:
   contents: read
@@ -31,8 +47,10 @@ jobs:
       contents: read
       issues: write
     steps:
+      # Named, because a called workflow checks out its caller by default.
       - uses: actions/checkout@v4
         with:
+          repository: bigbenjoman/desk-skills
           persist-credentials: false
       - name: Mint the App's read token for bigbenjoman
         id: app-bigbenjoman
@@ -56,5 +74,5 @@ jobs:
           FALLBACK_TOKEN: ${{ secrets.DESK_AWS_FALLBACK_TOKEN }}
           APP_TOKEN_BIGBENJOMAN: ${{ steps.app-bigbenjoman.outputs.token }}
           APP_TOKEN_SOPHOS_EDUCATION: ${{ steps.app-sophos-education.outputs.token }}
-          DESK_AWS_WATCHED_REPOS: ${{ vars.DESK_AWS_WATCHED_REPOS }}
+          DESK_AWS_WATCHED_REPOS: ${{ inputs.watched-repos || vars.DESK_AWS_WATCHED_REPOS }}
         run: node desk/bin/aws-fallback.mjs watch
