@@ -12,8 +12,8 @@
 // processes are: a pid counts only while its start time is the one it had when the wait began. The
 // holders are read once and then followed through the process table each poll; lsof runs again only
 // while none is found yet (for up to START_GRACE_MS before a file nobody holds reads as done), every
-// RECHECK_MS, or at once when none of them is left (DS-1413: an lsof per poll across dozens of waits
-// loaded the machine). It
+// RECHECK_MS, or at once when none of them is left, since lsof scans every process's open files and
+// many waits at once would make it a real share of the machine's load. It
 // blocks up to --max seconds (540, at most 570) and prints one of
 //
 //   done <rc>                 the run has ended; then the output's last 30 lines. <rc> is `?`: a run
