@@ -93,14 +93,14 @@
 # copy of this script) is named, and reclaimed under config §3 autopilot-reclaim, by the pass
 # (lock-orphans.mjs).
 set -uo pipefail
-# This script's own directory, taken before --cwd moves us: desk-env.mjs is installed beside it.
+# This script's own directory, taken before --cwd moves us: desk-env-cli.mjs is installed beside it.
 here="$(cd "$(dirname "$0")" && pwd -P)"
 name="${1:?usage: with-lock.sh <test|tsc|browser|light|install|nolock>[--timeout <seconds>] [--cwd <dir> -- | --] <command...>}"; shift
 # A repo whose §4 Suite weight is `light` runs its suites under the light lock instead: slots of its
 # own, box-wide, so a long light suite neither holds nor queues behind the heavy suites and typechecks
 # that share the test lock. It runs again under that name, so the pass, which counts only `test` and
 # `tsc` wrappers and the test lock's files (suite-wait.mjs), counts none of it. Typechecks stay heavy.
-if [ "$name" = test ] && [ "$(node "$here/desk-env.mjs" get suite-weight 2>/dev/null)" = light ]; then
+if [ "$name" = test ] && [ "$(node "$here/desk-env-cli.mjs" get suite-weight 2>/dev/null)" = light ]; then
   exec bash "$here/with-lock.sh" light "$@"
 fi
 timeout=""
@@ -392,7 +392,7 @@ lease_mode="$(node "$here/slot-lease.mjs" mode)" || lease_mode=off
 # kind on, the broker takes the lane's lock directory once the pool refuses the run (exit 10).
 express=""; lane=""; elock="$dir/desk-light.lock.express"
 if [ "$name" = light ] && [ "$small" = 1 ] \
-  && [ "$(node "$here/desk-env.mjs" machine get light-express-lane 2>/dev/null)" = on ]; then
+  && [ "$(node "$here/desk-env-cli.mjs" machine get light-express-lane 2>/dev/null)" = on ]; then
   express=1
 fi
 # Says, once, that a small run found the pool's slots held and takes the express lane instead.
@@ -420,7 +420,7 @@ read_pool() {
     want="${DESK_TEST_LOCK_SLOTS:-}"
     # desk-env reads the profile as every other caller does; with no profile, row or node it prints
     # nothing and the lock keeps one slot.
-    [ -n "$want" ] || want="$(node "$here/desk-env.mjs" machine get test-lock-slots 2>/dev/null)"
+    [ -n "$want" ] || want="$(node "$here/desk-env-cli.mjs" machine get test-lock-slots 2>/dev/null)"
     # Read as base 10: bash arithmetic on slots or ceiling (take_free's retry) reads 08 as octal and fails.
     case "$want" in ''|*[!0-9]*) ;; *) want=$((10#$want)); [ "$want" -ge 1 ] && slots="$want" ;; esac
   fi

@@ -1,7 +1,7 @@
 // suite: pass phase: the promotion PR, the epic PR, the promotion ledger and the epics read (the decisions)
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { decidePromotion, decideEpicReads, decideEpicPr, decideLedger, epicState, epicPending, promotionTitle } from '../desk/bin/pass/promotion-pr.mjs';
+import { decidePromotion, decideEpicReads, decideEpicPr, decideLedger, epicState, epicPending, promotionTitle, promotionOpens } from '../desk/bin/pass/promotion-pr.mjs';
 import { ledgerHash } from '../desk/bin/ledger.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
 let fails = 0;
@@ -59,6 +59,21 @@ t('an unreadable promotion PR waits for the next pass', j(types(drive(decideProm
   t('the last promotion merging is recorded, and none opens after it', j(actions.slice(1)), j([{ type: 'set-batch', fields: [`promotion.merged=${j([{ pr: 5, slice: 1, merged_at: '2026-11-18T11:00:00Z' }])}`] }]));
   const dry = drive(decidePromotion, promo({ tickets, promotion: { pr: 5 }, dry: true }), { 'promotion-merge': { state: 'MERGED', mergedAt: '2026-11-18T11:00:00Z' } });
   t('a dry run records nothing for it', j(types(dry.actions)), '["promotion-merge"]');
+}
+// DS-1357: the base sync syncs the base first on a pass that may open one.
+{
+  const asked = [];
+  const merged = (state) => (pr) => { asked.push(pr); return state === 'MERGED'; };
+  t('DS-1357 AC4 a feature batch\'s first promotion PR is due, with no read', j([promotionOpens(promo(), merged('OPEN')), asked]), '[true,[]]');
+  t('DS-1357 AC4 so is the next slice\'s, once the recorded one has merged', j([promotionOpens(promo({ promotion: { pr: 5 } }), merged('MERGED')), asked]), '[true,[5]]');
+  t('DS-1357 AC4 a recorded one still open is not', promotionOpens(promo({ promotion: { pr: 5 } }), merged('OPEN')), false);
+  asked.length = 0;
+  t('DS-1357 AC4 nor one whose merge is recorded, or while the base gate runs, with no read', j([promotionOpens(promo({ promotion: { pr: 5, merged: [{ pr: 5 }] } }), merged('MERGED')),
+    promotionOpens(promo({ promotion: { pr: 5 }, gateBusy: true }), merged('MERGED')), asked]), '[false,false,[]]');
+  t('DS-1357 AC4 nor a refused one', promotionOpens(promo({ promotion: { pr: null, why: 'x' } }), merged('MERGED')), false);
+  const epic = { featureMode: false, epicOn: true, epicDue: true };
+  t('DS-1357 AC4 an epic PR is due once every child has merged', j([promotionOpens(promo(epic), merged('OPEN')), promotionOpens(promo({ ...epic, epicDue: false }), merged('OPEN'))]), '[true,false]');
+  t('DS-1357 AC4 and again once the last has merged', j([promotionOpens(promo({ ...epic, promotion: { pr: 9, merged_at: 'x' } }), merged('OPEN')), promotionOpens(promo({ ...epic, promotion: { pr: 9 } }), merged('OPEN'))]), '[true,false]');
 }
 t('a dry run says it would open the next slice, and writes nothing',
   j(drive(decidePromotion, promo({ promotion: { pr: 5 }, dry: true }), { 'promotion-merge': { state: 'MERGED', mergedAt: '2026-11-18T11:00:00Z' } }).actions.slice(1).map((a) => a.type)), '["base-line","base-line"]');

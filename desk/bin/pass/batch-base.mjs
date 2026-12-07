@@ -1,7 +1,8 @@
 // The "batch base" step of a pass, and its "baseline checks", as decisions. A batch with a base keeps
 // its own worktree for it (every pass makes sure it exists), and the default branch is merged into the
-// base before a pass that will spawn, so new workers start on a current tree, and on any pass where the
-// base is behind it, a child PR's CI waits on the base, or the epic PR is open. A sync that cannot
+// base before a pass that will spawn, so new workers start on a current tree, and on any pass where a
+// child PR's CI waits on the base, the epic PR is open or a promotion PR opens. A base that is only
+// behind syncs once per sync interval, or at once past the lag it may have. A sync that cannot
 // run is reported; in feature mode it also holds this pass's spawns, since the feature's children are
 // built and tested against the base as one. Outside feature mode it holds them only once the base lags
 // the default branch by more than it may.
@@ -21,6 +22,9 @@
 //   behindMax    how many commits behind the default branch a base outside feature mode may be and
 //                still spawn while its sync is blocked, and any base under Feature main first on while
 //                it is not synced
+//   syncEvery    the sync interval in ms: a base only behind the default branch syncs once this long
+//                after its last sync (queue base_synced_at); 0 syncs it on every pass
+//   promotionDue this pass may open a promotion or epic PR (pass/promotion-pr.mjs promotionOpens)
 //   gateBusy     a base gate recorded as running still has its process
 //   resumeHeld   why a fix try's worker may not resume this pass, or null
 //   registry     the pass's session-registry read (pass/shared.mjs registryView)
@@ -87,6 +91,12 @@ const keptNote = (x) => (!x?.kept ? '' : x.kept.ref ? `; its unpushed ${String(x
 
 const loginText = (l) => `login ${l?.name ?? l?.dir ?? '?'}`;
 
+// A duration in ms, in hours and minutes.
+const minutesText = (ms) => {
+  const m = Math.max(0, Math.floor(ms / 60_000));
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}m`;
+};
+
 // ---- batch base ------------------------------------------------------------
 export function* decideBaseSync(s) {
   const { queue: q, base: BASE, source: SOURCE, fixKey: KEY } = s;
@@ -113,15 +123,33 @@ export function* decideBaseSync(s) {
   // base's does not (pr_status.behind, from the last pass), gets CI only once the base is synced, so the
   // base syncs even with nothing to spawn. So does an open epic PR, which merges into the default branch.
   const staleCI = behindPrs(q);
-  // A base behind the default branch syncs on every pass, spawning or not: a batch whose every ticket
-  // is held spawns nothing, and a park waiting on "base contains <branch>" would otherwise wait for
-  // ever. Read from origin as fetched now; a fetch that fails reads the refs as they were.
+  // A base behind the default branch syncs, spawning or not: a batch whose every ticket is held spawns
+  // nothing, and a park waiting on "base contains <branch>" would otherwise wait for ever. Being behind
+  // alone syncs it at most once per sync interval (syncEvery; 0 is every pass), or at once past the lag
+  // it may have: every sync is a base push, and each starts the base's CI and its promotion PR's.
+  // Read from origin as fetched now; a fetch that fails reads the refs as they were.
   // null when the count cannot be read (a ref never fetched): unknown, never reported as 0.
   const behindBy = yield { type: 'behind' };
   const behindNow = behindBy > 0;
+  const lastSynced = Date.parse(q.base_synced_at ?? '');
+  const sinceSync = Number.isFinite(lastSynced) ? s.now - lastSynced : null;
+  const every = s.syncEvery ?? 0;
+  // A sync that has not landed since it was last tried is tried on every pass, as before the interval: a
+  // merge try on record (running or not), a conflict or failure left to the person or a fix try, a wait
+  // for the preview-build slot or a push to be granted. The sync meets it again, which starts the next
+  // try, keeps the person's item or reports the running one; one deferred would drop those records.
+  const unsettled = (bf?.tries ?? []).some(mergeTry)
+    || ['base_sync_stuck', 'base_sync_failing', 'base_slot_wait', 'base_push_ask'].some((k) => q[k] != null);
+  const behindDue = behindNow && (every <= 0 || sinceSync == null || sinceSync >= every || behindBy > s.behindMax || unsettled);
   // So does one whose conflict fix has not started (base_fix.start): the sync is what finds the conflict
-  // resolved by hand, and drops the record.
-  const wantSync = s.willSpawn || staleCI.length > 0 || s.epicOpen || behindNow || (bf?.start != null && !bf.running);
+  // resolved by hand, and drops the record. A promotion or epic PR this pass opens is opened from a
+  // synced base; the base gate syncs the base itself before it checks it (base-gate.mjs).
+  const wantSync = s.willSpawn || staleCI.length > 0 || s.epicOpen || !!s.promotionDue || behindDue || (bf?.start != null && !bf.running);
+  // Deferred: behind, and nothing needs it synced before the interval is up.
+  if (behindNow && !wantSync) {
+    const at = new Date(lastSynced + every).toISOString().slice(0, 16).replace('T', ' ');
+    yield baseLine(`base sync: deferred, ${BASE} is ${behindBy} commit(s) behind ${SOURCE} and was last synced ${minutesText(sinceSync)} ago; it next syncs at ${at} UTC, or sooner if a spawn, the base gate, a promotion, a child PR's CI or more than ${s.behindMax} commit(s) of lag needs it`);
+  }
   // A sync that does not land holds spawns in feature mode, and otherwise once the base lags too far.
   // A lag that cannot be read holds nothing outside feature mode, and the note says it was not read.
   const lag = behindBy === null ? `how far ${BASE} is behind ${SOURCE} could not be read` : `${BASE} is ${behindBy} commit(s) behind ${SOURCE}`;
@@ -411,6 +439,9 @@ export function* decideBaseSync(s) {
       stick(sync.why, sync.reason !== 'push' ? null : sync.recreate ? `git -C ${wt.path} push origin ${sync.recreate.at}:refs/heads/${BASE}`
         : `git -C ${wt.path} fetch -q origin && git -C ${wt.path} merge --no-edit origin/${SOURCE} && git -C ${wt.path} push origin HEAD:refs/heads/${BASE} || git -C ${wt.path} reset -q --hard origin/${BASE}`);
     }
+    // When it was last current with the default branch, which a base merely behind syncs from at most
+    // once per interval. With no interval, every pass syncs it and nothing reads the record.
+    if (every > 0 && sync.ok && !sync.dry && !s.dry) yield setBatch(`base_synced_at=${new Date(s.now).toISOString()}`);
     // The ask is settled once the base is current, its push is granted, or the row no longer asks.
     if (q.base_push_ask && (sync.ok || s.push.ok || s.push.perm !== 'ask') && !s.dry) yield setBatch('base_push_ask=null');
   }

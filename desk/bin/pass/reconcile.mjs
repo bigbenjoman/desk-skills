@@ -13,9 +13,12 @@
 //   tracker {key}     -> the ticket's Jira status category, or null where it cannot be read
 //   evidence {key}    -> {head, base}: a failed ticket's branch head and the base's head, each null unread
 //   pr-state {pr}     -> { state: OPEN | CLOSED | MERGED, mergedAt }, or null unread
+//   issue {key}       -> settle.mjs issueOf of the issue, { exists: false } where Jira has no such issue,
+//                        or null unread
 //   settle {rule, shadow, id, key, verb, would, did, question, option, category, ...}
 //                     -> whether the verb was carried out. verb: release | closeout {pr} | set {fields} |
-//                        drop | clear-put-off {putOff, dir} | requeue | raise | close {pr, comment}. At
+//                        drop | clear-put-off {putOff, dir} | requeue | raise | close {pr, comment} |
+//                        link {other} (key is blocked by other) | unlink {other}. At
 //                        shadow nothing is carried out, and `would` is logged. `question`, `option` and
 //                        `category` are its entry in the decision log
 //   note {rule, id, key, line}  a line said once and changing nothing (an untyped park, a precondition
@@ -24,7 +27,7 @@
 //   failed {key, cause, line}   the standing line of a failed ticket this step retries or has raised
 //   ledger {ledger}             what the step remembers between passes (<state>/reconcile.json)
 import { createHash } from 'node:crypto';
-import { isHeld, spinePark, leftPark, stoppedHold, dateHeld, personStepPark, mergedCurrent, failedWhy } from '../batch-state.mjs';
+import { isHeld, stoppedHold, dateHeld, personStepPark, mergedCurrent, failedWhy } from '../batch-state.mjs';
 import { closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { outsideLanded } from './parks.mjs';
 import { blockersOf } from '../queue-states.mjs';
@@ -33,22 +36,12 @@ import { parkClass, WAITING_CLASSES } from '../failure-class.mjs';
 import { subjectOf } from '../decider.mjs';
 import { questionKey } from '../not-now.mjs';
 import { normaliseLine } from '../evidence.mjs';
-import { UNREADABLE } from '../clears-when.mjs';
-import { releaseLanded, closeSuperseded, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, CLOSE_GRANT } from './settle.mjs';
+import { claimed, ownPark, clearsKeys, typedKey } from '../reconcile-modes.mjs';
+import { releaseLanded, closeSuperseded, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, CLOSE_GRANT,
+  linkMirror, blockedByLines, LINK_MIRROR, LINK_GRANT, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from './settle.mjs';
+import { projectOf } from '../link-requests.mjs';
 
-export const MASTER_ROW = 'auto-reconcile';
-export const RULES = Object.freeze(['reconcile-done-merged', 'reconcile-person-step', 'reconcile-landed-hold', 'reconcile-typed-clears', 'reconcile-retry']);
-const RANK = { off: 0, shadow: 1, on: 2 };
-const modeOf = (raw, unset) => { const v = String(raw ?? '').trim().toLowerCase(); return Object.hasOwn(RANK, v) ? v : unset; };
-// Each rule's mode, from `read(rowId)`: the lower of the master row (unset is off) and its own (unset is on).
-export function ruleModes(read) {
-  const master = modeOf(read(MASTER_ROW), 'off');
-  return Object.fromEntries(RULES.map((r) => {
-    const own = modeOf(read(r), 'on');
-    return [r, RANK[own] < RANK[master] ? own : master];
-  }));
-}
-export const anyRule = (modes) => Object.values(modes).some((m) => m !== 'off');
+export { MASTER_ROW, RULES, ruleModes, anyRule, keysNamed } from '../reconcile-modes.mjs';
 
 // A failed ticket is requeued on a timer at most twice per ticket, failure class and head, the first
 // RETRY_WAIT_MS[0] after the pass that first saw the failure; the failure after those is the person's.
@@ -60,16 +53,6 @@ export const SAID_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const h = (s) => createHash('sha256').update(String(s)).digest('hex').slice(0, 12);
 // What a wait is about, however it is worded: the ticket, its cause class and its subject.
 export const waitSubject = (key, text) => `${key}|${parkClass(text).class}|${subjectOf(text, key) ?? questionKey(text)}`;
-// Every ticket key a line of prose names, once each.
-export const keysNamed = (text, pattern) => {
-  const own = pattern ? [...String(text ?? '').matchAll(new RegExp(`(?<![A-Za-z0-9_])(?:${pattern})(?![A-Za-z0-9_])`, 'gi'))].map((m) => m[0]) : [];
-  const other = String(text ?? '').match(/(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9_]*-\d+(?![A-Za-z0-9_])/g) ?? [];
-  return [...new Set([...own, ...other].map((k) => k.toUpperCase()))];
-};
-
-const claimed = (t) => !!t.park?.claim?.session;
-// A parked ticket this step may act on: not one a session holds, nor a spine's or finished batch's park.
-const ownPark = (t) => t.state === 'parked' && !claimed(t) && !spinePark(t) && !leftPark(t);
 const waiting = (t) => (t.state === 'parked' ? ownPark(t) : t.state === 'failed' || t.state === 'triaged');
 
 // One settle. At shadow each is yielded once, however many passes would make it.
@@ -219,20 +202,128 @@ function* supersededPrs(s) {
   }
 }
 
+// Each queued tracker ticket not done has its "Blocked by <KEY>" lines mirrored as Blocks links, its
+// description read again at most every MIRROR_EVERY_MS. A link the mirror made (ledger.mirrored) is
+// removed once its line has gone; one removed by a person while its line stands is not made again. A link
+// that would close a cycle is not made, and stays one item for the person while the cycle stands.
+function* mirrorLinks(s) {
+  const mode = s.modes[LINK_MIRROR];
+  const now = Date.parse(s.passAt);
+  const issues = new Map();
+  function* issue(key) {
+    if (!issues.has(key)) issues.set(key, (yield { type: 'issue', key }) ?? null);
+    return issues.get(key);
+  }
+  // The links this pass made, which the issues read before them do not show.
+  const added = new Map();
+  const blockers = (k, i) => [...(i?.blockedBy ?? []), ...(added.get(k) ?? [])];
+  // The chain `key` is blocked by `other` ... is blocked by `key` that linking them would close, walked
+  // over blocked-by links; walked false where an issue could not be read or MIRROR_WALK_MAX was reached.
+  function* cycleOf(key, other) {
+    if (other === key) return { cycle: [key, key], walked: true };
+    const prev = new Map([[other, null]]);
+    const todo = [other];
+    for (let reads = 0; todo.length; reads++) {
+      if (reads >= MIRROR_WALK_MAX) return { cycle: null, walked: false };
+      const k = todo.shift();
+      const i = yield* issue(k);
+      if (!i?.exists) return { cycle: null, walked: false };
+      for (const b of blockers(k, i)) {
+        if (b === key) {
+          const back = [];
+          for (let x = k; x != null; x = prev.get(x)) back.unshift(x);
+          return { cycle: [key, ...back, key], walked: true };
+        }
+        if (!prev.has(b)) { prev.set(b, k); todo.push(b); }
+      }
+    }
+    return { cycle: null, walked: true };
+  }
+  for (const t of Object.values(s.tickets)) {
+    if (t.state === 'done' || !s.trackerKeys.has(t.key)) continue;
+    const last = s.ledger.mirror_read[t.key];
+    if (last && now - Date.parse(last) < MIRROR_EVERY_MS) continue;
+    const own = yield* issue(t.key);
+    if (!own?.exists) continue;
+    s.ledger.mirror_read[t.key] = s.passAt;
+    for (const k of ['mirror_cycles', 'mirror_asks']) for (const [id, c] of Object.entries(s.ledger[k])) if (c.key === t.key) delete s.ledger[k][id];
+    const lines = blockedByLines(own.description);
+    const made = Object.values(s.ledger.mirrored).filter((m) => m.key === t.key && !lines.includes(m.other)).map((m) => m.other);
+    for (const other of [...lines, ...made]) {
+      const id = `${t.key}|${other}`;
+      const line = lines.includes(other);
+      const linked = blockers(t.key, own).includes(other);
+      const m = s.ledger.mirrored[id];
+      // Desk's link removed by a person while its line stands is released: theirs from then on, so a link
+      // standing later is one they made, and never desk's to remove.
+      if (m && !linked && line) {
+        if (!m.released) s.ledger.mirrored[id] = { ...m, released: s.passAt };
+        yield* noteOnce(s, LINK_MIRROR, `${id}|removed|${m.at}`, t.key, `"Blocked by ${other}" not linked again: desk linked it at ${m.at} and it has been removed since, so it stays a person's: remove the line, or link it by hand`);
+        continue;
+      }
+      if (m && (!linked || m.released)) { delete s.ledger.mirrored[id]; continue; }
+      if (line && linked) continue;
+      const st = { key: t.key, other, line, linked, mirrored: !!m, exists: null, cycle: null, walked: false };
+      if (line && projectOf(other) === projectOf(t.key)) {
+        st.exists = (yield* issue(other))?.exists ?? null;
+        if (st.exists) Object.assign(st, yield* cycleOf(t.key, other));
+      }
+      const pre = linkMirror.preconditions(st);
+      if (!pre.ok) {
+        if (pre.cycle && mode === 'on') s.ledger.mirror_cycles[id] = { key: t.key, other, cycle: pre.cycle };
+        else yield* noteOnce(s, LINK_MIRROR, `${id}|unmet|${pre.why}`, t.key, `"Blocked by ${other}" not linked: ${pre.why}`);
+        continue;
+      }
+      const { verb } = linkMirror.act(st);
+      const cmd = linkMirror.command(st);
+      const what = verb === 'link' ? `its "Blocked by ${other}" line has no Blocks link` : `the Blocks link desk mirrored from its "Blocked by ${other}" line, now gone`;
+      const grant = s.linkGrant ?? 'no';
+      if (mode === 'on' && grant !== 'yes') {
+        if (grant === 'ask') s.ledger.mirror_asks[id] = { key: t.key, line: `${t.key}: ${what}: run \`${cmd}\`, or set config §3 ${LINK_GRANT} to yes for desk to keep such links` };
+        else yield* noteOnce(s, LINK_MIRROR, `${id}|grant|${grant}`, t.key, `${what}, but config §3 ${LINK_GRANT} is ${grant}: \`${cmd}\``);
+        continue;
+      }
+      const undo = linkMirror.undo(st);
+      const done = yield* settle(s, LINK_MIRROR, verb === 'link'
+        ? { id: `${id}|link`, key: t.key, verb, other, category: 'tracker', undo,
+          would: `would link it as blocked by ${other}, mirrored from its "Blocked by ${other}" line (undo: ${undo})`,
+          did: `linked as blocked by ${other}, mirrored from its "Blocked by ${other}" line (undo: ${undo})`,
+          question: `${t.key}'s description reads "Blocked by ${other}" with no Blocks link: link it?`, option: 'link it' }
+        : { id: `${id}|unlink|${m.at}`, key: t.key, verb, other, category: 'tracker', undo,
+          would: `would remove the link to ${other} desk mirrored, its "Blocked by ${other}" line gone (undo: ${undo})`,
+          did: `mirrored link to ${other} removed, its "Blocked by ${other}" line gone (undo: ${undo})`,
+          question: `${t.key}'s "Blocked by ${other}" line is gone and desk made its Blocks link: remove the link?`, option: 'remove the link' });
+      if (!done) continue;
+      if (verb === 'link') {
+        s.ledger.mirrored[id] = { at: s.passAt, key: t.key, other };
+        added.set(t.key, [...(added.get(t.key) ?? []), other]);
+      } else delete s.ledger.mirrored[id];
+    }
+  }
+  if (mode !== 'on') return;
+  // Each cycle, and each link waiting on the person under §3 jira-edit ask, is one item on every pass
+  // until its ticket is read again.
+  for (const c of Object.values(s.ledger.mirror_cycles)) {
+    if (s.tickets[c.key].state === 'done') continue;
+    yield { type: 'wait', key: c.key, cause: 'step', line: `${c.key}: its "Blocked by ${c.other}" line is not linked, as that would make a cycle: ${c.cycle.join(' is blocked by ')}: remove the line, or one of the links in the cycle` };
+  }
+  if (s.linkGrant !== 'ask') return;
+  for (const a of Object.values(s.ledger.mirror_asks)) if (s.tickets[a.key].state !== 'done') yield { type: 'wait', key: a.key, cause: 'grant', line: a.line };
+}
+
 // An unreadable clears-when naming exactly one other ticket waits on that ticket being done. One naming
 // several is left as it is, and said once for its ticket, cause and subject.
 function* typedClears(t, s) {
-  const c = t.park?.clears_when;
-  if (!ownPark(t) || isHeld(t) || c?.kind !== UNREADABLE) return;
   // Other tickets only: its own key names nothing it waits on. A token of another project's shape counts, so a doubtful wait is left.
-  const keyRe = s.ticketPattern ? new RegExp(`^(?:${s.ticketPattern})$`, 'i') : null;
-  const keys = keysNamed(c.text, s.ticketPattern).filter((k) => k !== t.key.toUpperCase());
+  const keys = clearsKeys(t, s.ticketPattern);
+  if (!keys) return;
+  const c = t.park.clears_when;
   if (keys.length >= 2) {
     yield* noteOnce(s, 'reconcile-typed-clears', `untyped|${waitSubject(t.key, c.text)}`, t.key, `untyped: its clears-when "${c.text}" names ${keys.join(', ')}, so it is left as it is`);
     return;
   }
-  const [key] = keys;
-  if (!key || !keyRe || !keyRe.test(key)) return;
+  const key = typedKey(keys, s.ticketPattern);
+  if (!key) return;
   yield* settle(s, 'reconcile-typed-clears', {
     id: `${t.key}|${key}|${h(c.text)}`, key: t.key, verb: 'set', category: 'engineering',
     fields: [`park.clears_when=${JSON.stringify({ kind: 'ticket-done', ticket: key })}`],
@@ -304,14 +395,21 @@ function* retry(t, s, ledger) {
 // passes left), passAt (ISO), base (the batch's base), trackerKeys, ticketPattern (§4 Ticket key pattern),
 // stepPutOffs ([{ticket: 'step:<KEY>', question, dir}], the put-off step items). For the settle verbs
 // (pass/settle.mjs), whose modes are in `modes` too: prs (the open PRs into the base, as the pass lists
-// them, with headRefOid), handle (desk's logins), repo (§0 GitHub repo) and closeGrant (§3 pr-close-superseded).
+// them, with headRefOid), handle (desk's logins), repo (§0 GitHub repo), closeGrant (§3 pr-close-superseded)
+// and linkGrant (§3 jira-edit).
 export function* decideReconcile(s) {
   const fresh = ([, at]) => Date.parse(s.passAt) - Date.parse(at) < SAID_KEEP_MS;
   const kept = Object.entries(s.ledger?.said ?? {}).filter(fresh);
   // What a settle verb did is kept while its ticket is in the queue, never aged out with what was said:
   // a person's undo (a hold put back, a PR reopened) must stay theirs however long it stands.
-  const ran = Object.entries(s.ledger?.ran ?? {}).filter(([, r]) => r?.key && s.tickets[r.key]);
-  const ledger = { said: Object.fromEntries(kept), retries: { ...s.ledger?.retries }, ran: Object.fromEntries(ran) };
+  const queued = ([, r]) => r?.key && s.tickets[r.key];
+  const ran = Object.entries(s.ledger?.ran ?? {}).filter(queued);
+  // The links the mirror made, when each ticket was last read for it, and the cycles and asks it stands
+  // on, the same while the ticket is queued.
+  const mirror = (k) => Object.fromEntries(Object.entries(s.ledger?.[k] ?? {}).filter(queued));
+  const ledger = { said: Object.fromEntries(kept), retries: { ...s.ledger?.retries }, ran: Object.fromEntries(ran),
+    mirrored: mirror('mirrored'), mirror_cycles: mirror('mirror_cycles'), mirror_asks: mirror('mirror_asks'),
+    mirror_read: Object.fromEntries(Object.entries(s.ledger?.mirror_read ?? {}).filter(([k]) => s.tickets[k])) };
   for (const k of Object.keys(ledger.retries)) if (!s.tickets[k] || s.tickets[k].state === 'done') delete ledger.retries[k];
   const view = { ...s, ledger };
   const truths = new Map();
@@ -325,5 +423,6 @@ export function* decideReconcile(s) {
   }
   if (on(s, 'reconcile-person-step')) yield* personStepPutOffs(view);
   if ((s.modes[CLOSE_SUPERSEDED] ?? 'off') !== 'off') yield* supersededPrs(view);
+  if ((s.modes[LINK_MIRROR] ?? 'off') !== 'off') yield* mirrorLinks(view);
   yield { type: 'ledger', ledger };
 }

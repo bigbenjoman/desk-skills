@@ -33,10 +33,16 @@ reported" and nothing ever merges.
 **`pass.mjs` keeps the base current; do not merge into it by hand.** Every pass makes sure the base
 has its own worktree, `<§2 Worktrees directory>/base-<branch>` (a plain `git worktree add`, no
 database or env files), on a detached HEAD at origin's base, so the primary checkout or another
-worktree having the branch checked out is left as it is and blocks nothing. Before a pass that will spawn, and on every pass that finds the base behind
-§0 Default branch whether it spawns or not, it merges §0 Default branch into the base there as a merge
-commit (never a rebase, so running workers' bases stay valid) and pushes it, and the report says how
-many commits came in. A park recorded as `base contains <§0 Default branch>` is checked after that
+worktree having the branch checked out is left as it is and blocks nothing. Before a pass that will
+spawn, a pass that opens the promotion or epic PR (the next slice's too, once the last has merged),
+while a child PR's required check waits on the base or the epic PR is open, and while a conflict fix
+is recorded or a sync that did not land waits to be tried again, it merges §0 Default
+branch into the base there as a merge commit (never a rebase, so running workers' bases stay valid)
+and pushes it, and the report says how many commits came in. A base that is only behind §0 Default
+branch syncs at most every 4 hours (`AUTOPILOT_BASE_SYNC_HOURS` overrides the number; 0 syncs it on
+every pass), or at once once it is more commits behind than it may lag (below); until then the
+report's base line says the sync is deferred and when it next syncs. The base gate syncs the base
+itself before it checks it. A park recorded as `base contains <§0 Default branch>` is checked after that
 sync, so the pass that syncs the base requeues it (and lifts any not-now on it); one whose sync could
 not run stays parked, its line under `clears-when:` saying why. A push refused as non-fast-forward (the merge
 driver just merged into the base) is fetched, merged again and retried once. A base missing on

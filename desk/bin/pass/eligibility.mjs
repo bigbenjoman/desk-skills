@@ -60,7 +60,8 @@ function budgetOf(budget) {
 //   budget        the batch budget as read (budgetOf)
 //   modelsBad     why config §3b "Worker models" does not read, or null
 //   checkin       checkinTimes's {ok, why}
-//   health        health.mjs's {stalls, holding}
+//   health        health.mjs's {stalls, holding, budgetHold}: budgetHold (null, or { text, ... }) holds
+//                 every spawn on this computer, never a cloud session, which spends no token of this machine's
 //   pace          usage-pace.mjs's {bad, hold, line}, and paceProbe what a probe call for it read
 //   memory        {low, avail, hold, start, dropTo, harm}: the spawn gate (config §3b "Spawn gate"), and
 //                 harm, the memory watch's recent harm signal that also holds it, or null
@@ -95,6 +96,7 @@ export function* decideEligibility(s) {
       : `memory: ${m.avail.toFixed(1)}G available, in the §3b hold band (${m.hold}–${m.start}G) — holding spawns this pass ` +
         `(${running} running; a worker mid-suite will drain)`);
   }
+  if (s.health.budgetHold) yield say(null, 'stalled', `${s.health.budgetHold.text} (${running} running carry on)`);
   for (const q of s.lockQueue?.queues ?? []) if (q.unread) yield say(null, 'stalled', q.line);
 
   const eligibleBase = [];
@@ -128,13 +130,14 @@ export function* decideEligibility(s) {
     yield say(null, 'stalled', `waiting on the batch budget ($${spent.toFixed(2)} of $${cap}) to resume after a per-worker budget stop: ${budgetWaits.map((r) => r.key).join(', ')}`);
   }
   if (s.usageHold) yield say(null, 'stalled', `${usageHeldText(s.usageHold)} (probe: ${s.probes.filter(Boolean).join('; ') || 'not run'})`);
-  // What holds every spawn, the first that applies. `harm` false leaves out memory harm, which is this
-  // computer's and so holds no cloud session: what is left holds those too (cloudHeld).
+  // What holds every spawn, the first that applies. `harm` false leaves out memory harm and the GitHub
+  // budget, which are this computer's and so hold no cloud session: what is left holds those too (cloudHeld).
   const holdOf = (harm) => s.maintHold ? 'the maintenance window holds every spawn' : s.usageHold ? usageHeldText(s.usageHold) : overBudget ? 'the batch budget holds every spawn' : s.modelsBad ? 'config §3b "Worker models" holds every spawn'
     : !s.checkin.ok ? 'config §3b "Check-in times" holds every spawn'
     : s.health.holding.length ? `a failing health check (${s.health.holding.join(', ')}) holds every spawn`
     : !g.may ? `config §3 ${g.key} is "${g.perm}"`
     : harm && s.memory.harm ? s.memory.harm
+    : harm && s.health.budgetHold ? s.health.budgetHold.text
     : s.pace.bad ? `config §3b "${s.pacingRow}" holds every spawn`
     : s.pace.hold ? PACE_HELD : null;
   const held = holdOf(true);

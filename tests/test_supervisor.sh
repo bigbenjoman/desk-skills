@@ -12,7 +12,7 @@
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"
 # Resolved, as node resolves the script's own path: macOS temp dirs sit behind /private.
-T="$(cd "$(mktemp -d)" && pwd -P)"
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-supervisor.XXXXXX")" && pwd -P)"
 # shellcheck source=lib/stray_drivers.sh
 . "$S/lib/stray_drivers.sh"
 # The fake drivers a tick starts, detached, run until stopped.
@@ -1365,6 +1365,25 @@ rm -f "$DESK_HOME/current"
   [ "$FAIL" -eq "$f0" ]
 ) || FAIL=$((FAIL + 1))
 config yes yes
+
+# ---- DS-1395 AC3/AC4: a tick reads no PR the queue records merged or closed, and still reads an open one ----
+# A logging gh first on PATH. The tick runs the batch's pass (the fake) and then its merge-set check.
+(
+  export DESK_AUTOPILOT_STATE="$T/s1395" DESK_QUEUE="$T/q1395.json"
+  mkdir -p "$T/gh1395"
+  printf '#!/bin/sh\necho "$*" >> "%s/gh1395.calls"\necho OPEN\n' "$T" > "$T/gh1395/gh"; chmod +x "$T/gh1395/gh"
+  export PATH="$T/gh1395:$PATH"
+  f0=$FAIL
+  DONE='"A":{"key":"A","state":"done","result":{"pr":20},"merged_at":"2026-10-30T11:00:00Z"},"B":{"key":"B","state":"done","result":{"pr":22},"pr_status":{"pr":22,"state":"CLOSED"}}'
+  queue true '{}' "{$DONE}" e1; verdict "$NOTHING"
+  tick >/dev/null
+  check "DS-1395 AC3: a tick on a batch whose PRs are all recorded merged or closed makes no gh call" '[ ! -s "$T/gh1395.calls" ]'
+  queue true '{}' "{$DONE,\"C\":{\"key\":\"C\",\"state\":\"done\",\"result\":{\"pr\":24},\"pr_status\":{\"pr\":24,\"state\":\"OPEN\"}}}" e2
+  tick >/dev/null
+  out=$(cat "$T/gh1395.calls" 2>/dev/null)
+  check "DS-1395 AC4: a tick still reads the PR recorded open, and only that one" 'grep -q "^pr view 24 " <<< "$out" && ! grep -qE "^pr view (20|22) " <<< "$out"'
+  [ "$FAIL" -eq "$f0" ]
+) || FAIL=$((FAIL + 1))
 
 # Let any detached fake driver finish before the scratch directory goes.
 waitlines "$T/driver.calls" "$(started)"
