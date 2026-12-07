@@ -25,6 +25,12 @@ concurrency:
   group: tests-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main') || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Every job's runs-on is the same overflow expression (base-tests.yml's gate too): GitHub-hosted, or the
+# AWS label .github/desk-ci.yml declares while the repo variable DESK_CI_OVERFLOW is on (ci-overflow.yml
+# turns it on while hosted jobs queue) or the pull request is labelled ci:aws, a label read from the
+# event, so it takes effect on the next push. Never for Dependabot, a pull request from a fork, or
+# while DESK_AWS_FALLBACK is on. A fork can edit this file, so the AWS runners refuse forks themselves.
+# Job names do not change with the runner, so the required `tests` check is the same either way.
 jobs:
   # A pull request runs the suites its change reaches (tests/scope_sections.mjs, which runs every suite
   # when it cannot place a changed file); a push to main runs every suite; a push to a feature base
@@ -34,7 +40,7 @@ jobs:
   plan:
     name: plan
     if: github.event.pull_request.draft != true
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.actor == 'dependabot[bot]' && 'ubuntu-latest' || vars.DESK_AWS_FALLBACK != 'on' && github.event.pull_request.user.login != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.DESK_CI_OVERFLOW == 'on' || contains(github.event.pull_request.labels.*.name, 'ci:aws')) && 'studia-linux-arm64-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -138,7 +144,7 @@ jobs:
   types:
     name: types
     if: github.event.pull_request.draft != true
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.actor == 'dependabot[bot]' && 'ubuntu-latest' || vars.DESK_AWS_FALLBACK != 'on' && github.event.pull_request.user.login != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.DESK_CI_OVERFLOW == 'on' || contains(github.event.pull_request.labels.*.name, 'ci:aws')) && 'studia-linux-arm64-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 10
     env:
       TS: typescript@5.9.3
@@ -158,7 +164,7 @@ jobs:
   shard:
     name: shard ${{ matrix.shard }}/${{ matrix.of }}
     needs: plan
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.actor == 'dependabot[bot]' && 'ubuntu-latest' || vars.DESK_AWS_FALLBACK != 'on' && github.event.pull_request.user.login != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.DESK_CI_OVERFLOW == 'on' || contains(github.event.pull_request.labels.*.name, 'ci:aws')) && 'studia-linux-arm64-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 40 # every full-scope job is held to 40 (tests/test_ci_shards.mjs); main's full test_compare_pass.sh replay alone takes about 27 minutes
     strategy:
       fail-fast: false
@@ -225,7 +231,7 @@ jobs:
     name: bash 3.2 shard ${{ matrix.shard }}/${{ matrix.of }}
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.bash32 != '' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.actor == 'dependabot[bot]' && 'ubuntu-latest' || vars.DESK_AWS_FALLBACK != 'on' && github.event.pull_request.user.login != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.DESK_CI_OVERFLOW == 'on' || contains(github.event.pull_request.labels.*.name, 'ci:aws')) && 'studia-linux-arm64-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 40 # held to 40 with every full-scope job (tests/test_ci_shards.mjs); its slowest shard takes about 15 minutes
     strategy:
       fail-fast: false
@@ -274,7 +280,7 @@ jobs:
     name: tests
     needs: [plan, types, shard, bash32_shard]
     if: always() && github.event.pull_request.draft != true
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.actor == 'dependabot[bot]' && 'ubuntu-latest' || vars.DESK_AWS_FALLBACK != 'on' && github.event.pull_request.user.login != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.DESK_CI_OVERFLOW == 'on' || contains(github.event.pull_request.labels.*.name, 'ci:aws')) && 'studia-linux-arm64-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - uses: actions/setup-node@v4
@@ -336,7 +342,7 @@ jobs:
     name: record main
     needs: [plan, shard, tests]
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.plan.result == 'success'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.actor == 'dependabot[bot]' && 'ubuntu-latest' || vars.DESK_AWS_FALLBACK != 'on' && github.event.pull_request.user.login != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.DESK_CI_OVERFLOW == 'on' || contains(github.event.pull_request.labels.*.name, 'ci:aws')) && 'studia-linux-arm64-4cpu' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read

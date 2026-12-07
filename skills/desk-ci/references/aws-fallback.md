@@ -1,7 +1,7 @@
 # desk-ci: aws-fallback
 
 Read before `aws-fallback status` or `off`, or when an `AWS fallback on for` issue the watchdog opened comes
-up, and no other step's file with it. The overview, the placement rule and the red flags every
+up, or for desk-skills' CI overflow onto AWS (*Overflow*, below), and no other step's file with it. The overview, the placement rule and the red flags every
 command shares are in `../SKILL.md`, already loaded.
 
 ## aws-fallback
@@ -96,3 +96,49 @@ again; if they still do not start, the watchdog turns it on again and opens a ne
 
 Run `off` only when the user says to: whether the AWS runners work again is theirs to say. Nothing
 moves a repo back to AWS on its own.
+
+## Overflow: desk-skills' own CI onto AWS while hosted jobs queue
+
+The other way round, for desk-skills alone. Its GitHub-hosted runners are free (a public repo) but
+capped by the plan's concurrent jobs, so when they queue, `tests.yml` and `base-tests.yml` run on the
+AWS label its `.github/desk-ci.yml` declares (`studia-linux-arm64-4cpu`, 4 vCPU like the hosted
+runner its shards are tuned on). Every job of both has the same `runs-on` expression: the AWS label
+while the repo variable `DESK_CI_OVERFLOW` is `on` or the pull request is labelled `ci:aws`, and
+GitHub-hosted otherwise. A pull request from a fork, a Dependabot run (as actor or as the PR's author)
+and any run while `DESK_AWS_FALLBACK` is on stay hosted. Job names do not change, so the required
+`tests` check is the same on either runner. The label is read from the pull request's event, so a
+`ci:aws` added after the last push takes effect on the next one. A fork can edit the workflow, so the
+expression is not the guard: the AWS runners' provider refuses a fork's or Dependabot's job itself.
+
+**The overflow check** is `.github/workflows/ci-overflow.yml`, every 10 minutes, running
+`node desk/bin/aws-fallback.mjs overflow` on the AWS label itself, outside the hosted pool it
+measures:
+
+| desk-skills | The check |
+|---|---|
+| overflow off, a job queued on a GitHub-hosted `ubuntu-*` label for over 10 minutes, and at least 6 such jobs queued | sets `DESK_CI_OVERFLOW` to `on`, then cancels each `tests.yml` or `base-tests.yml` run with a hosted job queued and no job started, and re-runs its cancelled jobs, so they pick the AWS label. A run with a job already going is left: cancelling it would lose that job's work |
+| overflow on, and no job on any label queued over 3 minutes (an AWS runner takes a minute or two to boot) | records when that began, and turns overflow off once it has lasted 30 minutes |
+| overflow on, and the day's AWS minutes (UTC) over the cap | turns overflow off and opens an issue `CI overflow off for <repo>: over the daily AWS cap on <day>` |
+| overflow off and over the cap | leaves it off, whatever queues, until the next UTC day |
+| `DESK_AWS_FALLBACK` on | changes nothing |
+
+macOS jobs queue on their own 5-job limit, which AWS does not relieve, so they never trigger it. The
+cap is the repo variable `DESK_CI_OVERFLOW_CAP` in minutes a day (default 10,000, about $37 on
+m7g.xlarge). The minutes are the AWS jobs' run time in the runs of `tests.yml`, `base-tests.yml` and
+`ci-overflow.yml` created since the day before, each job counted once and only within the day; a
+completed run is read once per attempt, and the repo variable `DESK_CI_OVERFLOW_STATE` keeps those
+counts and when the queue drained (losing it costs a re-read, nothing more). Job time is not the
+instance's: boot and idle time are on the AWS bill but not in the count. A `ci:aws` pull request still
+runs on AWS over the cap.
+
+It runs only while the repo variable `DESK_CI_OVERFLOW_WATCH` is `on`. Before that it would queue on
+a label no runner takes. Setting it up:
+
+1. The AWS label exists for desk-skills, and its runners refuse forks and Dependabot (studia-web's
+   `packages/ci-runners`), with the runner App installed on `bigbenjoman`.
+2. desk-skills' fork pull request approval is `all_external_contributors`.
+3. The secret `DESK_CI_OVERFLOW_TOKEN`: a fine-grained token with Variables and Actions write on
+   desk-skills alone. The check reads runs and opens its issue with the workflow's own token.
+4. desk-skills is in `DESK_AWS_WATCHED_REPOS`, so the watchdog above turns its fallback on if the AWS
+   label stops taking jobs, which also stops the check and sends overflow back to hosted runners.
+5. A pull request labelled `ci:aws` passes on the AWS label, then `DESK_CI_OVERFLOW_WATCH` is set to `on`.
