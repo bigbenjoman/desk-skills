@@ -278,6 +278,34 @@ for v in none ''; do
   check "DS-208 AC8 the label row \"${v:-unset}\": nothing is expedited" '[ $rc -eq 0 ] && [ "$(exp X-1)" = false ] && [[ "$o" != *expedited* ]]'
 done
 
+# DS-1407: a ticket left `queued` with lane "?" beside its triage record is admitted from that record in
+# place, keeping its slot, its levers pin and when it was added; one already admitted is still refused.
+field(){ node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).tickets[process.argv[2]][process.argv[3]]))' "$DESK_QUEUE" "$1" "$2"; }
+qe init stale; qe add F-1; qe add Q-1; qe add L-1
+qe set Q-1 'levers={"effort":"high"}' added_at=2026-11-28T08:04:00Z
+tri Q-1 '["autopilot"]'
+qe admit Q-1; o=$out; order
+check "DS-1407 AC1/AC4 a queued ticket with a triage record is admitted in place" '[ $rc -eq 0 ] && [ "$(field Q-1 state)" = "\"triaged\"" ] && [ "$(field Q-1 lane)" = "\"A\"" ] && [ "$out" = "F-1 Q-1 L-1" ] && [[ "$o" == "admitted Q-1 in place of its queued entry: triaged"* ]]'
+check "DS-1407 AC1 it keeps its levers pin and when it was added" '[ "$(field Q-1 levers)" = "{\"effort\":\"high\"}" ] && [ "$(field Q-1 added_at)" = "\"2026-11-28T08:04:00Z\"" ]'
+qe add P-1; qe local P-1; qe front P-1
+printf '{"ticket": "P-1", "type": "Bug", "lane": "A", "size": "S", "summary": "s", "branch": "fix/P-1", "files_in_scope": ["src/app.js"], "unknowns": [], "blockers": [], "labels": []}\n' > "$T/state/triage/P-1.json"
+qe admit P-1
+check "DS-1407 an admit in place keeps the local pin and the fronting, and records no collision with itself" '[ $rc -eq 0 ] && [ "$(field P-1 location)" = "\"local\"" ] && [ "$(field P-1 fronted)" = true ] && [ "$(field P-1 collides_with)" = null ]'
+tri D-1 '[]'; qe admit D-1 --queued
+check "DS-1407 admit --queued refuses a key no longer in the queue, adding nothing" '[ $rc -ne 0 ] && [[ "$out" == *"D-1 is no longer queued: nothing admitted"* ]] && [ -z "$(jq -r ".tickets[\"D-1\"] // empty" "$DESK_QUEUE")" ]'
+qe add C-1; qe add C-2
+blocked(){ printf '{"ticket": "%s", "type": "Bug", "lane": "A", "size": "S", "summary": "s", "branch": "fix/%s", "files_in_scope": [], "unknowns": [], "blockers": [{"key": "%s", "category": "new", "type": "Bug"}], "labels": []}\n' "$1" "$1" "$2" > "$T/state/triage/$1.json"; }
+blocked C-1 C-2; blocked C-2 C-1
+qe admit C-1; o=$(field C-1 held_by); qe admit C-2
+check "DS-1407 an admit in place never closes a hold cycle from its record's blockers" '[ "$o" = "\"C-2\"" ] && [ $rc -ne 0 ] && [[ "$out" == *"blocked by C-1, which waits behind it"* ]] && [ "$(field C-2 state)" = "\"queued\"" ]'
+qe admit Q-1
+check "DS-1407 one admitted already is still refused" '[ $rc -ne 0 ] && [[ "$out" == *"Q-1 is already in the queue (triaged)"* ]]'
+qe admit L-1
+check "DS-1407 a queued ticket with no triage record is refused, naming triage.sh" '[ $rc -ne 0 ] && [[ "$out" == *"no triage record for L-1: run triage.sh L-1 first"* ]] && [ "$(field L-1 state)" = "\"queued\"" ]'
+tri A-9 '["autopilot"]'
+qe add A-9; o=$out; qe admit A-9
+check "DS-1407 AC3 an add beside a triage record says the record waits on admit, and admit then applies it" '[[ "$o" == "added A-9, queued: its triage record is not applied until queue.mjs admit A-9"* ]] && [ $rc -eq 0 ] && [ "$(field A-9 state)" = "\"triaged\"" ] && [ "$(field A-9 lane)" = "\"A\"" ]'
+
 rm -rf "$T"
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
