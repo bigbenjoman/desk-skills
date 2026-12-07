@@ -7,7 +7,7 @@
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; T="$(cd "$(mktemp -d)" && pwd -P)"
+S="$(cd "$(dirname "$0")" && pwd)"; T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-run-strays.XXXXXX")" && pwd -P)"
 # shellcheck source=lib/stray_drivers.sh
 . "$S/lib/stray_drivers.sh"
 cleanup(){ local f; stop_drivers "$T"; for f in "$T"/*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; done; rm -rf "$T"; }
@@ -18,8 +18,10 @@ PASS=0; FAIL=0
 check(){ if [ -n "${2:-}" ] && eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     out: ${out:-}"; fi; }
 alive(){ [ -f "$T/$1.pid" ] && kill -0 "$(cat "$T/$1.pid")" 2>/dev/null; }
 
-# A fake driver: a loop, as the real one waits between loops, until it is stopped.
-printf '#!/usr/bin/env bash\nwhile :; do sleep 1; done\n' > "$T/bin/merge-driver.sh"; chmod +x "$T/bin/merge-driver.sh"
+# A fake driver: a loop, as the real one waits between loops, until it is stopped. It is a node script,
+# not bash: macOS hides the environment of its SIP-protected /bin/bash processes from `ps -E`, which
+# the guard reads a driver's HOME with.
+printf '#!/usr/bin/env node\nsetInterval(function () {}, 1000);\n' > "$T/bin/merge-driver.sh"; chmod +x "$T/bin/merge-driver.sh"
 
 R="$T/repo"; mkdir -p "$R/tests/lib" "$R/hooks"
 cat "$S/run.sh" > "$R/tests/run.sh"; cat "$S/suite_env.sh" > "$R/tests/suite_env.sh"
@@ -32,7 +34,7 @@ printf 'print("ok stub hook")\n' > "$R/hooks/deny-ai-attribution.py"
 # it leaks only on its first run, and its retry would pass.
 probe(){ cat > "$R/tests/test_$1.sh" <<EOF
 #!/usr/bin/env bash
-d=\$(mktemp -d); D="\$PROBE/bin/merge-driver.sh"; H="\$PROBE/home"; O=/dev/null
+d=\$(mktemp -d "\${TMPDIR:-/tmp}/probe.XXXXXX"); D="\$PROBE/bin/merge-driver.sh"; H="\$PROBE/home"; O=/dev/null
 case "$2" in script) cp "\$D" "\$d/merge-driver.sh"; D="\$d/merge-driver.sh" ;; home) H="\$d/home" ;; log) O="\$d/merge-driver.log" ;; esac
 if [ "${3:-}" = tidy ]; then . "\$(dirname "\$0")/lib/stray_drivers.sh"; trap 'stop_drivers "\$d"' EXIT; fi
 if [ "${3:-}" = once ]; then echo run >> "\$PROBE/$1.runs"; [ "\$(wc -l < "\$PROBE/$1.runs")" -eq 1 ] || { echo "ok probe $1 retry"; exit 0; }; fi

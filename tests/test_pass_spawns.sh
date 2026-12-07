@@ -123,11 +123,11 @@ export DESK_REPO_OVERRIDE=acme/widgets
 X1Q="$DESK_HOME/repos/acme__widgets/batches/X-1/queue.json"; X1S="$HOME/.desk-autopilot/acme__widgets/batches/X-1"
 STQ="$DESK_HOME/repos/acme__widgets/queue.json"
 cat > "$T/desk/bin/setup-worktree.sh" <<EOF
-node "$B/desk-env.mjs" paths | grep -E '^DESK_(QUEUE|STATE)=' > "$T/x1-setup"
+node "$B/desk-env-cli.mjs" paths | grep -E '^DESK_(QUEUE|STATE)=' > "$T/x1-setup"
 mkdir -p "$T/wt/\$2"; echo "[setup-worktree] steps=config:1,checkout:2,install:41"; echo "[setup-worktree] worktree=$T/wt/\$2"; echo "[setup-worktree] branch=\$3"
 EOF
 cat > "$T/desk/bin/spawn-worker.sh" <<EOF
-if [ "\$3" = preflight ]; then echo "[preflight] pass"; else node "$B/desk-env.mjs" paths | grep -E '^DESK_(QUEUE|STATE)=' > "$T/x1-spawn"; echo "[spawn] ticket=\$1"; fi
+if [ "\$3" = preflight ]; then echo "[preflight] pass"; else node "$B/desk-env-cli.mjs" paths | grep -E '^DESK_(QUEUE|STATE)=' > "$T/x1-spawn"; echo "[spawn] ticket=\$1"; fi
 EOF
 q --batch X-1 init x1; q --batch X-1 add X-9; q --batch X-1 set X-9 state=triaged
 # X-11's worktree is left from a setup that did not finish: setup-worktree.sh completes it, install included.
@@ -247,7 +247,7 @@ check "issue-1895 AC1 AC2 with no .claude/settings.json on the default branch, t
 check "DS-124 AC2 a cloud ticket starts as a cloud session, recorded running" '[ "$(field CW-1 state)" = "\"running\"" ] && [ "$(field CW-1 cloud.session)" = "\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"" ]'
 check "the cloud session is named <repo>-ticket-<KEY>, and the name is kept with it" '[ "$(cat "$T/cloud-name")" = "--name|widgets-ticket-CW-1" ] && [ "$(field CW-1 cloud.name)" = "\"widgets-ticket-CW-1\"" ]'
 check "DS-124 AC2 its prompt carries the ticket's text and its branch" 'grep -q "AC1: it saves" "$T/cloud-prompt" && grep -q "feat/CW-1" "$T/cloud-prompt"'
-check "DS-124 AC2 no worktree or local worker is made for it" '[ ! -e "$T/wt/CW-1" ] && [ "$(field CW-1 session_id)" = null ] && echo "$out" | grep -q "CW-1 in a cloud session on login [a-z]*: https://claude.ai/code/"'
+check "DS-124 AC2 no worktree or local worker is made for it" '[ ! -e "$T/wt/CW-1" ] && [ "$(field CW-1 session_id)" = null ] && echo "$out" | grep -qE "CW-1 in a cloud session on login [a-z]* on #[0-9]+ Claude[^:]*: https://claude.ai/code/"'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-124 AC2 with no PR yet it stays running, and the pass says so" '[ "$(field CW-1 state)" = "\"running\"" ] && echo "$out" | grep -q "CW-1: cloud session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj.from=cli&m=0, no PR yet"'
 # issue-1553 AC2: a session with no PR and no push past its start plus its ETA (its saved first
@@ -682,7 +682,7 @@ printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `defaul
 cloud_ticket CW-12; rm -f "$T/cloud-login"
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-cl.md" node "$B/pass.mjs" 2>&1)
 check "#1581 AC1 AC4 a cloud ticket starts under the repo's subscription's folder, not the pass's login" '[ "$(cat "$T/cloud-login" 2>/dev/null)" = "$HOME/.claude-logins/b" ] && [ "$(field CW-12 state)" = "\"running\"" ]'
-check "#1581 AC2 the spawn line names the account, and the ticket keeps it for desk-q" 'echo "$out" | grep -qF "CW-12 in a cloud session on b@example.com (login b): https://claude.ai/code/" && [ "$(field CW-12 cloud.login.email)" = "\"b@example.com\"" ]'
+check "#1581 AC2 the spawn line names the account, and the ticket keeps it for desk-q" 'echo "$out" | grep -qE "CW-12 in a cloud session on b@example\.com \(login b\) on #[0-9]+ Claude[^:]*: https://claude\.ai/code/" && [ "$(field CW-12 cloud.login.email)" = "\"b@example.com\"" ]'
 # issue-1553: its retry follow-up goes from the login the session started on, which owns it.
 q set CW-12 "cloud=$(node -e 'const c = JSON.parse(process.argv[1]); c.started = new Date(Date.now() - 6 * 3600e3).toISOString(); console.log(JSON.stringify(c))' "$(field CW-12 cloud)")"
 node -e 'const h = 3600e3, n = Date.now(), i = (t) => new Date(t).toISOString(); console.log(JSON.stringify({ key: "CW-12", at: i(n - 6 * h), starts: i(n - 6 * h), ships: i(n - 3 * h), could_run_to: i(n - 2 * h), model: 2 }))' > "$T/state-cl/eta.jsonl"
@@ -700,7 +700,7 @@ node -e 'const r = Math.round(Date.now() / 1000); console.log(JSON.stringify({ t
 cloud_ticket CW-40; rm -f "$T/cloud-login"
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
 check "issue-1890 AC3 with new work on the fallback, a cloud session starts on the fallback login too" 'echo "$out" | grep -qF "login: new workers start on fallback login c" && [ "$(cat "$T/cloud-login" 2>/dev/null)" = "$HOME/.claude-logins/c" ] && [ "$(field CW-40 state)" = "\"running\"" ]'
-check "issue-1890 AC3 and its spawn line names the fallback login, and no spawn line names the default" 'echo "$out" | grep -qF "CW-40 in a cloud session on c@example.com (fallback login c): https://claude.ai/code/" && ! echo "$out" | grep -qE "in a cloud session on b@example.com|\(login b\)"'
+check "issue-1890 AC3 and its spawn line names the fallback login, and no spawn line names the default" 'echo "$out" | grep -qE "CW-40 in a cloud session on c@example\.com \(fallback login c\) on #[0-9]+ Claude[^:]*: https://claude\.ai/code/" && ! echo "$out" | grep -qE "in a cloud session on b@example.com|\(login b\)"'
 # issue-1965 AC2: CW-41's session started on b, now at its limit while new work runs on c. Its fix try is
 # not sent there: the session is recorded abandoned, and the try waits for its archive, not for b.
 # AC3: CW-42's session is on c, where new work runs: its try is sent, and the line names that login. Its
@@ -855,7 +855,7 @@ check "DS-752 AC5 a cloud ticket whose state=running write is refused starts no 
   '[ ! -e "$T/cloud-prompt" ] && [ "$(field RR-4 state)" = "\"triaged\"" ] && [ "$(field RR-4 cloud)" = null ] && echo "$out" | grep -q "RR-4: queue write refused, not recorded, so no cloud session was started"'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-752 AC6 with the write recorded, the cloud session starts and is recorded running" \
-  '[ -e "$T/cloud-prompt" ] && [ "$(field RR-4 state)" = "\"running\"" ] && [ "$(field RR-4 stage)" = "\"cloud\"" ] && [ "$(field RR-4 cloud.session)" = "\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"" ] && echo "$out" | grep -q "RR-4 in a cloud session on login [a-z]*: https://claude.ai/code/"'
+  '[ -e "$T/cloud-prompt" ] && [ "$(field RR-4 state)" = "\"running\"" ] && [ "$(field RR-4 stage)" = "\"cloud\"" ] && [ "$(field RR-4 cloud.session)" = "\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"" ] && echo "$out" | grep -qE "RR-4 in a cloud session on login [a-z]* on #[0-9]+ Claude[^:]*: https://claude.ai/code/"'
 q set RR-4 state=done
 # The running write is recorded but the session's, after it started, is refused: the ticket keeps the
 # time it started, so later passes still watch for its PR rather than skip a running ticket with no log.
@@ -1368,7 +1368,7 @@ q set W-21 "worker_head={\"sha\":\"$(git -C "$T/wt/W-21" rev-parse HEAD)\"}"; wb
 sed 's/^| Ticket key pattern | `T-\[0-9\]+` |$/&\n| Vercel | `acme` `web: prj_1` |/' "$T/config-gp.md" > "$T/config-gpv.md"
 printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `preview-build=on` | test |\n' > "$T/machine-pv.md"
 pv(){ DESK_CONFIG="$T/config-gpv.md" DESK_MACHINE="$T/machine-pv.md" DESK_LEASE_DIR="$T/leases-pv" "$@"; }
-pv node "$B/desk-env.mjs" lease acquire preview-build acme --ttl 600 --no-owner --label "another PR's push" >/dev/null
+pv node "$B/desk-env-cli.mjs" lease acquire preview-build acme --ttl 600 --no-owner --label "another PR's push" >/dev/null
 out=$(pv node "$B/pass.mjs" 2>&1)
 check "a push the preview-build slot is taken for waits for a later pass, naming it" \
   '[ "$(git --git-dir="$T/wb-origin.git" rev-parse refs/heads/fix/W-21)" != "$W21_HEAD" ] && ! grep -q "^W-21 " "$T/wb-spawns" && field W-21 worktree_busy.why | grep -qF "the pass'"'"'s push of them waits on the preview build for acme: the preview-build slot for acme is held by another PR'"'"'s push"'

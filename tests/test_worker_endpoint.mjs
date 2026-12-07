@@ -1,6 +1,6 @@
 // suite: worker endpoint (a live worker on an endpoint model, through the key proxy and the allowance ledger)
 // layer: L2
-// covers: desk/bin/worker-endpoint.mjs desk/bin/endpoint-runs.mjs
+// covers: desk/bin/worker-endpoint.mjs desk/bin/endpoint-runs.mjs desk/bin/go-usage.mjs
 // A stub upstream answers as OpenCode Go does, and a stub claude makes one Messages call through the
 // proxy, reporting what it saw. runWorker runs it as spawn-worker.sh does, on scratch providers,
 // results, plans and ledger files.
@@ -15,7 +15,7 @@ const dir = realpathSync(scratch('worker-endpoint-test-'));
 for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_|ANTHROPIC_|CLAUDE_)/.test(k)) delete process.env[k];
 Object.assign(process.env, { HOME: join(dir, 'home'), DESK_HOME: join(dir, 'deskhome'), DESK_USAGE_DIR: join(dir, 'usage') });
 mkdirSync(process.env.HOME, { recursive: true });
-const { addDenies, endpointStartWhy, keyDenies, ledgerLine, runWorker } = await import('../desk/bin/worker-endpoint.mjs');
+const { addDenies, endpointStartWhy, keyDenies, ledgerLine, runWorker, workerEndpoint } = await import('../desk/bin/worker-endpoint.mjs');
 const { liveEndpointDirs, runsDir } = await import('../desk/bin/endpoint-runs.mjs');
 const { goUse, readLedger } = await import('../desk/bin/bench-quota.mjs');
 const fx = JSON.parse(readFileSync(new URL('./fixtures/opencode-go-responses.json', import.meta.url), 'utf8'));
@@ -111,6 +111,7 @@ t('DS-1200 the folder is listed as a live endpoint run while claude runs, and no
 const mine = readLedger(ledger).filter((e) => e.ticket === 'DS-9');
 t('DS-1200 AC4 the start\'s spend is in the bench-quota ledger under the model\'s account, ended', mine.map((e) => [e.account, e.worker, e.session, e.allowance, e.responses, e.limit, !!e.ended]),
   [[`opencode-go:${EP}`, true, 's1', 0.3, 1, 60, true]]);
+t('DS-1276 the start\'s ledger line names the key file it spent on, so the spend is that subscription\'s', mine.map((e) => e.keyFile), [keyFile]);
 t('DS-1200 AC4 the allowance guard counts it', endpointStartWhy(EP, { providers, results, ledger, settings: { cap: 0.4, reserve: 10 } }),
   `the bench has used 2.5% of OpenCode Go model ${EP}'s 5-hour allowance ($0.30 of $12.00), at its 0.4-point cap; the bench's own use only: Go publishes no meter`);
 t('DS-1200 AC4 the key is written nowhere in the ledger', readFileSync(ledger, 'utf8').includes(KEY), false);
@@ -156,6 +157,36 @@ t('DS-1200 AC5 the settings deny the key file and its folder to Read and Bash, o
 const homeKey = join(process.env.HOME, '.config', 'desk', 'go.key');
 t('DS-1200 AC5 a key under $HOME is denied in its ~ and $HOME spellings too, never $HOME itself', [keyDenies(homeKey).includes('Bash(*~/.config/desk/go.key*)'), keyDenies(homeKey).includes('Bash(*$HOME/.config/desk*)'),
   keyDenies(join(process.env.HOME, 'go.key')).some((r) => r === `Read(/${process.env.HOME}/**)`)], [true, true, false]);
+
+// DS-1277: a worker on a repo's OpenCode Go subscription runs on that subscription's own key file and
+// model, needs the model's bench result but not a pass, and is held to that subscription's windows.
+const KEY2 = ['sk', 'test', 'plus', Math.random().toString(36).slice(2)].join('-');
+const keyFile2 = join(dir, 'keys', 'plus.key');
+writeFileSync(keyFile2, `${KEY2}\n`);
+chmodSync(keyFile2, 0o600);
+const subs = [{ tool: 'opencode-go', name: 'plus', dir: keyFile2, folder: keyFile2, n: 6, plan: 'Go Plus', model: EP },
+  { tool: 'opencode-go', name: 'bench', dir: keyFile, folder: keyFile, n: 7, plan: null, model: EP }];
+// A bench result the model did not pass: it cost more per task than the baseline.
+const failed = join(dir, 'results-failed.jsonl');
+writeFileSync(failed, `${JSON.stringify({ at: new Date().toISOString(), report: '/bench/report.md', plans, baseline: 'opus', arms: [arm('opus', 'opus', { gbp_per_task: 2 }), arm('go-kimi', EP, { gbp_per_task: 3 })] })}\n`);
+const ledger2 = join(dir, 'ledger-ds1277.jsonl');
+const onSub = { providers, results: failed, ledger: ledger2, subs };
+t('DS-1277 AC7 the levers gate refuses a model whose bench result did not pass', /^waiting on the bench: its £ per accepted task/.test(endpointStartWhy(EP, { providers, results: failed, ledger: ledger2, settings })), true);
+t('DS-1277 AC7 a worker on the subscription chosen for coding starts on it all the same', endpointStartWhy(EP, { ...onSub, keyFile: keyFile2 }), null);
+t('DS-1277 AC7 but a model with no bench result at all is refused', /^the allowance of #6 Go Plus cannot be read: no bench report has run opencode-go\/other/.test(endpointStartWhy('opencode-go/other', { ...onSub, keyFile: keyFile2 }) ?? ''), true);
+const upBefore = readFileSync(upstreamLog, 'utf8').trim().split('\n').length;
+const code6 = await start({ ...onSub, keyFile: keyFile2, session: 's6', configDir: join(dir, 'endpoint', 'DS-9', 's6') });
+const sent = readFileSync(upstreamLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+t('DS-1277 AC6 a worker on #6 sends its requests with #6\'s own key', [code6, sent.length - upBefore, sent.at(-1).auth], [0, 1, `Bearer ${KEY2}`]);
+t('DS-1277 AC6 and its spend is #6\'s in the ledger, by its key file', readLedger(ledger2).map((e) => [e.account, e.keyFile, e.limit, !!e.ended]), [[`opencode-go:${EP}`, keyFile2, 60, true]]);
+t('DS-1277 AC6 the key is written nowhere in the ledger', readFileSync(ledger2, 'utf8').includes(KEY2), false);
+// #6's month used up an hour ago: its windows are all at their limits, the month lifting last.
+writeFileSync(ledger2, `${JSON.stringify({ id: 'w', account: `opencode-go:${EP}`, keyFile: keyFile2, worker: true, at: new Date(Date.now() - 2 * H).toISOString(), ended: new Date(Date.now() - H).toISOString(), allowance: 60, responses: 9, limit: 60 })}\n`);
+t('DS-1277 AC8 a subscription whose monthly allowance is used up refuses the start, naming its reset', /^#6 Go Plus is at its monthly limit until /.test(endpointStartWhy(EP, { ...onSub, keyFile: keyFile2 }) ?? ''), true);
+t('DS-1277 AC8 and the worker does not start, a resume included', await start({ ...onSub, keyFile: keyFile2, session: 's6', configDir: join(dir, 'endpoint', 'DS-9', 's6'), resume: true }), 1);
+t('DS-1277 AC6 the other subscription\'s windows are its own', endpointStartWhy(EP, { ...onSub, keyFile }), null);
+t('DS-1277 a Go subscription\'s key is never paired with another provider\'s model', workerEndpoint('zai/glm-5', { providers, keyFile: keyFile2 }).why ?? null,
+  'zai/glm-5 is not an OpenCode Go model, so no OpenCode Go subscription\'s key is sent to zai');
 
 upstream.kill();
 rmSync(dir, { recursive: true, force: true });

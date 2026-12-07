@@ -885,6 +885,39 @@ const accWait = presort([{ kind: 'waiting', ticket: 'K-1', text: 'K-1: STUCK —
 t('#1434 AC1 the decider hands on a gap only the person\'s own comment accepts, and takes nothing for it', `${accWait.hand.length} ${accWait.ask.length} ${/own GitHub handle/.test(accWait.hand[0]?.why ?? '')}`, '1 0 true');
 t('#1434 AC1 so does a park marking acceptance as its recommendation', presort([{ kind: 'parked', lane: 'A', text: 'PR #9\'s review gap on AC3: accept it as built (recommended), or amend AC3?' }]).hand.length, 1);
 t('#1434 a review gap whose pick is not to accept it goes to the decider as before', presort([{ kind: 'parked', lane: 'A', text: 'PR #9\'s review gap on AC3: amend AC3 to the shipped wording (recommended), or accept it?' }]).ask.length, 1);
+{
+  const gated = presort([{ kind: 'parked', lane: 'A', ticket: 'G-1', text: 'Which helper?', gate: { mode: 'on', asked: true, why: 'a purchase is always asked' } }]);
+  t('DS-1168 the decider hands on a park the ask gate asks, naming why', `${gated.hand.length} ${/ask gate asks you.*purchase/.test(gated.hand[0]?.why ?? '')}`, '1 true');
+  const free = presort([{ kind: 'parked', lane: 'A', ticket: 'G-2', text: 'It costs $1 (recommended: run it)', gate: { mode: 'on', asked: false, why: 'it names no host action handler with a gated capability' } }]);
+  t('DS-1168 a park the gate does not ask goes to the session', free.ask.length, 1);
+  const D0 = await import('../desk/bin/decider.mjs');
+  const p = D0.deciderPrompt({ slug: 's', report: '', items: free.ask, rules: '', bin: '/b' });
+  t('DS-1168 its prompt line says words alone do not make it the person\'s', /not the person's by the ask gate: it names no host action handler/.test(p) && /do not make it an ask category/.test(p), true);
+  // A route recorded at on lapses once the gate is no longer on; an always-ask class stands.
+  const gv = { parked: [{ key: 'G-3', question: 'It costs $1' }, { key: 'G-4', question: 'Push it to prod?' }] };
+  const gq = { tickets: { 'G-3': { park: { gate: { mode: 'on', asked: false, why: 'w' } } }, 'G-4': { park: { gate: { mode: 'on', asked: true, why: 'w', cls: 'production-deploy' } } } } };
+  const gates = (mode) => D0.deciderItems(gv, gq, null, { askGate: mode }).map((i) => i.gate?.asked ?? null);
+  t('DS-1168 the decider carries a park\'s route only while it stands at the mode now', JSON.stringify([gates('on'), gates('shadow')]), JSON.stringify([[false, true], [null, true]]));
+  // An asked park waiting on a host action or live read: no pass runs it, so once answered it goes to the
+  // session, never to the waits a pass settles.
+  const { saveAnswer } = await import('../desk/bin/briefing.mjs');
+  const GS = join(T, 'ds1168-gate-state');
+  mkdirSync(GS, { recursive: true });
+  const since = '2026-12-06T10:00:00.000Z';
+  const hostItem = (ticket) => ({ kind: 'parked', lane: 'A', ticket, text: 'host action gateway-broker {"model": "m"}', since, clears: JSON.stringify({ kind: 'host-action', handler: 'gateway-broker', head: 'abc' }), gate: { mode: 'on', asked: true, why: 'ac-change is asked' } });
+  saveAnswer(GS, 'G-6', 'yes, run it', '2026-12-06T11:00:00.000Z');
+  const hosts = presort([hostItem('G-5'), hostItem('G-6')], GS);
+  t('DS-1168 an asked host-action park goes to the person until answered, then to the session, never to the waits',
+    `${hosts.hand.map((h) => h.item.ticket)} ${hosts.ask.map((i) => i.ticket)} ${hosts.waits.length}`, 'G-5 G-6 0');
+  // The session is told to release the gate on a yes (the pass then runs the step) and never to requeue
+  // it, and may run that one command; a prompt with no such item says nothing of it.
+  const gyItems = hosts.ask.map((i) => ({ ...i, id: 'i6', answers: [{ at: '2026-12-06T11:00:00.000Z', text: 'yes, run it' }] }));
+  const gyPrompt = D0.deciderPrompt({ slug: 's', report: '', items: gyItems, rules: '', bin: '/b' });
+  t('DS-1168 an answered asked host-action park: the prompt says gate-yes on a yes, clears-when none on a no, never a requeue',
+    [/asked by the ask gate on a step only a pass runs/.test(gyPrompt), gyPrompt.includes('node /b/queue.mjs gate-yes <TICKET>'), gyPrompt.includes('node /b/queue.mjs clears-when <TICKET> none'), /never requeue it/.test(gyPrompt)].join(), 'true,true,true,true');
+  t('DS-1168 a prompt with no such item names no gate-yes', D0.deciderPrompt({ slug: 's', report: '', items: free.ask, rules: '', bin: '/b' }).includes('gate-yes'), false);
+  t('DS-1168 the decider may run queue.mjs gate-yes', D0.deciderSettings({ bin: '/b', state: GS }).permissions.allow.includes('Bash(node /b/queue.mjs gate-yes:*)'), true);
+}
 t('DS-322 AC2 a stopped worker whose park names lane C offers open, not requeue (DS-556: asking to leave the queue, it recommends drop)', `${kappa['K-4']?.kind} ${offers('K-4')} ${kappa['K-4']?.actions[1][2]}`, `stopped drop,open,not-now ${SESSION_REASON}`);
 t('DS-556 AC3 a stopped worker whose park says it has no worker work, in no lane C, recommends drop over requeue', `${kappa['K-9']?.kind} ${firstOf('K-9')} ${offers('K-9')} ${kappa['K-9']?.actions[1][2]}`,
   `stopped drop (its worker says nothing is left for a worker to do, so sending it back would only stop it again: drop takes it out of the batch and removes its clean worktree, and leaves Jira as it is) drop,requeue,not-now its worker gave up; requeue sends it back for a new worker to start again`);
@@ -1972,6 +2005,16 @@ t('DS-390 AC3 a park on a step no worker is allowed is a session item, offering 
 const gr3 = N.record({ word: 'grantee', ticket: 'GR-3', action: 'resume', text: 'Yes, read it yourself' });
 t('DS-390 AC3 an answer approving it is not requeued to a worker', `${gr3.ok} ${queueOf('grantee').tickets['GR-3'].state} ${queueOf('grantee').tickets['GR-3'].grant ?? null}`, 'false parked null');
 t('DS-390 AC3 open names the session and says why', /not requeued \(a step no worker is allowed\).*\/desk-ticket GR-3/.test(N.record({ word: 'grantee', ticket: 'GR-3', action: 'open' }).line), true);
+// DS-1168: a resume on a park the ask gate asked on, waiting on a host action a pass runs, releases its
+// gate (queue.mjs gate-yes) and leaves it parked for the pass; a requeue would only park on it again.
+const GATED = 'AUTOPILOT_PARK: host action gateway-broker {"model": "m"}';
+put('gated', { port: 5310, beat: 1, supervised: true, tickets: {
+  'GY-1': { ...parked('A', 30, GATED), park: { ...parked('A', 30, GATED).park, clears_when: { kind: 'host-action', handler: 'gateway-broker', head: 'abc' }, gate: { mode: 'on', asked: true, why: 'a purchase is always asked', cls: 'purchase' } } },
+} });
+const gy1 = N.record({ word: 'gated', ticket: 'GY-1', action: 'resume', text: 'yes, run it' });
+const gyT = queueOf('gated').tickets['GY-1'];
+t('DS-1168 resume on an asked host-action park releases its gate and leaves it parked for the pass, never requeued',
+  `${gy1.ok} ${gyT.state} ${gyT.park?.gate?.asked} ${gyT.park?.clears_when?.kind} ${/ask gate released/.test(gy1.line)}`, 'true parked false host-action true');
 const BSg = BS.grantFor({ t: { state: 'parked', branch: 'fix/GR-9', park: { question: KAN636, inputs: { lease: 'a'.repeat(40) } } }, text: 'ok' });
 t('DS-390 a lease the park names wins over the worktree read', BSg.grant?.lease, 'a'.repeat(40));
 t('DS-390 --approve grants with an answer that does not open with a yes', BS.grantFor({ t: { state: 'parked', branch: 'b', park: { question: KAN636, inputs: { lease: 'b'.repeat(40) } } }, text: 'Push it over abc', approve: true }).grant?.lease, 'b'.repeat(40));
@@ -4328,6 +4371,19 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-580 a call, a product role or a passing "only" is not person-only',
     [DECIDE, 'The diff touches only user-facing copy, so could I skip the E2E run?', 'Only admins can delete invoices today. Should managers also be able to?',
       'It touches only the bot config, which could break CI. Proceed?', 'The only user-facing option I could find is a toggle. Toggle or modal?', 'Only you can decide whether I can push this change. Should I proceed?'].map(personOnlyStep).join(), ',,,,,');
+}
+
+// DS-1408: a queued ticket with a triage record, queued since before the last pass, is not admitted:
+// its item says so and offers the drop that /desk-admit follows, never an answer that leaves it queued.
+{
+  put('ds1408ny', { port: 3910, beat: 1, supervised: true, tickets: {
+    'U-1': { state: 'queued', lane: '?', added_at: minsAgo(8 * 24 * 60) },
+    'U-2': { state: 'queued', lane: '?', added_at: minsAgo(0) },
+  }, triage: { 'U-1': { summary: 'left queued', lane: 'A' }, 'U-2': { summary: 'just added', lane: 'A' } } });
+  const items = Object.fromEntries(N.collect({ word: 'ds1408ny' }).items.map((i) => [i.t.key, i]));
+  t('DS-1408 needs-you an unadmitted ticket says it is not admitted and offers drop, then /desk-admit, not answer',
+    `${items['U-1']?.kind} | ${/^not admitted/.test(items['U-1']?.need ?? '')} | ${items['U-1']?.actions.map((a) => a[0]).join()} | ${items['U-1']?.actions[0][1]?.includes('/desk-admit U-1')} | ${items['U-2']}`,
+    'unadmitted | true | drop,not-now | true | undefined');
 }
 
 // A held ticket's triage item put off comes back when a blocker is added, removed or done, not when one

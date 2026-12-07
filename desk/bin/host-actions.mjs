@@ -128,12 +128,20 @@ export function liveClauses(criterion) {
   return String(criterion ?? '').split(/[,;:.]|\s+(?:then|but)\s+/i).filter((c) => /\blive\b/i.test(c) && !NEGATOR.test(c));
 }
 
+// Why a call to capped-call handler `def` always asks you, whatever the budgets say, or null: a class
+// in ALWAYS_ASK, or a provider with no priced run. paidCallCheck and the ask gate (ask-gate.mjs) share it.
+export function alwaysAsks(def) {
+  if (ALWAYS_ASK.includes(def.class)) return `host action ${def.id} is a ${def.class} call, which always asks you, whatever the budgets say`;
+  if (!def.priced) return `host action ${def.id} calls a provider with no priced run, which always asks you, whatever the budgets say`;
+  return null;
+}
+
 // Paid call `params` from handler `def`, checked against the ticket's facts (ticketCallFacts) and the
 // smoke tier: -> { ask } for a class that always asks, { error } for one refused, or { params, capped }
 // with max_tokens capped at SMOKE_MAX_TOKENS where the ticket names no model.
 export function paidCallCheck(def, params, { ticket = {}, smokeTier = [] } = {}) {
-  if (ALWAYS_ASK.includes(def.class)) return { ask: `host action ${def.id} is a ${def.class} call, which always asks you, whatever the budgets say` };
-  if (!def.priced) return { ask: `host action ${def.id} calls a provider with no priced run, which always asks you, whatever the budgets say` };
+  const always = alwaysAsks(def);
+  if (always) return { ask: always };
   if (!FIXTURE_PURPOSES.includes(params.purpose) && params.purpose !== LIVE_PURPOSE) {
     return { error: `host action ${def.id} refused: its purpose ${JSON.stringify(params.purpose)} is none of ${[...FIXTURE_PURPOSES, LIVE_PURPOSE].map((p) => `"${p}"`).join(', ')}` };
   }

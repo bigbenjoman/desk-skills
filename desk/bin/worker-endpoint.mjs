@@ -4,15 +4,17 @@
 // which alone reads the key, with no Claude credential in its environment and a config folder of its
 // own, which spawn-worker.sh keeps per session so a resume finds the session there. Each start's spend
 // goes to the bench's allowance ledger (bench-quota.mjs) beside the bench's own runs, so the allowance
-// guard that gates the draw counts live workers too.
+// guard that gates the draw counts live workers too. A worker for a repo that codes on an OpenCode Go
+// subscription runs the same way on that subscription's key file and model (`--key-file`), held to
+// that subscription's own windows (go-usage.mjs) rather than the bench gate.
 //
-//   node worker-endpoint.mjs deny <settings file> <model>
-//       adds the provider's key file and its folder to the settings' deny rules, for every tool, and
-//       prints `<provider> <base url>`; exit 1, printing why, where the endpoint cannot be used
-//   node worker-endpoint.mjs run --ticket <KEY> --session <id> --model <model> --config-dir <dir> [--resume] -- <command> [args...]
+//   node worker-endpoint.mjs deny <settings file> <model> [<key file>]
+//       adds the provider's key file (or the one given) and its folder to the settings' deny rules, for
+//       every tool, and prints `<provider> <base url>`; exit 1, printing why, where it cannot be used
+//   node worker-endpoint.mjs run --ticket <KEY> --session <id> --model <model> --config-dir <dir> [--key-file <file>] [--resume] -- <command> [args...]
 //       runs the command (claude) through the proxy on the endpoint, the config folder fresh and empty
-//       unless --resume, and exits with its code; refused, exit 1, where the model's allowance has no
-//       room, a resume included. The ledger line is written when it starts, again
+//       unless --resume, and exits with its code; refused, exit 1, where the model's allowance (or the
+//       subscription's) has no room, a resume included. The ledger line is written when it starts, again
 //       after each response the proxy records, and when it ends; endpoint-runs.mjs lists the folder
 //       while it runs.
 import { spawn } from 'node:child_process';
@@ -22,21 +24,43 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { both, keyPaths, secretDenies } from './bench.mjs';
 import { endpointEnv, endpointOf, loadProviders, loginReach, providersPath, proxyCommand, readAllowance } from './bench-endpoint.mjs';
-import { allowanceWhy, benchStanding, isEndpointModel, readResults } from './bench-gate.mjs';
-import { GO, accountFor, allowanceOf, armVendor, goLimit, ledgerPath, record } from './bench-quota.mjs';
+import { allowanceWhy, benchStanding, isEndpointModel, readResults, standingLimit } from './bench-gate.mjs';
+import { GO, accountFor, allowanceOf, armVendor, ledgerPath, readLedger, record } from './bench-quota.mjs';
 import { loadPlans } from './bench-report.mjs';
 import { removeRun, writeRun } from './endpoint-runs.mjs';
+import { goReading, goStartWhy, goSubscriptions, subscriptionLimit } from './go-usage.mjs';
+import { subTitle } from './logins.mjs';
 
 // How often a running worker's ledger line is brought up to date with the responses the proxy recorded.
 const LEDGER_EVERY_MS = 10_000;
 
-// The model's provider entry, its key file checked.  -> { endpoint } | { why }
-export function workerEndpoint(model, { providers = providersPath() } = {}) {
+// The model's provider entry, its key file checked: `keyFile`, an OpenCode Go subscription's own key
+// (logins.mjs), in place of the entry's where given.  -> { endpoint } | { why }
+export function workerEndpoint(model, { providers = providersPath(), keyFile = null } = {}) {
   const provider = armVendor({ model });
+  if (keyFile && provider !== GO) return { why: `${model} is not an OpenCode Go model, so no OpenCode Go subscription's key is sent to ${provider}` };
   let all;
   try { all = loadProviders(providers); } catch (e) { return { why: e.message }; }
   if (!Object.hasOwn(all, provider)) return { why: `the providers file ${providers} has no entry for ${provider}` };
-  return endpointOf(all[provider], provider, model.slice(model.indexOf('/') + 1), providers);
+  const entry = keyFile ? { ...all[provider], key_file: resolve(keyFile) } : all[provider];
+  return endpointOf(entry, provider, model.slice(model.indexOf('/') + 1), providers);
+}
+
+// A worker on OpenCode Go subscription `keyFile` (the repo's coding subscription, which a person chose for
+// the model): it needs the model's bench result for its monthly limit, not a passing bench row, and its
+// room is that subscription's own reading (go-usage.mjs), not the model's across every key.
+//   -> { account, limit, sub } | { why }
+export function subscriptionAccount(model, keyFile, { rows = null, results, plansOf = loadPlans, subs = null } = {}) {
+  const sub = (subs ?? goSubscriptions()).find((s) => s.dir === resolve(keyFile));
+  if (!sub) return { why: `no OpenCode Go subscription reads the key file ${keyFile}` };
+  const l = subscriptionLimit({ ...sub, model }, { rows: rows ?? readResults(results), plansOf });
+  if (l.why) return { why: `the allowance of ${subTitle(sub)} cannot be read: ${l.why}` };
+  return { account: accountFor(GO, process.env, { model }), limit: l.limit, sub: { ...sub, model } };
+}
+// Why a worker may not start on Go subscription `sub` with `limit` now: a window of its own at its limit.
+export function subscriptionFullWhy(sub, limit, { ledger = ledgerPath(), now = Date.now() } = {}) {
+  const why = goStartWhy(goReading({ sub, entries: readLedger(ledger), limit: { limit }, now }), now);
+  return why ? `${subTitle(sub)} is ${why}` : null;
 }
 
 // The ledger account the model's spend is held to and its monthly limit, read as the gate reads them:
@@ -46,18 +70,23 @@ export function endpointAccount(model, { rows = null, results, plansOf = loadPla
   if (!standing.passed) return { why: `waiting on the bench: ${standing.why}` };
   const vendor = armVendor({ model });
   if (vendor !== GO) return { why: `${vendor} has no allowance guard desk can read` };
-  const arm = { name: standing.arm.arm, model: standing.arm.model ?? model };
+  const { arm, ...l } = standingLimit(model, standing, plansOf);
   const account = accountFor(GO, env, arm);
-  const l = goLimit(plansOf(standing.report.plans), arm);
   if (l.why) return { why: `the allowance of ${account.name} cannot be read: ${l.why}` };
   return { account, limit: l.limit, standing };
 }
 
 // Why a worker may not start on the model now, or null: its key file, then its bench row and allowance.
-export function endpointStartWhy(model, { providers, rows, results, plansOf, ledger, settings, env, now } = {}) {
+// On a Go subscription's `keyFile`: that key file, then the model's bench result and the subscription's
+// own windows.
+export function endpointStartWhy(model, { providers, rows, results, plansOf, ledger, settings, env, now, keyFile = null, subs = null } = {}) {
   if (!isEndpointModel(model)) return `${model} is not an endpoint model`;
-  const ep = workerEndpoint(model, { providers });
+  const ep = workerEndpoint(model, { providers, keyFile });
   if (ep.why) return ep.why;
+  if (keyFile) {
+    const s = subscriptionAccount(model, keyFile, { rows, results, plansOf, subs });
+    return s.why ?? subscriptionFullWhy(s.sub, s.limit, { ledger, now });
+  }
   const a = endpointAccount(model, { rows, results, plansOf, env });
   if (a.why) return a.why;
   return allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now });
@@ -88,15 +117,15 @@ export function ledgerLine(entry, values, { ended = null, seen = null } = {}) {
 
 // One start of a worker on the model.  -> Promise of its exit code
 export function runWorker({ ticket, session, model, configDir, resume = false, command, args = [], providers, results, plansOf,
-  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS }) {
+  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null }) {
   const refuse = (why) => { console.error(`worker-endpoint: refusing to start ${ticket} on ${model}: ${why}`); return Promise.resolve(1); };
-  const ep = workerEndpoint(model, { providers });
+  const ep = workerEndpoint(model, { providers, keyFile });
   if (ep.why) return refuse(ep.why);
-  const a = endpointAccount(model, { results, plansOf, env });
+  const a = keyFile ? subscriptionAccount(model, keyFile, { results, plansOf, subs }) : endpointAccount(model, { results, plansOf, env });
   if (a.why) return refuse(a.why);
   // Checked at every start, a resume's too: the pass checks a fresh start before its preflight, and
   // the allowance may have filled since.
-  const full = allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
+  const full = keyFile ? subscriptionFullWhy(a.sub, a.limit, { ledger, now: now() }) : allowanceWhy(model, a.standing, { ledger, settings, plansOf, env, now: now() });
   if (full) return refuse(full);
   const dir = resolve(configDir);
   if (resume && !existsSync(dir)) return refuse(`its config folder ${dir} is gone, so its session cannot be resumed there`);
@@ -106,8 +135,11 @@ export function runWorker({ ticket, session, model, configDir, resume = false, c
   if (reach) return refuse(reach);
   const allowanceFile = `${dir}.allowance.json`;
   const started = now();
+  // keyFile names the Go subscription the spend is on (go-usage.mjs); `subscription` marks a start on a
+  // repo's own subscription key, whose spend the bench key's guard counts only where it is that key
+  // (bench-quota.mjs benchLines).
   const entry = { id: `worker:${ticket}:${session}:${started}`, account: a.account.key, name: a.account.name, model: a.account.model,
-    ticket, session, worker: true, limit: a.limit, at: new Date(started).toISOString(), points: null };
+    ticket, session, worker: true, keyFile: ep.endpoint.keyFile, ...(keyFile ? { subscription: true } : {}), limit: a.limit, at: new Date(started).toISOString(), points: null };
   let last = ledgerLine(entry, []);
   record(last, ledger);
   const runFile = writeRun({ configDir: dir, ticket, session, slug: env.DESK_SLUG ?? '' }, runs);
@@ -145,7 +177,7 @@ function parseRun(argv) {
   for (let i = 0; i < flags.length; i++) {
     const f = flags[i];
     if (f === '--resume') { o.resume = true; continue; }
-    const name = { '--ticket': 'ticket', '--session': 'session', '--model': 'model', '--config-dir': 'configDir' }[f];
+    const name = { '--ticket': 'ticket', '--session': 'session', '--model': 'model', '--config-dir': 'configDir', '--key-file': 'keyFile' }[f];
     if (!name || flags[i + 1] == null) throw new Error(`unknown or empty flag ${f}`);
     o[name] = flags[++i];
   }
@@ -153,15 +185,15 @@ function parseRun(argv) {
   return { ...o, command: argv[cut + 1], args: argv.slice(cut + 2) };
 }
 
-const USAGE = 'usage: worker-endpoint.mjs deny <settings file> <model> | run --ticket <KEY> --session <id> --model <model> --config-dir <dir> [--resume] -- <command> [args...]';
+const USAGE = 'usage: worker-endpoint.mjs deny <settings file> <model> [<key file>] | run --ticket <KEY> --session <id> --model <model> --config-dir <dir> [--key-file <file>] [--resume] -- <command> [args...]';
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
 if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
-  if (cmd === 'deny' && rest.length === 2) {
-    const ep = workerEndpoint(rest[1]);
+  if (cmd === 'deny' && (rest.length === 2 || rest.length === 3)) {
+    const ep = workerEndpoint(rest[1], { keyFile: rest[2] || null });
     if (ep.why) { console.error(`worker-endpoint: ${rest[1]}: ${ep.why}`); process.exit(1); }
     addDenies(rest[0], ep.endpoint.keyFile);
     console.log(`${ep.endpoint.provider} ${ep.endpoint.baseUrl}`);

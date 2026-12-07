@@ -31,9 +31,9 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PREFIX, promotedAt, ticketFinished } from './batch-state.mjs';
+import { readQueue, EXIT, crashShowsPerson, describeCrash, LEFT_PREFIX, promotedAt, ticketFinished, epicBatch } from './batch-state.mjs';
 import { blockersOf } from './queue-states.mjs';
-import { listBatches, onlyKeptTriage, finished, prState, prMergedAt, lastPromotion, lastPromotionRecorded, orchestratorHolder, supervisorHolder, batchEnv } from './batches.mjs';
+import { listBatches, onlyKeptTriage, finished, prState, prMergedAt, lastPromotion, lastPromotionRecorded, recordedPromotion, recordedState, ticketPrOpen, orchestratorHolder, supervisorHolder, batchEnv } from './batches.mjs';
 import { readHanded, handItems, dropHanded } from './decider.mjs';
 import { admissionRefusal, workflowsCache } from './gate.mjs';
 import { followOnPending, postMergeUnmade } from './harvest.mjs';
@@ -193,8 +193,12 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
   if (!b?.name) return none;
   let q;
   try { q = readQueue(b.queue); } catch { return none; /* the tick says the queue is unreadable */ }
+  // A PR the queue records as merged or closed is not read again.
   const p = q.promotion?.pr;
-  const ps = p != null ? state(p) : null;
+  const rp = recordedPromotion(q);
+  const ps = p == null ? null : rp ? 'MERGED' : state(p);
+  const pAt = () => rp?.mergedAt ?? mergedAt(p);
+  const prOpen = (t) => ticketPrOpen(t, state);
   const rows = Object.values(q.tickets ?? {});
   // Left behind: not done, not running, never merged. A ticket admitted after the last promotion
   // merged is one; a pass that saw that merge recorded it as the last (lastPromotionRecorded).
@@ -203,16 +207,23 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
   // A merged promotion ends the batch only when it was the last slice, as pass/promotion-pr.mjs nextPromotion
   // decides; an earlier merged slice is followed by the next one. It is decided here too, since no
   // pass runs for a batch that went idle before its last promotion merged.
-  const last = ps === 'MERGED' && (lastPromotion(q.tickets, mergedAt(p))
-    || (lastPromotionRecorded(q) && lastPromotion(Object.fromEntries(kept.map((t) => [t.key, t])), mergedAt(p))));
+  // Recorded as the last: a pass recorded it so, or it is an epic batch's epic PR, recorded merged, with
+  // no child still to run (one would open the next epic PR). Then a ticket finished with nothing merged
+  // (no PR of its own, or its PR recorded closed) has nothing left to promote, and does not keep the
+  // batch. A reworked ticket counts by its latest merge (merge.at), which must precede the promotion too.
+  const recordedLast = lastPromotionRecorded(q) || (epicBatch(q) && !!q.promotion?.merged_at && !left.length);
+  const unmerged = (t) => t.state === 'done' && !t.merged_at && (t.result?.pr == null ? !t.done_by : recordedState(t) === 'CLOSED');
+  const latest = (t) => ({ merged_at: [t.merged_at, t.merge?.at].filter(Boolean).sort((a, z) => Date.parse(a) - Date.parse(z)).at(-1) });
+  const last = ps === 'MERGED' && (lastPromotion(q.tickets, pAt())
+    || (recordedLast && lastPromotion(kept.filter((t) => !unmerged(t)).map(latest), pAt())));
   const shut = last || ps === 'CLOSED';
   // A batch with no promotion PR, or only an earlier merged slice, also ends once its base holds
   // nothing to promote (emptyBase). An unread promotion PR keeps it.
-  const empty = !shut && (p == null || ps === 'MERGED') && emptyBase(b, q, rows, { state, now, ahead });
+  const empty = !shut && (p == null || ps === 'MERGED') && emptyBase(b, q, rows, { prOpen, now, ahead });
   const def = defaultBranch();
   const whose = shut ? `promotion PR #${p} is ${ps.toLowerCase()}` : `base ${q.base} has no commit ${def} lacks`;
   // Only open ticket PRs of a shut promotion stay handed on: one merged or closed since goes.
-  const openPrs = shut ? rows.filter((t) => t.result?.pr != null && !['MERGED', 'CLOSED'].includes(state(t.result.pr))) : [];
+  const openPrs = shut ? rows.filter(prOpen) : [];
   const items = openPrs.map((t) => ({ item: { id: `archive:${b.name}:${t.key}:${t.result.pr}`, ticket: t.key, kind: 'archive',
     text: `PR #${t.result.pr} into ${q.base ?? 'the feature branch'} is still open, and batch ${b.name}'s promotion PR #${p} is ${ps.toLowerCase()}: merge or close it, and the batch is archived once no ticket PR is open` },
   why: 'desk never closes an epic\'s ticket PRs', pr: t.result.pr }));
@@ -238,7 +249,7 @@ export function archiveCheck(b, { state = prState, mergedAt = prMergedAt, now = 
   const owedDone = last || empty ? rows.filter((t) => t.done_when === 'due') : [];
   const stamped = [];
   for (const t of follows.filter((x) => !x.promoted_at)) {
-    const r = mark(b, t.key, `promoted_at=${promotedAt(q, t) ?? mergedAt(p) ?? now.toISOString()}`);
+    const r = mark(b, t.key, `promoted_at=${promotedAt(q, t) ?? pAt() ?? now.toISOString()}`);
     if (r) lines.push(`archive: ${t.key} in batch ${b.name} could not be marked promoted (${r}), so needs-you does not list its follow-on steps yet; the next tick tries again`);
     else stamped.push(t.key);
   }
@@ -326,9 +337,9 @@ const WAITING = ['queued', 'triaged', 'running', 'parked'];
 // Whether batch `b` (queue `q`, tickets `rows`) holds nothing to promote: no ticket running or waiting
 // to run, no ticket PR open, started EMPTY_BASE_DAYS ago or more, and a base on origin holding no
 // commit the default branch lacks. An unread PR state or base keeps it. The git read goes last.
-function emptyBase(b, q, rows, { state, now, ahead }) {
+function emptyBase(b, q, rows, { prOpen, now, ahead }) {
   if (!q.base || rows.some((t) => WAITING.includes(t.state))) return false;
-  if (rows.some((t) => t.result?.pr != null && !['MERGED', 'CLOSED'].includes(state(t.result.pr)))) return false;
+  if (rows.some(prOpen)) return false;
   const at = startedAt(b, q);
   if (at == null || now.getTime() - at < EMPTY_BASE_DAYS * 86_400_000) return false;
   return ahead(q.base) === 0;

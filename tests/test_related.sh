@@ -11,7 +11,7 @@
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"
 # The real path: scope_sections.mjs runs its CLI only when argv[1] is its resolved path (macOS's /var is a link).
-T="$(cd "$(mktemp -d)" && pwd -P)"; trap 'rm -rf "$T"' EXIT
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-related.XXXXXX")" && pwd -P)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/bin"
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
@@ -75,7 +75,7 @@ git -C "$R" checkout -q -- lib/b.sh
 
 git -C "$R" rm -q lib/b.sh
 related
-check "an uncommitted deletion runs every suite" '[ $rc -eq 0 ] && ran a && ran b && [[ "$out" == *"scope full against origin/main (lib/b.sh was deleted), so every suite runs"* ]]'
+check "an uncommitted deletion runs the suites that claimed the file, not every suite" '[ $rc -eq 0 ] && ran a && ran b && ! ran c && [[ "$out" == *"scope some against origin/main: test_a.sh test_b.sh test_lint.sh"* ]]'
 git -C "$R" reset -q --hard HEAD
 
 # DS-818 AC1: as many at once as run.sh's default (here its test-cap of 3), or DESK_TEST_JOBS.
@@ -147,6 +147,29 @@ printf 'x\n' > "$R/.gitignore"
 related
 check "DS-986 AC4 a full scope runs every suite, L3 included" '[ $rc -eq 0 ] && ran e2e && ran b && [ "$(rec left_for_ci)" = 0 ]'
 git -C "$R" clean -q -f .gitignore
+
+# tests.yml's plan on a push, --push <ref>. The branch stands in for a feature base: its change
+# from main is lib/a.sh and lib/b.sh, so a push to it runs test_a.sh, test_b.sh, test_e2e.sh (reaching
+# lib/a.sh) and the always-run suite, never test_c.sh, saying from where.
+push(){ : > "$T/gh_push"; out=$(cd "$R" && GITHUB_OUTPUT="$T/gh_push" node tests/scope_sections.mjs --push "$1" --github-output 2>&1); rc=$?; }
+gh_line(){ sed -n "s/^$1=//p" "$T/gh_push"; }
+push refs/heads/feat/x
+check "DS-1364 AC1 a feature base push runs the suites its change from main reaches, and the always-run ones" \
+  '[ $rc -eq 0 ] && [ "$(gh_line scope)" = some ] && [ "$(gh_line suites)" = "test_a.sh test_b.sh test_e2e.sh test_lint.sh" ]'
+check "DS-1364 AC1 and its plan names the scope as the feature's change from main" \
+  '[[ "$(gh_line reason)" == "feat/x'"'"'s change from main (since merge base "*"): 2 changed file(s) reach 4 of 5 suites" ]]'
+push refs/heads/main
+check "DS-1364 AC2 a push to main runs every suite, as before" '[ $rc -eq 0 ] && [ "$(gh_line scope)" = full ] && [ "$(gh_line reason)" = --full ]'
+printf 'x\n' > "$R/.gitignore"; git -C "$R" add .gitignore; git -C "$R" commit -q -m 'a root file'
+push refs/heads/feat/x
+check "DS-1364 AC3 a feature base whose change from main has a file forcing every suite runs every suite" \
+  '[ $rc -eq 0 ] && [ "$(gh_line scope)" = full ] && [[ "$(gh_line reason)" == "feat/x'"'"'s change from main"*".gitignore"* ]]'
+git -C "$R" reset -q --hard HEAD~1
+git -C "$R" update-ref -d refs/remotes/origin/main
+push refs/heads/feat/x
+check "DS-1364 AC4 a feature base whose merge base with main cannot be read runs every suite, saying why" \
+  '[ $rc -eq 0 ] && [ "$(gh_line scope)" = full ] && [[ "$(gh_line reason)" == "the merge base of feat/x with origin/main cannot be read ("*"), so every suite runs" ]]'
+git -C "$R" update-ref refs/remotes/origin/main main
 
 cp "$R/tests/scope_sections.mjs" "$T/scope_sections.mjs"
 printf 'process.exit(1);\n' > "$R/tests/scope_sections.mjs"

@@ -22,16 +22,14 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { armEnv, parseArgs as benchArgs, printBench, promptFor, runBench, runClaude } from './bench.mjs';
-import { execArgs, KILL_GRACE_MS } from './codex-exec.mjs';
+import { CODEX_MODEL, SANDBOX_CONFIG, codexVerdict, execArgs, KILL_GRACE_MS } from './codex-exec.mjs';
 import { accountFor } from './bench-quota.mjs';
 import { fableEnv, fableRefusal, usingOverage } from './bench-credits.mjs';
-import { rolloutLogs } from './codex-usage.mjs';
+import { codexRanAt, sessionLog } from './codex-usage.mjs';
 
 const HERE = dirname(realpathSync(fileURLToPath(import.meta.url)));
-export const CODEX_MODEL = 'gpt-6.1-sol';
 // Only the checkout is writable: no network, and neither temporary folder codex adds by default.
-export const SANDBOX_CONFIG = Object.freeze(['sandbox_workspace_write.network_access=false',
-  'sandbox_workspace_write.exclude_tmpdir_env_var=true', 'sandbox_workspace_write.exclude_slash_tmp=true', 'approval_policy="never"']);
+export { CODEX_MODEL, SANDBOX_CONFIG, codexVerdict };
 
 // One Codex side: codex in its sandbox in the checkout, workspace-write unless the arm names its own
 // `sandbox` and `config`. -> bench.mjs's runner result.
@@ -53,30 +51,7 @@ export function runCodex(task, arm, wt, _settings, opts, dir, { env = armEnv(), 
     extra: { runner: 'codex', refusals: log ? sandboxRefusals(text) : [], session_log: log } };
 }
 
-// codex-exec's result -> { ok, why }.
-export function codexVerdict({ code, timedOut, message, tail, error }, timeout) {
-  if (error) return { ok: false, why: `could not run codex: ${error}` };
-  if (timedOut) return { ok: false, why: `timed out after ${timeout}s` };
-  if (code !== 0) return { ok: false, why: `codex exited ${code}: ${String(tail ?? '').trim().split('\n').slice(-3).join(' | ') || 'no error text'}` };
-  if (!String(message ?? '').trim()) return { ok: false, why: 'codex wrote no final message' };
-  return { ok: true, why: null };
-}
-
 const events = (text) => String(text).split('\n').flatMap((l) => { try { const e = JSON.parse(l); return e && typeof e === 'object' ? [e] : []; } catch { return []; } });
-const same = (a, b) => { if (a === b) return true; try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
-
-// The rollout under `codexDir`/sessions, written since `since` (ms), whose session_meta cwd is `wt`.
-export function sessionLog(codexDir, wt, since) {
-  const hits = [];
-  // A run's own log is still plain: Codex compresses only older ones.
-  for (const { path: p, st } of rolloutLogs(codexDir) ?? []) {
-    if (p.endsWith('.zst') || st.mtimeMs < since - 1000) continue;
-    let first;
-    try { first = JSON.parse(readFileSync(p, 'utf8').split('\n', 1)[0]); } catch { continue; }
-    if (first?.type === 'session_meta' && typeof first.payload?.cwd === 'string' && same(first.payload.cwd, wt)) hits.push({ p, at: st.mtimeMs });
-  }
-  return hits.sort((a, b) => b.at - a.at)[0]?.p ?? null;
-}
 
 // The session's tokens by kind from its last token_count event's running total, in the shape the
 // Claude runs record: input_tokens includes the cached input, so uncached is the rest.
@@ -87,15 +62,6 @@ export function codexTokens(text) {
   const n = (v) => Number(v) || 0;
   return { uncached: Math.max(0, n(total.input_tokens) - n(total.cached_input_tokens)), cacheWrite: 0, cacheRead: n(total.cached_input_tokens),
     output: n(total.output_tokens), reasoning: n(total.reasoning_output_tokens) };
-}
-
-// The model and effort the session's own log says it ran at (its first turn_context).
-export function codexRanAt(text) {
-  const tc = events(text).find((e) => e.type === 'turn_context')?.payload;
-  const named = (v) => (typeof v === 'string' && v ? v : null);
-  const model = named(tc?.model), effort = named(tc?.effort ?? tc?.reasoning_effort);
-  const missing = [!model && 'model', !effort && 'effort'].filter(Boolean);
-  return { model, effort, why: !tc ? 'the session\'s log has no turn_context event' : missing.length ? `the session's log names no ${missing.join(' or ')}` : null };
 }
 
 const REFUSED = /operation not permitted|read-only file system|permission denied|sandbox(ed)? (denied|error|violation)|writing outside of the project|rejected by (user|the) approval/i;

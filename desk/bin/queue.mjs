@@ -9,10 +9,11 @@
 import { readFileSync, writeFileSync, appendFileSync, mkdirSync, existsSync, copyFileSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { isHeld, STOPPED_PREFIX, stoppedHold, capacityHold, capacityText, bareHold, bareHoldText, heldBehindOf, holdsAmong, dateHeld, badLabelText, spinePark, planPark, childDone, leftPark, LEFT_PREFIX, waitingOnMerge, waitingOnPark, lanePark, designPark, sizePark, triagePark, labelPark, personStepPark, personInputPark, blockerHold, triageGate, needsSession, neverStep, EXIT, crashShowsPerson, readQueue, readTriage, openQuestion, prStatusOf, checksRerun, failedWhy, ownPr, shippedSet, keyPattern, doneOnPr, mergedCurrent, stepLabel, UNTIL_PREFIX, untilHeld, untilWords } from './batch-state.mjs';
+import { isHeld, STOPPED_PREFIX, stoppedHold, capacityHold, capacityText, bareHold, bareHoldText, heldBehindOf, holdsAmong, dateHeld, badLabelText, spinePark, planPark, childDone, leftPark, LEFT_PREFIX, waitingOnMerge, waitingOnPark, lanePark, designPark, sizePark, triagePark, labelPark, personStepPark, personInputPark, blockerHold, triageGate, needsSession, neverStep, passRuns, HOST_ACTION, EXIT, crashShowsPerson, readQueue, readTriage, openQuestion, prStatusOf, checksRerun, failedWhy, ownPr, shippedSet, keyPattern, doneOnPr, mergedCurrent, stepLabel, UNTIL_PREFIX, untilHeld, untilWords } from './batch-state.mjs';
 import { parseUntil, describeUntil, UNTIL_FORMS } from './hold-until.mjs';
 import { saveAnswer, collectAnswers } from './briefing.mjs';
 import { handoffTarget, openPrOf, fetchPrHead, repointToPr, requeueStage, writeHandback, workerHeadRecord } from './handoff.mjs';
+import { answered } from './decider.mjs';
 import { notReached } from './park-words.mjs';
 import { prNames } from './recoveries.mjs';
 import { spineMerger } from './spine-check.mjs';
@@ -85,7 +86,7 @@ const requeueFresh = freshAt >= 0 && process.argv.splice(freshAt, 1).length === 
 
 // A command about one ticket already in a batch acts on the batch holding it (useTicketBatch). add and
 // admit put a ticket in this batch, so they are not looked up.
-const TICKET_CMDS = ['hold', 'release', 'set', 'local', 'park', 'clears-when', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'merged', 'drop', 'drop-worktree', 'get', 'transfer', 'stop', 'finish', 'withdraw'];
+const TICKET_CMDS = ['hold', 'release', 'set', 'local', 'park', 'clears-when', 'gate-yes', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'merged', 'drop', 'drop-worktree', 'get', 'transfer', 'stop', 'finish', 'withdraw'];
 {
   const [, , c, ...a] = process.argv;
   const at = a.indexOf('--claimed-by');
@@ -969,7 +970,7 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
   const { globs: appendOnly } = appendOnlyFrom(() => configValues('append-only-paths'));
   const collides = [];
   for (const [k, other] of Object.entries(q.tickets)) {
-    if (['done', 'failed'].includes(other.state) || personStepPark(other)) continue;
+    if (k === key || ['done', 'failed'].includes(other.state) || personStepPark(other)) continue;
     if (!existsSync(join(state, 'triage', `${k}.json`))) continue;
     const files = readTriage(state, k).files_in_scope ?? [];
     if (sharedFiles(mine, files, appendOnly).length) {
@@ -1015,6 +1016,35 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
   // `runs:` stays last: intake.mjs runsOf reads it from the end of this line.
   const runs = location === 'cloud' ? `; ${runsText(placed)}` : '';
   return `${park && holds.length ? `${park}; then held behind ${holds.join(', ')}` : holds.length ? `held behind ${holds.join(', ')}` : park ?? `triaged${unknowns ? `, ${unknowns} question(s) open` : ''}`}${merges}${expedite}${runs}`;
+}
+
+// What the person set on a `queued` entry that its admit in place keeps: when it was added, its placing,
+// its local pin and its fronting.
+const KEPT_ON_ADMIT = ['added_at', 'placed', 'expedited', 'location', 'pinned', 'fronted', 'front_waits'];
+
+// Admit `key` into `q` from its triage record and save it -> the admit line. `was`, its `queued` entry
+// (added, never admitted), takes the record in place: same slot in the spawn order, same levers pin, the
+// fields KEPT_ON_ADMIT, and, with no holds given, its record's blockers held as intake holds them (holdsFor).
+async function admitRecorded(q, key, { was = null, by = null, holds = [], outside = [], mergeAfter = [], holdSpine = false } = {}) {
+  const r = readTriage(stateDir(), key);
+  const elsewhere = belongsElsewhere(key, r, QUEUE);
+  if (elsewhere) throw new Error(elsewhere.why);
+  let asked = holds.length + outside.length + mergeAfter.length;
+  if (was && !asked && r.blockers?.length) {
+    // Loaded here alone: intake.mjs pulls in modules no other queue.mjs command needs.
+    const { holdsFor } = await import('./intake.mjs');
+    const h = holdsFor(r, q.tickets, baseOf(q));
+    const behind = heldBehindOf(q, key, { merges: true });
+    const against = [...h.failed.map((b) => `blocked by ${b}, which failed in the batch: requeue or drop it`), ...h.ask,
+      ...h.held.filter((b) => behind.has(b)).map((b) => `blocked by ${b}, which waits behind it to start or to merge: settle the link, then admit it`)];
+    if (against.length) throw new Error(`${key} not admitted: ${against.join('; ')}`);
+    holds.push(...h.held); outside.push(...h.outside); mergeAfter.push(...h.merge);
+    asked = 1;
+  }
+  const said = admitInto(q, key, r, { state: stateDir(), by, holds, outside, mergeAfter, holdSpine, pin: was ? was.levers ?? null : undefined });
+  if (was) Object.assign(q.tickets[key], Object.fromEntries(KEPT_ON_ADMIT.filter((f) => was[f] != null).map((f) => [f, was[f]])));
+  save(q);
+  return `admitted ${key}${by ? ` by ${by}` : ''}${was ? ' in place of its queued entry' : ''}: ${said}${r.blockers?.length && !asked ? ` — its own Jira blockers (${r.blockers.map((b) => b.key).join(', ')}) are not applied: hold it with queue.mjs hold if they are in this batch` : ''}`;
 }
 
 // The holds each lane, size or design park in `q` with no held_by should carry beside its park: its
@@ -1239,7 +1269,7 @@ function transfer(q, key, to, { sibling = false, handOver = false } = {}) {
 
 const [, , cmd, ...args] = process.argv;
 
-const WRITES = ['init', 'add', 'adopt', 'takeover', 'admit', 'hold', 'set', 'local', 'set-batch', 'tap-merge', 'approve-batch', 'park', 'clears-when', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'order', 'drop', 'merged', 'transfer', 'finish', 'withdraw'];
+const WRITES = ['init', 'add', 'adopt', 'takeover', 'admit', 'hold', 'set', 'local', 'set-batch', 'tap-merge', 'approve-batch', 'park', 'clears-when', 'gate-yes', 'requeue', 'handback', 'step-done', 'follow-ran', 'approve', 'reject', 'front', 'move', 'order', 'drop', 'merged', 'transfer', 'finish', 'withdraw'];
 
 try {
 if (!Object.hasOwn(QUEUE_COMMANDS, cmd ?? '')) throw new Error(unknownQueueCommand(cmd));
@@ -1365,7 +1395,10 @@ switch (cmd) {
       added_at: new Date().toISOString(),
     };
     save(q);
-    console.log(`added ${key}`);
+    // A ticket triage has a record for is still only queued: admit applies the record in place, and a
+    // pass does once it has waited a pass interval.
+    const recorded = existsSync(join(stateDir(), 'triage', `${key}.json`));
+    console.log(`added ${key}${recorded ? `, queued: its triage record is not applied until queue.mjs admit ${key}, which a pass runs once it has waited a pass interval` : ''}`);
     break;
   }
 
@@ -1541,7 +1574,7 @@ switch (cmd) {
     // as any other ticket, and the merge driver holds its PR until pass.mjs reads each step Done.
     const [key] = args;
     const by = args.includes('--by') ? args[args.indexOf('--by') + 1] : null;
-    if (!key || !SAFE_ID.test(key) || key.includes('..') || (args.includes('--by') && !SAFE_ID.test(by ?? ''))) throw new Error('usage: queue.mjs admit <TICKET> [--by <who>] [--hold <BLOCKER>[,<BLOCKER>...]] [--hold-outside <BLOCKER>[,<BLOCKER>...]] [--hold-merge <STEP>[,<STEP>...]] [--hold-spine]   (after triage.sh <TICKET>)');
+    if (!key || !SAFE_ID.test(key) || key.includes('..') || (args.includes('--by') && !SAFE_ID.test(by ?? ''))) throw new Error('usage: queue.mjs admit <TICKET> [--by <who>] [--hold <BLOCKER>[,<BLOCKER>...]] [--hold-outside <BLOCKER>[,<BLOCKER>...]] [--hold-merge <STEP>[,<STEP>...]] [--hold-spine] [--queued]   (after triage.sh <TICKET>)');
     const listArg = (flag) => (args.includes(flag) ? String(args[args.indexOf(flag) + 1] ?? '').split(/[,|]/).filter(Boolean) : []);
     const holds = listArg('--hold');
     if (args.includes('--hold') && !holds.length) throw new Error('admit --hold wants the blockers, comma-separated');
@@ -1560,16 +1593,13 @@ switch (cmd) {
       // One parked on a Person-input label makes what the build reads: it holds the build instead.
       if (q.tickets[p] && (!personStepPark(q.tickets[p]) || personInputPark(q.tickets[p]))) throw new Error(`${p} is in this batch: hold ${key} behind it with --hold`);
     }
-    if (Object.hasOwn(q.tickets, key)) throw new Error(`${key} is already in the queue (${q.tickets[key].state})`);
+    const was = Object.hasOwn(q.tickets, key) ? q.tickets[key] : null;
+    if (was && was.state !== 'queued') throw new Error(`${key} is already in the queue (${was.state})`);
+    // --queued: only an entry still queued, read under the lock, so one dropped since the caller read it stays dropped.
+    if (!was && args.includes('--queued')) throw new Error(`${key} is no longer queued: nothing admitted`);
     const recPath = join(stateDir(), 'triage', `${key}.json`);
     if (!existsSync(recPath)) throw new Error(`no triage record for ${key}: run triage.sh ${key} first`);
-    const r = readTriage(stateDir(), key);
-    const elsewhere = belongsElsewhere(key, r, QUEUE);
-    if (elsewhere) throw new Error(elsewhere.why);
-    const asked = holds.length + outside.length + mergeAfter.length;
-    const said = admitInto(q, key, r, { state: stateDir(), by, holds, outside, mergeAfter, holdSpine: args.includes('--hold-spine') });
-    save(q);
-    console.log(`admitted ${key}${by ? ` by ${by}` : ''}: ${said}${r.blockers?.length && !asked ? ` — its own Jira blockers (${r.blockers.map((b) => b.key).join(', ')}) are not applied: hold it with queue.mjs hold if they are in this batch` : ''}`);
+    console.log(await admitRecorded(q, key, { was, by, holds, outside, mergeAfter, holdSpine: args.includes('--hold-spine') }));
     break;
   }
 
@@ -1721,6 +1751,32 @@ switch (cmd) {
     t.updated_at = new Date().toISOString();
     save(q);
     console.log(`${key}: its park clears when ${describeCond(w.cond)}${personClears(w.cond, t.park?.question) ? ', which the person makes, so the park is still put to them' : ''}`);
+    break;
+  }
+
+  // The person said yes to the live read or host action a park the ask gate asked on waits for: its
+  // gate is released, so the pass's own loop runs that step with its usual checks (batch-state.mjs
+  // waitingOnRead) and requeues the ticket with its output. A requeue would only park on the same step
+  // again, asked again. Only for that park, and only once the person has answered since it parked; a
+  // no is `clears-when <TICKET> none`, which leaves the park theirs.
+  case 'gate-yes': {
+    const [key] = args;
+    if (!key) throw new Error('usage: queue.mjs gate-yes <TICKET>');
+    const t = ticket(q, key);
+    if (t.state !== 'parked' || isHeld(t)) throw new Error(`${key} is not parked for its own reason (state ${t.state}), so it has no gate to release`);
+    refuseLeft(t, key, 'given a gate release');
+    if (t.park?.claim?.session) throw new Error(`${key}'s park is claimed by session ${t.park.claim.session}: its session settles it`);
+    const kind = t.park?.clears_when?.kind;
+    if (!t.park?.gate?.asked) throw new Error(`${key}'s park is not one the ask gate asks on, so there is no gate to release`);
+    if (!passRuns(kind)) throw new Error(`${key}'s park waits on ${kind ?? 'no recorded condition'}, not a live read or host action a pass runs: act on the answer as for any other park`);
+    const since = t.park.since;
+    // decider.mjs answered(): the same test presort makes before it hands this park to a session.
+    if (!since || !answered(stateDir(), { ticket: key, at: since })) throw new Error(`${key} has no answer from the person since its park${since ? ` (${since})` : ''}, so its gate stays asked`);
+    const now = new Date().toISOString();
+    t.park.gate = { ...t.park.gate, asked: false, yes_at: now };
+    t.updated_at = now;
+    save(q);
+    console.log(`${key}: the person's yes releases its ask gate, so the next pass runs the ${kind === HOST_ACTION ? 'host action' : 'live read'} its park waits on and requeues it with the output`);
     break;
   }
 

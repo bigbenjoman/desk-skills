@@ -50,7 +50,7 @@ t('a repo never clashes with itself', portClashes({ slug: 'acme__shop', port: 34
 t('clear block: no clash', portClashes({ slug: 'me', port: 3600, last: 3603 }, claims).length, 0);
 
 // ---- the CLI: REPO lines, CLASH for this repo, PROPOSE skipping every block
-const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-env.mjs');
+const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-env-cli.mjs');
 const ports = (ownerRepo, ...args) => execFileSync('node', [BIN, 'ports', ...args], {
   encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
   env: { ...process.env, HOME: T, DESK_CONFIG_ROOT: ROOT, DESK_REPO_OVERRIDE: ownerRepo, DESK_MACHINE: join(T, 'none.md'), DESK_CONFIG: '' },

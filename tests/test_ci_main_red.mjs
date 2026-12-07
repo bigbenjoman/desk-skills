@@ -123,6 +123,17 @@ t('DS-1308 AC3 at most 4 slots a day, every day', slots.length >= 1 && slots.len
 t('DS-1308 AC3 about 6 h apart', gaps.every((g) => g >= 5 && g <= 7), true);
 t('DS-1308 AC1 the lane runs on its schedule and a dispatch, never a push', `${WF.on.value || '(block)'} ${Object.keys(triggers).join()}`, '(block) schedule,workflow_dispatch');
 
+// The alarm starts only for main's runs, so another branch's run never replaces main's waiting one in
+// its concurrency group; the job's condition still keeps only main's own runs.
+{
+  const red = parseWorkflow(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows', 'ci-main-red.yml'), 'utf8'));
+  const on = mapping(red.on.block), run = mapping(on.workflow_run?.block ?? []);
+  t('DS-1361 AC1 a completed run starts the alarm only on main', `${run.workflows?.value} ${run.types?.value} ${run.branches?.value}`, '[tests, macOS] [completed] [main]');
+  t('DS-1361 AC4 the daily schedule still runs it', `${Object.keys(on).join()} ${(on.schedule?.block ?? []).map(keyOf).map((kv) => kv && unquote(kv.value)).join()}`, "workflow_run,schedule 47 6 * * *");
+  const cond = red.jobs.find((j) => j.id === 'track')?.keys.if?.block.map((l) => l.text).join(' ') ?? '';
+  t('DS-1361 AC2 AC3 the job still keeps only main\'s own push, schedule and dispatch runs', ['github.event_name == \'schedule\'', 'head_branch == \'main\'', 'head_repository.full_name == github.repository', 'event == \'push\'', 'event == \'schedule\'', 'event == \'workflow_dispatch\''].every((s) => cond.includes(s)), true);
+}
+
 // The slow and flaky suites in the shard result files.
 const shards = ['rc=0\nfailed=\nflaked=test_b.sh\nslow=test_a.mjs=41.250/30\n', 'rc=0\nfailed=\nflaked=test_b.sh test_c.mjs\nslow=\n', 'rc=0\nfailed=\nflaked=\n'];
 t('DS-927 AC8 AC9 each slow and flaked suite once, across shards', JSON.stringify(shardFindings(shards)), JSON.stringify({ slow: ['test_a.mjs=41.250/30'], flaked: ['test_b.sh', 'test_c.mjs'] }));
@@ -237,6 +248,17 @@ exit 0
   t('DS-1340 AC3 alarm: a new issue for a replaced run names it, not the daily check', /^issue create --label ci-main-red --title [^\n]* --body \*\*macOS\*\* finished \*\*cancelled\*\* before any shard started on main at 1111111: u11$/m.test(named.gh.join('\n')), true);
   put('issues.json', [{ number: 9 }]);
   t('DS-1340 AC3 alarm: and an open issue gets no comment for it', cli(['alarm'], replaced).gh.some((l) => l.startsWith('issue comment')), false);
+
+  // DS-1359: pushes to main share one tests group too, so a waiting tests run can be replaced.
+  const testsCut = (id) => ({ RUN_ID: id, RUN_NAME: 'tests', RUN_EVENT: 'push', RUN_URL: `u${id}`, RUN_SHA: '3333333', RUN_CONCLUSION: 'cancelled', RUN_CREATED: live(0) });
+  put('jobs-30.json', { jobs: [] });
+  put('jobs-31.json', { jobs: [{ name: 'plan', conclusion: 'success', steps: [{ name: 'Set up job' }] }, { name: 'shard 1/6', conclusion: 'cancelled', steps: [{ name: 'Set up job' }] }] });
+  const redCut = cli(['alarm'], testsCut('30'));
+  t('DS-1359 alarm: a replaced tests run adds no comment to the open issue', [redCut.gh.some((l) => l.startsWith('issue comment')), redCut.gh.includes('issue edit 9 --add-assignee owner1')].join(), 'false,true');
+  t('DS-1359 alarm: a tests run cancelled after its jobs started still comments', cli(['alarm'], testsCut('31')).gh.some((l) => l.startsWith('issue comment 9 --body **tests** finished **cancelled** on main')), true);
+  put('runs-nightly-macos.yml.json', [{ databaseId: 10, conclusion: 'success', event: 'push', url: 'u10', headSha: '0000000', createdAt: live(3) }]);
+  const greenCut = cli(['alarm'], testsCut('30'));
+  t('DS-1359 alarm: the issue closes without naming a replaced tests run as passing', [greenCut.gh.includes('issue close 9'), greenCut.gh.some((l) => /^issue comment 9 --body Green again: the latest/.test(l))].join(), 'true,true');
   put('issues.json', []);
 
   // 60 runs replaced before any shard started fill the first page and more; the green run is 61st.

@@ -12,7 +12,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loginFile, repoSubscriptions, subscriptionsPath } from './desk-env.mjs';
 import { liveEndpointDirs } from './endpoint-runs.mjs';
-import { CHECK_TIMEOUT_MS, defaultLogin, isDir, login, loginEnv, readSubscriptions, repoSubscription, toolLogins } from './logins.mjs';
+import { CHECK_TIMEOUT_MS, claudeDefaultSubscription, defaultLogin, isDir, login, loginEnv, readSubscriptions, repoSubscription, toolLogins } from './logins.mjs';
 import { WORKER_LOG } from './worker-cost.mjs';
 
 // A login for a folder no subscriptions row names.
@@ -53,10 +53,12 @@ export const probeLogins = () => claudeLogins().filter(inUse);
 
 // The folders of the logins work runs on: the Claude default, and the login each subscription `of`
 // picks from the subscriptions file resolves to (repoSubscription's results), by default every
-// configured repo's from its own row. A subscription no repo runs on is not among them.   -> Set of dirs
+// configured repo's from its own row. A subscription no repo runs on is not among them. The Claude
+// default stays one while an OpenCode Go subscription is the coding default: a Go repo's calls run on it.
+//   -> Set of dirs
 export function workLoginDirs(of = (subs) => repoSubscriptions({ repoSubscription }, subs)) {
   const subs = readSubscriptions(subscriptionsPath());
-  return new Set([repoSubscription(subs, { value: 'default' }), ...of(subs)].map((r) => r.login?.dir).filter(Boolean));
+  return new Set([claudeDefaultSubscription(subs), ...of(subs)].map((r) => r.login?.dir).filter(Boolean));
 }
 
 // The login a config folder is, or a login for that folder when no reader knows it. Null or empty is

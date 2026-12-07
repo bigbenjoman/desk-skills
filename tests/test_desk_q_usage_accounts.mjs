@@ -3,7 +3,7 @@
 // desk-q's view 6 against a subscriptions file whose Claude rows carry an Account, each Claude folder's
 // .claude.json and probe log, and each Codex login's auth.json, on a fixed clock, under a throwaway HOME,
 // DESK_HOME, DESK_CONFIG_ROOT, DESK_LOCK_DIR and DESK_USAGE_DIR, with fake claude and codex binaries the
-// account check calls. Drawn at 108 columns under NO_COLOR. One check or more per acceptance criterion of
+// account check calls. Drawn at 126 columns (the subscriptions' table in full) under NO_COLOR. One check or more per acceptance criterion of
 // DS-533 (one row per account, the wrong-account, not signed in and not set up rows, desk-q's own migrate
 // and pin) and DS-532 (the Codex row named by its id_token's email and plan).
 import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
@@ -98,12 +98,12 @@ const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 const DOWN = '\x1b[B';
 
-// desk-q open at 108 columns under NO_COLOR, its account check and rule keys running desk-env for real.
+// desk-q open at 126 columns under NO_COLOR, its account check and rule keys running desk-env for real.
 function open(start = { kind: 'overview', all: false }) {
   process.env.NO_COLOR = '1';
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode() {} });
-  const output = { buf: '', columns: 108, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
+  const output = { buf: '', columns: 126, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
   const copied = [];
   const ui = Q.interactive({ input, output, start, exit() {}, refreshMs: 600000, clock: () => FIXED, probeMs: 600000, probeWith: async () => ({ ran: true }), copier: (s) => copied.push(s) });
   const frame = () => output.buf.split('\x1b[H').at(-1).split('\r\n').map((l) => plain(l.replace(/\x1b\[J$/, '').replace(/\x1b\[K$/, '')));
@@ -112,22 +112,24 @@ function open(start = { kind: 'overview', all: false }) {
   const until = async (pred) => { for (let i = 0; i < 500 && !pred(frame()); i++) await sleep(20); return frame(); };
   return { ui, frame, press, until, copied, done() { ui.finish(0); delete process.env.NO_COLOR; } };
 }
-// A table row: its name cell is padded, so the name is followed by two spaces, unlike a footer line.
-const rowOf = (f, name) => f.find((l) => l.slice(2).startsWith(`${name}  `)) ?? null;
-// The rows of the CLAUDE table, from its heading to the blank line after it.
-const claudeRows = (f) => { const i = f.findIndex((l) => l.startsWith('  SUBSCRIPTION ')); return i < 0 ? [] : f.slice(i + 1, f.indexOf('', i)); };
+// A table row: its name, 5 columns in after its number, is padded, so followed by two spaces, unlike a footer line.
+const rowOf = (f, name) => f.find((l) => /^. [ \d]{3}/.test(l) && l.slice(5).startsWith(`${name}  `)) ?? null;
+// The names of the Claude accounts in the subscriptions' table, from its heading to the blank line after it.
+const claudeRows = (f) => { const i = f.findIndex((l) => l.startsWith('  #  SUBSCRIPTION ')); return i < 0 ? [] : f.slice(i + 1, f.indexOf('', i)).filter((l) => /^\S+@example\.test$/.test(l.slice(5, 30).trim())); };
 const prose = (f) => f.join(' ').replace(/\s+/g, ' ');
-// A row as the canvas lays it out: a 2-column lead, then NAME 25, PLAN 9, USE 14, 5H 21, the long
-// window's label 4 ("7d" where its cell draws a bar, DS-1227), Limit 25 and WORKERS 7 on the right.
-// `windows` given alone is one cell across 5H, the label and Limit.
+// A subscription row as DS-1280 lays it out: a 2-column lead, then # 3, SUBSCRIPTION 25, PLAN 14, MODEL
+// 15, CODING 10, REVIEWS 10, 5 HOUR 12, 7 DAY 15, MONTH 12 and WORKERS 7. `d7` null makes `h5` one cell
+// across the windows and WORKERS (a row desk won't use).
 const cellPad = (s, n) => s + ' '.repeat(Math.max(0, n - s.length));
-const limit = (d7) => cellPad(/^[█·]/.test(d7) ? '7d' : '', 4) + cellPad(d7, 25);
-const row = (sel, name, plan, rule, h5, d7, w) => `${sel ? '›' : ' '} ${cellPad(name, 25)}${cellPad(plan, 9)}${cellPad(rule, 14)}${d7 == null ? cellPad(h5, 50) : cellPad(h5, 21) + limit(d7)}${w.padStart(7)}`;
+const row = (sel, n, name, plan, coding, reviews, h5, d7 = null, mo = 'n/a', w = '') => `${sel ? '›' : ' '} ${cellPad(n, 3)}${cellPad(name, 25)}${cellPad(plan, 14)}${cellPad('n/a', 15)}`
+  + `${cellPad(coding, 10)}${cellPad(reviews, 10)}${d7 == null ? cellPad(h5, 46) : cellPad(h5, 12) + cellPad(d7, 15) + cellPad(mo, 12) + cellPad(w, 7)}`;
+// A row from its name to its REVIEWS, less its number.
+const head = (l) => l?.slice(5, 79) ?? null;
 // The footer line, which can wrap onto the next.
 const footer = (f, start) => { const i = f.findIndex((l) => l.startsWith(start)); return i < 0 ? null : f[i].length >= 100 ? `${f[i]} ${f[i + 1]}` : f[i]; };
 const checked = (f) => !f.includes('Saving…');
 const subsText = () => readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
-const deskEnv = (...args) => spawnSync(process.execPath, [join(BIN, 'desk-env.mjs'), 'logins', ...args], { encoding: 'utf8', env: process.env });
+const deskEnv = (...args) => spawnSync(process.execPath, [join(BIN, 'desk-env-cli.mjs'), 'logins', ...args], { encoding: 'utf8', env: process.env });
 
 repo();
 
@@ -164,10 +166,10 @@ const S = open();
 await sleep(20);
 await S.press('6');
 f = await S.until((x) => !!rowOf(x, 'spare@example.test') && x.some((l) => l.includes('signs in for desk through')));
-t('DS-533 AC1 the Claude table has exactly the three accounts', claudeRows(f).map((l) => l.slice(2, 27).trim()).join(', '),
+t('DS-533 AC1 the table has exactly the three accounts', claudeRows(f).map((l) => l.slice(5, 30).trim()).join(', '),
   'me@example.test, work@example.test, spare@example.test');
-t('DS-533 AC1 the default reads ◉ default under its pinned email', rowOf(f, 'me@example.test'),
-  row(1, 'me@example.test', 'Ultra', '◉ default', '███······· 31% 14:05', '██████···· 61% Tue 06:00', '0'));
+t('DS-533 AC1 DS-1280 AC3 the coding default reads ◉ all under its pinned email', rowOf(f, 'me@example.test'),
+  row(1, '1', 'me@example.test', 'Claude Ultra', '◉ all', '○', '31% 14:05', '61% Tue 06:00'));
 t('DS-533 AC12 the footer says desk\'s sign-ins are its own', f.some((l) => l.trim() === 'Desk keeps its own sign-ins, so switching account in your own Claude Code changes nothing here.'), true);
 t('DS-533 AC13 and names the selected account\'s folder', f.some((l) => l.trim() === 'me@example.test signs in for desk through ~/.claude-logins/home.'), true);
 t('DS-533 AC18 ~/.claude\'s account is pinned, so nothing offers to add it', f.some((l) => l.includes('Press a to add it.')), false);
@@ -178,7 +180,7 @@ S.done();
 // none is pinned to: each row says why desk won't use it, and its note how to fix it
 const headline = (fr) => fr.slice(3, fr.indexOf('', 3)).join(' ');
 const ACCOUNTS = 'me@example.test, work@example.test, spare@example.test';
-const names = (fr) => claudeRows(fr).map((l) => l.slice(2, 27).trim()).join(', ');
+const names = (fr) => claudeRows(fr).map((l) => l.slice(5, 30).trim()).join(', ');
 account(join(SPARE, '.claude.json'), 'work@example.test', 'Max 5x');
 writeFileSync(join(WORK, '.signed-out'), '');
 account(join(H, '.claude.json'), 'own@example.test', 'Pro');
@@ -188,10 +190,10 @@ await D.press('6');
 f = await D.until((x) => x.some((l) => l.includes('◆ wrong account')));
 t('DS-533 AC2 ~/.claude on another account: the same three rows, none for ~/.claude', names(f), ACCOUNTS);
 t('DS-533 AC3 the wrong-account row keeps its pinned email, PLAN —, one cell naming the account it is on', rowOf(f, 'spare@example.test'),
-  row(0, 'spare@example.test', '—', '○ unused', '◆ on work@example.test: desk won\'t use it', null, '0'));
+  row(0, '3', 'spare@example.test', '—', '○', '○', '◆ on work@example.test: desk won\'t use it'));
 t('DS-533 AC4 its note says what happened and how to switch it back', prose(f).includes('◆ wrong account Desk\'s sign-in for spare@example.test is now on work@example.test, so desk counts that account once and has stopped using this one. To switch it back, run CLAUDE_CONFIG_DIR=~/.claude-logins/spare claude in another terminal, then type /login and sign in to spare@example.test. Press y to copy the command.'), true);
-t('DS-533 AC6 the signed-out row: PLAN —, one cell saying it is not signed in, 0 workers', rowOf(f, 'work@example.test'),
-  row(0, 'work@example.test', '—', '○ unused', '◆ not signed in: desk won\'t use it', null, '0'));
+t('DS-533 AC6 DS-1280 AC8 the signed-out row: PLAN —, one cell saying it is signed out', rowOf(f, 'work@example.test'),
+  row(0, '2', 'work@example.test', '—', '○', '○', '◆ signed out: desk won\'t use it'));
 t('DS-533 AC7 its note gives the sign-in command', prose(f).includes('◆ sign in work@example.test isn\'t signed in for desk yet. In another terminal, run CLAUDE_CONFIG_DIR=~/.claude-logins/work claude, then type /login and sign in to work@example.test. Press y to copy the command.'), true);
 t('DS-533 AC5 AC9 with both, the line under the tabs is the wrong-account one', headline(f),
   'spare@example.test\'s sign-in was switched to another account, so desk has stopped using it.');
@@ -226,10 +228,11 @@ const U = open();
 await sleep(20);
 await U.press('6');
 f = await U.until((x) => (rowOf(x, 'login-5') ?? '').includes('◆ not set up'));
-t('DS-533 AC14 its row is labelled by its folder, one cell saying it is not set up', rowOf(f, 'login-5'), row(0, 'login-5', '—', '○ unused', '◆ not set up: desk won\'t use it', null, '0'));
+t('DS-533 AC14 its row is labelled by its folder, unnumbered, one cell saying it is not set up', rowOf(f, 'login-5'), row(0, '', 'login-5', '—', '○', '○', '◆ not set up: desk won\'t use it'));
 t('DS-533 AC14 its note says how to add it or remove it', prose(f).includes('◆ not set up login-5 isn\'t one of desk\'s accounts. To add it, run CLAUDE_CONFIG_DIR=~/.claude-logins/login-5 claude in another terminal, type /login, and sign in to an account desk doesn\'t have. Press y to copy the command, or x to remove it.'), true);
-for (let i = 0; i < 3; i++) await U.press(DOWN);
-t('DS-533 AC16 it is selected', U.frame().find((l) => l.startsWith('›'))?.slice(2, 9), 'login-5');
+// The file does not list it, so it comes last, after the Codex logins.
+for (let i = 0; i < 8 && U.frame().find((l) => l.startsWith('›'))?.slice(5, 12) !== 'login-5'; i++) await U.press(DOWN);
+t('DS-533 AC16 it is selected', U.frame().find((l) => l.startsWith('›'))?.slice(5, 12), 'login-5');
 await U.press('y');
 t('DS-533 AC16 y copies its sign-in command', U.copied.join('\n'), 'CLAUDE_CONFIG_DIR=~/.claude-logins/login-5 claude');
 U.done();
@@ -245,13 +248,13 @@ U2.done();
 rmSync(L5, { recursive: true, force: true });
 subscriptions(ROWS3);
 
-// A pinned account whose folder is gone keeps its row, as not signed in, so its sign-in command is offered.
+// A pinned account whose folder is gone keeps its row, as signed out, so its sign-in command is offered.
 subscriptions([...ROWS3, ['claude', 'gone', '~/.claude-logins/gone', 'gone@example.test', 'unused']]);
 const G = open();
 await sleep(20);
 await G.press('6');
-const gf = await G.until((x) => rowOf(x, 'gone@example.test')?.includes('not signed in') ?? false);
-t('a pinned account whose folder is gone keeps its row, not signed in', rowOf(gf, 'gone@example.test')?.includes('◆ not signed in: desk won\'t use it') ?? false, true);
+const gf = await G.until((x) => rowOf(x, 'gone@example.test')?.includes('signed out') ?? false);
+t('a pinned account whose folder is gone keeps its row, signed out', rowOf(gf, 'gone@example.test')?.includes('◆ signed out: desk won\'t use it') ?? false, true);
 t('and its note gives the command that signs it in', prose(gf).includes('CLAUDE_CONFIG_DIR=~/.claude-logins/gone claude'), true);
 G.done();
 subscriptions(ROWS3);
@@ -286,40 +289,42 @@ const codexRow = async (name) => {
   const V = open();
   await sleep(20);
   await V.press('6');
-  const fr = await V.until((x) => x.some((l) => l.includes('CODEX')));
+  const fr = await V.until((x) => x.some((l) => l.startsWith('  Read at') || l.startsWith('  No login')));
   V.done();
-  return { row: rowOf(fr, name), frame: fr.join('\n') };
+  return { row: head(rowOf(fr, name)), frame: fr.join('\n') };
 };
-const LEAD = (name, plan) => row(0, name, plan, '◉ default', '', '', '').slice(0, 50);
+// The reviews default's row as far as its REVIEWS: its PLAN the plan alone, Codex, never its tier (DS-1280 AC2).
+const LEAD = (name) => head(row(0, '', name, 'Codex', '○', '◉ all', ''));
 codexReading(join(H, '.codex'), null, [27, at(26, 9, 0)], 'self_serve');
 
 auth(join(H, '.codex'), signedIn(idToken(claim('me@x.io', 'pro'))));
 let v = await codexRow('me@x.io');
-t('DS-532 AC1 the Codex row is labelled by its id_token\'s email and its PLAN is the plan type title-cased', v.row?.slice(0, 50), LEAD('me@x.io', 'Pro'));
+t('DS-532 AC1 DS-1280 AC2 the Codex row is labelled by its id_token\'s email, its PLAN Codex', v.row, LEAD('me@x.io'));
+t('DS-1280 AC2 its tier, Pro, is not shown', v.frame.includes('Codex Pro'), false);
 t('DS-532 AC6 the session log\'s self_serve is not shown as the PLAN', v.frame.includes('self_serve'), false);
 t('DS-532 AC9 neither the access nor the refresh token\'s text is in the frame', v.frame.includes(ACCESS) || v.frame.includes(REFRESH), false);
 
 auth(join(H, '.codex'), signedIn(idToken(claim('me@x.io', null))));
-t('DS-532 AC2 an id_token with no plan type: PLAN —', (await codexRow('me@x.io')).row?.slice(0, 50), LEAD('me@x.io', '—'));
+t('DS-532 AC2 an id_token with no plan type: PLAN Codex', (await codexRow('me@x.io')).row, LEAD('me@x.io'));
 
 auth(join(H, '.codex'), null);
 v = await codexRow('codexmain');
-t('DS-532 AC3 no auth.json: labelled by its name, PLAN —', v.row?.slice(0, 50), LEAD('codexmain', '—'));
+t('DS-532 AC3 no auth.json: labelled by its name, PLAN Codex', v.row, LEAD('codexmain'));
 t('DS-532 AC3 AC6 and self_serve is not shown in its place', v.frame.includes('self_serve'), false);
 t('DS-532 AC3 and no error is shown', /auth\.json|error|could not/i.test(v.frame), false);
 writeFileSync(join(H, '.codex', 'desk-label'), 'Main Codex\n');
-t('DS-532 AC3 no auth.json: labelled by its desk label where it has one', (await codexRow('Main Codex'))?.row?.slice(0, 50), LEAD('Main Codex', '—'));
+t('DS-532 AC3 no auth.json: labelled by its desk label where it has one', (await codexRow('Main Codex'))?.row, LEAD('Main Codex'));
 rmSync(join(H, '.codex', 'desk-label'));
 
 auth(join(H, '.codex'), { OPENAI_API_KEY: ['sk', 'fixture0key0never0shown'].join('-'), tokens: null });
 v = await codexRow('codexmain');
-t('DS-532 AC4 an auth.json holding only an API key falls back as with none', v.row?.slice(0, 50), LEAD('codexmain', '—'));
+t('DS-532 AC4 an auth.json holding only an API key falls back as with none', v.row, LEAD('codexmain'));
 t('DS-532 AC4 and the key is not in the frame', v.frame.includes('fixture0key0never0shown'), false);
 
 auth(join(H, '.codex'), signedIn(`e30.${Buffer.from(JSON.stringify(claim('me@x.io', 'pro'))).toString('base64url')}`));
-t('DS-532 AC5 an id_token of two parts falls back', (await codexRow('codexmain')).row?.slice(0, 50), LEAD('codexmain', '—'));
+t('DS-532 AC5 an id_token of two parts falls back', (await codexRow('codexmain')).row, LEAD('codexmain'));
 auth(join(H, '.codex'), signedIn('e30.!!not-json!!.sig'));
-t('DS-532 AC5 an id_token whose middle part does not decode falls back', (await codexRow('codexmain')).row?.slice(0, 50), LEAD('codexmain', '—'));
+t('DS-532 AC5 an id_token whose middle part does not decode falls back', (await codexRow('codexmain')).row, LEAD('codexmain'));
 auth(join(H, '.codex'), null);
 
 // AC7: a Codex login whose CODEX_HOME is ~/.codex-work.
@@ -329,7 +334,7 @@ codexReading(CW, null, [9, at(30, 18, 0)], 'self_serve');
 auth(CW, signedIn(idToken(claim('work@x.io', 'plus'))));
 subscriptions([PERSONAL, ['codex', 'codexmain', '~/.codex', 'off'], ['codex', 'cw', '~/.codex-work', 'default']]);
 v = await codexRow('work@x.io');
-t('DS-532 AC7 a Codex login whose folder is ~/.codex-work is labelled by its own id_token\'s email', v.row?.slice(0, 50), row(0, 'work@x.io', 'Plus', '◉ default', '', '', '').slice(0, 50));
+t('DS-532 AC7 a Codex login whose folder is ~/.codex-work is labelled by its own id_token\'s email', v.row, LEAD('work@x.io'));
 
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} FAILED` : 'all desk-q Usage accounts checks passed');

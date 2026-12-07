@@ -451,6 +451,95 @@ writeQ('X-12', { epic: 'X-12', base: 'feat/x-12', promotion: { pr: 9 }, tickets:
 t('DS-785 once a pass has read them, it archives', res(archive('X-12', { 9: 'MERGED', 13: 'MERGED' })).archived, true);
 rmSync(dirname(namedQ('X-12')), { recursive: true, force: true });
 
+// DS-1395: a PR the queue records as merged or closed is never read again, and a batch whose promotion
+// is recorded merged archives on the tick. `counted` injects GitHub reads that count each PR asked.
+{
+  const counted = (name, states) => res(run(`const s = ${JSON.stringify(states)}; const asked = [];
+    const b = B.listBatches().find((x) => x.name === '${name}');
+    const a = A.archiveCheck(b, { state: (n) => { asked.push(String(n)); return s[n] ?? 'OPEN'; }, mergedAt: (n) => { asked.push(\`at \${n}\`); return s[n] === 'MERGED' ? '${MERGED_AT}' : null; } });
+    console.log(JSON.stringify({ ...a, asked }))`));
+  const before = '2026-10-30T11:00:00Z';
+  mkdirSync(namedS('R-1'), { recursive: true });
+  // AC1 + AC2: the last promotion and every ticket PR recorded merged or closed: no read, archived.
+  writeQ('R-1', { epic: 'R-1', base: 'feat/r-1', promotion: { pr: 9, merged: [{ pr: 9, slice: 1, merged_at: MERGED_AT }] }, tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, merged_at: before },
+    'R-3': { key: 'R-3', state: 'done', result: { pr: 21 }, merged_at: before, pr_status: { pr: 21, state: 'MERGED', merged_at: before } },
+    'R-4': { key: 'R-4', state: 'done', result: { pr: 22 }, pr_status: { pr: 22, state: 'CLOSED' } },
+    'R-5': { key: 'R-5', state: 'done', result: { summary: 'nothing to change' } },
+  } });
+  a = counted('R-1', {});
+  t('DS-1395 AC1 PRs the queue records merged or closed are not read', (a.asked ?? ['unread']).join(' '), '');
+  t('DS-1395 AC2 a last promotion recorded merged, every ticket finished: archived on the tick', a.archived === true && existsSync(doneQ('R-1')), true);
+  rmSync(dirname(doneQ('R-1')), { recursive: true, force: true });
+  rmSync(doneS('R-1'), { recursive: true, force: true });
+  // AC2: an epic batch's epic PR recorded merged (promotion.merged_at), with a ticket closed unmerged.
+  mkdirSync(namedS('R-1'), { recursive: true });
+  writeQ('R-1', { epic: 'R-1', base: 'feat/r-1', promotion: { pr: 9, merged_at: MERGED_AT }, tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, merged_at: before },
+    'R-4': { key: 'R-4', state: 'done', result: { pr: 22 }, pr_status: { pr: 22, state: 'CLOSED' } },
+  } });
+  a = counted('R-1', {});
+  t('DS-1395 AC2 an epic PR recorded merged, a ticket closed unmerged: archived with no read', `${a.archived} ${(a.asked ?? ['unread']).join(' ')}`, 'true ');
+  rmSync(dirname(doneQ('R-1')), { recursive: true, force: true });
+  rmSync(doneS('R-1'), { recursive: true, force: true });
+  // A ticket recorded merged after the promotion still has to be promoted: kept, still with no read.
+  mkdirSync(namedS('R-1'), { recursive: true });
+  writeQ('R-1', { epic: 'R-1', base: 'feat/r-1', promotion: { pr: 9, merged: [{ pr: 9, slice: 1, merged_at: MERGED_AT }] }, tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, merged_at: '2026-10-30T13:00:00Z' },
+  } });
+  a = counted('R-1', {});
+  t('DS-1395 a ticket merged after the recorded promotion: kept, with no read', `${a.archived} ${(a.asked ?? ['unread']).join(' ')}`, 'false ');
+  // An epic PR recorded merged with a child still queued: the child opens the next epic PR, so the batch
+  // is kept and the child is neither moved nor parked.
+  writeQ('R-1', { epic: 'R-1', base: 'feat/r-1', promotion: { pr: 9, merged_at: MERGED_AT }, tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, merged_at: before },
+    'R-6': { key: 'R-6', state: 'queued' },
+  } });
+  a = counted('R-1', {});
+  t('DS-1395 an epic PR recorded merged, a child still queued: kept, the child left queued', `${a.archived} ${readQ('R-1').tickets['R-6'].state}`, 'false queued');
+  // A reworked ticket whose later PR merged after the epic PR (merge.at) still has to be promoted, even
+  // with a no-PR ticket beside it.
+  writeQ('R-1', { epic: 'R-1', base: 'feat/r-1', promotion: { pr: 9, merged_at: MERGED_AT }, tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 23 }, merged_at: before, merged_pr: [20], merge: { pr: 23, at: '2026-10-30T13:00:00Z' },
+      pr_status: { pr: 23, state: 'MERGED', merged_at: '2026-10-30T13:00:00Z' } },
+    'R-5': { key: 'R-5', state: 'done', result: { summary: 'nothing to change' } },
+  } });
+  a = counted('R-1', {});
+  t('DS-1395 a rework merged after the recorded epic PR: kept, with no read', `${a.archived} ${(a.asked ?? ['unread']).join(' ')}`, 'false ');
+  // AC4: a PR the queue records as open is still read.
+  writeQ('R-1', { epic: 'R-1', base: 'feat/r-1', promotion: { pr: 9 }, tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, pr_status: { pr: 20, state: 'OPEN' } },
+  } });
+  a = counted('R-1', { 9: 'CLOSED', 20: 'OPEN' });
+  t('DS-1395 AC4 a promotion and a ticket PR recorded open are read', [...new Set(a.asked ?? [])].sort().join(' '), '20 9');
+  rmSync(dirname(namedQ('R-1')), { recursive: true, force: true });
+  rmSync(namedS('R-1'), { recursive: true, force: true });
+
+  // AC3: batches.mjs finished, as the supervisor and intake call it, asks gh nothing for a batch whose
+  // PRs are recorded merged or closed, and still asks for one recorded open. gh is a fake logging each call.
+  const GHLOG = join(T, 'gh-1395.log'), GHBIN = join(T, 'gh-1395');
+  mkdirSync(GHBIN, { recursive: true });
+  writeFileSync(join(GHBIN, 'gh'), `#!/bin/sh\necho "$*" >> "${GHLOG}"\necho OPEN\n`, { mode: 0o755 });
+  const fin = (q) => {
+    rmSync(GHLOG, { force: true });
+    const src = `import * as B from '${join(BIN, 'batches.mjs')}'; console.log(B.finished(${JSON.stringify(q)}));`;
+    const x = spawnSync('node', ['--input-type=module', '-e', src], { cwd: REPO, encoding: 'utf8', env: { ...base, PATH: `${GHBIN}:${process.env.PATH}` } });
+    return `${x.stdout.trim()} ${existsSync(GHLOG) ? readFileSync(GHLOG, 'utf8').trim().split('\n').length : 0}`;
+  };
+  t('DS-1395 AC3 a batch with every PR recorded merged or closed: finished, 0 gh calls', fin({ tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, merged_at: before },
+    'R-4': { key: 'R-4', state: 'done', result: { pr: 22 }, pr_status: { pr: 22, state: 'CLOSED' } } } }), 'true 0');
+  t('DS-1395 AC4 a ticket PR recorded open is still read', fin({ tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, pr_status: { pr: 20, state: 'OPEN' } } } }), 'false 1');
+  // A ticket done on another repo's PR #20 never speaks for this repo's open PR #20.
+  t('DS-1395 another repo\'s merged PR of the same number: this repo\'s is still read', fin({ tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, merged_at: before, pr_status: { pr: 20, state: 'MERGED', url: 'https://github.com/other/repo/pull/20' } },
+    'R-6': { key: 'R-6', state: 'done', result: { pr: 20 }, pr_status: { pr: 20, state: 'OPEN' } } } }), 'false 1');
+  // A PR the pass still owes a reopen may be open again, so it is read.
+  t('DS-1395 a PR recorded closed that owes a reopen is read', fin({ tickets: {
+    'R-4': { key: 'R-4', state: 'done', result: { pr: 22 }, reopening: 22, pr_status: { pr: 22, state: 'CLOSED' } } } }), 'false 1');
+}
+
 // DS-523 AC3: a ticket left in a batch ready to archive is never archived with it. After a last
 // promotion a pass recorded, one admitted since moves to the standing batch, and the archive line names it.
 const standingLive = JSON.stringify({ version: 1, batch: 'standing-2', supervised: true, tickets: { 'S-1': { key: 'S-1', state: 'running' } } });
@@ -1106,6 +1195,31 @@ r = cli('queue.mjs', ['requeue', 'RQ-5']);
 t('a bare requeue finds the ticket in its named batch and refuses it', r.code !== 0 && r.out.includes('RQ-5 is done on PR #77, which is still open') && readQ('RQ-1').tickets['RQ-5'].state === 'done', true);
 r = cli('queue.mjs', ['requeue', '--fresh', 'RQ-5']);
 t('requeue --fresh <TICKET> finds the ticket in its named batch and restarts it', r.code === 0 && r.out.includes('from Stage 0') && readQ('RQ-1').tickets['RQ-5'].state === 'triaged' ? true : r.out, true);
+
+// DS-1168: a yes to a park the ask gate asked on a host action releases its gate, so the pass's loop
+// (waitingOnRead) runs the handler; a no records clears-when none, and the pass never runs it.
+{
+  const { saveAnswer } = await import('../desk/bin/briefing.mjs');
+  const { waitingOnRead } = await import('../desk/bin/batch-state.mjs');
+  const since = '2026-12-06T10:00:00.000Z';
+  const hostPark = () => ({ question: 'host action gateway-broker {"model": "m"}', since, clears_when: { kind: 'host-action', handler: 'gateway-broker', head: 'abc' }, gate: { mode: 'on', asked: true, why: 'w' } });
+  writeQ('GY-1', { epic: 'GY-1', base: 'feat/gy-1', tickets: {
+    'GY-2': { key: 'GY-2', state: 'parked', lane: 'A', park: hostPark() },
+    'GY-3': { key: 'GY-3', state: 'parked', lane: 'A', park: hostPark() },
+    'GY-4': { key: 'GY-4', state: 'parked', lane: 'A', park: { question: 'which copy?', since, clears_when: { kind: 'pr-merged', pr: 5 }, gate: { mode: 'on', asked: true, why: 'w' } } },
+  } });
+  mkdirSync(namedS('GY-1'), { recursive: true });
+  r = cli('queue.mjs', ['gate-yes', 'GY-2']);
+  t('DS-1168 gate-yes refuses a park with no answer since it parked, and the pass still runs nothing', r.code !== 0 && r.out.includes('no answer from the person') && !waitingOnRead(readQ('GY-1').tickets['GY-2']), true);
+  for (const k of ['GY-2', 'GY-3', 'GY-4']) saveAnswer(namedS('GY-1'), k, k === 'GY-3' ? 'no' : 'yes', '2026-12-06T11:00:00.000Z');
+  r = cli('queue.mjs', ['gate-yes', 'GY-2']);
+  const g2 = readQ('GY-1').tickets['GY-2'];
+  t('DS-1168 after a yes, gate-yes releases the gate and the pass runs the handler', r.code === 0 && g2.park.gate.asked === false && !!g2.park.gate.yes_at && waitingOnRead(g2) ? true : r.out, true);
+  r = cli('queue.mjs', ['clears-when', 'GY-3', 'none']);
+  t('DS-1168 after a no, clears-when none: the pass never runs the handler', r.code === 0 && !waitingOnRead(readQ('GY-1').tickets['GY-3']) ? true : r.out, true);
+  r = cli('queue.mjs', ['gate-yes', 'GY-4']);
+  t('DS-1168 gate-yes refuses a park that waits on nothing a pass runs', r.code !== 0 && r.out.includes('not a live read or host action') && readQ('GY-1').tickets['GY-4'].park.gate.asked === true, true);
+}
 
 if (fails) { console.log(`\n${fails} failure(s)`); process.exit(1); }
 console.log('\nall passed');

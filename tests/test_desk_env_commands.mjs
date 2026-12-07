@@ -1,6 +1,6 @@
-// suite: desk-env.mjs subcommand list (its switch equals DESK_ENV_COMMANDS; usage from it)
+// suite: desk-env-cli.mjs subcommand list (its switch equals DESK_ENV_COMMANDS; usage from it)
 // layer: L2
-// covers: desk/bin/desk-env.mjs
+// covers: desk/bin/desk-env.mjs desk/bin/desk-env-cli.mjs
 // Scratch directories only.
 import { readFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -12,34 +12,33 @@ import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const source = readFileSync(join(root, 'desk/bin/desk-env.mjs'), 'utf8');
+const source = readFileSync(join(root, 'desk/bin/desk-env-cli.mjs'), 'utf8');
 
-// The case labels of the CLI's switch, the one inside `if (isMain)`.
+// The case labels of the CLI's switch, the top-level one inside `try {`.
 function handled(text) {
   const lines = text.split('\n');
-  const main = lines.indexOf('if (isMain) {');
-  const start = lines.findIndex((l, i) => i > main && l === '    switch (cmd) {');
-  const end = lines.findIndex((l, i) => i > start && /^ {6}default:/.test(l));
-  if (main < 0 || start < 0 || end < 0) throw new Error('desk-env.mjs: CLI switch not found');
-  return lines.slice(start + 1, end).map((l) => l.match(/^ {6}case '([^']+)':/)?.[1]).filter(Boolean);
+  const start = lines.findIndex((l, i) => i > 0 && l === '  switch (cmd) {' && lines[i - 1] === 'try {');
+  const end = lines.findIndex((l, i) => i > start && /^ {4}default:/.test(l));
+  if (start < 0 || end < 0) throw new Error('desk-env-cli.mjs: CLI switch not found');
+  return lines.slice(start + 1, end).map((l) => l.match(/^ {4}case '([^']+)':/)?.[1]).filter(Boolean);
 }
 
 function parity(text, list) {
   const cases = handled(text);
   return [
-    ...cases.filter((c) => !list.includes(c)).map((c) => `desk-env.mjs handles "${c}", which DESK_ENV_COMMANDS lacks`),
-    ...list.filter((c) => !cases.includes(c)).map((c) => `DESK_ENV_COMMANDS lists "${c}", which desk-env.mjs does not handle`),
+    ...cases.filter((c) => !list.includes(c)).map((c) => `desk-env-cli.mjs handles "${c}", which DESK_ENV_COMMANDS lacks`),
+    ...list.filter((c) => !cases.includes(c)).map((c) => `DESK_ENV_COMMANDS lists "${c}", which desk-env-cli.mjs does not handle`),
   ];
 }
 
 t('the switch handles every listed subcommand (50)', DESK_ENV_COMMANDS.length, 50);
 t('the switch equals DESK_ENV_COMMANDS', parity(source, DESK_ENV_COMMANDS), []);
-const added = source.replace("      case 'uuid':", "      case 'frob':\n        break;\n      case 'uuid':");
-t('a subcommand the list lacks fails, named', parity(added, DESK_ENV_COMMANDS), ['desk-env.mjs handles "frob", which DESK_ENV_COMMANDS lacks']);
+const added = source.replace("    case 'uuid':", "    case 'frob':\n      break;\n    case 'uuid':");
+t('a subcommand the list lacks fails, named', parity(added, DESK_ENV_COMMANDS), ['desk-env-cli.mjs handles "frob", which DESK_ENV_COMMANDS lacks']);
 
 // An unknown subcommand exits 2, its usage naming every subcommand handled.
 const S = scratch('desk-env-cmds-');
-const run = (args) => spawnSync(process.execPath, [join(root, 'desk/bin/desk-env.mjs'), ...args], {
+const run = (args) => spawnSync(process.execPath, [join(root, 'desk/bin/desk-env-cli.mjs'), ...args], {
   encoding: 'utf8', cwd: S, env: { ...process.env, HOME: S, DESK_CONFIG: join(S, 'none.md') },
 });
 for (const [label, args] of [['an unknown subcommand', ['frobnicate']], ['no subcommand', []]]) {
