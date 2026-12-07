@@ -807,7 +807,6 @@ import {
   settleModes,
   unlinkArgs,
 } from './pass/settle.mjs';
-import { rebuildSweep } from './sweep-redo.mjs';
 import {
   FRESH_LOG_MS,
   FROM_ZERO,
@@ -1159,6 +1158,7 @@ import {
   suiteWait,
   usersText,
 } from './suite-wait.mjs';
+import { rebuildSweep } from './sweep-redo.mjs';
 import * as TEST_RUNS from './test-runs.mjs';
 import {
   append as ledgerAppend,
