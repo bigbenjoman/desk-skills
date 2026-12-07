@@ -171,7 +171,10 @@ import {
   writeBeat,
 } from './borrow.mjs';
 import { ANSWER_HEAD } from './briefing.mjs';
-import { callLogin, holdOn } from './call-login.mjs';
+import {
+  callLogin,
+  holdOn,
+} from './call-login.mjs';
 import {
   admitRun,
   priorityOf,
