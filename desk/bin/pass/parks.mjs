@@ -34,7 +34,7 @@
 //   unpromoted {key, into}        -> intake.mjs unpromotedBase(key, into): the branch key merged into instead, and its promotion PR into `into`
 //   landed-here {key}             -> whether key is in another configured repo, or landed on the default branch
 import { isHeld, spinePark, leftPark, needsSession, mergedTailPr, holdsKept, stoppedHold, capacityHold, dateHeld, dateHoldOf, badLabelText, UNPROMOTED_AFTER_MS, promotionWords,
-  HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent, untilHeld, UNTIL_PREFIX, inheritedBlockers, containerSubtasks } from '../batch-state.mjs';
+  HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent, untilHeld, UNTIL_PREFIX, inheritedBlockers, containerSubtasks, deferredChild } from '../batch-state.mjs';
 import { describeUntil, parseUntil, untilMet } from '../hold-until.mjs';
 import { describeCond, recorded, restateLapsed, RESTATE_MS } from '../clears-when.mjs';
 import { splitOwnEpic, closedUnlanded, isEpic } from '../desk-q-eta.mjs';
@@ -316,6 +316,35 @@ export function decideDateHolds(s) {
     if (held) out.push(dateLine(`date hold: ${t.key}: now held on its label ${want.label}`));
   }
   return out;
+}
+
+// ---- deferred children ---------------------------------------------------
+// In an epic batch, a child whose triage record carries the deferred label is recorded `deferred`, so
+// while it has not started it holds no epic PR (batch-state.mjs deferredChild), and is moved to the
+// standing batch (queue.mjs transfer). A move refused (the standing batch not running, a sibling held
+// behind it) is said and tried again next pass. One whose label is taken away is a child again. Labels
+// not read (a triage running again, or its Jira read failed) leave it as it is.
+//
+// The snapshot: epicOn (an epic batch not in feature mode), tickets, triage, dry.
+// Its read: move-standing {key} -> { ok, out } from queue.mjs transfer <key> standing.
+const DEFERRED_LABEL = /^deferred$/i;
+export function* decideDeferred(s) {
+  if (!s.epicOn) return;
+  for (const t of Object.values(s.tickets)) {
+    const rec = s.triage[t.key] ?? null;
+    if (!Array.isArray(rec?.labels) || rec.facts_error) continue;
+    const on = rec.labels.some((l) => DEFERRED_LABEL.test(String(l).trim()));
+    if (!on) {
+      if (t.deferred && !s.dry) yield set(t.key, 'deferred=null');
+      continue;
+    }
+    if (!deferredChild({ ...t, deferred: true })) continue;
+    if (s.dry) { yield dateLine(`deferred (dry run): ${t.key}: would stop it holding the epic PR and move it to the standing batch`); continue; }
+    if (!t.deferred) yield set(t.key, 'deferred=true');
+    const r = yield { type: 'move-standing', key: t.key };
+    yield dateLine(`deferred: ${t.key} carries the deferred label, so it holds no epic PR; ${r?.ok ? 'MOVED to the standing batch'
+      : `not moved to the standing batch (${String(r?.out ?? 'no answer').split('\n').pop()}), tried again next pass`}`);
+  }
 }
 
 // ---- condition holds -----------------------------------------------------

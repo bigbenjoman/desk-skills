@@ -733,6 +733,7 @@ import {
   decideClaimRelease,
   decideClears,
   decideDateHolds,
+  decideDeferred,
   decideLapsedRestates,
   decideMergeHolds,
   decideMergeOrder,
@@ -3898,6 +3899,12 @@ runPhase({ name: 'person-input holds', snapshot: () => holdsSnapshot(personLabel
 // ---- date holds ----------------------------------------------------------
 // The decision is pass/parks.mjs decideDateHolds, against this machine's local date.
 runPhase({ name: 'date holds', snapshot: () => holdsSnapshot({ today: localDay() }), decide: decideDateHolds, handlers: HOLD_HANDLERS, report });
+
+// ---- deferred children ---------------------------------------------------
+// The decision is pass/parks.mjs decideDeferred: an epic batch's deferred children hold no epic PR and
+// go to the standing batch.
+runSteps({ name: 'deferred children', snapshot: () => holdsSnapshot({ epicOn: epicBatch(queue()) }), decide: decideDeferred,
+  handlers: { ...HOLD_HANDLERS, 'move-standing': (a) => qTry(['transfer', a.key, 'standing']) }, report });
 
 // ---- condition holds -----------------------------------------------------
 // The decision is pass/parks.mjs decideUntilHolds (queue.mjs hold --until). Every batch's queue is read

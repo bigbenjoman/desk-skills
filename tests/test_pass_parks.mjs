@@ -1,7 +1,7 @@
 // suite: pass phase: parks and holds (the clears-when, person-step, date, outside and merge hold decisions)
 // layer: L1
 import { runPhase, runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { decideLapsedRestates, decideClears, decidePersonSteps, decidePersonInputs, decideDateHolds, decideOutsideBlockers, decideOutsideHolds,
+import { decideLapsedRestates, decideClears, decidePersonSteps, decidePersonInputs, decideDateHolds, decideDeferred, decideOutsideBlockers, decideOutsideHolds,
   decideMergeHolds, decideMergeOrder, decideUntilHolds, decideClaimRelease, claimReleaseStands } from '../desk/bin/pass/parks.mjs';
 import { HELD_PREFIX, STOPPED_PREFIX, UNTIL_PREFIX, badLabelText, dateHeld, IDLE_RECHECK_MS, isHeld, parkKind, personStepPark } from '../desk/bin/batch-state.mjs';
 import { parseUntil } from '../desk/bin/hold-until.mjs';
@@ -26,7 +26,7 @@ const READS = {
   'merge-park': null, check: { holds: false }, 'own-merged': { pr: null }, 'other-merged': null, 'drop-worktree': null, 'tail-after-merge': false, write: true, requeue: { ok: true, out: '' }, 'pr-verdict': null,
   'lift-put-off': { ok: true }, 'read-blockers': { unread: [], why: '' }, triage: {}, 'epic-merged': false, 'other-repo': false, landed: L(false), 'landed-here': false, unpromoted: null,
 };
-const WRITES = ['set', 'report', 'front', 'park', 'date-line', 'epic-line'];
+const WRITES = ['set', 'report', 'front', 'park', 'date-line', 'epic-line', 'move-standing'];
 function drive(decide, s, answers = {}, steps = true) {
   const handlers = Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : READS[type];
@@ -232,6 +232,25 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   t('a held ticket whose date has come is released', j([sets(as), lines(as, 'date-line')]), j([['state=triaged', 'park=null', 'held_label=null'], ['date hold: A: 2026-11-10 has come; RELEASED']]));
   t('an unread record keeps the label it was held on', j(dates(dateSnap(byKey({ ...h, held_label: 'blocked-until-2026-12-10' }), { A: { facts_error: 'jira down' } }))), '[]');
   t('a dry run only says what it would do', j(dates(dateSnap(byKey(h), { A: { labels: [] } }, { dry: true }))), j([{ type: 'date-line', line: 'date hold (dry run): A: would release it' }]));
+}
+
+// ---- deferred children ----
+// AC1: an epic batch's unstarted child carrying the deferred label is recorded deferred and moved to
+// the standing batch; a move refused is said and tried again next pass.
+{
+  const snap = (tickets, triage, more = {}) => ({ epicOn: true, tickets, triage, dry: false, ...more });
+  const deferred = (s, answers = {}) => drive(decideDeferred, s, { 'move-standing': { ok: true, out: '' }, ...answers });
+  const as = deferred(snap(byKey({ key: 'A', state: 'triaged' }, { key: 'B', state: 'done', merged_at: '2026-11-17T00:00:00Z' }), { A: { labels: ['autopilot', 'deferred'] }, B: { labels: [] } }));
+  t('AC1 a deferred unstarted child is recorded deferred, then moved to the standing batch', j([sets(as), types(as)]), j([['deferred=true'], ['set', 'move-standing', 'date-line']]));
+  t('AC1 the move is said', lines(as, 'date-line')[0], 'deferred: A carries the deferred label, so it holds no epic PR; MOVED to the standing batch');
+  const no = deferred(snap(byKey({ key: 'A', state: 'triaged', deferred: true }), { A: { labels: ['deferred'] } }), { 'move-standing': { ok: false, out: 'queue: the standing batch is not running. Nothing was moved' } });
+  t('a refused move is said, and the flag is not written again', j([sets(no), lines(no, 'date-line')]),
+    j([[], ['deferred: A carries the deferred label, so it holds no epic PR; not moved to the standing batch (queue: the standing batch is not running. Nothing was moved), tried again next pass']]));
+  t('a started deferred child is left to hold as any other', j(deferred(snap(byKey({ key: 'A', state: 'running', worktree: '/w/A' }), { A: { labels: ['deferred'] } }))), '[]');
+  t('a label taken away makes it a child again', j(sets(deferred(snap(byKey({ key: 'A', state: 'triaged', deferred: true }), { A: { labels: [] } })))), j(['deferred=null']));
+  t('labels not read leave it as it is', j(deferred(snap(byKey({ key: 'A', state: 'triaged' }), { A: { facts_error: 'jira down' } }))), '[]');
+  t('a batch that is no epic batch moves nothing', j(deferred(snap(byKey({ key: 'A', state: 'triaged' }), { A: { labels: ['deferred'] } }, { epicOn: false }))), '[]');
+  t('a dry run only says what it would do', j(types(deferred(snap(byKey({ key: 'A', state: 'triaged' }), { A: { labels: ['deferred'] } }, { dry: true })))), j(['date-line']));
 }
 
 // ---- condition holds (#1940) ----
