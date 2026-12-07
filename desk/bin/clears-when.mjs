@@ -230,7 +230,8 @@ const waitsOnSignOff = (q) => WAITS_ON_SIGN_OFF.test(String(q ?? ''));
 const ASKS_CHOICE = /\?(?=[\s"'`)\]”’*]|$)|\b(?:should|shall) (?:we|I)\b|\bdo you (?:want|prefer)\b|\bwould you (?:like|rather|prefer)\b|\bplease advise\b|(?<!(?<!\bof\b[^;!?\n]*)\b(?:run|CI|it|results?|jobs?|workflows?|checks?|logs?|builds?|tests?|suites?|#?\d+)\s+(?:to|will|would|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)(?<!(?:^|[.;!?\n]\s*)(?:GitHub\s+Actions|GitHub|Actions)\s+(?:will|would|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)\b(?:advise|let me know|tell me)\b[^;!?\n]*?\b(?:whether|which|if)\b/i;
 const QUOTED_SPAN = /`[^`\n]*`|(?<=\b(?:tests?|specs?|checks?|jobs?|steps?|workflows?|named|titled|called)\s+)(?:"[^"\n]*"|“[^”\n]*”|'(?:[^'\n]|'(?=\w))*'(?!\w)|‘(?:[^’\n]|’(?=\w))*’(?!\w))/gi;
 // { cond, why }: the timer, and for a backoff why no reset was used; null where there is none.
-export function transientTimer(question, now, { ghReset, backoffMs } = {}) {
+// `ghJitter(resetMs)`, where given, is added to the reset a GitHub rate limit waits for (ms).
+export function transientTimer(question, now, { ghReset, backoffMs, ghJitter = null } = {}) {
   const q = String(question ?? '');
   if (asksStep(q) || [q.replace(QUOTED_SPAN, '""'), q.replace(QUOTED_SPAN, (s) => s.replaceAll('?', ''))].some((t) => ASKS_CHOICE.test(t)) || /\bapprov(?:e|al|ed)\b/i.test(q) || new RegExp(`\\b(?:needs? to|has to|must|then)\\s+(?:${ASK_VERB}|(?:merge|review|confirm|decide)\\b|(?:sign|log)\\s+in\\b)`, 'i').test(q)) return null;
   const after = (at) => ({ kind: 'after', at: new Date(at).toISOString() });
@@ -239,6 +240,7 @@ export function transientTimer(question, now, { ghReset, backoffMs } = {}) {
   const ghRate = !(at > now) && GH_RATE.test(q);
   const read = ghRate && ghReset ? ghReset() ?? null : null;
   if (ghRate && ghReset) at = Date.parse(read ?? '');
+  if (at > now && ghJitter && GH_RATE.test(q)) at += ghJitter(at);
   if (at > now) return { cond: capAfter(after(at), now) };
   const run = CI_RUN.exec(q);
   if (run) return { cond: { kind: 'run-completed', run: Number(run[1]) } };
@@ -247,6 +249,14 @@ export function transientTimer(question, now, { ghReset, backoffMs } = {}) {
     ? (read ? `the reset gh api rate_limit gave, ${read}, is not after now` : 'gh api rate_limit gave no reset it could read')
     : ghServerError(q) ? 'a GitHub server error names no reset' : null;
   return why ? { cond: after(now + backoffMs), why } : null;
+}
+
+// A worker's own `after <time>` on a park GitHub's rate limit stopped (the form ask-or-take.md tells it to
+// write) waits `ghJitter(atMs)` past that time too, as transientTimer's reset does; any other `cond` as it is.
+export function withGhJitter(cond, question, ghJitter) {
+  const at = cond?.kind === 'after' ? Date.parse(cond.at) : NaN;
+  if (!ghJitter || !Number.isFinite(at) || !GH_RATE.test(String(question ?? ''))) return cond;
+  return { ...cond, at: new Date(at + ghJitter(at)).toISOString() };
 }
 
 const STATE_PREFIX = /^\$(?:DESK_STATE|\{DESK_STATE\})(?:\/|$)/;
