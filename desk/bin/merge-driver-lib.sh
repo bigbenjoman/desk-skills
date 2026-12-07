@@ -13,7 +13,7 @@ by_author(){
   jq -ce --arg a "$1" --argjson lim "${2:-0}" '
     if type != "array" then error("not a PR list")
     elif $lim > 0 and length >= $lim then error("the PR list reached its limit of \($lim), so it may have left PRs out")
-    else [.[] | select($a == "" or ((.author.login // "") | ascii_downcase) == ($a | ascii_downcase))] end'
+    else [.[] | select($a == "" or ((.author.login // "") | ascii_downcase | ltrimstr("app/")) == ($a | ascii_downcase | ltrimstr("app/")))] end'
 }
 
 # lock_take <dir> [point]: makes the lock <dir> holding this shell's pid. A dead holder's lock is taken
@@ -50,14 +50,21 @@ mirror_mode(){ node "$MIRROR_READS" mode 2>/dev/null | cut -f1 | grep -E '^(on|o
 # where given), each PR with every field desk reads from gh's --json and its `fingerprint`, or exit 3 with
 # why on stderr where the mirror's copy is too old: the list is unread this loop. Degraded, gh is read
 # under DESK_GH_MIRROR=degraded, which the call log records; off, or a list not of open PRs, as gh gives it.
+# The mirror's list holds exactly the --json fields asked for, and fails (exit 1) on one its copy lacks.
+# One the mirror says to read live (it went down since the loop read its mode) is read live, marked.
 gh_pr_list(){
-  local a prev="" base="" repo="" st=""
+  local a prev="" base="" repo="" st="" fields="" out rc
   for a in "$@"; do
-    case "$prev" in --base) base="$a" ;; --repo|-R) repo="$a" ;; --state) st="$a" ;; esac
+    case "$prev" in --base) base="$a" ;; --repo|-R) repo="$a" ;; --state) st="$a" ;; --json) fields="$a" ;; esac
     prev="$a"
   done
   case "${MIRROR_MODE:-off}" in
-    on) if [ "$st" = open ] && [ -n "$repo" ]; then node "$MIRROR_READS" list "$repo" ${base:+--base "$base"}; else gh pr list "$@"; fi ;;
+    on) if [ "$st" = open ] && [ -n "$repo" ]; then
+          out=$(node "$MIRROR_READS" list "$repo" ${base:+--base "$base"} ${fields:+--json "$fields"}); rc=$?
+          if [ "$rc" -eq 2 ]; then DESK_GH_MIRROR=degraded gh pr list "$@"; return; fi
+          [ "$rc" -ne 0 ] || printf '%s\n' "$out"
+          return "$rc"
+        else gh pr list "$@"; fi ;;
     degraded) DESK_GH_MIRROR=degraded gh pr list "$@" ;;
     *) gh pr list "$@" ;;
   esac

@@ -2213,19 +2213,23 @@ EOF_RESOLVE
   # The merge's one confirming read (gh-confirm.mjs), which the gh wrapper sends whatever the budget and
   # the call log marks `confirm`. Already merged on GitHub since the gate read it: someone else merged it,
   # so the merge log names them as GitHub does (`github <login>`, `unknown` where it names none) at the
-  # head GitHub merged, and nothing is merged here. Open at another head than the gate read: not merged
-  # on that verdict. Unread: with mirror reads on the verdict rests on the mirror's copy, which is never
-  # merged on alone, so it waits; otherwise it merges as before, pinned to the head the gate read.
-  conf=$(${mcall[@]+"${mcall[@]}"} node "$DESK_RUN_BIN/gh-confirm.mjs" merge "$n" "$sha" ${key:+--ticket "$key"} --repo "$REPO" 2>/dev/null); crc=$?
+  # head GitHub merged, and nothing is merged here. Open at another head than the gate read, or at it but
+  # a draft, closed, its review decision changed or a check failed since the state this loop read
+  # (pr_state): not merged on that verdict. Unread: a verdict that rests on the mirror's copy (the gate's
+  # `read`, or mirror reads on) is never merged on alone, so it waits; otherwise it merges as before,
+  # pinned to the head the gate read.
+  conf=$(${mcall[@]+"${mcall[@]}"} node "$DESK_RUN_BIN/gh-confirm.mjs" merge "$n" "$sha" ${pst:+--state "$pst"} ${key:+--ticket "$key"} --repo "$REPO" 2>/dev/null); crc=$?
   case "$crc" in
     0) ;;
-    1) lease_free "$n"; unit_done 0; rm -f "$SD/green-$n"
+    5) lease_free "$n"; unit_done 0; rm -f "$SD/green-$n"
        log "#$n ${conf#*"$TAB"} — not merged by this driver"; return 1 ;;
     3) lease_free "$n"; unit_done 0; rm -f "$SD/green-$n" "$SD/verdict-$n.json"
-       log "#$n is open at ${conf#*"$TAB"} on GitHub, not ${sha:0:9}, the head its gate read — not merging; gated again next loop"; return 1 ;;
-    *) if [ "$MIRROR_MODE" = on ]; then
+       if [ "${conf%%"$TAB"*}" = moved ]; then log "#$n is open at ${conf#*"$TAB"} on GitHub, not ${sha:0:9}, the head its gate read — not merging; gated again next loop"
+       else log "#$n at ${sha:0:9}: GitHub's live read says ${conf#*"$TAB"} since the copy its gate read — not merging; gated again next loop"; fi
+       return 1 ;;
+    *) if [ "$MIRROR_MODE" = on ] || [ "$(printf '%s' "$g" | jq -r '.read // empty' 2>/dev/null)" = mirror ]; then
          lease_free "$n"; unit_done 0
-         log "#$n could not be read live before its merge, and its verdict rests on the GitHub mirror's copy — not merging it this loop"; return 1
+         log "#$n could not be read live before its merge (${conf#*"$TAB"}), and its verdict rests on the GitHub mirror's copy — not merging it this loop"; return 1
        fi ;;
   esac
   out=$(${mcall[@]+"${mcall[@]}"} gh pr merge "$n" --repo "$REPO" "--$MERGE_METHOD" --match-head-commit "$sha" 2>&1); mrc=$?

@@ -10,15 +10,18 @@
 //             again (a request file, client.mjs), and the caller treats the PR as unread for this loop.
 //             Nothing is read from GitHub
 //   live      the row is off (mode off: every read as before), or the mirror's heartbeat is over
-//             DEGRADED_MS old or it is idle (mode degraded): the caller reads GitHub through the gh
-//             wrapper with DESK_GH_MIRROR=degraded, which the call log records as `mirror: degraded`
+//             DEGRADED_MS old, it is idle, or its copy holds only the first of the PR's checks (mode
+//             degraded): the caller reads GitHub through the gh wrapper with DESK_GH_MIRROR=degraded,
+//             which the call log records as `mirror: degraded`
 //
 // A stale copy is never a reason to read live: only a mirror that is down is.
 //
 // CLI, for merge-driver.sh (repo: owner/name or a slug):
 //   node reads.mjs mode                          on, off or degraded (the why after a tab)
-//   node reads.mjs list <repo> [--base <branch>] the open PRs as `gh pr list --json` gives them, each
-//                                                with its `fingerprint`; exit 3 unread, 2 read live
+//   node reads.mjs list <repo> [--base <branch>] [--json <fields>]
+//                                                the open PRs as `gh pr list --json` gives them, each
+//                                                with its `fingerprint`; exit 3 unread, 2 read live, 1 a
+//                                                field the mirror's copy does not hold
 //   node reads.mjs threads <repo> <pr>           the PR's THREADS_QUERY answer; exit 3 unread, 2 read live
 // An unread or live answer prints its why on stderr.
 import { realpathSync } from 'node:fs';
@@ -57,8 +60,10 @@ function ask(slug, n, now, root, why) {
 
 // One PR for a verdict. -> { source: 'mirror', value, view, fingerprint, fetched_at } | { source: 'unread',
 // why } (a refresh asked) | { source: 'live', mode, why }. A copy holding only the first of a PR's checks
-// (more than the mirror keeps) reads live, as no refresh would give it the rest.
-export function prRead(repo, n, { root = S.mirrorRoot(), now = Date.now(), mode = null } = {}) {
+// (more than the mirror keeps) reads live, as no refresh would give it the rest: the mirror is degraded
+// for that PR, so the read is marked so. `checks` false (a read of its review threads alone) takes such a
+// copy as it is.
+export function prRead(repo, n, { root = S.mirrorRoot(), now = Date.now(), mode = null, checks = true } = {}) {
   const md = mode ?? readMode({ root, now });
   if (md.mode !== 'on') return { source: 'live', mode: md.mode, why: md.why };
   const slug = S.slugOf(repo);
@@ -69,14 +74,18 @@ export function prRead(repo, n, { root = S.mirrorRoot(), now = Date.now(), mode 
       : r.stale ? r.why
         : old ? `its copy fetched ${r.age_s}s ago, over ${FRESH_MS / 1000}s` : null;
   if (why) { ask(slug, n, now, root, why); return { source: 'unread', why }; }
-  if (r.value.checks?.complete === false) return { source: 'live', mode: 'on', why: 'the mirror holds only the first of its checks' };
+  if (checks && r.value.checks?.complete === false) return { source: 'live', mode: 'degraded', why: 'the mirror holds only the first of its checks' };
   return { source: 'mirror', value: r.value, view: viewOf(r.value), fingerprint: r.fingerprint, fetched_at: r.fetched_at };
 }
 
 // The open PRs, of one base or all. -> { source: 'mirror', list } | { source: 'unread', why } |
 // { source: 'live', mode, why }. The repo's copy is fresh when the mirror has reconciled it since it
 // started and confirmed it whole (a snapshot, or an unchanged list) at most FRESH_MS ago.
-export function listRead(repo, { base = null, root = S.mirrorRoot(), now = Date.now(), mode = null } = {}) {
+// `fields`, where given, are gh's --json fields the caller asked for: each entry holds only those (and
+// its fingerprint), and a field the mirror's copy does not hold throws, as gh refuses an unknown one.
+export function listRead(repo, { base = null, fields = null, root = S.mirrorRoot(), now = Date.now(), mode = null } = {}) {
+  const missing = (fields ?? []).filter((f) => !VIEW_FIELDS.includes(f));
+  if (missing.length) throw new Error(`the mirror's copy of a PR has no ${missing.join(', ')}`);
   const md = mode ?? readMode({ root, now });
   if (md.mode !== 'on') return { source: 'live', mode: md.mode, why: md.why };
   const slug = S.slugOf(repo);
@@ -86,14 +95,17 @@ export function listRead(repo, { base = null, root = S.mirrorRoot(), now = Date.
     ?? (!(now - Date.parse(synced) <= FRESH_MS) ? `the mirror last confirmed its open PRs at ${synced ?? 'no time'}, over ${FRESH_MS / 1000}s ago` : null);
   if (why) return { source: 'unread', why };
   const list = Object.values(prs.prs ?? {}).filter((e) => e?.value && e.value.state === 'OPEN' && (!base || e.value.base_ref === base))
-    .sort((a, b) => b.value.number - a.value.number).map((e) => ({ ...viewOf(e.value), fingerprint: e.fingerprint ?? null }));
+    .sort((a, b) => b.value.number - a.value.number).map((e) => {
+      const v = viewOf(e.value);
+      return { ...(fields ? Object.fromEntries(fields.map((f) => [f, v[f]])) : v), fingerprint: e.fingerprint ?? null };
+    });
   return { source: 'mirror', list };
 }
 
 // One PR's review threads, as THREADS_QUERY answers. -> prRead's answers, with `payload` for a copy.
 // A copy whose threads the mirror could not read whole is unread.
 export function threadsRead(repo, n, opts = {}) {
-  const r = prRead(repo, n, opts);
+  const r = prRead(repo, n, { ...opts, checks: false });
   if (r.source !== 'mirror') return r;
   if (r.value.threads?.complete === false || !Array.isArray(r.value.threads?.list)) {
     ask(S.slugOf(repo), n, opts.now ?? Date.now(), opts.root ?? S.mirrorRoot(), 'its review threads not read whole');
@@ -126,6 +138,9 @@ export function viewOf(p) {
   };
 }
 
+// The `gh pr view --json` fields a mirror copy holds.
+export const VIEW_FIELDS = Object.freeze(Object.keys(viewOf({})));
+
 // A stored PR as review-threads.mjs THREADS_QUERY answers it.
 export const threadsPayload = (p) => ({ data: { repository: { pullRequest: {
   headRefOid: p.head_sha ?? '', reviewDecision: p.review_decision ?? null,
@@ -145,7 +160,10 @@ if (isMain) {
     return r.source === 'unread' ? 3 : 2;
   };
   if (cmd === 'mode') { const m = readMode(); console.log(m.why ? `${m.mode}\t${m.why}` : m.mode); }
-  else if (cmd === 'list' && repo) process.exitCode = answer(listRead(repo, { base: flag('--base') }), (r) => r.list);
+  else if (cmd === 'list' && repo) {
+    try { process.exitCode = answer(listRead(repo, { base: flag('--base'), fields: flag('--json')?.split(',') ?? null }), (r) => r.list); }
+    catch (e) { console.error(`reads: ${e.message}`); process.exitCode = 1; }
+  }
   else if (cmd === 'threads' && repo && /^\d+$/.test(n ?? '')) process.exitCode = answer(threadsRead(repo, Number(n)), (r) => r.payload);
-  else { console.error('usage: reads.mjs mode | list <repo> [--base <branch>] | threads <repo> <pr>'); process.exitCode = 2; }
+  else { console.error('usage: reads.mjs mode | list <repo> [--base <branch>] [--json <fields>] | threads <repo> <pr>'); process.exitCode = 2; }
 }

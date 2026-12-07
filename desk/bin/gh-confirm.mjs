@@ -2,49 +2,59 @@
 // The one live read of a PR before a write to it: run with DESK_GH_CONFIRM=1, so desk's gh wrapper
 // sends it whatever the machine's budget holds and the GitHub call log marks its line `confirm: true`
 // (gh-calls.mjs). A verdict the gate reached on the GitHub mirror's copy (mirror/reads.mjs) is never
-// merged on that copy alone: this read gives the head the merge is pinned to.
+// merged on that copy alone: this read gives the head the merge is pinned to, and says whether the PR's
+// draft state, review decision or checks moved since the copy the verdict rests on.
 //
-//   node gh-confirm.mjs merge <PR> <sha> [--ticket <key>] [--repo <owner/name>]
+//   node gh-confirm.mjs merge <PR> <sha> [--state <json>] [--ticket <key>] [--repo <owner/name>]
 //     before the merge driver merges PR at <sha> (the head its gate read): one live read, then
-//       exit 0  `ok\t<head>`       open at <sha>: merge pinned to it
-//       exit 1  `merged\t<line>`   GitHub already shows it merged: recorded in the merge log as
-//                                  merge-log.mjs outside records it, and not merged again
-//       exit 3  `moved\t<head>`    open at another head: not merged on a verdict for <sha>
-//       exit 4  `unread\t<why>`    the read failed
-import { spawnSync } from 'node:child_process';
+//       exit 0  `ok\t<head>`        open at <sha>, nothing moved: merge pinned to it
+//       exit 3  `moved\t<head>`     open at another head: not merged on a verdict for <sha>
+//               `changed\t<why>`    open at <sha>, but a draft, closed, its review decision changed or
+//                                   a check failed since the PR's state the loop read (--state, merge-driver.sh
+//                                   pr_state): not merged on that verdict
+//       exit 4  `unread\t<why>`     the read failed, or this script did
+//       exit 5  `merged\t<line>`    GitHub already shows it merged: recorded in the merge log as
+//                                   recordOutside records it, and not merged again
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { recordOutside } from './merge-log.mjs';
+import { ghMerged, recordOutside, sameHead } from './merge-log.mjs';
 
 export const CONFIRM_ENV = Object.freeze({ DESK_GH_CONFIRM: '1' });
 
-// gh with `args` as a confirming read. -> { status, stdout, stderr }
-export const confirmRead = (args, { run = spawnSync, env = process.env } = {}) =>
-  run('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000, env: { ...env, ...CONFIRM_ENV } });
+// The PR as GitHub has it now, read once as a confirming read: ghMerged's answer with `more`, or null.
+export const confirmPr = (repo, pr, { env = process.env, run } = {}) =>
+  ghMerged(repo, pr, { more: true, env: { ...env, ...CONFIRM_ENV }, ...(run ? { run } : {}) });
 
-// The PR as GitHub has it now, read once as a confirming read: { state, merged, head, login }, `login`
-// the merger GitHub names (null for none); null when it could not be read.
-export function confirmPr(repo, pr, opts = {}) {
-  const r = confirmRead(['pr', 'view', String(pr), '--repo', repo, '--json', 'state,headRefOid,mergedBy'], opts);
-  if (r?.status !== 0) return null;
-  try {
-    const v = JSON.parse(r.stdout);
-    return { state: v.state ?? null, merged: v.state === 'MERGED', head: v.headRefOid ? String(v.headRefOid) : null, login: v.mergedBy?.login ? String(v.mergedBy.login) : null };
-  } catch { return null; }
+const FAILED = new Set(['FAILURE', 'TIMED_OUT', 'CANCELLED', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'ERROR']);
+const failedLive = (rollup) => rollup.filter((c) => FAILED.has(String(c.conclusion ?? c.state ?? '').toUpperCase())).map((c) => c.name ?? c.context);
+// The failed checks in a pr_state's `checks` (each a JSON array: type, name, workflow, status, conclusion or state, …).
+const failedIn = (checks) => checks.map((s) => { try { return JSON.parse(s); } catch { return []; } })
+  .filter((c) => FAILED.has(String(c[4] ?? '').toUpperCase())).map((c) => c[1]);
+
+// Why the live read `g` differs from `state` (the PR as the loop read it) in what a merge rests on, or null.
+export function changedFrom(g, state) {
+  if (g.state && g.state !== 'OPEN') return `it is ${String(g.state).toLowerCase()}`;
+  if (g.draft) return 'it is a draft';
+  if (!state) return null;
+  const was = state.review || 'NONE';
+  if ((g.review || 'NONE') !== was) return `its review decision is ${g.review || 'NONE'}, not ${was}`;
+  const before = new Set(failedIn(Array.isArray(state.checks) ? state.checks : []));
+  const now = failedLive(g.rollup ?? []).filter((n) => !before.has(n));
+  return now.length ? `${now.join(', ')} failed` : null;
 }
 
-const sameHead = (a, b) => !!a && !!b && (a.startsWith(b) || b.startsWith(a));
-
 // What the merge driver does with PR at `sha`, from one confirming read. -> { code, line }
-export function beforeMerge({ repo, pr, sha, ticket = null, read = confirmPr, path }) {
+export function beforeMerge({ repo, pr, sha, state = null, ticket = null, read = confirmPr, path }) {
   const g = read(repo, pr);
   if (!g) return { code: 4, line: `unread\tGitHub could not be read for PR #${pr}` };
   if (g.merged) {
     const o = recordOutside({ repo, pr, sha, ticket, read: () => g, ...(path ? { path } : {}) });
-    return { code: 1, line: `merged\t${o.line}` };
+    return { code: 5, line: `merged\t${o.line}` };
   }
   if (!sameHead(g.head, sha)) return { code: 3, line: `moved\t${g.head ?? 'none'}` };
+  const why = changedFrom(g, state);
+  if (why) return { code: 3, line: `changed\t${why}` };
   return { code: 0, line: `ok\t${g.head}` };
 }
 
@@ -56,12 +66,18 @@ if (isMain) {
   const flag = (f) => { const i = a.indexOf(f); return i < 0 ? null : a[i + 1] ?? null; };
   const [cmd, pr, sha] = a;
   if (cmd !== 'merge' || !/^[1-9]\d*$/.test(pr ?? '') || !/^[0-9a-f]{7,40}$/.test(sha ?? '')) {
-    console.error('usage: gh-confirm.mjs merge <PR> <sha> [--ticket <key>] [--repo <owner/name>]');
+    console.error('usage: gh-confirm.mjs merge <PR> <sha> [--state <json>] [--ticket <key>] [--repo <owner/name>]');
     process.exit(2);
   }
-  let repo = flag('--repo');
-  try { repo ??= E.ghRepo(); } catch (e) { console.error(`gh-confirm: no --repo, and §0 GitHub repo could not be read (${e.message})`); process.exit(2); }
-  const r = beforeMerge({ repo, pr, sha, ticket: flag('--ticket') });
-  console.log(r.line);
-  process.exitCode = r.code;
+  // Any failure here is an unread confirm, never one the driver could take for a merge on GitHub.
+  try {
+    const repo = flag('--repo') ?? E.ghRepo();
+    const st = flag('--state');
+    const r = beforeMerge({ repo, pr, sha, state: st ? JSON.parse(st) : null, ticket: flag('--ticket') });
+    console.log(r.line);
+    process.exitCode = r.code;
+  } catch (e) {
+    console.log(`unread\t${String(e?.message ?? e).split('\n')[0]}`);
+    process.exitCode = 4;
+  }
 }

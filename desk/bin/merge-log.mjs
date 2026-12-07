@@ -129,14 +129,20 @@ export function record({ repo, pr, sha, by, event, ticket = null, why = null, me
   return e;
 }
 
+// Whether two commit SHAs name the same commit, either one a prefix of the other (seven characters at least).
+export const sameHead = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 7 && b.length >= 7 && (a.startsWith(b) || b.startsWith(a));
+
 // The PR as GitHub has it: { merged, head, login }, `login` the merger it names (null for none), or
-// null when it could not be read.
-export function ghMerged(repo, pr) {
-  const r = spawnSync('gh', ['pr', 'view', String(pr), '--repo', repo, '--json', 'state,headRefOid,mergedBy'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
-  if (r.status !== 0) return null;
+// null when it could not be read. `more` adds { state, draft, review, rollup } (its statusCheckRollup),
+// for a read that confirms a merge (gh-confirm.mjs); `env` is the environment gh runs under.
+export function ghMerged(repo, pr, { more = false, env = process.env, run = spawnSync } = {}) {
+  const fields = `state,headRefOid,mergedBy${more ? ',isDraft,reviewDecision,statusCheckRollup' : ''}`;
+  const r = run('gh', ['pr', 'view', String(pr), '--repo', repo, '--json', fields], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000, env });
+  if (r?.status !== 0) return null;
   try {
     const v = JSON.parse(r.stdout);
-    return { merged: v.state === 'MERGED', head: v.headRefOid ? String(v.headRefOid) : null, login: v.mergedBy?.login ? String(v.mergedBy.login) : null };
+    const g = { merged: v.state === 'MERGED', head: v.headRefOid ? String(v.headRefOid) : null, login: v.mergedBy?.login ? String(v.mergedBy.login) : null };
+    return more ? { ...g, state: v.state ?? null, draft: !!v.isDraft, review: v.reviewDecision || 'NONE', rollup: Array.isArray(v.statusCheckRollup) ? v.statusCheckRollup : [] } : g;
   } catch { return null; }
 }
 // The login GitHub names as the PR's merger: a string, null when it names none, or undefined when it
@@ -153,7 +159,7 @@ export function recordMerged({ repo, pr, sha, g, by = outsideMerger(g.login), ti
   const who = g.login ? by : 'unknown';
   let note = '';
   try { record({ repo, pr, sha: at, by, event: 'merged', mergedBy: g.login ?? null, ticket, path }); } catch (err) { note = `; not written to the merge log (${err.message})`; }
-  const moved = !!g.head && !g.head.startsWith(sha) && !sha.startsWith(g.head);
+  const moved = !!g.head && !sameHead(g.head, sha);
   return { who, at, moved, note };
 }
 // The line naming a head GitHub merged other than the one checked.
@@ -193,7 +199,7 @@ if (isMain) {
   const latestFlag = args.includes('--latest'); if (latestFlag) args.splice(args.indexOf('--latest'), 1);
   const repoFlag = flag('--repo'); const by = flag('--by'); const event = flag('--event'); const why = flag('--why'); const prFlag = flag('--pr'); const ticket = flag('--ticket');
   const [cmd, pr, sha] = args;
-  const usage = 'usage: merge-log.mjs claim <PR> <sha> --by <who> | record <PR> <sha> --by <who> --event merged|armed|disarmed|failed [--ticket <key>] [--why <text>] | outside <PR> <sha> [--ticket <key>] | show [--pr <n>] | show --pr <n> --latest   [--repo <owner/name>]';
+  const usage = 'usage: merge-log.mjs claim <PR> <sha> --by <who> | record <PR> <sha> --by <who> --event merged|armed|disarmed|failed [--ticket <key>] [--why <text>] | show [--pr <n>] | show --pr <n> --latest   [--repo <owner/name>]';
   const die = (m) => { console.error(`merge-log: ${m}`); process.exit(EXIT.SHOW_PERSON); };
   let repo = repoFlag;
   if (!repo) { try { repo = E.ghRepo(); } catch (e) { die(`no --repo, and §0 GitHub repo could not be read (${e.message})`); } }
@@ -207,12 +213,8 @@ if (isMain) {
     for (const e of readLog()) if (e.repo === repo && (prFlag == null || String(e.pr) === String(prFlag))) console.log(eventLine(e));
     process.exit(EXIT.GO_ON);
   }
-  if (!['claim', 'record', 'outside'].includes(cmd) || !/^[1-9][0-9]*$/.test(pr ?? '') || !/^[0-9a-f]{7,40}$/.test(sha ?? '') || (!by && cmd !== 'outside')) die(usage);
-  if (cmd === 'outside') {
-    const o = recordOutside({ repo, pr, sha, ticket });
-    if (!o) process.exit(EXIT.GO_ON + 1);
-    console.log(o.line);
-  } else if (cmd === 'claim') {
+  if (!['claim', 'record'].includes(cmd) || !/^[1-9][0-9]*$/.test(pr ?? '') || !/^[0-9a-f]{7,40}$/.test(sha ?? '') || !by) die(usage);
+  if (cmd === 'claim') {
     const r = claim({ repo, pr, sha, by });
     if (!r.ok) die(r.why);
     console.log(`claimed ${repo}#${pr} at ${sha.slice(0, 12)} for ${by}`);
