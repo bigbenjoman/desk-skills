@@ -861,6 +861,7 @@ case "${STUB_CHECKER:-good}" in
   big) printf '{"verdict":"pass","evidence":[],"confidence":1}'; head -c 1100000 /dev/zero | tr '\0' ' '; printf 'junk\n' ;;
   long) perl -e 'print "{\"verdict\":\"pass\",\"evidence\":[", join(",", map { "\"" . ("x" x 50000) . "\"" } 1..12), "],\"confidence\":0.5}\n"' ;;
   err) echo "checker broke" >&2; exit 3 ;;
+  errflood) head -c 3000000 /dev/zero | tr '\0' 'e' >&2; exit 3 ;;
 esac
 EOF
 chmod +x "$T/stub/semantic-checker"
@@ -921,6 +922,9 @@ check "DS-1175 AC4: a timed-out checker whose helper holds its pipes in a group 
 sem err
 check "DS-1175 AC4: a checker that errors is logged with its error, and triage proceeds" \
   '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [[ "$out" == *"[semantic] fix-thing  prior-art: the checker failed: it exited 3: checker broke; triage proceeds on the code rules"* ]] && [ "$(jq -r .semantic.results[1].verdict "$FT")" = null ]'
+sem errflood
+check "DS-1175 AC4: a checker flooding stderr on one line has only that line's head quoted, and triage proceeds" \
+  '[ $rc -eq 0 ] && [ "$(jq -r .lane "$FT")" = A ] && [[ "$out" == *"[semantic] fix-thing  scope: the checker failed: it exited 3: eeee"*"…; triage proceeds on the code rules"* ]] && [ "${#out}" -lt 100000 ] && [ "$(jq -r ".semantic.failures[0].why | length" "$FT")" -lt 1000 ]'
 
 # AC5: lint-thing's lint finding is refused by rule at on, at an admission; a checker saying pass disagrees.
 { cat "$T/config.md"; sem_row; rules_row on; } > "$T/config-semon.md"

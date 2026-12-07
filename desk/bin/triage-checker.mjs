@@ -29,7 +29,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { isNone, parseCommandItem } from './config-schema.mjs';
 import { rulesPath, statePath } from './batch-state.mjs';
-import { ticketText } from './ticket-text.mjs';
+import { deskJira, JIRA_TIMEOUT_MS, ticketText } from './ticket-text.mjs';
 
 export const VERSION = 1;
 export const KINDS = Object.freeze(['scope', 'prior-art']);
@@ -65,6 +65,10 @@ export function parseReply(raw) {
 }
 
 export const MAX_REPLY = 1 << 20;
+// Only stderr's tail is kept, and the last line quoted in an error is cut to ERR_LINE characters, so a
+// command flooding stderr neither grows this process nor floods triage's own output.
+const ERR_TAIL = 64 << 10;
+export const ERR_LINE = 500;
 
 // Runs `cmd` in `cwd` with `request` on stdin. -> {stdout} on exit 0 ({stdout: null, tooBig: true} for
 // a reply over MAX_REPLY bytes), else {error}. A command past `timeoutMs` is stopped with its whole
@@ -98,11 +102,17 @@ export function askChecker(cmd, request, { cwd = process.cwd(), timeoutMs = 300_
       grace = setTimeout(() => { kill('SIGKILL'); finish(late()); }, 2000);
     }, timeoutMs);
     child.stdout.on('data', (b) => { size += b.length; if (size <= MAX_REPLY) out.push(b); });
-    child.stderr.on('data', (b) => { err.push(b); });
+    let errSize = 0;
+    child.stderr.on('data', (b) => {
+      err.push(b);
+      errSize += b.length;
+      while (errSize - err[0].length >= ERR_TAIL) errSize -= err.shift().length;
+    });
     child.stdin.on('error', () => { /* a command that never reads its request */ });
     child.on('error', (e) => finish({ error: `it could not start (${e.message})` }));
     child.on('close', (code, signal) => {
-      const last = Buffer.concat(err).toString('utf8').trim().split('\n').pop();
+      const tail = Buffer.concat(err).toString('utf8').trim().split('\n').pop();
+      const last = tail.length > ERR_LINE ? `${tail.slice(0, ERR_LINE)}…` : tail;
       if (timedOut) finish(late());
       else if (code !== 0) finish({ error: `it exited ${code ?? signal}${last ? `: ${last}` : ''}` });
       else if (size > MAX_REPLY) finish({ stdout: null, tooBig: true });
@@ -124,18 +134,14 @@ export function disagreement(kind, reply, rules) {
 
 // The ticket's text and comments: a GitHub issue's from gh, else as ticket-text.mjs reads them (the
 // tracker's description and comments, or the ticket file).
-const jiraOut = (args) => {
-  try { return { ok: true, out: execFileSync('desk-jira', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 }).trim() }; }
-  catch (e) { return { ok: false, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message }; }
-};
 function readTicket(key) {
   const kind = E.ticketKind(key);
   if (!kind.ok) throw new Error(kind.error ?? `${key} is not a ticket id`);
   if (kind.kind === 'issue') {
     return execFileSync('gh', ['issue', 'view', key.replace(/^issue-/, ''), '--repo', E.ghRepo(), '--comments'],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 });
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: JIRA_TIMEOUT_MS, maxBuffer: 64 << 20 });
   }
-  return ticketText(E.stateDir(), key, jiraOut);
+  return ticketText(E.stateDir(), key, deskJira);
 }
 
 const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
