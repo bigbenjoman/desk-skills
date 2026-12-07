@@ -247,8 +247,9 @@ const putOff = (ticket, question, dir = '/state') => ({ ticket, question, cause:
     'AB-3': { key: 'AB-3', state: 'parked', draft_pr: 41 },
     'AB-4': { key: 'AB-4', state: 'parked', result: { pr: 43 }, pr_status: { pr: 43, state: 'OPEN' } },
     'AB-5': { key: 'AB-5', state: 'parked', result: { pr: 44 } },
+    'AB-7': { key: 'AB-7', state: 'parked', pr_status: { pr: 41, state: 'MERGED', url: 'https://github.com/o/other/pull/41' } },
   } }));
-  const co = (ticket, more = {}) => noteCloseout({ queue, state: dir, ticket, read, ...more });
+  const co = (ticket, more = {}) => noteCloseout({ queue, state: dir, ticket, read, here: 'https://github.com/o/r', ...more });
   const r = co('AB-1', { how: 'done' });
   t('DS-1109 AC5 a close-out with its PR open is refused, naming the PR', j([r?.pr, /PR #41 is still open/.test(r?.refused ?? '')]), j([41, true]));
   t('DS-1109 AC5 and writes no note', existsSync(join(dir, 'closed-out', 'AB-1.json')), false);
@@ -260,6 +261,7 @@ const putOff = (ticket, question, dir = '/state') => ({ ticket, question, cause:
   const unread = co('AB-5', { how: 'done' });
   t('DS-1109 AC5 a PR that cannot be read refuses it, saying so', j([unread?.pr, /#44 could not be read/.test(unread?.refused ?? '')]), j([44, true]));
   t('DS-1109 AC5 a ticket with no PR is no bar', openPrOf({ key: 'AB-6' }, { read }), null);
+  t('DS-1109 AC5 another repo\'s PR its status names is not read as this repo\'s', co('AB-7', { how: 'done' })?.refused, undefined);
 }
 
 const quiet = withNoIo(() => run(snap(byKey(held('AB-1', 'AB-2'), { key: 'AB-2', state: 'done', merged_at: at(-1) }))).settles.length);
