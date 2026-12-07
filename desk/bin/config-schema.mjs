@@ -861,6 +861,7 @@ export const ROWS = Object.freeze([
   v('decider-judgement-only', '3b', 'Decider: judgement items only', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('settle-release-landed', '3b', 'Settle: release landed holds', 'off-shadow-on', 'shadow', dflt('off')),
   v('settle-close-superseded', '3b', 'Settle: close superseded PRs', 'off-shadow-on', 'shadow', dflt('off')),
+  v('settle-link-mirror', '3b', 'Settle: mirror Blocked by lines', 'off-shadow-on', 'shadow', dflt('off')),
   v('promotion-owner', '3b', 'Promotion owner', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('promotion-lag-cap', '3b', 'Promotion lag cap (hours)', 'number', '24', dflt('24')),
   v('ask-gate', '3b', 'Ask gate', 'off-shadow-on', 'shadow', dflt('shadow')),
