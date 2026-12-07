@@ -503,6 +503,10 @@ import {
   ticketCallFacts,
 } from './host-actions.mjs';
 import {
+  DEFAULT_PASS_INTERVAL_S,
+  installedInterval,
+} from './installed.mjs';
+import {
   INTAKE_EVERY_MS,
   MAX_TRIAGE,
   blockerTruth,
@@ -3702,6 +3706,24 @@ for (const t of DRY ? [] : Object.values(queue().tickets)) {
   if (recorded(t.park?.clears_when)) continue;
   if (finishPush(t)) continue;
   takeRecommended(t);
+}
+// A ticket left `queued` beside its triage record for a pass interval or more was added and never
+// admitted, so no worker would ever take it: admitted from that record in place. One the admit refuses
+// is said once for each refusal (admit_refused), naming the command.
+{
+  const every = (Number(installedInterval(E.repoSlug())) || DEFAULT_PASS_INTERVAL_S) * 1000;
+  for (const t of DRY ? [] : Object.values(queue().tickets)) {
+    if (t.state !== 'queued') continue;
+    let since;
+    try { since = Math.max(statSync(join(STATE, 'triage', `${t.key}.json`)).mtimeMs, Date.parse(t.added_at ?? '') || 0); } catch { continue; }
+    if (Date.parse(PASS_AT) - since < every) continue;
+    const a = qRun(['admit', t.key, '--by', 'pass', '--queued']);
+    if (a.ok) { report.recovered.push(`${t.key}: queued beside its triage record and never admitted: ${lastLine(a.out)}`); continue; }
+    const why = lastLine(a.out);
+    if (t.admit_refused === why || why.endsWith('is no longer queued: nothing admitted')) continue;
+    q('set', t.key, `admit_refused=${why}`);
+    sayWait('step', `${t.key}: queued beside its triage record and never admitted, and the admit was refused (${why}): settle that, then ${process.env.DESK_BATCH ? `DESK_BATCH=${process.env.DESK_BATCH} ` : ''}node ${join(SHOWN_BIN, 'queue.mjs')} admit ${t.key}`);
+  }
 }
 // A relabelled step the person replied undo to in the digest (step-label.mjs undoOf): its own label is
 // back, and the undo itself keeps that step from being relabelled again (stepLabelOf).
