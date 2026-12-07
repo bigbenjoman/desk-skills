@@ -8,8 +8,8 @@
 #     archived; a named batch it leaves out is logged, with why, once until that changes. The list is
 #     read afresh each sweep, so a batch made before the driver started and one made while it runs are
 #     covered alike;
-#   - reads the open PRs on every base in one `gh pr list` and keeps the author's, into
-#     <state>/merge-driver/open-prs.json;
+#   - reads the open PRs on every base in one `gh pr list` (the GitHub mirror's copy with mirror reads
+#     on: merge-driver-lib.sh gh_pr_list) and keeps the author's, into <state>/merge-driver/open-prs.json;
 #   - runs one loop of each covered batch's own driver in turn (merge-driver.sh --tickets <its tickets>,
 #     with --batch for a named batch), which reads that list instead of asking GitHub again, and merges
 #     onto that batch's base as a driver of its own would. A red base holds only its own batch's loop;
@@ -42,6 +42,7 @@ IFS="$(printf '\t')" read -r R_STATE R_REPO R_AUTHOR R_BIN R_EXITS <<EOF_R
 $R
 EOF_R
 mkdir -p "$R_STATE/merge-driver" || exit 1
+MIRROR_READS="$R_BIN/mirror/reads.mjs"
 if [ -n "$LOG" ]; then exec >>"$R_STATE/merge-driver.log" 2>&1; fi
 log(){ echo "$(date -u +%H:%M:%SZ) $*"; }
 
@@ -212,9 +213,11 @@ EOF_P
 
   # Every author's open PRs, the author's kept here: gh's --author is a GitHub search, refused while
   # searches are though ordinary reads still work. With each PR's checks and review decision, so a loop
-  # reuses an unchanged PR's verdict.
-  raw=$(gh pr list --repo "$R_REPO" --state open --limit "$LIST_LIMIT" \
+  # reuses an unchanged PR's verdict. With mirror reads on, the GitHub mirror's list (gh_pr_list).
+  MIRROR_MODE=$(mirror_mode)
+  raw=$(gh_pr_list --repo "$R_REPO" --state open --limit "$LIST_LIMIT" \
       --json "number,title,headRefName,baseRefName,isDraft,author,$PR_STATE_FIELDS" 2>"$GH_ERR"); rc=$?
+  if [ "$rc" -eq 3 ]; then say "the open PRs are unread this sweep: $(tail -1 "$GH_ERR" 2>/dev/null) — a fresh copy comes with the mirror's next cycle"; pause 60; continue; fi
   if [ "$rc" -ne 0 ]; then
     if signed_out "$rc" "$GH_ERR"; then
       log "FAIL: gh is signed out ($(tail -1 "$GH_ERR" 2>/dev/null)) — nothing can merge until \`gh auth login\`; stopping"; exit 1

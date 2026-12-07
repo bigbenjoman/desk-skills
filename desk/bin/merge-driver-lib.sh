@@ -43,6 +43,26 @@ lock_take(){
 # BUDGET_EXIT), which is unread: whatever its message says, it is not a sign-in problem.
 signed_out(){ [ "$1" -ne 75 ] && { [ "$1" -eq 4 ] || grep -qiE 'gh auth login|not logged in|HTTP 401|bad credentials' "$2" 2>/dev/null; }; }
 
+# How this loop reads PRs (mirror/reads.mjs, MIRROR_READS its path): `on` from the GitHub mirror's copy,
+# `degraded` live with the mirror down, `off` live as before. Read once per loop into MIRROR_MODE.
+mirror_mode(){ node "$MIRROR_READS" mode 2>/dev/null | cut -f1 | grep -E '^(on|off|degraded)$' || echo off; }
+# gh_pr_list <gh pr list arguments>: with MIRROR_MODE on, a list of open PRs is the mirror's (of --base,
+# where given), each PR with every field desk reads from gh's --json and its `fingerprint`, or exit 3 with
+# why on stderr where the mirror's copy is too old: the list is unread this loop. Degraded, gh is read
+# under DESK_GH_MIRROR=degraded, which the call log records; off, or a list not of open PRs, as gh gives it.
+gh_pr_list(){
+  local a prev="" base="" repo="" st=""
+  for a in "$@"; do
+    case "$prev" in --base) base="$a" ;; --repo|-R) repo="$a" ;; --state) st="$a" ;; esac
+    prev="$a"
+  done
+  case "${MIRROR_MODE:-off}" in
+    on) if [ "$st" = open ] && [ -n "$repo" ]; then node "$MIRROR_READS" list "$repo" ${base:+--base "$base"}; else gh pr list "$@"; fi ;;
+    degraded) DESK_GH_MIRROR=degraded gh pr list "$@" ;;
+    *) gh pr list "$@" ;;
+  esac
+}
+
 # pause_for <secs>: the wait itself. The sleep runs in the background, since `wait` returns as soon as
 # TERM arrives where a foreground sleep would not.
 pause_for(){

@@ -514,6 +514,8 @@ GATE="$DESK_RUN_BIN/gate.mjs"
 THREADS="$DESK_RUN_BIN/review-threads.mjs"
 DEPENDABOT="$DESK_RUN_BIN/dependabot.mjs"
 THREADS_QUERY="$(node "$THREADS" query)" || { log "FAIL: review-threads.mjs could not be read"; exit 1; }
+# Each loop's PR reads go through the GitHub mirror with mirror reads on (merge-driver-lib.sh mirror_mode).
+MIRROR_READS="$DESK_RUN_BIN/mirror/reads.mjs"; MIRROR_MODE=off
 REPO="$DESK_GH_REPO"
 # This driver's name in the merge log (merge-log.mjs): its state directory under ~/.desk-autopilot, the
 # repo's slug or a named batch's, as one driver runs per state directory (its lock, below).
@@ -563,7 +565,8 @@ NODE
 # keys') based on the default branch, or on any base with PRS_BASE set empty. PRS_ANY set lists every
 # author's PRs and matches the key's regex even where a branch is recorded: every PR on the key, not
 # only the batch's. A list gh could not give returns 1, or 4 when gh is signed out (gh's own exit code
-# for it, or a 401), with gh's error in $GH_ERR: it runs in a $( ), so it cannot log.
+# for it, or a 401), or 3 when the GitHub mirror's copy is unread this loop, with the error in $GH_ERR:
+# it runs in a $( ), so it cannot log.
 GH_ERR="$SD/gh-pr-list.err"
 # The most PRs one lane listing reads. It lists every author's, so it reads more than the author's own:
 # an open list as long as this may have left the author's out, so it is a list gh could not give
@@ -577,9 +580,11 @@ prs(){
   # In a sweep, the author's open PRs on every base were read once for all the repo's batches.
   if [ "$st" = open ] && [ -n "$author" ] && [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then raw="$(cat "$MERGE_DRIVER_OPEN_PRS" 2>"$GH_ERR")"; rc=$?
   else
-    # Every author's, filtered to the author here: --author is a GitHub search (by_author).
-    raw="$(gh pr list --repo "$REPO" --state "$st" ${base:+--base "$base"} --limit "$PR_LIST_LIMIT" \
+    # Every author's, filtered to the author here: --author is a GitHub search (by_author). An open list is
+    # the GitHub mirror's with mirror reads on, which returns 3 where its copy is unread this loop.
+    raw="$(gh_pr_list --repo "$REPO" --state "$st" ${base:+--base "$base"} --limit "$PR_LIST_LIMIT" \
         --json "number,title,headRefName,baseRefName,isDraft,author${PRS_RAW:+,$PR_STATE_FIELDS}" 2>"$GH_ERR")"; rc=$?
+    [ "$rc" -eq 3 ] && return 3
     if [ "$rc" -eq 0 ]; then
       local lim=0; [ "$st" = open ] && lim="$PR_LIST_LIMIT"
       raw="$(printf '%s' "$raw" | by_author "$author" "$lim" 2>"$GH_ERR")" || rc=1
@@ -602,8 +607,9 @@ prs(){
 
 # ---- an unchanged PR reuses its last gate verdict ------------------------------------------------
 # A PR's state as this loop's open-PR list read it (pr_state): its head, merge state, review decision,
-# whether auto-merge is armed, title, base, every check's run and state, and the config the gate
-# reads. Its gate verdict (gate.mjs pr) is kept in $SD/verdict-<n>.json with the state it was read at, and a later loop at the same state
+# whether auto-merge is armed, title, base, every check's run and state, the config the gate reads, and
+# with mirror reads on the GitHub mirror's fingerprint of it (head, checks, reviews and review threads,
+# mirror/store.mjs fingerprint), so a new review or thread reply is a change too. Its gate verdict (gate.mjs pr) is kept in $SD/verdict-<n>.json with the state it was read at, and a later loop at the same state
 # reuses it with no gate reads: nothing the verdict rests on has changed. Never reused: a verdict older
 # than MERGE_DRIVER_VERDICT_SECS (default 1800; 0 reads afresh every loop), one at a state with a check
 # queued (a queued check turns offline with time alone), one whose head is confirming (its merge reads
@@ -632,7 +638,7 @@ pr_state(){
   for f in "$LIST_RAW" "$LIST_DEPENDABOT" "$LIST_EPIC"; do [ ! -s "$f" ] || lists+=("$f"); done
   [ "${#lists[@]}" -gt 0 ] || return 0
   jq -cs --argjson n "$1" --arg cfg "$CONFIG_TAG" 'add | [.[] | select(.number == $n and (.headRefOid // "") != "" and (.statusCheckRollup | type) == "array")][0] // empty
-    | { sha: .headRefOid, merge: (.mergeStateStatus // ""), review: (.reviewDecision // ""), auto: (.autoMergeRequest != null), title: (.title // ""), base: .baseRefName, cfg: $cfg,
+    | { sha: .headRefOid, merge: (.mergeStateStatus // ""), review: (.reviewDecision // ""), auto: (.autoMergeRequest != null), title: (.title // ""), base: .baseRefName, cfg: $cfg, fp: (.fingerprint // null),
         queued: any(.statusCheckRollup[]; (.status // "") | ascii_upcase | test("^(QUEUED|PENDING|WAITING|REQUESTED)$")),
         checks: ([.statusCheckRollup[] | [.__typename, (.name // .context), .workflowName, .status, (.conclusion // .state), (.detailsUrl // .targetUrl), .startedAt, .completedAt] | tojson] | sort) }' \
     "${lists[@]}" 2>/dev/null
@@ -666,7 +672,7 @@ seen(){ printf '%s\t%s\n' "$1" "$2" >> "$SEEN"; }
 # a cloud ticket's own PR the login that opened it counts with VERDICT_BY, as in head_verdict. The read is
 # also compared with the mirror's copy while a mirror runs (mirror/shadow.mjs, reader threads).
 feedback(){ # feedback <n> [<key>]
-  threads_raw "$1" | node "$THREADS" read --handle "$VERDICT_BY" --clean "$CLEAN_ROW" --pr "$1" --repo "$REPO" ${2:+--ticket "$2"} 2>/dev/null
+  threads_raw "$1" | node "$THREADS" read --handle "$VERDICT_BY" --clean "$CLEAN_ROW" --pr "$1" ${THREADS_LIVE:+--repo "$REPO"} ${2:+--ticket "$2"} 2>/dev/null
 }
 # Whether a clean review stands at the head, as review-threads.mjs readVerdict says (one JSON line).
 # Nothing when GitHub could not be read. <key> is the PR's ticket, whose pin gives the review-reuse lever,
@@ -677,12 +683,26 @@ head_verdict(){ # head_verdict <n> [<base>] [<key>]
 # The PR's THREADS_QUERY payload is sent to GitHub once per PR per loop: try_pr clears it, threads_load
 # reads it (in the shell itself, not in $( ), or what it read is lost), and feedback, stale_approval and
 # head_verdict take it from threads_raw. A failed read is kept as failed, so the PR's later reads that
-# loop say they could not read it rather than send the query again.
-THREADS_PR=""; THREADS_RAW=""; THREADS_OK=""
+# loop say they could not read it rather than send the query again. With MIRROR_MODE on, the payload is
+# the GitHub mirror's copy (mirror/reads.mjs threads), and nothing is sent: one too old to decide on is
+# unread this loop. Degraded, it is read live under DESK_GH_MIRROR=degraded. THREADS_LIVE marks a live
+# read, which feedback compares with the mirror in shadow.
+THREADS_PR=""; THREADS_RAW=""; THREADS_OK=""; THREADS_LIVE=""
 threads_load(){ # threads_load <n>
   [ "$THREADS_PR" = "$1" ] && return 0
-  THREADS_PR="$1"; THREADS_OK=""
-  THREADS_RAW=$(gh api graphql -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F n="$1" -f query="$THREADS_QUERY" 2>/dev/null) && THREADS_OK=1
+  THREADS_PR="$1"; THREADS_OK=""; THREADS_LIVE=""
+  local trc=2
+  if [ "$MIRROR_MODE" = on ]; then
+    THREADS_RAW=$(node "$MIRROR_READS" threads "$REPO" "$1" 2>/dev/null); trc=$?
+    [ "$trc" -eq 0 ] && THREADS_OK=1
+  fi
+  [ "$trc" -eq 2 ] || return 0
+  THREADS_LIVE=1
+  if [ "$MIRROR_MODE" = degraded ]; then
+    THREADS_RAW=$(DESK_GH_MIRROR=degraded gh api graphql -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F n="$1" -f query="$THREADS_QUERY" 2>/dev/null) && THREADS_OK=1
+  else
+    THREADS_RAW=$(gh api graphql -f owner="${REPO%%/*}" -f name="${REPO#*/}" -F n="$1" -f query="$THREADS_QUERY" 2>/dev/null) && THREADS_OK=1
+  fi
   return 0
 }
 # threads_raw <n>: the payload threads_load read for <n>, failing where that read failed. One not loaded
@@ -1404,7 +1424,7 @@ ticketless_prs(){
   [ -n "$rec" ] || return 0
   if [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then raw=$(cat "$MERGE_DRIVER_OPEN_PRS" 2>/dev/null) || return 0
   else
-    raw=$(gh pr list --repo "$REPO" --state open --base "$BASE_BRANCH" --limit "$PR_LIST_LIMIT" \
+    raw=$(gh_pr_list --repo "$REPO" --state open --base "$BASE_BRANCH" --limit "$PR_LIST_LIMIT" \
         --json number,isDraft,baseRefName,author 2>/dev/null | by_author "$AUTHOR" "$PR_LIST_LIMIT") || return 0
   fi
   try_unowned "$rec" "$raw" "no ticket owns it" "no ticket owns"
@@ -1435,7 +1455,7 @@ EOF_UNOWNED
 base_prs(){
   local raw rec
   # Every author's PRs into the base, filtered to the author here: --author is a GitHub search (by_author).
-  raw=$(gh pr list --repo "$REPO" --state open --base "$BASE_BRANCH" --limit "$PR_LIST_LIMIT" \
+  raw=$(gh_pr_list --repo "$REPO" --state open --base "$BASE_BRANCH" --limit "$PR_LIST_LIMIT" \
       --json "number,title,headRefName,baseRefName,isDraft,body,createdAt,author,$PR_STATE_FIELDS" 2>/dev/null | by_author "$AUTHOR" "$PR_LIST_LIMIT") || { log "could not list the PRs into $BASE_BRANCH" >&2; echo 1 > "$SD/light-unread"; return 0; }
   printf '%s' "$raw" > "$SD/open-prs.json" || { echo 1 > "$SD/light-unread"; return 0; }
   # With each PR's head and checks, so an unchanged one reuses its verdict (pr_state).
@@ -1500,7 +1520,7 @@ dependabot_prs(){
   if [ "$row" = none ]; then dependabot_drop_asks "  "; return 0; fi
   # Every author's PRs into the base, filtered to Dependabot's here: --author is a GitHub search
   # (by_author). gh names a GitHub App's PR author app/<its slug>.
-  raw=$(gh pr list --repo "$REPO" --state open --base "$BASE_BRANCH" --limit "$PR_LIST_LIMIT" \
+  raw=$(gh_pr_list --repo "$REPO" --state open --base "$BASE_BRANCH" --limit "$PR_LIST_LIMIT" \
       --json "number,title,isDraft,baseRefName,author,$PR_STATE_FIELDS" 2>/dev/null | by_author app/dependabot "$PR_LIST_LIMIT") || return 0
   # With each PR's state, so an unchanged one reuses its verdict (pr_state).
   printf '%s' "$raw" > "$LIST_DEPENDABOT" 2>/dev/null || true
@@ -1570,7 +1590,7 @@ note_repairs(){
   if [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then
     raw=$(jq -c --arg b "$BASE_BRANCH" '[.[] | select(.baseRefName == $b)]' "$MERGE_DRIVER_OPEN_PRS" 2>/dev/null) || return 0
   else
-    raw=$(gh pr list --repo "$REPO" --state open ${BASE_BRANCH:+--base "$BASE_BRANCH"} --limit "$PR_LIST_LIMIT" \
+    raw=$(gh_pr_list --repo "$REPO" --state open ${BASE_BRANCH:+--base "$BASE_BRANCH"} --limit "$PR_LIST_LIMIT" \
         --json number,headRefOid,mergeStateStatus,author 2>/dev/null | by_author "$AUTHOR" "$PR_LIST_LIMIT") || return 0
   fi
   while IFS="$TAB" read -r n sha ms; do
@@ -1806,12 +1826,17 @@ stale_base(){ # stale_base <n> <sha> <gate json> <key>
   return 1
 }
 
+# person_wait <n> <sha>: PR <n>, green and confirmed at <sha>, is held only for a person's step (the
+# production gate, the batch's tap, a merge grant only they give): its kept verdict is reused at that head
+# (try_pr) rather than read afresh every loop. person_waits <n> <sha>: whether it is so marked.
+person_wait(){ printf '%s\n' "$2" > "$SD/person-$1"; }
+person_waits(){ [ -n "$2" ] && grep -Fxqs -- "$2" "$SD/person-$1"; }
 # confirm_due <n> <epoch>: PR <n> is confirming until <epoch>; the loop keeps the soonest, so its pause
 # ends when that hold does.
 CONFIRM_DUE=""; CONFIRM_PR=""
 confirm_due(){ if [ -z "$CONFIRM_DUE" ] || [ "$2" -lt "$CONFIRM_DUE" ]; then CONFIRM_DUE="$2"; CONFIRM_PR="$1"; fi; }
 try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
-  local n="$1" key="$2" g pst kept sha ms state holds met carried="" bare nbare bare_more hold_checks="" fb decision unresolved held settled tid text green_at out waived label grant steps="" firsts="" review_required awaiting verdict carried_from carried_range want="$BASE_BRANCH" view="" mat="" head="" pbase="" bump="" owner="a desk PR no ticket owns"
+  local n="$1" key="$2" g pst psha reused kept sha ms conf crc state holds met carried="" bare nbare bare_more hold_checks="" fb decision unresolved held settled tid text green_at out waived label grant steps="" firsts="" review_required awaiting verdict carried_from carried_range want="$BASE_BRANCH" view="" mat="" head="" pbase="" bump="" owner="a desk PR no ticket owns"
   EPIC_KEY=""; [ "${3:-}" = epic ] && EPIC_KEY="$key"
   # A Dependabot PR has no ticket either: it takes the gate of a desk PR no ticket owns, with its bump checked too.
   DEPENDABOT_PR=""; if [ "${3:-}" = dependabot ]; then DEPENDABOT_PR=1; owner="a Dependabot PR"; fi
@@ -1819,13 +1844,16 @@ try_pr(){ # try_pr <n> <key> [epic|ticketless|dependabot] -> 0 when it merged
   THREADS_PR=""
   # A PR whose checks this loop did not read leaves the light loop's offline record kept, not replaced.
   backed_off "$n" && { OFFLINE_PARTIAL=1; log "#$n backed off after a refused merge — retrying later"; return 1; }
-  pst=$(pr_state "$n"); g=""
+  pst=$(pr_state "$n"); g=""; reused=""
+  psha=$(printf '%s' "$pst" | jq -r '.sha // empty' 2>/dev/null)
   # A head confirming (green, waived or a red base's repair) is read afresh, whatever its kept verdict
-  # says: the merge it may lead to rests on a read of its own.
-  if [ -z "$(awk -v s="$(printf '%s' "$pst" | jq -r '.sha // empty' 2>/dev/null)" 's != "" && $1 == s' "$SD/green-$n" 2>/dev/null)" ] \
+  # says: the merge it may lead to rests on a read of its own. Not one green and held only for a person
+  # at that head (person_waits): its verdict stands while nothing changes, up to VERDICT_SECS, and is
+  # read afresh before it merges.
+  if { [ -z "$(awk -v s="$psha" 's != "" && $1 == s' "$SD/green-$n" 2>/dev/null)" ] || person_waits "$n" "$psha"; } \
       && kept=$(reused_verdict "$n" "$pst"); then
-    g="${kept%%"$TAB"*}"
-    log "#$n verdict reused at $(printf '%s' "$pst" | jq -r '.sha[:9]'), read at ${kept#*"$TAB"}: its head, checks and merge state are unchanged — no gate reads"
+    g="${kept%%"$TAB"*}"; reused=1
+    log "#$n verdict reused at ${psha:0:9}, read at ${kept#*"$TAB"}: its head, checks and merge state are unchanged — no gate reads"
   fi
   if [ -z "$g" ]; then
     g=$(node "$GATE" pr "$n" --repo "$REPO" --merger "$AUTHOR" --files-cache "$SD/pr-files.json" 2>&1) || { OFFLINE_PARTIAL=1; seen "$n" unread; log "#$n could not be evaluated: $(printf '%s' "$g" | tail -1)"; return 1; }
@@ -2117,24 +2145,34 @@ EOF_RESOLVE
   if ! tree_checked "$n" "$sha" "$key" "$want"; then next_release "$n"; return 1; fi
   # Last of the gate, so the person is asked only about a PR that would merge otherwise.
   # A Dependabot PR's is its tap, after the grant below, so the person is never offered a merge desk may not make.
-  if [ -z "$DEPENDABOT_PR" ] && [ -n "$TICKETLESS" ] && [ "$want" = "$(printf '%s' "$g" | jq -r '.defaultBranch // empty')" ] && prod_gate "$n" "$sha"; then disarm "$n" "$g"; next_release "$n"; return 1; fi
+  # Each hold below waits only on a person, so the PR is marked so (person_wait) and its verdict is
+  # reused at this head until something changes.
+  if [ -z "$DEPENDABOT_PR" ] && [ -n "$TICKETLESS" ] && [ "$want" = "$(printf '%s' "$g" | jq -r '.defaultBranch // empty')" ] && prod_gate "$n" "$sha"; then disarm "$n" "$g"; next_release "$n"; person_wait "$n" "$sha"; return 1; fi
 
   if ! grant=$(node "$DESK_ENV_MJS" merge-grant 2>&1); then
     log "FAIL: ${grant#*"$TAB"} — not merging #$n; stopping"; exit 1
   fi
   # The batch's Stage 3 approval was asked for its own PRs; a PR no ticket owns merges only under §3's own grant.
   if [ -n "$TICKETLESS" ] && [ "${grant%%"$TAB"*}" != config ]; then
-    disarm "$n" "$g"; next_release "$n"
+    disarm "$n" "$g"; next_release "$n"; person_wait "$n" "$sha"
     log "#$n $label at ${sha:0:9}, HELD: no ticket owns it, and desk may merge it only by the batch's Stage 3 approval (${grant#*"$TAB"}), which covers the batch's own PRs — a person merges it"
     return 1
   fi
   # Under the batch's tap (standing.mjs), only at the head and into the target the person approved: any
   # other waits in the queue's merge_tap, which needs-you shows as one item for the batch.
-  if [ "${grant%%"$TAB"*}" = batch ] && ! tap_covered "$n" "$sha" "$want" "$label"; then disarm "$n" "$g"; next_release "$n"; return 1; fi
+  if [ "${grant%%"$TAB"*}" = batch ] && ! tap_covered "$n" "$sha" "$want" "$label"; then disarm "$n" "$g"; next_release "$n"; person_wait "$n" "$sha"; return 1; fi
   if [ -n "$DEPENDABOT_PR" ] && [ "$want" = "$(printf '%s' "$g" | jq -r '.defaultBranch // empty')" ] && [ "$(prod_row)" != no ] \
     && ! dependabot_tap "$n" "$sha" "$(printf '%s' "$g" | jq -r '.title // ""')" "$bump"; then
-    disarm "$n" "$g"; next_release "$n"; return 1
+    disarm "$n" "$g"; next_release "$n"; person_wait "$n" "$sha"; return 1
   fi
+  # The person's step is done, but the verdict was one reused while it waited: the merge rests on a read
+  # of its own, made on the next loop.
+  if [ -n "$reused" ] && person_waits "$n" "$sha"; then
+    rm -f "$SD/person-$n"; confirm_due "$n" "$(date +%s)"
+    log "#$n $label at ${sha:0:9}: nothing waits on a person now, and its verdict was reused while one did — read afresh before merging"
+    return 1
+  fi
+  rm -f "$SD/person-$n"
   # Last before the merge, so a check never runs for a PR that would not merge after it. The row is
   # read again here, as the grant is, so revoking it stops a driver that is already running.
   if [ -n "$hold_checks" ]; then
@@ -2164,7 +2202,7 @@ EOF_RESOLVE
   lease_take "$n" "$sha" "$want" || { unit_done 0; return 1; }
   # With the kind on, the merge call is bounded (desk_timeout: 124, or 137 where it outlived the TERM),
   # so the hold is too; in shadow it runs as before.
-  local mcall=() mrc msecs="$MERGE_SECS" outside
+  local mcall=() mrc msecs="$MERGE_SECS"
   [ -n "$MLEASE_ENFORCED" ] && mcall=(desk_timeout "$msecs")
   # Claimed in the machine-wide merge log first (merge-log.mjs), so a session merging the same PR, or
   # one that already did, stops this merge instead of racing it, and who merged it is recorded.
@@ -2172,15 +2210,24 @@ EOF_RESOLVE
     lease_free "$n"; unit_done 0
     log "#$n NOT merged: ${claimed#merge-log: } — backing off 10m"; back_off "$n"; return 1
   fi
-  # Already merged on GitHub since the gate read it: someone else merged it, so the merge log names them
-  # as GitHub does (`github <login>`, `unknown` where it names none) at the head GitHub merged, and
-  # nothing is merged here (merge-log.mjs outside). Unmerged or unread, it merges as before. It is the
-  # merge's one confirming read, so the gh wrapper sends it whatever the budget (DESK_GH_CONFIRM).
-  if outside=$(${mcall[@]+"${mcall[@]}"} env DESK_GH_CONFIRM=1 node "$DESK_RUN_BIN/merge-log.mjs" outside "$n" "$sha" ${key:+--ticket "$key"} --repo "$REPO" 2>/dev/null); then
-    lease_free "$n"; unit_done 0; rm -f "$SD/green-$n"
-    log "#$n $outside — not merged by this driver"
-    return 1
-  fi
+  # The merge's one confirming read (gh-confirm.mjs), which the gh wrapper sends whatever the budget and
+  # the call log marks `confirm`. Already merged on GitHub since the gate read it: someone else merged it,
+  # so the merge log names them as GitHub does (`github <login>`, `unknown` where it names none) at the
+  # head GitHub merged, and nothing is merged here. Open at another head than the gate read: not merged
+  # on that verdict. Unread: with mirror reads on the verdict rests on the mirror's copy, which is never
+  # merged on alone, so it waits; otherwise it merges as before, pinned to the head the gate read.
+  conf=$(${mcall[@]+"${mcall[@]}"} node "$DESK_RUN_BIN/gh-confirm.mjs" merge "$n" "$sha" ${key:+--ticket "$key"} --repo "$REPO" 2>/dev/null); crc=$?
+  case "$crc" in
+    0) ;;
+    1) lease_free "$n"; unit_done 0; rm -f "$SD/green-$n"
+       log "#$n ${conf#*"$TAB"} — not merged by this driver"; return 1 ;;
+    3) lease_free "$n"; unit_done 0; rm -f "$SD/green-$n" "$SD/verdict-$n.json"
+       log "#$n is open at ${conf#*"$TAB"} on GitHub, not ${sha:0:9}, the head its gate read — not merging; gated again next loop"; return 1 ;;
+    *) if [ "$MIRROR_MODE" = on ]; then
+         lease_free "$n"; unit_done 0
+         log "#$n could not be read live before its merge, and its verdict rests on the GitHub mirror's copy — not merging it this loop"; return 1
+       fi ;;
+  esac
   out=$(${mcall[@]+"${mcall[@]}"} gh pr merge "$n" --repo "$REPO" "--$MERGE_METHOD" --match-head-commit "$sha" 2>&1); mrc=$?
   if [ -n "$MLEASE_ENFORCED" ] && { [ "$mrc" -eq 124 ] || [ "$mrc" -eq 137 ]; }; then
     # Its claim stays in the merge log, so no other merger takes the PR before GitHub is read again. It
@@ -2193,7 +2240,7 @@ EOF_RESOLVE
   if [ "$mrc" -eq 0 ]; then
     # merge-log.mjs reads the login GitHub names as the merger onto the line (`unknown` where it names none).
     node "$DESK_RUN_BIN/merge-log.mjs" record "$n" "$sha" --by "$MERGER" --event merged ${key:+--ticket "$key"} --repo "$REPO" >/dev/null 2>&1 || log "#$n merge not written to the merge log"
-    log "#$n MERGED (${key:-$owner})"; rm -f "$SD/green-$n"; unit_done 1
+    log "#$n MERGED (${key:-$owner})"; rm -f "$SD/green-$n" "$SD/person-$n"; unit_done 1
     # A hold it merged past goes with the ticket to the base's own PR into the default branch (pass.mjs).
     if [ -n "$carried" ]; then
       if node "$Q" set "$key" "promotion_hold=$carried" >/dev/null 2>&1; then log "#$n §4 Merge holds recorded for $BASE_BRANCH's own PR: $carried"
@@ -2318,8 +2365,9 @@ while true; do
   if [ -z "$BASE_ONLY" ]; then join_queue_tickets; release_chain; fi
 
   # The light loop's list, with each PR's state, is kept by base_prs below.
-  rm -f "$LIST_RAW" "$LIST_DEPENDABOT" "$LIST_EPIC"; CONFIG_TAG=$(config_tag)
+  rm -f "$LIST_RAW" "$LIST_DEPENDABOT" "$LIST_EPIC"; CONFIG_TAG=$(config_tag); MIRROR_MODE=$(mirror_mode)
   if [ -n "$BASE_ONLY" ]; then list=""; rc=0; else list=$(PRS_RAW="$LIST_RAW" prs open); rc=$?; fi
+  if [ "$rc" -eq 3 ]; then log "the open PRs are unread this loop: $(tail -1 "$GH_ERR" 2>/dev/null) — a fresh copy comes with the mirror's next cycle"; pause 60 1; continue; fi
   # Signed out, every later loop fails the same way, so the driver stops and says so: the supervisor
   # reads this line as the reason, rather than a driver that runs and never merges.
   if [ "$rc" -eq 4 ]; then log "FAIL: gh is signed out ($(tail -1 "$GH_ERR" 2>/dev/null)) — nothing can merge until \`gh auth login\`; stopping"; exit 1; fi

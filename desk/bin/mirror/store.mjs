@@ -169,12 +169,14 @@ const short = (v) => createHash('sha256').update(JSON.stringify(v)).digest('hex'
 // A PR's fingerprint, `<head>.<checks>.<reviews>.<threads>`: its head commit, then a short hash of each
 // of its check rollup, its reviews and its review threads, so two reads of one PR differ exactly where
 // one of those four did. Each review counts by its id and submit time too, so a second review by the same
-// author in the same state changes it.
+// author in the same state changes it, and each thread by its id, whether it is resolved and its latest
+// comment's time, so a reply changes it.
 export function fingerprint(pr) {
   const checks = [pr?.checks?.state ?? null, pr?.checks?.complete ?? null,
     (pr?.checks?.contexts ?? []).map((c) => `${c.name}:${c.status}:${c.conclusion}`).sort()];
   const reviews = [pr?.review_decision ?? null, (pr?.reviews ?? []).map((r) => `${r.author}:${r.state}:${r.id ?? ''}:${r.submitted_at ?? ''}`).sort()];
-  const threads = [pr?.threads?.total ?? null, pr?.threads?.unresolved ?? null, pr?.threads?.complete ?? null];
+  const threads = [pr?.threads?.total ?? null, pr?.threads?.unresolved ?? null, pr?.threads?.complete ?? null,
+    (pr?.threads?.list ?? []).map((t) => `${t.id}:${t.resolved ? 1 : 0}:${t.latest?.at ?? ''}`).sort()];
   return `${String(pr?.head_sha ?? '').slice(0, 12)}.${short(checks)}.${short(reviews)}.${short(threads)}`;
 }
 

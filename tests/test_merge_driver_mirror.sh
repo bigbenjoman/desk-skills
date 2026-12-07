@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# suite: merge driver: PR reads from the GitHub mirror (offline, fake gh, stub mirror)
+# layer: L3
+# The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh, with the
+# machine profile's github-mirror-reads row on and a stub mirror store built from the fake gh's PRs (a
+# daemon record naming this shell, so it reads as running). With reads on, the driver lists its open PRs
+# and reads their review threads from the mirror, gates on the mirror's copy, reuses a verdict while a
+# PR's fingerprint is unchanged (a PR waiting on a person for up to 30 minutes), and merges only after one
+# live read of the head. A copy over 2 minutes old is unread; a mirror with no heartbeat for 10 minutes
+# is read around, live, each call marked; with the row off every read is live as before. A wrapper in
+# front of the fake gh logs each call with the DESK_GH_MIRROR it ran under, in gh-env.log.
+# check() evals its condition string, so the variables it reads look unused to shellcheck.
+# shellcheck disable=SC2034
+set -u
+S="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=merge_driver_setup.sh
+. "$S/merge_driver_setup.sh"
+
+write_rv_config
+prod_config(){ cp "$T/config-rv.md" "$T/config-prod-$1.md"; echo "| Main deploys production | \`$1\` |" >> "$T/config-prod-$1.md"; }
+prod_config no; prod_config yes
+reads(){ printf '# Machine profile\n\n## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `github-mirror-reads` | `%s` | test |\n' "$1" > "$T/machine.md"; }
+reads on
+mkdir -p "$T/envstub"
+printf '#!/bin/sh\necho "${DESK_GH_MIRROR:-live} $*" >> "%s/gh-env.log"\nexec "%s/stub/gh" "$@"\n' "$T" "$T" > "$T/envstub/gh"; chmod +x "$T/envstub/gh"
+export PATH="$T/envstub:$PATH" DESK_MACHINE="$T/machine.md" DESK_MIRROR_DIR="$T/mirror" DESK_MIRROR_SHADOW_DIR="$T/shadow"
+
+# mirror_sync [<copies' age, s>] [<heartbeat's age, s>]: the mirror's store as a running daemon (this
+# shell) would hold prs.json: each open PR with its checks, and its review payload's reviews (and a PR's
+# "mirrorReviews", a review only the mirror has seen yet) and threads.
+mirror_sync(){
+  node --input-type=module - "$B" "$T/prs.json" "$T/mirror" "${1:-5}" "${2:-5}" "$$" <<'NODE'
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+const [bin, file, root, age, beat, pid] = process.argv.slice(2);
+const S = await import(pathToFileURL(join(bin, 'mirror', 'store.mjs')).href);
+const { prOf } = await import(pathToFileURL(join(bin, 'mirror', 'mirror.mjs')).href);
+const now = Date.now(), iso = (ms) => new Date(ms).toISOString(), at = iso(now - Number(age) * 1000);
+const stored = {};
+for (const [n, p] of Object.entries(JSON.parse(readFileSync(file, 'utf8')))) {
+  if (p.state !== 'open') continue;
+  const pl = p.payload && existsSync(p.payload) ? JSON.parse(readFileSync(p.payload, 'utf8')).data.repository.pullRequest : { reviews: { nodes: [] }, reviewThreads: { nodes: [] } };
+  const threads = (pl.reviewThreads?.nodes ?? []).map((t) => ({ ...t, id: `${n}-${t.id}` }));
+  const [dec] = String(p.feedback ?? '').split(' ');
+  const value = prOf({ number: Number(n), title: p.title ?? 't', body: p.body ?? '', createdAt: '2026-11-29T10:00:00Z', state: 'OPEN', isDraft: !!p.draft,
+    author: { login: p.author ?? 'tester' }, headRefName: p.head, headRefOid: p.sha, baseRefName: p.base, baseRefOid: 'b'.repeat(40), mergeCommit: null,
+    mergeStateStatus: p.mergeState ?? 'CLEAN', mergeable: 'MERGEABLE', reviewDecision: dec && dec !== 'NONE' ? dec : null,
+    autoMergeRequest: p.autoMerge ? { enabledAt: '2026-01-01T00:00:00Z' } : null,
+    reviews: { nodes: [...(pl.reviews?.nodes ?? []), ...(p.mirrorReviews ?? [])] },
+    reviewThreads: { totalCount: threads.length, pageInfo: { hasNextPage: false }, nodes: threads },
+    commits: { nodes: [{ commit: { oid: p.sha, committedDate: iso(now - 3600000), statusCheckRollup: { state: 'SUCCESS', contexts: { totalCount: (p.checks ?? []).length, pageInfo: { hasNextPage: false },
+      nodes: (p.checks ?? []).map(([name, c, run, job, startedAt]) => ({ __typename: 'CheckRun', name, status: c === 'QUEUED' ? 'QUEUED' : 'COMPLETED', conclusion: c === 'QUEUED' ? null : c,
+        startedAt: startedAt ?? null, completedAt: null, detailsUrl: run ? `https://github.com/acme/widgets/actions/runs/${run}/job/${job ?? run}` : null,
+        checkSuite: { workflowRun: { workflow: { name: 'ci' } } } })) } } } }] } });
+  stored[n] = { value, fetched_at: at, source: 'snapshot', fingerprint: S.fingerprint(value) };
+}
+S.writeMirror({ pid: Number(pid), started_at: iso(now - 3600000), cycle_at: iso(now - Number(beat) * 1000), on: true, commit: 'x' }, root);
+S.writeRepo('acme__widgets', { repo: 'acme/widgets', snapshot_at: at, synced_at: at }, root);
+S.writePrs('acme__widgets', { at, prs: stored }, root);
+NODE
+}
+
+# tl_prs <name> "<n>|<sha>|<check conclusion>"...: a batch with one ticket of its own (T-1, whose PR is
+# merged) and these open, fenced, ready PRs into main, each recorded as a desk PR no ticket owns, each with
+# a clean desk-review at its head; the mirror then holds them, fetched just now.
+tl_prs(){
+  : > "$T/merges.log"; : > "$T/gh.log"; : > "$T/gh-env.log"; rm -rf "$SD" "$T/mirror"; echo '{}' > "$T/prs.json"
+  q init "mr-$1"; shift
+  q add T-1 Story A; q set T-1 branch=feat/T-1 state=done result.pr=1
+  local row n sha concl rec="[]"
+  for row in "$@"; do
+    IFS='|' read -r n sha concl <<EOF_ROW
+$row
+EOF_ROW
+    vp "$n" "$sha" "$CLEAN"
+    jq --arg n "$n" --arg sha "$sha" --arg c "$concl" --arg pl "$T/vp-$n.json" \
+      '.[$n] = { head: "fix/stray-\($n)", base: "main", sha: $sha, state: "open", draft: false, title: "fix: stray \($n)", payload: $pl, checks: [["test", $c]] }' \
+      "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+    rec=$(jq -c --argjson n "$n" '. + [{ pr: $n, title: "fix: stray \($n)", branch: "fix/stray-\($n)", since: "2026-11-29T10:00:00Z" }]' <<<"$rec")
+  done
+  node "$B/queue.mjs" set-batch "ticketless_prs=$rec" >/dev/null 2>&1
+  RV_TICKETS="T-1"
+  mirror_sync
+}
+mark(){ wc -l < "$T/gh.log" | tr -d ' '; }
+# after <line>: the gh calls since that line of gh.log.
+after(){ tail -n +"$(( $1 + 1 ))" "$T/gh.log"; }
+gated(){ grep -c "^run list .*--commit $1" "$T/gh.log"; }
+
+SHA301=e301111111111111111111111111111111111111; SHA302=e302222222222222222222222222222222222222
+SHA303=e303333333333333333333333333333333333333; SHA304=e304444444444444444444444444444444444444
+SHA305=e305555555555555555555555555555555555555; MOVED=f302222222222222222222222222222222222222
+
+# ---- AC7, AC2, AC4: a green PR is listed, gated and reviewed from the mirror, and merged after one live read ----
+tl_prs ac7 "301|$SHA301|SUCCESS"
+RV_CONFIG="$T/config-prod-no.md"; rvloop; rvloop
+check "DS-1248 AC7: the driver sends no open-PR list" '! grep -q "^pr list" "$T/gh.log"'
+check "DS-1248 AC7: and no review threads query" '! grep -q "^api graphql" "$T/gh.log"'
+check "DS-1248 AC2: the gate reads the PR from the mirror, sending no PR view" '! grep -q "^pr view 301 .*statusCheckRollup" "$T/gh.log" && [ "$(gated "$SHA301")" -ge 1 ]'
+check "DS-1248 AC4: the merge follows one live read of the PR, pinned to the head it gave" \
+  '[ "$(grep -c "^pr view 301 --repo acme/widgets --json state,headRefOid,mergedBy$" "$T/gh.log")" = 1 ] && grep -qx "301 main $SHA301" "$T/merges.log" && echo "$out" | grep -q "#301 MERGED"'
+
+# ---- AC4: a head that moved on GitHub since the mirror's copy is not merged on the copy's verdict -------------
+tl_prs ac4 "302|$SHA302|SUCCESS"
+rvloop
+jq --arg s "$MOVED" '.["302"].sha = $s' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+rvloop
+check "DS-1248 AC4: GitHub's head moved after the mirror's copy: not merged, and gated again next loop" \
+  '[ -z "$(merged)" ] && echo "$out" | grep -q "#302 is open at $MOVED on GitHub, not e30222222, the head its gate read — not merging; gated again next loop"'
+
+# ---- AC5: a copy over 2 minutes old is unread, and nothing is read live --------------------------------------
+tl_prs ac5 "303|$SHA303|SUCCESS"
+mirror_sync 180
+rvloop
+check "DS-1248 AC5: the mirror's open PRs confirmed 3 minutes ago are unread this loop, with no list sent" \
+  'echo "$out" | grep -q "the open PRs are unread this loop: unread: the mirror last confirmed its open PRs at .*, over 120s ago" && ! grep -q "^pr list" "$T/gh.log" && [ -z "$(merged)" ]'
+
+# ---- AC8: a mirror with no heartbeat for 10 minutes is read around, live, each read marked degraded -----------
+tl_prs ac8 "303|$SHA303|SUCCESS"
+mirror_sync 5 660
+rvloop; rvloop
+check "DS-1248 AC8: the list, the PR and its threads are read live, each call marked mirror-degraded" \
+  'grep -q "^degraded pr list " "$T/gh-env.log" && grep -q "^degraded pr view 303 .*statusCheckRollup" "$T/gh-env.log" && grep -q "^degraded api graphql" "$T/gh-env.log" && grep -qx "303 main $SHA303" "$T/merges.log"'
+
+# ---- AC9: with the row off, every read is live as before --------------------------------------------------------
+reads off
+tl_prs ac9 "303|$SHA303|SUCCESS"
+rvloop; rvloop
+check "DS-1248 AC9: reads off: the list, the PR and its threads are read live and unmarked, and it merges" \
+  'grep -q "^live pr list " "$T/gh-env.log" && grep -q "^live pr view 303 .*statusCheckRollup" "$T/gh-env.log" && grep -q "^live api graphql" "$T/gh-env.log" && ! grep -q "^degraded" "$T/gh-env.log" && grep -qx "303 main $SHA303" "$T/merges.log"'
+reads on
+
+# ---- AC1, AC2: an unchanged fingerprint reuses the verdict with no read for the PR; a changed one gates afresh --
+tl_prs ac1 "304|$SHA304|FAILURE"
+rvloop
+m=$(mark); rvloop
+check "DS-1248 AC1: a PR whose fingerprint is unchanged reuses its verdict" 'echo "$out" | grep -q "#304 verdict reused at e30444444"'
+check "DS-1248 AC1: and sends no GitHub read for that PR" '[ -z "$(after "$m" | grep -E "(^| )304( |$)|$SHA304")" ]'
+# A second review the mirror has seen, at the same head and checks: the fingerprint changes.
+jq '.["304"].mirrorReviews = [{ id: "PRR_9", author: { login: "someone" }, body: "a look", state: "COMMENTED", submittedAt: "2026-12-06T10:00:00Z", commit: { oid: .["304"].sha } }]' \
+  "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; mirror_sync
+rvloop
+check "DS-1248 AC2: a new review changes the fingerprint, and the PR is gated afresh from the mirror" \
+  '! echo "$out" | grep -q "#304 verdict reused" && [ "$(gated "$SHA304")" = 2 ] && ! grep -q "^pr view 304 .*statusCheckRollup" "$T/gh.log"'
+
+# ---- AC3: a green PR held only for a person is re-gated at most every 30 minutes, and read afresh to merge -----
+tl_prs ac3 "305|$SHA305|SUCCESS"
+RV_CONFIG="$T/config-prod-yes.md"; rvloop; rvloop
+check "DS-1248 AC3: green and confirmed, it is held for a person: merging it into main deploys production" \
+  '[ -z "$(merged)" ] && echo "$out" | grep -q "#305 green and clean-reviewed at e30555555, HELD: merging it into main deploys production"'
+n0=$(gated "$SHA305"); rvloop; rvloop
+check "DS-1248 AC3: while it waits on the person, its verdict is reused, with no gate reads" \
+  '[ "$(gated "$SHA305")" = "$n0" ] && [ "$(echo "$out" | grep -c "#305 verdict reused at e30555555")" = 1 ] && echo "$out" | grep -q "HELD: merging it into main deploys production"'
+jq '.at -= 1801' "$SD/verdict-305.json" > "$SD/v.tmp" && mv "$SD/v.tmp" "$SD/verdict-305.json"
+rvloop
+check "DS-1248 AC3: a verdict 30 minutes old is read afresh" '[ "$(gated "$SHA305")" = $((n0 + 1)) ] && ! echo "$out" | grep -q "#305 verdict reused"'
+RV_CONFIG="$T/config-prod-no.md"; rvloop
+check "DS-1248 AC3: once nothing waits on the person, a reused verdict is not merged on: it is read afresh first" \
+  '[ -z "$(merged)" ] && echo "$out" | grep -q "#305 green at e30555555: nothing waits on a person now, and its verdict was reused while one did — read afresh before merging"'
+rvloop
+check "DS-1248 AC3: the next loop gates it afresh and merges it" '[ "$(gated "$SHA305")" = $((n0 + 2)) ] && grep -qx "305 main $SHA305" "$T/merges.log"'
+
+finish mirror

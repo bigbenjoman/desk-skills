@@ -98,7 +98,9 @@
 //     owns, so not holding it),
 //     defaultBranch (§0), holdsApply (the PR's base is that branch, so its holds hold it),
 //     autoMergeHold (autoMergeHold's why, or null: a session arms no auto-merge and the driver disarms one),
-//     waiver (flakyWaiver's verdict, with the failing run ids of the checks it would waive);
+//     waiver (flakyWaiver's verdict, with the failing run ids of the checks it would waive),
+//     read (`mirror` where the PR was the GitHub mirror's copy, mirror/reads.mjs, else `live`; with mirror
+//     reads on, a copy too old to decide on exits 1 as unread, and a fresh one is asked of the mirror);
 //     or, when §4 Merge holds are set and neither gh nor git gives the files, only { number, sha, base,
 //     autoMerge, holdsApply, autoMergeHold, unevaluated: why }
 //   node gate.mjs may-arm   exit 0 where a session may arm GitHub's auto-merge, or 3 with autoMergeHold's
@@ -1081,6 +1083,23 @@ export const readRunJobs = (repo, id) => {
   const r = JSON.parse(gh(['api', `repos/${repo}/actions/runs/${id}/jobs?filter=latest&per_page=100`]));
   return Array.isArray(r?.jobs) && Number(r.total_count) <= r.jobs.length ? r.jobs : null;
 };
+// PR n's `gh pr view --json <fields>`: the GitHub mirror's copy with mirror reads on (mirror/reads.mjs
+// prRead), its `read` 'mirror'; else a live read, its `read` 'live', compared in shadow (with
+// `shadowExtra`'s fields asked as well while the shadow is active). A copy too old to decide on throws,
+// naming the refresh asked: the PR is unread this loop. With the mirror down, the gate's every gh call
+// runs under DESK_GH_MIRROR=degraded, so the call log names them.
+async function prView(repo, n, fields, { shadowExtra = '' } = {}) {
+  const RD = await import('./mirror/reads.mjs').catch(() => null);
+  const m = RD ? RD.prRead(repo, n) : { source: 'live', mode: 'off' };
+  if (m.source === 'unread') throw new Error(`PR #${n} is unread this loop: ${m.why}; a fresh copy was asked of the GitHub mirror`);
+  if (m.source === 'mirror') return { ...Object.fromEntries(fields.split(',').map((k) => [k, m.view[k]])), read: 'mirror', fingerprint: m.fingerprint };
+  if (m.mode === 'degraded') Object.assign(process.env, RD.DEGRADED_ENV);
+  const SH = await import('./mirror/shadow.mjs').catch(() => null);
+  const shadowing = !!SH?.shadowActive();
+  const pr = JSON.parse(gh(['pr', 'view', n, '--repo', repo, '--json', `${fields}${shadowing ? shadowExtra : ''}`]));
+  if (shadowing) SH.shadowRead({ repo, n, reader: 'gate', view: pr, normalise: normaliseRollup });
+  return { ...pr, read: 'live' };
+}
 
 if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
@@ -1091,14 +1110,12 @@ if (isMain) {
       const { E, required, advisory, extra, holds } = await loadConfigLists();
       const ri = rest.indexOf('--repo');
       const repo = ri >= 0 ? rest[ri + 1] : E.ghRepo();
-      // The mirror in shadow (mirror/shadow.mjs): this read compared with the mirror's copy and logged.
-      // The gate still decides on the live read alone. While a mirror runs the read also asks for the
-      // head's commits and the reviews, whose times say whether the mirror's age explains a mismatch.
-      const SH = await import('./mirror/shadow.mjs').catch(() => null);
-      const shadowing = !!SH?.shadowActive();
-      const pr = JSON.parse(gh(['pr', 'view', n, '--repo', repo, '--json',
-        `number,title,headRefOid,headRefName,baseRefName,isDraft,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup${shadowing ? ',commits,latestReviews' : ''}`]));
-      if (shadowing) SH.shadowRead({ repo, n, reader: 'gate', view: pr, normalise: normaliseRollup });
+      // With mirror reads on (mirror/reads.mjs), the PR is the mirror's copy; one too old to decide on
+      // is unread this loop, and a refresh is asked. Otherwise it is read live and, with the mirror in
+      // shadow (mirror/shadow.mjs), compared with the mirror's copy and logged, the gate still deciding on
+      // the live read alone. While a mirror runs that read also asks for the head's commits and the
+      // reviews, whose times say whether the mirror's age explains a mismatch.
+      const pr = await prView(repo, n, 'number,title,headRefOid,headRefName,baseRefName,isDraft,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup', { shadowExtra: ',commits,latestReviews' });
       const checks = normaliseRollup(pr.statusCheckRollup);
       let runs = [];
       try { runs = readRuns(repo, pr.headRefOid); }
@@ -1198,7 +1215,7 @@ if (isMain) {
           holdsMet: owned.satisfied.map(({ glob, why }) => ({ glob, why })),
           defaultBranch, holdsApply: pr.baseRefName === defaultBranch,
           autoMergeHold: autoMergeHold({ required, extra }),
-          waiver, files: filesOk ? files : null,
+          waiver, files: filesOk ? files : null, read: pr.read,
         }));
       }
     } else if (cmd === 'may-arm') {
@@ -1211,9 +1228,8 @@ if (isMain) {
       if (!/^\d+$/.test(n ?? '')) throw new Error('usage: gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]');
       const { E, holds } = await loadConfigLists();
       const repo = optOf(rest, '--repo') ?? E.ghRepo();
-      const pr = JSON.parse(gh(['pr', 'view', n, '--repo', repo, '--json', 'headRefOid,baseRefName']));
-      // In shadow, as gate.mjs pr's read is.
-      (await import('./mirror/shadow.mjs').catch(() => null))?.shadowRead({ repo, n, reader: 'gate', view: pr });
+      // From the mirror, or in shadow, as gate.mjs pr's read is.
+      const pr = await prView(repo, n, 'headRefOid,baseRefName');
       const defaultBranch = defaultOf(E);
       let held = [];
       if (pr.baseRefName === defaultBranch && holds.length) {

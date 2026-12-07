@@ -200,6 +200,8 @@ const BENCH_RULES = Object.freeze({
     'on has the GitHub mirror service (mirror/mirror.mjs) keep every configured repo\'s open PRs on disk; off when unset, so the service stays idle and reads nothing'),
   'github-reserve': onOffRule('github-reserve',
     'on keeps 15% of each GitHub rate-limit bucket for writes and your own sessions: below it the mirror reads each repo at most every 5 minutes and defers display-only refreshes; off when unset, so the mirror reads as usual'),
+  'github-mirror-reads': onOffRule('github-mirror-reads',
+    'on has the gate, the pass and the merge driver read PRs from the GitHub mirror (mirror/reads.mjs), and live only while the mirror is down; off when unset, so every PR read is live'),
   [LOCK_PRIORITY_KEY]: { text: true, problem: (v) => (LOCK_PRIORITY_MODES.includes(v) ? null : `\`${LOCK_PRIORITY_KEY}\` is "${v}": want off, log or on`),
     why: 'on never skips the lock wait of a base sync or red-main repair; off when unset (log reads as off: where a repair goes in the queue is lock-order\'s)' },
   [LOCK_ORDER_KEY]: { text: true, problem: (v) => (LOCK_ORDER_MODES.includes(v) ? null : `\`${LOCK_ORDER_KEY}\` is "${v}": want ${LOCK_ORDER_MODES.join(', ')}`),
@@ -251,7 +253,7 @@ const BENCH_RULES = Object.freeze({
 // fails on one that is not).
 export const ON_OFF_KEYS = Object.freeze(Object.keys(BENCH_RULES).filter((k) => BENCH_RULES[k].onOff));
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
-const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle'], ['github-reserve', 'the mirror keeps no reserve']]);
+const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle'], ['github-reserve', 'the mirror keeps no reserve'], ['github-mirror-reads', 'every PR read stays live']]);
 
 // ---- lease kinds ------------------------------------------------------------------------------
 // The lease broker's kinds (leases.mjs takes its list from here, as this file cannot import it) and

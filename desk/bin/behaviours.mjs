@@ -61,6 +61,8 @@ export const BEHAVIOURS = Object.freeze([
     what: 'one mirror daemon per computer keeps every configured repo\'s open PRs, their checks and reviews on disk, read with mirror.mjs read and wait; in shadow, so nothing reads it yet' },
   { name: 'github-reserve', where: 'machine', shipped: '2026-12-05', default: 'off', isNew: false,
     what: 'the GitHub mirror keeps 15% of each rate-limit bucket in reserve for merges, review posts and your own sessions: below it, it reads each repo at most every 5 minutes and defers display-only refreshes' },
+  { name: 'github-mirror-reads', where: 'machine', shipped: '2026-12-06', default: 'off', isNew: false,
+    what: 'the gate, the pass and the merge driver read PRs from the GitHub mirror instead of GitHub, reuse a verdict while a PR is unchanged, and merge only after one live read of its head; turn it on once the mirror shadow report shows its copies agree' },
 ].map((r) => Object.freeze(r)));
 
 export const behaviourOf = (name, rows = BEHAVIOURS) => rows.find((r) => r.name === name) ?? null;

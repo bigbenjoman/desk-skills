@@ -610,6 +610,7 @@ import { readLogLines } from './merge-log.mjs';
 import * as MS from './merge-stages.mjs';
 import { childRenames } from './migration-renames.mjs';
 import { shadowRead } from './mirror/shadow.mjs';
+import { DEGRADED_ENV as MIRROR_DEGRADED_ENV, prRead as mirrorPrRead } from './mirror/reads.mjs';
 import { launchAttempt } from './model-router-evidence.mjs';
 import {
   followGateHeld,
@@ -7443,13 +7444,21 @@ const prUnread = new Set();
 // Each done ticket's PR is read once a pass (pass/pr-status.mjs decidePrStatus), and kept on the ticket
 // as pr_status. `head_at` is when the head commit was committed, as GitHub holds it: desk-q's STARTS
 // counts a Merging row's age from it, so a restart or a migration does not reset it and a new head does.
+// With mirror reads on (mirror/reads.mjs), the PR is the GitHub mirror's copy, and one too old to decide
+// on is unread this pass (null, as a failed read is) while a fresh one is asked of the mirror; with the
+// mirror down it is read live under DESK_GH_MIRROR=degraded.
 function readPrStatus(n) {
-  const args = ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,url,mergedAt,isDraft,reviewDecision,reviews,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,author,statusCheckRollup,commits,mergeCommit'];
-  // A read this pass already made is answered from it (PR_READS), and is not a live read to compare.
-  const live = PR_READS.before('gh', args) === undefined;
-  const raw = sh('gh', args, { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] });
-  let v;
-  try { v = JSON.parse(raw); } catch { return null; }
+  const m = mirrorPrRead(GH_REPO, n);
+  if (m.source === 'unread') return null;
+  let v, live = false;
+  if (m.source === 'mirror') v = m.view;
+  else {
+    const args = ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,url,mergedAt,isDraft,reviewDecision,reviews,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,author,statusCheckRollup,commits,mergeCommit'];
+    // A read this pass already made is answered from it (PR_READS), and is not a live read to compare.
+    live = PR_READS.before('gh', args) === undefined;
+    const raw = sh('gh', args, { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'], ...(m.mode === 'degraded' ? { env: { ...process.env, ...MIRROR_DEGRADED_ENV } } : {}) });
+    try { v = JSON.parse(raw); } catch { return null; }
+  }
   if (!v?.state) return null;
   // The mirror in shadow (mirror/shadow.mjs): an open PR's live read compared with the mirror's copy
   // and logged; the status below is still the live read's.

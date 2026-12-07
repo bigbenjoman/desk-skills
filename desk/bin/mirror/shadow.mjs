@@ -44,7 +44,7 @@ const time = (s) => (s && !String(s).startsWith('0001-') ? s : null);
 const latest = (...ts) => ts.flat().filter(Boolean).reduce((a, b) => (a == null || Date.parse(b) > Date.parse(a) ? b : a), null);
 const entry = (c) => `${c.name}: ${c.status}/${c.conclusion ?? '-'}`;
 // The mirror's stored contexts as statusCheckRollup nodes, so both sides go through normaliseRollup.
-const rollupOf = (contexts) => (contexts ?? []).map((c) => (c.kind === 'status'
+export const rollupOf =(contexts) => (contexts ?? []).map((c) => (c.kind === 'status'
   ? { __typename: 'StatusContext', context: c.name, state: c.conclusion ?? 'PENDING', targetUrl: c.url ?? null, startedAt: c.started_at ?? null, description: c.description ?? null }
   : { __typename: 'CheckRun', name: c.name, status: c.status, conclusion: c.conclusion ?? null, startedAt: c.started_at ?? null, completedAt: c.completed_at ?? null, detailsUrl: c.url ?? null, workflowName: c.workflow ?? null }));
 
