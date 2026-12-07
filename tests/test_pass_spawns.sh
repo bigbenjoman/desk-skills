@@ -2473,6 +2473,19 @@ sleep 3; xb running; kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; wai
 out=$(cat "$T/xbf.out")
 check "DS-664 a ticket another batch starts while the pass waits for the borrow lock holds the file" \
   '! spawned XF-1 && echo "$out" | grep "^held back by a collision:" | grep -qF "XF-1 (src/big.ts has 1 running of its 1: XO-1 in batch XB-1)"'
+# DS-1411 AC5: XO-1 handed off in XB-1 fills its place only while it could start there.
+xh(){ printf '{%s"tickets":{"XO-1":{"key":"XO-1","state":"triaged","handoff":"pending"%s}}}\n' "${1:-}" "${2:-}" > "$XBQ/queue.json"; }
+xh "\"usage_hold\":{\"type\":\"seven_day\",\"resets_at\":$(( $(date +%s) + 86400 ))},"; fbq xbg '1'; fbt XG-1 triaged src/big.ts
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC5 another batch's handoff held there by a usage limit fills no place: the ticket on its file starts" \
+  'spawned XG-1 && ! echo "$out" | grep -qF "XO-1 in batch XB-1"'
+xh '' ',"held_by":"XO-9"'; fbq xbh '1'; fbt XH-1 triaged src/big.ts
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC5 another batch's handoff behind an unmerged blocker fills no place either" 'spawned XH-1'
+xh; fbq xbi '1'; fbt XI-1 triaged src/big.ts
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC5 AC6 another batch's handoff that could start fills its place, as before" \
+  '! spawned XI-1 && echo "$out" | grep "^held back by a collision:" | grep -qF "XI-1 (src/big.ts has 1 running or handed off of its 1: XO-1 in batch XB-1"'
 rm -rf "${XBQ:?}" "${XBS:?}" "${X3Q:?}" "${X3S:?}"
 
 # ---- DS-575: admitted tickets naming one file start in queue order within its budget, and none is asked
@@ -2526,6 +2539,37 @@ check "#1515 AC4 its handoff wait records the collision and no deadline, for des
   '[ "$(field HO-6 waits.handoff | jq -c "[.collision, .deadline, .escalated]")" = "[[{\"file\":\"src/edge.ts\",\"with\":[\"HO-5\"]}],null,null]" ]'
 check "#1515 two handoffs naming one file do not hold each other: the first in queue order starts and the other waits behind it" \
   'spawned HO-7 && ! spawned HO-8 && echo "$out" | grep -qF "HO-8: held by collision on src/hot.ts with HO-7"'
+
+# ---- DS-1411: a handoff that cannot start this pass fills no place for its files, here or in another
+# batch: not with the batch held on a usage limit, a blocker unmerged or a question open. Once it can
+# start it fills its place again, and a running worker fills its own whatever holds the batch.
+# src/big.ts has 2 places: HO-21 runs on it, HO-22 is handed off on it, and HO-23 is new on it.
+fbq hoc '2'; mkdir -p "$DESK_AUTOPILOT_STATE/handoffs"
+fbt HO-21 running src/big.ts; q set HO-21 session_id=live-21
+hot HO-22 src/big.ts; fbt HO-23 triaged src/big.ts
+usage_hold(){ q set-batch "usage_hold={\"since\":\"2026-12-07T00:00:00Z\",\"type\":\"seven_day\",\"resets_at\":$(( $(date +%s) + 86400 )),\"preflight\":\"$1\",\"paused\":[]}"; }
+usage_hold HO-22
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC1 a handoff held by a usage limit fills no place: the new ticket on its file is not held as a collision, and the handoff is named among no holders" \
+  '! spawned HO-23 && ! echo "$out" | grep "^held back by a collision:" | grep -qF "HO-23" && ! echo "$out" | grep -qF "HO-22 (handed off)"'
+check "DS-1411 AC8 the metrics line records no collision hold for the new ticket" \
+  'tail -n 1 "$T/state-hoc/passes.jsonl" | jq -e "([(.collisions // [])[] | select(.key == \"HO-23\")] == []) and ((.held_by // {}) | to_entries | map(select(.key == \"HO-23\" and .value == \"collision\")) == [])" >/dev/null'
+q set-batch usage_hold=null; q set HO-22 held_by=HO-21; : > "$T/fb-spawns"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC3 a handoff whose blocker has not merged fills no place: the new ticket on its file starts" \
+  'spawned HO-23 && ! spawned HO-22 && ! echo "$out" | grep "^held back by a collision:" | grep -qF "HO-22 (handed off)"'
+q set HO-23 state=triaged; q set HO-22 held_by=null open_questions=1; : > "$T/fb-spawns"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC4 a handoff with a question open for the person fills no place: the new ticket on its file starts" \
+  'spawned HO-23 && ! spawned HO-22'
+q set HO-23 state=triaged; q set HO-22 open_questions=0; q set-batch concurrency=1; : > "$T/fb-spawns"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC6 AC7 once its hold lifts the handoff fills its place again, beside the running worker: the new ticket is held by both" \
+  '! spawned HO-23 && echo "$out" | grep "^held back by a collision:" | grep -qF "HO-23 (src/big.ts has 2 running or handed off of its 2: HO-21, HO-22 (handed off))"'
+fbq hod '1'; fbt HO-25 running src/big.ts; q set HO-25 session_id=live-25; fbt HO-26 triaged src/big.ts; usage_hold HO-26
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC7 a running worker still fills its place with the batch held on a usage limit" \
+  'echo "$out" | grep "^held back by a collision:" | grep -qF "HO-26 (src/big.ts has 1 running of its 1: HO-25)"'
 
 # ---- #1667: a ticket a person placed at the front (--front, or a move) above a pending handoff takes a
 # serial file they both need ahead of it; the handoff waits with its briefing kept. Unplaced, a ticket
