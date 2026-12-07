@@ -190,9 +190,10 @@ t('AC2 a pass killed mid-scan has its scan recorded, incomplete', `${k.signal} $
 // A walk longer than one scan's budget goes on where the last scan stopped: a deployment read to a final
 // outcome is kept between scans, and only the newest success is read again.
 {
-  const two = { tickets: { 'T-Q': { merged_at: iso(NOW - 30 * H), pr_status: { pr: 22, merge_commit: sha(22) } },
+  // T-Q merged an hour ago, so its runs are still read in each of the next three scans.
+  const two = { tickets: { 'T-Q': { merged_at: iso(NOW - H), pr_status: { pr: 22, merge_commit: sha(22) } },
     'T-L': { merged_at: iso(NOW - 40 * H), pr_status: { pr: 21, merge_commit: sha(21) } } } };
-  const log = () => [{ sha: sha(21), at: iso(NOW - 40 * H), subject: 'l (#21)', first: true }, { sha: sha(22), at: iso(NOW - 30 * H), subject: 'q (#22)', first: true }];
+  const log = () => [{ sha: sha(21), at: iso(NOW - 40 * H), subject: 'l (#21)', first: true }, { sha: sha(22), at: iso(NOW - H), subject: 'q (#22)', first: true }];
   // Newest first: a failed deployment, then twelve successful ones each holding T-L's merge alone.
   const deps = [{ id: 13, sha: sha(21), environment: 'production', created_at: iso(NOW - H / 2), url: 'https://example.com/d' },
     ...Array.from({ length: 12 }, (_, i) => ({ id: 12 - i, sha: sha(21), environment: 'production', created_at: iso(NOW - (i + 1) * H), url: 'https://example.com/d' }))];
