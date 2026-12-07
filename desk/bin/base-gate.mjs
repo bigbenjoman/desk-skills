@@ -8,7 +8,9 @@
 // every acceptance spec and the repo's Typecheck, Lint and Unit tests. It passes only when each one
 // passes, no spec under the acceptance directory is still marked expected-fail or skipped, and none of
 // the promotion PR's own §4 Required checks is red, its review gates aside while it is a draft
-// (pass/base-gate.mjs baseGateRed); then the promotion PR is marked ready (config §3 pr-ready).
+// (pass/base-gate.mjs baseGateRed), and, on a draft whose required check CI skipped, each §4 Base checks
+// check passed on its head (baseChecksHold); then the promotion PR is marked ready (config §3 pr-ready),
+// and the merge waits for the required run that starts.
 // Merging the promotion PR stays the person's.
 // An acceptance directory several epics share holds the batch to its own specs only: those the base
 // changed against the default branch (spine-check.mjs batchSpecPaths). Another epic's are not run.
@@ -30,6 +32,11 @@ import { runItem } from './baseline.mjs';
 import { takesFiles } from './test-scope.mjs';
 import { withBaseSyncLock, promotionChecks, readyPromotion } from './promotion-owner.mjs';
 import { logTaken } from './standing.mjs';
+import { sleepSync } from './dir-lock.mjs';
+
+// How long a passed gate waits for a draft promotion PR's §4 Base checks to finish, and how often it reads them.
+const BASE_CHECKS_WAIT_MS = 60 * 60 * 1000;
+const BASE_CHECKS_POLL_MS = 60 * 1000;
 
 const BIN = E.runBin();
 const started = new Date().toISOString();
@@ -59,16 +66,28 @@ function finish(extra = {}) {
   const pr = Q.promotion?.pr ?? null;
   let ready = false;
   let note = null;
-  // The promotion PR's red §4 Required checks, and its undraft: the same reads the merge driver takes
-  // (promotion-owner.mjs promotionChecks, readyPromotion).
+  // The promotion PR's red §4 Required checks, its §4 Base checks on a draft CI skipped, and its
+  // undraft: the same reads the merge driver takes (promotion-owner.mjs promotionChecks, readyPromotion).
   let repo = null;
   if (pr != null) {
     try { repo = E.ghRepo(); } catch (e) { note = `PR #${pr}'s checks could not be read (${e.message}), so it was left as it is: gh pr checks ${pr}`; }
   }
   if (pr != null && repo) {
-    const r = promotionChecks(pr, repo);
+    let r = promotionChecks(pr, repo);
+    // Its base's full suite on CI started with the push this run synced, so it is waited for, bounded,
+    // once the gate's own run has passed.
+    for (const until = Date.now() + BASE_CHECKS_WAIT_MS; !failures.length && !r.why && r.base.waiting.length && Date.now() < until;) {
+      sleepSync(BASE_CHECKS_POLL_MS);
+      r = promotionChecks(pr, repo);
+    }
     if (r.why) note = r.why;
-    else for (const n of r.red) failures.push(`promotion PR #${pr}'s required check "${n}" failed${r.draft ? '' : ' out of draft'}`);
+    else {
+      for (const n of r.red) failures.push(`promotion PR #${pr}'s required check "${n}" failed${r.draft ? '' : ' out of draft'}`);
+      for (const n of r.base.red) failures.push(`promotion PR #${pr}'s base check "${n}" did not pass on its head, and CI does not run on the draft`);
+      if (r.base.waiting.length && !failures.length) {
+        note = `PR #${pr} stays draft: CI does not run on a draft, and its §4 Base checks ${r.base.waiting.map((n) => `"${n}"`).join(', ')} had not passed on its head after ${BASE_CHECKS_WAIT_MS / 60000} minutes: once ${r.base.waiting.length > 1 ? 'they pass' : 'it passes'}, gh pr ready ${pr} --repo ${repo}`;
+      }
+    }
   }
   if (!failures.length && pr != null && note == null) ({ ready, note } = readyPromotion(pr, repo, { what: `undrafted the base's PR #${pr}` }));
   const gate = {

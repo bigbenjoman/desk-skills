@@ -58,7 +58,7 @@ const { execFile } = await import('node:child_process');
 let writes = 0;
 const subscriptionWith = (args, done) => {
   writes++;
-  execFile(process.execPath, [join(BIN, 'desk-env.mjs'), 'subscription', ...args], (e, out, err) => done({ code: e ? (e.code ?? 1) : 0, out, err }));
+  execFile(process.execPath, [join(BIN, 'desk-env-cli.mjs'), 'subscription', ...args], (e, out, err) => done({ code: e ? (e.code ?? 1) : 0, out, err }));
 };
 
 function open() {

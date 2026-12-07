@@ -66,7 +66,7 @@ const env = (extra = {}) => {
   return { ...e, HOME, GIT_CONFIG_NOSYSTEM: '1', DESK_CONFIG: CFG, DESK_CONFIG_ROOT: CROOT, DESK_STATE: STATE, DESK_AUTOPILOT_STATE: STATE,
     DESK_QUEUE: QUEUE, DESK_REPO_OVERRIDE: 'acme/widgets', DESK_MACHINE: join(T, 'none.md'), ...extra };
 };
-const run = (args, extra) => spawnSync('node', [join(BIN, 'desk-env.mjs'), 'levers', ...args], { cwd: join(T, 'repo'), env: env(extra), encoding: 'utf8' });
+const run = (args, extra) => spawnSync('node', [join(BIN, 'desk-env-cli.mjs'), 'levers', ...args], { cwd: join(T, 'repo'), env: env(extra), encoding: 'utf8' });
 const lines = (r) => r.stdout.trim().split('\n');
 const state = (r, lever) => lines(r).find((l) => l.startsWith(`${lever}: `))?.slice(lever.length + 2);
 const others = (r, lever) => [...new Set(['codex', 'effort', 'failure-class', 'memory', 'preflight', 'review-reuse', 'wrappers'].filter((n) => n !== lever).map((n) => state(r, n)))];
@@ -151,7 +151,7 @@ run(['memory'], { DESK_AUTOPILOT_WORKER: '1' });
 t('AC11 an unpinned worker reads the row but logs nothing', log('acme__widgets').filter((e) => e.kind === 'row_change').length, 2);
 // Readers of one edit at once record it once: the log is read and written under its lock.
 const runAsync = () => new Promise((res) => {
-  const c = spawn('node', [join(BIN, 'desk-env.mjs'), 'levers'], { cwd: join(T, 'repo'), env: env(), stdio: 'ignore' });
+  const c = spawn('node', [join(BIN, 'desk-env-cli.mjs'), 'levers'], { cwd: join(T, 'repo'), env: env(), stdio: 'ignore' });
   c.on('close', res);
 });
 await Promise.all(Array.from({ length: 6 }, runAsync));

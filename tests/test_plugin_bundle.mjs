@@ -73,13 +73,14 @@ put('skills/desk-review/bin/own.mjs', 'export const x = 1;\n');
 put('agents/lena-code-reviewer.md', 'lena\n');
 put('agents/muriel-design-engineer.md', 'muriel\n');
 for (const s of ['desk-env', 'desk-codex', 'desk-gh']) put(`desk/bin/${s}.mjs`, "import './side.mjs';\n");
+put('desk/bin/desk-env-cli.mjs', "import './desk-env.mjs';\n");
 put('desk/bin/side.mjs', '');
 put('desk/bin/review-post.mjs', "import {\n  a,\n} from './a.mjs';\nexport * from './pass/b.mjs';\nconst c = await import('./c.mjs');\n");
 put('desk/bin/a.mjs', ''); put('desk/bin/pass/b.mjs', "import '../a.mjs';\n"); put('desk/bin/c.mjs', '');
 put('desk/bin/pass.mjs', '');
 const fb = bundle(fx);
 t('AC1 the closure follows multi-line, re-export, side-effect, dynamic and subfolder imports', fb.manifest.scripts,
-  ['./desk/bin/a.mjs', './desk/bin/c.mjs', './desk/bin/desk-codex.mjs', './desk/bin/desk-env.mjs', './desk/bin/desk-gh.mjs', './desk/bin/pass/b.mjs', './desk/bin/review-post.mjs', './desk/bin/side.mjs']);
+  ['./desk/bin/a.mjs', './desk/bin/c.mjs', './desk/bin/desk-codex.mjs', './desk/bin/desk-env-cli.mjs', './desk/bin/desk-env.mjs', './desk/bin/desk-gh.mjs', './desk/bin/pass/b.mjs', './desk/bin/review-post.mjs', './desk/bin/side.mjs']);
 t('AC1 the skill keeps its own bin, with what that imports', fb.copies.map((c) => c.to).filter((f) => f.startsWith('skills/')),
   ['skills/desk-review/SKILL.md', 'skills/desk-review/bin/own.mjs', 'skills/desk-review/bin/verdict.mjs']);
 t('AC1 only the agents the skill names ship', fb.manifest.agents, ['./agents/lena-code-reviewer.md']);

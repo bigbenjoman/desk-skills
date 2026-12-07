@@ -8,7 +8,7 @@
 set -u
 S="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
 NODE="$(node -p process.execPath)"
-T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/merge-driver.XXXXXX")"; T="$(cd "$T" && pwd -P)"
 mkdir -p "$T/home" "$T/state" "$T/stub"
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t

@@ -36,7 +36,7 @@ BRIEFING="${4:-}"
 
 desk_load_paths || exit 1
 desk_require_headless || exit 1
-node "$DESK_ENV_MJS" ticket-kind "$TICKET" >/dev/null || exit 2
+node "$DESK_ENV_CLI" ticket-kind "$TICKET" >/dev/null || exit 2
 command -v claude >/dev/null 2>&1 || { echo "FAIL: claude CLI not on PATH" >&2; exit 1; }
 
 STATE="$DESK_STATE"
@@ -143,8 +143,8 @@ unset FORCE_PROMPT_CACHING_5M
 START="${AUTOPILOT_START_STAGE:-0}"
 [ -n "${AUTOPILOT_TASK:-}" ] && START=task
 [ -n "${AUTOPILOT_RESUME:-}" ] && START=resume
-if ! EFFORT="$(node "$DESK_ENV_MJS" effort "$START" 2>/dev/null </dev/null)"; then
-  echo "FAIL: $(node "$DESK_ENV_MJS" effort "$START" 2>&1 >/dev/null </dev/null) — refusing to spawn $TICKET" >&2
+if ! EFFORT="$(node "$DESK_ENV_CLI" effort "$START" 2>/dev/null </dev/null)"; then
+  echo "FAIL: $(node "$DESK_ENV_CLI" effort "$START" 2>&1 >/dev/null </dev/null) — refusing to spawn $TICKET" >&2
   exit 1
 fi
 # A fix try's own effort (AUTOPILOT_EFFORT: a Fable escalation try's, fix-tries.mjs escalationStep) wins.
@@ -209,7 +209,7 @@ AGENT_NAMES="$(printf '%s\n' "$AGENTS_OUT" | sed -n 's/^AGENTS: //p')"
 # an item naming its app's directory (`apps/portal: DATABASE_URL`) included.
 while IFS="$(printf '\t')" read -r _ v; do
   case "$v" in ''|none|*[!A-Za-z0-9_]*) ;; *) unset "$v" ;; esac
-done < <(node "$DESK_ENV_MJS" cmds db-url-var 2>/dev/null </dev/null || true)
+done < <(node "$DESK_ENV_CLI" cmds db-url-var 2>/dev/null </dev/null || true)
 # Nor does a key: the worker starts with no key variable but the credentials it and an install run on
 # (env-secrets.mjs names --keep-worker), so neither echo, ps nor a bare test run can show one.
 KEYS="$(node "$BIN/env-secrets.mjs" names --keep-worker </dev/null)" || { echo "FAIL: could not list the key variables to clear — refusing to spawn $TICKET" >&2; exit 1; }
@@ -271,7 +271,7 @@ desk_tool_args worker || { echo "FAIL: could not read the tool list (worker-tool
 TOOL_ARGS=(${DESK_TOOL_ARGS[@]+"${DESK_TOOL_ARGS[@]}"})
 # With the memory lever on (config §3b Phase 0 levers), auto-memory is off for the worker and its
 # folder is not granted: a fresh session's brief carries a digest of the index instead (below).
-MEMORY_LEVER="$(node "$DESK_ENV_MJS" levers memory 2>/dev/null </dev/null || true)"
+MEMORY_LEVER="$(node "$DESK_ENV_CLI" levers memory 2>/dev/null </dev/null || true)"
 [ "$MEMORY_LEVER" != on ] && [ -d "$DESK_MEMORY_DIR" ] && ADD_DIRS+=(--add-dir "$DESK_MEMORY_DIR")
 
 # lever-part: preflight block start
@@ -307,7 +307,7 @@ AGENTS=OK or AGENTS=BLOCKED — AGENTS=OK only if every one of these is a subage
   PRE_EFFORT_ARGS=()
   PASSED=""
   FINGERPRINT=""
-  if [ "$(node "$DESK_ENV_MJS" levers preflight 2>/dev/null </dev/null || true)" = on ]; then
+  if [ "$(node "$DESK_ENV_CLI" levers preflight 2>/dev/null </dev/null || true)" = on ]; then
     PRE_EFFORT_ARGS=(--effort low)
     MASK_ARGS=(--mask "WORKTREE=$WT" --mask "TICKET=$TICKET" --mask "BRANCH=$BRANCH")
     # With an app per database, `database=` lists each: the first keeps the one mask name.
@@ -619,12 +619,12 @@ $(cat "$CONTRACT_DIR/$f")"
   done
 fi
 # The worker's display name, <repo>-ticket-<KEY>: one name per ticket however often it respawns.
-WORKER_NAME="$(node "$DESK_ENV_MJS" get gh-repo 2>/dev/null </dev/null; true)"
+WORKER_NAME="$(node "$DESK_ENV_CLI" get gh-repo 2>/dev/null </dev/null; true)"
 WORKER_NAME="${WORKER_NAME##*/}-ticket-$TICKET"
 # A batch base (queue.mjs set-batch base=…) arrives as DESK_DEFAULT_BRANCH. The skills read
 # <default> from config §0, which still names the repo default, so the worker is told outright.
-CFG_DEFAULT="$(node "$DESK_ENV_MJS" get default-branch 2>/dev/null </dev/null; true)"
-CFG_ROW="$(DESK_DEFAULT_BRANCH='' node "$DESK_ENV_MJS" get default-branch 2>/dev/null; true)"
+CFG_DEFAULT="$(node "$DESK_ENV_CLI" get default-branch 2>/dev/null </dev/null; true)"
+CFG_ROW="$(DESK_DEFAULT_BRANCH='' node "$DESK_ENV_CLI" get default-branch 2>/dev/null; true)"
 if [ -n "$CFG_DEFAULT" ] && [ "$CFG_DEFAULT" != "$CFG_ROW" ]; then
   SYSTEM="$SYSTEM
 
@@ -713,7 +713,7 @@ fi
 # The commit author and committer, from config §1 Git author name / email. A worker is refused
 # `git config` and `git -c`, so without these its commits carry the name and hostname email git
 # guesses. A row that is unset or `none` sets nothing; one desk cannot read is warned about and sets nothing.
-if GIT_AUTHOR_ROW="$(node "$DESK_ENV_MJS" git-author 2>/dev/null </dev/null)"; then
+if GIT_AUTHOR_ROW="$(node "$DESK_ENV_CLI" git-author 2>/dev/null </dev/null)"; then
   IFS="$(printf '\t')" read -r GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL <<EOF
 $GIT_AUTHOR_ROW
 EOF

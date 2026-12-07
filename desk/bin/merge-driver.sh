@@ -315,8 +315,8 @@ if [ -n "$ALL" ]; then
   exit 1
 fi
 
-is_key(){ node "$DESK_ENV_MJS" ticket-kind "$1" >/dev/null 2>&1; }
-key_error(){ node "$DESK_ENV_MJS" ticket-kind "$1" 2>&1 >/dev/null | sed 's/^desk: //'; }
+is_key(){ node "$DESK_ENV_CLI" ticket-kind "$1" >/dev/null 2>&1; }
+key_error(){ node "$DESK_ENV_CLI" ticket-kind "$1" 2>&1 >/dev/null | sed 's/^desk: //'; }
 
 # Every id is checked on its own. A stray separator must never build an empty alternative that
 # matches every open PR by the author.
@@ -394,7 +394,7 @@ trap on_exit EXIT
 # Who lets this driver merge: config §3 (`config`), or the batch's Stage 3 approval (`batch`). It is
 # read again before every merge, so a new batch that was not approved stops a driver still running.
 TAB="$(printf '\t')"
-if ! GRANT="$(node "$DESK_ENV_MJS" merge-grant 2>&1)"; then
+if ! GRANT="$(node "$DESK_ENV_CLI" merge-grant 2>&1)"; then
   echo "FAIL: ${GRANT#*"$TAB"} — the driver merges nothing." >&2
   echo "      Report green PRs to the user instead, ask once at Stage 3 for the batch, or run /desk-setup to grant it." >&2
   exit 1
@@ -520,7 +520,7 @@ REPO="$DESK_GH_REPO"
 MERGER="merge-driver ${DESK_STATE#"$HOME/.desk-autopilot/"}"
 AUTHOR="$DESK_GITHUB_HANDLE"
 # The logins whose review verdicts are desk's own: the handle, and the §4 Review account it posts from.
-VERDICT_BY="$(node "$DESK_ENV_MJS" verdict-logins 2>/dev/null || printf '%s' "$AUTHOR")"
+VERDICT_BY="$(node "$DESK_ENV_CLI" verdict-logins 2>/dev/null || printf '%s' "$AUTHOR")"
 BASE_BRANCH="$DESK_DEFAULT_BRANCH"
 SD="$DESK_STATE/merge-driver"
 # Where base-red.mjs keeps its record of the base: the light loop's is its own base's, never the one the
@@ -1143,8 +1143,8 @@ flaky_ticket(){
 # undoes the merge.
 close_merged(){
   local n="$1" key="$2" onto="${3:-yes}" open st out
-  if [ "$(node "$DESK_ENV_MJS" ticket-kind "$key" 2>/dev/null)" = issue ]; then close_ticket_issue "$n" "$key"; return 0; fi
-  [ "$TRACKER" = jira ] && [ "$(node "$DESK_ENV_MJS" ticket-kind "$key" 2>/dev/null)" = tracker ] || return 0
+  if [ "$(node "$DESK_ENV_CLI" ticket-kind "$key" 2>/dev/null)" = issue ]; then close_ticket_issue "$n" "$key"; return 0; fi
+  [ "$TRACKER" = jira ] && [ "$(node "$DESK_ENV_CLI" ticket-kind "$key" 2>/dev/null)" = tracker ] || return 0
   if [ "$CLOSE_PERM" != yes ]; then log "#$n $key left as it is: config §3 jira-close-own-merged is $CLOSE_PERM"; return 0; fi
   case "$DONE_STATE" in ''|TODO*|none) log "#$n $key not moved: config §4 Done state is not set — run /desk-setup"; return 0 ;; esac
   if ! open=$(PRS_BASE='' PRS_ANY=1 prs open "$key"); then
@@ -1186,7 +1186,7 @@ hold_done(){
 # pass archives the merged ticket in between. close_merged's own checks still run after.
 holds_done(){
   { [ "$2" != yes ] || [ "$DONE_WHEN" = production ]; } && [ "$TRACKER" = jira ] && [ "$CLOSE_PERM" = yes ] \
-    && [ "$(node "$DESK_ENV_MJS" ticket-kind "$1" 2>/dev/null)" = tracker ] \
+    && [ "$(node "$DESK_ENV_CLI" ticket-kind "$1" 2>/dev/null)" = tracker ] \
     && case "$DONE_STATE" in ''|TODO*|none) false ;; *) true ;; esac
 }
 # jira_move <key> <state>: moves <key> by the transition that leads to <state>, as desk-jira transitions
@@ -1472,7 +1472,7 @@ NODE
 # prod_gate <n> <sha> -> 0 when the desk PR no ticket owns is held from §0 Default branch because merging
 # deploys production: §4 Main deploys production, read afresh, is anything but `no`. The person's one item
 # is the PR's own ticketless item in needs-you, which says so from the same row and goes with the PR.
-prod_row(){ node "$DESK_ENV_MJS" get main-deploys-prod 2>/dev/null | tr 'A-Z' 'a-z' | awk '{print $1}'; }
+prod_row(){ node "$DESK_ENV_CLI" get main-deploys-prod 2>/dev/null | tr 'A-Z' 'a-z' | awk '{print $1}'; }
 prod_gate(){
   local row
   row=$(prod_row)
@@ -1484,7 +1484,7 @@ prod_gate(){
 # §4 Dependabot merge, read afresh: `patch` or `minor`, anything else (unset included) `none`.
 dependabot_row(){
   local row
-  row=$(node "$DESK_ENV_MJS" get dependabot-merge 2>/dev/null | tr 'A-Z' 'a-z' | awk '{print $1}')
+  row=$(node "$DESK_ENV_CLI" get dependabot-merge 2>/dev/null | tr 'A-Z' 'a-z' | awk '{print $1}')
   case "$row" in patch|minor) printf '%s' "$row" ;; *) printf none ;; esac
 }
 
@@ -2119,7 +2119,7 @@ EOF_RESOLVE
   # A Dependabot PR's is its tap, after the grant below, so the person is never offered a merge desk may not make.
   if [ -z "$DEPENDABOT_PR" ] && [ -n "$TICKETLESS" ] && [ "$want" = "$(printf '%s' "$g" | jq -r '.defaultBranch // empty')" ] && prod_gate "$n" "$sha"; then disarm "$n" "$g"; next_release "$n"; return 1; fi
 
-  if ! grant=$(node "$DESK_ENV_MJS" merge-grant 2>&1); then
+  if ! grant=$(node "$DESK_ENV_CLI" merge-grant 2>&1); then
     log "FAIL: ${grant#*"$TAB"} — not merging #$n; stopping"; exit 1
   fi
   # The batch's Stage 3 approval was asked for its own PRs; a PR no ticket owns merges only under §3's own grant.

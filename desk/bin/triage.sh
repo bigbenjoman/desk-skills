@@ -37,7 +37,7 @@ set -- ${DESK_ARGS[@]+"${DESK_ARGS[@]}"}
 FORCE=''
 [ "${1:-}" != --force ] || { FORCE=1; shift; }
 TICKET="${1:?usage: triage.sh [--batch <name>] [--force] <TICKET>}"
-KIND="$(node "$DESK_ENV_MJS" ticket-kind "$TICKET")" || exit 2
+KIND="$(node "$DESK_ENV_CLI" ticket-kind "$TICKET")" || exit 2
 desk_apply_batch_base || exit 1
 desk_load_paths || exit 1
 # Read-only and foreground, so `ask` does not block it: the batch is confirmed once, at Stage 3, and
@@ -633,7 +633,7 @@ CARRY_END
 # A branch the worker could never push is refused, and the record goes with it, so the ticket is
 # triaged again rather than queued on that branch.
 BRANCH=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).branch)' "$OUT")
-if ! WHY=$(node "$DESK_ENV_MJS" branch-check "$BRANCH" 2>&1); then
+if ! WHY=$(node "$DESK_ENV_CLI" branch-check "$BRANCH" 2>&1); then
   rm -f "$OUT"
   echo "FAIL: $TICKET triage record is malformed: ${WHY#desk: }. Triage it again." >&2
   exit 1
