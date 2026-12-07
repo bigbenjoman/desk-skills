@@ -7,6 +7,7 @@
 // (exit 1), naming the PR.
 //
 //   closeout.mjs <TICKET> [--pr <n>] [--how merged|done]
+import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,25 +17,39 @@ import { useTicketBatch } from './batches.mjs';
 export const closedOutDir = (state) => join(state, 'closed-out');
 const readJson = (path, fallback) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return fallback; } };
 
-// The PR that keeps ticket `t` from being recorded done: its own PR, open as the pass last read it
-// (pr_status), unless it is the PR this close-out says merged. -> its number, or null.
-export function openPrOf(t, { pr = null, how = 'merged' } = {}) {
-  const st = t?.pr_status;
-  if (st?.pr == null || String(st.state ?? '').toUpperCase() !== 'OPEN') return null;
-  const n = Number(st.pr);
-  return how === 'merged' && pr != null && Number(pr) === n ? null : n;
+// A PR's state as GitHub has it now: OPEN, MERGED or CLOSED. Throws where it cannot be read.
+export const livePrState = (n) => execFileSync('gh', ['pr', 'view', String(n), '--repo', E.ghRepo(), '--json', 'state', '--jq', '.state'],
+  { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30000 }).trim();
+
+// The PR that keeps ticket `t` from being recorded done: one of its own PRs (its result, its draft, the
+// last status read) that `read` finds open now, unless it is the PR this close-out says merged. The
+// queue's stored status is never trusted alone: it is not refreshed while a ticket is unfinished. A PR
+// that cannot be read keeps it too. -> {pr, unread} or null.
+export function openPrOf(t, { pr = null, how = 'merged', read = livePrState } = {}) {
+  const skip = how === 'merged' && pr != null ? Number(pr) : null;
+  const own = [...new Set([t?.result?.pr, t?.draft_pr, t?.pr_status?.pr].filter((n) => n != null).map(Number))];
+  for (const n of own) {
+    if (n === skip) continue;
+    let st;
+    try { st = String(read(n) ?? '').toUpperCase(); } catch { return { pr: n, unread: true }; }
+    if (!st) return { pr: n, unread: true };
+    if (st === 'OPEN') return { pr: n, unread: false };
+  }
+  return null;
 }
-// Why ticket `key` is not recorded done while PR #n is open.
-export const openPrRefusal = (key, n) => `${key} is not recorded done: its PR #${n} is still open, so it stays as it is until #${n} merges or closes`;
+// Why ticket `key` is not recorded done while its PR #n is open (or could not be read).
+export const openPrRefusal = (key, { pr: n, unread }) => (unread
+  ? `${key} is not recorded done: its PR #${n} could not be read, so it stays as it is until #${n} reads merged or closed`
+  : `${key} is not recorded done: its PR #${n} is still open, so it stays as it is until #${n} merges or closes`);
 
 // Writes the note when the queue holds the ticket unfinished: {path, batch, state}, or null. One whose
-// own PR is still open (openPrOf) is refused, writing nothing: {refused, pr}, refused saying why.
-export function noteCloseout({ queue, state, ticket, pr = null, how = 'merged', now = new Date() }) {
+// own PR is still open (openPrOf, through `read`) is refused, writing nothing: {refused, pr}, refused saying why.
+export function noteCloseout({ queue, state, ticket, pr = null, how = 'merged', now = new Date(), read = livePrState }) {
   const q = readJson(queue, null);
   const t = q?.tickets?.[ticket];
   if (!t || t.state === 'done') return null;
-  const open = openPrOf(t, { pr, how });
-  if (open != null) return { refused: openPrRefusal(ticket, open), pr: open };
+  const open = openPrOf(t, { pr, how, read });
+  if (open != null) return { refused: openPrRefusal(ticket, open), pr: open.pr };
   mkdirSync(closedOutDir(state), { recursive: true });
   const path = join(closedOutDir(state), `${ticket}.json`);
   writeFileSync(path, `${JSON.stringify({ ticket, how, pr, at: now.toISOString(), queue })}\n`);

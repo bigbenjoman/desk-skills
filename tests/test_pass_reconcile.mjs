@@ -180,6 +180,14 @@ const putOff = (ticket, question, dir = '/state') => ({ ticket, question, cause:
   t('DS-1109 AC1 an ask with no until stays', verbs(run(snap({}, { asks: [{ id: 4, text: 'x' }] }), merged([41]))), '[]');
   const sh = run({ ...s, modes: modes('on', { 'reconcile-keyed-waits': 'shadow' }) }, merged([41]));
   t('DS-1109 AC1 shadow closes nothing and says it would', j([sh.settles.length, sh.settles[0]?.shadow, lifts(sh)]), j([1, true, '[]']));
+  t('DS-1109 AC1 the close names the until it judged', j(r.settles[0].until), j(['#41']));
+  // The close is decided again under the asks lock: an ask asked again meanwhile with another until stays.
+  const { addAsk, removeAsk, readAsks } = await import('../desk/bin/asks.mjs');
+  const askDir = scratch('asks-');
+  const { id } = addAsk(askDir, 'sign the release off', 0, { until: ['#41'] });
+  addAsk(askDir, 'sign the release off', 0, { until: ['#41', '#50'] });
+  t('DS-1109 AC1 an ask asked again with another until is not closed', j([removeAsk(askDir, id, { until: ['#41'] }), readAsks(askDir).length]), j([false, 1]));
+  t('DS-1109 AC1 one still waiting on what was judged is', j([removeAsk(askDir, id, { until: ['#50', '#41'] }), readAsks(askDir).length]), j([true, 0]));
 }
 {
   // AC2 a park keyed to a ticket
@@ -230,15 +238,28 @@ const putOff = (ticket, question, dir = '/state') => ({ ticket, question, cause:
   const { join } = await import('node:path');
   const dir = scratch('co-');
   const queue = join(dir, 'queue.json');
-  const status = (state) => ({ pr: 41, state });
-  writeFileSync(queue, j({ tickets: { 'AB-1': { key: 'AB-1', state: 'parked', result: { pr: 41 }, pr_status: status('OPEN') }, 'AB-2': { key: 'AB-2', state: 'parked', result: { pr: 42 }, pr_status: { pr: 42, state: 'MERGED' } } } }));
-  const r = noteCloseout({ queue, state: dir, ticket: 'AB-1', how: 'done' });
+  // GitHub as the live read finds it: #41 open, #42 merged, #43 closed; any other cannot be read.
+  const gh = { 41: 'OPEN', 42: 'MERGED', 43: 'CLOSED' };
+  const read = (n) => { if (!gh[n]) throw new Error(`gh pr view ${n}`); return gh[n]; };
+  writeFileSync(queue, j({ tickets: {
+    'AB-1': { key: 'AB-1', state: 'parked', result: { pr: 41 }, pr_status: { pr: 41, state: 'OPEN' } },
+    'AB-2': { key: 'AB-2', state: 'parked', result: { pr: 42 }, pr_status: { pr: 42, state: 'OPEN' } },
+    'AB-3': { key: 'AB-3', state: 'parked', draft_pr: 41 },
+    'AB-4': { key: 'AB-4', state: 'parked', result: { pr: 43 }, pr_status: { pr: 43, state: 'OPEN' } },
+    'AB-5': { key: 'AB-5', state: 'parked', result: { pr: 44 } },
+  } }));
+  const co = (ticket, more = {}) => noteCloseout({ queue, state: dir, ticket, read, ...more });
+  const r = co('AB-1', { how: 'done' });
   t('DS-1109 AC5 a close-out with its PR open is refused, naming the PR', j([r?.pr, /PR #41 is still open/.test(r?.refused ?? '')]), j([41, true]));
   t('DS-1109 AC5 and writes no note', existsSync(join(dir, 'closed-out', 'AB-1.json')), false);
-  t('DS-1109 AC5 the PR it says merged is not held open by a stale read', noteCloseout({ queue, state: dir, ticket: 'AB-1', pr: 41 })?.refused, undefined);
-  t('DS-1109 AC5 another PR it says merged is still refused', noteCloseout({ queue, state: dir, ticket: 'AB-1', pr: 40 })?.pr, 41);
-  t('DS-1109 AC5 a merged PR is no bar', noteCloseout({ queue, state: dir, ticket: 'AB-2', how: 'done' })?.refused, undefined);
-  t('DS-1109 AC5 nor a PR never read', openPrOf({ result: { pr: 41 } }), null);
+  t('DS-1109 AC5 the PR it says merged is not held open by a stale read', co('AB-1', { pr: 41 })?.refused, undefined);
+  t('DS-1109 AC5 another PR it says merged is still refused', co('AB-1', { pr: 40 })?.pr, 41);
+  t('DS-1109 AC5 a stored OPEN that GitHub now reads merged is no bar', co('AB-2', { how: 'done' })?.refused, undefined);
+  t('DS-1109 AC5 nor one it reads closed', co('AB-4', { how: 'done' })?.refused, undefined);
+  t('DS-1109 AC5 a recorded PR never read into the queue is read live', co('AB-3', { how: 'done' })?.pr, 41);
+  const unread = co('AB-5', { how: 'done' });
+  t('DS-1109 AC5 a PR that cannot be read refuses it, saying so', j([unread?.pr, /#44 could not be read/.test(unread?.refused ?? '')]), j([44, true]));
+  t('DS-1109 AC5 a ticket with no PR is no bar', openPrOf({ key: 'AB-6' }, { read }), null);
 }
 
 const quiet = withNoIo(() => run(snap(byKey(held('AB-1', 'AB-2'), { key: 'AB-2', state: 'done', merged_at: at(-1) }))).settles.length);

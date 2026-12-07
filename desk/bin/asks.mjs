@@ -113,11 +113,13 @@ export function answeredAsks(stateDir) {
   try { return JSON.parse(readFileSync(asksPath(stateDir), 'utf8')).answered ?? []; } catch { return []; }
 }
 
-// Removes ask `id`; whether it was there.
-export function removeAsk(stateDir, id) {
+// Removes ask `id`; whether it was there. With `until`, only while the ask still waits on exactly those,
+// decided under the lock: one asked again meanwhile with another `until` is kept.
+export function removeAsk(stateDir, id, { until = null } = {}) {
+  const same = (a) => until == null || [...(a.until ?? [])].map(String).sort().join() === [...until].map(String).sort().join();
   return update(stateDir, (f) => {
     const n = f.asks.length;
-    f.asks = f.asks.filter((a) => a.id !== id);
+    f.asks = f.asks.filter((a) => a.id !== id || !same(a));
     return f.asks.length < n;
   });
 }

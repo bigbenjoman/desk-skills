@@ -22,7 +22,8 @@
 //   settle {rule, shadow, id, key, verb, would, did, question, option, category, ...}
 //                     -> whether the verb was carried out. verb: release | closeout {pr} | set {fields} |
 //                        drop | clear-put-off {putOff, dir} | requeue {what?} | raise | close {pr, comment} |
-//                        link {other} (key is blocked by other) | unlink {other} | drop-ask {ask, dir}.
+//                        link {other} (key is blocked by other) | unlink {other} | drop-ask {ask, until, dir}
+//                        (only while the ask still waits on that `until`).
 //                        A closeout is refused while the ticket's PR is open. At
 //                        shadow nothing is carried out, and `would` is logged. `question`, `option` and
 //                        `category` are its entry in the decision log
@@ -161,20 +162,12 @@ function* personStepPutOffs(s) {
 // current work merged, or, recorded done, once git has a merged PR of it there and none open. One in no
 // batch lands by the rule the outside holds use (pass/parks.mjs outsideLanded).
 function* hasLanded(t, p, s, truths) {
-  function* truth() {
-    if (!truths.has(p)) truths.set(p, yield { type: 'landed', key: p });
-    return truths.get(p);
-  }
-  const onBase = (r) => r?.onBase === true && !r.open?.length;
-  const o = s.tickets[p];
-  if (o) {
-    if (mergedCurrent(s.tickets, p)) return true;
-    return o.state === 'done' && onBase(yield* truth());
-  }
+  if (s.tickets[p]) return yield* subjectLanded(p, s, truths);
   const b = (s.triage[t.key]?.blockers ?? []).find((x) => x?.key === p);
   // Only a blocker that could have landed is read: the rule itself is parks.mjs outsideLanded.
   if (!b || closedUnlanded(b) || (b.category !== 'done' && isEpic({ name: b.type }))) return false;
-  return outsideLanded(b, yield* truth());
+  if (!truths.has(p)) truths.set(p, yield { type: 'landed', key: p });
+  return outsideLanded(b, truths.get(p));
 }
 // A line said once while its id is kept (SAID_KEEP_MS).
 function* noteOnce(s, rule, id, key, line) {
@@ -242,7 +235,7 @@ function* liftPutOffs(s, item) {
 
 // Whether ticket `p` has its code on the batch's base: a merged PR of it there with none open (intake.mjs
 // blockerTruth, read once a pass per key). One in this batch has once its current work merged, or,
-// recorded done, once git says so too, as hasLanded reads a blocker: one sent back for work has not.
+// recorded done, once git says so too: one sent back for work has not.
 function* subjectLanded(p, s, truths) {
   const o = s.tickets[p];
   if (o && mergedCurrent(s.tickets, p)) return true;
@@ -289,7 +282,7 @@ function* keyedAsks(s) {
     const item = `ask:${a.id}`;
     const named = until.join(', ');
     const done = yield* settle(s, KEYED_WAITS, {
-      id: item, key: item, verb: 'drop-ask', ask: a.id, dir: a.dir, category: 'tracker',
+      id: item, key: item, verb: 'drop-ask', ask: a.id, until, dir: a.dir, category: 'tracker',
       would: `would close it, as everything it waits on (${named}) has merged: "${a.text}"`, did: `closed, as everything it waited on (${named}) has merged: "${a.text}"`,
       question: `${item} waits on ${named}, which has all merged: close it?`, option: 'close it',
     });

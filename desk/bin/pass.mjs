@@ -2762,7 +2762,7 @@ function recordCloseouts(only = null) {
     const stale = t?.added_at && Date.parse(t.added_at) > Date.parse(c.at);
     const how = `closed out ${only?.by ?? 'from an interactive session'} (${c.how === 'done' ? 'moved to Done' : 'merged'}${c.pr ? `, PR #${c.pr}` : ''})`;
     if (t?.state === 'running' && !stale) { report.advanced.push(`${t.key}: ${how} while its worker runs; recorded once the worker ends`); continue; }
-    // Its own PR still open: never recorded done while it is, and the note waits for its merge.
+    // Its own PR still open, read live: never recorded done while it is, and the note waits for its merge.
     const open = t && t.state !== 'done' && !stale ? openPrOf(t, { pr: c.pr, how: c.how }) : null;
     if (open != null) { report.clears.push(`${t.key}: ${how}, but ${openPrRefusal(t.key, open)}`); continue; }
     if (t && t.state !== 'done' && !stale) {
@@ -3313,7 +3313,7 @@ const RECONCILE_VERBS = {
     if (a.what) qTry(['set', a.key, `cleared=${JSON.stringify({ what: a.what })}`]);
     return null;
   },
-  'drop-ask': (a) => (removeAsk(a.dir, a.ask) ? null : `ask ${a.ask} is no longer recorded`),
+  'drop-ask': (a) => (removeAsk(a.dir, a.ask, { until: a.until }) ? null : `ask ${a.ask} is no longer recorded as waiting on ${a.until.join(', ')}`),
   // An open PR found at the moment of closing out refuses it (closeout.mjs noteCloseout), naming the PR.
   closeout: (a) => {
     const n = noteCloseout({ queue: QUEUE_FILE, state: STATE, ticket: a.key, pr: a.pr, now: new Date(PASS_AT) });
