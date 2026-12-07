@@ -1001,7 +1001,11 @@ import {
   layOrder,
   queueWriter,
 } from './queue-writer.mjs';
-import { openCache, unlessFailed, unreadFailure } from './read-cache.mjs';
+import {
+  openCache,
+  unlessFailed,
+  unreadFailure,
+} from './read-cache.mjs';
 import {
   pruneReadRepos,
   refreshReadRepos,
