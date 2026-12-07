@@ -648,6 +648,11 @@ async function runReview(args) {
 
 export const runMain = (fn) => fn().then((c) => process.exit(c), (e) => { console.error(e.message); process.exit(1); });
 
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+// A `node -e` caller's argv[1] is its first argument, not a path: realpathSync throws on it, so an
+// importer (decider.mjs reaches this module through codex-publish.mjs) would crash on load.
+const isMain = () => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+};
+if (isMain()) {
   runMain(() => main(process.argv[2], process.argv.slice(3)));
 }

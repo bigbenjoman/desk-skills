@@ -1,5 +1,5 @@
 // suite: codex publish: the supervisor checks a Codex worker's patch and publishes it as a Claude worker's branch
-// layer: L1
+// layer: L2
 // covers: desk/bin/codex-publish.mjs desk/bin/pass/tracker-steps.mjs
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
