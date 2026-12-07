@@ -1,13 +1,13 @@
 // suite: budget replay (past tickets replayed under the progress budget, and the no-worse decision)
 // layer: L1
-// covers: desk/bin/budget-replay.mjs desk/bin/fix-tries.mjs desk/bin/desk-env.mjs
+// covers: desk/bin/budget-replay.mjs desk/bin/fix-tries.mjs desk/bin/desk-env.mjs desk/bin/gh-budget.mjs
 // A fixture queue archive holds tickets whose recorded fix tries the new rules would continue, escalate
 // or park, and a review-misses.jsonl row one parked finding matches. The record-only replay reads them
 // with no model call; the no-worse decision is checked measure by measure; the lever is turned on in a
 // scratch config only. Scratch folders only.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { asRecorded, collectTickets, escalationBrief, escalationId, escapedIn, judgePrompt, measures, noWorse, openIds, parseArgs, readMisses, renderReport, replayTicket, runEscalation, runReplay } from '../desk/bin/budget-replay.mjs';
+import { asRecorded, callReplayLines, collectTickets, escalationBrief, escalationId, escapedIn, holdsCall, judgePrompt, measures, noWorse, openIds, parseArgs, parseCallArgs, readCallLog, readMisses, renderReport, replayCalls, replayTicket, runEscalation, runReplay } from '../desk/bin/budget-replay.mjs';
 import { addRepoLever, repoConfigValues } from '../desk/bin/desk-env.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -180,6 +180,44 @@ t('AC2 a rebuild that changed nothing made none', runEscalation(rebuilt, re, '/r
 t('AC2 a recorded base_sha is the rebuild\'s start', (rcalls.length = 0, runEscalation(rebuilt, { ...re, base_sha: 'sha9' }, '/repo', { run: rstub(true) }), [rcalls.some((c) => c.startsWith('git rev-list')), rcalls.some((c) => /^git worktree add --detach \S+ sha9$/.test(c))]), [false, true]);
 t('AC2 a clean rebuild\'s brief carries the ticket, or says where to take its intent from', [escalationBrief(rows['T-3'], rows['T-3'].escalations[1], { from: 'base0', ticket: '## Acceptance criteria\n- AC1: unit passes' }).includes('> - AC1: unit passes'),
   escalationBrief(rows['T-3'], rows['T-3'].escalations[1], { from: 'base0' }).includes("The ticket's text could not be read here")], [true, true]);
+
+// ---- DS-1394 AC7: a refusal episode from the gh call log, replayed under the refusal hold -------------
+// A call log shaped as the 2026-12-06 00:51 episode reads (DS-1394): a pass reading 25 open PRs' status one
+// by one, every 5 minutes, each read after the third refused; the merge driver's list every 120 seconds,
+// refused; a worker's comment and a merge (writes); the person's own read; and the mirror's calls on its App
+// installation, which another counter serves. Written as the log was then, with no `refused` or `read`
+// field: the refusal is found from --refused-at, as budget.log dates it.
+{
+  const ID = 'login octo';
+  const at0 = Date.parse('2026-12-06T00:51:00Z');
+  const rec = (ms, f) => ({ at: new Date(ms).toISOString(), repo: 'acme/widgets', identity: ID, api: 'graphql', exit: 1, counted: true, ...f });
+  const log = [];
+  for (let p = 0; p < 15; p++) {
+    for (let i = 0; i < 25; i++) log.push(rec(at0 + p * 300000 + i * 2000, { caller: 'pass.mjs', role: 'background', cmd: 'pr view', exit: p === 0 && i < 2 ? 0 : 1 }));
+  }
+  for (let s = 10; s < 75 * 60; s += 120) log.push(rec(at0 + s * 1000, { caller: 'merge-driver.sh', role: 'background', cmd: 'pr list' }));
+  for (let s = 5; s < 75 * 60; s += 60) log.push(rec(at0 + s * 1000, { caller: 'mirror.mjs', role: 'mirror', identity: 'app installation', cmd: 'api graphql', exit: 0 }));
+  log.push(rec(at0 + 240000, { caller: 'claude', role: 'worker', cmd: 'pr comment', exit: 0 }));
+  log.push(rec(at0 + 600000, { caller: 'merge-driver.sh', role: 'background', cmd: 'pr merge', exit: 0 }));
+  log.push(rec(at0 + 540000, { caller: 'zsh', role: 'interactive', cmd: 'pr view' }));
+  // Out of time order, with a torn line: the replay sorts what it reads and skips what does not parse.
+  const file = join(dir, 'gh-calls-2026-12-06.jsonl');
+  writeFileSync(file, `${[...log].reverse().map((r) => JSON.stringify(r)).join('\n')}\nnot json\n`);
+  const records = readCallLog([file], { from: '2026-12-06T00:50:00Z', to: '2026-12-06T02:30:00Z' });
+  const x = replayCalls(records, { refusedAt: '2026-12-06T00:51:00Z' });
+  t('DS-1394 AC7 the first refusal is the pass\'s third read', [x.refusal?.at, x.refusal?.caller, x.identity], ['2026-12-06T00:51:04.000Z', 'pass.mjs', ID]);
+  t('DS-1394 AC7 the hold runs to the next :05 plus the whole jitter, as the log holds no reset', new Date(x.until).toISOString(), '2026-12-06T01:06:00.000Z');
+  // 22 more reads in that pass and 25 in each of the next two, 8 driver lists, two writes and the person's read.
+  t('DS-1394 AC7 the log sent 83 calls after it before the hold would end; at most 10 still go under the hold', [x.after.length, x.sent.length <= 10], [83, true]);
+  t('DS-1394 AC7 the ones still sent are the writes and the person\'s own read', x.sent.map((r) => `${r.caller} ${r.cmd}`).sort(), ['claude pr comment', 'merge-driver.sh pr merge', 'zsh pr view']);
+  t('DS-1394 AC7 the mirror\'s calls on its own installation are not the refused counter\'s', x.after.some((r) => r.role === 'mirror'), false);
+  const marked = replayCalls(records.map((r, i) => (i === records.indexOf(x.refusal) ? { ...r, refused: true } : r)));
+  t('DS-1394 a log that marks the refusal needs no --refused-at', marked.refusal?.at, x.refusal.at);
+  t('DS-1394 a recorded read flag wins over the command', [holdsCall({ role: 'background', cmd: 'api graphql', read: true }), holdsCall({ role: 'background', cmd: 'api graphql' }), holdsCall({ role: 'worker', cmd: 'pr view', read: false })], [true, false, false]);
+  t('DS-1394 no refusal: nothing to replay, and the report says so', [replayCalls(records.filter((r) => r.exit === 0)).refusal, /No refusal/.test(callReplayLines(replayCalls([]))[0])], [null, true]);
+  t('DS-1394 the report names the counts', callReplayLines(x).some((l) => l === `Calls still sent under the hold (writes, and the mirror's and the person's own): ${x.sent.length}`), true);
+  t('DS-1394 calls mode arguments', [parseCallArgs(['a.jsonl', '--refused-at', '2026-12-06T00:51:00Z', '--json']).refusedAt, (() => { try { parseCallArgs(['--from', 'soon']); return 'parsed'; } catch (e) { return /takes a time/.test(e.message); } })()], ['2026-12-06T00:51:00Z', true]);
+}
 
 console.log(fails ? `\n${fails} FAILED` : '\nall passed');
 process.exit(fails ? 1 : 0);

@@ -379,5 +379,23 @@ const lists = (acts) => acts.at(-1);
     j([ofType(notOwn, 'park').length, ofType(notOwn, 'automerge').length]), j([1, 0]));
 }
 
+// ---- DS-1394 AC4: a read refused for the GitHub budget stops the pass's reads
+{
+  const list = Array.from({ length: 25 }, (_, i) => done(`R${i + 1}`, 100 + i));
+  // A fake gh refusing from the third read on: the handler answers { held } once the refusal's hold is set.
+  let asked = 0;
+  const why = 'GitHub reads are held for the budget until 2026-12-06T02:05:30.000Z (a refusal, or an empty bucket)';
+  const acts = drive(decidePrStatus(snap(list)), (a) => {
+    if (a.type === 'read-pr') { asked++; return asked >= 3 ? { held: why } : status(a.pr, 'OPEN', { isDraft: true }); }
+    return answers({})(a);
+  });
+  t('DS-1394 AC4 the third read is refused, and the pass asks for no more PR statuses', ofType(acts, 'read-pr').length, 3);
+  t('DS-1394 AC4 the refused PR and the 22 after it are unread, not failed', j(lists(acts).unread), j(Array.from({ length: 23 }, (_, i) => 102 + i)));
+  t('DS-1394 AC4 the two read before it keep their status', j([ofType(acts, 'pr-status').length, lists(acts).drafts.length]), j([2, 2]));
+  t('DS-1394 AC4 one report line says why and how many', ofType(acts, 'out').filter((a) => /no more PRs were read this pass: 23 left unread, not failed/.test(a.line) && a.line.includes(why)).length, 1);
+  const plain = run(snap(list.slice(0, 3)), {});
+  t('DS-1394 a read that fails without a hold still lets the next PR be read', j([ofType(plain, 'read-pr').length, lists(plain).unread, ofType(plain, 'out').length]), j([3, [100, 101, 102], 0]));
+}
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
 console.log('all passed');

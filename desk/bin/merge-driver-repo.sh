@@ -219,6 +219,8 @@ EOF_P
     if signed_out "$rc" "$GH_ERR"; then
       log "FAIL: gh is signed out ($(tail -1 "$GH_ERR" 2>/dev/null)) — nothing can merge until \`gh auth login\`; stopping"; exit 1
     fi
+    # Held or refused for the GitHub budget: wait until the hold ends (budget_wait), not 120s.
+    budget_wait && continue
     say "could not list PRs"; pause 120; continue
   fi
   if ! printf '%s' "$raw" | by_author "$R_AUTHOR" > "$OPEN_PRS" 2>/dev/null; then

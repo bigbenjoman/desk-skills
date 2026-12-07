@@ -587,6 +587,7 @@ prs(){
   fi
   if [ "$rc" -ne 0 ]; then
     signed_out "$rc" "$GH_ERR" && return 4
+    [ "$rc" -eq 75 ] && return 75
     return 1
   fi
   # PRS_RAW: where the list is kept, with each PR's head and checks, for pr_state.
@@ -2323,6 +2324,8 @@ while true; do
   # Signed out, every later loop fails the same way, so the driver stops and says so: the supervisor
   # reads this line as the reason, rather than a driver that runs and never merges.
   if [ "$rc" -eq 4 ]; then log "FAIL: gh is signed out ($(tail -1 "$GH_ERR" 2>/dev/null)) — nothing can merge until \`gh auth login\`; stopping"; exit 1; fi
+  # A list held or refused for the GitHub budget waits until the hold ends (budget_wait), not 120s.
+  if [ "$rc" -ne 0 ] && budget_wait; then continue; fi
   [ "$rc" -eq 0 ] || { log "could not list PRs"; pause 120 1; continue; }
   note_repairs </dev/null
   drafts=$(printf '%s\n' "$list" | awk -F'\t' '$2 == "true" { printf "#%s ", $1 }'); [ -n "$drafts" ] && log "draft (still reviewing): $drafts"

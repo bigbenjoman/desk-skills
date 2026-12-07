@@ -4,7 +4,7 @@
 // machine's log, a file a local day, kept KEEP_DAYS:
 //
 //   ~/.desk-autopilot/machine/gh-calls/<YYYY-MM-DD>.jsonl      (DESK_GH_LOG_DIR overrides the folder)
-//   { at, repo, caller, role, identity, cmd, api, exit, counted[, status][, cost][, cacheRemoved] }
+//   { at, repo, caller, role, identity, cmd, api, exit, counted[, read][, status][, cost][, held][, refused][, cacheRemoved] }
 //
 // `api` is rest, graphql or none (a gh command that makes no API call), read from the command, not the
 // wire. `counted` is false for a call GitHub answered 304, which its rate limit does not count, and for
@@ -31,6 +31,12 @@
 // naming the reset, and is logged `held: budget`, not counted (gh-budget.mjs readHold). A write, a read
 // marked DESK_GH_CONFIRM=1 (the merge driver's and a pass's one live read before a write), the mirror's
 // and the person's own calls, and any call with no figure, go out as ever.
+//
+// A call GitHub refuses as rate limited (its stderr says "already exceeded", or a `gh api -i` answer is a
+// 403 with none left) writes the refusal hold (gh-budget.mjs holdFromRefusal): from then until the
+// refusal's reset, every read by that identity from a worker or a background process is held the same
+// way, whichever bucket it spends from, since the counter that refuses is not always the one
+// /rate_limit shows. Only a desk process's stderr is read for it; the person's own is left as gh has it.
 import { spawn } from 'node:child_process';
 import { accessSync, appendFileSync, closeSync, constants as fsConstants, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { constants as osConstants, homedir } from 'node:os';
@@ -380,14 +386,18 @@ export function graphqlCost(out) {
 }
 
 // A log record for one call. `cost`: a GraphQL query's reported cost (graphqlCost), where it had one.
-// `held` is 'budget' for a read the wrapper did not send (readHold), which GitHub never saw.
-export function record({ args, exit, status = null, cost = null, cacheRemoved = [], held = null, at = new Date(), env = process.env, cwd = process.cwd(), caller = null, gitRemote = () => null }) {
+// `held` is 'budget' for a read the wrapper did not send (readHold), which GitHub never saw; `refused`
+// marks a call GitHub refused as rate limited (gh-budget.mjs refusedBy), and `read` whether it only read
+// (isRead), so a replay of the log (budget-replay.mjs calls) can tell what a hold would have held.
+export function record({ args, exit, status = null, cost = null, cacheRemoved = [], held = null, refused = false, at = new Date(), env = process.env, cwd = process.cwd(), caller = null, gitRemote = () => null }) {
   const api = apiOf(args);
   const rec = { at: at.toISOString(), repo: repoOf(args, env, cwd, gitRemote), caller: caller ?? callerOf(),
     role: env.DESK_GH_ROLE || 'interactive', identity: identityOf(env), cmd: commandOf(args), api, exit };
   if (status != null) rec.status = status;
   if (api === 'graphql' && cost != null) rec.cost = cost;
   if (held) rec.held = held;
+  if (refused) rec.refused = true;
+  if (api !== 'none') rec.read = isRead(args) && env.DESK_GH_CONFIRM !== '1';
   rec.counted = api !== 'none' && status !== 304 && !held;
   if (cacheRemoved.length) rec.cacheRemoved = cacheRemoved;
   return rec;
@@ -413,7 +423,7 @@ function prune(dir, now) {
 
 // Adds one call's line, unless the machine profile turns the log off (one it cannot read leaves it
 // on). desk-env.mjs, for that and for the repo a call names nowhere, loads only now, after gh has run.
-async function logCall(args, { exit, head, cacheRemoved = [], held = null, env }) {
+async function logCall(args, { exit, head, cacheRemoved = [], held = null, refused = false, env }) {
   const E = await import('./desk-env.mjs');
   let on = true;
   try { on = E.machineBehaviour(BEHAVIOUR).value === 'on'; } catch { /* left on */ }
@@ -421,7 +431,7 @@ async function logCall(args, { exit, head, cacheRemoved = [], held = null, env }
   const status = head == null ? null : parseHttp(head).status;
   const cost = head == null ? null : graphqlCost(head);
   const gitRemote = () => { try { return E.currentRepo().ownerRepo; } catch { return null; } };
-  appendRecord(record({ args, exit, status, cost, cacheRemoved, held, env, gitRemote }));
+  appendRecord(record({ args, exit, status, cost, cacheRemoved, held, refused, env, gitRemote }));
 }
 
 // Whether the machine's budget holds this call (gh-budget.mjs readHold): a read (isRead) by a worker or
@@ -434,10 +444,30 @@ async function heldFor(args, env) {
   if ((role !== 'worker' && role !== 'background') || env.DESK_GH_CONFIRM === '1' || !isRead(args) || commandOf(args) === 'api rate_limit') return null;
   try {
     const [B, S] = await Promise.all([import('./gh-budget.mjs'), import('./mirror/store.mjs')]);
-    const hold = B.readHold({ budget: B.readBudget(S.mirrorRoot(env)), identity: identityOf(env), resource: bucketOf(args), role });
+    const root = S.mirrorRoot(env), identity = identityOf(env);
+    // The hold a refusal wrote (gh-budget.mjs refusalHold) holds every read by its identity, whichever bucket.
+    const refused = B.refusalHold({ holds: B.readHolds(root), identity, now: Date.now() });
+    if (refused) return { resource: refused.resource ?? bucketOf(args), until: refused.until, reset: refused.until / 1000, refused: true, B };
+    const hold = B.readHold({ budget: B.readBudget(root), identity, resource: bucketOf(args), role });
     return hold && { ...hold, B };
   } catch { return null; }
 }
+// Writes the refusal hold (gh-budget.mjs holdFromRefusal) for a call GitHub refused for its rate limit, as
+// its stderr or its `gh api -i` head shows (refusedBy). -> whether it was a refusal. Never throws.
+async function refusalAnswer(args, { stderr, head, env }) {
+  try {
+    const B = await import('./gh-budget.mjs');
+    const split = head ? splitHttp(head) : null;
+    const refused = B.refusedBy({ stderr, head: split?.head ?? null, body: split?.body ?? '' });
+    if (!refused) return false;
+    const S = await import('./mirror/store.mjs');
+    B.holdFromRefusal(identityOf(env), { ...refused, resource: refused.resource ?? bucketOf(args) },
+      { root: S.mirrorRoot(env), why: `a ${env.DESK_GH_ROLE || 'interactive'} \`gh ${commandOf(args)}\` was refused as rate limited` });
+    return true;
+  } catch { return false; }
+}
+// How much of a desk call's stderr the wrapper keeps to look for a refusal in.
+const ERR_MAX = 16 * 1024;
 const hhmmss = (ms) => { const d = new Date(ms), p = (n) => String(n).padStart(2, '0'); return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
 
 const BUDGET = join(HERE, 'gh-budget.mjs');
@@ -493,8 +523,11 @@ export async function wrap(args, env = process.env) {
   const hold = await heldFor(args, env);
   if (hold) {
     const code = hold.B.BUDGET_EXIT;
-    process.stderr.write(`desk gh wrapper: this ${env.DESK_GH_ROLE} read was not sent: the GitHub ${hold.resource} budget for ${identityOf(env)} is empty until it resets at ${new Date(hold.reset * 1000).toISOString()}`
-      + `${hold.until > hold.reset * 1000 ? `, and this process reads again from ${new Date(hold.until).toISOString()}` : ''} (${hhmmss(hold.until)} local time). `
+    const why = hold.refused
+      ? `GitHub refused a call by ${identityOf(env)} as rate limited, so its reads are held until ${new Date(hold.until).toISOString()}`
+      : `the GitHub ${hold.resource} budget for ${identityOf(env)} is empty until it resets at ${new Date(hold.reset * 1000).toISOString()}`
+        + `${hold.until > hold.reset * 1000 ? `, and this process reads again from ${new Date(hold.until).toISOString()}` : ''}`;
+    process.stderr.write(`desk gh wrapper: this ${env.DESK_GH_ROLE} read was not sent: ${why} (${hhmmss(hold.until)} local time). `
       + `It ends at once with exit ${code}, the budget exit code, rather than wait: the read is unread, not refused. Writes are still sent.\n`);
     try { await logCall(args, { exit: code, head: null, held: 'budget', env }); } catch { /* the hold stands */ }
     process.exitCode = code;
@@ -502,8 +535,17 @@ export async function wrap(args, env = process.env) {
   }
   const include = args[0] === 'api' && apiParts(args.slice(1)).include;
   const cacheRemoved = apiOf(args) === 'none' ? [] : dropRateLimitAnswers(ghCacheDir(env));
+  // A desk process's call (DESK_GH_ROLE set) has its stderr passed through and read for a refusal
+  // (refusalAnswer); the person's own keeps gh's stderr as it is, a terminal included.
+  const watchErr = !!env.DESK_GH_ROLE && apiOf(args) !== 'none';
   return new Promise((done) => {
-    const child = spawn(gh, args, { stdio: ['inherit', include ? 'pipe' : 'inherit', 'inherit'], env: { ...env, PATH: shimmedPath(env.PATH, false) } });
+    const child = spawn(gh, args, { stdio: ['inherit', include ? 'pipe' : 'inherit', watchErr ? 'pipe' : 'inherit'], env: { ...env, PATH: shimmedPath(env.PATH, false) } });
+    let stderr = '';
+    if (watchErr) {
+      // A reader of stderr that has gone costs the passed-through text, never the call.
+      process.stderr.on('error', () => {});
+      child.stderr.on('data', (c) => { if (stderr.length < ERR_MAX) stderr += c.toString('utf8'); process.stderr.write(c); });
+    }
     const budget = budgetCheck(args, env);
     const forward = (sig) => { try { child.kill(sig); } catch { /* already gone */ } };
     const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
@@ -529,7 +571,9 @@ export async function wrap(args, env = process.env) {
     child.on('close', async (code, signal) => {
       if (over) return;
       finish();
-      try { await logCall(args, { exit: code ?? `signal ${signal}`, head: include ? head : null, cacheRemoved, env }); } catch { /* the call stands */ }
+      // A refusal holds the identity's worker and background reads from now (gh-budget.mjs holdFromRefusal).
+      const refused = code !== 0 || include ? await refusalAnswer(args, { stderr, head: include ? head : null, env }) : false;
+      try { await logCall(args, { exit: code ?? `signal ${signal}`, head: include ? head : null, cacheRemoved, refused, env }); } catch { /* the call stands */ }
       if (include && head) await budgetAnswer(args, head, env);
       await budget;
       if (signal) {
