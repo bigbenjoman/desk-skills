@@ -4831,9 +4831,9 @@ const countElsewhere = (queues) => {
     if (o.slug !== budgetSlug) continue;
     if (o.error) { budgetUnread.push(o.error); continue; }
     const triageDir = join(E.batchPaths(budgetSlug, o.batch).state, 'triage');
-    // Held as that batch's own passes record it: a usage_hold on this repo's login (holdOn), or its last
-    // pass held on usage or pacing.
-    const usageHeld = !!holdOn([o.q], REPO_LOGIN, OWN_LOGIN, Date.now()) || o.q?.pass?.hold?.cause === 'usage';
+    // Held as that batch's own passes record it: a usage_hold on this repo's login (holdOn; with no Claude
+    // login for new work, none holds), or its last pass held on usage or pacing.
+    const usageHeld = (!!REPO_LOGIN && !!holdOn([o.q], REPO_LOGIN, OWN_LOGIN, Date.now())) || o.q?.pass?.hold?.cause === 'usage';
     for (const t of Object.values(o.q.tickets ?? {})) {
       const handoff = t?.state === 'triaged' && toHandoff(t);
       if ((t?.state !== 'running' && !handoff) || !t.key || reviewOnlyTry(t)) continue;

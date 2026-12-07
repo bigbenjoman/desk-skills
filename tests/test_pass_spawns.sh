@@ -2483,6 +2483,12 @@ xh "\"usage_hold\":{\"type\":\"seven_day\",\"login_dir\":\"$T/other-login\",\"re
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1411 AC5 a usage hold left there on another login holds nothing: the handoff still fills its place" \
   '! spawned XJ-1 && echo "$out" | grep "^held back by a collision:" | grep -qF "XO-1 in batch XB-1"'
+# A repo that codes on Go has no Claude login for new work: a usage hold there holds nothing, and the pass runs.
+printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `opencode-go` | `plus` | `%s` | `default` |\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| `plus` | `-` | `Go Plus` | `opencode-go/kimi-k3.1-pro` |\n' "$T/go-plus.key" > "$T/subs-xgo.md"
+xh "\"usage_hold\":{\"type\":\"seven_day\",\"resets_at\":$(( $(date +%s) + 86400 ))},"; fbq xbk '1'; fbt XK-1 triaged src/big.ts
+out=$(DESK_SUBSCRIPTIONS="$T/subs-xgo.md" DESK_OPENCODE_USAGE_URL=http://127.0.0.1:9/v1/usage node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC5 a Go repo with no Claude login reads another batch's usage hold without crashing: the handoff fills its place" \
+  '! echo "$out" | grep -q TypeError && echo "$out" | grep "^held back by a collision:" | grep -qF "XO-1 in batch XB-1"'
 xh '' ',"held_by":"XO-9"'; fbq xbh '1'; fbt XH-1 triaged src/big.ts
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1411 AC5 another batch's handoff behind an unmerged blocker fills no place either" 'spawned XH-1'
