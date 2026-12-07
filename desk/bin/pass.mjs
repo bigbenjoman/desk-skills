@@ -797,6 +797,7 @@ import {
   CLOSE_GRANT,
   CLOSE_SUPERSEDED,
   DROP_WORKTREE,
+  removeFinished,
   settleModes,
   worktreeRead,
 } from './pass/settle.mjs';
@@ -3290,23 +3291,24 @@ const RECONCILE_VERBS = {
   // The item is the ticket's standing line (reconcileFailed): raising it only records it.
   raise: () => null,
   close: (a) => { const r = shOut('gh', ['pr', 'close', String(a.pr), '--repo', GH_REPO, '--comment', a.comment]); return r.ok ? null : r.out; },
-  // A ticket in this batch goes through the queue, which checks it again under its lock. One in no batch
-  // is removed without --force, so git refuses it should a file have appeared since it was read.
   'drop-worktree': (a) => {
-    if (a.queued) { const r = qTry(['drop-worktree', a.key]); return r.ok ? null : r.out; }
-    const rm = shOut('git', ['-C', MAIN, 'worktree', 'remove', a.wt]);
-    if (!rm.ok) return rm.out;
-    if (a.branch) { const b = shOut('git', ['-C', MAIN, 'branch', '-D', a.branch]); if (!b.ok) report.failed.push(`${a.key}: its worktree ${a.wt} was removed, but not its branch ${a.branch} (${lastLine(b.out)})`); }
-    return null;
+    const r = removeFinished(a, (args) => shOut('git', ['-C', MAIN, ...args]));
+    if (r.branchLeft) report.failed.push(`${a.key}: its worktree ${a.wt} was removed, but not its branch ${a.branch} (${lastLine(r.branchLeft)})`);
+    return r.refused;
   },
 };
-// What settle-drop-worktree reads of worktree `wt` (settle.mjs worktreeRead). Remote branches are
-// fetched, pruned, once a pass, before the first worktree's commits are read.
+// What settle-drop-worktree reads of worktree `wt` (settle.mjs worktreeRead), its ticket's PR `pr`.
+// Origin's branches are fetched, pruned, once a pass, before the first worktree's commits are read.
 let worktreeFetch = null;
-const readWorktree = (wt) => worktreeRead({
+const readWorktree = (wt, pr) => worktreeRead({
   users: () => dirUsers(wt, [process.pid, process.ppid])?.map((u) => usersText([u])) ?? null,
   git: (args) => { const r = shOut('git', ['-C', wt, ...args]); return r.ok ? r.out : null; },
   fetched: () => (worktreeFetch ??= shOut('git', ['-C', MAIN, 'fetch', '-q', '--prune', 'origin']).ok),
+  prHead: () => {
+    if (pr == null) return null;
+    const r = shOut('git', ['-C', MAIN, 'ls-remote', 'origin', `refs/pull/${Number(pr)}/head`]);
+    return r.ok ? r.out.trim().split(/\s+/)[0] || null : null;
+  },
 });
 // The folders in §2 Worktrees directory as settle-drop-worktree reads them, and the keys other batches of
 // this repo hold. Only read while that verb is not off.
@@ -3353,7 +3355,7 @@ if (anyRule(RECONCILE_MODES)) {
       },
       tracker: (a) => { if (!onJira) return null; try { return clearsRead.ticket(a.key); } catch { return null; } },
       'pr-state': (a) => { try { const v = clearsRead.pr(Number(a.pr)); return v?.state ? { state: String(v.state).toUpperCase(), mergedAt: v.mergedAt || null } : null; } catch { return null; } },
-      worktree: (a) => readWorktree(a.wt),
+      worktree: (a) => readWorktree(a.wt, a.pr),
       wait: (a) => { sayWait(a.cause, a.line); },
       evidence: (a, s) => {
         const t = s.tickets[a.key];

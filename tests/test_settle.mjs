@@ -2,7 +2,7 @@
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideReconcile, ruleModes } from '../desk/bin/pass/reconcile.mjs';
-import { settleModes, releaseLanded, closeSuperseded, dropWorktree, worktreeRead, supersedingPr, SETTLE_ROWS, RELEASE_LANDED, CLOSE_SUPERSEDED, DROP_WORKTREE } from '../desk/bin/pass/settle.mjs';
+import { settleModes, releaseLanded, closeSuperseded, dropWorktree, worktreeRead, removeFinished, supersedingPr, SETTLE_ROWS, RELEASE_LANDED, CLOSE_SUPERSEDED, DROP_WORKTREE } from '../desk/bin/pass/settle.mjs';
 import { dirUsers, usersText } from '../desk/bin/suite-wait.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -179,7 +179,10 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
     g(wt, 'add', 'b.txt'); g(wt, 'commit', '-q', '-m', `${key} work`); g(wt, 'push', '-q', 'origin', `feat/${key}-x`);
     return wt;
   };
-  const readOf = (wt, users = []) => worktreeRead({ users: () => users, git: (a) => { try { return g(wt, ...a); } catch { return null; } }, fetched: () => true });
+  const readOf = (wt, users = [], prHead = () => null) => worktreeRead({ users: () => users, git: (a) => { try { return g(wt, ...a); } catch { return null; } }, fetched: () => true, prHead });
+  // The pass's removal, run as pass.mjs runs it, in the main checkout.
+  const remove = (a) => removeFinished(a, (args) => { try { return { ok: true, out: g(main, ...args) }; } catch (e) { return { ok: false, out: String(e.stderr || e.message) }; } });
+  const hasBranch = (b) => { try { g(main, 'rev-parse', '--verify', '-q', `refs/heads/${b}`); return true; } catch { return false; } };
   const dirs = (...keys) => keys.map((name) => ({ name, path: join(wts, name), tracker: true }));
   const wsnap = (tickets, keys, more = {}) => snap(tickets, { modes: modes('off', { [DROP_WORKTREE]: 'on' }), worktreeDirs: dirs(...keys), root: main, owned: new Set(), ownersUnread: false, ...more });
   const reads = (users) => ({ worktree: (a) => readOf(a.wt, users?.(a.wt) ?? []) });
@@ -191,19 +194,16 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
   const head1 = g(wt1, 'rev-parse', 'HEAD').trim();
   const r = run(wsnap(byKey(done('AB-1')), ['AB-1']), reads());
   t('DS-1116 AC1 a done ticket\'s clean, pushed worktree is removed', verbs(r), j([['AB-1', 'drop-worktree']]));
-  t('DS-1116 AC1 through the queue, which checks it again under its lock', j([r.settles[0].queued, r.settles[0].wt, r.settles[0].branch]), j([true, wt1, 'feat/AB-1-x']));
+  t('DS-1116 AC1 the removal names the worktree, its branch and the head read', j([r.settles[0].wt, r.settles[0].branch, r.settles[0].head]), j([wt1, 'feat/AB-1-x', head1]));
   const undo1 = `git -C ${main} worktree add -b feat/AB-1-x ${wt1} ${head1}`;
   t('DS-1116 AC1 logged, with how to undo it', r.settles[0].did, `worktree ${wt1} and its branch feat/AB-1-x removed: AB-1 is done, and it holds nothing a remote lacks (undo: ${undo1})`);
   t('DS-1116 AC1 with a decision entry, which the digest lists under Taken for you', j([r.settles[0].option, r.settles[0].category]), j(['remove it', 'engineering']));
-  // The removal as the pass makes it, then its undo.
-  g(main, 'worktree', 'remove', wt1); g(main, 'branch', '-D', 'feat/AB-1-x');
-  t('DS-1116 AC1 removed, the worktree is gone', existsSync(wt1), false);
+  t('DS-1116 AC1 removed by the pass, the worktree and its branch are gone', j([remove(r.settles[0]), existsSync(wt1), hasBranch('feat/AB-1-x')]), j([{ refused: null, branchLeft: null }, false, false]));
   execFileSync('sh', ['-c', undo1], { stdio: 'ignore' });
   t('DS-1116 AC1 and its undo brings it back at its head, on its branch', j([g(wt1, 'rev-parse', 'HEAD').trim(), g(wt1, 'rev-parse', '--abbrev-ref', 'HEAD').trim()]), j([head1, 'feat/AB-1-x']));
 
   const dropped = (answers = {}, more = {}) => run(wsnap({}, ['AB-1'], more), { ...reads(), ...answers });
-  t('DS-1116 AC1 a dropped ticket\'s (in no batch, done in Jira) is removed by git, not the queue', j(dropped({ tracker: 'done' }).settles.map((a) => [a.key, a.verb, a.queued])), j([['AB-1', 'drop-worktree', false]]));
-  t('DS-1116 one in no batch that Jira has not done is someone\'s work, and is not read', j([dropped({ tracker: 'indeterminate' }).actions.length, worktreeReads(dropped({ tracker: 'indeterminate' })).length]), j([2, 0]));
+  t('DS-1116 AC1 a dropped ticket\'s (in no batch, done in Jira) is removed', j(dropped({ tracker: 'done' }).settles.map((a) => [a.key, a.verb])), j([['AB-1', 'drop-worktree']]));  t('DS-1116 one in no batch that Jira has not done is someone\'s work, and is not read', j([dropped({ tracker: 'indeterminate' }).actions.length, worktreeReads(dropped({ tracker: 'indeterminate' })).length]), j([2, 0]));
   t('DS-1116 nor one another batch holds', dropped({ tracker: 'done' }, { owned: new Set(['AB-1']) }).actions.length, 1);
   t('DS-1116 nor any while a batch could not be read', dropped({ tracker: 'done' }, { ownersUnread: true }).actions.length, 1);
   t('DS-1116 nor a folder not named for a tracker key', run(wsnap({}, [], { worktreeDirs: [{ name: 'scratch', path: join(wts, 'scratch'), tracker: false }] }), { tracker: 'done' }).actions.length, 1);
@@ -221,6 +221,10 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
   const shadowDirty = run(wsnap(byKey(done('AB-1')), ['AB-1'], { modes: modes('off', { [DROP_WORKTREE]: 'shadow' }) }), reads());
   t('DS-1116 AC2 at shadow no item is raised; it is said once', j([shadowDirty.waits.length, shadowDirty.notes.length, run({ ...wsnap(byKey(done('AB-1')), ['AB-1'], { modes: modes('off', { [DROP_WORKTREE]: 'shadow' }) }), ledger: shadowDirty.ledger }, reads()).notes.length]), j([0, 1, 0]));
   g(wt1, 'checkout', '--', 'a.txt'); g(wt1, 'clean', '-fq');
+  // A change staged, then its file put back as it was, is still held: the index has it.
+  writeFileSync(join(wt1, 'a.txt'), 'staged\n'); g(wt1, 'add', 'a.txt'); writeFileSync(join(wt1, 'a.txt'), 'a\n');
+  t('DS-1116 AC2 a staged change is held though the file reads as committed', j(readOf(wt1).dirty), j(['a.txt']));
+  g(wt1, 'reset', '-q');
 
   // AC3
   writeFileSync(join(wt1, 'c.txt'), 'c\n');
@@ -229,13 +233,29 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
   const ahead = run(wsnap(byKey(done('AB-1')), ['AB-1']), reads());
   t('DS-1116 AC3 commits on no remote branch keep it', ahead.settles.length, 0);
   t('DS-1116 AC3 and the item names the commits', j(ahead.waits.map((w) => w.line)),
-    j([`AB-1: its worktree ${wt1} is kept: it has 1 commit(s) on no remote branch: ${sha} local only. To clear it, push them with \`git -C ${wt1} push origin feat/AB-1-x\`, or remove it and them with \`git -C ${main} worktree remove ${wt1} && git -C ${main} branch -D feat/AB-1-x\`; a pass removes it once it holds nothing a remote lacks`]));
+    j([`AB-1: its worktree ${wt1} is kept: it has 1 commit(s) on no origin branch: ${sha} local only. To clear it, push them with \`git -C ${wt1} push origin feat/AB-1-x\`, or remove it and them with \`git -C ${main} worktree remove ${wt1} && git -C ${main} branch -D feat/AB-1-x\`; a pass removes it once it holds nothing a remote lacks`]));
   g(wt1, 'push', '-q', 'origin', 'feat/AB-1-x');
   t('DS-1116 AC3 pushed, it is removed', verbs(run(wsnap(byKey(done('AB-1')), ['AB-1']), reads())), j([['AB-1', 'drop-worktree']]));
   // A commit on another remote branch is not lost by removing it.
   g(wt1, 'checkout', '-q', '-b', 'other');
   t('DS-1116 AC3 a branch never pushed whose commits another remote branch has is removed', verbs(run(wsnap(byKey(done('AB-1')), ['AB-1']), reads())), j([['AB-1', 'drop-worktree']]));
   g(wt1, 'checkout', '-q', 'feat/AB-1-x');
+  // Merged by squash or rebase, its branch deleted on origin: its commits are on no origin branch, but its
+  // PR's head on origin is the worktree's head.
+  g(wt1, 'push', '-q', 'origin', '--delete', 'feat/AB-1-x'); g(main, 'fetch', '-q', '--prune', 'origin');
+  const head3 = g(wt1, 'rev-parse', 'HEAD').trim();
+  const squashed = (prHead) => run(wsnap(byKey(done('AB-1', { result: { pr: 7 } })), ['AB-1']), { worktree: (a) => readOf(a.wt, [], () => (a.pr === 7 ? prHead : null)) });
+  const merged = squashed(head3);
+  t('DS-1116 AC3 merged by squash, its branch deleted: removed, as its PR\'s head holds its commits', verbs(merged), j([['AB-1', 'drop-worktree']]));
+  t('DS-1116 AC3 and its undo fetches that head first', merged.settles[0]?.undo, `git -C ${main} fetch origin refs/pull/7/head && git -C ${main} worktree add -b feat/AB-1-x ${wt1} ${head3}`);
+  const otherHead = squashed(g(main, 'rev-parse', 'HEAD').trim());
+  t('DS-1116 AC3 but kept, with its item, where its PR\'s head is another commit', j([otherHead.settles.length, otherHead.waits.length]), j([0, 1]));
+  g(wt1, 'push', '-q', 'origin', 'feat/AB-1-x'); g(main, 'fetch', '-q', 'origin');
+
+  // A branch that moved after it was read is left, though its worktree goes.
+  const wt2 = worktree('AB-2');
+  const moved = remove({ wt: wt2, branch: 'feat/AB-2-x', head: g(main, 'rev-parse', 'HEAD').trim() });
+  t('DS-1116 a branch no longer at the head read is not deleted', j([moved.refused, !!moved.branchLeft, existsSync(wt2), hasBranch('feat/AB-2-x')]), j([null, true, false, true]));
 
   // AC4, a real process working in it
   const live = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { cwd: wt1, stdio: 'ignore' });
@@ -247,7 +267,7 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
     t('DS-1116 AC4 and said once, naming the process', /^worktree \S+ kept: it is the working folder of pid \d+/.test(busy.notes[0]?.line ?? '') && busy.notes[0].line.includes(`pid ${live.pid}`), true);
   } finally { live.kill('SIGKILL'); }
   t('DS-1116 AC4 git is not read while a process works in it', j(worktreeRead({ users: () => ['pid 1 (x)'], git: () => { throw new Error('read'); }, fetched: () => true })),
-    j({ users: ['pid 1 (x)'], dirty: null, unpushed: null, branch: null, head: null }));
+    j({ users: ['pid 1 (x)'], dirty: null, unpushed: null, branch: null, head: null, onPr: false }));
 
   // The other preconditions
   const unmetWt = (name, tickets, answers, why) => {

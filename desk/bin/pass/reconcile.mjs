@@ -13,11 +13,11 @@
 //   tracker {key}     -> the ticket's Jira status category, or null where it cannot be read
 //   evidence {key}    -> {head, base}: a failed ticket's branch head and the base's head, each null unread
 //   pr-state {pr}     -> { state: OPEN | CLOSED | MERGED, mergedAt }, or null unread
-//   worktree {wt}     -> { users, dirty, unpushed, branch, head } (settle.mjs dropWorktree), null where unread
+//   worktree {wt, pr} -> { users, dirty, unpushed, branch, head, onPr } (settle.mjs worktreeRead), null where unread
 //   settle {rule, shadow, id, key, verb, would, did, question, option, category, ...}
 //                     -> whether the verb was carried out. verb: release | closeout {pr} | set {fields} |
 //                        drop | clear-put-off {putOff, dir} | requeue | raise | close {pr, comment} |
-//                        drop-worktree {wt, branch, queued}. At
+//                        drop-worktree {wt, branch, head}. At
 //                        shadow nothing is carried out, and `would` is logged. `question`, `option` and
 //                        `category` are its entry in the decision log
 //   note {rule, id, key, line}  a line said once and changing nothing (an untyped park, a precondition
@@ -241,8 +241,9 @@ function* finishedWorktrees(s) {
       finished = 'dropped';
     }
     const fix = !!(t?.fix && !t.fix.finished);
-    const read = fix ? null : yield { type: 'worktree', wt: d.path };
-    const st = { key: d.name, wt: d.path, root: s.root, finished, fix, users: null, dirty: null, unpushed: null, branch: null, head: null, ...read };
+    const pr = t?.result?.pr ?? null;
+    const read = fix ? null : yield { type: 'worktree', wt: d.path, pr };
+    const st = { key: d.name, wt: d.path, root: s.root, finished, fix, pr, users: null, dirty: null, unpushed: null, branch: null, head: null, onPr: false, ...read };
     const pre = dropWorktree.preconditions(st);
     if (!pre.ok) {
       if (pre.hold && s.modes[DROP_WORKTREE] === 'on') {

@@ -87,10 +87,19 @@ export const closeSuperseded = Object.freeze({
 // lacks and no process works in it.
 //   state: { key, wt, root (the main checkout), finished ('done' in this batch, 'dropped' in none with
 //   Jira done, else null), fix (a fix try is still to run on it), users (the processes working in it, as
-//   text), dirty (uncommitted or untracked files), unpushed (`<sha> <subject>` of each commit no remote
-//   branch has), branch (null when detached), head }. users, dirty and unpushed are null where unread.
-//   A failed precondition's `hold` is `dirty` or `unpushed` where the worktree holds work.
-const listed = (ls) => `${ls.slice(0, 5).join('; ')}${ls.length > 5 ? `; and ${ls.length - 5} more` : ''}`;
+//   text), dirty (uncommitted or untracked files), unpushed (`<sha> <subject>` of each commit no origin
+//   branch has), branch (null when detached), head, pr (the ticket's PR) and onPr (its head is that PR's
+//   head on origin, which keeps the commits once a squash or rebase merge deleted the branch) }. users,
+//   dirty and unpushed are null where unread. A failed precondition's `hold` is `dirty` or `unpushed`
+//   where the worktree holds work.
+// The first five of `ls`, then how many more.
+export const listed = (ls) => `${ls.slice(0, 5).join('; ')}${ls.length > 5 ? `; and ${ls.length - 5} more` : ''}`;
+// What a worktree holds that origin lacks, read with `git` (its arguments, run in the worktree -> stdout,
+// or null where git refused; one that throws, throws): its uncommitted or untracked paths, and
+// `<sha> <subject>` of each commit no origin branch has. queue.mjs reads a worktree it drops with these.
+const outLines = (v) => (v == null ? null : String(v).split('\n').filter((l) => l.trim()));
+export const dirtyOf = (git) => outLines(git(['status', '--porcelain']))?.map((l) => l.slice(3)) ?? null;
+export const unpushedOf = (git) => outLines(git(['log', '--format=%h %s', 'HEAD', '--not', '--remotes=origin']))?.map((l) => l.trim()) ?? null;
 export const dropWorktree = Object.freeze({
   id: DROP_WORKTREE,
   preconditions(s) {
@@ -100,12 +109,13 @@ export const dropWorktree = Object.freeze({
     if (s.users.length) return no(`it is the working folder of ${s.users.join(', ')}`);
     if (s.dirty == null || s.unpushed == null || !s.head) return no(`git could not read ${s.wt}`);
     if (s.dirty.length) return no(`it has uncommitted or untracked files: ${listed(s.dirty)}`, 'dirty');
-    if (s.unpushed.length) return no(`it has ${s.unpushed.length} commit(s) on no remote branch: ${listed(s.unpushed)}`, 'unpushed');
+    if (s.unpushed.length) return no(`it has ${s.unpushed.length} commit(s) on no origin branch:${listed(s.unpushed)}`, 'unpushed');
     return ok;
   },
-  act: (s) => ({ verb: 'drop-worktree', wt: s.wt, branch: s.branch, queued: s.finished === 'done' }),
-  // Its head is on a remote, so the worktree and branch come back from it.
-  undo: (s) => `git -C ${s.root} worktree add ${s.branch ? `-b ${s.branch}` : '--detach'} ${s.wt} ${s.head}`,
+  act: (s) => ({ verb: 'drop-worktree', wt: s.wt, branch: s.branch, head: s.head }),
+  // Its head is on origin, so the worktree and branch come back from it: from its PR's head where no
+  // branch there holds it.
+  undo: (s) => `${s.onPr ? `git -C ${s.root} fetch origin refs/pull/${s.pr}/head && ` : ''}git -C ${s.root} worktree add ${s.branch ? `-b ${s.branch}` : '--detach'} ${s.wt} ${s.head}`,
   // What the person runs to settle a worktree kept for `hold`.
   settle: (s, hold) => (hold === 'dirty'
     ? `commit and push them, or discard them and remove it with \`git -C ${s.root} worktree remove --force ${s.wt}\``
@@ -114,23 +124,35 @@ export const dropWorktree = Object.freeze({
 });
 
 // dropWorktree's reads of a worktree, made with the caller's `users` (-> the processes working in it, as
-// text, or null unread) and `git` (its arguments, run in the worktree -> stdout, or null where git
-// refused), and `fetched` (-> whether remote branches were fetched just now, so one deleted on origin is
-// not taken as still holding its commits). git is read only where no process works in it.
-// -> { users, dirty, unpushed, branch, head }, each null where unread.
-export function worktreeRead({ users, git, fetched }) {
+// text, or null unread), `git` (its arguments, run in the worktree -> stdout, or null where git
+// refused), `fetched` (-> whether origin's branches were fetched just now, so one deleted there is not
+// taken as still holding its commits) and `prHead` (-> the head of the ticket's PR on origin, or null).
+// git is read only where no process works in it, and prHead only where commits are on no origin branch.
+// -> { users, dirty, unpushed, branch, head, onPr }, each null where unread.
+export function worktreeRead({ users, git, fetched, prHead = () => null }) {
   const who = users();
-  const out = { users: who, dirty: null, unpushed: null, branch: null, head: null };
+  const out = { users: who, dirty: null, unpushed: null, branch: null, head: null, onPr: false };
   if (!who || who.length) return out;
-  const lines = (v) => (v == null ? null : String(v).split('\n').map((l) => l.trim()).filter(Boolean));
-  out.head = lines(git(['rev-parse', '--verify', '-q', 'HEAD']))?.[0] ?? null;
-  const branch = lines(git(['rev-parse', '--abbrev-ref', 'HEAD']))?.[0] ?? null;
+  const first = (v) => outLines(v)?.[0]?.trim() ?? null;
+  out.head = first(git(['rev-parse', '--verify', '-q', 'HEAD']));
+  const branch = first(git(['rev-parse', '--abbrev-ref', 'HEAD']));
   out.branch = branch && branch !== 'HEAD' ? branch : null;
-  const tracked = lines(git(['diff', '--name-only', 'HEAD']));
-  const untracked = lines(git(['ls-files', '--others', '--exclude-standard']));
-  out.dirty = tracked && untracked ? [...new Set([...tracked, ...untracked])] : null;
-  out.unpushed = fetched() ? lines(git(['log', '--format=%h %s', 'HEAD', '--not', '--remotes'])) : null;
+  out.dirty = dirtyOf(git);
+  out.unpushed = fetched() ? unpushedOf(git) : null;
+  if (out.unpushed?.length && out.head && prHead() === out.head) { out.unpushed = []; out.onPr = true; }
   return out;
+}
+
+// The removal the pass makes for drop-worktree action `a` ({ wt, branch, head }), with `git` (its
+// arguments, run in the main checkout -> { ok, out }). The worktree is removed without --force, so git
+// refuses it should a file have appeared since it was read; its branch is deleted only while it still
+// points at the head read. -> { refused, branchLeft }: git's words where it refused either, else null.
+export function removeFinished(a, git) {
+  const rm = git(['worktree', 'remove', a.wt]);
+  if (!rm.ok) return { refused: rm.out || 'git refused', branchLeft: null };
+  if (!a.branch) return { refused: null, branchLeft: null };
+  const b = git(['update-ref', '-d', `refs/heads/${a.branch}`, a.head]);
+  return { refused: null, branchLeft: b.ok ? null : (b.out || 'git refused') };
 }
 
 // The ticket of `tickets` whose PR `p` (in `repo`, §0 GitHub repo) is, by its head branch or a PR it
