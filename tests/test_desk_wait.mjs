@@ -202,7 +202,7 @@ try {
   // been called `LSOF_AFTER` times), so its calls can be counted.
   {
     const stubs = fresh('stub');
-    writeFileSync(join(stubs, 'lsof'), '#!/bin/sh\necho call >> "$LSOF_CALLS"\nn=$(wc -l < "$LSOF_CALLS")\n[ "$n" -ge "${LSOF_AFTER:-1}" ] && [ -s "$LSOF_PIDS" ] && cat "$LSOF_PIDS" && exit 0\nexit 1\n', { mode: 0o755 });
+    writeFileSync(join(stubs, 'lsof'), '#!/bin/sh\necho call >> "$LSOF_CALLS"\nn=$(grep -c . "$LSOF_CALLS")\n[ "$n" -ge "${LSOF_AFTER:-1}" ] && [ -s "$LSOF_PIDS" ] && cat "$LSOF_PIDS" && exit 0\nexit 1\n', { mode: 0o755 });
     const stubbed = (pid, more = {}) => {
       const d = fresh('lsof');
       const calls = join(d, 'calls'), pids = join(d, 'pids');
