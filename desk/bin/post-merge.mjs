@@ -9,18 +9,21 @@
 //   {kind: 'red_main', ticket, pr, merged_at, run: {id, name, url, created_at}, at}
 //   {kind: 'red_recovered', ticket, pr, merged_at, run, green: {id, url, created_at}, at}   a red_main
 //       run (recorded or not) whose workflow's newest completed push run since is green
-//   {kind: 'scan', at, complete, why?, deploys_unread?, unshipped?, left?, runs_done?}   the next scan is
+//   {kind: 'scan', at, complete, why?, deploys_unread?, unshipped?, left?, partial?, runs_done?}   the next scan is
 //       due SCAN_EVERY_MS after it. `unshipped` says why a watched merge got no staging or production time.
 //       A scan writes one, incomplete, as it starts, so a pass killed mid-scan still puts the next a day
 //       off, and another when it ends. A scan stops at SCAN_BUDGET_MS, or the pass's deadline if sooner;
-//       `left` names the merges it did not reach (ticket#pr), which the next scan reads first.
+//       `left` names the merges it did not reach (ticket#pr), which the next scan reads first, and
+//       `partial` those of them it stopped part-way through, which the next scan reads last.
 //       `runs_done` names the merges whose runs it read once their RED_HOURS had passed (ticket#pr@sha):
 //       no later scan reads them again
 // A scan that could not read a source says so on its scan line and records nothing from that source.
 // The scan also records when each watched merge shipped, from deployment records alone (ship-times.mjs,
 // which has those records' shapes). A deployment not read is `deploys_unread`, never `complete: false`,
-// which says reverts and red runs may have been missed.
-import { readFileSync, existsSync, appendFileSync, mkdirSync } from 'node:fs';
+// which says reverts and red runs may have been missed. The deployments whose outcome can no longer
+// change are kept in <state>/ship-deploys.json (shipReader's `final`), rewritten by each scan, so the next
+// scan does not read them again.
+import { readFileSync, existsSync, appendFileSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { everyTicket } from './queue-store.mjs';
@@ -44,6 +47,20 @@ const RUN_PAGE = 100;
 export const FAILED = new Set(['failure', 'timed_out', 'startup_failure']);
 
 export const postMergePath = (state) => join(state, FILE);
+export const DEPLOYS_FILE = 'ship-deploys.json';
+
+// The deployments an earlier scan read to a final outcome, or none where the file is missing or torn.
+export function readShipDeploys(state) {
+  try {
+    const d = JSON.parse(readFileSync(join(state, DEPLOYS_FILE), 'utf8'));
+    return d && typeof d === 'object' && !Array.isArray(d) ? d : {};
+  } catch { return {}; }
+}
+function writeShipDeploys(state, final) {
+  const path = join(state, DEPLOYS_FILE);
+  writeFileSync(`${path}.tmp`, JSON.stringify(final));
+  renameSync(`${path}.tmp`, path);
+}
 
 export function readPostMerge(state) {
   const path = postMergePath(state);
@@ -223,15 +240,18 @@ export function postMergeScan({ state, queue, now = Date.now(), ...rest }) {
 const mergeKey = (m) => `${m.ticket}#${m.pr}`;
 const runsKey = (m) => `${mergeKey(m)}@${m.sha}`;
 
-function scan({ queue, have, at, now, append, log, runs, latest = () => null, branch = null, repo = null, resolveRepo = null, targets = [], deploys = null,
+function scan({ state, queue, have, at, now, append, log, runs, latest = () => null, branch = null, repo = null, resolveRepo = null, targets = [], deploys = null,
   budgetMs = SCAN_BUDGET_MS, deadline = null, clock = Date.now }) {
   const stopAt = Math.min(clock() + budgetMs, deadline ?? Infinity);
   const why = [];
   const here = repo ? repoJudge(repo, resolveRepo, why) : null;
   // The merges the last scan to stop early did not reach come first, in its order, then the ones it read:
-  // a round, so each is read within a few scans.
-  const lastLeft = have.filter((r) => r.kind === 'scan' && Array.isArray(r.left)).at(-1)?.left ?? [];
-  const place = (m) => { const i = lastLeft.indexOf(mergeKey(m)); return i < 0 ? Infinity : i; };
+  // a round, so each is read within a few scans. One it stopped part-way through comes last, so its walk,
+  // which goes on where it stopped, holds up no other merge.
+  const lastStop = have.filter((r) => r.kind === 'scan' && Array.isArray(r.left)).at(-1);
+  const lastLeft = lastStop?.left ?? [];
+  const lastPartial = new Set(lastStop?.partial ?? []);
+  const place = (m) => { const k = mergeKey(m), i = lastLeft.indexOf(k); return i < 0 ? lastLeft.length : lastPartial.has(k) ? lastLeft.length + 1 + i : i; };
   const merges = watched(queue, now).filter((m) => !here || m.repo === null || here(m.repo)).sort((a, b) => (place(a) - place(b)) || 0);
   const runsDone = new Set(have.flatMap((r) => (r.kind === 'scan' && Array.isArray(r.runs_done) ? r.runs_done : [])));
   let commits = [];
@@ -248,7 +268,7 @@ function scan({ queue, have, at, now, append, log, runs, latest = () => null, br
     // A merge's own commit and the one that put it on the default branch: a deployment of either holds it.
     const shas = (m) => [...new Set([m.own, landing({ ...m, promotion: m.shipPromotion }, commits)?.sha].filter(Boolean))];
     const shipping = targets.length && deploys ? merges.map((m) => ({ ...m, shas: shas(m), from: watchFrom(m) })) : [];
-    const reader = shipping.length ? shipReader({ merges: shipping, have, targets, deploys, at, over: () => clock() >= stopAt }) : null;
+    const reader = shipping.length ? shipReader({ merges: shipping, have, targets, deploys, at, over: () => clock() >= stopAt, final: readShipDeploys(state) }) : null;
     const unread = [];
     merges.forEach((m, i) => {
       if (clock() >= stopAt) { left.push(m); return; }
@@ -270,7 +290,11 @@ function scan({ queue, have, at, now, append, log, runs, latest = () => null, br
     // up no other merge.
     left.push(...partial);
     if (left.length) why.push(`stopped at its time budget: ${merges.length - left.length} of ${merges.length} merges read, ${left.length} left for the next scan`);
-    if (reader) { const done = reader.done(); ships = { ...done, unread: [...done.unread, ...ships.unread] }; }
+    if (reader) {
+      const { final, ...done } = reader.done();
+      ships = { ...done, unread: [...done.unread, ...ships.unread] };
+      try { writeShipDeploys(state, final); } catch (e) { ships.unread.push(`${DEPLOYS_FILE} not written: ${firstLine(e)}`); }
+    }
   }
   const newest = new Map();
   const unrecovered = [];
@@ -302,7 +326,7 @@ function scan({ queue, have, at, now, append, log, runs, latest = () => null, br
   const closed = runsRead.filter((m) => now - Date.parse(m.landed_at ?? m.merged_at) > RED_HOURS * 3_600_000 + RUN_SLACK_MS && !redOf(m) && !going(m)).map(runsKey);
   const record = { kind: 'scan', at, complete, ...(complete ? {} : { why: why.join('; ') }),
     ...(ships.unread.length ? { deploys_unread: ships.unread.join('; ') } : {}), ...(ships.unshipped.length ? { unshipped: ships.unshipped } : {}),
-    ...(left.length ? { left: left.map(mergeKey) } : {}), ...(closed.length ? { runs_done: closed } : {}) };
+    ...(left.length ? { left: left.map(mergeKey) } : {}), ...(partial.length ? { partial: partial.map(mergeKey) } : {}), ...(closed.length ? { runs_done: closed } : {}) };
   append([...written, ...ships.written, record]);
   const named = written.map((r) => `${r.ticket} ${r.kind === 'revert' ? `reverted by ${r.commit.slice(0, 12)}`
     : r.kind === 'red_recovered' ? `red main in run ${r.run.id}, since green in run ${r.green.id}` : `red main in run ${r.run.id}`}`);
