@@ -73,7 +73,7 @@ settles once that step's preconditions hold (an unreadable clears-when naming on
 "Reconcile: prose waits on one ticket" at `on`, read through the step's own predicates in
 `reconcile-modes.mjs`) is left to that step at `on`. Only the park itself is, never a line the pass
 prints about its ticket, such as that step's settle refused. Two never reach the decider: a held
-ticket, which the pass's parked list leaves out (`pass/report.mjs ownParks`), and a failure on the
+ticket, which the pass's parked list leaves out (`desk/bin/pass/report.mjs` `ownParks`), and a failure on the
 retry rule's timer, which the pass lists as waiting on nobody. One in the judgement list
 (an acceptance-criteria change, a scope conflict, a product question, a failure still unexplained after its
 timed retries) goes to the session, and so does one in neither, logged as `unclassified` in
