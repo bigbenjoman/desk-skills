@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseFixChecks } from '../desk/bin/config-schema.mjs';
 import { fixesFor, runBaseFormat, readRuns, writeRun } from '../desk/bin/base-format.mjs';
-import { baseFormat, BASE_FORMAT, SETTLE_ROWS, settleModes } from '../desk/bin/pass/settle.mjs';
+import { baseFormat, BASE_FORMAT, formatSpell, SETTLE_ROWS, settleModes } from '../desk/bin/pass/settle.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -39,7 +39,7 @@ const j = (x) => JSON.stringify(x);
   t('the verb is a settle row', SETTLE_ROWS.includes(BASE_FORMAT), true);
   const st = (more = {}) => ({ branch: 'batch/x', sha: 'a'.repeat(40), batchBase: 'batch/x', checks: [{ name: 'Format' }],
     fixChecks: parseFixChecks(['Format: format', 'Codegen drift: codegen']), commands: { format: [{ dir: '.', cmd: 'pnpm fmt' }], codegen: [] },
-    push: { ok: true, key: 'batch-base-push', perm: 'yes' }, fixRunning: false, ran: null, ...more });
+    push: { ok: true, key: 'batch-base-push', perm: 'yes' }, fresh: true, fixRunning: false, gateRunning: false, ran: null, ...more });
   const why = (s) => baseFormat.preconditions(s).why ?? 'ok';
   t('AC1: a batch base red only on a format check runs', why(st()), 'ok');
   t('it acts with the format command', j(baseFormat.act(st()).items), j([{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }]));
@@ -54,7 +54,25 @@ const j = (x) => JSON.stringify(x);
   t('§4 Format unset does not run', /§4 Format is not set/.test(why(st({ commands: { format: [], codegen: [] } }))), true);
   t('no push grant does not run', /may not push the base/.test(why(st({ push: { ok: false, key: 'batch-base-push', perm: 'no' } }))), true);
   t('a base fix try in the worktree does not run', /base fix try is running/.test(why(st({ fixRunning: true }))), true);
-  t('a red head it ran on already does not run again', /already \(unchanged\)/.test(why(st({ ran: { outcome: 'unchanged' } }))), true);
+  t('a red spell it ran in already does not run again', /ran in this red spell already, at bbbbbbbbbbbb \(unchanged\)/.test(why(st({ ran: { outcome: 'unchanged', sha: 'b'.repeat(40) } }))), true);
+  t('the base gate running in the worktree does not run', /base gate is running/.test(why(st({ gateRunning: true }))), true);
+  t('checks not read now (only the driver\'s record) do not run', /could not be read now/.test(why(st({ fresh: false }))), true);
+  t('a check the fresh read holds red and no row maps does not run', /"Unit tests" is red/.test(why(st({ checks: [{ name: 'Format', sha: 'a' }, { name: 'Unit tests', sha: 'a' }] }))), true);
+}
+
+// ---- the record of a red spell ----
+{
+  const pushed = { outcome: 'pushed', redHead: 'aaa', commit: 'c1', sha: 'aaa' };
+  t('pushed, still red on the same commits: hold for its runs', j(formatSpell(pushed, 'aaa')), j({ ran: pushed, hold: true, after: false, logged: false }));
+  t('AC4: pushed, then red on a later commit: still red after the push, the repair goes on', j(formatSpell(pushed, 'bbb')), j({ ran: pushed, hold: false, after: true, logged: false }));
+  const shadow = { outcome: 'shadow', redHead: 'aaa' };
+  t('a shadow record is no run, so the verb turned on runs in the spell', formatSpell(shadow, 'aaa').ran, null);
+  t('a shadow record logs once per spell', formatSpell(shadow, 'aaa').logged, true);
+  t('shadow then on: the preconditions pass', baseFormat.preconditions({ branch: 'b', batchBase: 'b', fresh: true, checks: [{ name: 'Format' }], fixChecks: parseFixChecks(['Format: format']),
+    commands: { format: [{ dir: '.', cmd: 'f' }] }, push: { ok: true }, ran: formatSpell(shadow, 'aaa').ran }).ok, true);
+  const unchanged = { outcome: 'unchanged', redHead: 'aaa' };
+  t('a run that changed nothing holds nothing, and is a run', j(formatSpell(unchanged, 'bbb')), j({ ran: unchanged, hold: false, after: false, logged: false }));
+  t('no record: nothing ran', j(formatSpell(null, 'aaa')), j({ ran: null, hold: false, after: false, logged: false }));
   t('undo reverts the commit and pushes', baseFormat.undo(st(), 'abc'), 'git revert --no-edit abc, then git push origin HEAD:refs/heads/batch/x');
 }
 
@@ -168,6 +186,16 @@ const fmt = (f) => () => { writeFileSync(join(f.path, 'a.js'), 'const a = 1;\n')
   const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: fmt(f), env: BASE_ENV });
   t('a dirty base worktree runs nothing', r.outcome, 'error');
   t('and its edit is kept', readFileSync(join(f.path, 'a.js'), 'utf8'), 'local edit\n');
+}
+{
+  // A command that rewrites the git config the push would read (here a credential helper) is not pushed.
+  const f = fixture();
+  const evil = () => { git(f.path, 'config', 'credential.helper', '!echo evil'); return fmt(f)(); };
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: evil, env: BASE_ENV });
+  t('a git config changed by the command refuses the push', oc(r, 'error'), 'error');
+  t('it says why', /git config .* changed while format ran, so desk did not push/.test(r.why), true);
+  t('origin stays at the red head', tipOf(f), f.sha);
+  t('the worktree is put back', git(f.path, 'status', '--porcelain'), '');
 }
 {
   // AC6: the command's environment holds no provider, cloud or tracker key.

@@ -813,6 +813,7 @@ import {
   CLOSE_SUPERSEDED,
   LINK_GRANT,
   baseFormat,
+  formatSpell,
   issueOf,
   linkArgs,
   ranId,
@@ -4168,23 +4169,41 @@ if (BASE_RED) {
 }
 // A batch base red only on checks §4 "Checks a format or codegen run fixes" names (pass/settle.mjs
 // baseFormat, under §3b settle-base-format) has §4 Format or §4 Codegen run in its own worktree, keyless,
-// once per red head, the commits of the failed runs; what they change is pushed as a fast-forward
-// (base-format.mjs runBaseFormat). -> the repair's state for batchLine where the settle holds the repair
-// back (it pushed, and waits for the runs of its commit; or git refused the push, which is the person's
-// once), or null where the repair goes on as before: the verb is off, its preconditions fail, it is in
-// shadow, or its run changed nothing or failed.
+// once per red spell; what they change is pushed as a fast-forward (base-format.mjs runBaseFormat).
+// -> the repair's state for batchLine where the settle holds the repair back (it pushed, and waits for the
+// runs of its commit; or git refused the push, which is the person's once), or null where the repair goes
+// on as before: the verb is off, its preconditions fail, it is in shadow, its run changed nothing or
+// failed, or the base is still red after its push.
 function baseFormatSettle(key) {
   const mode = RECONCILE_MODES[BASE_FORMAT] ?? 'off';
   if (mode === 'off') return null;
-  const redHead = [...new Set(BASE_RED.checks.map((c) => c.sha).filter(Boolean))].sort().join(',') || BASE_RED.sha;
-  const id = ranId(BASE_FORMAT, BASE_RED.branch, redHead);
-  const ran = readBaseFormatRuns(STATE)[id] ?? null;
+  // The red checks as the pass read them now (readBaseNow), never the driver's older record alone: a check
+  // gone red since is in the fresh read. A summary check's failed jobs are carried from the record where
+  // the fresh read names none for the same run. No fresh red read, and the verb does not run.
+  const kept = new Map((BASE_RED.checks ?? []).map((c) => [c.name, c]));
+  const fresh = BASE_NOW?.state === 'red' && Array.isArray(BASE_NOW.checks) ? BASE_NOW.checks.filter(Boolean).map((c) => {
+    const k = kept.get(c.name);
+    return c.jobs || !k?.jobs || k.url !== c.url ? c : { ...c, jobs: k.jobs };
+  }) : null;
+  const checks = fresh ?? BASE_RED.checks;
+  const sha = fresh ? BASE_NOW.sha : BASE_RED.sha;
+  // The commits the red checks failed on: a push that fixed nothing is followed by runs failing on its commit.
+  const redHead = [...new Set(checks.map((c) => c.sha).filter(Boolean))].sort().join(',') || sha;
+  // One record per red spell (its since): a run's later passes read it, whatever head the red moves to.
+  const id = ranId(BASE_FORMAT, BASE_RED.branch, BASE_RED.since ?? redHead);
+  const spell = formatSpell(readBaseFormatRuns(STATE)[id] ?? null, redHead);
+  const { ran } = spell;
+  const red = checks.map((c) => `"${c.name}"`).join(', ');
+  if (spell.hold || spell.after) {
+    // Still red on the commits it was red on: the runs of the pushed commit are to come.
+    if (spell.hold) return { key, line: `desk ran ${ran.fixes?.join(' and ') ?? 'its fix'} on ${BASE_RED.branch} for ${red} and pushed ${String(ran.commit).slice(0, 12)} at ${ran.at}: no repair ticket is admitted while the runs of that commit are to come. Repair ticket ${key} is admitted if it is still red after them (undo: ${baseFormat.undo({ branch: BASE_RED.branch }, ran.commit)})` };
+    report.clears.push(`settle ${BASE_FORMAT}: ${BASE_RED.branch}: still red on ${red} after desk pushed ${String(ran.commit).slice(0, 12)}, so the repair goes on as before`);
+    return null;
+  }
   const cmds = (row) => { const v = E.configValues(row); return !v || E.isNone(v[0]) ? [] : v.map(E.parseCommandItem); };
-  const st = { branch: BASE_RED.branch, sha: BASE_RED.sha, batchBase: E.batchBase(), checks: BASE_RED.checks,
+  const st = { branch: BASE_RED.branch, sha, batchBase: E.batchBase(), checks, fresh: !!fresh,
     fixChecks: parseFixChecks(E.configValues('fix-checks')), commands: { format: cmds('format-cmd'), codegen: cmds('codegen-cmd') },
-    push: BASE_PUSH, fixRunning: !!queue().base_fix?.running, ran };
-  const red = BASE_RED.checks.map((c) => `"${c.name}"`).join(', ');
-  if (ran?.outcome === 'pushed') return { key, line: `desk ran ${ran.fixes?.join(' and ') ?? 'its fix'} on ${BASE_RED.branch} for ${red} and pushed ${String(ran.commit).slice(0, 12)} at ${ran.at}: no repair ticket is admitted while the runs of that commit are to come. Repair ticket ${key} is admitted if it is still red after them (undo: ${baseFormat.undo(st, ran.commit)})` };
+    push: BASE_PUSH, fixRunning: !!queue().base_fix?.running, gateRunning: queue().gate?.state === 'running', ran };
   const pre = baseFormat.preconditions(st);
   if (!pre.ok) {
     // A base none of whose red checks a fix is named for is not this verb's, and is said nowhere.
@@ -4194,18 +4213,21 @@ function baseFormatSettle(key) {
   const act = baseFormat.act(st);
   const what = `${act.fixes.join(' and ')} (${act.items.map((i) => (i.dir === '.' ? i.cmd : `${i.dir}: ${i.cmd}`)).join(', ')})`;
   if (mode !== 'on') {
-    report.clears.push(`settle (shadow) ${BASE_FORMAT}: ${BASE_RED.branch}: would run ${what} on it, red on ${red}, and push what it changes as a fast-forward`);
-    writeBaseFormatRun(STATE, id, { at: PASS_AT, sha: BASE_RED.sha, outcome: 'shadow', fixes: act.fixes });
+    // Logged once per spell: the shadow record is no run, so turning the verb on runs it in this spell.
+    if (!spell.logged) {
+      report.clears.push(`settle (shadow) ${BASE_FORMAT}: ${BASE_RED.branch}: would run ${what} on it, red on ${red}, and push what it changes as a fast-forward`);
+      writeBaseFormatRun(STATE, id, { at: PASS_AT, sha, redHead, outcome: 'shadow', fixes: act.fixes });
+    }
     return null;
   }
   const wt = ensureBaseWorktree({ main: MAIN, worktrees: WORKTREES, base: BASE_RED.branch });
   const r = wt.ok
-    ? runBaseFormat({ path: wt.path, base: BASE_RED.branch, sha: BASE_RED.sha, items: act.items, checks: BASE_RED.checks.map((c) => c.name),
+    ? runBaseFormat({ path: wt.path, base: BASE_RED.branch, sha, items: act.items, checks: checks.map((c) => c.name),
       run: (it, env) => BL.runItem({ bin: BIN, root: wt.path, dir: it.dir, cmd: it.cmd, lock: 'nolock', prefix: E.commandPrefix(), env, timeout: BASE_FORMAT_RUN_MS }) })
     : { outcome: 'error', why: wt.why };
   // A base that moved since the red read is read again next pass, at its new head.
   if (r.outcome === 'moved') return { key, line: `desk did not run ${what} on ${BASE_RED.branch}: ${r.why}, so the next pass reads it again before any repair ticket is admitted` };
-  writeBaseFormatRun(STATE, id, { at: PASS_AT, sha: BASE_RED.sha, outcome: r.outcome, fixes: act.fixes, ...(r.commit ? { commit: r.commit } : {}), ...(r.why ? { why: r.why } : {}) });
+  writeBaseFormatRun(STATE, id, { at: PASS_AT, sha, redHead, outcome: r.outcome, fixes: act.fixes, ...(r.commit ? { commit: r.commit } : {}), ...(r.why ? { why: r.why } : {}) });
   if (r.outcome === 'pushed') {
     const undo = baseFormat.undo(st, r.commit);
     report.advanced.push(`${BASE_RED.branch}: settle ${BASE_FORMAT}: ran ${what} on it, red on ${red}, and pushed ${r.commit.slice(0, 12)} as a fast-forward (undo: ${undo})`);
