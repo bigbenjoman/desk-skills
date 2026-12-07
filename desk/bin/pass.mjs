@@ -2978,7 +2978,7 @@ const clearsRead = {
     const base = E.batchBase() ?? source;
     if (base === branch) return { holds: true };
     const why = branch === source && baseNotSynced ? `, and the base did not sync this pass: ${baseNotSynced}` : '';
-    // A branch deleted after its PR merged is read through that PR (DS-1400).
+    // A branch deleted after its PR merged is read through that PR.
     const merged = (b) => JSON.parse(readOrThrow(`gh pr list --head ${b}`, 'gh', ['pr', 'list', '--repo', GH_REPO, '--head', b, '--state', 'merged', '--json', 'number,mergeCommit,headRefOid']) || '[]');
     return cached(`base-contains:${base}:${branch}`, () => baseHasBranch((args) => shOut('git', ['-C', MAIN, ...args]), base, branch, { merged, why }));
   },

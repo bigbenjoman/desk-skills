@@ -539,6 +539,15 @@ export function describeCond(c) {
   }
 }
 
+// Whether commit `a` is an ancestor of `b` in the clone `git(args)` runs in; throws where git cannot say.
+const isAncestor = (git, a, b) => {
+  const r = git(['merge-base', '--is-ancestor', a, b]);
+  if (r.ok) return true;
+  if (r.code === 1) return false;
+  throw new Error(`git merge-base ${a} ${b}: ${String(r.out).split('\n').pop()}`);
+};
+const hasCommit = (git, sha) => git(['cat-file', '-e', `${sha}^{commit}`]).ok;
+
 // Whether `sha` is on origin/<branch>, from a clone that has just fetched it. `git(args)` runs git there
 // and returns {ok, code, out}. A commit the branch lacks can still land while the branch head is an
 // ancestor of it (a push fast-forwards); once the branch has moved to a head that is not, it never can,
@@ -547,19 +556,13 @@ export function describeCond(c) {
 // once, so a fetch moving the ref between the two checks cannot read as neither.
 export function commitOnBranch(git, sha, branch, { merges = false } = {}) {
   const not = { holds: false, note: `${sha} is not on origin/${branch} yet` };
-  if (!git(['cat-file', '-e', `${sha}^{commit}`]).ok) return not;
+  if (!hasCommit(git, sha)) return not;
   const ref = `origin/${branch}`;
   const tip = git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
   if (!tip.ok) throw new Error(`git rev-parse ${ref}: ${String(tip.out).split('\n').pop() || 'no such ref'}`);
   const head = String(tip.out).trim();
-  const isAncestor = (a, b) => {
-    const r = git(['merge-base', '--is-ancestor', a, b]);
-    if (r.ok) return true;
-    if (r.code === 1) return false;
-    throw new Error(`git merge-base ${a} ${b}: ${String(r.out).split('\n').pop()}`);
-  };
-  if (isAncestor(sha, head)) return { holds: true };
-  if (merges || isAncestor(head, sha)) return not;
+  if (isAncestor(git, sha, head)) return { holds: true };
+  if (merges || isAncestor(git, head, sha)) return not;
   return { holds: false, never: `the branch ${ref} has moved to ${head.slice(0, 9)}, which ${sha} does not build on, so ${sha} can no longer land there: the push it waits on is stale` };
 }
 
@@ -583,13 +586,7 @@ export function baseHasBranch(git, base, branch, { merged, why = '' } = {}) {
   }
   if (!/couldn't find remote ref/i.test(String(f.out))) throw new Error(`git fetch ${branch}: ${last(f)}`);
   const prs = merged(branch) ?? [];
-  const has = (sha) => {
-    if (!sha || !git(['cat-file', '-e', `${sha}^{commit}`]).ok) return false;
-    const r = git(['merge-base', '--is-ancestor', sha, `origin/${base}`]);
-    if (r.ok) return true;
-    if (r.code === 1) return false;
-    throw new Error(`git merge-base ${sha} origin/${base}: ${last(r)}`);
-  };
+  const has = (sha) => !!sha && hasCommit(git, sha) && isAncestor(git, sha, `origin/${base}`);
   for (const p of prs) {
     const sha = [p?.mergeCommit?.oid, p?.headRefOid].find(has);
     if (sha) return { holds: true, note: `${branch} is gone from origin, and ${base} has its merged PR #${p.number} (${sha.slice(0, 9)})` };
