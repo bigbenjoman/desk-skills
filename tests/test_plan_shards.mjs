@@ -67,7 +67,7 @@ const appIdOf = (slug) => (slug === 'desk-gate' ? 77 : 5);
 // The description desk/bin/local-gate.mjs posts for §4 Local gate attestation items naming suites.
 const posted = (...names) => gateDescription(TREE, gateItems(names.map((n) => `${n} = bash tests/run.sh`)).map((i) => i.suite)).description;
 const st = (over = {}) => ({ context: CONTEXT, state: 'success', description: posted('test-a-sh', 'test-b-sh'), creator: app, created_at: '2026-12-07T10:00:00Z', ...over });
-const gate = (statuses, over = {}) => localGate({ statuses, tree: TREE, botId: '901', appId: '77', appIdOf, ...over });
+const gate = (statuses, over = {}) => localGate({ context: CONTEXT, statuses, tree: TREE, botId: '901', appId: '77', appIdOf, ...over });
 const chosen = ['test_a.sh', 'test_b.sh', 'test_c.sh', 'test_lint.sh'];
 const g1 = gate([st(), { context: 'other', state: 'success', creator: app }]);
 t('DS-1365 AC1 the App\'s status on this tree leaves its suites out', dropLocal(chosen, g1), { run: ['test_c.sh', 'test_lint.sh'], local: ['test_a.sh', 'test_b.sh'] });

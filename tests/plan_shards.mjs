@@ -39,7 +39,6 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { repoMap } from './scope_sections.mjs';
 import { quantile } from '../desk/bin/quantile.mjs';
-import { CONTEXT as GATE_CONTEXT } from '../desk/bin/local-gate.mjs';
 
 // The number of CI runners the suites are spread over; tests/test_plan_shards.mjs holds it to 6 to 8.
 export const SHARDS = 6;
@@ -165,22 +164,23 @@ export function durationsFromLog(text, fileOf) {
 // requires those tools for.
 export const NEVER_LOCAL = ['test_lint.sh', 'test_stitch.mjs', 'test_design.mjs'];
 
-// statuses: the head commit's statuses as GitHub lists them; appIdOf(slug): the id of the App with that
-// slug, or null. -> { suites, why }: the suites passed locally, or none with why.
-export function localGate({ statuses, tree, botId, appId, appIdOf }) {
+// context: local-gate.mjs's CONTEXT; statuses: the head commit's statuses as GitHub lists them;
+// appIdOf(slug): the id of the App with that slug, or null. -> { suites, why }: the suites passed
+// locally, or none with why.
+export function localGate({ context, statuses, tree, botId, appId, appIdOf }) {
   const none = (why) => ({ suites: [], why });
   if (!botId || !appId) return none('no desk App is configured (the DESK_APP_ID and DESK_APP_BOT_ID repo variables)');
-  const mine = [].concat(statuses ?? []).filter((s) => s?.context === GATE_CONTEXT);
-  if (!mine.length) return none(`no ${GATE_CONTEXT} status on the head`);
+  const mine = [].concat(statuses ?? []).filter((s) => s?.context === context);
+  if (!mine.length) return none(`no ${context} status on the head`);
   const s = mine.reduce((a, b) => (String(b.created_at ?? '') > String(a.created_at ?? '') ? b : a));
-  if (s.state !== 'success') return none(`the newest ${GATE_CONTEXT} status is ${s.state}`);
+  if (s.state !== 'success') return none(`the newest ${context} status is ${s.state}`);
   const c = s.creator ?? {};
   const slug = /^(.+)\[bot\]$/.exec(String(c.login ?? ''))?.[1];
-  if (c.type !== 'Bot' || String(c.id) !== String(botId) || !slug || String(appIdOf(slug)) !== String(appId)) return none(`the newest ${GATE_CONTEXT} status was posted by ${c.login ?? 'an unknown identity'}, not desk's App`);
+  if (c.type !== 'Bot' || String(c.id) !== String(botId) || !slug || String(appIdOf(slug)) !== String(appId)) return none(`the newest ${context} status was posted by ${c.login ?? 'an unknown identity'}, not desk's App`);
   const m = /^tree=([0-9a-f]{40}) suites=(\S+)$/.exec(String(s.description ?? ''));
-  if (!m) return none(`the ${GATE_CONTEXT} status does not read as tree=<tree> suites=<a,b>`);
-  if (m[1] !== tree) return none(`the ${GATE_CONTEXT} status is for tree ${m[1].slice(0, 9)}, not the tree tested here (${String(tree).slice(0, 9)})`);
-  return { suites: [...new Set(m[2].split(',').filter(Boolean))].sort(), why: `${GATE_CONTEXT} from ${c.login} on tree ${m[1].slice(0, 9)}` };
+  if (!m) return none(`the ${context} status does not read as tree=<tree> suites=<a,b>`);
+  if (m[1] !== tree) return none(`the ${context} status is for tree ${m[1].slice(0, 9)}, not the tree tested here (${String(tree).slice(0, 9)})`);
+  return { suites: [...new Set(m[2].split(',').filter(Boolean))].sort(), why: `${context} from ${c.login} on tree ${m[1].slice(0, 9)}` };
 }
 
 // The chosen suites less those passed locally, never a NEVER_LOCAL one. -> { run, local }
@@ -193,15 +193,15 @@ export function dropLocal(names, gate) {
 }
 
 // Reads what localGate needs through gh and git; any failure reads as no status. -> { suites, why }
-function readLocalGate(sha, { gh, git }) {
+function readLocalGate(sha, { context, gh, git }) {
   const botId = process.env.DESK_APP_BOT_ID; const appId = process.env.DESK_APP_ID;
-  if (!botId || !appId) return localGate({ botId, appId });
+  if (!botId || !appId) return localGate({ context, botId, appId });
   let statuses;
   try { statuses = JSON.parse(gh(['api', `repos/${process.env.GH_REPO}/commits/${sha}/statuses?per_page=100`])); } catch (e) { return { suites: [], why: `could not read the head's statuses: ${String(e.stderr || e.message).trim().split('\n')[0]}` }; }
   let tree = null;
   try { tree = git(['rev-parse', 'HEAD^{tree}']).trim(); } catch { /* no tree: nothing matches */ }
   const appIdOf = (slug) => { try { return JSON.parse(gh(['api', `apps/${slug}`])).id ?? null; } catch { return null; } };
-  return localGate({ statuses, tree, botId, appId, appIdOf });
+  return localGate({ context, statuses, tree, botId, appId, appIdOf });
 }
 
 export const readDurations = (path = DURATIONS) => (existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).seconds ?? {} : {});
@@ -256,7 +256,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   if (args.includes('--local-gate')) {
     const sha = opt('--local-gate') ?? '';
     const exec = (cmd) => (a) => execFileSync(cmd, a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    const gate = /^[0-9a-f]{40}$/.test(sha) ? readLocalGate(sha, { gh: exec('gh'), git: exec('git') }) : { suites: [], why: `${sha || 'no sha'} is not a head commit` };
+    // Loaded here only: run.sh's own tests copy this file into scratch repos without desk/bin's config modules.
+    const { CONTEXT } = await import('../desk/bin/local-gate.mjs');
+    const gate = /^[0-9a-f]{40}$/.test(sha) ? readLocalGate(sha, { context: CONTEXT, gh: exec('gh'), git: exec('git') }) : { suites: [], why: `${sha || 'no sha'} is not a head commit` };
     ({ run, local } = dropLocal(names, gate));
     // A plan of no shards is no matrix at all; with the lint suite always chosen, only a hand-run plan meets this.
     if (!run.length) { run = names; local = []; gate.why = 'every chosen suite passed locally, so all run rather than none'; }
