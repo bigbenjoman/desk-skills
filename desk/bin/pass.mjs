@@ -802,6 +802,7 @@ import {
   CLOSE_GRANT,
   CLOSE_SUPERSEDED,
   LINK_GRANT,
+  havePrHead,
   headContains,
   issueOf,
   linkArgs,
@@ -1980,7 +1981,7 @@ function judgeCheckout(key, head, pr) {
   const dir = join(WORKTREES, `judge.${key}`);
   const short = String(head).slice(0, 12);
   if (existsSync(dir)) dropJudgeCheckout(dir);
-  if (!shOut('git', ['-C', MAIN, 'cat-file', '-e', `${head}^{commit}`]).ok) sh('git', ['-C', MAIN, 'fetch', '-q', 'origin', `refs/pull/${pr}/head`], { tolerant: true });
+  havePrHead((args) => shOut('git', ['-C', MAIN, ...args]), head, pr);
   const add = shOut('git', ['-C', MAIN, 'worktree', 'add', '--detach', dir, head]);
   return add.ok ? { dir } : { why: `no checkout at the PR's head ${short} could be made for the judge to read (${lastLine(add.out)}), so no judge was asked` };
 }

@@ -199,13 +199,16 @@ export const adoptPr = Object.freeze({
   },
 });
 
+// Whether the clone `git(args)` runs in ({ok, code, out}) has commit `sha`, PR #`pr`'s head, fetching the
+// PR's ref first where it does not.
+export const havePrHead = (git, sha, pr) => hasCommit(git, sha) || (git(['fetch', '-q', 'origin', `refs/pull/${pr}/head`]).ok && hasCommit(git, sha));
+
 // Whether the head `head` of PR `pr` holds commit `of`, the head of PR `ofPr`, in the clone `git(args)`
-// runs in ({ok, code, out}). A head the clone lacks is fetched from its PR's ref. Null where git cannot say.
+// runs in. A head the clone lacks is fetched from its PR's ref. Null where git cannot say.
 export function headContains(git, { head, pr, of, ofPr }) {
   const sha = /^[0-9a-f]{40}$/;
   if (!sha.test(String(head ?? '')) || !sha.test(String(of ?? ''))) return null;
-  const have = (c, n) => hasCommit(git, c) || (git(['fetch', '-q', 'origin', `refs/pull/${n}/head`]).ok && hasCommit(git, c));
-  try { return have(of, ofPr) && have(head, pr) ? isAncestor(git, of, head) : null; } catch { return null; }
+  try { return havePrHead(git, of, ofPr) && havePrHead(git, head, pr) ? isAncestor(git, of, head) : null; } catch { return null; }
 }
 
 // The ticket of `tickets` whose PR `p` (in `repo`, §0 GitHub repo) is, by its head branch or a PR it

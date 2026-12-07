@@ -242,7 +242,12 @@ function* containingPrs(s) {
     }
     if (!pre.ok) { yield* noteOnce(s, ADOPT_PR, `${pair}|unmet|${pre.why}`, t.key, `PRs #${p.number} and #${q.number} left as they are: ${pre.why}`); continue; }
     const { keep, drop } = adoptedOf(st);
-    // Adopted once at these heads and since set back by a person: theirs, so it is not adopted again.
+    // Adopted once at these heads and since set back by a person: theirs, so neither is it adopted again
+    // nor its other PR closed or asked about.
+    if (was && Number(t.result?.pr) !== Number(keep.number)) {
+      yield* noteOnce(s, ADOPT_PR, `${pair}|set-back`, t.key, `PRs #${p.number} and #${q.number} left as they are: PR #${keep.number} was adopted at these heads, and ${t.key} has been set back since`);
+      continue;
+    }
     const act = { ...adoptPr.act(st), ...(was ? { fields: [] } : {}) };
     const grant = s.closeGrant ?? 'no';
     const close = s.modes[ADOPT_PR] !== 'on' || grant === 'yes';

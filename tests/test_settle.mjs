@@ -344,7 +344,10 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
     const next = run({ ...s, tickets: adopted, closeGrant: 'ask', ledger: ask.ledger }, { contains: elevenHolds });
     t('at ask, next pass: nothing adopted again, the item again', j([next.settles.length, next.waits.length]), j([0, 1]));
     t('once granted, the close is made', j(run({ ...s, tickets: adopted, ledger: ask.ledger }, { contains: elevenHolds }).settles.map((a) => [a.pr, a.close, a.fields])), j([[10, true, []]]));
-    t('set back by a person after the adoption: not adopted again', run({ ...s, closeGrant: 'ask', ledger: ask.ledger }, { contains: elevenHolds }).settles.length, 0);
+    const setBack = run({ ...s, closeGrant: 'ask', ledger: ask.ledger }, { contains: elevenHolds });
+    t('set back by a person after the adoption: not adopted again, nor its close asked', setBack.settles.length + setBack.waits.length, 0);
+    t('set back: said once', j(setBack.notes.map((n) => n.line)), j(['PRs #10 and #11 left as they are: PR #11 was adopted at these heads, and AB-1 has been set back since']));
+    t('set back, then granted: the PR the person chose is not closed', run({ ...s, ledger: ask.ledger }, { contains: elevenHolds }).settles.length, 0);
     const no = run({ ...s, closeGrant: 'no' }, { contains: elevenHolds });
     t('at no it is adopted, and the close not made is logged once', j([no.settles[0].close, no.waits.length, no.notes.map((n) => n.line)]),
       j([false, 0, ['PR #10 not closed: PR #11 holds every commit of PR #10, but config §3 pr-close-superseded is no']]));
