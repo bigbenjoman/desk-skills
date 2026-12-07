@@ -563,6 +563,45 @@ export function commitOnBranch(git, sha, branch, { merges = false } = {}) {
   return { holds: false, never: `the branch ${ref} has moved to ${head.slice(0, 9)}, which ${sha} does not build on, so ${sha} can no longer land there: the push it waits on is stale` };
 }
 
+// Whether origin's <base> has every commit on origin's <branch>, fetching both into the clone `git(args)`
+// runs in ({ok, code, out}). A branch deleted after its PR merged is resolved through that PR instead:
+// `merged(branch)` gives the PRs merged from it ([{number, mergeCommit: {oid}, headRefOid}], throwing
+// where GitHub cannot be read), and the base holds the branch once it has one's merge commit or head.
+// Neither need be fetched: one the base reached came with the base's own fetch. `why` is added to a
+// note saying the base is behind. Throws where a fetch fails for any reason but the branch being gone.
+export function baseHasBranch(git, base, branch, { merged, why = '' } = {}) {
+  const fetch = (name) => git(['fetch', '-q', 'origin', `refs/heads/${name}:refs/remotes/origin/${name}`]);
+  const last = (r) => String(r.out ?? '').trim().split('\n').pop();
+  const b = fetch(base);
+  if (!b.ok) throw new Error(`git fetch ${base}: ${last(b)}`);
+  const f = fetch(branch);
+  if (f.ok) {
+    const r = git(['rev-list', '--count', `origin/${base}..origin/${branch}`]);
+    if (!r.ok) throw new Error(`git rev-list origin/${base}..origin/${branch}: ${last(r)}`);
+    const n = Number(String(r.out).trim());
+    return n ? { holds: false, note: `${base} is ${n} commit(s) behind ${branch}${why}` } : { holds: true };
+  }
+  if (!/couldn't find remote ref/i.test(String(f.out))) throw new Error(`git fetch ${branch}: ${last(f)}`);
+  const prs = merged(branch) ?? [];
+  const has = (sha) => {
+    if (!sha || !git(['cat-file', '-e', `${sha}^{commit}`]).ok) return false;
+    const r = git(['merge-base', '--is-ancestor', sha, `origin/${base}`]);
+    if (r.ok) return true;
+    if (r.code === 1) return false;
+    throw new Error(`git merge-base ${sha} origin/${base}: ${last(r)}`);
+  };
+  for (const p of prs) {
+    const sha = [p?.mergeCommit?.oid, p?.headRefOid].find(has);
+    if (sha) return { holds: true, note: `${branch} is gone from origin, and ${base} has its merged PR #${p.number} (${sha.slice(0, 9)})` };
+  }
+  return {
+    holds: false,
+    note: prs.length
+      ? `${branch} could not be found on origin, and ${base} has none of its merged PRs (${prs.map((p) => `#${p.number}`).join(', ')})`
+      : `${branch} could not be found on origin, and no PR from it merged`,
+  };
+}
+
 // Does it hold now? {holds: bool, note?} or {error}. `note` is what the next worker or the report
 // needs beside the answer: a finished run's conclusion, or an unfinished one's status. The readers do
 // the reading and throw on any failure, so a check that could not run is never read as cleared:
