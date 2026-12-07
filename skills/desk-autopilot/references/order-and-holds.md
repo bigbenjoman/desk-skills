@@ -138,7 +138,7 @@ blocker Done, so the gate lifts only once the blocker's code is on the base.
 A blocker in no batch whose code merged into another running batch's base, and not into this one,
 is one the outside rows above would wait on until that base is promoted. With §3b "Auto-unblock" and
 "Unblock: move to the blocker's base" both `on` (`desk-env get auto-unblock`, `unblock-base-move`),
-the pass moves the waiting ticket into that batch (`pass/unblock.mjs`, through `queue.mjs transfer`),
+the pass moves the waiting ticket into that batch (`desk/bin/pass/unblock.mjs`, through `queue.mjs transfer`),
 where its hold lifts once that batch's pass reads the blocker landed. This covers a held ticket
 (`held_outside`) and a built one whose open PR's merge waits on it (`merge_after`). The built one
 moves with `--retarget`: it stays done, its PR is moved onto that base pinned to its recorded head,

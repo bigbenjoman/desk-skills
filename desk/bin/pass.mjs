@@ -762,10 +762,6 @@ import {
   ruleModes,
 } from './pass/reconcile.mjs';
 import {
-  decideBaseMoves,
-  unblockModes,
-} from './pass/unblock.mjs';
-import {
   decideSupersededRepairs,
   greenRead,
   unpushedRepair,
@@ -913,6 +909,10 @@ import {
 } from './pass/ticketless-prs.mjs';
 import { decideTrackerDone } from './pass/tracker-done.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
+import {
+  decideBaseMoves,
+  unblockModes,
+} from './pass/unblock.mjs';
 import {
   decideRelease,
   decideRenames,
