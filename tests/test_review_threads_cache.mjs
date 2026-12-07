@@ -51,12 +51,13 @@ t('DS-1398 a caller with no head and updatedAt reads GitHub each time', calls - 
 const failing = cachedThreads({ dir: cache, repo: REPO, n: 8, head: HEAD, updated: T0, read: () => { calls++; return { ok: false, out: 'HTTP 502' }; } });
 t('DS-1398 a failed read is answered as failed and not kept', [failing.ok, existsSync(threadsCachePath(cache, REPO, 8))], [false, false]);
 
-// The merge driver's read: review-threads.mjs fetch with a counting gh stub first on PATH.
+// The merge driver's read: review-threads.mjs fetch with a counting gh stub first on PATH. It logs
+// each argument, the query's text elided to `query=Q`, so the log shows the whole call's shape.
 const bin = join(dir, 'bin');
 const ghLog = join(dir, 'gh.log'), ghOut = join(dir, 'gh.out');
 mkdirSync(bin, { recursive: true });
 writeFileSync(join(bin, 'gh'), `#!/usr/bin/env bash
-for x in "$@"; do case "$x" in query=*) ;; *) printf '%s ' "$x" ;; esac; done >> '${ghLog}'
+for x in "$@"; do case "$x" in query=*) printf 'query=Q ' ;; *) printf '%s ' "$x" ;; esac; done >> '${ghLog}'
 echo >> '${ghLog}'
 cat '${ghOut}'
 `, { mode: 0o755 });
@@ -81,7 +82,7 @@ t('DS-1398 --cached-exit leaves a live read at exit 0', liveExit.status, 0);
 const c0 = calls;
 const fromDriver = cachedThreads({ dir: cache, repo: REPO, n: 10, head: HEAD, updated: T0, read });
 t('DS-1398 AC3 the pass uses the merge driver\'s cached answer', [ghCalls(), calls - c0, texts(fromDriver)], [1, 0, ['read by the driver']]);
-t('DS-1398 the driver\'s gh read names the PR', readFileSync(ghLog, 'utf8').trim(), `api graphql -f owner=acme -f name=widgets -F n=10`);
+t('DS-1398 the driver\'s gh read names the PR', readFileSync(ghLog, 'utf8').trim(), `api graphql -f owner=acme -f name=widgets -F n=10 -f query=Q`);
 // The driver with no fingerprint (a PR no list holds, or a list without updatedAt) reads GitHub.
 fetch('--pr', '10', '--cache-dir', cache, '--head', '', '--updated', '');
 t('DS-1398 the driver with no updatedAt reads GitHub', ghCalls(), 2);
