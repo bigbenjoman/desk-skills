@@ -15,15 +15,19 @@
 //   pr-state {pr}     -> { state: OPEN | CLOSED | MERGED, mergedAt }, or null unread
 //   issue {key}       -> settle.mjs issueOf of the issue, { exists: false } where Jira has no such issue,
 //                        or null unread
+//   contains {head, pr, of, ofPr} -> whether PR pr's head holds commit `of`, PR ofPr's head (settle.mjs
+//                        headContains): true, false, or null where git cannot say
 //   settle {rule, shadow, id, key, verb, would, did, question, option, category, ...}
 //                     -> whether the verb was carried out. verb: release | closeout {pr} | set {fields} |
 //                        drop | clear-put-off {putOff, dir} | requeue | raise | close {pr, comment} |
-//                        link {other} (key is blocked by other) | unlink {other}. At
+//                        link {other} (key is blocked by other) | unlink {other} |
+//                        adopt {fields, pr, close, comment}: the fields set, then PR pr closed if close. At
 //                        shadow nothing is carried out, and `would` is logged. `question`, `option` and
 //                        `category` are its entry in the decision log
 //   note {rule, id, key, line}  a line said once and changing nothing (an untyped park, a precondition
 //                               a settle verb found unmet)
-//   wait {key, cause, line}     a line for the person this pass (a PR close §3 asks for)
+//   wait {key, cause, line}     a line for the person this pass (a PR close §3 asks for, two PRs neither
+//                               of which holds the other)
 //   failed {key, cause, line}   the standing line of a failed ticket this step retries or has raised
 //   ledger {ledger}             what the step remembers between passes (<state>/reconcile.json)
 import { createHash } from 'node:crypto';
@@ -37,7 +41,7 @@ import { subjectOf } from '../decider.mjs';
 import { questionKey } from '../not-now.mjs';
 import { normaliseLine } from '../evidence.mjs';
 import { claimed, ownPark, clearsKeys, typedKey } from '../reconcile-modes.mjs';
-import { releaseLanded, closeSuperseded, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, CLOSE_GRANT,
+import { releaseLanded, closeSuperseded, adoptPr, adoptedOf, notDeskPr, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, ADOPT_PR, CLOSE_GRANT,
   linkMirror, blockedByLines, LINK_MIRROR, LINK_GRANT, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from './settle.mjs';
 import { projectOf } from '../link-requests.mjs';
 
@@ -198,7 +202,63 @@ function* supersededPrs(s) {
     const done = yield* settle(s, CLOSE_SUPERSEDED, { id: `#${p.number}|${p.headRefOid ?? ''}`, key: t.key, ...closeSuperseded.act(st), category: 'engineering', undo,
       would: `would close PR #${p.number} unmerged: ${what} (undo: ${undo})`, did: `PR #${p.number} closed unmerged: ${what} (undo: ${undo})`,
       question: `${t.key}'s PR #${p.number} is superseded (${what}): close it unmerged?`, option: 'close it unmerged' });
-    if (done) s.ledger.ran[ran] = { at: s.passAt, key: t.key };
+    if (done) { s.ledger.ran[ran] = { at: s.passAt, key: t.key }; s.closedNow.add(Number(p.number)); }
+  }
+}
+
+// Two open desk PRs for one ticket: the one whose head holds the other's is adopted as the ticket's PR
+// and the other closed, once per pair of heads; the close is under config §3 pr-close-superseded as a
+// superseded close is, and the adoption is made whatever it says. Neither holding the other is one item
+// for the person each pass, naming both. A ticket with more than two is said once and left.
+function* containingPrs(s) {
+  const tickets = Object.values(s.tickets);
+  const byTicket = new Map();
+  for (const p of s.prs ?? []) {
+    if (s.closedNow.has(Number(p.number))) continue;
+    const t = prTicket(p, tickets, s.repo);
+    if (t) byTicket.set(t, [...(byTicket.get(t) ?? []), p]);
+  }
+  for (const [t, prs] of byTicket) {
+    if (prs.length < 2) continue;
+    const named = prs.map((p) => `#${p.number}`).sort().join(', ');
+    if (prs.length > 2) { yield* noteOnce(s, ADOPT_PR, `${t.key}|many|${named}`, t.key, `PRs ${named} are all open for it, so none is adopted or closed`); continue; }
+    const [p, q] = [...prs].sort((a, b) => Number(a.number) - Number(b.number));
+    const pair = `#${p.number}|#${q.number}`;
+    const ran = ranId(ADOPT_PR, pair, `${p.headRefOid ?? ''}|${q.headRefOid ?? ''}`);
+    const was = s.ledger.ran[ran];
+    if (was?.closed) continue;
+    const base = { ticket: t, prs: [p, q], handle: s.handle, base: s.base, repo: s.repo };
+    // Neither head is read for a PR desk may not close.
+    const theirs = [p, q].map((x) => notDeskPr(x, s)).find(Boolean);
+    const holds = theirs ? [null, null] : [
+      yield { type: 'contains', head: p.headRefOid, pr: p.number, of: q.headRefOid, ofPr: q.number },
+      yield { type: 'contains', head: q.headRefOid, pr: q.number, of: p.headRefOid, ofPr: p.number },
+    ];
+    const st = { ...base, holds };
+    const pre = adoptPr.preconditions(st);
+    if (pre.apart && s.modes[ADOPT_PR] === 'on') {
+      yield { type: 'wait', key: t.key, cause: 'step', line: `${t.key}: PRs #${p.number} (${p.headRefName}) and #${q.number} (${q.headRefName}) are both open for it, and neither holds the other's commits: keep one and close the other (\`gh pr close <number> --repo ${s.repo}\`), or bring one's commits into the other; desk leaves both open` };
+      continue;
+    }
+    if (!pre.ok) { yield* noteOnce(s, ADOPT_PR, `${pair}|unmet|${pre.why}`, t.key, `PRs #${p.number} and #${q.number} left as they are: ${pre.why}`); continue; }
+    const { keep, drop } = adoptedOf(st);
+    // Adopted once at these heads and since set back by a person: theirs, so it is not adopted again.
+    const act = { ...adoptPr.act(st), ...(was ? { fields: [] } : {}) };
+    const grant = s.closeGrant ?? 'no';
+    const close = s.modes[ADOPT_PR] !== 'on' || grant === 'yes';
+    const what = `PR #${keep.number} holds every commit of PR #${drop.number}`;
+    const undo = adoptPr.undo(st);
+    if (act.fields.length || close) {
+      const did = [act.fields.length ? `PR #${keep.number} adopted` : null, close ? `PR #${drop.number} closed unmerged` : null].filter(Boolean).join(', ');
+      const done = yield* settle(s, ADOPT_PR, { id: `${pair}|${p.headRefOid ?? ''}|${q.headRefOid ?? ''}${close ? '' : '|adopt'}`, key: t.key, ...act, close, category: 'engineering', undo,
+        would: `would adopt PR #${keep.number} and close PR #${drop.number} unmerged: ${what} (undo: ${undo})`, did: `${did}: ${what} (undo: ${undo})`,
+        question: `${t.key} has PRs #${keep.number} and #${drop.number} open, and ${what}: adopt #${keep.number} and close #${drop.number}?`, option: `adopt #${keep.number} and close #${drop.number}` });
+      if (!done) continue;
+      s.ledger.ran[ran] = { at: s.passAt, key: t.key, closed: close };
+      if (close) continue;
+    }
+    if (grant === 'ask') yield { type: 'wait', key: t.key, cause: 'grant', line: `${t.key}: PR #${drop.number} is superseded (${what}, adopted as its PR): close it unmerged with \`gh pr close ${drop.number} --repo ${s.repo}\`, or set config §3 ${CLOSE_GRANT} to yes for desk to close such PRs; it stays open until then` };
+    else yield* noteOnce(s, ADOPT_PR, `${pair}|grant|${grant}`, t.key, `PR #${drop.number} not closed: ${what}, but config §3 ${CLOSE_GRANT} is ${grant}`);
   }
 }
 
@@ -395,8 +455,8 @@ function* retry(t, s, ledger) {
 // passes left), passAt (ISO), base (the batch's base), trackerKeys, ticketPattern (§4 Ticket key pattern),
 // stepPutOffs ([{ticket: 'step:<KEY>', question, dir}], the put-off step items). For the settle verbs
 // (pass/settle.mjs), whose modes are in `modes` too: prs (the open PRs into the base, as the pass lists
-// them, with headRefOid), handle (desk's logins), repo (§0 GitHub repo), closeGrant (§3 pr-close-superseded)
-// and linkGrant (§3 jira-edit).
+// them, with headRefOid; read while a superseded close or an adopt is not off), handle (desk's logins),
+// repo (§0 GitHub repo), closeGrant (§3 pr-close-superseded) and linkGrant (§3 jira-edit).
 export function* decideReconcile(s) {
   const fresh = ([, at]) => Date.parse(s.passAt) - Date.parse(at) < SAID_KEEP_MS;
   const kept = Object.entries(s.ledger?.said ?? {}).filter(fresh);
@@ -411,7 +471,7 @@ export function* decideReconcile(s) {
     mirrored: mirror('mirrored'), mirror_cycles: mirror('mirror_cycles'), mirror_asks: mirror('mirror_asks'),
     mirror_read: Object.fromEntries(Object.entries(s.ledger?.mirror_read ?? {}).filter(([k]) => s.tickets[k])) };
   for (const k of Object.keys(ledger.retries)) if (!s.tickets[k] || s.tickets[k].state === 'done') delete ledger.retries[k];
-  const view = { ...s, ledger };
+  const view = { ...s, ledger, closedNow: new Set() };
   const truths = new Map();
   for (const t of Object.values(s.tickets)) {
     if (t.state === 'done' || t.state === 'running') continue;
@@ -423,6 +483,7 @@ export function* decideReconcile(s) {
   }
   if (on(s, 'reconcile-person-step')) yield* personStepPutOffs(view);
   if ((s.modes[CLOSE_SUPERSEDED] ?? 'off') !== 'off') yield* supersededPrs(view);
+  if ((s.modes[ADOPT_PR] ?? 'off') !== 'off') yield* containingPrs(view);
   if ((s.modes[LINK_MIRROR] ?? 'off') !== 'off') yield* mirrorLinks(view);
   yield { type: 'ledger', ledger };
 }

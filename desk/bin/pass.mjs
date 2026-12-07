@@ -798,9 +798,11 @@ import {
   runSteps,
 } from './pass/run-phase.mjs';
 import {
+  ADOPT_PR,
   CLOSE_GRANT,
   CLOSE_SUPERSEDED,
   LINK_GRANT,
+  headContains,
   issueOf,
   linkArgs,
   settleModes,
@@ -3301,6 +3303,10 @@ const RECONCILE_VERBS = {
   close: (a) => { const r = shOut('gh', ['pr', 'close', String(a.pr), '--repo', GH_REPO, '--comment', a.comment]); return r.ok ? null : r.out; },
   link: (a) => { const r = shOut('desk-jira', linkArgs(a.key, a.other)); return r.ok && linkMade(r.out) ? null : r.out; },
   unlink: (a) => { const r = shOut('desk-jira', unlinkArgs(a.key, a.other)); return r.ok && /^(unlinked|not linked): /m.test(r.out) ? null : r.out; },
+  adopt: (a) => {
+    if (a.fields.length) { const r = qTry(['set', a.key, ...a.fields]); if (!r.ok) return r.out; }
+    return a.close ? RECONCILE_VERBS.close(a) : null;
+  },
 };
 if (anyRule(RECONCILE_MODES)) {
   const file = join(STATE, 'reconcile.json');
@@ -3312,9 +3318,9 @@ if (anyRule(RECONCILE_MODES)) {
       const { tickets } = queue();
       let ledger = null;
       try { ledger = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none kept yet */ }
-      // The open PRs a superseded close may act on: only read while that verb is not off. Unread, none.
+      // The open PRs a superseded close or an adopt may act on: only read while one is not off. Unread, none.
       let prs = [];
-      if (RECONCILE_MODES[CLOSE_SUPERSEDED] !== 'off') {
+      if (RECONCILE_MODES[CLOSE_SUPERSEDED] !== 'off' || RECONCILE_MODES[ADOPT_PR] !== 'off') {
         try { prs = openPrList().prs.filter((p) => p.baseRefName === DEFAULT_BRANCH && !p.isCrossRepository); } catch { prs = []; }
       }
       return { tickets, triage: Object.fromEntries(Object.keys(tickets).map((k) => [k, triageRec(k)])), modes: RECONCILE_MODES, ledger, passAt: PASS_AT,
@@ -3342,6 +3348,7 @@ if (anyRule(RECONCILE_MODES)) {
         try { return issueOf(JSON.parse(r.out)); } catch { return null; }
       },
       wait: (a) => { sayWait(a.cause, a.line); },
+      contains: (a) => headContains((args) => shOut('git', ['-C', MAIN, ...args], { fresh: true }), a),
       evidence: (a, s) => {
         const t = s.tickets[a.key];
         const head = t.worktree && existsSync(t.worktree) ? revParse(t.worktree, 'HEAD') : (t.branch && revParse(MAIN, `refs/heads/${t.branch}`)) || 'none';
