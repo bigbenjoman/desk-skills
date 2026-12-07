@@ -40,6 +40,13 @@ import {
   startDue,
 } from './base-fix.mjs';
 import {
+  RUN_TIMEOUT_MS as BASE_FORMAT_RUN_MS,
+  fixesFor,
+  readRuns as readBaseFormatRuns,
+  runBaseFormat,
+  writeRun as writeBaseFormatRun,
+} from './base-format.mjs';
+import {
   makeBaseReads,
   memo,
 } from './base-reads.mjs';
@@ -60,13 +67,6 @@ import {
   repairTicket,
   repairTriage,
 } from './base-red.mjs';
-import {
-  RUN_TIMEOUT_MS as BASE_FORMAT_RUN_MS,
-  fixesFor,
-  readRuns as readBaseFormatRuns,
-  runBaseFormat,
-  writeRun as writeBaseFormatRun,
-} from './base-format.mjs';
 import {
   dropUnpushed,
   ensureBaseWorktree,

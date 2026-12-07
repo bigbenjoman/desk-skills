@@ -527,7 +527,7 @@ export function parseOperatorChecks(items) {
 // exactly as GitHub shows it, split at its last `: ` so a check name may hold one. Each fix is the §4 row
 // of that name (Format, Codegen) whose commands the pass runs on a batch base red only on such checks
 // (base-format.mjs). -> { checks: [{ name, fix }], errors: [item] }
-const FIX_KINDS =Object.freeze(['format', 'codegen']);
+const FIX_KINDS = Object.freeze(['format', 'codegen']);
 export function parseFixChecks(items) {
   const checks = [];
   const errors = [];

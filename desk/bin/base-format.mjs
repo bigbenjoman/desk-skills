@@ -59,10 +59,13 @@ const quote = (out) => String(out ?? '').split('\n').map((l) => l.trim()).filter
 // git with no hook, whatever the worktree's config says, in `env`.
 const hookless = (path, env) => (args, timeout = GIT_TIMEOUT_MS) => {
   const r = spawnSync('git', ['-C', path, '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8', env, timeout, stdio: ['ignore', 'pipe', 'pipe'] });
-  return { ok: r.status === 0, out: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() || r.error?.message || `git exited ${r.status}` };
+  // A success is read from stdout alone (an empty one is a clean status, and a warning on stderr is not
+  // a change); only a failure is given words for an empty output.
+  if (r.status === 0) return { ok: true, out: String(r.stdout ?? '').trim() };
+  return { ok: false, out: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() || r.error?.message || `git exited ${r.status}` };
 };
 // git refusing a push that is not a fast-forward, rather than a hook or a ruleset (`[remote rejected]`).
-const nonFastForward =(out) => /non-fast-forward|fetch first|\[rejected\]/i.test(out) && !/\[remote rejected\]/i.test(out);
+const nonFastForward = (out) => /non-fast-forward|fetch first|\[rejected\]/i.test(out) && !/\[remote rejected\]/i.test(out);
 
 // Runs `items` ([{ fix, dir, cmd }]) in base worktree `path`, at origin's `base` where it is still `sha`
 // (the red head), commits what they changed and pushes it to `base` without force. `run(item, env)` runs
