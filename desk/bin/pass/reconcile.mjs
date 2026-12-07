@@ -38,7 +38,8 @@ import { questionKey } from '../not-now.mjs';
 import { normaliseLine } from '../evidence.mjs';
 import { UNREADABLE } from '../clears-when.mjs';
 import { releaseLanded, closeSuperseded, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, CLOSE_GRANT,
-  linkMirror, blockedByLines, projectOf, LINK_MIRROR, LINK_GRANT, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from './settle.mjs';
+  linkMirror, blockedByLines, LINK_MIRROR, LINK_GRANT, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from './settle.mjs';
+import { projectOf } from '../link-requests.mjs';
 
 export const MASTER_ROW = 'auto-reconcile';
 export const RULES = Object.freeze(['reconcile-done-merged', 'reconcile-person-step', 'reconcile-landed-hold', 'reconcile-typed-clears', 'reconcile-retry']);
@@ -267,7 +268,7 @@ function* mirrorLinks(s) {
     const own = yield* issue(t.key);
     if (!own?.exists) continue;
     s.ledger.mirror_read[t.key] = s.passAt;
-    for (const [id, c] of Object.entries(s.ledger.mirror_cycles)) if (c.key === t.key) delete s.ledger.mirror_cycles[id];
+    for (const k of ['mirror_cycles', 'mirror_asks']) for (const [id, c] of Object.entries(s.ledger[k])) if (c.key === t.key) delete s.ledger[k][id];
     const lines = blockedByLines(own.description);
     const made = Object.values(s.ledger.mirrored).filter((m) => m.key === t.key && !lines.includes(m.other)).map((m) => m.other);
     for (const other of [...lines, ...made]) {
@@ -275,12 +276,15 @@ function* mirrorLinks(s) {
       const line = lines.includes(other);
       const linked = blockers(t.key, own).includes(other);
       const m = s.ledger.mirrored[id];
-      if (line && linked) continue;
-      if (m && !linked) {
-        if (line) yield* noteOnce(s, LINK_MIRROR, `${id}|removed|${m.at}`, t.key, `"Blocked by ${other}" not linked again: desk linked it at ${m.at} and it has been removed since, so it stays a person's: remove the line, or link it by hand`);
-        else delete s.ledger.mirrored[id];
+      // Desk's link removed by a person while its line stands is released: theirs from then on, so a link
+      // standing later is one they made, and never desk's to remove.
+      if (m && !linked && line) {
+        if (!m.released) s.ledger.mirrored[id] = { ...m, released: s.passAt };
+        yield* noteOnce(s, LINK_MIRROR, `${id}|removed|${m.at}`, t.key, `"Blocked by ${other}" not linked again: desk linked it at ${m.at} and it has been removed since, so it stays a person's: remove the line, or link it by hand`);
         continue;
       }
+      if (m && (!linked || m.released)) { delete s.ledger.mirrored[id]; continue; }
+      if (line && linked) continue;
       const st = { key: t.key, other, line, linked, mirrored: !!m, exists: null, cycle: null, walked: false };
       if (line && projectOf(other) === projectOf(t.key)) {
         st.exists = (yield* issue(other))?.exists ?? null;
@@ -293,11 +297,11 @@ function* mirrorLinks(s) {
         continue;
       }
       const { verb } = linkMirror.act(st);
-      const cmd = verb === 'link' ? `desk-jira link ${t.key} blocked-by ${other}` : `desk-jira unlink ${t.key} ${other} Blocks`;
+      const cmd = linkMirror.command(st);
       const what = verb === 'link' ? `its "Blocked by ${other}" line has no Blocks link` : `the Blocks link desk mirrored from its "Blocked by ${other}" line, now gone`;
       const grant = s.linkGrant ?? 'no';
       if (mode === 'on' && grant !== 'yes') {
-        if (grant === 'ask') yield { type: 'wait', key: t.key, cause: 'grant', line: `${t.key}: ${what}: run \`${cmd}\`, or set config §3 ${LINK_GRANT} to yes for desk to keep such links` };
+        if (grant === 'ask') s.ledger.mirror_asks[id] = { key: t.key, line: `${t.key}: ${what}: run \`${cmd}\`, or set config §3 ${LINK_GRANT} to yes for desk to keep such links` };
         else yield* noteOnce(s, LINK_MIRROR, `${id}|grant|${grant}`, t.key, `${what}, but config §3 ${LINK_GRANT} is ${grant}: \`${cmd}\``);
         continue;
       }
@@ -319,10 +323,14 @@ function* mirrorLinks(s) {
     }
   }
   if (mode !== 'on') return;
+  // Each cycle, and each link waiting on the person under §3 jira-edit ask, is one item on every pass
+  // until its ticket is read again.
   for (const c of Object.values(s.ledger.mirror_cycles)) {
     if (s.tickets[c.key].state === 'done') continue;
     yield { type: 'wait', key: c.key, cause: 'step', line: `${c.key}: its "Blocked by ${c.other}" line is not linked, as that would make a cycle: ${c.cycle.join(' is blocked by ')}: remove the line, or one of the links in the cycle` };
   }
+  if (s.linkGrant !== 'ask') return;
+  for (const a of Object.values(s.ledger.mirror_asks)) if (s.tickets[a.key].state !== 'done') yield { type: 'wait', key: a.key, cause: 'grant', line: a.line };
 }
 
 // An unreadable clears-when naming exactly one other ticket waits on that ticket being done. One naming
@@ -419,11 +427,11 @@ export function* decideReconcile(s) {
   // a person's undo (a hold put back, a PR reopened) must stay theirs however long it stands.
   const queued = ([, r]) => r?.key && s.tickets[r.key];
   const ran = Object.entries(s.ledger?.ran ?? {}).filter(queued);
-  // The links the mirror made, when each ticket was last read for it, and the cycles it stands on, the
-  // same while the ticket is queued.
+  // The links the mirror made, when each ticket was last read for it, and the cycles and asks it stands
+  // on, the same while the ticket is queued.
   const mirror = (k) => Object.fromEntries(Object.entries(s.ledger?.[k] ?? {}).filter(queued));
   const ledger = { said: Object.fromEntries(kept), retries: { ...s.ledger?.retries }, ran: Object.fromEntries(ran),
-    mirrored: mirror('mirrored'), mirror_cycles: mirror('mirror_cycles'),
+    mirrored: mirror('mirrored'), mirror_cycles: mirror('mirror_cycles'), mirror_asks: mirror('mirror_asks'),
     mirror_read: Object.fromEntries(Object.entries(s.ledger?.mirror_read ?? {}).filter(([k]) => s.tickets[k])) };
   for (const k of Object.keys(ledger.retries)) if (!s.tickets[k] || s.tickets[k].state === 'done') delete ledger.retries[k];
   const view = { ...s, ledger };

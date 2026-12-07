@@ -155,7 +155,7 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
   t('off: no PR is read', run({ ...s, modes: modes('off', { [RELEASE_LANDED]: 'on' }) }).reads.length, 0);
 }
 
-// ---- DS-1118 mirror "Blocked by" lines as Blocks links ----
+// ---- mirror "Blocked by" lines as Blocks links ----
 {
   // A stubbed tracker: key -> { description, blockedBy }; a key it lacks does not exist, one set to null is unread.
   const jira = (issues) => (a) => {
@@ -172,8 +172,10 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
   t('a line reads only in its one form', j(blockedByLines('Blocked by AB-2\n* blocked by ab-3\n- BLOCKED BY AB-4  \nBlocked by AB-5, AB-6\nBlocked by: AB-7\nThis is blocked by AB-8\n*Blocked by AB-9*\nBlocked by AB\\-10')),
     j(['AB-2', 'AB-3', 'AB-4', 'AB-10']));
   t('a key named twice reads once', j(blockedByLines('Blocked by AB-2\nBlocked by AB-2')), j(['AB-2']));
-  t('issueOf reads blocked-by from inward Blocks links only', j(issueOf({ fields: { description: 'x', issuelinks: [
-    { type: { name: 'Blocks' }, inwardIssue: { key: 'AB-2' } }, { type: { name: 'Blocks' }, outwardIssue: { key: 'AB-3' } }, { type: { name: 'Relates' }, inwardIssue: { key: 'AB-4' } }] } }).blockedBy), j(['AB-2']));
+  const blocks = { name: 'Blocks', inward: 'is blocked by', outward: 'blocks' };
+  t('issueOf reads blocked-by as the rest of desk does: inward "is blocked by" links only', j(issueOf({ fields: { description: 'x', issuelinks: [
+    { type: blocks, inwardIssue: { key: 'AB-2' } }, { type: blocks, outwardIssue: { key: 'AB-3' } }, { type: { name: 'Relates', inward: 'relates to' }, inwardIssue: { key: 'AB-4' } },
+    { type: { name: 'Blocks', inward: 'depends on' }, inwardIssue: { key: 'AB-5' } }] } }).blockedBy), j(['AB-2']));
 
   // AC1
   const base = { 'AB-1': { description: 'Does a thing.\nBlocked by AB-2' }, 'AB-2': {} };
@@ -196,6 +198,11 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
   const unlinked = mirror({ 'AB-1': { description: 'Blocked by AB-2' }, 'AB-2': {} }, undefined, later);
   t('a mirrored link a person removed while its line stands is not made again', links(unlinked), '[]');
   t('and that is said once', j(lines(unlinked).map((l) => l.replace(/ at \S+ /, ' at <t> '))), j(['"Blocked by AB-2" not linked again: desk linked it at <t> and it has been removed since, so it stays a person\'s: remove the line, or link it by hand']));
+  // The person then links it by hand, as the note says, and later removes the line: their link stays.
+  const relinked = mirror({ 'AB-1': { description: 'Blocked by AB-2', blockedBy: ['AB-2'] }, 'AB-2': {} }, undefined, { passAt: at(2 * MIRROR_EVERY_MS), ledger: unlinked.ledger });
+  t('AC3 a link a person made again after removing desk\'s is no longer recorded as desk\'s', Object.keys(relinked.ledger.mirrored).length, 0);
+  t('AC3 so its line going later leaves the person\'s link', links(mirror({ 'AB-1': { description: '', blockedBy: ['AB-2'] }, 'AB-2': {} }, undefined, { passAt: at(3 * MIRROR_EVERY_MS), ledger: relinked.ledger })), '[]');
+  t('AC3 nor is it removed when the line goes before desk reads the link again', links(mirror({ 'AB-1': { description: '', blockedBy: ['AB-2'] }, 'AB-2': {} }, undefined, { passAt: at(2 * MIRROR_EVERY_MS), ledger: unlinked.ledger })), '[]');
   const bothGone = mirror({ 'AB-1': { description: '' }, 'AB-2': {} }, undefined, later);
   t('a mirrored link and its line both gone is forgotten', j([links(bothGone), Object.keys(bothGone.ledger.mirrored).length]), j(['[]', 0]));
 
@@ -227,8 +234,12 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
   const pair = mirror({ 'AB-1': { description: 'Blocked by AB-2' }, 'AB-2': { description: 'Blocked by AB-1' } }, byKey(queued('AB-1'), queued('AB-2')));
   t('AC5 two lines naming each other: the first is linked, the second is the cycle', j([links(pair), pair.waits.map((w) => w.key)]), j([j([['AB-1', 'link', 'AB-2']]), ['AB-2']]));
   t('AC5 a ticket naming itself is a cycle', j(mirror({ 'AB-1': { description: 'Blocked by AB-1' } }).waits.map((w) => w.line.split(': ')[2])), j(['AB-1 is blocked by AB-1']));
-  t('a cycle check past MIRROR_WALK_MAX is not linked', lines(mirror(Object.fromEntries([['AB-1', { description: 'Blocked by AB-2' }],
-    ...Array.from({ length: MIRROR_WALK_MAX + 2 }, (_, i) => [`AB-${i + 2}`, { blockedBy: [`AB-${i + 3}`] }])])))[0], '"Blocked by AB-2" not linked: whether linking AB-2 makes a cycle could not be read');
+  // A readable chain with no cycle, longer than the walk may read: it ends on an issue blocked by nothing.
+  const chain = Object.fromEntries([['AB-1', { description: 'Blocked by AB-2' }],
+    ...Array.from({ length: MIRROR_WALK_MAX + 2 }, (_, i) => [`AB-${i + 2}`, { blockedBy: [`AB-${i + 3}`] }]), [`AB-${MIRROR_WALK_MAX + 4}`, {}]]);
+  const long = mirror(chain);
+  t('a cycle check stops at MIRROR_WALK_MAX reads, and does not link', j([long.actions.filter((a) => a.type === 'issue').length, links(long), lines(long)[0]]),
+    j([MIRROR_WALK_MAX + 1, '[]', '"Blocked by AB-2" not linked: whether linking AB-2 makes a cycle could not be read']));
   const shadowCycle = mirror(loop, undefined, { modes: modes('off', { [LINK_MIRROR]: 'shadow' }) });
   t('shadow: a cycle is logged, and no item raised', j([shadowCycle.waits.length, lines(shadowCycle).length]), j([0, 1]));
 
@@ -240,6 +251,9 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
   const ask = mirror(base, undefined, { linkGrant: 'ask' });
   t('jira-edit ask: nothing linked, one item with the command', j([ask.settles.length, ask.waits.map((w) => [w.cause, w.line])]),
     j([0, [['grant', 'AB-1: its "Blocked by AB-2" line has no Blocks link: run `desk-jira link AB-1 blocked-by AB-2`, or set config §3 jira-edit to yes for desk to keep such links']]]));
+  const askAgain = mirror(base, undefined, { linkGrant: 'ask', ledger: ask.ledger });
+  t('jira-edit ask: the item stands on passes that do not read the ticket again', j([askAgain.actions.filter((a) => a.type === 'issue').length, askAgain.waits.length]), j([0, 1]));
+  t('jira-edit ask: and goes once the link is there', mirror({ ...base, 'AB-1': { ...base['AB-1'], blockedBy: ['AB-2'] } }, undefined, { linkGrant: 'ask', passAt: at(MIRROR_EVERY_MS), ledger: ask.ledger }).waits.length, 0);
   t('jira-edit no: nothing linked or raised, logged once', j([mirror(base, undefined, { linkGrant: 'no' }).settles.length, lines(mirror(base, undefined, { linkGrant: 'no' }))]),
     j([0, ['its "Blocked by AB-2" line has no Blocks link, but config §3 jira-edit is no: `desk-jira link AB-1 blocked-by AB-2`']]));
   const refused = mirror(base, undefined, {}, { settle: false });

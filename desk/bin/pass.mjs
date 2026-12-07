@@ -798,7 +798,9 @@ import {
   CLOSE_SUPERSEDED,
   LINK_GRANT,
   issueOf,
+  linkArgs,
   settleModes,
+  unlinkArgs,
 } from './pass/settle.mjs';
 import {
   FRESH_LOG_MS,
@@ -3290,8 +3292,8 @@ const RECONCILE_VERBS = {
   // The item is the ticket's standing line (reconcileFailed): raising it only records it.
   raise: () => null,
   close: (a) => { const r = shOut('gh', ['pr', 'close', String(a.pr), '--repo', GH_REPO, '--comment', a.comment]); return r.ok ? null : r.out; },
-  link: (a) => { const r = shOut('desk-jira', ['link', a.key, 'blocked-by', a.other]); return r.ok && linkMade(r.out) ? null : r.out; },
-  unlink: (a) => { const r = shOut('desk-jira', ['unlink', a.key, a.other, 'Blocks']); return r.ok && /^(unlinked|not linked): /m.test(r.out) ? null : r.out; },
+  link: (a) => { const r = shOut('desk-jira', linkArgs(a.key, a.other)); return r.ok && linkMade(r.out) ? null : r.out; },
+  unlink: (a) => { const r = shOut('desk-jira', unlinkArgs(a.key, a.other)); return r.ok && /^(unlinked|not linked): /m.test(r.out) ? null : r.out; },
 };
 if (anyRule(RECONCILE_MODES)) {
   const file = join(STATE, 'reconcile.json');

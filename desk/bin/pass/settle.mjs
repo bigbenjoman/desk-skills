@@ -14,6 +14,8 @@ import { loginIn } from '../gate.mjs';
 import { mergedPrs, recordedPr } from '../queue-store.mjs';
 import { HELD_PREFIX, keyPattern } from '../batch-state.mjs';
 import { repoOfPr } from './pr-status.mjs';
+import { blockersFact } from '../desk-q-eta.mjs';
+import { projectOf } from '../link-requests.mjs';
 
 export const RELEASE_LANDED = 'settle-release-landed';
 export const CLOSE_SUPERSEDED = 'settle-close-superseded';
@@ -94,13 +96,16 @@ export function blockedByLines(text) {
   return [...new Set(keys)];
 }
 // What the link mirror reads of an issue, from `desk-jira get <KEY> --json`: its description and the keys
-// it is blocked by (a Blocks link whose inwardIssue is the blocker).
+// it is blocked by, as the rest of desk reads them.
 export const issueOf = (raw) => ({
   exists: true,
   description: String(raw?.fields?.description ?? ''),
-  blockedBy: (raw?.fields?.issuelinks ?? []).filter((l) => l?.type?.name === 'Blocks' && l.inwardIssue?.key).map((l) => l.inwardIssue.key),
+  blockedBy: blockersFact(raw).map((b) => b.key),
 });
-export const projectOf = (key) => String(key).replace(/-[0-9]+$/, '');
+// The desk-jira arguments that make and remove the link "key is blocked by other".
+export const linkArgs = (key, other) => ['link', key, 'blocked-by', other];
+export const unlinkArgs = (key, other) => ['unlink', key, other, 'Blocks'];
+const command = (args) => `desk-jira ${args.join(' ')}`;
 
 // A "Blocked by <KEY>" line with no Blocks link to KEY gets one; a link the mirror made whose line has gone
 // is removed. A link a person made is never the mirror's: it is neither recorded nor removed.
@@ -124,7 +129,8 @@ export const linkMirror = Object.freeze({
     return ok;
   },
   act: (s) => (s.line ? { verb: 'link', other: s.other } : { verb: 'unlink', other: s.other }),
-  undo: (s) => (s.line ? `desk-jira unlink ${s.key} ${s.other} Blocks` : `desk-jira link ${s.key} blocked-by ${s.other}`),
+  command: (s) => command((s.line ? linkArgs : unlinkArgs)(s.key, s.other)),
+  undo: (s) => command((s.line ? unlinkArgs : linkArgs)(s.key, s.other)),
 });
 // How often one ticket's description and links are read again, and how many issues one cycle check reads.
 export const MIRROR_EVERY_MS = 15 * 60 * 1000;
