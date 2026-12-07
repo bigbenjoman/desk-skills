@@ -455,8 +455,11 @@ import {
   untriggeredChecks,
   workflowsCache,
 } from './gate.mjs';
-import { ghCallPath, identityOf } from './gh-calls.mjs';
 import { holdWhy } from './gh-budget.mjs';
+import {
+  ghCallPath,
+  identityOf,
+} from './gh-calls.mjs';
 import { goStartGate } from './go-usage.mjs';
 import {
   HANDOFF_STAGES,
