@@ -1,0 +1,202 @@
+#!/usr/bin/env node
+// Triage's semantic checks: whether a ticket's scope matches the code, and whether it repeats earlier
+// work. Rules cannot read prose against code, so these ask a checker command, config §4 "Triage semantic
+// checker" (triage-semantic-checker): `off` (the default) or the command to run, which any model or tool
+// may implement. triage.sh imports no provider SDK: it runs this, and this runs that command.
+//
+//   triage-checker.mjs run <TICKET> --base <ref> [--kept]   ask each question, log, write the result
+//   triage-checker.mjs prompt <TICKET>                       the answers as a section of triage's prompt
+//
+// The command runs once per question, from the repo root (or the directory its item names), with one
+// request on stdin and one reply on stdout:
+//   request  {"version": 1, "ticket", "kind": "scope" | "prior-art", "question", "text": the ticket's
+//            text and comments, "repo": {"name": owner/name, "root", "base": the ref to read code on}}
+//   reply    {"verdict": "pass" | "fail" | "unsure", "evidence": [strings], "confidence": 0 to 1}
+// A reply that does not match is no verdict; a command that fails or passes its timeout
+// (DESK_TRIAGE_CHECKER_TIMEOUT_S, default 300 seconds) is logged, and triage proceeds on the code rules
+// either way. Nothing here settles a ticket: a verdict that disagrees with the code rules'
+// (triage-rules.mjs, DS-1136) is logged, and the code rule wins.
+//
+// `run` writes $DESK_STATE/triage/<TICKET>.semantic.json, and the same result as `semantic` on the
+// rules record when there is one (the record of a ticket a rule settled). It always exits 0 once it
+// has run: a checker never stops triage. `--kept` is a kept record's run (inputs unchanged): it asks
+// nothing, and the record keeps the answers from its triage.
+import { readFileSync, realpathSync, writeFileSync, mkdirSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as E from './desk-env.mjs';
+import { isNone, parseCommandItem } from './config-schema.mjs';
+import { rulesPath } from './batch-state.mjs';
+
+export const VERSION = 1;
+export const KINDS = Object.freeze(['scope', 'prior-art']);
+export const VERDICTS = Object.freeze(['pass', 'fail', 'unsure']);
+const ROW = 'config §4 Triage semantic checker';
+
+// What each kind asks, sent in the request so every implementation asks the same question.
+export const QUESTIONS = Object.freeze({
+  scope: 'Does the ticket\'s scope match the code? pass: the files, commands and behaviour it names exist as it describes them, or are plainly the new work it asks for, so it can be built as written. fail: it describes code that is not as it says (a named file, function, command or behaviour is missing or different), so its scope needs correcting before work starts.',
+  'prior-art': 'Does the ticket repeat earlier work? pass: nothing on the base or in its history already does what it asks. fail: a commit, a merged pull request or existing code already does what it asks, in whole or in part.',
+});
+
+// The row's checker: null when it is off (unset, `off`, `none` or a TODO), else {dir, cmd}.
+export function checkerOf(raw) {
+  const v = String(raw ?? '').trim();
+  if (!v || /^off$/i.test(v) || isNone(v) || /^todo\b/i.test(v)) return null;
+  return parseCommandItem(v);
+}
+
+export function requestFor({ ticket, kind, text, repo }) {
+  return { version: VERSION, ticket, kind, question: QUESTIONS[kind], text, repo };
+}
+
+// -> {reply} for a reply matching the schema, else {why}. Fields beyond the three are ignored.
+export function parseReply(raw) {
+  let r;
+  try { r = JSON.parse(String(raw ?? '').trim()); } catch { return { why: 'it is not JSON' }; }
+  if (!r || typeof r !== 'object' || Array.isArray(r)) return { why: 'it is not a JSON object' };
+  if (!VERDICTS.includes(r.verdict)) return { why: `verdict ${JSON.stringify(r.verdict)} is not one of ${VERDICTS.join(', ')}` };
+  if (!Array.isArray(r.evidence) || !r.evidence.every((x) => typeof x === 'string')) return { why: 'evidence is not a list of strings' };
+  if (typeof r.confidence !== 'number' || !(r.confidence >= 0 && r.confidence <= 1)) return { why: 'confidence is not a number from 0 to 1' };
+  return { reply: { verdict: r.verdict, evidence: r.evidence.map((x) => x.trim()).filter(Boolean), confidence: r.confidence } };
+}
+
+// Runs `cmd` in `cwd` with `request` on stdin. -> {stdout} on exit 0, else {error}. A command past
+// `timeoutMs` is stopped with its whole process group, so a child it started cannot hold the reply open.
+export function askChecker(cmd, request, { cwd = process.cwd(), timeoutMs = 300_000, env = process.env } = {}) {
+  return new Promise((done) => {
+    let child;
+    try { child = spawn('/bin/sh', ['-c', cmd], { cwd, env, detached: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
+    catch (e) { done({ error: `it could not start (${e.message})` }); return; }
+    const out = [];
+    const err = [];
+    let size = 0;
+    let timedOut = false;
+    const kill = (sig) => { try { process.kill(-child.pid, sig); } catch { /* already gone */ } };
+    const timer = setTimeout(() => { timedOut = true; kill('SIGTERM'); setTimeout(() => kill('SIGKILL'), 2000).unref(); }, timeoutMs);
+    child.stdout.on('data', (b) => { size += b.length; if (size <= 1 << 20) out.push(b); });
+    child.stderr.on('data', (b) => { err.push(b); });
+    child.stdin.on('error', () => { /* a command that never reads its request */ });
+    child.on('error', (e) => { clearTimeout(timer); done({ error: `it could not start (${e.message})` }); });
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      const last = Buffer.concat(err).toString('utf8').trim().split('\n').pop();
+      if (timedOut) done({ error: `it passed its timeout of ${Math.round(timeoutMs / 1000)}s` });
+      else if (code !== 0) done({ error: `it exited ${code ?? signal}${last ? `: ${last}` : ''}` });
+      else done({ stdout: Buffer.concat(out).toString('utf8') });
+    });
+    child.stdin.end(`${JSON.stringify(request)}\n`);
+  });
+}
+
+// What the code rules settled (the rules record's verdict) against what a verdict implies: `pass` would
+// admit a ticket here as written, which a rule that routes, refuses or holds it contradicts. A `fail`
+// stops it too, and `unsure`, or no rule verdict, contradicts nothing. -> the disagreement, or null.
+export function disagreement(kind, reply, rules) {
+  if (!reply || reply.verdict !== 'pass' || !rules?.verdict) return null;
+  return { kind, checker: reply.verdict, rule: rules.verdict, why: rules.why ?? null };
+}
+
+// The ticket's text and comments, read as triage reads them.
+function ticketText(key) {
+  const kind = E.ticketKind(key);
+  if (!kind.ok) throw new Error(kind.error ?? `${key} is not a ticket id`);
+  const run = (bin, args) => execFileSync(bin, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20 });
+  if (kind.kind === 'tracker') return `${run('desk-jira', ['get', key])}\n${run('desk-jira', ['comments', key])}`;
+  if (kind.kind === 'issue') return run('gh', ['issue', 'view', key.replace(/^issue-/, ''), '--repo', E.ghRepo(), '--comments']);
+  return readFileSync(join(E.stateDir(), 'tickets', `${key}.md`), 'utf8');
+}
+
+const readJson = (p) => { try { return JSON.parse(readFileSync(p, 'utf8')); } catch { return null; } };
+export const semanticPath = (state, key) => join(state, 'triage', `${key}.semantic.json`);
+
+// Asks each question of `checker` ({dir, cmd}) and compares each verdict with `rules` (the rules
+// record, or null). -> { checker: 'on', results: [{kind, verdict, evidence, confidence} | {kind,
+// verdict: null, why}], failures, disagreements }, and one log line per result in `lines`.
+export async function semanticChecks({ key, checker, text, repo, rules, cwd, timeoutMs, ask = askChecker }) {
+  const lines = [];
+  const results = await Promise.all(KINDS.map(async (kind) => {
+    const got = await ask(checker.cmd, requestFor({ ticket: key, kind, text, repo }), { cwd: resolve(cwd, checker.dir), timeoutMs });
+    if (got.error) return { kind, verdict: null, failed: true, why: `the checker failed: ${got.error}` };
+    const p = parseReply(got.stdout);
+    if (p.why) return { kind, verdict: null, why: `no verdict: the reply does not match the reply schema (${p.why})` };
+    return { kind, ...p.reply };
+  }));
+  const disagreements = [];
+  for (const r of results) {
+    if (r.verdict === null) {
+      lines.push(`[semantic] ${key}  ${r.kind}: ${r.why}${r.failed ? '; triage proceeds on the code rules' : ''}`);
+      continue;
+    }
+    lines.push(`[semantic] ${key}  ${r.kind}: ${r.verdict} (confidence ${r.confidence})`);
+    const d = disagreement(r.kind, r, rules);
+    if (d) {
+      disagreements.push(d);
+      lines.push(`[semantic] ${key}  ${r.kind}: the checker says ${d.checker}, which disagrees with rule ${d.rule}${d.why ? ` (${d.why})` : ''}: the code rule wins`);
+    }
+  }
+  const failures = results.filter((r) => r.failed).map((r) => ({ kind: r.kind, why: r.why }));
+  return { result: { checker: 'on', results: results.map(({ failed, ...r }) => r), failures, disagreements }, lines };
+}
+
+// The checker's verdicts as a section of triage's prompt, or '' with none.
+export function promptSection(sem) {
+  const got = (sem?.results ?? []).filter((r) => r.verdict);
+  if (!got.length) return '';
+  const each = got.map((r) => `- ${r.kind}: ${r.verdict} (confidence ${r.confidence})${r.evidence?.length ? `\n${r.evidence.map((e) => `  - ${e}`).join('\n')}` : ''}`);
+  return `**A semantic checker's answers** (${ROW}): advice, not a rule. Check each against the code before you rely on it, and where you find it wrong, say so in \`lane_reason\` or \`prior_art\`.\n\n${each.join('\n')}\n`;
+}
+
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+})();
+
+if (isMain) {
+  const [cmd, key, ...rest] = process.argv.slice(2);
+  const at = rest.indexOf('--base');
+  const base = at >= 0 ? rest[at + 1] : null;
+  if (!key || !['run', 'prompt'].includes(cmd) || (cmd === 'run' && !base)) {
+    console.error('usage: triage-checker.mjs run <TICKET> --base <ref> [--kept] | prompt <TICKET>');
+    process.exit(2);
+  }
+  const state = E.stateDir();
+  const out = semanticPath(state, key);
+  if (cmd === 'prompt') {
+    process.stdout.write(promptSection(readJson(out)));
+    process.exit(0);
+  }
+  let raw = null;
+  try { raw = E.configValue('triage-semantic-checker'); } catch { /* unread: off */ }
+  const checker = checkerOf(raw);
+  const rulesFile = rulesPath(state, key);
+  const rules = readJson(rulesFile);
+  let result;
+  if (!checker) {
+    console.log(`[semantic] ${key}  checks skipped: ${ROW} is off, so triage runs on the code rules`);
+    result = { checker: 'off', results: [], failures: [], disagreements: [] };
+  } else if (rest.includes('--kept')) {
+    console.log(`[semantic] ${key}  inputs unchanged: the checker's answers from its triage are kept`);
+    process.exit(0);
+  } else {
+    let text = null;
+    try { text = ticketText(key); } catch (e) {
+      const why = String(e?.stderr ?? e?.message ?? e).trim().split('\n').pop();
+      console.log(`[semantic] ${key}  the checker was not asked: the ticket's text could not be read (${why}); triage proceeds on the code rules`);
+      result = { checker: 'on', results: [], failures: KINDS.map((kind) => ({ kind, why: `the ticket's text could not be read (${why})` })), disagreements: [] };
+    }
+    if (text !== null) {
+      const secs = Number(process.env.DESK_TRIAGE_CHECKER_TIMEOUT_S);
+      let name = null;
+      try { name = E.ghRepo(); } catch { /* unread: no name */ }
+      const r = await semanticChecks({ key, checker, text, rules, cwd: process.cwd(),
+        repo: { name, root: process.cwd(), base },
+        timeoutMs: (secs > 0 ? secs : 300) * 1000 });
+      for (const l of r.lines) console.log(l);
+      result = r.result;
+    }
+  }
+  if (rules) writeFileSync(rulesFile, `${JSON.stringify({ ...rules, semantic: result }, null, 2)}\n`);
+  mkdirSync(join(state, 'triage'), { recursive: true });
+  writeFileSync(out, `${JSON.stringify(result, null, 2)}\n`);
+}

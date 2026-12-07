@@ -847,6 +847,67 @@ check "DS-649 AC1: the first pass and the challenge each run with FORCE_PROMPT_C
   '[ $rc -eq 0 ] && [ "$(tr "\n" " " < "$T/cache")" = "1 1 " ]'
 rm -f "$T/cache"
 
+# DS-1175: the semantic checks ask config §4 "Triage semantic checker", a command with the request on
+# stdin and the reply on stdout. The stub keeps each request by its kind and answers as STUB_CHECKER says.
+cat > "$T/stub/semantic-checker" <<'EOF'
+#!/usr/bin/env bash
+req=$(cat)
+printf '%s' "$req" > "$CHECKER_LOG.$(printf '%s' "$req" | jq -r .kind)"
+case "${STUB_CHECKER:-good}" in
+  good) printf '{"verdict":"pass","evidence":["desk/bin/thing.sh:1 does the thing"],"confidence":0.9}\n' ;;
+  bad) printf '{"verdict":"maybe","evidence":"desk/bin/thing.sh"}\n' ;;
+  slow) sleep 30; printf '{"verdict":"pass","evidence":[],"confidence":1}\n' ;;
+  err) echo "checker broke" >&2; exit 3 ;;
+esac
+EOF
+chmod +x "$T/stub/semantic-checker"
+sem_row(){ printf '| Triage semantic checker | `semantic-checker` |\n'; }
+{ cat "$T/config.md"; sem_row; } > "$T/config-sem.md"
+FT="$T/state/triage/fix-thing.json"
+sem(){ rm -f "$STUB_LOG".* "$FT" "$T/checker".*; out=$(DESK_CONFIG="$T/config-sem.md" CHECKER_LOG="$T/checker" STUB_CHECKER="$1" DESK_TRIAGE_CHECKER_TIMEOUT_S=2 STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?; }
+req(){ jq -r "$2" "$T/checker.$1"; }
+
+rm -f "$STUB_LOG".* "$FT"
+out=$(STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-1175 AC1: with the checker row unset, triage completes on the code rules and logs that the semantic checks were skipped" \
+  '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [[ "$out" == *"[semantic] fix-thing  checks skipped: config §4 Triage semantic checker is off"* ]] && [ "$(jq -r .semantic.checker "$FT")" = off ] && [ "$(jq -r .lane "$FT")" = A ]'
+{ cat "$T/config.md"; printf '| Triage semantic checker | `off` |\n'; } > "$T/config-semoff.md"
+rm -f "$STUB_LOG".* "$FT" "$T/checker".*
+out=$(DESK_CONFIG="$T/config-semoff.md" CHECKER_LOG="$T/checker" STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-1175 AC1: the row at off asks nothing and says so" \
+  '[ $rc -eq 0 ] && [ ! -f "$T/checker.scope" ] && [[ "$out" == *"checks skipped"* ]] && [ "$(jq -r .semantic.checker "$FT")" = off ]'
+
+sem good
+check "DS-1175 AC2: a configured checker gets one typed request per question kind: ticket, its text, the repo and the kind" \
+  '[ $rc -eq 0 ] && [ "$(req scope .kind) $(req prior-art .kind)" = "scope prior-art" ] && [ "$(req scope .version)" = 1 ] && [ "$(req scope .ticket)" = fix-thing ] && [[ "$(req scope .text)" == *"Fix the thing."* ]] && [ "$(req scope .repo.base)" = origin/main ] && [ "$(req scope .repo.name)" = acme/widgets ] && [ "$(req scope .repo.root)" = "$(cd "$T/repo" && pwd -P)" ] && [[ "$(req prior-art .question)" == "Does the ticket repeat earlier work?"* ]]'
+check "DS-1175 AC2: its typed reply is read into the record and handed to the model as advice" \
+  '[ "$(jq -r "[.semantic.results[] | \"\(.kind)=\(.verdict)@\(.confidence)\"] | join(\" \")" "$FT")" = "scope=pass@0.9 prior-art=pass@0.9" ] && [ "$(jq -r ".semantic.results[0].evidence[0]" "$FT")" = "desk/bin/thing.sh:1 does the thing" ] && [[ "$out" == *"[semantic] fix-thing  scope: pass (confidence 0.9)"* ]] && tr "\0" "\n" < "$STUB_LOG.0" | grep -qF "A semantic checker'"'"'s answers"'
+# A kept record (inputs unchanged) asks nothing again and keeps the answers from its triage.
+rm -f "$STUB_LOG".* "$T/checker".*
+out=$(DESK_CONFIG="$T/config-sem.md" CHECKER_LOG="$T/checker" STUB_CHECKER=good STUB_LANE=A bash "$B/triage.sh" fix-thing 2>&1); rc=$?
+check "DS-1175: a kept record asks the checker nothing and keeps its answers" \
+  '[ $rc -eq 0 ] && [ ! -f "$STUB_LOG.0" ] && [ ! -f "$T/checker.scope" ] && [[ "$out" == *"the checker'"'"'s answers from its triage are kept"* ]] && [ "$(jq -r .semantic.results[0].verdict "$FT")" = pass ]'
+
+sem bad
+check "DS-1175 AC3: a reply off the reply schema is no verdict, and triage completes" \
+  '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [ "$(jq -r "[.semantic.results[].verdict] | map(tostring) | join(\" \")" "$FT")" = "null null" ] && [[ "$out" == *"[semantic] fix-thing  scope: no verdict: the reply does not match the reply schema (verdict \"maybe\" is not one of pass, fail, unsure)"* ]] && ! tr "\0" "\n" < "$STUB_LOG.0" | grep -qF "A semantic checker"'
+
+SECONDS=0
+sem slow
+check "DS-1175 AC4: a checker past its timeout is stopped, logged, and triage proceeds on the code rules" \
+  '[ $rc -eq 0 ] && [ "$SECONDS" -lt 20 ] && [ -f "$STUB_LOG.0" ] && [ "$(jq -r .lane "$FT")" = A ] && [[ "$out" == *"[semantic] fix-thing  scope: the checker failed: it passed its timeout of 2s; triage proceeds on the code rules"* ]] && [ "$(jq -r ".semantic.failures | length" "$FT")" = 2 ]'
+sem err
+check "DS-1175 AC4: a checker that errors is logged with its error, and triage proceeds" \
+  '[ $rc -eq 0 ] && [ -f "$STUB_LOG.0" ] && [[ "$out" == *"[semantic] fix-thing  prior-art: the checker failed: it exited 3: checker broke; triage proceeds on the code rules"* ]] && [ "$(jq -r .semantic.results[1].verdict "$FT")" = null ]'
+
+# AC5: lint-thing's blocking lint finding is refused by rule at on; a checker saying pass disagrees.
+{ cat "$T/config.md"; sem_row; rules_row on; } > "$T/config-semon.md"
+rm -f "$STUB_LOG".* "$LX" "$LXR" "$T/checker".*
+out=$(DESK_TRIAGE_ADMISSION=1 DESK_TRIAGE_FILLS=1 DESK_CONFIG="$T/config-semon.md" CHECKER_LOG="$T/checker" STUB_CHECKER=good bash "$B/triage.sh" lint-thing 2>&1); rc=$?
+check "DS-1175 AC5: a checker verdict disagreeing with a code rule is logged, and the rule settles the ticket" \
+  '[ $rc -eq 4 ] && [ ! -f "$STUB_LOG.0" ] && [ "$(jq -r .verdict "$LXR")" = refuse ] && [ "$(jq -r ".semantic.disagreements | map(\"\(.kind):\(.checker)/\(.rule)\") | join(\" \")" "$LXR")" = "scope:pass/refuse prior-art:pass/refuse" ] && [[ "$out" == *"[semantic] lint-thing  scope: the checker says pass, which disagrees with rule refuse (lint (blocking): line "*"): the code rule wins"* ]] && [[ "$out" == *"SETTLED BY RULE: lint-thing (refuse)"* ]]'
+rm -f "$LX" "$LXR" "$T/checker".*
+
 check "shellcheck: no flag parsed as a command (SC2215) in desk/bin" \
   '! command -v shellcheck >/dev/null || ! shellcheck -S warning -f gcc "$B"/*.sh 2>/dev/null | grep -q SC2215'
 

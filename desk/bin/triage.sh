@@ -16,6 +16,9 @@
 # each pass's output is kept at $DESK_STATE/triage/<TICKET>.log.
 # Exits 4 when a rule settled the ticket with no model call (triage-rules.mjs, at config §3b "Triage
 # rules first" `on`), its verdict in $DESK_STATE/triage/<TICKET>.rules.json and a SETTLED BY RULE line.
+# With config §4 "Triage semantic checker" set, its command is asked whether the scope matches the code
+# and whether it repeats earlier work (triage-checker.mjs); the answers are the record's `semantic`, and
+# never settle a ticket. Off, the default, triage logs that it skipped them.
 # The record's model_calls says how many model calls its last run made (0 when it kept the record), and $DESK_STATE/triage/<TICKET>.calls
 # says it however the triage exits, a failed one included.
 #
@@ -176,9 +179,20 @@ RULES="$STATE/triage/$TICKET.rules.json"
 rm -f "$RULES"
 RULES_RC=0
 (cd "$MAIN" && node "$DESK_RUN_BIN/triage-rules.mjs" "$TICKET") || RULES_RC=$?
+# The semantic checks (triage-checker.mjs, config §4 "Triage semantic checker"): whether the scope
+# matches the code and whether it repeats earlier work, asked of the checker command after the rules, so
+# a verdict that disagrees with theirs is logged and the rule wins. Off, it logs that they were skipped.
+# A checker that fails, times out or answers off the schema is logged, and triage goes on regardless.
+SEMANTIC="$STATE/triage/$TICKET.semantic.json"
+rm -f "$SEMANTIC"
+semantic_checks() {
+  (cd "$MAIN" && node "$DESK_RUN_BIN/triage-checker.mjs" run "$TICKET" --base "$BASE" "$@") \
+    || echo "[semantic] $TICKET  the semantic checks did not run: triage proceeds on the code rules" >&2
+}
 case "$RULES_RC" in
   0) ;;
-  4) SETTLED="$(node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(`${d.verdict}): ${d.why}`)' "$RULES")"
+  4) semantic_checks
+     SETTLED="$(node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); console.log(`${d.verdict}): ${d.why}`)' "$RULES")"
      echo "[triage] $TICKET settled by rule ($SETTLED  model calls: 0"
      echo "SETTLED BY RULE: $TICKET ($SETTLED" >&2
      exit 4 ;;
@@ -208,11 +222,13 @@ HARD_END
 # How many model calls this run made (intake logs it; a kept record's run made none), and at `shadow`
 # what the rules would have done, beside the model's lane, so the two can be compared before the rules act.
 record_calls() {
-node - "$OUT" "$RULES" "$RULES_MODE" "$CALLS" <<'CALLS_COUNT_END'
+node - "$OUT" "$RULES" "$RULES_MODE" "$CALLS" "$SEMANTIC" <<'CALLS_COUNT_END'
 const fs = require('fs');
-const [out, rules, mode, calls] = process.argv.slice(2);
+const [out, rules, mode, calls, semantic] = process.argv.slice(2);
 const d = JSON.parse(fs.readFileSync(out, 'utf8'));
 d.model_calls = Number(calls);
+// The semantic checks this run made (a kept record's run asks none, so keeps those from its triage).
+if (fs.existsSync(semantic)) d.semantic = JSON.parse(fs.readFileSync(semantic, 'utf8'));
 delete d.rules;
 // At `on`, a verdict outside an admission is recorded the same way: it did not act.
 if (mode !== 'off' && fs.existsSync(rules)) {
@@ -252,6 +268,7 @@ console.log(`[triage] ${d.ticket}  inputs unchanged since its triage at ${d.tria
 KEPT_END
   ); then
     printf '%s\n' "$UNCALLED"
+    semantic_checks --kept
     if [ "$RULES_MODE" = on ]; then apply_hard_lane || true; fi
     record_calls || { echo "FAIL: could not record $TICKET's model calls in $OUT" >&2; exit 1; }
     exit 0
@@ -304,6 +321,11 @@ record as it was.
 OPEN_RULE_END
   OPEN_SECTION=$'\n'"**Still open from $TICKET's earlier triage.** $OPEN_RULE"$'\n\n'"$OPEN_LIST"$'\n'
 fi
+
+# The checker's answers reach the model as advice; the rules have already run, and none of it settles anything.
+semantic_checks
+SEMANTIC_SECTION="$(node "$DESK_RUN_BIN/triage-checker.mjs" prompt "$TICKET" 2>/dev/null || true)"
+[ -z "$SEMANTIC_SECTION" ] || SEMANTIC_SECTION=$'\n'"$SEMANTIC_SECTION"$'\n'
 
 read -r -d '' PROMPT <<PROMPT_END || true
 Triage ticket $TICKET in $DESK_GH_REPO${REPO_DESC:+ ($REPO_DESC)}. Read-only: change nothing, create
@@ -417,7 +439,7 @@ ${RECORDED:+
 criterion or any other, and judge the lane and scope with them applied.
 
 $RECORDED
-}$OPEN_SECTION
+}$OPEN_SECTION$SEMANTIC_SECTION
 Write ONLY this JSON to $OUT — no prose, no code fence:
 
 {
