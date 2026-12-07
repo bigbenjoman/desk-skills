@@ -979,7 +979,7 @@ function configRefused(state, s, log, intake) {
     log([`== ${stamp()} config check: off (DESK_CONFIG_PREFLIGHT=off), so the pass runs whatever the config holds`]);
     return false;
   }
-  const r = spawnSync(process.execPath, [join(HERE, 'desk-env.mjs'), 'get', '--json', ...E.SECTIONS.flatMap((x) => ['--section', x])], {
+  const r = spawnSync(process.execPath, [join(HERE, 'desk-env-cli.mjs'), 'get', '--json', ...E.SECTIONS.flatMap((x) => ['--section', x])], {
     cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: CONFIG_CHECK_MS, maxBuffer: 16 * 1024 * 1024,
   });
   // Exit 3 is no config: the pass says so itself.

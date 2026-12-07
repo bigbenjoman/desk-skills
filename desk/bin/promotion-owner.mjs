@@ -33,7 +33,7 @@ import { lock, unlock } from './dir-lock.mjs';
 import { execGit } from './remote-git.mjs';
 import { lastPromotionRecorded, orchestratorHolder } from './batches.mjs';
 import { normaliseRollup, parseStateChecks } from './gate.mjs';
-import { baseGateRed } from './pass/base-gate.mjs';
+import { baseGateRed, baseChecksHold } from './pass/base-gate.mjs';
 import { logTaken } from './standing.mjs';
 
 export const OWNER_STALE_H = 24;
@@ -185,15 +185,20 @@ export function promotionRed(view, { required = [], stateChecks = [] } = {}) {
 }
 
 // promotionRed for PR <pr>, read now unless `view` (gh pr view --json isDraft,statusCheckRollup) is
-// given. -> { red, draft }, or { why } where config or the PR could not be read, which leaves the PR
-// as it is.
+// given, with, on a draft whose required check CI skipped, its §4 Base checks (baseChecksHold).
+// -> { red, base: { red, waiting }, draft }, or { why } where config or the PR could not be read,
+// which leaves the PR as it is.
 export function promotionChecks(pr, repo, view = null) {
   const list = (id) => { const x = E.configValues(id); return x && !E.isNone(x) ? x : []; };
-  const { checks: stateChecks, errors } = parseStateChecks(E.configValues('state-checks'));
-  if (errors.length) return { why: `config §4 State checks does not parse (${errors.join(', ')}), so PR #${pr}'s checks were not read: run /desk-setup` };
+  // Config is read inside the try too: a row that throws leaves the PR as it is with a reason, never a
+  // base gate that dies before it records its result.
   try {
+    const { checks: stateChecks, errors } = parseStateChecks(E.configValues('state-checks'));
+    if (errors.length) return { why: `config §4 State checks does not parse (${errors.join(', ')}), so PR #${pr}'s checks were not read: run /desk-setup` };
     const v = view ?? JSON.parse(execFileSync('gh', ['pr', 'view', String(pr), '--repo', repo, '--json', 'isDraft,statusCheckRollup'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: GH_MS }));
-    return promotionRed(v, { required: list('required-checks'), stateChecks });
+    const required = list('required-checks');
+    const r = promotionRed(v, { required, stateChecks });
+    return { ...r, base: baseChecksHold(normaliseRollup(v?.statusCheckRollup ?? []), { required, baseChecks: list('base-checks'), draft: r.draft }) };
   } catch (e) {
     return { why: `PR #${pr}'s checks could not be read (${lastLine(e)}), so it was left as it is: gh pr checks ${pr}` };
   }
@@ -244,7 +249,9 @@ async function drive(out = console.log) {
   if (pr.state !== 'OPEN') return clear(`#${p.pr} is ${String(pr.state).toLowerCase()}`);
   const feature = q.feature === true;
   const checks = promotionChecks(p.pr, repo, view);
-  const green = !checks.why && checks.red.length === 0;
+  // A draft whose §4 Base checks have not all passed is not green: CI skips its required checks on a
+  // draft, and the base gate keeps it in draft until they pass (base-gate.mjs finish).
+  const green = !checks.why && checks.red.length === 0 && !checks.base.red.length && !checks.base.waiting.length;
   const { childDone } = await import('./batch-state.mjs');
   // A fetch that failed or ran out leaves the lag unread, so no sync is taken on stale refs.
   const fetched = sh('git', ['-C', root, 'fetch', '-q', 'origin', `refs/heads/${base}:refs/remotes/origin/${base}`, `refs/heads/${source}:refs/remotes/origin/${source}`]);
