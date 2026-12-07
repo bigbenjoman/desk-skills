@@ -2564,11 +2564,12 @@ check "DS-1411 AC1 a handoff held by a usage limit fills no place: the new ticke
   '! spawned HO-23 && ! echo "$out" | grep "^held back by a collision:" | grep -qF "HO-23" && ! echo "$out" | grep -qF "HO-22 (handed off)"'
 check "DS-1411 AC8 the metrics line records no collision hold for the new ticket" \
   'tail -n 1 "$T/state-hoc/passes.jsonl" | jq -e "([(.collisions // [])[] | select(.key == \"HO-23\")] == []) and ((.held_by // {}) | to_entries | map(select(.key == \"HO-23\" and .value == \"collision\")) == [])" >/dev/null'
-q set-batch usage_hold=null; q set HO-22 held_by=HO-21; : > "$T/fb-spawns"
+# Blocked as the pass leaves a ticket whose blockers are not merged: parked, kind hold, held_by set.
+q set-batch usage_hold=null; q set HO-22 state=parked held_by=HO-21 'park={"question":"HELD: blocked by HO-21 — starts once their PRs merge","kind":"hold"}'; : > "$T/fb-spawns"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1411 AC3 a handoff whose blocker has not merged fills no place: the new ticket on its file starts" \
   'spawned HO-23 && ! spawned HO-22 && ! echo "$out" | grep "^held back by a collision:" | grep -qF "HO-22 (handed off)"'
-q set HO-23 state=triaged; q set HO-22 held_by=null open_questions=1; : > "$T/fb-spawns"
+q set HO-23 state=triaged; q set HO-22 state=triaged park=null held_by=null open_questions=1; : > "$T/fb-spawns"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1411 AC4 a handoff with a question open for the person fills no place: the new ticket on its file starts" \
   'spawned HO-23 && ! spawned HO-22'
