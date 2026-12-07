@@ -250,6 +250,12 @@ check "DS-1152 AC1: Promotion merge yes, main deploys prod no: merged on the mer
   '[ "$(merged)" = 701 ] && [ "$(merged_at 701)" = "$SHAFT" ] && echo "$out" | grep -q "#701 promotion PR at ${SHAFT:0:9} into main: merging on §3b Promotion merge yes, with §4 Main deploys production no" && echo "$out" | grep -q "#701 gate GREEN at ${SHAFT:0:9}"'
 check "DS-1152 AC1: as a merge commit, never squashed" 'grep -q "^pr merge 701 --repo acme/widgets --merge --match-head-commit $SHAFT" "$T/gh.log"'
 check "DS-1152 AC1: its merge is recorded on the queue's promotion" '[ "$(jq -r ".promotion.merged_at // empty" "$DESK_QUEUE")" = 2026-12-06T09:00:00Z ] && echo "$out" | grep -q "#701 epic PR merged: recorded on the queue"'
+po_merge yes no; po_ready
+printf '%s' "node '$B/queue.mjs' set-batch 'promotion={\"pr\":702}'" > "$T/gh.aftermerge"
+promo2
+check "DS-1152 C2: the pass replaced the promotion with the next PR after the merge: #701's merge is not written onto #702's record" \
+  '[ ! -e "$T/gh.aftermerge" ] && [ "$(merged)" = 701 ] && [ "$(jq -r ".promotion | \"\(.pr) \(.merged_at // \"-\")\"" "$DESK_QUEUE")" = "702 -" ] && echo "$out" | grep -q "#701 epic PR merge not recorded on the queue"'
+rm -f "$T/gh.aftermerge"
 po_merge yes no; po_ready; q set T-71 'promotion_hold=infra — infra/**'; promo2
 check "DS-1152 C3: a promotion whose children carried §4 Merge holds is left to a person, on the row too" \
   '[ -z "$(merged)" ] && [ "$(jq -r .promotion.owner.next "$DESK_QUEUE")" = "a person merges it: its children carried §4 Merge holds into feat/TC" ]'

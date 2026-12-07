@@ -2291,7 +2291,8 @@ EOF_RESOLVE
       # into the base in between as carried by it (batch-state promotionPr). Unread, nothing is recorded.
       mat=$(printf '%s' "$view" | jq -r '.mergedAt // empty' 2>/dev/null)
       case "$mat" in 0001-*) mat= ;; [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*) ;; *) mat= ;; esac
-      if [ -n "$mat" ] && node "$Q" set-batch "promotion.merged_at=$mat" ${moid:+"promotion.merge_commit=$moid"} >/dev/null 2>&1; then log "#$n epic PR merged: recorded on the queue"
+      # Only onto this PR's record: the pass may already have replaced it with the next slice's PR.
+      if [ -n "$mat" ] && node "$Q" set-batch --if-promotion-pr "$n" "promotion.merged_at=$mat" ${moid:+"promotion.merge_commit=$moid"} >/dev/null 2>&1; then log "#$n epic PR merged: recorded on the queue"
       else log "#$n epic PR merge not recorded on the queue — the next pass reads it from GitHub"; fi
     elif [ -n "$DEPENDABOT_PR" ]; then
       log "#$n no ticket to record the merge on: a Dependabot $bump bump, merged under §4 Dependabot merge"
