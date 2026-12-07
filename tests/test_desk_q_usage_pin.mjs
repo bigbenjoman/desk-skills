@@ -228,6 +228,8 @@ S.done();
 // ---- AC6: a signed-out subscription is not offered
 claudeBin('spare');
 S = await usage();
+// The account check runs in the background: menus read every login as signed in until it has answered.
+await S.until((x) => x.some((l) => /signed out|not set up/.test(l)));
 await S.press('c');
 f = S.frame();
 t('AC6 a signed-out subscription is not offered in a menu', `${menuOf(f).some((l) => /#3/.test(l))} | ${menuOf(f).some((l) => /Pin to #2/.test(l))}`, 'false | true');
