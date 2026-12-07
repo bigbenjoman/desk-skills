@@ -1541,9 +1541,12 @@ function decide(state, s, v, q, now = new Date()) {
   lines.push(...asksOf(added.map((x) => x.item), q, [raised]));
   const fresh = freshItems(state, ask.filter((i) => !was.has(i.id)));
   // An unreadable clears-when no session will see now (handed on, or handed already and unanswered)
-  // is none from here.
+  // is none from here. Not one left to code at `on`: the next pass types it, and a pass records it none
+  // itself once its restate lapses (clears-when.mjs restateLapsed), so a write that failed this pass is
+  // tried again rather than handed to the person.
   const freshIds = new Set(fresh.map((i) => i.id));
-  lines.push(...restatedNone(items.filter((i) => !freshIds.has(i.id) && !changed.includes(i))));
+  const toCode = new Set(mode === 'on' ? sorted.code.map((x) => x.item.id) : []);
+  lines.push(...restatedNone(items.filter((i) => !freshIds.has(i.id) && !changed.includes(i) && !toCode.has(i.id))));
   if (!fresh.length) return lines;
   if (s.decider) return [...lines, `decider: one is still running (pid ${s.decider.pid}, since ${s.decider.started}), so none starts for ${fresh.map((i) => i.ticket).join(', ')}`];
   // A session started at the limit fails at once; its items wait for the pass that finds it lifted.
