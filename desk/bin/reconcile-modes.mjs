@@ -2,9 +2,8 @@
 // unset is off) and one row per rule (unset is on), each rule running at the lower of the two. Kept at
 // the top level so the supervisor reads them as the pass does, with the rules' preconditions that need
 // no read beyond the queue, which the decider shares (decider.mjs CODE_SETTLES) so the two cannot drift.
-import { isHeld, spinePark, leftPark, stoppedHold, dateHeld } from './batch-state.mjs';
+import { isHeld, spinePark, leftPark } from './batch-state.mjs';
 import { UNREADABLE } from './clears-when.mjs';
-import { blockersOf } from './queue-states.mjs';
 
 export const MASTER_ROW = 'auto-reconcile';
 export const RULES = Object.freeze(['reconcile-done-merged', 'reconcile-person-step', 'reconcile-landed-hold', 'reconcile-typed-clears', 'reconcile-retry']);
@@ -20,31 +19,9 @@ export function ruleModes(read) {
 }
 export const anyRule = (modes) => Object.values(modes).some((m) => m !== 'off');
 
-// The settle verbs' rows (pass/settle.mjs has the verbs), here for the same reason as the rules'.
-export const RELEASE_LANDED = 'settle-release-landed';
-export const CLOSE_SUPERSEDED = 'settle-close-superseded';
-export const SETTLE_ROWS = Object.freeze([RELEASE_LANDED, CLOSE_SUPERSEDED]);
-// Each verb's mode, from `read(rowId)`: unset or unknown is off.
-export function settleModes(read) {
-  return Object.fromEntries(SETTLE_ROWS.map((r) => [r, modeOf(read(r), 'off')]));
-}
-// What a verb remembers it did, so the same verb on the same target at the same head runs once.
-export const ranId = (verb, target, head) => `${verb}|${target}|${head ?? ''}`;
-// Landed holds are released by the settle verb where its row is not off, else by the reconcile rule.
-export const landedRule = (modes) => ((modes?.[RELEASE_LANDED] ?? 'off') !== 'off' ? RELEASE_LANDED : 'reconcile-landed-hold');
-// Whether the settle verb released `t` behind the blockers `by` and it was held again since, by a person:
-// the ticket written after the release. One unchanged since (`was`, its updated_at at the release) is a
-// release whose queue write was lost, so it runs again. `ran` is the reconcile ledger's.
-export function heldAgain(t, by, ran) {
-  const prior = ran?.[ranId(RELEASE_LANDED, t.key, [...by].sort().join(','))];
-  return !!prior && (t.updated_at ?? null) !== (prior.was ?? null);
-}
-
 export const claimed = (t) => !!t?.park?.claim?.session;
 // A parked ticket the step may act on: not one a session holds, nor a spine's or finished batch's park.
 export const ownPark = (t) => t?.state === 'parked' && !claimed(t) && !spinePark(t) && !leftPark(t);
-// The blockers of a hold the landed-hold rule reads, or none where it leaves the hold alone.
-export const landedHoldBlockers = (t) => (!t || !isHeld(t) || stoppedHold(t) || dateHeld(t) || claimed(t) ? [] : blockersOf(t));
 
 // Every ticket key a line of prose names, once each.
 export const keysNamed = (text, pattern) => {

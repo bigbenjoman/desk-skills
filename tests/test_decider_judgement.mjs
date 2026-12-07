@@ -14,7 +14,7 @@ import {
   readDeciderLog, logDecider, repeatRows, stateChanged, sessionRow, settleCounts, settleLines, deciderSettings,
 } from '../desk/bin/decider.mjs';
 import { UNREADABLE } from '../desk/bin/clears-when.mjs';
-import { ruleModes, settleModes, ranId } from '../desk/bin/reconcile-modes.mjs';
+import { ruleModes } from '../desk/bin/reconcile-modes.mjs';
 import { checkin, DEFAULT_TIMES } from '../desk/bin/digest.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -30,12 +30,12 @@ const ids = (xs) => xs.map((x) => (x.item ?? x).ticket).join(',');
 
 // ---- the fixtures: one item per list ------------------------------------------------------------
 const tickets = {
-  // code: a hold whose every blocker has merged its current work (reconcile-landed-hold)
+  // (a held ticket is never in the pass's parked list, and a failure on reconcile's retry timer is listed
+  // as waiting on nobody, so neither reaches the decider; H1 is here only for a line about its hold)
   H1: { key: 'H1', state: 'parked', lane: 'A', held_by: ['B1'], park: { question: 'held by orchestrator: waiting for B1 to merge', since: '2026-12-01T00:00:00Z' } },
   B1: { key: 'B1', state: 'done', merged_at: '2026-12-01T01:00:00Z' },
   // code: an unreadable clears-when naming one other ticket (reconcile-typed-clears)
   T1: { key: 'T1', state: 'parked', lane: 'A', park: { question: 'Can I go on once DS-7 lands?', since: '2026-12-01T00:30:00Z', clears_when: { kind: UNREADABLE, text: 'once DS-7 lands' } } },
-  // (a failure on reconcile's retry timer never reaches the decider: the pass lists it as waiting on nobody)
   // neither: a failure the pass gives its own FAILED line, so reconcile holds no requeue for it
   F2: { key: 'F2', state: 'failed', lane: 'A', failed: { why: 'worktree HEAD unreadable', at: '2026-12-01T02:00:00Z' } },
   // judgement: its retries spent, raised to the person
@@ -48,7 +48,7 @@ const tickets = {
   U1: { key: 'U1', state: 'parked', lane: 'A', park: { question: 'The worker stopped at Stage 5 with a note: see the log', since: '2026-12-01T04:00:00Z' } },
 };
 const v = {
-  parked: ['H1', 'T1', 'P1', 'P2', 'P3', 'U1'].map((k) => ({ key: k, question: tickets[k].park.question })),
+  parked: ['T1', 'P1', 'P2', 'P3', 'U1'].map((k) => ({ key: k, question: tickets[k].park.question })),
   waiting: [
     'F2: FAILED (worktree HEAD unreadable) — requeue it (queue.mjs requeue F2), finish it by hand, or drop it',
     'F3: FAILED 3 times (application defect) at head abc123456: tests fail in tests/test_x.sh — requeue it (queue.mjs requeue F3), finish it by hand, or drop it',
@@ -56,7 +56,7 @@ const v = {
 };
 const items = deciderItems(v, { tickets });
 const { ask } = presort(items);
-t('every fixture reaches presort\'s ask', ids(ask), 'H1,T1,P1,P2,P3,U1,F2,F3');
+t('every fixture reaches presort\'s ask', ids(ask), 'T1,P1,P2,P3,U1,F2,F3');
 const ctx = { tickets, modes: ON, pattern: 'DS-[0-9]+' };
 
 // ---- the row ----
@@ -66,18 +66,17 @@ t('on and off read as written, in any case', `${judgementMode(' ON ')} ${judgeme
 
 // ---- AC1: a cause class with a code rule whose preconditions hold is not sent ----
 const on = judgementSort(ask, 'on', ctx);
-t('AC1 at on, the landed hold and the wait on one ticket are left to code', ids(on.code), 'H1,T1');
-t('AC1 each names its rule', on.code.map((x) => x.rule).join(','), 'reconcile-landed-hold,reconcile-typed-clears');
-t('AC1 at on, neither goes to the session', ids(on.ask), 'P1,P2,P3,U1,F2,F3');
+t('AC1 at on, the wait on one ticket is left to code', ids(on.code), 'T1');
+t('AC1 it names its rule', on.code.map((x) => x.rule).join(','), 'reconcile-typed-clears');
+t('AC1 at on, it does not go to the session', ids(on.ask), 'P1,P2,P3,U1,F2,F3');
 const shadow = judgementSort(ask, 'shadow', ctx);
-t('at shadow, each still goes to the session, sorted as one it would leave', `${ids(shadow.ask)} | ${ids(shadow.code)}`, 'H1,T1,P1,P2,P3,U1,F2,F3 | H1,T1');
+t('at shadow, it still goes to the session, sorted as one it would leave', `${ids(shadow.ask)} | ${ids(shadow.code)}`, 'T1,P1,P2,P3,U1,F2,F3 | T1');
 const off = judgementSort(ask, 'off', ctx);
-t('at off nothing is sorted', `${ids(off.ask)} | ${off.code.length + off.unclassified.length}`, 'H1,T1,P1,P2,P3,U1,F2,F3 | 0');
+t('at off nothing is sorted', `${ids(off.ask)} | ${off.code.length + off.unclassified.length}`, 'T1,P1,P2,P3,U1,F2,F3 | 0');
 t('AC1 a rule whose row is not on has no precondition holding', ids(judgementSort(ask, 'on', { ...ctx, modes: SHADOW }).code), '');
 const leftOut = (tk, c = ctx) => judgementSort(ask, 'on', c).code.some((x) => x.item.ticket === tk);
-t('AC1 a hold with a blocker not merged is not left to code', leftOut('H1', { ...ctx, tickets: { ...tickets, B1: { key: 'B1', state: 'running' } } }), false);
-t('AC1 a hold a session claims is not left to code, as reconcile never releases it',
-  leftOut('H1', { ...ctx, tickets: { ...tickets, H1: { ...tickets.H1, park: { ...tickets.H1.park, claim: { session: 's1' } } } } }), false);
+t('AC1 a wait a session claims is not left to code, as reconcile never types it',
+  leftOut('T1', { ...ctx, tickets: { ...tickets, T1: { ...tickets.T1, park: { ...tickets.T1.park, claim: { session: 's1' } } } } }), false);
 t('AC1 a wait naming two tickets is not left to code',
   leftOut('T1', { ...ctx, tickets: { ...tickets, T1: { ...tickets.T1, park: { ...tickets.T1.park, clears_when: { kind: UNREADABLE, text: 'once DS-7 and DS-8 land' } } } } }), false);
 t('AC1 a wait on one ticket is not left to code with no ticket pattern', leftOut('T1', { ...ctx, pattern: null }), false);
@@ -89,17 +88,7 @@ const refusals = deciderItems({ waiting: [
 ] }, { tickets });
 const refused = judgementSort(refusals, 'on', ctx);
 t('AC1 a refused settle on a landed hold or a one-ticket wait still goes to the session', `${ids(refused.ask)} | ${refused.code.length}`, 'H1,T1 | 0');
-// The settle verb takes landed holds over where its row is not off (reconcile-modes.mjs landedRule).
-const withVerb = (m) => ({ ...ctx, modes: { ...ON, ...settleModes((id) => (id === 'settle-release-landed' ? m : null)) } });
-t('AC1 the settle verb at on leaves the landed hold to code', leftOut('H1', withVerb('on')), true);
-t('AC1 the settle verb at shadow keeps the hold from code, as the reconcile rule no longer releases it', leftOut('H1', withVerb('shadow')), false);
-t('AC1 the settle verb at on runs whatever the master row says', leftOut('H1', { ...withVerb('on'), modes: { ...SHADOW, 'settle-release-landed': 'on' } }), true);
-const ranH1 = (was) => ({ [ranId('settle-release-landed', 'H1', 'B1')]: { at: '2026-11-30T00:00:00Z', key: 'H1', was } });
-t('AC1 a hold put back after the settle verb released it is not left to code',
-  leftOut('H1', { ...withVerb('on'), tickets: { ...tickets, H1: { ...tickets.H1, updated_at: '2026-12-01T00:00:00Z' } }, ran: ranH1('2026-11-30T00:00:00Z') }), false);
-t('AC1 a release whose queue write was lost (ticket unchanged since) is still left to code',
-  leftOut('H1', { ...withVerb('on'), tickets: { ...tickets, H1: { ...tickets.H1, updated_at: '2026-11-30T00:00:00Z' } }, ran: ranH1('2026-11-30T00:00:00Z') }), true);
-t('the two code rules are listed', CODE_SETTLES.map((r) => r.rule).join(','), 'reconcile-landed-hold,reconcile-typed-clears');
+t('the one code rule is listed', CODE_SETTLES.map((r) => r.rule).join(','), 'reconcile-typed-clears');
 
 // ---- AC2: the judgement list goes to the decider ----
 t('AC2 every judgement fixture goes to the session with its cause, and none as unclassified',

@@ -13,12 +13,24 @@ import { loginIn } from '../gate.mjs';
 import { mergedPrs, recordedPr } from '../queue-store.mjs';
 import { HELD_PREFIX, keyPattern } from '../batch-state.mjs';
 import { repoOfPr } from './pr-status.mjs';
-import { RELEASE_LANDED, CLOSE_SUPERSEDED } from '../reconcile-modes.mjs';
 
-// The rows, their modes and the ran ids live in reconcile-modes.mjs, which the supervisor reads too.
-export { RELEASE_LANDED, CLOSE_SUPERSEDED, SETTLE_ROWS, settleModes, ranId } from '../reconcile-modes.mjs';
+export const RELEASE_LANDED = 'settle-release-landed';
+export const CLOSE_SUPERSEDED = 'settle-close-superseded';
+export const SETTLE_ROWS = Object.freeze([RELEASE_LANDED, CLOSE_SUPERSEDED]);
 // The §3 row a PR close is asked under.
 export const CLOSE_GRANT = 'pr-close-superseded';
+
+const MODES = ['off', 'shadow', 'on'];
+// Each verb's mode, from `read(rowId)`: unset or unknown is off.
+export function settleModes(read) {
+  return Object.fromEntries(SETTLE_ROWS.map((r) => {
+    const v = String(read(r) ?? '').trim().toLowerCase();
+    return [r, MODES.includes(v) ? v : 'off'];
+  }));
+}
+
+// What a verb remembers it did, so the same verb on the same target at the same head runs once.
+export const ranId = (verb, target, head) => `${verb}|${target}|${head ?? ''}`;
 
 const ok = { ok: true, why: null };
 const no = (why) => ({ ok: false, why });

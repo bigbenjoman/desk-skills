@@ -69,12 +69,12 @@ Taken for you; at `shadow` the pass changes nothing and says each would-do once.
 
 **The decider gets judgement items only** (`decider.mjs judgementSort`, config §3b "Decider: judgement
 items only", unset `shadow`). Before a session starts, each item is sorted by its cause. One a code step
-settles once that step's preconditions hold (a hold whose blockers have all merged, under "Settle:
-release landed holds" where that row is not `off`, else its reconcile row; an unreadable clears-when
-naming one other ticket; each at `on`, read through the step's own predicates in `reconcile-modes.mjs`)
-is left to that step at `on`. Only the park itself is, never a line the pass prints about its ticket,
-such as that step's settle refused. A failure on the retry rule's timer never reaches the decider: the
-pass lists it as waiting on nobody. One in the judgement list
+settles once that step's preconditions hold (an unreadable clears-when naming one other ticket, under
+"Reconcile: prose waits on one ticket" at `on`, read through the step's own predicates in
+`reconcile-modes.mjs`) is left to that step at `on`. Only the park itself is, never a line the pass
+prints about its ticket, such as that step's settle refused. Two never reach the decider: a held
+ticket, which the pass's parked list leaves out (`pass/report.mjs ownParks`), and a failure on the
+retry rule's timer, which the pass lists as waiting on nobody. One in the judgement list
 (an acceptance-criteria change, a scope conflict, a product question, a failure still unexplained after its
 timed retries) goes to the session, and so does one in neither, logged as `unclassified` in
 `decider.jsonl`. At `shadow` each item still goes, and each it would have left is logged as

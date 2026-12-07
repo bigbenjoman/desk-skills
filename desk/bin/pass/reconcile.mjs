@@ -24,15 +24,16 @@
 //   failed {key, cause, line}   the standing line of a failed ticket this step retries or has raised
 //   ledger {ledger}             what the step remembers between passes (<state>/reconcile.json)
 import { createHash } from 'node:crypto';
-import { personStepPark, mergedCurrent, failedWhy } from '../batch-state.mjs';
+import { isHeld, stoppedHold, dateHeld, personStepPark, mergedCurrent, failedWhy } from '../batch-state.mjs';
 import { closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { outsideLanded } from './parks.mjs';
+import { blockersOf } from '../queue-states.mjs';
 import { mergedPrs } from '../queue-store.mjs';
 import { parkClass, WAITING_CLASSES } from '../failure-class.mjs';
 import { subjectOf } from '../decider.mjs';
 import { questionKey } from '../not-now.mjs';
 import { normaliseLine } from '../evidence.mjs';
-import { claimed, ownPark, landedHoldBlockers, clearsKeys, typedKey, landedRule, heldAgain } from '../reconcile-modes.mjs';
+import { claimed, ownPark, clearsKeys, typedKey } from '../reconcile-modes.mjs';
 import { releaseLanded, closeSuperseded, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, CLOSE_GRANT } from './settle.mjs';
 
 export { MASTER_ROW, RULES, ruleModes, anyRule, keysNamed } from '../reconcile-modes.mjs';
@@ -128,10 +129,13 @@ function* noteOnce(s, rule, id, key, line) {
   s.ledger.said[id] = s.passAt;
   yield { type: 'note', rule, id, key, line };
 }
+// Landed holds are released by the settle verb where its row is not off, else by the reconcile rule.
+const landedRule = (s) => ((s.modes[RELEASE_LANDED] ?? 'off') !== 'off' ? RELEASE_LANDED : 'reconcile-landed-hold');
 function* landedHold(t, s, truths) {
-  const by = landedHoldBlockers(t);
+  if (!isHeld(t) || stoppedHold(t) || dateHeld(t) || claimed(t)) return false;
+  const by = blockersOf(t);
   if (!by.length) return false;
-  const rule = landedRule(s.modes);
+  const rule = landedRule(s);
   const what = `${by.join(', ')} landed on ${s.base}`;
   const ask = { question: `${t.key} was held behind ${by.join(', ')}, and ${what}: release it?`, option: 'release it' };
   if (rule !== RELEASE_LANDED) {
@@ -150,8 +154,11 @@ function* landedHold(t, s, truths) {
   const pre = releaseLanded.preconditions(st);
   if (!pre.ok) { yield* noteOnce(s, rule, `${t.key}|unmet|${pre.why}`, t.key, `hold kept: ${pre.why}`); return false; }
   const ran = ranId(rule, t.key, [...by].sort().join(','));
-  if (heldAgain(t, by, s.ledger.ran)) {
-    yield* noteOnce(s, rule, `${ran}|again`, t.key, `hold kept: it was released behind ${by.join(', ')} at ${s.ledger.ran[ran].at} and held again since, so it is not released again`);
+  // Held again since the release, by a person, when the ticket was written after it: one unchanged since
+  // (`was`, its updated_at at the release) is a release whose queue write was lost, so it runs again.
+  const prior = s.ledger.ran[ran];
+  if (prior && (t.updated_at ?? null) !== (prior.was ?? null)) {
+    yield* noteOnce(s, rule, `${ran}|again`, t.key, `hold kept: it was released behind ${by.join(', ')} at ${prior.at} and held again since, so it is not released again`);
     return false;
   }
   st.outside = String(t.held_outside ?? '').split('|').filter((k) => k && by.includes(k));
@@ -289,7 +296,7 @@ export function* decideReconcile(s) {
     if (t.state === 'done' || t.state === 'running') continue;
     if (on(s, 'reconcile-done-merged') && (yield* doneMerged(t, view))) continue;
     if (on(s, 'reconcile-person-step') && (yield* personStepTicket(t, view))) continue;
-    if (on(s, landedRule(s.modes)) &&(yield* landedHold(t, view, truths))) continue;
+    if (on(s, landedRule(s)) && (yield* landedHold(t, view, truths))) continue;
     if (on(s, 'reconcile-typed-clears')) yield* typedClears(t, view);
     if (on(s, 'reconcile-retry') && t.state === 'failed') yield* retry(t, view, ledger);
   }

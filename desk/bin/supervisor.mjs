@@ -142,7 +142,7 @@ import { raised, duePushes, markPushed } from './question-arms.mjs';
 import { due as findingsDue } from './findings-log.mjs';
 import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine, takeGaps, gapTextWanted, withGapText,
   JUDGEMENT_ROW, judgementMode, judgementSort, logDecider, repeatRows, sessionRow } from './decider.mjs';
-import { ruleModes, settleModes } from './reconcile-modes.mjs';
+import { ruleModes } from './reconcile-modes.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_INTERVAL = DEFAULT_PASS_INTERVAL_S;
@@ -1493,9 +1493,7 @@ function decide(state, s, v, q, now = new Date()) {
   const row = (id) => { try { return E.configValue(id); } catch { return null; } };
   const mode = judgementMode(row(JUDGEMENT_ROW));
   const pattern = row('ticket-pattern');
-  let ran = {};
-  try { ran = JSON.parse(readFileSync(join(state, 'reconcile.json'), 'utf8'))?.ran ?? {}; } catch { /* none kept yet */ }
-  const sorted = judgementSort(forSession, mode, { tickets: q.tickets ?? {}, modes: { ...ruleModes(row), ...settleModes(row) }, pattern: pattern && !E.isNone(pattern) && !/^todo\b/i.test(String(pattern).trim()) ? pattern : null, ran });
+  const sorted = judgementSort(forSession, mode, { tickets: q.tickets ?? {}, modes: ruleModes(row), pattern: pattern && !E.isNone(pattern) && !/^todo\b/i.test(String(pattern).trim()) ? pattern : null });
   const ask = sorted.ask;
   // A PR's review gaps the person's call, each recommended outside the ask categories, are taken for the
   // person under autopilot-judgement yes and logged (decider.mjs takeGaps): off the digest, unless taking
