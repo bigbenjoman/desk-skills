@@ -801,11 +801,13 @@ import {
   CLOSE_GRANT,
   CLOSE_SUPERSEDED,
   LINK_GRANT,
+  SWEEP_REDO,
   issueOf,
   linkArgs,
   settleModes,
   unlinkArgs,
 } from './pass/settle.mjs';
+import { rebuildSweep } from './sweep-redo.mjs';
 import {
   FRESH_LOG_MS,
   FROM_ZERO,
@@ -8640,6 +8642,7 @@ const cleanNow = new Set();
       judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',
       prReply: E.permission('pr-reply'),
       outage: outageHeld, outageRerun,
+      sweepRedo: RECONCILE_MODES[SWEEP_REDO], at: PASS_AT,
     }),
     decide: decideFixTries,
     report,
@@ -8673,6 +8676,9 @@ const cleanNow = new Set();
       'external-seen': (a) => { externalSeen.push(a); },
       'external-wait': (a) => { externalWaits.push(a); },
       judge: judgeDispute,
+      'pr-body': (a) => { try { return JSON.parse(readOrThrow(`gh pr view ${a.pr}`, 'gh', ['pr', 'view', String(a.pr), '--repo', GH_REPO, '--json', 'body'])).body ?? null; } catch { return null; } },
+      'sweep-redo': (a) => rebuildSweep({ path: a.worktree, base: DEFAULT_BRANCH, branch: a.branch, head: a.head, command: a.command, check: a.check,
+        scope: triageRec(a.key)?.files_in_scope ?? [] }),
     },
   });
   // The tries held for a full disk or /tmp, by the undraft step and this one, in one line.

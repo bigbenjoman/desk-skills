@@ -862,6 +862,7 @@ export const ROWS = Object.freeze([
   v('settle-release-landed', '3b', 'Settle: release landed holds', 'off-shadow-on', 'shadow', dflt('off')),
   v('settle-close-superseded', '3b', 'Settle: close superseded PRs', 'off-shadow-on', 'shadow', dflt('off')),
   v('settle-link-mirror', '3b', 'Settle: mirror Blocked by lines', 'off-shadow-on', 'shadow', dflt('off')),
+  v('settle-sweep-redo', '3b', 'Settle: rebuild conflicting sweeps', 'off-shadow-on', 'shadow', dflt('off')),
   v('promotion-owner', '3b', 'Promotion owner', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('promotion-lag-cap', '3b', 'Promotion lag cap (hours)', 'number', '24', dflt('24')),
   v('ask-gate', '3b', 'Ask gate', 'off-shadow-on', 'shadow', dflt('shadow')),
