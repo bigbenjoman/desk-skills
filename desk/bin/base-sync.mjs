@@ -23,8 +23,11 @@ import { execGit } from './remote-git.mjs';
 import { hookEnvFailure, refusalLine } from './push-retry.mjs';
 import { globToRegExp } from './gate.mjs';
 
-const git = (cwd, args) => {
-  try { return { ok: true, out: execGit('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() }; }
+// git in `cwd`, held to the shared remote bound (remote-git.mjs). `hookless` runs no hook whatever the
+// checkout's config says, and `env` replaces the pass's environment for the call.
+export const git = (cwd, args, { hookless = false, env } = {}) => {
+  const a = ['-C', cwd, ...(hookless ? ['-c', 'core.hooksPath=/dev/null'] : []), ...args];
+  try { return { ok: true, out: execGit('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...(env ? { env } : {}) }).trim() }; }
   catch (e) { return { ok: false, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message }; }
 };
 const firstLine = (s) => String(s).split('\n').map((l) => l.trim()).find(Boolean) ?? '';
@@ -96,7 +99,7 @@ function baseWorktree({ main, worktrees, base }) {
 
 // A plain `[rejected]` is git refusing a non-fast-forward; a hook or branch protection says
 // `[remote rejected]`, which a retry cannot fix.
-const nonFastForward = (out) => /non-fast-forward|fetch first|\[rejected\]/i.test(out);
+export const nonFastForward = (out) => /non-fast-forward|fetch first|\[rejected\]/i.test(out);
 
 // Merges origin/<branch> into <base> in the base worktree and pushes. `push` is false when the
 // permission row does not allow it, and `dry` only probes: neither changes anything.
@@ -107,16 +110,17 @@ const nonFastForward = (out) => /non-fast-forward|fetch first|\[rejected\]/i.tes
 // Bring the base worktree to origin's base, with origin's <branch> fetched beside it: a reason it could
 // not, or null. Anything of its own the worktree holds is not this script's to push. `fetched`: the
 // caller has just fetched both.
-const fetchBoth = (path, base, branch) => git(path, ['fetch', '-q', 'origin', `refs/heads/${base}:refs/remotes/origin/${base}`, `refs/heads/${branch}:refs/remotes/origin/${branch}`]);
-const fetchFailed = (base, branch, f) => `could not fetch ${base} and ${branch} from origin: ${firstLine(f.out)}`;
-function catchUp(path, base, branch, { fetched = false } = {}) {
-  const f = fetched ? { ok: true } : fetchBoth(path, base, branch);
+// With no <branch>, only the base is fetched; `opts` are git's (hookless, env).
+const fetchBoth = (path, base, branch, opts) => git(path, ['fetch', '-q', 'origin', `refs/heads/${base}:refs/remotes/origin/${base}`, ...(branch ? [`refs/heads/${branch}:refs/remotes/origin/${branch}`] : [])], opts);
+const fetchFailed = (base, branch, f) => `could not fetch ${branch ? `${base} and ${branch}` : base} from origin: ${firstLine(f.out)}`;
+export function catchUp(path, base, branch, { fetched = false, ...opts } = {}) {
+  const f = fetched ? { ok: true } : fetchBoth(path, base, branch, opts);
   if (!f.ok) return fetchFailed(base, branch, f);
-  const dirty = git(path, ['status', '--porcelain']);
+  const dirty = git(path, ['status', '--porcelain'], opts);
   if (!dirty.ok || dirty.out) return `the base worktree ${path} has uncommitted changes: commit or discard them there`;
-  const ahead = git(path, ['rev-list', '--count', `origin/${base}..HEAD`]);
+  const ahead = git(path, ['rev-list', '--count', `origin/${base}..HEAD`], opts);
   if (ahead.out !== '0') return `the base worktree ${path} holds ${ahead.out} commit(s) origin's ${base} does not: push or drop them there`;
-  const ff = git(path, ['merge', '-q', '--ff-only', `origin/${base}`]);
+  const ff = git(path, ['merge', '-q', '--ff-only', `origin/${base}`], opts);
   return ff.ok ? null : `could not fast-forward ${path} to origin/${base}: ${firstLine(ff.out)}`;
 }
 
@@ -143,7 +147,7 @@ function goneFromOrigin(path, base, branch) {
 
 const CHECK_TIMEOUT_MS = 300_000;
 // The end of a check's output, short enough to quote in a report line or keep on the queue.
-const checkQuote = (out) => String(out ?? '').split('\n').map((l) => l.trim()).filter(Boolean).slice(-10).join('\n').slice(-800);
+export const checkQuote = (out) => String(out ?? '').split('\n').map((l) => l.trim()).filter(Boolean).slice(-10).join('\n').slice(-800);
 
 // §4 Merged-tree check as a function of a worktree: null while it passes, else { command, output }.
 // null with the row unset or `none`.
