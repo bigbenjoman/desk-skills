@@ -91,15 +91,18 @@ gated(){ grep -c "^run list .*--commit $1" "$T/gh.log"; }
 SHA301=e301111111111111111111111111111111111111; SHA302=e302222222222222222222222222222222222222
 SHA303=e303333333333333333333333333333333333333; SHA304=e304444444444444444444444444444444444444
 SHA305=e305555555555555555555555555555555555555; MOVED=f302222222222222222222222222222222222222
+# The fields of the merge's one confirming read (gh-confirm.mjs, merge-log.mjs ghMerged with `more`).
+CONFIRM_FIELDS=state,headRefOid,mergedBy,isDraft,reviewDecision,statusCheckRollup
 
 # ---- AC7, AC2, AC4: a green PR is listed, gated and reviewed from the mirror, and merged after one live read ----
 tl_prs ac7 "301|$SHA301|SUCCESS"
 RV_CONFIG="$T/config-prod-no.md"; rvloop; rvloop
 check "DS-1248 AC7: the driver sends no open-PR list" '! grep -q "^pr list" "$T/gh.log"'
 check "DS-1248 AC7: and no review threads query" '! grep -q "^api graphql" "$T/gh.log"'
-check "DS-1248 AC2: the gate reads the PR from the mirror, sending no PR view" '! grep -q "^pr view 301 .*statusCheckRollup" "$T/gh.log" && [ "$(gated "$SHA301")" -ge 1 ]'
+check "DS-1248 AC2: the gate reads the PR from the mirror, sending no PR view but the merge's confirming read" \
+  '[ "$(grep "^pr view 301 " "$T/gh.log" | grep -vc -- "--json $CONFIRM_FIELDS$")" = 0 ] && [ "$(gated "$SHA301")" -ge 1 ]'
 check "DS-1248 AC4: the merge follows one live read of the PR, pinned to the head it gave" \
-  '[ "$(grep -c "^pr view 301 --repo acme/widgets --json state,headRefOid,mergedBy$" "$T/gh.log")" = 1 ] && grep -qx "301 main $SHA301" "$T/merges.log" && echo "$out" | grep -q "#301 MERGED"'
+  '[ "$(grep -c "^pr view 301 --repo acme/widgets --json $CONFIRM_FIELDS$" "$T/gh.log")" = 1 ] && grep -qx "301 main $SHA301" "$T/merges.log" && echo "$out" | grep -q "#301 MERGED"'
 
 # ---- AC4: a head that moved on GitHub since the mirror's copy is not merged on the copy's verdict -------------
 tl_prs ac4 "302|$SHA302|SUCCESS"
@@ -128,7 +131,7 @@ reads off
 tl_prs ac9 "303|$SHA303|SUCCESS"
 rvloop; rvloop
 check "DS-1248 AC9: reads off: the list, the PR and its threads are read live and unmarked, and it merges" \
-  'grep -q "^live pr list " "$T/gh-env.log" && grep -q "^live pr view 303 .*statusCheckRollup" "$T/gh-env.log" && grep -q "^live api graphql" "$T/gh-env.log" && ! grep -q "^degraded" "$T/gh-env.log" && grep -qx "303 main $SHA303" "$T/merges.log"'
+  'grep -q "^live pr list " "$T/gh-env.log" && grep "^live pr view 303 " "$T/gh-env.log" | grep -v -- "--json $CONFIRM_FIELDS$" | grep -q statusCheckRollup && grep -q "^live api graphql" "$T/gh-env.log" && ! grep -q "^degraded" "$T/gh-env.log" && grep -qx "303 main $SHA303" "$T/merges.log"'
 reads on
 
 # ---- AC1, AC2: an unchanged fingerprint reuses the verdict with no read for the PR; a changed one gates afresh --

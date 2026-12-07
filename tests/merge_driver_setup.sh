@@ -117,14 +117,16 @@ if (a[0] === 'pr' && a[1] === 'list') {
 } else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'mergedAt,mergeCommit') {
   // The epic PR's merge time and commit: a PR's "mergedAt" and "mergeCommit", null where unset.
   out({ mergedAt: prs[a[2]]?.mergedAt ?? null, mergeCommit: prs[a[2]]?.mergeCommit ? { oid: prs[a[2]].mergeCommit } : null });
-} else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'state,headRefOid,mergedBy') {
+} else if (a[0] === 'pr' && a[1] === 'view' && String(at('--json') ?? '').startsWith('state,headRefOid,mergedBy')) {
   // merge-log.mjs's read (ghMerged): a PR's "premergedBy" (someone merged it since the gate, "" naming
   // nobody) reads MERGED at its "premergedHead" (else its sha); otherwise its own state. The merger is
-  // "premergedBy" or "mergedBy", null (or "") for none, tester where unset.
+  // "premergedBy" or "mergedBy", null (or "") for none, tester where unset. The merge's confirming read
+  // (gh-confirm.mjs) asks for its draft state, review decision and checks too.
   const p = prs[a[2]] ?? {};
   const m = p.premergedBy ?? p.mergedBy;
-  out({ state: 'premergedBy' in p ? 'MERGED' : String(p.state ?? '').toUpperCase(), headRefOid: p.premergedHead ?? p.sha ?? null,
-    mergedBy: m === null ? null : { login: m ?? 'tester' } });
+  const o = { state: 'premergedBy' in p ? 'MERGED' : String(p.state ?? '').toUpperCase(), headRefOid: p.premergedHead ?? p.sha ?? null,
+    mergedBy: m === null ? null : { login: m ?? 'tester' }, isDraft: !!p.draft, reviewDecision: (p.feedback ?? '').split(' ')[0], statusCheckRollup: rollup(p) };
+  out(Object.fromEntries(at('--json').split(',').map((k) => [k, o[k]])));
 } else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'state,closingIssuesReferences') {
   // issue-close.mjs's read: a PR's state, and the issues its "closes" names (its body's closing keywords).
   out({ state: String(prs[a[2]]?.state ?? '').toUpperCase(), closingIssuesReferences: (prs[a[2]]?.closes ?? []).map((number) => ({ number })) });

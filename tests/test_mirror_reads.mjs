@@ -134,7 +134,7 @@ function mirror(name, prs, { beat = 10000, on = true, synced = 30000, daemon = t
 
 // ---- the call log: a confirming read and a degraded read are marked ------------------------------------------
 {
-  const args = ['pr', 'view', '1', '--repo', 'acme/widgets', '--json', 'state,headRefOid,mergedBy'];
+  const args = ['pr', 'view', '1', '--repo', 'acme/widgets', '--json', 'state,headRefOid,mergedBy,isDraft,reviewDecision,statusCheckRollup'];
   const rec = (env) => record({ args, exit: 0, env, caller: 't' });
   t('AC10 a read under DESK_GH_CONFIRM=1 is logged as a confirming read', [rec({ DESK_GH_CONFIRM: '1' }).confirm, rec({}).confirm], [true, undefined]);
   t('AC8 a read under DESK_GH_MIRROR=degraded is logged as mirror-degraded', [rec({ DESK_GH_MIRROR: 'degraded' }).mirror, rec({}).mirror], ['degraded', undefined]);
@@ -148,7 +148,16 @@ function mirror(name, prs, { beat = 10000, on = true, synced = 30000, daemon = t
   t('AC4 a live read that fails is unread', GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, read: read(null) }).code, 4);
   const path = join(T, 'merges.jsonl');
   const done = GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, read: read({ merged: true, head: sha, login: 'octo' }), path });
-  t('AC4 already merged on GitHub: recorded as someone else\'s merge, not merged again', [done.code, done.line, JSON.parse(readFileSync(path, 'utf8')).by], [1, 'merged\talready merged on GitHub by github octo', 'github octo']);
+  t('AC4 already merged on GitHub: recorded as someone else\'s merge, not merged again', [done.code, done.line, JSON.parse(readFileSync(path, 'utf8')).by], [5, 'merged\talready merged on GitHub by github octo', 'github octo']);
+  // The loop's state of the PR (merge-driver.sh pr_state): its review decision and checks, each a JSON array.
+  const state = { sha, review: 'APPROVED', checks: [JSON.stringify(['CheckRun', 'lint', 'ci', 'COMPLETED', 'FAILURE']), JSON.stringify(['CheckRun', 'test', 'ci', 'COMPLETED', 'SUCCESS'])] };
+  const live = (over) => read({ merged: false, head: sha, state: 'OPEN', draft: false, review: 'APPROVED', rollup: [{ name: 'lint', conclusion: 'FAILURE' }, { name: 'test', conclusion: 'SUCCESS' }], ...over });
+  const at = (over) => GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, state, read: live(over) });
+  t('AC4 at the gate\'s head, nothing moved since the loop\'s state (a check failing then too): merged', at({}), { code: 0, line: `ok\t${sha}` });
+  t('AC4 at the gate\'s head but a draft, closed, its review decision changed or a check newly failed: not merged',
+    [at({ draft: true }), at({ state: 'CLOSED' }), at({ review: 'CHANGES_REQUESTED' }), at({ rollup: [{ name: 'test', conclusion: 'FAILURE' }] }), at({ rollup: [{ context: 'deploy', state: 'ERROR' }] })].map((r) => r.line),
+    ['changed\tit is a draft', 'changed\tit is closed', 'changed\tits review decision is CHANGES_REQUESTED, not APPROVED', 'changed\ttest failed', 'changed\tdeploy failed']);
+  t('AC4 with no loop state, only a draft or closed PR is held back', [GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, read: live({ review: 'CHANGES_REQUESTED' }) }).code, GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, read: live({ draft: true }) }).code], [0, 3]);
 }
 
 // ---- AC6 and AC2: the real gate.mjs pr decides the same from the mirror's copy as from live reads -------------
