@@ -39,6 +39,7 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { repoMap } from './scope_sections.mjs';
 import { quantile } from '../desk/bin/quantile.mjs';
+import { CONTEXT as GATE_CONTEXT } from '../desk/bin/local-gate.mjs';
 
 // The number of CI runners the suites are spread over; tests/test_plan_shards.mjs holds it to 6 to 8.
 export const SHARDS = 6;
@@ -151,16 +152,17 @@ export function durationsFromLog(text, fileOf) {
   return { seconds, unmatched: [...unmatched] };
 }
 
-// ---- the local gate (DS-1365) ------------------------------------------------------------------
+// ---- the local gate ----------------------------------------------------------------------------
 // desk/bin/local-gate.mjs posts a `desk/local-gate` success status on a pushed commit, described
-// `tree=<tree> suites=<a,b>`, naming the suites a worker passed in full on that tree. A pull request's
+// `tree=<tree> suites=<a,b>`, naming the suites a worker passed in full on that tree. Its names are
+// §4 Local gate attestation's, which take only lowercase letters, digits and `-`, so a suite here is
+// named by its file with `_` and `.` as `-` (test_ci.mjs is test-ci-mjs). A pull request's
 // plan leaves those suites out, only where the newest such status on its head is a success, was posted
 // by desk's GitHub App (its bot user: type Bot, id DESK_APP_BOT_ID, and the App that bot belongs to has
 // id DESK_APP_ID; both repo variables), and names the tree CI checked out. Any token with status write
 // can post one, so nothing else counts. Suites whose result depends on the machine's tools never
 // count: the lint suite (shellcheck) and the browser suites (Playwright), the ones the shard job
 // requires those tools for.
-export const GATE_CONTEXT = 'desk/local-gate';
 export const NEVER_LOCAL = ['test_lint.sh', 'test_stitch.mjs', 'test_design.mjs'];
 
 // statuses: the head commit's statuses as GitHub lists them; appIdOf(slug): the id of the App with that
@@ -182,9 +184,12 @@ export function localGate({ statuses, tree, botId, appId, appIdOf }) {
 }
 
 // The chosen suites less those passed locally, never a NEVER_LOCAL one. -> { run, local }
+const gateName = (s) => String(s).replace(/[_.]/g, '-');
 export function dropLocal(names, gate) {
-  const passed = new Set(gate.suites.filter((s) => !NEVER_LOCAL.includes(s)));
-  return { run: names.filter((s) => !passed.has(s)), local: names.filter((s) => passed.has(s)) };
+  const never = new Set(NEVER_LOCAL.map(gateName));
+  const passed = new Set(gate.suites.map(gateName).filter((s) => !never.has(s)));
+  const local = (s) => passed.has(gateName(s));
+  return { run: names.filter((s) => !local(s)), local: names.filter(local) };
 }
 
 // Reads what localGate needs through gh and git; any failure reads as no status. -> { suites, why }
