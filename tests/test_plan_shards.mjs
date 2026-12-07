@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { plan, matrix, describe, durationsFromLog, readDurations, chooseDurations, mergeDurations, fetchDurations, SHARDS, ARTIFACT } from './plan_shards.mjs';
 import { repoMap } from './scope_sections.mjs';
 import { scratch } from './scratch.mjs';
+import { parseWorkflow, jobSteps, mapping, unquote } from '../desk/bin/workflow-yaml.mjs';
 let fails = 0;
 const t = (name, got, want) => { const g = JSON.stringify(got); const w = JSON.stringify(want); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
 const R = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -90,6 +91,23 @@ t('the recorded durations name only suites that exist', Object.keys(rec).filter(
 const real = plan(suites, rec, SHARDS);
 t('AC1 every suite, once, in 6 to 8 shards', [SHARDS >= 6 && SHARDS <= 8, real.shards.length, every(real).length, new Set(every(real)).size], [true, SHARDS, suites.length, suites.length]);
 t('AC2 the repo plan is within the bound', slowest(real) <= bound(real), true);
+
+// ---- DS-1412: the macOS lane's plan, its shard timeout and its compare_pass replay -------------------
+const W = (f) => readFileSync(join(R, '.github/workflows', f), 'utf8');
+const mac = parseWorkflow(W('nightly-macos.yml')).jobs;
+const stepText = (s) => [s.run?.value ?? '', ...(s.run?.block ?? []).map((l) => l.text)].join('\n').replace(/^\s*#.*$/gm, '');
+const macJob = (id) => mac.find((j) => j.id === id);
+const planCall = jobSteps(macJob('plan')).map(stepText).join('\n').match(/plan_shards\.mjs([^\n]*)--github-output/)?.[1] ?? '';
+const flag = (k) => Number(planCall.match(new RegExp(`--${k} (\\d+)`))?.[1] ?? 1);
+const runStep = jobSteps(macJob('shard')).find((s) => /tests\/ci_shard\.sh/.test(stepText(s)));
+const atOnce = Number(stepText(runStep ?? {}).match(/tests\/ci_shard\.sh (\d+)/)?.[1]);
+const macTimeout = Number(macJob('shard').keys['timeout-minutes']?.value);
+const macPlan = plan(suites, rec, flag('shards'), flag('jobs'));
+t('DS-1412 AC4 the macOS plan has as many lanes per shard as ci_shard.sh runs suites at once', [flag('jobs'), flag('jobs') === atOnce], [atOnce, true]);
+t(`DS-1412 AC4 its slowest planned shard (${(slowest(macPlan) / 60).toFixed(1)} min) fits the shard job's timeout-minutes (${macTimeout})`, slowest(macPlan) <= macTimeout * 60, true);
+t('DS-1412 AC3 the macOS lane plans from the committed durations and runs only the smoke compare_pass replay they record',
+  [/--durations/.test(planCall), unquote(mapping(runStep?.env?.block ?? []).PASS_CMP_FULL?.value ?? '')], [false, '0']);
+t('DS-1412 AC5 no Linux workflow opts out of the full compare_pass replay', ['tests.yml', 'base-tests.yml'].filter((f) => /PASS_CMP_FULL/.test(W(f))), []);
 const cli = (...a) => spawnSync(process.execPath, [join(R, 'tests/plan_shards.mjs'), ...a], { encoding: 'utf8' });
 const T = scratch('desk-shards-');
 try {
