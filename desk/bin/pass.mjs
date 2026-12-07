@@ -3268,7 +3268,7 @@ const RECONCILE_VERBS = {
   release: (a) => {
     const { set, front } = releaseSteps(a.key, ['held_outside=null', 'outside_read=null']);
     if (!set.ok) return set.out;
-    if (!front.ok) report.failed.push(`${a.key}: released, but not moved to the front (${lastLine(front.out)})`);
+    if (!front.ok) report.failed.push(`${a.key}: released, but not moved to the front (${lastLine(front.out)}) — Recommended: move it to the front (${E.releaseCommand(a.key).split(', then ')[1]}); it is released, so it runs in turn meanwhile`);
     return null;
   },
   closeout: (a) => {
