@@ -49,7 +49,7 @@ ACCEPT=""
 DECLINE=""
 # Each prompt's id, for --accept and --decline. skill-<name> is the question about a skill folder of
 # your own in the way of skill <name>.
-PROMPT_IDS="codex-call retire-skills desk-jira hook-script hook-attribution hook-update-notice hook-handoff compaction deny-rules plugins playwright-mcp playwright-plugin-off skill-listing statusline"
+PROMPT_IDS="codex-call retire-skills desk-jira hook-script hook-attribution hook-update-notice hook-handoff compaction gh-shim-env deny-rules plugins playwright-mcp playwright-plugin-off skill-listing statusline"
 CHECK_ONLY=0
 ANY_BRANCH=0
 ROLLBACK=0
@@ -1158,6 +1158,78 @@ case "$rc" in
     fi
     ;;
 esac
+
+# The gh call log's wrapper in your own Claude sessions: each Claude login profile's settings.json
+# (~/.claude and every ~/.claude-logins/login-*) gets CLAUDE_ENV_FILE, the file Claude Code sources
+# before each Bash command, set to desk's gh-shim/env.sh, and DESK_GH_SHIM, the folder that file puts
+# first on PATH, so `gh` in a session runs desk's wrapper ahead of Homebrew's gh, as a worker's does
+# (spawn-worker.sh). ~/.claude/desk/bin is a link through `current`, so the path outlives a release.
+GH_SHIM_DIR="$DESKDIR/bin/gh-shim"
+# gh_shim_env check|apply <settings.json> <shim folder>: exit 0 when its env already sets
+# CLAUDE_ENV_FILE to <shim folder>/env.sh and DESK_GH_SHIM to <shim folder>; 3 when CLAUDE_ENV_FILE
+# names another file, which is yours and kept (apply changes nothing); 1 when not (apply sets both);
+# 2 when the file is unreadable.
+gh_shim_env() {
+  python3 - "$@" <<'PY'
+import json, os, sys
+mode, path, shim = sys.argv[1:4]
+want = {"CLAUDE_ENV_FILE": os.path.join(shim, "env.sh"), "DESK_GH_SHIM": shim}
+data = {}
+if os.path.exists(path):
+    try:
+        with open(path) as f:
+            raw = f.read()
+        data = json.loads(raw) if raw.strip() else {}
+    except Exception:
+        sys.exit(2)
+if not isinstance(data, dict) or not isinstance(data.get("env", {}), dict):
+    sys.exit(2)
+env = data.get("env", {})
+if all(env.get(k) == v for k, v in want.items()):
+    sys.exit(0)
+if env.get("CLAUDE_ENV_FILE") not in (None, want["CLAUDE_ENV_FILE"]):
+    sys.exit(3)
+if mode == "check":
+    sys.exit(1)
+data.setdefault("env", {}).update(want)
+exec(os.environ["DESK_WRITE_JSON_PY"])
+write_json(path, data)
+PY
+}
+GH_SHIM_TODO=""
+for gh_profile in "$CLAUDE_DIR" "$HOME"/.claude-logins/login-*; do
+  [ -d "$gh_profile" ] || continue
+  gh_settings="$gh_profile/settings.json"
+  rc=0; gh_shim_env check "$gh_settings" "$GH_SHIM_DIR" || rc=$?
+  case "$rc" in
+    0) ok "gh runs desk's wrapper in the sessions of $gh_profile" ;;
+    2) warn "$gh_settings is not valid JSON; fix it, then re-run so gh runs desk's wrapper there" ;;
+    3) warn "$gh_settings sets CLAUDE_ENV_FILE to a file of yours, kept: source $GH_SHIM_DIR/env.sh from it, with DESK_GH_SHIM=$GH_SHIM_DIR, so gh runs desk's wrapper there" ;;
+    *) GH_SHIM_TODO="$GH_SHIM_TODO$gh_settings
+" ;;
+  esac
+done
+if [ -n "$GH_SHIM_TODO" ]; then
+  note "Sets CLAUDE_ENV_FILE=$GH_SHIM_DIR/env.sh and DESK_GH_SHIM=$GH_SHIM_DIR in the env of each"
+  note "Claude login's settings.json below, so gh in your sessions goes through desk's wrapper, which"
+  note "logs the call (desk-gh calls) and records which counter refused a rate-limited one. It applies"
+  note "to sessions started afterwards."
+  while IFS= read -r gh_settings; do [ -z "$gh_settings" ] || note "  $gh_settings"; done <<EOF
+$GH_SHIM_TODO
+EOF
+  if PROMPT_ID=gh-shim-env confirm "Put desk's gh wrapper first on PATH in these Claude logins (each settings.json backed up first)?"; then
+    while IFS= read -r gh_settings; do
+      [ -n "$gh_settings" ] || continue
+      if [ "$gh_settings" = "$SETTINGS" ]; then backup_settings
+      elif [ -f "$gh_settings" ]; then cp -p "$gh_settings" "$gh_settings.bak-desk-$TS"; note "backup: $gh_settings.bak-desk-$TS"; fi
+      if gh_shim_env apply "$gh_settings" "$GH_SHIM_DIR"; then ok "set in $gh_settings"; else warn "could not write $gh_settings"; fi
+    done <<EOF
+$GH_SHIM_TODO
+EOF
+  else
+    note "not set: gh in your sessions runs Homebrew's gh, unlogged. To set it later, re-run ./install.sh"
+  fi
+fi
 
 # Autopilot worker Stop hook: blocks a worker ending its turn with a background task running. Never
 # registered in settings.json: worker-settings.mjs adds it to each worker's own settings.
