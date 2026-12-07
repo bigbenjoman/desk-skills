@@ -796,7 +796,9 @@ import {
 import {
   CLOSE_GRANT,
   CLOSE_SUPERSEDED,
+  DROP_WORKTREE,
   settleModes,
+  worktreeRead,
 } from './pass/settle.mjs';
 import {
   FRESH_LOG_MS,
@@ -3288,6 +3290,36 @@ const RECONCILE_VERBS = {
   // The item is the ticket's standing line (reconcileFailed): raising it only records it.
   raise: () => null,
   close: (a) => { const r = shOut('gh', ['pr', 'close', String(a.pr), '--repo', GH_REPO, '--comment', a.comment]); return r.ok ? null : r.out; },
+  // A ticket in this batch goes through the queue, which checks it again under its lock. One in no batch
+  // is removed without --force, so git refuses it should a file have appeared since it was read.
+  'drop-worktree': (a) => {
+    if (a.queued) { const r = qTry(['drop-worktree', a.key]); return r.ok ? null : r.out; }
+    const rm = shOut('git', ['-C', MAIN, 'worktree', 'remove', a.wt]);
+    if (!rm.ok) return rm.out;
+    if (a.branch) { const b = shOut('git', ['-C', MAIN, 'branch', '-D', a.branch]); if (!b.ok) report.failed.push(`${a.key}: its worktree ${a.wt} was removed, but not its branch ${a.branch} (${lastLine(b.out)})`); }
+    return null;
+  },
+};
+// What settle-drop-worktree reads of worktree `wt` (settle.mjs worktreeRead). Remote branches are
+// fetched, pruned, once a pass, before the first worktree's commits are read.
+let worktreeFetch = null;
+const readWorktree = (wt) => worktreeRead({
+  users: () => dirUsers(wt, [process.pid, process.ppid])?.map((u) => usersText([u])) ?? null,
+  git: (args) => { const r = shOut('git', ['-C', wt, ...args]); return r.ok ? r.out : null; },
+  fetched: () => (worktreeFetch ??= shOut('git', ['-C', MAIN, 'fetch', '-q', '--prune', 'origin']).ok),
+});
+// The folders in §2 Worktrees directory as settle-drop-worktree reads them, and the keys other batches of
+// this repo hold. Only read while that verb is not off.
+const worktreeSnapshot = () => {
+  if (RECONCILE_MODES[DROP_WORKTREE] === 'off' || !WORKTREES || !existsSync(WORKTREES)) return { worktreeDirs: [] };
+  let slug = null;
+  try { slug = E.repoSlug(); } catch { /* outside a repo there are no other batches */ }
+  const others = slug == null ? [] : listBatches(slug).filter((b) => resolve(b.queue) !== resolve(QUEUE_FILE) && existsSync(b.queue));
+  const { tickets, unread } = repoOwners(others, readQueue);
+  const tracker = (name) => { try { const x = E.ticketKind(name); return onJira && x.ok && x.kind === 'tracker'; } catch { return false; } };
+  const worktreeDirs = readdirSync(WORKTREES, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+    .map((e) => ({ name: e.name, path: join(WORKTREES, e.name).replace(/\/+$/, ''), tracker: tracker(e.name) }));
+  return { worktreeDirs, root: MAIN, owned: new Set(tickets.map((t) => t.key)), ownersUnread: unread.length > 0 };
 };
 if (anyRule(RECONCILE_MODES)) {
   const file = join(STATE, 'reconcile.json');
@@ -3306,7 +3338,7 @@ if (anyRule(RECONCILE_MODES)) {
       }
       return { tickets, triage: Object.fromEntries(Object.keys(tickets).map((k) => [k, triageRec(k)])), modes: RECONCILE_MODES, ledger, passAt: PASS_AT,
         base: DEFAULT_BRANCH, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(),
-        prs, handle: conflictHandle, repo: GH_REPO, closeGrant: E.permission(CLOSE_GRANT),
+        prs, handle: conflictHandle, repo: GH_REPO, closeGrant: E.permission(CLOSE_GRANT), ...worktreeSnapshot(),
         trackerKeys: new Set(Object.keys(tickets).filter((k) => { const x = E.ticketKind(k); return onJira && x.ok && x.kind === 'tracker'; })) };
     },
     decide: decideReconcile,
@@ -3321,6 +3353,7 @@ if (anyRule(RECONCILE_MODES)) {
       },
       tracker: (a) => { if (!onJira) return null; try { return clearsRead.ticket(a.key); } catch { return null; } },
       'pr-state': (a) => { try { const v = clearsRead.pr(Number(a.pr)); return v?.state ? { state: String(v.state).toUpperCase(), mergedAt: v.mergedAt || null } : null; } catch { return null; } },
+      worktree: (a) => readWorktree(a.wt),
       wait: (a) => { sayWait(a.cause, a.line); },
       evidence: (a, s) => {
         const t = s.tickets[a.key];

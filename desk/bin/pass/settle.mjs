@@ -16,7 +16,8 @@ import { repoOfPr } from './pr-status.mjs';
 
 export const RELEASE_LANDED = 'settle-release-landed';
 export const CLOSE_SUPERSEDED = 'settle-close-superseded';
-export const SETTLE_ROWS = Object.freeze([RELEASE_LANDED, CLOSE_SUPERSEDED]);
+export const DROP_WORKTREE = 'settle-drop-worktree';
+export const SETTLE_ROWS = Object.freeze([RELEASE_LANDED, CLOSE_SUPERSEDED, DROP_WORKTREE]);
 // The §3 row a PR close is asked under.
 export const CLOSE_GRANT = 'pr-close-superseded';
 
@@ -33,7 +34,8 @@ export function settleModes(read) {
 export const ranId = (verb, target, head) => `${verb}|${target}|${head ?? ''}`;
 
 const ok = { ok: true, why: null };
-const no = (why) => ({ ok: false, why });
+// `hold`, where a verb gives one, says what kind of work kept it.
+const no = (why, hold = null) => ({ ok: false, why, ...(hold ? { hold } : {}) });
 
 // A held ticket whose every blocker has landed on its base is released.
 //   state: { key, blockers: [{ key, landed }], outside, base }, `landed` true, false or null where it was not
@@ -80,6 +82,56 @@ export const closeSuperseded = Object.freeze({
   }),
   undo: (s) => `gh pr reopen ${s.pr.number}${s.repo ? ` --repo ${s.repo}` : ''}`,
 });
+
+// The worktree of a finished ticket is removed, with its local branch, when it holds nothing a remote
+// lacks and no process works in it.
+//   state: { key, wt, root (the main checkout), finished ('done' in this batch, 'dropped' in none with
+//   Jira done, else null), fix (a fix try is still to run on it), users (the processes working in it, as
+//   text), dirty (uncommitted or untracked files), unpushed (`<sha> <subject>` of each commit no remote
+//   branch has), branch (null when detached), head }. users, dirty and unpushed are null where unread.
+//   A failed precondition's `hold` is `dirty` or `unpushed` where the worktree holds work.
+const listed = (ls) => `${ls.slice(0, 5).join('; ')}${ls.length > 5 ? `; and ${ls.length - 5} more` : ''}`;
+export const dropWorktree = Object.freeze({
+  id: DROP_WORKTREE,
+  preconditions(s) {
+    if (!s.finished) return no(`${s.key} is not done or dropped`);
+    if (s.fix) return no(`a fix try on ${s.key} is still to run`);
+    if (s.users == null) return no(`which processes work in ${s.wt} could not be read`);
+    if (s.users.length) return no(`it is the working folder of ${s.users.join(', ')}`);
+    if (s.dirty == null || s.unpushed == null || !s.head) return no(`git could not read ${s.wt}`);
+    if (s.dirty.length) return no(`it has uncommitted or untracked files: ${listed(s.dirty)}`, 'dirty');
+    if (s.unpushed.length) return no(`it has ${s.unpushed.length} commit(s) on no remote branch: ${listed(s.unpushed)}`, 'unpushed');
+    return ok;
+  },
+  act: (s) => ({ verb: 'drop-worktree', wt: s.wt, branch: s.branch, queued: s.finished === 'done' }),
+  // Its head is on a remote, so the worktree and branch come back from it.
+  undo: (s) => `git -C ${s.root} worktree add ${s.branch ? `-b ${s.branch}` : '--detach'} ${s.wt} ${s.head}`,
+  // What the person runs to settle a worktree kept for `hold`.
+  settle: (s, hold) => (hold === 'dirty'
+    ? `commit and push them, or discard them and remove it with \`git -C ${s.root} worktree remove --force ${s.wt}\``
+    : s.branch ? `push them with \`git -C ${s.wt} push origin ${s.branch}\`, or remove it and them with \`git -C ${s.root} worktree remove ${s.wt} && git -C ${s.root} branch -D ${s.branch}\``
+      : `put them on a branch and push it, or remove it and them with \`git -C ${s.root} worktree remove ${s.wt}\``),
+});
+
+// dropWorktree's reads of a worktree, made with the caller's `users` (-> the processes working in it, as
+// text, or null unread) and `git` (its arguments, run in the worktree -> stdout, or null where git
+// refused), and `fetched` (-> whether remote branches were fetched just now, so one deleted on origin is
+// not taken as still holding its commits). git is read only where no process works in it.
+// -> { users, dirty, unpushed, branch, head }, each null where unread.
+export function worktreeRead({ users, git, fetched }) {
+  const who = users();
+  const out = { users: who, dirty: null, unpushed: null, branch: null, head: null };
+  if (!who || who.length) return out;
+  const lines = (v) => (v == null ? null : String(v).split('\n').map((l) => l.trim()).filter(Boolean));
+  out.head = lines(git(['rev-parse', '--verify', '-q', 'HEAD']))?.[0] ?? null;
+  const branch = lines(git(['rev-parse', '--abbrev-ref', 'HEAD']))?.[0] ?? null;
+  out.branch = branch && branch !== 'HEAD' ? branch : null;
+  const tracked = lines(git(['diff', '--name-only', 'HEAD']));
+  const untracked = lines(git(['ls-files', '--others', '--exclude-standard']));
+  out.dirty = tracked && untracked ? [...new Set([...tracked, ...untracked])] : null;
+  out.unpushed = fetched() ? lines(git(['log', '--format=%h %s', 'HEAD', '--not', '--remotes'])) : null;
+  return out;
+}
 
 // The ticket of `tickets` whose PR `p` (in `repo`, §0 GitHub repo) is, by its head branch or a PR it
 // recorded, never by a title that names a key (another ticket's PR may); null where none is, or more than
