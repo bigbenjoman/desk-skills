@@ -8,7 +8,7 @@
 // the PR's head, as it was. Both commands run as every command desk starts does, with no key in their
 // environment (baseline.mjs runItem, with-lock.sh DESK_NO_KEYS).
 import { runItem } from './baseline.mjs';
-import { execGit } from './remote-git.mjs';
+import { execGit, PUSH_GIT_MS } from './remote-git.mjs';
 import { refusalLine } from './push-retry.mjs';
 import { outOfScope } from './scope-report.mjs';
 import { commandPrefix, parseCommandItem, runBin } from './desk-env.mjs';
@@ -38,23 +38,26 @@ export const runCommand = ({ bin = runBin(), prefix = commandPrefix(), timeout =
 // `scope` is the sweep's triage scope (files, or directories ending in `/`; test files are always in
 // it, as scope-report.mjs reads one); the files the PR already changes are in it too.
 // `run({ path, item, lock, timeout })` runs a command item (runCommand). `deadline` (epoch ms, or null)
-// is when the pass is stopped: no command runs past it, and `now()` reads the clock.
+// is when the pass is stopped: no command runs past `reserve` ms before it, which the push keeps (its
+// pre-push hook included), and `now()` reads the clock.
 //   -> { ok: true, pushed: <sha> | null, changed: [files the command changed] }   (null: nothing to push)
 //    | { ok: false, reason: 'command' | 'check', item, output }   the command or its check failed
 //    | { ok: false, reason: 'scope', files }                    the command changed files outside its scope
-//    | { ok: false, reason: 'later', why }                      too little of the pass is left to run it
+//    | { ok: false, reason: 'later', why, cut }                 too little of the pass is left to run it;
+//                                                               `cut` { reason: 'command' | 'check', item }
+//                                                               where a run was started and stopped, else null
 //    | { ok: false, reason: 'error' | 'push', why }             it could not be tried, or the push was refused
-export function rebuildSweep({ path, base, branch, head, command, check, scope = [], run = runCommand(), deadline = null, now = Date.now }) {
+export function rebuildSweep({ path, base, branch, head, command, check, scope = [], run = runCommand(), deadline = null, now = Date.now, reserve = PUSH_GIT_MS }) {
   const fail = (why) => ({ ok: false, reason: 'error', why });
   // The time a run may take: its own bound, cut to what is left of the pass (capped), or null where too
-  // little is left to start one.
+  // little is left to start one. Whole milliseconds: spawnSync refuses any other timeout.
   const slot = () => {
     if (deadline == null) return { timeout: SWEEP_TIMEOUT_MS, capped: false };
-    const left = deadline - now();
-    if (left < SWEEP_MIN_LEFT_MS) return null;
+    const left = Math.floor(deadline - reserve - now());
+    if (!(left >= SWEEP_MIN_LEFT_MS)) return null;
     return left < SWEEP_TIMEOUT_MS ? { timeout: left, capped: true } : { timeout: SWEEP_TIMEOUT_MS, capped: false };
   };
-  const later = (what) => ({ ok: false, reason: 'later', why: `too little of this pass is left to ${what}` });
+  const later = (what, cut = null) => ({ ok: false, reason: 'later', why: `too little of this pass is left to ${what}`, cut });
   if (!slot()) return later('rebuild it');
   const at = git(path, ['rev-parse', 'HEAD']);
   if (!at.ok) return fail(`its worktree ${path} could not be read: ${firstLine(at.out)}`);
@@ -99,16 +102,20 @@ export function rebuildSweep({ path, base, branch, head, command, check, scope =
   const merged = git(path, ['rev-parse', 'HEAD']);
   if (!merged.ok) { back(); return fail(`its worktree could not be read after the merge: ${firstLine(merged.out)}`); }
 
-  // A run stopped short of its own bound by the deadline waits for a later pass, rather than failing.
-  const runIn = (item, lock, what) => {
+  // A run stopped short of its own bound by the deadline waits for a later pass, rather than failing
+  // (pass/fix-tries.mjs sweepRedoTry fails it on a second cut at the same head). A runner that throws
+  // could not run it: the worktree still goes back.
+  const runIn = (reason, item, lock, what) => {
     const at = slot();
     if (!at) return { later: later(what) };
-    const r = run({ path, item, lock, timeout: at.timeout });
-    return r.stopped && at.capped ? { later: later(what) } : { r };
+    let r;
+    try { r = run({ path, item, lock, timeout: at.timeout }); }
+    catch (e) { return { error: fail(`\`${item}\` could not be run: ${firstLine(e?.message ?? e)}`) }; }
+    return r.stopped && at.capped ? { later: later(what, { reason, item }) } : { r };
   };
 
-  const c1 = runIn(command, 'nolock', 'run the sweep command');
-  if (c1.later) { back(); return c1.later; }
+  const c1 = runIn('command', command, 'nolock', 'run the sweep command');
+  if (c1.later || c1.error) { back(); return c1.later ?? c1.error; }
   const ran = c1.r;
   if (ran.code !== 0 || ran.stopped) { back(); return { ok: false, reason: 'command', item: command, output: ran.stopped ? 'it did not finish' : tail(ran.out) || `it exited ${ran.code}` }; }
   git(path, ['add', '-A']);
@@ -120,11 +127,11 @@ export function rebuildSweep({ path, base, branch, head, command, check, scope =
     if (!c.ok) { back(); return fail(`committing the sweep's result failed: ${firstLine(c.out)}`); }
   }
 
-  const c2 = runIn(check, 'test', 'run its check');
+  const c2 = runIn('check', check, 'test', 'run its check');
   // What the check wrote goes: only the commits are pushed, and the worktree is left clean.
   git(path, ['reset', '-q', '--hard', 'HEAD']);
   git(path, ['clean', '-fdq']);
-  if (c2.later) { back(); return c2.later; }
+  if (c2.later || c2.error) { back(); return c2.later ?? c2.error; }
   const checked = c2.r;
   if (checked.code !== 0 || checked.stopped) { back(); return { ok: false, reason: 'check', item: check, output: checked.stopped ? 'it did not finish' : tail(checked.out) || `it exited ${checked.code}` }; }
 

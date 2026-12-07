@@ -121,14 +121,25 @@ const clean = (f) => git(f.wt, 'status', '--porcelain') === '' && git(f.wt, 'rev
   const f = fixture();
   const { run, calls } = runner();
   const at = 1_000_000;
-  const none = rebuildSweep({ path: f.wt, base: 'main', branch: BRANCH, head: f.head, command: SORT, check: 'true', run, deadline: at + 60_000, now: () => at });
-  t('with under two minutes of the pass left nothing is started', j([none.ok, none.reason, calls.length, originHead(f) === f.head, clean(f)]), j([false, 'later', 0, true, true]));
+  const none = rebuildSweep({ path: f.wt, base: 'main', branch: BRANCH, head: f.head, command: SORT, check: 'true', run, deadline: at + 60_000, now: () => at, reserve: 0 });
+  t('with under two minutes of the pass left nothing is started', j([none.ok, none.reason, none.cut, calls.length, originHead(f) === f.head, clean(f)]), j([false, 'later', null, 0, true, true]));
+  const pushRoom = rebuildSweep({ path: f.wt, base: 'main', branch: BRANCH, head: f.head, command: SORT, check: 'true', run, deadline: at + 6 * 60_000, now: () => at });
+  t('the push keeps its own time before the deadline: nothing starts that would leave it too little', j([pushRoom.reason, calls.length]), j(['later', 0]));
   const seen = [];
   const stop = ({ item, timeout }) => { seen.push([item, timeout]); return { code: 1, out: '', stopped: true }; };
-  const cut = rebuildSweep({ path: f.wt, base: 'main', branch: BRANCH, head: f.head, command: SORT, check: 'true', run: stop, deadline: at + 10 * 60_000, now: () => at });
-  t('a run is given only what is left of the pass, and one it stops waits for the next pass', j([cut.reason, seen, originHead(f) === f.head, clean(f)]), j(['later', [[SORT, 10 * 60_000]], true, true]));
-  const own = rebuildSweep({ path: f.wt, base: 'main', branch: BRANCH, head: f.head, command: SORT, check: 'true', run: stop, deadline: at + 60 * 60_000, now: () => at });
+  const cut = rebuildSweep({ path: f.wt, base: 'main', branch: BRANCH, head: f.head, command: SORT, check: 'true', run: stop, deadline: at + 10 * 60_000 + 0.75, now: () => at, reserve: 0 });
+  t('a run is given only what is left of the pass, in whole milliseconds, and one it stops waits for the next pass, naming what it stopped',
+    j([cut.reason, cut.cut, seen, originHead(f) === f.head, clean(f)]), j(['later', { reason: 'command', item: SORT }, [[SORT, 10 * 60_000]], true, true]));
+  const own = rebuildSweep({ path: f.wt, base: 'main', branch: BRANCH, head: f.head, command: SORT, check: 'true', run: stop, deadline: at + 60 * 60_000, now: () => at, reserve: 0 });
   t('a run stopped at its own bound, with time left, is a failed command', j([own.reason, own.output, seen.at(-1)[1]]), j(['command', 'it did not finish', 30 * 60_000]));
+  const thrown = rebuildSweep({ path: f.wt, base: 'main', branch: BRANCH, head: f.head, command: SORT, check: 'true', run: () => { throw new Error('bad timeout'); } });
+  t('a runner that throws leaves the worktree at the PR\'s head', j([thrown.reason, thrown.why, originHead(f) === f.head, clean(f)]), j(['error', `\`${SORT}\` could not be run: bad timeout`, true, true]));
+  // The real runner, with a deadline as the pass gives one (performance.timeOrigin is fractional).
+  const g = fixture();
+  const real = rebuildSweep({ path: g.wt, base: 'main', branch: BRANCH, head: g.head, command: SORT, check: 'true',
+    // nolock for the check too: this suite already holds the test lock.
+    run: (o) => runCommand({ bin: join(REPO, 'desk/bin'), prefix: '' })({ ...o, lock: 'nolock' }), deadline: Date.now() + 10 * 60_000 + 0.5, reserve: 0 });
+  t('a fractional deadline runs through spawnSync, and the rebuild is pushed', j([real.ok, originHead(g) === real.pushed]), j([true, true]));
 }
 
 // ---- what cannot be tried, or fails, leaves everything as it was ----

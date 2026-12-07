@@ -121,10 +121,19 @@ const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) =>
   t('DS-1197 without config §3 git-push nothing is rebuilt, the fix worker goes as today, and the row is named',
     j([types(noPush).includes('sweep-redo'), applied(noPush)[0]?.call?.fix?.kind, lines(noPush)[0]]),
     j([false, 'conflict', 'fix tries: settle-sweep-redo: PR #704 (T-1) is not rebuilt by its sweep command: config §3 git-push is "ask"']));
-  const late = run(sweep(), {}, { 'sweep-redo': { ok: false, reason: 'later', why: 'this pass is past its soft deadline' } });
+  const late = run(sweep(), {}, { 'sweep-redo': { ok: false, reason: 'later', why: 'this pass is past its soft deadline', cut: null } });
   t('DS-1197 a rebuild with too little of the pass left waits for the next pass: no record, no fix worker',
     j([sets(late).length, applied(late).length, lines(late)[0]]),
     j([0, 0, 'fix tries: settle-sweep-redo: PR #704 (T-1) is a sweep in conflict with main, rebuilt by its sweep command next pass: this pass is past its soft deadline']));
+  const CUT = { ok: false, reason: 'later', why: 'too little of this pass is left to run the sweep command', cut: { reason: 'command', item: 'npm run sort-imports' } };
+  const cut1 = run(sweep(), {}, { 'sweep-redo': CUT });
+  const cutRec = JSON.parse(sets(cut1)[0].slice('sweep_redo='.length));
+  t('DS-1197 a run the deadline stopped waits for the next pass, recorded against its head, with no fix worker',
+    j([cutRec.head === HEAD, cutRec.outcome, applied(cut1).length]), j([true, 'cut', 0]));
+  const cut2 = run(sweep({ sweep_redo: cutRec }), {}, { 'sweep-redo': CUT });
+  t('DS-1197 stopped twice at one head, it is tried again and then refused as a command that does not finish: one item, no endless retry',
+    j([types(cut2).includes('sweep-redo'), applied(cut2).length, JSON.parse(sets(cut2)[0].slice('sweep_redo='.length)).outcome, lines(cut2, 'report')]),
+    j([true, 0, 'refused', ["T-1: PR #704 is a sweep in conflict with main, and its sweep command `npm run sort-imports` failed on the rebuilt branch: it did not finish in the time a pass leaves it, twice. Nothing was pushed: resolve the conflict on the PR's branch and push"]]));
 }
 
 // DS-1318 AC1: a ready PR whose only missing required check is the review gate, with no desk-review verdict

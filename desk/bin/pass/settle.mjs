@@ -172,7 +172,7 @@ export const sweepRedo = Object.freeze({
     if (!s.pr.head || !s.pr.branch) return no(`PR #${n}'s head could not be read`);
     if (t.state === 'running') return no(`a worker is running on ${t.key}`);
     if (!t.worktree) return no(`${t.key} has no worktree to rebuild it in`);
-    if (t.sweep_redo?.head === s.pr.head) return no(`PR #${n} was rebuilt at ${String(s.pr.head).slice(0, 9)} already (${t.sweep_redo.outcome})`);
+    if (t.sweep_redo?.head === s.pr.head && t.sweep_redo.outcome !== 'cut') return no(`PR #${n} was rebuilt at ${String(s.pr.head).slice(0, 9)} already (${t.sweep_redo.outcome})`);
     return ok;
   },
   act: (s) => ({ verb: 'sweep-redo', pr: s.pr.number, branch: s.pr.branch, head: s.pr.head, worktree: s.ticket.worktree, ...sweepMarker(s.pr.body) }),

@@ -471,13 +471,18 @@ function* sweepRedoTry(t, p, s) {
     yield out(`fix tries: ${SWEEP_REDO}: PR #${n} (${t.key}) is not rebuilt by its sweep command: config §3 git-push is "${s.push ?? 'unset'}"`);
     return false;
   }
-  const r = (yield { type: 'sweep-redo', key: t.key, ...a }) ?? { ok: false, reason: 'error', why: 'the rebuild did not run' };
-  // Too little of the pass was left: nothing is recorded, and the next pass rebuilds it.
-  if (r.reason === 'later') {
+  let r = (yield { type: 'sweep-redo', key: t.key, ...a }) ?? { ok: false, reason: 'error', why: 'the rebuild did not run' };
+  const record = (outcome, more = {}) => set(t.key, `sweep_redo=${JSON.stringify({ head: p.head, outcome, at: s.at ?? null, ...more })}`);
+  // Too little of the pass was left: the next pass rebuilds it. A run the deadline stopped (`cut`) is
+  // recorded, and a second at the same head is a command or check that does not finish in a pass,
+  // refused as a failed one is, so it is never retried on every pass.
+  if (r.reason === 'later' && r.cut && was?.head === p.head && was.outcome === 'cut') {
+    r = { ok: false, reason: r.cut.reason, item: r.cut.item, output: 'it did not finish in the time a pass leaves it, twice' };
+  } else if (r.reason === 'later') {
+    if (r.cut && !s.dry) yield record('cut');
     yield out(`fix tries: ${SWEEP_REDO}: PR #${n} (${t.key}) is a sweep in conflict with ${s.base}, rebuilt by its sweep command next pass: ${r.why}`);
     return true;
   }
-  const record = (outcome, more = {}) => set(t.key, `sweep_redo=${JSON.stringify({ head: p.head, outcome, at: s.at ?? null, ...more })}`);
   if (r.ok && r.pushed) {
     const undo = sweepRedo.undo({ ...st, pushed: r.pushed });
     yield record('pushed', { pushed: r.pushed });

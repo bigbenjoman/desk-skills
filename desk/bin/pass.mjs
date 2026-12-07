@@ -8677,8 +8677,9 @@ const cleanNow = new Set();
       'external-wait': (a) => { externalWaits.push(a); },
       judge: judgeDispute,
       'pr-body': (a) => prBody(a.pr).body,
-      // A rebuild runs its command and check, so none starts past the soft deadline, and none runs past
-      // 90% of the pass's hard limit (supervisor.mjs stops the pass there, mid-rebuild otherwise).
+      // A rebuild runs its command and check, so none starts past the soft deadline, and none runs so
+      // late that it and its push could pass 90% of the pass's hard limit (supervisor.mjs stops the pass
+      // there, mid-rebuild otherwise).
       'sweep-redo': (a) => (SOFT.defer('sweep rebuilds: each conflicting sweep PR waits for the next pass')
         ? { ok: false, reason: 'later', why: 'this pass is past its soft deadline' }
         : rebuildSweep({ path: a.worktree, base: DEFAULT_BRANCH, branch: a.branch, head: a.head, command: a.command, check: a.check,
