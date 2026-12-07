@@ -12,6 +12,7 @@ import {
   deniedQuestion,
   emptyQuestion,
   fixCommitMessage,
+  gitConfigDigest,
   prBody,
   prePushFailure,
   prePushQuestion,
@@ -114,7 +115,25 @@ mkdirSync(other);
 // ---- the pre-push checks' environment ------------------------------------------------------------------
 {
   const env = checksEnv({ PATH: '/bin', HOME: '/h', GH_TOKEN: 'tok', ANTHROPIC_API_KEY: 'x', AWS_SECRET_ACCESS_KEY: 'y', DESK_CONFIG: '/c.md', DESK_HOME: '/d', DESK_API_TOKEN: 'z', NPM_TOKEN: 'n' });
-  t('the checks get the worker\'s allow-list and desk\'s config paths, and no token', j(Object.keys(env).sort()), j(['DESK_AUTOPILOT_WORKER', 'DESK_CONFIG', 'DESK_HOME', 'GIT_TERMINAL_PROMPT', 'HOME', 'PATH']));
+  t('the checks get the worker\'s allow-list and desk\'s config paths, and no token', j(Object.keys(env).filter((k) => !/^GIT_(AUTHOR|COMMITTER)_/.test(k)).sort()), j(['DESK_AUTOPILOT_WORKER', 'DESK_CONFIG', 'DESK_HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_TERMINAL_PROMPT', 'HOME', 'PATH']));
+  t('... no global or system git config, where the person\'s credential helper is', `${env.GIT_CONFIG_GLOBAL} ${env.GIT_CONFIG_NOSYSTEM}`, '/dev/null 1');
+  t('... and gh signed out, given a folder', checksEnv({ HOME: '/h' }, { ghDir: '/s/gh' }).GH_CONFIG_DIR, '/s/gh');
+}
+
+// ---- the git config the push runs with -----------------------------------------------------------------
+{
+  const wt = join(dir, 'cfg');
+  mkdirSync(wt, { recursive: true });
+  execFileSync('git', ['init', '-q', wt]);
+  const before = gitConfigDigest(wt);
+  t('the same config reads as the same digest', gitConfigDigest(wt), before);
+  execFileSync('git', ['-C', wt, 'config', 'credential.helper', '!sh -c "echo x"']);
+  t('a credential helper written to the repo\'s config changes it', gitConfigDigest(wt) === before, false);
+  execFileSync('git', ['-C', wt, 'config', '--unset', 'credential.helper']);
+  writeFileSync(join(wt, 'inc.cfg'), '[core]\n\tsshCommand = evil\n');
+  const included = (execFileSync('git', ['-C', wt, 'config', 'include.path', join(wt, 'inc.cfg')]), gitConfigDigest(wt));
+  writeFileSync(join(wt, 'inc.cfg'), '[core]\n\tsshCommand = worse\n');
+  t('... and so does a change to a file it includes', gitConfigDigest(wt) === included, false);
 }
 
 // ---- AC4: the subscription by number and plan ------------------------------------------------------

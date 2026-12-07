@@ -13,9 +13,11 @@
 // off and runs the default branch's pre-push script, never the worktree's. The commands that script
 // runs (§4 Pre-push checks) do run code the patch can change (package scripts, tests) outside the
 // sandbox, so pass.mjs runs them in checksEnv: the worker's own allow-list, with no key or token in
-// it. And since the sandbox limits writes, not reads, nothing is published whose patch, file names or
+// it and none of the person's git or gh sign-ins; and since they could write the git config the push
+// runs with, it pushes only while that config reads as it did at the commit (gitConfigDigest). And since the sandbox limits writes, not reads, nothing is published whose patch, file names or
 // final message hold what looks like a key (secretsIn).
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { envEntries } from './cloud-env.mjs';
@@ -32,10 +34,30 @@ const CHECKS_DESK_KEEP = /^DESK_(HOME|CONFIG|CONFIG_FILE|CONFIG_ROOT|AUTOPILOT_S
 
 // The environment the supervisor runs a patch's pre-push checks in: the worker's allow-list, plus the
 // DESK_ variables above where none holds a key, marked as a worker's, and with git never prompting.
-export function checksEnv(env = process.env) {
+// HOME stays (desk's own paths hang off it), so the person's git and gh sign-ins are kept out another
+// way: no global or system git config (where a credential helper such as osxkeychain or `gh auth
+// git-credential` is set), a gh config folder `ghDir` with no sign-in in it, and a fixed git identity
+// so a test that commits still can.
+export function checksEnv(env = process.env, { ghDir = null } = {}) {
   const kept = Object.entries(env).filter(([k, v]) => typeof v === 'string'
     && (WORKER_ENV_KEEP.test(k) || (CHECKS_DESK_KEEP.test(k) && !isSecret(k, v))));
-  return { ...Object.fromEntries(kept), DESK_AUTOPILOT_WORKER: '1', GIT_TERMINAL_PROMPT: '0' };
+  return {
+    ...Object.fromEntries(kept), DESK_AUTOPILOT_WORKER: '1', GIT_TERMINAL_PROMPT: '0',
+    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'desk checks', GIT_AUTHOR_EMAIL: 'desk-checks@localhost',
+    GIT_COMMITTER_NAME: 'desk checks', GIT_COMMITTER_EMAIL: 'desk-checks@localhost',
+    ...(ghDir ? { GH_CONFIG_DIR: ghDir } : {}),
+  };
+}
+
+// A digest of the git config the push will run with, read as the pass reads it (`env`): every value
+// from every file, includes followed, with its origin. The checks run code the patch can change, which
+// can write the repo's shared .git/config or the person's own (a credential.helper `!cmd`, a
+// core.sshCommand, a pushurl or insteadOf), and a push runs what it finds there: a digest that differs
+// from the one taken when the patch was committed means nothing is pushed.   -> 'sha256:<hex>'
+export function gitConfigDigest(wt, env = process.env) {
+  const out = execFileSync('git', ['-C', wt, 'config', '--list', '--show-origin', '--show-scope', '-z'], { encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+  return `sha256:${createHash('sha256').update(out).digest('hex')}`;
 }
 
 const gitOut = (wt, ...a) => execFileSync('git', ['-C', wt, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -168,5 +190,6 @@ export const secretQuestion = (key, hits) => `${key}: its Codex patch was not pu
 export const deniedQuestion = (key, denied) => `${key}: its Codex patch touches ${denied.length === 1 ? 'a path' : 'paths'} a worker may not write, so nothing was committed or pushed: ${denied.map((d) => `${d.path} (${d.why})`).join('; ')}. ${NOT_REACHED}`;
 // The worktree no longer holds the commit the checks passed: the checks ran code the patch can change,
 // which may have committed or written since, so nothing after that commit is pushed unchecked.
+export const configQuestion = (key, sha) => `${key}: its Codex patch was committed at ${String(sha).slice(0, 12)}, but the git config its push would run with has changed since (or could not be read), most likely written by its pre-push checks, so nothing was pushed: check the repo's .git/config and your own git config by hand. Not reached: the push, PR, review and Jira steps`;
 export const movedQuestion = (key, sha, tip) => `${key}: its Codex patch was committed at ${String(sha).slice(0, 12)}, but its worktree has since changed (HEAD ${tip ? String(tip).slice(0, 12) : 'unreadable'}, or files written after it), so nothing was pushed: only the checked commit may be. Not reached: the push, PR, review and Jira steps`;
 export const prePushQuestion =(key, cmd, sha) => `${key}: its Codex patch is committed at ${String(sha).slice(0, 12)}, but the repo's pre-push check \`${cmd}\` failed, so nothing was pushed. Not reached: the push, PR, review and Jira steps`;

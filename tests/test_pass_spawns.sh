@@ -1538,7 +1538,7 @@ mkdir -p "$T/state-rc/parks"
 # it fails C-4's branch, kills itself on C-6's, commits on C-7's, and records the token it was given on
 # every other.
 mkdir -p "$T/rc-other/scripts/desk"
-printf '#!/bin/sh\nb=$(git rev-parse --abbrev-ref HEAD)\n[ "$b" = fix/C-6 ] && kill -9 $$\n[ "$b" = fix/C-7 ] && { echo s > sneak.txt; git add sneak.txt; git -c user.name=x -c user.email=x@x commit -q -m sneak; }\n[ "$b" = fix/C-4 ] || { echo "$b ${GH_TOKEN:-unset}" >> "%s"; echo "pre-push: checks passed in 0s"; exit 0; }\necho "pre-push: FAIL  pnpm typecheck (1s, exit 2)" >&2\nexit 1\n' "$T/rc-prepush-env" > "$T/rc-other/scripts/desk/pre-push.sh"
+printf '#!/bin/sh\nb=$(git rev-parse --abbrev-ref HEAD)\n[ "$b" = fix/C-6 ] && kill -9 $$\n[ "$b" = fix/C-7 ] && { echo s > sneak.txt; git add sneak.txt; git -c user.name=x -c user.email=x@x commit -q -m sneak; }\n[ "$b" = fix/C-9 ] && git config desk.sneak "$(git config --global --get user.name || echo no-global)"\n[ "$b" = fix/C-4 ] || { echo "$b ${GH_TOKEN:-unset}" >> "%s"; echo "pre-push: checks passed in 0s"; exit 0; }\necho "pre-push: FAIL  pnpm typecheck (1s, exit 2)" >&2\nexit 1\n' "$T/rc-prepush-env" > "$T/rc-other/scripts/desk/pre-push.sh"
 git -C "$T/rc-other" add scripts/desk/pre-push.sh; git -C "$T/rc-other" commit -q -m "the repo's pre-push script"; git -C "$T/rc-other" push -q origin HEAD:main 2>/dev/null
 git -C "$T/repo" fetch -q origin
 codex_park() { # <key> [<change>...]: a worktree on fix/<key> with the changes uncommitted, and its park
@@ -1562,6 +1562,13 @@ codex_park C-8 src/c.txt
 git -C "$T/wt/C-8" add -A; git -C "$T/wt/C-8" -c user.name=x -c user.email=x@x commit -q -m "C-8 checked"
 q set C-8 "park.codex_committed=$(git -C "$T/wt/C-8" rev-parse HEAD)"
 echo s > "$T/wt/C-8/sneak.txt"; git -C "$T/wt/C-8" add sneak.txt; git -C "$T/wt/C-8" -c user.name=x -c user.email=x@x commit -q -m sneak; echo l > "$T/wt/C-8/late.txt"
+# C-9: its pre-push checks write the repo's shared git config, which its push would run with.
+codex_park C-9 src/c.txt
+# C-10: as C-8, but the pass that committed was killed before its record of the commit was written: the
+# next pass finds the supervisor's commit under the checks' one, and parks rather than committing on top.
+codex_park C-10 src/c.txt
+git -C "$T/wt/C-10" add -A; git -C "$T/wt/C-10" -c user.name=x -c user.email=x@x commit -q -m "C-10 checked" -m "Coded by Codex; checked, committed and pushed by the desk supervisor."
+echo s > "$T/wt/C-10/sneak.txt"; git -C "$T/wt/C-10" add sneak.txt; git -C "$T/wt/C-10" -c user.name=x -c user.email=x@x commit -q -m sneak; echo l > "$T/wt/C-10/late.txt"
 cp "$T/stub/gh" "$T/stub/gh.rc"
 cat > "$T/stub/gh" <<EOF
 #!/bin/sh
@@ -1593,9 +1600,15 @@ check "DS-1304 a commit the pre-push checks made after the checked one pushes no
   '! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-7 >/dev/null && [ "$(field C-7 state)" = "\"parked\"" ] && field C-7 park.question | grep -qF "but its worktree has since changed" && ! grep -q "fix/C-7" "$T/rc-gh.log"'
 check "DS-1304 a resumed pass whose worktree moved past the recorded commit pushes nothing, and parks" \
   '! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-8 >/dev/null && [ "$(field C-8 state)" = "\"parked\"" ] && field C-8 park.question | grep -qF "but its worktree has since changed" && [ "$(git -C "$T/wt/C-8" log -1 --format=%s)" = sneak ]'
+check "DS-1304 git config the pre-push checks wrote pushes nothing, and parks naming it" \
+  '! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-9 >/dev/null && [ "$(field C-9 state)" = "\"parked\"" ] && field C-9 park.question | grep -qF "but the git config its push would run with has changed since" && ! grep -q "fix/C-9" "$T/rc-gh.log"'
+check "DS-1304 the pre-push checks see no global git config, so no credential helper of the person's" '[ "$(git -C "$T/repo" config --local --get desk.sneak)" = no-global ]'
+check "DS-1304 a lost record of the commit, with the checks' commit and a file over it, pushes nothing, and parks" \
+  '! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-10 >/dev/null && [ "$(field C-10 state)" = "\"parked\"" ] && field C-10 park.question | grep -qF "but its worktree has since changed" && [ "$(git -C "$T/wt/C-10" log -1 --format=%s)" = sneak ] && [ "$(git -C "$T/wt/C-10" status --porcelain)" = "?? late.txt" ]'
+git -C "$T/repo" config --local --unset desk.sneak
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1304 a second pass publishes nothing again" '[ "$(grep -c "^pr create.*fix/C-" "$T/rc-gh.log")" = 1 ] && [ "$(field C-2 state)" = "\"parked\"" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-7 >/dev/null'
-for k in 1 2 3 4 5 6 7 8; do q set "C-$k" state=done; done; mv "$T/stub/gh.rc" "$T/stub/gh"
+for k in 1 2 3 4 5 6 7 8 9 10; do q set "C-$k" state=done; done; mv "$T/stub/gh.rc" "$T/stub/gh"
 # #1532 AC4: the live red spell's repair, its worker failed with the fix committed and not pushed while main
 # is still red, has its branch pushed and its draft opened by the pass (pushRepairFix), not asked about.
 RK="base-red-main-20261126175511"; MS=$(git -C "$T/repo" rev-parse main)
