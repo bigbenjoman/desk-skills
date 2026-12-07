@@ -113,3 +113,9 @@ name with its plan as its logs record it, its 5-hour use and reset (or that its 
 7-day use and reset, and when that reading was logged. It is read from the session logs in the
 login's own folder (`codex-usage.mjs`), at no token cost, so a login with no recent call shows its
 last reading; a window past its reset shows no reading.
+
+`node ~/.claude/desk/bin/go-usage.mjs readings` prints each OpenCode Go subscription by number and
+name, with its account, plan and model, whether OpenCode refused its key, its 5-hour, 7-day and
+monthly use and reset times, and why desk would start nothing on it, where it would not. The use is the allowance ledger's (`bench-quota.mjs`), the bench's and
+live workers' own spend on the subscription's model against that model's monthly limit, so use of
+the subscription outside desk is not counted; a subscription no run has spent shows no data.

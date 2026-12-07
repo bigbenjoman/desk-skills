@@ -268,6 +268,7 @@ import {
   writerMade,
   writerSaid,
 } from './cloud-worker.mjs';
+import { withCodexSessions } from './codex-worker.mjs';
 import { ALIAS } from './config-schema.mjs';
 import {
   conflictTimes,
@@ -455,6 +456,7 @@ import {
   workflowsCache,
 } from './gate.mjs';
 import { ghCallPath } from './gh-calls.mjs';
+import { goStartGate } from './go-usage.mjs';
 import {
   HANDOFF_STAGES,
   answersSince,
@@ -575,6 +577,7 @@ import {
   readSubscriptions,
   repoSubscription,
   signInCommand,
+  subTitle,
   untrustedRepos,
 } from './logins.mjs';
 import {
@@ -878,12 +881,17 @@ import {
   writeBrief,
 } from './pass/start-local.mjs';
 import {
+  freshPick,
   limitPreflight,
   preflight,
   preflightHitLimit,
   preflightNote,
   refusedOf,
-  repoLogin,
+  reviewOf,
+  reviewPick,
+  reviewVars,
+  startPick,
+  subscriptionCloudGap,
 } from './pass/start-login.mjs';
 import {
   decideTicketless,
@@ -1205,7 +1213,11 @@ import {
   preflightLine,
   wallTime,
 } from './worker-cost.mjs';
-import { endpointStartWhy } from './worker-endpoint.mjs';
+import {
+  endpointStartWhy,
+  subscriptionAccount,
+  subscriptionFullWhy,
+} from './worker-endpoint.mjs';
 import {
   endProcs,
   processRows,
@@ -1484,7 +1496,7 @@ const markFailed = (key, why, { sets = [], tail = '', subtype = null } = {}) => 
 // The session registry, read once a pass for every phase's snapshot (pass/shared.mjs registryView): a
 // failed read is unread, never empty, and leaves `live` null. It covers every Claude
 // login (claude-logins.mjs), and one login's failed read fails it.
-const REGISTRY = registryView(readRegistry());
+const REGISTRY = registryView(withCodexSessions(readRegistry()));
 const { read: registryOk, sessions: live } = REGISTRY;
 
 const Q = CTX.Q;
@@ -1574,6 +1586,9 @@ const loginDirOf = (t) => (t.login ? t.login.config_dir : workerLoginDir(STATE, 
 // the repo following the default, a worker inherits the pass's login and nothing is checked.
 const SUBS = readSubscriptions(E.subscriptionsPath());
 const REPO_SUB = E.thisRepoSubscription({ repoSubscription }, SUBS);
+// A repo that codes on an OpenCode Go subscription starts new sessions there (pass/start-login.mjs
+// goPick): its key is checked with OpenCode once a pass, and its own windows read from the ledger.
+const REPO_GO = REPO_SUB.go ? await goStartGate(REPO_SUB.go) : null;
 const INHERITS = !SUBS.exists && REPO_SUB.source === 'default';
 const DEFAULT_LOGIN = INHERITS ? OWN_LOGIN : REPO_SUB.login;
 // A repo's row pinned to a subscription set off is one item for the person (needs-you subscription-off)
@@ -1710,7 +1725,8 @@ const personStall = (line) => { report.stalled.push(line); report.personStalls.p
 // The logins and preflight state pass/start-login.mjs reads off the context, each read at the call, as
 // this pass sets some later or changes them as it runs.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
-  inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, fallbackLogin: FALLBACK_LOGIN, bin: BIN,
+  inherits: INHERITS, ownLogin: OWN_LOGIN, repoSub: REPO_SUB, repoGo: REPO_GO, subs: SUBS, fallbackLogin: FALLBACK_LOGIN, bin: BIN,
+  goFullWhy: (go) => { const a = subscriptionAccount(go.model, go.key_file); return a.why ? null : subscriptionFullWhy(a.sub, a.limit); },
   checkLogin, personStall, shOut, probeOnce, onRepoLogin, fallBackMidPass,
   get onFallback() { return ON_FALLBACK; },
   get fallbackCheck() { return FALLBACK_CHECK; },
@@ -4473,7 +4489,10 @@ let paceProbeFailed = null;
 // A plan whose newest event names no 7-day window (READING.none) has nothing a probe could read.
 const noReading = !READING.seven_day && !READING.none?.includes('seven_day') && !PACE.bad && !/pacing off/.test(PACE.line)
   && noReadingProbeDue({ dir: usageDir(), login: PACE_LOGIN });
-if (noReading || (PACE.hold && !PACE.bad && probeDue({ running: running.length, reading: READING, now: Date.now() }))) {
+// A repo that codes on an OpenCode Go subscription spends no Claude login on its new sessions: that
+// subscription's own windows (goStartGate, goWaitWhy) are what hold them, so pacing reads nothing here.
+if (REPO_GO && !PACE.bad) PACE = { hold: false, bad: null, line: `usage: pacing off (this repo codes on ${subTitle(REPO_GO.sub)}, held to its own limits)` };
+else if (noReading || (PACE.hold && !PACE.bad && probeDue({ running: running.length, reading: READING, now: Date.now() }))) {
   const p = probeOnce(PACE_LOGIN);
   if (p.ok) {
     READING = paceReading();
@@ -5232,7 +5251,10 @@ function worktreeUnpushed(t) {
 const CLOUD_GAPS = new Map();
 const DEFAULT_PAST = !INHERITS && FALLBACK.held && FALLBACK.usable
   ? { why: `default login ${DEFAULT_LOGIN.name} is ${FALLBACK.full.why}, and fallback login ${FALLBACK_LOGIN.name} ${FALLBACK.usable}`, fix: null } : null;
+// A repo that codes on OpenCode Go or Codex runs its cloud-eligible tickets here (subscriptionCloudGap).
+const GO_CLOUD_GAP = subscriptionCloudGap(REPO_SUB, REPO_GO);
 function cloudGap() {
+  if (GO_CLOUD_GAP) return GO_CLOUD_GAP;
   if (!INHERITS && ON_FALLBACK && CTX.fallbackCloudFailed) return CTX.fallbackCloudFailed;
   if (DEFAULT_PAST && !ON_FALLBACK) return DEFAULT_PAST;
   const k = loginKey(REPO_LOGIN);
@@ -6029,7 +6051,23 @@ function startModel(t, base) {
 //   endpoint refused the start, and `finderFellBack`, the drawn finder model, each where it fell back.
 function preflightStart(t, wt, workerEnv, base) {
   const drew = workerEnv.AUTOPILOT_MODEL;
-  let drawn = drew !== base && drew === startModel(t, base);
+  // A start on the repo's Go subscription runs its model, not a lever's draw, and never falls back. A
+  // model the worker-model lever drew is recorded as fallen back from, so the lever's evaluation does not
+  // count the Go model's run under the drawn arm.
+  // Its baseline arm (base) included: a Go run is evidence for no arm. The baseline's model is `base`,
+  // which is '' where §3b Worker models is `default`: that arm's model is read as `default`, so a
+  // baseline-arm start on the Go model is recorded as fallen back too, not counted as baseline evidence.
+  const leverDrew = startModel(t, base);
+  let pinned = null;
+  try { pinned = leverValueFor('worker-model', t); } catch { /* a mangled pin: no arm */ }
+  const armModel = pinned ? (leverDrew || 'default') : null;
+  // A start on its Codex subscription is the same: codex exec runs Codex's model, never a Claude one.
+  const codex = !!workerEnv.AUTOPILOT_CODEX_HOME;
+  if ((workerEnv.AUTOPILOT_GO_KEY || codex) && armModel && armModel !== drew && !workerEnv.AUTOPILOT_MODEL_FALLBACK) {
+    Object.assign(workerEnv, { AUTOPILOT_MODEL_FALLBACK: armModel, AUTOPILOT_MODEL_FALLBACK_WHY: codex ? 'this repo codes on its Codex subscription, whose codex exec runs instead'
+      : `this repo codes on its OpenCode Go subscription, whose model ${drew} runs instead` });
+  }
+  let drawn = !workerEnv.AUTOPILOT_GO_KEY && !codex && drew !== base && drew === leverDrew;
   // An endpoint model the worker may not start on now (its key file, its bench row or its allowance,
   // worker-endpoint.mjs) runs the start on `base`, AUTOPILOT_MODEL_FALLBACK_WHY saying why.
   const refused = drawn && isEndpointModel(drew) ? endpointStartWhy(drew) : null;
@@ -6524,8 +6562,10 @@ const SPAWN_HANDLERS = {
     try { return { ok: true, up: DRY ? UQ.inFlight(UQ.readUploadQueue(), QUEUE_FILE, a.key) : UQ.claimForSpawn(QUEUE_FILE, a.key) }; } catch (e) { return { ok: false, why: e.message }; }
   },
   'read-repos': () => (readRepoFailures ??= refreshReadRepos()),
-  login: (a) => {
-    const pick = repoLogin(CTX);
+  login: (a, s) => {
+    // A round that resumes at a later stage (handoff.mjs resumedStage) commits and pushes, so it asks as
+    // such work: on a Codex repo it starts on Claude, whatever that Codex login's state (startPick).
+    const pick = startPick(CTX, { ...a, later: existsSync(join(WORKTREES, s.t.key)) && resumedStage(s.t) != null });
     if (!pick) loginRefused.push(a.key);
     return pick;
   },
@@ -6776,6 +6816,13 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   // The attempt's route evidence (model-router-evidence.mjs), recorded once at whichever outcome it meets.
   const kind = t.fix && !t.fix.finished ? 'fix' : resumed.stage ? 'resumed' : startsFresh(t) ? 'fresh' : 'restarted';
   const launch = launchAttempt(STATE, t, { kind, configured: base, drawn: baseEnv.AUTOPILOT_MODEL, on: !DRY });
+  // Codex builds only a fresh start: a round resumed at a later stage commits and pushes, which a Codex
+  // worker never does, so it runs on the pass's own login (a fix try already took it: taskPick).
+  if (pick.codex && resumed.stage) pick = reviewOf(CTX, pick);
+  // A round asked for as a later stage that resumeRound sent back to Stage 0 is a fresh Codex build on a
+  // Codex repo (freshPick): its login is that subscription's again, or it waits for it.
+  pick = freshPick(CTX, pick, { stage: resumed.stage, fixing: !!(t.fix && !t.fix.finished) });
+  if (!pick) { loginRefused.push(t.key); launch.end('no_login', { preflight: null, pre: null }); continue; }
   // Refused at the usage limit: preflightHitLimit runs once per refused preflight. Refused on the
   // default, with new work moved to the fallback, this ticket starts there instead (limitPreflight);
   // otherwise the batch holds.
@@ -6853,7 +6900,9 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   const spawnedAt = earlier && Date.parse(earlier) < Date.parse(now) ? earlier : now;
   const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), t.key, wt, sid, briefPath], {
     cwd: MAIN,
-    env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), ...(resumed.stage ? { AUTOPILOT_START_STAGE: resumed.stage } : {}),
+    // AUTOPILOT_ATTEMPT: this launch's attempt (model-router-evidence.mjs), on the start's record and a
+    // Codex build's exit and stop rows.
+    env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_ATTEMPT: launch.attempt, ...(resumed.stage ? { AUTOPILOT_START_STAGE: resumed.stage } : {}),
       // A fix try's worker is given the fix as its task, in place of working the ticket from Stage 0.
       ...(t.fix && !t.fix.finished && !resumed.stage ? { AUTOPILOT_TASK: fixTask(t, reviewRun()) } : {}),
       ...(DRY ? { AUTOPILOT_DRY_RUN: '1' } : {}) },
@@ -8930,7 +8979,8 @@ if (!DRY) {
 // as worker audit.<TICKET> in a worktree detached at the merge commit, with every lever off.
 // `what` names the review in the spawn line; `fetch`, a refspec fetched where `sha` is not here (a PR's head).
 async function spawnAudit({ key, item, sha, model, task, brief, what = `blind audit of PR #${item.pr} at ${sha.slice(0, 12)}`, fetch = null }) {
-  const first = repoLogin(CTX);
+  // On its own fixed model: never on a Go-coding repo's subscription model and key (reviewPick).
+  const first = reviewPick(CTX);
   if (!first) return { wait: 'no login', why: 'this repo has no signed-in login to start on' };
   const wt = join(WORKTREES, key);
   if (!existsSync(wt)) {
@@ -8946,7 +8996,9 @@ async function spawnAudit({ key, item, sha, model, task, brief, what = `blind au
   // On the login new work starts on: refused on the default with new work moved to the fallback, it
   // runs there instead, as a ticket's start does (limitPreflight). Refused on every login it tried, it
   // holds the batch as a ticket's would, and the audit waits untried, naming the logins that hold it.
-  const { pre, pick, wait } = limitPreflight(CTX, key, first, (vars) => preflight(CTX, key, wt, { ...baseEnv, ...vars }));
+  const limited = limitPreflight(CTX, key, first, (vars) => preflight(CTX, key, wt, { ...baseEnv, ...reviewVars(vars) }));
+  const { pre, wait } = limited;
+  const pick = reviewOf(CTX, limited.pick);
   const workerEnv = { ...baseEnv, ...pick.vars };
   const preflight_usd = pre.cost.skipped ? null : pre.cost.usd;
   if (wait) return { wait: 'window_tight', why: wait, preflight_usd };

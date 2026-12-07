@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import {
   readSubscriptions, parseSubscriptions, renderSubscriptions, checkLogins, checkLines, loginJson, setRule, removeLogin, loginEnv, normRule, multiAccount, toolLogins, needsPinMigration, codexAccount, repoSubscription, fallbackOf,
 } from '../desk/bin/logins.mjs';
+import * as L from '../desk/bin/logins.mjs';
 import { localDay } from '../desk/bin/machine.mjs';
 import { defaultFull, fallbackCall } from '../desk/bin/fallback-login.mjs';
 import { scratch } from './scratch.mjs';
@@ -667,6 +668,25 @@ t('a fallback that cannot take work holds as before', `${fc.on} ${fc.held} ${fc.
 fc = fallbackCall({ def: DEF, fallback: null, full: FULL, now: NOW });
 t('AC4 no fallback: the default, nothing said', `${fc.on} ${fc.line} ${fc.record}`, 'default null undefined');
 t('AC4 no fallback any more: a stale record is cleared', fallbackCall({ def: DEF, fallback: null, full: FULL, record: { login: 'login-4' } }).record, null);
+
+// ---- DS-1275: OpenCode Go rows, the Repos table and the numbers
+const GO_FILE = ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', '| `claude` | `default` | `~/.claude` | `default` |',
+  '| `opencode-go` | `gmail` | `~/.config/desk/opencode-logins/gmail.key` | `unused` |', '| `codex` | `default` | `~/.codex` | `default` |', '',
+  '## OpenCode Go', '', '| Name | Account | Plan | Model |', '|---|---|---|---|', '| `gmail` | `Ben@X.io` | `Go Plus` | `opencode-go/kimi-k3.1-pro` |', '',
+  '## Repos', '', '| Repo | Coding | Reviews |', '|---|---|---|', '| `acme__web` | `claude default` | `-` |', '| `acme__api` | `b@x.io` | `codex default` |', ''].join('\n');
+const gs = parseSubscriptions(GO_FILE);
+t('DS-1275 a Go row is a subscription, not a login', `${gs.errors.length} ${gs.logins.map((l) => l.tool).join(',')} ${gs.go.map((g) => `${g.name}:${g.account}:${g.plan}:${g.model}`).join(',')}`, '0 claude,codex gmail:ben@x.io:Go Plus:opencode-go/kimi-k3.1-pro');
+t('DS-1275 the numbers follow the file, across kinds', L.numbered(gs).map((s) => `${s.n}:${s.tool}`).join(' '), '1:claude 2:opencode-go 3:codex');
+t('DS-1275 the Repos table is read, by name and by email', `${gs.pinsMigrated} ${gs.repos.map((r) => `${r.slug}=${L.pinWord(r.coding)}/${L.pinWord(r.reviews)}`).join(' ')}`, 'true acme__web=claude default/- acme__api=b@x.io/codex default');
+const gsText = renderSubscriptions(gs.logins, gs.removed, L.restOf(gs));
+t('DS-1275 the file round-trips with its Go rows, in place, and its Repos table', renderSubscriptions(parseSubscriptions(gsText).logins, [], L.restOf(parseSubscriptions(gsText))), gsText);
+t('DS-1275 the Go row keeps its place in the Logins table', /`default` \| `~\/\.claude`[^\n]*\n\| `opencode-go`[^\n]*\n\| `codex`/.test(gsText), true);
+t('DS-1275 a pin naming no kind is named and left out', parseSubscriptions(GO_FILE.replace('`claude default` | `-`', '`someone` | `-`')).errors[0], 'line 17: acme__web: a pin is <kind> <name> (claude, codex, opencode-go), a Claude account\'s email, or -');
+t('DS-1275 a file with no Repos table has its pins in the repos\' rows', parseSubscriptions(ROWS([])).pinsMigrated, false);
+t('DS-1275 an empty Repos table still holds the pins, so no list migrates again', parseSubscriptions(renderSubscriptions(gs.logins, [], { pinsMigrated: true })).pinsMigrated, true);
+const twoGo = parseSubscriptions(GO_FILE.replace('| `opencode-go` | `gmail` | `~/.config/desk/opencode-logins/gmail.key` | `unused` |',
+  '| `opencode-go` | `opencode-go` | `~/a/opencode-go.key` | `unused` |\n| `opencode-go` | `bench` | `~/b/bench.key` | `unused` |').replace(/\n## OpenCode Go[\s\S]*?\n\n(?=## Repos)/, '\n'));
+t('DS-1275 the bench key takes a free name where its own and bench are taken', `${twoGo.errors.length} ${L.withBenchGo(twoGo, '/k/opencode-go.key').go.map((g) => g.name).join(',')}`, '0 opencode-go,bench,bench-2');
 
 console.log(fails ? `${fails} FAILED` : 'all logins checks passed');
 process.exit(fails ? 1 : 0);

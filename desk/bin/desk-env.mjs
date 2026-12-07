@@ -28,7 +28,7 @@ import { writeJsonAtomic } from './dir-lock.mjs';
 import { dollars, readSources, repoName as spendRepoName, sourcesFile, spendRow } from './desk-spend.mjs';
 import { fileURLToPath } from 'node:url';
 import { randomUUID, createHash } from 'node:crypto';
-import { homedir, platform, totalmem, freemem, release } from 'node:os';
+import { platform, totalmem, freemem, release } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import net from 'node:net';
 import * as M from './machine.mjs';
@@ -51,8 +51,11 @@ import {
   signinPermissionsOf, testSigninOf, sentryRuleOf,
 } from './config-schema.mjs';
 
-export const HOME = process.env.HOME || homedir();
-export const expandHome = (p) => (typeof p === 'string' ? p.replace(/^~(?=\/|$)/, HOME) : p);
+import { HOME, benchGoKeyFile, benchedModels, expandHome } from './usage-files.mjs';
+
+export { HOME, expandHome };
+// The bench's OpenCode Go key file (usage-files.mjs), or null.
+export { benchGoKeyFile };
 // Which files in a screenshot directory upload-images.mjs uploads, and so which mean it has images.
 export const SCREENSHOT_FILE = /\.(png|jpe?g)$/i;
 
@@ -2963,37 +2966,93 @@ function setRowValue(config, section, row, value) {
 // logins.mjs resolves it (repoSubscription); `L` is that module, imported only when a caller needs it.
 // Every configured repo's subscription from its own row and this computer's default. DESK_SUBSCRIPTION
 // is one caller's override, so it is not read here.   -> [{ slug, email, login, source }]
+// Once subscriptions.md has a Repos table (subs.pinsMigrated) a repo's coding pin is read there alone
+// and its row is not read; `source` stays `row`, the repo's own pin, wherever it is kept.
+// Callers may pass only part of logins.mjs as `L` (needs-you passes repoSubscription), so the pin is
+// read here.
+// A repo the Repos table does not list yet (one set up since the table was made) is still read from its
+// row, until the next subscription list or set moves that row's pin into the table.
+const tableRow = (subs, slug) => (subs.pinsMigrated ? (subs.repos ?? []).find((r) => r.slug === slug) ?? null : null);
+const codingPinOf = (L, subs, slug, root) => {
+  const r = tableRow(subs, slug);
+  return r ? { pin: r.coding, source: 'row' } : { value: repoConfigValue(slug, 'subscription', root), source: 'row' };
+};
 export function repoSubscriptions(L, subs, root = deskConfigRoot()) {
-  return configuredRepos(root).map(({ slug }) => ({ slug, ...L.repoSubscription(subs, { value: repoConfigValue(slug, 'subscription', root), source: 'row' }) }));
+  return configuredRepos(root).map(({ slug }) => ({ slug, ...L.repoSubscription(subs, codingPinOf(L, subs, slug, root)) }));
 }
-// This repo's subscription: DESK_SUBSCRIPTION, one caller's override, else its own row. `from` names
+// This repo's subscription: DESK_SUBSCRIPTION, one caller's override, else its own pin. `from` names
 // where an email no login here is signed in to came from, and `fix` what to change.
 //   -> { email, login, source, from, fix }
 export function thisRepoSubscription(L, subs, env = process.env) {
   const value = env.DESK_SUBSCRIPTION?.trim();
-  const r = L.repoSubscription(subs, value ? { value, source: 'DESK_SUBSCRIPTION' } : { value: configValue('subscription'), source: 'row' });
-  return { ...r, from: value ? 'DESK_SUBSCRIPTION' : `this repo's config §3b "${CONFIG_ROWS.subscription.row}" row`, fix: value ? 'DESK_SUBSCRIPTION' : 'the row' };
+  const row = tableRow(subs, pinSlug());
+  const own = row ? { pin: row.coding, source: 'row' } : { value: configValue('subscription'), source: 'row' };
+  const r = L.repoSubscription(subs, value ? { value, source: 'DESK_SUBSCRIPTION' } : own);
+  const from = value ? 'DESK_SUBSCRIPTION' : row ? `this repo's coding pin in ${subscriptionsPath()}` : `this repo's config §3b "${CONFIG_ROWS.subscription.row}" row`;
+  return { ...r, from, fix: value ? 'DESK_SUBSCRIPTION' : 'the row' };
 }
 
-// Writes another repo's Subscription row: `default`, or an email one of this computer's Claude logins is
-// signed in to (stored lowercase). An unknown email or repo, or an email whose login is set off, is
-// refused with the config unchanged.
+// The slug this repo's pins are kept under: its config's folder under the config root (DESK_CONFIG
+// included), else the checkout's; null with neither.
+function pinSlug() {
+  const p = configPathOrNull();
+  if (p && dirname(dirname(p)) === join(deskConfigRoot(), 'repos')) return basename(dirname(p));
+  return currentRepo().slug ?? null;
+}
+// subscriptions.md as the subscription commands read it: with the bench's Go key as a subscription.
+// `L` is logins.mjs, which this module imports only when a command needs it.
+export const readSubs =(L, path = subscriptionsPath()) => L.withBenchGo(L.readSubscriptions(path), benchGoKeyFile());
+// The file once each configured repo's §3b Subscription pin naming an account has moved into its Repos
+// table, which then alone decides that repo: the first read makes the table, and a later one adds a repo
+// set up since. Never by a worker, and not where there is no file and no row pins anything.
+//   -> subs, re-read when written
+export function migratedSubs(L, subs, path = subscriptionsPath(), root = deskConfigRoot()) {
+  if (subs.errors.length || process.env.DESK_AUTOPILOT_WORKER === '1') return subs;
+  const r = L.migrateRepoPins(subs, configuredRepos(root).map(({ slug }) => ({ slug, value: repoConfigValue(slug, 'subscription', root) })));
+  if (!r.pins.length && (subs.pinsMigrated || !subs.exists)) return subs;
+  const saved = writeWithBackup(path, r.text, { dated: !subs.pinsMigrated });
+  console.error(subs.pinsMigrated ? `${path}: ${saved}` : `${path}: each repo's coding and reviews pins now live in its Repos table, which alone decides them; ${saved}`);
+  for (const p of r.pins) console.error(`${p.slug}: coding pinned to ${L.pinWord(p.coding)}, from its config's Subscription row`);
+  return readSubs(L, path);
+}
+// The repos pinned to login `l`: for coding, by their pin (their Subscription row before the Repos
+// table); for reviews, by the Repos table.   -> [slug]
+export function pinnedRepos(L, subs, l) {
+  const coding = l.tool === 'claude' ? repoSubscriptions(L, subs).filter((s) => s.source === 'row' && s.login?.dir === l.dir).map((s) => s.slug) : [];
+  const reviews = (subs.repos ?? []).filter((r) => { const t = L.pinTarget(subs, r.reviews); return t?.tool === l.tool && t.dir === l.dir; }).map((r) => r.slug);
+  return [...new Set([...coding, ...reviews])].sort();
+}
+// A configured repo by its slug, or by its name alone (studia-web for acme__studia-web) where one has it.
+export function repoNamed(name, cmd, root = deskConfigRoot()) {
+  const slugs = configuredRepos(root).map((r) => r.slug);
+  const hit = slugs.includes(name) ? [name] : slugs.filter((s) => s.split('__').pop() === name);
+  if (hit.length === 1) return hit[0];
+  throw new DeskConfigError(`desk-env subscription ${cmd}: ${hit.length ? `${name} is ${hit.join(' and ')}: give the slug` : `no repo config for "${name}" under ${join(root, 'repos')}`}`);
+}
+
+// Pins another repo's coding to `default`, or to an email one of this computer's Claude logins is
+// signed in to: the listed login by name, else the email (stored lowercase), in subscriptions.md's Repos
+// table. An unknown email or repo, or an email whose login is set off, is refused with nothing changed.
 //   -> { slug, was, now }
 export async function setRepoSubscription(slug, value, root = deskConfigRoot()) {
   const L = await import('./logins.mjs');
   const config = join(root, 'repos', String(slug), 'config.md');
-  const row = CONFIG_ROWS.subscription.row;
   if (!/^[\w.-]+$/.test(String(slug)) || !existsSync(config)) throw new DeskConfigError(`desk-env subscription set: no repo config for "${slug}" under ${join(root, 'repos')}`);
   const now = String(value ?? '').trim().toLowerCase();
   if (!now || now.includes('`') || /\s/.test(now)) throw new DeskConfigError('desk-env subscription set: the value is `default` or an account email');
-  const subs = now === 'default' ? null : L.readSubscriptions(subscriptionsPath());
-  const off = subs && L.offSubscriptionLogin(subs, now);
-  if (off) throw new DeskConfigError(`desk-env subscription set: ${now} is off (claude ${off.name}), so desk starts no new work on it: set it unused first (desk-env logins set claude ${off.name} unused); ${slug}'s config is unchanged`);
-  if (subs && !L.subscriptionLogin(subs, now)) {
-    throw new DeskConfigError(`desk-env subscription set: ${now} is not one of this computer's subscriptions: sign it in and add it in desk-q view 6 (Usage) first; ${slug}'s config is unchanged`);
+  const path = subscriptionsPath();
+  const read = readSubs(L, path);
+  const off = now !== 'default' && L.offSubscriptionLogin(read, now);
+  if (off) throw new DeskConfigError(`desk-env subscription set: ${now} is off (claude ${off.name}), so desk starts no new work on it: set it unused first (desk-env logins set claude ${off.name} unused); ${slug}'s pin is unchanged`);
+  const login = now === 'default' ? null : L.subscriptionLogin(read, now);
+  if (now !== 'default' && !login) {
+    throw new DeskConfigError(`desk-env subscription set: ${now} is not one of this computer's subscriptions: sign it in and add it in desk-q view 6 (Usage) first; ${slug}'s pin is unchanged`);
   }
-  const was = repoConfigValue(slug, 'subscription', root)?.toLowerCase() ?? 'default';
-  if (!setRowValue(config, '3b', row, now)) addTemplateRow({ config, section: '3b', row, value: now });
+  const subs = migratedSubs(L, read, path, root);
+  const prev = L.repoPin(subs, slug, 'coding');
+  const was = prev ? L.repoSubscription(subs, { pin: prev, source: 'row' }).email ?? L.pinWord(prev) : 'default';
+  const pin = login ? L.emailPin(subs, now, login) : null;
+  writeWithBackup(path, L.setRepoPin(subs, { slug, role: 'coding', pin }).text);
   return { slug, was, now };
 }
 
@@ -3038,7 +3097,7 @@ export const PATH_VARS = Object.keys(PATHS);
 // or the lever freeze: the user's to
 // confirm, so a worker is refused them here as well as by its deny rules. The deny rules match on the
 // command's start, and `--batch <name>` may come before the subcommand, so they cannot hold alone.
-export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'levers freeze', 'levers thaw'];
+export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'levers freeze', 'levers thaw'];
 export const PER_REPO_ENV = ['DESK_BATCH', ...Object.keys(PATHS).filter((k) => !MACHINE_PATHS.includes(k)), ...Object.keys(IDENTITY)];
 export const shellQuote = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 

@@ -216,25 +216,49 @@
 //                                             for the one in flight; nothing to take with no team (exit 0)
 //   node desk-env.mjs subscription [--json]   print the Claude subscription this repo's work runs on as
 //                                             SUBSCRIPTION=, LOGIN=, FOLDER=, CONFIG_DIR= and SOURCE=:
-//                                             DESK_SUBSCRIPTION, then config §3b Subscription (`row`), then
-//                                             this computer's default; exit 4 naming an email no login here
-//                                             is signed in to
+//                                             DESK_SUBSCRIPTION, then its coding pin (`row`: subscriptions.md's
+//                                             Repos table, or before that table exists config §3b
+//                                             Subscription), then this computer's default; exit 4 naming an
+//                                             email no login here is signed in to
 //   node desk-env.mjs subscription list [--json]
-//                                             every repo's resolved subscription (row, default or unknown
-//                                             email), ignoring DESK_SUBSCRIPTION
+//                                             every Claude, Codex and OpenCode Go subscription numbered from 1
+//                                             in the file's order, with its kind, account, plan, model and
+//                                             coding and reviews role, then each repo's coding and reviews
+//                                             subscription (same_reviewer when one), ignoring DESK_SUBSCRIPTION.
+//                                             Each read moves a repo's §3b Subscription pin into the Repos
+//                                             table while it lists no row for that repo; its row then decides
+//   node desk-env.mjs subscription set <repo> <coding|reviews> <n|default>
+//                                             pin a repo's coding or reviews to subscription n, or back to the
+//                                             default; refused for a kind desk cannot do that work on yet, or
+//                                             a subscription off or signed out
 //   node desk-env.mjs subscription set <slug> <default|email>
-//                                             write that repo's Subscription row, naming the previous value,
-//                                             then each first-run prompt its login has not answered for the
-//                                             repo's checkout, with the command that answers it
+//                                             pin that repo's coding to the Claude login signed in to email,
+//                                             naming the previous value, then each first-run prompt its login
+//                                             has not answered for the repo's checkout, with its command
+//   node desk-env.mjs subscription default <coding|reviews> <n>
+//                                             make subscription n the coding (a Claude one) or reviews (a Codex
+//                                             one) default; the previous default loses the role
+//   node desk-env.mjs subscription add opencode-go <name>
+//                                             add an OpenCode Go subscription last, printing the key file it
+//                                             reads, ~/.config/desk/opencode-logins/<name>.key
+//   node desk-env.mjs subscription remove <n>
+//                                             remove subscription n, leaving its folder or key file, which is
+//                                             not read again; refused while it holds a role
+//   node desk-env.mjs subscription models <n> [--json]
+//                                             the models OpenCode offers Go subscription n, each benched or not
+//   node desk-env.mjs subscription model <n> <model>
+//                                             set the model Go subscription n codes with: a benched one only
 import { readFileSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as M from './machine.mjs';
 import * as B from './behaviours.mjs';
 import * as RC from './vmmem-reclaim.mjs';
 import * as TS from './test-scope.mjs';
 import { jobKeyedPremerge } from './workflow-yaml.mjs';
 import { treeStatus } from './untracked.mjs';
+import { benchedModels } from './usage-files.mjs';
 import { PERMISSION_KEYS, CONFIG_ROWS, norm, DeskConfigError, isNone, parseCommandItem, EXTRA_MODELS, LEVERS, EFFORT_STARTS } from './config-schema.mjs';
 import {
   DESK_ENV_COMMANDS, DONTASK_WARNING, MACHINE_PATHS, PREVIEW_WAIT_S, WORKER_DENIED_WRITES, NoRepoConfigError, GetJsonUsage, IDENTITY, PATHS,
@@ -247,7 +271,7 @@ import {
   parseConfigFile, permission, permissionOrUnset, pinConfig, portClashes, portInUse, positiveInt, previewSlotArgs, proposePort, psRows,
   readHarmRecord, readStops, reclaimLogFile, reclaimSettings, releaseChannel, repoBudgetDrift, repoCheckouts, repoPortClaims, repoRoot, repoSlug,
   repoSubscriptions, requiredFields, reviewRows, rowItems, rowValue, rssGiB, runBin, sentryConfig, sentryCurlConfig, sessionDefaultMode,
-  setFreeze, setRepoSubscription, shellQuote, showRows, stateDir, subscriptionsPath, sustainedBandGiB, sustainedStep, takenBatchArg,
+  migratedSubs, pinnedRepos, readSubs, repoNamed, setFreeze, setRepoSubscription, shellQuote, showRows, stateDir, subscriptionsPath, sustainedBandGiB, sustainedStep, takenBatchArg,
   testLockSlots, thisRepoSubscription, ticketKind, ticketlessLabelFor, trackerChangeLines, unsetRows, untrustedByLogin, untrustedLines,
   usedGiB, uuid, verdictLogins, vmmemNow, whereJson, workerBudget, workerEffort, workerLogTail, workerModels, worktreesDir,
   writeHarmRecord, writeWithBackup, wslOrNot, wslconfigPath,
@@ -1076,7 +1100,7 @@ try {
         const was = subs;
         subs = L.migrateSubscriptions(was);
         if (L.needsMigration(was) && !was.errors.length && process.env.DESK_AUTOPILOT_WORKER !== '1') {
-          const text = L.renderSubscriptions(subs.logins.filter((l) => l.source === 'file'), subs.removed);
+          const text = L.renderSubscriptions(subs.logins.filter((l) => l.source === 'file'), subs.removed, L.restOf(subs));
           const wrote = writeWithBackup(path, text, { dated: true });
           console.error(`${path}: now records one default per tool and every other login as unused; ${wrote}`);
           for (const l of L.migrationLines(was, text)) console.error(l);
@@ -1109,9 +1133,8 @@ try {
         }
         break;
       }
-      // The repos whose Subscription row runs on login `l`: it is neither removed nor turned off.
-      const repos = (l) => (l.tool === 'claude'
-        ? repoSubscriptions(L, subs).filter((s) => s.source === 'row' && s.login?.dir === l.dir).map((s) => s.slug) : []);
+      // The repos pinned to login `l`: it is neither removed nor turned off.
+      const repos = (l) => pinnedRepos(L, subs, l);
       if (sub === 'set' && rest.length >= 3) {
         const [tool, name, ...rule] = rest;
         const r = L.setRule(subs, { tool, name, rule: rule.join(' '), check: () => L.checkLogins(subs), repos });
@@ -1163,26 +1186,122 @@ try {
     case 'subscription': {
       const [sub, ...rest] = args;
       const L = await import('./logins.mjs');
-      const subs = L.readSubscriptions(subscriptionsPath());
+      const path = subscriptionsPath();
+      const subs = L.readSubscriptions(path);
       const json = args.includes('--json');
       const shown = (r) => ({ email: r.email, source: r.source, login: r.login?.name ?? null, folder: r.login?.folder ?? null, configDir: r.login?.configDir ?? null });
+      // A refusal from logins.mjs, named as this command's, exit 4.
+      const said = (fn) => { try { return fn(); } catch (e) { throw e instanceof DeskConfigError ? e : new DeskConfigError(`desk-env subscription ${sub}: ${e.message.replace(/^logins: /, '')}`); } };
+      const roleWord = (v) => { if (!L.ROLES.includes(v)) throw new DeskConfigError(`desk-env subscription ${sub}: the role is coding or reviews, not "${v}"`); return v; };
+      const nothing = (why) => new DeskConfigError(`desk-env subscription ${sub}: ${why}; nothing changed`);
       if (sub === 'list' && rest.every((a) => a === '--json')) {
-        const all = repoSubscriptions(L, subs);
-        if (json) console.log(JSON.stringify(all.map((r) => ({ slug: r.slug, ...shown(r) })), null, 2));
-        else for (const r of all) console.log([r.slug, r.email ?? '-', r.source, r.login?.folder ?? '-'].join('\t'));
+        const now = migratedSubs(L, readSubs(L, path), path);
+        const roles = L.subscriptionRoles(now, configuredRepos().map((r) => r.slug));
+        if (json) {
+          console.log(JSON.stringify({ file: path, exists: now.exists, errors: now.errors, subscriptions: roles.rows.map(L.subscriptionJson),
+            repos: roles.repos.map((r) => ({ slug: r.slug, coding: r.coding.sub?.n ?? null, coding_pinned: r.coding.pinned, reviews: r.reviews.sub?.n ?? null, reviews_pinned: r.reviews.pinned, same_reviewer: r.same })) }, null, 2));
+        } else for (const l of L.subscriptionLines(now, roles, path)) console.log(l);
         break;
       }
       if (sub === 'set' && rest.length === 2) {
         const r = await setRepoSubscription(rest[0], rest[1]);
         console.log(`${r.slug}: Subscription ${r.now} (was ${r.was})`);
         // The switch stands; what its login has still to answer for the repo's checkout is said.
-        for (const l of untrustedLines(untrustedByLogin(L, L.readSubscriptions(subscriptionsPath()), { only: r.slug }))) console.log(l);
+        for (const l of untrustedLines(untrustedByLogin(L, L.readSubscriptions(path), { only: r.slug }))) console.log(l);
+        break;
+      }
+      if (sub === 'set' && rest.length === 3) {
+        const slug = repoNamed(rest[0], sub);
+        const role = roleWord(rest[1]);
+        const read = readSubs(L, path);
+        const target = rest[2] === 'default' ? null : said(() => L.subscriptionAt(read, rest[2]));
+        const why = target && L.takeRefusal(target, role);
+        if (why) throw nothing(why);
+        const now = migratedSubs(L, read, path);
+        const r = said(() => L.setRepoPin(now, { slug, role, pin: target && L.pinOf(target) }));
+        console.log(writeWithBackup(path, r.text));
+        console.log(`${slug}: ${role} ${target ? `pinned to ${L.subLabel(target)}` : 'follows the default'}${r.was ? ` (was ${L.pinWord(r.was)})` : ''}`);
+        if (role === 'coding') for (const l of untrustedLines(untrustedByLogin(L, L.readSubscriptions(path), { only: slug }))) console.log(l);
+        break;
+      }
+      if (sub === 'default' && rest.length === 2) {
+        const role = roleWord(rest[0]);
+        const read = readSubs(L, path);
+        const target = said(() => L.subscriptionAt(read, rest[1]));
+        const why = L.takeRefusal(target, role);
+        if (why) throw nothing(why);
+        const r = said(() => (role === 'coding' ? L.setCodingDefault(read, target) : L.setReviewsDefault(read, target)));
+        console.log(writeWithBackup(path, r.text));
+        const was = r.was && L.numbered(read).find((s) => s.tool === r.was.tool && s.dir === r.was.dir);
+        console.log(`${role}: ${L.subLabel(target)} is the default${was ? `; ${L.subLabel(was)} no longer is` : ''}`);
+        break;
+      }
+      if (sub === 'add' && rest.length === 2) {
+        if (rest[0] !== L.GO) throw new DeskConfigError(`desk-env subscription add: a Claude or Codex subscription is added by signing a folder in (desk-q view 6, a); this adds ${L.GO} <name>`);
+        const read = readSubs(L, path);
+        const r = said(() => L.addGo(read, rest[1]));
+        console.log(writeWithBackup(path, r.text));
+        const s = L.numbered(L.readSubscriptions(path)).find((x) => x.tool === L.GO && x.name === rest[1]);
+        console.log(`${L.subLabel(s)}: added. Put its API key in ${L.tilde(s.dir)}, open to you only (chmod 600); desk never shows it.`);
+        break;
+      }
+      if (sub === 'remove' && rest.length === 1) {
+        const read = readSubs(L, path);
+        const target = said(() => L.subscriptionAt(read, rest[0]));
+        if (target.tool === L.GO) {
+          const text = said(() => L.removeGo(read, target, L.subscriptionRoles(read, configuredRepos().map((r) => r.slug))));
+          console.log(writeWithBackup(path, text));
+          console.log(`${L.subLabel(target)}: removed; ${existsSync(target.dir) ? `its key file ${target.folder} is kept, and is not read again` : `it had no key file at ${target.folder}`}`);
+          break;
+        }
+        const r = said(() => L.removeLogin(read, { tool: target.tool, name: target.name, check: () => L.checkLogins(read), repos: (l) => pinnedRepos(L, read, l) }));
+        console.log(writeWithBackup(path, r.text));
+        console.log(`${L.subLabel(target)}: removed; ${r.login.folder} and its sign-in are left as they are`);
+        break;
+      }
+      if ((sub === 'models' && rest.filter((a) => a !== '--json').length === 1) || (sub === 'model' && rest.length === 2)) {
+        const read = readSubs(L, path);
+        const target = said(() => L.subscriptionAt(read, rest[0]));
+        if (target.tool !== L.GO) throw nothing(`only an OpenCode Go subscription takes a model, and ${L.subLabel(target)} is a ${L.KIND_LABEL[target.tool]} subscription`);
+        const benched = benchedModels();
+        if (sub === 'model') {
+          const model = rest[1].includes('/') ? rest[1] : `${L.GO}/${rest[1]}`;
+          if (!L.isGoModel(model)) throw nothing(`${model} is not an OpenCode Go model, and ${L.subLabel(target)} sends its key to OpenCode Go alone: choose one of desk-env subscription models ${rest[0]}`);
+          if (!benched.has(model.toLowerCase())) throw nothing(`${model} has not been benched, and desk codes only on a benched model: bench it first (/desk-bench)`);
+          console.log(writeWithBackup(path, said(() => L.setGoModel(read, target, model))));
+          console.log(`${L.subLabel(target)}: codes with ${model}`);
+          break;
+        }
+        const url = process.env.DESK_OPENCODE_MODELS_URL || L.GO_MODELS_URL;
+        let ids;
+        try {
+          const body = url.startsWith('file:') ? JSON.parse(readFileSync(fileURLToPath(url), 'utf8'))
+            : await (async () => { const res = await fetch(url, { signal: AbortSignal.timeout(20000) }); if (!res.ok) throw new Error(`it answered HTTP ${res.status}`); return res.json(); })();
+          ids = L.goModelIds(body);
+        } catch (e) { throw new DeskConfigError(`desk-env subscription models: OpenCode's model list at ${url} could not be read: ${e.message}`); }
+        const rows = ids.map((model) => ({ model, benched: benched.has(model.toLowerCase()), current: model === target.model }));
+        if (json) console.log(JSON.stringify({ subscription: target.n, models: rows }, null, 2));
+        else for (const r of rows) console.log(`${r.model}  ${r.benched ? 'benched' : 'not benched'}${r.current ? `  (${L.subLabel(target)} codes with it)` : ''}`);
         break;
       }
       if (sub === undefined || (sub === '--json' && !rest.length)) {
         const r = thisRepoSubscription(L, subs);
+        if (r.go) {
+          // No login: its workers run claude on OpenCode's endpoint with this key file and model.
+          const s = { email: r.email, source: r.source, kind: L.GO, name: r.go.name, keyFile: r.go.folder, model: r.go.model ?? null };
+          if (json) console.log(JSON.stringify(s, null, 2));
+          else for (const [k, v] of [['SUBSCRIPTION', s.email], ['KIND', s.kind], ['NAME', s.name], ['KEY_FILE', s.keyFile], ['MODEL', s.model], ['SOURCE', s.source]]) console.log(`${k}=${shellQuote(v ?? '')}`);
+          break;
+        }
+        if (r.codex) {
+          // No Claude login: its workers run codex exec on this Codex login's folder.
+          const s = { email: r.email, source: r.source, kind: 'codex', name: r.codex.name, folder: r.codex.folder };
+          if (json) console.log(JSON.stringify(s, null, 2));
+          else for (const [k, v] of [['SUBSCRIPTION', s.email], ['KIND', s.kind], ['NAME', s.name], ['FOLDER', s.folder], ['SOURCE', s.source]]) console.log(`${k}=${shellQuote(v ?? '')}`);
+          break;
+        }
         if (!r.login) {
-          throw new DeskConfigError(`desk-env subscription: ${r.from} names ${r.email}, which is not one of this computer's subscriptions, so this repo has none (it never falls back to the default): sign that account in and add it in desk-q view 6 (Usage), or change ${r.fix}`);
+          throw new DeskConfigError(`desk-env subscription: ${r.from} names ${r.email ?? r.pin}, which is not one of this computer's subscriptions, so this repo has none (it never falls back to the default): sign that account in and add it in desk-q view 6 (Usage), or change ${r.fix}`);
         }
         const s = shown(r);
         if (json) console.log(JSON.stringify(s, null, 2));
@@ -1207,7 +1326,7 @@ try {
         process.exitCode = open || !r.login ? 1 : 0;
         break;
       }
-      console.error('usage: desk-env.mjs subscription [--json] | list [--json] | set <slug> <default|email> | cloud-trust');
+      console.error('usage: desk-env.mjs subscription [--json] | list [--json] | set <repo> <coding|reviews> <n|default> | set <slug> <default|email> | default <coding|reviews> <n> | add opencode-go <name> | remove <n> | models <n> [--json] | model <n> <model> | cloud-trust');
       process.exit(2);
       break;
     }
