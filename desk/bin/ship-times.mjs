@@ -81,17 +81,24 @@ const from = (m) => m.from ?? m.merged_at;
 
 // The records a scan adds for `merges` ([{ticket, pr, merged_at, from?, shas}]), given those already kept.
 // `deploys` reads GitHub: environments(), list(name, sinceIso), statuses(id), and contains(shas, sha),
-// true, false or null where it cannot tell. -> { written, unshipped: [{target, why, tickets}], unread }
+// true, false or null where it cannot tell. -> { written, unshipped: [{target, why, tickets}], unread, final }
 // The records are given one merge at a time, so a scan can stop between two: `judge(m)` answers merge m
 // (one of `merges`) on every target, and `done()` gives the records for every merge judged. Once `over()`
 // is true no further GitHub or git read starts, and `judge` returns false for a merge it did not finish.
 // A merge already recorded as shipped to a target is not walked back again: only a rollback can change it.
-export function shipReader({ merges, have, targets, deploys, at, over = () => false }) {
+// `final` ({[id]: {created_at, statuses}}, from an earlier scan's `done().final`) holds deployments whose
+// outcome can no longer change, so their statuses are not asked for again and a walk longer than one
+// scan's budget goes on where the last stopped. `done().final` is it again, with this scan's added and
+// any deployment made before the earliest a watched merge could be in dropped.
+export function shipReader({ merges, have, targets, deploys, at, over = () => false, final = {} }) {
   const out = { written: [], unshipped: [], unread: [] };
   const kept = new Map(have.filter((r) => r.kind === 'shipped' || r.kind === 'rolled_back').map((r) => [stateKey(r), r]));
   const read = (f) => (...a) => { if (over()) throw new PastBudget(); return f(...a); };
   const memo = new Map();
-  const statuses = (id) => { if (!memo.has(id)) memo.set(id, read(deploys.statuses)(id)); return memo.get(id); };
+  const statuses = (id) => {
+    if (!memo.has(id)) memo.set(id, Object.hasOwn(final, id) ? final[id].statuses : read(deploys.statuses)(id));
+    return memo.get(id);
+  };
   const contains = read(deploys.contains);
   const since = new Date(Math.min(...merges.map((m) => Date.parse(from(m)))) - HOUR_MS).toISOString();
   const missed = new Map();
@@ -137,7 +144,30 @@ export function shipReader({ merges, have, targets, deploys, at, over = () => fa
       }
     }
   };
-  return { judge: judgeOne, done: () => ({ ...out, unshipped: [...missed.values()] }) };
+  return { judge: judgeOne, done: () => ({ ...out, unshipped: [...missed.values()], final: finalOf(final, listed, memo, since) }) };
+}
+
+// A deployment's outcome is final once it ended other than in success, or it succeeded and a newer one on
+// its environment has too: only the newest success can still be made inactive or fail after.
+const ENDED = new Set(['failure', 'error']);
+function finalOf(before, listed, memo, since) {
+  const keep = (d) => Date.parse(d.created_at) >= Date.parse(since);
+  const out = Object.fromEntries(Object.entries(before).filter(([, d]) => keep(d)));
+  for (const environments of listed.values()) {
+    for (const { list } of environments ?? []) {
+      let newer = false;
+      for (const d of list) {
+        if (!memo.has(d.id)) continue;
+        const st = memo.get(d.id);
+        const ended = st.find((s) => s.state !== 'inactive')?.state;
+        if ((ENDED.has(ended) || (ended === 'success' && newer)) && keep(d)) {
+          out[d.id] = { created_at: d.created_at, statuses: st.map(({ state, created_at, log_url, target_url }) => ({ state, created_at, log_url, target_url })) };
+        }
+        if (ended === 'success') newer = true;
+      }
+    }
+  }
+  return out;
 }
 
 // A ticket's recorded times for PR `pr`, each with its evidence link:
