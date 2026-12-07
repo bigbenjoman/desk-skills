@@ -66,7 +66,7 @@ export function condGet(path, pick, cache = null, run = ghRun, jq = null, ttl = 
   return v;
 }
 
-export function openCache(path,{ now = Date.now(), ttl = CACHE_MS } = {}) {
+export function openCache(path, { now = Date.now(), ttl = CACHE_MS } = {}) {
   let entries = {};
   if (path) {
     try {

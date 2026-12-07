@@ -46,7 +46,6 @@ import {
 } from './read-cache.mjs';
 import { stepFailed, runnerFault, OFFLINE_FILE } from './gate.mjs';
 import { runIdFrom } from './evidence.mjs';
-import { parseHttp } from './gh-calls.mjs';
 
 export const FILE = 'base-red.json';
 // How many of the base's newest first-parent commits are read for a check's latest completed run.
@@ -520,7 +519,7 @@ export function cachedRead(read, cache, required = [], { now = Date.now() } = {}
 }
 
 const json = (s) => { try { return s == null ? null : JSON.parse(s); } catch { return null; } };
-export { parseHttp, ETAG_MS, etagKey, condGet, RUNS_JQ };
+export { ETAG_MS, etagKey, condGet, RUNS_JQ };
 const SHA = /^[0-9a-f]{40}$/;
 export const jobIdFrom = (url) => /\/job\/(\d+)/.exec(String(url ?? ''))?.[1] ?? null;
 export { originIs, lsRemoteTip };

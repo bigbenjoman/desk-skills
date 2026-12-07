@@ -677,7 +677,8 @@ test('a base that could not be read keeps the record as it was', () => {
 
 // DS-970: the REST reads go conditionally, against a counting gh stub that answers 304 to the ETag it
 // last gave for a path, as GitHub does, and whose 304s the rate limit does not count.
-const { ghRead, condGet, parseHttp, etagKey, COMMIT_JQ, RUNS_JQ, PUSH_RUNS_JQ, ETAG_MS } = await import('../desk/bin/base-red.mjs');
+const { ghRead, condGet, etagKey, COMMIT_JQ, RUNS_JQ, PUSH_RUNS_JQ, ETAG_MS } = await import('../desk/bin/base-red.mjs');
+const { parseHttp } = await import('../desk/bin/gh-calls.mjs');
 const api = (store) => {
   const calls = [];
   const run = (args) => {
