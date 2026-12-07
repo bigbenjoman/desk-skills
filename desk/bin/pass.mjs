@@ -205,6 +205,7 @@ import {
 import {
   RESTATE_MS,
   UNREADABLE,
+  baseHasBranch,
   capAfter,
   checkCond,
   checksWhy,
@@ -2976,12 +2977,10 @@ const clearsRead = {
     const source = E.configValue('default-branch');
     const base = E.batchBase() ?? source;
     if (base === branch) return { holds: true };
-    cached(`fetch:${base}:${branch}`, () => readOrThrow(`git fetch ${base} ${branch}`, 'git',
-      ['-C', MAIN, 'fetch', '-q', 'origin', `refs/heads/${base}:refs/remotes/origin/${base}`, `refs/heads/${branch}:refs/remotes/origin/${branch}`]));
-    const n = Number(readOrThrow(`git rev-list origin/${base}..origin/${branch}`, 'git', ['-C', MAIN, 'rev-list', '--count', `origin/${base}..origin/${branch}`]));
-    if (!n) return { holds: true };
     const why = branch === source && baseNotSynced ? `, and the base did not sync this pass: ${baseNotSynced}` : '';
-    return { holds: false, note: `${base} is ${n} commit(s) behind ${branch}${why}` };
+    // A branch deleted after its PR merged is read through that PR.
+    const merged = (b) => JSON.parse(readOrThrow(`gh pr list --head ${b}`, 'gh', ['pr', 'list', '--repo', GH_REPO, '--head', b, '--state', 'merged', '--json', 'number,mergeCommit,headRefOid']) || '[]');
+    return cached(`base-contains:${base}:${branch}`, () => baseHasBranch((args) => shOut('git', ['-C', MAIN, ...args]), base, branch, { merged, why }));
   },
   link: (l) => linkThere(cached(`links:${l.key}`, () => JSON.parse(readOrThrow(`desk-jira get ${l.key}`, 'desk-jira', ['get', l.key, '--json']))?.fields?.issuelinks), l),
   reviews: (n) => cached(`reviews:${n}`, () => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'headRefOid,reviews']))),
