@@ -21,18 +21,17 @@
 //   failed {key, cause, line}   the standing line of a failed ticket this step retries or has raised
 //   ledger {ledger}             what the step remembers between passes (<state>/reconcile.json)
 import { createHash } from 'node:crypto';
-import { isHeld, spinePark, leftPark, stoppedHold, dateHeld, personStepPark, mergedCurrent, failedWhy } from '../batch-state.mjs';
+import { personStepPark, mergedCurrent, failedWhy } from '../batch-state.mjs';
 import { closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { outsideLanded } from './parks.mjs';
-import { blockersOf } from '../queue-states.mjs';
 import { mergedPrs } from '../queue-store.mjs';
 import { parkClass, WAITING_CLASSES } from '../failure-class.mjs';
 import { subjectOf } from '../decider.mjs';
 import { questionKey } from '../not-now.mjs';
 import { normaliseLine } from '../evidence.mjs';
-import { UNREADABLE } from '../clears-when.mjs';
+import { claimed, ownPark, landedHoldBlockers, clearsKeys, typedKey, retryTimerLine } from '../reconcile-modes.mjs';
 
-export { MASTER_ROW, RULES, ruleModes, anyRule } from '../reconcile-modes.mjs';
+export { MASTER_ROW, RULES, ruleModes, anyRule, keysNamed } from '../reconcile-modes.mjs';
 
 // A failed ticket is requeued on a timer at most twice per ticket, failure class and head, the first
 // RETRY_WAIT_MS[0] after the pass that first saw the failure; the failure after those is the person's.
@@ -44,16 +43,6 @@ export const SAID_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const h = (s) => createHash('sha256').update(String(s)).digest('hex').slice(0, 12);
 // What a wait is about, however it is worded: the ticket, its cause class and its subject.
 export const waitSubject = (key, text) => `${key}|${parkClass(text).class}|${subjectOf(text, key) ?? questionKey(text)}`;
-// Every ticket key a line of prose names, once each.
-export const keysNamed = (text, pattern) => {
-  const own = pattern ? [...String(text ?? '').matchAll(new RegExp(`(?<![A-Za-z0-9_])(?:${pattern})(?![A-Za-z0-9_])`, 'gi'))].map((m) => m[0]) : [];
-  const other = String(text ?? '').match(/(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9_]*-\d+(?![A-Za-z0-9_])/g) ?? [];
-  return [...new Set([...own, ...other].map((k) => k.toUpperCase()))];
-};
-
-const claimed = (t) => !!t.park?.claim?.session;
-// A parked ticket this step may act on: not one a session holds, nor a spine's or finished batch's park.
-const ownPark = (t) => t.state === 'parked' && !claimed(t) && !spinePark(t) && !leftPark(t);
 const waiting = (t) => (t.state === 'parked' ? ownPark(t) : t.state === 'failed' || t.state === 'triaged');
 
 // One settle. At shadow each is yielded once, however many passes would make it.
@@ -130,8 +119,7 @@ function* hasLanded(t, p, s, truths) {
   return outsideLanded(b, yield* truth());
 }
 function* landedHold(t, s, truths) {
-  if (!isHeld(t) || stoppedHold(t) || dateHeld(t) || claimed(t)) return false;
-  const by = blockersOf(t);
+  const by = landedHoldBlockers(t);
   if (!by.length) return false;
   for (const p of by) if (!(yield* hasLanded(t, p, s, truths))) return false;
   const what = `${by.join(', ')} landed on ${s.base}`;
@@ -145,11 +133,10 @@ function* landedHold(t, s, truths) {
 // An unreadable clears-when naming exactly one other ticket waits on that ticket being done. One naming
 // several is left as it is, and said once for its ticket, cause and subject.
 function* typedClears(t, s, ledger) {
-  const c = t.park?.clears_when;
-  if (!ownPark(t) || isHeld(t) || c?.kind !== UNREADABLE) return;
   // Other tickets only: its own key names nothing it waits on. A token of another project's shape counts, so a doubtful wait is left.
-  const keyRe = s.ticketPattern ? new RegExp(`^(?:${s.ticketPattern})$`, 'i') : null;
-  const keys = keysNamed(c.text, s.ticketPattern).filter((k) => k !== t.key.toUpperCase());
+  const keys = clearsKeys(t, s.ticketPattern);
+  if (!keys) return;
+  const c = t.park.clears_when;
   if (keys.length >= 2) {
     const id = `untyped|${waitSubject(t.key, c.text)}`;
     if (ledger.said[id]) return;
@@ -157,8 +144,8 @@ function* typedClears(t, s, ledger) {
     yield { type: 'note', rule: 'reconcile-typed-clears', id, key: t.key, line: `untyped: its clears-when "${c.text}" names ${keys.join(', ')}, so it is left as it is` };
     return;
   }
-  const [key] = keys;
-  if (!key || !keyRe || !keyRe.test(key)) return;
+  const key = typedKey(keys, s.ticketPattern);
+  if (!key) return;
   yield* settle(s, 'reconcile-typed-clears', {
     id: `${t.key}|${key}|${h(c.text)}`, key: t.key, verb: 'set', category: 'engineering',
     fields: [`park.clears_when=${JSON.stringify({ kind: 'ticket-done', ticket: key })}`],
@@ -222,7 +209,7 @@ function* retry(t, s, ledger) {
     if (s.modes['reconcile-retry'] === 'on') r.refused = episode;
   }
   if (s.modes['reconcile-retry'] === 'on' && r.refused !== episode) {
-    yield { type: 'failed', key: t.key, cause: 'timer', line: `${t.key}: FAILED (${why}) — reconcile requeues it at ${r.due}, or sooner on changed evidence` };
+    yield { type: 'failed', key: t.key, cause: 'timer', line: retryTimerLine(t.key, why, r.due) };
   }
 }
 

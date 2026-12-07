@@ -76,13 +76,16 @@ export function compare(rows, { now = Date.now(), since = WEEK } = {}) {
 }
 
 const delta = (a, b) => (a === b ? 'same' : `${a > b ? '+' : ''}${a - b}`);
+// One count this window against the one before: `- parked: 4 (week before 2, +2)`. The decider's settle
+// counts (decider.mjs settleLines) are written the same way.
+export const compareLine = (name, x, y, label = 'week before') => `- ${name}: ${x} (${label} ${y}, ${delta(x, y)})`;
 // The review as lines, one per class either window holds (CLASSES first, then any other a row names),
-// then the total and the stops whose class was inferred: `- parked: 4 (week before 2, +2)`.
+// then the total and the stops whose class was inferred.
 export function reviewLines(cmp, { label = 'week before' } = {}) {
   if (!cmp) return [];
   const { now: a, before: b } = cmp;
   const keys = [...CLASSES, ...Object.keys({ ...a.classes, ...b.classes }).filter((k) => !CLASSES.includes(k))];
-  const line = (name, x, y) => `- ${name}: ${x} (${label} ${y}, ${delta(x, y)})`;
+  const line = (name, x, y) => compareLine(name, x, y, label);
   return [
     ...keys.filter((k) => a.classes[k] || b.classes[k]).map((k) => line(k, a.classes[k] ?? 0, b.classes[k] ?? 0)),
     line('all stops', a.total, b.total),

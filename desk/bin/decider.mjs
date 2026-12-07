@@ -36,9 +36,10 @@ import { saveAnswer } from './briefing.mjs';
 import { CLEARS_WHEN_FORMS, asksStep, describeCond, personClears, recorded, restating } from './clears-when.mjs';
 import { acceptCall, personsCall, recommendedOf } from './accept-gaps.mjs';
 import { takeableGap } from './fix-tries.mjs';
-import { needsSession, passRuns, planPark, leftPark, personOnlyStep, LEFT_PREFIX, moveTargetsOf, targetsText, moveOffer, openUnknowns, isHeld, mergedCurrent, failedWhy } from './batch-state.mjs';
-import { blockersOf } from './queue-states.mjs';
-import { parkClass, WAITING_CLASSES } from './failure-class.mjs';
+import { needsSession, passRuns, planPark, leftPark, personOnlyStep, LEFT_PREFIX, moveTargetsOf, targetsText, moveOffer, openUnknowns, mergedCurrent } from './batch-state.mjs';
+import { landedHoldBlockers, clearsKeys, typedKey, isRetryTimerLine } from './reconcile-modes.mjs';
+import { revertFirstMode } from './revert-first.mjs';
+import { compareLine } from './stop-review.mjs';
 import { questionKey, readRegister, lookup } from './not-now.mjs';
 import { usageLimit } from './usage-limit.mjs';
 import { callLogin } from './call-login.mjs';
@@ -290,29 +291,29 @@ export function presort(items, state = null, { judgement = null, workerMay = nul
 // (JUDGEMENT_CAUSES) goes to the session, and one in neither goes too, logged as unclassified. At `off`
 // nothing is sorted.
 export const JUDGEMENT_ROW = 'decider-judgement-only';
-const JUDGEMENT_MODES = ['off', 'shadow', 'on'];
-export const judgementMode = (raw) => { const v = String(raw ?? '').trim().toLowerCase(); return JUDGEMENT_MODES.includes(v) ? v : 'shadow'; };
+export const judgementMode = (raw) => revertFirstMode(raw);
 
 // The cause classes a pass step settles by code, each with the preconditions read from `c`: {tickets
-// (the queue's), modes (pass/reconcile.mjs ruleModes), retries (reconcile.json's)}. A recorded
-// clears-when (presort's `waits`) and a done ticket's line (`drop`) are settled by code before this.
+// (the queue's), modes (reconcile-modes.mjs ruleModes), pattern (§4 Ticket key pattern)}, through the
+// predicates the reconcile step itself uses (reconcile-modes.mjs). A recorded clears-when (presort's
+// `waits`) and a done ticket's line (`drop`) are settled by code before this. The reconcile rules that
+// read the tracker first (done-merged, person-step) are not here: a pass runs them before its verdict,
+// so one whose read held was settled there, and one whose settle was refused is the person's.
 export const CODE_SETTLES = Object.freeze([
   {
     cause: 'dependency wait', rule: 'reconcile-landed-hold', what: 'every blocker of its hold has merged its current work, so a pass releases it',
     holds: (i, c) => {
-      const t = c.tickets?.[i.ticket];
-      const by = blockersOf(t ?? {});
-      return c.modes?.['reconcile-landed-hold'] === 'on' && isHeld(t) && by.length > 0 && by.every((k) => mergedCurrent(c.tickets, k));
+      const by = landedHoldBlockers(c.tickets?.[i.ticket]);
+      return c.modes?.['reconcile-landed-hold'] === 'on' && by.length > 0 && by.every((k) => mergedCurrent(c.tickets, k));
     },
   },
   {
-    cause: 'failed, on a retry timer', rule: 'reconcile-retry', what: 'it failed with retries left at its class and head, so a pass requeues it on its timer or on changed evidence',
-    holds: (i, c) => {
-      const t = c.tickets?.[i.ticket];
-      if (c.modes?.['reconcile-retry'] !== 'on' || t?.state !== 'failed' || WAITING_CLASSES.includes(parkClass(failedWhy(t)).class)) return false;
-      const r = c.retries?.[i.ticket];
-      return !r || (r.due != null && r.refused !== String(t.failed?.at ?? t.updated_at ?? ''));
-    },
+    cause: 'untyped wait on one ticket', rule: 'reconcile-typed-clears', what: 'its clears-when names one other ticket, so a pass types it as that ticket done',
+    holds: (i, c) => c.modes?.['reconcile-typed-clears'] === 'on' && !!typedKey(clearsKeys(c.tickets?.[i.ticket], c.pattern), c.pattern),
+  },
+  {
+    cause: 'failed, on a retry timer', rule: 'reconcile-retry', what: 'the pass says reconcile requeues it on its timer or on changed evidence',
+    holds: (i, c) => c.modes?.['reconcile-retry'] === 'on' && c.tickets?.[i.ticket]?.state === 'failed' && isRetryTimerLine(i.text, i.ticket),
   },
 ]);
 
@@ -330,9 +331,9 @@ export function judgementCause(item) {
 }
 
 // presort's `ask` sorted under `mode`: {ask (still for a session), code: [{item, cause, rule, what}],
-// judgement: [{item, cause}], unclassified: [item]}. `code` is left out of `ask` only at `on`.
+// unclassified: [item]}. `code` is left out of `ask` only at `on`.
 export function judgementSort(items, mode, c = {}) {
-  const out = { ask: [], code: [], judgement: [], unclassified: [] };
+  const out = { ask: [], code: [], unclassified: [] };
   if (mode === 'off') return { ...out, ask: [...items] };
   for (const item of items) {
     const s = CODE_SETTLES.find((r) => r.holds(item, c));
@@ -342,9 +343,7 @@ export function judgementSort(items, mode, c = {}) {
       continue;
     }
     out.ask.push(item);
-    const j = judgementCause(item);
-    if (j) out.judgement.push({ item, cause: j });
-    else out.unclassified.push(item);
+    if (!judgementCause(item)) out.unclassified.push(item);
   }
   return out;
 }
@@ -374,15 +373,16 @@ export function repeatRows(state, items, now = new Date()) {
     .map((i) => ({ at: now.toISOString(), kind: 'repeat', ticket: i.ticket, since: i.since ?? null }));
 }
 
-// Whether the queue `q` now holds `item`'s ticket otherwise than when it was listed (liveState): in
-// another state, parked afresh, gone, or waiting on a clears-when it did not have. An unread queue says no.
+// Whether the queue `q` now holds `item`'s ticket otherwise than when it was listed: in another state,
+// gone, or, for a park, parked afresh or waiting on a clears-when it did not have. A wait line recorded
+// only the ticket's state, so only that is compared. An unread queue says no.
 export function stateChanged(item, q) {
   if (!q?.tickets || item.kind === 'batch') return false;
   const t = q.tickets[item.ticket];
   if (!t) return true;
-  const parked = t.state === 'parked';
-  if (JSON.stringify([parked ? 'parked' : t.state ?? null, parked ? t.park?.since ?? null : null]) !== liveState(item)) return true;
-  return item.kind === 'parked' && condKey(t.park?.clears_when) !== item.clears;
+  if (item.kind !== 'parked') return (t.state ?? null) !== (item.state ?? null);
+  if (t.state !== 'parked' || (t.park?.since ?? null) !== (item.since ?? null)) return true;
+  return condKey(t.park?.clears_when) !== item.clears;
 }
 
 // A reaped session's row: of what it says it settled (outcome), how many tickets the queue `q` holds
@@ -408,12 +408,11 @@ export function settleCounts(log, decisions, from, to) {
   };
 }
 const SETTLE_LINES = [['code', 'code settles'], ['deciderChanged', 'decider settles with a state change'], ['noChange', 'decider sessions with no state change'], ['repeats', 'repeat parks'], ['sessions', 'decider sessions']];
-// The counts as lines, this window against the one before ({now, before}, each settleCounts'), or none
-// where both are empty: `- code settles: 4 (week before 2, +2)`.
-export function settleLines(cmp, { label = 'week before' } = {}) {
+// The counts as lines, this week against the week before ({now, before}, each settleCounts'), or none
+// where both are empty: `- code settles: 4 (week before 2, +2)` (stop-review.mjs compareLine).
+export function settleLines(cmp) {
   if (!cmp || SETTLE_LINES.every(([k]) => !cmp.now[k] && !cmp.before[k])) return [];
-  const delta = (a, b) => (a === b ? 'same' : `${a > b ? '+' : ''}${a - b}`);
-  return SETTLE_LINES.map(([k, name]) => `- ${name}: ${cmp.now[k]} (${label} ${cmp.before[k]}, ${delta(cmp.now[k], cmp.before[k])})`);
+  return SETTLE_LINES.map(([k, name]) => compareLine(name, cmp.now[k], cmp.before[k]));
 }
 
 // ---- taking a recommended review gap ---------------------------------------------------------------

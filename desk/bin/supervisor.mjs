@@ -1492,9 +1492,8 @@ function decide(state, s, v, q, now = new Date()) {
   // at `on`, one a code step settles once its preconditions hold is left to that step.
   const row = (id) => { try { return E.configValue(id); } catch { return null; } };
   const mode = judgementMode(row(JUDGEMENT_ROW));
-  let retries = {};
-  try { retries = JSON.parse(readFileSync(join(state, 'reconcile.json'), 'utf8'))?.retries ?? {}; } catch { /* none kept yet */ }
-  const sorted = judgementSort(forSession, mode, { tickets: q.tickets ?? {}, modes: ruleModes(row), retries });
+  const pattern = row('ticket-pattern');
+  const sorted = judgementSort(forSession, mode, { tickets: q.tickets ?? {}, modes: ruleModes(row), pattern: pattern && !E.isNone(pattern) ? pattern : null });
   const ask = sorted.ask;
   // A PR's review gaps the person's call, each recommended outside the ask categories, are taken for the
   // person under autopilot-judgement yes and logged (decider.mjs takeGaps): off the digest, unless taking

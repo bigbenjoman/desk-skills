@@ -1,4 +1,4 @@
-// suite: decider gets judgement items only, and its settles are counted apart from code settles (DS-1174)
+// suite: decider gets judgement items only, and its settles are counted apart from code settles
 // layer: L1
 // covers: desk/bin/decider.mjs desk/bin/digest.mjs
 // Under config §3b "Decider: judgement items only", what presort would give a session is sorted by its
@@ -13,7 +13,8 @@ import {
   deciderItems, presort, judgementSort, judgementMode, judgementCause, CODE_SETTLES, JUDGEMENT_CAUSES,
   readDeciderLog, logDecider, repeatRows, stateChanged, sessionRow, settleCounts, settleLines, deciderSettings,
 } from '../desk/bin/decider.mjs';
-import { ruleModes } from '../desk/bin/pass/reconcile.mjs';
+import { UNREADABLE } from '../desk/bin/clears-when.mjs';
+import { ruleModes, retryTimerLine, isRetryTimerLine } from '../desk/bin/reconcile-modes.mjs';
 import { checkin, DEFAULT_TIMES } from '../desk/bin/digest.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -32,8 +33,12 @@ const tickets = {
   // code: a hold whose every blocker has merged its current work (reconcile-landed-hold)
   H1: { key: 'H1', state: 'parked', lane: 'A', held_by: ['B1'], park: { question: 'held by orchestrator: waiting for B1 to merge', since: '2026-12-01T00:00:00Z' } },
   B1: { key: 'B1', state: 'done', merged_at: '2026-12-01T01:00:00Z' },
-  // code: a failure with retries left (reconcile-retry)
+  // code: an unreadable clears-when naming one other ticket (reconcile-typed-clears)
+  T1: { key: 'T1', state: 'parked', lane: 'A', park: { question: 'Can I go on once DS-7 lands?', since: '2026-12-01T00:30:00Z', clears_when: { kind: UNREADABLE, text: 'once DS-7 lands' } } },
+  // code: a failure the pass says reconcile requeues on its timer (reconcile-retry)
   F1: { key: 'F1', state: 'failed', lane: 'A', failed: { why: 'tests fail in tests/test_x.sh', at: '2026-12-01T02:00:00Z' } },
+  // neither: a failure the pass gives its own FAILED line, so reconcile holds no requeue for it
+  F2: { key: 'F2', state: 'failed', lane: 'A', failed: { why: 'worktree HEAD unreadable', at: '2026-12-01T02:00:00Z' } },
   // judgement: its retries spent, raised to the person
   F3: { key: 'F3', state: 'failed', lane: 'A', failed: { why: 'tests fail in tests/test_x.sh', at: '2026-12-01T02:00:00Z' } },
   // judgement: an acceptance-criteria change, a scope conflict, a product question
@@ -44,17 +49,18 @@ const tickets = {
   U1: { key: 'U1', state: 'parked', lane: 'A', park: { question: 'The worker stopped at Stage 5 with a note: see the log', since: '2026-12-01T04:00:00Z' } },
 };
 const v = {
-  parked: ['H1', 'P1', 'P2', 'P3', 'U1'].map((k) => ({ key: k, question: tickets[k].park.question })),
+  parked: ['H1', 'T1', 'P1', 'P2', 'P3', 'U1'].map((k) => ({ key: k, question: tickets[k].park.question })),
   waiting: [
-    'F1: tests fail in tests/test_x.sh',
+    retryTimerLine('F1', 'tests fail in tests/test_x.sh', '2026-12-01T02:15:00.000Z'),
+    'F2: FAILED (worktree HEAD unreadable) — requeue it (queue.mjs requeue F2), finish it by hand, or drop it',
     'F3: FAILED 3 times (application defect) at head abc123456: tests fail in tests/test_x.sh — requeue it (queue.mjs requeue F3), finish it by hand, or drop it',
   ],
 };
 const items = deciderItems(v, { tickets });
 const { ask } = presort(items);
-t('every fixture reaches presort\'s ask', ids(ask), 'H1,P1,P2,P3,U1,F1,F3');
-const retries = { F3: { cause: 'application defect', head: 'abc', failures: 3, due: null, episode: '2026-12-01T02:00:00Z' } };
-const ctx = { tickets, modes: ON, retries };
+t('every fixture reaches presort\'s ask', ids(ask), 'H1,T1,P1,P2,P3,U1,F1,F2,F3');
+const ctx = { tickets, modes: ON, pattern: 'DS-[0-9]+' };
+t('the timer line reads as one', `${isRetryTimerLine(v.waiting[0], 'F1')} ${isRetryTimerLine(v.waiting[1], 'F2')} ${isRetryTimerLine(v.waiting[0], 'F2')}`, 'true false false');
 
 // ---- the row ----
 t('unset is shadow', judgementMode(undefined), 'shadow');
@@ -63,31 +69,35 @@ t('on and off read as written, in any case', `${judgementMode(' ON ')} ${judgeme
 
 // ---- AC1: a cause class with a code rule whose preconditions hold is not sent ----
 const on = judgementSort(ask, 'on', ctx);
-t('AC1 at on, the landed hold and the failure with retries left are left to code', ids(on.code), 'H1,F1');
-t('AC1 each names its rule', on.code.map((x) => x.rule).join(','), 'reconcile-landed-hold,reconcile-retry');
-t('AC1 at on, neither goes to the session', ids(on.ask), 'P1,P2,P3,U1,F3');
+t('AC1 at on, the landed hold, the wait on one ticket and the failure on its timer are left to code', ids(on.code), 'H1,T1,F1');
+t('AC1 each names its rule', on.code.map((x) => x.rule).join(','), 'reconcile-landed-hold,reconcile-typed-clears,reconcile-retry');
+t('AC1 at on, none of them goes to the session', ids(on.ask), 'P1,P2,P3,U1,F2,F3');
 const shadow = judgementSort(ask, 'shadow', ctx);
-t('at shadow, each still goes to the session, sorted as one it would leave', `${ids(shadow.ask)} | ${ids(shadow.code)}`, 'H1,P1,P2,P3,U1,F1,F3 | H1,F1');
+t('at shadow, each still goes to the session, sorted as one it would leave', `${ids(shadow.ask)} | ${ids(shadow.code)}`, 'H1,T1,P1,P2,P3,U1,F1,F2,F3 | H1,T1,F1');
 const off = judgementSort(ask, 'off', ctx);
-t('at off nothing is sorted', `${ids(off.ask)} | ${off.code.length + off.judgement.length + off.unclassified.length}`, 'H1,P1,P2,P3,U1,F1,F3 | 0');
+t('at off nothing is sorted', `${ids(off.ask)} | ${off.code.length + off.unclassified.length}`, 'H1,T1,P1,P2,P3,U1,F1,F2,F3 | 0');
 t('AC1 a rule whose row is not on has no precondition holding', ids(judgementSort(ask, 'on', { ...ctx, modes: SHADOW }).code), '');
-const unmerged = { ...tickets, B1: { key: 'B1', state: 'running' } };
-t('AC1 a hold with a blocker not merged is not left to code', judgementSort(ask, 'on', { ...ctx, tickets: unmerged }).code.some((x) => x.item.ticket === 'H1'), false);
-const waitingOn = { ...tickets, F1: { ...tickets.F1, failed: { why: 'waiting on DS-12 to merge', at: 'x' } } };
-t('AC1 a failure waiting on a blocker is never retried, so not left to code', judgementSort(ask, 'on', { ...ctx, tickets: waitingOn }).code.some((x) => x.item.ticket === 'F1'), false);
-t('AC1 a failure whose retry was refused this episode is not left to code',
-  judgementSort(ask, 'on', { ...ctx, retries: { ...retries, F1: { due: '2026-12-01T03:00:00Z', refused: '2026-12-01T02:00:00Z' } } }).code.some((x) => x.item.ticket === 'F1'), false);
-t('both code rules are listed', CODE_SETTLES.map((r) => r.rule).join(','), 'reconcile-landed-hold,reconcile-retry');
+const leftOut = (tk, c = ctx) => judgementSort(ask, 'on', c).code.some((x) => x.item.ticket === tk);
+t('AC1 a hold with a blocker not merged is not left to code', leftOut('H1', { ...ctx, tickets: { ...tickets, B1: { key: 'B1', state: 'running' } } }), false);
+t('AC1 a hold a session claims is not left to code, as reconcile never releases it',
+  leftOut('H1', { ...ctx, tickets: { ...tickets, H1: { ...tickets.H1, park: { ...tickets.H1.park, claim: { session: 's1' } } } } }), false);
+t('AC1 a wait naming two tickets is not left to code',
+  leftOut('T1', { ...ctx, tickets: { ...tickets, T1: { ...tickets.T1, park: { ...tickets.T1.park, clears_when: { kind: UNREADABLE, text: 'once DS-7 and DS-8 land' } } } } }), false);
+t('AC1 a wait on one ticket is not left to code with no ticket pattern', leftOut('T1', { ...ctx, pattern: null }), false);
+t('AC1 a failure with the pass\'s own FAILED line (no requeue held) is not left to code', leftOut('F2'), false);
+t('AC1 the timer line of a ticket no longer failed is not left to code', leftOut('F1', { ...ctx, tickets: { ...tickets, F1: { ...tickets.F1, state: 'queued' } } }), false);
+t('the three code rules are listed', CODE_SETTLES.map((r) => r.rule).join(','), 'reconcile-landed-hold,reconcile-typed-clears,reconcile-retry');
 
 // ---- AC2: the judgement list goes to the decider ----
-t('AC2 every judgement fixture goes to the session with its cause', on.judgement.map((x) => `${x.item.ticket}=${x.cause}`).join(' | '),
+t('AC2 every judgement fixture goes to the session with its cause, and none as unclassified',
+  ['P1', 'P2', 'P3', 'F3'].map((k) => `${k}=${on.ask.some((i) => i.ticket === k) && !on.unclassified.some((i) => i.ticket === k) ? judgementCause(items.find((i) => i.ticket === k)) : 'missing'}`).join(' | '),
   'P1=acceptance-criteria change | P2=scope conflict | P3=product question | F3=failure unexplained after timed retries');
 t('AC2 the list is the ticket\'s four', JUDGEMENT_CAUSES.length, 4);
 t('AC2 a review gap needs-you quotes is read too', judgementCause({ text: 'G: DRAFT — PR #4 stays draft (gaps=1)', gapText: 'PERSON\'S CALL · AC1 — narrower than asked' }), 'acceptance-criteria change');
 
 // ---- AC3: neither list goes to the decider, logged as unclassified ----
-t('AC3 an item in neither list goes to the session as unclassified', `${on.ask.some((i) => i.ticket === 'U1')} ${ids(on.unclassified)}`, 'true U1');
-t('AC3 at shadow too', ids(shadow.unclassified), 'U1');
+t('AC3 an item in neither list goes to the session as unclassified', `${on.ask.some((i) => i.ticket === 'U1')} ${ids(on.unclassified)}`, 'true U1,F2');
+t('AC3 at shadow too', ids(shadow.unclassified), 'U1,F2');
 
 // ---- the decider log ----
 const root = scratch('decider-judgement-');
@@ -114,6 +124,9 @@ t('a park left as it was did not', stateChanged(p2, moved), false);
 t('a park given a clears-when changed', stateChanged(p2, { tickets: { P2: { ...tickets.P2, park: { ...tickets.P2.park, clears_when: { kind: 'ticket-done', ticket: 'X-1' } } } } }), true);
 t('an unread queue says no change', stateChanged(p1, {}), false);
 t('a dropped ticket changed', stateChanged(p1, { tickets: {} }), true);
+const w = deciderItems({ waiting: ['P2: CYCLE — a wait line on a parked ticket'] }, before)[0];
+t('a wait line on a park left as it was did not change', stateChanged(w, before), false);
+t('a wait line on a park since requeued changed', stateChanged(w, { tickets: { P2: { ...tickets.P2, state: 'queued', park: null } } }), true);
 const rec = { id: 'd1', items: [p1, p2] };
 const row1 = sessionRow(rec, { settled: [{ item: p1, did: 'requeued' }, { item: p2, did: 'requeued' }], handed: [], cost: 0.12 }, moved, now);
 t('a session row counts what it settled and what changed', j([row1.items, row1.settled, row1.changed, row1.cost]), j([2, 2, 1, 0.12]));
