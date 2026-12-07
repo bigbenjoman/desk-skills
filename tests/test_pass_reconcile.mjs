@@ -262,6 +262,10 @@ const putOff = (ticket, question, dir = '/state') => ({ ticket, question, cause:
   t('DS-1109 AC5 a PR that cannot be read refuses it, saying so', j([unread?.pr, /#44 could not be read/.test(unread?.refused ?? '')]), j([44, true]));
   t('DS-1109 AC5 a ticket with no PR is no bar', openPrOf({ key: 'AB-6' }, { read }), null);
   t('DS-1109 AC5 another repo\'s PR its status names is not read as this repo\'s', co('AB-7', { how: 'done' })?.refused, undefined);
+  // This repo's open draft #41 beside a status kept for another repo's merged #41: the draft is still read.
+  const twin = { key: 'AB-8', draft_pr: 41, pr_status: { pr: 41, state: 'MERGED', url: 'https://github.com/o/other/pull/41' } };
+  t('DS-1109 AC5 this repo\'s draft of the number another repo\'s status names is still read', openPrOf(twin, { read, here: 'https://github.com/o/r' })?.pr, 41);
+  t('DS-1109 AC5 so is its result PR of that number', openPrOf({ ...twin, draft_pr: undefined, result: { pr: 41 } }, { read, here: 'https://github.com/o/r' })?.pr, 41);
 }
 
 const quiet = withNoIo(() => run(snap(byKey(held('AB-1', 'AB-2'), { key: 'AB-2', state: 'done', merged_at: at(-1) }))).settles.length);

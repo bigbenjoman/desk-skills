@@ -24,15 +24,17 @@ const readJson = (path, fallback) => { try { return JSON.parse(readFileSync(path
 // The PR that keeps ticket `t` from being recorded done: one of its own PRs (its result, its draft, the
 // last status read) that `read` (batches.mjs prState) finds open now, unless it is the PR this close-out
 // says merged. The queue's stored status is never trusted alone: it is not refreshed while a ticket is
-// unfinished. A PR that cannot be read keeps it too. One its status names with another repo's url
-// (needs-you's elsewhereDone) is that repo's, not this repo's PR of that number, and is not read.
+// unfinished. A PR that cannot be read keeps it too. One only its status names, with another repo's url
+// (needs-you's elsewhereDone), is that repo's, not this repo's PR of that number, and is not read; the
+// same number as its result or draft is still this repo's, and is read.
 // -> {pr, unread} or null.
 export function openPrOf(t, { pr = null, how = 'merged', read = prState, here = hereRepo() } = {}) {
   const skip = how === 'merged' && pr != null ? Number(pr) : null;
-  const own = [...new Set([t?.result?.pr, t?.draft_pr, t?.pr_status?.pr].filter((n) => n != null).map(Number))];
+  const local = new Set([t?.result?.pr, t?.draft_pr].filter((n) => n != null).map(Number));
+  const own = [...new Set([...local, ...[t?.pr_status?.pr].filter((n) => n != null).map(Number)])];
   for (const n of own) {
     const { url } = recordedPr(t, n);
-    if (n === skip || (url && here && repoOfPr(url) !== here)) continue;
+    if (n === skip || (!local.has(n) && url && here && repoOfPr(url) !== here)) continue;
     let st;
     try { st = String(read(n) ?? '').toUpperCase(); } catch { return { pr: n, unread: true }; }
     if (!st) return { pr: n, unread: true };
