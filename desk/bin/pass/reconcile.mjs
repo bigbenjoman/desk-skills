@@ -35,7 +35,7 @@
 //   failed {key, cause, line}   the standing line of a failed ticket this step retries or has raised
 //   ledger {ledger}             what the step remembers between passes (<state>/reconcile.json)
 import { createHash } from 'node:crypto';
-import { isHeld, spinePark, leftPark, stoppedHold, dateHeld, personStepPark, mergedCurrent, failedWhy, needsSession } from '../batch-state.mjs';
+import { isHeld, stoppedHold, dateHeld, personStepPark, mergedCurrent, failedWhy, needsSession } from '../batch-state.mjs';
 import { PR_UNTIL } from '../asks.mjs';
 import { closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { outsideLanded } from './parks.mjs';
@@ -45,25 +45,12 @@ import { parkClass, WAITING_CLASSES } from '../failure-class.mjs';
 import { subjectOf } from '../decider.mjs';
 import { questionKey } from '../not-now.mjs';
 import { normaliseLine } from '../evidence.mjs';
-import { UNREADABLE } from '../clears-when.mjs';
+import { claimed, ownPark, clearsKeys, typedKey } from '../reconcile-modes.mjs';
 import { releaseLanded, closeSuperseded, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, CLOSE_GRANT,
   linkMirror, blockedByLines, LINK_MIRROR, LINK_GRANT, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from './settle.mjs';
 import { projectOf } from '../link-requests.mjs';
 
-export const MASTER_ROW = 'auto-reconcile';
-export const KEYED_WAITS = 'reconcile-keyed-waits';
-export const RULES = Object.freeze(['reconcile-done-merged', 'reconcile-person-step', 'reconcile-landed-hold', 'reconcile-typed-clears', 'reconcile-retry', KEYED_WAITS]);
-const RANK = { off: 0, shadow: 1, on: 2 };
-const modeOf = (raw, unset) => { const v = String(raw ?? '').trim().toLowerCase(); return Object.hasOwn(RANK, v) ? v : unset; };
-// Each rule's mode, from `read(rowId)`: the lower of the master row (unset is off) and its own (unset is on).
-export function ruleModes(read) {
-  const master = modeOf(read(MASTER_ROW), 'off');
-  return Object.fromEntries(RULES.map((r) => {
-    const own = modeOf(read(r), 'on');
-    return [r, RANK[own] < RANK[master] ? own : master];
-  }));
-}
-export const anyRule = (modes) => Object.values(modes).some((m) => m !== 'off');
+export { MASTER_ROW, RULES, KEYED_WAITS, ruleModes, anyRule, keysNamed } from '../reconcile-modes.mjs';
 
 // A failed ticket is requeued on a timer at most twice per ticket, failure class and head, the first
 // RETRY_WAIT_MS[0] after the pass that first saw the failure; the failure after those is the person's.
@@ -75,16 +62,6 @@ export const SAID_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const h = (s) => createHash('sha256').update(String(s)).digest('hex').slice(0, 12);
 // What a wait is about, however it is worded: the ticket, its cause class and its subject.
 export const waitSubject = (key, text) => `${key}|${parkClass(text).class}|${subjectOf(text, key) ?? questionKey(text)}`;
-// Every ticket key a line of prose names, once each.
-export const keysNamed = (text, pattern) => {
-  const own = pattern ? [...String(text ?? '').matchAll(new RegExp(`(?<![A-Za-z0-9_])(?:${pattern})(?![A-Za-z0-9_])`, 'gi'))].map((m) => m[0]) : [];
-  const other = String(text ?? '').match(/(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9_]*-\d+(?![A-Za-z0-9_])/g) ?? [];
-  return [...new Set([...own, ...other].map((k) => k.toUpperCase()))];
-};
-
-const claimed = (t) => !!t.park?.claim?.session;
-// A parked ticket this step may act on: not one a session holds, nor a spine's or finished batch's park.
-const ownPark = (t) => t.state === 'parked' && !claimed(t) && !spinePark(t) && !leftPark(t);
 const waiting = (t) => (t.state === 'parked' ? ownPark(t) : t.state === 'failed' || t.state === 'triaged');
 
 // One settle. At shadow each is yielded once, however many passes would make it.
@@ -430,17 +407,16 @@ function* mirrorLinks(s) {
 // An unreadable clears-when naming exactly one other ticket waits on that ticket being done. One naming
 // several is left as it is, and said once for its ticket, cause and subject.
 function* typedClears(t, s) {
-  const c = t.park?.clears_when;
-  if (!ownPark(t) || isHeld(t) || c?.kind !== UNREADABLE) return;
   // Other tickets only: its own key names nothing it waits on. A token of another project's shape counts, so a doubtful wait is left.
-  const keyRe = s.ticketPattern ? new RegExp(`^(?:${s.ticketPattern})$`, 'i') : null;
-  const keys = keysNamed(c.text, s.ticketPattern).filter((k) => k !== t.key.toUpperCase());
+  const keys = clearsKeys(t, s.ticketPattern);
+  if (!keys) return;
+  const c = t.park.clears_when;
   if (keys.length >= 2) {
     yield* noteOnce(s, 'reconcile-typed-clears', `untyped|${waitSubject(t.key, c.text)}`, t.key, `untyped: its clears-when "${c.text}" names ${keys.join(', ')}, so it is left as it is`);
     return;
   }
-  const [key] = keys;
-  if (!key || !keyRe || !keyRe.test(key)) return;
+  const key = typedKey(keys, s.ticketPattern);
+  if (!key) return;
   yield* settle(s, 'reconcile-typed-clears', {
     id: `${t.key}|${key}|${h(c.text)}`, key: t.key, verb: 'set', category: 'engineering',
     fields: [`park.clears_when=${JSON.stringify({ kind: 'ticket-done', ticket: key })}`],

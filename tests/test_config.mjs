@@ -1058,6 +1058,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'aws-watch-home|4|AWS fallback watch home',
     'gate-advance|3b|Phase gate advance', // DS-1189
     'settle-release-landed|3b|Settle: release landed holds', 'settle-close-superseded|3b|Settle: close superseded PRs',
+    'decider-judgement-only|3b|Decider: judgement items only', // DS-1174
     'settle-link-mirror|3b|Settle: mirror Blocked by lines', // DS-1118
     'reconcile-keyed-waits|3b|Reconcile: waits on landed work', // DS-1109
   ];

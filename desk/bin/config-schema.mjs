@@ -859,6 +859,7 @@ export const ROWS = Object.freeze([
   v('reconcile-typed-clears', '3b', 'Reconcile: prose waits on one ticket', 'off-shadow-on', 'on', dflt('on')),
   v('reconcile-retry', '3b', 'Reconcile: retry failed tickets', 'off-shadow-on', 'on', dflt('on')),
   v('reconcile-keyed-waits', '3b', 'Reconcile: waits on landed work', 'off-shadow-on', 'on', dflt('on')),
+  v('decider-judgement-only', '3b', 'Decider: judgement items only', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('settle-release-landed', '3b', 'Settle: release landed holds', 'off-shadow-on', 'shadow', dflt('off')),
   v('settle-close-superseded', '3b', 'Settle: close superseded PRs', 'off-shadow-on', 'shadow', dflt('off')),
   v('settle-link-mirror', '3b', 'Settle: mirror Blocked by lines', 'off-shadow-on', 'shadow', dflt('off')),
