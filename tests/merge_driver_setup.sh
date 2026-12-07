@@ -74,6 +74,12 @@ if (fs.existsSync('$T/gh.signedout')) { console.error('To get started with GitHu
 if (fs.existsSync('$T/gh.broken')) { console.error('error connecting to api.github.com'); process.exit(1); }
 // gh.held: the desk gh wrapper holding a read for the GitHub budget, with its exit code (gh-budget.mjs BUDGET_EXIT).
 if (fs.existsSync('$T/gh.held')) { console.error('desk gh wrapper: this background read was not sent'); process.exit(75); }
+// gh.refuse-from <n>: a pass's PR status read (pr view … --json state,url,…) is refused from the nth on, as
+// GitHub refuses once a counter is spent.
+if (a[0] === 'pr' && a[1] === 'view' && String(at('--json')).startsWith('state,url,') && fs.existsSync('$T/gh.refuse-from')) {
+  const n = fs.readFileSync('$T/gh.log', 'utf8').split('\n').filter((l) => l.startsWith('pr view ') && l.includes('--json state,url,')).length;
+  if (n >= Number(fs.readFileSync('$T/gh.refuse-from', 'utf8'))) { console.error('GraphQL: API rate limit already exceeded for user ID 1.'); process.exit(1); }
+}
 // A shell command run once, so the queue changes mid-loop: gh.midloop at the review read, between a PR's
 // gate and its merge; gh.atlist at the PR list, once the queue's tickets are read and before any gate.
 const hook = a[0] === 'api' && a.includes('graphql') ? '$T/gh.midloop' : a[1] === 'list' ? '$T/gh.atlist' : null;
