@@ -7386,7 +7386,7 @@ if (anyRule(UNBLOCK_MODES) && REPO_SLUG != null) {
   try { unblockBatch = E.batchName(); } catch { /* the standing batch */ }
   runSteps({
     name: 'base moves',
-    snapshot: () => ({ ...holdsSnapshot({ defaultBranch: DEFAULT_BRANCH, now: PASS_NOW }), modes: UNBLOCK_MODES, logins: E.verdictLogins(),
+    snapshot: () => ({ ...holdsSnapshot({ defaultBranch: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT, now: PASS_NOW }), modes: UNBLOCK_MODES, logins: E.verdictLogins(),
       queueBin: join(SHOWN_BIN, 'queue.mjs'), batch: unblockBatch }),
     decide: decideBaseMoves,
     handlers: {

@@ -17,7 +17,7 @@ import { answered } from './decider.mjs';
 import { notReached } from './park-words.mjs';
 import { prNames } from './recoveries.mjs';
 import { spineMerger } from './spine-check.mjs';
-import { isSpineOf, ownsSpecsOf, runsInCloud, notOwnPr } from './pass/shared.mjs';
+import { isSpineOf, ownsSpecsOf, runsInCloud, notDeskPr } from './pass/shared.mjs';
 import { parseClearsWhen, describeCond, CLEARS_WHEN_FORMS, runCheck, ownDraftWhy, withQuestion, personClears } from './clears-when.mjs';
 import { recordMerge, recordEstimateMerge, ghMergedPrs, describe as describeHistory, sizeOf } from './desk-q-eta.mjs';
 import { LIVE_MS, beatFile, parseNext } from './borrow.mjs';
@@ -1076,6 +1076,17 @@ const otherRunning = () => otherRunningBatches(repoSlug(), QUEUE, () => baseOf({
 // git output in it, and returns what it holds. -> the path removed, or null when there is none. Throws
 // `refusal(holds)`, removing nothing, when it holds work or git cannot read it.
 function removeWorktree(wt, held, refusal) {
+  const read = worktreeHolds(wt, held);
+  if (!read) return null;
+  const { holds, branch } = read;
+  if (holds.length) throw new Error(refusal(holds));
+  execFileSync('git', ['-C', repoRoot(), 'worktree', 'remove', '--force', wt], { stdio: ['ignore', 'pipe', 'pipe'] });
+  if (branch !== 'HEAD') { try { execFileSync('git', ['-C', repoRoot(), 'branch', '-D', branch], { stdio: ['ignore', 'pipe', 'pipe'] }); } catch { /* already gone */ } }
+  return wt;
+}
+// What worktree `wt` holds, as `held` reads it (removeWorktree), or that git cannot read it, with its
+// branch. -> { holds, branch }, or null when there is no worktree. Nothing is removed.
+function worktreeHolds(wt, held) {
   if (!existsSync(wt)) return null;
   const lines = (...a) => execFileSync('git', ['-C', wt, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).split('\n').filter(Boolean);
   const holds = [];
@@ -1085,10 +1096,7 @@ function removeWorktree(wt, held, refusal) {
     branch = lines('rev-parse', '--abbrev-ref', 'HEAD')[0];
     holds.push(...held({ dirty, branch, lines }));
   } catch (e) { holds.push(`git cannot read it (${String(e.stderr || e.message).trim().split('\n')[0]})`); }
-  if (holds.length) throw new Error(refusal(holds));
-  execFileSync('git', ['-C', repoRoot(), 'worktree', 'remove', '--force', wt], { stdio: ['ignore', 'pipe', 'pipe'] });
-  if (branch !== 'HEAD') { try { execFileSync('git', ['-C', repoRoot(), 'branch', '-D', branch], { stdio: ['ignore', 'pipe', 'pipe'] }); } catch { /* already gone */ } }
-  return wt;
+  return { holds, branch };
 }
 
 // The worktree a worker of `key` was given, cut from `cut`: removed with its local branch when it holds
@@ -1127,11 +1135,7 @@ function unsavedWork({ dirty, lines }) {
 // that origin lacks, or that git cannot read it. Nothing is removed.
 function worktreeUnsaved(key, t) {
   const wt = t.worktree || join(worktreesDir(), key);
-  if (!existsSync(wt)) return null;
-  const lines = (...a) => execFileSync('git', ['-C', wt, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).split('\n').filter(Boolean);
-  let holds;
-  try { holds = unsavedWork({ dirty: lines('status', '--porcelain').map((l) => l.slice(3)), lines }); }
-  catch (e) { holds = [`git cannot read it (${String(e.stderr || e.message).trim().split('\n')[0]})`]; }
+  const holds = worktreeHolds(wt, unsavedWork)?.holds ?? [];
   return holds.length ? `its worktree ${wt} holds work origin does not have (${holds.join('; ')})` : null;
 }
 
@@ -1142,9 +1146,8 @@ function retargetRefusal(t, logins) {
   const s = t.pr_status ?? {};
   const n = t.result?.pr;
   if (s.state !== 'OPEN') return `its PR #${n} is ${s.state ? String(s.state).toLowerCase() : 'not read yet'}, not open`;
-  if (t.adopted) return `its PR #${n} was adopted, not opened by desk, so it is left on its base`;
-  const foreign = notOwnPr(t, { pr: n, branch: s.branch, author: s.author }, logins);
-  if (foreign) return `${foreign}, so it is left on its base`;
+  const foreign = notDeskPr(t, logins);
+  if (foreign) return `its ${foreign}, so it is left on its base`;
   if (!/^[0-9a-f]{40}$/i.test(String(s.head ?? ''))) return `its PR #${n} has no head recorded to pin the move to`;
   return null;
 }
@@ -1232,6 +1235,8 @@ function transfer(q, key, to, { sibling = false, handOver = false, retarget = fa
   const epic = r.epic?.key;
   const epicHeld = epic && epic !== name && running.some((b) => b.name === epic);
   if (epicHeld && !sibling) throw new Error(`${key} is a child of epic ${epic}, whose feature batch ${epic} is running: it joins that batch, never another. Nothing was moved`);
+  // Nor does it leave its own epic's batch, which otherRunning leaves out, unless to a sibling epic's.
+  if (epic && q.epic === epic && !sibling) throw new Error(`${key} is a child of epic ${epic}, whose feature batch it is in: it stays there, never another. Nothing was moved`);
   lock(`${dest.queue}.lock`);
   const tq = readQueue(dest.queue);
   if (finished(tq)) throw new Error(`${batchWord(dest)} finished meanwhile. Nothing was moved`);

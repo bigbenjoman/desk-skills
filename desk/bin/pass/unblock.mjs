@@ -27,7 +27,8 @@
 import { holdsKept, stoppedHold, capacityHold, IDLE_RECHECK_MS } from '../batch-state.mjs';
 import { closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { keysOf } from '../desk-q-model.mjs';
-import { set, notOwnPr } from './shared.mjs';
+import { blockersOf } from '../queue-states.mjs';
+import { set, notDeskPr, waitOn } from './shared.mjs';
 import { modesUnder } from './reconcile.mjs';
 
 export const MASTER_ROW = 'auto-unblock';
@@ -36,17 +37,17 @@ export const RULES = Object.freeze([BASE_MOVE]);
 export const unblockModes = (read) => modesUnder(read, MASTER_ROW, RULES);
 
 const epicLine = (line) => ({ type: 'epic-line', line });
-const handOn = (key, line) => ({ type: 'report', key, list: 'waiting', cause: 'step', line });
 
 // The blockers in no batch that hold ticket `t` here, each linked in its triage record `rec`: those
-// holding a held ticket's start (held_outside), or an open PR's merge (merge_after). Never an epic, which
-// lands only through its epic PR, nor one closed without landing.
+// holding a held ticket's start (held_outside, while still among its holds: a release leaves it behind),
+// or an open PR's merge (merge_after). Never an epic, which lands only through its epic PR, nor one
+// closed without landing.
 export function outsideWaits(t, rec, tickets) {
   if (t.state === 'running' || t.park?.claim?.session) return [];
   const linked = (k) => (Array.isArray(rec?.blockers) ? rec.blockers : []).find((b) => b?.key === k);
   const open = t.state === 'done' && t.result?.pr != null && t.pr_status?.state === 'OPEN';
   const keys = open ? keysOf(t.merge_after)
-    : holdsKept(t) && !stoppedHold(t) && !capacityHold(t) ? keysOf(t.held_outside) : [];
+    : holdsKept(t) && !stoppedHold(t) && !capacityHold(t) ? keysOf(t.held_outside).filter((k) => blockersOf(t).includes(k)) : [];
   return keys.filter((k) => !tickets[k] && linked(k) && !closedUnlanded(linked(k)) && !isEpic({ name: linked(k).type }));
 }
 
@@ -54,7 +55,8 @@ export function outsideWaits(t, rec, tickets) {
 export const moveCommand = (queueBin, batch, key, to, retarget) =>
   `node ${queueBin}${batch ? ` --batch ${batch}` : ''} transfer ${key} ${to ?? 'standing'}${retarget ? ' --retarget' : ''}`;
 
-// The snapshot: tickets, triage (each ticket's record), defaultBranch (this batch's base), modes
+// The snapshot: tickets, triage (each ticket's record), defaultBranch (this batch's base), repoDefault
+// (the repo's default branch), modes
 // (unblockModes), now (in ms), dry, logins (E.verdictLogins), queueBin, batch (this batch's name, null
 // for standing).
 export function* decideBaseMoves(s) {
@@ -77,8 +79,10 @@ export function* decideBaseMoves(s) {
       for (const p of waits) {
         if (!asked.has(p)) asked.set(p, yield { type: 'unpromoted', key: p, into: s.defaultBranch });
         const u = asked.get(p);
-        // A branch already promoted into this base brings the code here: the outside holds lift it.
-        if (u?.branch && u.state !== 'merged') { found = { blocker: p, branch: u.branch }; break; }
+        // A branch already promoted into this base brings the code here: the outside holds lift it. So
+        // does the repo's default branch, which a feature base syncs from.
+        const synced = u?.branch === s.repoDefault && s.defaultBranch !== s.repoDefault;
+        if (u?.branch && u.state !== 'merged' && !synced) { found = { blocker: p, branch: u.branch }; break; }
       }
       if (!s.dry) yield set(t.key, `base_move=${JSON.stringify({ read: new Date(s.now).toISOString(), ...(found ?? {}) })}`);
     }
@@ -89,14 +93,13 @@ export function* decideBaseMoves(s) {
     const withPr = t.state === 'done';
     const why = `${found.blocker}, which ${withPr ? 'its PR waits on' : 'holds it'}, merged into ${found.branch}, the base of ${where(dest)}, and is not on ${s.defaultBranch}`;
     if (withPr) {
-      const st = t.pr_status ?? {};
-      const foreign = t.adopted ? `PR #${t.result.pr} was adopted, not opened by desk` : notOwnPr(t, { pr: t.result.pr, branch: st.branch, author: st.author }, s.logins);
+      const foreign = notDeskPr(t, s.logins);
       if (foreign) { yield epicLine(`base move: ${t.key}: ${why}, but ${foreign}, so it is left alone`); continue; }
     }
     const cmd = moveCommand(s.queueBin, s.batch, t.key, dest.name, withPr);
     if (shadow) { yield epicLine(`base move (${s.dry ? 'dry run' : 'shadow'}): ${t.key}: ${why}: would run ${cmd}`); continue; }
     const r = yield { type: 'transfer', key: t.key, to: dest.name ?? 'standing', retarget: withPr };
     if (r?.ok) yield epicLine(`base move: ${t.key}: ${why}: ${r.out}`);
-    else yield handOn(t.key, `${t.key}: ${why}, so it waits here until that reaches ${s.defaultBranch}; moving it there was refused (${String(r?.out ?? 'no output').split('\n').pop()}): settle that, then run ${cmd}`);
+    else yield waitOn(t.key, 'step',`${t.key}: ${why}, so it waits here until that reaches ${s.defaultBranch}; moving it there was refused (${String(r?.out ?? 'no output').split('\n').pop()}): settle that, then run ${cmd}`);
   }
 }

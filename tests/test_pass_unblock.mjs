@@ -18,7 +18,7 @@ const held = (key, by, more = {}) => ({ key, state: 'parked', park: { question: 
 const built = (key, after, more = {}) => ({ key, state: 'done', branch: `feat/${key}`, result: { pr: '41' }, merge_after: after,
   pr_status: { state: 'OPEN', head: HEAD, base: 'main', branch: `feat/${key}`, author: 'desk-bot' }, ...more });
 const rec = (blocker, more = {}) => ({ blockers: [{ key: blocker, category: 'indeterminate', type: 'Story', ...more }] });
-const snap = (tickets, triage, more = {}) => ({ tickets, triage, defaultBranch: 'main', modes: modes('on'), now: NOW, dry: false,
+const snap = (tickets, triage, more = {}) => ({ tickets, triage, defaultBranch: 'main', repoDefault: 'main', modes: modes('on'), now: NOW, dry: false,
   logins: 'desk-bot', queueBin: '/bin/queue.mjs', batch: null, ...more });
 
 const RUNNING = [{ name: 'DS-691', base: 'feat/DS-691' }, { name: null, base: 'main' }];
@@ -54,7 +54,10 @@ t('the rule is on under an on master when unset', modes('on', null)[BASE_MOVE], 
   t('AC1 no other batch on that branch: nothing moves', run(s, { running: [{ name: null, base: 'main' }] }).of('transfer').length, 0);
   t('AC1 a branch already promoted into this base: nothing moves', run(s, { unpromoted: { branch: 'feat/DS-691', pr: 9, state: 'merged' } }).of('transfer').length, 0);
   t('AC1 a blocker merged nowhere else: nothing moves', run(s, { unpromoted: null }).of('transfer').length, 0);
-  t('AC1 into the standing batch by its word', run(s, { unpromoted: { branch: 'main', state: 'none' }, running: [{ name: null, base: 'main' }] }).of('transfer')[0]?.to, 'standing');
+  // A feature base syncs from the default branch, so a blocker merged there reaches it with no move, and
+  // an epic child never leaves its feature batch for the standing one.
+  const feature = run(snap(s.tickets, s.triage, { defaultBranch: 'feat/E-1' }), { unpromoted: { branch: 'main', state: 'none' }, running: [{ name: null, base: 'main' }] });
+  t('a blocker on the default branch moves nothing out of a feature batch', j([feature.of('transfer').length, feature.of('epic-line').length]), j([0, 0]));
 }
 
 // ---- AC1 a built ticket's PR goes with it, retargeted ----
@@ -96,7 +99,9 @@ t('the rule is on under an on master when unset', modes('on', null)[BASE_MOVE], 
   t('an epic blocker lands only through its epic PR', outsideWaits(held('A-1', 'A-2'), rec('A-2', { type: 'Epic' }), {}).length, 0);
   t('one closed without landing is no wait', outsideWaits(held('A-1', 'A-2'), rec('A-2', { category: 'done', resolution: "Won't Do" }), {}).length, 0);
   t('a ticket a session claimed is left to it', outsideWaits(held('A-1', 'A-2', { park: { question: `${HELD_PREFIX}: x`, claim: { session: 's' } } }), rec('A-2'), {}).length, 0);
-  t('a running ticket is left', outsideWaits({ key: 'A-1', state: 'running', held_outside: 'A-2' }, rec('A-2'), {}).length, 0);
+  const released = held('A-1', 'A-3', { held_outside: 'A-2|A-3' });
+  t('a blocker released from its holds is no wait, though held_outside keeps it', j(outsideWaits(released, { blockers: [{ key: 'A-2', type: 'Story' }, { key: 'A-3', type: 'Story' }] }, {})), j(['A-3']));
+  t('a running ticket is left',outsideWaits({ key: 'A-1', state: 'running', held_outside: 'A-2' }, rec('A-2'), {}).length, 0);
 }
 
 // ---- shadow, dry run, and the read interval ----
