@@ -11,12 +11,15 @@
 // recorded ones.
 //
 // CLI (from anywhere in the repo):
-//   node tests/plan_shards.mjs [--shards <n>] [--jobs <j>] [--durations <file>] [--suites '<test_a.sh ...>'] [--json | --github-output]
+//   node tests/plan_shards.mjs [--shards <n>] [--jobs <j>] [--durations <file>] [--suites '<test_a.sh ...>'] [--local-gate <sha>] [--json | --github-output]
 //     plans the named suites (every suite without --suites) into at most n shards (SHARDS without
 //     --shards) of j lanes each (1 without --jobs), from the durations in <file> where it can be read
 //     (else the committed file, saying so), and prints each shard's suites and predicted minutes;
 //     --github-output appends matrix= to $GITHUB_OUTPUT, one entry per shard: { shard, of, suites,
 //     hook }, where hook is the shard that also runs run.sh's attribution hook self-test.
+//     With --local-gate <head sha> (tests.yml passes it on a pull request only), the suites a
+//     desk/local-gate status on that commit says passed on the tree checked out are left out and
+//     named as passed locally (localGate below); with no sha, or any doubt, every suite is planned.
 //   node tests/plan_shards.mjs --order <suite>...
 //     prints the named suites one per line in the order shards are planned in (longestFirst), which
 //     tests/run.sh starts them in.
@@ -148,6 +151,54 @@ export function durationsFromLog(text, fileOf) {
   return { seconds, unmatched: [...unmatched] };
 }
 
+// ---- the local gate (DS-1365) ------------------------------------------------------------------
+// desk/bin/local-gate.mjs posts a `desk/local-gate` success status on a pushed commit, described
+// `tree=<tree> suites=<a,b>`, naming the suites a worker passed in full on that tree. A pull request's
+// plan leaves those suites out, only where the newest such status on its head is a success, was posted
+// by desk's GitHub App (its bot user: type Bot, id DESK_APP_BOT_ID, and the App that bot belongs to has
+// id DESK_APP_ID; both repo variables), and names the tree CI checked out. Any token with status write
+// can post one, so nothing else counts. Suites whose result depends on the machine's tools never
+// count: the lint suite (shellcheck) and the browser suites (Playwright), the ones the shard job
+// requires those tools for.
+export const GATE_CONTEXT = 'desk/local-gate';
+export const NEVER_LOCAL = ['test_lint.sh', 'test_stitch.mjs', 'test_design.mjs'];
+
+// statuses: the head commit's statuses as GitHub lists them; appIdOf(slug): the id of the App with that
+// slug, or null. -> { suites, why }: the suites passed locally, or none with why.
+export function localGate({ statuses, tree, botId, appId, appIdOf }) {
+  const none = (why) => ({ suites: [], why });
+  if (!botId || !appId) return none('no desk App is configured (the DESK_APP_ID and DESK_APP_BOT_ID repo variables)');
+  const mine = [].concat(statuses ?? []).filter((s) => s?.context === GATE_CONTEXT);
+  if (!mine.length) return none(`no ${GATE_CONTEXT} status on the head`);
+  const s = mine.reduce((a, b) => (String(b.created_at ?? '') > String(a.created_at ?? '') ? b : a));
+  if (s.state !== 'success') return none(`the newest ${GATE_CONTEXT} status is ${s.state}`);
+  const c = s.creator ?? {};
+  const slug = /^(.+)\[bot\]$/.exec(String(c.login ?? ''))?.[1];
+  if (c.type !== 'Bot' || String(c.id) !== String(botId) || !slug || String(appIdOf(slug)) !== String(appId)) return none(`the newest ${GATE_CONTEXT} status was posted by ${c.login ?? 'an unknown identity'}, not desk's App`);
+  const m = /^tree=([0-9a-f]{40}) suites=(\S+)$/.exec(String(s.description ?? ''));
+  if (!m) return none(`the ${GATE_CONTEXT} status does not read as tree=<tree> suites=<a,b>`);
+  if (m[1] !== tree) return none(`the ${GATE_CONTEXT} status is for tree ${m[1].slice(0, 9)}, not the tree tested here (${String(tree).slice(0, 9)})`);
+  return { suites: [...new Set(m[2].split(',').filter(Boolean))].sort(), why: `${GATE_CONTEXT} from ${c.login} on tree ${m[1].slice(0, 9)}` };
+}
+
+// The chosen suites less those passed locally, never a NEVER_LOCAL one. -> { run, local }
+export function dropLocal(names, gate) {
+  const passed = new Set(gate.suites.filter((s) => !NEVER_LOCAL.includes(s)));
+  return { run: names.filter((s) => !passed.has(s)), local: names.filter((s) => passed.has(s)) };
+}
+
+// Reads what localGate needs through gh and git; any failure reads as no status. -> { suites, why }
+function readLocalGate(sha, { gh, git }) {
+  const botId = process.env.DESK_APP_BOT_ID; const appId = process.env.DESK_APP_ID;
+  if (!botId || !appId) return localGate({ botId, appId });
+  let statuses;
+  try { statuses = JSON.parse(gh(['api', `repos/${process.env.GH_REPO}/commits/${sha}/statuses?per_page=100`])); } catch (e) { return { suites: [], why: `could not read the head's statuses: ${String(e.stderr || e.message).trim().split('\n')[0]}` }; }
+  let tree = null;
+  try { tree = git(['rev-parse', 'HEAD^{tree}']).trim(); } catch { /* no tree: nothing matches */ }
+  const appIdOf = (slug) => { try { return JSON.parse(gh(['api', `apps/${slug}`])).id ?? null; } catch { return null; } };
+  return localGate({ statuses, tree, botId, appId, appIdOf });
+}
+
 export const readDurations = (path = DURATIONS) => (existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).seconds ?? {} : {});
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
@@ -190,15 +241,25 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
   const n = args.includes('--shards') ? Number(opt('--shards')) : SHARDS;
   const j = args.includes('--jobs') ? Number(opt('--jobs')) : 1;
-  if (!Number.isInteger(n) || n < 1 || !Number.isInteger(j) || j < 1) { console.error('usage: plan_shards.mjs [--shards <n>] [--jobs <j>] [--durations <file>] [--suites \'<suite> ...\'] [--json | --github-output] | --order <suite>... | --fetch <dir> | --merge <dir> --of <n> --out <file> | --record < log'); process.exit(2); }
+  if (!Number.isInteger(n) || n < 1 || !Number.isInteger(j) || j < 1) { console.error('usage: plan_shards.mjs [--shards <n>] [--jobs <j>] [--durations <file>] [--suites \'<suite> ...\'] [--local-gate <sha>] [--json | --github-output] | --order <suite>... | --fetch <dir> | --merge <dir> --of <n> --out <file> | --record < log'); process.exit(2); }
   const names = args.includes('--suites') ? (opt('--suites') ?? '').split(/\s+/).filter(Boolean).map((s) => s.replace(/^.*\//, '')) : all.map((s) => s.file);
   const bad = names.filter((s) => !all.some((x) => x.file === s));
   if (bad.length) { console.error(`not a suite: ${bad.join(' ')}`); process.exit(2); }
   if (!names.length) { console.error('no suites to plan'); process.exit(2); }
   const d = chooseDurations(args.includes('--durations') ? opt('--durations') : null);
-  const p = plan(names, d.seconds, n, j);
-  if (args.includes('--json')) console.log(JSON.stringify({ ...p, from: d.from, matrix: matrix(p) }, null, 2));
-  else console.log(`planned from ${d.from}\n${describe(p)}`);
+  let run = names; let local = []; let gateLine = null;
+  if (args.includes('--local-gate')) {
+    const sha = opt('--local-gate') ?? '';
+    const exec = (cmd) => (a) => execFileSync(cmd, a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const gate = /^[0-9a-f]{40}$/.test(sha) ? readLocalGate(sha, { gh: exec('gh'), git: exec('git') }) : { suites: [], why: `${sha || 'no sha'} is not a head commit` };
+    ({ run, local } = dropLocal(names, gate));
+    // A plan of no shards is no matrix at all; with the lint suite always chosen, only a hand-run plan meets this.
+    if (!run.length) { run = names; local = []; gate.why = 'every chosen suite passed locally, so all run rather than none'; }
+    gateLine = local.length ? `passed locally (${gate.why}), so left out: ${local.join(' ')}` : `every chosen suite runs: ${gate.why}`;
+  }
+  const p = plan(run, d.seconds, n, j);
+  if (args.includes('--json')) console.log(JSON.stringify({ ...p, from: d.from, local, matrix: matrix(p) }, null, 2));
+  else console.log(`planned from ${d.from}${gateLine ? `\n${gateLine}` : ''}\n${describe(p)}`);
   if (args.includes('--github-output')) {
     const out = process.env.GITHUB_OUTPUT;
     if (!out || !existsSync(dirname(out))) { console.error('GITHUB_OUTPUT is not set'); process.exit(2); }
