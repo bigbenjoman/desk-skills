@@ -1030,6 +1030,8 @@ import {
 import * as RM from './review-misses.mjs';
 import {
   THREADS_QUERY,
+  cachedThreads,
+  dropThreads,
   localReviewSet,
   readThreads,
   readVerdict,
@@ -1451,6 +1453,10 @@ const shOut = (cmd, args, { fresh, ...opts } = {}) => {
   try { const out = execGit(cmd, args, confirming(cmd, fresh, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts })).trim(); PR_READS.after(cmd, args, out); return { ok: true, out }; }
   catch (e) { return { ok: false, code: e.status ?? null, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message, ...(e.unreached ? { unreached: true } : {}) }; }
 };
+// Each PR's head and updatedAt as this pass's status read gave them (readPrStatus), which key its kept
+// review threads (readFeedback, review-threads.mjs cachedThreads). Only this pass's reads count: a kept
+// pr_status from an earlier pass could predate a new comment.
+const PR_FINGERPRINTS = new Map();
 // shOut's output, or a throw naming `what` and the last line it printed. Declared here, before the
 // first phase runs: a phase's handlers run as the module loads.
 const readOrThrow = (what, cmd, args, opts) => {
@@ -7474,13 +7480,14 @@ const prUnread = new Set();
 // as pr_status. `head_at` is when the head commit was committed, as GitHub holds it: desk-q's STARTS
 // counts a Merging row's age from it, so a restart or a migration does not reset it and a new head does.
 function readPrStatus(n) {
-  const args = ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,url,mergedAt,isDraft,reviewDecision,reviews,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,author,statusCheckRollup,commits,mergeCommit'];
+  const args = ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,url,mergedAt,isDraft,reviewDecision,reviews,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,author,statusCheckRollup,commits,mergeCommit,updatedAt'];
   // A read this pass already made is answered from it (PR_READS), and is not a live read to compare.
   const live = PR_READS.before('gh', args) === undefined;
   const raw = sh('gh', args, { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] });
   let v;
   try { v = JSON.parse(raw); } catch { return null; }
   if (!v?.state) return null;
+  if (v.headRefOid && v.updatedAt) PR_FINGERPRINTS.set(String(n), { head: v.headRefOid, updated: v.updatedAt });
   // The mirror in shadow (mirror/shadow.mjs): an open PR's live read compared with the mirror's copy
   // and logged; the status below is still the live read's.
   if (live) shadowRead({ repo: GH_REPO, n, reader: 'pass', view: v, normalise: normaliseRollup });
@@ -8695,14 +8702,18 @@ if (!DRY && !mergedReadsDeferred) {
 // it. A PR the reviewer check holds still gets those findings fixed (pass/fix-tries.mjs heldTry).
 // `t`, the PR's ticket, where it has one: on a cloud ticket's own PR the login that opened it counts with
 // the handle (verdictHandle), as in the verdict read at its head.
+// The read comes from the disk cache the merge driver shares while the PR's head and updatedAt, as this
+// pass's status read gave them, are unchanged (PR_FINGERPRINTS); a PR not read this pass goes to GitHub.
 function readFeedback(n, gate = false, t = null) {
   const [owner, name] = GH_REPO.split('/');
-  const r = shOut('gh', ['api', 'graphql', '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `n=${n}`, '-f', `query=${THREADS_QUERY}`]);
+  const r = cachedThreads({ dir: E.cacheDir(), repo: GH_REPO, n, ...PR_FINGERPRINTS.get(String(n)),
+    read: () => shOut('gh', ['api', 'graphql', '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `n=${n}`, '-f', `query=${THREADS_QUERY}`]) });
   if (!r.ok) return null;
   try {
     const payload = JSON.parse(r.out);
     const clean = E.configValue('clean-verdict');
-    const read = readThreads(payload, { handle: verdictHandle(t, n, conflictHandle), clean, shadow: { repo: GH_REPO, n } });
+    // Only a live read is compared with the mirror's copy: a kept one may predate it.
+    const read = readThreads(payload, { handle: verdictHandle(t, n, conflictHandle), clean, shadow: r.cached ? null : { repo: GH_REPO, n } });
     const g = gate && gateHandle();
     return read && { ...read, payload, ...(gate ? { gateReview: (g && readThreads(payload, { handle: g, clean })?.review) || null } : {}) };
   } catch { return null; }
@@ -8733,6 +8744,9 @@ function settleWorked(t, n, head, worked) {
     if (r.ok) resolved.push(x.id);
     else out.push(`fix tries: PR #${n} (${t.key}): thread ${x.text} could not be resolved (${r.why}); the next pass tries again`);
   }
+  // The replies and resolves change what the PR's kept threads say, and a resolve need not move updatedAt.
+  // Dropped after them, so a read the merge driver kept meanwhile goes too.
+  if (worked.length) dropThreads(E.cacheDir(), GH_REPO, n);
   q('set', t.key, `fix.replied=${JSON.stringify(replied)}`, `fix.resolved=${JSON.stringify(resolved)}`);
   t.fix = { ...t.fix, replied, resolved };
   const now = worked.filter((x) => resolved.includes(x.id));
@@ -8770,6 +8784,7 @@ function answerAddressed(t, n, head, threads, resolve) {
     const v = resolveThread(x.id);
     if (!v.ok) out.push(`fix tries: PR #${n} (${t.key}): thread ${x.text} was replied on but could not be resolved (${v.why}); it waits on its reviewer`);
   }
+  if (threads.length) dropThreads(E.cacheDir(), GH_REPO, n);
   const answered = [...(t.fix.answered ?? []), ...now];
   q('set', t.key, `fix.answered=${JSON.stringify(answered)}`, ...(all ? ['fix.answer_done=true'] : []));
   t.fix = { ...t.fix, answered, ...(all ? { answer_done: true } : {}) };
