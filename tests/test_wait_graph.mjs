@@ -282,7 +282,7 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   const { breakOf, deadLines, deadRootsMode } = await import('../desk/bin/wait-graph.mjs');
   const g = buildGraph([
     batch('r', '/s/r', {
-      P: { state: 'parked', park: { question: 'later' } }, Q: { state: 'parked', park: { question: 'which copy?' } }, F: { state: 'failed' },
+      P: { state: 'parked', park: { question: 'later' } }, Q: { state: 'parked', park: { question: 'which copy?' } }, F: { state: 'failed' }, R: { state: 'running' },
       'H-1': held('P'), 'H-2': held('H-1'), 'H-3': held('O-1', { held_outside: 'O-1' }), 'H-4': held('Q'),
     }, {
       triage: { P: { priority: 'Post-launch' }, 'H-3': { blockers: [{ key: 'O-1', category: 'new', priority: 'Post-launch', assignee: 'Pat Person' }] } },
@@ -306,7 +306,7 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
 
   // Who moves next on a blocker, as reconcile asks it of an edge.
   t('DS-1140 AC4 a blocker parked on the person is the person\'s edge', j(g.ownerFrom('/s/r', 'Q')), j({ owner: 'person', outside: false }));
-  t('DS-1140 AC3 a blocker desk moves is desk\'s edge', j(g.ownerFrom('/s/r', 'H-1')), j({ owner: 'desk', outside: false }));
+  t('DS-1140 AC3 a blocker desk moves is desk\'s edge', j(g.ownerFrom('/s/r', 'R')), j({ owner: 'desk', outside: false }));
   t('DS-1140 an outside blocker assigned to the person reads as outside', j(g.ownerFrom('/s/r', 'O-1')), j({ owner: 'person', outside: true }));
 }
 
