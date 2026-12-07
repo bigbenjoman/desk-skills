@@ -148,6 +148,13 @@ moves; a cancelled one pushes nothing. Each move goes in `maintenance.log` as a 
   lost. A batch with no stop row in either week has none. Listed, never pushed.
   `stop-review.mjs [--since <n>d|<n>h]` prints the same for this repo at any time, archived batches
   listed apart.
+- **The weekly settle counts.** The same page carries, per repo on its standing batch, `Settles:
+  this week against the week before`, each a separate count over every batch of the repo the page
+  lists and the standing batch's archived ones: the code settles (the reconcile step's, from the
+  decision log), the decider settles with a state change, the decider sessions with no state change,
+  the repeat parks (a park asking what the park its last requeue cleared asked), and all decider
+  sessions. The decider's come from `<state>/decider.jsonl` (decider.mjs settleCounts). A repo with
+  none in either week has none. Listed, never pushed.
 - **Collision warnings.** Each pass appends one JSON line to `<state>/passes.jsonl` (running,
   eligible, held by reason, spawned, duration, queue-write failures). After 10 passes in a row each
   holding a ticket on a collision while fewer than 25% of the batch's concurrency run, that pass's
