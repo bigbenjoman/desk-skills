@@ -4798,7 +4798,7 @@ const PASS_MS = Date.parse(PASS_AT);
 // the lets it sets are on it too.
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   budgetAppendOnly, budgetSerial, FILE_BUDGET, SWEEP, PRIORITY, isSweepKey, conflictsBy, PASS_MS, concurrency, all,
-  elsewhereRunning: [], budgetUnread: [], priorityOrder: [], budgetSlug: null, blobLines: null, treesAt: 0, placedSaid: [],
+  elsewhereRunning: [], budgetUnread: [], priorityOrder: [], budgetSlug: null, blobLines: null, treesAt: 0,
   get configOr() { return configOr; },
   get refsMoved() { return refsMoved; },
   get handedOffKeys() { return handedOffKeys; },
@@ -4857,10 +4857,11 @@ if (resorted.changed) {
 }
 // A placed ticket's move is said, and recorded for the digest, only once its writes are in queue.json,
 // so they are written now (placedLanded). A move not made has its note taken off where it landed.
+let placedSaid = [];
 if (resorted.changed && resorted.placedMoved.length) {
   const landed = placedLanded(resorted.placedMoved, flushQueue());
-  CTX.placedSaid = landed.said;
-  for (const m of CTX.placedSaid) orderLines.push(`placed ticket moved (§3b Queue order: placed tickets is move-and-say): ${m.key} ${placedMoveText(m)}`);
+  placedSaid = landed.said;
+  for (const m of placedSaid) orderLines.push(`placed ticket moved (§3b Queue order: placed tickets is move-and-say): ${m.key} ${placedMoveText(m)}`);
   for (const k of landed.unnote) q('set', k, 'placed_move=null');
 }
 // Each ticket says whether it is a sweep (`sweep`, which desk-q shows), from its triage record.
@@ -9970,8 +9971,8 @@ if (!DRY) {
   // The warning carries the time it is written, not the pass's start: a check-in sent since the pass
   // began (this pass's own, above, or another repo's) has already read past PASS_AT.
   if (step.warn) Object.assign(line, { warning: warningText(line, step.streak), warned_at: new Date().toISOString() });
-  if (CTX.placedSaid.length) {
-    Object.assign(line, { queue_moves: CTX.placedSaid.map((m) => placedMoveRecord(m).line), moved_at: new Date().toISOString() });
+  if (placedSaid.length) {
+    Object.assign(line, { queue_moves: placedSaid.map((m) => placedMoveRecord(m).line), moved_at: new Date().toISOString() });
   }
   // The stall sentinel over the passes so far and this one (stall-sentinel.mjs): a push goes out now,
   // and on this line for the check-in digest.

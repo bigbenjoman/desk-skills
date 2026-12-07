@@ -8,6 +8,7 @@ import {
   placesFor,
 } from '../desk/bin/pass/budget.mjs';
 import { startsInCloud } from '../desk/bin/pass/shared.mjs';
+import { blockersOf } from '../desk/bin/queue-states.mjs';
 import {
   FALLBACK_SLOT_HOURS,
   placedMoves,
@@ -35,7 +36,7 @@ const budgetCtx = ({ recs, tickets = {}, running = [], handedOff = [], config = 
   SWEEP: { files: 0 }, PRIORITY: { mode: 'off' }, isSweepKey: () => false, sweepGo: new Set(),
   atFront: () => false, above: () => false,
   runningKeys: new Set(running), reviewKeys: new Set(), handedOffKeys: new Set(handedOff),
-  elsewhereRunning: [], budgetUnread: [], priorityOrder: [], budgetSlug: null, blobLines: null, treesAt: 0, refsMoved: 0, placedSaid: [],
+  elsewhereRunning: [], budgetUnread: [], priorityOrder: [], budgetSlug: null, blobLines: null, treesAt: 0, refsMoved: 0,
   configOr: (id) => config[id] ?? null,
 });
 
@@ -63,34 +64,38 @@ const budgetCtx = ({ recs, tickets = {}, running = [], handedOff = [], config = 
 
 // AC3: with §3b "Queue order: placed tickets" at move-and-say, the re-sort's order is the one the
 // merge-base's pass built from the same queue: spawn-order.mjs placedMoves, given the options the pass
-// gave it then (the scope, the size's slot hours, the places and the threshold).
+// gave it then (the scope, the size's slot hours, the blockers, the places and the threshold). The
+// queue is test_resort.mjs's #1625 one: X and Y placed at the front and gating nothing, H holding
+// L1-L3 by blocker link, two workers, X, Y and H an hour each and the Ls four. Letting X go brings
+// the finish forward an hour, past the 30-minute threshold, so move-and-say moves it and keep does not.
 {
+  const f = (k, n = 1) => Array.from({ length: n }, (_, i) => `desk/bin/${k.toLowerCase()}${i}.mjs`);
   const recs = {
-    'P-1': { size: 'L', files_in_scope: [SHARED] },
-    'P-2': { size: 'S', files_in_scope: [SHARED] },
-    'P-3': { size: 'XS', files_in_scope: ['desk/bin/b.mjs'] },
+    X: { size: 'S', files_in_scope: f('X', 3) }, Y: { size: 'S', files_in_scope: f('Y', 3) }, H: { size: 'S', files_in_scope: f('H') },
+    L1: { size: 'L', files_in_scope: f('L1') }, L2: { size: 'L', files_in_scope: f('L2') }, L3: { size: 'L', files_in_scope: f('L3') },
   };
   const tickets = {
-    'P-1': { key: 'P-1', state: 'triaged', placed: true },
-    'P-2': { key: 'P-2', state: 'triaged' },
-    'P-3': { key: 'P-3', state: 'triaged' },
+    X: { key: 'X', state: 'triaged', placed: true }, Y: { key: 'Y', state: 'triaged', placed: true }, H: { key: 'H', state: 'triaged' },
+    ...Object.fromEntries(['L1', 'L2', 'L3'].map((k) => [k, { key: k, state: 'parked', held_by: 'H' }])),
   };
-  const config = { 'placed-order': 'move-and-say', 'move-threshold': '0' };
+  const config = { 'placed-order': 'move-and-say', 'move-threshold': '30' };
   const got = RESORT(budgetCtx({ recs, tickets, config, concurrency: 2 }));
   const scope = (k) => (recs[k]?.files_in_scope ?? []);
   const hoursOf = (k) => FALLBACK_SLOT_HOURS[recs[k].size];
   const opts = { scope, fileCount: (k) => plannedFiles(recs[k]), cloud: startsInCloud, rank: () => 0, priority: 'off', sweep: () => false };
   const want = placedMoves(Object.values(tickets), {
-    ...opts, thresholdH: 0, finished: () => false,
-    finish: (keys) => projectedFinish(keys, { workers: 2, cloudWorkers: 0, cloud: () => false, hoursOf, scope, blockers: () => [], running: [], held: [], places: () => 1 }),
+    ...opts, thresholdH: 30 / 60, finished: () => false,
+    finish: (keys) => projectedFinish(keys, { workers: 2, cloudWorkers: 0, cloud: () => false, hoursOf, scope, blockers: (k) => blockersOf(tickets[k]), running: [], held: [], places: () => 1 }),
   });
   t('the placed order is the merge-base order', j(got.order), j(want.order));
   t('the placed moves are the merge-base moves', j(got.placedMoved), j(want.placedMoved));
   t('so is whether it changed', got.changed, want.changed);
+  t('and the queue really moves a placed ticket: X, an hour sooner', got.placedMoved.map((m) => `${m.key} ${Math.round(m.gainH * 60)}m`).join(' | '), 'X 60m');
 
   const off = RESORT(budgetCtx({ recs, tickets, config: {}, concurrency: 2 }));
-  t('without move-and-say the placed ticket stays put', j(off.placedMoved), j([]));
+  t('without move-and-say the placed tickets stay put', j(off.placedMoved), j([]));
   t('and the order is resortQueue\'s', j(off.order), j(resortQueue(Object.values(tickets), opts).order));
+  t('which is not the move-and-say order', j(off.order) !== j(got.order), true);
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

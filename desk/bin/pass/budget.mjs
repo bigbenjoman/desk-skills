@@ -1,8 +1,8 @@
 // The per-file budget, the places a file may be edited in at once, and the re-sort of the queue's order.
 // pass.mjs calls these from its spawn section. Each takes the pass context (pass/ctx.mjs) first and
 // reads from it, at the call, the pass's state by its pass.mjs name (MAIN, STATE and DRY as its main,
-// state and dry). The one-pass lets (`priorityOrder`, `budgetSlug`, `blobLines`, `treesAt`,
-// `placedSaid`) are on the context; the memo maps below are kept per context.
+// state and dry). The one-pass lets (`priorityOrder`, `budgetSlug`, `blobLines`, `treesAt`) are on
+// the context; the memo maps below are kept per context.
 import { batchLabel } from '../borrow.mjs';
 import { loweredBy } from '../conflict-record.mjs';
 import {
