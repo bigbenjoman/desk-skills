@@ -54,14 +54,13 @@ upstream(){ if [ -n "${2:-}" ]; then echo x > "$T/seed/$2"; git -C "$T/seed" add
 originhead(){ git -C "$T/seed" rev-parse HEAD; }
 srchead(){ git -C "$T/desk-src" rev-parse HEAD; }
 
-# The check: prints $T/check.<commit> where there is one, else $T/check.state, and records the commit
-# asked about.
-printf '#!/bin/sh\necho "$1" >> "%s/check.calls"\nif [ -f "%s/check.$1" ]; then cat "%s/check.$1"; else cat "%s/check.state"; fi\n' "$T" "$T" "$T" "$T" > "$T/check.sh"
-echo pending > "$T/check.state"
-# The macOS lane, alike: prints $T/macos.<commit> where there is one, else $T/macos.state (every commit
-# passed it until DS-1309's cases), and records the commit asked about.
-printf '#!/bin/sh\necho "$1" >> "%s/macos.calls"\nif [ -f "%s/macos.$1" ]; then cat "%s/macos.$1"; else cat "%s/macos.state"; fi\n' "$T" "$T" "$T" "$T" > "$T/macos.sh"
-echo success > "$T/macos.state"
+# stub <name> <state>: $T/<name>.sh prints $T/<name>.<commit> where there is one, else
+# $T/<name>.state, and records the commit asked about. One for the tests check, one for the macOS
+# lane (every commit passes it until the macOS cases below say otherwise).
+stub(){ printf '#!/bin/sh\necho "$1" >> "%s/%s.calls"\nif [ -f "%s/%s.$1" ]; then cat "%s/%s.$1"; else cat "%s/%s.state"; fi\n' \
+  "$T" "$1" "$T" "$1" "$T" "$1" "$T" "$1" > "$T/$1.sh"; echo "$2" > "$T/$1.state"; }
+stub check pending
+stub macos success
 
 # The session registry (claude agents --json) and PR states (gh pr view <n> ... --json state,...) the
 # Stage 7 wait reads: $T/agents.json, unreadable while $T/registry.down exists, and $T/pr.<n>, else
