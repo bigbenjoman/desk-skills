@@ -137,9 +137,10 @@ busy_settings(){ secs_settings BUSY_SECS BUSY_MAX_SECS; }
 # starts again from the first.
 busy_reset(){ BUSY_RUN=0; rm -f "$1.last"; }
 # The fields of a PR's state an unchanged PR's verdict is reused on (merge-driver.sh pr_state), read in
-# the sweep's one PR list and in each loop's own.
+# the sweep's one PR list and in each loop's own. updatedAt is not part of that state: it keys the PR's
+# kept review threads (merge-driver.sh pr_fingerprint).
 # shellcheck disable=SC2034  # read by the scripts that source this file, in their gh --json lists
-PR_STATE_FIELDS=headRefOid,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup
+PR_STATE_FIELDS=headRefOid,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup,updatedAt
 # busy_unchanged <seen>: whether this loop's states match the last loop's (kept in <seen>.last), which
 # becomes this loop's. An empty <seen> read no PR, so it never counts as unchanged.
 busy_unchanged(){
