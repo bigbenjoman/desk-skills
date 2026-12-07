@@ -1152,8 +1152,29 @@ function retargetRefusal(t, logins) {
   return null;
 }
 
+// Why moving head `head` from base `from` onto `base` would carry `from`'s own work into the PR, or null
+// when it would not: the commits `head` took from `from` (up to their merge base) that neither `base` nor
+// the repo's default branch has. A feature base's work would otherwise show in the PR's diff and merge
+// with it; the default branch's reaches every base anyway, so its commits are not counted. Reads origin
+// fresh; a read that fails is a reason too, since the move cannot be shown safe.
+function carriedFrom(head, from, base) {
+  const def = configValue('default-branch') ?? 'main';
+  const git = (...a) => String(execGit('git', ['-C', repoRoot(), ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: REMOTE_GIT_MS })).trim();
+  const refs = [...new Set([from, base, def])];
+  try {
+    git('fetch', '-q', '--no-tags', 'origin', ...refs.map((b) => `+refs/heads/${b}:refs/remotes/origin/${b}`));
+    git('cat-file', '-e', `${head}^{commit}`);
+    const fork = git('merge-base', head, `origin/${from}`);
+    const n = Number(git('rev-list', '--count', fork, `^origin/${base}`, `^origin/${def}`));
+    return n > 0 ? `carries ${n} commit(s) of ${from} that ${base} lacks, which would join its diff there: rebase it onto ${base} first` : null;
+  } catch (e) {
+    return `could not be checked for ${from}'s commits against ${base} (${String(e.stderr || e.message).trim().split('\n').pop()})`;
+  }
+}
+
 // Moves open PR `n` from base `from` to `base`, pinned to head `head`: refused before any change where
-// GitHub reads it closed, at another head or on another base; put back on `from`, and refused, where
+// GitHub reads it closed, at another head or on another base, or where its head carries `from`'s own
+// commits that `base` lacks (carriedFrom); put back on `from`, and refused, where
 // its head moved while it was changed. -> nothing; throws why it was not moved.
 function retargetPr(n, head, from, base) {
   const repo = ghRepo();
@@ -1166,6 +1187,8 @@ function retargetPr(n, head, from, base) {
   if (before.headRefOid !== head) throw new Error(`PR #${n}'s head is ${short(before.headRefOid)} on GitHub, not ${short(head)} as recorded, so its base was not changed. Nothing was moved`);
   if (before.baseRefName === base) return;
   if (before.baseRefName !== from) throw new Error(`PR #${n} targets ${before.baseRefName}, not ${from}, so its base was not changed. Nothing was moved`);
+  const carried = carriedFrom(head, from, base);
+  if (carried) throw new Error(`PR #${n}'s head ${short(head)} ${carried}, so its base was not changed. Nothing was moved`);
   try { gh(['pr', 'edit', String(n), '--repo', repo, '--base', base]); } catch (e) { throw new Error(`gh pr edit could not move PR #${n} onto ${base} (${String(e.stderr || e.message).trim().split('\n').pop()}). Nothing was moved`); }
   let after = null;
   try { after = view(); } catch { /* below */ }

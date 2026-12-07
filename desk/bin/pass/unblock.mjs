@@ -73,10 +73,12 @@ export function* decideBaseMoves(s) {
     if (t.held_until) continue;
     const waits = outsideWaits(t, s.triage[t.key] ?? null, s.tickets);
     if (!waits.length) continue;
-    // Read within the interval, the blocker and branch it found stand, if it still waits on that blocker.
+    // Read within the interval, the blocker and branch it found stand, if it still waits on exactly the
+    // blockers that read covered: one added since may sit on another base, which the read never weighed.
     const kept = t.base_move;
+    const same = Array.isArray(kept?.waits) && kept.waits.length === waits.length && waits.every((k) => kept.waits.includes(k));
     let found = null;
-    if (kept?.read && s.now - Date.parse(kept.read) < IDLE_RECHECK_MS) {
+    if (kept?.read && same && s.now - Date.parse(kept.read) < IDLE_RECHECK_MS) {
       if (!kept.blocker || !waits.includes(kept.blocker)) continue;
       found = { blocker: kept.blocker, branch: kept.branch };
     } else {
@@ -91,7 +93,7 @@ export function* decideBaseMoves(s) {
       }
       // Blockers on two other bases: no one batch has them all, and a move to either would move it back.
       if (elsewhere.size === 1) { const [[branch, blocker]] = elsewhere; found = { blocker, branch }; }
-      if (!s.dry) yield set(t.key, `base_move=${JSON.stringify({ read: new Date(s.now).toISOString(), ...(found ?? {}) })}`);
+      if (!s.dry) yield set(t.key, `base_move=${JSON.stringify({ read: new Date(s.now).toISOString(), waits, ...(found ?? {}) })}`);
     }
     if (!found) continue;
     running ??= (yield { type: 'running' }) ?? [];

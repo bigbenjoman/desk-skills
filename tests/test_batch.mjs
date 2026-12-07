@@ -858,7 +858,12 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   const head = g(REPO, 'rev-parse', 'main');
   const done = (k, n, extra = {}) => ({ key: k, state: 'done', branch: `feat/${k}`, worktree: wtOf(k), result: { pr: n },
     pr_status: { pr: n, state: 'OPEN', base: 'feat/x-1', branch: `feat/${k}`, head }, ...extra });
+  g(REPO, 'push', '-q', '-f', 'origin', 'main:feat/x-1');
+  // RT-8 is cut from feat/x-1 once that base holds work main lacks.
+  const featWork = (() => { g(REPO, 'switch', '-q', '-c', 'rt-feat-work', 'main'); g(REPO, 'commit', '-q', '--allow-empty', '-m', 'feature base work'); const s = g(REPO, 'rev-parse', 'HEAD'); g(REPO, 'switch', '-q', 'main'); return s; })();
   const tickets = { 'RT-2': done('RT-2', 51), 'RT-3': done('RT-3', 52), 'RT-4': done('RT-4', 53, { adopted: true }), 'RT-6': done('RT-6', 55), 'RT-7': done('RT-7', 56) };
+  tickets['RT-8'] = { ...done('RT-8', 57), pr_status: { pr: 57, state: 'OPEN', base: 'feat/x-1', branch: 'feat/RT-8', head: featWork } };
+  g(tickets['RT-8'].worktree, 'reset', '-q', '--hard', featWork);
   tickets['RT-5'] = done('RT-5', 54);
   tickets['RT-5'].pr_status.branch = 'someone/else';
   writeQ('RT-1', { base: 'feat/x-1', supervised: true, tickets });
@@ -895,6 +900,13 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   t('DS-1138 a PR GitHub reads at another head is not moved', `${r.code !== 0} ${r.out.includes(`PR #55's head is fffffffff on GitHub, not ${head.slice(0, 9)} as recorded`)} ${r.edits === ''} ${r.same}`, 'true true true true');
   r = move('RT-7', { retarget: false });
   t('DS-1138 without --retarget a ticket with a PR still refuses, naming the flag', `${r.code !== 0} ${r.out.includes('or move it with --retarget')} ${r.same}`, 'true true true');
+  // Its source base, a feature base, now holds a commit the destination lacks, which its head carries:
+  // retargeted, that commit would join the PR's diff, so it is refused before GitHub is changed.
+  g(REPO, 'push', '-q', '-f', 'origin', `${featWork}:refs/heads/feat/x-1`);
+  r = move('RT-8', { ghHead: featWork });
+  t('DS-1138 a head carrying the source base\'s own commits is not retargeted',
+    `${r.code !== 0} ${r.out.includes(`PR #57's head ${featWork.slice(0, 9)} carries 1 commit(s) of feat/x-1 that main lacks`)} ${r.edits === ''} ${r.same}`, 'true true true true');
+  g(REPO, 'push', '-q', '-f', 'origin', 'main:feat/x-1');
 }
 
 // DS-689: a file §4 Append-only paths covers is no collision, at admit or in plan-batch; any other

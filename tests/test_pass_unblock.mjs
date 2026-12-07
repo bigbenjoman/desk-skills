@@ -130,11 +130,19 @@ t('the rule is on under an on master when unset', modes('on', null)[BASE_MOVE], 
   t('shadow says the exact move it would make', sh.of('epic-line')[0]?.line, 'base move (shadow): DS-704: DS-700, which holds it, merged into feat/DS-691, the base of batch DS-691, and is not on main: would run node /bin/queue.mjs transfer DS-704 DS-691');
   const dry = run(snap(tickets, { 'DS-704': rec('DS-700') }, { dry: true }));
   t('a dry run moves and records nothing', j([dry.of('transfer').length, dry.of('set').length]), j([0, 0]));
-  const recent = byKey(held('DS-704', 'DS-700', { base_move: { read: at(-60000), blocker: 'DS-700', branch: 'feat/DS-691' } }));
+  const recent = byKey(held('DS-704', 'DS-700', { base_move: { read: at(-60000), waits: ['DS-700'], blocker: 'DS-700', branch: 'feat/DS-691' } }));
   const kept = run(snap(recent, { 'DS-704': rec('DS-700') }));
   t('within the interval GitHub is not asked again', kept.of('unpromoted').length, 0);
   t('and the move it found is still made', kept.of('transfer').length, 1);
-  const none = byKey(held('DS-704', 'DS-700', { base_move: { read: at(-60000) } }));
+  t('the read records the blockers it covered', JSON.parse(run(snap(byKey(held('DS-704', 'DS-700')), { 'DS-704': rec('DS-700') })).of('set')[0].fields[0].replace(/^base_move=/, '')).waits.join(), 'DS-700');
+  // A blocker added within the interval on another base: the kept move no longer holds, so all are read again.
+  const added = byKey(held('DS-704', 'DS-700|DS-701', { held_outside: 'DS-700|DS-701', base_move: { read: at(-60000), waits: ['DS-700'], blocker: 'DS-700', branch: 'feat/DS-691' } }));
+  const split = run(snap(added, { 'DS-704': { blockers: [...rec('DS-700').blockers, ...rec('DS-701').blockers] } }),
+    { unpromoted: (a) => ({ branch: a.key === 'DS-700' ? 'feat/DS-691' : 'feat/DS-999', state: 'none' }) });
+  t('a blocker added within the interval is read, not the kept move reused', split.of('unpromoted').length, 2);
+  t('and with the blockers now on two bases nothing moves', split.of('transfer').length, 0);
+  t('a read from before waits were recorded is read again', run(snap(byKey(held('DS-704', 'DS-700', { base_move: { read: at(-60000), blocker: 'DS-700', branch: 'feat/DS-691' } })), { 'DS-704': rec('DS-700') })).of('unpromoted').length, 1);
+  const none = byKey(held('DS-704', 'DS-700', { base_move: { read: at(-60000), waits: ['DS-700'] } }));
   t('a read that found nothing stands within the interval', run(snap(none, { 'DS-704': rec('DS-700') })).actions.length, 0);
   const stale = byKey(held('DS-704', 'DS-700', { base_move: { read: at(-IDLE_RECHECK_MS - 1) } }));
   t('past the interval it is read again', run(snap(stale, { 'DS-704': rec('DS-700') })).of('unpromoted').length, 1);
