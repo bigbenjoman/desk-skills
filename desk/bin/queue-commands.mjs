@@ -6,7 +6,7 @@ export const QUEUE_COMMANDS = Object.freeze({
   add: [],
   adopt: ['--filed'],
   takeover: ['--filed'],
-  admit: ['--by', '--hold', '--hold-outside', '--hold-merge', '--hold-spine'],
+  admit: ['--by', '--hold', '--hold-outside', '--hold-merge', '--hold-spine', '--queued'],
   hold: ['--until', '--reason', '--for', '--by'],
   release: [],
   'backfill-holds': ['--dry-run'],
