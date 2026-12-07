@@ -203,7 +203,8 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
   t('DS-1116 AC1 and its undo brings it back at its head, on its branch', j([g(wt1, 'rev-parse', 'HEAD').trim(), g(wt1, 'rev-parse', '--abbrev-ref', 'HEAD').trim()]), j([head1, 'feat/AB-1-x']));
 
   const dropped = (answers = {}, more = {}) => run(wsnap({}, ['AB-1'], more), { ...reads(), ...answers });
-  t('DS-1116 AC1 a dropped ticket\'s (in no batch, done in Jira) is removed', j(dropped({ tracker: 'done' }).settles.map((a) => [a.key, a.verb])), j([['AB-1', 'drop-worktree']]));  t('DS-1116 one in no batch that Jira has not done is someone\'s work, and is not read', j([dropped({ tracker: 'indeterminate' }).actions.length, worktreeReads(dropped({ tracker: 'indeterminate' })).length]), j([2, 0]));
+  t('DS-1116 AC1 a dropped ticket\'s (in no batch, done in Jira) is removed', j(dropped({ tracker: 'done' }).settles.map((a) => [a.key, a.verb])), j([['AB-1', 'drop-worktree']]));
+  t('DS-1116 one in no batch that Jira has not done is someone\'s work, and is not read', j([dropped({ tracker: 'indeterminate' }).actions.length, worktreeReads(dropped({ tracker: 'indeterminate' })).length]), j([2, 0]));
   t('DS-1116 nor one another batch holds', dropped({ tracker: 'done' }, { owned: new Set(['AB-1']) }).actions.length, 1);
   t('DS-1116 nor any while a batch could not be read', dropped({ tracker: 'done' }, { ownersUnread: true }).actions.length, 1);
   t('DS-1116 nor a folder not named for a tracker key', run(wsnap({}, [], { worktreeDirs: [{ name: 'scratch', path: join(wts, 'scratch'), tracker: false }] }), { tracker: 'done' }).actions.length, 1);

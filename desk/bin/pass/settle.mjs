@@ -109,7 +109,7 @@ export const dropWorktree = Object.freeze({
     if (s.users.length) return no(`it is the working folder of ${s.users.join(', ')}`);
     if (s.dirty == null || s.unpushed == null || !s.head) return no(`git could not read ${s.wt}`);
     if (s.dirty.length) return no(`it has uncommitted or untracked files: ${listed(s.dirty)}`, 'dirty');
-    if (s.unpushed.length) return no(`it has ${s.unpushed.length} commit(s) on no origin branch:${listed(s.unpushed)}`, 'unpushed');
+    if (s.unpushed.length) return no(`it has ${s.unpushed.length} commit(s) on no origin branch: ${listed(s.unpushed)}`, 'unpushed');
     return ok;
   },
   act: (s) => ({ verb: 'drop-worktree', wt: s.wt, branch: s.branch, head: s.head }),
