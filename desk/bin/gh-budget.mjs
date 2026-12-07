@@ -272,14 +272,17 @@ export const holdFile = (root = mirrorRoot()) => join(root, HOLD_FILE);
 export const readHolds = (root = mirrorRoot()) => readJson(holdFile(root)) ?? {};
 
 // Whether a gh call's answer was a primary rate-limit refusal, from what the gh wrapper saw of it: gh's
-// stderr (porcelain and `gh api` alike say "API rate limit already exceeded") or, for `gh api -i`, the
-// answer's head (a 403 or 429 with 0 remaining, or GraphQL's RATE_LIMITED: refusal). A secondary (abuse)
-// limit says nothing about the counter, so it is not one.
+// stderr (PRIMARY_REFUSAL: GraphQL's "API rate limit already exceeded for user ID …", REST's "API rate
+// limit exceeded for user ID …" or "… for installation ID …") or, for `gh api -i`, the answer's head (a
+// 403 or 429 with 0 remaining, or GraphQL's RATE_LIMITED: refusal). A secondary (abuse) limit says
+// nothing about the counter, and the search bucket's "exceeded for search" resets within the minute, so
+// neither is one.
 // -> { reset (s, from the headers) or null, resource or null, request_id } or null.
+const PRIMARY_REFUSAL = /already exceeded|API rate limit exceeded for (?:user|installation) ID/i;
 export function refusedBy({ stderr = '', head = null, body = '' } = {}) {
   const h = head ? { ...headersOf(head), status: Number(/^HTTP\/[\d.]+ (\d{3})/.exec(String(head))?.[1]) || null } : null;
   const byHead = h && refusal(h, body) === 'primary';
-  if (!byHead && !/already exceeded/i.test(String(stderr ?? ''))) return null;
+  if (!byHead && !PRIMARY_REFUSAL.test(String(stderr ?? ''))) return null;
   return { reset: h?.reset ?? null, resource: h?.resource ?? null, request_id: h?.request_id ?? null };
 }
 

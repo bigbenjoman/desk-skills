@@ -58,7 +58,7 @@ import { budgetSpent, budgetTries, byPerson, conflictStall, escalationStep, tryS
 import { resultOf } from './bench-replay.mjs';
 import { diagnose } from './diagnose.mjs';
 import { quantile } from './quantile.mjs';
-import { isRead } from './gh-calls.mjs';
+import { holdsRead } from './gh-calls.mjs';
 import { refusalUntil, REFUSAL_JITTER_MS } from './gh-budget.mjs';
 
 const USAGE = 'usage: budget-replay.mjs --out <dir> [--archive <queue.archive.json>]… [--misses <review-misses.jsonl>]… [--escalate] [--post <owner/name>#<n>] [--apply]';
@@ -421,9 +421,10 @@ export function readCallLog(files, { from = null, to = null } = {}) {
 }
 const isRefused = (r) => r?.refused === true || r?.status === 403 || r?.status === 429;
 const isApi = (r) => r?.api === 'rest' || r?.api === 'graphql';
-// Whether call record `r` is a read the refusal hold holds: a worker's or background process's read (its
-// `read`, else its command read as isRead does, a `gh api` path as a GET).
-export const holdsCall = (r) => (r?.role === 'worker' || r?.role === 'background') && (typeof r.read === 'boolean' ? r.read : isRead(String(r.cmd ?? '').split(' ').filter(Boolean)));
+// Whether call record `r` is a read the refusal hold holds, by the wrapper's own rule (gh-calls.mjs
+// holdsRead): its logged `read` where it has one (false for a write and for a confirming read), else its
+// command read as isRead does, a `gh api` path as a GET.
+export const holdsCall = (r) => holdsRead({ role: r?.role, args: String(r?.cmd ?? '').split(' ').filter(Boolean), read: typeof r?.read === 'boolean' ? r.read : undefined });
 // The episode in `records` (readCallLog's) replayed under the refusal hold. The hold starts at the first
 // refusal (isRefused, else the first failed API call at or after `refusedAt`) and lasts until its reset,
 // which the log does not hold, so until the next :05 past the hour plus the whole jitter (the longest it

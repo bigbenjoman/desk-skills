@@ -490,9 +490,16 @@ async function probe(args, line, caller, env) {
 // `gh api rate_limit`, which GitHub does not count and answers on an empty bucket. Read from the budget
 // file as it stands, never refreshed, so it adds no wait. -> { resource, until, reset, B } or null.
 // Never throws: a budget it cannot read holds nothing.
+// Whether a hold may hold a call at all (heldFor; budget-replay.mjs holdsCall replays a log by it): a read
+// (isRead) by a worker or a background process, not marked `confirm` (DESK_GH_CONFIRM=1), and not
+// `gh api rate_limit`. `read` is whether it reads where that is known already (a call log's `read`, as a
+// logged `api graphql` has lost the query isRead needs), else isRead's.
+export function holdsRead({ role, args, confirm = false, read = isRead(args) }) {
+  return (role === 'worker' || role === 'background') && !confirm && read && commandOf(args) !== 'api rate_limit';
+}
 async function heldFor(args, env) {
   const role = env.DESK_GH_ROLE;
-  if ((role !== 'worker' && role !== 'background') || env.DESK_GH_CONFIRM === '1' || !isRead(args) || commandOf(args) === 'api rate_limit') return null;
+  if (!holdsRead({ role, args, confirm: env.DESK_GH_CONFIRM === '1' })) return null;
   try {
     const [B, S] = await Promise.all([import('./gh-budget.mjs'), import('./mirror/store.mjs')]);
     const root = S.mirrorRoot(env), identity = identityOf(env);

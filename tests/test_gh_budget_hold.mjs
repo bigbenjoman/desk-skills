@@ -179,6 +179,9 @@ t('AC5 a read GitHub refused at start still ends it, as before', [r.status, /HTT
     B.refusedBy({ head: head(403, ['Retry-After: 60', 'X-Ratelimit-Remaining: 40']), body: '{"message":"You have exceeded a secondary rate limit"}' }),
     B.refusedBy({ stderr: 'HTTP 404: Not Found' }),
   ], [{ reset: null, resource: null, request_id: null }, { reset: R, resource: 'graphql', request_id: 'AB:CD' }, null, null]);
+  t('DS-1394 AC1 REST\'s refusal wording, with no "already", is one too; the search bucket\'s is not', [
+    B.refusedBy({ stderr: 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' }), B.refusedBy({ stderr: 'API rate limit exceeded for installation ID 7.' }),
+    B.refusedBy({ stderr: 'GraphQL: API rate limit exceeded for search' })], [{ reset: null, resource: null, request_id: null }, { reset: null, resource: null, request_id: null }, null]);
   const at = Date.parse('2026-12-06T00:51:20Z');
   const five = Date.parse('2026-12-06T01:05:00Z');
   t('DS-1394 AC2 with a reset header the hold ends at the reset plus 0 to 60s of jitter', [
@@ -249,9 +252,7 @@ esac
   t('DS-1394 AC5 the driver waits until the hold\'s resume time before listing again', [/waited$/.test(w.stdout.trim()), Math.abs(left - want) <= 2, left > 120 || want <= 120], [true, true, true]);
   t('DS-1394 AC5 and says why', /held for the budget \(a refusal, or an empty bucket\): listing again in \d+s/.test(w.stdout), true);
   t('DS-1394 AC5 with no hold it does not wait, and the driver retries as before', wait(join(T, 'no-hold')).stdout.trim(), 'none');
-  const drv = readFileSync(join(ROOT, 'desk', 'bin', 'merge-driver.sh'), 'utf8');
-  t('DS-1394 AC5 the driver\'s list keeps exit 75 and waits on budget_wait before its 120s retry', [/\[ "\$rc" -eq 75 \] && return 75/.test(drv),
-    drv.indexOf('budget_wait; then continue') > 0 && drv.indexOf('budget_wait; then continue') < drv.indexOf('log "could not list PRs"; pause 120 1')], [true, true]);
+  // The drivers' own list loops are run in tests/test_merge_driver_reruns.sh and test_merge_driver_repo.sh.
 }
 
 // ---- AC1: the mirror's reserve ---------------------------------------------------------------------

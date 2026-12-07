@@ -347,4 +347,10 @@ sweep
 check "a signed-out gh stops the driver, saying so" '[ $rc -eq 1 ] && echo "$out" | grep -q "FAIL: gh is signed out" && [ "$(locks)" = "- - - -" ]'
 rm -f "$T/gh.signedout"
 
+# ---- DS-1394 AC5: a PR list held for the GitHub budget waits until the hold ends, not 120s ------
+touch "$T/gh.held"; hold_for 1800
+: > "$T/gh.log"; rm -f "$T/sleeps"; out=$(DESK_MIRROR_DIR="$T/mirror" MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --all-batches 2>&1); rc=$?
+rm -f "$T/gh.held" "$T/mirror/budget-hold.json"; slept=$(head -n 1 "$T/sleeps" 2>/dev/null)
+check "DS-1394 AC5: the sweep's list that exits 75 under a hold waits until the hold ends before listing again" '[ "${slept:-0}" -gt 1700 ] && [ "$slept" -le 1800 ] && echo "$out" | grep -q "listing again in ${slept}s, when the hold ends" && ! echo "$out" | grep -q "could not list PRs"'
+
 finish repo
