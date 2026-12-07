@@ -1380,10 +1380,11 @@ EOF_EPIC
   # so not one requeued since its first merge) would land on §0 Default branch half done, so the PR
   # waits for it.
   if [ "$open" != - ]; then log "epic PR #$n HELD: child(ren) $open not yet closed out (merged into $BASE_BRANCH, or dropped from the batch)" >&2; return 0; fi
-  # Read with its state, so an unchanged epic PR reuses its verdict (pr_state).
-  st=$(gh pr view "$n" --repo "$REPO" --json "number,state,isDraft,title,baseRefName,$PR_STATE_FIELDS" 2>/dev/null) || st=""
+  # Read with its state, so an unchanged epic PR reuses its verdict (pr_state). The pass records an epic PR
+  # that was already open, whoever wrote it: only the handle's own is merged.
+  st=$(gh pr view "$n" --repo "$REPO" --json "number,state,isDraft,title,baseRefName,author,$PR_STATE_FIELDS" 2>/dev/null) || st=""
   [ -z "$st" ] || printf '%s' "$st" | jq -c '[.]' > "$LIST_EPIC" 2>/dev/null || true
-  st=$(printf '%s' "$st" | jq -r '"\(.state) \(.isDraft)"' 2>/dev/null)
+  st=$(printf '%s' "$st" | jq -r --arg me "$AUTHOR" '"\(.state) \(.isDraft) \(if ((.author.login // "") | ascii_downcase) == ($me | ascii_downcase) then "own" else "other" end)"' 2>/dev/null)
   [ -n "$st" ] || { log "epic PR #$n could not be read — not merging it this loop" >&2; return 0; }
   if [ "$carried" = held ]; then
     log "epic PR #$n HELD: its children carried §4 Merge holds into $BASE_BRANCH, so a person merges it" >&2
@@ -1392,17 +1393,18 @@ EOF_EPIC
     # a head already pushed is not pushed again when it leaves draft once more. A closed one gets none.
     EPIC_KEY="$key"; TICKETLESS=""
     case "$st" in
-      "OPEN false")
+      "OPEN false "*)
         g=$(node "$GATE" pr "$n" --repo "$REPO" --merger "$AUTHOR" --files-cache "$SD/pr-files.json" 2>/dev/null) || return 0
         held_green "$key" "$n" "$(printf '%s' "$g" | jq -r '.sha // empty')" "$(printf '%s' "$g" | jq -r '.gate.state // empty')" "merge hold: its children carried §4 Merge holds into $BASE_BRANCH" ;;
-      "OPEN true") ;;
+      "OPEN true "*) ;;
       *) held_green "$key" "$n" "" "${st%% *}" ;;
     esac
     return 0
   fi
   case "$st" in
-    "OPEN false") printf '%s\t%s\tepic\n' "$n" "$key" ;;
-    "OPEN true") log "epic PR #$n draft (still reviewing)" >&2 ;;
+    "OPEN false own") printf '%s\t%s\tepic\n' "$n" "$key" ;;
+    "OPEN true own") log "epic PR #$n draft (still reviewing)" >&2 ;;
+    "OPEN "*" other") log "epic PR #$n is not by $AUTHOR — left to its author, not merged" >&2 ;;
   esac
 }
 

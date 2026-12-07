@@ -48,6 +48,10 @@ tries on its own branch for review findings, red checks and conflicts, within th
 batch PR. Adopted with none, no worker takes it: a draft, a finding or a red check is settled on the
 PR itself, and the pass says so, naming what it found.
 
+**Another author's PR is not in the merge driver's lists.** Those read only your own (§1 GitHub handle), and an epic PR someone else opened is left to them, not merged. The one exception is a Dependabot PR that §4 Dependabot merge admits, below, which needs-you leaves out of the others it lists.
+Where config §3 `read-others` is `yes`, needs-you shows the others that are approved and clean or in
+conflict as one `others-prs` item a repo, each with its age, to be seen only.
+
 **A Dependabot PR has no ticket either, and merges only by §4 Dependabot merge.** At `patch` the
 merge driver merges an open Dependabot PR into the base when its title's one "from X to Y" is a patch
 bump; at `minor`, a patch or minor bump; at `none`, or unset, none. A major bump, a grouped update, a

@@ -1,6 +1,6 @@
 // suite: post-merge watch under a time budget (a slow scan stops, records itself and lets the pass go on)
 // layer: L2
-import { writeFileSync } from 'node:fs';
+import { writeFileSync, readFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -185,6 +185,41 @@ t('AC2 a pass killed mid-scan has its scan recorded, incomplete', `${k.signal} $
   at = NOW;
   postMergeScan({ state: join(tmp, 'rec-deadline'), queue: one, log, runs: () => { at += 10 * 60_000; return red(); }, latest, clock: () => at, deadline: NOW + 5 * 60_000, now: NOW });
   t('but not past the pass\'s deadline', `${looked} ${/workflow 4: past the pass's deadline/.test(readPostMerge(join(tmp, 'rec-deadline')).filter((x) => x.kind === 'scan').at(-1).why)}`, '1 true');
+}
+
+// A walk longer than one scan's budget goes on where the last scan stopped: a deployment read to a final
+// outcome is kept between scans, and only the newest success is read again.
+{
+  // T-Q merged an hour ago, so its runs are still read in each of the next three scans.
+  const two = { tickets: { 'T-Q': { merged_at: iso(NOW - H), pr_status: { pr: 22, merge_commit: sha(22) } },
+    'T-L': { merged_at: iso(NOW - 40 * H), pr_status: { pr: 21, merge_commit: sha(21) } } } };
+  const log = () => [{ sha: sha(21), at: iso(NOW - 40 * H), subject: 'l (#21)', first: true }, { sha: sha(22), at: iso(NOW - H), subject: 'q (#22)', first: true }];
+  // Newest first: a failed deployment, then twelve successful ones each holding T-L's merge alone.
+  const deps = [{ id: 13, sha: sha(21), environment: 'production', created_at: iso(NOW - H / 2), url: 'https://example.com/d' },
+    ...Array.from({ length: 12 }, (_, i) => ({ id: 12 - i, sha: sha(21), environment: 'production', created_at: iso(NOW - (i + 1) * H), url: 'https://example.com/d' }))];
+  const st = join(tmp, 'progress');
+  mkdirSync(st, { recursive: true });
+  writeFileSync(join(st, 'ship-deploys.json'), JSON.stringify({ 999: { created_at: iso(NOW - 900 * H), statuses: [{ state: 'failure', created_at: iso(NOW - 900 * H) }] } }));
+  const asked = new Map();
+  const scanOnce = (now, { queue = two, inactive = [] } = {}) => {
+    let at = NOW;
+    const runsAsked = [];
+    const r = postMergeScan({ state: st, queue, log, runs: (s) => { runsAsked.push(s); return []; }, targets: ['prod'], now, clock: () => at, budgetMs: 5.5 * 60_000,
+      deploys: { environments: () => ['production'], list: () => deps, contains: (shas, head) => shas.includes(head),
+        statuses: (id) => { at += 60_000; asked.set(id, (asked.get(id) ?? 0) + 1); const d = deps.find((x) => x.id === id);
+          const ended = { state: id === 13 ? 'failure' : 'success', created_at: d.created_at, log_url: 'https://example.com/d' };
+          return inactive.includes(id) ? [{ state: 'inactive', created_at: iso(now) }, ended] : [ended]; } } });
+    return { runsAsked, shipped: r.written.filter((x) => x.kind === 'shipped' && x.ticket === 'T-L'), rolledBack: r.written.filter((x) => x.kind === 'rolled_back' && x.ticket === 'T-L') };
+  };
+  const scans = [0, 1, 2].map((n) => scanOnce(NOW + n * SCAN_EVERY_MS));
+  t('AC1 a walk longer than the budget records its ship time within three scans', `${scans.slice(0, 2).every((s) => !s.shipped.length)} ${scans[2].shipped.map((x) => x.deployment.id).join()}`, 'true 1');
+  t('AC4 the other watched merge is read in every one of those scans', scans.map((s) => s.runsAsked.includes(sha(22))).join(), 'true,true,true');
+  t('AC2 a failed deployment, or a success with a newer one, has its statuses read once', [13, ...Array.from({ length: 11 }, (_, i) => i + 1)].every((id) => asked.get(id) === 1), true);
+  // T-L alone, so the read of the newest success is its rollback check's own, which finds it made inactive.
+  const check = scanOnce(NOW + 3 * SCAN_EVERY_MS, { queue: { tickets: { 'T-L': two.tickets['T-L'] } }, inactive: [12] });
+  t('AC3 the newest success is read again by a rollback check of the shipped merge, and the rollback found', `${asked.get(12)} ${check.rolledBack.map((x) => x.why).join()}`, '4 newest successful deployment was made inactive');
+  const kept = JSON.parse(readFileSync(join(st, 'ship-deploys.json'), 'utf8'));
+  t('the kept deployments are the final ones in the watch window', Object.keys(kept).sort((a, b) => a - b).join(), '1,2,3,4,5,6,7,8,9,10,11,13');
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
