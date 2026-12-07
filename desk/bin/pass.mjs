@@ -1194,9 +1194,9 @@ import {
 } from './usage-probe.mjs';
 import { reclaimBeforeHold } from './vmmem-reclaim.mjs';
 import {
+  DEAD_ROOTS_ROW,
   buildGraph,
   compareLine,
-  DEAD_ROOTS_ROW,
   deadLines,
   deadRootsMode,
   loadBatches,
