@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SHIM_DIR, SWEPT_FILE, apiOf, callerIn, callerOf, commandOf, dropRateLimitAnswers, ghCacheDir, ghCallPath, graphqlCost, identityOf, rateLimitAnswer, readCalls, record, refusedLine, repoOf, reportLines, shimmedPath, tokenOfRecord, tokenTypeOf, windowOf } from '../desk/bin/gh-calls.mjs';
+import { SHIM_DIR, SWEPT_FILE, apiOf, callerIn, callerOf, commandOf, dropRateLimitAnswers, ghCacheDir, ghCallPath, graphqlCost, identityOf, promptsOnTerminal, rateLimitAnswer, readCalls, record, refusedLine, repoOf, reportLines, shimmedPath, tokenOfRecord, tokenTypeOf, windowOf } from '../desk/bin/gh-calls.mjs';
 import { PROBE_QUERY, refusalLines, refusalsIn } from '../desk/bin/gh-budget.mjs';
 import { BEHAVIOURS, behaviourOf, registryProblems } from '../desk/bin/behaviours.mjs';
 import { localDay } from '../desk/bin/machine.mjs';
@@ -182,6 +182,8 @@ run(['api', 'repos/acme/widgets/actions/runs/1/jobs'], { STUB_PAGES: '3' });
 t('DS-1399 AC8 a single-request call is not run with GH_DEBUG and keeps no count', 'requests' in lines().at(-1), false);
 r = run(['api', 'repos/acme/widgets/x', '--paginate'], { STUB_PAGES: '2', GH_DEBUG: '1' });
 t('DS-1399 AC8 a caller\'s own GH_DEBUG keeps the lines on its stderr, still counted', [r.stderr.includes('* Request to https://api.github.com/'), lines().at(-1).requests], [true, 2]);
+t('DS-1399 AC8 on a terminal only a run view naming no run is left uncounted, as gh prompts for one',
+  [['api', 'x', '--paginate'], ['run', 'view', '5'], ['run', 'view', '--job', '77'], ['run', 'view']].map(promptsOnTerminal), [false, false, false, true]);
 const at0 = new Date('2026-12-07T10:00:00Z');
 t('DS-1399 AC8 the report counts a call\'s requests', reportLines([{ at: at0.toISOString(), api: 'rest', counted: true, requests: 3 }, { at: at0.toISOString(), api: 'rest', counted: true }],
   { from: at0, to: new Date(at0.getTime() + 3600000) }).find((l) => l.startsWith('REST:')), 'REST: 2 calls (4 requests)');

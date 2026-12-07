@@ -3,9 +3,8 @@
 import { CLASSES, WAITING_CLASSES, PARK_RULES, parkClass, FIX_RULES, fixClass, runsState, baseSplit, keptHold, releasedHold, failingTestNames } from '../desk/bin/failure-class.mjs';
 import { makeBaseReads } from '../desk/bin/base-reads.mjs';
 import { openCache } from '../desk/bin/read-cache.mjs';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { scratch } from './scratch.mjs';
 import { fixCall, fixBrief, draftChecksFix, parseOperatorChecks, staleCall } from '../desk/bin/fix-tries.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -520,7 +519,7 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
 // check runs, the ETag of one still running, a log GitHub failed, and a check the base never ran.
 {
   const R = 'acme/widgets', TIP = 'd'.repeat(40), C2 = 'e'.repeat(40);
-  const file = join(mkdtempSync(join(tmpdir(), 'base-disk-')), 'base-reads.json');
+  const file = join(scratch('base-disk-'), 'base-reads.json');
   const http = (status, body = '', etag = null) => `HTTP/2.0 ${status} ${status === 304 ? 'Not Modified' : 'OK'}\r\n${etag ? `Etag: ${etag}\r\n` : ''}\r\n${body}`;
   const page = (rows) => JSON.stringify({ total_count: rows.length, check_runs: rows.map(([name, status, conclusion]) => ({ name, status, conclusion, details_url: null })) });
   const runsAt = (sha) => `repos/${R}/commits/${sha}/check-runs?filter=latest&per_page=100`;
@@ -562,6 +561,19 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   t('DS-1399 AC1 one the budget held (never sent) is asked for again', two.n(`repos/${R}/actions/jobs/2/logs`), 1);
   const later = openCache(file, { now: Date.now() + 25 * 60 * 60 * 1000 });
   t('DS-1399 AC1 a failure is remembered for a day only', later.get('failed:job-log:1'), undefined);
+  // The base gains a commit that runs the check: a record from the old tip, however long its walk, skips nothing.
+  const C3 = 'f'.repeat(40), d = openCache(file);
+  d.set('never-on-base:lint', { walked: 25, tip: TIP }, { ttl: 6 * 60 * 60 * 1000 }); d.save();
+  answers[`repos/${R}/compare/${MB}...main?per_page=100`] = { ok: true, out: `${C3}\t${TIP}\n${TIP}\t${C2}\n${C2}\t${MB}` };
+  answers[runsAt(C3)] = { ok: true, out: http(200, page([['lint', 'completed', 'failure']]), '"f1"') };
+  const three = pass();
+  t('DS-1399 AC4 once the base gains a commit the walk runs again and sees the check fail there', `${three.br.latestOnBase('lint')} ${three.n(runsAt(C3))} ${three.n(runsAt(TIP))}`, 'fail 1 0');
+  // A green list whose last run finished moments ago may still gain a run GitHub creates late.
+  const C4 = '9'.repeat(40);
+  answers[runsAt(C4)] = { ok: true, out: http(200, JSON.stringify({ total_count: 1, check_runs: [{ name: 'plan', status: 'completed', conclusion: 'success', details_url: null, completed_at: new Date().toISOString() }] }), '"n1"') };
+  const four = pass(); four.reads.checkRunsAt(C4, 'plan'); four.disk.save();
+  const five = pass(); five.reads.checkRunsAt(C4, 'plan');
+  t('DS-1399 AC2 a list whose last run finished under 10 minutes ago is read again, with its ETag', five.calls.find((a) => a[1] === runsAt(C4))?.includes('If-None-Match: "n1"'), true);
 }
 
 if (fails) { console.log(`${fails} check(s) failed`); process.exit(1); }

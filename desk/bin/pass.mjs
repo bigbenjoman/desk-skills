@@ -7611,8 +7611,9 @@ function withErrors(s, was) {
     const kept = Array.isArray(old?.log_paths) && Array.isArray(old?.log_fail_paths);
     if (kept && (!needErrors || old.log_errors)) return { log_paths: old.log_paths, log_fail_paths: old.log_fail_paths, ...(needErrors ? { log_errors: old.log_errors } : {}) };
     if (!c.runId) return {};
-    // A job's log GitHub failed is not asked for again (BASE_DISK).
-    const log = unlessFailed(BASE_DISK, `job-log:${c.jobId}`, () => {
+    // A job's failed-steps log gh failed is not asked for again (BASE_DISK); kept apart from the job's
+    // whole log (base-reads.mjs jobTests), a different read.
+    const log = unlessFailed(BASE_DISK, `job-log-failed:${c.jobId}`, () => {
       const r = shOut('gh', ['run', 'view', String(c.runId), '--repo', GH_REPO, '--job', String(c.jobId), '--log-failed'], { maxBuffer: 64 * 1024 * 1024 });
       return r.ok ? r.out : unreadFailure(r.code, r.out) ? undefined : null;
     });

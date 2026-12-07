@@ -422,6 +422,8 @@ export function refusedLine(stderr) {
 // which reads the run, its jobs and their logs. For these the wrapper has gh print each request it makes
 // (GH_DEBUG), counts them and keeps those lines off the caller's stderr (debugFilter).
 export const manyRequests = (args) => (args[0] === 'api' ? args.includes('--paginate') : commandOf(args) === 'run view');
+// Of those, the one gh asks a question for on a terminal: a `gh run view` naming no run or job id.
+export const promptsOnTerminal = (args) => args[0] !== 'api' && !args.some((a) => /^\d+$/.test(a));
 // The lines GH_DEBUG adds to stderr without its HTTP detail ("* Request at|to|took …"), and of them the
 // requests to the API: a run's log is fetched from a storage URL the API redirects to, which costs nothing.
 const DEBUG_LINE = /^(?:\* Request (?:at|to|took)\b|[<>] )/;
@@ -590,9 +592,11 @@ export async function wrap(args, env = process.env) {
   // gh's stderr is passed on through a pipe, so a rate-limit refusal it prints can be read, unless it
   // goes to a terminal: gh draws its prompts and progress there, which a pipe would change. A desk
   // process's and a Claude session's tool call's stderr is never a terminal.
-  const keepErr = apiOf(args) !== 'none' && !process.stderr.isTTY;
-  // A call that can make several requests is counted through gh's own request lines, on a piped stderr only.
-  const count = keepErr && manyRequests(args) ? debugFilter({ strip: !env.GH_DEBUG }) : null;
+  // A call that can make several requests is counted through gh's own request lines, so its stderr is
+  // piped on a terminal too, unless gh would prompt there.
+  const many = apiOf(args) !== 'none' && manyRequests(args) && !(process.stderr.isTTY && promptsOnTerminal(args));
+  const keepErr = apiOf(args) !== 'none' && (!process.stderr.isTTY || many);
+  const count = many ? debugFilter({ strip: !env.GH_DEBUG }) : null;
   return new Promise((done) => {
     const child = spawn(gh, args, { stdio: ['inherit', include ? 'pipe' : 'inherit', keepErr ? 'pipe' : 'inherit'],
       env: { ...env, PATH: shimmedPath(env.PATH, false), ...(count && !env.GH_DEBUG ? { GH_DEBUG: '1' } : {}) } });

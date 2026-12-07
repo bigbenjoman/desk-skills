@@ -10,17 +10,34 @@
 // reads share; unset, memo() over a new Map). `disk` (read-cache.mjs openCache, in the repo's state
 // folder, saved by the caller) keeps across readers what does not change: a commit's completed check
 // runs, the ETag of one still running, a job log GitHub failed, and the checks the base never runs.
-import { runsState, failingTestNames, FAILED } from './failure-class.mjs';
-import { httpHeader, splitHttp } from './http-answer.mjs';
-import { CACHE_MS, unlessFailed, unreadFailure } from './read-cache.mjs';
+import { runsState, failingTestNames, allCompleted, redOrCancelled } from './failure-class.mjs';
+import {
+  ETAG_MS,
+  RUNS_JQ,
+  condGet,
+  etagKey,
+  unlessFailed,
+  unreadFailure,
+} from './read-cache.mjs';
 
 const BASE_WALK = 25, HELD_WALK = 100;
-// How long `disk` keeps a commit's check runs: once all are completed and none failed, a week (they no
-// longer change); completed with a failure, CACHE_MS, as a rerun of the failed job changes them; any
-// other, a day, read again with its ETag. And how long a check the base walk found on no commit is
-// taken as one the base never runs.
-const COMPLETE_MS = 7 * 24 * 60 * 60 * 1000, ETAG_MS = 24 * 60 * 60 * 1000, NEVER_MS = 6 * 60 * 60 * 1000;
-const PAGE_JQ = '{total_count, check_runs: [.check_runs[] | {name, status, conclusion, details_url}]}';
+// How long `disk` keeps a commit's check runs once final, a week: they no longer change. Any other list
+// is kept ETAG_MS and read again with its ETag (a 304, which GitHub does not count). And how long a check
+// the base walk found on no commit is taken as one the base never runs.
+const COMPLETE_MS = 7 * 24 * 60 * 60 * 1000, NEVER_MS = 6 * 60 * 60 * 1000;
+// How long after its last run finished a commit's list is taken as final: a check run GitHub creates
+// late (a workflow_run workflow, a job behind `needs`) is not on the list before then.
+const SETTLE_MS = 10 * 60 * 1000;
+// A commit's check-runs page as listRuns keeps it: { runs, final } where final is every run completed,
+// none failed or cancelled (a rerun changes those) and the last finished over SETTLE_MS ago; { more }
+// where the list runs past its one page; null unread.
+const pickRuns = (j, now = Date.now()) => {
+  if (!Array.isArray(j?.check_runs)) return null;
+  if (Number(j.total_count) > j.check_runs.length) return { more: true };
+  const runs = j.check_runs.map((r) => ({ name: r?.name, status: r?.status, conclusion: r?.conclusion, details_url: r?.details_url ?? null }));
+  const settled = j.check_runs.every((r) => !(now - Date.parse(r?.completed_at) < SETTLE_MS));
+  return { runs, final: allCompleted(runs) && !redOrCancelled(runs) && settled };
+};
 
 // A read memoised in `cache`, its value or the error it threw, each kept and given back as it was.
 export const memo = (cache = new Map()) => (key, read) => {
@@ -32,28 +49,17 @@ export const memo = (cache = new Map()) => (key, read) => {
 
 export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null }) {
   // A commit's latest check runs, [{ name, status, conclusion, details_url }], or null unread. With
-  // `disk`, one kept complete is answered from it with no request, and any other is read with the ETag of
-  // its last answer, so an unchanged one is a 304 GitHub does not count; more than one page is read in
-  // full, every page, and not kept.
+  // `disk`, one kept final (pickRuns) is answered from it with no request, and any other is read with the
+  // ETag of its last answer (condGet), so an unchanged one is a 304 GitHub does not count; more than one
+  // page is read in full, every page.
   const listRuns = (sha) => {
     const path = `repos/${repo}/commits/${sha}/check-runs?filter=latest&per_page=100`;
-    const key = `check-runs:${sha}`, kept = disk?.get(key);
-    if (kept?.complete) return kept.runs;
     if (disk) {
-      const r = gh(['api', path, '-i', ...(kept?.etag ? ['-H', `If-None-Match: ${kept.etag}`] : []), '--jq', PAGE_JQ]);
-      const { status, head, body } = splitHttp(r.out);
-      if (status === 304 && kept) { disk.set(key, kept, { ttl: ETAG_MS }); return kept.runs; }
-      if (status !== 200) return null;
-      let j;
-      try { j = JSON.parse(body); } catch { return null; }
-      if (!Array.isArray(j?.check_runs)) return null;
-      if (!(Number(j.total_count) > j.check_runs.length)) {
-        const runs = j.check_runs, etag = httpHeader(head, 'etag');
-        const complete = runs.length > 0 && runs.every((x) => x?.status === 'completed');
-        const green = complete && !runs.some((x) => FAILED.has(String(x?.conclusion ?? '').toLowerCase()) || String(x?.conclusion ?? '').toLowerCase() === 'cancelled');
-        if (complete || etag) disk.set(key, { runs, complete, ...(etag ? { etag } : {}) }, { ttl: green ? COMPLETE_MS : complete ? CACHE_MS : ETAG_MS });
-        return runs;
-      }
+      const kept = disk.get(etagKey(path, RUNS_JQ))?.value;
+      if (kept?.final) return kept.runs;
+      const v = condGet(path, pickRuns, disk, (args) => ({ stdout: gh(args).out }), RUNS_JQ, (x) => (x.final ? COMPLETE_MS : ETAG_MS));
+      if (!v) return null;
+      if (!v.more) return v.runs;
     }
     const r = gh(['api', path, '--paginate', '--jq', '.check_runs[] | {name, status, conclusion, details_url}']);
     if (!r.ok) return null;
@@ -73,13 +79,19 @@ export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null }
     }
     return byName;
   });
-  // A check the base walk found run on none of its commits, kept on `disk` for NEVER_MS with how many
-  // commits that walk read: a walk no longer than that one is skipped, and `disk` says so.
+  // A check the base walk found run on none of its commits, kept on `disk` for NEVER_MS with the tip it
+  // walked from and how many commits it read: a walk from that same tip no longer than that one is
+  // skipped, and `disk` says so. Once the base gains a commit the walk runs again, so a run of the check
+  // there is seen; the commits below it come from `disk` (listRuns).
   const neverKey = (name) => `never-on-base:${name}`;
-  const neverRan = (name, shas) => shas.length > 0 && (disk?.get(neverKey(name))?.walked ?? -1) >= shas.length;
+  const neverRan = (name, shas) => {
+    const kept = disk?.get(neverKey(name));
+    return shas.length > 0 && kept?.tip === shas[0] && kept.walked >= shas.length;
+  };
   const ranOnNone = (name, shas) => {
     if (!disk || !shas.length) return;
-    disk.set(neverKey(name), { walked: Math.max(shas.length, disk.get(neverKey(name))?.walked ?? 0), tip: shas[0] }, { ttl: NEVER_MS });
+    const kept = disk.get(neverKey(name));
+    disk.set(neverKey(name), { walked: Math.max(shas.length, kept?.tip === shas[0] ? kept.walked : 0), tip: shas[0] }, { ttl: NEVER_MS });
   };
   // One job's latest check runs at a commit: from the commit's one read, else read by its name.
   const checkRunsAt = (sha, name) => {
