@@ -30,7 +30,8 @@
 //   outageRerun   the PRs that step re-ran as a hold cleared: each waits for that run, with no fix try
 //   sweepRedo     config §3b settle-sweep-redo (off, shadow or on): a sweep PR in conflict rebuilt by its
 //                 recorded command (sweepRedoTry)
-//   at            the pass's time (ISO), recorded with a sweep rebuild
+//   push          config §3 git-push: a sweep rebuild pushes only where it is `yes`
+//   at           the pass's time (ISO), recorded with a sweep rebuild
 //
 // Actions, beside the shared `set` and `report` ({ type, key, ... }; "->" is what the handler returns):
 //   out {line}                          a line of the pass's report
@@ -445,8 +446,9 @@ function* fixTry(t, p, s) {
 // A ready sweep PR in conflict, rebuilt on the base by the command its body records (pass/settle.mjs
 // sweepRedo), once per head. -> true where that settles the conflict for this pass: the rebuild was
 // pushed, or refused with one item for the person (its command or check failed, or it changed files
-// outside the sweep's scope), which stands while the head does. Otherwise the conflict goes on to a fix
-// worker as any PR's does: a PR recording no command, a rebuild that could not be tried, and at shadow.
+// outside the sweep's scope), which stands while the head does, or left for the next pass with too little
+// of this one left. Otherwise the conflict goes on to a fix worker as any PR's does: a PR recording no
+// command, config §3 git-push not `yes`, a rebuild that could not be tried, and at shadow.
 function* sweepRedoTry(t, p, s) {
   const n = p.pr;
   const was = t.sweep_redo;
@@ -464,7 +466,17 @@ function* sweepRedoTry(t, p, s) {
     yield out(`fix tries (${s.dry ? 'dry run' : 'shadow'}) ${SWEEP_REDO}: PR #${n} (${t.key}) is a sweep in conflict with ${s.base}: would ${how}, and push the result if the check passes`);
     return s.sweepRedo === 'on';
   }
+  // The rebuild pushes to the PR's branch, so it needs config §3 git-push as a worker's push does.
+  if (s.push !== 'yes') {
+    yield out(`fix tries: ${SWEEP_REDO}: PR #${n} (${t.key}) is not rebuilt by its sweep command: config §3 git-push is "${s.push ?? 'unset'}"`);
+    return false;
+  }
   const r = (yield { type: 'sweep-redo', key: t.key, ...a }) ?? { ok: false, reason: 'error', why: 'the rebuild did not run' };
+  // Too little of the pass was left: nothing is recorded, and the next pass rebuilds it.
+  if (r.reason === 'later') {
+    yield out(`fix tries: ${SWEEP_REDO}: PR #${n} (${t.key}) is a sweep in conflict with ${s.base}, rebuilt by its sweep command next pass: ${r.why}`);
+    return true;
+  }
   const record = (outcome, more = {}) => set(t.key, `sweep_redo=${JSON.stringify({ head: p.head, outcome, at: s.at ?? null, ...more })}`);
   if (r.ok && r.pushed) {
     const undo = sweepRedo.undo({ ...st, pushed: r.pushed });

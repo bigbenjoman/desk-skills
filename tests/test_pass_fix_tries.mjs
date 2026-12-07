@@ -71,12 +71,12 @@ const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) =>
   const MARK = '<!-- desk-pr:sweep v=1 command="npm run sort-imports" check="npm test" -->';
   const sweep = (o = {}) => tk({ sweep: true, worktree: '/wt/T-1', ...o });
   const conflicted = () => dirtyPr({ branch: 'task/T-1' });
-  const on = { sweepRedo: 'on', at: '2026-12-07T12:00:00.000Z' };
+  const on = { sweepRedo: 'on', push: 'yes', at: '2026-12-07T12:00:00.000Z' };
   const PUSHED = 'd'.repeat(40);
   const run = (tt, fields, answers) => drive(snap([[tt, conflicted()]], { ...on, ...fields }), { 'pr-body': MARK, ...answers });
   const sets = (as) => as.filter((a) => a.type === 'set').map((a) => a.fields).flat();
 
-  const pushed = run(sweep(), {}, { 'sweep-redo': { ok: true, pushed: PUSHED, base_sha: 'e'.repeat(40), changed: ['src/a.ts'] } });
+  const pushed = run(sweep(), {}, { 'sweep-redo': { ok: true, pushed: PUSHED, changed: ['src/a.ts'] } });
   const redo = pushed.find((a) => a.type === 'sweep-redo');
   t('DS-1197 AC1 a sweep PR recording its command is rebuilt, by that command, in its worktree at its head',
     j([redo?.command, redo?.check, redo?.worktree, redo?.branch, redo?.head === HEAD]), j(['npm run sort-imports', 'npm test', '/wt/T-1', 'task/T-1', true]));
@@ -117,6 +117,14 @@ const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) =>
   t('DS-1197 a pushed head GitHub still reads as in conflict waits one pass, with no fix worker', applied(stale).length, 0);
   const asked = run(sweep(), { conflictRows: { 'pr-conflict-reviewed': yes, 'pr-conflict-unreviewed': { perm: 'no', key: 'x' } } });
   t('DS-1197 a conflict §3 keeps from workers is not rebuilt either', types(asked).includes('pr-body'), false);
+  const noPush = run(sweep(), { push: 'ask' }, { 'sweep-redo': () => { throw new Error('rebuilt without git-push'); } });
+  t('DS-1197 without config §3 git-push nothing is rebuilt, the fix worker goes as today, and the row is named',
+    j([types(noPush).includes('sweep-redo'), applied(noPush)[0]?.call?.fix?.kind, lines(noPush)[0]]),
+    j([false, 'conflict', 'fix tries: settle-sweep-redo: PR #704 (T-1) is not rebuilt by its sweep command: config §3 git-push is "ask"']));
+  const late = run(sweep(), {}, { 'sweep-redo': { ok: false, reason: 'later', why: 'this pass is past its soft deadline' } });
+  t('DS-1197 a rebuild with too little of the pass left waits for the next pass: no record, no fix worker',
+    j([sets(late).length, applied(late).length, lines(late)[0]]),
+    j([0, 0, 'fix tries: settle-sweep-redo: PR #704 (T-1) is a sweep in conflict with main, rebuilt by its sweep command next pass: this pass is past its soft deadline']));
 }
 
 // DS-1318 AC1: a ready PR whose only missing required check is the review gate, with no desk-review verdict

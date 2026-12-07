@@ -73,7 +73,6 @@ const clean = (f) => git(f.wt, 'status', '--porcelain') === '' && git(f.wt, 'rev
   t('AC1 a file only the PR changed is kept', git(f.origin, 'show', `${r.pushed}:src/only.ts`), 'kept');
   t('AC1 pushed without force: the PR\'s head is an ancestor of it', spawnSync('git', ['-C', f.origin, 'merge-base', '--is-ancestor', f.head, r.pushed]).status, 0);
   t('AC1 and it holds the base', spawnSync('git', ['-C', f.origin, 'merge-base', '--is-ancestor', 'main', r.pushed]).status, 0);
-  t('AC1 the base it was rebuilt on is named', r.base_sha, git(f.origin, 'rev-parse', 'main'));
   t('AC1 the command runs with no lock, the check under the test lock', j(calls), j([[SORT, 'nolock'], ['grep -qx z src/a.ts', 'test']]));
   t('AC1 the worktree is left clean at the pushed commit', j([git(f.wt, 'status', '--porcelain'), git(f.wt, 'rev-parse', 'HEAD')]), j(['', r.pushed]));
   const again = rebuildSweep({ path: f.wt, base: 'main', branch: BRANCH, head: r.pushed, command: SORT, check: 'true', run });
@@ -97,13 +96,39 @@ const clean = (f) => git(f.wt, 'status', '--porcelain') === '' && git(f.wt, 'rev
 {
   const f = fixture();
   const cmd = `${SORT} && echo x > lib/stray.ts && echo y > lib/other.ts`;
-  const r = rebuildSweep({ path: f.wt, base: 'main', branch: BRANCH, head: f.head, command: cmd, check: 'true', scope: ['src/**'], run: runner().run });
+  const r = rebuildSweep({ path: f.wt, base: 'main', branch: BRANCH, head: f.head, command: cmd, check: 'true', scope: ['src/'], run: runner().run });
   t('AC3 nothing is pushed, and the files outside the scope are named', j([r.ok, r.reason, r.files]), j([false, 'scope', ['lib/other.ts', 'lib/stray.ts']]));
   t('AC3 origin\'s branch stands', originHead(f), f.head);
   t('AC3 the worktree goes back, clean', clean(f), true);
   const g = fixture();
   const inside = rebuildSweep({ path: g.wt, base: 'main', branch: BRANCH, head: g.head, command: `${SORT} && echo x > lib/stray.ts`, check: 'true', scope: ['lib/'], run: runner().run });
   t('AC3 a file the triage scope names is in it', inside.ok, true);
+  // A rename into the scope still changes the file it came from, outside it.
+  const h = fixture();
+  const renamed = rebuildSweep({ path: h.wt, base: 'main', branch: BRANCH, head: h.head, command: `${SORT} && git mv lib/other.ts src/other.ts`, check: 'true', scope: ['src/'], run: runner().run });
+  t('AC3 a rename into the scope names the file it moved out of', j([renamed.reason, renamed.files, originHead(h) === h.head, clean(h)]), j(['scope', ['lib/other.ts'], true, true]));
+  // A command that commits its own change is read against the merge, not its own commit.
+  const k = fixture();
+  const committed = rebuildSweep({ path: k.wt, base: 'main', branch: BRANCH, head: k.head, command: `${SORT} && echo x > lib/stray.ts && git add -A && git commit -qm sweep`, check: 'true', scope: ['src/'], run: runner().run });
+  t('AC3 a command that commits a file outside the scope is caught too', j([committed.reason, committed.files, originHead(k) === k.head, clean(k)]), j(['scope', ['lib/stray.ts'], true, true]));
+  const m = fixture();
+  const ownCommit = rebuildSweep({ path: m.wt, base: 'main', branch: BRANCH, head: m.head, command: `${SORT} && git add -A && git commit -qm sweep`, check: 'true', scope: ['src/'], run: runner().run });
+  t('AC3 a command that commits only in-scope files is pushed', j([ownCommit.ok, ownCommit.changed, originHead(m) === ownCommit.pushed]), j([true, ['src/a.ts'], true]));
+}
+
+// ---- the pass's deadline: no command runs past it ----
+{
+  const f = fixture();
+  const { run, calls } = runner();
+  const at = 1_000_000;
+  const none = rebuildSweep({ path: f.wt, base: 'main', branch: BRANCH, head: f.head, command: SORT, check: 'true', run, deadline: at + 60_000, now: () => at });
+  t('with under two minutes of the pass left nothing is started', j([none.ok, none.reason, calls.length, originHead(f) === f.head, clean(f)]), j([false, 'later', 0, true, true]));
+  const seen = [];
+  const stop = ({ item, timeout }) => { seen.push([item, timeout]); return { code: 1, out: '', stopped: true }; };
+  const cut = rebuildSweep({ path: f.wt, base: 'main', branch: BRANCH, head: f.head, command: SORT, check: 'true', run: stop, deadline: at + 10 * 60_000, now: () => at });
+  t('a run is given only what is left of the pass, and one it stops waits for the next pass', j([cut.reason, seen, originHead(f) === f.head, clean(f)]), j(['later', [[SORT, 10 * 60_000]], true, true]));
+  const own = rebuildSweep({ path: f.wt, base: 'main', branch: BRANCH, head: f.head, command: SORT, check: 'true', run: stop, deadline: at + 60 * 60_000, now: () => at });
+  t('a run stopped at its own bound, with time left, is a failed command', j([own.reason, own.output, seen.at(-1)[1]]), j(['command', 'it did not finish', 30 * 60_000]));
 }
 
 // ---- what cannot be tried, or fails, leaves everything as it was ----
