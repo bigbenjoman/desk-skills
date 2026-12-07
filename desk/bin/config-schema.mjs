@@ -894,7 +894,7 @@ export const ROWS = Object.freeze([
   v('branch-protection', '4', 'Branch protection', 'text', '1 approval; CHANGES_REQUESTED blocks; up to date required'),
   l('required-checks', '4', 'Required checks', 'text', ['Lint', 'Unit tests']),
   l('advisory-checks', '4', 'Advisory checks', 'text', ['Lighthouse']),
-  l('merge-extra-checks', '4', 'Merge extra checks', 'text', ['macOS related suites'], dflt(['none'])),
+  l('merge-extra-checks', '4', 'Merge extra checks', 'text', ['Playwright e2e'], dflt(['none'])),
   l('base-checks', '4', 'Base checks', 'text', ['base tests / tests'], dflt(['none'])),
   l('flaky-checks', '4', 'Known flaky checks', 'flaky-check', ['Run e2e tests: e2e/** playwright.config.ts']),
   l('state-checks', '4', 'State checks', 'state-check', ['🔐 Review gate: approval', '🏁 CI gate']),
@@ -923,6 +923,7 @@ export const ROWS = Object.freeze([
   v('review-bar', '4', 'Review bar', 'text', 'default'),
   l('review-experts', '4', 'Review domain experts', 'text', ['apps/api/pricing/**: energy-trader']),
   l('agents-sync', '4', 'Project subagents sync', 'command', ['pnpm agents:sync']),
+  v('aws-watch-home', '4', 'AWS fallback watch home', 'text', 'acme/ops', dflt('bigbenjoman/desk-skills')),
   // §4 Toolchain
   v('package-manager', '4', 'Package manager', 'text', 'pnpm', listRead),
   v('command-prefix', '4', 'Command prefix', 'text', 'mise exec --'),
