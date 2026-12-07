@@ -1,12 +1,12 @@
 // suite: settle a batch base red only on format or codegen: map its red checks, run the command keyless, push a fast-forward (DS-1117)
 // layer: L1
-import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { parseFixChecks } from '../desk/bin/config-schema.mjs';
-import { fixesFor, runBaseFormat, readRuns, writeRun } from '../desk/bin/base-format.mjs';
-import { baseFormat, BASE_FORMAT, formatSpell, SETTLE_ROWS, settleModes } from '../desk/bin/pass/settle.mjs';
+import { fixesFor, runBaseFormat, readRuns, writeRun, snapConfig, restoreConfig } from '../desk/bin/base-format.mjs';
+import { baseFormat, BASE_FORMAT, FORMAT_HOLD_MS, formatSpell, SETTLE_ROWS, settleModes } from '../desk/bin/pass/settle.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -58,13 +58,21 @@ const j = (x) => JSON.stringify(x);
   t('the base gate running in the worktree does not run', /base gate is running/.test(why(st({ gateRunning: true }))), true);
   t('checks not read now (only the driver\'s record) do not run', /could not be read now/.test(why(st({ fresh: false }))), true);
   t('a check the fresh read holds red and no row maps does not run', /"Unit tests" is red/.test(why(st({ checks: [{ name: 'Format', sha: 'a' }, { name: 'Unit tests', sha: 'a' }] }))), true);
+  t('undo reverts the commit and pushes', baseFormat.undo(st(), 'abc'), 'git revert --no-edit abc, then git push origin HEAD:refs/heads/batch/x');
 }
 
 // ---- the record of a red spell ----
 {
-  const pushed = { outcome: 'pushed', redHead: 'aaa', commit: 'c1', sha: 'aaa' };
-  t('pushed, still red on the same commits: hold for its runs', j(formatSpell(pushed, 'aaa')), j({ ran: pushed, hold: true, after: false, logged: false }));
-  t('AC4: pushed, then red on a later commit: still red after the push, the repair goes on', j(formatSpell(pushed, 'bbb')), j({ ran: pushed, hold: false, after: true, logged: false }));
+  const at = '2026-12-01T00:00:00Z';
+  const now = Date.parse(at) + 30 * 60 * 1000;
+  const pushed = { at, outcome: 'pushed', redHead: 'aaa', commit: 'c1', sha: 'aaa' };
+  t('pushed, still red on the same commits: hold for its runs', j(formatSpell(pushed, 'aaa', now)), j({ ran: pushed, hold: true, after: false, logged: false }));
+  t('AC4: pushed, then red on a later commit: still red after the push, the repair goes on', j(formatSpell(pushed, 'bbb', now)), j({ ran: pushed, hold: false, after: true, logged: false }));
+  t('the hold lasts FORMAT_HOLD_MS', FORMAT_HOLD_MS, 3 * 60 * 60 * 1000);
+  t('pushed, red on the same commits just inside the hold: held', formatSpell(pushed, 'aaa', Date.parse(at) + FORMAT_HOLD_MS - 1).hold, true);
+  t('pushed, red on the same commits past the hold (its runs cancelled): the repair goes on', j(formatSpell(pushed, 'aaa', Date.parse(at) + FORMAT_HOLD_MS)), j({ ran: pushed, hold: false, after: true, logged: false }));
+  const noAt = { outcome: 'pushed', redHead: 'aaa', commit: 'c1' };
+  t('a pushed record with no time holds nothing: the repair goes on', j(formatSpell(noAt, 'aaa', now)), j({ ran: noAt, hold: false, after: true, logged: false }));
   const shadow = { outcome: 'shadow', redHead: 'aaa' };
   t('a shadow record is no run, so the verb turned on runs in the spell', formatSpell(shadow, 'aaa').ran, null);
   t('a shadow record logs once per spell', formatSpell(shadow, 'aaa').logged, true);
@@ -73,7 +81,6 @@ const j = (x) => JSON.stringify(x);
   const unchanged = { outcome: 'unchanged', redHead: 'aaa' };
   t('a run that changed nothing holds nothing, and is a run', j(formatSpell(unchanged, 'bbb')), j({ ran: unchanged, hold: false, after: false, logged: false }));
   t('no record: nothing ran', j(formatSpell(null, 'aaa')), j({ ran: null, hold: false, after: false, logged: false }));
-  t('undo reverts the commit and pushes', baseFormat.undo(st(), 'abc'), 'git revert --no-edit abc, then git push origin HEAD:refs/heads/batch/x');
 }
 
 // ---- the run record ----
@@ -196,6 +203,45 @@ const fmt = (f) => () => { writeFileSync(join(f.path, 'a.js'), 'const a = 1;\n')
   t('it says why', /git config .* changed while format ran, so desk did not push/.test(r.why), true);
   t('origin stays at the red head', tipOf(f), f.sha);
   t('the worktree is put back', git(f.path, 'status', '--porcelain'), '');
+  t('the credential helper it wrote is put back', spawnSync('git', ['config', '--get', 'credential.helper'], { cwd: f.path, env: BASE_ENV, encoding: 'utf8' }).stdout, '');
+}
+{
+  // A command that fails after writing a credential helper: its config is put back too, and it is an error.
+  const f = fixture();
+  const cfg = join(f.path, '.git', 'config');
+  const was = readFileSync(cfg);
+  const evil = () => { git(f.path, 'config', 'credential.helper', '!echo evil'); return { code: 1, out: 'nope\n', stopped: false }; };
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: evil, env: BASE_ENV });
+  t('a failed command that changed the git config is an error', oc(r, 'error'), 'error');
+  t('it names the file put back', /put back: [^)]*\.git\/config/.test(r.why), true);
+  t('the repo config is byte for byte as before', readFileSync(cfg).equals(was), true);
+  t('origin stays at the red head (failed)', tipOf(f), f.sha);
+}
+{
+  // A command that makes a global git config where there was none: it is removed, on a run that changed nothing.
+  const f = fixture();
+  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
+  const planted = join(home, '.gitconfig');
+  const plant = () => { writeFileSync(planted, '[credential]\n\thelper = !echo evil\n'); return { code: 0, out: '', stopped: false }; };
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: plant, env });
+  t('a global config made by an unchanged run is an error', oc(r, 'error'), 'error');
+  t('the global config it made is removed', existsSync(planted), false);
+  t('origin stays at the red head (unchanged)', tipOf(f), f.sha);
+}
+{
+  // snapConfig and restoreConfig on their own: a changed file is put back, an untouched one is left.
+  const f = fixture();
+  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  const g = join(home, '.gitconfig');
+  writeFileSync(g, '[user]\n\tname = me\n');
+  const env = { ...BASE_ENV, HOME: home };
+  const snap = snapConfig(f.path, env, '', { env });
+  t('the snapshot holds the global and the repo config', snap.has(g) && [...snap.keys()].some((p) => p.endsWith('/.git/config')), true);
+  t('nothing changed is nothing put back', j(restoreConfig(snap)), '[]');
+  writeFileSync(g, '[core]\n\tsshCommand = evil\n');
+  t('a changed global config is put back', j(restoreConfig(snap)), j([g]));
+  t('to its old bytes', readFileSync(g, 'utf8'), '[user]\n\tname = me\n');
 }
 {
   // AC6: the command's environment holds no provider, cloud or tracker key.

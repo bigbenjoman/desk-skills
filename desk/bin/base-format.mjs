@@ -6,14 +6,15 @@
 // The commands are the base's own merged scripts, which no reviewer read as one change, so they run with
 // no key in their environment (keylessEnv, and with-lock.sh under DESK_NO_KEYS), and no git hook runs for
 // the commit or the push. Every git call after them runs keyless too, but the push, which needs the
-// pass's credentials: it is refused where the commands changed any git config the push would read. Files
+// pass's credentials. Every git config file git reads is put back to its bytes after the commands, on
+// every outcome, and a run that changed one is not pushed (snapConfig, restoreConfig). Files
 // under HOME are not walled off (until a filesystem sandbox, as with-lock.sh's worker runs), so a command
 // can still read them.
 //
 // What it did is kept in <state>/base-format.json, one entry per red spell: { [ranId]: { at, sha, redHead,
 // outcome, commit?, why? } }, so each spell is run at most once and a base still red after it goes on as before.
-import { readFileSync, writeFileSync, renameSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, writeFileSync, renameSync, mkdirSync, rmSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { secretEnvNames } from './env-secrets.mjs';
 import { catchUp, checkQuote, git as baseGit, nonFastForward } from './base-sync.mjs';
 
@@ -58,6 +59,57 @@ export function writeRun(state, id, rec) {
 
 const firstLine = (s) => String(s ?? '').split('\n').map((l) => l.trim()).find(Boolean) ?? '';
 
+// The bytes of every git config file git reads in worktree `path` (null for one not there now, which git
+// would read once made): the repo's config and the worktree's config.worktree, the global and XDG ones
+// `env` names, and every file `list` (git config --list --show-origin) read, includes among them.
+// -> Map(file -> Buffer | null)
+export function snapConfig(path, env, list, opts) {
+  const files = new Set();
+  const dir = (which) => { const r = baseGit(path, ['rev-parse', '--path-format=absolute', which], opts); return r.ok && r.out ? r.out : null; };
+  const common = dir('--git-common-dir');
+  const own = dir('--git-dir');
+  if (common) files.add(join(common, 'config'));
+  if (own) files.add(join(own, 'config.worktree'));
+  const home = env?.HOME;
+  if (env?.GIT_CONFIG_GLOBAL) files.add(resolve(path, env.GIT_CONFIG_GLOBAL));
+  if (env?.GIT_CONFIG_SYSTEM) files.add(resolve(path, env.GIT_CONFIG_SYSTEM));
+  if (home) files.add(join(home, '.gitconfig'));
+  const xdg = env?.XDG_CONFIG_HOME || (home ? join(home, '.config') : null);
+  if (xdg) files.add(join(xdg, 'git', 'config'));
+  for (const line of String(list ?? '').split('\n')) {
+    const m = /^file:(.+?)\t/.exec(line);
+    if (!m) continue;
+    let f = m[1];
+    if (f.startsWith('"') && f.endsWith('"')) { try { f = JSON.parse(f); } catch { continue; } }
+    files.add(resolve(path, f));
+  }
+  const snap = new Map();
+  for (const f of files) {
+    const b = readBytes(f);
+    if (b !== undefined) snap.set(f, b);
+  }
+  return snap;
+}
+// A file's bytes, null where it is not there, undefined where it cannot be read (a directory).
+function readBytes(f) {
+  try { return readFileSync(f); } catch (e) { return e.code === 'ENOENT' ? null : undefined; }
+}
+// Puts each file of `snap` (snapConfig) back to its bytes, removing one made since. -> [file changed]
+export function restoreConfig(snap) {
+  const changed = [];
+  for (const [f, was] of snap) {
+    const now = readBytes(f);
+    if (now === undefined ? false : was === null ? now === null : now !== null && was.equals(now)) continue;
+    changed.push(f);
+    // Written in place where it is still a file, so a config that is a symlink (to a dotfiles repo) stays one.
+    try {
+      if (was === null || now === undefined) rmSync(f, { force: true, recursive: true });
+      if (was !== null) writeFileSync(f, was);
+    } catch { /* the re-read of the config says it still differs */ }
+  }
+  return changed;
+}
+
 // Runs `items` ([{ fix, dir, cmd }]) in base worktree `path`, at origin's `base` where it is still `sha`
 // (the tip the red was read at), commits what they changed and pushes it to `base` without force.
 // `run(item, env)` runs one command (baseline.mjs runItem in the pass) -> { code, out, stopped }. `env`
@@ -74,33 +126,44 @@ export function runBaseFormat({ path, base, sha, items, run, env = process.env, 
   if (caught) return { outcome: 'error', why: `${caught}, so nothing ran there` };
   const tip = baseGit(path, ['rev-parse', `origin/${base}`], before).out;
   if (tip !== sha) return { outcome: 'moved', why: `origin's ${base} moved from the red head ${String(sha).slice(0, 12)} to ${String(tip).slice(0, 12)}` };
-  // The git config the push reads, as it was before the commands ran (read, never run: --list starts nothing).
+  // The git config the push reads, as it was before the commands ran (read, never run: --list starts
+  // nothing), and the bytes of every file it is read from.
   const config = () => baseGit(path, ['config', '--list', '--show-origin'], before);
   const config0 = config();
   if (!config0.ok) return { outcome: 'error', why: `could not read the git config of ${path}: ${firstLine(config0.out)}` };
+  const snap = snapConfig(path, env, config0.out, before);
   const back = () => { git(['reset', '-q', '--hard', `origin/${base}`]); git(['clean', '-fdq']); };
+  const kinds = [...new Set(items.map((i) => i.fix))].join(' and ');
+  let failed = null;
   for (const it of items) {
     const r = run(it, keyless);
-    if (r.code !== 0 || r.stopped) {
-      back();
-      const what = it.dir === '.' ? it.cmd : `${it.dir}: ${it.cmd}`;
-      const out = checkQuote(r.out);
-      return { outcome: 'failed', why: `§4 ${it.fix === 'format' ? 'Format' : 'Codegen'} \`${what}\` ${r.stopped ? `did not finish in ${RUN_TIMEOUT_MS / 1000}s` : `exited ${r.code}`}${out ? `: ${out}` : ''}` };
-    }
+    if (r.code !== 0 || r.stopped) { failed = { it, r }; break; }
+  }
+  // A command that rewrote a git config (a credential helper, an ssh command, a url rewrite, an fsmonitor)
+  // would have the next git call here, or the push with the pass's credentials, or a later fetch, run what
+  // it wrote. Each file is put back before any git call, whatever the run's outcome, and such a run is not
+  // pushed.
+  const planted = restoreConfig(snap);
+  const config1 = config();
+  if (planted.length || !config1.ok || config1.out !== config0.out) {
+    back();
+    return { outcome: 'error', why: `the git config ${path} reads changed while ${kinds} ran, so desk did not push${planted.length ? ` (put back: ${planted.join(', ')})` : ''}${config1.ok && config1.out !== config0.out ? '; it still differs from before the run' : ''}` };
+  }
+  if (failed) {
+    const { it, r } = failed;
+    back();
+    const what = it.dir === '.' ? it.cmd : `${it.dir}: ${it.cmd}`;
+    const out = checkQuote(r.out);
+    return { outcome: 'failed', why: `§4 ${it.fix === 'format' ? 'Format' : 'Codegen'} \`${what}\` ${r.stopped ? `did not finish in ${RUN_TIMEOUT_MS / 1000}s` : `exited ${r.code}`}${out ? `: ${out}` : ''}` };
   }
   const changed = git(['status', '--porcelain']);
   if (!changed.ok) { back(); return { outcome: 'error', why: `could not read what the run changed: ${firstLine(changed.out)}` }; }
   if (!changed.out) return { outcome: 'unchanged' };
-  const kinds = [...new Set(items.map((i) => i.fix))].join(' and ');
   const message = `chore: ${kinds} ${base}, red on ${checks.map((c) => `"${c}"`).join(', ') || 'its checks'}\n\nRun by the desk pass on ${String(sha).slice(0, 12)} (§3b "Settle: format and codegen on a red base").`;
   const added = git(['add', '-A']);
   const made = added.ok ? git(['commit', '-q', '--no-verify', '-m', message]) : added;
   if (!made.ok) { back(); return { outcome: 'error', why: `could not commit what the run changed: ${firstLine(made.out)}` }; }
   const commit = git(['rev-parse', 'HEAD']).out;
-  // A command that rewrote the git config (a credential helper, an ssh command, a url rewrite) would have the
-  // push, which runs with the pass's credentials, run what it wrote: such a push is not made.
-  const config1 = config();
-  if (!config1.ok || config1.out !== config0.out) { back(); return { outcome: 'error', why: `the git config ${path} reads changed while ${kinds} ran, so desk did not push` }; }
   const pushed = baseGit(path, ['push', '--no-verify', 'origin', `HEAD:refs/heads/${base}`], before);
   if (!pushed.ok) {
     back();

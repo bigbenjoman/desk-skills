@@ -151,11 +151,16 @@ const ROW_NAME = { format: '§4 Format', codegen: '§4 Codegen' };
 // commits the red checks failed on now: { ran (the record, a shadow one left out, as preconditions' ran),
 // hold (it pushed, and the red is still on the commits it was red on: the runs of its commit are to come),
 // after (it pushed, and the base is red on a later commit: still red after the push, so the repair goes on),
-// logged (a shadow line was logged in this spell already) }.
-export function formatSpell(rec, redHead) {
+// logged (a shadow line was logged in this spell already) }. A hold lasts FORMAT_HOLD_MS from the push (`at`)
+// to `now`: a run of its commit cancelled or never started leaves the red on the old commits for good, so
+// past it (or with no readable `at`) the push counts as after, and the repair goes on.
+export const FORMAT_HOLD_MS = 3 * 60 * 60 * 1000;
+export function formatSpell(rec, redHead, now = Date.now()) {
   if (!rec || rec.outcome === 'shadow') return { ran: null, hold: false, after: false, logged: !!rec };
   const pushed = rec.outcome === 'pushed';
-  return { ran: rec, hold: pushed && rec.redHead === redHead, after: pushed && rec.redHead !== redHead, logged: false };
+  const age = now - Date.parse(rec.at);
+  const hold = pushed && rec.redHead === redHead && age >= 0 && age < FORMAT_HOLD_MS;
+  return { ran: rec, hold, after: pushed && !hold, logged: false };
 }
 export const baseFormat = Object.freeze({
   id: BASE_FORMAT,

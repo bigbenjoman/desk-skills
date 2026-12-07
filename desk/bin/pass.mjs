@@ -811,6 +811,7 @@ import {
   BASE_FORMAT,
   CLOSE_GRANT,
   CLOSE_SUPERSEDED,
+  FORMAT_HOLD_MS,
   LINK_GRANT,
   baseFormat,
   formatSpell,
@@ -4191,13 +4192,17 @@ function baseFormatSettle(key) {
   const redHead = [...new Set(checks.map((c) => c.sha).filter(Boolean))].sort().join(',') || sha;
   // One record per red spell (its since): a run's later passes read it, whatever head the red moves to.
   const id = ranId(BASE_FORMAT, BASE_RED.branch, BASE_RED.since ?? redHead);
-  const spell = formatSpell(readBaseFormatRuns(STATE)[id] ?? null, redHead);
+  const now = Date.parse(PASS_AT);
+  const spell = formatSpell(readBaseFormatRuns(STATE)[id] ?? null, redHead, now);
   const { ran } = spell;
   const red = checks.map((c) => `"${c.name}"`).join(', ');
   if (spell.hold || spell.after) {
-    // Still red on the commits it was red on: the runs of the pushed commit are to come.
-    if (spell.hold) return { key, line: `desk ran ${ran.fixes?.join(' and ') ?? 'its fix'} on ${BASE_RED.branch} for ${red} and pushed ${String(ran.commit).slice(0, 12)} at ${ran.at}: no repair ticket is admitted while the runs of that commit are to come. Repair ticket ${key} is admitted if it is still red after them (undo: ${baseFormat.undo({ branch: BASE_RED.branch }, ran.commit)})` };
-    report.clears.push(`settle ${BASE_FORMAT}: ${BASE_RED.branch}: still red on ${red} after desk pushed ${String(ran.commit).slice(0, 12)}, so the repair goes on as before`);
+    const mins = Math.max(0, Math.floor((now - Date.parse(ran.at)) / 60_000));
+    const age = Number.isFinite(mins) ? `${mins} min ago` : 'at a time not recorded';
+    // Still red on the commits it was red on, within FORMAT_HOLD_MS of the push: the runs of the pushed commit are to come.
+    if (spell.hold) return { key, line: `desk ran ${ran.fixes?.join(' and ') ?? 'its fix'} on ${BASE_RED.branch} for ${red} and pushed ${String(ran.commit).slice(0, 12)} ${age} (${ran.at}): no repair ticket is admitted while the runs of that commit are to come, for up to ${FORMAT_HOLD_MS / 3_600_000} h from the push. Repair ticket ${key} is admitted if it is still red after them (undo: ${baseFormat.undo({ branch: BASE_RED.branch }, ran.commit)})` };
+    const why = ran.redHead === redHead ? `no run of it has turned the red after ${FORMAT_HOLD_MS / 3_600_000} h (pushed ${age})` : 'still red';
+    report.clears.push(`settle ${BASE_FORMAT}: ${BASE_RED.branch}: ${why} on ${red} after desk pushed ${String(ran.commit).slice(0, 12)}, so the repair goes on as before`);
     return null;
   }
   const cmds = (row) => { const v = E.configValues(row); return !v || E.isNone(v[0]) ? [] : v.map(E.parseCommandItem); };
@@ -4220,11 +4225,17 @@ function baseFormatSettle(key) {
     }
     return null;
   }
-  const wt = ensureBaseWorktree({ main: MAIN, worktrees: WORKTREES, base: BASE_RED.branch });
-  const r = wt.ok
-    ? runBaseFormat({ path: wt.path, base: BASE_RED.branch, sha, items: act.items, checks: checks.map((c) => c.name),
-      run: (it, env) => BL.runItem({ bin: BIN, root: wt.path, dir: it.dir, cmd: it.cmd, lock: 'nolock', prefix: E.commandPrefix(), env, timeout: BASE_FORMAT_RUN_MS }) })
-    : { outcome: 'error', why: wt.why };
+  // Under the base-sync lock the pass's, the base gate's and the merge driver's syncs of the base take
+  // (promotion-owner.mjs), so none of them runs git in the base worktree while the commands do.
+  const locked = withBaseSyncLock(STATE, BASE_RED.branch, () => {
+    const wt = ensureBaseWorktree({ main: MAIN, worktrees: WORKTREES, base: BASE_RED.branch });
+    return wt.ok
+      ? runBaseFormat({ path: wt.path, base: BASE_RED.branch, sha, items: act.items, checks: checks.map((c) => c.name),
+        run: (it, env) => BL.runItem({ bin: BIN, root: wt.path, dir: it.dir, cmd: it.cmd, lock: 'nolock', prefix: E.commandPrefix(), env, timeout: BASE_FORMAT_RUN_MS }) })
+      : { outcome: 'error', why: wt.why };
+  });
+  // A lock not taken is withBaseSyncLock's { ok: false, why }: nothing ran.
+  const r = locked?.outcome ? locked : { outcome: 'error', why: locked?.why ?? `the base-sync lock of ${BASE_RED.branch} was not taken` };
   // A base that moved since the red read is read again next pass, at its new head.
   if (r.outcome === 'moved') return { key, line: `desk did not run ${what} on ${BASE_RED.branch}: ${r.why}, so the next pass reads it again before any repair ticket is admitted` };
   writeBaseFormatRun(STATE, id, { at: PASS_AT, sha, redHead, outcome: r.outcome, fixes: act.fixes, ...(r.commit ? { commit: r.commit } : {}), ...(r.why ? { why: r.why } : {}) });
