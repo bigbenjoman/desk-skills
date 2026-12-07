@@ -10,7 +10,7 @@
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; D="$S/../skills/desk-disk/bin/disk-scan.sh"
 CAT="$S/../skills/desk-disk/references/offenders.md"
-T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-disk.XXXXXX")"; trap 'rm -rf "$T"' EXIT
 W="$T/w"   # everything the scan can see; $T outside it holds the call log and listings
 export HOME="$W/home" TMPDIR="$W/scratch" DESK_DISK_SYSROOT="$W/sys" CALLS="$T/calls.log" FAKE_CACHE="$W/var/C/"
 mkdir -p "$HOME" "$TMPDIR" "$T/bin"

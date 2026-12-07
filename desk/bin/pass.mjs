@@ -503,6 +503,10 @@ import {
   ticketCallFacts,
 } from './host-actions.mjs';
 import {
+  DEFAULT_PASS_INTERVAL_S,
+  installedInterval,
+} from './installed.mjs';
+import {
   INTAKE_EVERY_MS,
   MAX_TRIAGE,
   blockerTruth,
@@ -744,6 +748,7 @@ import {
   decidePromotion,
   epicPending as epicPendingOf,
   epicState,
+  promotionOpens,
 } from './pass/promotion-pr.mjs';
 import {
   anyRule,
@@ -1025,6 +1030,8 @@ import {
 import * as RM from './review-misses.mjs';
 import {
   THREADS_QUERY,
+  cachedThreads,
+  dropThreads,
   localReviewSet,
   readThreads,
   readVerdict,
@@ -1446,6 +1453,10 @@ const shOut = (cmd, args, { fresh, ...opts } = {}) => {
   try { const out = execGit(cmd, args, confirming(cmd, fresh, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...opts })).trim(); PR_READS.after(cmd, args, out); return { ok: true, out }; }
   catch (e) { return { ok: false, code: e.status ?? null, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message, ...(e.unreached ? { unreached: true } : {}) }; }
 };
+// Each PR's head and updatedAt as this pass's status read gave them (readPrStatus), which key its kept
+// review threads (readFeedback, review-threads.mjs cachedThreads). Only this pass's reads count: a kept
+// pr_status from an earlier pass could predate a new comment.
+const PR_FINGERPRINTS = new Map();
 // shOut's output, or a throw naming `what` and the last line it printed. Declared here, before the
 // first phase runs: a phase's handlers run as the module loads.
 const readOrThrow = (what, cmd, args, opts) => {
@@ -3702,6 +3713,24 @@ for (const t of DRY ? [] : Object.values(queue().tickets)) {
   if (finishPush(t)) continue;
   takeRecommended(t);
 }
+// A ticket left `queued` beside its triage record for a pass interval or more was added and never
+// admitted, so no worker would ever take it: admitted from that record in place. One the admit refuses
+// is said once for each refusal (admit_refused), naming the command.
+{
+  const every = (Number(installedInterval(E.repoSlug())) || DEFAULT_PASS_INTERVAL_S) * 1000;
+  for (const t of DRY ? [] : Object.values(queue().tickets)) {
+    if (t.state !== 'queued') continue;
+    let since;
+    try { since = Math.max(statSync(join(STATE, 'triage', `${t.key}.json`)).mtimeMs, Date.parse(t.added_at ?? '') || 0); } catch { continue; }
+    if (Date.parse(PASS_AT) - since < every) continue;
+    const a = qRun(['admit', t.key, '--by', 'pass', '--queued']);
+    if (a.ok) { report.recovered.push(`${t.key}: queued beside its triage record and never admitted: ${lastLine(a.out)}`); continue; }
+    const why = lastLine(a.out);
+    if (t.admit_refused === why || why.endsWith('is no longer queued: nothing admitted')) continue;
+    q('set', t.key, `admit_refused=${why}`);
+    sayWait('step', `${t.key}: queued beside its triage record and never admitted, and the admit was refused (${why}): settle that, then ${process.env.DESK_BATCH ? `DESK_BATCH=${process.env.DESK_BATCH} ` : ''}node ${join(SHOWN_BIN, 'queue.mjs')} admit ${t.key}`);
+  }
+}
 // A relabelled step the person replied undo to in the digest (step-label.mjs undoOf): its own label is
 // back, and the undo itself keeps that step from being relabelled again (stepLabelOf).
 {
@@ -5476,7 +5505,10 @@ const gateAlive = (g) => {
 // most this many commits behind the default branch, and holds every spawn past it.
 // AUTOPILOT_BASE_BEHIND_MAX overrides it with a whole number.
 const BASE_BEHIND_MAX = /^\d+$/.test(process.env.AUTOPILOT_BASE_BEHIND_MAX ?? '') ? Number(process.env.AUTOPILOT_BASE_BEHIND_MAX) : 20;
-let baseHold = false;
+// A base that is only behind the default branch (nothing else needs it synced) syncs at most once per
+// this many hours, since each sync's push starts the base's CI. AUTOPILOT_BASE_SYNC_HOURS overrides the
+// 4 with a number of hours; 0 syncs it on every pass.
+const BASE_SYNC_MS = (/^\d+(\.\d+)?$/.test(process.env.AUTOPILOT_BASE_SYNC_HOURS ?? '') ? Number(process.env.AUTOPILOT_BASE_SYNC_HOURS) : 4) * 3_600_000;let baseHold = false;
 // Why a base outside feature mode holds, for the pass's verdict.
 let baseLag = null;
 // The base worktree's path, set below.
@@ -5625,7 +5657,10 @@ if (BASE && SOURCE && BASE !== SOURCE) {
     name: 'base sync',
     snapshot: () => ({
       queue: fresh, base: BASE, source: SOURCE, willSpawn: (slots > 0 && spawnableLocal.length > 0) || (cloudSlots > 0 && spawnableCloud.length > 0), frozen: spawnable.length, epicOpen: epicPr?.state === 'OPEN', sliceBad: SLICE.bad,
-      behindMax: BASE_BEHIND_MAX, gateBusy, resumeHeld: (held === PACE_HELD ? null : held) ?? (lowMemory ? 'low memory' : null),
+      behindMax: BASE_BEHIND_MAX, syncEvery: BASE_SYNC_MS,
+      promotionDue: promotionOpens({ promotion: fresh.promotion ?? null, featureMode: fresh.feature === true, epicOn, epicDue: epicDue(fresh), gateBusy },
+        (pr) => promotionMerge(pr)?.state === 'MERGED'),
+      gateBusy, resumeHeld: (held === PACE_HELD ? null : held) ?? (lowMemory ? 'low memory' : null),
       registry: REGISTRY, fixKey: BASE_FIX_KEY, fixRoom: baseFixRoom, noFixRoom: noBaseFixRoom(), conflictPerm: E.permission('pr-conflict-unreviewed'),
       push: BASE_PUSH, passBy: PASS_BY, passAt: PASS_AT, usageHold: USAGE_HOLD, repoLogin: REPO_LOGIN, baselineOn, dry: DRY, now: Date.now(), woken: WOKEN,
     }),
@@ -5751,7 +5786,8 @@ function promotionRed(qx, v) {
 }
 
 // A promotion PR's state, merge time and merge commit as gh has them ({ state, mergedAt, mergeCommit }),
-// or null unread: pass/promotion-pr.mjs decidePromotion's promotion-merge handler.
+// or null unread: pass/promotion-pr.mjs decidePromotion's promotion-merge handler, and the base sync's
+// promotionOpens before it (sh answers the second read from the first, unless a push came between).
 function promotionMerge(pr) {
   const raw = sh('gh', ['pr', 'view', String(pr), '--repo', GH_REPO, '--json', 'state,mergedAt,mergeCommit'], { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] });
   try { return JSON.parse(raw); } catch { return null; }
@@ -6517,7 +6553,7 @@ function rowsNeeded(key, rec) {
       }
     } catch { /* not taken: the person is asked, below */ }
   }
-  return `NEEDS ROW — ${key} renders, so its screenshots sign in as a test user, and §4 Test sign-in is unset, so no worker was spawned to park on it after its PR opens. Add one item per app a §4 Dev server item names, \`<app dir>: <email>\` (bare for the root), of an existing development user who holds the grant its signed-in pages need, never a password, or \`none\` where no app needs signing in to. Where the config has no such row, add it with node ${join(E.runBin(), 'desk-env.mjs')} add-row 4 "Test sign-in" "<value>"; else set it in ${E.configPathOrNull() ?? 'the config'}. Then requeue it`;
+  return `NEEDS ROW — ${key} renders, so its screenshots sign in as a test user, and §4 Test sign-in is unset, so no worker was spawned to park on it after its PR opens. Add one item per app a §4 Dev server item names, \`<app dir>: <email>\` (bare for the root), of an existing development user who holds the grant its signed-in pages need, never a password, or \`none\` where no app needs signing in to. Where the config has no such row, add it with node ${join(E.runBin(), 'desk-env-cli.mjs')} add-row 4 "Test sign-in" "<value>"; else set it in ${E.configPathOrNull() ?? 'the config'}. Then requeue it`;
 }
 
 // A worktree held is kept on the ticket (`worktree_busy`), so desk-q and desk-needs-you show it as
@@ -7444,13 +7480,14 @@ const prUnread = new Set();
 // as pr_status. `head_at` is when the head commit was committed, as GitHub holds it: desk-q's STARTS
 // counts a Merging row's age from it, so a restart or a migration does not reset it and a new head does.
 function readPrStatus(n) {
-  const args = ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,url,mergedAt,isDraft,reviewDecision,reviews,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,author,statusCheckRollup,commits,mergeCommit'];
+  const args = ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,url,mergedAt,isDraft,reviewDecision,reviews,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,author,statusCheckRollup,commits,mergeCommit,updatedAt'];
   // A read this pass already made is answered from it (PR_READS), and is not a live read to compare.
   const live = PR_READS.before('gh', args) === undefined;
   const raw = sh('gh', args, { tolerant: true, stdio: ['ignore', 'pipe', 'ignore'] });
   let v;
   try { v = JSON.parse(raw); } catch { return null; }
   if (!v?.state) return null;
+  if (v.headRefOid && v.updatedAt) PR_FINGERPRINTS.set(String(n), { head: v.headRefOid, updated: v.updatedAt });
   // The mirror in shadow (mirror/shadow.mjs): an open PR's live read compared with the mirror's copy
   // and logged; the status below is still the live read's.
   if (live) shadowRead({ repo: GH_REPO, n, reader: 'pass', view: v, normalise: normaliseRollup });
@@ -8665,14 +8702,18 @@ if (!DRY && !mergedReadsDeferred) {
 // it. A PR the reviewer check holds still gets those findings fixed (pass/fix-tries.mjs heldTry).
 // `t`, the PR's ticket, where it has one: on a cloud ticket's own PR the login that opened it counts with
 // the handle (verdictHandle), as in the verdict read at its head.
+// The read comes from the disk cache the merge driver shares while the PR's head and updatedAt, as this
+// pass's status read gave them, are unchanged (PR_FINGERPRINTS); a PR not read this pass goes to GitHub.
 function readFeedback(n, gate = false, t = null) {
   const [owner, name] = GH_REPO.split('/');
-  const r = shOut('gh', ['api', 'graphql', '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `n=${n}`, '-f', `query=${THREADS_QUERY}`]);
+  const r = cachedThreads({ dir: E.cacheDir(), repo: GH_REPO, n, ...PR_FINGERPRINTS.get(String(n)),
+    read: () => shOut('gh', ['api', 'graphql', '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `n=${n}`, '-f', `query=${THREADS_QUERY}`]) });
   if (!r.ok) return null;
   try {
     const payload = JSON.parse(r.out);
     const clean = E.configValue('clean-verdict');
-    const read = readThreads(payload, { handle: verdictHandle(t, n, conflictHandle), clean, shadow: { repo: GH_REPO, n } });
+    // Only a live read is compared with the mirror's copy: a kept one may predate it.
+    const read = readThreads(payload, { handle: verdictHandle(t, n, conflictHandle), clean, shadow: r.cached ? null : { repo: GH_REPO, n } });
     const g = gate && gateHandle();
     return read && { ...read, payload, ...(gate ? { gateReview: (g && readThreads(payload, { handle: g, clean })?.review) || null } : {}) };
   } catch { return null; }
@@ -8703,6 +8744,9 @@ function settleWorked(t, n, head, worked) {
     if (r.ok) resolved.push(x.id);
     else out.push(`fix tries: PR #${n} (${t.key}): thread ${x.text} could not be resolved (${r.why}); the next pass tries again`);
   }
+  // The replies and resolves change what the PR's kept threads say, and a resolve need not move updatedAt.
+  // Dropped after them, so a read the merge driver kept meanwhile goes too.
+  if (worked.length) dropThreads(E.cacheDir(), GH_REPO, n);
   q('set', t.key, `fix.replied=${JSON.stringify(replied)}`, `fix.resolved=${JSON.stringify(resolved)}`);
   t.fix = { ...t.fix, replied, resolved };
   const now = worked.filter((x) => resolved.includes(x.id));
@@ -8740,6 +8784,7 @@ function answerAddressed(t, n, head, threads, resolve) {
     const v = resolveThread(x.id);
     if (!v.ok) out.push(`fix tries: PR #${n} (${t.key}): thread ${x.text} was replied on but could not be resolved (${v.why}); it waits on its reviewer`);
   }
+  if (threads.length) dropThreads(E.cacheDir(), GH_REPO, n);
   const answered = [...(t.fix.answered ?? []), ...now];
   q('set', t.key, `fix.answered=${JSON.stringify(answered)}`, ...(all ? ['fix.answer_done=true'] : []));
   t.fix = { ...t.fix, answered, ...(all ? { answer_done: true } : {}) };

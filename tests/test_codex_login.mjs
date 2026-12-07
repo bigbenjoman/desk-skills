@@ -295,7 +295,7 @@ reading('codex-2', five(40), week(70));
 newReview();
 r = codex('probe');
 t('DS-1278 AC3 the review starts on the default, codex-2', [r.status, r.on], [0, 'codex-2']);
-const made = spawnSync('node', [join(root, 'desk', 'bin', 'desk-env.mjs'), 'logins', 'default', 'codex', 'codex-3'], { env: env(), cwd: T, encoding: 'utf8' });
+const made = spawnSync('node', [join(root, 'desk', 'bin', 'desk-env-cli.mjs'), 'logins', 'default', 'codex', 'codex-3'], { env: env(), cwd: T, encoding: 'utf8' });
 t('AC3 desk-env logins default codex codex-3 succeeds', made.status, 0);
 r = codex('refuter', 'x');
 t('DS-1278 AC3 its refuter stays on codex-2', [r.status, r.home, r.on, r.sub], [0, dir('codex-2'), 'codex-2', '#1 Codex Pro']);

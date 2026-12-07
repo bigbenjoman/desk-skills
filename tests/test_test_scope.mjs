@@ -6,7 +6,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { decide, runs, parseNameStatus, workspacePackages, sharedPackages, takesFiles, isConfig, uncoveredWorkspaces, packageManager, workspaceTestCmd } from '../desk/bin/test-scope.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -97,7 +96,7 @@ t('parseNameStatus: rename, untracked', JSON.stringify(parseNameStatus('M\ta.ts\
   JSON.stringify([{ status: 'M', path: 'a.ts' }, { status: 'R', path: 'new.ts', from: 'old.ts' }, { status: 'A', path: 'fresh.ts' }]));
 
 // ---- end to end: `desk-env test-scope` in a scratch repo ---------------------------------------
-const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-env.mjs');
+const BIN = join(import.meta.dirname, '..', 'desk', 'bin', 'desk-env-cli.mjs');
 const repo = join(T, 'repo');
 const bare = join(T, 'origin.git');
 const g = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });

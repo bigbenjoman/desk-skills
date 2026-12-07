@@ -137,9 +137,10 @@ busy_settings(){ secs_settings BUSY_SECS BUSY_MAX_SECS; }
 # starts again from the first.
 busy_reset(){ BUSY_RUN=0; rm -f "$1.last"; }
 # The fields of a PR's state an unchanged PR's verdict is reused on (merge-driver.sh pr_state), read in
-# the sweep's one PR list and in each loop's own.
+# the sweep's one PR list and in each loop's own. updatedAt is not part of that state: it keys the PR's
+# kept review threads (merge-driver.sh pr_fingerprint).
 # shellcheck disable=SC2034  # read by the scripts that source this file, in their gh --json lists
-PR_STATE_FIELDS=headRefOid,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup
+PR_STATE_FIELDS=headRefOid,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup,updatedAt
 
 # pr_list <repo> <state> <base> <limit> <fields> -> the PRs gh's `pr list --repo <repo> --state <state>
 # [--base <base>] --limit <limit> --json <fields>` gives, newest first, in the shape it prints them. A
@@ -155,7 +156,7 @@ PR_PAGE_RETRY_SECS="${MERGE_DRIVER_PAGE_RETRY_SECS:-10}"
 # What gh asks for each field, so the shape matches its own list's (gh's api/query_builder.go).
 pr_page_field(){
   case "$1" in
-    number|title|headRefName|baseRefName|isDraft|body|createdAt|headRefOid|mergeStateStatus|reviewDecision) printf '%s' "$1" ;;
+    number|title|headRefName|baseRefName|isDraft|body|createdAt|updatedAt|headRefOid|mergeStateStatus|reviewDecision) printf '%s' "$1" ;;
     author) printf 'author{login,...on User{id,name}}' ;;
     autoMergeRequest) printf 'autoMergeRequest{authorEmail,commitBody,commitHeadline,mergeMethod,enabledAt,enabledBy{login,...on User{id,name}}}' ;;
     statusCheckRollup) printf 'statusCheckRollup:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename,...on StatusContext{context,state,targetUrl,createdAt},...on CheckRun{name,checkSuite{workflowRun{workflow{name}}},status,conclusion,startedAt,completedAt,detailsUrl}}}}}}}' ;;
