@@ -3504,7 +3504,12 @@ function publishCodexPatch(t) {
   let final = '';
   try { final = readFileSync(rec.final_message, 'utf8'); } catch { /* none kept */ }
   let committed = t.park?.codex_committed ?? (dirtyTree(wt) ? null : madeCommit(wt, t.branch, fixPr));
-  if (!committed || dirtyTree(wt)) {
+  // Once the patch is committed, anything after it, a commit or a file, came from its checks (a run cut
+  // off for time returns before the check below), not from Codex: it parks rather than being scanned
+  // alone and committed on top, which would push what the checks committed unread.
+  const moved = (sha) => parkAgain(movedQuestion(t.key, sha, sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true })), `its Codex patch's worktree changed after the commit its checks run on (${String(sha).slice(0, 12)}): parked, nothing pushed`);
+  if (committed && (dirtyTree(wt) || sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true }) !== committed)) return moved(committed);
+  if (!committed) {
     let envFiles = [];
     try { const v = E.configValues('env-files'); envFiles = v && !E.isNone(v) ? v : []; } catch { /* no row */ }
     let check;
@@ -3568,8 +3573,7 @@ function publishCodexPatch(t) {
   }
   // The checks ran code the patch can change, and a resumed pass skips the scans on a clean tree: only the
   // commit the scans passed is pushed, by its SHA, and only while the worktree still holds it unchanged.
-  const tip = sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true });
-  if (tip !== committed || dirtyTree(wt)) return parkAgain(movedQuestion(t.key, committed, tip), `its Codex patch's worktree changed after the commit its checks passed (${String(committed).slice(0, 12)}): parked, nothing pushed`);
+  if (dirtyTree(wt) || sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true }) !== committed) return moved(committed);
   const built = `codex_built=${JSON.stringify({ n: rec.n ?? null, plan: rec.plan ?? null, subscription: rec.subscription ?? null })}`;
   if (fixPr) {
     const push = slotPush(t, fixPr, { noHooks: true, sha: committed });

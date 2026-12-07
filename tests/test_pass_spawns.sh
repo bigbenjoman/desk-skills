@@ -1556,6 +1556,12 @@ codex_park C-4 src/c.txt
 codex_park C-5 src/c.txt; : > "$T/wt/C-5/gh""p_$(printf 'A1%.0s' $(seq 18))"
 codex_park C-6 src/c.txt
 codex_park C-7 src/c.txt
+# C-8: a pass committed its patch and was cut off in its checks, which committed on top and left a file:
+# the next pass parks rather than scanning the file alone and pushing the checks' commit unread.
+codex_park C-8 src/c.txt
+git -C "$T/wt/C-8" add -A; git -C "$T/wt/C-8" -c user.name=x -c user.email=x@x commit -q -m "C-8 checked"
+q set C-8 "park.codex_committed=$(git -C "$T/wt/C-8" rev-parse HEAD)"
+echo s > "$T/wt/C-8/sneak.txt"; git -C "$T/wt/C-8" add sneak.txt; git -C "$T/wt/C-8" -c user.name=x -c user.email=x@x commit -q -m sneak; echo l > "$T/wt/C-8/late.txt"
 cp "$T/stub/gh" "$T/stub/gh.rc"
 cat > "$T/stub/gh" <<EOF
 #!/bin/sh
@@ -1585,9 +1591,11 @@ check "DS-1304 a pre-push run killed with no exit status parks as failed, not de
   '! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-6 >/dev/null && [ "$(field C-6 state)" = "\"parked\"" ] && field C-6 park.question | grep -qF "killed with no exit status"'
 check "DS-1304 a commit the pre-push checks made after the checked one pushes nothing, and parks" \
   '! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-7 >/dev/null && [ "$(field C-7 state)" = "\"parked\"" ] && field C-7 park.question | grep -qF "but its worktree has since changed" && ! grep -q "fix/C-7" "$T/rc-gh.log"'
+check "DS-1304 a resumed pass whose worktree moved past the recorded commit pushes nothing, and parks" \
+  '! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-8 >/dev/null && [ "$(field C-8 state)" = "\"parked\"" ] && field C-8 park.question | grep -qF "but its worktree has since changed" && [ "$(git -C "$T/wt/C-8" log -1 --format=%s)" = sneak ]'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1304 a second pass publishes nothing again" '[ "$(grep -c "^pr create.*fix/C-" "$T/rc-gh.log")" = 1 ] && [ "$(field C-2 state)" = "\"parked\"" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-7 >/dev/null'
-for k in 1 2 3 4 5 6 7; do q set "C-$k" state=done; done; mv "$T/stub/gh.rc" "$T/stub/gh"
+for k in 1 2 3 4 5 6 7 8; do q set "C-$k" state=done; done; mv "$T/stub/gh.rc" "$T/stub/gh"
 # #1532 AC4: the live red spell's repair, its worker failed with the fix committed and not pushed while main
 # is still red, has its branch pushed and its draft opened by the pass (pushRepairFix), not asked about.
 RK="base-red-main-20261126175511"; MS=$(git -C "$T/repo" rev-parse main)

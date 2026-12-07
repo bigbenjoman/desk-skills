@@ -983,7 +983,8 @@ export function interactive({
     // A Codex folder's tool default is the reviews default (no Reviews table) and never the coding one,
     // which only the Coding table holds: c there would move reviews and say coding moved.
     if (coding && s.n == null && s.tool === 'codex') { msg = `${s.name} can't be chosen for coding: it is not in the subscriptions file, so it has no number to choose it by (desk-env subscription list).`; return; }
-    if (coding && s.n == null && was?.tool === GO) { msg = `${s.name} can't be chosen for coding while ${was.name} codes: it has no number yet. Press c on a numbered Claude row first, then on this one.`; return; }
+    // Nor a Codex coding default, which the Coding table holds and a tool default leaves in place.
+    if (coding && s.n == null && (was?.tool === GO || was?.tool === 'codex')) { msg = `${s.name} can't be chosen for coding while ${was.name} codes: it has no number yet. Press c on a numbered Claude row first, then on this one.`; return; }
     // A count desk does not keep (a Codex row's workers) is left out rather than read as 0. A row's count
     // is of its coding workers, so reviews name none: a Claude reviewer's would read as reviews.
     const counts = !coding ? [] : [s.running != null ? `${s.running} worker${s.running === 1 ? '' : 's'} started on it` : null,
