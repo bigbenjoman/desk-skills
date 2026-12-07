@@ -111,7 +111,7 @@ import { psRows } from './ps-rows.mjs';
 import { ghCallPath } from './gh-calls.mjs';
 import { startTimes } from './leases.mjs';
 import { readQueue, describeCrash, isHeld, bareHold, spinePark, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
-import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder } from './batches.mjs';
+import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder, ticketPrOpen } from './batches.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
@@ -405,7 +405,8 @@ function toMerge(q) {
   const rows = Object.values(q.tickets ?? {});
   const pending = rows.filter((t) => ['queued', 'triaged', 'running'].includes(t.state) || isHeld(t) || spinePark(t));
   if (pending.length) return pending.map((t) => t.key);
-  return rows.filter((t) => t.state === 'done' && t.result?.pr != null && prOpen(t.result.pr)).map((t) => t.key);
+  // A PR the queue records as merged or closed is not read (batches.mjs ticketPrOpen).
+  return rows.filter((t) => t.state === 'done' && ticketPrOpen(t)).map((t) => t.key);
 }
 // The desk PRs no ticket owns (the pass's ticketless_prs) the merge driver may merge: fenced and still
 // open, and only under §3's own grant, never a batch's Stage 3 approval (merge-driver.sh try_pr). A named
