@@ -19,7 +19,7 @@ const H = join(T, 'home');
 mkdirSync(join(T, 'bin'));
 writeFileSync(join(T, 'bin', 'launchctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
 // A Claude folder named in $T/signedout answers as signed out.
-const claudeBin = (out) => writeFileSync(join(T, 'bin', 'claude'), `#!/bin/sh\ncase "$CLAUDE_CONFIG_DIR" in ${out ? `*${out}*) echo '{"loggedIn": false}';; ` : ''}*) echo '{"loggedIn": true}';; esac\n`, { mode: 0o755 });
+const claudeBin = (out, slow = false) => writeFileSync(join(T, 'bin', 'claude'), `#!/bin/sh\n${slow ? 'sleep 1\n' : ''}case "$CLAUDE_CONFIG_DIR" in ${out ? `*${out}*) echo '{"loggedIn": false}';; ` : ''}*) echo '{"loggedIn": true}';; esac\n`, { mode: 0o755 });
 claudeBin(null);
 writeFileSync(join(T, 'bin', 'codex'), '#!/bin/sh\necho "Logged in"\n', { mode: 0o755 });
 const env = { HOME: H, DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
@@ -97,13 +97,20 @@ const menuOf = (f) => { const a = f.findIndex((l) => l.includes('┌──')); r
 const isOpen = (f) => f.some((l) => l.includes('┌──'));
 const saved = (f) => !f.includes('Saving…') && f.some((l) => l.startsWith('✓') || l.startsWith('Not saved:'));
 const message = (f) => { const i = f.findIndex((l) => l.startsWith('✓')); return i < 0 ? null : [f[i], f[i + 1]]; };
-// view 6, with forewatt selected
-async function usage() {
+const CHECKING = 'Checking which subscriptions are signed in…';
+// view 6, with forewatt selected. A menu offers no login the account check has not answered for, so unless
+// `settle` is false a menu is opened and closed first, once the check has answered.
+async function usage(settle = true) {
   const u = open();
   await sleep(20);
   await u.press('6');
   await u.until((x) => x.some((l) => l.startsWith('  Read at') || l.startsWith('  No login')));
   for (let i = 0; i < 12 && !u.frame().find((l) => l.startsWith('›'))?.slice(2).startsWith('forewatt '); i++) await u.press(DOWN);
+  if (settle) {
+    await u.press('c');
+    await u.until((x) => isOpen(x) && !x.some((l) => l.includes(CHECKING)));
+    await u.press(ESC);
+  }
   return u;
 }
 
@@ -228,13 +235,21 @@ S.done();
 // ---- AC6: a signed-out subscription is not offered
 claudeBin('spare');
 S = await usage();
-// The account check runs in the background: menus read every login as signed in until it has answered.
-await S.until((x) => x.some((l) => /signed out|not set up/.test(l)));
 await S.press('c');
 f = S.frame();
 t('AC6 a signed-out subscription is not offered in a menu', `${menuOf(f).some((l) => /#3/.test(l))} | ${menuOf(f).some((l) => /Pin to #2/.test(l))}`, 'false | true');
 await S.press(ESC, 'r');
 t('AC6 nor in the reviewer menu', menuOf(S.frame()).some((l) => /#3/.test(l)), false);
+S.done();
+
+// ---- until the account check answers, no login is offered, and the menu says so
+claudeBin('spare', true);
+S = await usage(false);
+await S.press('c');
+f = S.frame();
+t('AC6 before the check answers: no pin is offered and the footer says it is checking', `${menuOf(f).some((l) => /Pin to/.test(l))} | ${f.some((l) => l.includes(CHECKING))}`, 'false | true');
+f = await S.until((x) => menuOf(x).some((l) => /Pin to #2/.test(l)));
+t('AC6 once it has: the signed-in logins are offered, the signed-out one not, and the footer is clear', `${menuOf(f).some((l) => /Pin to #2/.test(l))} | ${menuOf(f).some((l) => /#3/.test(l))} | ${f.some((l) => l.includes(CHECKING))}`, 'true | false | false');
 S.done();
 claudeBin(null);
 

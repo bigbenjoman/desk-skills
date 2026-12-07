@@ -3564,24 +3564,31 @@ function repoUseRow(x, all = [], open = null, waits = false) {
 // moved, ↑↓ moving from the ✓ one. `pin` is the choice before the pick, the value u writes back
 // ('default', a number, or null where no number names it).
 //   -> { slug, name, role, options, mark, at, now, pin }
-function repoMenu(x, role, all, at, now) {
+function repoMenu(x, role, all, at, now, pick = null) {
   const cur = x[role];
-  const can = role === 'coding' ? CODES_ON : REVIEWS_ON;
   const def = all.find((s) => (role === 'coding' ? s.codes : s.reviews));
-  const ok = all.filter((s) => s.n != null && can.includes(s.tool) && !unusable(s) && s.login.rule !== 'off' && !(role === 'coding' && s.tool === GO && !s.model));
+  // desk-env's own rule for who may take the role (logins.mjs takeRefusal), with the account check this screen
+  // already holds: a login it has not answered for yet is not offered, nor one it found signed out.
+  const takes = (s) => s.n != null && !Logins.takeRefusal({ ...s.login, tool: s.tool, n: s.n, model: s.model }, role,
+    { check: () => (s.tool === GO ? { state: 'signed in' } : s.check ? { state: unusable(s) ? 'signed out' : 'signed in' } : { state: 'error', why: 'not checked yet' }) });
+  const ok = all.filter(takes);
   const options = [{ value: 'default', label: `This computer's default: ${def ? `#${def.n} ${planText(def)}` : 'none'}`, current: !!cur && !cur.pinned },
-    ...ok.map((s) => ({ value: String(s.n), n: s.n, label: `Pin to #${s.n} ${planText(s)}`, current: !!cur?.pinned && cur.n === s.n, usage: usageText(s, now) })),
+    ...ok.map((s) => ({ value: String(s.n), n: s.n, sub: s, label: `Pin to #${s.n} ${planText(s)}`, current: !!cur?.pinned && cur.n === s.n, usage: usageText(s, now) })),
     { add: true, label: 'Add a subscription…' }];
   const mark = options.findIndex((o) => o.current);
-  const pin = !cur ? null : !cur.pinned ? 'default' : cur.n == null ? null : String(cur.n);
   const was = cur?.n == null ? null : all.find((s) => s.n === cur.n) ?? null;
-  return { slug: x.slug, name: x.name, role, options, mark, at: at == null ? null : Math.max(0, Math.min(options.length - 1, at)), now, pin,
-    was: was ? `#${was.n} ${planText(was)}` : cur?.label ?? null, def: def ? `#${def.n} ${planText(def)}` : null };
+  // The pin u writes back: none where no number names it, or desk-env would refuse it now.
+  const pin = !cur ? null : !cur.pinned ? 'default' : cur.n == null || !(was && takes(was)) ? null : String(cur.n);
+  // The highlighted option is kept by its value, so a check that drops an option above it moves nothing.
+  const found = pick == null ? -1 : options.findIndex((o) => o.value === pick);
+  const to = pick == null ? at : found < 0 ? null : found;
+  return { slug: x.slug, name: x.name, role, options, mark, at: to == null ? null : Math.max(0, Math.min(options.length - 1, to)), now, pin,
+    was: was ? `#${was.n} ${planText(was)}` : cur?.label ?? null, wasSub: pin && was ? was : null, def: def ? `#${def.n} ${planText(def)}` : null,
+    why: cur?.n == null ? 'has no number here' : 'cannot be chosen now' };
 }
 // A subscription's usage as a menu says it, "5h 12% · 7d 40%": the windows it has a reading of, two at most.
 export function usageText(x, now) {
-  const labels = { five_hour: '5h', seven_day: '7d', monthly: 'Mth' };
-  const parts = ['five_hour', 'seven_day', 'monthly'].filter((k) => hasWindow(x, k)).map((k) => [labels[k], windowRead(x, k, now)]).filter(([, u]) => u).slice(0, 2);
+  const parts = ['five_hour', 'seven_day', 'monthly'].filter((k) => hasWindow(x, k)).map((k) => [WINDOW_LABELS[k], windowRead(x, k, now)]).filter(([, u]) => u).slice(0, 2);
   return parts.length ? parts.map(([l, u]) => `${l} ${u.pct}%`).join(' · ') : 'no data';
 }
 // The digits that pick a dropdown's options: one key each, so 1 to 9 at most.
@@ -3811,7 +3818,7 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   // While repos wait for a subscription at its limit, the notes saying so take the hint's place.
   const busy = adding || picking;
   const x = !busy && drop ? u.repos.find((r) => r.slug === drop.slug) : null;
-  const d = x ? repoMenu(x, drop.role ?? 'coding', t.all, drop.at, now) : null;
+  const d = x ? repoMenu(x, drop.role ?? 'coding', t.all, drop.at, now, drop.pick) : null;
   const waiting = busy ? [] : waitingFor(t, u.repos);
   const waits = new Set(waiting.flatMap((wt) => wt.repos));
   const row = (r) => repoUseRow(r, t.all, r === x ? d.role : null, waits.has(r));

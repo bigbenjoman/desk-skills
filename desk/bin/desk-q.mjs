@@ -495,6 +495,8 @@ export function interactive({
   let picking = null, adding = null, addTimer = null, goChecking = false, selBeforeAdd = null;
   // A repo's subscription dropdown, open: { slug, at }, `at` the option ↑↓ is on (null: the ✓ one).
   let drop = null;
+  // What a role menu says until the account check has answered: it offers no login it has not seen signed in.
+  const CHECKING = 'Checking which subscriptions are signed in…';
   // A Go subscription's model menu, open: { id, n, name, model, sub, at, models, error }, `models` null
   // while OpenCode's list is read (desk-q-model.mjs modelMenu).
   let menu = null, menuId = 0;
@@ -786,6 +788,7 @@ export function interactive({
       }
       checkedAt = clock();
       try { checked = new Map(JSON.parse(r.out).logins.map((l) => [checkKey(l.tool, l.configDir), l])); } catch { checked = null; }
+      if (checked && msg === CHECKING) msg = '';
       if (!done && adding && adding.tool !== GO) addChecked();
       if (!done) settleAccounts();
       if (!done && usageTab()) draw();
@@ -1016,8 +1019,8 @@ export function interactive({
   // enter on a repo row, or a click on its RUNS ON cell: its subscription dropdown opens under it.
   function openDrop(x, role = 'coding') {
     if (saving) { msg = 'Still saving the last change.'; return; }
-    drop = { slug: x.repo.slug, role, at: null };
-    msg = '';
+    drop = { slug: x.repo.slug, role, at: null, pick: null };
+    msg = checked ? '' : CHECKING;
   }
   // An option picked from the open role menu (`d`, the screen's): the repo's coding or reviews pin written
   // by subscription number, u putting back what it was. The option already ✓ closes the menu and writes
@@ -1030,15 +1033,17 @@ export function interactive({
     if (o.add) return addKey();
     if (o.current) return;
     const coding = d.role === 'coding';
-    // A pin no number names can't be written again, so it can't be undone.
+    // A number another terminal has since given to another subscription is not written to.
+    if (o.sub && !stillNumbered(o.sub)) { msg = `The subscriptions changed since this screen was drawn, so ${o.label.replace(/^Pin to /, '')} was not chosen. Look again, then choose it.`; return; }
+    // A pin no number names, or desk-env would refuse now, can't be written again, so it can't be undone.
     const lost = d.pin == null;
-    const undoes = lost ? `No undo: ${d.was ?? 'its old pin'} has no number here.` : 'u undoes.';
+    const undoes = lost ? `No undo: ${d.was ?? 'its old pin'} ${d.why}.` : 'u undoes.';
     const then = coding ? 'New workers start there from its next pass; its running workers stay where they are.'
       : 'New reviews start there from its next pass; reviews already running stay where they are.';
     const who = `${d.name}${coding ? '' : "'s reviewer"}`;
     const to = o.value === 'default' ? `follows the default${d.def ? `, ${d.def}` : ''}` : `is pinned to ${o.label.replace(/^Pin to /, '')}`;
     const said = `✓ ${who} ${to}. ${undoes}\n  ${then}`;
-    const back = lost ? null : { args: ['set', d.slug, d.role, d.pin], run: subscriptionWith,
+    const back = lost ? null : { args: ['set', d.slug, d.role, d.pin], run: subscriptionWith, check: d.wasSub ? () => stillNumbered(d.wasSub) : null,
       said: `${who} ${d.pin === 'default' ? 'follows the default again' : `is pinned to ${d.was ?? `#${d.pin}`} again`}.` };
     saveLogin(['set', d.slug, d.role, o.value], said, back, subscriptionWith);
   }
@@ -1049,7 +1054,7 @@ export function interactive({
     if (!d) { drop = null; return false; }
     if (/^[1-9]$/.test(str ?? '')) { if (Number(str) <= d.options.length) pickOption(d, Number(str) - 1); return true; }
     // enter before any move keeps the ✓ choice, as picking it does.
-    return listKey(str, key, { from: d.at ?? d.mark, count: d.options.length, move: (at) => { drop = { ...drop, at }; },
+    return listKey(str, key, { from: d.at ?? d.mark, count: d.options.length, move: (at) => { drop = { ...drop, at, pick: d.options[at]?.value ?? null }; },
       choose: () => { if (d.at == null) drop = null; else pickOption(d, d.at); }, close: () => { drop = null; } });
   }
   // The keys an open list of options shares (the dropdown, the model menu): ↑↓ `move` from option `from`

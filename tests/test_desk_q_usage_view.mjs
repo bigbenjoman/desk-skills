@@ -269,7 +269,8 @@ await S.pick('pr-ninja');
 t('DS-1282 AC13 a repo row selected with nothing to undo: the keys offer enter or c, r, a, : and q', S.frame().at(-1),
   '↑↓ select · ←→ or 1–7 view · enter or c change coding · r change reviewer · a add · : command · q quit');
 await S.press('\r');
-f = S.frame();
+// A menu offers no login the account check has not answered for yet.
+f = await S.until((x) => !x.some((l) => l.includes('Checking which subscriptions are signed in')));
 // The menu as the canvas lays it out: 18 columns in, a 68-wide box, its heading, then number 2, name 45 and the usage.
 const IN = ' '.repeat(18);
 const edge = (l, r) => `${IN}${l}${'─'.repeat(68)}${r}`;
@@ -295,7 +296,7 @@ await sleep(700);
 t('DS-625 esc closes the dropdown', S.frame().includes(edge('┌', '┐')), false);
 await S.pick('voicepa');
 await S.press('\r');
-f = S.frame();
+f = await S.until((x) => !x.some((l) => l.includes('Checking which subscriptions are signed in')));
 t('DS-625 AC3 a pinned repo\'s menu: ✓ on its subscription, not on the default', `${f.includes(opt('1', "This computer's default: #1 Claude Ultra", ''))} | ${f.includes(opt('3', 'Pin to #2 Claude Max 5x ✓', sub('58%', '72%')))}`, 'true | true');
 S.done();
 // AC2 where the keys go on two lines, the act line reads as the canvas has it.
