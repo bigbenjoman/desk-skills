@@ -4353,6 +4353,19 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
       'It touches only the bot config, which could break CI. Proceed?', 'The only user-facing option I could find is a toggle. Toggle or modal?', 'Only you can decide whether I can push this change. Should I proceed?'].map(personOnlyStep).join(), ',,,,,');
 }
 
+// DS-1408: a queued ticket with a triage record, queued since before the last pass, is not admitted:
+// its item says so and offers the drop that /desk-admit follows, never an answer that leaves it queued.
+{
+  put('ds1408ny', { port: 3910, beat: 1, supervised: true, tickets: {
+    'U-1': { state: 'queued', lane: '?', added_at: minsAgo(8 * 24 * 60) },
+    'U-2': { state: 'queued', lane: '?', added_at: minsAgo(0) },
+  }, triage: { 'U-1': { summary: 'left queued', lane: 'A' }, 'U-2': { summary: 'just added', lane: 'A' } } });
+  const items = Object.fromEntries(N.collect({ word: 'ds1408ny' }).items.map((i) => [i.t.key, i]));
+  t('DS-1408 needs-you an unadmitted ticket says it is not admitted and offers drop, then /desk-admit, not answer',
+    `${items['U-1']?.kind} | ${/^not admitted/.test(items['U-1']?.need ?? '')} | ${items['U-1']?.actions.map((a) => a[0]).join()} | ${items['U-1']?.actions[0][1]?.includes('/desk-admit U-1')} | ${items['U-2']}`,
+    'unadmitted | true | drop,not-now | true | undefined');
+}
+
 // A held ticket's triage item put off comes back when a blocker is added, removed or done, not when one
 // moves between in-flight stages.
 {
