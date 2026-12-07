@@ -29,6 +29,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { readRegistry } from './claude-logins.mjs';
+import { withCodexSessions } from './codex-worker.mjs';
 import { logFresh, workerLive } from './desk-q-audit.mjs';
 import { alive } from './dir-lock.mjs';
 import { ghMerged } from './merge-log.mjs';
@@ -139,7 +140,8 @@ function othersRunning(selfQueue, { self = false, selfView = null, where = () =>
 }
 
 // Stops one of this repo's workers by its registry pid, with its session kept, and queues it to
-// resume after the window (pass.mjs resumes `resume=maintenance` without counting it as a kill).
+// resume after the window (pass.mjs resumes `resume=maintenance` without counting it as a kill; a Codex
+// build, which keeps no session to resume, waits for a requeue instead: codex-attempt.mjs).
 // `live` is the session registry (null when it could not be read), `setQueue(key, fields)` -> {ok, why}.
 // A base conflict fix (runningWorkers) is stopped the same way, and its try kept open with
 // `resume: 'maintenance'`, so pass.mjs resumes it as the same try rather than ending it: `setBaseFix()`
@@ -153,6 +155,11 @@ export function stopForWindow(t, { live, kill, setQueue, setBaseFix }) {
     : setQueue(t.key, ['state=triaged', 'resume=maintenance', 'resume_why=stopped for the maintenance window']);
   return r.ok ? { ok: true, pid: a?.pid } : { ok: false, why: `queue write refused: ${r.why}` };
 }
+
+// The live sessions the window's own step stops: the session registry's, and each Codex worker's from
+// the process table, which is in no Claude registry (codex-worker.mjs withCodexSessions). `read` is the
+// registry read, `rows` the process table.
+export const windowLive = ({ read = readRegistry, rows } = {}) => withCodexSessions(read(), rows).live;
 
 // ---- the steps' commands -----------------------------------------------------------------------
 const run = (cmd, args, opts = {}) => {
@@ -703,7 +710,7 @@ if (isMain) {
   const running = runningWorkers(q);
   let live;
   const stop = (t) => {
-    if (live === undefined) live = readRegistry().live;
+    if (live === undefined) live = windowLive();
     return stopForWindow(t, {
       live,
       kill: (pid) => spawnSync('kill', [String(pid)]),

@@ -25,6 +25,7 @@ import {
   dropUnpushed,
   startFromKept,
 } from '../base-sync.mjs';
+import { isEndpointModel } from '../bench-gate.mjs';
 import {
   otherBatches,
   otherQueues,
@@ -38,6 +39,7 @@ import {
   workerResumePath,
 } from '../handoff.mjs';
 import { limitName } from '../usage-limit.mjs';
+import { endpointStartWhy } from '../worker-endpoint.mjs';
 import { decideSlots } from './eligibility.mjs';
 import {
   tryNo,
@@ -46,12 +48,13 @@ import {
 } from './shared.mjs';
 import { writeBrief } from './start-local.mjs';
 import {
+  goWaitWhy,
   loginVars,
   preflight,
   preflightHitLimit,
   preflightNote,
-  repoLogin,
   signedOut,
+  taskPick,
 } from './start-login.mjs';
 import {
   existsSync,
@@ -143,7 +146,7 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   if (takeLockRoom(['test', 'light'])) { ctx.baseOut.push(`base ${tryWhat(fix)}: held, ${LOCK_QUEUE.line}`); waited(LOCK_QUEUE.line); return; }
   if (DRY) { ctx.baseOut.push(`base ${tryWhat(fix)} (dry run): would start try ${fix.try} of ${fix.of} on ${BASE} in ${wt}`); return; }
   // No login to start on: no try is spent, and the next pass looks again.
-  const pick = repoLogin(ctx);
+  const pick = taskPick(ctx);
   if (!pick) { waited('no Claude login this repo may start a worker on'); return; }
   const key = BASE_FIX_KEY;
   // The last merge try's kept merge is where this one starts, while origin's base and source are still
@@ -190,6 +193,8 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   const model = models.off ? '' : models[tierFor({ key })];
   const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...pick.vars };
   const briefPath = writeBrief(ctx, { key }, wt, texts.brief(fixCtx), { notes: true });
+  // On the repo's Go subscription, filled since the pass began: no try is spent, and it waits for the reset.
+  if (goWaitWhy(ctx, pick)) { unstart(); return; }
   const pre = preflight(ctx, key, wt, workerEnv);
   // Refused at the usage limit: no try is spent, and the batch holds until the limit lifts.
   if (pre.limit) { unstart(); preflightHitLimit(ctx, { key }, pre.cost, pick.login); return; }
@@ -211,10 +216,12 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   if (refused) { failed('could not be spawned', refused); return; }
   leaseToWorker(key, port, spawned.out);
   made[made.length - 1].session = sid;
-  record({ running: sid, port, log_bytes: logBytes, idle_passes: 0 });
+  // A try on the repo's OpenCode Go subscription keeps it and the model it runs on, so a resume runs
+  // there too, with its key file, as a ticket's row does (resumeBaseFix, start-local.mjs resumeKilled).
+  record({ running: sid, port, log_bytes: logBytes, idle_passes: 0, ...(pick.go ? { go: pick.go, model: workerEnv.AUTOPILOT_MODEL } : {}) });
   // In the file now, as a ticket's running write is, so a pass that ends early never loses the session.
   flushQueue();
-  report.spawned.push(`${key} port=${port} model=${model || 'default'}${pick.line} (${tryWhat(fix)} try ${fix.try} of ${fix.of} on ${BASE}${review ? `, PR #${fix.pr}` : ''}); ${preflightNote(pre.cost)}`);
+  report.spawned.push(`${key} port=${port} model=${workerEnv.AUTOPILOT_MODEL || 'default'}${pick.line} (${tryWhat(fix)} try ${fix.try} of ${fix.of} on ${BASE}${review ? `, PR #${fix.pr}` : ''}); ${preflightNote(pre.cost)}`);
 }
 
 // A try's worker that exited at a usage limit since lifted, or was stopped for the maintenance window,
@@ -236,10 +243,16 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   if (!wt) return fail(why ?? 'the base worktree is gone');
   const loginDir = loginDirOf({ key, login: ctx.bf.login });
   const login = loginOf(loginDir);
-  const signedOutWhy = signedOut(ctx, login);
+  // A try started on an OpenCode Go subscription (spawnBaseFix) resumes on that subscription's key file
+  // and model, whatever the repo codes on now, and needs no Claude sign-in, as resumeKilled's ticket does.
+  const go = ctx.bf.go ?? null;
+  const signedOutWhy = go ? null : signedOut(ctx, login);
   if (signedOutWhy) return fail(signedOutWhy);
-  const model = models.off ? '' : models[tierFor({ key })];
-  const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...loginVars(ctx, loginDir) };
+  const model = go ? ctx.bf.model ?? go.model : models.off ? '' : models[tierFor({ key })];
+  // On an endpoint model it resumes there or not at all: while its endpoint refuses a start, it waits.
+  const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model, { keyFile: go?.key_file ?? null }) : null;
+  if (endpointWhy) { sayWait('rerun', `${key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
+  const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}), ...loginVars(ctx, loginDir) };
   const pre = preflight(ctx, key, wt, workerEnv);
   // Refused at the usage limit on the repo's own login: the try stays running, paused, and the batch
   // holds, as a ticket's does, unless new work moves to the fallback login (preflightHitLimit).
@@ -291,5 +304,5 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
   ctx.bf = { ...ctx.bf, port, log_bytes: logBytes, idle_passes: 0, ...clear };
   q('set-batch', `base_fix=${JSON.stringify(ctx.bf)}`);
   flushQueue();
-  report.spawned.push(`${key} resumed — ${ended}; session ${sid} port=${port}${INHERITS ? '' : ` login=${login.name}`} (conflict fix try ${tryNo(ctx.bf)} of ${FIX_TRIES_MAX} on ${BASE}); ${preflightNote(pre.cost)}`);
+  report.spawned.push(`${key} resumed — ${ended}; session ${sid} port=${port}${go ? ` on ${go.label}` : INHERITS ? '' : ` login=${login.name}`} (conflict fix try ${tryNo(ctx.bf)} of ${FIX_TRIES_MAX} on ${BASE}); ${preflightNote(pre.cost)}`);
 }
