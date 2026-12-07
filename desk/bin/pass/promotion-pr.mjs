@@ -16,6 +16,7 @@
 //   feedback {pr}                       -> the epic PR's review payload { head, payload }, or null unread
 //   verdict {fb}                        -> the review verdict at its head (review-threads.mjs readVerdict)
 //   ready {pr}                          -> { ok, out } from taking the PR out of draft
+//   unready {pr}                        -> { ok, out } from putting the PR back in draft (gh pr ready --undo)
 //   start-try {fix}                     start the epic PR's review try in the base worktree
 //   write-ledger {pr, ledger}           -> syncLedger's answer: { ok, action } or { ok: false, why }
 //   read-epics {keys}                   -> { ok, out } from ticket-facts.mjs --epic
@@ -170,10 +171,13 @@ export function* decideEpicPr(s) {
     if (!fb) { yield out(`epic PR #${n}: its review could not be read; the next pass tries again`); return; }
     const v = yield { type: 'verdict', fb };
     if (v?.clean) {
+      const step = personStep(s, p, yield { type: 'merger' });
+      if (step) { yield step.quiet ? out(`epic PR #${n}: stays draft, ${step.why}`) : waiting('step', `EPIC PR: #${n} stays draft: ${step.why}. ${READY_COST} ${link}`); return; }
       if (s.readyPerm !== 'yes') { yield waiting('grant', `EPIC PR: #${n} has a clean review at its head, but config §3 ${s.readyKey} is "${s.readyPerm}": mark it ready (gh pr ready ${n} --repo ${repo}). ${link}`); return; }
       if (s.dry) { yield out(`epic PR #${n} (dry run): would mark it ready, its review clean at its head`); return; }
       const r = yield { type: 'ready', pr: n };
       if (!r.ok) { yield waiting('rerun', `EPIC PR: #${n} has a clean review at its head, but gh pr ready failed (${r.out.split('\n').pop()}): mark it ready. The next pass tries again. ${link}`); return; }
+      yield setBatch('promotion.ready_by_pass=true');
       const why = v.range ? `its clean review at ${String(v.carried).slice(0, 12)} is carried to its head, not reviewed there: ${source}'s range ${v.range} changed none of the files it rests on` : 'its review is clean at its head';
       yield out(`epic PR #${n}: ${why}, so it is out of draft; the merge driver merges it once it is green`);
       return;
@@ -189,11 +193,33 @@ export function* decideEpicPr(s) {
   }
   // Out of draft: the merge driver's, where config §3 lets one merge and nothing holds it for the person.
   const merger = yield { type: 'merger' };
+  const step = personStep(s, p, merger);
+  // Only a PR this pass took out of draft goes back: one the person readied is theirs to merge.
+  if (step && p.ready_by_pass && s.readyPerm === 'yes') {
+    if (s.dry) { yield out(`epic PR #${n} (dry run): would put it back in draft, ${step.why}`); return; }
+    const r = yield { type: 'unready', pr: n };
+    if (!r.ok) { yield out(`epic PR #${n}: gh pr ready --undo failed (${r.out.split('\n').pop()}); the next pass tries again`); return; }
+    yield setBatch('promotion.ready_by_pass=null');
+    yield waiting('step', `EPIC PR: #${n} is back in draft: ${step.why}. ${READY_COST} ${link}`);
+    return;
+  }
   if (!merger.driver) yield waiting('step', `EPIC PR: #${n} is out of draft, but no merge driver merges it (${merger.rows}): merge it yourself once it is green, pinned to its head (gh pr merge ${n} --repo ${repo} --match-head-commit <sha>). ${link}`);
   else if (p.merge_blocked) yield waiting('step', `EPIC PR: #${n} is out of draft, but the merge driver holds it: ${p.merge_blocked}. ${link}`);
   else if (promotionHolds(Object.values(s.tickets), p.since ?? null).length) { /* said by promotionHoldLine (pass/report.mjs) */ }
   else if (!(yield { type: 'driver-running' })) yield waiting('step', `EPIC PR: #${n} is out of draft, and no merge driver is running to merge it: start one, or merge it yourself once it is green. ${link}`);
   else yield out(`epic PR #${n}: out of draft; the merge driver merges it once it is green`);
+}
+
+const READY_COST = 'Marking it ready starts its one full CI run, so mark it ready once the step is done.';
+
+// The step only a person can take between the epic PR and its merge, or null: no merge driver to merge
+// it, or holds its children carried into the base (said by promotionHoldLine there, so `quiet`).
+// `merger` is the answer to the `merger` read. A merge the driver holds is not one: the driver gates
+// only a PR out of draft, so a note it wrote would never clear on a draft.
+function personStep(s, p, merger) {
+  if (!merger?.driver) return { why: `no merge driver merges it (${merger?.rows ?? 'unread'}), so the merge is yours` };
+  if (promotionHolds(Object.values(s.tickets), p.since ?? null).length) return { why: 'its children carried holds into it', quiet: true };
+  return null;
 }
 
 // ---- promotion ledger ------------------------------------------------------

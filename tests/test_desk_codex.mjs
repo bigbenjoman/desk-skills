@@ -3,7 +3,7 @@
 // covers: desk/bin/desk-codex.mjs desk/bin/codex-exec.mjs
 // A fake codex on PATH records its argv and behaves as $T/mode says: answer (progress, then a final
 // message), hang, read stdin, or fail. Scratch config and state only.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, chmodSync, rmSync, realpathSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -89,7 +89,10 @@ const OFF = config('off', '`none`');
 const env = (cfg) => {
   const e = { ...process.env };
   for (const k of Object.keys(e)) if (/^(DESK_|AUTOPILOT_)/.test(k)) delete e[k];
-  return { ...e, PATH: `${join(T, 'bin')}:${process.env.PATH}`, DESK_CONFIG: cfg, DESK_AUTOPILOT_STATE: join(T, 'state') };
+  // No subscriptions file, whatever this computer has: the call keeps the caller's environment
+  // (test_codex_login.mjs covers the subscriptions).
+  return { ...e, PATH: `${join(T, 'bin')}:${process.env.PATH}`, DESK_CONFIG: cfg, DESK_AUTOPILOT_STATE: join(T, 'state'),
+    DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md') };
 };
 const codex = (args, { cfg = ON, input } = {}) => {
   rmSync(join(T, 'calls'), { force: true });
@@ -224,6 +227,46 @@ r = review(['x']);
 t('DS-857 AC5 a hung lever-off call is ended at the timeout, exit 124, saying timed out', [r.status, r.secs < 10, /timed out after 2s/.test(r.err), r.out], [124, true, true, '']);
 t('DS-857 AC5 codex and its children are gone', [alive(join(T, 'pid')), alive(join(T, 'sleep'))], [false, false]);
 t('DS-857 the review form takes no codex flag', [review(['-m', 'x', 'y']).status, review(['a', '--model', 'b']).status], [2, 2]);
+
+// DS-1279: a Claude or OpenCode Go reviewer's call command lines (codex-exec.mjs claudeReviewCall). A fake
+// claude, and a fake node standing in for worker-endpoint.mjs's, record their argv and answer as claude -p
+// --output-format json does.
+const recorder = (name) => {
+  const p = join(T, 'bin', name);
+  writeFileSync(p, `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > "${T}/${name}-argv"\nprintf '%s' "$PWD" > "${T}/${name}-cwd"\necho '{"type":"result","is_error":false,"result":"FINDINGS"}'\n`);
+  chmodSync(p, 0o755);
+  return p;
+};
+const lines = (name) => readFileSync(join(T, `${name}-argv`), 'utf8').trim().split('\n');
+const { claudeReviewCall } = await import('../desk/bin/codex-exec.mjs');
+const fakeClaude = recorder('fake-claude');
+let c = await claudeReviewCall({ prompt: 'Find bugs in the diff', cd: repo, model: 'opus', effort: 'medium', timeout: 5, bin: fakeClaude });
+t('DS-1279 a Claude reviewer\'s call: claude -p, JSON out, read-only tools only, no settings or MCP, opus at the role\'s effort, the prompt after --, in --cd',
+  [c.code, c.message, lines('fake-claude'), readFileSync(join(T, 'fake-claude-cwd'), 'utf8')],
+  [0, 'FINDINGS', ['-p', '--output-format', 'json', '--tools', 'Read,Grep,Glob', '--allowedTools', 'Read,Grep,Glob', '--permission-mode', 'dontAsk', '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence', '--model', 'opus', '--effort', 'medium', '--', 'Find bugs in the diff'], realpathSync(repo)]);
+const fakeNode = recorder('fake-node');
+const keyDeny = ['Read(//keys/go7.key)', 'Read(//keys/go7.key/**)'];
+c = await claudeReviewCall({ prompt: 'Refute: a.ts:1', cd: repo, model: 'opus', effort: 'low', deny: keyDeny, timeout: 5, bin: 'claude', node: fakeNode, go: { keyFile: '/keys/go7.key', model: 'opencode-go/kimi-k3.1-pro' } });
+const goArgv = lines('fake-node');
+const after = (flag) => goArgv[goArgv.indexOf(flag) + 1];
+t('DS-1279 a Go reviewer\'s call runs claude through worker-endpoint.mjs on the subscription\'s key and model',
+  [c.code, c.message, goArgv[0].endsWith('desk/bin/worker-endpoint.mjs'), goArgv[1], after('--ticket'), after('--key-file'), after('--model'), goArgv[goArgv.indexOf('--') + 1]],
+  [0, 'FINDINGS', true, 'run', 'review', '/keys/go7.key', 'opencode-go/kimi-k3.1-pro', 'claude']);
+// (worker-endpoint's own --model keeps the full id: it picks the provider by its prefix.)
+const goClaude = goArgv.slice(goArgv.indexOf('--') + 2);
+t('DS-1279 and claude there is read-only, at the model after opencode-go/ as a Go worker is, with no effort, the prompt last',
+  [goClaude[goClaude.indexOf('--tools') + 1], goClaude[goClaude.indexOf('--model') + 1], goClaude.includes('--effort'), goClaude.slice(-2)],
+  ['Read,Grep,Glob', 'kimi-k3.1-pro', false, ['--', 'Refute: a.ts:1']]);
+t('DS-1279 and its only settings deny the key file to its tools', JSON.parse(goClaude[goClaude.indexOf('--settings') + 1]), { permissions: { deny: keyDeny } });
+writeFileSync(fakeNode, '#!/usr/bin/env bash\necho "worker-endpoint: refusing to start review on opencode-go/kimi-k3.1-pro: #7 Go is at its 5-hour limit" >&2\nexit 1\n');
+c = await claudeReviewCall({ prompt: 'x', timeout: 5, node: fakeNode, go: { keyFile: '/keys/go7.key', model: 'opencode-go/kimi-k3.1-pro' } });
+t('DS-1279 AC3 an endpoint that refuses the subscription is named as a call that could not start', [c.code, c.refused], [1, 'refusing to start review on opencode-go/kimi-k3.1-pro: #7 Go is at its 5-hour limit']);
+writeFileSync(fakeNode, '#!/usr/bin/env bash\necho "could not run claude: spawn claude ENOENT" >&2\nexit 127\n');
+c = await claudeReviewCall({ prompt: 'x', timeout: 5, node: fakeNode, go: { keyFile: '/keys/go7.key', model: 'opencode-go/kimi-k3.1-pro' } });
+t('DS-1279 AC3 so is a proxy that could not run claude', [c.code, c.refused], [127, 'could not run claude: spawn claude ENOENT']);
+writeFileSync(fakeClaude, '#!/usr/bin/env bash\necho \'{"type":"result","is_error":true,"api_error_status":429,"result":"limit reached"}\'\nexit 1\n');
+c = await claudeReviewCall({ prompt: 'x', timeout: 5, bin: fakeClaude });
+t('DS-1279 AC3 an account answering 429 is a limit, with no answer read', [c.limit, c.message], [true, '']);
 
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} failed` : 'desk-codex: all checks passed');

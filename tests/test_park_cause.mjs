@@ -1,14 +1,15 @@
 // suite: park cause (each park's cause and, for a human-capability park, what the worker lacked; the parks-by-cause counts and hours desk-q parks shows)
 // layer: L1
-// covers: desk/bin/park-cause.mjs desk/bin/queue-writer.mjs desk/bin/stuck-time.mjs desk/bin/desk-q-model.mjs desk/bin/batch-state.mjs
+// covers: desk/bin/park-cause.mjs desk/bin/queue-writer.mjs desk/bin/stuck-time.mjs desk/bin/desk-q-model.mjs desk/bin/batch-state.mjs desk/bin/review-wait.mjs
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
-import { HUMAN_CAPABILITY, PARK_CAUSES, causeOfStuck, lackedOf, parkCauseOf } from '../desk/bin/park-cause.mjs';
+import { HUMAN_CAPABILITY, PARK_CAUSES, REVIEW_WAIT, causeOfStuck, lackedOf, parkCauseOf } from '../desk/bin/park-cause.mjs';
 import { newPark, parkArgs } from '../desk/bin/queue-writer.mjs';
 import { validatePark } from '../desk/bin/batch-state.mjs';
 import * as ST from '../desk/bin/stuck-time.mjs';
-import { parksScreen } from '../desk/bin/desk-q-model.mjs';
+import { parksScreen, reviewWaitSegs } from '../desk/bin/desk-q-model.mjs';
+import { reviewWaitOf, reviewWaitQuestion, reviewWaitText } from '../desk/bin/review-wait.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -18,7 +19,7 @@ const cause = (p) => parkCauseOf(typeof p === 'string' ? { question: p } : p).ca
 
 // ---- each cause, from the question and the park's kind and class -------------------------------------------------
 {
-  t('the causes are the ticket\'s, with other last', j(PARK_CAUSES), j([HUMAN_CAPABILITY, 'product decision', 'disk or tmp', 'duplicate or superseded', 'approval', 'CI', 'fix-try cap', 'dependency wait', 'other']));
+  t('the causes are the ticket\'s, with other last', j(PARK_CAUSES), j([HUMAN_CAPABILITY, 'product decision', 'disk or tmp', 'duplicate or superseded', 'approval', 'CI', 'fix-try cap', 'dependency wait', REVIEW_WAIT, 'other']));
   t('a step the config does not grant is a human capability', cause('worker-workflow-dispatch (no): need gh workflow run evidence.yml for the PR'), HUMAN_CAPABILITY);
   t('a refused command is a human capability', cause('`python3 ./measure.py` is refused under my permission mode'), HUMAN_CAPABILITY);
   t('a missing permission word alone is a human capability', cause('I lack the permission to read the staging logs'), HUMAN_CAPABILITY);
@@ -223,6 +224,38 @@ const intervalsFile = (S, rows) => writeFileSync(join(S, 'stuck-intervals.jsonl'
   t('a pass after that writes nothing more', [readFileSync(join(S, 'stuck-intervals.jsonl'), 'utf8').length === size, events.length].join(), 'true,0');
   ST.stuckStep(S, { parked: [{ key: 'X', kind: 'question', class: null, since: D(30, 8) }], now: D(30, 11) });
   t('a park giving no cause leaves the recorded one', ST.parksByCause(S, { now, days: 7 }).causes[0].cause, HUMAN_CAPABILITY);
+}
+
+// ---- DS-1278 AC5: a review waiting on its repo's reviews subscription is typed, naming it and its reset -------------
+{
+  const RESET = '2026-12-03T16:10:00.000Z';
+  const limited = reviewWaitQuestion('#4 Codex Pro', `the Codex default, codex-2, is at its limit until ${RESET}`);
+  const signedOut = reviewWaitQuestion('#5 Codex Plus', "acme__widgets's reviewer pin, #5 codex codex-3, is not signed in (desk-env logins check)");
+  t('DS-1278 AC5 desk-codex\'s question names the subscription', limited, `review waits for subscription #4 Codex Pro: the Codex default, codex-2, is at its limit until ${RESET}`);
+  t('DS-1278 AC5 it reads back as the subscription, why and its reset', j(reviewWaitOf({ question: limited })), j({ subscription: '#4 Codex Pro', why: `the Codex default, codex-2, is at its limit until ${RESET}`, until: RESET }));
+  t('DS-1278 AC5 a Not reached tail is not part of why', reviewWaitOf({ question: `${limited}. Not reached: the PR review comment` })?.why, `the Codex default, codex-2, is at its limit until ${RESET}`);
+  t('DS-1278 AC5 signed out has no reset', reviewWaitOf({ question: signedOut })?.until, null);
+  t('DS-1278 AC5 a plan not recorded still reads', reviewWaitOf({ question: reviewWaitQuestion('#4 Codex (plan unknown)', 'x is not signed in') })?.subscription, '#4 Codex (plan unknown)');
+  t('DS-1278 AC5 any other park is not a review wait', [reviewWaitOf({ question: 'Which colour should the button be?' }), reviewWaitOf({ question: 'the review waits: x' }), reviewWaitOf(null)].join(), ',,');
+  t('DS-1278 AC5 its cause is the reviews subscription, not a human capability for "signed in"', [cause(limited), cause(signedOut)].join(), `${REVIEW_WAIT},${REVIEW_WAIT}`);
+  t('DS-1278 AC5 a worker\'s own lacks still wins', cause({ question: signedOut, lacks: 'a sign-in' }), HUMAN_CAPABILITY);
+  t('DS-1278 AC5 the park record carries the cause', newPark(limited, D(30, 8)).cause, REVIEW_WAIT);
+  t('DS-1278 AC5 the report line names the PR, the subscription and its reset',
+    reviewWaitText(reviewWaitOf({ question: limited }), { pr: 2167 }),
+    `PR #2167's review waits for subscription #4 Codex Pro, at its limit until ${RESET}; desk reviews it on no other subscription, and a pass requeues it at the reset`);
+  t('DS-1278 AC5 signed out asks for a sign-in', reviewWaitText(reviewWaitOf({ question: signedOut })),
+    'review waits for subscription #5 Codex Plus, signed out: sign it in (desk-env logins check); desk reviews it on no other subscription');
+  const wrongAccount = reviewWaitQuestion('#2 Claude Ultra', "acme__widgets's reviewer pin, #2 claude rev, is signed in to r@x.io instead of other@x.io (sign it back in to other@x.io; desk-env logins check)");
+  t('DS-1279 a Claude reviewer on another account says so, not signed out', reviewWaitText(reviewWaitOf({ question: wrongAccount })),
+    'review waits for subscription #2 Claude Ultra, is signed in to r@x.io instead of other@x.io (sign it back in to other@x.io; desk-env logins check); desk reviews it on no other subscription');
+  const segs = reviewWaitSegs(reviewWaitOf({ question: limited }), 2167);
+  t('DS-1278 AC5 the desk-q row leads with the PR', segs[0][0], '#2167');
+  t('DS-1278 AC5 and names the subscription and its reset', /review waits for subscription #4 Codex Pro, at its limit until \d\d:\d\d; desk reviews it on no other subscription/.test(segs.at(-1)[0]), true);
+  t('DS-1278 AC5 with no PR yet the row is the wait alone', reviewWaitSegs(reviewWaitOf({ question: signedOut }), null).length, 1);
+  const parkedT = { key: 'R', state: 'parked', park: { question: limited } };
+  t('DS-1278 AC5 stuck time types the wait', ST.waitCause(parkedT), ST.REVIEW_WAITS);
+  t('DS-1278 AC5 and names it as such', ST.causeName(ST.REVIEW_WAITS), 'review waiting on its subscription');
+  t('DS-1278 AC5 a person-step park still reads as the person\'s', ST.waitCause(parkedT, { kind: 'person-step' }), ST.PERSON_WAIT);
 }
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');

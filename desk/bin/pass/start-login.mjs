@@ -2,6 +2,9 @@
 // every start. Each takes the pass context (pass/ctx.mjs) first, and reads from it the pass's logins:
 //   inherits       no subscriptions file and the repo follows the default: workers take the pass's login
 //   ownLogin       the pass's own login; `repoSub` the repo's subscription (desk-env thisRepoSubscription)
+//   repoGo         for a repo that codes on an OpenCode Go subscription, its start gate (go-usage.mjs goStartGate),
+//                  and `goFullWhy(go)` why that subscription is at a limit of its own now, or null
+//   subs           the subscriptions file as read, so a start line names its subscription (subTitle)
 //   fallbackLogin  the fallback login, or null; `onFallback` new work starts there this pass, and
 //                  `fallbackCheck` its checkLogin answer once read
 //   health         this pass's health check (health.mjs); `checkLogin(login)` a login's sign-in state
@@ -12,12 +15,19 @@
 import { repoSlug } from '../desk-env.mjs';
 import { loginUnusable } from '../fallback-login.mjs';
 import { refusedIn } from '../health.mjs';
-import { signInCommand } from '../logins.mjs';
+import { codexReading } from '../codex-usage.mjs';
+import { accountOf, goModelCommand, isGoModel, numbered, signInCommand, subTitle } from '../logins.mjs';
 import { limitName } from '../usage-limit.mjs';
 import { join } from 'node:path';
 
 // The variables a spawn on the login in `dir` takes.
 export const loginVars = (ctx, dir) => (dir === ctx.ownLogin.configDir ? {} : { AUTOPILOT_LOGIN_DIR: dir ?? '' });
+// A start line's name for the Claude login it runs on, by number and plan (` on #1 Claude Ultra`), or
+// nothing where the subscriptions file does not list it.
+export function onSubscription(ctx, login) {
+  const s = ctx.subs && login ? numbered(ctx.subs).find((x) => x.tool === 'claude' && x.dir === login.dir) : null;
+  return s ? ` on ${subTitle(s)}` : '';
+}
 // The login a new session starts on, the repo's subscription, as { login, email, vars, row, line }: its
 // account where known, the variables its spawn takes, its queue field and its report text. Null, with the stall said once, when
 // the subscription names no login here, or one set off, or its login is signed out: nothing falls back
@@ -29,6 +39,8 @@ export const loginVars = (ctx, dir) => (dir === ctx.ownLogin.configDir ? {} : { 
 export function repoLogin(ctx) {
   if (ctx.inherits) return { login: ctx.ownLogin, email: ctx.ownLogin.account ?? null, vars: {}, row: 'login=null', line: '' };
   const sub = ctx.repoSub;
+  if (sub.go) return goPick(ctx);
+  if (sub.codex) return codexPick(ctx);
   if (ctx.onFallback) {
     const login = ctx.fallbackLogin;
     const refused = refusedOf(ctx, login);
@@ -37,7 +49,7 @@ export function repoLogin(ctx) {
       return null;
     }
     const email = login.account ?? ctx.fallbackCheck?.email?.toLowerCase() ?? null;
-    return { login, email, vars: loginVars(ctx, login.configDir), row: `login=${JSON.stringify({ name: login.name, config_dir: login.configDir, email, fallback: true })}`, line: ` login=${login.name} (fallback)`, fallback: true };
+    return { login, email, vars: loginVars(ctx, login.configDir), row: `login=${JSON.stringify({ name: login.name, config_dir: login.configDir, email, fallback: true })}`, line: ` login=${login.name} (fallback)${onSubscription(ctx, login)}`, fallback: true };
   }
   const login = sub.login;
   if (!login && sub.off) {
@@ -65,7 +77,108 @@ export function repoLogin(ctx) {
     noLogin(ctx, `this repo's subscription${email ? ` ${email}` : ''} (login ${login.name}, ${login.folder}) failed its health check, ${refused}, so nothing new starts for this repo; it never falls back to another`);
     return null;
   }
-  return { login, email, vars: loginVars(ctx, login.configDir), row: `login=${JSON.stringify({ name: login.name, config_dir: login.configDir, email })}`, line: ` login=${login.name}` };
+  return { login, email, vars: loginVars(ctx, login.configDir), row: `login=${JSON.stringify({ name: login.name, config_dir: login.configDir, email })}`, line: ` login=${login.name}${onSubscription(ctx, login)}` };
+}
+// A repo that codes on an OpenCode Go subscription (`ctx.repoGo`, go-usage.mjs goStartGate): its new
+// sessions run claude on OpenCode's endpoint with that subscription's model and key file
+// (spawn-worker.sh AUTOPILOT_GO_KEY), keeping the pass's own login for everything else. Its row records
+// the subscription, so a resume stays on it whatever the coding default becomes. At a limit of its own,
+// new work waits for it; with its key refused or missing, the person is told. Neither moves the work.
+function goPick(ctx) {
+  const { sub, why, kind } = ctx.repoGo;
+  const label = subTitle(sub);
+  const slug = repoSlug();
+  if (!isGoModel(sub.model)) {
+    noLogin(ctx, `${slug} codes on ${label}, which codes with ${sub.model ? `${sub.model}, not an OpenCode Go model` : 'no model yet'}, so nothing new starts for ${slug}; it never moves to another subscription. Choose one: ${goModelCommand(sub.n)}`);
+    return null;
+  }
+  if (kind === 'limit') {
+    subscriptionWait(ctx, `new work waits for ${label}, which is ${why}; it never moves to another subscription`);
+    return null;
+  }
+  if (why) {
+    noLogin(ctx, `${slug} codes on ${label}, which has ${why}, so nothing new starts for ${slug}; it never moves to another subscription. Put a working OpenCode Go API key in ${sub.folder}, open to you only (chmod 600)`);
+    return null;
+  }
+  const email = sub.account ?? null;
+  const go = { n: sub.n, name: sub.name, key_file: sub.dir, model: sub.model, label };
+  return { login: ctx.ownLogin, email, go, vars: { AUTOPILOT_MODEL: sub.model, AUTOPILOT_GO_KEY: sub.dir },
+    row: `login=${JSON.stringify({ name: ctx.ownLogin.name, config_dir: ctx.ownLogin.configDir ?? null, email, go })}`, line: ` on ${label}` };
+}
+// A repo pinned to code on a Codex subscription: a fresh ticket's worker is `codex exec` on that
+// subscription's login (spawn-worker.sh AUTOPILOT_CODEX_HOME, codex-worker.mjs), keeping the pass's own
+// login for everything else. Set off or signed out, the person is told; at its limit, new work waits
+// for its reset. None of them moves the work to another subscription.
+function codexPick(ctx) {
+  const raw = ctx.repoSub.codex;
+  const sub = (ctx.subs ? numbered(ctx.subs).find((x) => x.tool === 'codex' && x.dir === raw.dir) : null) ?? raw;
+  const label = sub.n ? subTitle(sub) : `Codex ${sub.name}`;
+  const slug = repoSlug();
+  const never = 'it never moves to another subscription';
+  if (sub.rule === 'off') {
+    noLogin(ctx, `${slug} codes on ${label}, which is off, so nothing new starts for ${slug}; ${never}. Set it unused (desk-env logins set codex ${sub.name} unused), or move ${slug} to another subscription`);
+    return null;
+  }
+  if (ctx.checkLogin(sub)?.state === 'signed out') {
+    noLogin(ctx, `${slug} codes on ${label}, which is signed out, so nothing new starts for ${slug}; ${never}. Sign it in, in another terminal: ${signInCommand(sub)}`);
+    return null;
+  }
+  const until = (ctx.codexUntil ?? ((s) => codexReading(s).until))(sub);
+  if (until && until * 1000 > Date.now()) {
+    subscriptionWait(ctx, `new work waits for ${label}, which is at its usage limit until ${new Date(until * 1000).toISOString()}; ${never}`);
+    return null;
+  }
+  const codex = { n: sub.n ?? null, name: sub.name, folder: sub.dir, label };
+  // No Claude model: codex-worker.mjs sets Codex's own, so a drawn endpoint model never reaches it. Its
+  // subscription's stable name goes on the attempt's start record (AUTOPILOT_CODEX_SUB).
+  return { login: ctx.ownLogin, email: accountOf(sub), codex, vars: { AUTOPILOT_MODEL: '', AUTOPILOT_CODEX_HOME: sub.dir, AUTOPILOT_CODEX_SUB: sub.name },
+    row: `login=${JSON.stringify({ name: ctx.ownLogin.name, config_dir: ctx.ownLogin.configDir ?? null, email: accountOf(sub), codex })}`, line: ` on ${label} (codex exec)` };
+}
+// New work that waits for its subscription's reset (an OpenCode Go or Codex one), said once a pass as a
+// wait, not a stall.
+//   -> the wait's line
+function subscriptionWait(ctx, why) {
+  if (!ctx.noLoginWhy) {
+    ctx.noLoginWhy = `${repoSlug()}: ${why}`;
+    ctx.sayWait('usage-reset', `${ctx.noLoginWhy}. Resumes carry on where they started`);
+  }
+  return ctx.noLoginWhy;
+}
+// A blind audit or shadow review reviews on its own fixed model, so on a repo that codes on an OpenCode
+// Go or Codex subscription it starts on the pass's own login, as everything but that repo's coding does,
+// never on the subscription's model and key or its Codex login. `reviewPick` is its first pick;
+// `reviewOf` reads a pick limitPreflight moved it to, and `reviewVars` the variables its preflight takes,
+// the same way. A Codex worker only edits files, so work that commits and pushes (a base fix try, a fix
+// try, a round resumed at a later stage) takes the pass's own login on a Codex repo: `taskPick`.
+const ownPick = (ctx) => ({ login: ctx.ownLogin, email: ctx.ownLogin.account ?? null, vars: {}, row: 'login=null', line: '' });
+export const reviewPick = (ctx) => (ctx.repoSub?.go || ctx.repoSub?.codex ? ownPick(ctx) : repoLogin(ctx));
+export const reviewOf = (ctx, pick) => (pick?.go || pick?.codex ? ownPick(ctx) : pick);
+export const reviewVars = (vars) => (vars?.AUTOPILOT_GO_KEY || vars?.AUTOPILOT_CODEX_HOME ? {} : vars);
+export const taskPick = (ctx) => (ctx.repoSub?.codex ? ownPick(ctx) : repoLogin(ctx));
+// The login a new session starts on (spawn-loop.mjs's `login` step): a Fable escalation try
+// (fix-tries.mjs escalationStep) on its fixed Claude model and effort as a review does (reviewPick), so
+// never on a Go repo's subscription model and key, which would run it on that model while it is counted
+// as Fable; other work that commits and pushes (`task`: a handoff, a fix try, or `later`, a round that
+// resumes at a later stage, which pass.mjs runs on Claude on a Codex repo) on taskPick, so an off,
+// signed-out or capped Codex login holds none of it; anything else on the repo's login.
+export const startPick = (ctx, { task = false, fable = false, later = false } = {}) => (fable ? reviewPick(ctx) : task || later ? taskPick(ctx) : repoLogin(ctx));
+// The login a local start runs on once resumeRound has said at which stage it starts: a round asked for
+// as a later stage (startPick `later`) on a Codex repo took the pass's own login, and one sent back to
+// Stage 0 (`stage` null: its worktree not kept, or its resume file refused) is a fresh build, which is
+// the Codex subscription's, never Claude's, so it is picked from the repo's subscription again (null,
+// with its stall or wait said, while that login cannot start one). A fix try (`fixing`) keeps its own.
+export function freshPick(ctx, pick, { stage, fixing = false }) {
+  if (!ctx.repoSub?.codex || pick?.codex || stage || fixing) return pick;
+  return repoLogin(ctx);
+}
+// Why no cloud session may start for this repo, or null: one that codes on an OpenCode Go subscription
+// (`repoGo`, go-usage.mjs goStartGate) or a Codex one (`repoSub.codex`), since a cloud session is claude
+// on the pass's login, which would take the work off that subscription. Its cloud-eligible tickets run
+// here instead, where they start there.   -> { why } | null
+export function subscriptionCloudGap(repoSub, repoGo) {
+  if (repoGo) return { why: `this repo codes on ${subTitle(repoGo.sub)}, and no cloud session runs on OpenCode Go` };
+  const c = repoSub?.codex;
+  return c ? { why: `this repo codes on ${c.n ? subTitle(c) : `Codex ${c.name}`}, and no cloud session runs on Codex` } : null;
 }
 export function noLogin(ctx, why) {
   if (ctx.noLoginWhy) return;
@@ -102,7 +215,11 @@ export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
   const cost = { usd: num(m?.[1]), turns: num(m?.[2]), skipped: /^\[preflight\] skipped/m.test(pre) };
   const failure = /\[preflight\] pass/.test(pre) ? null : `${pre.split('\n').filter((l) => /FAIL|!!/.test(l)).join('\n') || pre.slice(-300)}\n${preflightNote(cost)}`;
   // A call refused at the usage limit (spawn-worker.sh says so): nothing about the worker failed.
-  return { failure, cost, limit: !!failure && /^\[preflight\] usage-limit/m.test(pre), drawnOnly: !!failure && /^\[preflight\] drawn-only/m.test(pre) };
+  const limitLine = failure ? /^\[preflight\] usage-limit: (.*)$/m.exec(pre) : null;
+  // A Codex subscription the preflight found signed out (codex-worker.mjs): the ticket waits for it.
+  const signedOutLine = failure ? /^\[preflight\] signed-out: (.*)$/m.exec(pre) : null;
+  return { failure, cost, limit: !!failure && /^\[preflight\] usage-limit/m.test(pre), limitWhy: limitLine?.[1].trim() ?? null,
+    signedOutWhy: signedOutLine?.[1].trim() ?? null, drawnOnly: !!failure && /^\[preflight\] drawn-only/m.test(pre) };
 }
 // A preflight the usage limit refused on the repo's login holds the batch: the ticket keeps its place
 // and state, and nothing else spawns or preflights this pass. The probe names the limit where it can.
@@ -133,9 +250,16 @@ export function preflightHitLimit(ctx, t, cost, login) {
 // waits (null unless the usage limit refused it on every login tried, or the fallback had no login to
 // start on), naming each login that holds it; `noLogin` when it was the fallback had no login.
 export function limitPreflight(ctx, key, pick, run) {
+  const goWhy = goWaitWhy(ctx, pick);
+  if (goWhy) return { pre: NOT_RUN, pick, wait: goWhy };
   const tried = [];
   const say = (p) => `${p.fallback ? 'fallback ' : ''}login ${p.login.name}`;
   let pre = run(pick.vars);
+  // A Codex coding start refused at its subscription's limit waits for that subscription: no Claude
+  // login's limit is probed, and new work never moves to the fallback.
+  if (pre.limit && pick.codex) return { pre, pick, wait: subscriptionWait(ctx, `new work waits for ${pick.codex.label}, whose preflight was refused at its usage limit (${pre.limitWhy ?? 'no reason given'}); it never moves to another subscription`) };
+  // One its preflight found signed out waits for a sign-in, as codexPick's does, the person told.
+  if (pre.signedOutWhy && pick.codex) { noLogin(ctx, `${repoSlug()}: nothing new starts: ${pre.signedOutWhy}`); return { pre, pick, wait: null, noLogin: true }; }
   while (pre.limit) {
     tried.push(say(pick));
     // New work moves to the fallback once a pass (fallBackMidPass), so a second refusal ends it.
@@ -152,6 +276,19 @@ export function limitPreflight(ctx, key, pick, run) {
     pre = run(pick.vars);
   }
   return { pre, pick, wait: null };
+}
+// A preflight not run, as preflight's result.
+const NOT_RUN = Object.freeze({ failure: null, cost: Object.freeze({ usd: null, turns: null, skipped: true }), limit: false, drawnOnly: false });
+// A start on the repo's Go subscription checks its windows again just before its preflight: workers this
+// pass started may have filled one since goStartGate read them. At its limit the start waits for the
+// reset, as goPick's would, with nothing failed, and the rest of the pass's new work waits too.
+//   -> why it waits, or null
+export function goWaitWhy(ctx, pick) {
+  if (!pick?.go || !ctx.goFullWhy) return null;
+  const full = ctx.goFullWhy(pick.go);
+  if (!full) return null;
+  ctx.repoGo = { ...ctx.repoGo, why: full, kind: 'limit' };
+  return subscriptionWait(ctx, `new work waits, as ${full}; it never moves to another subscription`);
 }
 export const preflightNote = ({ usd, turns, skipped }) => (skipped ? 'preflight skipped on a matching fingerprint'
   : `preflight ${usd == null ? 'cost unknown' : `$${usd.toFixed(2)}`}, ${turns == null ? 'turns unknown' : `${turns} turn(s)`}`);

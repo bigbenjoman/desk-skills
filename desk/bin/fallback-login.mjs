@@ -4,6 +4,7 @@
 // decideUsageLimit), never switched mid-session. The pass reads the default each time; these decide on
 // what it read, and run nothing.
 import { fullWindow } from './usage-pace.mjs';
+import { liveEmail, loginUnusable } from './logins.mjs';
 import { limitName } from './usage-limit.mjs';
 import { untilText } from './pass/shared.mjs';
 
@@ -60,16 +61,8 @@ export function fallbackCall({ def, fallback, full, usable = null, record = null
   return { on: 'default', record: undefined, line: null };
 }
 
-// The email a logins.mjs checkLogin answer is signed in to, lower-cased, or null when signed out or unread.
-export const liveEmail = (check) => (check?.state === 'signed in' ? check.email?.toLowerCase() ?? null : null);
-// Why a checked login cannot take new work, or null: { kind: 'signed out' }, or, for a folder pinned to an
-// account (DS-528), { kind: 'wrong account', live } while it is signed in to another. An email the check
-// could not read is no other account: the preflight says what is wrong with such a login.
-export function loginUnusable(login, check) {
-  if (check.state === 'signed out') return { kind: 'signed out' };
-  const live = liveEmail(check);
-  return login.account && live && live !== login.account ? { kind: 'wrong account', live } : null;
-}
+// The one account rule, kept in logins.mjs so a review's login choice (codex-login.mjs) shares it.
+export { liveEmail, loginUnusable };
 
 // Why fallback login `fallback` cannot take new work, or null: the one rule the pass's workers and the
 // pass's own model calls (call-login.mjs) both decide on. It runs nothing; what it needs is passed in,
