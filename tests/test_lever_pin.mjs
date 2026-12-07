@@ -142,7 +142,7 @@ r = node([join(BIN, 'queue.mjs'), 'add', 'P-3', 'Story', 'A']);
 t('AC1 a ticket plan-batch adds is pinned too', queue().tickets['P-3']?.levers?.set, ['preflight']);
 
 // ---- AC4: desk-env levers prints the pin ----------------------------------------------------------
-const deskEnv = (args, extra) => node([join(BIN, 'desk-env.mjs'), 'levers', ...args], { DESK_CONFIG: BOTH, ...extra }).stdout.trim().split('\n')[0];
+const deskEnv = (args, extra) => node([join(BIN, 'desk-env-cli.mjs'), 'levers', ...args], { DESK_CONFIG: BOTH, ...extra }).stdout.trim().split('\n')[0];
 t('AC4 with no pin it prints the row', deskEnv([]), 'on: preflight memory');
 t('AC4 a pinned worker prints its pin, not the row', deskEnv([], { DESK_LEVERS: 'preflight' }), 'on: preflight');
 t('AC4 and a lever the row has but the pin does not is off', deskEnv(['memory'], { DESK_LEVERS: 'preflight' }), 'off');
@@ -211,7 +211,7 @@ t('a queue that cannot be read refuses the spawn', [p.status, /levers pin could 
 
 // AC2 and AC5: a fix try and a review try spawned after the row changed record the pin, and the
 // worker runs with it. Each is a detached session, so its -p call is waited for.
-const memDir = node([join(BIN, 'desk-env.mjs'), 'paths']).stdout.match(/^DESK_MEMORY_DIR='(.*)'$/m)?.[1];
+const memDir = node([join(BIN, 'desk-env-cli.mjs'), 'paths']).stdout.match(/^DESK_MEMORY_DIR='(.*)'$/m)?.[1];
 if (memDir) mkdirSync(memDir, { recursive: true });
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const runs = join(STATE, 'workers', `${KEY}.runs.jsonl`);

@@ -256,10 +256,11 @@ function alarm(env, now) {
     macos = withTrigger(listed, mine('macOS', () => true));
     if (settled(macos) || listed.length < limit) break;
   }
-  // A replaced run that triggered the alarm finished nothing: the issue gets no comment for it.
-  const mac = trigger?.name === 'macOS' && trigger.conclusion === 'cancelled' ? trigger : null;
-  if (mac && mac.skipped === undefined) passedOver(mac);
-  const replaced = mac?.skipped === true;
+  // A replaced run that triggered the alarm finished nothing: the issue gets no comment for it. Pushes
+  // to main share a concurrency group in both workflows, so either lane's waiting run can be replaced.
+  const cut = (trigger?.name === 'macOS' || trigger?.name === 'tests') && trigger.conclusion === 'cancelled' ? trigger : null;
+  if (cut && cut.skipped === undefined) passedOver(cut);
+  const replaced = cut?.skipped === true;
   const running = JSON.parse(gh(['run', 'list', '--workflow', 'nightly-macos.yml', '--branch', 'main', '--limit', '10', '--json', 'databaseId,status']))
     .some((r) => IN_FLIGHT.has(r.status) && r.databaseId !== trigger?.databaseId);
   const lanes = [testsLane(tests), macosLane(macos, now, running, env.GH_REPO)];

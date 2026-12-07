@@ -631,7 +631,7 @@ const skill = readFileSync(join(REPO, 'skills/desk-checkout/SKILL.md'), 'utf8');
 {
   const read = /^desk-env show --rows ([a-z0-9 -]+)$/m.exec(skill);
   t('issue-1533 AC1 the config step reads named rows, not sections', !!read && !/desk-env show rules/.test(skill), true);
-  const run = spawnSync('node', [join(REPO, 'desk', 'bin', 'desk-env.mjs'), 'show', '--rows', ...(read?.[1].split(' ') ?? [])],
+  const run = spawnSync('node', [join(REPO, 'desk', 'bin', 'desk-env-cli.mjs'), 'show', '--rows', ...(read?.[1].split(' ') ?? [])],
     { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: join(REPO, 'desk-config.md'), DESK_MACHINE: join(R, 'no-machine.md'), HOME } });
   t('issue-1533 AC1 every id it names reads', run.status, 0);
   t('issue-1533 AC1 the read prints under 5 KB', Buffer.byteLength(run.stdout) < 5000, true);  t('issue-1533 AC2 an unset row is named as unset', /^§4 Check-out destination \(checkout-destination\) = UNSET$/m.test(run.stdout), true);

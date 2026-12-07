@@ -8,7 +8,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
-T="$(mktemp -d)"; mkdir -p "$T/home" "$T/state"
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-epic.XXXXXX")"; mkdir -p "$T/home" "$T/state"
 export HOME="$T/home" DESK_CONFIG_ROOT="$T/home/.config/desk" DESK_ENV_MJS="$B/desk-env.mjs"
 export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
@@ -139,7 +139,7 @@ trap 'kill $STUB $DROP 2>/dev/null; stop_drivers "$T"; rm -rf "$T"' EXIT
 # A repo whose desk config points at the stub.
 git init -q -b main "$T/repo"; git -C "$T/repo" commit -q --allow-empty -m init
 git -C "$T/repo" remote add origin "git@github.com:acme/epic.git"
-SLUG=$(cd "$T/repo" && node "$DESK_ENV_MJS" where | sed -n "s/^SLUG='\(.*\)'$/\1/p")
+SLUG=$(cd "$T/repo" && node "$B/desk-env-cli.mjs" where | sed -n "s/^SLUG='\(.*\)'$/\1/p")
 CD="$DESK_CONFIG_ROOT/repos/$SLUG"; mkdir -p "$CD"
 mkcfg(){  # site edit-perm [acceptance-specs value]
   cat > "$CD/config.md" <<EOF

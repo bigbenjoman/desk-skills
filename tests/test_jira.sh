@@ -14,7 +14,8 @@ J="$SRC/bin/desk-jira"
 # body may be sent from (the lint checks run in one repo on a draft kept in another).
 T="$(mktemp -d "${TMPDIR:-/tmp}/test-jira.XXXXXX")"; mkdir -p "$T/home" "$T/repos" "$T/state"
 export HOME="$T/home" DESK_CONFIG_ROOT="$T/home/.config/desk" DESK_ENV_MJS="$SRC/desk/bin/desk-env.mjs"
-unset DESK_CONFIG DESK_REPO_OVERRIDE DESK_SLUG JIRA_SITE JIRA_TOKEN JIRA_EMAIL DESK_STATE DESK_REPO_DIR DESK_AUTOPILOT_WORKER \
+ENV_CLI="$SRC/desk/bin/desk-env-cli.mjs"  # the command line desk-jira derives from DESK_ENV_MJS
+unset DESK_ENV_CLI DESK_CONFIG DESK_REPO_OVERRIDE DESK_SLUG JIRA_SITE JIRA_TOKEN JIRA_EMAIL DESK_STATE DESK_REPO_DIR DESK_AUTOPILOT_WORKER \
   DESK_DEFAULT_BRANCH DESK_BATCH DESK_QUEUE DESK_AUTOPILOT_STATE
 PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); printf 'ok   %s\n' "$1"; }
@@ -81,7 +82,7 @@ trap 'kill $STUB $SLOW $KEEP 2>/dev/null; rm -rf "$T"' EXIT
 
 mkrepo() {  # name remote tracker site
   local d="$T/repos/$1"; git init -q "$d"; [ -n "$2" ] && git -C "$d" remote add origin "$2"
-  local slug; slug=$(cd "$d" && node "$DESK_ENV_MJS" where | sed -n "s/^SLUG='\(.*\)'$/\1/p")
+  local slug; slug=$(cd "$d" && node "$ENV_CLI" where | sed -n "s/^SLUG='\(.*\)'$/\1/p")
   mkdir -p "$DESK_CONFIG_ROOT/repos/$slug"
   printf '## 4. Tracker\n\n| Field | Value |\n|---|---|\n| Tracker | `%s` |\n| Jira site | `%s` |\n| Jira project | `KAN` "x" |\n' "$3" "$4" > "$DESK_CONFIG_ROOT/repos/$slug/config.md"
   printf 'me@example.com' > "$DESK_CONFIG_ROOT/repos/$slug/jira-email"
@@ -109,7 +110,7 @@ for url in "git@github.com:Acme/Widget.git" "https://github.com/acme/widget/" "h
            "https://gitlab.example.com/group/sub/Widget.git" "github.com:acme/widget" "/srv/git/widget.git" \
            "https://github.com/widget" "git@github.com:/abs/acme/widget.git" ""; do
   URLN=$((${URLN:-0} + 1)); d="$T/repos/url-$URLN"; git init -q "$d"; [ -n "$url" ] && git -C "$d" remote add origin "$url"
-  want=$(cd "$d" && node "$DESK_ENV_MJS" where | sed -n "s/^SLUG='\(.*\)'$/\1/p")
+  want=$(cd "$d" && node "$ENV_CLI" where | sed -n "s/^SLUG='\(.*\)'$/\1/p")
   got=$(cd "$d" && DESK_ENV_MJS=/nonexistent "$J" where | sed -n 's/^repo    : //p')
   check "fallback slug agrees for '$url' ($want)" '[ "$got" = "$want" ]'
 done
@@ -267,19 +268,19 @@ puts() { jq -s '[.[] | select(.method == "PUT")] | length' "$LOG"; }
 comments_sent() { jq -s '[.[] | select(.method == "POST" and (.path | test("/comment$")))] | length' "$LOG"; }
 last_comment() { jq -sr '[.[] | select(.method == "POST" and (.path | test("/comment$")))] | last | .body | fromjson | .body' "$LOG"; }
 
-# The repo and every config row come from one desk-env.mjs run. A `node` ahead on PATH logs
-# each run; a desk-env.mjs that refuses --where sends desk-jira down the separate where/get/list/perm
+# The repo and every config row come from one desk-env-cli.mjs run. A `node` ahead on PATH logs
+# each run; a desk-env-cli.mjs that refuses --where sends desk-jira down the separate where/get/list/perm
 # reads, so the two paths can be compared value for value.
 mkdir -p "$T/countbin" "$T/oldenv"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/node.calls"\nexec "%s" "$@"\n' "$T" "$(command -v node)" > "$T/countbin/node"
 chmod +x "$T/countbin/node"
-cat > "$T/oldenv/desk-env.mjs" <<EOF
+cat > "$T/oldenv/desk-env-cli.mjs" <<EOF
 import { spawnSync } from 'node:child_process';
 const a = process.argv.slice(2);
 if (a.includes('--where')) process.exit(2);
-process.exit(spawnSync(process.execPath, ['$DESK_ENV_MJS', ...a], { stdio: 'inherit' }).status ?? 1);
+process.exit(spawnSync(process.execPath, ['$ENV_CLI', ...a], { stdio: 'inherit' }).status ?? 1);
 EOF
-envruns() { : > "$T/node.calls"; ( cd "$1" && shift && PATH="$T/countbin:$PATH" "$J" "$@" ) >/dev/null 2>&1; grep -c 'desk-env\.mjs' "$T/node.calls"; }
+envruns() { : > "$T/node.calls"; ( cd "$1" && shift && PATH="$T/countbin:$PATH" "$J" "$@" ) >/dev/null 2>&1; grep -c 'desk-env-cli\.mjs' "$T/node.calls"; }
 check "DS-933 AC1 where starts one desk-env process" '[ "$(envruns "$C" where)" -eq 1 ]'
 check "DS-933 AC1 a create its field rules refuse starts one desk-env process" '[ "$(envruns "$C" create Story s body.md --no-lint)" -eq 1 ]'
 check "DS-933 AC1 where outside any repo starts one desk-env process" '[ "$(envruns "$T/state" where)" -eq 1 ]'
@@ -290,11 +291,20 @@ printf good-token > "$DESK_CONFIG_ROOT/repos/$SLUG_P/atlassian-token"; chmod 600
 printf 'a body' > "$P/body.md"
 mkdir -p "$T/repos/unset"; git init -q "$T/repos/unset"; git -C "$T/repos/unset" remote add origin https://github.com/acme/unset
 both() { local d="$1" one two; shift
-  one=$(cd "$d" && "$J" "$@" 2>&1; echo "rc=$?"); two=$(cd "$d" && DESK_ENV_MJS="$T/oldenv/desk-env.mjs" "$J" "$@" 2>&1; echo "rc=$?")
+  one=$(cd "$d" && "$J" "$@" 2>&1; echo "rc=$?"); two=$(cd "$d" && DESK_ENV_CLI="$T/oldenv/desk-env-cli.mjs" "$J" "$@" 2>&1; echo "rc=$?")
   [ "$one" = "$two" ] || { printf '  one call:\n%s\n  separate reads:\n%s\n' "$one" "$two"; return 1; }; }
 for d in "$A" "$C" "$P" "$T/repos/n" "$T/repos/unset" "$T/state"; do
   check "DS-933 AC2 where in ${d##*/} reads as the separate reads do" 'both "$d" where && both "$d" where --dir'
 done
+# A rollback can make current a release from before desk-env-cli.mjs, without rewriting the
+# desk-jira copied to ~/.local/bin; it then reads through desk-env.mjs, the command line there.
+mkdir -p "$T/oldrel"; ln -s "$SRC/desk/bin/desk-env.mjs" "$T/oldrel/desk-env.mjs"
+oldrel() { local d="$1" one two; shift
+  one=$(cd "$d" && "$J" "$@" 2>&1; echo "rc=$?"); two=$(cd "$d" && DESK_ENV_MJS="$T/oldrel/desk-env.mjs" "$J" "$@" 2>&1; echo "rc=$?")
+  [ "$one" = "$two" ] || { printf '  this release:\n%s\n  only desk-env.mjs:\n%s\n' "$one" "$two"; return 1; }; }
+check "DS-1305: with only desk-env.mjs in the release, where reads the repo's config as before" 'oldrel "$P" where && oldrel "$C" where'
+n0=$(creates)
+check "DS-1305:  … and a create its field rules refuse is refused the same way" 'oldrel "$P" create bug s body.md customfield_10207=P0 --no-lint && [ "$(creates)" -eq "$n0" ]'
 for ty in Story BUG task Epic ÉVOLUTION; do
   n0=$(creates)
   check "DS-933 AC2 create $ty in a repo of mixed rules is refused as the separate reads refuse it" 'both "$P" create "$ty" s body.md customfield_10207=P0 --no-lint && [ "$(creates)" -eq "$n0" ]'

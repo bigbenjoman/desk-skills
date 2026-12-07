@@ -129,7 +129,7 @@ const head = (l) => l?.slice(5, 79) ?? null;
 const footer = (f, start) => { const i = f.findIndex((l) => l.startsWith(start)); return i < 0 ? null : f[i].length >= 100 ? `${f[i]} ${f[i + 1]}` : f[i]; };
 const checked = (f) => !f.includes('Saving…');
 const subsText = () => readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
-const deskEnv = (...args) => spawnSync(process.execPath, [join(BIN, 'desk-env.mjs'), 'logins', ...args], { encoding: 'utf8', env: process.env });
+const deskEnv = (...args) => spawnSync(process.execPath, [join(BIN, 'desk-env-cli.mjs'), 'logins', ...args], { encoding: 'utf8', env: process.env });
 
 repo();
 

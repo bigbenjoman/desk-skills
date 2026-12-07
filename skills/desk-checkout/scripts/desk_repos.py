@@ -55,7 +55,7 @@ def desk_script(name):
 def desk_env_cmd():
     """argv prefix that runs desk-env, or None."""
     exe = shutil.which("desk-env")
-    return desk_script("desk-env.mjs") or ([exe] if exe else None)
+    return desk_script("desk-env-cli.mjs") or ([exe] if exe else None)
 
 
 def run_for(repo, script, *args, timeout=60):
