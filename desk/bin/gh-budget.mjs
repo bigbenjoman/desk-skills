@@ -31,7 +31,9 @@
 // until the bucket resets, and a background process's until the reset plus its share of HOLD_JITTER_MS,
 // so they do not all go the moment it resets. Writes, and a read made to confirm a write, are never
 // held (gh-calls.mjs), nor is anything with no figure. With the machine profile's `github-reserve` row
-// on, the mirror keeps RESERVE_SHARE of each bucket in reserve (belowReserve; mirror.mjs).
+// on, the mirror keeps RESERVE_SHARE of each bucket in reserve (belowReserve; mirror.mjs). With its
+// `github-budget-hold` row on, a pass starts no worker while a bucket is below that reserve (or empty,
+// with the reserve off) and resets over 10 minutes from now (spawnHold; health.mjs budgetHold).
 //
 //   node gh-budget.mjs report [--no-refresh]    each identity's core and GraphQL figure, with its age
 //                                               and, where a bucket has more than one, every reading
@@ -67,6 +69,15 @@ export const HOLD_JITTER_MS = 120 * 1000;
 // sessions (the mirror reads less below it: mirror.mjs), and the share of the limit kept when it is on.
 export const RESERVE_BEHAVIOUR = 'github-reserve';
 export const RESERVE_SHARE = 0.15;
+// The share this machine keeps in reserve: RESERVE_SHARE while the github-reserve row is on, else 0.
+// `rowOf` reads a machine profile row (desk-env.mjs machineBehaviour), passed in as this file loads no
+// config; a profile that does not read throws, and each caller reads that as no reserve.
+export const reserveShare = (rowOf) => (rowOf(RESERVE_BEHAVIOUR)?.value === 'on' ? RESERVE_SHARE : 0);
+// The machine profile's row that holds new worker spawns while a bucket is low (spawnHold; health.mjs
+// budgetHold), and how near a low bucket's reset must be for it to hold none: a worker started then
+// meets a refilled bucket by the time it first reads.
+export const SPAWN_HOLD_BEHAVIOUR = 'github-budget-hold';
+export const SPAWN_HOLD_NEAR_MS = 10 * 60 * 1000;
 const LOG_MAX_BYTES = 1024 * 1024;
 const REFRESH_TIMEOUT_MS = 5 * 1000;
 export const SHOWN = ['core', 'graphql'];
@@ -227,12 +238,30 @@ export function belowReserve(f, share = RESERVE_SHARE) {
   return f.remaining < kept ? { remaining: f.remaining, limit: f.limit, reset: f.reset, kept } : null;
 }
 
+// Whether the budget holds new worker spawns: `figs` each bucket's figure ({ core, graphql }, a null
+// one not read), low while below the reserve (`share`, the machine's reserve share: belowReserve) or,
+// with no reserve, empty, and its reset more than SPAWN_HOLD_NEAR_MS away. Of several low buckets, the
+// one resetting last holds. -> { resource, remaining, limit, kept, reset (s) }, or null: nothing low,
+// or no figure read, holds nothing.
+export function spawnHold(figs, { share = 0, now = Date.now() } = {}) {
+  const low = Object.entries(figs ?? {}).flatMap(([resource, f]) => {
+    if (!f || !(f.reset * 1000 - now > SPAWN_HOLD_NEAR_MS)) return [];
+    const below = share > 0 ? belowReserve(f, share) : f.remaining === 0 ? { remaining: 0, limit: f.limit, reset: f.reset, kept: 0 } : null;
+    return below ? [{ resource, ...below }] : [];
+  });
+  return low.length ? low.reduce((a, b) => (b.reset > a.reset ? b : a)) : null;
+}
+
 // A background process's share of HOLD_JITTER_MS for a reset, the same for every read one process
 // makes (`seed`, its pid) and spread over 0 to HOLD_JITTER_MS across processes. -> ms
 export function jitterMs(seed, reset) {
   const h = createHash('sha256').update(`${seed}:${reset}`).digest();
   return Math.floor((h.readUInt32BE(0) / 0xffffffff) * HOLD_JITTER_MS);
 }
+
+// The delay a ticket parked on GitHub's limit adds to the reset it waits for (clears-when.mjs
+// transientTimer's ghJitter): its jitterMs share, where the spawn hold is `on`, else none (null).
+export const parkJitter = (key, on) => (on ? (atMs) => jitterMs(key, Math.round(atMs / 1000)) : null);
 
 // Whether a read from `resource` by a process in `role` is held for an empty bucket, from `budget`
 // (budget.json as read) under `identity`. A worker's read is held while the bucket's figure reads 0 left,
