@@ -2479,6 +2479,10 @@ xh "\"usage_hold\":{\"type\":\"seven_day\",\"resets_at\":$(( $(date +%s) + 86400
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1411 AC5 another batch's handoff held there by a usage limit fills no place: the ticket on its file starts" \
   'spawned XG-1 && ! echo "$out" | grep -qF "XO-1 in batch XB-1"'
+xh "\"usage_hold\":{\"type\":\"seven_day\",\"login_dir\":\"$T/other-login\",\"resets_at\":$(( $(date +%s) + 86400 ))},"; fbq xbj '1'; fbt XJ-1 triaged src/big.ts
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC5 a usage hold left there on another login holds nothing: the handoff still fills its place" \
+  '! spawned XJ-1 && echo "$out" | grep "^held back by a collision:" | grep -qF "XO-1 in batch XB-1"'
 xh '' ',"held_by":"XO-9"'; fbq xbh '1'; fbt XH-1 triaged src/big.ts
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1411 AC5 another batch's handoff behind an unmerged blocker fills no place either" 'spawned XH-1'

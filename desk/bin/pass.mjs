@@ -171,7 +171,7 @@ import {
   writeBeat,
 } from './borrow.mjs';
 import { ANSWER_HEAD } from './briefing.mjs';
-import { callLogin } from './call-login.mjs';
+import { callLogin, holdOn } from './call-login.mjs';
 import {
   admitRun,
   priorityOf,
@@ -836,7 +836,6 @@ import {
   placedFront,
   priorityPool,
   pushedCloud,
-  queueUsageHeld,
   readyToStart,
   rebootReady as rebootReadyOf,
   registryView,
@@ -4832,7 +4831,9 @@ const countElsewhere = (queues) => {
     if (o.slug !== budgetSlug) continue;
     if (o.error) { budgetUnread.push(o.error); continue; }
     const triageDir = join(E.batchPaths(budgetSlug, o.batch).state, 'triage');
-    const usageHeld = queueUsageHeld(o.q);
+    // Held as that batch's own passes record it: a usage_hold on this repo's login (holdOn), or its last
+    // pass held on usage or pacing.
+    const usageHeld = !!holdOn([o.q], REPO_LOGIN, OWN_LOGIN, Date.now()) || o.q?.pass?.hold?.cause === 'usage';
     for (const t of Object.values(o.q.tickets ?? {})) {
       const handoff = t?.state === 'triaged' && toHandoff(t);
       if ((t?.state !== 'running' && !handoff) || !t.key || reviewOnlyTry(t)) continue;
