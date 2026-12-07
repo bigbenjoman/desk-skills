@@ -1055,6 +1055,22 @@ test('read-cache: an entry set with its own ttl outlives the cache\'s, and one w
     assert.equal(read.work({ url: 'https://github.com/acme/widgets/actions/runs/9/job/1' }, { files }), 'ran');
     assert.equal(calls.filter((c) => c.includes('/actions/jobs/')).length, 4);
   });
+  test('DS-1399 AC1 a job log GitHub failed is kept failed in the cache and not asked for again; a rate-limit refusal is', () => {
+    const calls = [];
+    const stub = (args) => {
+      calls.push(args[1]);
+      if (args[1].includes('/jobs/1/')) return { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' };
+      return { status: 1, stdout: '', stderr: 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' };
+    };
+    const cache = openCache(null);
+    for (let i = 0; i < 3; i++) {
+      const read = ghRead('acme/widgets', { cache, run: stub, viaGit: false });
+      assert.equal(read.files('https://github.com/acme/widgets/actions/runs/9/job/1'), null);
+      assert.equal(read.files('https://github.com/acme/widgets/actions/runs/9/job/2'), null);
+    }
+    assert.deepEqual([calls.filter((c) => c.includes('/jobs/1/')).length, calls.filter((c) => c.includes('/jobs/2/')).length], [1, 3]);
+    assert.equal(cache.get('failed:job-log:1'), true);
+  });
   test('#1532 AC1/AC3 the driver\'s check keeps main red on a pass whose job log ran nothing, and a green read records the tip it read', () => {
     const dir = scratch('base-red-work-'), bin = join(dir, 'bin'), state = join(dir, 'state'), runsFile = join(dir, 'runs.json'), tipFile = join(dir, 'tip');
     mkdirSync(bin); mkdirSync(state);

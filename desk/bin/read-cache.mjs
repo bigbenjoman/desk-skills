@@ -15,6 +15,23 @@ import { readFileSync } from 'node:fs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 
 export const CACHE_MS = 30 * 60 * 1000;
+// How long a read GitHub failed is remembered: a job's or run's log it would not give once (expired,
+// never written) it will not give on the next pass either.
+export const FAILED_MS = 24 * 60 * 60 * 1000;
+// Whether a failed gh call says nothing about the thing read, so it is tried again rather than
+// remembered: a read the machine's budget held (exit 75, never sent), a rate-limit refusal, a server
+// error or a connection that did not answer.
+export const unreadFailure = (code, text) => code === 75
+  || /\brate limit\b|RATE_LIMITED|\bHTTP 5\d\d\b|timed? ?out|ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN|connection (?:reset|refused)|could not resolve/i.test(String(text ?? ''));
+// read() -> the value, null where GitHub failed it, or undefined where it went unread (unreadFailure).
+// A failure is kept in `cache` under `failed:<key>` for FAILED_MS, and answered null from there with no
+// read. -> the value, or null.
+export function unlessFailed(cache, key, read) {
+  if (cache?.get(`failed:${key}`)) return null;
+  const v = read();
+  if (v === null && cache) cache.set(`failed:${key}`, true, { ttl: FAILED_MS });
+  return v ?? null;
+}
 
 export function openCache(path, { now = Date.now(), ttl = CACHE_MS } = {}) {
   let entries = {};

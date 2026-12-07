@@ -1001,7 +1001,7 @@ import {
   layOrder,
   queueWriter,
 } from './queue-writer.mjs';
-import { openCache } from './read-cache.mjs';
+import { openCache, unlessFailed, unreadFailure } from './read-cache.mjs';
 import {
   pruneReadRepos,
   refreshReadRepos,
@@ -2935,7 +2935,11 @@ const cached = memo(clearsCache);
 // failure-class lever on or off (fix-tries.mjs againstBase), through base-reads.mjs, as the merge driver
 // reads it (stale-base.mjs): each read once per pass, cached with the pass's other reads. A conflict
 // try reads where its head stands through it too.
-const BASE_READS = makeBaseReads({ gh: (args) => shOut('gh', args), repo: GH_REPO, branch: DEFAULT_BRANCH, cached });
+// What does not change between passes (a commit's completed check runs, a log GitHub failed, a check the
+// base never runs) is kept on disk in the repo's state folder, which every batch's pass shares.
+const BASE_DISK = openCache(join(E.repoStateOf(STATE), 'base-reads.json'));
+if (!DRY) process.on('exit', () => BASE_DISK.save());
+const BASE_READS = makeBaseReads({ gh: (args) => shOut('gh', args), repo: GH_REPO, branch: DEFAULT_BRANCH, cached, disk: BASE_DISK });
 const { baseAtOf } = BASE_READS;
 // A branch fetched from origin into the main checkout, once per pass; throws where the fetch fails.
 const fetchBranch = (branch) => cached(`fetch:${branch}`, () => readOrThrow(`git fetch ${branch}`, 'git', ['-C', MAIN, 'fetch', '-q', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]));
@@ -7603,8 +7607,12 @@ function withErrors(s, was) {
     const kept = Array.isArray(old?.log_paths) && Array.isArray(old?.log_fail_paths);
     if (kept && (!needErrors || old.log_errors)) return { log_paths: old.log_paths, log_fail_paths: old.log_fail_paths, ...(needErrors ? { log_errors: old.log_errors } : {}) };
     if (!c.runId) return {};
-    const r = shOut('gh', ['run', 'view', String(c.runId), '--repo', GH_REPO, '--job', String(c.jobId), '--log-failed'], { maxBuffer: 64 * 1024 * 1024 });
-    return r.ok ? { log_paths: pathsIn(r.out), log_fail_paths: pathsIn(r.out, { failing: true }), ...(needErrors ? { log_errors: errorLinesIn(r.out) } : {}) } : {};
+    // A job's log GitHub failed is not asked for again (BASE_DISK).
+    const log = unlessFailed(BASE_DISK, `job-log:${c.jobId}`, () => {
+      const r = shOut('gh', ['run', 'view', String(c.runId), '--repo', GH_REPO, '--job', String(c.jobId), '--log-failed'], { maxBuffer: 64 * 1024 * 1024 });
+      return r.ok ? r.out : unreadFailure(r.code, r.out) ? undefined : null;
+    });
+    return log != null ? { log_paths: pathsIn(log), log_fail_paths: pathsIn(log, { failing: true }), ...(needErrors ? { log_errors: errorLinesIn(log) } : {}) } : {};
   };
   const checks = s.checks.map((c) => {
     if (!c.jobId || !FAILED.has(c.conclusion)) return c;
@@ -8324,10 +8332,10 @@ function startEvidence(t, n, head, c, rec) {
 // draft is read, so one failure is one fix. Each run's failed log is read into the snapshot (once a
 // pass, cached); a run that succeeded has no failed log, so its key is the workflow alone.
 function settleEvidenceFailures(items) {
-  const runLog = (id) => cached(`log:${id}`, () => {
+  const runLog = (id) => cached(`log:${id}`, () => unlessFailed(BASE_DISK, `run-log:${id}`, () => {
     const r = shOut('gh', ['run', 'view', String(id), '--repo', GH_REPO, '--log-failed'], { maxBuffer: 64 << 20 });
-    return r.ok ? r.out : null;
-  });
+    return r.ok ? r.out : unreadFailure(r.code, r.out) ? undefined : null;
+  }));
   const tOf = new Map(items.map((it) => [it.t.key, it.t]));
   runSteps({
     name: 'evidence failures',

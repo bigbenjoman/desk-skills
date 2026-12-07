@@ -2,6 +2,10 @@
 // layer: L1
 import { CLASSES, WAITING_CLASSES, PARK_RULES, parkClass, FIX_RULES, fixClass, runsState, baseSplit, keptHold, releasedHold, failingTestNames } from '../desk/bin/failure-class.mjs';
 import { makeBaseReads } from '../desk/bin/base-reads.mjs';
+import { openCache } from '../desk/bin/read-cache.mjs';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fixCall, fixBrief, draftChecksFix, parseOperatorChecks, staleCall } from '../desk/bin/fix-tries.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -510,6 +514,54 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   const unread = make((u) => /check-runs\?filter=latest/.test(u));
   const old = `${unread.br.latestOnBase('tests')} ${unread.br.latestOnBase('shard 1/2')} ${unread.br.repairedOnBase('shard 1/2')}`;
   t('with the commit read failing, each job is read by its name as before', `${old} ${unread.calls.filter((c) => c.includes('check_name=tests&')).length}`, `null pass ${C2} 3`);
+}
+
+// With `disk`, what does not change is kept from one reader (a pass) to the next: a commit's completed
+// check runs, the ETag of one still running, a log GitHub failed, and a check the base never ran.
+{
+  const R = 'acme/widgets', TIP = 'd'.repeat(40), C2 = 'e'.repeat(40);
+  const file = join(mkdtempSync(join(tmpdir(), 'base-disk-')), 'base-reads.json');
+  const http = (status, body = '', etag = null) => `HTTP/2.0 ${status} ${status === 304 ? 'Not Modified' : 'OK'}\r\n${etag ? `Etag: ${etag}\r\n` : ''}\r\n${body}`;
+  const page = (rows) => JSON.stringify({ total_count: rows.length, check_runs: rows.map(([name, status, conclusion]) => ({ name, status, conclusion, details_url: null })) });
+  const runsAt = (sha) => `repos/${R}/commits/${sha}/check-runs?filter=latest&per_page=100`;
+  const answers = {
+    [`repos/${R}/compare/main...${HEAD}`]: { ok: true, out: `${TIP}\t${MB}` },
+    [`repos/${R}/compare/${MB}...main?per_page=100`]: { ok: true, out: `${TIP}\t${C2}\n${C2}\t${MB}` },
+    [runsAt(TIP)]: { ok: true, out: http(200, page([['plan', 'completed', 'success']]), '"t1"') },
+    [runsAt(C2)]: { ok: true, out: http(200, page([['plan', 'in_progress', null]]), '"c1"') },
+    [runsAt(MB)]: { ok: true, out: http(200, page([['plan', 'completed', 'success']]), '"m1"') },
+    [`repos/${R}/actions/runs/9/jobs?per_page=100`]: { ok: true, out: '1' },
+    [`repos/${R}/actions/runs/8/jobs?per_page=100`]: { ok: true, out: '2' },
+    [`repos/${R}/actions/jobs/1/logs`]: { ok: false, out: 'gh: Not Found (HTTP 404)' },
+    [`repos/${R}/actions/jobs/2/logs`]: { ok: false, code: 75, out: 'desk gh wrapper: this worker read was not sent' },
+  };
+  const pass = () => {
+    const calls = [], disk = openCache(file);
+    const gh = (args) => {
+      calls.push(args);
+      if (args.includes('If-None-Match: "c1"')) return { ok: false, out: http(304) };
+      return answers[args[1]] ?? { ok: false, out: '' };
+    };
+    const reads = makeBaseReads({ gh, repo: R, branch: 'main', disk });
+    return { reads, br: reads.forHead(HEAD), calls, disk, n: (path) => calls.filter((a) => a[1] === path).length };
+  };
+  const one = pass();
+  const first = `${one.br.latestOnBase('plan')} ${one.br.latestOnBase('lint')} ${JSON.stringify(one.reads.checkRunsAt(C2, 'plan'))} ${one.br.failingTests({ runId: '9', name: 'x' })} ${one.br.failingTests({ runId: '8', name: 'x' })}`;
+  t('DS-1399 the first pass reads as before', first, 'pass null [{"status":"in_progress","conclusion":null,"details_url":null}] null null');
+  t('DS-1399 AC4 a check no base commit ran is recorded on the repo\'s disk with the commits walked', JSON.stringify(one.disk.get('never-on-base:lint')), `{"walked":3,"tip":"${TIP}"}`);
+  one.disk.save();
+  const two = pass();
+  t('DS-1399 AC4 the next walk for that check is skipped: no commit\'s check runs read', `${two.br.latestOnBase('lint')} ${two.calls.filter((a) => a[1].includes('/check-runs')).length}`, 'null 0');
+  t('DS-1399 AC2 a commit whose runs were all completed comes from disk with no request', `${two.br.latestOnBase('plan')} ${two.n(runsAt(TIP))}`, 'pass 0');
+  const c2 = JSON.stringify(two.reads.checkRunsAt(C2, 'plan'));
+  const sent = two.calls.find((a) => a[1] === runsAt(C2));
+  t('DS-1399 AC3 a commit with a run in progress is read again, conditionally with its stored ETag', `${sent?.includes('-i')} ${sent?.includes('If-None-Match: "c1"')}`, 'true true');
+  t('DS-1399 AC3 its 304 is answered with the runs kept', c2, '[{"status":"in_progress","conclusion":null,"details_url":null}]');
+  two.br.failingTests({ runId: '9', name: 'x' }); two.br.failingTests({ runId: '8', name: 'x' });
+  t('DS-1399 AC1 a job log GitHub failed is not asked for again within the day', two.n(`repos/${R}/actions/jobs/1/logs`), 0);
+  t('DS-1399 AC1 one the budget held (never sent) is asked for again', two.n(`repos/${R}/actions/jobs/2/logs`), 1);
+  const later = openCache(file, { now: Date.now() + 25 * 60 * 60 * 1000 });
+  t('DS-1399 AC1 a failure is remembered for a day only', later.get('failed:job-log:1'), undefined);
 }
 
 if (fails) { console.log(`${fails} check(s) failed`); process.exit(1); }

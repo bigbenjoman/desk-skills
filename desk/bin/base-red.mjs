@@ -35,7 +35,7 @@ import * as E from './desk-env.mjs';
 import { runsState, FAILED } from './failure-class.mjs';
 import { readLog } from './merge-log.mjs';
 import { originIs, lsRemoteTip } from './remote-git.mjs';
-import { openCache } from './read-cache.mjs';
+import { openCache, unlessFailed, unreadFailure } from './read-cache.mjs';
 import { stepFailed, runnerFault, OFFLINE_FILE } from './gate.mjs';
 import { runIdFrom } from './evidence.mjs';
 import { parseHttp } from './gh-calls.mjs';
@@ -560,11 +560,15 @@ export function ghRead(repo, { cache = null, run = ghRun, viaGit = originIs(repo
     (c) => (SHA.test(c?.sha ?? '') ? { sha: c.sha, parent: c.parents?.[0]?.sha ?? null } : null),
     cache, run, COMMIT_JQ);
   // A GitHub Actions job's log, by the job id in its check run's URL (`…/actions/runs/<run>/job/<job>`); null unread.
+  // One GitHub failed is kept failed in `cache` (unlessFailed), so it is not asked for again.
   const jobLog = (url) => {
     const id = jobIdFrom(url);
     if (!id) return null;
-    const r = run(['api', `repos/${repo}/actions/jobs/${id}/logs`]);
-    return r?.error || r?.status !== 0 ? null : String(r.stdout ?? '');
+    return unlessFailed(cache, `job-log:${id}`, () => {
+      const r = run(['api', `repos/${repo}/actions/jobs/${id}/logs`]);
+      if (r?.error) return undefined;
+      return r?.status !== 0 ? (unreadFailure(r?.status, r?.stderr) ? undefined : null) : String(r.stdout ?? '');
+    });
   };
   // The push workflow runs on `sha` (to `branch`, where given) as [{ id, status, conclusion }]; null unread, as is more than a page.
   const pushRuns = (sha) => condGet(`repos/${repo}/actions/runs?head_sha=${sha}${branch ? `&branch=${encodeURIComponent(branch)}` : ''}&event=push&per_page=100`,

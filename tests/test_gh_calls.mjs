@@ -37,6 +37,11 @@ if [ -n "$STUB_REFUSE" ]; then
 fi
 if [ -n "$STUB_ENTRY" ]; then if [ -e "$STUB_ENTRY" ]; then echo "entry: kept"; else echo "entry: gone"; fi; fi
 if [ "$1" = api ] && [ "$3" = -i ]; then printf 'HTTP/2.0 304 Not Modified\\r\\nEtag: "x"\\r\\n\\r\\n'; exit 1; fi
+# STUB_PAGES: with GH_DEBUG set, the request lines gh prints for that many API requests and one log download.
+if [ -n "$STUB_PAGES" ] && [ -n "$GH_DEBUG" ]; then
+  i=0; while [ $i -lt "$STUB_PAGES" ]; do printf '* Request at 2026-12-07 10:00:00\\n* Request to https://api.github.com/repos/acme/widgets/x?page=%s\\n* Request took 10ms\\n' $i >&2; i=$((i+1)); done
+  echo "* Request to https://pipelines.actions.githubusercontent.com/log" >&2
+fi
 echo "stub: $*"; echo "stub err" >&2; exit \${STUB_EXIT:-0}
 `);
 chmodSync(join(STUB, 'gh'), 0o755);
@@ -165,6 +170,21 @@ L = lines();
 t('DS-1383 AC3 a run-list read is logged with its query string', L.at(-2).cmd, 'api repos/acme/widgets/actions/runs?status=queued&per_page=100');
 t('DS-1383 AC4 a token in the query is redacted in the logged line', [L.at(-1).cmd, readdirSync(LOG).some((f) => readFileSync(join(LOG, f), 'utf8').includes('abc123'))],
   ['api repos/acme/widgets/actions/runs?status=queued&access_token=<redacted>', false]);
+
+// DS-1399 AC8: a call that can make several requests is logged with each API request counted, gh's
+// request lines kept off the caller's stderr.
+r = run(['api', 'repos/acme/widgets/actions/runs/1/jobs', '--paginate'], { STUB_PAGES: '3' });
+t('DS-1399 AC8 a --paginate call logs each request it made', [lines().at(-1).requests, lines().at(-1).counted], [3, true]);
+t('DS-1399 AC8 gh\'s request lines are kept off the caller\'s stderr', [r.status, r.stdout, r.stderr], [0, 'stub: api repos/acme/widgets/actions/runs/1/jobs --paginate\n', 'stub err\n']);
+run(['run', 'view', '5', '--repo', 'acme/widgets', '--log-failed'], { STUB_PAGES: '2' });
+t('DS-1399 AC8 a gh run view counts its API requests, not the log download', lines().at(-1).requests, 2);
+run(['api', 'repos/acme/widgets/actions/runs/1/jobs'], { STUB_PAGES: '3' });
+t('DS-1399 AC8 a single-request call is not run with GH_DEBUG and keeps no count', 'requests' in lines().at(-1), false);
+r = run(['api', 'repos/acme/widgets/x', '--paginate'], { STUB_PAGES: '2', GH_DEBUG: '1' });
+t('DS-1399 AC8 a caller\'s own GH_DEBUG keeps the lines on its stderr, still counted', [r.stderr.includes('* Request to https://api.github.com/'), lines().at(-1).requests], [true, 2]);
+const at0 = new Date('2026-12-07T10:00:00Z');
+t('DS-1399 AC8 the report counts a call\'s requests', reportLines([{ at: at0.toISOString(), api: 'rest', counted: true, requests: 3 }, { at: at0.toISOString(), api: 'rest', counted: true }],
+  { from: at0, to: new Date(at0.getTime() + 3600000) }).find((l) => l.startsWith('REST:')), 'REST: 2 calls (4 requests)');
 
 // AC5: no real gh is a loud failure naming gh.
 r = run(['pr', 'list'], { PATH: `${SHIM_DIR}:${BASE_PATH}` });
