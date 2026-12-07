@@ -7,6 +7,9 @@ import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { CONTRACT_KEYS } from './needs-you-contract.mjs';
 
 const asksPath = (stateDir) => join(stateDir, 'asks.json');
+// An `until` entry naming a PR of the repo, `#<n>`, rather than a ticket: the reconcile step
+// (pass/reconcile.mjs) closes the ask once every PR and ticket it names has merged.
+export const PR_UNTIL = /^#\d+$/;
 
 // The file's asks, [] when there is none. An unreadable file reads as none here; changing it refuses.
 export function readAsks(stateDir) {
@@ -31,7 +34,8 @@ function update(stateDir, change) {
 
 // Adds `text`, or finds it already there: { id, added, until }. Ids never repeat, so a put-off one stays its own.
 // `until`: the tickets the ask waits on, when it is a wait on them (needs-you.mjs ask --until), which
-// pruneAsks drops once every one is finished; an ask with none stays until the person says done. Asked
+// pruneAsks drops once every one is finished; an ask with none stays until the person says done. An
+// entry `#<n>` (PR_UNTIL) is a PR it waits on instead, which only the reconcile step reads. Asked
 // again with an `until`, that list replaces the one kept; asked again with none, the kept one stands.
 // `until` in the result is what is kept, so a caller says what a pass will act on. `settles: 'admit'`
 // marks an ask its tickets' admission settles too (intake.mjs admit's ask to start a session), which

@@ -86,7 +86,7 @@
 //                                                     with none. What a session ending lists (desk-handoff.py)
 //   needs-you.mjs ask <repo> "<what to do>" --blocked "<what waits on it>" --why "<why only you can do it>"
 //                     --recommendation "<what you recommend>" --if-silent "<what desk does meanwhile>" [--reversible]
-//                     [--until <TICKET>[,<TICKET>...]]
+//                     [--until <TICKET|#PR>[,<TICKET|#PR>...]]
 //                     [--options <a>|<b>[|...] [--recommend <a>] [--apply-by <HH:MM|ISO>] [--never-default "<why>"]]
 //                                                     an action a session hands the person, as an item
 //                                                     `ask:<n>` of the repo's until they say done (asks.mjs),
@@ -96,8 +96,9 @@
 //                                                     naming each. --recommend stands for --recommendation
 //                                                     on a choice, and --reversible for --if-silent ("build
 //                                                     now without it, and wire it in when you answer");
-//                                                     with --until, a wait on those tickets, which a pass
-//                                                     drops once they are all merged or done. With --options,
+//                                                     with --until, a wait on those tickets and PRs (#<n>, of
+//                                                     this repo), which a pass drops once they are all
+//                                                     merged (a ticket: or done). With --options,
 //                                                     a choice: each option (one word) is an action, the
 //                                                     recommended one first, and a pass applies it by itself
 //                                                     at --apply-by, else the next §3b check-in, unless it
@@ -174,6 +175,7 @@ import {
   ledgerOnIn,
 } from './ask-ledger.mjs';
 import {
+  PR_UNTIL,
   addAsk,
   answerAsk,
   answerOf,
@@ -2397,7 +2399,7 @@ function leaseTrialAnswer(verb, now, say) {
 
 // ---- what a session handed the person (asks.mjs): one item an ask, on the repo's standing batch ----
 const ASK = 'ask:';
-const ASK_USAGE = 'needs-you.mjs ask <repo> "<what to do>" --blocked "<what waits on it>" --why "<why only you can do it>" --recommendation "<what you recommend>" --if-silent "<what desk does meanwhile>" [--reversible] [--until <TICKET>[,<TICKET>...]] [--options <a>|<b> [--recommend <a>] [--apply-by <HH:MM|ISO>] [--never-default "<why>"]]';
+const ASK_USAGE = 'needs-you.mjs ask <repo> "<what to do>" --blocked "<what waits on it>" --why "<why only you can do it>" --recommendation "<what you recommend>" --if-silent "<what desk does meanwhile>" [--reversible] [--until <TICKET|#PR>[,<TICKET|#PR>...]] [--options <a>|<b> [--recommend <a>] [--apply-by <HH:MM|ISO>] [--never-default "<why>"]]';
 const askItems = (batches) => batches.filter((b) => b.batch == null && !b.error).flatMap((r) => (r.asks ?? []).map((a) => ({ r, dir: r.stateDir, t: { key: `${ASK}${a.id}` },
   // A desk bug desk-q audit found (pass.mjs) stays an ask, so done and not-now act on it, and carries
   // its kind and the invariant it broke.
@@ -3990,14 +3992,15 @@ export function queuedText({ word = null, now = Date.now(), repos = loadRepos(no
 }
 
 // Records an action a session hands the person on the repo `word` names: { ok, line }.
-// `until`: the tickets it waits on (--until), so a pass drops it once they are all merged or done.
+// `until`: the tickets and PRs (#<n>) it waits on (--until), so a pass drops it once they are all merged
+// (a ticket: or done).
 // `blocked`, `why`, `recommendation` and `ifSilent` are its contract (needs-you-contract.mjs), each one
 // required, the recommendation given by --recommend on a choice; `reversible` gives a missing if-silent
 // line as BUILD_WITHOUT.
 export function ask({ word, text, until = [], options = [], recommend = null, applyBy = null, neverDefault: never = null, blocked = null, why = null, recommendation = null, ifSilent = null, reversible = false, now = Date.now(), repos = loadRepos(now, word) }) {
   const what = String(text ?? '').replace(/\s+/g, ' ').trim();
   if (!what) return { ok: false, line: `say what the person is to do: ${ASK_USAGE}` };
-  if (until.some((k) => !SAFE_ID.test(k))) return { ok: false, line: `--until wants ticket keys, comma-separated, not "${until.join(',')}"` };
+  if (until.some((k) => !SAFE_ID.test(k) && !PR_UNTIL.test(k))) return { ok: false, line: `--until wants ticket keys or PRs (#<n>), comma-separated, not "${until.join(',')}"` };
   const checked = checkItem({ blocked, why_you: why, recommendation: recommendation ?? recommend, if_silent: ifSilent, reversible });
   if (!checked.ok) return { ok: false, line: `${checked.line}, so nothing was recorded: ${ASK_USAGE}` };
   const r = standingOf(repos, batchesNamed(repos, word).named);

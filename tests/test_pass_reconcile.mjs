@@ -17,7 +17,8 @@ const modes = (master, rows = {}) => ruleModes((id) => (id === 'auto-reconcile' 
 const snap = (tickets, more = {}) => ({ tickets, triage: {}, modes: modes('on'), ledger: null, passAt: at(), base: 'main',
   trackerKeys: new Set(Object.keys(tickets)), ticketPattern: 'AB-[0-9]+', stepPutOffs: [], ...more });
 
-const READS = { landed: { landed: false, onBase: false, open: [] }, 'merged-pr': { pr: null }, tracker: 'indeterminate', evidence: { head: 'aaaaaaaaaaaa', base: 'bbbbbbbbbbbb' }, settle: true, note: undefined, failed: undefined, ledger: undefined };
+const READS = { landed: { landed: false, onBase: false, open: [] }, 'merged-pr': { pr: null }, tracker: 'indeterminate', evidence: { head: 'aaaaaaaaaaaa', base: 'bbbbbbbbbbbb' }, settle: true, note: undefined, failed: undefined, ledger: undefined,
+  'pr-state': null, wait: undefined, lift: undefined };
 function run(s, answers = {}) {
   const handlers = Object.fromEntries(Object.keys(READS).map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : READS[type];
@@ -157,6 +158,87 @@ const HEAD = { head: 'aaaaaaaaaaaa', base: 'bbbbbbbbbbbb' };
   t('AC10 the digest lists it under Taken for you', page.includes('### Taken for you'), true);
   t('AC10 with the rule that fired', page.includes('`AB-1` rule `reconcile-landed-hold`'), true);
   t('AC10 and not as a session\'s decision', page.includes('### Decisions taken'), false);
+}
+
+// ---- DS-1109 a merge closes every wait keyed to it ----
+const lifts = (r) => j(r.actions.filter((a) => a.type === 'lift').map((a) => [a.key, a.putOff.question]));
+const putOff = (ticket, question, dir = '/state') => ({ ticket, question, cause: null, subject: null, dir });
+{
+  // AC1 an ask keyed to a PR
+  const ask = (until, id = 3) => ({ id, text: 'sign the release off', until, dir: '/state' });
+  const merged = (n) => ({ 'pr-state': (a) => ({ state: n.includes(a.pr) ? 'MERGED' : 'OPEN', mergedAt: null }) });
+  const s = snap({}, { asks: [ask(['#41'])], putOffs: [putOff('ask:3', 'ask:3 ask')] });
+  const r = run(s, merged([41]));
+  t('DS-1109 AC1 an ask keyed to a merged PR is closed', j(r.settles.map((a) => [a.key, a.verb, a.ask, a.rule])), j([['ask:3', 'drop-ask', 3, 'reconcile-keyed-waits']]));
+  t('DS-1109 AC1 its not-now goes with it', lifts(r), j([['ask:3', 'ask:3 ask']]));
+  t('DS-1109 AC1 not while the PR is open', verbs(run(s, merged([]))), '[]');
+  t('DS-1109 AC1 not while the PR cannot be read', verbs(run(s)), '[]');
+  t('DS-1109 AC1 every PR it names must have merged', verbs(run(snap({}, { asks: [ask(['#41', '#42'])] }), merged([41]))), '[]');
+  t('DS-1109 AC1 and every ticket it names finished', verbs(run(snap({}, { asks: [ask(['#41', 'AB-9'])], finished: new Set() }), merged([41]))), '[]');
+  t('DS-1109 AC1 a finished ticket beside a merged PR closes it', verbs(run(snap({}, { asks: [ask(['#41', 'AB-9'])], finished: new Set(['AB-9']) }), merged([41]))), j([['ask:3', 'drop-ask']]));
+  t('DS-1109 AC1 an ask on tickets alone is left to pruneAsks', verbs(run(snap({}, { asks: [ask(['AB-9'])], finished: new Set(['AB-9']) }), merged([41]))), '[]');
+  t('DS-1109 AC1 an ask with no until stays', verbs(run(snap({}, { asks: [{ id: 4, text: 'x' }] }), merged([41]))), '[]');
+  const sh = run({ ...s, modes: modes('on', { 'reconcile-keyed-waits': 'shadow' }) }, merged([41]));
+  t('DS-1109 AC1 shadow closes nothing and says it would', j([sh.settles.length, sh.settles[0]?.shadow, lifts(sh)]), j([1, true, '[]']));
+}
+{
+  // AC2 a park keyed to a ticket
+  const parked = (key, on, more = {}) => ({ key, state: 'parked', park: { question: `waiting on ${on}`, clears_when: { kind: 'ticket-done', ticket: on } }, ...more });
+  const s = snap(byKey(parked('AB-1', 'AB-9')), { putOffs: [putOff('AB-1', 'waiting on AB-9'), putOff('AB-2', 'other')] });
+  const r = run(s, { landed: { landed: true, onBase: true, open: [] } });
+  t('DS-1109 AC2 a park on a ticket whose PR merged into the base is requeued', j(r.settles.map((a) => [a.key, a.verb, a.rule])), j([['AB-1', 'requeue', 'reconcile-keyed-waits']]));
+  t('DS-1109 AC2 with the condition for its worker', r.settles[0].what, 'AB-9 merged into main');
+  t('DS-1109 AC2 and its not-now lifted, no other', lifts(r), j([['AB-1', 'waiting on AB-9']]));
+  t('DS-1109 AC2 not while that ticket has a PR open', verbs(run(s, { landed: { landed: true, onBase: true, open: [5] } })), '[]');
+  t('DS-1109 AC2 not before it is on the base', verbs(run(s)), '[]');
+  const here = snap(byKey(parked('AB-1', 'AB-2'), { key: 'AB-2', state: 'done', merged_at: at(-1) }));
+  t('DS-1109 AC2 one merged in this batch needs no read', j(run(here, { landed: () => { throw new Error('read'); } }).settles.map((a) => a.verb)), j(['requeue']));
+  const again = snap(byKey(parked('AB-1', 'AB-2'), { key: 'AB-2', state: 'running' }));
+  t('DS-1109 AC2 one in this batch sent back for work holds, whatever git says of an earlier PR', verbs(run(again, { landed: { landed: true, onBase: true, open: [] } })), '[]');
+  const lane = run(snap(byKey(parked('AB-1', 'AB-9', { lane: 'C' }))), { landed: { landed: true, onBase: true, open: [] } });
+  t('DS-1109 AC2 a lane left for a person is said once and left', j([verbs(lane), lane.notes.length]), j(['[]', 1]));
+  const asked = snap(byKey(parked('AB-1', 'AB-9', { park: { question: 'q', clears_when: { kind: 'ticket-done', ticket: 'AB-9' }, gate: { asked: true } } })));
+  t('DS-1109 AC2 a park the ask gate put to the person is left', verbs(run(asked, { landed: { landed: true, onBase: true, open: [] } })), '[]');
+  const refused = run(s, { landed: { landed: true, onBase: true, open: [] }, settle: false });
+  t('DS-1109 AC2 a refused requeue lifts nothing', lifts(refused), '[]');
+}
+{
+  // AC3 a hold keyed to a ticket, put off with not-now
+  const tickets = byKey(held('AB-1', 'AB-2'), { key: 'AB-2', state: 'done', merged_at: at(-1) });
+  const r = run(snap(tickets, { putOffs: [putOff('AB-1', `${HELD_PREFIX}: blocked by AB-2`)] }));
+  t('DS-1109 AC3 the hold is released', verbs(r), j([['AB-1', 'release']]));
+  t('DS-1109 AC3 and its not-now deadline goes with it', lifts(r), j([['AB-1', `${HELD_PREFIX}: blocked by AB-2`]]));
+  t('DS-1109 AC3 kept while the hold stands', lifts(run(snap(byKey(held('AB-1', 'AB-9')), { putOffs: [putOff('AB-1', 'q')] }))), '[]');
+  const off = run(snap(tickets, { putOffs: [putOff('AB-1', 'q')], modes: modes('on', { 'reconcile-keyed-waits': 'off' }) }));
+  t('DS-1109 AC3 its row off keeps the not-now', j([verbs(off), lifts(off)]), j([j([['AB-1', 'release']]), '[]']));
+}
+{
+  // AC4 Done in Jira, its PR still open
+  const s = snap(byKey({ key: 'AB-1', state: 'parked', park: { question: 'which colour?' }, result: { pr: 41 } }));
+  const r = run(s, { 'merged-pr': { pr: null, open: 41 }, tracker: 'done' });
+  const waits = r.actions.filter((a) => a.type === 'wait');
+  t('DS-1109 AC4 nothing closes', verbs(r), '[]');
+  t('DS-1109 AC4 one item names the open PR', j([waits.length, waits[0]?.cause, waits[0]?.line.includes('PR #41 is still open')]), j([1, 'step', true]));
+  t('DS-1109 AC4 none while Jira has it open', run(s, { 'merged-pr': { pr: null, open: 41 } }).actions.filter((a) => a.type === 'wait').length, 0);
+  const sh = run({ ...s, modes: modes('shadow') }, { 'merged-pr': { pr: null, open: 41 }, tracker: 'done' });
+  t('DS-1109 AC4 at shadow it is said once, not put to the person', j([sh.actions.filter((a) => a.type === 'wait').length, sh.notes.length]), j([0, 1]));
+}
+{
+  // AC5 recording a ticket done while its PR is open is refused, naming the PR
+  const { noteCloseout, openPrOf } = await import('../desk/bin/closeout.mjs');
+  const { writeFileSync, existsSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const dir = scratch('co-');
+  const queue = join(dir, 'queue.json');
+  const status = (state) => ({ pr: 41, state });
+  writeFileSync(queue, j({ tickets: { 'AB-1': { key: 'AB-1', state: 'parked', result: { pr: 41 }, pr_status: status('OPEN') }, 'AB-2': { key: 'AB-2', state: 'parked', result: { pr: 42 }, pr_status: { pr: 42, state: 'MERGED' } } } }));
+  const r = noteCloseout({ queue, state: dir, ticket: 'AB-1', how: 'done' });
+  t('DS-1109 AC5 a close-out with its PR open is refused, naming the PR', j([r?.pr, /PR #41 is still open/.test(r?.refused ?? '')]), j([41, true]));
+  t('DS-1109 AC5 and writes no note', existsSync(join(dir, 'closed-out', 'AB-1.json')), false);
+  t('DS-1109 AC5 the PR it says merged is not held open by a stale read', noteCloseout({ queue, state: dir, ticket: 'AB-1', pr: 41 })?.refused, undefined);
+  t('DS-1109 AC5 another PR it says merged is still refused', noteCloseout({ queue, state: dir, ticket: 'AB-1', pr: 40 })?.pr, 41);
+  t('DS-1109 AC5 a merged PR is no bar', noteCloseout({ queue, state: dir, ticket: 'AB-2', how: 'done' })?.refused, undefined);
+  t('DS-1109 AC5 nor a PR never read', openPrOf({ result: { pr: 41 } }), null);
 }
 
 const quiet = withNoIo(() => run(snap(byKey(held('AB-1', 'AB-2'), { key: 'AB-2', state: 'done', merged_at: at(-1) }))).settles.length);

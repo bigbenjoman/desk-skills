@@ -223,6 +223,8 @@ import {
 } from './clears-when.mjs';
 import {
   noteCloseout,
+  openPrOf,
+  openPrRefusal,
   readCloseouts,
 } from './closeout.mjs';
 import {
@@ -755,6 +757,7 @@ import {
   promotionOpens,
 } from './pass/promotion-pr.mjs';
 import {
+  KEYED_WAITS,
   anyRule,
   decideReconcile,
   ruleModes,
@@ -2759,6 +2762,9 @@ function recordCloseouts(only = null) {
     const stale = t?.added_at && Date.parse(t.added_at) > Date.parse(c.at);
     const how = `closed out ${only?.by ?? 'from an interactive session'} (${c.how === 'done' ? 'moved to Done' : 'merged'}${c.pr ? `, PR #${c.pr}` : ''})`;
     if (t?.state === 'running' && !stale) { report.advanced.push(`${t.key}: ${how} while its worker runs; recorded once the worker ends`); continue; }
+    // Its own PR still open: never recorded done while it is, and the note waits for its merge.
+    const open = t && t.state !== 'done' && !stale ? openPrOf(t, { pr: c.pr, how: c.how }) : null;
+    if (open != null) { report.clears.push(`${t.key}: ${how}, but ${openPrRefusal(t.key, open)}`); continue; }
     if (t && t.state !== 'done' && !stale) {
       const before = report.failed.length;
       // A merge closed out with its PR is that PR's shipped record (shipped_pr), as the merge driver's is: the
@@ -3263,10 +3269,19 @@ const reconcileLog = (a, what) => {
 };
 // The put-off step items (needs-you `step:<KEY>`), which are the repo's, kept in the standing batch's
 // register; a named batch's own is read too.
-const stepPutOffs = () => [...new Set([STATE, E.batchName() ? resolve(STATE, '..', '..') : STATE])].flatMap((dir) => {
+// Every put-off of either register (putOffsHere), the step items among them (stepPutOffs).
+const putOffsHere = () => [...new Set([STATE, E.batchName() ? resolve(STATE, '..', '..') : STATE])].flatMap((dir) => {
   const reg = readRegister(dir);
-  return reg.ok ? [...reg.entries.values()].filter((e) => String(e.ticket ?? '').startsWith('step:') && e.question).map((e) => ({ ticket: e.ticket, question: e.question, cause: e.cause ?? null, subject: e.subject ?? null, dir })) : [];
+  return reg.ok ? [...reg.entries.values()].filter((e) => e.ticket && e.question && !e.claim).map((e) => ({ ticket: e.ticket, question: e.question, cause: e.cause ?? null, subject: e.subject ?? null, dir })) : [];
 });
+const stepPutOffs = (all) => all.filter((e) => String(e.ticket).startsWith('step:'));
+// The asks a session recorded (asks.mjs), read on the standing batch only, as pruneAsks reads them, with
+// the tickets a ticket in their `until` counts as finished by (holdThrough, its archive too).
+const askSnapshot = () => {
+  if (E.batchName() != null) return { asks: [], finished: new Set() };
+  const tickets = { ...readArchive(QUEUE_FILE).tickets, ...queue().tickets };
+  return { asks: readAsks(STATE).map((a) => ({ ...a, dir: STATE })), finished: new Set(Object.keys(tickets).filter((k) => holdThrough(tickets, k))) };
+};
 // Releases `key` as releaseCommand does (`extra` fields ride on the set), then moves it to the front.
 // -> the queue's two results: `set`, and `front` (null where the set was refused).
 const releaseSteps = (key, extra = []) => {
@@ -3281,10 +3296,6 @@ const RECONCILE_VERBS = {
     if (!front.ok) report.failed.push(`${a.key}: released, but not moved to the front (${lastLine(front.out)})`);
     return null;
   },
-  closeout: (a) => {
-    noteCloseout({ queue: QUEUE_FILE, state: STATE, ticket: a.key, pr: a.pr, now: new Date(PASS_AT) });
-    return recordCloseouts({ ticket: a.key, by: 'by the reconcile step' }).includes(a.key) ? null : 'its close-out was not recorded';
-  },
   set: (a) => { const r = qTry(['set', a.key, ...a.fields]); return r.ok ? null : r.out; },
   drop: (a) => {
     const reg = readRegister(STATE);
@@ -3295,7 +3306,20 @@ const RECONCILE_VERBS = {
   },
   // a.putOff: {ticket, cause, subject, question}
   'clear-put-off': (a) => { const r = clearPutOff(a.putOff, a.dir); return r.ok ? null : r.why; },
-  requeue: (a) => { const r = qRun(['requeue', a.key]); return r.ok ? null : r.out; },
+  // a.what, where given: the condition that held, for the next worker's briefing (writeBrief).
+  requeue: (a) => {
+    const r = qRun(['requeue', a.key]);
+    if (!r.ok) return r.out;
+    if (a.what) qTry(['set', a.key, `cleared=${JSON.stringify({ what: a.what })}`]);
+    return null;
+  },
+  'drop-ask': (a) => (removeAsk(a.dir, a.ask) ? null : `ask ${a.ask} is no longer recorded`),
+  // An open PR found at the moment of closing out refuses it (closeout.mjs noteCloseout), naming the PR.
+  closeout: (a) => {
+    const n = noteCloseout({ queue: QUEUE_FILE, state: STATE, ticket: a.key, pr: a.pr, now: new Date(PASS_AT) });
+    if (n?.refused) return n.refused;
+    return recordCloseouts({ ticket: a.key, by: 'by the reconcile step' }).includes(a.key) ? null : 'its close-out was not recorded';
+  },
   // The item is the ticket's standing line (reconcileFailed): raising it only records it.
   raise: () => null,
   close: (a) => { const r = shOut('gh', ['pr', 'close', String(a.pr), '--repo', GH_REPO, '--comment', a.comment]); return r.ok ? null : r.out; },
@@ -3317,8 +3341,10 @@ if (anyRule(RECONCILE_MODES)) {
       if (RECONCILE_MODES[CLOSE_SUPERSEDED] !== 'off') {
         try { prs = openPrList().prs.filter((p) => p.baseRefName === DEFAULT_BRANCH && !p.isCrossRepository); } catch { prs = []; }
       }
+      const putOffs = putOffsHere();
+      const keyed = RECONCILE_MODES[KEYED_WAITS] !== 'off' ? askSnapshot() : { asks: [], finished: new Set() };
       return { tickets, triage: Object.fromEntries(Object.keys(tickets).map((k) => [k, triageRec(k)])), modes: RECONCILE_MODES, ledger, passAt: PASS_AT,
-        base: DEFAULT_BRANCH, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(),
+        base: DEFAULT_BRANCH, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(putOffs), putOffs, ...keyed,
         prs, handle: conflictHandle, repo: GH_REPO, closeGrant: E.permission(CLOSE_GRANT), linkGrant: E.permission(LINK_GRANT),
         trackerKeys: new Set(Object.keys(tickets).filter((k) => { const x = E.ticketKind(k); return onJira && x.ok && x.kind === 'tracker'; })) };
     },
@@ -3328,8 +3354,8 @@ if (anyRule(RECONCILE_MODES)) {
       'merged-pr': (a, s) => {
         const t = s.tickets[a.key];
         try {
-          const open = [t.result?.pr, t.draft_pr, t.pr_status?.pr].filter((n) => n != null).some((n) => clearsRead.pr(Number(n)).state === 'OPEN');
-          return { pr: open ? null : ownMergedPr(t) };
+          const open = [t.result?.pr, t.draft_pr, t.pr_status?.pr].filter((n) => n != null).map(Number).find((n) => clearsRead.pr(n).state === 'OPEN');
+          return open != null ? { pr: null, open } : { pr: ownMergedPr(t) };
         } catch (e) { return { error: e.message }; }
       },
       tracker: (a) => { if (!onJira) return null; try { return clearsRead.ticket(a.key); } catch { return null; } },
@@ -3363,6 +3389,14 @@ if (anyRule(RECONCILE_MODES)) {
         return true;
       },
       note: (a) => { report.clears.push(`reconcile ${a.rule}: ${a.key}: ${a.line}`); reconcileLog(a, a.line); },
+      // A put-off of what a settle just closed: its deadline goes with it.
+      lift: (a) => {
+        if (DRY) return;
+        const r = clearPutOff(a.putOff, a.dir);
+        const line = r.ok ? `its not-now "${a.putOff.question}" lifted with it` : `its not-now "${a.putOff.question}" could not be lifted (${r.why})`;
+        (r.ok ? report.clears : report.failed).push(`reconcile ${a.rule}: ${a.key}: ${line}`);
+        reconcileLog(a, line);
+      },
       failed: (a) => { reconcileFailed.set(a.key, a); },
       ledger: (a) => {
         if (DRY) return;
