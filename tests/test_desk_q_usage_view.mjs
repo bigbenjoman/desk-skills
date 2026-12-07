@@ -241,17 +241,18 @@ config('acme__pr-ninja');
 batch('acme__pr-ninja', 2, 8);
 config('acme__idle');
 config('acme__elsewhere', 'stranger@example.test');
-// A repo row as the canvas lays it out: REPO 16, RUNS ON 28, SET 13, then WORKERS 9 and READY 8 on the right.
-const repoLine = (sel, name, runs, set, w, r) => `${sel ? '›' : ' '} ${cellPad(name, 16)}${cellPad(runs, 28)}${cellPad(set, 13)}${w.padStart(9)}${r.padStart(8)}`;
+// A repo row as the canvas lays it out: REPO 16, CODES ON 29, REVIEWED BY 29, then WORKERS 9 and READY 8 on the right.
+const repoLine = (sel, name, codes, reviews, w, r) => `${sel ? '›' : ' '} ${cellPad(name, 16)}${cellPad(codes, 29)}${cellPad(reviews, 29)}${w.padStart(9)}${r.padStart(8)}`;
 S = await usage();
 f = S.frame();
-const REPO_HEAD = `  ${cellPad('REPO', 16)}${cellPad('RUNS ON', 28)}${cellPad('SET', 13)}${'WORKERS'.padStart(9)}${'READY'.padStart(8)}`;
-t('DS-624 AC1 a second table has the columns REPO, RUNS ON, SET, WORKERS and READY', f.includes(REPO_HEAD), true);
+const REPO_HEAD = `  ${cellPad('REPO', 16)}${cellPad('CODES ON', 29)}${cellPad('REVIEWED BY', 29)}${'WORKERS'.padStart(9)}${'READY'.padStart(8)}`;
+t('DS-1282 AC1 a repo table has the columns REPO, CODES ON, REVIEWED BY, WORKERS and READY', f.includes(REPO_HEAD), true);
+t('DS-1282 AC1 a blank line separates it from the subscriptions', f[f.indexOf(REPO_HEAD) - 1], '');
 t('DS-624 AC1 it comes after the subscription table', f.indexOf(REPO_HEAD) > f.indexOf(rowOf(f, 'spare@example.test')) && f.indexOf(rowOf(f, 'spare@example.test')) > 0, true);
-t('DS-624 AC1 a pinned repo reads its subscription ▾, ● pinned, 1 worker and 2 ready', rowOf(f, 'voicepa'), repoLine(0, 'voicepa', 'work@example.test ▾', '● pinned', '1', '2'));
-t('DS-624 AC1 a repo on the default reads the default ▾, ○ default, 2 workers and 8 ready', rowOf(f, 'pr-ninja'), repoLine(0, 'pr-ninja', 'me@example.test ▾', '○ default', '2', '8'));
-t('DS-624 AC2 a repo with no batch reads 0 workers and 0 ready', rowOf(f, 'idle'), repoLine(0, 'idle', 'me@example.test ▾', '○ default', '0', '0'));
-t('DS-624 AC6 a row naming an email that is no subscription here shows it, pinned', rowOf(f, 'elsewhere'), repoLine(0, 'elsewhere', 'stranger@example.test ▾', '● pinned', '0', '0'));
+t('DS-1282 AC1 a pinned repo reads pinned · its subscription ▾, 1 worker and 2 ready', rowOf(f, 'voicepa'), repoLine(0, 'voicepa', 'pinned · #2 Claude Max 5x ▾', 'default · #3 Codex ▾', '1', '2'));
+t('DS-1282 AC1 a repo on the defaults reads default · each ▾, 2 workers and 8 ready', rowOf(f, 'pr-ninja'), repoLine(0, 'pr-ninja', 'default · #1 Claude Ultra ▾', 'default · #3 Codex ▾', '2', '8'));
+t('DS-624 AC2 a repo with no batch reads 0 workers and 0 ready', rowOf(f, 'idle'), repoLine(0, 'idle', 'default · #1 Claude Ultra ▾', 'default · #3 Codex ▾', '0', '0'));
+t('DS-624 AC6 a row naming an email that is no subscription here shows it, pinned', rowOf(f, 'elsewhere'), repoLine(0, 'elsewhere', 'pinned · stranger@example… ▾', 'default · #3 Codex ▾', '0', '0'));
 // AC4, AC5: ↓ from the last subscription row (spare, #5) selects the first repo row, and ↑ comes back.
 await S.pick('spare@example.test');
 await S.press(DOWN);
@@ -261,30 +262,32 @@ await S.press('\x1b[A');
 t('DS-624 AC5 ↑ on the first repo row selects the last subscription row', rowOf(S.frame(), 'spare@example.test').startsWith('› '), true);
 
 // ---- DS-625 AC13, AC15, AC1, AC2, AC3: a repo row's keys, the hint under the table, and its dropdown
-const HINT = '  Select a repo and press enter, or click its subscription, to change which one it runs on.';
+const HINT = '  Select a repo and press c or enter to change what it codes on, r for its reviewer, or click either.';
 f = S.frame();
 t('DS-625 AC15 a grey line under the repo table says how to change a repo\'s subscription', f[f.indexOf(rowOf(f, 'web')) + 1], HINT);
 await S.pick('pr-ninja');
-t('DS-625 AC13 a repo row selected with nothing to undo: the keys offer enter, a, : and q', S.frame().at(-1),
-  '↑↓ select · ←→ or 1–7 view · enter change subscription · a add · : command · q quit');
+t('DS-1282 AC13 a repo row selected with nothing to undo: the keys offer enter or c, r, a, : and q', S.frame().at(-1),
+  '↑↓ select · ←→ or 1–7 view · enter or c change coding · r change reviewer · a add · : command · q quit');
 await S.press('\r');
 f = S.frame();
-// The dropdown as the canvas lays it out: 18 columns in, a 60-wide box, then number 2, name 26 and 28 more.
+// The menu as the canvas lays it out: 18 columns in, a 68-wide box, its heading, then number 2, name 45 and the usage.
 const IN = ' '.repeat(18);
-const edge = (l, r) => `${IN}${l}${'─'.repeat(58)}${r}`;
-const opt = (n, name, rest) => `${IN}│ ${cellPad(n, 2)}${cellPad(name, 26)}${cellPad(rest, 28)} │`;
-const sub = (plan, h5, d7) => `${cellPad(plan, 9)}5h ${h5} · 7d ${d7}`;
+const edge = (l, r) => `${IN}${l}${'─'.repeat(68)}${r}`;
+const opt = (n, name, rest) => `${IN}│ ${cellPad(n, 2)}${cellPad(name, 45)}${cellPad(rest, 19)} │`;
+const sub = (h5, d7) => `5h ${h5} · 7d ${d7}`;
 const ri = f.indexOf(rowOf(f, 'pr-ninja'));
-t('DS-625 AC1 enter opens the dropdown under the row, its arrow ▴', f.slice(ri, ri + 8).join('\n'), [
-  repoLine(1, 'pr-ninja', 'me@example.test ▴', '○ default', '2', '8'),
+t('DS-1282 AC2 enter opens its CODES ON menu under the row, its arrow ▴', f.slice(ri, ri + 10).join('\n'), [
+  repoLine(1, 'pr-ninja', 'default · #1 Claude Ultra ▴', 'default · #3 Codex ▾', '2', '8'),
   edge('┌', '┐'),
-  opt('1', 'Default ✓', '→ me@example.test'),
-  opt('2', 'me@example.test', sub('Ultra', '31%', '61%')),
-  opt('3', 'work@example.test', sub('Max 5x', '58%', '72%')),
-  opt('4', 'spare@example.test', sub('Pro', '0%', '18%')),
+  `${IN}│ ${cellPad('CODES ON for pr-ninja', 66)} │`,
+  opt('1', "This computer's default: #1 Claude Ultra ✓", ''),
+  opt('2', 'Pin to #1 Claude Ultra', sub('31%', '61%')),
+  opt('3', 'Pin to #2 Claude Max 5x', sub('58%', '72%')),
+  opt('4', 'Pin to #5 Claude Pro', sub('0%', '18%')),
+  opt('5', 'Add a subscription…', ''),
   edge('└', '┘'),
-  `${IN} ✓ now · 1-4 or ↑↓ enter choose · esc close`].join('\n'));
-t('DS-625 AC2 the keys while it is open', f.at(-1), '↑↓ choose · ←→ view · 1-4 pick · enter save · esc close · q quit');
+  `${IN} ✓ now · 1-5 or ↑↓ enter choose · esc close`].join('\n'));
+t('DS-625 AC2 the keys while it is open', f.at(-1), '↑↓ choose · ←→ view · 1-5 pick · enter save · esc close · q quit');
 t('DS-625 AC15 the hint gives way to the open dropdown', f.includes(HINT), false);
 // A lone esc reaches the keys once readline's escape timeout has passed.
 await S.press('\x1b');
@@ -293,22 +296,22 @@ t('DS-625 esc closes the dropdown', S.frame().includes(edge('┌', '┐')), fals
 await S.pick('voicepa');
 await S.press('\r');
 f = S.frame();
-t('DS-625 AC3 a pinned repo\'s dropdown: ✓ on its subscription, not on Default', `${f.includes(opt('1', 'Default', '→ me@example.test'))} | ${f.includes(opt('3', 'work@example.test ✓', sub('Max 5x', '58%', '72%')))}`, 'true | true');
+t('DS-625 AC3 a pinned repo\'s menu: ✓ on its subscription, not on the default', `${f.includes(opt('1', "This computer's default: #1 Claude Ultra", ''))} | ${f.includes(opt('3', 'Pin to #2 Claude Max 5x ✓', sub('58%', '72%')))}`, 'true | true');
 S.done();
 // AC2 where the keys go on two lines, the act line reads as the canvas has it.
 S = await usage(undefined, 60);
 await S.pick('pr-ninja');
 await S.press('\r');
 f = S.frame();
-t('DS-625 AC2 the act line, where the keys wrap', f.at(-1), 'act   1-4 pick · enter save · esc close · q quit');
+t('DS-625 AC2 the act line, where the keys wrap', f.at(-1), 'act   1-5 pick · enter save · esc close · q quit');
 t('DS-625 AC2 and the move line above it', f.at(-2), 'move  ↑↓ choose · ←→ view');
 S.done();
 // AC3: with work the default, every repo on the default runs on work.
 deskEnv('default', 'claude', 'work');
 S = await usage();
 f = S.frame();
-t('DS-624 AC3 the default changed: each ○ default row runs on the new default', `${rowOf(f, 'pr-ninja')} | ${rowOf(f, 'idle')}`,
-  `${repoLine(0, 'pr-ninja', 'work@example.test ▾', '○ default', '2', '8')} | ${repoLine(0, 'idle', 'work@example.test ▾', '○ default', '0', '0')}`);
+t('DS-624 AC3 the default changed: each default row codes on the new default', `${rowOf(f, 'pr-ninja')} | ${rowOf(f, 'idle')}`,
+  `${repoLine(0, 'pr-ninja', 'default · #2 Claude Max 5x ▾', 'default · #3 Codex ▾', '2', '8')} | ${repoLine(0, 'idle', 'default · #2 Claude Max 5x ▾', 'default · #3 Codex ▾', '0', '0')}`);
 S.done();
 subscriptions(PINNED);
 for (const slug of FOUR) { config(slug, false); rmSync(join(env.DESK_HOME, 'repos', slug), { recursive: true, force: true }); }
@@ -480,7 +483,7 @@ function limitReading(key, type, five, seven) {
 const WAIT_LAST = '  Repos pinned elsewhere keep running. Nothing moves to another subscription on its own.';
 const KEYS_SUB = '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · : command · q quit';
 const USUAL = 'Coding uses #1 Claude Ultra (me@example.test). Reviews use #4 Codex (codexmain). Press c or r on a row to change either.';
-const KEYS_REPO = '↑↓ select · ←→ or 1–7 view · enter change subscription · a add · : command · q quit';
+const KEYS_REPO = '↑↓ select · ←→ or 1–7 view · enter or c change coding · r change reviewer · a add · : command · q quit';
 // pr-ninja (8 ready) and forewatt (3 ready) follow the default; solo, api and web are pinned to work.
 repo(null, 'work@example.test');
 config('acme__api', 'work@example.test');
@@ -506,8 +509,8 @@ L.done();
 // AC4 in colour: the waiting repos' RUNS ON in red, and no other repo's.
 const RED = '\x1b[38;5;210m';
 L = await usage(undefined, 108, true);
-const runsRed = (name) => { const l = L.raw().find((x) => plain(x).slice(2).startsWith(`${name} `)) ?? ''; return l.includes(`${RED}me@example.test`) || l.includes(`${RED}work@example.test`); };
-t('DS-626 AC4 pr-ninja\'s and forewatt\'s RUNS ON are red, and solo\'s, api\'s and web\'s are not',
+const runsRed = (name) => { const l = L.raw().find((x) => plain(x).slice(2).startsWith(`${name} `)) ?? ''; return l.includes(`${RED}#1 Claude Ultra`) || l.includes(`${RED}#2 Claude Max`); };
+t('DS-626 AC4 pr-ninja\'s and forewatt\'s CODES ON are red, and solo\'s, api\'s and web\'s are not',
   ['pr-ninja', 'forewatt', 'solo', 'api', 'web'].map(runsRed).join(' '), 'true true false false false');
 t('DS-626 AC4 the ■ is red', L.raw().some((x) => x.includes(`${RED}■`)), true);
 L.done();
@@ -801,8 +804,8 @@ t('DS-1280 AC4 the Go row reads each window its use then its reset', cells(goRow
   t('DS-1274 a Codex worker is its subscription\'s, by its record', M.runningOn(runs, { dir: cx }, { sub: { tool: 'codex', dir: cx } }), 1);
   t('DS-1274 the Claude login counts none of them as its own', M.runningOn(runs, { configDir: null }), 1);
 }
-const picker = M.dropdownRows({ options: [{ value: 'kimi@example.test', label: 'kimi@example.test', plan: 'Pro', reading: MONTHLY }], at: null, now: FIXED }).map((r) => r.line);
-t('DS-1227 AC3 the picker names a monthly window Mth, never month', `${picker.some((l) => l.includes('5h 5% · Mth 14%'))} ${picker.some((l) => /month/i.test(l))}`, 'true false');
+const monthly = M.usageText({ tool: 'claude', login: login('kimi'), reading: MONTHLY }, FIXED);
+t('DS-1227 AC3 a menu names a monthly window Mth, never month', `${monthly === '5h 5% · Mth 14%'} ${/month/i.test(monthly)}`, 'true false');
 
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} FAILED` : 'all desk-q Usage view checks passed');
