@@ -865,6 +865,7 @@ export const ROWS = Object.freeze([
   v('promotion-owner', '3b', 'Promotion owner', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('promotion-lag-cap', '3b', 'Promotion lag cap (hours)', 'number', '24', dflt('24')),
   v('ask-gate', '3b', 'Ask gate', 'off-shadow-on', 'shadow', dflt('shadow')),
+  v('feature-main-first', '3b', 'Feature main first', 'off-shadow-on', 'shadow', dflt('off')),
   v('gate-advance', '3b', 'Phase gate advance', 'off-dry-on', 'on', dflt('on')),
   v('shadow-review', '3b', 'Shadow review of cloud PRs', 'on-off', 'on', behaviour('shadow-review')),
   // §4 Tracker
@@ -890,6 +891,7 @@ export const ROWS = Object.freeze([
   l('person-step-labels', '4', 'Person-step labels', 'text', ['ben-step', 'operator-task'], dflt(['none'])),
   l('proposal-labels', '4', 'Priority proposal labels', 'regex', ['lp-proposed-(p[0-9])'], dflt(['none'])),
   l('person-input-labels', '4', 'Person-input labels', 'text', ['ben-input'], dflt(['none'])),
+  l('refactor-labels', '4', 'Refactor labels', 'text', ['refactor'], dflt(['refactor'])),
   v('desk-jira-setup', '4', 'desk-jira set up?', 'yes-no', 'yes', unread),
   // §4 GitHub and CI
   v('branch-protection', '4', 'Branch protection', 'text', '1 approval; CHANGES_REQUESTED blocks; up to date required'),

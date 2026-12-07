@@ -1055,6 +1055,8 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'stall-restart|3b|Restart a hung worker', // DS-1105
     'smoke-tier|4|Smoke tier', // DS-1176
     'local-gate|4|Local gate attestation',
+    'feature-main-first|3b|Feature main first', // DS-1194
+    'refactor-labels|4|Refactor labels', // DS-1194
     'aws-watch-home|4|AWS fallback watch home',
     'gate-advance|3b|Phase gate advance', // DS-1189
     'settle-release-landed|3b|Settle: release landed holds', 'settle-close-superseded|3b|Settle: close superseded PRs',
