@@ -12,6 +12,7 @@ import { readdirSync, readFileSync, statSync, existsSync, openSync, readSync, cl
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { dirname, join, resolve } from 'node:path';
 import * as E from './desk-env.mjs';
+import { usageDir } from './usage-files.mjs';
 import { resetText } from './usage-limit.mjs';
 import { readLogFile } from './harvest.mjs';
 import { namedBatches } from './batches.mjs';
@@ -83,9 +84,9 @@ export function stateDirs({ self = E.stateDir(), root = join(E.HOME, '.desk-auto
   return [...new Set(dirs.map((d) => resolve(d)))];
 }
 
-// Where desk-q's usage probe (usage-probe.mjs) keeps its output. It is read here as well, because the
-// probe runs only while no worker does, which is when it alone holds the subscription in use.
-export const usageDir = () => E.expandHome(process.env.DESK_USAGE_DIR ?? join(E.HOME, '.desk-autopilot', 'usage'));
+// Where desk-q's usage probe (usage-probe.mjs) keeps its output (usage-files.mjs). It is read here as
+// well, because the probe runs only while no worker does, which is when it alone holds the subscription in use.
+export { usageDir };
 export const probeLog = (dir = usageDir()) => join(dir, 'probe.log');
 
 // The default login's newest 7-day reading across its worker logs written in the last RECENT_MS and

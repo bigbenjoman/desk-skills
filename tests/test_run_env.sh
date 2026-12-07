@@ -3,16 +3,16 @@
 # layer: L2
 # A desk worker runs tests/run.sh with its own DESK_* variables exported, which some suites read.
 # run.sh clears every DESK_* variable but DESK_REQUIRE_SHELLCHECK and DESK_REQUIRE_PLAYWRIGHT (CI's)
-# and DESK_COMPOSER_SMOKE (an opt-in), and DATABASE_URL and
-# DIRECT_DATABASE_URL, and every AUTOPILOT_* variable (AUTOPILOT_TASK, ...) but the three it turns off,
-# before any suite runs; tests/related.sh runs through run.sh, so its suites get
+# (which an autopilot worker's run, DESK_AUTOPILOT_WORKER=1, gets on) and DESK_COMPOSER_SMOKE
+# (an opt-in), and DATABASE_URL and DIRECT_DATABASE_URL, and every AUTOPILOT_* variable
+# (AUTOPILOT_TASK, ...) but the three it turns off, before any suite runs; tests/related.sh runs through run.sh, so its suites get
 # the same. Each suite's TMPDIR is a symlink to the real temporary directory, as on a Mac, even where
 # the caller's is not. A copy of both runners in a scratch repo runs a probe suite that records its
 # environment.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-run-env.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; mkdir -p "$HOME"
 : > "$GIT_CONFIG_GLOBAL"; git config --global user.email t@example.com; git config --global user.name t
@@ -28,7 +28,7 @@ cat > "$R/tests/test_probe.sh" <<'EOF'
 #!/usr/bin/env bash
 env | grep -E '^(DESK_|DATABASE_URL=|DIRECT_DATABASE_URL=)' | sort > "$PROBE_OUT"
 env | grep -E '^AUTOPILOT_' | sort > "$PROBE_AP"
-t=${TMPDIR%/}; d=$(mktemp -d)
+t=${TMPDIR%/}; d=$(mktemp -d "${TMPDIR:-/tmp}/probe.XXXXXX")
 { [ -L "$t" ] && echo link; echo "real $(cd "$t" && pwd -P)"
   [ "$d" = "$(cd "$d" && pwd -P)" ] || echo "mktemp path is not its resolved form"; } > "$PROBE_TMP"
 rmdir "$d"
@@ -54,12 +54,37 @@ check "run.sh with the probe suite passes" '[ $rc -eq 0 ]'
 out=$(cat "$PROBE_OUT")
 check "the suite sees CI's two DESK_REQUIRE_* switches and nothing else" '[ "$out" = "$CI_ENV" ]'
 
-# A suite sees none of the caller's AUTOPILOT_*, only suite_env.sh's three switches, off.
-AP_ENV="AUTOPILOT_LOCK_QUEUE=off
+# A suite sees none of the caller's AUTOPILOT_*, only suite_env.sh's three switches, off, and its
+# every-pass base sync.
+AP_ENV="AUTOPILOT_BASE_SYNC_HOURS=0
+AUTOPILOT_LOCK_QUEUE=off
 AUTOPILOT_PERSON_USE=off
 AUTOPILOT_WORKER_CAP=off"
 out=$(cat "$PROBE_AP")
-check "the suite sees no AUTOPILOT_TASK, only suite_env.sh's three AUTOPILOT_* switches, off" '[ "$out" = "$AP_ENV" ]'
+check "the suite sees no AUTOPILOT_TASK, only suite_env.sh's AUTOPILOT_* switches" '[ "$out" = "$AP_ENV" ]'
+
+# An autopilot worker's run (DESK_AUTOPILOT_WORKER=1) gets CI's two DESK_REQUIRE_* switches
+# though it set neither, so test_lint.sh, test_stitch.mjs and test_design.mjs fail without shellcheck or
+# desk's Playwright; a hand run sets neither, so they skip as before. Neither sees DESK_AUTOPILOT_WORKER.
+: > "$PROBE_OUT"
+out=$(env -u DESK_REQUIRE_SHELLCHECK -u DESK_REQUIRE_PLAYWRIGHT DESK_AUTOPILOT_WORKER=1 bash "$R/tests/run.sh" test_probe.sh 2>&1); rc=$?
+check "DS-1363 a worker's run with the probe suite passes" '[ $rc -eq 0 ]'
+out=$(cat "$PROBE_OUT")
+check "DS-1363 a worker's suite sees both DESK_REQUIRE_* switches on, and no DESK_AUTOPILOT_WORKER" '[ "$out" = "$CI_ENV" ]'
+: > "$PROBE_OUT"
+out=$(cd "$R" && env -u DESK_REQUIRE_SHELLCHECK -u DESK_REQUIRE_PLAYWRIGHT DESK_AUTOPILOT_WORKER=1 bash tests/related.sh 2>&1); rc=$?
+check "DS-1363 a worker's related run passes" '[ $rc -eq 0 ] && printf "%s" "$out" | grep -q "== test_probe.sh"'
+out=$(cat "$PROBE_OUT")
+check "DS-1363 a suite a worker's related run reaches sees both DESK_REQUIRE_* switches on" '[ "$out" = "$CI_ENV" ]'
+echo stale > "$PROBE_OUT"
+out=$(env -u DESK_REQUIRE_SHELLCHECK -u DESK_REQUIRE_PLAYWRIGHT -u DESK_AUTOPILOT_WORKER bash "$R/tests/run.sh" test_probe.sh 2>&1); rc=$?
+check "DS-1363 a hand run with the probe suite passes" '[ $rc -eq 0 ]'
+out=$(cat "$PROBE_OUT")
+check "DS-1363 a hand run's suite sees no DESK_REQUIRE_* switch" '[ -z "$out" ]'
+echo stale > "$PROBE_OUT"
+out=$(env -u DESK_REQUIRE_SHELLCHECK -u DESK_REQUIRE_PLAYWRIGHT DESK_AUTOPILOT_WORKER=0 bash "$R/tests/run.sh" test_probe.sh 2>&1); rc=$?
+out=$(cat "$PROBE_OUT")
+check "DS-1363 DESK_AUTOPILOT_WORKER other than 1 is a hand run" '[ $rc -eq 0 ] && [ -z "$out" ]'
 
 # AC3: tests/related.sh runs its suites through run.sh, so they see no DESK_GH_REPO. The scratch repo
 # has no origin, so related.sh runs every suite there, which is the probe.

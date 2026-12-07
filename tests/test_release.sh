@@ -8,7 +8,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
-T="$(cd "$(mktemp -d)" && pwd -P)"
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-release.XXXXXX")" && pwd -P)"
 trap 'kill "$(cat "$T/holder" 2>/dev/null)" 2>/dev/null; rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/desk" "$T/state"
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
@@ -64,7 +64,21 @@ echo pending > "$T/check.state"
 # OPEN. A Stage 7 row runs in session s-live, whose pid is this shell's, unless a case says otherwise.
 mkdir -p "$T/bin" "$HOME/.claude"
 printf '#!/bin/sh\n[ "$1 $2" = "agents --json" ] || exit 1\n[ -f "%s/registry.down" ] && exit 1\ncat "%s/agents.json"\n' "$T" "$T" > "$T/bin/claude"
-printf '#!/bin/sh\n[ "$1 $2" = "pr view" ] || exit 1\ns=$(cat "%s/pr.$3" 2>/dev/null || echo OPEN)\nprintf '"'"'{"state":"%%s"}\\n'"'"' "$s"\n' "$T" > "$T/bin/gh"
+# gh api's check-runs read (releaseCheck without DESK_RELEASE_CHECK_CMD) answers with $T/runs.<commit>,
+# else no check runs at all, through the real jq expression, and records the commit in check.calls.
+cat > "$T/bin/gh" <<EOF
+#!/bin/sh
+if [ "\$1" = api ]; then
+  sha=\$(printf '%s\n' "\$2" | sed -n 's|.*/commits/\([0-9a-f]*\)/check-runs.*|\1|p')
+  echo "\$sha" >> "$T/check.calls"
+  [ "\$3" = --jq ] || exit 1
+  if [ -f "$T/runs.\$sha" ]; then jq -r "\$4" "$T/runs.\$sha"; else echo '{"check_runs":[]}' | jq -r "\$4"; fi
+  exit
+fi
+[ "\$1 \$2" = "pr view" ] || exit 1
+s=\$(cat "$T/pr.\$3" 2>/dev/null || echo OPEN)
+printf '{"state":"%s"}\n' "\$s"
+EOF
 chmod +x "$T/bin/claude" "$T/bin/gh"; export PATH="$T/bin:$PATH"
 printf '[{"sessionId":"s-live","pid":%s}]\n' "$$" > "$T/agents.json"
 
@@ -349,6 +363,20 @@ check "DS-1126 AC4 a head failing after main passed again starts a new spell, un
 upstream r6; r6=$(originhead); : > "$T/check.$r6"
 upstream r7; r7=$(originhead); echo failure > "$T/check.$r7"; refetch; step 2026-10-27T10:58:55Z
 check "DS-1126 AC4 a head failing past an unread check above the notified one starts a new spell" '[ "$(pushes)" = 1 ] && [ "$(pushof key)" = "release-failed-$r7" ]'
+
+# ---- DS-1359 AC3: commits whose waiting tests run a newer push replaced ----------------------------
+# Pushes to main share one concurrency group, so a waiting run a newer push replaces is cancelled before
+# any job starts: its commit has no tests check (or, at most, a cancelled one). Read through gh api and
+# the real jq: the head's run is in progress, the two before it were replaced, and the one before passed.
+upstream s1; s1=$(originhead); upstream x1; x1=$(originhead); upstream x2; x2=$(originhead); upstream hd; hd=$(originhead)
+printf '{"check_runs":[{"name":"tests","status":"completed","conclusion":"success","started_at":"2026-12-04T09:00:00Z"}]}\n' > "$T/runs.$s1"
+printf '{"check_runs":[{"name":"tests","status":"completed","conclusion":"cancelled","started_at":null}]}\n' > "$T/runs.$x2"
+printf '{"check_runs":[{"name":"tests","status":"in_progress","conclusion":null,"started_at":"2026-12-04T09:20:00Z"}]}\n' > "$T/runs.$hd"
+: > "$T/check.calls"; refetch
+out=$(DESK_RELEASE_CHECK_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1359 AC3 replaced commits are passed over and the newest first-parent commit whose tests check passed is installed" \
+  '[ "$(installed)" = "$s1" ] && grep -q -- "-> ${s1:0:12} (.*) installed, .*main.s head ${hd:0:12} was not installed: its tests check is still running (pending)" <<< "$out"'
+check "DS-1359 AC3 each commit is read through gh api, newest first, stopping at the one that passed" '[ "$(tr "\n" " " < "$T/check.calls")" = "$hd $x2 $x1 $s1 " ]'
 inst=$(calls install)
 
 # ---- AC8: the maintenance window open ----------------------------------------------------------

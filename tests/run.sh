@@ -10,7 +10,8 @@
 #   tests/run.sh --no-hook-test <suite>...  without the hook self-test (every CI shard but the first)
 #   tests/run.sh -j 3 [<suite>...]        up to 3 suites at once, the longest recorded in
 #                                         suite_durations.json first; each suite's report is printed in
-#                                         one piece, in name order. -j 1 runs them one after another in
+#                                         one piece, in name order, after a `done <suite> <secs>s` line each
+#                                         suite prints the moment it finishes. -j 1 runs them one after another in
 #                                         name order. Without -j: `desk-env get test-cap`, else a quarter
 #                                         of the cores (at least 1).
 # Every suite's TMPDIR is a symlink to a real temporary directory of its own, on Linux as on a Mac.
@@ -106,7 +107,7 @@ ln -s "$(cd "${TMPDIR:-/tmp}" && pwd -P)" "$OUT/tmp" || exit 1
 export TMPDIR="$OUT/tmp"
 # Where the system's mktemp makes up a name outside TMPDIR (macOS 27), suites get lib/tmpdir_mktemp's
 # first on PATH, which passes it -p "$TMPDIR": what a suite leaves running is then found in its own.
-mt=$(TMPDIR="$OUTR" mktemp -d) && case "$mt" in "$OUTR"/*) ;; *) export PATH="$T/lib/tmpdir_mktemp:$PATH" ;; esac
+mt=$(TMPDIR="$OUTR" mktemp -d) && case "$mt" in "$OUTR"/*) ;; *) export PATH="$T/lib/tmpdir_mktemp:$PATH" ;; esac # bare-mktemp: probe, a template would pick the directory and hide the answer
 rm -rf "$mt"
 # Every suite starts with a HOME of the run's own, not the caller's. Desk's scripts find the live state
 # (~/.desk-autopilot/<slug>, the queue under ~/.claude/desk) from HOME once no DESK_* variable names it,
@@ -291,11 +292,23 @@ fi
 # Up to $jobs suites run at once, each in its own temporary HOME and directories (the suites' own
 # mktemp), and each is reported once it and every suite before it in name order have finished. With
 # -j 1 each runs in the foreground, one after another. $live holds the started suites not yet done.
-started=0; shown=0; live=""
+started=0; shown=0; live=""; said=" "
+# A one-line mark `done <suite> <seconds>s` for each suite as it finishes, whatever its place in name
+# order, so a run cut off part way still shows which suites finished. The reports follow in name order.
+say_done() { for k in $live; do
+    [ -f "$OUT/$k.done" ] || continue
+    case "$said" in *" $k "*) continue ;; esac
+    said="$said$k "; read -r _ dsecs _ <"$OUT/$k.done"; echo "done ${name[$k]} ${dsecs}s"
+  done; }
 while [ $shown -lt $n ]; do
-  if [ -f "$OUT/$shown.done" ]; then report $shown; shown=$((shown + 1)); continue; fi
-  still=""; running=0
-  for k in $live; do [ -f "$OUT/$k.done" ] || { still="$still $k"; running=$((running + 1)); }; done
+  if [ -f "$OUT/$shown.done" ]; then say_done; report $shown; shown=$((shown + 1)); continue; fi
+  say_done; still=""; running=0
+  # A suite leaves $live once it is done and its line is printed: one that finished since say_done ran
+  # stays for the next pass.
+  for k in $live; do
+    if [ ! -f "$OUT/$k.done" ]; then still="$still $k"; running=$((running + 1))
+    else case "$said" in *" $k "*) ;; *) still="$still $k" ;; esac; fi
+  done
   live=$still
   if [ $running -lt "$jobs" ] && [ $started -lt $n ]; then
     i=${ord[$started]}
