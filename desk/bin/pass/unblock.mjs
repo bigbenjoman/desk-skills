@@ -2,7 +2,7 @@
 // right after the outside holds, with its handlers.
 //
 // Config §3b "Auto-unblock" (auto-unblock: off, shadow, on; unset is off) and one row per rule (unset is
-// on); a rule runs at the lower of the two (reconcile.mjs modesUnder). At shadow it reads what the rule
+// on); a rule runs at the lower of the two (reconcile-modes.mjs modesUnder). At shadow it reads what the rule
 // needs and logs what it would do, moving nothing; off, it reads nothing.
 //
 // The rule, "Unblock: move to the blocker's base" (unblock-base-move): a ticket held behind a blocker in
@@ -29,7 +29,7 @@ import { closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { keysOf } from '../desk-q-model.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { set, notDeskPr, waitOn } from './shared.mjs';
-import { modesUnder } from './reconcile.mjs';
+import { modesUnder } from '../reconcile-modes.mjs';
 
 export const MASTER_ROW = 'auto-unblock';
 export const BASE_MOVE = 'unblock-base-move';
