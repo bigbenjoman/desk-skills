@@ -1248,6 +1248,143 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   for (const n of ['SE-1', 'SE-2']) { rmSync(dirname(namedQ(n)), { recursive: true, force: true }); rmSync(namedS(n), { recursive: true, force: true }); }
 }
 
+// DS-1194: at §3b "Feature main first" on, a ticket planned into a batch on a base that is a sweep, carries
+// a §4 Refactor label, or moves code out of a file an open standing-batch ticket lists joins the standing
+// batch, and what it blocks in the plan stays, held until it is Done and on the base.
+{
+  const mfCfg = (row, specs = false, sib = false) => {
+    const f = join(T, `mf-config-${row}${specs ? '-specs' : ''}${sib ? '-sib' : ''}.md`);
+    writeFileSync(f, `${readFileSync(base.DESK_CONFIG, 'utf8')}\n## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Feature main first | \`shadow\` | \`${row}\` |\n${sib ? '| Epic sibling sync | `no` | `yes` |\n' : ''}\n## 4. Tracker\n\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Ticket key pattern | \`MF-[0-9]+\` |\n| Local database | \`none\` |\n${specs ? '| Acceptance specs | `node spec.mjs {ids}` |\n' : ''}`);
+    return f;
+  };
+  // On the default branch: src/mf-shared.ts, which standing-batch ticket S-77 also lists, and src/mf-only.ts.
+  for (const f of ['src/mf-shared.ts', 'src/mf-only.ts']) { mkdirSync(join(REPO, 'src'), { recursive: true }); writeFileSync(join(REPO, f), 'export {};\n'); }
+  g(REPO, 'add', 'src');
+  g(REPO, 'commit', '-q', '-m', 'files main has');
+  g(REPO, 'push', '-q', 'origin', 'main');
+  const standingState = join(HOME, '.desk-autopilot', SLUG);
+  const recs = {
+    'MF-11': { labels: ['refactor'] },
+    'MF-12': { blockers: [{ key: 'MF-11', category: 'new' }], blocker_needs: { 'MF-11': { needs: 'build', why: 'it calls what that moves' } } },
+    'MF-13': { labels: ['sweep'] },
+    'MF-14': { files_in_scope: ['src/mf-shared.ts', 'src/mf-new.ts'] },
+    'MF-15': { files_in_scope: ['src/mf-shared.ts'] },
+    'MF-16': { files_in_scope: ['src/mf-only.ts', 'src/mf-new2.ts'] },
+    // Every path is on the default branch, spelled `./` or as a directory: it moves nothing out.
+    'MF-17': { files_in_scope: ['src/mf-shared.ts', './src/mf-only.ts', 'src/'] },
+  };
+  const standingRunning = { 'S-1': { key: 'S-1', state: 'running' }, 'S-77': { key: 'S-77', state: 'triaged', lane: 'A' } };
+  const setUp = (standing = {}) => {
+    rmSync(dirname(namedQ('MF-1')), { recursive: true, force: true }); rmSync(namedS('MF-1'), { recursive: true, force: true });
+    writeQ('MF-1', { epic: 'MF-1', base: 'feat/mf-1', tickets: {} });
+    writeFileSync(standingQ, JSON.stringify({ version: 1, batch: 'standing-mf', supervised: true, tickets: standingRunning, ...standing }));
+    const archive = standingQ.replace(/\.json$/, '.archive.json');
+    if (standing.archived) writeFileSync(archive, JSON.stringify({ version: 1, tickets: standing.archived })); else rmSync(archive, { force: true });
+    mkdirSync(join(standingState, 'triage'), { recursive: true });
+    writeFileSync(join(standingState, 'triage', 'S-77.json'), JSON.stringify({ ticket: 'S-77', lane: 'A', files_in_scope: ['src/mf-shared.ts'] }));
+    mkdirSync(join(namedS('MF-1'), 'triage'), { recursive: true });
+    for (const [k, rec] of Object.entries(recs)) {
+      writeFileSync(join(namedS('MF-1'), 'triage', `${k}.json`), JSON.stringify({ ticket: k, type: 'Task', lane: 'A', lane_reason: 'r', summary: 's', size: 'S', change_kind: 'surface',
+        branch: `feat/${k}`, files_in_scope: [`src/${k}.ts`], unknowns: [], blockers: [], epic: { key: 'MF-1' }, ...rec }));
+    }
+  };
+  // `feature`: the batch runs in feature mode, spine MF-10, with AC1 owned by MF-15 and AC2 by MF-11.
+  const mfPlan = (row, { standing, feature = false, spine = {} } = {}) => {
+    setUp(standing);
+    if (feature) {
+      writeFileSync(join(namedS('MF-1'), 'triage', 'MF-10.json'), JSON.stringify({ ticket: 'MF-10', type: 'Story', lane: 'A', lane_reason: 'r', summary: 'the spine', size: 'S', change_kind: 'surface',
+        branch: 'feat/MF-10', files_in_scope: ['src/MF-10.spec.ts'], unknowns: [], blockers: [], epic: { key: 'MF-1' }, ...spine }));
+      writeFileSync(join(namedS('MF-1'), 'expansion.json'), JSON.stringify({ parent: 'MF-1', containers: {}, criteria: [{ id: 'AC1', text: 'one' }, { id: 'AC2', text: 'two' }] }));
+      writeFileSync(join(namedS('MF-1'), 'feature.json'), JSON.stringify({ epic: 'MF-1', spine: 'MF-10', owners: { AC1: 'MF-15', AC2: 'MF-11' } }));
+    }
+    const x = cli('plan-batch.mjs', ['--json', '--batch', 'MF-1', ...(feature ? ['MF-10'] : []), ...Object.keys(recs)], { DESK_CONFIG: mfCfg(row, feature), AUTOPILOT_WRITE_QUEUE: '1' });
+    let msg = x.out;
+    try { msg = String(JSON.parse(x.out).message); } catch { /* the raw output, to show what failed */ }
+    return { code: x.code, msg, here: readQ('MF-1').tickets ?? {}, standing: JSON.parse(readFileSync(standingQ, 'utf8')).tickets ?? {} };
+  };
+  const placed = (p) => Object.keys(recs).map((k) => `${k}:${k in p.standing ? 'standing' : k in p.here ? 'here' : '-'}`).join(' ');
+
+  let p = mfPlan('on');
+  t('DS-1194 AC1 AC2 at on, the refactor, the sweep and the move out of a standing-batch file join the standing batch; the rest stay',
+    `${p.code} ${placed(p)}`, '0 MF-11:standing MF-12:here MF-13:standing MF-14:standing MF-15:here MF-16:here MF-17:here');
+  t('DS-1194 AC2 a scope naming files the default branch has as ./ or a directory moves nothing out, so it stays', `${p.here['MF-17']?.state} ${p.msg.includes('mf-only.ts), which standing')}`, 'triaged false');
+  t('DS-1194 AC1 the ticket that needs the refactor is listed as blocked by it, held until it is Done and on the base',
+    `${p.here['MF-12']?.state} ${p.here['MF-12']?.held_by} ${p.here['MF-12']?.held_outside} ${String(p.here['MF-12']?.park?.question).includes('MF-11 joins the standing batch with this plan (config §3b "Feature main first" on), which reaches this base only through the default branch')}`,
+    'parked MF-11 MF-11 true');
+  t('DS-1194 AC1 the moved ticket is marked as sent to land on main first', `${p.standing['MF-11']?.moved_from?.main_first} ${p.standing['MF-11']?.moved_from?.batch}`, 'true MF-1');
+  t('DS-1194 AC1 the plan names each move and why',
+    `${p.msg.includes('MOVES (into the standing batch, to land on main first: it is labelled refactor (config §4 Refactor labels))')} ${p.msg.includes('MOVES (into the standing batch, to land on main first: it is a sweep')} ${p.msg.includes('MAIN FIRST — joining the standing batch')}`,
+    'true true true');
+  t('DS-1194 AC2 the move out of a file names the file, the new file and the standing-batch ticket',
+    p.msg.includes('it moves code out of src/mf-shared.ts (its scope adds src/mf-new.ts), which standing-batch ticket S-77 also lists'), true);
+  t('DS-1194 AC2 a moved ticket is planned in the standing batch, not refused as its epic\'s child',
+    cli('plan-batch.mjs', ['--json', 'MF-14'], { DESK_CONFIG: mfCfg('on') }).out.includes('whose feature batch MF-1 is running'), false);
+
+  p = mfPlan('shadow');
+  t('DS-1194 at shadow nothing moves, and the plan says what would', `${p.code} ${placed(p)} ${p.msg.includes('would join the standing batch to land on main first: it is labelled refactor')}`,
+    '0 MF-11:here MF-12:here MF-13:here MF-14:here MF-15:here MF-16:here MF-17:here true');
+  t('DS-1194 at shadow the dependant is held behind it here as before', p.here['MF-12']?.held_by, 'MF-11');
+  p = mfPlan('off');
+  t('DS-1194 at off nothing moves and nothing is said', `${placed(p)} ${p.msg.includes('standing batch')}`, 'MF-11:here MF-12:here MF-13:here MF-14:here MF-15:here MF-16:here MF-17:here false');
+
+  // A standing batch that has finished, or runs on a base of its own, takes no ticket: each stays, unparked.
+  for (const [name, standing, why] of [
+    ['has finished', { tickets: { 'S-1': { key: 'S-1', state: 'done' } } }, 'the standing batch has finished'],
+    ['has finished and archived every row', { tickets: {}, archived: { 'S-1': { key: 'S-1', state: 'done', result: { pr: 5 }, pr_status: { state: 'MERGED' } } } }, 'the standing batch has finished'],
+    ['runs on a base', { base: 'feat/other' }, 'the standing batch runs on feat/other, not main'],
+  ]) {
+    p = mfPlan('on', { standing });
+    t(`DS-1194 at on, a standing batch that ${name} takes nothing, and the plan says why`,
+      `${placed(p)} ${p.here['MF-11']?.state} ${p.msg.includes(`stays in this batch, though it is labelled refactor (config §4 Refactor labels) (config §3b "Feature main first" on): ${why}`)}`,
+      'MF-11:here MF-12:here MF-13:here MF-14:here MF-15:here MF-16:here MF-17:here triaged true');
+  }
+
+  // In feature mode: a refactor that owns a criterion's spec stays, held behind the spine; one that owns none
+  // joins the standing batch though it is the epic's child, and is not held behind the spine.
+  p = mfPlan('on', { feature: true });
+  t('DS-1194 AC1 in feature mode the sweep and the move out join the standing batch; the criterion owner stays',
+    `${p.code} ${placed(p)}`, '0 MF-11:here MF-12:here MF-13:standing MF-14:standing MF-15:here MF-16:here MF-17:here');
+  t('DS-1194 AC1 in feature mode the refactor owning AC2 stays, held behind the spine, and the plan says why',
+    `${p.here['MF-11']?.held_by} ${p.msg.includes('it owns the spec of AC2 in the feature plan')}`, 'MF-10 true');
+  t('DS-1194 AC1 in feature mode a moved ticket is not held behind the spine', `${p.standing['MF-13']?.held_by ?? null} ${p.standing['MF-14']?.held_by ?? null}`, 'null null');
+  r = cli('queue.mjs', ['--batch', 'MF-1', 'transfer', 'MF-15', 'standing', '--main-first']);
+  t('DS-1194 transfer --main-first refuses a criterion owner in the batch\'s feature plan', `${r.code !== 0} ${r.out.includes('MF-15 owns the spec of AC1 in this batch\'s feature plan')} ${'MF-15' in (JSON.parse(readFileSync(standingQ, 'utf8')).tickets ?? {})}`, 'true true false');
+  // Feature mode off in the queue (the spine parked at triage): the feature.json draft still names MF-15,
+  // but the queue's owner table is the plan in force, so the owner guard does not refuse the move.
+  writeQ('MF-1', { ...readQ('MF-1'), feature: false, owners: null });
+  r = cli('queue.mjs', ['--batch', 'MF-1', 'transfer', 'MF-15', 'standing', '--main-first']);
+  t('DS-1194 transfer --main-first reads criterion owners from the queue, not the feature.json draft', `${r.out.includes('owns the spec of')} ${existsSync(join(namedS('MF-1'), 'feature.json'))}`, 'false true');
+  // The spine linked as blocked by the owner it must also hold: asked as a cycle through the spine, never dropped.
+  p = mfPlan('on', { feature: true, spine: { blockers: [{ key: 'MF-11', category: 'new' }], blocker_needs: { 'MF-11': { needs: 'build', why: 'r' } } } });
+  t('DS-1194 in feature mode a kept owner the spine waits on is asked about as a cycle, not started before the spine',
+    `${p.code !== 0} ${p.msg.includes('so the queue is not seeded: 1 question(s) on the owner table')} ${'MF-11' in p.here}`, 'true true false');
+  // In feature mode at "Epic sibling sync" yes, a refactor that needs a ticket queued in a sibling epic's
+  // batch stays, held on it here: the standing batch would not hold it behind that ticket.
+  setUp();
+  rmSync(dirname(namedQ('MF-2')), { recursive: true, force: true }); rmSync(namedS('MF-2'), { recursive: true, force: true });
+  writeQ('MF-2', { epic: 'MF-2', base: 'feat/mf-2', tickets: { 'MF-21': { key: 'MF-21', state: 'running', lane: 'A' } } });
+  writeFileSync(join(namedS('MF-1'), 'triage', 'MF-10.json'), JSON.stringify({ ticket: 'MF-10', type: 'Story', lane: 'A', lane_reason: 'r', summary: 'the spine', size: 'S', change_kind: 'surface',
+    branch: 'feat/MF-10', files_in_scope: ['src/MF-10.spec.ts'], unknowns: [], blockers: [], epic: { key: 'MF-1' } }));
+  writeFileSync(join(namedS('MF-1'), 'triage', 'MF-18.json'), JSON.stringify({ ticket: 'MF-18', type: 'Task', lane: 'A', lane_reason: 'r', summary: 's', size: 'S', change_kind: 'surface',
+    branch: 'feat/MF-18', files_in_scope: ['src/MF-18.ts'], unknowns: [], labels: ['refactor'], epic: { key: 'MF-1' },
+    blockers: [{ key: 'MF-21', category: 'new' }], blocker_needs: { 'MF-21': { needs: 'build', why: 'it moves what that adds' } } }));
+  writeFileSync(join(namedS('MF-1'), 'expansion.json'), JSON.stringify({ parent: 'MF-1', containers: {}, criteria: [{ id: 'AC1', text: 'one' }] }));
+  writeFileSync(join(namedS('MF-1'), 'feature.json'), JSON.stringify({ epic: 'MF-1', spine: 'MF-10', owners: { AC1: 'MF-15' } }));
+  r = cli('plan-batch.mjs', ['--json', '--batch', 'MF-1', 'MF-10', 'MF-15', 'MF-18'], { DESK_CONFIG: mfCfg('on', true, true), AUTOPILOT_WRITE_QUEUE: '1' });
+  t('DS-1194 in feature mode a refactor waiting on a ticket in a sibling epic\'s batch stays, held on it, and the plan says why',
+    `${'MF-18' in readQ('MF-1').tickets} ${'MF-18' in (JSON.parse(readFileSync(standingQ, 'utf8')).tickets ?? {})} ${readQ('MF-1').tickets['MF-18']?.held_outside} ${r.out.includes('it waits on MF-21 in a sibling epic\'s batch, which the standing batch would not hold it behind')}`,
+    'true false MF-21 true');
+  rmSync(dirname(namedQ('MF-2')), { recursive: true, force: true }); rmSync(namedS('MF-2'), { recursive: true, force: true });
+
+  r = cli('queue.mjs', ['--batch', 'MF-1', 'transfer', 'MF-11', 'X-9', '--main-first']);
+  t('DS-1194 transfer --main-first refuses any batch but the standing one', r.code !== 0 && r.out.includes('--main-first moves a ticket into the standing batch only'), true);
+  setUp({ base: 'feat/other' });
+  r = cli('queue.mjs', ['--batch', 'MF-1', 'add', 'MF-11']);
+  r = cli('queue.mjs', ['--batch', 'MF-1', 'transfer', 'MF-11', 'standing', '--main-first']);
+  t('DS-1194 transfer --main-first refuses a standing batch on a base of its own', `${r.code !== 0} ${r.out.includes('runs on feat/other, not main, so MF-11 would not land on main first')} ${'MF-11' in (JSON.parse(readFileSync(standingQ, 'utf8')).tickets ?? {})}`, 'true true false');
+  rmSync(dirname(namedQ('MF-1')), { recursive: true, force: true }); rmSync(namedS('MF-1'), { recursive: true, force: true });
+}
+
 // The standing batch is never archived, even with a promotion that would archive a named one.
 writeFileSync(standingQ, JSON.stringify({ version: 1, batch: 's1', promotion: { pr: 9 }, tickets: {} }));
 t('the standing batch is never archived', res(run(`console.log(JSON.stringify(A.archiveCheck(B.listBatches()[0], { state: () => 'MERGED', mergedAt: () => '${MERGED_AT}' })))`)).archived === false && existsSync(standingQ), true);

@@ -126,6 +126,21 @@ check-in digest*). Unset or
 | outside the batch, not done, queued in another epic's live batch (a sibling epic), on the successor's own link, with §3b "Epic sibling sync" `yes` (`desk-env get epic-sibling-sync`), and not a `none` call starting without it | the successor joins that batch when the queue is seeded (`queue.mjs transfer <KEY> <epic> --sibling`), held there behind the blocker on that epic's base, and every ticket in the plan held behind it goes with it. One that cannot go (parked for its own reason, asked a question by the plan, a child of a batch in feature mode, blocked from two such batches, on a cycle, or held behind or merging only after a ticket that stays here, in the plan or queued outside it: either way each epic's promotion would wait on the other's; a merge after the person's step is not one, since it lifts once the step is Done in Jira, and goes with the ticket, unless the step is known only by its label and triage also called it `merge`: once Done its labels are no longer read, and that call gates it on landing) is held as the rows above say, the plan naming why it stayed; one whose move is refused as the queue is seeded is held so too, parked asking whether to move it by hand, and what was to go with it stays behind it. The moved ticket's row records `moved_from.sibling`, so its new batch plans it while its own epic's batch still runs |
 | the same with "Epic sibling sync" `no` (the default) | held as the outside rows above say, the hold or question naming the row: the blocker reaches this base only through the default branch |
 
+**A refactor planned into a batch on a base lands on the default branch first**, under §3b "Feature
+main first" (`desk-env get feature-main-first`; unset is `off`). `plan-batch` reads it from the
+triage record and scope alone (`desk/bin/main-first.mjs`): an admitted ticket other than the spine
+that is a sweep (§3b "Sweep: files in scope"), carries one of §4 Refactor labels (unset is
+`refactor`), or moves code out of a file an open standing-batch ticket also lists (its scope names a
+file `origin/<default>` lacks beside one it has). At `on` it joins the standing batch when the queue
+is seeded (`queue.mjs transfer <KEY> standing --main-first`, which a child of a running feature batch
+may make; its row records `moved_from.main_first`), and nothing goes with it: a ticket in the plan
+with a Jira link to it stays, held until it is Done and on the base, as an outside `build` blocker is,
+and one with no link of its own is asked about. One that cannot move (parked, asked a question,
+running, with a PR here, on a cycle, held behind a ticket that stays, owning a criterion's spec in
+the feature plan, or with no standing batch running on the default branch to join) stays, held behind the spine
+like any child, the plan naming why; a move refused at seeding parks it asking whether to move it by
+hand. At `shadow` the plan says what would move and moves nothing.
+
 Triage gives every open blocker one of the three calls, and refuses a record missing one. A record
 written before the calls reads a boolean `needs` as `build` (true) or `none` (false). A blocker that is
 also the person's step (a §4 Person-step or Person-input label) holds as whichever of the step and the

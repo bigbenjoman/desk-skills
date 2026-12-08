@@ -62,6 +62,14 @@ lag the pass cannot count (a base ref never fetched) holds nothing and is report
 sync left to a conflict fix try holds the same way. Feature mode here is the decision `plan-batch`
 recorded on the queue when it seeded (`feature`), not whatever `feature.json` names.
 
+**Under §3b "Feature main first"** (unset is `off`), in any mode,
+a base still more than those 20 commits behind after the pass's sync step (the base gate ran, or the
+sync waits for the preview-build slot) starts no new ticket until it syncs, at `on`; and each file
+the base's sync conflicted on at two base heads within 14 days (`conflicts.jsonl`, `desk/bin/conflict-record.mjs`
+`repeatBaseConflicts`) is one `WAITING ON YOU` item naming it and recommending that the batch's change
+to it land on §0 Default branch first. At `shadow` the item is said and the hold is only reported.
+`plan-batch`'s side of the row is in `order-and-holds.md`.
+
 **A conflict goes to a conflict fix worker before it comes to you** (`base-fix.mjs`), where §3
 `pr-conflict-unreviewed` is `yes`: the base is merged work no reviewer has read as one change. The
 pass starts a task worker in the base worktree, under the id `base-<branch>` with its ticket file in

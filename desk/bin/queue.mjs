@@ -16,7 +16,7 @@ import { handoffTarget, openPrOf, fetchPrHead, repointToPr, requeueStage, writeH
 import { answered } from './decider.mjs';
 import { notReached } from './park-words.mjs';
 import { prNames } from './recoveries.mjs';
-import { spineMerger } from './spine-check.mjs';
+import { ownedIds, spineMerger } from './spine-check.mjs';
 import { isSpineOf, ownsSpecsOf, runsInCloud, notDeskPr } from './pass/shared.mjs';
 import { parseClearsWhen, describeCond, CLEARS_WHEN_FORMS, runCheck, ownDraftWhy, withQuestion, personClears } from './clears-when.mjs';
 import { recordMerge, recordEstimateMerge, ghMergedPrs, describe as describeHistory, sizeOf } from './desk-q-eta.mjs';
@@ -33,6 +33,7 @@ import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs
 import { gapsOnOpenPr, reviewOnlyRefusal, stuckAtHead, stuckFindings } from './fix-tries.mjs';
 import { gapsRoute } from './accept-gaps.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
+import { dirtyOf, unpushedOf, listed as firstFive } from './pass/settle.mjs';
 import { execGit, REMOTE_GIT_MS } from './remote-git.mjs';
 import { isNone } from './config-schema.mjs';
 import { takePreviewSlot, freePreviewSlot, keepPreviewSlot } from './preview-slot.mjs';
@@ -1092,7 +1093,7 @@ function worktreeHolds(wt, held) {
   const holds = [];
   let branch = 'HEAD';
   try {
-    const dirty = lines('status', '--porcelain').map((l) => l.slice(3));
+    const dirty = dirtyOf((a) => lines(...a).join('\n'));
     branch = lines('rev-parse', '--abbrev-ref', 'HEAD')[0];
     holds.push(...held({ dirty, branch, lines }));
   } catch (e) { holds.push(`git cannot read it (${String(e.stderr || e.message).trim().split('\n')[0]})`); }
@@ -1125,10 +1126,9 @@ function dropWorktree(key, t) {
 // What a worktree holds that origin lacks, as removeWorktree's `held` reads it: uncommitted or untracked
 // files, and commits no origin ref has.
 function unsavedWork({ dirty, lines }) {
-  const listed = (ls) => `${ls.slice(0, 5).join('; ')}${ls.length > 5 ? `; and ${ls.length - 5} more` : ''}`;
-  const holds = dirty.length ? [`uncommitted or untracked files: ${listed(dirty)}`] : [];
-  const unpushed = lines('log', '--format=%h %s', 'HEAD', '--not', '--remotes=origin');
-  if (unpushed.length) holds.push(`${unpushed.length} commit(s) not pushed: ${listed(unpushed)}`);
+  const holds = dirty.length ? [`uncommitted or untracked files: ${firstFive(dirty)}`] : [];
+  const unpushed = unpushedOf((a) => lines(...a).join('\n'));
+  if (unpushed.length) holds.push(`${unpushed.length} commit(s) not pushed: ${firstFive(unpushed)}`);
   return holds;
 }
 // Why the worktree of `key` (ticket `t`) is not clean, or null when it is or there is none: what it holds
@@ -1225,14 +1225,16 @@ function carryAnswers(key, to) {
 // here, and its next worker is cut from that batch's base. `sibling` (plan-batch at §3b "Epic sibling
 // sync" yes) lets a child of a running feature batch join another epic's batch, but only one holding an
 // open Jira blocker of it: there it is held behind that blocker on the same base, rather than waiting
-// for the blocker to reach this base through the default branch. With `handOver`, that batch (one
-// transfer --base started for it) is handed to the supervisor in the same write.
+// for the blocker to reach this base through the default branch. `mainFirst` (plan-batch at §3b "Feature
+// main first" on) lets a child of a running feature batch join the standing batch, so a change that
+// restructures code lands on the default branch before its base builds on it. With `handOver`, that
+// batch (one transfer --base started for it) is handed to the supervisor in the same write.
 // With `retarget`, a ticket whose open PR desk opened goes too, PR and all: it stays done there, its
 // worktree kept, which must hold nothing origin lacks, and its PR moved onto that batch's base pinned to
 // its recorded head (retargetPr), as the last step before the queues are written. Its blockers in that
 // batch then hold its merge (merge_order) and those in no batch hold it until Done and landed there
 // (merge_after), as the merge holds of a built ticket do.
-function transfer(q, key, to, { sibling = false, handOver = false, retarget = false } = {}) {
+function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = false, retarget = false } = {}) {
   const t = ticket(q, key);
   if (t.state === 'running') throw new Error(`${key} is running: stop its worker first. Nothing was moved`);
   const withPr = t.result?.pr != null && t.pr_status?.state !== 'CLOSED';
@@ -1256,11 +1258,19 @@ function transfer(q, key, to, { sibling = false, handOver = false, retarget = fa
   if (!existsSync(recFile)) throw new Error(`no triage record for ${key}: run triage.sh ${key} first. Nothing was moved`);
   const r = readTriage(stateDir(), key);
   const epic = r.epic?.key;
+  // A criterion's owner in this batch's feature plan makes its spec pass on this base, and no other child
+  // may. The queue's own owner table is the plan in force: the feature.json draft can name owners that
+  // plan-batch never seeded (feature mode off, the spine parked at triage).
+  if (mainFirst && ownsSpecsOf(q, t)) {
+    throw new Error(`${key} owns the spec of ${ownedIds(q.owners, t.key).join(', ')} in this batch's feature plan, which only this base can make pass: name another owner first. Nothing was moved`);
+  }
   const epicHeld = epic && epic !== name && running.some((b) => b.name === epic);
-  if (epicHeld && !sibling) throw new Error(`${key} is a child of epic ${epic}, whose feature batch ${epic} is running: it joins that batch, never another. Nothing was moved`);
+  if (epicHeld && !sibling && !(mainFirst && name == null)) throw new Error(`${key} is a child of epic ${epic}, whose feature batch ${epic} is running: it joins that batch, never another. Nothing was moved`);
   lock(`${dest.queue}.lock`);
   const tq = readQueue(dest.queue);
   if (finished(tq)) throw new Error(`${batchWord(dest)} finished meanwhile. Nothing was moved`);
+  // Main first lands the ticket on the default branch, so a standing batch on a base of its own is no destination.
+  if (mainFirst && baseOf(tq) !== baseOf({})) throw new Error(`${batchWord(dest)} runs on ${baseOf(tq)}, not ${baseOf({})}, so ${key} would not land on ${baseOf({})} first. Nothing was moved`);
   if (tq.tickets && Object.hasOwn(tq.tickets, key)) throw new Error(`${key} is already in ${batchWord(dest)} (${tq.tickets[key].state}). Nothing was moved`);
   tq.tickets ??= {};
   if (sibling && !tq.epic) throw new Error(`${batchWord(dest)} names no epic, so it is no sibling epic's batch: move ${key} without --sibling. Nothing was moved`);
@@ -1355,7 +1365,8 @@ function transfer(q, key, to, { sibling = false, handOver = false, retarget = fa
   // A pin to this computer is the person's (queue.mjs local), so it goes with the ticket.
   if (t.location === 'local') Object.assign(tq.tickets[key], { location: 'local', ...(t.pinned ? { pinned: t.pinned } : {}) });
   // `sibling` marks a child of another epic placed here on purpose (batches.mjs belongsElsewhere).
-  tq.tickets[key].moved_from = { batch: from.name ?? null, base: baseOf(q), at: new Date().toISOString(), ...(sibling ? { sibling: true } : {}) };
+  // `main_first` marks a child of a feature batch sent here to land on the default branch first.
+  tq.tickets[key].moved_from = { batch: from.name ?? null, base: baseOf(q), at: new Date().toISOString(), ...(sibling ? { sibling: true } : {}), ...(mainFirst ? { main_first: true } : {}) };
   if (handOver) tq.supervised = true;
   // An epic whose plan waits on the person notes where its child went: the supervisor's next plan tick
   // discards the batch once no unfinished child is left (epic-plan.mjs actOnPlan), naming these.
@@ -1741,11 +1752,13 @@ switch (cmd) {
   // refused.
   // --retarget: a ticket with an open PR desk opened goes too, its PR moved onto that batch's base (transfer).
   case 'transfer': {
-    const [key, to, branch] = args.filter((a) => a !== '--sibling' && a !== '--retarget');
+    const [key, to, branch] = args.filter((a) => a !== '--sibling' && a !== '--main-first' && a !== '--retarget');
     const sibling = args.includes('--sibling');
+    const mainFirst = args.includes('--main-first');
     const retarget = args.includes('--retarget');
-    if (!key || !to || (to === '--base' && !branch)) throw new Error('usage: queue.mjs transfer <TICKET> <batch | standing | --base <branch>> [--sibling] [--retarget]');
-    if (to !== '--base') { console.log(transfer(q, key, to, { sibling, retarget })); break; }
+    if (!key || !to || (to === '--base' && !branch)) throw new Error('usage: queue.mjs transfer <TICKET> <batch | standing | --base <branch>> [--sibling | --main-first] [--retarget]');
+    if (mainFirst && (sibling || !/^standing$/i.test(to))) throw new Error('queue.mjs transfer: --main-first moves a ticket into the standing batch only, without --sibling. Nothing was moved');
+    if (to !== '--base') { console.log(transfer(q, key, to, { sibling, mainFirst, retarget })); break; }
     ticket(q, key);
     // Starting one hands it to the supervisor with no plan approval, which needs what admit --base needs.
     const grant = permission('autopilot-workers');
