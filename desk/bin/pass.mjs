@@ -171,7 +171,10 @@ import {
   writeBeat,
 } from './borrow.mjs';
 import { ANSWER_HEAD } from './briefing.mjs';
-import { callLogin } from './call-login.mjs';
+import {
+  callLogin,
+  holdOn,
+} from './call-login.mjs';
 import {
   admitRun,
   priorityOf,
@@ -833,6 +836,7 @@ import {
   frontSlotLedger,
   frontWaitsPass,
   gateListsOf,
+  handoffCanStart,
   isSpineOf,
   linksLine,
   liveReadsUnparsed,
@@ -4857,8 +4861,8 @@ const priorityRankOf = (k) => {
 const heldRankOf = inheritedRank(Object.values(fresh.tickets), priorityRankOf);
 // The tickets running in this repo's other batches fill places too, each as { key, batch, files } from
 // its batch's queue and triage record, and those handed off there between sessions with `handoff: true`
-// (budgetHolds); a review try there fills none, as here. A queue that does not read counts nothing, and
-// is named in the report.
+// (budgetHolds) while they could start (handoffCanStart, under that batch's own usage hold); a review
+// try there fills none, as here. A queue that does not read counts nothing, and is named in the report.
 // Read here for the ready list, and again from the queues read under the borrow lock before any spawn.
 const elsewhereRunning = [];
 const budgetUnread = [];
@@ -4871,9 +4875,13 @@ const countElsewhere = (queues) => {
     if (o.slug !== budgetSlug) continue;
     if (o.error) { budgetUnread.push(o.error); continue; }
     const triageDir = join(E.batchPaths(budgetSlug, o.batch).state, 'triage');
+    // Held as that batch's own passes record it: a usage_hold on this repo's login (holdOn; with no Claude
+    // login for new work, none holds), or its last pass held on usage or pacing.
+    const usageHeld = (!!REPO_LOGIN && !!holdOn([o.q], REPO_LOGIN, OWN_LOGIN, Date.now())) || o.q?.pass?.hold?.cause === 'usage';
     for (const t of Object.values(o.q.tickets ?? {})) {
       const handoff = t?.state === 'triaged' && toHandoff(t);
       if ((t?.state !== 'running' && !handoff) || !t.key || reviewOnlyTry(t)) continue;
+      if (handoff && !handoffCanStart(t, usageHeld)) continue;
       let rec = null;
       try { rec = JSON.parse(readFileSync(join(triageDir, `${t.key}.json`), 'utf8')); } catch { /* no record: names no file */ }
       elsewhereRunning.push({ key: t.key, batch: o.batch, files: scopeFiles(rec), size: sizeIn(rec), ...(handoff ? { handoff: true } : {}), ...(isSweep(rec, SWEEP.files) ? { sweep: true } : {}) });
@@ -5033,7 +5041,10 @@ const reviewKeys = new Set(runningAll.filter(reviewOnlyTry).map((r) => r.key));
 // as if it ran, so a new ticket does not start on them and hold it out. Against new tickets only:
 // handoffs among themselves count the running alone, and start in queue order, so none holds another
 // forever. Read from the queue as the pass found it; a handoff the loop starts is running from then.
+// Only one that could start this pass fills them (handoffFills): one with a blocker or a question
+// open, or held with the batch on a usage limit, fills none until it can start again.
 const handedOffKeys = new Set(all.filter((t) => t.state === 'triaged' && toHandoff(t) && !reviewOnlyTry(t)).map((t) => t.key));
+const handoffFills = (k) => handoffCanStart(fresh.tickets[k], !!(USAGE_HOLD || usageStop));
 // A ticket whose worker already printed AUTOPILOT_DONE has finished, whatever its state says. The
 // orchestrator can requeue a parked ticket that in fact finished (answer.mjs only records the answer;
 // un-parking is the orchestrator's decision), and this loop would spawn a SECOND worker onto a
@@ -5062,7 +5073,7 @@ const spawnPos = new Map(Object.keys(fresh.tickets).map((k, i) => [k, i]));
 const above = (a, b) => (spawnPos.get(a) ?? Infinity) < (spawnPos.get(b) ?? Infinity);
 const atFront = (t) => placedFront(t) && !runningKeys.has(t.key) && !alreadyFinished(t);
 // Each file of r's at its budget: the file, its places, the running tickets of this batch that fill
-// them (`by`), its handoffs waiting for their next session (`handoff`; for a ticket not itself handed
+// them (`by`), its handoffs that could start their next session (`handoff`; for a ticket not itself handed
 // off, leaving out those below it where it is at the front), the tickets at the front above it that
 // take the file first (`front`; for a handoff, each not itself held) and the repo's other batches'
 // (`elsewhere`, { key, batch, handoff? }). A front ticket counts handoffs above it alone, and a handoff
@@ -5080,7 +5091,7 @@ const budgetHolds = (r) => {
   const placedNew = newTicket && atFront(r);
   for (const f of budgetFiles(r.key)) {
     const by = [...runningKeys].filter((k) => k !== r.key && !reviewKeys.has(k) && counts(k) && budgetFiles(k).includes(f));
-    const handoff = newTicket ? [...handedOffKeys].filter((k) => k !== r.key && !runningKeys.has(k) && budgetFiles(k).includes(f) && !(placedNew && above(r.key, k))) : [];
+    const handoff = newTicket ? [...handedOffKeys].filter((k) => k !== r.key && !runningKeys.has(k) && handoffFills(k) && budgetFiles(k).includes(f) && !(placedNew && above(r.key, k))) : [];
     const front = newTicket ? [] : all.filter((t) => t.key !== r.key && atFront(t) && above(t.key, r.key) && counts(t.key) && budgetFiles(t.key).includes(f) && budgetHolds(t).length === 0).map((t) => t.key);
     const elsewhere = elsewhereRunning.filter((o) => o.key !== r.key && !runningKeys.has(o.key) && (newTicket || !o.handoff) && (quiet || !o.sweep || o.handoff) && o.files.includes(f))
       .map(({ key, batch, handoff: h }) => ({ key, batch, ...(h ? { handoff: true } : {}) }));
