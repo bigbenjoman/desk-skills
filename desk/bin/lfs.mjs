@@ -6,8 +6,8 @@
 //   node lfs.mjs in-use <dir> [<ref>]      exit 0 printing each .gitattributes declaring LFS, else exit 1;
 //                                          the working tree without a ref
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { ticketNeeds } from './ticket-needs.mjs';
 
 // Why a ticket's build or tests read LFS files, from its triage record, or null: those that run the app
@@ -39,7 +39,8 @@ export const lfsInUse = (dir, ref = null) => lfsAttributes(dir, ref).length > 0;
 export const LFS_PULL = 'This repository keeps files in Git LFS (its `.gitattributes` declares `filter=lfs`), and your checkout may hold pointer text in their place: ' +
   'before you build or test, run `git lfs install && git lfs pull` (install `git-lfs` first if `git lfs version` fails), so you work on the real files.';
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+const isMain = (() => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } })();
+if (isMain) {
   const [cmd, arg, ref] = process.argv.slice(2);
   if (cmd === 'in-use' && arg) {
     const files = lfsAttributes(arg, ref ?? null);

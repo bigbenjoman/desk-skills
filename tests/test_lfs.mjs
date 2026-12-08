@@ -1,9 +1,10 @@
 // suite: Git LFS: which tickets pull, detection, and the cloud brief's step
 // layer: L2
 // lfs.mjs against scratch git repos, and the cloud briefs it adds a step to.
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { lfsNeeded, lfsInUse, lfsAttributes, LFS_PULL } from '../desk/bin/lfs.mjs';
 import { cloudPrompt, cloudFixPrompt } from '../desk/bin/cloud-worker.mjs';
 import { scratch } from './scratch.mjs';
@@ -40,6 +41,16 @@ t('filter=lfs inside another attribute is not', lfsInUse(repo('substring', { '.g
 t('a rule ending the line in filter=lfs is', lfsInUse(repo('bare', { '.gitattributes': '*.png filter=lfs\n', 'a.txt': 'x' })), true);
 t('the declaring files are listed at a ref, without its prefix', lfsAttributes(join(T, 'nested'), 'HEAD').join(','), 'apps/web/.gitattributes');
 t('and in the working tree', lfsAttributes(join(T, 'nested')).join(','), 'apps/web/.gitattributes');
+
+// The CLI setup-worktree.sh and desk-setup run, reached through a linked bin directory as an install is.
+const bin = join(T, 'linked-bin');
+symlinkSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin'), bin);
+const cli = (...a) => { const r = spawnSync(process.execPath, [join(bin, 'lfs.mjs'), ...a], { encoding: 'utf8' }); return `${r.status} ${r.stdout.trim()}`; };
+writeFileSync(join(T, 'renders.json'), '{"renders": true}');
+t('in-use through a link lists the declaring file', cli('in-use', join(T, 'nested'), 'HEAD'), '0 apps/web/.gitattributes');
+t('in-use through a link fails a repo without LFS', cli('in-use', join(T, 'plain'), 'HEAD'), '1 ');
+t('need through a link says why', cli('need', join(T, 'renders.json')), '0 triage says it renders');
+t('need through a link fails with no record', cli('need', join(T, 'none.json')), '1 ');
 
 // AC3: a cloud session in an LFS repo is told to pull before it builds; others are told nothing.
 const brief = { key: 'K-1', repo: 'acme/widgets', base: 'main', branch: 'feat/K-1-x', text: 'Fix it', tests: [] };
