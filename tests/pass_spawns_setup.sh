@@ -3,8 +3,8 @@
 # parts share. They were one suite, whose sections ran in order and read what the sections before them
 # left: X-1's batch with its running X-9, which holds one of the repo's worker slots from then on; the
 # cloud workers' stub claude and gh, and a login that trusts the checkout; and, later, X-3's and X-2's
-# batches. A part that starts after the sections which built one of these rebuilds it here, with no
-# check of its own: the checks on it stay with the part that holds its section. Not a suite:
+# batches. The part that holds a section builds its state with these helpers, and a part that starts
+# after it rebuilds the same state with them, with no check of its own. Not a suite:
 # tests/run.sh runs only tests/test_*.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
@@ -113,8 +113,8 @@ node -e 'const f = process.argv[1], fs = require("fs"); fs.writeFileSync(f, fs.r
 
 # X-3's and X-2's batches, each one ticket started by a pass --batch whose worktree setup names its
 # database: X-3's migrate went through, X-2's failed (tests/test_pass_spawns_recovery.sh, DS-431).
-# The recoveries build them with DESK_QUEUE set to their RR queue, so they are not this repo's batches
-# under DESK_HOME and hold none of its worker slots: a part that rebuilds them sets that queue first.
+# The recoveries build them with DESK_QUEUE set to a scratch queue of their own, so they are not this
+# repo's batches under DESK_HOME and hold none of its worker slots: a part that rebuilds them sets one first.
 spawns_x3_batch(){
 cat > "$T/desk/bin/setup-worktree.sh" <<EOF
 mkdir -p "$T/wt/\$2"; echo "[setup-worktree] worktree=$T/wt/\$2"; echo "[setup-worktree] branch=\$3"

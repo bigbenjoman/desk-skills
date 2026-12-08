@@ -22,57 +22,9 @@ spawns_after_opening
 # ---- DS-124: cloud workers
 # A ticket plan-batch placed in the cloud starts as one `claude --cloud` session, run through script
 # since the pass has no terminal, is done once GitHub shows its PR, and parks when the start fails.
-# The stub claude answers --cloud with the recorded output (tests/fixtures/cloud/).
 export DESK_QUEUE="$T/queue-cl.json" DESK_AUTOPILOT_STATE="$T/state-cl"
 mkdir -p "$T/state-cl/logs" "$T/state-cl/tickets"
-cat > "$T/stub/claude" <<EOF
-#!/bin/sh
-[ "\$1" = auth ] && { printf '{"loggedIn":true,"email":"%s@example.com"}\n' "\$(basename "\${CLAUDE_CONFIG_DIR:-default}")"; exit 0; }
-if [ "\$1" = --cloud ]; then
-  printf '%s' "\$2" > "$T/cloud-prompt"
-  printf '%s|%s\n' "\$3" "\$4" > "$T/cloud-name"
-  printf '%s' "\${CLAUDE_CONFIG_DIR-unset}" > "$T/cloud-login"
-  [ -e "$T/cloud-fail" ] && { cat "$S/fixtures/cloud/print-refused.txt" >&2; exit 1; }
-  # This test script holds the queue lock from the session's start, so the pass's writes after it are refused.
-  if [ -e "$T/lock-after-cloud" ]; then mkdir "\$DESK_QUEUE.lock"; echo $$ > "\$DESK_QUEUE.lock/pid"; fi
-  cat "$S/fixtures/cloud/created.txt"; exit 0
-fi
-# A follow-up to a session: recorded, and answered as the CLI queues one.
-if [ "\$1" = -p ] && [ "\$3" = --cloud ]; then
-  printf '%s|%s|%s\n' "\$4" "\$5" "\$6" >> "$T/cloud-sent"
-  printf '%s\n' "\$2" >> "$T/cloud-sent-msg"
-  printf '%s' "\${CLAUDE_CONFIG_DIR-unset}" > "$T/cloud-send-login"
-  # A failure file with text in it is the CLI's error for that send; an empty one is a refusal.
-  [ -s "$T/cloud-send-fail" ] && { cat "$T/cloud-send-fail" >&2; exit 1; }
-  [ -e "$T/cloud-send-fail" ] && { cat "$S/fixtures/cloud/stream-json-refused.txt" >&2; exit 1; }
-  cat "$S/fixtures/cloud/send-json.json"; exit 0
-fi
-echo '[{"sessionId": "live-1"}]'
-EOF
-cat > "$T/stub/gh" <<EOF
-#!/bin/sh
-echo "\$*" >> "$T/gh-calls"
-# DS-1246: desk's gh wrapper holding a read for an empty bucket, exit 75: the PR list, or the branch read.
-[ "\$1 \$2" = "pr list" ] && [ -e "$T/cloud-held-prs" ] && { echo "desk gh wrapper: this background read was not sent" >&2; exit 75; }
-[ "\$1" = api ] && [ -e "$T/cloud-held-branch" ] && case "\$2" in */branches/*) echo "desk gh wrapper: this background read was not sent" >&2; exit 75 ;; esac
-[ "\$1 \$2" = "pr list" ] && [ -e "$T/cloud-prs.json" ] && cat "$T/cloud-prs.json"
-[ "\$1" = api ] && [ -e "$T/cloud-push-fail" ] && case "\$2" in */branches/*) echo 'gh: Server Error (HTTP 502)' >&2; exit 1 ;; esac
-[ "\$1" = api ] && [ -e "$T/cloud-push" ] && case "\$2" in */branches/*) cat "$T/cloud-push" ;; esac
-# A cloud PR's commits, body and comments: none of them, unless a test writes its own.
-case "\$*" in "pr view "*body,commits,comments*) if [ -e "$T/cloud-view.json" ]; then cat "$T/cloud-view.json"; else echo '{"body":"","commits":[],"comments":[]}'; fi ;; esac
-# issue-1552: the PR a fix try was sent for, read for its state and head.
-case "\$*" in "pr view "*"--json number,state,headRefOid"*) [ -e "$T/cloud-fixpr.json" ] && cat "$T/cloud-fixpr.json" ;; esac
-# Its head read just before a fix try goes out to a cloud session: "x", unless a test writes its own.
-case "\$*" in "pr view "*"--json headRefOid") if [ -e "$T/cloud-head.json" ]; then cat "$T/cloud-head.json"; else echo '{"headRefOid":"x"}'; fi ;; esac
-# issue-1779: its body alone, read just before a Closes line is added to it: none, unless a test writes one.
-case "\$*" in "pr view "*"--json body") [ -e "$T/cloud-body.json" ] && cat "$T/cloud-body.json" ;; esac
-# Its body and comments read again just before they are edited: as first read, unless a test changes them.
-case "\$*" in "pr view "*"--json body,comments") if [ -e "$T/cloud-live.json" ]; then cat "$T/cloud-live.json"; elif [ -e "$T/cloud-view.json" ]; then cat "$T/cloud-view.json"; fi ;; esac
-# issue-1743: a new writer's PR read for a comment saying its leased push was refused: none, unless a test writes its own.
-case "\$*" in "pr view "*"--json comments") if [ -e "$T/cloud-comments.json" ]; then cat "$T/cloud-comments.json"; else echo '{"comments":[]}'; fi ;; esac
-exit 0
-EOF
-chmod +x "$T/stub/claude" "$T/stub/gh"
+spawns_cloud_stubs
 cloud_ticket(){ q add "$1"; q set "$1" state=triaged lane=A "branch=feat/$1" location=cloud
   printf '# %s\n\nSource: the user, in this conversation\n\nMake the widget save. AC1: it saves.\n' "$1" > "$T/state-cl/tickets/$1.md"; }
 q init cl; q set-batch concurrency=2
@@ -101,7 +53,7 @@ q park TP-4 "which colour?"; q set TP-4 session_id=sess-tp4 'start_place={"where
 check "issue-1840 AC1 a trust-gap pin records its reason on the ticket" '[ "$(field TP-1 location)" = "\"local\"" ] && [ "$(field TP-1 pinned)" = "\"login-trust:default\"" ] && [ "$(field TP-2 pinned)" = null ]'
 out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1840 while the login has not trusted the checkout, the trust-gap pin stays" '[ "$(field TP-1 location)" = "\"local\"" ] && [ "$(field TP-1 pinned)" = "\"login-trust:default\"" ] && ! echo "$out" | grep -q "cloud trust:"'
-node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ projects: { [process.argv[2]]: { hasTrustDialogAccepted: true } } }))' "$HOME/.claude.json" "$CL_MAIN"
+spawns_trust_checkout
 out=$(node "$B/pass.mjs" 2>&1)
 check "issue-1840 AC2 once the login trusts the checkout, the trust-gap pin on an unstarted ticket is cleared, so placement at start may send it to the cloud" '[ "$(field TP-1 location)" != "\"local\"" ] && [ "$(field TP-1 pinned)" = null ]'
 check "issue-1840 AC2 the pass says so in one line" '[ "$(echo "$out" | grep -c "cloud trust: claude default now trusts this checkout, so cleared the local pin it made on TP-1;")" -eq 1 ]'

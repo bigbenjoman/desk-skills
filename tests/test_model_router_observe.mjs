@@ -4,7 +4,7 @@
 // Synthetic state and usage directories: launch evidence written through model-router-evidence.mjs,
 // worker logs with and without an init event, settings with the observer off, on, dry, before its
 // activation and past its window, and a stand-in transport that answers, stalls or counts. Nothing is
-// sent anywhere. The pass's own launches with observation on and off are compared in test_pass_spawns_collisions.sh.
+// sent anywhere. The pass's own launches with observation on and off are compared in test_pass_spawns_screenshots.sh.
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
