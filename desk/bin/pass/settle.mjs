@@ -1,0 +1,239 @@
+// Settle verbs: mechanical fixes the pass makes itself, each behind preconditions code checks, each
+// logged with how to undo it. The reconcile step (pass/reconcile.mjs) gathers each verb's reads and calls
+// it; a verb starts no process and reads nothing itself. No settle verb is a command a decider is given.
+//
+// A verb is { id, preconditions(state) -> { ok, why }, act(state) -> the settle action's fields,
+// undo(state) -> the command that undoes it }. `why` names the first precondition that failed.
+//
+// Config §3b has one row per verb (its id): off, shadow or on, unset off. At shadow the verb changes
+// nothing and logs one would-do line. A PR close is also under config §3 pr-close-superseded: at yes
+// the PR is closed, at ask the person is given one item for it and it stays open, at no it is left. A
+// mirrored link is under config §3 jira-edit the same way.
+import { DESK_PR_FENCE } from './ticketless-prs.mjs';
+import { loginIn } from '../gate.mjs';
+import { mergedPrs, recordedPr } from '../queue-store.mjs';
+import { HELD_PREFIX, keyPattern } from '../batch-state.mjs';
+import { repoOfPr } from './pr-status.mjs';
+import { blockersFact } from '../desk-q-eta.mjs';
+import { projectOf } from '../link-requests.mjs';
+
+export const RELEASE_LANDED = 'settle-release-landed';
+export const CLOSE_SUPERSEDED = 'settle-close-superseded';
+export const LINK_MIRROR = 'settle-link-mirror';
+export const DROP_WORKTREE = 'settle-drop-worktree';
+export const SETTLE_ROWS = Object.freeze([RELEASE_LANDED, CLOSE_SUPERSEDED, LINK_MIRROR, DROP_WORKTREE]);
+// The §3 row a PR close is asked under.
+export const CLOSE_GRANT = 'pr-close-superseded';
+// The §3 row a mirrored link is made or removed under.
+export const LINK_GRANT = 'jira-edit';
+
+const MODES = ['off', 'shadow', 'on'];
+// Each verb's mode, from `read(rowId)`: unset or unknown is off.
+export function settleModes(read) {
+  return Object.fromEntries(SETTLE_ROWS.map((r) => {
+    const v = String(read(r) ?? '').trim().toLowerCase();
+    return [r, MODES.includes(v) ? v : 'off'];
+  }));
+}
+
+// What a verb remembers it did, so the same verb on the same target at the same head runs once.
+export const ranId = (verb, target, head) => `${verb}|${target}|${head ?? ''}`;
+
+const ok = { ok: true, why: null };
+// `hold`, where a verb gives one, says what kind of work kept it.
+const no = (why, hold = null) => ({ ok: false, why, ...(hold ? { hold } : {}) });
+
+// A held ticket whose every blocker has landed on its base is released.
+//   state: { key, blockers: [{ key, landed }], outside, base }, `landed` true, false or null where it was not
+//   read, `outside` the blockers held in no batch (held_outside), which queue.mjs hold refuses
+export const releaseLanded = Object.freeze({
+  id: RELEASE_LANDED,
+  preconditions(s) {
+    if (!s.blockers?.length) return no(`${s.key} is held behind no blocker`);
+    const unmet = s.blockers.find((b) => b.landed !== true);
+    if (unmet) return no(`${unmet.key} has not landed on ${s.base}${unmet.landed == null ? ' (not read)' : ''}`);
+    return ok;
+  },
+  act: () => ({ verb: 'release' }),
+  undo: (s) => {
+    const by = s.blockers.map((b) => b.key);
+    if (!s.outside?.length) return `queue.mjs hold ${s.key} ${by.join(' ')}`;
+    return `queue.mjs set ${s.key} state=parked "held_by=${by.join('|')}" "held_outside=${s.outside.join('|')}" park.kind=hold "park.question=${HELD_PREFIX}: blocked by ${by.join(', ')}"`;
+  },
+});
+
+// An open desk PR of a ticket whose work another PR for the same ticket has merged is closed unmerged.
+//   state: { pr: { number, body, author, baseRefName, createdAt }, ticket, by: { pr, state, mergedAt } (the
+//   superseding PR as read now; state null where unread), handle (desk's logins, comma-joined), base, repo }
+export const closeSuperseded = Object.freeze({
+  id: CLOSE_SUPERSEDED,
+  preconditions(s) {
+    const n = s.pr.number;
+    if (!String(s.pr.body ?? '').includes(DESK_PR_FENCE)) return no(`PR #${n} carries no desk fence, so a person may have opened it`);
+    const author = s.pr.author?.login ?? null;
+    if (!author || !loginIn(author, s.handle)) return no(`PR #${n} was opened by ${author ?? 'an unread account'}, not by desk's account`);
+    if (s.pr.baseRefName !== s.base) return no(`PR #${n} is into ${s.pr.baseRefName}, not ${s.base}`);
+    if (s.by.state !== 'MERGED') return no(`PR #${s.by.pr}, which would supersede it, has not merged (${s.by.state ? `it is ${s.by.state.toLowerCase()}` : 'it could not be read'})`);
+    const opened = Date.parse(s.pr.createdAt ?? ''), merged = Date.parse(s.by.mergedAt ?? '');
+    if (!Number.isFinite(opened) || !Number.isFinite(merged)) return no(`when PR #${n} opened or PR #${s.by.pr} merged could not be read`);
+    if (opened >= merged) return no(`PR #${n} was opened after PR #${s.by.pr} merged, so it is later work`);
+    if (s.ticket.state === 'running') return no(`a worker is running on ${s.ticket.key}`);
+    if (s.ticket.fix && !s.ticket.fix.finished && Number(s.ticket.fix.pr) === Number(n)) return no(`a fix try on PR #${n} is still to run`);
+    return ok;
+  },
+  act: (s) => ({
+    verb: 'close', pr: s.pr.number,
+    comment: `desk is closing this PR unmerged: PR #${s.by.pr} for ${s.ticket.key} merged${s.by.mergedAt ? ` at ${s.by.mergedAt}` : ''} and supersedes it.`
+      + ` To reopen it: \`${closeSuperseded.undo(s)}\`, or the Reopen button below.\n(${s.ticket.key}/desk-autopilot ${CLOSE_SUPERSEDED})`,
+  }),
+  undo: (s) => `gh pr reopen ${s.pr.number}${s.repo ? ` --repo ${s.repo}` : ''}`,
+});
+
+// The worktree of a finished ticket is removed, with its local branch, when it holds nothing a remote
+// lacks and no process works in it.
+//   state: { key, wt, root (the main checkout), finished ('done' in this batch, 'dropped' in none with
+//   Jira done, else null), fix (a fix try is still to run on it), users (the processes working in it, as
+//   text), dirty (uncommitted or untracked files), unpushed (`<sha> <subject>` of each commit no origin
+//   branch has), branch (null when detached), head, pr (the ticket's PR) and onPr (its head is that PR's
+//   head on origin, which keeps the commits once a squash or rebase merge deleted the branch) }. users,
+//   dirty and unpushed are null where unread. A failed precondition's `hold` is `dirty` or `unpushed`
+//   where the worktree holds work.
+// The first five of `ls`, then how many more.
+export const listed = (ls) => `${ls.slice(0, 5).join('; ')}${ls.length > 5 ? `; and ${ls.length - 5} more` : ''}`;
+// What a worktree holds that origin lacks, read with `git` (its arguments, run in the worktree -> stdout,
+// or null where git refused; one that throws, throws): its uncommitted or untracked paths, and
+// `<sha> <subject>` of each commit no origin branch has. queue.mjs reads a worktree it drops with these,
+// and claims.mjs uncommitted reads a claimed worktree with dirtyOf.
+const outLines = (v) => (v == null ? null : String(v).split('\n').filter((l) => l.trim()));
+export const dirtyOf = (git) => outLines(git(['status', '--porcelain']))?.map((l) => l.slice(3)) ?? null;
+export const unpushedOf = (git) => outLines(git(['log', '--format=%h %s', 'HEAD', '--not', '--remotes=origin']))?.map((l) => l.trim()) ?? null;
+export const dropWorktree = Object.freeze({
+  id: DROP_WORKTREE,
+  preconditions(s) {
+    if (!s.finished) return no(`${s.key} is not done or dropped`);
+    if (s.fix) return no(`a fix try on ${s.key} is still to run`);
+    if (s.users == null) return no(`which processes work in ${s.wt} could not be read`);
+    if (s.users.length) return no(`it is the working folder of ${s.users.join(', ')}`);
+    if (s.dirty == null || s.unpushed == null || !s.head) return no(`git could not read ${s.wt}`);
+    if (s.dirty.length) return no(`it has uncommitted or untracked files: ${listed(s.dirty)}`, 'dirty');
+    if (s.unpushed.length) return no(`it has ${s.unpushed.length} commit(s) on no origin branch: ${listed(s.unpushed)}`, 'unpushed');
+    return ok;
+  },
+  act: (s) => ({ verb: 'drop-worktree', wt: s.wt, branch: s.branch, head: s.head }),
+  // Its head is on origin, so the worktree and branch come back from it: from its PR's head where no
+  // branch there holds it.
+  undo: (s) => `${s.onPr ? `git -C ${s.root} fetch origin refs/pull/${s.pr}/head && ` : ''}git -C ${s.root} worktree add ${s.branch ? `-b ${s.branch}` : '--detach'} ${s.wt} ${s.head}`,
+  // What the person runs to settle a worktree kept for `hold`.
+  settle: (s, hold) => (hold === 'dirty'
+    ? `commit and push them, or discard them and remove it with \`git -C ${s.root} worktree remove --force ${s.wt}\``
+    : s.branch ? `push them with \`git -C ${s.wt} push origin ${s.branch}\`, or remove it and them with \`git -C ${s.root} worktree remove ${s.wt} && git -C ${s.root} branch -D ${s.branch}\``
+      : `put them on a branch and push it, or remove it and them with \`git -C ${s.root} worktree remove ${s.wt}\``),
+});
+
+// dropWorktree's reads of a worktree, made with the caller's `users` (-> the processes working in it, as
+// text, or null unread), `git` (its arguments, run in the worktree -> stdout, or null where git
+// refused), `fetched` (-> whether origin's branches were fetched just now, so one deleted there is not
+// taken as still holding its commits) and `prHead` (-> the head of the ticket's PR on origin, or null).
+// git is read only where no process works in it, and prHead only where commits are on no origin branch.
+// -> { users, dirty, unpushed, branch, head, onPr }, each null where unread.
+export function worktreeRead({ users, git, fetched, prHead = () => null }) {
+  const who = users();
+  const out = { users: who, dirty: null, unpushed: null, branch: null, head: null, onPr: false };
+  if (!who || who.length) return out;
+  const first = (v) => outLines(v)?.[0]?.trim() ?? null;
+  out.head = first(git(['rev-parse', '--verify', '-q', 'HEAD']));
+  const branch = first(git(['rev-parse', '--abbrev-ref', 'HEAD']));
+  out.branch = branch && branch !== 'HEAD' ? branch : null;
+  out.dirty = dirtyOf(git);
+  out.unpushed = fetched() ? unpushedOf(git) : null;
+  if (out.unpushed?.length && out.head && prHead() === out.head) { out.unpushed = []; out.onPr = true; }
+  return out;
+}
+
+// The removal the pass makes for drop-worktree action `a` ({ wt, branch, head }), with `git` (its
+// arguments, run in the main checkout -> { ok, out }). The worktree is removed without --force, so git
+// refuses it should a file have appeared since it was read; its branch is deleted only while it still
+// points at the head read. -> { refused, branchLeft }: git's words where it refused either, else null.
+export function removeFinished(a, git) {
+  const rm = git(['worktree', 'remove', a.wt]);
+  if (!rm.ok) return { refused: rm.out || 'git refused', branchLeft: null };
+  if (!a.branch) return { refused: null, branchLeft: null };
+  const b = git(['update-ref', '-d', `refs/heads/${a.branch}`, a.head]);
+  return { refused: null, branchLeft: b.ok ? null : (b.out || 'git refused') };
+}
+
+// A ticket's dependency written as a line of its description, mirrored as the Blocks link autopilot reads.
+// Only a line reading exactly "Blocked by <KEY>" counts, any case, one key, an optional leading bullet.
+const BLOCKED_BY_LINE = /^\s*(?:[-*•]+\s+)?blocked by\s+([A-Za-z][A-Za-z0-9_]*-[0-9]+)\s*$/i;
+// The keys `text`'s "Blocked by <KEY>" lines name, uppercased, once each, in order.
+export function blockedByLines(text) {
+  const keys = String(text ?? '').split(/\r?\n/).map((l) => BLOCKED_BY_LINE.exec(l.replace(/\\-/g, '-'))?.[1]?.toUpperCase()).filter(Boolean);
+  return [...new Set(keys)];
+}
+// What the link mirror reads of an issue, from `desk-jira get <KEY> --json`: its description and the keys
+// it is blocked by, as the rest of desk reads them.
+export const issueOf = (raw) => ({
+  exists: true,
+  description: String(raw?.fields?.description ?? ''),
+  blockedBy: blockersFact(raw).map((b) => b.key),
+});
+// The desk-jira arguments that make and remove the link "key is blocked by other".
+export const linkArgs = (key, other) => ['link', key, 'blocked-by', other];
+export const unlinkArgs = (key, other) => ['unlink', key, other, 'Blocks'];
+const command = (args) => `desk-jira ${args.join(' ')}`;
+
+// A "Blocked by <KEY>" line with no Blocks link to KEY gets one; a link the mirror made whose line has gone
+// is removed. A link a person made is never the mirror's: it is neither recorded nor removed.
+//   state: { key, other, line (the line is in key's description), linked (key is blocked by other in Jira),
+//   mirrored (the mirror made that link), exists (other read as an issue: true, false, or null unread),
+//   cycle (the chain other -> ... -> key a link would close, or null), walked (the cycle check finished) }
+export const linkMirror = Object.freeze({
+  id: LINK_MIRROR,
+  preconditions(s) {
+    if (!s.line) {
+      if (!s.mirrored) return no(`the Blocks link from ${s.other} was not made by desk`);
+      if (!s.linked) return no(`${s.key} is no longer blocked by ${s.other}`);
+      return ok;
+    }
+    if (s.linked) return no(`${s.key} is already blocked by ${s.other}`);
+    if (projectOf(s.other) !== projectOf(s.key)) return no(`${s.other} is in another project than ${s.key}`);
+    if (s.exists === false) return no(`${s.other} does not exist`);
+    if (s.exists !== true) return no(`${s.other} could not be read`);
+    if (s.cycle) return { ok: false, why: `linking it would make a cycle: ${s.cycle.join(' is blocked by ')}`, cycle: s.cycle };
+    if (!s.walked) return no(`whether linking ${s.other} makes a cycle could not be read`);
+    return ok;
+  },
+  act: (s) => (s.line ? { verb: 'link', other: s.other } : { verb: 'unlink', other: s.other }),
+  command: (s) => command((s.line ? linkArgs : unlinkArgs)(s.key, s.other)),
+  undo: (s) => command((s.line ? unlinkArgs : linkArgs)(s.key, s.other)),
+});
+// How often one ticket's description and links are read again, and how many issues one cycle check reads.
+export const MIRROR_EVERY_MS = 15 * 60 * 1000;
+export const MIRROR_WALK_MAX = 30;
+
+// The ticket of `tickets` whose PR `p` (in `repo`, §0 GitHub repo) is, by its head branch or a PR it
+// recorded, never by a title that names a key (another ticket's PR may); null where none is, or more than
+// one is. A recorded number its PR status names in another repo is that repo's PR, not `p`.
+export function prTicket(p, tickets, repo) {
+  const n = Number(p.number);
+  const here = repoOfPr(`https://github.com/${repo}/pull/`);
+  const recorded = (t, x) => { const r = recordedPr(t, x); return !r.url || repoOfPr(r.url) === here; };
+  const own = tickets.filter((t) => (t.branch && t.branch === p.headRefName)
+    || [t.result?.pr, t.draft_pr, t.pr_status?.pr].some((x) => x != null && Number(x) === n && recorded(t, x))
+    || new RegExp(keyPattern(String(t.key))).test(String(p.headRefName ?? '')));
+  return own.length === 1 ? own[0] : null;
+}
+
+// The PR in `repo` (§0 GitHub repo) that may supersede open PR `n` of ticket `t`, whose merge the caller
+// reads: the PR it was recorded done by, else its own PR (result.pr, as a replacement shipped outside its
+// worker is recorded) where its PR status names it in this repo, else its latest kept merge, where that is
+// another PR. A merge kept with another repo's url is that repo's PR, whose number here is some other PR,
+// so it is never one. Null where none is.
+export function supersedingPr(t, n, repo) {
+  const here = repoOfPr(`https://github.com/${repo}/pull/`);
+  const current = t?.result?.pr != null ? recordedPr(t, t.result.pr) : null;
+  const kept = mergedPrs(t).filter((m) => !m.url || repoOfPr(m.url) === here).map((m) => m.pr).reverse();
+  const own = [t?.done_by?.pr, current?.url && repoOfPr(current.url) === here ? current.pr : null, ...kept]
+    .filter((x) => x != null && Number(x) !== Number(n));
+  return own.length ? Number(own[0]) : null;
+}

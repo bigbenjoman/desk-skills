@@ -56,6 +56,7 @@ import { whyOf } from './spawn-loop.mjs';
 import {
   limitPreflight,
   loginVars,
+  onSubscription,
   preflight,
   preflightHitLimit,
   preflightNote,
@@ -105,7 +106,10 @@ export async function resumeKilled(ctx, t) {
   if (!t.worktree || !existsSync(t.worktree)) return fail(`its worktree ${t.worktree ?? '(none recorded)'} is gone. Requeue it for a fresh worker with queue.mjs requeue ${t.key}`);
   const loginDir = loginDirOf(t);
   const login = loginOf(loginDir);
-  const signedOutWhy = signedOut(ctx, login);
+  // A session started on an OpenCode Go subscription (start-login.mjs goPick) resumes on that
+  // subscription's key file and model, whatever the repo codes on now, and needs no Claude sign-in.
+  const go = t.login?.go ?? null;
+  const signedOutWhy = go ? null : signedOut(ctx, login);
   if (signedOutWhy) {
     const line = `${ended}: ${signedOutWhy}. Then requeue it with queue.mjs requeue ${t.key}, which starts a fresh session`;
     q('set', t.key, 'resume=null');
@@ -117,9 +121,9 @@ export async function resumeKilled(ctx, t) {
   const model = t.model && t.model !== 'default' ? t.model : '';
   // A session on an endpoint model resumes there or not at all: while its endpoint refuses a start (its
   // key file, its allowance), it waits.
-  const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model) : null;
-  if (endpointWhy) { sayWait('rerun', `${t.key}: its session runs on ${model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
-  const workerEnv = { AUTOPILOT_BRANCH: t.branch ?? '', AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: model,
+  const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model, { keyFile: go?.key_file ?? null }) : null;
+  if (endpointWhy) { sayWait('rerun', `${t.key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
+  const workerEnv = { AUTOPILOT_BRANCH: t.branch ?? '', AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: model, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}),
     ...(t.model_fallback ? { AUTOPILOT_MODEL_FALLBACK: t.model_fallback } : {}),
     ...(t.finder_fallback ? { AUTOPILOT_FINDER_FALLBACK: t.finder_fallback } : {}), ...loginVars(ctx, loginDir), ...handoffPctEnv(t) };
   const pre = preflight(ctx,t.key, t.worktree, workerEnv);
@@ -167,7 +171,7 @@ export async function resumeKilled(ctx, t) {
   // restart it at Stage 3 for that entry again.
   if (refreshed.seen && !DRY) q('set', t.key, `decisions_seen=${refreshed.seen}`);
   report.spawned.push(`${t.key} resumed ${usage ? 'after the usage limit lifted' : maint ? 'after the maintenance window' : boot ? 'after its stop for a planned reboot'
-    : budget ? `once after it stopped at the per-worker budget, with $${BUDGET_RESUME_USD} more to commit, push and finish its stage` : `after it was killed (${n} of ${RESUME.limit})`} — ${t.resume_why ?? 'reboot or crash'}; session ${t.session_id} port=${port}${INHERITS ? '' : ` login=${login.name}`}${refreshed.line}; ${preflightNote(pre.cost)}`);
+    : budget ? `once after it stopped at the per-worker budget, with $${BUDGET_RESUME_USD} more to commit, push and finish its stage` : `after it was killed (${n} of ${RESUME.limit})`} — ${t.resume_why ?? 'reboot or crash'}; session ${t.session_id} port=${port}${go ? ` on ${go.label}` : INHERITS ? '' : ` login=${login.name}${onSubscription(ctx, login)}`}${refreshed.line}; ${preflightNote(pre.cost)}`);
   runningKeys.add(t.key);
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
 }

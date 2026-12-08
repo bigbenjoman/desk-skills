@@ -6,7 +6,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { decide, runs, parseNameStatus, workspacePackages, sharedPackages, takesFiles, isConfig, uncoveredWorkspaces, packageManager, workspaceTestCmd } from '../desk/bin/test-scope.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -97,7 +96,7 @@ t('parseNameStatus: rename, untracked', JSON.stringify(parseNameStatus('M\ta.ts\
   JSON.stringify([{ status: 'M', path: 'a.ts' }, { status: 'R', path: 'new.ts', from: 'old.ts' }, { status: 'A', path: 'fresh.ts' }]));
 
 // ---- end to end: `desk-env test-scope` in a scratch repo ---------------------------------------
-const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'desk-env.mjs');
+const BIN = join(import.meta.dirname, '..', 'desk', 'bin', 'desk-env-cli.mjs');
 const repo = join(T, 'repo');
 const bare = join(T, 'origin.git');
 const g = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -181,10 +180,15 @@ t('DS-495 workspace-test: a directory that is no workspace package runs nothing'
 // A profile written while desk had a CI runner still holds its reservation row, which nothing reads.
 const profile = join(T, 'machine.md');
 writeFileSync(profile, '# Machine profile\n\n## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `runner-memory-reserved-gb` | `24` | the runner VM memory |\n');
-const mem = (machine) => spawnSync('node', [BIN, 'mem', 'status'], { encoding: 'utf8',
-  env: { ...process.env, DESK_CONFIG: noRelated, DESK_MACHINE: machine, HOME: T } }).stdout.trim();
+// WSL prints a second line, the reclaim's state (desk-env isWSL), so each check pins §2 "Running on
+// WSL?" and passes on any host: `no` holds the one memory line, `yes` adds the reclaim line.
+const wslCfg = (v) => { const f = join(T, `wsl-${v}.md`); writeFileSync(f, readFileSync(noRelated, 'utf8') + `\n## 2. Paths on your machine\n\n| Field | Value |\n|---|---|\n| Running on WSL? | \`${v}\` |\n`); return f; };
+const mem = (machine, wsl = 'no') => spawnSync('node', [BIN, 'mem', 'status'], { encoding: 'utf8',
+  env: { ...process.env, DESK_CONFIG: wslCfg(wsl), DESK_MACHINE: machine, HOME: T } }).stdout.trim();
 t('mem status: an old profile\'s runner reservation holds nothing back', /^vmmem=\S+ avail=\S+ rss=\S+$/.test(mem(profile)), true);
 t('mem status: no profile', /^vmmem=\S+ avail=\S+ rss=\S+$/.test(mem(join(T, 'none.md'))), true);
+t('DS-1371 mem status: off WSL, the memory line alone', /^vmmem=\S+ avail=\S+ rss=\S+$/.test(mem(profile, 'no')), true);
+t('DS-1371 mem status: on WSL, the memory line then the reclaim line', /^vmmem=\S+ avail=\S+ rss=\S+\nreclaim: (on|off)\b.*; last run: never$/.test(mem(profile, 'yes')), true);
 
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} FAILED` : 'all test-scope checks passed');

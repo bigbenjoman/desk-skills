@@ -4,14 +4,18 @@
 // machine's log, a file a local day, kept KEEP_DAYS:
 //
 //   ~/.desk-autopilot/machine/gh-calls/<YYYY-MM-DD>.jsonl      (DESK_GH_LOG_DIR overrides the folder)
-//   { at, repo, caller, role, identity, cmd, api, exit, counted[, status][, cost][, cacheRemoved] }
+//   { at, repo, caller, role, identity, token, cmd, api, exit, counted[, status][, cost][, requests][, held][, stderr][, cacheRemoved] }
 //
 // `api` is rest, graphql or none (a gh command that makes no API call), read from the command, not the
 // wire. `counted` is false for a call GitHub answered 304, which its rate limit does not count, and for
 // one making no API call; `status` is the HTTP status where gh printed it (`gh api -i`, which is how
 // desk's conditional reads ask: base-red.mjs condGet); `cost` the query cost a `gh api -i` GraphQL answer
-// reported, where the query asked for `rateLimit { cost }` (the mirror's do). `role` is DESK_GH_ROLE (background, worker or
-// mirror), else interactive; `identity` names whose token gh used, never the token (identityOf). A log
+// reported, where the query asked for `rateLimit { cost }` (the mirror's do); `requests` how many API
+// requests a call that can make several made, where more than one (manyRequests). `role` is DESK_GH_ROLE
+// (background, worker or mirror), else interactive; `identity` names whose token gh used and `token` its
+// kind, never the token (identityOf, tokenTypeOf). `stderr` is the first line gh printed there for a call
+// GitHub refused for a rate limit, which also has gh-budget.mjs probeRefusal log which counter refused it
+// (probe). A log
 // that cannot be written is skipped in silence: the gh call's own result never depends on it.
 //
 // Before a call that reaches the API, the wrapper also deletes each entry of gh's own response cache
@@ -37,6 +41,8 @@ import { constants as osConstants, homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
+import { StringDecoder } from 'node:string_decoder';
+import { httpHeader, splitHttp } from './http-answer.mjs';
 import { isClaudeProcess } from './leases.mjs';
 import { passThrough } from './lock-orphans.mjs';
 import { localDay } from './machine.mjs';
@@ -74,15 +80,7 @@ export const SWEPT_FILE = '.desk-rate-limit-sweep';
 const SWEEP_SLACK_MS = 5000;
 const HEAD_BYTES = 8192;
 
-// An HTTP response as gh prints it (`gh api -i`) or caches it: the status line, the headers, a blank
-// line, the body. -> { status, head, body }, status null where there is no status line.
-export function splitHttp(out) {
-  const s = String(out ?? ''), cut = /\r?\n\r?\n/.exec(s);
-  const head = cut ? s.slice(0, cut.index) : s, body = cut ? s.slice(cut.index + cut[0].length) : '';
-  return { status: Number(/^HTTP\/[\d.]+ (\d{3})/.exec(head)?.[1]) || null, head, body };
-}
-// The value of header `name` in splitHttp's head, any case, trimmed. -> the value, or null.
-export const httpHeader = (head, name) => new RegExp(`^${name}:[ \\t]*(.+?)[ \\t]*$`, 'im').exec(head)?.[1] ?? null;
+export { httpHeader, splitHttp };
 // What `gh api -i` printed. gh exits non-zero on a 304, so the status is read from here rather than
 // from its exit code. -> { status, etag, body }.
 export function parseHttp(out) {
@@ -361,12 +359,43 @@ export function identityOf(env = process.env) {
   for (const v of ['GH_TOKEN', 'GITHUB_TOKEN']) {
     if (env[v]) return env[v].startsWith('ghs_') ? 'app installation' : `token in ${v} ${createHash('sha256').update(env[v]).digest('hex').slice(0, 8)}`;
   }
+  const user = ghLogin(env).user;
+  return user ? `login ${user}` : 'unknown';
+}
+// gh's own login for github.com, from its hosts.yml: { user, token }, `token` only where gh keeps it there
+// in plain text rather than in the keyring; {} for none.
+function ghLogin(env) {
   const dir = env.GH_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(env.HOME || homedir(), '.config'), 'gh');
   try {
     const block = /^github\.com:[ \t]*\n((?:[ \t]+.*\n?|\s*\n)*)/m.exec(readFileSync(join(dir, 'hosts.yml'), 'utf8'))?.[1] ?? '';
-    const user = /^[ \t]+user:[ \t]*["']?([^"'\s]+)/m.exec(block)?.[1];
-    if (user) return `login ${user}`;
-  } catch { /* unknown below */ }
+    const user = /^([ \t]+)user:[ \t]*["']?([^"'\s]+)/m.exec(block);
+    if (!user) return {};
+    // The active account's token sits beside its `user:`, at the same indent; each account under `users:` deeper.
+    return { user: user[2], token: new RegExp(`^${user[1]}oauth_token:[ \\t]*["']?([^"'\\s]+)`, 'm').exec(block)?.[1] ?? null };
+  } catch { return {}; }
+}
+
+// The kind of token a call spent, named by the token's own prefix and never the token, so the report
+// can count GraphQL points by token type: a token in GH_TOKEN or GITHUB_TOKEN by its prefix; gh's own
+// login by the prefix of its token where hosts.yml holds it, else, kept in the keyring, `keyring OAuth
+// (gho_)`, the token `gh auth login` gets; the mirror's App installation (DESK_GH_IDENTITY) as one.
+const TOKEN_KINDS = [['github_pat_', 'fine-grained PAT (github_pat_)'], ['ghp_', 'classic PAT (ghp_)'], ['gho_', 'OAuth (gho_)'],
+  ['ghs_', 'App installation (ghs_)'], ['ghu_', 'App user token (ghu_)']];
+const kindOf = (token) => TOKEN_KINDS.find(([p]) => token.startsWith(p))?.[1] ?? 'token of no known kind';
+export function tokenTypeOf(env = process.env) {
+  if (env.DESK_GH_IDENTITY) return /^app installation\b/.test(env.DESK_GH_IDENTITY) ? kindOf('ghs_') : 'unknown';
+  for (const v of ['GH_TOKEN', 'GITHUB_TOKEN']) if (env[v]) return kindOf(env[v]);
+  const { user, token } = ghLogin(env);
+  if (!user) return 'unknown';
+  return token ? `gh login, ${kindOf(token)}` : 'keyring OAuth (gho_)';
+}
+// A log line's token type: its `token`, else, for a line from before that field, what its identity says.
+export function tokenOfRecord(r) {
+  if (r?.token) return r.token;
+  const id = String(r?.identity ?? '');
+  if (/^app installation\b/.test(id)) return kindOf('ghs_');
+  if (id.startsWith('login ')) return 'gh login (token type not logged)';
+  if (id.startsWith('token in ')) return 'token in the environment (type not logged)';
   return 'unknown';
 }
 
@@ -379,16 +408,61 @@ export function graphqlCost(out) {
   return m ? Number(m[1]) : null;
 }
 
+// The first line of a gh call's stderr where it says GitHub refused the call for a rate limit ("API rate
+// limit already exceeded", a secondary rate limit, a GraphQL RATE_LIMITED error), else null.
+const REFUSED = /\bAPI rate limit (?:already )?exceeded\b|\bsecondary rate limit\b|\bRATE_LIMITED\b/i;
+const LINE_MAX = 300;
+export function refusedLine(stderr) {
+  const s = String(stderr ?? '');
+  if (!REFUSED.test(s)) return null;
+  return (s.split('\n').find((l) => l.trim()) ?? '').trim().slice(0, LINE_MAX);
+}
+
+// The calls that can make more than one request: a `gh api --paginate`, one a page, and `gh run view`,
+// which reads the run, its jobs and their logs. For these the wrapper has gh print each request it makes
+// (GH_DEBUG), counts them and keeps those lines off the caller's stderr (debugFilter).
+export const manyRequests = (args) => (args[0] === 'api' ? args.includes('--paginate') : commandOf(args) === 'run view');
+// Of those, the one gh asks a question for on a terminal: a `gh run view` naming no run or job id.
+export const promptsOnTerminal = (args) => args[0] !== 'api' && !args.some((a) => /^\d+$/.test(a));
+// The lines GH_DEBUG adds to stderr without its HTTP detail ("* Request at|to|took …"), and of them the
+// requests to the API: a run's log is fetched from a storage URL the API redirects to, which costs nothing.
+const DEBUG_LINE = /^(?:\* Request (?:at|to|took)\b|[<>] )/;
+const API_REQUEST = /^\* Request to https?:\/\/(?:api\.[^/\s]+|[^/\s]+\/api\/(?:v3|graphql))/;
+// A stderr line filter for a call run with GH_DEBUG: push(text) -> the text to pass on, end() -> what is
+// left, requests() -> the API requests named. `strip` false passes debug lines on too (the caller set
+// GH_DEBUG itself).
+export function debugFilter({ strip = true } = {}) {
+  let partial = '', n = 0;
+  const line = (l) => {
+    if (!DEBUG_LINE.test(l)) return true;
+    if (API_REQUEST.test(l)) n++;
+    return !strip;
+  };
+  return {
+    push(text) {
+      const lines = (partial + text).split('\n');
+      partial = lines.pop();
+      return lines.filter(line).map((l) => `${l}\n`).join('');
+    },
+    end() { const l = partial; partial = ''; return l && line(l) ? l : ''; },
+    requests: () => n,
+  };
+}
+
 // A log record for one call. `cost`: a GraphQL query's reported cost (graphqlCost), where it had one.
-// `held` is 'budget' for a read the wrapper did not send (readHold), which GitHub never saw.
-export function record({ args, exit, status = null, cost = null, cacheRemoved = [], held = null, at = new Date(), env = process.env, cwd = process.cwd(), caller = null, gitRemote = () => null }) {
+// `held` is 'budget' for a read the wrapper did not send (readHold), which GitHub never saw; `stderr` the
+// first line of gh's stderr for a call GitHub refused for a rate limit (refusedLine). `requests`: the API
+// requests a call made, where the wrapper counted them (manyRequests) and it was more than one.
+export function record({ args, exit, status = null, cost = null, cacheRemoved = [], held = null, stderr = null, requests = null, at = new Date(), env = process.env, cwd = process.cwd(), caller = null, gitRemote = () => null }) {
   const api = apiOf(args);
   const rec = { at: at.toISOString(), repo: repoOf(args, env, cwd, gitRemote), caller: caller ?? callerOf(),
-    role: env.DESK_GH_ROLE || 'interactive', identity: identityOf(env), cmd: commandOf(args), api, exit };
+    role: env.DESK_GH_ROLE || 'interactive', identity: identityOf(env), token: tokenTypeOf(env), cmd: commandOf(args), api, exit };
   if (status != null) rec.status = status;
   if (api === 'graphql' && cost != null) rec.cost = cost;
   if (held) rec.held = held;
+  if (stderr) rec.stderr = stderr;
   rec.counted = api !== 'none' && status !== 304 && !held;
+  if (rec.counted && requests > 1) rec.requests = requests;
   if (cacheRemoved.length) rec.cacheRemoved = cacheRemoved;
   return rec;
 }
@@ -413,7 +487,7 @@ function prune(dir, now) {
 
 // Adds one call's line, unless the machine profile turns the log off (one it cannot read leaves it
 // on). desk-env.mjs, for that and for the repo a call names nowhere, loads only now, after gh has run.
-async function logCall(args, { exit, head, cacheRemoved = [], held = null, env }) {
+async function logCall(args, { exit, head, cacheRemoved = [], held = null, stderr = null, requests = null, caller = null, env }) {
   const E = await import('./desk-env.mjs');
   let on = true;
   try { on = E.machineBehaviour(BEHAVIOUR).value === 'on'; } catch { /* left on */ }
@@ -421,7 +495,18 @@ async function logCall(args, { exit, head, cacheRemoved = [], held = null, env }
   const status = head == null ? null : parseHttp(head).status;
   const cost = head == null ? null : graphqlCost(head);
   const gitRemote = () => { try { return E.currentRepo().ownerRepo; } catch { return null; } };
-  appendRecord(record({ args, exit, status, cost, cacheRemoved, held, env, gitRemote }));
+  appendRecord(record({ args, exit, status, cost, cacheRemoved, held, stderr, requests, caller, env, gitRemote }));
+}
+
+// A call GitHub refused for a rate limit (`line`, refusedLine) has gh-budget.mjs probeRefusal read which
+// counter refused it, into budget.log, at most once a minute per token, with the log on or off.
+// Never throws.
+async function probe(args, line, caller, env) {
+  try {
+    const [B, S] = await Promise.all([import('./gh-budget.mjs'), import('./mirror/store.mjs')]);
+    const clean = { ...env, PATH: shimmedPath(env.PATH, false) };
+    await B.probeRefusal(identityOf(env), { refused: { cmd: commandOf(args), bucket: bucketOf(args), caller, stderr: line }, gh: realGh(env), env: clean, root: S.mirrorRoot(env) });
+  } catch { /* the call stands */ }
 }
 
 // Whether the machine's budget holds this call (gh-budget.mjs readHold): a read (isRead) by a worker or
@@ -475,6 +560,8 @@ async function budgetAnswer(args, text, env) {
 }
 // What of a `gh api -i` answer the wrapper keeps: its head and the start of its body.
 const HEAD_MAX = 64 * 1024;
+// What of gh's stderr the wrapper keeps, to find a rate-limit refusal in (refusedLine).
+const ERR_MAX = 16 * 1024;
 
 // Runs the real gh with `args` as gh-shim/gh's process, once gh's cached rate-limit answers are gone
 // for a call that reaches the API (dropRateLimitAnswers), then logs it (logCall). -> resolves when gh is
@@ -502,8 +589,24 @@ export async function wrap(args, env = process.env) {
   }
   const include = args[0] === 'api' && apiParts(args.slice(1)).include;
   const cacheRemoved = apiOf(args) === 'none' ? [] : dropRateLimitAnswers(ghCacheDir(env));
+  // gh's stderr is passed on through a pipe, so a rate-limit refusal it prints can be read, unless it
+  // goes to a terminal: gh draws its prompts and progress there, which a pipe would change. A desk
+  // process's and a Claude session's tool call's stderr is never a terminal.
+  // A call that can make several requests is counted through gh's own request lines, so its stderr is
+  // piped on a terminal too, unless gh would prompt there.
+  const many = apiOf(args) !== 'none' && manyRequests(args) && !(process.stderr.isTTY && promptsOnTerminal(args));
+  const keepErr = apiOf(args) !== 'none' && (!process.stderr.isTTY || many);
+  const count = many ? debugFilter({ strip: !env.GH_DEBUG }) : null;
   return new Promise((done) => {
-    const child = spawn(gh, args, { stdio: ['inherit', include ? 'pipe' : 'inherit', 'inherit'], env: { ...env, PATH: shimmedPath(env.PATH, false) } });
+    const child = spawn(gh, args, { stdio: ['inherit', include ? 'pipe' : 'inherit', keepErr ? 'pipe' : 'inherit'],
+      env: { ...env, PATH: shimmedPath(env.PATH, false), ...(count && !env.GH_DEBUG ? { GH_DEBUG: '1' } : {}) } });
+    let err = '';
+    const pass = (c) => { if (!c.length) return; if (err.length < ERR_MAX) err += c.toString('utf8'); process.stderr.write(c); };
+    const text = new StringDecoder('utf8');
+    if (keepErr) {
+      process.stderr.on('error', () => { /* a reader that closed early: gh's own write fails as it would have */ });
+      child.stderr.on('data', (c) => pass(count ? count.push(text.write(c)) : c));
+    }
     const budget = budgetCheck(args, env);
     const forward = (sig) => { try { child.kill(sig); } catch { /* already gone */ } };
     const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
@@ -529,8 +632,13 @@ export async function wrap(args, env = process.env) {
     child.on('close', async (code, signal) => {
       if (over) return;
       finish();
-      try { await logCall(args, { exit: code ?? `signal ${signal}`, head: include ? head : null, cacheRemoved, env }); } catch { /* the call stands */ }
+      if (count) { pass(count.push(text.end())); pass(count.end()); }
+      const line = refusedLine(err);
+      const caller = line ? callerOf() : null;
+      const requests = count ? count.requests() : null;
+      try { await logCall(args, { exit: code ?? `signal ${signal}`, head: include ? head : null, cacheRemoved, stderr: line, requests, caller, env }); } catch { /* the call stands */ }
       if (include && head) await budgetAnswer(args, head, env);
+      if (line) await probe(args, line, caller, env);
       await budget;
       if (signal) {
         process.exitCode = 128 + (osConstants.signals[signal] ?? 0);
@@ -565,14 +673,14 @@ export function readCalls(dir, from, to) {
   return out;
 }
 
-// -> the window a report covers: the clock hour `hour` names (YYYY-MM-DDTHH, local time), else the 60
-// minutes up to `now`. Throws on an hour it cannot read.
-export function windowOf(hour, now = new Date()) {
-  if (hour == null) return { from: new Date(now.getTime() - 3600000), to: now };
+// -> the window a report covers: `hours` clock hours from the one `hour` names (YYYY-MM-DDTHH, local
+// time), else the `hours` × 60 minutes up to `now`. Throws on an hour it cannot read.
+export function windowOf(hour, now = new Date(), hours = 1) {
+  if (hour == null) return { from: new Date(now.getTime() - hours * 3600000), to: now };
   const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2})$/.exec(String(hour));
   if (!m) throw new Error(`--hour "${hour}": want YYYY-MM-DDTHH, local time`);
   const from = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]));
-  return { from, to: new Date(from.getTime() + 3600000) };
+  return { from, to: new Date(from.getTime() + hours * 3600000) };
 }
 
 const hm = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
@@ -580,7 +688,7 @@ const hm = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinute
 // calls GitHub answered 304 and so did not count, and the query cost its calls reported (the mirror's
 // snapshot among them); then the API calls by role and by token identity (a line from before those
 // fields reads as unknown). A read the budget held was never sent, so it is not a call: each API's line
-// says how many were held, apart from its calls.
+// says how many were held, apart from its calls. Last, GraphQL points by hour (pointsLines).
 export function reportLines(records, { from, to, top = 10, dir = '' } = {}) {
   const lines = [`GitHub calls from ${localDay(from)} ${hm(from)} to ${localDay(to) === localDay(from) ? '' : `${localDay(to)} `}${hm(to)} (local time)${dir ? `, from ${dir}` : ''}`];
   const held = records.filter((r) => r.held);
@@ -589,7 +697,9 @@ export function reportLines(records, { from, to, top = 10, dir = '' } = {}) {
     const rows = records.filter((r) => r.api === api);
     const free = rows.filter((r) => r.counted === false).length;
     const kept = held.filter((r) => r.api === api).length;
-    lines.push('', `${label}: ${rows.length} call${rows.length === 1 ? '' : 's'}${free ? `, ${free} answered 304 and not counted` : ''}${kept ? `; ${kept} more read${kept === 1 ? '' : 's'} held for an empty budget and not sent` : ''}`);
+    // A call the wrapper counted several requests for (`requests`) counts each.
+    const sent = rows.filter((r) => r.counted !== false), reqs = sent.reduce((s, r) => s + (r.requests > 1 ? r.requests : 1), 0);
+    lines.push('', `${label}: ${rows.length} call${rows.length === 1 ? '' : 's'}${reqs > sent.length ? ` (${reqs} requests)` : ''}${free ? `, ${free} answered 304 and not counted` : ''}${kept ? `; ${kept} more read${kept === 1 ? '' : 's'} held for an empty budget and not sent` : ''}`);
     if (!rows.length) continue;
     const by = new Map();
     for (const r of rows) {
@@ -625,6 +735,33 @@ export function reportLines(records, { from, to, top = 10, dir = '' } = {}) {
   }
   const none = records.filter((r) => r.api === 'none').length;
   if (none) lines.push('', `No API call: ${none} (gh commands that only run locally)`);
+  return [...lines, ...pointsLines(records, top)];
+}
+
+// GraphQL points for each clock hour of the records (local time), by token type (tokenOfRecord) and by
+// caller, the top `top` of them. A call whose record carries the cost its query reported (`cost`,
+// graphqlCost) counts that; any other is taken as one point, an estimate, as most queries cost one.
+function pointsLines(records, top) {
+  const gql = records.filter((r) => r.api === 'graphql' && r.counted !== false && !r.held);
+  if (!gql.length) return [];
+  const hours = new Map();
+  const bump = (m, k, p) => m.set(k, (m.get(k) ?? 0) + p);
+  for (const r of gql) {
+    const d = new Date(r.at);
+    d.setMinutes(0, 0, 0);
+    const p = Number.isFinite(r.cost) ? r.cost : 1;
+    const h = hours.get(d.getTime()) ?? { n: 0, token: new Map(), caller: new Map() };
+    h.n += p; bump(h.token, tokenOfRecord(r), p); bump(h.caller, r.caller ?? 'unknown', p);
+    hours.set(d.getTime(), h);
+  }
+  const ranked = (m) => [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const lines = ['', 'GraphQL points by hour (an estimate: a query\'s reported cost where its record has one, else one point for each GraphQL call counted):'];
+  for (const [ms, h] of [...hours].sort((a, b) => a[0] - b[0])) {
+    const d = new Date(ms), callers = ranked(h.caller);
+    lines.push(`  ${localDay(d)} ${hm(d)}  ${h.n} point${h.n === 1 ? '' : 's'}`);
+    lines.push(`    by token type: ${ranked(h.token).map(([k, c]) => `${c} ${k}`).join(', ')}`);
+    lines.push(`    by caller: ${callers.slice(0, top).map(([k, c]) => `${c} ${k}`).join(', ')}${callers.length > top ? `, and ${callers.length - top} more` : ''}`);
+  }
   return lines;
 }
 

@@ -34,7 +34,9 @@ import {
   cloudStartPark,
   loginEnv,
 } from '../logins.mjs';
+import { ticketText } from '../ticket-text.mjs';
 import { wallTime } from '../worker-cost.mjs';
+import { readInstalled } from '../installed.mjs';
 import {
   toHandoff,
   toResume,
@@ -48,6 +50,7 @@ import {
   refreshDelivered,
   refreshTicketFile,
 } from './start-local.mjs';
+import { onSubscription } from './start-login.mjs';
 import {
   existsSync,
   readFileSync,
@@ -62,12 +65,8 @@ import { join } from 'node:path';
 // on that login: it is never run locally instead without asking, but for a first session the fallback
 // failed to start, which runs here on the fallback (fallbackCloudLocal) rather than on the default.
 export function cloudTicketText(ctx, key) {
-  const { E, state: STATE, shOut } = ctx;
-  if (E.ticketKind(key).kind !== 'tracker') return readFileSync(join(STATE, 'tickets', `${key}.md`), 'utf8');
-  const got = shOut('desk-jira', ['get', key]);
-  if (!got.ok) throw new Error(`desk-jira get ${key}: ${got.out.split('\n').pop()}`);
-  const comments = shOut('desk-jira', ['comments', key]);
-  return `${got.out}\n\n## Comments\n\n${comments.ok ? comments.out : `(not read: ${comments.out.split('\n').pop()})`}`;
+  const { state: STATE, shOut } = ctx;
+  return ticketText(STATE, key, (args) => shOut('desk-jira', args));
 }
 // The commit author a cloud session is told and its PR is checked against: §1 Git author, else the
 // repo's git user.name and user.email (what a local commit here is authored as), else null. A malformed
@@ -184,7 +183,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   if (DRY) { report.spawned.push(`${t.key} (dry run: no cloud session started)`); ctx.cloudSpawned += 1; return; }
   const { login, email } = pick;
   const as = `${pick.fallback ? 'fallback ' : ''}login ${login.name}`;
-  const who = email ? `${email} (${as})` : as;
+  const who = `${email ? `${email} (${as})` : as}${onSubscription(ctx, login)}`;
   const tests = E.configValues('test-cmd') ?? [];
   const started = new Date().toISOString();
   // A fix try on its PR whose session is gone (cloudFixRoute 'new'): the new session works the PR's
@@ -224,7 +223,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const setup = cloudEnvRow ? cloudSetupRows() : null;
   const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), text, env: cloudEnvRow, needs, setup, relay, head: claim ? head.head : null, claim })
     : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(ctx), review: cloudReview(ctx),
-      env: cloudEnvRow, needs, setup, shots, handoff: handedOn });
+      desk: readInstalled()?.commit ?? null, env: cloudEnvRow, needs, setup, shots, handoff: handedOn });
   const mode = cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
   const s = startCloud(prompt, { name, env, cwd: MAIN, mode });
   if (s.error) {

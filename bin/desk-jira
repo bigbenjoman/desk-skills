@@ -35,6 +35,12 @@
 set -euo pipefail
 
 DESK_ENV_MJS="${DESK_ENV_MJS:-$HOME/.claude/desk/bin/desk-env.mjs}"
+# desk-env's command line, beside the module: every config read below runs it. A rollback
+# (install.sh --rollback, release-watch) can make current a release from before desk-env-cli.mjs,
+# without rewriting this copy in ~/.local/bin; desk-env.mjs is the command line there (and hands on
+# to desk-env-cli.mjs where both exist), so it runs that, as the desk-env PATH shim does.
+DESK_ENV_CLI="${DESK_ENV_CLI:-$(dirname "$DESK_ENV_MJS")/desk-env-cli.mjs}"
+[[ -r "$DESK_ENV_CLI" ]] || DESK_ENV_CLI="$DESK_ENV_MJS"
 
 # `owner/name` from any git remote URL. The FALLBACK for when desk-env.mjs is missing, and a port of
 # its ownerRepoFromUrl: any host (ssh aliases included), trailing slashes and .git dropped, and the
@@ -75,8 +81,8 @@ fallback_slug() {
 # never eval'd. CONFIG_JSON stays empty where that run gave no `where`, and each read then runs node.
 CONFIG_ROW_IDS=(tracker jira-site jira-project jira-priority jira-size-field jira-required-fields jira-field-defaults jira-priority-user-only jira-assign-self)
 SLUG="" CONFIG_PATH="" REPO_DIR="" CONFIG_JSON=""
-if [[ -r "$DESK_ENV_MJS" ]] && command -v node >/dev/null 2>&1; then
-  CONFIG_JSON=$({ node "$DESK_ENV_MJS" get --json --where "${CONFIG_ROW_IDS[@]}" 2>/dev/null || true; } | jq -c 'select(.where | type == "object")' 2>/dev/null || true)
+if [[ -r "$DESK_ENV_CLI" ]] && command -v node >/dev/null 2>&1; then
+  CONFIG_JSON=$({ node "$DESK_ENV_CLI" get --json --where "${CONFIG_ROW_IDS[@]}" 2>/dev/null || true; } | jq -c 'select(.where | type == "object")' 2>/dev/null || true)
   if [[ -n "$CONFIG_JSON" ]]; then
     { IFS= read -r -d '' SLUG; IFS= read -r -d '' CONFIG_PATH; IFS= read -r -d '' REPO_DIR; } \
       < <(jq -j '.where | (.slug, "\u0000", .config, "\u0000", .creds, "\u0000")' <<<"$CONFIG_JSON") || true
@@ -85,7 +91,7 @@ if [[ -r "$DESK_ENV_MJS" ]] && command -v node >/dev/null 2>&1; then
     while IFS= read -r line; do
       k="${line%%=*}"; v="${line#*=}"; v="${v#$sq}"; v="${v%$sq}"; v=${v//"$esc"/$sq}
       case "$k" in SLUG) SLUG="$v" ;; CONFIG) CONFIG_PATH="$v" ;; CREDS) REPO_DIR="$v" ;; esac
-    done < <(node "$DESK_ENV_MJS" where 2>/dev/null || true)
+    done < <(node "$DESK_ENV_CLI" where 2>/dev/null || true)
   fi
 else
   SLUG=$(fallback_slug)
@@ -99,15 +105,15 @@ fi
 # One row of this repo's config, or empty: its value from CONFIG_JSON, so there is one parser.
 # Without desk-env there is no config to read.
 cfg() {
-  [[ -n "$SLUG" && -r "$DESK_ENV_MJS" ]] || return 0
+  [[ -n "$SLUG" && -r "$DESK_ENV_CLI" ]] || return 0
   if [[ -n "$CONFIG_JSON" ]]; then jq -r --arg id "$1" '.rows[$id].value // empty' <<<"$CONFIG_JSON"; return 0; fi
-  node "$DESK_ENV_MJS" get "$1" 2>/dev/null || true
+  node "$DESK_ENV_CLI" get "$1" 2>/dev/null || true
 }
 # A §3 row as yes|ask|no|never|stop; empty without desk-env, which reads as not granted.
 cfg_perm() {
-  [[ -n "$SLUG" && -r "$DESK_ENV_MJS" ]] || return 0
+  [[ -n "$SLUG" && -r "$DESK_ENV_CLI" ]] || return 0
   if [[ -n "$CONFIG_JSON" ]]; then cfg "$1"; return 0; fi
-  node "$DESK_ENV_MJS" perm "$1" 2>/dev/null || true
+  node "$DESK_ENV_CLI" perm "$1" 2>/dev/null || true
 }
 # First word of a row ('KAN "Voice PA"; Task, Bug' -> KAN); `none` reads as empty.
 first_word_raw() { printf '%s' "$1" | awk '{print $1}' | tr -d '`,;' | tr '[:upper:]' '[:lower:]'; }
@@ -301,33 +307,33 @@ print_links() {
 # A row of this repo's config as the config schema parses it (desk-env get --json's `parsed`), as JSON;
 # [] when it is unset or has an item the schema refuses.
 cfg_parsed() {
-  [[ -n "$SLUG" && -r "$DESK_ENV_MJS" ]] || { printf '[]'; return 0; }
+  [[ -n "$SLUG" && -r "$DESK_ENV_CLI" ]] || { printf '[]'; return 0; }
   if [[ -n "$CONFIG_JSON" ]]; then jq -c --arg id "$1" '.rows[$id].parsed // []' <<<"$CONFIG_JSON"; return 0; fi
-  { node "$DESK_ENV_MJS" get --json "$1" 2>/dev/null || true; } | jq -c --arg id "$1" '.rows[$id].parsed // []' 2>/dev/null || printf '[]'
+  { node "$DESK_ENV_CLI" get --json "$1" 2>/dev/null || true; } | jq -c --arg id "$1" '.rows[$id].parsed // []' 2>/dev/null || printf '[]'
 }
 
 # A list row of this repo's config, as a JSON array of its items; `none` and unset are [].
 cfg_list() {
-  [[ -n "$SLUG" && -r "$DESK_ENV_MJS" ]] || { printf '[]'; return 0; }
+  [[ -n "$SLUG" && -r "$DESK_ENV_CLI" ]] || { printf '[]'; return 0; }
   if [[ -n "$CONFIG_JSON" ]]; then
     jq -c --arg id "$1" '.rows[$id].items // [] | map(select(length > 0 and (ascii_downcase != "none")))' <<<"$CONFIG_JSON"
     return 0
   fi
-  { node "$DESK_ENV_MJS" list "$1" 2>/dev/null || true; } | jq -Rsc 'split("\n") | map(select(length > 0 and (ascii_downcase != "none")))'
+  { node "$DESK_ENV_CLI" list "$1" 2>/dev/null || true; } | jq -Rsc 'split("\n") | map(select(length > 0 and (ascii_downcase != "none")))'
 }
 
 # config §4 Required fields for an issue type, as JSON (desk-env.mjs requiredFields); unset is no rules.
 # From CONFIG_JSON, desk-env's answer for every type the rules name, the type looked up case-blind.
 cfg_required() {
   local none='{"need":[],"malformed":[]}'
-  [[ -n "$SLUG" && -r "$DESK_ENV_MJS" ]] || { printf '%s' "$none"; return 0; }
+  [[ -n "$SLUG" && -r "$DESK_ENV_CLI" ]] || { printf '%s' "$none"; return 0; }
   if [[ -n "$CONFIG_JSON" ]]; then
     jq -c --arg t "$1" '($t | gsub("^\\s+|\\s+$"; "") | "^\\Q" + gsub("\\\\E"; "\\E\\\\E\\Q") + "\\E$") as $want
       | (.required_fields // {need: {}, malformed: []}) as $r
       | {need: ([$r.need | to_entries[] | select(.key | test($want; "i")) | .value] | first // []), malformed: $r.malformed}' <<<"$CONFIG_JSON"
     return 0
   fi
-  node "$DESK_ENV_MJS" required-fields "$1" 2>/dev/null || printf '%s' "$none"
+  node "$DESK_ENV_CLI" required-fields "$1" 2>/dev/null || printf '%s' "$none"
 }
 
 # Field rules from config §4, checked before create or edit sends anything:

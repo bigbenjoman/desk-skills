@@ -334,6 +334,8 @@ export const SPLITS = [
       ['DS-857', 'heartbeating into your log so the orchestrator cannot see the stall', 1],
       // its last sentence repeated the paragraph's first; cut to fit the DESK_FINDING pointer in the core's cap
       ['issue-1592', 'so echoing one from Bash records', 1],
+      // shortened to fit the Stage 3 file's cap with desk-codex exit 76, a review waiting for its subscription, which parks
+      ['DS-1278', 'If codex is genuinely unusable after a correctly-shaped call', 1],
     ],
   },
 ];

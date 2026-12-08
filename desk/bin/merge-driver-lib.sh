@@ -42,6 +42,9 @@ lock_take(){
 # code for it, or a 401). Never a read the gh wrapper held for an empty budget (exit 75, gh-budget.mjs
 # BUDGET_EXIT), which is unread: whatever its message says, it is not a sign-in problem.
 signed_out(){ [ "$1" -ne 75 ] && { [ "$1" -eq 4 ] || grep -qiE 'gh auth login|not logged in|HTTP 401|bad credentials' "$2" 2>/dev/null; }; }
+# gh_err_line <gh's stderr file> -> its last line that says anything, cut to 300 characters, or "no error
+# text" where it holds none: what a failed read is logged with.
+gh_err_line(){ local l; l=$(grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -1 | cut -c1-300); printf '%s' "${l:-no error text}"; }
 
 # pause_for <secs>: the wait itself. The sleep runs in the background, since `wait` returns as soon as
 # TERM arrives where a foreground sleep would not.
@@ -55,6 +58,11 @@ pause_for(){
 # hold_left <epoch>: the seconds from now until a confirmation hold ends at <epoch>, at least 1 and at
 # most the 120s a loop with ready PRs waits anyway.
 hold_left(){ local left=$(( $1 - $(date +%s) )); [ "$left" -ge 1 ] || left=1; [ "$left" -le 120 ] || left=120; echo "$left"; }
+
+# list_wait <failures in a row>: the wait before an open-PR list that failed (other than for the rate
+# limit) is tried again: MERGE_DRIVER_LIST_RETRY_SECS (120), doubled for each failure in a row after the
+# first, up to MERGE_DRIVER_LIST_RETRY_MAX_SECS (600). The first list that answers starts it over.
+list_wait(){ backoff_secs "${MERGE_DRIVER_LIST_RETRY_SECS:-120}" "${MERGE_DRIVER_LIST_RETRY_MAX_SECS:-600}" $(( $1 > 1 ? $1 - 1 : 0 )); }
 
 # The pause after a loop with no ready PR: MERGE_DRIVER_IDLE_SECS, doubled on each such loop in a row
 # (IDLE_RUN) up to MERGE_DRIVER_IDLE_MAX_SECS, in slices of MERGE_DRIVER_WAKE_SECS. Where the caller sets
@@ -137,9 +145,31 @@ busy_settings(){ secs_settings BUSY_SECS BUSY_MAX_SECS; }
 # starts again from the first.
 busy_reset(){ BUSY_RUN=0; rm -f "$1.last"; }
 # The fields of a PR's state an unchanged PR's verdict is reused on (merge-driver.sh pr_state), read in
-# the sweep's one PR list and in each loop's own.
+# the sweep's one PR list and in each loop's own. updatedAt is not part of that state: it keys the PR's
+# kept review threads (merge-driver.sh pr_fingerprint).
 # shellcheck disable=SC2034  # read by the scripts that source this file, in their gh --json lists
-PR_STATE_FIELDS=headRefOid,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup
+PR_STATE_FIELDS=headRefOid,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup,updatedAt
+# open_prs <repo> <base> <author> <limit> <fields> [states] -> the open PRs into <base> (every base where
+# empty) that <author> opened (every author's where empty), as a JSON list of <fields>. Never asked with
+# PR_STATE_FIELDS in one `gh pr list`: GitHub's GraphQL times that out (HTTP 502/504) on a repo with many
+# open PRs. The list is read without them, which is cheap however many are open, filtered here (by_author,
+# which refuses a list at <limit>), and with `states` only those PRs' PR_STATE_FIELDS are read,
+# pr-states.mjs's few to a query. gh's error goes to $GH_ERR. Returns gh's exit status (4 signed out), or
+# 1 for a list by_author refuses. A states read that fails still returns 0, the PRs it could not read
+# without their state (so no verdict of theirs is reused), and leaves its error in $GH_ERR.states.
+open_prs(){
+  local repo="$1" base="$2" author="$3" lim="$4" fields="$5" raw full rc
+  rm -f "$GH_ERR.states"
+  raw="$(gh pr list --repo "$repo" --state open ${base:+--base "$base"} --limit "$lim" --json "$fields" 2>"$GH_ERR")"; rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  raw="$(printf '%s' "$raw" | by_author "$author" "$lim" 2>"$GH_ERR")" || return 1
+  if [ "${6:-}" = states ]; then
+    full="$(printf '%s' "$raw" | node "$DESK_ENV_DIR/pr-states.mjs" --repo "$repo" 2>"$GH_ERR.states")"
+    [ -z "$full" ] || raw="$full"
+    [ -s "$GH_ERR.states" ] || rm -f "$GH_ERR.states"
+  fi
+  printf '%s' "$raw"
+}
 # busy_unchanged <seen>: whether this loop's states match the last loop's (kept in <seen>.last), which
 # becomes this loop's. An empty <seen> read no PR, so it never counts as unchanged.
 busy_unchanged(){

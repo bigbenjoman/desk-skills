@@ -128,6 +128,7 @@ export const GRANT_WORDS = {
   'pr-auto-merge': 'turn on auto-merge',
   'pr-merge-green': 'merge a green PR',
   'pr-update-branch': 'update a PR branch',
+  'pr-close-superseded': 'close a superseded PR',
   'ci-rerun': 'rerun CI',
   'codex-review': 'run a Codex review',
   'jira-comment': 'comment on the ticket',

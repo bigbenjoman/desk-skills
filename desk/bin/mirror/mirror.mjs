@@ -56,7 +56,7 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as E from '../desk-env.mjs';
 import { ghCallPath, httpHeader, identityOf, readCalls, splitHttp } from '../gh-calls.mjs';
-import { RESERVE_BEHAVIOUR, RESERVE_SHARE, belowReserve, figure, headersOf, readBudget, readingOf, record as recordBudget } from '../gh-budget.mjs';
+import { belowReserve, figure, headersOf, readBudget, readingOf, record as recordBudget, reserveShare } from '../gh-budget.mjs';
 import { readInstalled } from '../installed.mjs';
 import * as S from './store.mjs';
 import * as C from './client.mjs';
@@ -107,9 +107,10 @@ export const snapshotQuery = (owner, name, page = PAGE) => `query($after: String
 export const threadsQuery = (owner, name, number) => `query($after: String) { rateLimit { cost remaining resetAt }
   repository(owner: ${lit(owner)}, name: ${lit(name)}) { pullRequest(number: ${Number(number)}) {
     reviewThreads(first: ${MORE_THREADS}, after: $after) { pageInfo { hasNextPage endCursor } nodes { ${S.THREAD_NODE} } } } } }`;
-// Named PRs, open or not, in one query: each under the alias `pr<n>`.
-export const prsQuery = (owner, name, numbers) => `query { rateLimit { cost remaining resetAt }
-  repository(owner: ${lit(owner)}, name: ${lit(name)}) { ${numbers.map((n) => `pr${Number(n)}: pullRequest(number: ${Number(n)}) { ${PR_FIELDS} }`).join(' ')} } }`;
+// Named PRs, open or not, in one query: each under the alias `pr<n>`, with `fields` of each (the
+// mirror's own by default; the supervisor tick's status read gives its own, pr-status-batch.mjs).
+export const prsQuery = (owner, name, numbers, fields = PR_FIELDS) => `query { rateLimit { cost remaining resetAt }
+  repository(owner: ${lit(owner)}, name: ${lit(name)}) { ${numbers.map((n) => `pr${Number(n)}: pullRequest(number: ${Number(n)}) { ${fields} }`).join(' ')} } }`;
 
 const PENDING = new Set(['PENDING', 'EXPECTED']);
 // One snapshot node as the store keeps it. `more` is the rest of its review threads, where it had more
@@ -546,7 +547,7 @@ export function logReserve(was, reserved, share, log) {
 // else 0); a repo going below it, or back above, is logged once.
 export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, auth = null, rand = Math.random, clock = Date.now, sleep = (ms, since) => S.napUntilAsked(ms, root, since),
   on = () => { E.forgetMachineProfile(); return S.mirrorOn(); },
-  reserve = () => (E.machineBehaviour(RESERVE_BEHAVIOUR).value === 'on' ? RESERVE_SHARE : 0),
+  reserve = () => reserveShare(E.machineBehaviour),
   repos = () => E.configuredRepos(), commit = () => readInstalled()?.commit ?? null, once = false } = {}) {
   const was = S.readMirror(root);
   if (S.daemonRunning(was, { now: clock() }) && was.pid !== process.pid) { log(`another mirror daemon is running (pid ${was.pid}), so this one exits`); return 1; }
