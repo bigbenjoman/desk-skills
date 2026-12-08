@@ -30,15 +30,21 @@
 import { existsSync, readFileSync, writeFileSync, rmSync, mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
 import * as E from './desk-env.mjs';
-import { runsState, FAILED } from './failure-class.mjs';
+import { runsState, FAILED, allCompleted, redOrCancelled } from './failure-class.mjs';
 import { readLog } from './merge-log.mjs';
 import { originIs, lsRemoteTip } from './remote-git.mjs';
-import { openCache } from './read-cache.mjs';
+import {
+  ETAG_MS,
+  RUNS_JQ,
+  condGet,
+  ghRun,
+  openCache,
+  unlessFailed,
+  unreadFailure,
+} from './read-cache.mjs';
 import { stepFailed, runnerFault, OFFLINE_FILE } from './gate.mjs';
 import { runIdFrom } from './evidence.mjs';
-import { parseHttp } from './gh-calls.mjs';
 
 export const FILE = 'base-red.json';
 // How many of the base's newest first-parent commits are read for a check's latest completed run.
@@ -479,9 +485,7 @@ export const untestedWords = (r) => `${r.branch}'s last green run tested nothing
 // the rerun's newest attempt), and the driver holds every merge until it reads that, while a green list
 // stays as it is. A list holding a cancelled run is kept the same way: the walk passes over that run, and
 // a rerun of it on the same commit can fail.
-const completed = (runs) => Array.isArray(runs) && runs.length > 0 && runs.every((r) => String(r?.status ?? '').toLowerCase() === 'completed');
 export const RED_KEEP_MS = 5 * 60 * 1000;
-const readAgain = (runs) => runs.some((r) => { const c = String(r?.conclusion ?? '').toLowerCase(); return FAILED.has(c) || c === 'cancelled'; });
 export function cachedRead(read, cache, required = [], { now = Date.now() } = {}) {
   let tipSha = null;
   const keep = (c) => { if (c && cache.get(`commit:${c.sha}`) === undefined) cache.set(`commit:${c.sha}`, c.parent ?? null); return c; };
@@ -504,47 +508,22 @@ export function cachedRead(read, cache, required = [], { now = Date.now() } = {}
     runs: (sha) => {
       const kept = cache.get(`runs:${sha}`);
       // A bare list is a green one; one holding a failure or a cancelled run was kept before such lists were dated, and is read again.
-      if (Array.isArray(kept) && !readAgain(kept)) return kept;
+      if (Array.isArray(kept) && !redOrCancelled(kept)) return kept;
       if (kept?.red != null && now - kept.red <= RED_KEEP_MS && Array.isArray(kept.runs)) return kept.runs;
       const runs = read.runs(sha);
-      if (completed(runs) && (sha !== tipSha || required.every((name) => runs.some((r) => r?.name === name)))) cache.set(`runs:${sha}`, readAgain(runs) ? { red: now, runs } : runs);
+      if (allCompleted(runs) && (sha !== tipSha || required.every((name) => runs.some((r) => r?.name === name)))) cache.set(`runs:${sha}`, redOrCancelled(runs) ? { red: now, runs } : runs);
       return runs;
     },
   };
 }
 
 const json = (s) => { try { return s == null ? null : JSON.parse(s); } catch { return null; } };
-export { parseHttp };
-// The buffer is set as desk-ci.mjs sets it: past Node's 1 MiB default, spawnSync cuts stdout short.
-const ghRun = (args) => spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-// How long a kept ETag lasts. It outlives cachedRead's own entries (CACHE_MS), and is set again on every
-// 304, so when those expire the walk below the tip is read again as 304s, which are not counted, not in full.
-export const ETAG_MS = 24 * 60 * 60 * 1000;
-// One GET of the REST API `path`, sent with the ETag kept in `cache` from its last read: a 304, which
-// GitHub does not count against the rate limit, is answered with the value kept beside that ETag. `jq`
-// is a gh-side projection, so stdout holds only what `pick` reads (a commit's own read carries every
-// file's patch); it gives a subset of the body, in the body's own shape. `pick` turns the body into the
-// value returned and kept, keyed by the path and the projection, so a changed projection is never
-// answered with a value kept in the old shape. Null when the read failed, a spawn error (a cut stdout) included.
-// A value kept under another projection is under another key, so a projection that reads more is read in full.
-export const etagKey = (path, jq = null) => `etag:${path}${jq ? `#${jq}` : ''}`;
-export function condGet(path, pick, cache = null, run = ghRun, jq = null) {
-  const key = etagKey(path, jq), had = cache?.get(key);
-  const r = run(['api', path, '-i', ...(had?.etag ? ['-H', `If-None-Match: ${had.etag}`] : []), ...(jq ? ['--jq', jq] : [])]);
-  if (r?.error) return null;
-  const { status, etag, body } = parseHttp(r?.stdout);
-  if (status === 304 && had) { cache.set(key, had, { ttl: ETAG_MS }); return had.value; }
-  if (status !== 200) return null;
-  const v = pick(json(body));
-  if (v != null && etag && cache) cache.set(key, { etag, value: v }, { ttl: ETAG_MS });
-  return v;
-}
+export { ETAG_MS, condGet, RUNS_JQ };
 const SHA = /^[0-9a-f]{40}$/;
 export const jobIdFrom = (url) => /\/job\/(\d+)/.exec(String(url ?? ''))?.[1] ?? null;
 export { originIs, lsRemoteTip };
 // The gh-side projections condGet sends, each a subset of the REST body in its own shape.
 export const COMMIT_JQ = '{sha, parents: ((.parents // [])[:1] | map({sha}))}';
-export const RUNS_JQ = '{check_runs: (.check_runs | if type == "array" then map({name, status, conclusion, details_url, html_url}) else null end)}';
 export const PUSH_RUNS_JQ = '{total_count, workflow_runs: (.workflow_runs | if type == "array" then map({id, status, conclusion}) else null end)}';
 // The REST reads for baseState. With `cache` (the one cachedRead keeps), every read goes conditionally
 // (condGet): the tip read by branch name and the check runs of a commit that not every required check
@@ -560,11 +539,15 @@ export function ghRead(repo, { cache = null, run = ghRun, viaGit = originIs(repo
     (c) => (SHA.test(c?.sha ?? '') ? { sha: c.sha, parent: c.parents?.[0]?.sha ?? null } : null),
     cache, run, COMMIT_JQ);
   // A GitHub Actions job's log, by the job id in its check run's URL (`…/actions/runs/<run>/job/<job>`); null unread.
+  // One GitHub failed is kept failed in `cache` (unlessFailed), so it is not asked for again.
   const jobLog = (url) => {
     const id = jobIdFrom(url);
     if (!id) return null;
-    const r = run(['api', `repos/${repo}/actions/jobs/${id}/logs`]);
-    return r?.error || r?.status !== 0 ? null : String(r.stdout ?? '');
+    return unlessFailed(cache, `job-log:${id}`, () => {
+      const r = run(['api', `repos/${repo}/actions/jobs/${id}/logs`]);
+      if (r?.error) return undefined;
+      return r?.status !== 0 ? (unreadFailure(r?.status, r?.stderr) ? undefined : null) : String(r.stdout ?? '');
+    });
   };
   // The push workflow runs on `sha` (to `branch`, where given) as [{ id, status, conclusion }]; null unread, as is more than a page.
   const pushRuns = (sha) => condGet(`repos/${repo}/actions/runs?head_sha=${sha}${branch ? `&branch=${encodeURIComponent(branch)}` : ''}&event=push&per_page=100`,

@@ -17,25 +17,31 @@
 //   tracker {key}     -> the ticket's Jira status category, or null where it cannot be read
 //   evidence {key}    -> {head, base}: a failed ticket's branch head and the base's head, each null unread
 //   pr-state {pr}     -> { state: OPEN | CLOSED | MERGED, mergedAt }, or null unread
+//   worktree {wt, pr} -> { users, dirty, unpushed, branch, head, onPr } (settle.mjs worktreeRead), null where unread
 //   issue {key}       -> settle.mjs issueOf of the issue, { exists: false } where Jira has no such issue,
 //                        or null unread
+//   contains {head, pr, of, ofPr} -> whether PR pr's head holds commit `of`, PR ofPr's head (settle.mjs
+//                        headContains): true, false, or null where git cannot say
 //   settle {rule, shadow, id, key, verb, would, did, question, option, category, ...}
 //                     -> whether the verb was carried out. verb: release | closeout {pr} | set {fields} |
 //                        drop | clear-put-off {putOff, dir} | requeue {what?} | raise | close {pr, comment} |
 //                        link {other} (key is blocked by other) | unlink {other} | drop-ask {ask, until, dir}
-//                        (only while the ask still waits on that `until`).
-//                        A closeout is refused while the ticket's PR is open. At
+//                        (only while the ask still waits on that `until`) |
+//                        adopt {fields, pr, close, comment}: the fields set, then PR pr closed if close |
+//                        drop-worktree {wt, branch, head}. A closeout is refused while the ticket's PR is open. At
 //                        shadow nothing is carried out, and `would` is logged. `question`, `option` and
-//                        `category` are its entry in the decision log
+//                        `category` are its entry in the decision log; a `quiet` one is logged in
+//                        reconcile.jsonl alone
 //   note {rule, id, key, line}  a line said once and changing nothing (an untyped park, a precondition
 //                               a settle verb found unmet)
-//   wait {key, cause, line}     a line for the person this pass (a PR close §3 asks for, a ticket Done in
-//                               Jira whose PR is still open)
+//   wait {key, cause, line}     a line for the person this pass (a PR close §3 asks for, two PRs neither
+//                               of which holds the other, a finished ticket's worktree kept for the work
+//                               it holds, a ticket Done in Jira whose PR is still open)
 //   lift {rule, key, putOff, dir}  clear a put-off (not-now.mjs clearPutOff) of what a settle just closed
 //   failed {key, cause, line}   the standing line of a failed ticket this step retries or has raised
 //   ledger {ledger}             what the step remembers between passes (<state>/reconcile.json)
 import { createHash } from 'node:crypto';
-import { isHeld, holdsKept, stoppedHold, dateHeld, personStepPark, mergedCurrent, failedWhy, needsSession } from '../batch-state.mjs';
+import { isHeld, holdsKept, stoppedHold, dateHeld, personStepPark, mergedCurrent, failedWhy, needsSession, heldBehindOf } from '../batch-state.mjs';
 import { PR_UNTIL } from '../asks.mjs';
 import { closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { outsideLanded } from './parks.mjs';
@@ -44,14 +50,15 @@ import { blockersOf } from '../queue-states.mjs';
 import { mergedPrs } from '../queue-store.mjs';
 import { parkClass, WAITING_CLASSES } from '../failure-class.mjs';
 import { subjectOf } from '../decider.mjs';
-import { questionKey } from '../not-now.mjs';
+import { questionKey, entryKey } from '../not-now.mjs';
 import { normaliseLine } from '../evidence.mjs';
 import { claimed, ownPark, clearsKeys, typedKey, KEYED_WAITS } from '../reconcile-modes.mjs';
-import { releaseLanded, closeSuperseded, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, CLOSE_GRANT,
+import { releaseLanded, closeSuperseded, adoptPr, adoptedOf, notDeskPr, dropWorktree, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, ADOPT_PR,
+  CLOSE_GRANT, DROP_WORKTREE,
   linkMirror, blockedByLines, LINK_MIRROR, LINK_GRANT, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from './settle.mjs';
 import { projectOf } from '../link-requests.mjs';
 
-export { MASTER_ROW, RULES, KEYED_WAITS, ruleModes, anyRule, keysNamed } from '../reconcile-modes.mjs';
+export { MASTER_ROW, RULES, KEYED_WAITS, ruleModes, modesUnder, anyRule, keysNamed } from '../reconcile-modes.mjs';
 
 // A failed ticket is requeued on a timer at most twice per ticket, failure class and head, the first
 // RETRY_WAIT_MS[0] after the pass that first saw the failure; the failure after those is the person's.
@@ -215,7 +222,7 @@ function* liftPutOffs(s, item, cause = null) {
   for (const e of s.putOffs ?? []) {
     if (e.ticket !== item || mode === 'off' || (cause && (e.cause || 'park') !== cause)) continue;
     const putOff = { ticket: e.ticket, cause: e.cause ?? null, subject: e.subject ?? null, question: e.question };
-    if (mode === 'on') yield { type: 'lift', rule: KEYED_WAITS, key: item, putOff, dir: e.dir };
+    if (mode === 'on') { s.lifted?.add(`${e.dir}|${entryKey(putOff)}`); yield { type: 'lift', rule: KEYED_WAITS, key: item, putOff, dir: e.dir }; }
     else yield* noteOnce(s, KEYED_WAITS, `${item}|lift|${questionKey(e.question)}`, item, `would lift its not-now "${e.question}" with it`);
   }
 }
@@ -336,7 +343,106 @@ function* supersededPrs(s) {
     const done = yield* settle(s, CLOSE_SUPERSEDED, { id: `#${p.number}|${p.headRefOid ?? ''}`, key: t.key, ...closeSuperseded.act(st), category: 'engineering', undo,
       would: `would close PR #${p.number} unmerged: ${what} (undo: ${undo})`, did: `PR #${p.number} closed unmerged: ${what} (undo: ${undo})`,
       question: `${t.key}'s PR #${p.number} is superseded (${what}): close it unmerged?`, option: 'close it unmerged' });
-    if (done) s.ledger.ran[ran] = { at: s.passAt, key: t.key };
+    if (done) { s.ledger.ran[ran] = { at: s.passAt, key: t.key }; s.closedNow.add(Number(p.number)); }
+  }
+}
+
+// Two open desk PRs for one ticket: the one whose head holds the other's is adopted as the ticket's PR
+// and the other closed, once per pair of heads; the close is under config §3 pr-close-superseded as a
+// superseded close is, and the adoption is made whatever it says. Neither holding the other is one item
+// for the person each pass, naming both. A ticket with more than two is said once and left.
+function* containingPrs(s) {
+  const tickets = Object.values(s.tickets);
+  const byTicket = new Map();
+  for (const p of s.prs ?? []) {
+    if (s.closedNow.has(Number(p.number))) continue;
+    const t = prTicket(p, tickets, s.repo);
+    if (t) byTicket.set(t, [...(byTicket.get(t) ?? []), p]);
+  }
+  for (const [t, prs] of byTicket) {
+    if (prs.length < 2) continue;
+    const named = prs.map((p) => `#${p.number}`).sort().join(', ');
+    if (prs.length > 2) { yield* noteOnce(s, ADOPT_PR, `${t.key}|many|${named}`, t.key, `PRs ${named} are all open for it, so none is adopted or closed`); continue; }
+    const [p, q] = [...prs].sort((a, b) => Number(a.number) - Number(b.number));
+    const pair = `#${p.number}|#${q.number}`;
+    const ran = ranId(ADOPT_PR, pair, `${p.headRefOid ?? ''}|${q.headRefOid ?? ''}`);
+    const was = s.ledger.ran[ran];
+    if (was?.closed) continue;
+    const base = { ticket: t, prs: [p, q], handle: s.handle, base: s.base, repo: s.repo };
+    // Neither head is read for a PR desk may not close.
+    const theirs = [p, q].map((x) => notDeskPr(x, s)).find(Boolean);
+    const holds = theirs ? [null, null] : [
+      yield { type: 'contains', head: p.headRefOid, pr: p.number, of: q.headRefOid, ofPr: q.number },
+      yield { type: 'contains', head: q.headRefOid, pr: q.number, of: p.headRefOid, ofPr: p.number },
+    ];
+    const st = { ...base, holds };
+    const pre = adoptPr.preconditions(st);
+    if (pre.apart && s.modes[ADOPT_PR] === 'on') {
+      yield { type: 'wait', key: t.key, cause: 'step', line: `${t.key}: PRs #${p.number} (${p.headRefName}) and #${q.number} (${q.headRefName}) are both open for it, and neither holds the other's commits: keep one and close the other (\`gh pr close <number> --repo ${s.repo}\`), or bring one's commits into the other; desk leaves both open` };
+      continue;
+    }
+    if (!pre.ok) { yield* noteOnce(s, ADOPT_PR, `${pair}|unmet|${pre.why}`, t.key, `PRs #${p.number} and #${q.number} left as they are: ${pre.why}`); continue; }
+    const { keep, drop } = adoptedOf(st);
+    // Adopted once at these heads and since set back by a person: theirs, so neither is it adopted again
+    // nor its other PR closed or asked about.
+    if (was && Number(t.result?.pr) !== Number(keep.number)) {
+      yield* noteOnce(s, ADOPT_PR, `${pair}|set-back`, t.key, `PRs #${p.number} and #${q.number} left as they are: PR #${keep.number} was adopted at these heads, and ${t.key} has been set back since`);
+      continue;
+    }
+    const act = { ...adoptPr.act(st), ...(was ? { fields: [] } : {}) };
+    const grant = s.closeGrant ?? 'no';
+    const close = s.modes[ADOPT_PR] !== 'on' || grant === 'yes';
+    const what = `PR #${keep.number} holds every commit of PR #${drop.number}`;
+    const undo = adoptPr.undo(st);
+    if (act.fields.length || close) {
+      const did = [act.fields.length ? `PR #${keep.number} adopted` : null, close ? `PR #${drop.number} closed unmerged` : null].filter(Boolean).join(', ');
+      const done = yield* settle(s, ADOPT_PR, { id: `${pair}|${p.headRefOid ?? ''}|${q.headRefOid ?? ''}${close ? '' : '|adopt'}`, key: t.key, ...act, close, category: 'engineering', undo,
+        would: `would adopt PR #${keep.number} and close PR #${drop.number} unmerged: ${what} (undo: ${undo})`, did: `${did}: ${what} (undo: ${undo})`,
+        question: `${t.key} has PRs #${keep.number} and #${drop.number} open, and ${what}: adopt #${keep.number} and close #${drop.number}?`, option: `adopt #${keep.number} and close #${drop.number}` });
+      if (!done) continue;
+      s.ledger.ran[ran] = { at: s.passAt, key: t.key, closed: close };
+      if (close) continue;
+    }
+    if (grant === 'ask') yield { type: 'wait', key: t.key, cause: 'grant', line: `${t.key}: PR #${drop.number} is superseded (${what}, adopted as its PR): close it unmerged with \`gh pr close ${drop.number} --repo ${s.repo}\`, or set config §3 ${CLOSE_GRANT} to yes for desk to close such PRs; it stays open until then` };
+    else yield* noteOnce(s, ADOPT_PR, `${pair}|grant|${grant}`, t.key, `PR #${drop.number} not closed: ${what}, but config §3 ${CLOSE_GRANT} is ${grant}`);
+  }
+}
+
+// Each worktree in the Worktrees directory of a finished ticket: one recorded done in this batch, or one no
+// batch holds whose ticket is done in Jira (dropped, or finished outside a batch). It is removed where no
+// process works in it and it holds nothing a remote lacks. One holding work is kept, and at on the person
+// is given it each pass with the command that settles it; any other precondition unmet is said once. A
+// ticket still being worked is never read, and nor is a worktree no batch holds while a batch is unread.
+function* finishedWorktrees(s) {
+  for (const d of s.worktreeDirs ?? []) {
+    const t = s.tickets[d.name];
+    let finished;
+    if (t) {
+      // A ticket that records a worktree elsewhere has this one as no worktree of its own.
+      if (t.state !== 'done' || (t.worktree && t.worktree.replace(/\/+$/, '') !== d.path)) continue;
+      finished = 'done';
+    } else {
+      if (s.ownersUnread || s.owned?.has(d.name) || !d.tracker) continue;
+      if ((yield { type: 'tracker', key: d.name }) !== 'done') continue;
+      finished = 'dropped';
+    }
+    const fix = !!(t?.fix && !t.fix.finished);
+    const pr = t?.result?.pr ?? null;
+    const read = fix ? null : yield { type: 'worktree', wt: d.path, pr };
+    const st = { key: d.name, wt: d.path, root: s.root, finished, fix, pr, users: null, dirty: null, unpushed: null, branch: null, head: null, onPr: false, ...read };
+    const pre = dropWorktree.preconditions(st);
+    if (!pre.ok) {
+      if (pre.hold && s.modes[DROP_WORKTREE] === 'on') {
+        yield { type: 'wait', key: d.name, cause: 'step', line: `${d.name}: its worktree ${d.path} is kept: ${pre.why}. To clear it, ${dropWorktree.settle(st, pre.hold)}; a pass removes it once it holds nothing a remote lacks` };
+      } else yield* noteOnce(s, DROP_WORKTREE, `${d.path}|unmet|${pre.why}`, d.name, `worktree ${d.path} kept: ${pre.why}`);
+      continue;
+    }
+    const undo = dropWorktree.undo(st);
+    const gone = `worktree ${d.path}${st.branch ? ` and its branch ${st.branch}` : ''}`;
+    const why = `${d.name} is ${finished === 'done' ? 'done' : 'done in Jira and in no batch'}, and it holds nothing a remote lacks`;
+    yield* settle(s, DROP_WORKTREE, { id: `${d.path}|${st.head}`, key: d.name, ...dropWorktree.act(st), category: 'engineering', undo,
+      would: `would remove its ${gone}: ${why} (undo: ${undo})`, did: `${gone} removed: ${why} (undo: ${undo})`,
+      question: `${d.name} is finished and its worktree ${d.path} holds nothing a remote lacks: remove it?`, option: 'remove it' });
   }
 }
 
@@ -470,6 +576,34 @@ function* typedClears(t, s) {
   });
 }
 
+// Whether what put-off `e` hid has settled: the ticket it is keyed to is no longer parked on that
+// question (a park's put-off) or has its current work merged or is done with no PR (any other's: a PR
+// closed unmerged still waits on drop or requeue), and no ticket of `tickets`
+// is still held behind it. A put-off for a ticket not in `tickets` is left: nothing here says what
+// became of it.
+export function putOffCleared(e, tickets) {
+  const t = tickets?.[e?.ticket];
+  if (!t || e.claim) return false;
+  const own = (e.cause ?? 'park') === 'park'
+    ? !(t.state === 'parked' && entryKey({ ticket: t.key, question: t.park?.question ?? '' }) === entryKey(e))
+    : mergedCurrent(tickets, t.key) || (t.state === 'done' && t.result?.pr == null);
+  return own && heldBehindOf({ tickets }, t.key).size === 0;
+}
+// A put-off whose hold has cleared is removed, and nothing is said to the person. Only this batch's own
+// register is read (putOffDir), and one a keyed wait lifted this pass is left to that lift.
+function* clearedPutOffs(s) {
+  for (const e of s.putOffs ?? []) {
+    if ((e.dir ?? s.putOffDir) !== s.putOffDir || s.lifted?.has(`${s.putOffDir}|${entryKey(e)}`)) continue;
+    if (!putOffCleared(e, s.tickets)) continue;
+    yield* settle(s, 'reconcile-put-off-cleared', {
+      id: `${entryKey(e)}|${e.at}`, key: e.ticket, verb: 'clear-put-off', quiet: true, category: 'tracker',
+      putOff: { ticket: e.ticket, cause: e.cause ?? null, subject: e.subject ?? null, question: e.question }, dir: s.putOffDir,
+      would: `would clear its put-off "${e.question}", which holds nothing now`, did: `put-off "${e.question}" cleared: it holds nothing now`,
+      question: `${e.ticket}'s put-off "${e.question}" holds nothing now: clear it?`, option: 'clear it',
+    });
+  }
+}
+
 // A failed ticket is requeued only on changed evidence (its head moved while it stayed failed, or the base
 // moved under a red base) or on its timer; its third failure at one class and head is raised to the
 // person, once while the head and failure signature are unchanged. A class that waits on a person or a
@@ -532,11 +666,14 @@ function* retry(t, s, ledger) {
 // The snapshot: tickets, triage (each ticket's triage record), modes (ruleModes), ledger (what the last
 // passes left), passAt (ISO), base (the batch's base), trackerKeys, ticketPattern (§4 Ticket key pattern),
 // stepPutOffs ([{ticket: 'step:<KEY>', question, dir}], the put-off step items), putOffs (every put-off,
-// the same shape with cause and subject), asks ([{id, text, until, dir}], asks.mjs; [] in a named batch)
+// the same shape with cause, subject and at), putOffDir (this batch's state folder: the cleared put-off
+// rule reads only the put-offs there), asks ([{id, text, until, dir}], asks.mjs; [] in a named batch)
 // and finished (the keys a ticket in an ask's `until` counts as finished by). For the settle verbs
 // (pass/settle.mjs), whose modes are in `modes` too: prs (the open PRs into the base, as the pass lists
-// them, with headRefOid), handle (desk's logins), repo (§0 GitHub repo), closeGrant (§3 pr-close-superseded)
-// and linkGrant (§3 jira-edit).
+// them, with headRefOid; read while a superseded close or an adopt is not off), handle (desk's logins),
+// repo (§0 GitHub repo), closeGrant (§3 pr-close-superseded) and linkGrant (§3 jira-edit); worktreeDirs
+// ([{name, path, tracker}], each folder in §2 Worktrees directory, `tracker` where its name is a tracker
+// key), root (the main checkout), owned (the keys other batches hold) and ownersUnread.
 export function* decideReconcile(s) {
   const fresh = ([, at]) => Date.parse(s.passAt) - Date.parse(at) < SAID_KEEP_MS;
   const kept = Object.entries(s.ledger?.said ?? {}).filter(fresh);
@@ -551,7 +688,7 @@ export function* decideReconcile(s) {
     mirrored: mirror('mirrored'), mirror_cycles: mirror('mirror_cycles'), mirror_asks: mirror('mirror_asks'),
     mirror_read: Object.fromEntries(Object.entries(s.ledger?.mirror_read ?? {}).filter(([k]) => s.tickets[k])) };
   for (const k of Object.keys(ledger.retries)) if (!s.tickets[k] || s.tickets[k].state === 'done') delete ledger.retries[k];
-  const view = { ...s, ledger };
+  const view = { ...s, ledger, closedNow: new Set(), lifted: new Set() };
   const truths = new Map();
   for (const t of Object.values(s.tickets)) {
     if (t.state === 'done' || t.state === 'running') continue;
@@ -564,7 +701,10 @@ export function* decideReconcile(s) {
   }
   if (on(s, 'reconcile-person-step')) yield* personStepPutOffs(view);
   if (on(s, KEYED_WAITS)) { yield* keyedAsks(view); yield* releasedHolds(view); }
+  if (on(s, 'reconcile-put-off-cleared')) yield* clearedPutOffs(view);
   if ((s.modes[CLOSE_SUPERSEDED] ?? 'off') !== 'off') yield* supersededPrs(view);
+  if ((s.modes[ADOPT_PR] ?? 'off') !== 'off') yield* containingPrs(view);
   if ((s.modes[LINK_MIRROR] ?? 'off') !== 'off') yield* mirrorLinks(view);
+  if ((s.modes[DROP_WORKTREE] ?? 'off') !== 'off') yield* finishedWorktrees(view);
   yield { type: 'ledger', ledger };
 }

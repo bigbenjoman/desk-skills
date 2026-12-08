@@ -8,7 +8,8 @@
 import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, cloudStartMode, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, CLOUD_DISPUTE_LINE, cloudFixPrompt, cloudNeeds, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR } from '../desk/bin/cloud-worker.mjs';
+import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, cloudStartMode, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, CLOUD_DISPUTE_LINE, cloudFixPrompt, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR } from '../desk/bin/cloud-worker.mjs';
+import { ticketNeeds } from '../desk/bin/ticket-needs.mjs';
 import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait, localConflictCloud, startsInCloud, fromCloudPr, placeTicket, unpushedIn } from '../desk/bin/pass/shared.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { cloudIdleText } from '../desk/bin/desk-q.mjs';
@@ -16,7 +17,7 @@ import { execFileSync } from 'node:child_process';
 import { attributionForbidden, repoStateOf } from '../desk/bin/desk-env.mjs';
 import { costTable, ticketCost, preflightLine } from '../desk/bin/worker-cost.mjs';
 import { runningHere } from '../desk/bin/maintenance.mjs';
-import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
+import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, staleDeskId, deskPluginStep, DESK_SOURCE_REPO, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
 import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE, DOCKER_START, cloudIdleNudge, idleSessions, sessionIdle, cloudNudgeWindow, CLOUD_NUDGE_MSG, CLOUD_FOREGROUND } from '../desk/bin/cloud-worker.mjs';
 import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, endedAs, LEASE_REFUSED, WRITER_PUSHED, writerSaid, claimedHead, madeHere, writerMade, writerId, goneClaims, carryGone } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
@@ -66,7 +67,7 @@ t('issue-1550 AC1 needs_local still keeps it local', atEnv(rec({ renders: true, 
 t('issue-1550 AC1 a needs_local triaged before needs_services says to re-triage against the environment', atEnv(rec({ needs_local: 'a local dev server and the browser' }), 'widgets: browser'),
   'local: a local dev server and the browser (triaged before config §3b "Cloud environment": re-run triage.sh --force to place it against widgets)');
 t('issue-1550 AC3 with the row unset that needs_local reads as before', at(rec({ needs_local: 'a local dev server' })), 'local: a local dev server');
-t('issue-1550 a lane D ticket needs the browser', cloudNeeds(rec({ lane: 'D' })).browser, true);
+t('issue-1550 a lane D ticket needs the browser', ticketNeeds(rec({ lane: 'D' })).browser, true);
 
 // ---- the maintenance window counts only workers on this computer --------------
 t('a cloud session is not running here', runningHere({ state: 'running', location: 'cloud' }), false);
@@ -141,20 +142,20 @@ tj('issue-1857 AC3 nothing where the plugin is on, or the head has a verdict',
 const widgets = parseCloudEnv('widgets: db browser services:redis');
 const setup = { services: ['redis :6379', 'typesense :8108', 'mailpit:8025'], migrate: ['pnpm db:migrate'], seed: ['apps/api: pnpm db:seed'], dev: ['pnpm dev'], dbVars: ['DATABASE_URL'] };
 const shots = shotsRef('feat/K-1-x', '2026-11-28T10:20:30.000Z');
-const served = cloudPrompt({ key: 'K-1', repo: 'acme/widgets', base: 'main', branch: 'feat/K-1-x', text: 'T', tests: [], env: widgets, needs: cloudNeeds(rec({ renders: true, needs_db: true, needs_services: ['redis'] })), setup, shots });
+const served = cloudPrompt({ key: 'K-1', repo: 'acme/widgets', base: 'main', branch: 'feat/K-1-x', text: 'T', tests: [], env: widgets, needs: ticketNeeds(rec({ renders: true, needs_db: true, needs_services: ['redis'] })), setup, shots });
 t('issue-1550 AC4 each session of a ticket has its own screenshot ref, under its branch', `${shots} ${shots === shotsRef('feat/K-1-x', '2026-11-28T11:00:00.000Z')}`, 'desk-shots/feat/K-1-x/20261128102030 false');
-t('issue-1550 AC2 a service item written service:port is matched by its name', cloudPrompt({ key: 'K-1', repo: 'r', base: 'main', branch: 'b', text: 'T', tests: [], env: widgets, needs: cloudNeeds(rec({ needs_services: ['mailpit'] })), setup }).includes('`mailpit:8025`'), true);
+t('issue-1550 AC2 a service item written service:port is matched by its name', cloudPrompt({ key: 'K-1', repo: 'r', base: 'main', branch: 'b', text: 'T', tests: [], env: widgets, needs: ticketNeeds(rec({ needs_services: ['mailpit'] })), setup }).includes('`mailpit:8025`'), true);
 t('issue-1550 AC2 the prompt starts the database, points its variable at it, then migrates and seeds',
   ['service postgresql start', '`DATABASE_URL`', 'then run `pnpm db:migrate` and then `pnpm db:seed` in `apps/api`'].every((x) => served.includes(x)), true);
 t('issue-1550 AC2 it starts the services the ticket needs, and only those', served.includes('docker compose up -d redis') && !served.includes('typesense'), true);
 t('issue-1909 AC2 a ticket that needs services starts the Docker daemon first when docker info fails, in one line',
   `${served.split('\n').filter((l) => l === `- ${DOCKER_START}`).length} ${served.indexOf(DOCKER_START) < served.indexOf('docker compose up -d')} ${DOCKER_START.includes('`docker info`') && DOCKER_START.includes('`service docker start`')}`, '1 true true');
-t('issue-1909 AC2 a ticket that needs no services gets no Docker line', cloudPrompt({ key: 'K-1', repo: 'r', base: 'main', branch: 'b', text: 'T', tests: [], env: widgets, needs: cloudNeeds(rec({ needs_db: true })), setup }).includes(DOCKER_START), false);
+t('issue-1909 AC2 a ticket that needs no services gets no Docker line', cloudPrompt({ key: 'K-1', repo: 'r', base: 'main', branch: 'b', text: 'T', tests: [], env: widgets, needs: ticketNeeds(rec({ needs_db: true })), setup }).includes(DOCKER_START), false);
 t('issue-1550 AC2 it takes its screenshots with the environment\'s Chrome, from the dev server', ['`pnpm dev`', 'Chrome for Testing', 'before-<view>.png', 'after-<view>.png'].every((x) => served.includes(x)), true);
 t('issue-1550 AC4 it pushes them to the side ref and leaves _drag cells naming them', served.includes(`push it to origin as \`${shots}\``) && served.includes('`_drag before-<view>.png_`'), true);
 t('issue-1550 AC6 its first step checks the environment, and stops naming the wrong one',
   served.indexOf(`printenv ${CLOUD_ENV_VAR}`) > -1 && served.indexOf(`printenv ${CLOUD_ENV_VAR}`) < served.indexOf('1. Do the smallest change') && served.includes('`wrong cloud environment: <what it printed, or none>`'), true);
-const plain = cloudPrompt({ key: 'K-1', repo: 'r', base: 'main', branch: 'b', text: 'T', tests: [], env: widgets, needs: cloudNeeds(rec({})), setup });
+const plain = cloudPrompt({ key: 'K-1', repo: 'r', base: 'main', branch: 'b', text: 'T', tests: [], env: widgets, needs: ticketNeeds(rec({})), setup });
 t('issue-1550 AC2 a ticket that needs none of them gets the check but no services section', plain.includes(CLOUD_ENV_VAR) && !plain.includes('What this ticket needs in your environment'), true);
 t('issue-1550 AC6 the retry follow-up keeps a session stopped in the wrong environment stopped', CLOUD_RETRY_MSG.includes('stay stopped'), true);
 t('issue-1550 AC3 with no environment the prompt is as before', prompt.includes(CLOUD_ENV_VAR) || prompt.includes('desk-shots/'), false);
@@ -662,7 +663,7 @@ t('issue-1552 AC1 a feedback try lists its threads and body findings apart', fb.
 const fp = cloudFixPrompt({ key: 'CW-3', repo: 'acme/widgets', pr: 40, branch: 'claude/cw-3', fix: checksFix, rules: {}, text: '# CW-3\n\nAC1: it saves.' });
 t('issue-1552 AC2 a new session for the try works the PR branch, with the fix and the ticket', fp.startsWith('Work a fix try on PR #40 of ticket CW-3 in acme/widgets') && fp.includes('check that branch out from origin') && fp.includes('- Lint') && fp.includes('AC1: it saves.'), true);
 const fpEnv = cloudFixPrompt({ key: 'CW-3', repo: 'acme/widgets', pr: 40, branch: 'claude/cw-3', fix: checksFix, rules: {}, text: 'T', env: widgets,
-  needs: cloudNeeds(rec({ renders: true, needs_db: true, needs_services: ['redis'] })), setup });
+  needs: ticketNeeds(rec({ renders: true, needs_db: true, needs_services: ['redis'] })), setup });
 t('issue-1550 AC6 a fix try\'s new session checks the environment first, and stops naming the wrong one',
   fpEnv.indexOf(`printenv ${CLOUD_ENV_VAR}`) > -1 && fpEnv.indexOf(`printenv ${CLOUD_ENV_VAR}`) < fpEnv.indexOf('desk has a fix try') && fpEnv.includes('`wrong cloud environment: <what it printed, or none>`'), true);
 t('issue-1550 AC2 a fix try\'s new session starts the database and services, and is given no screenshot ref',
@@ -871,7 +872,9 @@ t('issue-1552 a feedback try quotes the whole review body, saying where it was c
   const calls = [];
   const older = (v) => (a, b) => { calls.push([a, b]); return v; };
   const f = staleDesk({ key: 'issue-42', pr: 7, reported: old, installed: full, older: older(true) });
-  t('issue-1779 AC2 a commit older than the installed release is a finding', !!f && f.what.includes(`ran desk ${old}, older than the installed release ${full.slice(0, 12)}`) && f.evidence.length === 2 && !!f.fix, true);
+  t('issue-1779 AC2 a commit older than the installed release is a finding', !!f && f.what.includes(`older than the installed release ${full.slice(0, 12)}`) && f.what.includes(`ran desk ${old}`) && f.evidence.length === 2 && !!f.fix, true);
+  t('DS-1372 AC3 the finding is keyed by its release, the same whatever the PR or the stale commit',
+    [staleDesk({ key: 'issue-43', pr: 8, reported: 'c'.repeat(12), installed: full, older: older(true) }).release, f.release].every((r) => staleDeskId(r) === staleDeskId(full)) && staleDeskId(full) !== staleDeskId('d'.repeat(40)), true);
   t('issue-1779 AC2 it is judged against the installed commit', JSON.stringify(calls[0]), JSON.stringify([old, full]));
   t('issue-1779 AC2 not older, or not placeable, is no finding', `${staleDesk({ key: 'k', pr: 7, reported: old, installed: full, older: older(false) })} ${staleDesk({ key: 'k', pr: 7, reported: old, installed: full, older: older(null) })}`, 'null null');
   calls.length = 0;
@@ -879,6 +882,29 @@ t('issue-1552 a feedback try quotes the whole review body, saying where it was c
   t('issue-1779 AC2 no reported commit, none, or an installed release that is not a commit: no finding',
     [null, 'none'].map((r) => staleDesk({ key: 'k', pr: 7, reported: r, installed: full, older: older(true) })).concat(
       ['release-2026-11', null, full.slice(0, 12)].map((i) => staleDesk({ key: 'k', pr: 7, reported: old, installed: i, older: older(true) }))).map(String).join(' '), 'null null null null null');
+}
+// DS-1372: a session started after a release rebuilds its desk plugin from that release, and stamps that build.
+{
+  const full = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const review = { config: { tracker: 'jira' }, post: false };
+  const p = cloudPrompt({ ...base1555, review, desk: full });
+  const step = p.split('\n').find((l) => l.startsWith('Before step 1, bring the desk plugin')) ?? '';
+  t('DS-1372 AC1 a reviewing session\'s brief rebuilds the plugin from the installed commit, before step 1', step.includes(`installed desk release \`${full.slice(0, 12)}\``) && step.includes(`fetch -q --depth 1 https://github.com/${DESK_SOURCE_REPO}.git ${full}`) && step.includes(`plugin-build.mjs" ${CLOUD_MARKETPLACE_DIR}`) && p.indexOf(step) < p.indexOf('1. Do the smallest'), true);
+  t('DS-1372 AC2 its stamp reads the build it made, not an older copy', p.split('\n').find((l) => l.startsWith('4. ')).includes(`grep -H '"version"' ${CLOUD_MARKETPLACE_DIR}/desk/.claude-plugin/plugin.json`) && p.includes(deskCommitStep({ built: true })), true);
+  t('DS-1372 no rebuild without review, or without a full installed commit', [cloudPrompt({ ...base1555, desk: full }), cloudPrompt({ ...base1555, review, desk: null }), cloudPrompt({ ...base1555, review, desk: 'release-2026-11' })]
+    .every((x) => !x.includes('bring the desk plugin') && x.includes(deskCommitStep())), true);
+  t('DS-1419 rebuilt or not, desk-review runs from that build alone: its root, its bin first on PATH, its agents, and a templated temp dir',
+    [`read its plugin root as \`${CLOUD_MARKETPLACE_DIR}/desk\``, `put \`${CLOUD_MARKETPLACE_DIR}/desk/bin\` first on PATH`, `${CLOUD_MARKETPLACE_DIR}/desk/agents/<name>.md`, 'never as `desk:<name>`', 'in place of `/desk:desk-review`', 'Rebuilt or not,', 'mktemp -d "${TMPDIR:-/tmp}/desk-src.XXXXXX"'].every((x) => step.includes(x)), true);
+  t('DS-1372 the step is [] for no commit', deskPluginStep('abc').length, 0);
+  // The step's command, run as written against this checkout in place of GitHub: the build it leaves is that commit's.
+  const cmd = /with `([^`]+)`/.exec(step)?.[1] ?? '';
+  const out = join(S, 'ds1372-market');
+  const src = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+  const run = cmd.replace(`https://github.com/${DESK_SOURCE_REPO}.git`, `file://${src}`).replace(CLOUD_MARKETPLACE_DIR, out);
+  let built = '';
+  try { execFileSync('bash', ['-c', run], { stdio: ['ignore', 'pipe', 'pipe'] }); built = JSON.parse(readFileSync(join(out, 'desk', '.claude-plugin', 'plugin.json'), 'utf8')).version; } catch (e) { built = `failed: ${e.message.split('\n')[0]}`; }
+  t('DS-1372 AC1 AC4 the rebuild step builds the plugin at the installed commit with plugin-build.mjs', built, `0.0.0-${full.slice(0, 12)}`);
+  t('DS-1372 AC2 and deskCommitOf reads that build\'s version as the installed commit', deskCommitOf(`<!-- ${DESK_COMMIT_MARK}: ${built} -->`), full.slice(0, 12));
 }
 // issue-1779 (comment): a fix try sent to a cloud session relays the answers and notes recorded since its last send.
 {

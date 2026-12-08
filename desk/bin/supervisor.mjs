@@ -50,7 +50,12 @@
 //   - first, where config §3b "Intake query" names a query, runs standing intake (intake.mjs) at most
 //     every 15 minutes: it admits the new tickets a worker can take, starting a batch handed over at
 //     once if none is live, and its lines go into the tick's report, after those of any ticket a
-//     producer pushed since the last tick (intake.mjs push, which starts a tick at once);
+//     producer pushed since the last tick (intake.mjs push, which starts a tick at once); then admits
+//     again a ticket refused as already covered whose question the person answered build, or narrow
+//     once its Jira ticket was edited (intake.mjs readmit);
+//   - then, where config §3 sentry-read is `yes`, runs the Sentry watcher (sentry-watch.mjs) at most
+//     every 5 minutes: it records each issue matching §3b Sentry anomaly rule once and starts at most
+//     one investigator at a time, or hands the issue to the check-in digest; its lines follow intake's;
 //   - once a pass reports the batch idle, runs no pass and starts no driver until the queue changes
 //     (a new batch, or a ticket admitted or requeued into this one), a park is answered (answer.mjs),
 //     or, with anything parked, failed or held behind a blocker in no batch (held_outside), or a PR
@@ -61,7 +66,8 @@
 //     park a pass settles waits on an Actions run or a PR's checks. The standing batch also ends its
 //     idle when either free-slot row in config §3b changes, and, with "Propose candidates for a free
 //     slot" on, once CANDIDATES_EVERY_MS (30 minutes) has passed, so a pass lists the tracker's
-//     candidates and, with "Admit candidates" on too, admits one. Each idle tick refreshes the
+//     candidates and, with "Admit candidates" on too, admits one; with either row off, on the same
+//     interval while the last listing named the person's own tickets, so a pass times their wait. Each idle tick refreshes the
 //     batch's heartbeat (so desk-q and needs-you read it as run, not stopped), and still runs the
 //     check-in (killed past 5 minutes, DESK_CHECKIN_TIMEOUT_MS) and moves the weekly maintenance
 //     window and the auto-release on (maintenance.mjs step), pushing what the step pushes, and runs the
@@ -80,6 +86,9 @@
 // tick at a time runs woken rounds (supervisor.tick.lock), each at least 20s after the last, and a
 // round's passes count a quiet pass only once an interval has passed since the last that did.
 //
+// Before the round's passes, each tick reads every open ticket PR of the round's batches in batched
+// GraphQL queries (pr-status-batch.mjs) and names the file it keeps to the passes in DESK_PR_TICK, so a
+// pass reads those PRs' status from it rather than one `gh pr view` each.
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
 // After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs).
@@ -115,9 +124,19 @@ import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, superv
 import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
-import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting } from './intake.mjs';
-import { admitCandidatesOn, slotCandidatesOn, CANDIDATES_EVERY_MS } from './candidates.mjs';
+import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting, coveredAnswers } from './intake.mjs';
+import { handedBySentry } from './sentry-watch.mjs';
+import { admitCandidatesOn, slotCandidatesOn, slotOwn, CANDIDATES_EVERY_MS } from './candidates.mjs';
 import { actOnPlan } from './epic-plan.mjs';
+import {
+  TICK_ENV,
+  TICK_FILE,
+  mirrorFresh,
+  openTicketPrs,
+  readStatuses,
+  tickLine,
+  writeTick,
+} from './pr-status-batch.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { admits } from './dependabot.mjs';
 import { postMergeDue } from './post-merge.mjs';
@@ -139,12 +158,14 @@ import { limitName, resetText } from './usage-limit.mjs';
 import { lastBeat, writeBeat, dueTick, loopFrom, PASS_LIMIT_ENV } from './borrow.mjs';
 import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
-import { due as findingsDue } from './findings-log.mjs';
+import { due as filingDue, retryDue } from './findings-log.mjs';
 import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine, takeGaps, gapTextWanted, withGapText,
   JUDGEMENT_ROW, judgementMode, judgementSort, logDecider, repeatRows, sessionRow } from './decider.mjs';
 import { ruleModes } from './reconcile-modes.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+// A filing run is due, or a filed ticket's admit refused only for now is due again.
+const findingsDue = (state) => filingDue(state) || retryDue(state).length > 0;
 const DEFAULT_INTERVAL = DEFAULT_PASS_INTERVAL_S;
 const MIN_INTERVAL = 60;
 // A pass still going after this is hung, and launchd or systemd starts no tick while one runs. A pass
@@ -631,10 +652,12 @@ function intervalRound(named) {
   // What pushes admitted since the last tick goes in this tick's report with intake's own lines. Push
   // leaves them in the state folder it ran in, which a tick pinned to a batch shares with it.
   // Phase gates before intake, so a ticket a gate labels this tick is admitted in the same tick.
-  const intake = [...takePushed(E.stateDir()), ...(named ? [] : runGates()), ...runIntake()];
-  intake.push(...expeditedHanded(E.stateDir()));
+  // The expedited push goes before the Sentry poll, which a slow Sentry can hold for a minute.
+  const intake = [...takePushed(E.stateDir()), ...(named ? [] : runGates()), ...runIntake(), ...(named ? [] : runReadmit())];
+  intake.push(...expeditedHanded(E.stateDir()), ...runSentryWatch());
   templateCheck(batches[0].state);
   spendCheck(batches[0].state);
+  prStatusTick(batches);
   batches.forEach((b, i) => {
     if (!named) enterBatch(b.name);
     try {
@@ -656,6 +679,28 @@ function intervalRound(named) {
   leversRefresh(batches[0].state);
   try { keepAwake(batches); } catch { /* the next tick tries again */ }
   return ran;
+}
+
+// Every open ticket PR of the round's batches, read in batched queries once for the round
+// (pr-status-batch.mjs) and named to its passes in DESK_PR_TICK, so each pass reads them with no GitHub
+// read of its own. A round with no such PR, or whose read could not be kept, names none: its passes
+// read live. Its line goes to the standing batch's log.
+function prStatusTick(batches) {
+  delete process.env[TICK_ENV];
+  try {
+    const repo = E.ghRepo();
+    const numbers = openTicketPrs(batches.flatMap((b) => { try { return [readQueue(b.queue)]; } catch { return []; } }));
+    if (!numbers.length) return;
+    const read = readStatuses({ repo, numbers });
+    const file = repoFile(TICK_FILE);
+    writeTick(file, { repo, at: new Date().toISOString(), prs: read.views, queries: read.queries });
+    process.env[TICK_ENV] = file;
+    // How many the mirror would serve were mirror reads on: the measure for that switch.
+    const fresh = mirrorFresh(repo, numbers);
+    logTo(batches[0].state)([`== ${stamp()} ${tickLine(numbers, read, fresh)}`]);
+  } catch (e) {
+    try { logTo(batches[0].state)([`== ${stamp()} PR status: the round's batched read failed, so each pass reads its PRs live: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
+  }
 }
 
 // ---- keep-awake (macOS) ----------------------------------------------------------------------
@@ -821,8 +866,8 @@ function batchInterval(intake) {
   noteCode(state);
   if (!existsSync(E.queueFile())) {
     if (intake.length) log([`== ${stamp()} intake`, ...intake]);
-    // With no batch there is no pass, but what intake handed on still goes out at each check-in.
-    if (handedByIntake(state).length) idleCheckin(state, readState(state), log, stamp, { maintenance: false });
+    // With no batch there is no pass, but what intake or the Sentry watcher handed on still goes out at each check-in.
+    if (handedByIntake(state).length || handedBySentry(state).length) idleCheckin(state, readState(state), log, stamp, { maintenance: false });
     return;
   }
   let q;
@@ -890,8 +935,11 @@ function batchInterval(intake) {
   // And, for the standing batch, a change to either free-slot row, or with Propose on the candidates'
   // interval passing: only a pass reads the tracker for them, and admits one with Admit on too. An idle
   // recorded before the rows were kept has no idle_slots, and is not a change.
+  // With either row off, the person's own tickets the last listing named still wake a pass on that
+  // interval, so a pass times how long they wait with nothing admitting them (candidates.mjs ownWaitLines).
   const slots = slotRows();
-  const slotDue = (s.idle_slots !== undefined && s.idle_slots !== slots) || (slots?.startsWith('on/') && since >= CANDIDATES_EVERY_MS);
+  const ownWaiting = slots != null && slots !== 'on/on' && (() => { try { return slotOwn(state).length > 0; } catch { return false; } })();
+  const slotDue = (s.idle_slots !== undefined && s.idle_slots !== slots) || ((slots?.startsWith('on/') || ownWaiting) && since >= CANDIDATES_EVERY_MS);
   if (s.idle && s.idle === fingerprint(q) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone && !promotionDue && !slotDue) {
     intakeAlone();
     const reaped = reapDecider(state, s);
@@ -1039,10 +1087,32 @@ const dropLock = (state) => unlockFile(supervisorLock(state));
 // report, empty when it was not due. Triage runs a model per ticket, so it gets the longest wait.
 const INTAKE_TIMEOUT_MS = 30 * 60 * 1000;
 function runIntake() {
-  if (!intakeQuery()) return [];
-  const r =spawnSync(process.execPath, [join(HERE, 'intake.mjs'), 'run', '--json'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: INTAKE_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
+  return intakeQuery() ? intakeLines('run', 'failed') : [];
+}
+// `intake.mjs <sub> --json`'s report lines: its last line that reads as JSON, else `intake: <failed>`
+// with the last of what it printed.
+function intakeLines(sub, failed) {
+  const r = spawnSync(process.execPath, [join(HERE, 'intake.mjs'), sub, '--json'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: INTAKE_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
+  try { return JSON.parse(String(r.stdout ?? '').trim().split('\n').filter((l) => l.startsWith('{')).pop()).lines ?? []; } catch {
+    return [`intake: ${failed} (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`];
+  }
+}
+
+// A ticket refused as already covered whose question the person answered build or narrow is admitted
+// again (intake.mjs readmit), with no /desk-admit: the child runs only while such an answer waits.
+function runReadmit() {
+  try { if (!coveredAnswers(E.stateDir()).length) return []; } catch { return []; }
+  return intakeLines('readmit', 'readmit failed');
+}
+
+// The Sentry watcher (sentry-watch.mjs), where §3 sentry-read is `yes`: the lines for the report,
+// empty when no poll was due. Each Sentry call has its own minute; this bounds the whole poll.
+const SENTRY_TIMEOUT_MS = 5 * 60 * 1000;
+function runSentryWatch() {
+  if (E.permission('sentry-read') !== 'yes') return [];
+  const r = spawnSync(process.execPath, [join(HERE, 'sentry-watch.mjs'), 'run', '--json'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: SENTRY_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
   try { return JSON.parse(String(r.stdout ?? '').trim()).lines ?? []; } catch {
-    return [`intake: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`];
+    return [`sentry: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`];
   }
 }
 
