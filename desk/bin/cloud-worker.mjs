@@ -210,9 +210,9 @@ export function staleDesk({ key, pr, reported, installed, older }) {
   };
 }
 
-// DS-1419: the public repo the desk plugin is built from in a cloud container (cloud-env.mjs reviewBlock).
+// The public repo the desk plugin is built from in a cloud container (cloud-env.mjs reviewBlock).
 export const DESK_SOURCE_REPO = 'bigbenjoman/desk-skills';
-// DS-1419: claude.ai keeps a cloud container, and the plugin its setup script built, across desk releases,
+// claude.ai keeps a cloud container, and the plugin its setup script built, across desk releases,
 // so a session that reviews with desk first rebuilds that plugin from the installed release, `commit`
 // (installed.json, installed.mjs record): each install changes the brief the pass writes, so no person
 // re-pastes the setup script. Only a full commit gives a step: `unversioned-<at>` and a rollback's
@@ -225,8 +225,9 @@ export function deskPluginStep(commit) {
   return `Before step 1, make the desk plugin you review with the installed desk release, \`${commit}\`. ` +
     `Where \`grep -q '"version": "${want}"' ${plugin}\` fails, rebuild it from that commit: ` +
     `\`src="$(mktemp -d)" && git -C "$src" init -q && git -C "$src" fetch -q --depth 1 https://github.com/${DESK_SOURCE_REPO}.git ${commit} && git -C "$src" checkout -q FETCH_HEAD && node "$src/desk/bin/plugin-build.mjs" ${CLOUD_MARKETPLACE_DIR}\`. ` +
-    `If that fails, keep the build you have and say so in the PR body. Where you rebuilt it, run desk-review by following \`${CLOUD_MARKETPLACE_DIR}/desk/skills/desk-review/SKILL.md\`, ` +
-    'not the copy Claude Code loaded when this session started.';
+    `If that fails, keep the build you have and say so in the PR body. Where you rebuilt it, the plugin Claude Code loaded when this session started is still the old one, so in step 7 run desk-review from the rebuilt files alone: ` +
+    `follow \`${CLOUD_MARKETPLACE_DIR}/desk/skills/desk-review/SKILL.md\` in place of \`/desk:desk-review\`, read its plugin root as \`${CLOUD_MARKETPLACE_DIR}/desk\` (its \`references/plugin.md\`), ` +
+    `put \`${CLOUD_MARKETPLACE_DIR}/desk/bin\` first on PATH for every desk command, and launch each named agent as \`general-purpose\` with its role read from \`${CLOUD_MARKETPLACE_DIR}/desk/agents/<name>.md\`, never as \`desk:<name>\`.`;
 }
 
 // Whether a cloud session has desk-review: the repo's committed `.claude/settings.json` (its text, as

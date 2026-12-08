@@ -892,6 +892,8 @@ t('issue-1552 a feedback try quotes the whole review body, saying where it was c
     at > 0 && lines(rv)[at + 2].startsWith('1. ') && step.includes(`fetch -q --depth 1 https://github.com/bigbenjoman/desk-skills.git ${full}`) && step.includes(`"version": "0.0.0-${full.slice(0, 12)}"`), true);
   t('DS-1419 AC1 its stamp reads the build that step left, not ~/.claude/plugins',
     rv.includes(deskCommitStep({ built: true })) && deskCommitStep({ built: true }).includes(`${CLOUD_MARKETPLACE_DIR}/desk/.claude-plugin/plugin.json`) && !rv.includes('find ~/.claude/plugins'), true);
+  t('DS-1419 AC1 a rebuilt plugin is run from the rebuilt files alone, as the stamp names it: its root, its bin first on PATH, its agents',
+    [`read its plugin root as \`${CLOUD_MARKETPLACE_DIR}/desk\``, `put \`${CLOUD_MARKETPLACE_DIR}/desk/bin\` first on PATH`, `${CLOUD_MARKETPLACE_DIR}/desk/agents/<name>.md`, 'never as `desk:<name>`', 'in place of `/desk:desk-review`'].every((x) => step.includes(x)), true);
   t('DS-1419 no step without review, or without a full installed commit, and the stamp is as before',
     [cloudPrompt({ ...base1555, desk: full }), ...[null, 'unversioned-2026-12-08T00:00:00Z', 'release-2026-11', full.slice(0, 12)].map((desk) => cloudPrompt({ ...base1555, review, desk }))]
       .map((p) => !p.includes('Before step 1, make the desk plugin') && p.includes(deskCommitStep())).join(), 'true,true,true,true,true');
