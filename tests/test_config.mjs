@@ -1066,8 +1066,10 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'triage-semantic-checker|4|Triage semantic checker', // DS-1175
     'decider-judgement-only|3b|Decider: judgement items only', // DS-1174
     'settle-link-mirror|3b|Settle: mirror Blocked by lines', // DS-1118
+    'reconcile-keyed-waits|3b|Reconcile: waits on landed work', // DS-1109
     'settle-adopt-pr|3b|Settle: adopt the containing PR', // DS-1119
     'auto-unblock|3b|Auto-unblock', "unblock-base-move|3b|Unblock: move to the blocker's base", // DS-1138
+    'settle-sweep-redo|3b|Settle: rebuild conflicting sweeps', // DS-1197
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run', // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
     'standing-merge', 'standing-undraft', 'standing-base-push', 'standing-ci-rerun', 'standing-upload', 'standing-prod-deploy', 'standing-prod-migration', // DS-1158
