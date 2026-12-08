@@ -26,6 +26,10 @@
 //     state:  'pass' | 'fail' | 'pending' | 'absent'
 //   autoMergeHold({ required, extra }) -> why auto-merge is never armed, naming the §4 Merge extra checks
 //     branch protection does not require, or null when there are none
+//   promotionReadiness(q) -> null, or { pr, kind, base, open, carried, ready }: whether batch q's open
+//     promotion or epic PR may merge as far as its children go (the driver's epic PR hold, its disarm of
+//     an armed auto-merge on either, and may-arm all read it); unreadyWhy(r) says why not
+//   promotionArmHold(n, queueFiles) -> why PR n, one of those batches' promotion or epic PR, is not ready, or null
 //     offline: offlineQueued's checks, still pending but named "<check>" queued on an offline runner
 //     since <time>; repairState: the state with them (and their runs) left out, which a red-base
 //     repair merges on (merge-driver.sh)
@@ -101,8 +105,11 @@
 //     waiver (flakyWaiver's verdict, with the failing run ids of the checks it would waive);
 //     or, when §4 Merge holds are set and neither gh nor git gives the files, only { number, sha, base,
 //     autoMerge, holdsApply, autoMergeHold, unevaluated: why }
-//   node gate.mjs may-arm   exit 0 where a session may arm GitHub's auto-merge, or 3 with autoMergeHold's
-//     why on stderr: desk-ticket Stage 7's arming command runs it before `gh pr merge --auto`
+//   node gate.mjs may-arm [<number>]   exit 0 where a session may arm GitHub's auto-merge, or 3 with
+//     autoMergeHold's why on stderr: desk-ticket Stage 7's arming command runs it before `gh pr merge
+//     --auto`. Given PR <number>, it also refuses (3, the why on stderr) where that PR is a batch's open
+//     promotion or epic PR, in DESK_QUEUE's batch or any live batch of the repo, that promotionReadiness
+//     does not call ready: the merge driver disarms the same PR on the same answer
 //   node gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]
 //     one JSON object { head, base, holds: [{ glob, why, files }] }: the holds the PR's files fall under
 //     that leave its merge to a person, read as `pr` reads them; none on a PR into any other base
@@ -131,6 +138,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { childDone, epicBatch, epicChildren, holdThrough } from './batch-state.mjs';
 import { parseWorkflow, branchEvents, checkNameOf, checkIsJob } from './desk-ci.mjs';
 import { ASK_TERMS } from './decisions.mjs';
 import { openCache } from './read-cache.mjs';
@@ -828,6 +836,50 @@ export const promotionHolds = (tickets, since = null) => (tickets ?? [])
   .filter((t) => t?.promotion_hold && t.merged_at && (since == null || Date.parse(t.merged_at) > Date.parse(since)))
   .map((t) => `${t.key}${t.result?.pr != null ? ` (#${t.result.pr})` : ''}: ${t.promotion_hold}`);
 
+// Whether batch q's open promotion or epic PR (the queue's promotion) may merge as far as its children
+// go: the one answer the merge driver's epic PR hold (merge-driver.sh epic_pr), its promotion owner
+// (promotion-owner.mjs, the driver's disarm of an armed auto-merge included) and `gate.mjs may-arm`
+// all read, so none of them can call a half-finished epic ready while another holds it.
+//   A feature batch's promotion PR waits for every ticket to be through (batch-state.mjs childDone).
+//   An epic batch's epic PR waits for every child to be through (epicChildren, holdThrough: a ticket
+//   held behind the epic key is no child, and one requeued since its first merge is not through), and
+//   is a person's to merge while its children carried §4 Merge holds into the base (promotionHolds).
+// -> null where q has no open promotion or epic PR, else { pr, kind: 'promotion' | 'epic', base,
+//    open: [child keys not through], carried: promotionHolds' lines, ready }
+export function promotionReadiness(q) {
+  const p = q?.promotion;
+  if (p?.pr == null || p.merged_at) return null;
+  if (q.feature === true) {
+    const open = Object.entries(q.tickets ?? {}).filter(([, t]) => !childDone(t)).map(([k, t]) => t?.key ?? k);
+    return { pr: p.pr, kind: 'promotion', base: q.base ?? null, open, carried: [], ready: open.length === 0 };
+  }
+  if (!epicBatch(q)) return null;
+  const open = epicChildren(q).filter((t) => !holdThrough(q.tickets, t.key)).map((t) => t.key);
+  const carried = promotionHolds(Object.values(q.tickets ?? {}), p.since ?? null);
+  return { pr: p.pr, kind: 'epic', base: q.base, open, carried, ready: open.length === 0 && carried.length === 0 };
+}
+// Why promotionReadiness's PR is not ready, in words for a log line or may-arm's refusal.
+export function unreadyWhy(r) {
+  const why = [];
+  if (r.open.length) {
+    why.push(r.kind === 'epic' ? `child(ren) ${r.open.join(', ')} not yet closed out (merged into ${r.base}, or dropped from the batch)`
+      : `child(ren) ${r.open.join(', ')} not yet merged into ${r.base}`);
+  }
+  if (r.carried.length) why.push(`its children carried §4 Merge holds into ${r.base}, so a person merges it`);
+  return why.join('; ');
+}
+// The batch queue among `files` whose promotion or epic PR is #n and not ready -> unreadyWhy's words,
+// naming the queue's epic, or null. A queue that cannot be read is skipped, as holding no batch.
+export function promotionArmHold(n, files) {
+  for (const f of new Set(files)) {
+    let q;
+    try { q = JSON.parse(readFileSync(f, 'utf8')); } catch { continue; }
+    const r = promotionReadiness(q);
+    if (r && String(r.pr) === String(n) && !r.ready) return `#${n} is ${q.epic ? `${q.epic}'s` : 'its batch\'s'} ${r.kind} PR, and ${unreadyWhy(r)}`;
+  }
+  return null;
+}
+
 // The §4 Known flaky checks and §4 State checks grammars are the config schema's (config-schema.mjs).
 export { parseFlaky, parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS };
 // The §4 State check of kind external that passed at the head ({ name, login }), or null: every one of
@@ -1202,10 +1254,22 @@ if (isMain) {
         }));
       }
     } else if (cmd === 'may-arm') {
-      // The check a session's arming command runs first: it refuses while §4 Merge extra checks names a check.
-      const { required, extra } = await loadConfigLists();
+      // The check a session's arming command runs first: it refuses while §4 Merge extra checks names a
+      // check, and, given the PR, while it is a batch's promotion or epic PR whose children are not all
+      // through (promotionReadiness): GitHub would merge a half-finished epic once its required checks pass.
+      const n = rest[0];
+      if (n != null && !/^\d+$/.test(n)) throw new Error('usage: gate.mjs may-arm [<number>]');
+      const { E, required, extra } = await loadConfigLists();
       const why = autoMergeHold({ required, extra });
       if (why) { console.error(`gate.mjs may-arm: not arming auto-merge: ${why}; undraft only and leave the merge to the merge driver, or merge once gate.mjs pr reads pass`); process.exit(3); }
+      if (n != null) {
+        // The batch this session runs in (DESK_QUEUE), and every live batch of the repo.
+        const files = [];
+        if (process.env.DESK_QUEUE) files.push(E.queueFile());
+        try { files.push(...(await import('./batches.mjs')).listBatches().map((b) => b.queue)); } catch { /* outside a configured repo: no batches */ }
+        const held = promotionArmHold(n, files);
+        if (held) { console.error(`gate.mjs may-arm: not arming auto-merge: ${held}; leave it to the merge driver and the batch, which merge it once every child is through`); process.exit(3); }
+      }
     } else if (cmd === 'held') {
       const n = rest[0];
       if (!/^\d+$/.test(n ?? '')) throw new Error('usage: gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]');
