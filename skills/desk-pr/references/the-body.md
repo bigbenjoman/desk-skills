@@ -58,6 +58,14 @@ taken` when they apply). No title in the body, and no headings §5 does not list
 (`desk-ticket` "Ask or take"), one line each, the same calls the decision log holds, so the reviewer
 can overrule one in review rather than finding it in the diff.
 
+**A sweep with a deterministic command** (sorting imports, a codemod: a ticket desk-q marks `sweep`)
+records that command and the check that proves its result on a line of their own inside the fence,
+each a JSON string and a command item as a §4 row writes one:
+`<!-- desk-pr:sweep v=1 command="<the command>" check="<its check>" -->`. Where config §3b
+"Settle: rebuild conflicting sweeps" (`desk-env get settle-sweep-redo`) is on, a pass that finds the PR in conflict merges the base in
+taking the base's side and runs the command again rather than sending a conflict fix worker
+(`desk/bin/sweep-redo.mjs`). A sweep with no such command records no line.
+
 **Carried review findings** are the P2s a second or third self-review round carried rather than fixed
 (`desk-ticket` Stage 4b, "Three rounds, then stop"), or a first round split to a follow-up ticket
 under autopilot (`desk-autopilot`'s `ask-or-take.md`). Print the section with `node <desk-review>/bin/verdict.mjs
