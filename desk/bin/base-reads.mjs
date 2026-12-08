@@ -10,7 +10,13 @@
 // reads share; unset, memo() over a new Map). `disk` (read-cache.mjs openCache, in the repo's state
 // folder, saved by the caller) keeps across readers what does not change: a commit's completed check
 // runs, the ETag of one still running, a job log GitHub failed, and the checks the base never runs.
-import { runsState, failingTestNames, allCompleted, redOrCancelled } from './failure-class.mjs';
+import {
+  FAILED,
+  allCompleted,
+  failingTestNames,
+  redOrCancelled,
+  runsState,
+} from './failure-class.mjs';
 import {
   ETAG_MS,
   RUNS_JQ,
