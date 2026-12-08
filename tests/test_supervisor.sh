@@ -885,6 +885,7 @@ export const prOpen = () => true;
 export const handedByIntake = () => [];
 export const takePushed = () => [];
 export const pushWaiting = () => false;
+export const coveredAnswers = () => [];
 if (process.argv[2] === 'run') {
   appendFileSync('$T/intake.calls', 'run\n');
   if (existsSync('$T/intake.admits') && process.env.DESK_QUEUE) renameSync('$T/intake.admits', process.env.DESK_QUEUE);
