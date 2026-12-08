@@ -5353,7 +5353,9 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     const g = of(x).live && groupOf(x.k) === 'merging' ? ageOf(x, now) : null;
     return g == null || g < STALL_MS ? null : g >= AGE_RED_MS ? FAIL : WARN;
   };
-  const row = (x) => segRow(x.t.key, cutRuns([
+  // A ticket row under Needs you is marked `needs`, so enter resolves it as n does.
+  const row = (x) => ({ ...ticketRow(x), ...(groupOf(gk(x)) === 'needs' ? { needs: true } : {}) });
+  const ticketRow = (x) => segRow(x.t.key, cutRuns([
     [[`  ${rpad(x.pos == null ? '-' : `${placedMoved(x) ? '~' : x.t.placed ? '*' : resortedWhy(x) ? '^' : ''}${x.pos}`, 4)}  ${cutPad(x.t.key, kw)}`, null]], [[pad(LABEL[gk(x)], STATE_W), STATE_SGR[gk(x)]]],
     ...(ww ? [[[pad(wait(x), ww), waitSgr(x)]]] : []),
     // A PR's detail runs to one space before STARTS, so "#164 · tests (macos-latest): no runner, 14m ·
