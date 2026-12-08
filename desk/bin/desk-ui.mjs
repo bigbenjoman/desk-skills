@@ -78,6 +78,19 @@
 //                                 | failed }; signed in, the folder is added as unused (logins pin claude
 //                                 <name> where the file pins accounts, else logins set … unused); failed after
 //                                 ADD_WAIT_MS, on the same account as another login, or with desk's output
+// Every subscription by its number (desk-env subscription list): GET /api/subscriptions is the list
+// --json, each row with its usage (reading, workers, limit) and each repo's coding and reviews;
+// GET /api/subscriptions/<n> is one row, an OpenCode Go one with `key` ({state, label}: checkGoKey's
+// state, and waiting for key, ready, key refused or key not checked) and `key_file`; GET
+// /api/subscriptions/<n>/models is desk-env subscription models <n> --json. A read desk-env refuses is 409
+// with its text, an unknown number 404. A write naming a subscription by number also names it as read,
+// {kind, name}, and changes nothing (409) once that number is another subscription's.
+//   POST /api/subscriptions/<n>/role {role}       desk-env subscription default <coding|reviews> <n>; the body
+//                                 adds `was`, the role's default before and the workers finishing on it
+//   PUT  /api/subscriptions/<n>/model {model}     desk-env subscription model <n> <model>
+//   PUT  /api/repos/<slug>/coding|reviews {subscription}   desk-env subscription set <slug> <role> <n|default>
+//   POST /api/subscriptions {kind: 'opencode-go', name}    desk-env subscription add opencode-go <name>; the
+//                                 body adds its number `n` and `key_file`, where its key goes
 // <slug> is the snapshot's repos[].slug; <repo> is that repo's name, as needs-you names it. For record
 // and undo-not-now <KEY> is needs-you's item key (a ticket key, usage-limit, step:…), which needs-you
 // must list for the repo; for answer it is a ticket key.
@@ -188,6 +201,12 @@
 // so they outlive this server. server.terminals.openSkill({ repo, skill, ticket? }) opens /<skill>
 // [ticket] in the ticket's worktree on the repo's subscription; attach answers with the last 256 KB.
 // GET /api/meta's features.ptyd is false while no daemon answers: Desk then has no terminals.
+//   GET /api/terminals   { available, items: [{ id, skill, ticket, repo, cwd, state, code, startedAt }] }
+//   POST /api/terminals {repo, skill, ticket?, login?, cols?, rows?, place?}   openSkill: 201 { id, sessionId,
+//        pid, cwd, subscription }, or with place `terminal` { command } once Terminal opened it there
+//   POST /api/terminals/<id>/stdin {data}   keystrokes, as text; /resize {cols, rows}; /kill {}   all 202
+//   GET /api/events?terminal=<id>   its output as a stream, under /api/events' guard: `backfill`
+//        ({ scrollback, state, code }), then `data` ({ data }, base64), `exit` and `gone`
 import { createServer } from 'node:http';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -197,9 +216,9 @@ import { dirname, extname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
-import { makeFeed } from './desk-ui-events.mjs';
+import { frame, makeFeed, openStream } from './desk-ui-events.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
-import { ID as SESSION_ID, claimLock, makeBroker, recordOfOutput, registryPath, seedOf, shownArgs } from './desk-ui-sessions.mjs';
+import { ID as SESSION_ID, arrivalPath, arrivedPid, claimLock, dropHold, heldBy, makeBroker, recordOfOutput, registryPath, seedOf, shellWord, shownArgs, writeHold } from './desk-ui-sessions.mjs';
 import { isHeld, tryLock, unlock } from './dir-lock.mjs';
 import { runningHere } from './pass/shared.mjs';
 import { dirUsers, processCwds, usersText } from './suite-wait.mjs';
@@ -209,7 +228,7 @@ import * as S from './desk-ui-settings.mjs';
 import { makeWorkerStreams, resultBody, roundEvents } from './desk-ui-worker.mjs';
 import { priorityOf } from './candidates.mjs';
 import { makeTerminals } from './desk-ui-terminals.mjs';
-import { socketPath as ptydSocket } from './desk-ptyd.mjs';
+import { SIZE, repoOfDir, socketPath as ptydSocket } from './desk-ptyd.mjs';
 import { AGENTS, forwardOnMain, gitIn, oldCode, readInstalled, runningVersion } from './installed.mjs';
 import { claudeAccount, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
@@ -328,6 +347,20 @@ const SUB_EMAIL = /^[^\s@-][^\s@]{0,99}@[^\s@]{1,100}$/;
 // Every subscription write runs in this one lane: a pin and a turn off of the same subscription must not
 // pass each other, as desk refuses one against the other.
 const SUBS_LANE = ':subscriptions';
+// The numbered subscriptions' routes. A number, a name and a model only ever reach desk-env as one
+// argument each, and none may read as a flag; desk-env decides whether each is one it takes.
+const SUB_N = /^[1-9]\d{0,3}$/;
+const GO_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+const REPO_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/;
+const SUB_ROLES = new Set(['coding', 'reviews']);
+// A write naming a subscription by number names it as read too ({kind, name}): see byNumber.
+const ROLE_FIELDS = new Set(['role', 'kind', 'name']);
+const MODEL_FIELDS = new Set(['model', 'kind', 'name']);
+const PIN_FIELDS = new Set(['subscription', 'kind', 'name']);
+const ADD_FIELDS = new Set(['kind', 'name']);
+// What the window says of an OpenCode Go key, by its state as go-usage.mjs checkGoKey names it.
+const KEY_LABEL = { missing: 'waiting for key', accepted: 'ready', refused: 'key refused', error: 'key not checked' };
 // How long an added subscription's sign-in is waited for (screen-spec §11.4, the canvas's 10 min).
 export const ADD_WAIT_MS = 10 * 60 * 1000;
 // Try again on the Bills tab reads one supplier again (cost-cache.mjs refresh --supplier), one reading
@@ -475,6 +508,19 @@ const START_FIELDS = new Set(['purpose', 'repo', 'ticket', 'mode', 'login']);
 const FOLDER_FIELDS = new Set(['folder']);
 const PURPOSES = new Set(['park', 'ticket', 'blank']);
 const SKILL = /^desk-[a-z][a-z0-9-]{0,40}$/;
+const TERMINAL_ID = /^[a-f0-9]{16}$/;
+const TERMINAL_FIELDS = new Set(['repo', 'skill', 'ticket', 'login', 'cols', 'rows', 'place']);
+// A keystroke batch or a paste: at most 3 bytes a character stays under the daemon's 64 KB write.
+const MAX_STDIN = 16_000;
+const MAX_STDIN_BODY = 128 * 1024;
+// openSkill's refusal codes (its own checks and the daemon's) as HTTP statuses; chooseLogin's carry their own.
+const OPEN_STATUS = { place: 400, skill: 400, ticket: 400, login: 400, repo: 400, argv: 400, cwd: 400, env: 400,
+  checkout: 409, running: 409, busy: 409, limit: 429, unavailable: 503, claude: 503 };
+const TERMINAL_STATUS = { not_found: 404, exited: 409, data: 400, unavailable: 503 };
+// How long a skill opened in Terminal holds its worktree (its hold record, desk-ui-sessions.mjs writeHold)
+// while Terminal's shell has not got there, and how often this server looks for it to drop the record.
+const ARRIVE_MS = 10 * 60 * 1000;
+const ARRIVE_POLL_MS = 1000;
 const EMAIL = /^[^\s@`]{1,128}@[^\s@`]{1,128}\.[^\s@`]{1,63}$/;
 const MAX_MESSAGE = 16000;
 const MAX_MESSAGE_BODY = 6 * MAX_MESSAGE + 1024;
@@ -496,6 +542,8 @@ function ticketWorktree(slug, ticket) {
 function worktreeUser(wt, ticket, batches) {
   const worker = (t) => runningHere(t) || (t?.state === 'running' && t.worktree === wt);
   if (batches.some((b) => worker(b.q?.tickets?.[ticket]))) return { kind: 'worker', text: `${ticket}'s worker is running in its worktree` };
+  const hold = heldBy(E.HOME, wt);
+  if (hold) return { kind: 'process', text: hold.why };
   const users = dirUsers(wt, [process.pid], processCwds({ fresh: true })) ?? [];
   return users.length ? { kind: 'process', text: `its worktree is the working directory of ${usersText(users)}` } : null;
 }
@@ -869,12 +917,21 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // ---- subscription writes (screen-spec §11.4, desktop-architecture §4.3) ----
   // One desk-env command in the subscriptions lane. A refusal (SUB_STATUS) is desk's own text, sent as
   // written; a write that took tells the change stream at once, so every screen shows it within a second.
-  const deskEnvWrite = (path, args) => inLane(SUBS_LANE, async () => {
+  // deskEnvRun runs in a turn of the lane already; deskEnvWrite takes one.
+  const deskEnvRun = async (path, args) => {
     const r = await run(join(binDir(), 'desk-env.mjs'), args, { env: E.otherRepoEnv() });
     audit(path, ['desk-env.mjs', ...args], r.exit);
     if (r.exit === 0) feed.changed();
     return r;
-  });
+  };
+  const deskEnvWrite = (path, args) => inLane(SUBS_LANE, () => deskEnvRun(path, args));
+  // A desk-env read, parsed: { ran, json }, json null unless it exited 0 printing JSON.
+  const deskEnvJson = async (args) => {
+    const ran = await run(join(binDir(), 'desk-env.mjs'), args, { env: E.otherRepoEnv() }, READ_TIMEOUT_MS);
+    let json = null;
+    if (ran.exit === 0) try { json = JSON.parse(ran.stdout); } catch { /* not JSON */ }
+    return { ran, json };
+  };
   async function runDeskEnv(res, path, args, more = {}) {
     let ran;
     try { ran = await deskEnvWrite(path, args); } catch (e) { console.error(`desk-ui: ${args.slice(0, 2).join(' ')}: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
@@ -898,6 +955,159 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       next = nextPassAt(own, clock());
     } catch (e) { console.error(`desk-ui: subscription: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     return runDeskEnv(res, path, ['subscription', 'set', slug, to], { next_pass_at: next });
+  }
+
+  // ---- every subscription, numbered (Usage & costs' Subscriptions tab) ----
+  // desk-env subscription list --json, read in the subscriptions lane, as the list moves a repo's
+  // config pin into the file; each row joined with its usage (desk-q-model subscriptionUsageJson). Each
+  // OpenCode Go key is checked first (desk-q-model checkGoKeys), so a Go row reads OpenCode's own windows.
+  //   -> { body, goSubs, checks: Map(key file -> this read's check) } | { refuse }
+  async function subscriptionsRead() {
+    const { ran, json } = await inLane(SUBS_LANE, () => deskEnvJson(['subscription', 'list', '--json']));
+    if (!json) return { refuse: deskRefusal(ran) };
+    const G = await import('./go-usage.mjs');
+    const { Q, all } = await loadAll();
+    const goSubs = G.goSubscriptions();
+    const checks = await Q.checkGoKeys(goSubs, G.checkGoKey);
+    const use = new Map(Q.subscriptionUsageJson(all, { now: clock() }).map(({ n, ...u }) => [n, u]));
+    const rows = json.subscriptions.map((s) => ({ ...s, ...(use.get(s.n) ?? { reading: null, workers: null, limit: null }) }));
+    return { body: { file: tilde(json.file), exists: json.exists, errors: json.errors, subscriptions: rows, repos: json.repos }, goSubs, checks };
+  }
+  // desk-env's refusal of a read (exit 1 or 4: its text, 409), or a failure (500).
+  const deskRefusal = (ran) => (SUB_STATUS[ran.exit] === 409 ? [409, 'subscription', (ran.stderr || ran.stdout).trim()]
+    : (console.error(`desk-ui: desk-env exited ${ran.exit}: ${ran.stderr.trim().slice(0, 300)}`), [500, 'read', "Could not run desk's command; see the server log."]));
+  const numberOf = (res, part) => { if (SUB_N.test(part)) return part; refuse(res, 404, 'subscription', `There is no subscription #${String(part).slice(0, 20)}.`); return null; };
+  // The subscription a write names by number, as its body names it read: { kind, name }, or null.
+  const whoOf = (body) => (typeof body.kind === 'string' && typeof body.name === 'string' && body.kind.length <= 100 && body.name.length <= 100 ? { kind: body.kind, name: body.name } : null);
+  const WHO_SAID = "kind and name are the subscription's, as GET /api/subscriptions lists it at that number.";
+  // A write naming a subscription by number. Numbers follow the file's order, so a subscription removed
+  // renumbers the ones after it: the write runs, in the lane, only while <n> is still the subscription the
+  // caller read there (desk-q's stillNumbered). A number the list lacks goes to desk-env, which refuses it
+  // in its own words.   -> { ran, list } | { refuse }
+  const byNumber = (path, n, who, args) => inLane(SUBS_LANE, async () => {
+    const { ran, json } = await deskEnvJson(['subscription', 'list', '--json']);
+    if (!json) return { refuse: deskRefusal(ran) };
+    const s = json.subscriptions.find((x) => x.n === Number(n));
+    if (s && (s.kind !== who.kind || s.name !== who.name)) return { refuse: [409, 'changed', `The subscriptions changed: #${n} is now ${s.kind} ${s.name}, not ${who.kind} ${who.name}, so nothing was changed. Read them again.`] };
+    return { ran: await deskEnvRun(path, args), list: json };
+  });
+  // byNumber, answering its refusal or failure itself.   -> { ran, list } | null when answered
+  async function runByNumber(res, path, n, who, args) {
+    let done;
+    try { done = await byNumber(path, n, who, args); } catch (e) { console.error(`desk-ui: ${args.slice(0, 2).join(' ')}: ${e.message}`); refuse(res, 500, 'read', "Could not run desk's command; see the server log."); return null; }
+    if (done.refuse) { refuse(res, ...done.refuse); return null; }
+    return done;
+  }
+
+  // GET /api/subscriptions and GET /api/subscriptions/<n>. One OpenCode Go subscription carries `key`,
+  // its key as OpenCode judges it now (go-usage.mjs checkGoKey), and `key_file`.
+  async function subscriptionsGet(res, part) {
+    const n = part === undefined ? null : numberOf(res, part);
+    if (part !== undefined && !n) return;
+    let r;
+    try { r = await subscriptionsRead(); } catch (e) { console.error(`desk-ui: subscriptions: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    if (r.refuse) return refuse(res, ...r.refuse);
+    if (!n) return send(res, 200, r.body);
+    const row = r.body.subscriptions.find((s) => s.n === Number(n));
+    if (!row) return refuse(res, 404, 'subscription', `There is no subscription #${n}: the subscriptions are #1 to #${r.body.subscriptions.length}.`);
+    if (row.kind !== 'opencode-go') return send(res, 200, row);
+    const sub = r.goSubs.find((s) => s.n === row.n && s.name === row.name);
+    if (!sub) return refuse(res, 409, 'subscription', `#${n} changed while it was read. Read it again.`);
+    const c = r.checks.get(sub.dir);
+    const state = KEY_LABEL[c.state] ? c.state : 'error';
+    return send(res, 200, { ...row, key: { state, label: KEY_LABEL[state], why: c.why ?? null }, key_file: tilde(sub.dir) });
+  }
+
+  // GET /api/subscriptions/<n>/models: desk-env subscription models <n> --json, each model OpenCode offers
+  // the Go subscription, benched or not.
+  async function modelsGet(res, part) {
+    const n = numberOf(res, part);
+    if (!n) return;
+    let r;
+    try { r = await deskEnvJson(['subscription', 'models', n, '--json']); } catch (e) { console.error(`desk-ui: models: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
+    return r.json ? send(res, 200, r.json) : refuse(res, ...deskRefusal(r.ran));
+  }
+
+  // POST /api/subscriptions {kind: 'opencode-go', name}: desk-env subscription add opencode-go <name>. The
+  // answer adds its number and the key file its key goes in. A Claude subscription is added through
+  // POST /api/logins.
+  async function addSubscription(req, res, path, query) {
+    const body = await jsonOnly(req, res, query, ADD_FIELDS);
+    if (!body) return;
+    const { kind, name } = body;
+    if (kind !== 'opencode-go') return refuse(res, 400, 'kind', 'kind is opencode-go: a Claude subscription is added by signing it in (POST /api/logins), a Codex one in desk-q view 6 (Usage).');
+    if (typeof name !== 'string' || !GO_NAME.test(name)) return refuse(res, 400, 'name', 'name is letters, digits, dots, dashes and underscores, starting with a letter or digit.');
+    let ran;
+    try { ran = await deskEnvWrite(path, ['subscription', 'add', kind, name]); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
+    let more = {};
+    if (ran.exit === 0) {
+      const s = (await import('./go-usage.mjs')).goSubscriptions().find((x) => x.name === name);
+      more = { n: s?.n ?? null, key_file: s ? tilde(s.dir) : null };
+    }
+    return send(res, SUB_STATUS[ran.exit] ?? 500, { ...ran, ...more });
+  }
+
+  // POST /api/subscriptions/<n>/role {role, kind, name}: desk-env subscription default <role> <n>. The
+  // answer adds `was`, the role's default before; for coding, with the workers running on it, which finish
+  // there: only new work moves. A row's count is of its coding workers, so a reviews change names none.
+  // null where <n> was the default already, or the change did not take.
+  async function setRole(req, res, path, part, query) {
+    const n = numberOf(res, part);
+    if (!n) return;
+    const body = await jsonOnly(req, res, query, ROLE_FIELDS);
+    if (!body) return;
+    const { role } = body;
+    if (typeof role !== 'string' || !SUB_ROLES.has(role)) return refuse(res, 400, 'role', 'role is coding or reviews.');
+    const who = whoOf(body);
+    if (!who) return refuse(res, 400, 'name', WHO_SAID);
+    const done = await runByNumber(res, path, n, who, ['subscription', 'default', role, n]);
+    if (!done) return;
+    const old = done.list.subscriptions.find((s) => s[role] === 'default' && s.n !== Number(n)) ?? null;
+    let was = null;
+    if (done.ran.exit === 0 && old) {
+      let workers = null;
+      if (role === 'coding') try {
+        const { Q, all } = await loadAll();
+        workers = Q.subscriptionUsageJson(all, { now: clock() }).find((u) => u.n === old.n)?.workers ?? null;
+      } catch (e) { console.error(`desk-ui: role: workers: ${e.message}`); }
+      was = { n: old.n, kind: old.kind, name: old.name, workers };
+    }
+    return send(res, SUB_STATUS[done.ran.exit] ?? 500, { ...done.ran, was });
+  }
+
+  // PUT /api/subscriptions/<n>/model {model, kind, name}: desk-env subscription model <n> <model>, which
+  // takes only a benched OpenCode Go model.
+  async function setModel(req, res, path, part, query) {
+    const n = numberOf(res, part);
+    if (!n) return;
+    const body = await jsonOnly(req, res, query, MODEL_FIELDS);
+    if (!body) return;
+    const { model } = body;
+    if (typeof model !== 'string' || !MODEL_ID.test(model)) return refuse(res, 400, 'model', 'model is a model id, as GET /api/subscriptions/<n>/models lists it.');
+    const who = whoOf(body);
+    if (!who) return refuse(res, 400, 'name', WHO_SAID);
+    const done = await runByNumber(res, path, n, who, ['subscription', 'model', n, model]);
+    if (!done) return;
+    return send(res, SUB_STATUS[done.ran.exit] ?? 500, done.ran);
+  }
+
+  // PUT /api/repos/<slug>/coding|reviews {subscription: <n>, kind, name} or {subscription: 'default'}:
+  // desk-env subscription set <slug> <role> <n|default>. <slug> is the repo's slug, or its name where one
+  // repo has it: desk-env resolves it, and refuses an unknown or ambiguous one in its own words.
+  async function setRepoPin(req, res, path, slugPart, role, query) {
+    const body = await jsonOnly(req, res, query, PIN_FIELDS);
+    if (!body) return;
+    let repo;
+    try { repo = decodeURIComponent(slugPart); } catch { repo = null; }
+    if (!repo || !REPO_NAME.test(repo)) return refuse(res, 400, 'repo', 'That is not a configured repo.');
+    if (body.subscription === 'default') return runDeskEnv(res, path, ['subscription', 'set', repo, role, 'default']);
+    const to = Number.isInteger(body.subscription) && SUB_N.test(String(body.subscription)) ? String(body.subscription) : null;
+    if (!to) return refuse(res, 400, 'subscription', 'subscription is a subscription\'s number, or default.');
+    const who = whoOf(body);
+    if (!who) return refuse(res, 400, 'name', WHO_SAID);
+    const done = await runByNumber(res, path, to, who, ['subscription', 'set', repo, role, to]);
+    if (!done) return;
+    return send(res, SUB_STATUS[done.ran.exit] ?? 500, done.ran);
   }
 
   // POST /api/logins {op, tool, name, rule?}: desk-env logins set|default|remove claude <name> [rule];
@@ -1339,34 +1549,161 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // ticket's worktree (the one the queue recorded, else <§2 Worktrees directory>/<ticket>) where it has
   // one, else the repo's checkout;
   // refused while a worker runs the ticket. The argv is built here; the daemon checks it again.
-  // `o` is { repo: slug, skill, ticket?, login?, cols?, rows? }. -> the daemon's answer ({ ok, id,
-  // sessionId, pid } plus cwd and subscription) or { ok: false, error: { code, message } }
+  // `o` is { repo: slug, skill, ticket?, login?, cols?, rows?, place? }. -> the daemon's answer ({ ok, id,
+  // sessionId, pid } plus cwd and subscription) or { ok: false, error: { code, message } }. With place
+  // `terminal` the same command opens in Terminal instead: -> { ok, command } once osascript ran it.
+  // A refused open: its code, message and, where the check that refused it set one, its HTTP status.
+  const refused = (code, message, status) => ({ ok: false, error: { code, message, ...(status ? { status } : {}) } });
   async function openSkill(o = {}) {
-    const no = (code, message) => ({ ok: false, error: { code, message } });
-    const { repo: slug, skill, ticket, login: other, cols, rows } = o;
-    if (typeof skill !== 'string' || !SKILL.test(skill)) return no('skill', 'skill is a desk skill\'s name.');
-    if (ticket !== undefined && (typeof ticket !== 'string' || !KEY.test(ticket))) return no('ticket', 'ticket is a ticket key.');
-    if (other !== undefined && (typeof other !== 'string' || !EMAIL.test(other))) return no('login', 'login is the email of one of this computer\'s subscriptions.');
+    const { repo: slug, skill, ticket, login: other, cols, rows, place = 'desk' } = o;
+    if (place !== 'desk' && place !== 'terminal') return refused('place', 'place is desk or terminal.');
+    if (typeof skill !== 'string' || !SKILL.test(skill)) return refused('skill', 'skill is a desk skill\'s name.');
+    if (ticket !== undefined && (typeof ticket !== 'string' || !KEY.test(ticket))) return refused('ticket', 'ticket is a ticket key.');
+    if (other !== undefined && (typeof other !== 'string' || !EMAIL.test(other))) return refused('login', 'login is the email of one of this computer\'s subscriptions.');
     const { Q, all } = await loadAll();
     const batches = typeof slug === 'string' ? all.filter((r) => r.slug === slug) : [];
-    if (!batches.length) return no('repo', 'That is not a configured repo.');
+    if (!batches.length) return refused('repo', 'That is not a configured repo.');
     const main = batches.find((r) => r.batch == null) ?? batches[0];
     let root;
-    try { root = Q.checkoutOf(main, `open ${skill} in`).cwd; } catch (e) { return no('checkout', e.message); }
-    let cwd = root;
+    try { root = Q.checkoutOf(main, `open ${skill} in`).cwd; } catch (e) { return refused('checkout', e.message); }
+    let cwd = root, release = null, hold = null;
     if (ticket) {
-      if (batches.some((b) => b.q?.tickets?.[ticket]?.state === 'running')) return no('running', `A worker is running ${ticket} in its worktree, so nothing opened: wait for it to finish.`);
+      if (batches.some((b) => b.q?.tickets?.[ticket]?.state === 'running')) return refused('running', `A worker is running ${ticket} in its worktree, so nothing opened: wait for it to finish.`);
       const rec = batches.map((b) => b.q?.tickets?.[ticket]).find(Boolean);
       cwd = claimWorktree({ ...rec, key: ticket }, E.repoDirs(slug).worktrees) ?? root;
+      // The Start sheet offers no copy for a skill (startPlan's `copy`), so a worktree in use refuses it,
+      // by startPlan's own test, under the claim lock until the skill has started.
+      if (cwd !== root) {
+        if (broker.inFolder(cwd)) return refused('busy', `${ticket}'s worktree is in use by a conversation, so nothing opened. Try again once it is free.`);
+        const claim = await worktreeClaim(cwd, ticket, async () => (await loadAll()).all.filter((r) => r.slug === slug));
+        if (claim.why) return refused('busy', `${ticket}'s worktree can't be used now: ${claim.why}. Nothing opened; try again once it is free.`);
+        release = claim.release;
+        // Terminal's shell reaches the worktree only once its rc files have run, however long that is:
+        // a hold record, written under the claim lock, holds the worktree until it does (watchArrival).
+        if (place === 'terminal') {
+          try {
+            hold = writeHold(E.HOME, cwd, { until: Date.now() + ARRIVE_MS, why: `/${skill} ${ticket} was opened in Terminal, whose shell has not reached the worktree yet` });
+          } catch (e) {
+            release();
+            return refused('busy', `${ticket}'s worktree could not be held for Terminal (${e.message}), so nothing opened.`);
+          }
+        }
+      }
     }
+    // The claim holds until the skill has started: the pty's claude works in the worktree at once, which
+    // the pass's check under the lock (pass.mjs recordUnlessTalk userHold) then sees; Terminal's shell is
+    // held for by its hold record, which the pass reads too, until it gets there.
+    try {
+      const r = await startSkill({ slug, skill, ticket, other, cols, rows, place, Q, all, main, root, cwd, hold });
+      if (hold) { if (r.ok) watchArrival(cwd, hold); else dropHold(E.HOME, cwd, hold); }
+      return r;
+    } catch (e) {
+      if (hold) dropHold(E.HOME, cwd, hold);
+      throw e;
+    } finally { release?.(); }
+  }
+  // Drops `dir`'s hold record `token` once the Terminal shell it was written for works in `dir`: the
+  // shell writes its own pid to the hold's arrival file after its cd (startSkill), and the record is
+  // dropped only while that pid's working directory is in `dir`, so the shell then holds it by itself.
+  // No other process in the worktree (a git helper, an editor) ends the hold. Stops when the record has
+  // ended or been replaced. A server that stops first leaves the record to end at its `until`.
+  function watchArrival(dir, token) {
+    const timer = setInterval(() => {
+      if (heldBy(E.HOME, dir)?.token !== token) { dropHold(E.HOME, dir, token); return clearInterval(timer); }
+      const pid = arrivedPid(E.HOME, dir, token);
+      if (!pid || !(dirUsers(dir, [process.pid], processCwds({ fresh: true })) ?? []).some((p) => p.pid === pid)) return undefined;
+      dropHold(E.HOME, dir, token);
+      return clearInterval(timer);
+    }, ARRIVE_POLL_MS);
+    timer.unref?.();
+  }
+  // openSkill once the folder is settled (and, for a worktree, claimed): the login, then the start.
+  // With `hold` (a Terminal open's hold token), Terminal's command reports its shell's arrival.
+  async function startSkill({ slug, skill, ticket, other, cols, rows, place, Q, all, main, root, cwd, hold = null }) {
     const chosen = chooseLogin(Q, all, slug, main.repo, other, 'terminal');
-    if (chosen.refuse) return no(chosen.refuse[1], chosen.refuse[2]);
+    if (chosen.refuse) return refused(chosen.refuse[1], chosen.refuse[2], chosen.refuse[0]);
     const argv = ['claude', `/${skill}${ticket ? ` ${ticket}` : ''}`];
     // DESK_REPO_ROOT stays the primary checkout, as a worker's does, even when claude runs in a worktree.
     const env = { DESK_REPO_DIR: cwd, DESK_REPO_ROOT: root, ...(chosen.login.configDir ? { CLAUDE_CONFIG_DIR: chosen.login.configDir } : {}) };
+    if (place === 'terminal') {
+      const arrive = hold ? [`printf %s $$ > ${shellWord(arrivalPath(E.HOME, cwd, hold))} &&`] : [];
+      const command = [`cd ${shellWord(cwd)} &&`, ...arrive, ...Object.entries(env).map(([k, v]) => `${k}=${shellWord(v)}`), 'claude', shellWord(argv[1])].join(' ');
+      const exit = await handoff(command);
+      audit('terminal', ['osascript', '<skill>', command], exit, { repo: slug, ticket: ticket ?? null, subscription: chosen.email });
+      return exit === 0 ? { ok: true, command, cwd: tilde(cwd), subscription: chosen.email } : refused('osascript', "Terminal didn't open. See the server log.");
+    }
     const r = await terminals.open({ argv, cwd, env, cols, rows });
     audit('terminal', argv, r.ok ? 'started' : null, { repo: slug, ticket: ticket ?? null, subscription: chosen.email, id: r.id ?? null, refused: r.ok ? null : r.error?.code ?? null });
     return r.ok ? { ...r, cwd: tilde(cwd), subscription: chosen.email } : r;
+  }
+
+  // A terminal as GET /api/terminals lists it: the skill and ticket its prompt names (none for a resume).
+  function terminalItem(t) {
+    const m = /^\/(desk-[a-z][a-z0-9-]*)(?: (\S+))?/.exec(t.argv?.at(-1) ?? '');
+    return { id: t.id, skill: m?.[1] ?? null, ticket: m?.[2] && KEY.test(m[2]) ? m[2] : null, repo: repoOfDir(t.cwd)?.slug ?? null,
+      cwd: tilde(t.cwd), state: t.state, code: t.code ?? null, startedAt: t.startedAt };
+  }
+  // GET /api/terminals: { available, items }, available false (and no items) while no daemon answers.
+  async function terminalsRead(res) {
+    const r = await terminals.list();
+    if (!r.ok) return send(res, 200, { available: false, items: [] });
+    try { return send(res, 200, { available: true, items: r.items.map(terminalItem) }); } catch (e) { console.error(`desk-ui: terminals: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+  }
+  // POST /api/terminals: openSkill, with the daemon's or the check's refusal as its HTTP status.
+  async function terminalStart(req, res, query) {
+    const body = await jsonOnly(req, res, query, TERMINAL_FIELDS);
+    if (!body) return undefined;
+    if ([body.cols, body.rows].some((n) => n !== undefined && !Number.isInteger(n))) return refuse(res, 400, 'size', 'cols and rows are whole numbers.');
+    let r;
+    try { r = await openSkill(body); } catch (e) { console.error(`desk-ui: terminals: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    if (!r.ok) return refuse(res, r.error.status ?? OPEN_STATUS[r.error.code] ?? 500, r.error.code, r.error.message);
+    const { ok: _ok, ...out } = r;
+    return send(res, 201, out);
+  }
+  // POST /api/terminals/<id>/stdin {data}, /resize {cols, rows}, and /kill {}, the Start sheet's Cancel start.
+  async function terminalRoute(req, res, method, id, sub, query) {
+    if (!TERMINAL_ID.test(id)) return refuse(res, 404, 'not_found', 'No such terminal.');
+    if (sub !== 'stdin' && sub !== 'resize' && sub !== 'kill') return refuse(res, 404, 'not_found', 'No such route.');
+    if (method !== 'POST') return refuse(res, 405, 'method', 'POST only.');
+    let r;
+    if (sub === 'kill') {
+      if (!(await jsonOnly(req, res, query, new Set()))) return undefined;
+      r = await terminals.kill(id);
+    } else if (sub === 'stdin') {
+      const body = await jsonOnly(req, res, query, new Set(['data']), MAX_STDIN_BODY);
+      if (!body) return undefined;
+      if (typeof body.data !== 'string' || !body.data || body.data.length > MAX_STDIN) return refuse(res, 400, 'data', `data is text of 1 to ${MAX_STDIN} characters.`);
+      r = await terminals.write(id, body.data);
+    } else {
+      const body = await jsonOnly(req, res, query, new Set(['cols', 'rows']));
+      if (!body) return undefined;
+      const { cols, rows } = body;
+      const fits = (n, [lo, hi]) => Number.isInteger(n) && n >= lo && n <= hi;
+      if (!fits(cols, SIZE.cols) || !fits(rows, SIZE.rows)) return refuse(res, 400, 'size', `cols is ${SIZE.cols[0]} to ${SIZE.cols[1]} and rows ${SIZE.rows[0]} to ${SIZE.rows[1]}.`);
+      r = await terminals.resize(id, cols, rows);
+    }
+    if (!r.ok) return refuse(res, TERMINAL_STATUS[r.error?.code] ?? 500, r.error?.code ?? 'terminal', r.error?.message ?? 'The pty daemon refused it.');
+    return send(res, 202, { ok: true });
+  }
+  // GET /api/events?terminal=<id>: a `backfill` event ({ scrollback, state, code }, the last 256 KB as
+  // base64), then `data` ({ data }), `exit` ({ code, signal }) and `gone` once the daemon goes.
+  async function terminalStream(res, id) {
+    if (!TERMINAL_ID.test(id)) return refuse(res, 404, 'not_found', 'No such terminal.');
+    let open = false, ended = false;
+    const early = [];
+    const put = (f, last) => { if (ended) return; res.write(f); if (last) { ended = true; res.end(); } };
+    const on = (ev) => {
+      const f = ev.ev === 'data' ? frame('data', { data: ev.data }) : ev.ev === 'exit' ? frame('exit', { code: ev.code ?? null, signal: ev.signal ?? null }) : frame('gone', {});
+      if (open) put(f, ev.ev === 'gone'); else early.push([f, ev.ev === 'gone']);
+    };
+    res.on('close', () => { ended = true; terminals.detach(id, on); });
+    const r = await terminals.attach(id, on);
+    if (!r.ok) return refuse(res, TERMINAL_STATUS[r.error?.code] ?? 503,r.error?.code ?? 'unavailable', r.error?.code === 'not_found' ? 'No such terminal.' : r.error?.message);
+    openStream(res, { ...BASE_HEADERS, 'X-Desk-Boot': boot });
+    put(frame('backfill', { scrollback: r.scrollback ?? '', state: r.state ?? null, code: r.code ?? null }));
+    open = true;
+    for (const [f, last] of early) put(f, last);
+    return undefined;
   }
 
   // The repo `slug` as a conversation about it reads it: its queue batches, its checkout and its name.
@@ -1835,6 +2172,20 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       }
       const sb = path.match(/^\/api\/repos\/([^/]+)\/subscription$/);
       if (sb) return method === 'POST' ? setSubscription(req, res, path, sb[1], query) : refuse(res, 405, 'method', 'POST only.');
+      const rp = path.match(/^\/api\/repos\/([^/]+)\/(coding|reviews)$/);
+      if (rp) return method === 'PUT' ? setRepoPin(req, res, path, rp[1], rp[2], query) : refuse(res, 405, 'method', 'PUT only.');
+      if (path === '/api/subscriptions') {
+        if (method === 'POST') return addSubscription(req, res, path, query);
+        return reading ? subscriptionsGet(res) : refuse(res, 405, 'method', 'GET or POST only.');
+      }
+      const sn = path.match(/^\/api\/subscriptions\/([^/]+)(?:\/(role|model|models))?$/);
+      if (sn) {
+        const [, n, what] = sn;
+        if (!what) return reading ? subscriptionsGet(res, n) : refuse(res, 405, 'method', 'GET only.');
+        if (what === 'models') return reading ? modelsGet(res, n) : refuse(res, 405, 'method', 'GET only.');
+        if (what === 'role') return method === 'POST' ? setRole(req, res, path, n, query) : refuse(res, 405, 'method', 'POST only.');
+        return method === 'PUT' ? setModel(req, res, path, n, query) : refuse(res, 405, 'method', 'PUT only.');
+      }
       if (path === '/api/logins') return method === 'POST' ? loginWrite(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/terminal') return method === 'POST' ? openFolder(req, res, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/costs/refresh') return method === 'POST' ? refreshCosts(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
@@ -1846,6 +2197,13 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (path === '/api/sessions/start') return method === 'GET' ? startPlan(res, query) : refuse(res, 405, 'method', 'GET only.');
       const c = path.match(/^\/api\/sessions\/([^/]+)(?:\/([^/]+))?$/);
       if (c) return sessionRoute(req, res, method, c[1], c[2], query);
+      if (path === '/api/terminals') {
+        if (method === 'POST') return terminalStart(req, res, query);
+        if (method === 'GET') return terminalsRead(res);
+        return refuse(res, 405, 'method', 'GET or POST only.');
+      }
+      const tm = path.match(/^\/api\/terminals\/([^/]+)\/([^/]+)$/);
+      if (tm) return terminalRoute(req, res, method, tm[1], tm[2], query);
       if (path === '/api/settings' || path.startsWith('/api/settings/')) return settingsRoute(req, res, path, method, query);
       if (!reading) return refuse(res, 405, 'method', 'Not allowed.');
       const lg = path.match(/^\/api\/repos\/([^/]+)\/tickets\/([^/]+)\/log$/);
@@ -1890,6 +2248,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
           if (!SESSION_ID.test(talking) || !broker.subscribe(talking, res, { ...BASE_HEADERS, 'X-Desk-Boot': boot })) return refuse(res, 404, 'not_found', 'No such conversation.');
           return undefined;
         }
+        const term = new URLSearchParams(query).get('terminal');
+        if (term != null) return terminalStream(res, term);
         const opened = await feed.subscribe(req, res, { headers: { ...BASE_HEADERS, 'X-Desk-Boot': boot }, query: new URLSearchParams(query) });
         return opened || refuse(res, 500, 'read', "Could not read desk's state; see the server log.");
       }

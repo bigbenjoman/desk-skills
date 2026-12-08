@@ -78,17 +78,22 @@ export function knownSessions() {
   }
   return ids;
 }
-// The folders a terminal may run in: each configured repo's checkout, or a folder in its worktrees one.
-function allowedCwd(dir) {
+// The configured repo whose checkout `dir` is, or whose worktrees folder holds it. -> { slug, dir } with
+// `dir` resolved, or null.
+export function repoOfDir(dir) {
   const r = real(dir);
-  if (!r || !isDir(r)) return null;
+  if (!r) return null;
   for (const { slug } of E.configuredRepos()) {
     const d = E.repoDirs(slug);
     const root = d.root && real(d.root), trees = d.worktrees && real(d.worktrees);
-    if (root && r === root) return r;
-    if (trees && r.startsWith(`${trees}${sep}`)) return r;
+    if ((root && r === root) || (trees && r.startsWith(`${trees}${sep}`))) return { slug, dir: r };
   }
   return null;
+}
+// The folders a terminal may run in: each configured repo's checkout, or a folder in its worktrees one.
+function allowedCwd(dir) {
+  const at = repoOfDir(dir);
+  return at && isDir(at.dir) ? at.dir : null;
 }
 const skillInstalled = (name) => [join(E.HOME, '.claude', 'skills', name, 'SKILL.md'), join(E.HOME, '.agents', 'skills', name, 'SKILL.md')].some((f) => existsSync(f));
 
@@ -137,7 +142,9 @@ function which(name, path = process.env.PATH ?? '') {
   }
   return null;
 }
-const size = (n, lo, hi, d) => (Number.isInteger(n) && n >= lo && n <= hi ? n : d);
+// A terminal's columns and rows, each [fewest, most, default]; desk-ui's /resize refuses a size outside them.
+export const SIZE = { cols: [10, 500, 120], rows: [5, 300, 32] };
+const size = (n, [lo, hi, d]) => (Number.isInteger(n) && n >= lo && n <= hi ? n : d);
 
 // ---- the daemon ------------------------------------------------------------------------------
 
@@ -187,7 +194,7 @@ export function makeDaemon({ pty, socket = socketPath(), log = (l) => console.er
     if (!bin) return { ok: false, error: { code: 'claude', message: 'claude is not on the daemon\'s PATH.' } };
     let p;
     try {
-      p = pty.spawn(bin, c.args, { name: 'xterm-256color', cols: size(req.cols, 10, 500, 120), rows: size(req.rows, 5, 300, 32), cwd: c.cwd, env: terminalEnv(c.env) });
+      p = pty.spawn(bin, c.args, { name: 'xterm-256color', cols: size(req.cols, SIZE.cols), rows: size(req.rows, SIZE.rows), cwd: c.cwd, env: terminalEnv(c.env) });
     } catch (err) { log(`desk-ptyd: spawn: ${err.message}`); return { ok: false, error: { code: 'spawn', message: 'claude did not start; see the daemon log.' } }; }
     const t = { id: randomBytes(8).toString('hex'), sessionId: c.sessionId, args: c.args, cwd: c.cwd, pid: p.pid, p, state: 'running',
       code: null, signal: null, startedAt: Date.now(), ring: [], bytes: 0, subs: new Set() };
@@ -228,7 +235,7 @@ export function makeDaemon({ pty, socket = socketPath(), log = (l) => console.er
       }
       case 'resize':
         if (!t) return none;
-        if (t.state === 'running') t.p.resize(size(m.cols, 10, 500, 120), size(m.rows, 5, 300, 32));
+        if (t.state === 'running') t.p.resize(size(m.cols, SIZE.cols), size(m.rows, SIZE.rows));
         return { ok: true };
       case 'kill':
         if (!t) return none;
