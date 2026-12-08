@@ -146,11 +146,16 @@ function fallbackCloudLocal(ctx, t, login, why) {
     `start_place=${JSON.stringify({ where: 'local', why: `the fallback login ${login.name} could not start a cloud session`, at })}`);
   report.advanced.push(`${t.key}: cloud worker did not start on fallback login ${login.name}, where new work runs: ${why}. It runs on this computer on ${login.name} instead, not in the cloud on the default`);
 }
-// The fields a cloud start's recordRunning writes, put back from the ticket as it was read when an
-// environment outage holds the start.
-const RUNNING_FIELDS = ['state', 'stage', 'location', 'cloud', 'session_id', 'port', 'result', 'merged_pr', 'draft_pr', 'spawn_failed', 'handoff',
-  'images_uploaded', 'images_reported', 'images_dir', 'progress_at', 'progress_sha', 'output_at'];
-const fieldBack = (t, k) => `${k}=${t[k] == null ? 'null' : typeof t[k] === 'object' ? JSON.stringify(t[k]) : String(t[k])}`;
+// The pairs that put back what a cloud start's recordRunning wrote (`running`, plus the state and clocks it
+// adds, pass.mjs), from ticket `t` as it was read, when an environment outage holds the start. No stored
+// location is location=auto (queue-writer.mjs locationOf takes no null), and a pin's reason, which a
+// location write drops, goes back with it.
+function runningBack(t, running) {
+  const keys = ['state', ...running.map((p) => p.slice(0, p.indexOf('='))), 'progress_at', 'progress_sha', 'output_at'];
+  return [...keys.map((k) => (k === 'location' ? `location=${t.location ?? 'auto'}`
+    : `${k}=${t[k] == null ? 'null' : typeof t[k] === 'object' ? JSON.stringify(t[k]) : String(t[k])}`)),
+  ...(t.pinned != null ? [`pinned=${t.pinned}`] : [])];
+}
 // With `handoff`, the session takes over ticket `t`'s handoff (decideSpawn's cloud-handoff): it checks
 // out the ticket's pushed branch and carries on from the handoff briefing, which its prompt carries.
 export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
@@ -217,10 +222,10 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   // A first session's screenshots arrive on shotsRef and go to the default screenshot directory
   // (fetchCloudShots), so what an earlier round recorded of its upload is cleared, as a local spawn
   // clears it. A fix try keeps its PR's: it is done on its push, with no screenshots fetched.
-  if (!recordRunning(t.key, ['stage=cloud', 'location=cloud', `cloud=${JSON.stringify({ started, ...onPr })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'draft_pr=null', 'spawn_failed=null',
+  const running = ['stage=cloud', 'location=cloud', `cloud=${JSON.stringify({ started, ...onPr })}`, 'session_id=null', 'port=null', 'result=null', ...keepMergedPr(t), 'draft_pr=null', 'spawn_failed=null',
     ...(handoff ? ['handoff=null'] : []),
-    ...(f ? [] : ['images_uploaded=null', 'images_reported=null', 'images_dir=null'])],
-    'no cloud session was started')) return;
+    ...(f ? [] : ['images_uploaded=null', 'images_reported=null', 'images_dir=null'])];
+  if (!recordRunning(t.key, running, 'no cloud session was started')) return;
   const name = cloudName(GH_REPO, t.key);
   // As spawn-worker.sh does with AUTOPILOT_LOGIN_DIR: unset, the pass is on that login already.
   const env = 'AUTOPILOT_LOGIN_DIR' in pick.vars ? loginEnv(login) : process.env;
@@ -236,7 +241,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
     const why = cloudStartPark(s, { who, login, checkout: MAIN });
     // An environment outage (pass/env-outage.mjs): not parked as a question, but put back as it was, so
     // it starts again, a handoff from its stage, once a probe start succeeds.
-    if (ctx.envOutage(t.key, { said: s.error, stage: handoff ? String(t.handoff_stage ?? '') || null : null })) { q('set', t.key, ...RUNNING_FIELDS.map((k) => fieldBack(t, k))); return; }
+    if (ctx.envOutage(t.key, { said: s.error, stage: handoff ? String(t.handoff_stage ?? '') || null : null })) { q('set', t.key, ...runningBack(t, running)); return; }
     // A handoff parks too: its handoff_stage is kept, so a requeue starts the handoff again, where the
     // fallback's local start would begin the ticket afresh from Stage 0.
     if (pick.fallback && !f && !handoff) { fallbackCloudLocal(ctx, t, login, why); return; }

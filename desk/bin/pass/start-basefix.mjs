@@ -287,6 +287,7 @@ export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
     report.advanced.push(`${key}: ${outcome}; it spends no try, and the next starts on the login new work starts on`);
     return undefined;
   }
+  if (pre.failure && ctx.envOutage(key, { pre })) { logPreflight(key, pre.cost); sayWait('slot', `${key}: claude cannot start on this computer (an environment outage); it waits to resume once a probe start succeeds`); return undefined; }
   if (pre.failure) { logPreflight(key, pre.cost); return fail(`preflight failed —\n${pre.failure}`); }
   const memWhy = memHeld(key);
   if (memWhy) { logPreflight(key, pre.cost); sayWait('slot', `${key}: ${memWhy}; it waits to resume on the next pass`); return undefined; }

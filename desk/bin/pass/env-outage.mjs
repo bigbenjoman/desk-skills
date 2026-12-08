@@ -1,5 +1,5 @@
-// A machine-wide outage of the claude start (DS-1427): every preflight check failing at once, or a cloud
-// start failing, while a probe start on this computer fails too with the same error (a mount returning
+// A machine-wide outage of the claude start: every preflight check failing at once while a probe start on
+// this computer fails too, or a cloud start failing with the same error as a probe start (a mount returning
 // EIO on managed-settings.json, say). It is the environment's, not the ticket's: the ticket is left as it was,
 // queued or handed off, nothing more spawns, and each later pass makes one probe start, spawning again
 // once it succeeds. The hold is the queue's env_hold:
@@ -10,14 +10,15 @@
 const OUTAGE_TELL_MS = 15 * 60e3;
 
 // A preflight check line (spawn-worker.sh check/run_checks): `  W_IN   ?        FAIL (wanted OK)`,
-// `  W_IN   OK       ok`, `  MODEL  FAIL     (…)`. A `skipped` line is no check.
-const CHECK_LINE = /^\s+[A-Z][A-Z0-9_-]*\s+(?:\S+\s+)?(ok|FAIL)\b/;
+// `  W_IN   OK       ok`, `  MODEL  FAIL     (…)`, its answer `?`, a word, or none. A `skipped` line is no check.
+const CHECK_LINE = /^\s+[A-Z][A-Z0-9_-]*\s+(?:(\S+)\s+)?(ok|FAIL)\b/;
 
-// Whether the preflight's output has check lines and every one of them failed: no check answered, as when
-// the claude start itself refused to run.
+// Whether the preflight's output has check lines, every one failed and none answered (its answer `?`, or
+// none): as when the claude start itself refused to run. A check that answered and failed on what it
+// answered (`W_OUT  OK  FAIL (wanted BLOCKED)`) is the ticket's or the setup's, not the start's.
 export function everyCheckFailed(out) {
   const checks = String(out ?? '').split('\n').map((l) => CHECK_LINE.exec(l)).filter(Boolean);
-  return checks.length > 0 && checks.every((m) => m[1] === 'FAIL');
+  return checks.length > 0 && checks.every((m) => m[2] === 'FAIL' && (m[1] == null || m[1] === '?'));
 }
 
 // The machine-level error a probe start names, or null where it does not read as an outage: it started,
@@ -30,14 +31,19 @@ function outageError(probe) {
 // The line claude printed as a probe start exited with no answer (usage-probe.mjs probeAnswer), or null.
 const probeLine = (probe) => /with no answer: (.+)$/.exec(outageError(probe) ?? '')?.[1].trim() || null;
 
-// Whether a failed start is an environment outage: the same machine-level error on the start and on a probe
-// start. `said` is the start's own error line: with `pre`, its preflight, the CLI's first line where every
-// check failed at once (`pre.allFailed`, `pre.said`); without, a start that failed outright (a cloud
-// start's error). It is an outage only where `probe()`, a probe start made only then, fails too, printing
-// a line that one holds or that holds it.  -> the probe's error line, or null for the ticket's own failure
+// Whether a failed start is an environment outage. With `pre`, its preflight: every check failed at once
+// (`pre.allFailed`) and `probe()`, a probe start made only then, fails too. Without, a start that failed
+// outright with `said` (a cloud start's error), where many causes are the ticket's or the session's own:
+// an outage only where the probe start fails printing a line that `said` holds or that holds it.
+// A probe turned away by the usage limit or the API is never one.  -> the error line, or null for the
+// ticket's own failure
 export function outageOf({ pre = null, said = null, probe }) {
-  if (pre && !pre.allFailed) return null;
-  const own = String((pre ? pre.said : said) ?? '').trim();
+  if (pre) {
+    if (!pre.allFailed) return null;
+    const p = probe();
+    return outageError(p) ? probeLine(p) ?? (String(pre.said ?? '').trim() || outageError(p)) : null;
+  }
+  const own = String(said ?? '').trim();
   if (!own) return null;
   const line = probeLine(probe());
   return line && (own.includes(line) || line.includes(own)) ? line : null;

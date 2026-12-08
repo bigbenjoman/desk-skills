@@ -222,7 +222,7 @@ export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
   // `allFailed`: every check failed, as when the claude start itself refused to run, and `said` the CLI's
   // first line where no check answered (pass/env-outage.mjs).
   return { failure, cost, limit: !!failure && /^\[preflight\] usage-limit/m.test(pre), limitWhy: limitLine?.[1].trim() ?? null,
-    signedOutWhy: signedOutLine?.[1].trim() ?? null, drawnOnly: !!failure && /^\[preflight\] drawn-only/m.test(pre), allFailed: !!failure && everyCheckFailed(pre),
+    signedOutWhy: signedOutLine?.[1].trim() ?? null, drawnOnly: !!failure && /^\[preflight\] drawn-only/m.test(pre), allFailed: !!failure && !/^\[preflight\] drawn-only/m.test(pre) && everyCheckFailed(pre),
     said: failure ? /^\[preflight\] said: (.*)$/m.exec(pre)?.[1].trim() || null : null };
 }
 // A preflight the usage limit refused on the repo's login holds the batch: the ticket keeps its place

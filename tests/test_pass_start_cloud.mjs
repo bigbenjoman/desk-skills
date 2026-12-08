@@ -14,6 +14,7 @@ import {
   sendCloudFix,
   spawnCloud,
 } from '../desk/bin/pass/start-cloud.mjs';
+import { applySet } from '../desk/bin/queue-writer.mjs';
 import { scratch } from './scratch.mjs';
 import {
   chmodSync,
@@ -182,13 +183,21 @@ calls();
   const { ctx, rec } = cloudCtx(stateDir(), { envOutage: (key, o) => { rec.asked = [key, o.stage]; return true; } });
   writeFileSync(join(ctx.state, 'tickets', 'K-4.md'), '# K-4\n');
   process.env.FAKE_CLAUDE = 'refuse';
-  spawnCloud(ctx, { key: 'K-4', branch: 'task/K-4-x', state: 'triaged', location: 'auto' }, pick);
+  const k4 = { key: 'K-4', branch: 'task/K-4-x', state: 'triaged', pinned: 'login-trust:main' };
+  spawnCloud(ctx, k4, pick);
   delete process.env.FAKE_CLAUDE;
   t('DS-1427 AC4 the outage is asked about for the ticket', j(rec.asked), j(['K-4', null]));
   t('DS-1427 AC4 it is not parked', ctx.report.parked.length, 0);
   t('DS-1427 AC4 its running fields are put back as they were', at(rec.q.at(-1)), j(['set', 'K-4', 'state=triaged', 'stage=null', 'location=auto', 'cloud=null', 'session_id=null', 'port=null',
-    'result=null', 'merged_pr=null', 'draft_pr=null', 'spawn_failed=null', 'handoff=null', 'images_uploaded=null', 'images_reported=null', 'images_dir=null', 'progress_at=null',
-    'progress_sha=null', 'output_at=null']));
+    'result=null', 'draft_pr=null', 'spawn_failed=null', 'images_uploaded=null', 'images_reported=null', 'images_dir=null', 'progress_at=null',
+    'progress_sha=null', 'output_at=null', 'pinned=login-trust:main']));
+  // The queue writer takes the put-back after the running write (a ticket with no location stored once
+  // left one at location=null, which it refuses whole, so the ticket stayed running).
+  const running = rec.running.find(([key]) => key === 'K-4')[1];
+  const written = { ...k4 };
+  applySet(written, ['state=running', ...running, 'progress_at=null', 'progress_sha=null', 'output_at=null']);
+  applySet(written, rec.q.at(-1).slice(2));
+  t('DS-1427 AC4 the queue writer takes it: back to triaged, unplaced, its pin kept', j([written.state, written.location ?? null, written.cloud, written.pinned]), j(['triaged', null, null, 'login-trust:main']));
   t('DS-1427 AC4 and it is not counted as started', ctx.cloudSpawned, 0);
   calls();
 }
