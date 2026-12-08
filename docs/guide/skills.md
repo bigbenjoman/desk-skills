@@ -173,7 +173,10 @@ every 10 minutes): when a repo listed in this repo's `DESK_AWS_WATCHED_REPOS` va
 queued on one of its declared AWS runner labels for over 15 minutes, the watchdog sets that repo's
 `DESK_AWS_FALLBACK` variable to `on`, opens an issue here saying so, and cancels its queued runs and
 re-runs their cancelled jobs. It never turns the fallback off; `aws-fallback off` does, and `aws-fallback status`
-says whether each repo's fallback is on, since when, and when the watchdog last ran:
+says whether each repo's fallback is on, since when, and when the watchdog last ran. The other way
+round, desk-skills' own `.github/workflows/ci-overflow.yml` sends its `tests.yml` and `base-tests.yml`
+jobs to its AWS label while GitHub-hosted jobs queue, under a daily cap on AWS minutes
+(`skills/desk-ci/references/aws-fallback.md`, *Overflow*):
 
 ```
 node ~/.claude/desk/bin/desk-ci.mjs classify     placement per job, with file:line
