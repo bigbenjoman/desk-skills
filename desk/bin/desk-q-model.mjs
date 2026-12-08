@@ -21,6 +21,9 @@ import {
   checksRerun,
   dateHeld,
   describeCrash,
+  epicBatch,
+  epicHolders,
+  epicHoldersText,
   failedWhy,
   handoffWaitText,
   holdsKept,
@@ -3312,6 +3315,11 @@ export function stillNumbered(sub) {
   const subs = listedSubs();
   return !!subs && numbered(subs).some((s) => s.n === sub.n && s.tool === sub.tool && s.dir === sub.login.dir);
 }
+// The number the file gives the `tool` login in folder `dir`, or null where it does not list it.
+export function numberOf(tool, dir) {
+  const subs = listedSubs();
+  return (subs && numbered(subs).find((s) => s.tool === tool && s.dir === dir)?.n) ?? null;
+}
 // The number the next subscription added gets, or null when the file cannot be read.
 export function nextNumber() {
   const subs = listedSubs();
@@ -3499,7 +3507,9 @@ export function loginRow(x, now, cols = usageCols(null)) {
   const no = unusable(x);
   // With accounts pinned, a row desk won't use shows no plan: its folder's may be another account's.
   const plan = no && x.multi ? null : planText(x);
-  const windows = no ? fitCell([[no, YOU]], U_WINDOWS)
+  // Why c or r just could not use it (`refused`, desk-q's) takes the place of its windows, as `no` does.
+  const why = x.refused ? `◆ ${x.refused}` : no;
+  const windows = why ? fitCell([[why, YOU]], U_WINDOWS)
     : [...fitCell(windowCell(x, 'five_hour', now), U_5H), ...fitCell(windowCell(x, 'seven_day', now), U_7D), ...fitCell(windowCell(x, 'monthly', now), U_MONTH),
       ...fitCell([subWorkers(x.workers)], U_WORKERS)];
   const [m, mk] = modelRun(x);
@@ -3767,13 +3777,14 @@ function addPanel(a, w) {
 // pinned the account lines, a note per login desk won't use and for logins with no reading, and when they
 // were read. While a login is being added (`adding`), its row waits, unused, and the foot says how to sign
 // it in. `following` names the repos on the Claude default; `defaults` is each role's default row's `sub`
-// (loginRow), null with none. `selected` is the selected row's id.
-function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, menu = null, selected = null } = {}) {
+// (loginRow), null with none. `selected` is the selected row's id. `refused` ({ id, text }) is why c or
+// r could not use a row, which that row shows.
+function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, menu = null, refused = null, selected = null } = {}) {
   const u = usageTable(repos, now, checked);
   const t = { ...u, claude: u.claude.filter((x) => !isAdding(adding, x)), codex: u.codex.filter((x) => !isAdding(adding, x)), all: u.all.filter((x) => !isAdding(adding, x)) };
   const w = width ?? 104;
   const cols = usageCols(width);
-  const subRows = t.all.map((x) => loginRow(x, now, cols));
+  const subRows = t.all.map((x) => loginRow(refused && rowId(x) === refused.id ? { ...x, refused: refused.text } : x, now, cols));
   // A Go row whose model menu is open has it under its row.
   const goAt = !adding && !picking && menu ? subRows.findIndex((r) => r.sub.tool === GO && r.sub.n === menu.n) : -1;
   const m = goAt >= 0 ? modelMenu(menu) : null;
@@ -5201,6 +5212,14 @@ function stagesHead(r) {
   const line = MS.stagesLine(MS.summary(MS.readStages(repoStateOf(r.stateDir))));
   return line ? [segLine([[line, null]])] : [];
 }
+// The children holding each epic batch's epic PR, and why (batch-state.mjs epicHolders): one line per
+// batch whose epic PR waits on any.
+export function epicHoldHead(r) {
+  return (r.batches ?? [r]).flatMap((b) => {
+    const hs = epicBatch(b.q) ? epicHolders(b.q) : [];
+    return hs.length ? [`${b.batch ? `batch ${b.batch}: ` : ''}epic PR held by ${epicHoldersText(hs)}`] : [];
+  });
+}
 // The repo's time parked by cause this week (stuck-time.mjs), one line once a ticket has sat stuck in it.
 function stuckHead(r, now) {
   if (!r.stateDir) return [];
@@ -5290,6 +5309,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...cloudCapHead(r),
     ...passHead(r, now),
     ...stagesHead(r),
+    ...epicHoldHead(r),
     ...stuckHead(r, now),
     ...findingsHead(r.stateDir, now),
     ...admitHead(r, now),
