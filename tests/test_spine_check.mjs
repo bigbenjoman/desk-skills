@@ -156,6 +156,23 @@ t('no separate base: every spec under the directory counts, as before', batchSpe
   t('with no default branch to tell the base\'s specs by, the whole directory counts, as before', S(c.problems),
     S([`DoD5: "DoD5: a published version cannot be updated" in ${otherFile} is still marked expected-fail`]));
 }
+{
+  // Another epic's DoD5 lands on main after the base was cut, still expected-fail, and reaches the
+  // base (and the child) only when main is merged in.
+  const laterFile = 'packages/app/specs-it/acceptance/sv-3/dod5.itest.ts';
+  git('checkout', '-q', 'main');
+  put(laterFile, spec('.fails', 'DoD5: a survey can be answered once'));
+  git('add', '-A'); git('commit', '-q', '-m', 'a later epic'); git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+  git('checkout', '-q', 'feat/E');
+  git('merge', '-q', '--no-edit', 'main'); git('update-ref', 'refs/remotes/origin/feat/E', 'HEAD');
+  t('another epic\'s spec merged in from main is not the base\'s own', S(batchSpecPaths({ worktree: repo, source: 'main', base: 'feat/E', baseRef: 'HEAD', specDir: SPEC_DIR })), S([mineFile]));
+  git('checkout', '-q', 'task/K-5');
+  git('merge', '-q', '--no-edit', 'feat/E');
+  runs.length = 0;
+  const c = checkChild({ worktree: repo, base: 'feat/E', source: 'main', specDir: SPEC_DIR, owners: two, key: 'K-5', run: stubRun });
+  t('a base holding another epic\'s expected-fail spec from main does not keep the child\'s PR in draft', S(c), S({ ok: true, problems: [] }));
+  t('and the child\'s run still takes only its own DoD5\'s file', S(runs), S([{ id: 'DoD5', files: [mineFile] }]));
+}
 rmSync(tmp, { recursive: true, force: true });
 
 console.log(fails ? `${fails} FAILED` : 'all passed');
