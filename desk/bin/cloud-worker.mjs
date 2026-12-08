@@ -217,7 +217,9 @@ export const DESK_SOURCE_REPO = 'bigbenjoman/desk-skills';
 // (installed.json, installed.mjs record): each install changes the brief the pass writes, so no person
 // re-pastes the setup script. Only a full commit gives a step: `unversioned-<at>` and a rollback's
 // `release-<name>` name nothing to fetch, so the build is left as it is (null). A build already at the
-// commit is kept. A failed fetch or build keeps the old one, which the stamp then names (staleDesk).
+// commit is kept. A failed fetch or build keeps the old one, which the stamp then names (staleDesk). The
+// session reviews from that build's files whether or not it rebuilt: a container kept from a session that
+// rebuilt it can still hold an older copy loaded at start, and the stamp names the build.
 export function deskPluginStep(commit) {
   if (!/^[0-9a-f]{40}$/.test(String(commit ?? ''))) return null;
   const want = `0.0.0-${commit.slice(0, 12)}`;
@@ -225,7 +227,7 @@ export function deskPluginStep(commit) {
   return `Before step 1, make the desk plugin you review with the installed desk release, \`${commit}\`. ` +
     `Where \`grep -q '"version": "${want}"' ${plugin}\` fails, rebuild it from that commit: ` +
     `\`src="$(mktemp -d)" && git -C "$src" init -q && git -C "$src" fetch -q --depth 1 https://github.com/${DESK_SOURCE_REPO}.git ${commit} && git -C "$src" checkout -q FETCH_HEAD && node "$src/desk/bin/plugin-build.mjs" ${CLOUD_MARKETPLACE_DIR}\`. ` +
-    `If that fails, keep the build you have and say so in the PR body. Where you rebuilt it, the plugin Claude Code loaded when this session started is still the old one, so in step 7 run desk-review from the rebuilt files alone: ` +
+    'If that fails, keep the build you have and say so in the PR body. Rebuilt or not, the plugin Claude Code loaded when this session started may be an older copy, so in step 7 run desk-review from that build alone: ' +
     `follow \`${CLOUD_MARKETPLACE_DIR}/desk/skills/desk-review/SKILL.md\` in place of \`/desk:desk-review\`, read its plugin root as \`${CLOUD_MARKETPLACE_DIR}/desk\` (its \`references/plugin.md\`), ` +
     `put \`${CLOUD_MARKETPLACE_DIR}/desk/bin\` first on PATH for every desk command, and launch each named agent as \`general-purpose\` with its role read from \`${CLOUD_MARKETPLACE_DIR}/desk/agents/<name>.md\`, never as \`desk:<name>\`.`;
 }
