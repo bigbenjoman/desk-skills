@@ -178,8 +178,49 @@ rvloop
 check "DS-1248 AC3: a verdict 30 minutes old is read afresh" '[ "$(gated "$SHA305")" = $((n0 + 1)) ] && ! echo "$out" | grep -q "#305 verdict reused"'
 RV_CONFIG="$T/config-prod-no.md"; rvloop
 check "DS-1248 AC3: once nothing waits on the person, a reused verdict is not merged on: it is read afresh first" \
-  '[ -z "$(merged)" ] && echo "$out" | grep -q "#305 green at e30555555: nothing waits on a person now, and its verdict was reused while one did — read afresh before merging"'
+  '[ -z "$(merged)" ] && echo "$out" | grep -q "#305 green at e30555555: nothing holds it now, and its verdict was reused while it was held — read afresh before merging"'
 rvloop
 check "DS-1248 AC3: the next loop gates it afresh and merges it" '[ "$(gated "$SHA305")" = $((n0 + 2)) ] && grep -qx "305 main $SHA305" "$T/merges.log"'
+
+# ---- AC1: a green PR held behind a repaired PR, and that repaired PR, reuse their verdicts while unchanged ----
+SHAP=e309999999999999999999999999999999999999; SHAR=e310000000000000000000000000000000000000; HEADR=f310000000000000000000000000000000000000
+: > "$T/merges.log"; : > "$T/gh.log"; rm -rf "$SD" "$T/mirror"; q init mr-repair
+q add T-401 Task A; q set T-401 branch=fix/T-401 state=done result.pr=411
+q add T-402 Task A; q set T-402 branch=fix/T-402 state=done result.pr=412
+NOW=$(node -p 'new Date().toISOString()')
+q set T-402 "fix_tries=[{\"try\":1,\"head\":\"$HEADR\",\"kind\":\"conflict\",\"at\":\"$NOW\",\"finished\":\"$NOW\"}]"
+vp 411 "$SHAP" "$CLEAN"; vp 412 "$SHAR" "$CLEAN"
+jq -n --arg p "$SHAP" --arg r "$SHAR" --arg pp "$T/vp-411.json" --arg pr "$T/vp-412.json" '{
+  "411": { head: "fix/T-401", base: "main", sha: $p, state: "open", draft: false, title: "T-401: a", payload: $pp, checks: [["test", "SUCCESS"]], files: ["src/shared.txt"] },
+  "412": { head: "fix/T-402", base: "main", sha: $r, state: "open", draft: true, title: "T-402: a", payload: $pr, checks: [["test", "SUCCESS"]], files: ["src/shared.txt"] } }' > "$T/prs.json"
+RV_TICKETS="T-401 T-402"; mirror_sync
+rvloop; rvloop
+check "DS-1248 AC1: green and confirmed, #411 is held behind repaired #412" \
+  '[ -z "$(merged)" ] && echo "$out" | grep -q "#411 HELD: it changes src/shared.txt, as repaired #412 (T-402) does"'
+p0=$(gated "$SHAP"); r0=$(gated "$SHAR"); m=$(mark); rvloop; rvloop
+check "DS-1248 AC1: while both are unchanged, the held PR and the repaired one reuse their verdicts, with no gate reads" \
+  '[ "$(gated "$SHAP")" = "$p0" ] && [ "$(gated "$SHAR")" = "$r0" ] && echo "$out" | grep -q "#411 verdict reused at e30999999" && echo "$out" | grep -q "#412 verdict reused at e31000000" && echo "$out" | grep -q "#411 HELD: it changes src/shared.txt"'
+check "DS-1248 AC1: and send no GitHub read for either PR" '[ -z "$(after "$m" | grep -E "(^| )41[12]( |$)|$SHAP|$SHAR")" ]'
+
+# ---- AC3, AC1: the epic PR a person merges, for holds its children carried, is gated at most once while unchanged --
+# Last, as it gives the repo an origin: the batch's base (feat/E) must be on it for the queue to take it.
+SHA308=e308888888888888888888888888888888888888
+git init -q --bare -b main "$T/origin.git"; git -C "$T/repo" remote add origin "file://$T/origin.git"
+git -C "$T/repo" push -q origin main; git -C "$T/repo" push -q origin main:feat/E
+: > "$T/merges.log"; : > "$T/gh.log"; rm -rf "$SD" "$T/mirror"; q init mr-epic
+q set-batch base=feat/E epic=T-300 feature=false 'promotion={"pr":308}'
+q add T-31 Story A; q set T-31 branch=fix/T-31 state=done result.pr=310 merged_at=2026-11-06T10:00:00Z
+q set T-31 'promotion_hold=deploys the stack — infra/**'
+vp 308 "$SHA308" "$CLEAN"
+jq -n --arg s "$SHA308" --arg pl "$T/vp-308.json" \
+  '{ "308": { head: "feat/E", base: "main", sha: $s, state: "open", draft: false, title: "T-300: promote feat/E to main", payload: $pl, checks: [["test", "SUCCESS"]] } }' > "$T/prs.json"
+RV_TICKETS="T-31"; RV_CONFIG="$T/config-prod-no.md"; mirror_sync
+check "DS-1248 AC3: the epic batch is recorded on its base, with the epic PR as its promotion" \
+  '[ "$(jq -r .base "$DESK_QUEUE")" = feat/E ] && [ "$(jq -r .promotion.pr "$DESK_QUEUE")" = 308 ]'
+rvloop; rvloop
+check "DS-1248 AC3: the carried-holds epic PR is held for the person, its green head recorded" \
+  '[ -z "$(merged)" ] && echo "$out" | grep -q "epic PR #308 HELD: its children carried §4 Merge holds into feat/E" && [ "$(jq -r .promotion.hold_green.head "$DESK_QUEUE")" = "$SHA308" ]'
+check "DS-1248 AC3: over two loops, unchanged, it is gated once and its verdict reused on the second" \
+  '[ "$(gated "$SHA308")" = 1 ] && echo "$out" | grep -q "#308 verdict reused at e30888888"'
 
 finish mirror
