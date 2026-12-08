@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Add a subscription</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0;background:#141416}
+a{color:#5fb3c4}a:hover{color:#8fd3e2}
+.win{width:1200px;height:720px;box-sizing:border-box;background:#1c1c1e;border:1px solid #3a3a3c;border-radius:12px;overflow:hidden;display:flex;flex-direction:column;font-family:Menlo,"SF Mono",Monaco,monospace;font-size:13px;line-height:17px;color:#d6d6d6}
+.chrome{height:28px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;background:#2a2a2c;color:#b8b8b8;font-family:-apple-system,"SF Pro Text",system-ui,sans-serif;font-size:13px}
+.dot{width:12px;height:12px;border-radius:50%;background:#555558}
+.tabs{flex:none;display:flex;gap:6px;padding:6px 10px;background:#232325}
+.tab{flex:1;height:26px;border-radius:13px;background:#2c2c2e;color:#8e8e93;font-family:-apple-system,system-ui,sans-serif;font-size:12px;display:flex;align-items:center;justify-content:center}
+.tab.on{background:#3a3a3c;color:#e6e6e6}
+.scr{flex:1;padding:8px 14px 0;overflow:hidden}
+.ln{display:block;height:17px;white-space:pre}
+.sel{background:#2f2f32}
+.gl{display:inline-block;width:1ch;text-align:center;overflow:visible}
+.cl{display:inline-block;white-space:pre;overflow:hidden;vertical-align:top}
+.n{width:25ch}.id{width:3ch}.k{width:7ch}.pl{width:14ch}.md{width:15ch}.co{width:10ch}.rv{width:10ch}.h5{width:12ch}.h7{width:16ch}.mo{width:12ch}.seg{display:inline-block;width:26ch;white-space:pre}.wk{width:7ch}
+.g{color:#9e9e9e}.gr{color:#8fc06a}.p{color:#c58af9}.c{color:#5fb3c4}.b{font-weight:700;color:#f2f2f2}.am{color:#e5b567}.inv{background:#ececec;color:#1c1c1e}
+.m{display:inline-block;width:62px;height:13px;background:#3a3a3c;vertical-align:-2px}
+.m i{display:block;height:13px;background:#8fc06a}
+
+.opt{display:inline-block;padding:0 1ch;margin-right:1ch;border:1px solid #444447;border-radius:3px}
+.opt.on{background:#3a3a3c;border-color:#8a8a8e;color:#f2f2f2}
+.field{display:inline-block;width:30ch;border-bottom:1px solid #8a8a8e;color:#f2f2f2}
+.foot{flex:none;padding:6px 14px 10px;white-space:pre;color:#cfcfcf}
+</style>
+</helmet>
+<div class="win">
+<div class="chrome"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span style="margin-left:8px">desk-q</span></div>
+<div class="tabs"><span class="tab on">desk-q</span><span class="tab">Desk-needs-you skill in desk-skills</span><span class="tab">Desk update skill</span></div>
+<div class="scr">
+<span class="ln"><span class="b">desk-q</span> · 14:46</span>
+<span class="ln">1 Queue  2 Timeline  3 By day  4 Epics  5 Costs  <span class="inv">6 Usage</span>  7 What's new</span>
+<span class="ln"> </span>
+<span class="ln">Adding a subscription. It starts unused for both coding and reviews.</span>
+<span class="ln"> </span>
+<span class="ln b">  <span class="cl id">#</span><span class="cl n">SUBSCRIPTION</span><span class="cl pl">PLAN</span><span class="cl md">MODEL</span><span class="cl co">CODING</span><span class="cl rv">REVIEWS</span><span class="cl h5">5 HOUR</span><span class="cl h7">7 DAY</span><span class="cl mo">MONTH</span><span class="cl wk">WORKERS</span></span>
+<span class="ln">  <span class="cl id">1</span><span class="cl n">ben.lavender1@gmail.com</span><span class="cl pl">Claude Ultra</span><span class="cl md g">n/a</span><span class="cl co gr"><span class="gl">◉</span> all</span><span class="cl rv g"><span class="gl">○</span></span><span class="cl h5 g">n/a</span><span class="cl h7"><span class="pc gr">24%</span> Tue 06:00</span><span class="cl mo g">n/a</span><span class="cl wk">18</span></span>
+<span class="ln">  <span class="cl id">4</span><span class="cl n">ben@studia.io</span><span class="cl pl">Codex</span><span class="cl md g">n/a</span><span class="cl co g"><span class="gl">○</span></span><span class="cl rv gr"><span class="gl">◉</span> all</span><span class="cl h5 g">n/a</span><span class="cl h7"><span class="pc gr">30%</span> Mon 10:26</span><span class="cl mo g">n/a</span><span class="cl wk">2</span></span>
+<span class="ln">  <span class="cl id">6</span><span class="cl n">ben.lavender1@gmail.com</span><span class="cl pl">Go Plus</span><span class="cl md">kimi-k3.1-pro</span><span class="cl co g"><span class="gl">○</span></span><span class="cl rv g"><span class="gl">○</span></span><span class="cl h5"><span class="pc gr">0%</span> 16:20</span><span class="cl h7"><span class="pc gr">20%</span> Mon 06:00</span><span class="cl mo"><span class="pc gr">12%</span> 23 Dec</span><span class="cl wk"></span></span>
+<span class="ln sel">  <span class="cl id">8</span><span class="cl n">work-kimi</span><span class="cl pl">—</span><span class="cl md g">—</span><span class="cl co g"><span class="gl">○</span></span><span class="cl rv g"><span class="gl">○</span></span></span>
+<span class="ln g">  … 3 more rows</span>
+<span class="ln">  Which kind?   <span class="opt">1 Claude</span><span class="opt">2 Codex</span><span class="opt on">3 OpenCode Go</span></span>
+<span class="ln">  Name it       <span class="field">work-kimi</span>  <span class="g">shown until desk reads its account's email</span></span>
+<span class="ln"> </span>
+<span class="ln b">  Add #8 OpenCode Go (work-kimi)</span>
+<span class="ln"> </span>
+<span class="ln">  <span class="b">1</span>  Copy an API key from <span class="c">opencode.ai/console/go</span>, signed in to the account you want to add.</span>
+<span class="ln">  <span class="b">2</span>  Save it on its own in this file (press <span class="b">y</span> to copy the path):</span>
+<span class="ln">        <span class="c">~/.config/desk/opencode-logins/work-kimi.key</span></span>
+<span class="ln g">     Only desk's proxy reads it. desk never shows the key, and workers can't open the file.</span>
+<span class="ln">  <span class="b">3</span>  Come back here. Within a minute work-kimi shows its email, plan and allowance.</span>
+<span class="ln">     Then press <span class="b">c</span> on it to code with it, or <span class="b">r</span> to review with it.</span>
+<span class="ln"> </span>
+<span class="ln g">  Claude and Codex sign in from a terminal instead: pick 1 or 2 and desk shows the command to paste.</span>
+<span class="ln g">  Checking for the key every 10 seconds. Last checked 14:46:20: no file yet.</span>
+<span class="ln"> </span>
+<span class="ln"><span class="cl" style="width:4ch">note</span> <span class="cl p" style="width:17ch">◆ key refused</span><span class="g">If OpenCode refuses the key, the row shows </span><span class="p">◆ key refused: desk won't use it</span></span>
+<span class="ln"><span class="cl" style="width:22ch"></span><span class="g">and this panel stays open so you can save a new one.</span></span>
+</div>
+<div class="foot">1 2 3 choose a kind · y copy the path · esc stop adding</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1200,"height":720}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

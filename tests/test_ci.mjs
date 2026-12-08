@@ -8,7 +8,8 @@ import { readFileSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { classify, lint, parseCiConfig } from '../desk/bin/desk-ci.mjs';
-import { parseWorkflow, mapping, checkNameOf, unquote, jobSteps } from '../desk/bin/workflow-yaml.mjs';
+import { parseWorkflow, mapping, checkNameOf, unquote, jobSteps, keyOf, blockAfter } from '../desk/bin/workflow-yaml.mjs';
+import { runsOnReady } from '../desk/bin/gate.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -215,53 +216,36 @@ t('a Dependabot branch to self-hosted fails; != and fromJSON forms pass', linted
 // This repo's own workflows: hosted labels only, so nothing to lint.
 const ownWf = (f) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../.github/workflows', f), 'utf8');
 const own = ownWf('tests.yml');
-t('own workflow classifies', placed(own), 'plan=self-hosted@29 bash32=self-hosted@100 types=self-hosted@132 shard=self-hosted@168 bash32_shard=self-hosted@234 tests=self-hosted@283 record=self-hosted@341');
+t('own workflow classifies', placed(own), 'plan=self-hosted@34 types=self-hosted@138 shard=self-hosted@175 bash32_shard=self-hosted@241 tests=self-hosted@290 record=self-hosted@352');
 t('own workflow lints clean', linted(own), '');
-t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-macos.yml')) + linted(ownWf('ci-main-red.yml')) + linted(ownWf('base-tests.yml')), '');
-t('DS-1188 own macOS PR workflow lints clean', linted(ownWf('macos-pr.yml')), '');
 
-// The macOS PR job runs no suite when tests/docs_only.sh finds only docs: files under docs/ or ending
-// in .md. It is fed `git diff --name-only --no-renames`, so a rename arrives as both of its paths.
+// The bash 3.2 shards start straight after the plan, which runs the bash 3.2 check and builds bash 3.2
+// for them; the check fails nothing in the plan, and the tests job fails on it by name.
 {
-  const script = join(dirname(fileURLToPath(import.meta.url)), 'docs_only.sh');
-  const docsOnly = (paths) => {
-    try { return `0 ${execFileSync('bash', [script], { input: paths.join('\n'), encoding: 'utf8' }).trim().split('\n').length}`; }
-    catch (e) { return `${e.status}`; }
-  };
-  t('DS-1203 AC1 a change only under docs/, in any format, is docs only and lists its paths', docsOnly(['docs/roadmap-2026-11-06.html', 'docs/design/board.png']), '0 2');
-  t('DS-1203 AC1 Markdown anywhere is docs only', docsOnly(['README.md', 'skills/desk-pr/SKILL.md', 'docs/a.html']), '0 3');
-  t('DS-1203 AC2 any file outside docs/ that is not Markdown runs the suites', docsOnly(['docs/a.html', 'desk/bin/pass.mjs']), '1');
-  t('DS-1203 AC2 a rename out of docs/ runs the suites', docsOnly(['docs/notes.html', 'tests/notes.html']), '1');
-  t('DS-1203 AC2 a directory merely named docs below the root is not docs', docsOnly(['skills/docs/run.sh']), '1');
-
-  // The step itself, run as the runner runs it (bash -e) in a scratch repo whose HEAD^1 is the base,
-  // as the PR's merge commit is: its output and log line, not how it is written.
-  const step = parseWorkflow(ownWf('macos-pr.yml')).jobs.flatMap(jobSteps).find((s) => s.id?.value === 'docs');
-  t('DS-1203 AC3 the step is named "Only docs changed?"', step?.name?.value, 'Only docs changed?');
-  const body = (step?.run?.block ?? []).map((l) => l.text).join('\n');
-  const git = (cwd, ...a) => execFileSync('git', ['-c', 'init.defaultBranch=main', '-c', 'user.name=t', '-c', 'user.email=t@t', ...a], { cwd, encoding: 'utf8' });
-  const runStep = (change) => {
-    const r = scratch('desk-docs-only-');
-    mkdirSync(join(r, 'tests')); mkdirSync(join(r, 'docs'));
-    writeFileSync(join(r, 'tests/docs_only.sh'), readFileSync(script));
-    writeFileSync(join(r, 'docs/notes.html'), 'notes\n'.repeat(20));
-    writeFileSync(join(r, 'run.sh'), 'echo run\n'.repeat(20));
-    git(r, 'init', '-q'); git(r, 'add', '-A'); git(r, 'commit', '-qm', 'base');
-    change(r); git(r, 'add', '-A'); git(r, 'commit', '-qm', 'pr');
-    const out = join(r, 'out');
-    writeFileSync(out, '');
-    const log = execFileSync('bash', ['-e', '-c', body], { cwd: r, encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: out } });
-    return `${readFileSync(out, 'utf8').trim()} ${log.includes('only docs changed, so no suite runs')}`;
-  };
-  t('DS-1203 AC1 AC3 the step passes a docs-only change and logs "only docs changed"',
-    runStep((r) => { writeFileSync(join(r, 'docs/roadmap.html'), 'x\n'); writeFileSync(join(r, 'README.md'), 'x\n'); }), 'only=true true');
-  t('DS-1203 AC2 the step runs the suites for a change outside docs',
-    runStep((r) => { writeFileSync(join(r, 'docs/roadmap.html'), 'x\n'); writeFileSync(join(r, 'run.sh'), 'echo changed\n'); }), 'only=false false');
-  t('DS-1203 AC2 the step runs the suites for a rename out of docs/',
-    runStep((r) => git(r, 'mv', 'docs/notes.html', 'notes.html')), 'only=false false');
-  t('DS-1203 AC2 --no-renames: a script moved into docs/ runs the suites',
-    runStep((r) => git(r, 'mv', 'run.sh', 'docs/run.sh')), 'only=false false');
+  const { jobs } = parseWorkflow(own);
+  const job = (id) => jobs.find((j) => j.id === id);
+  const needs = (id) => (job(id).keys.needs?.value ?? '').replace(/[[\]\s]/g, '');
+  const step = (id, name) => jobSteps(job(id)).find((s) => unquote(s.name?.value ?? '') === name);
+  const outputs = mapping(job('plan').keys.outputs.block);
+  const check = step('plan', 'Shell scripts under bash 3.2');
+  const aggregate = step('tests', 'Every shard passed');
+  t('AC1 the bash 3.2 shards need only the plan', needs('bash32_shard'), 'plan');
+  t('AC1 no job but the plan, the type check, the shards and the aggregate', jobs.map((j) => j.id).join(' '), 'plan types shard bash32_shard tests record');
+  t('AC1 the plan builds bash 3.2 only when it plans bash 3.2 shards', step('plan', 'Build bash 3.2 for the shards')?.if?.value, "steps.bash32.outputs.matrix != ''");
+  t('AC3 a failed shared build fails nothing in the plan', step('plan', 'Build bash 3.2 for the shards')?.['continue-on-error']?.value, 'true');
+  t('AC3 each bash 3.2 shard still builds or restores its own, on its PATH', jobSteps(job('bash32_shard')).filter((s) => s.uses?.value === './.github/actions/bash32').map((s) => s.with?.block?.length ?? 0).join(), '0');
+  const env = mapping(check.env.block);
+  t('AC2 the check runs on every change', check.if?.value, undefined);
+  t('AC2 over the chosen shells', env.SHELLS?.value, '${{ steps.scope.outputs.shells }}');
+  t('AC5 parsing in Docker only with bash 3.2 shards planned', env.PARSE?.value, "${{ steps.bash32.outputs.matrix != '' }}");
+  t('AC4 the check fails nothing in the plan, and is a plan output', `${check?.['continue-on-error']?.value} ${outputs.bash32_check?.value}`, 'true ${{ steps.bash32_check.outcome }}');
+  t('AC4 the aggregate reads it and fails naming it', `${mapping(aggregate.env.block).BASH32?.value} ${/\[ "\$BASH32" = success \][^\n]*bash 3\.2 check[^\n]*bad=1/.test(aggregate.run.block.map((l) => l.text).join('\n'))}`,
+    '${{ needs.plan.outputs.bash32_check }} true');
+  t('AC4 the aggregate needs the plan', needs('tests'), 'plan,types,shard,bash32_shard');
+  t('DS-1347 the aggregate fails naming a type check that did not pass', `${mapping(aggregate.env.block).TYPES?.value} ${/\[ "\$TYPES" = success \][^\n]*type check[^\n]*bad=1/.test(aggregate.run.block.map((l) => l.text).join('\n'))}`,
+    '${{ needs.types.result }} true');
 }
+t('own nightly, red-main and base workflows lint clean', linted(ownWf('nightly-macos.yml')) + linted(ownWf('ci-main-red.yml')) + linted(ownWf('base-tests.yml')), '');
 
 // The feature-base run: a push to feat/** calls tests.yml, so each of its checks reports as
 // `<caller job> / <called job>` and none is the required `tests`.
@@ -274,14 +258,104 @@ t('DS-1188 own macOS PR workflow lints clean', linted(ownWf('macos-pr.yml')), ''
   const suite = base.jobs.find((j) => j.id === 'base');
   const checks = [suite].flatMap((j) => called.jobs.map((c) => `${checkNameOf(j)} / ${checkNameOf(c)}`));
   t('AC2 none of its checks is the required tests, and its suite reports as base tests / tests', `${checks.includes('tests')} ${checks.includes('base tests / tests')} ${base.jobs.map(checkNameOf).includes('tests')}`, 'false true false');
+  // The plan's scope step, its script run with a stub node that prints the command it was given.
+  const steps = jobSteps(called.jobs.find((j) => j.id === 'plan'));
+  const scope = steps.find((s) => s.id?.value === 'scope');
+  const stub = scratch('desk-ci-stub-');
+  writeFileSync(join(stub, 'node'), '#!/bin/sh\necho "node $*"\n', { mode: 0o755 });
+  const planFor = (REF) => execFileSync('bash', ['-c', scope.run.block.map((l) => l.text).join('\n')], { env: { ...process.env, PATH: `${stub}:${process.env.PATH}`, EVENT: 'push', REF }, encoding: 'utf8' }).trim();
+  t('DS-1364 a push plans its suites with --push and the pushed ref', planFor('refs/heads/feat/x'), 'node tests/scope_sections.mjs --push refs/heads/feat/x --github-output');
+  t('DS-1364 the scope step is given the pushed ref', mapping(scope.env.block).REF?.value, '${{ github.ref }}');
+  // The checkout's fetch-depth expression, evaluated for a pull request, a push to main and one to a feature base.
+  const depth = mapping(steps.find((s) => unquote(s.uses?.value ?? '').startsWith('actions/checkout')).with.block)['fetch-depth'].value;
+  const depthFor = (event, ref) => new Function(`return (${depth.replace(/^\$\{\{|\}\}$/g, '').replace(/github\.event_name/g, JSON.stringify(event)).replace(/github\.ref/g, JSON.stringify(ref))});`)();
+  t('DS-1364 a push to a feature base checks out full history, others two commits', [['pull_request', 'refs/pull/1/merge'], ['push', 'refs/heads/main'], ['push', 'refs/heads/feat/x']].map(([e, r]) => depthFor(e, r)).join(' '), '2 2 0');
+  // GitHub keeps one run going and one pending per concurrency group, a newer push replacing
+  // the pending one; cancel-in-progress false lets the started one finish.
+  const group = base.concurrency && mapping(base.concurrency.block);
+  t('DS-1358 AC1 one group per base, and a started run is never cancelled', `${unquote(group?.group?.value ?? '')} ${group?.['cancel-in-progress']?.value}`, 'base-tests-${{ github.ref }} false');
+  const calledGroup = called.concurrency && mapping(called.concurrency.block);
+  t('DS-1358 AC2 the group is keyed on the pushed ref alone, not shared with tests.yml\'s', /github\.ref\b/.test(group?.group?.value ?? '') && !/run_id|sha|event_name/.test(group?.group?.value ?? '') && unquote(calledGroup?.group?.value ?? '') !== unquote(group?.group?.value ?? ''), true);
+}
+
+// DS-1359: tests.yml's concurrency, evaluated for each kind of run. GitHub keeps one run in progress and
+// one waiting per group, and a run joining it replaces the waiting one; cancel-in-progress also cancels
+// the one in progress. The expressions are evaluated as GitHub does: == and != ignore case on strings,
+// && and || return an operand, and null renders as an empty string. Anything else they use throws.
+{
+  const wfl = parseWorkflow(own).lines;
+  const at = wfl.findIndex((l) => l.indent === 0 && keyOf(l)?.key === 'concurrency');
+  const conc = mapping(blockAfter(wfl, at));
+  const expr = (src, github) => {
+    const toks = src.match(/'(?:[^']|'')*'|[\w.-]+|==|!=|&&|\|\||[()!]|\S/g) ?? [];
+    let i = 0;
+    const eq = (a, b) => (typeof a === 'string' && typeof b === 'string' ? a.toLowerCase() === b.toLowerCase() : a === b);
+    const primary = () => {
+      const tk = toks[i++];
+      if (tk === '(') { const v = or(); if (toks[i++] !== ')') throw new Error(`unclosed ( in ${src}`); return v; }
+      if (tk === '!') return !primary();
+      if (tk?.startsWith("'")) return tk.slice(1, -1).replace(/''/g, "'");
+      if (!/^github(\.[\w-]+)*$/.test(tk ?? '')) throw new Error(`unexpected ${tk} in ${src}`);
+      return tk.split('.').slice(1).reduce((o, k) => o?.[k], github) ?? null;
+    };
+    const cmp = () => {
+      const a = primary();
+      if (toks[i] !== '==' && toks[i] !== '!=') return a;
+      const op = toks[i++];
+      return eq(a, primary()) === (op === '==');
+    };
+    const and = () => { let v = cmp(); while (toks[i] === '&&') { i++; const r = cmp(); if (v) v = r; } return v; };
+    const or = () => { let v = and(); while (toks[i] === '||') { i++; const r = and(); if (!v) v = r; } return v; };
+    const v = or();
+    if (i !== toks.length) throw new Error(`unexpected ${toks[i]} in ${src}`);
+    return v;
+  };
+  const value = (k, github) => unquote(conc[k]?.value ?? '').replace(/\$\{\{\s*([\s\S]*?)\s*\}\}/g, (_, e) => String(expr(e, github) ?? ''));
+  const of = (github) => `${value('group', github)} cancel=${value('cancel-in-progress', github)}`;
+  const push = (ref, run) => ({ event_name: 'push', ref, run_id: run, event: {} });
+  const pr = (n, run) => ({ event_name: 'pull_request', ref: `refs/pull/${n}/merge`, run_id: run, event: { pull_request: { number: n } } });
+  t('DS-1359 AC1 every push to main joins one group that never cancels the run in progress',
+    [of(push('refs/heads/main', 101)), of(push('refs/heads/main', 102)), of(push('refs/heads/main', 103))].join(' | '),
+    'tests-main cancel=false | tests-main cancel=false | tests-main cancel=false');
+  t('DS-1359 AC2 a pull request keeps its own group, which cancels the run on its old head',
+    [of(pr(7, 201)), of(pr(7, 202)), of(pr(8, 203))].join(' | '), 'tests-7 cancel=true | tests-7 cancel=true | tests-8 cancel=true');
+  t('DS-1359 a feature base push calling tests.yml keeps a group of its own', of(push('refs/heads/feat/DS-1305-x', 301)), 'tests-301 cancel=false');
+}
+
+// A draft PR runs no job, so `tests` reads skipped; marking it ready runs them. The condition is true on a
+// push and a workflow_call, which carry no pull_request, so main and a feature base run every job.
+{
+  const called = parseWorkflow(own);
+  const on = mapping(called.on.block);
+  const types = String(mapping(on.pull_request?.block ?? []).types?.value ?? '').replace(/[[\]\s]/g, '').split(',').sort().join(' ');
+  t('DS-1367 AC2 AC4 tests.yml runs on a PR marked ready as well as each push to it', types, 'opened ready_for_review reopened synchronize');
+  t('DS-1367 AC5 tests.yml still runs on a push to main and as a call', `${mapping(on.push?.block ?? []).branches?.value} ${'workflow_call' in on}`, '[main] true');
+  const ifs = Object.fromEntries(called.jobs.map((j) => [j.id, j.keys.if?.value ?? '']));
+  const DRAFT = 'github.event.pull_request.draft != true';
+  t('DS-1367 AC1 plan, which every other job needs, is skipped on a draft', ifs.plan, DRAFT);
+  t('DS-1367 AC1 the tests aggregate, which runs always, is skipped on a draft', ifs.tests, `always() && ${DRAFT}`);
+  t('DS-1367 AC1 the type check, which needs nothing, is skipped on a draft', ifs.types, DRAFT);
+  t('DS-1367 AC1 every other job waits on plan', called.jobs.filter((j) => j.id !== 'plan' && j.id !== 'types').every((j) => /\bplan\b/.test(String(j.keys.needs?.value ?? ''))), true);
+  // The merge driver holds a draft-era skip only where marking ready reruns its check (gate.mjs runsOnReady).
+  const wfs = ['tests.yml', 'behaviour-change.yml'].map((f) => ({ file: `.github/workflows/${f}`, text: ownWf(f) }));
+  // No runId, so a check no workflow read reports would read false: true means its workflow was found.
+  const onReady = (name) => runsOnReady({ name, status: 'completed', conclusion: 'skipped', runId: null }, wfs);
+  t('DS-1367 AC3 the merge driver reads tests and behaviour change as rerun on marking ready', `${onReady('tests')} ${onReady('behaviour change')}`, 'true true');
+}
+
+// The gate decides whether the pushed feat/** branch is a batch base before the suite runs (main's
+// #2284, which replaced DS-1366's guard). Its step, run as the runner runs it (bash -e -o pipefail)
+// against a stub gh that answers the two PR reads from the environment: PRs into the branch (INTO, a
+// count) and open PRs from it (HEADS, "<base>\t<title>" lines, from the second read on when HEADS_LATE
+// is set), FAIL failing them.
+{
+  const base = parseWorkflow(ownWf('base-tests.yml'));
+  const suite = base.jobs.find((j) => j.id === 'base');
   // Fail safe: the suite is skipped only on the gate's explicit false, never when the gate failed or
   // answered nothing.
   t('the suite needs the gate and runs unless it answered false', `${suite.keys.needs?.value} ${unquote(suite.keys.if?.value ?? '')}`,
     "gate ${{ !cancelled() && needs.gate.outputs.run != 'false' }}");
-
-  // The gate step, run as the runner runs it (bash -e -o pipefail) against a stub gh that answers the
-  // two PR reads from the environment: PRs into the branch (INTO, a count) and open PRs from it (HEADS,
-  // "<base>\t<title>" lines, from the second read on when HEADS_LATE is set), FAIL failing them.
+  t('DS-1366 AC2 the suite check keeps its name', checkNameOf(suite), 'base tests');
   const gate = base.jobs.find((j) => j.id === 'gate');
   const body = (jobSteps(gate).find((s) => s.id?.value === 'decide')?.run?.block ?? []).map((l) => l.text).join('\n');
   const dir = scratch('desk-base-gate-');

@@ -14,21 +14,23 @@
 // challenge_inconclusive, challenge_not_run, parked or feature_plan) and notify.
 import { readFileSync, existsSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { join } from 'node:path';
-import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, triageGate, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse, inheritedBlockers, containerSubtasks } from './batch-state.mjs';
+import { join, resolve } from 'node:path';
+import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, triageGate, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse, readQueue, inheritedBlockers, containerSubtasks, ticketFinished } from './batch-state.mjs';
 import { coveredPark } from './covered.mjs';
 import { stateDir, runBin, queueFile, jiraName, githubHandle, configValue, configValues, isNone, batchBase, permission, ticketKind, SAFE_ID, workerLocation, workerBudget, levers, ghRepo,
-  cloudEnvironment, repoPlacement, admitInRepo, personStepLabels, personInputLabels } from './desk-env.mjs';
+  cloudEnvironment, repoPlacement, admitInRepo, personStepLabels, personInputLabels, refactorLabels, scopeEntry } from './desk-env.mjs';
 import { decisionEntry, appendDecisions } from './decisions.mjs';
 import { liveChange } from './triage-inputs.mjs';
 import { placement, featureRole, runsText } from './cloud-worker.mjs';
 import { SIZES, queueEpic } from './desk-q-eta.mjs';
-import { belongsElsewhere, siblingEpicBatch } from './batches.mjs';
+import { belongsElsewhere, finished, siblingEpicBatch, listBatches } from './batches.mjs';
+import { MAIN_FIRST_ROW, mainFirstMode, mainFirstWhy } from './main-first.mjs';
 import { ownRow, ownPerm, rowUnset, ownTicket, ownPlan, unownedLine, askLine } from './own-ticket.mjs';
 import { perTicketDb } from './health.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { leverOnFor } from './lever-pin.mjs';
-import { SPAWN_ORDER_RULE, KEEP_ORDER_RULE, bySpawnOrder, blockersFirst, reach, plannedFiles, strongGroups } from './spawn-order.mjs';
+import { ownedIds } from './spine-check.mjs';
+import { SPAWN_ORDER_RULE, KEEP_ORDER_RULE, bySpawnOrder, blockersFirst, reach, plannedFiles, strongGroups, sweepFiles } from './spawn-order.mjs';
 
 const AS_JSON = process.argv.includes('--json');
 // --keep-order: spawn in the order the tickets were named (blockers still first), not by what they gate.
@@ -359,6 +361,58 @@ const feature = (() => {
   return { on: true, base, specs, criteria, plan, stale, spine, filed: !!sr };
 })();
 
+// Config §3b "Feature main first". In a batch on a base, an admitted ticket that restructures code the
+// default branch is still changing (main-first.mjs mainFirstWhy) joins the standing batch at `on` (the
+// moves, below), so it lands on the default branch first and reaches this base when it syncs; at
+// `shadow` the plan only says so. The spine stays: the batch's specs are its.
+const MAIN_FIRST = (() => { try { return mainFirstMode(configValue('feature-main-first')); } catch (e) { return { mode: 'off', bad: e.message }; } })();
+const MAIN_ON = MAIN_FIRST.mode === 'on';
+const SOURCE = (() => { try { return String(configValue('default-branch') ?? '').trim() || 'main'; } catch { return 'main'; } })();
+const mainFirst = {};  // ticket -> why it lands on the default branch first
+let mainFirstUnread = null;
+let standingDown = null;  // why no ticket can join the standing batch now, as queue.mjs transfer would refuse it
+const onBase = MAIN_FIRST.mode === 'off' ? null : (() => { try { return batchBase(); } catch { return null; } })();
+if (onBase && onBase !== SOURCE) {
+  // A scope path as the default branch's tree names it: no leading `./`. A directory entry (`dir/`)
+  // names no one file, so it is left out.
+  const pathsOf = (r) => (Array.isArray(r?.files_in_scope) ? r.files_in_scope : [])
+    .map((f) => (scopeEntry(String(f)).path ?? '').trim().replace(/^(\.\/)+/, '')).filter((p) => p && !p.endsWith('/'));
+  // The standing batch, read once: its queue must be running on the default branch for a ticket to join it.
+  const sb = listBatches().find((x) => x.name == null);
+  let tq = null;
+  if (!sb || resolve(sb.queue) === resolve(queueFile()) || !existsSync(sb.queue)) standingDown = 'the standing batch is not running';
+  else {
+    // With its archive, as transfer reads it: a drained standing batch has archived every row.
+    try { tq = readQueue(sb.queue); } catch (e) { standingDown = `the standing batch's queue could not be read (${e.message})`; }
+    if (tq && finished(tq)) standingDown = 'the standing batch has finished';
+    else if (tq?.base && tq.base !== SOURCE) standingDown = `the standing batch runs on ${tq.base}, not ${SOURCE}`;
+  }
+  // The open tickets of the standing batch, with their scopes from its triage records.
+  const standing = !tq ? [] : Object.entries(tq.tickets ?? {}).filter(([k, t]) => !ticketFinished(t) && !byKey[k]).flatMap(([k]) => {
+    try { return [{ key: k, files: pathsOf(readTriage(sb.state, k)) }]; } catch { return []; }
+  });
+  const candidates = admitted.filter((r) => r.ticket !== feature?.spine);
+  const paths = [...new Set(candidates.flatMap(pathsOf))];
+  let onDefault = null;
+  if (standing.length && paths.length) {
+    try {
+      onDefault = new Set(execFileSync('git', ['ls-tree', '-r', '--name-only', `origin/${SOURCE}`, '--', ...paths], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).split('\n').filter(Boolean));
+    } catch (e) { mainFirstUnread = `origin/${SOURCE} could not be read (${String(e.stderr ?? e.message).trim().split('\n')[0]}), so no ticket was checked for moving code out of a file a standing-batch ticket lists`; }
+  }
+  let sweepAt;
+  try { sweepAt = sweepFiles(configValue('sweep-files')).files; } catch { sweepAt = sweepFiles(null).files; }
+  const ctx = { sweepAt, labels: refactorLabels(), onDefault, standing };
+  for (const r of candidates) {
+    const why = mainFirstWhy(r, pathsOf(r), ctx);
+    if (why) mainFirst[r.ticket] = why;
+  }
+}
+// The criteria `t` owns in the feature plan. Their owner makes the spec pass on this base, and no other
+// child may (spine-check.mjs), so it stays, held behind the spine like any child.
+const owned = (t) => (feature?.on ? ownedIds(feature.plan?.owners, t) : []);
+// Whether the moves below may take `t` to the standing batch: until they decide, it is not held behind the spine.
+const mayJoinStanding = (t) => MAIN_ON && !!mainFirst[t] && !standingDown && !owned(t).length;
+
 if (feature?.on && feature.plan) {
   const { criteria, plan, spine } = feature;
   const ids = new Set(criteria.map((c) => c.id));
@@ -380,7 +434,7 @@ if (feature?.on && feature.plan) {
       else if (o && child(o)) { holdBehind(o, p, `${id}: completes what ${p} contributes`); tableHolds.add(`${o}>${p}`); }
     }
   }
-  if (feature.filed) for (const r of admitted) if (r.ticket !== spine) holdBehind(r.ticket, spine, 'feature spine');
+  if (feature.filed) for (const r of admitted) if (r.ticket !== spine && !mayJoinStanding(r.ticket)) holdBehind(r.ticket, spine, 'feature spine');
 }
 
 // A cycle can never release, so everything on one is parked for the user to fix the links. Every
@@ -434,14 +488,18 @@ const stayWhy = {};    // ticket -> why a ticket with a blocker in a sibling bat
 const liveNow = new Set(admitted.map((r) => r.ticket));
 // Its row here already, as queue.mjs transfer reads it: one it would refuse to move stays.
 const rowNow = (() => { try { return JSON.parse(readFileSync(queueFile(), 'utf8')).tickets ?? {}; } catch { return {}; } })();
-const cannotMove = (r) => (onCycle.has(r.ticket) ? `it is on a dependency cycle (${onCycle.get(r.ticket)})`
+// `toMain`: a move to the standing batch (Feature main first), which a child of a feature batch may make.
+const cannotMove = (r, toMain = false) => (onCycle.has(r.ticket) ? `it is on a dependency cycle (${onCycle.get(r.ticket)})`
   : ownPark(r) ? `it is parked (${ownPark(r)})`
   : rowNow[r.ticket]?.state === 'running' ? 'its worker is running in this batch'
   : rowNow[r.ticket]?.result?.pr != null && rowNow[r.ticket].pr_status?.state !== 'CLOSED' ? `it has PR #${rowNow[r.ticket].result.pr} against this batch's base`
   : added[r.ticket]?.length ? `this plan asks about it (${added[r.ticket][0]})`
   : !liveNow.has(r.ticket) ? `it is not admitted (lane ${r.lane})`
-  : feature?.on ? `it is a child of epic ${batchEpic}, whose batch runs in feature mode`
+  : feature?.on && !toMain ? `it is a child of epic ${batchEpic}, whose batch runs in feature mode`
   : null);
+// A move's destination, as the plan names it: `standing` is the standing batch.
+const STANDING = 'standing';
+const batchName = (to) => (to === STANDING ? 'the standing batch' : `batch ${to}`);
 const ownLinkTo = (t, p) => (byKey[t]?.blockers ?? []).some((x) => x?.key === p);
 for (const [t, list] of Object.entries(siblings)) {
   const names = [...new Set(list.map((s) => s.sib.name))];
@@ -460,6 +518,24 @@ for (let grew = true; grew;) {
     moves[t] = to[0];
     moveWhy[t] = `with ${via.join(', ')}, which it is held behind`;
     grew = true;
+  }
+}
+// Feature main first at `on`: each ticket it names joins the standing batch alone. What it blocks here
+// stays, held until it is Done and on this base (leaveBehind). One that cannot move stays, as does one
+// pruned below; mainStay names why. So does one waiting on a blocker in a sibling epic's batch: the
+// standing batch would not hold it behind that blocker, so it stays and keeps that hold (the sibling
+// holds, below).
+const mainStay = {};  // ticket -> why a ticket Feature main first names stays
+if (MAIN_ON) {
+  for (const [t, why] of Object.entries(mainFirst)) {
+    const own = owned(t);
+    const sibs = (siblings[t] ?? []).map((s) => s.k);
+    const cant = moves[t] ? `it joins ${batchName(moves[t])} (config §3b "Epic sibling sync" yes)`
+      : standingDown ?? (own.length ? `it owns the spec of ${own.join(', ')} in the feature plan, which only this batch's base can make pass`
+        : sibs.length ? `it waits on ${sibs.join(', ')} in a sibling epic's batch, which the standing batch would not hold it behind`
+        : cannotMove(byKey[t], true));
+    if (cant) mainStay[t] = cant;
+    else { moves[t] = STANDING; moveWhy[t] = `to land on ${SOURCE} first: ${why}`; }
   }
 }
 // Pruned until none is left held behind a ticket that does not join the same batch, or behind one by a
@@ -486,9 +562,41 @@ for (let shrank = true; shrank;) {
 }
 // Worded once pruning is done, so a ticket named as joining a batch was not itself kept here later.
 for (const [t, { bad, inherits }] of Object.entries(prunedOn)) {
-  stayWhy[t] = inherits && moves[bad] ? `${t} inherits its link to ${bad}, which joins batch ${moves[bad]}, from its container story`
-    : `it ${preds[t]?.includes(bad) || outsideHolds[t]?.includes(bad) ? 'is held behind' : 'merges only after'} ${bad}, which ${moves[bad] ? `joins batch ${moves[bad]}` : 'stays in this batch'}`;
+  stayWhy[t] = inherits && moves[bad] ? `${t} inherits its link to ${bad}, which joins ${batchName(moves[bad])}, from its container story`
+    : `it ${preds[t]?.includes(bad) || outsideHolds[t]?.includes(bad) ? 'is held behind' : 'merges only after'} ${bad}, which ${moves[bad] ? `joins ${batchName(moves[bad])}` : 'stays in this batch'}`;
+  if (mainFirst[t] && MAIN_ON) mainStay[t] = stayWhy[t];
 }
+// A ticket that stays, held behind one that moves, now waits on a blocker in a sibling batch: held until
+// it is Done and on this base (held_outside), or, where triage judged it needs only to merge, its merge
+// held (merge_after). A link it inherits from its container story is asked, as for any blocker outside.
+// Each change is kept (leftBehind), so a move refused when the queue is seeded can give the hold back.
+const leftBehind = {};  // ticket -> [{ p, why, merge, asked }]: a hold it had on p, changed because p moves
+// Whether `t` waits on `p` through the holds so far. A hold a ticket that stays gave up because its
+// blocker moves (leftBehind) counts too: a move refused at seeding gives it back unchecked (rejoin), so a
+// hold added without it could close a cycle with it.
+const waitsOn = (t, p) => {
+  const seen = new Set(); const stack = [t];
+  while (stack.length) {
+    const y = stack.pop();
+    for (const x of [...after(y), ...(leftBehind[y] ?? []).map((h) => h.p)]) {
+      if (x === p) return true;
+      if (!seen.has(x)) { seen.add(x); stack.push(x); }
+    }
+  }
+  return false;
+};
+// A ticket Feature main first named that stays is a child like any other: held behind the spine again.
+// Where the spine already waits on it, that hold would close a cycle: asked, as a cycle through the spine is.
+const holdOnSpine = (t) => {
+  if (!feature?.filed || t === feature.spine || preds[t]?.includes(feature.spine)) return;
+  if (waitsOn(feature.spine, t)) featureQs.push(`the spine ${feature.spine} waits on ${t}, which stays in this batch and so must wait on the spine: drop the link, or choose another spine`);
+  else holdBehind(t, feature.spine, 'feature spine');
+};
+for (const [t, why] of Object.entries(mainStay)) {
+  holdOnSpine(t);
+  note(t, `stays in this batch, though ${mainFirst[t]} (config §3b "${MAIN_FIRST_ROW}" on): ${why}`);
+}
+if (MAIN_FIRST.mode === 'shadow') for (const [t, why] of Object.entries(mainFirst)) note(t, `would join the standing batch to land on ${SOURCE} first: ${why} (config §3b "${MAIN_FIRST_ROW}" shadow, so it stays)`);
 // A ticket that stays keeps every hold on a blocker in a sibling batch as at no, the plan naming why.
 const saidStays = new Set();
 const sayStays = (t, why) => { if (!saidStays.has(t)) { saidStays.add(t); note(t, `stays in this batch (config §3b "Epic sibling sync" yes): ${why}`); } };
@@ -497,11 +605,6 @@ for (const [t, list] of Object.entries(siblings)) {
   for (const { k, b, sib } of list) outsideBlocker(t, byKey[t], b, k, siblingSays(sib, stayWhy[t]));
   sayStays(t, stayWhy[t]);
 }
-// A ticket that stays, held behind one that moves, now waits on a blocker in a sibling batch: held until
-// it is Done and on this base (held_outside), or, where triage judged it needs only to merge, its merge
-// held (merge_after). A link it inherits from its container story is asked, as for any blocker outside.
-// Each change is kept (leftBehind), so a move refused when the queue is seeded can give the hold back.
-const leftBehind = {};  // ticket -> [{ p, why, merge, asked }]: a hold it had on p, changed because p moves
 // Why `t` stays while a ticket it is held behind (or merges after) moves, for its hold line and note.
 function stayReason(t) {
   if (stayWhy[t]) return stayWhy[t];
@@ -514,19 +617,22 @@ function stayReason(t) {
   const to = [...new Set(starts.map((p) => moves[p]))];
   return `the tickets it is held behind join ${to.length} batches (${to.join(', ')})`;
 }
+// What a ticket held behind `p`, which moves, is told: a move to the standing batch names its row.
+const joins = (p) => (moves[p] === STANDING ? `joins the standing batch with this plan (config §3b "${MAIN_FIRST_ROW}" on)` : `joins batch ${moves[p]} with this plan`);
 function leaveBehind(t) {
   const lb = (leftBehind[t] ??= []);
-  const hasMover = [...(preds[t] ?? []), ...(mergeOrder[t] ?? [])].some((x) => moves[x]);
+  // Nothing follows a ticket to the standing batch, so only a sibling epic's move asks why `t` stays.
+  const hasMover = [...(preds[t] ?? []), ...(mergeOrder[t] ?? [])].some((x) => moves[x] && moves[x] !== STANDING);
   const reason = hasMover ? stayReason(t) : null;
   const stays = reason ? `, and ${t} stays in this batch: ${reason}` : '';
   if (reason) sayStays(t, reason);
   for (const p of (preds[t] ?? []).filter((x) => moves[x])) {
     preds[t] = preds[t].filter((x) => x !== p);
     const why = holdWhy[t][p];
-    const also = `; ${p} joins batch ${moves[p]} with this plan, which reaches this base only through the default branch${stays}`;
+    const also = `; ${p} ${joins(p)}, which reaches this base only through the default branch${stays}`;
     if (ownLinkTo(t, p)) { (outsideHolds[t] ??= []).push(p); holdWhy[t][p] = `${why}${also}`; lb.push({ p, why }); }
     else {
-      const asked = `${t} is blocked by ${p}, which joins batch ${moves[p]} with this plan${stays}: finish ${p} first, or confirm ${t} can start without it`;
+      const asked = `${t} is blocked by ${p}, which ${joins(p)}${stays}: finish ${p} first, or confirm ${t} can start without it`;
       delete holdWhy[t][p]; ask(t, asked); lb.push({ p, why, asked });
     }
   }
@@ -534,7 +640,7 @@ function leaveBehind(t) {
     mergeOrder[t] = mergeOrder[t].filter((x) => x !== p);
     (mergeAfter[t] ??= []).push(p);
     lb.push({ p, why: holdWhy[t][p], merge: true });
-    note(t, `built now, merged only once ${p} is Done and on this base (${holdWhy[t][p]}; ${p} joins batch ${moves[p]} with this plan${stays})`);
+    note(t, `built now, merged only once ${p} is Done and on this base (${holdWhy[t][p]}; ${p} ${joins(p)}${stays})`);
   }
   if (preds[t] && !preds[t].length) delete preds[t];
   if (mergeOrder[t] && !mergeOrder[t].length) delete mergeOrder[t];
@@ -560,7 +666,9 @@ function stayAtSeed(t, why) {
   const changed = new Set(left);
   for (let i = 0; i < left.length; i++) {
     const x = left[i];
+    const toMain = moves[x] === STANDING;
     delete moves[x]; delete moveWhy[x]; stayWhy[x] = why;
+    if (toMain) holdOnSpine(x);
     if (liveNow.has(x) && !admitted.includes(byKey[x])) { admitted.push(byKey[x]); liveKeys.add(x); }
     for (const { k, b, sib } of siblings[x] ?? []) outsideBlocker(x, byKey[x], b, k, siblingSays(sib, why));
     leaveBehind(x);
@@ -579,7 +687,10 @@ function stayAtSeed(t, why) {
   return changed;
 }
 for (const r of planned) if (!moves[r.ticket]) leaveBehind(r.ticket);
-for (const t of Object.keys(moves)) note(t, `joins batch ${moves[t]} when the queue is seeded, ${moveWhy[t]} (config §3b "Epic sibling sync" yes): held there behind its blockers on that epic's base`);
+for (const t of Object.keys(moves)) {
+  note(t, moves[t] === STANDING ? `joins the standing batch when the queue is seeded, ${moveWhy[t]} (config §3b "${MAIN_FIRST_ROW}" on): this base takes it in when it syncs from ${SOURCE}`
+    : `joins batch ${moves[t]} when the queue is seeded, ${moveWhy[t]} (config §3b "Epic sibling sync" yes): held there behind its blockers on that epic's base`);
+}
 admitted = admitted.filter((r) => !moves[r.ticket]);
 const movedPairs = [];  // collisions with a ticket that moves, chained again by stayAtSeed if it stays
 for (let i = collisions.length - 1; i >= 0; i--) if (moves[collisions[i].a] || moves[collisions[i].b]) movedPairs.push(...collisions.splice(i, 1));
@@ -592,19 +703,7 @@ for (let i = collisions.length - 1; i >= 0; i--) if (moves[collisions[i].a] || m
 // A pair one of which already waits on the other is held in that order, and any other pair in the
 // order the kinds give, so the chain cannot close a cycle. At §3b "Overlap holds" `merge` the chain
 // orders only the merges (merge_order): both start, and the later one's PR waits for the earlier one's.
-// A hold a ticket that stays gave up because its blocker moves (leftBehind) counts too: a move refused
-// at seeding gives it back unchecked (rejoin), so a pair chained without it could close a cycle with it.
-const waitsOn = (t, p) => {
-  const seen = new Set(); const stack = [t];
-  while (stack.length) {
-    const y = stack.pop();
-    for (const x of [...after(y), ...(leftBehind[y] ?? []).map((h) => h.p)]) {
-      if (x === p) return true;
-      if (!seen.has(x)) { seen.add(x); stack.push(x); }
-    }
-  }
-  return false;
-};
+// waitsOn, above, counts the holds leftBehind gave up, so a pair chained here cannot close a cycle either.
 const contradictions = [];
 const contradicts = (first, then, how) => {
   if (radius(then) < radius(first)) contradictions.push(`${then.ticket} (${kindLabel(then)}) merges after ${first.ticket} (${kindLabel(first)}): ${how}`);
@@ -753,7 +852,7 @@ if (notOurs.length) {
 const ticketVerdict = (r) => (elsewhere(r)?.unknown ? `NOT ADMITTED (${awayWhy(r)} — where does it run?)`
   : elsewhere(r) ? `ELSEWHERE (${elsewhere(r).otherName ? elsewhere(r).ghRepo.split('/').pop() : elsewhere(r).repository})`
   : stepParked(r) ? `PARK (${stepPark(r)})`
-  : moves[r.ticket] ? `MOVES (into batch ${moves[r.ticket]}, ${moveWhy[r.ticket]})`
+  : moves[r.ticket] ? `MOVES (into ${batchName(moves[r.ticket])}, ${moveWhy[r.ticket]})`
   : ownPark(r) && held(r.ticket) ? `HELD (blocked by ${holdsOf(r.ticket).join(', ')} — until ${heldUntil(r.ticket)}, and parked: ${ownPark(r)})`
   : ownPark(r) ? `PARK (${ownPark(r)})`
   : onCycle.has(r.ticket) ? `PARK (dependency cycle: ${onCycle.get(r.ticket)})`
@@ -780,6 +879,8 @@ for (const r of order) {
   for (const n of notes[r.ticket] ?? []) say(`  ~ ${n}`);
 }
 
+if (MAIN_FIRST.bad) say(`\n! ${MAIN_FIRST.bad}`);
+if (mainFirstUnread) say(`\n! main first: ${mainFirstUnread}`);
 if (feature && !feature.on) say(`\n${'='.repeat(60)}\nFEATURE MODE — off: ${feature.why}`);
 if (feature?.on) {
   const { criteria, plan, spine, base, specs } = feature;
@@ -943,7 +1044,8 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
   try { queued = JSON.parse(readFileSync(queueFile(), 'utf8')).tickets ?? {}; } catch { /* no queue to take it out of */ }
   const takenOut = [];
   const movedOut = [];  // tickets moved into a sibling epic's batch
-  if (Object.keys(moves).length) say('\nSIBLING EPICS — joining the batch their blocker is in (config §3b "Epic sibling sync" yes):');
+  if (Object.values(moves).some((to) => to !== STANDING)) say('\nSIBLING EPICS — joining the batch their blocker is in (config §3b "Epic sibling sync" yes):');
+  if (Object.values(moves).includes(STANDING)) say(`\nMAIN FIRST — joining the standing batch, to land on ${SOURCE} before this base builds on it (config §3b "${MAIN_FIRST_ROW}" on):`);
   const holdSetsOf = (r) => [
     `collides_with=${collidesWith(r.ticket).join('|') || 'null'}`,
     `open_questions=${laneOk(r) ? qsOf(r).length : (r.unknowns ?? []).length}`,
@@ -988,19 +1090,20 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
     // held on it. Refused, it stays held as at no on its blockers, and asks whether to move it by hand.
     if (moves[t]) {
       const to = moves[t];
-      const mv = spawnSync('node', [QUEUE, 'transfer', t, to, '--sibling'], { encoding: 'utf8', env: process.env });
+      const flag = to === STANDING ? '--main-first' : '--sibling';
+      const mv = spawnSync('node', [QUEUE, 'transfer', t, to, flag], { encoding: 'utf8', env: process.env });
       if (mv.status === 0) { movedOut.push(t); say(`  ${(mv.stdout ?? '').trim()}`); continue; }
       const why = `${mv.stderr ?? ''}${mv.stdout ?? ''}`.trim().split('\n').pop() || `exit ${mv.status}`;
       // Each ticket seeded already whose holds that changed is written again, and parked if now held.
-      for (const k of stayAtSeed(t, `the move into batch ${to} was refused (${why})`)) {
+      for (const k of stayAtSeed(t, `the move into ${batchName(to)} was refused (${why})`)) {
         if (!seeded.has(k)) continue;
         const nowHeld = k !== t && parkOf(byKey[k])?.startsWith('held by orchestrator');
         execFileSync('node', [QUEUE, 'set', k, ...holdSetsOf(byKey[k]), ...(nowHeld ? ['state=parked'] : [])], { stdio: 'ignore' });
         if (nowHeld) execFileSync('node', [QUEUE, 'park', k, parkOf(byKey[k])], { stdio: 'ignore' });
       }
       const holding = held(t) ? `; held meanwhile by ${heldBy(t)}` : '';
-      execFileSync('node', [QUEUE, 'park', t, `could not join batch ${to} (${why}): move it with queue.mjs transfer ${t} ${to} --sibling, or hold it here${holding}`], { stdio: 'ignore' });
-      handFailed.push({ ticket: t, why: 'question', detail: `${t} was not moved into batch ${to} (${why}): move it with queue.mjs transfer ${t} ${to} --sibling, or hold it here` });
+      execFileSync('node', [QUEUE, 'park', t, `could not join ${batchName(to)} (${why}): move it with queue.mjs transfer ${t} ${to} ${flag}, or hold it here${holding}`], { stdio: 'ignore' });
+      handFailed.push({ ticket: t, why: 'question', detail: `${t} was not moved into ${batchName(to)} (${why}): move it with queue.mjs transfer ${t} ${to} ${flag}, or hold it here` });
     }
   }
   // add leaves a ticket already queued (an epic's admitted children) where it was, so the order is laid over them too.

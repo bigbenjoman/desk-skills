@@ -16,7 +16,7 @@ import { handoffTarget, openPrOf, fetchPrHead, repointToPr, requeueStage, writeH
 import { answered } from './decider.mjs';
 import { notReached } from './park-words.mjs';
 import { prNames } from './recoveries.mjs';
-import { spineMerger } from './spine-check.mjs';
+import { ownedIds, spineMerger } from './spine-check.mjs';
 import { isSpineOf, ownsSpecsOf, runsInCloud } from './pass/shared.mjs';
 import { parseClearsWhen, describeCond, CLEARS_WHEN_FORMS, runCheck, ownDraftWhy, withQuestion, personClears } from './clears-when.mjs';
 import { recordMerge, recordEstimateMerge, ghMergedPrs, describe as describeHistory, sizeOf } from './desk-q-eta.mjs';
@@ -970,7 +970,7 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
   const { globs: appendOnly } = appendOnlyFrom(() => configValues('append-only-paths'));
   const collides = [];
   for (const [k, other] of Object.entries(q.tickets)) {
-    if (['done', 'failed'].includes(other.state) || personStepPark(other)) continue;
+    if (k === key || ['done', 'failed'].includes(other.state) || personStepPark(other)) continue;
     if (!existsSync(join(state, 'triage', `${k}.json`))) continue;
     const files = readTriage(state, k).files_in_scope ?? [];
     if (sharedFiles(mine, files, appendOnly).length) {
@@ -1016,6 +1016,35 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
   // `runs:` stays last: intake.mjs runsOf reads it from the end of this line.
   const runs = location === 'cloud' ? `; ${runsText(placed)}` : '';
   return `${park && holds.length ? `${park}; then held behind ${holds.join(', ')}` : holds.length ? `held behind ${holds.join(', ')}` : park ?? `triaged${unknowns ? `, ${unknowns} question(s) open` : ''}`}${merges}${expedite}${runs}`;
+}
+
+// What the person set on a `queued` entry that its admit in place keeps: when it was added, its placing,
+// its local pin and its fronting.
+const KEPT_ON_ADMIT = ['added_at', 'placed', 'expedited', 'location', 'pinned', 'fronted', 'front_waits'];
+
+// Admit `key` into `q` from its triage record and save it -> the admit line. `was`, its `queued` entry
+// (added, never admitted), takes the record in place: same slot in the spawn order, same levers pin, the
+// fields KEPT_ON_ADMIT, and, with no holds given, its record's blockers held as intake holds them (holdsFor).
+async function admitRecorded(q, key, { was = null, by = null, holds = [], outside = [], mergeAfter = [], holdSpine = false } = {}) {
+  const r = readTriage(stateDir(), key);
+  const elsewhere = belongsElsewhere(key, r, QUEUE);
+  if (elsewhere) throw new Error(elsewhere.why);
+  let asked = holds.length + outside.length + mergeAfter.length;
+  if (was && !asked && r.blockers?.length) {
+    // Loaded here alone: intake.mjs pulls in modules no other queue.mjs command needs.
+    const { holdsFor } = await import('./intake.mjs');
+    const h = holdsFor(r, q.tickets, baseOf(q));
+    const behind = heldBehindOf(q, key, { merges: true });
+    const against = [...h.failed.map((b) => `blocked by ${b}, which failed in the batch: requeue or drop it`), ...h.ask,
+      ...h.held.filter((b) => behind.has(b)).map((b) => `blocked by ${b}, which waits behind it to start or to merge: settle the link, then admit it`)];
+    if (against.length) throw new Error(`${key} not admitted: ${against.join('; ')}`);
+    holds.push(...h.held); outside.push(...h.outside); mergeAfter.push(...h.merge);
+    asked = 1;
+  }
+  const said = admitInto(q, key, r, { state: stateDir(), by, holds, outside, mergeAfter, holdSpine, pin: was ? was.levers ?? null : undefined });
+  if (was) Object.assign(q.tickets[key], Object.fromEntries(KEPT_ON_ADMIT.filter((f) => was[f] != null).map((f) => [f, was[f]])));
+  save(q);
+  return `admitted ${key}${by ? ` by ${by}` : ''}${was ? ' in place of its queued entry' : ''}: ${said}${r.blockers?.length && !asked ? ` — its own Jira blockers (${r.blockers.map((b) => b.key).join(', ')}) are not applied: hold it with queue.mjs hold if they are in this batch` : ''}`;
 }
 
 // The holds each lane, size or design park in `q` with no held_by should carry beside its park: its
@@ -1120,9 +1149,11 @@ function carryAnswers(key, to) {
 // here, and its next worker is cut from that batch's base. `sibling` (plan-batch at §3b "Epic sibling
 // sync" yes) lets a child of a running feature batch join another epic's batch, but only one holding an
 // open Jira blocker of it: there it is held behind that blocker on the same base, rather than waiting
-// for the blocker to reach this base through the default branch. With `handOver`, that batch (one
-// transfer --base started for it) is handed to the supervisor in the same write.
-function transfer(q, key, to, { sibling = false, handOver = false } = {}) {
+// for the blocker to reach this base through the default branch. `mainFirst` (plan-batch at §3b "Feature
+// main first" on) lets a child of a running feature batch join the standing batch, so a change that
+// restructures code lands on the default branch before its base builds on it. With `handOver`, that
+// batch (one transfer --base started for it) is handed to the supervisor in the same write.
+function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = false } = {}) {
   const t = ticket(q, key);
   if (t.state === 'running') throw new Error(`${key} is running: stop its worker first. Nothing was moved`);
   if (t.result?.pr != null && t.pr_status?.state !== 'CLOSED') throw new Error(`${key} has PR #${t.result.pr} against this batch's base: close it first. Nothing was moved`);
@@ -1141,11 +1172,19 @@ function transfer(q, key, to, { sibling = false, handOver = false } = {}) {
   if (!existsSync(recFile)) throw new Error(`no triage record for ${key}: run triage.sh ${key} first. Nothing was moved`);
   const r = readTriage(stateDir(), key);
   const epic = r.epic?.key;
+  // A criterion's owner in this batch's feature plan makes its spec pass on this base, and no other child
+  // may. The queue's own owner table is the plan in force: the feature.json draft can name owners that
+  // plan-batch never seeded (feature mode off, the spine parked at triage).
+  if (mainFirst && ownsSpecsOf(q, t)) {
+    throw new Error(`${key} owns the spec of ${ownedIds(q.owners, t.key).join(', ')} in this batch's feature plan, which only this base can make pass: name another owner first. Nothing was moved`);
+  }
   const epicHeld = epic && epic !== name && running.some((b) => b.name === epic);
-  if (epicHeld && !sibling) throw new Error(`${key} is a child of epic ${epic}, whose feature batch ${epic} is running: it joins that batch, never another. Nothing was moved`);
+  if (epicHeld && !sibling && !(mainFirst && name == null)) throw new Error(`${key} is a child of epic ${epic}, whose feature batch ${epic} is running: it joins that batch, never another. Nothing was moved`);
   lock(`${dest.queue}.lock`);
   const tq = readQueue(dest.queue);
   if (finished(tq)) throw new Error(`${batchWord(dest)} finished meanwhile. Nothing was moved`);
+  // Main first lands the ticket on the default branch, so a standing batch on a base of its own is no destination.
+  if (mainFirst && baseOf(tq) !== baseOf({})) throw new Error(`${batchWord(dest)} runs on ${baseOf(tq)}, not ${baseOf({})}, so ${key} would not land on ${baseOf({})} first. Nothing was moved`);
   if (tq.tickets && Object.hasOwn(tq.tickets, key)) throw new Error(`${key} is already in ${batchWord(dest)} (${tq.tickets[key].state}). Nothing was moved`);
   tq.tickets ??= {};
   if (sibling && !tq.epic) throw new Error(`${batchWord(dest)} names no epic, so it is no sibling epic's batch: move ${key} without --sibling. Nothing was moved`);
@@ -1224,7 +1263,8 @@ function transfer(q, key, to, { sibling = false, handOver = false } = {}) {
   // A pin to this computer is the person's (queue.mjs local), so it goes with the ticket.
   if (t.location === 'local') Object.assign(tq.tickets[key], { location: 'local', ...(t.pinned ? { pinned: t.pinned } : {}) });
   // `sibling` marks a child of another epic placed here on purpose (batches.mjs belongsElsewhere).
-  tq.tickets[key].moved_from = { batch: from.name ?? null, base: baseOf(q), at: new Date().toISOString(), ...(sibling ? { sibling: true } : {}) };
+  // `main_first` marks a child of a feature batch sent here to land on the default branch first.
+  tq.tickets[key].moved_from = { batch: from.name ?? null, base: baseOf(q), at: new Date().toISOString(), ...(sibling ? { sibling: true } : {}), ...(mainFirst ? { main_first: true } : {}) };
   if (handOver) tq.supervised = true;
   // An epic whose plan waits on the person notes where its child went: the supervisor's next plan tick
   // discards the batch once no unfinished child is left (epic-plan.mjs actOnPlan), naming these.
@@ -1366,7 +1406,10 @@ switch (cmd) {
       added_at: new Date().toISOString(),
     };
     save(q);
-    console.log(`added ${key}`);
+    // A ticket triage has a record for is still only queued: admit applies the record in place, and a
+    // pass does once it has waited a pass interval.
+    const recorded = existsSync(join(stateDir(), 'triage', `${key}.json`));
+    console.log(`added ${key}${recorded ? `, queued: its triage record is not applied until queue.mjs admit ${key}, which a pass runs once it has waited a pass interval` : ''}`);
     break;
   }
 
@@ -1542,7 +1585,7 @@ switch (cmd) {
     // as any other ticket, and the merge driver holds its PR until pass.mjs reads each step Done.
     const [key] = args;
     const by = args.includes('--by') ? args[args.indexOf('--by') + 1] : null;
-    if (!key || !SAFE_ID.test(key) || key.includes('..') || (args.includes('--by') && !SAFE_ID.test(by ?? ''))) throw new Error('usage: queue.mjs admit <TICKET> [--by <who>] [--hold <BLOCKER>[,<BLOCKER>...]] [--hold-outside <BLOCKER>[,<BLOCKER>...]] [--hold-merge <STEP>[,<STEP>...]] [--hold-spine]   (after triage.sh <TICKET>)');
+    if (!key || !SAFE_ID.test(key) || key.includes('..') || (args.includes('--by') && !SAFE_ID.test(by ?? ''))) throw new Error('usage: queue.mjs admit <TICKET> [--by <who>] [--hold <BLOCKER>[,<BLOCKER>...]] [--hold-outside <BLOCKER>[,<BLOCKER>...]] [--hold-merge <STEP>[,<STEP>...]] [--hold-spine] [--queued]   (after triage.sh <TICKET>)');
     const listArg = (flag) => (args.includes(flag) ? String(args[args.indexOf(flag) + 1] ?? '').split(/[,|]/).filter(Boolean) : []);
     const holds = listArg('--hold');
     if (args.includes('--hold') && !holds.length) throw new Error('admit --hold wants the blockers, comma-separated');
@@ -1561,16 +1604,13 @@ switch (cmd) {
       // One parked on a Person-input label makes what the build reads: it holds the build instead.
       if (q.tickets[p] && (!personStepPark(q.tickets[p]) || personInputPark(q.tickets[p]))) throw new Error(`${p} is in this batch: hold ${key} behind it with --hold`);
     }
-    if (Object.hasOwn(q.tickets, key)) throw new Error(`${key} is already in the queue (${q.tickets[key].state})`);
+    const was = Object.hasOwn(q.tickets, key) ? q.tickets[key] : null;
+    if (was && was.state !== 'queued') throw new Error(`${key} is already in the queue (${was.state})`);
+    // --queued: only an entry still queued, read under the lock, so one dropped since the caller read it stays dropped.
+    if (!was && args.includes('--queued')) throw new Error(`${key} is no longer queued: nothing admitted`);
     const recPath = join(stateDir(), 'triage', `${key}.json`);
     if (!existsSync(recPath)) throw new Error(`no triage record for ${key}: run triage.sh ${key} first`);
-    const r = readTriage(stateDir(), key);
-    const elsewhere = belongsElsewhere(key, r, QUEUE);
-    if (elsewhere) throw new Error(elsewhere.why);
-    const asked = holds.length + outside.length + mergeAfter.length;
-    const said = admitInto(q, key, r, { state: stateDir(), by, holds, outside, mergeAfter, holdSpine: args.includes('--hold-spine') });
-    save(q);
-    console.log(`admitted ${key}${by ? ` by ${by}` : ''}: ${said}${r.blockers?.length && !asked ? ` — its own Jira blockers (${r.blockers.map((b) => b.key).join(', ')}) are not applied: hold it with queue.mjs hold if they are in this batch` : ''}`);
+    console.log(await admitRecorded(q, key, { was, by, holds, outside, mergeAfter, holdSpine: args.includes('--hold-spine') }));
     break;
   }
 
@@ -1609,10 +1649,12 @@ switch (cmd) {
   // autopilot-workers yes allows, as for admit --base; a batch started here is taken back if the move is
   // refused.
   case 'transfer': {
-    const [key, to, branch] = args.filter((a) => a !== '--sibling');
+    const [key, to, branch] = args.filter((a) => a !== '--sibling' && a !== '--main-first');
     const sibling = args.includes('--sibling');
-    if (!key || !to || (to === '--base' && !branch)) throw new Error('usage: queue.mjs transfer <TICKET> <batch | standing | --base <branch>> [--sibling]');
-    if (to !== '--base') { console.log(transfer(q, key, to, { sibling })); break; }
+    const mainFirst = args.includes('--main-first');
+    if (!key || !to || (to === '--base' && !branch)) throw new Error('usage: queue.mjs transfer <TICKET> <batch | standing | --base <branch>> [--sibling | --main-first]');
+    if (mainFirst && (sibling || !/^standing$/i.test(to))) throw new Error('queue.mjs transfer: --main-first moves a ticket into the standing batch only, without --sibling. Nothing was moved');
+    if (to !== '--base') { console.log(transfer(q, key, to, { sibling, mainFirst })); break; }
     ticket(q, key);
     // Starting one hands it to the supervisor with no plan approval, which needs what admit --base needs.
     const grant = permission('autopilot-workers');

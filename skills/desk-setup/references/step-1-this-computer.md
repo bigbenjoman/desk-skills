@@ -154,7 +154,7 @@ rounds. A subscription is a Claude login the check above found signed in, and no
 ### Cloud trust
 
 Once §3b Worker location is `cloud` (and in the Cloud environment step, where there is one), run
-`node ~/.claude/desk/bin/desk-env.mjs subscription cloud-trust` in the repo. It reads, and never
+`node ~/.claude/desk/bin/desk-env-cli.mjs subscription cloud-trust` in the repo. It reads, and never
 writes, the `.claude.json` of each login that may start this repo's cloud sessions (its
 Subscription's login, and the default's fallback), and prints one line per login. Say each line that
 names a prompt word for word: the person runs its command once in a terminal, from the checkout. A

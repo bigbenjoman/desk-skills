@@ -3,7 +3,7 @@
 # layer: L2
 # Every tracked desk script, one file at a time: `bash -n` on each shell script (by extension or
 # shebang), `node --check` on each .mjs, and, when it is installed, `shellcheck -S warning` on each
-# shell script. DESK_REQUIRE_SHELLCHECK=1 (CI) makes a missing shellcheck a failure. Every suite's CPU
+# shell script. DESK_REQUIRE_SHELLCHECK=1 (CI, and an autopilot worker's run) makes a missing shellcheck a failure. Every suite's CPU
 # budget line names a ticket and stays under the cap.
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"
@@ -51,7 +51,7 @@ budget_problem(){ local l n
   elif [ "$((10#$n))" -gt "$BUDGET_CAP" ]; then echo "its budget of $n CPU seconds is over the cap of $BUDGET_CAP"
   fi; }
 # The check itself, on fixture suites, then on every tracked suite.
-BT="$(mktemp -d)"; trap 'rm -rf "$BT"' EXIT
+BT="$(mktemp -d "${TMPDIR:-/tmp}/desk-test.XXXXXX")"; trap 'rm -rf "$BT"' EXIT
 printf '#!/usr/bin/env bash\n# budget: 200\n' > "$BT/test_nokey.sh"
 printf '// suite: x\n// budget: 700 DS-1 compare_pass\n' > "$BT/test_over.mjs"
 printf '#!/usr/bin/env bash\n# budget: 400 DS-12 the stub server\n' > "$BT/test_fine.sh"
@@ -111,6 +111,29 @@ printf '%s\n' "// head" "import { y, B as z } from './a.mjs';" "// for x" "impor
 printf '%s\n' "// head" "import {" "  a," "  b," "} from '../a.mjs';" "import {" "  B as z," "  y," "} from './a.mjs';" "// for x" "import { x } from './a.mjs'" "const k = 1;" > "$BT/fixed.mjs"
 if node "$IO" --fix "$BT/fix.mjs" && diff "$BT/fixed.mjs" "$BT/fix.mjs" >/dev/null && node "$IO" "$BT/fix.mjs" >/dev/null; then ok "imports: --fix writes the shape the check holds a file to"
 else bad "imports: --fix does not write the checked shape: $(diff "$BT/fixed.mjs" "$BT/fix.mjs")"; fi
+
+# A suite makes its temp dir with a template under ${TMPDIR:-/tmp}. macOS's mktemp -d with no
+# template ignores $TMPDIR and lands under /var/folders, outside the TMPDIR run.sh's stray guard scans,
+# so a merge driver a suite leaks there is never found. bare_mktemp prints file:line for each bare use.
+# A line that means to call it bare, such as run.sh's probe of whether a bare mktemp -d honours TMPDIR
+# (a template would hide the answer), says so with a "# bare-mktemp: probe" comment and its reason.
+bare_mktemp(){ grep -nHE -e 'mktemp -d[[:space:]]*($|[);&|])' "$@" | while IFS= read -r l; do
+  f=${l%%:*}; r=${l#*:}; case "${r#*:}" in *'# bare-mktemp: probe'*) continue ;; esac
+  echo "$f:${r%%:*}: mktemp -d with no template (use mktemp -d \"\${TMPDIR:-/tmp}/<name>.XXXXXX\")"; done; }
+printf 'T="$(mktemp %s)"\n' -d > "$BT/bare.sh"
+printf 'T="$(mktemp %s "${TMPDIR:-/tmp}/x.XXXXXX")"\n' -d > "$BT/templated.sh"
+out=$(bare_mktemp "$BT/bare.sh")
+if grep -qF "$BT/bare.sh:1: mktemp -d with no template" <<< "$out"; then ok "DS-1336 AC3 mktemp: a bare mktemp -d fails, naming the file and line"
+else bad "DS-1336 AC3 mktemp: a bare mktemp -d is not refused by file and line: $out"; fi
+[ -z "$(bare_mktemp "$BT/templated.sh")" ] && ok "DS-1336 mktemp: a mktemp -d with a template under TMPDIR passes" || bad "DS-1336 mktemp: a templated mktemp -d is refused"
+printf 'T="$(mktemp %s)" # bare-mktemp: probe, the bare call is what is under test\n' -d > "$BT/marked.sh"
+printf 'T="$(mktemp %s)" # bare-mktemp is fine here\n' -d > "$BT/near_marked.sh"
+[ -z "$(bare_mktemp "$BT/marked.sh")" ] && ok "mktemp: a bare mktemp -d marked '# bare-mktemp: probe' passes" || bad "mktemp: a bare mktemp -d marked as a probe is refused"
+out=$(bare_mktemp "$BT/bare.sh" "$BT/near_marked.sh")
+if grep -qF "$BT/bare.sh:1: mktemp -d with no template" <<< "$out" && grep -qF "$BT/near_marked.sh:1: mktemp -d with no template" <<< "$out"; then ok "mktemp: an unmarked bare mktemp -d still fails, as does one whose comment is not the probe marker"
+else bad "mktemp: an unmarked bare mktemp -d passes beside the marker: $out"; fi
+if out=$(bare_mktemp "$S"/*.sh "$S"/*.mjs "$S"/lib/*.sh) && [ -z "$out" ]; then ok "DS-1336 AC2 mktemp: no suite makes a temp dir with a bare mktemp -d"
+else while IFS= read -r l; do bad "mktemp $l"; done <<< "$out"; fi
 
 if command -v shellcheck >/dev/null 2>&1; then
   for f in "${shells[@]}"; do

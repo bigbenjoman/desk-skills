@@ -152,9 +152,10 @@ check "DS-634 and a verdict it posted with no findings line is noted missing in 
 check "DS-508 AC2 a try that ended with no clean review at the same head goes to the person, exit 11" \
   '[ $rc -eq 11 ] && [[ "${out#*WAITING ON YOU}" == *"EPIC PR: #300 stays draft: no clean review at eeeeeeeeeeee after 1 review try; the last try finished: pr=300 jira=none"* ]] && [ "$(grep -c "^base-feat-x " "$T/spawns")" = 1 ]'
 review "p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0"; pass
-check "DS-508 AC2 a clean review at its head takes it out of draft" 'grep -q "^pr ready 300 --repo acme/widgets" "$T/ghlog" && [ "$(jq -r .isDraft "$T/ep/300.json")" = false ]'
-pass
-check "DS-508 AC3 out of draft with no merge driver granted, it is put to the person naming the rows, exit 11" \
+check "DS-1392 AC1 a clean review at its head, with no merge driver granted, leaves it a draft and puts the step to the person" \
+  '! grep -q "^pr ready 300 " "$T/ghlog" && [ "$(jq -r .isDraft "$T/ep/300.json")" = true ] && [ $rc -eq 11 ] && [[ "${out#*WAITING ON YOU}" == *"EPIC PR: #300 stays draft: no merge driver merges it (config §3 autopilot-merge"* ]]'
+jq '.isDraft = false' "$T/ep/300.json" > "$T/ep/300.tmp" && mv "$T/ep/300.tmp" "$T/ep/300.json"; pass
+check "DS-508 AC3 a PR the person took out of draft, with no merge driver granted, is put to the person naming the rows, exit 11, and not put back" \
   '[ $rc -eq 11 ] && [[ "${out#*WAITING ON YOU}" == *"EPIC PR: #300 is out of draft, but no merge driver merges it (config §3 autopilot-merge"* ]]'
 echo '{"state":"MERGED","mergedAt":"2026-11-07T09:00:00Z"}' > "$T/ep/300.json"; pass
 check "DS-508 AC6 once the epic PR merges, it is recorded and the epic is lifted from the held ticket" \
@@ -354,7 +355,7 @@ openbatch(){
   printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `preview-build=%s` | test |\n' "$2" > "$C/machine.md"
   export DESK_MACHINE="$C/machine.md" DESK_LEASE_DIR="$C/leases"
 }
-pheld(){ node "$B/desk-env.mjs" lease acquire preview-build acme --ttl 600 --no-owner --label "another PR's push" >/dev/null 2>&1; }
+pheld(){ node "$B/desk-env-cli.mjs" lease acquire preview-build acme --ttl 600 --no-owner --label "another PR's push" >/dev/null 2>&1; }
 opened(){ grep -q "^pr create --repo acme/widgets --draft --base main --head feat/x" "$T/ghlog" && [ "$(jq -r .promotion.pr "$DESK_QUEUE")" = 300 ] && [[ "$out" == *"promotion PR #300 opened as a draft, feat/x → main (after an empty commit pushed to feat/x"* ]]; }
 openbatch open1088 on; pheld; tip=$(origin_tip); pass
 check "DS-1088 AC3 with the slot taken, the empty commit that opens the promotion PR is not pushed, and no PR is opened" \
@@ -366,7 +367,7 @@ check "DS-1088 AC3 once the slot is free, a later pass pushes the commit and ope
 check "DS-1088 AC3 the lease log shows the opening commit's preview-build grant for the base" \
   'cat "$C/leases/"*.jsonl | jq -e "select(.event == \"grant\" and .kind == \"preview-build\" and .label == \"acme/widgets@feat/x\")" >/dev/null'
 check "DS-1088 once the promotion PR is open, the opening commit's unit carries its number, as the base's later pushes take it" \
-  '[ "$(node "$B/desk-env.mjs" lease list --json 2>/dev/null | jq -r "select(.kind == \"preview-build\") | .label" | paste -sd, -)" = "acme/widgets#300" ]'
+  '[ "$(node "$B/desk-env-cli.mjs" lease list --json 2>/dev/null | jq -r "select(.kind == \"preview-build\") | .label" | paste -sd, -)" = "acme/widgets#300" ]'
 for mode in off shadow; do
   openbatch "open1088$mode" "$mode"; pheld; pass
   check "DS-1088 AC4 preview-build $mode: the promotion PR opens as before, the slot taken or not" 'opened && [[ "$out" != *"not opened this pass"* ]]'

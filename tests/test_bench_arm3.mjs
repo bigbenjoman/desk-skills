@@ -10,7 +10,8 @@ import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync, rmSync, 
 import { spawnSync, execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ARMS, CODEX_MODEL, FABLE_ARM, SANDBOX_CONFIG, codexRanAt, codexTokens, codexVerdict, parseArgs, sandboxRefusals } from '../desk/bin/bench-arm3.mjs';
+import { ARMS, CODEX_MODEL, FABLE_ARM, SANDBOX_CONFIG, codexTokens, codexVerdict, parseArgs, sandboxRefusals } from '../desk/bin/bench-arm3.mjs';
+import { codexRanAt } from '../desk/bin/codex-usage.mjs';
 import { creditState, newestCredits, usingOverage } from '../desk/bin/bench-credits.mjs';
 import { renderReport, loadRun } from '../desk/bin/bench-report.mjs';
 import { scratch } from './scratch.mjs';

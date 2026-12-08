@@ -8,7 +8,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
-T="$(mktemp -d)"; mkdir -p "$T/home" "$T/state"
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-epic.XXXXXX")"; mkdir -p "$T/home" "$T/state"
 export HOME="$T/home" DESK_CONFIG_ROOT="$T/home/.config/desk" DESK_ENV_MJS="$B/desk-env.mjs"
 export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
@@ -139,7 +139,7 @@ trap 'kill $STUB $DROP 2>/dev/null; stop_drivers "$T"; rm -rf "$T"' EXIT
 # A repo whose desk config points at the stub.
 git init -q -b main "$T/repo"; git -C "$T/repo" commit -q --allow-empty -m init
 git -C "$T/repo" remote add origin "git@github.com:acme/epic.git"
-SLUG=$(cd "$T/repo" && node "$DESK_ENV_MJS" where | sed -n "s/^SLUG='\(.*\)'$/\1/p")
+SLUG=$(cd "$T/repo" && node "$B/desk-env-cli.mjs" where | sed -n "s/^SLUG='\(.*\)'$/\1/p")
 CD="$DESK_CONFIG_ROOT/repos/$SLUG"; mkdir -p "$CD"
 mkcfg(){  # site edit-perm [acceptance-specs value]
   cat > "$CD/config.md" <<EOF
@@ -905,12 +905,16 @@ check "DS-718 driver: a --deps predecessor the ticket was freed from no longer h
 mkdir -p "$T/loopbin"
 cat > "$T/loopbin/gh" <<'GH'
 #!/usr/bin/env bash
-if [ "$1 $2" = "pr list" ]; then
+# The loop's list with checks is a GraphQL page (merge-driver-lib.sh pr_list); any other, gh pr list.
+page=""; for a in "$@"; do case "$a" in *"query DeskPrPage"*) page=1 ;; esac; done
+if [ "$1 $2" = "pr list" ] || [ -n "$page" ]; then
   if [ ! -f "$FAKE_DIR/admitted" ]; then
     : > "$FAKE_DIR/admitted"
     node "$FAKE_Q" add KAN-802 Task A >/dev/null; node "$FAKE_Q" set KAN-802 branch=feat/KAN-802 >/dev/null
   fi
-  echo '[{"number":201,"title":"t","headRefName":"feat/KAN-801","baseRefName":"main","isDraft":true,"author":{"login":"me"}},{"number":202,"title":"t","headRefName":"feat/KAN-802","baseRefName":"main","isDraft":true,"author":{"login":"me"}}]'
+  prs='[{"number":201,"title":"t","headRefName":"feat/KAN-801","baseRefName":"main","isDraft":true,"author":{"login":"me","id":"U_me"}},{"number":202,"title":"t","headRefName":"feat/KAN-802","baseRefName":"main","isDraft":true,"author":{"login":"me","id":"U_me"}}]'
+  if [ -n "$page" ]; then echo "{\"data\":{\"repository\":{\"pullRequests\":{\"nodes\":$prs,\"pageInfo\":{\"hasNextPage\":false,\"endCursor\":null}}}}}"
+  else echo "$prs"; fi
   exit 0
 fi
 echo '{}'

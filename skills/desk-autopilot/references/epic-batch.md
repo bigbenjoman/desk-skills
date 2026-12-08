@@ -100,7 +100,7 @@ When the batch is idle with no held ticket left:
    **Not in feature mode, the pass opens it for you** once every child has merged into the base (a
    child done with no PR, and a ticket held behind the epic key itself, aside): a draft titled
    `ABC-900: promote <base> to <default>`, recorded as `promotion`, and tried again each pass until
-   it opens. A review try in the base worktree reviews it, each epic PR having tries of its own; a clean review at its head takes it out of draft, and the merge driver
+   it opens. A review try in the base worktree reviews it, each epic PR having tries of its own; a clean review at its head takes it out of draft, unless a person step stands between it and the merge (no merge grant, holds its children carried): then it stays a draft, so it starts no CI runs, and goes out of draft once the step is done. A PR the pass took out of draft goes back to draft (`gh pr ready --undo`) when one appears; one the person took out is left alone. The merge driver
    merges it once it is green, as it merges a child (§3 `pr-merge-green`), and holds it, naming
    each one, while a child in the batch is not yet through (requeued after it merged, say). What only the person
    clears (it could not open, no clean review after its tries, no merge grant, a §4 Merge hold it
