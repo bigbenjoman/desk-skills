@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Create an isolated worktree for one ticket.
 #
-#   setup-worktree.sh [--for-worker] [--frozen <commit> <dir>] <TICKET> <branch>
+#   setup-worktree.sh [--for-worker] [--lfs] [--frozen <commit> <dir>] <TICKET> <branch>
 #
 # --for-worker   the worktree is for a detached autopilot worker (pass.mjs sets it). The primary
 #                checkout's .claude/settings.local.json (the human's own harness allow rules) is then
 #                NOT copied in, and an existing copy is disabled: a worker's permissions come only
 #                from the settings file spawn-worker.sh generates.
+# --lfs          pull the Git LFS files whatever the ticket's triage record says (below).
 # --frozen       a bench task's checkout (bench.mjs), in <dir> at the full SHA <commit>. It is a
 #                repository of its own rather than a linked worktree: a linked one shares every ref
 #                and the origin remote, so a run could read the merged fix and push. This holds only
@@ -48,6 +49,12 @@
 # and a ticket's URL keeps the credentials and query but takes the container's port. A container that
 # publishes no port, or a docker that cannot say, leaves the copied port in place, and a warning says so.
 #
+# Git LFS: a repo whose .gitattributes declares `filter=lfs` is checked out with pointer files, and the
+# real files are pulled (`git lfs pull`, DESK_LFS_PULL_TIMEOUT_S, default 600) only when the ticket's
+# triage record says it renders, needs a database or needs local services (lfs.mjs), or --lfs is
+# passed: each pull spends the repo's LFS download quota. The output says `LFS: pulled (<why>)` or
+# `LFS: skipped (pointers only)`, and a failed pull fails setup.
+#
 # A failed migrate does not fail setup: the output is kept in `.desk-migrate.log` in the worktree (URL
 # passwords masked), its tail is printed, `migrate=failed` is printed, and pass.mjs tells the worker.
 # A kept worktree whose database is empty, or whose last migrate failed, is migrated again.
@@ -85,10 +92,14 @@ if [ -n "$FOR_WORKER" ]; then
   # Every command it runs goes through with-lock.sh, which clears the rest but for an install.
   export DESK_NO_KEYS=1
 fi
+LFS_FLAG=""
+if [ "${1:-}" = "--lfs" ]; then LFS_FLAG=1; shift; fi
 FROZEN=""; FROZEN_DIR=""
 if [ "${1:-}" = "--frozen" ]; then FROZEN="${2:?--frozen needs a commit and a directory}"; FROZEN_DIR="${3:?--frozen needs a commit and a directory}"; shift 3; fi
-TICKET="${1:?usage: setup-worktree.sh [--for-worker] [--frozen <commit> <dir>] [--batch <name>] <TICKET> <branch>}"
-BRANCH="${2:?usage: setup-worktree.sh [--for-worker] [--frozen <commit> <dir>] [--batch <name>] <TICKET> <branch>}"
+TICKET="${1:?usage: setup-worktree.sh [--for-worker] [--lfs] [--frozen <commit> <dir>] [--batch <name>] <TICKET> <branch>}"
+BRANCH="${2:?usage: setup-worktree.sh [--for-worker] [--lfs] [--frozen <commit> <dir>] [--batch <name>] <TICKET> <branch>}"
+# Every checkout below leaves LFS files as pointers; lfs_files pulls them when the ticket needs them.
+export GIT_LFS_SKIP_SMUDGE=1
 
 # The ticket names a directory and a database: its shape is checked first (no /, no ..).
 [ -n "$FROZEN" ] || node "$DESK_ENV_CLI" ticket-kind "$TICKET" >/dev/null || exit 2
@@ -149,7 +160,7 @@ if [ -n "$INSTALL_CMDS" ]; then
 fi
 
 run_tool() { # run_tool <dir relative to the worktree> <configured command> [<with-lock.sh lock>]
-  ( cd "$WT/$1" && bash "$DESK_ENV_DIR/with-lock.sh" "${3:-nolock}" -- sh -c "${PREFIX:+$PREFIX }$2" )
+  ( unset GIT_LFS_SKIP_SMUDGE; cd "$WT/$1" && bash "$DESK_ENV_DIR/with-lock.sh" "${3:-nolock}" -- sh -c "${PREFIX:+$PREFIX }$2" )
 }
 run_cmds() { # run_cmds <DIR<TAB>CMD lines> [<lock>] — every item, each in its directory; stops at the first failure
   local d c
@@ -310,6 +321,8 @@ EOF_FILES
 # Every psql call runs under this limit: a stopped or wedged container must fail setup, not hang it.
 FETCH_LIMIT="${DESK_GIT_FETCH_TIMEOUT_S:-120}"
 case "$FETCH_LIMIT" in ''|*[!0-9]*|0) fail "DESK_GIT_FETCH_TIMEOUT_S='$FETCH_LIMIT' is not a positive number of seconds" ;; esac
+LFS_LIMIT="${DESK_LFS_PULL_TIMEOUT_S:-600}"
+case "$LFS_LIMIT" in ''|*[!0-9]*|0) fail "DESK_LFS_PULL_TIMEOUT_S='$LFS_LIMIT' is not a positive number of seconds" ;; esac
 PSQL_LIMIT="${DESK_PSQL_TIMEOUT:-30}"
 case "$PSQL_LIMIT" in ''|*[!0-9]*|0) fail "DESK_PSQL_TIMEOUT='$PSQL_LIMIT' is not a positive number of seconds" ;; esac
 # How long the first psql call keeps being retried (backoff 5, 10, 20, 40s) before setup fails: a
@@ -540,6 +553,22 @@ EOF_DROP
 }
 trap cleanup EXIT
 
+# The worktree's LFS files, as the header says: nothing at all in a repo that declares none.
+lfs_files() {
+  git -C "$WT" grep -q -e 'filter=lfs' HEAD -- .gitattributes ':(glob)**/.gitattributes' 2>/dev/null || return 0
+  local why=""
+  if [ -n "$LFS_FLAG" ]; then why="--lfs"
+  elif [ -z "$FROZEN" ]; then why="$(node "$DESK_ENV_DIR/lfs.mjs" need "${DESK_STATE:-}/triage/$TICKET.json" 2>/dev/null)" || why=""
+  fi
+  if [ -z "$why" ]; then say "LFS: skipped (pointers only)"; return 0; fi
+  git lfs version >/dev/null 2>&1 \
+    || fail "the ticket needs its Git LFS files ($why), and git-lfs is not installed: install it (brew install git-lfs, or apt install git-lfs) and run git lfs install"
+  local rc=0
+  desk_timeout "$LFS_LIMIT" env -u GIT_LFS_SKIP_SMUDGE git -C "$WT" lfs pull || rc=$?
+  [ "$rc" -eq 0 ] || fail "git lfs pull exited $rc in $WT"
+  say "LFS: pulled ($why)"
+}
+
 finish() {
   # A desk-review round's results file stays at the worktree root for the pass to keep (harvest.mjs
   # keepReviewResults), so it must not dirty the tree a worker proves clean before it pushes.
@@ -652,6 +681,7 @@ if [ -d "$WT" ] && [ ! -f "$MARKER" ]; then
   have_branch="$(git -C "$WT" branch --show-current 2>/dev/null || true)"
   [ "$have_branch" = "$BRANCH" ] || switch_kept "$have_branch"
   to_origin_tip "$WT"; step_done checkout
+  lfs_files; step_done lfs
   # ...but ALWAYS re-sync the harness rules and the agent links (a worktree created before either
   # existed has none), and re-apply the database rule, so the `database=` line below is true now.
   sync_local_settings; step_done settings
@@ -709,6 +739,7 @@ else
   exclude_from_git '/.desk-setup-incomplete'
 fi
 step_done checkout
+lfs_files; step_done lfs
 
 # copy-env.sh finds the primary checkout via the shared git common dir, so it is
 # portable and must run from inside the new worktree.
