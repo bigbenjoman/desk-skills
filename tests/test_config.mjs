@@ -780,6 +780,18 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
   t('DS-682 AC2 each input label is read, lowercased', inputs(c), '["ben-input"]');
 }
 
+// DS-1317: §4 Priorities only you set of none names no priority (a Jira value called None is not one),
+// as desk-jira's cfg_list reads it; each value is read lowercased.
+{
+  const realEnv = (c) => driftEnv({ DESK_CONFIG: c, DESK_CONFIG_TEMPLATE: join(ROOT, 'desk-config.md') });
+  const top = (c) => execFileSync('node', ['--input-type=module', '-e', `import { userOnlyPriorities } from ${JSON.stringify(MODULE)}; console.log(JSON.stringify(userOnlyPriorities()));`], { encoding: 'utf8', env: realEnv(c) }).trim();
+  const c = join(T, 'user-only.md');
+  writeFileSync(c, `${P4}| Labels | \`any\` |\n| Priorities only you set | \`none\` |\n`);
+  t('DS-1317 a Priorities only you set row of none names no priority', top(c), '[]');
+  writeFileSync(c, `${P4}| Labels | \`any\` |\n| Priorities only you set | \`P0\` \`Highest\` |\n`);
+  t('DS-1317 each priority only the person sets is read, lowercased', top(c), '["p0","highest"]');
+}
+
 // DS-689 AC5: a config with no §4 Append-only paths row has it named MISSING, /desk-setup asks for it
 // suggesting none, and an answer of none is written as the row.
 {

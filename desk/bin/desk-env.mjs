@@ -792,6 +792,8 @@ export function personStepLabels(slug = null) { return labelsRow('person-step-la
 // §4 Person-input labels: a step only the person takes that produces something the build reads (a
 // fixture, a recorded response, a key), which holds the build of a ticket it blocks.
 export function personInputLabels(slug = null) { return labelsRow('person-input-labels', slug); }
+// §4 Priorities only you set, lowercased: [] when unset or `none`, as desk-jira's cfg_list reads it.
+export function userOnlyPriorities(slug = null) { return labelsRow('jira-priority-user-only', slug); }
 // §4 Refactor labels: the labels marking a ticket as a refactor, which plan-batch sends from a batch on
 // a base to the standing batch under §3b "Feature main first". Unset is `refactor`; `none` is none.
 export function refactorLabels() {
