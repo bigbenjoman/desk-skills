@@ -38,7 +38,6 @@ import {
   ETAG_MS,
   RUNS_JQ,
   condGet,
-  etagKey,
   ghRun,
   openCache,
   unlessFailed,
@@ -519,7 +518,7 @@ export function cachedRead(read, cache, required = [], { now = Date.now() } = {}
 }
 
 const json = (s) => { try { return s == null ? null : JSON.parse(s); } catch { return null; } };
-export { ETAG_MS, etagKey, condGet, RUNS_JQ };
+export { ETAG_MS, condGet, RUNS_JQ };
 const SHA = /^[0-9a-f]{40}$/;
 export const jobIdFrom = (url) => /\/job\/(\d+)/.exec(String(url ?? ''))?.[1] ?? null;
 export { originIs, lsRemoteTip };

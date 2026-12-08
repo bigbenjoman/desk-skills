@@ -312,7 +312,7 @@ test('DS-1212 createLabelled: label at create, an opened PR found, a refused lab
 // DS-989: the walk through cachedRead, with every read the inner reader makes counted, and the cache
 // saved and reopened between loops as the driver's processes do.
 const { cachedRead, lsRemoteTip, originIs, RED_KEEP_MS } = await import('../desk/bin/base-red.mjs');
-const { openCache, CACHE_MS } = await import('../desk/bin/read-cache.mjs');
+const { openCache, CACHE_MS, etagKey } = await import('../desk/bin/read-cache.mjs');
 const counted = (commits, opts) => {
   const r = reader(commits, opts), calls = { tip: 0, commit: 0, runs: 0 };
   return { calls, read: { tip: (b) => (calls.tip++, r.tip(b)), commit: (s) => (calls.commit++, r.commit(s)), runs: (s) => (calls.runs++, r.runs(s)) } };
@@ -677,7 +677,7 @@ test('a base that could not be read keeps the record as it was', () => {
 
 // DS-970: the REST reads go conditionally, against a counting gh stub that answers 304 to the ETag it
 // last gave for a path, as GitHub does, and whose 304s the rate limit does not count.
-const { ghRead, condGet, etagKey, COMMIT_JQ, RUNS_JQ, PUSH_RUNS_JQ, ETAG_MS } = await import('../desk/bin/base-red.mjs');
+const { ghRead, condGet, COMMIT_JQ, RUNS_JQ, PUSH_RUNS_JQ, ETAG_MS } = await import('../desk/bin/base-red.mjs');
 const { parseHttp } = await import('../desk/bin/gh-calls.mjs');
 const api = (store) => {
   const calls = [];
