@@ -267,8 +267,12 @@ export const askLine = (name) => segLine([[`Turn off the supervisor for ${name}?
 const ESC = '\x1b[';
 // Mouse reporting in SGR form (1000 + 1006), so a click on the breadcrumb, a tab or a row arrives
 // as ESC [ < button ; column ; row M.
-const ENTER_SCREEN = `${ESC}?1049h${ESC}?25l${ESC}?1000h${ESC}?1006h`;
-export const LEAVE_SCREEN = `${ESC}?1006l${ESC}?1000l${ESC}?25h${ESC}?1049l`;
+// The terminal's title is pushed on entry (22;0t) and popped on leaving (23;0t), so leaving gives back the
+// title it had; a terminal without a title stack ignores both, and keeps desk-q's last title.
+const ENTER_SCREEN = `${ESC}?1049h${ESC}?25l${ESC}?1000h${ESC}?1006h${ESC}22;0t`;
+export const LEAVE_SCREEN = `${ESC}23;0t${ESC}?1006l${ESC}?1000l${ESC}?25h${ESC}?1049l`;
+// OSC 0: the tab and window title, "desk-q" or "desk-q › <repo>", printable text only.
+export const titleSeq = (repo) => `\x1b]0;desk-q${repo ? ` › ${printable(String(repo))}` : ''}\x07`;
 const MOUSE = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/g;
 const PARTIAL_MS = 30;
 const REVERSE = '7';
@@ -488,7 +492,7 @@ export function interactive({
   // `details`: Home's notes show their raw detail under them (d).
   // `screen`, `crumbs`: what the last build made, which a frame writes without reading anything.
   // `reading`, `held`: an input read is being handled, and the frame it will write when it ends.
-  let view = null, tab = 'queue', sel = 0, selId = null, scroll = null, msg = '', cmd = null, ask = null, screen = null, crumbs = [], done = false, timer = null, probeTimer = null, checkin = false, zoom = 'auto', layout = null;
+  let title = null, view = null, tab = 'queue', sel = 0, selId = null, scroll = null, msg = '', cmd = null, ask = null, screen = null, crumbs = [], done = false, timer = null, probeTimer = null, checkin = false, zoom = 'auto', layout = null;
   let unfold = new Set(), reading = false, held = null, details = false;
   // Usage's account check: `checked` the last one's logins by checkKey, at `checkedAt`; `checking` while
   // one runs. `saving` while a rule change or removal runs, `saveGen` counting the saves begun, and
@@ -645,6 +649,8 @@ export function interactive({
       try { screen = build(); } catch (e) { screen = { head: [`Could not draw this screen: ${describeCrash(e)}`], rows: [], foot: [], keys: 'esc back · q quit' }; }
       screen = withRelease(screen);
       crumbs = crumbParts();
+      const t = titleSeq(view.slug ? repoOf(view.slug)?.name ?? view.slug : null);
+      if (t !== title) output.write(title = t);
       frame();
     });
   }
@@ -1632,6 +1638,8 @@ const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
+// Run under node, a terminal that names its tabs by process would say "node".
+if (isMain) process.title = 'desk-q';
 // `desk-q rollback <commit>`: the release watch's rollback, on demand (release-watch.mjs). It reads no
 // queue. Not awaited: release-watch's imports reach back into this module, which must finish loading first.
 if (isMain && process.argv[2] === 'rollback') {
