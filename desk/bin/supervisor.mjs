@@ -120,8 +120,15 @@ import { archiveCheck } from './batch.mjs';
 import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting } from './intake.mjs';
 import { admitCandidatesOn, slotCandidatesOn, CANDIDATES_EVERY_MS } from './candidates.mjs';
 import { actOnPlan } from './epic-plan.mjs';
-import { TICK_ENV, TICK_FILE, mirrorServes, openTicketPrs, readStatuses, tickLine, writeTick } from './pr-status-batch.mjs';
-import { readPr as storeReadPr, slugOf } from './mirror/store.mjs';
+import {
+  TICK_ENV,
+  TICK_FILE,
+  mirrorFresh,
+  openTicketPrs,
+  readStatuses,
+  tickLine,
+  writeTick,
+} from './pr-status-batch.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { admits } from './dependabot.mjs';
 import { postMergeDue } from './post-merge.mjs';
@@ -675,8 +682,7 @@ function prStatusTick(batches) {
     writeTick(file, { repo, at: new Date().toISOString(), prs: read.views, queries: read.queries });
     process.env[TICK_ENV] = file;
     // How many the mirror would serve were mirror reads on: the measure for that switch.
-    let fresh = 0;
-    try { const slug = slugOf(repo); fresh = mirrorServes(numbers, (n) => storeReadPr(slug, n)); } catch { /* no mirror to count */ }
+    const fresh = mirrorFresh(repo, numbers);
     logTo(batches[0].state)([`== ${stamp()} ${tickLine(numbers, read, fresh)}`]);
   } catch (e) {
     try { logTo(batches[0].state)([`== ${stamp()} PR status: the round's batched read failed, so each pass reads its PRs live: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }

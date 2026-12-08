@@ -14,7 +14,12 @@ import { readFileSync } from 'node:fs';
 import { writeTextAtomic } from './dir-lock.mjs';
 import { ownPr } from './batch-state.mjs';
 import { prsQuery } from './mirror/mirror.mjs';
-import { REVIEW_NODE, REVIEWS_LAST } from './mirror/store.mjs';
+import {
+  REVIEW_NODE,
+  REVIEWS_LAST,
+  readPr,
+  slugOf,
+} from './mirror/store.mjs';
 
 export const CHUNK = 50;
 export const TICK_FILE = 'pr-status-tick.json';
@@ -142,6 +147,13 @@ export function statusSource(copy, now = Date.now()) {
 // How many of `numbers` the mirror's copy would serve were mirror reads on (statusSource), `copyOf(n)`
 // being store.mjs readPr's answer for PR n (null with no copy, or no mirror).
 export const mirrorServes = (numbers, copyOf, now = Date.now()) => numbers.filter((n) => statusSource(copyOf(n), now) === 'mirror').length;
+
+// mirrorServes against this machine's mirror for repo `repo` (owner/name): 0 with no mirror to read.
+// The supervisor counts through here, so it imports no mirror module itself: a suite runs a copy of it
+// beside linked modules, where a './mirror/' import from the copy finds nothing.
+export function mirrorFresh(repo, numbers, now = Date.now()) {
+  try { const slug = slugOf(repo); return mirrorServes(numbers, (n) => readPr(slug, n), now); } catch { return 0; }
+}
 
 // The supervisor log's line for a tick's read, with `fresh` the PRs the mirror would serve.
 export function tickLine(numbers, { views, queries }, fresh = 0) {
