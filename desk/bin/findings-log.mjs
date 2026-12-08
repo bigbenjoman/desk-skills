@@ -127,3 +127,13 @@ export function due(dir, now = Date.now(), runs = readRuns(dir)) {
   if (last && now - Date.parse(last.at) < DAY_MS) return false;
   return waiting(dir, runs).length > 0;
 }
+
+// A filed ticket whose last admit was refused only for now (`retry`: intake busy, a usage limit, an admit
+// that could not start) is admitted again by a later step once RETRY_ADMIT_MS has passed since that try:
+// [{run, key}] due at `now`.
+export const RETRY_ADMIT_MS = 60 * 60 * 1000;
+export function retryDue(dir, now = Date.now(), runs = readRuns(dir)) {
+  const last = new Map();
+  for (const r of runs) if (r.kind === 'admit' && r.key) last.set(r.key, r);
+  return [...last.values()].filter((r) => r.retry && !r.admitted && !(now - Date.parse(r.at) < RETRY_ADMIT_MS)).map((r) => ({ run: r.run, key: r.key }));
+}
