@@ -81,6 +81,10 @@
 //                                                 last heartbeat over 10 minutes old, or none, is red,
 //                                                 one item naming its age (`health:<slug>:mirror`,
 //                                                 mirrorHeartbeatItem). Holds nothing
+//   merge    the repo's merge driver's sweep      failing 30 minutes or more in a row: one item
+//   list     list (merge-driver-repo.sh,          (`health:<slug>:merge-list`, mergeListItem) naming
+//            <repo state>/merge-list-failing.json) the repo, gh's last error and the failure count,
+//                                                 cleared by the first list that answers. Holds nothing
 //
 // A check that does not answer within 20 seconds has failed, "timed out". A remote check that times
 // out or cannot reach its host is a network failure: it is run once more, 5 seconds later, before it
@@ -826,6 +830,28 @@ export function mirrorSnapshotItem(slug, { root = mirrorRoot(), now = Date.now()
   };
 }
 
+// The repo's merge driver's sweep list failing (merge-driver-repo.sh list_failed, which keeps
+// <repo state>/merge-list-failing.json): one item while it has failed for MERGE_LIST_ALERT_MS or more in a
+// row, naming the repo, gh's last error and the failure count: { stall, push }, or null. None once a list
+// answers (the driver removes the record), nor from a record not written in MERGE_LIST_STALE_MS, which
+// no running driver keeps. It holds nothing: the sweep's batches list their own PRs meanwhile.
+export const MERGE_LIST_ALERT_MS = 30 * 60 * 1000;
+export const MERGE_LIST_STALE_MS = 15 * 60 * 1000;
+export const mergeListFile = (state) => join(E.repoStateOf(state), 'merge-list-failing.json');
+export function mergeListItem(slug, state, { now = Date.now() } = {}) {
+  let r;
+  try { r = JSON.parse(readFileSync(mergeListFile(state), 'utf8')); } catch { return null; }
+  const since = Date.parse(r?.since ?? ''), at = Date.parse(r?.at ?? '');
+  if (!Number.isFinite(since) || !Number.isFinite(at) || now - since < MERGE_LIST_ALERT_MS || now - at > MERGE_LIST_STALE_MS) return null;
+  const n = Number(r.failures) || 0;
+  const what = `the merge driver could not list ${r.repo ?? slug}'s open PRs ${n} time${n === 1 ? '' : 's'} in a row since ${r.since} (last: ${r.error ?? 'no error text'})`;
+  const then = 'each batch lists its own PRs meanwhile, unless GitHub\'s rate limit is spent, when nothing merges until it resets; the merge driver log has each failure';
+  return {
+    stall: `health: ${what} — ${then}`,
+    push: { key: `health:${slug}:merge-list`, text: `desk ${slug}: ${what}. ${then[0].toUpperCase()}${then.slice(1)}` },
+  };
+}
+
 // The GitHub mirror red while the machine profile has it on and its last heartbeat (mirror.json
 // cycle_at) is over HELD_MS old, or it has never beaten: { note, stall, push } naming the heartbeat's
 // age, or null. None while the mirror is off. It holds nothing.
@@ -1126,7 +1152,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     stalls.push(`health: ${what} — a follow-up ticket is queued for filing: ${ticket}`);
     push.push({ key: `health:${slug}:deploy:${d.id}:${d.sha}`, text: `desk ${slug}: ${what}. Follow-up ticket to file: ${ticket}`, draft });
   }
-  for (const item of [heartbeat, mirrorSnapshotItem(slug, { now })].filter(Boolean)) {
+  for (const item of [heartbeat, mirrorSnapshotItem(slug, { now }), mergeListItem(slug, state, { now })].filter(Boolean)) {
     stalls.push(item.stall);
     push.push(item.push);
   }
