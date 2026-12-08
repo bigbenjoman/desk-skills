@@ -28,6 +28,10 @@
 //   prReply       config §3 pr-reply: `yes` resolves a thread a fix try's commit answered, else it is only replied on
 //   outage        the outage step's held checks (decideOutage, fix-tries.mjs outagePlan), or null
 //   outageRerun   the PRs that step re-ran as a hold cleared: each waits for that run, with no fix try
+//   sweepRedo     config §3b settle-sweep-redo (off, shadow or on): a sweep PR in conflict rebuilt by its
+//                 recorded command (sweepRedoTry)
+//   push          config §3 git-push: a sweep rebuild pushes only where it is `yes`
+//   at           the pass's time (ISO), recorded with a sweep rebuild
 //
 // Actions, beside the shared `set` and `report` ({ type, key, ... }; "->" is what the handler returns):
 //   out {line}                          a line of the pass's report
@@ -54,8 +58,12 @@
 //                                       the pass prints unless that reviewer reads as down (gate-reviewer.mjs)
 //   judge {key, pr, head, gate, dispute, finding}   -> the ruling on a disputed review finding
 //                                       (dispute-judge.mjs ruleOn), or null where none was made
+//   pr-body {key, pr}                   -> the PR's body, or null unread
+//   sweep-redo {key, pr, branch, head, worktree, command, check}   -> the rebuild's result
+//                                       (sweep-redo.mjs rebuildSweep)
 import { prInConflict, resumeConflict, conflictReadsMissing, baseHeldAt, fixCall, gateTry, reviewFix, feedbackFix, personGapsCall, resolvable, settleable, answerable, addressedThreads, addressedReply, answeredOpen, verdictTry, externalTry, driverReviewTry, treeHeld, builtStuck, stuckLessHeld, outagePlan, outageGap, outageRerunsMax, reviewGates, OUTAGE_PRS, OUTAGE_GAP_MAX_S, refundsFor, needsFixNow, FIX_TRIES_MAX, ESCALATIONS } from '../fix-tries.mjs';
 import { reviewerGated, set, say, waitOn, judgeDisputes } from './shared.mjs';
+import { sweepRedo, sweepMarker, SWEEP_REDO } from './settle.mjs';
 import { OUTAGE_MS, outageWait } from './deadlines.mjs';
 import { externalReview } from '../review-threads.mjs';
 import { FAILED, externalPassed } from '../gate.mjs';
@@ -392,6 +400,8 @@ function* fixTry(t, p, s) {
       yield waitOn(t.key, 'grant', `${t.key}: CONFLICT — PR #${n} is out of draft and ${what}, and config §3 ${key} is "${perm}", so no fix worker ${tree ? 'fixes' : 'resolves'} it: ${fix}`);
       return;
     }
+    // A sweep is rebuilt by its own recorded command before any fix worker is sent to its conflict.
+    if (dirty && t.sweep && (s.sweepRedo ?? 'off') !== 'off' && (yield* sweepRedoTry(t, p, s))) return;
   }
   const { ctx: read, baseMerge, ...reads } = yield { type: 'reads', key: t.key, dirty, dirtyFiles };
   const ctx = s.outage ? { ...read, outage: s.outage } : read;
@@ -431,6 +441,72 @@ function* fixTry(t, p, s) {
     }
   }
   yield { type: 'apply', key: t.key, pr: n, head: p.head, call: c };
+}
+
+// A ready sweep PR in conflict, rebuilt on the base by the command its body records (pass/settle.mjs
+// sweepRedo), once per head. -> true where that settles the conflict for this pass: the rebuild was
+// pushed, or refused with one item for the person (its command or check failed, or it changed files
+// outside the sweep's scope), which stands while the head does, or left for the next pass with too little
+// of this one left. Otherwise the conflict goes on to a fix worker as any PR's does: a PR recording no
+// command, config §3 git-push not `yes`, a rebuild that could not be tried, and at shadow.
+function* sweepRedoTry(t, p, s) {
+  const n = p.pr;
+  const was = t.sweep_redo;
+  if (was?.head === p.head && was.outcome === 'refused') { yield waitOn(t.key, 'step', was.line); return true; }
+  const body = yield { type: 'pr-body', key: t.key, pr: n };
+  const st = { ticket: t, pr: { number: n, head: p.head, branch: p.branch ?? t.branch, body }, base: s.base, conflict: true };
+  const pre = sweepRedo.preconditions(st);
+  if (!pre.ok) {
+    if (sweepMarker(body)) yield out(`fix tries: ${SWEEP_REDO}: PR #${n} (${t.key}) is not rebuilt by its sweep command: ${pre.why}`);
+    return false;
+  }
+  const a = sweepRedo.act(st);
+  const how = `merge ${s.base} into it taking ${s.base}'s side, run \`${a.command}\` again and check it with \`${a.check}\``;
+  if (s.sweepRedo !== 'on' || s.dry) {
+    yield out(`fix tries (${s.dry ? 'dry run' : 'shadow'}) ${SWEEP_REDO}: PR #${n} (${t.key}) is a sweep in conflict with ${s.base}: would ${how}, and push the result if the check passes`);
+    return s.sweepRedo === 'on';
+  }
+  // The rebuild pushes to the PR's branch, so it needs config §3 git-push as a worker's push does.
+  if (s.push !== 'yes') {
+    yield out(`fix tries: ${SWEEP_REDO}: PR #${n} (${t.key}) is not rebuilt by its sweep command: config §3 git-push is "${s.push ?? 'unset'}"`);
+    return false;
+  }
+  let r = (yield { type: 'sweep-redo', key: t.key, ...a }) ?? { ok: false, reason: 'error', why: 'the rebuild did not run' };
+  const record = (outcome, more = {}) => set(t.key, `sweep_redo=${JSON.stringify({ head: p.head, outcome, at: s.at ?? null, ...more })}`);
+  // Too little of the pass was left: the next pass rebuilds it. A run the deadline stopped (`cut`) is
+  // recorded, and a second at the same head is a command or check that does not finish in a pass,
+  // refused as a failed one is, so it is never retried on every pass.
+  if (r.reason === 'later' && r.cut && was?.head === p.head && was.outcome === 'cut') {
+    r = { ok: false, reason: r.cut.reason, item: r.cut.item, output: 'it did not finish in the time a pass leaves it, twice' };
+  } else if (r.reason === 'later') {
+    if (r.cut && !s.dry) yield record('cut');
+    yield out(`fix tries: ${SWEEP_REDO}: PR #${n} (${t.key}) is a sweep in conflict with ${s.base}, rebuilt by its sweep command next pass: ${r.why}`);
+    return true;
+  }
+  if (r.ok && r.pushed) {
+    const undo = sweepRedo.undo({ ...st, pushed: r.pushed });
+    yield record('pushed', { pushed: r.pushed });
+    yield say(t.key, 'recovered', `${SWEEP_REDO}: PR #${n} (${t.key}) was in conflict with ${s.base}: rebuilt on it by its sweep command, checked, and pushed at ${r.pushed.slice(0, 9)} (undo: ${undo})`);
+    return true;
+  }
+  if (r.ok) {
+    // Nothing to push: the head already holds the base. Right after a rebuild GitHub can still read the
+    // pushed head as in conflict, so that one pass waits; otherwise the conflict is a fix worker's.
+    yield record('current');
+    yield out(`fix tries: ${SWEEP_REDO}: PR #${n} (${t.key}) reads as in conflict, but merging ${s.base} and running its sweep command again changed nothing`);
+    return was?.pushed === p.head;
+  }
+  if (r.reason === 'error' || r.reason === 'push') {
+    yield record('error', { why: r.why });
+    yield out(`fix tries: ${SWEEP_REDO}: PR #${n} (${t.key}) could not be rebuilt by its sweep command: ${r.why}`);
+    return false;
+  }
+  const why = r.reason === 'scope' ? `running \`${a.command}\` again there changed files outside the sweep's scope: ${r.files.join(', ')}`
+    : `${r.reason === 'check' ? 'its check' : 'its sweep command'} \`${r.item}\` failed on the rebuilt branch: ${String(r.output).split('\n').filter(Boolean).at(-1) ?? ''}`;
+  const line = `${t.key}: PR #${n} is a sweep in conflict with ${s.base}, and ${why}. Nothing was pushed: ${r.reason === 'scope' ? "widen the sweep's scope, or resolve" : 'resolve'} the conflict on the PR's branch and push`;
+  yield record('refused', { reason: r.reason, line });
+  yield waitOn(t.key, 'step', line);
+  return true;
 }
 
 // The open threads on a line the commits since t's last try's head changed (addressedThreads), each

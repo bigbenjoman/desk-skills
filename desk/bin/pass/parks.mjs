@@ -12,6 +12,7 @@
 // Actions, beside the shared `set` and `report` ({ type, key, ... }; "->" is what the handler returns):
 //   merge-park {key, cond}        -> the park asks only who merges its PR: {call, pr, head, grant}, or null
 //   check {key, cond}             -> the clears-when check (clears-when.mjs checkCond): {holds, note} or {error}
+//   wait {key, cause, line}       a line for the person this pass, said once however many steps say it
 //   own-merged {key}              -> {pr: the ticket's own merged PR, or null}, or {error} where unread
 //   tail-after-merge {key}        -> false where its after-merge steps were not requeued (tailAfterMerge)
 //   other-merged {key, pr}        -> {why, at, covered?} where PR pr is not the ticket's own (shared.mjs
@@ -42,7 +43,7 @@ import { keysOf } from '../desk-q-model.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { INTAKE_EVERY_MS } from '../intake.mjs';
 import { personMoves } from '../wait-graph.mjs';
-import { LINKS_MADE, ownWords, deskSteps, parkFollowOn, set, say, foreignParkPr } from './shared.mjs';
+import { LINKS_MADE, ownWords, deskSteps, parkFollowOn, set, say, foreignParkPr, openPrLine } from './shared.mjs';
 import { redraftable, unrunFields } from '../fix-tries.mjs';
 import { tryLabel } from './fix-tries.mjs';
 
@@ -155,6 +156,21 @@ function* settleClear(t, s) {
   // A condition that says how far it has got (an Actions run in progress) is reported as waited on.
   if (!r.holds) { if (r.note) yield say(t.key, 'clears', `${t.key}: waiting on "${cond}" (${r.note}): left parked`); return; }
   const what = r.note ? `${cond}, ${r.note}` : cond;
+  // "ticket <KEY> done" holds on Jira alone: KEY Done there with a PR of it still open closes nothing. One
+  // item names that PR (the reconcile step's words, so it is said once), and the park waits. Where git
+  // cannot say whether KEY has an open PR, it is left parked too.
+  if (c.kind === 'ticket-done') {
+    const truth = yield { type: 'landed', key: c.ticket };
+    if (truth?.open?.length) {
+      yield { type: 'wait', key: c.ticket, cause: 'step', line: openPrLine(c.ticket, truth.open[0]) };
+      yield say(t.key, 'clears', `${t.key}: "${cond}" holds in Jira, but ${c.ticket}'s PR #${truth.open[0]} is still open: left parked`);
+      return;
+    }
+    if (truth?.onBase == null) {
+      yield say(t.key, 'clears', `${t.key}: "${cond}" holds in Jira, but whether ${c.ticket} has a PR still open could not be read: left parked`);
+      return;
+    }
+  }
   // A done ticket parked only on links the pass did not make (parkLinks) goes back to done on its PR.
   if (c.kind === LINKS_MADE) {
     yield set(t.key, 'state=done', 'park=null', ...(c.pr ? [`result.pr=${c.pr}`] : []));
