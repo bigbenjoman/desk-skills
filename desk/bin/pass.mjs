@@ -175,10 +175,13 @@ import {
 import { ANSWER_HEAD } from './briefing.mjs';
 import { callLogin } from './call-login.mjs';
 import {
+  admitCandidatesOn,
   admitRun,
+  ownWaitLines,
   priorityOf,
   slotCandidatesOn,
   slotLines,
+  slotOwn,
 } from './candidates.mjs';
 import {
   anyRunning,
@@ -7290,6 +7293,7 @@ const PASS_NOW = Date.parse(process.env.DESK_PASS_AT ?? '') || Date.now();
 // for a free slot" on, the unassigned ones too (candidates.mjs slotLines). With §3b "Admit candidates for
 // a free slot" on as well, it admits the first that passes the checks, one a run, through intake.mjs
 // admit, which assigns an unassigned one to the person under §3 jira-assign-self (candidates.mjs admitRun).
+// With it off, the person's own listed for a day put one needs-you item (candidates.mjs ownWaitLines).
 // The intake admit's own refusal, as its line naming the ticket.
 const admitCandidate = (key) => {
   const { admitted, limited, assigned, why } = intakeAdmit(key);
@@ -7298,6 +7302,8 @@ const admitCandidate = (key) => {
 if (onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length
   && !lowMemory && !MAINT.hold) {
   epicLines.push(...slotLines({ state: STATE, now: PASS_NOW, dry: DRY, ownOnly: !slotCandidatesOn() }));
+  // The person's own listed there a day with nothing admitting them: one needs-you item says so.
+  epicLines.push(...ownWaitLines({ state: STATE, own: slotOwn(STATE), now: PASS_NOW, dry: DRY, admits: slotCandidatesOn() && admitCandidatesOn(), proposeOn: slotCandidatesOn() }));
   epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, now: PASS_NOW, dry: DRY, admit: admitCandidate,
     assignSelf: E.permission('jira-assign-self'),
     checks: { landed: (k, b) => landedOn(k, b, REPO_DEFAULT), elsewhere: (k, b) => unpromotedBase(k, b) } }));
