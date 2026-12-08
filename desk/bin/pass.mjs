@@ -10118,22 +10118,6 @@ if (!DRY) {
     ...externalWaits.filter((w) => down.has(w.login)).map((w) => ({ key: w.key, cause: 'gate reviewer down' })),
     ...Object.values(qEnd.tickets).filter((t) => ST.waitCause(t, { now: PASS_AT }) === ST.MERGE_HELD).map((t) => ({ key: t.key, cause: ST.MERGE_HELD })),
   ];
-  // desk-q audit: what desk-q shows for this batch, held against the queue, this line and the
-  // registry. Each invariant it finds broken is a desk finding (desk-findings.mjs), once a day; an audit that
-  // cannot run (desk-q-audit.mjs auditOutcome) is said and the pass goes on.
-  {
-    const id = batch ? `${SLUG}:${batch}` : SLUG;
-    const a = spawnSync('node', [join(BIN, 'desk-q.mjs'), 'audit', id, '--own-batch'], { encoding: 'utf8', timeout: AUDIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
-    const { why, breaks = [] } = auditOutcome(a, AUDIT_TIMEOUT_MS);
-    if (why) {
-      lines.push(`desk-q audit: did not run for ${id} (${why})`);
-    } else if (breaks.length) {
-      try {
-        const fresh = logBreaks(E.repoStateOf(STATE), breaks, { repo: id, day: localDay(), findingsDir: STATE });
-        lines.push(`desk-q audit: ${breaks.length} break${breaks.length === 1 ? '' : 's'} in ${id}${fresh.length ? `, ${fresh.join(', ')} logged as a desk finding` : ', each logged as a desk finding already today'}`);
-      } catch (e) { lines.push(`desk-q audit: ${breaks.length} break(s) in ${id} not logged as a desk finding (${String(e?.message ?? e).split('\n')[0]})`); }
-    }
-  }
   // Held behind the person's own step: a blocker in the batch parked as one, or one in no batch that
   // reads as one (outsideStepOf, as the person-step holds above read it).
   const stepSnap = { tickets: qEnd.tickets, ...personLabels() };
@@ -10157,6 +10141,26 @@ const late = [...ledgerLate, ...recordPass((prev) => {
   const moved = report.spawned.length > 0 || merged || released;
   return { held: heldWhy, hold: HOLD, errors: 0, error: null, idle_at: idle ? PASS_AT : null, progress_at: moved ? PASS_AT : prev.progress_at ?? null, held_tickets: heldEnd, merged_tickets: mergedEnd, merge_gaps: mergeGapsEnd, undraft_errors: undraftErrors, pace_blind: PACE_BLIND, ...collisionRec };
 })];
+// desk-q audit: what desk-q shows for this batch, held against the queue, this pass's metrics line and
+// the registry. Each invariant it finds broken is a desk finding (desk-findings.mjs), once a day; an
+// audit that cannot run (desk-q-audit.mjs auditOutcome) is said and the pass goes on. It reads
+// queue.json, and the line counted `running` from the pass's own view, so it runs after the pass's last
+// queue write above: before it, a running ticket this pass harvested still read running there.
+if (!DRY) {
+  let batch = null;
+  try { batch = E.batchName(); } catch { /* the standing batch */ }
+  const id = batch ? `${SLUG}:${batch}` : SLUG;
+  const a = spawnSync('node', [join(BIN, 'desk-q.mjs'), 'audit', id, '--own-batch'], { encoding: 'utf8', timeout: AUDIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
+  const { why, breaks = [] } = auditOutcome(a, AUDIT_TIMEOUT_MS);
+  if (why) {
+    lines.push(`desk-q audit: did not run for ${id} (${why})`);
+  } else if (breaks.length) {
+    try {
+      const fresh = logBreaks(E.repoStateOf(STATE), breaks, { repo: id, day: localDay(), findingsDir: STATE });
+      lines.push(`desk-q audit: ${breaks.length} break${breaks.length === 1 ? '' : 's'} in ${id}${fresh.length ? `, ${fresh.join(', ')} logged as a desk finding` : ', each logged as a desk finding already today'}`);
+    } catch (e) { lines.push(`desk-q audit: ${breaks.length} break(s) in ${id} not logged as a desk finding (${String(e?.message ?? e).split('\n')[0]})`); }
+  }
+}
 lines[tableAt] = sh('node', [join(BIN, 'queue.mjs'), 'render'], { tolerant: true });
 // The last write's refusals, and fields another writer had changed, are the person's too.
 if (late.length) {
