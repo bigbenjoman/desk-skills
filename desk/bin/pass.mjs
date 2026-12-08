@@ -42,6 +42,7 @@ import {
 import {
   makeBaseReads,
   memo,
+  openBaseDisk,
 } from './base-reads.mjs';
 import {
   FOLLOW_FILE,
@@ -3012,7 +3013,7 @@ const cached = memo(clearsCache);
 // try reads where its head stands through it too.
 // What does not change between passes (a commit's completed check runs, a log GitHub failed, a check the
 // base never runs) is kept on disk in the repo's state folder, which every batch's pass shares.
-const BASE_DISK = openCache(join(E.repoStateOf(STATE), 'base-reads.json'));
+const BASE_DISK = openBaseDisk(E.repoStateOf(STATE));
 if (!DRY) process.on('exit', () => BASE_DISK.save());
 const BASE_READS = makeBaseReads({ gh: (args) => shOut('gh', args), repo: GH_REPO, branch: DEFAULT_BRANCH, cached, disk: BASE_DISK });
 const { baseAtOf } = BASE_READS;

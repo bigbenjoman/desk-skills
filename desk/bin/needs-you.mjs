@@ -190,7 +190,10 @@ import {
   removeAsk,
 } from './asks.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
-import { makeBaseReads } from './base-reads.mjs';
+import {
+  makeBaseReads,
+  openBaseDisk,
+} from './base-reads.mjs';
 import {
   MERGES_SHOWN,
   liveBaseRed,
@@ -317,6 +320,7 @@ import {
   repoPermissionOrUnset,
   repoPermissionUnset,
   repoPortClaims,
+  repoStateOf,
   repoVerdictLogins,
   slugOf,
   subscriptionsPath,
@@ -720,13 +724,18 @@ export const READS = {
   },
   git: (dir, args) => outOrNull(runOnce('git', ['-C', dir, ...args])),
   // A job's latest state on `branch` as the pass reads it for a PR held there (base-reads.mjs), one reader
-  // a listing: (head, name) -> 'pass' | 'fail' | null (unread, or no completed run).
+  // a listing: (head, name) -> 'pass' | 'fail' | null (unread, or no completed run). It reads through the
+  // repo's disk of base reads (base-reads.mjs openBaseDisk), which the pass shares, saved after each answer
+  // (a listing can be one of many in a long-lived process), so what a pass or the merge driver already
+  // read (a commit's completed check runs) costs no request here, and what this reads costs none there.
   baseState: (r, branch) => {
     const gh = (args) => {
-      try { return { ok: true, out: execFileSync('gh', args, { ...quiet, encoding: 'utf8', timeout: 60000, maxBuffer: 64 << 20 }).trim() }; } catch { return { ok: false, out: '' }; }
+      try { return { ok: true, out: execFileSync('gh', args, { ...quiet, encoding: 'utf8', timeout: 60000, maxBuffer: 64 << 20 }).trim() }; }
+      catch (e) { return { ok: false, code: e.status ?? null, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() }; }
     };
-    const { latestOnBaseOf } = makeBaseReads({ gh, repo: ghRepoOf(r), branch });
-    return (head, name) => latestOnBaseOf(head, name, true);
+    const disk = openBaseDisk(r.stateDir ? repoStateOf(r.stateDir) : null);
+    const { latestOnBaseOf } = makeBaseReads({ gh, repo: ghRepoOf(r), branch, disk });
+    return (head, name) => { try { return latestOnBaseOf(head, name, true); } finally { disk.save(); } };
   },
   // origin fetched in `dir`, so its remote refs are as GitHub has them: true, or false when it failed.
   fetch: (dir) => { try { execFileSync('git', ['-C', dir, 'fetch', '-q', 'origin'], { ...quiet, timeout: 120000 }); return true; } catch { return false; } },
