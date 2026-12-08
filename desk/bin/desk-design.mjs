@@ -1184,19 +1184,31 @@ export function unpackTree(root, rev, dest) {
     const [head, path] = l.split('\t'); const [mode, type, sha] = head.split(' ');
     return { mode, type, sha, path };
   }).filter((e) => e.type === 'blob');
-  const out = entries.length ? gitRaw(root, ['cat-file', '--batch'], { input: `${entries.map((e) => e.sha).join('\n')}\n`, encoding: 'buffer' }) : Buffer.alloc(0);
-  rmSync(dest, { recursive: true, force: true });
-  mkdirSync(dest, { recursive: true });
+  // Every blob is read and checked before <dest> is touched: a blob this clone lacks and cannot fetch
+  // (a --filter=blob:none clone offline) leaves whatever was there as it was.
+  let out;
+  try { out = entries.length ? gitRaw(root, ['cat-file', '--batch'], { input: `${entries.map((e) => e.sha).join('\n')}\n`, encoding: 'buffer' }) : Buffer.alloc(0); }
+  catch (e) { fail(`could not read ${rev}'s files (${gitErr(e)}), so ${dest} was left as it was`, 3); }
+  const files = [];
   let at = 0;
   for (const e of entries) {
     const nl = out.indexOf(0x0a, at);
-    const size = Number(out.subarray(at, nl).toString().split(' ')[2]);
+    const [sha, type, sz] = (nl < 0 ? '' : out.subarray(at, nl).toString()).split(' ');
+    const size = Number(sz);
+    if (sha !== e.sha || type !== 'blob' || !Number.isInteger(size) || size < 0 || nl + 1 + size > out.length) {
+      fail(`could not read ${e.path} at ${rev} (${type === 'missing' ? 'its blob is not in this clone' : 'unreadable'}), so ${dest} was left as it was`, 3);
+    }
     const p = normalize(join(dest, e.path));
     if (!p.startsWith(dest + sep)) fail(`refusing to unpack ${e.path}: it leaves ${dest}`);
-    mkdirSync(dirname(p), { recursive: true });
-    writeFileSync(p, out.subarray(nl + 1, nl + 1 + size));
-    if (e.mode === '100755') chmodSync(p, 0o755);
+    files.push({ p, mode: e.mode, body: out.subarray(nl + 1, nl + 1 + size) });
     at = nl + 1 + size + 1;
+  }
+  rmSync(dest, { recursive: true, force: true });
+  mkdirSync(dest, { recursive: true });
+  for (const f of files) {
+    mkdirSync(dirname(f.p), { recursive: true });
+    writeFileSync(f.p, f.body);
+    if (f.mode === '100755') chmodSync(f.p, 0o755);
   }
   return entries.length;
 }
@@ -1401,12 +1413,26 @@ export function copiesOf(text, { root, dir, ref, state, refs }) {
   const free = (d) => { const u = readJson(join(root, d.path, 'source.json'))?.url; return !u || canonicalUrl(u) === canonicalUrl(d.url); };
   return [...claudeDesignLinks(designSection(plain)), ...linkedArtifacts(plain)].map((url) => {
     const pub = published.find((d) => canonicalUrl(d.url) === canonicalUrl(url) && free(d));
-    const here = dir && !pub ? findSaved(root, dir, url)?.path : null;
-    return {
-      url,
-      copy: pub?.path ?? here ?? onRef.find((c) => canonicalUrl(c.url) === canonicalUrl(url))?.path ?? (state ? snapshotOf(state, url) : null),
-      ref: pub?.ref ?? null,
-    };
+    const here = dir ? findSaved(root, dir, url)?.path ?? null : null;
+    // The copy read when the ref cannot be unpacked (its blobs not in this clone, origin offline).
+    const fallback = here ?? onRef.find((c) => canonicalUrl(c.url) === canonicalUrl(url))?.path ?? (state ? snapshotOf(state, url) : null);
+    return pub ? { url, copy: pub.path, ref: pub.ref, fallback } : { url, copy: fallback, ref: null };
+  });
+}
+
+// copiesOf, with each published design unpacked to its folder at the ref's version. A ref that cannot
+// be unpacked is read from the copy copiesOf would otherwise pick, and <warn> says why; so is a folder
+// holding a save not on the ref.
+export function readCopies(text, { root, dir, ref, state, refs, warn = (m) => console.error(m) }) {
+  return copiesOf(text, { root, dir, ref, state, refs }).map((c) => {
+    if (!c.ref) return c;
+    let u;
+    try { u = unpackDesign(root, dir, c.ref.slice(DESIGN_REFS.length)); } catch (e) {
+      warn(`design: could not unpack ${c.ref} (${e.message}), so this reads ${c.fallback ?? 'no other copy'}`);
+      return { url: c.url, copy: c.fallback, ref: null };
+    }
+    if (u?.state === 'local') warn(`design: ${u.path} holds a save not on ${u.ref}, so this reads it as it is`);
+    return c;
   });
 }
 
@@ -1753,13 +1779,9 @@ if (isMain) {
       try { dir = designDir(); } catch { /* §2 Design canvases directory is none */ }
       const refs = dir ? publishedDesigns(root, dir) : null;
       if (refs?.offline) console.error(offlineNote(refs));
-      const copies = copiesOf(issue.text ?? issue.fields?.description, { root, dir, ref: baseRef(root), state: E.stateDir(), refs });
       // A published design is read from the folder it unpacks to, refreshed to the ref's version.
-      for (const c of copies) {
-        const u = c.ref ? unpackDesign(root, dir, c.ref.slice(DESIGN_REFS.length)) : null;
-        if (u?.state === 'local') console.error(`design: ${u.path} holds a save not on ${u.ref}, so this reads it as it is`);
-        console.log(`${c.url}\t${c.copy ?? '-'}`);
-      }
+      const copies = readCopies(issue.text ?? issue.fields?.description, { root, dir, ref: baseRef(root), state: E.stateDir(), refs });
+      for (const c of copies) console.log(`${c.url}\t${c.copy ?? '-'}`);
       process.exit(copies.some((c) => !c.copy) ? 1 : 0);
     } else if (cmd === 'render') {
       if (!target) fail('usage: desk-design render <saved dir> [--widths <w,w>]');

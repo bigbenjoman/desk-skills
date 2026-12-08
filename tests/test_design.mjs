@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, parseWidths, renderedScreens, NOT_DRAWN, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine, serve, publish, fetchDesignRefs, designsOnRefs, publishedDesigns, unpackDesign, unpackTree } from '../desk/bin/desk-design.mjs';
+import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, parseWidths, renderedScreens, NOT_DRAWN, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine, serve, publish, fetchDesignRefs, designsOnRefs, publishedDesigns, unpackDesign, unpackTree, readCopies } from '../desk/bin/desk-design.mjs';
 import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -624,6 +624,19 @@ t('DS-1290 blob:none: the fetched design refs arrive without their blobs', git(d
 const lazyRefs = publishedDesigns(dLazy, DIR);
 t('DS-1290 blob:none: publishedDesigns reads the published design', `${lazyRefs.offline} ${lazyRefs.designs.map((d) => `${d.name} ${d.url}`).includes('DS-1300 https://claude.ai/design/p/refs1')}`, 'false true');
 t('DS-1290 blob:none: checkTicket counts the published design as saved', checkTicket(onRefs, { root: dLazy, dir: DIR, ref: 'origin/main', refs: lazyRefs }).length, 0);
+// Offline, the same clone cannot fetch the design's other blobs: copies reads the local snapshot,
+// saying so, and the folder it would unpack to is left as it was.
+const lazyState = join(T, 'design-lazy-state');
+put(join(lazyState, 'designs/DS-1300/source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/refs1', version: '1' }));
+git(dLazy, 'remote', 'set-url', 'origin', join(T, 'no-such-origin.git'));
+const lazyOff = publishedDesigns(dLazy, DIR);
+const lazyWarn = [];
+const lazyCopies = readCopies(onRefs.text, { root: dLazy, dir: DIR, ref: 'origin/main', state: lazyState, refs: lazyOff, warn: (m) => lazyWarn.push(m) });
+t('DS-1290 blob:none offline: copies reads the local snapshot', `${lazyOff.offline} ${lazyCopies.map((c) => `${c.copy} ${c.ref}`).join()}`, `true ${join(lazyState, 'designs/DS-1300')} null`);
+t('DS-1290 blob:none offline: copies says it could not unpack the ref', lazyWarn.some((m) => m.startsWith('design: could not unpack refs/desk/designs/DS-1300') && m.includes(join(lazyState, 'designs/DS-1300'))), true);
+t('DS-1290 blob:none offline: no folder is made for the ref it could not unpack', existsSync(join(dLazy, DIR, 'DS-1300')), false);
+put(join(dLazy, DIR, 'DS-1300/keep.txt'), 'untouched\n');
+t('DS-1290 blob:none offline: unpackTree refuses a missing blob and writes nothing', `${throws(() => unpackTree(dLazy, 'refs/desk/designs/DS-1300', join(dLazy, DIR, 'DS-1300'))).startsWith('3:could not read')} ${readdirSync(join(dLazy, DIR, 'DS-1300')).join()}`, 'true keep.txt');
 t('DS-1290 copies: a folder holding another artifact is not read as the published design',copiesOf(onRefs.text, { root: join(T, 'design-c'), dir: DIR, ref: 'origin/main', refs: cRefs }).map((c) => `${c.copy} ${c.ref}`).join(), 'null null');
 // AC5: with origin unreachable, the readers fall back on this machine's copies and say so.
 git(dB, 'remote', 'set-url', 'origin', join(T, 'no-such-origin.git'));
