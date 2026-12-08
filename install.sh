@@ -577,6 +577,11 @@ if need gh 1 "brew install gh" "see https://github.com/cli/cli/blob/trunk/docs/i
         esac
       done
     fi
+  # Exit 75, the budget exit code: desk's gh wrapper held the read (a refusal hold or an empty bucket,
+  # for a background or worker run such as the supervisor's update), so GitHub was never asked and the
+  # sign-in is unknown, never signed out. desk/bin/health.mjs reads the held exit the same way.
+  elif [ "$gh_rc" = 75 ]; then
+    warn "gh's sign-in was not checked: desk's gh wrapper is holding GitHub reads for the API budget. The install goes on."
   # The same rule as desk/bin/health.mjs's ghLimited: change both together.
   elif printf '%s\n' "$status" | grep -qi 'rate limit exceeded' && ! printf '%s\n' "$status" | grep -qiE 'HTTP 401|bad credentials'; then
     # A spent API budget fails auth status on a valid token; the rate_limit endpoint is not counted against it.
