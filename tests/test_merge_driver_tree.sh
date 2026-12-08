@@ -217,4 +217,92 @@ MERGE_DRIVER_PROMOTION_SECS=0 rvloop; RV_CONFIG=""
 check "DS-1151 off: an owner record left from before is cleared" \
   '[ "$(jq -r .promotion.owner "$DESK_QUEUE")" = null ] && echo "$out" | grep -q "owner record cleared (config §3b Promotion owner is off)"'
 
+# DS-1152: the driver merges the feature's green promotion PR pinned to its head, on §3b Promotion merge
+# yes alone where main does not deploy prod, else only on an approval recorded at its head and target.
+OLDFT=f00df00df00df00df00df00df00df00df00df00d
+# po_merge <Promotion merge row or -> <Main deploys production row or ->: config-po.md, Promotion owner on.
+po_merge(){
+  { cat "$T/config-rv.md"; [ "$2" = - ] || echo "| Main deploys production | \`$2\` |"
+    printf '\n## 3b. Cost and autonomy\n| Field | Value |\n|---|---|\n| Promotion owner | `on` |\n'
+    [ "$1" = - ] || echo "| Promotion merge | \`$1\` |"; } > "$T/config-po.md"
+}
+# po_ready: the batch's promotion PR #701 open, out of draft and green at $SHAFT, into main.
+po_ready(){
+  : > "$T/merges.log"; rm -f "$SD"/green-* "$SD/promotion-owner-at"; q init promotion-merge
+  q set-batch base=feat/TC feature=true 'promotion={"pr":701}' "gate={\"state\":\"passed\",\"sha\":\"$SHAFT\"}"
+  q add T-71 Story A; q set T-71 branch=fix/T-71 state=done result.pr=710 merged_at=2026-11-06T10:00:00Z
+  # mergedAt: the time the fake gh gives once it is merged (read only after a merge).
+  jq -n --arg s "$SHAFT" --arg pl "$T/vp-701.json" \
+    '{ "701": { head: "feat/TC", base: "main", sha: $s, state: "open", draft: false, title: "Feature: promote feat/TC to main", payload: $pl, checks: [["test", "SUCCESS"]], mergedAt: "2026-12-06T09:00:00Z" } }' > "$T/prs.json"
+}
+promoloop(){ RV_TICKETS="T-71"; RV_CONFIG="$T/config-po.md"; MERGE_DRIVER_PROMOTION_SECS=0 rvloop; RV_CONFIG=""; }
+merged_at(){ grep "^$1 " "$T/merges.log" | cut -d' ' -f3; }
+approve(){ out=$(DESK_CONFIG="$T/config-po.md" node "$B/promotion-owner.mjs" approve "$@" 2>&1); rc=$?; }
+
+# Two loops: the merge path confirms a green head on one loop and merges it on the next.
+promo2(){ promoloop; promoloop; }
+po_merge - no; po_ready; promo2
+check "DS-1152 AC6: Promotion merge unset, the green promotion PR is left to a person, as today" \
+  '[ -z "$(merged)" ] && [ "$(jq -r .promotion.owner.next "$DESK_QUEUE")" = "a person merges it" ]'
+po_merge no no; po_ready; promo2
+check "DS-1152 AC6: Promotion merge no, the same" '[ -z "$(merged)" ]'
+po_merge yes no; po_ready; promo2
+check "DS-1152 AC1: Promotion merge yes, main deploys prod no: merged on the merge path, pinned to its head" \
+  '[ "$(merged)" = 701 ] && [ "$(merged_at 701)" = "$SHAFT" ] && echo "$out" | grep -q "#701 promotion PR at ${SHAFT:0:9} into main: merging on §3b Promotion merge yes, with §4 Main deploys production no" && echo "$out" | grep -q "#701 gate GREEN at ${SHAFT:0:9}"'
+check "DS-1152 AC1: as a merge commit, never squashed" 'grep -q "^pr merge 701 --repo acme/widgets --merge --match-head-commit $SHAFT" "$T/gh.log"'
+check "DS-1152 AC1: its merge is recorded on the queue's promotion" '[ "$(jq -r ".promotion.merged_at // empty" "$DESK_QUEUE")" = 2026-12-06T09:00:00Z ] && echo "$out" | grep -q "#701 epic PR merged: recorded on the queue"'
+po_merge yes no; po_ready
+printf '%s' "node '$B/queue.mjs' set-batch 'promotion={\"pr\":702}'" > "$T/gh.aftermerge"
+promo2
+check "DS-1152 C2: the pass replaced the promotion with the next PR after the merge: #701's merge is not written onto #702's record" \
+  '[ ! -e "$T/gh.aftermerge" ] && [ "$(merged)" = 701 ] && [ "$(jq -r ".promotion | \"\(.pr) \(.merged_at // \"-\")\"" "$DESK_QUEUE")" = "702 -" ] && echo "$out" | grep -q "#701 epic PR merge not recorded on the queue"'
+rm -f "$T/gh.aftermerge"
+po_merge yes no; po_ready; q set T-71 'promotion_hold=infra — infra/**'; promo2
+check "DS-1152 C3: a promotion whose children carried §4 Merge holds is left to a person, on the row too" \
+  '[ -z "$(merged)" ] && [ "$(jq -r .promotion.owner.next "$DESK_QUEUE")" = "a person merges it: its children carried §4 Merge holds into feat/TC" ]'
+po_merge yes yes; po_ready; promo2
+check "DS-1152 AC5: main deploys prod yes, no approval: nothing merges, and the step waits on the person's approval" \
+  '[ -z "$(merged)" ] && [ "$(jq -r ".promotion.owner | \"\(.gate) \(.target) \(.next)\"" "$DESK_QUEUE")" = "prod main a person approves merging it at its head" ]'
+po_merge yes -; po_ready; promo2
+check "DS-1152 AC5: main deploys prod unset reads as yes" '[ -z "$(merged)" ] && [ "$(jq -r .promotion.owner.gate "$DESK_QUEUE")" = prod ]'
+approve 701 "$OLDFT" main
+check "DS-1152 AC2 negative: an approval of a head the PR has moved from is refused, and nothing is recorded" \
+  '[ "$rc" = 1 ] && echo "$out" | grep -q "PR #701 is now at ${SHAFT:0:12} into main, not ${OLDFT:0:12} into main as you approved" && [ "$(jq -r .promotion_approval "$DESK_QUEUE")" = null ]'
+approve 701 "$SHAFT" release
+check "DS-1152 AC2 negative: so is one of a target it is not into" '[ "$rc" = 1 ] && [ "$(jq -r .promotion_approval "$DESK_QUEUE")" = null ]'
+approve 701
+check "DS-1152 AC2 negative: the head and target shown are required" '[ "$rc" = 2 ] && echo "$out" | grep -q "usage: promotion-owner.mjs approve <pr> <head sha, 40 hex> <target branch>"'
+approve 701 "$SHAFT" main
+check "DS-1152 AC2: approve records the PR, the head and the target shown, while the PR is still there" \
+  '[ "$rc" = 0 ] && [ "$(jq -r ".promotion_approval | \"\(.pr) \(.head) \(.target)\"" "$DESK_QUEUE")" = "701 $SHAFT main" ] && echo "$out" | grep -q "recorded your approval of promotion PR #701 at ${SHAFT:0:12} into main"'
+approve 702 "$SHAFT" main
+check "DS-1152 AC2 negative: a PR that is not the batch's promotion is refused, and nothing changes" \
+  '[ "$rc" = 1 ] && echo "$out" | grep -q "PR #702 is not the open promotion PR" && [ "$(jq -r .promotion_approval.pr "$DESK_QUEUE")" = 701 ]'
+promo2
+check "DS-1152 AC3: the approval matches the head and target: merged on the merge path, pinned to it" \
+  '[ "$(merged)" = 701 ] && [ "$(merged_at 701)" = "$SHAFT" ] && echo "$out" | grep -q "#701 promotion PR at ${SHAFT:0:9} into main: merging on your approval of ${SHAFT:0:9} into main"'
+po_ready; q set-batch "promotion_approval={\"pr\":701,\"head\":\"$SHAFT\",\"target\":\"release\"}"; promo2
+check "DS-1152 AC3: an approval of another target is refused" '[ -z "$(merged)" ] && [ "$(jq -r .promotion.owner.gate "$DESK_QUEUE")" = prod ]'
+po_ready; q set-batch "promotion_approval={\"pr\":701,\"head\":\"$OLDFT\",\"target\":\"main\"}"; promoloop
+check "DS-1152 AC4: the head moved since the approval: nothing merges and the approval is void" \
+  '[ -z "$(merged)" ] && echo "$out" | grep -q "#701 promotion PR: the approval at ${OLDFT:0:9} into main is void: the PR is now at ${SHAFT:0:9} into main, so it is not merged on it"'
+check "DS-1152 AC4: and the step asks the person again" '[ "$(jq -r .promotion.owner.gate "$DESK_QUEUE")" = prod ]'
+check "DS-1152 C5: the approval on the queue is left as it was, never rewritten by the driver" '[ "$(jq -r .promotion_approval.head "$DESK_QUEUE")" = "$OLDFT" ]'
+promoloop
+check "DS-1152 AC4: a void approval still merges nothing on the next loop" '[ -z "$(merged)" ]'
+# AC3 on the merge path itself: the owner record said merge, but the approval no longer covers the head.
+po_ready; q set-batch "promotion_approval={\"pr\":701,\"head\":\"$OLDFT\",\"target\":\"main\"}" \
+  "promotion.owner={\"pr\":701,\"owner\":\"driver\",\"next\":\"the merge driver merges it at the head you approved\",\"owned\":true,\"head\":\"$OLDFT\",\"since\":\"2026-11-06T10:00:00Z\",\"mode\":\"on\",\"merge\":\"approval\"}"
+# The owner's look is not due, so only the merge path reads the PR.
+date +%s > "$SD/promotion-owner-at"; RV_TICKETS="T-71"; RV_CONFIG="$T/config-po.md"; rvloop; rvloop; RV_CONFIG=""
+check "DS-1152 AC3: the merge path reads the grant again, and refuses a head the approval does not cover" \
+  '[ -z "$(merged)" ] && echo "$out" | grep -q "#701 promotion PR at ${SHAFT:0:9}, HELD: your approval at ${OLDFT:0:9} into main is void"'
+# The owner record said merge on the row, but a child joined the batch since and is not merged into the
+# base: the merge path reads the children afresh (promotionReadiness), not the record.
+po_merge yes no; po_ready; q add T-72 Story B
+q set-batch "promotion.owner={\"pr\":701,\"owner\":\"driver\",\"next\":\"the merge driver merges it\",\"owned\":true,\"head\":\"$SHAFT\",\"since\":\"2026-11-06T10:00:00Z\",\"mode\":\"on\",\"merge\":\"standing\"}"
+date +%s > "$SD/promotion-owner-at"; RV_TICKETS="T-71 T-72"; RV_CONFIG="$T/config-po.md"; rvloop; rvloop; RV_CONFIG=""
+check "DS-1152 the merge path refuses a promotion PR whose children are not all merged, whatever the owner record says" \
+  '[ -z "$(merged)" ] && echo "$out" | grep -q "#701 promotion PR at ${SHAFT:0:9}, HELD: child(ren) T-72 not yet merged into feat/TC"'
+
 finish tree

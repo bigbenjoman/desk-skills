@@ -16,12 +16,14 @@ import { HELD_PREFIX, keyPattern } from '../batch-state.mjs';
 import { repoOfPr } from './pr-status.mjs';
 import { blockersFact } from '../desk-q-eta.mjs';
 import { projectOf } from '../link-requests.mjs';
+import { hasCommit, isAncestor } from '../clears-when.mjs';
 
 export const RELEASE_LANDED = 'settle-release-landed';
 export const CLOSE_SUPERSEDED = 'settle-close-superseded';
 export const LINK_MIRROR = 'settle-link-mirror';
+export const ADOPT_PR = 'settle-adopt-pr';
 export const DROP_WORKTREE = 'settle-drop-worktree';
-export const SETTLE_ROWS = Object.freeze([RELEASE_LANDED, CLOSE_SUPERSEDED, LINK_MIRROR, DROP_WORKTREE]);
+export const SETTLE_ROWS = Object.freeze([RELEASE_LANDED, CLOSE_SUPERSEDED, LINK_MIRROR, ADOPT_PR, DROP_WORKTREE]);
 // The §3 row a PR close is asked under.
 export const CLOSE_GRANT = 'pr-close-superseded';
 // The §3 row a mirrored link is made or removed under.
@@ -40,8 +42,20 @@ export function settleModes(read) {
 export const ranId = (verb, target, head) => `${verb}|${target}|${head ?? ''}`;
 
 const ok = { ok: true, why: null };
-// `hold`, where a verb gives one, says what kind of work kept it.
-const no = (why, hold = null) => ({ ok: false, why, ...(hold ? { hold } : {}) });
+// `more` is merged into the failure: `hold`, where a verb gives one, says what kind of work kept it.
+const no = (why, more = {}) => ({ ok: false, why, ...more });
+
+// Why open PR `p` may not be one desk closes: it lacks desk's body fence, another account opened it, or it
+// is into another base than `s.base`. Null where it is desk's. `s.handle` is desk's logins, comma-joined.
+export function notDeskPr(p, s) {
+  const n = p.number;
+  if (!String(p.body ?? '').includes(DESK_PR_FENCE)) return `PR #${n} carries no desk fence, so a person may have opened it`;
+  const author = p.author?.login ?? null;
+  if (!author || !loginIn(author, s.handle)) return `PR #${n} was opened by ${author ?? 'an unread account'}, not by desk's account`;
+  if (p.baseRefName !== s.base) return `PR #${n} is into ${p.baseRefName}, not ${s.base}`;
+  return null;
+}
+const fixPending = (t, n) => !!t.fix && !t.fix.finished && Number(t.fix.pr) === Number(n);
 
 // A held ticket whose every blocker has landed on its base is released.
 //   state: { key, blockers: [{ key, landed }], outside, base }, `landed` true, false or null where it was not
@@ -69,16 +83,14 @@ export const closeSuperseded = Object.freeze({
   id: CLOSE_SUPERSEDED,
   preconditions(s) {
     const n = s.pr.number;
-    if (!String(s.pr.body ?? '').includes(DESK_PR_FENCE)) return no(`PR #${n} carries no desk fence, so a person may have opened it`);
-    const author = s.pr.author?.login ?? null;
-    if (!author || !loginIn(author, s.handle)) return no(`PR #${n} was opened by ${author ?? 'an unread account'}, not by desk's account`);
-    if (s.pr.baseRefName !== s.base) return no(`PR #${n} is into ${s.pr.baseRefName}, not ${s.base}`);
+    const theirs = notDeskPr(s.pr, s);
+    if (theirs) return no(theirs);
     if (s.by.state !== 'MERGED') return no(`PR #${s.by.pr}, which would supersede it, has not merged (${s.by.state ? `it is ${s.by.state.toLowerCase()}` : 'it could not be read'})`);
     const opened = Date.parse(s.pr.createdAt ?? ''), merged = Date.parse(s.by.mergedAt ?? '');
     if (!Number.isFinite(opened) || !Number.isFinite(merged)) return no(`when PR #${n} opened or PR #${s.by.pr} merged could not be read`);
     if (opened >= merged) return no(`PR #${n} was opened after PR #${s.by.pr} merged, so it is later work`);
     if (s.ticket.state === 'running') return no(`a worker is running on ${s.ticket.key}`);
-    if (s.ticket.fix && !s.ticket.fix.finished && Number(s.ticket.fix.pr) === Number(n)) return no(`a fix try on PR #${n} is still to run`);
+    if (fixPending(s.ticket, n)) return no(`a fix try on PR #${n} is still to run`);
     return ok;
   },
   act: (s) => ({
@@ -115,8 +127,8 @@ export const dropWorktree = Object.freeze({
     if (s.users == null) return no(`which processes work in ${s.wt} could not be read`);
     if (s.users.length) return no(`it is the working folder of ${s.users.join(', ')}`);
     if (s.dirty == null || s.unpushed == null || !s.head) return no(`git could not read ${s.wt}`);
-    if (s.dirty.length) return no(`it has uncommitted or untracked files: ${listed(s.dirty)}`, 'dirty');
-    if (s.unpushed.length) return no(`it has ${s.unpushed.length} commit(s) on no origin branch: ${listed(s.unpushed)}`, 'unpushed');
+    if (s.dirty.length) return no(`it has uncommitted or untracked files: ${listed(s.dirty)}`, { hold: 'dirty' });
+    if (s.unpushed.length) return no(`it has ${s.unpushed.length} commit(s) on no origin branch: ${listed(s.unpushed)}`, { hold: 'unpushed' });
     return ok;
   },
   act: (s) => ({ verb: 'drop-worktree', wt: s.wt, branch: s.branch, head: s.head }),
@@ -210,6 +222,69 @@ export const linkMirror = Object.freeze({
 // How often one ticket's description and links are read again, and how many issues one cycle check reads.
 export const MIRROR_EVERY_MS = 15 * 60 * 1000;
 export const MIRROR_WALK_MAX = 30;
+
+// Of two open desk PRs for one ticket, the one whose head holds the other's is adopted as the ticket's
+// PR, and the other is closed unmerged. Neither holding the other is the person's (`apart` on the result).
+//   state: { ticket, prs: [p, q] (as closeSuperseded reads a PR, lower number first), holds: [p's head
+//   holds q's, q's head holds p's] (true, false or null unread), handle, base, repo }
+// With both heads the same, the one the ticket records is kept, else the one on its branch, else p.
+export function adoptedOf(s) {
+  const [p, q] = s.prs;
+  const t = s.ticket;
+  const mine = (x) => [t.result?.pr, t.draft_pr].some((n) => n != null && Number(n) === Number(x.number));
+  let keep = s.holds[0] ? p : q;
+  if (s.holds[0] && s.holds[1]) keep = mine(q) && !mine(p) ? q : mine(p) ? p : q.headRefName === t.branch && p.headRefName !== t.branch ? q : p;
+  return { keep, drop: keep === p ? q : p };
+}
+// The queue fields adopting `keep` writes on ticket `t`, each as [field, value now, value adopted].
+const adoptFields = (t, keep, drop) => [
+  ['result.pr', t.result?.pr ?? null, keep.number],
+  ['branch', t.branch ?? null, keep.headRefName],
+  ['draft_pr', t.draft_pr ?? null, Number(t.draft_pr) === Number(drop.number) ? null : t.draft_pr ?? null],
+].filter(([, was, to]) => String(was ?? '') !== String(to ?? ''));
+export const adoptPr = Object.freeze({
+  id: ADOPT_PR,
+  preconditions(s) {
+    for (const p of s.prs) { const theirs = notDeskPr(p, s); if (theirs) return no(theirs); }
+    if (s.ticket.state === 'running') return no(`a worker is running on ${s.ticket.key}`);
+    const fixing = s.prs.find((p) => fixPending(s.ticket, p.number));
+    if (fixing) return no(`a fix try on PR #${fixing.number} is still to run`);
+    const [p, q] = s.prs;
+    if (s.holds.some((h) => h == null)) return no(`whether PR #${p.number} or PR #${q.number} holds the other's head could not be read`);
+    if (!s.holds[0] && !s.holds[1]) return no(`neither PR #${p.number} nor PR #${q.number} holds the other's commits`, { apart: true });
+    const { keep } = adoptedOf(s);
+    // A fix try runs in the ticket's worktree, on the branch it holds, so the branch moves only with none.
+    if (s.ticket.worktree && keep.headRefName !== s.ticket.branch) return no(`its worktree holds ${s.ticket.branch ?? 'another branch'}, not PR #${keep.number}'s ${keep.headRefName}, so a fix try there would miss it`);
+    return ok;
+  },
+  act: (s) => {
+    const { keep, drop } = adoptedOf(s);
+    return {
+      verb: 'adopt', pr: drop.number, adopt: keep.number,
+      fields: adoptFields(s.ticket, keep, drop).map(([f, , to]) => `${f}=${to ?? 'null'}`),
+      comment: `desk is closing this PR unmerged: PR #${keep.number} for ${s.ticket.key} holds every commit of its head (${String(drop.headRefOid ?? '').slice(0, 9)}), and is ${s.ticket.key}'s PR now.`
+        + ` To reopen it: \`${adoptPr.undo(s)}\`, or the Reopen button below.\n(${s.ticket.key}/desk-autopilot ${ADOPT_PR})`,
+    };
+  },
+  undo: (s) => {
+    const { keep, drop } = adoptedOf(s);
+    const back = adoptFields(s.ticket, keep, drop).map(([f, was]) => `${f}=${was ?? 'null'}`);
+    const reopen = `gh pr reopen ${drop.number}${s.repo ? ` --repo ${s.repo}` : ''}`;
+    return back.length ? `${reopen}, then queue.mjs set ${s.ticket.key} ${back.join(' ')}` : reopen;
+  },
+});
+
+// Whether the clone `git(args)` runs in ({ok, code, out}) has commit `sha`, PR #`pr`'s head, fetching the
+// PR's ref first where it does not.
+export const havePrHead = (git, sha, pr) => hasCommit(git, sha) || (git(['fetch', '-q', 'origin', `refs/pull/${pr}/head`]).ok && hasCommit(git, sha));
+
+// Whether the head `head` of PR `pr` holds commit `of`, the head of PR `ofPr`, in the clone `git(args)`
+// runs in. A head the clone lacks is fetched from its PR's ref. Null where git cannot say.
+export function headContains(git, { head, pr, of, ofPr }) {
+  const sha = /^[0-9a-f]{40}$/;
+  if (!sha.test(String(head ?? '')) || !sha.test(String(of ?? ''))) return null;
+  try { return havePrHead(git, of, ofPr) && havePrHead(git, head, pr) ? isAncestor(git, of, head) : null; } catch { return null; }
+}
 
 // The ticket of `tickets` whose PR `p` (in `repo`, §0 GitHub repo) is, by its head branch or a PR it
 // recorded, never by a title that names a key (another ticket's PR may); null where none is, or more than

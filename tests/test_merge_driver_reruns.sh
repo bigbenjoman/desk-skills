@@ -407,7 +407,7 @@ jq --arg s "$SHA930" '. + { "1930": { head: "fix/T-930", base: "main", sha: $s, 
 q add T-930 Bug A; q set T-930 branch=fix/T-930 state=done result.pr=1930
 runs930(){ printf '[{"status":"completed","conclusion":"%s"}]' "$1"; }
 jq -n --arg s "$SHA930" --arg mb "$MB930" --arg tip "$TIP930" --arg red "$(runs930 failure)" --arg green "$(runs930 success)" '{
-  ("repos/acme/widgets/compare/main..." + $s): ($tip + "\t" + $mb),
+  ("repos/acme/widgets/compare/main..." + $s): { base_commit: { sha: $tip }, merge_base_commit: { sha: $mb } },
   ("repos/acme/widgets/compare/" + $mb + "...main?per_page=100"): ($tip + "\t" + $mb),
   ("repos/acme/widgets/commits/" + $mb + "/check-runs?check_name=lint&filter=latest&per_page=100"): $red,
   ("repos/acme/widgets/commits/" + $tip + "/check-runs?check_name=lint&filter=latest&per_page=100"): $green }' > "$T/api-out.json"
@@ -432,7 +432,7 @@ BROKE931=f93d000000000000000000000000000000000000; FIX931=f93e000000000000000000
 jq --arg s "$SHA931" '. + { "1931": { head: "fix/T-931", base: "main", sha: $s, state: "open", draft: false, checks: [["test", "SUCCESS", 9090], ["verify", "FAILURE", 9931]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 q add T-931 Bug A; q set T-931 branch=fix/T-931 state=done result.pr=1931
 jq -n --arg s "$SHA931" --arg mb "$MB931" --arg broke "$BROKE931" --arg fix "$FIX931" --arg red "$(runs930 failure)" --arg green "$(runs930 success)" '{
-  ("repos/acme/widgets/compare/main..." + $s): ($fix + "\t" + $mb),
+  ("repos/acme/widgets/compare/main..." + $s): { base_commit: { sha: $fix }, merge_base_commit: { sha: $mb } },
   ("repos/acme/widgets/compare/" + $mb + "...main?per_page=100"): ($fix + "\t" + $broke + "\n" + $broke + "\t" + $mb),
   ("repos/acme/widgets/commits/" + $mb + "/check-runs?check_name=verify&filter=latest&per_page=100"): $green,
   ("repos/acme/widgets/commits/" + $broke + "/check-runs?check_name=verify&filter=latest&per_page=100"): $red,

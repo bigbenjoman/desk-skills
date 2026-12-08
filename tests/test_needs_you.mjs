@@ -3482,6 +3482,26 @@ t('DS-439 AC3 needs-you lists nothing for a PR the pass undrafted; negative cont
   t('DS-1151 AC6 negative: a PR with a promotion item gets no second one', keys(), 'promotion:1151');
 }
 
+// DS-1152: a green promotion PR waiting on the person's approval is one item from the start, keyed by its
+// head, naming the approve command; a void approval is named; no stale-owner item beside it.
+{
+  const head = 'b'.repeat(40), old = 'c'.repeat(40);
+  const owner = { pr: 1152, owner: 'driver', next: 'a person approves merging it at its head', owned: true, head, since: minsAgo(25 * 60), mode: 'on', gate: 'prod', target: 'main' };
+  const batch = (promotion, extra = {}) => ({ batch: { base: 'feat/VPL-1152', feature: true, epic: 'VPL-1152', promotion, ...extra } });
+  const items = () => N.collect({ word: 'app1152' }).items;
+  put('app1152', { port: 4152, beat: 1, supervised: true, tickets: {}, ...batch({ pr: 1152, owner }) });
+  const it = items().find((i) => i.t.key === `promotion-approve:1152@${head}`);
+  t('DS-1152 AC5 one prod-gate item, keyed by its head', items().map((i) => i.t.key).join(), `promotion-approve:1152@${head}`);
+  t('DS-1152 AC5 it names the approve command (the standing batch: no DESK_BATCH)', new RegExp(`by running \`node ~/\\.claude/desk/bin/promotion-owner\\.mjs approve 1152 ${head} main\` in `).test(it?.need ?? ''), true);
+  t('DS-1152 AC5 it says the merge is only on the approval of that commit and target', /is green at bbbbbbbbbbbb, but merging it into main deploys production .*only on your approval of that commit and target/.test(it?.need ?? ''), true);
+  put('app1152', { port: 4152, beat: 1, supervised: true, tickets: {}, ...batch({ pr: 1152, owner }, { promotion_approval: { pr: 1152, head: old, target: 'main' } }) });
+  t('DS-1152 AC4 a void approval is named, and asked again', /^Your approval at cccccccccccc into main is void: its head or target has moved since\. promotion PR #1152/.test(items().find((i) => i.t.key === `promotion-approve:1152@${head}`)?.need ?? ''), true);
+  put('app1152', { port: 4152, beat: 1, supervised: true, tickets: {}, ...batch({ pr: 1152, owner: { ...owner, gate: undefined, next: 'a person merges it' } }) });
+  t('DS-1152 AC6 negative: without the gate it is the stale-owner item, as before', items().map((i) => i.t.key).join(), 'promotion-owner:1152');
+  put('app1152', { port: 4152, beat: 1, supervised: true, tickets: {}, ...batch({ pr: 1152, owner: { ...owner, mode: 'shadow' } }) });
+  t('DS-1152 negative: in shadow no item', items().map((i) => i.t.key).join(), '');
+}
+
 // DS-784: a child of a feature batch merged into the batch base is out only once a promotion PR that
 // merged after it has taken it to the default branch, and its follow item is held until then.
 {

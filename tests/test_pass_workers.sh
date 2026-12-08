@@ -574,7 +574,7 @@ out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1110 AC4 a migration another reader wrote is reported by the next pass" 'echo "$out" | grep -qF "not-now register: 1 entry keyed by question alone moved to keys by ticket, cause and subject"'
 check "DS-1110 an archive item past its deadline is not said to resurface, its sessions being kept off by their own marks" '! echo "$out" | grep -qF "cloud-archive:n9"'
 check "DS-143 AC6 a parked question put off is no longer waiting on the person" '! echo "$out" | grep -q "^NOTIFY: .*N-1"'
-check "DS-1110 AC6 a put-off past its deadline is said once under WAITING ON YOU" 'echo "$out" | awk "/^WAITING ON YOU/,0" | grep -qF "N-9: Which tier for N-9? — It was put off on 2026-01-01 until 2026-01-08, which has passed. It is no longer put off." && grep -q "\"resurfaced_at\"" "$reg"'
+check "DS-1110 AC6 a put-off past its deadline is said once under WAITING ON YOU" 'echo "$out" | awk "/^WAITING ON YOU/,0" | grep -qE "N-9: Which tier for N-9\? — It was put off on 2026-01-01 until 2026-01-08, which has passed\. It is [0-9]+ days old and holds 0 tickets\. It is no longer put off\." && grep -q "\"resurfaced_at\"" "$reg"'
 nlog a1; q set N-1 state=running
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-143 AC6 the same question with unchanged inputs is not asked again" '[ "$(field N-1 state)" = "\"parked\"" ] && ! echo "$out" | grep -q "^NOTIFY: .*N-1" && echo "$out" | grep -q "^  N-1: $NQ (put off on 20"'

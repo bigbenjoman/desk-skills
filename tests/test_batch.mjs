@@ -550,7 +550,8 @@ writeQ('X-9', { epic: 'X-9', base: 'feat/x-9', promotion: lastRecorded, tickets:
   'X-11': { key: 'X-11', state: 'triaged' },
 } });
 mkdirSync(join(namedS('X-9'), 'triage'), { recursive: true });
-writeFileSync(join(namedS('X-9'), 'triage', 'X-11.json'), JSON.stringify({ ticket: 'X-11', type: 'Task', lane: 'A', lane_reason: 'r', summary: 's', branch: 'fix/X-11', files_in_scope: ['f/X-11'], unknowns: [], blockers: [] }));
+// A child of the epic itself (DS-1138: transfer lets the archive move it, as it always has).
+writeFileSync(join(namedS('X-9'), 'triage', 'X-11.json'), JSON.stringify({ ticket: 'X-11', type: 'Task', lane: 'A', lane_reason: 'r', summary: 's', branch: 'fix/X-11', files_in_scope: ['f/X-11'], unknowns: [], blockers: [], epic: { key: 'X-9' } }));
 a = res(archive('X-9', { 9: 'MERGED', 10: 'MERGED' }));
 t('DS-523 AC3 a ticket left after the last promotion: the batch is archived', a.archived, true);
 t('DS-523 AC3 the ticket is in the standing batch', JSON.parse(readFileSync(standingQ, 'utf8')).tickets['X-11']?.state, 'triaged');
@@ -843,6 +844,69 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   // stays a gate, which that batch's pass lifts once the code lands. With no merge call it goes.
   t('DS-687 a triage merge gate on a ticket there that Jira reads Done stays a merge gate', step('T-15'), '0 triaged null S-6');
   t('DS-687 a merge_after on a ticket there that triage found not needed goes', step('T-16'), '0 triaged null undefined');
+}
+
+// DS-1138: transfer --retarget moves a done ticket with an open PR desk opened, PR and all, onto the
+// destination's base pinned to its recorded head; a dirty worktree, an adopted or foreign PR, a head
+// GitHub reads differently, or no --retarget refuses before anything changes. gh is a fake that serves
+// the PR from $GH_PR_FILE and logs each edit.
+{
+  const RT = join(T, 'retarget'), RTBIN = join(RT, 'bin');
+  mkdirSync(RTBIN, { recursive: true });
+  writeFileSync(join(RTBIN, 'gh'), `#!/bin/sh\ncase "$1 $2" in\n  "pr view") cat "$GH_PR_FILE" ;;\n  "pr edit") echo "$*" >> "$GH_PR_LOG"; for a; do b="$a"; done; printf '{"state":"OPEN","headRefOid":"%s","baseRefName":"%s"}' "$GH_PR_HEAD" "$b" > "$GH_PR_FILE" ;;\n  *) exit 1 ;;\nesac\n`, { mode: 0o755 });
+  const wtOf = (k) => { const wt = join(RT, 'wt', k); g(REPO, 'worktree', 'add', '-q', '-b', `feat/${k}`, wt, 'main'); return wt; };
+  const head = g(REPO, 'rev-parse', 'main');
+  const done = (k, n, extra = {}) => ({ key: k, state: 'done', branch: `feat/${k}`, worktree: wtOf(k), result: { pr: n },
+    pr_status: { pr: n, state: 'OPEN', base: 'feat/x-1', branch: `feat/${k}`, head }, ...extra });
+  g(REPO, 'push', '-q', '-f', 'origin', 'main:feat/x-1');
+  // RT-8 is cut from feat/x-1 once that base holds work main lacks.
+  const featWork = (() => { g(REPO, 'switch', '-q', '-c', 'rt-feat-work', 'main'); g(REPO, 'commit', '-q', '--allow-empty', '-m', 'feature base work'); const s = g(REPO, 'rev-parse', 'HEAD'); g(REPO, 'switch', '-q', 'main'); return s; })();
+  const tickets = { 'RT-2': done('RT-2', 51), 'RT-3': done('RT-3', 52), 'RT-4': done('RT-4', 53, { adopted: true }), 'RT-6': done('RT-6', 55), 'RT-7': done('RT-7', 56) };
+  tickets['RT-8'] = { ...done('RT-8', 57), pr_status: { pr: 57, state: 'OPEN', base: 'feat/x-1', branch: 'feat/RT-8', head: featWork } };
+  g(tickets['RT-8'].worktree, 'reset', '-q', '--hard', featWork);
+  tickets['RT-5'] = done('RT-5', 54);
+  tickets['RT-5'].pr_status.branch = 'someone/else';
+  writeQ('RT-1', { base: 'feat/x-1', supervised: true, tickets });
+  mkdirSync(join(namedS('RT-1'), 'triage'), { recursive: true });
+  for (const k of Object.keys(tickets)) writeFileSync(join(namedS('RT-1'), 'triage', `${k}.json`), JSON.stringify({ ticket: k, type: 'Task', lane: 'A', lane_reason: 'r', summary: 's', branch: `feat/${k}`, files_in_scope: [`f/${k}`], unknowns: [], blockers: [] }));
+  writeFileSync(join(tickets['RT-3'].worktree, 'scratch.txt'), 'unsaved');
+  // Runs the move of `k` with GitHub reading its PR on `base` at `ghHead` -> { code, out, edits, same }.
+  const move = (k, { ghHead = head, base: on = 'feat/x-1', retarget = true } = {}) => {
+    const file = join(RT, `${k}.json`), log = join(RT, `${k}.log`);
+    writeFileSync(file, JSON.stringify({ state: 'OPEN', headRefOid: ghHead, baseRefName: on }));
+    writeFileSync(log, '');
+    const both = () => `${readFileSync(standingQ, 'utf8')}\n${readFileSync(namedQ('RT-1'), 'utf8')}`;
+    const was = both();
+    // The worktrees sit where desk keeps them, so a move that dropped a stale one would remove it.
+    const x = cli('queue.mjs', ['--batch', 'RT-1', 'transfer', k, 'standing', ...(retarget ? ['--retarget'] : [])], { PATH: `${RTBIN}:${process.env.PATH}`, GH_PR_FILE: file, GH_PR_LOG: log, GH_PR_HEAD: ghHead, DESK_WORKTREES_DIR: join(RT, 'wt') });
+    return { ...x, edits: readFileSync(log, 'utf8').trim(), same: both() === was, base: JSON.parse(readFileSync(file, 'utf8')).baseRefName };
+  };
+
+  r = move('RT-2');
+  const moved = JSON.parse(readFileSync(standingQ, 'utf8')).tickets['RT-2'] ?? {};
+  t('DS-1138 AC1 a done ticket with a clean worktree moves, its PR retargeted onto that base',
+    `${r.code} ${r.edits} ${r.base} ${moved.state} ${moved.pr_status?.base} ${moved.result?.pr} ${'RT-2' in readQ('RT-1').tickets}`, '0 pr edit 51 --repo acme/widgets --base main main done main 51 false');
+  t('DS-1138 AC1 the output names the move, pinned to its head', r.out.includes(`its PR #51 moved from feat/x-1 onto main, pinned to head ${head.slice(0, 9)}`), true);
+  t('DS-1138 AC1 its worktree is kept', existsSync(tickets['RT-2'].worktree), true);
+
+  r = move('RT-3');
+  t('DS-1138 AC2 a dirty worktree refuses the move, naming it, and nothing changes',
+    `${r.code !== 0} ${r.out.includes(`RT-3 not moved with its PR: its worktree ${tickets['RT-3'].worktree} holds work origin does not have (uncommitted or untracked files: scratch.txt)`)} ${r.edits === ''} ${r.same}`, 'true true true true');
+  r = move('RT-4');
+  t('DS-1138 AC3 an adopted PR is left on its base', `${r.code !== 0} ${r.out.includes('its PR #53 was adopted, not opened by desk, so it is left on its base')} ${r.edits === ''} ${r.same}`, 'true true true true');
+  r = move('RT-5');
+  t('DS-1138 AC3 a PR on another branch is left on its base', `${r.code !== 0} ${r.out.includes("PR #54 is on branch someone/else, not RT-5's branch feat/RT-5, so it is left on its base")} ${r.edits === ''} ${r.same}`, 'true true true true');
+  r = move('RT-6', { ghHead: 'f'.repeat(40) });
+  t('DS-1138 a PR GitHub reads at another head is not moved', `${r.code !== 0} ${r.out.includes(`PR #55's head is fffffffff on GitHub, not ${head.slice(0, 9)} as recorded`)} ${r.edits === ''} ${r.same}`, 'true true true true');
+  r = move('RT-7', { retarget: false });
+  t('DS-1138 without --retarget a ticket with a PR still refuses, naming the flag', `${r.code !== 0} ${r.out.includes('or move it with --retarget')} ${r.same}`, 'true true true');
+  // Its source base, a feature base, now holds a commit the destination lacks, which its head carries:
+  // retargeted, that commit would join the PR's diff, so it is refused before GitHub is changed.
+  g(REPO, 'push', '-q', '-f', 'origin', `${featWork}:refs/heads/feat/x-1`);
+  r = move('RT-8', { ghHead: featWork });
+  t('DS-1138 a head carrying the source base\'s own commits is not retargeted',
+    `${r.code !== 0} ${r.out.includes(`PR #57's head ${featWork.slice(0, 9)} carries 1 commit(s) of feat/x-1 that main lacks`)} ${r.edits === ''} ${r.same}`, 'true true true true');
+  g(REPO, 'push', '-q', '-f', 'origin', 'main:feat/x-1');
 }
 
 // DS-689: a file §4 Append-only paths covers is no collision, at admit or in plan-batch; any other

@@ -257,6 +257,9 @@ check "DS-421 the PR's head commit time is recorded, the head's and not an earli
 # api <endpoint> <output>: what the fake gh prints for `gh api <endpoint>`, its --jq already applied.
 api(){ node -e 'const [f, k, v] = process.argv.slice(1); let m = {}; try { m = JSON.parse(require("fs").readFileSync(f, "utf8")); } catch {} m[k] = v; require("fs").writeFileSync(f, JSON.stringify(m))' "$T/fx/api.json" "$@"; }
 runs(){ api "repos/acme/widgets/commits/$1/check-runs?check_name=$2&filter=latest&per_page=100" "$3"; }
+# stands <head> <base tip> <merge base>: where a head stands, as the compare's body gives it (the pass
+# reads it with -i, read-cache.mjs condGet, so the fake gh prints it after a 200's head).
+stands(){ api "repos/acme/widgets/compare/main...$1" "{\"base_commit\":{\"sha\":\"$2\"},\"merge_base_commit\":{\"sha\":\"$3\"}}"; }
 cat > "$T/stub/gh" <<EOF
 #!$NODE
 const fs = require('fs');
@@ -266,7 +269,7 @@ let api = {};
 try { api = JSON.parse(fs.readFileSync('$T/fx/api.json', 'utf8')); } catch {}
 if (a[0] === 'pr' && a[1] === 'view') { try { process.stdout.write(fs.readFileSync('$T/fx/' + a[2] + '.json', 'utf8')); } catch { process.exit(1); } }
 else if (a[0] === 'pr' && a[1] === 'list') console.log('[]');
-else if (a[0] === 'api' && a[1] in api) console.log(api[a[1]]);
+else if (a[0] === 'api' && a[1] in api) console.log(a.includes('-i') ? 'HTTP/2.0 200 OK\r\n\r\n' + api[a[1]] : api[a[1]]);
 else if (a[0] === 'run' && a[1] === 'view') { try { process.stdout.write(fs.readFileSync('$T/fx/run-' + a[2] + '-' + a[a.indexOf('--json') + 1] + '.json', 'utf8')); } catch { process.exit(1); } }
 else if (a[0] === 'run' && a[1] === 'rerun') process.exit(0);
 else if (a[0] === 'pr' && a[1] === 'update-branch') process.exit(0);
@@ -277,14 +280,14 @@ export DESK_QUEUE="$T/queue-fb.json" DESK_AUTOPILOT_STATE="$T/state-fb"; mkdir -
 fbran(){ printf '%s\n%s\n' "$3" "$3" > "$T/state-fb/merge-driver/reruns-$1-$2"; }
 MB=4444444444444444444444444444444444444444; MB2=6666666666666666666666666666666666666666; MT=5555555555555555555555555555555555555555
 H4=7777777777777777777777777777777777777777
-api "repos/acme/widgets/compare/main...$H1" "$MT"$'\t'"$MB"; api "repos/acme/widgets/compare/main...$H4" "$MT"$'\t'"$MB"
-api "repos/acme/widgets/compare/main...$H2" "$MT"$'\t'"$MB2"; api "repos/acme/widgets/compare/main...$H3" "$MT"$'\t'"$MB2"
+stands "$H1" "$MT" "$MB"; stands "$H4" "$MT" "$MB"
+stands "$H2" "$MT" "$MB2"; stands "$H3" "$MT" "$MB2"
 runs "$MB" Lint '[{"status":"completed","conclusion":"failure"}]'; runs "$MB2" Lint '[]'
 q init fb; q set-batch concurrency=5
 # FB-4, with no levers set: red on Lint, which passed at its merge base MB4 but whose latest run
 # on the base since, at MB5, failed: the base went red after the PR branched. Held as base red, no worker.
 MB4=1111111111111111111111111111111111111111; MB5=2222222222222222222222222222222222222222
-api "repos/acme/widgets/compare/main...$H4" "$MT"$'\t'"$MB4"
+stands "$H4" "$MT" "$MB4"
 api "repos/acme/widgets/compare/$MB4...main?per_page=100" "$MB5"$'\t'"$MB4"
 runs "$MB4" Lint '[{"status":"completed","conclusion":"success"}]'; runs "$MB5" Lint '[{"status":"completed","conclusion":"failure"}]'
 q add FB-4; q set FB-4 state=done lane=A branch=fix/FB-4 result.pr=813; fx 813 "$H4" MERGEABLE tests:SUCCESS Lint:FAILURE:914; fbran 813 "$H4" Lint
@@ -293,13 +296,13 @@ q add FB-4; q set FB-4 state=done lane=A branch=fix/FB-4 result.pr=813; fx 813 "
 # read as the base's, though the compare lists it last (its date is later): the base's tip is the
 # commit no other names as a parent, its latest state is MB8's pass, and the fix try proceeds.
 H8=8181818181818181818181818181818181818181; MB8=8282828282828282828282828282828282828282; BR8=8383838383838383838383838383838383838383; MC8=8484848484848484848484848484848484848484
-api "repos/acme/widgets/compare/main...$H8" "$MC8"$'\t'"$MB8"
+stands "$H8" "$MC8" "$MB8"
 api "repos/acme/widgets/compare/$MB8...main?per_page=100" "$MC8"$'\t'"$MB8,$BR8"$'\n'"$BR8"$'\t'"$MB8"
 runs "$MB8" Lint '[{"status":"completed","conclusion":"success"}]'; runs "$BR8" Lint '[{"status":"completed","conclusion":"failure"}]'; runs "$MC8" Lint '[]'
 q add FB-8; q set FB-8 state=done lane=A branch=fix/FB-8 result.pr=818; fx 818 "$H8" MERGEABLE tests:SUCCESS Lint:FAILURE:918; fbran 818 "$H8" Lint
 # FB-11, with the lever off: red on Lint, green on the base (FB-8's base), held behind a blocker.
 H11=1212121212121212121212121212121212121212
-api "repos/acme/widgets/compare/main...$H11" "$MC8"$'\t'"$MB8"
+stands "$H11" "$MC8" "$MB8"
 q add FB-11; q set FB-11 state=done lane=A branch=fix/FB-11 result.pr=821 held_by=X-9; fx 821 "$H11" MERGEABLE tests:SUCCESS Lint:FAILURE:921; fbran 821 "$H11" Lint
 : > "$T/gh-calls"; out=$(DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
 check "DS-633 AC2 AC3 with the lever off, a try classed dependency wait still spawns, recorded with its class" \
@@ -470,7 +473,7 @@ check "DS-1206 AC1 the try is at the same head, with no branch update, and the h
   '! grep -q "^pr update-branch 813 " "$T/gh-calls" && [ "$(field FB-4 fix.head)" = "\"$H4\"" ] && [ "$(field FB-4 base_red.held)" = false ]'
 check "DS-1206 AC1 and the pass says it released the hold" 'echo "$out" | grep -qF "base red: released PR #813 (FB-4) from its hold on \"Lint\", which has passed on its base since"'
 H9=8888888888888888888888888888888888888888; TIP9=9999999999999999999999999999999999999999
-api "repos/acme/widgets/compare/main...$H9" "$TIP9"$'\t'"$MB"
+stands "$H9" "$TIP9" "$MB"
 q add FB-9; q set FB-9 state=done lane=A branch=fix/FB-9 result.pr=819; fx 819 "$H9" CONFLICTING tests:SUCCESS
 out=$(DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
 check "a conflict try records the base tip and merge base its head stood at" '[ "$(field FB-9 fix_tries | jq -r ".[0].base_sha")" = "$TIP9" ] && [ "$(field FB-9 fix_tries | jq -r ".[0].merge_base")" = "$MB" ]'

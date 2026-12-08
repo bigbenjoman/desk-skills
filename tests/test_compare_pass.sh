@@ -6,8 +6,8 @@
 # line: a head that matches lists nothing; one that writes a field or prints a line differently lists
 # it; one whose pass crashes is not compared; one that moved a shell case into a unit suite still runs
 # the base's case; a base commit's recording is cached and reused only while nothing it depends on
-# changed. Then the real pass suite against itself lists nothing: all of it on a main push or the
-# nightly run, otherwise only test_pass_other_repo.sh. Scratch dirs only.
+# changed. Then the real pass suite against itself lists nothing: all of it on a Linux main push,
+# otherwise (the macOS lane included) only test_pass_other_repo.sh. Scratch dirs only.
 # covers: tests/test_pass*.sh
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
@@ -527,19 +527,22 @@ order old '' "$T/order-old"
 check "DS-960 a base whose suites mint no SID_SUFFIX runs one after the other" '[ $rc = 0 ] && [ "$out" = "start end start end start end start end " ]'
 
 # The real pass suites against themselves: whatever differs between two runs of one tree is noise.
-# The whole replay takes over 1000 CPU seconds (9 to 17 minutes), so it runs only on a main push and the nightly run
+# The whole replay takes over 1000 CPU seconds (9 to 17 minutes), so it runs only on a main push
 # (a push, schedule or workflow_dispatch event in GitHub Actions), or where PASS_CMP_FULL=1 opts in.
-# A pull request and a local run replay one small suite instead. The trees are directories, so the
-# replay never touches the cache.
+# A pull request and a local run replay one small suite instead, and so does a run PASS_CMP_FULL=0
+# opts out: the macOS lane (nightly-macos.yml), whose 40-minute shards the whole replay cannot fit in.
+# The trees are directories, so the replay never touches the cache.
 full=
 if [ "${PASS_CMP_FULL:-}" = 1 ]; then full=1
+elif [ "${PASS_CMP_FULL:-}" = 0 ]; then full=
 elif [ -n "${GITHUB_ACTIONS:-}" ]; then case "${GITHUB_EVENT_NAME:-}" in push|schedule|workflow_dispatch) full=1 ;; esac; fi
 touch "$T/mark"
 if [ -z "$full" ]; then
   out=$(bash "$S/compare_pass.sh" --suite test_pass_other_repo.sh "$SRC" "$SRC" 2>"$T/err"); rc=$?
   check "DS-920 AC1 on a pull request or a local run, test_pass_other_repo.sh against the same tree lists nothing" '[ $rc = 0 ] && echo "$out" | grep -qE "^compare_pass: [1-9][0-9]* pass run\(s\) compared, 0 differ, 0 not compared$"'
-  if [ -n "${GITHUB_ACTIONS:-}" ]; then why="this run is a pull request"; else why="this is a local run"; fi
-  echo "SKIP DS-763 AC4 the whole pass shell suite against the same tree: $why, so only test_pass_other_repo.sh was replayed (main pushes and the nightly run replay them all; PASS_CMP_FULL=1 opts a run in)"
+  if [ "${PASS_CMP_FULL:-}" = 0 ]; then why="PASS_CMP_FULL=0 opts this run out"
+  elif [ -n "${GITHUB_ACTIONS:-}" ]; then why="this run is a pull request"; else why="this is a local run"; fi
+  echo "SKIP DS-763 AC4 the whole pass shell suite against the same tree: $why, so only test_pass_other_repo.sh was replayed (Linux main pushes replay them all; PASS_CMP_FULL=1 opts a run in)"
 else
   out=$(bash "$S/compare_pass.sh" "$SRC" "$SRC" 2>"$T/err"); rc=$?
   check "DS-763 AC4 the whole pass shell suite against the same tree lists nothing" '[ $rc = 0 ] && echo "$out" | grep -qE "^compare_pass: [0-9]{3,} pass run\(s\) compared, 0 differ, 0 not compared$"'

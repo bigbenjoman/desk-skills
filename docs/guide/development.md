@@ -72,8 +72,9 @@ machine) is left out of the entry and replayed on the base next time, and the co
 check; a base replay that was interrupted, or in which a pass crashed, is not cached at all, and the
 comparison says which suite kept it out. A directory base never is cached, and
 `PASS_CMP_CACHE=0` replays both trees. `test_compare_pass.sh` replays every pass suite against itself
-only on a main push and the nightly run; a pull request and a local run replay
-`test_pass_other_repo.sh` alone, unless `PASS_CMP_FULL=1` opts the run in.
+only on a main push; a pull request and a local run replay
+`test_pass_other_repo.sh` alone, unless `PASS_CMP_FULL=1` opts the run in. `PASS_CMP_FULL=0` opts a
+run out: the macOS lane (`nightly-macos.yml`) sets it, so its shards replay only that suite.
 
 ## How the pass is structured
 
