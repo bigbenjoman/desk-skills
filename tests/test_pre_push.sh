@@ -9,7 +9,7 @@
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-pre-push.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; mkdir -p "$HOME"
 : > "$GIT_CONFIG_GLOBAL"; git config --global user.email t@example.com; git config --global user.name t
@@ -89,7 +89,9 @@ check "a dirty tracked tree is refused"               '[ $rc -ne 0 ] && [ -z "$r
 git checkout -q -- notes
 
 # ---- the typecheck item and the box-wide test lock ----
-printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `pre-push-lock-timeout-s` | `0` | test |\n' > "$DESK_MACHINE"
+# The lock-file checks below run with the slot lease kind in shadow, so the lock files are what is waited on.
+SHADOW_ROW='| `lease-kinds` | `slot=shadow` | test |\n'
+printf "## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| \`pre-push-lock-timeout-s\` | \`0\` | test |\n$SHADOW_ROW" > "$DESK_MACHINE"
 hold held
 push origin main
 check "lock busy past the timeout: typecheck skipped, the rest ran" '[ $rc -eq 0 ] && [ "$ran" = "gen lint " ]'
@@ -113,7 +115,7 @@ check "with-lock --timeout: a free lock runs the command, keeps its status" '[ $
 out=$(bash "$SRC/desk/bin/with-lock.sh" tsc --timeout soon true 2>&1); rc=$?
 check "with-lock --timeout: a non-number is refused"  '[ $rc -eq 2 ]'
 # The test lock has slots: the machine profile's test-lock-slots row, overridden by DESK_TEST_LOCK_SLOTS
-printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `test-lock-slots` | `2` | test |\n' > "$DESK_MACHINE"
+printf "## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| \`test-lock-slots\` | \`2\` | test |\n$SHADOW_ROW" > "$DESK_MACHINE"
 hold slot1; h1=$holder
 out=$(bash "$SRC/desk/bin/with-lock.sh" tsc --timeout 0 sh -c 'exit 4' 2>&1); rc=$?
 check "with-lock slots: a second command runs beside the first" '[ $rc -eq 4 ]'
@@ -157,11 +159,23 @@ out=$(DESK_TEST_LOCK_SLOTS=1 bash "$SRC/desk/bin/with-lock.sh" tsc --timeout 0 t
 check "suite weight heavy: a suite holds the test lock as before" '[ $rc -eq 75 ]'
 release heavy1; wait "$h4"
 if [ -f "$T/config.bak" ]; then mv "$T/config.bak" "$DESK_CONFIG"; else rm -f "$DESK_CONFIG"; fi
-rm -f "$DESK_MACHINE"
+printf "## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n$SHADOW_ROW" > "$DESK_MACHINE"
 hold one; h3=$holder
 out=$(bash "$SRC/desk/bin/with-lock.sh" test --timeout 0 true 2>&1); rc=$?
 check "with-lock slots: no profile row keeps one slot" '[ $rc -eq 75 ]'
 release one; wait "$h3"
+# With no lease-kinds row the slot kind is on: a run holds its lease and the first free lock file, so a
+# wrapper of an older release, which waits on the lock files alone, finds the slot held.
+rm -f "$DESK_MACHINE"
+hold leased; h5=$holder
+if command -v flock >/dev/null 2>&1; then
+  check "DS-919 slot on by default: a lease holder also holds slot 1's lock file" '! flock -n "$DESK_LOCK_DIR/desk-test.lock" true'
+else
+  check "DS-919 slot on by default: a lease holder also holds slot 1's lock file" '[ -d "$DESK_LOCK_DIR/desk-test.lock.d" ] && [ "$(cat "$DESK_LOCK_DIR/desk-test.lock.d/pid")" = "$h5" ]'
+fi
+out=$(bash "$SRC/desk/bin/with-lock.sh" test --timeout 0 true 2>&1); rc=$?
+check "DS-919 slot on by default: a second run waits for the lease" '[ $rc -eq 75 ] && [[ "$out" == *"gave up waiting for the heavy pool"* ]]'
+release leased; wait "$h5"
 # A leading -- is optional without --cwd: `with-lock.sh browser -- <cmd>` runs <cmd>, not `--`
 out=$(bash "$SRC/desk/bin/with-lock.sh" browser -- sh -c 'echo ran; exit 3' 2>&1); rc=$?
 check "with-lock <lock> -- <cmd>: runs the command under the lock" '[ $rc -eq 3 ] && [ "$out" = ran ]'
@@ -223,5 +237,12 @@ hold held2
 commit j; head_run
 release held2; wait "$holder"; rm -f "$DESK_MACHINE"; push origin main
 check "a pass with a check skipped on the lock is not recorded" '[ $rc -eq 0 ] && [ "$ran" = "gen tc lint " ]'
+
+# A rollback can make current a release from before desk-env-cli.mjs; a repo's committed hook
+# then reads its checks through desk-env.mjs, the command line there, rather than pushing unchecked.
+mkdir -p "$T/desk-old/bin"
+for f in "$SRC"/desk/bin/*; do [ "${f##*/}" = desk-env-cli.mjs ] || ln -s "$f" "$T/desk-old/bin/${f##*/}"; done
+config "$ROW"; commit rollback; rm -f "$T/ran"; out=$(DESK_HOME="$T/desk-old" git push origin main 2>&1); rc=$?; ran=$(tr '\n' ' ' < "$T/ran" 2>/dev/null)
+check "DS-1305: with only desk-env.mjs in the release, the checks still run" '[ $rc -eq 0 ] && [ "$ran" = "gen tc lint " ]'
 
 echo "pre-push: $PASS checks passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

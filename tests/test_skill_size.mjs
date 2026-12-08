@@ -1,44 +1,30 @@
 // suite: skill size (every desk SKILL.md a core of 20 KB or less, and its reference files resolve)
 // layer: L1
-// covers: skills/desk-*/** agents/** tests/prose_facts.mjs desk/bin/spawn-order.mjs
-// Every skills/desk-*/SKILL.md is at most 20,480 bytes unless it is on UNSPLIT, every
-// `references/<file>.md` a core names exists, and every file under a skill's references/ is named
-// by some file of that skill. Each desk-autopilot worker-contract-stage-*.md is held to the same cap,
-// and every file it names exists. Every agents/*.md description, listed in full in every session,
-// is at most 600 characters and keeps its trigger phrase. Each check is also run on made-up input,
-// to prove it can fail.
+// covers: skills/desk-*/** agents/** desk/bin/spawn-order.mjs
+// Every `references/<file>.md` a core names exists, and every file under a skill's references/ is
+// named by some file of that skill. Every file a desk-autopilot worker-contract-stage-*.md names
+// exists. Every agents/*.md description, listed in full in every session, is at most 600 characters
+// and keeps its trigger phrase. The byte caps on the cores and stage files (tests/skill_size.mjs) are
+// the static stage's to check on the real tree (tests/static_checks.mjs); here they run on made-up
+// skills. Each check is also run on made-up input, to prove it can fail.
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
-import { join, dirname, basename, relative } from 'node:path';
+import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { regenerate } from './prose_facts.mjs';
+import {
+  CAP,
+  STAGES,
+  coreCapProblems,
+  loadSkills,
+  loadStages,
+  sizeProblems,
+  stageSizeProblems,
+} from './skill_size.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const CAP = 20480;
-// The skills over the cap that are not split yet (DS-228's children). Each split takes its skill
-// off; a listed skill is not size-checked, so feature tickets can still grow it until then.
-const UNSPLIT = ['desk-autopilot'];
 // Reference files install.sh writes from another file in the checkout, so they are not in skills/.
 const INSTALLED = { 'desk-setup/references/desk-config.template.md': 'desk-config.md' };
-
-// A skill is { name, core, refs: [file names under references/], files: { path in the skill: text } }.
-const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]));
-const loadSkills = (dir) => readdirSync(dir).filter((n) => n.startsWith('desk-') && existsSync(join(dir, n, 'SKILL.md'))).sort().map((name) => {
-  const d = join(dir, name);
-  const files = Object.fromEntries(walk(d).map((p) => [relative(d, p), readFileSync(p, 'utf8')]));
-  return { name, core: files['SKILL.md'], refs: Object.keys(files).filter((p) => p.startsWith('references/')).map((p) => p.slice('references/'.length)), files };
-});
-
-// AC1, AC3: each core is within the cap unless listed, and a listed core within it must come off.
-const sizeProblems = (skills, unsplit) => [
-  ...skills.flatMap(({ name, core }) => {
-    const bytes = Buffer.byteLength(core);
-    if (unsplit.includes(name)) return bytes <= CAP ? [`${name}/SKILL.md is ${bytes} bytes, within the ${CAP}-byte cap: take ${name} off UNSPLIT`] : [];
-    return bytes > CAP ? [`${name}/SKILL.md is ${bytes} bytes, over the ${CAP}-byte cap`] : [];
-  }),
-  ...unsplit.filter((n) => !skills.some((s) => s.name === n)).map((n) => `UNSPLIT names ${n}, which is not a desk skill: take it off`),
-];
 
 // AC4: the references/<file>.md paths a core names. One written as `desk-x/references/…` or
 // "desk-x's `references/…`" is desk-x's; any other is the core's own skill's.
@@ -53,15 +39,6 @@ const refProblems = (skills, installed) => skills.flatMap(({ name, core }) => ci
 const orphanProblems = (skills) => skills.flatMap(({ name, refs, files }) => refs.filter((f) =>
   !Object.entries(files).some(([p, text]) => p !== `references/${f}` && text.includes(basename(f)))).map((f) => `skills/${name}/references/${f} is named by no file of ${name}`));
 
-// Each worker contract stage file is a core too, read whole by every worker that reaches its
-// stage. A stage is { file, text }, its file name under desk-autopilot/references/.
-const STAGES = 'desk-autopilot/references';
-const loadStages = (dir) => readdirSync(join(dir, STAGES)).filter((f) => /^worker-contract-stage-.*\.md$/.test(f)).sort().map((file) => ({ file, text: readFileSync(join(dir, STAGES, file), 'utf8') }));
-// AC1, AC2: each is within the cap, and one over it fails naming the file and its size.
-const stageSizeProblems = (stages) => stages.flatMap(({ file, text }) => {
-  const bytes = Buffer.byteLength(text);
-  return bytes > CAP ? [`${STAGES}/${file} is ${bytes} bytes, over the ${CAP}-byte cap`] : [];
-});
 // AC4: the files a stage file names exist: a `references/<file>.md` (its own skill's unless written
 // as another's, as for a core), and a sibling `worker-contract-<…>.md` it sends the worker to.
 const stageRefProblems = (stages, skills) => stages.flatMap(({ file, text }) => [
@@ -108,17 +85,12 @@ const triggerProblems = (agents, triggers) => Object.entries(triggers).flatMap((
 const skills = loadSkills(join(root, 'skills'));
 const installed = (path) => path in INSTALLED && existsSync(join(root, INSTALLED[path]));
 t(`the desk skills are read (${skills.length})`, skills.length >= 15, true);
-t('AC1 AC3 every core is within the cap, or on UNSPLIT and over it', sizeProblems(skills, UNSPLIT), []);
-const regenerated = skills.map((s) => ({ ...s, core: regenerate(s.core).text }));
-t('DS-886 every core is within the cap with its generated regions as the code renders them', sizeProblems(regenerated, UNSPLIT), []);
-t('AC2 UNSPLIT is exactly the skills over the cap', UNSPLIT, skills.filter((s) => Buffer.byteLength(s.core) > CAP).map((s) => s.name));
 t(`AC4 the references/ paths the cores name are read (${skills.reduce((n, s) => n + cited(s.name, s.core).length, 0)})`, skills.reduce((n, s) => n + cited(s.name, s.core).length, 0) >= 50, true);
 t('AC4 every references/ path a core names exists', refProblems(skills, installed), []);
 t('AC4 the installed config template comes from a file in the checkout', Object.values(INSTALLED).filter((f) => !existsSync(join(root, f))), []);
 t('AC5 every reference file is named by a file of its skill', orphanProblems(skills), []);
 const stages = loadStages(join(root, 'skills'));
 t(`DS-364 the worker contract stage files are read (${stages.length})`, stages.length >= 4, true);
-t('DS-364 AC1 every worker contract stage file is within the cap', stageSizeProblems(stages), []);
 t('DS-364 AC4 the Stage 4 file names a sibling file the check resolves', /worker-contract-stage-3\.md/.test(stages.find((s) => s.file === 'worker-contract-stage-4.md')?.text || ''), true);
 t('DS-364 AC4 every file a stage file names exists', stageRefProblems(stages, skills), []);
 const agents = loadAgents(join(root, 'agents'));
@@ -134,6 +106,8 @@ t('AC1 the cap counts bytes, not characters', sizeProblems([fake('desk-x', 'é'.
 t('AC2 a listed skill over the cap is not size-checked', sizeProblems([fake('desk-x', 'x'.repeat(CAP * 3))], ['desk-x']), []);
 t('AC3 a listed skill now within the cap fails saying to take it off', sizeProblems([fake('desk-x', 'x'.repeat(CAP))], ['desk-x']), ['desk-x/SKILL.md is 20480 bytes, within the 20480-byte cap: take desk-x off UNSPLIT']);
 t('AC3 a listed name that is no skill fails too', sizeProblems([], ['desk-gone']), ['UNSPLIT names desk-gone, which is not a desk skill: take it off']);
+t('DS-1311 a core over its own cap fails naming the skill, its size and the cap, listed or not', coreCapProblems([fake('desk-x', 'x'.repeat(101))], { 'desk-x': 100 }), ['desk-x/SKILL.md is 101 bytes, over its 100-byte cap']);
+t('DS-1311 a core at its own cap passes, and a capped name that is no skill fails', coreCapProblems([fake('desk-x', 'x'.repeat(100))], { 'desk-x': 100, 'desk-gone': 1 }), ['CORE_CAPS names desk-gone, which is not a desk skill: take it off']);
 const y = fake('desk-y', 'Read `references/a.md`.', { 'references/a.md': 'A' });
 t('AC4 a core naming its own reference file passes', refProblems([y], () => false), []);
 t('AC4 a missing reference file fails naming both', refProblems([fake('desk-x', 'Read `references/gone.md` now.'), y], () => false), ['desk-x/SKILL.md names references/gone.md, which is not in skills/desk-x/references/']);

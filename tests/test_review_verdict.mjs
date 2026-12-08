@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { render, tally, isClean, carriedSection, acceptedSection, postMergeSection, settledSection, settlingEntry, methodLine, CLEAN, VerdictError, gateRejects, validateResults, checkAnchors, anchorLine } from '../skills/desk-review/bin/verdict.mjs'
+import { render, tally, isClean, carriedSection, acceptedSection, postMergeSection, settledSection, settlingEntry, methodLine, savedRound, CLEAN, VerdictError, gateRejects, validateResults, checkAnchors, anchorLine } from '../skills/desk-review/bin/verdict.mjs'
 import { reviewGaps, reviewFix, personGapsCall, personGapsIn, measureOf, personGapLines, ANSWERED_ITEM } from '../desk/bin/fix-tries.mjs'
 import { settledCriteria, answerEntry, ticketDecisions } from '../desk/bin/decisions-change.mjs'
 import { parseVerdict as undraftVerdict, verdictAt, postMergeIn, postMergeSteps } from '../desk/bin/undraft.mjs'
@@ -51,22 +51,57 @@ const timedOut = base({ seats: [seat('correctness'), { ...seat('codex', 'codex',
 t('DS-445 AC2 codex timed out: not clean, same-vendor', [reads(timedOut), marker(timedOut).includes(' partial=1 vendor=same-vendor ')].join(), 'false,true')
 t('DS-445 AC2 codex timed out: the heading says why it died', heading(timedOut).includes('codex (timed out) seat died'), true)
 t('DS-445 a reason is only for a seat that died', refused(base({ seats: [seat('correctness'), { ...seat('codex', 'codex'), reason: 'timed out' }] })), 'seat codex: reason says why a seat died, as "timed out"')
-const runs = base({ seats: [seat('correctness'), seat('codex', 'codex')], codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low' } })
-t('DS-445 AC4 the heading shows the model and effort each codex role ran at', heading(runs).endsWith('refuted cross-vendor · codex finder gpt-6.1-sol at medium, refuter gpt-6.1-sol at low'), true)
+// Every desk-codex call names its subscription, so a run with codex settings records one (DS-1278 AC6).
+const SUB = '#4 Codex Pro'
+const runs = base({ seats: [seat('correctness'), seat('codex', 'codex')], codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low', subscription: SUB } })
+t('DS-445 AC4 the heading shows the model and effort each codex role ran at', heading(runs).includes('refuted cross-vendor · codex finder gpt-6.1-sol at medium, refuter gpt-6.1-sol at low ·'), true)
 t('DS-445 AC4 and so does the PR body line', methodLine(runs).includes('· codex finder gpt-6.1-sol at medium, refuter gpt-6.1-sol at low ·'), true)
 t('DS-445 AC4 the counts are untouched', marker(runs), marker(base({ seats: [seat('correctness'), seat('codex', 'codex')] })))
 t('DS-445 a codex run that is not <model>:<effort> is refused', refused(base({ codex: { finder: 'gpt-6.1-sol' } })), 'codex.finder is <model>:<effort>, as desk-codex settings prints it')
 t('DS-445 an unknown codex role is refused', refused(base({ codex: { probe: 'a:low' } })), 'unknown field codex.probe')
-const risky = base({ codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low', risky: 'src/billing/charge.ts' } })
-t('DS-1218 AC4 the heading shows the finder\'s effort and the risky path that chose it', heading(risky).endsWith('codex finder gpt-6.1-sol at medium for risky path src/billing/charge.ts, refuter gpt-6.1-sol at low'), true)
-t('DS-1218 AC4 risky=no is recorded and leaves the heading as it was', [refused(base({ codex: { finder: 'gpt-6.1-sol:low', risky: 'no' } })), heading(base({ codex: { finder: 'gpt-6.1-sol:low', risky: 'no' } })).endsWith('codex finder gpt-6.1-sol at low')].join(), 'accepted,true')
+const risky = base({ codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low', risky: 'src/billing/charge.ts', subscription: SUB } })
+t('DS-1218 AC4 the heading shows the finder\'s effort and the risky path that chose it', heading(risky).includes('codex finder gpt-6.1-sol at medium for risky path src/billing/charge.ts, refuter gpt-6.1-sol at low ·'), true)
+t('DS-1218 AC4 risky=no is recorded and leaves the heading as it was', [refused(base({ codex: { finder: 'gpt-6.1-sol:low', risky: 'no', subscription: SUB } })), heading(base({ codex: { finder: 'gpt-6.1-sol:low', risky: 'no', subscription: SUB } })).endsWith(`codex finder gpt-6.1-sol at low · reviewed by subscription ${SUB}`)].join(), 'accepted,true')
 for (const bad of ['', '/abs/x.ts', 7, true]) t(`DS-1218 a codex.risky that is not a repo path or "no" is refused: ${JSON.stringify(bad)}`, refused(base({ codex: { risky: bad } })), 'codex.risky is the risky path that chose the finder\'s effort, or "no", as desk-codex settings prints it')
-const onLogins = base({ codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low', login: 'default, login-2' } })
-t('DS-470 AC1 the heading names the Codex logins the calls ran on', heading(onLogins).endsWith('refuter gpt-6.1-sol at low · on Codex logins default, login-2'), true)
+const onLogins = base({ codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low', login: 'default, login-2', subscription: SUB } })
+t('DS-470 AC1 the heading names the Codex logins the calls ran on', heading(onLogins).includes('refuter gpt-6.1-sol at low · on Codex logins default, login-2 ·'), true)
 t('DS-470 AC1 one login reads singular', heading(base({ codex: { login: 'login-2' } })).endsWith('refuted cross-vendor · on Codex login login-2'), true)
 t('DS-470 AC1 the counts are untouched', marker(onLogins), marker(base()))
 t('DS-470 a found login named after its folder is accepted', heading(base({ codex: { login: 'default, work@example.com' } })).endsWith('· on Codex logins default, work@example.com'), true)
 for (const login of ['', 'a\nb', 'a, ', ' a', 7]) t(`DS-470 a login that is not a name is refused: ${JSON.stringify(login)}`, refused(base({ codex: { login } })), 'codex.login names the Codex logins the calls ran on, as desk-codex prints them, comma-separated')
+const bySub = base({ codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low', login: 'login-2', subscription: '#4 Codex Pro' } })
+t('DS-1278 AC6 the verdict names the subscription that reviewed it by number and plan', heading(bySub).endsWith('· on Codex login login-2 · reviewed by subscription #4 Codex Pro'), true)
+t('DS-1278 AC6 and so does the PR body line', methodLine(bySub).includes('· reviewed by subscription #4 Codex Pro'), true)
+t('DS-1278 AC6 a plan not recorded is accepted as desk-codex prints it', refused(base({ codex: { subscription: '#4 Codex (plan unknown)' } })), 'accepted')
+t('DS-1278 AC6 a one-letter plan, as desk-env logins fee may record, is accepted', refused(base({ codex: { subscription: '#1 Codex X' } })), 'accepted')
+t('DS-1278 AC6 the counts are untouched', marker(bySub), marker(base()))
+const NEEDS_SUB = 'codex.subscription is required where a codex seat ran through desk-codex: add the subscription its calls printed ("desk-codex: on subscription #4 Codex Pro")'
+t('DS-1278 AC6 a codex seat that ran through desk-codex with no subscription is refused', refused(base({ codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low', login: 'login-2' } })), NEEDS_SUB)
+t('DS-1278 AC6 so is one with only the refuter recorded', refused(base({ codex: { refuter: 'gpt-6.1-sol:low' } })), NEEDS_SUB)
+t('DS-1278 AC6 a codex seat that died needs no subscription', refused(base({ seats: [seat('correctness'), { ...seat('codex', 'codex', 'died'), reason: 'timed out' }], codex: { finder: 'gpt-6.1-sol:medium' } })), 'accepted')
+t('DS-1278 AC6 with the codex lever off (no codex settings recorded) none is required', refused(base()), 'accepted')
+// DS-1279 AC1: a Claude or Go reviewer's cold-read seat is same-vendor, read the diff, and names its subscription.
+for (const [vendor, sub] of [['claude', '#2 Claude Ultra'], ['opencode-go', '#7 OpenCode Go Plus']]) {
+  const byOther = base({ seats: [seat('correctness'), seat('codex', vendor)], codex: { finder: 'opus:medium', refuter: 'opus:low', subscription: sub } })
+  t(`DS-1279 AC1 a ${vendor} reviewer's verdict is same-vendor and says it read the diff, naming its subscription`,
+    [marker(byOther).includes(' vendor=same-vendor '), heading(byOther).includes('codex did not read'), heading(byOther).endsWith(`same-vendor · codex finder opus at medium, refuter opus at low · reviewed by subscription ${sub}`)].join(), 'true,false,true')
+  t(`DS-1279 AC1 a ${vendor} reviewer's seat still needs its subscription`, refused(base({ seats: [seat('correctness'), seat('codex', vendor)], codex: { finder: 'opus:medium' } })), NEEDS_SUB)
+}
+const ACCEPT = { gap: 'AC3', by: 'bigbenjoman', at: '2026-12-01', url: 'https://github.com/o/r/pull/1#issuecomment-1' }
+const SAVED = { codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low' } }
+t('DS-1278 AC6 a fresh round carrying an accepted gap still needs its subscription', refused(base({ ...SAVED, accepted: [ACCEPT] })), NEEDS_SUB)
+t('DS-1278 AC6 a round saved with no subscription renders for its accepted re-verdict, before and after the gap moves', [refused(savedRound(base(SAVED))), refused(savedRound(base({ ...SAVED, accepted: [ACCEPT] })))].join(), 'accepted,accepted')
+t('DS-1278 AC6 the re-verdict mark is not a field of the results', refused(base({ ...SAVED, reverdict: true })), 'unknown field results.reverdict')
+{
+  const dir = scratch('verdict-reverdict-')
+  const file = join(dir, 'saved.json')
+  writeFileSync(file, JSON.stringify(base(SAVED)))
+  const run = (...a) => spawnSync(process.execPath, [SCRIPT, ...a, file], { encoding: 'utf8' })
+  const strict = run(), again = run('--reverdict'), method = run('--reverdict', '--method')
+  t('DS-1278 AC6 the CLI refuses the saved round without --reverdict and renders it with it', [strict.status, again.status, again.stdout.includes('<!-- desk-review:verdict v=1 '), method.status].join(), '2,0,true,0')
+  rmSync(dir, { recursive: true, force: true })
+}
+for (const subscription of ['', 'Codex Pro', '#4 Codex', '#4 Codex Pro\n', '#x Codex Pro', 4]) t(`DS-1278 a subscription not as desk-codex prints it is refused: ${JSON.stringify(subscription)}`, refused(base({ codex: { subscription } })), 'codex.subscription is the subscription that reviewed it by number, kind and plan, as desk-codex prints it ("#4 Codex Pro")')
 
 // ---- refutation outcomes and the vendor
 t('rejected finding: clean', reads(base({ findings: [f({ result: 'REJECTED' })] })), true)
@@ -313,7 +348,7 @@ want('refuses a finding from an unknown seat', base({ findings: [f({ seat: 'nadi
 want('refuses a finding from a dead seat', base({ seats: [seat('correctness'), seat('nadia', 'claude', 'died')], findings: [f({ seat: 'nadia' })] }), 'died, so it raised nothing')
 want('refuses a finding with no result', base({ findings: [f({ result: undefined })] }), 'result must be one of')
 want('refuses a refuted finding with no refuter', base({ findings: [f({ refuted_by: undefined })] }), 'refuted_by must be')
-want('#763 refuses an agent as the refuter, naming the vendor it wants', base({ findings: [f({ refuted_by: 'ada-devils-advocate' })] }), 'refuted_by must be the refuter\'s vendor, claude or codex, not its agent ("ada-devils-advocate")')
+want('#763 refuses an agent as the refuter, naming the vendor it wants', base({ findings: [f({ refuted_by: 'ada-devils-advocate' })] }), 'refuted_by must be the refuter\'s vendor, one of claude, codex, opencode-go, not its agent ("ada-devils-advocate")')
 {
   const doc = readFileSync(join(ROOT, 'skills', 'desk-review', 'SKILL.md'), 'utf8')
   const example = JSON.parse(doc.match(/desk-review-results-<run>\.json`[\s\S]*?```json\n([\s\S]*?)```/)[1].replace('<full reviewed SHA>', SHA))
@@ -321,7 +356,7 @@ want('#763 refuses an agent as the refuter, naming the vendor it wants', base({ 
   t('DS-845 AC2 the example refutes each seat\'s finding by the other vendor',
     example.findings.map((x) => `${x.seat}:${x.refuted_by}`).join(), 'correctness:codex,codex:claude')
   t('DS-845 AC1 the field description names the vendor, not an agent',
-    /`refuted_by`: `claude` or `codex`, not an agent;\s+absent when `UNREFUTED`/.test(doc), true)
+    /`refuted_by`: `claude`, `codex` or `opencode-go`, not an agent;\s+absent when `UNREFUTED`/.test(doc), true)
 }
 want('refuses an UNREFUTED finding naming a refuter', base({ findings: [f({ result: 'UNREFUTED' })] }), 'has no refuted_by')
 want('refuses P3', base({ findings: [f({ severity: 'P3' })] }), 'severity must be')
@@ -358,7 +393,7 @@ t('CLI with no file refuses', none.status, 2)
 {
   const agentRefuter = base({ findings: [f({ refuted_by: 'ada-devils-advocate' })] })
   writeFileSync(join(T, 'agent.json'), JSON.stringify(agentRefuter))
-  const AGENT = 'finding F1: refuted_by must be the refuter\'s vendor, claude or codex, not its agent ("ada-devils-advocate")'
+  const AGENT = 'finding F1: refuted_by must be the refuter\'s vendor, one of claude, codex, opencode-go, not its agent ("ada-devils-advocate")'
   const r = spawnSync('node', [SCRIPT, join(T, 'agent.json')], { encoding: 'utf8' })
   t('DS-882 AC1 an agent as refuter is refused with the same message and exit code', JSON.stringify([r.status, r.stdout, r.stderr]), JSON.stringify([2, '', `verdict.mjs: ${AGENT}\n`]))
   t('DS-882 AC2 the results validator returns the message the verdict printed', validateResults(agentRefuter), r.stderr.replace(/^verdict\.mjs: /, '').trimEnd())

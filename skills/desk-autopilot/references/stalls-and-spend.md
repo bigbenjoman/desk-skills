@@ -49,6 +49,37 @@ question for the person) is never relaxed. Two passes after the release with sti
 or at once where every hold is hard, the person gets one push naming the rule and the tickets held,
 and a line in the check-in digest; the same rule is not pushed again in that stall.
 
+**A worker hung past twice its progress deadline is restarted once per head** (`desk/bin/pass/deadlines.mjs`,
+config §3b "Restart a hung worker"). One that has written nothing but waiting, with no progress and
+no test run inside its deadline, for twice its deadline is, at `on`, stopped, parked as wedged and
+requeued from the stage it hung at (Stage 0 if it hung before Stage 3), with a line in the check-in
+digest; at `shadow` (the default) the pass only says it would, once per hang. A worker it cannot stop
+is neither parked nor requeued. Hung again at the same head, it is not restarted: its NOT PROGRESSING line goes
+to the person, naming the restart. Each step is in `stall-restart.jsonl`: read a week of shadow lines
+against their session logs before setting `on`.
+
+**Waits code can settle are settled by code** (`pass.mjs`, config §3b "Reconcile typed
+waits", unset `off`, and one row per rule). Straight after the clears-when checks, each pass records
+done a waiting ticket that is Done in Jira with its own PR merged, drops a step of the person's marked
+Done and clears its not-now, releases a hold whose blockers are all on the base, types an unreadable
+clears-when naming one other ticket as `ticket <KEY> done` (one naming several is said once and left),
+and retries a failed ticket on a timer or changed evidence, at most twice per ticket, failure class
+and head, putting the third failure to the person. Each settle is in `reconcile.jsonl` and the digest's
+Taken for you; at `shadow` the pass changes nothing and says each would-do once.
+
+**The decider gets judgement items only** (`decider.mjs judgementSort`, config §3b "Decider: judgement
+items only", unset `shadow`). Before a session starts, each item is sorted by its cause. One a code step
+settles once that step's preconditions hold (an unreadable clears-when naming one other ticket, under
+"Reconcile: prose waits on one ticket" at `on`, read through the step's own predicates in
+`reconcile-modes.mjs`) is left to that step at `on`. Only the park itself is, never a line the pass
+prints about its ticket, such as that step's settle refused. Two never reach the decider: a held
+ticket, which the pass's parked list leaves out (`desk/bin/pass/report.mjs` `ownParks`), and a failure on the
+retry rule's timer, which the pass lists as waiting on nobody. One in the judgement list
+(an acceptance-criteria change, a scope conflict, a product question, a failure still unexplained after its
+timed retries) goes to the session, and so does one in neither, logged as `unclassified` in
+`decider.jsonl`. At `shadow` each item still goes, and each it would have left is logged as
+`would-skip`. The session's settings are no wider for it.
+
 **Every ask is recorded step by step where the ledger lever is on** (`ask-ledger.mjs`). An ask is a
 park handed to the person or the decider, keyed `<KEY>:<park.since>`. The ticket ledger records it
 raised, presented (by push, the check-in digest or the decider), answered (by the person, with the
@@ -122,6 +153,35 @@ projection. Never ticket text or a path. `node ~/.claude/desk/bin/model-router-e
 prints each attempt beside the model its worker's init event confirmed, `unknown` where there is none,
 and starts from before the evidence existed as historical, their routes `unknown`.
 `DESK_LAUNCH_EVIDENCE=off` turns recording off; a write it cannot make is skipped and never stops a start.
+`node ~/.claude/desk/bin/model-router-observe.mjs`, run on its own and never by a pass, reads those
+lines and records the model router's assessment and both recommendations beside each fresh local build,
+once `model-router.json` has an `observe` block naming its activation and retention. Every other
+start gets a skip, and so does every start while it is off, before its activation or past its window.
+`--audit [<KEY>]` joins each start with what was recorded, the effective route `unobserved` where no
+init confirmed one.
+`node ~/.claude/desk/bin/model-router-report.mjs [--plan <plan.json> --results <results.jsonl>] [--json]`
+prints that join as evidence: Jev and control agreement, each recommendation against the drawn and,
+separately, the effective route (one the start did not run is unobserved), counts by workload tier and
+assessment status, and each ticket's historical merge apart from sandbox acceptance (a ticket still in
+flight is unknown). With a frozen plan
+and its paired results (the format is at the top of `desk/bin/model-router-report.mjs`) it adds case
+counts by tier, cost per acceptance with its coverage, paired differences with a seeded bootstrap
+interval, and a verdict: `inconclusive`, `no_go`, or `eligible_for_confirmation`, never a go.
+`desk/bin/model-router-trial.mjs` makes that plan and its results in one pilot folder, on this computer
+and with no provider call: `prepare --spec <spec.json> --tasks <tasks.json> --out <dir>` freezes the
+approved disagreements, thresholds, digests and exposure limits before any outcome; `run --out <dir>
+--synthetic <endpoint.json>` is a fixture trial, each arm's attempts in throwaway workspaces with blind
+sheets; and `report --out <dir>` writes both reports there, never to the live bench results ledger.
+`desk/bin/model-router-paid.mjs run --out <dir>` runs the same plan on the provider, started by hand
+and only behind the person's `approval.json` beside the plan. That file binds the plan digest, the
+desk revision, the routes, the fixed provider endpoints and prices, and each charged account's
+declared hard cap, overage and isolation from live workers. Anything it does not cover is refused
+with a typed refusal before any request. So is an attempt with no room left under the trial or
+account limit, or one whose staged input no longer matches the grant. Every reservation, request,
+usage figure, refusal and attempt goes to the trial's own `paid/ledger.jsonl`, and an unknown charge
+keeps its reservation. The worker and scorer run only inside containment adapters that pass
+denied-operation probes. None of desk's own adapters passes them yet, so on this computer a paid run
+is refused as `containment_unverified`.
 
 **The effort each worker session runs at is config §3b "Worker effort"** (`desk-env effort <start>`
 prints it), read only with the `effort` lever on (config §3b "Phase 0 levers"). Off, no `--effort` is

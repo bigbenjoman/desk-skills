@@ -10,6 +10,6 @@ normal `./install.sh` run warns when it is missing.
 | `desk-gh` | A read-only `gh api` call: `desk-gh read <path>` |
 | `desk-codex` | The codex calls a review makes: `desk-codex probe`, `finder` or `refuter` |
 | `desk-q` | The live view of every autopilot queue: see [desk-q](desk-q.md) |
-| `levers` | Decides or undoes a lever by hand: `levers decide <repo> <lever> off\|trial\|<value>`, `levers undo <repo> <lever>` |
+| `levers` | Decides or undoes a lever by hand: `levers decide <repo> <lever> off\|trial\|<value>` (`trial --share 50%` starts a quality-risk lever's trial at that step of its ramp), `levers undo <repo> <lever>` |
 | `levers-view` | Rebuilds the Levers data: `levers-view build` |
 | `skills-upstream` | Checks and upgrades the pinned third-party skills in `vendor/sources.json` |

@@ -284,6 +284,17 @@ t('#1625 AC4 a moved placed row is marked ~ with from, to and the gain', `${/^\s
 t('#1625 AC4 a row placed again shows * and no move note', `${/^\s+\*3\s+VPL-3\s/.test(pmRow('VPL-3'))} ${pmRow('VPL-3').includes('moved 1→')}`, 'true false');
 t('#1625 AC4 the foot explains ~', pmOut.some((l) => l.startsWith('~ placed by you, then moved by the pass')), true);
 
+// DS-208 AC7: an unfinished expedited row says so; a finished one, and an ordinary one, do not.
+const EX = world({ voicepa: { port: 3100, conc: '3 / 5', beat: 4, queue: { batch: 'vp', concurrency: 3, tickets: {
+  'VPL-1': { state: 'triaged', open_questions: 0, expedited: true },
+  'VPL-2': { state: 'triaged', open_questions: 0 },
+  'VPL-3': { state: 'done', expedited: true, result: { pr: 12 }, merged_at: '2026-11-27T09:00:00Z' } } } } });
+const exOut = lines(EX.run('--plain', 'voicepa').out);
+const exRow = (k) => exOut.find((l) => new RegExp(`\\s${k}\\s`).test(l)) ?? '';
+t('DS-208 AC7 an expedited row is marked expedited', exRow('VPL-1').includes('expedited ·'), true);
+t('DS-208 AC7 an ordinary row and a finished expedited one are not', `${exRow('VPL-2').includes('expedited')} ${exRow('VPL-3').includes('expedited')}`, 'false false');
+t('DS-208 AC7 the foot explains expedited', exOut.some((l) => l.startsWith('expedited: carries the expedite label')), true);
+
 // AC5 from the shell, where the new block meets another repo's: pranicuk's cap of 2 is 3502–3504,
 // and a cap of 3 would reach desk-skills' 3500–3503. Live batches: desk-skills 2 and voicepa 3.
 const pq = qPath(W, 'pranicuk');
@@ -802,7 +813,7 @@ const shows = (s) => {
   return f.some((l) => /^ +# {2}TICKET/.test(l) || /^ {2}REPO {2,}LAST PASS/.test(l)) ? 'queue' : f.some((l) => l.startsWith('Scale: ')) ? 'timeline'
     : f.some((l) => /^ {4}( {12})?TICKET +STATE +STARTS +SHIPS +TITLE$/.test(l)) ? 'days' : f.some((l) => /^ {2}(REPO {8})?EPIC +TITLE +CHILDREN +SHIPS$/.test(l) || l === 'No queued ticket here belongs to an epic.') ? 'epics'
       : f.some((l) => l.startsWith('No cost sources for ') || /^ {2}SUPPLIER +FOR +CHARGED$/.test(l)) ? 'costs'
-        : f.some((l) => /^ {2}SUBSCRIPTION +PLAN +USE +5H +Limit +WORKERS$/.test(l)) ? 'usage'
+        : f.some((l) => /^ {2}# +SUBSCRIPTION +PLAN +MODEL +CODING +REVIEWS +5 HOUR /.test(l)) ? 'usage'
           : f.some((l) => /^ {2}SETTING +WHAT IT DOES +SHIPPED +HERE$/.test(l) || l.startsWith('Nothing new since')) ? 'whatsnew' : 'none';
 };
 // Wide enough that every keys line is one line.
@@ -958,8 +969,8 @@ const want10 = {
   'repo timeline': { yes: ['←→ or 1–7 view', 'z scale', 'esc back'], no: ['shift+↑↓', 't top', '+ −', 'a all repos'] },
   'repo days': { yes: ['←→ or 1–7 view', 'esc back'], no: ['shift+↑↓', 'z scale', '+ −', 'a all repos'] },
   'repo epics': { yes: ['←→ or 1–7 view', 'esc back'], no: ['shift+↑↓', 'z scale', '+ −', 'a all repos'] },
-  'every usage': { yes: ['←→ or 1–7 view', '↑↓ select', 'd make default', 'x remove'], no: ['esc back', 'enter open', 'shift+↑↓', 'z scale', 'a all repos', 'c parked dates', 'space change rule'] },
-  'repo usage': { yes: ['←→ or 1–7 view', 'd make default', 'esc back'], no: ['enter open', 'shift+↑↓', 'z scale', 'a all repos', 'c parked dates'] },
+  'every usage': { yes: ['←→ or 1–7 view', '↑↓ select', 'c use for coding', 'r use for reviews', 'x remove'], no: ['esc back', 'enter open', 'shift+↑↓', 'z scale', 'a all repos', 'c parked dates', 'space change rule', 'd make default'] },
+  'repo usage': { yes: ['←→ or 1–7 view', 'c use for coding', 'r use for reviews', 'esc back'], no: ['enter open', 'shift+↑↓', 'z scale', 'a all repos', 'c parked dates', 'd make default'] },
   ticket: { yes: ['shift+↑↓ move', 'l log', 'esc back'], no: ['←→ or 1–7 view', 'z scale', 'a all repos'] },
 };
 t('DS-164 AC10 each view lists only the keys it accepts', Object.entries(want10).flatMap(([v, { yes, no }]) => [
@@ -1587,19 +1598,21 @@ t('DS-218 AC1 (DS-279) a PR\'s own page says whether it needs you: a draft, one 
   ['hold B-DRAFT', 'hold B-READY', 'holdsup B-CONF', 'holdsup B-HOLD'].map((s) => rail217(...s.split(' '))).join(' / '),
   'Needs you: PR #175, draft · undraft it once it is reviewed. / Needs you: PR #176, tests running, 0m · 0 of 1 done · merge it once green. / '
   + 'Moves without you: PR #178, merge conflict with main · the next pass sends it to a worker, try 1 of 2. / Needs you: PR #180, only a person merges it: build and push the Lambda images first · take that step, then merge it.');
-t('DS-503 AC4 a hold an agent can check with no routine asks for a routine, not the person\'s step', rail217('holdsup', 'B-DRY'),
-  'Needs you: PR #181, merge hold with no routine for its check: skim the Confluence Sync dry-run comment first · give the hold a routine (/desk-update).');
-t('DS-411 a merge hold note is read for its step, its routine and the step a failed routine stopped at',
+// DS-503 asked for a check for such a hold; DS-1157 asks it only once desk ships a hold check to name
+// (gate.mjs holdConfigGap, tested in test_gate.mjs), and desk ships none yet.
+t('DS-1157 (DS-503 AC4) while desk ships no hold check, a hold an agent can check is the person\'s step', rail217('holdsup', 'B-DRY'),
+  'Needs you: PR #181, only a person merges it: skim the Confluence Sync dry-run comment first · take that step, then merge it.');
+t('DS-1157 a merge hold note is read for its step, its check and why a failed check failed',
   JSON.stringify(['merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql',
-    'merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql; routine `./apply.sh --all` not run: §3 merge-hold-routine is no',
-    'merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql; routine `./apply.sh` failed at 1234abcde (exit 2): staging: P3009', 'review feedback: x',
+    'merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql; check `plan-read` not run: §3 merge-hold-routine is no',
+    'merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql; check `plan-read` failed at 1234abcde: handler plan-read exited 2: staging: P3009', 'review feedback: x',
     'merge hold: apply it first — db/**, 1 file(s), e.g. db/a.sql (and 2 more merge hold(s))'].map((n) => Q.parseHoldNote(n))),
   JSON.stringify([
-    { text: 'apply it first — db/**, 1 file(s), e.g. db/a.sql', why: 'apply it first', where: 'db/**, 1 file(s), e.g. db/a.sql', routine: null, off: null, failed: null, more: 0 },
-    { text: 'apply it first — db/**, 1 file(s), e.g. db/a.sql; routine `./apply.sh --all` not run: §3 merge-hold-routine is no', why: 'apply it first', where: 'db/**, 1 file(s), e.g. db/a.sql', routine: './apply.sh --all', off: '§3 merge-hold-routine is no', failed: null, more: 0 },
-    { text: 'apply it first — db/**, 1 file(s), e.g. db/a.sql; routine `./apply.sh` failed at 1234abcde (exit 2): staging: P3009', why: 'apply it first', where: 'db/**, 1 file(s), e.g. db/a.sql', routine: './apply.sh', off: null, failed: { sha: '1234abcde', exit: 2, step: 'staging: P3009' }, more: 0 },
+    { text: 'apply it first — db/**, 1 file(s), e.g. db/a.sql', why: 'apply it first', where: 'db/**, 1 file(s), e.g. db/a.sql', handler: null, off: null, failed: null, more: 0 },
+    { text: 'apply it first — db/**, 1 file(s), e.g. db/a.sql; check `plan-read` not run: §3 merge-hold-routine is no', why: 'apply it first', where: 'db/**, 1 file(s), e.g. db/a.sql', handler: 'plan-read', off: '§3 merge-hold-routine is no', failed: null, more: 0 },
+    { text: 'apply it first — db/**, 1 file(s), e.g. db/a.sql; check `plan-read` failed at 1234abcde: handler plan-read exited 2: staging: P3009', why: 'apply it first', where: 'db/**, 1 file(s), e.g. db/a.sql', handler: 'plan-read', off: null, failed: { sha: '1234abcde', step: 'handler plan-read exited 2: staging: P3009' }, more: 0 },
     null,
-    { text: 'apply it first — db/**, 1 file(s), e.g. db/a.sql (and 2 more merge hold(s))', why: 'apply it first', where: 'db/**, 1 file(s), e.g. db/a.sql', routine: null, off: null, failed: null, more: 2 }]));
+    { text: 'apply it first — db/**, 1 file(s), e.g. db/a.sql (and 2 more merge hold(s))', why: 'apply it first', where: 'db/**, 1 file(s), e.g. db/a.sql', handler: null, off: null, failed: null, more: 2 }]));
 t('DS-218 AC1 a PR that merges by itself moves without you', rail217('holdsup', 'B-GREEN').startsWith('Moves without you: PR #177, tests running'), true);
 const halted218 = Q.loadRepos(NOW).find((r) => r.name === 'halted');
 t('DS-218 AC1 with passes stopped a ready ticket will not move until they resume, and says how',
@@ -2024,11 +2037,23 @@ dated('s685', 5685, { hours: twelveHours, tickets: { 'DS-685': { ...heldBy('OPS-
   t('DS-685 AC5 held behind the person\'s step outside the batch: needs you, and the row names the step; behind a code ticket outside it: waiting',
     ['DS-685', 'DS-686'].map((k) => { const x = r685.rows.find((y) => y.t.key === k); return `${x?.k} ${Q.holdOf(r685.q, x?.t, r685.ctx).text}`; }).join(' / '),
     'needs waits to start on your step OPS-7: take it and move it to Done in Jira / waiting behind CODE-1, outside this batch, until it is Done and on main');
-  // Counted once, through its step item, but drawn under Needs you, never Put off.
+  // Counted once, through its step item, and drawn under Waiting behind it, never Put off (DS-1376:
+  // drawn under Needs you, it made that section a row longer than the header's count).
   const s685 = lines(Q.repoScreen(r685, { now: FIXED }));
   const groupOf685 = (key) => { let g = null; for (const l of s685) { const h = l.match(/^ {2}(Needs you|Put off|Waiting|Ready|Running|Merging) · \d+$/); if (h) g = h[1]; else if (new RegExp(`^ +\\S+ {2}${key} `).test(l)) return g; } return null; };
-  t('DS-685 AC5 on the repo screen the ticket held on the person\'s step is under Needs you, not Put off',
-    `${groupOf685('DS-685')} ${s685.some((l) => /^ {2}Put off · /.test(l))}`, 'Needs you false');
+  t('DS-685 AC5 DS-1376 AC3 on the repo screen the ticket held on the person\'s step is under Waiting, not Put off',
+    `${groupOf685('DS-685')} ${s685.some((l) => /^ {2}Put off · /.test(l))}`, 'Waiting false');
+  // The header's needs-you count and Waiting count each equal the rows under that heading, as desk-q audit
+  // reads them: the Queue's rows alone, from its first heading to the blank line before the key.
+  const { sectionsOf, headerCounts } = await import('../desk/bin/desk-q-audit.mjs');
+  const q685 = s685.slice(s685.findIndex((l) => /^ {2}(Running|Ready|Merging|Waiting|Held by the orchestrator|Needs you|For a session|Put off) · \d+$/.test(l)));
+  const end685 = q685.findIndex((l) => !l.trim());
+  const sec685 = sectionsOf(end685 < 0 ? q685 : q685.slice(0, end685)), head685 = headerCounts(s685.find((l) => l.includes('need you') || l.includes('needs you') || l.includes('nothing needs you')) ?? '');
+  t('DS-1376 AC3 the header counts what Needs you and Waiting list',
+    ['Needs you', 'Waiting'].map((n) => `${n} ${head685[n]} ${sec685[n]?.rows ?? 0}`).join(' / '), 'Needs you 1 1 / Waiting 2 2');
+  // Waiting holds the step-held row too, which waits on a person's step, not a ticket, so no note says
+  // every waiting row waits on one ticket.
+  t('DS-1376 waitCause names no one ticket while Waiting holds a step-held row', Q.waitCause(r685), null);
 }
 const starts541 = (key) => (lines(Q.repoScreen(r541(), { now: FIXED })).find((x) => new RegExp(`^ +\\d+ {2}${key} `).test(x)) ?? '').slice(83, 96).trim();
 const T541 = Q.forecastOf(r541(), { now: FIXED }).T;
@@ -2343,9 +2368,9 @@ const row279 = (key) => q279.find((l) => new RegExp(`^ +(-|\\*?\\d+) {2}${key} `
 const rail279 = (key, r = r279) => railText(Q.ticketScreen(r, key, { now: NOW }));
 t('DS-279 AC1 the groups are exactly Running, Ready, Merging, Waiting, Needs you, in that order, each ticket in one',
   q279.map((l) => GROUP_LINE.exec(l)?.slice(1).join(' · ') ?? /^ +(?:-|\*?\d+) {2}(V-\d+)\s/.exec(l)?.[1]).filter(Boolean).join(' | '),
-  'Running · 1 | V-705 | Ready · 3 | V-366 | V-704 | V-697 | Merging · 2 | V-693 | V-701 | Waiting · 1 | V-508 | Needs you · 6 | V-500 | V-501 | V-696 | V-698 | V-700 | V-702');
+  'Running · 1 | V-705 | Ready · 2 | V-704 | V-697 | Merging · 2 | V-693 | V-701 | Waiting · 2 | V-366 | V-508 | Needs you · 6 | V-500 | V-501 | V-696 | V-698 | V-700 | V-702');
 t('DS-279 AC2 a fix worker on its red PR holds a worker: Running', `${/V-705 +● running +#705 · 11 checks failed/.test(row279('V-705'))} ${rail279('V-705').includes('#705 · 11 checks failed · a worker repairs it, try 1 of 2')}`, 'true true');
-t('DS-279 AC3 an untriaged ticket and a queued fix try wait only for a worker: Ready', `${/V-366 +○ ready +triaging/.test(row279('V-366'))} ${/V-697 +○ ready /.test(row279('V-697'))}`, 'true true');
+t('DS-279 AC3 (DS-1408) a queued fix try waits only for a worker: Ready; an untriaged ticket is not admitted, so waiting', `${/V-366 +· waiting +not admitted yet/.test(row279('V-366'))} ${/V-697 +○ ready /.test(row279('V-697'))}`, 'true true');
 t('DS-279 AC4 a PR in CI that merges without you: Merging', /V-693 +▸ merging /.test(row279('V-693')), true);
 t('DS-279 AC5 a ticket behind one that moves by itself: Waiting', /V-508 +· waiting +behind #693: Backend tests running/.test(row279('V-508')), true);
 t('DS-279 AC6 a question, a stopped worker, an operator check, red after both tries and drafts: Needs you, each with its reason',
@@ -2375,8 +2400,8 @@ t('DS-279 AC12 a draft whose review has a P1, and one whose clean verdict is unr
 t('DS-279 AC13 still red after both fix tries', row279('V-698').includes('#698 · still red after 2 fix tries: Lint'), true);
 const ov279 = lines(Q.overview(repos279, { now: NOW, avail: 30 }));
 t('DS-279 AC14 home counts RUN, READY, MERGING, WAIT, NEEDS YOU and DONE, the merged ticket in DONE and no open PR, and the header counts the Needs you rows',
-  `${cols215(ov279)} | ${(rowOf(ov279.join('\n'), 'board') ?? '').trim().split(/\s+/).slice(6, 12).join(' ')} | ${q279[1].startsWith('◆ 6 tickets need you  ● 1 running  ○ 3 ready  ▸ 2 merging  · 1 waiting │ ✓ 1 done')} ${ov279.find((l) => l.startsWith('◆ '))?.startsWith('◆ 7 tickets need you')}`,
-  'REPO|LAST PASS|RUN|READY|MERGING|WAIT|NEEDS YOU|DONE|ALL DONE BY|WORKERS | 1 3 2 1 6 1 | true true');
+  `${cols215(ov279)} | ${(rowOf(ov279.join('\n'), 'board') ?? '').trim().split(/\s+/).slice(6, 12).join(' ')} | ${q279[1].startsWith('◆ 6 tickets need you  ● 1 running  ○ 2 ready  ▸ 2 merging  · 2 waiting │ ✓ 1 done')} ${ov279.find((l) => l.startsWith('◆ '))?.startsWith('◆ 7 tickets need you')}`,
+  'REPO|LAST PASS|RUN|READY|MERGING|WAIT|NEEDS YOU|DONE|ALL DONE BY|WORKERS | 1 2 2 2 6 1 | true true');
 t('DS-279 AC15 the key line names each state on screen, in order, with what moves it', q279.find((l) => l.startsWith('key ')),
   'key   ● running: holds a worker │ ○ ready: a pass starts it once a slot is free and nothing holds it │ ▸ merging: merges by itself once green │ · waiting: moves by itself │ ◆ needs you: nothing moves until you act');
 const drawn279 = [ov279.join('\n'), q279.join('\n'), Q.timelineScreen(repos279, 'acme__board', { now: NOW }), Q.daysScreen(repos279, 'acme__board', { now: NOW }),
@@ -2702,9 +2727,9 @@ t('DS-655 AC3 a fix try running on an open PR shows as it did: Running, a worker
 
 // ---- issue-1419: TICKET fits the longest key plus a space, and a parked row's time is in WAITING, never STARTS.
 put(I.T, I.env, 'i1419', { port: 5680, conc: '3 / 5', beat: 1, perms: grant, queue: { batch: 'i1419', concurrency: 3, supervised: true, tickets: {
-  'issue-1381': { state: 'queued', lane: 'A' },
+  'issue-1381': { state: 'triaged', lane: 'A', open_questions: 0 },
   'issue-14190': { state: 'parked', lane: 'A', park: { question: 'which copy?' }, group: { g: 'needs', at: ago194(6 * 60 + 29) } },
-  'SV-1': { state: 'queued', lane: 'A' },
+  'SV-1': { state: 'triaged', lane: 'A', open_questions: 0 },
 } } });
 const q1419 = lines(Q.repoScreen(Q.loadRepos(NOW).find((r) => r.name === 'i1419'), { now: NOW, width: 200 }));
 const head1419 = q1419.find((l) => /TICKET +STATE /.test(l)) ?? '';
@@ -2717,6 +2742,26 @@ t('issue-1419 AC2 WAITING is as wide as its longest time, or its heading, plus t
 t('DS-655 the pass stamps the same groups desk-q draws', JSON.stringify(Q.groupsNow({ slug: 'acme__ds655', stateDir: r655.stateDir, queuePath: r655.queuePath, q: r655.q, now: NOW })),
   JSON.stringify({ 'P-1': 'running', 'P-2': 'merging', 'P-3': 'running', 'P-4': 'merging' }));
 t('DS-421 under 2 hours the age is uncoloured', await raw421('R-3'), '');
+
+// ---- DS-1408: a queued ticket is not admitted, which no pass spawns: never Ready, never starting now,
+// its lane the queue's, and past a pass with a triage record it needs the person, with the admit.
+put(I.T, I.env, 'ds1408', { port: 5710, conc: '2 / 3', beat: 1, queue: { batch: 'ds1408', concurrency: 2, tickets: {
+  'U-1': { state: 'queued', lane: '?', added_at: minsAgo(8 * 24 * 60) },
+  'U-2': { state: 'queued', lane: '?', added_at: minsAgo(0) },
+  'U-3': { state: 'triaged', lane: 'A', open_questions: 0 },
+} }, triage: { 'U-1': { lane: 'A', size: 'S', summary: 'left queued' }, 'U-2': { lane: 'A', size: 'S', summary: 'just added' }, 'U-3': { lane: 'A', size: 'S', summary: 'admitted' } } });
+const r1408 = () => Q.loadRepos(NOW).find((r) => r.name === 'ds1408');
+const q1408 = lines(Q.repoScreen(r1408(), { now: NOW, width: 200 }));
+const page1408 = (k) => lines(Q.ticketScreen(r1408(), k, { width: 160, now: NOW })).join('\n');
+t('DS-1408 AC1 a queued ticket is not under Ready and says it is not admitted yet',
+  `${/U-2 +· waiting .*not admitted yet/.test(fxRow(q1408, 'U-2'))} ${/○ ready/.test(fxRow(q1408, 'U-2'))} ${/U-3 +○ ready/.test(fxRow(q1408, 'U-3'))}`, 'true false true');
+t('DS-1408 AC1 its page does not say it starts now, and says it is not admitted',
+  `${/Starts +now/.test(page1408('U-2'))} ${/Starts +not until it is admitted/.test(page1408('U-2'))} ${/Not admitted yet/.test(page1408('U-2'))}`, 'false true true');
+t('DS-1408 AC2 one with a triage record, queued since before the last pass, needs you with the admit',
+  `${/U-1 +◆ needs you .*not admitted/.test(fxRow(q1408, 'U-1'))} ${page1408('U-1').includes('queue.mjs drop U-1')} ${page1408('U-1').includes('/desk-admit U-1')} ${/Starts +now/.test(page1408('U-1'))}`,
+  'true true true false');
+t('DS-1408 AC3 the lane shown is the queue\'s, not the triage record\'s', `${/lane \?/.test(page1408('U-1'))} ${/lane A/.test(page1408('U-1'))}`, 'true false');
+t('DS-1408 AC4 queued with lane ? and a triage record renders as not admitted', `${Q.shownState(r1408().q, r1408().q.tickets['U-1'], r1408().ctx)} ${Q.shownState(r1408().q, r1408().q.tickets['U-2'], r1408().ctx)}`, 'unadmitted queued');
 
 // ---- DS-357: a repo with its standing batch and a batch in a slot named after a long branch is one
 // row on home, and one Queue in its place, whose moves act within each ticket's own batch.
@@ -3786,7 +3831,10 @@ try {
     JSON.stringify({ at: new Date().toISOString(), event: 'refuse', kind: 'port', key: '3206', units: 1 }),
   ].join('\n')}\n`);
   const clash = dir('clash'); clashLog(clash);
-  const clashNotes = noteBlock(run(clash));
+  // Every kind on trial: with no lease-kinds row every kind is on (DS-919), so the trial is a row.
+  const allShadow = join(L.T, 'machine-all-shadow.md');
+  writeFileSync(allShadow, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| lease-kinds | `port=shadow,slot=shadow,preview-build=shadow,merge=shadow,mem=shadow` | x |\n');
+  const clashNotes = noteBlock(run(clash, { env: { DESK_MACHINE: allShadow } }));
   const hhmm = (h) => new Date(T0 - h * 3600_000).toTimeString().slice(0, 5);
   const ends = (() => { const d = new Date(Date.now() + 5 * DAY * 1000); return `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()]} ${d.getDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()]}`; })();
   const leaseNote = (ls) => ls.flatMap((l, i) => (/^(note| {4}) {4}leases +/.test(l) ? [[l.replace(/^(note| {4}) {4}leases +/, ''), ls[i + 1].trim()].join(' / ')] : []));
@@ -3795,7 +3843,7 @@ try {
     [`2 clashes today: DS-806 was given port 3204 while DS-796 held it, at ${hhmm(2)}. / Leases are on trial, so it went through. The trial ends ${ends}.`,
       `1 clash today: DS-1's test run was given a heavy slot while DS-2's test run held it, at ${hhmm(3)}. / Leases are on trial, so it went through. The trial ends ${ends}.`].join('\n'));
   const portOn = join(L.T, 'machine-port-on.md');
-  writeFileSync(portOn, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| lease-kinds | `port=on` | x |\n');
+  writeFileSync(portOn, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| lease-kinds | `port=on,slot=shadow` | x |\n');
   t('DS-959 AC6 a kind that is on shows no note for its clashes or refusals, while a kind on trial still does',
     leaseNote(noteBlock(run(clash, { env: { DESK_MACHINE: portOn } }))).map((n) => n.split(' was given ')[1].split(' while ')[0]).join(), 'a heavy slot');
 
@@ -3832,7 +3880,10 @@ try {
   const both = dir('both');
   const b1 = take(both, 'port', '3204', DAY, 'acme/desk-skills standing DS-796');
   age(both, b1, 0, LATE); clashLog(both);
-  process.env.DESK_LEASE_DIR = both;
+  // In this process too every kind is on trial (DS-919): its profile is read again for the overview.
+  const EV = await import(pathToFileURL(join(dirname(BIN), 'desk-env.mjs')).href);
+  const wasMachine = process.env.DESK_MACHINE;
+  process.env.DESK_LEASE_DIR = both; process.env.DESK_MACHINE = allShadow; EV.forgetMachineProfile();
   const raw = Q.overview([], { now: Date.now(), avail: 30, width: 80 });
   delete process.env.DESK_LEASE_DIR;
   const narrow = lines(raw.replace(ANSI, ''));
@@ -3848,11 +3899,13 @@ try {
   t('DS-959 AC2 the command is bold', lastFrame(S959).some((l) => l.includes(`\x1b[1mdesk-env lease force-release ${b1} --reason <why>\x1b[22m`)), true);
   S959.ui.finish(0);
   delete process.env.DESK_LEASE_DIR;
+  if (wasMachine == null) delete process.env.DESK_MACHINE; else process.env.DESK_MACHINE = wasMachine;
+  EV.forgetMachineProfile();
   // The trial began 8 days ago with every kind in shadow: its day-7 question is counted once on the home screen.
   const due = dir('due');
   writeFileSync(join(due, 'leases.log.jsonl'), `${begun(8)}\n`);
   const youOf = (out) => Number(/^◆ (\d+) tickets? needs? you/m.exec(out)?.[1] ?? 0);
-  t('DS-959 AC9 the end of the trial adds one to the needs-you count', youOf(run(due)) - youOf(run(none)), 1);
+  t('DS-959 AC9 the end of the trial adds one to the needs-you count', youOf(run(due, { env: { DESK_MACHINE: allShadow } })) - youOf(run(none, { env: { DESK_MACHINE: allShadow } })), 1);
   for (const c of sleepers) c.kill();
 }
 

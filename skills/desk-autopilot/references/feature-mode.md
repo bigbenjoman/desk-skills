@@ -213,3 +213,19 @@ let a worker push the base, the PR is recorded as `promotion.red`. It goes under
 `/desk-needs-you` lists it as a `promotion:<n>` item, naming the failing checks and what the last try
 did, ranked above the follow items that wait on it. The next pass that finds it green, merged or
 closed clears it, and while it is red the batch is not idle.
+
+**Every open promotion PR has one recorded owner and next step.** Each merge driver loop writes
+`promotion.owner` on the queue (`promotion-owner.mjs`): the owner, the next step and since when the
+owner, step or head last changed. A feature batch's promotion PR is the driver's own. It syncs the
+base once the base has gone more than half of §3b Promotion lag cap (hours) without the default
+branch's head, under the base-sync lock the pass and base gate also take, and as the base's repair
+caller (`DESK_EXIT_KEY` `base-<base>`) for any test lock the sync takes. It leaves a sync that
+conflicts to the base's conflict-fix worker, which merges and never force-pushes, and keeps that as
+the next step while the base still lags. And it takes the PR out of draft once the PR is green and the
+base gate passed at its head (§3 `pr-ready`), reading its checks and undrafting it as the base gate
+does. An epic PR is the pass's, and the driver only records it. If a step that is the owner's to take
+does not move for 24 hours, `/desk-needs-you` lists it as one `promotion-owner:<n>` item naming the
+owner and the step, unless the PR already has a `promotion:<n>` item. The driver clears the record
+once the PR merges or closes. §3b Promotion owner sets the mode: `off` clears any record and does
+nothing else; `shadow` (the default) records the owner and logs each step it would take, but takes
+none and raises no item; `on` takes the steps.

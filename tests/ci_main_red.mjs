@@ -24,7 +24,8 @@
 //     prints due=true unless <sha>, main's head, is the commit the macOS lane last tested, green or
 //     red; --github-output appends it to $GITHUB_OUTPUT.
 //   node tests/ci_main_red.mjs suites <dir>
-//     reads a tests push run's shard result files (<dir>/shard-<n>.txt) and opens or comments one
+//     reads a tests push run's shard result files (<dir>/shard-<n>.txt, and
+//     the bash 3.2 shards' <dir>/bash32-<n>.txt) and opens or comments one
 //     issue labelled ci-slow naming each suite over its CPU budget, and one labelled ci-flaky naming
 //     each that failed then passed its retry, each assigned to OWNER as the red-main issue is. Neither
 //     turns main red, so neither is ever ci-main-red's. RUN_URL and RUN_SHA name the run.
@@ -32,8 +33,10 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sleepSync } from '../desk/bin/dir-lock.mjs';
 
-const STALE_MS = 36 * 3600e3;
+// The lane runs every 6 hours, so two missed runs read stale.
+const STALE_MS = 12 * 3600e3;
 // The macOS runs the alarm reads, a page at a time: 500 is about 125 days of skips on a quiet main.
 const MACOS_PAGES = [50, 500];
 const LABEL = 'ci-main-red';
@@ -99,17 +102,18 @@ export function macosLane(runs, now, running = false, repo = '') {
 
 // What the alarm does with the open issue (null when none): { action: 'create' | 'comment' | 'assign' |
 // 'close' | 'none', body }. A run that passed while another lane stays red adds no comment, nor does
-// a scheduled check.
-export function decide({ lanes, issue, trigger }) {
+// a scheduled check, nor a `replaced` trigger (cancelled before any shard started, so it finished
+// nothing), though the body still names it: only the scheduled check has no trigger.
+export function decide({ lanes, issue, trigger, replaced = false }) {
   const red = lanes.filter((l) => l.red).map((l) => `- ${l.line}`);
-  const what = trigger ? `**${trigger.name}** finished **${trigger.conclusion}** on main at ${String(trigger.headSha).slice(0, 7)}: ${trigger.url}` : 'The daily check of main';
+  const what = trigger ? `**${trigger.name}** finished **${trigger.conclusion}**${replaced ? ' before any shard started' : ''} on main at ${String(trigger.headSha).slice(0, 7)}: ${trigger.url}` : 'The daily check of main';
   if (red.length) {
     const body = `${what}\n\nRed now:\n${red.join('\n')}\n`;
     if (issue == null) return { action: 'create', body: `${body}\nThis issue closes itself when the latest run of each lane is green and fresh again (.github/workflows/ci-main-red.yml).` };
-    return { action: trigger && trigger.conclusion !== 'success' ? 'comment' : 'assign', body };
+    return { action: trigger && !replaced && trigger.conclusion !== 'success' ? 'comment' : 'assign', body };
   }
   if (issue == null) return { action: 'none', body: 'main is green and no issue is open' };
-  return { action: 'close', body: `Green again: ${trigger ? `**${trigger.name}** passed at ${String(trigger.headSha).slice(0, 7)} (${trigger.url}), and ` : ''}the latest tests and macOS runs on main are green and fresh.` };
+  return { action: 'close', body: `Green again: ${trigger && !replaced ? `**${trigger.name}** passed at ${String(trigger.headSha).slice(0, 7)} (${trigger.url}), and ` : ''}the latest tests and macOS runs on main are green and fresh.` };
 }
 
 // The commit the lane last tested, green or red, from its completed runs on main, newest first: a passed
@@ -149,18 +153,54 @@ export function suiteIssue(kind, items, issue, run) {
   return { action: issue == null ? 'create' : 'comment', body };
 }
 
-const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+// A read that GitHub answers with a 5xx (a 502 is a blip) is tried again, 4 attempts in all with the wait
+// doubling from 2 s (2, 4, 8 s); RETRY_WAIT_MS sets the first wait (the tests set it to 0). A 4xx, or any
+// other failure, is not retried. Only reads are: a write that failed with a 5xx may have landed, and
+// repeating it would comment twice.
+const ATTEMPTS = 4;
+const retryable = (args) => args[0] === 'run' || (args[0] === 'api' && !args.some((a) => /^(-X|--method|-f|-F|--field|--raw-field|--input)/.test(a)));
+function gh(args) {
+  const first = Number(process.env.RETRY_WAIT_MS ?? 2000);
+  for (let n = 1; ; n++) {
+    try {
+      return execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) {
+      const err = String(e.stderr ?? e.message).trim();
+      const again = retryable(args) && /HTTP 5\d\d/.test(err) && n < ATTEMPTS;
+      if (err) console.error(err);
+      if (!again) {
+        if (n > 1) throw new Error(`gh ${args.join(' ')} failed after ${n} attempts: ${err.split('\n')[0]}`, { cause: e });
+        throw e;
+      }
+      console.error(`gh ${args.join(' ')}: attempt ${n} of ${ATTEMPTS} failed, trying again`);
+      if (first > 0) sleepSync(first * 2 ** (n - 1));
+    }
+  }
+}
 const assignTo = (n, owner) => { try { gh(['issue', 'edit', String(n), '--add-assignee', owner]); } catch { console.log(`could not assign issue #${n} to ${owner}`); } };
-// Makes the label where it is missing. -> the number of its open issue, or null when none is open.
-const openIssue = (label, color, description) => {
+// Makes the label where it is missing. -> its open issue's row (the oldest, where several are),
+// or null when none is open. Read through REST, not `gh issue list`: that answers from search, which
+// lags writes, so it can miss an issue opened seconds earlier.
+const openIssueRow = (label, color, description) => {
   try { gh(['label', 'create', label, '--color', color, '--description', description]); } catch { /* it exists */ }
-  return JSON.parse(gh(['issue', 'list', '--label', label, '--state', 'open', '--limit', '1', '--json', 'number']))[0]?.number ?? null;
+  const open = JSON.parse(gh(['api', `repos/{owner}/{repo}/issues?labels=${encodeURIComponent(label)}&state=open&sort=created&direction=asc&per_page=100`]));
+  return open.find((i) => !i.pull_request) ?? null;
 };
+const openIssue = (...a) => openIssueRow(...a)?.number ?? null;
+
+// The failed tests push runs on main (`runs`, newest first) the open issue never recorded, oldest first: those
+// newer than the newest run whose URL the issue's body or comments name (the issue's own opening when it names
+// none), and whose URL is in none of them. An alarm run that died on a 5xx left such a run behind.
+function unrecorded(runs, text, since, skip) {
+  const named = runs.filter((r) => r.url && text.includes(r.url));
+  const cutoff = named.length ? Math.max(...named.map(at)) : Date.parse(since) || 0;
+  return runs.filter((r) => FAILED.has(r.conclusion) && r.databaseId !== skip && !text.includes(r.url) && at(r) > cutoff).reverse();
+}
 // -> the new issue's number, read from the URL gh prints.
 const createIssue = (label, title, body) => gh(['issue', 'create', '--label', label, '--title', title, '--body', body]).trim().replace(/^.*\//, '');
 
 function suites(dir, env) {
-  const files = existsSync(dir) ? readdirSync(dir).filter((f) => /^shard-\d+\.txt$/.test(f)) : [];
+  const files = existsSync(dir) ? readdirSync(dir).filter((f) => /^(shard|bash32)-\d+\.txt$/.test(f)) : [];
   const found = shardFindings(files.map((f) => readFileSync(join(dir, f), 'utf8')));
   for (const kind of Object.keys(SUITE_ISSUES)) {
     const { label, color, description, title } = SUITE_ISSUES[kind];
@@ -181,6 +221,7 @@ function suites(dir, env) {
     }
   }
 }
+const recordedLate = (r) => `**tests** finished **${r.conclusion}** on main at ${sha7(r)}: ${r.url}\n\nRecorded late: the alarm run for it could not read GitHub, so a later one adds it here.\n`;
 const runList = (wf, more = []) => JSON.parse(gh(['run', 'list', '--workflow', wf, '--branch', 'main', '--status', 'completed', ...more, '--json', FIELDS]));
 const jobsOf = (r) => JSON.parse(gh(['run', 'view', String(r.databaseId), '--json', 'jobs'])).jobs ?? [];
 
@@ -216,16 +257,27 @@ function alarm(env, now) {
     macos = withTrigger(listed, mine('macOS', () => true));
     if (settled(macos) || listed.length < limit) break;
   }
-  // A replaced run that triggered the alarm finished nothing: the issue gets no comment for it.
-  const mac = trigger?.name === 'macOS' && trigger.conclusion === 'cancelled' ? trigger : null;
-  if (mac && mac.skipped === undefined) passedOver(mac);
-  const said = mac?.skipped ? null : trigger;
+  // A replaced run that triggered the alarm finished nothing: the issue gets no comment for it. Pushes
+  // to main share a concurrency group in both workflows, so either lane's waiting run can be replaced.
+  const cut = (trigger?.name === 'macOS' || trigger?.name === 'tests') && trigger.conclusion === 'cancelled' ? trigger : null;
+  if (cut && cut.skipped === undefined) passedOver(cut);
+  const replaced = cut?.skipped === true;
   const running = JSON.parse(gh(['run', 'list', '--workflow', 'nightly-macos.yml', '--branch', 'main', '--limit', '10', '--json', 'databaseId,status']))
     .some((r) => IN_FLIGHT.has(r.status) && r.databaseId !== trigger?.databaseId);
   const lanes = [testsLane(tests), macosLane(macos, now, running, env.GH_REPO)];
   for (const l of lanes) console.log(l.line);
-  const issue = openIssue(LABEL, 'B60205', 'a CI lane on main is red, cancelled or stale');
-  const d = decide({ lanes, issue, trigger: said });
+  const row = openIssueRow(LABEL, 'B60205', 'a CI lane on main is red, cancelled or stale');
+  const issue = row?.number ?? null;
+  if (issue != null && tests.some((r) => FAILED.has(r.conclusion) && r.databaseId !== trigger?.databaseId)) {
+    const seen = gh(['api', `repos/{owner}/{repo}/issues/${issue}/comments?per_page=100`, '--paginate', '--jq', '.[].body']);
+    for (const r of unrecorded(tests, `${row.body ?? ''}\n${seen}`, row.created_at, trigger?.databaseId)) {
+      // A comment that fails to post fails the alarm before the trigger's own comment: that comment would name a
+      // newer run and move the cutoff past this one, so the next alarm run records both.
+      gh(['issue', 'comment', String(issue), '--body', recordedLate(r)]);
+      console.log(`recorded the earlier failed run ${r.url} on #${issue}`);
+    }
+  }
+  const d = decide({ lanes, issue, trigger, replaced });
   const assign = (n) => assignTo(n, env.OWNER);
   if (d.action === 'create') {
     const n = createIssue(LABEL, 'main is red: a CI lane on main is failing, cancelled or stale', d.body);

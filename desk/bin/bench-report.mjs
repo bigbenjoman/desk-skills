@@ -1,6 +1,6 @@
 // The bench report: each arm's quality and cost over one bench run, beside the Phase 0 baseline.
 //
-//   node bench-report.mjs --tasks <file.json> [--out <dir>] [--blind <dir>] [--baseline <file>] [--plans <file>]
+//   node bench-report.mjs --tasks <file.json> [--out <dir>] [--blind <dir>] [--baseline <file>] [--plans <file>] [--baseline-arm <arm>]
 //
 // <out> is bench.mjs's output folder (bench-out beside the task set by default). Its run.json says
 // which runs each arm made, and each run's result.json holds its status, tokens and quota points. The
@@ -12,7 +12,8 @@
 // total section gives the baseline column, which reads "no baseline" when there is none. <plans>
 // (default <out>/plans.json) is the plan table, written by hand from each provider's own page: it
 // prices each arm's £ per accepted task and accepted tasks per 5-hour window, and an arm it does not
-// price reads "not priced".
+// price reads "not priced". <arm> (--baseline-arm) names the arm on Claude that the levers gate judges
+// endpoint models against; without it, the results line picks one (chooseBaseline).
 //
 // A failed run counts in no figure but its own row. A task the run left out before any arm (run.json's
 // left_out, such as arm 1's tasks with no packet) is listed with why. A task a run left unstarted is listed as not
@@ -31,16 +32,16 @@ import { GO, OWN_USE, armVendor } from './bench-quota.mjs';
 import { tallyChecks, UNFINISHED } from './bench-checks.mjs';
 import { MODEL_PRICES, modelFamily } from './worker-cost.mjs';
 import { usdAt } from './cache-report.mjs';
-import { usageDir } from './usage-pace.mjs';
+import { resultsPath } from './usage-files.mjs';
 
-const USAGE = 'usage: bench-report.mjs --tasks <file.json> [--out <dir>] [--blind <dir>] [--baseline <file>] [--plans <file>]';
+const USAGE = 'usage: bench-report.mjs --tasks <file.json> [--out <dir>] [--blind <dir>] [--baseline <file>] [--plans <file>] [--baseline-arm <arm>]';
 export const NOT_SCORED = 'not scored';
 export const NO_BASELINE = 'no baseline';
 const PRODUCE = (path) => `node ~/.claude/desk/bin/phase0-report.mjs --days 7 > ${path}`;
 
-// argv -> { tasks, out, blind, baseline, plans }. Throws, naming the flag, on anything missing.
+// argv -> { tasks, out, blind, baseline, plans, baselineArm? }. Throws, naming the flag, on anything missing.
 export function parseArgs(argv) {
-  const names = { '--tasks': 'tasks', '--out': 'out', '--blind': 'blind', '--baseline': 'baseline', '--plans': 'plans' };
+  const names = { '--tasks': 'tasks', '--out': 'out', '--blind': 'blind', '--baseline': 'baseline', '--plans': 'plans', '--baseline-arm': 'baselineArm' };
   const o = {};
   for (let i = 0; i < argv.length; i++) {
     const key = names[argv[i]];
@@ -460,16 +461,31 @@ export function renderReport({ out, run, joined, judge = null, baseline, plans =
   return { text: `${text.join('\n')}\n`, compared: same, figures };
 }
 
-// The bench results file: one line per report written, machine-wide, which the levers gate reads
-// (bench-gate.mjs) to tell whether an endpoint model has passed the bench.
-export const resultsPath = (dir = usageDir()) => join(dir, 'bench-results.jsonl');
+// The bench results file (usage-files.mjs).
+export { resultsPath };
 
-// One report's results line: where the report and its plan table are, its baseline arm (its one arm
-// on Claude, or null with why), and each arm's figures and the tasks it ran, a missing one null.
-export function resultsLine({ report, plans, figures, at = new Date().toISOString() }) {
-  const claude = figures.filter((f) => f.vendor === 'claude');
-  const baseline = claude.length === 1 ? claude[0].arm : null;
-  const baselineWhy = baseline ? null : claude.length ? `it has ${claude.length} arms on Claude (${claude.map((f) => f.arm).join(', ')}), so no one baseline arm` : 'it has no arm on Claude';
+// The arm a report's endpoint models are judged against, from its arms ({ arm, vendor }) in arm order:
+// `named` where given, which must be one of its arms on Claude; else its one arm on Claude; else, of
+// several, the one named DEFAULT_BASELINE_ARM, or the first. -> { baseline: <arm> | null, why }
+const DEFAULT_BASELINE_ARM = 'opus';
+export function chooseBaseline(arms, named = null) {
+  const claude = arms.filter((a) => a.vendor === 'claude');
+  const names = claude.map((a) => a.arm).join(', ');
+  if (named) {
+    if (!claude.some((a) => a.arm === named)) throw new Error(`--baseline-arm ${named} is not an arm on Claude in this report (its arms on Claude: ${names || 'none'})`);
+    return { baseline: named, why: 'named by --baseline-arm' };
+  }
+  if (!claude.length) return { baseline: null, why: 'it has no arm on Claude' };
+  if (claude.length === 1) return { baseline: claude[0].arm, why: 'its one arm on Claude' };
+  const byName = claude.find((a) => a.arm === DEFAULT_BASELINE_ARM);
+  return { baseline: (byName ?? claude[0]).arm,
+    why: `it has ${claude.length} arms on Claude (${names}) and no --baseline-arm, so ${byName ? `the one named ${DEFAULT_BASELINE_ARM}` : 'the first in arm order'}` };
+}
+
+// One report's results line: where the report and its plan table are, its baseline arm (chooseBaseline,
+// with why), and each arm's figures and the tasks it ran, a missing one null.
+export function resultsLine({ report, plans, figures, baselineArm = null, at = new Date().toISOString() }) {
+  const { baseline, why: baselineWhy } = chooseBaseline(figures, baselineArm);
   const arms = figures.map((f) => {
     // A failed run, a timeout included, counts against the pass rate.
     const scored = f.accepted + f.rejected + f.failed;
@@ -477,7 +493,7 @@ export function resultsLine({ report, plans, figures, at = new Date().toISOStrin
       pass_rate: scored ? f.accepted / scored : null, gbp_per_task: f.value?.gbpPerTask ?? null, per_task: f.value?.perTask ?? null,
       score: f.score?.mean ?? null, score_n: f.score?.n ?? 0 };
   });
-  return { at, report, plans, baseline, ...(baselineWhy ? { baseline_why: baselineWhy } : {}), arms };
+  return { at, report, plans, baseline, baseline_why: baselineWhy, arms };
 }
 
 // Reads the run, the scores and the baseline, writes <out>/report.md and appends its results line
@@ -488,9 +504,10 @@ export function writeReport(o, { results = resultsPath() } = {}) {
   const plans = loadPlans(o.plans);
   const r = renderReport({ out: o.out, run, joined, judge: readJudge(o.blind), baseline: loadBaseline(o.baseline), plans });
   const path = join(o.out, 'report.md');
+  const line = resultsLine({ report: path, plans: plans.path, figures: r.figures, baselineArm: o.baselineArm ?? null });
   writeFileSync(path, r.text);
   mkdirSync(dirname(results), { recursive: true });
-  appendFileSync(results, `${JSON.stringify(resultsLine({ report: path, plans: plans.path, figures: r.figures }))}\n`);
+  appendFileSync(results, `${JSON.stringify(line)}\n`);
   return { path, ...r };
 }
 

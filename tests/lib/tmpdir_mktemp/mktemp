@@ -1,0 +1,20 @@
+#!/bin/sh
+# tests/run.sh puts this directory first on every suite's PATH where the system's mktemp ignores TMPDIR
+# for a name it makes up (macOS 27: `mktemp -d` and `mktemp -t <prefix>` go to the user's temporary
+# directory, _CS_DARWIN_USER_TEMP_DIR, ahead of TMPDIR). Such a call, one with no template and no
+# -p/--tmpdir of its own, gets `-p "$TMPDIR"`, so a suite's temporary files land in its own TMPDIR, where
+# run.sh's stray-driver guard looks (lib/stray_drivers.sh), as they do on Linux and macOS 26. Any other
+# call runs the system's mktemp as it is.
+real=/usr/bin/mktemp; [ -x "$real" ] || real=/bin/mktemp
+[ -n "${TMPDIR:-}" ] || exec "$real" "$@"
+skip=
+for a in "$@"; do
+  if [ -n "$skip" ]; then skip=; continue; fi
+  case "$a" in
+    -p | --tmpdir | --tmpdir=* | -[!-]*p) exec "$real" "$@" ;;
+    -t | -[!-]*t) skip=1 ;;
+    -*) ;;
+    *) exec "$real" "$@" ;;
+  esac
+done
+exec "$real" -p "$TMPDIR" "$@"

@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // The levers controller's hard trips: every pass, in a repo whose levers row reads `auto`, a lever
-// that did visible harm on one of its tickets is reverted there at once, with no statistics. Each trip
-// is one the lever registry declares for that lever (lever-registry.mjs ENTRIES `trips`):
+// that did visible harm on one of its tickets is looked for, with no statistics. One event is too thin to
+// turn a lever off on, so such a trip holds the lever and raises one needs_you item (`trip_held`) naming
+// it; only a confirmed P0, a blind audit's (levers-audit.mjs, trip `audit-p0`), reverts at once. Each
+// trip is one the lever registry declares for that lever (lever-registry.mjs ENTRIES `trips`):
 //
 //   skipped-preflight-failure  a start that skipped its preflight on a matching fingerprint was refused
 //                              a tool or permission the preflight checks (a write in its own worktree,
@@ -44,7 +46,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { REGISTRY, KEPT_STATES, armOn } from './lever-registry.mjs';
+import { REGISTRY, KEPT_STATES, AUDIT_P0, armOn } from './lever-registry.mjs';
 import { appendWith, isStateChange, read, stampAfter } from './lever-log.mjs';
 import { leverStatesIn, trialId } from './levers-auto.mjs';
 import { runsPath } from './findings.mjs';
@@ -341,7 +343,10 @@ export const RATE_DETECTORS = Object.freeze({
 export function findTrips({ slug, state, queue, states, events, now = Date.now(), registry = REGISTRY }) {
   const byLever = leverStatesIn(events, registry);
   // One record can trip each lever its ticket was on, so a citation is per lever.
-  const cited = new Set(events.filter((e) => e.kind === 'trip').map((e) => `${e.lever}|${e.evidence_file}|${e.evidence_line}`));
+  // A trip event cites its record for every trip; a held one only for the trip type it held, so a held rate
+  // trip does not hide another trip type that cites the same call.
+  const cited = new Set(events.filter((e) => e.kind === 'trip' || (e.kind === 'needs_you' && e.reason_code === 'trip_held')).map((e) => `${e.lever}|${e.kind === 'trip' ? '' : e.trip}|${e.evidence_file}|${e.evidence_line}`));
+  const isCited = (lever, trip, r) => cited.has(`${lever}||${r.file}|${r.line}`) || cited.has(`${lever}|${trip}|${r.file}|${r.line}`);
   const found = [];
   const cache = new Map();
   for (const [lever, reg] of Object.entries(registry)) {
@@ -358,7 +363,9 @@ export function findTrips({ slug, state, queue, states, events, now = Date.now()
       if (!detect || hit) continue;
       let r = null;
       try { r = detect({ state, tickets, trip, cache }); } catch { r = null; }
-      if (r && !cited.has(`${lever}|${r.file}|${r.line}`)) hit = { lever, trip: trip.id, from: s.state, from_id: s.id, ...r };
+      // A rate already held for this run of the state is no hit: it would take the lever's one hit each pass
+      // and keep the per-ticket trips below from being read.
+      if (r && !isCited(lever, trip.id, r) && !rateAsked(events, lever, trip.id, s.id)) hit = { lever, trip: trip.id, from: s.state, from_id: s.id, ...r };
     }
     for (const t of hit ? [] : tickets) {
       for (const trip of reg.trips) {
@@ -366,7 +373,7 @@ export function findTrips({ slug, state, queue, states, events, now = Date.now()
         if (!detect) continue;
         let recs = [];
         try { recs = detect({ state, t, queue, lever, trip, now, cache, registry }); } catch { recs = []; }
-        const r = recs.find((x) => !cited.has(`${lever}|${x.file}|${x.line}`));
+        const r = recs.find((x) => !isCited(lever, trip.id, x));
         if (r) { hit = { lever, trip: trip.id, ticket: t.key, from: s.state, from_id: s.id, ...r }; break; }
       }
       if (hit) break;
@@ -390,10 +397,16 @@ export function applyTrips({ slug, name = slug, repo = null, decisionsState = ba
     });
     if (!lines) continue;
     written.push(...lines);
+    if (lines[0].kind !== 'trip') continue; // a held trip changed nothing, so there is no call to list
     recordLeverDecision([lines[0]], { slug, repo, state: decisionsState });
   }
   return written;
 }
+
+// A rate trip `trip` on `lever` already held for Ben's call in the run of its state with id `fromId`.
+const rateAsked = (events, lever, trip, fromId) => events.some((y) => y.kind === 'needs_you' && y.reason_code === 'trip_held' && y.lever === lever && y.trip === trip && (y.from_id ?? null) === (fromId ?? null));
+
+const heldCites = (y, lever, trip, file, line) => y.kind === 'needs_you' && y.reason_code === 'trip_held' && y.lever === lever && y.trip === trip && y.evidence_file === file && y.evidence_line === line;
 
 // The events trip `x` writes on the lever log `events` (read under its lock): the trip, then its
 // needs_you where it froze the lever or names an error or a defect. None while the lever is no longer in
@@ -409,6 +422,19 @@ export function tripEvents({ events, name, x, at, registry = REGISTRY }) {
   // Stamped no earlier than what the log already holds (lever-log.mjs stampAfter): a trip read before a
   // levers undo restored the lever, and written after it, would otherwise replay before the restore.
   at = stampAfter(events, at);
+  // Only a confirmed P0 (a blind audit's, which levers-audit.mjs hands in as `audit-p0`) turns a lever off
+  // on one event. Any other single trip holds the lever and asks Ben, once for each record it cites.
+  if (x.trip !== AUDIT_P0.id) {
+    if (events.some((y) => heldCites(y, x.lever, x.trip, x.file, x.line))) return [];
+    // A rate trip cites the newest call in its window, so each new call would ask again: one ask for each
+    // run of the state it was read in.
+    if (RATE_DETECTORS[x.trip] && rateAsked(events, x.lever, x.trip, x.from_id)) return [];
+    return [{
+      kind: 'needs_you', lever: x.lever, actor: ACTOR, reason_code: 'trip_held', at, ticket: x.ticket, trip: x.trip, from_id: x.from_id ?? null,
+      evidence_file: x.file, evidence_line: x.line, ...(x.error ? { error: x.error } : {}),
+      reason: `${x.lever} was not turned off in ${name}: one event, ${x.trip} on ${x.ticket ?? 'its tickets'} (${x.error ?? x.defect ?? x.why}), is too thin to revert on (${x.file}:${x.line}). It stays ${s.state}, with its evidence, until you turn it off.`,
+    }];
+  }
   const e = {
     kind: 'trip', lever: x.lever, from: s.state, to: revertTarget(priorRevertsOf(events, x.lever)), actor: ACTOR, reason_code: snake(x.trip), at,
     reason: `${x.trip} on ${x.ticket}: ${x.why} (${x.file}:${x.line})`, trip: x.trip, ticket: x.ticket,
@@ -438,7 +464,12 @@ export function runTrips({ slug, name = slug, repo = null, state, queue, states,
   const trips = findTrips({ slug, state, queue, states, events: log.events, now, registry });
   const events = applyTrips({ slug, name, repo, trips, registry, now });
   const changed = events.filter((e) => e.kind === 'trip');
-  return { events, line: changed.length ? `levers trips: ${changed.map((e) => `${e.lever} ${e.from} → ${e.to} (${e.trip} on ${e.ticket})`).join(', ')}` : null };
+  const held = events.filter((e) => e.kind === 'needs_you' && e.reason_code === 'trip_held');
+  const parts = [
+    ...(changed.length ? [`levers trips: ${changed.map((e) => `${e.lever} ${e.from} → ${e.to} (${e.trip} on ${e.ticket})`).join(', ')}`] : []),
+    ...(held.length ? [`levers trips held: ${held.map((e) => `${e.lever} (${e.trip} on ${e.ticket})`).join(', ')}`] : []),
+  ];
+  return { events, line: parts.length ? parts.join('; ') : null };
 }
 
 // ---- the command line ---------------------------------------------------------------------------------

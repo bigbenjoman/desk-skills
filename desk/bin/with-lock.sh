@@ -47,6 +47,8 @@
 #           oldest first, the run told its place as it starts to wait and as it gives up, and a run
 #           that gave up taking its place back when it asks again soon after with the same command.
 #           A slot whose lock file a live run holds with no lease (an older wrapper) counts as held.
+#           Once granted, the run also holds the first free lock file, without waiting, so an older
+#           wrapper waiting on the lock files alone queues behind it.
 #           An unreadable store or a failing broker falls back to the lock files, saying so once.
 # In every mode the grant line names the commit of the release that took the slot (`release`).
 # The lease is owned by this script's pid, which execs into the command (for test, tsc and light into
@@ -91,14 +93,14 @@
 # copy of this script) is named, and reclaimed under config §3 autopilot-reclaim, by the pass
 # (lock-orphans.mjs).
 set -uo pipefail
-# This script's own directory, taken before --cwd moves us: desk-env.mjs is installed beside it.
+# This script's own directory, taken before --cwd moves us: desk-env-cli.mjs is installed beside it.
 here="$(cd "$(dirname "$0")" && pwd -P)"
 name="${1:?usage: with-lock.sh <test|tsc|browser|light|install|nolock>[--timeout <seconds>] [--cwd <dir> -- | --] <command...>}"; shift
 # A repo whose §4 Suite weight is `light` runs its suites under the light lock instead: slots of its
 # own, box-wide, so a long light suite neither holds nor queues behind the heavy suites and typechecks
 # that share the test lock. It runs again under that name, so the pass, which counts only `test` and
 # `tsc` wrappers and the test lock's files (suite-wait.mjs), counts none of it. Typechecks stay heavy.
-if [ "$name" = test ] && [ "$(node "$here/desk-env.mjs" get suite-weight 2>/dev/null)" = light ]; then
+if [ "$name" = test ] && [ "$(node "$here/desk-env-cli.mjs" get suite-weight 2>/dev/null)" = light ]; then
   exec bash "$here/with-lock.sh" light "$@"
 fi
 timeout=""
@@ -167,7 +169,13 @@ if [ "${DESK_AUTOPILOT_WORKER:-}" = 1 ] || [ "${DESK_NO_KEYS:-}" = 1 ]; then
   export AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_CONFIG_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true \
     CLOUDSDK_CONFIG=/dev/null AZURE_CONFIG_DIR=/dev/null KUBECONFIG=/dev/null
 fi
-[ -n "$lock" ] || exec "$@"
+# A command equal to an item of config §4 "Local gate attestation" (none in most repos) runs under
+# local-gate.mjs, which records it passed on the worktree's tree when it exits 0 with the tree
+# unchanged, so the push can attest it. Matched on the words as given, before any bound is added; a run
+# that gives up on the lock below exits before it starts, so it is never recorded.
+gate=""
+case "$name" in test|tsc|light|nolock) gate="$(node "$here/local-gate.mjs" match -- "$@" 2>/dev/null </dev/null)" || gate="" ;; esac
+[ -n "$lock" ] || { [ -n "$gate" ] && exec node "$here/local-gate.mjs" run --key "$gate" -- "$@"; exec "$@"; }
 # A Jest or `turbo run` the command starts gets the test cap or turbo-concurrency added
 # (locked-run.mjs bound), unless it sets its own. A node that fails leaves the command as given.
 case "$name" in test|tsc|light)
@@ -177,6 +185,11 @@ case "$name" in test|tsc|light)
 esac
 # The command as the run's record names it (test-runs.mjs).
 run_words="$*"
+# A gated run (above) runs under local-gate.mjs. Its record (test-runs.mjs) names the command itself
+# when the run queued on the lock files: the queued note (slot-lease.mjs note, below) carries run_words,
+# and running() keeps a queued record's command. Otherwise (the lease path, or a run that never
+# queued) the record names the local-gate.mjs wrapper, as do its release event and its slot lease's label.
+[ -z "$gate" ] || set -- node "$here/local-gate.mjs" run --key "$gate" -- "$@"
 # A test, tsc or light run's command runs as locked-run.mjs's child, which keeps the run's record
 # (test-runs.mjs) as running and then closed with its exit status. On WSL a test or tsc run is also
 # measured: locked-run.mjs logs the guest's memory peak once it exits (DESK_RUN_PEAK=on or off
@@ -194,11 +207,14 @@ case "$name" in test|tsc|light)
 esac
 # The record is this wrapper's, named by its pid, whichever process ends up running the command.
 export DESK_RUN_RECORD="$$"
-# A measured run's locked-run.mjs hands fd 9 on to the command only when this shell holds it (flock).
+# A measured run's locked-run.mjs, and a gated run's local-gate.mjs, hand fd 9 on to the command only
+# when this shell holds it (flock), so the command keeps the lock if its wrapper is killed.
 # A run outside its class's slots (the express lane, or a job token) says so for its record.
 unset DESK_RUN_POOL
 run_cmd() {
-  if [ -n "${measure[*]+x}" ] && { : >&9; } 2>/dev/null; then export DESK_RUN_FD9=1; else unset DESK_RUN_FD9; fi
+  fd9=; { : >&9; } 2>/dev/null && fd9=1
+  if [ -n "${measure[*]+x}" ] && [ -n "$fd9" ]; then export DESK_RUN_FD9=1; else unset DESK_RUN_FD9; fi
+  if [ -n "$gate" ] && [ -n "$fd9" ]; then export DESK_GATE_FD9=1; else unset DESK_GATE_FD9; fi
   [ -z "${lane:-}" ] || export DESK_RUN_POOL="$lane"
   exec ${measure[@]+"${measure[@]}"} "$@"
 }
@@ -231,8 +247,10 @@ watch_caller() {
   [ -z "$outer" ] && [ -z "$watching" ] || return 0
   watching=1
   # Started from /, never from the run's directory: the watch outlives the run by up to a poll, and a
-  # process working in a worktree holds it from a spawn (pass.mjs busyWorktree).
-  (cd / && exec node "$here/lock-caller-watch.mjs" "$$") 9>&- </dev/null >/dev/null 2>&1 &
+  # process working in a worktree holds it from a spawn (pass.mjs busyWorktree). $PPID is the parent
+  # this script started under, fixed before the command runs, so a caller that dies before the watch
+  # has looked is still seen as gone.
+  (cd / && exec node "$here/lock-caller-watch.mjs" "$$" "$PPID") 9>&- </dev/null >/dev/null 2>&1 &
 }
 # The command knows it already runs inside a slot of this lock, so a script that takes a slot itself
 # (tests/related.sh) does not wait for a second one behind its own.
@@ -254,6 +272,11 @@ unset DESK_LIGHT_SMALL
 # failing broker) falls back to the light slot below, so a run is never left with neither.
 # The script a command runs: its first word past an `env`, VAR=value words and a shell's options.
 script_of() {
+  # A gated run's local-gate.mjs wrapper (above) is seen through to the command it runs.
+  if [ "${1##*/}" = node ] && [ "${2##*/}" = local-gate.mjs ]; then
+    while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+    [ "$#" -gt 0 ] && shift
+  fi
   [ "${1##*/}" = env ] && shift
   while [ "$#" -gt 0 ]; do case "$1" in [A-Za-z_]*=*) shift ;; *) break ;; esac; done
   case "${1##*/}" in
@@ -318,8 +341,11 @@ start_stamp() {
     set -- $s; local IFS=_; printf '%s' "$*"
   fi
 }
-queue() { queued=1; mkdir -p "$wdir" 2>/dev/null && start_stamp > "$wdir/$$" 2>/dev/null; note queued; }
-unqueue() { [ -z "$queued" ] || rm -f "$wdir/$$" 2>/dev/null; }
+# Beside the marker, `<pid>.lease` says this wrapper reads a slot kind the lease-kinds row does not name
+# as on, so a reader tells it from an older release's wrapper, which waits on the lock files alone
+# (leases.mjs olderWaiters). The tag goes first and comes off last, so no reader finds the marker alone.
+queue() { queued=1; mkdir -p "$wdir" 2>/dev/null && : > "$wdir/$$.lease" 2>/dev/null && start_stamp > "$wdir/$$" 2>/dev/null; note queued; }
+unqueue() { [ -z "$queued" ] || rm -f "$wdir/$$" "$wdir/$$.lease" 2>/dev/null; }
 gave_up() { unwatch; unqueue; note gave-up; echo "with-lock.sh: gave up waiting for the $name lock after ${timeout}s" >&2; exit 75; }
 # Headroom admission's look at this run while it waits (admission.mjs watch): in the background, so the
 # wait itself is unchanged. It judges the run once its marker is in the waiting directory, which it is
@@ -333,7 +359,9 @@ watch_admission() {
   node "$here/admission.mjs" watch "$name" --pid "$$" --marker "$wdir/$$" 9>&- </dev/null >/dev/null 2>&1 &
   admit_pid=$!
 }
-unwatch() { [ -z "$admit_pid" ] || kill "$admit_pid" 2>/dev/null; admit_pid=""; }
+# The watch is reaped here, its status unsaid: left for bash to reap while the script runs on (a run
+# granted its lease goes on to take a lock file), it says "Terminated" on the command's stderr.
+unwatch() { [ -z "$admit_pid" ] || { kill "$admit_pid" 2>/dev/null; wait "$admit_pid" 2>/dev/null; }; admit_pid=""; }
 # The run holds its lock: it waits no longer, and its command is told which lock and how long it waited.
 held() { unwatch; unqueue; w="$(waited_s)"; export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$w"; }
 # Says once that this run waits, with the lock's state ($1) and, for the test and light locks, who holds
@@ -352,8 +380,9 @@ say_waiting() {
   echo "with-lock.sh: waiting for $name lock ($1)${by:+: $by}" >&2
 }
 
-# The slot lease. Anything but shadow or on, a failing node included, is off.
-lease_mode="$(node "$here/slot-lease.mjs" mode 2>/dev/null)" || lease_mode=off
+# The slot lease. Anything but shadow or on, a failing node included, is off. Its stderr names a
+# lease-kinds row the machine profile check cannot read. The mode read here holds for the whole run.
+lease_mode="$(node "$here/slot-lease.mjs" mode)" || lease_mode=off
 [ "$name" = install ] && lease_mode=off
 # The light lock's express lane: one slot of its own, a lock file outside light-lock-max and never
 # gated on headroom, for a run its caller says is small (DESK_LIGHT_SMALL=1, as tests/related.sh does)
@@ -363,7 +392,7 @@ lease_mode="$(node "$here/slot-lease.mjs" mode 2>/dev/null)" || lease_mode=off
 # kind on, the broker takes the lane's lock directory once the pool refuses the run (exit 10).
 express=""; lane=""; elock="$dir/desk-light.lock.express"
 if [ "$name" = light ] && [ "$small" = 1 ] \
-  && [ "$(node "$here/desk-env.mjs" machine get light-express-lane 2>/dev/null)" = on ]; then
+  && [ "$(node "$here/desk-env-cli.mjs" machine get light-express-lane 2>/dev/null)" = on ]; then
   express=1
 fi
 # Says, once, that a small run found the pool's slots held and takes the express lane instead.
@@ -379,54 +408,62 @@ granted() {
     node "$here/admission.mjs" express "$name" --pid "$owner" </dev/null >/dev/null 2>&1 || true
     note grant; return 0
   fi
-  if [ "$lease_mode" = shadow ] && node "$here/slot-lease.mjs" take "$name" --pid "$owner" --waited "$w" -- "$@" </dev/null >/dev/null 2>&1; then return 0; fi
+  if [ "$lease_mode" = shadow ] && node "$here/slot-lease.mjs" take "$name" --pid "$owner" --mode shadow --waited "$w" -- "$@" </dev/null >/dev/null 2>&1; then return 0; fi
   note grant
 }
+# How many commands may hold this lock at once: sets slots, ceiling and admit_on. Read before any lease
+# is taken, so a run granted one starts its command at once; the pool may grow while it waits, so a
+# granted run reads it again where every lock file up to the ceiling read here is held (below).
+read_pool() {
+  slots=1
+  if [ "$name" = test ] || [ "$name" = tsc ]; then
+    want="${DESK_TEST_LOCK_SLOTS:-}"
+    # desk-env reads the profile as every other caller does; with no profile, row or node it prints
+    # nothing and the lock keeps one slot.
+    [ -n "$want" ] || want="$(node "$here/desk-env-cli.mjs" machine get test-lock-slots 2>/dev/null)"
+    # Read as base 10: bash arithmetic on slots or ceiling (take_free's retry) reads 08 as octal and fails.
+    case "$want" in ''|*[!0-9]*) ;; *) want=$((10#$want)); [ "$want" -ge 1 ] && slots="$want" ;; esac
+  fi
+  # Headroom admission on (admission.mjs pool prints `on <floor> <ceiling>`): `slots` is the floor, and
+  # the slots from there to `ceiling` are taken only on an admit. A ceiling at the floor has no slot to
+  # admit to, so the lock is today's. Anything else leaves it off.
+  admit_on=""; ceiling="$slots"
+  case "$name" in
+    test|tsc|light)
+      read -r amode afloor aceil <<<"$(node "$here/admission.mjs" pool "$name" 2>/dev/null)"
+      case "${afloor:-}${aceil:-}" in ''|*[!0-9]*) ;; *)
+        if [ "$afloor" -ge 1 ] && [ "$aceil" -ge "$afloor" ]; then
+          if [ "${amode:-}" = on ]; then
+            slots="$afloor"; ceiling="$aceil"
+            [ "$aceil" -gt "$afloor" ] && admit_on=1
+          elif [ "$name" = light ]; then
+            # The light floor is desk-env lightLockSlots whatever the admission mode.
+            slots="$afloor"; ceiling="$afloor"
+          fi
+        fi ;;
+      esac ;;
+  esac
+}
+read_pool
 t0=$SECONDS
 if [ "$lease_mode" = on ]; then
   # The lease's own queued, grant and gave-up lines carry this run's wait. A wait for the lease holds
   # the same marker as one on the lock files, so admission looks at it the same way.
   watch_admission
-  if [ -n "$timeout" ]; then node "$here/slot-lease.mjs" take "$name" --pid "$$" --timeout "$timeout" ${express:+--express "$elock.d"} -- "$@" </dev/null
-  else node "$here/slot-lease.mjs" take "$name" --pid "$$" ${express:+--express "$elock.d"} -- "$@" </dev/null; fi
+  if [ -n "$timeout" ]; then node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on --timeout "$timeout" ${express:+--express "$elock.d"} -- "$@" </dev/null
+  else node "$here/slot-lease.mjs" take "$name" --pid "$$" --mode on ${express:+--express "$elock.d"} -- "$@" </dev/null; fi
   rc=$?
   unwatch
   case $rc in
-    0) export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$((SECONDS - t0))"; watch_caller; run_cmd "$@" ;;
+    0) on_granted=$((SECONDS - t0)) ;;   # runs below, once it also holds a free lock file
     10) w=$((SECONDS - t0)); took_express; granted "$$" "$@"; export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$w"; watch_caller; run_cmd "$@" ;;
     75) exit 75 ;;
-    *) lease_mode=off; t0=$SECONDS ;;   # it said why: the lock files below, as with the kind off
+    # It said why: the lock files below, as with the kind off, sized afresh (the pool read before the
+    # wait may have shrunk since).
+    *) lease_mode=off; read_pool; t0=$SECONDS ;;
   esac
 fi
 
-# How many commands may hold this lock at once.
-slots=1
-if [ "$name" = test ] || [ "$name" = tsc ]; then
-  want="${DESK_TEST_LOCK_SLOTS:-}"
-  # desk-env reads the profile as every other caller does; with no profile, row or node it prints
-  # nothing and the lock keeps one slot.
-  [ -n "$want" ] || want="$(node "$here/desk-env.mjs" machine get test-lock-slots 2>/dev/null)"
-  case "$want" in ''|*[!0-9]*|0) ;; *) slots="$want" ;; esac
-fi
-# Headroom admission on (admission.mjs pool prints `on <floor> <ceiling>`): `slots` is the floor, and
-# the slots from there to `ceiling` are taken only on an admit. A ceiling at the floor has no slot to
-# admit to, so the lock is today's. Anything else leaves it off.
-admit_on=""; ceiling="$slots"
-case "$name" in
-  test|tsc|light)
-    read -r amode afloor aceil <<<"$(node "$here/admission.mjs" pool "$name" 2>/dev/null)"
-    case "${afloor:-}${aceil:-}" in ''|*[!0-9]*) ;; *)
-      if [ "$afloor" -ge 1 ] && [ "$aceil" -ge "$afloor" ]; then
-        if [ "${amode:-}" = on ]; then
-          slots="$afloor"; ceiling="$aceil"
-          [ "$aceil" -gt "$afloor" ] && admit_on=1
-        elif [ "$name" = light ]; then
-          # The light floor is desk-env lightLockSlots whatever the admission mode.
-          slots="$afloor"; ceiling="$afloor"
-        fi
-      fi ;;
-    esac ;;
-esac
 recheck="${DESK_ADMIT_RECHECK_S:-10}"
 # A leading zero is refused too: bash reads 08 as octal, and the arithmetic error would end the wait.
 case "$recheck" in ''|*[!0-9]*|0*) recheck=10 ;; esac
@@ -470,6 +507,44 @@ slot_order() {
 # suite from a wedged one. The file outlives the holder; a reader checks the pid is still there.
 holder() { echo "$$" > "$(slot_path "$1").pid" 2>/dev/null || true; }
 held_text() { if [ -n "$express" ]; then echo "all $slots slots and the express lane held"; else echo "all $slots slots held"; fi; }
+
+# A run granted its lease with the slot kind on also takes the first free lock file of its lock, without
+# waiting, and holds it while the command runs, so a wrapper of an older release, which waits on the lock
+# files alone, queues behind it rather than taking the same slot. None free: the lease alone.
+# take_free <from> <to>: takes the first free lock file of slots from..to; 1 when none is free.
+take_free() {
+  local i="$1" d p x live
+  if command -v flock >/dev/null 2>&1; then
+    while [ "$i" -le "$2" ]; do
+      if exec 9>>"$(slot_path "$i")"; then
+        flock -n 9 && { holder "$i"; return 0; }
+        exec 9>&-
+      fi
+      i=$((i + 1))
+    done
+  elif [ -d "$dir" ] && [ -w "$dir" ]; then
+    while [ "$i" -le "$2" ]; do
+      d="$(slot_path "$i").d"
+      # A directory whose holders have all exited is taken over, as the mkdir path below does.
+      if [ -d "$d" ] && p="$(cat "$d/pid" 2>/dev/null)" && [ -n "$p" ]; then
+        live=""; for x in $p; do kill -0 "$x" 2>/dev/null && live=1; done
+        [ -n "$live" ] || { mv "$d" "$d.stale.$$" 2>/dev/null && rm -rf "$d.stale.$$" 2>/dev/null; }
+      fi
+      mkdir "$d" 2>/dev/null && { echo "$$" > "$d/pid"; return 0; }
+      i=$((i + 1))
+    done
+  fi
+  return 1
+}
+if [ -n "${on_granted:-}" ]; then
+  # The pool can have grown while the run waited for its lease (the light floor follows free memory):
+  # with every file up to the ceiling read before the wait held, it is read again and the new slots tried.
+  if ! take_free 1 "$ceiling"; then
+    was="$ceiling"; read_pool
+    [ "$ceiling" -le "$was" ] || take_free "$((was + 1))" "$ceiling" || true
+  fi
+  export DESK_LOCK_CLASS="$name" DESK_LOCK_WAITED="$on_granted"; watch_caller; run_cmd "$@"
+fi
 
 if command -v flock >/dev/null 2>&1; then
   if [ "$slots" -eq 1 ] && [ -z "$admit_on" ] && [ -z "$express" ]; then

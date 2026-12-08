@@ -205,7 +205,7 @@ verdict:
 
 ```
 node ~/.claude/desk/bin/phase0-report.mjs --days 7 > <out>/phase0-baseline.txt
-node ~/.claude/desk/bin/bench-report.mjs --tasks <tasks.json> [--out <dir>] [--blind <dir>] [--baseline <file>] [--plans <file>]
+node ~/.claude/desk/bin/bench-report.mjs --tasks <tasks.json> [--out <dir>] [--blind <dir>] [--baseline <file>] [--plans <file>] [--baseline-arm <arm>]
 ```
 
 Each report written also appends one line to `bench-results.jsonl` in the desk usage dir, beside
@@ -214,8 +214,10 @@ accepted, rejected and failed, pass rate, £ per accepted task and blind score. 
 accepted of every run accepted, rejected or failed, so a run that timed out counts against it. An
 OpenCode Go arm's £ per accepted task measures each `usd` window on its plan row by the dollars each
 accepted run counted against the allowance, so the model's monthly limit binds where it is the
-tightest. Its baseline arm is the report's one arm on Claude; an arm stopped before any run has no
-model and is not counted as one. With none, or more than one, the line says so. A worker model
+tightest. Its baseline arm is the arm on Claude that `--baseline-arm` names; without it, the report's
+one arm on Claude, or of several the one named `opus`, else the first in arm order. An arm stopped
+before any run has no model and is not counted as one. The line records the baseline arm and why,
+and with no arm on Claude it has none and says so. A worker model
 lever's value that names an endpoint model (`<provider>/<model>`) is drawn on live tickets only once
 its newest line passes; the worker-model lever's first is `opencode-go/kimi-k3.1-pro`. A line passes
 when the model ran the same tasks as the baseline arm, its £ per accepted task is no more than the

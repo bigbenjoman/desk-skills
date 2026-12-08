@@ -48,6 +48,7 @@ export const SKIP_ROUTE = Object.freeze({
   shadow_off: 'skip', settings_invalid: 'skip', approval_absent: 'skip', approval_revoked: 'skip', approval_mismatch: 'skip',
   deadline_unset: 'skip', request_limit_unset: 'skip', billing_unverified: 'skip', overage_enabled: 'skip', quota_shared: 'skip',
   quota_unverified: 'skip', key_unreadable: 'fallback', projection_invalid: 'fallback', no_reservation: 'fallback',
+  reservation_pending: 'fallback',
 });
 if (SKIP.some((s) => !Object.hasOwn(SKIP_ROUTE, s))) throw new Error('model-router: a classifier skip has no route in SKIP_ROUTE');
 
@@ -71,7 +72,7 @@ const digest = (v) => createHash('sha256').update(stable(v)).digest('hex').slice
 // ---- the policy ---------------------------------------------------------------------------------
 const has = (o, keys) => only(o, keys) && keys.every((k) => Object.hasOwn(o, k));
 const tokens = (a) => Array.isArray(a) && a.every((s) => typeof s === 'string' && PART.test(s)) && new Set(a).size === a.length;
-const isoTime = (s) => typeof s === 'string' && /^\d{4}-\d\d-\d\dT/.test(s) && Number.isFinite(Date.parse(s));
+export const isoTime = (s) => typeof s === 'string' && /^\d{4}-\d\d-\d\dT/.test(s) && Number.isFinite(Date.parse(s));
 
 function checkCandidate(c) {
   if (!only(c, ['provider', 'model', 'harness', 'effort', 'tools', 'data_handling', 'evidence'])) return null;
@@ -166,8 +167,9 @@ export function subscriptionStanding(c, at, { claude = claudeReading, codex = co
   const reading = claude(at);
   if (reading?.missing) return { allowance: 'no_login', why: reading.missing };
   if (!someWindow(reading)) return { allowance: 'unread' };
+  const asOf = Number.isFinite(reading.at) ? { as_of: new Date(reading.at).toISOString() } : {};
   const full = fullWindow(reading, at);
-  return full ? { allowance: 'exhausted', why: `the ${full.type} window is at ${full.pct}% until ${resetAt(full.resetsAt)}` } : { allowance: 'ok' };
+  return full ? { allowance: 'exhausted', why: `the ${full.type} window is at ${full.pct}% until ${resetAt(full.resetsAt)}`, ...asOf } : { allowance: 'ok', ...asOf };
 }
 
 // A candidate's standing read now from local files, with no probe. An endpoint model's through the gate
@@ -186,17 +188,39 @@ export function readStanding(c, at, { rows = null, results, providers, readings,
   return { allowance: hold.kind === 'allowance' && !hold.unreadable ? 'exhausted' : 'unusable', bench: 'passed', why: hold.why };
 }
 
+// Where a route's eligibility evidence comes from, read with no probe, as of when and until when, and
+// how it stands at the snapshot's time: `absent` with no evidence, `expired` past its expiry,
+// `unverified` verified after the snapshot; its allowance reading `absent` where none was read.
+//   -> { source, verified_at, expires_at, evidence, reading_as_of, reading }
+function provenanceOf(c, s, at) {
+  const e = c.evidence;
+  const evidence = !e ? 'absent' : Date.parse(e.verified_at) > at ? 'unverified' : Date.parse(e.expires_at) <= at ? 'expired' : 'current';
+  const endpoint = isEndpointModel(leverOf(c));
+  // Only `ok` and `exhausted` come from an allowance actually read; `unusable` stops before it.
+  const unread = !s || !['ok', 'exhausted'].includes(s.allowance);
+  return {
+    source: endpoint ? 'endpoint_gate' : 'login_reading',
+    verified_at: e?.verified_at ?? null, expires_at: e?.expires_at ?? null, evidence,
+    reading_as_of: unread ? null : endpoint ? new Date(at).toISOString() : s.as_of ?? null,
+    reading: unread ? 'absent' : 'read',
+  };
+}
+
 // One timestamped reading of every candidate's standing, which both arms judge eligibility against. A
 // standing that cannot be read (a key file that will not open, say) leaves that route unusable, never
-// the snapshot unmade.
-//   -> { id, at, policy_digest, routes: { <route id>: <standing> } }
-//   opts: now, standing (readStanding), and readStanding's own options
-export function takeSnapshot({ policy, digest: policyDigest }, { now = Date.now(), standing = readStanding, ...opts } = {}) {
+// the snapshot unmade. With `startedAt` (a start's time), a snapshot taken at or after it is `observational`:
+// what stood when it was taken, never what stood when that start launched.
+//   -> { id, at, policy_digest, timing: 'observational' | 'launch' | null, routes: { <route id>: <standing> },
+//        provenance: { <route id>: provenanceOf } }
+//   opts: now, startedAt (ms), standing (readStanding), and readStanding's own options
+export function takeSnapshot({ policy, digest: policyDigest }, { now = Date.now(), startedAt = null, standing = readStanding, ...opts } = {}) {
   const at = new Date(now).toISOString();
   const rows = opts.rows ?? (policy.candidates.some((c) => isEndpointModel(leverOf(c))) ? readResults(opts.results) : []);
   const read = (c) => { try { return standing(c, now, { ...opts, rows }); } catch (e) { return { allowance: 'unusable', why: e.message }; } };
   const routes = Object.fromEntries(policy.candidates.map((c) => [c.route, read(c)]));
-  return { id: digest({ policy_digest: policyDigest, at, routes }), at, policy_digest: policyDigest, routes };
+  const provenance = Object.fromEntries(policy.candidates.map((c) => [c.route, provenanceOf(c, routes[c.route], now)]));
+  const timing = Number.isFinite(startedAt) ? (now >= startedAt ? 'observational' : 'launch') : null;
+  return { id: digest({ policy_digest: policyDigest, at, timing, routes, provenance }), at, policy_digest: policyDigest, timing, routes, provenance };
 }
 
 // A route's window: a Claude model's from its family and version, any other model's as model-windows.json
@@ -283,7 +307,7 @@ export function recommend({ policy: loaded, snapshot, assessment = null, fallbac
   const parts = (r) => (r ? parseRoute(r) : null);
   const fbRow = ranked.find((e) => e.route === fallback);
   const out = {
-    ticket, policy_digest: policyDigest, snapshot: { id: snapshot.id, at: snapshot.at },
+    ticket, policy_digest: policyDigest, snapshot: { id: snapshot.id, at: snapshot.at, timing: snapshot.timing ?? null },
     fallback: { route: fallback, parts: fb, eligible: fbRow ? fbRow.eligible : null },
     assessment: assessmentOf(assessment), work: work ?? null,
     eligibility: ranked,

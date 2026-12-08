@@ -12,8 +12,8 @@
 // the pass's take or urgent push), its raised step carries the arm and the flag (raisedOf).
 //
 // Nothing is pushed in quiet hours, 22:00 to 08:00 local time: an ask handed on then is pushed once
-// they end, unless a check-in digest has listed it first. A park reading `PRODUCTION BROKEN:` is the
-// pass's to push, at any hour and on every arm (digest.mjs urgentParks), so it is never pushed here.
+// they end, unless a check-in digest has listed it first. An urgent park (urgentPark) is the pass's to
+// push, so it is never pushed here.
 //
 // The pushes are reconciled on each supervisor tick, under its batch lock (duePushes): every park
 // still handed on and unanswered (<state>/handed.json) that its arm pushes, and that no push and no
@@ -34,6 +34,10 @@ import { writeJsonAtomic } from './dir-lock.mjs';
 import { nextCheckin, neverDefault } from './ask-defaults.mjs';
 import { askCategoryIn } from './decisions.mjs';
 import { PRODUCTION_BROKEN } from './promotion.mjs';
+
+// A park the pass pushes at once, at any hour and on every arm (digest.mjs urgentParks): one whose
+// question reads production broken, or an expedited ticket's (config §3b Expedite label).
+export const urgentPark = ({ question, expedited }) => !!expedited || PRODUCTION_BROKEN.test(question ?? '');
 
 const LEVER = 'question-handling';
 // Quiet hours, local: from QUIET_FROM o'clock to QUIET_TO o'clock the next morning.
@@ -96,7 +100,7 @@ export function duePushes(state, q, { queue, slug, now = new Date() } = {}) {
     if (!(arm === 'one-at-a-time' || (arm === 'mixed' && blocking(e.ticket, q)))) return [];
     const question = String(t.park.question ?? e.text ?? '');
     // A browser read waits for the next interactive session (needs-you queued), so it is never pushed.
-    if (PRODUCTION_BROKEN.test(question) || browserRead(question)) return [];
+    if (urgentPark({ question, expedited: t.expedited }) || browserRead(question)) return [];
     return [{ entry: e, ask: askId(e.ticket, since), ticket: e.ticket, since, question }];
   });
   if (!asks.length) return [];

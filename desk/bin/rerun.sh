@@ -31,7 +31,7 @@ preview_lease(){ # preview_lease <n> <names> <full>
 # and the step goes ahead without one. -> 0 to go ahead, 1 to wait for a later loop.
 preview_unit(){ # preview_unit <n> <state> <what it does>
   local said rc
-  said=$(node "$RERUN_BIN/desk-env.mjs" preview-slot --wait 0 "$REPO#$1" 2>&1 >/dev/null); rc=$?
+  said=$(node "$RERUN_BIN/desk-env-cli.mjs" preview-slot --wait 0 "$REPO#$1" 2>&1 >/dev/null); rc=$?
   case "$rc" in
     0) case "$said" in shadow:*) log "#$1 preview build: $said";; esac; return 0 ;;
     3) log "#$1 $2, but waits on the preview build before $3: ${said#refused: }"; return 1 ;;
@@ -99,7 +99,11 @@ EOF_JOBS
   [ -n "$all_ok" ] && ok="$ok$(printf '%s' "$g" | jq -r '.gate.failing[] | select(.runId == null) | .name')"
   printf '%s\n' "$names" >> "$SD/reruns-$1-$2"
   ok=$(printf '%s\n' "$ok" | awk 'NF && !seen[$0]++')
-  if [ -n "$ok" ]; then printf '%s\n' "$ok" >> "$SD/reruns-ok-$1-$2"; fi
+  if [ -n "$ok" ]; then
+    printf '%s\n' "$ok" >> "$SD/reruns-ok-$1-$2"
+    # Under config §3 standing-ci-rerun yes, listed under Taken for you (standing.mjs); never stops the rerun.
+    node "$RERUN_BIN/standing.mjs" taken ci-rerun "reran $(printf '%s' "$ok" | paste -sd ',' - | sed 's/,/, /g') on #$1 at ${2:0:9}" --pr "$1" >/dev/null 2>&1 || true
+  fi
 }
 
 # Run rather than sourced: the pass's call for one draft.

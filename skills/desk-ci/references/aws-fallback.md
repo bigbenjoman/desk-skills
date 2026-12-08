@@ -11,22 +11,75 @@ job's `runs-on`: at `on`, those jobs run on GitHub-hosted runners instead. When 
 taking jobs (a broken stack, a quota, an AWS outage), the watchdog turns it on, and only the user
 turns it off.
 
-**The watchdog** is desk-skills' `.github/workflows/aws-fallback-watch.yml`, every 10 minutes. For
+**The watchdog** is desk-skills' `.github/workflows/aws-fallback-watch.yml`, every 10 minutes, or the
+same workflow called from a repo in the watched org (below). For
 each repo in the desk-skills variable `DESK_AWS_WATCHED_REPOS` (comma-separated `owner/name`) it reads
 the AWS runner labels the repo's `.github/desk-ci.yml` declares (*A repo's AWS runners*, in
 `../SKILL.md`) at its default branch, then:
 
 | The repo | The watchdog |
 |---|---|
-| a job queued on a declared label for over 15 minutes | sets `DESK_AWS_FALLBACK` to `on`, opens an issue `AWS fallback on for <repo>` in desk-skills naming the repo, the time and the oldest queued job, then cancels every run with a job queued on a declared label and re-runs its cancelled jobs (only those, so a job that passed does not run twice); a comment on the issue names any run not re-run, to cancel and re-run by hand |
+| a job queued on a declared label for over 15 minutes | sets `DESK_AWS_FALLBACK` to `on`, opens an issue `AWS fallback on for <repo>` in the repo running the watch naming the repo, the time and the oldest queued job, then cancels every run with a job queued on a declared label and re-runs its cancelled jobs (only those, so a job that passed does not run twice); a comment on the issue names any run not re-run, to cancel and re-run by hand |
 | every job on a declared label started within 15 minutes | changes nothing |
 | its fallback already on | leaves it on and opens no second issue; it opens one only when none was opened since the fallback went on (the first failed to open, or someone turned it on by hand) |
 | declares no AWS runner labels | changes nothing |
 | its `.github/desk-ci.yml` cannot be read (no file, or an API error) | changes nothing, names the repo and the error in the run's log, and fails the run once every repo is checked |
 
-It reads and writes the watched repos with the desk-skills secret `DESK_AWS_FALLBACK_TOKEN`, a
-fine-grained token with Variables and Actions write and Contents read on each of them. With no secret
-the run fails and changes nothing.
+It reads each watched repo with an installation token of the read-only `desk-mirror-reader` GitHub
+App (desk-skills secrets `DESK_GH_APP_ID` and `DESK_GH_APP_PRIVATE_KEY`), which the workflow mints in
+one step per owner. A repo whose owner has no such step, or whose token could not be minted (the App
+is not installed there, or the secrets are wrong), is logged as unchecked and fails the run once every
+other repo is checked. It writes (the fallback variable, the cancels and re-runs) only with the
+desk-skills secret `DESK_AWS_FALLBACK_TOKEN`, a fine-grained token with Variables and Actions write on
+each watched repo. With no such secret the run fails and changes nothing. Watching a repo of a new
+owner means installing the App there and adding that owner's step to the workflow.
+
+### Running it from the watched org's own repo
+
+The watch can run from a repo in the org it watches instead, on that org's runners, so it takes no
+desk-skills runner slots. That repo needs:
+
+- **A caller workflow named `.github/workflows/aws-fallback-watch.yml`**, the name `status` reads
+  for the watchdog's last run:
+
+  ```yaml
+  name: aws fallback watch
+  on:
+    schedule:
+      - cron: '*/10 * * * *'
+    workflow_dispatch:
+  permissions:
+    contents: read
+  jobs:
+    watch:
+      permissions:
+        contents: read
+        issues: write
+      uses: bigbenjoman/desk-skills/.github/workflows/aws-fallback-watch.yml@main
+      with:
+        watched-repos: ${{ vars.DESK_AWS_WATCHED_REPOS }}
+      secrets:
+        DESK_GH_APP_ID: ${{ secrets.DESK_GH_APP_ID }}
+        DESK_GH_APP_PRIVATE_KEY: ${{ secrets.DESK_GH_APP_PRIVATE_KEY }}
+        DESK_AWS_FALLBACK_TOKEN: ${{ secrets.DESK_AWS_FALLBACK_TOKEN }}
+  ```
+
+  The called workflow checks out desk-skills' default branch and runs its `aws-fallback.mjs`. The
+  org's Actions policy must allow workflows from `bigbenjoman/desk-skills`.
+- **Three secrets**, the same as desk-skills': `DESK_GH_APP_ID` and `DESK_GH_APP_PRIVATE_KEY` for
+  the `desk-mirror-reader` App (installed on the watched org), and `DESK_AWS_FALLBACK_TOKEN`, the
+  fine-grained token with Variables and Actions write on each watched repo.
+- **The variable `DESK_AWS_WATCHED_REPOS`**, comma-separated `owner/name`, which the caller passes
+  as the `watched-repos` input.
+
+The issue `AWS fallback on for <repo>` then opens in the calling repo, with `issues: write` from the
+caller's job. Watching a repo of an owner the called workflow has no token step for still means
+adding that step in desk-skills.
+
+Then set this repo's §4 AWS fallback watch home (`desk-env get aws-watch-home`) to the calling repo,
+so `status` reads its `DESK_AWS_WATCHED_REPOS` and its watchdog's runs. Unset, `status` reads
+desk-skills. Once the caller has run, take its repos out of desk-skills' `DESK_AWS_WATCHED_REPOS`:
+a repo both watch gets a second issue from each outage.
 
 **Status and off** run from the user's machine with their own `gh` login:
 
@@ -36,7 +89,8 @@ node ~/.claude/desk/bin/desk-ci.mjs aws-fallback off --repo owner/name
 ```
 
 `status` prints, for the named repo or every repo the watchdog watches, whether its fallback is on and
-since when (the variable's last update), then when the watchdog last ran and how it ended. `off`
+since when (the variable's last update), then when the watchdog last ran in its home (§4 AWS
+fallback watch home, else desk-skills) and how it ended. `off`
 deletes the repo's `DESK_AWS_FALLBACK` and reads it back, so its next runs queue for its AWS runners
 again; if they still do not start, the watchdog turns it on again and opens a new issue.
 

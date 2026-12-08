@@ -24,6 +24,7 @@ import { spawnSync } from 'node:child_process';
 import { repoStateOf } from './desk-env.mjs';
 import { startDetached, detachedRecord, anyRunning, hooklessGit, gitError, dirtyPaths } from './check-build.mjs';
 import { parkOnlyNames } from './undraft.mjs';
+import { hostFixtureHead } from './host-actions.mjs';
 
 // The row's grammar is the config schema's: the items as { reads: [{ name, command, caps }], errors: [item] }.
 export { parseLiveReads } from './config-schema.mjs';
@@ -164,6 +165,13 @@ export function saveFixture(fixtures, key, name, out) {
   return to;
 }
 
+// The commit `worktree` is at, or null where it cannot be read.
+export function worktreeHead(worktree) {
+  const r = spawnSync('git', ['-C', worktree, 'rev-parse', 'HEAD'], { encoding: 'utf8' });
+  const sha = (r.stdout ?? '').trim();
+  return r.status === 0 && /^[0-9a-f]{40}$/.test(sha) ? sha : null;
+}
+
 // Where a ticket's fixtures are copied in its worktree, relative to the root: untracked, and kept out
 // of git status by the worktree's info/exclude.
 export const WORKTREE_FIXTURES = '.desk-fixtures';
@@ -189,18 +197,28 @@ function writeNew(to, data) {
 // and, for a named batch, the repo state's, where a person saves them and which a worker cannot read.
 // Only regular files of at most `max` bytes are copied; a name in both folders is copied from the
 // batch's. A file over the limit, a name holding a path separator, or anything that is not a regular
-// file (a symlink, a folder) is left, with why. Returns null when neither folder exists, otherwise
-// { dir, copied: [name], refused: [{ name, why }] }.
+// file (a symlink, a folder) is left, with why. A host action's output, saved for the head it ran at
+// (host-actions.mjs hostFixtureName), is copied only while the worktree is still at that head;
+// otherwise it is left, and an earlier copy removed. Returns null when neither folder exists,
+// otherwise { dir, copied: [name], refused: [{ name, why }] }.
 export function copyFixtures({ state, key, worktree, max = MAX_BYTES }) {
   const from = [...new Set([state, repoStateOf(state)])].map((s) => join(s, 'fixtures', key)).filter((d) => existsSync(d));
   if (!from.length) return null;
   const dir = join(worktree, WORKTREE_FIXTURES, key);
   const copied = [];
   const refused = [];
+  let head;
+  const now = () => (head === undefined ? (head = worktreeHead(worktree)) : head);
   for (const src of from) {
     for (const name of readdirSync(src).sort()) {
       if (copied.includes(name)) continue;
       if (/[/\\]/.test(name)) { refused.push({ name, why: 'its name holds a path separator' }); continue; }
+      const ranAt = hostFixtureHead(name);
+      if (ranAt && ranAt !== now()) {
+        refused.push({ name, why: `it is a result for ${ranAt.slice(0, 9)}, and the worktree is at ${now()?.slice(0, 9) ?? 'no commit'}` });
+        rmSync(join(dir, name), { force: true });
+        continue;
+      }
       const st = lstatSync(join(src, name));
       if (!st.isFile()) { refused.push({ name, why: `it is ${st.isSymbolicLink() ? 'a symlink' : 'not a file'}` }); continue; }
       if (st.size > max) { refused.push({ name, why: `it is ${st.size} bytes, over the ${max}-byte copy limit` }); continue; }

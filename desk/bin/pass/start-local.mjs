@@ -37,7 +37,7 @@ import {
   requeueStage,
   resumeCheck,
 } from '../handoff.mjs';
-import { copyFixtures } from '../live-read.mjs';
+import { copyFixtures, worktreeHead } from '../live-read.mjs';
 import { parseSetupSteps } from '../pass-metrics.mjs';
 import { remoteHung } from '../remote-git.mjs';
 import {
@@ -56,6 +56,7 @@ import { whyOf } from './spawn-loop.mjs';
 import {
   limitPreflight,
   loginVars,
+  onSubscription,
   preflight,
   preflightHitLimit,
   preflightNote,
@@ -105,7 +106,10 @@ export async function resumeKilled(ctx, t) {
   if (!t.worktree || !existsSync(t.worktree)) return fail(`its worktree ${t.worktree ?? '(none recorded)'} is gone. Requeue it for a fresh worker with queue.mjs requeue ${t.key}`);
   const loginDir = loginDirOf(t);
   const login = loginOf(loginDir);
-  const signedOutWhy = signedOut(ctx, login);
+  // A session started on an OpenCode Go subscription (start-login.mjs goPick) resumes on that
+  // subscription's key file and model, whatever the repo codes on now, and needs no Claude sign-in.
+  const go = t.login?.go ?? null;
+  const signedOutWhy = go ? null : signedOut(ctx, login);
   if (signedOutWhy) {
     const line = `${ended}: ${signedOutWhy}. Then requeue it with queue.mjs requeue ${t.key}, which starts a fresh session`;
     q('set', t.key, 'resume=null');
@@ -117,9 +121,9 @@ export async function resumeKilled(ctx, t) {
   const model = t.model && t.model !== 'default' ? t.model : '';
   // A session on an endpoint model resumes there or not at all: while its endpoint refuses a start (its
   // key file, its allowance), it waits.
-  const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model) : null;
-  if (endpointWhy) { sayWait('rerun', `${t.key}: its session runs on ${model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
-  const workerEnv = { AUTOPILOT_BRANCH: t.branch ?? '', AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: model,
+  const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model, { keyFile: go?.key_file ?? null }) : null;
+  if (endpointWhy) { sayWait('rerun', `${t.key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
+  const workerEnv = { AUTOPILOT_BRANCH: t.branch ?? '', AUTOPILOT_DATABASE: t.database ?? 'none', AUTOPILOT_MODEL: model, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}),
     ...(t.model_fallback ? { AUTOPILOT_MODEL_FALLBACK: t.model_fallback } : {}),
     ...(t.finder_fallback ? { AUTOPILOT_FINDER_FALLBACK: t.finder_fallback } : {}), ...loginVars(ctx, loginDir), ...handoffPctEnv(t) };
   const pre = preflight(ctx,t.key, t.worktree, workerEnv);
@@ -167,7 +171,7 @@ export async function resumeKilled(ctx, t) {
   // restart it at Stage 3 for that entry again.
   if (refreshed.seen && !DRY) q('set', t.key, `decisions_seen=${refreshed.seen}`);
   report.spawned.push(`${t.key} resumed ${usage ? 'after the usage limit lifted' : maint ? 'after the maintenance window' : boot ? 'after its stop for a planned reboot'
-    : budget ? `once after it stopped at the per-worker budget, with $${BUDGET_RESUME_USD} more to commit, push and finish its stage` : `after it was killed (${n} of ${RESUME.limit})`} — ${t.resume_why ?? 'reboot or crash'}; session ${t.session_id} port=${port}${INHERITS ? '' : ` login=${login.name}`}${refreshed.line}; ${preflightNote(pre.cost)}`);
+    : budget ? `once after it stopped at the per-worker budget, with $${BUDGET_RESUME_USD} more to commit, push and finish its stage` : `after it was killed (${n} of ${RESUME.limit})`} — ${t.resume_why ?? 'reboot or crash'}; session ${t.session_id} port=${port}${go ? ` on ${go.label}` : INHERITS ? '' : ` login=${login.name}${onSubscription(ctx, login)}`}${refreshed.line}; ${preflightNote(pre.cost)}`);
   runningKeys.add(t.key);
   if (reviewOnlyTry(t)) reviewKeys.add(t.key);
 }
@@ -180,6 +184,21 @@ const tailBrief = (t) => `## Your PR has merged: run only the steps after the me
   'whatever the last round or its park left undone before the merge. ' +
   `Run only the steps left after a merge: desk-ticket Stage 8 (the Jira comment, then the move to §4 Done state where config §3 jira-close-own-merged is yes, else to §4 Review state) and Stage 9, ` +
   `then end with AUTOPILOT_DONE: pr=${t.cleared.tail.pr} jira=<its status>. A step config §3 does not grant parks naming that step, as it would at Stage 8.\n`;
+
+// What settled the ticket's last park, for its briefing. A result that holds for one commit only (a
+// host action's, `cleared.head`) is given only while the worktree is still at that commit: once the
+// branch has moved, the worker is told the result is stale and is not handed it (copyFixtures leaves
+// its fixture out too).
+function clearedBrief(t, wt) {
+  if (!t.cleared?.what) return '';
+  const parked = t.prev_park?.question ? `The last round parked on: ${t.prev_park.question}\n` : '';
+  const at = t.cleared.head ? worktreeHead(wt) : null;
+  if (t.cleared.head && at !== t.cleared.head) {
+    return `## What cleared your last park\n\n${parked}A pass ran what it asked for at ${t.cleared.head.slice(0, 9)}, but your worktree is now at ${at?.slice(0, 9) ?? 'no readable commit'}, ` +
+      'so that result is stale and is not given to you. Park asking for it again if you still need it at your new head.\n';
+  }
+  return `## What cleared your last park\n\n${parked}A pass found it settled: ${t.cleared.what}. Carry on from that result, and do not ask for it again.\n`;
+}
 
 // The briefing carries what a fresh `claude -p` cannot infer: who to ask, what sibling tickets have
 // learnt, and — critically — the answers the user has already given. Compose it, never overwrite the
@@ -219,9 +238,7 @@ export function writeBrief(ctx, t, wt, handoff = '', { notes = !handoff, migrate
     migrateFailed && `## Your database did not migrate\n\nSetup could not apply migrations to ${migrateFailed} (with an app per database, a failed seed counts too), so it is empty or partial. The output is in ${join(wt, '.desk-migrate.log')}. ` +
       'Read it and run §4 Database migrate (and §4 Seed, where a seed failed) yourself, for the database that failed only, before trusting anything that needs data; if it still fails, say so rather than reporting a data-dependent check as passed.\n',
     fixturesBrief(ctx, t.key, wt),
-    t.cleared?.tail ? tailBrief(t)
-      : t.cleared?.what && `## What cleared your last park\n\n${t.prev_park?.question ? `The last round parked on: ${t.prev_park.question}\n` : ''}` +
-      `A pass found it settled: ${t.cleared.what}. Carry on from that result, and do not ask for it again.\n`,
+    t.cleared?.tail ? tailBrief(t) : clearedBrief(t, wt),
     leaseRefusedBrief(t),
     priorAnswers && `These questions were put to the user before you started. Their answers are binding — do not re-ask them.\n\n${priorAnswers}`,
     notes && existsSync(notesFile) ? `${notesHead}${capNotes(readFileSync(notesFile, 'utf8'), notesFile, MAX_NOTES - Buffer.byteLength(notesHead))}` : '',

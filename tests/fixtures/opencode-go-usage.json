@@ -1,0 +1,6 @@
+{
+  "recorded": true,
+  "source": "RECORDED 2026-12-05: one GET https://opencode.ai/inference/go/v1/usage with a Go subscription's key, HTTP 200 (DS-1281, saved by Ben at the batch's fixtures/DS-1281/go-usage.json; no key in it). `body` is the response verbatim: each window's status, percent used and ISO reset time, and no email, plan or allowance.",
+  "status": 200,
+  "body": {"usage":{"rolling":{"status":"ok","percent":0,"resetsAt":"2026-12-05T21:48:12.767Z"},"weekly":{"status":"ok","percent":24,"resetsAt":"2026-12-07T00:00:00.000Z"},"monthly":{"status":"ok","percent":12,"resetsAt":"2026-12-23T09:24:35.000Z"}}}
+}

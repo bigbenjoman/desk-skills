@@ -1,21 +1,95 @@
 name: base tests
 
-# The full suite on each push to a feature base (feat/**), the branch a batch's PRs merge into before
+# The suites its change from main reaches (every suite where that cannot be read) on each push to a
+# feature base (feat/**), the branch a batch's PRs merge into before
 # its promotion PR takes them to main. tests.yml runs on pull requests, which GitHub does not run while
 # the promotion PR conflicts, and on pushes to main only, so without this a fix pushed to a red feature
 # base is never checked. Its checks are named after this job (`base tests / tests`, the one the merge
 # driver reads through §4 Base checks), never plain `tests`, so it cannot stand in for the required PR
-# check. Every push gets its own run and finishes, as on main: base-red reads each commit's result.
+# check. One run per base goes at a time and one waits: a push that lands while one waits replaces it,
+# and a run that started always finishes. base-red reads the newest completed run of the base's newest
+# commits, so a commit whose waiting run was replaced is read through the commit above it.
+#
+# desk's ticket branches are named feat/<KEY>-<slug> too, and each of their pushes already runs tests.yml
+# on its PR, so the gate job first asks GitHub whether the pushed branch is a ticket's. Only a branch
+# that is plainly one skips the suite; anything in doubt runs it, since a base left unchecked is worse
+# than a duplicate run:
+#   - any PR, of any state, into the branch: a batch base, the suite runs;
+#   - else an open PR from it into another feature branch: a ticket into a batch base, skipped;
+#   - else an open PR from it into the default branch with no "promote" in its title, in any case: a
+#     ticket into main, skipped. Every promotion title desk writes holds the word: "<KEY>: promote
+#     <branch> to <default>" (pass/promotion-pr.mjs promotionTitle), and the ticketless forms with no
+#     key, "promote <branch> to <default>" behind a type prefix (desk-env.mjs ticketlessTitle, from
+#     pass.mjs and needs-you.mjs). Keep the match that loose: a ticket titled "promote" only costs a
+#     duplicate run, while a narrower match would leave a ticketless base unchecked;
+#   - else (no open PR from it, a promotion PR, an unreadable answer, or the gate itself failing) it runs.
+# A branch just created whose PR is not open yet is read once more after a minute, as a worker pushes
+# its branch first and opens the PR straight after.
 on:
   push:
     branches: ['feat/**']
+
+# Per base ref, so one base never cancels or waits on another's runs. Not tests.yml's group, which a
+# called workflow sharing would deadlock.
+concurrency:
+  group: base-tests-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  gate:
+    name: base gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+    steps:
+      - name: Is this a batch base?
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OWNER: ${{ github.repository_owner }}
+          BRANCH: ${{ github.ref_name }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+          CREATED: ${{ github.event.created }}
+          WAIT: '60'
+        run: |
+          decide() {
+            echo "run=$1" >> "$GITHUB_OUTPUT"
+            if [ "$1" = true ]; then echo "$BRANCH: the suite runs: $2"; else echo "$BRANCH: no suite: $2"; fi
+            exit 0
+          }
+          for attempt in 1 2; do
+            into=$(gh api -X GET "repos/$REPO/pulls" -f state=all -f base="$BRANCH" -F per_page=1 --jq 'length') \
+              || decide true "the PRs into it could not be read"
+            [ "$into" = 0 ] || decide true "a PR merges into it, so it is a batch base"
+            heads=$(gh api -X GET "repos/$REPO/pulls" -f state=open -f head="$OWNER:$BRANCH" -F per_page=100 --jq '.[] | [.base.ref, .title] | @tsv') \
+              || decide true "the open PRs from it could not be read"
+            [ -n "$heads" ] && break
+            if [ "$attempt" = 1 ] && [ "$CREATED" = true ]; then
+              echo "$BRANCH was just created and has no open PR yet: reading again in ${WAIT}s"
+              sleep "$WAIT"
+            else
+              decide true "no open PR is from it, so it may be a batch base"
+            fi
+          done
+          while IFS=$'\t' read -r base title; do
+            if [ "$base" = "$DEFAULT" ] && printf '%s\n' "$title" | grep -qi 'promote'; then
+              decide true "its open PR into $DEFAULT is a promotion (\"$title\")"
+            fi
+          done <<< "$heads"
+          decide false "it is a ticket branch: its open PR runs tests, and no PR merges into it"
+
   base:
     name: base tests
+    needs: gate
+    # Runs unless the gate answered false: a gate that failed or answered nothing runs the suite.
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     # What tests.yml's jobs ask for; its record job, the only one writing issues, runs on main alone.
     permissions:
       contents: read

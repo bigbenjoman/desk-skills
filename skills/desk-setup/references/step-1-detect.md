@@ -331,7 +331,7 @@ How to turn what you find into rows:
   each as `` `<glob>: <why>` ``, e.g. `` `backend/**: build and push Lambda images first` ``; the
   user confirms or writes `none`. **The row must be set**: `none` is a fine answer, but while it is
   unset the merge driver refuses to start and clearance parks every PR. Say that clearance never merges a held PR, and
-  autopilot merges one only when `merge-hold-routine` is `yes` and the hold's routine passed at that head;
+  autopilot merges one only when `merge-hold-routine` is `yes` and the hold's check passed at that head;
   otherwise they report it with the reason and a person merges.
 
   **Only a step a person must take stays a person's hold.** Sort each proposed item with the same
@@ -344,27 +344,27 @@ How to turn what you find into rows:
   - **`person`**: its reason names one of the five ask classes (money or billing, legal or
     compliance, production or staging and their data, credentials, cost-bearing customer copy, a fact
     only the user holds), an approval or sign-off, a deploy, publish or migration, or a change to the
-    checks. Propose it as it is, with no routine. The classifier reads words, so a step that is
+    checks. Propose it as it is, with no check. The classifier reads words, so a step that is
     plainly a read or check an agent can run, in none of the ask classes, can print `person` on an
     incidental word ("read the dry-run comment listing the pages it would publish"): treat that one as
-    `agent` below. Once it names a routine, `hold-kind` prints `routine` whatever its wording.
+    `agent` below. Once it names a hold check desk ships, `hold-kind` prints `check` whatever its wording.
   - **`agent`**: a read or check an agent can run ("skim the Confluence Sync dry-run comment before
-    merging a PR that touches an e2e spec"). Do not propose it with no routine: every PR it holds
-    would go to the user. Write it a routine and propose the item as
-    `` `<glob>: <why>; desk runs: <command>` `` with §3 `merge-hold-routine` `yes`, or, where no
-    command can perform the check, leave the hold out and say why. The routine is a script in this
-    repo's config directory (`desk-env where` prints it as `CREDS`), `routines/<name>.sh`, run as
-    `bash <its absolute path>`: **read-only**, it reads the PR from `DESK_PR`, `DESK_HEAD_SHA` and
-    `DESK_REPO`, prints the step it is on, and exits 0 only when the check passes. Before proposing it,
-    run it against a recent PR the hold covers, plus a negative control for each way the check can
-    fail (the comment missing, the comment reporting a problem), and show each exit code.
-  - **`routine`**: it already names one; propose it as it is.
+    merging a PR that touches an e2e spec"). Where a hold check desk ships performs it
+    (`desk/bin/host-actions.mjs`, a handler marked `hold`), propose the item as
+    `` `<glob>: <why>; desk checks: <handler id>` `` with §3 `merge-hold-routine` `yes`. Where none
+    does, say so: the user keeps it as their hold or leaves it out. Never write command text into the
+    item (`; desk runs: <command>`): desk refuses it when config is read, and `hold-kind` prints
+    `refused`.
+  - **`check`**: it already names a hold check desk ships; propose it as it is.
+  - **`refused`**: it carries command text or names an id desk does not ship. Propose the rewrite
+    above where a shipped hold check performs the step; otherwise drop the `; desk …` part and keep it
+    as the user's hold.
 
   The user can force a hold to be a person's whatever its wording: `person only` anywhere in the
   reason makes `hold-kind` print `person`. The classifier reads words, so where an item `hold-kind`
   prints as `agent` is in one of the ask classes all the same (a fact only the user holds, copy
   whose length costs money), or the user says the step is theirs, add `; person only` to its reason
-  and propose it with no routine: never write a routine for it, and never leave it out.
+  and propose it with no check: never name a check for it, and never leave it out.
 
   **Then propose the holds on how CI checks things**, so a PR that changes the checks is never
   merged without a person. These are defaults the user confirms or declines one by one; a

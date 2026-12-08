@@ -112,6 +112,11 @@ jq '.["401"].files = ["infra/main.tf"]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/p
 db_config holds patch no 'infra/**: deploys the infrastructure on merge'
 rvloop; rvloop
 check "DS-1155 AC1: one touching §4 Merge holds is held for a person" '[ -z "$(merged)" ] && echo "$out" | grep -q "#401 HELD by §4 Merge holds — a person merges it"'
+check "DS-1157 AC4: held and green, it records its head under dependabot_hold_green, not the desk PRs' ticketless map" \
+  '[ "$(jq -r ".dependabot_hold_green[\"401\"].head" "$DESK_QUEUE")" = "$SHA401" ] && [ "$(jq -r ".ticketless_hold_green[\"401\"] // empty" "$DESK_QUEUE")" = "" ]'
+jq '.["401"].state = "closed"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+rvloop
+check "DS-1157 AC4: once it is no longer open, its held-green record goes" '[ "$(jq -r ".dependabot_hold_green[\"401\"]" "$DESK_QUEUE")" = null ]'
 
 db_prs ac4 "401|$SHA401|false|SUCCESS|$PATCH_T"
 db_config ac4 patch yes; rvloop; rvloop

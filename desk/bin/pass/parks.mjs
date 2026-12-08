@@ -34,7 +34,7 @@
 //   unpromoted {key, into}        -> intake.mjs unpromotedBase(key, into): the branch key merged into instead, and its promotion PR into `into`
 //   landed-here {key}             -> whether key is in another configured repo, or landed on the default branch
 import { isHeld, spinePark, leftPark, needsSession, mergedTailPr, holdsKept, stoppedHold, capacityHold, dateHeld, dateHoldOf, badLabelText, UNPROMOTED_AFTER_MS, promotionWords,
-  HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent, untilHeld, UNTIL_PREFIX } from '../batch-state.mjs';
+  HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent, untilHeld, UNTIL_PREFIX, inheritedBlockers, containerSubtasks } from '../batch-state.mjs';
 import { describeUntil, parseUntil, untilMet } from '../hold-until.mjs';
 import { describeCond, recorded, restateLapsed, RESTATE_MS } from '../clears-when.mjs';
 import { splitOwnEpic, closedUnlanded, isEpic } from '../desk-q-eta.mjs';
@@ -53,9 +53,12 @@ import { tryLabel } from './fix-tries.mjs';
 // A claimed ticket is released only by the claims loop, once its session is idle and its worktree
 // clean, so a condition that holds never hands it to a worker under a live session. A ticket left in a
 // finished feature batch is the person's to move, whatever its earlier park waited on.
-const clearable = (t) => {
+// A park the ask gate asks the person on (park.gate, ask-gate.mjs routeOf) is theirs, whatever its
+// condition: never requeued off it until they answer (settleClear's answered park).
+const clearable = (t, s) => {
   const c = t.park?.clears_when;
-  return !(t.state !== 'parked' || isHeld(t) || spinePark(t) || leftPark(t) || t.park?.claim?.session || !recorded(c) || passRuns(c.kind));
+  return !(t.state !== 'parked' || isHeld(t) || spinePark(t) || leftPark(t) || t.park?.claim?.session || !recorded(c) || passRuns(c.kind)
+    || (t.park?.gate?.asked && !s.answered?.has(t.key)));
 };
 // "base contains <branch>" is checked after the base sync, so the pass that syncs the base also
 // requeues what waited on it ("parks waiting on the base").
@@ -82,7 +85,7 @@ export function decideLapsedRestates(s) {
 // other than a not-now).
 export function* decideClears(s) {
   for (const t of Object.values(s.tickets)) {
-    if (clearable(t) && (t.park.clears_when.kind === BASE_CONTAINS) === s.onBase) yield* settleClear(t, s);
+    if (clearable(t, s) && (t.park.clears_when.kind === BASE_CONTAINS) === s.onBase) yield* settleClear(t, s);
     else if (!s.onBase && foreignOf(t)) yield* settleForeign(t, foreignOf(t), s);
   }
 }
@@ -444,6 +447,15 @@ export function* decideOutsideBlockers(s) {
 // disk, so it is asked once per pass; the GitHub read it makes for an archived batch whose merge
 // nothing recorded keeps its answer in that archive (pass.mjs epicMerged) and so has its own interval.
 //
+// Whether a blocker in no batch has landed, from its triage record `b` and blockerTruth `truth`: one Done
+// in Jira once its code is on the base, any other once a PR naming it is on the base and none is open.
+// An epic not Done lands only through its epic PR, never this.
+export const outsideLanded = (b, truth) => {
+  if (!b || closedUnlanded(b)) return false;
+  if (b.category === 'done') return truth?.landed === true;
+  return !isEpic({ name: b.type }) && truth?.onBase === true && !truth.open?.length;
+};
+
 // The snapshot: tickets, epic, triage (as for person-step holds), defaultBranch (the batch's base),
 // repoDefault (the repo's default branch), now (in ms), dry.
 export function* decideOutsideHolds(s) {
@@ -492,7 +504,7 @@ export function* decideOutsideHolds(s) {
       if (!done.has(p) && isEpic({ name: linked(p).type })) continue;
       const truth = yield* ask('landed', p);
       // Not Done in Jira: git alone lifts it, once a PR naming it is on the base and none is still open.
-      if (!done.has(p)) { if (truth?.onBase === true && !truth.open?.length) mergedNow.push(p); continue; }
+      if (!done.has(p)) { if (outsideLanded(linked(p), truth)) mergedNow.push(p); continue; }
       const isLanded = truth === undefined ? undefined : truth?.landed ?? null;
       if (isLanded === true) { landedNow.push(p); continue; }
       // A read that failed, or one not asked because this ticket's were read within the interval,
@@ -623,6 +635,95 @@ export function decideMergeOrder(s) {
     if (s.dry) { out.push(outLine(`merge order (dry run): ${t.key}: ${what}`)); continue; }
     out.push(set(t.key, `merge_order=${left.join('|') || 'null'}`),
       outLine(`merge order: ${t.key}: ${what}; ${left.length ? `still merges only after ${left.join(', ')}` : 'free to merge'}`));
+  }
+  return out;
+}
+
+// ---- a parked ticket's file claims -------------------------------------------
+// A ticket parked longer than config §3b "Release a parked ticket's file claims after (hours)"
+// (`releaseMs`, 0 never) stops holding back the tickets it shares files with (collides_with): each one
+// merge-ordered behind it (merge_order), or held behind it to start for that shared file alone (held_by,
+// at §3b "Overlap holds" `start`, which plan-batch names in overlap_held), is freed of it, and named in
+// its freed_from so the merge driver's --deps skip it too. A start hold overlap_held does not name stays:
+// a person's `queue.mjs hold`, which takes its keys out of overlap_held, or one from a queue planned
+// before overlap_held was recorded. A key that is the other ticket's Jira blocker stays: one in its
+// triage record, or one its epic's container story hands it (batch-state.mjs inheritedBlockers), a
+// container blocker standing for each of its subtasks. A ticket whose triage record does not read, or
+// reads its links unread, keeps every claim on it: its Jira blockers cannot be told apart. So does a start hold in a feature batch, where the feature plan may
+// order the pair too. A park a session has claimed is being worked, so it keeps its claims. Once it
+// resumes, its branch meets what the others merged as any conflict does, and the conflict fix covers
+// the overlap.
+//
+// Each write is guarded (claimReleaseStands), checked as it is applied and again under the queue lock,
+// where the ticket already holds the write: a `queue.mjs hold` landing meanwhile takes its keys out of
+// overlap_held while leaving held_by as it was, and an unguarded write would then drop the person's
+// hold. So a release leaves overlap_held as it is (only keys still in held_by are read from it), and the
+// guard reads overlap_held and the parked tickets, none of which the release writes. Its line carries the
+// ticket's key: pass.mjs says it only once the write is made.
+//
+// A hold naming another blocker (`queue.mjs hold C Z`) leaves P in overlap_held but writes a new park,
+// and the merge keeps the person's held_by and park while the release's state=triaged still lands. So
+// the guard also reads the ticket's park: the one the release was decided on, or null, which is all a
+// release that frees the ticket (queue-writer.mjs applySet) leaves there.
+//
+// The snapshot: tickets, triage, containers, feature, releaseMs, now, dry.
+// The guard on a release freeing the parked `freed`, `offHold` of them from a start hold, decided on the
+// ticket's park `park`: each of `offHold` still named in the ticket's overlap_held, its park still
+// `park` or null, and each of `freed` still parked with no session's claim. -> (ticket, queue) => boolean
+// With `held` ({ read, wrote }: the held_by the release was decided on and the one it writes), the
+// ticket's held_by must also be one of those two: a `queue.mjs set C held_by=P|Z` landing meanwhile
+// keeps the person's held_by under the merge while the release's state=triaged and park=null land, so
+// it is taken back whole and C stays held by Z.
+export function claimReleaseStands(offHold, freed, park = null, held = null) {
+  const read = JSON.stringify(park ?? null);
+  const heldOk = (x) => !held || [held.read, held.wrote].includes(blockersOf(x).join('|'));
+  return (x, cur) => offHold.every((p) => keysOf(x.overlap_held).includes(p))
+    && (offHold.length === 0 || x.park == null || JSON.stringify(x.park) === read)
+    && (offHold.length === 0 || heldOk(x))
+    && freed.every((p) => { const h = cur?.tickets?.[p]; return h?.state === 'parked' && !h.park?.claim?.session; });
+}
+export function decideClaimRelease(s) {
+  const out = [];
+  if (!(s.releaseMs > 0)) return out;
+  const since = (p) => Date.parse(p.park?.since);
+  const stale = new Set(Object.values(s.tickets).filter((p) => p.state === 'parked' && !p.park?.claim?.session
+    && s.now - since(p) > s.releaseMs).map((p) => p.key));
+  if (!stale.size) return out;
+  const hours = (k) => Math.floor((s.now - since(s.tickets[k])) / 3600e3);
+  const containers = s.containers ?? {};
+  // A ticket's Jira blockers read only from a record ticket-facts.mjs wrote them into: a `blockers`
+  // list, or `links: 'n/a'` for a key no tracker holds. Any other record (none, mid-triage, the model's
+  // own record a failed triage.sh run left before ticket-facts.mjs ran, or facts_error) has blockers
+  // this cannot see, so its ticket keeps every claim on it. -> Set of keys, or null unread.
+  const jiraOf = (k) => {
+    const rec = s.triage?.[k];
+    if (!rec || typeof rec !== 'object' || rec.facts_error) return null;
+    if (!Array.isArray(rec.blockers) && rec.links !== 'n/a') return null;
+    const own = Array.isArray(rec.blockers) ? rec.blockers : [];
+    return new Set(inheritedBlockers(k, own, containers).flatMap((b) => [b?.key, ...containerSubtasks(containers, b?.key)]));
+  };
+  for (const t of Object.values(s.tickets)) {
+    const shares = keysOf(t.collides_with);
+    if (!shares.some((p) => stale.has(p))) continue;
+    const jira = jiraOf(t.key);
+    if (!jira) continue;
+    const claim = (p) => p !== t.key && stale.has(p) && shares.includes(p) && !jira.has(p);
+    const order = keysOf(t.merge_order);
+    const by = blockersOf(t);
+    const offOrder = order.filter(claim);
+    const overlap = keysOf(t.overlap_held);
+    const offHold = s.feature ? [] : by.filter((p) => claim(p) && overlap.includes(p));
+    if (!offOrder.length && !offHold.length) continue;
+    const freed = [...new Set([...offOrder, ...offHold])];
+    const what = `${t.key} no longer waits on ${freed.map((p) => `${p} (parked ${hours(p)} h)`).join(', ')} for the files they share`;
+    if (s.dry) { out.push({ type: 'out', line: `file claims (dry run): ${what}` }); continue; }
+    const heldLeft = by.filter((p) => !offHold.includes(p)).join('|');
+    const fields = [
+      ...(offOrder.length ? [`merge_order=${order.filter((p) => !offOrder.includes(p)).join('|') || 'null'}`] : []),
+      ...(offHold.length ? [`held_by=${heldLeft || 'null'}`] : []),
+      `freed_from=${[...new Set([...keysOf(t.freed_from), ...freed])].join('|')}`,
+    ];
+    out.push({ ...set(t.key, ...fields), when: claimReleaseStands(offHold, freed, t.park, { read: by.join('|'), wrote: heldLeft }) }, { type: 'out', key: t.key, line: `file claims released: ${what}, parked past §3b's ${s.releaseMs / 3600e3} h` });
   }
   return out;
 }

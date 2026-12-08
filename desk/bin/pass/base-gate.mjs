@@ -37,8 +37,8 @@
 //   flush                  -> the queue flush's result: { ok, conflicts }
 //   start-gate             -> the pid of the base gate started in the background
 //   pending {pending}      the last action: whether the gate keeps the batch from being idle
-import { BASE_RED_MS, baseRedWait } from './deadlines.mjs';
-import { evaluateGate } from '../gate.mjs';
+import { BASE_RED_MS, BASE_RED_REPAIR_MS, baseRedWait } from './deadlines.mjs';
+import { evaluateGate, latestPerCheck } from '../gate.mjs';
 import { reviewGates } from '../fix-tries.mjs';
 import { waitOn } from './shared.mjs';
 
@@ -57,6 +57,23 @@ export function redChecks(checks, { lists = {}, only = null, aside = new Set() }
 // The red checks base-gate.mjs finish() counts as failures on the promotion PR (redChecks, above).
 export const baseGateRed = (checks, { required = [], stateChecks = [], draft = false } = {}) =>
   redChecks(checks, { lists: { required }, only: required, aside: draft ? reviewGates(stateChecks) : new Set() });
+
+// What else a draft promotion PR leaves draft on, beside the gate's own run, where a §4 Required check reads
+// skipped (CI that does not run on a draft): each §4 Base checks check passed on its head, the full suite
+// its base's push ran. { red, waiting }: those that finished other than with success, and those not yet
+// reported or still running. Out of draft, or with no required check skipped, nothing is asked.
+export function baseChecksHold(checks, { required = [], baseChecks = [], draft = false } = {}) {
+  const latest = latestPerCheck(checks ?? []);
+  const red = [];
+  const waiting = [];
+  if (!draft || !latest.some((c) => required.includes(c.name) && c.conclusion === 'skipped')) return { red, waiting };
+  for (const n of baseChecks) {
+    const hits = latest.filter((c) => c.name === n);
+    if (!hits.length || hits.some((c) => c.status !== 'completed')) waiting.push(n);
+    else if (hits.some((c) => c.conclusion !== 'success')) red.push(n);
+  }
+  return { red, waiting };
+}
 
 export function* decideBaseGate(s) {
   const pending = yield* gate(s);
@@ -228,13 +245,24 @@ function* gate(s) {
 //   known      whether the base's state is known: false when the driver's record is there but stale
 //   line       the red base's one line for the batch (base-red.mjs batchLine), with `red`
 //   repair     the repair key the spell is on, with " waiting" or " capped" where none is admitted, or null
+//   liveRepair whether a live repair holds the spell (pass.mjs baseRedLive), which sets its deadline
 //   repairWait the WAITING ON YOU line for a repair that needs the person (it could not be admitted or
 //              dropped, or it merged with the base still red), or null
+//   capAsks    [{ key, id }]: each needs-you ask a capped red put there, with the live repair row marked with
+//              it (cap_asked), or key null where none is (pass.mjs capAsksOf)
 //   at, dry    the pass's time (ISO), and a dry run
-// Actions: set-batch {fields}, notice {line} (the line for the report's RED BASE), and the shared report.
+// Actions: set-batch {fields}, notice {line} (the line for the report's RED BASE), drop-cap-ask {key, id}
+// (once the base reads green, the repair-cap ask taken off needs-you and its mark cleared), and the shared report.
+// An ask with no row of this batch's marked with it is taken off only by a batch that recorded the red: the
+// asks are the repo's, and a batch that never saw the red may not have read the base yet. The drops come
+// before the record is cleared, so a drop that fails can keep it (pass.mjs) and be tried again.
 export function decideBaseRed(s) {
   const was = s.recorded ?? null;
-  if (!s.red) return was && s.known && !s.dry ? [setBatch('base_red=null')] : [];
+  if (!s.red) {
+    if (!s.known || s.dry) return [];
+    const drops = (s.capAsks ?? []).filter((a) => a.key || was).map((a) => ({ type: 'drop-cap-ask', key: a.key, id: a.id }));
+    return [...drops, ...(was ? [setBatch('base_red=null')] : [])];
+  }
   const acts = [];
   const same = was?.branch === s.red.branch && was.since === s.red.since;
   // The checks failing and the merges named are the driver's as it reads them now; the spell's start,
@@ -247,8 +275,14 @@ export function decideBaseRed(s) {
   // mid-spell (a repair merged with the base still red) is said again; a record from before it has none.
   const mark = s.repair != null ? { repair: s.repair } : {};
   const moved = same && s.repair != null && was.repair !== undefined && was.repair !== s.repair;
-  const rec = same ? { ...was, ...live, ...mark }
-    : { branch: s.red.branch, check: live.check, checks: live.checks, since: s.red.since, deadline: new Date(Date.parse(s.red.since) + BASE_RED_MS).toISOString(), merges: live.merges, ...mark };
+  // The deadline follows the repair as each pass reads it: BASE_RED_REPAIR_MS from the spell's start while
+  // a live repair holds it, else BASE_RED_MS. An escalation made before a repair went live is taken back
+  // while the longer deadline is still ahead, so no item is raised inside a live repair's time.
+  const deadline = new Date(Date.parse(s.red.since) + (s.liveRepair ? BASE_RED_REPAIR_MS : BASE_RED_MS)).toISOString();
+  const kept = same ? { ...was, ...live, ...mark, deadline }
+    : { branch: s.red.branch, check: live.check, checks: live.checks, since: s.red.since, deadline, merges: live.merges, ...mark };
+  const { escalated: _e, ...unescalated } = kept;
+  const rec = kept.escalated && Date.parse(s.at) < Date.parse(deadline) ? unescalated : kept;
   if (!same || moved) acts.push({ type: 'notice', line: s.line });
   const { rec: next, line } = baseRedWait(rec, s.at);
   if (line) acts.push(waiting('step', line));

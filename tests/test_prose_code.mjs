@@ -4,8 +4,9 @@
 // tests/prose_code.covers (one path or glob per line, merged by union) names every module the check
 // imports, directly or through another (checked below), so a change to any of them runs this suite.
 // Each fixture under tests/fixtures/prose-code/ adds one kind of drift beside a reference the code has;
-// the check must name the bad one and pass the good one. Then the real skills and agents tree, against
-// the empty baseline, in-process and under two seconds.
+// the check must name the bad one and pass the good one. The real skills and agents tree is checked
+// in-process and under two seconds; holding it to the empty baseline is the static stage's check
+// (tests/static_checks.mjs).
 import childProcess from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -20,11 +21,11 @@ const started = [];
 for (const k of SPAWNERS) childProcess[k] = (...a) => { started.push(`${k} ${a[0]}`); throw new Error(`prose check started a process: ${k}`); };
 syncBuiltinESMExports();
 const t0 = performance.now();
-const { check, gate, readBaseline, report, optOuts, OPT_OUT, facts, verdict, staleReport, baselineEntries } = await import('./prose_check.mjs');
+const { check, gate, readBaseline, report, optOuts, OPT_OUT, facts, verdict, baselineEntries } = await import('./prose_check.mjs');
 const { markdownFiles } = await import('./command_shapes.mjs');
 const { DEFAULT_PATHS } = await import('./prose_scan.mjs');
 const R = join(dirname(fileURLToPath(import.meta.url)), '..');
-const tree = check(markdownFiles(DEFAULT_PATHS.map((p) => join(R, p))));
+check(markdownFiles(DEFAULT_PATHS.map((p) => join(R, p))));
 const ms = performance.now() - t0;
 Object.assign(childProcess, real);
 syncBuiltinESMExports();
@@ -90,7 +91,7 @@ const tagged = found('contract.md');
 t('DS-885 the refused, unknown and unreadable examples are named; the ones their validators take, and an untagged one, pass',
   lines('contract.md'), '6 contract results, 24 contract park, 36 contract invoice, 41 contract park');
 t('DS-885 AC1 the report names the file, the line and the validator\'s message that the refuter is claude or codex', report(tagged[0]).startsWith(
-  'tests/fixtures/prose-code/contract.md:6: the results example fails its validator: finding F1: refuted_by must be the refuter\'s vendor, claude or codex, not its agent ("lena-code-reviewer")'), true);
+  'tests/fixtures/prose-code/contract.md:6: the results example fails its validator: finding F1: refuted_by must be the refuter\'s vendor, one of claude, codex, opencode-go, not its agent ("lena-code-reviewer")'), true);
 t('DS-885 AC2 a park file field it does not declare is named', tagged[1].message, 'the park example fails its validator: its park file holds a field the park file does not declare: colour');
 t('DS-885 AC3 a contract no validator has is named', tagged[2].message, 'no contract is named invoice: tag the example with one of results, park (desk/bin/prose-facts.mjs contracts)');
 t('DS-885 a tagged block that is not JSON is named', tagged[3].message.startsWith('the park example is not JSON: '), true);
@@ -116,7 +117,7 @@ const regionIn = (text, name) => { const r = regions(text).found.find((x) => x.n
 const review = readFileSync(join(R, 'skills/desk-review/SKILL.md'), 'utf8');
 const vendorsText = regionIn(review, 'refuted-by') ?? '';
 t('DS-886 AC1 the results file\'s refuted_by is a generated region naming every vendor verdict.mjs accepts',
-  [VENDORS.join(' '), VENDORS.every((v) => vendorsText.includes(`\`${v}\``)), vendorsText.includes('absent when `UNREFUTED`')].join(' '), 'claude codex true true');
+  [VENDORS.join(' '), VENDORS.every((v) => vendorsText.includes(`\`${v}\``)), vendorsText.includes('absent when `UNREFUTED`')].join(' '), 'claude codex opencode-go true true');
 const holds = readFileSync(join(R, 'skills/desk-autopilot/references/order-and-holds.md'), 'utf8');
 t('DS-886 AC3 the order-and-holds ordering rule is a region equal to plan-batch\'s sentences', regionIn(holds, 'spawn-order'), `${SPAWN_ORDER_RULE}\n${KEEP_ORDER_RULE}`);
 const outside = regions(holds).found.reduceRight((s, r) => s.slice(0, r.from) + s.slice(r.to), holds);
@@ -148,7 +149,7 @@ writeFileSync(join(tmp, 'a.md'), edited);
 const before = factsCli(join(tmp, 'a.md'));
 const written = factsCli('--write', join(tmp, 'a.md'));
 t('DS-886 the command names the region, then --write restores it and touches nothing around it',
-  [before.status, written.status, readFileSync(join(tmp, 'a.md'), 'utf8') === edited.replace('`claude`, `codex` or `gemini`', '`claude` or `codex`')].join(' '), '1 0 true');
+  [before.status, written.status, readFileSync(join(tmp, 'a.md'), 'utf8') === edited.replace('`claude`, `codex` or `gemini`', '`claude`, `codex` or `opencode-go`')].join(' '), '1 0 true');
 
 // ---- DS-889: the push-nothing rule is fix-tries' text ----------------------------------------------
 const { pushNothing } = await import('../desk/bin/fix-tries.mjs');
@@ -172,16 +173,10 @@ const added = check([join(R, PHASE0)], { values: { 'known-untracked': { files: [
 t('DS-888 AC4 a file added to the known-untracked list fails Phase 0\'s unregenerated region, naming it and the regenerate command',
   `${added.map((x) => `${x.file} ${x.value}`).join(', ')} ${added.every((x) => x.message.includes(WRITE))}`, `${PHASE0} known-untracked true`);
 
-// ---- AC9 / DS-890 AC1: the real tree has no finding, and the baseline is empty ---------------------
+// ---- AC9 / DS-890 AC1: the baseline is empty. That the real tree has no finding it does not hold,
+// and that each of its entries still matches one, is the static stage's check (tests/static_checks.mjs).
 const baseline = readBaseline();
-const g = gate(tree, baseline);
-for (const x of g.fresh.slice(0, 20)) console.log(`  new: ${report(x)}`);
-t('AC9 the real tree has no finding the baseline does not hold', g.fresh.length, 0);
 tj('DS-890 AC1 the baseline is empty', baseline, []);
-const run = cli();
-t('DS-890 AC1 the CLI passes and reports zero baseline entries',
-  [run.status, /^0 finding\(s\) the baseline does not hold; 0 baseline entries remain$/m.test(run.stdout)].join(' '), '0 true');
-tj('DS-884 AC4 every baseline entry still matches a finding in the real tree', g.stale.map(staleReport), []);
 const heldTree = baselineEntries(found('queue-sub.md'));
 t('a baseline entry matches its finding wherever the line moves', gate(found('queue-sub.md').map((x) => ({ ...x, line: x.line + 7 })), heldTree).fresh.length, 0);
 t('a baseline entry is keyed by file, kind, value and context, never line', heldTree.every((e) => Object.keys(e).join() === 'file,kind,value,context'), true);

@@ -89,7 +89,7 @@ t('needs on a chain of jobs propagates', placed(`on: pull_request\njobs:\n  a:\n
 
 const own = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../.github/workflows/tests.yml'), 'utf8');
 // The shards install desk's Playwright for the browser suites, so they and the jobs after them are full.
-t('own workflow: plan and bash32 light, the shards and what needs them full', placed(own), 'plan=light@29 bash32=light@81 shard=full@132 tests=full@175 record=full@218');
+t('own workflow: plan, types and the bash 3.2 shards light, the shards and what needs them full', placed(own), 'plan=light@34 types=light@138 shard=full@190 bash32_shard=light@224 tests=full@275 record=full@337');
 
 // ---- AC2: the plan gates every full job on PRs into the default branch
 const files = [{ file: 'ci.yml', text: ci }, { file: 'nightly.yml', text: nightly }, { file: 'light.yml', text: lightOnly }];

@@ -4,8 +4,9 @@ import { rmSync, readFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { postMergeScan, postMergeDue, readPostMerge, revertedPr, landedPr, gitLog, ghRuns, ghLatest, postMergePath } from '../desk/bin/post-merge.mjs';
-import { shipTargets, shipTimes, ghDeploys, shipRecords } from '../desk/bin/ship-times.mjs';
+import { shipTargets, shipTimes, ghDeploys, shipReader } from '../desk/bin/ship-times.mjs';
 import { scratch } from './scratch.mjs';
+const shipRecords = (a) => { const r = shipReader(a); a.merges.forEach(r.judge); return r.done(); };
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
@@ -69,7 +70,8 @@ t('AC3 a run failing 30 hours after ticket C merged records nothing', of('T-C', 
 t('AC4 a PR merged 15 days ago and reverted today records nothing', recs.filter((r) => r.ticket === 'T-D').length, 0);
 t('AC4 though the revert is on main', log(iso(mergedD)).some((c) => c.sha === revertD), true);
 t('a ticket with no merge time is not watched', recs.filter((r) => r.ticket === 'T-E').length, 0);
-t('the scan is recorded complete', recs.filter((r) => r.kind === 'scan').map((r) => r.complete).join(), 'true');
+// A scan writes an incomplete line as it starts, so a pass killed mid-scan still records it, and its result as it ends.
+t('the scan is recorded complete', recs.filter((r) => r.kind === 'scan').map((r) => r.complete).join(), 'false,true');
 t('the pass line names what was recorded', /T-A reverted by .*T-B red main in run 101/.test(r1.line), true);
 
 const again = postMergeScan({ state, queue, log, runs, now: NOW + H });
@@ -77,14 +79,14 @@ t('a scan within a day of the last does not run', again.ran, false);
 const before = readFileSync(postMergePath(state), 'utf8');
 const r2 = postMergeScan({ state, queue, log, runs, now: NOW + 25 * H });
 t('AC5 the next day\'s scan writes no second record', r2.written.length, 0);
-t('AC5 only its scan line is added', readFileSync(postMergePath(state), 'utf8').slice(before.length).trim().split('\n').map((l) => JSON.parse(l).kind).join(), 'scan');
+t('AC5 only its scan lines are added', readFileSync(postMergePath(state), 'utf8').slice(before.length).trim().split('\n').map((l) => JSON.parse(l).kind).join(), 'scan,scan');
 
 const state6 = join(tmp, 'state6');
 const r6 = postMergeScan({ state: state6, queue, log, runs: () => { throw new Error('gh: HTTP 502'); }, now: NOW });
 const recs6 = readPostMerge(state6);
 t('AC6 an unreadable run list writes no red_main record', recs6.filter((r) => r.kind === 'red_main').length, 0);
-t('AC6 and records the scan as incomplete', recs6.find((r) => r.kind === 'scan')?.complete, false);
-t('AC6 saying why', /runs not read: #\d+ at [0-9a-f]{12}: gh: HTTP 502/.test(recs6.find((r) => r.kind === 'scan')?.why), true);
+t('AC6 and records the scan as incomplete', recs6.findLast((r) => r.kind === 'scan')?.complete, false);
+t('AC6 saying why', /runs not read: #\d+ at [0-9a-f]{12}: gh: HTTP 502/.test(recs6.findLast((r) => r.kind === 'scan')?.why), true);
 t('AC6 the revert is still recorded from the log', recs6.filter((r) => r.kind === 'revert').length, 1);
 t('AC6 the pass line says the scan was incomplete', /scan incomplete/.test(r6.line), true);
 
@@ -97,11 +99,11 @@ t('each watched merge\'s runs are read on its merge commit: recorded, or found i
 const state10 = join(tmp, 'state10');
 const lost = { tickets: { ...queue.tickets, 'T-F': { merged_at: iso(NOW - 10 * H), result: { pr: 6 } } } };
 const r10 = postMergeScan({ state: state10, queue: lost, log, runs, now: NOW });
-t('a merge with no merge commit found leaves the scan incomplete, naming its PR', readPostMerge(state10).find((r) => r.kind === 'scan')?.why, 'default-branch runs not read: #6: no merge commit on the default branch');
+t('a merge with no merge commit found leaves the scan incomplete, naming its PR', readPostMerge(state10).findLast((r) => r.kind === 'scan')?.why, 'default-branch runs not read: #6: no merge commit on the default branch');
 t('the other merges\' runs are still read', r10.written.filter((r) => r.kind === 'red_main').map((r) => r.ticket).join(), 'T-B');
 const state11 = join(tmp, 'state11');
 postMergeScan({ state: state11, queue, log, runs: (sha) => { if (sha === shaC) throw new Error('gh: HTTP 502'); return runs(sha); }, now: NOW });
-t('one merge\'s runs not read is said with its PR and commit', readPostMerge(state11).find((r) => r.kind === 'scan')?.why, `default-branch runs not read: #3 at ${shaC.slice(0, 12)}: gh: HTTP 502`);
+t('one merge\'s runs not read is said with its PR and commit', readPostMerge(state11).findLast((r) => r.kind === 'scan')?.why, `default-branch runs not read: #3 at ${shaC.slice(0, 12)}: gh: HTTP 502`);
 
 // A batch child merged into its epic branch: its own merge commit is not on the default branch, so its runs
 // are read on the promotion PR's merge commit, from when that merged.
@@ -117,10 +119,10 @@ postMergeScan({ state: join(tmp, 'state14'), queue: child({ pr: 50, merged_at: i
 t('with no promotion merge commit recorded, it is found in the log by the promotion PR', asked14.join(), shaP);
 const state15 = join(tmp, 'state15');
 const r15 = postMergeScan({ state: state15, queue: child(undefined), log, runs: () => { throw new Error('read'); }, branch: 'main', now: NOW });
-t('a batch child not promoted yet is not on the default branch: nothing read, the scan complete', `${r15.written.length} ${readPostMerge(state15).find((r) => r.kind === 'scan')?.complete}`, '0 true');
+t('a batch child not promoted yet is not on the default branch: nothing read, the scan complete', `${r15.written.length} ${readPostMerge(state15).findLast((r) => r.kind === 'scan')?.complete}`, '0 true');
 const state16 = join(tmp, 'state16');
 postMergeScan({ state: state16, queue: { tickets: { 'T-M': { merged_at: iso(NOW - 10 * H), pr_status: { pr: 8, base: 'main', merge_commit: EPIC } } } }, log, runs: () => [], branch: 'main', now: NOW });
-t('a recorded merge commit that is not on the default branch is not read as one: the scan says so', readPostMerge(state16).find((r) => r.kind === 'scan')?.why, 'default-branch runs not read: #8: no merge commit on the default branch');
+t('a recorded merge commit that is not on the default branch is not read as one: the scan says so', readPostMerge(state16).findLast((r) => r.kind === 'scan')?.why, 'default-branch runs not read: #8: no merge commit on the default branch');
 
 // A merge-commit promotion: main reaches the child's own epic-branch commit through the merge, but the
 // child's code landed on main with the promotion's merge commit, so that is where its runs are read.
@@ -128,7 +130,7 @@ const repo2 = join(tmp, 'repo2');
 const g2 = (args, when) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-C', repo2, ...args],
   { encoding: 'utf8', env: { ...process.env, ...(when ? { GIT_AUTHOR_DATE: `@${when / 1000} +0000`, GIT_COMMITTER_DATE: `@${when / 1000} +0000` } : {}) } });
 execFileSync('git', ['init', '-q', '-b', 'main', repo2]);
-const c2 = (subject, when) => { writeFileSync(join(repo2, 'f'), String(n++)); g2(['add', 'f']); g2(['commit', '-q', '-m', subject], when); return g2(['rev-parse', 'HEAD']).trim(); };
+const c2 = (subject, when, file = 'f') => { writeFileSync(join(repo2, file), String(n++)); g2(['add', file]); g2(['commit', '-q', '-m', subject], when); return g2(['rev-parse', 'HEAD']).trim(); };
 c2('base', NOW - 40 * H);
 g2(['checkout', '-q', '-b', 'epic']);
 const kOwn = c2('feat: K (#7)', NOW - 30 * H);
@@ -141,6 +143,43 @@ t('the log reaches the child\'s own commit, not marked as main\'s own', log2(iso
 const asked17 = [];
 postMergeScan({ state: join(tmp, 'state17'), queue: { promotion: { pr: 50, merged_at: iso(NOW - 20 * H), merge_commit: kPromo }, tickets: { 'T-K': { merged_at: iso(NOW - 30 * H), pr_status: { pr: 7, base: 'epic', merge_commit: kOwn } } } }, log: log2, runs: (sha) => { asked17.push(sha); return []; }, branch: 'main', now: NOW });
 t('so the runs are read on the promotion\'s merge commit', asked17.join(), kPromo);
+// A batch with its own base, scanned on the repo's default branch as the pass scans it. A sync that merged
+// the base into a HEAD cut from main, pushed as the base, has put the base's PR merges off its first-parent
+// line. Before the promotion they are not on main yet, so nothing is read and the scan is complete; after
+// it, each is read on the promotion's merge commit. A ticket merged straight to main is read as before.
+g2(['checkout', '-q', '-b', 'feat']);
+g2(['checkout', '-q', '-b', 'pr60']);
+c2('feat: L', NOW - 12 * H, 'feat-file');
+g2(['checkout', '-q', 'feat']);
+g2(['merge', '-q', '--no-ff', '-m', 'Merge pull request #60 from o/pr60', 'pr60'], NOW - 11 * H);
+const lOwn = g2(['rev-parse', 'HEAD']).trim();
+g2(['checkout', '-q', '-b', 'pr61']);
+c2('feat: N', NOW - 10 * H, 'feat-file');
+g2(['checkout', '-q', 'feat']);
+g2(['merge', '-q', '--no-ff', '-m', 'Merge pull request #61 from o/pr61', 'pr61'], NOW - 9 * H);
+g2(['checkout', '-q', 'main']);
+const oOwn = c2('fix: on main (#70)', NOW - 8 * H);
+g2(['checkout', '-q', '-b', 'sync']);
+g2(['merge', '-q', '--no-ff', '-m', "Merge remote-tracking branch 'origin/feat' into HEAD", 'feat'], NOW - 7 * H);
+g2(['branch', '-q', '-f', 'feat', 'sync']);
+g2(['checkout', '-q', 'main']);
+t('the base\'s own PR merge is off its first-parent line after the sync', gitLog(repo2, 'feat', iso(NOW - 13 * H)).find((c) => c.sha === lOwn)?.first, false);
+const baseTickets = {
+  'T-L': { merged_at: iso(NOW - 11 * H), pr_status: { pr: 60, base: 'feat', merge_commit: lOwn } },
+  'T-N': { merged_at: iso(NOW - 9 * H), pr_status: { pr: 61, base: 'feat' } },
+  'T-O': { merged_at: iso(NOW - 8 * H), pr_status: { pr: 70, base: 'main' } },
+};
+const asked25 = [];
+const state25 = join(tmp, 'state25');
+postMergeScan({ state: state25, queue: { tickets: baseTickets }, log: log2, runs: (sha) => { asked25.push(sha); return []; }, branch: 'main', now: NOW });
+t('DS-1326 AC1 a batch base\'s unpromoted merges are not read on main, and the scan is recorded complete', `${asked25.join()} ${readPostMerge(state25).findLast((r) => r.kind === 'scan')?.complete}`, `${oOwn} true`);
+g2(['merge', '-q', '--no-ff', '-m', 'Merge pull request #80 from o/feat', 'feat'], NOW - 6 * H);
+const fPromo = g2(['rev-parse', 'HEAD']).trim();
+const asked26 = [];
+const state26 = join(tmp, 'state26');
+postMergeScan({ state: state26, queue: { promotion: { pr: 80, merged_at: iso(NOW - 6 * H) }, tickets: baseTickets }, log: log2, runs: (sha) => { asked26.push(sha); return []; }, branch: 'main', now: NOW });
+t('DS-1326 AC1 once promoted, each is read on the promotion\'s merge commit, and the scan is complete', `${asked26.join()} ${readPostMerge(state26).findLast((r) => r.kind === 'scan')?.complete}`, `${fPromo},${fPromo},${oOwn} true`);
+t('DS-1326 AC2 a ticket merged to the default branch is read on its own commit there', asked26.at(-1), oOwn);
 const r18 = postMergeScan({ state: join(tmp, 'state18'), queue: { tickets: { 'T-Z': { merged_at: iso(NOW - 35 * H), result: { pr: 3 } } } }, log: log2, runs: () => [], now: NOW });
 t('a revert inside a merged branch is still read', r18.written.filter((r) => r.kind === 'revert').map((r) => r.ticket).join(), 'T-Z');
 
@@ -158,7 +197,7 @@ const api = (args) => {
 const state12 = join(tmp, 'state12');
 const r12 = postMergeScan({ state: state12, queue: { tickets: { 'T-B': queue.tickets['T-B'] } }, log, runs: (sha) => ghRuns('o/r', 'main', sha, api), now: NOW });
 t('with 1,200 runs on the branch, the watched merge\'s failed runs are recorded', r12.written.map((r) => r.run.id).join(), '5007,5607');
-t('and the scan is complete', readPostMerge(state12).find((r) => r.kind === 'scan')?.complete, true);
+t('and the scan is complete', readPostMerge(state12).findLast((r) => r.kind === 'scan')?.complete, true);
 t('the pass line names them', r12.line, 'post-merge watch: T-B red main in run 5007, T-B red main in run 5607');
 t('one API call, for that commit\'s push runs on the default branch', calls.join('|'), `api repos/o/r/actions/runs?head_sha=${SHA_B}&branch=main&event=push&per_page=100`);
 const many = (args) => JSON.stringify({ total_count: 150, workflow_runs: busy.slice(0, 100) });
@@ -193,7 +232,7 @@ const r23 = postMergeScan({ state: state23, queue: { tickets: { 'T-B': queue.tic
 t('a red main recorded before its workflow went green gets a recovered record later', `${readPostMerge(state23).filter((r) => r.kind !== 'scan').map((r) => r.kind).join()} ${r23.written.length}`, 'red_main,red_recovered 1');
 const state24 = join(tmp, 'state24');
 const r24 = postMergeScan({ state: state24, queue: { tickets: { 'T-B': queue.tickets['T-B'] } }, log, runs, latest: () => { throw new Error('gh: HTTP 502'); }, now: NOW });
-t('a workflow whose later runs cannot be read keeps the red record and leaves the scan incomplete', `${r24.written.map((r) => r.kind).join()} ${readPostMerge(state24).find((r) => r.kind === 'scan')?.why}`, 'red_main later runs not read: workflow 9: gh: HTTP 502');
+t('a workflow whose later runs cannot be read keeps the red record and leaves the scan incomplete', `${r24.written.map((r) => r.kind).join()} ${readPostMerge(state24).findLast((r) => r.kind === 'scan')?.why}`, 'red_main later runs not read: workflow 9: gh: HTTP 502');
 const latestCalls = [];
 const l25 = ghLatest('o/r', 'main', 9, (args) => { latestCalls.push(args.join(' ')); return JSON.stringify({ workflow_runs: [{ id: 160, html_url: 'u', conclusion: 'success', created_at: iso(NOW) }] }); });
 t('the newest run is read as one completed push run of that workflow on the default branch', `${latestCalls.join()} ${l25.id}`, 'api repos/o/r/actions/workflows/9/runs?branch=main&event=push&status=completed&per_page=1 160');
@@ -242,7 +281,7 @@ t('an archived ticket\'s revert inside the watch is recorded', readPostMerge(joi
 const shared = { tickets: { 'T-A': { merged_at: iso(mergedA), result: { pr: 1 } }, 'T-F': { merged_at: iso(mergedA), pr_status: { pr: 1 } } } };
 // Each scan below has its own state directory (`own-*`): a scan runs once a day per directory.
 const revertsOf = (s) => readPostMerge(join(tmp, s)).filter((r) => r.kind === 'revert').map((r) => r.ticket).sort().join();
-const scanOf = (s) => readPostMerge(join(tmp, s)).find((r) => r.kind === 'scan');
+const scanOf = (s) => readPostMerge(join(tmp, s)).findLast((r) => r.kind === 'scan');
 postMergeScan({ state: join(tmp, 'own-shared'), queue: shared, log, runs: () => [], now: NOW });
 t('a revert of a PR on two tickets is recorded on both', revertsOf('own-shared'), 'T-A,T-F');
 
@@ -341,8 +380,9 @@ t('DS-1165 a read with no deployment records nothing further', s5.written.length
 prodOnly('ship-redeployed', [dep(1, SHA_B, 38, ['success'])]);
 const redeployed = [dep(3, shaP, 5, ['success']), ...rolled];
 const s9 = prodOnly('ship-redeployed', redeployed, { at: NOW + 25 * H });
-t('DS-1165 AC4 a rollback and redeploy between two scans replaces the kept evidence', s9.times.prod_url, 'https://example.com/deploy/3');
-t('DS-1165 and the replacement is recorded once', prodOnly('ship-redeployed', redeployed, { at: NOW + 50 * H }).ships.length, 0);
+// A shipped merge is not walked back again (DS-1405 AC3): a rollback no scan saw, redeployed, keeps the first evidence.
+t('DS-1405 AC3 a rollback and redeploy between two scans keeps the kept evidence', `${s9.written.length} ${s9.times.prod_url}`, '0 https://example.com/deploy/1');
+t('DS-1165 and nothing is recorded later either', prodOnly('ship-redeployed', redeployed, { at: NOW + 50 * H }).ships.length, 0);
 
 const s6 = prodOnly('ship-502', [], { gh: () => { throw new Error('gh: HTTP 502'); } });
 t('DS-1165 unread deployments are said, and record nothing', `${s6.ships.length} ${s6.scan.deploys_unread}`, '0 production deployments: gh: HTTP 502');

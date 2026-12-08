@@ -68,19 +68,47 @@ printf '{"v":1,"items":{"T-21#121":{"ticket":"T-21","pr":121,"head":"%s","key":"
 mpj "$T/config-ask.md"
 check "issue-1981 AC4: an enrolled, unlogged cloud PR is shown as held by shadow review, with no merge line" 'js ".message" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and green, but held by shadow review (not logged yet): do not merge it yet" && ! js ".message, .waiting[]" | grep -q "T-21: READY TO MERGE" && ! js ".message, .waiting[]" | grep -q "gh pr merge 121"'
 rm -f "$SHADOW_F"
+# DS-1307 AC1: with no merge driver, a PR green on its required checks but with a §4 Merge extra check
+# queued after the draft's skip is held naming the check, never put to the person to merge.
+awk '{ print } /^\| Required checks \|/ { print "| Merge extra checks | `mac` |" }' "$T/config-ask.md" > "$T/config-ask-extra.md"
+jq '.["121"].checks = [["test", "SUCCESS"], ["mac", "SKIPPED", 9210], ["mac", "QUEUED", 9211]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+mpj "$T/config-ask-extra.md"
+check "DS-1307 AC1: with no merge driver, a pending Merge extra check holds the PR, naming it, with no merge line" 'js ".message, .waiting[]" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and its required checks are green, but merge extra check \"mac\" is queued (§4 Merge extra checks)" && ! js ".message, .waiting[]" | grep -q "T-21: READY TO MERGE"'
+# The required check skipped and the only success a passed extra check: still held by name.
+awk '{ print } /^\| Required checks \|/ { print "| Merge extra checks | `mac` `lin` |" }' "$T/config-ask.md" > "$T/config-ask-extra2.md"
+jq '.["121"].checks = [["test", "SKIPPED"], ["mac", "SUCCESS", 9211], ["lin", "QUEUED", 9212]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+mpj "$T/config-ask-extra2.md"
+check "DS-1307 AC1: the required check skipped and the only success an extra check, a queued extra check still holds the PR by name" 'js ".message, .waiting[]" | grep -qF "T-21: MERGE HELD — PR #121 is out of draft and its required checks are green, but merge extra check \"lin\" is queued (§4 Merge extra checks)" && ! js ".message, .waiting[]" | grep -q "T-21: READY TO MERGE"'
+jq '.["121"].checks = [["test", "SUCCESS"], ["mac", "SKIPPED", 9210], ["mac", "SUCCESS", 9211]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+mpj "$T/config-ask-extra.md"
+check "DS-1307 AC3: once it passed, the PR is put to the person to merge as today" 'js ".waiting[]" | grep -qF "T-21: READY TO MERGE — PR #121 is out of draft and green"'
+jq '.["121"].checks = [["test", "SUCCESS"]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 
 q set-batch approved.merge=true
 mloop "$T/config-no.md"
 check "DS-203 AC4: a batch approval never outranks a §3 no" '[ $rc -eq 1 ] && echo "$out" | grep -qF "FAIL: config §3 autopilot-merge is \"no\"" && [ ! -s "$T/merges.log" ]'
-out=$(DESK_CONFIG="$T/config-no.md" node "$B/desk-env.mjs" merge-grant); rc=$?
+out=$(DESK_CONFIG="$T/config-no.md" node "$B/desk-env-cli.mjs" merge-grant); rc=$?
 check "DS-203 AC4: at no nothing merges, and the reason names the row at no" '[ $rc -eq 1 ] && [ "$out" = "$(printf "none\tconfig §3 autopilot-merge is \"no\"")" ]'
 mpj "$T/config-ask.md"
 check "DS-203 AC2: approved, the pass leaves green PRs to the merge driver" '! js ".waiting[]" | grep -q "READY TO MERGE"'
 mloop "$T/config-ask.md"
 check "DS-203 AC2: approved at Stage 3, the driver starts though both rows are ask" '[ $rc -eq 0 ] && echo "$out" | grep -q "merge-by=batch" && echo "$out" | grep -q "#121 green at b11111111 — confirming"'
 mloop "$T/config-ask.md"
-check "DS-203 AC2: the green PR merges with no further question, pinned to its head" '[ "$(merged)" = 121 ] && grep -qx "121 main $SHA21" "$T/merges.log"'
-check "DS-203 AC2: the merge is noted in batch-notes.md" 'grep -qxF -- "- [T-21] merged #121 at $SHA21: $ASKED, and merging was approved for this batch at Stage 3" "$T/state/batch-notes.md"'
+# DS-1158: that approval named no head, so the green PR is held for one tap showing its head and target.
+check "DS-1158 decision: approved.merge=true from before approves no head, so the green PR is held for the batch's tap" '[ -z "$(merged)" ] && echo "$out" | grep -qF "#121 green at b11111111, HELD for your one tap on this batch'"'"'s merges: merging was approved for this batch before approvals kept the heads shown" && [ "$(jq -r ".merge_tap.target, .merge_tap.heads[\"121\"]" "$DESK_QUEUE" | paste -sd" " -)" = "main $SHA21" ]'
+out=$(DESK_CONFIG="$T/config-ask.md" node "$B/queue.mjs" approve-batch --shown "main:121@$SHA21,122@$SHA22" 2>&1); rc=$?
+check "DS-1158 AC3: a tap on PRs other than those waiting is refused, and approves nothing" '[ $rc -ne 0 ] && echo "$out" | grep -qF "changed since they were shown" && [ "$(jq -r ".approved.merge" "$DESK_QUEUE")" = true ]'
+q approve-batch --shown "main:121@$SHA21"
+check "DS-1158 AC3: the tap stores the batch, the PR's head and the target" '[ "$(jq -r ".approved.merge | [.batch, .target, (.heads | keys | join(\",\")), .heads[\"121\"]] | join(\" \")" "$DESK_QUEUE")" = "merge-ask main 121 $SHA21" ]'
+SHA21B=b111111111111111111111111111111111111112
+jq --arg s "$SHA21B" '."121".sha = $s' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+mloop "$T/config-ask.md"; mloop "$T/config-ask.md"
+check "DS-1158 AC4: a PR whose head moved after the tap is not merged on it" '[ -z "$(merged)" ] && echo "$out" | grep -qF "#121'"'"'s head moved from b11111111, the head approved, to b11111111"'
+check "DS-1158 AC4: and one item asks again, at the new head" '[ "$(jq -r ".merge_tap.heads[\"121\"]" "$DESK_QUEUE")" = "$SHA21B" ]'
+q approve-batch --shown "main:121@$SHA21B"
+mloop "$T/config-ask.md"
+check "DS-203 AC2: once tapped, the green PR merges with no further question, pinned to its head" '[ "$(merged)" = 121 ] && grep -qx "121 main $SHA21B" "$T/merges.log"'
+check "DS-203 AC2: the merge is noted in batch-notes.md" 'grep -qxF -- "- [T-21] merged #121 at $SHA21B: $ASKED, and merging was approved for this batch (each PR at the head and into the target the batch'"'"'s tap approved)" "$T/state/batch-notes.md"'
 mloop "$T/config-ask.md"
 check "DS-203 AC5: changes requested or an unresolved thread still hold a PR under the approval" '[ "$(merged)" = 121 ] && echo "$out" | grep -q "#122 has outstanding review feedback (CHANGES_REQUESTED, 0 unresolved)" && echo "$out" | grep -q "#123 has outstanding review feedback (APPROVED, 1 unresolved)"'
 q init merge-ask-2

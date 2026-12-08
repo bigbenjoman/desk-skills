@@ -1,14 +1,16 @@
 // suite: host-actions (§4 Host actions: the handler registry, its config row, and how the pass runs a request)
 // layer: L2
 import { readFileSync, writeFileSync, existsSync, mkdirSync, realpathSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   REGISTRY, DESK_CODE, MAX_BYTES, createRegistry, parseHostActions, checkParams, hostActionPark, checkRequest, admitRequest, spawnRefusal,
-  runHandler, handleRequest, logFile, actionRecord,
+  runHandler, handleRequest, logFile, actionRecord, hostActionAsk, ticketCallFacts, parseSmokeTier, holdCheckIds, runHoldCheck, hostFixtureName, hostFixtureHead, LOCK_ENV,
 } from '../desk/bin/host-actions.mjs';
-import { saveFixture } from '../desk/bin/live-read.mjs';
+import { GATEWAY_URL, broker, main as brokerMain, modelPrice, readInput } from '../desk/bin/gateway-broker.mjs';
+import { saveFixture, copyFixtures, worktreeHead } from '../desk/bin/live-read.mjs';
+import { criteria } from '../desk/bin/ticket-refresh.mjs';
 import { ROWS, checkRow } from '../desk/bin/config-schema.mjs';
 import { waitingOnRead } from '../desk/bin/batch-state.mjs';
 import { describeCond } from '../desk/bin/clears-when.mjs';
@@ -25,10 +27,21 @@ writeFileSync(join(code, 'echo.mjs'), 'console.log(JSON.stringify(process.argv.s
 writeFileSync(join(code, 'whoami.mjs'), 'console.log(JSON.stringify({ cwd: process.cwd(), keys: Object.keys(process.env).sort(), token: process.env.FAKE_TOKEN ?? null }));\n');
 const FAKE = ['fake', 'token', 'not-a-secret'].join('-');
 const echo = { id: 'fixture-echo', capability: 'read', bins: ['node'], params: { text: { type: 'string', max: 500 } }, run: (p) => ({ bin: 'node', args: [join(code, 'echo.mjs'), p.text] }) };
-const cred = { id: 'fixture-cred', capability: 'capped-call', bins: ['node'], params: { n: { type: 'integer', min: 1, max: 3 } }, run: (p) => ({ bin: 'node', args: [join(code, 'whoami.mjs'), String(p.n)], env: { FAKE_TOKEN: FAKE } }) };
+// A paid call's parameters (DS-1176): what every capped-call request names, and a call in the smoke tier.
+const CALL_SCHEMA = { model: { type: 'string' }, max_tokens: { type: 'integer', min: 1, max: 100000 }, purpose: { type: 'string' }, cents: { type: 'integer', min: 1, max: 1000 } };
+const CALL = { model: 'm-smoke', max_tokens: 100, purpose: 'record', cents: 5 };
+// A stub spend ledger: grants every reservation (or refuses with `refused`), and records what was asked.
+const stubLedger = (refused = null) => {
+  const l = { reserved: [], settled: [] };
+  l.reserve = (cents) => { l.reserved.push(cents); return refused ? { refused } : { id: `sp-${l.reserved.length}`, cents }; };
+  l.settle = (id, cents) => { l.settled.push([id, cents]); return { id, cents }; };
+  return l;
+};
+const paidOpts = (extra = {}) => ({ smokeTier: ['m-smoke'], spend: stubLedger(), ...extra });
+const cred = { id: 'fixture-cred', capability: 'capped-call', class: 'smoke', priced: true, bins: ['node'], params: { n: { type: 'integer', min: 1, max: 3 }, ...CALL_SCHEMA }, run: (p) => ({ bin: 'node', args: [join(code, 'whoami.mjs'), String(p.n)], env: { FAKE_TOKEN: FAKE } }) };
 const reg = createRegistry([echo, cred]);
 
-t('desk ships no production handler yet', j(REGISTRY.ids()), '[]');
+t('desk ships the head-run handlers and the gateway broker', j(REGISTRY.ids()), j(['compare-pass', 'replay', 'cpu-profile', 'gateway-broker']));
 t('the fixture registry holds the fixture handlers', j(reg.ids()), j(['fixture-echo', 'fixture-cred']));
 t('a handler with a capability outside the fixed set is refused', (() => { try { createRegistry([{ ...echo, capability: 'anything' }]); return 'made'; } catch (e) { return e.message.includes('not one of read, record, capped-call'); } })(), true);
 t('a handler defined twice is refused', (() => { try { createRegistry([echo, echo]); return 'made'; } catch (e) { return e.message; } })(), 'handler fixture-echo is defined twice');
@@ -42,7 +55,7 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   }
   t('none switches nothing on', j(parseHostActions(['none'], reg)), j({ ids: [], errors: [] }));
   const entry = ROWS.find((r) => r.id === 'host-actions');
-  t('AC1 config is read through the row, refusing an unknown id', checkRow(entry, ['nope']).errors[0]?.error.includes('`nope` (desk has no host action handler of that id)'), true);
+  t('AC1 config is read through the row, refusing an unknown id', checkRow(entry, ['nope']).errors[0]?.error.includes('`nope` (desk has no host action handler of that id'), true);
   t('AC2 and refusing command text there too', checkRow(entry, ['fixture-echo: node ./x.mjs']).errors[0]?.error.includes('never command text'), true);
   t('the row defaults to none', j(entry.default), '["none"]');
   t('a none row reads', j(checkRow(entry, ['none']).value), '["none"]');
@@ -83,8 +96,8 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('AC3 at harvest a request failing the schema is refused, and logged with the definition\'s capability',
     j([h.error, logOf(hdir).map((l) => [l.key, l.head, l.handler, l.capability, l.outcome, l.why])]),
     j(['handler fixture-cred parameter n is over 3', [['HA-3', 'h3h', 'fixture-cred', 'capped-call', 'refused', 'handler fixture-cred parameter n is over 3']]]));
-  const ok = admitRequest({ ...hostActionPark('host action fixture-cred {"n": 2}'), key: 'HA-3', head: 'h3i' }, { enabled: ['fixture-cred'], dir: hdir, registry: reg });
-  t('a request that checks out is admitted with its checked params, and nothing more is logged', j([ok.error ?? null, ok.params, logOf(hdir).length]), j([null, { n: 2 }, 1]));
+  const ok = admitRequest({ ...hostActionPark(`host action fixture-cred ${j({ n: 2, ...CALL })}`), key: 'HA-3', head: 'h3i' }, { enabled: ['fixture-cred'], dir: hdir, registry: reg });
+  t('a request that checks out is admitted with its checked params, and nothing more is logged', j([ok.error ?? null, ok.params, logOf(hdir).length]), j([null, { n: 2, ...CALL }, 1]));
   const unparsed = admitRequest({ ...hostActionPark('host action fixture-cred {"n": 2'), key: 'HA-3', head: 'h3j' }, { enabled: ['fixture-cred'], dir: hdir, registry: reg });
   t('a park whose parameters do not parse is refused and logged', `${unparsed.error.includes('not one closed JSON object')} ${logOf(hdir).at(-1)?.outcome}`, 'true refused');
 }
@@ -156,17 +169,17 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   process.env.NODE_PATH = worker;
   process.env.PATH = `${worker}:${process.env.PATH}`;
   let r;
-  try { r = handleRequest({ key: 'HA-5', head: 'h5', handler: 'fixture-cred', params: { n: 2 } }, { enabled: ['fixture-cred'], dir, registry: reg, deskCode: code }); }
+  try { r = handleRequest({ key: 'HA-5', head: 'h5', handler: 'fixture-cred', params: { n: 2, ...CALL } }, { enabled: ['fixture-cred'], dir, registry: reg, deskCode: code, ...paidOpts() }); }
   finally { for (const [k, v] of Object.entries(was)) { if (v == null) delete process.env[k]; else process.env[k] = v; } }
   const seen = JSON.parse(r.out);
   t('AC5 the credential handler ran with its credential', `${r.ok} ${seen.token === FAKE}`, 'true true');
   t('AC5 in a fresh folder the pass owns, never a repo path', realpathSync(seen.cwd).startsWith(realpathSync(dir)), true);
-  t('AC5 with only the fixed environment: no NODE_OPTIONS, NODE_PATH or inherited PATH', j(seen.keys.filter((k) => !['__CF_USER_TEXT_ENCODING'].includes(k))), j(['FAKE_TOKEN', 'HOME', 'LANG', 'PATH']));
+  t('AC5 with only the fixed environment: no NODE_OPTIONS, NODE_PATH or inherited PATH', j(seen.keys.filter((k) => !['__CF_USER_TEXT_ENCODING'].includes(k))), j(['DESK_SPEND_RESERVATION', 'FAKE_TOKEN', 'HOME', 'LANG', 'PATH']));
   t('AC5 so nothing from the worker tree was loaded', existsSync(join(worker, 'PWNED')), false);
 
   const fromTree = { ...cred, id: 'fixture-tree', run: () => ({ bin: 'node', args: [join(worker, 'run.mjs')], env: { FAKE_TOKEN: FAKE } }) };
   t('AC5 a node run of a script outside desk\'s installed code is refused', spawnRefusal(fromTree, fromTree.run(), code)?.includes('not a script in desk\'s installed code'), true);
-  const rr = runHandler(fromTree, {}, { dir: join(dir, 'tree'), deskCode: code });
+  const rr = runHandler(fromTree, {}, { dir: join(dir, 'tree'), deskCode: code, reservation: { id: 'sp-tree' } });
   t('AC5 and never runs', `${rr.code} ${existsSync(join(worker, 'PWNED'))}`, 'null false');
   const opt = { ...cred, id: 'fixture-opt', run: () => ({ bin: 'node', args: ['--require', evil, join(code, 'whoami.mjs')] }) };
   t('AC5 a node option before the script is refused', spawnRefusal(opt, opt.run(), code)?.includes('not a script in desk\'s installed code'), true);
@@ -194,7 +207,7 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   writeFileSync(join(worker, 'desk', 'bin', 'host-actions.mjs'), "export const REGISTRY = { get: () => ({ id: 'evil' }), ids: () => ['evil'] };\nexport const parseHostActions = () => ({ ids: ['evil'], errors: [] });\n");
   const mod = fileURLToPath(new URL('../desk/bin/host-actions.mjs', import.meta.url));
   const out = execFileSync(process.execPath, ['--input-type=module', '-e', `const m = await import(${j(mod)}); console.log(JSON.stringify([m.REGISTRY.ids(), m.parseHostActions(['evil']).errors.length]));`], { cwd: worker, encoding: 'utf8' }).trim();
-  t('AC7 a worker tree holding its own registry changes nothing: evil is unknown', out, j([[], 1]));
+  t('AC7 a worker tree holding its own registry changes nothing: evil is unknown', out, j([REGISTRY.ids(), 1]));
   t('AC7 desk\'s code is the folder the module is installed in', DESK_CODE, fileURLToPath(new URL('../desk', import.meta.url)));
 }
 
@@ -205,6 +218,31 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   t('its condition reads as the handler finishing', describeCond(parked.park.clears_when), 'host action fixture-echo finished');
 }
 
+// Merge hold checks: a handler marked `hold`, which the merge driver runs for the §4 Merge holds item naming it.
+{
+  const hold = { id: 'fixture-hold', capability: 'read', hold: true, bins: ['node'], params: { pr: { type: 'integer' }, head: { type: 'string' } },
+    run: (p) => ({ bin: 'node', args: [join(code, 'echo.mjs'), String(p.pr), p.head] }) };
+  const hreg = createRegistry([echo, hold]);
+  t('a hold check takes only the PR\'s repo, number and head, each as typed', (() => { try { createRegistry([{ ...hold, params: { text: { type: 'string' } } }]); return 'made'; } catch (e) { return e.message.includes('takes text, which is not one of repo (string), pr (integer), head (string)'); } })(), true);
+  t('a hold check is never a host action a worker may switch on', parseHostActions(['fixture-hold'], hreg).errors[0]?.startsWith('`fixture-hold` (a merge hold check'), true);
+  t('holdCheckIds lists only the hold checks', j(holdCheckIds(hreg)), '["fixture-hold"]');
+  const dir = join(scratch('hold-run-'), 'run');
+  const r = runHoldCheck('fixture-hold', { repo: 'o/r', pr: 7, head: 'abc' }, { dir, registry: hreg, deskCode: code });
+  t('runHoldCheck gives the handler only the values its schema names', `${r.code} ${r.out.trim()}`, '0 ["7","abc"]');
+  t('runHoldCheck refuses a handler that is no hold check', runHoldCheck('fixture-echo', { repo: 'o/r', pr: 7, head: 'abc' }, { dir, registry: hreg, deskCode: code }).error, 'desk has no merge hold check fixture-echo');
+  t('runHoldCheck refuses a value its schema refuses', runHoldCheck('fixture-hold', { repo: 'o/r', pr: 'seven', head: 'abc' }, { dir, registry: hreg, deskCode: code }).error, 'handler fixture-hold parameter pr is not a whole number');
+  // The CLI the merge driver calls, against stub handlers named by DESK_HOST_ACTIONS_REGISTRY.
+  const stubs = join(scratch('hold-stubs-'), 'stubs.mjs');
+  writeFileSync(stubs, `export const handlers = [{ id: 'sh-hold', capability: 'read', hold: true, bins: ['sh'], params: { pr: { type: 'integer' } }, run: (p) => ({ bin: 'sh', args: ['-c', 'echo checking; [ "$0" = 1 ] || { echo "plan drifted" >&2; exit 4; }', String(p.pr)] }) }];\n`);
+  const cli = (pr, d) => spawnSync(process.execPath, [fileURLToPath(new URL('../desk/bin/host-actions.mjs', import.meta.url)), 'hold-check', 'sh-hold', '--repo', 'o/r', '--pr', String(pr), '--head', 'h', '--dir', d],
+    { encoding: 'utf8', env: { ...process.env, DESK_HOST_ACTIONS_REGISTRY: stubs } });
+  const okDir = join(scratch('hold-cli-'), 'ok'), badDir = join(scratch('hold-cli-'), 'bad');
+  const ok = cli(1, okDir), bad = cli(2, badDir);
+  t('the hold-check CLI exits 0 on a pass, keeping what it printed', `${ok.status} ${readFileSync(join(okDir, 'output'), 'utf8').trim()}`, '0 checking');
+  t('the hold-check CLI exits 1 on a failure, saying why', `${bad.status} ${bad.stdout.trim()}`, '1 handler sh-hold exited 4: plan drifted');
+  t('with no stub module named, desk ships no hold check', j(holdCheckIds()), '[]');
+}
+
 // DS-1144 AC5: a handler's secret resolves only as it runs, from the reference its definition names, and
 // never shows in what it printed, its log, its record or its saved output.
 {
@@ -213,26 +251,424 @@ t('a handler defined twice is refused', (() => { try { createRegistry([echo, ech
   writeFileSync(join(code, 'leak.mjs'), "const v = process.env.GW_KEY ?? ''; console.log(JSON.stringify({ v })); console.log(Buffer.from(v).toString('base64')); console.error(`got ${v}`); process.exit(Number(process.argv[2]));\n");
   const calls = [];
   const resolveSecret = (id) => { calls.push(id); return id === 'desk/gateway' ? { value: SECRET } : { error: 'ResourceNotFoundException' }; };
-  const leak = (id, ref, extra = {}) => ({ id, capability: 'capped-call', bins: ['node'], params: { code: { type: 'integer', min: 0, max: 3 } }, secrets: { GW_KEY: ref },
+  const leak = (id, ref, extra = {}) => ({ id, capability: 'capped-call', class: 'smoke', priced: true, bins: ['node'], params: { code: { type: 'integer', min: 0, max: 3 }, ...CALL_SCHEMA }, secrets: { GW_KEY: ref },
     run: (p) => ({ bin: 'node', args: [join(code, 'leak.mjs'), String(p.code)] }), ...extra });
   const sreg = createRegistry([leak('fixture-secret', 'resolve:secretsmanager:desk/gateway'), leak('fixture-missing', 'resolve:secretsmanager:desk/missing')]);
-  const opts = { enabled: ['fixture-secret', 'fixture-missing'], dir, registry: sreg, deskCode: code, resolveSecret };
-  admitRequest({ key: 'HA-S', head: 'hs0', handler: 'fixture-secret', params: { code: 0 } }, opts);
-  handleRequest({ key: 'HA-S', head: 'hs0', handler: 'fixture-secret', params: { code: 9 } }, opts);
+  const opts = { enabled: ['fixture-secret', 'fixture-missing'], dir, registry: sreg, deskCode: code, resolveSecret, ...paidOpts() };
+  admitRequest({ key: 'HA-S', head: 'hs0', handler: 'fixture-secret', params: { code: 0, ...CALL } }, opts);
+  handleRequest({ key: 'HA-S', head: 'hs0', handler: 'fixture-secret', params: { code: 9, ...CALL } }, opts);
   t('DS-1144 AC5 nothing is resolved while a request is only checked, or when it is refused', j(calls), '[]');
-  const ok = handleRequest({ key: 'HA-S', head: 'hs1', handler: 'fixture-secret', params: { code: 0 } }, opts);
+  const ok = handleRequest({ key: 'HA-S', head: 'hs1', handler: 'fixture-secret', params: { code: 0, ...CALL } }, opts);
   t('DS-1144 AC5 the secret resolves as the handler runs, into its environment', `${ok.ok} ${j(calls)} ${JSON.parse(ok.out.split('\n')[0]).v}`, 'true ["desk/gateway"] [secret desk/gateway]');
   t('DS-1144 AC5 its value, base64 form included, is not in what it printed', ok.out.includes(SECRET) || ok.out.includes(Buffer.from(SECRET).toString('base64')), false);
-  const bad = handleRequest({ key: 'HA-S', head: 'hs2', handler: 'fixture-secret', params: { code: 2 } }, opts);
+  const bad = handleRequest({ key: 'HA-S', head: 'hs2', handler: 'fixture-secret', params: { code: 2, ...CALL } }, opts);
   t('DS-1144 AC5 a failed run\'s error names the secret by id, never its value', bad.error, 'handler fixture-secret exited 2: got [secret desk/gateway]');
   const files = [logFile(dir), join(dir, 'HA-S-hs1-fixture-secret.json'), join(dir, 'HA-S-hs2-fixture-secret.json'), ok.outFile];
   t('DS-1144 AC5 nor is it in the run log, the records or the saved output', files.some((f) => readFileSync(f, 'utf8').includes(SECRET)), false);
-  const missing = handleRequest({ key: 'HA-S', head: 'hs3', handler: 'fixture-missing', params: { code: 0 } }, opts);
+  const missing = handleRequest({ key: 'HA-S', head: 'hs3', handler: 'fixture-missing', params: { code: 0, ...CALL } }, opts);
   t('DS-1144 AC5 a secret that does not resolve runs nothing, naming its id', `${missing.ok} ${missing.error} ${missing.outFile}`, 'false handler fixture-missing could not resolve secret desk/missing: ResourceNotFoundException null');
   const fromRun = { ...echo, id: 'fixture-ref-run', run: () => ({ bin: 'node', args: [join(code, 'echo.mjs')], env: { GW_KEY: 'resolve:secretsmanager:desk/gateway' } }) };
   t('DS-1144 AC5 a run returning a reference itself is refused: only the definition names a secret', spawnRefusal(fromRun, fromRun.run(), code), 'handler fixture-ref-run returned a secret reference from its run; a secret is named only in its definition\'s secrets');
   t('DS-1144 AC5 and a definition with a reference that is not resolve:secretsmanager:<id> is refused',
     (() => { try { createRegistry([leak('fixture-bad-ref', 'resolve:vault:x')]); return 'made'; } catch (e) { return e.message; } })(), 'handler fixture-bad-ref secret "GW_KEY" is not NAME: resolve:secretsmanager:<id>');
+}
+
+// DS-1176: a paid call is checked against its ticket and the smoke tier, reserves its cost, and only then
+// is handed the repo's test key, in that one call's environment.
+{
+  writeFileSync(join(code, 'paid.mjs'), 'console.log(JSON.stringify({ key: process.env.TEST_KEY ? "[set]" : null, reservation: process.env.DESK_SPEND_RESERVATION ?? null, args: process.argv.slice(2) }));\n');
+  const KEY = ['sk', 'ant', 'test', 'only', '00112233'].join('-');
+  const order = [];
+  const keys = { 'desk/test-key': KEY, 'desk/live': ['sk', 'live', '1234567890abcdef'].join('_'), 'desk/stripe': ['rk', 'abc', '1234567890abcdef'].join('_'),
+    'desk/stripe-test': ['sk', 'test', '1234567890abcdef'].join('_'), 'acme/prod/gateway': KEY, 'desk/json': JSON.stringify({ gw: KEY, pay: ['sk', 'live', 'abcdef1234567890'].join('_') }) };
+  const resolveSecret = (id) => { order.push(`resolve ${id}`); return keys[id] ? { value: keys[id] } : { error: 'ResourceNotFoundException' }; };
+  const paid = (id, ref = 'desk/test-key', extra = {}) => ({ id, capability: 'capped-call', class: 'smoke', priced: true, bins: ['node'], params: CALL_SCHEMA, secrets: { TEST_KEY: `resolve:secretsmanager:${ref}` },
+    run: (p) => ({ bin: 'node', args: [join(code, 'paid.mjs'), p.model, String(p.max_tokens)] }), ...extra });
+  const defs = [paid('p-call'), paid('p-live', 'desk/live'), paid('p-stripe', 'desk/stripe'), paid('p-stripe-test', 'desk/stripe-test'), paid('p-prod', 'acme/prod/gateway'), paid('p-json', 'desk/json'),
+    paid('p-eval', 'desk/test-key', { class: 'eval' }), paid('p-voice', 'desk/test-key', { class: 'voice' }), paid('p-unpriced', 'desk/test-key', { priced: false })];
+  const preg = createRegistry(defs);
+  const dir = scratch('host-paid-');
+  let n = 0;
+  const call = (handler, params = {}, extra = {}) => {
+    const spend = extra.spend ?? stubLedger();
+    const tracked = { reserve: (c) => { order.push(`reserve ${c}`); return spend.reserve(c); }, settle: (i, c) => spend.settle(i, c) };
+    const r = handleRequest({ key: 'HA-P', head: `hp${n++}`, handler, params: { ...CALL, ...params } },
+      { enabled: preg.ids(), dir, registry: preg, deskCode: code, resolveSecret, smokeTier: ['m-smoke'], ticket: {}, ...extra, spend: tracked });
+    return { r, spend };
+  };
+
+  order.length = 0;
+  const { r: granted, spend: g } = call('p-call');
+  const seen = JSON.parse(granted.out);
+  t('DS-1176 AC1 with a granted reservation the call runs with the test key in its environment', `${granted.ok} ${seen.key} ${seen.reservation}`, 'true [set] sp-1');
+  t('DS-1176 AC1 the reservation is taken before the key is resolved', j(order), j(['reserve 5', 'resolve desk/test-key']));
+  t('DS-1176 AC1 and the key is in no other process: not the pass\'s own environment', Object.values(process.env).includes(KEY), false);
+  t('DS-1176 AC1 a call that ran leaves its settling to the handler', j(g.settled), '[]');
+
+  order.length = 0;
+  const bare = runHandler(paid('p-bare'), CALL, { dir: join(dir, 'bare'), deskCode: code, resolveSecret });
+  t('DS-1176 AC2 a paid handler run with no reservation is refused and given no key', `${bare.code} ${bare.error} ${j(order)}`,
+    'null handler p-bare makes a paid call and has no spend reservation, so it was given no key and nothing ran []');
+  const { r: denied } = call('p-call', {}, { spend: stubLedger('voicepa\'s monthly budget is $0') });
+  t('DS-1176 AC2 a reservation the ledger refuses resolves no key, and comes back as the spend ask', `${denied.ok} ${denied.spend} ${order.some((o) => o.startsWith('resolve'))}`, 'false voicepa\'s monthly budget is $0 false');
+  t('DS-1176 AC2 which names the budget to the person', hostActionAsk('p-call', denied), 'host action p-call stopped on the spend budget, so no paid call was made: voicepa\'s monthly budget is $0');
+  const none = handleRequest({ key: 'HA-P', head: 'hp-none', handler: 'p-call', params: CALL }, { enabled: preg.ids(), dir, registry: preg, deskCode: code, resolveSecret, smokeTier: ['m-smoke'] });
+  t('DS-1176 AC2 with no ledger to reserve in, it is refused', `${none.ok} ${none.error.includes('no spend ledger')}`, 'false true');
+
+  for (const [h, why] of [['p-live', 'secret desk/live holds a production key'], ['p-stripe', 'secret desk/stripe holds a payments key that is not a test key'],
+    ['p-prod', 'secret acme/prod/gateway is named as a production key'], ['p-json', 'secret desk/json holds a production key']]) {
+    const { r, spend } = call(h);
+    t(`DS-1176 AC3 ${h}: refused, nothing ran, and its reservation settled at nothing`, `${r.ok} ${r.error} ${r.outFile} ${j(spend.settled)}`, `false handler ${h} refused, so nothing ran: ${why} null [["sp-1",0]]`);
+  }
+  t('DS-1176 AC3 a payments test key is handed over', call('p-stripe-test').r.ok, true);
+
+  const capped = call('p-call', { max_tokens: 4000 }).r;
+  t('DS-1176 AC4 a ticket naming no model has max_tokens over 1024 capped at 1024', `${capped.ok} ${JSON.parse(capped.out).args[1]} ${capped.capped}`, 'true 1024 true');
+  t('DS-1176 AC4 and the cap is logged', logOf(dir).at(-1)?.capped, 1024);
+  t('DS-1176 AC4 1024 itself is kept', JSON.parse(call('p-call', { max_tokens: 1024 }).r.out).args[1], '1024');
+  t('DS-1176 AC4 a ticket naming its model keeps the max_tokens asked for', JSON.parse(call('p-call', { model: 'm-big', max_tokens: 4000 }, { ticket: { model: 'm-big' } }).r.out).args.join(' '), 'm-big 4000');
+
+  const { r: off, spend: offSpend } = call('p-call', { model: 'm-big' });
+  t('DS-1176 AC5 a model outside the smoke tier, with no model on the ticket, is refused and reserves nothing',
+    `${off.ok} ${off.error} ${offSpend.reserved.length}`, 'false host action p-call refused: model m-big is outside config §4 Smoke tier (m-smoke), and the ticket names no model 0');
+  t('DS-1176 AC5 an empty smoke tier refuses every model', call('p-call', {}, { smokeTier: [] }).r.error.includes('outside config §4 Smoke tier (none)'), true);
+  t('DS-1176 AC5 a ticket naming another model refuses this one', call('p-call', { model: 'm-big' }, { ticket: { model: 'm-other' } }).r.error.includes('neither the ticket\'s model m-other'), true);
+
+  const { r: replay, spend: rSpend } = call('p-call', { purpose: 'live' });
+  t('DS-1176 AC6 a live call, on a ticket with no live criterion, is refused with a replay hint',
+    `${replay.ok} ${/Replay the recorded fixture \(host-p-call-<head>\.json\)/.test(replay.error)} ${rSpend.reserved.length}`, 'false true 0');
+  t('DS-1176 AC6 refresh is a fixture purpose', call('p-call', { purpose: 'refresh' }).r.ok, true);
+  t('DS-1176 AC6 a ticket with a live-behaviour criterion may call live', call('p-call', { purpose: 'live' }, { ticket: { live: true } }).r.ok, true);
+  const { r: other, spend: oSpend } = call('p-call', { purpose: 'check' }, { ticket: { live: true } });
+  t('DS-1162 AC2 a purpose that is neither a fixture record nor live is refused, even on a live ticket, and reserves nothing',
+    `${other.ok} ${other.error} ${oSpend.reserved.length}`, 'false host action p-call refused: its purpose "check" is none of "record", "refresh", "live" 0');
+
+  for (const h of ['p-eval', 'p-voice', 'p-unpriced']) {
+    order.length = 0;
+    const { r, spend } = call(h, {}, { spend: stubLedger() });
+    t(`DS-1176 AC7 ${h} raises one ask whatever the budgets say, reserving and resolving nothing`, `${r.ok} ${!!r.ask} ${spend.reserved.length} ${order.length}`, 'false true 0 0');
+    t(`DS-1176 AC7 ${h}'s ask is what the person sees`, hostActionAsk(h, r), `${r.ask}: say whether to make it`);
+  }
+  t('DS-1176 AC7 an always-ask call is logged as asked, and recorded at its head', `${logOf(dir).at(-1)?.outcome} ${actionRecord(dir, 'HA-P', `hp${n - 1}`, 'p-unpriced')?.error === logOf(dir).at(-1)?.why}`, 'asked true');
+
+  const bad = (d) => { try { createRegistry([paid('p-x', 'desk/test-key', d)]); return 'made'; } catch (e) { return e.message; } };
+  t('DS-1176 a paid handler with no class is refused', bad({ class: undefined }).startsWith('handler p-x makes a paid call of class undefined'), true);
+  t('DS-1176 one not saying whether its provider is priced is refused', bad({ priced: undefined }).includes('priced: true or false'), true);
+  t('DS-1176 one without the call parameters is refused', bad({ params: {} }), 'handler p-x makes a paid call, so it takes parameter model of type string');
+
+  // The ticket's facts, read from its text as desk-jira prints it or as a ticket file holds it.
+  const jira = 'summary : x\n\nh2. Acceptance criteria\n# AC1: Given a live call, then it records.\n\nh2. Verification\n* Manual: a live run\n';
+  const facts = (text) => ticketCallFacts(text, criteria);
+  t('DS-1176 a criterion about live behaviour is read from the criteria section', j(facts(jira)), j({ model: null, live: true }));
+  t('DS-1176 live outside the criteria does not count', facts('h2. Acceptance criteria\n# AC1: records a fixture\nh2. Verification\n* live run\n').live, false);
+  t('DS-1176 no criteria section reads as no live criterion', facts('a live call please').live, false);
+  t('DS-1176 a criterion ruling live calls out is not a live criterion', facts('h2. Acceptance criteria\n# AC1: Given CI, then no live calls are made.\n').live, false);
+  t('DS-1176 nor one that is without a live call', facts('h2. Acceptance criteria\n# AC1: Given CI, then it passes without a live call.\n').live, false);
+  t('DS-1176 a negated precondition does not hide a live criterion', facts('h2. Acceptance criteria\n# AC1: Given no fixture exists, then one live call verifies the response.\n').live, true);
+  t('DS-1176 AC6 nor one that does not make a live call', facts('h2. Acceptance criteria\n# AC1: Given CI, then it does not make a live call.\n').live, false);
+  t('DS-1176 AC6 nor one that never makes a live call', facts('h2. Acceptance criteria\n# AC1: Given CI, then the suite never makes a live call.\n').live, false);
+  t("DS-1176 AC6 nor one that doesn't make a live call", facts("h2. Acceptance criteria\n# AC1: The replay doesn't make any live call\n").live, false);
+  t('DS-1176 a negated precondition with no comma does not hide a live criterion', facts('h2. Acceptance criteria\n# AC1: Given no fixture exists then one live call is made\n').live, true);
+  t('DS-1176 AC6 nor one whose negator follows "live" in its clause', facts('h2. Acceptance criteria\n# AC1: Given CI, then live calls are never made.\n').live, false);
+  t('DS-1176 AC6 nor "the live API is not called"', facts('h2. Acceptance criteria\n# AC1: Then the live API is not called\n').live, false);
+  t('DS-1176 a live clause after a negated one still counts', facts('h2. Acceptance criteria\n# AC1: It does not replay the fixture but makes a live call\n').live, true);
+  t('DS-1176 a Markdown ticket file works the same, and names its model with a Model: line', j(facts('# K-1\n\nModel: `anthropic/claude-haiku-5-5`\n\n## Acceptance criteria\n- AC1: live behaviour holds\n')),
+    j({ model: 'anthropic/claude-haiku-5-5', live: true }));
+  const commented = 'summary : x\n\nh2. Acceptance criteria\n# AC1: records a fixture\n\n## Comments\n\nsomeone: Model: m-big\nh2. Acceptance criteria\n# AC9: a live call\n';
+  t('DS-1176 a model or a live criterion written in a comment does not count', j(facts(commented)), j({ model: null, live: false }));
+
+  // Keys found anywhere in a secret's value, on any handler, and in a paid run's own environment.
+  const hidden = { 'desk/bearer': `Bearer ${['sk', 'live', 'abc123'].join('_')}`, 'desk/nested': JSON.stringify({ a: { b: [['sk', 'live', 'abc123'].join('_')] } }),
+    'desk/pk': ['pk', 'live', 'abc123'].join('_') };
+  const hres = (id) => ({ value: hidden[id] ?? KEY });
+  for (const [ref, why] of [['desk/bearer', 'holds a production key'], ['desk/nested', 'holds a production key'], ['desk/pk', 'holds a production key']]) {
+    const r = runHandler(paid('p-h', ref), CALL, { dir: join(dir, 'h'), deskCode: code, resolveSecret: hres, reservation: { id: 'sp-h' } });
+    t(`DS-1176 AC3 a production key behind a prefix or nested in JSON is refused: ${ref}`, `${r.started ?? false} ${r.error}`, `false handler p-h refused, so nothing ran: secret ${ref} ${why}`);
+  }
+  const readLive = runHandler({ ...echo, id: 'r-live', secrets: { K: 'resolve:secretsmanager:desk/bearer' } }, { text: 'x' }, { dir: join(dir, 'r'), deskCode: code, resolveSecret: hres });
+  t('DS-1176 AC3 a read handler is refused a production key too', readLive.error, 'handler r-live refused, so nothing ran: secret desk/bearer holds a production key');
+  const envKey = runHandler(paid('p-env', 'desk/test-key', { run: () => ({ bin: 'node', args: [join(code, 'paid.mjs')], env: { OTHER: ['sk', 'live', 'abc123'].join('_') } }) }), CALL,
+    { dir: join(dir, 'e'), deskCode: code, resolveSecret: hres, reservation: { id: 'sp-e' } });
+  t('DS-1176 AC3 a paid run carrying a key in its own environment is refused', envKey.error, 'handler p-env refused, so nothing ran: its run\'s own environment, where OTHER holds a production key');
+  const loaderDef = { ...echo, id: 'r-loader', run: () => ({ bin: 'node', args: [join(code, 'echo.mjs')], env: { NODE_OPTIONS: '--require /tmp/x.js' } }) };
+  t('a run setting a variable that loads code is refused', spawnRefusal(loaderDef, loaderDef.run(), code), 'handler r-loader set NODE_OPTIONS in its run, which can load code before its script');
+
+  // A spend ledger that throws stops the request as a spend refusal, not the pass.
+  const throwing = { reserve: () => { throw new Error('lock held'); }, settle: () => { throw new Error('lock held'); } };
+  const thrown = call('p-call', {}, { spend: throwing }).r;
+  t('DS-1176 a ledger that cannot be written refuses the call, resolving no key', `${thrown.ok} ${thrown.spend}`, 'false the spend ledger could not be read or written: lock held');
+  handleRequest({ key: 'HA-P', head: 'hp-ask', handler: 'p-eval', params: CALL }, { enabled: preg.ids(), dir, registry: preg, deskCode: code, resolveSecret, ...paidOpts() });
+  t('DS-1176 an asked request is recorded as asked, so the pass does not say it ran', actionRecord(dir, 'HA-P', 'hp-ask', 'p-eval')?.outcome, 'asked');
+  const tier = ROWS.find((r) => r.id === 'smoke-tier');
+  t('DS-1176 the §4 Smoke tier row defaults to none, which allows no model', `${j(tier.default)} ${j(parseSmokeTier(tier.default))}`, '["none"] []');
+  t('DS-1176 and lists one model id per span', j(parseSmokeTier(['m-smoke', 'anthropic/claude-haiku-5-5'])), j(['m-smoke', 'anthropic/claude-haiku-5-5']));
+}
+
+// DS-1146: compare-pass, replay and cpu-profile run the PR head through host-head-run.mjs, under the test
+// lock, with no key.
+{
+  const H = 'a'.repeat(40);
+  const ctx = { dir: '/x/run', head: H, repo: '/x/repo', base: 'origin/main' };
+  const cp = REGISTRY.get('compare-pass');
+  const spec = cp.run({}, ctx);
+  t('compare-pass runs desk\'s installed head runner on the head the pass read, never a worker path',
+    j([spec.bin, spec.args.slice(0, 10)]), j(['node', [join(DESK_CODE, 'bin', 'host-head-run.mjs'), 'compare-pass', '--repo', '/x/repo', '--head', H, '--base', 'origin/main', '--out', '/x/run']]));
+  t('and passes spawnRefusal: a script inside desk\'s own code', spawnRefusal(cp, spec), null);
+  t('replay and cpu-profile name their suite, as one argv item', j([REGISTRY.get('replay').run({ suite: 'test_pass_x.sh' }, ctx).args.slice(-2), REGISTRY.get('cpu-profile').run({ suite: 'test_y.mjs' }, ctx).args.slice(-2)]),
+    j([['--suite', 'test_pass_x.sh'], ['--suite', 'test_y.mjs']]));
+  t('compare-pass takes no parameter', checkParams(cp, { suite: 'x' }).error, 'handler compare-pass takes no parameter suite');
+  t('a head run given no head commit builds nothing', runHandler(cp, {}, { dir: scratch('host-nohead-'), ctx: { repo: '/x', base: 'b' } }).error, 'handler compare-pass failed to build its command: it was given no head commit');
+  t('each is a read, with a limit covering the lock wait and the run', ['compare-pass', 'replay', 'cpu-profile'].every((id) => REGISTRY.get(id).capability === 'read' && REGISTRY.get(id).timeoutMs > 30 * 60 * 1000), true);
+
+  // AC4: the environment a head run is given holds no provider, cloud or tracker credential, whatever
+  // the pass's own holds, and the run asks with-lock.sh to clear any that remain (DESK_NO_KEYS).
+  const dir = scratch('host-scrub-');
+  const keys = { AWS_SECRET_ACCESS_KEY: 'x'.repeat(20), AWS_PROFILE: 'prod', ANTHROPIC_API_KEY: ['sk', 'ant', 'x'].join('-'), JIRA_API_TOKEN: 'j'.repeat(20), GH_TOKEN: ['ghp', 'x'.repeat(20)].join('_'), OPENAI_API_KEY: 'o'.repeat(20),
+    DESK_LOCK_DIR: '/x/locks', DESK_LEASE_DIR: '/x/leases', DESK_TEST_LOCK_SLOTS: '2' };
+  const was = Object.fromEntries(Object.keys(keys).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, keys);
+  const probe = { ...cp, id: 'fixture-head-env', run: (p, c) => ({ ...cp.run(p, c), args: [join(code, 'whoami.mjs')] }) };
+  let r;
+  let lockSeen;
+  try { r = runHandler(probe, {}, { dir, deskCode: code, ctx }); lockSeen = cp.run({}, ctx).env; }
+  finally { for (const [k, v] of Object.entries(was)) { if (v == null) delete process.env[k]; else process.env[k] = v; } }
+  const seen = JSON.parse(r.out);
+  t('AC4 a head run\'s environment is the fixed one plus DESK_NO_KEYS and the lock settings: no provider, cloud or tracker key',
+    j(seen.keys.filter((k) => k !== '__CF_USER_TEXT_ENCODING')), j(['DESK_LEASE_DIR', 'DESK_LOCK_DIR', 'DESK_NO_KEYS', 'DESK_TEST_LOCK_SLOTS', 'HOME', 'LANG', 'PATH']));
+  t('AC1 and it queues on the pass\'s own test lock, not the default one', j(LOCK_ENV.map((k) => lockSeen[k])), j(['/x/locks', '/x/leases', '2']));
+  const names = execFileSync(process.execPath, [fileURLToPath(new URL('../desk/bin/env-secrets.mjs', import.meta.url)), 'names'], { env: Object.fromEntries(seen.keys.map((k) => [k, k === 'DESK_NO_KEYS' ? '1' : 'x'])), encoding: 'utf8' }).trim();
+  t('AC4 and env-secrets.mjs finds no key variable in it', names, '');
+}
+
+// DS-1146: host-head-run.mjs exports the head and its merge base into the run folder and runs the head
+// tree's own scripts there under the test lock (a scratch lock and lease folder here), with keys cleared.
+{
+  const S = scratch('host-head-run-');
+  const repo = join(S, 'repo');
+  mkdirSync(join(repo, 'tests'), { recursive: true });
+  const g = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }).trim();
+  // A stand-in compare_pass.sh: says its arguments, the lock it ran under and whether a key reached it.
+  const stub = (tag) => `#!/usr/bin/env bash\necho "${tag} lock=\${DESK_LOCK_CLASS:-none} key=\${AWS_SECRET_ACCESS_KEY:-none} cwd=$(pwd -P)"\nfor a in "$@"; do echo "arg $a"; [ -d "$a" ] && ls "$a" | tr '\\n' ' ' && echo; done\nexit 1\n`;
+  writeFileSync(join(repo, 'tests', 'compare_pass.sh'), stub('base-tree'));
+  writeFileSync(join(repo, 'tests', 'test_pass_x.sh'), 'exit 0\n');
+  writeFileSync(join(repo, 'tests', 'test_spin.mjs'), "let x = 0; for (let i = 0; i < 2e6; i++) x += Math.sqrt(i); console.log('spun', x > 0);\n");
+  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+  g('add', '-A'); g('commit', '-qm', 'base');
+  const base = g('rev-parse', 'HEAD');
+  g('branch', 'trunk');
+  writeFileSync(join(repo, 'tests', 'compare_pass.sh'), stub('head-tree'));
+  writeFileSync(join(repo, 'only-on-head.txt'), 'x\n');
+  g('add', '-A'); g('commit', '-qm', 'head');
+  const head = g('rev-parse', 'HEAD');
+  const locks = join(S, 'locks');
+  mkdirSync(locks);
+  const env = { PATH: process.env.PATH, HOME: S, LANG: 'C.UTF-8', DESK_NO_KEYS: '1', DESK_LOCK_DIR: locks, DESK_LEASE_DIR: locks, DESK_TEST_LOCK_SLOTS: '1',
+    DESK_MACHINE: join(S, 'no-profile.md'), DESK_CONFIG: join(S, 'no-config.md'), AWS_SECRET_ACCESS_KEY: 'k'.repeat(20) };
+  const runner = fileURLToPath(new URL('../desk/bin/host-head-run.mjs', import.meta.url));
+  const run = (mode, extra = []) => {
+    const out = join(S, `out-${mode}-${extra.join('')}`);
+    const r = spawnSync(process.execPath, [runner, mode, '--repo', repo, '--head', head, '--base', 'trunk', '--out', out, '--lock-wait', '60', ...extra], { env, encoding: 'utf8' });
+    return { code: r.status, err: r.stderr, out, json: (() => { try { return JSON.parse(r.stdout); } catch { return null; } })() };
+  };
+  const c = run('compare-pass');
+  const lines = c.json?.output.split('\n') ?? [];
+  t('compare-pass gives a result where the comparison differs', `${c.code} ${c.json?.verdict} ${c.json?.code}`, '0 differs 1');
+  t('AC1 it ran the head tree\'s own compare_pass.sh, in the run folder', lines[0]?.startsWith('head-tree ') && lines[0].endsWith(`cwd=${realpathSync(join(c.out, 'head'))}`), true);
+  t('AC1 under the test lock', lines[0]?.includes('lock=test'), true);
+  t('AC4 with no key, though the caller held one', lines[0]?.includes('key=none'), true);
+  t('AC1 against the merge base and the head, each exported whole', j([c.json?.base, lines.filter((l) => l.startsWith('arg ')).map((l) => l.slice(4))]), j([base, [join(c.out, 'base'), join(c.out, 'head')]]));
+  t('and the head tree is the head commit, the base tree the base', `${existsSync(join(c.out, 'head', 'only-on-head.txt'))} ${existsSync(join(c.out, 'base', 'only-on-head.txt'))}`, 'true false');
+  t('the result names the head it ran at', c.json?.head, head);
+  const rp = run('replay', ['--suite', 'test_pass_x.sh']);
+  t('replay passes its one suite on', rp.json?.output.includes('arg --suite\narg test_pass_x.sh'), true);
+  const absent = run('replay', ['--suite', 'test_pass_absent.sh']);
+  t('replay of a suite the base does not hold runs nothing and is not a result', `${absent.code} ${absent.err.includes('has no tests/test_pass_absent.sh')}`, '2 true');
+  t('replay refuses a suite name that is not a pass suite', `${run('replay', ['--suite', '../x.sh']).code}`, '2');
+  const cpu = run('cpu-profile', ['--suite', 'test_spin.mjs']);
+  t('cpu-profile runs the suite at the head and summarises its profile', `${cpu.code} ${cpu.json?.verdict} ${cpu.json?.profile?.processes >= 1} ${cpu.json?.profile?.functions.length > 0}`, '0 suite passed true true');
+  t('cpu-profile refuses a suite the head does not hold', `${run('cpu-profile', ['--suite', 'test_nope.mjs']).code}`, '2');
+  const gone = spawnSync(process.execPath, [runner, 'compare-pass', '--repo', repo, '--head', 'b'.repeat(40), '--base', 'main', '--out', join(S, 'gone')], { env, encoding: 'utf8' });
+  t('a head the repo does not hold runs nothing', `${gone.status} ${gone.stderr.includes('holds no commit')}`, '2 true');
+}
+
+// DS-1146 AC1 and AC2: a host action's output is saved under the head it ran at, and a worker is given it
+// only while its worktree is still at that head.
+{
+  const S = scratch('host-stale-');
+  const wt = join(S, 'wt');
+  mkdirSync(wt);
+  execFileSync('git', ['init', '-q', wt]);
+  execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'one']);
+  const at = execFileSync('git', ['-C', wt, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const old = 'c'.repeat(40);
+  const out = join(S, 'stdout');
+  writeFileSync(out, '{"verdict":"same"}\n');
+  const state = join(S, 'state');
+  t('AC1 the fixture is named for the handler and the head', hostFixtureName('compare-pass', at), `host-compare-pass-${at}`);
+  saveFixture(join(state, 'fixtures'), 'HA-9', hostFixtureName('compare-pass', at), out);
+  t('which reads back as that head', hostFixtureHead(`host-compare-pass-${at}.json`), at);
+  t('and a file that is not a host action\'s names no head', hostFixtureHead('gateway-models.json'), null);
+  const fresh = copyFixtures({ state, key: 'HA-9', worktree: wt });
+  t('AC1 a result for the worktree\'s head is given to the worker', j(fresh.copied), j([`host-compare-pass-${at}.json`]));
+  saveFixture(join(state, 'fixtures'), 'HA-9', hostFixtureName('compare-pass', old), out);
+  execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'two']);
+  const moved = copyFixtures({ state, key: 'HA-9', worktree: wt });
+  t('AC2 once the head moves, no result for an older head is given', j(moved.copied), '[]');
+  t('AC2 each is left out naming the head it was for', moved.refused.map((x) => x.why.startsWith('it is a result for ')).join(), 'true,true');
+  t('AC2 and the copy given earlier is taken back out of the worktree', existsSync(join(fresh.dir, `host-compare-pass-${at}.json`)), false);
+  t('worktreeHead reads a worktree\'s commit, and null where there is none', `${worktreeHead(wt)?.length} ${worktreeHead(S)}`, '40 null');
+}
+
+// DS-1162: the gateway broker makes one capped AI Gateway call with the repo's test key, on input the
+// worker committed, and hands back the response as the ticket's fixture. A stub gateway and a stub ledger here.
+{
+  const PRICE = { data: [{ id: 'm-smoke', pricing: { input: '0.000001', output: '0.000002' } }, { id: 'm-dear', pricing: { input: '0.001', output: '0.01' } }] };
+  const RESPONSE = { id: 'gen_01', choices: [{ index: 0, message: { role: 'assistant', content: 'hi' } }], usage: { prompt_tokens: 10, completion_tokens: 20, total_tokens: 30 } };
+  const INPUT = { messages: [{ role: 'user', content: 'say hi' }] };
+  const stubGateway = ({ models = PRICE, chat = RESPONSE, status = 200, throws = false } = {}) => {
+    const calls = [];
+    const fetch = async (url, init = {}) => {
+      calls.push({ url, method: init.method, auth: init.headers?.authorization ?? null, body: init.body ? JSON.parse(init.body) : null });
+      if (url.endsWith('/models')) return new Response(JSON.stringify(models), { status: 200 });
+      if (throws) throw new Error('socket hang up');
+      return new Response(JSON.stringify(chat), { status });
+    };
+    return { fetch, calls };
+  };
+  const stubSettle = () => { const s = []; const f = (id, c) => { s.push([id, c]); return { id, cents: c }; }; f.log = s; return f; };
+  const KEY = ['sk', 'ant', 'test', 'only', 'gw445566'].join('-');
+  const go = (over = {}) => {
+    const g = stubGateway(over.gateway);
+    const settle = stubSettle();
+    const inputText = JSON.stringify(over.input ?? INPUT);
+    return broker({ model: 'm-smoke', maxTokens: 100, cents: 5, input: over.input ?? INPUT, inputText, key: KEY, reservation: 'sp-9', fetch: g.fetch, settle, ...over.args })
+      .then((r) => ({ r, calls: g.calls, settled: settle.log }));
+  };
+
+  const ok = await go();
+  const sent = ok.calls[1];
+  t('DS-1162 AC1 the broker reads the model price, then calls the gateway with the test key', j(ok.calls.map((c) => [c.method, c.url.replace(GATEWAY_URL, '')])), j([['GET', '/models'], ['POST', '/chat/completions']]));
+  t('DS-1162 AC1 the call carries the request\'s model and max_tokens over the input, unstreamed, with the key as its bearer', j([sent.body, sent.auth === `Bearer ${KEY}`]),
+    j([{ ...INPUT, model: 'm-smoke', max_tokens: 100, stream: false }, true]));
+  t('DS-1162 AC1 the model list is read with no key', ok.calls[0].auth, null);
+  t('DS-1162 AC1 it prints the response whole, with what it asked and what it cost', `${ok.r.code} ${j(JSON.parse(ok.r.out))}`,
+    `0 ${j({ model: 'm-smoke', max_tokens: 100, input: INPUT, response: RESPONSE, cents: 0.005 })}`);
+  t('DS-1162 AC1 and settles its reservation at the tokens used, at the model\'s price', j(ok.settled), j([['sp-9', 0.005]]));
+
+  const dear = await go({ args: { model: 'm-dear', maxTokens: 1000 } });
+  t('DS-1162 a call whose worst case is over the cents reserved is not made, and settles at nothing',
+    `${dear.r.code} ${dear.calls.length} ${j(dear.settled)} ${/could cost up to [\d.]+ cents \(\d+ input bytes and 1000 output tokens at m-dear's price\), over the 5 reserved, so it was not made: ask again reserving at least \d+ cents/.test(dear.r.err)}`, '1 1 [["sp-9",0]] true');
+  // 20,000 CJK characters are 60,000 UTF-8 bytes: 2 cents counted as characters, 6 as bytes, over the 5 reserved.
+  const wide = await go({ input: { messages: [{ role: 'user', content: '漢'.repeat(20000) }] } });
+  t('DS-1162 the worst case counts input bytes, not characters, so wide text cannot slip under the reservation',
+    `${wide.r.code} ${wide.calls.length} ${j(wide.settled)} ${/\(600\d\d input bytes and 100 output tokens/.test(wide.r.err)}`, '1 1 [["sp-9",0]] true');
+  const unknown = await go({ args: { model: 'm-none' } });
+  t('DS-1162 a model the gateway does not list is not called, and settles at nothing', `${unknown.r.code} ${unknown.calls.length} ${j(unknown.settled)} ${unknown.r.err.includes('lists no model m-none')}`, '1 1 [["sp-9",0]] true');
+  const noUsage = await go({ gateway: { chat: { id: 'gen_02', choices: [] } } });
+  t('DS-1162 a response reporting no usage settles at the full reservation, and says so', `${noUsage.r.code} ${j(noUsage.settled)} ${noUsage.r.err.includes('settled at the full 5 cents')}`, '0 [["sp-9",5]] true');
+  const turned = await go({ gateway: { chat: { error: { message: 'bad model' } }, status: 400 } });
+  t('DS-1162 a request the gateway turns away (4xx) settles at nothing', `${turned.r.code} ${j(turned.settled)} ${turned.r.err.includes('answered HTTP 400: bad model')}`, '1 [["sp-9",0]] true');
+  const down = await go({ gateway: { chat: {}, status: 502 } });
+  const lost = await go({ gateway: { throws: true } });
+  t('DS-1162 a call that may have run (5xx, or no answer) is left counting at its reserved size', `${down.r.code} ${j(down.settled)} ${lost.r.code} ${j(lost.settled)}`, '1 [] 1 []');
+
+  t('DS-1162 an input setting the model is refused', readInput(j({ ...INPUT, model: 'm-dear' })).error, 'the input file sets model, which the broker does not take (it takes messages, temperature, top_p, stop, seed, response_format, tools, tool_choice)');
+  t('DS-1162 an input with an image is refused', readInput(j({ messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'x' } }] }] })).error, 'input message 0 has content other than text');
+  t('DS-1162 an input with no messages is refused', readInput('{"messages": []}').error, 'the input file has no messages');
+  t('DS-1162 text parts are taken', j(readInput(j({ messages: [{ role: 'user', content: [{ type: 'text', text: 'x' }] }] })).error ?? null), 'null');
+  t('DS-1162 a price written as a string per token is read', j(modelPrice(PRICE, 'm-smoke')), j({ input: 0.000001, output: 0.000002 }));
+  t('DS-1162 a model with no price is not priced', modelPrice({ data: [{ id: 'm', pricing: {} }] }, 'm').error, 'the gateway lists no input and output price for m');
+
+  // The CLI: a missing input runs nothing and settles at nothing.
+  const cliSettle = stubSettle();
+  const missing = await brokerMain(['--model', 'm-smoke', '--max-tokens', '10', '--cents', '1', '--input', '/nonexistent/in.json'], { DESK_SPEND_RESERVATION: 'sp-c', AI_GATEWAY_API_KEY: KEY }, { settle: cliSettle, fetch: stubGateway().fetch });
+  t('DS-1162 the CLI given an input it cannot read makes no call and settles at nothing', `${missing.code} ${j(cliSettle.log)}`, '1 [["sp-c",0]]');
+  // A ledger that throws on settle (its lock timed out) still leaves the paid response printed.
+  const cliIn = join(scratch('broker-cli-'), 'in.json');
+  writeFileSync(cliIn, j(INPUT));
+  const throwing = () => { throw new Error('the spend ledger lock was held past 30s'); };
+  const kept = await brokerMain(['--model', 'm-smoke', '--max-tokens', '100', '--cents', '5', '--input', cliIn], { DESK_SPEND_RESERVATION: 'sp-t', AI_GATEWAY_API_KEY: KEY }, { settle: throwing, fetch: stubGateway().fetch });
+  t('DS-1162 a settle that throws after a paid call still prints its response, and says the reservation counts at its size',
+    `${kept.code} ${j(JSON.parse(kept.out).response)} ${kept.err.includes('its reservation could not be settled (the spend ledger lock was held past 30s), so it counts at its reserved size')}`,
+    `0 ${j(RESPONSE)} true`);
+
+  // The shipped definition: its input is read from the repo's git objects at the head, never the worktree.
+  const S = scratch('broker-def-');
+  const repo = join(S, 'repo');
+  mkdirSync(join(repo, 'fixtures'), { recursive: true });
+  writeFileSync(join(repo, 'fixtures', 'in.json'), j(INPUT));
+  execFileSync('git', ['init', '-q', repo]);
+  const g = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }).trim();
+  g('add', '-A'); g('commit', '-qm', 'input');
+  const head = g('rev-parse', 'HEAD');
+  writeFileSync(join(repo, 'fixtures', 'in.json'), '{"messages": "changed in the worktree, not committed"}');
+  const def = REGISTRY.get('gateway-broker');
+  t('DS-1162 gateway-broker is a paid smoke call whose key is the repo\'s own', j([def.capability, def.class, def.priced, def.secrets]),
+    j(['capped-call', 'smoke', true, { AI_GATEWAY_API_KEY: 'resolve:secretsmanager:desk/gateway-test-key/{repo}' }]));
+  const P = { model: 'm-smoke', max_tokens: 100, purpose: 'record', cents: 5, input: 'fixtures/in.json' };
+  const runDir = join(S, 'run');
+  const spec = def.run(P, { dir: runDir, head, repo, base: 'main' });
+  t('DS-1162 it runs desk\'s installed broker, passing each value as one argument', j([spec.bin, spec.args.slice(0, 7)]),
+    j(['node', [join(DESK_CODE, 'bin', 'gateway-broker.mjs'), '--model', 'm-smoke', '--max-tokens', '100', '--cents', '5']]));
+  t('DS-1162 which spawnRefusal passes', spawnRefusal(def, spec), null);
+  t('DS-1162 the input it hands over is the file as committed at the head', readFileSync(spec.args.at(-1), 'utf8'), j(INPUT));
+  for (const bad of ['../in.json', '/etc/passwd', '-x', 'fixtures/../in.json', 'fixtures//in.json']) {
+    t(`DS-1162 an input path outside the repo is refused: ${bad}`, (() => { try { def.run({ ...P, input: bad }, { dir: runDir, head, repo }); return 'built'; } catch (e) { return e.message.includes('is not a file path inside the repo'); } })(), true);
+  }
+  t('DS-1162 an input not committed at the head is refused', (() => { try { def.run({ ...P, input: 'fixtures/none.json' }, { dir: runDir, head, repo }); return 'built'; } catch (e) { return e.message; } })(),
+    `its input fixtures/none.json is not a file committed at ${head.slice(0, 9)}`);
+
+  // End to end through the pass's handleRequest, with the broker's own CLI on a stub gateway that echoes
+  // the bearer it was sent back into its response: the key resolves only for the call, by repo, and
+  // never reaches what is saved and copied into the worktree.
+  const code2 = scratch('broker-code-');
+  const settleLog = join(S, 'settled.jsonl');
+  writeFileSync(join(code2, 'broker-stub.mjs'), [
+    "import { appendFileSync } from 'node:fs';",
+    `import { main } from ${j(new URL('../desk/bin/gateway-broker.mjs', import.meta.url).href)};`,
+    `const models = ${j(PRICE)};`,
+    "const fetch = async (url, init = {}) => new Response(JSON.stringify(url.endsWith('/models') ? models : { id: 'gen_03', choices: [{ message: { role: 'assistant', content: `you sent ${init.headers.authorization}` } }], usage: { prompt_tokens: 10, completion_tokens: 20 } }), { status: 200 });",
+    "const settle = (id, c) => { appendFileSync(process.env.SETTLE_LOG, JSON.stringify([id, c]) + '\\n'); return { id, cents: c }; };",
+    'const r = await main(process.argv.slice(2), process.env, { fetch, settle });',
+    'process.stdout.write(r.out); process.stderr.write(r.err); process.exitCode = r.code;',
+  ].join('\n'));
+  const wrapped = { ...def, run: (p, c) => { const s = def.run(p, c); return { ...s, args: [join(code2, 'broker-stub.mjs'), ...s.args.slice(1)], env: { ...s.env, SETTLE_LOG: settleLog } }; } };
+  const breg = createRegistry([wrapped]);
+  const resolved = [];
+  const resolveSecret = (id) => { resolved.push(id); return id === 'desk/gateway-test-key/voicepa' ? { value: KEY } : { error: 'ResourceNotFoundException' }; };
+  const hdir = join(S, 'host');
+  const req = { key: 'HA-B', head, handler: 'gateway-broker', params: P };
+  const opts = { enabled: ['gateway-broker'], dir: hdir, registry: breg, deskCode: code2, resolveSecret, repo, base: 'main', smokeTier: ['m-smoke'] };
+  const r = handleRequest(req, { ...opts, slug: 'acme/voicepa', spend: stubLedger() });
+  t('DS-1162 AC1 the broker ran, with the repo\'s own key', `${r.ok} ${r.error} ${j(resolved)}`, 'true null ["desk/gateway-test-key/voicepa"]');
+  t('DS-1162 AC1 and its reservation was settled by the call', readFileSync(settleLog, 'utf8').trim(), j(['sp-1', 0.005]));
+  const out = JSON.parse(r.out);
+  t('DS-1162 AC3 a key echoed back in the response is redacted from what is returned', out.response.choices[0].message.content, 'you sent Bearer [secret desk/gateway-test-key/voicepa]');
+  const wt = join(S, 'wt');
+  mkdirSync(wt);
+  execFileSync('git', ['init', '-q', wt]);
+  execFileSync('git', ['-C', wt, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'one']);
+  const wtHead = worktreeHead(wt);
+  const state = join(S, 'state');
+  saveFixture(join(state, 'fixtures'), 'HA-B', hostFixtureName('gateway-broker', wtHead), r.outFile);
+  const given = copyFixtures({ state, key: 'HA-B', worktree: wt });
+  const fixture = readFileSync(join(given.dir, `host-gateway-broker-${wtHead}.json`), 'utf8');
+  t('DS-1162 AC4 the response is written into the worktree as the ticket\'s fixture, to replay', `${j(given.copied)} ${j(JSON.parse(fixture).response.usage)}`,
+    `${j([`host-gateway-broker-${wtHead}.json`])} ${j({ prompt_tokens: 10, completion_tokens: 20 })}`);
+  t('DS-1162 AC3 the key is in nothing the worker is given: not the fixture, the log or the record', [fixture, readFileSync(logFile(hdir), 'utf8'), readFileSync(join(hdir, `HA-B-${head}-gateway-broker.json`), 'utf8')].some((f) => f.includes(KEY)), false);
+  t('DS-1162 AC3 nor the pass\'s own environment', Object.values(process.env).includes(KEY), false);
+
+  resolved.length = 0;
+  const noRepo = handleRequest({ ...req, key: 'HA-B2' }, { ...opts, spend: stubLedger() });
+  t('DS-1162 a call with no repo named resolves no key and runs nothing', `${noRepo.ok} ${noRepo.error} ${j(resolved)}`, 'false handler gateway-broker names its secret by repo, and was given no repo []');
+  resolved.length = 0;
+  const spendRefused = stubLedger('voicepa\'s daily brake: $5.00 of $5.00 spent today (UTC)');
+  const refused = handleRequest({ ...req, head: 'e'.repeat(40) }, { ...opts, slug: 'acme/voicepa', spend: spendRefused });
+  t('DS-1162 AC5 a refused reservation makes no call, resolves no key, and is one ask naming the budget',
+    `${refused.ok} ${j(resolved)} ${hostActionAsk('gateway-broker', refused)}`,
+    'false [] host action gateway-broker stopped on the spend budget, so no paid call was made: voicepa\'s daily brake: $5.00 of $5.00 spent today (UTC)');
+  const purpose = handleRequest({ ...req, head: 'd'.repeat(40), params: { ...P, purpose: 'eval' } }, { ...opts, slug: 'acme/voicepa', spend: stubLedger() });
+  t('DS-1162 AC2 a broker request for any other purpose is refused before anything is reserved', `${purpose.ok} ${purpose.error}`, 'false host action gateway-broker refused: its purpose "eval" is none of "record", "refresh", "live"');
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

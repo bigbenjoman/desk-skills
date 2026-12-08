@@ -12,6 +12,10 @@
 //   node verdict.mjs --carried <results.json>  prints the PR body's carried-findings section, if any
 //   node verdict.mjs --method <results.json>   prints the PR body's line on how the review ran
 //   node verdict.mjs --accepted <results.json> prints the review body's accepted-gaps section, if any
+//   node verdict.mjs --reverdict [mode] <results.json>
+//                                              any of the above on a round's saved results, for an
+//                                              accepted re-verdict: a round saved before desk-codex
+//                                              named subscriptions renders without one
 //   node verdict.mjs --post-merge <results.json> prints the review body's after-the-merge section, if any
 //   node verdict.mjs --settled <results.json>  prints the review body's settled-by-Decisions section, if any
 //   node verdict.mjs --findings <results.json> --reviewer <self|pr>
@@ -149,6 +153,9 @@ const CODEX_RUN = /^[A-Za-z0-9][A-Za-z0-9._-]*:[a-z]+$/
 // With more than one Codex login, the logins the calls ran on, as `desk-codex: on Codex login <name>` names them.
 // A found login is named after its folder, so a name is any text on one line with no edge spaces.
 const codexLogins = (s) => typeof s === 'string' && s.split(', ').every((n) => n && n === n.trim() && !/[\u0000-\u001f]/.test(n))
+// The subscription the review's codex calls ran on, as `desk-codex: on subscription <label>` names it:
+// its number, kind and plan (`#4 Codex Pro`, or `#4 Codex (plan unknown)`).
+const SUBSCRIPTION = /^#\d+ (Claude|Codex|OpenCode Go) [^\s\u0000-\u001f](?:[^\u0000-\u001f]*[^\s\u0000-\u001f])?$/
 const ACCEPTED = ['gap', 'by', 'at', 'url']
 // The record of an acceptance: a comment or a review on a pull request, linked by its anchor.
 const ACCEPT_URL = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+#(?:issuecomment-\d+|pullrequestreview-\d+|discussion_r\d+)$/
@@ -203,11 +210,18 @@ const ANCHOR_MISSING = 'missing'
 const FOLLOW_UP = /^[A-Z][A-Z0-9_]*-\d+$/
 const SEVERITIES = ['P0', 'P1', 'P2', 'PREMISE']
 const RESULTS = ['CONFIRMED', 'REJECTED', 'DUPLICATE', 'UNREFUTED']
-export const VENDORS = ['claude', 'codex']
+// The vendors a seat or a refuter can be: the codex seat is the reviews subscription's kind, so a
+// review on a Claude login or an OpenCode Go subscription records claude or opencode-go there.
+export const VENDORS = ['claude', 'codex', 'opencode-go']
 
 // The seats that have a named agent. One that ran as general-purpose is a fallback even without the
 // flag, and the heading names it, so a fleet that became one model checking itself never reads as a full run.
 const NAMED_SEATS = ['correctness', 'security', 'api', 'tests', 'infra', 'frontend', 'requirements']
+
+// A round's saved results re-rendered for an accepted re-verdict (fix-tries.mjs acceptedReverdict,
+// `--reverdict`): marked in memory only, so the file's own keys stay as the round wrote them.
+const SAVED_ROUND = Symbol('saved round')
+export const savedRound = (r) => (r && typeof r === 'object' ? { ...r, [SAVED_ROUND]: true } : r)
 
 export class VerdictError extends Error {}
 const no = (m) => { throw new VerdictError(m) }
@@ -280,17 +294,25 @@ export function tally(r) {
     keysOf(s, SEAT, `seats[${i}]`)
     if (!s.role || typeof s.role !== 'string') no(`seats[${i}].role is required`)
     if (seats.has(s.role)) no(`seat ${s.role} is listed twice`)
-    if (!VENDORS.includes(s.vendor)) no(`seat ${s.role}: vendor must be claude or codex`)
+    if (!VENDORS.includes(s.vendor)) no(`seat ${s.role}: vendor must be one of ${VENDORS.join(', ')}`)
     if (s.status !== 'ran' && s.status !== 'died') no(`seat ${s.role}: status must be ran or died`)
     if (s.fallback != null && typeof s.fallback !== 'boolean') no(`seat ${s.role}: fallback must be true or false`)
     if (s.reason != null && (s.status !== 'died' || typeof s.reason !== 'string' || !s.reason.trim())) no(`seat ${s.role}: reason says why a seat died, as "timed out"`)
     seats.set(s.role, s)
   })
   if (r.codex != null) {
-    keysOf(r.codex, [...CODEX_ROLES, 'login', 'risky'], 'codex')
+    keysOf(r.codex, [...CODEX_ROLES, 'login', 'risky', 'subscription'], 'codex')
     for (const role of CODEX_ROLES) if (role in r.codex && !CODEX_RUN.test(String(r.codex[role]))) no(`codex.${role} is <model>:<effort>, as desk-codex settings prints it`)
     if ('risky' in r.codex && !(r.codex.risky === 'no' || REPO_PATH(r.codex.risky))) no('codex.risky is the risky path that chose the finder\'s effort, or "no", as desk-codex settings prints it')
     if ('login' in r.codex && !codexLogins(r.codex.login)) no('codex.login names the Codex logins the calls ran on, as desk-codex prints them, comma-separated')
+    if ('subscription' in r.codex && !SUBSCRIPTION.test(String(r.codex.subscription))) no('codex.subscription is the subscription that reviewed it by number, kind and plan, as desk-codex prints it ("#4 Codex Pro")')
+    // A codex role's settings are recorded only where desk-codex ran the calls (the codex lever on),
+    // and every desk-codex call names its subscription, so a codex seat that ran there without one
+    // is a verdict that cannot say which subscription reviewed it (DS-1278 AC6). Only a saved round
+    // re-rendered for an accepted re-verdict (`--reverdict`, savedRound) is exempt: a round saved
+    // before desk-codex named subscriptions has none a worker could truthfully add.
+    const desk = CODEX_ROLES.some((role) => role in r.codex)
+    if (desk && !r[SAVED_ROUND] && !('subscription' in r.codex) && [...seats.values()].some((s) => (s.vendor === 'codex' || s.role === 'codex') && s.status === 'ran')) no('codex.subscription is required where a codex seat ran through desk-codex: add the subscription its calls printed ("desk-codex: on subscription #4 Codex Pro")')
   }
   // Correctness fires on every review, so a results file without it is a run that never finished.
   if (!seats.has('correctness')) no('seats must include correctness, which runs on every review')
@@ -349,7 +371,7 @@ export function tally(r) {
       if (f.refuted_by != null) no(`${name}: an UNREFUTED finding has no refuted_by`)
       cross = false
     } else if (!anchorless && !f.checked) {
-      if (!VENDORS.includes(f.refuted_by)) no(`${name}: refuted_by must be the refuter's vendor, claude or codex, not its agent (${JSON.stringify(f.refuted_by ?? null)})`)
+      if (!VENDORS.includes(f.refuted_by)) no(`${name}: refuted_by must be the refuter's vendor, one of ${VENDORS.join(', ')}, not its agent (${JSON.stringify(f.refuted_by ?? null)})`)
       if (f.refuted_by === seat.vendor) cross = false
     }
     if (f.result === 'DUPLICATE' && (f.duplicate_of == null || f.duplicate_of === f.id)) no(`${name}: a DUPLICATE names the finding it duplicates in duplicate_of`)
@@ -426,7 +448,9 @@ export function tally(r) {
     settled: settled.map((x) => ({ gap: x.gap.trim(), ...settlingEntry(x.entry, x.gap), entry: x.entry.trim().replace(/^[-*]\s+/, '') })), restsOn, targeted, range, fixed,
     refuterVendor: refuters.length > 1 ? 'mixed' : refuters[0] ?? null,
     vendor: cross ? 'codex-cross' : 'same-vendor', died, skipped, fallback, codex: r.codex ?? null,
-    codexRead: [...seats.values()].some((s) => s.vendor === 'codex' && s.status === 'ran') }
+    // The cold-read seat read the diff whichever subscription ran it: a Claude or Go reviewer's is
+    // same-vendor (DS-1279), but it still read.
+    codexRead: [...seats.values()].some((s) => s.role === 'codex' && s.status === 'ran') }
 }
 
 // Why the verdict refuses a results file, as it prints it, or null when it reads it: the one check the
@@ -570,7 +594,8 @@ const how = (t) => `${t.vendor === 'codex-cross'
 const codexRuns = (t) => {
   const risky = (role) => (role === 'finder' && t.codex.risky && t.codex.risky !== 'no' ? ` for risky path ${t.codex.risky}` : '')
   const runs = CODEX_ROLES.filter((role) => t.codex?.[role]).map((role) => `${role} ${t.codex[role].replace(':', ' at ')}${risky(role)}`)
-  const on = t.codex?.login ? ` · on Codex login${t.codex.login.includes(',') ? 's' : ''} ${t.codex.login}` : ''
+  const on = (t.codex?.login ? ` · on Codex login${t.codex.login.includes(',') ? 's' : ''} ${t.codex.login}` : '')
+    + (t.codex?.subscription ? ` · reviewed by subscription ${t.codex.subscription}` : '')
   return runs.length ? ` · codex ${runs.join(', ')}${on}` : on
 }
 
@@ -711,6 +736,8 @@ if (isMain && process.argv[2] === '--check') {
 } else if (isMain) {
   try {
     const args = process.argv.slice(2)
+    const reverdict = args.includes('--reverdict')
+    if (reverdict) args.splice(args.indexOf('--reverdict'), 1)
     let reviewer = null
     if (args[0] === '--findings') {
       const at = args.indexOf('--reviewer')
@@ -720,9 +747,10 @@ if (isMain && process.argv[2] === '--check') {
     const modes = { '--carried': carriedSection, '--method': methodLine, '--accepted': acceptedSection, '--post-merge': postMergeSection, '--settled': settledSection, '--findings': (r) => findingsLine(r, reviewer) }
     const mode = Object.hasOwn(modes, args[0] ?? '') ? args[0] : null
     const [file, ...rest] = mode ? args.slice(1) : args
-    if (!file || rest.length) no('usage: verdict.mjs [--carried | --method | --accepted | --post-merge | --settled | --findings … --reviewer <self|pr>] <results.json>')
+    if (!file || rest.length) no('usage: verdict.mjs [--reverdict] [--carried | --method | --accepted | --post-merge | --settled | --findings … --reviewer <self|pr>] <results.json>')
     let r
     try { r = JSON.parse(readFileSync(file, 'utf8')) } catch (e) { no(`cannot read ${file}: ${e.message}`) }
+    if (reverdict) r = savedRound(r)
     const refused = validateResults(r)
     if (refused) no(refused)
     const out = mode ? modes[mode](r) : render(r)

@@ -68,10 +68,17 @@ export function passCtx({ env = process.env, state, writer, run, flushLines }) {
   const triageRec = (key) => { try { return JSON.parse(readFileSync(join(state, 'triage', `${key}.json`), 'utf8')); } catch { return null; } };
   let Q, fresh;
   // `repoCheck` is the repo login's sign-in check and `noLoginWhy` the stall said for it, each set once a
-  // pass by pass/start-login.mjs.
+  // pass by pass/start-login.mjs. `cloudAttempts` is the cloud slots the spawn loop has taken and
+  // `cloudSpawned` the cloud sessions started this pass, and `fallbackCloudFailed` why a first cloud
+  // start on the fallback login failed this pass (pass/start-cloud.mjs), or null. `uploadedThisPass` is
+  // the tickets whose screenshots this pass has put to the upload queue or recorded, `pumpedThisPass` the
+  // jobs the queue's pump has tried, `uploadStop` why its last pump stopped, and `selfTested` whether the
+  // uploader's self-test has run (pass/liveness.mjs). `nudgeWindow` is the idle cloud nudge's window,
+  // read the first time it is needed (pass/cloud-advance.mjs).
   return {
     state, dry: !!env.AUTOPILOT_DRY_RUN, report, notes, queue, flushQueue, qRun, qTry, qWrite, q, triageRec,
-    repoCheck: null, noLoginWhy: null,
+    repoCheck: null, noLoginWhy: null, cloudAttempts: 0, cloudSpawned: 0, fallbackCloudFailed: null,
+    uploadedThisPass: new Set(), pumpedThisPass: new Set(), uploadStop: null, selfTested: false, nudgeWindow: null,
     get Q() { return (Q ??= queue()); },
     get fresh() { return (fresh ??= queue()); },
   };

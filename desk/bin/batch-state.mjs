@@ -40,7 +40,10 @@ export function readJsonOrRefuse(path, action) {
 }
 // The paths this module builds under a batch's state folder, `<KEY>` standing for the ticket. Every
 // one goes through statePath, which refuses a name not declared here.
-export const STATE_PATHS = Object.freeze({ triage: 'triage/<KEY>.json', parks: 'parks/<KEY>.json', answers: 'answers/<KEY>.txt' });
+export const STATE_PATHS = Object.freeze({
+  triage: 'triage/<KEY>.json', parks: 'parks/<KEY>.json', answers: 'answers/<KEY>.txt',
+  triageRules: 'triage/<KEY>.rules.json', triageCalls: 'triage/<KEY>.calls',
+});
 export function statePath(stateDir, name, key) {
   if (!Object.hasOwn(STATE_PATHS, name)) throw new Error(`not a declared state path: ${name}`);
   return join(stateDir, STATE_PATHS[name].split('<KEY>').join(key));
@@ -306,6 +309,16 @@ export const isHeld = (t) => t?.state === 'parked' && HELD_KINDS.includes(parkKi
 // this, so a lane C or D, size, design or step park held behind a sibling reads as held to all of them.
 export const holdsKept = (t) => isHeld(t) || (triagePark(t) && blockersOf(t).length > 0);
 
+// An epic's container stories (expand-parent.mjs `containers`: { <story>: { subtasks, blocked_by } }) hand
+// their Jira links to the subtasks that replaced them. A ticket's blockers are its own (`own`, its triage
+// record's) plus the blocked_by of the container it is a subtask of, and a blocker that is a container
+// stands for its subtasks (containerSubtasks).
+export const inheritedBlockers = (key, own, containers) => {
+  const box = Object.values(containers).find((c) => (c.subtasks ?? []).includes(key));
+  return [...own, ...(box?.blocked_by ?? [])];
+};
+export const containerSubtasks = (containers, key) => containers[key]?.subtasks ?? [];
+
 // A blocker outside the batch Done this long with its code merged only into another branch is raised to
 // the person (pass/parks.mjs `unpromoted`, needs-you's unpromoted item).
 export const UNPROMOTED_AFTER_MS = 24 * 3600_000;
@@ -403,11 +416,12 @@ export const leftPark = (t) => t?.state === 'parked' && String(t.park?.question 
 
 // A park waiting on the §4 Live reads it named (live-read.mjs), or on the §4 Host actions handler it
 // asked for (host-actions.mjs), which a pass runs on the host and settles: it waits on the pass, not on
-// the person.
+// the person. Unless the ask gate asks the person on it (park.gate, ask-gate.mjs routeOf): then it is
+// theirs, and the pass runs neither the read nor the handler for it.
 export const LIVE_READ = 'live-read';
 export const HOST_ACTION = 'host-action';
 export const passRuns = (kind) => kind === LIVE_READ || kind === HOST_ACTION;
-export const waitingOnRead = (t) => t?.state === 'parked' && passRuns(t.park?.clears_when?.kind);
+export const waitingOnRead = (t) => t?.state === 'parked' && passRuns(t.park?.clears_when?.kind) && !t.park?.gate?.asked;
 
 // Why a triage record's design is not one a worker can build from, or null when its Design section
 // links at least one Claude Design canvas and each is saved on the batch's base or snapshotted
@@ -427,6 +441,31 @@ export function designGap(r) {
 // read: neither saved on the base nor snapshotted.
 export function unreadCanvases(r) {
   return [...(r?.design?.canvases ?? []), ...(r?.design?.artifacts ?? [])].filter((c) => !c.saved && !c.snapshot).map((c) => c.url);
+}
+
+// triage-rules.mjs's exit for a ticket a rule settled, and its record beside the triage record. Here,
+// not there, so intake.mjs reads them without importing triage-rules.mjs, which imports intake.mjs.
+export const RULES_EXIT = 4;
+export const rulesPath = (stateDir, key) => statePath(stateDir, 'triageRules', key);
+// The model calls one triage.sh run of `key` counted, however it exited ($DESK_STATE/triage/<key>.calls),
+// or null when it left none.
+export const callsLeft = (stateDir, key) => {
+  let n = NaN;
+  try { n = Number.parseInt(readFileSync(statePath(stateDir, 'triageCalls', key), 'utf8').trim(), 10); } catch { /* none left */ }
+  return Number.isInteger(n) && n >= 0 ? n : null;
+};
+// The model calls a triage made, as every count of them reads it: its record's model_calls, else the count
+// it left (callsLeft), else 0 for a record written before calls were counted, and null with neither.
+export const modelCallsOf = (rec, calls) => (Number.isInteger(rec?.model_calls) ? rec.model_calls
+  : Number.isInteger(calls) ? calls : rec ? 0 : null);
+
+// The blocking lint findings that keep a ticket from a worker (intake.mjs, and triage-rules.mjs before the
+// model reads it). A canvas no worker can read is not a lint reason as well: the ticket is admitted
+// parked on it (designPark), which names it.
+export function lintBlocking(r) {
+  const unread = unreadCanvases(r);
+  return (Array.isArray(r?.lint) ? r.lint : []).filter((f) => f?.severity === 'blocking'
+    && !(f.rule === 'design' && unread.some((u) => String(f.message ?? '').includes(u))));
 }
 
 // The park for a ticket in any lane whose design no worker can read, or null: a session that can read
@@ -838,7 +877,7 @@ export const planFirstDue = (t, ms, now = Date.now()) => planFirst(t) && !planFi
 // The one item a batch's due plan-first tickets make, as needs-you lists it and the digest asks it: its
 // lead words, and the not-now key it is put off under, which the same tickets in any order keep.
 export const planFirstWaits = (keys) => `${keys.length} plan-first ticket${keys.length === 1 ? ' waits' : 's wait'} for a session`;
-export const planFirstPutOff = (keys) => ({ question: 'plan-first waiting', inputs: { waiting: [...keys].sort().join(', ') } });
+export const planFirstPutOff = (keys) => ({ ticket: 'plan-first', cause: 'waiting', subject: '', question: 'plan-first waiting', inputs: { waiting: [...keys].sort().join(', ') } });
 
 // A park a pass settles without the person: its recorded clears-when is one a script reads, no step of
 // the person's makes it hold, and a worker rather than a session takes the ticket on once it does. A
@@ -846,9 +885,11 @@ export const planFirstPutOff = (keys) => ({ question: 'plan-first waiting', inpu
 // person's while its clears-when is unreadable: that waits on the decider to restate it, and becomes
 // none (theirs) once the decider has seen it, or a pass finds no restate came in time (clears-when.mjs
 // RESTATE_MS). The digest and needs-you leave it out, and desk-q shows it as waiting.
+// Nor is one the ask gate asks the person on (park.gate, ask-gate.mjs routeOf): theirs, whatever it waits on.
 export const settlesByScript = (t) => {
   const c = t?.park?.clears_when;
-  return t?.state === 'parked' && !isHeld(t) && !t.park?.claim?.session && !!c?.kind && c.kind !== 'none' && !personClears(c, t.park.question) && !needsSession(t);
+  return t?.state === 'parked' && !isHeld(t) && !t.park?.claim?.session && !!c?.kind && c.kind !== 'none' && !personClears(c, t.park.question) && !needsSession(t)
+    && !t.park?.gate?.asked;
 };
 
 // A park that has waited longer than `ms` (claims.mjs clearsWhenMaxMs) on something no PR or CI run
@@ -1105,6 +1146,10 @@ export const epicBatch = (q) => q?.feature !== true && !!q?.epic && !!q?.base;
 export const epicChildren = (q) => Object.values(q.tickets ?? {}).filter((t) => !blockersOf(t).includes(q.epic));
 // A child is through once done and merged into the base, or done with no PR (nothing to merge).
 export const childDone = (t) => t.state === 'done' && (!!t.merged_at || t.result?.pr == null);
+// A ticket with no work left in its batch: done, with no PR still open as the queue records it. merged_at
+// keeps a first merge through a rework, so it counts only for a ticket not gone round again since.
+export const ticketFinished = (t) => t?.state === 'done'
+  && (t.result?.pr == null || ['MERGED', 'CLOSED'].includes(prStatusOf(t)?.state) || (!!t.merged_at && !reworked(t)));
 // A blocker is through, so nothing held behind it waits on it: done, with its merge recorded (merged_at)
 // or its PR merged. `prState(n)` is the PR's state where the caller read it from GitHub, and null counts
 // as not merged; without it, the last pass's pr_status is read and a PR it has not read counts as

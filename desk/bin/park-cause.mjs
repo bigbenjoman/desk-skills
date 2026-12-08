@@ -4,10 +4,13 @@
 // one the worker named in its park file's `lacks` where it set one; otherwise it is read from the
 // park's question, which is all a park written before that field has.
 import { asksApproval } from './batch-state.mjs';
+import { reviewWaitOf } from './review-wait.mjs';
 
 export const HUMAN_CAPABILITY = 'human capability';
+// A review waiting on its repo's reviews subscription, at its limit or signed out (review-wait.mjs).
+export const REVIEW_WAIT = 'reviews subscription';
 export const PARK_CAUSES = Object.freeze([HUMAN_CAPABILITY, 'product decision', 'disk or tmp', 'duplicate or superseded', 'approval', 'CI',
-  'fix-try cap', 'dependency wait', 'other']);
+  'fix-try cap', 'dependency wait', REVIEW_WAIT, 'other']);
 
 // What a question says the worker lacked, the first that matches, as the name the report shows. A
 // command quoted as refused or denied is named as quoted. Each has a level (parkCauseOf):
@@ -135,6 +138,9 @@ export function parkCauseOf(park) {
   const speaks = WORKER.test(q) || SIDE_LACK.test(q) || ENV_LACK.test(q) || lackThenSupply(q);
   const weak = ((REFUSAL.test(q) || firstLacked(q, 'lack') != null) && (!asked || speaks))
     || (firstLacked(q, 'word') != null && (speaks || (!asked && park?.class !== 'missing decision')));
+  // desk-codex's own question for a review waiting on its subscription is typed before any wording
+  // check reads it: its "signed in" or "limit" words are the subscription's, not the worker's lack.
+  if (!own && reviewWaitOf(park)) return { cause: REVIEW_WAIT, lacks: null };
   const cause = own ? HUMAN_CAPABILITY
     : asksApproval(q) ? 'approval'
       : DUPLICATE.test(q) ? 'duplicate or superseded'

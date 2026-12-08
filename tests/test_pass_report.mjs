@@ -1,11 +1,11 @@
 // suite: pass phase: report (base drift, the report's lines, the groups and the verdict)
 // layer: L1
-import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePutOffRefresh, decideReportLines, decideGroups, verdictOf, decideVerdict, decideVerdictLines, holdOf, heldText, lockHeldLine, crashVerdict, mergeGaps, mergeGapLine, heldRoots, whyIdle, unexplainedFinding } from '../desk/bin/pass/report.mjs';
+import { driftCandidates, decideDrift, decideReportOpening, blockedOf, decidePutOffRefresh, decideReportLines, decideGroups, verdictOf, decideVerdict, decideVerdictLines, holdOf, heldText, lockHeldLine, crashVerdict, mergeGaps, mergeGapLine, heldRoots, whyIdle, unexplainedFinding, heldGreenPushes, verdictPushes } from '../desk/bin/pass/report.mjs';
 import { parseFinding, findingEntry } from '../desk/bin/desk-findings.mjs';
 import { hoursMs } from '../desk/bin/claims.mjs';
 import { agedPark, leftToPass } from '../desk/bin/batch-state.mjs';
 import { lockGate, lockQueue } from '../desk/bin/suite-wait.mjs';
-import { inputsHash, questionKey, lookup } from '../desk/bin/not-now.mjs';
+import { inputsHash, entryKey, lookup } from '../desk/bin/not-now.mjs';
 import { HELD_PREFIX } from '../desk/bin/batch-state.mjs';
 import { deciderItems } from '../desk/bin/decider.mjs';
 import { priorityHoldLine } from '../desk/bin/spawn-order.mjs';
@@ -161,7 +161,7 @@ const after = (fields = {}) => ({
 {
   const at = '2026-11-10T09:00:00.000Z';
   const was = { 'pr-head': 'aaa' };
-  const register = { ok: true, entries: new Map([[questionKey('Q?'), { hash: inputsHash(was), inputs: was, by: 'Ben', at }]]) };
+  const register = { ok: true, entries: new Map([[entryKey({ ticket: 'P-1', question: 'Q?' }), { hash: inputsHash(was), inputs: was, by: 'Ben', at, deadline: '2036-11-10T09:00:00.000Z' }]]) };
   const reads = { 'P-1': { 'pr-head': 'bbb' }, 'P-2': was };
   const refresh = drive(decidePutOffRefresh({ putOff: [
     { key: 'P-1', question: 'Q?', inputs: was, branch: 'fix/P-1' },
@@ -174,7 +174,7 @@ const after = (fields = {}) => ({
   t('...and a read names the park\'s inputs and branch', j(refresh[0]), j({ type: 'read-inputs', key: 'P-1', inputs: was, branch: 'fix/P-1' }));
   const acts = decideReportLines(after({ register, askedAgain: [{ key: 'P-1', question: 'Q?', now: { 'pr-head': 'bbb' } }] }));
   t('a put-off park asked again is reported, and writes nothing more', j(acts.map((a) => `${a.type}:${a.key ?? ''}`)), '["report:P-1","out:"]');
-  t('...and it is listed under PARKED, saying what changed', acts[1].line, `PARKED:\n  P-1: Q? — ${lookup(register, { question: 'Q?', inputs: { 'pr-head': 'bbb' } }).line}`);
+  t('...and it is listed under PARKED, saying what changed', acts[1].line, `PARKED:\n  P-1: Q? — ${lookup(register, { ticket: 'P-1', question: 'Q?', inputs: { 'pr-head': 'bbb' } }).line}`);
   t('...which is a changed line', /^Changed since Ben put it off/.test(acts[0].line.split(' — ')[1]), true);
 }
 t('blocked on answers: triaged tickets with questions open',
@@ -263,6 +263,16 @@ const vsnap = (tickets, fields = {}) => {
   const pb = vsnap([{ key: 'S-7', state: 'parked', lane: 'A', park: { question: 'PRODUCTION BROKEN: checkout is down', clears_when: { kind: 'run-completed', run: 9 } } }]);
   t('DS-852 a production-broken park on a run is still pushed', j(decideVerdict(pb).filter((a) => a.type === 'push')),
     j([{ type: 'push', push: { key: 'urgent:o__r:S-7', text: 'S-7: PRODUCTION BROKEN: checkout is down' } }]));
+  // An expedited ticket's park is pushed at once too, whatever it asks; one not expedited is not.
+  const ex = vsnap([{ key: 'X-1', state: 'parked', lane: 'A', expedited: true, park: { question: 'which copy?' } },
+    { key: 'N-1', state: 'parked', lane: 'A', park: { question: 'which copy?' } }]);
+  t('DS-209 AC4 an expedited ticket\'s park is pushed at once, and a plain one is left for the digest', j(decideVerdict(ex).filter((a) => a.type === 'push')),
+    j([{ type: 'push', push: { key: 'urgent:o__r:X-1', text: 'X-1 (expedited): which copy?' } }]));
+  // Only once the park is the person's: one a pass settles waits, unless a note makes it theirs.
+  const exRun = { key: 'X-2', state: 'parked', lane: 'A', expedited: true, park: { question: 'X-2?', clears_when: { kind: 'checks-pass', pr: 12 } } };
+  t('DS-209 AC4 an expedited park a pass settles (checks passing) is not pushed', j(decideVerdict(vsnap([exRun])).filter((a) => a.type === 'push')), '[]');
+  t('DS-209 AC4 it is pushed once a note makes it the person\'s', j(decideVerdict(vsnap([exRun], { parkNotes: new Map([['X-2', 'PR #12 was closed unmerged']]) })).filter((a) => a.type === 'push')),
+    j([{ type: 'push', push: { key: 'urgent:o__r:X-2', text: 'X-2 (expedited): X-2?' } }]));
   // An idle batch whose only park waits on a run is not finished.
   const idleRun = vsnap([waits('S-1', { kind: 'run-completed', run: 44719886024 }), { key: 'D-1', state: 'done', result: { pr: 5 } }], { prStates: { 5: 'MERGED' } });
   t('DS-852 AC1 an idle batch waiting on a run is idle', verdictOf(idleRun).idle, true);
@@ -488,6 +498,8 @@ const vsnap = (tickets, fields = {}) => {
   t('DS-1132 AC2 a hold on every spawn is the reason, said in its own words', whyIdle({ ...base, hold: memory }).line,
     'why idle: 6 eligible ticket(s) spawned nothing — memory: 2.0G available, under the 4G spawn gate');
   t('DS-1132 AC2 so is the usage limit met mid-pass', j(whyIdle({ ...base, usage: true })), j({ line: 'why idle: 6 eligible ticket(s) spawned nothing — the usage limit was met this pass', unexplained: [] }));
+  t('a spawn loop stopped at the pass\'s soft deadline is the reason, so no ticket is logged as unexplained', j(whyIdle({ ...base, soft: true })),
+    j({ line: 'why idle: 6 eligible ticket(s) spawned nothing — the pass was past its soft deadline, so it started none; the next pass does', unexplained: [] }));
   t('DS-1132 AC2 no login to start on is the reason for the tickets it stopped, and only those',
     j(whyIdle({ ...base, unspawned: ['C', 'F', 'K'], login: { why: 'this repo\'s subscription is signed out', keys: ['F'] } })),
     j({ line: 'why idle: 3 eligible ticket(s) spawned nothing — C: held by the test lock queue; F: no login could start a new session: this repo\'s subscription is signed out; K: no reason recorded', unexplained: ['K'] }));
@@ -502,6 +514,62 @@ const vsnap = (tickets, fields = {}) => {
     whyIdle({ ...base, unspawned: ['E'], slotsStarted: false, running: 0, concurrency: 1 }).line,
     'why idle: 1 eligible ticket(s) spawned nothing — E: this pass\'s start slots went to starts that did not come up: 0 worker(s) running against the batch\'s cap of 1');
   t('DS-1132 a pass that spawned, or left nothing eligible unstarted, has no why-idle line', j([whyIdle({ ...base, spawned: 1 }), whyIdle({ ...base, unspawned: [] })]), '[null,null]');
+}
+
+// ---- DS-1157: a PR held for a person by a merge hold, green at the head the driver recorded, is pushed once per head
+{
+  const hold = 'merge hold: apply the migration first — db/**, 1 file(s), e.g. db/up.sql';
+  const tickets = {
+    'H-1': { key: 'H-1', state: 'done', merge_blocked: hold, hold_green: { pr: 41, head: 'a1b2c3d4e5f60718', at: '2026-12-01T10:00:00Z' } },
+    'H-2': { key: 'H-2', state: 'done', merge_blocked: hold },
+    'H-3': { key: 'H-3', state: 'done', merge_blocked: 'review feedback: 1 unresolved thread', hold_green: { pr: 43, head: 'ffff' } },
+    'base-red-main-20261201120000': { key: 'base-red-main-20261201120000', state: 'done', merge_blocked: hold, hold_green: { pr: 44, head: 'beefbeefbeef' } },
+  };
+  const isRepair = (k) => k.startsWith('base-red-main-');
+  const pushes = heldGreenPushes({ tickets }, 'acme__w', isRepair);
+  t('DS-1157 AC4 a held PR green at its recorded head is one push, keyed on that head', j(pushes[0]),
+    j({ key: 'hold:acme__w:H-1:a1b2c3d4e5f60718', text: `H-1: PR #41 is green at a1b2c3d4e and waits on you to merge it, under its ${hold}` }));
+  t('DS-1157 AC4 a held PR with no green head, or a green record under no merge hold, is not pushed', j(pushes.map((p) => p.key.split(':')[2])), j(['H-1', 'base-red-main-20261201120000']));
+  t('DS-1157 AC4 a new head is a new key, so it is pushed again once', heldGreenPushes({ tickets: { 'H-1': { ...tickets['H-1'], hold_green: { pr: 41, head: '9999' } } } }, 'acme__w')[0].key, 'hold:acme__w:H-1:9999');
+  t('DS-1157 AC4 a held PR the person already merged or closed is not pushed', j(heldGreenPushes({ tickets: {
+    a: { ...tickets['H-1'], key: 'a', merged_at: '2026-12-01T11:00:00Z' },
+    b: { ...tickets['H-1'], key: 'b', pr_status: { pr: 41, state: 'MERGED' } },
+    c: { ...tickets['H-1'], key: 'c', pr_status: { pr: 41, state: 'CLOSED' } },
+    d: { ...tickets['H-1'], key: 'd', merged_at: '2026-12-01T11:00:00Z', merge: { pr: 41 } },
+    e: { ...tickets['H-1'], key: 'e', merged_at: '2026-12-01T11:00:00Z', merged_pr: [{ pr: 41, url: null }], result: { pr: 41 } } } }, 'acme__w')), '[]');
+  // merged_at keeps a ticket's first merge through a rework: the reworked ticket's next PR, held and
+  // green, is its own and is pushed.
+  t('DS-1157 AC4 a reworked ticket whose first PR merged is pushed for its next held green PR', j(heldGreenPushes({ tickets: {
+    r: { ...tickets['H-1'], key: 'r', merged_at: '2026-12-01T11:00:00Z', merge: { pr: 39 }, merged_pr: [{ pr: 39, url: null }], result: { pr: 41 }, pr_status: { pr: 39, state: 'MERGED' } } } }, 'acme__w').map((p) => p.key)), j(['hold:acme__w:r:a1b2c3d4e5f60718']));
+  const epic = { pr: 70, merge_blocked: hold, hold_green: { pr: 70, head: 'e1e1e1e1e1e1' } };
+  t('DS-1157 AC4 the epic PR held for a person and green is one push for its head', j(heldGreenPushes({ tickets: {}, promotion: epic }, 'acme__w')),
+    j([{ key: 'hold:acme__w:epic:e1e1e1e1e1e1', text: `The epic PR: PR #70 is green at e1e1e1e1e and waits on you to merge it, under its ${hold}` }]));
+  t('DS-1157 AC4 an epic PR already merged (merged_at), a promotion PR in merged, or a record for an earlier PR, is not pushed',
+    j([{ ...epic, merged_at: '2026-12-01T11:00:00Z' }, { ...epic, merged: [{ pr: 70 }] }, { ...epic, pr: 71 }].flatMap((promotion) => heldGreenPushes({ tickets: {}, promotion }, 'acme__w'))), '[]');
+  const carriedHold = 'merge hold: its children carried §4 Merge holds into feat/epic';
+  t('DS-1157 AC4 an epic PR held by its children\'s carried holds, with no note of its own, is pushed under that hold',
+    heldGreenPushes({ tickets: {}, promotion: { pr: 70, hold_green: { pr: 70, head: 'e1e1e1e1e1e1', hold: carriedHold } } }, 'acme__w')[0]?.text,
+    `The epic PR: PR #70 is green at e1e1e1e1e and waits on you to merge it, under its ${carriedHold}`);
+  const tl = { ticketless_hold_green: { 80: { pr: 80, head: 'abababababab', hold }, 81: { pr: 81, head: 'cdcdcdcd', hold } }, ticketless_prs: [{ pr: 80 }] };
+  t('DS-1157 AC4 a desk PR no ticket owns, held and green, is one push while it is still open', j(heldGreenPushes({ tickets: {}, ...tl }, 'acme__w')),
+    j([{ key: 'hold:acme__w:pr-80:abababababab', text: `A desk PR no ticket owns: PR #80 is green at ababababa and waits on you to merge it, under its ${hold}` }]));
+  t('DS-1157 AC4 a Dependabot PR held and green is one push, named as one; a record the driver dropped (null) is not',
+    j(heldGreenPushes({ tickets: {}, dependabot_hold_green: { 90: { pr: 90, head: '0123456789ab', hold }, 91: null } }, 'acme__w')),
+    j([{ key: 'hold:acme__w:dependabot-90:0123456789ab', text: `A Dependabot PR: PR #90 is green at 012345678 and waits on you to merge it, under its ${hold}` }]));
+  t('DS-1157 AC5 a red-main repair held for a person is one urgent push', j(pushes[1]),
+    j({ key: 'urgent-hold:acme__w:base-red-main-20261201120000:beefbeefbeef', text: `URGENT: base-red-main-20261201120000: PR #44 is green at beefbeefb and waits on you to merge it, under its ${hold}. It repairs the red base, so nothing else merges until it does` }));
+  const red = heldGreenPushes({ tickets: { 'H-1': { ...tickets['H-1'], hold_green: { ...tickets['H-1'].hold_green, green: false } } } }, 'acme__w');
+  t('DS-1157 AC4 a record the driver marked not green keeps its head\'s key, as one never sent', j(red.map((p) => [p.key, p.keep])),
+    j([['hold:acme__w:H-1:a1b2c3d4e5f60718', true]]));
+  t('DS-1157 AC4 a kept push is not shown as pushed', j(decideVerdictLines({ push: [...red, pushes[0]], out: [], footer: [], idle: false, queue: { tickets: {} } })
+    .filter((a) => a.type === 'line' && String(a.line).startsWith('PUSH: ')).length), '1');
+  const vp = verdictPushes([...red, pushes[0]]);
+  t('DS-1157 AC4 the JSON verdict\'s push lists only what may be sent, so a reader that knows only push never sends a kept one',
+    j(vp.push.map((p) => [p.key, p.keep ?? null])), j([[pushes[0].key, null]]));
+  t('DS-1157 AC4 a kept push\'s key is listed under push_keep alone', j(vp.push_keep), j(['hold:acme__w:H-1:a1b2c3d4e5f60718']));
+  const vs = vsnap(Object.values(tickets), { slug: 'acme__w', isRepair });
+  t('DS-1157 decideVerdict pushes them', j(decideVerdict(vs).filter((a) => a.type === 'push').map((a) => a.push.key)),
+    j(['hold:acme__w:H-1:a1b2c3d4e5f60718', 'urgent-hold:acme__w:base-red-main-20261201120000:beefbeefbeef']));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

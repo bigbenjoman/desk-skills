@@ -246,6 +246,7 @@ t('DS-185 a 22-minute-old pass whose next is in 5 minutes is live', B.liveBeat(b
 t('DS-185 nor is it stopped 9 minutes after that next pass was due', B.liveBeat(beat(22, -9), NOW), true);
 t('DS-185 but 11 minutes after it, it is', B.liveBeat(beat(22, -11), NOW), false);
 t('DS-185 with no next recorded, 15 minutes is still the line', [B.liveBeat(beat(14), NOW), B.liveBeat(beat(16), NOW)].join(), 'true,false');
+t('a pass the supervisor limits reads live until it is killed, past LIVE_MS', [B.liveBeat({ ...beat(18), until: NOW + 2 * 60e3 }, NOW), B.liveBeat({ ...beat(21), until: NOW - 60e3 }, NOW)].join(), 'true,false');
 t('DS-185 --next reads +seconds and ISO times, and nothing else', [B.parseNext('+600', NOW) - NOW, B.parseNext('2026-10-22T14:56:00Z'), B.parseNext('soon')].join(),
   `600000,${Date.parse('2026-10-22T14:56:00Z')},`);
 
@@ -649,6 +650,27 @@ t('DS-308 pass AC6: and prints no repo workers line', /repo workers/.test(out), 
     'machine budget: 8 of the machine\'s 10 worker(s) running across every repo: starting at most 2; 10 running after this pass started 2 workers');
   t('issue-1747 18:44 the machine budget line is unchanged with nothing spawned', B.machineSpawnedLine('machine budget: x', { all: 8, spawned: 0 }), 'machine budget: x');
   t('issue-1747 18:44 the machine budget line is unchanged with no machine total', B.machineSpawnedLine('machine budget: none', { all: null, spawned: 2 }), 'machine budget: none');
+}
+
+// A slot is kept for another batch only for a ticket it could start: one its own spawn
+// eligibility admits, and one its last pass did not hold on a running ticket's files.
+{
+  fresh();
+  repo('acme__a', { share: 2, running: 0 });
+  const tickets = {
+    'Y-1': { key: 'Y-1', state: 'triaged', open_questions: 0 },
+    'Y-2': { key: 'Y-2', state: 'triaged', open_questions: 0, cycle_link: 'Y-1' },
+    'Y-3': { key: 'Y-3', state: 'triaged', open_questions: 0 },
+    'Y-4': { key: 'Y-4', state: 'triaged', open_questions: 1 },
+    'Y-5': { key: 'Y-5', state: 'parked', park: { question: 'held by orchestrator: blocked by Y-1', kind: 'hold' } },
+  };
+  named('acme__a', 'Y', JSON.stringify({ tickets }));
+  const ready = () => B.otherBatches({ self: queuePath('acme__a'), now: NOW }).find((o) => o.batch === 'Y').ready;
+  t('DS-1161 AC3 a ticket in a blocker cycle, one with a question open and a held one are not startable', ready(), 2);
+  const state = join(env.HOME, '.desk-autopilot', 'acme__a', 'batches', 'Y');
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, 'passes.jsonl'), `${JSON.stringify({ held_by: { 'Y-3': 'collision', 'Y-1': 'slots' } })}\n`);
+  t('DS-1161 AC3 nor is one its last pass held on a running ticket\'s files, while one held for slots is', ready(), 1);
 }
 
 console.log(fails ? `${fails} FAILED` : 'all borrow checks passed');

@@ -1,0 +1,21 @@
+[
+  { "file": "desk/bin/batches.mjs", "kind": "export", "value": "builtKeys" },
+  { "file": "desk/bin/config-schema.mjs", "kind": "export", "value": "parseRow" },
+  { "file": "desk/bin/desk-env.mjs", "kind": "export", "value": "declaredRows" },
+  { "file": "desk/bin/desk-env.mjs", "kind": "export", "value": "memCeilingGiB" },
+  { "file": "desk/bin/desk-env.mjs", "kind": "export", "value": "LEVERS_AUTO" },
+  { "file": "desk/bin/desk-env.mjs", "kind": "export", "value": "EFFORTS" },
+  { "file": "desk/bin/desk-env.mjs", "kind": "export", "value": "CODEX_ROLES" },
+  { "file": "desk/bin/desk-env.mjs", "kind": "export", "value": "CODEX_EFFORTS" },
+  { "file": "desk/bin/desk-env.mjs", "kind": "export", "value": "CODEX_DEFAULTS" },
+  { "file": "desk/bin/desk-q-model.mjs", "kind": "export", "value": "STAGE_TAIL" },
+  { "file": "desk/bin/epic-plan.mjs", "kind": "export", "value": "headlessEnv" },
+  { "file": "desk/bin/gate.mjs", "kind": "export", "value": "CHECK_MARK" },
+  { "file": "desk/bin/gate.mjs", "kind": "export", "value": "DEFAULT_STATE_CHECKS" },
+  { "file": "desk/bin/lever-registry.mjs", "kind": "export", "value": "trialable" },
+  { "file": "desk/bin/machine.mjs", "kind": "export", "value": "ON_OFF_KEYS" },
+  { "file": "desk/bin/model-router-classify.mjs", "kind": "export", "value": "UNAVAILABLE" },
+  { "file": "desk/bin/new-holds.mjs", "kind": "export", "value": "nowNeedsText" },
+  { "file": "desk/bin/phase0-report.mjs", "kind": "export", "value": "archivedBatches" },
+  { "file": "desk/bin/prose-facts.mjs", "kind": "export", "value": "autopilotNames" }
+]

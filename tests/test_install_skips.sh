@@ -6,7 +6,7 @@
 # settings prompt; each skip must be listed at the end with the way to apply it. Runs the whole
 # installer under a throwaway HOME with stub claude, gh and codex. Nothing touches your real ~/.claude.
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-install-skips.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 SH="${BASH:-bash}"
 export HOME="$T/home"; mkdir -p "$HOME/.claude/desk"
@@ -106,12 +106,13 @@ rc=$?
 summary="$(printf '%s\n' "$out" | sed -n '/^Skipped (no terminal)/,/^Next:/p')"
 check "install.sh exits 0" '[ $rc -eq 0 ]'
 check "summary has a Skipped (no terminal) block with the count" \
-  '[[ "$summary" == "Skipped (no terminal): 10 prompt(s)"* ]]'
+  '[[ "$summary" == "Skipped (no terminal): 11 prompt(s)"* ]]'
 for q in "Make one real codex call to prove it can answer?" \
          "Register the attribution hook in ~/.claude/settings.json (backed up first)?" \
          "Register the update notice in ~/.claude/settings.json (backed up first)?" \
          "Register the context handoff in ~/.claude/settings.json (backed up first)?" \
          "Set compaction mode in ~/.claude/settings.json (backed up first)?" \
+         "Put desk's gh wrapper first on PATH in these Claude logins (each settings.json backed up first)?" \
          "Add the always-on deny rules to ~/.claude/settings.json (backed up first)?" \
          "Install the missing plugins now, user scope?" \
          "Register desk's Playwright MCP as your user-level playwright server?" \
@@ -222,7 +223,7 @@ lv_node="$(cd / && unset DESK_HOME DESK_MACHINE && node "$HOME/.claude/desk/bin/
 check "DS-709 AC13: levers-view build on PATH writes view.json and build.json and prints where, as node levers-view.mjs build does" \
   '[ -x "$HOME/.local/bin/levers-view" ] && [ "$lv_path" = "$lv_node" ] && [[ "$lv_path" == "levers-view: wrote $HOME/.desk-autopilot/levers/view.json and $HOME/.desk-autopilot/levers/build.json"* ]] && [ -f "$HOME/.desk-autopilot/levers/view.json" ] && [ -f "$HOME/.desk-autopilot/levers/build.json" ]'
 check "DS-709: levers is on PATH and names its commands" \
-  '[ -x "$HOME/.local/bin/levers" ] && [[ "$("$HOME/.local/bin/levers" 2>&1)" == "usage: levers decide <repo> <lever> off|trial|<value> · levers undo <repo> <lever>" ]]'
+  '[ -x "$HOME/.local/bin/levers" ] && [[ "$("$HOME/.local/bin/levers" 2>&1)" == "usage: levers decide <repo> <lever> off|trial|<value> [--share <s>] · levers undo <repo> <lever>" ]]'
 
 # #733: another tool's hook script of the same name, which desk never installed (no pristine copy), on
 # an install with no terminal: replacing it is asked and skipped, the file kept, and it is not registered.
@@ -301,6 +302,6 @@ cat > "$T/uc.md" <<'UEOF'
 Left `TODO` or absent, each falls back to the machine profile.
 UEOF
 check "#828 only a value of TODO counts: not a note's, not another column's, not a row with a default" \
-  '[ "$(DESK_CONFIG="$T/uc.md" node "$S/../desk/bin/desk-env.mjs" unset | tr "\t" " " | tr "\n" ",")" = "§2 Primary repo root,§3 pr-open,§3b Autopilot worker concurrency,§3b Memory ceiling for parallel work (GB),§3b Test worker cap under the test lock," ]'
+  '[ "$(DESK_CONFIG="$T/uc.md" node "$S/../desk/bin/desk-env-cli.mjs" unset | tr "\t" " " | tr "\n" ",")" = "§2 Primary repo root,§3 pr-open,§3b Autopilot worker concurrency,§3b Memory ceiling for parallel work (GB),§3b Test worker cap under the test lock," ]'
 
 echo; echo "$PASS/$((PASS+FAIL)) checks passed"; [ "$FAIL" = 0 ]

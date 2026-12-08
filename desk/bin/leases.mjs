@@ -10,10 +10,14 @@
 //                               to wait. A lock run's queued, grant, refuse and gave-up lines carry its
 //                               wait (waitFields), whatever the slot kind's mode. With a kind on, a
 //                               queued run's place: rejoin (a run taking back the place it gave up)
-//                               and drop (a place whose owner exited, or whose rejoin time passed), and
-//                               would-reorder (lock-priority-repair in log: a repair's want, which `on`
-//                               puts ahead of the standing ones, is logged once, the order unchanged). A
-//                               lock run's grant line names the release that took it (`release`)
+//                               and drop (a place whose owner exited, or whose rejoin time passed);
+//                               with lock-order fifo-repair-bounded, pass-over (a repair served before a
+//                               standing want that waited longer), and in shadow, would-serve (at a grant,
+//                               the order fifo-repair-bounded would serve, where it differs). A
+//                               lock run's grant line names the release that took it (`release`). With
+//                               lock-durable-requests on, a resumable place: keep (its owner left, and it
+//                               stays), resume (its resume took it back), offer, miss, requeue and idle
+//                               (the handoff of a freed slot to its resume, below)
 //
 // <dir> is DESK_LEASE_DIR, else ~/.desk-autopilot/machine. A lease's owner is a pid and that process's
 // start time, read inside the store lock, so a lease whose owner has exited, or whose pid now belongs
@@ -25,8 +29,9 @@
 // exempt while its owner lives: the lock wrapper execs its command and nothing renews it. A lease
 // with no owner (a preview build, which runs on Vercel after its worker exits) lapses at its expiry.
 //
-// Each kind is off, shadow or on (the machine profile's lease-kinds row; unnamed kinds are shadow):
-// off takes nothing, shadow grants what on would refuse and logs a would-refuse, on refuses.
+// Each kind is off, shadow or on (the machine profile's lease-kinds row; unnamed kinds are on):
+// off takes nothing, shadow grants what on would refuse and logs a would-refuse, on refuses. The slot
+// kind on only by default stays in shadow while a lock wrapper of an older release waits (kindMode).
 //
 // Exit codes: 0 granted (or released, or already gone, or the kind is off), 2 usage, 3 refused,
 // 4 store unreadable, 75 gave up waiting (with-lock.sh's code).
@@ -35,15 +40,15 @@
 // through desk-env's top-level await never settles (node exits 13). What it needs from desk-env
 // (machineValue, testLockSlots, lightLockSlots, psRows) is passed in as `env`: desk-env passes its own, and this
 // file's CLI imports desk-env itself.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, unlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { lock, sleepSync, unlock, writeJsonAtomic } from './dir-lock.mjs';
-import { DEFAULT_LEASE_MODE, LEASE_KINDS, admissionRows, leaseKindsProblem, parseLeaseKinds, parseMeminfo, profileValue } from './machine.mjs';
-import { liveAdmits, poolRows, readLedger, startStamp } from './admit-ledger.mjs';
+import { alive, lock, sleepSync, unlock, writeJsonAtomic } from './dir-lock.mjs';
+import { DEFAULT_LEASE_MODE, LEASE_KINDS, LOCK_DURABLE_KEY, LOCK_HANDOFF_KEY, LOCK_HANDOFF_MIN, LOCK_ORDER_KEY, LOCK_PASS_LIMIT, LOCK_PASS_LIMIT_KEY, LOCK_STANDING_CAP_KEY, LOCK_STANDING_CAP_MIN, admissionRows, leaseKindsLine, leaseKindsProblem, lockDurableOn, lockOrderMode, olderWaitersProblem, parseLeaseKinds, parseMeminfo, profileValue, slotNamed } from './machine.mjs';
+import { LOCK_OF, liveAdmits, liveWaiters, lockWaitingDir, poolRows, readLedger, startStamp } from './admit-ledger.mjs';
 
 const HOME = process.env.HOME || homedir();
 const expandHome = (p) => p.replace(/^~(?=\/|$)/, HOME);
@@ -53,7 +58,9 @@ export const EXIT_USAGE = 2;
 export const EXIT_REFUSED = 3;
 export const EXIT_UNREADABLE = 4;
 export const EXIT_GAVE_UP = 75;
-export const KINDS = LEASE_KINDS;
+// prod (merge-lease.mjs prod) is a kind the broker takes but no profile row sets: it is always on
+// (kindMode), so the lease-kinds row, its trial and `lease mode` leave it out.
+export const KINDS = Object.freeze([...LEASE_KINDS, 'prod']);
 // test, tsc and lint share the heavy pool; browser is one slot, light its floor (lightLockSlots). job is tests/run.sh's
 // job tokens (job-token.mjs): one per suite it runs, with the machine profile's job-tokens row on.
 export const SLOTS = Object.freeze({ test: 'heavy', tsc: 'heavy', lint: 'heavy', browser: 'browser', light: 'light', job: 'job' });
@@ -112,11 +119,69 @@ export const capacities = (env) => {
 const offCaps = (caps) => ({ ...caps, mem: caps.mem ?? Infinity });
 
 // A kind's mode from the machine profile's lease-kinds row: off, shadow or on. -> { mode, problem },
-// `problem` naming any entry the row holds that it does not know (null when none).
-export function kindMode(kind, env) {
+// `problem` naming any entry the row holds that it does not know and what such a kind reads as (null
+// when none). The slot kind on only by default stays in shadow while a lock wrapper of an older release
+// waits (olderWaiters, read where `env` has lockDir, as desk-env's exports do; `waiters` gives them),
+// and `problem` names each.
+export function kindMode(kind, env, { waiters = null } = {}) {
+  // The prod kind is always on (merge-lease.mjs prod): a production action run twice at once cannot be
+  // undone, so no row turns it to shadow or off, and the lease trial never asks about it.
+  if (kind === 'prod') return { mode: 'on', problem: null };
   const raw = env.machineValue('lease-kinds');
-  if (raw == null) return { mode: DEFAULT_LEASE_MODE, problem: null };
-  return { mode: parseLeaseKinds(raw).modes[kind] ?? DEFAULT_LEASE_MODE, problem: leaseKindsProblem(raw) };
+  const problem = leaseKindsLine(raw);
+  const mode = (raw == null ? null : parseLeaseKinds(raw).modes[kind]) ?? DEFAULT_LEASE_MODE;
+  if (kind === 'slot' && mode === 'on' && (raw == null || !slotNamed(raw)) && (waiters || typeof env.lockDir === 'function')) {
+    let older = waiters ?? [];
+    if (!waiters) try { older = olderWaiters({ dir: env.lockDir(), psRows: env.psRows }); } catch { /* unread: as on */ }
+    const said = olderWaitersProblem(older);
+    if (said) return { mode: 'shadow', problem: problem ? `${problem}; ${said}` : said };
+  }
+  return { mode, problem };
+}
+
+// ---- lock wrappers of an older release -------------------------------------------------------------
+// A lock run of this release that waits (with-lock.sh queue, slot-lease.mjs enqueue) writes
+// `<pid>.lease` beside its waiting marker `<pid>`: it reads a slot kind the lease-kinds row does not name
+// as on, so with the kind on it waits for a lease. A wrapper of an older release reads it as shadow and
+// waits on the lock files alone, and its marker has no tag. (With the kind on, a run granted its lease
+// also holds a free lock file, with-lock.sh, so such a wrapper queues behind it rather than beside it.)
+export const LEASE_TAG = '.lease';
+// The lock classes with a waiting directory of their own.
+const WAIT_CLASSES = Object.freeze([...new Set(Object.values(LOCK_OF))]);
+// The runs waiting for a lock in lock directory `dir` whose marker has no LEASE_TAG, as
+// [{ pid, release }], `release` the name of the release folder its script runs from (releaseOfPid), or
+// null where that does not read. A marker whose run has exited (admit-ledger.mjs liveWaiters, its start
+// time checked where `psRows` is given) is removed, and so is a tag whose run has exited. The tag goes in
+// before the marker and comes out after it, so a run is named only where, after the markers were read,
+// its tag is missing and then its marker still there: a run of this release leaving the queue between
+// those reads never reads as older.
+/** @param {{ dir?: string, psRows?: any, isAlive?: (pid: any) => boolean, releaseOf?: (pid: any) => string | null }} [o] */
+export function olderWaiters({ dir, psRows = null, isAlive = alive, releaseOf = releaseOfPid } = {}) {
+  const out = [];
+  for (const cls of WAIT_CLASSES) {
+    const wdir = lockWaitingDir(cls, dir);
+    const startsOf = psRows ? (pids) => ledgerStarts(pids, psRows) : null;
+    const live = liveWaiters(cls, dir, { isAlive, startsOf });
+    let names = [];
+    try { names = readdirSync(wdir); } catch { continue; }
+    const tagged = new Set(names.filter((n) => /^\d+\.lease$/.test(n)).map((n) => Number(n.slice(0, -LEASE_TAG.length))));
+    const untagged = (pid) => !existsSync(join(wdir, `${pid}${LEASE_TAG}`)) && existsSync(join(wdir, String(pid)));
+    for (const pid of live) if (!tagged.has(pid) && untagged(pid) && !out.some((w) => w.pid === pid)) out.push({ pid, release: releaseOf(pid) });
+    for (const pid of tagged) if (!isAlive(pid)) try { unlinkSync(join(wdir, `${pid}${LEASE_TAG}`)); } catch { /* gone already */ }
+  }
+  return out;
+}
+// The release folder (<desk home>/releases/<name>/bin) the script process `pid` runs from, read from
+// the file bash holds its script open on (descriptor 255): /proc on Linux, else lsof. -> name or null.
+export function releaseOfPid(pid) {
+  let path = null;
+  try { path = readlinkSync(`/proc/${pid}/fd/255`); } catch {
+    try {
+      const out = execFileSync('lsof', ['-a', '-p', String(pid), '-d', '255', '-Fn'], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+      path = out.split('\n').find((l) => l.startsWith('n'))?.slice(1) ?? null;
+    } catch { /* no lsof, or no such descriptor */ }
+  }
+  return /\/releases\/([^/]+)\/bin\/[^/]+$/.exec(path ?? '')?.[1] ?? null;
 }
 
 // The pool a lease of `kind` on `key` draws from: { pool, key, capacity, one, many }, `one` naming it
@@ -143,6 +208,10 @@ export function poolOf(kind, key, caps) {
     case 'merge':
       if (!/^[\w.-]+\/[\w.-]+@\S+$/.test(k)) throw usage(`a merge lease's key is <owner>/<repo>@<base>, not "${k}"`);
       return { pool: `merge:${k}`, key: k, capacity: 1, one: `merges into ${k}`, many: `merges into ${k}` };
+    // One production action at a time per repo (merge-lease.mjs prod, promotion.mjs prodHold).
+    case 'prod':
+      if (!/^[\w.-]+\/[\w.-]+$/.test(k)) throw usage(`a prod lease's key is <owner>/<repo>, not "${k}"`);
+      return { pool: `prod:${k}`, key: k, capacity: 1, one: `production actions in ${k}`, many: `production actions in ${k}` };
     default: // mem
       if (caps.mem == null) throw usage("a mem lease needs the machine profile's memory-ceiling-gb, which is unset (desk-env machine get memory-ceiling-gb)");
       return { pool: 'mem', key: k, capacity: caps.mem, one: '1 GiB of memory', many: 'GiB of memory' };
@@ -352,7 +421,7 @@ function sweep(store, log, starts, t, lapsed = null) {
   });
 }
 const ownerStarts = (store, env, more = []) => startTimes([...store.leases.flatMap((l) => (l.owner ? [l.owner.pid] : [])),
-  ...(store.wants ?? []).flatMap((w) => (w.left == null ? [w.owner.pid] : [])), ...more], env.psRows);
+  ...(store.wants ?? []).flatMap((w) => (w.left == null && w.away == null ? [w.owner.pid] : [])), ...more], env.psRows);
 
 // ---- the queue: who waits for a pool, oldest first --------------------------------------------
 // A request that names its `queue` ({ worktree, cmd, express }: a lock run, slot-lease.mjs) with its
@@ -362,38 +431,189 @@ const ownerStarts = (store, env, more = []) => startTimes([...store.leases.flatM
 // at its deadline is marked `left` and keeps its place for REJOIN_S seconds, served to nobody, for the
 // next request from the same worktree with the same command to take back; a want whose owner exits
 // without giving up is dropped.
+//
+// With the machine profile's lock-durable-requests on, a request whose queue names `resumable` ({ repo,
+// ticket }: the batch ticket whose resume the pass starts) is durable: when its owner exits or gives up
+// it is marked `away` and keeps its place, for the resume (a request naming the same resumable for the
+// pool) to take back. When room frees for an away want it is `offered` that room, held from everyone
+// behind it for lock-handoff-min minutes; a resume that has not started by then misses, and the want is
+// `passed`: it keeps its place while the next request takes that slot, and is offered the next slot a
+// grant in its pool and a later release free. One that has missed twice goes to the back then
+// (`requeued`, the time its place now counts from); one that misses again after that is `idle`: it keeps
+// its place for its resume but is offered no more slots, so a request whose pass has stopped cannot hold
+// slots for ever. The pass drops the away wants of tickets
+// that ended (dropRequests) and moves their handoffs on each run (advanceRequests), so its cadence plus a
+// resume's start-up must stay well under lock-handoff-min.
 const REJOIN_S = 120;
-const byArrival = (a, b) => Date.parse(a.arrived) - Date.parse(b.arrived);
-const wantBrief = (w) => ({ want: w.want, kind: w.kind, key: w.key, pool: w.pool, owner: w.owner, label: w.label, worktree: w.worktree, arrived: w.arrived });
-// Drops each want whose owner has exited without giving up, and each given-up place past REJOIN_S.
-function sweepWants(store, log, starts, t) {
+const MISSES_BEFORE_BACK = 2;
+const iso = (t) => new Date(t).toISOString();
+// Where a want's place counts from: its arrival, or when it last went to the back.
+const placeOf = (w) => Date.parse(w.requeued ?? w.arrived);
+const byArrival = (a, b) => placeOf(a) - placeOf(b);
+const wantBrief = (w) => ({ want: w.want, kind: w.kind, key: w.key, pool: w.pool, owner: w.owner, label: w.label, worktree: w.worktree, arrived: w.arrived,
+  ...(w.resumable ? { resumable: w.resumable } : {}) });
+// The lock-durable-requests lever, and lock-handoff-min in ms, from the machine profile through `env`.
+const durableOn = (env) => { try { return lockDurableOn(env?.machineValue?.(LOCK_DURABLE_KEY)); } catch { return false; } };
+function handoffMs(env) {
+  let v = null;
+  try { v = env?.machineValue?.(LOCK_HANDOFF_KEY); } catch { /* unread: the default */ }
+  const n = num(v);
+  return (n != null && n > 0 ? n : LOCK_HANDOFF_MIN) * 60_000;
+}
+// A queue's `resumable` as a want stores it, or null where it does not name a repo and a ticket.
+const resumeOf = (q) => {
+  const r = q?.resumable;
+  return r && typeof r.repo === 'string' && r.repo.trim() && typeof r.ticket === 'string' && r.ticket.trim() ? { repo: r.repo.trim(), ticket: r.ticket.trim() } : null;
+};
+const sameResume = (a, b) => !!a && !!b && a.repo === b.repo && a.ticket === b.ticket;
+// Marks want `w` away at `t`, with why, keeping its place.
+const goAway = (w, log, t, why) => {
+  w.away = iso(t);
+  delete w.left;
+  log({ event: 'keep', ...wantBrief(w), why });
+};
+// Drops each want whose owner has exited without giving up, and each given-up place past REJOIN_S. With
+// `durable`, a resumable want whose owner exited is kept away instead; without it, away wants are dropped.
+function sweepWants(store, log, starts, t, durable) {
   if (!store.wants) return;
   store.wants = store.wants.filter((w) => {
-    const why = w.left != null ? (t - Date.parse(w.left) > REJOIN_S * 1000 ? `gave up at ${w.left}, and nobody took the place back in ${REJOIN_S}s` : null)
-      : starts.get(w.owner.pid) !== w.owner.start ? 'owner exited' : null;
+    let why = null;
+    if (w.left != null) why = t - Date.parse(w.left) > REJOIN_S * 1000 ? `gave up at ${w.left}, and nobody took the place back in ${REJOIN_S}s` : null;
+    else if (w.away != null) why = durable ? null : 'its owner exited, and durable lock requests are off';
+    else if (starts.get(w.owner.pid) !== w.owner.start) {
+      if (durable && w.resumable) goAway(w, log, t, 'owner exited, and the request is resumable, so it keeps its place');
+      else why = 'owner exited';
+    }
     if (why) log({ event: 'drop', ...wantBrief(w), why });
     return !why;
   });
   if (!store.wants.length) delete store.wants;
 }
-// The fields a repair's want carries (lock-priority.mjs): its class, and the lever's mode where it queued.
-const repairOf = (q) => (q.priority === 'repair' && q.reorder && q.reorder !== 'off' ? { priority: 'repair', reorder: q.reorder } : {});
-// The want of a request owned by `owner`: its own live one, else a given-up place from the same
-// worktree and command, taken back with its arrival, else a new one at the back.
-function joinQueue(store, log, req, p, owner, t) {
+// The lock-order row and its bounds from the machine profile through `env`: { mode, passLimit, capMs }.
+function lockOrder(env) {
+  const read = (k) => { try { return env?.machineValue?.(k); } catch { return null; } };
+  const pass = num(read(LOCK_PASS_LIMIT_KEY)), cap = num(read(LOCK_STANDING_CAP_KEY));
+  return { mode: lockOrderMode(read(LOCK_ORDER_KEY)), passLimit: pass != null && Number.isInteger(pass) && pass >= 1 ? pass : LOCK_PASS_LIMIT,
+    capMs: (cap != null && cap > 0 ? cap : LOCK_STANDING_CAP_MIN) * 60_000 };
+}
+// Whether want `x` can take a slot now: it is not away, or it is away and a slot is offered to it.
+const servable = (x) => x.away == null || x.offered != null;
+// Pool `p`'s wants in the order they are served at `t` under `order` (lockOrder): `inOrder` is arrival
+// order; `bounded` keeps the standing wants in arrival order and puts the repairs' wants (lock-priority.mjs)
+// before them, but after the last one that is overdue: passed over by repairs `passLimit` times, waiting
+// over `capMs`, or holding a slot offered for its resume, before or after the resume came (`handoff`).
+// `live` is `bounded` with lock-order fifo-repair-bounded, else `inOrder`.
+function poolOrder(store, p, order, t) {
+  const inOrder = (store.wants ?? []).filter((x) => x.pool === p.pool && x.left == null).sort(byArrival);
+  if (order.mode === 'fifo') return { inOrder, bounded: inOrder, live: inOrder };
+  const overdue = (x) => servable(x) && (x.offered != null || x.handoff != null || (x.passedOver ?? 0) >= order.passLimit || t - placeOf(x) > order.capMs);
+  const standing = inOrder.filter((x) => x.priority !== 'repair');
+  const k = standing.findLastIndex(overdue) + 1;
+  const bounded = [...standing.slice(0, k), ...inOrder.filter((x) => x.priority === 'repair'), ...standing.slice(k)];
+  return { inOrder, bounded, live: order.mode === 'fifo-repair-bounded' ? bounded : inOrder };
+}
+// As want `w` of pool `p`, still queued, is granted under `order` at `t`: with lock-order
+// fifo-repair-bounded, a repair's grant passes over each standing want that arrived before it, counted
+// on that want and logged; in shadow, where the bounded order of the wants that can take a slot differs
+// from their arrival order, a would-serve line records the order the bounded one would serve them in.
+function settleOrder(store, log, p, w, order, t) {
+  if (order.mode === 'fifo') return;
+  const { inOrder, bounded } = poolOrder(store, p, order, t);
+  if (order.mode === 'shadow') {
+    const now = inOrder.filter(servable), would = bounded.filter(servable);
+    if (would.some((x, i) => x !== now[i])) {
+      log({ event: 'would-serve', ...wantBrief(w), served: w.want, would_serve: would[0].want, waiting: inOrder.length,
+        order: would.map((x) => ({ want: x.want, owner: x.owner, caller: x.priority === 'repair' ? 'repair' : 'standing' })) });
+    }
+    return;
+  }
+  if (w.priority !== 'repair') return;
+  for (const x of inOrder.slice(0, inOrder.indexOf(w))) {
+    if (x.priority === 'repair') continue;
+    x.passedOver = (x.passedOver ?? 0) + 1;
+    log({ event: 'pass-over', ...wantBrief(x), by: w.want, passed_over: x.passedOver, limit: order.passLimit });
+  }
+}
+// Moves pool `p`'s away wants on at `t`, with `held` units of it held, and returns the wants that count
+// ahead of those behind them, in order: every live one, and each away one offered or still waiting for
+// room. An away want room has freed for is offered it; one offered past `limit` ms misses and is passed;
+// a passed one is offered again once a slot frees after a grant (`refilled`), or after its second miss
+// goes to the back; after a miss there it is idle, counted by nobody and offered nothing. `order` is
+// lockOrder's, the order the pool is served in.
+function advanceWants(store, log, p, held, t, limit, order) {
+  const walk = () => {
+    const counted = [];
+    let ahead = 0, moved = false;
+    for (const w of poolOrder(store, p, order, t).live) {
+      const count = () => { counted.push(w); ahead += w.units; };
+      if (w.away == null) { count(); continue; }
+      const room = held + ahead + w.units <= p.capacity;
+      if (w.offered != null) {
+        if (t - Date.parse(w.offered) <= limit) { count(); continue; }
+        w.misses = (w.misses ?? 0) + 1;
+        log({ event: 'miss', ...wantBrief(w), offered: w.offered, misses: w.misses, why: `its resume did not start within ${limit / 60_000} minutes of the slot freeing for it, so the slot goes to the next request` });
+        delete w.offered;
+        if (w.misses > MISSES_BEFORE_BACK) {
+          w.idle = iso(t);
+          log({ event: 'idle', ...wantBrief(w), why: `its resume missed the handoff again after going to the back of the queue, ${w.misses} misses in all, so it keeps its place but is offered no more slots` });
+          continue;
+        }
+        w.passed = iso(t);
+        continue;
+      }
+      if (w.idle != null) continue;
+      if (w.passed != null) {
+        if (!(room && w.refilled)) continue;
+        delete w.passed; delete w.refilled;
+        if (w.misses === MISSES_BEFORE_BACK) {
+          w.requeued = iso(t);
+          log({ event: 'requeue', ...wantBrief(w), why: `its resume missed the handoff ${MISSES_BEFORE_BACK} times, so it goes to the back of the queue` });
+          moved = true;
+          continue;
+        }
+      }
+      if (room) {
+        w.offered = iso(t);
+        log({ event: 'offer', ...wantBrief(w), why: `a slot is free for it, held for its resume for ${limit / 60_000} minutes` });
+      }
+      count();
+    }
+    return { counted, moved };
+  };
+  const first = walk();
+  // A want sent to the back takes its new place before the queue is counted.
+  return first.moved ? walk().counted : first.counted;
+}
+// After a grant in pool `p`, each passed want there waits for the slot after it.
+const refill = (store, p) => { for (const w of store.wants ?? []) if (w.pool === p.pool && w.passed != null) w.refilled = true; };
+// The field a repair's want carries (lock-priority.mjs): its class.
+const repairOf = (q) => (q.priority === 'repair' ? { priority: 'repair' } : {});
+// The want of a request owned by `owner`: its own live one, else (with `durable`) the away want its
+// resumable names, taken back at its place, else a given-up place from the same worktree and command,
+// taken back with its arrival, else a new one at the back.
+function joinQueue(store, log, req, p, owner, t, durable) {
   const q = req.queue;
   const wants = (store.wants ??= []);
-  const mine = wants.find((w) => w.pool === p.pool && w.left == null && w.owner.pid === owner.pid && w.owner.start === owner.start);
+  const mine = wants.find((w) => w.pool === p.pool && w.left == null && w.away == null && w.owner.pid === owner.pid && w.owner.start === owner.start);
   if (mine) return mine;
+  const resumable = durable ? resumeOf(q) : null;
+  const away = resumable && wants.find((w) => w.pool === p.pool && w.away != null && sameResume(w.resumable, resumable));
+  if (away) {
+    log({ event: 'resume', ...wantBrief(away), was: away.owner, away: away.away, ...(away.offered ? { offered: away.offered } : {}), owner });
+    // A resume that comes for a slot held for it keeps that slot's hold as `handoff` (poolOrder).
+    const handoff = away.offered;
+    for (const k of ['away', 'offered', 'passed', 'refilled', 'misses', 'idle', 'priority', 'handoff']) delete away[k];
+    return Object.assign(away, { owner, units: req.units, label: req.label, worktree: q.worktree, cmd: q.cmd, express: !!q.express, ...repairOf(q), ...(handoff ? { handoff } : {}) });
+  }
   const back = wants.filter((w) => w.pool === p.pool && w.left != null && w.worktree === q.worktree && w.cmd === q.cmd).sort(byArrival)[0];
   if (back) {
     log({ event: 'rejoin', ...wantBrief(back), was: back.owner, left: back.left, owner });
     delete back.left;
-    delete back.priority; delete back.reorder; delete back.reorderLogged;
-    return Object.assign(back, { owner, units: req.units, label: req.label, express: !!q.express, ...repairOf(q) });
+    delete back.priority;
+    return Object.assign(back, { owner, units: req.units, label: req.label, express: !!q.express, ...repairOf(q), ...(resumable ? { resumable } : {}) });
   }
   const w = { want: `W-${randomBytes(5).toString('hex')}`, kind: req.kind, pool: p.pool, key: p.key, units: req.units, owner, label: req.label,
-    worktree: q.worktree, cmd: q.cmd, arrived: new Date(t).toISOString(), express: !!q.express, ...repairOf(q) };
+    worktree: q.worktree, cmd: q.cmd, arrived: new Date(t).toISOString(), express: !!q.express, ...repairOf(q), ...(resumable ? { resumable } : {}) };
   wants.push(w);
   return w;
 }
@@ -401,6 +621,57 @@ const leaveQueue = (store, w) => {
   store.wants = store.wants.filter((x) => x !== w);
   if (!store.wants.length) delete store.wants;
 };
+// Moves the away wants of every pool that has one on at `t` (advanceWants), counting each pool's held
+// units from its leases and from `outside(p, leases)`, tryAcquire's lock-file holders, where given. A
+// pool whose size cannot be read is left as it is.
+function advanceAway(store, log, env, t, caps = null, outside = null) {
+  const pools = new Map();
+  for (const w of store.wants ?? []) if (w.away != null && !pools.has(w.pool)) pools.set(w.pool, w);
+  if (!pools.size) return;
+  let c = caps;
+  try { c ??= capacities(env); } catch { return; }
+  for (const w of pools.values()) {
+    let p;
+    try { p = poolOf(w.kind, w.key, c); } catch { continue; }
+    advanceWants(store, log, p, heldIn(store, p, outside ? outside(p, store.leases) : []).held, t, handoffMs(env), lockOrder(env));
+  }
+}
+// The resumable wants of `store` as the pass reads them.
+const requestRows = (store) => (store.wants ?? []).filter((w) => w.resumable).map((w) => ({ want: w.want, pool: w.pool, repo: w.resumable.repo, ticket: w.resumable.ticket,
+  arrived: w.arrived, away: w.away ?? null, offered: w.offered ?? null, passed: w.passed ?? null, misses: w.misses ?? 0, ...(w.requeued ? { requeued: w.requeued } : {}) }));
+// The resumable requests in the queue, read without the store lock and changing nothing:
+// [{ want, pool, repo, ticket, arrived, away, offered, passed, misses, requeued? }]. Throws
+// LeaseStoreError when the store cannot be read.
+export const resumableRequests = ({ dir = leaseDir() } = {}) => requestRows(readStore(storeFile(dir)));
+// Under the store lock: lapses what has lapsed, keeps or drops wants whose owner exited as
+// lock-durable-requests says, and moves every pool's handoffs on, so a slot that freed with nobody
+// polling is offered and a missed handoff passes on. `outside` is tryAcquire's: the lock-file holders
+// that hold a slot with no lease. -> resumableRequests' rows as they then stand.
+export function advanceRequests({ env, dir = leaseDir(), now = Date.now, caps = null, outside = null }) {
+  return withStore(dir, (store, log) => {
+    const t = now();
+    const starts = ownerStarts(store, env);
+    sweep(store, log, starts, t);
+    sweepWants(store, log, starts, t, durableOn(env));
+    advanceAway(store, log, env, t, caps, outside);
+    return requestRows(store);
+  });
+}
+// Removes the away wants of the tickets `drops` names ([{ repo, ticket, why }]) under the store lock,
+// logging each with its why; a want whose owner runs is its live run's and is kept. -> how many went.
+export function dropRequests(drops, { dir = leaseDir() } = {}) {
+  return withStore(dir, (store, log) => {
+    let n = 0;
+    if (!store.wants) return n;
+    store.wants = store.wants.filter((w) => {
+      const d = w.away != null && drops.find((x) => sameResume(w.resumable, x));
+      if (d) { log({ event: 'drop', ...wantBrief(w), why: d.why }); n++; }
+      return !d;
+    });
+    if (!store.wants.length) delete store.wants;
+    return n;
+  });
+}
 
 const holderText = (l) => `${l.label} (${l.owner ? `pid ${l.owner.pid}` : 'no owner'}, ${l.id ? `lease ${l.id}` : 'no lease'}${l.units > 1 ? `, ${l.units} units` : ''})`;
 // Why an acquire of `units` from pool `p` is refused, with `holders` holding `held` units of it: the
@@ -536,27 +807,24 @@ export function tryAcquire(req, { env, dir = leaseDir(), caps = capacities(env),
       settleClaim(store, log, req, p, t, !!r.lease);
       return r;
     }
-    sweepWants(store, log, starts, t);
-    const w = joinQueue(store, log, req, p, owner, t);
-    const inOrder = store.wants.filter((x) => x.pool === p.pool && x.left == null).sort(byArrival);
-    // A repair's want (lock-priority.mjs) goes ahead of the standing ones, behind older repairs. With the
-    // lever on the queue is that order; in log, it stays the arrival order and the would-be place is logged once.
-    const byPriority = [...inOrder.filter((x) => x.priority === 'repair'), ...inOrder.filter((x) => x.priority !== 'repair')];
-    const live = inOrder.some((x) => x.priority === 'repair' && x.reorder === 'on') ? byPriority : inOrder;
-    if (w.priority === 'repair' && w.reorder === 'log' && !w.reorderLogged && byPriority.indexOf(w) < inOrder.indexOf(w)) {
-      w.reorderLogged = true;
-      log({ event: 'would-reorder', ...wantBrief(w), position: inOrder.indexOf(w) + 1, would_position: byPriority.indexOf(w) + 1, waiting: inOrder.length });
-    }
-    const i = live.indexOf(w);
-    const ahead = live.slice(0, i).reduce((n, x) => n + x.units, 0);
+    const durable = durableOn(env);
+    sweepWants(store, log, starts, t, durable);
+    const w = joinQueue(store, log, req, p, owner, t, durable);
+    const order = lockOrder(env);
     const { held } = heldIn(store, p, off);
+    const counted = advanceWants(store, log, p, held, t, handoffMs(env), order);
+    const { live, inOrder } = poolOrder(store, p, order, t);
+    const i = live.indexOf(w);
+    const ahead = counted.slice(0, counted.indexOf(w)).reduce((n, x) => n + x.units, 0);
     const at = { position: i + 1, waiting: live.length, held, capacity: p.capacity };
-    if (held + ahead + req.units > p.capacity && lane && w.express && live.find((x) => x.express) === w && lane()) {
+    // The express lane serves its small waiters oldest first, whatever lock-order says.
+    if (held + ahead + req.units > p.capacity && lane && w.express && inOrder.find((x) => x.express && x.away == null) === w && lane()) {
       leaveQueue(store, w);
       return { lane: true };
     }
     const r = place(store, log, req, p, owner, t, { mode, final: req.final, waited: req.waited, note, ahead, at: { position: at.position, waiting: at.waiting }, outside: off });
-    if (r.lease) leaveQueue(store, w);
+    if (r.lease) { settleOrder(store, log, p, w, order, t); leaveQueue(store, w); refill(store, p); }
+    else if (req.final && w.resumable) goAway(w, log, t, 'gave up waiting, and the request is resumable, so it keeps its place');
     else if (req.final) w.left = new Date(t).toISOString();
     return r.lease ? r : { ...r, at };
   });
@@ -913,7 +1181,7 @@ export function leaseCli(args, { env, dir = leaseDir(), out = (s) => console.log
       const { pos } = parseArgs(rest, []);
       if (pos.length > 1) throw usage('mode takes at most one kind');
       if (pos[0] != null && !KINDS.includes(pos[0])) throw usage(`unknown lease kind "${pos[0]}": want one of ${KINDS.join(', ')}`);
-      const kinds = pos.length ? pos : KINDS;
+      const kinds = pos.length ? pos : LEASE_KINDS;
       const { problem } = kindMode(kinds[0], env);
       if (problem) err(`desk-env lease: the machine profile's ${problem}`);
       for (const k of kinds) out(pos.length ? kindMode(k, env).mode : `${k}\t${kindMode(k, env).mode}`);

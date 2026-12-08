@@ -62,6 +62,15 @@ export const spendRow = (repo, rows = SPEND_ROWS) => rows[repoName(repo)] ?? DEF
 
 export const spendDir = () => process.env.DESK_SPEND_DIR || join(homedir(), '.desk-autopilot', 'spend');
 export const ledgerFile = (dir = spendDir()) => join(dir, 'ledger.jsonl');
+// Each repo's usage source (spend-check.mjs says what an entry holds), keyed as the spend rows name it.
+export const sourcesFile = (dir = spendDir()) => join(dir, 'sources.json');
+export function readSources(file = sourcesFile()) {
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return {}; throw e; }
+  const raw = JSON.parse(text);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`${file} is not a JSON object of repos`);
+  return Object.fromEntries(Object.entries(raw).map(([k, v]) => [repoName(k), v]));
+}
 const lockDir = (dir) => join(dir, 'ledger.lock');
 
 export const utcDay = (d) => new Date(d).toISOString().slice(0, 10);

@@ -8,13 +8,13 @@
 // files named / files changed), overall and for the 10 most-named files. It ends with a proposed k for
 // each of those files and a proposed hot-serial list, per repo.
 import { readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { slugOf } from './desk-env.mjs';
 import { fileBudget } from './config-schema.mjs';
 import { keyPattern } from './batch-state.mjs';
 import { allBatches } from './batches.mjs';
+import { ghMergedList } from './desk-q-eta.mjs';
 
 export const TOP = 10;
 export const SERIAL_AT = 0.8;
@@ -46,11 +46,11 @@ export function scopeRecords(states) {
 }
 
 // The PRs merged into a repo on or after `since` (YYYY-MM-DD): [{ number, headRefName, files }].
-// GitHub lists at most 100 files a PR.
+// GitHub lists at most 100 files a PR. The newest merged PRs are listed and their merge time matched
+// here, never by a GitHub search (--search), whose limit is far tighter than ordinary reads.
 export function mergedPrs(repo, since) {
-  const out = execFileSync('gh', ['pr', 'list', '--repo', repo, '--state', 'merged', '--search', `merged:>=${since}`,
-    '--limit', '1000', '--json', 'number,headRefName,files'], { encoding: 'utf8', maxBuffer: 256 << 20 });
-  return JSON.parse(out).map((p) => ({ ...p, files: (p.files ?? []).map((f) => f.path) }));
+  const from = Date.parse(since);
+  return ghMergedList(repo, { fields: 'number,headRefName,files,mergedAt' }).filter((p) => Date.parse(p.mergedAt) >= from).map((p) => ({ number: p.number, headRefName: p.headRefName, files: (p.files ?? []).map((f) => f.path) }));
 }
 
 // The records with a merged PR naming their key -> [{ key, named, changed }], `changed` the union of

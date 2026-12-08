@@ -98,7 +98,7 @@ export const GRANT_WORDS = {
   'autopilot-workers': 'run at all',
   'autopilot-worker-mode': 'run in that permission mode',
   'autopilot-merge': 'merge PRs',
-  'merge-hold-routine': 'merge routine changes under a merge hold',
+  'merge-hold-routine': 'merge a PR under a merge hold once its check passes',
   'autopilot-reclaim': 'reclaim stuck work',
   'worktree-remove': 'remove worktrees',
   'branch-delete': 'delete branches',
@@ -128,6 +128,7 @@ export const GRANT_WORDS = {
   'pr-auto-merge': 'turn on auto-merge',
   'pr-merge-green': 'merge a green PR',
   'pr-update-branch': 'update a PR branch',
+  'pr-close-superseded': 'close a superseded PR',
   'ci-rerun': 'rerun CI',
   'codex-review': 'run a Codex review',
   'jira-comment': 'comment on the ticket',
@@ -146,6 +147,14 @@ export const GRANT_WORDS = {
   'autopilot-judgement': 'make product, design and wording calls',
   'accept-review-gaps': 'accept review gaps for you',
   'desk-file-findings': "file desk's own defects as issues",
+  // The standing answers (standing.mjs): what desk may take for you without asking each time.
+  'standing-merge': 'merge PRs without asking each time',
+  'standing-undraft': 'mark PRs ready without asking each time',
+  'standing-base-push': 'push the batch base without asking each time',
+  'standing-ci-rerun': 'rerun CI without asking each time',
+  'standing-upload': 'add screenshots to PRs without asking each time',
+  'standing-prod-deploy': 'deploy to production',
+  'standing-prod-migration': 'run a production migration',
 };
 
 // Edges a grant id or a desk word must not touch, so one inside a path, a branch or a package name

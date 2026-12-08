@@ -9,7 +9,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
-T="$(mktemp -d)"; mkdir -p "$T/home" "$T/state/logs" "$T/desk/bin" "$T/stub" "$T/wt" "$T/jira"
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-shipped.XXXXXX")"; mkdir -p "$T/home" "$T/state/logs" "$T/desk/bin" "$T/stub" "$T/wt" "$T/jira"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
@@ -55,12 +55,11 @@ if [ "\$3" = preflight ]; then echo "[preflight] pass"; else echo "\$1" >> "$T/s
 EOF
 printf '#!/bin/sh\necho "[]"\n' > "$T/stub/claude"
 printf '#!/bin/sh\nexit 0\n' > "$T/stub/lsof"
-# gh pr list --search <s>: $T/merged.json, every search logged to $T/searches. Anything else answers nothing.
+# gh pr list: $T/merged.json, every list logged to $T/lists. Anything else answers nothing.
 cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 [ "\$1 \$2" = "pr list" ] || exit 0
-s=""; while [ \$# -gt 0 ]; do [ "\$1" = --search ] && s="\$2"; shift; done
-echo "\$s" >> "$T/searches"; cat "$T/merged.json" 2>/dev/null || echo "[]"
+echo "\$*" >> "$T/lists"; cat "$T/merged.json" 2>/dev/null || echo "[]"
 EOF
 # desk-jira get <KEY> --json: $T/jira/<KEY>.json, or unreachable.
 cat > "$T/stub/desk-jira" <<EOF
@@ -140,7 +139,8 @@ check "DS-796 AC2 a merge time a little after its only PR's records that PR, not
   '[ "$(got DS-755 .state)" = done ] && [ "$(got DS-755 .result.pr)" = 345 ] && ! spawned DS-755 && [ "$(got DS-755 .result.summary)" = "shipped outside its worker: PR #345 merged from fix/DS-755-x" ]'
 # The machine caps this batch at 3 workers, and five tickets remain: the shipped ones took no slot.
 check "DS-404 tickets recorded done take no slot: the cap's three workers spawned" '[ "$(wc -l < "$T/spawned" | tr -d " ")" = 3 ]'
-check "DS-404 the search asks GitHub only for PRs merged since the ticket was queued" 'grep -qx "merged:>=2026-10-31" "$T/searches"'
+check "DS-1332 AC3 the merged PRs are read once a pass, with no GitHub search" \
+  '[ "$(grep -c -- "--state merged --limit .* --json number,title,headRefName,mergedAt,url,createdAt" "$T/lists")" = 1 ] && ! grep -qE -- "merged:>=|--search|--author" "$T/lists"'
 # Those three finish, and a second pass spawns the other two.
 while read -r k; do q set "$k" state=done; done < "$T/spawned"
 out=$(node "$B/pass.mjs" 2>&1)

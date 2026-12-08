@@ -43,6 +43,8 @@ export const BEHAVIOURS = Object.freeze([
     what: 'a small light run takes one light lock slot of its own, so a quick related-suite run never queues behind a long one' },
   { name: 'job-tokens', where: 'machine', shipped: '2026-11-24', default: 'off', isNew: false,
     what: 'each suite tests/run.sh starts holds one machine-wide job token, so parallel runs cannot oversubscribe the cores' },
+  { name: 'lock-durable-requests', where: 'machine', shipped: '2026-12-01', default: 'off', isNew: false,
+    what: 'a resumable lock request keeps its place when its worker exits, so the resume the pass starts does not queue again from the back' },
   { name: 'person-use', where: 'machine', shipped: '2026-11-27', default: 'off', isNew: false,
     what: 'while the person uses this computer the local worker cap drops to its floor, so desk keeps out of their way' },
   { name: 'vmmem-reclaim', where: 'machine', shipped: '2026-11-28', default: 'off', isNew: false,
@@ -54,7 +56,13 @@ export const BEHAVIOURS = Object.freeze([
   { name: 'home-pinned-login-lines', where: 'machine', shipped: '2026-11-30', default: 'off', isNew: false,
     what: 'desk-q\'s home gives each Claude login a repo is pinned to a usage line of its own, rather than counting those repos on the default\'s line' },
   { name: 'gh-call-log', where: 'machine', shipped: '2026-12-02', default: 'off', isNew: false,
-    what: 'every gh a desk-started process runs goes through a wrapper that logs its caller, role and token identity to the machine\'s GitHub call log (desk-gh calls); off runs the real gh directly' },
+    what: 'every gh a desk-started process runs is logged by desk\'s gh wrapper, with its caller, role and token identity, to the machine\'s GitHub call log (desk-gh calls); off still runs gh through the wrapper, unlogged' },
+  { name: 'github-mirror', where: 'machine', shipped: '2026-12-03', default: 'off', isNew: false,
+    what: 'one mirror daemon per computer keeps every configured repo\'s open PRs, their checks and reviews on disk, read with mirror.mjs read and wait; in shadow, so nothing reads it yet' },
+  { name: 'github-reserve', where: 'machine', shipped: '2026-12-05', default: 'off', isNew: false,
+    what: 'the GitHub mirror keeps 15% of each rate-limit bucket in reserve for merges, review posts and your own sessions: below it, it reads each repo at most every 5 minutes and defers display-only refreshes' },
+  { name: 'github-budget-hold', where: 'machine', shipped: '2026-12-06', default: 'off', isNew: false,
+    what: 'a pass starts no worker on this computer while the GitHub core or GraphQL budget is below the reserve (used up, with github-reserve off) and resets over 10 minutes from now, and tickets parked on the limit wait its reset plus up to 2 minutes' },
 ].map((r) => Object.freeze(r)));
 
 export const behaviourOf = (name, rows = BEHAVIOURS) => rows.find((r) => r.name === name) ?? null;

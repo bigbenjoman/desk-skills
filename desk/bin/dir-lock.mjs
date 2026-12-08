@@ -9,7 +9,7 @@
 //   unlock(dir?)                                         -> lets go of dir, or of every lock this process holds
 //   withDirLock(dir, fn, opts)                           -> fn()'s result, the lock held around it (lock()'s opts)
 //   tryLockFile(file, fields) / unlockFile(file?)        -> the same, for a lock that is a {pid} JSON file
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, fchmodSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const held = new Set();
@@ -121,13 +121,29 @@ export function unlockFile(file) {
 process.on('exit', () => unlockFile());
 
 // Writes `text` to `file` through a temporary file and a rename, so a reader that takes no lock always
-// sees one whole version.
-export function writeTextAtomic(file, text) {
+// sees one whole version. With `mode`, the temporary file has that mode before any text is in it (a
+// left-over one included), so the file is never readable more widely, not even before the rename.
+// The text goes through the one descriptor that created the file, so a mode read-only for its owner
+// (0400, 0440) still writes; a failed write removes the temporary file.
+export function writeTextAtomic(file, text, { mode } = {}) {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.tmp.${process.pid}`;
-  writeFileSync(tmp, text);
-  renameSync(tmp, file); // atomic within the same filesystem
+  if (mode == null) { writeFileSync(tmp, text); renameSync(tmp, file); return; }
+  rmSync(tmp, { force: true }); // a left-over one may be wider, or read-only, and is never reopened
+  let fd;
+  try {
+    fd = openSync(tmp, 'wx', mode);
+    fchmodSync(fd, mode); // the umask may have narrowed it
+    writeSync(fd, text);
+    closeSync(fd);
+    fd = undefined;
+    renameSync(tmp, file); // atomic within the same filesystem
+  } catch (e) {
+    if (fd !== undefined) try { closeSync(fd); } catch { /* closed */ }
+    rmSync(tmp, { force: true });
+    throw e;
+  }
 }
 
 // writeTextAtomic of `obj` as JSON.
-export const writeJsonAtomic = (file, obj) => writeTextAtomic(file, `${JSON.stringify(obj, null, 2)}\n`);
+export const writeJsonAtomic = (file, obj, opts) => writeTextAtomic(file, `${JSON.stringify(obj, null, 2)}\n`, opts);

@@ -8,7 +8,7 @@
 //
 //   import { renderPages, pageAge } from './levers-page.mjs'
 import { andList } from './desk-q-model.mjs';
-import { DECISION_RULE, KEPT_STATES as KEPT, OFF_STATES, REGISTRY, TESTING_STATES, isValued } from './lever-registry.mjs';
+import { DECISION_RULE, KEPT_STATES as KEPT, REGISTRY, TESTING_STATES, isValued } from './lever-registry.mjs';
 import { DAY_MS } from './day-keys.mjs';
 import { money } from './bench-report.mjs';
 import { LEVER_KINDS, leverSlice, leversSlice, overviewSlice, trendsSlice } from './levers-slices.mjs';
@@ -338,7 +338,7 @@ function verdictCard(s) {
     const lead = v.lead;
     const leadText = !lead ? '' : lead.ready
       ? `${lead.lever} is ready to decide: ${plural(lead.on, 'ticket')} with it on, ${lead.off} with it off. desk decides at the next check.`
-      : `${lead.lever} is nearest a decision: ${lead.n} of ${lead.min} tickets on its smaller side.`;
+      : `${lead.lever} is nearest a decision: ${lead.n} of ${lead.min} merged tickets on its smaller side.`;
     const more = v.testing - (lead ? 1 : 0);
     const counts = [
       ...(more > 0 ? [`${more}${lead ? ' more' : ''} ${more === 1 ? 'lever is' : 'levers are'} being tested`] : []),
@@ -450,7 +450,9 @@ const WHAT = Object.freeze({
   'progress-budget': 'Gives a ticket fix tries while each one makes progress, up to six.',
 });
 const sampled = (c) => c.n !== undefined || c.min !== undefined;
-const offDate = (c, tz) => (c.turned_off_at ? dayMonth(c.turned_off_at, tz) : OFF_STATES.includes(c.state) && c.as_of ? dayMonth(c.as_of, tz) : null);
+// The day a lever went off, from its recorded turn-off time alone: the date of the evaluation that read it
+// later is not when it went off, so with none recorded there is no date.
+const offDate = (c, tz) => (c.turned_off_at ? dayMonth(c.turned_off_at, tz) : null);
 
 // One lever's standing from its cells (enrolled repos only) and the levers waiting on Ben: its group,
 // its main cell (kept first, then the largest sample) and whether it waits on him.
@@ -503,7 +505,7 @@ function seesWords(r) {
   if (r.group === 'testing') {
     if (r.ready) return `Both sides have enough.${so.length ? ` So far ${so.join(' and ')} with it on.` : ''} desk decides at the next check.`;
     const side = c.on != null && c.off != null ? (c.on <= c.off ? 'with it on' : 'with it off') : 'on the smaller side';
-    return c.n == null ? `Too early: the sample isn’t recorded yet, and it needs ${c.min ?? DASH}.` : `Too early: ${c.n} of ${c.min} ${side}.`;
+    return c.n == null ? `Too early: the sample isn’t recorded yet, and it needs ${c.min ?? DASH}.` : `Too early: ${c.n} of ${c.min} merged tickets ${side}.`;
   }
   if (r.group === 'kept') return `Kept${c?.repo ? ` in ${c.repo}` : ''}.${so.length ? ` ${cap(so.join(' and '))} with it on.` : ''}`;
   const reason = r.cells.map((x) => x.reason).find(Boolean);
@@ -718,16 +720,18 @@ function benchTable(lever, p) {
     a.score == null ? DASH : `${a.score.toFixed(2)} (${a.score_n} scored)`, gate(a)]);
   const groups = (p.reports ?? []).map((r) => ({ head: `Bench report ${String(r.at).slice(0, 10)} · ${r.report ?? DASH}`, rows: rows(r) }));
   if (waiting.length) groups.push({ head: 'Not drawn on live tickets', rows: waiting.map((w) => [esc(w.value), DASH, DASH, DASH, esc(w.why)]) });
-  const noBase = (p.reports ?? []).filter((r) => !r.baseline).map((r) => `<p class="note">Bench report ${esc(String(r.at).slice(0, 10))} has no baseline arm: ${esc(r.baseline_why ?? 'none recorded')}, so no endpoint model in it can pass.</p>`).join('');
+  const baseNotes = (p.reports ?? []).map((r) => `<p class="note">Bench report ${esc(String(r.at).slice(0, 10))} ${r.baseline
+    ? `judges endpoint models against ${esc(r.baseline)}${r.baseline_why ? `: ${esc(r.baseline_why)}` : ''}.`
+    : `has no baseline arm: ${esc(r.baseline_why ?? 'none recorded')}, so no endpoint model in it can pass.`}</p>`).join('');
   return dataTable('Bench results, by model', 'Each model the bench ran: £ per accepted task, the share of tasks accepted and the blind score. A model on another provider’s endpoint reaches live tickets only once its £ per accepted task is no more than the baseline arm’s and its pass rate no lower.',
-    [{ label: 'Model' }, { label: '£ per accepted task', num: true }, { label: 'Pass rate', num: true }, { label: 'Blind score', num: true }, { label: 'Bench gate' }], groups, 'bench-h') + noBase;
+    [{ label: 'Model' }, { label: '£ per accepted task', num: true }, { label: 'Pass rate', num: true }, { label: 'Blind score', num: true }, { label: 'Bench gate' }], groups, 'bench-h') + baseNotes;
 }
 
 // The lever page's headline: what desk is doing with it and what decides it next.
 function leverHeadline(s, r) {
   const c = r.main;
   const keepRule = `keeping ${s.lever} only if tickets with it cost less and nothing got worse`;
-  if (r.group === 'testing') return r.ready ? `Both sides have enough tickets. desk decides at the next check, ${keepRule}.` : `Too early to tell: ${c?.n ?? 0} of ${c?.min ?? s.min ?? DASH} tickets on the smaller side so far.`;
+  if (r.group === 'testing') return r.ready ? `Both sides have enough tickets. desk decides at the next check, ${keepRule}.` : `Too early to tell: ${c?.n ?? 0} of ${c?.min ?? s.min ?? DASH} merged tickets on the smaller side so far.`;
   if (r.group === 'kept') return `desk kept ${s.lever}${c?.repo ? ` in ${c.repo}` : ''}.`;
   if (r.group === 'pinned') return 'On by hand, so desk shows before and after, not a test.';
   return sentence(seesWords(r));

@@ -453,6 +453,29 @@ const tripState = ({ evalAt = '2026-11-26T03:00:00.000Z', evalState = 'trial', r
   t('decision: an item with no revert behind it asks without saying desk turned it off', never.includes('codex in desk-skills needs your decision.') && !never.includes('If desk turns it off again'), true);
 }
 
+// DS-1327: the Off row shows the day the lever went off, never the day of the evaluation that read it later.
+{
+  const NOW4 = Date.parse('2026-12-02T15:18:00.000Z');
+  const m = machine({ repos: [{ slug: DS, gh: 'bigbenjoman/desk-skills', levers: '`auto`' }, { slug: 'acme__ai-agents', gh: 'acme/ai-agents', levers: null }], now: NOW4 });
+  const evalAt = '2026-12-02T03:00:00.000Z';
+  w(join(m.root, DS, 'lever-evals.jsonl'), jsonl([{ ...ev('memory', { state: 'reverted', on: 20, off: 23 }), at: evalAt }, { ...ev('preflight', { state: 'reverted', on: 20, off: 23 }), at: evalAt }]));
+  // memory's revert is on the log; preflight's is not recorded at all.
+  w(join(m.root, DS, 'levers.jsonl'), jsonl([
+    { v: 1, repo: DS, lever: 'memory', id: 'm1', at: '2026-11-23T09:00:00.000Z', kind: 'transition', from: 'trial', to: 'reverted', actor: 'levers-auto', reason_code: 'guardrail_ci_reds' },
+    // Kept off by hand on the 28th, then that undone on the 30th: the undo restores the revert of the 23rd.
+    { v: 1, repo: DS, lever: 'memory', id: 'm2', at: '2026-11-28T09:00:00.000Z', kind: 'override', from: 'reverted', to: 'off', value: 'off', actor: 'ben', reason_code: 'ben_override' },
+    { v: 1, repo: DS, lever: 'memory', id: 'm3', at: '2026-11-30T09:00:00.000Z', kind: 'override', from: 'overridden', to: 'reverted', actor: 'ben', reason_code: 'ben_undo', restores: { id: 'm1', at: '2026-11-23T09:00:00.000Z' } },
+  ]));
+  const view = V.buildView({ ...m, now: NOW4, tz: 'UTC', generatedAt: NOW4 });
+  const cell = (lever) => view.panels.board.levers.find((l) => l.lever === lever).cells.find((c) => c.repo === 'desk-skills');
+  t('DS-1327 AC4 a lever off since 23 Nov carries that turn-off time, not the evaluation day', cell('memory').turned_off_at, '2026-11-23T09:00:00.000Z');
+  t('DS-1327 AC5 a lever with no recorded turn-off carries none', cell('preflight').turned_off_at, undefined);
+  const html = P.renderPages(view, { now: NOW4 })['levers.html'] ?? '';
+  const badge = (lever) => (html.split(`data-lever="${lever}"`)[1] ?? html.split(`>${lever}<`)[1] ?? '').split('</tr>')[0].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  t('DS-1327 AC4 the row reads Off · 23 Nov', /Off · 23 Nov/.test(badge('memory')), true);
+  t('DS-1327 AC5 a row with no turn-off time shows no date', /Off · \d/.test(badge('preflight')), false);
+}
+
 // Text from the view is escaped, and the head cannot close its script element.
 {
   const evil = structuredClone(six);
@@ -558,6 +581,16 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
   t('DS-1038 AC5 each model\'s £ per accepted task, pass rate and blind score', [rowOf('opus (baseline)').includes('<td class="n">£2.00</td><td class="n">75% (3 of 4)</td><td class="n">4.25 (4 scored)</td>'),
     rowOf(EP).includes('<td class="n"><span class="muted" title="not measured: no accepted run recorded its use in weekly points">—</span></td><td class="n">50% (2 of 4)</td><td class="n">—</td>')].join(' '), 'true true');
   t('DS-1038 AC1 the page says the endpoint model is not drawn while it waits on the bench', /Not drawn on live tickets.*waiting on the bench: its £ per accepted task reads not measured/s.test(sec), true);
+  // A line written before two arms on Claude got a baseline: the view chooses opus, and the page names it.
+  const two = join(process.env.HOME, 'usage', 'bench-two-claude.jsonl');
+  w(two, jsonl([{ at: '2026-12-03T10:00:00Z', report: '/bench/two/report.md', plans: '/bench/one/plans.json', baseline: null, baseline_why: 'it has 2 arms on Claude (opus, pack-4b), so no one baseline arm',
+    arms: [arm('opus', 'opus', {}), arm('pack-4b', 'opus', {}), arm('go-kimi', EP, {})] }]));
+  const twoPanel = V.benchPanel(two, Date.parse('2026-12-04T00:00:00Z'), reg);
+  t('DS-1343 the view names the chosen baseline arm of two on Claude, and why', j(twoPanel.reports.map((r) => [r.baseline, r.baseline_why])),
+    j([['opus', 'it has 2 arms on Claude (opus, pack-4b) and no --baseline-arm, so the one named opus']]));
+  const twoPage = P.renderPages({ ...six, panels: { ...six.panels, bench: twoPanel } })['lever-worker-model.html'];
+  t('DS-1343 the worker-model page names the baseline arm where it said there was none',
+    [twoPage.includes('Bench report 2026-12-03 judges endpoint models against opus: it has 2 arms on Claude (opus, pack-4b) and no --baseline-arm, so the one named opus.</p>'), twoPage.includes('has no baseline arm')].join(' '), 'true false');
   t('DS-1038 a lever that picks no model has no bench section', pages['lever-codex.html'].includes('bench-h"'), false);
   t('DS-1038 with no bench report and nothing waiting, the page has no bench section', P.renderPages({ ...six, panels: { ...six.panels, bench: { reports: [], waiting: [] } } })['lever-worker-model.html'].includes('bench-h"'), false);
 }

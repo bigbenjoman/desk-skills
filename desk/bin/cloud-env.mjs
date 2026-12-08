@@ -471,6 +471,7 @@ async function repoContext() {
 async function repoSubscription(E) {
   const L = await import('./logins.mjs');
   const r = E.thisRepoSubscription(L, L.readSubscriptions(E.subscriptionsPath()));
+  if (r.go) throw new Error(`cloud-env: this repo codes on OpenCode Go subscription ${r.go.name}, and no cloud session runs on OpenCode Go: its tickets run on this computer`);
   if (!r.login) throw new Error(`cloud-env: ${r.from} names ${r.email}, which no login on this computer is signed in to; sign it in first`);
   return { L, r };
 }

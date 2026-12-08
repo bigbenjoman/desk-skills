@@ -270,7 +270,7 @@ const QUERY = `query($q:String!){
       assignees(first:10){nodes{login}}
       commits(last:1){nodes{commit{ oid committedDate
         statusCheckRollup{ state contexts(first:100){ pageInfo{hasNextPage} nodes{
-          ... on CheckRun{name conclusion status}
+          ... on CheckRun{name conclusion status detailsUrl startedAt checkSuite{workflowRun{workflow{name}}}}
           ... on StatusContext{context state}
         }}}
       }}}
@@ -313,6 +313,8 @@ async function derive({ withGit }) {
   const byHead = new Map(allOpen.map((p) => [p.headRefName, p]))
 
   const advisory = cfgList('advisory-checks') || []
+  // §4 Merge extra checks: held until each passes on the head, as merge-driver.sh holds them.
+  const extra = cfgList('merge-extra-checks') || []
   const holdItems = E.configValues('merge-holds')
   const holds = G.parseHolds(holdItems)
   // Workflow runs still queued or running, by head SHA, fetched once: gate.mjs counts them as not
@@ -324,7 +326,7 @@ async function derive({ withGit }) {
     catch { list = [{ headSha: '*', name: `gh run list --status ${status} (unreadable)`, status: 'unknown' }] }
     for (const r of list) (runsByHead[r.headSha] ??= []).push(r)
   }
-  const prs = nodes.map((p) => classify(p, byHead, { AUTHOR, required, advisory, mergeBar, base: base.branch, runsByHead }))
+  const prs = nodes.map((p) => classify(p, byHead, { AUTHOR, required, advisory, extra, mergeBar, base: base.branch, runsByHead }))
 
   if (withGit) await annotateGit(prs, REPO, base.branch)
   await annotateRest(prs)
@@ -337,7 +339,7 @@ async function derive({ withGit }) {
   if (existsSync(STATE)) writeFileSync(PREV, readFileSync(STATE, 'utf8'))
   const out = {
     derivedAt: new Date().toISOString(), repo: GH.full, author: AUTHOR, base,
-    required, advisory, holds, mergeMethod, mergeBar, mergePermission: mergePermission(), feedbackFirst: feedbackFirst(), prs,
+    required, advisory, extra, autoMergeHold: G.autoMergeHold({ required: required.names, extra }), holds, mergeMethod, mergeBar, mergePermission: mergePermission(), feedbackFirst: feedbackFirst(), prs,
   }
   writeFileSync(STATE, JSON.stringify(out, null, 2))
   return out
@@ -382,7 +384,7 @@ function selfLogins(AUTHOR) {
   return [AUTHOR, acct].filter(Boolean)
 }
 
-function classify(p, byHead, { AUTHOR, required, advisory, mergeBar, base, runsByHead = {} }) {
+function classify(p, byHead, { AUTHOR, required, advisory, extra = [], mergeBar, base, runsByHead = {} }) {
   const self = selfLogins(AUTHOR)
   const isHuman = (a) => G.isHuman(a, self)
   const head = p.commits?.nodes?.[0]?.commit
@@ -418,16 +420,19 @@ function classify(p, byHead, { AUTHOR, required, advisory, mergeBar, base, runsB
   const contextsTruncated = !!rollup?.contexts?.pageInfo?.hasNextPage
   // desk-config.md's one definition of green, evaluated by gate.mjs exactly as merge-driver.sh does:
   // every required check succeeded or was skipped (as branch protection counts it), nothing else failed or is still running
-  // unless §4 Advisory checks names it, and at least one check succeeded. A head with no checks at
-  // all is ABSENT - an empty set is never vacuously green.
-  const checks = G.normaliseRollup(ctx)
+  // unless §4 Advisory checks names it or its workflow, every §4 Merge extra check succeeded (skipped, a
+  // draft's run, does not pass), and at least one check succeeded. A head with no checks at all is ABSENT
+  // - an empty set is never vacuously green.
+  // Each run keeps its workflow's name, so two workflows reporting one check name stay two checks, and an
+  // advisory entry naming the workflow covers it.
+  const checks = G.normaliseRollup(ctx.map((c) => ({ ...c, workflowName: c.checkSuite?.workflowRun?.workflow?.name })))
   const names = required.names
   const runs = [...(runsByHead[head.oid] || []), ...(runsByHead['*'] || [])]
-  const green = G.evaluateGate(checks, { required: names, advisory, runs })
+  const green = G.evaluateGate(checks, { required: names, advisory, runs, extra })
   const gates = Object.fromEntries(names.map((n) => [n, checkState(checks, n)]))
   const gate = GATE_WORD[green.state]
   const advisoryFailing = checks
-    .filter((c) => advisory.includes(c.name) && c.status === 'completed' && !['success', 'skipped', 'neutral'].includes(c.conclusion))
+    .filter((c) => G.isAdvisory(c, new Set(advisory)) && c.status === 'completed' && !['success', 'skipped', 'neutral'].includes(c.conclusion))
     .map((c) => `${c.name}:${c.conclusion}`)
 
   const baseIsDefault = p.baseRefName === base
@@ -452,6 +457,7 @@ function classify(p, byHead, { AUTHOR, required, advisory, mergeBar, base, runsB
     pendingReviewers: (p.reviewRequests?.nodes || []).map((r) => r.requestedReviewer?.login).filter(Boolean),
     assignees: (p.assignees?.nodes || []).map((a) => a.login),
     gate, gates, gateReasons: green.reasons, contextsTruncated, advisoryFailing,
+    extraWaiting: green.reasons.filter((r) => r.startsWith('merge extra check ')),
     stacked: null, behind: null, files: [], overlaps: [],
   }
   pr.feedback = pr.threads + pr.reviewBodies + pr.issueComments
@@ -623,8 +629,9 @@ function render(state) {
     ? `  required checks: none - every non-advisory check on the PR must pass  [${req.source}]`
     : `  required checks (from the ${req.source}): ${req.names.join(' | ')}`)
   if (req.drift) console.log(`  WARNING ${req.drift}`)
-  console.log(`  green: required checks succeeded or were skipped, no other check failed or running unless advisory, at least one success  [desk-config.md "Green", gate.mjs]`)
+  console.log(`  green: required checks succeeded or were skipped, no other check failed or running unless advisory, every merge extra check succeeded, at least one success  [desk-config.md "Green", gate.mjs]`)
   if (state.advisory) console.log(`  advisory checks: ${state.advisory.length ? state.advisory.join(' | ') : 'none'}  [config §4 Advisory checks]`)
+  if (state.extra) console.log(`  merge extra checks: ${state.extra.length ? `${state.extra.join(' | ')} - each must pass on the head; auto-merge is never armed` : 'none'}  [config §4 Merge extra checks]`)
   if (state.holds) console.log(`  merge holds: ${state.holds.length ? state.holds.map((h) => h.glob).join(' | ') : 'none'}  [config §4 Merge holds]`)
   const mm = state.mergeMethod ?? { method: null, source: 'state predates the field' }
   console.log(`  merge method: ${mm.method ?? 'UNSET - do not merge'}  [${mm.source}]`)
@@ -642,6 +649,7 @@ function render(state) {
       : p.mergeBlocked ? `PARK-MERGE: ${p.parkReasons.join('; ')}`
       : p.blockedBy.length ? `merges after #${p.blockedBy.join(', #')}`
       : p.handedBack && !p.worksComments ? `waiting on ${p.waitingOn}`
+      : p.extraWaiting?.length ? `not merged: ${p.extraWaiting.join('; ')}`
       : p.overlaps.length ? `overlaps #${p.overlaps.slice(0, 3).map((o) => o.pr).join(', #')}`
       : ''
     console.log('  ' +
@@ -681,6 +689,8 @@ function render(state) {
   if (armed.length) console.log('  AUTO-MERGE ARMED, not DIRTY - going green merges these: ' + list(armed.map((p) => p.number)))
   const armedHeld = prs.filter((p) => p.autoMerge && (p.holds || []).length)
   if (armedHeld.length) console.log('  DISARM: auto-merge is armed on a PR a §4 Merge hold says a person must merge: ' + list(armedHeld.map((p) => p.number)))
+  const armedExtra = state.autoMergeHold ? prs.filter((p) => p.autoMerge) : []
+  if (armedExtra.length) console.log(`  DISARM: auto-merge is armed, but ${state.autoMergeHold}: ` + list(armedExtra.map((p) => p.number)))
   const orph = prs.filter((p) => p.wouldOrphan.length)
   if (orph.length) {
     console.log('\n  DO NOT MERGE - would close another PR with open threads:')

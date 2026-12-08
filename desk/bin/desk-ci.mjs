@@ -37,6 +37,7 @@ import { parseVerdict as gateVerdict } from '../templates/scripts/desk/review-ga
 // The workflow YAML scanner every rule here reads lines with.
 import { parseWorkflow, checkNameOf, keyOf, blockAfter, mapping, unquote } from './workflow-yaml.mjs';
 import { quantile } from './quantile.mjs';
+import { repoRunnerFile, runListPath, storedRunList, storeRunList } from './run-lists.mjs';
 export { parseWorkflow, checkNameOf };
 
 // ---- the rules --------------------------------------------------------------------------------
@@ -1402,7 +1403,8 @@ export function checkIsJob(check, name) {
 }
 
 // The branch events an `on:` names (pull_request, pull_request_target, push), each with its
-// `branches` and `branches-ignore` filters (null where unset), or null with no `on:` at all. `unread`
+// `branches` and `branches-ignore` filters (null where unset), and `types` where it names its activity
+// types (unset where it takes GitHub's default), or null with no `on:` at all. `unread`
 // marks a filter whose patterns hold a `[…]` class, which tokens() cannot keep whole. `called`: a
 // reusable workflow (`workflow_call`), which runs on whatever its caller runs on, PRs included.
 const BRANCH_EVENTS = ['pull_request', 'pull_request_target', 'push'];
@@ -1437,6 +1439,8 @@ export function branchEvents(on) {
       if (raw == null || hasClass(raw) || !e[field].length) e.unread = true;
       if (flow == null && field === 'branches') e.line = kv.line.n;
     }
+    const tf = /(?:^|[\s{,])["']?types["']?\s*:\s*\[([^\]]*)\]/.exec(k.value)?.[1], tk = keys.types;
+    if (tf != null || tk) e.types = tokens((tf != null ? `[${tf}]` : textOf(tk)).replace(/#.*$/gm, ''));
     return e;
   });
   return { called: 'workflow_call' in m || items.includes('workflow_call'), events };
@@ -1686,11 +1690,18 @@ function checkRunsOn(api, repo, ref) {
 }
 
 // The GitHub Actions app id, read from a real check run: the default branch's head, else the latest
-// completed Actions run's commit.
-export function readChecks(api, repo, branch) {
+// completed Actions run's commit. That run list is the one stored in `listFile` (the repo's runner.json)
+// under 10 minutes ago where there is one, else read and stored there (run-lists.mjs).
+export function readChecks(api, repo, branch, { listFile = null, now = Date.now() } = {}) {
   let runs = checkRunsOn(api, repo, branch);
   if (!runs.some((c) => c.appSlug === ACTIONS_SLUG)) {
-    const sha = api(`repos/${repo}/actions/runs?status=completed&per_page=1`)?.workflow_runs?.[0]?.head_sha;
+    const stored = storedRunList(listFile, 'completed', { now, perPage: 1 });
+    let list = stored?.runs;
+    if (!list) {
+      list = api(runListPath(repo, 'completed', 1))?.workflow_runs ?? [];
+      storeRunList(listFile, 'completed', list, { now, perPage: 1 });
+    }
+    const sha = list[0]?.head_sha;
     if (sha) runs = [...runs, ...checkRunsOn(api, repo, sha)];
   }
   const actions = runs.find((c) => c.appSlug === ACTIONS_SLUG);
@@ -1714,10 +1725,12 @@ export function requiredChecks(branch, rulesets = [], apps = new Map()) {
   return out;
 }
 
-export function snapshot({ repo, branches, api = ghCall, takenAt = new Date().toISOString() }) {
+// `listFile` is the runner.json a run list is stored in: the repo's own state folder's for the real
+// API, none for any other `api`.
+export function snapshot({ repo, branches, api = ghCall, takenAt = new Date().toISOString(), listFile = api === ghCall ? repoRunnerFile(repo) : null }) {
   const def = api(`repos/${repo}`).default_branch;
   const names = [...new Set(branches?.length ? branches : [def, 'production'])];
-  const checks = readChecks(api, repo, def);
+  const checks = readChecks(api, repo, def, { listFile });
   const apps = new Map(checks.runs.filter((c) => c.appId != null).map((c) => [c.appId, c.appSlug]));
   const rulesets = readRulesets(api, repo);
   const out = {

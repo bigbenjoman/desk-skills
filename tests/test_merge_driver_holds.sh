@@ -2,7 +2,7 @@
 # suite: merge driver: merge holds and the person's steps (offline, fake gh)
 # layer: L3
 # The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh: §4 Merge
-# holds (code owners and hold routines too), a green PR held on the person's step or instruction, and
+# holds (code owners and hold checks too), a green PR held on the person's step or instruction, and
 # a green feature merged with no GitHub approval.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
@@ -77,6 +77,34 @@ check "DS-1097 AC3: gh and git both failing, the PR is not merged and is logged 
 check "DS-1097 AC3: and no person item is raised" '[ "$(qf T-54 .merge_blocked)" = null ]'
 check "DS-1097 AC3: its armed auto-merge is disarmed, as a hold would have it" 'grep -q "^pr merge 154 --repo acme/widgets --disable-auto" "$T/gh.log"'
 
+# DS-1307: GitHub's auto-merge waits only for required checks, so one armed while §4 Merge extra checks
+# names a check is turned off, and the driver holds the merge until that check passes on the head.
+awk '{ print } /^\| Required checks \|/ { print "| Merge extra checks | `mac` |" }' "$T/config.md" > "$T/config-extra.md"
+SHA55=e555555555555555555555555555555555555555
+jq --arg s "$SHA55" '. + { "155": { "head": "fix/T-55", "base": "main", "sha": $s, "state": "open", "draft": false, "autoMerge": true, "files": ["src/a.ts"], "checks": [["test", "SUCCESS"], ["mac", "SKIPPED", 9550], ["mac", "QUEUED", 9551]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+q init merge-extra-armed
+q add T-55 Bug A; q set T-55 branch=fix/T-55 state=done result.pr=155
+xloop(){ out=$(DESK_CONFIG="$T/config-extra.md" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-55 2>&1); }
+: > "$T/merges.log"; : > "$T/gh.log"
+# GitHub refusing to turn it off: the PR is still armed, said so, and not merged by the driver.
+jq '.["155"].refuseDisarm = true' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+xloop
+check "DS-1307 AC1: a disarm GitHub refuses is logged as still armed, never as disarmed" \
+  'echo "$out" | grep -qF "#155 auto-merge is still armed: GitHub refused to turn it off" && ! echo "$out" | grep -q "#155 auto-merge disarmed" && [ "$(jq -r '"'"'.["155"].autoMerge'"'"' "$T/prs.json")" = true ] && [ ! -s "$T/merges.log" ]'
+jq '.["155"].refuseDisarm = false' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+xloop; first="$out"; xloop
+check "DS-1307 AC1: an armed auto-merge with a Merge extra check named is disarmed, naming the check" \
+  'grep -q "^pr merge 155 --repo acme/widgets --disable-auto" "$T/gh.log" && echo "$first" | grep -qF "#155 auto-merge disarmed: §4 Merge extra checks names \"mac\"" && [ "$(jq -r '"'"'.["155"].autoMerge'"'"' "$T/prs.json")" = false ]'
+check "DS-1307 AC1: and the disarm is recorded in the merge log" \
+  'grep "\"pr\":\"155\"" "$HOME/.desk-autopilot/merges.jsonl" | grep -q "\"event\":\"disarmed\""'
+check "DS-1307 AC1: with the extra check queued after the draft'\''s skip, the driver holds the merge and names it" \
+  '[ ! -s "$T/merges.log" ] && echo "$out" | grep -qF "#155 not green yet (pending): merge extra check \"mac\" is queued"'
+jq '.["155"].checks = [["test", "SUCCESS"], ["mac", "SKIPPED", 9550], ["mac", "SUCCESS", 9551]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+: > "$T/gh.log"
+xloop; xloop
+check "DS-1307 AC3: once the extra check passed, the driver merges it as today, pinned to its head" \
+  '[ "$(merged)" = 155 ] && grep -qx "155 main $SHA55" "$T/merges.log" && ! grep -q "disable-auto" "$T/gh.log"'
+
 # ---- a code-owner hold whose every owner is the merging account holds nothing --------------------
 sed -e 's/| Merge holds | `none` |/| Merge holds | `frontend\/**: CODEOWNERS path, needs your code-owner approval` |/' "$T/config.md" > "$T/config-co.md"
 mkdir -p "$T/contents/.github"; printf '* @Tester\nfrontend/b/ @tester @alice\n' > "$T/contents/.github/CODEOWNERS"
@@ -111,51 +139,65 @@ q add T-73 Bug A; q set T-73 branch=fix/T-73 state=done result.pr=173
 coloop T-73; coloop T-73
 check "DS-413 a code-owner hold into a batch base is carried whole for the base'\''s own PR, never met against the batch base" '[ "$(qf T-73 .promotion_hold)" = "CODEOWNERS path, needs your code-owner approval — frontend/**, 1 file(s), e.g. frontend/a.ts" ] && ! grep -q "contents/.github/CODEOWNERS" "$T/gh.log"'
 
-# ---- DS-411: a hold that names its routine is run by the driver, then merged pinned to the head --
-# The PR heads are real commits, so the routine's checkout is of the head itself.
-git -C "$T/repo" checkout -q -b fix/T-91; echo up > "$T/repo/up.sql"; git -C "$T/repo" add up.sql; git -C "$T/repo" commit -q -m T-91
-SHA91=$(git -C "$T/repo" rev-parse HEAD)
-git -C "$T/repo" checkout -q main; git -C "$T/repo" checkout -q -b fix/T-92; git -C "$T/repo" commit -q --allow-empty -m T-92
-SHA92=$(git -C "$T/repo" rev-parse HEAD); git -C "$T/repo" checkout -q main
-cat > "$T/routine.sh" <<EOF
-#!/usr/bin/env bash
-echo "snapshot taken"
-echo "\$DESK_PR \$DESK_HEAD_SHA \$(git rev-parse HEAD) \$([ -f up.sql ] && echo has-file)" >> "$T/routine.ran"
-echo "applying to staging"
-[ "\$DESK_PR" = 192 ] && { echo "staging refused the migration" >&2; exit 3; }
-echo "applied to production"
+# ---- DS-1157: a hold that names a hold check desk ships is run by the driver, then merged pinned to the head --
+# Stub handlers stand in for desk's registry (host-actions.mjs DESK_HOST_ACTIONS_REGISTRY): plan-read
+# records what it was given and fails for PR 192, as a check that finds a problem.
+cat > "$T/stub-handlers.mjs" <<EOF
+export const handlers = [{
+  id: 'plan-read', capability: 'read', hold: true, bins: ['sh'],
+  params: { repo: { type: 'string' }, pr: { type: 'integer' }, head: { type: 'string' } },
+  run: (p) => ({ bin: 'sh', args: ['-c', 'echo "\$1 \$2 \$3 \$(pwd)" >> "\$0"; echo reading the plan; [ "\$2" = 192 ] && { echo "staging refused the migration" >&2; exit 3; }; echo plan clean', '$T/check.ran', p.repo, String(p.pr), p.head] }),
+}];
 EOF
-sed -e "s#| Merge holds | \`none\` |#| Merge holds | \`db/**: apply the migration to staging and production first; desk runs: bash $T/routine.sh\` \`infra/**: deploys the infrastructure on merge\` |#" "$T/config.md" > "$T/config-routine-off.md"
+SHA91=d911111111111111111111111111111111111111; SHA92=d922222222222222222222222222222222222222; SHA93=d933333333333333333333333333333333333333
+sed -e "s#| Merge holds | \`none\` |#| Merge holds | \`db/**: apply the migration to staging and production first; desk checks: plan-read\` \`infra/**: deploys the infrastructure on merge\` \`ops/**: run it first; desk runs: touch $T/command.ran\` |#" "$T/config.md" > "$T/config-routine-off.md"
 sed -e '/^| `pr-ready` |/a\
-| `merge-hold-routine` | Run hold routines | `no` | `yes` |
+| `merge-hold-routine` | Run hold checks | `no` | `yes` |
 ' "$T/config-routine-off.md" > "$T/config-routine.md"
 cat > "$T/prs.json" <<EOF
 { "191": { "head": "fix/T-91", "base": "main", "sha": "$SHA91", "state": "open", "draft": false, "files": ["db/up.sql"], "checks": [["test", "SUCCESS"]] },
   "192": { "head": "fix/T-92", "base": "main", "sha": "$SHA92", "state": "open", "draft": false, "files": ["db/down.sql"], "checks": [["test", "SUCCESS"]] },
-  "193": { "head": "fix/T-93", "base": "main", "sha": "$SHA92", "state": "open", "draft": false, "files": ["db/up.sql", "infra/main.tf"], "checks": [["test", "SUCCESS"]] } }
+  "193": { "head": "fix/T-93", "base": "main", "sha": "$SHA93", "state": "open", "draft": false, "files": ["db/up.sql", "infra/main.tf"], "checks": [["test", "SUCCESS"]] },
+  "195": { "head": "fix/T-95", "base": "main", "sha": "$SHA93", "state": "open", "draft": false, "files": ["ops/run.sh"], "checks": [["test", "SUCCESS"]] } }
 EOF
-rloop(){ out=$(DESK_CONFIG="$T/$1" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "$2" 2>&1); rc=$?; }
-q init merge-hold-routine
-for k in T-91 T-92 T-93; do q add "$k" Bug A; q set "$k" "branch=fix/$k" state=done "result.pr=1${k#T-}"; done
-: > "$T/merges.log"; rm -f "$T/routine.ran"
+rloop(){ out=$(DESK_HOST_ACTIONS_REGISTRY="$T/stub-handlers.mjs" DESK_CONFIG="$T/$1" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "$2" 2>&1); rc=$?; }
+q init merge-hold-check
+for k in T-91 T-92 T-93 T-95; do q add "$k" Bug A; q set "$k" "branch=fix/$k" state=done "result.pr=1${k#T-}"; done
+: > "$T/merges.log"; rm -f "$T/check.ran"
 rloop config-routine-off.md T-91; rloop config-routine-off.md T-91
-check "DS-411 AC3: with §3 merge-hold-routine unset, the routine is not run and the PR is not merged" '[ -z "$(merged)" ] && [ ! -f "$T/routine.ran" ] && echo "$out" | grep -q "#191 HELD by §4 Merge holds — its routine is not run, §3 merge-hold-routine is no"'
-check "DS-411 AC3: the record names the hold'\''s step and its routine" '[ "$(qf T-91 .merge_blocked)" = "merge hold: apply the migration to staging and production first — db/**, 1 file(s), e.g. db/up.sql; routine \`bash $T/routine.sh\` not run: §3 merge-hold-routine is no" ]'
+check "DS-1157: with §3 merge-hold-routine unset, the check is not run and the PR is not merged" '[ -z "$(merged)" ] && [ ! -f "$T/check.ran" ] && echo "$out" | grep -q "#191 HELD by §4 Merge holds — its check is not run, §3 merge-hold-routine is no"'
+check "DS-1157: the record names the hold'\''s step and its check" '[ "$(qf T-91 .merge_blocked)" = "merge hold: apply the migration to staging and production first — db/**, 1 file(s), e.g. db/up.sql; check \`plan-read\` not run: §3 merge-hold-routine is no" ]'
+check "DS-1157 AC4: held for a person and green, the ticket records the head for one push" '[ "$(qf T-91 .hold_green.head)" = "$SHA91" ] && [ "$(qf T-91 .hold_green.pr)" = 191 ]'
 rloop config-routine.md T-91
-check "DS-411 AC1: green and held a first loop, the routine waits for the head to be confirmed" '[ -z "$(merged)" ] && [ ! -f "$T/routine.ran" ] && [ "$(qf T-91 .merge_blocked)" = null ] && echo "$out" | grep -q "#191 green at .* — confirming on the next loop"'
+check "DS-1157 AC1: green and held a first loop, the check waits for the head to be confirmed, and the push record goes" '[ -z "$(merged)" ] && [ ! -f "$T/check.ran" ] && [ "$(qf T-91 .merge_blocked)" = null ] && [ "$(qf T-91 .hold_green)" = null ] && echo "$out" | grep -q "#191 green at .* — confirming on the next loop"'
 rloop config-routine.md T-91
-check "DS-411 AC1: the routine runs once, in a checkout of the head, with the PR and head set" '[ "$(cat "$T/routine.ran")" = "191 $SHA91 $SHA91 has-file" ]'
-check "DS-411 AC1: then the PR merges, pinned to that head, with nothing left for the person" '[ "$(merged)" = 191 ] && grep -qx "191 main $SHA91" "$T/merges.log" && [ "$(qf T-91 .merge_blocked)" = null ]'
-check "DS-411 AC1: the routine'\''s checkout is removed" '[ ! -d "$T/state/merge-driver/routine-191-checkout" ] && ! git -C "$T/repo" worktree list | grep -q routine-191'
+check "DS-1157 AC1: the check runs once, given the repo, the PR and the head, from a folder the driver owns" '[ "$(cut -d" " -f1-3 "$T/check.ran")" = "acme/widgets 191 $SHA91" ] && [ "$(cut -d" " -f4 "$T/check.ran")" = "$(cd "$SD" && pwd -P)/hold-check-191-$SHA91-plan-read" ]'
+check "DS-1157 AC1: its pass lets the PR merge, pinned to that head, with nothing left for the person" '[ "$(merged)" = 191 ] && grep -qx "191 main $SHA91" "$T/merges.log" && [ "$(qf T-91 .merge_blocked)" = null ] && echo "$out" | grep -q "#191 check plan-read passed at ${SHA91:0:9}"'
 rloop config-routine.md T-92; o1=$out; rloop config-routine.md T-92; out="$o1
 $out"
-check "DS-411 AC2: a routine that exits non-zero leaves the PR unmerged" '[ "$(merged)" = 191 ] && echo "$out" | grep -q "#192 its §4 Merge holds routine FAILED at ${SHA92:0:9} (exit 3)"'
-check "DS-411 AC2: the record names the routine and the step it failed at" '[ "$(qf T-92 .merge_blocked)" = "merge hold: apply the migration to staging and production first — db/**, 1 file(s), e.g. db/down.sql; routine \`bash $T/routine.sh\` failed at ${SHA92:0:9} (exit 3): staging refused the migration" ]'
+check "DS-1157 AC3: a check that fails leaves the PR unmerged" '[ "$(merged)" = 191 ] && echo "$out" | grep -q "#192 its §4 Merge holds check plan-read FAILED at ${SHA92:0:9}: handler plan-read exited 3: staging refused the migration"'
+check "DS-1157 AC3: it is held for a person as today, the record naming the check and why" '[ "$(qf T-92 .merge_blocked)" = "merge hold: apply the migration to staging and production first — db/**, 1 file(s), e.g. db/down.sql; check \`plan-read\` failed at ${SHA92:0:9}: handler plan-read exited 3: staging refused the migration" ] && [ "$(qf T-92 .hold_green.head)" = "$SHA92" ]'
 rloop config-routine.md T-92
-check "DS-411 AC2: a routine that failed is not run again at the same head" '[ "$(grep -c "^192 " "$T/routine.ran")" = 1 ] && [ "$(merged)" = 191 ] && qf T-92 .merge_blocked | grep -q "failed at ${SHA92:0:9} (exit 3)"'
+check "DS-1157 AC3: a check that failed is not run again at the same head" '[ "$(grep -c " 192 " "$T/check.ran")" = 1 ] && [ "$(merged)" = 191 ] && qf T-92 .merge_blocked | grep -q "failed at ${SHA92:0:9}:"'
 rloop config-routine.md T-93; rloop config-routine.md T-93
-check "DS-411: a PR that also touches a hold with no routine is the person'\''s, and no routine runs" '! grep -q "^193 " "$T/routine.ran" && [ "$(merged)" = 191 ] && echo "$out" | grep -q "#193 HELD by §4 Merge holds — a person merges it, after its step: apply the migration"'
-check "DS-411 AC3: its record still leads with the routine hold'\''s step, and names the hold with no routine" '[ "$(qf T-93 .merge_blocked)" = "merge hold: apply the migration to staging and production first — db/**, 1 file(s), e.g. db/up.sql; routine \`bash $T/routine.sh\` not run: it also touches a hold no routine clears: deploys the infrastructure on merge — infra/**, 1 file(s), e.g. infra/main.tf" ]'
+check "DS-1157: a PR that also touches a hold with no check is the person'\''s, and no check runs" '! grep -q " 193 " "$T/check.ran" && [ "$(merged)" = 191 ] && echo "$out" | grep -q "#193 HELD by §4 Merge holds — a person merges it, after its step: apply the migration"'
+check "DS-1157: its record still leads with the check hold'\''s step, and names the hold with no check" '[ "$(qf T-93 .merge_blocked)" = "merge hold: apply the migration to staging and production first — db/**, 1 file(s), e.g. db/up.sql; check \`plan-read\` not run: it also touches a hold no check clears: deploys the infrastructure on merge — infra/**, 1 file(s), e.g. infra/main.tf" ]'
+check "DS-1157 AC4: and, green, its head is recorded once for the push" '[ "$(qf T-93 .hold_green.head)" = "$SHA93" ]'
+rloop config-routine.md T-95; rloop config-routine.md T-95
+check "DS-1157 AC2: a hold carrying command text runs nothing and holds the PR for a person" '[ ! -e "$T/command.ran" ] && [ "$(merged)" = 191 ] && echo "$out" | grep -q "#195 HELD by §4 Merge holds — a person merges it, after its step: run it first — ops/\*\*"'
+# A held PR that goes red at the same head keeps its record, so green there again is no second push.
+at93=$(qf T-93 .hold_green.at)
+jq '.["193"].checks = [["test", "FAILURE", 1931]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+rloop config-routine.md T-93
+check "DS-1157 AC4: a held PR red at the head it was pushed for keeps its push record, marked not green" '[ "$(qf T-93 .hold_green.head)" = "$SHA93" ] && [ "$(qf T-93 .hold_green.at)" = "$at93" ] && [ "$(qf T-93 ".hold_green.green | type")" = boolean ] && [ "$(qf T-93 .hold_green.green)" = false ]'
+jq '.["193"].checks = [["test", "SUCCESS"]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+rloop config-routine.md T-93
+check "DS-1157 AC4: green again at that head, the record is the one already pushed, green again, not a new one" '[ "$(qf T-93 .hold_green.head)" = "$SHA93" ] && [ "$(qf T-93 .hold_green.at)" = "$at93" ] && [ "$(qf T-93 .hold_green.green)" = true ]'
+# A new head that is not green is a different change: its record goes.
+jq '.["193"].sha = "d939999999999999999999999999999999999999" | .["193"].checks = [["test", "FAILURE", 1932]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+rloop config-routine.md T-93
+check "DS-1157 AC4: a held PR not green at a new head clears its push record" '[ "$(qf T-93 .hold_green)" = null ]'
+jq --arg s "$SHA93" '.["193"].sha = $s | .["193"].checks = [["test", "SUCCESS"]]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 # The row is read when the PR is about to merge, not from the config as the driver started.
 jq --arg s "$SHA92" '. + { "194": { head: "fix/T-94", base: "main", sha: $s, state: "open", draft: false, files: ["db/up.sql"], checks: [["test", "SUCCESS"]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
 q add T-94 Bug A; q set T-94 branch=fix/T-94 state=done result.pr=194
@@ -163,7 +205,14 @@ cp "$T/config-routine.md" "$T/config-routine-live.md"
 rloop config-routine-live.md T-94
 printf '%s' "cp '$T/config-routine-off.md' '$T/config-routine-live.md'" > "$T/gh.midloop"
 rloop config-routine-live.md T-94
-check "DS-791 AC2: merge-hold-routine revoked while the driver runs, the routine is not run and the PR not merged" '[ ! -e "$T/gh.midloop" ] && [ "$(merged)" = 191 ] && ! grep -q "^194 " "$T/routine.ran" && echo "$out" | grep -q "#194 HELD by §4 Merge holds — its routine is not run, §3 merge-hold-routine is now no"'
+check "DS-791 AC2: merge-hold-routine revoked while the driver runs, the check is not run and the PR not merged" '[ ! -e "$T/gh.midloop" ] && [ "$(merged)" = 191 ] && ! grep -q " 194 " "$T/check.ran" && echo "$out" | grep -q "#194 HELD by §4 Merge holds — its check is not run, §3 merge-hold-routine is now no"'
+# AC5: a red-main repair PR under a check hold has its check run, and merges on its pass.
+RKEY=base-red-main-20261201120000; SHA96=d966666666666666666666666666666666666666
+# #194, held above only by the revoked row, would merge first under config-routine.md and take this loop's merge.
+jq --arg s "$SHA96" '."194".state = "closed" | . + { "196": { head: "fix/base-red-main-20261201120000", base: "main", sha: $s, state: "open", draft: false, files: ["db/fix.sql"], checks: [["test", "SUCCESS"]] } }' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+q add "$RKEY" Bug A; q set "$RKEY" "branch=fix/$RKEY" state=done result.pr=196
+rloop config-routine.md "$RKEY"; rloop config-routine.md "$RKEY"
+check "DS-1157 AC5: a red-main repair PR under a check hold has its check run, and merges on its pass" 'grep -q "acme/widgets 196 $SHA96" "$T/check.ran" && grep -qx "196 main $SHA96" "$T/merges.log"'
 
 # ---- DS-407: the person's step in no batch holds a green PR's merge, and lifting it lets it merge --
 SHA61=f111111111111111111111111111111111111111

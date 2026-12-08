@@ -356,6 +356,22 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('AC3 a trip in its first 15 tickets: no ramp event', read('q3', { kinds: ['ramp'] }).events.length, 0);
   t('AC3 and the tripped lever reaches no more tickets', after.every((p) => !p.set.includes('codex') && p.arms.codex == null), true);
 
+  // DS-1327: a trip held for Ben's call leaves the trial running, so its share holds until he answers.
+  only('q3h', 'codex');
+  const r3h = seededRandom(2);
+  let n3h = 0;
+  let k3h = 0;
+  while (n3h < 15 && k3h < 2000) if (assignPin(`H-${++k3h}`, { slug: 'q3h', size: 'S', random: r3h, now: NOW, inFlight: IDLE, merged: MERGED, values: LOCAL }).pin.set.includes('codex')) n3h++;
+  append('q3h', { kind: 'needs_you', lever: 'codex', actor: 'trip', reason_code: 'trip_held', reason: 'held', ticket: `H-${k3h}`, trip: 'post-merge-revert', from_id: leverStatesIn(read('q3h').events).codex.id, evidence_file: '/x/post-merge.jsonl', evidence_line: 1, at: NOW.toISOString() });
+  Array.from({ length: 50 }, (_, j) => assignPin(`H2-${j}`, { slug: 'q3h', size: 'S', random: r3h, now: NOW, inFlight: IDLE, merged: MERGED, values: LOCAL }));
+  t('DS-1327 a held trip in its first 15 tickets: no ramp event while it waits', [n3h, read('q3h', { kinds: ['ramp'] }).events.length], [15, 0]);
+  // A pair trial's breach held for want of an upper bound is asked while the trial runs; an end no longer counting, once it has ended.
+  const { pairAsked } = await import('../desk/bin/levers-auto.mjs');
+  const heldAsk = { trial_id: 'p/1', reason_code: 'revert_held_no_bound' };
+  const voidedAsk = { trial_id: 'p/1', reason_code: 'pair_revert_no_figure' };
+  t('DS-1327 a held pair breach is asked while its trial runs, and not once another trial replaces it', [pairAsked(heldAsk, { id: 'p/1', state: 'trial' }), pairAsked(heldAsk, { id: 'p/2', state: 'trial' })], [true, false]);
+  t('DS-1327 a voided pair end is asked only once its trial has ended', [pairAsked(voidedAsk, { id: 'p/1', state: 'trial' }), pairAsked(voidedAsk, { id: 'p/1', state: 'reverted' })], [false, true]);
+
   // AC4: 30% of the repo's tickets in flight already carry an unproven one.
   only('q4', 'codex');
   const flight = (carrying, of = 10) => Array.from({ length: of }, (_, j) => ({ set: [], arms: j < carrying ? { codex: 'on' } : { codex: 'off' }, at: NOW.toISOString() }));
@@ -609,6 +625,17 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('DS-1038 pass rate below the baseline arm\'s: not passed', benchStanding(EP, [line({ pass_rate: 0.4, gbp_per_task: 1 })]).why, 'its pass rate, 40%, is below the baseline arm opus\'s 50%');
   t('DS-1038 a price not measured: not passed, naming the report\'s figure', benchStanding(EP, [line({ pass_rate: 0.6, gbp_per_task: null, per_task: 'not measured: no accepted run' })]).why, 'its £ per accepted task reads not measured: no accepted run');
   t('DS-1038 a report with no baseline arm: not passed, and why', benchStanding(EP, [line({ pass_rate: 0.6, gbp_per_task: 1 }, undefined, { baseline: null, baseline_why: 'it has no arm on Claude' })]).why, 'its bench report /bench/report.md has no baseline arm: it has no arm on Claude');
+  // A line written before several arms on Claude got a baseline: opus and pack-4b on Claude, go-kimi off it.
+  const kimi = { arm: 'go-kimi', model: EP, vendor: 'opencode-go', ran: ['t2', 't1'], pass_rate: 0.6, gbp_per_task: 1.5 };
+  const onClaude = (arm, x) => ({ arm, model: 'opus', vendor: 'claude', ran: ['t1', 't2'], ...x });
+  const twoClaude = (x = {}) => ({ at: daysAgo(1), report: '/bench/report.md', plans: PLANS, baseline: null, baseline_why: 'it has 2 arms on Claude (opus, pack-4b), so no one baseline arm',
+    arms: [onClaude('opus', { pass_rate: 0.5, gbp_per_task: 2 }), onClaude('pack-4b', { pass_rate: 0.9, gbp_per_task: 1 }), kimi], ...x });
+  const old = benchStanding(EP, [twoClaude()]);
+  t('DS-1343 a line with two arms on Claude and no baseline: judged against opus, and passed', [old.base?.arm, old.passed].join(' | '), 'opus | true');
+  t('DS-1343 a line naming its baseline among two arms on Claude: judged against that arm', benchStanding(EP, [twoClaude({ baseline: 'pack-4b', baseline_why: 'named by --baseline-arm' })]).why,
+    'its £ per accepted task, £1.50, is more than the baseline arm pack-4b\'s £1.00');
+  t('DS-1343 a line with no arm on Claude and no baseline: still not passed, and why', benchStanding(EP, [twoClaude({ baseline_why: undefined, arms: [kimi] })]).why,
+    'its bench report /bench/report.md has no baseline arm: it has no arm on Claude');
   t('DS-1038 no worse on £ and pass rate: passed', benchStanding(EP, passing).passed, true);
   t('DS-1038 not the same tasks as the baseline arm: not passed', benchStanding(EP, [line({ pass_rate: 1, gbp_per_task: 1, ran: ['t1'] })]).why, 'it and the baseline arm opus did not run the same tasks in /bench/report.md');
   t('DS-1038 the newest report that ran it stands: a later fail undoes an earlier pass', benchStanding(EP, [...passing, { ...line({ pass_rate: 0.1, gbp_per_task: 1 }), at: daysAgo(0) }]).passed, false);

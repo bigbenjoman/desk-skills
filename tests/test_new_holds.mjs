@@ -146,11 +146,11 @@ t('AC2 the digest names the ticket, PR and path', page.includes(`- \`T-9\` [#9](
 const quiet = renderPage({ slot: '2026-11-27T08:00', since: null, bin: '/b', leversPage: 'file:///l', groups: [{ slug: 'acme__w', questions: [], decisions: [], held: [] }] });
 t('AC4 with none, the digest has no section and nothing to answer', !quiet.includes('Now needs your merge') && quiet.includes('Nothing to answer'), true);
 
-// gate personHolds: a routine hold leaves the merge to a person only where merge-hold-routine is not yes.
-const holds = parseHolds(['infra/**: deploys; desk runs: ./deploy.sh', '.github/**: workflow change']);
-const held = matchHolds(['infra/a.tf', '.github/x.yml'], holds);
-t('personHolds keeps a routine hold under merge-hold-routine no', personHolds(held, 'no').map((h) => h.glob).join(','), 'infra/**,.github/**');
-t('personHolds drops only the routine hold under merge-hold-routine yes', personHolds(held, 'yes').map((h) => h.glob).join(','), '.github/**');
+// gate personHolds: a check hold leaves the merge to a person only where merge-hold-routine is not yes.
+const holds = [{ glob: 'infra/**', why: 'deploys', handler: 'infra-plan' }, ...parseHolds(['.github/**: workflow change', 'db/**: apply it; desk runs: ./apply.sh'])];
+const held = matchHolds(['infra/a.tf', '.github/x.yml', 'db/1.sql'], holds);
+t('personHolds keeps a check hold under merge-hold-routine no', personHolds(held, 'no').map((h) => h.glob).join(','), 'infra/**,.github/**,db/**');
+t('personHolds drops only the check hold under merge-hold-routine yes; a refused command item stays the person\'s', personHolds(held, 'yes').map((h) => h.glob).join(','), '.github/**,db/**');
 t('routinePerm reads merge-hold-routine', routinePerm({ permission: (k) => (k === 'merge-hold-routine' ? 'yes' : 'x') }), 'yes');
 t('routinePerm is no with no config', routinePerm({ permission: () => { throw new Error('no config'); } }), 'no');
 

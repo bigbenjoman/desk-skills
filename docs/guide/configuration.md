@@ -86,7 +86,7 @@ Setup writes these for you; this is what to know when you read or edit the file 
 | `none` means the repo does not have that thing; the step is skipped and said so | `` | Staging | `none` | `` |
 | `TODO` means not answered yet; a skill stops and asks rather than guess. In §3 it means `no` | `` | Designer | `TODO` | `` |
 | §3 permissions are `yes` (standing), `ask` (ask each time) or `no` | `` | `pr-merge-green` | … | `ask` | `` |
-| A merge hold is `<glob>: <why>`, or `<glob>#<key>: <why>` to hold a JSON file only when that key changes; a PR into the default branch touching it is left for you to merge, unless the hold names its routine (`<why>; desk runs: <command>`) and §3 `merge-hold-routine` is `yes`, when the merge driver runs it and merges | `` | Merge holds | `backend/**: build and push the Lambda images first` | `` |
+| A merge hold is `<glob>: <why>`, or `<glob>#<key>: <why>` to hold a JSON file only when that key changes; a PR into the default branch touching it is left for you to merge, unless the hold names a hold check desk ships (`<why>; desk checks: <handler id>`) and §3 `merge-hold-routine` is `yes`, when the merge driver runs it and merges; an item carrying command text (`; desk runs: <command>`) is refused and stays held for you | `` | Merge holds | `backend/**: build and push the Lambda images first` | `` |
 
 "Green" means one thing everywhere: every required check succeeded on the exact commit (skipped
 does not count), nothing else failed or is still running unless it is listed as advisory, and at
@@ -130,12 +130,54 @@ another. To add a login from the command line:
 1. `CLAUDE_CONFIG_DIR=~/.claude-logins/<name> claude`, then `/login` with the other account, and quit.
 2. `desk-env logins check` lists it with its account and plan once it is signed in.
 3. `desk-env logins default claude <name>` makes it the default for every repo here, or
-   `desk-env subscription set <repo slug> <email>` pins one repo to it (that repo's config §3b
-   Subscription). For a repo whose workers run in the cloud, the switch prints the one-time command
+   `desk-env subscription set <repo> coding <n>` pins one repo to it, `<n>` being its number in
+   `desk-env subscription list`. For a repo whose workers run in the cloud, the switch prints the one-time command
    a login that has not yet trusted the repo's checkout needs; until it is run, that repo's cloud
    tickets run on this computer. `desk-env logins check` lists, per login, the repos it has not trusted.
 
 desk-q does the same in view 6: press `a` to add a login, then choose the default there.
+
+## Subscriptions, numbered, with a coding and a reviews role
+
+`desk-env subscription list` numbers every Claude, Codex and OpenCode Go subscription from 1, in the
+order of `~/.config/desk/subscriptions.md`; a new one is numbered after the last, so no number moves.
+One subscription is the coding default (the Claude default, or an OpenCode Go subscription made the
+coding default) and one the reviews default (the Codex default, or a Claude or OpenCode Go
+subscription made the reviews default), and a repo can be pinned to another for either role:
+
+```bash
+desk-env subscription default coding 3          # a Claude or OpenCode Go subscription; the previous default loses it
+desk-env subscription default reviews 5         # any subscription; a Claude login stays the coding default if it was
+desk-env subscription set studia-web coding 1   # pin one repo; `default` removes the pin
+desk-env subscription add opencode-go work-kimi # prints the key file it reads
+desk-env subscription models 6                  # the models OpenCode offers, benched or not
+desk-env subscription model 6 opencode-go/kimi-k3.1-pro   # a benched model only
+desk-env subscription remove 8                  # its folder or key file is kept, and not read again
+```
+
+Until desk can code on Codex, that choice is refused, as is a subscription that is off or signed out,
+and an OpenCode Go subscription with no model or no key.
+
+A review runs on the repo's reviews subscription, and only there. On a Claude login its finder and
+refuter calls are `claude -p` with read-only tools (Read, Grep, Glob) under that login's folder, at
+`opus` and the efforts config §3b Codex review gives each role; on an OpenCode Go subscription they are
+`claude -p` on OpenCode's endpoint with that subscription's model and its own key, its spend on that
+subscription's ledger. A reviewer that cannot start (signed out, at its limit, a key OpenCode refuses)
+makes the review wait: desk reviews the PR on no other subscription, Codex included. The verdict
+records the reviewer's vendor, so a Claude reviewer's verdict reads `same-vendor`.
+
+The next worker a pass starts for a repo runs on its coding subscription: a Claude login, or, on an
+OpenCode Go subscription, claude on OpenCode's endpoint with that subscription's model and its own key
+file, behind the proxy that alone reads the key. The model needs a bench result, not a pass of the
+levers acceptance gate. A worker already running, and one that resumes, stays on the subscription it
+started on when the default or a pin changes. While an OpenCode Go subscription is at one of its own
+limits, the repo's new work waits for its reset; while its key is refused or missing, nothing new
+starts and the pass says why. Neither moves the work to another subscription, and no cloud session
+runs on OpenCode Go, so that repo's cloud-eligible tickets run on this computer.
+
+A repo's pins live in the file's Repos table:
+`subscription list` (or `set`) moves a repo's config §3b Subscription pin there while the table has no
+row for it, a repo set up later included, and from then on that row alone decides it.
 
 ## Changing things
 

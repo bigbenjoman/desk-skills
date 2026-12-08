@@ -1,0 +1,30 @@
+{"key":"f0946a2e4290","question":"Scrubbed park question for DS-546?","ticket":"DS-546","at":"2026-11-14T07:12:49.210Z","by":"Person","inputs":{},"hash":"4f53cda18c2baa0c"}
+{"key":"f0946a2e4290","question":"Scrubbed park question for DS-546?","ticket":"DS-546","at":"2026-11-14T07:12:49.210Z","by":"Person","inputs":{},"hash":"4f53cda18c2baa0c","actions":["resume","not-now","move"]}
+{"key":"f0946a2e4290","cleared":"2026-11-14T07:33:06.739Z"}
+{"key":"f847250593bf","question":"DS-772 held","ticket":"DS-772","at":"2026-11-18T09:18:10.764Z","by":null,"inputs":{"ticket":"DS-772","need":"scrubbed","blockers":"DS-755:done,DS-771:triaged"},"hash":"dba4adb23d8b160c","actions":["start","not-now"]}
+{"key":"4485c2ecf570","question":"DS-773 held","ticket":"DS-773","at":"2026-11-18T09:18:11.108Z","by":null,"inputs":{"ticket":"DS-773","need":"scrubbed","blockers":"DS-755:done,DS-772:parked"},"hash":"979fcb0cc0188ec4","actions":["start","not-now"]}
+{"key":"3baef03b9507","question":"DS-774 held","ticket":"DS-774","at":"2026-11-18T09:18:11.457Z","by":null,"inputs":{"ticket":"DS-774","need":"scrubbed","blockers":"DS-755:done,DS-773:parked"},"hash":"c75530059f18e384","actions":["start","not-now"]}
+{"key":"3958f29f3bd7","question":"DS-775 held","ticket":"DS-775","at":"2026-11-18T09:18:11.793Z","by":null,"inputs":{"ticket":"DS-775","need":"scrubbed","blockers":"DS-755:done,DS-774:parked"},"hash":"0587a844a8481acd","actions":["start","not-now"]}
+{"key":"fdcd2cdc0934","question":"DS-776 held","ticket":"DS-776","at":"2026-11-18T09:18:12.110Z","by":null,"inputs":{"ticket":"DS-776","need":"scrubbed","blockers":"DS-755:done,DS-775:parked"},"hash":"14bb2dec013aa322","actions":["start","not-now"]}
+{"key":"a972b78fdf4d","question":"DS-777 held","ticket":"DS-777","at":"2026-11-18T09:18:12.428Z","by":null,"inputs":{"ticket":"DS-777","need":"scrubbed","blockers":"DS-755:done,DS-776:parked,DS-758:done,DS-759:done"},"hash":"956a738b08d1cd62","actions":["start","not-now"]}
+{"key":"0d588ccb53f1","question":"follow:DS-803 follow-on","ticket":"follow:DS-803","at":"2026-11-19T10:33:08.426Z","by":null,"inputs":{"ticket":"DS-803","steps":"scrubbed"},"hash":"83b0a64ed6a06838"}
+{"key":"0d588ccb53f1","question":"follow:DS-803 follow-on","ticket":"follow:DS-803","at":"2026-11-19T15:58:05.638Z","by":null,"inputs":{"ticket":"DS-803","steps":"scrubbed"},"hash":"e2844816351752f3"}
+{"key":"e319c2a13c97","question":"Scrubbed park question for DS-768?","ticket":"DS-768","at":"2026-11-19T16:57:33.842Z","by":"Person","inputs":{"worktree_branch":"scrubbed","pr_branch":"scrubbed","pr":"861","pr_head":"296a765dafa4a56baaa3f87fc6f1560f3d6201d5"},"hash":"89a0f56d05625065"}
+{"key":"e319c2a13c97","question":"Scrubbed park question for DS-768?","ticket":"DS-768","at":"2026-11-19T16:57:33.842Z","by":"Person","inputs":{"worktree_branch":"scrubbed","pr_branch":"scrubbed","pr":"861","pr_head":"296a765dafa4a56baaa3f87fc6f1560f3d6201d5"},"hash":"89a0f56d05625065","actions":["open","resume","done","drop","not-now"]}
+{"key":"0da6a664a745","question":"follow:DS-838 follow-on","ticket":"follow:DS-838","at":"2026-11-21T09:41:38.142Z","by":null,"inputs":{"ticket":"DS-838","steps":"scrubbed"},"hash":"3e5a1b226c5869fd"}
+{"key":"735871f25cd5","question":"follow:DS-912:main follow-on","ticket":"follow:DS-912:main","at":"2026-11-21T09:41:38.691Z","by":null,"inputs":{"ticket":"DS-912","steps":"scrubbed"},"hash":"beb3873df3734447"}
+{"key":"254ec612ee25","question":"follow:DS-943:main follow-on","ticket":"follow:DS-943:main","at":"2026-11-21T14:59:24.876Z","by":null,"inputs":{"ticket":"DS-943","steps":"scrubbed"},"hash":"1839843f4e49d4fe"}
+{"key":"cc6592a5fbd4","question":"ask:6 ask","ticket":"ask:6","at":"2026-11-21T15:23:48.440Z","by":null,"inputs":{"ticket":"ask:6","need":"scrubbed"},"hash":"f9a7d246802aad7b"}
+{"key":"53c1e9c5082e","question":"ask:7 ask","ticket":"ask:7","at":"2026-11-21T15:23:48.704Z","by":null,"inputs":{"ticket":"ask:7","need":"scrubbed"},"hash":"c0fe6e17da88fdd6"}
+{"key":"e5997a551111","question":"ask:8 ask","ticket":"ask:8","at":"2026-11-21T15:24:55.950Z","by":null,"inputs":{"ticket":"ask:8","need":"scrubbed"},"hash":"111cb5f48df36757"}
+{"key":"c04986041119","question":"follow:DS-705:main follow-on","ticket":"follow:DS-705:main","at":"2026-11-21T17:39:35.414Z","by":null,"inputs":{"ticket":"DS-705","steps":"scrubbed"},"hash":"97c84b47afd6974f"}
+{"key":"0886391f66f4","question":"follow:DS-804 follow-on","ticket":"follow:DS-804","at":"2026-11-22T08:44:00.322Z","by":null,"inputs":{"ticket":"DS-804","steps":"scrubbed"},"hash":"2e3e15bdaf6b96f9"}
+{"key":"37d9e029ee87","question":"Scrubbed park question for DS-946?","ticket":"DS-946","at":"2026-11-22T08:53:28.160Z","by":"Person","inputs":{"pr":"1128","head":"3ce56c54829a8f3186a628997af21f6119dc2667","criterion":"AC3"},"hash":"40f3c162823586a1"}
+{"key":"37d9e029ee87","question":"Scrubbed park question for DS-946?","ticket":"DS-946","at":"2026-11-22T08:53:28.160Z","by":"Person","inputs":{"pr":"1128","head":"3ce56c54829a8f3186a628997af21f6119dc2667","criterion":"AC3"},"hash":"40f3c162823586a1","actions":["resume","drop","not-now","move"]}
+{"key":"220fc175b4e9","question":"ticketless:1199 ticketless","ticket":"ticketless:1199","at":"2026-11-22T10:33:50.398Z","by":null,"inputs":{"ticket":"ticketless:1199","need":"scrubbed"},"hash":"0b91cd501bbe8a8a"}
+{"key":"04d4f57b5b7a","question":"ask:13 ask","ticket":"ask:13","at":"2026-11-22T10:33:50.739Z","by":null,"inputs":{"ticket":"ask:13","need":"scrubbed"},"hash":"e9dd8df4990e66ab"}
+{"key":"04d4f57b5b7a","cleared":true,"ticket":"ask:13","at":"2026-11-22T10:34:04Z"}
+{"key":"c26e2c2dd08e","question":"follow:DS-261:main follow-on","ticket":"follow:DS-261:main","at":"2026-11-22T11:01:26.207Z","by":null,"inputs":{"ticket":"DS-261","steps":"scrubbed"},"hash":"e50edf43933274f0"}
+{"key":"04d4f57b5b7a","question":"ask:13 ask","ticket":"ask:13","at":"2026-11-22T14:50:30.490Z","by":null,"inputs":{"ticket":"ask:13","need":"scrubbed"},"hash":"e9dd8df4990e66ab"}
+{"key":"e5997a551111","cleared":"2026-11-23T09:29:33.259Z"}
+{"key":"254ec612ee25","cleared":"2026-11-23T09:29:33.311Z"}

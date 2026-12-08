@@ -6,8 +6,8 @@ import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { personStep, personStepPark, prStatusOf, readQueue, triageGate } from './batch-state.mjs';
-import { archivedOf, everyTicket } from './queue-store.mjs';
+import { IDLE_RECHECK_MS, epicBatch, personStep, personStepPark, prStatusOf, readQueue, ticketFinished, triageGate } from './batch-state.mjs';
+import { archivedOf, everyTicket, owesReopen } from './queue-store.mjs';
 import { batchIdentity } from './stuck-time.mjs';
 
 // The named batches' folders under a standing batch's queue or state folder `dir`, sorted. A name that
@@ -175,6 +175,62 @@ export function prState(n) {
 export const prOpen = (n) => !['MERGED', 'CLOSED'].includes(prState(n));
 // When PR `n` merged, or null.
 export const prMergedAt = (n) => prField(n, 'mergedAt') || null;
+// Ticket t's own PR as the queue records it, asking GitHub nothing: 'MERGED' or 'CLOSED' once the
+// ticket is finished on record (batch-state.mjs ticketFinished), else null and the caller reads it. A
+// PR the pass still owes a reopen is read: it may be open again. Only t's own record answers, so a
+// ticket done on another repo's PR of the same number never speaks for this repo's.
+export const recordedState = (t) => {
+  if (t?.result?.pr == null || !ticketFinished(t) || owesReopen(t)) return null;
+  return prStatusOf(t)?.state === 'CLOSED' ? 'CLOSED' : 'MERGED';
+};
+// Whether ticket t's PR is open, read from GitHub (`state`, prState's shape) only where the queue does
+// not record it merged or closed.
+export const ticketPrOpen = (t, state = prState) => t?.result?.pr != null && !recordedState(t)
+  && !['MERGED', 'CLOSED'].includes(state(t.result.pr));
+// Batch q's promotion PR as the queue records it merged, { mergedAt }, or null and the caller reads it:
+// a pass recorded it in promotion.merged, or the merge driver set an epic PR's promotion.merged_at.
+export function recordedPromotion(q) {
+  const p = q?.promotion;
+  if (p?.pr == null) return null;
+  const m = (p.merged ?? []).find((x) => String(x?.pr) === String(p.pr));
+  if (m) return { mergedAt: m.merged_at ?? p.merged_at ?? null };
+  return p.merged_at ? { mergedAt: p.merged_at } : null;
+}
+
+// Whether epic `key`'s batch, `own` (a queue, or null) or the repo's batch named for it, recorded its epic
+// PR merged. The epic itself is never transitioned, so this is how a hold on an epic not Done in Jira lifts
+// (the pass's outside holds, and intake's rule holds, holdStill). The supervisor archives a batch whose
+// epic PR merged before its own pass runs, so a merge nothing recorded (a person merged it) is read from
+// GitHub in the archived copy, under batches/.done/. Each read is kept beside that copy
+// (promotion-read.json): a merged PR is not asked again, and an open or closed one (the person may reopen
+// it, as the epic PR step asks) only once IDLE_RECHECK_MS has passed since `now`.
+export function epicMerged(key, { own = null, slug, now = Date.now(), state = prState } = {}) {
+  const merged = (x) => epicBatch(x) && x.epic === key && !!x.promotion?.merged_at;
+  if (own?.epic === key) return merged(own);
+  if (slug === null) return false; // outside a repo there are no batches
+  let standing, named;
+  try { [standing, ...named] = listBatches(slug ?? E.repoSlug()); } catch { return false; }
+  const b = named.find((x) => x.name === key);
+  try { if (b && existsSync(b.queue)) return merged(readQueue(b.queue)); } catch { return false; }
+  const done = join(dirname(standing.queue), E.BATCHES_DIR, '.done');
+  let dirs = [];
+  try { dirs = readdirSync(done).filter((d) => d === key || d.startsWith(`${key}.`)); } catch { return false; }
+  const archived = (dir, pr) => {
+    const file = join(dir, 'promotion-read.json');
+    let kept = null;
+    try { kept = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none kept yet */ }
+    if (kept && String(kept.pr) === String(pr) && (kept.state === 'MERGED' || now - Date.parse(kept.at) < IDLE_RECHECK_MS)) return kept.state;
+    const s = state(pr);
+    if (s) try { writeFileSync(file, `${JSON.stringify({ pr, state: s, at: new Date(now).toISOString() })}\n`); } catch { /* asked again next time */ }
+    return s;
+  };
+  return dirs.some((d) => {
+    try {
+      const x = readQueue(join(done, d, 'queue.json'));
+      return merged(x) || (epicBatch(x) && x.epic === key && x.promotion?.pr != null && archived(join(done, d), x.promotion.pr) === 'MERGED');
+    } catch { return false; }
+  });
+}
 
 // Whether a promotion PR that merged at `mergedAt` was a feature batch's last: every ticket had merged
 // into the base before it. A child merged after it still has to be promoted.
@@ -190,7 +246,9 @@ export const lastPromotionRecorded = (q) => q?.promotion?.pr != null && (q.promo
 function promoted(q) {
   const p = q?.promotion?.pr;
   if (p == null) return false;
-  return lastPromotionRecorded(q) || (prState(p) === 'MERGED' && lastPromotion(q.tickets, prMergedAt(p)));
+  if (lastPromotionRecorded(q)) return true;
+  const r = recordedPromotion(q);
+  return (r ? true : prState(p) === 'MERGED') && lastPromotion(q.tickets, r?.mergedAt ?? prMergedAt(p));
 }
 
 // The environment that points queue.mjs and triage.sh at named batch `b` (listBatches), whatever this
@@ -225,10 +283,10 @@ const finishedBy = (q, open) => {
   const any = rows.length > 0 || Object.keys(archivedOf(q)).length > 0;
   return !q.base && any && rows.every((t) => t.state === 'done') && !rows.some((t) => t.result?.pr != null && open(t));
 };
-export const finished = (q) => finishedBy(q, (t) => prOpen(t.result.pr));
+export const finished = (q) => finishedBy(q, (t) => ticketPrOpen(t));
 // finished as the queue records it, asking GitHub nothing, for a caller that runs on every refresh: a PR
 // the queue does not record as merged or closed counts as open.
-export const finishedOnRecord = (q) => finishedBy(q, (t) => !t.merged_at && !['MERGED', 'CLOSED'].includes(prStatusOf(t)?.state));
+export const finishedOnRecord = (q) => finishedBy(q, (t) => !ticketFinished(t));
 
 // The repo's batches other than the one whose queue is `own` that are running: listed, readable and not
 // finished, as `isFinished` judges. `defaultBase()` names the base of a batch that sets none.
@@ -433,8 +491,10 @@ export function belongsElsewhere(key, rec = null, own = E.queueFile()) {
       why: `${key} is already queued in ${copyWhere(there)} (${there.t.state}): a ticket is queued in one repo at most; if it belongs here, drop it there first (queue.mjs drop ${key}, in ${there.ghRepo}'s checkout)` };
   }
   // A child of another epic moved into this queue to sit behind its blocker (queue.mjs transfer
-  // --sibling) belongs here, while its own epic's batch still runs.
-  if (existsSync(own) && peek({ queue: own }).q?.tickets?.[key]?.moved_from?.sibling) return null;
+  // --sibling), or to land on the default branch first (--main-first), belongs here, while its own
+  // epic's batch still runs.
+  const movedIn = existsSync(own) ? peek({ queue: own }).q?.tickets?.[key]?.moved_from : null;
+  if (movedIn?.sibling || movedIn?.main_first) return null;
   const epic = rec?.epic?.key;
   const feature = epic && live.find((x) => x.b.name === epic && !promoted(x.q));
   if (feature) return { batch: epic, epic, why: `${key} is a child of epic ${epic}, whose feature batch ${epic} is running: it joins that batch, never another` };

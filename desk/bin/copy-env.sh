@@ -19,7 +19,8 @@
 # --base, for a batch base's worktree (base-sync.mjs): a file already there that git does not track
 # keeps its settings and only has its key variables taken out, since a copy made before keys were left
 # out still holds them. A missing one git ignores is copied; one git does not ignore is never copied,
-# since the base sync refuses a worktree with changes.
+# since the base sync refuses a worktree with changes. Every other untracked file named as an env file
+# has its keys taken out too, as --existing does.
 #
 # --existing, for a worker's worktree on every start (spawn-worker.sh) and a kept one's setup
 # (setup-worktree.sh): only takes the key variables out of the untracked files already there, and
@@ -79,9 +80,10 @@ EOF_FOUND
 }
 
 files=""; rc=0
-files="$(node "$DESK_ENV_MJS" list env-files 2>/dev/null)" || rc=$?
+files="$(node "$DESK_ENV_CLI" list env-files 2>/dev/null)" || rc=$?
 none=; [ "$rc" -ne 0 ] || case "$(printf '%s' "$files" | head -1 | tr 'A-Z' 'a-z')" in none|none\ *) none=1 ;; esac
 if [ "$rc" -ne 0 ] || [ -n "$none" ]; then
+  if [ "$MODE" = base ] && [ -n "$none" ]; then strip_named; exit "$missing"; fi
   if [ "$MODE" != existing ]; then
     if [ -n "$none" ]; then echo "[copy-env] config §4 Env files is none — nothing to copy"; exit 0; fi
     echo "[copy-env] FAIL: config §4 \"Env files\" is not set — run /desk-setup (write \`none\` if the repo needs none). Refusing to guess." >&2
@@ -127,6 +129,7 @@ done <<EOF_FILES
 $files
 EOF_FILES
 
-# A path the row no longer lists may still hold a copy made under an earlier one.
-if [ "$MODE" = existing ]; then strip_named; fi
+# A path the row no longer lists may still hold a copy made under an earlier one, in a worker's
+# worktree or a batch base's.
+if [ -n "$MODE" ]; then strip_named; fi
 exit "$missing"

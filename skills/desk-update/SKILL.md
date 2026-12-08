@@ -92,9 +92,8 @@ skills-upstream plugins                   # each installed plugin vs its refresh
 skills-upstream index --quiet --name-only --check   # exit 1: skills still listed in full every turn
 jq -e '[.hooks.SessionStart[]?.hooks[]?.command] | any(test("desk-update-check"))' ~/.claude/settings.json
                                                     # false: no once-a-day update notice at session start
-jq -e '[.hooks.UserPromptSubmit, .hooks.PostToolUse, .hooks.Stop, .hooks.SessionStart, .hooks.PreCompact]
-  | all([.[]?.hooks[]?.command] | any(test("desk-handoff")))' ~/.claude/settings.json
-                                                    # false: no context handoff on one or more events
+jq -r '.hooks as $h | ["UserPromptSubmit","PostToolUse","Stop","SessionStart","PreCompact","SessionEnd"] | map(select(. as $e | [$h[$e][]?.hooks[]?.command] | any(test("desk-handoff")) | not)) | join(" ")' ~/.claude/settings.json
+                                                    # prints events: no context handoff on those (nothing: all six)
 eval "$(desk-env where)"                            # EXISTS=yes: the cwd is a configured repo
 python3 ~/.agents/skills/desk-setup/bin/repo-plugins.py --root "$(git rev-parse --show-toplevel)" offer
                                                     # only when EXISTS=yes: exit 0 prints the PLUGINS line's
@@ -104,12 +103,13 @@ desk-env drift                                      # only when EXISTS=yes: each
 node ~/.claude/desk/bin/repo-templates.mjs status   # only when EXISTS=yes: exit 1, a desk template this repo
                                                     # committed (pre-push hook, desk gate) is BEHIND
 node ~/.claude/desk/bin/gate.mjs hold-kind          # only when EXISTS=yes: an `agent` line is a merge hold
-                                                    # an agent can clear that names no routine
+                                                    # an agent can clear that names no check; `refused`, one
+                                                    # carrying command text or an id desk does not ship
 ```
 
 **Inside a configured repo, read `references/repo-drift.md` now**: it says how the `MISSING` §3 rows
-are asked and written (each once, this run), how a merge hold an agent can clear gets its routine
-proposed, and how a `BEHIND` template becomes one PR on this repo.
+are asked and written (each once, this run), how a merge hold an agent can clear gets its hold check
+proposed and a refused one its rewrite, and how a `BEHIND` template becomes one PR on this repo.
 A missing row reads as `no`, so every worker is refused it until it is asked: this is how a row
 shipped after the repo was set up reaches it.
 
@@ -157,7 +157,7 @@ UNVERIFIED    <dir>: git could not read the clone's origin (ownership, a corrupt
 UNTRACKED     <names>: no recorded source, so no update check
 SETTING       skills listed in full: name-only + skill-index lists skills by name only; full descriptions move to skill-index
 SETTING       no update notice: a SessionStart hook would say once a day when desk-skills has new commits
-SETTING       no context handoff: past §2 Handoff at context % the session would write .handoffs/<date>.md,
+SETTING       no context handoff on <the events the check printed>: past §2 Handoff at context % the session would write .handoffs/<date>.md,
               and the session after /clear or a compaction would pick it up
 SETTING       skipped by install.sh: <question>
               apply: <the apply line install.sh printed under it, verbatim>
@@ -253,7 +253,7 @@ For the update notice: re-run `./install.sh` in a terminal, or register it the w
 `SessionStart` entry running `bash ~/.claude/hooks/desk-update-check.sh`, timeout 15, settings backed up
 first). For the context handoff: the same, or register it the way install.sh does (an entry running
 `python3 ~/.claude/hooks/desk-handoff.py`, timeout 15, on each of `UserPromptSubmit`, `PostToolUse`,
-`Stop`, `SessionStart` and `PreCompact` that lacks one, settings backed up first). For the name-only SETTING: `skills-upstream index --quiet --name-only` (it backs nothing up itself, so
+`Stop`, `SessionStart`, `PreCompact` and `SessionEnd` that lacks one, settings backed up first). For the name-only SETTING: `skills-upstream index --quiet --name-only` (it backs nothing up itself, so
 copy `~/.claude/settings.json` to `~/.claude/settings.json.bak-desk-<date>` first). For a chosen
 PLUGINS line: run `/desk-setup` §4b for this repo (`desk-setup plugins`), which asks which ones.
 For any other chosen `skipped by install.sh` row: run its `apply:` command; where that says

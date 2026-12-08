@@ -27,7 +27,7 @@ const READS = {
   'note-conflict': null, 'fix-log': { raw: Buffer.alloc(0), text: '', recent: false, bytes: 0 }, 'end-try': null, 'fix-login': { dir: '/login' }, lifted: false,
   landed: false,
 };
-const WRITES = ['report', 'base-line', 'set-batch', 'kill', 'usage-hold', 'usage-stop', 'drop-ref', 'fetch', 'synced', 'baseline', 'stop-row'];
+const WRITES = ['report', 'base-line', 'set-batch', 'kill', 'usage-hold', 'usage-stop', 'drop-ref', 'fetch', 'synced', 'baseline', 'stop-row', 'taken'];
 function drive(decide, s, answers = {}, reads = READS, writes = WRITES) {
   const handlers = Object.fromEntries([...Object.keys(reads), ...writes].map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : reads[type];
@@ -121,7 +121,9 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
 // When the base syncs, and what a sync that lands says.
 {
   const as = sync(snap());
-  t('a pass that will spawn syncs: lag, worktree, sync, then what it settled', j(types(as)), j(['behind', 'worktree', 'sync', 'base-line', 'synced']));
+  t('a pass that will spawn syncs: lag, worktree, sync, then what it settled', j(types(as)), j(['behind', 'worktree', 'sync', 'taken', 'base-line', 'synced']));
+  t('DS-1158 the merge it pushed is offered to Taken for you under the base-push class', j(as.filter((a) => a.type === 'taken').map((a) => [a.class, a.what])),
+    j([['base-push', 'merged 3 commit(s) from main into feat/x and pushed it']]));
   t('a sync that merged says so', lines(as)[0], 'base sync: merged 3 commit(s) from main into feat/x and pushed');
   t('the base worktree is kept for the rest of the pass', state(as).baseWt, WT);
   t('nothing to spawn and a current base syncs nothing', types(sync(snap({}, { willSpawn: false }), { behind: 0 })).includes('sync'), false);
@@ -139,6 +141,51 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   t('a running base gate skips the sync, and spawning carries on', j([types(gate).includes('sync'), lines(gate), state(gate).baseHold]),
     j([false, [`base sync: skipped while the base gate runs in ${WT}; spawning carries on from feat/x as it stands`], false]));
   t('an unreadable slice size is said in feature mode only', j([waiting(sync(snap({ feature: true }, { sliceBad: 'slice bad' }))), waiting(sync(snap({}, { sliceBad: 'slice bad' })))]), '[["slice bad"],[]]');
+}
+
+// DS-1357: a base that is only behind main syncs at most once per sync interval.
+{
+  const H = 3_600_000;
+  const EVERY = 4 * H;
+  const ago = (ms) => new Date(NOW - ms).toISOString();
+  // Behind by 1, synced an hour ago, nothing to spawn and nothing else that needs it.
+  const idle = (queue = {}, fields = {}) => snap({ base_synced_at: ago(H), ...queue }, { willSpawn: false, syncEvery: EVERY, ...fields });
+  const deferred = sync(idle(), { behind: 1 });
+  t('DS-1357 AC1 a base 1 behind, synced under 4 hours ago, with nothing that needs it, is not synced', types(deferred).includes('sync'), false);
+  t('DS-1357 AC1 and its base line says the sync is deferred and when it next syncs', lines(deferred)[0],
+    'base sync: deferred, feat/x is 1 commit(s) behind main and was last synced 1h00m ago; it next syncs at 2026-11-18 15:00 UTC, or sooner if a spawn, the base gate, a promotion, a child PR\'s CI or more than 20 commit(s) of lag needs it');
+  t('DS-1357 AC1 and it writes nothing and holds nothing', j([batchWrites(deferred), state(deferred).baseHold, state(deferred).baseNotSynced]), '[[],false,null]');
+  t('DS-1357 a current base says nothing of a deferral', lines(sync(idle(), { behind: 0 })).length, 0);
+  t('DS-1357 AC2 synced more than 4 hours ago, it syncs', types(sync(idle({ base_synced_at: ago(EVERY + 1) }), { behind: 1 })).includes('sync'), true);
+  t('DS-1357 AC2 and at 4 hours to the minute', types(sync(idle({ base_synced_at: ago(EVERY) }), { behind: 1 })).includes('sync'), true);
+  t('DS-1357 a base never recorded as synced syncs', types(sync(idle({ base_synced_at: undefined }), { behind: 1 })).includes('sync'), true);
+  t('DS-1357 AC3 more behind than it may lag, it syncs', types(sync(idle(), { behind: 21 })).includes('sync'), true);
+  t('DS-1357 AC3 and at the lag it may have, it waits', types(sync(idle(), { behind: 20 })).includes('sync'), false);
+  t('DS-1357 AC4 a promotion or epic PR this pass opens is opened from a synced base', types(sync(idle({}, { promotionDue: true }), { behind: 1 })).includes('sync'), true);
+  t('DS-1357 AC4 a pass that will spawn syncs', types(sync(idle({}, { willSpawn: true }), { behind: 1 })).includes('sync'), true);
+  t('DS-1357 AC5 a conflict fix recorded and not running syncs', types(sync(idle({ base_fix: { tries: [], running: null, start: '2026-11-18T10:00:00.000Z' } }), { behind: 1 })).includes('sync'), true);
+  const ended = { tries: [{ try: 1, head: 'h', files: ['src/a.ts'], outcome: 'ended with no marker' }], running: null, port: null };
+  t('DS-1357 AC5 so does one whose try ended without pushing, so the conflict is met again', types(sync(idle({ base_fix: ended }), { behind: 1 })).includes('sync'), true);
+  const working = { tries: [{ try: 1, head: 'h', files: ['src/a.ts'] }], running: 'sid-fix', port: 3299, log_bytes: 0, idle_passes: 0 };
+  const held = sync(idle({ base_fix: working }, { registry: registryView({ live: [{ sessionId: 'sid-fix', pid: 4321 }] }) }), { behind: 1 });
+  t('DS-1357 AC5 and one whose try runs is still shown resolving it, never deferred', j([lines(held).some((l) => l.startsWith('base sync: deferred')), written(held, 'base_sync_failing')?.state]), '[false,"running"]');
+  for (const k of ['base_sync_stuck', 'base_sync_failing', 'base_slot_wait', 'base_push_ask']) {
+    const was = sync(idle({ [k]: { since: 'x', base: 'feat/x', source: 'main', why: 'w' } }), { behind: 1 });
+    t(`DS-1357 a base whose last sync did not land (${k}) is tried again, never deferred`, j([types(was).includes('sync'), lines(was).some((l) => l.startsWith('base sync: deferred'))]), '[true,false]');
+  }
+  t('DS-1357 an epic PR review try on record alone does not hurry the sync', types(sync(idle({ base_fix: { tries: [{ kind: 'review', try: 1 }], running: null, port: null } }), { behind: 1 })).includes('sync'), false);
+  const stale = { key: 'T-1', state: 'done', result: { pr: 7 }, pr_status: { pr: 7, state: 'OPEN', behind: { tests: true } } };
+  t('DS-1357 AC6 an open child PR whose CI waits on the base syncs', types(sync(idle({ tickets: { 'T-1': stale } }), { behind: 1 })).includes('sync'), true);
+  t('DS-1357 AC6 so does an open epic PR', types(sync(idle({}, { epicOpen: true }), { behind: 1 })).includes('sync'), true);
+  t('DS-1357 AC7 an interval of 0 syncs a base behind on every pass', types(sync(idle({}, { syncEvery: 0 }), { behind: 1 })).includes('sync'), true);
+  // A plain string, which set-batch keeps as it is.
+  const syncedAt = (as) => batchWrites(as).find((w) => w.startsWith('base_synced_at='))?.slice('base_synced_at='.length);
+  const synced = sync(idle({ base_synced_at: ago(EVERY + 1) }), { behind: 1, sync: { ok: true, merged: 1 } });
+  t('DS-1357 a sync that lands records when', syncedAt(synced), new Date(NOW).toISOString());
+  t('DS-1357 so does one that finds the base current', syncedAt(sync(idle({}, { willSpawn: true }), { behind: 0, sync: { ok: true, merged: 0 } })), new Date(NOW).toISOString());
+  t('DS-1357 a sync that fails records nothing', syncedAt(sync(idle({}, { willSpawn: true }), { sync: { ok: false, reason: 'push', why: 'refused' } })), undefined);
+  t('DS-1357 nor does a dry run', syncedAt(sync(idle({}, { willSpawn: true, dry: true }), { sync: { ok: true, dry: true, merged: 1 } })), undefined);
+  t('DS-1357 with an interval of 0 nothing reads it, so nothing records it', syncedAt(sync(idle({}, { willSpawn: true, syncEvery: 0 }))), undefined);
 }
 
 // A conflict the sync meets.
@@ -266,6 +313,37 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   t('DS-1225 AC2 a sync that goes through clears the record', batchWrites(done).includes('base_slot_wait=null'), true);
   t('DS-1225 AC2 so does a pass with no sync to run, so a later wait starts a fresh clock', batchWrites(sync(snap({ base_slot_wait: { since: 'x' } }, { willSpawn: false }), { behind: 0 })).includes('base_slot_wait=null'), true);
   t('DS-1225 AC2 a dry run records nothing', batchWrites(sync(snap({}, { dry: true }), { sync: { ok: false, reason: 'slot', merged: 3, why } })).length, 0);
+}
+
+// DS-1194: config §3b "Feature main first". A file the base's sync keeps conflicting on is named with a
+// main-first recommendation (AC3); a base past its lag that this pass did not sync spawns nothing new at
+// on (AC4); a base within its lag, with no repeat conflict, changes nothing (AC5).
+{
+  const why = 'the push to feat/x waits on the preview build for acme: held';
+  const slot = { sync: { ok: false, reason: 'slot', merged: 21, why } };
+  const repeats = [{ file: 'src/a.ts', heads: 2, last: '2026-11-17T09:00:00.000Z' }];
+  const item = 'main first: syncing main into feat/x conflicted on src/a.ts at 2 base heads within 14 days, the last 2026-11-17: land this batch\'s change to src/a.ts on main first, so the next sync stops meeting it';
+  t('DS-1194 AC3 a file the sync conflicted on at two base heads is one item, naming it and recommending main first',
+    j(waiting(sync(snap({}, { mainFirst: 'on', repeats })))), j([`${item} (config §3b "Feature main first" on)`]));
+  t('DS-1194 AC3 at shadow too', j(waiting(sync(snap({}, { mainFirst: 'shadow', repeats })))), j([`${item} (config §3b "Feature main first" shadow)`]));
+  t('DS-1194 AC3 at off it is not said', j(waiting(sync(snap({}, { mainFirst: 'off', repeats })))), '[]');
+  for (const [name, s, answers] of [['the base gate runs', snap({ feature: true }, { mainFirst: 'on', gateBusy: true }), { behind: 21 }], ['the sync waits for the slot', snap({ feature: true }, { mainFirst: 'on' }), { behind: 21, ...slot }]]) {
+    const as = sync(s, answers);
+    t(`DS-1194 AC4 a feature base past its lag and not synced spawns no new ticket (${name})`, j([state(as).baseHold, state(as).baseLag]), j([true, 'feat/x is 21 commit(s) behind main, more than the 20 it may lag']));
+    t(`DS-1194 AC4 and says why, as a wait that clears once it syncs (${name})`, as.filter((a) => a.type === 'report' && a.list === 'waiting' && a.cause === 'rerun').map((a) => a.line).join(),
+      'base sync: feat/x is 21 commit(s) behind main, more than the 20 it may lag, and not synced this pass, so no new ticket spawns until it syncs (config §3b "Feature main first" on)');
+  }
+  const shadow = sync(snap({ feature: true }, { mainFirst: 'shadow', gateBusy: true }), { behind: 21 });
+  t('DS-1194 AC4 at shadow it holds nothing and says what on would', j([state(shadow).baseHold, lines(shadow).at(-1)]),
+    j([false, 'base sync: feat/x is 21 commit(s) behind main, more than the 20 it may lag, and not synced this pass; config §3b "Feature main first" on would start no new ticket until it syncs (shadow, so spawning carries on)']));
+  t('DS-1194 AC4 a base past its lag that this pass synced holds nothing', state(sync(snap({ feature: true }, { mainFirst: 'on' }), { behind: 21 })).baseHold, false);
+  t('DS-1194 AC4 a lag that could not be read holds nothing', state(sync(snap({}, { mainFirst: 'on', gateBusy: true }), { behind: null })).baseHold, false);
+  for (const [name, fields, answers] of [['synced', {}, {}], ['the base gate runs', { gateBusy: true }, {}], ['the sync waits for the slot', {}, slot], ['the sync is refused', {}, { sync: { ok: false, reason: 'push', why: 'refused' } }]]) {
+    const off = sync(snap({ feature: true }, { ...fields, mainFirst: 'off' }), answers);
+    const on = sync(snap({ feature: true }, { ...fields, mainFirst: 'on', repeats: [] }), answers);
+    t(`DS-1194 AC5 within its lag and with no repeat conflict, on changes nothing (${name})`, j(on), j(off));
+  }
+  t('DS-1194 an unreadable row is said', waiting(sync(snap({}, { mainFirstBad: 'config §3b "Feature main first" is "maybe" — want off, shadow or on; read as off' }))).length, 1);
 }
 
 // The base push grant.

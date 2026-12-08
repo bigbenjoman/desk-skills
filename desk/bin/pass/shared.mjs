@@ -350,7 +350,7 @@ export function cloudArchiveWait(t, archived) {
 // has no API, so only the person can do it, and an away person would otherwise stall the try for good.
 export const ARCHIVE_WAIT_LOCAL_MS = 30 * 60 * 1000;
 // When ticket `t`'s archive wait began, in ms, or null where nothing says: the later of its session's
-// recorded abandon (the wait abandons a live session on its first pass, pass.mjs abandonCloud; queue.mjs
+// recorded abandon (the wait abandons a live session on its first pass, pass/start-cloud.mjs abandonCloud; queue.mjs
 // stopCloud abandons one too) and its fix try's queueing (`fix.at`), since a session abandoned long
 // before this try was queued held nothing until then.
 export function archiveWaitSince(t) {
@@ -718,6 +718,10 @@ export function priorityPool(t, ahead, { local, cloud, localSpare = false, perso
 // (spawn-order.mjs priorityHold `soon`): eligible to spawn (readyToStart, and `collides(t)`, the pass's
 // collision with a running ticket, false), with no unmerged blocker. A park is not triaged.
 export const startsSoon = (t, collides) => readyToStart(t) && !blockersOf(t).length && !collides(t);
+// Whether a handed-off ticket could start this pass, so its files' places stay filled against new
+// tickets (pass.mjs budgetHolds): ready by its own record, no unmerged blocker, and its batch not held
+// on a usage limit (`usageHeld`). One that cannot start fills none until it can.
+export const handoffCanStart = (t, usageHeld) => toHandoff(t) && readyToStart(t) && !blockersOf(t).length && !usageHeld;
 // The `failed=` field pass.mjs markFailed sets on a failed ticket: why, when, and the error subtype its
 // session ended with where there is one, which the ticket ledger's failed event records.
 export const failedField = (why, { subtype = null, at = new Date().toISOString() } = {}) =>

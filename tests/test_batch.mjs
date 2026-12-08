@@ -134,6 +134,24 @@ r = batch(['discard', 'X-1']);
 t('AC9 a batch handed to the supervisor refuses the discard', r.code === 11 && r.out.includes('handed to the supervisor'), true);
 t('AC9 nothing was removed', existsSync(namedQ('X-1')) && existsSync(namedS('X-1')) && onOrigin('feat/x-1'), true);
 
+// DS-1342 AC2: a finished ticket (a base-red repair, done with its PR merged) blocks no discard; one
+// still in progress (done, its PR open) refuses it, named.
+const repaired = { key: 'base-red-x', state: 'done', spawned_at: '2026-12-03T00:00:00Z', result: { pr: 7 }, merged_at: '2026-12-03T01:00:00Z' };
+writeQ('X-1', { epic: 'X-1', base: 'feat/x-1', tickets: { 'base-red-x': repaired, 'X-6': { key: 'X-6', state: 'done', spawned_at: '2026-12-03T00:00:00Z', result: { pr: 8 } } } });
+r = batch(['discard', 'X-1']);
+t('DS-1342 AC2 a ticket still in progress refuses the discard, named alone', r.code === 11 && r.out.includes('has started tickets (X-6)'), true);
+// Merged once, then reworked: merged_at keeps the first merge, but its new PR is still open.
+const reworkedRow = { key: 'X-7', state: 'done', spawned_at: '2026-12-03T00:00:00Z', merged_at: '2026-12-02T00:00:00Z', result: { pr: 9 }, pr_status: { pr: 9, state: 'OPEN', at: '2026-12-03T02:00:00Z' } };
+writeQ('X-1', { epic: 'X-1', base: 'feat/x-1', tickets: { 'base-red-x': repaired, 'X-7': reworkedRow } });
+r = batch(['discard', 'X-1']);
+t('DS-1342 AC2 a reworked ticket whose new PR is open refuses the discard, named', r.code === 11 && r.out.includes('has started tickets (X-7)'), true);
+writeQ('X-1', { epic: 'X-1', base: 'feat/x-1', tickets: { 'X-7': { ...reworkedRow, pr_status: { pr: 8, state: 'MERGED' } } } });
+r = batch(['discard', 'X-1']);
+t('DS-1342 AC2 so does one whose status is still the earlier PR\'s', r.code === 11 && r.out.includes('has started tickets (X-7)'), true);
+writeQ('X-1', { epic: 'X-1', base: 'feat/x-1', tickets: { 'base-red-x': repaired } });
+r = batch(['discard', 'X-1'], { DESK_CONFIG: config('ask') });
+t('DS-1342 AC2 a batch holding only a finished base-red ticket is discarded', r.code === 0 && !existsSync(namedQ('X-1')), true);
+
 // The branch is kept where config §3 git-push is not yes.
 writeQ('X-1', { epic: 'X-1', base: 'feat/x-1', tickets: { 'X-5': { key: 'X-5', state: 'triaged' } } });
 r = batch(['discard', 'X-1'], { DESK_CONFIG: config('ask') });
@@ -231,6 +249,17 @@ writeFileSync(standingQ, standingBefore);
 r = cli('queue.mjs', ['--batch', 'X-5', 'set-batch', 'promotion.pr=42']);
 t('DS-312 AC5 the promotion PR is recorded on X-5', r.code === 0 && readQ('X-5').promotion?.pr === 42, true);
 t('DS-312 AC5 and not on the standing batch', readFileSync(standingQ, 'utf8'), standingBefore);
+
+// DS-1151: the merge driver's owner write names the promotion PR it read, and is refused once the
+// record is reset or replaced, so a late clear never recreates a promotion the pass would not reopen.
+r = cli('queue.mjs', ['--batch', 'X-5', 'set-batch', '--if-promotion-pr', '42', 'promotion.owner={"pr":42,"owner":"driver"}']);
+t('DS-1151 an owner write for the PR the batch holds is written', r.code === 0 && readQ('X-5').promotion?.owner?.owner === 'driver', true);
+r = cli('queue.mjs', ['--batch', 'X-5', 'set-batch', '--if-promotion-pr', '41', 'promotion.owner=null']);
+t('DS-1151 one for another PR is refused, naming both', r.code !== 0 && r.out.includes('PR 42 now, not 41') && readQ('X-5').promotion?.owner?.owner === 'driver', true);
+cli('queue.mjs', ['--batch', 'X-5', 'set-batch', 'promotion=null']);
+r = cli('queue.mjs', ['--batch', 'X-5', 'set-batch', '--if-promotion-pr', '42', 'promotion.owner=null']);
+t('DS-1151 one landing after the promotion was reset is refused, and no record is recreated', r.code !== 0 && readQ('X-5').promotion === null, true);
+cli('queue.mjs', ['--batch', 'X-5', 'set-batch', 'promotion.pr=42']);
 
 // AC7: plain tickets with no epic: Stage 0's init takes the standing slot as before, and X-5 is left alone.
 const x5Before = readFileSync(namedQ('X-5'), 'utf8');
@@ -421,6 +450,95 @@ t('DS-785 a child still owed its post-merge steps keeps the batch', res(archive(
 writeQ('X-12', { epic: 'X-12', base: 'feat/x-12', promotion: { pr: 9 }, tickets: { 'X-13': { ...owedSteps, post_merge_read: 13 } } });
 t('DS-785 once a pass has read them, it archives', res(archive('X-12', { 9: 'MERGED', 13: 'MERGED' })).archived, true);
 rmSync(dirname(namedQ('X-12')), { recursive: true, force: true });
+
+// DS-1395: a PR the queue records as merged or closed is never read again, and a batch whose promotion
+// is recorded merged archives on the tick. `counted` injects GitHub reads that count each PR asked.
+{
+  const counted = (name, states) => res(run(`const s = ${JSON.stringify(states)}; const asked = [];
+    const b = B.listBatches().find((x) => x.name === '${name}');
+    const a = A.archiveCheck(b, { state: (n) => { asked.push(String(n)); return s[n] ?? 'OPEN'; }, mergedAt: (n) => { asked.push(\`at \${n}\`); return s[n] === 'MERGED' ? '${MERGED_AT}' : null; } });
+    console.log(JSON.stringify({ ...a, asked }))`));
+  const before = '2026-10-30T11:00:00Z';
+  mkdirSync(namedS('R-1'), { recursive: true });
+  // AC1 + AC2: the last promotion and every ticket PR recorded merged or closed: no read, archived.
+  writeQ('R-1', { epic: 'R-1', base: 'feat/r-1', promotion: { pr: 9, merged: [{ pr: 9, slice: 1, merged_at: MERGED_AT }] }, tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, merged_at: before },
+    'R-3': { key: 'R-3', state: 'done', result: { pr: 21 }, merged_at: before, pr_status: { pr: 21, state: 'MERGED', merged_at: before } },
+    'R-4': { key: 'R-4', state: 'done', result: { pr: 22 }, pr_status: { pr: 22, state: 'CLOSED' } },
+    'R-5': { key: 'R-5', state: 'done', result: { summary: 'nothing to change' } },
+  } });
+  a = counted('R-1', {});
+  t('DS-1395 AC1 PRs the queue records merged or closed are not read', (a.asked ?? ['unread']).join(' '), '');
+  t('DS-1395 AC2 a last promotion recorded merged, every ticket finished: archived on the tick', a.archived === true && existsSync(doneQ('R-1')), true);
+  rmSync(dirname(doneQ('R-1')), { recursive: true, force: true });
+  rmSync(doneS('R-1'), { recursive: true, force: true });
+  // AC2: an epic batch's epic PR recorded merged (promotion.merged_at), with a ticket closed unmerged.
+  mkdirSync(namedS('R-1'), { recursive: true });
+  writeQ('R-1', { epic: 'R-1', base: 'feat/r-1', promotion: { pr: 9, merged_at: MERGED_AT }, tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, merged_at: before },
+    'R-4': { key: 'R-4', state: 'done', result: { pr: 22 }, pr_status: { pr: 22, state: 'CLOSED' } },
+  } });
+  a = counted('R-1', {});
+  t('DS-1395 AC2 an epic PR recorded merged, a ticket closed unmerged: archived with no read', `${a.archived} ${(a.asked ?? ['unread']).join(' ')}`, 'true ');
+  rmSync(dirname(doneQ('R-1')), { recursive: true, force: true });
+  rmSync(doneS('R-1'), { recursive: true, force: true });
+  // A ticket recorded merged after the promotion still has to be promoted: kept, still with no read.
+  mkdirSync(namedS('R-1'), { recursive: true });
+  writeQ('R-1', { epic: 'R-1', base: 'feat/r-1', promotion: { pr: 9, merged: [{ pr: 9, slice: 1, merged_at: MERGED_AT }] }, tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, merged_at: '2026-10-30T13:00:00Z' },
+  } });
+  a = counted('R-1', {});
+  t('DS-1395 a ticket merged after the recorded promotion: kept, with no read', `${a.archived} ${(a.asked ?? ['unread']).join(' ')}`, 'false ');
+  // An epic PR recorded merged with a child still queued: the child opens the next epic PR, so the batch
+  // is kept and the child is neither moved nor parked.
+  writeQ('R-1', { epic: 'R-1', base: 'feat/r-1', promotion: { pr: 9, merged_at: MERGED_AT }, tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, merged_at: before },
+    'R-6': { key: 'R-6', state: 'queued' },
+  } });
+  a = counted('R-1', {});
+  t('DS-1395 an epic PR recorded merged, a child still queued: kept, the child left queued', `${a.archived} ${readQ('R-1').tickets['R-6'].state}`, 'false queued');
+  // A reworked ticket whose later PR merged after the epic PR (merge.at) still has to be promoted, even
+  // with a no-PR ticket beside it.
+  writeQ('R-1', { epic: 'R-1', base: 'feat/r-1', promotion: { pr: 9, merged_at: MERGED_AT }, tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 23 }, merged_at: before, merged_pr: [20], merge: { pr: 23, at: '2026-10-30T13:00:00Z' },
+      pr_status: { pr: 23, state: 'MERGED', merged_at: '2026-10-30T13:00:00Z' } },
+    'R-5': { key: 'R-5', state: 'done', result: { summary: 'nothing to change' } },
+  } });
+  a = counted('R-1', {});
+  t('DS-1395 a rework merged after the recorded epic PR: kept, with no read', `${a.archived} ${(a.asked ?? ['unread']).join(' ')}`, 'false ');
+  // AC4: a PR the queue records as open is still read.
+  writeQ('R-1', { epic: 'R-1', base: 'feat/r-1', promotion: { pr: 9 }, tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, pr_status: { pr: 20, state: 'OPEN' } },
+  } });
+  a = counted('R-1', { 9: 'CLOSED', 20: 'OPEN' });
+  t('DS-1395 AC4 a promotion and a ticket PR recorded open are read', [...new Set(a.asked ?? [])].sort().join(' '), '20 9');
+  rmSync(dirname(namedQ('R-1')), { recursive: true, force: true });
+  rmSync(namedS('R-1'), { recursive: true, force: true });
+
+  // AC3: batches.mjs finished, as the supervisor and intake call it, asks gh nothing for a batch whose
+  // PRs are recorded merged or closed, and still asks for one recorded open. gh is a fake logging each call.
+  const GHLOG = join(T, 'gh-1395.log'), GHBIN = join(T, 'gh-1395');
+  mkdirSync(GHBIN, { recursive: true });
+  writeFileSync(join(GHBIN, 'gh'), `#!/bin/sh\necho "$*" >> "${GHLOG}"\necho OPEN\n`, { mode: 0o755 });
+  const fin = (q) => {
+    rmSync(GHLOG, { force: true });
+    const src = `import * as B from '${join(BIN, 'batches.mjs')}'; console.log(B.finished(${JSON.stringify(q)}));`;
+    const x = spawnSync('node', ['--input-type=module', '-e', src], { cwd: REPO, encoding: 'utf8', env: { ...base, PATH: `${GHBIN}:${process.env.PATH}` } });
+    return `${x.stdout.trim()} ${existsSync(GHLOG) ? readFileSync(GHLOG, 'utf8').trim().split('\n').length : 0}`;
+  };
+  t('DS-1395 AC3 a batch with every PR recorded merged or closed: finished, 0 gh calls', fin({ tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, merged_at: before },
+    'R-4': { key: 'R-4', state: 'done', result: { pr: 22 }, pr_status: { pr: 22, state: 'CLOSED' } } } }), 'true 0');
+  t('DS-1395 AC4 a ticket PR recorded open is still read', fin({ tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, pr_status: { pr: 20, state: 'OPEN' } } } }), 'false 1');
+  // A ticket done on another repo's PR #20 never speaks for this repo's open PR #20.
+  t('DS-1395 another repo\'s merged PR of the same number: this repo\'s is still read', fin({ tickets: {
+    'R-2': { key: 'R-2', state: 'done', result: { pr: 20 }, merged_at: before, pr_status: { pr: 20, state: 'MERGED', url: 'https://github.com/other/repo/pull/20' } },
+    'R-6': { key: 'R-6', state: 'done', result: { pr: 20 }, pr_status: { pr: 20, state: 'OPEN' } } } }), 'false 1');
+  // A PR the pass still owes a reopen may be open again, so it is read.
+  t('DS-1395 a PR recorded closed that owes a reopen is read', fin({ tickets: {
+    'R-4': { key: 'R-4', state: 'done', result: { pr: 22 }, reopening: 22, pr_status: { pr: 22, state: 'CLOSED' } } } }), 'false 1');
+}
 
 // DS-523 AC3: a ticket left in a batch ready to archive is never archived with it. After a last
 // promotion a pass recorded, one admitted since moves to the standing batch, and the archive line names it.
@@ -1066,6 +1184,143 @@ t('DS-525 AC1 the archive line says the driver was stopped', (a.log ?? []).join(
   for (const n of ['SE-1', 'SE-2']) { rmSync(dirname(namedQ(n)), { recursive: true, force: true }); rmSync(namedS(n), { recursive: true, force: true }); }
 }
 
+// DS-1194: at §3b "Feature main first" on, a ticket planned into a batch on a base that is a sweep, carries
+// a §4 Refactor label, or moves code out of a file an open standing-batch ticket lists joins the standing
+// batch, and what it blocks in the plan stays, held until it is Done and on the base.
+{
+  const mfCfg = (row, specs = false, sib = false) => {
+    const f = join(T, `mf-config-${row}${specs ? '-specs' : ''}${sib ? '-sib' : ''}.md`);
+    writeFileSync(f, `${readFileSync(base.DESK_CONFIG, 'utf8')}\n## 3b. Cost and autonomy\n\n| Field | Recommended | Your setting |\n|---|---|---|\n| Feature main first | \`shadow\` | \`${row}\` |\n${sib ? '| Epic sibling sync | `no` | `yes` |\n' : ''}\n## 4. Tracker\n\n| Field | Value |\n|---|---|\n| Tracker | \`jira\` |\n| Ticket key pattern | \`MF-[0-9]+\` |\n| Local database | \`none\` |\n${specs ? '| Acceptance specs | `node spec.mjs {ids}` |\n' : ''}`);
+    return f;
+  };
+  // On the default branch: src/mf-shared.ts, which standing-batch ticket S-77 also lists, and src/mf-only.ts.
+  for (const f of ['src/mf-shared.ts', 'src/mf-only.ts']) { mkdirSync(join(REPO, 'src'), { recursive: true }); writeFileSync(join(REPO, f), 'export {};\n'); }
+  g(REPO, 'add', 'src');
+  g(REPO, 'commit', '-q', '-m', 'files main has');
+  g(REPO, 'push', '-q', 'origin', 'main');
+  const standingState = join(HOME, '.desk-autopilot', SLUG);
+  const recs = {
+    'MF-11': { labels: ['refactor'] },
+    'MF-12': { blockers: [{ key: 'MF-11', category: 'new' }], blocker_needs: { 'MF-11': { needs: 'build', why: 'it calls what that moves' } } },
+    'MF-13': { labels: ['sweep'] },
+    'MF-14': { files_in_scope: ['src/mf-shared.ts', 'src/mf-new.ts'] },
+    'MF-15': { files_in_scope: ['src/mf-shared.ts'] },
+    'MF-16': { files_in_scope: ['src/mf-only.ts', 'src/mf-new2.ts'] },
+    // Every path is on the default branch, spelled `./` or as a directory: it moves nothing out.
+    'MF-17': { files_in_scope: ['src/mf-shared.ts', './src/mf-only.ts', 'src/'] },
+  };
+  const standingRunning = { 'S-1': { key: 'S-1', state: 'running' }, 'S-77': { key: 'S-77', state: 'triaged', lane: 'A' } };
+  const setUp = (standing = {}) => {
+    rmSync(dirname(namedQ('MF-1')), { recursive: true, force: true }); rmSync(namedS('MF-1'), { recursive: true, force: true });
+    writeQ('MF-1', { epic: 'MF-1', base: 'feat/mf-1', tickets: {} });
+    writeFileSync(standingQ, JSON.stringify({ version: 1, batch: 'standing-mf', supervised: true, tickets: standingRunning, ...standing }));
+    const archive = standingQ.replace(/\.json$/, '.archive.json');
+    if (standing.archived) writeFileSync(archive, JSON.stringify({ version: 1, tickets: standing.archived })); else rmSync(archive, { force: true });
+    mkdirSync(join(standingState, 'triage'), { recursive: true });
+    writeFileSync(join(standingState, 'triage', 'S-77.json'), JSON.stringify({ ticket: 'S-77', lane: 'A', files_in_scope: ['src/mf-shared.ts'] }));
+    mkdirSync(join(namedS('MF-1'), 'triage'), { recursive: true });
+    for (const [k, rec] of Object.entries(recs)) {
+      writeFileSync(join(namedS('MF-1'), 'triage', `${k}.json`), JSON.stringify({ ticket: k, type: 'Task', lane: 'A', lane_reason: 'r', summary: 's', size: 'S', change_kind: 'surface',
+        branch: `feat/${k}`, files_in_scope: [`src/${k}.ts`], unknowns: [], blockers: [], epic: { key: 'MF-1' }, ...rec }));
+    }
+  };
+  // `feature`: the batch runs in feature mode, spine MF-10, with AC1 owned by MF-15 and AC2 by MF-11.
+  const mfPlan = (row, { standing, feature = false, spine = {} } = {}) => {
+    setUp(standing);
+    if (feature) {
+      writeFileSync(join(namedS('MF-1'), 'triage', 'MF-10.json'), JSON.stringify({ ticket: 'MF-10', type: 'Story', lane: 'A', lane_reason: 'r', summary: 'the spine', size: 'S', change_kind: 'surface',
+        branch: 'feat/MF-10', files_in_scope: ['src/MF-10.spec.ts'], unknowns: [], blockers: [], epic: { key: 'MF-1' }, ...spine }));
+      writeFileSync(join(namedS('MF-1'), 'expansion.json'), JSON.stringify({ parent: 'MF-1', containers: {}, criteria: [{ id: 'AC1', text: 'one' }, { id: 'AC2', text: 'two' }] }));
+      writeFileSync(join(namedS('MF-1'), 'feature.json'), JSON.stringify({ epic: 'MF-1', spine: 'MF-10', owners: { AC1: 'MF-15', AC2: 'MF-11' } }));
+    }
+    const x = cli('plan-batch.mjs', ['--json', '--batch', 'MF-1', ...(feature ? ['MF-10'] : []), ...Object.keys(recs)], { DESK_CONFIG: mfCfg(row, feature), AUTOPILOT_WRITE_QUEUE: '1' });
+    let msg = x.out;
+    try { msg = String(JSON.parse(x.out).message); } catch { /* the raw output, to show what failed */ }
+    return { code: x.code, msg, here: readQ('MF-1').tickets ?? {}, standing: JSON.parse(readFileSync(standingQ, 'utf8')).tickets ?? {} };
+  };
+  const placed = (p) => Object.keys(recs).map((k) => `${k}:${k in p.standing ? 'standing' : k in p.here ? 'here' : '-'}`).join(' ');
+
+  let p = mfPlan('on');
+  t('DS-1194 AC1 AC2 at on, the refactor, the sweep and the move out of a standing-batch file join the standing batch; the rest stay',
+    `${p.code} ${placed(p)}`, '0 MF-11:standing MF-12:here MF-13:standing MF-14:standing MF-15:here MF-16:here MF-17:here');
+  t('DS-1194 AC2 a scope naming files the default branch has as ./ or a directory moves nothing out, so it stays', `${p.here['MF-17']?.state} ${p.msg.includes('mf-only.ts), which standing')}`, 'triaged false');
+  t('DS-1194 AC1 the ticket that needs the refactor is listed as blocked by it, held until it is Done and on the base',
+    `${p.here['MF-12']?.state} ${p.here['MF-12']?.held_by} ${p.here['MF-12']?.held_outside} ${String(p.here['MF-12']?.park?.question).includes('MF-11 joins the standing batch with this plan (config §3b "Feature main first" on), which reaches this base only through the default branch')}`,
+    'parked MF-11 MF-11 true');
+  t('DS-1194 AC1 the moved ticket is marked as sent to land on main first', `${p.standing['MF-11']?.moved_from?.main_first} ${p.standing['MF-11']?.moved_from?.batch}`, 'true MF-1');
+  t('DS-1194 AC1 the plan names each move and why',
+    `${p.msg.includes('MOVES (into the standing batch, to land on main first: it is labelled refactor (config §4 Refactor labels))')} ${p.msg.includes('MOVES (into the standing batch, to land on main first: it is a sweep')} ${p.msg.includes('MAIN FIRST — joining the standing batch')}`,
+    'true true true');
+  t('DS-1194 AC2 the move out of a file names the file, the new file and the standing-batch ticket',
+    p.msg.includes('it moves code out of src/mf-shared.ts (its scope adds src/mf-new.ts), which standing-batch ticket S-77 also lists'), true);
+  t('DS-1194 AC2 a moved ticket is planned in the standing batch, not refused as its epic\'s child',
+    cli('plan-batch.mjs', ['--json', 'MF-14'], { DESK_CONFIG: mfCfg('on') }).out.includes('whose feature batch MF-1 is running'), false);
+
+  p = mfPlan('shadow');
+  t('DS-1194 at shadow nothing moves, and the plan says what would', `${p.code} ${placed(p)} ${p.msg.includes('would join the standing batch to land on main first: it is labelled refactor')}`,
+    '0 MF-11:here MF-12:here MF-13:here MF-14:here MF-15:here MF-16:here MF-17:here true');
+  t('DS-1194 at shadow the dependant is held behind it here as before', p.here['MF-12']?.held_by, 'MF-11');
+  p = mfPlan('off');
+  t('DS-1194 at off nothing moves and nothing is said', `${placed(p)} ${p.msg.includes('standing batch')}`, 'MF-11:here MF-12:here MF-13:here MF-14:here MF-15:here MF-16:here MF-17:here false');
+
+  // A standing batch that has finished, or runs on a base of its own, takes no ticket: each stays, unparked.
+  for (const [name, standing, why] of [
+    ['has finished', { tickets: { 'S-1': { key: 'S-1', state: 'done' } } }, 'the standing batch has finished'],
+    ['has finished and archived every row', { tickets: {}, archived: { 'S-1': { key: 'S-1', state: 'done', result: { pr: 5 }, pr_status: { state: 'MERGED' } } } }, 'the standing batch has finished'],
+    ['runs on a base', { base: 'feat/other' }, 'the standing batch runs on feat/other, not main'],
+  ]) {
+    p = mfPlan('on', { standing });
+    t(`DS-1194 at on, a standing batch that ${name} takes nothing, and the plan says why`,
+      `${placed(p)} ${p.here['MF-11']?.state} ${p.msg.includes(`stays in this batch, though it is labelled refactor (config §4 Refactor labels) (config §3b "Feature main first" on): ${why}`)}`,
+      'MF-11:here MF-12:here MF-13:here MF-14:here MF-15:here MF-16:here MF-17:here triaged true');
+  }
+
+  // In feature mode: a refactor that owns a criterion's spec stays, held behind the spine; one that owns none
+  // joins the standing batch though it is the epic's child, and is not held behind the spine.
+  p = mfPlan('on', { feature: true });
+  t('DS-1194 AC1 in feature mode the sweep and the move out join the standing batch; the criterion owner stays',
+    `${p.code} ${placed(p)}`, '0 MF-11:here MF-12:here MF-13:standing MF-14:standing MF-15:here MF-16:here MF-17:here');
+  t('DS-1194 AC1 in feature mode the refactor owning AC2 stays, held behind the spine, and the plan says why',
+    `${p.here['MF-11']?.held_by} ${p.msg.includes('it owns the spec of AC2 in the feature plan')}`, 'MF-10 true');
+  t('DS-1194 AC1 in feature mode a moved ticket is not held behind the spine', `${p.standing['MF-13']?.held_by ?? null} ${p.standing['MF-14']?.held_by ?? null}`, 'null null');
+  r = cli('queue.mjs', ['--batch', 'MF-1', 'transfer', 'MF-15', 'standing', '--main-first']);
+  t('DS-1194 transfer --main-first refuses a criterion owner in the batch\'s feature plan', `${r.code !== 0} ${r.out.includes('MF-15 owns the spec of AC1 in this batch\'s feature plan')} ${'MF-15' in (JSON.parse(readFileSync(standingQ, 'utf8')).tickets ?? {})}`, 'true true false');
+  // Feature mode off in the queue (the spine parked at triage): the feature.json draft still names MF-15,
+  // but the queue's owner table is the plan in force, so the owner guard does not refuse the move.
+  writeQ('MF-1', { ...readQ('MF-1'), feature: false, owners: null });
+  r = cli('queue.mjs', ['--batch', 'MF-1', 'transfer', 'MF-15', 'standing', '--main-first']);
+  t('DS-1194 transfer --main-first reads criterion owners from the queue, not the feature.json draft', `${r.out.includes('owns the spec of')} ${existsSync(join(namedS('MF-1'), 'feature.json'))}`, 'false true');
+  // The spine linked as blocked by the owner it must also hold: asked as a cycle through the spine, never dropped.
+  p = mfPlan('on', { feature: true, spine: { blockers: [{ key: 'MF-11', category: 'new' }], blocker_needs: { 'MF-11': { needs: 'build', why: 'r' } } } });
+  t('DS-1194 in feature mode a kept owner the spine waits on is asked about as a cycle, not started before the spine',
+    `${p.code !== 0} ${p.msg.includes('so the queue is not seeded: 1 question(s) on the owner table')} ${'MF-11' in p.here}`, 'true true false');
+  // In feature mode at "Epic sibling sync" yes, a refactor that needs a ticket queued in a sibling epic's
+  // batch stays, held on it here: the standing batch would not hold it behind that ticket.
+  setUp();
+  rmSync(dirname(namedQ('MF-2')), { recursive: true, force: true }); rmSync(namedS('MF-2'), { recursive: true, force: true });
+  writeQ('MF-2', { epic: 'MF-2', base: 'feat/mf-2', tickets: { 'MF-21': { key: 'MF-21', state: 'running', lane: 'A' } } });
+  writeFileSync(join(namedS('MF-1'), 'triage', 'MF-10.json'), JSON.stringify({ ticket: 'MF-10', type: 'Story', lane: 'A', lane_reason: 'r', summary: 'the spine', size: 'S', change_kind: 'surface',
+    branch: 'feat/MF-10', files_in_scope: ['src/MF-10.spec.ts'], unknowns: [], blockers: [], epic: { key: 'MF-1' } }));
+  writeFileSync(join(namedS('MF-1'), 'triage', 'MF-18.json'), JSON.stringify({ ticket: 'MF-18', type: 'Task', lane: 'A', lane_reason: 'r', summary: 's', size: 'S', change_kind: 'surface',
+    branch: 'feat/MF-18', files_in_scope: ['src/MF-18.ts'], unknowns: [], labels: ['refactor'], epic: { key: 'MF-1' },
+    blockers: [{ key: 'MF-21', category: 'new' }], blocker_needs: { 'MF-21': { needs: 'build', why: 'it moves what that adds' } } }));
+  writeFileSync(join(namedS('MF-1'), 'expansion.json'), JSON.stringify({ parent: 'MF-1', containers: {}, criteria: [{ id: 'AC1', text: 'one' }] }));
+  writeFileSync(join(namedS('MF-1'), 'feature.json'), JSON.stringify({ epic: 'MF-1', spine: 'MF-10', owners: { AC1: 'MF-15' } }));
+  r = cli('plan-batch.mjs', ['--json', '--batch', 'MF-1', 'MF-10', 'MF-15', 'MF-18'], { DESK_CONFIG: mfCfg('on', true, true), AUTOPILOT_WRITE_QUEUE: '1' });
+  t('DS-1194 in feature mode a refactor waiting on a ticket in a sibling epic\'s batch stays, held on it, and the plan says why',
+    `${'MF-18' in readQ('MF-1').tickets} ${'MF-18' in (JSON.parse(readFileSync(standingQ, 'utf8')).tickets ?? {})} ${readQ('MF-1').tickets['MF-18']?.held_outside} ${r.out.includes('it waits on MF-21 in a sibling epic\'s batch, which the standing batch would not hold it behind')}`,
+    'true false MF-21 true');
+  rmSync(dirname(namedQ('MF-2')), { recursive: true, force: true }); rmSync(namedS('MF-2'), { recursive: true, force: true });
+
+  r = cli('queue.mjs', ['--batch', 'MF-1', 'transfer', 'MF-11', 'X-9', '--main-first']);
+  t('DS-1194 transfer --main-first refuses any batch but the standing one', r.code !== 0 && r.out.includes('--main-first moves a ticket into the standing batch only'), true);
+  setUp({ base: 'feat/other' });
+  r = cli('queue.mjs', ['--batch', 'MF-1', 'add', 'MF-11']);
+  r = cli('queue.mjs', ['--batch', 'MF-1', 'transfer', 'MF-11', 'standing', '--main-first']);
+  t('DS-1194 transfer --main-first refuses a standing batch on a base of its own', `${r.code !== 0} ${r.out.includes('runs on feat/other, not main, so MF-11 would not land on main first')} ${'MF-11' in (JSON.parse(readFileSync(standingQ, 'utf8')).tickets ?? {})}`, 'true true false');
+  rmSync(dirname(namedQ('MF-1')), { recursive: true, force: true }); rmSync(namedS('MF-1'), { recursive: true, force: true });
+}
+
 // The standing batch is never archived, even with a promotion that would archive a named one.
 writeFileSync(standingQ, JSON.stringify({ version: 1, batch: 's1', promotion: { pr: 9 }, tickets: {} }));
 t('the standing batch is never archived', res(run(`console.log(JSON.stringify(A.archiveCheck(B.listBatches()[0], { state: () => 'MERGED', mergedAt: () => '${MERGED_AT}' })))`)).archived === false && existsSync(standingQ), true);
@@ -1077,6 +1332,31 @@ r = cli('queue.mjs', ['requeue', 'RQ-5']);
 t('a bare requeue finds the ticket in its named batch and refuses it', r.code !== 0 && r.out.includes('RQ-5 is done on PR #77, which is still open') && readQ('RQ-1').tickets['RQ-5'].state === 'done', true);
 r = cli('queue.mjs', ['requeue', '--fresh', 'RQ-5']);
 t('requeue --fresh <TICKET> finds the ticket in its named batch and restarts it', r.code === 0 && r.out.includes('from Stage 0') && readQ('RQ-1').tickets['RQ-5'].state === 'triaged' ? true : r.out, true);
+
+// DS-1168: a yes to a park the ask gate asked on a host action releases its gate, so the pass's loop
+// (waitingOnRead) runs the handler; a no records clears-when none, and the pass never runs it.
+{
+  const { saveAnswer } = await import('../desk/bin/briefing.mjs');
+  const { waitingOnRead } = await import('../desk/bin/batch-state.mjs');
+  const since = '2026-12-06T10:00:00.000Z';
+  const hostPark = () => ({ question: 'host action gateway-broker {"model": "m"}', since, clears_when: { kind: 'host-action', handler: 'gateway-broker', head: 'abc' }, gate: { mode: 'on', asked: true, why: 'w' } });
+  writeQ('GY-1', { epic: 'GY-1', base: 'feat/gy-1', tickets: {
+    'GY-2': { key: 'GY-2', state: 'parked', lane: 'A', park: hostPark() },
+    'GY-3': { key: 'GY-3', state: 'parked', lane: 'A', park: hostPark() },
+    'GY-4': { key: 'GY-4', state: 'parked', lane: 'A', park: { question: 'which copy?', since, clears_when: { kind: 'pr-merged', pr: 5 }, gate: { mode: 'on', asked: true, why: 'w' } } },
+  } });
+  mkdirSync(namedS('GY-1'), { recursive: true });
+  r = cli('queue.mjs', ['gate-yes', 'GY-2']);
+  t('DS-1168 gate-yes refuses a park with no answer since it parked, and the pass still runs nothing', r.code !== 0 && r.out.includes('no answer from the person') && !waitingOnRead(readQ('GY-1').tickets['GY-2']), true);
+  for (const k of ['GY-2', 'GY-3', 'GY-4']) saveAnswer(namedS('GY-1'), k, k === 'GY-3' ? 'no' : 'yes', '2026-12-06T11:00:00.000Z');
+  r = cli('queue.mjs', ['gate-yes', 'GY-2']);
+  const g2 = readQ('GY-1').tickets['GY-2'];
+  t('DS-1168 after a yes, gate-yes releases the gate and the pass runs the handler', r.code === 0 && g2.park.gate.asked === false && !!g2.park.gate.yes_at && waitingOnRead(g2) ? true : r.out, true);
+  r = cli('queue.mjs', ['clears-when', 'GY-3', 'none']);
+  t('DS-1168 after a no, clears-when none: the pass never runs the handler', r.code === 0 && !waitingOnRead(readQ('GY-1').tickets['GY-3']) ? true : r.out, true);
+  r = cli('queue.mjs', ['gate-yes', 'GY-4']);
+  t('DS-1168 gate-yes refuses a park that waits on nothing a pass runs', r.code !== 0 && r.out.includes('not a live read or host action') && readQ('GY-1').tickets['GY-4'].park.gate.asked === true, true);
+}
 
 if (fails) { console.log(`\n${fails} failure(s)`); process.exit(1); }
 console.log('\nall passed');

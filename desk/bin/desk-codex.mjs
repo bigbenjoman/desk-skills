@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The one way a review runs codex with the codex lever on (config §3b Phase 0 levers).
 //
-//   desk-codex probe                         CODEX_OK, from a passing probe under an hour old or a new one
+//   desk-codex probe   [--cd <dir>]          CODEX_OK, from a passing probe under an hour old or a new one
 //   desk-codex finder  [--cd <dir>] [--base <ref>] <prompt>  the cold finder's call
 //   desk-codex refuter [--cd <dir>] <prompt>                 one refutation
 //   desk-codex settings [--cd <dir>] [--base <ref>]          the model, effort and timeout each role runs at
@@ -17,24 +17,49 @@
 // `desk-codex: timed out after <n>s` on stderr, exit 124: the review records that seat as died.
 // A worker can pass no codex flag through this: only a role, --cd and the prompt.
 //
-// With a subscriptions file, each call and probe runs on this computer's Codex default
-// (codex-login.mjs), with CODEX_HOME set for it, and says `desk-codex: on Codex login <name>` on
-// stderr for the review record; a default of ~/.codex with no other Codex folder runs as it always has. A default at its limit is not swapped for another login: codex fails
-// there as a sole login's call does. With the default off or not signed in no call runs: it says why,
-// exit 75, and the review records the seat as died.
+// With a subscriptions file, each probe runs on the repo's reviews subscription: its reviewer pin in
+// the file's Repos table, else this computer's reviews default, the Codex default (codex-login.mjs),
+// with CODEX_HOME set for it. The probe records that subscription for the checkout it runs from, and
+// the review's finder and refuter calls keep it, so a review that started on #4 finishes on #4 when
+// the default changes; the next review's probe resolves it afresh. Each call says
+// `desk-codex: on Codex login <name>` and `desk-codex: on subscription #<n> Codex <plan>` on stderr for
+// the review record; a default of ~/.codex with no other Codex folder runs as it always has. A
+// subscription at its limit or signed out is never swapped for another: no call runs, it says why and,
+// at a limit, `waits until <ISO time>`, exit 76, and the review waits. Off, a pin naming no
+// subscription or a kind desk cannot review on: no call runs, it says why, exit 75, and the review
+// records the seat as died.
 //
-// Exit: 0 answered · codex's own non-zero exit · 124 timed out · 75 no Codex login can take it · 2 usage
-// · 3 lever off or §3 refuses.
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+// A Claude login or an OpenCode Go subscription reviews too: each call is then `claude -p` with the
+// read-only tools alone (codex-exec.mjs claudeArgs), on that login's folder at CLAUDE_REVIEW_MODEL and
+// the role's §3b effort, or on OpenCode's endpoint with that subscription's model and key
+// (worker-endpoint.mjs), its credential denied to those tools. Having no shell, a finder there is given
+// the diff from --base as a file to Read. Each call also says `desk-codex: vendor <claude|opencode-go>`, the vendor the
+// review records for its codex seat, and settings adds ` vendor=<that vendor>`. A call that cannot
+// start there (claude not found, the endpoint refusing the subscription, the account answering 429)
+// is a wait, exit 76, as a subscription at its limit is: the review never moves to Codex.
+//
+// Exit: 0 answered · codex's (or claude's) own non-zero exit · 124 timed out · 75 no login can take it ·
+// 76 the review waits for its subscription · 2 usage · 3 lever off or §3 refuses.
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as E from './desk-env.mjs';
 import { codexCallLogin } from './codex-login.mjs';
-import { cdAndPrompt, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
+import { GO } from './logins.mjs';
+import { secretDenies } from './bench.mjs';
+import { keyDenies } from './worker-endpoint.mjs';
+import { reviewWaitQuestion } from './review-wait.mjs';
+import { cdAndPrompt, claudeReviewCall, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
+
+// The model a Claude login reviews at; its effort is the role's from config §3b Codex review.
+const CLAUDE_REVIEW_MODEL = 'opus';
 
 const PROBE_PROMPT = 'Reply with exactly: CODEX_OK';
 const PROBE_FRESH_MS = 60 * 60 * 1000;
 const say = (m) => process.stderr.write(`desk-codex: ${m}\n`);
-const usage = () => { say('usage: desk-codex probe | finder [--cd <dir>] [--base <ref>] <prompt> | refuter [--cd <dir>] <prompt> | settings [--cd <dir>] [--base <ref>]'); process.exit(2); };
+const usage = () => { say('usage: desk-codex probe [--cd <dir>] | finder [--cd <dir>] [--base <ref>] <prompt> | refuter [--cd <dir>] <prompt> | settings [--cd <dir>] [--base <ref>]'); process.exit(2); };
 
 let cfg, riskyGlobs;
 try {
@@ -54,15 +79,85 @@ function finderFor(cd, base) {
   return finderRun(cfg, riskyGlobs, files);
 }
 
-const describe = () => `finder ${cfg.finder.model} at ${cfg.finder.effort} · refuter ${cfg.refuter.model} at ${cfg.refuter.effort} · timeout ${cfg.timeout}s`;
+const describe = () => { const f = runAt(cfg.finder), r = runAt(cfg.refuter); return `finder ${f.model} at ${f.effort} · refuter ${r.model} at ${r.effort} · timeout ${cfg.timeout}s`; };
 
-// The login this call runs on, picked once per call. Settings needs none.
-let pick = { login: null, env: process.env, dead: null };
-const choose = () => {
-  try { pick = codexCallLogin(); } catch (e) { pick = { dead: `the Codex logins could not be read (${e.message})` }; }
-  if (pick.dead) { say(`${pick.dead}, so no codex call ran`); process.exit(75); }
+// The subscription a review runs on, recorded at its probe for the checkout it runs from, so its finder
+// and refuters stay there when the reviews default changes mid-review; the next review's probe resolves
+// it afresh. Kept in the state directory beside the probe record, one file per reviewed checkout: the
+// --cd worktree a PR review passes, else the one the call runs from, so two PR reviews started from one
+// checkout keep a subscription each.
+let cdDir = null;
+const checkout = () => {
+  const r = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd: cdDir ?? undefined, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  return r.status === 0 && r.stdout.trim() ? r.stdout.trim() : (cdDir ?? process.cwd());
 };
-const onLogin = () => pick.login?.name ?? null;
+const heldPath = () => { try { return join(E.stateDir(), 'codex-review', `${createHash('sha1').update(checkout()).digest('hex').slice(0, 16)}.json`); } catch { return null; } };
+const repo = () => { try { return E.repoSlug(); } catch { return null; } };
+const readHeld = (slug) => { try { const h = JSON.parse(readFileSync(heldPath(), 'utf8')); return h.slug === slug ? h : null; } catch { return null; } };
+const writeHeld = (slug, sub) => {
+  const p = heldPath();
+  if (!p || !sub) return;
+  try { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, `${JSON.stringify({ slug, kind: sub.tool, name: sub.name, n: sub.n, at: new Date().toISOString() })}\n`); } catch { /* unrecorded: each call resolves it */ }
+};
+
+// The login this call runs on, picked once per call: a probe resolves the repo's reviews subscription
+// and records it, a finder or refuter keeps the one its review's probe recorded. Settings needs none.
+let pick = { login: null, env: process.env, runner: 'codex', dead: null };
+const tool = () => pick.runner ?? 'codex';
+// The review waits: why, when it lifts (epoch seconds) where known, and the question a worker parks
+// with, word for word, so the pass report and desk-q read it as a review waiting on its subscription
+// (review-wait.mjs reviewWaitOf) and name the subscription and its reset.
+const waitExit = (why, until = null) => {
+  say(`the review waits: ${why}, and desk reviews it on no other subscription, so no ${tool()} call ran`);
+  if (until) say(`waits until ${new Date(until * 1000).toISOString()}`);
+  if (pick.label) say(`park question: ${reviewWaitQuestion(pick.label, why)}`);
+  process.exit(76);
+};
+const choose = (role) => {
+  const slug = repo();
+  try { pick = codexCallLogin({ slug, held: role === 'probe' ? null : readHeld(slug) }); } catch (e) { pick = { dead: `the review logins could not be read (${e.message})` }; }
+  if (pick.dead) { say(`${pick.dead}, so no ${tool()} call ran`); process.exit(75); }
+  if (role === 'probe') writeHeld(slug, pick.sub);
+  if (pick.wait) waitExit(pick.wait.why, pick.wait.until);
+};
+// A Claude or Go reviewer's login is named with its kind, so a probe passed on one never stands for a
+// Codex login of the same name.
+const onLogin = () => (!pick.login ? null : pick.runner === 'claude' ? `${pick.sub.tool} ${pick.login.name}` : pick.login.name);
+// The vendor a review records for its codex seat: the reviewing subscription's kind.
+const vendor = () => (pick.runner === 'claude' ? pick.sub.tool : 'codex');
+// What a role runs at on a Claude or Go reviewer: Claude at CLAUDE_REVIEW_MODEL and the role's effort;
+// Go at its subscription's model, named without its `opencode-go/`, with no effort of its own.
+const goModel = (s) => s.model.slice(s.model.indexOf('/') + 1);
+// Codex's `minimal` effort is not one of Claude's, whose lowest is `low`.
+const runAt = (at) => (pick.runner !== 'claude' ? at
+  : pick.sub.tool === GO ? { ...at, model: goModel(pick.sub), effort: 'default' }
+    : { ...at, model: CLAUDE_REVIEW_MODEL, effort: at.effort === 'minimal' ? 'low' : at.effort });
+// The credential a Claude or Go reviewer's tools may not read: the Go subscription's key file and its
+// folder, or the Claude login's own .credentials.json, so no prompt in a reviewed diff can have it
+// quoted into a finding.
+const credentialDenies = () => (pick.sub.tool === GO ? keyDenies(pick.sub.dir) : secretDenies([join(pick.login.dir, '.credentials.json')]));
+// A finder on claude has no shell, so it cannot run the git diff its brief names: the branch's diff
+// from `base`, and each of its commits with its patch, are saved for it to Read, so a round from 2 on
+// still reads only its brief's fix range, and the prompt says where.   -> { prompt, dir }
+function withDiff(prompt, cd, base) {
+  const noGit = 'You have no shell here, so you cannot run git';
+  const bare = { prompt: `${prompt}\n\n${noGit}: read the changed files themselves.`, dir: null };
+  if (!base) return bare;
+  const dir = mkdtempSync(join(tmpdir(), 'review-diff-'));
+  const branch = join(dir, 'branch.diff');
+  const commits = join(dir, 'commits.patch');
+  const git = (...a) => execFileSync('git', a, { cwd: cd ?? undefined, maxBuffer: 512 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    writeFileSync(branch, git('diff', `${base}...HEAD`));
+    // --cc: a merge commit's patch is its combined diff, the hunks its conflict resolution wrote, which
+    // a plain -p leaves out.
+    writeFileSync(commits, git('log', '-p', '--cc', '--reverse', '--format=commit %H%n%n    %s%n', `${base}..HEAD`));
+  } catch (e) { rmSync(dir, { recursive: true, force: true }); say(`the diff from ${base} could not be saved for the finder: ${e.message.split('\n')[0]}`); return bare; }
+  return { prompt: `${prompt}\n\n${noGit}. Saved for you in place of the git commands the brief names:\n`
+    + `- ${branch}: the output of \`git diff ${base}...HEAD\`, the whole branch.\n`
+    + `- ${commits}: each commit of \`${base}..HEAD\`, oldest first, as \`commit <full SHA>\` and its patch (a merge commit's as the hunks its conflict resolution wrote).\n`
+    + 'Where the brief names a range `<sha>..HEAD`, read only the commits after <sha> in the second file; where <sha> is not a commit in it (a base-branch commit, such as a merge base), or the brief names no such range, read the first. Then Read or Grep the files themselves.', dir };
+}
 
 // The last probe result, per repo, in the state directory a worker is granted, and the Codex login it
 // ran on when there is a choice. Any answered call counts as a pass and any failed one as a failure, so
@@ -76,12 +171,22 @@ const writeRecord = (ok) => {
   try { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, `${JSON.stringify({ ok, at: new Date().toISOString(), ...(login ? { login } : {}) })}\n`); } catch { /* unrecorded: the next probe runs */ }
 };
 
-function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role]) {
-  const { model, effort } = at;
-  if (onLogin()) say(`on Codex login ${onLogin()}`);
+function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], base = null) {
+  const { model, effort } = runAt(at);
+  if (onLogin() && pick.runner === 'codex') say(`on Codex login ${onLogin()}`);
+  if (pick.label) say(`on subscription ${pick.label}`);
+  if (pick.runner === 'claude') say(`vendor ${vendor()}`);
   const refuse = (m) => (!m.trim() ? 'with no final message' : role === 'probe' && !m.includes('CODEX_OK') ? 'without CODEX_OK' : null);
-  readOnlyCall({ prompt, cd, model, effort, env: pick.env, timeout: cfg.timeout }).then((r) => {
-    const answered = reportCall(r, { say, timeout: cfg.timeout, label: `${role}, ${model} at ${effort}`, refuse });
+  const given = pick.runner === 'claude' && role === 'finder' ? withDiff(prompt, cd, base) : { prompt, dir: null };
+  const call = pick.runner !== 'claude' ? readOnlyCall({ prompt, cd, model, effort, env: pick.env, timeout: cfg.timeout })
+    : claudeReviewCall({ prompt: given.prompt, cd, model, effort, deny: credentialDenies(), env: pick.env, timeout: cfg.timeout, go: pick.sub.tool === GO ? { keyFile: pick.sub.dir, model: pick.sub.model } : null });
+  call.finally(() => { if (given.dir) rmSync(given.dir, { recursive: true, force: true }); }).then((r) => {
+    // A call on a Claude or Go reviewer that could not start there waits for it, as one at its limit does.
+    if (pick.runner === 'claude' && (r.error || r.refused || r.limit)) {
+      writeRecord(false);
+      waitExit(r.error ? `could not start claude (${r.error})` : r.refused ? `could not start: ${r.refused}` : 'answered that it is at its usage limit (HTTP 429)');
+    }
+    const answered = reportCall(r, { say, timeout: cfg.timeout, label: `${role}, ${model} at ${effort}`, refuse, tool: tool() });
     writeRecord(answered);
     if (answered && role === 'probe') say(describe());
   });
@@ -91,25 +196,35 @@ const [role, ...rest] = process.argv.slice(2);
 const riskyNote = (at) => (at.risky === undefined ? '' : ` risky=${at.risky ?? 'no'}`);
 if (role === 'settings') {
   const { cd, base } = cdAndPrompt(rest, say, usage, { base: true, prompt: false });
-  const at = finderFor(cd, base);
-  console.log(`finder=${at.model}:${at.effort} refuter=${cfg.refuter.model}:${cfg.refuter.effort} timeout=${cfg.timeout}${riskyNote(at)}`);
+  cdDir = cd;
+  // The subscription the review's calls run on, read without stopping: a dead or waiting one is said by
+  // the probe, and settings prints the models the roles run at there.
+  const slug = repo();
+  try { const p = codexCallLogin({ slug, held: readHeld(slug) }); if (p.runner === 'claude' && p.sub) pick = p; } catch { /* Codex's settings */ }
+  const at = runAt(finderFor(cd, base));
+  const ref = runAt(cfg.refuter);
+  console.log(`finder=${at.model}:${at.effort} refuter=${ref.model}:${ref.effort} timeout=${cfg.timeout}${riskyNote(at)}${pick.runner === 'claude' ? ` vendor=${vendor()}` : ''}`);
 } else if (role === 'probe') {
-  if (rest.length) usage();
-  choose();
+  cdDir = cdAndPrompt(rest, say, usage, { prompt: false }).cd;
+  choose(role);
   const r = readRecord();
   const age = r?.ok === true && (r.login ?? null) === onLogin() ? Date.now() - Date.parse(r.at) : NaN;
   if (age >= 0 && age < PROBE_FRESH_MS) {
     console.log('CODEX_OK');
-    say(`a probe passed ${Math.round(age / 60000)} min ago${onLogin() ? ` on Codex login ${onLogin()}` : ''}, so none ran · ${describe()}`);
+    say(`a probe passed ${Math.round(age / 60000)} min ago${onLogin() && pick.runner === 'codex' ? ` on Codex login ${onLogin()}` : ''}, so none ran · ${describe()}`);
+    if (pick.label) say(`on subscription ${pick.label}`);
+    if (pick.runner === 'claude') say(`vendor ${vendor()}`);
   } else run('probe', PROBE_PROMPT);
 } else if (role === 'finder') {
   const { cd, base, prompt } = cdAndPrompt(rest, say, usage, { base: true });
+  cdDir = cd;
   const at = finderFor(cd, base);
   if (at.risky !== undefined) say(`finder at ${at.effort}: ${at.risky ? `risky path ${at.risky}` : base ? 'no risky path in the diff' : 'no --base, so no diff was read'}`);
-  choose();
-  run(role, prompt, cd, at);
+  choose(role);
+  run(role, prompt, cd, at, base);
 } else if (role === 'refuter') {
   const { cd, prompt } = cdAndPrompt(rest, say, usage);
-  choose();
+  cdDir = cd;
+  choose(role);
   run(role, prompt, cd);
 } else usage();

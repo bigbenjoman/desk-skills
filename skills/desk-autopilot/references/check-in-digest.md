@@ -148,6 +148,13 @@ moves; a cancelled one pushes nothing. Each move goes in `maintenance.log` as a 
   lost. A batch with no stop row in either week has none. Listed, never pushed.
   `stop-review.mjs [--since <n>d|<n>h]` prints the same for this repo at any time, archived batches
   listed apart.
+- **The weekly settle counts.** The same page carries, per repo on its standing batch, `Settles:
+  this week against the week before`, each a separate count over every batch of the repo the page
+  lists and the standing batch's archived ones: the code settles (the reconcile step's, from the
+  decision log), the decider settles with a state change, the decider sessions with no state change,
+  the repeat parks (a park asking what the park its last requeue cleared asked), and all decider
+  sessions. The decider's come from `<state>/decider.jsonl` (decider.mjs settleCounts). A repo with
+  none in either week has none. Listed, never pushed.
 - **Collision warnings.** Each pass appends one JSON line to `<state>/passes.jsonl` (running,
   eligible, held by reason, spawned, duration, queue-write failures). After 10 passes in a row each
   holding a ticket on a collision while fewer than 25% of the batch's concurrency run, that pass's
@@ -200,6 +207,25 @@ node ~/.claude/desk/bin/digest.mjs ask-again <slug> <TICKET>
   one, but never one this page listed first, and on neither between 22:00 and 08:00 (one handed on
   then is pushed once they end, unless this page lists it first). A production-broken park is pushed
   at any hour on every arm. Whichever way an ask is raised first, the ledger records its arm.
+  An expedited ticket (§3b Expedite label) is pushed the same way: its park at once, at any hour
+  and on every arm (`urgent:<slug>:<TICKET>`), once the park is the person's (a park a pass settles
+  on its own, waiting on CI or a blocker's PR, waits until a note or its age makes it theirs), and, where intake or a push hands it to the
+  digest because it cannot run unattended, one notification naming the ticket, its summary and why
+  (`expedited:<slug>:<TICKET>`, sent once per ticket and recorded for the repo in
+  `expedite-pushed.json`). The page still lists both.
+- **Remembered keys (Stage 6b).** A pass's `push` entry is sent only when its `key` is not among the
+  keys you remember, and you then remember every key of that pass's `push`, sent or not. A key that
+  stays listed, such as `release-failed-<sha>` on every pass while main sits at that commit, is not
+  sent again when a digest or health push goes out between passes. A key that drops out and comes
+  back is sent again. If the notification fails, keep the keys from before so the next pass retries.
+  A pass that refused or failed checked nothing, so it adds its own key to the remembered keys rather
+  than replacing them. The supervisor follows the same rule.
+- **A held PR green for you.** A PR a §4 Merge hold keeps for the person that goes green at the head
+  the merge driver recorded is in `push` as `hold:<slug>:<id>:<head>`, or `urgent-hold:…` for a
+  base-red repair. Red or rerunning at that head, its key is in `push_keep` instead: never send one,
+  and keep it among the remembered keys only if it is there already, adding none that is not. So a
+  held PR pushed as green is not pushed again when it turns green at that head once more, and one
+  never pushed is pushed once it is.
 - **Applied by default, on `batched`.** Where a ticket's pin sets `question-handling` to `batched`, a
   park recommending a call desk may not take for its worker (`AUTOPILOT_PARK_RECOMMENDS`, a design
   or wording call without §3 `autopilot-judgement` `yes`) takes its recommendation once this page has

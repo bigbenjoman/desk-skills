@@ -2,7 +2,7 @@
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { readFileSync } from 'node:fs';
-import { decideBaseGate, decideBaseRed, sliceLabel, baseGateRed, redChecks } from '../desk/bin/pass/base-gate.mjs';
+import { decideBaseGate, decideBaseRed, sliceLabel, baseGateRed, baseChecksHold, redChecks } from '../desk/bin/pass/base-gate.mjs';
 import { normaliseRollup, parseStateChecks } from '../desk/bin/gate.mjs';
 import { batchLine } from '../desk/bin/base-red.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
@@ -249,6 +249,36 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   t('a dry run says the notice and records nothing', j([notices(decide({ dry: true })).length, batchWrites(decide({ dry: true }))]), j([1, []]));
   const r = withNoIo(() => decide());
   t('the decision starts no process and writes no file', j([r.threw, r.calls]), '[null,[]]');
+
+  // DS-1126: a live repair gives the red base 3 hours before the person hears of it; with none, 60 minutes.
+  const live = (fields) => decide({ liveRepair: true, ...fields });
+  const recLive = recordOf(live());
+  t('DS-1126 a red base with a live repair records a 180-minute deadline', recLive?.deadline, minsOn(180));
+  const under = live({ recorded: recLive, at: minsOn(170) });
+  t('DS-1126 AC1 red for under 3 hours with a live repair raises no person item', j(lines(under, 'report')), '[]');
+  const over = live({ recorded: recLive, at: minsOn(185) });
+  t('DS-1126 AC2 red for over 3 hours raises one item, naming its 180-minute deadline',
+    j([lines(over, 'report').length, /red for 185 minutes, .* past its 180-minute deadline/.test(lines(over, 'report')[0] ?? ''), recordOf(over)?.escalated]), j([1, true, minsOn(185)]));
+  t('DS-1126 AC2 and only one: a later pass says the same item again, not a second',
+    j([lines(live({ recorded: recordOf(over), at: minsOn(190) }), 'report').length]), '[1]');
+  t('DS-1126 with no live repair the 60-minute deadline stays', j([recordOf(decide())?.deadline, lines(decide({ recorded: rec, at: minsOn(75) }), 'report').length]), j([minsOn(60), 1]));
+  const wentLive = live({ recorded: esc, at: minsOn(90) });
+  t('DS-1126 AC1 a repair that goes live after the 60-minute escalation takes the item back until its 3 hours are up',
+    j([lines(wentLive, 'report'), recordOf(wentLive)?.escalated ?? null, recordOf(wentLive)?.deadline]), j([[], null, minsOn(180)]));
+  const died = decide({ recorded: recLive, at: minsOn(70), repairWait });
+  t('DS-1126 a repair no longer live past 60 minutes is escalated at once, beside its RED BASE REPAIR line',
+    j([lines(died, 'report').length, recordOf(died)?.deadline, recordOf(died)?.escalated]), j([2, minsOn(60), minsOn(70)]));
+  // AC3: green drops the WAITING ON YOU lines (none is said) and the repair-cap ask a capped red put on needs-you.
+  const green = decide({ recorded: esc, red: null, line: null, capAsks: [{ key: 'main-red-2', id: 7 }] });
+  t('DS-1126 AC3 once main reads green the main item is dropped: no line, the record cleared, the cap ask taken off',
+    j([lines(green, 'report'), batchWrites(green), green.filter((a) => a.type === 'drop-cap-ask')]), j([[], ['base_red=null'], [{ type: 'drop-cap-ask', key: 'main-red-2', id: 7 }]]));
+  t('DS-1126 AC3 a cap ask is taken off even once the batch record has gone', j(decide({ red: null, line: null, capAsks: [{ key: 'k', id: 3 }] }).map((a) => a.type)), j(['drop-cap-ask']));
+  t('DS-1126 AC3 a cap ask no row of the batch is marked with goes only where the batch recorded the red',
+    j([decide({ recorded: esc, red: null, line: null, capAsks: [{ key: null, id: 4 }] }).filter((a) => a.type === 'drop-cap-ask'), decide({ red: null, line: null, capAsks: [{ key: null, id: 4 }] })]),
+    j([[{ type: 'drop-cap-ask', key: null, id: 4 }], []]));
+  t('DS-1126 AC3 the cap asks are taken off before the record is cleared, so a failed one can keep it',
+    j(decide({ recorded: esc, red: null, line: null, capAsks: [{ key: 'k', id: 3 }] }).map((a) => a.type)), j(['drop-cap-ask', 'set-batch']));
+  t('DS-1126 AC3 a stale driver record, or a dry run, takes nothing off', j([decide({ recorded: esc, red: null, known: false, line: null, capAsks: [{ key: 'k', id: 3 }] }), decide({ recorded: esc, red: null, line: null, dry: true, capAsks: [{ key: 'k', id: 3 }] })]), '[[],[]]');
 }
 
 // The promotion PR's own required checks, as base-gate.mjs finish() counts them before it marks the PR
@@ -272,6 +302,22 @@ t('sliceLabel says no slice as null', sliceLabel(undefined), null);
   const preview = [...lintRed, { name: 'preview', status: 'completed', conclusion: 'failure' }];
   t('redChecks without `only` counts a red check §4 Required checks does not name, less those set aside', j(redChecks(preview, { lists: { required }, aside: new Set(stateChecks.map((x) => x.name)) })), j(['Unit tests', 'preview']));
   t('redChecks with `only` keeps those names alone', j(redChecks(preview, { lists: { required }, only: ['preview'] })), j(['preview']));
+}
+
+// DS-1367 AC6: a draft promotion PR whose required `tests` CI skipped leaves draft on the gate's own run and
+// its base's push run, `base tests / tests`, passed on its head.
+{
+  const o = { required: ['tests'], baseChecks: ['base tests / tests'], draft: true };
+  const skipped = { name: 'tests', status: 'completed', conclusion: 'skipped' };
+  const base = (status, conclusion) => ({ name: 'base tests / tests', status, conclusion });
+  const hold = (cs, x = {}) => j(baseChecksHold(cs, { ...o, ...x }));
+  t('DS-1367 AC6 its base run passed: nothing holds it', hold([skipped, base('completed', 'success')]), j({ red: [], waiting: [] }));
+  t('DS-1367 AC6 its base run failed: red', hold([skipped, base('completed', 'failure')]), j({ red: ['base tests / tests'], waiting: [] }));
+  t('DS-1367 AC6 its base run still running: waited for', hold([skipped, base('in_progress', null)]), j({ red: [], waiting: ['base tests / tests'] }));
+  t('DS-1367 AC6 no base run on its head: waited for', hold([skipped]), j({ red: [], waiting: ['base tests / tests'] }));
+  t('DS-1367 AC6 a draft whose tests ran is held to them alone, as before', hold([{ ...skipped, conclusion: 'success' }]), j({ red: [], waiting: [] }));
+  t('DS-1367 AC6 out of draft, nothing is asked', hold([skipped], { draft: false }), j({ red: [], waiting: [] }));
+  t('DS-1367 AC6 §4 Base checks none asks nothing', hold([skipped], { baseChecks: [] }), j({ red: [], waiting: [] }));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

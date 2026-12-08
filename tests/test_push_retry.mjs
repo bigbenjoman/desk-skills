@@ -291,7 +291,7 @@ t('the CLI refuses any other push, running nothing', [c.status, pushes().length]
   writeFileSync(conf, '## 4. Tracker, tools and team\n| Field | Value |\n|---|---|\n| Vercel | `acme` |\n');
   writeFileSync(mach, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `preview-build=on` | test |\n');
   const envs = { DESK_CONFIG: conf, DESK_MACHINE: mach, DESK_LEASE_DIR: ld };
-  const deskEnv = (a) => spawnSync(process.execPath, [join(dirname(bin), 'desk-env.mjs'), ...a], { encoding: 'utf8', env: { ...process.env, ...envs } });
+  const deskEnv = (a) => spawnSync(process.execPath, [join(dirname(bin), 'desk-env-cli.mjs'), ...a], { encoding: 'utf8', env: { ...process.env, ...envs } });
   const held = () => deskEnv(['lease', 'list', '--json']).stdout.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l).label);
   deskEnv(['preview-slot', '--wait', '0', "another PR's build"]);
   writeFileSync(log, '');
@@ -320,7 +320,7 @@ t('the CLI refuses any other push, running nothing', [c.status, pushes().length]
   t('DS-912 a release whose unit was renewed since keeps it', held(), [own]);
   // Another team's lease, or another repo's, labelled for a branch of the same name, is not this push's.
   rmSync(ld, { recursive: true, force: true });
-  spawnSync(process.execPath, [join(dirname(bin), 'desk-env.mjs'), 'lease', 'acquire', 'preview-build', 'other-team', '--ttl', '600', '--no-owner', '--label', wait], { encoding: 'utf8', env: { ...process.env, ...envs } });
+  spawnSync(process.execPath, [join(dirname(bin), 'desk-env-cli.mjs'), 'lease', 'acquire', 'preview-build', 'other-team', '--ttl', '600', '--no-owner', '--label', wait], { encoding: 'utf8', env: { ...process.env, ...envs } });
   deskEnv(['preview-slot', '--wait', '0', 'someone/else@fix/A-1']);
   writeFileSync(log, '');
   c = cli(['origin', 'fix/A-1'], { ...envs, STUB_OUT: 'pushed', STUB_RC: '0' });

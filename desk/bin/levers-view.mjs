@@ -36,7 +36,7 @@ import { changesSlices } from './changes-slices.mjs';
 import { DAY_MS, addDays, addMonths, keyMs, monthOf, weekStart } from './day-keys.mjs';
 import { REGISTRY, DECISION_RULE, GUARDRAILS, KEPT_STATES as KEPT, OFF_STATES, PAIR_CHOICES, TESTING_STATES, decideChoices, fixTriesLimit, isValued, preconditions, reasonWording, repoValuesOf, unassignableText } from './lever-registry.mjs';
 import { parseBaseline, resultsPath } from './bench-report.mjs';
-import { benchStanding, endpointGate, isEndpointModel, readResults } from './bench-gate.mjs';
+import { benchStanding, endpointGate, isEndpointModel, lineBaseline, readResults } from './bench-gate.mjs';
 import { ageWords, dayLabel, isPageFile, renderPages } from './levers-page.mjs';
 import { reworkSummary } from './rework.mjs';
 import { withDirLock, writeJsonAtomic, writeTextAtomic } from './dir-lock.mjs';
@@ -487,10 +487,11 @@ const STEP_ERROR = /^(.+?) exited (\d+)(?::|$)/;
 // times desk has turned the lever off there and whether one more would freeze it, the sample a new test
 // starts towards, and each `levers decide` choice with its command. Empty for a lever the registry lacks.
 function decisionView({ e, before, all, repo, base }) {
-  // An item on a pair trial (levers-evaluate.mjs raisePairVoided) is decided on the pair's key.
+  // An item on an ended pair trial (levers-evaluate.mjs raisePairVoided) is decided on the pair's key. A
+  // breach held for want of a bound is asked while its trial runs, which `levers decide` refuses: no choices.
   if (e.pair != null) {
     return { reason_code: e.reason_code ?? null, pair: e.pair, levers: e.levers ?? null, evidence: e.evidence_file ? { file: e.evidence_file, line: null } : null,
-      choices: PAIR_CHOICES.map((choice) => ({ choice, command: `levers decide ${repo} ${e.pair} ${choice}` })) };
+      choices: e.reason_code === 'revert_held_no_bound' ? [] : PAIR_CHOICES.map((choice) => ({ choice, command: `levers decide ${repo} ${e.pair} ${choice}` })) };
   }
   const reg = REGISTRY[e.lever];
   if (!reg) return {};
@@ -645,8 +646,12 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
         for (const g of guardrails) chip[g.status] = (chip[g.status] ?? 0) + 1;
         const last = changesBy.get(r.slug).get(lever);
         const tripped = last?.kind === 'trip' && Date.parse(last.at) > Date.parse(e.at) ? last : null;
+        const state = tripped ? tripped.to : e.state ?? null;
+        // The time it went off is its latest change into an off state, never the evaluation that read it later.
+        // An undo that restored an off state carries the time that state began (leverStatesIn reads it the same way).
+        const offAt = OFF_STATES.includes(state) && OFF_STATES.includes(last?.to) ? (last.kind === 'override' && last.restores?.at) || last.at : null;
         return {
-          repo: r.name, state: tripped ? tripped.to : e.state ?? null, ...(tripped ? { turned_off_at: tripped.at } : {}), as_of: e.at, stale: col.column === 'stale' || age(e.at, now, MAX_AGE_S.evals).stale,
+          repo: r.name, state, ...(offAt ? { turned_off_at: offAt } : {}), as_of: e.at, stale: col.column === 'stale' || age(e.at, now, MAX_AGE_S.evals).stale,
           arm_share_7d: e.arm_share_7d ?? null,
           sample: { n, min: minN, max: e.max_n ?? DECISION_RULE.max_per_arm, on: e.n?.on ?? null, off: e.n?.off ?? null, pooled_on: e.n?.pooled_on ?? null, pooled_off: e.n?.pooled_off ?? null },
           effect, cost, time,
@@ -818,15 +823,16 @@ const BENCH_REPORTS = 5;
 export function benchPanel(file, now = Date.now(), registry = REGISTRY) {
   const rows = readResults(file);
   const gate = endpointGate({ rows, now });
-  const reports = rows.slice(-BENCH_REPORTS).reverse().map((r) => ({
-    at: r.at ?? null, report: r.report ?? null, baseline: r.baseline ?? null, baseline_why: r.baseline_why ?? null,
-    arms: r.arms.map((a) => {
-      const st = isEndpointModel(a.model) ? benchStanding(a.model, rows) : null;
-      return { arm: a.arm, model: a.model ?? null, per_task: a.per_task ?? null, gbp_per_task: a.gbp_per_task ?? null, pass_rate: a.pass_rate ?? null,
-        score: a.score ?? null, score_n: a.score_n ?? 0, accepted: a.accepted ?? null, rejected: a.rejected ?? null, failed: a.failed ?? 0,
-        gate: st && st.report === r ? { passed: st.passed, why: st.why } : null };
-    }),
-  }));
+  const reports = rows.slice(-BENCH_REPORTS).reverse().map((r) => {
+    const { baseline, why } = lineBaseline(r);
+    return { at: r.at ?? null, report: r.report ?? null, baseline, baseline_why: why,
+      arms: r.arms.map((a) => {
+        const st = isEndpointModel(a.model) ? benchStanding(a.model, rows) : null;
+        return { arm: a.arm, model: a.model ?? null, per_task: a.per_task ?? null, gbp_per_task: a.gbp_per_task ?? null, pass_rate: a.pass_rate ?? null,
+          score: a.score ?? null, score_n: a.score_n ?? 0, accepted: a.accepted ?? null, rejected: a.rejected ?? null, failed: a.failed ?? 0,
+          gate: st && st.report === r ? { passed: st.passed, why: st.why } : null };
+      }) };
+  });
   const waiting = Object.entries(registry).filter(([, l]) => l.model && isValued(l)).flatMap(([lever, l]) => l.values
     .filter(isEndpointModel).map((value) => ({ lever, value, ...gate(value) })).filter((w) => w.why));
   return { reports, waiting };

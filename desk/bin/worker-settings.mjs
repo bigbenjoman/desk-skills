@@ -449,9 +449,9 @@ if (mode === 'triage') {
     ...bash('gh', ...GH_READ),
     ...bash('desk-jira', ...JIRA_READ),
     // desk-env is read-only (where, get, list, perm, mem, heavy, port-in-use): the shim on PATH, its
-    // installed path, and the module behind it.
+    // installed path, and the command line behind it (desk-env-cli.mjs).
     'Bash(desk-env:*)', `Bash(${E.HOME}/.local/bin/desk-env:*)`, 'Bash(~/.local/bin/desk-env:*)',
-    ...BIN_FORMS.flatMap((b) => [`Bash(${b}/desk-env.mjs:*)`, `Bash(node ${b}/desk-env.mjs:*)`]),
+    ...BIN_FORMS.flatMap((b) => [`Bash(${b}/desk-env-cli.mjs:*)`, `Bash(node ${b}/desk-env-cli.mjs:*)`]),
     // desk-gh read: `gh api` that refuses a mutation, a non-GET method and any flag it does not know.
     'Bash(desk-gh read:*)', `Bash(${E.HOME}/.local/bin/desk-gh read:*)`, 'Bash(~/.local/bin/desk-gh read:*)',
     ...BIN_FORMS.flatMap((b) => [`Bash(${b}/desk-gh.mjs read:*)`, `Bash(node ${b}/desk-gh.mjs read:*)`]),
@@ -502,7 +502,7 @@ if (mode === 'triage') {
     // the lever freeze are the user's to confirm. desk-env itself refuses them in a worker too, for the forms these miss.
     ...E.WORKER_DENIED_WRITES.flatMap((w) => [
       `Bash(desk-env ${w}:*)`, `Bash(${E.HOME}/.local/bin/desk-env ${w}:*)`, `Bash(~/.local/bin/desk-env ${w}:*)`,
-      ...BIN_FORMS.flatMap((b) => [`Bash(${b}/desk-env.mjs ${w}:*)`, `Bash(node ${b}/desk-env.mjs ${w}:*)`]),
+      ...BIN_FORMS.flatMap((b) => [`Bash(${b}/desk-env-cli.mjs ${w}:*)`, `Bash(node ${b}/desk-env-cli.mjs ${w}:*)`]),
     ]),
     ...BIN_FORMS.flatMap((b) => [`Bash(${b}/merge-driver.sh:*)`, `Bash(bash ${b}/merge-driver.sh:*)`, `Bash(${b}/pass.mjs:*)`, `Bash(node ${b}/pass.mjs:*)`,
       `Bash(${b}/answer.mjs:*)`, `Bash(node ${b}/answer.mjs:*)`, `Bash(${b}/queue.mjs:*)`, `Bash(node ${b}/queue.mjs:*)`,
@@ -651,11 +651,14 @@ if (mode === 'triage') {
   // (shadow-review.mjs) does a cloud PR: no tracker or PR write is granted to either, whatever §3 says.
   const AUDIT = E.ticketKind(T).kind === 'audit';
   const AUDIT_NEVER = new Set(['pr-open', 'pr-edit', 'pr-self-review-comment', 'pr-reply', 'pr-update-branch', 'ci-rerun', 'jira-comment', 'jira-transition', 'jira-create', 'jira-edit']);
+  // A row a standing class decides (standing.mjs) is read through the class: its standing row where set.
+  const CLASS_OF = { 'ci-rerun': 'ci-rerun' };
   const grant = (id, rules, denyRules = rules) => {
     const audited = AUDIT && AUDIT_NEVER.has(id);
-    const p = audited ? 'never' : E.permission(id);
+    const cls = CLASS_OF[id];
+    const p = audited ? 'never' : cls ? E.classPerm(cls) : E.permission(id);
     if (p === 'yes') allow.push(...rules);
-    else { deny.push(...denyRules); denied.push(`${E.permissionKey(id)} (${audited ? 'an audit posts nothing' : setting(id)})`); }
+    else { deny.push(...denyRules); denied.push(`${cls ? E.classKey(cls) : E.permissionKey(id)} (${audited ? 'an audit posts nothing' : cls ? `"${E.standingAnswer(cls).answer}"` : setting(id)})`); }
     return p === 'yes';
   };
 

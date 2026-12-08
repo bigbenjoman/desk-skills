@@ -66,6 +66,13 @@ const why = (r) => r.moved.map((m) => `${m.key}: ${m.why}`).join(' | ');
   t('#1623 AC4 a ticket gating none moved ahead fills an idle slot', why(r), 'H: gates 1 | C: fills an idle slot | D: fills an idle slot');
 }
 {
+  // DS-208: an expedited ticket keeps its place at the front, though a hub behind it gates more.
+  const ts = [tk('X', { expedited: true }), tk('A'), tk('H'), tk('D', { state: 'parked', held_by: 'H' })];
+  const files = { X: ['x', 'x2', 'x3'], A: ['a'], H: ['h'], D: ['d'] };
+  const r = run(ts, files);
+  t('DS-208 the re-sort never moves an expedited ticket', `${r.order.includes('X')} | ${laid(ts, r)}`, 'false | X H A D');
+}
+{
   const ts = [tk('R', { state: 'running', spawned_at: '2026-11-27T10:00:00Z' }), tk('A', { spawned_at: '2026-11-27T09:00:00Z', state: 'parked' }), tk('B'), tk('C')];
   const files = { R: ['f'], A: ['a', 'a2'], B: ['b', 'b2'], C: ['f'] };
   const r = run(ts, files);

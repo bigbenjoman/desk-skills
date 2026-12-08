@@ -256,7 +256,9 @@ prs759 SUCCESS; mv "$T/prs.json" "$T/prs-green.json"
 prs759 FAILURE
 printf '#!/bin/sh\ncp "%s/prs-green.json" "%s/prs.json"\n' "$T" "$T" > "$T/between.2"
 chmod +x "$T/between.2"
-loops 3
+# One sleep per loop: the second loop's busy pause backs off to 240s (DS-1330), which in 60s slices
+# would be stopped by $T/loopstub's third sleep before the third loop reads the green state.
+MERGE_DRIVER_WAKE_SECS=600 loops 3
 check "DS-759 AC5: a PR whose state is unchanged is logged once over two loops" '[ $rc -eq 143 ] && [ "$(grep -c "#104 red at 444444444: \"lint\" failure" <<< "$out")" = 1 ] && [ "$(grep -c "draft (still reviewing): #102" <<< "$out")" = 1 ]'
 check "DS-759 AC6: once its state changes, the PR gets one line for the new state" '[ "$(grep -c "#104 green at 444444444" <<< "$out")" = 1 ] && [ "$(grep -n "#104 green" <<< "$out" | cut -d: -f1)" -gt "$(grep -n "#104 red" <<< "$out" | tail -1 | cut -d: -f1)" ]'
 check "DS-759: the run'\''s record of what it logged goes with it" '[ -z "$(find "$T/state/merge-driver" -name "said.*" 2>/dev/null)" ]'
