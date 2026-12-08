@@ -480,7 +480,7 @@ const admitCmds = (r, key) => [`node ~/.claude/desk/bin/queue.mjs${r.batch ? ` -
 // A reason key draws as its group: the same glyph, word and colour (STATE_SGR), unless it has a word of its own.
 const byGroup = (m) => { for (const k of Object.keys(GROUP_OF)) m[k] ??= m[groupOf(k)]; return m; };
 // Every label desk-q can draw, by state key; exported for the test that each one shown has key text.
-const LABEL = byGroup({ running: '● running', ready: '○ ready', merging: '▸ merging', waiting: '· waiting', needs: '◆ needs you', done: '✓ done', putoff: '◇ put off', follow: '▹ check', finishing: '◑ finishing', checks: '▸ on checks', held: '◌ held' });
+const LABEL = byGroup({ running: '● running', ready: '○ ready', merging: '▸ merging', waiting: '· waiting', needs: '◆ needs you', done: '✓ done', putoff: '◇ put off', follow: '▹ check', fyi: '· fyi', finishing: '◑ finishing', checks: '▸ on checks', held: '◌ held' });
 // The five shown states, in the order the Queue groups them.
 const SHOWN = ['running', 'ready', 'merging', 'waiting', 'needs'];
 const shownOf = (ks) => SHOWN.filter((g) => ks.some((k) => groupOf(k) === g));
@@ -1970,7 +1970,7 @@ const HUE = LIGHT ? { green: '32', cyan: '36', blue: '34', yellow: '33', magenta
   : TRUECOLOR ? { green: '38;2;152;195;121', cyan: '38;2;86;182;194', blue: '38;2;97;175;239', yellow: '38;2;229;192;123', magenta: '38;2;208;139;227', red: '38;2;240;124;132' }
     : { green: '38;5;108', cyan: '38;5;73', blue: '38;5;75', yellow: '38;5;180', magenta: '38;5;176', red: '38;5;210' };
 // A Needs you row put off with not-now (PUT_OFF) is grey: it is not counted until its inputs change.
-const STATE_SGR = byGroup({ running: HUE.green, merging: HUE.cyan, ready: HUE.blue, waiting: HUE.yellow, needs: HUE.magenta, putoff: GREY, follow: HUE.cyan });
+const STATE_SGR = byGroup({ running: HUE.green, merging: HUE.cyan, ready: HUE.blue, waiting: HUE.yellow, needs: HUE.magenta, putoff: GREY, follow: HUE.cyan, fyi: GREY });
 // The Notices colours: a warning yellow, what needs the user magenta (bold for a count to act on).
 // The band, when nothing can run, is bold and reversed on red.
 const WARN = HUE.yellow, YOU = HUE.magenta, YOU_BOLD = `1;${HUE.magenta}`, BAND = `1;7;${HUE.red}`;
@@ -2098,7 +2098,7 @@ const ownLabel = (k) => LABEL[k] !== LABEL[groupOf(k)];
 // label where a row draws it, then each label of its own a row draws; one no row shows is left out.
 function keyLabels(ks) {
   const on = new Set(ks);
-  return [...shownOf(ks), ...[AFTER, PUT_OFF].filter((k) => on.has(k))].flatMap((g) => {
+  return [...shownOf(ks), ...[AFTER, FYI, PUT_OFF].filter((k) => on.has(k))].flatMap((g) => {
     const of = [...on].filter((k) => groupOf(k) === g);
     return [...(of.some((k) => !ownLabel(k)) ? [g] : []), ...of.filter(ownLabel)];
   });
@@ -4143,7 +4143,7 @@ const STALE_TAG = '▲ desk';
 export function staleReleaseLines(installed, { width = null, plain = false } = {}) {
   const c = String(installed);
   const text = `desk updated to ${/^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c} since this desk-q started: `;
-  return noteLines([warnNote(STALE_TAG, text, plain ? 'run desk-q again' : 'press r to restart')], STALE_TAG.length, width);
+  return noteLines([warnNote(STALE_TAG, text, plain ? 'run desk-q again' : 'press R to restart')], STALE_TAG.length, width);
 }
 function oldCodeNotes(shown) {
   const at = new Map();
@@ -5209,6 +5209,8 @@ const PUT_OFF = 'putoff';
 // counted apart, never as needing the user. One that needs a person is a Needs you row. One a session
 // claimed (needs-you.mjs claim) is under For a session too, and says so in WHAT IT NEEDS.
 const AFTER = 'follow';
+// An item listed for information only (needs-you.mjs forInfo) goes under For your information, counted nowhere.
+const FYI = 'fyi';
 // TITLE for a Needs you item that is not a ticket row, by its kind; any other kind shows as itself.
 const ITEM_TITLE = { follow: 'check after merge', ask: 'a session asked you' };
 // A Queue row for a counted item that is not a ticket row, in group `k`. A follow item's need leads
@@ -5221,17 +5223,17 @@ const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r:
   const checks = followCheckText(item);
   const shown = item.claim ? `checking (${item.claim.session}) · ${checks}` : checks;
   const what = `${ITEM_TITLE[item.kind] ?? item.kind ?? ''}${(r.batches?.length ?? 0) > 1 && item.kind !== 'step' ? ` · ${b?.batch ?? 'standing batch'}` : ''}`;
-  // Selectable, so n resolves it: `item` is its needs-you key and `word` the batch it is listed under.
+  // Selectable, so n resolves it (enter too, under Needs you): `item` is its needs-you key and `word` the batch it is listed under.
   const row = segRow(`item ${t.key}`, cutRuns([
     [[`  ${rpad('-', 4)}  ${cutPad(itemKey(t, item), kw)}`, null]], [[pad(LABEL[k], STATE_W), STATE_SGR[k]]],
     ...(ww ? [[[pad(itemWait(item, now), ww), null]]] : []),
     fitSegs([[shown, k === PUT_OFF ? GREY : null]], nw - 2, nw),
     ...tailCells({ sw, hw, tw }, '—', '—', what),
   ], width), null);
-  return { ...row, item: t.key, word: b?.word ?? r.word };
+  return { ...row, item: t.key, word: b?.word ?? r.word, ...(k === 'needs' ? { needs: true } : {}) };
 };
 // A capacity hold (held) is a row of Waiting's, listed in a group of its own after it.
-const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Held by the orchestrator', 'held'], ['Needs you', 'needs'], ['For a session', AFTER], ['Put off', PUT_OFF]];
+const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Held by the orchestrator', 'held'], ['Needs you', 'needs'], ['For a session', AFTER], ['For your information', FYI], ['Put off', PUT_OFF]];
 const queueGroup = (k) => (k === 'held' ? k : groupOf(k));
 
 // `width` is the terminal's: titles take what the row has left, rather than a fixed 60. `epic` keeps
@@ -5370,10 +5372,11 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   // A put-off item goes under Put off, grey, as a put-off ticket row does.
   const items = epic ? [] : nc.items, offItems = epic ? [] : nc.offItems;
   const after = epic ? [] : [...nc.follows, ...nc.checking];
+  const fyi = epic ? [] : nc.fyi ?? [];
   // A row in Merging or Needs you says in WAITING how long it has been there (ageOf), a Merging PR's
   // amber or red by that age.
   const wait = (x) => { const g = ageOf(x, now); return g == null ? '' : span(g); };
-  const its = [...items, ...after, ...offItems];
+  const its = [...items, ...after, ...fyi, ...offItems];
   // A ticket with a PR open has started and has no ship date of its own.
   const starts = (x) => { const a = afterPrs(of(x), x); return x.pr ? 'started' : a ? cut(a, 12) : startsCell(Fof(x), x, now); };
   const ships = (x) => (x.pr ? '—' : shipsCell(Fof(x), x, now));
@@ -5386,7 +5389,9 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     const g = of(x).live && groupOf(x.k) === 'merging' ? ageOf(x, now) : null;
     return g == null || g < STALL_MS ? null : g >= AGE_RED_MS ? FAIL : WARN;
   };
-  const row = (x) => segRow(x.t.key, cutRuns([
+  // A ticket row under Needs you is marked `needs`, so enter resolves it as n does.
+  const row = (x) => ({ ...ticketRow(x), ...(groupOf(gk(x)) === 'needs' ? { needs: true } : {}) });
+  const ticketRow = (x) => segRow(x.t.key, cutRuns([
     [[`  ${rpad(x.pos == null ? '-' : `${placedMoved(x) ? '~' : x.t.placed ? '*' : resortedWhy(x) ? '^' : ''}${x.pos}`, 4)}  ${cutPad(x.t.key, kw)}`, null]], [[pad(LABEL[gk(x)], STATE_W), STATE_SGR[gk(x)]]],
     ...(ww ? [[[pad(wait(x), ww), waitSgr(x)]]] : []),
     // A PR's detail runs to one space before STARTS, so "#164 · tests (macos-latest): no runner, 14m ·
@@ -5397,14 +5402,14 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...tailCells(w, starts(x), ships(x), tt(summary(x))),
   ], width), { kind: 'ticket', slug: of(x).id, key: x.t.key, ...(epic ? { epic } : {}) });
   const itemRow = (k) => itemRowOf(r, k, { now, ...w, width });
-  const extraOf = { needs: items, [AFTER]: after, [PUT_OFF]: offItems };
+  const extraOf = { needs: items, [AFTER]: after, [FYI]: fyi, [PUT_OFF]: offItems };
   const rows = GROUPS.flatMap(([name, k]) => {
     const g = list.filter((x) => queueGroup(gk(x)) === k);
     const extra = extraOf[k] ?? [];
     const n = g.length + extra.length;
     return n ? [segRow(null, [[`  ${name}`, k === PUT_OFF ? GREY : BOLD], [` · ${n}`, GREY]], null), ...g.map(row), ...extra.map(itemRow(k))] : [];
   });
-  const shownKs = [...list.map(gk), ...items.map(() => 'needs'), ...after.map(() => AFTER), ...offItems.map(() => PUT_OFF)];
+  const shownKs = [...list.map(gk), ...items.map(() => 'needs'), ...after.map(() => AFTER), ...fyi.map(() => FYI), ...offItems.map(() => PUT_OFF)];
   const personMerges = list.some((x) => groupOf(gk(x)) === 'merging' && x.pr && personMerge(x.t));
   const foot = !shownKs.length ? ['  No unfinished tickets.'] : ['', ...stateKey(shownKs, width, { personMerges })];
   if (list.some((x) => x.t.placed)) foot.push('', '* placed by you: letting it start or a requeue leaves it where it is');
@@ -5418,7 +5423,8 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
 // What each shown state means, for the key line under a Queue.
 const MEANS = { running: 'holds a worker', ready: 'a pass starts it once a slot is free and nothing holds it', merging: 'merges by itself once green', waiting: 'moves by itself',
   held: 'held by the orchestrator to free capacity, never yours: its release starts it',
-  needs: 'nothing moves until you act', [AFTER]: 'a check after merge a session can run or read: a session claims it, or say done once it has run', [PUT_OFF]: 'you put it off with not-now; back in Needs you once it changes',
+  needs: 'nothing moves until you act', [AFTER]: 'a check after merge a session can run or read: a session claims it, or say done once it has run',
+  [FYI]: 'housekeeping desk counts nowhere: done or gone clears it', [PUT_OFF]: 'you put it off with not-now; back in Needs you once it changes',
   finishing: 'worker done, the next pass records it', checks: 'red checks re-run once, then it merges or gets a fix try' };
 // The key line: each label on screen (keyLabels) in its colour, its meaning grey. Narrower than the
 // line, it breaks between labels, each further line indented under the first.
