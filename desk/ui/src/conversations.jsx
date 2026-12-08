@@ -5,7 +5,7 @@
 // conversation (POST /api/sessions login), and the repo's own Subscription row never changes here.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePrefsContext } from './color-scheme.js';
-import { waited } from './frame.jsx';
+import { Kbd, waited } from './frame.jsx';
 import { conversationPath, ticketPath } from './routes.js';
 import { Button, WriteButton, clock, dayClock, dayTime, useCopy } from './system.jsx';
 import { TerminalPanel, liveTerminal, useTerminals } from './terminal.jsx';
@@ -301,6 +301,9 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted, sk
 //   { kind: 'text', messageId, text, live }     Claude's reply, `live` while it still streams
 //   { kind: 'tool', id, name, input, result, denial }   a tool call, its result once back, and the
 //                                               repo's settings' refusal of it, if they refused it
+//   { kind: 'permission', requestId, toolUseId, tool, input, seeded, decision }   a call Claude asks
+//                                               the person about (v1.5 relay); decision null until
+//                                               answered, then allow, deny or cancelled
 export const EMPTY_TRANSCRIPT = { items: [], state: null, exit: null, handedOffAt: null };
 export function applyFrame(t, f) {
   const items = [...t.items];
@@ -329,13 +332,27 @@ export function applyFrame(t, f) {
       if (i >= 0) items[i] = { ...items[i], result: { summary: f.summary, isError: f.isError } };
       break;
     }
-    case 'result':
+    case 'permission_request':
+      if (at((x) => x.kind === 'permission' && x.requestId === f.requestId) < 0) {
+        items.push({ kind: 'permission', requestId: f.requestId, toolUseId: f.toolUseId ?? null, tool: String(f.tool ?? ''), input: f.input ?? {}, seeded: !!f.seeded, decision: null });
+      }
+      break;
+    case 'permission': {
+      const i = at((x) => x.kind === 'permission' && x.requestId === f.requestId);
+      if (i >= 0) items[i] = { ...items[i], decision: f.decision };
+      break;
+    }
+    case 'result': {
+      // A call the person was asked about and denied is theirs, not a refusal by the repo's settings.
+      const asked = new Set(items.filter((x) => x.kind === 'permission' && x.toolUseId).map((x) => x.toolUseId));
       for (const d of f.denials ?? []) {
+        if (asked.has(d.toolUseId)) continue;
         const i = tool(d.toolUseId);
         if (i >= 0) items[i] = { ...items[i], denial: d };
         else items.push({ kind: 'tool', id: d.toolUseId, name: d.tool, input: d.input ?? {}, result: null, denial: d });
       }
       return { ...t, items: items.map((x) => (x.kind === 'text' && x.live ? { ...x, live: false } : x)) };
+    }
     case 'state':
       return { ...t, state: f.state, exit: f.exit ?? null, handedOffAt: f.handedOffAt ?? null };
     default:
@@ -416,6 +433,58 @@ function Refusal({ name, denial, onHandoff }) {
         <WriteButton onClick={onHandoff}>Hand off to Terminal</WriteButton>
         <Button onClick={() => copy(command)}>{copied ? 'Copied' : 'Copy command'}</Button>
       </span>
+    </div>
+  );
+}
+
+export const SEEDED_NOTE = 'This chat started from Jira and GitHub text, so each command is allowed one at a time.';
+const ANSWERED = { allow: 'Allowed once.', deny: 'Denied.', cancelled: 'Withdrawn: Claude stopped before you answered.' };
+// What a card asks about, whole, since Allow runs exactly this input: [head, what, rest, label]. Bash
+// shows its command, then any field it sets but its description; any other tool, its whole input.
+export function askedFor(p) {
+  const input = p.input && typeof p.input === 'object' ? p.input : {};
+  const json = (o) => (Object.keys(o).length ? JSON.stringify(o, null, 2) : '');
+  if (p.tool === 'Bash' && typeof input.command === 'string') {
+    const { command, description: _, ...rest } = input;
+    return ['Claude wants to run:', command, json(rest), `Claude wants to run: ${command}`];
+  }
+  const head = `Claude wants to use ${p.tool}${json(input) ? ':' : '.'}`;
+  return [head, json(input), '', `${head} ${argOf(input)}`.trim()];
+}
+
+// A call Claude asks the person about (§8.2, v1.5 relay): Allow once or Deny, y or n while the card has
+// focus. It never takes focus itself, so typing in the composer cannot answer it. Once answered it
+// keeps the answer as one line.
+function Permission({ p, onAnswer }) {
+  const [busy, setBusy] = useState(false);
+  const pending = p.decision == null;
+  const [head, what, rest, label] = askedFor(p);
+  const answer = async (decision) => {
+    if (!pending || busy) return;
+    setBusy(true);
+    await onAnswer(p.requestId, decision);
+    setBusy(false);
+  };
+  const onKeyDown = (e) => {
+    if (!pending || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'y' || e.key === 'n') { e.preventDefault(); answer(e.key === 'y' ? 'allow' : 'deny'); }
+  };
+  return (
+    <div role="group" aria-label={label} tabIndex={pending ? 0 : undefined} onKeyDown={onKeyDown} data-permission={p.decision ?? 'pending'}
+      className="flex flex-col gap-1.5 rounded-md border border-needs-bd bg-needs-bg px-3 py-2 text-[13px] outline-none focus-visible:shadow-[0_0_0_2px_var(--focus)]">
+      <span className="flex flex-wrap items-baseline gap-x-2">
+        <span>{head}</span>
+        {what && <code className="whitespace-pre-wrap font-mono text-[12.5px] font-medium break-all">{what}</code>}
+      </span>
+      {/* Never capped or scrolled: the card grows to show every line Allow would run. */}
+      {rest && <code className="whitespace-pre-wrap font-mono text-[12px] break-all text-muted-fg">{rest}</code>}
+      {pending ? (
+        <span className="flex flex-wrap items-center gap-2">
+          <WriteButton variant="primary" disabled={busy} aria-keyshortcuts="y" onClick={() => answer('allow')}>Allow once<span aria-hidden="true" className="ml-1.5"><Kbd>y</Kbd></span></WriteButton>
+          <WriteButton variant="ghost" disabled={busy} aria-keyshortcuts="n" onClick={() => answer('deny')}>Deny<span aria-hidden="true" className="ml-1.5"><Kbd>n</Kbd></span></WriteButton>
+          {p.seeded && <span className="text-[12px] text-muted-fg">{SEEDED_NOTE}</span>}
+        </span>
+      ) : <span className="text-[12.5px] text-muted-fg">{ANSWERED[p.decision] ?? ''}</span>}
     </div>
   );
 }
@@ -521,6 +590,12 @@ export function Conversation({ c, name, get, go, Events = globalThis.EventSource
     if (r.status === 200 && r.out?.handedOffAt) setHanded(r.out.handedOffAt);
     else failed(r, 'open Terminal');
   };
+  // A 409 means it was answered or withdrawn already: the card's own frame says which.
+  const answer = async (requestId, decision) => {
+    setError(null);
+    const r = await post('/permission', { requestId, decision });
+    if (r.status !== 200 && r.status !== 409) failed(r, 'record your answer');
+  };
   const cancel = async () => {
     try { await get(`/api/sessions/${encodeURIComponent(c.id)}`, { method: 'DELETE' }); } catch { /* the list shows it still live */ }
     go('/conversations');
@@ -558,7 +633,8 @@ export function Conversation({ c, name, get, go, Events = globalThis.EventSource
         {t.items.map((i, n) => (
           i.kind === 'user' ? <p key={n} className="self-end rounded-lg bg-muted px-3 py-2 whitespace-pre-wrap break-words" data-from="you">{i.text}</p>
             : i.kind === 'text' ? <p key={n} className="whitespace-pre-wrap break-words" data-from="claude">{i.text}</p>
-              : <ToolCard key={n} item={i} name={name} onHandoff={handoff} />
+              : i.kind === 'permission' ? <Permission key={i.requestId} p={i} onAnswer={answer} />
+                : <ToolCard key={n} item={i} name={name} onHandoff={handoff} />
         ))}
         {typing && <span role="status" aria-label="Claude is typing" className="flex gap-1 text-muted-fg" data-typing=""><span className="animate-pulse">●</span><span className="animate-pulse">●</span><span className="animate-pulse">●</span></span>}
         <span ref={end} />
