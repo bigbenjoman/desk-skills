@@ -166,7 +166,7 @@ const jira = async (args, at) => { jiraCalls.push({ args, cwd: at.cwd }); return
 
 // ---- the server, in this process, with a clock the test moves; its seed is read by its own readers
 const UI = await import(pathToFileURL(join(BIN, 'desk-ui.mjs')).href);
-const { claimLock, heldFolders, makeBroker, userMessage } = await import(pathToFileURL(join(BIN, 'desk-ui-sessions.mjs')).href);
+const { claimLock, heldFolders, makeBroker, relayBase, userMessage } = await import(pathToFileURL(join(BIN, 'desk-ui-sessions.mjs')).href);
 const { isHeld, tryLock, unlock } = await import(pathToFileURL(join(BIN, 'dir-lock.mjs')).href);
 const { machineBudget, otherQueues } = await import(pathToFileURL(join(BIN, 'borrow.mjs')).href);
 let NOW = Date.now();
@@ -658,10 +658,14 @@ t('DS-746 AC3 each Terminal it was asked to open is audited with its command and
   [[['osascript', '<handoff>'], true, 1], [['osascript', '<handoff>'], true, 0]]);
 sv.close();
 
-// ---- DS-704: a command outside the allow-list asks Ben in the conversation, through the relay
+// ---- DS-704: a command outside the allow-list asks Ben in the conversation, through the relay.
+// In a block of its own, so its names never collide with a section above.
+{
+t('DS-704 the relay socket stays under the unix socket path limit, a long TMPDIR going to /tmp',
+  [relayBase('/var/folders/ab/T'), relayBase(`/Users/x/${'d'.repeat(80)}`)], ['/var/folders/ab/T', '/tmp']);
 const PERMIT = 'pnpm --filter merl test robin-sentry';
 const permits = () => lines('permits.jsonl');
-const ran = () => lines('ran.jsonl');
+const relayRan = () => lines('ran.jsonl');
 const asksIn = (s) => framesIn(s).filter((f) => f.type === 'permission_request');
 const answer = (id, body) => post(`/api/sessions/${id}/permission`, body);
 const waitsIn = (s) => framesIn(s).filter((f) => f.type === 'state' && f.state === 'waiting').length;
@@ -676,19 +680,19 @@ t('DS-704 AC1 Claude\'s call reaches the transcript as a permission request for 
   [ask1?.tool, ask1?.input, ask1?.toolUseId, /^[a-f0-9]{16}$/.test(ask1?.requestId ?? '')], ['Bash', { command: PERMIT }, 'toolu_P1', true]);
 await until(() => false, 300);
 t('DS-704 AC1 and Claude takes no further step until Ben answers',
-  [permits().length, ran().length, framesIn(ps).some((f) => f.type === 'result'), (await item(p1.json.id))?.state], [0, 0, false, 'running']);
+  [permits().length, relayRan().length, framesIn(ps).some((f) => f.type === 'result'), (await item(p1.json.id))?.state], [0, 0, false, 'running']);
 t('DS-704 AC4 a conversation seeded from Jira and GitHub says so on its card', ask1?.seeded, true);
 t('DS-704 a decision is allow or deny, and nothing else', [(await answer(p1.json.id, { requestId: ask1.requestId, decision: 'always' })).status,
   (await answer(p1.json.id, { requestId: ask1.requestId, decision: 'allow', remember: true })).status, (await answer(p1.json.id, { requestId: 'x', decision: 'allow' })).status], [400, 400, 400]);
 t('DS-704 a card not waiting is not answered', (await answer(p1.json.id, { requestId: 'a'.repeat(16), decision: 'allow' })).status, 409);
-t('DS-704 none of those ran it', [permits().length, ran().length], [0, 0]);
+t('DS-704 none of those ran it', [permits().length, relayRan().length], [0, 0]);
 
 // AC2: Allow once runs it once; the next request for it asks again
 const pw1 = waitsIn(ps);
 const allow1 = await answer(p1.json.id, { requestId: ask1.requestId, decision: 'allow' });
 t('DS-704 AC2 Allow once is taken', [allow1.status, allow1.json?.decision], [200, 'allow']);
 await until(() => waitsIn(ps) === pw1 + 1);
-t('DS-704 AC2 the command runs once, as Claude asked for it', ran().map((r) => r.command), [PERMIT]);
+t('DS-704 AC2 the command runs once, as Claude asked for it', relayRan().map((r) => r.command), [PERMIT]);
 t('DS-704 AC2 Claude was told it may, with its own input, and nothing more', permits()[0]?.answer, { behavior: 'allow', updatedInput: { command: PERMIT } });
 t('DS-704 AC2 the card reads answered, and Claude carries on to the end of its turn',
   [framesIn(ps).find((f) => f.type === 'permission'), framesIn(ps).some((f) => f.type === 'result'), (await item(p1.json.id))?.state],
@@ -705,7 +709,7 @@ t('DS-704 AC2 Claude\'s next request for the same command shows a new card', [as
 const pw2 = waitsIn(ps);
 const deny2 = await answer(p1.json.id, { requestId: ask2.requestId, decision: 'deny' });
 await until(() => permits().length === 2 && waitsIn(ps) === pw2 + 1);
-t('DS-704 AC3 Deny is taken, and the command does not run', [deny2.status, ran().length], [200, 1]);
+t('DS-704 AC3 Deny is taken, and the command does not run', [deny2.status, relayRan().length], [200, 1]);
 t('DS-704 AC3 Claude is told it was denied', [permits()[1]?.answer.behavior, typeof permits()[1]?.answer.message], ['deny', 'string']);
 t('DS-704 AC3 and carries on to the end of its turn', [framesIn(ps).filter((f) => f.type === 'result').length, (await item(p1.json.id))?.state], [2, 'waiting']);
 ps.close();
@@ -730,9 +734,10 @@ await until(() => asksIn(p4s).length === 2);
 await call('DELETE', `/api/sessions/${p4.json.id}`, { headers: auth });
 await until(() => framesIn(p4s).filter((f) => f.type === 'permission').length === 2);
 t('DS-704 ending the conversation withdraws its cards, and each call waiting on one is denied, never run',
-  [framesIn(p4s).filter((f) => f.type === 'permission').map((f) => f.decision), JSON.parse(await held4.answer).behavior, ran().length], [['cancelled', 'cancelled'], 'deny', 1]);
+  [framesIn(p4s).filter((f) => f.type === 'permission').map((f) => f.decision), JSON.parse(await held4.answer).behavior, relayRan().length], [['cancelled', 'cancelled'], 'deny', 1]);
 p4s.close();
 rmSync(join(T, 'permit'));
+}
 
 // AC7: Claude exits with code 1
 writeFileSync(join(T, 'crash'), '');

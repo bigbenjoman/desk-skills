@@ -80,6 +80,13 @@ export function realPathOf(dir) {
 // The permission relay: the MCP server each child starts, and the tool its permission prompts go to.
 export const APPROVE = join(dirname(fileURLToPath(import.meta.url)), 'desk-ui-approve.mjs');
 export const PROMPT_TOOL = 'mcp__desk_ui__approve';
+// Where the relay's socket folder goes: the temp folder, unless the socket's path there would pass the
+// 104 bytes macOS allows a unix socket (a long TMPDIR), then /tmp. mkdtemp makes the folder 0700
+// either way, so only this user can reach the socket.
+const SOCKET_MAX = 103;
+export function relayBase(tmp = tmpdir()) {
+  return join(tmp, 'desk-ui-XXXXXX', 'approve.sock').length <= SOCKET_MAX ? tmp : '/tmp';
+}
 // The `--mcp-config` naming the relay for one child: the socket it reaches this server on, and the
 // conversation and token it names itself by. `relay` null gives the placeholder the audit log shows.
 export function relayConfig(relay) {
@@ -214,7 +221,7 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
   function relayUp() {
     relay ??= new Promise((done) => {
       let dir;
-      try { dir = mkdtempSync(join(tmpdir(), 'desk-ui-')); } catch (err) { log(`desk-ui: relay: ${err.message}`); done(null); return; }
+      try { dir = mkdtempSync(join(relayBase(), 'desk-ui-')); } catch (err) { log(`desk-ui: relay: ${err.message}`); done(null); return; }
       const socket = join(dir, 'approve.sock');
       const server = createSocketServer(onRelay);
       server.on('error', (err) => { log(`desk-ui: relay: ${err.message}`); done(null); });
