@@ -21,8 +21,12 @@
 //    Each file is put back on its own first (restoreFiles), so one a command leaves unparsable gets its
 //    bytes of before back and keeps none of the others from being put back.
 //  - the repository itself: the work tree's own `.git` (a linked worktree's pointer file) and its gitdir's
-//    `commondir` are put back first, before any other git call, and the run is not pushed; where git still
-//    resolves the repository anywhere else, no git call runs there at all (snapPointer, restorePointer).
+//    `commondir` are put back first, before any other git call, and the run is not pushed. The config files,
+//    hooks and nested repositories below are then put back with no git call in the work tree (each config
+//    file by `--file` from outside any repository), so they are put back whatever the repository resolves
+//    to. Where git still resolves it anywhere else, no git call runs there at all, and the worktree is not
+//    reused: base-sync.mjs ensureBaseWorktree refuses one whose `.git` does not name this repository's
+//    worktree (snapPointer, restorePointer).
 //  - nested repositories: a base that already holds one, or a submodule's git directory, runs nothing,
 //    as their own config and hooks are not checked here. A `.git` or submodule git directory a command
 //    makes is removed and the run not pushed, and a run that stages a gitlink is not pushed, as the pass's
@@ -479,7 +483,13 @@ export function runBaseFormat({ path, base, sha, items, run, env: given = proces
   if (probe.wait) return { outcome: 'slot', why: `the push to ${base} ${probe.wait}` };
   slot.give(probe);
   const scratch = mkdtempSync(join(tmpdir(), 'desk-base-format-'));
-  const files = { was: files0, bytes: bytes0, read: readOne(git) };
+  // Each config file is read and put back by `--file` from outside any repository (`/`, with discovery
+  // stopped there and no GIT_* variable of the pass's), so putting one back runs no git in `path`: it
+  // works whatever a command did to the repository `path` resolves to, and reads no config but that file.
+  const fileEnv = { ...Object.fromEntries(Object.entries(keyless).filter(([k]) => !k.startsWith('GIT_'))),
+    ...TRACE_OFF, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CEILING_DIRECTORIES: '/' };
+  const fileGit = (args) => baseGit('/', args, { env: fileEnv });
+  const files = { was: files0, bytes: bytes0, read: readOne(fileGit), git: fileGit };
   try { return settle({ path, base, sha, items, run, checks, git, before, list, sec0, made, files, common, hooks0, modules, where, scratch, env, slot }); }
   finally { rmSync(scratch, { recursive: true, force: true }); }
 }
@@ -497,41 +507,52 @@ function settle({ path, base, sha, items, run, checks, git, before, list, sec0, 
     if (r.code !== 0 || r.stopped) { failed = { it, r }; break; }
   }
   // The work tree's `.git` and its gitdir's `commondir` first, before any other git call: one a command
-  // repointed at a repository it made would have every call below run that repository's config and hooks.
-  // Where they cannot be put back, or git still resolves somewhere else, no git call runs here at all.
+  // repointed at a repository it made would have every git call in `path` run that repository's config
+  // and hooks.
   const ptr = [...where.pointers0].map(([p, was]) => [p, restorePointer(p, was)]);
   const ptrChanged = ptr.filter(([, r]) => r.changed).map(([p]) => p);
   const ptrLeft = ptr.filter(([, r]) => r.left).map(([p]) => p);
-  const [dirNow, commonNow] = ptrLeft.length ? [null, null] : where.read();
-  if (ptrLeft.length || !dirNow || !commonNow || real(dirNow) !== real(where.gitDir) || real(commonNow) !== real(where.common)) {
-    return { outcome: 'error', why: `the repository ${path} resolves to changed while ${kinds} ran, so desk did not push and ran no git there${ptrChanged.length ? ` (put back: ${ptrChanged.join(', ')})` : ''}; still not as before: ${ptrLeft.length ? ptrLeft.join(', ') : `git resolves it to ${dirNow ?? '(unreadable)'} and ${commonNow ?? '(unreadable)'}, not ${where.gitDir} and ${where.common}`}` };
-  }
-  // A submodule's git directory a command made: its config and hooks would run on the next git status.
-  const mods = modules.filter((m) => isThere(m));
-  for (const m of mods) rmSync(m, { recursive: true, force: true });
+  // Then everything that needs no git call in `path`, on every outcome, whatever git resolves `path` to
+  // now: the config files, the hooks, and any repository a command made. None of these may wait on the
+  // repository resolving as before, or a command that also breaks the pointer (or the config git reads to
+  // resolve it) keeps all of them planted for the pass's next git call, in this worktree or any other
+  // checkout of the repository.
   // A command that wrote a credential helper, an ssh command, a url rewrite or an fsmonitor into a config
   // git reads, or a hook, would have the next git call here, the push with the pass's credentials, or a
-  // later base-sync merge and push run it. Each is put back before any git call, whatever the run's
-  // outcome, and such a run is not pushed.
-  // Each file first, by itself, so one a command left unparsable keeps none of the others from being put
-  // back; then the config as the base worktree reads it, for what the files did not cover.
+  // later base-sync merge and push run it. Each is put back before any git call in `path`, and such a run
+  // is not pushed.
+  // Each file by itself, so one a command left unparsable keeps none of the others from being put back,
+  // and run from outside the repository (runBaseFormat's fileGit).
   // A linked worktree's config.worktree a command made under a new name is one more such file, not there before.
   for (const f of worktreeConfigs(common)) if (![...files.was.keys()].some((g) => real(g) === real(f))) { files.was.set(f, []); files.bytes.set(f, null); }
-  const byFile = restoreFiles({ ...files, git });
-  const all = restoreSecurity({ path, was: sec0, list, git, made });
-  const cfg = { changed: [...new Set([...byFile.changed, ...all.changed])], left: [...new Set([...byFile.left, ...all.left])] };
+  const byFile = restoreFiles(files);
   const hk = restoreHooks(hooks0);
+  // Removes each path; -> those still there.
+  const remove = (ps) => ps.filter((p) => { try { rmSync(p, { recursive: true, force: true }); return isThere(p); } catch { return true; } });
+  // A submodule's git directory a command made: its config and hooks would run on the next git status.
+  const mods = modules.filter((m) => isThere(m));
+  const modsLeft = remove(mods);
   // A repository a command made in the work tree: its `.git` is removed, so nothing commits it as a gitlink
   // or runs its config.
   // There was none before the commands (runBaseFormat refuses a base that holds one).
   const nested = nestedGits(path);
-  for (const g of nested) rmSync(join(path, g), { recursive: true, force: true });
-  if (ptrChanged.length || mods.length || cfg.changed.length || cfg.left.length || hk.changed.length || hk.left.length || nested.length) {
-    back();
+  const nestedLeft = remove(nested.map((g) => join(path, g)));
+  // Only now a git call in `path`: where the pointer could not be put back, or git still resolves the
+  // repository anywhere else, none runs there at all (no config read as a whole, no reset), and the
+  // worktree is left as it is: base-sync.mjs ensureBaseWorktree refuses to reuse one whose `.git` does not
+  // name this repository's worktree, so no later pass fetches or merges through it.
+  const [dirNow, commonNow] = ptrLeft.length ? [null, null] : where.read();
+  const moved = ptrLeft.length > 0 || !dirNow || !commonNow || real(dirNow) !== real(where.gitDir) || real(commonNow) !== real(where.common);
+  // Then the config as the base worktree reads it, for what the files did not cover.
+  const all = moved ? { changed: [], left: [] } : restoreSecurity({ path, was: sec0, list, git, made });
+  const cfg = { changed: [...new Set([...byFile.changed, ...all.changed])], left: [...new Set([...byFile.left, ...all.left])] };
+  if (moved || ptrChanged.length || mods.length || cfg.changed.length || cfg.left.length || hk.changed.length || hk.left.length || nested.length) {
+    if (!moved) back();
     const said = [
-      ...(ptrChanged.length ? [`the .git of ${path} was repointed while ${kinds} ran, so desk did not push (put back: ${ptrChanged.join(', ')})`] : []),
-      ...(mods.length ? [`a submodule's git directory was made while ${kinds} ran, so desk did not push (removed: ${mods.join(', ')})`] : []),
-      ...(nested.length ? [`a git repository was made in ${path} while ${kinds} ran, so desk did not push (removed: ${nested.join(', ')})`] : []),
+      ...(moved ? [`the repository ${path} resolves to changed while ${kinds} ran, so desk did not push and ran no git there; still not as before: ${ptrLeft.length ? ptrLeft.join(', ') : `git resolves it to ${dirNow ?? '(unreadable)'} and ${commonNow ?? '(unreadable)'}, not ${where.gitDir} and ${where.common}`}`] : []),
+      ...(ptrChanged.length ? [`the .git of ${path} was repointed while ${kinds} ran, so desk did not push (put back: ${ptrChanged.filter((p) => !ptrLeft.includes(p)).join(', ') || 'none'})`] : []),
+      ...(mods.length ? [`a submodule's git directory was made while ${kinds} ran, so desk did not push (removed: ${mods.filter((m) => !modsLeft.includes(m)).join(', ') || 'none'}${modsLeft.length ? `; still there: ${modsLeft.join(', ')}` : ''})`] : []),
+      ...(nested.length ? [`a git repository was made in ${path} while ${kinds} ran, so desk did not push (removed: ${nested.filter((g) => !nestedLeft.includes(join(path, g))).join(', ') || 'none'}${nestedLeft.length ? `; still there: ${nestedLeft.join(', ')}` : ''})`] : []),
       ...(cfg.changed.length || cfg.left.length ? [`the git config ${path} reads changed while ${kinds} ran, so desk did not push${cfg.changed.length ? ` (put back: ${cfg.changed.join(', ')})` : ''}${cfg.left.length ? `; still not as before: ${cfg.left.join(', ')}` : ''}`] : []),
       ...(hk.changed.length || hk.left.length ? [`the git hooks of ${path} changed while ${kinds} ran, so desk did not push${hk.changed.length ? ` (put back: ${hk.changed.join(', ')})` : ''}${hk.left.length ? `; still not as before: ${hk.left.join(', ')}` : ''}`] : []),
     ];

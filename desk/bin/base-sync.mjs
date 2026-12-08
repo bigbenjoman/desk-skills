@@ -13,7 +13,7 @@
 // promotion PR needs the base to hold a commit the default branch lacks, which openingCommit pushes.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { baseFixKey, runBin, commandPrefix, configValues, isNone, parseCommandItem } from './desk-env.mjs';
@@ -76,6 +76,26 @@ export function ensureBaseWorktree({ main, worktrees, base }) {
   const r = baseWorktree({ main, worktrees, base });
   return r.ok ? { ...r, env: seedEnvFiles({ main, path: r.path }) } : r;
 }
+// A reused base worktree's `.git` is to be the pointer file `git worktree add` wrote: naming a gitdir in
+// this repository's `<common>/worktrees/`, whose `commondir` names that common directory. A format or
+// codegen command can repoint it (base-format.mjs), and where that could not be put back, every git call
+// there (the sync's fetch, with the pass's environment) would run a repository the command made. Read from
+// the files alone, no git call in `path`. -> null, or what is wrong
+function ownPointer(main, path, real) {
+  const c = git(main, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (!c.ok || !c.out) return `could not read where the repository of ${main} is`;
+  const common = real(resolve(main, c.out));
+  const p = join(path, '.git');
+  try {
+    if (!lstatSync(p).isFile()) return `${p} is not the pointer file git writes for a worktree`;
+    const named = /^gitdir: (.+)$/m.exec(readFileSync(p, 'utf8'))?.[1]?.trim();
+    const admin = named ? real(resolve(path, named)) : null;
+    if (!admin || dirname(admin) !== real(join(common, 'worktrees'))) return `${p} names ${named ?? 'no gitdir'}, not a worktree of ${common}`;
+    const cd = readFileSync(join(admin, 'commondir'), 'utf8').trim();
+    if (real(resolve(admin, cd)) !== common) return `${join(admin, 'commondir')} names ${cd}, not ${common}`;
+  } catch (e) { return `could not read ${p}: ${e.message}`; }
+  return null;
+}
 function baseWorktree({ main, worktrees, base }) {
   const path = baseWorktreePath(worktrees, base);
   const list = git(main, ['worktree', 'list', '--porcelain']);
@@ -87,7 +107,10 @@ function baseWorktree({ main, worktrees, base }) {
     branch: /^branch refs\/heads\/(.+)$/m.exec(b)?.[1],
     detached: /^detached$/m.test(b),
   })).find((w) => w.dir && real(w.dir) === real(path));
-  if (mine && (mine.detached || mine.branch === base)) return { ok: true, path, made: false };
+  if (mine && (mine.detached || mine.branch === base)) {
+    const bad = ownPointer(main, path, real);
+    return bad ? { ok: false, path, why: `${bad}, so desk runs no git there: move ${path} aside so the base worktree can be made again` } : { ok: true, path, made: false };
+  }
   if (mine) return { ok: false, path, why: `${path} has ${mine.branch ?? 'another branch'} checked out, not ${base}: move it aside so the base worktree can be made` };
   if (existsSync(path)) return { ok: false, path, why: `${path} exists but is not a worktree of ${main}: move it aside so the base worktree can be made` };
   const fetched = git(main, ['fetch', '-q', 'origin', `refs/heads/${base}:refs/remotes/origin/${base}`]);

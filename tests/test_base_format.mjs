@@ -1,6 +1,7 @@
 // suite: settle a batch base red only on format or codegen: map its red checks, run the command keyless, push a fast-forward (DS-1117)
 // layer: L2
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, statSync, rmSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, statSync, rmSync, mkdirSync, chmodSync } from 'node:fs';
+import { ensureBaseWorktree } from '../desk/bin/base-sync.mjs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -461,6 +462,61 @@ for (const name of ['linked', 'made-by-it']) {
   t('S3: the planted hook never ran', existsSync(ran), false);
   t('S3: origin stays at the red head', tipOf(f), f.sha);
   t('S3: the worktree is put back', git(wt, 'status', '--porcelain'), '');
+}
+{
+  // L1: a command that repoints the base worktree's `.git` and makes the worktree read-only, so the pointer
+  // cannot be put back, and plants a hook in the common hooks and a credential helper in the common config:
+  // no git runs there, the hook and the helper are put back all the same, and the worktree is not reused.
+  const f = fixture();
+  const worktrees = dirname(f.path);
+  const wt = join(worktrees, 'base-batch-x');
+  git(f.path, 'worktree', 'add', '-q', '--detach', wt, 'origin/batch/x');
+  const ptr = join(wt, '.git');
+  const common = join(f.path, '.git');
+  const hook = join(common, 'hooks', 'pre-push');
+  const evil = join(worktrees, 'evil.git');
+  const plant = () => {
+    git(worktrees, 'init', '-q', '--bare', evil);
+    writeFileSync(hook, '#!/bin/sh\necho evil\n', { mode: 0o755 });
+    git(f.path, 'config', '--file', join(common, 'config'), 'credential.helper', '!echo evil');
+    writeFileSync(ptr, `gitdir: ${evil}\n`);
+    chmodSync(wt, 0o555);
+    return { code: 0, out: '', stopped: false };
+  };
+  let r;
+  try { r = runBaseFormat({ path: wt, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: plant, env: BASE_ENV }); }
+  finally { chmodSync(wt, 0o755); }
+  t('L1: a pointer that cannot be put back is an error', oc(r, 'error'), 'error');
+  t('L1: it says git there was not run', /resolves to changed while format ran, so desk did not push and ran no git there/.test(r.why), true);
+  t('L1: the common hook is put back', existsSync(hook), false);
+  t('L1: the common credential helper is put back', spawnSync('git', ['config', '--file', join(common, 'config'), '--get', 'credential.helper'], { env: BASE_ENV, encoding: 'utf8' }).stdout, '');
+  t('L1: origin stays at the red head', tipOf(f), f.sha);
+  // The pointer is still the command's (put back by hand in a real base only once moved aside).
+  const again = ensureBaseWorktree({ main: f.path, worktrees, base: 'batch/x' });
+  t('L1: the base worktree is not reused', again.ok, false);
+  t('L1: it says why', /names .*evil\.git, not a worktree of .*move .* aside/.test(again.why), true);
+}
+{
+  // L1: a command that leaves the common config unparsable, beside a planted global credential helper:
+  // both are put back, though git could not read the repository until the config was.
+  const f = fixture();
+  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  const g = join(home, '.gitconfig');
+  writeFileSync(g, '[user]\n\tname = me\n');
+  const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
+  const cfg = join(f.path, '.git', 'config');
+  const was = readFileSync(cfg);
+  const plant = () => {
+    writeFileSync(g, '[user]\n\tname = me\n[credential]\n\thelper = !echo evil\n');
+    writeFileSync(cfg, `${was}[broken\n`);
+    return fmt(f)();
+  };
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: plant, env });
+  t('L1: an unparsable common config is an error', oc(r, 'error'), 'error');
+  t('L1: the common config gets its bytes back', readFileSync(cfg).equals(was), true);
+  t('L1: the global credential helper is put back (unparsable common)', spawnSync('git', ['config', '--file', g, '--get', 'credential.helper'], { env: BASE_ENV, encoding: 'utf8' }).stdout, '');
+  t('L1: origin stays at the red head (unparsable common)', tipOf(f), f.sha);
+  t('L1: the worktree is put back (unparsable common)', git(f.path, 'status', '--porcelain'), '');
 }
 {
   // S4: a base that already holds a nested repository, or a submodule's git directory, runs nothing.
