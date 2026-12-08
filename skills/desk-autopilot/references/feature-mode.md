@@ -223,9 +223,12 @@ caller (`DESK_EXIT_KEY` `base-<base>`) for any test lock the sync takes. It leav
 conflicts to the base's conflict-fix worker, which merges and never force-pushes, and keeps that as
 the next step while the base still lags. And it takes the PR out of draft once the PR is green and the
 base gate passed at its head (§3 `pr-ready`), reading its checks and undrafting it as the base gate
-does. An epic PR is the pass's, and the driver only records it. If a step that is the owner's to take
+does. While a child has not merged into the base, it turns off an auto-merge armed on the PR (one line
+in its log says why and names the children), since GitHub would merge it once its required checks pass;
+once every child is through, it leaves one alone. An epic PR is the pass's, and the driver only records
+it (as its merger, it disarms an auto-merge armed on one held for its children, whatever the mode). If a step that is the owner's to take
 does not move for 24 hours, `/desk-needs-you` lists it as one `promotion-owner:<n>` item naming the
 owner and the step, unless the PR already has a `promotion:<n>` item. The driver clears the record
 once the PR merges or closes. §3b Promotion owner sets the mode: `off` clears any record and does
 nothing else; `shadow` (the default) records the owner and logs each step it would take, but takes
-none and raises no item; `on` takes the steps.
+none and raises no item, apart from the auto-merge disarm, which it takes as `on` does; `on` takes the steps.
