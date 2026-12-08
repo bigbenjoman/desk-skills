@@ -348,9 +348,11 @@ export function judgementSort(items, mode, c = {}) {
 // 'unclassified', ticket, item, text}), and at shadow per item a code step would have settled
 // ({kind: 'would-skip', ticket, item, rule}). Every row has its `at`.
 export const deciderLogPath = (state) => join(state, 'decider.jsonl');
-export function readDeciderLog(state) {
+export const readDeciderLog = (state) => jsonlRows(deciderLogPath(state));
+// Each line of jsonl file `path` that parses to an object; none where it cannot be read.
+export function jsonlRows(path) {
   let text = '';
-  try { text = readFileSync(deciderLogPath(state), 'utf8'); } catch { return []; }
+  try { text = readFileSync(path, 'utf8'); } catch { return []; }
   return text.split('\n').flatMap((l) => { if (!l) return []; try { const v = JSON.parse(l); return v && typeof v === 'object' ? [v] : []; } catch { return []; } });
 }
 export function logDecider(state, rows) {

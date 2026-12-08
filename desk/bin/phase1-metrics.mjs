@@ -8,34 +8,36 @@
 //                     baseline's. Pass when down DECIDER_CUT or more.
 //   repeat parks      decider.jsonl repeat rows, per REPEAT_DAYS. Pass at REPEAT_MAX or fewer.
 //   put-offs unshown  not-now put-offs whose deadline passed more than one pass cycle before the window
-//                     ended and that no pass has said so of (resurfaced_at). Pass at none.
+//                     ended and that no pass had said so of (resurfaced_at) by then, the register read
+//                     as it stood at the window's end (not-now.mjs entriesAsOf). Pass at none.
 //   wrong restarts    stall-restart.jsonl would-restarts (the shadow) whose worker went on to finish the
 //                     stage it was flagged at before any restart, park or failure, judged as a NOT
 //                     PROGRESSING flag is (gate-report.mjs flagVerdict). Pass at none, with none open.
 //   calls per admit   model calls per ticket admitted (ticket ledger admitted events), each ticket's
-//                     triage count: its record's model_calls, a rules record's, or the calls file. An
-//                     admit with no count is left out, not counted as none. Pass when down CALLS_CUT or more.
+//                     triage count: its record's model_calls, a rules record's, or the calls file. A
+//                     record from before calls were counted (DS-1136) is PRE_COUNT_CALLS, the one model
+//                     triage every triage then made, so a baseline is never higher than it was. An admit
+//                     with no record is left out, not counted as none. Pass when down CALLS_CUT or more.
 //
 // The ratio metrics judge only on MIN_WAITS or more of what they divide by (settled waits, baseline
 // sessions, admits with a count in each window); a repo with no Phase 1 records in the window at all is
 // too few to judge on every metric, never a pass.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import * as E from './desk-env.mjs';
-import { allBatches } from './batches.mjs';
 import { callsLeft, rulesPath, statePath } from './batch-state.mjs';
-import { readDeciderLog, settleCounts } from './decider.mjs';
+import { jsonlRows, readDeciderLog, settleCounts } from './decider.mjs';
 import { readDecisions } from './decisions.mjs';
-import { flagVerdict, MIN_WAITS, stopRows } from './gate-report.mjs';
-import { readRegister } from './not-now.mjs';
+import { flagVerdict, MIN_WAITS, repoRecordsOf, stopRows } from './gate-report.mjs';
+import { entriesAsOf, registerLines } from './not-now.mjs';
 import { read as readLedger } from './ticket-ledger.mjs';
 
-export { MIN_WAITS };
 export const CODE_SHARE = 0.5;
 export const DECIDER_CUT = 0.7;
 export const REPEAT_MAX = 10;
 export const REPEAT_DAYS = 14;
 export const CALLS_CUT = 0.5;
+export const PRE_COUNT_CALLS = 1;
 const DAY_MS = 86_400_000;
 
 // ---- reading -----------------------------------------------------------------------------------------
@@ -47,21 +49,17 @@ export function sessionTimes(state) {
   return names.flatMap((n) => { const m = RUN_FILE.exec(n); const ms = m ? Date.parse(`${m[1]}:${m[2]}:${m[3]}.${m[4]}Z`) : NaN; return Number.isFinite(ms) ? [ms] : []; });
 }
 
-const jsonl = (path) => {
-  let text = '';
-  try { text = readFileSync(path, 'utf8'); } catch { return []; }
-  return text.split('\n').flatMap((l) => { if (!l) return []; try { const v = JSON.parse(l); return v && typeof v === 'object' ? [v] : []; } catch { return []; } });
-};
 const readJson = (path) => { try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; } };
 const intOf = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
 
-// The model calls ticket `key`'s triage made, from the first of `states` holding a count, or null.
+// The model calls ticket `key`'s triage made, from the first of `states` holding a count; else
+// PRE_COUNT_CALLS where one holds a record written before calls were counted, else null.
 export function triageCalls(states, key) {
   for (const s of states) {
     const n = intOf(readJson(statePath(s, 'triage', key))?.model_calls) ?? intOf(readJson(rulesPath(s, key))?.model_calls) ?? callsLeft(s, key);
     if (n != null) return n;
   }
-  return null;
+  return states.some((s) => readJson(statePath(s, 'triage', key))) ? PRE_COUNT_CALLS : null;
 }
 
 // Repo `repo`'s records ({ slug, ledger, states }, gate-report.mjs configuredRepoRecords' shape):
@@ -71,10 +69,11 @@ export function gather(repo) {
   let events = [];
   try { events = existsSync(join(repo.ledger, 'ledger')) ? readLedger(repo.ledger).events : []; } catch { /* unread: none */ }
   const stops = stopRows(states);
-  const restarts = states.flatMap((s) => jsonl(join(s, 'stall-restart.jsonl'))).filter((e) => e.kind === 'would-restart' && Number.isFinite(Date.parse(e.at)))
+  const restarts = states.flatMap((s) => jsonlRows(join(s, 'stall-restart.jsonl'))).filter((e) => e.kind === 'would-restart' && Number.isFinite(Date.parse(e.at)))
     .map((e) => { const flag = { key: e.key, stage: e.stage, at: Date.parse(e.at) }; return { ...flag, verdict: flagVerdict(events, stops, flag) }; });
   const admits = events.filter((ev) => ev.type === 'admitted').map((ev) => ({ key: ev.key, at: Date.parse(ev.at), calls: triageCalls(states, ev.key) }));
-  const putOffs = states.flatMap((s) => { const r = readRegister(s, { write: false }); return r.ok ? [...r.entries.values()] : []; });
+  // Each state folder's register as its lines, so a window reads it as it stood at its end.
+  const putOffs = states.flatMap((s) => { const r = registerLines(s); return r.ok ? [r.lines] : []; });
   return {
     slug: repo.slug,
     sessions: states.flatMap(sessionTimes),
@@ -87,9 +86,8 @@ export function gather(repo) {
 
 // The repo the current directory is in, as gather reads it.
 export function repoRecords(slug = E.repoSlug()) {
-  let states = [];
-  try { states = allBatches(slug).map((b) => b.state); } catch { /* no batches */ }
-  return { slug, ledger: dirname(E.batchPaths(slug).queue), states: [E.batchPaths(slug).state, ...states] };
+  const r = repoRecordsOf(slug);
+  return { ...r, states: [E.batchPaths(slug).state, ...r.states] };
 }
 
 // ---- figures -----------------------------------------------------------------------------------------
@@ -104,9 +102,10 @@ export function figuresOf(r, w, graceMs = 0) {
   const admits = r.admits.filter((a) => inside(a.at, w));
   const counted = admits.filter((a) => a.calls != null);
   const restarts = r.restarts.filter((f) => inside(f.at, w));
-  const unshown = r.putOffs.filter((e) => !e.claim && !e.dismissed && Date.parse(e.deadline ?? '') <= w.to - graceMs && !e.resurfaced_at);
+  const held = r.putOffs.flatMap((lines) => [...entriesAsOf(lines, w.to - 1).values()]);
+  const unshown = held.filter((e) => !e.claim && !e.dismissed && Date.parse(e.deadline ?? '') <= w.to - graceMs && !e.resurfaced_at);
   const records = sessions + s.code + r.log.filter((x) => inside(Date.parse(x.at), w)).length + restarts.length + admits.length
-    + r.putOffs.filter((e) => inside(Date.parse(e.at ?? ''), w)).length;
+    + r.putOffs.flat().filter((e) => e.deadline && inside(Date.parse(e.at ?? ''), w)).length;
   return {
     days, records,
     settles: { code: s.code, decider: s.deciderChanged },

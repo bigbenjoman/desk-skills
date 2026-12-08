@@ -1,6 +1,6 @@
 // suite: phase 1 exit metrics (gate 1 to 2 decided from code settles, decider sessions, repeat parks, put-offs, would-restarts and model calls per admit)
 // layer: L2
-// covers: desk/bin/phase1-metrics.mjs, desk/bin/phase-gate.mjs, desk/bin/gates.json, desk/bin/gate-report.mjs
+// covers: desk/bin/phase1-metrics.mjs, desk/bin/phase-gate.mjs, desk/bin/gates.json, desk/bin/gate-report.mjs, desk/bin/not-now.mjs, desk/bin/decider.mjs
 // phase1-metrics.mjs over fixture records: each criterion's pass, fail and too few, a repo with no
 // records too few on every one, the records read from a repo's state folders, a would-restart judged as
 // a NOT PROGRESSING flag is; then the Gate 1 to 2 row and phase-gate.mjs deciding it with a stubbed Jira.
@@ -32,7 +32,7 @@ const recs = (o = {}) => {
     sessions: [...n(c.baseSessions, (i) => MID + i * 60_000), ...n(c.sessions, (i) => WIN.from + i * 60_000)],
     log: [{ at: iso(WIN.from + 1), kind: 'session', changed: c.decider }, ...n(c.repeats, (i) => ({ at: iso(WIN.from + i * 1000), kind: 'repeat', ticket: `R-${i}` }))],
     decisions: n(c.code, (i) => ({ at: iso(WIN.from + i * 1000), source: 'reconcile' })),
-    putOffs: c.putOffs,
+    putOffs: [c.putOffs],
     restarts: c.restarts.map((verdict, i) => ({ key: `W-${i}`, stage: '4/9', at: WIN.from + DAY, verdict })),
     admits: [...n(c.baseAdmits, (i) => ({ key: `B-${i}`, at: MID + i * 1000, calls: c.baseCalls })), ...n(c.admits, (i) => ({ key: `A-${i}`, at: WIN.from + i * 1000, calls: c.calls }))],
     ledgerFrom: c.ledgerFrom,
@@ -61,13 +61,18 @@ t('repeat parks: 11 in two weeks fails', verdictOf({ repeats: 11 }, 'repeat park
   t('put-offs: one past its deadline and unshown fails, naming its ticket', [verdictOf({ putOffs: [due(WIN.to - DAY)] }, 'put-offs'), judge({ putOffs: [due(WIN.to - DAY)] }).checks[3].text],
     ['fail', 'put-offs past their deadline and unshown: 1 (P-1)']);
   t('put-offs: one shown, dismissed, claimed, or passed within a cycle of the end does not count',
-    [due(WIN.to - DAY, { resurfaced_at: iso(WIN.to) }), due(WIN.to - DAY, { dismissed: true }), due(WIN.to - DAY, { claim: true }), due(WIN.to - 1000)].map((p) => verdictOf({ putOffs: [p] }, 'put-offs')),
+    [due(WIN.to - DAY, { resurfaced_at: iso(WIN.to - 1000) }), due(WIN.to - DAY, { dismissed: true }), due(WIN.to - DAY, { claim: true }), due(WIN.to - 1000)].map((p) => verdictOf({ putOffs: [p] }, 'put-offs')),
     ['pass', 'pass', 'pass', 'pass']);
+  const later = iso(WIN.to + DAY);
+  t('put-offs: the register is read as it stood at the window\'s end, so one shown or cleared after it still counts',
+    [[due(WIN.to - DAY), due(WIN.to - DAY, { resurfaced_at: later })], [due(WIN.to - DAY), { key: 'k', cleared: later }], [due(WIN.to - DAY), { key: 'k', cleared: iso(WIN.to - 1000) }]]
+      .map((lines) => verdictOf({ putOffs: lines }, 'put-offs')),
+    ['fail', 'fail', 'pass']);
 }
 t('wrong restarts: a would-restart whose worker finished the stage fails', verdictOf({ restarts: ['real', 'false'] }, 'wrong restarts'), 'fail');
 t('wrong restarts: one not yet decided is too few, none at all a pass', [verdictOf({ restarts: ['real', 'open'] }, 'wrong restarts'), verdictOf({ restarts: [] }, 'wrong restarts')], ['too few', 'pass']);
 t('calls per admit: down 50% passes, less fails', [verdictOf({ calls: 2 }, 'calls per admit'), verdictOf({ calls: 2.1 }, 'calls per admit')], ['pass', 'fail']);
-t('calls per admit: an admit with no count is left out, so a baseline of them is too few', verdictOf({ baseCalls: null }, 'calls per admit'), 'too few');
+t('calls per admit: an admit with no triage record is left out, so a baseline of them is too few', verdictOf({ baseCalls: null }, 'calls per admit'), 'too few');
 t('calls per admit: fewer than 20 admits with a count is too few', verdictOf({ admits: 19 }, 'calls per admit'), 'too few');
 t('calls per admit: a ledger starting after the baseline does is too few', verdictOf({ ledgerFrom: BASE.from + DAY }, 'calls per admit'), 'too few');
 t('one fail makes the gate a fail, one too few with none failed too few to judge',
@@ -98,9 +103,9 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
   const r = M.gather({ slug: 'o__r', ledger: join(root, 'no-ledger'), states: [state, batch, state] });
   t('the decider sessions are its run records, by the time each is named for', r.sessions, [Date.parse('2026-12-02T10:00:00.000Z')]);
   t('the decider log, the decisions, the would-restarts (not held ones) and the put-offs are read from each state folder once',
-    [r.log.length, r.decisions.length, r.restarts.map((x) => [x.key, x.verdict]), r.putOffs.map((p) => p.ticket)], [1, 1, [['W-1', 'open']], ['P-1']]);
-  t('a triage\'s calls are its record\'s, a rules record\'s or its calls file, and none where none counted them',
-    ['A-1', 'A-2', 'A-3', 'A-4'].map((k) => M.triageCalls([state, batch], k)), [3, 0, 2, null]);
+    [r.log.length, r.decisions.length, r.restarts.map((x) => [x.key, x.verdict]), r.putOffs.flat().map((p) => p.ticket)], [1, 1, [['W-1', 'open']], ['P-1']]);
+  t('a triage\'s calls are its record\'s, a rules record\'s or its calls file; one model call for a record from before calls were counted; none with no record',
+    ['A-1', 'A-2', 'A-3', 'A-4', 'A-5'].map((k) => M.triageCalls([state, batch], k)), [3, 0, 2, M.PRE_COUNT_CALLS, null]);
 }
 
 // A would-restart is wrong where its worker went on to finish the stage, right where a restart came first.

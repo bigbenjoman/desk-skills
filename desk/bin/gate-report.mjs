@@ -240,12 +240,13 @@ export function gate({ baseline, current, cycleS }) {
 // Every configured repo as { slug, root, worktrees, ledger, states }: its dirs (desk-env repoDirs), its
 // ledger's folder beside its standing queue, and every batch's state folder, archived ones included.
 export function configuredRepoRecords() {
-  return E.configuredRepos().map(({ slug }) => {
-    const { root, worktrees } = E.repoDirs(slug);
-    let states = [];
-    try { states = allBatches(slug).map((b) => b.state); } catch { /* no batches */ }
-    return { slug, root, worktrees, ledger: dirname(E.batchPaths(slug).queue), states };
-  });
+  return E.configuredRepos().map(({ slug }) => repoRecordsOf(slug));
+}
+export function repoRecordsOf(slug) {
+  const { root, worktrees } = E.repoDirs(slug);
+  let states = [];
+  try { states = allBatches(slug).map((b) => b.state); } catch { /* no batches */ }
+  return { slug, root, worktrees, ledger: dirname(E.batchPaths(slug).queue), states };
 }
 
 // Every stop row under the state folders `states`, each with its ticket as `key`.
