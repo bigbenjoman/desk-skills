@@ -86,6 +86,7 @@ import { basename, dirname, extname, isAbsolute, join, normalize, relative, reso
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { isEpic } from './desk-q-eta.mjs';
+import { excludeFromGit } from './git-exclude.mjs';
 import { parseCapture } from './stitch-boards.mjs';
 
 const safeId = (s) => E.SAFE_ID.test(String(s ?? '')) && !String(s).includes('..');
@@ -1137,10 +1138,6 @@ export function propose(src, { root, dir, ref, worktrees }) {
 // Designs live on refs no ordinary clone or fetch downloads, one ref per saved folder, one commit per
 // save. A worktree unpacks them into the design directory, which git ignores.
 const DESIGN_REFS = 'refs/desk/designs/';
-// Whether a `claude --cloud` session can fetch refs/desk/*, as the cloud smoke test (DS-1289) records
-// it. False, the safe side, until it records that one can (Ben, 2026-12-08): design tickets are then
-// refused to cloud sessions and run locally. Nothing is pushed to a branch for them either way.
-export const CLOUD_FETCHES_DESK_REFS = false;
 
 const NET_TIMEOUT = 60_000;
 const gitRaw = (root, args, { env, input, encoding = 'utf8', timeout } = {}) => execFileSync('git', ['-C', root, ...args], {
@@ -1154,11 +1151,15 @@ const withTempIndex = (fn) => {
 };
 
 // The files of a saved folder the keep rule keeps (collect's, for a snapshot): every file but the
-// renders, which it returns as `dropped`. source.json and the README are kept as they are.
+// renders, which it returns as `dropped`. source.json and the README are kept as they are. The
+// render records the renderer writes beside the renders (screens/screens.json, screens/.gitignore)
+// go with them, as save treats them: kept, they would list images the ref does not hold and make a
+// rendered copy read as a save not yet published. Finder's .DS_Store is not a file of the design and
+// is left off too. Every file left off is in `dropped`, so publish prints it.
 export function keptFiles(folder) {
   const all = walkFiles(folder);
   const files = new Set(all.filter((f) => f === 'source.json' || f === 'README.md'));
-  const dropped = keepRest(folder, all, files, {});
+  const dropped = [...keepRest(folder, all, files, {}), ...all.filter((f) => basename(f) === '.DS_Store')].sort();
   return { files: [...files].sort(), dropped };
 }
 
@@ -1198,17 +1199,6 @@ export function unpackTree(root, rev, dest) {
     at = nl + 1 + size + 1;
   }
   return entries.length;
-}
-
-// Adds <pattern> to the clone's info/exclude, shared by every worktree, as setup-worktree.sh's
-// exclude_from_git does: out of `git status` without touching the repo's .gitignore.
-function excludeFromGit(root, pattern) {
-  let at = gitOut(root, ['rev-parse', '--git-path', 'info/exclude']);
-  if (!isAbsolute(at)) at = join(root, at);
-  const had = existsSync(at) ? readFileSync(at, 'utf8') : '';
-  if (had.split(/\r?\n/).includes(pattern)) return;
-  mkdirSync(dirname(at), { recursive: true });
-  writeFileSync(at, `${had}${had && !had.endsWith('\n') ? '\n' : ''}${pattern}\n`);
 }
 
 // The source.json a ref's tree holds, or null.
@@ -1716,7 +1706,7 @@ if (isMain) {
       try { settings = E.ghRepoSettings(repo); } catch { /* unreadable: publish keeps the design local */ }
       const visibility = settings?.visibility ?? (settings?.private === true ? 'private' : settings?.private === false ? 'public' : null);
       const r = publish(resolve(src), { root, dir: designDir(), ref: baseRef(root), state: E.stateDir(), force, visibility: visibility && String(visibility).toLowerCase() });
-      for (const d of r.dropped ?? []) console.log(`dropped: ${d} (a rendered screenshot: desk-design render draws them on demand)`);
+      for (const d of r.dropped ?? []) console.log(`dropped: ${d} (${basename(d) === '.DS_Store' ? 'Finder metadata, not a file of the design' : 'a rendered screenshot or its record: desk-design render draws them on demand'})`);
       if (r.state === 'public') console.log(`kept local: ${r.path}: the design stays on this machine because ${repo} is public, and anyone can fetch a public repo's refs`);
       else if (r.state === 'older') { console.log(`refused: ${r.ref} on origin holds version ${r.newer}, newer than version ${r.version} being published, so nothing was pushed; re-save the newer version, or publish --force to make version ${r.version} the newest`); process.exit(3); }
       else {

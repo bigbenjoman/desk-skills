@@ -548,10 +548,10 @@ put(join(dB, DIR, 'DS-1300/draft.txt'), 'not published\n');
 t('DS-1290 fetch: a save not yet published is kept', `${unpackDesign(dB, DIR, 'DS-1300').state} ${existsSync(join(dB, DIR, 'DS-1300/draft.txt'))}`, 'local true');
 unpackTree(dB, p2.sha, join(dB, DIR, 'DS-1300'));
 t('DS-1290 fetch: a copy of an earlier version is brought up to date', `${unpackDesign(dB, DIR, 'DS-1300').state} ${existsSync(join(dB, DIR, 'DS-1300/notes.txt'))}`, 'fetched true');
-const clash = join(T, 'design-clash');
-put(join(clash, 'source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/clash', version: '1', dir: 'KAN-727' }));
-put(join(clash, 'project/index.html'), '<h1>clash</h1>');
-t('DS-1290 publish: a folder the base tracks for another artifact is refused', throws(() => publish(clash, { ...P, root: pRoot })).includes('docs/design/KAN-727/ on origin/main holds'), true);
+const clashDir = join(T, 'design-clash');
+put(join(clashDir, 'source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/clash', version: '1', dir: 'KAN-727' }));
+put(join(clashDir, 'project/index.html'), '<h1>clash</h1>');
+t('DS-1290 publish: a folder the base tracks for another artifact is refused', throws(() => publish(clashDir,{ ...P, root: pRoot })).includes('docs/design/KAN-727/ on origin/main holds'), true);
 const other = join(T, 'design-other');
 put(join(other, 'source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/other', version: '1', dir: 'DS-1300' }));
 put(join(other, 'project/index.html'), '<h1>other</h1>');
@@ -571,8 +571,10 @@ put(join(kSaved, 'screens/screens.json'), JSON.stringify({ images: [{ file: 'scr
 put(join(kSaved, 'screens/.gitignore'), '/a@390.png\n'); writeFileSync(join(kSaved, 'screens/a@390.png'), PNG);
 put(join(kSaved, 'png/old.png'), PNG); put(join(kSaved, 'screenshots/x.webp'), PNG);
 put(join(kSaved, 'png/hero.png'), PNG); put(join(kSaved, 'notes.md'), 'The hero is ![hero](png/hero.png).\n');
+put(join(kSaved, '.DS_Store'), 'finder\n');
 const k2 = publish(kSaved, { ...P, root: dB });
-t('DS-1290 AC1 keep rule, saved folder: every render is dropped and returned to print', `${k2.state} ${k2.dropped.join()}`, 'published board@1280.jpg,png/old.png,screens/.gitignore,screens/a@390.png,screens/screens.json,screenshots/x.webp');
+t('DS-1290 AC1 keep rule, saved folder: every render, its render records and .DS_Store are dropped and returned to print', `${k2.state} ${k2.dropped.join()}`, 'published .DS_Store,board@1280.jpg,png/old.png,screens/.gitignore,screens/a@390.png,screens/screens.json,screenshots/x.webp');
+t('DS-1290 AC1 keep rule, saved folder: nothing dropped is on the ref', k2.dropped.filter((f) => treeFiles(dB, k2.ref).includes(f)).join(), '');
 t('DS-1290 AC1 keep rule, saved folder: the image a text file names and the other files are kept', `${treeFiles(dB, k2.ref).includes('png/hero.png')} ${treeFiles(dB, k2.ref).includes('notes.md')} ${treeFiles(dB, k2.ref).includes('source.json')} ${treeFiles(dB, k2.ref).some((f) => /\.(png|jpg|webp)$/.test(f) && f !== 'png/hero.png')}`, 'true true true false');
 // AC3, AC4: a second clone publishing an older version is refused, naming both, unless --force.
 put(join(kSnap, 'source.json'), JSON.stringify({ ...json(join(kSnap, 'source.json')), version: '2' }));
@@ -612,7 +614,17 @@ t('DS-1290 readers: a published design is saved', checkTicket(onRefs, { root: jo
 t('DS-1290 readers: without the refs it is not', checkTicket(onRefs, { root: join(T, 'design-c'), dir: DIR, ref: 'origin/main' }).map((f) => f.severity).join(), 'blocking');
 t('DS-1290 copies: a published design is read from its folder, naming the ref', copiesOf(onRefs.text, { root: join(T, 'design-c'), dir: DIR, ref: 'origin/main', refs: cRefs }).map((c) => `${c.copy} ${c.ref}`).join(), 'docs/design/DS-1300/ refs/desk/designs/DS-1300');
 put(join(T, 'design-c', DIR, 'DS-1300/source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/clash' }));
-t('DS-1290 copies: a folder holding another artifact is not read as the published design', copiesOf(onRefs.text, { root: join(T, 'design-c'), dir: DIR, ref: 'origin/main', refs: cRefs }).map((c) => `${c.copy} ${c.ref}`).join(), 'null null');
+// A --filter=blob:none clone fetches the refs without their blobs: the readers still read each
+// source.json, fetching it on demand from origin, and count the published design as saved.
+git(dOrigin, 'config', 'uploadpack.allowFilter', 'true');
+const dLazy = join(T, 'design-lazy');
+execFileSync('git', ['clone', '-q', '--filter=blob:none', `file://${dOrigin}`, dLazy], { stdio: 'ignore' });
+fetchDesignRefs(dLazy);
+t('DS-1290 blob:none: the fetched design refs arrive without their blobs', git(dLazy, 'rev-list', '--objects', '--missing=print', 'refs/desk/designs/DS-1300').split('\n').some((l) => l.startsWith('?')), true);
+const lazyRefs = publishedDesigns(dLazy, DIR);
+t('DS-1290 blob:none: publishedDesigns reads the published design', `${lazyRefs.offline} ${lazyRefs.designs.map((d) => `${d.name} ${d.url}`).includes('DS-1300 https://claude.ai/design/p/refs1')}`, 'false true');
+t('DS-1290 blob:none: checkTicket counts the published design as saved', checkTicket(onRefs, { root: dLazy, dir: DIR, ref: 'origin/main', refs: lazyRefs }).length, 0);
+t('DS-1290 copies: a folder holding another artifact is not read as the published design',copiesOf(onRefs.text, { root: join(T, 'design-c'), dir: DIR, ref: 'origin/main', refs: cRefs }).map((c) => `${c.copy} ${c.ref}`).join(), 'null null');
 // AC5: with origin unreachable, the readers fall back on this machine's copies and say so.
 git(dB, 'remote', 'set-url', 'origin', join(T, 'no-such-origin.git'));
 const offline = publishedDesigns(dB, DIR);
