@@ -197,7 +197,7 @@ import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { frame, makeFeed, openStream } from './desk-ui-events.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
-import { ID as SESSION_ID, claimLock, makeBroker, registryPath, seedOf, shellWord, shownArgs } from './desk-ui-sessions.mjs';
+import { ID as SESSION_ID, claimLock, dropHold, heldBy, makeBroker, registryPath, seedOf, shellWord, shownArgs, writeHold } from './desk-ui-sessions.mjs';
 import { isHeld, tryLock, unlock } from './dir-lock.mjs';
 import { runningHere } from './pass/shared.mjs';
 import { dirUsers, processCwds, usersText } from './suite-wait.mjs';
@@ -482,8 +482,10 @@ const MAX_STDIN_BODY = 128 * 1024;
 const OPEN_STATUS = { place: 400, skill: 400, ticket: 400, login: 400, repo: 400, argv: 400, cwd: 400, env: 400,
   checkout: 409, running: 409, busy: 409, limit: 429, unavailable: 503, claude: 503 };
 const TERMINAL_STATUS = { not_found: 404, exited: 409, data: 400, unavailable: 503 };
-// How long a skill opened in Terminal keeps its worktree's claim waiting for Terminal's shell to get there.
-const ARRIVE_MS = 5000;
+// How long a skill opened in Terminal holds its worktree (its hold record, desk-ui-sessions.mjs writeHold)
+// while Terminal's shell has not got there, and how often this server looks for it to drop the record.
+const ARRIVE_MS = 10 * 60 * 1000;
+const ARRIVE_POLL_MS = 1000;
 const EMAIL = /^[^\s@`]{1,128}@[^\s@`]{1,128}\.[^\s@`]{1,63}$/;
 const MAX_MESSAGE = 16000;
 const MAX_MESSAGE_BODY = 6 * MAX_MESSAGE + 1024;
@@ -505,6 +507,8 @@ function ticketWorktree(slug, ticket) {
 function worktreeUser(wt, ticket, batches) {
   const worker = (t) => runningHere(t) || (t?.state === 'running' && t.worktree === wt);
   if (batches.some((b) => worker(b.q?.tickets?.[ticket]))) return { kind: 'worker', text: `${ticket}'s worker is running in its worktree` };
+  const hold = heldBy(E.HOME, wt);
+  if (hold) return { kind: 'process', text: hold.why };
   const users = dirUsers(wt, [process.pid], processCwds({ fresh: true })) ?? [];
   return users.length ? { kind: 'process', text: `its worktree is the working directory of ${usersText(users)}` } : null;
 }
@@ -1355,7 +1359,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const main = batches.find((r) => r.batch == null) ?? batches[0];
     let root;
     try { root = Q.checkoutOf(main, `open ${skill} in`).cwd; } catch (e) { return refused('checkout', e.message); }
-    let cwd = root, release = null;
+    let cwd = root, release = null, hold = null;
     if (ticket) {
       if (batches.some((b) => b.q?.tickets?.[ticket]?.state === 'running')) return refused('running', `A worker is running ${ticket} in its worktree, so nothing opened: wait for it to finish.`);
       const rec = batches.map((b) => b.q?.tickets?.[ticket]).find(Boolean);
@@ -1367,19 +1371,41 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         const claim = await worktreeClaim(cwd, ticket, async () => (await loadAll()).all.filter((r) => r.slug === slug));
         if (claim.why) return refused('busy', `${ticket}'s worktree can't be used now: ${claim.why}. Nothing opened; try again once it is free.`);
         release = claim.release;
+        // Terminal's shell reaches the worktree only once its rc files have run, however long that is:
+        // a hold record, written under the claim lock, holds the worktree until it does (watchArrival).
+        if (place === 'terminal') {
+          try {
+            hold = writeHold(E.HOME, cwd, { until: Date.now() + ARRIVE_MS, why: `/${skill} ${ticket} was opened in Terminal, whose shell has not reached the worktree yet` });
+          } catch (e) {
+            release();
+            return refused('busy', `${ticket}'s worktree could not be held for Terminal (${e.message}), so nothing opened.`);
+          }
+        }
       }
     }
-    // The claim holds until a process works in the worktree, which the pass's check under the lock
-    // (pass.mjs recordUnlessTalk) then sees: the pty's claude at once, Terminal's shell once it gets there.
+    // The claim holds until the skill has started: the pty's claude works in the worktree at once, which
+    // the pass's check under the lock (pass.mjs recordUnlessTalk userHold) then sees; Terminal's shell is
+    // held for by its hold record, which the pass reads too, until it gets there.
     try {
       const r = await startSkill({ slug, skill, ticket, other, cols, rows, place, Q, all, main, root, cwd });
-      if (release && r.ok && place === 'terminal') await arrived(cwd);
+      if (hold) { if (r.ok) watchArrival(cwd, hold); else dropHold(E.HOME, cwd, hold); }
       return r;
+    } catch (e) {
+      if (hold) dropHold(E.HOME, cwd, hold);
+      throw e;
     } finally { release?.(); }
   }
-  // Waits up to ARRIVE_MS for a process other than this server to work in `dir`.
-  async function arrived(dir) {
-    for (let t = 0; t < ARRIVE_MS && !(dirUsers(dir, [process.pid], processCwds({ fresh: true })) ?? []).length; t += 250) await new Promise((r) => setTimeout(r, 250));
+  // Drops `dir`'s hold record `token` once a process other than this server works in `dir`, which then
+  // holds it by itself; stops when the record has ended or been replaced. A server that stops first
+  // leaves the record to end at its `until`.
+  function watchArrival(dir, token) {
+    const timer = setInterval(() => {
+      if (heldBy(E.HOME, dir)?.token !== token) return clearInterval(timer);
+      if (!(dirUsers(dir, [process.pid], processCwds({ fresh: true })) ?? []).length) return undefined;
+      dropHold(E.HOME, dir, token);
+      return clearInterval(timer);
+    }, ARRIVE_POLL_MS);
+    timer.unref?.();
   }
   // openSkill once the folder is settled (and, for a worktree, claimed): the login, then the start.
   async function startSkill({ slug, skill, ticket, other, cols, rows, place, Q, all, main, root, cwd }) {

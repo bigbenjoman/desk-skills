@@ -56,6 +56,34 @@ export function heldFolders(file) {
 export function claimLock(home, dir) {
   return join(home, '.desk-autopilot', 'ui', 'claims', `${createHash('sha256').update(realPathOf(dir)).digest('hex').slice(0, 24)}.lock`);
 }
+// A skill opened in Terminal holds its worktree from the open until Terminal's shell gets there, however
+// slowly its rc files run: a hold record beside the claim lock, written by desk-ui under that lock before
+// Terminal opens and removed once a process works in the worktree (which then holds it by itself). The
+// record carries its own end, `until`, so a Terminal that never gets there frees the worktree by itself,
+// with no server left to remove it.
+export const holdPath = (home, dir) => claimLock(home, dir).replace(/\.lock$/, '.hold');
+// Writes `dir`'s hold record: { token, until, why }. -> the token, which dropHold checks.
+export function writeHold(home, dir, { until, why }) {
+  const file = holdPath(home, dir);
+  const token = randomBytes(8).toString('hex');
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const tmp = `${file}.${process.pid}.${token}`;
+  writeFileSync(tmp, JSON.stringify({ token, until, why, cwd: realPathOf(dir) }), { mode: 0o600 });
+  renameSync(tmp, file);
+  return token;
+}
+// Removes `dir`'s hold record when it is still the one `token` names (a later open's is left).
+export function dropHold(home, dir, token) {
+  const file = holdPath(home, dir);
+  try { if (JSON.parse(readFileSync(file, 'utf8'))?.token !== token) return; } catch { return; }
+  rmSync(file, { force: true });
+}
+// `dir`'s hold record while it holds at `now`, or null (none, unreadable, or past its end).
+export function heldBy(home, dir, now = Date.now()) {
+  let r;
+  try { r = JSON.parse(readFileSync(holdPath(home, dir), 'utf8')); } catch { return null; }
+  return r && Number.isFinite(r.until) && now < r.until && typeof r.why === 'string' ? r : null;
+}
 // `dir` with every symlink resolved, the same before it exists as after: the real path of its nearest
 // existing parent, with the parts not yet made added as given.
 export function realPathOf(dir) {

@@ -261,6 +261,26 @@ const movedOpen = { ok: movedHttp.status === 201, id: movedHttp.json?.id };
 t('POST /api/terminals opens a ticket in the worktree the queue recorded for it', [movedHttp.status, await until(() => starts().at(-1)?.cwd === realpathSync(MOVED)), starts().at(-1)?.repoDir], [201, true, MOVED]);
 if (movedOpen.ok) await raw.kill(movedOpen.id);
 
+// ---- a skill opened in Terminal holds its worktree until Terminal's shell gets there, however slowly
+const S = await import(pathToFileURL(join(BIN, 'desk-ui-sessions.mjs')).href);
+const { isHeld } = await import(pathToFileURL(join(BIN, 'dir-lock.mjs')).href);
+t('the terminal in SV-3882\'s worktree has ended', await until(() => !alive(starts().at(-1)?.pid)), true);
+const slow = await B.api('POST', '/api/terminals', { repo: 'acme__studia-web', skill: 'desk-ticket', ticket: 'SV-3882', place: 'terminal' });
+const hold = S.heldBy(H, MOVED);
+t('a Terminal open answers at once, its claim lock released and a hold record left for the pass (pass.mjs userHold)',
+  [slow.status, handoffs.at(-1)?.startsWith(`cd '${MOVED}' &&`), isHeld(S.claimLock(H, MOVED)), Boolean(hold), hold?.until > Date.now() + 5 * 60 * 1000], [201, true, false, true, true]);
+const again = await B.api('POST', '/api/terminals', { repo: 'acme__studia-web', skill: 'desk-ticket', ticket: 'SV-3882', place: 'terminal' });
+t('while no shell has got there, the hold still refuses another start there as busy', [again.status, again.json?.error?.code], [409, 'busy']);
+const shell = spawn('sleep', ['30'], { cwd: MOVED, stdio: 'ignore' });
+t('once a process works in the worktree, the hold record is dropped: the process holds it itself', await until(() => !S.heldBy(H, MOVED), 6000), true);
+shell.kill('SIGKILL');
+S.writeHold(H, MOVED, { until: Date.now() - 1, why: 'ended' });
+t('a hold record past its end holds nothing', S.heldBy(H, MOVED), null);
+const later = S.writeHold(H, MOVED, { until: Date.now() + 60000, why: 'later' });
+S.dropHold(H, MOVED, 'not-its-token');
+t('dropHold leaves a later open\'s record', S.heldBy(H, MOVED)?.token, later);
+S.dropHold(H, MOVED, later);
+
 // ---- the daemon gone: the server reports terminals unavailable and refuses to open one
 daemon.kill('SIGTERM');
 await until(() => daemon.exitCode !== null);

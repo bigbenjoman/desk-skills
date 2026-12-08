@@ -333,6 +333,7 @@ import {
 import { readLedger as readSpendLedger } from './desk-spend.mjs';
 import {
   claimLock,
+  heldBy,
   heldFolders,
   registryPath,
 } from './desk-ui-sessions.mjs';
@@ -1781,7 +1782,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   E, DEFAULT_BRANCH, GH_REPO,
   ownedBrief, reviewRun, handoffStart, handoffPr, lastLine, freePort, memHeld, leaseToWorker, startModel, preflightStart, actedOn, fixStarted,
-  recordUnlessTalk, conversationHold, holdForTalk, claimCause,
+  recordUnlessTalk, conversationHold, userHold, holdForTalk, claimCause,
   get RESUME() { return RESUME; },
   get conflictHandle() { return conflictHandle; },
   get WORKTREES() { return WORKTREES; },
@@ -6340,8 +6341,12 @@ function conversationHold(wt) {
   return talk ? `${CONVERSATION_HOLD} ${wt} (pid ${talk.pid})` : null;
 }
 // A process the pass did not start working in worktree `wt` (a skill in a Desk terminal or in Terminal,
-// say), read afresh, as the hold's why, or null.
+// say), or a skill desk-ui opened in Terminal whose shell has not got there yet (its hold record,
+// desk-ui-sessions.mjs heldBy), as the hold's why, or null. Pass `processCwds({ fresh: true })` under
+// the claim lock.
 function userHold(wt, cwds = processCwds()) {
+  const hold = heldBy(E.HOME, wt);
+  if (hold) return `its worktree ${wt} is held: ${hold.why}`;
   const users = dirUsers(wt, [process.pid, process.ppid], cwds) ?? [];
   return users.length ? `its worktree ${wt} is the working directory of ${usersText(users)}, which the pass did not start` : null;
 }
