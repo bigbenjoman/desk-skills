@@ -21,6 +21,7 @@
 // The §3c rule ledger and the rows inside a 'table' entry's table are the person's own, so they have
 // no entries.
 
+import { posix } from 'node:path';
 import { behaviourOf } from './behaviours.mjs';
 import { parseHostActions, REGISTRY, holdCheckIds } from './host-actions.mjs';
 import { PROD_ROWS, PROD_REFUSED_WHY } from './standing.mjs';
@@ -31,6 +32,20 @@ export class DeskConfigError extends Error {}
 export const isNone = (v) => (Array.isArray(v) ? v.length === 1 && isNone(v[0]) : /^none$/i.test(String(v ?? '').trim()));
 // `none` beside other items is a note written in backticks, which configValues refuses.
 export const mixesNone = (items) => items.length > 1 && items.some((x) => isNone(x));
+
+// §2 Design canvases directory as every reader takes it: repo-relative, `/`-separated, no trailing
+// slash; `docs/design` where unset or TODO, null where `none`. `override` (DESK_DESIGN_DIR, where the
+// caller honours it) wins over the row. Throws on a folder outside the repo.
+export function designDirOf(raw, override) {
+  const given = String(override || [].concat(raw ?? [])[0] || '').trim().replace(/^`|`$/g, '');
+  const v = given && !/^todo\b/i.test(given) ? given : 'docs/design/';
+  if (isNone(v)) return null;
+  const rel = posix.normalize(v.replace(/\\/g, '/')).replace(/\/+$/, '');
+  if (rel === '.' || rel === '..' || rel.startsWith('/') || rel.startsWith('../')) {
+    throw new DeskConfigError(`config §2 "Design canvases directory" must be a folder inside the repo, not ${v}`);
+  }
+  return rel;
+}
 
 // ---- the row grammars ------------------------------------------------------------------------
 // desk-env re-exports each under the same name.
@@ -858,13 +873,18 @@ export const ROWS = Object.freeze([
   v('reconcile-landed-hold', '3b', 'Reconcile: landed blockers', 'off-shadow-on', 'on', dflt('on')),
   v('reconcile-typed-clears', '3b', 'Reconcile: prose waits on one ticket', 'off-shadow-on', 'on', dflt('on')),
   v('reconcile-retry', '3b', 'Reconcile: retry failed tickets', 'off-shadow-on', 'on', dflt('on')),
+  v('reconcile-put-off-cleared', '3b', 'Reconcile: cleared put-offs', 'off-shadow-on', 'on', dflt('on')),
   v('decider-judgement-only', '3b', 'Decider: judgement items only', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('settle-release-landed', '3b', 'Settle: release landed holds', 'off-shadow-on', 'shadow', dflt('off')),
   v('settle-close-superseded', '3b', 'Settle: close superseded PRs', 'off-shadow-on', 'shadow', dflt('off')),
   v('settle-drop-worktree', '3b', 'Settle: remove finished worktrees', 'off-shadow-on', 'shadow', dflt('off')),
+  v('auto-unblock', '3b', 'Auto-unblock', 'off-shadow-on', 'shadow', dflt('off')),
+  v('unblock-base-move', '3b', "Unblock: move to the blocker's base", 'off-shadow-on', 'on', dflt('on')),
   v('settle-link-mirror', '3b', 'Settle: mirror Blocked by lines', 'off-shadow-on', 'shadow', dflt('off')),
+  v('settle-adopt-pr', '3b', 'Settle: adopt the containing PR', 'off-shadow-on', 'shadow', dflt('off')),
   v('promotion-owner', '3b', 'Promotion owner', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('promotion-lag-cap', '3b', 'Promotion lag cap (hours)', 'number', '24', dflt('24')),
+  v('promotion-merge', '3b', 'Promotion merge', 'yes-no', 'no', dflt('no')),
   v('ask-gate', '3b', 'Ask gate', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('feature-main-first', '3b', 'Feature main first', 'off-shadow-on', 'shadow', dflt('off')),
   v('gate-advance', '3b', 'Phase gate advance', 'off-dry-on', 'on', dflt('on')),

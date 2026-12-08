@@ -476,6 +476,8 @@ if (mode === 'triage') {
     ...BIN_FORMS.flatMap((b) => [`Bash(${b}/harvest.mjs --check-done:*)`, `Bash(node ${b}/harvest.mjs --check-done:*)`]),
     // desk-pr's closing-keyword check on a PR body file: reads it and writes nothing.
     ...BIN_FORMS.flatMap((b) => [`Bash(${b}/closing-keywords.mjs:*)`, `Bash(node ${b}/closing-keywords.mjs:*)`]),
+    // desk-pr's design-files check before each push: reads git (a fetch, a diff) and writes nothing.
+    ...BIN_FORMS.flatMap((b) => [`Bash(${b}/gate.mjs design-files --local:*)`, `Bash(node ${b}/gate.mjs design-files --local:*)`]),
     // desk-review's learned bar (phase 3): review-misses.mjs only prints its path and lines, whatever the arguments.
     ...BIN_FORMS.flatMap((b) => [`Bash(${b}/review-misses.mjs:*)`, `Bash(node ${b}/review-misses.mjs:*)`]),
     // `render` and `compare` open Chromium on the saved boards (and a built Storybook), so only

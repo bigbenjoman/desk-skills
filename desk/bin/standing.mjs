@@ -91,7 +91,8 @@ export function readTaken(state) {
 }
 
 // ---- the merge class's pinned approval -------------------------------------------------------------
-const sameSha = (a, b) => typeof a === 'string' && typeof b === 'string' && /^[0-9a-f]{40}$/i.test(a) && a.toLowerCase() === String(b).toLowerCase();
+// A full 40-hex head equal to another, in any case (promotion-owner.mjs's approval compares heads so too).
+export const sameSha = (a, b) => typeof a === 'string' && typeof b === 'string' && /^[0-9a-f]{40}$/i.test(a) && a.toLowerCase() === String(b).toLowerCase();
 // Whether queue `q`'s tap approved PR `pr` at head `sha` into `target`. -> { ok, why }.
 export function approvalCovers(q, pr, sha, target) {
   const a = q?.approved?.merge;

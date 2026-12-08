@@ -45,6 +45,7 @@ find . -maxdepth 3 \( -name node_modules -o -name .git -o -name .venv \) -prune 
   -o -name Makefile -o -name 'docker-compose*.yml' -o -name 'compose*.yml' -o -name vercel.json \) -print | sort
 jq -r '.packageManager // empty, (.scripts // {} | to_entries[] | "\(.key)\t\(.value)")' package.json
 find . -maxdepth 1 \( -name .claude -o -name .agents -o -iname claude.md -o -iname agents.md \) -print
+node ~/.claude/desk/bin/lfs.mjs in-use .; git lfs version   # the .gitattributes declaring Git LFS, and is git-lfs installed?
 # §4 pre-push and PR-description checks: what CI runs, and any hook already in charge of pushes
 grep -rnE 'run:|pull_request\.(body|title)|PR_BODY' .github/workflows 2>/dev/null
 git config --get core.hooksPath
@@ -88,6 +89,7 @@ git log -n 40 --format='%s%n%b' | grep -ciE 'co-authored-by: *claude|generated w
 git branch -r --sort=-committerdate | head -30
 # §2 and §5 design: where canvases live, the widths the code already uses, the design system's files
 git ls-files | grep -iE '(^|/)(docs/)?design/' | head -20                          # canvases already committed?
+git check-ignore -v --no-index docs/design/.desk-check                              # .gitignore covers it? (the proposed dir)
 git grep -nE 'MOBILE_BREAKPOINT|use-?mobile|viewport[^;]*width|width.?[[:space:]]*:[[:space:]]*[0-9]{3,4}[[:space:]]*[,}]|setViewportSize|--breakpoint-|screens[[:space:]]*:|@media[^{]*(min|max)-width' \
   -- ':!*.lock' ':!*-lock.*' ':!*.min.*' | head -60                                 # use-mobile hooks, e2e viewports, Tailwind screens
 git ls-files | grep -iE '(^|/)(tokens?([.-][a-z]+)*\.(css|scss|json|ts|js)|theme\.(css|scss|json|ts|js)|tailwind\.config\.[cm]?[jt]s|design\.md)$'
@@ -109,6 +111,13 @@ How to turn what you find into rows:
   user every line it prints: how many tickets in flight came in under the old row, and that they
   keep working (an `issue-<n>` ticket's PR still closes its issue). It prints nothing when no ticket
   is affected.
+- **Git LFS.** Where a `.gitattributes` the scan lists declares `filter=lfs` and `git lfs version`
+  fails, tell the user this repo keeps files in Git LFS and git-lfs is not installed, and how to
+  install it, as their own action: `brew install git-lfs` on macOS, `sudo apt install git-lfs` on
+  Linux or WSL, then `git lfs install` once. Say that a worker's worktree holds pointer files and
+  pulls the real ones only when its ticket renders, needs a database or needs local services, so a
+  ticket that needs them fails worktree setup until it is installed. With git-lfs installed, or no
+  `filter=lfs`, say nothing.
 - **Jira credentials.** If `desk-jira where` shows no email or token, tell the user to write them
   (`CREDS` from `desk-env where`), as their own action, and wait:
 
@@ -614,9 +623,17 @@ How to turn what you find into rows:
   ~/.claude/desk/bin/handoff-report.mjs` measures the thresholds sessions ran under and names the
   cheapest within guardrails for either row.
 - **Design canvases directory.** Propose `docs/design/`, or the directory the repo already commits
-  canvases in when the design scan found one. It is relative to the repo root and committed, so
-  autopilot workers and the design agents read the same files; a shared artifact link alone is not
-  an answer, because only the account that made it can edit it.
+  canvases in when the design scan found one. It is relative to the repo root; a shared artifact
+  link alone is not an answer, because only the account that made it can edit it. Canvases are
+  published on `refs/desk/designs`, never committed to a branch: desk's PR gate and the merge driver
+  refuse a PR that adds or changes a file there (`gate.mjs design-files`), naming the fix, outside
+  any folder the default branch still tracks (a legacy folder stays editable). **Where the repo's
+  `.gitignore` does not cover the directory**, propose adding it: `git check-ignore -v --no-index
+  <dir>/.desk-check` prints nothing, or names a source other than a `.gitignore` in the repo (a
+  `.git/info/exclude` or a global excludes file covers only this clone). Show the line, `/<dir>/`
+  (e.g. `/docs/design/`), and write nothing until the user confirms; on a yes, commit it the way the
+  pre-push hook is committed (a new branch named per §5 Branch names, pushed and opened through
+  `desk-pr` under §3 `git-push` and `pr-open`). Skipped where the row is `none`.
 - **Breakpoints.** Start from `390` `768` `1024` `1280` `1440` and merge in every width the design
   scan found in the repo's own code (a use-mobile hook's constant, an e2e or screenshot viewport,
   Tailwind `screens` or `--breakpoint-*`, a width that recurs in `@media` queries), deduplicated and

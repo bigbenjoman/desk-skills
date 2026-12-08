@@ -21,9 +21,20 @@
 // watchdog in its home last ran. Without --repo, every repo the home watches. The home is §4 AWS
 // fallback watch home (watchHome), whose aws-fallback-watch.yml runs the watch or calls this repo's.
 // desk-ci.mjs runs off and status as `desk-ci.mjs aws-fallback off|status`.
-import { realpathSync } from 'node:fs';
+//   node aws-fallback.mjs overflow
+// The other way round, for GITHUB_REPOSITORY alone (.github/workflows/ci-overflow.yml, every 10
+// minutes on the repo's AWS label): when a job queued on a GitHub-hosted ubuntu label has waited over
+// 10 minutes with at least 6 such jobs queued, it turns the repo variable DESK_CI_OVERFLOW on, which
+// tests.yml's and base-tests.yml's runs-on read to pick the AWS label its .github/desk-ci.yml declares,
+// and restarts those workflows' runs that have a hosted job queued and none in progress. Once no job
+// has been queued over 3 minutes for 30 minutes, or the day's AWS minutes (UTC) pass the cap
+// (DESK_CI_OVERFLOW_CAP, default 10,000), it turns it off again, the latter with an issue. Runs and
+// jobs are read with GH_TOKEN, which opens the issue; the variables, cancels and re-runs need
+// OVERFLOW_TOKEN, a fine-grained token with Variables and Actions write on that repo alone.
+import { realpathSync, readFileSync, existsSync } from 'node:fs';
+import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseCiConfig, CI_CONFIG, ghCall, awsSet } from './desk-ci.mjs';
+import { parseCiConfig, CI_CONFIG, ghCall, awsSet, readJobs } from './desk-ci.mjs';
 import { configValue } from './desk-env.mjs';
 import { ROWS } from './config-schema.mjs';
 
@@ -73,9 +84,9 @@ function readLabels(api, repo) {
 }
 
 // -> { on, value, updatedAt }; value null when the repo has no such variable.
-function readFallback(api, repo) {
+function readFallback(api, repo, name = FALLBACK_VAR) {
   try {
-    const v = api(`repos/${repo}/actions/variables/${FALLBACK_VAR}`);
+    const v = api(`repos/${repo}/actions/variables/${name}`);
     return { on: v.value === 'on', value: v.value, updatedAt: v.updated_at ?? null };
   } catch (e) {
     if (e.status === 404) return { on: false, value: null, updatedAt: null };
@@ -83,30 +94,43 @@ function readFallback(api, repo) {
   }
 }
 
-function turnOn(api, repo, cur) {
-  const body = { name: FALLBACK_VAR, value: 'on' };
+// Sets a variable read as `cur` (readFallback) to `value`: created when it does not exist yet.
+function setVar(api, repo, name, cur, value) {
+  const body = { name, value };
   if (cur.value == null) api(`repos/${repo}/actions/variables`, { method: 'POST', body });
-  else api(`repos/${repo}/actions/variables/${FALLBACK_VAR}`, { method: 'PATCH', body });
+  else api(`repos/${repo}/actions/variables/${name}`, { method: 'PATCH', body });
+}
+const turnOn = (api, repo, cur) => setVar(api, repo, FALLBACK_VAR, cur, 'on');
+
+// The repo's queued and in-progress runs, each with its jobs. -> [{ run, jobs }]
+function liveRuns(read, repo) {
+  const live = ['queued', 'in_progress'].flatMap((s) => read(`repos/${repo}/actions/runs?status=${s}&per_page=100`)?.workflow_runs ?? []);
+  return live.map((run) => ({ run, jobs: read(`repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`)?.jobs ?? [] }));
 }
 
 // Cancels a run and, once it has finished, re-runs its cancelled jobs (and only those, so a job that
-// already passed does not run twice), so they pick their runners again. -> true when re-run.
-function restart(read, write, repo, id, sleep, log) {
+// already passed does not run twice), so they pick their runners again. `budget.polls`, shared across
+// a caller's restarts, caps their waits together. -> 'rerun'; 'pending' when it was cancelled but not
+// re-run (not finished in time, or the re-run failed); 'failed' when not cancelled.
+function restart(read, write, repo, id, sleep, log, budget = { polls: Infinity }) {
+  try { write(`repos/${repo}/actions/runs/${id}/cancel`, { method: 'POST' }); } catch (e) {
+    if (e.status !== 409) { log(`${repo}: run ${id} could not be cancelled: ${msg(e)}`); return 'failed'; }
+  }
   try {
-    try { write(`repos/${repo}/actions/runs/${id}/cancel`, { method: 'POST' }); } catch (e) { if (e.status !== 409) throw e; }
     for (let i = 0; i < CANCEL_POLLS; i++) {
       if (read(`repos/${repo}/actions/runs/${id}`).status === 'completed') {
         write(`repos/${repo}/actions/runs/${id}/rerun-failed-jobs`, { method: 'POST' });
         log(`${repo}: run ${id} cancelled and its cancelled jobs re-run`);
-        return true;
+        return 'rerun';
       }
+      if (budget.polls-- <= 0) break;
       sleep(POLL_MS);
     }
-    log(`${repo}: run ${id} cancelled but not finished after ${(CANCEL_POLLS * POLL_MS) / 1000} s, so not re-run`);
+    log(`${repo}: run ${id} cancelled but not finished in time, so not re-run`);
   } catch (e) {
-    log(`${repo}: run ${id} could not be cancelled and re-run: ${msg(e)}`);
+    log(`${repo}: run ${id} cancelled but not re-run: ${msg(e)}`);
   }
-  return false;
+  return 'pending';
 }
 
 const issueTitle = (repo) => `AWS fallback on for ${repo}`;
@@ -166,8 +190,7 @@ function watchRepo({ read, write, issueApi, home, repo, now, sleep, log }) {
       log(`${repo}: AWS fallback on since ${cur.updatedAt ?? 'an unknown time'}, left on`);
       return ensureIssue(issueApi, home, repo, cur, log);
     }
-    const live = ['queued', 'in_progress'].flatMap((s) => read(`repos/${repo}/actions/runs?status=${s}&per_page=100`)?.workflow_runs ?? []);
-    const jobs = live.flatMap((r) => (read(`repos/${repo}/actions/runs/${r.id}/jobs?filter=latest&per_page=100`)?.jobs ?? []).map((j) => ({ run_id: r.id, ...j })));
+    const jobs = liveRuns(read, repo).flatMap(({ run, jobs: js }) => js.map((j) => ({ run_id: run.id, ...j })));
     ({ oldest, runs } = queuedAws(jobs, aws, now));
     if (!oldest) { log(`${repo}: unchanged, no job queued on ${aws.join(', ')} for over ${STUCK_MS / 60e3} minutes`); return true; }
     turnOn(write, repo, cur);
@@ -177,7 +200,7 @@ function watchRepo({ read, write, issueApi, home, repo, now, sleep, log }) {
   }
   log(`${repo}: AWS fallback turned on: ${oldest.name} queued since ${oldest.created_at ?? oldest.started_at}`);
   const n = openIssue(issueApi, home, repo, fallbackIssue({ repo, at: new Date(now).toISOString(), job: oldest, runs }), log);
-  const left = runs.filter((id) => !restart(read, write, repo, id, sleep, log));
+  const left = runs.filter((id) => restart(read, write, repo, id, sleep, log) !== 'rerun');
   if (left.length && n != null) {
     try {
       issueApi(`repos/${home}/issues/${n}/comments`, { method: 'POST', body: { body: `Not re-run (the cancel or the re-run failed, or the cancel had not finished; the watchdog's log says which): ${left.join(', ')}. Cancel and re-run them by hand.` } });
@@ -204,6 +227,220 @@ export function watch({ env, apiFor, issueApi, now, sleep, log }) {
     }
     if (!watchRepo({ read: apiFor(token), write, issueApi, home: env.GITHUB_REPOSITORY, repo, now, sleep, log })) code = 1;
   }
+  return code;
+}
+
+// ---- overflow: GitHub-hosted to AWS while the hosted queue is long ---------------------------------
+export const OVERFLOW_VAR = 'DESK_CI_OVERFLOW';
+export const STATE_VAR = 'DESK_CI_OVERFLOW_STATE';
+export const OVERFLOW_WAIT_MS = 10 * 60e3;
+export const OVERFLOW_MIN_QUEUED = 6;
+export const DRAIN_MS = 30 * 60e3;
+// An AWS runner takes a minute or two to boot, so a job queued that long is not a queue.
+export const BOOT_MS = 3 * 60e3;
+export const DEFAULT_CAP = 10000;
+// The workflows whose runs-on reads DESK_CI_OVERFLOW, and the check's own, which runs on AWS too.
+export const OVERFLOW_WORKFLOWS = ['tests.yml', 'base-tests.yml'];
+const CHECK_WORKFLOW = 'ci-overflow.yml';
+const RUN_PAGES = 10;
+// The cancel polls one check spends across all its restarts: 5 minutes, half ci-overflow.yml's 10-minute
+// timeout, so the check ends and saves what it left for the next one.
+export const OVERFLOW_POLLS = 100;
+const UBUNTU = /^ubuntu-/i;
+const onUbuntu = (labels) => (labels ?? []).some((l) => typeof l === 'string' && UBUNTU.test(l.trim()));
+const fileOf = (run) => basename(String(run.path ?? '').replace(/@.*$/, ''));
+const dayOf = (now) => new Date(now).toISOString().slice(0, 10);
+
+// The live runs (liveRuns) read against the overflow rules. -> { oldest: the hosted job queued
+// longest, queued: how many hosted jobs are queued, trigger: whether that is a queue to overflow,
+// restart: the OVERFLOW_WORKFLOWS runs with a hosted job queued and none in progress (so no started
+// job loses its work), drained: no job on any label queued over BOOT_MS }. A hosted job is one on a
+// GitHub-hosted ubuntu label: macOS queues on its own 5-job limit, which AWS does not relieve.
+export function overflowQueue(live, aws, now) {
+  const hosted = (j) => j.status === 'queued' && onUbuntu(j.labels) && !onAws(j.labels, aws);
+  const jobs = live.flatMap((r) => r.jobs);
+  const queued = jobs.filter(hosted).sort((a, b) => queuedAt(a) - queuedAt(b));
+  const oldest = queued[0] ?? null;
+  return {
+    oldest,
+    queued: queued.length,
+    trigger: !!oldest && now - queuedAt(oldest) > OVERFLOW_WAIT_MS && queued.length >= OVERFLOW_MIN_QUEUED,
+    restart: live.filter((r) => OVERFLOW_WORKFLOWS.includes(fileOf(r.run)) && r.jobs.some(hosted) && !r.jobs.some((j) => j.status === 'in_progress')).map((r) => r.run.id),
+    drained: !jobs.some((j) => j.status === 'queued' && now - queuedAt(j) > BOOT_MS),
+  };
+}
+
+// The minutes `jobs` ran on an AWS label inside [from, to): each job once by id, from its start to its
+// end (or `to`, still running).
+export function awsMinutes(jobs, aws, from, to) {
+  const seen = new Set();
+  let ms = 0;
+  for (const j of jobs) {
+    if (seen.has(j.id) || !j.started_at || !onAws(j.labels, aws)) continue;
+    seen.add(j.id);
+    const end = Math.min(j.completed_at ? Date.parse(j.completed_at) : to, to);
+    ms += Math.max(0, end - Math.max(Date.parse(j.started_at), from));
+  }
+  return ms / 60e3;
+}
+
+// Today's (UTC) AWS minutes across the runs of OVERFLOW_WORKFLOWS and the check, created since the
+// day before (a job waits at most a day to start). A completed run is read once per attempt: `cache`
+// ({ "<run id>": "<attempt>:<minutes>" }, today's) keeps it, so a re-run, a new attempt, is read
+// again with every attempt's jobs. -> { minutes, runs: the cache for the next check }
+function dayMinutes(read, repo, aws, cache, now) {
+  const from = Date.parse(`${dayOf(now)}T00:00:00Z`);
+  const since = dayOf(from - 86400e3);
+  const runs = {};
+  let minutes = 0;
+  for (const wf of [...OVERFLOW_WORKFLOWS, CHECK_WORKFLOW]) {
+    for (let page = 1; page <= RUN_PAGES; page++) {
+      const list = read(`repos/${repo}/actions/workflows/${wf}/runs?created=%3E%3D${since}&per_page=100&page=${page}`)?.workflow_runs ?? [];
+      for (const r of list) {
+        const attempt = String(r.run_attempt ?? 1);
+        const [was, m] = String(cache[r.id] ?? '').split(':');
+        if (r.status === 'completed' && was === attempt) { runs[r.id] = cache[r.id]; minutes += Number(m) || 0; continue; }
+        const jobs = readJobs(read, repo, r.id);
+        if (!jobs) throw new Error(`cannot read the jobs of run ${r.id}`);
+        const got = awsMinutes(jobs, aws, from, now);
+        if (r.status === 'completed') runs[r.id] = `${attempt}:${Math.round(got * 100) / 100}`;
+        minutes += got;
+      }
+      if (list.length < 100) break;
+    }
+  }
+  return { minutes, runs };
+}
+
+// DESK_CI_OVERFLOW_STATE's value -> { day, runs, drained, pending }; anything unreadable starts afresh.
+function readState(value, now) {
+  let s;
+  try { s = JSON.parse(value ?? ''); } catch { s = null; }
+  const today = s?.day === dayOf(now);
+  return {
+    runs: today && s.runs && typeof s.runs === 'object' ? s.runs : {},
+    drained: typeof s?.drained === 'string' ? s.drained : null,
+    pending: Array.isArray(s?.pending) ? s.pending.filter(Number.isSafeInteger) : [],
+  };
+}
+
+// The runs an earlier check cancelled but could not re-run (restart's 'pending'), each tried again: its
+// cancelled jobs re-run once it has finished cancelled, unless a newer run of its workflow on its branch
+// has replaced it (re-running it would cancel that one); dropped once it finished any other way.
+// -> { pending: the ids still waiting, failed: whether a read or re-run failed }
+function retryPending(read, write, repo, ids, log) {
+  let failed = false;
+  const pending = ids.filter((id) => {
+    try {
+      const run = read(`repos/${repo}/actions/runs/${id}`);
+      if (run.status !== 'completed') return true;
+      if (run.conclusion !== 'cancelled') { log(`${repo}: run ${id} finished ${run.conclusion}, nothing to re-run`); return false; }
+      const newest = read(`repos/${repo}/actions/workflows/${run.workflow_id}/runs?branch=${encodeURIComponent(run.head_branch ?? '')}&event=${run.event}&per_page=1`)?.workflow_runs?.[0];
+      if (newest && newest.id !== id) { log(`${repo}: run ${id} not re-run: run ${newest.id} has replaced it`); return false; }
+      write(`repos/${repo}/actions/runs/${id}/rerun-failed-jobs`, { method: 'POST' });
+      log(`${repo}: run ${id}, cancelled by an earlier check, has its cancelled jobs re-run`);
+      return false;
+    } catch (e) {
+      if (e.status === 404) { log(`${repo}: run ${id} is gone, nothing to re-run`); return false; }
+      log(`${repo}: run ${id} still not re-run: ${msg(e)}`);
+      failed = true;
+      return true;
+    }
+  });
+  return { pending, failed };
+}
+
+// DESK_CI_OVERFLOW_CAP's value -> the cap in minutes: DEFAULT_CAP when unset or not a positive number.
+export function capOf(value, log = () => {}) {
+  if (value == null || !String(value).trim()) return DEFAULT_CAP;
+  const n = Number(String(value).trim());
+  if (Number.isFinite(n) && n > 0) return n;
+  log(`DESK_CI_OVERFLOW_CAP is ${value}, not a positive number of minutes: the default ${DEFAULT_CAP} applies`);
+  return DEFAULT_CAP;
+}
+
+// The issue when the day's AWS minutes turned overflow off. -> { title, body }
+export function capIssue({ repo, day, minutes, cap }) {
+  return {
+    title: `CI overflow off for ${repo}: over the daily AWS cap on ${day}`,
+    body: `${repo} ran ${Math.round(minutes)} minutes on its AWS runners on ${day} (UTC), over the cap of ${cap}, so the overflow check turned ${OVERFLOW_VAR} off: its tests run on GitHub-hosted runners however long they queue, until the next UTC day.\n\n`
+      + `A pull request labelled \`ci:aws\` still runs on AWS. The cap is the repo variable \`DESK_CI_OVERFLOW_CAP\` (minutes a day, default ${DEFAULT_CAP}); raise it and the next check may turn overflow on again today.\n`,
+  };
+}
+
+const ago = (ms) => `${Math.round(ms / 60e3)} minutes`;
+
+// The overflow check's run, for env.GITHUB_REPOSITORY. `aws` is its declared AWS runner labels. -> exit code
+export function overflow({ env, read, write, issueApi, aws, now, sleep, log }) {
+  const repo = env.GITHUB_REPOSITORY;
+  if (!REPO.test(repo ?? '')) { log('no repo to check: GITHUB_REPOSITORY is not owner/name'); return 1; }
+  if (!aws.length) { log(`${repo}: unchanged, its ${CI_CONFIG} declares no aws-runner-labels to overflow to`); return 1; }
+  if (!env.OVERFLOW_TOKEN) { log(`${repo}: unchanged, no token to write its variables: set the DESK_CI_OVERFLOW_TOKEN secret`); return 1; }
+  const cap = capOf(env.DESK_CI_OVERFLOW_CAP, log);
+  let fallback, cur, stateVar, state, q, usage;
+  try {
+    fallback = readFallback(write, repo);
+    cur = readFallback(write, repo, OVERFLOW_VAR);
+    stateVar = readFallback(write, repo, STATE_VAR);
+    state = readState(stateVar.value, now);
+    q = overflowQueue(liveRuns(read, repo), aws, now);
+    usage = dayMinutes(read, repo, aws, state.runs, now);
+  } catch (e) { log(`${repo}: unchanged, ${msg(e)}`); return 1; }
+  if (fallback.on) {
+    log(`${repo}: unchanged, its AWS fallback is on, so no job runs on AWS`);
+    if (!state.pending.length) return 0;
+    // Runs an earlier check cancelled still re-run: their jobs now go to GitHub-hosted runners.
+    const r = retryPending(read, write, repo, state.pending, log);
+    try { setVar(write, repo, STATE_VAR, stateVar, JSON.stringify({ day: dayOf(now), runs: state.runs, drained: state.drained, pending: r.pending })); } catch (e) { log(`${repo}: could not save ${STATE_VAR}: ${msg(e)}`); return 1; }
+    return r.failed ? 1 : 0;
+  }
+  const day = dayOf(now);
+  const used = `${Math.round(usage.minutes)} of ${cap} AWS minutes used on ${day}`;
+  const next = { day, runs: usage.runs, drained: null, pending: [] };
+  let code = 0;
+  if (state.pending.length) {
+    const r = retryPending(read, write, repo, state.pending, log);
+    next.pending = r.pending;
+    if (r.failed) code = 1;
+  }
+  try {
+    if (cur.on && usage.minutes > cap) {
+      write(`repos/${repo}/actions/variables/${OVERFLOW_VAR}`, { method: 'DELETE' });
+      log(`${repo}: overflow turned off: ${used}, over the cap`);
+      if (openIssue(issueApi, repo, repo, capIssue({ repo, day, minutes: usage.minutes, cap }), log) == null) code = 1;
+    } else if (cur.on && q.drained) {
+      next.drained = state.drained ?? new Date(now).toISOString();
+      if (now - Date.parse(next.drained) >= DRAIN_MS) {
+        write(`repos/${repo}/actions/variables/${OVERFLOW_VAR}`, { method: 'DELETE' });
+        log(`${repo}: overflow turned off: no job queued over ${ago(BOOT_MS)} since ${next.drained} (${used})`);
+      } else log(`${repo}: overflow left on: drained since ${next.drained}, off after ${ago(DRAIN_MS)} (${used})`);
+    } else if (cur.on) {
+      log(`${repo}: overflow left on: a job is queued over ${ago(BOOT_MS)} (${used})`);
+    } else if (!q.trigger) {
+      log(`${repo}: overflow off: ${q.queued} hosted job(s) queued${q.oldest ? `, the oldest since ${q.oldest.created_at ?? q.oldest.started_at}` : ''}; it turns on at ${OVERFLOW_MIN_QUEUED} with one queued over ${ago(OVERFLOW_WAIT_MS)}`);
+    } else if (usage.minutes > cap) {
+      log(`${repo}: overflow not turned on: ${q.queued} hosted jobs queued, but ${used}, over the cap`);
+    } else {
+      setVar(write, repo, OVERFLOW_VAR, cur, 'on');
+      log(`${repo}: overflow turned on: ${q.queued} hosted jobs queued, ${q.oldest.name} since ${q.oldest.created_at ?? q.oldest.started_at} (${used})`);
+      // Every run about to be cancelled is saved first, so a check ended mid-loop (its job's timeout)
+      // still leaves them for the next check to re-run; the save after the loop keeps only those not re-run.
+      const kept = next.pending;
+      const saved = JSON.stringify({ ...next, pending: [...new Set([...kept, ...q.restart])] });
+      setVar(write, repo, STATE_VAR, stateVar, saved);
+      stateVar = { ...stateVar, value: saved };
+      const budget = { polls: OVERFLOW_POLLS };
+      const left = [];
+      for (const id of q.restart) {
+        const r = restart(read, write, repo, id, sleep, log, budget);
+        if (r === 'pending') left.push(id);
+        else if (r === 'failed') code = 1;
+      }
+      next.pending = [...new Set([...kept, ...left])];
+      if (left.length) log(`${repo}: run(s) ${left.join(', ')} not re-run yet: each check tries again`);
+    }
+  } catch (e) { log(`${repo}: ${msg(e)}`); code = 1; }
+  try { setVar(write, repo, STATE_VAR, stateVar, JSON.stringify(next)); } catch (e) { log(`${repo}: could not save ${STATE_VAR}: ${msg(e)}`); code = 1; }
   return code;
 }
 
@@ -254,7 +491,10 @@ export function watchHome(read = () => configValue('aws-watch-home')) {
 }
 
 const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-const USAGE = 'usage: aws-fallback.mjs watch | off --repo owner/name | status [--repo owner/name]';
+const USAGE = 'usage: aws-fallback.mjs watch | overflow | off --repo owner/name | status [--repo owner/name]';
+
+// The AWS runner labels the checkout's .github/desk-ci.yml declares: none without one.
+const ownLabels = () => (existsSync(CI_CONFIG) ? parseCiConfig(readFileSync(CI_CONFIG, 'utf8')).awsLabels : []);
 
 // The CLI, for this file and desk-ci.mjs. -> exit code
 export function cli(args, env = process.env) {
@@ -264,6 +504,7 @@ export function cli(args, env = process.env) {
   const repo = flag('repo');
   if (repo != null && !REPO.test(repo)) { console.error(`--repo wants owner/name, not ${repo}`); return 2; }
   if (cmd === 'watch') return watch({ env, apiFor: ghApi, issueApi: ghApi(), now: Date.now(), sleep: sleepMs, log });
+  if (cmd === 'overflow') return overflow({ env, read: ghApi(), write: ghApi(env.OVERFLOW_TOKEN), issueApi: ghApi(), aws: ownLabels(), now: Date.now(), sleep: sleepMs, log });
   if (cmd === 'off') {
     if (!repo) { console.error('usage: aws-fallback off --repo owner/name'); return 2; }
     return off({ api: ghApi(), repo, log });

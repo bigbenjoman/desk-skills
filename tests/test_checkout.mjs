@@ -549,6 +549,8 @@ t('#1666 and a label', themed['9'], 'label: bug');
 // red §4 State check is red; one with neither reads as before.
 {
   const rawFake = (k, text) => writeFileSync(join(FAKE, `${k}.json`), text);
+  // A PR's files as gate.mjs PR_CHANGES_JQ gives them: one JSON [status, file, previous file] per line.
+  const filesFake = (k, ...paths) => rawFake(k, paths.map((p) => `${JSON.stringify(['modified', p, ''])}\n`).join(''));
   put('mine', { items: [
     pr('acme/side', 15, 'Touches CI', { created_at: at(10) }),
     pr('acme/side', 16, 'Plain change', { created_at: at(10) }),
@@ -562,15 +564,15 @@ t('#1666 and a label', themed['9'], 'label: bug');
     { annotation_level: 'failure', message: 'Process completed with exit code 1.' },
     { annotation_level: 'failure', message: 'No PullBot review at abc1234 yet\nsecond line' },
   ]);
-  rawFake('repos_acme_side_pulls_15_files_per_page_100', '.github/workflows/ci.yml\nsrc/app.ts\n');
+  filesFake('repos_acme_side_pulls_15_files_per_page_100', '.github/workflows/ci.yml', 'src/app.ts');
   put('pr_acme_side_16', { reviewDecision: 'APPROVED', isDraft: false, headRefOid: 'def5678', baseRefName: 'main', statusCheckRollup: [job('ci', 'SUCCESS', 79)] });
-  rawFake('repos_acme_side_pulls_16_files_per_page_100', 'src/plain.ts\n');
+  filesFake('repos_acme_side_pulls_16_files_per_page_100', 'src/plain.ts');
   put('pr_acme_side_17', { reviewDecision: 'REVIEW_REQUIRED', isDraft: false, headRefOid: 'aaa9999', baseRefName: 'main',
     statusCheckRollup: [{ __typename: 'StatusContext', context: '🔐 Review gate', state: 'FAILURE', description: '1 outstanding finding' }] });
-  rawFake('repos_acme_side_pulls_17_files_per_page_100', 'docs/readme.md\n');
+  filesFake('repos_acme_side_pulls_17_files_per_page_100', 'docs/readme.md');
   // A code-owner hold on files the merging account alone owns is met, as the merge driver reads it.
   put('pr_acme_side_18', { reviewDecision: 'APPROVED', isDraft: false, headRefOid: 'bbb8888', baseRefName: 'main', statusCheckRollup: [job('ci', 'SUCCESS', 80)] });
-  rawFake('repos_acme_side_pulls_18_files_per_page_100', 'src/owned/x.ts\n');
+  filesFake('repos_acme_side_pulls_18_files_per_page_100', 'src/owned/x.ts');
   rawFake('repos_acme_side_contents_github_CODEOWNERS_ref_main', '/src/owned/ @me\n');
   const from = readFileSync(join(FAKE, 'calls.log'), 'utf8').length;
   const run = script('github_activity.py', '--day', DAY);

@@ -6,17 +6,20 @@ import { isHeld, spinePark, leftPark } from './batch-state.mjs';
 import { UNREADABLE } from './clears-when.mjs';
 
 export const MASTER_ROW = 'auto-reconcile';
-export const RULES = Object.freeze(['reconcile-done-merged', 'reconcile-person-step', 'reconcile-landed-hold', 'reconcile-typed-clears', 'reconcile-retry']);
+export const RULES = Object.freeze(['reconcile-done-merged', 'reconcile-person-step', 'reconcile-landed-hold', 'reconcile-typed-clears', 'reconcile-retry', 'reconcile-put-off-cleared']);
 const RANK = { off: 0, shadow: 1, on: 2 };
 const modeOf = (raw, unset) => { const v = String(raw ?? '').trim().toLowerCase(); return Object.hasOwn(RANK, v) ? v : unset; };
-// Each rule's mode, from `read(rowId)`: the lower of the master row (unset is off) and its own (unset is on).
-export function ruleModes(read) {
-  const master = modeOf(read(MASTER_ROW), 'off');
-  return Object.fromEntries(RULES.map((r) => {
+// Each of `rules`' modes, from `read(rowId)`: the lower of the master row `masterRow` (unset is off) and
+// its own (unset is on).
+export function modesUnder(read, masterRow, rules) {
+  const master = modeOf(read(masterRow), 'off');
+  return Object.fromEntries(rules.map((r) => {
     const own = modeOf(read(r), 'on');
     return [r, RANK[own] < RANK[master] ? own : master];
   }));
 }
+// Each rule's mode, from `read(rowId)`: the lower of the master row (unset is off) and its own (unset is on).
+export const ruleModes = (read) => modesUnder(read, MASTER_ROW, RULES);
 export const anyRule = (modes) => Object.values(modes).some((m) => m !== 'off');
 
 export const claimed = (t) => !!t?.park?.claim?.session;

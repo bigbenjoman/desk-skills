@@ -99,19 +99,26 @@ export function lastRun(dir) {
 // An issue's label: its Jira key, or #<number> on GitHub.
 export const refLabel = (c) => (c?.key ? c.key : `#${c?.number}`);
 
-// desk-q's line: the last run and what it did, and how many findings wait. [] with neither.
+// How long a finding waits before desk-q's line names how many have and why the last run left them.
+export const STALE_MS = 3 * DAY_MS;
+
+// desk-q's line: the last run and what it did, and how many findings wait. [] with neither. Once any has
+// waited over STALE_MS, it says how many and the last run's failure cause.
 export function statusLines(dir, now = Date.now()) {
   const last = lastRun(dir);
-  const n = waiting(dir).length;
+  const all = waiting(dir);
+  const n = all.length;
   if (!last && !n) return [];
-  const wait = n ? `${n} finding${n === 1 ? '' : 's'} waiting` : '';
+  const stale = all.filter((f) => now - Date.parse(f.at) > STALE_MS).length;
+  const cause = !last ? 'no run yet' : last.failed?.[0] ?? 'none recorded';
+  const wait = n ? `${n} finding${n === 1 ? '' : 's'} waiting${stale ? `, ${stale} over 3 days (last run's failure: ${cause})` : ''}` : '';
   if (!last) return [`Desk findings: ${wait}, none filed yet`];
   const admitNote = (r) => (r.admitted === false ? ' (not admitted)' : r.admitted == null && last.admitting?.includes(r.key) ? ' (admitting)' : '');
   const did = [...last.filed.map((r) => `filed ${refLabel(r)}${admitNote(r)}`), ...last.commented.map((r) => `commented on ${refLabel(r)}`)];
   const hrs = Math.round((now - Date.parse(last.at)) / 3_600_000);
   const when = hrs < 1 ? 'under an hour ago' : hrs < 48 ? `${hrs}h ago` : `${Math.round(hrs / 24)}d ago`;
   const to = last.tracker === 'jira' ? ` to Jira ${last.project}` : last.repo ? ` to ${last.repo}` : '';
-  return [`Desk findings: last filed ${when}${to}: ${did.length ? did.join(', ') : 'nothing filed'}${last.failed?.length ? ` (${last.failed[0]})` : ''}${wait ? ` · ${wait}` : ''}`];
+  return [`Desk findings: last filed ${when}${to}: ${did.length ? did.join(', ') : 'nothing filed'}${last.failed?.length && !stale ? ` (${last.failed[0]})` : ''}${wait ? ` · ${wait}` : ''}`];
 }
 
 // Whether the step is due at `now`: findings wait and no run ended in the last day.
@@ -119,4 +126,14 @@ export function due(dir, now = Date.now(), runs = readRuns(dir)) {
   const last = runs.findLast((r) => r.kind === 'run');
   if (last && now - Date.parse(last.at) < DAY_MS) return false;
   return waiting(dir, runs).length > 0;
+}
+
+// A filed ticket whose last admit was refused only for now (`retry`: intake busy, a usage limit, an admit
+// that could not start) is admitted again by a later step once RETRY_ADMIT_MS has passed since that try:
+// [{run, key}] due at `now`.
+export const RETRY_ADMIT_MS = 60 * 60 * 1000;
+export function retryDue(dir, now = Date.now(), runs = readRuns(dir)) {
+  const last = new Map();
+  for (const r of runs) if (r.kind === 'admit' && r.key) last.set(r.key, r);
+  return [...last.values()].filter((r) => r.retry && !r.admitted && !(now - Date.parse(r.at) < RETRY_ADMIT_MS)).map((r) => ({ run: r.run, key: r.key }));
 }

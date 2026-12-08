@@ -85,6 +85,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
+import { designDirOf } from './config-schema.mjs';
 import { isEpic } from './desk-q-eta.mjs';
 import { excludeFromGit } from './git-exclude.mjs';
 import { parseCapture } from './stitch-boards.mjs';
@@ -515,14 +516,10 @@ export function writeRecord(dir, next) {
 // ---- where canvases live ---------------------------------------------------------------------
 
 export function designDir() {
-  let v = process.env.DESK_DESIGN_DIR;
-  if (!v) { try { v = E.configValue('design-dir'); } catch { v = null; } }
-  v = String(v || 'docs/design/').trim();
-  if (E.isNone(v)) fail('config §2 "Design canvases directory" is none: this repo does not save design canvases');
-  const rel = normalize(v).replace(/\/+$/, '');
-  if (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`) || rel === '.') {
-    fail(`config §2 "Design canvases directory" must be a folder inside the repo, not ${v}`);
-  }
+  let v = null, rel;
+  if (!process.env.DESK_DESIGN_DIR) { try { v = E.configValue('design-dir'); } catch { /* no config: the default */ } }
+  try { rel = designDirOf(v, process.env.DESK_DESIGN_DIR); } catch (e) { fail(e.message); }
+  if (!rel) fail('config §2 "Design canvases directory" is none: this repo does not save design canvases');
   return rel;
 }
 

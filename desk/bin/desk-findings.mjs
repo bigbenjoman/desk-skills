@@ -19,7 +19,8 @@
 // §3 jira-assign-self, and admitted behind the queue through intake.mjs admit (/desk-admit's checks,
 // desk-env admitInRepo). A triage outlasts the pass that files, so the run is recorded first and the
 // admits run after it in a detached `admit-filed`, each recorded under the run as it ends, a refused one
-// with its reason.
+// with intake's reason: on needs-you where the person must settle it, or admitted again by a later step
+// where it was refused only for now (intake busy, a usage limit).
 //
 // The home repo is public and a finding comes from a private client repo, so what is posted is only the
 // model's rewrite, scrubbed (publicText), and the evidence that names desk's own files: a worker's own
@@ -39,11 +40,12 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tryLockFile, unlockFile } from './dir-lock.mjs';
-import { addFindings, append, clean, due, findingEntry, findingsPath, handledIds, parseFinding, readRuns, refLabel, runsPath, statusLines, waiting } from './findings-log.mjs';
+import { designPasses } from './design-line.mjs';
+import { addFindings, append, clean, due, findingEntry, findingsPath, handledIds, parseFinding, readRuns, refLabel, retryDue, runsPath, statusLines, waiting } from './findings-log.mjs';
 
 // The log's own helpers, for the callers that import them from here.
 export {
-  addFindings, DAY_MS, due, findingEntry, findingsPath, lastRun, parseFinding, readRuns, refLabel, runsPath, statusLines, unreadableNote, waiting, workerFindings,
+  addFindings, DAY_MS, due, findingEntry, findingsPath, lastRun, parseFinding, readRuns, refLabel, RETRY_ADMIT_MS, retryDue, runsPath, statusLines, unreadableNote, waiting, workerFindings,
 } from './findings-log.mjs';
 
 export const PERM = 'desk-file-findings';
@@ -168,6 +170,11 @@ export function echoes(texts, findings, { n = ECHO_WORDS, evidenceN = EVIDENCE_W
   });
 }
 const ECHOED = 'a group repeated a finding\'s own words, so it was not posted';
+// A group in Jira (a private project) that echoes is filed from its findings' own text instead of
+// dropped: a new ticket titled after the first finding, a criterion per finding's fix; a
+// comment that lists them. The GitHub home repo is public, so there an echoing group is still dropped.
+const ownTitle = (what) => { const w = clean(what); return w.length <= 100 ? `fix: ${w}` : `fix: ${w.slice(0, 100).replace(/\s+\S*$/, '')}…`; };
+const ownWhat = (fs) => fs.map((f) => f.what).join('\n\n');
 
 // The model's groups, checked: each id a waiting finding's and used once, a match only a listed issue,
 // a new issue only with a title, a what and criteria, and no text repeating a finding's own words
@@ -185,18 +192,24 @@ export function checkGroups(payload, findings, candidates, { isDeskFile, jira = 
     if (g.match != null) {
       const n = jira ? String(g.match).trim().replace(/^#/, '').toUpperCase() : Number(g.match);
       if (!refs.has(n)) { dropped.push(`a group matched ${jira ? n : `#${g.match}`}, which the search did not list`); continue; }
-      if (echoes([g.comment], findings, { isDeskFile })) { dropped.push(ECHOED); continue; }
+      const echoed = echoes([g.comment], findings, { isDeskFile });
+      if (echoed && !jira) { dropped.push(ECHOED); continue; }
       ids.forEach((id) => used.add(id));
-      comments.push({ ...(jira ? { key: n } : { number: n }), ids, comment: clean(g.comment), findings: ids.map((id) => known.get(id)) });
+      const fs = ids.map((id) => known.get(id));
+      comments.push({ ...(jira ? { key: n } : { number: n }), ids, comment: echoed ? fs.map((f) => clean(f.what)).join(' ') : clean(g.comment), findings: fs });
       continue;
     }
-    const acs = [].concat(g.acs ?? []).map((a) => clean(a)).filter(Boolean);
+    let acs = [].concat(g.acs ?? []).map((a) => clean(a)).filter(Boolean);
     if (!clean(g.title) || !clean(g.what) || !acs.length) { dropped.push('a new issue came back without a title, a what or criteria'); continue; }
-    if (echoes([g.title, g.what, ...acs, g.design, g.out_of_scope, g.verification], findings, { isDeskFile })) { dropped.push(ECHOED); continue; }
+    const fs = ids.map((id) => known.get(id));
+    const echoed = echoes([g.title, g.what, ...acs, g.design, g.out_of_scope, g.verification], findings, { isDeskFile });
+    if (echoed && !jira) { dropped.push(ECHOED); continue; }
+    if (echoed) acs = fs.map((f) => clean(f.fix));
     ids.forEach((id) => used.add(id));
-    issues.push({ ids, title: clean(g.title), what: String(g.what).trim(), acs, design: clean(g.design) || 'No UI.',
-      outOfScope: clean(g.out_of_scope) || 'Anything the findings below do not name.', verification: clean(g.verification) || 'The targeted suites for the files it changes. CI runs the full suite.',
-      findings: ids.map((id) => known.get(id)),
+    issues.push({ ids, title: echoed ? ownTitle(fs[0].what) : clean(g.title), what: echoed ? ownWhat(fs) : String(g.what).trim(), acs,
+      design: echoed ? 'No UI.' : clean(g.design) || 'No UI.',
+      outOfScope: (!echoed && clean(g.out_of_scope)) || 'Anything the findings below do not name.', verification: (!echoed && clean(g.verification)) || 'The targeted suites for the files it changes. CI runs the full suite.',
+      findings: fs,
       ...(jira ? { size: JIRA_SIZES.includes(String(g.size ?? '').trim().toUpperCase()) ? String(g.size).trim().toUpperCase() : 'S', label: findingLabel(g.label) } : {}) });
   }
   return { comments, issues, dropped };
@@ -209,13 +222,18 @@ const reportedLine = (fs, isDeskFile) => {
 const markers = (fs) => fs.map((f) => `<!-- desk-finding:${f.id} -->`).join('\n');
 const same = (s) => s;
 
+// A Design section desk-jira's lint passes (design-line.mjs), whatever the model wrote there: desk's own
+// changes print to a terminal, so a section the lint would refuse opens with "Terminal output only." and
+// keeps the model's note below it.
+export const designText = (d) => { const s = String(d ?? '').trim(); return !s ? 'No UI.' : designPasses(s.split('\n')) ? s : `Terminal output only.\n\n${s}`; };
+
 // A new issue's title and body, in desk-skills' issue format, with every model-written field through
 // `scrub` (publicText) and only the evidence `isDeskFile` passes (deskFiles). -> {title, body}
 export function issueText(g, { scrub = same, isDeskFile } = {}) {
   const body = [
     '## What happens', '', scrub(g.what), '', reportedLine(g.findings, isDeskFile), '',
     '## Acceptance criteria', '', ...g.acs.map((a, i) => `${i + 1}. ${scrub(a.replace(/^\d+[.)]\s*/, ''))}`), '',
-    '## Design', '', scrub(g.design), '',
+    '## Design', '', designText(scrub(g.design)), '',
     '## Out of scope', '', scrub(g.outOfScope), '',
     '## Verification', '', scrub(g.verification), '',
     markers(g.findings),
@@ -323,7 +341,8 @@ export function jiraFor(E, home, { approved = false, dir = null, run = spawnRun 
     admit: (key) => {
       // In desk's source checkout, else (in the home repo) this one.
       const a = E.admitInRepo({ root: dir ?? E.currentRepo().dir, ghRepo: home }, key, { by: 'findings' });
-      return a.ok ? { ok: true } : { ok: false, err: clean(a.why, 300) };
+      // Busy (another intake held the lock) or a usage limit: nothing refused it, so a later run tries again.
+      return a.ok ? { ok: true } : { ok: false, err: clean(a.why, 300), ...(a.busy || a.limited ? { retry: true } : {}) };
     },
   };
 }
@@ -388,9 +407,9 @@ export async function liveDeps({ refused, approved = false } = {}) {
 }
 
 // This run's share of the waiting findings, and the issues their searches found: the oldest
-// MAX_FINDINGS, fewer where the prompt would pass MAX_PROMPT_BYTES. -> {findings, candidates, prompt}
-export function batchFor(findings, candidatesOf, { jira = false } = {}) {
-  let batch = findings.slice(0, MAX_FINDINGS);
+// MAX_FINDINGS (or `max`), fewer where the prompt would pass MAX_PROMPT_BYTES. -> {findings, candidates, prompt}
+export function batchFor(findings, candidatesOf, { jira = false, max = MAX_FINDINGS } = {}) {
+  let batch = findings.slice(0, Math.min(max, MAX_FINDINGS));
   const cands = (fs) => [...new Map(fs.flatMap((f) => candidatesOf.get(f.id) ?? []).map((c) => [refLabel(c), c])).values()];
   for (;;) {
     const candidates = cands(batch);
@@ -429,20 +448,30 @@ function filerFor(posts, { gh, jira }) {
 }
 
 // The admits of the tickets a run filed, recorded under that run as each ends (desk-q reads them through
-// lastRun). -> the run log's lines.
-export function admitFiled(dir, { run, repo = null, keys, admit, now = () => new Date() }) {
+// lastRun). -> the run log's lines. A refusal nothing settles but a later try (`retry`: intake busy, a
+// usage limit, an admit that could not start) is recorded `retry: true`, and a later step admits it again
+// (findings-log.mjs retryDue); any other refusal is the person's to settle, so `ask(text, key)` (asks.mjs addAsk's form)
+// puts it on needs-you naming the ticket, unless intake asked its own question for it (already covered).
+export const coveredRefusal = (why) => /\balready covered by\b/.test(String(why ?? ''));
+export const refusedAskText = (key, why) => `${key}, a desk finding filed in Jira, was not admitted: ${why}. Settle that, then /desk-admit ${key} admits it.`;
+export function admitFiled(dir, { run, repo = null, keys, admit, now = () => new Date(), ask = null }) {
   const lines = [];
   for (const key of keys) {
     const a = admit(key);
-    append(runsPath(dir), [{ run, at: now().toISOString(), kind: 'admit', repo, key, admitted: !!a.ok, ...(a.ok ? {} : { why: a.err }) }]);
-    lines.push(a.ok ? `  admitted ${key} behind the queue` : `  not admitted: ${key}: ${a.err}`);
+    append(runsPath(dir), [{ run, at: now().toISOString(), kind: 'admit', repo, key, admitted: !!a.ok, ...(a.ok ? {} : { why: a.err }), ...(!a.ok && a.retry ? { retry: true } : {}) }]);
+    if (a.ok) { lines.push(`  admitted ${key} behind the queue`); continue; }
+    lines.push(`  not admitted: ${key}: ${a.err}${a.retry ? ' (tried again on a later run)' : ''}`);
+    if (!a.retry && ask && !coveredRefusal(a.err)) {
+      try { if (ask(refusedAskText(key, a.err), key)?.added) lines.push(`  needs-you: ${key}'s refusal is the person's to settle`); } catch (e) { lines.push(`  needs-you: ${key}'s refusal could not be added (${e.message})`); }
+    }
   }
   return lines;
 }
 
+
 // `admitLater(run, keys)` starts the admits after the run, outside it (liveDeps: a detached admit-filed);
 // without it they run here, once the run is recorded.
-function post(dir, posts, { gh, jira, run, at, failed: before = [], cost = null, admitLater = null }) {
+function post(dir, posts, { gh, jira, run, at, failed: before = [], cost = null, admitLater = null, retried = null }) {
   const { repo } = posts;
   const to = filerFor(posts, { gh, jira });
   const filed = [], commented = [], failed = [...before];
@@ -465,12 +494,12 @@ function post(dir, posts, { gh, jira, run, at, failed: before = [], cost = null,
   // The run is recorded before any admit: a triage can outlast the pass that files, and a run cut off
   // there would leave the step due again.
   const keys = to.admit ? filed.map((r) => r.key) : [];
-  const lines = [`desk findings → ${to.where}: ${said.length ? said.join(', ') : 'nothing filed'}${left ? `; ${left} left for the next run` : ''}`, ...failed.map((f) => `  not done: ${f}`)];
-  append(runsPath(dir), [{ run, at: at(), kind: 'run', repo, ...to.run, filed: filed.length, commented: commented.length, failed, ...(keys.length ? { admitting: keys } : {}), left, cost }]);
+  const lines = [`desk findings → ${to.where}: ${said.length ? said.join(', ') : 'nothing filed'}${left ? `; ${left} left for the next run` : ''}`, ...(retried ? [`  retried with a smaller batch after ${retried}`] : []), ...failed.map((f) => `  not done: ${f}`)];
+  append(runsPath(dir), [{ run, at: at(), kind: 'run', repo, ...to.run, filed: filed.length, commented: commented.length, failed, ...(retried ? { retried } : {}), ...(keys.length ? { admitting: keys } : {}), left, cost }]);
   if (keys.length && admitLater) {
     const why = admitLater(run, keys, dir);
     lines.push(why ? `  not admitted: ${keys.join(', ')}: ${why}` : `  admitting ${keys.join(', ')} behind the queue, after this run: desk-q shows how each went`);
-    if (why) append(runsPath(dir), keys.map((key) => ({ run, at: at(), kind: 'admit', repo, key, admitted: false, why })));
+    if (why) append(runsPath(dir), keys.map((key) => ({ run, at: at(), kind: 'admit', repo, key, admitted: false, why, retry: true })));
   } else if (keys.length) lines.push(...admitFiled(dir, { run, repo, keys, admit: to.admit, now: () => new Date(at()) }));
   return { lines, filed, commented, left };
 }
@@ -509,11 +538,26 @@ export function file(dir, { gh, jira = null, model, target, privateNames = () =>
     try { list = JSON.parse(r.out || '[]').filter((c) => Number.isInteger(c?.number)); } catch { /* an unreadable result lists nothing */ }
     found.set(f.id, list);
   }
-  const { findings, candidates, prompt } = batchFor(all, found, { jira: !!jira });
-  const m = model(prompt);
+  let { findings, candidates, prompt } = batchFor(all, found, { jira: !!jira });
+  let m = model(prompt);
   // No login may take the call now: nothing is recorded, so a later pass tries again.
   if (m.notRun) return { lines: [`desk findings: ${all.length} waiting, not filed: ${m.notRun}`], filed: [], commented: [], left: all.length };
-  if (m.error) return { lines: end({ repo, failed: [`model call: ${m.error}`], left: all.length, cost: m.cost ?? null }, [`desk findings: the grouping call failed (${m.error}); the next run tries again`]), filed: [], commented: [], left: all.length };
+  // A grouping call killed or silent is tried once more on half the batch, each failure
+  // logged with its cause and batch size; a second failure files nothing, so every finding stays queued.
+  const plural = (n) => `${n} finding${n === 1 ? '' : 's'}`;
+  let retried = null;
+  if (m.error) {
+    retried = `model call on ${plural(findings.length)}: ${m.error}`;
+    ({ findings, candidates, prompt } = batchFor(all, found, { jira: !!jira, max: Math.max(1, Math.floor(findings.length / 2)) }));
+    const again = model(prompt);
+    const cost = m.cost == null && again.cost == null ? null : (m.cost ?? 0) + (again.cost ?? 0);
+    const err = again.notRun ?? again.error;
+    if (err) {
+      const failed = [retried, `retry on ${plural(findings.length)}: ${err}`];
+      return { lines: end({ repo, failed, left: all.length, cost }, [`desk findings: the grouping call failed twice (${failed.join('; ')}); the ${all.length} waiting stay queued for the next run`]), filed: [], commented: [], left: all.length };
+    }
+    m = { ...again, cost };
+  }
 
   const names = [...findings.map((f) => f.ticket), ...privateNames(repo)];
   const how = { scrub: (s) => publicText(s, { repo, names }), isDeskFile };
@@ -529,11 +573,12 @@ export function file(dir, { gh, jira = null, model, target, privateNames = () =>
     const lines = [`desk findings → ${jira ? `Jira ${jira.project}` : repo}, dry run: nothing posted`,
       ...posts.comments.flatMap((g) => ['', `--- comment on ${refLabel(g)}`, g.body]),
       ...posts.issues.flatMap((g) => ['', `--- new ${jira ? `ticket (size ${g.size}, label ${g.label})` : 'issue'}: ${g.title}`, g.body]),
+      ...(retried ? [`  retried with a smaller batch after ${retried}`] : []),
       ...dropped.map((d) => `  not done: ${d}`),
       '', `Saved to ${draftPath(dir)}: \`file --approved\` posts exactly this.`];
     return { lines, filed: [], commented: [], left: all.length };
   }
-  return post(dir, posts, { gh, jira, run, at, failed: dropped, cost: m.cost ?? null, admitLater });
+  return post(dir, posts, { gh, jira, run, at, failed: dropped, cost: m.cost ?? null, admitLater, retried });
 }
 
 // Posts the last dry run's draft as it was shown, with no new model call, skipping any group whose
@@ -567,12 +612,28 @@ export const askText = (dir, repoState = dir, where = 'its public home repo') =>
 // `ask(text)` is asks.mjs addAsk's form, {added}.
 export function step(dir, { perm, deps, now = () => new Date(), ask = () => ({ added: false }), repoState = dir }) {
   if (perm !== 'yes' && perm !== 'ask') return { lines: [] };
-  if (!due(dir, now().getTime())) return { lines: [] };
+  const retried = retryAdmits(dir, { admitLater: deps?.admitLater, now });
+  if (!due(dir, now().getTime())) return { lines: retried };
   if (perm === 'ask') {
     const n = waiting(dir).length;
-    return { lines: ask(askText(dir, repoState, deps?.jira ? `Jira ${deps.jira.project}` : undefined))?.added ? [`desk findings: ${n} waiting; config §3 ${PERM} is ask, so needs-you has the command to file them`] : [] };
+    return { lines: [...retried, ...(ask(askText(dir, repoState, deps?.jira ? `Jira ${deps.jira.project}` : undefined))?.added ? [`desk findings: ${n} waiting; config §3 ${PERM} is ask, so needs-you has the command to file them`] : [])] };
   }
-  return { lines: file(dir, { ...deps, now }).lines };
+  return { lines: [...retried, ...file(dir, { ...deps, now }).lines] };
+}
+
+// The filed tickets a run's admit refused only for now (findings-log.mjs retryDue), handed to
+// `admitLater` again, one call a run, each recorded under its own run as it ends. -> the step's lines.
+export function retryAdmits(dir, { admitLater, now = () => new Date() }) {
+  const due = retryDue(dir, now().getTime());
+  if (!due.length || typeof admitLater !== 'function') return [];
+  const lines = [];
+  for (const run of [...new Set(due.map((d) => d.run))]) {
+    const keys = due.filter((d) => d.run === run).map((d) => d.key);
+    const why = admitLater(run, keys, dir);
+    if (why) append(runsPath(dir), keys.map((key) => ({ run, at: now().toISOString(), kind: 'admit', key, admitted: false, why, retry: true })));
+    lines.push(why ? `desk findings: not admitted again: ${keys.join(', ')}: ${why}` : `desk findings: admitting ${keys.join(', ')} again, refused only for now before`);
+  }
+  return lines;
 }
 
 // The pass's and the supervisor's call: the step for this state folder, under its filing lock. The ask
@@ -582,7 +643,7 @@ export async function runStep(dir, { refused } = {}) {
   let perm = 'no';
   try { perm = E.permission(PERM); } catch { return { lines: [] }; }
   if (perm !== 'yes' && perm !== 'ask') return { lines: [] };
-  if (!due(dir)) return { lines: [] };
+  if (!due(dir) && !retryDue(dir).length) return { lines: [] };
   try {
     const { addAsk } = await import('./asks.mjs');
     const deps = await liveDeps({ refused });
@@ -635,13 +696,15 @@ async function main() {
     if (!run || Number.isNaN(Date.parse(run)) || !keys.length || !keys.every((k) => E.SAFE_ID.test(k))) { console.error('usage: desk-findings.mjs admit-filed <run> <KEY>...'); process.exit(2); }
     let jira = null;
     try { ({ jira } = await liveDeps()); } catch (e) {
-      append(runsPath(dir), keys.map((key) => ({ run, at: new Date().toISOString(), kind: 'admit', key, admitted: false, why: `the admit failed (${e.message})` })));
+      append(runsPath(dir), keys.map((key) => ({ run, at: new Date().toISOString(), kind: 'admit', key, admitted: false, why: `the admit failed (${e.message})`, retry: true })));
       console.error(`desk findings: admit-filed failed: ${e.message}`);
       process.exit(1);
     }
     const admit = jira?.admit ?? (() => ({ ok: false, err: 'desk files in no Jira project from here now, so nothing admits it' }));
     const repo = readRuns(dir).findLast((r) => r.kind === 'run' && r.run === run)?.repo ?? null;
-    console.log([`desk findings: admitting ${keys.join(', ')} (run ${run})`, ...admitFiled(dir, { run, repo, keys, admit })].join('\n'));
+    const { addAsk } = await import('./asks.mjs');
+    const ask = (text, key) => addAsk(E.repoStateOf(dir), text, Date.now(), { until: [key], settles: 'admit' });
+    console.log([`desk findings: admitting ${keys.join(', ')} (run ${run})`, ...admitFiled(dir, { run, repo, keys, admit, ask })].join('\n'));
   } else if (cmd === 'status') {
     console.log(statusLines(dir).join('\n') || 'desk findings: none recorded');
   } else {
