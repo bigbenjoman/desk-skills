@@ -68,6 +68,11 @@ t('repeat parks: 11 in two weeks fails', verdictOf({ repeats: 11 }, 'repeat park
     [[due(WIN.to - DAY), due(WIN.to - DAY, { resurfaced_at: later })], [due(WIN.to - DAY), { key: 'k', cleared: later }], [due(WIN.to - DAY), { key: 'k', cleared: iso(WIN.to - 1000) }]]
       .map((lines) => verdictOf({ putOffs: lines }, 'put-offs')),
     ['fail', 'fail', 'pass']);
+  // A put-off from before entries were keyed (no deadline) is migrated as the register then stood.
+  const legacy = { key: 'oldq', ticket: 'P-2', question: 'P-2 park', at: iso(WIN.from) };
+  t('put-offs: a legacy put-off overdue at the end counts though it was cleared after the window, not before',
+    [[legacy, { key: 'oldq', cleared: later }], [legacy, { key: 'oldq', cleared: iso(WIN.to - 1000) }]].map((lines) => verdictOf({ putOffs: lines }, 'put-offs')),
+    ['fail', 'pass']);
 }
 t('wrong restarts: a would-restart whose worker finished the stage fails', verdictOf({ restarts: ['real', 'false'] }, 'wrong restarts'), 'fail');
 t('wrong restarts: one not yet decided is too few, none at all a pass', [verdictOf({ restarts: ['real', 'open'] }, 'wrong restarts'), verdictOf({ restarts: [] }, 'wrong restarts')], ['too few', 'pass']);

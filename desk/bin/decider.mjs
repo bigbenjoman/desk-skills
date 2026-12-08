@@ -40,6 +40,7 @@ import { needsSession, passRuns, planPark, leftPark, personOnlyStep, LEFT_PREFIX
 import { clearsKeys, typedKey } from './reconcile-modes.mjs';
 import { revertFirstMode } from './revert-first.mjs';
 import { compareLine } from './stop-review.mjs';
+import { jsonlRows } from './jsonl-rows.mjs';
 import { questionKey, readRegister, lookup } from './not-now.mjs';
 import { usageLimit } from './usage-limit.mjs';
 import { callLogin } from './call-login.mjs';
@@ -349,12 +350,6 @@ export function judgementSort(items, mode, c = {}) {
 // ({kind: 'would-skip', ticket, item, rule}). Every row has its `at`.
 export const deciderLogPath = (state) => join(state, 'decider.jsonl');
 export const readDeciderLog = (state) => jsonlRows(deciderLogPath(state));
-// Each line of jsonl file `path` that parses to an object; none where it cannot be read.
-export function jsonlRows(path) {
-  let text = '';
-  try { text = readFileSync(path, 'utf8'); } catch { return []; }
-  return text.split('\n').flatMap((l) => { if (!l) return []; try { const v = JSON.parse(l); return v && typeof v === 'object' ? [v] : []; } catch { return []; } });
-}
 export function logDecider(state, rows) {
   if (!rows.length) return;
   mkdirSync(state, { recursive: true });
