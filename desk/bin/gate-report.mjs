@@ -166,19 +166,33 @@ export function stallFlags(events, stops = []) {
     const id = `${ev.key}\0${d.escalated}`;
     if (!Number.isFinite(at) || seen.has(id)) return;
     seen.add(id);
-    let verdict = null, when = Infinity, mid = mids.get(ev.key);
-    for (const later of events.slice(i + 1)) {
-      if (later.key !== ev.key) continue;
-      mid = midOf(mid, later);
-      const v = ledgerVerdict(later, d.stage, mid);
-      if (v) { verdict = v; when = Date.parse(later.at); break; }
-    }
-    // A stop row of the ticket's after the flag, where it comes before the ledger's word on it.
-    const row = stops.filter((s) => s.key === ev.key && Date.parse(s.at) > at && stopVerdict(s, d.stage)).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0];
-    if (row && !(Date.parse(row.at) >= when)) verdict = stopVerdict(row, d.stage);
-    flags.push({ key: ev.key, stage: d.stage ?? null, at, verdict: verdict ?? 'open' });
+    flags.push({ key: ev.key, stage: d.stage ?? null, at, verdict: verdictAfter(events, i + 1, stops, { key: ev.key, stage: d.stage, at }, mids.get(ev.key)) });
   });
   return flags;
+}
+
+// What ticket `key`'s events from index `from` on, and its stop rows after `at`, say of a flag at its
+// stage `stage`, with `mid` its handoff_mid before them: false | real | open.
+function verdictAfter(events, from, stops, { key, stage, at }, mid) {
+  let verdict = null, when = Infinity;
+  for (const later of events.slice(from)) {
+    if (later.key !== key) continue;
+    mid = midOf(mid, later);
+    const v = ledgerVerdict(later, stage, mid);
+    if (v) { verdict = v; when = Date.parse(later.at); break; }
+  }
+  // A stop row of the ticket's after the flag, where it comes before the ledger's word on it.
+  const row = stops.filter((s) => s.key === key && Date.parse(s.at) > at && stopVerdict(s, stage)).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0];
+  if (row && !(Date.parse(row.at) >= when)) verdict = stopVerdict(row, stage);
+  return verdict ?? 'open';
+}
+
+// The same judgement of any flag { key, stage, at (ms) } raised outside the ledger (a would-restart),
+// against the events after `at`.
+export function flagVerdict(events, stops, flag) {
+  let mid = null, i = 0;
+  for (; i < events.length && !(Date.parse(events[i].at) > flag.at); i++) if (events[i].key === flag.key) mid = midOf(mid, events[i]);
+  return verdictAfter(events, i, stops, flag, mid);
 }
 
 // A window's flags ({ from, to }): how many were raised in it, false, real and open, false per day,
