@@ -148,7 +148,10 @@ function copyCommand(b) {
   else select();
 }
 
-const UNDO_BUTTON = 'mt-2 inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background px-2.5 text-[13px] font-medium text-foreground';
+// The changes undone from Changes since a build, kept for the window's life (see Levers).
+const GONE = { built: undefined, keys: new Set() };
+
+const UNDO_BUTTON ='mt-2 inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background px-2.5 text-[13px] font-medium text-foreground';
 
 export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
   const page = leversPage(path);
@@ -158,9 +161,10 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
   const [rebuild, setRebuild] = useState(null);
   // An undo pressed on Changes: { command, phase: 'busy' } then resultOf's { command, phase, out, message }.
   const [undone, setUndone] = useState(null);
-  // The changes undone on the body shown, by repo and lever: their Undo is gone until the next build, as a
-  // second levers undo would reverse the first.
-  const gone = useRef({ body: null, keys: new Set() });
+  // The changes undone since the build shown, by repo and lever: their Undo is gone until the next build,
+  // on every page and after leaving Levers, as a second levers undo would reverse the first.
+  const built = snapshot?.levers?.built?.as_of ?? null;
+  if (GONE.built !== built) { GONE.built = built; GONE.keys = new Set(); }
   // Read again on each new build (the stream's home event moves its time) and every minute.
   const read = useRead(get, `/api/levers/${encodeURIComponent(page)}`, `${snapshot?.levers?.built?.as_of} ${minute} ${rebuild?.n ?? 0}`, "desk can't read the Levers pages.");
   const p = read?.body ?? null;
@@ -170,9 +174,8 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
   // Each change levers undo reverses gets its Undo, but one undone on this body.
   const undoKey = (ce) => `${ce.getAttribute('data-undo-repo')}\t${ce.getAttribute('data-undo-lever')}`;
   useEffect(() => {
-    if (gone.current.body !== p?.body) gone.current = { body: p?.body, keys: new Set() };
     for (const el of ref.current?.querySelectorAll('.ce[data-undo-repo] .cd') ?? []) {
-      if (el.querySelector('[data-undo]') || gone.current.keys.has(undoKey(el.closest('.ce')))) continue;
+      if (el.querySelector('[data-undo]') || GONE.keys.has(undoKey(el.closest('.ce')))) continue;
       const b = document.createElement('button');
       b.type = 'button';
       b.className = UNDO_BUTTON;
@@ -198,7 +201,7 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
     setUndone({ command, phase: 'busy' });
     const res = await runLever(get, snapshot, repo, { op: 'undo', lever });
     if (res.phase === 'done') {
-      gone.current.keys.add(undoKey(ce));
+      GONE.keys.add(undoKey(ce));
       for (const b of ref.current?.querySelectorAll('.ce[data-undo-repo] [data-undo]') ?? []) if (undoKey(b.closest('.ce')) === undoKey(ce)) b.remove();
     }
     setUndone({ command, ...res });

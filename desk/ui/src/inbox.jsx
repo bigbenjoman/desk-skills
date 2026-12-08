@@ -1027,9 +1027,11 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
       }
       return changed ? out : r;
     });
-    // Desk's own record (sent, or still sending) is not "elsewhere"; one it was refused or failed is.
-    // A group's detail stays open: its members come and go with the reads.
-    if (sel && !sel.startsWith(GROUP) && !listed.has(sel) && !['done', 'busy'].includes(results[sel]?.phase)) {
+    // Desk's own record (sent, or still sending) is not "elsewhere"; one it was refused or failed is,
+    // but for a lever answer some of whose repos it recorded: that spent the item, and the detail keeps
+    // each repo's result and the retry of the rest. A group's detail stays open: its members come and go.
+    const own = ['done', 'busy'].includes(results[sel]?.phase) || !!results[sel]?.runs?.some((x) => x.phase === 'done');
+    if (sel && !sel.startsWith(GROUP) && !listed.has(sel) && !own) {
       const was = before.current.find((i) => i.id === sel);
       if (was) {
         // Only a record made since the last read that still listed it answered this question.
@@ -1179,7 +1181,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     const was = results[item.id];
     if (was?.phase === 'busy') return;
     const next = nextOf(item.id);
-    const kept = was?.option?.id === option.id ? (was.runs ?? []).filter((x) => x.phase === 'done') : [];
+    const kept = was?.phase === 'failed' && was.option?.id === option.id ? (was.runs ?? []).filter((x) => x.phase === 'done') : [];
     const runs = [...kept];
     const order = (xs) => [...xs].sort((a, b) => option.repos.indexOf(a.repo) - option.repos.indexOf(b.repo));
     setResults((r) => ({ ...r, [item.id]: { phase: 'busy', item, option, runs: order(runs) } }));

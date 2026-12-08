@@ -91,7 +91,7 @@ function loggedIds(state) {
 const latestChange = (events, lever) => events.filter((e) => isStateChange(e, lever)).at(-1);
 
 // An override of Ben's whose decision line was never written: the run that wrote it stopped short.
-const unfinished = (e, logged) => e?.kind === 'override' && e.actor === BY_HAND && !!e.decision_id && !logged.has(e.decision_id);
+const unfinished = (e, logged) => byHand(e) && !!e.decision_id && !logged.has(e.decision_id);
 
 // Ben's latest call on the lever in `events`, an override by hand with a decision id, while nothing but
 // trips changed the lever after it: a trip its undo's own replay wrote, or one a pass wrote since, would
@@ -99,7 +99,7 @@ const unfinished = (e, logged) => e?.kind === 'override' && e.actor === BY_HAND 
 // other change since (desk's adopt) is the latest change, and this run undoes that instead.
 function latestCall(events, lever) {
   const changes = events.filter((e) => isStateChange(e, lever));
-  const k = changes.findLastIndex((e) => e.kind === 'override' && e.actor === BY_HAND && !!e.decision_id);
+  const k = changes.findLastIndex((e) => byHand(e) && !!e.decision_id);
   return k >= 0 && changes.slice(k + 1).every((e) => e.kind === 'trip') ? changes[k] : undefined;
 }
 

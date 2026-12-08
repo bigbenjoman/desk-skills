@@ -264,6 +264,12 @@ describe('Levers', () => {
     expect(JSON.parse(call[1].body)).toEqual({ op: 'undo', lever: leverName });
     expect(document.querySelector('[data-undone] span').textContent).toBe(`Ran levers undo desk-skills ${leverName}`);
     expect(document.querySelector('[data-undone] pre').textContent).toBe('levers: undone');
+    // Leaving Changes and coming back on the same build brings no Undo back for it.
+    cleanup();
+    render(<Levers path="/levers/changes" go={vi.fn()} snapshot={{ levers: { built: { as_of: new Date(NOW).toISOString() } }, repos: [{ name: 'desk-skills', slug: 'acme__desk-skills' }] }} get={get} />);
+    await waitFor(() => expect(document.querySelector(`[data-undo-repo="desk-skills"][data-undo-lever="${leverName}"] .cd`)).toBeTruthy());
+    await act(async () => {});
+    expect(document.querySelector(`[data-undo-repo="desk-skills"][data-undo-lever="${leverName}"] [data-undo]`)).toBeNull();
   });
 
   it('AC11 a new build on the stream reads the page again', async () => {

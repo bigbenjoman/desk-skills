@@ -109,6 +109,23 @@ describe('the Inbox lever item', () => {
     expect([...document.querySelectorAll('[data-run][data-ok]')].map((x) => x.dataset.run)).toEqual(['ai-agents', 'desk-skills']);
   });
 
+  it('off everywhere recorded in one repo keeps each result and the retry once a read drops the item', async () => {
+    const s = server({ 'acme__desk-skills': { decide: { exit: 1, stdout: '', stderr: 'levers: desk-skills\'s lever log could not be written' } } });
+    const { rerender } = render(<Inbox get={s.get} snapshot={snapshot} go={vi.fn()} />);
+    await waitFor(() => expect(document.querySelector('[data-lever-detail]')).toBeTruthy());
+    choose('Turn codex off everywhere');
+    press('Turn off in 2 repos…');
+    fireEvent.click(within(document.querySelector('[data-confirm]')).getByRole('button', { name: 'Turn off in 2 repos' }));
+    await waitFor(() => expect(document.querySelector('[data-outcome="failed"]')).toBeTruthy());
+    // ai-agents' override spent the item, so the next build's read no longer lists it.
+    s.get.mockImplementation(async (url, o) => (o?.method === 'POST' ? json({ exit: 0, stdout: 'levers: decide ok\n', stderr: '' }) : json({ ...LIST, items: [] })));
+    rerender(<Inbox get={s.get} snapshot={{ ...snapshot, levers: { built: { as_of: new Date().toISOString() } } }} go={vi.fn()} />);
+    await waitFor(() => expect(s.get.mock.calls.filter(([, o]) => o?.method !== 'POST').length).toBeGreaterThan(1));
+    await act(async () => {});
+    expect(document.querySelector('[data-run="ai-agents"]').hasAttribute('data-ok')).toBe(true);
+    expect(document.querySelector('[data-outcome="failed"]')).toBeTruthy();
+  });
+
   it('a decision on a pair offers no Undo: levers undo takes one lever', async () => {
     const pair = { ...CODEX, id: 'lever:ai-agents:codex+effort:', key: 'codex+effort', lever: 'codex+effort', pair: true, everywhere: null, question: 'codex+effort in ai-agents needs your decision' };
     const s = server();
@@ -131,6 +148,19 @@ describe('the Inbox lever item', () => {
     expect(document.querySelector('[data-undo-out] span').textContent).toBe('Ran levers undo ai-agents codex');
     expect(document.querySelector('[data-undo-out] pre').textContent).toBe('levers: ai-agents codex: put back to trial');
     expect(document.querySelector('[data-recorded]')).toBeNull();
+  });
+
+  it('the same answer after an undo runs levers decide again, never the undone run', async () => {
+    const s = await open();
+    choose('Keep codex off in ai-agents');
+    press('Keep it off');
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Undo this decision' })).toBeTruthy());
+    press('Undo this decision');
+    await waitFor(() => expect(document.querySelector('[data-undo-out="ok"]')).toBeTruthy());
+    choose('Keep codex off in ai-agents');
+    press('Keep it off');
+    await waitFor(() => expect(document.querySelector('[data-recorded]')).toBeTruthy());
+    expect(s.posts.map((p) => p.body.op)).toEqual(['decide', 'undo', 'decide']);
   });
 
   it('AC12 a decide that exits non-zero: the item stays, nothing reads as recorded, and the error shows as written', async () => {

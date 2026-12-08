@@ -19,8 +19,9 @@ export const KINDS = Object.freeze(['assign', 'transition', 'trip', 'ramp', 'ove
 // The kinds that change one lever's state, and whether `e` is such a change (of `lever`, when given).
 export const STATE_KINDS = Object.freeze(['transition', 'override', 'trip']);
 export const isStateChange = (e, lever) => STATE_KINDS.includes(e?.kind) && e.to != null && (lever === undefined || e.lever === lever);
-// The actor of Ben's own calls, and the latest state changes `levers undo` reverses: his own override, or
-// desk's keep (a transition into a kept state).
+// The actor of Ben's own calls (a transition by hand has no evaluation or evidence file behind it), and
+// the latest state changes `levers undo` reverses: his own override, or desk's keep (a transition into a
+// kept state).
 export const BY_HAND = 'ben';
 export const byHand = (e) => e?.kind === 'override' && e.actor === BY_HAND;
 export const keptByDesk = (e) => e?.kind === 'transition' && KEPT_STATES.includes(e.to);
@@ -31,8 +32,6 @@ export const undoable = (e) => byHand(e) || keptByDesk(e);
 const NO_LEVER = Object.freeze(['freeze', 'thaw', 'row_change', 'assign', 'needs_you', 'pair', 'recount']);
 // Kinds that act on the machine rather than one repo: their `repo` is `*` in whichever log holds them.
 const MACHINE_WIDE = Object.freeze(['freeze', 'thaw']);
-// A transition by hand is Ben's own call, with no evaluation or evidence file behind it.
-const BY_HAND = 'ben';
 
 export class LeverLogError extends Error {}
 
