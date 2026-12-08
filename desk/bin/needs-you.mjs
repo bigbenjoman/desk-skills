@@ -2352,7 +2352,9 @@ function trialChoices(a) {
 }
 function leaseTrialItems(repos, named, now) {
   const a = leaseTrialAsk(now);
-  const slug = a && leaseTrialHome(repos);
+  if (!a) return [];
+  // A list for one repo loads only that repo (loadRepos' `others`), but the home is the machine's.
+  const slug = leaseTrialHome(repos.some((b) => b.machine?.others?.length) ? loadRepos(now) : repos);
   if (!slug || (named && named.slug !== slug)) return [];
   const r = repos.find((b) => b.slug === slug && b.batch == null && readable(b)) ?? repos.find((b) => b.slug === slug && readable(b));
   const dm = (t) => dayAndTime(t).split(' ').slice(1, 3);

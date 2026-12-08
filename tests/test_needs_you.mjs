@@ -5194,6 +5194,11 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const i = items[0];
   t('DS-959 AC9 7 days in with every kind on trial: one machine item, listed under the first batch the home screen shows',
     `${items.length} ${i?.repoLevel} ${i?.r.slug === NY.leaseTrialHome(NY.collect({ now, reads: null }).scope)}`, '1 true true');
+  // A list for one repo loads only that repo, so the home is still taken from every repo.
+  const other = NY.collect({ now, reads: null }).scope.find((b) => !b.error && b.q && b.slug !== i?.r.slug);
+  const inList = (word) => `${NY.collect({ word, now, reads: null }).items.some((x) => x.kind === 'lease-trial')} ${NY.listItems({ word, now, reads: null }).items.some((x) => x.kind === 'lease-trial')}`;
+  t('DS-1418 a list for a repo other than its home leaves the trial out, as text and as JSON; its home\'s lists it',
+    `${!!other} ${inList(other?.word)} ${inList(i?.r.word)}`, 'true false false true true');
   t('DS-959 AC9 it asks whether to turn the kinds on, for the trial\'s dates', i?.need,
     `Leases finished their 7-day trial (${span}). Turn them on, so a second session is turned away from a port, test slot, build or merge someone else holds, instead of let through?`);
   t('DS-959 AC9 it counts each kind\'s clashes over the trial, and says how a kind goes back on trial', i?.note,
