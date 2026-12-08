@@ -101,8 +101,11 @@
 //     waiver (flakyWaiver's verdict, with the failing run ids of the checks it would waive);
 //     or, when §4 Merge holds are set and neither gh nor git gives the files, only { number, sha, base,
 //     autoMerge, holdsApply, autoMergeHold, unevaluated: why }
-//   node gate.mjs may-arm   exit 0 where a session may arm GitHub's auto-merge, or 3 with autoMergeHold's
-//     why on stderr: desk-ticket Stage 7's arming command runs it before `gh pr merge --auto`
+//   node gate.mjs may-arm [<number>]   exit 0 where a session may arm GitHub's auto-merge, or 3 with
+//     autoMergeHold's why on stderr: desk-ticket Stage 7's arming command runs it before `gh pr merge
+//     --auto`. Given PR <number>, it also refuses (3, the why on stderr) where that PR is a batch's open
+//     promotion or epic PR, in DESK_QUEUE's batch or any live batch of the repo (desk-env repoQueueFiles), that batch-state.mjs promotionReadiness
+//     does not call ready: the merge driver disarms the same PR on the same answer
 //   node gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]
 //     one JSON object { head, base, holds: [{ glob, why, files }] }: the holds the PR's files fall under
 //     that leave its merge to a person, read as `pr` reads them; none on a PR into any other base
@@ -841,13 +844,9 @@ export async function codeOwnerHolds(held, { repo, base, merger, run }) {
   return out;
 }
 
-// The holds a batch's children carried into its base (merge-driver.sh records each as `promotion_hold`
-// on the ticket when it merges one past them), for the base's own merge into the default branch: one
-// `<key> (#<pr>): <holds>` per child merged after `since` (the last promotion's merge), every one
-// without it.
-export const promotionHolds = (tickets, since = null) => (tickets ?? [])
-  .filter((t) => t?.promotion_hold && t.merged_at && (since == null || Date.parse(t.merged_at) > Date.parse(since)))
-  .map((t) => `${t.key}${t.result?.pr != null ? ` (#${t.result.pr})` : ''}: ${t.promotion_hold}`);
+// The holds a batch's children carried into its base, and whether its promotion or epic PR is ready
+// (promotionHolds, promotionReadiness), are batch-state.mjs's: this module imports nothing that reaches
+// it, as clears-when.mjs, which batch-state.mjs imports, imports this one while it runs.
 
 // The §4 Known flaky checks and §4 State checks grammars are the config schema's (config-schema.mjs).
 export { parseFlaky, parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS };
@@ -1224,10 +1223,21 @@ if (isMain) {
         }));
       }
     } else if (cmd === 'may-arm') {
-      // The check a session's arming command runs first: it refuses while §4 Merge extra checks names a check.
-      const { required, extra } = await loadConfigLists();
+      // The check a session's arming command runs first: it refuses while §4 Merge extra checks names a
+      // check, and, given the PR, while it is a batch's promotion or epic PR whose children are not all
+      // through (promotionReadiness): GitHub would merge a half-finished epic once its required checks pass.
+      const n = rest[0];
+      if (n != null && !/^\d+$/.test(n)) throw new Error('usage: gate.mjs may-arm [<number>]');
+      const { E, required, extra } = await loadConfigLists();
       const why = autoMergeHold({ required, extra });
       if (why) { console.error(`gate.mjs may-arm: not arming auto-merge: ${why}; undraft only and leave the merge to the merge driver, or merge once gate.mjs pr reads pass`); process.exit(3); }
+      if (n != null) {
+        // The batch this session runs in (DESK_QUEUE), and every live batch of the repo (archived ones hold no open PR).
+        const files = E.repoQueueFiles({ archived: false });
+        // Imported here, not at the top: batch-state.mjs reaches clears-when.mjs, which imports this module.
+        const held = (await import('./batch-state.mjs')).promotionArmHold(n, files);
+        if (held) { console.error(`gate.mjs may-arm: not arming auto-merge: ${held}; leave it to the merge driver and the batch, which merge it once every child is through`); process.exit(3); }
+      }
     } else if (cmd === 'held') {
       const n = rest[0];
       if (!/^\d+$/.test(n ?? '')) throw new Error('usage: gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]');
