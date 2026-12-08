@@ -721,6 +721,10 @@ export function priorityPool(t, ahead, { local, cloud, localSpare = false, perso
 // (spawn-order.mjs priorityHold `soon`): eligible to spawn (readyToStart, and `collides(t)`, the pass's
 // collision with a running ticket, false), with no unmerged blocker. A park is not triaged.
 export const startsSoon = (t, collides) => readyToStart(t) && !blockersOf(t).length && !collides(t);
+// Whether a handed-off ticket could start this pass, so its files' places stay filled against new
+// tickets (pass.mjs budgetHolds): ready by its own record, no unmerged blocker, and its batch not held
+// on a usage limit (`usageHeld`). One that cannot start fills none until it can.
+export const handoffCanStart = (t, usageHeld) => toHandoff(t) && readyToStart(t) && !blockersOf(t).length && !usageHeld;
 // The `failed=` field pass.mjs markFailed sets on a failed ticket: why, when, and the error subtype its
 // session ended with where there is one, which the ticket ledger's failed event records.
 export const failedField = (why, { subtype = null, at = new Date().toISOString() } = {}) =>
