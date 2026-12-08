@@ -734,7 +734,6 @@ import {
   decideClears,
   decideDateHolds,
   decideDeferred,
-  decidePromotionWaits,
   decideLapsedRestates,
   decideMergeHolds,
   decideMergeOrder,
@@ -742,6 +741,7 @@ import {
   decideOutsideHolds,
   decidePersonInputs,
   decidePersonSteps,
+  decidePromotionWaits,
   decideUntilHolds,
   outsideStepOf,
 } from './pass/parks.mjs';
