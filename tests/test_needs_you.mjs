@@ -105,6 +105,7 @@ function put(name, r) {
     `| Plan-first wait before needs-you (hours) | \`4\` | \`${r.planFirstWait ?? 0}\` |\n` +
     (r.levers ? `| Phase 0 levers | \`none\` | \`${r.levers}\` |\n` : '') +
     (r.required ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Required checks | ${r.required.map((c) => `\`${c}\``).join(', ')} |\n` : '') +
+    (r.dependabot ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Dependabot merge | \`${r.dependabot}\` |\n` : '') +
     (r.holds ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Merge holds | ${r.holds.map((h) => `\`${h}\``).join(', ')} |\n` : '') +
     (r.gateReviewers ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Gate reviewers | \`${r.gateReviewers}\` |\n` : '') +
     (r.evidence ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Evidence workflow | \`${r.evidence}\` |\n` : '') +
@@ -4353,6 +4354,19 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
       'It touches only the bot config, which could break CI. Proceed?', 'The only user-facing option I could find is a toggle. Toggle or modal?', 'Only you can decide whether I can push this change. Should I proceed?'].map(personOnlyStep).join(), ',,,,,');
 }
 
+// DS-1408: a queued ticket with a triage record, queued since before the last pass, is not admitted:
+// its item says so and offers the drop that /desk-admit follows, never an answer that leaves it queued.
+{
+  put('ds1408ny', { port: 3910, beat: 1, supervised: true, tickets: {
+    'U-1': { state: 'queued', lane: '?', added_at: minsAgo(8 * 24 * 60) },
+    'U-2': { state: 'queued', lane: '?', added_at: minsAgo(0) },
+  }, triage: { 'U-1': { summary: 'left queued', lane: 'A' }, 'U-2': { summary: 'just added', lane: 'A' } } });
+  const items = Object.fromEntries(N.collect({ word: 'ds1408ny' }).items.map((i) => [i.t.key, i]));
+  t('DS-1408 needs-you an unadmitted ticket says it is not admitted and offers drop, then /desk-admit, not answer',
+    `${items['U-1']?.kind} | ${/^not admitted/.test(items['U-1']?.need ?? '')} | ${items['U-1']?.actions.map((a) => a[0]).join()} | ${items['U-1']?.actions[0][1]?.includes('/desk-admit U-1')} | ${items['U-2']}`,
+    'unadmitted | true | drop,not-now | true | undefined');
+}
+
 // A held ticket's triage item put off comes back when a blocker is added, removed or done, not when one
 // moves between in-flight stages.
 {
@@ -5009,6 +5023,53 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-925 done records nothing and says what clears it', `${done.ok} ${done.line} ${reds().length}`, 'true red925 ci-red:12: noted: this item goes once the alarm closes the issue, when every CI lane on main is green and fresh; done records nothing. 1');
   const off = N.record({ word: 'red925', ticket: 'ci-red:12', action: 'not-now', reads });
   t('DS-925 not-now puts it off', `${off.ok} ${reds().length}`, 'true 0');
+}
+
+// ---- DS-1156: other authors' approved-and-clean or conflicting PRs are one item a repo, with ages
+{
+  const world = (others) => put('oth1156', { port: 5156, beat: 1, handle: 'Me', rows: { 'read-others': others }, tickets: { 'O-1': { state: 'triaged', lane: 'A' } } });
+  world('yes');
+  const pr = (number, login, mergeStateStatus, reviewDecision, mins) => ({ number, author: { login }, createdAt: minsAgo(mins), reviewDecision, mergeStateStatus });
+  let open = [pr(14, 'bob', 'DIRTY', '', 300), pr(12, 'alice', 'CLEAN', 'APPROVED', 3 * 1440), pr(15, 'me', 'DIRTY', '', 60),
+    pr(16, 'carol', 'CLEAN', 'REVIEW_REQUIRED', 60), pr(17, 'dan', 'BLOCKED', 'APPROVED', 60)];
+  const reads = { ...STUB, othersPrs: () => open };
+  const items = () => N.collect({ word: 'oth1156', reads }).items.filter((i) => i.kind === 'others-prs');
+  const s = items();
+  t('DS-1156 AC1/AC2 one item lists the approved-and-clean and the conflicting PR, each with its age, and no other', s.map((i) => i.need).join(' | '),
+    'other people\'s PRs in acme/oth1156 that are ready or stuck, for you to see (desk does not merge, push to or rebase them): #12 by alice, approved and clean, open 3 days; #14 by bob, in conflict with its base, open 5 hours');
+  t('DS-1156 it offers done and not-now, and silence leaves them', `${s[0]?.actions.map((a) => a[0]).join()} ${s[0]?.contract.if_silent}`, 'done,not-now desk leaves them as they are');
+  writeFileSync(GH_LOG, '');
+  N.needsCount(loadRepos(Date.now(), 'oth1156').find((r) => r.slug === 'acme__oth1156' && r.batch == null));
+  t('DS-1156 desk-q\'s count reads no gh', readFileSync(GH_LOG, 'utf8').includes('pr list'), false);
+  writeFileSync(GH_LOG, '');
+  N.collect({ word: 'oth1156', reads: { ...STUB, othersPrs: N.READS.othersPrs } });
+  t('DS-1156 listing reads the open PRs on every base', readFileSync(GH_LOG, 'utf8').includes('pr list --repo acme/oth1156 --state open --limit 200 --json number,title,author,baseRefName,createdAt,reviewDecision,mergeStateStatus'), true);
+  const done = N.record({ word: 'oth1156', ticket: 'others-prs', action: 'done', reads });
+  t('DS-1156 done records nothing', `${done.ok} ${items().length}`, 'true 1');
+  const off = N.record({ word: 'oth1156', ticket: 'others-prs', action: 'not-now', reads });
+  const later = N.collect({ word: 'oth1156', reads, now: Date.now() + 7 * 86400e3 }).items.filter((i) => i.kind === 'others-prs').length;
+  t('DS-1156 not-now holds as the PRs age', `${off.ok} ${items().length} ${later}`, 'true 0 0');
+  open = [...open, pr(18, 'erin', 'DIRTY', '', 10)];
+  t('DS-1156 a PR joining the list brings it back', items().length, 1);
+  let asked = 0;
+  world('ask');
+  N.collect({ word: 'oth1156', reads: { ...STUB, othersPrs: () => { asked++; return open; } } });
+  t('DS-1156 without §3 read-others yes, nothing is read', asked, 0);
+  world('yes');
+  const full = Array.from({ length: 200 }, (_, n) => pr(100 + n, 'zed', 'BLOCKED', 'REVIEW_REQUIRED', 60));
+  t('DS-1156 a read cut at 200 PRs says so even when none of them is listed', N.collect({ word: 'oth1156', reads: { ...STUB, othersPrs: () => full } }).items.filter((i) => i.kind === 'others-prs').map((i) => ['none among those read; only 200 open PRs were read, so there may be more'].every((s) => i.need.includes(s))).join(),
+    'true');
+  // Dependabot PRs the merge driver tries are left out; one it only logs is listed.
+  put('oth1156', { port: 5156, beat: 1, handle: 'Me', dependabot: 'patch', rows: { 'read-others': 'yes' }, tickets: { 'O-1': { state: 'triaged', lane: 'A' } } });
+  const dep = (number, title, base = 'main') => ({ ...pr(number, 'app/dependabot', 'CLEAN', 'APPROVED', 60), title, baseRefName: base });
+  const depOpen = [dep(21, 'Bump x from 1.2.3 to 1.2.4'), dep(22, 'Bump y from 1.2.3 to 2.0.0'), dep(23, 'Bump z from 1.2.3 to 1.3.0'), dep(24, 'Bump w from 1.2.3 to 1.2.4', 'release')];
+  t('DS-1156 AC3 a Dependabot PR the row admits is left out; a major bump, a minor at patch and one on another base are listed',
+    N.collect({ word: 'oth1156', reads: { ...STUB, othersPrs: () => depOpen } }).items.filter((i) => i.kind === 'others-prs').flatMap((i) => i.need.match(/#2\d(?= by)/g) ?? []).filter((x, n, a) => a.indexOf(x) === n).join(), '#22,#23,#24');
+  // A queue whose base differs from the default branch: the driver tries Dependabot PRs into that base.
+  put('oth1156', { port: 5156, beat: 1, handle: 'Me', dependabot: 'patch', rows: { 'read-others': 'yes' }, batch: { base: 'integration' }, tickets: { 'O-1': { state: 'triaged', lane: 'A' } } });
+  const baseOpen = [dep(31, 'Bump x from 1.2.3 to 1.2.4', 'integration'), dep(32, 'Bump y from 1.2.3 to 1.2.4', 'main')];
+  t('DS-1156 AC3 a Dependabot PR is left out for the queue\'s base, not the default branch',
+    N.collect({ word: 'oth1156', reads: { ...STUB, othersPrs: () => baseOpen } }).items.filter((i) => i.kind === 'others-prs').flatMap((i) => i.need.match(/#3\d(?= by)/g) ?? []).filter((x, n, a) => a.indexOf(x) === n).join(), '#32');
 }
 
 // ---- #756: a base red under the batch's PRs is one item, naming the checks, the PRs held and the last merges

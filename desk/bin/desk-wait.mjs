@@ -9,7 +9,11 @@
 // a `tasks/<id>.output`), resolved to the processes holding it open (lsof, else /proc, as
 // hooks/desk-worker-stop.py reads it), or by a pid. Either must belong to this session: a descendant of
 // the nearest Claude Code session above this script (leases.mjs claudeAncestor), else of its parent. It is the same run while those
-// processes are: a pid counts only while its start time is the one it had when the wait began. It
+// processes are: a pid counts only while its start time is the one it had when the wait began. The
+// holders are read once and then followed through the process table each poll; lsof runs again only
+// while none is found yet (for up to START_GRACE_MS before a file nobody holds reads as done), every
+// RECHECK_MS, or at once when none of them is left, since lsof scans every process's open files and
+// many waits at once would make it a real share of the machine's load. It
 // blocks up to --max seconds (540, at most 570) and prints one of
 //
 //   done <rc>                 the run has ended; then the output's last 30 lines. <rc> is `?`: a run
@@ -41,6 +45,10 @@ export const MAX_DEFAULT = 540;
 export const MAX_CEILING = 570;
 export const SKIP_AFTER = 20 * 60;
 export const TAIL_LINES = 30;
+// How often lsof re-reads the output file's holders while those it found are still running.
+export const RECHECK_MS = 30_000;
+// How long a file nobody holds yet is looked at again before it reads as a run that has ended.
+export const START_GRACE_MS = 5_000;
 export const recordLine = (holder) => `not run locally: test lock busy (${holder}); CI's required tests cover it`;
 
 // with-lock.sh itself, on a lock a run may be skipped on, and on the browser lock, which it never is.
@@ -53,11 +61,11 @@ const LIGHT = wrapperOf('light');
 // admission's watcher and the judges it runs.
 const HELPER = /^(?:\S*\/)?(?:flock|sleep|cat|mkdir|find|mv|rm|git|dirname|pwd|lsof|ps|sysctl)(?:\s|$)/;
 // Matched by the script's whole file name, so a suite such as tests/test_admission.mjs is not one.
-const NODE_HELPER = /^(?:\S*\/)?node\s+(?:\S*\/)?(?:slot-lease|desk-env|admission)\.mjs(?:\s|$)/;
+const NODE_HELPER = /^(?:\S*\/)?node\s+(?:\S*\/)?(?:slot-lease|desk-env(?:-cli)?|admission)\.mjs(?:\s|$)/;
 // The node calls with-lock.sh makes on the way to its slot: the lease client, its config reads, the
 // admission watcher, and the Jest and turbo bound it reads before taking the lock (locked-run.mjs bound,
 // whose command line names the command; locked-run.mjs run is the command, measured).
-const WAIT_CLIENT = /^(?:\S*\/)?node\s+(?:\S*\/)?(?:slot-lease\.mjs|admission\.mjs|desk-env\.mjs\s+(?:get|machine)|locked-run\.mjs\s+bound)(?:\s|$)/;
+const WAIT_CLIENT = /^(?:\S*\/)?node\s+(?:\S*\/)?(?:slot-lease\.mjs|admission\.mjs|desk-env(?:-cli)?\.mjs\s+(?:get|machine)|locked-run\.mjs\s+bound)(?:\s|$)/;
 // A Bash tool background task's output file.
 const TASK_OUTPUT = /\/tasks\/[^/]+\.output$/;
 
@@ -84,7 +92,7 @@ export function standing(run) {
   if (!run.length) return { state: 'done' };
   const top = (ps) => ps.find((p) => !ps.some((q) => q.pid === p.ppid)) ?? ps[0];
   // Whatever those calls run (a git shim, the load reading, a process read) is part of the wait too:
-  // the command is never their child. Not any other desk-env.mjs call's: `desk-env workspace-test` runs
+  // the command is never their child. Not any other desk-env-cli.mjs call's: `desk-env workspace-test` runs
   // the suite.
   const helped = treeOf(run.filter((p) => WAIT_CLIENT.test(p.args)).map((p) => p.pid), run);
   const cmd = run.filter((p) => !isWaiter(p.args) && !helped.has(p.pid));
@@ -171,7 +179,22 @@ export function main(argv = process.argv.slice(2), { out = console.log, err = co
   const poll = Number(process.env.DESK_WAIT_POLL_MS) || 2000;
   const skipAfter = waitsForever(machineValue) ? Infinity : Number(process.env.DESK_WAIT_SKIP_AFTER) || SKIP_AFTER;
   const deadline = Date.now() + a.max * 1000;
+  const recheck = Number(process.env.DESK_WAIT_RECHECK_MS) || RECHECK_MS;
+  const begun = Date.now();
   let started = null; // a pid's start (ms), so a reused pid is not the run
+  // The output file's holders as lsof (or /proc) last named them, each with its start, and when.
+  let held = [], heldAt = 0;
+  // The holders now: those still running as the same processes, followed through `procs`; or a fresh
+  // read when none is (none found yet, or all gone) or the last is RECHECK_MS old. Null when unreadable.
+  const holders = (procs, now) => {
+    const live = held.filter((h) => procs.some((p) => p.pid === h.pid && Math.abs(startOf(p, now) - h.start) <= 2000)).map((h) => h.pid);
+    if (live.length && now - heldAt < recheck) return live;
+    const pids = fileHolders(a.file);
+    if (pids == null) return null;
+    heldAt = now;
+    held = procs.filter((p) => pids.includes(p.pid)).map((p) => ({ pid: p.pid, start: startOf(p, now) }));
+    return held.map((h) => h.pid);
+  };
   // The run as it stands now, from a fresh read of the process table; null when ps cannot be read.
   const read = () => {
     let procs;
@@ -184,7 +207,7 @@ export function main(argv = process.argv.slice(2), { out = console.log, err = co
       if (me && started == null) started = startOf(me, now);
       roots = me && Math.abs(startOf(me, now) - started) <= 2000 ? [a.pid] : [];
     } else {
-      roots = fileHolders(a.file);
+      roots = holders(procs, now);
       if (roots == null) { err('desk-wait: neither lsof nor /proc can say which processes hold the output file'); return null; }
     }
     const chain = ancestors(procs);
@@ -193,17 +216,20 @@ export function main(argv = process.argv.slice(2), { out = console.log, err = co
     if (a.pid != null && roots.length && !session.has(a.pid)) return { foreign: true };
     return { procs, state: standing(procs.filter((p) => run.has(p.pid) && !chain.includes(p.pid))) };
   };
-  let last = null;
+  let last = null, seen = false;
   for (;;) {
     const now = read();
     if (!now) return 2;
     if (now.foreign) { err(`desk-wait: pid ${a.pid} is not a process of this session`); return 2; }
     last = now.state;
     if (last.state === 'done') {
+      // A file nobody has held yet may be a run about to open it: look again for a moment first.
+      if (a.file && !seen && Date.now() - begun < START_GRACE_MS && Date.now() + poll <= deadline) { sleep(poll); continue; }
       out('done ?');
       if (a.file) { const t = tail(a.file); if (t) out(t); }
       return 0;
     }
+    seen = true;
     if (last.state === 'waiting' && !last.browser && last.seconds >= skipAfter) {
       const holder = holderNow(last);
       // The holder lookup takes a moment, in which the lock may have started the run: read it again,

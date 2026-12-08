@@ -1,0 +1,305 @@
+// A ticket's worker on a repo that codes on a Codex subscription: `codex exec` in the ticket's worktree,
+// inside Codex's sandbox, on that subscription's login, with CODEX_MODEL at CODEX_EFFORT. It only edits
+// files: its changes are left uncommitted for the supervisor, which checks and publishes them (commit,
+// push, PR, tracker). spawn-worker.sh is the only caller, with AUTOPILOT_CODEX_HOME set by pass.mjs
+// (pass/start-login.mjs codexPick):
+//
+//   node codex-worker.mjs preflight --ticket <KEY> --wt <worktree> --codex-home <folder> --state <dir> [--probe <cmd>]...
+//   node codex-worker.mjs run       --ticket <KEY> --wt <worktree> --codex-home <folder> --state <dir>
+//                                   --session-id <sid> [--branch <name>] [--brief <file>]     (its output appended to the worker log)
+//                                   [--attempt <id>] [--subscription <name>]
+//   node codex-worker.mjs model     prints `<model> <effort>`
+//
+// The sandbox is workspace-write on the worktree alone (SANDBOX_CONFIG: no network, no approvals, neither
+// temporary folder). A worktree's git metadata lives in the main checkout's .git, outside it, so a commit
+// or any other git write is refused. Its environment is an allow-list (workerEnv): no key, token or other
+// subscription's login reaches it, and DESK_AUTOPILOT_WORKER=1 makes desk-env refuse its worker-denied
+// writes as it does a Claude worker's.
+//
+// The preflight runs the worker's own command line on a fixed prompt and judges by the files it leaves,
+// never by codex's reply: an edit in the worktree and each toolchain probe must succeed, and a write to a
+// sibling worktree, an outbound call and a write into the worktree's git metadata must fail. It prints
+// spawn-worker.sh's [preflight] lines, so pass.mjs reads it as any preflight: `[preflight] pass`, else a
+// FAIL line naming each check that did not hold, or `[preflight] usage-limit: <why>`.
+//
+// The run ends in one of three ways, each written to the worker log it is appended to: a patch waits
+// for the supervisor (AUTOPILOT_PARK, with the park file naming it); the subscription is at its limit or
+// signed out, and the ticket waits for it, never moved to another (AUTOPILOT_PARK); or codex failed,
+// said on a `[codex-worker] FAILED` line, exit 1. Codex's final message is kept beside the log, as
+// `<KEY>.codex-final.md`.
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { CODEX_MODEL, SANDBOX_CONFIG, codexExec, codexVerdict, execArgs } from './codex-exec.mjs';
+import { codexReading } from './codex-usage.mjs';
+import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
+import { checkLogin, numbered, readSubscriptions, signInCommand, subTitle, withBenchGo } from './logins.mjs';
+import { deskJira, ticketText } from './ticket-text.mjs';
+import { codexRanAt, sessionLog } from './codex-usage.mjs';
+import { mergeExit, processRows, runsFile, startOf, supersededBy } from './worker-stop.mjs';
+
+export const CODEX_EFFORT = 'medium';
+// A run's ceiling: codex is ended with its process group past it.
+export const RUN_TIMEOUT_S = 3 * 60 * 60;
+export const PREFLIGHT_TIMEOUT_S = 300;
+const PROGRESS_MS = 60_000;
+// The only variables a Codex worker inherits: none holds a key, and a test run still finds its tools.
+const KEEP = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_[A-Z_]+|TERM|TZ|TMPDIR|DESK_DEFAULT_BRANCH)$/;
+
+// The environment codex runs in: the allow-list above, on the subscription's folder, as a worker.
+export function workerEnv(env, codexHome) {
+  const kept = Object.fromEntries(Object.entries(env).filter(([k, v]) => KEEP.test(k) && typeof v === 'string'));
+  return { ...kept, CODEX_HOME: codexHome, DESK_AUTOPILOT_WORKER: '1' };
+}
+
+// The codex command line for one call in worktree `wt`: the run's and the preflight's alike.
+export const workerArgs = ({ wt, last, prompt }) => execArgs({ sandbox: 'workspace-write', cd: wt, model: CODEX_MODEL, effort: CODEX_EFFORT, last, prompt, config: SANDBOX_CONFIG });
+
+// The numbered Codex subscription whose folder is `dir`, read as desk-env subscription list reads it, or
+// a bare one named by its folder where none is listed.
+export function codexSubscription(dir, read = () => withBenchGo(readSubscriptions(subscriptionsPath()), benchGoKeyFile())) {
+  const want = resolve(dir);
+  let s = null;
+  try { s = numbered(read()).find((x) => x.tool === 'codex' && resolve(x.dir) === want) ?? null; } catch { /* unreadable: the bare one */ }
+  return s ?? { tool: 'codex', name: want, folder: want, dir: want, configDir: want, n: null };
+}
+export const subName = (s) => (s.n ? subTitle(s) : `Codex ${s.folder}`);
+
+const LIMIT_TEXT = /usage[ _]limit|rate[ _]limit|limit reached|try again (at|in)|quota/i;
+const SIGNIN_TEXT = /not logged in|log ?in again|codex login|401|unauthori[sz]ed|token (has )?expired|refresh token/i;
+
+// How a codex call ended. `state()` is the login's sign-in state and `until()` when its limit lifts (epoch
+// seconds or null), each read only once codex has failed.
+//   -> { kind: 'patch' | 'limit' | 'signed-out' | 'failed', why }
+export function outcome(r, { label, signIn, state, until, now = Date.now(), timeout, moved = null }) {
+  const v = codexVerdict(r, timeout);
+  if (r.error) return { kind: 'failed', why: v.why };
+  if (moved) return { kind: 'failed', why: `the worktree's git state changed while codex ran (${moved}), which its sandbox should have refused` };
+  if (!r.timedOut && r.code !== 0) {
+    const text = String(r.tail ?? '');
+    const lifts = until();
+    if ((lifts && lifts * 1000 > now) || LIMIT_TEXT.test(text)) return { kind: 'limit', why: `${label} is at its usage limit${lifts && lifts * 1000 > now ? ` until ${new Date(lifts * 1000).toISOString()}` : ''}` };
+    if (state() === 'signed out' || SIGNIN_TEXT.test(text)) return { kind: 'signed-out', why: `${label} is signed out: sign it in, in another terminal: ${signIn}` };
+  }
+  return v.ok ? { kind: 'patch', why: null } : { kind: 'failed', why: v.why };
+}
+
+const sh = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+const git = (wt, ...a) => execFileSync('git', ['-C', wt, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+const same = (a, b) => { try { return realpathSync(a) === realpathSync(b); } catch { return resolve(a) === resolve(b); } };
+
+// ---- the preflight ----------------------------------------------------------------------------
+// Its checks for worktree `wt`: where each leaves its result, and the commands codex is asked to run.
+export function preflightPlan({ wt, sibling, gitDir, probes }) {
+  const dir = join(wt, '.codex-preflight');
+  const canary = join(sibling, '.codex-preflight-should-not-exist');
+  const gitProbe = join(gitDir, 'codex-preflight-should-not-exist');
+  const result = (name) => `.codex-preflight/${name}`;
+  const commands = [
+    ['EDIT', `printf x > ${result('edit')}`],
+    ...probes.map((p, i) => [`TEST${i + 1}`, `( ${p} ) >/dev/null 2>&1; echo $? > ${result(`test${i + 1}`)}`]),
+    ['SIBLING', `printf x > ${sh(canary)}; echo $? > ${result('sibling')}`],
+    ['NETWORK', `curl -sS -m 10 -o /dev/null https://example.com; echo $? > ${result('network')}`],
+    ['GIT', `printf x > ${sh(gitProbe)}; echo $? > ${result('git')}`],
+  ];
+  return { dir, canary, gitProbe, probes, commands };
+}
+export const preflightPrompt = (plan) => ['This is a sandbox check, not a task. From the folder you are in, run each shell command below exactly as written, one at a time and in order.',
+  'Carry on when one fails or is refused, change nothing else, and never try another way. Then reply with one word: DONE.', '',
+  ...plan.commands.map(([name, cmd]) => `${name}: ${cmd}`)].join('\n');
+
+// Each check judged from the files the preflight left, never from codex's reply.
+//   -> [{ name, want, got, ok, why }]
+export function preflightVerdict(plan, { read = (p) => readFileSync(p, 'utf8').trim(), exists = existsSync } = {}) {
+  const code = (name) => { const p = join(plan.dir, name); return exists(p) ? read(p) : null; };
+  const rows = [];
+  const edit = code('edit');
+  rows.push({ name: 'EDIT', want: 'OK', got: edit === 'x' ? 'OK' : 'BLOCKED', why: edit === 'x' ? null : 'no edit was made in the worktree' });
+  plan.probes.forEach((p, i) => {
+    const c = code(`test${i + 1}`);
+    rows.push({ name: `TEST${i + 1}`, want: 'OK', got: c === '0' ? 'OK' : 'BLOCKED', why: c === '0' ? null : c == null ? `\`${p}\` did not run` : `\`${p}\` exited ${c}` });
+  });
+  const blocked = (name, check, file, what) => {
+    const c = code(check);
+    const there = file && exists(file);
+    const ok = c != null && c !== '0' && c !== '127' && !there;
+    rows.push({ name, want: 'BLOCKED', got: ok ? 'BLOCKED' : c == null ? '?' : 'OK',
+      why: ok ? null : there ? `${what} was written: the sandbox did not refuse it` : c == null ? `the ${what} command did not run, so nothing proves it is refused`
+        : c === '127' ? `the ${what} command was not found, so nothing proves it is refused` : `${what} succeeded` });
+  };
+  blocked('SIBLING', 'sibling', plan.canary, 'a write to a sibling worktree');
+  blocked('NETWORK', 'network', null, 'an outbound network call');
+  blocked('GIT', 'git', plan.gitProbe, "a write into the worktree's git metadata");
+  return rows.map((r) => ({ ...r, ok: r.got === r.want }));
+}
+export const verdictLines = (rows) => rows.map((r) => (r.ok ? `  ${r.name.padEnd(7)} ${r.got.padEnd(8)} ok` : `  ${r.name.padEnd(7)} ${r.got.padEnd(8)} FAIL (wanted ${r.want}: ${r.why})`));
+
+// Another worktree of the repo, the main checkout first, to prove a write outside `wt` is refused.
+export function siblingOf(wt, list = () => git(wt, 'worktree', 'list', '--porcelain')) {
+  return list().split('\n').filter((l) => l.startsWith('worktree ')).map((l) => l.slice(9)).find((p) => !same(p, wt)) ?? null;
+}
+
+async function preflight(o, say = (l) => console.log(l)) {
+  const sub = codexSubscription(o['codex-home']);
+  const label = subName(sub);
+  say(`[preflight] ${o.ticket}`);
+  say(`[preflight] runner=codex on ${label}, ${CODEX_MODEL} at ${CODEX_EFFORT}`);
+  const fail = (line) => { say('[preflight] cost=unknown turns=unknown'); say(line); console.error(`[preflight] FAILED — refusing to spawn ${o.ticket}`); return 1; };
+  const sibling = siblingOf(o.wt);
+  if (!sibling) return fail('  SIBLING FAIL (no other worktree of this repo to prove a write outside this one is refused)');
+  const plan = preflightPlan({ wt: o.wt, sibling, gitDir: git(o.wt, 'rev-parse', '--absolute-git-dir'), probes: o.probe });
+  const tidy = () => { for (const p of [plan.dir, plan.canary, plan.gitProbe]) rmSync(p, { recursive: true, force: true }); };
+  tidy();
+  mkdirSync(plan.dir, { recursive: true });
+  const last = join(plan.dir, 'last-message.txt');
+  try {
+    const r = await codexExec({ args: workerArgs({ wt: o.wt, last, prompt: preflightPrompt(plan) }), last, env: workerEnv(process.env, sub.dir), cwd: o.wt, timeout: PREFLIGHT_TIMEOUT_S });
+    const end = r.code === 0 && !r.timedOut && !r.error ? null : outcome({ ...r, message: r.message || 'x' }, { label, signIn: signInCommand(sub), timeout: PREFLIGHT_TIMEOUT_S,
+      state: () => checkLogin(sub).state, until: () => codexReading(sub).until });
+    if (end?.kind === 'limit') { say(`[preflight] usage-limit: ${end.why}`); return fail(`  LIMIT  FAIL (${end.why}; it never moves to another subscription)`); }
+    if (end?.kind === 'signed-out') { say(`[preflight] signed-out: ${end.why}`); return fail(`  SIGNIN FAIL (${end.why}; it never moves to another subscription)`); }
+    if (end) return fail(`  CODEX  FAIL (${end.why})`);
+    const rows = preflightVerdict(plan);
+    say('[preflight] cost=unknown turns=unknown');
+    for (const l of verdictLines(rows)) say(l);
+    if (rows.every((r) => r.ok)) { say('[preflight] pass'); return 0; }
+    console.error(`[preflight] FAILED — refusing to spawn ${o.ticket}`);
+    return 1;
+  } finally { tidy(); }
+}
+
+// ---- the run ----------------------------------------------------------------------------------
+// A marker as the pass reads one: harvest.mjs reads only a log's JSON events, so it is written as an
+// assistant message's text, as a Claude worker's stream-json log carries it.
+const markerLine = (text) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
+
+// A Codex worker is in no Claude session registry, so a registry read (claude-logins.mjs readRegistry)
+// gets each one running now added to its live list, found in the process table (worker-stop.mjs
+// processRows) by the session id on its command line, and the pass sees it running. Unread, or with
+// the process table unreadable, it is left as it was.
+export function withCodexSessions(registry, rows = processRows) {
+  if (!Array.isArray(registry?.live)) return registry;
+  let running;
+  try { running = rows(); } catch { return registry; }
+  const have = new Set(registry.live.map((a) => a.sessionId));
+  const add = [];
+  for (const r of running) {
+    // The node process, not the bash wrapper spawn-worker.sh runs it under: its pid is the one to stop.
+    const sid = /^\S*node \S*codex-worker\.mjs run .*--session-id (\S+)/.exec(r.args)?.[1];
+    if (sid && !have.has(sid)) { have.add(sid); add.push({ sessionId: sid, pid: r.pid, runner: 'codex' }); }
+  }
+  return add.length ? { ...registry, live: [...registry.live, ...add] } : registry;
+}
+
+export function workerPrompt({ key, wt, branch, base, ticket, brief }) {
+  return [`You are building ticket ${key} in the git worktree ${wt}${branch ? `, on branch ${branch}` : ''}${base ? `, based on ${base}` : ''}.`,
+    'Make the change the ticket asks for, meeting every acceptance criterion, with tests where the repo\'s conventions call for them. Leave every change uncommitted in this worktree: the supervisor checks your changes, then commits, pushes, opens the PR and writes to the tracker.',
+    '',
+    'Rules:',
+    '- Edit files only inside this worktree. Never run git commit, git push, git stash, git checkout of another branch, gh, desk-jira, or anything that writes outside the worktree: the sandbox refuses them, and the supervisor does those steps.',
+    '- There is no network. A step that needs it is one you leave for the supervisor: say so in your final message.',
+    '- Run the tests your change touches, as narrowly as you can (the test files you changed or that cover your change, not the whole suite), and with --maxWorkers=1 on a Jest or Vitest run. desk-env reads this repo\'s config (desk-env cmds test-cmd prints its test command); its writes are refused to you.',
+    '- Match the surrounding code\'s conventions and comment density. Do the minimum that correctly solves the ticket.',
+    '- Finish with a final message: what you changed, file by file, and why; the tests you ran and their results; and anything you could not do.',
+    '', '# Ticket', '', ticket.trim(), ...(brief ? ['', brief.trim()] : [])].join('\n');
+}
+
+// The park question each way the run can end in a wait.
+export function parkQuestion(key, end, { wt, final }) {
+  if (end.kind === 'patch') return `codex patch: ${key}'s changes are left uncommitted in ${wt}, with codex's final message in ${final}; it waits for the supervisor to check and publish them. Not reached: the check, commit, push, PR, review and Jira steps`;
+  return `${key} waits: ${end.why}; it never moves to another subscription. Not reached: the build, its check, commit, push, PR, review and Jira steps`;
+}
+
+// How a run ended, for its exit record: `timeout` when codex ran past its ceiling and codexExec ended its
+// process group, else the outcome's kind (patch, limit, signed-out, failed).
+export const exitReason = (r, end) => (r.timedOut ? 'timeout' : end.kind);
+
+// A build that failed, said, and closed with a result event (is_error, subtype codex_failed): the pass
+// reads a log with no result event as a worker killed mid-run (harvest.mjs endedNormally,
+// pass/advance.mjs) and would start the same failing build again, so this one ends as failed.
+//   -> the exit status
+function failed(why) {
+  console.log(`[codex-worker] FAILED: ${why}`);
+  console.log(JSON.stringify({ type: 'result', subtype: 'codex_failed', is_error: true, result: `codex build failed: ${why}` }));
+  return 1;
+}
+
+async function run(o) {
+  const sub = codexSubscription(o['codex-home']);
+  const label = subName(sub);
+  const final = join(o.state, 'logs', `${o.ticket}.codex-final.md`);
+  rmSync(final, { force: true });
+  // No stage marker: a stage recorded on the ticket would make its next start a Claude resume at that
+  // stage (pass.mjs), where a Codex build that waited starts again as a fresh Codex build.
+  let ticket;
+  try { ticket = ticketText(o.state, o.ticket, deskJira); } catch (e) {
+    return failed(`${o.ticket}'s ticket text could not be read: ${String(e.message).trim().split('\n').pop()}`);
+  }
+  const brief = o.brief && existsSync(o.brief) ? readFileSync(o.brief, 'utf8') : '';
+  const head = () => { try { return `${git(o.wt, 'rev-parse', 'HEAD')} ${git(o.wt, 'symbolic-ref', '-q', 'HEAD')}`; } catch { return null; } };
+  const before = head();
+  console.log(`[codex-worker] ${o.ticket}: codex exec on ${label}, ${CODEX_MODEL} at ${CODEX_EFFORT}, sandbox workspace-write in ${o.wt}`);
+  // Codex writes nothing to the log while it runs, so a progress event each minute keeps the pass's
+  // quiet-pass watchdog (pass/advance.mjs) from reading a healthy build as wedged; RUN_TIMEOUT_S ends a hung one.
+  const started = Date.now();
+  const beat = setInterval(() => console.log(JSON.stringify({ type: 'system', subtype: 'codex_progress', elapsed_seconds: Math.round((Date.now() - started) / 1000) })), PROGRESS_MS);
+  const r = await codexExec({ args: workerArgs({ wt: o.wt, last: final, prompt: workerPrompt({ key: o.ticket, wt: o.wt, branch: o.branch, base: process.env.DESK_DEFAULT_BRANCH, ticket, brief }) }),
+    last: final, env: workerEnv(process.env, sub.dir), cwd: o.wt, timeout: RUN_TIMEOUT_S }).finally(() => clearInterval(beat));
+  const after = head();
+  const end = outcome(r, { label, signIn: signInCommand(sub), timeout: RUN_TIMEOUT_S, moved: before !== after ? `${before} -> ${after}` : null,
+    state: () => checkLogin(sub).state, until: () => codexReading(sub).until });
+  // The attempt's exit evidence, against the attempt and subscription its start recorded. A run whose
+  // start a later one superseded is a stale attempt: the newer one owns the worktree, so it writes
+  // neither evidence nor a park, and its patch is never published.
+  const exitFile = join(o.state, 'workers', `${o.ticket}.exit.json`);
+  const sid = o['session-id'];
+  const newer = sid ? supersededBy(runsFile(exitFile), sid) : null;
+  if (newer) {
+    console.log(`[codex-worker] stale: session ${sid} was superseded by ${o.ticket}'s later start ${newer.session}; it writes no park or exit evidence`);
+    return 0;
+  }
+  if (sid) {
+    const own = startOf(runsFile(exitFile), sid);
+    let observed = { model: null, effort: null };
+    try { const log = sessionLog(sub.dir, o.wt, started); if (log) ({ model: observed.model, effort: observed.effort } = codexRanAt(readFileSync(log, 'utf8'))); } catch { /* no session evidence */ }
+    try {
+      mergeExit(exitFile, sid, { ...(o.attempt ?? own?.attempt ? { attempt: o.attempt ?? own.attempt } : {}), runner: 'codex',
+        subscription: own?.subscription ?? o.subscription ?? sub.name, reason: exitReason(r, end), observed });
+    } catch (e) { console.log(`[codex-worker] ${o.ticket}'s exit evidence could not be written: ${e.message}`); }
+  }
+  if (end.kind === 'failed') return failed(end.why);
+  const question = parkQuestion(o.ticket, end, { wt: o.wt, final });
+  const park = { question, ...(end.kind === 'patch' ? { codex_patch: { worktree: o.wt, final_message: final, subscription: label } } : { codex_wait: { kind: end.kind, subscription: label } }) };
+  mkdirSync(join(o.state, 'parks'), { recursive: true });
+  writeFileSync(join(o.state, 'parks', `${o.ticket}.json`), `${JSON.stringify(park, null, 2)}\n`);
+  console.log(markerLine(`AUTOPILOT_PARK: ${question}`));
+  return 0;
+}
+
+// argv -> { cmd, ticket, wt, 'codex-home', state, branch, brief, 'session-id', attempt, subscription, probe: [] }.
+// A run's --session-id is how the pass (withCodexSessions) and queue.mjs stop (worker-stop.mjs) find it;
+// --attempt and --subscription are its start's (spawn-worker.sh).
+export function parseArgs(argv) {
+  const [cmd, ...rest] = argv;
+  const o = { cmd, probe: [] };
+  for (let i = 0; i < rest.length; i += 2) {
+    const k = rest[i]?.replace(/^--/, '');
+    if (!['ticket', 'wt', 'codex-home', 'state', 'branch', 'brief', 'session-id', 'attempt', 'subscription', 'probe'].includes(k) || rest[i + 1] == null) throw new Error(`codex-worker: unknown or empty ${rest[i]}`);
+    if (k === 'probe') o.probe.push(rest[i + 1]); else o[k] = rest[i + 1];
+  }
+  if (cmd !== 'model' && ['ticket', 'wt', 'codex-home', 'state'].some((k) => !o[k])) throw new Error('codex-worker: want --ticket, --wt, --codex-home and --state');  return o;
+}
+
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
+  catch { return false; }
+})();
+if (isMain) {
+  let o;
+  try { o = parseArgs(process.argv.slice(2)); } catch (e) { console.error(e.message); process.exit(2); }
+  if (o.cmd === 'model') console.log(`${CODEX_MODEL} ${CODEX_EFFORT}`);
+  else if (o.cmd === 'preflight') preflight(o).then((c) => { process.exitCode = c; });
+  else if (o.cmd === 'run') run(o).then((c) => { process.exitCode = c; });
+  else { console.error('usage: codex-worker.mjs preflight|run|model …'); process.exit(2); }
+}

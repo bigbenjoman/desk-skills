@@ -123,11 +123,11 @@ export DESK_REPO_OVERRIDE=acme/widgets
 X1Q="$DESK_HOME/repos/acme__widgets/batches/X-1/queue.json"; X1S="$HOME/.desk-autopilot/acme__widgets/batches/X-1"
 STQ="$DESK_HOME/repos/acme__widgets/queue.json"
 cat > "$T/desk/bin/setup-worktree.sh" <<EOF
-node "$B/desk-env.mjs" paths | grep -E '^DESK_(QUEUE|STATE)=' > "$T/x1-setup"
+node "$B/desk-env-cli.mjs" paths | grep -E '^DESK_(QUEUE|STATE)=' > "$T/x1-setup"
 mkdir -p "$T/wt/\$2"; echo "[setup-worktree] steps=config:1,checkout:2,install:41"; echo "[setup-worktree] worktree=$T/wt/\$2"; echo "[setup-worktree] branch=\$3"
 EOF
 cat > "$T/desk/bin/spawn-worker.sh" <<EOF
-if [ "\$3" = preflight ]; then echo "[preflight] pass"; else node "$B/desk-env.mjs" paths | grep -E '^DESK_(QUEUE|STATE)=' > "$T/x1-spawn"; echo "[spawn] ticket=\$1"; fi
+if [ "\$3" = preflight ]; then echo "[preflight] pass"; else node "$B/desk-env-cli.mjs" paths | grep -E '^DESK_(QUEUE|STATE)=' > "$T/x1-spawn"; echo "[spawn] ticket=\$1"; fi
 EOF
 q --batch X-1 init x1; q --batch X-1 add X-9; q --batch X-1 set X-9 state=triaged
 # X-11's worktree is left from a setup that did not finish: setup-worktree.sh completes it, install included.
@@ -247,7 +247,7 @@ check "issue-1895 AC1 AC2 with no .claude/settings.json on the default branch, t
 check "DS-124 AC2 a cloud ticket starts as a cloud session, recorded running" '[ "$(field CW-1 state)" = "\"running\"" ] && [ "$(field CW-1 cloud.session)" = "\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"" ]'
 check "the cloud session is named <repo>-ticket-<KEY>, and the name is kept with it" '[ "$(cat "$T/cloud-name")" = "--name|widgets-ticket-CW-1" ] && [ "$(field CW-1 cloud.name)" = "\"widgets-ticket-CW-1\"" ]'
 check "DS-124 AC2 its prompt carries the ticket's text and its branch" 'grep -q "AC1: it saves" "$T/cloud-prompt" && grep -q "feat/CW-1" "$T/cloud-prompt"'
-check "DS-124 AC2 no worktree or local worker is made for it" '[ ! -e "$T/wt/CW-1" ] && [ "$(field CW-1 session_id)" = null ] && echo "$out" | grep -q "CW-1 in a cloud session on login [a-z]*: https://claude.ai/code/"'
+check "DS-124 AC2 no worktree or local worker is made for it" '[ ! -e "$T/wt/CW-1" ] && [ "$(field CW-1 session_id)" = null ] && echo "$out" | grep -qE "CW-1 in a cloud session on login [a-z]* on #[0-9]+ Claude[^:]*: https://claude.ai/code/"'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-124 AC2 with no PR yet it stays running, and the pass says so" '[ "$(field CW-1 state)" = "\"running\"" ] && echo "$out" | grep -q "CW-1: cloud session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj.from=cli&m=0, no PR yet"'
 # issue-1553 AC2: a session with no PR and no push past its start plus its ETA (its saved first
@@ -682,7 +682,7 @@ printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `defaul
 cloud_ticket CW-12; rm -f "$T/cloud-login"
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-cl.md" node "$B/pass.mjs" 2>&1)
 check "#1581 AC1 AC4 a cloud ticket starts under the repo's subscription's folder, not the pass's login" '[ "$(cat "$T/cloud-login" 2>/dev/null)" = "$HOME/.claude-logins/b" ] && [ "$(field CW-12 state)" = "\"running\"" ]'
-check "#1581 AC2 the spawn line names the account, and the ticket keeps it for desk-q" 'echo "$out" | grep -qF "CW-12 in a cloud session on b@example.com (login b): https://claude.ai/code/" && [ "$(field CW-12 cloud.login.email)" = "\"b@example.com\"" ]'
+check "#1581 AC2 the spawn line names the account, and the ticket keeps it for desk-q" 'echo "$out" | grep -qE "CW-12 in a cloud session on b@example\.com \(login b\) on #[0-9]+ Claude[^:]*: https://claude\.ai/code/" && [ "$(field CW-12 cloud.login.email)" = "\"b@example.com\"" ]'
 # issue-1553: its retry follow-up goes from the login the session started on, which owns it.
 q set CW-12 "cloud=$(node -e 'const c = JSON.parse(process.argv[1]); c.started = new Date(Date.now() - 6 * 3600e3).toISOString(); console.log(JSON.stringify(c))' "$(field CW-12 cloud)")"
 node -e 'const h = 3600e3, n = Date.now(), i = (t) => new Date(t).toISOString(); console.log(JSON.stringify({ key: "CW-12", at: i(n - 6 * h), starts: i(n - 6 * h), ships: i(n - 3 * h), could_run_to: i(n - 2 * h), model: 2 }))' > "$T/state-cl/eta.jsonl"
@@ -700,7 +700,7 @@ node -e 'const r = Math.round(Date.now() / 1000); console.log(JSON.stringify({ t
 cloud_ticket CW-40; rm -f "$T/cloud-login"
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
 check "issue-1890 AC3 with new work on the fallback, a cloud session starts on the fallback login too" 'echo "$out" | grep -qF "login: new workers start on fallback login c" && [ "$(cat "$T/cloud-login" 2>/dev/null)" = "$HOME/.claude-logins/c" ] && [ "$(field CW-40 state)" = "\"running\"" ]'
-check "issue-1890 AC3 and its spawn line names the fallback login, and no spawn line names the default" 'echo "$out" | grep -qF "CW-40 in a cloud session on c@example.com (fallback login c): https://claude.ai/code/" && ! echo "$out" | grep -qE "in a cloud session on b@example.com|\(login b\)"'
+check "issue-1890 AC3 and its spawn line names the fallback login, and no spawn line names the default" 'echo "$out" | grep -qE "CW-40 in a cloud session on c@example\.com \(fallback login c\) on #[0-9]+ Claude[^:]*: https://claude\.ai/code/" && ! echo "$out" | grep -qE "in a cloud session on b@example.com|\(login b\)"'
 # issue-1965 AC2: CW-41's session started on b, now at its limit while new work runs on c. Its fix try is
 # not sent there: the session is recorded abandoned, and the try waits for its archive, not for b.
 # AC3: CW-42's session is on c, where new work runs: its try is sent, and the line names that login. Its
@@ -855,7 +855,7 @@ check "DS-752 AC5 a cloud ticket whose state=running write is refused starts no 
   '[ ! -e "$T/cloud-prompt" ] && [ "$(field RR-4 state)" = "\"triaged\"" ] && [ "$(field RR-4 cloud)" = null ] && echo "$out" | grep -q "RR-4: queue write refused, not recorded, so no cloud session was started"'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-752 AC6 with the write recorded, the cloud session starts and is recorded running" \
-  '[ -e "$T/cloud-prompt" ] && [ "$(field RR-4 state)" = "\"running\"" ] && [ "$(field RR-4 stage)" = "\"cloud\"" ] && [ "$(field RR-4 cloud.session)" = "\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"" ] && echo "$out" | grep -q "RR-4 in a cloud session on login [a-z]*: https://claude.ai/code/"'
+  '[ -e "$T/cloud-prompt" ] && [ "$(field RR-4 state)" = "\"running\"" ] && [ "$(field RR-4 stage)" = "\"cloud\"" ] && [ "$(field RR-4 cloud.session)" = "\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"" ] && echo "$out" | grep -qE "RR-4 in a cloud session on login [a-z]* on #[0-9]+ Claude[^:]*: https://claude.ai/code/"'
 q set RR-4 state=done
 # The running write is recorded but the session's, after it started, is refused: the ticket keeps the
 # time it started, so later passes still watch for its PR rather than skip a running ticket with no log.
@@ -1368,7 +1368,7 @@ q set W-21 "worker_head={\"sha\":\"$(git -C "$T/wt/W-21" rev-parse HEAD)\"}"; wb
 sed 's/^| Ticket key pattern | `T-\[0-9\]+` |$/&\n| Vercel | `acme` `web: prj_1` |/' "$T/config-gp.md" > "$T/config-gpv.md"
 printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `preview-build=on` | test |\n' > "$T/machine-pv.md"
 pv(){ DESK_CONFIG="$T/config-gpv.md" DESK_MACHINE="$T/machine-pv.md" DESK_LEASE_DIR="$T/leases-pv" "$@"; }
-pv node "$B/desk-env.mjs" lease acquire preview-build acme --ttl 600 --no-owner --label "another PR's push" >/dev/null
+pv node "$B/desk-env-cli.mjs" lease acquire preview-build acme --ttl 600 --no-owner --label "another PR's push" >/dev/null
 out=$(pv node "$B/pass.mjs" 2>&1)
 check "a push the preview-build slot is taken for waits for a later pass, naming it" \
   '[ "$(git --git-dir="$T/wb-origin.git" rev-parse refs/heads/fix/W-21)" != "$W21_HEAD" ] && ! grep -q "^W-21 " "$T/wb-spawns" && field W-21 worktree_busy.why | grep -qF "the pass'"'"'s push of them waits on the preview build for acme: the preview-build slot for acme is held by another PR'"'"'s push"'
@@ -2473,6 +2473,29 @@ sleep 3; xb running; kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; wai
 out=$(cat "$T/xbf.out")
 check "DS-664 a ticket another batch starts while the pass waits for the borrow lock holds the file" \
   '! spawned XF-1 && echo "$out" | grep "^held back by a collision:" | grep -qF "XF-1 (src/big.ts has 1 running of its 1: XO-1 in batch XB-1)"'
+# DS-1411 AC5: XO-1 handed off in XB-1 fills its place only while it could start there.
+xh(){ printf '{%s"tickets":{"XO-1":{"key":"XO-1","state":"triaged","handoff":"pending"%s}}}\n' "${1:-}" "${2:-}" > "$XBQ/queue.json"; }
+xh "\"usage_hold\":{\"type\":\"seven_day\",\"resets_at\":$(( $(date +%s) + 86400 ))},"; fbq xbg '1'; fbt XG-1 triaged src/big.ts
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC5 another batch's handoff held there by a usage limit fills no place: the ticket on its file starts" \
+  'spawned XG-1 && ! echo "$out" | grep -qF "XO-1 in batch XB-1"'
+xh "\"usage_hold\":{\"type\":\"seven_day\",\"login_dir\":\"$T/other-login\",\"resets_at\":$(( $(date +%s) + 86400 ))},"; fbq xbj '1'; fbt XJ-1 triaged src/big.ts
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC5 a usage hold left there on another login holds nothing: the handoff still fills its place" \
+  '! spawned XJ-1 && echo "$out" | grep "^held back by a collision:" | grep -qF "XO-1 in batch XB-1"'
+# A repo that codes on Go has no Claude login for new work: a usage hold there holds nothing, and the pass runs.
+printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `opencode-go` | `plus` | `%s` | `default` |\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| `plus` | `-` | `Go Plus` | `opencode-go/kimi-k3.1-pro` |\n' "$T/go-plus.key" > "$T/subs-xgo.md"
+xh "\"usage_hold\":{\"type\":\"seven_day\",\"resets_at\":$(( $(date +%s) + 86400 ))},"; fbq xbk '1'; fbt XK-1 triaged src/big.ts
+out=$(DESK_SUBSCRIPTIONS="$T/subs-xgo.md" DESK_OPENCODE_USAGE_URL=http://127.0.0.1:9/v1/usage node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC5 a Go repo with no Claude login reads another batch's usage hold without crashing: the handoff fills its place" \
+  '! echo "$out" | grep -q TypeError && echo "$out" | grep "^held back by a collision:" | grep -qF "XO-1 in batch XB-1"'
+xh '' ',"held_by":"XO-9"'; fbq xbh '1'; fbt XH-1 triaged src/big.ts
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC5 another batch's handoff behind an unmerged blocker fills no place either" 'spawned XH-1'
+xh; fbq xbi '1'; fbt XI-1 triaged src/big.ts
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC5 AC6 another batch's handoff that could start fills its place, as before" \
+  '! spawned XI-1 && echo "$out" | grep "^held back by a collision:" | grep -qF "XI-1 (src/big.ts has 1 running or handed off of its 1: XO-1 in batch XB-1"'
 rm -rf "${XBQ:?}" "${XBS:?}" "${X3Q:?}" "${X3S:?}"
 
 # ---- DS-575: admitted tickets naming one file start in queue order within its budget, and none is asked
@@ -2526,6 +2549,38 @@ check "#1515 AC4 its handoff wait records the collision and no deadline, for des
   '[ "$(field HO-6 waits.handoff | jq -c "[.collision, .deadline, .escalated]")" = "[[{\"file\":\"src/edge.ts\",\"with\":[\"HO-5\"]}],null,null]" ]'
 check "#1515 two handoffs naming one file do not hold each other: the first in queue order starts and the other waits behind it" \
   'spawned HO-7 && ! spawned HO-8 && echo "$out" | grep -qF "HO-8: held by collision on src/hot.ts with HO-7"'
+
+# ---- DS-1411: a handoff that cannot start this pass fills no place for its files, here or in another
+# batch: not with the batch held on a usage limit, a blocker unmerged or a question open. Once it can
+# start it fills its place again, and a running worker fills its own whatever holds the batch.
+# src/big.ts has 2 places: HO-21 runs on it, HO-22 is handed off on it, and HO-23 is new on it.
+fbq hoc '2'; mkdir -p "$DESK_AUTOPILOT_STATE/handoffs"
+fbt HO-21 running src/big.ts; q set HO-21 session_id=live-21
+hot HO-22 src/big.ts; fbt HO-23 triaged src/big.ts
+usage_hold(){ q set-batch "usage_hold={\"since\":\"2026-12-07T00:00:00Z\",\"type\":\"seven_day\",\"resets_at\":$(( $(date +%s) + 86400 )),\"preflight\":\"$1\",\"paused\":[]}"; }
+usage_hold HO-22
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC1 a handoff held by a usage limit fills no place: the new ticket on its file is not held as a collision, and the handoff is named among no holders" \
+  '! spawned HO-23 && ! echo "$out" | grep "^held back by a collision:" | grep -qF "HO-23" && ! echo "$out" | grep -qF "HO-22 (handed off)"'
+check "DS-1411 AC8 the metrics line records no collision hold for the new ticket" \
+  'tail -n 1 "$T/state-hoc/passes.jsonl" | jq -e "([(.collisions // [])[] | select(.key == \"HO-23\")] == []) and ((.held_by // {}) | to_entries | map(select(.key == \"HO-23\" and .value == \"collision\")) == [])" >/dev/null'
+# Blocked as the pass leaves a ticket whose blockers are not merged: parked, kind hold, held_by set.
+q set-batch usage_hold=null; q set HO-22 state=parked held_by=HO-21 'park={"question":"HELD: blocked by HO-21 — starts once their PRs merge","kind":"hold"}'; : > "$T/fb-spawns"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC3 a handoff whose blocker has not merged fills no place: the new ticket on its file starts" \
+  'spawned HO-23 && ! spawned HO-22 && ! echo "$out" | grep "^held back by a collision:" | grep -qF "HO-22 (handed off)"'
+q set HO-23 state=triaged; q set HO-22 state=triaged park=null held_by=null open_questions=1; : > "$T/fb-spawns"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC4 a handoff with a question open for the person fills no place: the new ticket on its file starts" \
+  'spawned HO-23 && ! spawned HO-22'
+q set HO-23 state=triaged; q set HO-22 open_questions=0; q set-batch concurrency=1; : > "$T/fb-spawns"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC6 AC7 once its hold lifts the handoff fills its place again, beside the running worker: the new ticket is held by both" \
+  '! spawned HO-23 && echo "$out" | grep "^held back by a collision:" | grep -qF "HO-23 (src/big.ts has 2 running or handed off of its 2: HO-21, HO-22 (handed off))"'
+fbq hod '1'; fbt HO-25 running src/big.ts; q set HO-25 session_id=live-25; fbt HO-26 triaged src/big.ts; usage_hold HO-26
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC7 a running worker still fills its place with the batch held on a usage limit" \
+  'echo "$out" | grep "^held back by a collision:" | grep -qF "HO-26 (src/big.ts has 1 running of its 1: HO-25)"'
 
 # ---- #1667: a ticket a person placed at the front (--front, or a move) above a pending handoff takes a
 # serial file they both need ahead of it; the handoff waits with its briefing kept. Unplaced, a ticket

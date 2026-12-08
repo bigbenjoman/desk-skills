@@ -1,15 +1,15 @@
-// suite: desk-q Usage view (view 6: every Claude and Codex login with its plan, use and both windows)
+// suite: desk-q Usage view (view 6: every subscription in one numbered table, with its plan, model, roles and windows)
 // layer: L2
 // desk-q's view 6 against a subscriptions file, each Claude login's .claude.json and probe log, each Codex
 // login's session logs, each repo's Subscription row and a queue's usage hold, on a fixed clock, under
 // a throwaway HOME, DESK_HOME, DESK_CONFIG_ROOT, DESK_LOCK_DIR and DESK_USAGE_DIR, with fake claude and
-// codex binaries the account check calls. The default, undo and remove keys run desk-env's logins
-// commands. Drawn at 108 columns under NO_COLOR. One check or more per acceptance criterion of DS-472,
-// DS-623 and DS-624, and for DS-625's drawn states.
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
+// codex binaries the account check calls. The c and r keys run desk-env subscription default, undo and
+// remove desk-env's logins commands. Drawn at 126 columns under NO_COLOR. One check or more per
+// acceptance criterion of DS-472, DS-623, DS-624, DS-1280 and DS-1283, and for DS-625's drawn states.
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, utimesSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scratch } from './scratch.mjs';
 import { localDay } from '../desk/bin/machine.mjs';
 
@@ -117,9 +117,9 @@ const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 const plain = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
 const DOWN = '\x1b[B';
 
-// desk-q open at `columns` (108: the tables are 107 wide) under NO_COLOR (in colour with `color`), its account check and keys
+// desk-q open at `columns` (126: the subscriptions' table is 125 wide) under NO_COLOR (in colour with `color`), its account check and keys
 // running desk-env for real. `raw` is the frame with its colours.
-function open(start = { kind: 'overview', all: false }, columns = 108, color = false) {
+function open(start = { kind: 'overview', all: false }, columns = 126, color = false) {
   if (color) delete process.env.NO_COLOR; else process.env.NO_COLOR = '1';
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode() {} });
@@ -132,7 +132,7 @@ function open(start = { kind: 'overview', all: false }, columns = 108, color = f
   // Until `pred` holds of the frame, or 10 seconds.
   const until = async (pred) => { for (let i = 0; i < 500 && !pred(frame()); i++) await sleep(20); return frame(); };
   // The selection moved down (or by `key`) onto the row starting `name`.
-  const pick = async (name, key = DOWN) => { for (let i = 0; i < 8 && !frame().find((l) => l.startsWith('›'))?.slice(2).startsWith(`${name} `); i++) await press(key); };
+  const pick = async (name, key = DOWN) => { for (let i = 0; i < 10 && !named(frame().find((l) => l.startsWith('›')) ?? '', name); i++) await press(key); };
   return { ui, frame, raw, press, until, pick, copied, done() { ui.finish(0); delete process.env.NO_COLOR; } };
 }
 // Usage open on its first frame after the account check.
@@ -144,23 +144,27 @@ async function usage(start, columns, color) {
   await sleep(150);
   return u;
 }
-const rowOf = (f, name) => f.find((l) => l.slice(2).startsWith(`${name} `)) ?? null;
-// A row as the canvas lays it out: a 2-column lead, then NAME 25, PLAN 9, USE 14, 5H 21, the long
-// window's label 4 ("7d" where its cell draws a bar, DS-1227), Limit 25 and WORKERS 7 on the right.
-// `windows` given alone is one cell across 5H, the label and Limit.
-// (A Codex PLAN comes from its auth.json id_token alone, DS-532: none here, so —.)
+// A line naming `name` first: a repo row's name is 2 columns in, a subscription row's 5, after its number.
+const named = (l, name) => l.slice(2).startsWith(`${name} `) || /^. [ \d]{3}/.test(l) && l.slice(5).startsWith(`${name} `);
+const rowOf = (f, name) => f.find((l) => named(l, name)) ?? null;
+// A subscription row as board 1 lays it out at full width, every column left-aligned: a 2-column lead,
+// then # 3, SUBSCRIPTION 25, PLAN 14, MODEL 15, CODING 10, REVIEWS 10, 5 HOUR 12, 7 DAY 15, MONTH 12 and
+// WORKERS 7. `d7` null makes `h5` one cell across the windows and WORKERS (a row desk won't use).
 const cellPad = (s, n) => s + ' '.repeat(Math.max(0, n - s.length));
-const limit = (d7, label = /^[█·]/.test(d7) ? '7d' : '') => cellPad(label, 4) + cellPad(d7, 25);
-const row = (sel, name, plan, use, h5, d7, w) => `${sel ? '›' : ' '} ${cellPad(name, 25)}${cellPad(plan, 9)}${cellPad(use, 14)}${d7 == null ? cellPad(h5, 50) : cellPad(h5, 21) + limit(d7)}${w.padStart(7)}`;
-// A table's header: the long window's label column has a blank header, then Limit.
-const head = (name) => `  ${cellPad(name, 25)}${cellPad('PLAN', 9)}${cellPad('USE', 14)}${cellPad('5H', 21)}${cellPad('', 4)}${cellPad('Limit', 25)}WORKERS`;
-const useOf = (f, name) => rowOf(f, name)?.slice(36, 50).trimEnd() ?? null;
-// The footer line, which can wrap onto the next.
-const footer = (f, start) => { const i = f.findIndex((l) => l.startsWith(start)); return i < 0 ? null : f[i].length >= 100 ? `${f[i]} ${f[i + 1]}` : f[i]; };
+const row = (sel, n, name, plan, model, coding, reviews, h5, d7 = null, mo = 'n/a', w = '') => `${sel ? '›' : ' '} ${cellPad(n, 3)}${cellPad(name, 25)}${cellPad(plan, 14)}${cellPad(model, 15)}`
+  + `${cellPad(coding, 10)}${cellPad(reviews, 10)}${d7 == null ? cellPad(h5, 46) : cellPad(h5, 12) + cellPad(d7, 15) + cellPad(mo, 12) + cellPad(w, 7)}`;
+const HEAD = `  ${cellPad('#', 3)}${cellPad('SUBSCRIPTION', 25)}${cellPad('PLAN', 14)}${cellPad('MODEL', 15)}${cellPad('CODING', 10)}${cellPad('REVIEWS', 10)}${cellPad('5 HOUR', 12)}${cellPad('7 DAY', 15)}${cellPad('MONTH', 12)}WORKERS`;
+// A row's CODING and REVIEWS cells.
+const useOf = (f, name) => rowOf(f, name)?.slice(59, 69).trimEnd() ?? null;
+const reviewsOf = (f, name) => rowOf(f, name)?.slice(69, 79).trimEnd() ?? null;
+// The message line(s) desk-q shows after a key, joined.
+const said = (f) => f.join('\n').replace(/\s+/g, ' ');
+// The footer line, which can wrap onto the next (never onto the keys line under it).
+const footer = (f, start) => { const i = f.findIndex((l) => l.startsWith(start)); return i < 0 ? null : f[i].length >= 100 && i + 1 < f.length - 1 ? `${f[i]} ${f[i + 1]}` : f[i]; };
 const checked = (f) => !f.includes('Saving…');
 const subsText = () => readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
 const ruleIn = (tool, name) => (new RegExp(`^\\| \`${tool}\` \\| \`${name}\` \\| [^|]+ \\| [^|]+ \\| \`([^\`]+)\` \\|$`, 'm').exec(subsText()) ?? [])[1];
-const deskEnv = (...args) => spawnSync(process.execPath, [join(BIN, 'desk-env.mjs'), 'logins', ...args], { encoding: 'utf8', env: process.env });
+const deskEnv = (...args) => spawnSync(process.execPath, [join(BIN, 'desk-env-cli.mjs'), 'logins', ...args], { encoding: 'utf8', env: process.env });
 
 // solo and api follow the default, web is pinned to work; two workers run on the default.
 repo(null, null, 2);
@@ -183,28 +187,41 @@ f = await S.until((x) => !!rowOf(x, 'spare@example.test'));
 // Its pin is desk-env run in the background, which outlives this screen: wait for it to reach the file,
 // or it lands in a later section and changes the file and the rows under it.
 await S.until(() => ruleIn('claude', 'spare') === 'unused');
-const HEAD = head('SUBSCRIPTION');
-t('AC1 the Claude table\'s columns are SUBSCRIPTION, PLAN, USE, 5H, a blank label column, Limit and WORKERS', f.includes(HEAD), true);
-t('DS-1227 AC2 no header reads 7D or MONTH', f.some((l) => /^ {2}(SUBSCRIPTION|CODEX) /.test(l) && /7D|MONTH/.test(l)), false);
-t('AC1 the default reads ◉ default, with its plan, both windows and its 2 workers', rowOf(f, 'me@example.test'),
-  row(1, 'me@example.test', 'Ultra', '◉ default', '███······· 31% 14:05', '██████···· 61% Tue 06:00', '2'));
-t('AC1 a subscription one repo is pinned to reads ● 1 repo', rowOf(f, 'work@example.test'),
-  row(0, 'work@example.test', 'Max 5x', '● 1 repo', '██████···· 58% 13:20', '███████··· 72% Mon 09:00', '0'));
-t('AC1 a subscription no repo runs on reads ○ unused', rowOf(f, 'spare@example.test'),
-  row(0, 'spare@example.test', 'Pro', '○ unused', '·········· 0% 15:00', '██········ 18% Thu 22:00', '0'));
-t('the Codex table keeps its layout, with USE in place of RULE', f.includes(head('CODEX')), true);
-t('AC12 the Codex default reads ◉ default', rowOf(f, 'codexmain'), row(0, 'codexmain', '—', '◉ default', '██········ 16% 16:40', '███······· 27% Mon 09:00', '—'));
-t('AC12 the other Codex login reads ○ unused', rowOf(f, 'alt'), row(0, 'alt', '—', '○ unused', '·········· 0% 12:00', '█········· 9% Fri 18:00', '—'));
-t('AC3 the headline names the default and says pinned repos run elsewhere', f[3], "Workers run on me@example.test, this computer's default, unless their repo is pinned.");
-t('AC8 a subscription row selected: the keys offer d, a, x, : and q', f.at(-1), '↑↓ select · ←→ or 1–7 view · d make default · a add · x remove · : command · q quit');
-const rotation = /in rotation|standby|○ standby|◌ off|new workers start on the one with most room/;
-t('AC14 no rotation rule, legend or standby appears', f.some((l) => rotation.test(l)), false);
+// Pinned, spare is listed last in the file, so it is numbered 5: open the view again on that file.
 S.done();
-// AC8 where the keys go on two lines, the act line reads as the canvas has it.
-S = await usage(undefined, 72);
+S = await usage();
 f = S.frame();
-t('AC8 the act line, where the keys wrap', f.at(-1), 'act   d make default · a add · x remove · : command · q quit');
-t('AC8 and the move line above it', f.at(-2), 'move  ↑↓ select · ←→ or 1–7 view');
+t('DS-1280 AC1 one table with the columns # · SUBSCRIPTION · PLAN · MODEL · CODING · REVIEWS · 5 HOUR · 7 DAY · MONTH · WORKERS', f.includes(HEAD), true);
+t('DS-1280 AC1 there is no second subscription table', f.some((l) => /^ {2}(CODEX|SUBSCRIPTION) /.test(l)), false);
+t('DS-1280 AC1 one row per subscription, numbered as desk-env subscription list numbers them',
+  // As a worker reads it, so the read moves no Subscription row into a Repos table.
+  JSON.parse(spawnSync(process.execPath, [join(BIN, 'desk-env.mjs'), 'subscription', 'list', '--json'], { encoding: 'utf8', env: { ...process.env, DESK_AUTOPILOT_WORKER: '1' } }).stdout).subscriptions
+    .map((s) => `${s.n} ${(rowOf(f, s.account ?? s.name) ?? '').slice(2, 5).trim()}`).join(', '), '1 1, 2 2, 3 3, 4 4, 5 5');
+t('DS-1280 AC2 AC3 AC4 the coding default: Claude Ultra, MODEL n/a, ◉ all, each window its use then its reset, no month, its 2 workers', rowOf(f, 'me@example.test'),
+  row(1, '1', 'me@example.test', 'Claude Ultra', 'n/a', '◉ all', '○', '31% 14:05', '61% Tue 06:00', 'n/a', '2'));
+t('DS-1280 AC3 a subscription one repo is pinned to reads ● 1 repo', rowOf(f, 'work@example.test'),
+  row(0, '2', 'work@example.test', 'Claude Max 5x', 'n/a', '● 1 repo', '○', '58% 13:20', '72% Mon 09:00'));
+t('DS-1280 AC3 a subscription no repo runs on reads ○', rowOf(f, 'spare@example.test'),
+  row(0, '5', 'spare@example.test', 'Claude Pro', 'n/a', '○', '○', '0% 15:00', '18% Thu 22:00'));
+t('DS-1280 AC2 AC3 the reviews default reads Codex and ◉ all under REVIEWS', rowOf(f, 'codexmain'), row(0, '3', 'codexmain', 'Codex', 'n/a', '○', '◉ all', '16% 16:40', '27% Mon 09:00'));
+t('DS-1280 AC3 the other Codex login reads ○ in both', rowOf(f, 'alt'), row(0, '4', 'alt', 'Codex', 'n/a', '○', '○', '0% 12:00', '9% Fri 18:00'));
+t('DS-1280 AC4 no cell draws a bar', f.some((l) => /[█·]{3}/.test(l)), false);
+t('DS-1280 the headline names what codes and what reviews', f[3], 'Coding uses #1 Claude Ultra (me@example.test). Reviews use #3 Codex (codexmain). Press c or r on a row to change either.');
+t('DS-1280 a subscription row selected: the keys offer c, r, a, x, : and q', f.at(-1), '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · : command · q quit');
+const rotation = /in rotation|standby|○ standby|◌ off|new workers start on the one with most room|d make default/;
+t('AC14 no rotation rule, legend, standby or d key appears', f.some((l) => rotation.test(l)), false);
+S.done();
+// DS-1280 AC10: at 80 columns no line wraps; the table's rows are cut with … instead.
+S = await usage(undefined, 80);
+f = S.frame();
+t('DS-1280 AC10 at 80 columns no line is wider than the terminal', f.filter((l) => l.length > 80).length, 0);
+// SUBSCRIPTION is cut to 14 columns there, so the row is found by its number.
+const first = f.find((l) => /^. 1  /.test(l)) ?? '';
+t('DS-1280 AC10 SUBSCRIPTION and MODEL narrow first, each cut with …', `${first.slice(5, 19)}|${first.slice(33, 42)}`, 'me@example.t… |n/a      ');
+t('DS-1280 AC10 and a row still too wide is cut with …', `${first.length} ${first.endsWith('…')}`, '80 true');
+t('DS-1280 AC10 the keys go on lines of their own, breaking between keys: the move line', f.at(-3), 'move  ↑↓ select · ←→ or 1–7 view');
+t('DS-1280 AC10 the act line', f.at(-2), 'act   c use for coding · r use for reviews · a add · x remove · : command');
+t('DS-1280 AC10 and the act line\'s last key under it', f.at(-1), '      q quit');
 S.done();
 
 // ---- DS-624 AC1-AC6: the repo table, on four more repos
@@ -230,12 +247,12 @@ S = await usage();
 f = S.frame();
 const REPO_HEAD = `  ${cellPad('REPO', 16)}${cellPad('RUNS ON', 28)}${cellPad('SET', 13)}${'WORKERS'.padStart(9)}${'READY'.padStart(8)}`;
 t('DS-624 AC1 a second table has the columns REPO, RUNS ON, SET, WORKERS and READY', f.includes(REPO_HEAD), true);
-t('DS-624 AC1 it comes after the subscription table', f.indexOf(REPO_HEAD) > f.findIndex((l) => l.slice(2).startsWith('spare@example.test ')), true);
+t('DS-624 AC1 it comes after the subscription table', f.indexOf(REPO_HEAD) > f.indexOf(rowOf(f, 'spare@example.test')) && f.indexOf(rowOf(f, 'spare@example.test')) > 0, true);
 t('DS-624 AC1 a pinned repo reads its subscription ▾, ● pinned, 1 worker and 2 ready', rowOf(f, 'voicepa'), repoLine(0, 'voicepa', 'work@example.test ▾', '● pinned', '1', '2'));
 t('DS-624 AC1 a repo on the default reads the default ▾, ○ default, 2 workers and 8 ready', rowOf(f, 'pr-ninja'), repoLine(0, 'pr-ninja', 'me@example.test ▾', '○ default', '2', '8'));
 t('DS-624 AC2 a repo with no batch reads 0 workers and 0 ready', rowOf(f, 'idle'), repoLine(0, 'idle', 'me@example.test ▾', '○ default', '0', '0'));
 t('DS-624 AC6 a row naming an email that is no subscription here shows it, pinned', rowOf(f, 'elsewhere'), repoLine(0, 'elsewhere', 'stranger@example.test ▾', '● pinned', '0', '0'));
-// AC4, AC5: ↓ from the last subscription row selects the first repo row, and ↑ comes back.
+// AC4, AC5: ↓ from the last subscription row (spare, #5) selects the first repo row, and ↑ comes back.
 await S.pick('spare@example.test');
 await S.press(DOWN);
 f = S.frame();
@@ -245,9 +262,8 @@ t('DS-624 AC5 ↑ on the first repo row selects the last subscription row', rowO
 
 // ---- DS-625 AC13, AC15, AC1, AC2, AC3: a repo row's keys, the hint under the table, and its dropdown
 const HINT = '  Select a repo and press enter, or click its subscription, to change which one it runs on.';
-const CODEX_HEAD = head('CODEX');
 f = S.frame();
-t('DS-625 AC15 a grey line under the repo table says how to change a repo\'s subscription', f[f.indexOf(CODEX_HEAD) - 2], HINT);
+t('DS-625 AC15 a grey line under the repo table says how to change a repo\'s subscription', f[f.indexOf(rowOf(f, 'web')) + 1], HINT);
 await S.pick('pr-ninja');
 t('DS-625 AC13 a repo row selected with nothing to undo: the keys offer enter, a, : and q', S.frame().at(-1),
   '↑↓ select · ←→ or 1–7 view · enter change subscription · a add · : command · q quit');
@@ -304,52 +320,66 @@ t('AC2 two repos pinned: ● 2 repos', useOf(S.frame(), 'work@example.test'), '�
 S.done();
 config('acme__site', false);
 
-// ---- AC18, AC7, AC9, AC10: space changes nothing, d on the default changes nothing, x is refused
+// ---- AC18, AC7, AC9, AC10: space changes nothing, c on the coding default changes nothing, x is refused
 S = await usage();
 let before = subsText();
 await S.press(' ');
 await sleep(200);
 t('AC18 space on a subscription row changes no rule and leaves the file as it was', subsText(), before);
-await S.press('d');
+await S.press('c');
 await sleep(200);
-t('AC7 d on the default leaves the subscriptions file unchanged', subsText(), before);
-t('AC7 and says it is already the default', S.frame().includes('me@example.test is already the default.'), true);
+t('DS-1280 c on the coding default leaves the subscriptions file unchanged', subsText(), before);
+t('DS-1280 and says it already codes', S.frame().includes('Coding already uses #1 Claude Ultra (me@example.test).'), true);
+await S.press('r');
+f = await S.until((x) => checked(x) && x.some((l) => l.startsWith('✓')));
+t('DS-1279 AC4 r on a Claude subscription makes it the reviews default, with no coding worker counts',
+  `${subsText() === before} ${said(f).includes('✓ Reviews now use #1 Claude Ultra (me@example.test). u undoes.')}`, 'false true');
+t('DS-1279 AC4 the headline names the Claude reviewer', f[3].startsWith('Coding uses #1 Claude Ultra (me@example.test). Reviews use #1 Claude Ultra (me@example.test).'), true);
+await S.press('u');
+f = await S.until((x) => checked(x) && x.some((l) => l.includes('again.')));
+t('DS-1279 AC4 u: Codex reviews again, the Reviews table gone', `${subsText().includes('## Reviews')} ${said(f).includes('Reviews use #4 Codex (codexmain) again.')} ${f[3].includes('Reviews use #4 Codex (codexmain).')}`, 'false true true');
+// The write gave the file its header: put the fixture back as it was for the byte checks below.
+subscriptions(PINNED);
+await sleep(200);
 await S.press('x');
 await sleep(200);
 t('AC9 x on the default does not remove it', subsText(), before);
-t('AC9 and the message says to make another the default first', S.frame().includes('me@example.test is the default. Make another subscription the default with d first.'), true);
+t('AC9 and the message says to choose another for coding first', S.frame().includes('me@example.test is the coding default. Choose another for coding with c first.'), true);
 await S.pick('work@example.test');
 await S.press('x');
 await sleep(200);
 t('AC10 x on a subscription a repo is pinned to does not remove it', subsText(), before);
 t('AC10 and the message names the repo to move first', S.frame().includes('work@example.test runs web. Move web to another subscription first.'), true);
 
-// ---- AC5, AC6: d makes the selected subscription the default at once, and u undoes
-await S.press('d');
+// ---- DS-1280 AC6: c makes the selected subscription the coding default at once, and u undoes
+await S.press('c');
 f = await S.until((x) => checked(x) && x.some((l) => l.startsWith('✓')));
-t('AC5 d: work is the default in the file, the old default unused', `${ruleIn('claude', 'work')} ${ruleIn('claude', 'personal')}`, 'default unused');
-const said = f.findIndex((l) => l.startsWith('✓'));
-t('AC5 the first message line names the new default and the repos following it', f[said], '✓ work@example.test is now the default. api and solo follow it from their next worker.');
-t('AC5 the second says where running workers finish, and that u undoes', f[said + 1], '  2 running workers finish on me@example.test. u undoes.');
-t('AC5 no confirmation was asked: the view shows work as the default', `${useOf(f, 'work@example.test')} | ${useOf(f, 'me@example.test')}`, '◉ default | ○ unused');
-t('AC5 the headline names the new default', f[3], "Workers run on work@example.test, this computer's default, unless their repo is pinned.");
-t('AC5 the keys offer u', f.at(-1), '↑↓ select · ←→ or 1–7 view · d make default · a add · x remove · u undo · : command · q quit');
+t('DS-1280 AC6 c: work is the default in the file, the old default unused', `${ruleIn('claude', 'work')} ${ruleIn('claude', 'personal')}`, 'default unused');
+t('DS-1280 AC6 the line names it, the workers started on it and those finishing on the old one, and u undoes', said(f).includes(
+  '✓ Coding now uses #2 Claude Max 5x (work@example.test). 0 workers started on it; 2 are finishing on #1 Claude Ultra (me@example.test). u undoes.'), true);
+t('DS-1280 AC6 no confirmation was asked: the view shows work coding for all', `${useOf(f, 'work@example.test')} | ${useOf(f, 'me@example.test')}`, '◉ all | ○');
+t('DS-1280 AC6 the headline names the new coding default', f[3], 'Coding uses #2 Claude Max 5x (work@example.test). Reviews use #4 Codex (codexmain). Press c or r on a row to change either.');
+t('DS-1280 AC6 the keys offer u', f.at(-1), '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · u undo · : command · q quit');
 await S.press('u');
-f = await S.until((x) => checked(x) && x.some((l) => l.includes('is the default again')));
-t('AC6 u: the old default is the default again in the file', `${ruleIn('claude', 'personal')} ${ruleIn('claude', 'work')}`, 'default unused');
-t('AC6 and in view 6', `${useOf(f, 'me@example.test')} | ${useOf(f, 'work@example.test')}`, '◉ default | ● 1 repo');
-t('AC6 the message says so', f.includes('me@example.test is the default again.'), true);
+f = await S.until((x) => checked(x) && x.some((l) => l.includes('again.')));
+t('DS-1280 AC6 u: the old default codes again in the file', `${ruleIn('claude', 'personal')} ${ruleIn('claude', 'work')}`, 'default unused');
+t('DS-1280 AC6 and in view 6', `${useOf(f, 'me@example.test')} | ${useOf(f, 'work@example.test')}`, '◉ all | ● 1 repo');
+t('DS-1280 AC6 the message says so', said(f).includes('Coding uses #1 Claude Ultra (me@example.test) again.'), true);
 await S.press('u');
 t('u with nothing to undo says so', S.frame().includes('Nothing to undo.'), true);
 
-// ---- AC13: d on a Codex login changes the Codex default only
+// ---- DS-1280 AC7: r on a Codex login makes it the reviews default, coding unchanged; c on it is refused
 await S.pick('alt');
-await S.press('d');
+before = subsText();
+await S.press('c');
+await sleep(200);
+t('DS-1280 c on a Codex subscription is refused, the file unchanged', `${subsText() === before} ${said(S.frame()).includes("#5 Codex (alt) can't be chosen for coding: desk can't code on Codex yet.")}`, 'true true');
+await S.press('r');
 f = await S.until((x) => checked(x) && x.some((l) => l.startsWith('✓')));
-t('AC13 d on codex alt makes it the Codex default, the Claude default unchanged',
+t('DS-1280 AC7 r on codex alt makes it the reviews default, the coding default unchanged',
   `${ruleIn('codex', 'alt')} ${ruleIn('codex', 'codexmain')} ${ruleIn('claude', 'personal')}`, 'default unused default');
-t('AC13 the message names it the Codex default', f[f.findIndex((l) => l.startsWith('✓'))], '✓ alt is now the Codex default.');
-t('AC13 and the view shows it', `${useOf(f, 'alt')} | ${useOf(f, 'codexmain')} | ${useOf(f, 'me@example.test')}`, '◉ default | ○ unused | ◉ default');
+t('DS-1280 AC7 the same kind of line names it, with no worker counts as desk keeps none for Codex', said(f).includes('✓ Reviews now use #5 Codex (alt). u undoes.'), true);
+t('DS-1280 AC7 and the view shows it', `${reviewsOf(f, 'alt')} | ${reviewsOf(f, 'codexmain')} | ${useOf(f, 'me@example.test')}`, '◉ all | ○ | ◉ all');
 S.done();
 // spare pinned to its account (DS-528), as desk-q pins a found folder.
 subscriptions(PINNED);
@@ -359,17 +389,18 @@ writeFileSync(join(SPARE, '.signed-out'), '');
 const O = open({ kind: 'overview', all: false });
 await sleep(20);
 await O.press('6');
-f = await O.until((x) => x.some((l) => l.includes('not signed in')));
-// A pinned account (DS-533): not signed in, PLAN — as its folder's may be another account's.
-t('DS-472 AC10 DS-533 AC6 a signed-out account says it is not signed in and desk will not use it', rowOf(f, 'spare@example.test'),
-  row(0, 'spare@example.test', '—', '○ unused', '◆ not signed in: desk won\'t use it', null, '0'));
-t('AC15 the headline says it isn\'t signed in, naming no login workers start on', f[3], "spare@example.test isn't signed in yet, so desk can't use it.");
+f = await O.until((x) => x.some((l) => l.includes('◆ signed out')));
+// A pinned account (DS-533): PLAN — as its folder's may be another account's.
+t('DS-472 AC10 DS-533 AC6 DS-1280 AC8 a signed-out account says it is signed out and desk will not use it', rowOf(f, 'spare@example.test'),
+  row(0, '3', 'spare@example.test', '—', 'n/a', '○', '○', '◆ signed out: desk won\'t use it'));
+t('DS-1280 the headline still says what codes and reviews: the note names the signed-out one', f[3], 'Coding uses #1 Claude Ultra (me@example.test). Reviews use #4 Codex (codexmain). Press c or r on a row to change either.');
 t('DS-472 AC10 DS-533 AC7 a note says how to sign it in', f.join(' ').replace(/\s+/g, ' ').includes('◆ sign in spare@example.test isn\'t signed in for desk yet. In another terminal, run CLAUDE_CONFIG_DIR=~/.claude-logins/spare claude, then type /login and sign in to spare@example.test. Press y to copy the command.'), true);
 await O.pick('spare@example.test');
 t('DS-472 AC11 with it selected, the keys offer y', O.frame().at(-1).includes('y copy command'), true);
-await O.press('d');
+await O.press('c');
 await sleep(200);
-t('d on a signed-out login is refused, the file unchanged', `${ruleIn('claude', 'personal')} ${O.frame().includes("spare@example.test isn't signed in yet, so it can't be the default. Sign it in first.")}`, 'default true');
+t('DS-1280 AC8 c on a signed-out login says why it can\'t be chosen, the file unchanged', `${ruleIn('claude', 'personal')} ${said(O.frame()).includes(
+  "#3 Claude Pro (spare@example.test) can't be chosen for coding: desk won't use it until it is signed in again. y copies the command that signs it in.")}`, 'default true');
 await O.press('y');
 t('DS-472 AC11 y copies its sign-in command to the clipboard', O.copied.join('\n'), 'CLAUDE_CONFIG_DIR=~/.claude-logins/spare claude');
 t('DS-472 AC11 and the footer says so', footer(O.frame(), 'Copied'), 'Copied the sign-in command: CLAUDE_CONFIG_DIR=~/.claude-logins/spare claude. Run it in another terminal, then /login.');
@@ -380,8 +411,11 @@ rmSync(join(SPARE, '.signed-out'));
 
 // ---- DS-472 AC9, AC17: x removes an unused login, leaving its folder and sign-in
 await O.pick('spare@example.test', '\x1b[A');
-t('x acts on the selected login', O.frame().find((l) => l.startsWith('›'))?.slice(2, 20), 'spare@example.test');
+t('x acts on the selected login', O.frame().find((l) => l.startsWith('›'))?.slice(5, 23), 'spare@example.test');
 await O.press('x');
+f = O.frame();
+t('DS-1281 AC6 x asks first, naming the login', `${f.at(-1).includes('spare@example.test')} ${f.at(-1).endsWith("from this computer's subscriptions?  y / n")}`, 'true true');
+await O.press('y');
 f = await O.until(checked);
 t('DS-472 AC9 x removes the login, and the footer says its folder and sign-in stay', footer(f, 'spare@example.test is removed'),
   'spare@example.test is removed from the rules for this computer. Its folder and sign-in are left as they are. u undoes.');
@@ -394,13 +428,13 @@ t('DS-472 AC17 the next account check does not list it again', check17.logins.so
 await O.press('u');
 f = await O.until((x) => checked(x) && x.some((l) => l.includes('is back')));
 t('u after x lists it again, unused', `${ruleIn('claude', 'spare')} ${subsText().split('\n').includes(spareRemoved)}`, 'unused false');
-t('and the view shows it unused', useOf(f, 'spare@example.test'), '○ unused');
+t('and the view shows it unused', useOf(f, 'spare@example.test'), '○');
 O.done();
 // A worker's deny rules match on the command's start, and --batch may come first; desk-env refuses it too.
 for (const argv of [['logins', 'set', 'claude', 'spare', 'off'], ['--batch', 'x', 'logins', 'set', 'claude', 'spare', 'off'], ['--batch', 'x', 'logins', 'remove', 'claude', 'spare'],
   ['--batch', 'x', 'logins', 'default', 'claude', 'spare'], ['--batch=x', 'machine', 'set', 'k', 'v'], ['costs', '--batch', 'x', 'write']]) {
   const was = existsSync(env.DESK_SUBSCRIPTIONS) ? readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8') : null;
-  const r = spawnSync(process.execPath, [join(BIN, 'desk-env.mjs'), ...argv], { encoding: 'utf8', env: { ...process.env, DESK_AUTOPILOT_WORKER: '1' } });
+  const r = spawnSync(process.execPath, [join(BIN, 'desk-env-cli.mjs'), ...argv], { encoding: 'utf8', env: { ...process.env, DESK_AUTOPILOT_WORKER: '1' } });
   t(`a worker's desk-env ${argv.join(' ')} is refused`, r.status === 4 && /refused in an autopilot worker/.test(r.stderr) && (existsSync(env.DESK_SUBSCRIPTIONS) ? readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8') : null) === was, true);
 }
 t('desk-env logins remove refuses the default login', deskEnv('remove', 'claude', 'personal').stderr.trim().startsWith('logins: claude personal is'), true);
@@ -415,8 +449,8 @@ subscriptions(PINNED);
 repo({ since: new Date(FIXED - 20 * MIN).toISOString(), type: 'five_hour', resets_at: at(24, 14, 5), preflight: 'S-1', paused: [], login_dir: PERSONAL });
 claudeReading('personal', [1, at(24, 14, 5)], [0.66, at(27, 6, 0)]);
 const B = await usage();
-t('AC4 the default at its limit reads ◉ default, its 5H bar at 100% with the reset', rowOf(B.frame(), 'me@example.test'),
-  row(1, 'me@example.test', 'Ultra', '◉ default', '██████████ 100% 14:05', '███████··· 66% Tue 06:00', '0'));
+t('AC4 the default at its limit reads ◉ all, its 5 HOUR at 100% with the reset', rowOf(B.frame(), 'me@example.test'),
+  row(1, '1', 'me@example.test', 'Claude Ultra', 'n/a', '◉ all', '○', '100% 14:05', '66% Tue 06:00'));
 // DS-792: a listing scoped to another repo, which loads solo only lightly, still reads solo's hold on the default.
 config('acme__other792');
 batch('acme__other792', 0, 1);
@@ -444,7 +478,8 @@ function limitReading(key, type, five, seven) {
   utimesSync(path, (FIXED - MIN) / 1000, (FIXED - MIN) / 1000);
 }
 const WAIT_LAST = '  Repos pinned elsewhere keep running. Nothing moves to another subscription on its own.';
-const KEYS_SUB = '↑↓ select · ←→ or 1–7 view · d make default · a add · x remove · : command · q quit';
+const KEYS_SUB = '↑↓ select · ←→ or 1–7 view · c use for coding · r use for reviews · a add · x remove · : command · q quit';
+const USUAL = 'Coding uses #1 Claude Ultra (me@example.test). Reviews use #4 Codex (codexmain). Press c or r on a row to change either.';
 const KEYS_REPO = '↑↓ select · ←→ or 1–7 view · enter change subscription · a add · : command · q quit';
 // pr-ninja (8 ready) and forewatt (3 ready) follow the default; solo, api and web are pinned to work.
 repo(null, 'work@example.test');
@@ -456,8 +491,8 @@ batch('acme__forewatt', 0, 3);
 limitReading('personal', 'five_hour', [1, at(24, 14, 5)], [0.66, at(27, 6, 0)]);
 let L = await usage();
 f = L.frame();
-t('DS-626 AC1 the default at its 5-hour limit: the headline says so and when its workers start', f[3],
-  'me@example.test, the default, is at its 5-hour limit until 14:05. Its workers start again then.');
+t('DS-626 AC1 DS-1280 AC9 the coding default at its 5-hour limit: the banner names it, the repos that wait and the reset', f[3],
+  '▲ #1 Claude Ultra (me@example.test) has used its 5-hour allowance. 2 repos wait until 14:05, with 11 tickets ready.');
 const wait1 = f.findIndex((l) => l.startsWith('■ '));
 t('DS-626 AC3 a ■ note names the repos waiting for it, their ready tickets and when they start', f[wait1],
   '■ pr-ninja and forewatt wait for me@example.test: 11 tickets ready, starting at 14:05.');
@@ -480,8 +515,8 @@ L.done();
 limitReading('personal', 'seven_day', [0.4, at(24, 14, 5)], [1, at(27, 6, 0)]);
 L = await usage();
 f = L.frame();
-t('DS-626 AC2 the default at its weekly limit: the headline says so', f[3],
-  'me@example.test, the default, is at its weekly limit until Tue 06:00. Its workers start again then.');
+t('DS-626 AC2 DS-1280 AC9 the coding default at its weekly limit: the banner says so', f[3],
+  '▲ #1 Claude Ultra (me@example.test) has used its weekly allowance. 2 repos wait until Tue 06:00, with 11 tickets ready.');
 t('DS-626 AC2 and the ■ note starts them then', f.find((l) => l.startsWith('■ ')), '■ pr-ninja and forewatt wait for me@example.test: 11 tickets ready, starting at Tue 06:00.');
 L.done();
 // AC5: desk-skills (1 ready) pinned to work, at its 5-hour limit, while the default has room.
@@ -494,7 +529,7 @@ config('acme__desk-skills', 'work@example.test');
 batch('acme__desk-skills', 0, 1);
 L = await usage();
 f = L.frame();
-t('DS-626 AC5 a pinned subscription at its limit: the headline is the usual one', f[3], "Workers run on me@example.test, this computer's default, unless their repo is pinned.");
+t('DS-626 AC5 a pinned subscription at its limit: the headline is the usual one', f[3], USUAL);
 t('DS-626 AC5 its ■ note names the one repo and its one ticket', f.filter((l) => l.startsWith('■ ')).join('\n'), '■ desk-skills waits for work@example.test: 1 ticket ready, starting at 15:40.');
 t('DS-626 AC5 and the line under it', f[f.findIndex((l) => l.startsWith('■ ')) + 1], WAIT_LAST);
 L.done();
@@ -502,7 +537,7 @@ L.done();
 limitReading('personal', 'five_hour', [1, at(24, 14, 5)], [0.66, at(27, 6, 0)]);
 L = await usage();
 f = L.frame();
-t('DS-626 AC8 two at their limits: the headline is the default\'s', f[3], 'me@example.test, the default, is at its 5-hour limit until 14:05. Its workers start again then.');
+t('DS-626 AC8 two at their limits: the banner is the coding default\'s', f[3], '▲ #1 Claude Ultra (me@example.test) has used its 5-hour allowance. 5 repos wait until 14:05, with 12 tickets ready.');
 t('DS-626 AC8 a ■ note each, the default\'s first, then the one line', f.slice(f.findIndex((l) => l.startsWith('■ ')), f.indexOf(WAIT_LAST) + 1).join('\n'), [
   '■ pr-ninja, forewatt, solo, api and web wait for me@example.test: 12 tickets ready, starting at 14:05.',
   '■ desk-skills waits for work@example.test: 1 ticket ready, starting at 15:40.', WAIT_LAST].join('\n'));
@@ -532,12 +567,14 @@ claudeReading('work', [0.20, at(24, 13, 20)], [0.30, at(26, 9, 0)], 2 * MIN);
 const headline = (fr) => fr.slice(3, fr.indexOf('', 3)).join(' ');
 L = await usage();
 t('issue-1818 AC4 the default past the switch: the headline says new work starts on the fallback', headline(L.frame()),
-  'me@example.test, the default, is at 96% of its weekly limit, past the switch to the fallback at 95%. New work of the repos following it starts on work@example.test, the fallback, until it resets.');
+  '#1 Claude Ultra (me@example.test), the coding default, is at 96% of its weekly limit, past the switch to the fallback at 95%. New work of the repos following it starts on #2 Claude Max 5x (work@example.test), the fallback, until it resets.');
+// web is pinned to work, so its CODING reads as any pinned row's: no ◎ fallback.
+t('DS-1280 the fallback reads as any other row, with no ◎ fallback', `${useOf(L.frame(), 'work@example.test')} | ${reviewsOf(L.frame(), 'work@example.test')} | ${L.frame().some((l) => l.includes('◎'))}`, '● 1 repo | ○ | false');
 L.done();
 claudeReading('work', [0.20, at(24, 13, 20)], [0.97, at(26, 9, 0)], 3 * MIN);
 L = await usage();
 t('issue-1818 AC4 the fallback past the switch too: the headline says new work stays on the default', headline(L.frame()),
-  'me@example.test, the default, is at 96% of its weekly limit, past the switch to the fallback at 95%. New work stays on it, as the fallback has no room to take it.');
+  '#1 Claude Ultra (me@example.test), the coding default, is at 96% of its weekly limit, past the switch to the fallback at 95%. New work stays on it, as the fallback has no room to take it.');
 L.done();
 writeFileSync(env.DESK_SUBSCRIPTIONS, subsBefore);
 repo();
@@ -548,8 +585,8 @@ claudeReading('work', [0.58, at(24, 13, 20)], [0.72, at(26, 9, 0)]);
 // ---- DS-472 AC5: a Codex plan with no 5-hour window
 codexReading(join(H, '.codex'), null, [27, at(26, 9, 0)], 'prolite');
 const W = await usage();
-t('DS-472 AC5 the 5H cell says the plan has no 5-hour window, never 0% or no reading yet', rowOf(W.frame(), 'codexmain'),
-  row(0, 'codexmain', '—', '◉ default', 'no 5h limit', '███······· 27% Mon 09:00', '—'));
+t('DS-472 AC5 DS-1280 AC4 a window the plan lacks reads n/a, never 0% or no data', rowOf(W.frame(), 'codexmain'),
+  row(0, '4', 'codexmain', 'Codex', 'n/a', '○', '◉ all', 'n/a', '27% Mon 09:00'));
 W.done();
 
 // ---- DS-472 AC12: a login with no reading yet, one the repo is pinned to
@@ -557,8 +594,8 @@ rmSync(join(env.DESK_USAGE_DIR, 'probe.work.log'));
 repo(null, 'work@example.test');
 const N = await usage();
 f = N.frame();
-t('DS-472 AC12 a login with no reading yet says so in its 5H and 7D cells', rowOf(f, 'work@example.test'),
-  row(0, 'work@example.test', 'Max 5x', '● 2 repos', 'no reading yet', 'no reading yet', '0'));
+t('DS-472 AC12 DS-1280 AC4 a login with no reading yet reads no data in its windows, n/a in the month it lacks', rowOf(f, 'work@example.test'),
+  row(0, '2', 'work@example.test', 'Claude Max 5x', 'n/a', '● 2 repos', '○', 'no data', 'no data'));
 t('DS-472 AC12 and a note says when it will be read', f.some((l) => /^note {2}no reading {5}Logins with no reading yet are read in the next 5 minutes\./.test(l)), true);
 N.done();
 // No repo pinned to it: the scheduled probe does not read it, and the note does not promise it will.
@@ -575,10 +612,141 @@ codexReading(join(H, '.codex'), [100, at(24, 16, 40)], [27, at(26, 9, 0)]);
 codexReading(ALT, [100, at(24, 12, 0)], [9, at(30, 18, 0)], 'plus');
 const X = await usage();
 f = X.frame();
-t('every Codex login at its limit: the Codex default still reads default, its bar full', rowOf(f, 'codexmain').slice(0, 71), row(0, 'codexmain', '—', '◉ default', '██████████ 100% 16:40', '', '').slice(0, 71));
-t('and the other reads unused', useOf(f, 'alt'), '○ unused');
+t('every Codex login at its limit: the reviews default still reads ◉ all, its 5 HOUR at 100%', rowOf(f, 'codexmain'), row(0, '4', 'codexmain', 'Codex', 'n/a', '○', '◉ all', '100% 16:40', '27% Mon 09:00'));
+t('and the other reads ○', reviewsOf(f, 'alt'), '○');
 X.done();
+// DS-1280 AC5: a reading at 100% is amber, one under it green.
+const AMBER = '\x1b[38;5;180m', GREEN = '\x1b[38;5;108m';
+const X2 = await usage(undefined, 126, true);
+const rawRow = (name) => X2.raw().find((l) => named(plain(l), name)) ?? '';
+t('DS-1280 AC5 a window at 100% reads amber', `${rawRow('codexmain').includes(`${AMBER}100%`)} ${rawRow('alt').includes(`${AMBER}100%`)}`, 'true true');
+t('DS-1280 AC5 one under 100% does not', `${rawRow('codexmain').includes(`${GREEN}27%`)} ${rawRow('codexmain').includes(`${AMBER}27%`)}`, 'true false');
+X2.done();
 codexReading(join(H, '.codex'), null, [27, at(26, 9, 0)], 'prolite');
+
+// ---- DS-1280 AC1 AC2 AC3 AC4: an OpenCode Go subscription is a row of its own, numbered after the
+// logins, and a Repos table pins a repo's reviews to alt and another's coding to work.
+const GO_KEY = join(H, '.config', 'desk', 'opencode-logins', 'gmail.key');
+mkdirSync(dirname(GO_KEY), { recursive: true });
+writeFileSync(GO_KEY, 'not-a-real-key\n');
+const goBefore = subsText();
+subscriptions(PINNED);
+writeFileSync(env.DESK_SUBSCRIPTIONS, `${subsText().trimEnd()}\n| \`opencode-go\` | \`gmail\` | \`~/.config/desk/opencode-logins/gmail.key\` | \`-\` | \`unused\` |\n\n`
+  + '## OpenCode Go\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| `gmail` | `ben@x.io` | `Go Plus` | `opencode-go/kimi-k3.1-pro` |\n\n'
+  + '## Repos\n\n| Repo | Coding | Reviews |\n|---|---|---|\n| `acme__api` | `-` | `codex alt` |\n| `acme__web` | `claude work` | `-` |\n');
+const G = await usage();
+f = G.frame();
+t('DS-1280 AC1 AC2 AC4 the Go row: #6, its account, Go Plus, its model, ○ in both roles, no data in its three windows', rowOf(f, 'ben@x.io'),
+  row(0, '6', 'ben@x.io', 'Go Plus', 'kimi-k3.1-pro', '○', '○', 'no data', 'no data', 'no data'));
+t('DS-1280 AC3 a subscription a repo pins reviews to reads ● 1 repo under REVIEWS', reviewsOf(f, 'alt'), '● 1 repo');
+t('DS-1280 AC3 a subscription a repo pins coding to reads ● 1 repo under CODING', useOf(f, 'work@example.test'), '● 1 repo');
+await G.pick('ben@x.io');
+before = subsText();
+await G.press('c');
+f = await G.until((x) => said(x).includes('has no key desk can use'));
+t('DS-1280 c on a Go row whose key file others can read says why, the file unchanged',
+  `${subsText() === before} ${said(f).includes('has no key desk can use')}`, 'true true');
+G.done();
+// DS-1277 lets desk code on OpenCode Go: with its key file readable only by its owner, c makes the Go
+// row the coding default, and every cell, the headline and c read that, not the Claude default.
+chmodSync(GO_KEY, 0o600);
+const goDefault = () => /^\| `opencode-go` \| `gmail` \|.*\| `default` \|$/m.test(subsText());
+const G2 = await usage();
+await G2.pick('ben@x.io');
+await G2.press('c');
+f = await G2.until((x) => !x.includes('Saving…') && said(x).includes('✓ Coding now uses #6') && useOf(x, 'ben@x.io') === '◉ all');
+t('DS-1280 AC6 c on the Go row makes it the coding default', `${goDefault()} ${said(f).includes('✓ Coding now uses #6 Go Plus (ben@x.io).')}`, 'true true');
+t('DS-1280 AC3 the Go coding default reads ◉ all under CODING, the Claude default ○', `${useOf(f, 'ben@x.io')} | ${useOf(f, 'me@example.test')}`, '◉ all | ○');
+t('DS-1280 the headline names the Go row as what codes', headline(f).startsWith('Coding uses #6 Go Plus (ben@x.io). '), true);
+await G2.press('c');
+f = await G2.until((x) => said(x).includes('Coding already uses #6'));
+t('DS-1280 c on the Go row again says it already codes, the file unchanged', `${goDefault()} ${said(f).includes('Coding already uses #6 Go Plus (ben@x.io).')}`, 'true true');
+await G2.pick('me@example.test', '\x1b[A');
+await G2.press('c');
+f = await G2.until((x) => !x.includes('Saving…') && said(x).includes('✓ Coding now uses #1') && useOf(x, 'me@example.test') === '◉ all');
+t('DS-1280 c on the Claude row moves coding back from Go', `${goDefault()} ${said(f).includes('✓ Coding now uses #1 Claude Ultra (me@example.test).')} ${useOf(f, 'me@example.test')} | ${useOf(f, 'ben@x.io')}`,
+  'false true ◉ all | ○');
+G2.done();
+
+// ---- DS-1283: m on a Go row opens a menu of the models OpenCode offers it, benched or not. OpenCode's
+// list is a fixture file desk-env reads in place of its URL; the bench results mark two models benched.
+const MODELS = join(T, 'models.json');
+writeFileSync(MODELS, JSON.stringify({ object: 'list', data: [{ id: 'kimi-k3.1-pro', type: 'chat' }, { id: 'glm-5', type: 'chat' }, { id: 'qwen-4', type: 'chat' }] }));
+writeFileSync(join(env.DESK_USAGE_DIR, 'bench-results.jsonl'), `${JSON.stringify({ arms: [{ model: 'opus' }, { model: 'opencode-go/kimi-k3.1-pro' }, { model: 'opencode-go/glm-5' }] })}\n`);
+process.env.DESK_OPENCODE_MODELS_URL = pathToFileURL(MODELS).href;
+const goModel = () => /^\| `gmail` \| `ben@x\.io` \| `Go Plus` \| `([^`]+)` \|$/m.exec(subsText())?.[1] ?? null;
+// The menu's lines, from its top edge to its bottom one, and the line of an option naming `name`.
+const menuOf = (fr) => { const a = fr.findIndex((l) => l.includes('┌──')); return a < 0 ? [] : fr.slice(a, fr.findIndex((l, i) => i > a && l.includes('└──')) + 1); };
+const optionOf = (fr, name) => menuOf(fr).find((l) => new RegExp(`│ [› ] ${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} `).test(l)) ?? null;
+const M1 = await usage();
+await M1.pick('me@example.test', '\x1b[A');
+await M1.press('m');
+t('DS-1283 AC5 m on a Claude row says only OpenCode Go subscriptions take a model, and opens nothing',
+  `${said(M1.frame()).includes('Only OpenCode Go subscriptions take a model. #1 Claude Ultra (me@example.test) is a Claude subscription.')} ${menuOf(M1.frame()).length}`, 'true 0');
+await M1.pick('codexmain');
+await M1.press('m');
+t('DS-1283 AC5 and on a Codex row', said(M1.frame()).includes('is a Codex subscription.'), true);
+await M1.pick('ben@x.io');
+t('DS-1283 the keys on a Go row offer m', M1.frame().slice(-2).join(' ').includes('m model · '), true);
+await M1.press('m');
+f = await M1.until((x) => x.some((l) => l.includes('Bench a model…')));
+const menu1 = menuOf(f);
+t('DS-1283 AC1 the menu is headed "#6 Go Plus codes with"', menu1[1]?.includes('│ #6 Go Plus codes with '), true);
+t('DS-1283 AC1 the model it codes with: benched, ✓', /benched +✓ │$/.test(optionOf(f, 'kimi-k3.1-pro') ?? ''), true);
+t('DS-1283 AC1 another benched model: benched, no ✓', /│ {3}glm-5 +benched {2,}│$/.test(optionOf(f, 'glm-5') ?? ''), true);
+t('DS-1283 AC1 a model with no bench result: not benched', optionOf(f, 'qwen-4')?.includes("not benched: desk won't run it on tickets"), true);
+t('DS-1283 AC1 Bench a model… is last', menu1.at(-2)?.includes('│   Bench a model…'), true);
+t('DS-1283 AC1 the ✓ model is the one ↑↓ starts on', optionOf(f, 'kimi-k3.1-pro')?.includes('│ › kimi-k3.1-pro'), true);
+t('DS-1283 the keys while it is open', f.at(-1), '↑↓ choose · enter code with this model · esc close · q quit');
+// AC3: qwen-4 highlighted, enter: nothing written, the menu stays, the line says to bench it.
+before = subsText();
+await M1.press(DOWN);
+await M1.press(DOWN);
+await M1.press('\r');
+f = await M1.until((x) => said(x).includes('qwen-4 is not benched'));
+t('DS-1283 AC3 enter on a model not benched changes nothing and says to bench it first',
+  `${subsText() === before} ${said(f).includes("qwen-4 is not benched, so desk won't run it on tickets. Bench it first: node ~/.claude/desk/bin/bench.mjs")} ${menuOf(f).length > 0}`, 'true true true');
+// AC2: glm-5 chosen.
+await M1.press('\x1b[A');
+await M1.press('\r');
+f = await M1.until((x) => !x.includes('Saving…') && said(x).includes('✓ #6'));
+t('DS-1283 AC2 a benched model chosen becomes the subscription\'s', goModel(), 'opencode-go/glm-5');
+t('DS-1283 AC2 the line says running workers finish on the old model and new ones use the new',
+  said(f).includes('✓ #6 Go Plus (ben@x.io) now codes with glm-5. Running workers finish on kimi-k3.1-pro; new workers use glm-5. u undoes.'), true);
+t('DS-1283 AC2 the menu closes and the MODEL cell reads glm-5', `${menuOf(f).length} ${rowOf(f, 'ben@x.io')?.slice(44, 59).trimEnd()}`, '0 glm-5');
+await M1.press('u');
+f = await M1.until((x) => !x.includes('Saving…') && said(x).includes('again.'));
+t('DS-1283 u puts the old model back', `${goModel()} ${said(f).includes('#6 Go Plus (ben@x.io) codes with kimi-k3.1-pro again.')}`, 'opencode-go/kimi-k3.1-pro true');
+// AC4: Bench a model… shows the bench command.
+await M1.press('m');
+await M1.until((x) => x.some((l) => l.includes('Bench a model…')));
+for (let i = 0; i < 3; i++) await M1.press(DOWN);
+await M1.press('\r');
+f = await M1.until((x) => said(x).includes('To bench a model, run'));
+t('DS-1283 AC4 Bench a model… shows the bench command, the menu closed',
+  `${said(f).includes('To bench a model, run node ~/.claude/desk/bin/bench.mjs --tasks')} ${menuOf(f).length}`, 'true 0');
+// esc closes it, nothing written.
+before = subsText();
+await M1.press('m');
+await M1.until((x) => x.some((l) => l.includes('Bench a model…')));
+await M1.press('\x1b');
+await sleep(700);
+t('DS-1283 esc closes the menu, nothing written', `${menuOf(M1.frame()).length} ${subsText() === before}`, '0 true');
+M1.done();
+// AC6: OpenCode's list cannot be read: the current model alone, saying so.
+process.env.DESK_OPENCODE_MODELS_URL = pathToFileURL(join(T, 'no-such-models.json')).href;
+const M2 = await usage();
+await M2.pick('ben@x.io');
+await M2.press('m');
+f = await M2.until((x) => x.some((l) => l.includes('Bench a model…')));
+t('DS-1283 AC6 an unreadable list: the current model alone, benched and ✓, then Bench a model…',
+  `${/benched +✓ │$/.test(optionOf(f, 'kimi-k3.1-pro') ?? '')} ${optionOf(f, 'glm-5')} ${menuOf(f).length}`, 'true null 6');
+t('DS-1283 AC6 and the menu says the list could not be read', menuOf(f).some((l) => l.includes("Could not read OpenCode's model list, so only this one is listed.")), true);
+M2.done();
+delete process.env.DESK_OPENCODE_MODELS_URL;
+rmSync(join(env.DESK_USAGE_DIR, 'bench-results.jsonl'));
+writeFileSync(env.DESK_SUBSCRIPTIONS, goBefore);
+rmSync(join(H, '.config'), { recursive: true, force: true });
 
 // ---- AC16, AC17: one Claude login and no subscriptions file
 rmSync(join(H, '.claude-logins'), { recursive: true, force: true });
@@ -589,28 +757,50 @@ delete process.env.CLAUDE_CONFIG_DIR;
 account(join(H, '.claude.json'), 'me@example.test', 'Ultra');
 const One = await usage();
 f = One.frame();
-t('AC16 its only Claude row reads ◉ default', rowOf(f, 'me@example.test').slice(0, 50), row(1, 'me@example.test', 'Ultra', '◉ default', '', '', '').slice(0, 50));
-t('the line under the tabs says every worker runs on the one login', f[3], 'Every worker runs on the one login desk knows here. A batch waits when that login is at its limit.');
-await One.press('d');
+t('AC16 its only Claude row reads ◉ all', rowOf(f, 'me@example.test').slice(0, 69), row(1, '1', 'me@example.test', 'Claude Ultra', 'n/a', '◉ all', '○', '').slice(0, 69));
+t('the line under the tabs says it codes', f[3].startsWith('Coding uses #1 Claude Ultra (me@example.test). '), true);
+await One.press('c');
 await sleep(300);
-t('AC17 d on its row writes no subscriptions file', existsSync(env.DESK_SUBSCRIPTIONS), false);
+t('AC17 c on its row writes no subscriptions file', existsSync(env.DESK_SUBSCRIPTIONS), false);
 One.done();
 
-// ---- DS-1227: the long window's label in its own column, a monthly window reading "Mth"
-// A login row drawn from a reading as given: no source on this computer writes a monthly window yet.
+// ---- DS-1227 DS-1280: a login row's windows from a reading as given, a monthly one under MONTH
+// No source on this computer writes a monthly window for a Claude login yet.
 const M = await import(join(BIN, 'desk-q-model.mjs'));
 const nov = (d, h, m) => Math.round(new Date(2026, 10, d, h, m).getTime() / 1000);
 const login = (name) => ({ tool: 'claude', account: `${name}@example.test`, configDir: join(T, name), dir: join(T, name), name, rule: 'unused' });
-const drawn = (name, reading) => M.loginRow({ tool: 'claude', login: login(name), plan: 'Pro', reading, workers: null, check: null, use: { pinned: [] }, multi: false }, FIXED, false).line;
-// The label column runs from 71 to 75 and Limit from 75 to 100.
-const cells = (line) => `${line.slice(71, 75)}|${line.slice(75, 100)}`;
+const drawn = (name, reading) => M.loginRow({ tool: 'claude', login: login(name), plan: 'Pro', reading, workers: null, check: null, use: { pinned: [] }, multi: false }, FIXED).line;
+// 5 HOUR runs from column 79 to 91, 7 DAY to 106 and MONTH to 118.
+const cells = (line) => `${line.slice(79, 91)}|${line.slice(91, 106)}|${line.slice(106, 118)}`;
 const MONTHLY = { five_hour: { utilization: 0.05, resetsAt: at(24, 13, 0) }, seven_day: null, monthly: { utilization: 0.14, resetsAt: nov(23, 6, 0) }, at: FIXED - MIN, none: ['seven_day'] };
 const WEEKLY = { five_hour: { utilization: 0.31, resetsAt: at(24, 14, 5) }, seven_day: { utilization: 0.25, resetsAt: at(27, 6, 0) }, at: FIXED - MIN, none: [] };
-t('DS-1227 AC1 a seven-day row\'s label is 7d in its own column, its bar at column 75', cells(drawn('week', WEEKLY)), `7d  |${cellPad('███······· 25% Tue 06:00', 25)}`);
-t('DS-1227 AC1 AC3 AC4 a monthly row\'s label is Mth, its bar at the same column, its reset a date in full', cells(drawn('kimi', MONTHLY)), `Mth |${cellPad('█········· 14% 23 Nov', 25)}`);
-t('DS-1227 AC4 a reset of 100% and a weekday still fits the Limit column', cells(drawn('full', { ...WEEKLY, seven_day: { utilization: 1, resetsAt: at(27, 6, 0) } })), '7d  |██████████ 100% Tue 06:00');
-t('DS-1227 AC5 no reading: the label is blank, Limit says so', cells(drawn('none', { five_hour: null, seven_day: null, at: null, none: [] })), `    |${cellPad('no reading yet', 25)}`);
-t('DS-1227 AC5 no limit for the window: the label is blank, Limit says so', cells(drawn('nolimit', { ...WEEKLY, none: ['seven_day'] })), `    |${cellPad('no 7d limit', 25)}`);
+const three = (a, b, c) => `${cellPad(a, 12)}|${cellPad(b, 15)}|${cellPad(c, 12)}`;
+t('DS-1280 AC4 a seven-day reading: each window its use then its reset, MONTH n/a, no bar', cells(drawn('week', WEEKLY)), three('31% 14:05', '25% Tue 06:00', 'n/a'));
+t('DS-1227 AC3 AC4 DS-1280 AC4 a monthly reading: 7 DAY n/a, MONTH its use and its reset a date in full', cells(drawn('kimi', MONTHLY)), three('5% 13:00', 'n/a', '14% 23 Nov'));
+t('DS-1227 AC4 100% and a weekday still fit the 7 DAY column', cells(drawn('full', { ...WEEKLY, seven_day: { utilization: 1, resetsAt: at(27, 6, 0) } })), three('31% 14:05', '100% Tue 06:00', 'n/a'));
+t('DS-1227 AC5 DS-1280 AC4 no reading: no data in the windows it has', cells(drawn('none', { five_hour: null, seven_day: null, at: null, none: [] })), three('no data', 'no data', 'n/a'));
+t('DS-1227 AC5 DS-1280 AC4 no limit for the window: n/a', cells(drawn('nolimit', { ...WEEKLY, none: ['seven_day'] })), three('31% 14:05', 'n/a', 'n/a'));
+// DS-1280 AC5: an OpenCode Go reading at 100% is amber, in colour.
+const goRow = (reading) => M.loginRow({ tool: 'opencode-go', login: { tool: 'opencode-go', name: 'gmail', dir: join(T, 'gmail.key'), account: 'ben@x.io', rule: 'unused' },
+  plan: 'Go Plus', model: 'opencode-go/kimi-k3.1-pro', reading, workers: null, check: null, use: { pinned: [] }, pins: { coding: [], reviews: [] }, n: 6 }, FIXED);
+const GO_FULL = { five_hour: { used: 100, resetsAt: at(24, 16, 20) }, seven_day: { used: 20, resetsAt: at(26, 6, 0) }, monthly: { used: 12, resetsAt: nov(23, 0, 0) }, at: FIXED - MIN, none: [] };
+const goSegs = goRow(GO_FULL).segs;
+t('DS-1280 AC5 a Go window at 100% is amber, one under it green', `${goSegs.find(([s]) => s === '100%')?.[1]} ${goSegs.find(([s]) => s === '20%')?.[1]}`, '38;5;180 38;5;108');
+t('DS-1280 AC4 the Go row reads each window its use then its reset', cells(goRow(GO_FULL).line), three('100% 16:20', '20% Mon 06:00', '12% 23 Nov'));
+// DS-1274 (DS-1280): a worker on an OpenCode Go or Codex subscription is that subscription's, by its row's
+// record, never the Claude login spawn-worker.sh recorded for it, and a base fix try's Go record counts too.
+// The Go row's WORKERS cell reads it; a Codex row's stays blank, as desk keeps no Codex count.
+{
+  const sd = join(T, 'runs-state');
+  const goKey = join(T, 'runs-plus.key'), cx = join(T, 'runs-codex');
+  const run = (key, login) => ({ k: 'running', t: { key, state: 'running', ...(login ? { login } : {}) } });
+  const runs = [{ name: 'runs', stateDir: sd, q: { base: 'feat/x', base_fix: { running: 'sid', go: { key_file: goKey, label: '#6 Go Plus' } } }, baseFixLive: true,
+    rows: [run('G-1', { name: 'own', config_dir: null, go: { key_file: goKey } }), run('G-2', { name: 'own', config_dir: null, go: { key_file: goKey } }),
+      run('C-1', { name: 'own', config_dir: null, codex: { folder: cx } }), run('A-1', null)] }];
+  t('DS-1274 the Go row counts the Go workers and the base fix try on it', JSON.stringify(M.runningOn(runs, { dir: goKey }, { split: true, sub: { tool: 'opencode-go', dir: goKey } })), JSON.stringify({ local: 3, cloud: 0 }));
+  t('DS-1274 a Codex worker is its subscription\'s, by its record', M.runningOn(runs, { dir: cx }, { sub: { tool: 'codex', dir: cx } }), 1);
+  t('DS-1274 the Claude login counts none of them as its own', M.runningOn(runs, { configDir: null }), 1);
+}
 const picker = M.dropdownRows({ options: [{ value: 'kimi@example.test', label: 'kimi@example.test', plan: 'Pro', reading: MONTHLY }], at: null, now: FIXED }).map((r) => r.line);
 t('DS-1227 AC3 the picker names a monthly window Mth, never month', `${picker.some((l) => l.includes('5h 5% · Mth 14%'))} ${picker.some((l) => /month/i.test(l))}`, 'true false');
 

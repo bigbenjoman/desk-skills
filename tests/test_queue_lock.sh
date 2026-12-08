@@ -8,7 +8,7 @@
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-queue-lock.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"; mkdir -p "$HOME"
 unset DESK_REPO_OVERRIDE DESK_SLUG DESK_STATE DESK_REPO_ROOT DESK_WORKTREES_DIR DESK_DEFAULT_BRANCH DESK_QUEUE_LOCK_WAIT_MS
