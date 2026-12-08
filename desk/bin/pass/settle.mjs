@@ -7,18 +7,24 @@
 //
 // Config §3b has one row per verb (its id): off, shadow or on, unset off. At shadow the verb changes
 // nothing and logs one would-do line. A PR close is also under config §3 pr-close-superseded: at yes
-// the PR is closed, at ask the person is given one item for it and it stays open, at no it is left.
+// the PR is closed, at ask the person is given one item for it and it stays open, at no it is left. A
+// mirrored link is under config §3 jira-edit the same way.
 import { DESK_PR_FENCE } from './ticketless-prs.mjs';
 import { loginIn } from '../gate.mjs';
 import { mergedPrs, recordedPr } from '../queue-store.mjs';
 import { HELD_PREFIX, keyPattern } from '../batch-state.mjs';
 import { repoOfPr } from './pr-status.mjs';
+import { blockersFact } from '../desk-q-eta.mjs';
+import { projectOf } from '../link-requests.mjs';
 
 export const RELEASE_LANDED = 'settle-release-landed';
 export const CLOSE_SUPERSEDED = 'settle-close-superseded';
-export const SETTLE_ROWS = Object.freeze([RELEASE_LANDED, CLOSE_SUPERSEDED]);
+export const LINK_MIRROR = 'settle-link-mirror';
+export const SETTLE_ROWS = Object.freeze([RELEASE_LANDED, CLOSE_SUPERSEDED, LINK_MIRROR]);
 // The §3 row a PR close is asked under.
 export const CLOSE_GRANT = 'pr-close-superseded';
+// The §3 row a mirrored link is made or removed under.
+export const LINK_GRANT = 'jira-edit';
 
 const MODES = ['off', 'shadow', 'on'];
 // Each verb's mode, from `read(rowId)`: unset or unknown is off.
@@ -80,6 +86,55 @@ export const closeSuperseded = Object.freeze({
   }),
   undo: (s) => `gh pr reopen ${s.pr.number}${s.repo ? ` --repo ${s.repo}` : ''}`,
 });
+
+// A ticket's dependency written as a line of its description, mirrored as the Blocks link autopilot reads.
+// Only a line reading exactly "Blocked by <KEY>" counts, any case, one key, an optional leading bullet.
+const BLOCKED_BY_LINE = /^\s*(?:[-*•]+\s+)?blocked by\s+([A-Za-z][A-Za-z0-9_]*-[0-9]+)\s*$/i;
+// The keys `text`'s "Blocked by <KEY>" lines name, uppercased, once each, in order.
+export function blockedByLines(text) {
+  const keys = String(text ?? '').split(/\r?\n/).map((l) => BLOCKED_BY_LINE.exec(l.replace(/\\-/g, '-'))?.[1]?.toUpperCase()).filter(Boolean);
+  return [...new Set(keys)];
+}
+// What the link mirror reads of an issue, from `desk-jira get <KEY> --json`: its description and the keys
+// it is blocked by, as the rest of desk reads them.
+export const issueOf = (raw) => ({
+  exists: true,
+  description: String(raw?.fields?.description ?? ''),
+  blockedBy: blockersFact(raw).map((b) => b.key),
+});
+// The desk-jira arguments that make and remove the link "key is blocked by other".
+export const linkArgs = (key, other) => ['link', key, 'blocked-by', other];
+export const unlinkArgs = (key, other) => ['unlink', key, other, 'Blocks'];
+const command = (args) => `desk-jira ${args.join(' ')}`;
+
+// A "Blocked by <KEY>" line with no Blocks link to KEY gets one; a link the mirror made whose line has gone
+// is removed. A link a person made is never the mirror's: it is neither recorded nor removed.
+//   state: { key, other, line (the line is in key's description), linked (key is blocked by other in Jira),
+//   mirrored (the mirror made that link), exists (other read as an issue: true, false, or null unread),
+//   cycle (the chain other -> ... -> key a link would close, or null), walked (the cycle check finished) }
+export const linkMirror = Object.freeze({
+  id: LINK_MIRROR,
+  preconditions(s) {
+    if (!s.line) {
+      if (!s.mirrored) return no(`the Blocks link from ${s.other} was not made by desk`);
+      if (!s.linked) return no(`${s.key} is no longer blocked by ${s.other}`);
+      return ok;
+    }
+    if (s.linked) return no(`${s.key} is already blocked by ${s.other}`);
+    if (projectOf(s.other) !== projectOf(s.key)) return no(`${s.other} is in another project than ${s.key}`);
+    if (s.exists === false) return no(`${s.other} does not exist`);
+    if (s.exists !== true) return no(`${s.other} could not be read`);
+    if (s.cycle) return { ok: false, why: `linking it would make a cycle: ${s.cycle.join(' is blocked by ')}`, cycle: s.cycle };
+    if (!s.walked) return no(`whether linking ${s.other} makes a cycle could not be read`);
+    return ok;
+  },
+  act: (s) => (s.line ? { verb: 'link', other: s.other } : { verb: 'unlink', other: s.other }),
+  command: (s) => command((s.line ? linkArgs : unlinkArgs)(s.key, s.other)),
+  undo: (s) => command((s.line ? unlinkArgs : linkArgs)(s.key, s.other)),
+});
+// How often one ticket's description and links are read again, and how many issues one cycle check reads.
+export const MIRROR_EVERY_MS = 15 * 60 * 1000;
+export const MIRROR_WALK_MAX = 30;
 
 // The ticket of `tickets` whose PR `p` (in `repo`, §0 GitHub repo) is, by its head branch or a PR it
 // recorded, never by a title that names a key (another ticket's PR may); null where none is, or more than
