@@ -246,7 +246,13 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   const no = deferred(snap(byKey({ key: 'A', state: 'triaged', deferred: true }), { A: { labels: ['deferred'] } }), { 'move-standing': { ok: false, out: 'queue: the standing batch is not running. Nothing was moved' } });
   t('a refused move is said, and the flag is not written again', j([sets(no), lines(no, 'date-line')]),
     j([[], ['deferred: A carries the deferred label, so it holds no epic PR; not moved to the standing batch (queue: the standing batch is not running. Nothing was moved), tried again next pass']]));
-  t('a started deferred child is left to hold as any other', j(deferred(snap(byKey({ key: 'A', state: 'running', worktree: '/w/A' }), { A: { labels: ['deferred'] } }))), '[]');
+  const st = deferred(snap(byKey({ key: 'A', state: 'running', worktree: '/w/A' }), { A: { labels: ['deferred'] } }));
+  t('AC1 a started deferred child is recorded deferred, and not moved', j([sets(st), types(st)]), j([['deferred=true'], ['set', 'date-line']]));
+  t('it is said once', lines(st, 'date-line')[0], 'deferred: A carries the deferred label, so it holds no epic PR; it stays in this batch, already started');
+  t('and not said again', j(deferred(snap(byKey({ key: 'A', state: 'running', worktree: '/w/A', deferred: true }), { A: { labels: ['deferred'] } }))), '[]');
+  const pk = deferred(snap(byKey({ key: 'A', state: 'parked', park: { kind: 'until', question: 'held for web' }, held_until: 'web has 0 running' }), { A: { labels: ['Deferred '] } }));
+  t('a parked deferred child is not moved, so its park is kept', j([sets(pk), types(pk)]), j([['deferred=true'], ['set', 'date-line']]));
+  t('a deferred child already through is left alone', j(deferred(snap(byKey({ key: 'A', state: 'done', merged_at: '2026-11-17T00:00:00Z' }), { A: { labels: ['deferred'] } }))), '[]');
   t('a label taken away makes it a child again', j(sets(deferred(snap(byKey({ key: 'A', state: 'triaged', deferred: true }), { A: { labels: [] } })))), j(['deferred=null']));
   t('labels not read leave it as it is', j(deferred(snap(byKey({ key: 'A', state: 'triaged' }), { A: { facts_error: 'jira down' } }))), '[]');
   t('a batch that is no epic batch moves nothing', j(deferred(snap(byKey({ key: 'A', state: 'triaged' }), { A: { labels: ['deferred'] } }, { epicOn: false }))), '[]');

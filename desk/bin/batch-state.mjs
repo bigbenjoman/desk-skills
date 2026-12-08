@@ -1141,22 +1141,21 @@ export function batchIdle(q, prState = () => null) {
 
 // An epic batch not in feature mode lands its base on the default branch through one epic PR (the
 // queue's `promotion`), opened once every child has merged into the base. A ticket held behind the
-// epic key itself waits on that PR, so it is not a child the PR waits for; nor is one held only behind
-// siblings already merged into the base (a wait for them to reach the default branch, which only that
-// PR meets), nor a deferred child that has not started.
+// epic key itself waits on that PR, so it is not a child the PR waits for; nor is one parked until a
+// commit is on another branch (`commit <sha> on main`: a sibling "Done and on main"), which no merge into
+// this base meets, nor a deferred child not yet through. A hold on a sibling is no such wait: it is
+// released once that sibling merges into the base.
 export const epicBatch = (q) => q?.feature !== true && !!q?.epic && !!q?.base;
-const waitsOnPromotion = (q, t) => {
-  const b = blockersOf(t);
-  return b.includes(q.epic) || (b.length > 0 && holdsKept(t) && b.every((k) => holdThrough(q.tickets, k)));
-};
+const waitsOnPromotion = (q, t) => blockersOf(t).includes(q.epic)
+  || (t.state === 'parked' && t.park?.clears_when?.kind === 'commit-on' && t.park.clears_when.branch !== q.base);
 export const epicChildren = (q) => Object.values(q.tickets ?? {}).filter((t) => !waitsOnPromotion(q, t) && !deferredChild(t));
-// A child carrying the deferred label (`deferred`, recorded by pass/parks.mjs decideDeferred) that
-// has not started: it holds no epic PR, and the pass moves it to the standing batch. One already started
-// is a child as any other, as its work is on the base or on its way there.
-export const deferredChild = (t) => !!t?.deferred && ['queued', 'triaged', 'parked'].includes(t.state) && !t.worktree && t.result?.pr == null;
-// The children holding batch `q`'s epic PR, each with why: [{ key, why }], none where `q` is no epic batch.
+// A child carrying the deferred label (`deferred`, recorded by pass/parks.mjs decideDeferred) and not
+// through: it holds no epic PR, is not spawned here, and the pass moves it to the standing batch where it can.
+export const deferredChild = (t) => !!t?.deferred && !childDone(t);
+// One the pass may move to the standing batch: not started, and not parked, as a move keeps no park.
+export const deferredMovable = (t) => deferredChild(t) && ['queued', 'triaged'].includes(t.state) && !t.worktree && t.result?.pr == null;
+// The children holding batch `q`'s epic PR, each with why: [{ key, why }].
 export function epicHolders(q) {
-  if (!epicBatch(q)) return [];
   return epicChildren(q).filter((t) => !childDone(t)).map((t) => ({ key: t.key, why: holderWhy(q, t) }));
 }
 function holderWhy(q, t) {

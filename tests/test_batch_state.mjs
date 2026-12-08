@@ -77,34 +77,37 @@ try {
   t('a ticket with neither has no blockers', blockersOf({ key: 'X' }), []);
 }
 
-// What holds an epic batch's epic PR: a deferred child that has not started holds nothing (AC1), nor
-// does a child waiting only on siblings merged into the base (AC2); any other unfinished child holds it
-// (AC4), and each holding child is named with why (AC3).
+// What holds an epic batch's epic PR: a deferred child holds nothing (AC1), nor does a child parked until
+// a commit is on main (AC2); any other unfinished child holds it (AC4), a hold on a merged sibling
+// included, and each holding child is named with why (AC3).
 {
-  const { epicChildren, epicDue, epicHolders, epicHoldersText } = await import('../desk/bin/batch-state.mjs');
+  const { epicChildren, epicDue, epicHolders, epicHoldersText, deferredMovable } = await import('../desk/bin/batch-state.mjs');
   const park = { kind: 'hold', question: 'held behind its blockers' };
   const merged = { state: 'done', result: { pr: 7 }, merged_at: '2026-12-06T10:00:00Z' };
   const epic = (tickets) => ({ epic: 'E', base: 'feat/E', tickets });
   const q1 = epic({ A: { key: 'A', ...merged }, D: { key: 'D', state: 'triaged', deferred: true } });
-  t('AC1 a deferred child that has not started is no child', epicChildren(q1).map((x) => x.key), ['A']);
+  t('AC1 a deferred child is no child', epicChildren(q1).map((x) => x.key), ['A']);
   t('AC1 so the epic PR is due', epicDue(q1), true);
   const started = epic({ A: { key: 'A', ...merged }, D: { key: 'D', state: 'running', deferred: true, worktree: '/w/D' } });
-  t('a deferred child already started still holds it', epicDue(started), false);
-  const q2 = epic({ B: { key: 'B', ...merged }, A: { key: 'A', state: 'parked', park, held_by: 'B' } });
-  t('AC2 a child waiting only on a sibling merged into the base is no child', epicChildren(q2).map((x) => x.key), ['B']);
+  t('AC1 a deferred child already started holds nothing either', epicDue(started), true);
+  t('but only one not started and not parked may be moved', [q1.tickets.D, started.tickets.D, { key: 'P', state: 'parked', deferred: true }].map(deferredMovable), [true, false, false]);
+  const onMain = (sha, branch = 'main') => ({ state: 'parked', park: { question: 'needs B on main', clears_when: { kind: 'commit-on', sha, branch } } });
+  const q2 = epic({ B: { key: 'B', ...merged }, A: { key: 'A', ...onMain('4f2a9c1') } });
+  t('AC2 a child parked until a sibling\'s commit is on main is no child', epicChildren(q2).map((x) => x.key), ['B']);
   t('AC2 so the epic PR is due', epicDue(q2), true);
-  const q3 = epic({ B: { key: 'B', state: 'running' }, A: { key: 'A', state: 'parked', park, held_by: 'B' } });
-  t('a child waiting on a sibling not yet merged still holds it', epicChildren(q3).map((x) => x.key), ['B', 'A']);
-  const q4 = epic({ B: { key: 'B', ...merged }, A: { key: 'A', state: 'parked', park, held_by: 'B|X' } });
-  t('a child also waiting outside the batch still holds it', epicChildren(q4).map((x) => x.key), ['B', 'A']);
+  t('a child parked until a commit is on this base still holds it', epicChildren(epic({ B: { key: 'B', ...merged }, A: { key: 'A', ...onMain('4f2a9c1', 'feat/E') } })).map((x) => x.key), ['B', 'A']);
+  const q3 = epic({ B: { key: 'B', ...merged }, A: { key: 'A', state: 'parked', park, held_by: 'B' } });
+  t('a child held behind a sibling merged into the base still holds it, as that hold is released at the merge', epicChildren(q3).map((x) => x.key), ['B', 'A']);
+  const q4 = epic({ B: { key: 'B', state: 'done', result: { pr: null } }, A: { key: 'A', state: 'parked', park: { question: 'lane C', kind: 'decision' }, held_by: 'B' } });
+  t('a parked child held behind a sibling done with no PR still holds it', epicDue(q4), false);
   const q5 = epic({ A: { key: 'A', ...merged }, C: { key: 'C', state: 'triaged' } });
   t('AC4 an ordinary unfinished child holds it as before', epicDue(q5), false);
   const q6 = epic({ A: { key: 'A', state: 'done', result: { pr: 9 } }, C: { key: 'C', state: 'triaged' }, R: { key: 'R', state: 'running' },
     H: { key: 'H', state: 'parked', park, held_by: 'C' }, P: { key: 'P', state: 'parked', park: { question: 'which colour?' } }, D: { key: 'D', state: 'triaged', deferred: true } });
   t('AC3 each holding child is named with why', epicHoldersText(epicHolders(q6)),
     'A (PR #9 not merged into feat/E), C (not started), R (running), H (held behind C), P (parked for you)');
-  t('a batch that is no epic batch has no holders', epicHolders({ epic: 'E', feature: true, base: 'feat/E', tickets: q6.tickets }), []);
   const { epicHoldHead } = await import('../desk/bin/desk-q-model.mjs');
+  t('desk-q shows no line for a batch that is no epic batch', epicHoldHead({ batch: 'E', q: { epic: 'E', feature: true, base: 'feat/E', tickets: q6.tickets } }), []);
   t('AC3 desk-q names each holding child of a repo\'s epic batch, and why', epicHoldHead({ batches: [{ batch: null, q: { tickets: {} } }, { batch: 'E', q: q6 }] }),
     ['batch E: epic PR held by A (PR #9 not merged into feat/E), C (not started), R (running), H (held behind C), P (parked for you)']);
   t('desk-q shows no line for an epic PR nothing holds', epicHoldHead({ batch: 'E', q: q1 }), []);

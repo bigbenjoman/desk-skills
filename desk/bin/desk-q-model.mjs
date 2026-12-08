@@ -21,6 +21,7 @@ import {
   checksRerun,
   dateHeld,
   describeCrash,
+  epicBatch,
   epicHolders,
   epicHoldersText,
   failedWhy,
@@ -5207,7 +5208,7 @@ function stagesHead(r) {
 // batch whose epic PR waits on any.
 export function epicHoldHead(r) {
   return (r.batches ?? [r]).flatMap((b) => {
-    const hs = b.q ? epicHolders(b.q) : [];
+    const hs = epicBatch(b.q) ? epicHolders(b.q) : [];
     return hs.length ? [`${b.batch ? `batch ${b.batch}: ` : ''}epic PR held by ${epicHoldersText(hs)}`] : [];
   });
 }
