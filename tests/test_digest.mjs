@@ -164,6 +164,8 @@ t('DS-1113 AC1 and each ticket on it says its age', page6.includes('  `P-1`, put
   const items = [
     { key: 'OPS-7', kind: 'step', need: 'Run the staging migration', at: '2026-10-20T09:00:00.000Z', by: 'Ben', held: 5 },
     { key: 'base-push', kind: 'base-push', need: 'Push the batch base', at: '2026-10-24T09:00:00.000Z', by: null, held: 0 },
+    // needs-you's own row for a parked ticket the page already lists as a question: not listed twice.
+    { key: 'M-01', kind: 'parked', need: 'Which copy for M-01?', at: '2026-10-01T09:00:00.000Z', by: 'Ben', held: 0 },
   ];
   const rM = await checkin({ times: DEFAULT_TIMES, now: at('2026-10-27', '17:01'), dir: join(root, 'digest-many'), list: [M], bin: BIN, self: 'acme__many',
     putOffs: () => new Map([[M.state, items]]) });

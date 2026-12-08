@@ -471,6 +471,8 @@ const a599now = () => Object.fromEntries(N.collect({ word: 'admit599' }).items.m
 const reassign599 = (assignee) => { const q = queueOf('admit599'); q.tickets['A-1'].outside_blockers = [{ key: 'P-1', category: 'new', assignee }]; writeFileSync(join(env.DESK_HOME, 'repos', 'acme__admit599', 'queue.json'), JSON.stringify(q)); };
 N.record({ word: 'admit599', ticket: 'A-1', action: 'not-now' });
 t('DS-599 put off as someone else\'s, it stays put off while the blocker is still theirs', a599now()['A-1'], undefined);
+t('DS-1113 AC1 a put-off ticket row, not only a repo-level item, is in putOffItems with its kind and date',
+  N.putOffItems(loadRepos().find((r) => r.name === 'admit599')).map((i) => `${i.key} ${i.kind} ${typeof i.at} ${i.held}`).join(' | '), 'A-1 held string 0');
 reassign599('Alex Else');
 t('DS-599 a blocker passed to another person who is not you does not bring it back', a599now()['A-1'], undefined);
 reassign599(null);

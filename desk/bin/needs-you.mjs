@@ -789,11 +789,13 @@ function mergedElsewhere(r, t, reads) {
   }
   return null;
 }
+// An action unrecommended, its recommendation (or its own note) said as its note.
+const asNote = ([name, why, note]) => (note ?? why ? [name, null, note ?? why] : [name]);
 // An item's actions once its PR is found merged in another repo: done first, and every other action
 // kept, its recommendation said as a note.
 const shippedFirst = (actions, e) => (!e ? actions : [
   ['done', `its PR #${e.pr} merged in ${e.repo}: done records it done here from that PR, and the tickets held behind it can start`],
-  ...actions.map(([name, why, note]) => (note ?? why ? [name, null, note ?? why] : [name]))]);
+  ...actions.map(asNote)]);
 // Whether a key is a ticket in the repo's tracker, by its §4 Ticket key pattern.
 function trackerTicket(r, key) {
   const pattern = repoConfigValue(r.slug, 'ticket-pattern');
@@ -2649,8 +2651,8 @@ function cloudItems(batches) {
     const list = done.map((d) => `${d.name ?? d.key} ${d.url}${d.why ? ` (${d.why})` : ''}`).join('; ');
     return [{ r, dir: r.stateDir, t: { key: `${CLOUD_ARCHIVE}:${r.batch == null ? '' : `${r.batch}:`}${id}` }, item: { kind: CLOUD_ARCHIVE, repoLevel: true, sessions, asks: done,
       need: `${done.length === 1 ? '1 cloud session has' : `${done.length} cloud sessions have`} finished in ${r.name ?? r.slug} and ${done.length === 1 ? 'is' : 'are'} still open: archive ${done.length === 1 ? 'it' : 'these'} in claude.ai/code: ${list}`,
-      actions: [['done', 'once you have archived them, done records them so they are not listed again'],
-        ['drop', 'drop <session> (its id, URL or name) takes one session that still answers off this item and keeps it off, however it is regrouped, until it is listed for a new reason; the rest stay'],
+      actions: [['done', null, 'once you have archived them, done records them so they are not listed again'],
+        ['drop', null, 'drop <session> (its id, URL or name) takes one session that still answers off this item and keeps it off, however it is regrouped, until it is listed for a new reason; the rest stay'],
         ['not-now', null, 'not-now keeps each session it names off this list, however it is regrouped, until one is listed for a new reason']],
       since: timeOf(done[done.length - 1].at) } }];
   });
@@ -2806,7 +2808,7 @@ function itemOf(r, x, reads = null, finds = reads) {
     // and the pass reads it from the PR once it is there.
     const tagged = draftHasGaps(t) ? gapLines ?? [] : personGapsIn(stuck?.why);
     if (reviewGapsHeld(t, stuck) && tagged.length && tagged.every(acceptOnly)) {
-      // Only the person's own comment settles it, so no action is recommended (DS-1113).
+      // Only the person's own comment settles it, so no action is recommended.
       return { kind: 'pr', need, note, actions: [...(stuck && personReviewFix(t, { why: stuck.why }) ? [['fix', null, 'its findings are in the code: fix sends it to a worker on the PR for one more try, and leaves the gaps for your comment']] : []), SEND_BACK,
         ['not-now', null, 'post the ready comment from your own GitHub account: not-now keeps it off this list, and the next pass reads your comment and sends the PR to a worker that records the acceptance']] };
     }
@@ -3071,7 +3073,7 @@ export function needsCount(r) {
   const register = (b) => { if (!registers.has(b.stateDir)) registers.set(b.stateDir, readRegister(b.stateDir)); return registers.get(b.stateDir); };
   const rows = [], held = [];
   let putOff = 0;
-  const items = [], offItems = [];
+  const items = [], offItems = [], offRows = [];
   // An item that is no ticket row, by its register entry: put off, dropped (neither listed nor
   // counted), or listed, `listed` saying so. `dir` is the state folder it is put off in.
   const place = (s, dir, listed = () => {}) => {
@@ -3088,7 +3090,8 @@ export function needsCount(r) {
   for (const x of needsRows(r)) {
     const b = x.b ?? r;
     if (stepHeld(b, x) || noPrHeld(b, x) || planFirstHeld(x)) { held.push(x); continue; }
-    if (judged(b, x, register(b)).l.status === 'put_off') putOff++; else rows.push(x);
+    const j = judged(b, x, register(b));
+    if (j.l.status === 'put_off') { putOff++; offRows.push({ r: b, t: x.t, item: j.item, l: j.l }); } else rows.push(x);
   }
   const live = new Set(), liveNoPr = new Set();
   for (const s of stepItems((r.batches ?? [r]).filter((x) => x.q))) place(s, s.dir, () => live.add(s.item.step));
@@ -3125,19 +3128,22 @@ export function needsCount(r) {
   for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...personHoldItems(own), ...ticketlessItems(own), ...cloudItems(own), ...proposalItems(own)]) {
     if (!s.item.waitingOn) place(s, s.dir);
   }
-  return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, follows, checking };
+  return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, offRows, follows, checking };
 }
 
-// The put-off items needsCount counts for batch `r` that are no parked ticket's question and no
-// plan-first item, which the digest reads from the queue itself (digest.mjs putOffQuestions), as the
-// digest lists them (DS-1113): { key, kind, need, at, by, held }, `key` as desk-q's TICKET column shows
-// it, `at` and `by` from its not-now entry, and `held` the held tickets waiting behind it.
+// Every put-off needsCount counts for batch `r` but its plan-first item, which the digest reads from
+// the queue itself (digest.mjs putOffQuestions), as the digest lists them: { key, kind, need, at, by,
+// held }, `key` as desk-q's TICKET column shows it, `at` and `by` from its not-now entry, and `held`
+// the held tickets waiting behind it. Ticket rows (`offRows`) come with every kind, a parked one
+// included: the digest drops a ticket its own put-off questions already list.
 export function putOffItems(r) {
-  return needsCount(r).offItems.filter((s) => !s.item.planFirst && !PARK_KINDS.includes(s.item.kind)).map((s) => {
-    const l = lookupItem(readRegister(s.dir ?? s.r.stateDir), putOffKey(s.r, s.t, s.item));
-    const held = s.item.behind ?? s.behind ?? (s.r.q ? heldBehind(s.r, s.t.key) : 0);
-    return { key: itemKey(s.t, s.item), kind: s.item.kind, need: one(s.item.need ?? ''), at: l.entry?.at ?? null, by: l.entry?.by ?? null, held };
-  });
+  const { offItems, offRows } = needsCount(r);
+  const its = (item, l, held, key) => ({ key, kind: item.kind, need: one(item.need ?? ''), at: l.entry?.at ?? null, by: l.entry?.by ?? null, held });
+  return [
+    ...offItems.filter((s) => !s.item.planFirst && !PARK_KINDS.includes(s.item.kind)).map((s) => its(s.item,
+      lookupItem(readRegister(s.dir ?? s.r.stateDir), putOffKey(s.r, s.t, s.item)), s.item.behind ?? s.behind ?? (s.r.q ? heldBehind(s.r, s.t.key) : 0), itemKey(s.t, s.item))),
+    ...offRows.map((x) => its(x.item, x.l, heldBehind(x.r, x.t.key), x.t.key)),
+  ];
 }
 // Each batch's putOffItems, keyed by its resolved state folder, over every batch desk-q loads; a load
 // that fails lists none.
@@ -3311,10 +3317,10 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   return { repos, scope, items, named, putOff, off, moving, checking, waiting, held, usage };
 }
 
-// An item's actions with not-now last and never recommended (DS-1113): a reason an item gives it is
-// kept as its note, and nothing is recommended in its place.
+// An item's actions with not-now last and never recommended: a reason an item gives it is kept as its
+// note, and nothing is recommended in its place.
 export const notNowLast = (actions = []) => [...actions.filter(([a]) => a !== 'not-now'),
-  ...actions.filter(([a]) => a === 'not-now').map(([a, why, note]) => (note ?? why ? [a, null, note ?? why] : [a]))];
+  ...actions.filter(([a]) => a === 'not-now').map(asNote)];
 
 const actionText = ([name, why, note], i) => `${i + 1}. ${name}${why ? ` (recommended: ${why})` : note ? ` (${note})` : ''}`;
 const runLine = (r) => {

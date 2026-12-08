@@ -109,6 +109,7 @@ import {
 import {
   NOT_NOW,
   clearPutOff,
+  daysSince,
   lookup,
   questionKey as notNowQuestionKey,
   readRegister,
@@ -264,24 +265,26 @@ export function putOffQuestions(r, register = readRegister(r.state)) {
     .sort((a, b) => a.tickets[0].localeCompare(b.tickets[0]));
 }
 
-// Every put-off of a batch, as the page lists them (DS-1113): its parked tickets' put-off questions and
-// plan-first item (putOffQuestions) and needs-you's other put-off items (`items`, needs-you.mjs
-// putOffItems), less tickets in `done`, each with `held`, the held tickets waiting behind it, most held
-// first, then longest put off.
+// Every put-off of a batch, as the page lists them: its parked tickets' put-off questions and
+// plan-first item (putOffQuestions) and needs-you's other put-offs (`items`, needs-you.mjs
+// putOffItems, less a ticket those questions already list), less tickets in `done`, each with `held`,
+// the held tickets waiting behind it, most held first, then longest put off.
 export function putOffList(r, register = readRegister(r.state), done = new Set(), items = []) {
   const q = readJson(r.queue, null);
   const heldBy = (keys) => new Set(keys.flatMap((k) => [...heldBehindOf(q, k)])).size;
-  const parks = putOffQuestions(r, register)
+  const asked = putOffQuestions(r, register);
+  const listed = new Set(asked.flatMap((p) => p.tickets));
+  const parks = asked
     .map((p) => ({ ...p, tickets: p.tickets.filter((k) => !done.has(k)), ...(p.each ? { each: p.each.filter((e) => !done.has(e.ticket)) } : {}) }))
     .filter((p) => p.tickets.length).map((p) => ({ ...p, held: heldBy(p.tickets) }));
-  const others = items.filter((i) => !done.has(i.key)).map((i) => ({ question: i.need, kind: i.kind, at: i.at, by: i.by, tickets: [i.key], held: i.held ?? 0 }));
+  const others = items.filter((i) => !done.has(i.key) && !listed.has(i.key)).map((i) => ({ question: i.need, kind: i.kind, at: i.at, by: i.by, tickets: [i.key], held: i.held ?? 0 }));
   return [...parks, ...others].sort((a, b) => (b.held - a.held) || String(a.at ?? '').localeCompare(String(b.at ?? '')) || a.tickets[0].localeCompare(b.tickets[0]));
 }
 // How many put-offs a batch's section lists, most held first; the rest are counted on one line.
 export const PUT_OFF_SHOWN = 10;
 // How long ago `at` was at `now` (a Date), in whole days.
 export const agoText = (at, now) => {
-  const d = Math.floor((now.getTime() - Date.parse(at)) / 86400000);
+  const d = daysSince(at, now.getTime());
   return !Number.isFinite(d) ? 'when is not recorded' : d < 1 ? 'today' : `${d} day${d === 1 ? '' : 's'} ago`;
 };
 const heldText = (n) => (n === 1 ? '1 ticket held behind it' : `${n} tickets held behind it`);
