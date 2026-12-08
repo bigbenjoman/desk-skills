@@ -574,7 +574,8 @@ export function triagePlacement(rec, root = deskConfigRoot()) {
 
 // Admits `key` into the other configured repo `p` (repoPlacement's answer) by intake.mjs admit, run in
 // that repo's checkout with nothing of this repo's in its environment: {ok, line} or {ok: false, why, cmd},
-// with `busy` true when that repo's intake was running, so nothing there refused it.
+// with `busy` true when that repo's intake was running, so nothing there refused it, and `limited` true when a
+// usage limit stopped its triage. `why` is intake's own `not admitted KEY: ..` line where it printed one.
 export function admitInRepo(p, key, { by }) {
   const intake = join(runBin(), 'intake.mjs');
   // This repo's copy is dropped once the admit is made, so it does not refuse it (batches.mjs belongsElsewhere).
@@ -585,19 +586,38 @@ export function admitInRepo(p, key, { by }) {
   for (const k of [...PER_REPO_ENV, 'DESK_AUTOPILOT_STATE', 'AUTOPILOT_WRITE_QUEUE']) delete env[k];
   Object.assign(env, { DESK_REPO_DIR: p.root, DESK_REPO_ROOT: p.root, DESK_ADMIT_FROM: from });
   const x = spawnSync(process.execPath, [intake, 'admit', key, '--by', by, '--json', '--assign', 'no'], { cwd: p.root, env, encoding: 'utf8', maxBuffer: 64 << 20 });
+  const r = admitResult(x, key, `${p.ghRepo}'s intake is busy`);
+  return r.ok ? r : { ...r, cmd };
+}
+
+// What one `intake.mjs admit KEY --json` run `x` ({status, stdout, stderr, error}) said about `key`:
+// {ok, line} or {ok: false, why, busy?, limited?}. The report is the last stdout line that reads as JSON,
+// whatever was printed after it; `why` is intake's own `not admitted KEY: ..` line wherever it printed
+// one, so a refusal is never only its exit code.
+export function admitResult(x, key, busyWhy = 'intake is busy') {
+  const said = String(x.stdout ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
   let out = null;
-  try { out = JSON.parse(String(x.stdout ?? '').trim().split('\n').pop()); } catch { /* no report: the exit and stderr say why */ }
-  const mine = (out?.lines ?? []).filter((l) => l.includes(key));
+  for (const l of [...said].reverse()) {
+    if (!l.startsWith('{')) continue;
+    try { out = JSON.parse(l); break; } catch { /* not the report */ }
+  }
+  const mine = (out?.lines ?? said.filter((l) => !l.startsWith('{'))).filter((l) => l.includes(key));
   if (x.status === 0 && out?.admitted?.includes(key)) return { ok: true, line: mine.find((l) => /^admitted /.test(l)) ?? `admitted ${key}` };
   // An epic is admitted there as its own feature batch, listed under `epics`, not `admitted`.
   if (x.status === 0 && out?.epics?.includes(key)) return { ok: true, line: `started epic ${key}'s feature batch` };
   // Already in one of that repo's batches (its own intake, or a person, admitted it there first).
   const there = mine.find((l) => l.startsWith(`${key} is already in batch `));
   if (x.status === 0 && there) return { ok: true, line: there };
-  const why = out?.error ?? mine.at(-1) ?? (x.error?.message || String(x.stderr ?? '').trim().split('\n').pop() || `intake.mjs exited ${x.status}`);
+  const errLines = String(x.stderr ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const refusal = [...mine, ...errLines].findLast((l) => l.startsWith(`not admitted ${key}:`));
+  // A refusal of the whole call (`admits nothing: why`: another base, an unread queue, no supervisor)
+  // names no key, so the report's last line stands in before the exit code.
+  const whole = (out?.lines ?? said.filter((l) => !l.startsWith('{'))).findLast((l) => /^admits nothing: /.test(l) || /^intake: admits nothing/.test(l));
+  const why = refusal ?? out?.error ?? mine.at(-1) ?? whole ?? (x.error?.message || errLines.at(-1) || (out?.lines ?? []).at(-1) || said.filter((l) => !l.startsWith('{')).at(-1) || `intake.mjs exited ${x.status}`);
   // That repo's intake was busy (its lock held past the wait): nothing was refused, so it is tried again.
-  if (out?.ran === false && !out.error) return { ok: false, busy: true, why: (out.lines ?? []).at(-1) ?? `${p.ghRepo}'s intake is busy`, cmd };
-  return { ok: false, why, cmd };
+  if (out?.ran === false && !out.error) return { ok: false, busy: true, why: (out.lines ?? []).at(-1) ?? busyWhy };
+  // A usage limit stopped its triage: nothing was refused, so it is tried again once the limit lifts.
+  return { ok: false, why, ...(out?.limited?.includes(key) ? { limited: true } : {}) };
 }
 
 // The per-computer files' write: the previous copy kept beside it as <path>.bak, or with `dated` (a
