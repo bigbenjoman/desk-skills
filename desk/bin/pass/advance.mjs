@@ -63,6 +63,7 @@
 //   uncommitted {key}              -> how many files git status lists in the worktree, or null unread
 //   fail {key, why, tail, subtype} mark the ticket failed, with the error its session ended in (or null)
 import { expandHome, SCREENSHOT_FILE } from '../desk-env.mjs';
+import { codexAttemptOf, interruptedQuestion } from '../codex-attempt.mjs';
 import { LIVE_READ, HOST_ACTION, needsSession, unnamedForcePush, approvalText } from '../batch-state.mjs';
 import { endedNormally, followOnIn, unreadableFollowOn, workerEnd, budgetStop, hostFault, errorSubtype } from '../harvest.mjs';
 import { noteLine } from '../decisions.mjs';
@@ -73,6 +74,7 @@ import { crashOf } from '../undraft.mjs';
 import { ticketShotDir } from '../evidence.mjs';
 import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
 import { STAGE7_CONFLICT } from '../fix-tries.mjs';
+import { reviewWaitOf, reviewWaitText } from '../review-wait.mjs';
 import { QUIET_PASSES, WEDGE_PASSES, SUITE_WAIT_CEILING_MS, FRESH_LOG_MS, TOOL_CALL_CEILING_MS, BUDGET_RESUME_USD, WORKER_BUDGET_ROW, sameLogin, liftedHow, untilText, resumeText, pausedOn, linksLine, deskSteps, staleUpload, parkFollowOn, resumeRefusal, set, say, waitOn, runsInCloud, notOwnPr, foreignQuestion } from './shared.mjs';
 
 // A ticket recorded done on PR `pr` drops any upload step kept for an earlier PR of it (one closed
@@ -368,6 +370,9 @@ export function* decideAdvance(s) {
     // The links the worker asked for are made now; any not made join its question, and its follow-ons
     // below (keep-links).
     const question = park.trim();
+    // A review waiting on its repo's reviews subscription (desk-codex exit 76) is reported as that, naming
+    // the subscription and its reset, never as a generic question (review-wait.mjs).
+    const reviewWait = reviewWaitOf({ question });
     const linkNeeds = yield { type: 'settle-links', key: t.key };
     const asked = `${merging?.call === 'ask' ? `${merging.question}. The park: ${question}` : question}${linkNeeds.length ? `. ${linksLine(linkNeeds)}` : ''}`;
     // A park naming a command desk runs itself is relabelled host or follow (step-label.mjs), keeping the
@@ -392,8 +397,10 @@ export function* decideAdvance(s) {
       : yield { type: 'clears-when', key: t.key, question };
     const reg = yield { type: 'register', key: t.key, question, cond: cleared };
     const recommends = yield { type: 'recommends', key: t.key, question };
-    // The ask gate reads the park beside its text classification, and logs both (ask-gate.mjs).
-    if (!wedged) yield { type: 'ask-gate', key: t.key, question, recommends };
+    // The ask gate reads the park beside its text classification, and logs both (ask-gate.mjs). Its
+    // route, where it has one, is kept on the park as it was read now: the pass and the decider ask
+    // the person on it.
+    const gate = wedged ? null : yield { type: 'ask-gate', key: t.key, question, recommends };
     // The write it waits for the person to approve, verbatim from its park file, or what that file lacks.
     // The report carries the whole text, so Stage 6c relays it from there rather than the log.
     const approval = yield { type: 'approval', key: t.key, question };
@@ -406,6 +413,7 @@ export function* decideAdvance(s) {
     // A merge question keeps the park's words as its follow-on too, so a merge by hand still lists them.
     yield set(t.key, `park.inputs=${JSON.stringify(reg.inputs)}`, `park.clears_when=${JSON.stringify(cleared)}`,
       ...(recommends ? [`park.recommends=${JSON.stringify(recommends)}`] : []), ...(approve ? [`park.approve=${JSON.stringify(approve)}`] : []),
+      ...(gate ? [`park.gate=${JSON.stringify(gate)}`] : []),
       ...(merging?.call === 'ask' ? [parkFollowOn(park, t.follow_on)] : []));
     // An answer given in that window found no park to act on (answer.mjs early_answer): applied to this
     // park now that it is recorded with its date and inputs, so its ask is answered and its grant or
@@ -421,6 +429,7 @@ export function* decideAdvance(s) {
     if (read) yield say(t.key, 'clears', `${t.key}: parked only on §4 Live reads ${read.reads.join(', ')} at ${read.head.slice(0, 9)}: each runs from the pass's clean checkout of origin/${s.read.branch} (${s.read.checkout}), never the ticket's worktree; requeued once they finish. The park: ${question}`);
     else if (host) yield say(t.key, 'clears', `${t.key}: parked only on §4 Host actions ${host.handler} at ${host.head.slice(0, 9)}: desk's installed handler runs on this computer, never in the ticket's worktree; requeued once it finishes. The park: ${question}`);
     else if (reg.status === 'put_off') yield say(t.key, 'putOff', `${t.key}: ${question} (put off on ${reg.entry.at.slice(0, 10)})${awaiting}`);
+    else if (reviewWait && merging?.call !== 'ask') yield say(t.key, 'parked', `${t.key}: ${reviewWaitText(reviewWait, { pr: t.fix?.pr ?? t.result?.pr ?? null })}${reg.status === 'changed' ? ` — ${reg.line}` : ''}${awaiting}`);
     else yield say(t.key, 'parked', `${t.key}: ${asked}${reg.status === 'changed' ? ` — ${reg.line}` : ''}${awaiting}`);
   } else if (handoff) yield { type: 'handoff', key: t.key, said: handoff, imgs: logImgDir, stopped };
   else if (done) {
@@ -516,15 +525,38 @@ export function* decideAdvance(s) {
     // Killed mid-run, PR open or not: resumed in its own session by the spawn, ahead of new
     // tickets, unless config §3b refuses another resume.
     const killed = !wedged && !endedNormally(log.text) && t.session_id ? (log.mtimeMs < s.bootMs ? REBOOT : DIED) : null;
-    const stop = killed ? resumeRefusal(s.resume, t, killed) : null;
+    // A Codex build cannot be resumed (codex-attempt.mjs): it is never queued to resume.
+    const codex = killed ? codexAttemptOf(t) : null;
+    const stop = killed && !codex ? resumeRefusal(s.resume, t, killed) : null;
     // A log written in the last two minutes, since this computer started, is a worker the registry
     // has not caught up with, not a dead one: resuming it would put two processes on one session.
     if (killed && killed !== REBOOT && s.now - log.mtimeMs < FRESH_LOG_MS) {
       yield say(t.key, 'quiet', `${t.key}: not in the session registry, but its log was written in the last 2 minutes — left running, checked again next pass`);
       return;
     }
-    if (killed && !stop) {
+    // A Codex build whose process is gone with no exit record was interrupted: it waits with its
+    // worktree kept for inspection. One with an exit code ended on its own, and fails below as any
+    // worker that left no marker.
+    if (codex) {
+      const code = yield { type: 'exit-code', key: t.key };
+      if (code == null) {
+        const question = interruptedQuestion(t);
+        yield { type: 'decisions', key: t.key, pr: null };
+        yield { type: 'park', key: t.key, question, killed: true };
+        yield say(t.key, 'parked', `${t.key}: ${question}`);
+        return;
+      }
+    }
+    if (killed && !stop && !codex) {
       yield* setAndSay(t.key, ['state=triaged', 'resume=pending', `resume_why=${killed}`], 'advanced', `${t.key} killed before it finished (${killed}): queued to resume`);
+      return;
+    }
+    // A Codex build that said it failed (codex-worker.mjs failed) built nothing to publish, so an open PR
+    // on its branch (a rebuild requeued with its PR kept) is an earlier worker's, never this one's done.
+    if (errorSubtype(log.text) === 'codex_failed') {
+      const code = yield { type: 'exit-code', key: t.key };
+      yield { type: 'decisions', key: t.key, pr: null };
+      yield { type: 'fail', key: t.key, why: `its Codex build failed (${workerEnd(log.text)}, ${exitText(code)})`, tail: ` — check ${log.path}`, subtype: 'codex_failed' };
       return;
     }
     // No marker is not evidence of failure. A worker can do everything and exit without

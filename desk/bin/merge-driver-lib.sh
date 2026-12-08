@@ -149,9 +149,10 @@ busy_settings(){ secs_settings BUSY_SECS BUSY_MAX_SECS; }
 # starts again from the first.
 busy_reset(){ BUSY_RUN=0; rm -f "$1.last"; }
 # The fields of a PR's state an unchanged PR's verdict is reused on (merge-driver.sh pr_state), read in
-# the sweep's one PR list and in each loop's own.
+# the sweep's one PR list and in each loop's own. updatedAt is not part of that state: it keys the PR's
+# kept review threads (merge-driver.sh pr_fingerprint).
 # shellcheck disable=SC2034  # read by the scripts that source this file, in their gh --json lists
-PR_STATE_FIELDS=headRefOid,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup
+PR_STATE_FIELDS=headRefOid,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup,updatedAt
 # open_prs <repo> <base> <author> <limit> <fields> [states] -> the open PRs into <base> (every base where
 # empty) that <author> opened (every author's where empty), as a JSON list of <fields>. Never asked with
 # PR_STATE_FIELDS in one `gh pr list`: GitHub's GraphQL times that out (HTTP 502/504) on a repo with many

@@ -163,10 +163,11 @@ DEPENDENCIES — from Jira links
   (no merge grants), the orchestrator releases a held ticket once GitHub shows every predecessor's
   PR merged: `queue.mjs set <S> state=triaged park=null held_by=null` then `queue.mjs front <S>`.
   That is the one sanctioned manual release.
-- **Adding a blocker mid-batch** (the answer was "add B"): triage B, `queue.mjs add B …` alone
-  (never re-run plan-batch with `AUTOPILOT_WRITE_QUEUE`: it resets every ticket's state), hold the
-  successor. A running merge driver takes B in from the queue on its next loop, and the hold's
-  `held_by` releases the successor, so it needs no restart.
+- **Adding a blocker mid-batch** (the answer was "add B"): triage B, `queue.mjs admit B` alone,
+  which applies its triage record (never `queue.mjs add B`, which leaves it `queued`, nor a re-run
+  of plan-batch with `AUTOPILOT_WRITE_QUEUE`: it resets every ticket's state), hold the successor.
+  A running merge driver takes B in from the queue on its next loop, and the hold's `held_by`
+  releases the successor, so it needs no restart.
 
 ## F. desk-autopilot SKILL.md
 

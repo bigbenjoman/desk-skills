@@ -8,7 +8,7 @@
 set -u
 S="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
 NODE="$(node -p process.execPath)"
-T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/merge-driver.XXXXXX")"; T="$(cd "$T" && pwd -P)"
 mkdir -p "$T/home" "$T/state" "$T/stub"
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
@@ -135,7 +135,7 @@ if (a[0] === 'pr' && a[1] === 'list') {
   out({ state: String(prs[a[2]]?.state ?? '').toUpperCase(), closingIssuesReferences: (prs[a[2]]?.closes ?? []).map((number) => ({ number })) });
 } else if (a[0] === 'pr' && a[1] === 'view') {
   const p = prs[a[2]];
-  out({ number: Number(a[2]), title: p.title ?? 't', headRefOid: p.sha, headRefName: p.head, baseRefName: p.base, isDraft: p.draft,
+  out({ number: Number(a[2]), title: p.title ?? 't', headRefOid: p.sha, headRefName: p.head, baseRefName: p.base, isDraft: p.draft, author: { login: p.author ?? 'tester' },
     state: p.state.toUpperCase(), mergeable: p.mergeState === 'DIRTY' ? 'CONFLICTING' : 'MERGEABLE', mergeStateStatus: p.mergeState ?? 'CLEAN', reviewDecision: (p.feedback ?? '').split(' ')[0], autoMergeRequest: p.autoMerge ? { enabledAt: '2026-01-01T00:00:00Z' } : null,
     statusCheckRollup: rollup(p) });
 } else if (states) {

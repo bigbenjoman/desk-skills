@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // pr-states.mjs --repo <owner/name> < PR list JSON -> the same list on stdout, each PR with
 // the state fields a merge driver reuses a verdict on (merge-driver-lib.sh PR_STATE_FIELDS): headRefOid,
-// mergeStateStatus, reviewDecision, autoMergeRequest and statusCheckRollup, shaped as
+// mergeStateStatus, reviewDecision, autoMergeRequest, statusCheckRollup and updatedAt, shaped as
 // `gh pr list --json` gives them.
 //
 // Why: `gh pr list --json ...,statusCheckRollup` reads every listed PR's checks in pages of 100, which
@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 export const PAGE = 20;
 // A CheckRun or StatusContext node as gh's --json statusCheckRollup gives it.
 const CONTEXTS = 'contexts(last:100){nodes{__typename ... on CheckRun{name status conclusion startedAt completedAt detailsUrl checkSuite{workflowRun{workflow{name}}}} ... on StatusContext{context state targetUrl createdAt}}}';
-const FIELDS = `number headRefOid mergeStateStatus reviewDecision autoMergeRequest{enabledAt} commits(last:1){nodes{commit{statusCheckRollup{${CONTEXTS}}}}}`;
+const FIELDS = `number headRefOid mergeStateStatus reviewDecision updatedAt autoMergeRequest{enabledAt} commits(last:1){nodes{commit{statusCheckRollup{${CONTEXTS}}}}}`;
 
 // The query for one page of PR numbers, each aliased p<n>.
 export const statesQuery = (numbers) =>
@@ -38,7 +38,7 @@ export function rollupEntry(c) {
 export function stateOf(p) {
   const ctx = p?.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes;
   return { headRefOid: p.headRefOid, mergeStateStatus: p.mergeStateStatus, reviewDecision: p.reviewDecision ?? '', autoMergeRequest: p.autoMergeRequest ?? null,
-    statusCheckRollup: (ctx ?? []).map(rollupEntry) };
+    statusCheckRollup: (ctx ?? []).map(rollupEntry), updatedAt: p.updatedAt ?? '' };
 }
 
 // A failure worth a smaller page: a server error, a timeout or a dropped connection, never a refusal.

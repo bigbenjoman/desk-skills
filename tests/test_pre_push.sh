@@ -9,7 +9,7 @@
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-pre-push.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; mkdir -p "$HOME"
 : > "$GIT_CONFIG_GLOBAL"; git config --global user.email t@example.com; git config --global user.name t
@@ -237,5 +237,12 @@ hold held2
 commit j; head_run
 release held2; wait "$holder"; rm -f "$DESK_MACHINE"; push origin main
 check "a pass with a check skipped on the lock is not recorded" '[ $rc -eq 0 ] && [ "$ran" = "gen tc lint " ]'
+
+# A rollback can make current a release from before desk-env-cli.mjs; a repo's committed hook
+# then reads its checks through desk-env.mjs, the command line there, rather than pushing unchecked.
+mkdir -p "$T/desk-old/bin"
+for f in "$SRC"/desk/bin/*; do [ "${f##*/}" = desk-env-cli.mjs ] || ln -s "$f" "$T/desk-old/bin/${f##*/}"; done
+config "$ROW"; commit rollback; rm -f "$T/ran"; out=$(DESK_HOME="$T/desk-old" git push origin main 2>&1); rc=$?; ran=$(tr '\n' ' ' < "$T/ran" 2>/dev/null)
+check "DS-1305: with only desk-env.mjs in the release, the checks still run" '[ $rc -eq 0 ] && [ "$ran" = "gen tc lint " ]'
 
 echo "pre-push: $PASS checks passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

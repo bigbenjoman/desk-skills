@@ -4,7 +4,7 @@
 # The real merge-driver.sh --all-batches (merge-driver-repo.sh) over the standing batch and two named
 # batches on bases of their own, set up by merge_driver_setup.sh with the repo's own paths in place of
 # an explicit queue and state: one pid holds or points every batch's lock, a green PR in each batch
-# merges onto that batch's base, a red base holds only its own batch, one `gh pr list` serves a sweep,
+# merges onto that batch's base, a red base holds only its own batch, one PR list (a page at a time) serves a sweep,
 # a sweep's lines are not said again on the next, and TERM lets every lock go. A desk PR no ticket owns
 # into a live batch's base merges in that batch's loop; into a base no live batch owns, in a light loop
 # under the standing grant, which lists a PR without desk's fence and leaves a production branch alone.
@@ -429,5 +429,28 @@ touch "$T/gh.signedout"
 sweep
 check "a signed-out gh stops the driver, saying so" '[ $rc -eq 1 ] && echo "$out" | grep -q "FAIL: gh is signed out" && [ "$(locks)" = "- - - -" ]'
 rm -f "$T/gh.signedout"
+
+# ---- another author's PRs: no write call on any of them -----------------------------------------
+# Approved and clean, or in conflict, green, and on the very branches the batches' tickets own.
+cat > "$T/prs.json" <<EOF
+{
+  "301": { "author": "teammate", "head": "fix/T-1", "base": "main",   "sha": "$SHA1", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]], "reviewDecision": "APPROVED", "mergeState": "CLEAN" },
+  "302": { "author": "teammate", "head": "fix/T-2", "base": "feat/x", "sha": "$SHA2", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]], "mergeState": "DIRTY" },
+  "303": { "author": "teammate", "head": "fix/T-3", "base": "feat/y", "sha": "$SHA3", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]], "reviewDecision": "APPROVED", "mergeState": "BEHIND" }
+}
+EOF
+bq "$SQ" s1 T-1 -; bq "$XQ" X-1 T-2 feat/x; bq "$YQ" Y-1 T-3 feat/y
+rm -f "$T/merges.log"; : > "$T/all.log"; others=""
+# The shared list, then each batch's own list (the shared one at its limit), two sweeps of each.
+for limit in 1000 1000 0 0; do
+  : > "$T/gh.log"; rm -f "$T/sleeps"; out=$(MERGE_DRIVER_LIST_LIMIT=$limit MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --all-batches 2>&1); rc=$?
+  cat "$T/gh.log" >> "$T/all.log"; others="$others$out"
+done
+out="$others"
+# The author filter is applied locally (by_author: gh's --author is a search), so a list that is not
+# filtered by --author must at least read each PR's author; the Dependabot list names its own author.
+check "DS-1156 AC3: no PR list the driver reads is without its author filter" 'grep -q "^pr list" "$T/all.log" && ! grep "^pr list" "$T/all.log" | grep -Ev -- "--author |--json ([^ ]*,)?author(,| |$)" | grep -q .'
+check "DS-1156 AC3: another author's PR gets no merge, auto-merge, branch update or other write" '[ ! -s "$T/merges.log" ] && ! grep -Eq "^(pr (merge|update-branch|ready|edit|comment|review|close)|run rerun)|mutation" "$T/all.log"'
+check "DS-1156 AC3: the driver reads and names none of them, so it pushes and rebases nothing of theirs" '! grep -Eq "^pr [a-z-]+ 30[123]( |$)" "$T/all.log" && ! echo "$out" | grep -Eq "#30[123]"'
 
 finish repo

@@ -18,7 +18,7 @@ const t = (name, got, want) => {
   console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : `: ${JSON.stringify(got)} (want ${JSON.stringify(want)})`}`);
 };
 
-const node = (n) => ({ number: n, headRefOid: `sha${n}`, mergeStateStatus: 'CLEAN', reviewDecision: null, autoMergeRequest: null,
+const node = (n) => ({ number: n, headRefOid: `sha${n}`, mergeStateStatus: 'CLEAN', reviewDecision: null, autoMergeRequest: null, updatedAt: `2026-12-0${(n % 9) + 1}T00:00:00Z`,
   commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: [
     { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', startedAt: 's', completedAt: 'c', detailsUrl: 'u', checkSuite: { workflowRun: { workflow: { name: 'ci' } } } },
     { __typename: 'StatusContext', context: 'vercel', state: 'SUCCESS', targetUrl: 'v', createdAt: 'a' },
@@ -44,6 +44,8 @@ t('statusCheckRollup is shaped as gh --json gives it', r.list[0].statusCheckRoll
   { __typename: 'StatusContext', context: 'vercel', state: 'SUCCESS', targetUrl: 'v', startedAt: 'a' },
 ]);
 t('a null review decision reads as gh gives it, empty', [r.list[0].reviewDecision, r.list[0].mergeStateStatus, r.list[0].autoMergeRequest], ['', 'CLEAN', null]);
+// updatedAt keys a PR's kept review threads with its head (merge-driver.sh pr_fingerprint).
+t('each PR gains its updatedAt, which the query asks for', [r.list[0].updatedAt, P.statesQuery([1]).includes(' updatedAt ')], ['2026-12-02T00:00:00Z', true]);
 t('an empty list asks nothing', (() => { const c = []; P.withStates([], 'a/b', { run: fake(() => null, c) }); return c.length; })(), 0);
 
 // ---- a page that times out is split in two -------------------------------------------------------

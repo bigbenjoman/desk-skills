@@ -497,7 +497,11 @@ def repo_rows(config, notes):
     it); a row desk-env reports an error on is left out. None, with a note, when it cannot be read."""
     env = dict(os.environ, DESK_CONFIG=config)
     try:
-        r = subprocess.run(["node", os.path.expanduser(f"{DESK_BIN}/desk-env.mjs"), "get", "--json", *SWEEP_IDS],
+        # A release from before desk-env-cli.mjs (current after a rollback) has the command line in desk-env.mjs.
+        cli = os.path.expanduser(f"{DESK_BIN}/desk-env-cli.mjs")
+        if not os.path.isfile(cli):
+            cli = os.path.expanduser(f"{DESK_BIN}/desk-env.mjs")
+        r = subprocess.run(["node", cli, "get", "--json", *SWEEP_IDS],
                            capture_output=True, text=True, timeout=30, env=env, cwd=os.path.dirname(config))
         rows = json.loads(r.stdout)["rows"] if r.returncode in (0, 4) else None
     except Exception:  # noqa: BLE001

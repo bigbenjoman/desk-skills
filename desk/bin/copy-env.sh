@@ -80,7 +80,7 @@ EOF_FOUND
 }
 
 files=""; rc=0
-files="$(node "$DESK_ENV_MJS" list env-files 2>/dev/null)" || rc=$?
+files="$(node "$DESK_ENV_CLI" list env-files 2>/dev/null)" || rc=$?
 none=; [ "$rc" -ne 0 ] || case "$(printf '%s' "$files" | head -1 | tr 'A-Z' 'a-z')" in none|none\ *) none=1 ;; esac
 if [ "$rc" -ne 0 ] || [ -n "$none" ]; then
   if [ "$MODE" = base ] && [ -n "$none" ]; then strip_named; exit "$missing"; fi
