@@ -36,7 +36,7 @@ import { codexReading } from './codex-usage.mjs';
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
 import { checkLogin, numbered, planOf, readSubscriptions, signInCommand, subTitle, withBenchGo } from './logins.mjs';
 import { WORKER_ENV_KEEP, titleFrom } from './codex-publish.mjs';
-import { ticketText } from './ticket-text.mjs';
+import { deskJira, ticketText } from './ticket-text.mjs';
 import { codexRanAt, sessionLog } from './codex-usage.mjs';
 import { mergeExit, processRows, runsFile, startOf, supersededBy } from './worker-stop.mjs';
 
@@ -169,11 +169,6 @@ async function preflight(o, say = (l) => console.log(l)) {
 }
 
 // ---- the run ----------------------------------------------------------------------------------
-const jiraOut = (args) => {
-  try { return { ok: true, out: execFileSync('desk-jira', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60000 }).trim() }; }
-  catch (e) { return { ok: false, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() || e.message }; }
-};
-
 // A marker as the pass reads one: harvest.mjs reads only a log's JSON events, so it is written as an
 // assistant message's text, as a Claude worker's stream-json log carries it.
 const markerLine = (text) => JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text }] } });
@@ -240,7 +235,7 @@ async function run(o) {
   // No stage marker: a stage recorded on the ticket would make its next start a Claude resume at that
   // stage (pass.mjs), where a Codex build that waited starts again as a fresh Codex build.
   let ticket;
-  try { ticket = ticketText(o.state, o.ticket, jiraOut); } catch (e) {
+  try { ticket = ticketText(o.state, o.ticket, deskJira); } catch (e) {
     return failed(`${o.ticket}'s ticket text could not be read: ${String(e.message).trim().split('\n').pop()}`);
   }
   const brief = o.brief && existsSync(o.brief) ? readFileSync(o.brief, 'utf8') : '';
