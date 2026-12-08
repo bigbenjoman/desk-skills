@@ -335,10 +335,11 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     };
     conn.on('data', onData);
   }
-  // A card for the call, in the conversation whose running child holds the token; anything else is denied.
+  // A card for the call, in the conversation whose running child holds the token; anything else is denied,
+  // as is every call once an answer was recorded from it (read-only: the worker resumes in its folder).
   function asked(conn, m) {
     const e = typeof m?.id === 'string' ? find(m.id) : null;
-    if (!e || e.state === 'ended' || !live.has(e.id) || !sameToken(tokens.get(e.id), m.token) || typeof m.tool !== 'string' || !m.tool) {
+    if (!e || e.state === 'ended' || e.recorded || !live.has(e.id) || !sameToken(tokens.get(e.id), m.token) || typeof m.tool !== 'string' || !m.tool) {
       conn.end(`${JSON.stringify({ decision: 'deny' })}\n`);
       return;
     }
@@ -361,6 +362,7 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
   function answer(id, requestId, decision) {
     const e = find(id);
     if (!e) return [404, { error: { code: 'not_found', message: 'No such conversation.' } }];
+    if (e.recorded) return readOnly();
     const a = typeof requestId === 'string' ? asks.get(requestId) : null;
     if (!a || a.id !== id) return [409, { error: { code: 'answered', message: 'That request was already answered or withdrawn.' } }];
     asks.delete(requestId);
@@ -467,10 +469,12 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
       save();
     }, (err) => log(`desk-ui: conversation ${e.id}: ${err.message}`));
   }
+  // Read-only from here: any card still waiting is withdrawn, so its relay denies the call.
   function markRecorded(e, rec) {
     e.recorded = { at: now(), ...rec };
     e.lastActiveAt = now();
     save();
+    withdraw(e.id);
   }
   // The copy of the repo an ended conversation ran in, which only it used; once handed off, Terminal
   // runs there, so it stays.
@@ -586,6 +590,13 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
       const held = live.has(id) ? null : await busy(e, () => {});
       if (held) return [409, { error: { code: 'folder', message: `${held}, so this conversation cannot carry on there in Terminal. Start a new one.` } }];
       await stopChild(id);
+      // Its turn may have recorded the answer while the child stopped: then it is read-only and ends
+      // here, and Terminal never opens in the folder the worker resumes in.
+      if (e.recorded) {
+        handing.delete(id);
+        end(id);
+        return readOnly();
+      }
       const command = handoffCommand(e);
       const exit = await open(command);
       if (exit !== 0) return [502, { error: { code: 'terminal', message: "Terminal didn't open, so the conversation stays here. Try again." }, command, exit }];

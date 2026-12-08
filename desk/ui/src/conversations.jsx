@@ -750,7 +750,11 @@ export function Conversation({ c, name, get, go, Events = globalThis.EventSource
         <OutcomeBar ticket={c.ticket} draft={draft} setDraft={setEdited} busy={recording?.phase === 'busy'} running={running} result={recording} onRecord={record} />
       )}
       {recorded ? (
-        <p role="status" className="border-t border-border bg-subtle px-5 py-3" data-read-only="">{readOnlyText(recorded)}</p>
+        // The session's own record ends it once its turn ends; until then, Stop still ends that turn.
+        <div className="flex items-start gap-2 border-t border-border bg-subtle px-5 py-3">
+          <p role="status" className="flex-1" data-read-only="">{readOnlyText(recorded)}</p>
+          {running && <Button onClick={stop} disabled={stopping} title="⌘.">{stopping ? 'Stopping…' : 'Stop'}</Button>}
+        </div>
       ) : handedOffAt ? (
         <p role="status" className="border-t border-border px-5 py-3 text-muted-fg" data-handed-off="">{`Handed off at ${clock(Date.parse(handedOffAt))}. This panel is now read-only.`}</p>
       ) : lost ? (

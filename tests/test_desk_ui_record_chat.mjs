@@ -59,7 +59,7 @@ mkdirSync(STUBS, { recursive: true });
 writeFileSync(join(STUBS, 'claude'), `#!/usr/bin/env node
 const { appendFileSync, existsSync, readFileSync } = require('node:fs');
 const dir = process.env.DESK_UI_STUB_DIR;
-appendFileSync(dir + '/starts.jsonl', JSON.stringify({ pid: process.pid, cwd: process.cwd() }) + '\\n');
+appendFileSync(dir + '/starts.jsonl', JSON.stringify({ pid: process.pid, cwd: process.cwd(), argv: process.argv.slice(2) }) + '\\n');
 let buf = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (d) => {
@@ -72,7 +72,11 @@ process.stdin.on('data', (d) => {
     else process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }) + '\\n');
   }
 });
-process.stdin.on('end', () => { appendFileSync(dir + '/exits.jsonl', JSON.stringify({ pid: process.pid }) + '\\n'); process.exit(0); });
+// Asked to stop: what the 'onend' file names is written first, as a turn still finishing would.
+process.stdin.on('end', () => {
+  if (existsSync(dir + '/onend')) process.stdout.write(readFileSync(readFileSync(dir + '/onend', 'utf8'), 'utf8'));
+  setTimeout(() => { appendFileSync(dir + '/exits.jsonl', JSON.stringify({ pid: process.pid }) + '\\n'); process.exit(0); }, 150);
+});
 `);
 chmodSync(join(STUBS, 'claude'), 0o755);
 // ---- the stub needs-you.mjs record the write runs (the list it reads first is needs-you's own)
@@ -94,7 +98,8 @@ const RECORDED = 'studia-web SV-3844: answer recorded and requeued; the next pas
 
 const UI = await import(pathToFileURL(join(BIN, 'desk-ui.mjs')).href);
 const { heldFolders, registryPath } = await import(pathToFileURL(join(BIN, 'desk-ui-sessions.mjs')).href);
-const server = UI.makeServer({ p: PORT, log: () => {}, chat: { seed: async () => [{ source: 'desk park', text: 'Which colour?' }] } });
+const opened = [];
+const server = UI.makeServer({ p: PORT, log: () => {}, handoff: async (command) => { opened.push(command); return 0; }, chat: { seed: async () => [{ source: 'desk park', text: 'Which colour?' }] } });
 await new Promise((resolve) => server.listen(PORT, '127.0.0.1', resolve));
 
 const ORIGIN = `http://127.0.0.1:${PORT}`;
@@ -199,6 +204,43 @@ await until(async () => (await item(cs.id))?.recorded != null);
 const stop = await send('POST', `/api/sessions/${cs.id}/interrupt`, {});
 t('AC3 the recorded turn can be stopped', stop.status, 202);
 t('AC3 once stopped with no result, it ends and its child stops', [await until(async () => (await item(cs.id))?.state === 'ended'), await until(() => exited(cs.pid))], [true, true]);
+
+// ---- AC3: once the session records its answer, no further tool call is allowed through the relay
+const { ask: relayAsk } = await import(pathToFileURL(join(BIN, 'desk-ui-approve.mjs')).href);
+const behaviour = async (a) => { try { return JSON.parse(await a.answer).behavior; } catch { return null; } };
+rmSync(join(T, 'replay'));
+const cp = await talked();
+const sp = starts().find((s) => s.pid === cp.pid);
+const penv = JSON.parse(sp.argv[sp.argv.indexOf('--mcp-config') + 1]).mcpServers.desk_ui.env;
+const relay = { socket: penv.DESK_UI_APPROVE_SOCKET, id: penv.DESK_UI_APPROVE_ID, token: penv.DESK_UI_APPROVE_TOKEN };
+const pending = relayAsk(relay, { tool: 'Write', input: { file_path: 'a.txt' }, toolUseId: 'toolu_P' });
+let settled = false;
+pending.answer.then(() => { settled = true; });
+await new Promise((r) => setTimeout(r, 300));
+t('AC3 before it records, a call is asked about and waits for Ben', settled, false);
+writeFileSync(join(T, 'replay'), join(T, 'open.jsonl'));
+await message(cp.id, 'Record it yourself.');
+await until(async () => (await item(cp.id))?.recorded != null);
+t('AC3 a card still waiting when the session records is withdrawn, so its call is denied', await behaviour(pending), 'deny');
+t('AC3 a call asked about after it records is denied', await behaviour(relayAsk(relay, { tool: 'Write', input: { file_path: 'b.txt' }, toolUseId: 'toolu_Q' })), 'deny');
+t('AC3 and an answer to a card is refused as read-only', (await send('POST', `/api/sessions/${cp.id}/permission`, { requestId: 'abcdef0123456789', decision: 'allow' })).json?.error?.code, 'read_only');
+await send('POST', `/api/sessions/${cp.id}/interrupt`, {});
+await until(() => exited(cp.pid));
+
+// ---- AC3: a hand-off whose stopping turn records the answer does not open Terminal
+writeFileSync(join(T, 'quiet.jsonl'), '');
+rmSync(join(T, 'replay'));
+const ch = await talked();
+writeFileSync(join(T, 'replay'), join(T, 'quiet.jsonl'));
+await message(ch.id, 'Record it yourself.');
+writeFileSync(join(T, 'onend'), join(T, 'open.jsonl'));
+const before = opened.length;
+const hr = await send('POST', `/api/sessions/${ch.id}/handoff`, { target: 'terminal' });
+rmSync(join(T, 'onend'));
+t('AC3 a hand-off whose turn records the answer as it stops is refused as read-only', [hr.status, hr.json?.error?.code], [409, 'read_only']);
+t('AC3 and Terminal is not opened', opened.length, before);
+const ih = await item(ch.id);
+t('AC3 the conversation is recorded by the session and ended, not handed off', [ih?.state, ih?.recorded?.by, ih?.handedOffAt ?? null], ['ended', 'session', null]);
 
 // ---- AC3: a session's record of a 2,000-character answer is seen, though the card's copy is clipped
 const LONG = 'teal '.repeat(400).trim();

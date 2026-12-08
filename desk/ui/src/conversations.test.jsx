@@ -571,8 +571,11 @@ describe('recording the answer from a conversation', () => {
     expect(document.querySelector('[data-read-only]').textContent).toBe(READ_ONLY.replace('at 10:17', 'at the next pass'));
     expect(screen.queryByRole('textbox', { name: 'Message to Claude' })).toBeNull();
     expect(bar()).toBeNull();
+    // Its turn still runs until it ends, so Stop stays; once ended, it goes.
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
     await p.emit('frame', { type: 'state', state: 'ended', exit: null, handedOffAt: null, recorded: { at, by: 'session', line: LINE, resumesAt: RESUMES } });
     expect(document.querySelector('[data-read-only]').textContent).toBe(READ_ONLY);
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
     const note = document.querySelector('[data-recorded="session"]');
     expect([...note.children].map((e) => e.textContent)).toEqual(['✓ The session recorded:', LINE, 'at 10:31.']);
   });
