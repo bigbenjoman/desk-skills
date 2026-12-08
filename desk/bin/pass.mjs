@@ -3338,8 +3338,9 @@ if (anyRule(RECONCILE_MODES)) {
         const why = RECONCILE_VERBS[a.verb](a);
         if (why) {
           const item = raisedItem(a.rule, a, `${a.key}: reconcile ${a.rule} was refused (${lastLine(why)})`);
-          if (item.ok) report.failed.push(item.line);
-          else { report.clears.push(`reconcile ${a.rule}: ${a.key}: refused (${lastLine(why)}), raised to no one: ${item.why}`); reconcileLog(a, item.why); }
+          // A refusal always reaches the person: one whose rule gives no recommendation says so rather than going unseen.
+          report.failed.push(item.ok ? item.line : `${a.key}: reconcile ${a.rule} was refused (${lastLine(why)}), with no recommendation: ${item.why}`);
+          if (!item.ok) reconcileLog(a, item.why);
           return false;
         }
         report.clears.push(`reconcile ${a.rule}: ${a.key}: ${a.did}`);

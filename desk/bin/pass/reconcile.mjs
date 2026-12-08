@@ -59,6 +59,9 @@ export const RECOMMENDS = Object.freeze({
   'reconcile-landed-hold': 'release its hold: every blocker it waits on is on the base',
   'reconcile-typed-clears': 'restate its clears-when as <OPTION>, the one ticket it waits on, or as none',
   'reconcile-retry': 'read its log, then finish it by hand or drop it; requeue it (queue.mjs requeue <KEY>) only once the failure is understood',
+  // The settle verbs (pass/settle.mjs) run through the same settle handler, so a refused one is raised too.
+  [RELEASE_LANDED]: 'release its hold: every blocker it waits on is on the base',
+  [CLOSE_SUPERSEDED]: 'close its PR unmerged: another PR for <KEY> merged and supersedes it',
 });
 // An item rule `rule` raises for `{key, option}`: {ok: true, line} with the rule's recommendation after
 // `line`, or {ok: false, why} where the rule defines none or its text needs an option the item lacks,
