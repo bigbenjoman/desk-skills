@@ -1055,9 +1055,15 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'stall-restart|3b|Restart a hung worker', // DS-1105
     'smoke-tier|4|Smoke tier', // DS-1176
     'local-gate|4|Local gate attestation',
+    'feature-main-first|3b|Feature main first', // DS-1194
+    'refactor-labels|4|Refactor labels', // DS-1194
     'aws-watch-home|4|AWS fallback watch home',
     'gate-advance|3b|Phase gate advance', // DS-1189
     'settle-release-landed|3b|Settle: release landed holds', 'settle-close-superseded|3b|Settle: close superseded PRs',
+    'settle-drop-worktree|3b|Settle: remove finished worktrees', // DS-1116
+    'triage-semantic-checker|4|Triage semantic checker', // DS-1175
+    'decider-judgement-only|3b|Decider: judgement items only', // DS-1174
+    'settle-link-mirror|3b|Settle: mirror Blocked by lines', // DS-1118
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run', // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
     'standing-merge', 'standing-undraft', 'standing-base-push', 'standing-ci-rerun', 'standing-upload', 'standing-prod-deploy', 'standing-prod-migration', // DS-1158
