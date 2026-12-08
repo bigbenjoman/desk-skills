@@ -35,7 +35,9 @@ let stop = { why: null, at: -Infinity, reading: false };
 export function gitStop(now = Date.now()) {
   if (stop.reading || now - stop.at < STOP_READ_MS) return stop.why;
   stop.reading = true;
-  try { stop = { why: quarantined(), at: now, reading: false }; } catch { stop = { ...stop, at: now, reading: false }; }
+  // A live pending stop (a format or codegen run still going) is not one here: it holds where an
+  // operation starts (base-quarantine.mjs quarantined).
+  try { stop = { why: quarantined(null, { live: false }), at: now, reading: false }; } catch { stop = { ...stop, at: now, reading: false }; }
   return stop.why;
 }
 export const setGitStop = (why) => { stop = { why, at: Date.now(), reading: false }; };

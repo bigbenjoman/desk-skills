@@ -20,7 +20,7 @@
 // it holds every other process's git (a sibling batch's pass, the merge driver) with no needs-you item, as
 // the run may still be going; past it, it is a stop like any other. The process that wrote it is not held.
 import { randomBytes } from 'node:crypto';
-import { readFileSync, realpathSync, rmSync } from 'node:fs';
+import { linkSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { repoStateOf, stateDir } from './desk-env.mjs';
@@ -75,8 +75,17 @@ export function readQuarantine(state, now = Date.now()) {
   if (until > now) return { ...r, live: true, why: `a format or codegen run on ${r.branch ?? 'a batch base'} started at ${r.at ?? '(unknown)'} is running, so desk runs no git in this repository until it ends (by ${r.until})` };
   return { ...r, why: `a format or codegen run on ${r.branch ?? 'a batch base'} started at ${r.at ?? '(unknown)'} never ended (it was due to by ${r.until ?? '(unknown)'}), so what it left was never checked` };
 }
-// Writes the pending stop before a run (`rec`: { at, branch, path, until }). Throws where it cannot be.
-export function holdPending(state, rec) { writeQuarantine(state, { ...rec, pending: true, token: OWN }); }
+// Writes the pending stop before a run (`rec`: { at, branch, path, until }), only where no record is there:
+// another batch's run holding it, or a stop, is never replaced. Throws where it cannot be written, with
+// `code` EEXIST where a record is already there.
+export function holdPending(state, rec) {
+  const p = quarantinePath(state);
+  mkdirSync(dirname(p), { recursive: true });
+  const tmp = `${p}.${OWN}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify({ ...rec, pending: true, token: OWN }, null, 2)}\n`);
+  // A hard link is made only where nothing is at `p`, in one step, so two runs cannot both hold it.
+  try { linkSync(tmp, p); } finally { rmSync(tmp, { force: true }); }
+}
 // Takes off the pending stop this process wrote, once its run ended in no stop. Any other record (a stop,
 // another process's pending one) is left. -> true where it took one off. Throws where it could not.
 export function releasePending(state) {
@@ -88,10 +97,12 @@ export function releasePending(state) {
 }
 // Writes the stop, first undoing what could keep it from being written (a directory in its place, a
 // read-only or flagged state directory). Throws where it still cannot be.
+// The record there now (a pending stop) stays until the new one replaces it in one rename: only a
+// directory in its place is removed.
 export function writeQuarantine(state, rec) {
   const p = quarantinePath(state);
   try { writeJsonAtomic(p, rec); return; } catch { /* unlocked and tried again below */ }
-  rmSync(p, { recursive: true, force: true });
+  try { if (lstatSync(p).isDirectory()) rmSync(p, { recursive: true, force: true }); } catch { /* not there */ }
   const dir = openDir(dirname(p));
   unflag(p);
   try { writeJsonAtomic(p, rec); } finally { putMode(dir); }
@@ -119,10 +130,14 @@ export function raiseStop(state, rec) {
 }
 // The stop's line for the state directory the process runs in (desk-env stateDir), or null. With no
 // state directory to read, nothing is stopped: no pass runs there to have set one.
-export function quarantined(state = null) {
+// `live` false leaves out a live pending stop: one git call partway through an operation that started
+// before the run is not refused by it (its refusal would read as that operation's own failure); a live
+// one holds only where an operation starts (a pass, a sync, a base worktree, the merge driver's loop).
+export function quarantined(state = null, { live = true } = {}) {
   let s = state;
   if (!s) { try { s = stateDir(); } catch { return null; } }
-  return quarantineLine(readQuarantine(s), s);
+  const rec = readQuarantine(s);
+  return !live && rec?.live ? null : quarantineLine(rec, s);
 }
 
 function clear(state) {

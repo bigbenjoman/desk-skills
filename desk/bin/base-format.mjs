@@ -584,7 +584,11 @@ export function runBaseFormat({ path, base, sha, items, run, env: given = proces
 
 function settle({ path, base, sha, items, run, checks, git, before, list, sec0, made, files, common, hooks0, modules, where, scratch, env, slot, head0 }) {
   // -ff: a directory holding a repository of its own is removed too.
-  const back = () => { git(['reset', '-q', '--hard', `origin/${base}`]); git(['clean', '-ffdq']); };
+  // -> whether both went through.
+  const back = () => { const reset = git(['reset', '-q', '--hard', `origin/${base}`]); const clean = git(['clean', '-ffdq']); return reset.ok && clean.ok; };
+  // A run's outcome once the worktree is put back at origin's base. One that could not be leaves it ahead
+  // of or apart from origin's base, which every later sync refuses: that is a stop, not the outcome.
+  const undo = (res) => (back() ? res : { outcome: 'stop', path, left: [`the base worktree ${path}`], why: `${res.why ?? res.outcome}; and desk could not reset ${path} to origin's ${base}` });
   const kinds = [...new Set(items.map((i) => i.fix))].join(' and ');
   const global = join(scratch, 'gitconfig');
   writeFileSync(global, '');
@@ -646,17 +650,20 @@ function settle({ path, base, sha, items, run, checks, git, before, list, sec0, 
   // Then the config as the base worktree reads it, for what the files did not cover.
   const all = noGit ? { changed: [], left: [] } : restoreSecurity({ path, was: sec0, list, git, made });
   const cfg = { changed: [...new Set([...byFile.changed, ...all.changed])], left: [...new Set([...byFile.left, ...all.left])] };
+  // The same holds for a key the config as a whole still carries: no checkout or reset after it.
+  const held = noGit || all.left.length > 0;
   // A commit a command made, or a branch it checked out (git with its own -c user.*, which neither the
   // scratch global config nor hookless stops): HEAD is put back on its branch at origin's base. Left there,
   // every later sync would refuse the worktree for holding a commit origin's base does not.
-  const head = noGit ? { moved: false, left: false } : reHead({ git, base, head0, back });
+  const head = held ? { moved: false, left: false } : reHead({ git, base, head0, back });
+  // Not where HEAD could not be put back on its own ref: the reset would move another branch.
+  const dirty = moved || held || head.moved || ptrChanged.length || mods.length || cfg.changed.length || hk.changed.length || nested.length;
+  const unreset = dirty && !held && !head.left && !back();
   // Anything still not as before is read by the pass's next git call in any checkout of the repository:
   // that is no error to note and carry on from, but a stop (`stop`), which the pass keeps until the person
   // clears it (base-quarantine.mjs).
-  const left = [...ptrLeft, ...cfg.left, ...hk.left, ...modsLeft, ...nestedLeft, ...(head.left ? [`HEAD of ${path}`] : [])];
-  if (moved || left.length || head.moved || ptrChanged.length || mods.length || cfg.changed.length || hk.changed.length || nested.length) {
-    // Not where HEAD could not be put back on its own ref: the reset would move another branch.
-    if (!noGit && !head.left) back();
+  const left = [...ptrLeft, ...cfg.left, ...hk.left, ...modsLeft, ...nestedLeft, ...(head.left ? [`HEAD of ${path}`] : []), ...(unreset ? [`the base worktree ${path}, which desk could not reset to origin's ${base}`] : [])];
+  if (dirty) {
     const said = [
       ...(head.moved ? [`${head.what} while ${kinds} ran, so desk did not push (${head.left ? `still not as before: HEAD is ${head.now}` : `put back at origin's ${base}`})`] : []),
       ...(moved ? [`the repository ${path} resolves to changed while ${kinds} ran, so desk did not push and ran no git there; still not as before: ${ptrLeft.length ? ptrLeft.join(', ') : `git resolves it to ${dirNow ?? '(unreadable)'} and ${commonNow ?? '(unreadable)'}, not ${where.gitDir} and ${where.common}`}`] : []),
@@ -665,42 +672,41 @@ function settle({ path, base, sha, items, run, checks, git, before, list, sec0, 
       ...(nested.length ? [`a git repository was made in ${path} while ${kinds} ran, so desk did not push (removed: ${nested.filter((g) => !nestedLeft.includes(join(path, g))).join(', ') || 'none'}${nestedLeft.length ? `; still there: ${nestedLeft.join(', ')}` : ''})`] : []),
       ...(cfg.changed.length || cfg.left.length ? [`the git config ${path} reads changed while ${kinds} ran, so desk did not push${cfg.changed.length ? ` (put back: ${cfg.changed.join(', ')})` : ''}${cfg.left.length ? `; still not as before: ${cfg.left.join(', ')}` : ''}`] : []),
       ...(hk.changed.length || hk.left.length ? [`the git hooks of ${path} changed while ${kinds} ran, so desk did not push${hk.changed.length ? ` (put back: ${hk.changed.join(', ')})` : ''}${hk.left.length ? `; still not as before: ${hk.left.join(', ')}` : ''}`] : []),
+      ...(unreset ? [`desk could not reset ${path} to origin's ${base} after it`] : []),
     ];
     if (moved || left.length) return { outcome: 'stop', why: said.join('; '), path, left: moved && !left.length ? [`the repository ${path} resolves to`] : left };
     return { outcome: 'error', why: said.join('; ') };
   }
   if (failed) {
     const { it, r } = failed;
-    back();
     const what = it.dir === '.' ? it.cmd : `${it.dir}: ${it.cmd}`;
     const out = checkQuote(r.out);
-    return { outcome: 'failed', why: `§4 ${it.fix === 'format' ? 'Format' : 'Codegen'} \`${what}\` ${r.stopped ? `did not finish in ${RUN_TIMEOUT_MS / 1000}s` : `exited ${r.code}`}${out ? `: ${out}` : ''}` };
+    return undo({ outcome: 'failed', why: `§4 ${it.fix === 'format' ? 'Format' : 'Codegen'} \`${what}\` ${r.stopped ? `did not finish in ${RUN_TIMEOUT_MS / 1000}s` : `exited ${r.code}`}${out ? `: ${out}` : ''}` });
   }
   const changed = git(['status', '--porcelain']);
-  if (!changed.ok) { back(); return { outcome: 'error', why: `could not read what the run changed: ${firstLine(changed.out)}` }; }
+  if (!changed.ok) return undo({ outcome: 'error', why: `could not read what the run changed: ${firstLine(changed.out)}` });
   if (!changed.out) return { outcome: 'unchanged' };
   const message = `chore: ${kinds} ${base}, red on ${checks.map((c) => `"${c}"`).join(', ') || 'its checks'}\n\nRun by the desk pass on ${String(sha).slice(0, 12)} (§3b "Settle: format and codegen on a red base").`;
   const added = git(['add', '-A']);
   // A gitlink (mode 160000) staged against origin's base, made or moved, whether by the add or by the
   // command itself: pushed, a later checkout of it would run that repository's config.
   const raw = added.ok ? git(['diff', '--cached', '--raw', '--no-renames', '--ignore-submodules=none', `origin/${base}`]) : added;
-  if (!raw.ok) { back(); return { outcome: 'error', why: `could not read what the run staged: ${firstLine(raw.out)}` }; }
+  if (!raw.ok) return undo({ outcome: 'error', why: `could not read what the run staged: ${firstLine(raw.out)}` });
   const links = raw.out.split('\n').filter((l) => /^:(?:160000 \d+|\d+ 160000) /.test(l)).map((l) => l.split('\t').slice(1).join('\t'));
-  if (links.length) { back(); return { outcome: 'error', why: `the run staged a git submodule in ${path} (${links.join(', ')}), so desk did not push` }; }
+  if (links.length) return undo({ outcome: 'error', why: `the run staged a git submodule in ${path} (${links.join(', ')}), so desk did not push` });
   const committed = git(['commit', '-q', '--no-verify', '-m', message]);
-  if (!committed.ok) { back(); return { outcome: 'error', why: `could not commit what the run changed: ${firstLine(committed.out)}` }; }
+  if (!committed.ok) return undo({ outcome: 'error', why: `could not commit what the run changed: ${firstLine(committed.out)}` });
   const commit = git(['rev-parse', 'HEAD']).out;
   // The push starts a preview build, so its unit is taken right before it: kept after a push that went
   // through, given back on every other outcome. One another build took while the commands ran pushes
   // nothing, for the next pass to try again.
   const unit = slot.take() ?? {};
-  if (unit.wait) { back(); return { outcome: 'slot', why: `the push to ${base} ${unit.wait}` }; }
+  if (unit.wait) return undo({ outcome: 'slot', why: `the push to ${base} ${unit.wait}` });
   const pushed = baseGit(path, ['push', '--no-verify', 'origin', `HEAD:refs/heads/${base}`], before);
   if (!pushed.ok) {
     slot.give(unit);
-    back();
     const why = pushed.out.split('\n').map((l) => l.trim()).filter(Boolean).slice(-3).join(' ');
-    return { outcome: 'rejected', why: nonFastForward(pushed.out) ? `origin's ${base} moved before the push, so it was not a fast-forward and desk did not force it (${why})` : `the push was refused (${why})` };
+    return undo({ outcome: 'rejected', why: nonFastForward(pushed.out) ? `origin's ${base} moved before the push, so it was not a fast-forward and desk did not force it (${why})` : `the push was refused (${why})` });
   }
   slot.keep(unit);
   return { outcome: 'pushed', commit };

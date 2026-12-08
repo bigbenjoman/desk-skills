@@ -610,6 +610,10 @@ if (process.platform === 'darwin') {
   t('N1: another process\'s pending stop holds, live', live?.live === true && /^desk holds git in this repository: a format or codegen run on batch\/x .* is running/.test(quarantined(state) ?? ''), true);
   t('N1: another process\'s pending stop is not released here', releasePending(state), false);
   t('N1: so it stays', existsSync(quarantinePath(state)), true);
+  let busy = null;
+  try { holdPending(state, { at: '2026-12-08T00:00:01Z', branch: 'batch/y', until }); } catch (e) { busy = e.code; }
+  t('N1: a second run cannot hold it over another\'s', busy === 'EEXIST' && readQuarantine(state)?.branch === 'batch/x', true);
+  t('N1: a live pending stop is not one to a single git call', quarantined(state, { live: false }), null);
   writeQuarantine(state, { at: '2026-12-08T00:00:00Z', branch: 'batch/x', until: '2026-12-08T00:30:00Z', pending: true, token: 'another' });
   const stale = readQuarantine(state);
   t('N1: past its time, a pending stop is a stop', !stale?.live && /never ended/.test(quarantined(state) ?? '') && /base-quarantine\.mjs clear/.test(quarantined(state) ?? ''), true);

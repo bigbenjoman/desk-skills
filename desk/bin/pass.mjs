@@ -4271,7 +4271,11 @@ function baseFormatSettle(key) {
     if (!wt.ok) return { outcome: 'error', why: wt.why };
     const until = new Date(Date.now() + act.items.length * (BASE_FORMAT_RUN_MS + 120_000) + 15 * 60_000).toISOString();
     try { holdPending(STATE, { at: PASS_AT, branch: BASE_RED.branch, path: wt.path, until }); held = true; }
-    catch (e) { return { outcome: 'error', why: `the git stop could not be held before the run (${lastLine(e.message)}), so nothing ran` }; }
+    catch (e) {
+      // Another batch's run holds it, or a stop set since this pass began: nothing runs, and the next pass reads it.
+      if (e.code === 'EEXIST') return { outcome: 'held', why: 'the repository\'s git stop is already held, by another format or codegen run or a stop' };
+      return { outcome: 'error', why: `the git stop could not be held before the run (${lastLine(e.message)}), so nothing ran` };
+    }
     try {
       return runBaseFormat({ path: wt.path, base: BASE_RED.branch, sha, items: act.items, checks: checks.map((c) => c.name),
         slot: baseSyncSlot(BASE_RED.branch, slotOpts()),
@@ -4289,6 +4293,7 @@ function baseFormatSettle(key) {
   // slot is taken runs nothing, and is tried again next pass. Neither is recorded as the spell's run.
   if (r.outcome === 'moved') return { key, line: `desk did not run ${what} on ${BASE_RED.branch}: ${r.why}, so the next pass reads it again before any repair ticket is admitted` };
   if (r.outcome === 'slot') return { key, line: `desk did not push ${what} on ${BASE_RED.branch} yet: ${r.why}, so the next pass tries it again before any repair ticket is admitted` };
+  if (r.outcome === 'held') return { key, line: `desk did not run ${what} on ${BASE_RED.branch} yet: ${r.why}, so the next pass reads it again before any repair ticket is admitted` };
   // A run that left something desk could not put back is the repository's git stop, kept until the person
   // clears it: every git call in any checkout of the repository would run what it left. The stop is saved
   // first; where it cannot be, the run's own record (outcome `stop`) holds in its place. The pass then
