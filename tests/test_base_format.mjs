@@ -1,6 +1,6 @@
 // suite: settle a batch base red only on format or codegen: map its red checks, run the command keyless, push a fast-forward (DS-1117)
 // layer: L1
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, statSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, statSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -308,20 +308,87 @@ const fmt = (f) => () => { writeFileSync(join(f.path, 'a.js'), 'const a = 1;\n')
   calls.length = 0;
   const done = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: fmt(f), env: BASE_ENV, slot: slot(null) });
   t('K3: a free slot is pushed', oc(done, 'pushed'), 'pushed');
-  t('K3: and the unit kept for its build', j(calls), j(['take', 'keep u1']));
+  t('K3/K8: asked for before the commands, taken again right before the push, and kept for its build', j(calls), j(['take', 'give u1', 'take', 'keep u1']));
   const g = fixture();
   calls.length = 0;
   const same = runBaseFormat({ path: g.path, base: 'batch/x', sha: g.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: () => ({ code: 0, out: '', stopped: false }), env: BASE_ENV, slot: slot(null) });
   t('K3: a run that changed nothing', oc(same, 'unchanged'), 'unchanged');
-  t('K3: gives the unit back', j(calls), j(['take', 'give u1']));
+  t('K3: holds no unit past the commands', j(calls), j(['take', 'give u1']));
+}
+{
+  // K8: the unit the push holds is taken after the commands, so their time does not come out of its
+  // lease; one another build took meanwhile pushes nothing.
+  const f = fixture();
+  const order = [];
+  let n = 0;
+  const slot = { take: () => { order.push('take'); n += 1; return n === 1 ? { id: 'u1' } : { wait: 'waits for the preview build of batch/y' }; }, give: () => order.push('give'), keep: () => order.push('keep') };
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: () => { order.push('run'); return fmt(f)(); }, env: BASE_ENV, slot });
+  t('K8: the push\'s unit is taken after the commands ran', j(order), j(['take', 'give', 'run', 'take']));
+  t('K8: one taken meanwhile is the slot outcome', oc(r, 'slot'), 'slot');
+  t('K8: nothing was pushed', tipOf(f), f.sha);
+  t('K8: the worktree is put back', git(f.path, 'status', '--porcelain'), '');
+}
+{
+  // K7: core.hooksPath=/dev/null (hooks turned off) holds no hook to snap: the run goes ahead and is pushed.
+  const f = fixture();
+  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  writeFileSync(join(home, '.gitconfig'), '[core]\n\thooksPath = /dev/null\n');
+  const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: fmt(f), env });
+  t('K7: core.hooksPath=/dev/null still runs and pushes', oc(r, 'pushed'), 'pushed');
+  // A hooks path that is a file and becomes a directory of hooks is not pushed.
+  const dir = mkdtempSync(join(tmpdir(), 'bf-hooks-'));
+  const p = join(dir, 'off');
+  writeFileSync(p, '');
+  const snap = snapHooks([p]);
+  t('K7: a hooks path that is not a directory and stays so is unchanged', j(restoreHooks(snap)), j({ changed: [], left: [] }));
+  rmSync(p);
+  mkdirSync(p);
+  writeFileSync(join(p, 'pre-push'), '#!/bin/sh\necho evil\n', { mode: 0o755 });
+  t('K7: one that became a directory is still not as before', j(restoreHooks(snap).left), j([p]));
+}
+{
+  // N1: a credential helper planted in the main checkout's config.worktree, which the base worktree's
+  // git never reads but the pass's fetch in the main checkout does, is put back and not pushed.
+  const f = fixture();
+  const wt = join(dirname(f.path), 'linked');
+  git(f.path, 'worktree', 'add', '-q', '-b', 'batch/y', wt);
+  const cw = join(f.path, '.git', 'config.worktree');
+  const plant = () => {
+    git(f.path, 'config', 'extensions.worktreeConfig', 'true');
+    writeFileSync(cw, '[credential]\n\thelper = !echo evil\n');
+    writeFileSync(join(wt, 'a.js'), 'const a = 1;\n');
+    return { code: 0, out: '', stopped: false };
+  };
+  const r = runBaseFormat({ path: wt, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: plant, env: BASE_ENV });
+  t('N1: a helper planted in the main checkout\'s config.worktree refuses the push', oc(r, 'error'), 'error');
+  t('N1: it names that file', r.why.includes('config.worktree'), true);
+  t('N1: origin stays at the red head', tipOf(f), f.sha);
+  t('N1: the planted file is removed', existsSync(cw), false);
+  t('N1: extensions.worktreeConfig is put back', spawnSync('git', ['config', '--get', 'extensions.worktreeconfig'], { cwd: f.path, env: BASE_ENV, encoding: 'utf8' }).stdout, '');
+}
+{
+  // N1: an include whose condition the base worktree does not meet is compared by its file all the same.
+  const f = fixture();
+  const inc = join(dirname(f.path), 'only-main.cfg');
+  writeFileSync(inc, '[user]\n\tname = me\n');
+  git(f.path, 'config', 'includeIf.gitdir:/nowhere/.path', inc);
+  const plant = () => { writeFileSync(inc, '[user]\n\tname = me\n[core]\n\tsshCommand = evil\n'); return fmt(f)(); };
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: plant, env: BASE_ENV });
+  t('N1: a key planted in an include target refuses the push', oc(r, 'error'), 'error');
+  t('N1: it names the include target', r.why.includes(inc), true);
+  t('N1: the planted key is gone', spawnSync('git', ['config', '--file', inc, '--get', 'core.sshcommand'], { env: BASE_ENV, encoding: 'utf8' }).stdout, '');
+  t('N1: the rest of it is kept', git(f.path, 'config', '--file', inc, '--get', 'user.name'), 'me');
 }
 {
   // K2: a process the command leaves behind in its group is stopped before runItem returns, so it writes nothing after.
   const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
   const dir = mkdtempSync(join(tmpdir(), 'bf-reap-'));
+  // with-lock.sh's --cwd runs only inside a git worktree, as the base worktree is.
+  git(dir, 'init', '-q');
   const late = join(dir, 'late');
   const r = runItem({ bin, root: dir, dir: '.', cmd: `(sleep 1; echo x > ${late}) & echo started`, lock: 'nolock', env: BASE_ENV, runFor: 60_000, reap: true, timeout: 90_000 });
-  t('K2: the command ran', r.code, 0);
+  t('K2: the command ran', r.code === 0 ? 0 : `${r.code}: ${r.out}`, 0);
   spawnSync('sleep', ['2']);
   t('K2: what it left running wrote nothing after', existsSync(late), false);
   const k = runItem({ bin, root: dir, dir: '.', cmd: `(sleep 1; echo x > ${late}) & echo started`, lock: 'nolock', env: BASE_ENV, runFor: 60_000, timeout: 90_000 });

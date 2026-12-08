@@ -4247,7 +4247,7 @@ function baseFormatSettle(key) {
   // A base that moved since the red read is read again next pass, at its new head; one whose preview-build
   // slot is taken runs nothing, and is tried again next pass. Neither is recorded as the spell's run.
   if (r.outcome === 'moved') return { key, line: `desk did not run ${what} on ${BASE_RED.branch}: ${r.why}, so the next pass reads it again before any repair ticket is admitted` };
-  if (r.outcome === 'slot') return { key, line: `desk did not run ${what} on ${BASE_RED.branch} yet: ${r.why}, so the next pass tries it again before any repair ticket is admitted` };
+  if (r.outcome === 'slot') return { key, line: `desk did not push ${what} on ${BASE_RED.branch} yet: ${r.why}, so the next pass tries it again before any repair ticket is admitted` };
   writeBaseFormatRun(STATE, id, { at: PASS_AT, sha, redHead, outcome: r.outcome, fixes: act.fixes, ...(r.commit ? { commit: r.commit } : {}), ...(r.why ? { why: r.why } : {}) });
   if (r.outcome === 'pushed') {
     const undo = baseFormat.undo(st, r.commit);

@@ -14,22 +14,27 @@
 //    environment (the repo's config, which every ticket worktree shares, the global and XDG ones, and
 //    their includes) only the keys that make git run a program or reach a host (SECURITY_KEY) are
 //    compared, and only those that changed are put back (securityEntries, restoreSecurity), so the branch
-//    keys a worker's `git push -u` writes there meanwhile are left as they are.
+//    keys a worker's `git push -u` writes there meanwhile are left as they are. The pass's git calls in
+//    other checkouts of the repository read files the base worktree does not (the main checkout's
+//    config.worktree, each linked worktree's, an include whose condition holds only there), so each of
+//    those, and each file any include names, is compared and put back the same way, read by itself.
 //  - git hooks: the hooks directory git reads (`--git-path hooks`, which follows core.hooksPath, and the
-//    common one) is put back file by file (snapHooks, restoreHooks).
+//    common one) is put back file by file (snapHooks, restoreHooks). A hooks path that is not a directory
+//    (core.hooksPath=/dev/null) holds no hook, and is only checked to be one still.
 // Files under HOME are not walled off otherwise (until a filesystem sandbox, as with-lock.sh's worker
 // runs), so a command can still read them, and a file it writes there that git does not read as config
 // or hooks is not checked. A process a command leaves behind is stopped with its process group when the
 // command ends (the caller's run, baseline.mjs runItem `reap`), but one that leaves the group is not.
 //
 // The push starts a preview build, so it holds the base's preview-build slot, as every base push does
-// (base-sync.mjs syncBase): it is taken before the commands run, and a busy one runs nothing.
+// (base-sync.mjs syncBase): it is taken right before the push, and a busy one pushes nothing. A slot
+// already busy before the commands runs nothing.
 //
 // What it did is kept in <state>/base-format.json, one entry per red spell: { [ranId]: { at, sha, redHead,
 // outcome, commit?, why? } }, so each spell is run at most once and a base still red after it goes on as before.
-import { readFileSync, writeFileSync, renameSync, mkdirSync, rmSync, mkdtempSync, lstatSync, statSync, readdirSync, readlinkSync, symlinkSync, chmodSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, mkdirSync, rmSync, mkdtempSync, lstatSync, statSync, readdirSync, readlinkSync, symlinkSync, chmodSync, existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { secretEnvNames } from './env-secrets.mjs';
 import { catchUp, checkQuote, git as baseGit, nonFastForward } from './base-sync.mjs';
 
@@ -83,7 +88,7 @@ const firstLine = (s) => String(s ?? '').split('\n').map((l) => l.trim()).find(B
 // or send a header other than the one asked: written by a command, the pass's next git call would act on
 // it with the pass's credentials. Matched on the key as `git config --list` prints it (section and name
 // lower-cased).
-export const SECURITY_KEY = /^(?:credential\..+|core\.(?:sshcommand|fsmonitor|hookspath|askpass|gitproxy|pager|editor|worktree|attributesfile)|url\..+\.(?:insteadof|pushinsteadof)|include\.path|includeif\..+\.path|remote\..+|http\..+|filter\..+|diff\..+\.(?:textconv|command)|merge\..+\.driver|gpg\..+|sequence\.editor|uploadpack\..+|protocol\..+|safe\.directory)$/i;
+export const SECURITY_KEY = /^(?:credential\..+|extensions\..+|core\.(?:sshcommand|fsmonitor|hookspath|askpass|gitproxy|pager|editor|worktree|attributesfile|repositoryformatversion)|url\..+\.(?:insteadof|pushinsteadof)|include\.path|includeif\..+\.path|remote\..+|http\..+|filter\..+|diff\..+\.(?:textconv|command)|merge\..+\.driver|gpg\..+|sequence\.editor|uploadpack\..+|protocol\..+|safe\.directory)$/i;
 const isInclude = (k) => /^(?:include\.path|includeif\..+\.path)$/i.test(k);
 const keyOf = (entry) => { const nl = entry.indexOf('\n'); return nl < 0 ? entry : entry.slice(0, nl); };
 
@@ -151,6 +156,33 @@ export function restoreSecurity({ path, was, list, git, made = new Set() }) {
   return { changed: [...changed], left };
 }
 
+// The config files of this repository that the base worktree's git does not read but the pass's git calls
+// in another checkout of it do: the main checkout's `<common>/config.worktree` and each linked worktree's
+// `<common>/worktrees/*/config.worktree`. -> [absolute path], there or not
+export function worktreeConfigs(common) {
+  if (!common) return [];
+  let names = [];
+  try { names = readdirSync(join(common, 'worktrees')); } catch { /* no linked worktree */ }
+  return [join(common, 'config.worktree'), ...names.sort().map((n) => join(common, 'worktrees', n, 'config.worktree'))];
+}
+// The files the include entries of `byOrigin` (securityEntries) name, whatever their condition: a
+// relative path is read from the including file's directory, `~/` from HOME. -> [absolute path]
+export function includeTargets(byOrigin, home) {
+  const out = [];
+  for (const [o, entries] of byOrigin) {
+    if (!o.startsWith('/')) continue;
+    for (const e of entries) {
+      const nl = e.indexOf('\n');
+      if (nl < 0 || !isInclude(keyOf(e))) continue;
+      const v = e.slice(nl + 1);
+      if (v.startsWith('~/')) { if (home) out.push(join(home, v.slice(2))); }
+      else out.push(resolve(dirname(o), v));
+    }
+  }
+  return out;
+}
+const real = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+
 // Every entry under `dir`, by its path in it: a directory's mode, a file's bytes and mode, a link's
 // target. -> Map(rel -> { kind, data?, mode? }), or null where `dir` is not there.
 // The directory itself is the entry '.', with the target it links to where it is a link.
@@ -175,9 +207,13 @@ const sameEntry = (a, b) => !!a && !!b && a.kind === b.kind && (a.kind === 'link
   : a.mode === b.mode && (a.kind === 'dir' || a.data.equals(b.data)));
 const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
-// Each hooks directory of `dirs` as it is now. -> Map(dir -> readTree)
+// A hooks path that is there and is not a directory (core.hooksPath=/dev/null, a documented way to turn
+// hooks off): git runs no hook from it, so there is nothing in it to snap; it is only to stay that way.
+const NOT_DIR = 'not a directory';
+const isThere = (p) => { try { lstatSync(p); return true; } catch (e) { if (e.code === 'ENOENT') return false; throw e; } };
+// Each hooks directory of `dirs` as it is now. -> Map(dir -> readTree, or NOT_DIR)
 export function snapHooks(dirs) {
-  return new Map([...new Set(dirs.filter(Boolean))].map((d) => [d, readTree(d)]));
+  return new Map([...new Set(dirs.filter(Boolean))].map((d) => [d, isThere(d) && !isDir(d) ? NOT_DIR : readTree(d)]));
 }
 // Puts each directory of `snap` (snapHooks) back as it was: an entry made since is removed, a changed one
 // written again, a removed one made again. -> { changed: [path], left: [dir still not as before] }
@@ -185,6 +221,8 @@ export function restoreHooks(snap) {
   const changed = [];
   const left = [];
   for (const [dir, was] of snap) {
+    // One that is a directory now would have git run what is in it: what it was cannot be made again here.
+    if (was === NOT_DIR) { if (isDir(dir)) { changed.push(dir); left.push(dir); } continue; }
     try {
       let root = null;
       try { root = lstatSync(dir); } catch (e) { if (e.code !== 'ENOENT') throw e; }
@@ -236,8 +274,8 @@ const NO_SLOT = { take: () => ({}), give: () => {}, keep: () => {} };
 // to return only once every process the command started has stopped. `env` is the pass's own
 // environment: the fetch before the commands and the push after them use it whole, the commands get it
 // isolated (isolatedEnv), and every git call after them gets it keyless. `slot` is the preview-build
-// slot (base-sync.mjs syncBase's): taken before the commands, kept after a push that went through and
-// given back on every other outcome.
+// slot (base-sync.mjs syncBase's): asked for and given back before the commands, then taken right before
+// the push, kept after a push that went through and given back on every other outcome.
 //   -> { outcome: 'pushed', commit } | { outcome: 'unchanged' } | { outcome: 'moved', why }
 //    | { outcome: 'slot', why } | { outcome: 'failed', why } | { outcome: 'rejected', why } | { outcome: 'error', why }
 // Every outcome but `pushed` leaves the worktree back at origin's base, as it was found.
@@ -249,37 +287,61 @@ export function runBaseFormat({ path, base, sha, items, run, env = process.env, 
   if (caught) return { outcome: 'error', why: `${caught}, so nothing ran there` };
   const tip = baseGit(path, ['rev-parse', `origin/${base}`], before).out;
   if (tip !== sha) return { outcome: 'moved', why: `origin's ${base} moved from the red head ${String(sha).slice(0, 12)} to ${String(tip).slice(0, 12)}` };
-  // The git config as the pass's git calls read it before the commands ran (read, never run: --list
-  // starts nothing), and the hooks directories they would run hooks from.
-  const list = () => baseGit(path, ['config', '--list', '--show-origin', '-z'], before);
-  const list0 = list();
-  if (!list0.ok) return { outcome: 'error', why: `could not read the git config of ${path}: ${firstLine(list0.out)}` };
-  const sec0 = securityEntries(list0.out, path);
-  // The global config files git would read once made: one a command makes, and that holds nothing once
-  // put back, is removed.
-  const home = env.HOME;
-  const xdg = env.XDG_CONFIG_HOME || (home ? join(home, '.config') : null);
-  const globals = [env.GIT_CONFIG_GLOBAL && resolve(path, env.GIT_CONFIG_GLOBAL), home && join(home, '.gitconfig'), xdg && join(xdg, 'git', 'config')];
-  const made = new Set(globals.filter((f) => f && !existsSync(f)));
   // Read without `hookless`, whose core.hooksPath=/dev/null would name /dev/null as the hooks directory:
   // rev-parse runs no hook.
   const gitPath = (args) => { const r = baseGit(path, ['rev-parse', '--path-format=absolute', ...args], { env }); return r.ok && r.out ? resolve(path, r.out) : null; };
   const common = gitPath(['--git-common-dir']);
+  // The git config as the pass's git calls read it, in the base worktree and in every other checkout of
+  // the repository (read, never run: --list starts nothing): the files the base worktree reads, then each
+  // other checkout's config.worktree and each file an include names, whatever its condition, that the
+  // base worktree does not read, each by itself (--file, which follows no include: a file one names is
+  // in `others` itself).
+  const home = env.HOME;
+  const others = new Set();
+  const list = () => {
+    const b = baseGit(path, ['config', '--list', '--show-origin', '-z'], before);
+    if (!b.ok) return b;
+    const read = new Set(String(b.out).split('\0').filter((_, i) => i % 2 === 0).filter((o) => o.startsWith('file:')).map((o) => real(resolve(path, o.slice(5)))));
+    const parts = [b.out];
+    for (const f of [...new Set([...others, ...worktreeConfigs(common)])]) {
+      if (read.has(real(f)) || !existsSync(f)) continue;
+      read.add(real(f));
+      const r = baseGit(path, ['config', '--file', f, '--list', '--show-origin', '-z'], before);
+      if (!r.ok) return { ok: false, out: `${f}: ${r.out}` };
+      parts.push(r.out);
+    }
+    return { ok: true, out: parts.filter(Boolean).map((s) => (s.endsWith('\0') ? s : `${s}\0`)).join('') };
+  };
+  let list0;
+  for (let round = 0; round < 8; round += 1) {
+    list0 = list();
+    if (!list0.ok) break;
+    const n = others.size;
+    for (const f of includeTargets(securityEntries(list0.out, path), home)) others.add(f);
+    if (others.size === n) break;
+  }
+  if (!list0.ok) return { outcome: 'error', why: `could not read the git config of ${path}: ${firstLine(list0.out)}` };
+  const sec0 = securityEntries(list0.out, path);
+  // The config files git would read once made: one a command makes, and that holds nothing once put
+  // back, is removed.
+  const xdg = env.XDG_CONFIG_HOME || (home ? join(home, '.config') : null);
+  const globals = [env.GIT_CONFIG_GLOBAL && resolve(path, env.GIT_CONFIG_GLOBAL), home && join(home, '.gitconfig'), xdg && join(xdg, 'git', 'config')];
+  const made = new Set([...globals, ...others, ...worktreeConfigs(common)].filter((f) => f && !existsSync(f)));
   let hooks0;
   try { hooks0 = snapHooks([gitPath(['--git-path', 'hooks']), common && join(common, 'hooks')]); }
   catch (e) { return { outcome: 'error', why: `could not read the git hooks of ${path}: ${e.message}` }; }
-  const unit = slot.take() ?? {};
-  if (unit.wait) return { outcome: 'slot', why: `the push to ${base} ${unit.wait}` };
+  // A slot another build holds runs nothing. The unit is only asked for here, and given back: the one the
+  // push holds is taken right before it (settle), as every base push does, so the commands' time does
+  // not come out of its lease.
+  const probe = slot.take() ?? {};
+  if (probe.wait) return { outcome: 'slot', why: `the push to ${base} ${probe.wait}` };
+  slot.give(probe);
   const scratch = mkdtempSync(join(tmpdir(), 'desk-base-format-'));
-  const held = { pushed: false };
-  try { return settle({ path, base, sha, items, run, checks, git, before, list, sec0, made, hooks0, scratch, env, held }); }
-  finally {
-    (held.pushed ? slot.keep : slot.give)(unit);
-    rmSync(scratch, { recursive: true, force: true });
-  }
+  try { return settle({ path, base, sha, items, run, checks, git, before, list, sec0, made, hooks0, scratch, env, slot }); }
+  finally { rmSync(scratch, { recursive: true, force: true }); }
 }
 
-function settle({ path, base, sha, items, run, checks, git, before, list, sec0, made, hooks0, scratch, env, held }) {
+function settle({ path, base, sha, items, run, checks, git, before, list, sec0, made, hooks0, scratch, env, slot }) {
   const back = () => { git(['reset', '-q', '--hard', `origin/${base}`]); git(['clean', '-fdq']); };
   const kinds = [...new Set(items.map((i) => i.fix))].join(' and ');
   const global = join(scratch, 'gitconfig');
@@ -319,12 +381,18 @@ function settle({ path, base, sha, items, run, checks, git, before, list, sec0, 
   const committed = added.ok ? git(['commit', '-q', '--no-verify', '-m', message]) : added;
   if (!committed.ok) { back(); return { outcome: 'error', why: `could not commit what the run changed: ${firstLine(committed.out)}` }; }
   const commit = git(['rev-parse', 'HEAD']).out;
+  // The push starts a preview build, so its unit is taken right before it: kept after a push that went
+  // through, given back on every other outcome. One another build took while the commands ran pushes
+  // nothing, for the next pass to try again.
+  const unit = slot.take() ?? {};
+  if (unit.wait) { back(); return { outcome: 'slot', why: `the push to ${base} ${unit.wait}` }; }
   const pushed = baseGit(path, ['push', '--no-verify', 'origin', `HEAD:refs/heads/${base}`], before);
   if (!pushed.ok) {
+    slot.give(unit);
     back();
     const why = pushed.out.split('\n').map((l) => l.trim()).filter(Boolean).slice(-3).join(' ');
     return { outcome: 'rejected', why: nonFastForward(pushed.out) ? `origin's ${base} moved before the push, so it was not a fast-forward and desk did not force it (${why})` : `the push was refused (${why})` };
   }
-  held.pushed = true;
+  slot.keep(unit);
   return { outcome: 'pushed', commit };
 }
