@@ -22,7 +22,7 @@
 //   read-epics {keys}                   -> { ok, out } from ticket-facts.mjs --epic
 //   epic-line {line}                    a line of the epics report
 import { lastPromotion } from '../batches.mjs';
-import { epicCarry, epicChildren, childDone, epicDue } from '../batch-state.mjs';
+import { epicCarry, epicHolders, epicDue } from '../batch-state.mjs';
 import { epicReviewCall, FIX_TRIES_MAX } from '../base-fix.mjs';
 import { promotionHolds } from '../gate.mjs';
 import { ledgerHash } from '../ledger.mjs';
@@ -139,7 +139,7 @@ export function epicState(qx, { own = true, base, defaultBranch, epicPr }) {
   const b = own ? base : qx.base;
   if (!epicDue(qx)) {
     if (p.merged_at) return `epic PR #${p.pr} merged into ${defaultBranch}`;
-    const left = epicChildren(qx).filter((t) => !childDone(t)).map((t) => t.key);
+    const left = epicHolders(qx).map((h) => h.key);
     return `no epic PR until ${left.join(', ') || 'every child'} merge${left.length === 1 ? 's' : ''} into ${b}`;
   }
   if (p.pr == null) return `no epic PR: ${p.why ?? `not opened yet from ${b}`}`;

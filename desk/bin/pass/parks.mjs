@@ -34,7 +34,7 @@
 //   unpromoted {key, into}        -> intake.mjs unpromotedBase(key, into): the branch key merged into instead, and its promotion PR into `into`
 //   landed-here {key}             -> whether key is in another configured repo, or landed on the default branch
 import { isHeld, spinePark, leftPark, needsSession, mergedTailPr, holdsKept, stoppedHold, capacityHold, dateHeld, dateHoldOf, badLabelText, UNPROMOTED_AFTER_MS, promotionWords,
-  HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent, untilHeld, UNTIL_PREFIX, inheritedBlockers, containerSubtasks } from '../batch-state.mjs';
+  HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent, untilHeld, UNTIL_PREFIX, inheritedBlockers, containerSubtasks, deferredChild, deferredMovable, stepLabel } from '../batch-state.mjs';
 import { describeUntil, parseUntil, untilMet } from '../hold-until.mjs';
 import { describeCond, recorded, restateLapsed, RESTATE_MS } from '../clears-when.mjs';
 import { splitOwnEpic, closedUnlanded, isEpic, openLanded } from '../desk-q-eta.mjs';
@@ -317,6 +317,68 @@ export function decideDateHolds(s) {
     if (held) out.push(dateLine(`date hold: ${t.key}: now held on its label ${want.label}`));
   }
   return out;
+}
+
+// ---- deferred children ---------------------------------------------------
+// In an epic batch, a child whose triage record carries the deferred label is recorded `deferred`, so
+// until it is through it holds no epic PR and no new start of it is made here (batch-state.mjs deferredChild). One
+// not started and not parked is moved to the standing batch (queue.mjs transfer); a move refused (the
+// standing batch not running, a sibling held behind it) is said and tried again next pass. One already
+// started, or parked, stays where it is. One whose label is taken away is a child again. Labels not read
+// (a triage running again, or its Jira read failed) leave it as it is.
+//
+// The snapshot: epicOn (an epic batch not in feature mode), tickets, triage, dry.
+// Its read: move-standing {key} -> { ok, out } from queue.mjs transfer <key> standing.
+export function* decideDeferred(s) {
+  if (!s.epicOn) return;
+  for (const t of Object.values(s.tickets)) {
+    const rec = s.triage[t.key] ?? null;
+    if (!Array.isArray(rec?.labels) || rec.facts_error) continue;
+    if (!stepLabel(rec.labels, ['deferred'])) {
+      if (t.deferred && !s.dry) yield set(t.key, 'deferred=null');
+      continue;
+    }
+    if (!deferredChild({ ...t, deferred: true })) continue;
+    const movable = deferredMovable({ ...t, deferred: true });
+    if (s.dry) {
+      if (!t.deferred || movable) yield dateLine(`deferred (dry run): ${t.key}: would stop it holding the epic PR${movable ? ' and move it to the standing batch' : ''}`);
+      continue;
+    }
+    if (!t.deferred) yield set(t.key, 'deferred=true');
+    if (!movable) {
+      if (!t.deferred) yield dateLine(`deferred: ${t.key} carries the deferred label, so it holds no epic PR; it stays in this batch, ${t.state === 'parked' ? 'parked' : 'already started'}`);
+      continue;
+    }
+    const r = yield { type: 'move-standing', key: t.key };
+    yield dateLine(`deferred: ${t.key} carries the deferred label, so it holds no epic PR; ${r?.ok ? 'MOVED to the standing batch'
+      : `not moved to the standing batch (${String(r?.out ?? 'no answer').split('\n').pop()}), tried again next pass`}`);
+  }
+}
+
+// ---- waits only the epic PR meets ----------------------------------------
+// In an epic batch, a child parked until a commit is on the default branch (`commit <sha> on main`: a
+// sibling "Done and on main") whose commit is already on the base waits on the epic PR, which is what
+// takes it there. It is recorded `promotion_wait=<sha>`, so it holds no epic PR (batch-state.mjs
+// epicChildren). A wait on a commit not on the base, or on another branch, still holds it. A commit not
+// read leaves the record as it is.
+//
+// The snapshot: epicOn, defaultBranch, tickets, dry.
+// Its read: on-base {sha} -> true | false, or null where it could not be read.
+export function* decidePromotionWaits(s) {
+  if (!s.epicOn) return;
+  for (const t of Object.values(s.tickets)) {
+    const c = t.state === 'parked' ? t.park?.clears_when : null;
+    const sha = c?.kind === 'commit-on' && c.branch === s.defaultBranch ? String(c.sha) : null;
+    const had = t.promotion_wait == null ? null : String(t.promotion_wait);
+    if (had === sha) continue;
+    const on = sha ? yield { type: 'on-base', sha } : false;
+    if (on == null) continue;
+    if (s.dry) { if (on) yield dateLine(`promotion wait (dry run): ${t.key}: would stop it holding the epic PR`); continue; }
+    if (on) {
+      yield set(t.key, `promotion_wait=${sha}`);
+      yield dateLine(`promotion wait: ${t.key} waits for ${sha} on ${s.defaultBranch}, which is on the base already, so only the epic PR meets it: it holds no epic PR`);
+    } else if (had) yield set(t.key, 'promotion_wait=null');
+  }
 }
 
 // ---- condition holds -----------------------------------------------------

@@ -33,6 +33,7 @@ import { writeQueueFile, versionOf, archivePath, isArchived, archivedOf, keepPrs
 import { gapsOnOpenPr, reviewOnlyRefusal, stuckAtHead, stuckFindings } from './fix-tries.mjs';
 import { gapsRoute } from './accept-gaps.mjs';
 import { repoOfPr } from './pass/pr-status.mjs';
+import { dirtyOf, unpushedOf, listed as firstFive } from './pass/settle.mjs';
 import { execGit, REMOTE_GIT_MS } from './remote-git.mjs';
 import { isNone } from './config-schema.mjs';
 import { takePreviewSlot, freePreviewSlot, keepPreviewSlot } from './preview-slot.mjs';
@@ -1075,7 +1076,7 @@ function removeWorktree(wt, held, refusal) {
   const holds = [];
   let branch = 'HEAD';
   try {
-    const dirty = lines('status', '--porcelain').map((l) => l.slice(3));
+    const dirty = dirtyOf((a) => lines(...a).join('\n'));
     branch = lines('rev-parse', '--abbrev-ref', 'HEAD')[0];
     holds.push(...held({ dirty, branch, lines }));
   } catch (e) { holds.push(`git cannot read it (${String(e.stderr || e.message).trim().split('\n')[0]})`); }
@@ -1106,11 +1107,10 @@ function dropStaleWorktree(key, cut) {
 // naming the worktree and what it holds, when it has uncommitted files or commits no origin ref has.
 function dropWorktree(key, t) {
   const wt = t.worktree || join(worktreesDir(), key);
-  const listed = (ls) => `${ls.slice(0, 5).join('; ')}${ls.length > 5 ? `; and ${ls.length - 5} more` : ''}`;
   return removeWorktree(wt, ({ dirty, lines }) => {
-    const holds = dirty.length ? [`uncommitted or untracked files: ${listed(dirty)}`] : [];
-    const unpushed = lines('log', '--format=%h %s', 'HEAD', '--not', '--remotes=origin');
-    if (unpushed.length) holds.push(`${unpushed.length} commit(s) not pushed: ${listed(unpushed)}`);
+    const holds = dirty.length ? [`uncommitted or untracked files: ${firstFive(dirty)}`] : [];
+    const unpushed = unpushedOf((a) => lines(...a).join('\n'));
+    if (unpushed.length) holds.push(`${unpushed.length} commit(s) not pushed: ${firstFive(unpushed)}`);
     return holds;
   }, (holds) => `${key}'s worktree ${wt} holds work origin does not have (${holds.join('; ')}): push or discard it, then drop ${key} again. Nothing was dropped`);
 }

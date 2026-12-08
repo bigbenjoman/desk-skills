@@ -312,7 +312,7 @@ test('DS-1212 createLabelled: label at create, an opened PR found, a refused lab
 // DS-989: the walk through cachedRead, with every read the inner reader makes counted, and the cache
 // saved and reopened between loops as the driver's processes do.
 const { cachedRead, lsRemoteTip, originIs, RED_KEEP_MS } = await import('../desk/bin/base-red.mjs');
-const { openCache, CACHE_MS } = await import('../desk/bin/read-cache.mjs');
+const { openCache, CACHE_MS, etagKey } = await import('../desk/bin/read-cache.mjs');
 const counted = (commits, opts) => {
   const r = reader(commits, opts), calls = { tip: 0, commit: 0, runs: 0 };
   return { calls, read: { tip: (b) => (calls.tip++, r.tip(b)), commit: (s) => (calls.commit++, r.commit(s)), runs: (s) => (calls.runs++, r.runs(s)) } };
@@ -677,7 +677,8 @@ test('a base that could not be read keeps the record as it was', () => {
 
 // DS-970: the REST reads go conditionally, against a counting gh stub that answers 304 to the ETag it
 // last gave for a path, as GitHub does, and whose 304s the rate limit does not count.
-const { ghRead, condGet, parseHttp, etagKey, COMMIT_JQ, RUNS_JQ, PUSH_RUNS_JQ, ETAG_MS } = await import('../desk/bin/base-red.mjs');
+const { ghRead, condGet, COMMIT_JQ, RUNS_JQ, PUSH_RUNS_JQ, ETAG_MS } = await import('../desk/bin/base-red.mjs');
+const { parseHttp } = await import('../desk/bin/gh-calls.mjs');
 const api = (store) => {
   const calls = [];
   const run = (args) => {
@@ -1054,6 +1055,22 @@ test('read-cache: an entry set with its own ttl outlives the cache\'s, and one w
     assert.equal(read.work({ url: 'https://github.com/acme/widgets/actions/runs/9' }, { files }), 'ran');
     assert.equal(read.work({ url: 'https://github.com/acme/widgets/actions/runs/9/job/1' }, { files }), 'ran');
     assert.equal(calls.filter((c) => c.includes('/actions/jobs/')).length, 4);
+  });
+  test('DS-1399 AC1 a job log GitHub failed is kept failed in the cache and not asked for again; a rate-limit refusal is', () => {
+    const calls = [];
+    const stub = (args) => {
+      calls.push(args[1]);
+      if (args[1].includes('/jobs/1/')) return { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' };
+      return { status: 1, stdout: '', stderr: 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' };
+    };
+    const cache = openCache(null);
+    for (let i = 0; i < 3; i++) {
+      const read = ghRead('acme/widgets', { cache, run: stub, viaGit: false });
+      assert.equal(read.files('https://github.com/acme/widgets/actions/runs/9/job/1'), null);
+      assert.equal(read.files('https://github.com/acme/widgets/actions/runs/9/job/2'), null);
+    }
+    assert.deepEqual([calls.filter((c) => c.includes('/jobs/1/')).length, calls.filter((c) => c.includes('/jobs/2/')).length], [1, 3]);
+    assert.equal(cache.get('failed:job-log:1'), true);
   });
   test('#1532 AC1/AC3 the driver\'s check keeps main red on a pass whose job log ran nothing, and a green read records the tip it read', () => {
     const dir = scratch('base-red-work-'), bin = join(dir, 'bin'), state = join(dir, 'state'), runsFile = join(dir, 'runs.json'), tipFile = join(dir, 'tip');

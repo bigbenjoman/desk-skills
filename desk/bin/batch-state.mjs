@@ -1147,9 +1147,35 @@ export function batchIdle(q, prState = () => null) {
 
 // An epic batch not in feature mode lands its base on the default branch through one epic PR (the
 // queue's `promotion`), opened once every child has merged into the base. A ticket held behind the
-// epic key itself waits on that PR, so it is not a child the PR waits for.
+// epic key itself waits on that PR, so it is not a child the PR waits for; nor is one parked until a
+// commit already on the base is on the default branch (`promotion_wait`, pass/parks.mjs
+// decidePromotionWaits: a sibling "Done and on main"), nor a deferred child not yet through. A hold on a
+// sibling is no such wait: it is released once that sibling merges into the base.
 export const epicBatch = (q) => q?.feature !== true && !!q?.epic && !!q?.base;
-export const epicChildren = (q) => Object.values(q.tickets ?? {}).filter((t) => !blockersOf(t).includes(q.epic));
+const waitsOnPromotion = (q, t) => blockersOf(t).includes(q.epic)
+  || (t.state === 'parked' && t.promotion_wait != null && t.park?.clears_when?.kind === 'commit-on'
+    && String(t.park.clears_when.sha) === String(t.promotion_wait));
+export const epicChildren = (q) => Object.values(q.tickets ?? {}).filter((t) => !waitsOnPromotion(q, t) && !deferredChild(t));
+// A child carrying the deferred label (`deferred`, recorded by pass/parks.mjs decideDeferred) and not
+// through: it holds no epic PR, no new start of it is made here (pass/shared.mjs readyToStart), and the
+// pass moves it to the standing batch where it can.
+export const deferredChild = (t) => !!t?.deferred && !childDone(t);
+// One the pass may move to the standing batch: not started, and not parked, as a move keeps no park.
+export const deferredMovable = (t) => deferredChild(t) && ['queued', 'triaged'].includes(t.state) && !t.worktree && t.result?.pr == null;
+// The children holding batch `q`'s epic PR, each with why: [{ key, why }].
+export function epicHolders(q) {
+  return epicChildren(q).filter((t) => !childDone(t)).map((t) => ({ key: t.key, why: holderWhy(q, t) }));
+}
+function holderWhy(q, t) {
+  const b = blockersOf(t);
+  if (t.state === 'done') return `PR #${t.result.pr} not merged into ${q.base}`;
+  if (t.state === 'running') return 'running';
+  if (t.state === 'failed') return 'failed';
+  if (b.length) return `held behind ${b.join(', ')}`;
+  if (t.state === 'parked') return isHeld(t) ? 'held' : 'parked for you';
+  return 'not started';
+}
+export const epicHoldersText = (hs) => hs.map((h) => `${h.key} (${h.why})`).join(', ');
 // A child is through once done and merged into the base, or done with no PR (nothing to merge).
 export const childDone = (t) => t.state === 'done' && (!!t.merged_at || t.result?.pr == null);
 // A ticket with no work left in its batch: done, with no PR still open as the queue records it. merged_at

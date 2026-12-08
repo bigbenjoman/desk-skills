@@ -905,16 +905,13 @@ check "DS-718 driver: a --deps predecessor the ticket was freed from no longer h
 mkdir -p "$T/loopbin"
 cat > "$T/loopbin/gh" <<'GH'
 #!/usr/bin/env bash
-# The loop's list with checks is a GraphQL page (merge-driver-lib.sh pr_list); any other, gh pr list.
-page=""; for a in "$@"; do case "$a" in *"query DeskPrPage"*) page=1 ;; esac; done
-if [ "$1 $2" = "pr list" ] || [ -n "$page" ]; then
+if [ "$1 $2" = "pr list" ]; then
   if [ ! -f "$FAKE_DIR/admitted" ]; then
     : > "$FAKE_DIR/admitted"
     node "$FAKE_Q" add KAN-802 Task A >/dev/null; node "$FAKE_Q" set KAN-802 branch=feat/KAN-802 >/dev/null
   fi
   prs='[{"number":201,"title":"t","headRefName":"feat/KAN-801","baseRefName":"main","isDraft":true,"author":{"login":"me","id":"U_me"}},{"number":202,"title":"t","headRefName":"feat/KAN-802","baseRefName":"main","isDraft":true,"author":{"login":"me","id":"U_me"}}]'
-  if [ -n "$page" ]; then echo "{\"data\":{\"repository\":{\"pullRequests\":{\"nodes\":$prs,\"pageInfo\":{\"hasNextPage\":false,\"endCursor\":null}}}}}"
-  else echo "$prs"; fi
+  echo "$prs"
   exit 0
 fi
 echo '{}'
