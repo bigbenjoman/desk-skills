@@ -1,5 +1,5 @@
 // suite: pass phase: settle verbs (release a hold whose blockers landed, close a superseded desk PR, mirror Blocked by lines as links, remove finished worktrees), run by reconcile
-// layer: L1
+// layer: L2
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideReconcile, ruleModes } from '../desk/bin/pass/reconcile.mjs';
 import { settleModes, releaseLanded, closeSuperseded, linkMirror, dropWorktree, worktreeRead, removeFinished, supersedingPr, blockedByLines, issueOf, SETTLE_ROWS,
