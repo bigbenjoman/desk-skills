@@ -43,11 +43,13 @@ const staticMain = (file) => readFileSync(join(OUT, 'pages', file), 'utf8').spli
 const text = (html) => { const d = document.createElement('div'); d.innerHTML = html; return d.textContent.replace(/\s+/g, ' ').trim(); };
 // Markup as the DOM holds it, so the page's file and the screen's body compare alike: parsed and written
 // back (`hidden` as `hidden=""`, `&#39;` as `'`), without the hidden and style attributes the screen
-// sets as the static page's script does.
+// sets as the static page's script does, and without the Undo buttons the window adds to a change the page
+// marks data-undo-repo (the Undo tests below cover those).
 const markup = (html) => {
   const d = document.createElement('div');
   d.innerHTML = html;
   for (const el of d.querySelectorAll('[hidden], [style]')) { el.removeAttribute('hidden'); el.removeAttribute('style'); }
+  for (const b of d.querySelectorAll('button[data-undo]')) b.remove();
   return d.innerHTML;
 };
 
