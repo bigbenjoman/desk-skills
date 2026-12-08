@@ -198,6 +198,8 @@ export async function spawnBaseFix(ctx, { wt, fix: asked }) {
   const pre = preflight(ctx, key, wt, workerEnv);
   // Refused at the usage limit: no try is spent, and the batch holds until the limit lifts.
   if (pre.limit) { unstart(); preflightHitLimit(ctx, { key }, pre.cost, pick.login); return; }
+  // An environment outage (pass/env-outage.mjs): no try is spent, and it starts once a probe start succeeds.
+  if (pre.failure && ctx.envOutage(key, { pre })) { unstart(); logPreflight(key, pre.cost); waited('claude cannot start on this computer (an environment outage)'); return; }
   if (pre.failure) { logPreflight(key, pre.cost); failed('failed its preflight', `preflight failed, not spawned —\n${pre.failure}`); return; }
   // No room under the memory ceiling: no try is spent, as at the usage limit, and the next pass looks again.
   const memWhy = memHeld(key);

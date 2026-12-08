@@ -710,6 +710,14 @@ import {
   toHandoff,
   toResume,
 } from './pass/eligibility.mjs';
+import {
+  heldPass,
+  holdWith,
+  outageOf,
+  outagePush,
+  outageText,
+  tellDue,
+} from './pass/env-outage.mjs';
 import { decideEvidenceFailures } from './pass/evidence-failures.mjs';
 import {
   decideBaseRelease,
@@ -1781,6 +1789,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   set usageHold(v) { USAGE_HOLD = v; },
   get usageStop() { return usageStop; },
   set usageStop(v) { usageStop = v; },
+  get envOutage() { return envOutage; },
 }));
 // What pass/start-local.mjs reads off the context by its name here, each read at the call, as this pass
 // declares some later.
@@ -2715,6 +2724,26 @@ let USAGE_HOLD = null;
 let repoUnusable = null;
 // Set when a limit met this pass holds the rest of it: a refused preflight, or a base worker paused.
 let usageStop = false;
+
+// ---- environment outage (pass/env-outage.mjs) ------------------------------
+// The queue's env_hold: claude could not start on this computer at all (DS-1427). While it stands no
+// start is made, and each pass probes one start, spawning again once it succeeds. `envStop` is set when
+// it holds this pass.
+let ENV_HOLD = queue().env_hold ?? null;
+let envStop = false;
+// Ticket `key`'s start failed: with `pre`, its preflight, where every check failed at once; without, a
+// start that failed outright (a cloud start). It is an environment outage, not the ticket's failure,
+// where a probe start fails too: the ticket is left as it stands (queued, or handed off at `stage`), the
+// hold recorded, and nothing more spawns this pass.  -> whether it was one
+function envOutage(key, { pre = null, stage = null } = {}) {
+  const error = outageOf({ pre, probe: () => probeOnce() });
+  if (!error) return false;
+  ENV_HOLD = holdWith(ENV_HOLD, { key, stage, error, at: new Date().toISOString() });
+  envStop = true;
+  if (!DRY) q('set-batch', `env_hold=${JSON.stringify(ENV_HOLD)}`);
+  report.stalled.push(`${key}: its claude start failed, and so did a probe start (${error}): an environment outage, so it is held, not failed, and nothing more spawns until a probe start succeeds`);
+  return true;
+}
 runSteps({
   name: 'usage limit',
   snapshot: () => {
@@ -6217,12 +6246,28 @@ const stateRow = parseStateChecks(E.configValues('state-checks'));
 // §4 Known flaky checks, for the fix tries and the draft path (waivedAt).
 const flakyRow = parseFlaky(E.configValues('flaky-checks'));
 const spawnedBefore = localSpawned();
+// A stored environment outage holds every start until a probe start succeeds: then the hold and its
+// needs-you ask go, and the tickets it held start again as they stand, a handoff from its stage.
+if (ENV_HOLD) {
+  const h = heldPass(ENV_HOLD, probeOnce());
+  if (h.lift) {
+    if (h.ask && !DRY) {
+      try { removeAsk(E.repoStateOf(STATE), h.ask); } catch (e) { report.recovered.push(`environment: the outage's needs-you ask ${h.ask} could not be taken off (${lastLine(e.message)})`); }
+    }
+    if (!DRY) q('set-batch', 'env_hold=null');
+    report.recovered.push(h.line);
+    ENV_HOLD = null;
+  } else {
+    envStop = true;
+    report.stalled.push(h.line);
+  }
+}
 // A base conflict fix try this pass starts (pass/start-basefix.mjs).
-if (baseFix) await spawnBaseFix(CTX, baseFix);
+if (baseFix && !envStop) await spawnBaseFix(CTX, baseFix);
 
 // A try's worker that exited at a usage limit since lifted, or was stopped for the maintenance window,
 // resumed in its own session, worktree and log: the same try, not a new one.
-if (baseFixResume) await resumeBaseFix(CTX, baseFixResume);
+if (baseFixResume && !envStop) await resumeBaseFix(CTX, baseFixResume);
 
 // Why a ticket's worktree must not get a worker now, or null. A worktree another process works in (a
 // session fixing the branch by hand) would have the worker reset or push over its work, and the pass
@@ -6712,7 +6757,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     name: 'spawn loop',
     // stop: the base fix's preflight above was refused at the usage limit, or its worker is paused at it,
     // or a start in this loop met the limit.
-    snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || usageStop, attempts, slots: memStop ? 0 : slotsFor(t, step.ahead),
+    snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || usageStop || envStop, attempts, slots: memStop ? 0 : slotsFor(t, step.ahead),
       cloudAttempts: CTX.cloudAttempts, cloudSlots, cloudRunning: cloudRunning + CTX.cloudAttempts, cloudLimit: cloudCapN, cloudAdjusted: !!CLOUD_CAP, cloudHeld, cloudUntrusted: gap?.why ?? null,
       localSpare: LOCAL_SPARE, personUse: PERSON.on, reserve: stallReleased(t.key) ? 0 : localOnlyAhead(step.ahead),
       rerun: rerunAllowed.has(t.key), resume: toResume(t), handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t), pushed: pushedOf(t),
@@ -6741,13 +6786,13 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (verdict.how === 'resume') {
     // eslint-disable-next-line no-await-in-loop
     await resumeKilled(CTX, t);
-    if (usageStop) break;
+    if (usageStop || envStop) break;
     continue;
   }
   if (verdict.how === 'handoff') {
     // eslint-disable-next-line no-await-in-loop
     await spawnHandoff(CTX, t, verdict.pick);
-    if (usageStop) break;
+    if (usageStop || envStop) break;
     continue;
   }
   if (verdict.how === 'send') {
@@ -6756,6 +6801,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   }
   if (verdict.how === 'cloud') {
     spawnCloud(CTX, t, verdict.pick);
+    if (envStop) break;
     continue;
   }
   // A handoff in a new cloud session from its pushed branch.
@@ -6826,6 +6872,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (pre.failure) {
     ended('preflight_failed');
     logPreflight(t.key, pre.cost);
+    if (envOutage(t.key, { pre })) break;
     // spawn_failed: no worker ran, so a requeue does not read this as the model falling short.
     markFailed(t.key, `preflight failed, not spawned —\n${pre.failure}`, { sets: ['spawn_failed=true'] });
     continue;
@@ -6993,6 +7040,17 @@ function saveUsage() {
   if (queue().benched != null) q('set-batch', 'benched=null');
 }
 saveUsage();
+// An outage held past OUTAGE_TELL_MS is one needs-you ask and one push, each naming its error and start.
+let ENV_PUSH = null;
+if (ENV_HOLD && tellDue(ENV_HOLD, Date.now())) {
+  ENV_PUSH = outagePush(E.repoSlug(), ENV_HOLD);
+  if (!ENV_HOLD.ask && !DRY) {
+    try {
+      ENV_HOLD.ask = addAsk(E.repoStateOf(STATE), outageText(E.repoSlug(), ENV_HOLD)).id;
+      q('set-batch', `env_hold=${JSON.stringify(ENV_HOLD)}`);
+    } catch (e) { report.stalled.push(`environment: the outage could not be put on needs-you (${lastLine(e.message)})`); }
+  }
+}
 const borrowLine = borrowedLine(ticketPlan, { share: concurrency, running: ticketWorkers, spawned: localSpawned(), lockHeld: lockQueueHeld.length });
 
 // ---- epics ---------------------------------------------------------------
@@ -9682,6 +9740,7 @@ const logRestart = (entry) => { try { appendFileSync(STALL_RESTART_LOG, `${JSON.
 const handoffHoldOf = (key) => (held === PACE_HELD && spawnable.some((r) => r.key === key) ? null : held)
   ?? (baseHold ? 'the batch base holds every spawn this pass'
     : USAGE_HOLD || usageStop ? 'a usage limit holds every spawn and resume'
+    : envStop ? 'claude cannot start on this computer (an environment outage), so nothing spawns'
     : lowMemory || memStop ? 'available memory holds new workers'
     : handoffMemHeld.get(key) ?? (repoUnlocked ? repoLine : lockQueueHeld.includes(key) ? 'the test-lock queue holds it for the next pass' : null));
 // GitHub's mergeability answer for PR n read again now, { mergeable, mergeState }, or null where the
@@ -9976,6 +10035,7 @@ if (CHECKIN.ok && !DRY) {
 lines.push(...askLines);
 push.push(...HEALTH.push, ...claimPush, ...uploadPush(qEnd.tickets, GH_REPO));
 push.push(...(MAINT.push ?? []));
+if (ENV_PUSH) push.push(ENV_PUSH);
 // The status table, filled in once this pass's last queue write has been made.
 let tableAt = -1;
 runPhase({

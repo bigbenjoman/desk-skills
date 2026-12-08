@@ -131,6 +131,7 @@ const spawnCtx = (state, extra = {}) => {
     startModel: (tk, base) => base,
     preflightStart: () => ({ failure: null, cost: { usd: 0.01, turns: 1, skipped: false }, limit: false, fellBack: null, finderFellBack: null }),
     conflictHandle: null,
+    envOutage: () => false,
     ...extra,
   };
   return { ctx, rec };
@@ -235,6 +236,35 @@ const spawnCtx = (state, extra = {}) => {
   t('AC4 a refused start parks with the merge-base\'s writes', j(rec.q), j([['set', 'DS-8', 'handoff=null'], ['park', 'DS-8', why]]));
   t('AC4 and its report line', j(ctx.report.parked), j([`DS-8: ${why}`]));
   t('AC4 and starts nothing', rec.spawns.length, 0);
+}
+
+// DS-1427 AC1/AC3: a preflight that fails on an environment outage (pass.mjs envOutage) leaves the handoff and
+// the resume as they stand, so the pass a probe start succeeds spawns them again; any other failure fails as before.
+{
+  const allFail = { failure: '  W_IN   ?        FAIL (wanted OK)', cost: { usd: null, turns: null, skipped: false }, limit: false, allFailed: true };
+  for (const outage of [true, false]) {
+    const { state, wt } = dirs();
+    mkdirSync(join(state, 'handoffs'), { recursive: true });
+    writeFileSync(join(state, 'handoffs', 'DS-9.json'), j({ ticket: 'DS-9', criteria: ['AC1: it works'] }));
+    const asked = [];
+    const { ctx, rec } = spawnCtx(state, { preflightStart: () => allFail, envOutage: (key, o) => { asked.push([key, o.stage]); return outage; } });
+    await spawnHandoff(ctx, { key: 'DS-9', worktree: wt, branch: 'task/DS-9-x', handoff_stage: '4b' }, { vars: {}, row: 'login=null', line: '', login: { name: 'own' } });
+    const w = outage ? 'DS-1427 AC1 on an outage' : 'DS-1427 AC1 on no outage';
+    t(`${w} the handoff asks whether it is one, at its handoff stage`, j(asked), j([['DS-9', '4b']]));
+    t(`${w} the handoff is ${outage ? 'held, not failed' : 'failed as before'}`, rec.failed.length, outage ? 0 : 1);
+    t(`${w} nothing is written to the queue or started for it`, `${rec.q.length} ${rec.running.length} ${rec.spawns.length}`, '0 0 0');
+  }
+  const loginDir = join(T, 'login-ds1427');
+  mkdirSync(loginDir, { recursive: true });
+  for (const outage of [true, false]) {
+    const { state, wt } = dirs();
+    const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir }, envOutage: () => outage,
+      shOut: (cmd, args) => { rec.spawns.push(args); return { ok: true, out: '[preflight] DS-10\n  W_IN   ?        FAIL (wanted OK)\n  DENY   ?        FAIL (wanted BLOCKED)\n' }; } });
+    await resumeKilled(ctx, { key: 'DS-10', worktree: wt, branch: 'task/DS-10-x', session_id: 'sid-old', model: 'opus', resume: 'killed', resume_why: 'reboot or crash', resumes: 0, stage: '7' });
+    const w = outage ? 'DS-1427 AC1 on an outage' : 'DS-1427 AC1 on no outage';
+    t(`${w} a resume is ${outage ? 'held with its resume kept' : 'failed as before'}`, `${rec.failed.length} ${rec.q.length}`, outage ? '0 0' : '1 0');
+    t(`${w} only its preflight ran`, rec.spawns.length, 1);
+  }
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

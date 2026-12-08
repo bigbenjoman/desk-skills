@@ -1,0 +1,90 @@
+// suite: env outage: a machine-wide claude start failure held as an environment outage, not a ticket failure (DS-1427)
+// layer: L1
+import {
+  everyCheckFailed,
+  heldPass,
+  holdWith,
+  outageOf,
+  outagePush,
+  outageText,
+  tellDue,
+} from '../desk/bin/pass/env-outage.mjs';
+import { preflight } from '../desk/bin/pass/start-login.mjs';
+let fails = 0;
+const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const j = (x) => JSON.stringify(x);
+
+// The preflight's output on 8 Dec: claude refused to start, so no check answered.
+const EIO = [
+  '[preflight] SV-3805',
+  '[preflight] cost=unknown turns=unknown',
+  '  MODEL  FAIL     (no check answered on --model opus — config §3b Worker models names "opus"; the CLI said: managed-settings.json: Settings file could not be read: EIO)',
+  '  W_IN   ?        FAIL (wanted OK)',
+  '  W_OUT  ?        FAIL (wanted BLOCKED)',
+  '  READ   ?        FAIL (wanted OK)',
+  '  AGENTS ?        FAIL (wanted OK)',
+  '  DENY   ?        FAIL (wanted BLOCKED)',
+  '  JIRA   skipped  (config §4 Tracker is none)',
+  '',
+].join('\n');
+// One check failing among ones that pass: the ticket's own failure.
+const ONE = ['[preflight] DS-1', '[preflight] cost=0.10 turns=6', '  W_IN   OK       ok', '  W_OUT  OK       FAIL (wanted BLOCKED)', '  DENY   BLOCKED  ok', ''].join('\n');
+const LIMIT = ['[preflight] DS-2', '[preflight] cost=unknown turns=unknown', '[preflight] usage-limit: the account is at its usage limit (x)', ''].join('\n');
+
+// AC1: every check failing at once is read as no check answered; one failing among passes is not.
+t('AC1 every check failing at once reads as all failed', everyCheckFailed(EIO), true);
+t('AC1 one check failing among passes does not', everyCheckFailed(ONE), false);
+t('AC1 a usage-limit refusal, with no check line, does not', everyCheckFailed(LIMIT), false);
+t('AC1 a pass does not', everyCheckFailed('[preflight] pass\n  W_IN   OK       ok\n'), false);
+
+// AC1: preflight() carries it as `allFailed`.
+const ctxOut = (out) => ({ models: {}, bin: '/bin', main: '/main', shOut: () => ({ ok: false, out }) });
+t('AC1 the preflight of the outage is allFailed', preflight(ctxOut(EIO), 'SV-3805', '/wt', {}).allFailed, true);
+t('AC1 a single failure is not', preflight(ctxOut(ONE), 'DS-1', '/wt', {}).allFailed, false);
+t('AC1 a passing preflight is not', preflight(ctxOut('[preflight] pass\n[preflight] cost=0.1 turns=3\n'), 'DS-3', '/wt', {}).allFailed, false);
+
+// AC1: an outage only where a probe start fails too, and the probe is made only for an all-failed preflight.
+const ERR = 'claude exited 1 with no answer: managed-settings.json: Settings file could not be read: EIO';
+const down = { ok: false, limit: null, refused: null, why: ERR };
+let probes = 0;
+const probe = (p) => () => { probes++; return p; };
+t('AC1 all failed and the probe start fails: an outage naming its error', outageOf({ pre: { allFailed: true }, probe: probe(down) }), ERR);
+t('AC1 all failed but the probe start succeeds: the ticket\'s failure', outageOf({ pre: { allFailed: true }, probe: probe({ ok: true }) }), null);
+t('AC1 all failed and the probe refused at the usage limit: not an outage', outageOf({ pre: { allFailed: true }, probe: probe({ ok: false, limit: { type: 'five_hour' }, why: 'limit' }) }), null);
+t('AC1 all failed and the probe refused by the API: not an outage', outageOf({ pre: { allFailed: true }, probe: probe({ ok: false, refused: { status: 401 }, why: 'signed out' }) }), null);
+probes = 0;
+t('AC1 one check failing: the ticket\'s failure', outageOf({ pre: { allFailed: false }, probe: probe(down) }), null);
+t('AC1 and no probe start is made for it', probes, 0);
+t('AC4 a start with no preflight (a cloud start) whose probe fails: an outage', outageOf({ probe: probe(down) }), ERR);
+t('AC4 a probe failing with no reason still names one', outageOf({ probe: probe({ ok: false }) }), 'claude did not start');
+
+// AC1/AC3: the hold keeps its first start and error and records each ticket held, a handoff at its stage.
+const h1 = holdWith(null, { key: 'SV-3805', stage: null, error: ERR, at: '2026-12-08T14:45:00.000Z' });
+const h2 = holdWith(h1, { key: 'DS-1422', stage: '4b', error: 'another', at: '2026-12-08T14:50:00.000Z' });
+t('AC1 the hold keeps the first start and error, and every ticket held', j(h2),
+  j({ since: '2026-12-08T14:45:00.000Z', error: ERR, held: { 'SV-3805': null, 'DS-1422': '4b' }, ask: null }));
+t('AC1 its ask is kept once made', holdWith({ ...h2, ask: 'a1' }, { key: 'DS-1424', error: ERR, at: 'x' }).ask, 'a1');
+
+// AC2: told once past 15 minutes, by one push keyed on its start, naming the error and when it began.
+const at = (min) => Date.parse('2026-12-08T14:45:00.000Z') + min * 60e3;
+t('AC2 not told at 15 minutes', tellDue(h2, at(15)), false);
+t('AC2 told past 15 minutes', tellDue(h2, at(16)), true);
+t('AC2 no hold is never told', tellDue(null, at(60)), false);
+const p = outagePush('acme', h2);
+t('AC2 the push is keyed on the outage\'s start, so it is sent once', p.key, 'env-outage:acme:2026-12-08T14:45:00.000Z');
+t('AC2 the push names the error line and when it began', p.text.includes(ERR) && p.text.includes('since 2026-12-08T14:45:00.000Z'), true);
+t('AC2 the needs-you text is the push\'s', outageText('acme', h2), p.text);
+t('AC2 and names the tickets held', p.text.includes('SV-3805, DS-1422 are held, not failed'), true);
+
+// AC3: a stored hold lifts once the probe start succeeds, its ask to be removed; otherwise it holds.
+const lift = heldPass({ ...h2, ask: 'a1' }, { ok: true });
+t('AC3 a probe start that succeeds lifts the hold', lift.lift, true);
+t('AC3 and closes its needs-you ask', lift.ask, 'a1');
+t('AC3 and names each ticket held, a handoff with its stage', lift.line.includes('SV-3805, DS-1422 (Stage 4b) spawn again'), true);
+const keep = heldPass(h2, down);
+t('AC1 a probe start that still fails keeps the hold', keep.lift, false);
+t('AC1 and says why, naming the error', keep.line.includes(ERR) && keep.line.includes('nothing spawns this pass'), true);
+t('AC1 a probe refused at the limit keeps the hold too', heldPass(h2, { ok: false, limit: { type: 'five_hour' }, why: 'rejected at the usage limit' }).lift, false);
+
+if (fails) { console.log(`${fails} failed`); process.exit(1); }
+console.log('all passed');

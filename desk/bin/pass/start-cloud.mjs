@@ -146,6 +146,11 @@ function fallbackCloudLocal(ctx, t, login, why) {
     `start_place=${JSON.stringify({ where: 'local', why: `the fallback login ${login.name} could not start a cloud session`, at })}`);
   report.advanced.push(`${t.key}: cloud worker did not start on fallback login ${login.name}, where new work runs: ${why}. It runs on this computer on ${login.name} instead, not in the cloud on the default`);
 }
+// The fields a cloud start's recordRunning writes, put back from the ticket as it was read when an
+// environment outage holds the start.
+const RUNNING_FIELDS = ['state', 'stage', 'location', 'cloud', 'session_id', 'port', 'result', 'merged_pr', 'draft_pr', 'spawn_failed', 'handoff',
+  'images_uploaded', 'images_reported', 'images_dir', 'progress_at', 'progress_sha', 'output_at'];
+const fieldBack = (t, k) => `${k}=${t[k] == null ? 'null' : typeof t[k] === 'object' ? JSON.stringify(t[k]) : String(t[k])}`;
 // With `handoff`, the session takes over ticket `t`'s handoff (decideSpawn's cloud-handoff): it checks
 // out the ticket's pushed branch and carries on from the handoff briefing, which its prompt carries.
 export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
@@ -229,6 +234,9 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   if (s.error) {
     q('set', t.key, `cloud=${t.cloud ? JSON.stringify(t.cloud) : 'null'}`);
     const why = cloudStartPark(s, { who, login, checkout: MAIN });
+    // An environment outage (pass/env-outage.mjs): not parked as a question, but put back as it was, so
+    // it starts again, a handoff from its stage, once a probe start succeeds.
+    if (ctx.envOutage(t.key, { stage: handoff ? String(t.handoff_stage ?? '') || null : null })) { q('set', t.key, ...RUNNING_FIELDS.map((k) => fieldBack(t, k))); return; }
     // A handoff parks too: its handoff_stage is kept, so a requeue starts the handoff again, where the
     // fallback's local start would begin the ticket afresh from Stage 0.
     if (pick.fallback && !f && !handoff) { fallbackCloudLocal(ctx, t, login, why); return; }
