@@ -62,9 +62,7 @@ Call `AskUserQuestion` with **at most four questions**, taking items in list ord
 - **question**: `<repo> <TICKET>: <what is needed>`, in one line, as worded: add no lane letter,
   config key, stage or AC number.
 - **options**: the recommendation first, labelled `(Recommended)` with its reason as the
-  description, then the other actions. With none, label none and say what would settle it. At most four options; "Other" is always added.
-  `not-now` is always the last option and never `(Recommended)`, as `list` gives it; a reason
-  beside it is its description.
+  description, then the rest, `not-now` last, unrecommended. None: label none; say what settles it. At most four; "Other" is always added.
 - For `resume`, `answer` and `reject`, the answer text is recorded. Where the question
   offers choices ("A or B?"), make each one an option (`Resume: A (Recommended)`). Otherwise
   the user types it in "Other". A `parked` item has no `answer`: a typed answer to it is a
