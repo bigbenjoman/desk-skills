@@ -1090,13 +1090,17 @@ rm -rf "$OB"
 # outside any batch. Whether L-9 has landed is read as that repo's pass reads it, in acme/other's PRs
 # and checkout, not in this repo's. L-9 merged into acme/other's main only: its pass lifts OB-1's hold,
 # so DR-15 behind OB-1 is admitted. Merged into this repo's main only: that pass keeps it, so DR-16 is
-# sent back.
-mkdir -p "$T/cfg/repos/acme__other" "$T/other"
-printf '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/other` |\n\n## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | `%s` |\n' "$T/other" > "$T/cfg/repos/acme__other/config.md"
+# sent back. Its checkout is written with `<slug>`, which in its config means acme__other, not this repo.
+mkdir -p "$T/cfg/repos/acme__other" "$T/checkouts/acme__other"
+printf '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/other` |\n\n## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | `%s` |\n' "$T/checkouts/<slug>" > "$T/cfg/repos/acme__other/config.md"
+check "DS-1140 <slug> in another repo's config row is that repo's slug, not this one's" \
+  '[ "$(cd "$T/repo" && node --input-type=module -e "import { repoDirs } from \"$B/desk-env.mjs\"; console.log(repoDirs(\"acme__other\").root)")" = "$T/checkouts/acme__other" ]'
 OTQ=$(node --input-type=module -e "import { batchPaths } from \"$B/desk-env.mjs\"; const p = batchPaths('acme__other', 'OB'); console.log(p.queue + '\t' + p.state)")
 OTS=${OTQ#*	}; OTQ=${OTQ%%	*}
 mkdir -p "$(dirname "$OTQ")" "$OTS/triage"
-printf '{"version":1,"batch":"OB","base":"main","tickets":{"OB-1":{"key":"OB-1","state":"held","held_by":"L-9","held_outside":"L-9"}}}\n' > "$OTQ"
+# OB-1 as admit writes a held ticket (queue.mjs heldPark): parked on a hold, its blockers in held_by.
+obq(){ printf '{"version":1,"batch":"OB","base":"%s","tickets":{"OB-1":{"key":"OB-1","state":"parked","park":{"kind":"hold","question":"held by orchestrator: blocked by L-9 — starts once their PRs merge"},"held_by":"L-9","held_outside":"L-9"}}}\n' "$1" > "$OTQ"; }
+obq main
 printf '{"ticket":"OB-1","blockers":[{"key":"L-9","category":"new","type":"Story","priority":"Post-launch"}]}\n' > "$OTS/triage/OB-1.json"
 cp "$T/prs.json" "$T/prs.dr.json"
 printf '[{"number":201,"state":"MERGED","title":"fix: L-9 x","headRefName":"fix/L-9-x","baseRefName":"main","mergedAt":"2026-11-01T10:00:00Z"}]\n' > "$T/prs.other.json"
@@ -1116,7 +1120,7 @@ check "DS-1140 negative control: landed only in this repo, not in the holding ba
 cp "$T/prs.dr.json" "$T/prs.json"; cp "$T/promos.json" "$T/promos.dr.json"
 printf '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/other` |\n\n## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | `%s` |\n' "$T/repo" > "$T/cfg/repos/acme__other/config.md"
 git -C "$T/repo" push -q origin "$L5SHA:refs/heads/feat/ob"; git -C "$T/repo" fetch -q origin
-printf '{"version":1,"batch":"OB","base":"feat/ob","tickets":{"OB-1":{"key":"OB-1","state":"held","held_by":"L-9","held_outside":"L-9"}}}\n' > "$OTQ"
+obq feat/ob
 printf '[{"number":203,"state":"MERGED","title":"fix: L-9 x","headRefName":"fix/L-9-x","baseRefName":"epic/L9","mergedAt":"2026-11-01T10:00:00Z"}]\n' > "$T/prs.other.json"
 printf '[{"number":95,"headRefName":"epic/L9","baseRefName":"main","mergedAt":"2026-11-03T09:00:00Z","mergeCommit":{"oid":"%s"}}]\n' "$L5SHA" > "$T/promos.json"
 rec DR-17 A '"blockers":[{"key":"OB-1","category":"new","type":"Story"}]'
@@ -1125,7 +1129,7 @@ check "DS-1140 held in another repo's feature batch on a blocker squash-promoted
   '[ $rc17 -eq 0 ] && ! grep -q "desk-waits" <<< "$out17" && [ "$(qget tickets.DR-17)" != undefined ]'
 git -C "$T/repo" push -q origin --delete feat/ob
 mv "$T/promos.dr.json" "$T/promos.json"; rm -f "$T/prs.other.json"
-mv "$T/prs.dr.json" "$T/prs.json"; rm -rf "$T/cfg/repos/acme__other" "$(dirname "$OTQ")" "$OTS"
+mv "$T/prs.dr.json" "$T/prs.json"; rm -rf "$T/cfg/repos/acme__other" "$T/checkouts" "$(dirname "$OTQ")" "$OTS"
 config yes; rm -f "$DESK_QUEUE"; [ -e "$T/queue.dr" ] && mv "$T/queue.dr" "$DESK_QUEUE"
 # #1312: a blocker in the batch Done in Jira (its first merge moved it there) that went round again since
 # is held while it has not merged its current work; one merged and not gone round again is not.
