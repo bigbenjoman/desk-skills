@@ -296,5 +296,12 @@ po_ready; q set-batch "promotion_approval={\"pr\":701,\"head\":\"$OLDFT\",\"targ
 date +%s > "$SD/promotion-owner-at"; RV_TICKETS="T-71"; RV_CONFIG="$T/config-po.md"; rvloop; rvloop; RV_CONFIG=""
 check "DS-1152 AC3: the merge path reads the grant again, and refuses a head the approval does not cover" \
   '[ -z "$(merged)" ] && echo "$out" | grep -q "#701 promotion PR at ${SHAFT:0:9}, HELD: your approval at ${OLDFT:0:9} into main is void"'
+# The owner record said merge on the row, but a child joined the batch since and is not merged into the
+# base: the merge path reads the children afresh (promotionReadiness), not the record.
+po_merge yes no; po_ready; q add T-72 Story B
+q set-batch "promotion.owner={\"pr\":701,\"owner\":\"driver\",\"next\":\"the merge driver merges it\",\"owned\":true,\"head\":\"$SHAFT\",\"since\":\"2026-11-06T10:00:00Z\",\"mode\":\"on\",\"merge\":\"standing\"}"
+date +%s > "$SD/promotion-owner-at"; RV_TICKETS="T-71 T-72"; RV_CONFIG="$T/config-po.md"; rvloop; rvloop; RV_CONFIG=""
+check "DS-1152 the merge path refuses a promotion PR whose children are not all merged, whatever the owner record says" \
+  '[ -z "$(merged)" ] && echo "$out" | grep -q "#701 promotion PR at ${SHAFT:0:9}, HELD: child(ren) T-72 not yet merged into feat/TC"'
 
 finish tree

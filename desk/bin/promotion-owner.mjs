@@ -505,13 +505,17 @@ export function approve(prArg, headArg, targetArg, { out = console.log, err = co
 }
 
 // The merge path's check, before each merge of the batch's promotion or epic PR <pr> at <head> into
-// <target> (merge-driver.sh promotion_covered): the rows and the queue read now. -> exit 0 to merge
-// (stdout the grant), 1 not (stdout why).
+// <target> (merge-driver.sh promotion_covered): the rows and the queue read now. Its children are read
+// now too (promotionReadiness), never from the owner record, which drive writes at most once every
+// PROMOTION_OWNER_SECS and keeps while the base is unread: a child requeued or added since must hold it.
+// -> exit 0 to merge (stdout the grant), 1 not (stdout why).
 export function covers(kind, prArg, head, target, { out = console.log } = {}) {
   let q = null;
   try { q = JSON.parse(readFileSync(process.env.DESK_QUEUE || E.queueFile(), 'utf8')); } catch (e) { out(`the queue could not be read (${lastLine(e)})`); return 1; }
   const p = q.promotion ?? {};
   if (p.pr == null || String(p.pr) !== String(prArg)) { out(`#${prArg} is not the batch's promotion PR`); return 1; }
+  const ready = promotionReadiness(q);
+  if (ready && !ready.ready) { out(unreadyWhy(ready)); return 1; }
   const c = mergeCovered({ kind, pr: p.pr, head, target, source: E.configValue('default-branch') || 'main',
     mode: ownerMode(E.configValue(MODE_ROW)), merge: mergeOn(E.configValue(MERGE_ROW)), prodOff: prodOff(E.configValue(PROD_ROW)),
     approval: q.promotion_approval ?? null, carried: promotionHolds(Object.values(q.tickets ?? {}), p.since ?? null) });
