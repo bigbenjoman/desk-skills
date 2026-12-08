@@ -130,14 +130,23 @@ pushing, a worker runs `tests/related.sh` on its own machine and the PR records 
 which suites it left to CI. Every run, pull requests included, uses
 Node 24, the version desk runs on. The `macOS` workflow's scheduled run skips the suite when main's
 head is the commit the lane last tested, green or red; a dispatch always runs it. While the Linux
-run is red, or the macOS lane is red, cancelled or over 36 hours old (a skip on the commit it last
+run is red, or the macOS lane is red, cancelled or over 12 hours old (a skip on the commit it last
 tested keeps it fresh), an issue labelled `ci-main-red` stays open, assigned to the repo's
-owner, and `/desk-needs-you` lists it for them.
+owner, and `/desk-needs-you` lists it for them. The auto-release installs only a commit the macOS
+lane has passed, which means all of its shards succeeded on that commit. Until the lane passes one,
+the installed version stays where it is.
 
 The Linux suites run in parallel `shard` jobs (`SHARDS` in `tests/plan_shards.mjs`, six), which it balances by each
 suite's duration on main's latest push run (its `suite-durations` artifact), or, when none can be
 fetched, the committed `tests/suite_durations.json`, and it says which. Each shard runs three suites
 at once, so it plans six times three lanes; a suite with no duration is planned at the 75th percentile.
+On a pull request it leaves out the suites a `desk/local-gate` status on the head (`desk/bin/local-gate.mjs`)
+says passed on the tree CI checked out, and names them as passed locally. The status names a suite by
+its file with `_` and `.` as `-` (`test-ci-mjs` for `test_ci.mjs`), since §4 Local gate attestation
+names take only lowercase letters, digits and `-`. Only the newest such status
+counts, only a success, and only one posted by desk's GitHub App: its bot user's id and the App's id
+are the `DESK_APP_BOT_ID` and `DESK_APP_ID` repo variables, and with either unset nothing counts.
+`test_lint.sh` and the browser suites always run. A push reads no status.
 The one check named `tests` passes only when every shard and the bash 3.2 check did, and names each
 failed shard's suites. To refresh the committed durations from a green run on main:
 `gh run view <run id> --log | node tests/plan_shards.mjs --record`.

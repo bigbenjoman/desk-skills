@@ -335,6 +335,27 @@ check "DS-763 AC5 a pass that fails to run on one tree is reported not compared,
 cmp "$T/crash" "$T/base"
 check "DS-763 AC5 a crash on the base is not compared either" '[ $rc = 2 ] && echo "$out" | grep -qF "not compared: the pass failed to run on the base"'
 
+# A recording $1 of one run that parks A-1 for $2, naming scratch dirs mktemp made in the TMPDIR $3
+# ("$3/pass-setup.XXXXXX", so a TMPDIR ending in a slash, as a Mac's does, gives a //) with the random
+# name $4, in its output and its queue.
+mkrec(){ mkdir -p "$T/$1/test_pass_x.sh"
+  cat > "$T/$1/test_pass_x.sh/1.json" <<EOF
+{"run":1,"started":1000,"ended":2000,"at_line":0,"exit":0,"signal":null,"archive":null,
+ "out":"parked A-1: $2\nlog in $3/pass-setup.$4/state/logs/A-1.log\n",
+ "queue":{"tickets":{"A-1":{"state":"parked","why":"$2","wt":"$3/test-pass-other.$4/wt/A-1"}}}}
+EOF
+}
+mkdir -p "$T/own-tmp"
+mkrec mk-base 'no CI' "$T/own-tmp/" AbC123; mkrec mk-same 'no CI' "$T/own-tmp/" xY9z8Q; mkrec mk-why 'red CI' "$T/own-tmp/" xY9z8Q
+dcmp(){ out=$(TMPDIR=$1 node "$S/compare_pass.mjs" diff "$T/$2" "$T/$3"); rc=$?; }
+dcmp "$T/own-tmp/" mk-base mk-same
+check "DS-1414 AC1 runs that differ only in a mktemp dir's name under a TMPDIR ending in a slash are the same" '[ $rc = 0 ] && [ "$out" = "compare_pass: 1 pass run(s) compared, 0 differ, 0 not compared" ]'
+mkrec mk-base2 'no CI' "$T/own-tmp/sub" AbC123; mkrec mk-same2 'no CI' "$T/own-tmp/sub" xY9z8Q
+dcmp "$T/own-tmp/sub" mk-base2 mk-same2
+check "DS-1414 AC1 and under any other TMPDIR" '[ $rc = 0 ] && [ "$out" = "compare_pass: 1 pass run(s) compared, 0 differ, 0 not compared" ]'
+dcmp "$T/own-tmp/" mk-base mk-why
+check "DS-1414 AC2 runs that also differ in a park reason are still listed as differing" '[ $rc = 1 ] && echo "$out" | grep -qxF "  queue A-1 why: base \"no CI\", head \"red CI\"" && echo "$out" | grep -qxF "  output head: parked A-1: red CI" && ! echo "$out" | grep -q "pass-setup\|test-pass-other"'
+
 # PASS_CMP_KEEP=1 ($1 is 1 or empty), each run in its own scratch TMPDIR $2: the list on stdout, the
 # directory it kept (if it says so) and the command it prints to list them again.
 keep(){ mkdir -p "$T/$2"

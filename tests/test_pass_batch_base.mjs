@@ -315,6 +315,37 @@ const written = (as, field) => { const w = batchWrites(as).find((x) => x.startsW
   t('DS-1225 AC2 a dry run records nothing', batchWrites(sync(snap({}, { dry: true }), { sync: { ok: false, reason: 'slot', merged: 3, why } })).length, 0);
 }
 
+// DS-1194: config §3b "Feature main first". A file the base's sync keeps conflicting on is named with a
+// main-first recommendation (AC3); a base past its lag that this pass did not sync spawns nothing new at
+// on (AC4); a base within its lag, with no repeat conflict, changes nothing (AC5).
+{
+  const why = 'the push to feat/x waits on the preview build for acme: held';
+  const slot = { sync: { ok: false, reason: 'slot', merged: 21, why } };
+  const repeats = [{ file: 'src/a.ts', heads: 2, last: '2026-11-17T09:00:00.000Z' }];
+  const item = 'main first: syncing main into feat/x conflicted on src/a.ts at 2 base heads within 14 days, the last 2026-11-17: land this batch\'s change to src/a.ts on main first, so the next sync stops meeting it';
+  t('DS-1194 AC3 a file the sync conflicted on at two base heads is one item, naming it and recommending main first',
+    j(waiting(sync(snap({}, { mainFirst: 'on', repeats })))), j([`${item} (config §3b "Feature main first" on)`]));
+  t('DS-1194 AC3 at shadow too', j(waiting(sync(snap({}, { mainFirst: 'shadow', repeats })))), j([`${item} (config §3b "Feature main first" shadow)`]));
+  t('DS-1194 AC3 at off it is not said', j(waiting(sync(snap({}, { mainFirst: 'off', repeats })))), '[]');
+  for (const [name, s, answers] of [['the base gate runs', snap({ feature: true }, { mainFirst: 'on', gateBusy: true }), { behind: 21 }], ['the sync waits for the slot', snap({ feature: true }, { mainFirst: 'on' }), { behind: 21, ...slot }]]) {
+    const as = sync(s, answers);
+    t(`DS-1194 AC4 a feature base past its lag and not synced spawns no new ticket (${name})`, j([state(as).baseHold, state(as).baseLag]), j([true, 'feat/x is 21 commit(s) behind main, more than the 20 it may lag']));
+    t(`DS-1194 AC4 and says why, as a wait that clears once it syncs (${name})`, as.filter((a) => a.type === 'report' && a.list === 'waiting' && a.cause === 'rerun').map((a) => a.line).join(),
+      'base sync: feat/x is 21 commit(s) behind main, more than the 20 it may lag, and not synced this pass, so no new ticket spawns until it syncs (config §3b "Feature main first" on)');
+  }
+  const shadow = sync(snap({ feature: true }, { mainFirst: 'shadow', gateBusy: true }), { behind: 21 });
+  t('DS-1194 AC4 at shadow it holds nothing and says what on would', j([state(shadow).baseHold, lines(shadow).at(-1)]),
+    j([false, 'base sync: feat/x is 21 commit(s) behind main, more than the 20 it may lag, and not synced this pass; config §3b "Feature main first" on would start no new ticket until it syncs (shadow, so spawning carries on)']));
+  t('DS-1194 AC4 a base past its lag that this pass synced holds nothing', state(sync(snap({ feature: true }, { mainFirst: 'on' }), { behind: 21 })).baseHold, false);
+  t('DS-1194 AC4 a lag that could not be read holds nothing', state(sync(snap({}, { mainFirst: 'on', gateBusy: true }), { behind: null })).baseHold, false);
+  for (const [name, fields, answers] of [['synced', {}, {}], ['the base gate runs', { gateBusy: true }, {}], ['the sync waits for the slot', {}, slot], ['the sync is refused', {}, { sync: { ok: false, reason: 'push', why: 'refused' } }]]) {
+    const off = sync(snap({ feature: true }, { ...fields, mainFirst: 'off' }), answers);
+    const on = sync(snap({ feature: true }, { ...fields, mainFirst: 'on', repeats: [] }), answers);
+    t(`DS-1194 AC5 within its lag and with no repeat conflict, on changes nothing (${name})`, j(on), j(off));
+  }
+  t('DS-1194 an unreadable row is said', waiting(sync(snap({}, { mainFirstBad: 'config §3b "Feature main first" is "maybe" — want off, shadow or on; read as off' }))).length, 1);
+}
+
 // The base push grant.
 {
   const ask = { perm: 'ask', key: 'batch-base-push', ok: false };

@@ -166,7 +166,7 @@ writeFileSync(join(m.home, 'installed.json'), JSON.stringify({ commit: m.p }));
 writeFileSync(process.env.GH_VIEW, JSON.stringify({ state: 'OPEN', mergeCommit: null }));
 m.g('reset', '-q', '--hard', m.p);
 const step = spawnSync(process.execPath, ['--input-type=module', '-e', `const { autoRelease } = await import(${JSON.stringify(join(ROOT, 'desk/bin/maintenance.mjs'))}); console.log(JSON.stringify(await autoRelease({ dir: ${JSON.stringify(m.dir)}, src: ${JSON.stringify(m.src)} })));`],
-  { encoding: 'utf8', env: { ...process.env, DESK_HOME: m.home, DESK_RELEASE_CHECK_CMD: 'echo success #', HOME: m.base } });
+  { encoding: 'utf8', env: { ...process.env, DESK_HOME: m.home, DESK_RELEASE_CHECK_CMD: 'echo success #', DESK_RELEASE_MACOS_CMD: 'echo success #', HOME: m.base } });
 const said = (() => { try { return JSON.parse(step.stdout).lines.join('\n'); } catch { return step.stderr; } })();
 t('AC2 auto-release: a pinned desk installs nothing while the revert PR is open', [/not installed: desk is pinned to/.test(said), m.g('rev-parse', 'HEAD') === m.p], [true, true]);
 
@@ -174,7 +174,7 @@ t('AC2 auto-release: a pinned desk installs nothing while the revert PR is open'
 const updating = () => writeFileSync(join(m.dir, 'maintenance.json'), JSON.stringify({ week: iso(T0 - 2 * H), phase: 'updating', since: iso(T0 - 2 * H), window: 'Mon 06:30 UTC' }));
 const windowPass = () => {
   const p = spawnSync(process.execPath, ['--input-type=module', '-e', `const { maintenance } = await import(${JSON.stringify(join(ROOT, 'desk/bin/maintenance.mjs'))}); console.log(JSON.stringify(await maintenance({ dir: ${JSON.stringify(m.dir)} })));`],
-    { encoding: 'utf8', env: { ...process.env, DESK_HOME: m.home, DESK_SOURCE_CHECKOUT: m.src, DESK_RELEASE_CHECK_CMD: 'echo success #', HOME: m.base, XDG_CONFIG_HOME: join(m.base, 'config'),
+    { encoding: 'utf8', env: { ...process.env, DESK_HOME: m.home, DESK_SOURCE_CHECKOUT: m.src, DESK_RELEASE_CHECK_CMD: 'echo success #', DESK_RELEASE_MACOS_CMD: 'echo success #', HOME: m.base, XDG_CONFIG_HOME: join(m.base, 'config'),
       DESK_REBOOT_CHECK_CMD: 'echo summary: dirty=0 unpushed=0 heavy=0 filevault=off', DESK_RESTART_CMD: 'true' } });
   try { return JSON.parse(p.stdout).lines.join('\n'); } catch { return p.stderr; }
 };

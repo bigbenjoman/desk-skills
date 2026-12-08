@@ -13,21 +13,24 @@
 //   tracker {key}     -> the ticket's Jira status category, or null where it cannot be read
 //   evidence {key}    -> {head, base}: a failed ticket's branch head and the base's head, each null unread
 //   pr-state {pr}     -> { state: OPEN | CLOSED | MERGED, mergedAt }, or null unread
+//   worktree {wt, pr} -> { users, dirty, unpushed, branch, head, onPr } (settle.mjs worktreeRead), null where unread
 //   issue {key}       -> settle.mjs issueOf of the issue, { exists: false } where Jira has no such issue,
 //                        or null unread
 //   settle {rule, shadow, id, key, verb, would, did, question, option, category, ...}
 //                     -> whether the verb was carried out. verb: release | closeout {pr} | set {fields} |
 //                        drop | clear-put-off {putOff, dir} | requeue | raise | close {pr, comment} |
-//                        link {other} (key is blocked by other) | unlink {other}. At
+//                        link {other} (key is blocked by other) | unlink {other} |
+//                        drop-worktree {wt, branch, head}. At
 //                        shadow nothing is carried out, and `would` is logged. `question`, `option` and
 //                        `category` are its entry in the decision log
 //   note {rule, id, key, line}  a line said once and changing nothing (an untyped park, a precondition
 //                               a settle verb found unmet)
-//   wait {key, cause, line}     a line for the person this pass (a PR close §3 asks for)
+//   wait {key, cause, line}     a line for the person this pass (a PR close §3 asks for, a finished
+//                               ticket's worktree kept for the work it holds)
 //   failed {key, cause, line}   the standing line of a failed ticket this step retries or has raised
 //   ledger {ledger}             what the step remembers between passes (<state>/reconcile.json)
 import { createHash } from 'node:crypto';
-import { isHeld, spinePark, leftPark, stoppedHold, dateHeld, personStepPark, mergedCurrent, failedWhy } from '../batch-state.mjs';
+import { isHeld, stoppedHold, dateHeld, personStepPark, mergedCurrent, failedWhy } from '../batch-state.mjs';
 import { closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { outsideLanded } from './parks.mjs';
 import { blockersOf } from '../queue-states.mjs';
@@ -36,24 +39,12 @@ import { parkClass, WAITING_CLASSES } from '../failure-class.mjs';
 import { subjectOf } from '../decider.mjs';
 import { questionKey } from '../not-now.mjs';
 import { normaliseLine } from '../evidence.mjs';
-import { UNREADABLE } from '../clears-when.mjs';
-import { releaseLanded, closeSuperseded, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, CLOSE_GRANT,
+import { claimed, ownPark, clearsKeys, typedKey } from '../reconcile-modes.mjs';
+import { releaseLanded, closeSuperseded, dropWorktree, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, CLOSE_GRANT, DROP_WORKTREE,
   linkMirror, blockedByLines, LINK_MIRROR, LINK_GRANT, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from './settle.mjs';
 import { projectOf } from '../link-requests.mjs';
 
-export const MASTER_ROW = 'auto-reconcile';
-export const RULES = Object.freeze(['reconcile-done-merged', 'reconcile-person-step', 'reconcile-landed-hold', 'reconcile-typed-clears', 'reconcile-retry']);
-const RANK = { off: 0, shadow: 1, on: 2 };
-const modeOf = (raw, unset) => { const v = String(raw ?? '').trim().toLowerCase(); return Object.hasOwn(RANK, v) ? v : unset; };
-// Each rule's mode, from `read(rowId)`: the lower of the master row (unset is off) and its own (unset is on).
-export function ruleModes(read) {
-  const master = modeOf(read(MASTER_ROW), 'off');
-  return Object.fromEntries(RULES.map((r) => {
-    const own = modeOf(read(r), 'on');
-    return [r, RANK[own] < RANK[master] ? own : master];
-  }));
-}
-export const anyRule = (modes) => Object.values(modes).some((m) => m !== 'off');
+export { MASTER_ROW, RULES, ruleModes, anyRule, keysNamed } from '../reconcile-modes.mjs';
 
 // A failed ticket is requeued on a timer at most twice per ticket, failure class and head, the first
 // RETRY_WAIT_MS[0] after the pass that first saw the failure; the failure after those is the person's.
@@ -65,16 +56,6 @@ export const SAID_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
 const h = (s) => createHash('sha256').update(String(s)).digest('hex').slice(0, 12);
 // What a wait is about, however it is worded: the ticket, its cause class and its subject.
 export const waitSubject = (key, text) => `${key}|${parkClass(text).class}|${subjectOf(text, key) ?? questionKey(text)}`;
-// Every ticket key a line of prose names, once each.
-export const keysNamed = (text, pattern) => {
-  const own = pattern ? [...String(text ?? '').matchAll(new RegExp(`(?<![A-Za-z0-9_])(?:${pattern})(?![A-Za-z0-9_])`, 'gi'))].map((m) => m[0]) : [];
-  const other = String(text ?? '').match(/(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9_]*-\d+(?![A-Za-z0-9_])/g) ?? [];
-  return [...new Set([...own, ...other].map((k) => k.toUpperCase()))];
-};
-
-const claimed = (t) => !!t.park?.claim?.session;
-// A parked ticket this step may act on: not one a session holds, nor a spine's or finished batch's park.
-const ownPark = (t) => t.state === 'parked' && !claimed(t) && !spinePark(t) && !leftPark(t);
 const waiting = (t) => (t.state === 'parked' ? ownPark(t) : t.state === 'failed' || t.state === 'triaged');
 
 // One settle. At shadow each is yielded once, however many passes would make it.
@@ -224,6 +205,44 @@ function* supersededPrs(s) {
   }
 }
 
+// Each worktree in the Worktrees directory of a finished ticket: one recorded done in this batch, or one no
+// batch holds whose ticket is done in Jira (dropped, or finished outside a batch). It is removed where no
+// process works in it and it holds nothing a remote lacks. One holding work is kept, and at on the person
+// is given it each pass with the command that settles it; any other precondition unmet is said once. A
+// ticket still being worked is never read, and nor is a worktree no batch holds while a batch is unread.
+function* finishedWorktrees(s) {
+  for (const d of s.worktreeDirs ?? []) {
+    const t = s.tickets[d.name];
+    let finished;
+    if (t) {
+      // A ticket that records a worktree elsewhere has this one as no worktree of its own.
+      if (t.state !== 'done' || (t.worktree && t.worktree.replace(/\/+$/, '') !== d.path)) continue;
+      finished = 'done';
+    } else {
+      if (s.ownersUnread || s.owned?.has(d.name) || !d.tracker) continue;
+      if ((yield { type: 'tracker', key: d.name }) !== 'done') continue;
+      finished = 'dropped';
+    }
+    const fix = !!(t?.fix && !t.fix.finished);
+    const pr = t?.result?.pr ?? null;
+    const read = fix ? null : yield { type: 'worktree', wt: d.path, pr };
+    const st = { key: d.name, wt: d.path, root: s.root, finished, fix, pr, users: null, dirty: null, unpushed: null, branch: null, head: null, onPr: false, ...read };
+    const pre = dropWorktree.preconditions(st);
+    if (!pre.ok) {
+      if (pre.hold && s.modes[DROP_WORKTREE] === 'on') {
+        yield { type: 'wait', key: d.name, cause: 'step', line: `${d.name}: its worktree ${d.path} is kept: ${pre.why}. To clear it, ${dropWorktree.settle(st, pre.hold)}; a pass removes it once it holds nothing a remote lacks` };
+      } else yield* noteOnce(s, DROP_WORKTREE, `${d.path}|unmet|${pre.why}`, d.name, `worktree ${d.path} kept: ${pre.why}`);
+      continue;
+    }
+    const undo = dropWorktree.undo(st);
+    const gone = `worktree ${d.path}${st.branch ? ` and its branch ${st.branch}` : ''}`;
+    const why = `${d.name} is ${finished === 'done' ? 'done' : 'done in Jira and in no batch'}, and it holds nothing a remote lacks`;
+    yield* settle(s, DROP_WORKTREE, { id: `${d.path}|${st.head}`, key: d.name, ...dropWorktree.act(st), category: 'engineering', undo,
+      would: `would remove its ${gone}: ${why} (undo: ${undo})`, did: `${gone} removed: ${why} (undo: ${undo})`,
+      question: `${d.name} is finished and its worktree ${d.path} holds nothing a remote lacks: remove it?`, option: 'remove it' });
+  }
+}
+
 // Each queued tracker ticket not done has its "Blocked by <KEY>" lines mirrored as Blocks links, its
 // description read again at most every MIRROR_EVERY_MS. A link the mirror made (ledger.mirrored) is
 // removed once its line has gone; one removed by a person while its line stands is not made again. A link
@@ -336,17 +355,16 @@ function* mirrorLinks(s) {
 // An unreadable clears-when naming exactly one other ticket waits on that ticket being done. One naming
 // several is left as it is, and said once for its ticket, cause and subject.
 function* typedClears(t, s) {
-  const c = t.park?.clears_when;
-  if (!ownPark(t) || isHeld(t) || c?.kind !== UNREADABLE) return;
   // Other tickets only: its own key names nothing it waits on. A token of another project's shape counts, so a doubtful wait is left.
-  const keyRe = s.ticketPattern ? new RegExp(`^(?:${s.ticketPattern})$`, 'i') : null;
-  const keys = keysNamed(c.text, s.ticketPattern).filter((k) => k !== t.key.toUpperCase());
+  const keys = clearsKeys(t, s.ticketPattern);
+  if (!keys) return;
+  const c = t.park.clears_when;
   if (keys.length >= 2) {
     yield* noteOnce(s, 'reconcile-typed-clears', `untyped|${waitSubject(t.key, c.text)}`, t.key, `untyped: its clears-when "${c.text}" names ${keys.join(', ')}, so it is left as it is`);
     return;
   }
-  const [key] = keys;
-  if (!key || !keyRe || !keyRe.test(key)) return;
+  const key = typedKey(keys, s.ticketPattern);
+  if (!key) return;
   yield* settle(s, 'reconcile-typed-clears', {
     id: `${t.key}|${key}|${h(c.text)}`, key: t.key, verb: 'set', category: 'engineering',
     fields: [`park.clears_when=${JSON.stringify({ kind: 'ticket-done', ticket: key })}`],
@@ -419,7 +437,9 @@ function* retry(t, s, ledger) {
 // stepPutOffs ([{ticket: 'step:<KEY>', question, dir}], the put-off step items). For the settle verbs
 // (pass/settle.mjs), whose modes are in `modes` too: prs (the open PRs into the base, as the pass lists
 // them, with headRefOid), handle (desk's logins), repo (§0 GitHub repo), closeGrant (§3 pr-close-superseded)
-// and linkGrant (§3 jira-edit).
+// and linkGrant (§3 jira-edit); worktreeDirs ([{name, path, tracker}], each folder in §2 Worktrees directory,
+// `tracker` where its name is a tracker key), root (the main checkout), owned (the keys other batches hold)
+// and ownersUnread.
 export function* decideReconcile(s) {
   const fresh = ([, at]) => Date.parse(s.passAt) - Date.parse(at) < SAID_KEEP_MS;
   const kept = Object.entries(s.ledger?.said ?? {}).filter(fresh);
@@ -447,5 +467,6 @@ export function* decideReconcile(s) {
   if (on(s, 'reconcile-person-step')) yield* personStepPutOffs(view);
   if ((s.modes[CLOSE_SUPERSEDED] ?? 'off') !== 'off') yield* supersededPrs(view);
   if ((s.modes[LINK_MIRROR] ?? 'off') !== 'off') yield* mirrorLinks(view);
+  if ((s.modes[DROP_WORKTREE] ?? 'off') !== 'off') yield* finishedWorktrees(view);
   yield { type: 'ledger', ledger };
 }
