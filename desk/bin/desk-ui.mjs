@@ -78,6 +78,17 @@
 //                                 | failed }; signed in, the folder is added as unused (logins pin claude
 //                                 <name> where the file pins accounts, else logins set … unused); failed after
 //                                 ADD_WAIT_MS, on the same account as another login, or with desk's output
+// Every subscription by its number (desk-env subscription list): GET /api/subscriptions is the list
+// --json, each row with its usage (reading, workers, limit) and each repo's coding and reviews;
+// GET /api/subscriptions/<n> is one row, an OpenCode Go one with `key` (waiting for key, ready, key
+// refused, or not checked) and `key_file`; GET /api/subscriptions/<n>/models is desk-env subscription models
+// <n> --json. A read desk-env refuses is 409 with its text, an unknown number 404.
+//   POST /api/subscriptions/<n>/role {role}       desk-env subscription default <coding|reviews> <n>; the body
+//                                 adds `was`, the role's default before and the workers finishing on it
+//   PUT  /api/subscriptions/<n>/model {model}     desk-env subscription model <n> <model>
+//   PUT  /api/repos/<slug>/coding|reviews {subscription}   desk-env subscription set <slug> <role> <n|default>
+//   POST /api/subscriptions {kind: 'opencode-go', name}    desk-env subscription add opencode-go <name>; the
+//                                 body adds its number `n` and `key_file`, where its key goes
 // <slug> is the snapshot's repos[].slug; <repo> is that repo's name, as needs-you names it. For record
 // and undo-not-now <KEY> is needs-you's item key (a ticket key, usage-limit, step:…), which needs-you
 // must list for the repo; for answer it is a ticket key.
@@ -320,6 +331,18 @@ const SUB_EMAIL = /^[^\s@-][^\s@]{0,99}@[^\s@]{1,100}$/;
 // Every subscription write runs in this one lane: a pin and a turn off of the same subscription must not
 // pass each other, as desk refuses one against the other.
 const SUBS_LANE = ':subscriptions';
+// The numbered subscriptions' routes. A number, a name and a model only ever reach desk-env as one
+// argument each, and none may read as a flag; desk-env decides whether each is one it takes.
+const SUB_N = /^[1-9]\d{0,3}$/;
+const GO_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+const SUB_ROLES = new Set(['coding', 'reviews']);
+const ROLE_FIELDS = new Set(['role']);
+const MODEL_FIELDS = new Set(['model']);
+const PIN_FIELDS = new Set(['subscription']);
+const ADD_FIELDS = new Set(['kind', 'name']);
+// An OpenCode Go key as OpenCode judged it (go-usage.mjs checkGoKey): [state, what the window says].
+const KEY_STATE = { missing: ['waiting', 'waiting for key'], accepted: ['ready', 'ready'], refused: ['refused', 'key refused'], error: ['unchecked', 'key not checked'] };
 // How long an added subscription's sign-in is waited for (screen-spec §11.4, the canvas's 10 min).
 export const ADD_WAIT_MS = 10 * 60 * 1000;
 // Try again on the Bills tab reads one supplier again (cost-cache.mjs refresh --supplier), one reading
@@ -851,12 +874,21 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // ---- subscription writes (screen-spec §11.4, desktop-architecture §4.3) ----
   // One desk-env command in the subscriptions lane. A refusal (SUB_STATUS) is desk's own text, sent as
   // written; a write that took tells the change stream at once, so every screen shows it within a second.
-  const deskEnvWrite = (path, args) => inLane(SUBS_LANE, async () => {
+  // deskEnvRun runs in a turn of the lane already; deskEnvWrite takes one.
+  const deskEnvRun = async (path, args) => {
     const r = await run(join(binDir(), 'desk-env.mjs'), args, { env: E.otherRepoEnv() });
     audit(path, ['desk-env.mjs', ...args], r.exit);
     if (r.exit === 0) feed.changed();
     return r;
-  });
+  };
+  const deskEnvWrite = (path, args) => inLane(SUBS_LANE, () => deskEnvRun(path, args));
+  // A desk-env read, parsed: { ran, json }, json null unless it exited 0 printing JSON.
+  const deskEnvJson = async (args) => {
+    const ran = await run(join(binDir(), 'desk-env.mjs'), args, { env: E.otherRepoEnv() }, READ_TIMEOUT_MS);
+    let json = null;
+    if (ran.exit === 0) try { json = JSON.parse(ran.stdout); } catch { /* not JSON */ }
+    return { ran, json };
+  };
   async function runDeskEnv(res, path, args, more = {}) {
     let ran;
     try { ran = await deskEnvWrite(path, args); } catch (e) { console.error(`desk-ui: ${args.slice(0, 2).join(' ')}: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
@@ -880,6 +912,130 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       next = nextPassAt(own, clock());
     } catch (e) { console.error(`desk-ui: subscription: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     return runDeskEnv(res, path, ['subscription', 'set', slug, to], { next_pass_at: next });
+  }
+
+  // ---- every subscription, numbered (Usage & costs' Subscriptions tab) ----
+  // desk-env subscription list --json, read in the subscriptions lane, as the list moves a repo's
+  // config pin into the file; each row joined with its usage (desk-q-model subscriptionUsageJson).
+  //   -> { body } | { refuse }
+  async function subscriptionsRead() {
+    const { ran, json } = await inLane(SUBS_LANE, () => deskEnvJson(['subscription', 'list', '--json']));
+    if (!json) return { refuse: deskRefusal(ran) };
+    const { Q, all } = await loadAll();
+    const use = new Map(Q.subscriptionUsageJson(all, { now: clock() }).map(({ n, ...u }) => [n, u]));
+    const rows = json.subscriptions.map((s) => ({ ...s, ...(use.get(s.n) ?? { reading: null, workers: null, limit: null }) }));
+    return { body: { file: tilde(json.file), exists: json.exists, errors: json.errors, subscriptions: rows, repos: json.repos } };
+  }
+  // desk-env's refusal of a read (exit 1 or 4: its text, 409), or a failure (500).
+  const deskRefusal = (ran) => (SUB_STATUS[ran.exit] === 409 ? [409, 'subscription', (ran.stderr || ran.stdout).trim()]
+    : (console.error(`desk-ui: desk-env exited ${ran.exit}: ${ran.stderr.trim().slice(0, 300)}`), [500, 'read', "Could not run desk's command; see the server log."]));
+  const numberOf = (res, part) => { if (SUB_N.test(part)) return part; refuse(res, 404, 'subscription', `There is no subscription #${String(part).slice(0, 20)}.`); return null; };
+
+  // GET /api/subscriptions and GET /api/subscriptions/<n>. One OpenCode Go subscription carries `key`,
+  // its key as OpenCode judges it now (go-usage.mjs checkGoKey), and `key_file`.
+  async function subscriptionsGet(res, part) {
+    const n = part === undefined ? null : numberOf(res, part);
+    if (part !== undefined && !n) return;
+    let r;
+    try { r = await subscriptionsRead(); } catch (e) { console.error(`desk-ui: subscriptions: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
+    if (r.refuse) return refuse(res, ...r.refuse);
+    if (!n) return send(res, 200, r.body);
+    const row = r.body.subscriptions.find((s) => s.n === Number(n));
+    if (!row) return refuse(res, 404, 'subscription', `There is no subscription #${n}: the subscriptions are #1 to #${r.body.subscriptions.length}.`);
+    if (row.kind !== 'opencode-go') return send(res, 200, row);
+    const G = await import('./go-usage.mjs');
+    const sub = G.goSubscriptions().find((s) => s.n === row.n && s.name === row.name);
+    if (!sub) return refuse(res, 409, 'subscription', `#${n} changed while it was read. Read it again.`);
+    const c = await G.checkGoKey(sub);
+    const [state, label] = KEY_STATE[c.state] ?? KEY_STATE.error;
+    return send(res, 200, { ...row, key: { state, label, why: c.why ?? null }, key_file: tilde(sub.dir) });
+  }
+
+  // GET /api/subscriptions/<n>/models: desk-env subscription models <n> --json, each model OpenCode offers
+  // the Go subscription, benched or not.
+  async function modelsGet(res, part) {
+    const n = numberOf(res, part);
+    if (!n) return;
+    let r;
+    try { r = await deskEnvJson(['subscription', 'models', n, '--json']); } catch (e) { console.error(`desk-ui: models: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
+    return r.json ? send(res, 200, r.json) : refuse(res, ...deskRefusal(r.ran));
+  }
+
+  // POST /api/subscriptions {kind: 'opencode-go', name}: desk-env subscription add opencode-go <name>. The
+  // answer adds its number and the key file its key goes in. A Claude subscription is added through
+  // POST /api/logins.
+  async function addSubscription(req, res, path, query) {
+    const body = await jsonOnly(req, res, query, ADD_FIELDS);
+    if (!body) return;
+    const { kind, name } = body;
+    if (kind !== 'opencode-go') return refuse(res, 400, 'kind', 'kind is opencode-go: a Claude subscription is added by signing it in (POST /api/logins), a Codex one in desk-q view 6 (Usage).');
+    if (typeof name !== 'string' || !GO_NAME.test(name)) return refuse(res, 400, 'name', 'name is letters, digits, dots, dashes and underscores, starting with a letter or digit.');
+    let ran;
+    try { ran = await deskEnvWrite(path, ['subscription', 'add', kind, name]); } catch (e) { console.error(`desk-ui: add: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
+    let more = {};
+    if (ran.exit === 0) {
+      const s = (await import('./go-usage.mjs')).goSubscriptions().find((x) => x.name === name);
+      more = { n: s?.n ?? null, key_file: s ? tilde(s.dir) : null };
+    }
+    return send(res, SUB_STATUS[ran.exit] ?? 500, { ...ran, ...more });
+  }
+
+  // POST /api/subscriptions/<n>/role {role}: desk-env subscription default <role> <n>. The answer adds
+  // `was`, the role's default before, with the workers running on it, which finish there: only new work
+  // moves. null where <n> was the default already, or the change did not take.
+  async function setRole(req, res, path, part, query) {
+    const n = numberOf(res, part);
+    if (!n) return;
+    const body = await jsonOnly(req, res, query, ROLE_FIELDS);
+    if (!body) return;
+    const { role } = body;
+    if (typeof role !== 'string' || !SUB_ROLES.has(role)) return refuse(res, 400, 'role', 'role is coding or reviews.');
+    let done;
+    try {
+      done = await inLane(SUBS_LANE, async () => {
+        const before = await deskEnvJson(['subscription', 'list', '--json']);
+        const old = before.json?.subscriptions.find((s) => s[role] === 'default' && s.n !== Number(n)) ?? null;
+        return { ran: await deskEnvRun(path, ['subscription', 'default', role, n]), old };
+      });
+    } catch (e) { console.error(`desk-ui: role: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
+    let was = null;
+    if (done.ran.exit === 0 && done.old) {
+      let workers = null;
+      try {
+        const { Q, all } = await loadAll();
+        workers = Q.subscriptionUsageJson(all, { now: clock() }).find((u) => u.n === done.old.n)?.workers ?? null;
+      } catch (e) { console.error(`desk-ui: role: workers: ${e.message}`); }
+      was = { n: done.old.n, kind: done.old.kind, name: done.old.name, workers };
+    }
+    return send(res, SUB_STATUS[done.ran.exit] ?? 500, { ...done.ran, was });
+  }
+
+  // PUT /api/subscriptions/<n>/model {model}: desk-env subscription model <n> <model>, which takes only a
+  // benched OpenCode Go model.
+  async function setModel(req, res, path, part, query) {
+    const n = numberOf(res, part);
+    if (!n) return;
+    const body = await jsonOnly(req, res, query, MODEL_FIELDS);
+    if (!body) return;
+    const { model } = body;
+    if (typeof model !== 'string' || !MODEL_ID.test(model)) return refuse(res, 400, 'model', 'model is a model id, as GET /api/subscriptions/<n>/models lists it.');
+    return runDeskEnv(res, path, ['subscription', 'model', n, model]);
+  }
+
+  // PUT /api/repos/<slug>/coding|reviews {subscription: <n> | 'default'}: desk-env subscription set <slug>
+  // <role> <n|default>. <slug> is the repo's slug, or its name where one repo has it.
+  async function setRepoPin(req, res, path, slugPart, role, query) {
+    const body = await jsonOnly(req, res, query, PIN_FIELDS);
+    if (!body) return;
+    let name;
+    try { name = decodeURIComponent(slugPart); } catch { return refuse(res, 400, 'repo', 'That is not a configured repo.'); }
+    const to = body.subscription === 'default' ? 'default' : Number.isInteger(body.subscription) && SUB_N.test(String(body.subscription)) ? String(body.subscription) : null;
+    if (!to) return refuse(res, 400, 'subscription', 'subscription is a subscription\'s number, or default.');
+    // As desk-env names a repo (repoNamed): a configured repo, with or without a batch.
+    const slugs = E.configuredRepos().map((r) => r.slug);
+    const hit = slugs.includes(name) ? [name] : slugs.filter((s) => s.split('__').pop() === name);
+    if (hit.length !== 1) return refuse(res, 400, 'repo', hit.length ? `${name} is ${hit.join(' and ')}: give the slug.` : 'That is not a configured repo.');
+    return runDeskEnv(res, path, ['subscription', 'set', hit[0], role, to]);
   }
 
   // POST /api/logins {op, tool, name, rule?}: desk-env logins set|default|remove claude <name> [rule];
@@ -1785,6 +1941,20 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       }
       const sb = path.match(/^\/api\/repos\/([^/]+)\/subscription$/);
       if (sb) return method === 'POST' ? setSubscription(req, res, path, sb[1], query) : refuse(res, 405, 'method', 'POST only.');
+      const rp = path.match(/^\/api\/repos\/([^/]+)\/(coding|reviews)$/);
+      if (rp) return method === 'PUT' ? setRepoPin(req, res, path, rp[1], rp[2], query) : refuse(res, 405, 'method', 'PUT only.');
+      if (path === '/api/subscriptions') {
+        if (method === 'POST') return addSubscription(req, res, path, query);
+        return reading ? subscriptionsGet(res) : refuse(res, 405, 'method', 'GET or POST only.');
+      }
+      const sn = path.match(/^\/api\/subscriptions\/([^/]+)(?:\/(role|model|models))?$/);
+      if (sn) {
+        const [, n, what] = sn;
+        if (!what) return reading ? subscriptionsGet(res, n) : refuse(res, 405, 'method', 'GET only.');
+        if (what === 'models') return reading ? modelsGet(res, n) : refuse(res, 405, 'method', 'GET only.');
+        if (what === 'role') return method === 'POST' ? setRole(req, res, path, n, query) : refuse(res, 405, 'method', 'POST only.');
+        return method === 'PUT' ? setModel(req, res, path, n, query) : refuse(res, 405, 'method', 'PUT only.');
+      }
       if (path === '/api/logins') return method === 'POST' ? loginWrite(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/terminal') return method === 'POST' ? openFolder(req, res, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/costs/refresh') return method === 'POST' ? refreshCosts(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');

@@ -3633,6 +3633,22 @@ function windowCell(x, k, now) {
   const off = x.login.rule === 'off';
   return [...(u.status ? [[`${u.status} `, off ? GREY : WARN]] : []), [`${u.pct}%`, off ? GREY : u.pct >= 100 || u.limited ? WARN : GOOD], ...(u.at == null ? [] : [[` ${resetText(u.at, now)}`, off ? GREY : null]])];
 }
+// Each numbered subscription's usage as desk-ui's subscription routes serve it, by the number `desk-env
+// subscription list` gives it: each window it has as { pct, resets_at (epoch ms or null), status }, null
+// with no reading of it, and the windows it lacks in `none`; `why` where its reading cannot be read; the
+// workers running on it ({ local, cloud }, null where desk does not count them, as for a Codex login); and
+// its limit while one holds ({ type, at }, epoch ms).   -> [{ n, reading, workers, limit }]
+export function subscriptionUsageJson(repos, { now = Date.now() } = {}) {
+  return usageTable(repos, now).all.filter((x) => x.n != null).map((x) => {
+    const reading = { none: [], why: x.reading?.why ?? null };
+    for (const k of ['five_hour', 'seven_day', 'monthly']) {
+      if (!hasWindow(x, k)) { reading.none.push(k); reading[k] = null; continue; }
+      const u = windowRead(x, k, now);
+      reading[k] = u ? { pct: u.pct, resets_at: u.at, status: u.status ?? null } : null;
+    }
+    return { n: x.n, reading, workers: x.workers ?? null, limit: limitJson(x.limit ?? (x.tool === 'codex' ? x.out : null)) };
+  });
+}
 // Whether a row is a role's default, as numberRows set it. Claude's fallback is neither.
 const codesAll = (x) => !!x.codes;
 const reviewsAll = (x) => !!x.reviews;

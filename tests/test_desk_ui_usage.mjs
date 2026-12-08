@@ -335,6 +335,134 @@ process.env.CLAUDE_CONFIG_DIR = PERSONAL;
 t('AC12 with the server\'s heartbeat stale, desk-q probes by itself', (await screenProbes(FIXED - 10 * MIN)).includes('work'), true);
 t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await screenProbes(null)).includes('work'), true);
 
+// ---- the subscription routes: desk-env's own subscription commands, run by the server against this HOME
+// Seven subscriptions: three Claude, two Codex and two OpenCode Go; #6 has its key, #7 none. A fake
+// `claude auth status` reads a folder's status.json, so a folder without one is signed out. OpenCode's
+// usage endpoint is a local server taking one key and refusing another; its model list is a file.
+{
+  const { chmodSync } = await import('node:fs');
+  const { createServer } = await import('node:http');
+  const { pathToFileURL } = await import('node:url');
+  const { call: callPort, freePort } = await import('./local-http.mjs');
+  writeFileSync(join(T, 'bin', 'claude'), '#!/bin/sh\nd="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"\n[ -f "$d/status.json" ] || { echo \'{"loggedIn": false}\'; exit 1; }\ncat "$d/status.json"\n', { mode: 0o755 });
+  const keys = join(env.DESK_CONFIG_ROOT, 'opencode-logins');
+  mkdirSync(keys, { recursive: true });
+  const key = (name, text) => { writeFileSync(join(keys, `${name}.key`), text); chmodSync(join(keys, `${name}.key`), 0o600); };
+  key('gmail', 'good-key\n');
+  writeFileSync(env.DESK_SUBSCRIPTIONS, `${['| Tool | Name | Folder | Account | Rule |', '|---|---|---|---|---|',
+    '| `claude` | `personal` | `~/.claude-logins/personal` | `ben@studia.example` | `default` |', '| `claude` | `work` | `~/.claude-logins/work` | `ops@studia.example` | `unused` |',
+    '| `claude` | `spare` | `~/.claude-logins/spare` | `ben@personal.example` | `off` |', '| `codex` | `cx1` | `~/.codex-logins/cx1` | `-` | `default` |',
+    '| `codex` | `cx2` | `~/.codex-logins/cx2` | `-` | `unused` |', `| \`opencode-go\` | \`gmail\` | \`${join(keys, 'gmail.key')}\` | \`-\` | \`unused\` |`,
+    `| \`opencode-go\` | \`spare-go\` | \`${join(keys, 'spare-go.key')}\` | \`-\` | \`unused\` |`].join('\n')}\n\n## OpenCode Go\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| \`gmail\` | \`ben@studia.example\` | \`Go Plus\` | \`-\` |\n| \`spare-go\` | \`-\` | \`-\` | \`-\` |\n`);
+  writeFileSync(join(env.DESK_USAGE_DIR, 'bench-results.jsonl'), `${JSON.stringify({ at: '2026-11-20T09:00:00Z', report: 'r1', arms: [{ arm: 'go-kimi', model: 'opencode-go/kimi-k3.1-pro' }] })}\n`);
+  const models = join(T, 'models.json');
+  writeFileSync(models, JSON.stringify({ object: 'list', data: [{ id: 'kimi-k3.1-pro', type: 'chat' }, { id: 'glm-5.3', type: 'chat' }, { id: 'text-embedding-3-small', type: 'embedding' }] }));
+  const opencode = createServer((req, res) => {
+    const auth = req.headers.authorization;
+    if (auth === 'Bearer good-key') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ usage: {} })); return; }
+    res.writeHead(401); res.end();
+  });
+  const ocPort = await freePort();
+  await new Promise((r) => opencode.listen(ocPort, '127.0.0.1', r));
+  Object.assign(process.env, { DESK_OPENCODE_USAGE_URL: `http://127.0.0.1:${ocPort}/usage`, DESK_OPENCODE_MODELS_URL: pathToFileURL(models).href });
+  // One desk-skills worker running, on the Claude default.
+  queue('studia__desk-skills', 0, { tickets: { 'K-9': { key: 'K-9', state: 'running', spawned_at: new Date(FIXED - 10 * MIN).toISOString() } } });
+  mkdirSync(join(H, '.desk-autopilot', 'studia__desk-skills', 'workers'), { recursive: true });
+  writeFileSync(join(H, '.desk-autopilot', 'studia__desk-skills', 'workers', 'K-9.login.json'), JSON.stringify({ name: 'personal', config_dir: PERSONAL }));
+
+  const TOKEN = ['tok', 'e7'.repeat(30)].join('');
+  mkdirSync(env.DESK_CONFIG_ROOT, { recursive: true });
+  writeFileSync(join(env.DESK_CONFIG_ROOT, 'ui-token'), `${TOKEN}\n`, { mode: 0o600 });
+  const { makeServer } = await import(join(BIN, 'desk-ui.mjs'));
+  const PORT = await freePort();
+  const ORIGIN = `http://127.0.0.1:${PORT}`;
+  const srv = makeServer({ p: PORT, log: () => {}, events: { now: () => FIXED, build: async () => { throw new Error('no model here'); }, onError: () => {}, roots: () => [] } });
+  await new Promise((r) => srv.listen(PORT, '127.0.0.1', r));
+  const ex = await callPort(PORT, 'POST', '/api/auth/exchange', { headers: { Origin: ORIGIN, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN }) });
+  const auth = { Origin: ORIGIN, 'Content-Type': 'application/json', Cookie: String(ex.headers['set-cookie']).split(';')[0], 'X-Desk-Load': JSON.parse(ex.text).loadToken };
+  const api = async (method, path, body) => {
+    const r = await callPort(PORT, method, path, { headers: auth, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    let json = null; try { json = JSON.parse(r.text); } catch { /* not JSON */ } return { status: r.status, json };
+  };
+  const list = async () => (await api('GET', '/api/subscriptions')).json;
+  const repo = (l, slug) => l.repos.find((r) => r.slug === slug);
+
+  // AC1
+  const l1 = await api('GET', '/api/subscriptions');
+  const rows = l1.json?.subscriptions ?? [];
+  t('DS-1284 AC1 the seven subscriptions, numbered', [l1.status, rows.map((r) => `${r.n}:${r.kind}:${r.name}`).join(' ')],
+    [200, '1:claude:personal 2:claude:work 3:claude:spare 4:codex:cx1 5:codex:cx2 6:opencode-go:gmail 7:opencode-go:spare-go']);
+  t('DS-1284 AC1 each with its roles and model', rows.map((r) => `${r.coding ?? '-'}/${r.reviews ?? '-'}/${r.model ?? '-'}`).join(' '),
+    'default/-/- pinned/-/- -/-/- -/default/- -/-/- -/-/- -/-/-');
+  t('DS-1284 AC1 a Claude row\'s readings: each window with its reset', rows[0].reading?.seven_day, { pct: 88, resets_at: at(31, 8, 0) * 1000, status: null });
+  t('DS-1284 AC1 worker counts: the default\'s running worker, none counted for Codex', [rows[0].workers, rows[3].workers, rows[5].workers], [{ local: 1, cloud: 0 }, null, { local: 0, cloud: 0 }]);
+  t('DS-1284 AC1 an OpenCode Go row with no data reads null, not 0%', [rows[5].reading?.five_hour, rows[5].reading?.monthly], [null, null]);
+  t('DS-1284 AC1 each repo\'s coding and reviews, default or pinned, and same_reviewer',
+    repo(l1.json, 'studia__studia-web'), { slug: 'studia__studia-web', coding: 2, coding_pinned: true, reviews: 4, reviews_pinned: false, same_reviewer: false });
+
+  // AC3
+  const snapOf = () => readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
+  const m1 = await api('PUT', '/api/subscriptions/6/model', { model: 'opencode-go/kimi-k3.1-pro' });
+  t('DS-1284 AC3 a benched model is set', [m1.status, (await list()).subscriptions[5].model], [200, 'opencode-go/kimi-k3.1-pro']);
+  let snap = snapOf();
+  const m2 = await api('PUT', '/api/subscriptions/6/model', { model: 'opencode-go/glm-5.3' });
+  t('DS-1284 AC3 an un-benched model is 409 with the reason, and nothing changes', [m2.status, /glm-5\.3 has not been benched/.test(m2.json?.stderr ?? ''), snapOf() === snap], [409, true, true]);
+
+  // AC2
+  const r2 = await api('POST', '/api/subscriptions/6/role', { role: 'coding' });
+  t('DS-1284 AC2 #6 becomes the coding default', [r2.status, (await list()).subscriptions.map((r) => r.coding ?? '-').join(',')], [200, '-,pinned,-,-,-,default,-']);
+  t('DS-1284 AC2 the answer carries the workers finishing on the old default', r2.json?.was, { n: 1, kind: 'claude', name: 'personal', workers: { local: 1, cloud: 0 } });
+  t('DS-1284 AC2 making it the default again moves nothing from another', (await api('POST', '/api/subscriptions/6/role', { role: 'coding' })).json?.was, null);
+
+  // AC4
+  const p1 = await api('PUT', '/api/repos/studia-web/coding', { subscription: 6 });
+  t('DS-1284 AC4 studia-web\'s coding is pinned, by its name', [p1.status, repo(await list(), 'studia__studia-web').coding, repo(await list(), 'studia__studia-web').coding_pinned], [200, 6, true]);
+  const p2 = await api('PUT', '/api/repos/studia__studia-web/reviews', { subscription: 6 });
+  t('DS-1284 AC4 the same for reviews, by its slug, and it is its own reviewer', [p2.status, repo(await list(), 'studia__studia-web')], [200, { slug: 'studia__studia-web', coding: 6, coding_pinned: true, reviews: 6, reviews_pinned: true, same_reviewer: true }]);
+  await api('PUT', '/api/repos/studia-web/coding', { subscription: 'default' });
+  await api('PUT', '/api/repos/studia-web/reviews', { subscription: 'default' });
+  t('DS-1284 AC4 default removes both pins', [repo(await list(), 'studia__studia-web').coding_pinned, repo(await list(), 'studia__studia-web').reviews_pinned], [false, false]);
+
+  // AC5
+  const a5 = await api('POST', '/api/subscriptions', { kind: 'opencode-go', name: 'work-kimi' });
+  t('DS-1284 AC5 adding a Go subscription gives its number and key path', [a5.status, a5.json?.n, a5.json?.key_file], [200, 8, join(keys, 'work-kimi.key')]);
+  const keyOf = async () => (await api('GET', '/api/subscriptions/8')).json?.key?.label;
+  t('DS-1284 AC5 with no key it is waiting for key', await keyOf(), 'waiting for key');
+  key('work-kimi', 'bad-key\n');
+  t('DS-1284 AC5 a key OpenCode refuses reads key refused', await keyOf(), 'key refused');
+  key('work-kimi', 'good-key\n');
+  t('DS-1284 AC5 a key OpenCode takes reads ready', await keyOf(), 'ready');
+
+  // AC6
+  const m6 = await api('GET', '/api/subscriptions/6/models');
+  t('DS-1284 AC6 each model OpenCode offers #6, benched or not', [m6.status, m6.json?.models],
+    [200, [{ model: 'opencode-go/kimi-k3.1-pro', benched: true, current: true }, { model: 'opencode-go/glm-5.3', benched: false, current: false }]]);
+
+  // AC7
+  snap = snapOf();
+  const out = await api('POST', '/api/subscriptions/2/role', { role: 'coding' });
+  t('DS-1284 AC7 a signed-out subscription is 409 with desk-env\'s reason', [out.status, /#2 claude work is signed out/.test(out.json?.stderr ?? '')], [409, true]);
+  const off = await api('PUT', '/api/repos/ai-agents/coding', { subscription: 3 });
+  t('DS-1284 AC7 an off one is 409 with desk-env\'s reason', [off.status, /#3 claude spare is off/.test(off.json?.stderr ?? '')], [409, true]);
+  const nine = await api('POST', '/api/subscriptions/9/role', { role: 'reviews' });
+  t('DS-1284 AC7 an unknown number is 409 with desk-env\'s reason', [nine.status, /no subscription #9/.test(nine.json?.stderr ?? '')], [409, true]);
+  t('DS-1284 AC7 reading an unknown number is 404', (await api('GET', '/api/subscriptions/9')).status, 404);
+  const claudeModels = await api('GET', '/api/subscriptions/1/models');
+  t('DS-1284 AC7 a Claude subscription has no models: 409 with desk-env\'s reason', [claudeModels.status, /only an OpenCode Go subscription takes a model/.test(claudeModels.json?.error?.message ?? '')], [409, true]);
+  t('DS-1284 AC7 and nothing changed', snapOf(), snap);
+  for (const [name, method, path, body] of [
+    ['a role neither coding nor reviews', 'POST', '/api/subscriptions/6/role', { role: 'admin' }],
+    ['a number that reads as a flag', 'POST', '/api/subscriptions/--json/role', { role: 'coding' }],
+    ['a model that reads as a flag', 'PUT', '/api/subscriptions/6/model', { model: '--json' }],
+    ['a pin that is neither a number nor default', 'PUT', '/api/repos/studia-web/coding', { subscription: '6' }],
+    ['a repo that is not configured', 'PUT', '/api/repos/nope/coding', { subscription: 6 }],
+    ['adding a Claude subscription here', 'POST', '/api/subscriptions', { kind: 'claude', name: 'x' }],
+    ['a name that reads as a flag', 'POST', '/api/subscriptions', { kind: 'opencode-go', name: '--json' }],
+  ]) t(`DS-1284 ${name} is refused and changes nothing`, [(await api(method, path, body)).status < 500, snapOf() === snap], [true, true]);
+  srv.close(); opencode.close();
+  for (const k of ['DESK_OPENCODE_USAGE_URL', 'DESK_OPENCODE_MODELS_URL']) delete process.env[k];
+}
+
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} FAILED` : 'all desk-ui Usage checks passed');
 process.exit(fails ? 1 : 0);
