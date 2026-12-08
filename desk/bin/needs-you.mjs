@@ -3086,11 +3086,11 @@ export function needsCount(r) {
   let putOff = 0;
   const items = [], offItems = [];
   // An item that is no ticket row, by its register entry: put off, dropped (neither listed nor
-  // counted), or listed, `listed` saying so. `dir` is the state folder it is put off in.
-  const place = (s, dir, listed = () => {}) => {
+  // counted), or listed in `into`, `listed` saying so. `dir` is the state folder it is put off in.
+  const place = (s, dir, listed = () => {}, into = items) => {
     const st = lookupItem(register({ stateDir: dir }), putOffKey(s.r, s.t, s.item)).status;
     if (st === 'dismissed') return;
-    if (st === 'put_off') { putOff++; offItems.push(s); } else { items.push(s); listed(); }
+    if (st === 'put_off') { putOff++; offItems.push(s); } else { into.push(s); listed(); }
   };
   // A batch's base-sync, base-push and subscription-off items are no ticket's row, so they are items.
   for (const x of countedBatchRows(r)) {
@@ -3138,10 +3138,7 @@ export function needsCount(r) {
   // An item for information only (forInfo) is listed in `fyi`, in no count; put off or dropped, it stays so.
   const fyi = [];
   for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...personHoldItems(own), ...ticketlessItems(own), ...cloudItems(own), ...proposalItems(own)]) {
-    if (s.item.waitingOn) continue;
-    if (!forInfo(s.item)) { place(s, s.dir); continue; }
-    const st = lookupItem(register({ stateDir: s.dir }), putOffKey(s.r, s.t, s.item)).status;
-    if (st === 'put_off') { putOff++; offItems.push(s); } else if (st !== 'dismissed') fyi.push(s);
+    if (!s.item.waitingOn) place(s, s.dir, undefined, forInfo(s.item) ? fyi : items);
   }
   return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, follows, checking, fyi };
 }
