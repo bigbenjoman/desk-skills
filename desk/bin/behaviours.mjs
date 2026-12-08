@@ -63,6 +63,8 @@ export const BEHAVIOURS = Object.freeze([
     what: 'the GitHub mirror keeps 15% of each rate-limit bucket in reserve for merges, review posts and your own sessions: below it, it reads each repo at most every 5 minutes and defers display-only refreshes' },
   { name: 'github-mirror-reads', where: 'machine', shipped: '2026-12-06', default: 'off', isNew: false,
     what: 'the gate, the pass and the merge driver read PRs from the GitHub mirror instead of GitHub, reuse a verdict while a PR is unchanged, and merge only after one live read of its head; turn it on once the mirror shadow report shows its copies agree' },
+  { name: 'github-budget-hold', where: 'machine', shipped: '2026-12-06', default: 'off', isNew: false,
+    what: 'a pass starts no worker on this computer while the GitHub core or GraphQL budget is below the reserve (used up, with github-reserve off) and resets over 10 minutes from now, and tickets parked on the limit wait its reset plus up to 2 minutes' },
 ].map((r) => Object.freeze(r)));
 
 export const behaviourOf = (name, rows = BEHAVIOURS) => rows.find((r) => r.name === name) ?? null;

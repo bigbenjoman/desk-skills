@@ -164,7 +164,7 @@ const footer = (f, start) => { const i = f.findIndex((l) => l.startsWith(start))
 const checked = (f) => !f.includes('Saving…');
 const subsText = () => readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
 const ruleIn = (tool, name) => (new RegExp(`^\\| \`${tool}\` \\| \`${name}\` \\| [^|]+ \\| [^|]+ \\| \`([^\`]+)\` \\|$`, 'm').exec(subsText()) ?? [])[1];
-const deskEnv = (...args) => spawnSync(process.execPath, [join(BIN, 'desk-env.mjs'), 'logins', ...args], { encoding: 'utf8', env: process.env });
+const deskEnv = (...args) => spawnSync(process.execPath, [join(BIN, 'desk-env-cli.mjs'), 'logins', ...args], { encoding: 'utf8', env: process.env });
 
 // solo and api follow the default, web is pinned to work; two workers run on the default.
 repo(null, null, 2);
@@ -434,7 +434,7 @@ O.done();
 for (const argv of [['logins', 'set', 'claude', 'spare', 'off'], ['--batch', 'x', 'logins', 'set', 'claude', 'spare', 'off'], ['--batch', 'x', 'logins', 'remove', 'claude', 'spare'],
   ['--batch', 'x', 'logins', 'default', 'claude', 'spare'], ['--batch=x', 'machine', 'set', 'k', 'v'], ['costs', '--batch', 'x', 'write']]) {
   const was = existsSync(env.DESK_SUBSCRIPTIONS) ? readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8') : null;
-  const r = spawnSync(process.execPath, [join(BIN, 'desk-env.mjs'), ...argv], { encoding: 'utf8', env: { ...process.env, DESK_AUTOPILOT_WORKER: '1' } });
+  const r = spawnSync(process.execPath, [join(BIN, 'desk-env-cli.mjs'), ...argv], { encoding: 'utf8', env: { ...process.env, DESK_AUTOPILOT_WORKER: '1' } });
   t(`a worker's desk-env ${argv.join(' ')} is refused`, r.status === 4 && /refused in an autopilot worker/.test(r.stderr) && (existsSync(env.DESK_SUBSCRIPTIONS) ? readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8') : null) === was, true);
 }
 t('desk-env logins remove refuses the default login', deskEnv('remove', 'claude', 'personal').stderr.trim().startsWith('logins: claude personal is'), true);

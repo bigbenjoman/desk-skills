@@ -134,7 +134,7 @@ const threadNode = (t) => ({
 // A stored PR (mirror.mjs prOf) as `gh pr view --json` gives the fields desk reads.
 export function viewOf(p) {
   return {
-    number: p.number, title: p.title ?? '', url: p.url ?? null, body: p.body ?? '', createdAt: p.created_at ?? null,
+    number: p.number, title: p.title ?? '', url: p.url ?? null, body: p.body ?? '', createdAt: p.created_at ?? null, updatedAt: p.updated_at ?? null,
     state: p.state, mergedAt: p.merged_at ?? null, closedAt: p.closed_at ?? null, isDraft: !!p.draft, author: login(p.author),
     headRefName: p.head_ref ?? '', headRefOid: p.head_sha ?? '', baseRefName: p.base_ref ?? '', baseRefOid: p.base_sha ?? '',
     mergeCommit: p.merge_commit ? { oid: p.merge_commit } : null,

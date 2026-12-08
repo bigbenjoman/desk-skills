@@ -12,6 +12,7 @@ import { scratch } from './scratch.mjs';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const SCRIPT = join(ROOT, 'skills', 'desk-clearance', 'bin', 'clearance-state.mjs');
 const BIN = join(ROOT, 'desk', 'bin', 'desk-env.mjs');
+const CLI = join(ROOT, 'desk', 'bin', 'desk-env-cli.mjs');
 const T = scratch('desk-clearance-');
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -27,7 +28,7 @@ const run = (ceilingCell, machine) => {
   const env = { ...bare, HOME: T, DESK_CONFIG_ROOT: join(T, 'cfg'), DESK_CONFIG: cfg, DESK_MACHINE: profile, DESK_ENV_MJS: BIN, DESK_CLEARANCE_DIR: join(T, 'state') };
   const r = spawnSync('node', [SCRIPT, 'capacity'], { encoding: 'utf8', env, cwd: T });
   const head = /of (\d+)G ceiling \((.*)\), /.exec(r.stdout);
-  const get = spawnSync('node', [BIN, 'get', 'memory-ceiling'], { encoding: 'utf8', env, cwd: T }).stdout.trim();
+  const get = spawnSync('node', [CLI, 'get', 'memory-ceiling'], { encoding: 'utf8', env, cwd: T }).stdout.trim();
   return { line: head ? `${head[1]}G ${head[2]}` : `exit ${r.status}: ${r.stderr.trim()}`, get };
 };
 

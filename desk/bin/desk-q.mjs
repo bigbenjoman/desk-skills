@@ -298,7 +298,7 @@ function systemCopier(text, out = null) {
 
 // `desk-env logins <args>` (or `subscription <args>`) in the background, so a check that calls each
 // login's CLI, or a rule change that checks first, never holds the screen. done({ code, out, err }).
-const DESK_ENV_MJS = join(dirname(fileURLToPath(import.meta.url)), 'desk-env.mjs');
+const DESK_ENV_MJS = join(dirname(fileURLToPath(import.meta.url)), 'desk-env-cli.mjs');
 const deskEnvLogins = (args, done) => deskEnvRun(['logins', ...args], done);
 // What a desk-env logins run that migrated the file printed (the dated backup, each row's before and
 // after, why ~/.claude moved), as lines for the message, or [] when it moved and changed nothing.

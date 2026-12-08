@@ -156,7 +156,10 @@ The report's `held back by a collision:` line names each such file and the runni
 it, each one from another batch as `<ticket> in batch <name>` (or `in the standing batch`). Another
 batch's queue that does not read counts nothing, and a `collisions:` line names it as not checked. A
 row that does not read is 1 for every file, and the report says so. A ticket handed off between
-sessions keeps its files' places against new tickets until its next session starts, except against
+sessions keeps its files' places against new tickets until its next session starts, here or in
+another batch, but only while it could start: one with an unmerged blocker or an open question, or
+whose batch is held on a usage limit, fills no place until it can start again. Running workers keep
+theirs whatever holds them. A handoff's places are not kept against
 one a person placed at the front (`--front`, or `queue.mjs move`) above it that could start this
 pass (not already finished): that ticket goes first for a file they both need at its budget, the
 handoff waits with its briefing kept, and the report's waiting lines name which ticket goes first

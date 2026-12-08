@@ -8,8 +8,9 @@
 #     archived; a named batch it leaves out is logged, with why, once until that changes. The list is
 #     read afresh each sweep, so a batch made before the driver started and one made while it runs are
 #     covered alike;
-#   - reads the open PRs on every base in one `gh pr list` (the GitHub mirror's copy with mirror reads
-#     on: merge-driver-lib.sh gh_pr_list) and keeps the author's, into <state>/merge-driver/open-prs.json;
+#   - reads the open PRs on every base in one list (pr_list: a few small GraphQL pages; the GitHub mirror's
+#     copy with mirror reads on: merge-driver-lib.sh mirror_pr_list) and keeps the author's, into
+#     <state>/merge-driver/open-prs.json;
 #   - runs one loop of each covered batch's own driver in turn (merge-driver.sh --tickets <its tickets>,
 #     with --batch for a named batch), which reads that list instead of asking GitHub again, and merges
 #     onto that batch's base as a driver of its own would. A red base holds only its own batch's loop;
@@ -213,16 +214,17 @@ EOF_P
 
   # Every author's open PRs, the author's kept here: gh's --author is a GitHub search, refused while
   # searches are though ordinary reads still work. With each PR's checks and review decision, so a loop
-  # reuses an unchanged PR's verdict. With mirror reads on, the GitHub mirror's list (gh_pr_list).
+  # reuses an unchanged PR's verdict: read a page at a time, retrying a page GitHub times out on (pr_list).
+  # With mirror reads on, the GitHub mirror's list (mirror_pr_list).
   MIRROR_MODE=$(mirror_mode)
-  raw=$(gh_pr_list --repo "$R_REPO" --state open --limit "$LIST_LIMIT" \
-      --json "number,title,headRefName,baseRefName,isDraft,author,$PR_STATE_FIELDS" 2>"$GH_ERR"); rc=$?
+  raw=$(mirror_pr_list "$R_REPO" open "" "$LIST_LIMIT" "number,title,headRefName,baseRefName,isDraft,author,$PR_STATE_FIELDS" 2>"$GH_ERR"); rc=$?
+  grep '^pr_list: ' "$GH_ERR" 2>/dev/null | while IFS= read -r l; do log "${l#pr_list: }"; done
   if [ "$rc" -eq 3 ]; then say "the open PRs are unread this sweep: $(tail -1 "$GH_ERR" 2>/dev/null) — a fresh copy comes with the mirror's next cycle"; pause 60; continue; fi
   if [ "$rc" -ne 0 ]; then
     if signed_out "$rc" "$GH_ERR"; then
       log "FAIL: gh is signed out ($(tail -1 "$GH_ERR" 2>/dev/null)) — nothing can merge until \`gh auth login\`; stopping"; exit 1
     fi
-    say "could not list PRs"; pause 120; continue
+    say "could not list PRs ($(tail -1 "$GH_ERR" 2>/dev/null))"; pause 120; continue
   fi
   if ! printf '%s' "$raw" | by_author "$R_AUTHOR" > "$OPEN_PRS" 2>/dev/null; then
     say "could not list PRs"; pause 120; continue

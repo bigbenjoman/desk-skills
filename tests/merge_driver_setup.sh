@@ -8,7 +8,7 @@
 set -u
 S="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
 NODE="$(node -p process.execPath)"
-T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/merge-driver.XXXXXX")"; T="$(cd "$T" && pwd -P)"
 mkdir -p "$T/home" "$T/state" "$T/stub"
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
@@ -74,7 +74,9 @@ if (fs.existsSync('$T/gh.signedout')) { console.error('To get started with GitHu
 if (fs.existsSync('$T/gh.broken')) { console.error('error connecting to api.github.com'); process.exit(1); }
 // A shell command run once, so the queue changes mid-loop: gh.midloop at the review read, between a PR's
 // gate and its merge; gh.atlist at the PR list, once the queue's tickets are read and before any gate.
-const hook = a[0] === 'api' && a.includes('graphql') ? '$T/gh.midloop' : a[1] === 'list' ? '$T/gh.atlist' : null;
+// A PR list with checks (merge-driver-lib.sh pr_list) is a GraphQL page; it counts as the PR list.
+const page = a[0] === 'api' && a.includes('graphql') && a.some((x) => x.includes('query DeskPrPage'));
+const hook = page || a[1] === 'list' ? '$T/gh.atlist' : a[0] === 'api' && a.includes('graphql') ? '$T/gh.midloop' : null;
 if (hook && fs.existsSync(hook)) {
   const c = fs.readFileSync(hook, 'utf8');
   fs.rmSync(hook);
@@ -109,6 +111,35 @@ if (a[0] === 'pr' && a[1] === 'list') {
     fs.rmSync(after);
     require('child_process').execSync(c, { stdio: 'ignore' });
   }
+} else if (page) {
+  // One page of pr_list's GraphQL list, in prs.json's order as the pr list above gives it: its state from the query's
+  // states, its base, size and cursor (the index to start at) from -f/-F. gh.pagecap: the most PRs a
+  // page may ask before GitHub answers 502, as it did for 100 PRs with their checks.
+  const v = (k) => (a.find((x) => x.startsWith(k + '=')) ?? '').slice(k.length + 1) || null;
+  const q = v('query'), first = Number(v('first')), from = Number(v('after') ?? 0);
+  if (fs.existsSync('$T/gh.pagecap') && first > Number(fs.readFileSync('$T/gh.pagecap', 'utf8'))) {
+    console.error('HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)'); process.exit(1);
+  }
+  const states = /states:\[([A-Z,]+)\]/.exec(q)[1].toLowerCase().split(',');
+  const all = Object.entries(prs).filter(([, p]) => states.includes(p.state) && (v('base') === null || p.base === v('base')));
+  const nodes = all.slice(from, from + first).map(([n, p]) => {
+    const login = p.author ?? 'tester', bot = login.startsWith('app/');
+    return { number: Number(n), title: p.title ?? 't', headRefName: p.head, baseRefName: p.base, isDraft: p.draft, headRefOid: p.sha,
+      mergeStateStatus: p.mergeState ?? 'CLEAN', reviewDecision: (p.feedback ?? '').split(' ')[0] || null,
+      autoMergeRequest: p.autoMerge ? { enabledAt: '2026-01-01T00:00:00Z', enabledBy: { login, id: 'U_' + login } } : null,
+      body: p.body ?? '', createdAt: '2026-11-29T10:00:00Z', author: bot ? { login: login.slice(4) } : { login, id: 'U_' + login, name: login },
+      statusCheckRollup: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: rollup(p).map(({ workflowName, ...c }) => ({ ...c,
+        checkSuite: { workflowRun: { workflow: { name: workflowName } } }, completedAt: c.status === 'COMPLETED' ? c.startedAt ?? null : null })) } } } }] } };
+  });
+  const more = from + first < all.length;
+  out({ data: { repository: { pullRequests: { nodes, pageInfo: { hasNextPage: more, endCursor: more ? String(from + first) : null } } } } });
+  // The Dependabot list's fields start number,title,isDraft (gh.afterdependabot, below).
+  const after = '$T/gh.afterdependabot';
+  if (q.includes('nodes{number,title,isDraft,') && fs.existsSync(after)) {
+    const c = fs.readFileSync(after, 'utf8');
+    fs.rmSync(after);
+    require('child_process').execSync(c, { stdio: 'ignore' });
+  }
 } else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'state') {
   out(String(prs[a[2]]?.state ?? '').toUpperCase());
 } else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'mergedAt,headRefName,baseRefName') {
@@ -133,7 +164,7 @@ if (a[0] === 'pr' && a[1] === 'list') {
   out({ state: String(prs[a[2]]?.state ?? '').toUpperCase(), closingIssuesReferences: (prs[a[2]]?.closes ?? []).map((number) => ({ number })) });
 } else if (a[0] === 'pr' && a[1] === 'view') {
   const p = prs[a[2]];
-  out({ number: Number(a[2]), title: p.title ?? 't', headRefOid: p.sha, headRefName: p.head, baseRefName: p.base, isDraft: p.draft,
+  out({ number: Number(a[2]), title: p.title ?? 't', headRefOid: p.sha, headRefName: p.head, baseRefName: p.base, isDraft: p.draft, author: { login: p.author ?? 'tester' },
     state: p.state.toUpperCase(), mergeable: p.mergeState === 'DIRTY' ? 'CONFLICTING' : 'MERGEABLE', mergeStateStatus: p.mergeState ?? 'CLEAN', reviewDecision: (p.feedback ?? '').split(' ')[0], autoMergeRequest: p.autoMerge ? { enabledAt: '2026-01-01T00:00:00Z' } : null,
     statusCheckRollup: rollup(p) });
 } else if (a[0] === 'api' && fs.existsSync('$T/api-out.json') && JSON.parse(fs.readFileSync('$T/api-out.json', 'utf8'))[a[1]] !== undefined) {
