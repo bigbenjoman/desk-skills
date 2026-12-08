@@ -46,6 +46,19 @@ signed_out(){ [ "$1" -ne 75 ] && { [ "$1" -eq 4 ] || grep -qiE 'gh auth login|no
 # text" where it holds none: what a failed read is logged with.
 gh_err_line(){ local l; l=$(grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -1 | cut -c1-300); printf '%s' "${l:-no error text}"; }
 
+# budget_wait: where GitHub reads are held for the budget (gh-budget.mjs hold-left: the hold the first
+# refusal wrote, or an empty bucket), logs it and pauses until the hold ends, then succeeds; fails at once
+# where nothing holds them. A list that exits 75 (BUDGET_EXIT), or fails on a refusal that has just
+# written the hold, waits for this rather than retrying in 120 seconds into a refusal.
+MDL_BUDGET="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-budget.mjs"
+budget_wait(){
+  local left
+  left="$(node "$MDL_BUDGET" hold-left 2>/dev/null)" || return 1
+  case "$left" in ''|0|*[!0-9]*) return 1 ;; esac
+  log "GitHub reads are held for the budget (a refusal, or an empty bucket): listing again in ${left}s, when the hold ends; writes are still sent"
+  pause "$left" 1
+}
+
 # pause_for <secs>: the wait itself. The sleep runs in the background, since `wait` returns as soon as
 # TERM arrives where a foreground sleep would not.
 pause_for(){

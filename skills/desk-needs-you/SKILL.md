@@ -22,8 +22,9 @@ node ~/.claude/desk/bin/needs-you.mjs list <repo>
 ```
 
 Use the second for a named repo. `list` first settles what finished outside desk (a
-merged PR, a pushed worktree), a line each: show them. If it then prints `Nothing needs you…` alone, say
-that line and stop. A usage-limit hold is never an item: its `Lifts by itself: …` note asks nothing.
+merged PR, a pushed worktree), a line each: show them. Show `Nothing needs you…`, `Lifts by
+itself: …` notes and the items under `For your information:` as printed, unasked; if
+nothing else follows, stop.
 
 Otherwise it prints:
 
@@ -61,7 +62,7 @@ Call `AskUserQuestion` with **at most four questions**, taking items in list ord
 - **question**: `<repo> <TICKET>: <what is needed>`, in one line, as worded: add no lane letter,
   config key, stage or AC number.
 - **options**: the recommendation first, labelled `(Recommended)` with its reason as the
-  description, then the other actions. With none, label none and say what would settle it. At most four options; "Other" is always added.
+  description, then the rest, `not-now` last, unrecommended. None: label none; say what settles it. At most four; "Other" is always added.
 - For `resume`, `answer` and `reject`, the answer text is recorded. Where the question
   offers choices ("A or B?"), make each one an option (`Resume: A (Recommended)`). Otherwise
   the user types it in "Other". A `parked` item has no `answer`: a typed answer to it is a

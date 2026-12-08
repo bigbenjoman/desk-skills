@@ -30,7 +30,8 @@ const reads = (o = {}) => ({ ctx: ctx(o.ctx), baseMerge: () => false, moves: () 
 
 // The runner with stub handlers: each read answers from `answers` (a value, or a function of the
 // action), else from what a quiet pass reads.
-const READS = { 'conflict-files': ['src/a.ts'], 'note-conflict': null, 'human-seen': false, reads: () => reads(), feedback: null, 'settle-worked': [], 'fix-commits': [], 'answer-addressed': [], 'check-build': null };
+const READS = { 'conflict-files': ['src/a.ts'], 'note-conflict': null, 'human-seen': false, reads: () => reads(), feedback: null, 'settle-worked': [], 'fix-commits': [], 'answer-addressed': [], 'check-build': null,
+  'pr-body': null, 'sweep-redo': null };
 const WRITES = ['set', 'report', 'out', 'gate-hold', 'apply', 'external-seen', 'external-wait', 'judge'];
 function drive(s, answers = {}) {
   const handlers = Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
@@ -63,6 +64,76 @@ const lines = (as, type = 'out') => as.filter((a) => a.type === type).map((a) =>
   t('and says what the person does', lines(asked, 'report')[0], 'T-1: CONFLICT — PR #704 is out of draft and conflicts with main, and config §3 Resolve an unreviewed PR\'s conflict is "ask", so no fix worker resolves it: resolve it on the PR\'s branch and push');
   const seen = drive(snap([[tk(), dirtyPr()]], { conflictRows: { 'pr-conflict-reviewed': yes, 'pr-conflict-unreviewed': { perm: 'ask', key: 'x' } } }), { 'human-seen': true });
   t('a PR a person has seen reads the reviewed row', applied(seen).length, 1);
+}
+
+// DS-1197: a ready sweep PR in conflict is rebuilt by the command its body records, before any fix worker.
+{
+  const MARK = '<!-- desk-pr:sweep v=1 command="npm run sort-imports" check="npm test" -->';
+  const sweep = (o = {}) => tk({ sweep: true, worktree: '/wt/T-1', ...o });
+  const conflicted = () => dirtyPr({ branch: 'task/T-1' });
+  const on = { sweepRedo: 'on', push: 'yes', at: '2026-12-07T12:00:00.000Z' };
+  const PUSHED = 'd'.repeat(40);
+  const run = (tt, fields, answers) => drive(snap([[tt, conflicted()]], { ...on, ...fields }), { 'pr-body': MARK, ...answers });
+  const sets = (as) => as.filter((a) => a.type === 'set').map((a) => a.fields).flat();
+
+  const pushed = run(sweep(), {}, { 'sweep-redo': { ok: true, pushed: PUSHED, changed: ['src/a.ts'] } });
+  const redo = pushed.find((a) => a.type === 'sweep-redo');
+  t('DS-1197 AC1 a sweep PR recording its command is rebuilt, by that command, in its worktree at its head',
+    j([redo?.command, redo?.check, redo?.worktree, redo?.branch, redo?.head === HEAD]), j(['npm run sort-imports', 'npm test', '/wt/T-1', 'task/T-1', true]));
+  t('DS-1197 AC1 and no fix worker is sent', applied(pushed).length, 0);
+  t('DS-1197 AC1 the push is said with how to undo it', lines(pushed, 'report')[0],
+    `settle-sweep-redo: PR #704 (T-1) was in conflict with main: rebuilt on it by its sweep command, checked, and pushed at ddddddddd (undo: git push --force-with-lease=task/T-1:${PUSHED} origin ${HEAD}:refs/heads/task/T-1)`);
+  t('DS-1197 AC1 and recorded against the head it rebuilt', sets(pushed)[0], `sweep_redo=${j({ head: HEAD, outcome: 'pushed', at: on.at, pushed: PUSHED })}`);
+
+  const failed = run(sweep(), {}, { 'sweep-redo': { ok: false, reason: 'check', item: 'npm test', output: 'x\n1 failing' } });
+  t('DS-1197 AC2 a failing check pushes nothing and sends no fix worker', applied(failed).length, 0);
+  t('DS-1197 AC2 it is one item for the person', j(failed.filter((a) => a.type === 'report').map((a) => [a.list, a.line])),
+    j([['waiting', "T-1: PR #704 is a sweep in conflict with main, and its check `npm test` failed on the rebuilt branch: 1 failing. Nothing was pushed: resolve the conflict on the PR's branch and push"]]));
+  const refused = JSON.parse(sets(failed)[0].slice('sweep_redo='.length));
+  const again = run(sweep({ sweep_redo: refused }), {}, { 'sweep-redo': () => { throw new Error('rebuilt twice'); } });
+  t('DS-1197 AC2 the item stands at the same head, with no second rebuild or fix worker', j([types(again).includes('sweep-redo'), applied(again).length, lines(again, 'report').length]), j([false, 0, 1]));
+  const moved = drive(snap([[sweep({ sweep_redo: refused }), dirtyPr({ branch: 'task/T-1', head: 'f'.repeat(40) })]], on), { 'pr-body': MARK, 'sweep-redo': { ok: false, reason: 'error', why: 'x' } });
+  t('DS-1197 a new head is tried again', types(moved).includes('sweep-redo'), true);
+
+  const scope = run(sweep(), {}, { 'sweep-redo': { ok: false, reason: 'scope', files: ['lib/b.ts', 'lib/c.ts'] } });
+  t('DS-1197 AC3 a file outside the scope pushes nothing, and one item names the files', j([applied(scope).length, lines(scope, 'report')]),
+    j([0, ["T-1: PR #704 is a sweep in conflict with main, and running `npm run sort-imports` again there changed files outside the sweep's scope: lib/b.ts, lib/c.ts. Nothing was pushed: widen the sweep's scope, or resolve the conflict on the PR's branch and push"]]));
+
+  const none = run(sweep(), {}, { 'pr-body': 'no marker here' });
+  t('DS-1197 AC4 a sweep PR recording no command goes to the conflict fix worker as today', j([types(none).includes('sweep-redo'), applied(none)[0]?.call?.fix?.kind]), j([false, 'conflict']));
+  t('DS-1197 AC4 and says nothing about a rebuild', lines(none).length, 0);
+  const notSweep = drive(snap([[tk(), conflicted()]], on), { 'pr-body': MARK });
+  t('DS-1197 a PR that is no sweep is not read for a command', j([types(notSweep).includes('pr-body'), applied(notSweep).length]), j([false, 1]));
+  const off = run(sweep(), { sweepRedo: 'off' });
+  t('DS-1197 with its row off nothing is read and the fix worker goes as today', j([types(off).includes('pr-body'), applied(off).length]), j([false, 1]));
+  const shadow = run(sweep(), { sweepRedo: 'shadow' });
+  t('DS-1197 at shadow it says what it would do, rebuilds nothing, and the fix worker goes as today', j([types(shadow).includes('sweep-redo'), applied(shadow).length, /would merge main into it taking main's side, run `npm run sort-imports` again/.test(lines(shadow)[0])]), j([false, 1, true]));
+  const err = run(sweep(), {}, { 'sweep-redo': { ok: false, reason: 'error', why: 'its worktree has changes of its own' } });
+  t('DS-1197 a rebuild that could not be tried goes to the fix worker, and says why', j([applied(err).length, lines(err)[0]]),
+    j([1, 'fix tries: settle-sweep-redo: PR #704 (T-1) could not be rebuilt by its sweep command: its worktree has changes of its own']));
+  const running = run(sweep({ state: 'running' }));
+  t('DS-1197 a running worker is never rebuilt under, and the reason is said', j([types(running).includes('sweep-redo'), lines(running)[0]]), j([false, 'fix tries: settle-sweep-redo: PR #704 (T-1) is not rebuilt by its sweep command: a worker is running on T-1']));
+  const stale = run(sweep({ sweep_redo: { head: 'b'.repeat(40), outcome: 'pushed', pushed: HEAD } }), {}, { 'sweep-redo': { ok: true, pushed: null, changed: [] } });
+  t('DS-1197 a pushed head GitHub still reads as in conflict waits one pass, with no fix worker', applied(stale).length, 0);
+  const asked = run(sweep(), { conflictRows: { 'pr-conflict-reviewed': yes, 'pr-conflict-unreviewed': { perm: 'no', key: 'x' } } });
+  t('DS-1197 a conflict §3 keeps from workers is not rebuilt either', types(asked).includes('pr-body'), false);
+  const noPush = run(sweep(), { push: 'ask' }, { 'sweep-redo': () => { throw new Error('rebuilt without git-push'); } });
+  t('DS-1197 without config §3 git-push nothing is rebuilt, the fix worker goes as today, and the row is named',
+    j([types(noPush).includes('sweep-redo'), applied(noPush)[0]?.call?.fix?.kind, lines(noPush)[0]]),
+    j([false, 'conflict', 'fix tries: settle-sweep-redo: PR #704 (T-1) is not rebuilt by its sweep command: config §3 git-push is "ask"']));
+  const late = run(sweep(), {}, { 'sweep-redo': { ok: false, reason: 'later', why: 'this pass is past its soft deadline', cut: null } });
+  t('DS-1197 a rebuild with too little of the pass left waits for the next pass: no record, no fix worker',
+    j([sets(late).length, applied(late).length, lines(late)[0]]),
+    j([0, 0, 'fix tries: settle-sweep-redo: PR #704 (T-1) is a sweep in conflict with main, rebuilt by its sweep command next pass: this pass is past its soft deadline']));
+  const CUT = { ok: false, reason: 'later', why: 'too little of this pass is left to run the sweep command', cut: { reason: 'command', item: 'npm run sort-imports' } };
+  const cut1 = run(sweep(), {}, { 'sweep-redo': CUT });
+  const cutRec = JSON.parse(sets(cut1)[0].slice('sweep_redo='.length));
+  t('DS-1197 a run the deadline stopped waits for the next pass, recorded against its head, with no fix worker',
+    j([cutRec.head === HEAD, cutRec.outcome, applied(cut1).length]), j([true, 'cut', 0]));
+  const cut2 = run(sweep({ sweep_redo: cutRec }), {}, { 'sweep-redo': CUT });
+  t('DS-1197 stopped twice at one head, it is tried again and then refused as a command that does not finish: one item, no endless retry',
+    j([types(cut2).includes('sweep-redo'), applied(cut2).length, JSON.parse(sets(cut2)[0].slice('sweep_redo='.length)).outcome, lines(cut2, 'report')]),
+    j([true, 0, 'refused', ["T-1: PR #704 is a sweep in conflict with main, and its sweep command `npm run sort-imports` failed on the rebuilt branch: it did not finish in the time a pass leaves it, twice. Nothing was pushed: resolve the conflict on the PR's branch and push"]]));
 }
 
 // DS-1318 AC1: a ready PR whose only missing required check is the review gate, with no desk-review verdict

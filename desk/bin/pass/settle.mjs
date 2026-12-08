@@ -9,6 +9,8 @@
 // nothing and logs one would-do line. A PR close is also under config §3 pr-close-superseded: at yes
 // the PR is closed, at ask the person is given one item for it and it stays open, at no it is left. A
 // mirrored link is under config §3 jira-edit the same way.
+// A sweep rebuild (sweepRedo) is called by the fix tries step (pass/fix-tries.mjs), where a ready PR's
+// conflict is read, rather than by reconcile.
 import { DESK_PR_FENCE } from './ticketless-prs.mjs';
 import { loginIn } from '../gate.mjs';
 import { mergedPrs, recordedPr } from '../queue-store.mjs';
@@ -21,9 +23,10 @@ import { hasCommit, isAncestor } from '../clears-when.mjs';
 export const RELEASE_LANDED = 'settle-release-landed';
 export const CLOSE_SUPERSEDED = 'settle-close-superseded';
 export const LINK_MIRROR = 'settle-link-mirror';
+export const SWEEP_REDO = 'settle-sweep-redo';
 export const ADOPT_PR = 'settle-adopt-pr';
 export const DROP_WORKTREE = 'settle-drop-worktree';
-export const SETTLE_ROWS = Object.freeze([RELEASE_LANDED, CLOSE_SUPERSEDED, LINK_MIRROR, ADOPT_PR, DROP_WORKTREE]);
+export const SETTLE_ROWS = Object.freeze([RELEASE_LANDED, CLOSE_SUPERSEDED, LINK_MIRROR, SWEEP_REDO, ADOPT_PR, DROP_WORKTREE]);
 // The §3 row a PR close is asked under.
 export const CLOSE_GRANT = 'pr-close-superseded';
 // The §3 row a mirrored link is made or removed under.
@@ -222,6 +225,46 @@ export const linkMirror = Object.freeze({
 // How often one ticket's description and links are read again, and how many issues one cycle check reads.
 export const MIRROR_EVERY_MS = 15 * 60 * 1000;
 export const MIRROR_WALK_MAX = 30;
+
+// A sweep's worker records two commands in its PR body, on a line of their own: the sweep itself
+// (sorting imports, a codemod) and the check that proves its result. Each is a command item as a §4 row
+// writes one, so it may name its directory (`apps/api: <cmd>`):
+//   <!-- desk-pr:sweep v=1 command="<the sweep command>" check="<its check>" -->
+const JSON_STR = '"(?:[^"\\\\\\n]|\\\\.)*"';
+const SWEEP_LINE = new RegExp(`^<!-- desk-pr:sweep v=1 command=(${JSON_STR}) check=(${JSON_STR}) -->$`, 'm');
+const oneLine = (s) => typeof s === 'string' && !!s.trim() && !/[\r\n]/.test(s);
+// The sweep command and its check a PR body records: { command, check }, or null where it records no
+// such line, or one not in that form.
+export function sweepMarker(body) {
+  const m = SWEEP_LINE.exec(String(body ?? ''));
+  if (!m) return null;
+  try {
+    const command = JSON.parse(m[1]), check = JSON.parse(m[2]);
+    return oneLine(command) && oneLine(check) ? { command: command.trim(), check: check.trim() } : null;
+  } catch { return null; }
+}
+
+// A ready sweep PR in conflict with its base is rebuilt there by the sweep command and check its body
+// records (sweep-redo.mjs rebuildSweep), in its ticket's worktree, once per head. One with no such line goes to a
+// conflict fix worker as any PR does.
+//   state: { ticket, pr: { number, head, branch, body }, base, conflict (whether the PR conflicts),
+//   pushed (the head the rebuild pushed, for its undo; unset before it runs) }
+export const sweepRedo = Object.freeze({
+  id: SWEEP_REDO,
+  preconditions(s) {
+    const n = s.pr.number, t = s.ticket;
+    if (!t.sweep) return no(`${t.key} is not a sweep`);
+    if (!s.conflict) return no(`PR #${n} does not conflict with ${s.base}`);
+    if (!sweepMarker(s.pr.body)) return no(`PR #${n} records no sweep command and check`);
+    if (!s.pr.head || !s.pr.branch) return no(`PR #${n}'s head could not be read`);
+    if (t.state === 'running') return no(`a worker is running on ${t.key}`);
+    if (!t.worktree) return no(`${t.key} has no worktree to rebuild it in`);
+    if (t.sweep_redo?.head === s.pr.head && t.sweep_redo.outcome !== 'cut') return no(`PR #${n} was rebuilt at ${String(s.pr.head).slice(0, 9)} already (${t.sweep_redo.outcome})`);
+    return ok;
+  },
+  act: (s) => ({ verb: 'sweep-redo', pr: s.pr.number, branch: s.pr.branch, head: s.pr.head, worktree: s.ticket.worktree, ...sweepMarker(s.pr.body) }),
+  undo: (s) => `git push --force-with-lease=${s.pr.branch}${s.pushed ? `:${s.pushed}` : ''} origin ${s.pr.head}:refs/heads/${s.pr.branch}`,
+});
 
 // Of two open desk PRs for one ticket, the one whose head holds the other's is adopted as the ticket's
 // PR, and the other is closed unmerged. Neither holding the other is the person's (`apart` on the result).
