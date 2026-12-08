@@ -302,7 +302,7 @@ t('findings waiting before any run', statusLines(seed().dir, NOW)[0], 'Desk find
   const { lintTicket } = await import('../desk/bin/ticket-lint.mjs');
   const fs = [findingEntry({ finding: F1, source: 'worker', ticket: 'ABC-1' })];
   const designLint = (design) => lintTicket({ key: 'DS-1', text: issueText({ title: 't', what: 'w', acs: ['AC1: Given a, when b, then c.'], design, outOfScope: 'o', verification: 'v', findings: fs }).body }, {}).filter((f) => f.rule === 'design').length;
-  t('DS-1423 AC2 a Design section the model filled with anything else passes the lint', j(['None.', 'N/A', 'The desk-q header changes.', '', 'No UI.', 'Terminal output only.'].map(designLint)), j([0, 0, 0, 0, 0, 0]));
+  t('DS-1423 AC2 a Design section the model filled with anything else passes the lint', j(['None.', 'N/A', 'The desk-q header changes.', '', 'No UI.', 'Terminal output only.', '`No UI.`', '{{No UI}}'].map(designLint)), j([0, 0, 0, 0, 0, 0, 0, 0]));
   t('DS-1423 AC2 it opens with "Terminal output only." and keeps the note', designText('The desk-q header changes.'), 'Terminal output only.\n\nThe desk-q header changes.');
   t('DS-1423 AC2 an empty one is "No UI."', designText(''), 'No UI.');
 }

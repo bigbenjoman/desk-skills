@@ -103,7 +103,7 @@ export const refLabel = (c) => (c?.key ? c.key : `#${c?.number}`);
 export const STALE_MS = 3 * DAY_MS;
 
 // desk-q's line: the last run and what it did, and how many findings wait. [] with neither. Once any has
-// waited over STALE_MS, it says how many and the last run's failure cause (DS-1423).
+// waited over STALE_MS, it says how many and the last run's failure cause.
 export function statusLines(dir, now = Date.now()) {
   const last = lastRun(dir);
   const all = waiting(dir);

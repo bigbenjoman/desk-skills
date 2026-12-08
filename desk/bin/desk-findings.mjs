@@ -39,6 +39,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tryLockFile, unlockFile } from './dir-lock.mjs';
+import { designPasses } from './design-line.mjs';
 import { addFindings, append, clean, due, findingEntry, findingsPath, handledIds, parseFinding, readRuns, refLabel, runsPath, statusLines, waiting } from './findings-log.mjs';
 
 // The log's own helpers, for the callers that import them from here.
@@ -169,7 +170,7 @@ export function echoes(texts, findings, { n = ECHO_WORDS, evidenceN = EVIDENCE_W
 }
 const ECHOED = 'a group repeated a finding\'s own words, so it was not posted';
 // A group in Jira (a private project) that echoes is filed from its findings' own text instead of
-// dropped (DS-1423): a new ticket titled after the first finding, a criterion per finding's fix; a
+// dropped: a new ticket titled after the first finding, a criterion per finding's fix; a
 // comment that lists them. The GitHub home repo is public, so there an echoing group is still dropped.
 const ownTitle = (what) => { const w = clean(what); return w.length <= 100 ? `fix: ${w}` : `fix: ${w.slice(0, 100).replace(/\s+\S*$/, '')}…`; };
 const ownWhat = (fs) => fs.map((f) => f.what).join('\n\n');
@@ -194,7 +195,7 @@ export function checkGroups(payload, findings, candidates, { isDeskFile, jira = 
       if (echoed && !jira) { dropped.push(ECHOED); continue; }
       ids.forEach((id) => used.add(id));
       const fs = ids.map((id) => known.get(id));
-      comments.push({ ...(jira ? { key: n } : { number: n }), ids, comment: echoed ? fs.map((f) => clean(f.what)).join(' ') : clean(g.comment), findings: fs, ...(echoed ? { ownText: true } : {}) });
+      comments.push({ ...(jira ? { key: n } : { number: n }), ids, comment: echoed ? fs.map((f) => clean(f.what)).join(' ') : clean(g.comment), findings: fs });
       continue;
     }
     let acs = [].concat(g.acs ?? []).map((a) => clean(a)).filter(Boolean);
@@ -207,7 +208,7 @@ export function checkGroups(payload, findings, candidates, { isDeskFile, jira = 
     issues.push({ ids, title: echoed ? ownTitle(fs[0].what) : clean(g.title), what: echoed ? ownWhat(fs) : String(g.what).trim(), acs,
       design: echoed ? 'No UI.' : clean(g.design) || 'No UI.',
       outOfScope: (!echoed && clean(g.out_of_scope)) || 'Anything the findings below do not name.', verification: (!echoed && clean(g.verification)) || 'The targeted suites for the files it changes. CI runs the full suite.',
-      findings: fs, ...(echoed ? { ownText: true } : {}),
+      findings: fs,
       ...(jira ? { size: JIRA_SIZES.includes(String(g.size ?? '').trim().toUpperCase()) ? String(g.size).trim().toUpperCase() : 'S', label: findingLabel(g.label) } : {}) });
   }
   return { comments, issues, dropped };
@@ -220,11 +221,10 @@ const reportedLine = (fs, isDeskFile) => {
 const markers = (fs) => fs.map((f) => `<!-- desk-finding:${f.id} -->`).join('\n');
 const same = (s) => s;
 
-// A Design section desk-jira's lint passes (ticket-lint.mjs: a "No UI." or "Terminal output only." line,
-// or a link), whatever the model wrote there: desk's own changes print to a terminal, so a section without
-// one opens with "Terminal output only." and keeps the model's note below it (DS-1423).
-const PASSES_DESIGN = /^\W*no ui\b|^\W*(?:terminal|cli|command[- ]line)(?: output)? only\b|https?:\/\//im;
-export const designText = (d) => { const s = String(d ?? '').trim(); return !s ? 'No UI.' : PASSES_DESIGN.test(s) ? s : `Terminal output only.\n\n${s}`; };
+// A Design section desk-jira's lint passes (design-line.mjs), whatever the model wrote there: desk's own
+// changes print to a terminal, so a section the lint would refuse opens with "Terminal output only." and
+// keeps the model's note below it.
+export const designText = (d) => { const s = String(d ?? '').trim(); return !s ? 'No UI.' : designPasses(s.split('\n')) ? s : `Terminal output only.\n\n${s}`; };
 
 // A new issue's title and body, in desk-skills' issue format, with every model-written field through
 // `scrub` (publicText) and only the evidence `isDeskFile` passes (deskFiles). -> {title, body}
@@ -530,7 +530,7 @@ export function file(dir, { gh, jira = null, model, target, privateNames = () =>
   let m = model(prompt);
   // No login may take the call now: nothing is recorded, so a later pass tries again.
   if (m.notRun) return { lines: [`desk findings: ${all.length} waiting, not filed: ${m.notRun}`], filed: [], commented: [], left: all.length };
-  // A grouping call killed or silent is tried once more on half the batch (DS-1423), each failure
+  // A grouping call killed or silent is tried once more on half the batch, each failure
   // logged with its cause and batch size; a second failure files nothing, so every finding stays queued.
   const plural = (n) => `${n} finding${n === 1 ? '' : 's'}`;
   let retried = null;
