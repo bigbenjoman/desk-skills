@@ -5,7 +5,9 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { plan, matrix, describe, durationsFromLog, readDurations, chooseDurations, mergeDurations, fetchDurations, SHARDS, ARTIFACT } from './plan_shards.mjs';
+import { plan, matrix, describe, durationsFromLog, readDurations, chooseDurations, mergeDurations, fetchDurations, localGate, dropLocal, NEVER_LOCAL, SHARDS, ARTIFACT } from './plan_shards.mjs';
+import { CONTEXT, describe as gateDescription, gateItems } from '../desk/bin/local-gate.mjs';
+import { parseWorkflow, jobSteps, mapping, unquote } from '../desk/bin/workflow-yaml.mjs';
 import { repoMap } from './scope_sections.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
@@ -58,6 +60,54 @@ t('a suite named twice runs once', every(plan(['test_c.sh', 'test_c.sh'], secs, 
 t('no suites gives no shards', plan([], secs, 6).shards.length, 0);
 t('the matrix: shard, of, suites and the one shard that runs the hook self-test', matrix(few), { include: [{ shard: 1, of: 2, suites: 'test_c.sh', hook: true }, { shard: 2, of: 2, suites: 'test_j.mjs', hook: false }] });
 
+// ---- suites a desk/local-gate status from desk's App passed on this tree -------------------------
+const TREE = 'a'.repeat(40);
+const app = { login: 'desk-gate[bot]', id: 901, type: 'Bot' };
+const appIdOf = (slug) => (slug === 'desk-gate' ? 77 : 5);
+// The description desk/bin/local-gate.mjs posts for §4 Local gate attestation items naming suites.
+const posted = (...names) => gateDescription(TREE, gateItems(names.map((n) => `${n} = bash tests/run.sh`)).map((i) => i.suite)).description;
+const st = (over = {}) => ({ context: CONTEXT, state: 'success', description: posted('test-a-sh', 'test-b-sh'), creator: app, created_at: '2026-12-07T10:00:00Z', ...over });
+const gate = (statuses, over = {}) => localGate({ context: CONTEXT, statuses, tree: TREE, botId: '901', appId: '77', appIdOf, ...over });
+const chosen = ['test_a.sh', 'test_b.sh', 'test_c.sh', 'test_lint.sh'];
+const g1 = gate([st(), { context: 'other', state: 'success', creator: app }]);
+t('DS-1365 AC1 the App\'s status on this tree leaves its suites out', dropLocal(chosen, g1), { run: ['test_c.sh', 'test_lint.sh'], local: ['test_a.sh', 'test_b.sh'] });
+t('DS-1365 AC1 and says whose status it was', g1.why, 'desk/local-gate from desk-gate[bot] on tree aaaaaaaaa');
+const byOther = [
+  st({ creator: { login: 'bigbenjoman', id: 901, type: 'User' } }),
+  st({ creator: { login: 'desk-gate[bot]', id: 902, type: 'Bot' } }),
+  st({ creator: { login: 'other-app[bot]', id: 901, type: 'Bot' } }),
+];
+t('DS-1365 AC2 a status from a user, another bot id, or a bot of another App counts for nothing', byOther.map((s) => gate([s]).suites), [[], [], []]);
+t('DS-1365 AC2 a newer status from another identity overrides the App\'s', gate([st(), st({ created_at: '2026-12-07T11:00:00Z', creator: { login: 'x', id: 1, type: 'User' } })]).suites, []);
+t('DS-1365 AC2 a newer failure (a revoke) overrides the App\'s success', gate([st({ state: 'failure', created_at: '2026-12-07T11:00:00Z' }), st()]).suites, []);
+t('DS-1365 AC2 with the App\'s ids unset, nothing counts', [gate([st()], { botId: '' }).suites, gate([st()], { appId: undefined }).suites], [[], []]);
+t('DS-1365 AC3 a status for another tree counts for nothing', gate([st({ description: `tree=${'b'.repeat(40)} suites=test_a.sh` })]), { suites: [], why: 'the desk/local-gate status is for tree bbbbbbbbb, not the tree tested here (aaaaaaaaa)' });
+t('DS-1365 AC3 nor one that does not read as tree= suites=', gate([st({ description: 'suites=test_a.sh' })]).suites, []);
+const g4 = gate([st({ description: posted('test-lint-sh', 'test-stitch-mjs', 'test-design-mjs', 'test-c-sh') })]);
+t('DS-1365 AC4 the lint and browser suites run whatever the status lists', dropLocal([...chosen, 'test_stitch.mjs', 'test_design.mjs'], g4), { run: ['test_a.sh', 'test_b.sh', 'test_lint.sh', 'test_stitch.mjs', 'test_design.mjs'], local: ['test_c.sh'] });
+// The suites never trusted are the ones the shard job needs the machine's tools for.
+const wf = parseWorkflow(readFileSync(join(R, '.github/workflows/tests.yml'), 'utf8'));
+const steps = (id) => jobSteps(wf.jobs.find((j) => j.id === id) ?? { keys: {} });
+const named = (n) => (s) => s.name && unquote(s.name.value) === n;
+const text = (k) => [k?.value ?? '', ...(k?.block ?? []).map((l) => l.text)].join('\n');
+const install = wf.jobs.flatMap((j) => jobSteps(j)).find(named("Install desk's Playwright"));
+const playwright = [...(install?.if?.value ?? '').matchAll(/'(test_[^']+)'/g)].map((m) => m[1]);
+t('DS-1365 AC4 NEVER_LOCAL is the lint suite and every suite the shards install Playwright for', [playwright.length > 0, [...NEVER_LOCAL].sort()], [true, ['test_lint.sh', ...playwright].sort()]);
+// AC5: of the plan job's steps, only the shard plan reads the status.
+const planSteps = steps('plan');
+t('DS-1365 AC5 only "Plan the shards" reads the status; the static checks, prose baseline, line counts and bash 3.2 steps do not',
+  [planSteps.filter((s) => text(s.run).includes('--local-gate')).map((s) => unquote(s.name.value)), ['Static checks', 'The prose baseline does not grow', 'The script line counts do not rise', 'Plan the bash 3.2 shards', 'Shell scripts under bash 3.2'].filter((n) => !planSteps.some(named(n)))],
+  [['Plan the shards'], []]);
+// AC6: the step's own script, run with node standing in to print its arguments, for each event.
+const shardPlan = planSteps.find(named('Plan the shards')) ?? {};
+const env = mapping(shardPlan.env?.block ?? []);
+const script = (shardPlan.run?.block ?? []).map((l) => l.text).join('\n');
+const argsOn = (event) => spawnSync('bash', ['-c', `node() { printf '%s\\n' "$@"; }\n${script}`], { encoding: 'utf8', env: { ...process.env, EVENT: event, HEAD_SHA: 'd'.repeat(40), SUITES: 'test_lint.sh' } }).stdout.split('\n');
+const onPr = argsOn('pull_request');
+t('DS-1365 AC6 the step passes its pull request head to --local-gate, and a push passes no --local-gate',
+  [env.EVENT?.value, env.HEAD_SHA?.value, onPr[onPr.indexOf('--local-gate') + 1], argsOn('push').includes('--local-gate')],
+  ['${{ github.event_name }}', '${{ github.event.pull_request.head.sha }}', 'd'.repeat(40), false]);
+
 // ---- a run's log -> durations --------------------------------------------------------------------
 const log = [
   'shard 1/2\tRun tests\t2026-11-16T05:11:22.9670553Z == attribution hook self-test',
@@ -98,6 +148,9 @@ try {
   const gh = spawnSync(process.execPath, [join(R, 'tests/plan_shards.mjs'), '--suites', 'test_lint.sh tests/test_batch_e2e.sh', '--github-output'], { encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: out } });
   const m = JSON.parse(readFileSync(out, 'utf8').replace(/^matrix=/, ''));
   t('cli --github-output prints the plan and writes the matrix', [gh.status, /^shard 1\/2: .* predicted: test_batch_e2e\.sh$/m.test(gh.stdout), m.include.map((x) => x.suites)], [0, true, ['test_batch_e2e.sh', 'test_lint.sh']]);
+  const { DESK_APP_ID: _a, DESK_APP_BOT_ID: _b, ...bare } = process.env;
+  const noApp = spawnSync(process.execPath, [join(R, 'tests/plan_shards.mjs'), '--suites', 'test_lint.sh test_ci.mjs', '--local-gate', 'c'.repeat(40)], { encoding: 'utf8', env: bare });
+  t('DS-1365 AC2 the CLI with no App configured plans every chosen suite and says why', [noApp.status, noApp.stdout.split('\n')[1], /test_ci\.mjs/.test(noApp.stdout.split('\n').slice(2).join('\n'))], [0, 'every chosen suite runs: no desk App is configured (the DESK_APP_ID and DESK_APP_BOT_ID repo variables)', true]);
   const whole = JSON.parse(cli('--json').stdout);
   t('cli with no flags plans every suite into SHARDS shards', [whole.shards.length, whole.shards.flatMap((x) => x.suites).length], [SHARDS, suites.length]);
   t('cli --shards overrides the count', JSON.parse(cli('--shards', '2', '--json').stdout).shards.length, 2);

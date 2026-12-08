@@ -81,6 +81,9 @@
 // tick at a time runs woken rounds (supervisor.tick.lock), each at least 20s after the last, and a
 // round's passes count a quiet pass only once an interval has passed since the last that did.
 //
+// Before the round's passes, each tick reads every open ticket PR of the round's batches in batched
+// GraphQL queries (pr-status-batch.mjs) and names the file it keeps to the passes in DESK_PR_TICK, so a
+// pass reads those PRs' status from it rather than one `gh pr view` each.
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
 // After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs).
@@ -119,6 +122,15 @@ import { archiveCheck } from './batch.mjs';
 import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting } from './intake.mjs';
 import { admitCandidatesOn, slotCandidatesOn, CANDIDATES_EVERY_MS } from './candidates.mjs';
 import { actOnPlan } from './epic-plan.mjs';
+import {
+  TICK_ENV,
+  TICK_FILE,
+  mirrorFresh,
+  openTicketPrs,
+  readStatuses,
+  tickLine,
+  writeTick,
+} from './pr-status-batch.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { admits } from './dependabot.mjs';
 import { postMergeDue } from './post-merge.mjs';
@@ -666,6 +678,7 @@ function intervalRound(named) {
     try { logTo(batches[0].state)([`== ${stamp()} notification: could not read Desk's outbox, and the next tick tries again: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
   }
   spendCheck(batches[0].state);
+  prStatusTick(batches);
   batches.forEach((b, i) => {
     if (!named) enterBatch(b.name);
     try {
@@ -687,6 +700,28 @@ function intervalRound(named) {
   leversRefresh(batches[0].state);
   try { keepAwake(batches); } catch { /* the next tick tries again */ }
   return ran;
+}
+
+// Every open ticket PR of the round's batches, read in batched queries once for the round
+// (pr-status-batch.mjs) and named to its passes in DESK_PR_TICK, so each pass reads them with no GitHub
+// read of its own. A round with no such PR, or whose read could not be kept, names none: its passes
+// read live. Its line goes to the standing batch's log.
+function prStatusTick(batches) {
+  delete process.env[TICK_ENV];
+  try {
+    const repo = E.ghRepo();
+    const numbers = openTicketPrs(batches.flatMap((b) => { try { return [readQueue(b.queue)]; } catch { return []; } }));
+    if (!numbers.length) return;
+    const read = readStatuses({ repo, numbers });
+    const file = repoFile(TICK_FILE);
+    writeTick(file, { repo, at: new Date().toISOString(), prs: read.views, queries: read.queries });
+    process.env[TICK_ENV] = file;
+    // How many the mirror would serve were mirror reads on: the measure for that switch.
+    const fresh = mirrorFresh(repo, numbers);
+    logTo(batches[0].state)([`== ${stamp()} ${tickLine(numbers, read, fresh)}`]);
+  } catch (e) {
+    try { logTo(batches[0].state)([`== ${stamp()} PR status: the round's batched read failed, so each pass reads its PRs live: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
+  }
 }
 
 // ---- keep-awake (macOS) ----------------------------------------------------------------------

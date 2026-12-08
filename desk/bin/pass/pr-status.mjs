@@ -59,12 +59,39 @@
 //                                      (`unread`), and how many merges were recorded with the merge log
 //                                      unread, so with their merger unknown
 import { FOLLOW_ON_MAX, followOnPending, postMergeOwed } from '../harvest.mjs';
-import { fromReview, reviewStep, STEP_TYPES } from '../undraft.mjs';
+import { fromReview, reviewStep, STEP_TYPES, latestReview, postMergeSteps } from '../undraft.mjs';
 import { deskStep, notOwnPr, foreignQuestion } from './shared.mjs';
 import { owesReopen, laterMerge } from '../queue-store.mjs';
-import { FAILED, PREVIEW_CHECK } from '../gate.mjs';
+import { FAILED, PREVIEW_CHECK, ghTime, statusChecks } from '../gate.mjs';
 import { latest, CLAIM_MS } from '../merge-log.mjs';
 import { invalid } from '../ticket-ledger.mjs';
+
+// PR #n's status from its `gh pr view --json state,url,…,mergeCommit` view `v`, a live read or the
+// tick's batched one (pr-status-batch.mjs viewOf), or null where it has no state. `handle` is desk's
+// review logins (E.verdictLogins). `head_at` is when the head commit was committed, as GitHub holds it:
+// desk-q's STARTS counts a Merging row's age from it, so a restart or a migration does not reset it and
+// a new head does.
+export function statusOfView(v, n, { handle = null, now = new Date() } = {}) {
+  if (!v?.state) return null;
+  // gh writes a time GitHub has not set as the zero time, 0001-01-01 (gh-time.mjs). The checks are
+  // mapped as desk-ui's fresh read maps them (gate.mjs statusChecks), so the two never disagree.
+  const time = ghTime;
+  const checks = statusChecks(v.statusCheckRollup);
+  const headCommit = (v.commits ?? []).find((c) => c?.oid && c.oid === v.headRefOid);
+  // Who approved this head: `latestReviews` carries no commit, so `reviews` is read.
+  const approvals = [...new Set((v.reviews ?? []).filter((r) => r?.state === 'APPROVED' && r.commit?.oid === v.headRefOid).map((r) => r.author?.login).filter(Boolean))].sort();
+  // The criteria its last desk-review left for after the merge, kept as follow-on steps once it merges
+  // (decidePrStatus). Read while it is open too, so a merge recorded from the kept status still has them.
+  const postMerge = handle ? postMergeSteps(latestReview(v.reviews, handle)?.body) : [];
+  return {
+    ...(postMerge.length ? { post_merge: postMerge } : {}),
+    pr: n, state: v.state, url: v.url ?? null, merged_at: time(v.mergedAt), merge_commit: v.mergeCommit?.oid ?? null,
+    isDraft: v.isDraft ?? null, reviewDecision: v.reviewDecision || null, approvals, mergeable: v.mergeable ?? null,
+    mergeState: v.mergeStateStatus ?? null, head: v.headRefOid ?? null, head_at: time(headCommit?.committedDate),
+    base: v.baseRefName ?? null, branch: v.headRefName ?? null, author: v.author?.login ?? null, base_head: v.baseRefOid ?? null,
+    checks, at: now.toISOString(),
+  };
+}
 
 // Who a merge no merge-log line names was made by: GitHub, under auto-merge, as no desk process made it.
 const GITHUB_AUTOMERGE = 'github-automerge';

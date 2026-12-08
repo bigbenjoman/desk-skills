@@ -39,6 +39,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      statuses: read
     outputs:
       matrix: ${{ steps.shards.outputs.matrix }}
       bash32: ${{ steps.bash32.outputs.matrix }}
@@ -89,11 +90,23 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: node tests/plan_shards.mjs --fetch "$RUNNER_TEMP/durations"
       # Each shard runs 3 suites at once (the shard job's Run tests step), so it plans 3 lanes a shard.
+      # A pull request leaves out the suites a desk/local-gate status from desk's GitHub App says passed
+      # on this tree (tests/plan_shards.mjs localGate; the lint and browser suites always run). A push
+      # reads no status. The checks above, the bash 3.2 plan and scan below and the CPU budgets are untouched.
       - name: Plan the shards
         id: shards
         env:
           SUITES: ${{ steps.scope.outputs.suites }}
-        run: node tests/plan_shards.mjs --suites "$SUITES" --jobs 3 --durations "$RUNNER_TEMP/durations/suite_durations.json" --github-output
+          EVENT: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          DESK_APP_ID: ${{ vars.DESK_APP_ID }}
+          DESK_APP_BOT_ID: ${{ vars.DESK_APP_BOT_ID }}
+        run: |
+          set --
+          [ "$EVENT" != pull_request ] || set -- --local-gate "$HEAD_SHA"
+          node tests/plan_shards.mjs --suites "$SUITES" --jobs 3 --durations "$RUNNER_TEMP/durations/suite_durations.json" --github-output "$@"
       # The chosen shell suites again, for the bash 3.2 shards: none, and no plan, unless a pull request
       # touches a shell script or the bash 3.2 lane's wiring. A push (to main, or a feature base through
       # base-tests.yml) plans none: the macOS lane (nightly-macos.yml) is main's bash 3.2 run.
