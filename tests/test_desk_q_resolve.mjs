@@ -48,10 +48,12 @@ writeFileSync(qp, JSON.stringify({ version: 1, batch: 'res', concurrency: 2, tic
   'R-1': { key: 'R-1', state: 'parked', park: { question: 'which copy, A or B?', since: iso(NOW - HOUR) } },
   'R-2': { key: 'R-2', state: 'triaged' },
   'R-4': { key: 'R-4', state: 'failed' },
+  'R-5': { key: 'R-5', state: 'done', result: { pr: 905 }, merged_at: iso(NOW - HOUR), pr_status: { pr: 905, state: 'MERGED', merged_at: iso(NOW - HOUR) },
+    follow_on: [{ step: 'check `node desk/bin/totals.mjs` prints the totals', row: null }] },
 } }));
 const state = join(H, '.desk-autopilot', slug);
 for (const d of ['triage', 'orchestrators', 'logs']) mkdirSync(join(state, d), { recursive: true });
-for (const k of ['R-1', 'R-2', 'R-4']) writeFileSync(join(state, 'triage', `${k}.json`), JSON.stringify({ ticket: k, summary: `${k} title`, size: 'M', epic: null }));
+for (const k of ['R-1', 'R-2', 'R-4', 'R-5']) writeFileSync(join(state, 'triage', `${k}.json`), JSON.stringify({ ticket: k, summary: `${k} title`, size: 'M', epic: null }));
 writeFileSync(join(state, 'asks.json'), JSON.stringify({ next: 2, asks: [{ id: 1, text: 'sign in to the staging dashboard', at: iso(NOW - HOUR) }] }));
 
 // What the stub's list --json gives: a parked question, a PR item, a triage question, an ask, and a
@@ -239,6 +241,17 @@ const keyLine = (s) => s.frame().find((l) => /select/.test(l) && /q quit/.test(l
   await s.type('1');
   await selectRow(s, 'R-2');
   t('a row not under Needs you keeps enter open', keyLine(s).trim().startsWith('↑↓ select · enter open'), true);
+  s.ui.finish(0);
+}
+{
+  const s = screen({ kind: 'repo', slug });
+  await s.type('1');
+  t('a check for a session is listed under For a session', s.frame().some((l) => /^ {2}For a session · 1$/.test(l)), true);
+  for (let i = 0; i < 12 && !s.frame().some((l) => l.startsWith('›') && l.includes('▹ check')); i++) await s.type(DOWN);
+  t('its row can be selected', s.frame().some((l) => l.startsWith('›') && l.includes('▹ check')), true);
+  t('with its row selected the keys keep enter open', keyLine(s).trim().startsWith('↑↓ select · enter open'), true);
+  await s.type(ENTER);
+  t('and enter reads no options for it', s.calls, []);
   s.ui.finish(0);
 }
 {

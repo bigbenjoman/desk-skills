@@ -262,8 +262,8 @@ export const REREAD_MS = 30 * 1000;
 const LOG_LINES = 40;
 const MOVE_KEYS = 'shift+↑↓ move · t top · b bottom · + − workers';
 const RESOLVE_KEY = 'n resolve';
-// A Needs you row on a Queue: a ticket under Needs you, or an item that is not a ticket. Enter resolves it.
-const resolvable = (x) => x?.item != null || x?.needs === true;
+// A row under Needs you on a Queue, a ticket or an item that is not one. Enter resolves it.
+const resolvable = (x) => x?.needs === true;
 // The question before the supervisor goes off, in the terminal's own text colour with its keys bold.
 export const askLine = (name) => segLine([[`Turn off the supervisor for ${name}? Running workers finish.  `, null], ['y', BOLD], [' / ', null], ['n', BOLD]]);
 const ESC = '\x1b[';
@@ -1545,7 +1545,7 @@ export function interactive({
     else if (newsTab() && (key.name === 'return' || key.name === 'enter')) { if (rows[sel]?.setting) msg = detailText(rows[sel].setting); }
     else if ((key.name === 'return' || key.name === 'enter') && resolvesHere() && resolvable(rows[sel])) resolveKey(rows, rows[sel].open);
     else if (key.name === 'return' || key.name === 'enter') { const o = rows[sel]?.open; if (o) go(o); }
-    else if (str === 'n' && ((['repo', 'epic'].includes(view.kind) && tab === 'queue') || view.kind === 'ticket')) resolveKey(rows);
+    else if (str === 'n' && (resolvesHere() || view.kind === 'ticket')) resolveKey(rows);
     else if (key.name === 'escape' && adding && usageTab()) stopWaiting();
     else if (key.name === 'escape') back();
     else if (str === 'q') return finish(0);
