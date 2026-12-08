@@ -21,6 +21,9 @@ import {
   checksRerun,
   dateHeld,
   describeCrash,
+  epicBatch,
+  epicHolders,
+  epicHoldersText,
   failedWhy,
   handoffWaitText,
   holdsKept,
@@ -5201,6 +5204,14 @@ function stagesHead(r) {
   const line = MS.stagesLine(MS.summary(MS.readStages(repoStateOf(r.stateDir))));
   return line ? [segLine([[line, null]])] : [];
 }
+// The children holding each epic batch's epic PR, and why (batch-state.mjs epicHolders): one line per
+// batch whose epic PR waits on any.
+export function epicHoldHead(r) {
+  return (r.batches ?? [r]).flatMap((b) => {
+    const hs = epicBatch(b.q) ? epicHolders(b.q) : [];
+    return hs.length ? [`${b.batch ? `batch ${b.batch}: ` : ''}epic PR held by ${epicHoldersText(hs)}`] : [];
+  });
+}
 // The repo's time parked by cause this week (stuck-time.mjs), one line once a ticket has sat stuck in it.
 function stuckHead(r, now) {
   if (!r.stateDir) return [];
@@ -5290,6 +5301,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...cloudCapHead(r),
     ...passHead(r, now),
     ...stagesHead(r),
+    ...epicHoldHead(r),
     ...stuckHead(r, now),
     ...findingsHead(r.stateDir, now),
     ...admitHead(r, now),
