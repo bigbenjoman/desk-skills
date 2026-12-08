@@ -429,10 +429,13 @@ const coloured = (l, dim = false) => [...l.matchAll(dim ? /\x1b\[(3[0-7]|2|38;[2
 
 const A = screen();
 await sleep(20);
+const titles = (s) => [...s.output.buf.matchAll(/\x1b\]0;([^\x07]*)\x07/g)].map((m) => m[1]);
+t('DS-1424 AC2 the first screen titles the terminal desk-q, after pushing the old title', titles(A).join() === 'desk-q' && A.output.buf.indexOf('\x1b[22;0t') < A.output.buf.indexOf('\x1b]0;'), true);
 t('AC1 no arguments: the all-repos screen, first row selected', A.crumbs() === 'desk-q' && /^› desk-skills\s/.test(A.selected()), true);
 await A.press(DOWN);
 await A.press('\r');
 t('AC2 Enter on voicepa opens its queue', A.crumbs(), 'desk-q › voicepa');
+t('DS-1424 AC2 a repo screen titles the terminal desk-q › <repo>, once', titles(A).join(), 'desk-q,desk-q › voicepa');
 t('AC12 no row on an 80-column repo screen is wider than 80', A.frame().filter((l) => l.length > 80).length, 0);
 // At 80 columns a Queue row is narrower than every column, so it has no TITLE; at 120 it has one.
 A.output.columns = 120; A.output.resize();
@@ -480,6 +483,8 @@ await A.press('q');
 t('AC10 q exits 0', A.codes.join(), '0');
 t('AC10 q shows the cursor and leaves the alternate screen', A.output.buf.endsWith(Q.LEAVE_SCREEN) && Q.LEAVE_SCREEN.includes('\x1b[?25h') && Q.LEAVE_SCREEN.includes('\x1b[?1049l'), true);
 t('AC10 q restores normal input mode', A.modes.join(), 'true,false');
+t('DS-1424 AC2 leaving pops the title it pushed and sets none', Q.LEAVE_SCREEN.includes('\x1b[23;0t') && !Q.LEAVE_SCREEN.includes('\x1b]0;'), true);
+t('DS-1424 the title drops control characters', Q.titleSeq('a\x1bb\x07'), '\x1b]0;desk-q › ab\x07');
 
 const B = screen();
 await sleep(20);
