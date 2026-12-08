@@ -17,7 +17,7 @@ import { join } from 'node:path';
 import { waitSubject } from './pass/reconcile.mjs';
 import { inputsHash, questionKey } from './not-now.mjs';
 import { ASK_CATEGORIES, TAKE_CATEGORIES, askCategoryIn, parseDecision } from './decisions.mjs';
-import { asksApproval, refusedStep } from './batch-state.mjs';
+import { asksApproval, refusedStep, workerRefusedStep } from './batch-state.mjs';
 import { AC_CHANGE, NO_CAPABILITY } from './ask-gate.mjs';
 import { neverDefault } from './ask-defaults.mjs';
 import { neverDefaults } from './question-arms.mjs';
@@ -59,6 +59,10 @@ export function neverApplies(park, answer = '') {
   if (never) return never;
   if (park?.approve || asksApproval(q)) return 'it awaits approval of an exact write';
   if (refusedStep(q)) return 'it asks for a step the config refuses workers';
+  // A step its worker says it cannot run: a yes to it makes the ticket a session item (answer.mjs
+  // park.session_step), which only the person's own answer to this park may do.
+  const step = workerRefusedStep(q);
+  if (step) return `it asks for a step its worker cannot run (${step})`;
   return null;
 }
 

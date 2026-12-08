@@ -90,11 +90,15 @@ function batch(key, p) {
     ['M-5', park(SINCE, { capability: 'deploy' })],
     ['M-6', park(SINCE, { gate: { mode: 'on', asked: true, why: 'it is a production deploy' } })],
     ['M-7', park(SINCE, { approve: { kind: 'jira-comment', target: 'ABC-9', body: 'Shipped.' } })],
-    ['M-8', park(SINCE, { recommends: call('product') })]]) {
+    ['M-8', park(SINCE, { recommends: call('product') })],
+    ['M-9', { question: 'Ben approved building the Grader image, but `ensure-grader-image.sh` is refused to this worker. Can you run it?', since: SINCE }]]) {
     R.recordAnswer(st, { ticket: key, park: p, text: 'yes', by: 'person', at: SINCE });
     t(`AC3 ${key}: an earlier answer is not applied`, R.matchRecorded(st, tk(key, { ...p, since: LATER }))?.verdict, 'blocked');
   }
   t('AC3 an ask category on the recommended call says which', R.neverApplies(park(SINCE, { recommends: { category: 'legal' } })), 'it is in the legal ask category, which is never answered by default');
+  t('AC3 a step its worker cannot run says which, so a yes never makes it a session item by default',
+    R.neverApplies({ question: 'Ben approved building the Grader image, but `ensure-grader-image.sh` is refused to this worker. Can you run it?' }),
+    'it asks for a step its worker cannot run (ensure-grader-image.sh)');
   t('AC3 an ac-change park, named as AUTOPILOT_PARK_CAPABILITY names it, says so', R.neverApplies(park(SINCE, { capability: 'ac-change' })), 'it proposes changing the ticket\'s acceptance criteria');
   t('AC3 a park whose worker named no capability is not held by it', R.neverApplies(park(SINCE, { capability: 'none' })), null);
   t('AC3 one the ask gate puts to the person says so', R.neverApplies(park(SINCE, { gate: { asked: true, why: 'a deploy is always asked' } })), 'the ask gate puts it to you (a deploy is always asked)');
