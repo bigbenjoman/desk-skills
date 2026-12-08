@@ -823,6 +823,7 @@ import {
   CLOSE_SUPERSEDED,
   DROP_WORKTREE,
   LINK_GRANT,
+  SWEEP_REDO,
   havePrHead,
   headContains,
   issueOf,
@@ -1187,6 +1188,7 @@ import {
   suiteWait,
   usersText,
 } from './suite-wait.mjs';
+import { rebuildSweep } from './sweep-redo.mjs';
 import * as TEST_RUNS from './test-runs.mjs';
 import {
   append as ledgerAppend,
@@ -8695,6 +8697,7 @@ const cleanNow = new Set();
       judgement: E.permission('autopilot-judgement'), workerMay: (row) => E.permission(row) === 'yes',
       prReply: E.permission('pr-reply'),
       outage: outageHeld, outageRerun,
+      sweepRedo: RECONCILE_MODES[SWEEP_REDO], push: E.permission('git-push'), at: PASS_AT,
     }),
     decide: decideFixTries,
     report,
@@ -8728,6 +8731,14 @@ const cleanNow = new Set();
       'external-seen': (a) => { externalSeen.push(a); },
       'external-wait': (a) => { externalWaits.push(a); },
       judge: judgeDispute,
+      'pr-body': (a) => prBody(a.pr).body,
+      // A rebuild runs its command and check, so none starts past the soft deadline, and none runs so
+      // late that it and its push could pass 90% of the pass's hard limit (supervisor.mjs stops the pass
+      // there, mid-rebuild otherwise).
+      'sweep-redo': (a) => (SOFT.defer('sweep rebuilds: each conflicting sweep PR waits for the next pass')
+        ? { ok: false, reason: 'later', why: 'this pass is past its soft deadline' }
+        : rebuildSweep({ path: a.worktree, base: DEFAULT_BRANCH, branch: a.branch, head: a.head, command: a.command, check: a.check,
+          scope: triageRec(a.key)?.files_in_scope ?? [], deadline: softDeadline(process.env[PASS_LIMIT_ENV], performance.timeOrigin, 0.9) })),
     },
   });
   // The tries held for a full disk or /tmp, by the undraft step and this one, in one line.
