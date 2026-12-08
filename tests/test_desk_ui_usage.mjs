@@ -359,7 +359,7 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   writeFileSync(models, JSON.stringify({ object: 'list', data: [{ id: 'kimi-k3.1-pro', type: 'chat' }, { id: 'glm-5.3', type: 'chat' }, { id: 'text-embedding-3-small', type: 'embedding' }] }));
   const opencode = createServer((req, res) => {
     const auth = req.headers.authorization;
-    if (auth === 'Bearer good-key') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ usage: {} })); return; }
+    if (auth === 'Bearer good-key') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ usage: { rolling: { status: 'ok', percent: 40, resetsAt: new Date(2026, 10, 26, 14, 0).toISOString() } } })); return; }
     res.writeHead(401); res.end();
   });
   const ocPort = await freePort();
@@ -396,28 +396,33 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
     'default/-/- pinned/-/- -/-/- -/default/- -/-/- -/-/- -/-/-');
   t('DS-1284 AC1 a Claude row\'s readings: each window with its reset', rows[0].reading?.seven_day, { pct: 88, resets_at: at(31, 8, 0) * 1000, status: null });
   t('DS-1284 AC1 worker counts: the default\'s running worker, none counted for Codex', [rows[0].workers, rows[3].workers, rows[5].workers], [{ local: 1, cloud: 0 }, null, { local: 0, cloud: 0 }]);
-  t('DS-1284 AC1 an OpenCode Go row with no data reads null, not 0%', [rows[5].reading?.five_hour, rows[5].reading?.monthly], [null, null]);
+  t('DS-1284 AC1 an OpenCode Go row reads OpenCode\'s own windows, and one it leaves out reads null, not 0%', [rows[5].reading?.five_hour, rows[5].reading?.monthly],
+    [{ pct: 40, resets_at: at(26, 14, 0) * 1000, status: null }, null]);
+  t('DS-1284 AC1 a Go row with no key and no ledger reads null', rows[6].reading?.five_hour, null);
   t('DS-1284 AC1 each repo\'s coding and reviews, default or pinned, and same_reviewer',
     repo(l1.json, 'studia__studia-web'), { slug: 'studia__studia-web', coding: 2, coding_pinned: true, reviews: 4, reviews_pinned: false, same_reviewer: false });
 
   // AC3
   const snapOf = () => readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
-  const m1 = await api('PUT', '/api/subscriptions/6/model', { model: 'opencode-go/kimi-k3.1-pro' });
+  const GMAIL = { kind: 'opencode-go', name: 'gmail' };
+  const m1 = await api('PUT', '/api/subscriptions/6/model', { model: 'opencode-go/kimi-k3.1-pro', ...GMAIL });
   t('DS-1284 AC3 a benched model is set', [m1.status, (await list()).subscriptions[5].model], [200, 'opencode-go/kimi-k3.1-pro']);
   let snap = snapOf();
-  const m2 = await api('PUT', '/api/subscriptions/6/model', { model: 'opencode-go/glm-5.3' });
+  const m2 = await api('PUT', '/api/subscriptions/6/model', { model: 'opencode-go/glm-5.3', ...GMAIL });
   t('DS-1284 AC3 an un-benched model is 409 with the reason, and nothing changes', [m2.status, /glm-5\.3 has not been benched/.test(m2.json?.stderr ?? ''), snapOf() === snap], [409, true, true]);
+  const stale = await api('PUT', '/api/subscriptions/6/model', { model: 'opencode-go/kimi-k3.1-pro', kind: 'opencode-go', name: 'spare-go' });
+  t('DS-1284 a number that is now another subscription\'s is 409, and nothing changes', [stale.status, stale.json?.error?.code, /#6 is now opencode-go gmail, not opencode-go spare-go/.test(stale.json?.error?.message ?? ''), snapOf() === snap], [409, 'changed', true, true]);
 
   // AC2
-  const r2 = await api('POST', '/api/subscriptions/6/role', { role: 'coding' });
+  const r2 = await api('POST', '/api/subscriptions/6/role', { role: 'coding', ...GMAIL });
   t('DS-1284 AC2 #6 becomes the coding default', [r2.status, (await list()).subscriptions.map((r) => r.coding ?? '-').join(',')], [200, '-,pinned,-,-,-,default,-']);
   t('DS-1284 AC2 the answer carries the workers finishing on the old default', r2.json?.was, { n: 1, kind: 'claude', name: 'personal', workers: { local: 1, cloud: 0 } });
-  t('DS-1284 AC2 making it the default again moves nothing from another', (await api('POST', '/api/subscriptions/6/role', { role: 'coding' })).json?.was, null);
+  t('DS-1284 AC2 making it the default again moves nothing from another', (await api('POST', '/api/subscriptions/6/role', { role: 'coding', ...GMAIL })).json?.was, null);
 
   // AC4
-  const p1 = await api('PUT', '/api/repos/studia-web/coding', { subscription: 6 });
+  const p1 = await api('PUT', '/api/repos/studia-web/coding', { subscription: 6, ...GMAIL });
   t('DS-1284 AC4 studia-web\'s coding is pinned, by its name', [p1.status, repo(await list(), 'studia__studia-web').coding, repo(await list(), 'studia__studia-web').coding_pinned], [200, 6, true]);
-  const p2 = await api('PUT', '/api/repos/studia__studia-web/reviews', { subscription: 6 });
+  const p2 = await api('PUT', '/api/repos/studia__studia-web/reviews', { subscription: 6, ...GMAIL });
   t('DS-1284 AC4 the same for reviews, by its slug, and it is its own reviewer', [p2.status, repo(await list(), 'studia__studia-web')], [200, { slug: 'studia__studia-web', coding: 6, coding_pinned: true, reviews: 6, reviews_pinned: true, same_reviewer: true }]);
   await api('PUT', '/api/repos/studia-web/coding', { subscription: 'default' });
   await api('PUT', '/api/repos/studia-web/reviews', { subscription: 'default' });
@@ -426,12 +431,12 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   // AC5
   const a5 = await api('POST', '/api/subscriptions', { kind: 'opencode-go', name: 'work-kimi' });
   t('DS-1284 AC5 adding a Go subscription gives its number and key path', [a5.status, a5.json?.n, a5.json?.key_file], [200, 8, join(keys, 'work-kimi.key')]);
-  const keyOf = async () => (await api('GET', '/api/subscriptions/8')).json?.key?.label;
-  t('DS-1284 AC5 with no key it is waiting for key', await keyOf(), 'waiting for key');
+  const keyOf = async () => { const k = (await api('GET', '/api/subscriptions/8')).json?.key; return `${k?.state}: ${k?.label}`; };
+  t('DS-1284 AC5 with no key it is waiting for key', await keyOf(), 'missing: waiting for key');
   key('work-kimi', 'bad-key\n');
-  t('DS-1284 AC5 a key OpenCode refuses reads key refused', await keyOf(), 'key refused');
+  t('DS-1284 AC5 a key OpenCode refuses reads key refused', await keyOf(), 'refused: key refused');
   key('work-kimi', 'good-key\n');
-  t('DS-1284 AC5 a key OpenCode takes reads ready', await keyOf(), 'ready');
+  t('DS-1284 AC5 a key OpenCode takes reads ready', await keyOf(), 'accepted: ready');
 
   // AC6
   const m6 = await api('GET', '/api/subscriptions/6/models');
@@ -440,25 +445,32 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
 
   // AC7
   snap = snapOf();
-  const out = await api('POST', '/api/subscriptions/2/role', { role: 'coding' });
+  const out = await api('POST', '/api/subscriptions/2/role', { role: 'coding', kind: 'claude', name: 'work' });
   t('DS-1284 AC7 a signed-out subscription is 409 with desk-env\'s reason', [out.status, /#2 claude work is signed out/.test(out.json?.stderr ?? '')], [409, true]);
-  const off = await api('PUT', '/api/repos/ai-agents/coding', { subscription: 3 });
+  const off = await api('PUT', '/api/repos/ai-agents/coding', { subscription: 3, kind: 'claude', name: 'spare' });
   t('DS-1284 AC7 an off one is 409 with desk-env\'s reason', [off.status, /#3 claude spare is off/.test(off.json?.stderr ?? '')], [409, true]);
-  const nine = await api('POST', '/api/subscriptions/9/role', { role: 'reviews' });
+  const nine = await api('POST', '/api/subscriptions/9/role', { role: 'reviews', kind: 'codex', name: 'cx9' });
   t('DS-1284 AC7 an unknown number is 409 with desk-env\'s reason', [nine.status, /no subscription #9/.test(nine.json?.stderr ?? '')], [409, true]);
+  const nope = await api('PUT', '/api/repos/nope/coding', { subscription: 6, ...GMAIL });
+  t('DS-1284 AC7 a repo that is not configured is 409 with desk-env\'s reason', [nope.status, /no repo config for "nope"/.test(nope.json?.stderr ?? '')], [409, true]);
   t('DS-1284 AC7 reading an unknown number is 404', (await api('GET', '/api/subscriptions/9')).status, 404);
   const claudeModels = await api('GET', '/api/subscriptions/1/models');
   t('DS-1284 AC7 a Claude subscription has no models: 409 with desk-env\'s reason', [claudeModels.status, /only an OpenCode Go subscription takes a model/.test(claudeModels.json?.error?.message ?? '')], [409, true]);
   t('DS-1284 AC7 and nothing changed', snapOf(), snap);
-  for (const [name, method, path, body] of [
-    ['a role neither coding nor reviews', 'POST', '/api/subscriptions/6/role', { role: 'admin' }],
-    ['a number that reads as a flag', 'POST', '/api/subscriptions/--json/role', { role: 'coding' }],
-    ['a model that reads as a flag', 'PUT', '/api/subscriptions/6/model', { model: '--json' }],
-    ['a pin that is neither a number nor default', 'PUT', '/api/repos/studia-web/coding', { subscription: '6' }],
-    ['a repo that is not configured', 'PUT', '/api/repos/nope/coding', { subscription: 6 }],
-    ['adding a Claude subscription here', 'POST', '/api/subscriptions', { kind: 'claude', name: 'x' }],
-    ['a name that reads as a flag', 'POST', '/api/subscriptions', { kind: 'opencode-go', name: '--json' }],
-  ]) t(`DS-1284 ${name} is refused and changes nothing`, [(await api(method, path, body)).status < 500, snapOf() === snap], [true, true]);
+  // The server's own refusals: each never reaches desk-env, which would answer 409.
+  for (const [name, method, path, body, status, code] of [
+    ['a role neither coding nor reviews', 'POST', '/api/subscriptions/6/role', { role: 'admin', ...GMAIL }, 400, 'role'],
+    ['a number that reads as a flag', 'POST', '/api/subscriptions/--json/role', { role: 'coding', ...GMAIL }, 404, 'subscription'],
+    ['a model that reads as a flag', 'PUT', '/api/subscriptions/6/model', { model: '--json', ...GMAIL }, 400, 'model'],
+    ['a write by number that does not name the subscription', 'PUT', '/api/subscriptions/6/model', { model: 'opencode-go/kimi-k3.1-pro' }, 400, 'name'],
+    ['a pin that is neither a number nor default', 'PUT', '/api/repos/studia-web/coding', { subscription: '6', ...GMAIL }, 400, 'subscription'],
+    ['a repo that reads as a flag', 'PUT', '/api/repos/--json/coding', { subscription: 6, ...GMAIL }, 400, 'repo'],
+    ['adding a Claude subscription here', 'POST', '/api/subscriptions', { kind: 'claude', name: 'x' }, 400, 'kind'],
+    ['a name that reads as a flag', 'POST', '/api/subscriptions', { kind: 'opencode-go', name: '--json' }, 400, 'name'],
+  ]) {
+    const r = await api(method, path, body);
+    t(`DS-1284 ${name} is refused by the server and changes nothing`, [r.status, r.json?.error?.code, snapOf() === snap], [status, code, true]);
+  }
   srv.close(); opencode.close();
   for (const k of ['DESK_OPENCODE_USAGE_URL', 'DESK_OPENCODE_MODELS_URL']) delete process.env[k];
 }
