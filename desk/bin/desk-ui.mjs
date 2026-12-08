@@ -1809,6 +1809,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     let started;
     try {
       started = await broker.start({ purpose, slug, repo: name, ticket, subscription: email, configDir: login.configDir ?? null, cwd: folder.cwd, copy: folder.copy,
+        park: ticket ? parkedTicket(ticket, batches)?.park.question : undefined,
         ...seedOf({ repo: name, ticket, purpose }, quotes) });
     } finally { folder.release?.(); }
     if (started.refuse) {
@@ -1854,6 +1855,12 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     let rec = null;
     try {
       return await runPlanned(res, path, e.slug, 'record', WRITES.record, async ({ repo, batches }) => {
+        // A conversation in a copy holds no worktree, so its ticket can resume and park again on another
+        // question while it is open: its answer is to the question it started on, never the new one.
+        const asked = parkedTicket(e.ticket, batches)?.park.question;
+        if (e.park && asked !== undefined && asked !== e.park) {
+          return { refuse: [409, 'park', `${e.ticket} has parked on a different question since this conversation started, so this answer was not recorded. Read the new question in the Inbox.`] };
+        }
         const p = await planRecord(repo, e.ticket, { action: ['answer', 'resume'], text });
         if (p.refuse) return p;
         return { ...p, changed: true, extra: { id },

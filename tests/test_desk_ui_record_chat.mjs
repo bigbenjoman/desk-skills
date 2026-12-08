@@ -181,6 +181,18 @@ await until(async () => (await item(c6.id))?.turns === 2);
 await send('DELETE', `/api/sessions/${c6.id}`);
 await until(() => exited(c6.pid));
 
+// ---- AC1: an answer is to the question the chat started on: a ticket parked again on another is not answered
+const parked = (question) => writeFileSync(QUEUE, JSON.stringify({ version: 1, batch: 'w', concurrency: 2, tickets: { 'SV-3844': { key: 'SV-3844', state: 'parked', park: { question } } } }));
+const cq = await talked();
+parked('Which size?');
+const callsBefore = lines('calls.jsonl').length;
+const rq = await record(cq.id, 'Use teal.');
+t('AC1 a record after the ticket parked on a different question is refused, and needs-you is not run', [rq.status, rq.json?.error?.code, lines('calls.jsonl').length - callsBefore], [409, 'park', 0]);
+t('AC1 and the chat stays live', [(await item(cq.id))?.state, (await item(cq.id))?.recorded], ['waiting', null]);
+parked('Which colour?');
+await send('DELETE', `/api/sessions/${cq.id}`);
+await until(() => exited(cq.pid));
+
 // ---- AC3, AC4: the session runs the record itself
 const turn = (tool) => [
   { type: 'assistant', message: { id: 'msg_1', content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: "node ~/.claude/desk/bin/needs-you.mjs record studia-web SV-3844 answer 'Use teal.'" } }] } },

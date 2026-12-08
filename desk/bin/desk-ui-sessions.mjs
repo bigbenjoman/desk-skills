@@ -502,8 +502,9 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     return null;
   }
 
-  // `c` is { purpose, slug, repo, ticket, subscription, configDir, cwd, seed, quotes, copy? } (seed and quotes from seedOf): `copy` set where
-  // cwd is a copy of the repo made for this conversation, removed once it ends.
+  // `c` is { purpose, slug, repo, ticket, subscription, configDir, cwd, seed, quotes, copy?, park? } (seed and quotes from seedOf): `copy` set where
+  // cwd is a copy of the repo made for this conversation, removed once it ends; `park` the park question
+  // its ticket was parked on when it started, which an answer recorded from it must still answer.
   //   -> { refuse: [status, code, message] } | { entry, error }   error: the spawn's, when the child did not start
   async function start(c) {
     const no = room();
@@ -511,7 +512,7 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     const t = now();
     const e = { id: randomBytes(16).toString('hex'), sessionId: randomUUID(), purpose: c.purpose, slug: c.slug, repo: c.repo,
       ticket: c.ticket ?? null, subscription: c.subscription ?? null, configDir: c.configDir ?? null, cwd: c.cwd, seed: c.seed,
-      quotes: Array.isArray(c.quotes) ? c.quotes : [], copy: c.copy ?? null, state: 'starting', server: process.pid, turns: 0, startedAt: t, lastActiveAt: t };
+      quotes: Array.isArray(c.quotes) ? c.quotes : [], copy: c.copy ?? null, park: typeof c.park === 'string' ? c.park : null, state: 'starting', server: process.pid, turns: 0, startedAt: t, lastActiveAt: t };
     items.push(e);
     prune();
     save();
