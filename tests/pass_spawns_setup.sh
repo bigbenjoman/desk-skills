@@ -31,6 +31,8 @@ q --batch X-1 init x1; q --batch X-1 add X-9; q --batch X-1 set X-9 state=triage
 mkdir -p "$T/wt/X-11"; : > "$T/wt/X-11/.desk-setup-incomplete"; q --batch X-1 add X-11; q --batch X-1 set X-11 state=triaged
 out=$(node "$B/pass.mjs" --batch X-1 2>&1)
 }
+# A field of a ticket in X-1's queue.
+x1field(){ DESK_QUEUE="$X1Q" field "$@"; }
 
 # Where the opening sections (tests/test_pass_spawns.sh) leave a part that starts after them: an old CI
 # waiting marker in the memory ladder, and X-1's batch built by one pass, its X-9 running and X-11 done.

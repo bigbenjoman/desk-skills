@@ -20,8 +20,6 @@
 # running X-9, which the person-use checks read through x1field; the cloud workers' stub claude and gh,
 # which RR-4's and RR-6's cloud starts run with; and a login that trusts the checkout, so those go to the cloud.
 spawns_after_opening; spawns_cloud_stubs; spawns_trust_checkout
-# DS-1425-MOVE: x1field from tests/test_pass_spawns.sh:136
-x1field(){ DESK_QUEUE="$X1Q" field "$@"; }
 
 # ---- A spawn whose state=running write the queue refuses starts nothing, and the next pass starts it.
 # queue.mjs refuses `set <KEY> state=running` while $T/refuse-running-<KEY> exists, as a queue locked

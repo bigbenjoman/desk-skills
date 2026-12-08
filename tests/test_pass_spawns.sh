@@ -121,7 +121,6 @@ export DESK_CONFIG="$T/config.md"
 # worktree setup and the worker it starts resolve X-1's queue and state too (spawns_x1_batch,
 # tests/pass_spawns_setup.sh, which the later parts run to rebuild this batch).
 spawns_x1_batch
-x1field(){ DESK_QUEUE="$X1Q" field "$@"; }
 want="DESK_STATE='$X1S'
 DESK_QUEUE='$X1Q'"
 check "DS-303 AC3 pass.mjs --batch X-1 spawns X-1's ticket" '[ "$(x1field X-9 state)" = "\"running\"" ] && [ ! -f "$STQ" ]'
