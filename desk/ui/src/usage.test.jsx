@@ -164,10 +164,10 @@ describe('Usage & costs', () => {
     expect(document.querySelector('[data-stamp]').textContent).toBe('Checked 19:59 · next 20:04');
   });
 
-  it('draws the Usage and Bills tabs, Usage the current one at /usage', () => {
+  it('draws the Subscriptions, Usage and Bills tabs, Usage the current one at /usage', () => {
     draw(subscriptions());
     const nav = within(screen.getByRole('navigation', { name: 'Usage & costs' }));
-    expect(nav.getAllByRole('button').map((b) => b.textContent)).toEqual(['Usage', 'Bills']);
+    expect(nav.getAllByRole('button').map((b) => b.textContent)).toEqual(['Subscriptions', 'Usage', 'Bills']);
     expect(nav.getByRole('button', { name: 'Usage' }).getAttribute('aria-current')).toBe('page');
     expect(nav.getByRole('button', { name: 'Bills' }).getAttribute('aria-current')).toBe(null);
   });
@@ -406,6 +406,10 @@ const subsTab = async (s) => {
 };
 const rowOf = (n) => document.querySelector(`[data-sub-row="${n}"]`);
 const text = (el) => el.textContent.replace(/\s+/g, ' ').trim();
+// A table row's cells as they read, one space apart.
+const cells = (tr) => [...tr.children].map(text).join(' ').replace(/\s+/g, ' ').trim();
+// apiRows with #1 as the coding default, so #6 can be made it.
+const codingOnOne = () => apiRows().map((r) => ({ ...r, coding: r.n === 1 ? 'default' : null }));
 
 describe('the Subscriptions tab', () => {
   it('AC1 lists every subscription as desk-q numbers it, with its roles and its limits', async () => {
@@ -414,15 +418,15 @@ describe('the Subscriptions tab', () => {
     expect([...document.querySelectorAll('table')[0].querySelectorAll('th')].map((h) => h.textContent).filter(Boolean))
       .toEqual(['#', 'Subscription', 'Plan', 'Model', 'Coding', 'Reviews', '5 hour', '7 day', 'Month', 'Workers', 'Actions']);
     expect(document.querySelectorAll('[data-sub-row]').length).toBe(7);
-    expect(text(rowOf(6))).toBe('6 opencode-go@studia.example Go Plus kimi-k3.1-pro All repos — 9% 23:10 22% Mon 06:00 13% 23 Dec 6 ⋯');
-    expect(text(rowOf(2))).toContain('1 repo');
-    expect(text(rowOf(1))).toContain('Claude Ultra n/a — — n/a 25% Tue 08:00 n/a');
-    expect(text(rowOf(7))).toContain('Go kimi-k3.1-pro');
+    expect(cells(rowOf(6))).toBe('6 opencode-go@studia.example Go Plus kimi-k3.1-pro All repos — 9% 23:10 22% Mon 06:00 13% 23 Dec 6 ⋯');
+    expect(cells(rowOf(2))).toContain('1 repo');
+    expect(cells(rowOf(1))).toContain('Claude Ultra n/a — — n/a 25% Tue 08:00 n/a');
+    expect(cells(rowOf(7))).toContain('Go kimi-k3.1-pro');
     expect(document.querySelector('[data-roles]').textContent).toBe('Coding uses #6 Go Plus · Reviews use #4 Codex · 8 workers running');
   });
 
   it('AC2 Use for coding makes the row the default and a toast says who finishes where, with Undo', async () => {
-    const s = serveSubs({ role: () => ({ exit: 0, stdout: '', stderr: '', was: { n: 1, kind: 'claude', name: 'login-3', workers: { local: 2, cloud: 1 } } }) });
+    const s = serveSubs({ rows: codingOnOne(), role: () => ({ exit: 0, stdout: '', stderr: '', was: { n: 1, kind: 'claude', name: 'login-3', workers: { local: 2, cloud: 1 } } }) });
     await subsTab(s);
     await screen.findByRole('heading', { name: 'Subscriptions' });
     fireEvent.click(within(rowOf(6)).getByRole('button', { name: '#6 Go Plus actions' }));
@@ -433,7 +437,7 @@ describe('the Subscriptions tab', () => {
   });
 
   it('AC3 Undo puts the previous default back', async () => {
-    const s = serveSubs({ role: () => ({ exit: 0, stdout: '', stderr: '', was: { n: 1, kind: 'claude', name: 'login-3', workers: null } }) });
+    const s = serveSubs({ rows: codingOnOne(), role: () => ({ exit: 0, stdout: '', stderr: '', was: { n: 1, kind: 'claude', name: 'login-3', workers: null } }) });
     await subsTab(s);
     await screen.findByRole('heading', { name: 'Subscriptions' });
     fireEvent.click(within(rowOf(6)).getByRole('button', { name: '#6 Go Plus actions' }));

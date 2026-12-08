@@ -402,6 +402,14 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   t('DS-1284 AC1 each repo\'s coding and reviews, default or pinned, and same_reviewer',
     repo(l1.json, 'studia__studia-web'), { slug: 'studia__studia-web', coding: 2, coding_pinned: true, reviews: 4, reviews_pinned: false, same_reviewer: false });
 
+  t('DS-1285 AC6 the first read does not wait on the sign-in check', rows.map((r) => r.signed_out), rows.map(() => false));
+  let checked = rows;
+  for (let i = 0; i < 200 && !checked[1]?.signed_out; i += 1) {
+    await new Promise((r) => setTimeout(r, 100));
+    checked = (await list()).subscriptions;
+  }
+  t('DS-1285 AC6 once it answers, the signed-out login reads signed out and the signed-in one does not', [checked[1]?.signed_out, checked[0]?.signed_out], [true, false]);
+
   // AC3
   const snapOf = () => readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
   const GMAIL = { kind: 'opencode-go', name: 'gmail' };

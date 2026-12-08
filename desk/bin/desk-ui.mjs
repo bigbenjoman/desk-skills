@@ -1018,7 +1018,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         try { list = JSON.parse(r.stdout).logins; } catch { /* not JSON */ }
         if (r.exit === 0 && Array.isArray(list)) {
           const was = [...loginCheck.out].join();
-          loginCheck.out = new Set(list.filter((l) => l.state === 'signed out' || (l.state === 'not set up' && l.why === 'signed out')).map((l) => `${l.tool} ${l.name}`));
+          loginCheck.out = new Set(list.filter((l) => l.state === 'signed out' || (l.state === 'not set up' && String(l.why).startsWith('signed out'))).map((l) => `${l.tool} ${l.name}`));
           if ([...loginCheck.out].join() !== was) feed.changed();
         }
       }).catch((e) => console.error(`desk-ui: logins check: ${e.message}`)).finally(() => { loginCheck.running = false; });
