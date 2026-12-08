@@ -698,7 +698,7 @@ async function runnerCheck(repo, now, timeoutMs, held, { state, ttlMs }) {
 // is not among §4 Priorities only you set, or null where the row lists none.
 function filingPriority() {
   try {
-    const top = new Set([].concat(E.configValues('jira-priority-user-only') ?? []).map((v) => String(v).trim().toLowerCase()));
+    const top = new Set(E.userOnlyPriorities());
     return priorityOf(E.configValues('jira-priority')).names.slice(1).find((n) => !top.has(n.toLowerCase())) ?? null;
   } catch { return null; }
 }
