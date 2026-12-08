@@ -584,9 +584,12 @@ jq -cn --arg c "$REL_NEW" --arg f "$T/deskrel" '{ commit: $c, dirty: false, at: 
 DS1419_SET=$(printf '{"enabledPlugins":{"desk@desk-skills":true}}\n' | git -C "$CL_MAIN" hash-object -w --stdin)
 DS1419_CLAUDE=$(printf '100644 blob %s\tsettings.json\n' "$DS1419_SET" | git -C "$CL_MAIN" mktree)
 DS1419_TREE=$( { git -C "$CL_MAIN" ls-tree HEAD | grep -v "	.claude$"; printf '040000 tree %s\t.claude\n' "$DS1419_CLAUDE"; } | git -C "$CL_MAIN" mktree)
-git -C "$CL_MAIN" update-ref refs/remotes/origin/main "$(git -C "$CL_MAIN" commit-tree "$DS1419_TREE" -p HEAD -m 'enable desk')"
+# The pass fetches origin, so the commit goes on origin's main, which is put back as it was after.
+DS1419_ORIGIN=$(git -C "$CL_MAIN" remote get-url origin); DS1419_WAS=$(git -C "$DS1419_ORIGIN" rev-parse -q --verify refs/heads/main || true)
+git -C "$CL_MAIN" push -q -f "$DS1419_ORIGIN" "$(git -C "$CL_MAIN" commit-tree "$DS1419_TREE" -p HEAD -m 'enable desk'):refs/heads/main"
 cloud_issue 904 94 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #904\n\n<!-- desk-commit: 0.0.0-%s -->' "$REL_OLD")"
-git -C "$CL_MAIN" update-ref -d refs/remotes/origin/main
+if [ -n "$DS1419_WAS" ]; then git -C "$DS1419_ORIGIN" update-ref refs/heads/main "$DS1419_WAS"; else git -C "$DS1419_ORIGIN" update-ref -d refs/heads/main; fi
+git -C "$CL_MAIN" fetch -q --prune origin
 check "DS-1419 AC1 AC2 a reviewing session started after a release rebuilds its desk plugin from the installed commit before step 1, and stamps that build" 'grep -qF "Before step 1, make the desk plugin you review with the installed desk release, \`$REL_NEW\`" "$T/cloud-prompt" && grep -qF "fetch -q --depth 1 https://github.com/bigbenjoman/desk-skills.git $REL_NEW" "$T/cloud-prompt" && grep -qF "grep -H '"'"'\"version\"'"'"' /opt/desk-skills-marketplace/desk/.claude-plugin/plugin.json" "$T/cloud-prompt"'
 check "issue-1779 AC2 AC3 a cloud session on an older desk commit is logged as a desk finding from the pass" 'jq -e --arg o "$REL_OLD" "select(.ticket == \"issue-904\" and .source == \"pass\" and (.what | contains(\"ran desk \" + \$o + \", older than the installed release\")))" "$T/state-cl/findings.jsonl" >/dev/null && echo "$out" | grep -qF "issue-904: the cloud session for issue-904 ran desk $REL_OLD"'
 cloud_issue 905 95 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #905\n\n<!-- desk-commit: %s -->' "${REL_NEW:0:12}")"
