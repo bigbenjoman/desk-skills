@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { stateDir, runBin, queueFile, configValue, ticketKind, ghRepo, permission, SAFE_ID } from './desk-env.mjs';
 import { isHeld, bareHold, bareHoldText, EXIT, crashShowsPerson, readQueue, readTriage, unknownsOf, openUnknowns, refusedStep, neverStep, grantFor, workerRefusedStep, approvesStep } from './batch-state.mjs';
 import { blockersOf } from './queue-states.mjs';
-import { NOT_NOW, putOffEntry, addPutOff, clearPutOff, notNowPath } from './not-now.mjs';
+import { NOT_NOW, DEFAULT_DAYS, putOffEntry, putOffFor, addPutOff, clearPutOff, notNowPath } from './not-now.mjs';
 import { useTicketBatch } from './batches.mjs';
 import { readRegistry } from './claude-logins.mjs';
 import { parseDecision } from './decisions.mjs';
@@ -415,8 +415,9 @@ async function parkEffects(ticket, STATE, { text, approve, by, session, stamp })
     if (putOffAnswer && question) {
       let name = null;
       try { name = configValue('name') ?? null; } catch { /* outside a repo */ }
-      addPutOff(putOffEntry({ question, ticket, inputs: t.park.inputs ?? {}, by: name, at: stamp }), STATE);
-      console.log(`${ticket}: put off in ${notNowPath(STATE)}; it is not asked again until its inputs change or a week passes.`);
+      const { days } = putOffFor(text);
+      addPutOff(putOffEntry({ question, ticket, inputs: t.park.inputs ?? {}, by: name, at: stamp, days }), STATE);
+      console.log(`${ticket}: put off in ${notNowPath(STATE)}; it is not asked again until its inputs change or ${days === DEFAULT_DAYS ? 'a week passes' : `${days} days pass`}.`);
       // With the actions its needs-you item offers, so one it gains brings it back there.
       try { (await import('./needs-you.mjs')).stampActions({ stateDir: STATE, ticket, question }); }
       catch (e) { console.error(`${ticket}: put off, but without its actions, so a new one will not bring it back: ${e.message}`); }
