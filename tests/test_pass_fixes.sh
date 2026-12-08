@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# suite: pass: fixes (red checks, reviews, conflicts and feedback go back to a fix worker; check builds; live reads)
+# suite: pass: fixes (ready PRs red or in conflict to a fix worker; base red; pacing; draft review findings)
 # layer: L3
-# pass.mjs sending a PR back to a fix worker: red after the driver's reruns, in conflict, a review at
-# its head that is not clean, unresolved review threads; usage pacing; check
-# builds and live reads run on the host; a park that waits only on a merge. Runs the real pass.mjs,
-# queue.mjs, harvest.mjs, batch-state.mjs, briefing.mjs and ticket-facts.mjs with stub claude, gh,
-# desk-jira, upload-images, setup-worktree and spawn-worker (tests/pass_setup.sh). Scratch HOME only.
+# budget: 420 DS-1425 (est. 754 CPU s p90 × 58 of 125 pass.mjs runs)
+# pass.mjs sending a PR back to a fix worker, its first part (tests/test_pass_fixes_drafts.sh has the
+# rest): a ready PR red after the driver's reruns or with no driver to rerun it, in conflict, red on a
+# Review gate or a PR-title gate; the driver's reruns recorded; a check red on the base held as base
+# red, and a red main's repair; usage pacing and its probe; a draft whose review at its head found a P0
+# or P1; a base that renumbers a migration. Runs the real pass.mjs, queue.mjs, harvest.mjs,
+# batch-state.mjs, briefing.mjs and ticket-facts.mjs with stub claude, gh, desk-jira, upload-images,
+# setup-worktree and spawn-worker (tests/pass_setup.sh, through tests/pass_fixes_setup.sh). Scratch
+# HOME only.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
-# shellcheck source=pass_setup.sh
-. "$(dirname "$0")/pass_setup.sh"
-pick_up
+# shellcheck source=pass_fixes_setup.sh
+. "$(dirname "$0")/pass_fixes_setup.sh"
 
 # ---- DS-278: a ready PR red after the driver's reruns, or in conflict, goes back to a fix worker twice
 # The fake gh answers each PR from $T/fx/<n>.json. The driver's rerun record is written as the driver
@@ -25,9 +28,6 @@ else if (a[0] === 'pr' && a[1] === 'list') console.log('[]');
 else process.exit(1);
 EOF
 chmod +x "$T/stub/gh"
-cat > "$T/desk/bin/spawn-worker.sh" <<EOF
-if [ "\$3" = preflight ]; then echo "[preflight] pass"; else echo "\$1 \${AUTOPILOT_TASK:-}" >> "$T/spawns"; echo "[spawn] ticket=\$1"; fi
-EOF
 config_f
 # The rerun records below are the merge driver's, so a driver runs here: the grant covers it, §3 ci-rerun
 # lets it rerun, and it holds its lock (this shell's pid). Without one, a try goes at once (issue-1747).
