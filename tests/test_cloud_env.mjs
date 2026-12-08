@@ -7,7 +7,7 @@
 // smoke. Scratch directories only.
 import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, MODE_DROPDOWN, versionOf, REGISTRY_MIRROR, SMOKE_FILE, SHARED_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD, NO_SETUP_LINE, defaultEnvironmentOf, defaultEnvCheck, cloudLoginsOf } from '../desk/bin/cloud-env.mjs';
 import { CLOUD_ENV_VAR, DOCKER_START } from '../desk/bin/cloud-worker.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
@@ -142,6 +142,18 @@ t('issue-1857 AC2 the setup script builds the plugin at that path, from the publ
 t('issue-1857 AC2 the block is added only when asked, after the repo\'s', [setupScript(bare, 'acme/bare').includes(rb), setupScript(bare, 'acme/bare', { review: true }).endsWith(`${guardClose('acme/bare')}\n${rb}\n`)], [false, true]);
 r = spawnSync('bash', ['-c', rb.replace(/git clone [^|]*\|\|/, 'false ||')], { encoding: 'utf8' });
 t('issue-1857 AC2 a clone that fails is said and the script goes on', [r.status, r.stderr.includes('FAILED: could not clone')], [0, true]);
+// DS-1372 AC1: with the installed release's commit, the setup builds the plugin from that commit, not the default branch's tip.
+{
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const pin = reviewBlock(head);
+  t('DS-1372 AC1 a pinned block fetches the installed commit, as valid bash, and clones nothing', [spawnSync('bash', ['-n', '-c', pin]).status, pin.includes(`fetch --quiet --depth 1 'https://github.com/bigbenjoman/desk-skills.git' ${head}`), pin.includes('git clone'), setupScript(bare, 'acme/bare', { review: true, desk: head }).includes(pin)], [0, true, false, true]);
+  t('DS-1372 AC1 a commit that is not a full one keeps the default branch\'s tip', [reviewBlock('release-2026-11'), reviewBlock(head.slice(0, 12))].every((b) => b === rb), true);
+  const out = join(S, 'ds1372-market');
+  const src = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+  r = spawnSync('bash', ['-c', pin.replace("'https://github.com/bigbenjoman/desk-skills.git'", `'file://${src}'`).replace("'/opt/desk-skills-marketplace'", `'${out}'`)], { encoding: 'utf8' });
+  let v = null; try { v = JSON.parse(readFileSync(join(out, 'desk', '.claude-plugin', 'plugin.json'), 'utf8')).version; } catch { /* not built */ }
+  t('DS-1372 AC1 AC4 run, the block builds the plugin at the installed commit with plugin-build.mjs', [r.status, v], [0, `0.0.0-${head.slice(0, 12)}`]);
+}
 
 // ---- hosts and variable names ----------------------------------------------------------------------
 const pk = `pk_test_${Buffer.from('noted-ox-12.clerk.accounts.dev$').toString('base64')}`;

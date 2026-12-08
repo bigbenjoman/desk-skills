@@ -81,6 +81,10 @@
 //                                                 last heartbeat over 10 minutes old, or none, is red,
 //                                                 one item naming its age (`health:<slug>:mirror`,
 //                                                 mirrorHeartbeatItem). Holds nothing
+//   merge    the repo's merge driver's sweep      failing 30 minutes or more in a row: one item
+//   list     list (merge-driver-repo.sh,          (`health:<slug>:merge-list`, mergeListItem) naming
+//            <repo state>/merge-list-failing.json) the repo, gh's last error and the failure count,
+//                                                 cleared by the first list that answers. Holds nothing
 //
 // A check that does not answer within 20 seconds has failed, "timed out". A remote check that times
 // out or cannot reach its host is a network failure: it is run once more, 5 seconds later, before it
@@ -490,6 +494,10 @@ const PAGE = 100;
 const QUEUED_RUNS_READ = 5;
 const JOB_READS_AT_ONCE = 5;
 const DEPLOY_WORKFLOW = /deploy/i;
+// How long a deploy read (deployCheck, at its `checked`) is used again rather than read.
+export const DEPLOY_TTL_MS = 10 * 60 * 1000;
+// While the runner check fails, how long the checks' last run stands before a pass runs them again.
+export const RUNNER_RERUN_MS = 10 * 60 * 1000;
 // The repo-wide record of the runner check, beside every batch's state, which each batch's merge
 // driver reads (merge-driver.sh), so one batch's finding pauses them all. Its `read` is the last
 // Actions read, which every batch of the repo uses for RUN_LIST_TTL_MS rather than reading again.
@@ -696,8 +704,8 @@ function filingPriority() {
 }
 
 // The default branch's latest completed run of each workflow whose name or file says deploy, kept where
-// it failed. -> { ok, failed: [{ workflow, id, sha, url, conclusion }] }, or { ok: null, why } where the read failed.
-async function deployCheck(repo, branch, timeoutMs) {
+// it failed. -> { ok, checked, failed: [{ workflow, id, sha, url, conclusion }] }, or { ok: null, why } where the read failed.
+async function deployCheck(repo, branch, timeoutMs, now = Date.now()) {
   const r = await ghRead(`repos/${repo}/actions/runs?branch=${encodeURIComponent(branch)}&status=completed&per_page=${PAGE}`, timeoutMs);
   if (r.why) return { ok: null, why: r.why };
   const latest = new Map();
@@ -707,7 +715,7 @@ async function deployCheck(repo, branch, timeoutMs) {
   }
   const failed = [...latest.values()].filter((x) => DEPLOY_WORKFLOW.test(`${x.name ?? ''} ${x.path ?? ''}`) && FAILED.has(x.conclusion))
     .map((x) => ({ workflow: x.name ?? x.path, id: x.workflow_id, sha: x.head_sha, url: x.html_url, conclusion: x.conclusion }));
-  return { ok: !failed.length, failed };
+  return { ok: !failed.length, checked: new Date(now).toISOString(), failed };
 }
 
 // The follow-up ticket a failed deploy run is queued to be filed as.
@@ -826,6 +834,28 @@ export function mirrorSnapshotItem(slug, { root = mirrorRoot(), now = Date.now()
   };
 }
 
+// The repo's merge driver's sweep list failing (merge-driver-repo.sh list_failed, which keeps
+// <repo state>/merge-list-failing.json): one item while it has failed for MERGE_LIST_ALERT_MS or more in a
+// row, naming the repo, gh's last error and the failure count: { stall, push }, or null. None once a list
+// answers (the driver removes the record), nor from a record not written in MERGE_LIST_STALE_MS, which
+// no running driver keeps. It holds nothing: the sweep's batches list their own PRs meanwhile.
+export const MERGE_LIST_ALERT_MS = 30 * 60 * 1000;
+export const MERGE_LIST_STALE_MS = 15 * 60 * 1000;
+export const mergeListFile = (state) => join(E.repoStateOf(state), 'merge-list-failing.json');
+export function mergeListItem(slug, state, { now = Date.now() } = {}) {
+  let r;
+  try { r = JSON.parse(readFileSync(mergeListFile(state), 'utf8')); } catch { return null; }
+  const since = Date.parse(r?.since ?? ''), at = Date.parse(r?.at ?? '');
+  if (!Number.isFinite(since) || !Number.isFinite(at) || now - since < MERGE_LIST_ALERT_MS || now - at > MERGE_LIST_STALE_MS) return null;
+  const n = Number(r.failures) || 0;
+  const what = `the merge driver could not list ${r.repo ?? slug}'s open PRs ${n} time${n === 1 ? '' : 's'} in a row since ${r.since} (last: ${r.error ?? 'no error text'})`;
+  const then = 'each batch lists its own PRs meanwhile, unless GitHub\'s rate limit is spent, when nothing merges until it resets; the merge driver log has each failure';
+  return {
+    stall: `health: ${what} — ${then}`,
+    push: { key: `health:${slug}:merge-list`, text: `desk ${slug}: ${what}. ${then[0].toUpperCase()}${then.slice(1)}` },
+  };
+}
+
 // The GitHub mirror red while the machine profile has it on and its last heartbeat (mirror.json
 // cycle_at) is over HELD_MS old, or it has never beaten: { note, stall, push } naming the heartbeat's
 // age, or null. None while the mirror is off. It holds nothing.
@@ -866,10 +896,11 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   const pinned = (() => { try { return workLoginDirs((subs) => [E.thisRepoSubscription({ repoSubscription }, subs, env)]); } catch { return new Set(); } })();
   const others = listed.filter((l) => isDir(l.dir) && pinned.has(l.dir));
   const reusedLogins = others.every((l) => prev?.logins?.[loginKey(l)]?.ok);
+  const runnerRerun = env.DESK_HEALTH_RUNNER_RERUN_MS != null && Number(env.DESK_HEALTH_RUNNER_RERUN_MS) >= 0 ? Number(env.DESK_HEALTH_RUNNER_RERUN_MS) : RUNNER_RERUN_MS;
   const reused = age >= 0 && age < HEALTH_TTL_MS && wanted.every((id) => prev.results?.[id]?.ok) && reusedLogins
     && (reviewerWanted ? prev.reviewer?.ok === true : !prev.reviewer)
-    // A missing runner pauses merges, so it is read again on every pass until it clears.
-    && prev.runner?.ok !== false;
+    // A missing runner pauses merges, so the checks run again once RUNNER_RERUN_MS has passed until it clears.
+    && (prev.runner?.ok !== false || age < runnerRerun);
   const repo = (() => { try { return E.ghRepo(); } catch { return null; } })();
   // §0 Default branch, never defaultBranch(), which a named batch sets to its base.
   const branch = (() => { try { return E.configValue('default-branch') || 'main'; } catch { return null; } })();
@@ -914,18 +945,20 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     shared = readRunnerFile(state);
     const heldBoth = [...(heldSets(heldRunner) ?? []), ...(holdsRunner(shared) ? heldSets(shared) ?? [] : [])];
     const held = heldBoth.length ? uniqueSets(heldBoth) : null;
+    const deployAge = now - Date.parse(prev?.deploy?.checked ?? '');
+    const deployKept = deployAge >= 0 && deployAge < DEPLOY_TTL_MS ? prev.deploy : null;
     const [ran, ranLogins, ranReviewer, ranRunner, ranDeploy] = await Promise.all([
       Promise.all(due.map((id) => runCheck(id, env, timeoutMs, retryMs, id === 'database' && restartDue && restarts.length < DB_RESTARTS_PER_DAY, now))),
       Promise.all(others.map((l) => runCommand(byId.claude.cmd, timeoutMs, loginEnv(l, env)))),
       reviewerWanted ? reviewerCheck(env, timeoutMs, retryMs, { kept: prev?.reviewer, today, now }) : null,
       repo ? runnerCheck(repo, now, timeoutMs, held, { state, ttlMs: runnerTtl }) : null,
-      repo && branch ? deployCheck(repo, branch, timeoutMs) : null,
+      repo && branch && !deployKept ? deployCheck(repo, branch, timeoutMs, now) : null,
     ]);
     // A read that failed says nothing new: the last failure found stands, with the read's error beside it.
     const keepLast = (r, was) => (r?.ok === null && was?.ok === false ? { ...was, unread: r.why } : r);
     runnerAnswered = !!ranRunner && ranRunner.ok !== null;
     runner = runnerAnswered ? ranRunner : keepLast(ranRunner, heldRunner);
-    deploy = keepLast(ranDeploy, prev?.deploy);
+    deploy = deployKept ?? keepLast(ranDeploy, prev?.deploy);
     results = Object.fromEntries(wanted.map((id) => [id, waiting.has(id) ? prev.results[id] : ran[due.indexOf(id)]]));
     // Past the day's allowance, any failing run is capped, the first of a new outage too, so its one
     // item says so.
@@ -1126,7 +1159,7 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     stalls.push(`health: ${what} — a follow-up ticket is queued for filing: ${ticket}`);
     push.push({ key: `health:${slug}:deploy:${d.id}:${d.sha}`, text: `desk ${slug}: ${what}. Follow-up ticket to file: ${ticket}`, draft });
   }
-  for (const item of [heartbeat, mirrorSnapshotItem(slug, { now })].filter(Boolean)) {
+  for (const item of [heartbeat, mirrorSnapshotItem(slug, { now }), mergeListItem(slug, state, { now })].filter(Boolean)) {
     stalls.push(item.stall);
     push.push(item.push);
   }
