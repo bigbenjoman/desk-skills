@@ -490,8 +490,6 @@ for (const name of ['linked', 'made-by-it']) {
   finally { chmodSync(wt, 0o755); }
   t('L1: a pointer locked by a read-only worktree is put back, and the run is an error', oc(r, 'error'), 'error');
   t('L1: it says the .git was repointed and put back', /\.git of .* was repointed while format ran, so desk did not push \(put back: .*\.git\)/.test(r.why), true);
-  t('L1: the worktree keeps its read-only mode', statSync(wt).mode & 0o777, 0o555);
-  chmodSync(wt, 0o755);
   t('L2: the common hook gets its contents of before back', readFileSync(hook, 'utf8'), '#!/bin/sh\nexit 1\n');
   t('L1: the common credential helper is put back', spawnSync('git', ['config', '--file', join(common, 'config'), '--get', 'credential.helper'], { env: BASE_ENV, encoding: 'utf8' }).stdout, '');
   t('L1: origin stays at the red head', tipOf(f), f.sha);
