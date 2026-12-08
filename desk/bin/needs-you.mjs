@@ -2634,10 +2634,9 @@ const othersPrItems = (repos, scope, read, now) => repoRecords(repos, scope).fla
 // sessions join or leave: not-now marks each session it named, and `drop <session>` marks one that
 // still answers, taking it off while the rest stay. A marked session is left out of the item while it
 // is listed for the same reason (keptOff). Gone records them archived as done does, for a session that
-// no longer shows anywhere. An item whose sessions' tickets are all done, past CLOUD_FYI_MS from its
-// newest session's finish, is housekeeping: listed for information (fyi), never counted.
+// no longer shows anywhere. Archiving is housekeeping, so every such item is listed for information
+// (fyi), never counted and never pushed.
 const CLOUD_ARCHIVE = 'cloud-archive';
-export const CLOUD_FYI_MS = 24 * 3_600_000;
 // A register entry for an archive item, whose sessions are kept off the list by their own marks, not by it.
 export const keptBySession = (entry) => String(entry?.ticket ?? '').startsWith(`${CLOUD_ARCHIVE}:`);
 // An item listed for information only: in no count, and never pushed.
@@ -2651,7 +2650,7 @@ function cloudAccountOf(d) {
   if ('config_dir' in l) { const e = claudeAccount({ configDir: l.config_dir }).email; if (e) return e; }
   return l.name ? `login ${l.name}` : null;
 }
-function cloudItems(batches, now = Date.now()) {
+function cloudItems(batches) {
   return batches.filter((b) => !b.error && b.q).flatMap((r) => {
     let archive = {};
     try { archive = readArchive(r.queuePath).tickets; } catch { /* an unreadable archive lists none of its tickets */ }
@@ -2662,14 +2661,12 @@ function cloudItems(batches, now = Date.now()) {
     const sessions = done.map((d) => d.session);
     const id = createHash('sha256').update(sessions.join('\n')).digest('hex').slice(0, 8);
     const list = done.map((d) => `${d.name ?? d.key} ${d.url} on ${cloudAccountOf(d) ?? 'an account desk did not record'}${d.why ? ` (${d.why})` : ''}`).join('; ');
-    const since = timeOf(done[done.length - 1].at);
-    const fyi = done.every((d) => d.done) && since != null && now - since > CLOUD_FYI_MS;
-    return [{ r, dir: r.stateDir, t: { key: `${CLOUD_ARCHIVE}:${r.batch == null ? '' : `${r.batch}:`}${id}` }, item: { kind: CLOUD_ARCHIVE, repoLevel: true, sessions, asks: done, ...(fyi ? { fyi } : {}),
+    return [{ r, dir: r.stateDir, t: { key: `${CLOUD_ARCHIVE}:${r.batch == null ? '' : `${r.batch}:`}${id}` }, item: { kind: CLOUD_ARCHIVE, repoLevel: true, sessions, asks: done, fyi: true,
       need: `${done.length === 1 ? '1 cloud session has' : `${done.length} cloud sessions have`} finished in ${r.name ?? r.slug} and ${done.length === 1 ? 'is' : 'are'} still open: archive ${done.length === 1 ? 'it' : 'these'} in claude.ai/code: ${list}`,
       actions: [['done', 'once you have archived them, done records them so they are not listed again'], ['gone', null, `already gone: ${done.length === 1 ? 'it no longer shows' : 'they no longer show'} in claude.ai/code, so gone records ${done.length === 1 ? 'it' : 'them'} archived as done does`],
         ['not-now', 'not-now keeps each session it names off this list, however it is regrouped, until one is listed for a new reason'],
         ['drop', 'drop <session> (its id, URL or name) takes one session that still answers off this item and keeps it off, however it is regrouped, until it is listed for a new reason; the rest stay']],
-      since } }];
+      since: timeOf(done[done.length - 1].at) } }];
   });
 }
 // Every ask in cloud-archive item `i` that `which` names: by its session id or URL (one session), else
@@ -3274,7 +3271,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     if (s.item.waitingOn) waiting.push({ r: s.r, t: s.t, ...s.item, broken: false });
     else repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   }
-  for (const s of cloudItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of cloudItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   // Unscoped, every configured repo: a quiet repo, which the home screen does not show, is where a lane goes stale.
   if (ciRed) for (const s of ciRedItems(repos, word ? scope : repos, ciRed)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   if (othersPrs) for (const s of othersPrItems(repos, word ? scope : repos, othersPrs, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);

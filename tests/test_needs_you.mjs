@@ -5340,7 +5340,8 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     `${c.length} ${/^cloud-archive:[0-9a-f]{8}$/.test(c[0]?.t.key)} ${c[0]?.need}`,
     '1 true 1 cloud session has finished in cloud1311 and is still open: archive it in claude.ai/code: C-3 https://claude.ai/code/session_c?from=cli on an account desk did not record (desk could not archive it: denied (exit 1))');
   t('a running session, one whose PR has not merged, a local ticket and one the pass has still to end are not listed', ['session_a', 'session_b', 'session_d'].some((x) => c[0]?.need.includes(x)), false);
-  t('desk-q counts it once', N.needsCount(loadRepos(Date.now(), 'cloud1311').find((r) => r.slug === 'acme__cloud1311' && r.batch == null)).items.filter((i) => i.item.kind === 'cloud-archive').length, 1);
+  const nc1311 = N.needsCount(loadRepos(Date.now(), 'cloud1311').find((r) => r.slug === 'acme__cloud1311' && r.batch == null));
+  t('desk-q lists it once, for information only (DS-1430), and counts it nowhere', `${nc1311.fyi.filter((i) => i.item.kind === 'cloud-archive').length} ${nc1311.items.filter((i) => i.item.kind === 'cloud-archive').length}`, '1 0');
   const shown = c[0].t.key;
   // C-1's closing follow-up fails after the list was shown: it joins the list, and the shown item's done no longer answers it.
   putArchived((f) => ({ ...f, ended: [...f.ended, { key: 'C-1', session: 'session_a', name: 'cloud1311-ticket-C-1', url: 'https://claude.ai/code/session_a?from=cli', branch: 'feat/c-1', head: 'a'.repeat(40), at: minsAgo(25), via: 'follow-up', error: 'no answer in 60s' }] }));
@@ -5413,8 +5414,8 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'done' });
 }
 
-// ---- DS-1430: an archive item names each session's account, is housekeeping once its done tickets'
-// sessions are a day old, and takes "already gone" in one answer.
+// ---- DS-1430: an archive item names each session's account, is housekeeping listed for information
+// only, never counted or pushed, and takes "already gone" in one answer.
 {
   const { pickUnblock } = await import('../desk/bin/unblock-push.mjs');
   const url = 'https://claude.ai/code/session_g1?from=cli';
@@ -5422,7 +5423,6 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     'G-1': { state: 'done', location: 'cloud', merged_at: minsAgo(120), result: { pr: 8 },
       cloud: { session: 'session_g1', url, name: 'cloud1430-ticket-G-1', started: minsAgo(300), login: { name: 'b', email: 'b@example.com', config_dir: '/logins/b' } } },
   } });
-  const q = join(env.DESK_HOME, 'repos', 'acme__cloud1430', 'queue.json');
   const state = join(env.HOME, '.desk-autopilot', 'acme__cloud1430');
   const file = join(state, 'cloud-archived.json');
   const putArchived = (change) => { let f = {}; try { f = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none yet */ } writeFileSync(file, JSON.stringify(change(f))); };
@@ -5431,20 +5431,16 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const items = () => c().items.filter((i) => i.kind === 'cloud-archive');
   const standing = () => loadRepos(Date.now(), 'cloud1430').find((r) => r.slug === 'acme__cloud1430' && r.batch == null);
   t('DS-1430 AC1 the item names the account each session ran on', items()[0]?.need.includes(`cloud1430-ticket-G-1 ${url} on b@example.com (desk could not archive it`), true);
-  t('DS-1430 AC2 under a day since its newest session finished, it still needs the person', `${!!items()[0]?.fyi} ${N.needsCount(standing()).shown} ${N.listItems({ word: 'cloud1430', reads: null }).count}`, 'false 1 1');
-  const qq = JSON.parse(readFileSync(q, 'utf8'));
-  qq.tickets['G-1'].merged_at = minsAgo(25 * 60);
-  writeFileSync(q, JSON.stringify(qq));
   const nc = N.needsCount(standing()), j = N.listItems({ word: 'cloud1430', reads: null });
-  t('DS-1430 AC2 every ticket done and over a day old, it leaves the needs-you count', `${nc.shown} ${nc.fyi.length} ${j.count} ${j.fyi} ${j.items.find((i) => i.kind === 'cloud-archive')?.fyi}`, '0 1 0 1 true');
+  t('DS-1430 AC2 it is never in the needs-you count, however new', `${nc.shown} ${nc.fyi.length} ${j.count} ${j.fyi} ${j.items.find((i) => i.kind === 'cloud-archive')?.fyi}`, '0 1 0 1 true');
   const lines1430 = N.listText(c()).split('\n');
   t('DS-1430 AC2 and stays visible as an FYI line', `${lines1430.slice(0, 2).join('\n')}\n${/^cloud1430 cloud-archive:[0-9a-f]{8} cloud-archive .*\| 1 cloud session has finished/.test(lines1430[2])}`,
     'Nothing needs you in cloud1430.\nFor your information: 1 item desk counts as nothing for you to do; done or gone clears one.\ntrue');
   t('DS-1430 AC2 desk-q shows it under For your information, not Needs you', `${/For your information · 1\b/.test(strip(repoScreen(standing())))} ${/Needs you · /.test(strip(repoScreen(standing())))}`, 'true false');
   t('DS-1430 AC2 the idle unblock push never chooses it', pickUnblock(c().items, 'acme__cloud1430', Date.now()), null);
-  // A session recorded abandoned, its ticket not done, keeps the item counted however old.
+  // A session recorded abandoned, its ticket not done, is housekeeping too.
   putArchived((f) => ({ ...f, pending: [{ key: 'G-2', session: 'session_g2', name: 'cloud1430-ticket-G-2', url: 'https://claude.ai/code/session_g2', login: { name: 'c', email: null, config_dir: '/logins/c' }, at: minsAgo(26 * 60) }] }));
-  t('DS-1430 AC2 a session whose ticket is not done keeps it counted', `${!!items()[0]?.fyi} ${N.needsCount(standing()).shown}`, 'false 1');
+  t('DS-1430 AC2 a session whose ticket is not done is never counted either', `${!!items()[0]?.fyi} ${N.needsCount(standing()).shown}`, 'true 0');
   t('DS-1430 AC1 an account no email was recorded for is named by its login', items()[0]?.need.includes('cloud1430-ticket-G-2 https://claude.ai/code/session_g2 on login c'), true);
   t('DS-1430 AC3 "already gone" is one of its options, recorded with no text', items()[0]?.actions.some(([a]) => a === 'gone'), true);
   const gone = N.record({ word: 'cloud1430', ticket: items()[0].t.key, action: 'gone' });

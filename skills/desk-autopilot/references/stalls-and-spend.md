@@ -364,10 +364,9 @@ one whose end failed (it is not retried), one that pushed after it, and one reco
 working the same branch. A done one not yet ended waits for the next pass, which says why it could
 not end it. Each session is named with the account (login email) it ran on, since claude.ai/code
 shows a session only to that account. Its done records them so none is asked about twice, and so
-does its gone, for sessions that no longer show anywhere. Once every session on it belongs to a done
-ticket and the newest finished more than 24 hours ago, archiving it is housekeeping: the item leaves
-the needs-you count and is listed under `For your information` (desk-q's group of that name) until
-done or gone clears it. The item is regrouped every pass,
+does its gone, for sessions that no longer show anywhere. Archiving is housekeeping, so the item is
+never counted as needing you and never pushed: it is listed under `For your information` (desk-q's
+group of that name) until done or gone clears it. The item is regrouped every pass,
 so its not-now marks each session it names rather than the item, and `needs-you.mjs record <repo>
 cloud-archive:<id> drop <session>` (its id, URL or name) takes one session that still answers off it
 while the rest stay; both marks are kept per session in `cloud-archived.json` (`kept`) and hold until
