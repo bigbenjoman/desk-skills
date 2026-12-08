@@ -173,25 +173,28 @@ function PinMenu({ repo, role, rows, pin }) {
   );
 }
 
-// The repos waiting on the coding default `cs`: those its limit holds, and those moved to Claude's
-// fallback that wait because that is full too.
+// Who waits on the coding default `cs`, as the server groups them, each with its own restart time: the
+// repos its limit holds, and those moved to Claude's fallback that wait because that is full too.
 function waitingOn(cs, subs) {
   const moved = new Set((subs?.repos ?? []).filter((r) => r.on_fallback).map((r) => r.name));
-  return (subs?.waiting ?? []).flatMap((w) => (w.name === cs.name ? w.repos : w.name === subs.fallback?.name && cs.kind === 'claude' ? w.repos.filter((r) => moved.has(r.name)) : []));
+  return (subs?.waiting ?? []).map((w) => ({ at: w.at, repos: w.name === cs.name ? w.repos : w.name === subs.fallback?.name && cs.kind === 'claude' ? w.repos.filter((r) => moved.has(r.name)) : [] }))
+    .filter((w) => w.repos.length);
 }
 
 // The coding default's limit: the amber banner names it, the repos waiting on it and when it lifts.
 function LimitBanner({ rows, subs, now, use, onPin }) {
   const cs = rows.find((x) => x.coding === 'default' && x.limit);
   if (!cs) return null;
-  const waiting = waitingOn(cs, subs);
-  const names = waiting.map((r) => r.name);
+  const groups = waitingOn(cs, subs);
+  const waiting = groups.flatMap((g) => g.repos);
   const ready = waiting.reduce((n, r) => n + (r.ready ?? 0), 0);
   const kind = windowWord(cs.limit.type);
-  const until = cs.limit.at != null ? ` until ${resetOf(cs.limit.at, now)}` : '';
+  const till = (at) => (at != null ? ` until ${resetOf(at, now)}` : '');
+  const until = till(cs.limit.at);
   const fallback = cs.kind === 'claude' && subs?.fallback?.active ? subs.fallback.email : null;
-  const said = names.length
-    ? `${listed(names)} wait${names.length === 1 ? 's' : ''}${until}${ready ? `, with ${plural(ready, 'ticket')} ready` : ''}. desk won't move ${names.length === 1 ? 'it' : 'them'} to another subscription.`
+  const waits = groups.map((g) => `${listed(g.repos.map((r) => r.name))} wait${g.repos.length === 1 ? 's' : ''}${till(g.at)}`).join('; ');
+  const said = waiting.length
+    ? `${waits}${ready ? `, with ${plural(ready, 'ticket')} ready` : ''}. desk won't move ${waiting.length === 1 ? 'it' : 'them'} to another subscription.`
     : fallback ? `New work starts on ${fallback}, the fallback,${until || ' until the limit lifts'}.`
       : `No repo is waiting on it${until ? `; it lifts ${resetOf(cs.limit.at, now)}` : ''}.`;
   const other = rows.find((x) => x.kind === 'opencode-go' && x.n !== cs.n && !x.limit && !x.unusable);

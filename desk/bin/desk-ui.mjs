@@ -1036,7 +1036,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const checks = await Q.checkGoKeys(goSubs, G.checkGoKey);
     const checked = logins && new Map(logins.map((l) => [Q.checkKey(l.tool, l.configDir), l]));
     const use = new Map(Q.subscriptionUsageJson(all, { now: clock(), checked }).map(({ n, ...u }) => [n, u]));
-    const rows = json.subscriptions.map((s) => ({ ...s, ...(use.get(s.n) ?? { plan_label: null, model_label: null, unusable: null, reading: null, workers: null, limit: null }) }));
+    // A Claude or Codex login whose folder is gone has no usage row, and desk cannot use it.
+    const gone = (s) => ({ reading: null, workers: null, limit: null, model_label: 'n/a',
+      ...(s.kind === 'opencode-go' ? { plan_label: null, unusable: null } : { plan_label: s.kind === 'codex' ? 'Codex' : 'Claude', unusable: { label: 'Signed out', why: 'is signed out' } }) });
+    const rows = json.subscriptions.map((s) => ({ ...s, ...(use.get(s.n) ?? gone(s)) }));
     return { body: { file: tilde(json.file), exists: json.exists, errors: json.errors, subscriptions: rows, repos: json.repos }, goSubs, checks };
   }
   // desk-env's refusal of a read (exit 1 or 4: its text, 409), or a failure (500).

@@ -1150,7 +1150,8 @@ export function takeRefusal(s, role, { check = checkLogin } = {}) {
   const c = check(s);
   if (c.state === 'error') return `${subLabel(s)} could not be checked: ${c.why}`;
   if (c.state !== 'signed in') return `${subLabel(s)} is signed out${c.why ? ` (${c.why})` : ''}: sign it in, in another terminal: ${signInCommand(s)}`;
-  return null;
+  const no = loginUnusable(s, c);
+  return no ? `${subLabel(s)} is signed in to ${no.live} instead of ${s.account}: sign it back in to ${s.account}, in another terminal: ${signInCommand(s)}` : null;
 }
 
 const noErrors = (subs) => { if (subs.errors.length) throw new Error(`the subscriptions file has rows desk cannot read; fix them first:\n  ${subs.errors.join('\n  ')}`); };

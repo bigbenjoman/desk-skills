@@ -416,6 +416,10 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   }
   t('DS-1285 AC6 once it answers: signed out, on another account, and a signed-in login usable', [checked[1]?.unusable?.label, checked[2]?.unusable, checked[0]?.unusable],
     ['Signed out', { label: 'Wrong account', why: 'is signed in to other@studia.example' }, null]);
+  const { takeRefusal } = await import(join(BIN, 'logins.mjs'));
+  t('DS-1285 AC6 desk-env refuses a role on a login signed in to another account',
+    /signed in to b@studia\.example instead of a@studia\.example/.test(takeRefusal({ n: 1, tool: 'claude', name: 'x', account: 'a@studia.example', rule: 'unused', dir: PERSONAL }, 'coding',
+      { check: () => ({ state: 'signed in', email: 'b@studia.example' }) }) ?? ''), true);
 
   // AC3
   const snapOf = () => readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');

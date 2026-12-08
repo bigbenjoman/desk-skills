@@ -498,6 +498,28 @@ describe('the Subscriptions tab', () => {
     await vi.waitFor(() => expect(s.get.mock.calls.filter(([u]) => u === '/api/subscriptions').length).toBe(before + 1));
   });
 
+  it('repos waiting on the fallback and on the default are each given their own restart time', async () => {
+    const rows = apiRows().map((r) => ({ ...r, coding: r.n === 1 ? 'default' : null, limit: r.n === 1 ? { type: 'seven_day', at: MON6 } : null }));
+    const subs = tabSubs({ fallback: { name: 'login-4', email: 'login-4@studia.example', active: true, why: 'limit' },
+      waiting: [{ name: 'login-4', at: H5, repos: [{ name: 'ai-agents', ready: 0 }] }, { name: 'login-3', at: MON6, repos: [{ name: 'studia-web', ready: 0 }] }] });
+    subs.repos = subs.repos.map((r) => ({ ...r, on_fallback: r.name === 'ai-agents' }));
+    await subsTab(serveSubs({ rows }), subs);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    expect(text(document.querySelector('[data-limit-banner="1"]'))).toContain('ai-agents waits until 23:10; studia-web waits until Mon 06:00.');
+  });
+
+  it('a first read slower than the next one asked for is still shown', async () => {
+    const s = serveSubs();
+    const take = s.get.getMockImplementation();
+    const held = [];
+    s.get.mockImplementation((url, init) => (url === '/api/subscriptions' ? new Promise((done) => held.push(() => done(take(url, init)))) : take(url, init)));
+    const page = await subsTab(s);
+    page.rerender(<Usage snapshot={snapshotOf(tabSubs())} path="/usage/subscriptions" get={s.get} />);
+    await vi.waitFor(() => expect(held.length).toBe(2));
+    held[0]();
+    expect(await screen.findByRole('heading', { name: 'Subscriptions' })).toBeTruthy();
+  });
+
   it('a limit the fallback carries says where new work starts, naming no repo as waiting', async () => {
     const rows = apiRows().map((r) => ({ ...r, coding: r.n === 1 ? 'default' : null, limit: r.n === 1 ? { type: 'five_hour', at: H5 } : null }));
     await subsTab(serveSubs({ rows }), tabSubs({ waiting: [], fallback: { name: 'login-4', email: 'login-4@studia.example', active: true, why: 'limit' } }));
