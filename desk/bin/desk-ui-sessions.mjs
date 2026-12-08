@@ -91,12 +91,30 @@ export const userMessage = (text) => ({ type: 'user', message: { role: 'user', c
 // The stream-json control message that stops the turn running, as the Agent SDK's interrupt() sends it.
 export const interruptMessage = (requestId) => ({ type: 'control_request', request_id: requestId, request: { subtype: 'interrupt' } });
 
-// A Bash command that runs needs-you's record of an answer: -> [batch, key], or null. The key may be
-// quoted, as a shell word.
-const RECORD = /(?:^|[\s;&|(])(?:\S*\/)?needs-you(?:\.mjs)?['"]?\s+record\s+(\S+)\s+(\S+)\s+(?:answer|resume)\b/;
+// A Bash command that is needs-you's record of an answer and nothing else: -> [batch, key], or null.
+// Only then is the tool's exit needs-you's own, so a pipe, list, substitution or heredoc around it (a
+// refused record piped into tail exits 0), or a command that only names it, is no record. The key may
+// be quoted, as a shell word.
+const RECORD = /^\s*(?:node\s+)?(?:\S*\/)?needs-you(?:\.mjs)?\s+record\s+(\S+)\s+(\S+)\s+(?:answer|resume)\s/;
 export function recordOf(command) {
-  const m = RECORD.exec(String(command ?? ''));
-  return m ? [m[1], m[2].replace(/^(['"])(.*)\1$/, '$2')] : null;
+  const s = String(command ?? '');
+  const m = RECORD.exec(s);
+  return m && oneCommand(s) ? [m[1], m[2].replace(/^(['"])(.*)\1$/, '$2')] : null;
+}
+// Whether a shell command runs one program: no |, ;, &, newline, backtick, $( or << outside quotes
+// (a >& redirection is no list).
+function oneCommand(s) {
+  let q = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q === "'") { if (c === "'") q = null; continue; }
+    if (c === '\\') { i++; continue; }
+    if (c === '`' || (c === '$' && s[i + 1] === '(')) return false;
+    if (q === '"') { if (c === '"') q = null; continue; }
+    if (c === "'" || c === '"') q = c;
+    else if ('|;\n'.includes(c) || (c === '&' && s[i - 1] !== '>') || (c === '<' && s[i + 1] === '<')) return false;
+  }
+  return q === null;
 }
 // The lines a record printed, without the MESSAGE line meant for a live session's batch.
 export const recordLine = (out) => String(out ?? '').split('\n').filter((l) => l.trim() && !l.startsWith('MESSAGE ')).join('\n');
@@ -252,15 +270,18 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     if (m?.type === 'control_response' && m.response?.request_id === v.interrupting) {
       v.interrupting = null;
       if (m.response.subtype === 'success' && e.state === 'running') { e.state = 'waiting'; e.lastActiveAt = now(); save(); }
-      return;
+      return turnEnded(e);
     }
     if (m?.type !== 'result') return;
     e.turns = (e.turns ?? 0) + 1;
     e.lastActiveAt = now();
     if (e.state === 'running') e.state = 'waiting';
     save();
-    // Its answer was recorded during the turn: now the turn has ended, it ends, and its folder is the worker's.
-    if (e.recorded && e.state !== 'ended') end(e.id);
+    turnEnded(e);
+  }
+  // Its answer was recorded during the turn: now the turn has ended, it ends, and its folder is the worker's.
+  function turnEnded(e) {
+    if (e.recorded && e.state === 'waiting') end(e.id);
   }
   // The session running needs-you's record of an answer to its own ticket, which succeeded: from then
   // on it is read-only, as one recorded through the record route is.

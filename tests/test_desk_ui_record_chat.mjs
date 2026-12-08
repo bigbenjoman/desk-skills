@@ -5,7 +5,7 @@
 // `claude` first on PATH (each message answered with a result, or the turn the `replay` file names) and
 // DESK_UI_TEST_BIN pointing at a stub needs-you.mjs that records its argv and exits as ctl.json says.
 // SV-3844 is parked in studia-web, and its worktree exists, so a conversation about it runs there.
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -65,8 +65,10 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data', (d) => {
   buf += d;
   for (let i = buf.indexOf('\\n'); i >= 0; i = buf.indexOf('\\n')) {
+    const line = JSON.parse(buf.slice(0, i));
     buf = buf.slice(i + 1);
-    if (existsSync(dir + '/replay')) process.stdout.write(readFileSync(readFileSync(dir + '/replay', 'utf8'), 'utf8'));
+    if (line.type === 'control_request') process.stdout.write(JSON.stringify({ type: 'control_response', response: { subtype: 'success', request_id: line.request_id } }) + '\\n');
+    else if (existsSync(dir + '/replay')) process.stdout.write(readFileSync(readFileSync(dir + '/replay', 'utf8'), 'utf8'));
     else process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false }) + '\\n');
   }
 });
@@ -134,7 +136,7 @@ t('AC2 the conversation runs in SV-3844\'s worktree', starts().at(-1).cwd.endsWi
 t('the text must be an answer', (await record(c1.id, '   ')).status, 400);
 const r1 = await record(c1.id, 'Use teal, as the brand sheet says.');
 t('AC1 the record answers 200 with needs-you\'s output as written', [r1.status, r1.json?.exit, r1.json?.stdout], [200, 0, `${RECORDED}\n`]);
-t('AC1 it ran needs-you.mjs record with the answer as one argument', lines('calls.jsonl').at(-1), ['record', 'studia-web', 'SV-3844', 'answer', 'Use teal, as the brand sheet says.']);
+t('AC1 it ran needs-you.mjs record with the answer as one argument, as the resume a park offers', lines('calls.jsonl').at(-1), ['record', 'studia-web', 'SV-3844', 'resume', 'Use teal, as the brand sheet says.']);
 t('AC1 AC2 it answers what it recorded, by Ben, with the next pass', [r1.json?.recorded?.by, r1.json?.recorded?.line, r1.json?.recorded?.resumesAt], ['you', RECORDED, NEXT]);
 const i1 = await item(c1.id);
 t('AC2 the conversation is recorded and ended', [i1?.state, i1?.recorded?.by, i1?.recorded?.resumesAt], ['ended', 'you', NEXT]);
@@ -145,7 +147,7 @@ t('AC2 the server refuses any further message', [m1.status, m1.json?.error?.code
 t('AC2 and refuses to hand it off', (await send('POST', `/api/sessions/${c1.id}/handoff`, { target: 'terminal' })).json?.error?.code, 'read_only');
 t('AC2 and refuses to record again', (await record(c1.id, 'again')).json?.error?.code, 'read_only');
 const audit = readFileSync(join(H, '.desk-autopilot', 'ui', 'audit.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((l) => l.route === `/api/sessions/${c1.id}/record`);
-t('AC1 the record is audited with the text redacted', audit.map((l) => [l.argv, l.exit, l.id]), [[['needs-you.mjs', 'record', 'studia-web', 'SV-3844', 'answer', '<redacted>'], 0, c1.id]]);
+t('AC1 the record is audited with the text redacted', audit.map((l) => [l.argv, l.exit, l.id]), [[['needs-you.mjs', 'record', 'studia-web', 'SV-3844', 'resume', '<redacted>'], 0, c1.id]]);
 
 // ---- AC6: a refused record leaves the chat live
 ctl({ stderr: 'needs-you: SV-3844 is not parked any more, so nothing was recorded.\n', exit: 11 });
@@ -184,6 +186,30 @@ t('AC4 and when the worker resumes', await until(async () => (await item(c3.id))
 t('AC3 its child is stopped', await until(() => exited(c3.pid)), true);
 t('AC3 the server refuses any further message', (await message(c3.id, 'And now?')).json?.error?.code, 'read_only');
 t('the record route itself was not run for it', lines('calls.jsonl').length, 2);
+
+// ---- AC3: a session that recorded its answer and was then stopped ends too
+const openTurn = turn({ error: false, out: RECORDED }).split('\n').filter((l) => l && !l.includes('"type":"result"')).join('\n') + '\n';
+writeFileSync(join(T, 'open.jsonl'), openTurn);
+rmSync(join(T, 'replay'));
+const cs = await talked();
+writeFileSync(join(T, 'replay'), join(T, 'open.jsonl'));
+await message(cs.id, 'Record it yourself.');
+await until(async () => (await item(cs.id))?.recorded != null);
+const stop = await send('POST', `/api/sessions/${cs.id}/interrupt`, {});
+t('AC3 the recorded turn can be stopped', stop.status, 202);
+t('AC3 once stopped with no result, it ends and its child stops', [await until(async () => (await item(cs.id))?.state === 'ended'), await until(() => exited(cs.pid))], [true, true]);
+
+// ---- AC3: only a command that is needs-you's record alone counts as the session recording it
+const { recordOf } = await import(pathToFileURL(join(BIN, 'desk-ui-sessions.mjs')).href);
+const REC = "node ~/.claude/desk/bin/needs-you.mjs record studia-web SV-3844 answer 'Use teal; not red.'";
+t('a bare record is one', recordOf(REC), ['studia-web', 'SV-3844']);
+t('so is one with its stderr joined to its output', recordOf(`${REC} 2>&1`), ['studia-web', 'SV-3844']);
+t('a quoted key is unquoted', recordOf("needs-you.mjs record studia-web 'SV-3844' resume x"), ['studia-web', 'SV-3844']);
+for (const [why, cmd] of [['piped into tail, whose exit hides a refusal', `${REC} 2>&1 | tail -5`], ['with || true', `${REC} || true`],
+  ['followed by another command', `${REC}; echo done`], ['backgrounded', `${REC} &`], ['only echoed', `echo ${REC}`],
+  ['in a substitution', `x=$(${REC})`], ['in a heredoc', `cat <<EOF\n${REC}\nEOF`], ['after cd', `cd /tmp && ${REC}`]]) {
+  t(`a record ${why} is not one`, recordOf(cmd), null);
+}
 
 server.sessions.stop();
 server.closeAllConnections();

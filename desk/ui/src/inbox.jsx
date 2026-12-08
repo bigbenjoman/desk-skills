@@ -11,7 +11,7 @@ import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidt
 import { Button, clock, Command, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
-import { StartPanel, startsOn } from './conversations.jsx';
+import { AnswerHelp, MAX_ANSWER, resultOf, StartPanel, startsOn } from './conversations.jsx';
 
 export const KIND_TIPS = {
   parked: 'A worker stopped to ask you something.',
@@ -37,7 +37,6 @@ const TEXT_ASKS = { move: 'Which batch should it move to?', promote: 'Which prio
 const textAsk = (action) => TEXT_ASKS[action.split(' ')[0]] ?? 'What should the worker do?';
 // needs-you as desk-needs-you runs it: installed under ~/.claude/desk/bin, with no command on PATH.
 const NEEDS_YOU = ['node', '~/.claude/desk/bin/needs-you.mjs'];
-const MAX_TEXT = 2000;
 const SETTLE_EVERY_MS = 60 * 1000;
 const SORTS = { oldest: 'Oldest first', held: 'Most held behind', repo: 'Repo' };
 
@@ -463,7 +462,7 @@ function AnswerCard({ c, on, name, choose, text, setText, press, field, free }) 
         {on && c.needs_text && (
           <span className="mt-2.5 flex flex-col gap-1.5">
             <span className="text-xs font-medium text-foreground" id={`text-${name}`}>{textAsk(c.action)}</span>
-            <textarea ref={field} aria-labelledby={`text-${name}`} value={text} maxLength={MAX_TEXT} rows={3}
+            <textarea ref={field} aria-labelledby={`text-${name}`} value={text} maxLength={MAX_ANSWER} rows={3}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Escape') e.currentTarget.blur();
@@ -471,10 +470,7 @@ function AnswerCard({ c, on, name, choose, text, setText, press, field, free }) 
               }}
               placeholder={TEXT_ASKS[c.action.split(' ')[0]] ? (c.note ?? '') : free}
               className="rounded-md border border-input bg-background px-2.5 py-2 text-[13px]" />
-            <span className="flex text-xs text-muted-fg">
-              Don't paste tokens or passwords. This text is saved and passed on as written.
-              {text.length > 1500 && <span className="ml-auto tabular-nums">{text.length.toLocaleString('en-GB')} / 2,000</span>}
-            </span>
+            <AnswerHelp length={text.length} />
           </span>
         )}
       </div>
@@ -933,16 +929,6 @@ function PutOff({ toast, undo }) {
         style={{ width: full ? '100%' : '0%', transitionDuration: `${UNDO_MS}ms` }} />
     </div>
   );
-}
-
-// A write's result, from the record route's answer: exit 0 done, 10 nothing, 11 refused, else failed.
-async function resultOf(r) {
-  let body = null;
-  try { body = await r.json(); } catch { /* not JSON */ }
-  const exit = body?.exit;
-  const phase = exit === 0 ? 'done' : exit === 10 ? 'nothing' : exit === 11 ? 'refused' : 'failed';
-  const message = body?.error?.message ?? ([body?.stdout, body?.stderr].filter(Boolean).join('\n').trim() || `Desk's server answered ${r.status}. See the server log.`);
-  return { phase, out: typeof body?.stdout === 'string' ? body.stdout.replace(/\n$/, '') : '', message, code: body?.error?.code ?? null };
 }
 
 // `get` is the window's fetch, `snapshot` the live one: a change to its needs-you figures reads the list

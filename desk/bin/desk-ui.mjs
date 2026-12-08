@@ -155,9 +155,10 @@
 //        session id>` in its folder on its login, through osascript with the command as its one argument;
 //        once it opened, the conversation's child stops and it is ended here. -> { command, handedOffAt }
 //   POST /api/sessions/<id>/record {text}   records its ticket's answer with the record route's command,
-//        needs-you.mjs record <batch> <KEY> answer <text>, answered as that route answers (exit and output,
-//        200/202/409 by exit). On exit 0 it is read-only from then on (`recorded`: { at, by, line,
-//        resumesAt }, resumesAt the next pass), its child stopped and every later message refused (409
+//        needs-you.mjs record <batch> <KEY> answer|resume <text> (whichever the ticket offers: a park's
+//        is resume), answered as that route answers (exit and output, 200/202/409 by exit). On exit 0 it
+//        is read-only from then on (`recorded`: { at, by, line, resumesAt }, resumesAt the next pass of
+//        the batch holding the ticket), its child stopped and every later message refused (409
 //        read_only), because the worker resumes in its folder. A session that runs that record itself,
 //        successfully, is read-only the same way once its turn ends.
 //   DELETE /api/sessions/<id>               ends it; its transcript is kept
@@ -641,7 +642,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     // says when the worker resumes.
     onRecorded: async (e) => {
       feed.changed();
-      return nextPassAt((await loadAll()).all.filter((r) => r.slug === e.slug), clock());
+      return ticketPassAt((await loadAll()).all.filter((r) => r.slug === e.slug), e.ticket);
     } });
   // The terminals live in the pty daemon, so they outlast this server; it only asks for them.
   const terminals = makeTerminals({ socket: ptyd });
@@ -721,15 +722,19 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // so needs-you records it there and not against an archived copy elsewhere.
   // `batch`, where sent, is the item's own batch as the list names it: two batches can list one key
   // (each held on the usage limit lists usage-limit), and the answer goes to the one shown.
-  async function planRecord(repo, key, { action, text, batch, confirm }) {
+  // `action` may be a list, the first the item offers taken (a conversation's answer is an answer to a
+  // triage or plan question, and a resume of a park).
+  async function planRecord(repo, key, { action: wanted, text, batch, confirm }) {
     const at = { env: E.otherRepoEnv() };
     const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', '--no-settle', repo], at, READ_TIMEOUT_MS);
     let items;
     try { items = JSON.parse(listed.stdout).items.filter((i) => i.key === key && (batch === undefined || i.batch === batch)); } catch { items = null; }
     if (listed.exit !== 0 || !items) throw new Error(`needs-you list ${repo} exited ${listed.exit}: ${listed.stderr.trim().slice(0, 300)}`);
     const offered = [...new Set(items.flatMap((i) => i.actions.map((a) => a.action)))];
-    const item = items.find((i) => i.actions.some((a) => a.action === action));
-    if (!item) return { refuse: [400, 'action', `${repo} ${key} does not offer ${action}${offered.length ? ` (it offers ${offered.join(', ')})` : ': nothing there needs you'}.`] };
+    const actions = [wanted].flat();
+    const action = actions.find((a) => offered.includes(a));
+    const item = action && items.find((i) => i.actions.some((a) => a.action === action));
+    if (!item) return { refuse: [400, 'action', `${repo} ${key} does not offer ${actions.join(' or ')}${offered.length ? ` (it offers ${offered.join(', ')})` : ': nothing there needs you'}.`] };
     // needs-you records a base push's approve for every later pass of the batch.
     const grants = grantsBatch(item, action);
     if (grants) { const no = typedRefusal(confirm, repo, 'Approving the base push lets every later sync run without asking'); if (no) return no; }
@@ -1438,7 +1443,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   }
 
   // POST /api/sessions/<id>/record: the conversation's ticket's answer, recorded with the record route's
-  // own command (needs-you.mjs record <batch> <KEY> answer <text>) in the repo's write lane. Exit 0 marks
+  // own command (needs-you.mjs record <batch> <KEY> answer|resume <text>) in the repo's write lane. Exit 0 marks
   // the conversation recorded and ends it, as the worker resumes in its folder; any other exit leaves it
   // live, and the command's output is answered as written.
   async function recordFromChat(res, path, id, text) {
@@ -1448,12 +1453,12 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     let rec = null;
     try {
       return await runPlanned(res, path, e.slug, 'record', WRITES.record, async ({ repo, batches }) => {
-        const p = await planRecord(repo, e.ticket, { action: 'answer', text });
+        const p = await planRecord(repo, e.ticket, { action: ['answer', 'resume'], text });
         if (p.refuse) return p;
         return { ...p, changed: true, extra: { id },
           readBack: async (ran) => {
             if (ran.exit !== 0) return {};
-            rec = { line: recordLine(ran.stdout), resumesAt: nextPassAt(batches, clock()) };
+            rec = { line: recordLine(ran.stdout), resumesAt: ticketPassAt(batches, e.ticket) };
             return { recorded: held.done(rec) };
           } };
       });
@@ -1606,6 +1611,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const passes = all.filter((r) => r.live && Number.isFinite(Number(r.next)) && Number(r.next) > now).map((r) => Number(r.next));
     return passes.length ? new Date(Math.min(...passes)).toISOString() : null;
   };
+  // When the next pass of the batch holding ticket `key`, of a repo's batches, is due, or null.
+  const ticketPassAt = (batches, key) => nextPassAt(batches.filter((r) => r.q?.tickets?.[key]), clock());
 
   // GET /api/costs?days=7|14&repo=<slug>: Usage & costs' tokens, from the token log for the `days`
   // 24-hour days to now (token-log.mjs tokensView, the window phase0-report --days reads), for one repo

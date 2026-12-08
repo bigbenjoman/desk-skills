@@ -368,7 +368,6 @@ describe('a conversation', () => {
   });
 });
 
-// DS-747: recording the park's answer from the chat (screen-spec §8.2 Outcome bar, Read-only after recording).
 describe('recording the answer from a conversation', () => {
   const ID = 'd'.repeat(32);
   const ITEM = { id: ID, purpose: 'park', repo: 'studia__studia-web', ticket: 'SV-3844', state: 'waiting', turns: 1, subscription: 'ops@studia.example',

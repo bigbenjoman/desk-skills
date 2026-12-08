@@ -415,16 +415,27 @@ function Starting({ title, name, subscription, onCancel }) {
 
 // ---- recording the answer from the chat (§8.2 Outcome bar, Read-only after recording) ----------------
 
-const MAX_ANSWER = 2000;
-// What the record route answered, as the Inbox reads it: exit 0 recorded, 10 nothing changed, 11 refused,
-// anything else (or the server's own refusal) failed. `out` is the command's output as written.
-async function recordResult(r) {
+// The longest answer the Inbox or a conversation records.
+export const MAX_ANSWER = 2000;
+// The line under an answer's field, with its count once it nears MAX_ANSWER.
+export function AnswerHelp({ id, length }) {
+  return (
+    <span id={id} className="flex text-xs text-muted-fg">
+      Don't paste tokens or passwords. This text is saved and passed on as written.
+      {length > 1500 && <span className="ml-auto tabular-nums">{`${length.toLocaleString('en-GB')} / ${MAX_ANSWER.toLocaleString('en-GB')}`}</span>}
+    </span>
+  );
+}
+// A write's result, from the record route's answer: exit 0 done, 10 nothing, 11 refused, else failed.
+// `message` is the server's refusal, else the command's output as written; `recorded` a conversation's
+// record, where it answered one.
+export async function resultOf(r) {
   let body = null;
   try { body = await r.json(); } catch { /* not JSON */ }
   const exit = body?.exit;
   const phase = exit === 0 ? 'done' : exit === 10 ? 'nothing' : exit === 11 ? 'refused' : 'failed';
-  const out = [body?.stdout, body?.stderr].filter(Boolean).join('\n').trim();
-  return { phase, out: out || body?.error?.message || `Desk's server answered ${r.status}. See the server log.`, recorded: body?.recorded ?? null };
+  const message = body?.error?.message ?? ([body?.stdout, body?.stderr].filter(Boolean).join('\n').trim() || `Desk's server answered ${r.status}. See the server log.`);
+  return { phase, out: typeof body?.stdout === 'string' ? body.stdout.replace(/\n$/, '') : '', message, code: body?.error?.code ?? null, recorded: body?.recorded ?? null };
 }
 
 // The sticky bar above the composer of a conversation about a parked ticket: Claude's latest reply as the
@@ -438,15 +449,12 @@ function OutcomeBar({ ticket, draft, setDraft, busy, running, result, onRecord }
       <textarea aria-labelledby="outcome-title" aria-describedby="outcome-help" rows={3} maxLength={MAX_ANSWER} value={draft} disabled={busy}
         onChange={(e) => setDraft(e.target.value)}
         className="w-full resize-y rounded-md border border-input bg-background px-2.5 py-2 text-[13px]" />
-      <span id="outcome-help" className="flex text-xs text-muted-fg">
-        Don't paste tokens or passwords. This text is saved and passed on as written.
-        {draft.length > 1500 && <span className="ml-auto tabular-nums">{draft.length.toLocaleString('en-GB')} / 2,000</span>}
-      </span>
+      <AnswerHelp id="outcome-help" length={draft.length} />
       {result && result.phase !== 'done' && (
         <div role={result.phase === 'nothing' ? 'status' : 'alert'} data-record-outcome={result.phase}
           className={`flex flex-col gap-1.5 rounded-md border px-3 py-2 text-[13px] ${result.phase === 'nothing' ? 'border-border bg-subtle' : 'border-fail-bd bg-fail-bg'}`}>
           <span className="font-semibold">{result.phase === 'nothing' ? 'Nothing changed:' : result.phase === 'refused' ? "Desk didn't record that" : "Desk couldn't record that"}</span>
-          <pre className="m-0 font-mono text-[12.5px] break-words whitespace-pre-wrap">{result.out}</pre>
+          <pre className="m-0 font-mono text-[12.5px] break-words whitespace-pre-wrap">{result.message}</pre>
         </div>
       )}
       <span className="flex flex-wrap items-center gap-2">
@@ -552,8 +560,8 @@ export function Conversation({ c, name, get, go, Events = globalThis.EventSource
     setRecording({ phase: 'busy' });
     let res;
     try {
-      res = await recordResult(await get(`/api/sessions/${encodeURIComponent(c.id)}/record`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) }));
-    } catch { res = { phase: 'failed', out: "Desk's server didn't answer, so nothing was recorded. Try again." }; }
+      res = await resultOf(await get(`/api/sessions/${encodeURIComponent(c.id)}/record`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text }) }));
+    } catch { res = { phase: 'failed', message: "Desk's server didn't answer, so nothing was recorded. Try again." }; }
     // Only a record that took ends the conversation (its state frame says so too); anything else leaves it
     // live, the draft as it was.
     setRecording(res);
