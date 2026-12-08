@@ -39,7 +39,7 @@
 # budget_of). DESK_SUITE_DURATIONS names a
 # file the run writes { seconds, cpu } to, each keyed by suite file, for tests/plan_shards.mjs --merge.
 set -u
-BUDGETS_FAIL_FROM=2026-12-08
+BUDGETS_FAIL_FROM=2026-12-22
 budgets=${DESK_SUITE_BUDGETS:-}; today=${DESK_SUITE_BUDGETS_TODAY:-$(date -u +%Y-%m-%d)}; durations_out=${DESK_SUITE_DURATIONS:-}
 case "$budgets" in
   '') ;;

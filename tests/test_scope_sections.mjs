@@ -1,6 +1,7 @@
 // suite: CI scope (the suites a pull request's change reaches; anything unplaced runs every suite)
 // layer: L2
 // claims: imports (repo file names below are test data, not what this suite runs)
+// budget: 60 DS-943 (this repo's map built in process and by four CLI runs, scratch git repos and run.sh; 37-46 s on CI)
 // tests/scope_sections.mjs on a made-up tree, then on this repo, then tests/run.sh's suite filter.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { writeFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
