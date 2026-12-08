@@ -5,7 +5,7 @@
 // home (relA: desk-q.mjs copied, so it knows its own folder, every other file linked). The installed
 // release is then switched to relB as install.sh leaves it (`current` and installed.json), and back.
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
@@ -18,12 +18,28 @@ const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
 const NOW = Date.now();
 const T = realpathSync(scratch('desk-q-release-'));
+// Fake claude and codex binaries, both signed in, for the Usage view's account check (DS-1421).
+mkdirSync(join(T, 'bin'));
+writeFileSync(join(T, 'bin', 'launchctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+writeFileSync(join(T, 'bin', 'claude'), '#!/bin/sh\necho \'{"loggedIn": true}\'\n', { mode: 0o755 });
+writeFileSync(join(T, 'bin', 'codex'), '#!/bin/sh\necho "Logged in"\n', { mode: 0o755 });
 const env = { HOME: join(T, 'home'), DESK_HOME: join(T, 'deskhome'), DESK_CONFIG_ROOT: join(T, 'config'), DESK_MACHINE: join(T, 'machine.md'),
-  DESK_SKILLS_DIR: join(T, 'skills'), DESK_LOCK_DIR: join(T, 'locks') };
+  DESK_SKILLS_DIR: join(T, 'skills'), DESK_LOCK_DIR: join(T, 'locks'), DESK_USAGE_DIR: join(T, 'usage'), DESK_SUBSCRIPTIONS: join(T, 'subscriptions.md'),
+  DESK_PLATFORM: 'darwin', PATH: `${join(T, 'bin')}:${process.env.PATH}` };
 for (const k of Object.keys(process.env)) if (k.startsWith('DESK_') || k.startsWith('AUTOPILOT_')) delete process.env[k];
+for (const k of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME']) delete process.env[k];
 Object.assign(process.env, env);
 process.env.NO_COLOR = '1';
 mkdirSync(env.DESK_LOCK_DIR, { recursive: true });
+mkdirSync(env.DESK_USAGE_DIR, { recursive: true });
+// One Claude login coding, and two Codex logins: codexmain reviewing, alt listed and unused.
+const PERSONAL = join(env.HOME, '.claude-logins', 'personal');
+for (const d of [PERSONAL, join(env.HOME, '.codex'), join(env.HOME, '.codex-logins', 'alt')]) mkdirSync(d, { recursive: true });
+writeFileSync(join(PERSONAL, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'me@example.test', planDisplayName: 'Ultra' } }));
+process.env.CLAUDE_CONFIG_DIR = PERSONAL;
+writeFileSync(env.DESK_SUBSCRIPTIONS, '| Tool | Name | Folder | Account | Rule |\n|---|---|---|---|---|\n'
+  + '| `claude` | `personal` | `~/.claude-logins/personal` | `me@example.test` | `default` |\n'
+  + '| `codex` | `codexmain` | `~/.codex` | `-` | `default` |\n| `codex` | `alt` | `~/.codex-logins/alt` | `-` | `unused` |\n');
 writeFileSync(env.DESK_MACHINE, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| autopilot-concurrency | `5 / 10` | x |\n');
 
 // Releases as install.sh leaves them: relA live, relB installed later, relA2 a reinstall of relA's
@@ -62,7 +78,7 @@ writeFileSync(QUEUE, JSON.stringify({ version: 1, batch: SLUG, concurrency: 2,
 
 const RELA = join(H, 'releases', 'relA', 'bin', 'desk-q.mjs');
 const Q = await import(RELA);
-const BANNER = `desk updated to bbbbbbb since this desk-q started: press r to restart`;
+const BANNER = `desk updated to bbbbbbb since this desk-q started: press R to restart`;
 
 t('a desk-q loaded from relA started on relA', Q.startedRelease(), 'relA');
 t('one run from a checkout has no release, so never reads as old', `${Q.startedRelease(BIN)} ${Q.newerRelease(Q.startedRelease(BIN))}`, 'null null');
@@ -83,6 +99,13 @@ t('on the installed release Home has no note', last().some((l) => l.includes('de
 input.write('r');
 await sleep(20);
 t('r while current restarts nothing and leaves the screen open', `${said.restart} ${said.exit.length}`, '0 0');
+// Home's tab line and keys line: R leaves the view, its selection and its keys as they were.
+const still = () => { const f = last(); return `${f[1]} | ${f.find((l) => l.startsWith('›')) ? 'selected' : 'none'} | ${f.at(-1)}`; };
+const home = still();
+input.write('R');
+await sleep(REFRESH * 3);
+t('DS-1421 AC4 R while current restarts nothing and leaves the screen open', `${said.restart} ${said.exit.length}`, '0 0');
+t('DS-1421 AC4 and changes nothing else on it', still(), home);
 
 // AC2: relB installed; the first frame drawn after it says so, under Home's summary lines.
 const before = frames();
@@ -104,7 +127,7 @@ t('back on relA the note is gone', last().some((l) => l.includes('desk updated')
 // A reinstall of the same commit into a new folder is still another release: its files may differ.
 install('relA2', A);
 await sleep(REFRESH * 3);
-t('a same-commit reinstall into a new folder shows the note', last().some((l) => l.includes('desk updated to aaaaaaa since this desk-q started: press r to restart')), true);
+t('a same-commit reinstall into a new folder shows the note', last().some((l) => l.includes('desk updated to aaaaaaa since this desk-q started: press R to restart')), true);
 
 // --plain from relA, with relB installed, says the same first.
 install('relB', B);
@@ -113,11 +136,27 @@ t('AC1 --plain prints the note first', /^note +▲ desk +desk updated to bbbbbbb
 const fresh = execFileSync(process.execPath, [join(H, 'releases', 'relB', 'bin', 'desk-q.mjs'), '--plain'], { env: process.env, encoding: 'utf8' });
 t('a desk-q started on the installed release prints none', fresh.includes('desk updated'), false);
 
-// AC1: r on the old desk-q leaves the screen and restarts, without exiting first.
+// DS-1421 AC1: on Usage, with relB waiting, r on a listed Codex row that does not review makes it the
+// reviewer, and restarts nothing.
+const until = async (pred) => { for (let i = 0; i < 500 && !pred(last()); i++) await sleep(20); return last(); };
+const rule = (name) => (new RegExp(`^\\| \`codex\` \\| \`${name}\` \\|.*\\| \`([^\`]+)\` \\|$`, 'm').exec(readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8')) ?? [])[1];
 await sleep(REFRESH * 3);
+input.write('6');
+let f = await until((x) => x.some((l) => / alt +Codex/.test(l)));
+t('DS-1421 AC3 Usage shows the note too, saying R', f.some((l) => l.includes(BANNER)), true);
+t('DS-1421 its keys still offer r for reviews', f.at(-1).includes('r use for reviews'), true);
+for (let i = 0; i < 10 && !(f.find((l) => l.startsWith('›')) ?? '').includes(' alt '); i++) { input.write('\x1b[B'); await sleep(20); f = last(); }
 input.write('r');
+f = await until((x) => x.some((l) => l.includes('✓ Reviews now use')));
+t('DS-1421 AC1 r on alt says reviews now use it', f.join(' ').replace(/\s+/g, ' ').includes('✓ Reviews now use #3 Codex (alt). u undoes.'), true);
+t('DS-1421 AC1 alt reviews in the file, codexmain no longer', `${rule('alt')} ${rule('codexmain')}`, 'default unused');
+t('DS-1421 AC1 and desk-q did not restart or exit', `${said.restart} ${said.exit.length}`, '0 0');
+
+// AC1, DS-1421 AC2: R on the old desk-q leaves the screen and restarts, without exiting first.
+await sleep(REFRESH * 3);
+input.write('R');
 await sleep(20);
-t('AC1 r restarts it on the installed release', `${said.restart} ${said.exit.length}`, '1 0');
+t('DS-1421 AC2 R restarts it on the installed release', `${said.restart} ${said.exit.length}`, '1 0');
 t('AC1 having left the full screen first', output.buf.endsWith(Q.LEAVE_SCREEN), true);
 
 ui.finish(0);
