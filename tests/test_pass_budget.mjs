@@ -7,7 +7,10 @@ import {
   collisionHolds,
   placesFor,
 } from '../desk/bin/pass/budget.mjs';
-import { startsInCloud } from '../desk/bin/pass/shared.mjs';
+import {
+  handoffCanStart,
+  startsInCloud,
+} from '../desk/bin/pass/shared.mjs';
 import { blockersOf } from '../desk/bin/queue-states.mjs';
 import {
   FALLBACK_SLOT_HOURS,
@@ -25,8 +28,9 @@ const T = scratch('desk-pass-budget-');
 const SHARED = 'desk/bin/shared-file.mjs';
 
 // The context pass.mjs builds, as far as pass/budget.mjs reads it: one place a file, no conflict
-// record, no sweep, no front ticket. `recs` are the triage records by key, `tickets` the queue's.
-const budgetCtx = ({ recs, tickets = {}, running = [], handedOff = [], config = {}, concurrency = 1 }) => ({
+// record, no sweep, no front ticket. `recs` are the triage records by key, `tickets` the queue's;
+// `usageHeld` is the batch's usage hold, under which no handoff fills a place (handoffFills).
+const budgetCtx = ({ recs, tickets = {}, running = [], handedOff = [], config = {}, concurrency = 1, usageHeld = false }) => ({
   state: T, dry: true, main: T, DEFAULT_BRANCH: 'main',
   E: { repoStateOf: () => { throw new Error('no state'); }, cloudSessions: () => ({ n: 0 }), batchBase: () => null },
   triageRec: (k) => recs[k] ?? null,
@@ -36,6 +40,7 @@ const budgetCtx = ({ recs, tickets = {}, running = [], handedOff = [], config = 
   SWEEP: { files: 0 }, PRIORITY: { mode: 'off' }, isSweepKey: () => false, sweepGo: new Set(),
   atFront: () => false, above: () => false,
   runningKeys: new Set(running), reviewKeys: new Set(), handedOffKeys: new Set(handedOff),
+  handoffFills: (k) => handoffCanStart(tickets[k], usageHeld),
   elsewhereRunning: [], budgetUnread: [], priorityOrder: [], budgetSlug: null, blobLines: null, treesAt: 0, refsMoved: 0,
   configOr: (id) => config[id] ?? null,
 });
@@ -55,6 +60,8 @@ const budgetCtx = ({ recs, tickets = {}, running = [], handedOff = [], config = 
     j([{ file: SHARED, k: 1, by: [], handoff: ['K-1'], front: [], elsewhere: [] }]));
   t('its collision hold names the file and the ticket', j(collisionHolds(ctx, tickets['K-2'])), j([{ file: SHARED, with: ['K-1'] }]));
   t('the handoff itself is not held by the new ticket', j(budgetHolds(ctx, tickets['K-1'])), j([]));
+  const held = budgetCtx({ recs, tickets, handedOff: ['K-1'], usageHeld: true });
+  t('a handoff that cannot start (usage hold) fills no place', j(budgetHolds(held, tickets['K-2'])), j([]));
 
   const run = budgetCtx({ recs, tickets: { ...tickets, 'K-1': { key: 'K-1', state: 'running' } }, running: ['K-1'] });
   t('a running ticket on the file holds a new one', j(collisionHolds(run, tickets['K-2'])), j([{ file: SHARED, with: ['K-1'] }]));

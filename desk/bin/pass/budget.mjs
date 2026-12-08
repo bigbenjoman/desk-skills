@@ -4,6 +4,7 @@
 // state and dry). The one-pass lets (`priorityOrder`, `budgetSlug`, `blobLines`, `treesAt`) are on
 // the context; the memo maps below are kept per context.
 import { batchLabel } from '../borrow.mjs';
+import { holdOn } from '../call-login.mjs';
 import { loweredBy } from '../conflict-record.mjs';
 import {
   MIN_HISTORY,
@@ -31,6 +32,7 @@ import {
   resortQueue,
 } from '../spawn-order.mjs';
 import {
+  handoffCanStart,
   reviewOnlyTry,
   runsInCloud,
   startsInCloud,
@@ -65,19 +67,24 @@ export const priorityRankOf = (ctx, k) => {
   return rankOfKey.get(k);
 };
 
-// The tickets running in this repo's other batches, and those handed off there, into
-// ctx.elsewhereRunning; a queue that does not read into ctx.budgetUnread.
+// The tickets running in this repo's other batches, and those handed off there while they could start
+// (handoffCanStart, under that batch's own usage hold), into ctx.elsewhereRunning; a queue that does not
+// read into ctx.budgetUnread.
 export const countElsewhere = (ctx, queues) => {
-  const { E, elsewhereRunning, budgetUnread, budgetSlug, SWEEP } = ctx;
+  const { E, elsewhereRunning, budgetUnread, budgetSlug, SWEEP, REPO_LOGIN, ownLogin } = ctx;
   elsewhereRunning.length = 0;
   budgetUnread.length = 0;
   for (const o of budgetSlug == null ? [] : queues) {
     if (o.slug !== budgetSlug) continue;
     if (o.error) { budgetUnread.push(o.error); continue; }
     const triageDir = join(E.batchPaths(budgetSlug, o.batch).state, 'triage');
+    // Held as that batch's own passes record it: a usage_hold on this repo's login (holdOn; with no Claude
+    // login for new work, none holds), or its last pass held on usage or pacing.
+    const usageHeld = (!!REPO_LOGIN && !!holdOn([o.q], REPO_LOGIN, ownLogin, Date.now())) || o.q?.pass?.hold?.cause === 'usage';
     for (const t of Object.values(o.q.tickets ?? {})) {
       const handoff = t?.state === 'triaged' && toHandoff(t);
       if ((t?.state !== 'running' && !handoff) || !t.key || reviewOnlyTry(t)) continue;
+      if (handoff && !handoffCanStart(t, usageHeld)) continue;
       let rec = null;
       try { rec = JSON.parse(readFileSync(join(triageDir, `${t.key}.json`), 'utf8')); } catch { /* no record: names no file */ }
       elsewhereRunning.push({ key: t.key, batch: o.batch, files: scopeFiles(ctx, rec), size: sizeIn(rec), ...(handoff ? { handoff: true } : {}), ...(isSweep(rec, SWEEP.files) ? { sweep: true } : {}) });
@@ -189,8 +196,9 @@ export function RESORT(ctx) {
 }
 
 // Each file of r's at its budget: the file, its places, the running tickets of this batch that fill
-// them (`by`), its handoffs waiting for their next session (`handoff`; for a ticket not itself handed
-// off, leaving out those below it where it is at the front), the tickets at the front above it that
+// them (`by`), its handoffs that could start their next session (`handoff`, ctx.handoffFills; for a
+// ticket not itself handed off, leaving out those below it where it is at the front), the tickets at
+// the front above it that
 // take the file first (`front`; for a handoff, each not itself held) and the repo's other batches'
 // (`elsewhere`, { key, batch, handoff? }). A front ticket counts handoffs above it alone, and a handoff
 // front tickets above it alone, so the two never hold each other.
@@ -198,7 +206,7 @@ export function RESORT(ctx) {
 // any handoff does. A new sweep waits instead while any of its files is named by anyone, sweeps
 // included, each file having one place for it, until its wait is released (sweepGo).
 export const budgetHolds = (ctx, r) => {
-  const { isSweepKey, sweepGo, atFront, above, runningKeys, reviewKeys, handedOffKeys, all, elsewhereRunning } = ctx;
+  const { isSweepKey, sweepGo, atFront, above, runningKeys, reviewKeys, handedOffKeys, handoffFills, all, elsewhereRunning } = ctx;
   const holds = [];
   if (reviewOnlyTry(r)) return holds;
   const newTicket = !toHandoff(r);
@@ -208,7 +216,7 @@ export const budgetHolds = (ctx, r) => {
   const placedNew = newTicket && atFront(r);
   for (const f of budgetFiles(ctx, r.key)) {
     const by = [...runningKeys].filter((k) => k !== r.key && !reviewKeys.has(k) && counts(k) && budgetFiles(ctx, k).includes(f));
-    const handoff = newTicket ? [...handedOffKeys].filter((k) => k !== r.key && !runningKeys.has(k) && budgetFiles(ctx, k).includes(f) && !(placedNew && above(r.key, k))) : [];
+    const handoff = newTicket ? [...handedOffKeys].filter((k) => k !== r.key && !runningKeys.has(k) && handoffFills(k) && budgetFiles(ctx, k).includes(f) && !(placedNew && above(r.key, k))) : [];
     const front = newTicket ? [] : all.filter((t) => t.key !== r.key && atFront(t) && above(t.key, r.key) && counts(t.key) && budgetFiles(ctx, t.key).includes(f) && budgetHolds(ctx, t).length === 0).map((t) => t.key);
     const elsewhere = elsewhereRunning.filter((o) => o.key !== r.key && !runningKeys.has(o.key) && (newTicket || !o.handoff) && (quiet || !o.sweep || o.handoff) && o.files.includes(f))
       .map(({ key, batch, handoff: h }) => ({ key, batch, ...(h ? { handoff: true } : {}) }));
