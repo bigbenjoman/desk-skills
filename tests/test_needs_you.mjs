@@ -4710,6 +4710,8 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     'S-5': held('S-1'),
     // Requeued for more work after it merged here, then stopped: repo B's earlier merge is not this round's.
     'S-6': { state: 'failed', lane: 'A', merged_at: minsAgo(20) },
+    // DS-1109 AC5: its PR here (#55) still open beside the one merged in another repo.
+    'S-7': { state: 'failed', lane: 'A', draft_pr: 55 },
   } });
   // GitHub knows S-4's merged PR in web799 only; no repo's queue records it.
   const reads = { ...STUB, merged: (slug, key) => (slug === 'acme__web799' && key === 'S-4' ? { pr: 77, mergedAt: minsAgo(30) } : null) };
@@ -4743,6 +4745,11 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-799 AC2 a PR found on GitHub is recorded the same way', `${d4.ok} ${zq()['S-4'].result.pr} ${prStatusOf(zq()['S-4'])?.state}`, 'true 77 MERGED');
   const d2 = N.record({ word: 'zen799', ticket: 'S-2', action: 'done', reads });
   t('DS-799 AC4 done on a stopped ticket with no merged PR anywhere is refused, naming its actions', `${d2.ok} ${/done is not an action for a stopped item \(requeue, not-now/.test(d2.line)} ${zq()['S-2'].state}`, 'false true failed');
+  // DS-1109 AC5: one with a PR of this repo still open is refused, naming that PR, though another repo's merged.
+  const open55 = { ...reads, merged: (slug, key) => (slug === 'acme__web799' && key === 'S-7' ? { pr: 78, mergedAt: minsAgo(30) } : null), pr: (r, n) => (n === 55 ? { v: { state: 'OPEN' }, err: '' } : STUB.pr(r, n)) };
+  t('DS-1109 AC5 its item still offers done', zen()['S-7'] ? 'listed' : 'missing', 'listed');
+  const d7 = N.record({ word: 'zen799', ticket: 'S-7', action: 'done', reads: open55 });
+  t('DS-1109 AC5 done on a ticket whose PR here is still open is refused, naming the PR', `${d7.ok} ${/S-7 is not recorded done: its PR #55 is still open/.test(d7.line)} ${zq()['S-7'].state}`, 'false true failed');
 }
 
 // ---- an action a session hands the person is recorded with `ask`, and listed until done
