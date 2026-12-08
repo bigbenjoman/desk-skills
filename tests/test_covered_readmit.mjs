@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { addAsk, answerAsk } from '../desk/bin/asks.mjs';
 import { askCovered } from '../desk/bin/covered.mjs';
-import { coveredAnswers, noteCoveredAsked, readmitCovered, ASKED_FILE, READMIT_FILE, READMIT_WINDOW_MS } from '../desk/bin/intake.mjs';
+import { coveredAnswers, readmitCovered, READMIT_FILE, READMIT_WINDOW_MS } from '../desk/bin/intake.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -40,7 +40,7 @@ const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}
   const admits = [];
   const admit = (k) => { admits.push(k); return refused(k, 'already covered by desk/bin/pass.mjs: 2 of 3 criteria'); };
   await readmitCovered(S, { now: NOW + 60_000, updatedOf: () => new Date(NOW - 120_000).toISOString(), admit });
-  t('AC3 narrow waits while the ticket is unedited since the question was asked', [admits, coveredAnswers(S, NOW + 60_000).length], [[], 1]);
+  t('AC3 narrow waits while the ticket is unedited since the answer', [admits, coveredAnswers(S, NOW + 60_000).length], [[], 1]);
   await readmitCovered(S, { now: NOW + 60_000, updatedOf: () => null, admit });
   t('AC3 narrow waits while Jira cannot be read', admits, []);
   const r = await readmitCovered(S, { now: NOW + 120_000, updatedOf: () => new Date(NOW + 90_000).toISOString(), admit });
@@ -48,32 +48,28 @@ const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}
   t('AC3 a refusal again is said and recorded; its own question is intake\'s', [r.lines[0].endsWith('not admitted DS-1387: already covered by desk/bin/pass.mjs: 2 of 3 criteria'), coveredAnswers(S, NOW + 120_000)], [true, []]);
 }
 
-// narrow, with the criteria edited before the answer was given: admitted at the next tick.
+// narrow, where the ticket's `updated` moved after the question but before the answer (desk's own writes
+// in the call that asked: a filled size, an assignee; or an edit the person made first): not the
+// answer's edit, so it waits for an edit after the answer (DS-1406 triage: measured from the answer).
 {
   const S = scratch('covered-readmit-');
   const { id } = askCovered(S, 'DS-1388', over, NOW - 60_000);
   answerAsk(S, id, { chose: 'narrow', at: NOW });
   const admits = [];
-  await readmitCovered(S, { now: NOW + 1, updatedOf: () => new Date(NOW - 30_000).toISOString(), admit: (k) => { admits.push(k); return admitted(k); } });
-  t('AC3 narrow admits it once its criteria were edited after the question, even before the answer', admits, ['DS-1388']);
+  const admit = (k) => { admits.push(k); return admitted(k); };
+  await readmitCovered(S, { now: NOW + 1, updatedOf: () => new Date(NOW - 30_000).toISOString(), admit });
+  t('AC3 narrow does not readmit on a write between the question and the answer', admits, []);
+  await readmitCovered(S, { now: NOW + 1, updatedOf: () => new Date(NOW).toISOString(), admit });
+  t('AC3 nor on one at the answer\'s own time', admits, []);
+  await readmitCovered(S, { now: NOW + 60_000, updatedOf: () => new Date(NOW + 30_000).toISOString(), admit });
+  t('AC3 an edit after the answer readmits it', admits, ['DS-1388']);
 }
 
-// narrow, where desk's own writes in the call that asked (a filled size, an assignee) moved the ticket's
-// `updated` past the ask's time: the baseline recorded as that call ended holds until a real edit.
+// The question tells the person the order that readmits: answer narrow, then edit.
 {
   const S = scratch('covered-readmit-');
-  const { id } = askCovered(S, 'DS-1389', over, NOW - 60_000);
-  const deskWrote = new Date(NOW - 50_000).toISOString();
-  noteCoveredAsked(S, { updatedOf: () => deskWrote });
-  t('the baseline is the ticket\'s updated as the asking call ended', JSON.parse(readFileSync(join(S, ASKED_FILE), 'utf8')).updated[id], deskWrote);
-  noteCoveredAsked(S, { updatedOf: () => { throw new Error('read once per ask'); } });
-  answerAsk(S, id, { chose: 'narrow', at: NOW });
-  const admits = [];
-  const admit = (k) => { admits.push(k); return admitted(k); };
-  await readmitCovered(S, { now: NOW + 1, updatedOf: () => deskWrote, admit });
-  t('AC3 narrow does not readmit on desk\'s own write after the ask', admits, []);
-  await readmitCovered(S, { now: NOW + 2, updatedOf: () => new Date(NOW - 40_000).toISOString(), admit });
-  t('AC3 an edit after that baseline readmits it, even before the answer', admits, ['DS-1389']);
+  const { ask: { text } } = askCovered(S, 'DS-1390', over, NOW);
+  t('the covered question says to answer narrow, then edit the ticket', text.includes('answer narrow, then edit the ticket'), true);
 }
 
 // A busy intake or a usage limit settles nothing: tried again; drop and other asks are not acted on.

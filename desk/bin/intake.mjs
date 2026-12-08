@@ -87,7 +87,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { isEpic, blockersFact } from './desk-q-eta.mjs';
 import { machineCap, idlePass, lastBeat, liveBeat } from './borrow.mjs';
-import { addAsk, answeredAsks, readAsks, settleAdmitted } from './asks.mjs';
+import { addAsk, answeredAsks, settleAdmitted } from './asks.mjs';
 import { askCovered, coveredRefusal as coveredOn } from './covered.mjs';
 import { usagePace } from './usage-pace.mjs';
 import { readUsage } from './usage-probe.mjs';
@@ -1621,54 +1621,37 @@ function wakeSupervisor() {
 // ---- an already-covered question answered build or narrow ---------------------------------------
 // A ticket refused as already covered (covered.mjs askCovered) is admitted again once the person answers
 // its question, with no /desk-admit: `build` at the next supervisor tick (its refusal no longer holds,
-// covered.mjs coveredRefusal), `narrow` once its Jira ticket was updated after the question was asked
-// (its criteria edited, before or after the answer), when the triage judges the narrowed ticket afresh.
-// Desk writes the ticket itself in the call that asks (its size or design filled, its assignee set),
-// so the baseline is the ticket's `updated` as that intake call ends (noteCoveredAsked, recorded by
-// ask id in <state>/covered-asked.json), else the time it was asked. Each answer is acted on once, recorded in
-// the repo's <state>/covered-readmit.json by its ask id; an admit a usage limit or a busy intake stopped
-// is tried again at a later tick. Answers older than READMIT_WINDOW_MS are left to the person.
+// covered.mjs coveredRefusal), `narrow` once its Jira ticket was updated after the answer (the person
+// answers, then edits its criteria), when the triage judges the narrowed ticket afresh. Measuring from
+// the answer leaves out desk's own writes in the call that asked (its size or design filled, its
+// assignee set), which all come before it. Each answer is acted on once, recorded in the repo's
+// <state>/covered-readmit.json by its ask id; an admit a usage limit or a busy intake stopped is tried
+// again at a later tick. Answers older than READMIT_WINDOW_MS are left to the person.
 export const READMIT_FILE = 'covered-readmit.json';
 export const READMIT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const readmitPath = (state) => join(E.repoStateOf(state), READMIT_FILE);
-export const ASKED_FILE = 'covered-asked.json';
-const askedPath = (state) => join(E.repoStateOf(state), ASKED_FILE);
-const ASKED_KEPT = 200;
 const coveredKey = (a) => {
   const key = Array.isArray(a.until) && a.until.length === 1 ? a.until[0] : null;
   return key && String(a.text ?? '').startsWith(coveredAskPrefix(key)) ? key : null;
 };
-// Each open already-covered question with no baseline yet gets one: its ticket's Jira `updated` now,
-// after this call's own writes (null where Jira cannot be read, when the ask's time stands in).
-export function noteCoveredAsked(state = E.stateDir(), { updatedOf = (k) => jiraIssue(k)?.fields?.updated ?? null } = {}) {
-  const f = readJson(askedPath(state), {}) ?? {};
-  const seen = f.updated ?? {};
-  const fresh = readAsks(E.repoStateOf(state)).filter((a) => coveredKey(a) && !(String(a.id) in seen));
-  if (!fresh.length) return;
-  for (const a of fresh) seen[a.id] = updatedOf(coveredKey(a)) ?? null;
-  const kept = Object.fromEntries(Object.entries(seen).slice(-ASKED_KEPT));
-  try { writeFileSync(askedPath(state), `${JSON.stringify({ updated: kept }, null, 2)}\n`); } catch { /* the ask's time stands in */ }
-}
-// The build or narrow answers to covered questions not yet acted on: [{id, key, chose, asked_at, answered_at}].
+// The build or narrow answers to covered questions not yet acted on: [{id, key, chose, answered_at}].
 export function coveredAnswers(state, now = Date.now()) {
   const done = readJson(readmitPath(state), {})?.done ?? {};
   return answeredAsks(E.repoStateOf(state)).flatMap((a) => {
     const key = coveredKey(a);
     if (!key || !['build', 'narrow'].includes(a.chose)) return [];
     if (done[a.id] || !(now - Date.parse(a.answered_at) < READMIT_WINDOW_MS)) return [];
-    return [{ id: a.id, key, chose: a.chose, asked_at: a.at ?? a.answered_at, answered_at: a.answered_at }];
+    return [{ id: a.id, key, chose: a.chose, answered_at: a.answered_at }];
   });
 }
 // Admits each answered ticket again: `updatedOf(key)` is its Jira `updated` time (null unread), `admit(key)`
 // admitByHand's result. -> {lines}
 export async function readmitCovered(state = E.stateDir(), { now = Date.now(), updatedOf = (k) => jiraIssue(k)?.fields?.updated ?? null, admit = (k) => admitByHand([k], { state, by: 'answer' }) } = {}) {
   const lines = [];
-  const base = readJson(askedPath(state), {})?.updated ?? {};
   for (const a of coveredAnswers(state, now)) {
     if (a.chose === 'narrow') {
       const up = Date.parse(updatedOf(a.key) ?? '');
-      const since = Math.max(Date.parse(a.asked_at) || 0, Date.parse(base[a.id] ?? '') || 0);
-      if (!(up > since)) continue;
+      if (!(up > Date.parse(a.answered_at))) continue;
     }
     const r = await admit(a.key);
     const said = (r?.lines ?? []).filter((l) => l.includes(a.key)).pop();
@@ -1699,14 +1682,11 @@ if (isMain) {
   const { EXIT, crashShowsPerson, describeCrash } = await import('./batch-state.mjs');
   const [cmd, ...rest] = process.argv.slice(2);
   const json = rest.includes('--json');
-  // The baseline a narrow answer is read against, once this call's own Jira writes are done.
-  const noteBaselines = () => { try { noteCoveredAsked(); } catch { /* the ask's time stands in */ } };
   crashShowsPerson((e) => (json ? console.log(JSON.stringify({ ran: false, error: describeCrash(e), lines: [`intake: failed: ${describeCrash(e)}`] })) : console.error(`intake: ${describeCrash(e)}`)));
   if (cmd === 'run') {
     const r = await runIntake({ force: rest.includes('--force') });
     if (json) console.log(JSON.stringify(r));
     else console.log(r.lines.length ? r.lines.join('\n') : r.ran ? 'intake: nothing new' : 'intake: not run (no §3b Intake query, or not due)');
-    noteBaselines();
   } else if (cmd === 'admit' && rest.filter((a) => !a.startsWith('--')).length > ['--by', '--into', '--base', '--assign'].filter((f) => rest.includes(f)).length) {
     const byAt = rest.indexOf('--by');
     const intoAt = rest.indexOf('--into');
@@ -1727,12 +1707,10 @@ if (isMain) {
     if (json) console.log(JSON.stringify(r));
     else if (r.ran === false) console.log(r.lines.join('\n'));
     if (r.ran === false || r.refused.length) process.exitCode = EXIT.SHOW_PERSON;
-    noteBaselines();
   } else if (cmd === 'push' && rest.filter((a) => !a.startsWith('--')).length === 1) {
     const r = await pushTicket(rest.find((a) => !a.startsWith('--')));
     console.log(json ? JSON.stringify(r) : r.lines.join('\n'));
     process.exitCode = r.code;
-    noteBaselines();
   } else if (cmd === 'readmit') {
     const r = await readmitCovered();
     console.log(json ? JSON.stringify(r) : r.lines.join('\n'));
