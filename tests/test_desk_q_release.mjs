@@ -18,7 +18,7 @@ const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
 const BIN = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
 const NOW = Date.now();
 const T = realpathSync(scratch('desk-q-release-'));
-// Fake claude and codex binaries, both signed in, for the Usage view's account check (DS-1421).
+// Fake claude and codex binaries, both signed in, for the Usage view's account check.
 mkdirSync(join(T, 'bin'));
 writeFileSync(join(T, 'bin', 'launchctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
 writeFileSync(join(T, 'bin', 'claude'), '#!/bin/sh\necho \'{"loggedIn": true}\'\n', { mode: 0o755 });
@@ -136,7 +136,7 @@ t('AC1 --plain prints the note first', /^note +▲ desk +desk updated to bbbbbbb
 const fresh = execFileSync(process.execPath, [join(H, 'releases', 'relB', 'bin', 'desk-q.mjs'), '--plain'], { env: process.env, encoding: 'utf8' });
 t('a desk-q started on the installed release prints none', fresh.includes('desk updated'), false);
 
-// DS-1421 AC1: on Usage, with relB waiting, r on a listed Codex row that does not review makes it the
+// On Usage, with relB waiting, r on a listed Codex row that does not review makes it the
 // reviewer, and restarts nothing.
 const until = async (pred) => { for (let i = 0; i < 500 && !pred(last()); i++) await sleep(20); return last(); };
 const rule = (name) => (new RegExp(`^\\| \`codex\` \\| \`${name}\` \\|.*\\| \`([^\`]+)\` \\|$`, 'm').exec(readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8')) ?? [])[1];
@@ -152,7 +152,14 @@ t('DS-1421 AC1 r on alt says reviews now use it', f.join(' ').replace(/\s+/g, ' 
 t('DS-1421 AC1 alt reviews in the file, codexmain no longer', `${rule('alt')} ${rule('codexmain')}`, 'default unused');
 t('DS-1421 AC1 and desk-q did not restart or exit', `${said.restart} ${said.exit.length}`, '0 0');
 
-// AC1, DS-1421 AC2: R on the old desk-q leaves the screen and restarts, without exiting first.
+// R on the old desk-q leaves the screen and restarts, without exiting first, even
+// with rho's subscription dropdown open on Usage.
+const selected = () => (last().find((l) => l.startsWith('›')) ?? '').slice(2);
+for (let i = 0; i < 10 && !selected().startsWith('rho '); i++) { input.write('\x1b[B'); await sleep(20); }
+for (let i = 0; i < 20 && !selected().startsWith('rho '); i++) { input.write('\x1b[A'); await sleep(20); }
+input.write('\r');
+f = await until((x) => x.some((l) => l.includes('┌──')));
+t('DS-1421 AC2 rho\'s dropdown is open', f.some((l) => l.includes('┌──')), true);
 await sleep(REFRESH * 3);
 input.write('R');
 await sleep(20);

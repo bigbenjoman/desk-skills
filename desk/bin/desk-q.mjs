@@ -1063,13 +1063,13 @@ export function interactive({
       choose: () => { if (d.at == null) drop = null; else pickOption(d, d.at); }, close: () => { drop = null; } });
   }
   // The keys an open list of options shares (the dropdown, the model menu): ↑↓ `move` from option `from`
-  // of `count`, enter chooses, esc closes, and ←→, tab and q close it and go on to do what they do.
-  // -> true when the key was the list's.
+  // of `count`, enter chooses, esc closes, and ←→, tab, q and R (while it restarts) close it and go on
+  // to do what they do. -> true when the key was the list's.
   function listKey(str, key, { from, count, move, choose, close }) {
     if (key.name === 'up' || key.name === 'down') { if (count) move(Math.max(0, Math.min(count - 1, from + (key.name === 'up' ? -1 : 1)))); return true; }
     if (key.name === 'return' || key.name === 'enter') { choose(); return true; }
     if (key.name === 'escape') { close(); return true; }
-    if (['left', 'right', 'tab'].includes(key.name) || str === 'q') { close(); return false; }
+    if (['left', 'right', 'tab'].includes(key.name) || str === 'q' || (str === 'R' && newer)) { close(); return false; }
     return true;
   }
   // c or r: the selected subscription becomes the coding or reviews default at once (desk-env subscription
