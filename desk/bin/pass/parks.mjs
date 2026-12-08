@@ -37,7 +37,7 @@ import { isHeld, spinePark, leftPark, needsSession, mergedTailPr, holdsKept, sto
   HELD_PREFIX, passRuns, personStep, triageGate, IDLE_RECHECK_MS, doneOnPr, holdThrough, mergedCurrent, untilHeld, UNTIL_PREFIX, inheritedBlockers, containerSubtasks } from '../batch-state.mjs';
 import { describeUntil, parseUntil, untilMet } from '../hold-until.mjs';
 import { describeCond, recorded, restateLapsed, RESTATE_MS } from '../clears-when.mjs';
-import { splitOwnEpic, closedUnlanded, isEpic } from '../desk-q-eta.mjs';
+import { splitOwnEpic, closedUnlanded, isEpic, openLanded } from '../desk-q-eta.mjs';
 import { keysOf } from '../desk-q-model.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { INTAKE_EVERY_MS } from '../intake.mjs';
@@ -453,7 +453,7 @@ export function* decideOutsideBlockers(s) {
 export const outsideLanded = (b, truth) => {
   if (!b || closedUnlanded(b)) return false;
   if (b.category === 'done') return truth?.landed === true;
-  return !isEpic({ name: b.type }) && truth?.onBase === true && !truth.open?.length;
+  return openLanded(b, truth);
 };
 
 // Under config §3b wait-graph-dead-roots (`s.deadRoots`), the landed blockers of `keys` whose next move the

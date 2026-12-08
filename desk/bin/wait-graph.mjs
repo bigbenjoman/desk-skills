@@ -144,6 +144,8 @@ export function buildGraph(batches, { person = null, prWhy = null } = {}) {
       const n = nodes.get(resolveKey(stateDir, key));
       return { owner: ownerOf(n, batches, person, prWhy), outside: !!n.outside };
     },
+    // Whether `key` as seen from the batch at `stateDir` is outside every batch read, as deadFrom reads it.
+    outsideFrom: (stateDir, key) => !!nodes.get(resolveKey(stateDir, key)).outside,
     // The dead roots a chain of waits from `keys` in the batch at `stateDir` ends at, as roots are listed:
     // a ticket not yet in the batch reads them so before it is admitted. `entries` are its own triage
     // record's blockers, which name an outside blocker's priority and labels as a held ticket's would.

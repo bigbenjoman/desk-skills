@@ -84,7 +84,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { isEpic, blockersFact } from './desk-q-eta.mjs';
+import { isEpic, blockersFact, openLanded } from './desk-q-eta.mjs';
 import { machineCap, idlePass, lastBeat, liveBeat } from './borrow.mjs';
 import { addAsk, settleAdmitted } from './asks.mjs';
 import { askCovered, coveredRefusal as coveredOn } from './covered.mjs';
@@ -199,17 +199,20 @@ const holdKeys = (holds) => [...holds.held, ...holds.outside, ...holds.merge];
 // would wait on it for ever, so it is sent back with one desk-waits line naming the root and its break.
 // At shadow the line says it would have been, and the ticket is admitted as before. `q` is the queue of the
 // batch at `stateDir` it joins, null for one not started yet, which reads as empty. -> { send, line } or null.
-// A blocker in no batch whose code is already on `base`, with no PR of it left open, is no wait either,
-// though Jira has it open: the pass lifts such a hold on its next read (pass/parks.mjs outsideLanded), so
-// it is left out of the walk (landedOutside) rather than read as a dead root.
-function deadWait(key, rec, { stateDir, batch, q, keys: held, base }) {
+// Of `outside` (holdsFor's outside holds, a subset of `keys`), a blocker the graph finds in no batch whose
+// code is already on `base`, with no PR of it left open, is no wait either, though Jira has it open: the
+// pass lifts such a hold on its next read (pass/parks.mjs outsideLanded), so it is left out of the walk
+// (landedOutside) rather than read as a dead root. Only those: a merge hold lifts only once Done in Jira
+// (pass/parks.mjs decideMergeHolds), and one in another batch is read as that batch's node, as the pass does.
+function deadWait(key, rec, { stateDir, batch, q, keys: held, outside = [], base }) {
   const mode = deadRootsMode(E.configValue(DEAD_ROOTS_ROW));
   if (mode === 'off' || !held.length) return null;
-  const keys = held.filter((k) => !landedOutside(k, rec, q?.tickets ?? {}, base));
-  if (!keys.length) return null;
   let roots;
   try {
-    roots = buildGraph(loadBatches({ own: { repo: E.repoSlug(), batch, stateDir, q: q ?? { tickets: {} } } }).batches).deadFrom(stateDir, keys, rec.blockers);
+    const graph = buildGraph(loadBatches({ own: { repo: E.repoSlug(), batch, stateDir, q: q ?? { tickets: {} } } }).batches);
+    const keys = held.filter((k) => !(outside.includes(k) && graph.outsideFrom(stateDir, k) && landedOutside(k, rec, base)));
+    if (!keys.length) return null;
+    roots = graph.deadFrom(stateDir, keys, rec.blockers);
   } catch (e) { return { send: false, line: `desk-waits: whether ${key} waits on a dead root could not be read (${String(e?.message ?? e).split('\n')[0]}), so it is admitted as before` }; }
   if (!roots.length) return null;
   const [r] = roots;
@@ -218,15 +221,13 @@ function deadWait(key, rec, { stateDir, batch, q, keys: held, base }) {
   return mode === 'on' ? { send: true, line } : { send: false, line: `${line} (shadow ${DEAD_ROOTS_ROW}: admitted as before)` };
 }
 
-// Whether `key`, a blocker of `rec` in no batch of `tickets`, is open in Jira but has its code on `base`
-// by git with no PR of it left open, as the pass reads one landed (pass/parks.mjs outsideLanded). An epic
-// lands only through its epic PR, and one Done is held outside only while it has not landed (holdsFor).
-export function landedOutside(key, rec, tickets, base) {
-  if (tickets[key]) return false;
+// Whether `key`, a blocker of `rec` the caller has found in no batch, is open in Jira but has its code on
+// `base` by git with no PR of it left open, as the pass reads one landed (pass/parks.mjs outsideLanded,
+// both by desk-q-eta.mjs openLanded). One Done is held outside only while it has not landed (holdsFor).
+export function landedOutside(key, rec, base) {
   const b = (Array.isArray(rec.blockers) ? rec.blockers : []).find((e) => e?.key === key);
-  if (!b || b.category === 'done' || isEpic({ name: b.type })) return false;
-  const { onBase, open } = blockerTruth(key, base);
-  return onBase === true && !open.length;
+  if (!b || b.category === 'done') return false;
+  return openLanded(b, isEpic({ name: b.type }) ? null : blockerTruth(key, base));
 }
 
 // `gh pr list` on `repo` with `args`, as an array, or null when GitHub cannot be read.
@@ -414,7 +415,7 @@ export function holdsFor(rec, tickets, base, { freeOnBase = false } = {}) {
       // Done in Jira, it is held while it has not merged its current work (batch-state.mjs holdThrough).
       else if (t.state !== 'failed' && !holdThrough(tickets, b.key)) out.held.push(b.key);
     } else if (b.category === 'done') { if (landedOn(b.key, base) !== true) out.outside.push(b.key); else if (freeOnBase) out.onBase.push(b.key); }
-    else if (freeOnBase && !isEpic({ name: b.type }) && (({ onBase, open }) => onBase === true && !open.length)(blockerTruth(b.key, base))) out.onBase.push(b.key);
+    else if (freeOnBase && openLanded(b, isEpic({ name: b.type }) ? null : blockerTruth(b.key, base))) out.onBase.push(b.key);
     else {
       const hold = blockerHold(b, rec, stepLabels, inputLabels);
       const status = b.category === 'indeterminate' ? 'in progress' : 'not started';
@@ -839,7 +840,7 @@ function placeOne(key, rec, { started, by, now, mayStart = true, session = false
   const holds = holdsFor(rec, startNew ? {} : cur?.tickets ?? {}, base);
   const reasons = reasonsAgainst(rec, holds);
   if (reasons.length) return { reasons };
-  const dead = deadWait(key, rec, { stateDir: E.stateDir(), batch: E.batchName(), q: startNew ? null : cur, keys: holdKeys(holds), base });
+  const dead = deadWait(key, rec, { stateDir: E.stateDir(), batch: E.batchName(), q: startNew ? null : cur, keys: holdKeys(holds), outside: holds.outside, base });
   if (dead?.send) return { dead: dead.line };
   let batch = cur?.batch;
   if (startNew) {
@@ -1172,7 +1173,7 @@ async function joinFeature(key, epic, { by, say = () => {}, freeOnBase = false }
   const reasons = reasonsAgainst(t.rec, holds);
   if (reasons.length) return { why: reasons.join('; ') };
   // Held behind the spine as well, which queue.mjs adds (--hold-spine).
-  const dead = deadWait(key, t.rec, { stateDir: b.state, batch: b.name, q: fq, keys: [...new Set([...spineHolds(fq, key), ...holdKeys(holds)])], base });
+  const dead = deadWait(key, t.rec, { stateDir: b.state, batch: b.name, q: fq, keys: [...new Set([...spineHolds(fq, key), ...holdKeys(holds)])], outside: holds.outside, base });
   if (dead?.send) return { why: dead.line };
   if (dead) say(dead.line);
   // queue.mjs adds the spine and an epic still waiting on its drafted plan (--hold-spine).

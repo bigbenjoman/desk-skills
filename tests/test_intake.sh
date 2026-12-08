@@ -1042,6 +1042,21 @@ check "DS-1140 an outside post-launch blocker open in Jira but already on the ba
   '[ $rc6 -eq 0 ] && ! grep -q "desk-waits" <<< "$out6" && [ "$(qget tickets.DR-6)" != undefined ]'
 check "DS-1140 negative control: one whose code is not on the base is still sent back as a dead root" \
   '[ $rc7 -eq 11 ] && grep -q "^not admitted DR-7: desk-waits: DR-7 would wait on L-3, which will not clear" <<< "$out7"'
+# Only an outside hold is let off so: one triage gated on the merge alone lifts only once Done in Jira
+# (pass/parks.mjs decideMergeHolds), so a post-launch one already on the base is still a dead root.
+rec DR-8 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}],"blocker_needs":{"L-5":{"needs":"merge","why":"its flag must ship first"}}'
+out8=$(admit DR-8); rc8=$?
+check "DS-1140 a merge-only post-launch blocker already on the base is still sent back as a dead root" \
+  '[ $rc8 -eq 11 ] && grep -q "^not admitted DR-8: desk-waits: DR-8 would wait on L-5, which will not clear" <<< "$out8" && [ "$(qget tickets.DR-8)" = undefined ]'
+# Nor one in another batch, which the walk and the pass read as that batch's node, not as outside. A
+# failed one, as one live there otherwise routes the ticket to that batch (blockerRoute) before the walk.
+OB="$DESK_HOME/repos/acme__widgets/batches/X-9"; mkdir -p "$OB"
+printf '{"version":1,"batch":"X-9","tickets":{"L-5":{"key":"L-5","state":"failed"}}}\n' > "$OB/queue.json"
+rec DR-9 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}]'
+out9=$(admit DR-9); rc9=$?
+check "DS-1140 a post-launch blocker on the base but in another batch is not read as outside: it is sent back" \
+  '[ $rc9 -eq 11 ] && grep -q "^not admitted DR-9: desk-waits: DR-9 would wait on L-5, which will not clear" <<< "$out9" && [ "$(qget tickets.DR-9)" = undefined ]'
+rm -rf "$OB"
 config yes; rm -f "$DESK_QUEUE"; [ -e "$T/queue.dr" ] && mv "$T/queue.dr" "$DESK_QUEUE"
 # #1312: a blocker in the batch Done in Jira (its first merge moved it there) that went round again since
 # is held while it has not merged its current work; one merged and not gone round again is not.
