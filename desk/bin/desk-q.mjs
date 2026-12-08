@@ -119,6 +119,7 @@ import {
   auditCommand,
   benchCommand,
   checkFlags,
+  checkGoKeys,
   checkKey,
   costCheck,
   costNameOf,
@@ -980,8 +981,8 @@ export function interactive({
       if (usageTab()) draw();
     });
   }
-  // On each probe tick, every saved OpenCode Go subscription's key is checked again, one at a time, so its
-  // row shows OpenCode's windows as they are now (goChecks). One still running skips the tick.
+  // On each probe tick, every saved OpenCode Go subscription's key is checked again (checkGoKeys), so its
+  // row shows OpenCode's windows as they are now. One still running skips the tick.
   let goUsageChecking = false;
   function goUsageCheck() {
     if (goUsageChecking) return;
@@ -989,13 +990,7 @@ export function interactive({
     try { subs = goSubscriptions(); } catch { return; }
     if (!subs.length) return;
     goUsageChecking = true;
-    (async () => {
-      for (const s of subs) {
-        const c = await Promise.resolve().then(() => goKeyWith(s)).catch((e) => ({ state: 'error', why: describeCrash(e) }));
-        // A check that failed keeps the last answer OpenCode gave, rather than blanking the row.
-        if (c.state !== 'error' || !goChecks.has(s.dir)) goChecks.set(s.dir, c);
-      }
-    })().finally(() => { goUsageChecking = false; if (!done && usageTab()) draw(); });
+    checkGoKeys(subs, goKeyWith).finally(() => { goUsageChecking = false; if (!done && usageTab()) draw(); });
   }
   function saveGo(a) {
     saveStarted();
