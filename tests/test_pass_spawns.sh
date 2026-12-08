@@ -1645,7 +1645,7 @@ check "DS-1304 an untouched env file worktree setup copied in, unignored, is lef
 check "DS-1304 a nested git repository in the patch commits and pushes nothing, parks naming it, and its fsmonitor never runs" \
   '[ "$(git -C "$T/wt/C-13" rev-parse HEAD)" = "$(git -C "$T/repo" rev-parse main)" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-13 >/dev/null && [ "$(field C-13 state)" = "\"parked\"" ] && field C-13 park.question | grep -qF "sub/ (a nested git repository" && [ ! -e "$T/rc-c13-fsmonitor-ran" ]'
 check "DS-1304 a draft opened at this commit by a pass killed before recording it is adopted, not parked" \
-  '[ "$(field C-14 state)" = "\"done\"" ] && [ "$(field C-14 result.pr)" = 93 ] && [ "$(field C-14 tracker_steps)" = "\"due\"" ] && [ "$(field C-14 tracker_by)" = "\"codex\"" ] && ! grep -q "^pr create.*fix/C-14" "$T/rc-gh.log"'
+  '[ "$(field C-14 state)" = "\"done\"" ] && [ "$(field C-14 result.pr)" = 93 ] && [ "$(field C-14 tracker_by)" = "\"codex\"" ] && [ "$(field C-14 codex_built.n)" = 4 ] && ! grep -q "^pr create.*fix/C-14" "$T/rc-gh.log"'
 git -C "$T/repo" config --local --unset desk.sneak
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1304 a second pass publishes nothing again" '[ "$(grep -c "^pr create.*fix/C-" "$T/rc-gh.log")" = 3 ] && [ "$(field C-2 state)" = "\"parked\"" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-7 >/dev/null'
