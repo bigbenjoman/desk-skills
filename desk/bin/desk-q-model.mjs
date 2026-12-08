@@ -5423,14 +5423,14 @@ const itemTexts = (r, { r: b, item }) => {
 };
 const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r: b, t, item }) => {
   const { need: shown, what } = itemTexts(r, { r: b, item });
-  // Selectable, so n resolves it: `item` is its needs-you key and `word` the batch it is listed under.
+  // Selectable, so n resolves it (enter too, under Needs you): `item` is its needs-you key and `word` the batch it is listed under.
   const row = segRow(`item ${t.key}`, cutRuns([
     [[`  ${rpad('-', 4)}  ${cutPad(itemKey(t, item), kw)}`, null]], [[pad(LABEL[k], STATE_W), STATE_SGR[k]]],
     ...(ww ? [[[pad(itemWait(item, now), ww), null]]] : []),
     fitSegs([[shown, k === PUT_OFF ? GREY : null]], nw - 2, nw),
     ...tailCells({ sw, hw, tw, short: false }, '—', '—', what),
   ], width), null);
-  return { ...row, item: t.key, word: b?.word ?? r.word };
+  return { ...row, item: t.key, word: b?.word ?? r.word, ...(k === 'needs' ? { needs: true } : {}) };
 };
 // A capacity hold (held) is a row of Waiting's, listed in a group of its own after it.
 const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Held by the orchestrator', 'held'], ['Needs you', 'needs'], ['For a session', AFTER], ['Put off', PUT_OFF]];
@@ -5593,7 +5593,9 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     const g = of(x).live && groupOf(x.k) === 'merging' ? ageOf(x, now) : null;
     return g == null || g < STALL_MS ? null : g >= AGE_RED_MS ? FAIL : WARN;
   };
-  const row = (x) => segRow(x.t.key, cutRuns([
+  // A ticket row under Needs you is marked `needs`, so enter resolves it as n does.
+  const row = (x) => ({ ...ticketRow(x), ...(groupOf(gk(x)) === 'needs' ? { needs: true } : {}) });
+  const ticketRow = (x) => segRow(x.t.key, cutRuns([
     [[`  ${rpad(x.pos == null ? '-' : `${placedMoved(x) ? '~' : x.t.placed ? '*' : resortedWhy(x) ? '^' : ''}${x.pos}`, 4)}  ${cutPad(x.t.key, kw)}`, null]], [[pad(LABEL[gk(x)], STATE_W), STATE_SGR[gk(x)]]],
     ...(ww ? [[[pad(wait(x), ww), waitSgr(x)]]] : []),
     // A PR's detail runs to one space before STARTS, so "#164 · tests (macos-latest): no runner, 14m ·

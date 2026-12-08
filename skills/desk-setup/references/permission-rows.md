@@ -126,6 +126,7 @@ a row changes, say which of these applies.
 | `upload-images.mjs` | `pr-images` |
 | `desk-ci.mjs protection` | `ci-protection` (unset is `ask`; `no` refuses every `--apply`) |
 | `desk-env sentry api` | `sentry-read` (`yes`, or `ask` with `--approved` outside an autopilot worker; unset reads as `no`) |
+| `sentry-watch.mjs` (each supervisor tick) | `sentry-read` (short of `yes`, no poll), `investigator-run` (short of `yes`, a matching issue goes to the digest instead) |
 | `desk-jira create`, `create-batch` | `jira-assign-self` (a new ticket with no assignee given is assigned to you) |
 | `clearance-state.mjs` | `pr-merge-green`, `merge-feedback-first` |
 | `/desk-checkout`'s collectors (`github_activity.py`, `jira_activity.py`, `claude_activity.py`, `worklog_activity.py`) | `read-own-work`, `read-transcripts`, per repo; `read-others` for `github_activity.py`'s count of everyone's merged PRs (`ask` needs `--include-others <slug>`, not `--include`) |
@@ -133,7 +134,7 @@ a row changes, say which of these applies.
 Every other row is read by no script. It decides harness rules (most `read-*` rows, `git-commit`,
 `slack-draft`) or is enforced by the skills' own written rules (`autopilot-worker-mode`,
 `autopilot-judgement`, `autopilot-reclaim`, `skills-edit`, `vercel-env`, and the `never`/`stop`
-rows). `investigator-run` is read by the Sentry watcher once it ships.
+rows).
 
 ## Round 1 — your work, read
 

@@ -136,6 +136,7 @@ import {
   attachArchive,
   everyTicket,
 } from './queue-store.mjs';
+import { handedBySentry } from './sentry-watch.mjs';
 import { readTaken } from './standing.mjs';
 import {
   compare as compareStops,
@@ -220,8 +221,8 @@ export function repos({ home = E.deskHome(), root = stateRoot(), self = null } =
     for (const batch of [null, ...new Set([...namedBatches(join(qdir, slug)), ...namedBatches(join(root, slug))])]) {
       const tail = batch ? [E.BATCHES_DIR, batch] : [];
       const r = { slug, batch, state: join(root, slug, ...tail), queue: join(qdir, slug, ...tail, 'queue.json'), ...(self?.slug === slug ? { self: true } : {}) };
-      // A batch whose only news is what standing intake handed on has no queue or decision log yet.
-      if (existsSync(r.queue) || ['decisions.jsonl', 'intake.json'].some((f) => existsSync(join(r.state, f)))) add(r);
+      // A batch whose only news is what standing intake or the Sentry watcher handed on has no queue or decision log yet.
+      if (existsSync(r.queue) || ['decisions.jsonl', 'intake.json', 'sentry.json'].some((f) => existsSync(join(r.state, f)))) add(r);
     }
   }
   return [...found.values()].sort((a, b) => a.slug.localeCompare(b.slug) || (a.batch ?? '').localeCompare(b.batch ?? ''));
@@ -359,6 +360,10 @@ export function openQuestions(r, answered = {}, register = readRegister(r.state)
   // What standing intake did not admit: fixed in the tracker, it is tried again once forgotten.
   for (const h of handedByIntake(r.state)) {
     out.push({ ticket: h.ticket, kind: 'intake', text: `not admitted by intake: ${h.text}`, key: questionKey(r.slug, h.ticket, `${h.text}\0${h.at}`), state: r.state });
+  }
+  // What the Sentry watcher started no investigator for: listed until cleared.
+  for (const h of handedBySentry(r.state)) {
+    out.push({ ticket: h.ticket, kind: 'sentry', text: `no investigator started: ${h.text}`, key: questionKey(r.slug, h.ticket, `${h.text}\0${h.at}`), state: r.state, id: h.id });
   }
   // Plan-first work a session works, or that has not waited unclaimed past its wait, asks nothing; what
   // is past it is one question, as needs-you lists it, unless the person put that item off there.
@@ -559,6 +564,7 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
           : q.kind === 'plan-first' ? '  no answer to record: it clears once a session claims them'
           : q.kind === 'archive' ? '  no answer to record: it clears once the PR is merged or closed'
           : q.kind === 'intake' ? `  fix the ticket, or run it in a desk-ticket session; to let intake try it again: \`DESK_AUTOPILOT_STATE=${q.state} node ${join(bin, 'intake.mjs')} forget ${q.ticket}\``
+          : q.kind === 'sentry' ? `  look at it in Sentry, or raise a ticket for it; to take it off this list: \`DESK_AUTOPILOT_STATE=${q.state} node ${join(bin, 'sentry-watch.mjs')} clear ${q.id}\``
             : `  answer: \`node ${cmd} answer ${g.slug} ${q.ticket} "<answer>"\``);
       }
       lines.push('');
