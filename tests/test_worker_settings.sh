@@ -8,7 +8,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
-T="$(mktemp -d)"; mkdir -p "$T/home" "$T/state"
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-worker-settings.XXXXXX")"; mkdir -p "$T/home" "$T/state"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
@@ -63,12 +63,12 @@ check "bash <repo script>: exact command allowed"         'allows "Bash(bash tes
 check "bash <repo script>: probed with bash --version"    '[[ "$out" == *"TOOLCHAIN_PROBE: bash --version"* ]] && allows "Bash(bash --version)"'
 check "bash <repo script>: no wholesale bash rule"        '! allows "Bash(bash:*)"'
 check "desk-env machine write denied, reads allowed"      'allows "Bash(desk-env:*)" && jq -e ".permissions.deny | index(\"Bash(desk-env machine write:*)\")" "$T/ws.json" >/dev/null'
-check "desk-env machine set denied"                       'jq -e ".permissions.deny | index(\"Bash(desk-env machine set:*)\") and index(\"Bash(node $B/desk-env.mjs machine set:*)\")" "$T/ws.json" >/dev/null'
-check "desk-env costs write denied"                      'jq -e ".permissions.deny | index(\"Bash(desk-env costs write:*)\") and index(\"Bash(node $B/desk-env.mjs costs write:*)\")" "$T/ws.json" >/dev/null'
-check "desk-env logins set denied"                        'jq -e ".permissions.deny | index(\"Bash(desk-env logins set:*)\") and index(\"Bash(node $B/desk-env.mjs logins set:*)\")" "$T/ws.json" >/dev/null'
-check "DS-618 AC10 desk-env logins default denied"        'jq -e ".permissions.deny | index(\"Bash(desk-env logins default:*)\") and index(\"Bash(node $B/desk-env.mjs logins default:*)\")" "$T/ws.json" >/dev/null'
-check "desk-env logins remove denied"                   'jq -e ".permissions.deny | index(\"Bash(desk-env logins remove:*)\") and index(\"Bash(node $B/desk-env.mjs logins remove:*)\")" "$T/ws.json" >/dev/null'
-check "DS-619 AC12 desk-env subscription set denied"     'jq -e ".permissions.deny | index(\"Bash(desk-env subscription set:*)\") and index(\"Bash(node $B/desk-env.mjs subscription set:*)\")" "$T/ws.json" >/dev/null'
+check "desk-env machine set denied"                       'jq -e ".permissions.deny | index(\"Bash(desk-env machine set:*)\") and index(\"Bash(node $B/desk-env-cli.mjs machine set:*)\")" "$T/ws.json" >/dev/null'
+check "desk-env costs write denied"                      'jq -e ".permissions.deny | index(\"Bash(desk-env costs write:*)\") and index(\"Bash(node $B/desk-env-cli.mjs costs write:*)\")" "$T/ws.json" >/dev/null'
+check "desk-env logins set denied"                        'jq -e ".permissions.deny | index(\"Bash(desk-env logins set:*)\") and index(\"Bash(node $B/desk-env-cli.mjs logins set:*)\")" "$T/ws.json" >/dev/null'
+check "DS-618 AC10 desk-env logins default denied"        'jq -e ".permissions.deny | index(\"Bash(desk-env logins default:*)\") and index(\"Bash(node $B/desk-env-cli.mjs logins default:*)\")" "$T/ws.json" >/dev/null'
+check "desk-env logins remove denied"                   'jq -e ".permissions.deny | index(\"Bash(desk-env logins remove:*)\") and index(\"Bash(node $B/desk-env-cli.mjs logins remove:*)\")" "$T/ws.json" >/dev/null'
+check "DS-619 AC12 desk-env subscription set denied"     'jq -e ".permissions.deny | index(\"Bash(desk-env subscription set:*)\") and index(\"Bash(node $B/desk-env-cli.mjs subscription set:*)\")" "$T/ws.json" >/dev/null'
 check "desk-design save, status, check and copies allowed, not write" 'allows "Bash(node $B/desk-design.mjs save:*)" && allows "Bash(node $B/desk-design.mjs check:*)" && allows "Bash(node $B/desk-design.mjs status:*)" && allows "Bash(node $B/desk-design.mjs copies:*)" && ! allows "Bash(node $B/desk-design.mjs write:*)" && ! allows "Bash(node $B/desk-design.mjs:*)"'
 check "DS-1133 fix-tries.mjs --verify allowed, and nothing else of it" 'allows "Bash(node $B/fix-tries.mjs --verify:*)" && ! allows "Bash(node $B/fix-tries.mjs:*)"'
 check "DS-593 handoff.mjs write allowed bare, for this ticket only, outside the node .. deny" 'allows "Bash($B/handoff.mjs write fix-thing *)" && ! allows "Bash(node $B/handoff.mjs write fix-thing *)" && ! jq -e ".permissions.allow[] | select(test(\"handoff.mjs write (?!fix-thing )\"))" "$T/ws.json" >/dev/null && ! jq -e ".permissions.deny[] | select(startswith(\"Bash($B/handoff.mjs\") or . == \"Bash(*..*)\")" "$T/ws.json" >/dev/null'
@@ -88,6 +88,15 @@ check "DS-1089 AC3 no rule runs any command under the test lock" \
   '! jq -e ".permissions.allow[] | select(test(\"with-lock\\\\.sh test( --cwd [^ ]+)?( --)?( \\\\*|:\\\\*|\\\\*)\\\\)$\"))" "$T/ws.json" >/dev/null'
 check "desk-review verdict.mjs allowed by path, not node"  'allows "Bash(node $HOME/.agents/skills/desk-review/bin/verdict.mjs:*)" && allows "Bash(node ~/.agents/skills/desk-review/bin/verdict.mjs:*)" && ! allows "Bash(node:*)"'
 check "desk-review review-range.mjs allowed by path"  'allows "Bash(node $HOME/.agents/skills/desk-review/bin/review-range.mjs:*)" && allows "Bash(node ~/.agents/skills/desk-review/bin/review-range.mjs:*)"'
+# runs <command>: some allow rule would let the worker run it, read as Claude Code reads a rule
+# (`:*` and `*` match any rest), so a wider rule than the exact one counts too.
+runs(){ jq -e --arg c "$1" '[.permissions.allow[] | select(startswith("Bash(") and endswith(")")) | .[5:-1]
+  | sub(":\\*$"; "*") | gsub("(?<x>[.+?^${}()|\\[\\]\\\\])"; "\\\(.x)") | gsub("\\*"; ".*")
+  | . as $p | select($c | test("^" + $p + "$"))] | length > 0' "$T/ws.json" >/dev/null; }
+check "DS-1420 AC2 a worker may run review-range.mjs from desk-review's bin, both spellings" \
+  'runs "node $HOME/.agents/skills/desk-review/bin/review-range.mjs HEAD~3" && runs "node ~/.agents/skills/desk-review/bin/review-range.mjs HEAD~3"'
+check "DS-1420 AC2 and is still refused other scripts in that bin and the skills folder" \
+  '! runs "node $HOME/.agents/skills/desk-review/bin/other.mjs" && ! runs "node ~/.agents/skills/desk-review/bin/other.mjs" && ! runs "node $HOME/.agents/skills/desk-ticket/bin/review-range.mjs"'
 
 PMROW='`pnpm`' settings '`bash tests/run.sh`' '| Storybook | `apps/web: pnpm build-storybook` |'
 check "DS-382 AC3 a Storybook item in a package directory runs under the browser lock" \

@@ -105,6 +105,7 @@ function put(name, r) {
     `| Plan-first wait before needs-you (hours) | \`4\` | \`${r.planFirstWait ?? 0}\` |\n` +
     (r.levers ? `| Phase 0 levers | \`none\` | \`${r.levers}\` |\n` : '') +
     (r.required ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Required checks | ${r.required.map((c) => `\`${c}\``).join(', ')} |\n` : '') +
+    (r.dependabot ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Dependabot merge | \`${r.dependabot}\` |\n` : '') +
     (r.holds ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Merge holds | ${r.holds.map((h) => `\`${h}\``).join(', ')} |\n` : '') +
     (r.gateReviewers ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Gate reviewers | \`${r.gateReviewers}\` |\n` : '') +
     (r.evidence ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Evidence workflow | \`${r.evidence}\` |\n` : '') +
@@ -885,6 +886,39 @@ const accWait = presort([{ kind: 'waiting', ticket: 'K-1', text: 'K-1: STUCK —
 t('#1434 AC1 the decider hands on a gap only the person\'s own comment accepts, and takes nothing for it', `${accWait.hand.length} ${accWait.ask.length} ${/own GitHub handle/.test(accWait.hand[0]?.why ?? '')}`, '1 0 true');
 t('#1434 AC1 so does a park marking acceptance as its recommendation', presort([{ kind: 'parked', lane: 'A', text: 'PR #9\'s review gap on AC3: accept it as built (recommended), or amend AC3?' }]).hand.length, 1);
 t('#1434 a review gap whose pick is not to accept it goes to the decider as before', presort([{ kind: 'parked', lane: 'A', text: 'PR #9\'s review gap on AC3: amend AC3 to the shipped wording (recommended), or accept it?' }]).ask.length, 1);
+{
+  const gated = presort([{ kind: 'parked', lane: 'A', ticket: 'G-1', text: 'Which helper?', gate: { mode: 'on', asked: true, why: 'a purchase is always asked' } }]);
+  t('DS-1168 the decider hands on a park the ask gate asks, naming why', `${gated.hand.length} ${/ask gate asks you.*purchase/.test(gated.hand[0]?.why ?? '')}`, '1 true');
+  const free = presort([{ kind: 'parked', lane: 'A', ticket: 'G-2', text: 'It costs $1 (recommended: run it)', gate: { mode: 'on', asked: false, why: 'it names no host action handler with a gated capability' } }]);
+  t('DS-1168 a park the gate does not ask goes to the session', free.ask.length, 1);
+  const D0 = await import('../desk/bin/decider.mjs');
+  const p = D0.deciderPrompt({ slug: 's', report: '', items: free.ask, rules: '', bin: '/b' });
+  t('DS-1168 its prompt line says words alone do not make it the person\'s', /not the person's by the ask gate: it names no host action handler/.test(p) && /do not make it an ask category/.test(p), true);
+  // A route recorded at on lapses once the gate is no longer on; an always-ask class stands.
+  const gv = { parked: [{ key: 'G-3', question: 'It costs $1' }, { key: 'G-4', question: 'Push it to prod?' }] };
+  const gq = { tickets: { 'G-3': { park: { gate: { mode: 'on', asked: false, why: 'w' } } }, 'G-4': { park: { gate: { mode: 'on', asked: true, why: 'w', cls: 'production-deploy' } } } } };
+  const gates = (mode) => D0.deciderItems(gv, gq, null, { askGate: mode }).map((i) => i.gate?.asked ?? null);
+  t('DS-1168 the decider carries a park\'s route only while it stands at the mode now', JSON.stringify([gates('on'), gates('shadow')]), JSON.stringify([[false, true], [null, true]]));
+  // An asked park waiting on a host action or live read: no pass runs it, so once answered it goes to the
+  // session, never to the waits a pass settles.
+  const { saveAnswer } = await import('../desk/bin/briefing.mjs');
+  const GS = join(T, 'ds1168-gate-state');
+  mkdirSync(GS, { recursive: true });
+  const since = '2026-12-06T10:00:00.000Z';
+  const hostItem = (ticket) => ({ kind: 'parked', lane: 'A', ticket, text: 'host action gateway-broker {"model": "m"}', since, clears: JSON.stringify({ kind: 'host-action', handler: 'gateway-broker', head: 'abc' }), gate: { mode: 'on', asked: true, why: 'ac-change is asked' } });
+  saveAnswer(GS, 'G-6', 'yes, run it', '2026-12-06T11:00:00.000Z');
+  const hosts = presort([hostItem('G-5'), hostItem('G-6')], GS);
+  t('DS-1168 an asked host-action park goes to the person until answered, then to the session, never to the waits',
+    `${hosts.hand.map((h) => h.item.ticket)} ${hosts.ask.map((i) => i.ticket)} ${hosts.waits.length}`, 'G-5 G-6 0');
+  // The session is told to release the gate on a yes (the pass then runs the step) and never to requeue
+  // it, and may run that one command; a prompt with no such item says nothing of it.
+  const gyItems = hosts.ask.map((i) => ({ ...i, id: 'i6', answers: [{ at: '2026-12-06T11:00:00.000Z', text: 'yes, run it' }] }));
+  const gyPrompt = D0.deciderPrompt({ slug: 's', report: '', items: gyItems, rules: '', bin: '/b' });
+  t('DS-1168 an answered asked host-action park: the prompt says gate-yes on a yes, clears-when none on a no, never a requeue',
+    [/asked by the ask gate on a step only a pass runs/.test(gyPrompt), gyPrompt.includes('node /b/queue.mjs gate-yes <TICKET>'), gyPrompt.includes('node /b/queue.mjs clears-when <TICKET> none'), /never requeue it/.test(gyPrompt)].join(), 'true,true,true,true');
+  t('DS-1168 a prompt with no such item names no gate-yes', D0.deciderPrompt({ slug: 's', report: '', items: free.ask, rules: '', bin: '/b' }).includes('gate-yes'), false);
+  t('DS-1168 the decider may run queue.mjs gate-yes', D0.deciderSettings({ bin: '/b', state: GS }).permissions.allow.includes('Bash(node /b/queue.mjs gate-yes:*)'), true);
+}
 t('DS-322 AC2 a stopped worker whose park names lane C offers open, not requeue (DS-556: asking to leave the queue, it recommends drop)', `${kappa['K-4']?.kind} ${offers('K-4')} ${kappa['K-4']?.actions[1][2]}`, `stopped drop,open,not-now ${SESSION_REASON}`);
 t('DS-556 AC3 a stopped worker whose park says it has no worker work, in no lane C, recommends drop over requeue', `${kappa['K-9']?.kind} ${firstOf('K-9')} ${offers('K-9')} ${kappa['K-9']?.actions[1][2]}`,
   `stopped drop (its worker says nothing is left for a worker to do, so sending it back would only stop it again: drop takes it out of the batch and removes its clean worktree, and leaves Jira as it is) drop,requeue,not-now its worker gave up; requeue sends it back for a new worker to start again`);
@@ -1972,6 +2006,16 @@ t('DS-390 AC3 a park on a step no worker is allowed is a session item, offering 
 const gr3 = N.record({ word: 'grantee', ticket: 'GR-3', action: 'resume', text: 'Yes, read it yourself' });
 t('DS-390 AC3 an answer approving it is not requeued to a worker', `${gr3.ok} ${queueOf('grantee').tickets['GR-3'].state} ${queueOf('grantee').tickets['GR-3'].grant ?? null}`, 'false parked null');
 t('DS-390 AC3 open names the session and says why', /not requeued \(a step no worker is allowed\).*\/desk-ticket GR-3/.test(N.record({ word: 'grantee', ticket: 'GR-3', action: 'open' }).line), true);
+// DS-1168: a resume on a park the ask gate asked on, waiting on a host action a pass runs, releases its
+// gate (queue.mjs gate-yes) and leaves it parked for the pass; a requeue would only park on it again.
+const GATED = 'AUTOPILOT_PARK: host action gateway-broker {"model": "m"}';
+put('gated', { port: 5310, beat: 1, supervised: true, tickets: {
+  'GY-1': { ...parked('A', 30, GATED), park: { ...parked('A', 30, GATED).park, clears_when: { kind: 'host-action', handler: 'gateway-broker', head: 'abc' }, gate: { mode: 'on', asked: true, why: 'a purchase is always asked', cls: 'purchase' } } },
+} });
+const gy1 = N.record({ word: 'gated', ticket: 'GY-1', action: 'resume', text: 'yes, run it' });
+const gyT = queueOf('gated').tickets['GY-1'];
+t('DS-1168 resume on an asked host-action park releases its gate and leaves it parked for the pass, never requeued',
+  `${gy1.ok} ${gyT.state} ${gyT.park?.gate?.asked} ${gyT.park?.clears_when?.kind} ${/ask gate released/.test(gy1.line)}`, 'true parked false host-action true');
 const BSg = BS.grantFor({ t: { state: 'parked', branch: 'fix/GR-9', park: { question: KAN636, inputs: { lease: 'a'.repeat(40) } } }, text: 'ok' });
 t('DS-390 a lease the park names wins over the worktree read', BSg.grant?.lease, 'a'.repeat(40));
 t('DS-390 --approve grants with an answer that does not open with a yes', BS.grantFor({ t: { state: 'parked', branch: 'b', park: { question: KAN636, inputs: { lease: 'b'.repeat(40) } } }, text: 'Push it over abc', approve: true }).grant?.lease, 'b'.repeat(40));
@@ -4310,6 +4354,19 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
       'It touches only the bot config, which could break CI. Proceed?', 'The only user-facing option I could find is a toggle. Toggle or modal?', 'Only you can decide whether I can push this change. Should I proceed?'].map(personOnlyStep).join(), ',,,,,');
 }
 
+// DS-1408: a queued ticket with a triage record, queued since before the last pass, is not admitted:
+// its item says so and offers the drop that /desk-admit follows, never an answer that leaves it queued.
+{
+  put('ds1408ny', { port: 3910, beat: 1, supervised: true, tickets: {
+    'U-1': { state: 'queued', lane: '?', added_at: minsAgo(8 * 24 * 60) },
+    'U-2': { state: 'queued', lane: '?', added_at: minsAgo(0) },
+  }, triage: { 'U-1': { summary: 'left queued', lane: 'A' }, 'U-2': { summary: 'just added', lane: 'A' } } });
+  const items = Object.fromEntries(N.collect({ word: 'ds1408ny' }).items.map((i) => [i.t.key, i]));
+  t('DS-1408 needs-you an unadmitted ticket says it is not admitted and offers drop, then /desk-admit, not answer',
+    `${items['U-1']?.kind} | ${/^not admitted/.test(items['U-1']?.need ?? '')} | ${items['U-1']?.actions.map((a) => a[0]).join()} | ${items['U-1']?.actions[0][1]?.includes('/desk-admit U-1')} | ${items['U-2']}`,
+    'unadmitted | true | drop,not-now | true | undefined');
+}
+
 // A held ticket's triage item put off comes back when a blocker is added, removed or done, not when one
 // moves between in-flight stages.
 {
@@ -4966,6 +5023,53 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-925 done records nothing and says what clears it', `${done.ok} ${done.line} ${reds().length}`, 'true red925 ci-red:12: noted: this item goes once the alarm closes the issue, when every CI lane on main is green and fresh; done records nothing. 1');
   const off = N.record({ word: 'red925', ticket: 'ci-red:12', action: 'not-now', reads });
   t('DS-925 not-now puts it off', `${off.ok} ${reds().length}`, 'true 0');
+}
+
+// ---- DS-1156: other authors' approved-and-clean or conflicting PRs are one item a repo, with ages
+{
+  const world = (others) => put('oth1156', { port: 5156, beat: 1, handle: 'Me', rows: { 'read-others': others }, tickets: { 'O-1': { state: 'triaged', lane: 'A' } } });
+  world('yes');
+  const pr = (number, login, mergeStateStatus, reviewDecision, mins) => ({ number, author: { login }, createdAt: minsAgo(mins), reviewDecision, mergeStateStatus });
+  let open = [pr(14, 'bob', 'DIRTY', '', 300), pr(12, 'alice', 'CLEAN', 'APPROVED', 3 * 1440), pr(15, 'me', 'DIRTY', '', 60),
+    pr(16, 'carol', 'CLEAN', 'REVIEW_REQUIRED', 60), pr(17, 'dan', 'BLOCKED', 'APPROVED', 60)];
+  const reads = { ...STUB, othersPrs: () => open };
+  const items = () => N.collect({ word: 'oth1156', reads }).items.filter((i) => i.kind === 'others-prs');
+  const s = items();
+  t('DS-1156 AC1/AC2 one item lists the approved-and-clean and the conflicting PR, each with its age, and no other', s.map((i) => i.need).join(' | '),
+    'other people\'s PRs in acme/oth1156 that are ready or stuck, for you to see (desk does not merge, push to or rebase them): #12 by alice, approved and clean, open 3 days; #14 by bob, in conflict with its base, open 5 hours');
+  t('DS-1156 it offers done and not-now, and silence leaves them', `${s[0]?.actions.map((a) => a[0]).join()} ${s[0]?.contract.if_silent}`, 'done,not-now desk leaves them as they are');
+  writeFileSync(GH_LOG, '');
+  N.needsCount(loadRepos(Date.now(), 'oth1156').find((r) => r.slug === 'acme__oth1156' && r.batch == null));
+  t('DS-1156 desk-q\'s count reads no gh', readFileSync(GH_LOG, 'utf8').includes('pr list'), false);
+  writeFileSync(GH_LOG, '');
+  N.collect({ word: 'oth1156', reads: { ...STUB, othersPrs: N.READS.othersPrs } });
+  t('DS-1156 listing reads the open PRs on every base', readFileSync(GH_LOG, 'utf8').includes('pr list --repo acme/oth1156 --state open --limit 200 --json number,title,author,baseRefName,createdAt,reviewDecision,mergeStateStatus'), true);
+  const done = N.record({ word: 'oth1156', ticket: 'others-prs', action: 'done', reads });
+  t('DS-1156 done records nothing', `${done.ok} ${items().length}`, 'true 1');
+  const off = N.record({ word: 'oth1156', ticket: 'others-prs', action: 'not-now', reads });
+  const later = N.collect({ word: 'oth1156', reads, now: Date.now() + 7 * 86400e3 }).items.filter((i) => i.kind === 'others-prs').length;
+  t('DS-1156 not-now holds as the PRs age', `${off.ok} ${items().length} ${later}`, 'true 0 0');
+  open = [...open, pr(18, 'erin', 'DIRTY', '', 10)];
+  t('DS-1156 a PR joining the list brings it back', items().length, 1);
+  let asked = 0;
+  world('ask');
+  N.collect({ word: 'oth1156', reads: { ...STUB, othersPrs: () => { asked++; return open; } } });
+  t('DS-1156 without §3 read-others yes, nothing is read', asked, 0);
+  world('yes');
+  const full = Array.from({ length: 200 }, (_, n) => pr(100 + n, 'zed', 'BLOCKED', 'REVIEW_REQUIRED', 60));
+  t('DS-1156 a read cut at 200 PRs says so even when none of them is listed', N.collect({ word: 'oth1156', reads: { ...STUB, othersPrs: () => full } }).items.filter((i) => i.kind === 'others-prs').map((i) => ['none among those read; only 200 open PRs were read, so there may be more'].every((s) => i.need.includes(s))).join(),
+    'true');
+  // Dependabot PRs the merge driver tries are left out; one it only logs is listed.
+  put('oth1156', { port: 5156, beat: 1, handle: 'Me', dependabot: 'patch', rows: { 'read-others': 'yes' }, tickets: { 'O-1': { state: 'triaged', lane: 'A' } } });
+  const dep = (number, title, base = 'main') => ({ ...pr(number, 'app/dependabot', 'CLEAN', 'APPROVED', 60), title, baseRefName: base });
+  const depOpen = [dep(21, 'Bump x from 1.2.3 to 1.2.4'), dep(22, 'Bump y from 1.2.3 to 2.0.0'), dep(23, 'Bump z from 1.2.3 to 1.3.0'), dep(24, 'Bump w from 1.2.3 to 1.2.4', 'release')];
+  t('DS-1156 AC3 a Dependabot PR the row admits is left out; a major bump, a minor at patch and one on another base are listed',
+    N.collect({ word: 'oth1156', reads: { ...STUB, othersPrs: () => depOpen } }).items.filter((i) => i.kind === 'others-prs').flatMap((i) => i.need.match(/#2\d(?= by)/g) ?? []).filter((x, n, a) => a.indexOf(x) === n).join(), '#22,#23,#24');
+  // A queue whose base differs from the default branch: the driver tries Dependabot PRs into that base.
+  put('oth1156', { port: 5156, beat: 1, handle: 'Me', dependabot: 'patch', rows: { 'read-others': 'yes' }, batch: { base: 'integration' }, tickets: { 'O-1': { state: 'triaged', lane: 'A' } } });
+  const baseOpen = [dep(31, 'Bump x from 1.2.3 to 1.2.4', 'integration'), dep(32, 'Bump y from 1.2.3 to 1.2.4', 'main')];
+  t('DS-1156 AC3 a Dependabot PR is left out for the queue\'s base, not the default branch',
+    N.collect({ word: 'oth1156', reads: { ...STUB, othersPrs: () => baseOpen } }).items.filter((i) => i.kind === 'others-prs').flatMap((i) => i.need.match(/#3\d(?= by)/g) ?? []).filter((x, n, a) => a.indexOf(x) === n).join(), '#32');
 }
 
 // ---- #756: a base red under the batch's PRs is one item, naming the checks, the PRs held and the last merges

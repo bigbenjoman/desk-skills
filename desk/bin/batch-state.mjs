@@ -416,11 +416,12 @@ export const leftPark = (t) => t?.state === 'parked' && String(t.park?.question 
 
 // A park waiting on the §4 Live reads it named (live-read.mjs), or on the §4 Host actions handler it
 // asked for (host-actions.mjs), which a pass runs on the host and settles: it waits on the pass, not on
-// the person.
+// the person. Unless the ask gate asks the person on it (park.gate, ask-gate.mjs routeOf): then it is
+// theirs, and the pass runs neither the read nor the handler for it.
 export const LIVE_READ = 'live-read';
 export const HOST_ACTION = 'host-action';
 export const passRuns = (kind) => kind === LIVE_READ || kind === HOST_ACTION;
-export const waitingOnRead = (t) => t?.state === 'parked' && passRuns(t.park?.clears_when?.kind);
+export const waitingOnRead = (t) => t?.state === 'parked' && passRuns(t.park?.clears_when?.kind) && !t.park?.gate?.asked;
 
 // Why a triage record's design is not one a worker can build from, or null when its Design section
 // links at least one Claude Design canvas and each is saved on the batch's base or snapshotted
@@ -884,9 +885,11 @@ export const planFirstPutOff = (keys) => ({ ticket: 'plan-first', cause: 'waitin
 // person's while its clears-when is unreadable: that waits on the decider to restate it, and becomes
 // none (theirs) once the decider has seen it, or a pass finds no restate came in time (clears-when.mjs
 // RESTATE_MS). The digest and needs-you leave it out, and desk-q shows it as waiting.
+// Nor is one the ask gate asks the person on (park.gate, ask-gate.mjs routeOf): theirs, whatever it waits on.
 export const settlesByScript = (t) => {
   const c = t?.park?.clears_when;
-  return t?.state === 'parked' && !isHeld(t) && !t.park?.claim?.session && !!c?.kind && c.kind !== 'none' && !personClears(c, t.park.question) && !needsSession(t);
+  return t?.state === 'parked' && !isHeld(t) && !t.park?.claim?.session && !!c?.kind && c.kind !== 'none' && !personClears(c, t.park.question) && !needsSession(t)
+    && !t.park?.gate?.asked;
 };
 
 // A park that has waited longer than `ms` (claims.mjs clearsWhenMaxMs) on something no PR or CI run
@@ -1138,9 +1141,35 @@ export function batchIdle(q, prState = () => null) {
 
 // An epic batch not in feature mode lands its base on the default branch through one epic PR (the
 // queue's `promotion`), opened once every child has merged into the base. A ticket held behind the
-// epic key itself waits on that PR, so it is not a child the PR waits for.
+// epic key itself waits on that PR, so it is not a child the PR waits for; nor is one parked until a
+// commit already on the base is on the default branch (`promotion_wait`, pass/parks.mjs
+// decidePromotionWaits: a sibling "Done and on main"), nor a deferred child not yet through. A hold on a
+// sibling is no such wait: it is released once that sibling merges into the base.
 export const epicBatch = (q) => q?.feature !== true && !!q?.epic && !!q?.base;
-export const epicChildren = (q) => Object.values(q.tickets ?? {}).filter((t) => !blockersOf(t).includes(q.epic));
+const waitsOnPromotion = (q, t) => blockersOf(t).includes(q.epic)
+  || (t.state === 'parked' && t.promotion_wait != null && t.park?.clears_when?.kind === 'commit-on'
+    && String(t.park.clears_when.sha) === String(t.promotion_wait));
+export const epicChildren = (q) => Object.values(q.tickets ?? {}).filter((t) => !waitsOnPromotion(q, t) && !deferredChild(t));
+// A child carrying the deferred label (`deferred`, recorded by pass/parks.mjs decideDeferred) and not
+// through: it holds no epic PR, no new start of it is made here (pass/shared.mjs readyToStart), and the
+// pass moves it to the standing batch where it can.
+export const deferredChild = (t) => !!t?.deferred && !childDone(t);
+// One the pass may move to the standing batch: not started, and not parked, as a move keeps no park.
+export const deferredMovable = (t) => deferredChild(t) && ['queued', 'triaged'].includes(t.state) && !t.worktree && t.result?.pr == null;
+// The children holding batch `q`'s epic PR, each with why: [{ key, why }].
+export function epicHolders(q) {
+  return epicChildren(q).filter((t) => !childDone(t)).map((t) => ({ key: t.key, why: holderWhy(q, t) }));
+}
+function holderWhy(q, t) {
+  const b = blockersOf(t);
+  if (t.state === 'done') return `PR #${t.result.pr} not merged into ${q.base}`;
+  if (t.state === 'running') return 'running';
+  if (t.state === 'failed') return 'failed';
+  if (b.length) return `held behind ${b.join(', ')}`;
+  if (t.state === 'parked') return isHeld(t) ? 'held' : 'parked for you';
+  return 'not started';
+}
+export const epicHoldersText = (hs) => hs.map((h) => `${h.key} (${h.why})`).join(', ');
 // A child is through once done and merged into the base, or done with no PR (nothing to merge).
 export const childDone = (t) => t.state === 'done' && (!!t.merged_at || t.result?.pr == null);
 // A ticket with no work left in its batch: done, with no PR still open as the queue records it. merged_at
@@ -1203,6 +1232,57 @@ export function epicDue(q) {
   const merged = kids.filter((t) => t.merged_at);
   return kids.length > 0 && kids.every(childDone)
     && merged.some((t) => last == null || Date.parse(t.merged_at) > Date.parse(last));
+}
+// The holds a batch's children carried into its base (merge-driver.sh records each as `promotion_hold`
+// on the ticket when it merges one past them), for the base's own merge into the default branch: one
+// `<key> (#<pr>): <holds>` per child merged after `since` (the last promotion's merge), every one
+// without it.
+export const promotionHolds = (tickets, since = null) => (tickets ?? [])
+  .filter((t) => t?.promotion_hold && t.merged_at && (since == null || Date.parse(t.merged_at) > Date.parse(since)))
+  .map((t) => `${t.key}${t.result?.pr != null ? ` (#${t.result.pr})` : ''}: ${t.promotion_hold}`);
+
+// Whether batch q's open promotion or epic PR (the queue's promotion) may merge as far as its children
+// go: the one answer the merge driver's epic PR hold (merge-driver.sh epic_pr), its promotion owner
+// (promotion-owner.mjs, the driver's disarm of an armed auto-merge included) and `gate.mjs may-arm`
+// all read, so none of them can call a half-finished epic ready while another holds it.
+//   A feature batch's promotion PR waits for every ticket to be through (childDone).
+//   An epic batch's epic PR waits for every child to be through (epicChildren, holdThrough: a ticket
+//   held behind the epic key is no child, and one requeued since its first merge is not through), and
+//   is a person's to merge while its children carried §4 Merge holds into the base (promotionHolds).
+// -> null where q has no open promotion or epic PR, else { pr, kind: 'promotion' | 'epic', base,
+//    open: [child keys not through], carried: promotionHolds' lines, ready }
+export function promotionReadiness(q) {
+  const p = q?.promotion;
+  if (p?.pr == null || p.merged_at) return null;
+  if (q.feature === true) {
+    const open = Object.entries(q.tickets ?? {}).filter(([, t]) => !childDone(t)).map(([k, t]) => t?.key ?? k);
+    return { pr: p.pr, kind: 'promotion', base: q.base ?? null, open, carried: [], ready: open.length === 0 };
+  }
+  if (!epicBatch(q)) return null;
+  const open = epicChildren(q).filter((t) => !holdThrough(q.tickets, t.key)).map((t) => t.key);
+  const carried = promotionHolds(Object.values(q.tickets ?? {}), p.since ?? null);
+  return { pr: p.pr, kind: 'epic', base: q.base, open, carried, ready: open.length === 0 && carried.length === 0 };
+}
+// Why promotionReadiness's PR is not ready, in words for a log line or may-arm's refusal.
+export function unreadyWhy(r) {
+  const why = [];
+  if (r.open.length) {
+    why.push(r.kind === 'epic' ? `child(ren) ${r.open.join(', ')} not yet closed out (merged into ${r.base}, or dropped from the batch)`
+      : `child(ren) ${r.open.join(', ')} not yet merged into ${r.base}`);
+  }
+  if (r.carried.length) why.push(`its children carried §4 Merge holds into ${r.base}, so a person merges it`);
+  return why.join('; ');
+}
+// The batch queue among `files` whose promotion or epic PR is #n and not ready -> unreadyWhy's words,
+// naming the queue's epic, or null. A queue that cannot be read is skipped, as holding no batch.
+export function promotionArmHold(n, files) {
+  for (const f of new Set(files)) {
+    let q;
+    try { q = JSON.parse(readFileSync(f, 'utf8')); } catch { continue; }
+    const r = promotionReadiness(q);
+    if (r && String(r.pr) === String(n) && !r.ready) return `#${n} is ${q.epic ? `${q.epic}'s` : 'its batch\'s'} ${r.kind} PR, and ${unreadyWhy(r)}`;
+  }
+  return null;
 }
 // When the first promotion PR recorded on `q.promotion` (since, merged_at, each merged[].merged_at) to
 // merge after ticket `t` merged into the base took it to the default branch; null while none has.

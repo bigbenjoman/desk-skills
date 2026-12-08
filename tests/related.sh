@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Runs the tests/run.sh suites this branch's change reaches: tests/scope_sections.mjs decides them
 # from the change against the merge base with origin/<default branch> (desk-env's, else main),
-# committed, staged, unstaged and untracked, with the same rules CI's pull request plan uses
-# (DESK_RELATED_BASE names another base ref, as macos-pr.yml's merge commit parent). When it
+# committed, staged, unstaged and untracked, with the same rules CI's pull request plan uses. When it
 # cannot decide, every suite runs. The suites run as many at once as run.sh runs without -j, or
 # DESK_TEST_JOBS at once where that is set. One plain command, so a desk worker's allow-list can name
 # it as §4 Related tests.
@@ -40,7 +39,7 @@ if [ -z "$in_slot" ] && [ -f "$wl" ]; then
 fi
 jobs=()
 [ -z "${DESK_TEST_JOBS:-}" ] || jobs=(-j "$DESK_TEST_JOBS")
-base="${DESK_RELATED_BASE:-origin/$(desk-env get default-branch 2>/dev/null || echo main)}"
+base="origin/$(desk-env get default-branch 2>/dev/null || echo main)"
 # The scope run.sh records for the run (full or changed), why, and how many suites it left for CI.
 export DESK_RUN_SCOPE=full DESK_RUN_REASON='' DESK_RUN_LEFT_FOR_CI=0
 # The scope is decided before any slot is taken, so the slot is asked for knowing the run's size.
@@ -58,7 +57,10 @@ else
   picked=$(grep -m 1 '^suites=' "$OUT"); picked=${picked#suites=}
   ci=$(grep -m 1 '^ci=' "$OUT"); ci=${ci#ci=}
   narrowed=$(grep -m 1 '^narrowed=' "$OUT"); narrowed=${narrowed#narrowed=}
+  unclaimed=$(grep -m 1 '^unclaimed=' "$OUT"); unclaimed=${unclaimed#unclaimed=}
   DESK_RUN_REASON=${reason:-no reason given}
+  # A changed file no suite claims: only the always-run checks cover it, so it wants a suite of its own.
+  [ -z "$unclaimed" ] || echo "related: no suite claims $unclaimed, so only the always-run checks cover it"
   if [ "$scope" = full ] || [ -z "$picked" ]; then
     echo "related: scope ${scope:-unknown} against $base (${reason:-no reason given}), so every suite runs"
   else

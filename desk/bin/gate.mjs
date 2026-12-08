@@ -116,8 +116,11 @@
 //     or, when §4 Merge holds or a design directory are set and neither gh nor git gives the files (or,
 //     for design files, the folders the default branch tracks),
 //     only { number, sha, base, autoMerge, holdsApply, designUnchecked, autoMergeHold, unevaluated: why }
-//   node gate.mjs may-arm   exit 0 where a session may arm GitHub's auto-merge, or 3 with autoMergeHold's
-//     why on stderr: desk-ticket Stage 7's arming command runs it before `gh pr merge --auto`
+//   node gate.mjs may-arm [<number>]   exit 0 where a session may arm GitHub's auto-merge, or 3 with
+//     autoMergeHold's why on stderr: desk-ticket Stage 7's arming command runs it before `gh pr merge
+//     --auto`. Given PR <number>, it also refuses (3, the why on stderr) where that PR is a batch's open
+//     promotion or epic PR, in DESK_QUEUE's batch or any live batch of the repo (desk-env repoQueueFiles), that batch-state.mjs promotionReadiness
+//     does not call ready: the merge driver disarms the same PR on the same answer
 //   node gate.mjs design-files <number> [--repo owner/name] | design-files --local [--base <branch>]
 //     the PR's (or HEAD's, against origin/<base>, §0 Default branch by default) files under §2 Design
 //     canvases directory it adds or changes outside the folders §0 Default branch tracks: each printed,
@@ -617,6 +620,27 @@ const extraOnly = (required, extra) => new Set((extra ?? []).filter((n) => !(req
 // started, on a runner labelled self-hosted, since OFFLINE_RUNNER_MS or longer: their runner is offline.
 // jobOf(jobId): the Actions job as `gh api repos/<repo>/actions/jobs/<id>` gives it, or null when it
 // cannot be read, which leaves the check as it was.
+// How long the gate keeps an Actions job it read by id: the driver runs the gate on every PR each loop,
+// and a queued job's runner is not read again sooner.
+export const JOB_TTL_MS = 5 * 60 * 1000;
+// The cache cachedJob keeps in the directory dir() names (desk-env cacheDir), or one that keeps nothing.
+export function jobsCache(dir, { now = Date.now() } = {}) {
+  let d = null;
+  try { d = dir(); } catch { /* no state dir: nothing kept */ }
+  return openCache(d ? join(d, 'gate-jobs.json') : null, { now, ttl: JOB_TTL_MS });
+}
+// The Actions job `id` of `repo`, as `gh api repos/<repo>/actions/jobs/<id>` gives it, from `cache` while
+// read under JOB_TTL_MS ago, as the fields offlineQueued reads; null unread, which is not kept.
+export function cachedJob(cache, repo, id, run = gh) {
+  const key = `job:${repo}:${id}`, kept = cache.get(key);
+  if (kept !== undefined) return kept;
+  let j = null;
+  try { j = JSON.parse(run(['api', `repos/${repo}/actions/jobs/${id}`])); } catch { return null; }
+  if (!j || typeof j !== 'object') return null;
+  const v = { status: j.status ?? null, labels: j.labels ?? null, created_at: j.created_at ?? null };
+  cache.set(key, v);
+  return v;
+}
 export function offlineQueued(allChecks, { required = [], advisory = [], extra = [], jobOf = () => null, now = Date.now() } = {}) {
   const named = new Set([...required, ...advisory, ...extra]);
   const out = [];
@@ -932,13 +956,9 @@ export async function codeOwnerHolds(held, { repo, base, merger, run }) {
   return out;
 }
 
-// The holds a batch's children carried into its base (merge-driver.sh records each as `promotion_hold`
-// on the ticket when it merges one past them), for the base's own merge into the default branch: one
-// `<key> (#<pr>): <holds>` per child merged after `since` (the last promotion's merge), every one
-// without it.
-export const promotionHolds = (tickets, since = null) => (tickets ?? [])
-  .filter((t) => t?.promotion_hold && t.merged_at && (since == null || Date.parse(t.merged_at) > Date.parse(since)))
-  .map((t) => `${t.key}${t.result?.pr != null ? ` (#${t.result.pr})` : ''}: ${t.promotion_hold}`);
+// The holds a batch's children carried into its base, and whether its promotion or epic PR is ready
+// (promotionHolds, promotionReadiness), are batch-state.mjs's: this module imports nothing that reaches
+// it, as clears-when.mjs, which batch-state.mjs imports, imports this one while it runs.
 
 // The §4 Known flaky checks and §4 State checks grammars are the config schema's (config-schema.mjs).
 export { parseFlaky, parseStateChecks, STATE_KINDS, DEFAULT_STATE_CHECKS };
@@ -1225,8 +1245,9 @@ if (isMain) {
       // A hold is for the merge that deploys: one into the repo's default branch (§0, never a batch
       // base). A PR into any other base merges past it, and the hold falls on that base's own PR.
       const defaultBranch = defaultOf(E);
-      const offline = offlineQueued(checks, { required, advisory, extra,
-        jobOf: (id) => { try { return JSON.parse(gh(['api', `repos/${repo}/actions/jobs/${id}`])); } catch { return null; } } });
+      const jobs = jobsCache(E.cacheDir);
+      const offline = offlineQueued(checks, { required, advisory, extra, jobOf: (id) => cachedJob(jobs, repo, id) });
+      jobs.save();
       // Each run's jobs read once, for every gate evaluation below; unreadable reads as null (holds).
       const jobsRead = new Map();
       const jobsOf = (id) => {
@@ -1343,10 +1364,21 @@ if (isMain) {
         }));
       }
     } else if (cmd === 'may-arm') {
-      // The check a session's arming command runs first: it refuses while §4 Merge extra checks names a check.
-      const { required, extra } = await loadConfigLists();
+      // The check a session's arming command runs first: it refuses while §4 Merge extra checks names a
+      // check, and, given the PR, while it is a batch's promotion or epic PR whose children are not all
+      // through (promotionReadiness): GitHub would merge a half-finished epic once its required checks pass.
+      const n = rest[0];
+      if (n != null && !/^\d+$/.test(n)) throw new Error('usage: gate.mjs may-arm [<number>]');
+      const { E, required, extra } = await loadConfigLists();
       const why = autoMergeHold({ required, extra });
       if (why) { console.error(`gate.mjs may-arm: not arming auto-merge: ${why}; undraft only and leave the merge to the merge driver, or merge once gate.mjs pr reads pass`); process.exit(3); }
+      if (n != null) {
+        // The batch this session runs in (DESK_QUEUE), and every live batch of the repo (archived ones hold no open PR).
+        const files = E.repoQueueFiles({ archived: false });
+        // Imported here, not at the top: batch-state.mjs reaches clears-when.mjs, which imports this module.
+        const held = (await import('./batch-state.mjs')).promotionArmHold(n, files);
+        if (held) { console.error(`gate.mjs may-arm: not arming auto-merge: ${held}; leave it to the merge driver and the batch, which merge it once every child is through`); process.exit(3); }
+      }
     } else if (cmd === 'held') {
       const n = rest[0];
       if (!/^\d+$/.test(n ?? '')) throw new Error('usage: gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]');

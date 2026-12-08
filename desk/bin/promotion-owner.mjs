@@ -18,12 +18,19 @@
 // base are not), is one needs-you item naming the owner and the step (needs-you.mjs ownerItems). The
 // driver clears the record once the PR merges or closes, or the row is off.
 //
+// While the feature batch's children are not all merged into the base (batch-state.mjs promotionReadiness, the
+// answer the driver's epic PR hold and `gate.mjs may-arm` read too), an auto-merge armed on its promotion
+// PR would land the half-finished epic once its required checks pass, so the driver turns it off
+// (armedStep): drive prints a `disarm` line, which merge-driver.sh's disarm takes, under "Promotion
+// owner" shadow as well as on. Once every child is through, an armed auto-merge is left alone. An epic PR's is merge-driver.sh epic_pr's, which holds it.
+//
 // Config §3b "Promotion owner" is off, shadow or on: off clears the record and does nothing else;
-// shadow records the owner and logs each step it would take, taking none and raising no item; on takes
-// them. Unset is shadow.
+// shadow records the owner and logs each step it would take, taking none and raising no item, but for the
+// disarm, which it takes as on does (it only turns a merge off); on takes them all. Unset is shadow.
 //
 //   node promotion-owner.mjs drive      one driver loop's look at the batch's promotion PR; prints the
-//                                       lines for the driver's log. Reads DESK_QUEUE and DESK_STATE.
+//                                       lines for the driver's log, and `disarm\t<pr>\t<head>\t<why>` for
+//                                       an armed auto-merge the driver turns off. Reads DESK_QUEUE and DESK_STATE.
 import { readFileSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -31,9 +38,10 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { lock, unlock } from './dir-lock.mjs';
 import { execGit } from './remote-git.mjs';
+import { promotionReadiness, unreadyWhy } from './batch-state.mjs';
 import { lastPromotionRecorded, orchestratorHolder } from './batches.mjs';
 import { normaliseRollup, parseStateChecks } from './gate.mjs';
-import { baseGateRed } from './pass/base-gate.mjs';
+import { baseGateRed, baseChecksHold } from './pass/base-gate.mjs';
 import { logTaken } from './standing.mjs';
 
 export const OWNER_STALE_H = 24;
@@ -126,6 +134,15 @@ function epicStep(s) {
   return s.green ? { next: 'the merge driver merges it', owned: true } : { next: 'its checks go green at its head', owned: true };
 }
 
+// A feature batch's promotion PR with auto-merge armed while promotionReadiness `r` says its children are
+// not all through: a disarm for the driver to take, drive's `disarm` line, under "Promotion owner" shadow
+// as well as on (only the sync and the undraft wait for on). -> null (not a feature's promotion PR, ready,
+// nothing armed, or off), or that line.
+export function armedStep(r, { armed, head, mode }) {
+  if (r?.kind !== 'promotion' || r.ready || !armed || mode === 'off') return null;
+  return ['disarm', r.pr, head ?? '', `promotion PR, ${unreadyWhy(r)}`].join('\t');
+}
+
 // The queue's owner record once it is one needs-you item: under "Promotion owner" on, for the open PR
 // it was written for, on a step the owner's to take, unmoved for OWNER_STALE_H hours. -> the record
 // with `hours` it has stood, or null.
@@ -185,15 +202,20 @@ export function promotionRed(view, { required = [], stateChecks = [] } = {}) {
 }
 
 // promotionRed for PR <pr>, read now unless `view` (gh pr view --json isDraft,statusCheckRollup) is
-// given. -> { red, draft }, or { why } where config or the PR could not be read, which leaves the PR
-// as it is.
+// given, with, on a draft whose required check CI skipped, its §4 Base checks (baseChecksHold).
+// -> { red, base: { red, waiting }, draft }, or { why } where config or the PR could not be read,
+// which leaves the PR as it is.
 export function promotionChecks(pr, repo, view = null) {
   const list = (id) => { const x = E.configValues(id); return x && !E.isNone(x) ? x : []; };
-  const { checks: stateChecks, errors } = parseStateChecks(E.configValues('state-checks'));
-  if (errors.length) return { why: `config §4 State checks does not parse (${errors.join(', ')}), so PR #${pr}'s checks were not read: run /desk-setup` };
+  // Config is read inside the try too: a row that throws leaves the PR as it is with a reason, never a
+  // base gate that dies before it records its result.
   try {
+    const { checks: stateChecks, errors } = parseStateChecks(E.configValues('state-checks'));
+    if (errors.length) return { why: `config §4 State checks does not parse (${errors.join(', ')}), so PR #${pr}'s checks were not read: run /desk-setup` };
     const v = view ?? JSON.parse(execFileSync('gh', ['pr', 'view', String(pr), '--repo', repo, '--json', 'isDraft,statusCheckRollup'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: GH_MS }));
-    return promotionRed(v, { required: list('required-checks'), stateChecks });
+    const required = list('required-checks');
+    const r = promotionRed(v, { required, stateChecks });
+    return { ...r, base: baseChecksHold(normaliseRollup(v?.statusCheckRollup ?? []), { required, baseChecks: list('base-checks'), draft: r.draft }) };
   } catch (e) {
     return { why: `PR #${pr}'s checks could not be read (${lastLine(e)}), so it was left as it is: gh pr checks ${pr}` };
   }
@@ -237,15 +259,19 @@ async function drive(out = console.log) {
   if (promotionFinished(p)) return clear(`#${p.pr} merged`);
   const repo = process.env.DESK_GH_REPO;
   const root = process.env.DESK_REPO_ROOT || process.cwd();
-  const v = sh('gh', ['pr', 'view', String(p.pr), '--repo', repo, '--json', 'state,isDraft,headRefOid,statusCheckRollup']);
+  const v = sh('gh', ['pr', 'view', String(p.pr), '--repo', repo, '--json', 'state,isDraft,headRefOid,statusCheckRollup,autoMergeRequest']);
   let view = null, pr = null;
   try { view = JSON.parse(v.out); pr = { state: view.state, isDraft: view.isDraft === true, head: view.headRefOid ?? null }; } catch { /* unread */ }
   if (!pr) { out(`#${p.pr} promotion PR: could not be read for its owner record — tried again next loop`); return 0; }
   if (pr.state !== 'OPEN') return clear(`#${p.pr} is ${String(pr.state).toLowerCase()}`);
   const feature = q.feature === true;
+  const ready = promotionReadiness(q);
+  const armed = armedStep(ready, { armed: view.autoMergeRequest != null, head: pr.head, mode });
+  if (armed) out(armed);
   const checks = promotionChecks(p.pr, repo, view);
-  const green = !checks.why && checks.red.length === 0;
-  const { childDone } = await import('./batch-state.mjs');
+  // A draft whose §4 Base checks have not all passed is not green: CI skips its required checks on a
+  // draft, and the base gate keeps it in draft until they pass (base-gate.mjs finish).
+  const green = !checks.why && checks.red.length === 0 && !checks.base.red.length && !checks.base.waiting.length;
   // A fetch that failed or ran out leaves the lag unread, so no sync is taken on stale refs.
   const fetched = sh('git', ['-C', root, 'fetch', '-q', 'origin', `refs/heads/${base}:refs/remotes/origin/${base}`, `refs/heads/${source}:refs/remotes/origin/${source}`]);
   const log = fetched.ok ? sh('git', ['-C', root, 'log', '--first-parent', '--format=%ct', `origin/${base}..origin/${source}`]) : fetched;
@@ -254,7 +280,7 @@ async function drive(out = console.log) {
   const s = {
     promotion: p, feature, pr, green, base, source, mode, now,
     gatePassed: q.gate?.state === 'passed' && !!pr.head && q.gate.sha === pr.head,
-    childrenDone: Object.values(q.tickets ?? {}).every((t) => childDone(t)),
+    childrenDone: !ready?.open.length,
     lag: log.ok ? baseLag(log.out, now) : null,
     capH: lagCapHours(E.configValue(LAG_CAP_ROW)),
     baseFix: !!(bf?.running || bf?.start),

@@ -48,6 +48,10 @@ tries on its own branch for review findings, red checks and conflicts, within th
 batch PR. Adopted with none, no worker takes it: a draft, a finding or a red check is settled on the
 PR itself, and the pass says so, naming what it found.
 
+**Another author's PR is not in the merge driver's lists.** Those read only your own (§1 GitHub handle), and an epic PR someone else opened is left to them, not merged. The one exception is a Dependabot PR that §4 Dependabot merge admits, below, which needs-you leaves out of the others it lists.
+Where config §3 `read-others` is `yes`, needs-you shows the others that are approved and clean or in
+conflict as one `others-prs` item a repo, each with its age, to be seen only.
+
 **A Dependabot PR has no ticket either, and merges only by §4 Dependabot merge.** At `patch` the
 merge driver merges an open Dependabot PR into the base when its title's one "from X to Y" is a patch
 bump; at `minor`, a patch or minor bump; at `none`, or unset, none. A major bump, a grouped update, a
@@ -362,7 +366,11 @@ and cleared once it passes; a check
 that timed out holds the merge for that loop only; with the row unset or `none` the log says none is
 configured and it merges), and, where `ci-rerun` is `yes`, retriggers `gh run rerun <id> --failed` only once that run has
 reached `completed`. It **never arms auto-merge** (the platform's idea of green is not the
-config's) and never undrafts. Why a ticket's PR is not merging is recorded on the ticket as
+config's) and never undrafts. It disarms an auto-merge armed on the batch's epic PR while that PR is
+held for its children (a child not through, or holds they carried into the base), whatever §3b
+"Promotion owner" says, and on a feature batch's promotion PR while a child has not merged into the
+base, under "Promotion owner" `shadow` or `on` (`off` reads nothing): GitHub would merge either once
+its required checks pass. `gate.mjs may-arm <n>` refuses to arm either on the same answer. Why a ticket's PR is not merging is recorded on the ticket as
 `merge_blocked=` (a hold, behind without `pr-update-branch`, a PR held for unresolved threads on
 two loops, green or red, naming the first, or one waiting on an approval), which `queue.mjs
 render` shows and desk-q and needs-you list as needing the person, apart from held threads with a

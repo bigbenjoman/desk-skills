@@ -241,10 +241,11 @@ t('#1946 AC2 and with both in place keeps its note', [r.stderr.includes('will no
 
 // AC3: the install lock is one slot, whatever the test lock's slots.
 const go = join(S, 'go'), started = join(S, 'started');
-const first = spawn('bash', [script, 'install', '--', 'sh', '-c', `: > "${started}"; while [ ! -f "${go}" ]; do sleep 0.05; done; echo "$DESK_LOCK_CLASS"`], { cwd: app, env: env({ DESK_TEST_LOCK_SLOTS: '3' }) });
+const first = spawn('bash', [script, 'install', '--', 'sh', '-c', `: > "${started}"; while [ ! -f "${go}" ]; do sleep 0.05; done; echo "$DESK_LOCK_CLASS"`], { cwd: app, env: env({ DESK_TEST_LOCK_SLOTS: '3' }), stdio: ['ignore', 'pipe', 'inherit'] });
 let firstOut = '';
 first.stdout.on('data', (c) => { firstOut += c; });
-const firstDone = new Promise((res) => first.on('exit', res));
+// 'close', not 'exit': on a loaded runner the exit can come before its output has been read.
+const firstDone = new Promise((res) => first.on('close', res));
 for (let i = 0; i < 200 && !existsSync(started); i++) spawnSync('sleep', ['0.05']);
 r = wl(['install', '--timeout', '0', '--', 'true'], { DESK_TEST_LOCK_SLOTS: '3' });
 t('#1526 AC3 a second install waits while one holds the install lock', [r.status, /gave up waiting for the install lock/.test(r.stderr)], [75, true]);

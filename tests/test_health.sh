@@ -13,7 +13,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
-T="$(cd "$(mktemp -d)" && pwd -P)"
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-health.XXXXXX")" && pwd -P)"
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/state/logs" "$T/desk/bin" "$T/stub" "$T/wt"
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
@@ -780,8 +780,9 @@ rm -f "$T/state/health.json"; pj
 check "DS-577 AC4 once the check passes the hold is lifted"               '[ "$(jf H-20 gate_hold)" = null ] && ! grep -q "H-20: GATE" <<< "$out"'
 
 # ---- DS-1129: the repo's self-hosted runners and deploy workflows, from a runners fixture --------
-# Every pass here reads the Actions API afresh, as the shared read (DS-1349, below) is off.
-export DESK_RUNNER_READ_TTL_MS=0
+# Every pass here reads the Actions API afresh, as the shared read (DS-1349, below) is off, and runs
+# the checks again while the runner check fails (DS-1399 AC7, below, tests its 10 minutes).
+export DESK_RUNNER_READ_TTL_MS=0 DESK_HEALTH_RUNNER_RERUN_MS=0
 # gh api answers the Actions reads from $T/actions.<queued|jobs|runners|deploys>.json, logging each
 # path, or refuses them all while $T/mode.actions holds out. Runs other than 77 read their jobs from
 # $T/actions.jobs.other.json while it exists.
@@ -833,6 +834,14 @@ check "DS-1129 AC1 a job queued 40 min with its runner offline is one repo item 
 check "DS-1129 AC1 it is recorded for the merge driver, and holds no spawn"  '[ "$(runner_ok)" = false ] && [ "$(runner_rec)" = false ] && grep -q "^health: all checks pass" <<< "$out" && grep -qF "merges in this repo paused, not holding spawns" <<< "$out"'
 : > "$T/calls.actions"; ha
 check "DS-1129 a missing runner is read again on the next pass, not reused" '[ -s "$T/calls.actions" ] && [[ "$keys" =~ :runner ]]'
+# health_ago <minutes> [deploy minutes]: the last run's time, and its deploy read's, that long ago.
+health_ago(){ node -e 'const f = process.argv[1], m = (n) => new Date(Date.now() - n * 60000).toISOString(); const h = JSON.parse(require("fs").readFileSync(f, "utf8")); h.at = m(process.argv[2]); if (process.argv[3]) h.deploy.checked = m(process.argv[3]); require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/health.json" "$@"; }
+unset DESK_HEALTH_RUNNER_RERUN_MS
+health_ago 9; : > "$T/calls.actions"; ha
+check "DS-1399 AC7 with the runner check failing, a pass 9 minutes after the last run does not run the checks again" '[ ! -s "$T/calls.actions" ] && [[ "$keys" =~ :runner ]] && [ "$(runner_ok)" = false ]'
+health_ago 11; ha
+check "DS-1399 AC7 once the last run is over 10 minutes old the checks run again" '[ -s "$T/calls.actions" ] && [[ "$keys" =~ :runner ]]'
+export DESK_HEALTH_RUNNER_RERUN_MS=0
 mode actions out; ha
 check "DS-1129 a read that fails keeps the last result, saying so" '[ "$(runner_ok)" = false ] && [[ "$keys" =~ :runner ]] && grep -qF "runner check could not read the repo'\''s Actions (gh api repos/acme/widgets/actions/runs failed: gh: Resource not accessible by integration (HTTP 403); exited 1); keeping its last result" <<< "$out"'
 mode actions ok
@@ -925,6 +934,12 @@ check "DS-1129 AC3 the draft carries its summary, the second priority, the workf
 DEP_FIXED='{"workflow_id":5,"name":"Deploy production","path":".github/workflows/deploy.yml","event":"push","head_sha":"fff1234567890","conclusion":"success","created_at":"2026-11-30T11:00:00Z","html_url":"https://github.com/acme/widgets/actions/runs/950"}'
 rm -f "$T/state/health.json"; deploys "$DEP_FIXED,$DEP_FAIL,$CI_FAIL"; ha
 check "DS-1129 a later deploy run that passed leaves no item"                '! [[ "$keys" =~ :deploy: ]]'
+# DS-1399 AC6: when the checks run again, a deploy read under 10 minutes old is used rather than read.
+rm -f "$T/state/health.json"; deploys "$DEP_FAIL,$DEP_OLD,$CI_FAIL"; ha
+health_ago 16 9; : > "$T/calls.actions"; ha
+check "DS-1399 AC6 a deploy read 9 minutes old is used again while the rest of the checks run" '[ "$(grep -c "runs?branch=" "$T/calls.actions")" = 0 ] && grep -q "runs?status=queued" "$T/calls.actions" && [[ "$keys" =~ :deploy:5:abc1234567890 ]]'
+health_ago 16 11; : > "$T/calls.actions"; ha
+check "DS-1399 AC6 one over 10 minutes old is read again" '[ "$(grep -c "runs?branch=" "$T/calls.actions")" = 1 ]'
 rm -f "$T/state/health.json" "$T/actions.deploys.json" "$T/actions.runners.json" "$T/actions.jobs.json"
 
 # ---- DS-1349: one Actions read per repo per 10 minutes, shared by every batch ---------------------
@@ -1066,6 +1081,13 @@ mirror on; beat 1; fresh; hm 0
 check "DS-1268 AC1 the limit's reset comes from the mirror's figure, with no rate-limit read" '[ "$(gcalls "api rate_limit")" = 0 ] && grep -qF "GitHub CLI: the GitHub API rate limit is used up, not a sign-in; it resets at $FIGURE_RESET" <<< "$out"'
 check "DS-1268 AC1 the health line reports the figure's remaining and reset" 'grep -qF "GitHub budget: core 0 of 5000 left, resets at $FIGURE_RESET (from the mirror, 0s old)" <<< "$out"'
 check "DS-1268 AC4 a heartbeat a minute old is not red"          '! grep -q "GitHub mirror red" <<< "$out" && ! [[ "$(pushes)" =~ :mirror ]]'
+check "DS-1252 AC1 the budget hold row unset: the line names no hold" 'grep -qF "GitHub budget: core 0 of 5000 left" <<< "$out" && ! grep -q "GitHub budget holds" <<< "$out"'
+# With github-budget-hold on and core used up an hour from its reset, the line says it holds.
+printf '| `github-budget-hold` | `on` | test |\n' >> "$T/machine.md"; fresh; hm 0
+check "DS-1252 AC2 the hold on: the health line says it holds new spawns until the reset" 'grep -qF "the GitHub budget holds new spawns until its reset at $FIGURE_RESET: core has 0 of 5000 left, used up" <<< "$out"'
+hm 50
+check "DS-1252 AC2 10 minutes from the reset, it holds no longer"  'grep -qF "GitHub budget: core 0 of 5000 left" <<< "$out" && ! grep -q "GitHub budget holds" <<< "$out"'
+mirror on
 # AC5: the mirror on but no figure read: the rate limit is read as before.
 figure none; fresh; hm 0
 check "DS-1268 AC5 no figure from the mirror: the rate limit is read as before" '[ "$(gcalls "api rate_limit")" = 1 ] && grep -qF "it resets at 2026-11-18T11:06:40.000Z" <<< "$out" && ! grep -q "GitHub budget" <<< "$out"'
