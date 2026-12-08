@@ -102,7 +102,8 @@ export const closeSuperseded = Object.freeze({
 export const listed = (ls) => `${ls.slice(0, 5).join('; ')}${ls.length > 5 ? `; and ${ls.length - 5} more` : ''}`;
 // What a worktree holds that origin lacks, read with `git` (its arguments, run in the worktree -> stdout,
 // or null where git refused; one that throws, throws): its uncommitted or untracked paths, and
-// `<sha> <subject>` of each commit no origin branch has. queue.mjs reads a worktree it drops with these.
+// `<sha> <subject>` of each commit no origin branch has. queue.mjs reads a worktree it drops with these,
+// and claims.mjs uncommitted reads a claimed worktree with dirtyOf.
 const outLines = (v) => (v == null ? null : String(v).split('\n').filter((l) => l.trim()));
 export const dirtyOf = (git) => outLines(git(['status', '--porcelain']))?.map((l) => l.slice(3)) ?? null;
 export const unpushedOf = (git) => outLines(git(['log', '--format=%h %s', 'HEAD', '--not', '--remotes=origin']))?.map((l) => l.trim()) ?? null;
