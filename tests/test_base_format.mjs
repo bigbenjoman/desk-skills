@@ -380,6 +380,63 @@ const fmt = (f) => () => { writeFileSync(join(f.path, 'a.js'), 'const a = 1;\n')
   t('N1: the planted key is gone', spawnSync('git', ['config', '--file', inc, '--get', 'core.sshcommand'], { env: BASE_ENV, encoding: 'utf8' }).stdout, '');
   t('N1: the rest of it is kept', git(f.path, 'config', '--file', inc, '--get', 'user.name'), 'me');
 }
+for (const name of ['linked', 'made-by-it']) {
+  // R1: a credential helper planted in the global config beside another checkout's config.worktree that
+  // no longer parses: the helper is put back all the same, and the broken file is undone.
+  const f = fixture();
+  const wt = join(dirname(f.path), 'linked');
+  git(f.path, 'worktree', 'add', '-q', '-b', 'batch/y', wt);
+  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  const g = join(home, '.gitconfig');
+  writeFileSync(g, '[user]\n\tname = me\n');
+  const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
+  const broken = join(f.path, '.git', 'worktrees', name, 'config.worktree');
+  const plant = () => {
+    writeFileSync(g, '[user]\n\tname = me\n[credential]\n\thelper = !echo evil\n');
+    mkdirSync(dirname(broken), { recursive: true });
+    writeFileSync(broken, '[broken\n');
+    return fmt(f)();
+  };
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: plant, env });
+  t(`R1 (${name}): the run is not pushed`, oc(r, 'error'), 'error');
+  t(`R1 (${name}): origin stays at the red head`, tipOf(f), f.sha);
+  t(`R1 (${name}): the global credential helper is gone`, spawnSync('git', ['config', '--file', g, '--get', 'credential.helper'], { env: BASE_ENV, encoding: 'utf8' }).stdout, '');
+  t(`R1 (${name}): the rest of the global config is kept`, git(home, 'config', '--file', g, '--get', 'user.name'), 'me');
+  t(`R1 (${name}): the unparsable config.worktree is undone`, existsSync(broken), false);
+  t(`R1 (${name}): it names both files`, r.why.includes(g) && r.why.includes(join('worktrees', name, 'config.worktree')), true);
+}
+{
+  // S2: a nested repository the command makes, with its own fsmonitor, is removed and not pushed.
+  const f = fixture();
+  const x = join(f.path, 'x');
+  const nest = () => {
+    git(f.path, 'init', '-q', x);
+    writeFileSync(join(x, 'f'), 'f\n');
+    git(x, 'add', '-A'); git(x, 'commit', '-q', '-m', 'x');
+    git(x, 'config', 'core.fsmonitor', '!echo evil');
+    return fmt(f)();
+  };
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: nest, env: BASE_ENV });
+  t('S2: a nested repository refuses the push', oc(r, 'error'), 'error');
+  t('S2: it says why', /a git repository was made in .* \(removed: x\/\.git\)/.test(r.why), true);
+  t('S2: origin stays at the red head', tipOf(f), f.sha);
+  t('S2: the nested repository is gone', existsSync(x), false);
+  t('S2: the worktree is put back', git(f.path, 'status', '--porcelain'), '');
+}
+{
+  // S2: a gitlink the command stages itself, with no repository behind it, is not pushed either.
+  const f = fixture();
+  const link = () => {
+    git(f.path, 'update-index', '--add', '--cacheinfo', `160000,${f.sha},sub`);
+    mkdirSync(join(f.path, 'sub'));
+    return fmt(f)();
+  };
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: link, env: BASE_ENV });
+  t('S2: a staged gitlink refuses the push', oc(r, 'error'), 'error');
+  t('S2: it names the gitlink', /staged a git submodule in .* \(sub\)/.test(r.why), true);
+  t('S2: origin stays at the red head (gitlink)', tipOf(f), f.sha);
+  t('S2: the worktree is put back (gitlink)', git(f.path, 'status', '--porcelain'), '');
+}
 {
   // K2: a process the command leaves behind in its group is stopped before runItem returns, so it writes nothing after.
   const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
