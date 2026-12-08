@@ -3277,10 +3277,16 @@ const putOffsHere = () => [...new Set([STATE, E.batchName() ? resolve(STATE, '..
 const stepPutOffs = (all) => all.filter((e) => String(e.ticket).startsWith('step:'));
 // The asks a session recorded (asks.mjs), read on the standing batch only, as pruneAsks reads them, with
 // the tickets a ticket in their `until` counts as finished by (holdThrough, its archive too).
+// An archive or asks file that cannot be read gives none this pass, and the report says so, as the ask sweep does.
 const askSnapshot = () => {
   if (E.batchName() != null) return { asks: [], finished: new Set() };
-  const tickets = { ...readArchive(QUEUE_FILE).tickets, ...queue().tickets };
-  return { asks: readAsks(STATE).map((a) => ({ ...a, dir: STATE })), finished: new Set(Object.keys(tickets).filter((k) => holdThrough(tickets, k))) };
+  try {
+    const tickets = { ...readArchive(QUEUE_FILE).tickets, ...queue().tickets };
+    return { asks: readAsks(STATE).map((a) => ({ ...a, dir: STATE })), finished: new Set(Object.keys(tickets).filter((k) => holdThrough(tickets, k))) };
+  } catch (e) {
+    report.failed.push(`reconcile ${KEYED_WAITS}: the asks were not read this pass (${lastLine(e.message)})`);
+    return { asks: [], finished: new Set() };
+  }
 };
 // Releases `key` as releaseCommand does (`extra` fields ride on the set), then moves it to the front.
 // -> the queue's two results: `set`, and `front` (null where the set was refused).
@@ -3313,7 +3319,11 @@ const RECONCILE_VERBS = {
     if (a.what) qTry(['set', a.key, `cleared=${JSON.stringify({ what: a.what })}`]);
     return null;
   },
-  'drop-ask': (a) => (removeAsk(a.dir, a.ask, { until: a.until }) ? null : `ask ${a.ask} is no longer recorded as waiting on ${a.until.join(', ')}`),
+  // A lock held past its wait refuses this one drop, which the next pass tries again.
+  'drop-ask': (a) => {
+    try { return removeAsk(a.dir, a.ask, { until: a.until }) ? null : `ask ${a.ask} is no longer recorded as waiting on ${a.until.join(', ')}`; }
+    catch (e) { return `ask ${a.ask} was not closed: ${e.message}`; }
+  },
   // An open PR found at the moment of closing out refuses it (closeout.mjs noteCloseout), naming the PR.
   closeout: (a) => {
     const n = noteCloseout({ queue: QUEUE_FILE, state: STATE, ticket: a.key, pr: a.pr, now: new Date(PASS_AT) });
@@ -3353,10 +3363,10 @@ if (anyRule(RECONCILE_MODES)) {
       landed: (a) => blockerTruth(a.key, DEFAULT_BRANCH, via),
       'merged-pr': (a, s) => {
         const t = s.tickets[a.key];
-        try {
-          const open = [t.result?.pr, t.draft_pr, t.pr_status?.pr].filter((n) => n != null).map(Number).find((n) => clearsRead.pr(n).state === 'OPEN');
-          return open != null ? { pr: null, open } : { pr: ownMergedPr(t) };
-        } catch (e) { return { error: e.message }; }
+        // Its own open PR as closeout reads it (openPrOf), so another repo's PR its status names is never read as this repo's.
+        const open = openPrOf(t, { how: 'done', read: (n) => clearsRead.pr(n).state });
+        if (open?.unread) return { error: `PR #${open.pr} could not be read` };
+        try { return open != null ? { pr: null, open: open.pr } : { pr: ownMergedPr(t) }; } catch (e) { return { error: e.message }; }
       },
       tracker: (a) => { if (!onJira) return null; try { return clearsRead.ticket(a.key); } catch { return null; } },
       'pr-state': (a) => { try { const v = clearsRead.pr(Number(a.pr)); return v?.state ? { state: String(v.state).toUpperCase(), mergedAt: v.mergedAt || null } : null; } catch { return null; } },

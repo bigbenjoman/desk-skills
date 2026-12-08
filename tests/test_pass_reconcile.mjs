@@ -162,7 +162,7 @@ const HEAD = { head: 'aaaaaaaaaaaa', base: 'bbbbbbbbbbbb' };
 
 // ---- DS-1109 a merge closes every wait keyed to it ----
 const lifts = (r) => j(r.actions.filter((a) => a.type === 'lift').map((a) => [a.key, a.putOff.question]));
-const putOff = (ticket, question, dir = '/state') => ({ ticket, question, cause: null, subject: null, dir });
+const putOff = (ticket, question, dir = '/state', cause = null) => ({ ticket, question, cause, subject: null, dir });
 {
   // AC1 an ask keyed to a PR
   const ask = (until, id = 3) => ({ id, text: 'sign the release off', until, dir: '/state' });
@@ -192,7 +192,8 @@ const putOff = (ticket, question, dir = '/state') => ({ ticket, question, cause:
 {
   // AC2 a park keyed to a ticket
   const parked = (key, on, more = {}) => ({ key, state: 'parked', park: { question: `waiting on ${on}`, clears_when: { kind: 'ticket-done', ticket: on } }, ...more });
-  const s = snap(byKey(parked('AB-1', 'AB-9')), { putOffs: [putOff('AB-1', 'waiting on AB-9'), putOff('AB-2', 'other')] });
+  // Its duplicate row, put off under the same ticket with its own cause, is another item and keeps its deadline.
+  const s = snap(byKey(parked('AB-1', 'AB-9')), { putOffs: [putOff('AB-1', 'waiting on AB-9'), putOff('AB-2', 'other'), putOff('AB-1', 'AB-1 duplicate', '/state', 'duplicate')] });
   const r = run(s, { landed: { landed: true, onBase: true, open: [] } });
   t('DS-1109 AC2 a park on a ticket whose PR merged into the base is requeued', j(r.settles.map((a) => [a.key, a.verb, a.rule])), j([['AB-1', 'requeue', 'reconcile-keyed-waits']]));
   t('DS-1109 AC2 with the condition for its worker', r.settles[0].what, 'AB-9 merged into main');
@@ -213,11 +214,12 @@ const putOff = (ticket, question, dir = '/state') => ({ ticket, question, cause:
 {
   // AC3 a hold keyed to a ticket, put off with not-now
   const tickets = byKey(held('AB-1', 'AB-2'), { key: 'AB-2', state: 'done', merged_at: at(-1) });
-  const r = run(snap(tickets, { putOffs: [putOff('AB-1', `${HELD_PREFIX}: blocked by AB-2`)] }));
+  // needs-you puts a held item off under the cause `held`; a park of the same ticket is another item.
+  const r = run(snap(tickets, { putOffs: [putOff('AB-1', `${HELD_PREFIX}: blocked by AB-2`, '/state', 'held'), putOff('AB-1', 'which colour?')] }));
   t('DS-1109 AC3 the hold is released', verbs(r), j([['AB-1', 'release']]));
-  t('DS-1109 AC3 and its not-now deadline goes with it', lifts(r), j([['AB-1', `${HELD_PREFIX}: blocked by AB-2`]]));
-  t('DS-1109 AC3 kept while the hold stands', lifts(run(snap(byKey(held('AB-1', 'AB-9')), { putOffs: [putOff('AB-1', 'q')] }))), '[]');
-  const off = run(snap(tickets, { putOffs: [putOff('AB-1', 'q')], modes: modes('on', { 'reconcile-keyed-waits': 'off' }) }));
+  t('DS-1109 AC3 and its not-now deadline goes with it, not another item\'s', lifts(r), j([['AB-1', `${HELD_PREFIX}: blocked by AB-2`]]));
+  t('DS-1109 AC3 kept while the hold stands', lifts(run(snap(byKey(held('AB-1', 'AB-9')), { putOffs: [putOff('AB-1', 'q', '/state', 'held')] }))), '[]');
+  const off = run(snap(tickets, { putOffs: [putOff('AB-1', 'q', '/state', 'held')], modes: modes('on', { 'reconcile-keyed-waits': 'off' }) }));
   t('DS-1109 AC3 its row off keeps the not-now', j([verbs(off), lifts(off)]), j([j([['AB-1', 'release']]), '[]']));
 }
 {

@@ -165,7 +165,7 @@ function* landedHold(t, s, truths) {
     for (const p of by) if (!(yield* hasLanded(t, p, s, truths))) return false;
     const released = yield* settle(s, rule, { id: `${t.key}|${by.join(',')}`, key: t.key, verb: 'release', category: 'engineering',
       would: `would release its hold: ${what}`, did: `hold released: ${what}`, ...ask });
-    if (released) yield* liftPutOffs(s, t.key);
+    if (released) yield* liftPutOffs(s, t.key, 'held');
     return released;
   }
   // Read up to the first blocker not landed; those after it are left unread.
@@ -192,18 +192,19 @@ function* landedHold(t, s, truths) {
     would: `would release its hold: ${what} (undo: ${undo})`, did: `hold released: ${what} (undo: ${undo})`, ...ask });
   if (done) {
     s.ledger.ran[ran] = { at: s.passAt, key: t.key, was: t.updated_at ?? null };
-    yield* liftPutOffs(s, t.key);
+    yield* liftPutOffs(s, t.key, 'held');
   }
   return done;
 }
 
 // What the person put off about `item` (a ticket, or `ask:<n>`), once a settle has closed it: each
 // put-off goes, deadline and all, so nothing keyed to finished work is asked again. At on; at shadow it
-// is said once; off, the put-offs stay as they were.
-function* liftPutOffs(s, item) {
+// is said once; off, the put-offs stay as they were. `cause` keeps it to the put-offs of the wait closed
+// (needs-you putOffKey: `park` for a park, `held` for a hold), so another item of the ticket keeps its own.
+function* liftPutOffs(s, item, cause = null) {
   const mode = s.modes[KEYED_WAITS] ?? 'off';
   for (const e of s.putOffs ?? []) {
-    if (e.ticket !== item || mode === 'off') continue;
+    if (e.ticket !== item || mode === 'off' || (cause && (e.cause || 'park') !== cause)) continue;
     const putOff = { ticket: e.ticket, cause: e.cause ?? null, subject: e.subject ?? null, question: e.question };
     if (mode === 'on') yield { type: 'lift', rule: KEYED_WAITS, key: item, putOff, dir: e.dir };
     else yield* noteOnce(s, KEYED_WAITS, `${item}|lift|${questionKey(e.question)}`, item, `would lift its not-now "${e.question}" with it`);
@@ -240,7 +241,7 @@ function* keyedPark(t, s, truths) {
     would: `would requeue it: its park waits on ${p} done, and ${what}`, did: `requeued: its park waited on ${p} done, and ${what}`,
     question: `${t.key} is parked until ${p} is done, and ${what}: requeue it?`, option: 'requeue it',
   });
-  if (done) yield* liftPutOffs(s, t.key);
+  if (done) yield* liftPutOffs(s, t.key, 'park');
   return done;
 }
 
