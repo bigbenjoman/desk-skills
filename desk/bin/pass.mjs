@@ -7627,8 +7627,8 @@ runSteps({
     ...OUT_HANDLERS,
     'fix-finished': (a) => {
       const t = qNow.tickets[a.key];
-      PR_TICK.delete(Number(t?.result?.pr)); // its worker may have pushed since the tick's read (a rebuild's push clears it all)
-      if (landRebuild(t)) return; // a rebuild the pass could not land yet keeps its try open, so the next pass's step lands it
+      PR_TICK.delete(Number(t?.result?.pr)); // its worker may have pushed since the tick's read; a rebuild the pass cannot land yet keeps its try open, for the next pass's step
+      if (landRebuild(t)) return;
       q('set', a.key, `fix.finished=${a.at}`); t.fix.finished = a.at;
       if (a.fixTries) { t.fix_tries = a.fixTries; q('set', a.key, `fix_tries=${JSON.stringify(a.fixTries)}`); }
     },
