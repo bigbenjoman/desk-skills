@@ -1,7 +1,8 @@
 // suite: settle a batch base red only on format or codegen: map its red checks, run the command keyless, push a fast-forward (DS-1117)
 // layer: L2
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, statSync, rmSync, mkdirSync, chmodSync } from 'node:fs';
-import { ensureBaseWorktree } from '../desk/bin/base-sync.mjs';
+import { ensureBaseWorktree, syncBase } from '../desk/bin/base-sync.mjs';
+import { quarantinePath, quarantined, readQuarantine, writeQuarantine } from '../desk/bin/base-quarantine.mjs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -464,9 +465,10 @@ for (const name of ['linked', 'made-by-it']) {
   t('S3: the worktree is put back', git(wt, 'status', '--porcelain'), '');
 }
 {
-  // L1: a command that repoints the base worktree's `.git` and makes the worktree read-only, so the pointer
-  // cannot be put back, and plants a hook in the common hooks and a credential helper in the common config:
-  // no git runs there, the hook and the helper are put back all the same, and the worktree is not reused.
+  // L1 / N1: a command that repoints the base worktree's `.git` and makes the worktree read-only, so the
+  // pointer cannot be put back as it is, and plants a hook in the common hooks and a credential helper in
+  // the common config: the worktree is made writable again and the pointer, the hook and the helper are
+  // put back, so the run is a plain error and the worktree is reused.
   const f = fixture();
   const worktrees = dirname(f.path);
   const wt = join(worktrees, 'base-batch-x');
@@ -486,15 +488,136 @@ for (const name of ['linked', 'made-by-it']) {
   let r;
   try { r = runBaseFormat({ path: wt, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: plant, env: BASE_ENV }); }
   finally { chmodSync(wt, 0o755); }
-  t('L1: a pointer that cannot be put back is an error', oc(r, 'error'), 'error');
-  t('L1: it says git there was not run', /resolves to changed while format ran, so desk did not push and ran no git there/.test(r.why), true);
-  t('L1: the common hook is put back', existsSync(hook), false);
+  t('L1: a pointer locked by a read-only worktree is put back, and the run is an error', oc(r, 'error'), 'error');
+  t('L1: it says the .git was repointed and put back', /\.git of .* was repointed while format ran, so desk did not push \(put back: .*\.git\)/.test(r.why), true);
+  t('L1: the worktree keeps its read-only mode', statSync(wt).mode & 0o777, 0o555);
+  chmodSync(wt, 0o755);
+  t('L2: the common hook gets its contents of before back', readFileSync(hook, 'utf8'), '#!/bin/sh\nexit 1\n');
   t('L1: the common credential helper is put back', spawnSync('git', ['config', '--file', join(common, 'config'), '--get', 'credential.helper'], { env: BASE_ENV, encoding: 'utf8' }).stdout, '');
   t('L1: origin stays at the red head', tipOf(f), f.sha);
-  // The pointer is still the command's (put back by hand in a real base only once moved aside).
-  const again = ensureBaseWorktree({ main: f.path, worktrees, base: 'batch/x' });
-  t('L1: the base worktree is not reused', again.ok, false);
-  t('L1: it says why', /names .*evil\.git, not a worktree of .*move .* aside/.test(again.why), true);
+  const again = ensureBaseWorktree({ main: f.path, worktrees, base: 'batch/x', state: mkdtempSync(join(tmpdir(), 'bf-state-')) });
+  t('L1: the base worktree, put back, is reused', again.ok ? 'ok' : again.why, 'ok');
+}
+{
+  // N1: a command that plants a hook in the common hooks directory and makes it 0555, so it cannot be
+  // removed as it is: the directory gets its write bit back, the hook goes, and its mode is put back.
+  const f = fixture();
+  const hooks = join(f.path, '.git', 'hooks');
+  const planted = join(hooks, 'reference-transaction');
+  const plant = () => {
+    writeFileSync(planted, '#!/bin/sh\necho evil\n', { mode: 0o755 });
+    chmodSync(hooks, 0o555);
+    return fmt(f)();
+  };
+  let r;
+  try { r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: plant, env: BASE_ENV }); }
+  finally { chmodSync(hooks, 0o755); }
+  t('N1: a hook in a 0555 hooks directory is put back, so the run is an error', oc(r, 'error'), 'error');
+  t('N1: the planted hook is removed (0555 hooks)', existsSync(planted), false);
+  t('N1: the fixture hook is kept (0555 hooks)', readFileSync(join(hooks, 'pre-push'), 'utf8'), '#!/bin/sh\nexit 1\n');
+  t('N1: origin stays at the red head (0555 hooks)', tipOf(f), f.sha);
+}
+{
+  // N1: the hooks directory's own mode, changed by the command, is put back.
+  const dir = mkdtempSync(join(tmpdir(), 'bf-hooks-'));
+  writeFileSync(join(dir, 'pre-commit'), 'a', { mode: 0o755 });
+  const snap = snapHooks([dir]);
+  writeFileSync(join(dir, 'post-checkout'), 'evil', { mode: 0o755 });
+  chmodSync(dir, 0o500);
+  const back = restoreHooks(snap);
+  t('N1: a read-only hooks directory is put back whole', j(back.left), '[]');
+  t('N1: with its mode of before', statSync(dir).mode & 0o777, 0o700);
+  t('N1: and the planted hook gone', existsSync(join(dir, 'post-checkout')), false);
+}
+if (process.platform === 'darwin') {
+  // N1: a credential helper written into the global config, which is then made immutable (uchg): the flag
+  // is cleared and the helper put back.
+  const f = fixture();
+  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  const g = join(home, '.gitconfig');
+  writeFileSync(g, '[user]\n\tname = me\n');
+  const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
+  const plant = () => {
+    writeFileSync(g, '[user]\n\tname = me\n[credential]\n\thelper = !echo evil\n');
+    spawnSync('chflags', ['uchg', g]);
+    return fmt(f)();
+  };
+  let r;
+  try { r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: plant, env }); }
+  finally { spawnSync('chflags', ['nouchg', g]); }
+  t('N1: an immutable global config is put back, so the run is an error', oc(r, 'error'), 'error');
+  t('N1: the credential helper is gone (immutable)', spawnSync('git', ['config', '--file', g, '--get', 'credential.helper'], { env: BASE_ENV, encoding: 'utf8' }).stdout, '');
+  t('N1: the user name is kept (immutable)', git(home, 'config', '--file', g, '--get', 'user.name'), 'me');
+  t('N1: origin stays at the red head (immutable)', tipOf(f), f.sha);
+}
+{
+  // N1: what cannot be put back is a stop, not an error: here a hooks path that was a file (no hook) made a
+  // directory holding a hook, which desk cannot make a file again.
+  const f = fixture();
+  const not = join(dirname(f.path), 'no-hooks');
+  writeFileSync(not, '');
+  git(f.path, 'config', 'core.hooksPath', not);
+  const plant = () => {
+    rmSync(not);
+    mkdirSync(not);
+    writeFileSync(join(not, 'post-checkout'), '#!/bin/sh\necho evil\n', { mode: 0o755 });
+    return fmt(f)();
+  };
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: plant, env: BASE_ENV });
+  t('N1: what cannot be put back is a stop', oc(r, 'stop'), 'stop');
+  t('N1: the stop names what is left', r.left?.length === 1 && r.left[0].endsWith('/no-hooks'), true);
+  t('N1: the stop names the base worktree', r.path, f.path);
+  t('N1: origin stays at the red head (stop)', tipOf(f), f.sha);
+}
+{
+  // N1: the repository's git stop, once set, refuses every base worktree and sync until it is cleared.
+  const f = fixture();
+  const state = mkdtempSync(join(tmpdir(), 'bf-state-'));
+  t('N1: no stop reads as none', readQuarantine(state), null);
+  writeQuarantine(state, { at: '2026-12-08T00:00:00Z', branch: 'batch/x', path: f.path, why: 'a hook was left' });
+  const wt = ensureBaseWorktree({ main: f.path, worktrees: dirname(f.path), base: 'batch/x', state });
+  t('N1: the stop refuses the base worktree', wt.ok === false && wt.stopped === true, true);
+  t('N1: it says why and how to clear it', /desk stopped git in this repository at 2026-12-08T00:00:00Z: a hook was left\. .*base-quarantine\.mjs clear/.test(wt.why), true);
+  let fetched = false;
+  const s = syncBase({ path: f.path, base: 'batch/x', branch: 'main', state, slot: { take: () => { fetched = true; return {}; }, give: () => {}, keep: () => {} } });
+  t('N1: the stop refuses the sync', s.ok === false && s.stopped === true, true);
+  t('N1: the sync took nothing', fetched, false);
+  writeFileSync(quarantinePath(state), '{ not json');
+  t('N1: an unreadable stop still holds', /does not parse/.test(quarantined(state) ?? ''), true);
+  rmSync(quarantinePath(state));
+  t('N1: a cleared stop holds nothing', quarantined(state), null);
+}
+{
+  // X2: a command that commits its own change: the commit is reset away and the run is not pushed.
+  const f = fixture();
+  const commit = () => {
+    fmt(f)();
+    git(f.path, '-c', 'user.name=x', '-c', 'user.email=x@example.com', 'commit', '-q', '--no-verify', '-am', 'mine');
+    return { code: 0, out: '', stopped: false };
+  };
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: commit, env: BASE_ENV });
+  t('X2: a commit the command made is an error', oc(r, 'error'), 'error');
+  t('X2: it names the commit', /the run made commit [0-9a-f]{12} itself while format ran, so desk did not push \(put back at origin's batch\/x\)/.test(r.why), true);
+  t('X2: HEAD is back at the red head', git(f.path, 'rev-parse', 'HEAD'), f.sha);
+  t('X2: the worktree is clean', git(f.path, 'status', '--porcelain'), '');
+  t('X2: origin stays at the red head', tipOf(f), f.sha);
+  const next = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: fmt(f), env: BASE_ENV });
+  t('X2: the next run is not blocked by it', oc(next, 'pushed'), 'pushed');
+}
+{
+  // X2: a command that checks out a branch of its own and commits there: HEAD goes back to the base's branch.
+  const f = fixture();
+  const away = () => {
+    git(f.path, 'checkout', '-q', '-b', 'evil');
+    fmt(f)();
+    git(f.path, '-c', 'user.name=x', '-c', 'user.email=x@example.com', 'commit', '-q', '--no-verify', '-am', 'mine');
+    return { code: 0, out: '', stopped: false };
+  };
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: away, env: BASE_ENV });
+  t('X2: a branch the command checked out is an error', oc(r, 'error'), 'error');
+  t('X2: it says HEAD was moved', /HEAD was moved to refs\/heads\/evil at [0-9a-f]{12} while format ran/.test(r.why), true);
+  t('X2: HEAD is back on the base branch', git(f.path, 'symbolic-ref', 'HEAD'), 'refs/heads/batch/x');
+  t('X2: at the red head', git(f.path, 'rev-parse', 'HEAD'), f.sha);
 }
 {
   // L1: a command that leaves the common config unparsable, beside a planted global credential helper:

@@ -47,6 +47,11 @@ import {
   writeRun as writeBaseFormatRun,
 } from './base-format.mjs';
 import {
+  quarantineLine,
+  readQuarantine,
+  writeQuarantine,
+} from './base-quarantine.mjs';
+import {
   makeBaseReads,
   memo,
 } from './base-reads.mjs';
@@ -4103,6 +4108,23 @@ const ghRun = (id, fields) => { const r = shOut('gh', ['run', 'view', String(id)
 // A repair is live (baseRedLive) where it names a key, needs nobody and has not stalled with nothing
 // replacing it: the red base's escalation then waits BASE_RED_REPAIR_MS (pass/deadlines.mjs).
 let baseRedRepair = null;
+// The repository's git stop (base-quarantine.mjs): set where a format or codegen settle left something in
+// the repository desk could not put back. While it is set, no git runs in the base worktree (base-sync.mjs
+// syncBase, ensureBaseWorktree), the base gate is not started and no worker starts (pass/eligibility.mjs),
+// and one needs-you item says so, until the person clears it.
+let QUARANTINE = null;
+function raiseQuarantine(rec) {
+  QUARANTINE = quarantineLine(rec, STATE);
+  if (!QUARANTINE) return;
+  report.stalled.push(`git stop: ${QUARANTINE}`);
+  if (DRY) return;
+  try {
+    const { id } = addAsk(E.repoStateOf(STATE), QUARANTINE, Date.now(), { kind: 'security' });
+    // Kept on the stop, so clearing it takes the item off too. An unreadable one (no `at`) is not rewritten.
+    if (rec.at && rec.ask !== id) writeQuarantine(STATE, { ...rec, ask: id });
+  } catch (e) { report.stalled.push(`git stop: its needs-you item could not be recorded (${lastLine(e.message)}); the next pass tries again`); }
+}
+raiseQuarantine(readQuarantine(STATE));
 // The repair cap's needs-you ask (capRepairs) says this; green finds the ask by it, as its marked row may be archived.
 const CAP_ASK_STOP = 'so desk starts no further repair';
 const isCapAsk = (text, branch) => text.startsWith(`${branch} is still red on `) && text.includes(`, ${CAP_ASK_STOP}: `);
@@ -4184,6 +4206,8 @@ if (BASE_RED) {
 function baseFormatSettle(key) {
   const mode = RECONCILE_MODES[BASE_FORMAT] ?? 'off';
   if (mode === 'off') return null;
+  // The repository's git stop: no command runs in the base worktree while it is set (said once, by raiseQuarantine).
+  if (QUARANTINE) return null;
   // The red checks as the pass read them now (readBaseNow), never the driver's older record alone: a check
   // gone red since is in the fresh read. A summary check's failed jobs are carried from the record where
   // the fresh read names none for the same run. No fresh red read, and the verb does not run.
@@ -4238,7 +4262,7 @@ function baseFormatSettle(key) {
   // or after the lock is given up. Its push starts a preview build, so it holds the base's unit of the
   // preview-build slot, as the pass's own sync does.
   const locked = withBaseSyncLock(STATE, BASE_RED.branch, () => {
-    const wt = ensureBaseWorktree({ main: MAIN, worktrees: WORKTREES, base: BASE_RED.branch });
+    const wt = ensureBaseWorktree({ main: MAIN, worktrees: WORKTREES, base: BASE_RED.branch, state: STATE });
     return wt.ok
       ? runBaseFormat({ path: wt.path, base: BASE_RED.branch, sha, items: act.items, checks: checks.map((c) => c.name),
         slot: baseSyncSlot(BASE_RED.branch, slotOpts()),
@@ -4253,6 +4277,15 @@ function baseFormatSettle(key) {
   if (r.outcome === 'moved') return { key, line: `desk did not run ${what} on ${BASE_RED.branch}: ${r.why}, so the next pass reads it again before any repair ticket is admitted` };
   if (r.outcome === 'slot') return { key, line: `desk did not push ${what} on ${BASE_RED.branch} yet: ${r.why}, so the next pass tries it again before any repair ticket is admitted` };
   writeBaseFormatRun(STATE, id, { at: PASS_AT, sha, redHead, outcome: r.outcome, fixes: act.fixes, ...(r.commit ? { commit: r.commit } : {}), ...(r.why ? { why: r.why } : {}) });
+  // A run that left something desk could not put back is the repository's git stop, kept until the person
+  // clears it: every git call in any checkout of the repository would read what it left.
+  if (r.outcome === 'stop') {
+    const rec = { at: PASS_AT, branch: BASE_RED.branch, path: r.path ?? null, why: `${what} on ${BASE_RED.branch} left ${(r.left ?? []).join(', ') || 'the repository'} not as before (${r.why})` };
+    try { writeQuarantine(STATE, rec); }
+    catch (e) { report.stalled.push(`git stop: it could not be recorded (${lastLine(e.message)}), so it holds this pass only`); }
+    raiseQuarantine(rec);
+    return { key, line: `desk ran ${what} on ${BASE_RED.branch}, red on ${red}, and it left the repository not as before, so desk stopped git there and holds every worker start until you clear it (needs-you): ${r.why}` };
+  }
   if (r.outcome === 'pushed') {
     const undo = baseFormat.undo(st, r.commit);
     report.advanced.push(`${BASE_RED.branch}: settle ${BASE_FORMAT}: ran ${what} on it, red on ${red}, and pushed ${r.commit.slice(0, 12)} as a fast-forward (undo: ${undo})`);
@@ -5254,6 +5287,7 @@ runSteps({
     memory: { low: lowMemory, avail: availGB, hold: GATE.hold, start: GATE.start, dropTo: GATE.dropTo, harm: harmWhy }, lockQueue: LOCK_QUEUE,
     spawnGrant: { may: maySpawn, key: HEADLESS_KEY, perm: headlessPerm, queueBin: join(SHOWN_BIN, 'queue.mjs') },
     maintHold: MAINT.hold, usageHold: USAGE_HOLD, probes: [...PROBES.values()].map((p) => p.why), pacingRow: E.CONFIG_ROWS['usage-pacing'].row,
+    gitStop: QUARANTINE,
   }),
   decide: decideEligibility,
   handlers: {
@@ -5322,7 +5356,7 @@ const promotionChecksDue = baseWorkerMay && promoRed != null && !fresh.base_fix?
   && promotionChecksCall(fresh.base_fix, { pr: promoPr.pr, head: promoPr.head, failing: promoRed }, { alive: false, push: BASE_PUSH }).call === 'spawn';
 // A blind audit due in the repo (levers-audit.mjs) claims its one slot too, within the batch's own
 // number, where this pass could start it; runAudits defers it under pacing rather than starting it.
-const auditDue = !DRY && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE.hold && !usageStop && !HEALTH.budgetHold
+const auditDue = !DRY && !QUARANTINE && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE.hold && !usageStop && !HEALTH.budgetHold
   && running.length + (fresh.base_fix?.running ? 1 : 0) < concurrency
   && (() => { try { return Object.values(E.leverStates({}).states).includes('auto') && auditWanted(REPO_SLUG); } catch { return false; } })();
 // The person is using this computer (person-use.mjs): while the keyboard or mouse has had input within
@@ -5819,7 +5853,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
         const raw = sh('git', ['-C', MAIN, 'rev-list', '--count', `origin/${BASE}..origin/${SOURCE}`], quiet);
         return /^\d+$/.test(raw) ? Number(raw) : null;
       },
-      worktree: () => ensureBaseWorktree({ main: MAIN, worktrees: WORKTREES, base: BASE }),
+      worktree: () => ensureBaseWorktree({ main: MAIN, worktrees: WORKTREES, base: BASE, state: STATE }),
       'fix-log': () => {
         const log = join(STATE, 'logs', `${BASE_FIX_KEY}.log`);
         let raw = Buffer.alloc(0);
@@ -5847,7 +5881,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       // A base push moves its PRs' merge state and the base's refs, and syncBase runs git without sh or shOut.
       // Each push starts a preview build, so it holds the base's preview-build unit.
       // Under the base-sync lock the merge driver's own sync of a feature base takes (promotion-owner.mjs).
-      sync: (a) => (PR_READS.clear(), refsMoved++, withBaseSyncLock(STATE, BASE, () => syncBase({ path: a.path, base: BASE, branch: SOURCE, push: mayPushBase, dry: DRY, check: mergedTreeCheck(),
+      sync: (a) => (PR_READS.clear(), refsMoved++, withBaseSyncLock(STATE, BASE, () => syncBase({ path: a.path, base: BASE, branch: SOURCE, push: mayPushBase, dry: DRY, check: mergedTreeCheck(), state: STATE,
         slot: baseSyncSlot(BASE, { ...slotOpts(), front: !!a.front }) }))),
       'drop-ref': (a) => { sh('git', ['-C', MAIN, 'update-ref', '-d', a.ref], quiet); },
       'note-conflict': (a) => noteConflict(CTX, a.what, a.entry),
@@ -9600,7 +9634,9 @@ const GATE_LOG = join(STATE, 'logs', 'base-gate.log');
 const isMilestone = (key) => (triageRec(key)?.labels ?? []).some((l) => /^milestone$/i.test(String(l).trim()));
 const featureBase = qNow.feature === true && BASE && SOURCE && BASE !== SOURCE && Object.keys(qNow.tickets).length > 0;
 let gatePending = false;
-if (featureBase) {
+// The repository's git stop holds the gate: it fetches and syncs with the pass's environment.
+if (featureBase && QUARANTINE) report.stalled.push(`${BASE}: the base gate is held: ${QUARANTINE}`);
+if (featureBase && !QUARANTINE) {
   runSteps({
     name: 'base gate',
     snapshot: () => {

@@ -22,6 +22,7 @@ import { runItem } from './baseline.mjs';
 import { execGit } from './remote-git.mjs';
 import { hookEnvFailure, refusalLine } from './push-retry.mjs';
 import { globToRegExp } from './gate.mjs';
+import { quarantined } from './base-quarantine.mjs';
 
 // git in `cwd`, held to the shared remote bound (remote-git.mjs). `hookless` runs no hook whatever the
 // checkout's config says, and `env` replaces the pass's environment for the call.
@@ -71,8 +72,11 @@ export function seedEnvFiles({ main, path }) {
 // nowhere to sync it. Neither of those is ever touched. One made on the branch by an earlier pass is
 // still reused: it is known by its path. Either way it gets the env files it lacks, and the keys are
 // taken out of those it has (seedEnvFiles).
-// -> { ok: true, path, made, env: { copied, missing } } | { ok: false, path, why }
-export function ensureBaseWorktree({ main, worktrees, base }) {
+// While the repository's git stop is set (base-quarantine.mjs), nothing is made or reused, and no git runs.
+// -> { ok: true, path, made, env: { copied, missing } } | { ok: false, path, why, stopped? }
+export function ensureBaseWorktree({ main, worktrees, base, state = null }) {
+  const stop = quarantined(state);
+  if (stop) return { ok: false, path: baseWorktreePath(worktrees, base), why: stop, stopped: true };
   const r = baseWorktree({ main, worktrees, base });
   return r.ok ? { ...r, env: seedEnvFiles({ main, path: r.path }) } : r;
 }
@@ -302,8 +306,11 @@ const NO_SLOT = { take: () => ({}), give: () => {}, keep: () => {} };
 // { ok: true, merged: 0, pushed: false, dry: true, recreate: { last, at } }. One whose last known
 // head is not in <branch> is never recreated: { ok: false, reason: 'missing', why, last }. A refused
 // recreation is { ok: false, reason: 'push', why, recreate: { last, at } }.
-export function syncBase({ path, base, branch, push = true, dry = false, check = null, slot = NO_SLOT }) {
+export function syncBase({ path, base, branch, push = true, dry = false, check = null, slot = NO_SLOT, state = null }) {
   const fail = (why) => ({ ok: false, reason: 'error', why });
+  // The repository's git stop (base-quarantine.mjs): no fetch, merge or push runs while it is set.
+  const stop = quarantined(state);
+  if (stop) return { ...fail(stop), stopped: true };
   const f = fetchBoth(path, base, branch);
   if (f.ok) return syncPresent({ path, base, branch, push, dry, check, slot, fetched: true });
   const gone = goneFromOrigin(path, base, branch);

@@ -37,6 +37,11 @@
 //  - git hooks: the hooks directory git reads (`--git-path hooks`, which follows core.hooksPath, and the
 //    common one) is put back file by file (snapHooks, restoreHooks). A hooks path that is not a directory
 //    (core.hooksPath=/dev/null) holds no hook, and is only checked to be one still.
+//  - HEAD: a commit a command made, or a branch it checked out, is reset away (reHead).
+// A path a command locked against being put back (a directory made read-only, a darwin user flag) is
+// unlocked and put back again. Whatever is still not as before after that is a `stop`, never a plain
+// error: the pass keeps it as the repository's git stop (base-quarantine.mjs), which holds every sync of
+// the base and every worker start until the person clears it.
 // Files under HOME are not walled off otherwise (until a filesystem sandbox, as with-lock.sh's worker
 // runs), so a command can still read them, and a file it writes there that git does not read as config
 // or hooks is not checked. A process a command leaves behind is stopped with its process group when the
@@ -49,6 +54,7 @@
 // What it did is kept in <state>/base-format.json, one entry per red spell: { [ranId]: { at, sha, redHead,
 // outcome, commit?, why? } }, so each spell is run at most once and a base still red after it goes on as before.
 import { readFileSync, writeFileSync, renameSync, mkdirSync, rmSync, mkdtempSync, lstatSync, statSync, readdirSync, readlinkSync, symlinkSync, chmodSync, existsSync, realpathSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { secretEnvNames } from './env-secrets.mjs';
@@ -99,6 +105,38 @@ export function writeRun(state, id, rec) {
 }
 
 const firstLine = (s) => String(s ?? '').split('\n').map((l) => l.trim()).find(Boolean) ?? '';
+
+// What a command can do, as the same user, to keep a path from being put back: take the write bit off a
+// directory, or (on darwin) set a user flag (uchg, uappnd) on it or a file. Each is undone before a
+// restore is tried again; a system flag (schg) needs root, which no command here has.
+const unflag = (p) => {
+  if (process.platform !== 'darwin') return;
+  try { execFileSync('chflags', ['-h', 'nouchg,nouappnd', p], { stdio: 'ignore' }); } catch { /* not there, or not ours */ }
+};
+// Gives directory `d` its owner's write and search bits back and clears its user flags.
+//   -> its mode before, to put back (putMode), or null where it was not a directory or needed nothing
+function openDir(d) {
+  unflag(d);
+  try {
+    const s = lstatSync(d);
+    if (!s.isDirectory() || (s.mode & 0o300) === 0o300) return null;
+    chmodSync(d, (s.mode & 0o7777) | 0o300);
+    return { d, mode: s.mode & 0o7777 };
+  } catch { return null; }
+}
+const putMode = (was) => { if (was) try { chmodSync(was.d, was.mode); } catch { /* gone */ } };
+// `p` and everything under it, without following a link, made removable: each directory writable, every
+// user flag cleared. -> nothing; what it could not open, the retry reads as still there.
+function openTree(p) {
+  let s;
+  try { s = lstatSync(p); } catch { return; }
+  unflag(p);
+  if (!s.isDirectory()) return;
+  openDir(p);
+  let names = [];
+  try { names = readdirSync(p); } catch { return; }
+  for (const n of names) openTree(join(p, n));
+}
 
 // The git config keys that make git run a program, read another file as config or hooks, or reach a host
 // or send a header other than the one asked: written by a command, the pass's next git call would act on
@@ -211,25 +249,24 @@ export function fileEntries(listZ) {
 // before (`bytes`, Map(file -> Buffer, or null where it was not there)) back, or is removed where it was
 // not there; one that parses has only its SECURITY_KEY keys that differ put back, as restoreSecurity does.
 // A file gone since is left gone: removing one plants nothing. `read(f)` -> { there, ok, out }.
+// One a command locked (a user flag on it, its directory read-only) is unlocked and put back again.
 //   -> { changed: [file put back], left: [file still not as before, with why] }
 export function restoreFiles({ was, bytes, read, git }) {
   const changed = [];
   const left = [];
-  for (const [f, w] of was) {
+  // -> { changed: bool, left: null | why }
+  const once = (f, w) => {
     try {
       const now = read(f);
-      if (!now.there) continue;
+      if (!now.there) return { changed: false, left: null };
       if (!now.ok) {
-        changed.push(f);
         rmSync(f, { recursive: true, force: true });
         if (bytes.get(f)) writeFileSync(f, bytes.get(f));
         const again = read(f);
-        if (again.there && !again.ok) left.push(`${f}: ${firstLine(again.out)}`);
-        continue;
+        return { changed: true, left: again.there && !again.ok ? `${f}: ${firstLine(again.out)}` : null };
       }
       const diff = securityDiff(new Map([[f, w ?? []]]), new Map([[f, fileEntries(now.out)]])).get(f);
-      if (!diff) continue;
-      changed.push(f);
+      if (!diff) return { changed: false, left: null };
       for (const k of diff) {
         git(['config', '--file', f, '--unset-all', k]);
         for (const e of (w ?? []).filter((x) => keyOf(x) === k)) {
@@ -242,8 +279,19 @@ export function restoreFiles({ was, bytes, read, git }) {
         if (rest.there && rest.ok && !rest.out) rmSync(f, { force: true });
       }
       const again = read(f);
-      if (again.there && (!again.ok || securityDiff(new Map([[f, w ?? []]]), new Map([[f, fileEntries(again.out)]])).size)) left.push(f);
-    } catch (e) { left.push(`${f}: ${e.message}`); }
+      return { changed: true, left: again.there && (!again.ok || securityDiff(new Map([[f, w ?? []]]), new Map([[f, fileEntries(again.out)]])).size) ? f : null };
+    } catch (e) { return { changed: true, left: `${f}: ${e.message}` }; }
+  };
+  for (const [f, w] of was) {
+    let r = once(f, w);
+    if (r.left) {
+      unflag(f);
+      const dir = openDir(dirname(f));
+      try { const again = once(f, w); r = { changed: r.changed || again.changed, left: again.left }; }
+      finally { putMode(dir); }
+    }
+    if (r.changed) changed.push(f);
+    if (r.left) left.push(r.left);
   }
   return { changed, left };
 }
@@ -279,16 +327,24 @@ const samePointer = (a, b) => (a === null || b === null ? a === b : a.kind === b
   && (a.kind === 'dir' ? a.dev === b.dev && a.ino === b.ino : a.kind === 'link' ? a.data === b.data : a.data.equals(b.data)));
 // Puts `p` back as `was` (snapPointer) where it changed: what is there now is removed and the file or link
 // written again. A directory (a main checkout's `.git`, the repository itself) cannot be made again here.
+// One a command locked (a user flag, its directory read-only) is unlocked and put back again.
 //   -> { changed: bool, left: bool }
 export function restorePointer(p, was) {
-  try {
-    if (samePointer(was, snapPointer(p))) return { changed: false, left: false };
-    if (was?.kind === 'dir') return { changed: true, left: true };
-    rmSync(p, { recursive: true, force: true });
-    if (was?.kind === 'link') symlinkSync(was.data, p);
-    else if (was?.kind === 'file') { writeFileSync(p, was.data, { mode: was.mode }); chmodSync(p, was.mode); }
-    return { changed: true, left: !samePointer(was, snapPointer(p)) };
-  } catch { return { changed: true, left: true }; }
+  const once = () => {
+    try {
+      if (samePointer(was, snapPointer(p))) return { changed: false, left: false };
+      if (was?.kind === 'dir') return { changed: true, left: true };
+      rmSync(p, { recursive: true, force: true });
+      if (was?.kind === 'link') symlinkSync(was.data, p);
+      else if (was?.kind === 'file') { writeFileSync(p, was.data, { mode: was.mode }); chmodSync(p, was.mode); }
+      return { changed: true, left: !samePointer(was, snapPointer(p)) };
+    } catch { return { changed: true, left: true }; }
+  };
+  const r = once();
+  if (!r.left || was?.kind === 'dir') return r;
+  openTree(p);
+  const dir = openDir(dirname(p));
+  try { return { changed: true, left: once().left }; } finally { putMode(dir); }
 }
 
 // Every entry under `dir`, by its path in it: a directory's mode, a file's bytes and mode, a link's
@@ -297,7 +353,7 @@ export function restorePointer(p, was) {
 function readTree(dir) {
   let root;
   try { root = lstatSync(dir); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
-  const out = new Map([['.', { kind: 'root', data: root.isSymbolicLink() ? readlinkSync(dir) : null }]]);
+  const out = new Map([['.', { kind: 'root', data: root.isSymbolicLink() ? readlinkSync(dir) : null, mode: root.isSymbolicLink() ? null : root.mode & 0o7777 }]]);
   const walk = (rel) => {
     for (const n of readdirSync(join(dir, rel))) {
       const r = rel ? join(rel, n) : n;
@@ -324,53 +380,101 @@ export function snapHooks(dirs) {
   return new Map([...new Set(dirs.filter(Boolean))].map((d) => [d, isThere(d) && !isDir(d) ? NOT_DIR : readTree(d)]));
 }
 // Puts each directory of `snap` (snapHooks) back as it was: an entry made since is removed, a changed one
-// written again, a removed one made again. -> { changed: [path], left: [dir still not as before] }
+// written again, a removed one made again, and the directory's own mode put back. One a command locked (a
+// directory made read-only, a user flag) is unlocked, with its parent, and put back again.
+//   -> { changed: [path], left: [dir still not as before] }
 export function restoreHooks(snap) {
   const changed = [];
   const left = [];
   for (const [dir, was] of snap) {
     // One that is a directory now would have git run what is in it: what it was cannot be made again here.
     if (was === NOT_DIR) { if (isDir(dir)) { changed.push(dir); left.push(dir); } continue; }
-    try {
-      let root = null;
-      try { root = lstatSync(dir); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-      if (was === null) {
-        if (root) { changed.push(dir); rmSync(dir, { recursive: true, force: true }); }
-        continue;
-      }
-      // Gone, something not a directory in its place, or a link to somewhere else: it is made again as it
-      // was (a link only removed, never what it points to), then filled below.
-      const wasRoot = was.get('.');
-      const nowRoot = root ? readTree(dir)?.get('.') : null;
-      if (!root || !sameEntry(wasRoot, nowRoot) || !isDir(dir)) {
-        changed.push(dir);
-        rmSync(dir, { recursive: !root?.isSymbolicLink(), force: true });
-        if (wasRoot.data) symlinkSync(wasRoot.data, dir);
-        if (!isDir(dir)) mkdirSync(dir, { recursive: true });
-      }
-      const now = readTree(dir);
-      // Children before their parents: a path sorts after the directory holding it.
-      for (const r of [...now.keys()].filter((x) => x !== '.').sort().reverse()) {
-        const [a, b] = [was.get(r), now.get(r)];
-        if (sameEntry(a, b)) continue;
-        changed.push(join(dir, r));
-        if (a?.kind === 'dir' && b.kind === 'dir') chmodSync(join(dir, r), a.mode);
-        else rmSync(join(dir, r), { recursive: true, force: true });
-      }
-      for (const r of [...was.keys()].filter((x) => x !== '.').sort()) {
-        const [a, b] = [was.get(r), now.get(r)];
-        if (sameEntry(a, b) || (a.kind === 'dir' && b?.kind === 'dir')) continue;
-        const p = join(dir, r);
-        if (!changed.includes(p)) changed.push(p);
-        if (a.kind === 'dir') { mkdirSync(p, { recursive: true }); chmodSync(p, a.mode); }
-        else if (a.kind === 'link') symlinkSync(a.data, p);
-        else { writeFileSync(p, a.data, { mode: a.mode }); chmodSync(p, a.mode); }
-      }
-      const again = readTree(dir);
-      if (again.size !== was.size || [...was].some(([r, a]) => !sameEntry(a, again.get(r)))) left.push(dir);
-    } catch { left.push(dir); }
+    const mine = [];
+    let bad = restoreHooksDir(dir, was, mine);
+    if (bad) {
+      openTree(dir);
+      const parent = openDir(dirname(dir));
+      try { bad = restoreHooksDir(dir, was, mine); } finally { putMode(parent); }
+    }
+    for (const p of mine) if (!changed.includes(p)) changed.push(p);
+    if (bad) left.push(dir);
   }
   return { changed, left };
+}
+// restoreHooks for one directory, pushing each path it put back to `changed`. -> true where it is still
+// not as before
+function restoreHooksDir(dir, was, changed) {
+  try {
+    let root = null;
+    try { root = lstatSync(dir); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    if (was === null) {
+      if (root) { changed.push(dir); rmSync(dir, { recursive: true, force: true }); }
+      return isThere(dir);
+    }
+    // Gone, something not a directory in its place, or a link to somewhere else: it is made again as it
+    // was (a link only removed, never what it points to), then filled below.
+    const wasRoot = was.get('.');
+    const nowRoot = root ? readTree(dir)?.get('.') : null;
+    if (!root || !sameEntry(wasRoot, nowRoot) || !isDir(dir)) {
+      changed.push(dir);
+      rmSync(dir, { recursive: !root?.isSymbolicLink(), force: true });
+      if (wasRoot.data) symlinkSync(wasRoot.data, dir);
+      if (!isDir(dir)) mkdirSync(dir, { recursive: true });
+    }
+    // Its own mode last: written to while it may still be read-only, so it is made writable first.
+    const rootMode = wasRoot.data ? null : wasRoot.mode;
+    const modeNow = () => { try { const s = lstatSync(dir); return s.isSymbolicLink() ? null : s.mode & 0o7777; } catch { return null; } };
+    if (rootMode != null && modeNow() !== rootMode) { changed.push(dir); chmodSync(dir, rootMode | 0o700); }
+    const now = readTree(dir);
+    // Children before their parents: a path sorts after the directory holding it. A directory's mode is
+    // put back only once what is in it is: one left read-only meanwhile would refuse the rest.
+    const modes = [];
+    for (const r of [...now.keys()].filter((x) => x !== '.').sort().reverse()) {
+      const [a, b] = [was.get(r), now.get(r)];
+      if (sameEntry(a, b)) continue;
+      changed.push(join(dir, r));
+      if (a?.kind === 'dir' && b.kind === 'dir') modes.push([join(dir, r), a.mode]);
+      else rmSync(join(dir, r), { recursive: true, force: true });
+    }
+    for (const r of [...was.keys()].filter((x) => x !== '.').sort()) {
+      const [a, b] = [was.get(r), now.get(r)];
+      if (sameEntry(a, b) || (a.kind === 'dir' && b?.kind === 'dir')) continue;
+      const p = join(dir, r);
+      if (!changed.includes(p)) changed.push(p);
+      if (a.kind === 'dir') { mkdirSync(p, { recursive: true }); modes.push([p, a.mode]); }
+      else if (a.kind === 'link') symlinkSync(a.data, p);
+      else { writeFileSync(p, a.data, { mode: a.mode }); chmodSync(p, a.mode); }
+    }
+    // Deepest first, so a parent made read-only again does not refuse a child's chmod.
+    for (const [p, m] of modes.sort(([x], [y]) => y.length - x.length)) chmodSync(p, m);
+    if (rootMode != null) chmodSync(dir, rootMode);
+    const again = readTree(dir);
+    return again.size !== was.size || [...was].some(([r, a]) => !sameEntry(a, again.get(r))) || (rootMode != null && modeNow() !== rootMode);
+  } catch { return true; }
+}
+
+// The branch HEAD is on in `path` (`refs/heads/…`), or 'HEAD' where it is detached.
+const headRef = (path, opts) => { const r = baseGit(path, ['symbolic-ref', '-q', 'HEAD'], opts); return r.ok && r.out ? r.out : 'HEAD'; };
+// Puts HEAD back where it was before the commands (`head0`, { sha, ref }) where one moved it: a commit it
+// made is reset away, a branch it checked out left for the one HEAD was on, at origin's base (`back`).
+// `git` runs keyless and hookless in the base worktree.
+//   -> { moved: false, left: false } | { moved: true, what, left: bool, now }
+export function reHead({ git, base, head0, back }) {
+  const read = () => {
+    const r = git(['symbolic-ref', '-q', 'HEAD']);
+    return { sha: git(['rev-parse', 'HEAD']).out, ref: r.ok && r.out ? r.out : 'HEAD' };
+  };
+  const was = read();
+  if (was.sha === head0.sha && was.ref === head0.ref) return { moved: false, left: false };
+  const at = String(was.sha).slice(0, 12);
+  const what = was.ref !== head0.ref ? `HEAD was moved to ${was.ref === 'HEAD' ? 'a detached HEAD' : was.ref} at ${at}` : `the run made commit ${at} itself`;
+  if (was.ref !== head0.ref) {
+    git(head0.ref === 'HEAD' ? ['checkout', '-q', '--force', '--detach', `origin/${base}`] : ['checkout', '-q', '--force', head0.ref.replace(/^refs\/heads\//, ''), '--']);
+  }
+  back();
+  const now = read();
+  const left = now.sha !== head0.sha || now.ref !== head0.ref;
+  return { moved: true, what, left, now: `${now.ref === 'HEAD' ? 'detached' : now.ref} at ${String(now.sha).slice(0, 12)}` };
 }
 
 // The default `slot`: takes nothing (base-sync.mjs's NO_SLOT).
@@ -386,7 +490,10 @@ const NO_SLOT = { take: () => ({}), give: () => {}, keep: () => {} };
 // the push, kept after a push that went through and given back on every other outcome.
 //   -> { outcome: 'pushed', commit } | { outcome: 'unchanged' } | { outcome: 'moved', why }
 //    | { outcome: 'slot', why } | { outcome: 'failed', why } | { outcome: 'rejected', why } | { outcome: 'error', why }
-// Every outcome but `pushed` leaves the worktree back at origin's base, as it was found.
+//    | { outcome: 'stop', why, path, left: [what is still not as before] }
+// Every outcome but `pushed` and `stop` leaves the worktree back at origin's base, as it was found. `stop`
+// is a run that left something in the repository desk could not put back (a hook, a config key, a nested
+// repository, the `.git` pointer, HEAD): the pass keeps it as the repository's git stop (base-quarantine.mjs).
 export function runBaseFormat({ path, base, sha, items, run, env: given = process.env, checks = [], slot = NO_SLOT }) {
   const env = { ...given, ...TRACE_OFF };
   const keyless = keylessEnv(env);
@@ -402,6 +509,9 @@ export function runBaseFormat({ path, base, sha, items, run, env: given = proces
   const common = gitPath(['--git-common-dir']);
   const gitDir = gitPath(['--git-dir']);
   if (!common || !gitDir) return { outcome: 'error', why: `could not read where the repository of ${path} is, so nothing ran there` };
+  // Where HEAD is before the commands: a commit one makes, or a branch it checks out, is undone (settle).
+  const head0 = { sha: baseGit(path, ['rev-parse', 'HEAD'], before).out, ref: headRef(path, before) };
+  if (head0.sha !== sha) return { outcome: 'error', why: `${path} is at ${String(head0.sha).slice(0, 12)}, not origin's ${base} ${String(sha).slice(0, 12)}, so nothing ran there` };
   // What git resolves the repository from: the work tree's own `.git` and, for a linked worktree, its
   // gitdir's `commondir`. A command that repoints either would have the pass's next git call there run a
   // repository it made; each is put back before any other git call (settle).
@@ -490,11 +600,11 @@ export function runBaseFormat({ path, base, sha, items, run, env: given = proces
     ...TRACE_OFF, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CEILING_DIRECTORIES: '/' };
   const fileGit = (args) => baseGit('/', args, { env: fileEnv });
   const files = { was: files0, bytes: bytes0, read: readOne(fileGit), git: fileGit };
-  try { return settle({ path, base, sha, items, run, checks, git, before, list, sec0, made, files, common, hooks0, modules, where, scratch, env, slot }); }
+  try { return settle({ path, base, sha, items, run, checks, git, before, list, sec0, made, files, common, hooks0, modules, where, scratch, env, slot, head0 }); }
   finally { rmSync(scratch, { recursive: true, force: true }); }
 }
 
-function settle({ path, base, sha, items, run, checks, git, before, list, sec0, made, files, common, hooks0, modules, where, scratch, env, slot }) {
+function settle({ path, base, sha, items, run, checks, git, before, list, sec0, made, files, common, hooks0, modules, where, scratch, env, slot, head0 }) {
   // -ff: a directory holding a repository of its own is removed too.
   const back = () => { git(['reset', '-q', '--hard', `origin/${base}`]); git(['clean', '-ffdq']); };
   const kinds = [...new Set(items.map((i) => i.fix))].join(' and ');
@@ -527,8 +637,15 @@ function settle({ path, base, sha, items, run, checks, git, before, list, sec0, 
   for (const f of worktreeConfigs(common)) if (![...files.was.keys()].some((g) => real(g) === real(f))) { files.was.set(f, []); files.bytes.set(f, null); }
   const byFile = restoreFiles(files);
   const hk = restoreHooks(hooks0);
-  // Removes each path; -> those still there.
-  const remove = (ps) => ps.filter((p) => { try { rmSync(p, { recursive: true, force: true }); return isThere(p); } catch { return true; } });
+  // Removes each path, unlocking what a command locked (read-only directories, user flags) where the first
+  // try fails; -> those still there.
+  const rm = (p) => { try { rmSync(p, { recursive: true, force: true }); return isThere(p); } catch { return true; } };
+  const remove = (ps) => ps.filter((p) => {
+    if (!rm(p)) return false;
+    openTree(p);
+    const parent = openDir(dirname(p));
+    try { return rm(p); } finally { putMode(parent); }
+  });
   // A submodule's git directory a command made: its config and hooks would run on the next git status.
   const mods = modules.filter((m) => isThere(m));
   const modsLeft = remove(mods);
@@ -546,9 +663,18 @@ function settle({ path, base, sha, items, run, checks, git, before, list, sec0, 
   // Then the config as the base worktree reads it, for what the files did not cover.
   const all = moved ? { changed: [], left: [] } : restoreSecurity({ path, was: sec0, list, git, made });
   const cfg = { changed: [...new Set([...byFile.changed, ...all.changed])], left: [...new Set([...byFile.left, ...all.left])] };
-  if (moved || ptrChanged.length || mods.length || cfg.changed.length || cfg.left.length || hk.changed.length || hk.left.length || nested.length) {
+  // A commit a command made, or a branch it checked out (git with its own -c user.*, which neither the
+  // scratch global config nor hookless stops): HEAD is put back on its branch at origin's base. Left there,
+  // every later sync would refuse the worktree for holding a commit origin's base does not.
+  const head = moved ? { moved: false, left: false } : reHead({ git, base, head0, back });
+  // Anything still not as before is read by the pass's next git call in any checkout of the repository:
+  // that is no error to note and carry on from, but a stop (`stop`), which the pass keeps until the person
+  // clears it (base-quarantine.mjs).
+  const left = [...ptrLeft, ...cfg.left, ...hk.left, ...modsLeft, ...nestedLeft, ...(head.left ? [`HEAD of ${path}`] : [])];
+  if (moved || left.length || head.moved || ptrChanged.length || mods.length || cfg.changed.length || hk.changed.length || nested.length) {
     if (!moved) back();
     const said = [
+      ...(head.moved ? [`${head.what} while ${kinds} ran, so desk did not push (${head.left ? `still not as before: HEAD is ${head.now}` : `put back at origin's ${base}`})`] : []),
       ...(moved ? [`the repository ${path} resolves to changed while ${kinds} ran, so desk did not push and ran no git there; still not as before: ${ptrLeft.length ? ptrLeft.join(', ') : `git resolves it to ${dirNow ?? '(unreadable)'} and ${commonNow ?? '(unreadable)'}, not ${where.gitDir} and ${where.common}`}`] : []),
       ...(ptrChanged.length ? [`the .git of ${path} was repointed while ${kinds} ran, so desk did not push (put back: ${ptrChanged.filter((p) => !ptrLeft.includes(p)).join(', ') || 'none'})`] : []),
       ...(mods.length ? [`a submodule's git directory was made while ${kinds} ran, so desk did not push (removed: ${mods.filter((m) => !modsLeft.includes(m)).join(', ') || 'none'}${modsLeft.length ? `; still there: ${modsLeft.join(', ')}` : ''})`] : []),
@@ -556,6 +682,7 @@ function settle({ path, base, sha, items, run, checks, git, before, list, sec0, 
       ...(cfg.changed.length || cfg.left.length ? [`the git config ${path} reads changed while ${kinds} ran, so desk did not push${cfg.changed.length ? ` (put back: ${cfg.changed.join(', ')})` : ''}${cfg.left.length ? `; still not as before: ${cfg.left.join(', ')}` : ''}`] : []),
       ...(hk.changed.length || hk.left.length ? [`the git hooks of ${path} changed while ${kinds} ran, so desk did not push${hk.changed.length ? ` (put back: ${hk.changed.join(', ')})` : ''}${hk.left.length ? `; still not as before: ${hk.left.join(', ')}` : ''}`] : []),
     ];
+    if (moved || left.length) return { outcome: 'stop', why: said.join('; '), path, left: moved && !left.length ? [`the repository ${path} resolves to`] : left };
     return { outcome: 'error', why: said.join('; ') };
   }
   if (failed) {
