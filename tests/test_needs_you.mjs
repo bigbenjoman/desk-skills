@@ -459,7 +459,8 @@ moveBlocker('done');
 t('DS-401 AC2 once its outside blocker is Done it is listed again, saying what changed',
   /\(Changed since it was put off on \d{4}-\d\d-\d\d: blockers H-1:open,X-9:open → H-1:open,X-9:done\.\)$/.test(theta()['H-2']?.need ?? ''), true);
 // Admit is recommended only for a blocker in no batch that is the person's to queue: in To Do, in this
-// repo's Jira project, and unassigned or theirs. Otherwise not-now is, naming why, and admit is offered.
+// repo's Jira project, and unassigned or theirs. Otherwise nothing is (DS-1113): admit is offered, and
+// not-now, last, names why in its note.
 const outsideOne = (b) => ({ state: 'triaged', lane: 'A', open_questions: 1, outside_blockers: [b] });
 put('admit599', { port: 3860, beat: 1, supervised: true, project: 'P', owner: 'Ben Example', tickets: {
   'A-1': outsideOne({ key: 'P-1', category: 'new', assignee: 'Sam Other' }),
@@ -469,21 +470,28 @@ put('admit599', { port: 3860, beat: 1, supervised: true, project: 'P', owner: 'B
   'A-5': outsideOne({ key: 'P-5', category: 'new' }),
 } });
 const a599 = Object.fromEntries(N.collect({ word: 'admit599' }).items.map((i) => [i.t.key, i]));
-const lead599 = (k) => `${a599[k]?.actions.map((a) => a[0]).join()} | ${a599[k]?.actions[0][1]}`;
+// Its actions, then the recommended one's reason (none where nothing is), then not-now's note where it has one.
+const lead599 = (k) => { const as = a599[k]?.actions ?? []; const nn = as.find(([n]) => n === 'not-now')?.[2]; return `${as.map((a) => a[0]).join()} | ${as.find((a) => a[1] != null)?.[1] ?? 'none'}${nn ? ` | ${nn}` : ''}`; };
 const admit599 = (k) => { const a = a599[k]?.actions.find(([n]) => n === 'admit'); return a ? `${a[1]} | ${a[2] != null}` : 'none'; };
-t('DS-599 AC1 a blocker in no batch assigned to someone else recommends not-now, naming the assignee', lead599('A-1'),
-  'not-now,admit,answer | P-1: it is assigned to Sam Other. So it is not yours to queue here; not-now puts this off until a blocker moves');
+t('DS-599 AC1 DS-1113 AC2 a blocker in no batch assigned to someone else recommends nothing, and not-now, last, names the assignee', lead599('A-1'),
+  'admit,answer,not-now | none | P-1: it is assigned to Sam Other. So it is not yours to queue here; not-now puts this off until a blocker moves');
 t('DS-599 AC1 admit is still offered, without a recommendation', admit599('A-1'), 'null | true');
 t('DS-599 AC2 a blocker in no batch in To Do assigned to the person recommends admit', lead599('A-2'),
   'admit,answer,not-now | P-2 is in no batch, so nothing works it: admitting queues it for a worker');
-t('DS-599 AC3 a blocker in progress does not recommend admit', lead599('A-3'), 'not-now,admit,answer | P-3: it is in progress. So it is not yours to queue here; not-now puts this off until a blocker moves');
-t('DS-599 AC4 a blocker in another Jira project does not recommend admit', lead599('A-4'), 'not-now,admit,answer | Q-4: it is in Jira project Q, not P. So it is not yours to queue here; not-now puts this off until a blocker moves');
-t('DS-599 AC5 a blocker whose assignee was not read does not recommend admit', lead599('A-5'), 'not-now,admit,answer | P-5: its assignee could not be read. So it is not yours to queue here; not-now puts this off until a blocker moves');
+t('DS-599 AC3 a blocker in progress does not recommend admit', lead599('A-3'), 'admit,answer,not-now | none | P-3: it is in progress. So it is not yours to queue here; not-now puts this off until a blocker moves');
+t('DS-599 AC4 a blocker in another Jira project does not recommend admit', lead599('A-4'), 'admit,answer,not-now | none | Q-4: it is in Jira project Q, not P. So it is not yours to queue here; not-now puts this off until a blocker moves');
+t('DS-599 AC5 a blocker whose assignee was not read does not recommend admit', lead599('A-5'), 'admit,answer,not-now | none | P-5: its assignee could not be read. So it is not yours to queue here; not-now puts this off until a blocker moves');
+t('DS-1113 AC2 every item lists not-now last, never recommended',
+  Object.values(a599).every((i) => i.actions.at(-1)[0] === 'not-now' && i.actions.at(-1)[1] == null), true);
+t('DS-1113 AC2 notNowLast moves not-now last and keeps a reason it gave as its note',
+  JSON.stringify(N.notNowLast([['not-now', 'why'], ['done', 'x'], ['move']])), JSON.stringify([['done', 'x'], ['move'], ['not-now', null, 'why']]));
 t('DS-599 admit, offered unrecommended, still names the /desk-admit to run', /Run \/desk-admit P-1 in /.test(N.record({ word: 'admit599', ticket: 'A-1', action: 'admit' }).line ?? ''), true);
 const a599now = () => Object.fromEntries(N.collect({ word: 'admit599' }).items.map((i) => [i.t.key, i]));
 const reassign599 = (assignee) => { const q = queueOf('admit599'); q.tickets['A-1'].outside_blockers = [{ key: 'P-1', category: 'new', assignee }]; writeFileSync(join(env.DESK_HOME, 'repos', 'acme__admit599', 'queue.json'), JSON.stringify(q)); };
 N.record({ word: 'admit599', ticket: 'A-1', action: 'not-now' });
 t('DS-599 put off as someone else\'s, it stays put off while the blocker is still theirs', a599now()['A-1'], undefined);
+t('DS-1113 AC1 a put-off ticket row, not only a repo-level item, is in putOffItems with its kind and date',
+  N.putOffItems(loadRepos().find((r) => r.name === 'admit599')).map((i) => `${i.key} ${i.kind} ${typeof i.at} ${i.held}`).join(' | '), 'A-1 held string 0');
 reassign599('Alex Else');
 t('DS-599 a blocker passed to another person who is not you does not bring it back', a599now()['A-1'], undefined);
 reassign599(null);
@@ -775,10 +783,10 @@ const acc = Object.fromEntries(N.collect({ word: 'acc' }).items.map((i) => [i.t.
 const READY = `gh pr comment 71 --repo acme/acc --body 'I accept this requirement gap as it stands on this PR:\n- AC3: "the pass requeues it"'`;
 t('#1434 AC2 a ready PR on a gap only the person accepts names the PR, the criterion, the evidence and the ready comment', acc['AC-1']?.need,
   `PR #71's code review left a requirement gap only you can accept: AC3 ("the pass requeues it"), where the review found: only a live run can check it, and the PR's evidence for it: "AC3: covered by the requeue test in tests/test_x.mjs". Only your own comment can accept it, so desk applies no default; the rest of the evidence is in the PR body's Testing and Evidence sections on https://github.com/acme/acc/pull/71 and its checks on https://github.com/acme/acc/pull/71/checks. Post this yourself: ${READY}; the next pass then sends the PR to a worker that records it.`);
-t('#1434 AC1 it offers no answer desk would post, and no default', acc['AC-1']?.actions.map((a) => a[0]).join(), 'not-now,resume');
+t('#1434 AC1 it offers no answer desk would post, and no default', acc['AC-1']?.actions.map((a) => a[0]).join(), 'resume,not-now');
 t('#1434 AC1 beside a gap the person settles another way, answer stays for that one and the ready comment is still given', `${acc['AC-2']?.actions.map((a) => a[0])[0]} ${acc['AC-2']?.need.includes('settle: PERSON\'S CALL · AC4')} ${acc['AC-2']?.need.includes('It also left a requirement gap only you can accept: AC3')} ${acc['AC-2']?.need.includes('gh pr comment 72 --repo acme/acc')}`, 'answer true true true');
 t('#1434 AC2 where the PR body cannot be read, the need still says where the evidence is', `${acc['AC-2']?.need.includes('and the PR\'s evidence for it')} ${acc['AC-2']?.need.includes('Testing and Evidence sections on https://github.com/acme/acc/pull/72')}`, 'false true');
-t('#1434 AC2 a draft on such a gap gives the ready comment too, and offers no answer', `${acc['AC-3']?.need.includes('The gap only you can accept: AC3 ("the pass requeues it")')} ${acc['AC-3']?.need.includes('gh pr comment 73 --repo acme/acc')} ${acc['AC-3']?.actions.map((a) => a[0]).join()}`, 'true true not-now,resume');
+t('#1434 AC2 a draft on such a gap gives the ready comment too, and offers no answer', `${acc['AC-3']?.need.includes('The gap only you can accept: AC3 ("the pass requeues it")')} ${acc['AC-3']?.need.includes('gh pr comment 73 --repo acme/acc')} ${acc['AC-3']?.actions.map((a) => a[0]).join()} ${acc['AC-3']?.actions.some((a) => a[1] != null)}`, 'true true resume,not-now false');
 
 put('instr', { port: 4210, beat: 1, supervised: true, tickets: {
   'SG-1': { ...draftPr(91, passed, { call: 'person', why: 'its review verdict at abc123456 is not clean (gaps=1)', action: 'settle the gaps on #91' }), branch: 'fix/SG-1-x' },
@@ -2886,6 +2894,9 @@ t('DS-407 AC2 and every count reads it put off: the repo, the feature batch alon
   t('DS-685 AC5 DS-1376 AC3 the held ticket is a step row, drawn under Waiting', `${N.needsCount(xi()).stepRows.map((x) => x.t.key).join()} ${xiGroup()}`, 'H-6 Waiting');
   const xiOff = N.record({ word: 'xi685', ticket: 'step:OPS-7', action: 'not-now', text: 'Ben Lavender' });
   t('DS-685 AC5 the step put off, the ticket it holds is drawn under Put off and counted nowhere', `${xiOff.ok} ${N.needsCount(xi()).stepRows.length} ${N.needsCount(xi()).shown} ${N.needsCount(xi()).putOff} ${xiGroup()}`, 'true 0 0 1 Put off');
+  // DS-1113 AC1: the digest lists it from putOffItems, with who put it off, when, and what it holds.
+  t('DS-1113 AC1 putOffItems lists the put-off step with its key, kind, owner, date and held count',
+    N.putOffItems(xi()).map((i) => `${i.key} ${i.kind} ${i.by} ${typeof i.at} ${i.held}`).join(' | '), 'OPS-7 step Ben Lavender string 1');
 }
 
 // The pass undrafted a PR on the desk-review a worker posted, so nothing is left for the person.
@@ -5418,7 +5429,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const shown1743 = items()[0].t.key;
   hand(handed(6, 5));
   t('issue-1743 the item lists the three unmarked sessions under a new key', `${named()} ${items()[0].t.key === shown1743}`, 'session_e4,session_e5,session_e6 false');
-  t('issue-1743 it offers drop beside done and not-now', items()[0].actions.map((a) => a[0]).join(), 'done,gone,not-now,drop');
+  t('issue-1743 it offers drop beside done and not-now', items()[0].actions.map((a) => a[0]).join(), 'done,gone,drop,not-now');
   const none1743 = N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'drop', text: 'session_zz' });
   t('issue-1743 a drop naming no session the item lists is refused, and records nothing', `${none1743.ok} ${none1743.line.includes('"session_zz" is none of them')} ${named()}`, 'false true session_e4,session_e5,session_e6');
   // Dropped by its URL on the key shown before E-6 joined: a drop names one session, so the stale key still finds it.
