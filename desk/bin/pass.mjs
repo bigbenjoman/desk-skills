@@ -139,9 +139,11 @@ import {
 } from './batch-state.mjs';
 import {
   epicMerged,
+  finishedOnRecord,
   lastPromotionRecorded,
   listBatches,
   mergeAfterKinds,
+  otherRunningBatches,
   prState as batchPrState,
   repoBatchKeys,
   repoTickets,
@@ -926,6 +928,10 @@ import {
 } from './pass/ticketless-prs.mjs';
 import { decideTrackerDone } from './pass/tracker-done.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
+import {
+  decideBaseMoves,
+  unblockModes,
+} from './pass/unblock.mjs';
 import {
   decideRelease,
   decideRenames,
@@ -7318,6 +7324,28 @@ runSteps({
   },
   report,
 });
+
+// ---- blockers on another batch's base ------------------------------------
+// The decision is pass/unblock.mjs decideBaseMoves, under config §3b "Auto-unblock"; a move is
+// queue.mjs transfer, and the batches it may move into are those running as their queues record them.
+const UNBLOCK_MODES = unblockModes((id) => E.configValue(id));
+if (anyRule(UNBLOCK_MODES) && REPO_SLUG != null) {
+  let unblockBatch = null;
+  try { unblockBatch = E.batchName(); } catch { /* the standing batch */ }
+  runSteps({
+    name: 'base moves',
+    snapshot: () => ({ ...holdsSnapshot({ defaultBranch: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT, now: PASS_NOW }), modes: UNBLOCK_MODES, logins: E.verdictLogins(),
+      queueBin: join(SHOWN_BIN, 'queue.mjs'), batch: unblockBatch }),
+    decide: decideBaseMoves,
+    handlers: {
+      ...EPIC_HANDLERS,
+      unpromoted: (a) => unpromotedBase(a.key, a.into),
+      running: () => otherRunningBatches(REPO_SLUG, QUEUE_FILE, () => REPO_DEFAULT, finishedOnRecord).map((b) => ({ name: b.name ?? null, base: b.base })),
+      transfer: (a) => qTry(['transfer', a.key, a.to, ...(a.retarget ? ['--retarget'] : [])]),
+    },
+    report,
+  });
+}
 
 // ---- merge holds on the person's steps -----------------------------------
 // The decision is pass/parks.mjs decideMergeHolds; whether a blocker landed is the handler below.
