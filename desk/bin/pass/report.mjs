@@ -16,10 +16,9 @@
 //                                          back as the inputs now: decidePutOffRefresh)
 //   { type: 'park-inputs', key, question, inputs }  a put-off park's refreshed inputs, written only
 //                                          while the ticket is still parked on `question`
-import { isHeld, batchIdle, waitingOnRead, settlesByScript, agedPark, ageingText, heldBehindOf } from '../batch-state.mjs';
+import { isHeld, batchIdle, waitingOnRead, settlesByScript, agedPark, ageingText, heldBehindOf, promotionHolds } from '../batch-state.mjs';
 import { DEFAULT_CLEARS_WHEN_MAX_HOURS } from '../claims.mjs';
 import { restating } from '../clears-when.mjs';
-import { promotionHolds } from '../gate.mjs';
 import { mergedPrs } from '../queue-store.mjs';
 import { lookup, inputsHash } from '../not-now.mjs';
 import { PERSON_OFF } from '../person-use.mjs';

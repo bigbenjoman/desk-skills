@@ -105,9 +105,19 @@ const MINUTES = /^(\d+)(?:m| minutes?)$/;
 const isSpan = (t) => SPAN.test(t) || MINUTES.test(t);
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 // A scratch dir a run made: in a suite's own temporary directory under tests/run.sh's run dir
-// (desk-test.XXXXXX/tmp.<i>, or s.<i> resolved), wherever that run dir is, or else under the system's.
-const SCRATCH = String.raw`\/(?:tmp\.)?[A-Za-z0-9._-]*[A-Za-z0-9]{6,}`;
-const TMP = new RegExp(String.raw`(?:(?:\/[^/\s"']+)*\/desk-test\.[A-Za-z0-9]{6}\/(?:tmp|s)\.\d+|(?:\/private)?(?:\/var\/folders\/[^/\s"']+\/[^/\s"']+\/T|\/tmp))` + SCRATCH, 'g');
+// (desk-test.XXXXXX/tmp.<i>, or s.<i> resolved), wherever that run dir is, or else under the system's
+// or the $TMPDIR the comparison ran with, as given or resolved. A TMPDIR ending in a slash, as a
+// Mac's does, puts a // before the scratch dir's name.
+const SCRATCH = String.raw`\/+(?:tmp\.)?[A-Za-z0-9._-]*[A-Za-z0-9]{6,}`;
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const tmpdirs = (() => {
+  const t = (process.env.TMPDIR || '').replace(/\/+$/, '');
+  if (!t) return [];
+  let real = t; try { real = realpathSync(t); } catch { /* as given */ }
+  return [...new Set([t, real])].sort((a, b) => b.length - a.length).map(escapeRe);
+})();
+const TMP = new RegExp(String.raw`(?:` + tmpdirs.map((d) => `${d}|`).join('')
+  + String.raw`(?:\/[^/\s"']+)*\/desk-test\.[A-Za-z0-9]{6}\/(?:tmp|s)\.\d+|(?:\/private)?(?:\/var\/folders\/[^/\s"']+\/[^/\s"']+\/T|\/tmp))` + SCRATCH, 'g');
 // The machine's memory as the pass read it, a process id, and a repo slug hashed from its scratch path.
 const MEM = /\b((?:vmmem|avail|rss)=)[0-9.]+[KMGT]?i?B?|\b[0-9.]+[KMGT]i?B?(?= available\b)/g;
 const PID = /\b(pid:? |"pid":\s*)\d+/g;

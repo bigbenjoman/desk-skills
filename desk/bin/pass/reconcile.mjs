@@ -13,18 +13,21 @@
 //   tracker {key}     -> the ticket's Jira status category, or null where it cannot be read
 //   evidence {key}    -> {head, base}: a failed ticket's branch head and the base's head, each null unread
 //   pr-state {pr}     -> { state: OPEN | CLOSED | MERGED, mergedAt }, or null unread
+//   worktree {wt, pr} -> { users, dirty, unpushed, branch, head, onPr } (settle.mjs worktreeRead), null where unread
 //   issue {key}       -> settle.mjs issueOf of the issue, { exists: false } where Jira has no such issue,
 //                        or null unread
 //   settle {rule, shadow, id, key, verb, would, did, question, option, category, ...}
 //                     -> whether the verb was carried out. verb: release | closeout {pr} | set {fields} |
 //                        drop | clear-put-off {putOff, dir} | requeue | raise | close {pr, comment} |
-//                        link {other} (key is blocked by other) | unlink {other}. At
+//                        link {other} (key is blocked by other) | unlink {other} |
+//                        drop-worktree {wt, branch, head}. At
 //                        shadow nothing is carried out, and `would` is logged. `question`, `option` and
 //                        `category` are its entry in the decision log; a `quiet` one is logged in
 //                        reconcile.jsonl alone
 //   note {rule, id, key, line}  a line said once and changing nothing (an untyped park, a precondition
 //                               a settle verb found unmet)
-//   wait {key, cause, line}     a line for the person this pass (a PR close §3 asks for)
+//   wait {key, cause, line}     a line for the person this pass (a PR close §3 asks for, a finished
+//                               ticket's worktree kept for the work it holds)
 //   failed {key, cause, line}   the standing line of a failed ticket this step retries or has raised
 //   ledger {ledger}             what the step remembers between passes (<state>/reconcile.json)
 import { createHash } from 'node:crypto';
@@ -38,11 +41,11 @@ import { subjectOf } from '../decider.mjs';
 import { questionKey, entryKey } from '../not-now.mjs';
 import { normaliseLine } from '../evidence.mjs';
 import { claimed, ownPark, clearsKeys, typedKey } from '../reconcile-modes.mjs';
-import { releaseLanded, closeSuperseded, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, CLOSE_GRANT,
+import { releaseLanded, closeSuperseded, dropWorktree, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, CLOSE_GRANT, DROP_WORKTREE,
   linkMirror, blockedByLines, LINK_MIRROR, LINK_GRANT, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from './settle.mjs';
 import { projectOf } from '../link-requests.mjs';
 
-export { MASTER_ROW, RULES, ruleModes, anyRule, keysNamed } from '../reconcile-modes.mjs';
+export { MASTER_ROW, RULES, ruleModes, modesUnder, anyRule, keysNamed } from '../reconcile-modes.mjs';
 
 // A failed ticket is requeued on a timer at most twice per ticket, failure class and head, the first
 // RETRY_WAIT_MS[0] after the pass that first saw the failure; the failure after those is the person's.
@@ -200,6 +203,44 @@ function* supersededPrs(s) {
       would: `would close PR #${p.number} unmerged: ${what} (undo: ${undo})`, did: `PR #${p.number} closed unmerged: ${what} (undo: ${undo})`,
       question: `${t.key}'s PR #${p.number} is superseded (${what}): close it unmerged?`, option: 'close it unmerged' });
     if (done) s.ledger.ran[ran] = { at: s.passAt, key: t.key };
+  }
+}
+
+// Each worktree in the Worktrees directory of a finished ticket: one recorded done in this batch, or one no
+// batch holds whose ticket is done in Jira (dropped, or finished outside a batch). It is removed where no
+// process works in it and it holds nothing a remote lacks. One holding work is kept, and at on the person
+// is given it each pass with the command that settles it; any other precondition unmet is said once. A
+// ticket still being worked is never read, and nor is a worktree no batch holds while a batch is unread.
+function* finishedWorktrees(s) {
+  for (const d of s.worktreeDirs ?? []) {
+    const t = s.tickets[d.name];
+    let finished;
+    if (t) {
+      // A ticket that records a worktree elsewhere has this one as no worktree of its own.
+      if (t.state !== 'done' || (t.worktree && t.worktree.replace(/\/+$/, '') !== d.path)) continue;
+      finished = 'done';
+    } else {
+      if (s.ownersUnread || s.owned?.has(d.name) || !d.tracker) continue;
+      if ((yield { type: 'tracker', key: d.name }) !== 'done') continue;
+      finished = 'dropped';
+    }
+    const fix = !!(t?.fix && !t.fix.finished);
+    const pr = t?.result?.pr ?? null;
+    const read = fix ? null : yield { type: 'worktree', wt: d.path, pr };
+    const st = { key: d.name, wt: d.path, root: s.root, finished, fix, pr, users: null, dirty: null, unpushed: null, branch: null, head: null, onPr: false, ...read };
+    const pre = dropWorktree.preconditions(st);
+    if (!pre.ok) {
+      if (pre.hold && s.modes[DROP_WORKTREE] === 'on') {
+        yield { type: 'wait', key: d.name, cause: 'step', line: `${d.name}: its worktree ${d.path} is kept: ${pre.why}. To clear it, ${dropWorktree.settle(st, pre.hold)}; a pass removes it once it holds nothing a remote lacks` };
+      } else yield* noteOnce(s, DROP_WORKTREE, `${d.path}|unmet|${pre.why}`, d.name, `worktree ${d.path} kept: ${pre.why}`);
+      continue;
+    }
+    const undo = dropWorktree.undo(st);
+    const gone = `worktree ${d.path}${st.branch ? ` and its branch ${st.branch}` : ''}`;
+    const why = `${d.name} is ${finished === 'done' ? 'done' : 'done in Jira and in no batch'}, and it holds nothing a remote lacks`;
+    yield* settle(s, DROP_WORKTREE, { id: `${d.path}|${st.head}`, key: d.name, ...dropWorktree.act(st), category: 'engineering', undo,
+      would: `would remove its ${gone}: ${why} (undo: ${undo})`, did: `${gone} removed: ${why} (undo: ${undo})`,
+      question: `${d.name} is finished and its worktree ${d.path} holds nothing a remote lacks: remove it?`, option: 'remove it' });
   }
 }
 
@@ -424,7 +465,9 @@ function* retry(t, s, ledger) {
 // not-now entries) and putOffDir (the state folder that register is in). For the settle verbs
 // (pass/settle.mjs), whose modes are in `modes` too: prs (the open PRs into the base, as the pass lists
 // them, with headRefOid), handle (desk's logins), repo (§0 GitHub repo), closeGrant (§3 pr-close-superseded)
-// and linkGrant (§3 jira-edit).
+// and linkGrant (§3 jira-edit); worktreeDirs ([{name, path, tracker}], each folder in §2 Worktrees directory,
+// `tracker` where its name is a tracker key), root (the main checkout), owned (the keys other batches hold)
+// and ownersUnread.
 export function* decideReconcile(s) {
   const fresh = ([, at]) => Date.parse(s.passAt) - Date.parse(at) < SAID_KEEP_MS;
   const kept = Object.entries(s.ledger?.said ?? {}).filter(fresh);
@@ -453,5 +496,6 @@ export function* decideReconcile(s) {
   if (on(s, 'reconcile-put-off-cleared')) yield* clearedPutOffs(view);
   if ((s.modes[CLOSE_SUPERSEDED] ?? 'off') !== 'off') yield* supersededPrs(view);
   if ((s.modes[LINK_MIRROR] ?? 'off') !== 'off') yield* mirrorLinks(view);
+  if ((s.modes[DROP_WORKTREE] ?? 'off') !== 'off') yield* finishedWorktrees(view);
   yield { type: 'ledger', ledger };
 }

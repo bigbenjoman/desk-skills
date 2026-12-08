@@ -70,6 +70,10 @@ export function fixClass(f, t) {
 // state there: 'fail', 'pass', or null when it has no completed run.
 export const FAILED = new Set(['failure', 'timed_out', 'startup_failure']);
 const PASSED = new Set(['success']);
+// Whether a commit's check runs have all completed, and whether any of them failed or was cancelled,
+// which a rerun on the same commit can change.
+export const allCompleted = (runs) => Array.isArray(runs) && runs.length > 0 && runs.every((r) => String(r?.status ?? '').toLowerCase() === 'completed');
+export const redOrCancelled = (runs) => runs.some((r) => { const c = String(r?.conclusion ?? '').toLowerCase(); return FAILED.has(c) || c === 'cancelled'; });
 export function runsState(runs) {
   const done = (Array.isArray(runs) ? runs : []).filter((r) => String(r?.status ?? '').toLowerCase() === 'completed');
   if (done.some((r) => FAILED.has(String(r.conclusion ?? '').toLowerCase()))) return 'fail';
