@@ -892,6 +892,8 @@ t('issue-1552 a feedback try quotes the whole review body, saying where it was c
   t('DS-1372 AC2 its stamp reads the build it made, not an older copy', p.split('\n').find((l) => l.startsWith('4. ')).includes(`grep -H '"version"' ${CLOUD_MARKETPLACE_DIR}/desk/.claude-plugin/plugin.json`) && p.includes(deskCommitStep({ built: true })), true);
   t('DS-1372 no rebuild without review, or without a full installed commit', [cloudPrompt({ ...base1555, desk: full }), cloudPrompt({ ...base1555, review, desk: null }), cloudPrompt({ ...base1555, review, desk: 'release-2026-11' })]
     .every((x) => !x.includes('bring the desk plugin') && x.includes(deskCommitStep())), true);
+  t('DS-1419 rebuilt or not, desk-review runs from that build alone: its root, its bin first on PATH, its agents, and a templated temp dir',
+    [`read its plugin root as \`${CLOUD_MARKETPLACE_DIR}/desk\``, `put \`${CLOUD_MARKETPLACE_DIR}/desk/bin\` first on PATH`, `${CLOUD_MARKETPLACE_DIR}/desk/agents/<name>.md`, 'never as `desk:<name>`', 'in place of `/desk:desk-review`', 'Rebuilt or not,', 'mktemp -d "${TMPDIR:-/tmp}/desk-src.XXXXXX"'].every((x) => step.includes(x)), true);
   t('DS-1372 the step is [] for no commit', deskPluginStep('abc').length, 0);
   // The step's command, run as written against this checkout in place of GitHub: the build it leaves is that commit's.
   const cmd = /with `([^`]+)`/.exec(step)?.[1] ?? '';

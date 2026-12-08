@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import {
   parseFinding, findingEntry, addFindings, workerFindings, findingsPath, waiting, lastRun, due, file, step, statusLines,
   checkGroups, createdNumber, issueText, commentBody, readRuns, askText, fileCommand, DAY_MS, publicText, batchFor,
-  MAX_FINDINGS, MAX_PROMPT_BYTES, withFilingLock, unreadableNote, deskFiles, fileDraft, silentCall, jiraFor, filingPrompt, admitFiled,
+  MAX_FINDINGS, MAX_PROMPT_BYTES, withFilingLock, designText, unreadableNote, deskFiles, fileDraft, silentCall, jiraFor, filingPrompt, admitFiled,
   retryDue, retryAdmits, RETRY_ADMIT_MS, refusedAskText,
 } from '../desk/bin/desk-findings.mjs';
 import { admitResult } from '../desk/bin/desk-env.mjs';
@@ -262,7 +262,7 @@ t('a standing batch\'s command takes no prefix', fileCommand('/s/repo'), 'node ~
 t('a named batch\'s command names it', fileCommand('/s/repo/batches/b2', '/s/repo'), 'DESK_BATCH=b2 node ~/.claude/desk/bin/desk-findings.mjs file');
 
 t('no findings, no desk-q line', j(statusLines(scratch('desk-findings-empty-'))), '[]');
-t('findings waiting before any run', statusLines(seed().dir)[0], 'Desk findings: 2 findings waiting, none filed yet');
+t('findings waiting before any run', statusLines(seed().dir, NOW)[0], 'Desk findings: 2 findings waiting, none filed yet');
 
 // DS-1236 AC1, AC2 and runModel's half of AC3 start processes, so they are in test_desk_findings_cli.mjs (L2).
 
@@ -272,9 +272,63 @@ t('findings waiting before any run', statusLines(seed().dir)[0], 'Desk findings:
   const how = { status: 3, signal: null, error: undefined, stderr: 'API error: overloaded\nsecond line\n' };
   const { dir } = seed();
   file(dir, { gh: stubGh().gh, target: () => 'acme/desk', now: clock(NOW), model: () => ({ error: silentCall(how) }) });
-  t('DS-1236 AC3 the run records the exit code and the first stderr line', j(lastRun(dir).failed), j(['model call: the model call printed nothing (exit 3: API error: overloaded)']));
-  t('DS-1236 AC3 and desk-q shows it', statusLines(dir, NOW)[0], 'Desk findings: last filed under an hour ago to acme/desk: nothing filed (model call: the model call printed nothing (exit 3: API error: overloaded)) · 2 findings waiting');
+  t('DS-1236 AC3 the run records the exit code and the first stderr line', lastRun(dir).failed[0], 'model call on 2 findings: the model call printed nothing (exit 3: API error: overloaded)');
+  t('DS-1236 AC3 and desk-q shows it', statusLines(dir, NOW)[0], 'Desk findings: last filed under an hour ago to acme/desk: nothing filed (model call on 2 findings: the model call printed nothing (exit 3: API error: overloaded)) · 2 findings waiting');
   t('a call killed at its timeout names the signal', silentCall({ status: null, signal: 'SIGKILL', error: 'ETIMEDOUT', stderr: '' }), 'the model call printed nothing (killed by SIGKILL)');
+}
+
+// DS-1423 AC1: a grouping call killed or silent is retried once on a smaller batch, each failure logged
+// with its cause and batch size; a second failure files nothing and leaves every finding queued.
+{
+  const { dir, a, b } = seed();
+  const sizes = [];
+  const killed = { error: silentCall({ status: null, signal: 'SIGKILL', error: null, stderr: '' }) };
+  const r = file(dir, { gh: stubGh().gh, target: () => 'acme/desk', now: clock(NOW), model: (p) => { sizes.push([a, b].filter((f) => p.includes(f.id)).length); return killed; } });
+  t('DS-1423 AC1 a killed call is tried once more, on half the batch', j(sizes), j([2, 1]));
+  t('DS-1423 AC1 both failures are logged with cause and batch size', j(lastRun(dir).failed), j(['model call on 2 findings: the model call printed nothing (killed by SIGKILL)', 'retry on 1 finding: the model call printed nothing (killed by SIGKILL)']));
+  t('DS-1423 AC1 the run says so', r.lines[0], 'desk findings: the grouping call failed twice (model call on 2 findings: the model call printed nothing (killed by SIGKILL); retry on 1 finding: the model call printed nothing (killed by SIGKILL)); the 2 waiting stay queued for the next run');
+  t('DS-1423 AC1 a second failure leaves every finding queued', waiting(dir).length, 2);
+}
+{
+  const { dir, a, b } = seed();
+  let calls = 0;
+  const r = file(dir, { gh: stubGh().gh, target: () => 'acme/desk', now: clock(NOW), model: () => (++calls === 1 ? { error: 'the model call printed nothing (exit 0)', cost: 0.01 } : { payload: groupsFor(a, b), cost: 0.02 }) });
+  t('DS-1423 AC1 a retry that answers files the smaller batch', j([calls, r.commented.length, r.filed.length, r.left]), j([2, 1, 0, 1]));
+  t('DS-1423 AC1 the run records the first failure and its batch size', lastRun(dir).retried, 'model call on 2 findings: the model call printed nothing (exit 0)');
+  t('DS-1423 AC1 and the run line names it', r.lines.includes('  retried with a smaller batch after model call on 2 findings: the model call printed nothing (exit 0)'), true);
+  t('DS-1423 AC1 the cost counts both calls', lastRun(dir).cost, 0.03);
+}
+
+// DS-1423 AC2: the Design section always passes desk-jira's lint.
+{
+  const { lintTicket } = await import('../desk/bin/ticket-lint.mjs');
+  const fs = [findingEntry({ finding: F1, source: 'worker', ticket: 'ABC-1' })];
+  const designLint = (design) => lintTicket({ key: 'DS-1', text: issueText({ title: 't', what: 'w', acs: ['AC1: Given a, when b, then c.'], design, outOfScope: 'o', verification: 'v', findings: fs }).body }, {}).filter((f) => f.rule === 'design').length;
+  t('DS-1423 AC2 a Design section the model filled with anything else passes the lint', j(['None.', 'N/A', 'The desk-q header changes.', '', 'No UI.', 'Terminal output only.', '`No UI.`', '{{No UI}}'].map(designLint)), j([0, 0, 0, 0, 0, 0, 0, 0]));
+  t('DS-1423 AC2 it opens with "Terminal output only." and keeps the note', designText('The desk-q header changes.'), 'Terminal output only.\n\nThe desk-q header changes.');
+  t('DS-1423 AC2 an empty one is "No UI."', designText(''), 'No UI.');
+}
+
+// DS-1423 AC3: in Jira, a group that repeats a finding's own words is filed from the finding's own text.
+{
+  const fs = [findingEntry({ finding: F1, source: 'pass', ticket: null })];
+  const echo = { groups: [{ ids: [fs[0].id], title: 't', what: `It ${F1.fix} first.`, acs: ['a'], label: 'display', size: 'M' }] };
+  const g = checkGroups(echo, fs, [], { jira: true });
+  t('DS-1423 AC3 the group is filed, not dropped', j([g.issues.length, g.dropped.length]), j([1, 0]));
+  t('DS-1423 AC3 from the finding\'s own text', j([g.issues[0].title, g.issues[0].what, g.issues[0].acs, g.issues[0].design, g.issues[0].label, g.issues[0].size]), j([`fix: ${F1.what}`, F1.what, [F1.fix], 'No UI.', 'display', 'M']));
+  const c = checkGroups({ groups: [{ ids: [fs[0].id], match: 'DS-40', comment: `Again: ${F1.what}.` }] }, fs, [{ key: 'DS-40', title: 'x', state: 'Open' }], { jira: true });
+  t('DS-1423 AC3 a matched group comments the finding\'s own text', j([c.comments.length, c.comments[0]?.comment, c.dropped.length]), j([1, F1.what, 0]));
+  t('DS-1423 AC3 on the public GitHub repo it is still dropped', checkGroups(echo, fs, []).dropped.length, 1);
+}
+
+// DS-1423 AC4: findings waiting over 3 days: desk-q's line says how many and the last run's failure cause.
+{
+  const { dir } = seed();
+  const old = findingEntry({ finding: { ...F2, what: 'an old one' }, source: 'worker', ticket: null, at: new Date(NOW - 4 * DAY_MS).toISOString() });
+  addFindings([old], dir);
+  file(dir, { gh: stubGh().gh, target: () => 'acme/desk', now: clock(NOW), model: () => ({ error: 'the model call printed nothing (killed by SIGKILL)' }) });
+  t('DS-1423 AC4 the line says how many waited over 3 days and the last run\'s failure', statusLines(dir, NOW)[0], 'Desk findings: last filed under an hour ago to acme/desk: nothing filed · 3 findings waiting, 1 over 3 days (last run\'s failure: model call on 3 findings: the model call printed nothing (killed by SIGKILL))');
+  t('DS-1423 AC4 before any run it says so', statusLines((() => { const d = scratch('desk-findings-stale-'); addFindings([old], d); return d; })(), NOW)[0], 'Desk findings: 1 finding waiting, 1 over 3 days (last run\'s failure: no run yet), none filed yet');
 }
 
 // DS-1229: in Jira, a new ticket is labelled, assigned to the person and admitted behind the queue, from
