@@ -1025,6 +1025,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'revert-first|3b|Revert first on a red post-merge lane', // DS-1187
     'promotion-owner|3b|Promotion owner', // DS-1151
     'promotion-lag-cap|3b|Promotion lag cap (hours)', // DS-1151
+    'promotion-merge|3b|Promotion merge', // DS-1152
     'done-when|4|Done when', // DS-1166
     'handoff-requeue|3b|Requeue an unstarted handoff', // DS-1185
     'stall-sentinel|3b|Stall sentinel', // DS-1182
@@ -1047,6 +1048,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'sentry-token-file|4|Sentry token file', // DS-210
     ...['auto-reconcile|3b|Reconcile typed waits', 'reconcile-done-merged|3b|Reconcile: Done and merged', 'reconcile-person-step|3b|Reconcile: your finished steps',
       'reconcile-landed-hold|3b|Reconcile: landed blockers', 'reconcile-typed-clears|3b|Reconcile: prose waits on one ticket', 'reconcile-retry|3b|Reconcile: retry failed tickets'], // DS-1106
+    'reconcile-put-off-cleared|3b|Reconcile: cleared put-offs', // DS-1111
     'dependabot-merge|4|Dependabot merge', // DS-1155
     'codex-risky-paths|3b|Codex risky paths',
     'promotion-cmd|4|Promotion command', // DS-1164
@@ -1064,6 +1066,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'triage-semantic-checker|4|Triage semantic checker', // DS-1175
     'decider-judgement-only|3b|Decider: judgement items only', // DS-1174
     'settle-link-mirror|3b|Settle: mirror Blocked by lines', // DS-1118
+    'settle-adopt-pr|3b|Settle: adopt the containing PR', // DS-1119
     'auto-unblock|3b|Auto-unblock', "unblock-base-move|3b|Unblock: move to the blocker's base", // DS-1138
     'settle-sweep-redo|3b|Settle: rebuild conflicting sweeps', // DS-1197
   ];

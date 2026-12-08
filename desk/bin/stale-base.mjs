@@ -13,11 +13,12 @@
 // the base unread, or an update at this head refused or long past); exit 2 on a usage error.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { makeBaseReads } from './base-reads.mjs';
+import {
+  makeBaseReads,
+  openBaseDisk,
+} from './base-reads.mjs';
 import { repoStateOf, stateDir } from './desk-env.mjs';
 import { staleCall } from './fix-tries.mjs';
-import { openCache } from './read-cache.mjs';
 
 const [repo, branch, key, head] = process.argv.slice(2);
 if (!repo || !branch || !key || !/^[0-9a-f]{40}$/.test(head ?? '')) {
@@ -32,10 +33,10 @@ const gh = (args) => {
   try { return { ok: true, out: execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() }; }
   catch (e) { return { ok: false, code: e.status, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() }; }
 };
-// The pass's disk of base reads (pass.mjs BASE_DISK), in the repo's state folder; none outside one.
-let path = null;
-try { path = join(repoStateOf(stateDir()), 'base-reads.json'); } catch { /* no state dir: nothing kept */ }
-const disk = openCache(path);
+// The repo's disk of base reads, which the pass shares; none outside a state folder.
+let repoState = null;
+try { repoState = repoStateOf(stateDir()); } catch { /* no state dir: nothing kept */ }
+const disk = openBaseDisk(repoState);
 process.on('exit', () => disk.save());
 const c = staleCall(t, head, names, makeBaseReads({ gh, repo, branch, disk }).forHead(head), { base: branch });
 if (c?.call === 'wait') { console.log(c.why); process.exit(3); }
