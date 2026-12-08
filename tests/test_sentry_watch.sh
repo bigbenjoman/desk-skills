@@ -8,7 +8,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"
-T="$(cd "$(mktemp -d)" && pwd -P)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/sentry-watch.XXXXXX")"; T="$(cd "$T" && pwd -P)"
 # shellcheck source=lib/stray_drivers.sh
 . "$S/lib/stray_drivers.sh"
 # Removing $T removes $T/hold, so a fake investigator still running ends with the suite.
