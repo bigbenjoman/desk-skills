@@ -72,6 +72,14 @@ fs.appendFileSync('$T/gh.log', a.join(' ') + '\n');
 // gh.signedout: what gh says, and its exit code, signed out; gh.broken: any other failure.
 if (fs.existsSync('$T/gh.signedout')) { console.error('To get started with GitHub CLI, please run:  gh auth login'); process.exit(4); }
 if (fs.existsSync('$T/gh.broken')) { console.error('error connecting to api.github.com'); process.exit(1); }
+// gh.held: the desk gh wrapper holding a read for the GitHub budget, with its exit code (gh-budget.mjs BUDGET_EXIT).
+if (fs.existsSync('$T/gh.held')) { console.error('desk gh wrapper: this background read was not sent'); process.exit(75); }
+// gh.refuse-from <n>: a pass's PR status read (pr view … --json state,url,…) is refused from the nth on, as
+// GitHub refuses once a counter is spent.
+if (a[0] === 'pr' && a[1] === 'view' && String(at('--json')).startsWith('state,url,') && fs.existsSync('$T/gh.refuse-from')) {
+  const n = fs.readFileSync('$T/gh.log', 'utf8').split('\n').filter((l) => l.startsWith('pr view ') && l.includes('--json state,url,')).length;
+  if (n >= Number(fs.readFileSync('$T/gh.refuse-from', 'utf8'))) { console.error('GraphQL: API rate limit already exceeded for user ID 1.'); process.exit(1); }
+}
 // A shell command run once, so the queue changes mid-loop: gh.midloop at the review read, between a PR's
 // gate and its merge; gh.atlist at the PR list, once the queue's tickets are read and before any gate;
 // gh.aftermerge at an epic or promotion PR's merged read, after its merge and before it is recorded.
@@ -290,6 +298,15 @@ loop(){ out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-d
 pj(){ out=$(AUTOPILOT_MIN_AVAIL_GB=0 AUTOPILOT_HEALTH_CHECKS=off node "$B/pass.mjs" --json 2>/dev/null); rc=$?; }
 js(){ printf '%s' "$out" | jq -r "$1" 2>/dev/null; }
 merged(){ cut -d' ' -f1 "$T/merges.log" 2>/dev/null | paste -sd' ' -; }
+# hold_for <secs>: a refusal hold (gh-budget.mjs budget-hold.json) in $T/mirror for this environment's
+# GitHub identity, ending <secs> from now: the driver reads it with DESK_MIRROR_DIR="$T/mirror".
+hold_for(){
+  local id
+  id=$(node --input-type=module -e "const C = await import('$B/gh-calls.mjs'); console.log(C.identityOf(process.env));")
+  mkdir -p "$T/mirror"
+  jq -n --arg id "$id" --argjson u "$(( ($(date +%s) + $1) * 1000 ))" \
+    '{($id): {at: "2026-12-06T00:51:00.000Z", until: $u, reset: null, resource: "graphql", from: "a test", why: "a test refusal"}}' > "$T/mirror/budget-hold.json"
+}
 # The driver's own state: its reruns, cooldowns and green confirmations.
 SD="$T/state/merge-driver"
 

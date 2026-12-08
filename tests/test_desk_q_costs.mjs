@@ -3,7 +3,7 @@
 // desk-q against the October fixture cost cache and cost sources (tests/fixtures/costs-october), a
 // fixed clock and a throwaway HOME, DESK_HOME, DESK_CONFIG_ROOT and cost directory. One check or more
 // per acceptance criterion of DS-290 and of DS-291 (each row's tag and note, o to a billing page);
-// DS-290's AC4-AC7 (Costs off home) are in test_desk_q.mjs beside the other tab checks.
+// DS-290's AC4-AC7 (Costs off home) are in test_desk_q_interactive.mjs beside the other tab checks.
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
