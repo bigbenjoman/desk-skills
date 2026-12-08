@@ -85,7 +85,7 @@ process.stdout.write(c.stdout ?? 'recorded\\n');
 process.stderr.write(c.stderr ?? '');
 process.exit(c.exit ?? 0);
 `;
-for (const f of ['needs-you.mjs', 'answer.mjs', 'not-now.mjs', 'queue.mjs', 'supervisor.mjs']) writeFileSync(join(STUBS, f), stub);
+for (const f of ['needs-you.mjs', 'answer.mjs', 'not-now.mjs', 'queue.mjs', 'supervisor.mjs', 'levers.mjs', 'levers-view.mjs']) writeFileSync(join(STUBS, f), stub);
 const ctl = (o) => writeFileSync(join(T, 'ctl.json'), JSON.stringify(o));
 const calls = () => (existsSync(join(T, 'calls.jsonl')) ? readFileSync(join(T, 'calls.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 ctl({});
@@ -489,6 +489,41 @@ t('2,000 three-byte characters are recorded whole', [rWide.status, last()?.argv.
 const ctrl = '\u0001'.repeat(2000);
 t('2,000 characters JSON escapes as \\u0001 are recorded too', (await record('studia-web', 'SV-3844', { action: 'answer', text: ctrl })).status, 200);
 t('2,001 characters are refused with 400', (await record('studia-web', 'SV-3844', { action: 'answer', text: `${wide}x` })).status, 400);
+
+// ---- DS-712: a lever decision, its undo and the Levers rebuild each run desk's own levers command
+const lever = (body) => post(`/api/repos/${SLUG['desk-skills']}/levers`, body);
+ctl({ decide: { stdout: 'levers: desk-skills codex: recorded off (decision d-41)\n' } });
+const d1 = await lever({ op: 'decide', lever: 'codex', choice: 'off' });
+t('DS-712 AC6 a decision runs levers decide <repo> <lever> <choice>', [d1.status, last()?.file, last()?.argv], [200, 'levers.mjs', ['decide', 'desk-skills', 'codex', 'off']]);
+t('DS-712 AC6 its output comes back as written', d1.json, { exit: 0, stdout: 'levers: desk-skills codex: recorded off (decision d-41)\n', stderr: '' });
+ctl({ decide: { exit: 2, stdout: '', stderr: 'levers: desk-skills\'s Phase 0 levers row is not auto\n' } });
+const d2 = await lever({ op: 'decide', lever: 'codex', choice: 'trial' });
+t('DS-712 AC12 levers\' refusal (exit 2) is 409 with its error as written', [d2.status, d2.json], [409, { exit: 2, stdout: '', stderr: 'levers: desk-skills\'s Phase 0 levers row is not auto\n' }]);
+ctl({ decide: { exit: 1, stderr: 'levers: could not write\n' } });
+t('DS-712 AC12 any other exit is 500', (await lever({ op: 'decide', lever: 'codex', choice: 'off' })).status, 500);
+ctl({ undo: { stdout: 'levers: desk-skills wrappers: undone\n' } });
+const u1 = await lever({ op: 'undo', lever: 'wrappers' });
+t('DS-712 AC10 AC11 an undo runs levers undo <repo> <lever>', [u1.status, last()?.argv, u1.json.stdout], [200, ['undo', 'desk-skills', 'wrappers'], 'levers: desk-skills wrappers: undone\n']);
+t('DS-712 a pair is decided by its key', [(await lever({ op: 'decide', lever: 'codex+effort', choice: 'off' })).status, last()?.argv], [200, ['decide', 'desk-skills', 'codex+effort', 'off']]);
+t('DS-712 a value with a slash, as the registry names it, is one argument', [(await lever({ op: 'decide', lever: 'worker-model', choice: 'opencode-go/kimi-k3.1-pro' })).status, last()?.argv],
+  [200, ['decide', 'desk-skills', 'worker-model', 'opencode-go/kimi-k3.1-pro']]);
+const leverCalls = calls().length;
+const refusals = [
+  [{ op: 'undo', lever: 'codex+effort' }, 'lever'],
+  [{ op: 'drop', lever: 'codex' }, 'op'], [{ op: 'decide', lever: '--all', choice: 'off' }, 'lever'], [{ op: 'decide', lever: 'codex' }, 'choice'],
+  [{ op: 'decide', lever: 'codex', choice: '-x' }, 'choice'], [{ op: 'undo', lever: 'codex', choice: 'off' }, 'choice'], [{ op: 'undo', lever: 'codex', extra: 1 }, 'fields'],
+];
+for (const [body, code] of refusals) t(`DS-712 ${JSON.stringify(body)} is refused, running nothing`, [(await lever(body)).json?.error?.code], [code]);
+t('DS-712 a lever write for a repo desk has not set up runs nothing', (await post('/api/repos/acme__nope/levers', { op: 'undo', lever: 'codex' })).status, 400);
+t('DS-712 no refused lever write ran a command', calls().length, leverCalls);
+ctl({ build: { stdout: 'levers-view: wrote view.json and build.json (line: working)\n' } });
+const b1 = await post('/api/levers/rebuild', {});
+t('DS-712 AC4 Rebuild runs levers-view build', [b1.status, last()?.file, last()?.argv, b1.json.stdout], [200, 'levers-view.mjs', ['build'], 'levers-view: wrote view.json and build.json (line: working)\n']);
+ctl({ build: { exit: 1, stderr: 'levers-view: another Levers build held the lock\n' } });
+const b2 = await post('/api/levers/rebuild', {});
+t('DS-712 a rebuild that fails is 500 with its error as written', [b2.status, b2.json.stderr], [500, 'levers-view: another Levers build held the lock\n']);
+t('DS-712 a rebuild takes no fields', (await post('/api/levers/rebuild', { force: true })).status, 400);
+ctl({});
 
 // ---- AC10: one audit line per write, with the time, route, redacted command and exit code
 const AUDIT = join(env.HOME, '.desk-autopilot', 'ui', 'audit.jsonl');

@@ -5,13 +5,15 @@
 // cause are answered as a group, one record per checked member in turn; drop takes an inline confirm. A
 // park holding a Jira or GitHub write is approved as written (answer.mjs --approve through the answer
 // route), and a grant for a whole batch (a base push's approve, merging every green PR) goes only once the
-// repo's name is typed.
+// repo's name is typed. A lever item (from the last Levers build) is answered with levers decide and
+// undone with levers undo, through desk-ui's levers route (lever-decision.jsx).
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidth, waited } from './frame.jsx';
-import { Button, clock, Command, TypedConfirm, useCopy, WriteButton } from './system.jsx';
+import { Button, clock, Command, resultOf, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
 import { StartPanel, startsOn } from './conversations.jsx';
+import { decideCommand, LeverDetail, runLever, undoCommand } from './lever-decision.jsx';
 
 export const KIND_TIPS = {
   parked: 'A worker stopped to ask you something.',
@@ -935,16 +937,6 @@ function PutOff({ toast, undo }) {
   );
 }
 
-// A write's result, from the record route's answer: exit 0 done, 10 nothing, 11 refused, else failed.
-async function resultOf(r) {
-  let body = null;
-  try { body = await r.json(); } catch { /* not JSON */ }
-  const exit = body?.exit;
-  const phase = exit === 0 ? 'done' : exit === 10 ? 'nothing' : exit === 11 ? 'refused' : 'failed';
-  const message = body?.error?.message ?? ([body?.stdout, body?.stderr].filter(Boolean).join('\n').trim() || `Desk's server answered ${r.status}. See the server log.`);
-  return { phase, out: typeof body?.stdout === 'string' ? body.stdout.replace(/\n$/, '') : '', message, code: body?.error?.code ?? null };
-}
-
 // `get` is the window's fetch, `snapshot` the live one: a change to its needs-you figures reads the list
 // again. `go` opens another screen, and `path` is the route it was opened on: /inbox/<item id>
 // (Desk.app's popover) opens that item, /inbox/repo/<name> (a Repos needs-you cell) the list filtered
@@ -990,7 +982,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
     finally { if (settling) { busy.current = false; setChecking(false); } }
   }, [get]);
 
-  const figures = JSON.stringify([snapshot?.needs_you, (snapshot?.repos ?? []).map((r) => [r.slug, r.needs_you, r.production_broken])]);
+  // A new Levers build can add or answer a lever item, so it reads the list again too.
+  const figures = JSON.stringify([snapshot?.needs_you, (snapshot?.repos ?? []).map((r) => [r.slug, r.needs_you, r.production_broken]), snapshot?.levers?.built?.as_of]);
   useEffect(() => { load(false); }, [load, figures]);
 
   // An item Desk recorded leaves the list at once, before needs-you's next read drops it. Once a read
@@ -1034,9 +1027,11 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
       }
       return changed ? out : r;
     });
-    // Desk's own record (sent, or still sending) is not "elsewhere"; one it was refused or failed is.
-    // A group's detail stays open: its members come and go with the reads.
-    if (sel && !sel.startsWith(GROUP) && !listed.has(sel) && !['done', 'busy'].includes(results[sel]?.phase)) {
+    // Desk's own record (sent, or still sending) is not "elsewhere"; one it was refused or failed is,
+    // but for a lever answer some of whose repos it recorded: that spent the item, and the detail keeps
+    // each repo's result and the retry of the rest. A group's detail stays open: its members come and go.
+    const own = ['done', 'busy'].includes(results[sel]?.phase) || !!results[sel]?.runs?.some((x) => x.phase === 'done');
+    if (sel && !sel.startsWith(GROUP) && !listed.has(sel) && !own) {
       const was = before.current.find((i) => i.id === sel);
       if (was) {
         // Only a record made since the last read that still listed it answered this question.
@@ -1178,6 +1173,31 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
       if (res.phase === 'refused' || res.phase === 'failed') break;
     }
     setGroupRun((g) => ({ ...g, phase: 'over', at: new Date().toISOString() }));
+  };
+  // A lever item's answer: levers decide in each repo the option names, one after another, each with its
+  // own result. It is recorded once every repo's run is; until then the item stays, and running the same
+  // option again runs only the repos not yet recorded, keeping each ✓.
+  const decideLever = async (item, option) => {
+    const was = results[item.id];
+    if (was?.phase === 'busy') return;
+    const next = nextOf(item.id);
+    const kept = was?.phase === 'failed' && was.option?.id === option.id ? (was.runs ?? []).filter((x) => x.phase === 'done') : [];
+    const runs = [...kept];
+    const order = (xs) => [...xs].sort((a, b) => option.repos.indexOf(a.repo) - option.repos.indexOf(b.repo));
+    setResults((r) => ({ ...r, [item.id]: { phase: 'busy', item, option, runs: order(runs) } }));
+    for (const repo of option.repos.filter((x) => !kept.some((k) => k.repo === x))) {
+      const res = await runLever(get, snapshot, repo, { op: 'decide', lever: item.lever, choice: option.choice });
+      runs.push({ repo, command: decideCommand(repo, item.lever, option.choice), ...res });
+      setResults((r) => ({ ...r, [item.id]: { ...r[item.id], runs: order(runs) } }));
+    }
+    const all = runs.every((x) => x.phase === 'done');
+    setResults((r) => ({ ...r, [item.id]: { ...r[item.id], phase: all ? 'done' : 'failed', at: new Date().toISOString(), next } }));
+  };
+  const undoLever = async (item) => {
+    const command = undoCommand(item.repo, item.lever);
+    setResults((r) => ({ ...r, [item.id]: { ...r[item.id], undo: { phase: 'busy', command } } }));
+    const res = await runLever(get, snapshot, item.repo, { op: 'undo', lever: item.lever });
+    setResults((r) => ({ ...r, [item.id]: { ...r[item.id], ...(res.phase === 'done' ? { phase: 'undone' } : {}), undo: { command, ...res } } }));
   };
   // e: put the open item off at once, with 10 s to take it back.
   const putOff = async (item) => {
@@ -1360,6 +1380,8 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
             {!data ? <DetailSkeleton />
               : groupCause && (groupRunOf || groupMembers.length) ? <GroupDetail key={sel} cause={groupCause} members={groupMembers} snapshot={snapshot} compact={compact}
                 run={groupRunOf} apply={applyGroup} />
+              : current?.kind === 'lever' && current.choices ? <LeverDetail key={current.id} item={current} result={results[current.id] ?? null}
+                decide={decideLever} undo={undoLever} go={go} />
               : current ? <Detail key={current.id} item={current} snapshot={snapshot} compact={compact} step={step}
                 result={results[current.id] ?? null} record={record} approve={approve} grant={grant} grants={data.grants}
                 greens={items.filter((i) => i.batch === current.batch && i.cause === current.cause && current.cause != null).length}

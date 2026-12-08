@@ -2,25 +2,45 @@
 //   GET /api/levers/<page>   one Levers page, from its slice under ~/.desk-autopilot/levers/view/: <page> is
 //        overview, levers, trends, changes (page 1), changes-<n> or lever-<name>. The body is
 //        { page, kind, slice, tab, title, crumb, body, generated_at, tz, age, built, banner, levers, counts,
-//        stamp_class, sub, kept? }:
+//        stamp_class, sub, kept?, failed? }:
 //        the slice as written, the page's parts as levers-page.mjs pageParts draws them for the static page
 //        (so the two never disagree), and its header as deskHead words it now. A slice that is missing or
 //        can't be read answers with the last good copy this server read and `kept: { reason }`; with none,
 //        503 and the reason, coded `unbuilt` only while no build has been written, `failed` when the first
 //        build failed, else `unread`. A lever the view does not have, or a Changes page past its last, is 404.
+//        A build whose desk-q line reads broken (an input line it couldn't read) answers with the last good
+//        copy too, while this server holds one. `failed` is then the window's banner sentence for it, as it
+//        is for a failed build build.json records from the last hour.
+//   inboxItems()             the Inbox's lever items: each lever needs-you item view.json's waiting panel
+//        holds with a `levers decide` choice, as an Inbox item { id, key, kind: 'lever', repo, question,
+//        since, actions: [], lever, text, choices, everywhere }, `everywhere` the repos `off` would run in
+//        when it is offered for more than this one.
 //   GET /api/levers/ops      the Repos screen's Merge time and parking folds, from view.json's merge_stages
 //        and stuck_time panels: { generated_at, merge: { line, stages, rows, note } | null,
 //        parked: { line, weeks } | null }, each figure already in words.
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { leversDir } from './levers-view.mjs';
+import { autopilotRoot, leversDir } from './levers-view.mjs';
 import { deskHead, failureNote, pageParts } from './levers-page.mjs';
+import { inputOf } from './levers-refresh.mjs';
+import { KEPT_STATES, TESTING_STATES } from './lever-registry.mjs';
 import { STAGES, fmt } from './merge-stages.mjs';
 import { causeName, fmtHours } from './stuck-time.mjs';
 
 const PAGE = /^(?:(overview|levers|trends)|changes(?:-([1-9]\d{0,3}))?|lever-([A-Za-z0-9][A-Za-z0-9_-]{0,63}))$/;
 const LAST_CHANGES = 5;
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
+const TIMES = ['', 'once', 'twice'];
+
+// What stopped a build, as the window's banner says it: the input line it couldn't read, named by its
+// file and the repo whose state holds it (levers-refresh.mjs inputOf), or the failure's own words.
+export function failedWords(error, repos = [], root = autopilotRoot()) {
+  const at = inputOf(error, repos, root);
+  if (!at) return `${String(error?.message ?? 'The build stopped with no result').replace(/^./, (c) => c.toUpperCase()).replace(/\.?$/, '.')}`;
+  const file = `${at.file}${at.repo ? ` in ${at.repo}` : ''}`;
+  return at.line ? `Line ${at.line} of ${file} can’t be read.` : `${file} can’t be read.`;
+}
+const failedSentence = (why, shown) => `Couldn’t rebuild Levers. ${why} Showing the last good build, from ${shown}.`;
 
 // The reads one server holds. `dir` is where the Levers build writes (levers-view.mjs leversDir), `now` the clock.
 export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
@@ -48,6 +68,11 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
     return out;
   };
   const headOf = (view, failed) => deskHead(view, { now: now(), failed: failed ? failureNote(failed, view.tz ?? 'UTC') : null });
+  // The page's header, with the window's sentence for a failed build while the static banner names it.
+  const withFailed = (view, failed) => {
+    const head = headOf(view, failed);
+    return { ...head, ...(head.banner_kind === 'failed' ? { failed: failedSentence(failedWords(failed.error ?? { message: failed.where }, view.repos), head.built) } : {}) };
+  };
 
   // -> { status, json }
   function page(name) {
@@ -61,11 +86,17 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
     let view = null;
     try {
       view = read(join(d, 'view.json'));
+      // A build that couldn't read an input leaves the last good copy on screen, saying what it couldn't read.
+      const had = view.line?.state === 'broken' ? good.get(name) : null;
+      if (had) {
+        const head = headOf(had.view, failed);
+        return { status: 200, json: { ...had.body, ...head, failed: failedSentence(failedWords(view.line.error, view.repos), head.built) } };
+      }
       const slice = read(join(vd, file));
       const changes = kind === 'overview' ? changesFrom(vd) : kind === 'changes' ? [slice] : [];
       const body = { page: name, kind, slice, ...pageParts(kind, slice, { view, changes }), generated_at: slice.generated_at ?? view.generated_at, tz: view.tz ?? 'UTC' };
-      good.set(name, { body, view });
-      return { status: 200, json: { ...body, ...headOf(view, failed) } };
+      if (view.line?.state !== 'broken') good.set(name, { body, view });
+      return { status: 200, json: { ...body, ...withFailed(view, failed) } };
     } catch (e) {
       // With a build read, a lever it doesn't list or a Changes page past its last is a page that isn't there.
       if (view && kind === 'lever' && !(view.panels?.board?.levers ?? []).some((l) => l.lever === m[3])) {
@@ -76,7 +107,7 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
       }
       const what = e.code === 'ENOENT' ? `${view ? file : 'view.json'} isn’t there` : `${view ? file : 'view.json'} couldn’t be read (${e.message})`;
       const kept = good.get(name);
-      if (kept) return { status: 200, json: { ...kept.body, ...headOf(kept.view, failed), kept: { reason: `${what}, so this is the last copy desk read.` } } };
+      if (kept) return { status: 200, json: { ...kept.body, ...withFailed(kept.view, failed), kept: { reason: `${what}, so this is the last copy desk read.` } } };
       // Only a build never written is a first build to wait for; one that failed says why.
       if (!view && e.code === 'ENOENT' && failed) {
         const f = failureNote(failed, 'UTC');
@@ -95,7 +126,30 @@ export function makeLevers({ dir = () => leversDir(), now = Date.now } = {}) {
     }
   }
 
-  return { page, ops };
+  // The Inbox's lever items, from the build's waiting panel; none while no build reads.
+  function inboxItems() {
+    let view;
+    try { view = read(join(dir(), 'view.json')); } catch { return []; }
+    const cells = new Map((view.panels?.board?.levers ?? []).map((l) => [l.lever, l.cells ?? []]));
+    const on = new Set([...TESTING_STATES, ...KEPT_STATES]);
+    return (view.panels?.waiting?.items ?? []).flatMap((i) => {
+      const choices = (i.choices ?? []).filter((c) => String(c.command).startsWith('levers decide '));
+      const name = i.pair ?? i.lever;
+      if (i.kind !== 'lever' || !name || !choices.length) return [];
+      // Off everywhere: this repo and every other the lever is on in, each its own override.
+      const others = i.pair || !choices.some((c) => c.choice === 'off') ? []
+        : (cells.get(i.lever) ?? []).filter((c) => c.repo !== i.repo && on.has(c.state)).map((c) => c.repo);
+      const n = Number(i.reverts) || 0;
+      const question = i.pair ? `${name} in ${i.repo} needs your decision`
+        : i.turned_off ? `${name} was turned off${n > 1 ? ` ${TIMES[n] ?? `${n} times`}` : ''} in ${i.repo} and is paused until you decide`
+          : `${name} in ${i.repo} needs your decision`;
+      // Two questions on one lever in one repo are two items, told apart by when each was asked.
+      return [{ id: `lever:${i.repo}:${name}:${i.at ?? ''}`, key: name, kind: 'lever', repo: i.repo, question, since: i.at ?? null, actions: [],
+        lever: name, pair: !!i.pair, text: i.text ?? null, choices, everywhere: others.length ? [i.repo, ...others] : null }];
+    });
+  }
+
+  return { page, ops, inboxItems };
 }
 
 // Merge time by stage: a row per repo, each stage's median and the time 3 in 4 PRs beat. A stage no PR

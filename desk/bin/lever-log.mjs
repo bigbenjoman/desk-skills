@@ -12,21 +12,26 @@ import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { batchPaths, SAFE_ID } from './desk-env.mjs';
 import { withDirLock } from './dir-lock.mjs';
-import { REGISTRY, REASON_CODES } from './lever-registry.mjs';
+import { KEPT_STATES, REGISTRY, REASON_CODES } from './lever-registry.mjs';
 
 export const VERSION = 1;
 export const KINDS = Object.freeze(['assign', 'transition', 'trip', 'ramp', 'override', 'freeze', 'thaw', 'row_change', 'fp_reset', 'evidence_incomplete', 'audit', 'audit_deferred', 'needs_you', 'pair', 'recount']);
 // The kinds that change one lever's state, and whether `e` is such a change (of `lever`, when given).
 export const STATE_KINDS = Object.freeze(['transition', 'override', 'trip']);
 export const isStateChange = (e, lever) => STATE_KINDS.includes(e?.kind) && e.to != null && (lever === undefined || e.lever === lever);
+// The actor of Ben's own calls (a transition by hand has no evaluation or evidence file behind it), and
+// the latest state changes `levers undo` reverses: his own override, or desk's keep (a transition into a
+// kept state).
+export const BY_HAND = 'ben';
+export const byHand = (e) => e?.kind === 'override' && e.actor === BY_HAND;
+export const keptByDesk = (e) => e?.kind === 'transition' && KEPT_STATES.includes(e.to);
+export const undoable = (e) => byHand(e) || keptByDesk(e);
 // Kinds that may name no lever: those acting on every lever in the repo or on the machine, a ticket's
 // assignment across every lever, an item about the whole repo, a pair trial's state change (its
 // `levers` names the two), and a recount of every lever's evidence.
 const NO_LEVER = Object.freeze(['freeze', 'thaw', 'row_change', 'assign', 'needs_you', 'pair', 'recount']);
 // Kinds that act on the machine rather than one repo: their `repo` is `*` in whichever log holds them.
 const MACHINE_WIDE = Object.freeze(['freeze', 'thaw']);
-// A transition by hand is Ben's own call, with no evaluation or evidence file behind it.
-const BY_HAND = 'ben';
 
 export class LeverLogError extends Error {}
 

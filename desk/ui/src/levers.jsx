@@ -6,9 +6,14 @@
 // visit), the Changes filters, Copy, and links between pages. The window is built from a copy of desk/ui
 // alone, so it cannot import that script.
 // It reads again on each new Levers build the change stream announces, and every minute, so its age moves.
+// The window draws its own banner (Banner): late or out of date with Rebuild, which runs levers-view build
+// through desk-ui's rebuild route, and a failed rebuild with Try again. A change levers undo reverses (the
+// page marks it data-undo-repo) gets an Undo, which runs levers undo through the levers route.
 import { useEffect, useRef, useState } from 'react';
 import { useRead } from './connection.jsx';
 import { keep, kept } from './kept.js';
+import { resultOf, WriteButton } from './system.jsx';
+import { runLever, undoCommand, UndoOut } from './lever-decision.jsx';
 import './levers.css';
 
 // The static page's key, so a range chosen in either is the one both open on.
@@ -88,6 +93,44 @@ function useBody(ref, html, hash) {
   return { chooseRange, setPick };
 }
 
+const WARN = <svg className="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3" /><path d="M12 9v4M12 17h.01" /></svg>;
+const CRIT = <svg className="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10" /><path d="M12 8v4M12 16h.01" /></svg>;
+
+// The one banner under the tabs: a rebuild running, a rebuild that failed (the server's sentence for a
+// failure the build records, else Desk's own run's), else the static page's banner (levers-page.mjs
+// bannerHtml, as `banner_kind` names it) in the window's words: out of date or late, with Rebuild.
+// `p` is the page as read, `rebuild` this window's run of levers-view build: { busy } or { failed, out }.
+function Banner({ p, rebuild, run }) {
+  if (rebuild?.busy) return <div role="status" aria-busy="true" className="banner warn" data-banner="rebuilding">{WARN}<span>Rebuilding Levers…</span></div>;
+  const again = <span className="ba"><WriteButton variant="outline" onClick={run}>Try again</WriteButton></span>;
+  if (p.failed) return <div role="alert" className="banner warn" data-banner="failed">{WARN}<span>{p.failed}</span>{again}</div>;
+  if (rebuild?.failed) {
+    return (
+      <div role="alert" className="banner warn" data-banner="failed">
+        {WARN}<span>Couldn’t rebuild Levers. Showing the last good build, from {p.built}.</span>{again}
+        {rebuild.out && <pre className="m-0 w-full font-mono text-[12.5px] break-words whitespace-pre-wrap">{rebuild.out}</pre>}
+      </div>
+    );
+  }
+  if (p.banner_kind === 'old') {
+    return (
+      <div role="alert" className="banner crit" data-banner="old">
+        {CRIT}<span>Built {p.age.words}, so these numbers are out of date. Nothing has rebuilt Levers since {p.built}.</span>
+        <span className="ba"><WriteButton variant="primary" onClick={run}>Rebuild</WriteButton></span>
+      </div>
+    );
+  }
+  if (p.banner_kind === 'stale') {
+    return (
+      <div role="status" className="banner warn" data-banner="stale">
+        {WARN}<span>Built {p.age.words}. The supervisor may have stopped, so these numbers may be behind.</span>
+        <span className="ba"><WriteButton variant="outline" onClick={run}>Rebuild</WriteButton></span>
+      </div>
+    );
+  }
+  return null;
+}
+
 function copyCommand(b) {
   const all = b.closest('.lv')?.querySelectorAll('[data-copy]') ?? [];
   const copied = () => { for (const x of all) { x.textContent = x === b ? 'Copied' : 'Copy'; x.setAttribute('aria-label', x === b ? 'Copied' : x.getAttribute('data-label')); } };
@@ -105,16 +148,64 @@ function copyCommand(b) {
   else select();
 }
 
+// The changes undone from Changes since a build, kept for the window's life (see Levers).
+const GONE = { built: undefined, keys: new Set() };
+
+const UNDO_BUTTON ='mt-2 inline-flex h-7 shrink-0 items-center rounded-md border border-border bg-background px-2.5 text-[13px] font-medium text-foreground';
+
 export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
   const page = leversPage(path);
   const [minute, setMinute] = useState(0);
   useEffect(() => { const t = setInterval(() => setMinute((n) => n + 1), MINUTE); return () => clearInterval(t); }, []);
+  // This window's run of levers-view build, and its count, which reads the page again once one ends.
+  const [rebuild, setRebuild] = useState(null);
+  // An undo pressed on Changes: { command, phase: 'busy' } then resultOf's { command, phase, out, message }.
+  const [undone, setUndone] = useState(null);
+  // The changes undone since the build shown, by repo and lever: their Undo is gone until the next build,
+  // on every page and after leaving Levers, as a second levers undo would reverse the first.
+  const built = snapshot?.levers?.built?.as_of ?? null;
+  if (GONE.built !== built) { GONE.built = built; GONE.keys = new Set(); }
   // Read again on each new build (the stream's home event moves its time) and every minute.
-  const read = useRead(get, `/api/levers/${encodeURIComponent(page)}`, `${snapshot?.levers?.built?.as_of} ${minute}`, "desk can't read the Levers pages.");
+  const read = useRead(get, `/api/levers/${encodeURIComponent(page)}`, `${snapshot?.levers?.built?.as_of} ${minute} ${rebuild?.n ?? 0}`, "desk can't read the Levers pages.");
   const p = read?.body ?? null;
   const ref = useRef(null);
   const [hash, setHash] = useState('');
   const { chooseRange, setPick } = useBody(ref, p?.body, hash);
+  // Each change levers undo reverses gets its Undo, but one undone on this body.
+  const undoKey = (ce) => `${ce.getAttribute('data-undo-repo')}\t${ce.getAttribute('data-undo-lever')}`;
+  useEffect(() => {
+    for (const el of ref.current?.querySelectorAll('.ce[data-undo-repo] .cd') ?? []) {
+      if (el.querySelector('[data-undo]') || GONE.keys.has(undoKey(el.closest('.ce')))) continue;
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = UNDO_BUTTON;
+      b.setAttribute('data-undo', '');
+      b.textContent = 'Undo this change';
+      el.append(b);
+    }
+  }, [p?.body]);
+
+  const post = (url, body) => get(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  // Either way the page is read again: a build that kept the last good one records why, which it then says.
+  const runRebuild = async () => {
+    if (rebuild?.busy) return;
+    setRebuild((x) => ({ n: x?.n ?? 0, busy: true }));
+    let res;
+    try { res = await resultOf(await post('/api/levers/rebuild', {})); } catch { res = { phase: 'failed', message: "Desk couldn't reach its server, so nothing ran." }; }
+    setRebuild((x) => (res.phase === 'done' ? { n: (x?.n ?? 0) + 1 } : { n: (x?.n ?? 0) + 1, failed: true, out: res.message }));
+  };
+  const undo = async (ce) => {
+    const repo = ce.getAttribute('data-undo-repo');
+    const lever = ce.getAttribute('data-undo-lever');
+    const command = undoCommand(repo, lever);
+    setUndone({ command, phase: 'busy' });
+    const res = await runLever(get, snapshot, repo, { op: 'undo', lever });
+    if (res.phase === 'done') {
+      GONE.keys.add(undoKey(ce));
+      for (const b of ref.current?.querySelectorAll('.ce[data-undo-repo] [data-undo]') ?? []) if (undoKey(b.closest('.ce')) === undoKey(ce)) b.remove();
+    }
+    setUndone({ command, ...res });
+  };
 
   // Clicks in the body: a link between the pages opens in the window, a range or filter button sets it,
   // and Copy copies its command.
@@ -131,7 +222,10 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
     }
     const b = e.target.closest('button');
     if (!b) return;
-    if (b.hasAttribute('data-range')) chooseRange(b.getAttribute('data-range'));
+    if (b.hasAttribute('data-undo')) {
+      const ce = b.closest('[data-undo-repo]');
+      if (ce && undone?.phase !== 'busy') undo(ce);
+    } else if (b.hasAttribute('data-range')) chooseRange(b.getAttribute('data-range'));
     else if (b.hasAttribute('data-pick-kind')) setPick((x) => ({ ...x, kind: b.getAttribute('data-pick-kind') }));
     else if (b.hasAttribute('data-copy')) copyCommand(b);
   };
@@ -174,8 +268,11 @@ export function Levers({ path, go, snapshot, get = (u, o) => fetch(u, o) }) {
           </a>
         ))}
       </nav>
-      {p?.banner && <div dangerouslySetInnerHTML={{ __html: p.banner }} />}
+      {p && <Banner p={p} rebuild={rebuild} run={runRebuild} />}
       {p?.kept && <div role="status" className="inote warn-note mx-6 mt-4"><span>{p.kept.reason}</span></div>}
+      {undone && <div className="mx-6 mt-4" data-undone={undone.phase}>
+        {undone.phase === 'busy' ? <p role="status" className="text-[13px] font-semibold">Running {undone.command}…</p> : <UndoOut undo={undone} />}
+      </div>}
       {!read && <Skeleton why="Reading the Levers pages…" />}
       {unbuilt && <Skeleton why={read.error} />}
       {failed && (

@@ -64,6 +64,11 @@
 //   POST /api/repos/<slug>/tickets/<KEY>/undo-not-now {}          not-now.mjs clear "<question>", in that batch's
 //                                 state: the newest entry the not-now register holds for <KEY>, put off in
 //                                 the last UNDO_MS; none is 400 and runs nothing
+//   POST /api/repos/<slug>/levers {op, lever, choice?}  levers.mjs decide <repo> <lever> <choice> (op decide)
+//                                 or levers.mjs undo <repo> <lever> (op undo); levers' refusal (exit 2,
+//                                 nothing written) is 409. One that took tells the change stream at once
+//   POST /api/levers/rebuild {}   levers-view.mjs build, one at a time across the machine: 200 on exit 0,
+//                                 else 500. One that took tells the change stream at once
 // Subscription writes (Usage & costs, screen-spec §11.4) run desk-env, one at a time across the machine;
 // desk-env's refusal (exit 1 or 4, nothing changed) is 409 with its text as written. One that took tells
 // the change stream at once.
@@ -123,7 +128,9 @@
 // `settled_at` (the last settling list's time), `github` (what the last check of GitHub found:
 // { ok } or { ok: false, reason: 'down' | 'signin', detail }), `next_pass_at` / `next_checkin_at`, and
 // `recorded`: the answers needs-you's records log holds from the last RECORDED_MS, wherever they were
-// recorded ({ at, batch, key, action, line }, at most MAX_RECORDED, newest last).
+// recorded ({ at, batch, key, action, line }, at most MAX_RECORDED, newest last). The items end with the
+// levers waiting on a decision in the last Levers build (desk-ui-levers.mjs inboxItems), which needs-you
+// does not list.
 // ?settle=1 first checks GitHub, then, while it answers, runs the settling list: at most once a
 // minute, and a request while one runs gets that one's answer.
 //
@@ -360,6 +367,16 @@ export const ADD_WAIT_MS = 10 * 60 * 1000;
 // each Cost Explorer request is billed, so it keeps cost-cache's own once-a-day rule.
 const COSTS_LANE = ':costs';
 const COST_FIELDS = new Set(['supplier']);
+// A lever decision or undo (levers.mjs): a lever, or a pair as <a>+<b>, and a choice as the item offers it.
+const LEVER_FIELDS = new Set(['op', 'lever', 'choice']);
+const LEVER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}(\+[A-Za-z0-9][A-Za-z0-9_-]{0,63})?$/;
+// A choice is a lever's value as the registry names it, which may hold a slash (opencode-go/kimi-k3.1-pro);
+// levers checks it against the registry itself. It goes to levers as one argument, never through a shell.
+const CHOICE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,79}$/;
+// levers exits 0 once recorded (or with nothing to undo), 2 on a refusal that wrote nothing.
+const LEVER_STATUS = { 0: 200, 2: 409 };
+// The Levers rebuild runs one at a time across the machine.
+const LEVERS_LANE = ':levers';
 // The By caller split reads every session transcript, which takes seconds: once per window this often.
 const CALLERS_MS = 5 * 60 * 1000;
 const binDir =() => (testHome() && process.env.DESK_UI_TEST_BIN) || HERE;
@@ -658,9 +675,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   const clock = events.now ?? Date.now; // the feed's, which dates each model it reads
   // The Levers reads (desk-ui-levers.mjs), loaded with the first one: they import the Levers build.
   let levers = null;
+  const leversOf = async () => (levers ??= (await import('./desk-ui-levers.mjs')).makeLevers({ now: clock }));
   const leversRead = async (page) => {
-    levers ??= (await import('./desk-ui-levers.mjs')).makeLevers({ now: clock });
-    return page === 'ops' ? levers.ops() : levers.page(page);
+    const l = await leversOf();
+    return page === 'ops' ? l.ops() : l.page(page);
   };
   const prs = makePrReader(pr);
   const streams = makeWorkerStreams({ tilde, ...workers });
@@ -862,11 +880,49 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         const ran = await run(join(binDir(), file), p.args, p.at);
         audit(path, [file, ...p.shown], ran.exit, p.extra);
         if (p.changed && ran.exit === 0) feed.changed();
-        return { ran: p.readBack ? { ...ran, ...(await p.readBack(ran)) } : ran };
+        return { ran: p.readBack ? { ...ran, ...(await p.readBack(ran)) } : ran, statuses: p.statuses };
       });
     } catch (e) { console.error(`desk-ui: ${label}: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
     if (done.refuse) return refuse(res, ...done.refuse);
-    return send(res, STATUS[done.ran.exit] ?? 500, done.ran);
+    return send(res, (done.statuses ?? STATUS)[done.ran.exit] ?? 500, done.ran);
+  }
+
+  // POST /api/repos/<slug>/levers {op, lever, choice?}: levers decide <repo> <lever> <choice>, or levers
+  // undo <repo> <lever>, in the repo's lane. levers checks the lever and choice itself; its refusal (exit 2,
+  // nothing written) is 409 with its words as written.
+  async function leverWrite(req, res, path, slugPart, query) {
+    const body = await jsonOnly(req, res, query, LEVER_FIELDS);
+    if (!body) return;
+    let slug;
+    try { slug = decodeURIComponent(slugPart); } catch { return refuse(res, 400, 'repo', 'That is not a configured repo.'); }
+    const { op, lever, choice } = body;
+    if (op !== 'decide' && op !== 'undo') return refuse(res, 400, 'op', 'op is decide or undo.');
+    if (typeof lever !== 'string' || !LEVER.test(lever)) return refuse(res, 400, 'lever', "lever is a lever's name, as Levers shows it.");
+    if (op === 'undo' && lever.includes('+')) return refuse(res, 400, 'lever', 'levers undo takes one lever: a call on a pair is changed by deciding it again.');
+    if (op === 'decide' ? !(typeof choice === 'string' && CHOICE.test(choice)) : choice !== undefined) {
+      return refuse(res, 400, 'choice', op === 'decide' ? 'A decision names its choice, as the Inbox offers it.' : 'An undo takes no choice.');
+    }
+    return runPlanned(res, path, slug, 'levers', 'levers.mjs', ({ repo }) => {
+      const args = op === 'decide' ? ['decide', repo, lever, choice] : ['undo', repo, lever];
+      return { args, shown: args, at: { env: E.otherRepoEnv() }, changed: true, statuses: LEVER_STATUS };
+    });
+  }
+
+  // POST /api/levers/rebuild {}: levers-view build, one at a time across the machine (the build takes
+  // its own machine-wide lock too). A build that took tells the change stream at once.
+  async function rebuildLevers(req, res, path, query) {
+    const body = await jsonOnly(req, res, query, new Set());
+    if (!body) return;
+    let ran;
+    try {
+      ran = await inLane(LEVERS_LANE, async () => {
+        const r = await run(join(binDir(), 'levers-view.mjs'), ['build'], { env: E.otherRepoEnv() });
+        audit(path, ['levers-view.mjs', 'build'], r.exit);
+        if (r.exit === 0) feed.changed();
+        return r;
+      });
+    } catch (e) { console.error(`desk-ui: levers rebuild: ${e.message}`); return refuse(res, 500, 'read', "Could not run desk's command; see the server log."); }
+    return send(res, ran.exit === 0 ? 200 : 500, ran);
   }
 
   // A write run on one batch's queue and state, from outside any repo's checkout.
@@ -1453,7 +1509,11 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       }
       // An action the record route takes only with the repo's name typed says so, as confirm: 'typed'.
       const items = (list.items ?? []).map((i) => ({ ...i, actions: (i.actions ?? []).map((a) => (grantsBatch(i, a.action) ? { ...a, confirm: 'typed' } : a)) }));
-      return send(res, 200, { ...list, items, grants, settled_at: inboxState.settledAt, github: inboxState.github,
+      // The levers waiting on Ben, from the last Levers build: needs-you neither lists nor counts them.
+      let leverItems = [];
+      try { leverItems = (await leversOf()).inboxItems(); } catch (e) { console.error(`desk-ui: inbox: levers: ${e.message}`); }
+      items.push(...leverItems);
+      return send(res, 200, { ...list, items, count: (list.count ?? 0) + leverItems.length, grants, settled_at: inboxState.settledAt, github: inboxState.github,
         next_pass_at: nextPassAt(all, now), next_checkin_at: iso(await nextCheckinOf(all.map((r) => r.slug), now)), recorded });
     } catch (e) { console.error(`desk-ui: inbox: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
   }
@@ -2139,6 +2199,9 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (path === '/api/logins') return method === 'POST' ? loginWrite(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/terminal') return method === 'POST' ? openFolder(req, res, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/costs/refresh') return method === 'POST' ? refreshCosts(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
+      const lw = path.match(/^\/api\/repos\/([^/]+)\/levers$/);
+      if (lw) return method === 'POST' ? leverWrite(req, res, path, lw[1], query) : refuse(res, 405, 'method', 'POST only.');
+      if (path === '/api/levers/rebuild') return method === 'POST' ? rebuildLevers(req, res, path, query) : refuse(res, 405, 'method', 'POST only.');
       if (path === '/api/sessions') {
         if (method === 'POST') return startConversation(req, res, query);
         if (method === 'GET') return send(res, 200, { items: broker.list() });
