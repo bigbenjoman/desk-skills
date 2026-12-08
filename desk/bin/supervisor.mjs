@@ -55,7 +55,9 @@
 //     once its Jira ticket was edited (intake.mjs readmit);
 //   - then, where config §3 sentry-read is `yes`, runs the Sentry watcher (sentry-watch.mjs) at most
 //     every 5 minutes: it records each issue matching §3b Sentry anomaly rule once and starts at most
-//     one investigator at a time, or hands the issue to the check-in digest; its lines follow intake's;
+//     one investigator at a time, or hands the issue to the check-in digest; each tick, whatever
+//     sentry-read says now, it records what each investigator found and stops one past its time; its
+//     lines follow intake's;
 //   - once a pass reports the batch idle, runs no pass and starts no driver until the queue changes
 //     (a new batch, or a ticket admitted or requeued into this one), a park is answered (answer.mjs),
 //     or, with anything parked, failed or held behind a blocker in no batch (held_outside), or a PR

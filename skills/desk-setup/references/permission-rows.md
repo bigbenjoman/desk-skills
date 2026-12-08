@@ -127,6 +127,7 @@ a row changes, say which of these applies.
 | `desk-ci.mjs protection` | `ci-protection` (unset is `ask`; `no` refuses every `--apply`) |
 | `desk-env sentry api` | `sentry-read` (`yes`, or `ask` with `--approved` outside an autopilot worker; unset reads as `no`) |
 | `sentry-watch.mjs` (each supervisor tick) | `sentry-read` (short of `yes`, no poll), `investigator-run` (short of `yes`, a matching issue goes to the digest instead) |
+| `investigator.mjs` (started by the watcher) | `jira-create` (short of `yes`, its drafted Bug goes to the digest unfiled), `jira-comment` (short of `yes`, an existing ticket's event count goes to the digest instead), `autopilot-workers` (through `intake.mjs push`) |
 | `desk-jira create`, `create-batch` | `jira-assign-self` (a new ticket with no assignee given is assigned to you) |
 | `clearance-state.mjs` | `pr-merge-green`, `merge-feedback-first` |
 | `/desk-checkout`'s collectors (`github_activity.py`, `jira_activity.py`, `claude_activity.py`, `worklog_activity.py`) | `read-own-work`, `read-transcripts`, per repo; `read-others` for `github_activity.py`'s count of everyone's merged PRs (`ask` needs `--include-others <slug>`, not `--include`) |

@@ -158,12 +158,28 @@ spine and owner-table approval.
 Sentry anomaly rule are set: at most every 5 minutes, `sentry-watch.mjs` lists the issues in §4
 Sentry projects and environment matching the rule's query and records each once, by Sentry id, in
 `<state>/sentry.json`. One under the rule's events or users is checked again each poll for 24 hours.
-One at or over both starts an investigator (`investigator.mjs <issue id>`, its log in <!-- prose-ok: DS-212 builds investigator.mjs; until then the watcher hands the issue to the digest -->
+One at or over both starts an investigator (`investigator.mjs <issue id>`, its log in
 `<state>/investigators/`), one at a time per repo: while one runs, the next waits for a later tick.
 Short of §3 `investigator-run` `yes`, at §3b Investigations per day, or with no investigator
 installed, it goes to the check-in digest with its Sentry link instead;
 `sentry-watch.mjs clear <issue id>` takes it off. A failed Sentry call records nothing, the tick's
 report says why, and the next tick polls again.
+
+**The investigator** reads the issue and its latest event from Sentry. Where an open ticket in §4
+Jira project already names the issue's short id, it files nothing and adds the latest event count to
+that ticket as a comment. Otherwise a fresh, low-effort headless session reads an export of origin's
+default branch at one commit, with Read, Grep and Glob alone. It is given what the event says with
+personal data taken out (no request, user, breadcrumbs or local variables), and answers `bug` or
+`none`. For a bug, the investigator lints and creates one Bug in desk-jira's template Bug layout. The
+Bug carries §3b Investigator labels and Expedite label, a size, and the §4 Priority asked for. Where
+that is one of §4 Priorities only you set, it gets the highest one left, and its case goes to the
+digest. Then the investigator pushes it (`intake.mjs push`). For `none`, it files nothing, and its
+reason goes to the digest with the Sentry link. It writes only
+`<state>/investigators/<issue id>.result.json`. Each tick, whatever §3 `sentry-read` says now, the
+watcher records that result on the issue in `sentry.json` (`result`, `ticket`, `reason`). It adds
+the session's cost to `<state>/investigator.jsonl` and the batch notes, as the decider's is
+recorded. One still running after 20 minutes is stopped, its process group with it, and recorded
+`timed out`. No Jira write starts after 15 minutes, so a stopped one has pushed nothing.
 
 **By hand**, `/desk-admit <TICKET>...` makes the same checks now on the tickets the person names and
 admits each that passes into the supervisor's batch (`intake.mjs admit`), with no query needed;

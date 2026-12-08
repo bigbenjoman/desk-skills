@@ -71,6 +71,8 @@ const writeSentry = (state, r) => writeTextAtomic(sentryPath(state), `${JSON.str
 // Where an investigator writes what it found, and how far it got: {stage, created?} while it runs,
 // then {done: true, result, summary, ticket?, reason?, digest?, session, cost, ended_at}.
 export const resultPath = (state, id) => join(state, 'investigators', `${id}.result.json`);
+// The stages an investigator reaches only once its session has started.
+const SESSION_STAGES = new Set(['investigating', 'creating', 'pushing']);
 
 // An investigated issue the digest lists: its result carries a digest text not yet cleared.
 const listedInvestigation = (e) => e.outcome === 'investigated' && !!e.digest && !e.cleared_at;
@@ -147,7 +149,10 @@ export function settleInvestigators(state, reg, now = new Date()) {
     if (e.result === 'timed out' && e.pid && alive(e.pid)) stopGroup(e.pid, 'SIGKILL');
     if (e.result || !e.started_at) continue;
     const r = readJson(resultPath(state, id), null);
+    // One that ended before investigators wrote results has nothing to record.
+    if (!r && e.ended_at) continue;
     const short = e.issue?.short_id ?? id;
+    const ran = SESSION_STAGES.has(r?.stage);
     let got;
     if (r?.done) {
       got = { result: String(r.result ?? 'failed'), summary: String(r.summary ?? r.result ?? ''), ticket: r.ticket ?? null, reason: r.reason ?? null,
@@ -157,11 +162,11 @@ export function settleInvestigators(state, reg, now = new Date()) {
       stopGroup(e.pid, 'SIGTERM');
       const made = r?.created ? `; it had created ${r.created}, which was not pushed` : r?.stage ? `; it was ${r.stage}` : '';
       const mins = Math.round(INVESTIGATOR_TIMEOUT_MS / 60000);
-      got = { result: 'timed out', summary: `timed out after ${mins} minutes and was stopped${made}`, ticket: r?.created ?? null, session: true, cost: null, ended_at: at,
+      got = { result: 'timed out', summary: `timed out after ${mins} minutes and was stopped${made}`, ticket: r?.created ?? null, session: ran, cost: null, ended_at: at,
         digest: `the investigator ran past ${mins} minutes and was stopped, nothing pushed${made}; its log is ${e.log ?? 'missing'}` };
     } else {
       const made = r?.created ? `; it had created ${r.created}, which was not pushed` : '';
-      got = { result: 'failed', summary: `ended without a result${made}`, ticket: r?.created ?? null, session: !!r?.stage, cost: null, ended_at: at,
+      got = { result: 'failed', summary: `ended without a result${made}`, ticket: r?.created ?? null, session: ran, cost: null, ended_at: at,
         digest: `the investigator ended without a result${made}; its log is ${e.log ?? 'missing'}` };
     }
     // One stopped or crashed never removed the code it exported.

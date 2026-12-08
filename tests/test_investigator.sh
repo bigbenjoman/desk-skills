@@ -88,7 +88,7 @@ for a; do url="\$a"; done
 echo "\$url" >> "$T/curl.calls"
 case "\$url" in
   https://sentry.io/api/0/organizations/acme/issues/*/events/latest/) cat "$T/sentry/event.json" ;;
-  https://sentry.io/api/0/organizations/acme/issues/?*) cat "$T/sentry/issues.json" ;;
+  https://sentry.io/api/0/organizations/acme/issues/\?*) cat "$T/sentry/issues.json" ;;
   https://sentry.io/api/0/organizations/acme/issues/*/) cat "$T/sentry/issue.json" ;;
   *) echo '{"detail":"not found"}'; exit 22 ;;
 esac
