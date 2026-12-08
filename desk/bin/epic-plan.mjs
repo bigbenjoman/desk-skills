@@ -247,17 +247,25 @@ function fieldKeys(id, catalog) {
     .filter(Boolean).map((k) => k.toLowerCase());
 }
 
-// One required field, for a person or a drafter to read.
-function fieldLine(id, catalog) {
+// §4 Priorities only you set, lower-cased.
+const userOnly = () => { try { return [].concat(E.configValues('jira-priority-user-only') ?? []).map((v) => String(v).trim().toLowerCase()); } catch { return []; } };
+
+// One required field, for a person or a drafter to read. The drafter is never offered a value of §4
+// Priorities only you set; the person's own edit may give one (`withUserOnly`), as their answer is
+// that row's approval.
+function fieldLine(id, catalog, { withUserOnly = false } = {}) {
   const name = catalog.names[id];
   let values = catalog.allowed[id] ?? [];
-  if (rowNames('jira-priority', id)) {
-    let top = [];
-    try { top = [].concat(E.configValues('jira-priority-user-only') ?? []).map((v) => String(v).toLowerCase()); } catch { /* none to leave out */ }
+  if (!withUserOnly && rowNames('jira-priority', id)) {
+    const top = userOnly();
     values = values.filter((v) => !top.includes(v.toLowerCase()));
   }
   return `${name ? `${name} (${id})` : id}${values.length ? `, one of ${values.join(', ')}` : ''}`;
 }
+
+// The values of §4 Priorities only you set that the person's edit names in its own words: those it
+// approves (desk-jira create --approved). The editor's draft alone never approves one.
+const namedTop = (edit) => userOnly().filter((v) => new RegExp(`(^|[^\\w-])${v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i').test(String(edit ?? '')));
 
 // What filing `draft` sends, and what it lacks: its parts, plus {fields: [`id=value`], missing: [line]}.
 // Reads Jira only where the repo has fields to carry. The draft's type decides which it needs, and a field
@@ -289,8 +297,8 @@ const missingText = (spine) => `its spine has no value for ${spine.missing.join(
 // The drafter's or editor's section on the fields the spine must carry, opening with `lead`; empty where
 // it must carry none.
 const DRAFT_FIELDS = 'Write each as its own `Name: value` header line, by the name or id given here. Where the epic has a value for a field the spine shares, such as a priority, use it. Leave out any you cannot work out: the person is asked for it. Do not guess.';
-const EDIT_FIELDS = 'A field the edit gives a value for goes in the draft as its own `Name: value` header line, by the name or id given here.';
-function fieldsSection(lead, env) {
+const EDIT_FIELDS = 'A field the edit gives a value for goes in the draft as its own `Name: value` header line, by the name or id given here. Where a field lists its values, a value not among them is one the field does not have: apply none of the edit, and say so naming the values listed.';
+function fieldsSection(lead, env, opts) {
   const need = spineFields('Story');
   const all = [...new Set([...need, ...spineFields('Task')])];
   if (!all.length) return [];
@@ -300,7 +308,7 @@ function fieldsSection(lead, env) {
     '',
     lead,
     '',
-    ...all.map((id) => `- ${fieldLine(id, catalog)}`),
+    ...all.map((id) => `- ${fieldLine(id, catalog, opts)}`),
     '',
   ];
 }
@@ -592,11 +600,17 @@ function linkRefusal(blocks) {
 
 // Files the drafted spine under the epic (desk-jira's gate, §3 jira-create): {key} or {why}. Everything
 // that can refuse it without Jira is asked first, so a refusal leaves nothing filed.
-function fileSpine({ epic, state, env, draft }) {
+// `approved` ({values, said}): the §4 Priorities only you set values the person's own edit gave, and
+// their words, passed as --approved when the spine carries one.
+function fileSpine({ epic, state, env, draft, approved }) {
   const grant = E.permission('jira-create');
   if (grant !== 'yes') return { why: `filing its spine needs config §3 ${E.permissionKey('jira-create')} to be "yes" (it is "${grant}")` };
   const spine = readSpine(draft, env);
   if (spine.missing.length) return { why: missingText(spine) };
+  const top = userOnly();
+  const given = spine.fields.map((f) => f.split('=')).find(([id, v]) => rowNames('jira-priority', id) && top.includes(v.trim().toLowerCase()))?.[1].trim();
+  const yes = given && (approved?.values ?? []).includes(given.toLowerCase())
+    ? ['--approved', `set to ${given} by the person's answer to the plan for ${epic} in /desk-needs-you: ${cut(String(approved.said ?? '').replace(/\s+/g, ' ').trim(), 300)}`] : [];
   if (!spine.summary) return { why: 'its spine draft has no summary line' };
   const noLink = linkRefusal(spine.blocks);
   if (noLink) return { why: noLink };
@@ -608,7 +622,7 @@ function fileSpine({ epic, state, env, draft }) {
   const file = join(state, 'spine.md');
   writeFileSync(file, `${spine.body || spine.summary}\n`);
   // desk-jira sends a body only from inside the repo, $DESK_STATE or a temp dir.
-  const r = run('desk-jira', ['create', spine.type, spine.summary, file, `parent=${epic}`, ...spine.fields], { ...env, DESK_STATE: state });
+  const r = run('desk-jira', ['create', spine.type, spine.summary, file, `parent=${epic}`, ...spine.fields, ...yes], { ...env, DESK_STATE: state });
   const key = E.createdJiraKey(r.stdout);
   return r.status === 0 && key ? { key } : { why: `filing its spine was refused (${lastLine(r)})` };
 }
@@ -643,7 +657,7 @@ function startPlan({ epic, state, env, children }) {
     spine = plan.spine;
     // Filed once: a start that stops after filing finds its key here next time.
     if (!spine) {
-      const f = fileSpine({ epic, state, env, draft: plan.draft });
+      const f = fileSpine({ epic, state, env, draft: plan.draft, approved: plan.approved });
       if (f.why) return f;
       spine = f.key;
       writeFileSync(path, `${JSON.stringify({ ...plan, spine }, null, 2)}\n`);
@@ -689,7 +703,7 @@ function editPlan({ epic, state, env, children, edit, claude }) {
   const plan = before?.draft ? before : null;
   let planText = '';
   try { planText = readFileSync(planFile(state), 'utf8'); } catch { /* the prompt says so */ }
-  const prompt = editPrompt({ epic, edit, planText, plan, children, fields: plan ? fieldsSection(EDIT_FIELDS, env) : [] });
+  const prompt = editPrompt({ epic, edit, planText, plan, children, fields: plan ? fieldsSection(EDIT_FIELDS, env, { withUserOnly: true }) : [] });
   writeFileSync(join(state, 'plan-edit.prompt.md'), prompt);
   const r = headless(claude, prompt, env);
   if (r.error || r.status !== 0) return { why: `your edit was not applied: the plan editor failed (${lastLine(r)})` };
@@ -698,6 +712,9 @@ function editPlan({ epic, state, env, children, edit, claude }) {
   if (e.cannot) return { why: `your edit could not be applied: ${e.cannot}` };
   const kept = children.filter((c) => !e.drop.includes(c));
   if (!kept.length) return { why: 'your edit could not be applied: it leaves no child to build' };
+  // A priority only the person sets, named in their own edit, is their approval of it for the spine.
+  const named = e.plan ? namedTop(edit) : [];
+  if (named.length) e.plan.approved = { values: named, said: String(edit) };
   if (e.plan) writeFileSync(path, `${JSON.stringify(e.plan, null, 2)}\n`);
   const v = planOf(kept, env);
   const qs = v.why ? [v.why] : epicQuestions(v, epic);

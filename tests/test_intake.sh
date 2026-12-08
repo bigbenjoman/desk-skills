@@ -1551,8 +1551,26 @@ answer E-33 start; out=$(btick)
 check "DS-434 AC2: a start with the value still missing asks again, and files nothing" '[ "$(eget E-33 tickets.E-33.state)" = parked ] && grep -q "was not started, because its spine has no value for Launch Priority" <<< "$(pq E-33)" && ! grep -q "^create" "$T/jira.calls" && [ "$(node -e "console.log(JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\")).spine)" "$ES/E-33/feature.json")" = null ]'
 editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P2"), owners: { AC1: "E-34" } }, drop: [] }))' "$PART")"
 answer E-33 "Launch Priority is P2"; out=$(btick)
-check "DS-434 AC2: an edit naming the value gets past it, and the editor is told the fields" 'grep -q "customfield_10208=M customfield_10207=P2$" "$T/jira.calls" && grep -q "^- Launch Priority (customfield_10207), one of P1, P2$" "$ES/E-33/plan-edit.prompt.md" && [ "$(eget E-33 tickets.E-33)" = undefined ]'
+check "DS-434 AC2: an edit naming the value gets past it, and the editor is told the fields" 'grep -q "customfield_10208=M customfield_10207=P2$" "$T/jira.calls" && grep -q "^- Launch Priority (customfield_10207), one of P0, P1, P2$" "$ES/E-33/plan-edit.prompt.md" && [ "$(eget E-33 tickets.E-33)" = undefined ]'
 cleared E-33
+
+# DS-1317: a priority only the person sets, named in their own edit, is their approval of it.
+startepic E-49 E-50; drafted "$PART" E-50; out=$(admit E-49 --by ben); clear_calls
+editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P0"), owners: { AC1: "E-50" } }, drop: [] }))' "$PART")"
+answer E-49 "Edit: set Launch Priority to P0 on the spine, then start the batch."; out=$(btick)
+check "DS-1317 AC1: the editor is offered a priority only the person sets, and their edit naming it files the spine with it, approved" 'grep -q "^- Launch Priority (customfield_10207), one of P0, P1, P2$" "$ES/E-49/plan-edit.prompt.md" && grep -q "customfield_10208=M customfield_10207=P0 --approved set to P0 by the person.s answer to the plan for E-49 in /desk-needs-you: Edit: set Launch Priority to P0 on the spine, then start the batch." "$T/jira.calls" && [ "$(eget E-49 tickets.E-49)" = undefined ]'
+check "DS-1317 AC2: the drafter is still offered only the values outside Priorities only you set" 'grep -q "^- Launch Priority (customfield_10207), one of P1, P2$" "$ES/E-49/plan-draft.prompt.md"'
+cleared E-49
+startepic E-51 E-52; drafted "$PART" E-52; out=$(admit E-51 --by ben); clear_calls
+editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P0"), owners: { AC1: "E-52" } }, drop: [] }))' "$PART")"
+answer E-51 "Launch Priority is the top one"; out=$(btick)
+check "DS-1317: a priority only the person sets that their edit does not name is filed with no approval" 'grep -q "customfield_10207=P0$" "$T/jira.calls" && ! grep -q -- "--approved" "$T/jira.calls"'
+cleared E-51
+startepic E-53 E-54; drafted "$PART" E-54; out=$(admit E-53 --by ben); clear_calls
+editor '{"cannot": "Launch Priority has no value P9: it accepts P0, P1, P2"}'
+answer E-53 "Launch Priority is P9"; out=$(btick)
+check "DS-1317 AC3: an edit naming a value the field does not have comes back unapplied, naming the field's values" 'grep -qF "Where a field lists its values, a value not among them is one the field does not have" "$ES/E-53/plan-edit.prompt.md" && grep -q "your edit could not be applied: Launch Priority has no value P9: it accepts P0, P1, P2" <<< "$(pq E-53)" && ! grep -q "^create" "$T/jira.calls"'
+cleared E-53
 
 # When Jira's field names cannot be read, a header by a name only they hold cannot be matched, and it says so.
 startepic E-35 E-36; drafted "Spine: the AC1 spec
