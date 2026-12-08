@@ -233,6 +233,13 @@ check "DS-313 AC2: a PR that is not the batch'\''s is not named, and nothing mer
 echo 'not json' > "$T/prs.json"
 loop
 check "AC1: a loop that cannot list PRs exits 1 without sleeping"    '[ $rc -eq 1 ] && [ ! -e "$T/sleeps" ] && echo "$out" | grep -q "could not list PRs"'
+# DS-1396 AC3: a driver of its own that keeps failing to list waits 120s, doubling to at most 600s; a list
+# that answers starts it over. $T/loopstub's sleep runs $T/between.<n> after loop <n>.
+rm -f "$T/sleeps"; printf '#!/bin/sh\necho "{}" > "%s/prs.json"\n' "$T" > "$T/between.5"; printf '#!/bin/sh\necho "not json" > "%s/prs.json"\n' "$T" > "$T/between.6"
+chmod +x "$T/between.5" "$T/between.6"
+out=$(PATH="$T/loopstub:$PATH" FAKE_LOOPS=7 FAKE_BETWEEN="$T/between" MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "T-1" 2>&1); rc=$?
+check "DS-1396 AC3: a driver whose list keeps failing waits 120, 240, 480, 600, 600s; after a list answers, 120s again" '[ "$(sed -n "1,5p;7p" "$T/sleeps" | paste -sd" " -)" = "120 240 480 600 600 120" ] && echo "$out" | grep -q "could not list PRs (gh: .*); 3 in a row, tried again in 480s"'
+rm -f "$T/between.5" "$T/between.6" "$T/sleeps"
 
 # ---- --log: the driver appends its own output, so it is started with no shell redirect -----------
 echo '{}' > "$T/prs.json"

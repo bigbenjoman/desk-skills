@@ -483,7 +483,7 @@ cd "$DESK_REPO_ROOT" || exit 1
 # only when the last loop that logged about it said something else: each key keeps the lines of the
 # loop that last logged it in $SAID/<key>, under that loop's number, and the loop before's in .prev.
 # Files rather than variables, since log also runs in subshells.
-LOOP=0; SAID=""
+LOOP=0; SAID=""; LIST_RUN=0
 log(){
   local msg="$*" key=""
   case "$msg" in
@@ -2321,7 +2321,15 @@ while true; do
   # Signed out, every later loop fails the same way, so the driver stops and says so: the supervisor
   # reads this line as the reason, rather than a driver that runs and never merges.
   if [ "$rc" -eq 4 ]; then log "FAIL: gh is signed out ($(gh_err_line "$GH_ERR")) — nothing can merge until \`gh auth login\`; stopping"; exit 1; fi
-  [ "$rc" -eq 0 ] || { log "could not list PRs (gh: $(gh_err_line "$GH_ERR"))"; pause 120 1; continue; }
+  # A failed list is tried again after a wait that grows with each failure in a row (list_wait), so a list
+  # GitHub keeps timing out is not asked for every 2 minutes; one refused for the rate limit waits 120s.
+  if [ "$rc" -ne 0 ]; then
+    LIST_RUN=$((LIST_RUN + 1)); wait_s=$(list_wait "$LIST_RUN")
+    if grep -qiE 'rate limit' "$GH_ERR" 2>/dev/null; then wait_s=120; fi
+    log "could not list PRs (gh: $(gh_err_line "$GH_ERR")); $LIST_RUN in a row, tried again in ${wait_s}s"
+    pause "$wait_s" 1; continue
+  fi
+  LIST_RUN=0
   [ ! -s "$GH_ERR.states" ] || log "could not read the checks of every listed PR (gh: $(gh_err_line "$GH_ERR.states")); each one unread is gated afresh"
   note_repairs </dev/null
   drafts=$(printf '%s\n' "$list" | awk -F'\t' '$2 == "true" { printf "#%s ", $1 }'); [ -n "$drafts" ] && log "draft (still reviewing): $drafts"

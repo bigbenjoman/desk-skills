@@ -11,7 +11,9 @@
 #   - reads the open PRs on every base in one `gh pr list`, without their checks, keeps the author's, and
 #     reads only those PRs' checks (pr-states.mjs), into <state>/merge-driver/open-prs.json. A list
 #     that fails is logged with gh's error and its run of failures (list_failed), and the sweep's batches
-#     then list their own PRs, unless GitHub's rate limit is spent;
+#     then list their own PRs, unless GitHub's rate limit is spent. It is not asked for again until a wait
+#     of 120s, doubled for each failure in a row up to 600s, has passed (list_wait), the batches listing
+#     their own meanwhile; the first list that answers starts the wait over;
 #   - runs one loop of each covered batch's own driver in turn (merge-driver.sh --tickets <its tickets>,
 #     with --batch for a named batch), which reads that list instead of asking GitHub again, and merges
 #     onto that batch's base as a driver of its own would. A red base holds only its own batch's loop;
@@ -172,18 +174,28 @@ LIST_FAILS=$(jq -r 'select(now - (.at | fromdateiso8601) < 900) | .failures // 0
 case "$LIST_FAILS" in ''|*[!0-9]*) LIST_FAILS=0 ;; esac
 [ "$LIST_FAILS" -gt 0 ] || rm -f "$LIST_RECORD"
 LIST_SINCE=""; [ "$LIST_FAILS" -eq 0 ] || LIST_SINCE=$(jq -r '.since // empty' "$LIST_RECORD" 2>/dev/null)
+# The list is not asked for again until LIST_NEXT (epoch seconds, `next` in the record, so a restart keeps
+# it): list_wait's 120s, doubled for each failure in a row up to 600s. Until then each batch lists its own
+# PRs, so the backoff holds back only the one list that fails, never a batch's merges. A list refused for
+# the rate limit sets none: that sweep pauses its 120s and tries again, as before.
+LIST_NEXT=0; [ "$LIST_FAILS" -eq 0 ] || LIST_NEXT=$(jq -r '.next // 0 | floor' "$LIST_RECORD" 2>/dev/null)
+case "$LIST_NEXT" in ''|*[!0-9]*) LIST_NEXT=0 ;; esac
+# list_failed <gh's error> [rate]: one more failure in a row, logged and recorded; with `rate`, no backoff.
 list_failed(){
-  local now; now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  local now wait_s=0 more=""; now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   LIST_FAILS=$((LIST_FAILS + 1)); [ -n "$LIST_SINCE" ] || LIST_SINCE="$now"
-  log "could not list the open PRs ($LIST_FAILS in a row since $LIST_SINCE; gh: $1)"
-  if jq -cn --arg repo "$R_REPO" --arg since "$LIST_SINCE" --argjson n "$LIST_FAILS" --arg error "$1" --arg at "$now" \
-    '{repo: $repo, since: $since, failures: $n, error: $error, at: $at}' > "$LIST_RECORD.tmp" 2>/dev/null; then
+  if [ "${2:-}" = rate ]; then LIST_NEXT=0
+  else wait_s=$(list_wait "$LIST_FAILS"); LIST_NEXT=$(( $(date +%s) + wait_s )); fi
+  [ "$wait_s" -eq 0 ] || more="; tried again in ${wait_s}s, each batch listing its own until then"
+  log "could not list the open PRs ($LIST_FAILS in a row since $LIST_SINCE; gh: $1)$more"
+  if jq -cn --arg repo "$R_REPO" --arg since "$LIST_SINCE" --argjson n "$LIST_FAILS" --arg error "$1" --arg at "$now" --argjson next "$LIST_NEXT" \
+    '{repo: $repo, since: $since, failures: $n, error: $error, at: $at, next: $next}' > "$LIST_RECORD.tmp" 2>/dev/null; then
     mv -f "$LIST_RECORD.tmp" "$LIST_RECORD"
   else rm -f "$LIST_RECORD.tmp"; fi
 }
 list_ok(){
   [ "$LIST_FAILS" -eq 0 ] || log "the open PR list answered again, after $LIST_FAILS failure(s) in a row since $LIST_SINCE"
-  LIST_FAILS=0; LIST_SINCE=""; rm -f "$LIST_RECORD"
+  LIST_FAILS=0; LIST_SINCE=""; LIST_NEXT=0; rm -f "$LIST_RECORD"
 }
 
 log "merge driver up for every batch: repo=$R_REPO author=$R_AUTHOR"
@@ -243,19 +255,27 @@ EOF_P
   # many PRs are open: asked with them, GitHub's GraphQL times the list out (HTTP 502/504) once many PRs
   # are open. Then only the author's are read for their checks and
   # review decision (pr-states.mjs, a few to a query), so a loop reuses an unchanged PR's verdict.
-  shared="$OPEN_PRS"; kept_bases=""
-  raw=$(gh pr list --repo "$R_REPO" --state open --limit "$LIST_LIMIT" \
-      --json "number,title,headRefName,baseRefName,isDraft,author" 2>"$GH_ERR"); rc=$?
-  if [ "$rc" -eq 0 ] && ! printf '%s' "$raw" | by_author "$R_AUTHOR" > "$OPEN_PRS" 2>"$GH_ERR"; then
-    rc=1; printf 'its answer was not a PR list\n' >> "$GH_ERR"
+  shared="$OPEN_PRS"; kept_bases=""; now_s=$(date +%s)
+  if [ "$LIST_FAILS" -gt 0 ] && [ "$now_s" -lt "$LIST_NEXT" ]; then
+    # Backing off after a failed list (list_failed): not asked for this sweep.
+    log "the open PR list is not tried again for $((LIST_NEXT - now_s))s more, after $LIST_FAILS failure(s) in a row; each batch lists its own"
+    rc=-1
+  else
+    raw=$(gh pr list --repo "$R_REPO" --state open --limit "$LIST_LIMIT" \
+        --json "number,title,headRefName,baseRefName,isDraft,author" 2>"$GH_ERR"); rc=$?
+    if [ "$rc" -eq 0 ] && ! printf '%s' "$raw" | by_author "$R_AUTHOR" > "$OPEN_PRS" 2>"$GH_ERR"; then
+      rc=1; printf 'its answer was not a PR list\n' >> "$GH_ERR"
+    fi
   fi
   if [ "$rc" -ne 0 ]; then
-    if signed_out "$rc" "$GH_ERR"; then
-      log "FAIL: gh is signed out ($(gh_err_line "$GH_ERR")) — nothing can merge until \`gh auth login\`; stopping"; exit 1
+    if [ "$rc" -gt 0 ]; then
+      if signed_out "$rc" "$GH_ERR"; then
+        log "FAIL: gh is signed out ($(gh_err_line "$GH_ERR")) — nothing can merge until \`gh auth login\`; stopping"; exit 1
+      fi
+      # The GraphQL budget spent: every narrower list fails too until it resets, so none is tried.
+      if grep -qiE 'rate limit' "$GH_ERR" 2>/dev/null; then list_failed "$(gh_err_line "$GH_ERR")" rate; pause 120; continue; fi
+      list_failed "$(gh_err_line "$GH_ERR")"
     fi
-    list_failed "$(gh_err_line "$GH_ERR")"
-    # The GraphQL budget spent: every narrower list fails too until it resets, so none is tried.
-    if grep -qiE 'rate limit' "$GH_ERR" 2>/dev/null; then pause 120; continue; fi
     # Otherwise each batch lists its own PRs, on its base alone, so one failing list never holds them all.
     shared=""; printf '[]' > "$OPEN_PRS"; kept_bases=$(cat "$LIGHT_BASES" 2>/dev/null)
   else

@@ -59,6 +59,15 @@ pause_for(){
 # most the 120s a loop with ready PRs waits anyway.
 hold_left(){ local left=$(( $1 - $(date +%s) )); [ "$left" -ge 1 ] || left=1; [ "$left" -le 120 ] || left=120; echo "$left"; }
 
+# list_wait <failures in a row>: the wait before an open-PR list that failed (other than for the rate
+# limit) is tried again: MERGE_DRIVER_LIST_RETRY_SECS (120), doubled for each failure in a row after the
+# first, up to MERGE_DRIVER_LIST_RETRY_MAX_SECS (600). The first list that answers starts it over.
+list_wait(){
+  local w="${MERGE_DRIVER_LIST_RETRY_SECS:-120}" max="${MERGE_DRIVER_LIST_RETRY_MAX_SECS:-600}" i=1
+  while [ "$i" -lt "$1" ] && [ "$w" -lt "$max" ]; do w=$((w * 2)); i=$((i + 1)); done
+  [ "$w" -le "$max" ] || w="$max"; echo "$w"
+}
+
 # The pause after a loop with no ready PR: MERGE_DRIVER_IDLE_SECS, doubled on each such loop in a row
 # (IDLE_RUN) up to MERGE_DRIVER_IDLE_MAX_SECS, in slices of MERGE_DRIVER_WAKE_SECS. Where the caller sets
 # WAKE_GAP_SECS, a wake cuts a pause short at most once in that many seconds (LAST_WAKE), so workers

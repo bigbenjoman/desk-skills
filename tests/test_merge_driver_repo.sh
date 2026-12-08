@@ -368,14 +368,30 @@ DESK_BATCH=X-1 node "$B/queue.mjs" add T-7 Task A >/dev/null 2>&1; DESK_BATCH=X-
 node -e 'const [f, sha] = process.argv.slice(1); const p = JSON.parse(require("fs").readFileSync(f, "utf8"));
   p[407] = { head: "fix/T-7", base: "feat/x", sha, state: "open", draft: false, checks: [["test", "SUCCESS"]] }; require("fs").writeFileSync(f, JSON.stringify(p))' "$T/prs.json" "$SHA407"
 LREC="$SS/merge-list-failing.json"
+# A clock the test moves (the date stub reads it for `date +%s`), so the list's backoff can be stepped through.
+printf '#!/usr/bin/env bash\nif [ "$*" = "+%%s" ] && [ -f "%s/clock" ]; then cat "%s/clock"; else exec /bin/date "$@"; fi\n' "$T" "$T" > "$T/stub/date"; chmod +x "$T/stub/date"
+C0=$(/bin/date +%s); at(){ echo $((C0 + $1)) > "$T/clock"; }
+# Whether this sweep asked for its list: every ask logs either a failure or nothing, and a sweep that
+# waits logs that it does instead (gh.log cannot tell, as a batch loop's own lists look the same there).
+asked(){ echo "$out" | grep -q "could not list the open PRs"; }
 echo "HTTP 504: We couldn't respond to your request in time. (https://api.github.com/graphql)" > "$T/gh.listbroken"
-sweep
+at 0; sweep
 check "a failed list is logged with gh's error and its count, not a bare line" 'echo "$out" | grep -q "could not list the open PRs (1 in a row since .*; gh: HTTP 504: We couldn.t respond" && ! echo "$out" | grep -q "could not list PRs$"'
 check "a failed list is recorded for the health check, with its count and error" '[ "$(jq -r ".failures, .repo" "$LREC" | paste -sd" " -)" = "1 acme/widgets" ] && jq -r .error "$LREC" | grep -q "HTTP 504"'
 check "with the sweep's list failed, each batch lists its own PRs on its own base, and its PR is still gated" '[ "$(grep -c "^pr list.*--base" "$T/gh.log")" -ge 3 ] && echo "$out" | grep -q "#407 green at 407000000"'
-sweep
+check "AC3: the first failed list is tried again in 120s, kept in the record" 'echo "$out" | grep -q "tried again in 120s" && [ "$(jq -r .next "$LREC")" = $((C0 + 120)) ]'
+at 60; sweep
+check "AC3: before its wait ends the list is not asked for, and each batch lists its own" '! asked && echo "$out" | grep -q "not tried again for 60s more, after 1 failure(s) in a row" && [ "$(grep -c "^pr list.*--base" "$T/gh.log")" -ge 1 ] && [ "$(jq -r .failures "$LREC")" = 1 ]'
+at 120; sweep
 check "a failed list merges a batch's green PR all the same, and says each failure, counting on" 'grep -qx "407 feat/x $SHA407" "$T/merges.log" && echo "$out" | grep -q "could not list the open PRs (2 in a row since"'
 check "the run of failures carries over a restart of the driver" '[ "$(jq -r .failures "$LREC")" = 2 ]'
+check "AC3: the second failure in a row waits 240s" 'echo "$out" | grep -q "(2 in a row since .*tried again in 240s"'
+at 359; sweep
+check "AC3: one second short of 240s, still not asked for" '! asked && echo "$out" | grep -q "not tried again for 1s more, after 2 failure(s) in a row" && [ "$(jq -r .failures "$LREC")" = 2 ]'
+waits=""; for s in 360 840 1440; do at "$s"; sweep; waits="$waits $(echo "$out" | grep -o "tried again in [0-9]*s" | grep -o "[0-9]*")"; done
+check "AC3: the waits grow 480s, then 600s, and stay at 600s" '[ "$waits" = " 480 600 600" ] && [ "$(jq -r .failures "$LREC")" = 5 ] && [ "$(jq -r .next "$LREC")" = $((C0 + 2040)) ]'
+# Back to the run of two the health checks below read.
+jq '.failures = 2' "$LREC" > "$LREC.t" && mv "$LREC.t" "$LREC"
 # The health item: none before 30 minutes in a row, one after, none from a record no running driver keeps.
 hitem(){ node --input-type=module -e "const H = await import('$B/health.mjs'); const r = H.mergeListItem('$SLUG', '$XS', { now: Date.parse('$1') }); console.log(r ? r.push.key + ' ' + r.push.text : 'none')"; }
 jq '.since = "2026-12-04T08:14:00Z" | .at = "2026-12-04T08:40:00Z"' "$LREC" > "$LREC.t" && mv "$LREC.t" "$LREC"
@@ -387,21 +403,25 @@ check "health: a record no driver has written in 15 minutes is no item" '[ "$(hi
 jq --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '.at = $at' "$LREC" > "$LREC.t" && mv "$LREC.t" "$LREC"
 # GitHub's rate limit spent: no narrower list would answer either, so none is tried.
 echo "GraphQL: API rate limit already exceeded for user ID 1." > "$T/gh.listbroken"
-sweep
+at 2040; sweep
 check "a list refused for the rate limit tries no batch's own list and pauses 120s" '[ "$(grep -c "^pr list.*--base" "$T/gh.log")" = 0 ] && [ "$(cat "$T/sleeps")" = 120 ] && echo "$out" | grep -q "gh: GraphQL: API rate limit already exceeded"'
+check "AC3: a list refused for the rate limit sets no backoff: the next sweep asks for it again" '[ "$(jq -r .next "$LREC")" = 0 ] && ! echo "$out" | grep -q "tried again in"'
 rm -f "$T/gh.listbroken"
-sweep
+at 2100; sweep
 check "the first list that answers clears the record and says the run is over" '[ ! -e "$LREC" ] && echo "$out" | grep -q "the open PR list answered again, after 3 failure(s) in a row since 2026-12-04T08:14:00Z"'
+echo "HTTP 504: We couldn't respond to your request in time." > "$T/gh.listbroken"
+at 3000; sweep
+check "AC3: the first list that answers starts the wait over: the next failure waits 120s" 'echo "$out" | grep -q "could not list the open PRs (1 in a row since .*tried again in 120s"'
 printf '{"repo":"acme/widgets","since":"2026-12-01T00:00:00Z","failures":9,"error":"old","at":"2026-12-01T00:30:00Z"}' > "$LREC"
 echo "HTTP 504: We couldn't respond to your request in time." > "$T/gh.listbroken"
-sweep; rm -f "$T/gh.listbroken"
+at 4000; sweep; rm -f "$T/gh.listbroken"
 check "a record no driver has written in 15 minutes is dropped at start: one failure then is the first of a new run" 'echo "$out" | grep -q "could not list the open PRs (1 in a row since 20" && ! echo "$out" | grep -q "since 2026-12-01" && [ "$(jq -r .failures "$LREC")" = 1 ]'
-sweep
+at 4120; sweep
 # The checks read failing: the PRs are listed without them, said with gh's error, and gated afresh.
 touch "$T/gh.statesbroken"
 sweep
 check "checks that cannot be read are said with gh's error, and the list keeps the PRs without them" 'echo "$out" | grep -q "could not read the checks of every one of the author.s open PRs (gh: HTTP 502" && [ "$(jq "[.[] | select(has(\"statusCheckRollup\"))] | length" "$SS/merge-driver/open-prs.json")" = 0 ] && [ "$(jq length "$SS/merge-driver/open-prs.json")" -gt 0 ]'
-rm -f "$T/gh.statesbroken"
+rm -f "$T/gh.statesbroken" "$T/clock" "$T/stub/date"
 cp "$T/prs.json" "$T/prs.many"; jq 'with_entries(select((.key | tonumber) < 1000 or (.key | tonumber) >= 3000))' "$T/prs.many" > "$T/prs.json"
 
 # ---- signed out, the one PR list stops the driver -----------------------------------------------
