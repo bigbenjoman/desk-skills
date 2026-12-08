@@ -16,7 +16,7 @@ import { execFileSync } from 'node:child_process';
 import { attributionForbidden, repoStateOf } from '../desk/bin/desk-env.mjs';
 import { costTable, ticketCost, preflightLine } from '../desk/bin/worker-cost.mjs';
 import { runningHere } from '../desk/bin/maintenance.mjs';
-import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
+import { ranInCloud, deskCommitOf, deskCommitStep, deskPluginStep, staleDesk, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
 import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE, DOCKER_START, cloudIdleNudge, idleSessions, sessionIdle, cloudNudgeWindow, CLOUD_NUDGE_MSG, CLOUD_FOREGROUND } from '../desk/bin/cloud-worker.mjs';
 import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, endedAs, LEASE_REFUSED, WRITER_PUSHED, writerSaid, claimedHead, madeHere, writerMade, writerId, goneClaims, carryGone } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
@@ -879,6 +879,35 @@ t('issue-1552 a feedback try quotes the whole review body, saying where it was c
   t('issue-1779 AC2 no reported commit, none, or an installed release that is not a commit: no finding',
     [null, 'none'].map((r) => staleDesk({ key: 'k', pr: 7, reported: r, installed: full, older: older(true) })).concat(
       ['release-2026-11', null, full.slice(0, 12)].map((i) => staleDesk({ key: 'k', pr: 7, reported: old, installed: i, older: older(true) }))).map(String).join(' '), 'null null null null null');
+}
+// DS-1419: a reviewing session rebuilds its desk plugin from the installed release, and stamps that build.
+{
+  const full = 'c'.repeat(40);
+  const review = { config: { 'review-bar': 'default' }, post: false };
+  const lines = (p) => p.split('\n');
+  const rv = cloudPrompt({ ...base1555, review, desk: full });
+  const step = deskPluginStep(full);
+  const at = lines(rv).indexOf(step);
+  t('DS-1419 AC1 AC2 a reviewing session\'s brief rebuilds the plugin from the installed commit, before step 1',
+    at > 0 && lines(rv)[at + 2].startsWith('1. ') && step.includes(`fetch -q --depth 1 https://github.com/bigbenjoman/desk-skills.git ${full}`) && step.includes(`"version": "0.0.0-${full.slice(0, 12)}"`), true);
+  t('DS-1419 AC1 its stamp reads the build that step left, not ~/.claude/plugins',
+    rv.includes(deskCommitStep({ built: true })) && deskCommitStep({ built: true }).includes(`${CLOUD_MARKETPLACE_DIR}/desk/.claude-plugin/plugin.json`) && !rv.includes('find ~/.claude/plugins'), true);
+  t('DS-1419 no step without review, or without a full installed commit, and the stamp is as before',
+    [cloudPrompt({ ...base1555, desk: full }), ...[null, 'unversioned-2026-12-08T00:00:00Z', 'release-2026-11', full.slice(0, 12)].map((desk) => cloudPrompt({ ...base1555, review, desk }))]
+      .map((p) => !p.includes('Before step 1, make the desk plugin') && p.includes(deskCommitStep())).join(), 'true,true,true,true,true');
+  // The step's own command, run against this checkout (its HEAD, fetched from a local URL in place of
+  // GitHub's), builds the plugin at that commit, so the stamp it gives is the installed commit.
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+  const head = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const out = join(S, 'ds1419-market');
+  const cmd = /`(src="\$\(mktemp -d\)"[^`]+)`/.exec(deskPluginStep(head))[1]
+    .replace('https://github.com/bigbenjoman/desk-skills.git', `file://${root}`).replace(` ${CLOUD_MARKETPLACE_DIR}`, ` ${out}`)
+    .replace('src="$(mktemp -d)"', `src="$(mktemp -d "${S}/src.XXXXXX")"`);
+  let version = null;
+  try { execFileSync('bash', ['-c', cmd], { stdio: 'ignore' }); version = JSON.parse(readFileSync(join(out, 'desk', '.claude-plugin', 'plugin.json'), 'utf8')).version; } catch (e) { version = `failed: ${e.message.split('\n')[0]}`; }
+  t('DS-1419 AC1 the step\'s command builds the plugin at the installed commit', version, `0.0.0-${head.slice(0, 12)}`);
+  t('DS-1419 AC1 the stamp of that build is the installed commit, so the pass logs no stale desk',
+    staleDesk({ key: 'k', pr: 7, reported: deskCommitOf(`<!-- ${DESK_COMMIT_MARK}: ${version} -->`), installed: head, older: () => true }), null);
 }
 // issue-1779 (comment): a fix try sent to a cloud session relays the answers and notes recorded since its last send.
 {

@@ -37,7 +37,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { lockfileManager } from './test-scope.mjs';
-import { CLOUD_ENV_VAR, CLOUD_MARKETPLACE_DIR, DOCKER_START, CLOUD_REVIEW_PLUGIN, deskReviewEnabled, deskReviewSettings, selfReviewOff } from './cloud-worker.mjs';
+import { CLOUD_ENV_VAR, CLOUD_MARKETPLACE_DIR, DESK_SOURCE_REPO, DOCKER_START, CLOUD_REVIEW_PLUGIN, deskReviewEnabled, deskReviewSettings, selfReviewOff } from './cloud-worker.mjs';
 
 export const REGISTRY_MIRROR = 'https://mirror.gcr.io';
 export const SMOKE_FILE = '.desk-cloud-smoke.json';
@@ -232,9 +232,6 @@ export function repoBlock(ghRepo, steps) {
 // sets the environment up (the script's header, `hosts`), so the single environment is taken knowingly.
 export const SHARED_VARS_NOTE = "Every variable set in this environment reaches every desk repo's sessions in it, not only this repo's.";
 
-// The repo the desk plugin is built from in a cloud container: public, so the setup script clones it
-// with no token.
-export const DESK_SOURCE_REPO = 'bigbenjoman/desk-skills';
 // The block that builds CLOUD_REVIEW_PLUGIN's marketplace at CLOUD_MARKETPLACE_DIR, the `directory`
 // source a repo's `.claude/settings.json` names (cloud-worker.mjs deskReviewSettings). The same for every
 // repo, under its own guards, so an environment that serves several holds it once. A failed clone or

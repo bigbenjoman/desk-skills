@@ -184,8 +184,11 @@ export const CLOUD_REVIEW_ROUNDS = 3;
 // (deskCommitStep), which the pass reads (deskCommitOf) and compares with the installed release (staleDesk).
 // The plugin's version is `0.0.0-<12-character commit>` (plugin-build.mjs); `none` with no desk plugin.
 export const DESK_COMMIT_MARK = 'desk-commit';
-export const deskCommitStep = () => `Before you open it, read which desk you run: the \`version\` in the \`.claude-plugin/plugin.json\` of the \`${CLOUD_REVIEW_PLUGIN}\` plugin ` +
-  `(\`find ~/.claude/plugins -path '*desk*/.claude-plugin/plugin.json' -exec grep -H '"version"' {} +\`), which reads \`0.0.0-<commit>\`. ` +
+// `built` is set where the brief has deskPluginStep: the session then reads the build that step left at
+// CLOUD_MARKETPLACE_DIR, the one it reviews with, not a copy Claude Code may hold under ~/.claude/plugins.
+export const deskCommitStep = ({ built = false } = {}) => `Before you open it, read which desk you run: the \`version\` in the \`.claude-plugin/plugin.json\` of the \`${CLOUD_REVIEW_PLUGIN}\` plugin ` +
+  (built ? `(\`grep -H '"version"' ${CLOUD_MARKETPLACE_DIR}/desk/.claude-plugin/plugin.json\`, the build the step before step 1 left)`
+    : `(\`find ~/.claude/plugins -path '*desk*/.claude-plugin/plugin.json' -exec grep -H '"version"' {} +\`)`) + ', which reads `0.0.0-<commit>`. ' +
   `Put \`<!-- ${DESK_COMMIT_MARK}: <commit> -->\` on a line of its own in the PR body, or \`<!-- ${DESK_COMMIT_MARK}: none -->\` where no desk plugin is installed.`;
 // The commit a PR body's desk-commit line names (lowercase hex), 'none', or null where it has no such line.
 export function deskCommitOf(body) {
@@ -205,6 +208,25 @@ export function staleDesk({ key, pr, reported, installed, older }) {
     evidence: [`PR #${pr}'s body: <!-- ${DESK_COMMIT_MARK}: ${reported} -->`, `installed.json commit ${installed}, which has ${reported} as an ancestor`],
     fix: `rebuild the ${CLOUD_REVIEW_PLUGIN} plugin the cloud environment installs from the installed release (plugin-build.mjs), or point the environment's setup at it`,
   };
+}
+
+// DS-1419: the public repo the desk plugin is built from in a cloud container (cloud-env.mjs reviewBlock).
+export const DESK_SOURCE_REPO = 'bigbenjoman/desk-skills';
+// DS-1419: claude.ai keeps a cloud container, and the plugin its setup script built, across desk releases,
+// so a session that reviews with desk first rebuilds that plugin from the installed release, `commit`
+// (installed.json, installed.mjs record): each install changes the brief the pass writes, so no person
+// re-pastes the setup script. Only a full commit gives a step: `unversioned-<at>` and a rollback's
+// `release-<name>` name nothing to fetch, so the build is left as it is (null). A build already at the
+// commit is kept. A failed fetch or build keeps the old one, which the stamp then names (staleDesk).
+export function deskPluginStep(commit) {
+  if (!/^[0-9a-f]{40}$/.test(String(commit ?? ''))) return null;
+  const want = `0.0.0-${commit.slice(0, 12)}`;
+  const plugin = `${CLOUD_MARKETPLACE_DIR}/desk/.claude-plugin/plugin.json`;
+  return `Before step 1, make the desk plugin you review with the installed desk release, \`${commit}\`. ` +
+    `Where \`grep -q '"version": "${want}"' ${plugin}\` fails, rebuild it from that commit: ` +
+    `\`src="$(mktemp -d)" && git -C "$src" init -q && git -C "$src" fetch -q --depth 1 https://github.com/${DESK_SOURCE_REPO}.git ${commit} && git -C "$src" checkout -q FETCH_HEAD && node "$src/desk/bin/plugin-build.mjs" ${CLOUD_MARKETPLACE_DIR}\`. ` +
+    `If that fails, keep the build you have and say so in the PR body. Where you rebuilt it, run desk-review by following \`${CLOUD_MARKETPLACE_DIR}/desk/skills/desk-review/SKILL.md\`, ` +
+    'not the copy Claude Code loaded when this session started.';
 }
 
 // Whether a cloud session has desk-review: the repo's committed `.claude/settings.json` (its text, as
@@ -339,13 +361,16 @@ export const CLOUD_FOREGROUND = 'Run long commands, the test suite among them, i
 // there, and `needs` (cloudNeeds), `setup` and `shots` (servicesSection) say how it starts what it needs.
 // `handoff` is the handoff briefing (handoff.mjs renderHandoff) of a ticket an earlier session on the
 // person's computer worked and pushed: the session builds on that branch rather than cutting
-// it afresh, and the briefing follows the ticket. Null leaves the brief as it was.
-export function cloudPrompt({ key, repo, base, branch, text, tests, rules, review = null, env = null, needs = null, setup = null, shots = shotsRef(branch, new Date().toISOString()), handoff = null }) {
+// it afresh, and the briefing follows the ticket. Null leaves the brief as it was. `desk` is the installed
+// release's commit (installed.json): with `review`, deskPluginStep has the session rebuild its plugin from it.
+export function cloudPrompt({ key, repo, base, branch, text, tests, rules, review = null, env = null, needs = null, setup = null, shots = shotsRef(branch, new Date().toISOString()), handoff = null, desk = null }) {
+  const rebuild = review ? deskPluginStep(desk) : null;
   const run = tests?.length ? `Run ${tests.map((c) => `\`${c}\``).join(' and ')} before you push, and fix what fails.` : 'Run the repo\'s tests for what you change before you push, and fix what fails.';
   return [
     `Work ticket ${key} in ${repo}, unattended: nobody reads this session, so take every call yourself and say what you chose in the PR body.`,
     '',
     ...envCheck(env),
+    ...(rebuild ? [rebuild, ''] : []),
     `1. Do the smallest change that meets the ticket's acceptance criteria below. ${run} ${CLOUD_FOREGROUND}`,
     // A change that branches on a value it never read the source of is the P0 a local review then finds.
     '2. Before you push: where your change branches on a value an API or server state sets (a status, flag, enum or role read from a response or a stored record), read where that value is set, the endpoint, handler or service that assigns it, and check your branch against every value it can set, not only the one the ticket names. If that source is not in this repository, say so in the PR body as a premise: which value, and why it could not be read.',
@@ -353,7 +378,7 @@ export function cloudPrompt({ key, repo, base, branch, text, tests, rules, revie
       ? `3. Commit on the branch named exactly \`${branch}\`: an earlier session's work on this ticket is pushed there, so check it out from origin (cut it from \`${base}\` only where origin has no such branch), build on that work rather than redo it, and push to it.`
       : `3. Commit on a branch named exactly \`${branch}\`, cut from \`${base}\`, and push it to origin.`,
     `4. Open a draft pull request from \`${branch}\` into \`${base}\` with ${key} in its title, and in its body what changed and how you tested it` +
-      `${ticketIssue(key) != null ? `, and the line \`Closes #${ticketIssue(key)}\` on its own, so the issue closes at merge` : ''}. ${deskCommitStep()}`,
+      `${ticketIssue(key) != null ? `, and the line \`Closes #${ticketIssue(key)}\` on its own, so the issue closes at merge` : ''}. ${deskCommitStep({ built: !!rebuild })}`,
     '5. If you cannot finish, push what you have and open the draft PR anyway, with WIP in its title and what is left in its body. When you do finish, take both out: the PR counts as finished only once neither is there.',
     `6. Do not change the ticket in the tracker: you have no access to it, and the orchestrator updates it from your PR.`,
     ...reviewSteps(review),
