@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { addAsk, answerAsk } from '../desk/bin/asks.mjs';
 import { askCovered } from '../desk/bin/covered.mjs';
-import { coveredAnswers, readmitCovered, READMIT_FILE, READMIT_WINDOW_MS } from '../desk/bin/intake.mjs';
+import { coveredAnswers, noteCoveredAsked, readmitCovered, ASKED_FILE, READMIT_FILE, READMIT_WINDOW_MS } from '../desk/bin/intake.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -56,6 +56,24 @@ const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}
   const admits = [];
   await readmitCovered(S, { now: NOW + 1, updatedOf: () => new Date(NOW - 30_000).toISOString(), admit: (k) => { admits.push(k); return admitted(k); } });
   t('AC3 narrow admits it once its criteria were edited after the question, even before the answer', admits, ['DS-1388']);
+}
+
+// narrow, where desk's own writes in the call that asked (a filled size, an assignee) moved the ticket's
+// `updated` past the ask's time: the baseline recorded as that call ended holds until a real edit.
+{
+  const S = scratch('covered-readmit-');
+  const { id } = askCovered(S, 'DS-1389', over, NOW - 60_000);
+  const deskWrote = new Date(NOW - 50_000).toISOString();
+  noteCoveredAsked(S, { updatedOf: () => deskWrote });
+  t('the baseline is the ticket\'s updated as the asking call ended', JSON.parse(readFileSync(join(S, ASKED_FILE), 'utf8')).updated[id], deskWrote);
+  noteCoveredAsked(S, { updatedOf: () => { throw new Error('read once per ask'); } });
+  answerAsk(S, id, { chose: 'narrow', at: NOW });
+  const admits = [];
+  const admit = (k) => { admits.push(k); return admitted(k); };
+  await readmitCovered(S, { now: NOW + 1, updatedOf: () => deskWrote, admit });
+  t('AC3 narrow does not readmit on desk\'s own write after the ask', admits, []);
+  await readmitCovered(S, { now: NOW + 2, updatedOf: () => new Date(NOW - 40_000).toISOString(), admit });
+  t('AC3 an edit after that baseline readmits it, even before the answer', admits, ['DS-1389']);
 }
 
 // A busy intake or a usage limit settles nothing: tried again; drop and other asks are not acted on.

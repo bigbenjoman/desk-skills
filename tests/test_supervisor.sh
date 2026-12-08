@@ -686,7 +686,10 @@ check "DS-1237 AC3 an idle recorded before the rows were kept, with both off, ru
 # DS-1406 AC4: with both rows off, the person's own tickets the last listing named wake a pass on the
 # same interval, so it times their wait (candidates.mjs ownWaitLines); none named, none runs.
 printf '{"at":"2026-01-01T00:00:00Z","own_only":true,"lines":[],"own":["J-1"]}\n' > "$T/state/candidates.json"
-out=$(tick); backdate 1900; out=$(tick)
+# Undo the earlier backdate, so only the interval passing can end the idle.
+backdate -1900; out=$(tick)
+check "DS-1406 AC4 with both rows off and the person's own ticket listed, no pass runs before the interval" '[ "$(count "$T/pass.calls")" = 6 ]'
+backdate 1900; out=$(tick)
 check "DS-1406 AC4 with both rows off and the person's own ticket listed, the idle batch runs a pass once the interval has passed" '[ "$(count "$T/pass.calls")" = 7 ]'
 printf '{"at":"2026-01-01T00:00:00Z","own_only":true,"lines":[],"own":[]}\n' > "$T/state/candidates.json"
 out=$(tick); backdate 1900; out=$(tick)
