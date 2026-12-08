@@ -584,6 +584,41 @@ check "one rewritten, then reset away from origin's commit, is not overwritten: 
   '[ "$(git --git-dir="$T/wb-origin.git" rev-parse refs/heads/fix/W-19)" = "$W19_ORIGIN" ] && field W-19 worktree_busy.why | grep -qF "but origin/fix/W-19 has 1 commit(s) the head does not hold by their patch"'
 check "nor one whose commit someone amended on origin, author, date and subject kept: held" \
   '[ "$(git --git-dir="$T/wb-origin.git" rev-parse refs/heads/fix/W-20)" = "$W20_ORIGIN" ] && field W-20 worktree_busy.why | grep -qF "but origin/fix/W-20 has 1 commit(s) the head does not hold by their patch"'
+# DS-1428: W-25's, W-26's and W-27's origin branch merged its base (x) in; its last worker then rebased
+# onto that base and committed d, so origin's merge is the one commit the head lacks. W-25's and W-27's
+# merge is automatic; W-26's carries an edit of its own, as a hand resolution does. W-27's pass runs a
+# git with no --remerge-diff.
+for k in 25 26 27; do
+  wb_clone "W-$k"; q add "W-$k"
+  git -C "$T/wt/W-$k" checkout -q -b "base-W-$k"; echo x > "$T/wt/W-$k/x.txt"; git -C "$T/wt/W-$k" add x.txt; git -C "$T/wt/W-$k" commit -q -m x
+  git -C "$T/wt/W-$k" checkout -q "fix/W-$k"
+  if [ "$k" = 26 ]; then
+    git -C "$T/wt/W-$k" merge -q --no-ff --no-commit "base-W-$k" >/dev/null; echo e > "$T/wt/W-$k/e.txt"; git -C "$T/wt/W-$k" add e.txt; git -C "$T/wt/W-$k" commit -q --no-edit
+  else
+    git -C "$T/wt/W-$k" merge -q --no-ff --no-edit "base-W-$k"
+  fi
+  git -C "$T/wt/W-$k" push -q origin "fix/W-$k" 2>/dev/null
+  git -C "$T/wt/W-$k" reset -q --hard "base-W-$k"; echo d > "$T/wt/W-$k/d.txt"; git -C "$T/wt/W-$k" add d.txt; git -C "$T/wt/W-$k" commit -q -m d
+  q set "W-$k" "worker_head={\"sha\":\"$(git -C "$T/wt/W-$k" rev-parse HEAD)\"}"
+done
+W25_HEAD=$(git -C "$T/wt/W-25" rev-parse HEAD); W25_ORIGIN=$(git --git-dir="$T/wb-origin.git" rev-parse refs/heads/fix/W-25)
+W26_HEAD=$(git -C "$T/wt/W-26" rev-parse HEAD); W26_ORIGIN=$(git --git-dir="$T/wb-origin.git" rev-parse refs/heads/fix/W-26)
+W27_HEAD=$(git -C "$T/wt/W-27" rev-parse HEAD); W27_ORIGIN=$(git --git-dir="$T/wb-origin.git" rev-parse refs/heads/fix/W-27)
+mkdir -p "$T/old-git"; cat > "$T/old-git/git" <<EOF
+#!/bin/sh
+case "\$*" in *--remerge-diff*) echo "fatal: unrecognized argument: --remerge-diff" >&2; exit 128;; esac
+exec "$(command -v git)" "\$@"
+EOF
+chmod +x "$T/old-git/git"
+wb_fix W-27; out=$(PATH="$T/old-git:$PATH" DESK_CONFIG="$T/config-gp.md" node "$B/pass.mjs" 2>&1)
+check "DS-1428 AC3 with a git that has no --remerge-diff, an origin merge the head lacks is held as before" \
+  '[ "$(git --git-dir="$T/wb-origin.git" rev-parse refs/heads/fix/W-27)" = "$W27_ORIGIN" ] && [ "$(git -C "$T/wt/W-27" rev-parse HEAD)" = "$W27_HEAD" ] && ! grep -q "^W-27 " "$T/wb-spawns" && field W-27 worktree_busy.why | grep -qF "but origin/fix/W-27 has 1 merge commit(s) the head does not hold, whose resolutions git cherry cannot compare, so the pass does not overwrite them"'
+q set W-27 state=done; wb_fix W-25; wb_fix W-26; out=$(DESK_CONFIG="$T/config-gp.md" node "$B/pass.mjs" 2>&1)
+check "DS-1428 AC1 origin's automatic merges are merged into the rebased head, pushed without force, and named in one line" \
+  'h=$(git -C "$T/wt/W-25" rev-parse HEAD) && [ "$(git --git-dir="$T/wb-origin.git" rev-parse refs/heads/fix/W-25)" = "$h" ] && [ "$(git -C "$T/wt/W-25" rev-parse HEAD^1 HEAD^2 | tr "\n" " ")" = "$W25_HEAD $W25_ORIGIN " ] && [ -z "$(git -C "$T/wt/W-25" diff "$W25_HEAD" HEAD)" ] && grep -q "^W-25 " "$T/wb-spawns" && [ "$(echo "$out" | grep -cF "W-25: merged origin/fix/W-25 into ${W25_HEAD:0:9}, the head its last worker rebased it to, and pushed fix/W-25 to ${h:0:9}, no force: origin'"'"'s only commits the head lacked are automatic merges, ${W25_ORIGIN:0:9}, each with an empty remerge-diff")" = 1 ]'
+check "DS-1428 AC2 an origin merge with a hand resolution is held as before, the head untouched" \
+  '[ "$(git --git-dir="$T/wb-origin.git" rev-parse refs/heads/fix/W-26)" = "$W26_ORIGIN" ] && [ "$(git -C "$T/wt/W-26" rev-parse HEAD)" = "$W26_HEAD" ] && ! grep -q "^W-26 " "$T/wb-spawns" && field W-26 worktree_busy.why | grep -qF "but origin/fix/W-26 has 1 merge commit(s) the head does not hold, whose resolutions git cherry cannot compare, so the pass does not overwrite them"'
+q set W-25 state=done; q set W-26 state=done
 # W-21's last worker left a commit unpushed while another push's preview build holds §4 Vercel's
 # preview-build slot: the pass leaves its push for a later pass, then pushes once the slot is free.
 wb_clone W-21; q add W-21; git -C "$T/wt/W-21" commit -q --allow-empty -m "worker's"

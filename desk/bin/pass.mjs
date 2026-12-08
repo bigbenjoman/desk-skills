@@ -6422,6 +6422,20 @@ function busyWorktree(t, { push = false } = {}) {
       freeSlot(slot);
       return worktreeHold(`${why}: its last worker rebased it, and the pass's git push ${lease} origin ${branch} was refused (${lastLine(forced.out)})`, pushCause(forced));
     }
+    // Origin's only extra commits are automatic merges (a merge of the base, say): merged into the head
+    // and pushed, no force, so nothing on origin is overwritten.
+    const merged = merges ? mergeAutoMerges(git, branch, merges.split('\n').filter(Boolean)) : null;
+    if (merged?.head) {
+      const plain = shOut('git', ['-C', wt, 'push', 'origin', branch]);
+      if (plain.ok) {
+        keepSlot(slot);
+        report.recovered.push(`${t.key}: merged origin/${branch} into ${t.worker_head.sha.slice(0, 9)}, the head its last worker rebased it to, and pushed ${branch} to ${merged.head.slice(0, 9)}, no force: origin's only commits the head lacked are automatic merges, ${merged.shas.map((s) => s.slice(0, 9)).join(', ')}, each with an empty remerge-diff`);
+        return null;
+      }
+      git(['reset', '-q', '--keep', t.worker_head.sha]);
+      freeSlot(slot);
+      return worktreeHold(`${why}: its last worker rebased it, and origin/${branch}'s only extra commits are automatic merges, but the pass's git push origin ${branch} of the head with them merged in was refused (${lastLine(plain.out)})`, pushCause(plain));
+    }
     const has = merges ? `${merges.split('\n').filter(Boolean).length} merge commit(s) the head does not hold, whose resolutions git cherry cannot compare`
       : lost ? `${lost.length} commit(s) the head does not hold by their patch` : 'commits git cherry could not compare';
     freeSlot(slot);
@@ -6446,6 +6460,22 @@ function rewriteUndone(git, tip, rw) {
     return { oid, messageHeadline: body ?? '', messageBody: '', authors: [{ name, email }] };
   });
   return [...(rw.strip ? attributionFound({ commits }) : []), ...authorMismatches({ commits }, rw.author)];
+}
+// Origin's branch merged into the head (git merge --no-edit), where every commit origin has that the head
+// lacks is either a merge whose remerge-diff is empty (git merged it with no hand resolution or edit) or
+// in the head by its patch (git cherry). -> { head, shas }: the new head and the merges, or null with the
+// head untouched: a merge with a resolution, a commit the head lacks, a git without --remerge-diff, or a
+// merge that stopped.
+function mergeAutoMerges(git, branch, shas) {
+  const cherry = git(['cherry', 'HEAD', `origin/${branch}`]);
+  if (cherry == null || cherry.split('\n').some((l) => l.startsWith('+'))) return null;
+  if (!shas.every((sha) => git(['show', '--remerge-diff', '--format=', sha]) === '')) return null;
+  if (git(['merge', '-q', '--no-edit', `origin/${branch}`]) == null) {
+    git(['merge', '--abort']);
+    return null;
+  }
+  const head = git(['rev-parse', 'HEAD']);
+  return head ? { head, shas } : null;
 }
 // Origin's commits on `branch` (up to `tip`, none a merge) that git cherry finds no patch for (`lost`,
 // its '+ <sha>' lines) are still the head's when either holds, and the reason, else null:
