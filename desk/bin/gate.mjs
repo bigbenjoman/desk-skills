@@ -597,6 +597,27 @@ const extraOnly = (required, extra) => new Set((extra ?? []).filter((n) => !(req
 // started, on a runner labelled self-hosted, since OFFLINE_RUNNER_MS or longer: their runner is offline.
 // jobOf(jobId): the Actions job as `gh api repos/<repo>/actions/jobs/<id>` gives it, or null when it
 // cannot be read, which leaves the check as it was.
+// How long the gate keeps an Actions job it read by id: the driver runs the gate on every PR each loop,
+// and a queued job's runner is not read again sooner.
+export const JOB_TTL_MS = 5 * 60 * 1000;
+// The cache cachedJob keeps in the directory dir() names (desk-env cacheDir), or one that keeps nothing.
+export function jobsCache(dir, { now = Date.now() } = {}) {
+  let d = null;
+  try { d = dir(); } catch { /* no state dir: nothing kept */ }
+  return openCache(d ? join(d, 'gate-jobs.json') : null, { now, ttl: JOB_TTL_MS });
+}
+// The Actions job `id` of `repo`, as `gh api repos/<repo>/actions/jobs/<id>` gives it, from `cache` while
+// read under JOB_TTL_MS ago, as the fields offlineQueued reads; null unread, which is not kept.
+export function cachedJob(cache, repo, id, run = gh) {
+  const key = `job:${repo}:${id}`, kept = cache.get(key);
+  if (kept !== undefined) return kept;
+  let j = null;
+  try { j = JSON.parse(run(['api', `repos/${repo}/actions/jobs/${id}`])); } catch { return null; }
+  if (!j || typeof j !== 'object') return null;
+  const v = { status: j.status ?? null, labels: j.labels ?? null, created_at: j.created_at ?? null };
+  cache.set(key, v);
+  return v;
+}
 export function offlineQueued(allChecks, { required = [], advisory = [], extra = [], jobOf = () => null, now = Date.now() } = {}) {
   const named = new Set([...required, ...advisory, ...extra]);
   const out = [];
@@ -1106,8 +1127,9 @@ if (isMain) {
       // A hold is for the merge that deploys: one into the repo's default branch (§0, never a batch
       // base). A PR into any other base merges past it, and the hold falls on that base's own PR.
       const defaultBranch = defaultOf(E);
-      const offline = offlineQueued(checks, { required, advisory, extra,
-        jobOf: (id) => { try { return JSON.parse(gh(['api', `repos/${repo}/actions/jobs/${id}`])); } catch { return null; } } });
+      const jobs = jobsCache(E.cacheDir);
+      const offline = offlineQueued(checks, { required, advisory, extra, jobOf: (id) => cachedJob(jobs, repo, id) });
+      jobs.save();
       // Each run's jobs read once, for every gate evaluation below; unreadable reads as null (holds).
       const jobsRead = new Map();
       const jobsOf = (id) => {
