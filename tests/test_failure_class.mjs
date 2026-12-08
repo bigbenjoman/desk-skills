@@ -369,7 +369,7 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   const reads = (states, line = [TIP, REPAIR, BROKE]) => {
     const parents = [...line.slice(1), MB];
     const answers = {
-      [`repos/${R}/compare/main...${HEAD}`]: `${TIP}\t${MB}`,
+      [`repos/${R}/compare/main...${HEAD}`]: JSON.stringify({ base_commit: { sha: TIP }, merge_base_commit: { sha: MB } }),
       [`repos/${R}/compare/${MB}...main?per_page=100`]: line.map((c, i) => `${c}\t${parents[i]}`).join('\n'),
     };
     for (const [sha, c] of Object.entries(states)) answers[`repos/${R}/commits/${sha}/check-runs?check_name=verify&filter=latest&per_page=100`] = runs(c);
@@ -458,7 +458,7 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   // The reads, through gh: the PR's job by name in its failed run, the base's by the job in its check run's URL.
   const R = 'acme/widgets', JOB_PR = '140393593637', JOB_BASE = '777';
   const answers = {
-    [`repos/${R}/compare/main...${HEAD}`]: `${'c'.repeat(40)}\t${MB}`,
+    [`repos/${R}/compare/main...${HEAD}`]: JSON.stringify({ base_commit: { sha: 'c'.repeat(40) }, merge_base_commit: { sha: MB } }),
     [`repos/${R}/commits/${MB}/check-runs?check_name=${encodeURIComponent(SHARD)}&filter=latest&per_page=100`]: JSON.stringify([{ status: 'completed', conclusion: 'failure', details_url: `https://github.com/${R}/actions/runs/1/job/${JOB_BASE}` }]),
     [`repos/${R}/compare/${MB}...main?per_page=100`]: '',
     [`repos/${R}/actions/runs/45965634008/jobs?per_page=100`]: JOB_PR,
@@ -492,7 +492,7 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   const line = [TIP, C2], parents = [C2, MB];
   const all = (rows) => rows.map(([name, conclusion]) => JSON.stringify({ name, status: 'completed', conclusion, details_url: null })).join('\n');
   const answers = {
-    [`repos/${R}/compare/main...${HEAD}`]: `${TIP}\t${MB}`,
+    [`repos/${R}/compare/main...${HEAD}`]: JSON.stringify({ base_commit: { sha: TIP }, merge_base_commit: { sha: MB } }),
     [`repos/${R}/compare/${MB}...main?per_page=100`]: line.map((c, i) => `${c}\t${parents[i]}`).join('\n'),
     [`repos/${R}/commits/${TIP}/check-runs?filter=latest&per_page=100`]: all([['plan', 'success']]),
     [`repos/${R}/commits/${C2}/check-runs?filter=latest&per_page=100`]: all([['plan', 'success'], ['shard 1/2', 'success']]),
@@ -518,7 +518,7 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
 
 // With `disk`, what does not change is kept from one reader (a pass) to the next: a commit's completed
 // check runs, the ETag of one still running, a log GitHub failed, and a check the base never ran; and
-// (DS-1251) the ETag of where a head stands, the base's commits up to the tip it read, a finished job's tests.
+// the ETag of where a head stands, the base's commits up to the tip it read, a finished job's tests.
 {
   const R = 'acme/widgets', TIP = 'd'.repeat(40), C2 = 'e'.repeat(40);
   const file = join(scratch('base-disk-'), 'base-reads.json');
@@ -578,6 +578,7 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   t('DS-1251 the base\'s commits since the merge base to that same tip come from disk with no request', two.n(sinceMb), 0);
   t('DS-1251 a finished job\'s failing tests come from disk with no request', `${JSON.stringify(two.br.failingTests({ runId: '7', name: 'x' }))} ${two.n(`repos/${R}/actions/jobs/3/logs`)}`, '["TestWidget"] 0');
   two.disk.save();
+  t('DS-1251 a finished job\'s failing tests are kept by job id past a week', JSON.stringify(openCache(file, { now: Date.now() + 30 * 24 * 60 * 60 * 1000 }).get('job-tests:3')), '["TestWidget"]');
   // The base gains a commit that runs the check: a record from the old tip, however long its walk, skips nothing.
   const C3 = 'f'.repeat(40), d = openCache(file);
   d.set('never-on-base:lint', { walked: 25, tip: TIP }, { ttl: 6 * 60 * 60 * 1000 }); d.save();

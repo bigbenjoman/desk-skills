@@ -184,7 +184,10 @@ import {
   removeAsk,
 } from './asks.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
-import { makeBaseReads } from './base-reads.mjs';
+import {
+  makeBaseReads,
+  openBaseDisk,
+} from './base-reads.mjs';
 import {
   MERGES_SHOWN,
   liveBaseRed,
@@ -507,7 +510,6 @@ import {
 import { blockersOf } from './queue-states.mjs';
 import { readArchive } from './queue-store.mjs';
 import { raiseLine } from './raise-holds.mjs';
-import { openCache } from './read-cache.mjs';
 import { prsNaming } from './recoveries.mjs';
 import {
   check as templatesCheck,
@@ -702,7 +704,7 @@ export const READS = {
   git: (dir, args) => outOrNull(runOnce('git', ['-C', dir, ...args])),
   // A job's latest state on `branch` as the pass reads it for a PR held there (base-reads.mjs), one reader
   // a listing: (head, name) -> 'pass' | 'fail' | null (unread, or no completed run). It reads through the
-  // pass's disk of base reads (pass.mjs BASE_DISK) in the repo's state folder, saved after each answer
+  // repo's disk of base reads (base-reads.mjs openBaseDisk), which the pass shares, saved after each answer
   // (a listing can be one of many in a long-lived process), so what a pass or the merge driver already
   // read (a commit's completed check runs) costs no request here, and what this reads costs none there.
   baseState: (r, branch) => {
@@ -710,7 +712,7 @@ export const READS = {
       try { return { ok: true, out: execFileSync('gh', args, { ...quiet, encoding: 'utf8', timeout: 60000, maxBuffer: 64 << 20 }).trim() }; }
       catch (e) { return { ok: false, code: e.status ?? null, out: `${e.stdout ?? ''}${e.stderr ?? ''}`.trim() }; }
     };
-    const disk = openCache(r.stateDir ? join(repoStateOf(r.stateDir), 'base-reads.json') : null);
+    const disk = openBaseDisk(r.stateDir ? repoStateOf(r.stateDir) : null);
     const { latestOnBaseOf } = makeBaseReads({ gh, repo: ghRepoOf(r), branch, disk });
     return (head, name) => { try { return latestOnBaseOf(head, name, true); } finally { disk.save(); } };
   },

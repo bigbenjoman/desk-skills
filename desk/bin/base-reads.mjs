@@ -19,14 +19,20 @@ import {
   redOrCancelled,
   runsState,
 } from './failure-class.mjs';
+import { join } from 'node:path';
 import {
   ETAG_MS,
   RUNS_JQ,
   condGet,
   etagKey,
+  openCache,
   unlessFailed,
   unreadFailure,
 } from './read-cache.mjs';
+
+// The repo's disk of base reads, in its state folder (desk-env.mjs repoStateOf), one file every reader
+// shares: the pass, the merge driver (stale-base.mjs) and needs-you. No folder: nothing kept.
+export const openBaseDisk = (repoState) => openCache(repoState ? join(repoState, 'base-reads.json') : null);
 
 const BASE_WALK = 25, HELD_WALK = 100;
 // How long `disk` keeps a commit's check runs once final, a week: they no longer change. Any other list
@@ -36,11 +42,17 @@ const COMPLETE_MS = 7 * 24 * 60 * 60 * 1000, NEVER_MS = 6 * 60 * 60 * 1000;
 // How long after its last run finished a commit's list is taken as final: a check run GitHub creates
 // late (a workflow_run workflow, a job behind `needs`) is not on the list before then.
 const SETTLE_MS = 10 * 60 * 1000;
-// The where-a-head-stands compare's gh-side projection: the body's own shape, only what baseAtOf reads.
+// How long `disk` keeps a finished job's failing tests: as long as GitHub can keep its log (400 days at
+// most), so for good. A finished job's log never changes, as a rerun is a job of its own id.
+const JOB_TESTS_MS = 400 * 24 * 60 * 60 * 1000;
+// The where-a-head-stands compare's gh-side projection: the body's own shape, only what baseAt reads.
 const BASE_AT_JQ = '{base_commit: {sha: .base_commit.sha}, merge_base_commit: {sha: .merge_base_commit.sha, commit: {committer: {date: .merge_base_commit.commit.committer.date}}}}';
 const SHA = /^[0-9a-f]{40}$/;
-const baseAt = (base_sha, merge_base, at) => (SHA.test(base_sha ?? '') && SHA.test(merge_base ?? '')
-  ? { base_sha, merge_base, ...(Number.isFinite(Date.parse(at ?? '')) ? { merge_base_at: at } : {}) } : null);
+const baseAt = (j) => {
+  const base_sha = j?.base_commit?.sha, merge_base = j?.merge_base_commit?.sha, at = j?.merge_base_commit?.commit?.committer?.date;
+  if (!SHA.test(base_sha ?? '') || !SHA.test(merge_base ?? '')) return null;
+  return { base_sha, merge_base, ...(Number.isFinite(Date.parse(at ?? '')) ? { merge_base_at: at } : {}) };
+};
 // A commit's check-runs page as listRuns keeps it: { runs, final } where final is every run completed,
 // none failed or cancelled (a rerun changes those) and the last finished over SETTLE_MS ago; { more }
 // where the list runs past its one page; null unread.
@@ -121,9 +133,9 @@ export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null }
   // final, but one unchanged since is a 304 GitHub does not count.
   const baseAtOf = (head) => cached(`base-at:${head}`, () => {
     const path = `repos/${repo}/compare/${encodeURIComponent(branch)}...${head}`;
-    if (disk) return condGet(path, (j) => baseAt(j?.base_commit?.sha, j?.merge_base_commit?.sha, j?.merge_base_commit?.commit?.committer?.date), disk, (args) => ({ stdout: gh(args).out }), BASE_AT_JQ);
-    const r = gh(['api', path, '--jq', '[.base_commit.sha, .merge_base_commit.sha, .merge_base_commit.commit.committer.date] | @tsv']);
-    return r.ok ? baseAt(...r.out.trim().split('\t')) : null;
+    if (disk) return condGet(path, baseAt, disk, (args) => ({ stdout: gh(args).out }), BASE_AT_JQ);
+    const r = gh(['api', path, '--jq', BASE_AT_JQ]);
+    try { return r.ok ? baseAt(JSON.parse(r.out)) : null; } catch { return null; }
   });
   const mergeBaseOf = (head) => baseAtOf(head)?.merge_base ?? null;
   // The default branch's own commits since a merge base, newest first: its first-parent line from its
@@ -154,8 +166,8 @@ export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null }
     return line;
   });
   // The base commits a job is read at for a head, newest first: the newest `walk` commits since the
-  // merge base, and the merge base itself where fewer came since. Null unread. With `disk`, compared up
-  // to the base tip the head's compare read, so that list is kept (baseCommitsSince).
+  // merge base, and the merge base itself where fewer came since. Null unread. With `disk`, the base tip
+  // the head's compare read is passed on, so a line read up to that same tip is kept (baseCommitsSince).
   const baseWalkOf = (head, walk) => {
     const at = baseAtOf(head), since = at?.merge_base ?? null;
     const commits = since ? baseCommitsSince(since, disk ? at.base_sha : null) : null;
@@ -200,8 +212,8 @@ export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null }
   });
   // A GitHub Actions job's failing tests (failure-class.mjs failingTestNames), by its job id; null unread.
   // A log GitHub failed is kept failed on `disk` (unlessFailed), so it is not asked for again. Only a
-  // finished job's log is read (GitHub gives none while it runs), which never changes, as a rerun is a
-  // job of its own id: the tests read from it are kept on `disk` for COMPLETE_MS.
+  // finished job's log is read (GitHub gives none while it runs): the tests read from it are kept on
+  // `disk` for JOB_TESTS_MS.
   const jobTests = (id) => (id ? cached(`job-tests:${id}`, () => {
     const kept = disk?.get(`job-tests:${id}`);
     if (Array.isArray(kept)) return kept;
@@ -209,7 +221,7 @@ export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null }
       const r = gh(['api', `repos/${repo}/actions/jobs/${id}/logs`]);
       if (!r.ok) return unreadFailure(r.code, r.out) ? undefined : null;
       const tests = failingTestNames(r.out);
-      disk?.set(`job-tests:${id}`, tests, { ttl: COMPLETE_MS });
+      disk?.set(`job-tests:${id}`, tests, { ttl: JOB_TESTS_MS });
       return tests;
     });
   }) : null);
