@@ -369,7 +369,7 @@ reached `completed`. It **never arms auto-merge** (the platform's idea of green 
 config's) and never undrafts. It disarms an auto-merge armed on the batch's epic PR while that PR is
 held for its children (a child not through, or holds they carried into the base), whatever §3b
 "Promotion owner" says, and on a feature batch's promotion PR while a child has not merged into the
-base, under "Promotion owner" `on` (`shadow` only logs that it would): GitHub would merge either once
+base, under "Promotion owner" `shadow` or `on` (`off` reads nothing): GitHub would merge either once
 its required checks pass. `gate.mjs may-arm <n>` refuses to arm either on the same answer. Why a ticket's PR is not merging is recorded on the ticket as
 `merge_blocked=` (a hold, behind without `pr-update-branch`, a PR held for unresolved threads on
 two loops, green or red, naming the first, or one waiting on an approval), which `queue.mjs

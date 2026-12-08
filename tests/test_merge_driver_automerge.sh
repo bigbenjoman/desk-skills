@@ -2,10 +2,9 @@
 # suite: merge driver: an auto-merge armed on an unfinished epic or promotion PR (offline, fake gh)
 # layer: L3
 # The real merge-driver.sh, promotion-owner.mjs and gate.mjs, one loop at a time, set up by
-# merge_driver_setup.sh. GitHub's auto-merge, armed under the person's account, merged #3326 and #4064
-# into main while their epics' tickets were still open: the driver now turns it off while the batch's
-# promotion or epic PR is not ready (gate.mjs promotionReadiness). A feature's promotion PR follows §3b
-# "Promotion owner" (on disarms, shadow only logs); an epic PR, the driver's to merge, is disarmed
+# merge_driver_setup.sh. The driver turns off an auto-merge armed on the batch's promotion or epic PR
+# while it is not ready (gate.mjs promotionReadiness). A feature's promotion PR is disarmed under §3b
+# "Promotion owner" shadow and on, and left under off; an epic PR, the driver's to merge, is disarmed
 # whatever that row says, as every PR it holds is. Nothing is touched once the children are through, or
 # with nothing armed.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
@@ -39,7 +38,7 @@ feature_setup(){
   ATICKETS="T-71 T-72"
 }
 
-# ---- a feature's promotion PR: §3b Promotion owner on disarms, shadow logs, done or unarmed is left -----
+# ---- a feature's promotion PR: §3b Promotion owner on and shadow disarm, off, done or unarmed is left --
 po_config on; feature_setup on state=running; aloop
 check "promotion PR, children open, owner on: its armed auto-merge is turned off" \
   '[ "$(disarmed_calls 701)" = 1 ] && [ "$(armed 701)" = false ]'
@@ -50,9 +49,10 @@ check "and the disarm is recorded in the merge log, as every disarm is" \
 check "and the promotion PR is not merged" '[ ! -s "$T/merges.log" ]'
 
 po_config shadow; feature_setup shadow state=running; aloop
-check "promotion PR, children open, owner shadow: it logs that it would disarm it" \
-  'echo "$out" | grep -qF "#701 promotion PR (shadow): would disarm its auto-merge: promotion PR, child(ren) T-71 not yet merged into feat/TC"'
-check "and changes nothing: no disarm call, still armed" '[ "$(disarmed_calls 701)" = 0 ] && [ "$(armed 701)" = true ]'
+check "promotion PR, children open, owner shadow: its armed auto-merge is turned off too" \
+  '[ "$(disarmed_calls 701)" = 1 ] && [ "$(armed 701)" = false ] && echo "$out" | grep -qF "#701 auto-merge disarmed: promotion PR, child(ren) T-71 not yet merged into feat/TC"'
+check "and the steps shadow only logs still are not taken: it stays in its owner record's shadow mode" \
+  '[ "$(jq -r .promotion.owner.mode "$DESK_QUEUE")" = shadow ] && [ ! -s "$T/merges.log" ]'
 
 po_config off; feature_setup off state=running; aloop
 check "promotion PR, children open, owner off: nothing read, nothing disarmed" \

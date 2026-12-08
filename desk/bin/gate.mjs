@@ -108,7 +108,7 @@
 //   node gate.mjs may-arm [<number>]   exit 0 where a session may arm GitHub's auto-merge, or 3 with
 //     autoMergeHold's why on stderr: desk-ticket Stage 7's arming command runs it before `gh pr merge
 //     --auto`. Given PR <number>, it also refuses (3, the why on stderr) where that PR is a batch's open
-//     promotion or epic PR, in DESK_QUEUE's batch or any live batch of the repo, that promotionReadiness
+//     promotion or epic PR, in DESK_QUEUE's batch or any live batch of the repo (desk-env repoQueueFiles), that promotionReadiness
 //     does not call ready: the merge driver disarms the same PR on the same answer
 //   node gate.mjs held <number> [--repo owner/name] [--merger <login>] [--files-cache <file>]
 //     one JSON object { head, base, holds: [{ glob, why, files }] }: the holds the PR's files fall under
@@ -1263,10 +1263,8 @@ if (isMain) {
       const why = autoMergeHold({ required, extra });
       if (why) { console.error(`gate.mjs may-arm: not arming auto-merge: ${why}; undraft only and leave the merge to the merge driver, or merge once gate.mjs pr reads pass`); process.exit(3); }
       if (n != null) {
-        // The batch this session runs in (DESK_QUEUE), and every live batch of the repo.
-        const files = [];
-        if (process.env.DESK_QUEUE) files.push(E.queueFile());
-        try { files.push(...(await import('./batches.mjs')).listBatches().map((b) => b.queue)); } catch { /* outside a configured repo: no batches */ }
+        // The batch this session runs in (DESK_QUEUE), and every live batch of the repo (archived ones hold no open PR).
+        const files = E.repoQueueFiles({ archived: false });
         const held = promotionArmHold(n, files);
         if (held) { console.error(`gate.mjs may-arm: not arming auto-merge: ${held}; leave it to the merge driver and the batch, which merge it once every child is through`); process.exit(3); }
       }

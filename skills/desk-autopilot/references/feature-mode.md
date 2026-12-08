@@ -231,4 +231,4 @@ does not move for 24 hours, `/desk-needs-you` lists it as one `promotion-owner:<
 owner and the step, unless the PR already has a `promotion:<n>` item. The driver clears the record
 once the PR merges or closes. §3b Promotion owner sets the mode: `off` clears any record and does
 nothing else; `shadow` (the default) records the owner and logs each step it would take, but takes
-none and raises no item; `on` takes the steps.
+none and raises no item, apart from the auto-merge disarm, which it takes as `on` does; `on` takes the steps.

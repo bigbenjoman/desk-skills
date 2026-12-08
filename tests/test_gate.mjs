@@ -592,8 +592,7 @@ rmSync(gtmp, { recursive: true, force: true });
     `merge extra check "${mac}" is queued`);
 }
 // An epic or promotion PR whose children are not all through is not ready (promotionReadiness), the one
-// answer the merge driver's hold, its disarm of an armed auto-merge and may-arm read: GitHub's auto-merge,
-// armed under the person's account, merged #3326 and #4064 into main with their epics' tickets still open.
+// answer the merge driver's hold, its disarm of an armed auto-merge and may-arm read.
 {
   const done = (key, o = {}) => ({ key, state: 'done', result: { pr: 1 }, merged_at: '2026-12-01T10:00:00Z', ...o });
   const feature = (tickets, p = {}) => ({ feature: true, base: 'feat/x', epic: 'SV-4164', promotion: { pr: 3326, ...p }, tickets });
@@ -615,7 +614,7 @@ rmSync(gtmp, { recursive: true, force: true });
     'its children carried §4 Merge holds into feat/y, so a person merges it');
 
   // may-arm <n>: refuses (exit 3, the why on stderr) on a batch's promotion or epic PR not ready, read
-  // from the batch's queue; allows any other PR, and one whose children are all through.
+  // from the batch's queue (DESK_QUEUE here); allows any other PR, and one whose children are all through.
   const dir = scratch('gate-may-arm-');
   const conf = join(dir, 'config.md');
   writeFileSync(conf, '## 4. Tracker, tools and team\n\n| Field | Value |\n|---|---|\n| Required checks | `test` |\n| Merge extra checks | `none` |\n');
@@ -635,6 +634,20 @@ rmSync(gtmp, { recursive: true, force: true });
   t('may-arm allows arming a child\'s own PR of that batch', mayArm(open, '3327').status, 0);
   t('may-arm with no PR reads the config row alone, as before', mayArm(open).status, 0);
   t('may-arm refuses a PR that is no number', mayArm(open, 'abc').status, 1);
+  // With no DESK_QUEUE, the repo's live batches are read (desk-env repoQueueFiles): a named batch's queue
+  // under the desk home's repos/<slug>/batches/<name>/.
+  const home = join(dir, 'desk-home');
+  const named = join(home, 'repos', 'acme__widgets', 'batches', 'SV-4164');
+  mkdirSync(named, { recursive: true });
+  const { DESK_QUEUE: _q, DESK_BATCH: _b, DESK_AUTOPILOT_STATE: _s, ...bare } = process.env;
+  const repoArm = (q, n) => {
+    writeFileSync(join(named, 'queue.json'), JSON.stringify(q));
+    return spawnSync(process.execPath, [new URL('../desk/bin/gate.mjs', import.meta.url).pathname, 'may-arm', n],
+      { encoding: 'utf8', cwd: dir, env: { ...bare, HOME: dir, DESK_HOME: home, DESK_CONFIG: conf, DESK_REPO_OVERRIDE: 'acme/widgets' } });
+  };
+  const viaRepo = repoArm(open, '3326');
+  t('may-arm with no DESK_QUEUE reads the repo\'s named batches, and refuses their unfinished promotion PR', `${viaRepo.status} ${viaRepo.stderr.includes('#3326 is SV-4164\'s promotion PR, and child(ren) SV-2')}`, '3 true');
+  t('may-arm with no DESK_QUEUE allows it once that batch\'s children are through', repoArm(feature({ 'SV-1': done('SV-1') }), '3326').status, 0);
 }
 // DS-647: each pending check carries its run, so a check build's re-run waits only on its own run.
 {

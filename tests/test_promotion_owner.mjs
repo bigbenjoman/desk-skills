@@ -125,12 +125,11 @@ t('DS-1151 AC3 a finished gate leaves the worktree free', baseBusy({ gate: { sta
 t('DS-1151 AC3 a live pass, which may be spawning a base fix, keeps the driver out', baseBusy({ gate: { state: 'passed' } }, 4242), 'a pass (pid 4242) is running, and may start a base fix in the base worktree');
 
 // An auto-merge armed on a feature's promotion PR while its children are not all through is turned off:
-// under "Promotion owner" on, a disarm for the driver to take; in shadow, the line saying it would.
+// a disarm line for the driver to take, under "Promotion owner" shadow as well as on.
 const unready = { pr: 3326, kind: 'promotion', base: 'feat/x', open: ['SV-2', 'SV-5'], carried: [], ready: false };
-t('armed, children open, on: a disarm line for the driver, naming the open children', armedStep(unready, { armed: true, head: HEAD, mode: 'on' }),
-  { disarm: true, line: `disarm\t3326\t${HEAD}\tpromotion PR, child(ren) SV-2, SV-5 not yet merged into feat/x` });
-t('armed, children open, shadow: only says it would, taking nothing', armedStep(unready, { armed: true, head: HEAD, mode: 'shadow' }),
-  { disarm: false, line: '#3326 promotion PR (shadow): would disarm its auto-merge: promotion PR, child(ren) SV-2, SV-5 not yet merged into feat/x' });
+const disarmLine = `disarm\t3326\t${HEAD}\tpromotion PR, child(ren) SV-2, SV-5 not yet merged into feat/x`;
+t('armed, children open, on: a disarm line for the driver, naming the open children', armedStep(unready, { armed: true, head: HEAD, mode: 'on' }), disarmLine);
+t('armed, children open, shadow: the same disarm, which waits for no row', armedStep(unready, { armed: true, head: HEAD, mode: 'shadow' }), disarmLine);
 t('armed, children open, off: nothing', armedStep(unready, { armed: true, head: HEAD, mode: 'off' }), null);
 t('nothing armed: nothing', armedStep(unready, { armed: false, head: HEAD, mode: 'on' }), null);
 t('armed, every child through: left alone', armedStep({ ...unready, open: [], ready: true }, { armed: true, head: HEAD, mode: 'on' }), null);

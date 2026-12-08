@@ -21,12 +21,12 @@
 // While the feature batch's children are not all merged into the base (gate.mjs promotionReadiness, the
 // answer the driver's epic PR hold and `gate.mjs may-arm` read too), an auto-merge armed on its promotion
 // PR would land the half-finished epic once its required checks pass, so the driver turns it off
-// (armedStep): drive prints a `disarm` line, which merge-driver.sh's disarm takes. Once every child is
-// through, an armed auto-merge is left alone. An epic PR's is merge-driver.sh epic_pr's, which holds it.
+// (armedStep): drive prints a `disarm` line, which merge-driver.sh's disarm takes, under "Promotion
+// owner" shadow as well as on. Once every child is through, an armed auto-merge is left alone. An epic PR's is merge-driver.sh epic_pr's, which holds it.
 //
 // Config §3b "Promotion owner" is off, shadow or on: off clears the record and does nothing else;
-// shadow records the owner and logs each step it would take, the disarm included, taking none and
-// raising no item; on takes them. Unset is shadow.
+// shadow records the owner and logs each step it would take, taking none and raising no item, but for the
+// disarm, which it takes as on does (it only turns a merge off); on takes them all. Unset is shadow.
 //
 //   node promotion-owner.mjs drive      one driver loop's look at the batch's promotion PR; prints the
 //                                       lines for the driver's log, and `disarm\t<pr>\t<head>\t<why>` for
@@ -134,14 +134,12 @@ function epicStep(s) {
 }
 
 // A feature batch's promotion PR with auto-merge armed while promotionReadiness `r` says its children are
-// not all through: under "Promotion owner" on, a disarm for the driver to take; in shadow, the line saying
-// it would. -> null (not a feature's promotion PR, ready, nothing armed, or off), or { disarm, line }:
-// with disarm, line is drive's `disarm` line.
+// not all through: a disarm for the driver to take, drive's `disarm` line, under "Promotion owner" shadow
+// as well as on (only the sync and the undraft wait for on). -> null (not a feature's promotion PR, ready,
+// nothing armed, or off), or that line.
 export function armedStep(r, { armed, head, mode }) {
   if (r?.kind !== 'promotion' || r.ready || !armed || mode === 'off') return null;
-  const why = `promotion PR, ${unreadyWhy(r)}`;
-  if (mode === 'shadow') return { disarm: false, line: `#${r.pr} promotion PR (shadow): would disarm its auto-merge: ${why}` };
-  return { disarm: true, line: ['disarm', r.pr, head ?? '', why].join('\t') };
+  return ['disarm', r.pr, head ?? '', `promotion PR, ${unreadyWhy(r)}`].join('\t');
 }
 
 // The queue's owner record once it is one needs-you item: under "Promotion owner" on, for the open PR
@@ -268,7 +266,7 @@ async function drive(out = console.log) {
   const feature = q.feature === true;
   const ready = promotionReadiness(q);
   const armed = armedStep(ready, { armed: view.autoMergeRequest != null, head: pr.head, mode });
-  if (armed) out(armed.line);
+  if (armed) out(armed);
   const checks = promotionChecks(p.pr, repo, view);
   // A draft whose §4 Base checks have not all passed is not green: CI skips its required checks on a
   // draft, and the base gate keeps it in draft until they pass (base-gate.mjs finish).

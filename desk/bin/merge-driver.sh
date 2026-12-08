@@ -221,7 +221,7 @@
 # armed auto-merge on a held PR, or one with feedback outstanding, is disarmed, and so is any armed
 # auto-merge while §4 Merge extra checks names a check (gate.mjs autoMergeHold). So is one armed on the
 # batch's epic PR while it is held for its children (a child not through, or holds they carried in), and,
-# under §3b "Promotion owner" on (shadow only logs it), one on a feature batch's promotion PR while a
+# under §3b "Promotion owner" shadow or on (off reads nothing), one on a feature batch's promotion PR while a
 # child has not merged into the base: GitHub would merge either once its required checks pass, landing a
 # half-finished epic. Both read gate.mjs promotionReadiness, as `gate.mjs may-arm <n>` does, at most once
 # every 5 minutes, and say in one line why and which children are open. The one PR it may undraft
@@ -1442,8 +1442,8 @@ epic_armed(){ # epic_armed <n> <why> [<the PR as gh pr view read it>]
 # it lags past half of §3b "Promotion lag cap (hours)", and it is taken out of draft once green with the
 # base gate passed at its head (promotion-owner.mjs, under §3b "Promotion owner"). While its children
 # are not all merged into the base (gate.mjs promotionReadiness), an auto-merge armed on it is turned
-# off: under "Promotion owner" on, promotion-owner.mjs hands it back as a `disarm` line, which this
-# driver's disarm takes (logged and recorded as every disarm is); in shadow it only logs that it would.
+# off: under "Promotion owner" shadow or on, promotion-owner.mjs hands it back as a `disarm` line, which
+# this driver's disarm takes (logged and recorded as every disarm is); the sync and undraft wait for on.
 # Looked at once every PROMOTION_OWNER_SECS at most, since it reads the PR and fetches.
 PROMOTION_OWNER_SECS="${MERGE_DRIVER_PROMOTION_SECS:-300}"
 promotion_owner(){
