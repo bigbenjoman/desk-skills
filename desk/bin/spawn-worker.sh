@@ -522,6 +522,9 @@ $CHECKS"
   echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
   [ -z "$RETRY_NOTE" ] || echo "$RETRY_NOTE"
   printf '%s' "$LINES"
+  # No check answered: the CLI's own first line, which pass.mjs matches against a probe start's error to
+  # tell a machine-wide start failure from this ticket's (pass/env-outage.mjs, DS-1427).
+  grep -qE '^[A-Z0-9_]+=(OK|BLOCKED)' <<< "$RESULT" || echo "[preflight] said: $(printf '%s\n' "$RESULT" | grep -m 1 . | cut -c1-200 || true)"
   [ "$attempt" -eq 2 ] && [ -n "$WHY" ] && echo "  !! the session $WHY on the retry either, so no check ran: its lines above are not a permissions verdict" >&2
 
   # §3b Worker models' finder and text models (from pass.mjs; empty when unset) never run in this

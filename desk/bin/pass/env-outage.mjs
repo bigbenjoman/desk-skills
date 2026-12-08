@@ -1,6 +1,6 @@
 // A machine-wide outage of the claude start (DS-1427): every preflight check failing at once, or a cloud
-// start failing, while a probe start on this computer fails too (a mount returning EIO on
-// managed-settings.json, say). It is the environment's, not the ticket's: the ticket is left as it was,
+// start failing, while a probe start on this computer fails too with the same error (a mount returning
+// EIO on managed-settings.json, say). It is the environment's, not the ticket's: the ticket is left as it was,
 // queued or handed off, nothing more spawns, and each later pass makes one probe start, spawning again
 // once it succeeds. The hold is the queue's env_hold:
 //   { since, error, held: { <KEY>: <stage or null> }, ask: <needs-you ask id or null> }
@@ -27,12 +27,20 @@ function outageError(probe) {
   return String(probe.why ?? '').trim() || 'claude did not start';
 }
 
-// Whether a failed start is an environment outage: with `pre`, its preflight, only where every check failed
-// at once; then (or with no preflight, a start that failed outright) where `probe()`, a probe start made
-// only when asked, fails too.  -> the error line, or null for the ticket's own failure
-export function outageOf({ pre = null, probe }) {
+// The line claude printed as a probe start exited with no answer (usage-probe.mjs probeAnswer), or null.
+const probeLine = (probe) => /with no answer: (.+)$/.exec(outageError(probe) ?? '')?.[1].trim() || null;
+
+// Whether a failed start is an environment outage: the same machine-level error on the start and on a probe
+// start. `said` is the start's own error line: with `pre`, its preflight, the CLI's first line where every
+// check failed at once (`pre.allFailed`, `pre.said`); without, a start that failed outright (a cloud
+// start's error). It is an outage only where `probe()`, a probe start made only then, fails too, printing
+// a line that one holds or that holds it.  -> the probe's error line, or null for the ticket's own failure
+export function outageOf({ pre = null, said = null, probe }) {
   if (pre && !pre.allFailed) return null;
-  return outageError(probe());
+  const own = String((pre ? pre.said : said) ?? '').trim();
+  if (!own) return null;
+  const line = probeLine(probe());
+  return line && (own.includes(line) || line.includes(own)) ? line : null;
 }
 
 // The hold with ticket `key` added at `stage` (its recorded handoff stage, or null for a start from its

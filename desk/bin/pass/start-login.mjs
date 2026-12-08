@@ -219,9 +219,11 @@ export function preflight(ctx, key, wt, workerEnv, drawnFinder = null) {
   const limitLine = failure ? /^\[preflight\] usage-limit: (.*)$/m.exec(pre) : null;
   // A Codex subscription the preflight found signed out (codex-worker.mjs): the ticket waits for it.
   const signedOutLine = failure ? /^\[preflight\] signed-out: (.*)$/m.exec(pre) : null;
-  // `allFailed`: no check answered, as when the claude start itself refused to run (pass/env-outage.mjs).
+  // `allFailed`: every check failed, as when the claude start itself refused to run, and `said` the CLI's
+  // first line where no check answered (pass/env-outage.mjs).
   return { failure, cost, limit: !!failure && /^\[preflight\] usage-limit/m.test(pre), limitWhy: limitLine?.[1].trim() ?? null,
-    signedOutWhy: signedOutLine?.[1].trim() ?? null, drawnOnly: !!failure && /^\[preflight\] drawn-only/m.test(pre), allFailed: !!failure && everyCheckFailed(pre) };
+    signedOutWhy: signedOutLine?.[1].trim() ?? null, drawnOnly: !!failure && /^\[preflight\] drawn-only/m.test(pre), allFailed: !!failure && everyCheckFailed(pre),
+    said: failure ? /^\[preflight\] said: (.*)$/m.exec(pre)?.[1].trim() || null : null };
 }
 // A preflight the usage limit refused on the repo's login holds the batch: the ticket keeps its place
 // and state, and nothing else spawns or preflights this pass. The probe names the limit where it can.

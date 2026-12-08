@@ -236,7 +236,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
     const why = cloudStartPark(s, { who, login, checkout: MAIN });
     // An environment outage (pass/env-outage.mjs): not parked as a question, but put back as it was, so
     // it starts again, a handoff from its stage, once a probe start succeeds.
-    if (ctx.envOutage(t.key, { stage: handoff ? String(t.handoff_stage ?? '') || null : null })) { q('set', t.key, ...RUNNING_FIELDS.map((k) => fieldBack(t, k))); return; }
+    if (ctx.envOutage(t.key, { said: s.error, stage: handoff ? String(t.handoff_stage ?? '') || null : null })) { q('set', t.key, ...RUNNING_FIELDS.map((k) => fieldBack(t, k))); return; }
     // A handoff parks too: its handoff_stage is kept, so a requeue starts the handoff again, where the
     // fallback's local start would begin the ticket afresh from Stage 0.
     if (pick.fallback && !f && !handoff) { fallbackCloudLocal(ctx, t, login, why); return; }

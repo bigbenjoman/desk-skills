@@ -2732,16 +2732,16 @@ let usageStop = false;
 let ENV_HOLD = queue().env_hold ?? null;
 let envStop = false;
 // Ticket `key`'s start failed: with `pre`, its preflight, where every check failed at once; without, a
-// start that failed outright (a cloud start). It is an environment outage, not the ticket's failure,
-// where a probe start fails too: the ticket is left as it stands (queued, or handed off at `stage`), the
+// start that failed outright with `said` (a cloud start's error). It is an environment outage, not the
+// ticket's failure, where a probe start fails with the same error (pass/env-outage.mjs outageOf): the ticket is left as it stands (queued, or handed off at `stage`), the
 // hold recorded, and nothing more spawns this pass.  -> whether it was one
-function envOutage(key, { pre = null, stage = null } = {}) {
-  const error = outageOf({ pre, probe: () => probeOnce() });
+function envOutage(key, { pre = null, said = null, stage = null } = {}) {
+  const error = outageOf({ pre, said, probe: () => probeOnce() });
   if (!error) return false;
   ENV_HOLD = holdWith(ENV_HOLD, { key, stage, error, at: new Date().toISOString() });
   envStop = true;
   if (!DRY) q('set-batch', `env_hold=${JSON.stringify(ENV_HOLD)}`);
-  report.stalled.push(`${key}: its claude start failed, and so did a probe start (${error}): an environment outage, so it is held, not failed, and nothing more spawns until a probe start succeeds`);
+  report.stalled.push(`${key}: its claude start failed, and a probe start failed the same way (${error}): an environment outage, so it is held, not failed, and nothing more spawns until a probe start succeeds`);
   return true;
 }
 runSteps({

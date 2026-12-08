@@ -25,6 +25,7 @@ const EIO = [
   '  AGENTS ?        FAIL (wanted OK)',
   '  DENY   ?        FAIL (wanted BLOCKED)',
   '  JIRA   skipped  (config §4 Tracker is none)',
+  '[preflight] said: managed-settings.json: Settings file could not be read: EIO',
   '',
 ].join('\n');
 // One check failing among ones that pass: the ticket's own failure.
@@ -42,21 +43,29 @@ const ctxOut = (out) => ({ models: {}, bin: '/bin', main: '/main', shOut: () => 
 t('AC1 the preflight of the outage is allFailed', preflight(ctxOut(EIO), 'SV-3805', '/wt', {}).allFailed, true);
 t('AC1 a single failure is not', preflight(ctxOut(ONE), 'DS-1', '/wt', {}).allFailed, false);
 t('AC1 a passing preflight is not', preflight(ctxOut('[preflight] pass\n[preflight] cost=0.1 turns=3\n'), 'DS-3', '/wt', {}).allFailed, false);
+t('AC1 the preflight of the outage carries the CLI\'s own line', preflight(ctxOut(EIO), 'SV-3805', '/wt', {}).said, 'managed-settings.json: Settings file could not be read: EIO');
+t('AC1 one where a check answered carries none', preflight(ctxOut(ONE), 'DS-1', '/wt', {}).said, null);
 
-// AC1: an outage only where a probe start fails too, and the probe is made only for an all-failed preflight.
-const ERR = 'claude exited 1 with no answer: managed-settings.json: Settings file could not be read: EIO';
-const down = { ok: false, limit: null, refused: null, why: ERR };
+// AC1/AC4: an outage only where a probe start fails with the same error, and the probe is made only for a
+// start that failed with an error line of its own (every check failed, or a cloud start's error).
+const LINE = 'managed-settings.json: Settings file could not be read: EIO';
+const ERR = LINE;
+const down = { ok: false, limit: null, refused: null, why: `claude exited 1 with no answer: ${LINE}` };
+const allFailed = { allFailed: true, said: LINE };
 let probes = 0;
 const probe = (p) => () => { probes++; return p; };
-t('AC1 all failed and the probe start fails: an outage naming its error', outageOf({ pre: { allFailed: true }, probe: probe(down) }), ERR);
-t('AC1 all failed but the probe start succeeds: the ticket\'s failure', outageOf({ pre: { allFailed: true }, probe: probe({ ok: true }) }), null);
-t('AC1 all failed and the probe refused at the usage limit: not an outage', outageOf({ pre: { allFailed: true }, probe: probe({ ok: false, limit: { type: 'five_hour' }, why: 'limit' }) }), null);
-t('AC1 all failed and the probe refused by the API: not an outage', outageOf({ pre: { allFailed: true }, probe: probe({ ok: false, refused: { status: 401 }, why: 'signed out' }) }), null);
+t('AC1 all failed and the probe start fails the same way: an outage naming the error line', outageOf({ pre: allFailed, probe: probe(down) }), ERR);
+t('AC1 all failed but the probe start succeeds: the ticket\'s failure', outageOf({ pre: allFailed, probe: probe({ ok: true }) }), null);
+t('AC1 all failed but the probe fails on another error: the ticket\'s failure', outageOf({ pre: { allFailed: true, said: 'model not found: nosuch' }, probe: probe(down) }), null);
+t('AC1 all failed and the probe gives no line of its own: the ticket\'s failure', outageOf({ pre: allFailed, probe: probe({ ok: false, limit: null, refused: null, why: 'claude exited 1 with no answer' }) }), null);
+t('AC1 all failed and the probe refused at the usage limit: not an outage', outageOf({ pre: allFailed, probe: probe({ ok: false, limit: { type: 'five_hour' }, why: `claude exited 1 with no answer: ${LINE}` }) }), null);
+t('AC1 all failed and the probe refused by the API: not an outage', outageOf({ pre: allFailed, probe: probe({ ok: false, refused: { status: 401 }, why: `claude exited 1 with no answer: ${LINE}` }) }), null);
 probes = 0;
-t('AC1 one check failing: the ticket\'s failure', outageOf({ pre: { allFailed: false }, probe: probe(down) }), null);
-t('AC1 and no probe start is made for it', probes, 0);
-t('AC4 a start with no preflight (a cloud start) whose probe fails: an outage', outageOf({ probe: probe(down) }), ERR);
-t('AC4 a probe failing with no reason still names one', outageOf({ probe: probe({ ok: false }) }), 'claude did not start');
+t('AC1 one check failing: the ticket\'s failure', outageOf({ pre: { allFailed: false, said: LINE }, probe: probe(down) }), null);
+t('AC1 all failed with no line of its own: the ticket\'s failure', outageOf({ pre: { allFailed: true, said: null }, probe: probe(down) }), null);
+t('AC1 and no probe start is made for either', probes, 0);
+t('AC4 a cloud start whose error holds the probe\'s line: an outage', outageOf({ said: `Error: ${LINE} (exit 1)`, probe: probe(down) }), ERR);
+t('AC4 a cloud start failing on something else is parked as before', outageOf({ said: 'GitHub app not installed (exit 1)', probe: probe(down) }), null);
 
 // AC1/AC3: the hold keeps its first start and error and records each ticket held, a handoff at its stage.
 const h1 = holdWith(null, { key: 'SV-3805', stage: null, error: ERR, at: '2026-12-08T14:45:00.000Z' });
