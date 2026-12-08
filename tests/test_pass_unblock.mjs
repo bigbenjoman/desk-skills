@@ -59,7 +59,7 @@ t('the rule is on under an on master when unset', modes('on', null)[BASE_MOVE], 
   const feature = run(snap(s.tickets, s.triage, { defaultBranch: 'feat/E-1' }), { unpromoted: { branch: 'main', state: 'none' }, running: [{ name: null, base: 'main' }] });
   t('a blocker on the default branch moves nothing out of a feature batch', j([feature.of('transfer').length, feature.of('epic-line').length]), j([0, 0]));
   // Nor does a blocker on another batch's base move a child of the batch's own epic, or hand it on: it
-  // stays in its feature batch, and the report names the move it skipped (DS-1138 Decisions 2026-12-08).
+  // stays in its feature batch, and the report names the move it skipped.
   const child = run(snap(s.tickets, { 'DS-704': { ...rec('DS-700'), epic: { key: 'E-1' } } }, { defaultBranch: 'feat/E-1', epic: 'E-1' }));
   t('a child of this feature batch\'s epic is neither moved nor handed on', j([child.of('transfer').length, child.of('report').length]), j([0, 0]));
   t('the report names the move it skipped for an epic child', child.of('epic-line')[0]?.line,

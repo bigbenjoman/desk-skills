@@ -69,8 +69,8 @@ export function* decideBaseMoves(s) {
   const asked = new Map();
   let running;
   for (const t of Object.values(s.tickets)) {
-    // A child of this feature batch's epic stays in it (DS-1138 Decisions, 2026-12-08): a move it would
-    // make is named in the report, never made.
+    // A child of this feature batch's epic stays in it: a move it would make is named in the report,
+    // never made.
     const child = !!s.epic && s.triage[t.key]?.epic?.key === s.epic;
     // A condition the person set (hold --until) does not go with a move: it stays here under it.
     if (t.held_until) continue;
