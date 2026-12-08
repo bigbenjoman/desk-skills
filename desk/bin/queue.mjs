@@ -16,7 +16,7 @@ import { handoffTarget, openPrOf, fetchPrHead, repointToPr, requeueStage, writeH
 import { answered } from './decider.mjs';
 import { notReached } from './park-words.mjs';
 import { prNames } from './recoveries.mjs';
-import { spineMerger } from './spine-check.mjs';
+import { ownedIds, spineMerger } from './spine-check.mjs';
 import { isSpineOf, ownsSpecsOf, runsInCloud } from './pass/shared.mjs';
 import { parseClearsWhen, describeCond, CLEARS_WHEN_FORMS, runCheck, ownDraftWhy, withQuestion, personClears } from './clears-when.mjs';
 import { recordMerge, recordEstimateMerge, ghMergedPrs, describe as describeHistory, sizeOf } from './desk-q-eta.mjs';
@@ -1149,9 +1149,11 @@ function carryAnswers(key, to) {
 // here, and its next worker is cut from that batch's base. `sibling` (plan-batch at §3b "Epic sibling
 // sync" yes) lets a child of a running feature batch join another epic's batch, but only one holding an
 // open Jira blocker of it: there it is held behind that blocker on the same base, rather than waiting
-// for the blocker to reach this base through the default branch. With `handOver`, that batch (one
-// transfer --base started for it) is handed to the supervisor in the same write.
-function transfer(q, key, to, { sibling = false, handOver = false } = {}) {
+// for the blocker to reach this base through the default branch. `mainFirst` (plan-batch at §3b "Feature
+// main first" on) lets a child of a running feature batch join the standing batch, so a change that
+// restructures code lands on the default branch before its base builds on it. With `handOver`, that
+// batch (one transfer --base started for it) is handed to the supervisor in the same write.
+function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = false } = {}) {
   const t = ticket(q, key);
   if (t.state === 'running') throw new Error(`${key} is running: stop its worker first. Nothing was moved`);
   if (t.result?.pr != null && t.pr_status?.state !== 'CLOSED') throw new Error(`${key} has PR #${t.result.pr} against this batch's base: close it first. Nothing was moved`);
@@ -1170,11 +1172,19 @@ function transfer(q, key, to, { sibling = false, handOver = false } = {}) {
   if (!existsSync(recFile)) throw new Error(`no triage record for ${key}: run triage.sh ${key} first. Nothing was moved`);
   const r = readTriage(stateDir(), key);
   const epic = r.epic?.key;
+  // A criterion's owner in this batch's feature plan makes its spec pass on this base, and no other child
+  // may. The queue's own owner table is the plan in force: the feature.json draft can name owners that
+  // plan-batch never seeded (feature mode off, the spine parked at triage).
+  if (mainFirst && ownsSpecsOf(q, t)) {
+    throw new Error(`${key} owns the spec of ${ownedIds(q.owners, t.key).join(', ')} in this batch's feature plan, which only this base can make pass: name another owner first. Nothing was moved`);
+  }
   const epicHeld = epic && epic !== name && running.some((b) => b.name === epic);
-  if (epicHeld && !sibling) throw new Error(`${key} is a child of epic ${epic}, whose feature batch ${epic} is running: it joins that batch, never another. Nothing was moved`);
+  if (epicHeld && !sibling && !(mainFirst && name == null)) throw new Error(`${key} is a child of epic ${epic}, whose feature batch ${epic} is running: it joins that batch, never another. Nothing was moved`);
   lock(`${dest.queue}.lock`);
   const tq = readQueue(dest.queue);
   if (finished(tq)) throw new Error(`${batchWord(dest)} finished meanwhile. Nothing was moved`);
+  // Main first lands the ticket on the default branch, so a standing batch on a base of its own is no destination.
+  if (mainFirst && baseOf(tq) !== baseOf({})) throw new Error(`${batchWord(dest)} runs on ${baseOf(tq)}, not ${baseOf({})}, so ${key} would not land on ${baseOf({})} first. Nothing was moved`);
   if (tq.tickets && Object.hasOwn(tq.tickets, key)) throw new Error(`${key} is already in ${batchWord(dest)} (${tq.tickets[key].state}). Nothing was moved`);
   tq.tickets ??= {};
   if (sibling && !tq.epic) throw new Error(`${batchWord(dest)} names no epic, so it is no sibling epic's batch: move ${key} without --sibling. Nothing was moved`);
@@ -1253,7 +1263,8 @@ function transfer(q, key, to, { sibling = false, handOver = false } = {}) {
   // A pin to this computer is the person's (queue.mjs local), so it goes with the ticket.
   if (t.location === 'local') Object.assign(tq.tickets[key], { location: 'local', ...(t.pinned ? { pinned: t.pinned } : {}) });
   // `sibling` marks a child of another epic placed here on purpose (batches.mjs belongsElsewhere).
-  tq.tickets[key].moved_from = { batch: from.name ?? null, base: baseOf(q), at: new Date().toISOString(), ...(sibling ? { sibling: true } : {}) };
+  // `main_first` marks a child of a feature batch sent here to land on the default branch first.
+  tq.tickets[key].moved_from = { batch: from.name ?? null, base: baseOf(q), at: new Date().toISOString(), ...(sibling ? { sibling: true } : {}), ...(mainFirst ? { main_first: true } : {}) };
   if (handOver) tq.supervised = true;
   // An epic whose plan waits on the person notes where its child went: the supervisor's next plan tick
   // discards the batch once no unfinished child is left (epic-plan.mjs actOnPlan), naming these.
@@ -1638,10 +1649,12 @@ switch (cmd) {
   // autopilot-workers yes allows, as for admit --base; a batch started here is taken back if the move is
   // refused.
   case 'transfer': {
-    const [key, to, branch] = args.filter((a) => a !== '--sibling');
+    const [key, to, branch] = args.filter((a) => a !== '--sibling' && a !== '--main-first');
     const sibling = args.includes('--sibling');
-    if (!key || !to || (to === '--base' && !branch)) throw new Error('usage: queue.mjs transfer <TICKET> <batch | standing | --base <branch>> [--sibling]');
-    if (to !== '--base') { console.log(transfer(q, key, to, { sibling })); break; }
+    const mainFirst = args.includes('--main-first');
+    if (!key || !to || (to === '--base' && !branch)) throw new Error('usage: queue.mjs transfer <TICKET> <batch | standing | --base <branch>> [--sibling | --main-first]');
+    if (mainFirst && (sibling || !/^standing$/i.test(to))) throw new Error('queue.mjs transfer: --main-first moves a ticket into the standing batch only, without --sibling. Nothing was moved');
+    if (to !== '--base') { console.log(transfer(q, key, to, { sibling, mainFirst })); break; }
     ticket(q, key);
     // Starting one hands it to the supervisor with no plan approval, which needs what admit --base needs.
     const grant = permission('autopilot-workers');
