@@ -207,7 +207,7 @@ const vsnap = (tickets, fields = {}) => {
   t('issue-1491 AC5 and set off no NOTIFY', j([verdictOf(v).needsYou, verdictOf(v).status, decideVerdict(v)]), j([[], 'nothing_yet', []]));
 }
 // DS-1181: a ticket held by the priority rule waits on the higher ticket. Its line in the waits list (which
-// pass.mjs's spawn loop puts it in: test_pass_spawns.sh) is in no WAITING ON YOU, NOTIFY or decider item.
+// pass.mjs's spawn loop puts it in: test_pass_spawns_recovery.sh) is in no WAITING ON YOU, NOTIFY or decider item.
 {
   const held = priorityHoldLine('LO', { key: 'HI', why: 'strict: a lower priority never starts first' }, 'strict');
   const report = { ...emptyReport(), waits: [held] };

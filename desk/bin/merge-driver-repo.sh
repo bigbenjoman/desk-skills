@@ -272,6 +272,8 @@ EOF_P
       if signed_out "$rc" "$GH_ERR"; then
         log "FAIL: gh is signed out ($(gh_err_line "$GH_ERR")) — nothing can merge until \`gh auth login\`; stopping"; exit 1
       fi
+      # Held or refused for the GitHub budget: wait until the hold ends (budget_wait), not 120s.
+      budget_wait && continue
       # The GraphQL budget spent: every narrower list fails too until it resets, so none is tried.
       if grep -qiE 'rate limit' "$GH_ERR" 2>/dev/null; then list_failed "$(gh_err_line "$GH_ERR")" rate; pause 120; continue; fi
       list_failed "$(gh_err_line "$GH_ERR")"
