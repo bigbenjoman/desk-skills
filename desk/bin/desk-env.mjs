@@ -1415,8 +1415,7 @@ function defaultBranchFrom() {
   return { value: resolve({ id: 'default-branch', fallback: rowDefault('default-branch') }), source: 'default', fromRow: false };
 }
 // §3b Cloud sessions fetch design refs (DS-1290): `yes` or `no` as set, else the schema's `unknown`,
-// so an unset or unreadable row keeps design tickets out of the cloud.
-export const cloudDesignFetch = () => cloudDesignFetchFrom().value;
+// so an unset or unreadable row keeps design tickets out of the cloud. `get cloud-design-fetch` reads it.
 function cloudDesignFetchFrom() {
   const own = configValueFrom(parseConfig(), 'cloud-design-fetch');
   const v = String(own.value ?? '').trim().toLowerCase();
