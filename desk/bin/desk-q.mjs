@@ -435,7 +435,7 @@ export const addWrite = (tool, name, check) => (check?.source === 'found' ? ['se
 // The full-screen view is a place (every repo, a repo, an epic, a ticket) and, for every place but a
 // ticket, a view of it: Queue, Timeline, By day or Epics. Tab, 1–4, w and a click on the tab line change the view
 // and keep the place; Enter, Esc and a click on the breadcrumb change the place and keep the view.
-// ↑↓ select, : takes a command, q quits, and r, while desk is installed at another release than the one
+// ↑↓ select, : takes a command, q quits, and R, while desk is installed at another release than the one
 // it started on, starts it again on that one. Redraws every REFRESH_MS, rereading the queues when their
 // files changed (stateStamp) or REREAD_MS has passed, keeping the selection on the same repo or ticket.
 export function interactive({
@@ -445,7 +445,7 @@ export function interactive({
   addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
   restart = restartInstalled, goKeyWith = checkGoKey,
 } = {}) {
-  // The release it started on, and the installed one while that differs (withRelease), which r restarts on.
+  // The release it started on, and the installed one while that differs (withRelease), which R restarts on.
   const started = startedRelease();
   let newer = null;
   // Started on a repo (`desk-q <repo>`, scopeWord), the screen loads only that repo, as run() does,
@@ -577,7 +577,7 @@ export function interactive({
       if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter change subscription · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
       const copy = x?.fix ? ' · y copy command' : '';
       const model = x?.sub?.tool === GO ? 'm model · ' : '';
-      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? `c use for coding · ${newer ? '' : 'r use for reviews · '}${model}` : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
+      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? `c use for coding · r use for reviews · ${model}` : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
     }
     if (tab === 'whatsnew' && hasTabs()) {
       if (!news) {
@@ -1063,13 +1063,13 @@ export function interactive({
       choose: () => { if (d.at == null) drop = null; else pickOption(d, d.at); }, close: () => { drop = null; } });
   }
   // The keys an open list of options shares (the dropdown, the model menu): ↑↓ `move` from option `from`
-  // of `count`, enter chooses, esc closes, and ←→, tab and q close it and go on to do what they do.
-  // -> true when the key was the list's.
+  // of `count`, enter chooses, esc closes, and ←→, tab, q and R (while it restarts) close it and go on
+  // to do what they do. -> true when the key was the list's.
   function listKey(str, key, { from, count, move, choose, close }) {
     if (key.name === 'up' || key.name === 'down') { if (count) move(Math.max(0, Math.min(count - 1, from + (key.name === 'up' ? -1 : 1)))); return true; }
     if (key.name === 'return' || key.name === 'enter') { choose(); return true; }
     if (key.name === 'escape') { close(); return true; }
-    if (['left', 'right', 'tab'].includes(key.name) || str === 'q') { close(); return false; }
+    if (['left', 'right', 'tab'].includes(key.name) || str === 'q' || (str === 'R' && newer)) { close(); return false; }
     return true;
   }
   // c or r: the selected subscription becomes the coding or reviews default at once (desk-env subscription
@@ -1521,7 +1521,7 @@ export function interactive({
       // A ticket's keys name the PR of its selected blocker, and Usage's whether the selected login has a
       // sign-in command to copy, so a new selection there is a new screen.
       return (view.kind === 'ticket' || usageTab()) && selId !== was ? draw() : frame();
-    } else if (usageTab() && (['x', 'u', 'y'].includes(str) || (['c', 'r'].includes(str) && rows[sel]?.sub && !(str === 'r' && newer)))) usageKey(str, rows[sel]); // r restarts while a newer release waits, as its banner says
+    } else if (usageTab() && (['x', 'u', 'y'].includes(str) || (['c', 'r'].includes(str) && rows[sel]?.sub))) usageKey(str, rows[sel]);
     else if (usageTab() && str === 'm' && rows[sel]?.sub && !adding) openModels(rows[sel]);
     else if (usageTab() && str === 'a') addKey(rows[sel]);
     else if (usageTab() && (key.name === 'return' || key.name === 'enter') && rows[sel]?.repo && !adding) openDrop(rows[sel]);
@@ -1532,7 +1532,8 @@ export function interactive({
     else if (key.name === 'escape' && adding && usageTab()) stopWaiting();
     else if (key.name === 'escape') back();
     else if (str === 'q') return finish(0);
-    else if (str === 'r' && newer) return finish(0, () => restart());
+    // R, not r, restarts: r is Usage's reviews key, and a restart is rare and announced by its banner.
+    else if (str === 'R' && newer) return finish(0, () => restart());
     else if (str === ':') { cmd = ''; msg = ''; return frame(); }
     else if (str === 'a' && view.kind === 'overview' && tab === 'queue') view = { ...view, all: !view.all };
     else if (['a', 'y', 'f'].includes(str) && view.kind === 'ticket' && screen?.can?.[str]) { if (!unfold.delete(str)) unfold.add(str); msg = ''; }
