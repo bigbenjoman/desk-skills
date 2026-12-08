@@ -1,5 +1,6 @@
 // suite: with-lock admission (lock-admission on: a run finding its pool's floor full takes a slot above it on headroom, up to the ceiling; the waiting line; the revert; an older wrapper beside it; the broker's pool)
 // layer: L2
+// budget: 55 DS-1418 (45 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // covers: desk/bin/with-lock.sh desk/bin/admission.mjs desk/bin/admit-ledger.mjs desk/bin/slot-lease.mjs desk/bin/leases.mjs
 // Real wrapper runs against a scratch lock directory, lease directory and machine profile per case,
 // with fixture readings in a file the case can change while a run waits (DESK_ADMIT_SAMPLE=@<file>).

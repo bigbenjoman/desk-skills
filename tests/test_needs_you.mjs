@@ -1,6 +1,6 @@
 // suite: needs-you (every item desk-q counts as needing the person, and recording each answer)
 // layer: L2
-// budget: 115 DS-943 (831 checks over a dozen fixture worlds, each with git repos; 49-88 s on CI)
+// budget: 355 DS-1418 (checks over dozens of fixture worlds, each with git repos; 294 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // covers: desk/bin/needs-you.mjs desk/bin/asks.mjs desk/bin/decider.mjs desk/bin/cloud-worker.mjs skills/desk-needs-you/**
 // Fixture repos, queues, heartbeats, triage records and decision logs under a throwaway HOME,
 // DESK_HOME and DESK_CONFIG_ROOT. DESK_HOME/bin links the real scripts, except answer.mjs: a fake

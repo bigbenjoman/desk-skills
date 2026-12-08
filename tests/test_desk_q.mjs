@@ -1,6 +1,6 @@
 // suite: desk-q plain output (overview, one repo, one ticket)
 // layer: L2
-// budget: 95 DS-943 (dozens of desk-q runs, each a node start reading seven fixture repos; 38-71 s on CI)
+// budget: 815 DS-1418 (dozens of desk-q runs, each a node start reading seven fixture repos; 675 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // desk-q against fixture repo configs, queues, heartbeats and triage records under a throwaway HOME,
 // DESK_HOME and DESK_CONFIG_ROOT. Nothing touches your real ~/.claude, ~/.config/desk or state.
 import { mkdirSync, writeFileSync, readdirSync, readFileSync, statSync, rmSync, utimesSync } from 'node:fs';

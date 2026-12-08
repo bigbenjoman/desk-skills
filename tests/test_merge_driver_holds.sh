@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: merge driver: merge holds and the person's steps (offline, fake gh)
 # layer: L3
+# budget: 470 DS-1418 (391 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh: §4 Merge
 # holds (code owners and hold checks too), a green PR held on the person's step or instruction, and
 # a green feature merged with no GitHub approval.

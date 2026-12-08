@@ -3349,7 +3349,7 @@ function itemJson(i, now) {
 // `items` lists too, each with its `who`.
 export function listItems({ word = null, settle = false, now = Date.now(), repos = null, reads = READS } = {}) {
   const settled = settle ? refresh({ word, now, ...(repos ? { repos } : {}), reads }) : [];
-  const c = collect({ word, now, repos: settle || !repos ? loadRepos(now) : repos, reads });
+  const c = collect({ word, now, repos: settle || !repos ? loadRepos(now, word) : repos, reads });
   const batches = [...new Set(c.scope.filter((x) => !x.error && x.q))];
   // Every item stays, so each keeps its id and actions; a root's first names its dependants, the rest it.
   const roots = new Map();

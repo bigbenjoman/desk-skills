@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: pass: tracker (preflight cost, the test lock, PR status and merges, outside blockers, undraft, evidence)
 # layer: L3
+# budget: 675 DS-1418 (559 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # pass.mjs with Jira as the tracker: each spawn's preflight cost, a worker quiet under the test lock,
 # a done ticket's PR status and merge, blockers outside the batch, a draft leaving draft, a supervised
 # batch admitting a held ticket's blocker, and evidence runs that fail the same way. Runs the real

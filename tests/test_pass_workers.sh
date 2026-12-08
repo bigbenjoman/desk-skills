@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: pass: workers (screenshots go to the current round's PR; requeue; stalls, limits, kills, handoffs)
 # layer: L3
+# budget: 1065 DS-1418 (887 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # pass.mjs after a requeue: screenshots go to the PR the current log names, not the one an earlier
 # round stored, and a respawn clears the stored PR and image flags and starts a fresh log and park
 # record. queue.mjs requeue moves a finished round's files aside so it respawns. A worker whose log

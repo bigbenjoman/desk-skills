@@ -1,5 +1,6 @@
 // suite: config values (list items, trailing notes)
 // layer: L2
+// budget: 45 DS-1418 (36 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // Config value cells: one item per backtick span, except spans inside a trailing parenthesised note.
 import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';

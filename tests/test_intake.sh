@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: intake (standing intake admits a query's tickets into the running batch)
 # layer: L2
+# budget: 545 DS-1418 (451 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # intake.mjs with a fake desk-jira search, a fake triage.sh that writes set lanes, lint, questions,
 # sizes and blockers, the real queue.mjs on a scratch queue, and the supervisor with a fake pass and
 # merge driver: what is admitted, held, handed to the digest, and what the report says. Scratch HOME only.

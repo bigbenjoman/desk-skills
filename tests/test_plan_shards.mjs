@@ -1,5 +1,6 @@
 // suite: CI shards (tests/plan_shards.mjs balances the suites over parallel jobs by recorded duration)
 // layer: L2
+// budget: 45 DS-1418 (34 CPU s at most over 20 CI runs, 2026-12-01 to 12-08)
 // tests/plan_shards.mjs on fixture durations, then on this repo's suites and tests/suite_durations.json.
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';

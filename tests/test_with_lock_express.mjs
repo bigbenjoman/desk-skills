@@ -1,5 +1,6 @@
 // suite: with-lock express lane (light-express-lane on: a small light run finding every pool slot held takes the lane; a large run never does; its grant line; admission counts it)
 // layer: L2
+// budget: 40 DS-1418 (33 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // covers: desk/bin/with-lock.sh desk/bin/admission.mjs desk/bin/admit-ledger.mjs desk/bin/slot-lease.mjs desk/bin/machine.mjs desk/bin/suite-wait.mjs
 // Real wrapper runs against a scratch lock directory, lease directory and machine profile per case,
 // on the mkdir path and, where flock(1) exists, the flock path. A small run is one called with

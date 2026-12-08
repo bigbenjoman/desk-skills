@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: merge driver: red checks, reruns and waivers (offline, fake gh)
 # layer: L3
+# budget: 405 DS-1418 (334 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh: §4 Known
 # flaky checks waived, a signed-out gh, why a red PR is not merged, §4 State checks never rerun, an
 # approval check rerun once for an approval its run never saw, a preview check's rerun and a
