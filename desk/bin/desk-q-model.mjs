@@ -4322,7 +4322,7 @@ const STALE_TAG = '▲ desk';
 export function staleReleaseLines(installed, { width = null, plain = false } = {}) {
   const c = String(installed);
   const text = `desk updated to ${/^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c} since this desk-q started: `;
-  return noteLines([warnNote(STALE_TAG, text, plain ? 'run desk-q again' : 'press r to restart')], STALE_TAG.length, width);
+  return noteLines([warnNote(STALE_TAG, text, plain ? 'run desk-q again' : 'press R to restart')], STALE_TAG.length, width);
 }
 function oldCodeNotes(shown) {
   const at = new Map();

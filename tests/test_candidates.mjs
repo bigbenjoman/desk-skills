@@ -2,13 +2,14 @@
 // layer: L2
 // covers: desk/bin/candidates.mjs
 // listCandidates with stubbed Jira, GitHub and git reads; slotLines' keeping between passes; admitRun's
-// one admission a run with a stubbed admit, and desk-q's line for it; the command with no Jira
+// one admission a run with a stubbed admit, and desk-q's line for it; ownWaitLines' one needs-you item
+// for the person's own ticket listed a day with nothing admitting it; the command with no Jira
 // tracker. Scratch directories only.
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listCandidates, renderLines, priorityOf, rankOf, leftOut, missingSections, namedFiles, overlapOf, onMain, slotLines, slotCandidatesOn, candidatesJqls, ownAssignee, personOf, CANDIDATES_EVERY_MS, admitCandidatesOn, admitRefusal, admitRun, ADMIT_RETRY_MS, defaultReads } from '../desk/bin/candidates.mjs';
+import { listCandidates, renderLines, priorityOf, rankOf, leftOut, missingSections, namedFiles, overlapOf, onMain, slotLines, slotCandidatesOn, candidatesJqls, ownAssignee, personOf, CANDIDATES_EVERY_MS, admitCandidatesOn, admitRefusal, admitRun, ADMIT_RETRY_MS, defaultReads, slotOwn, ownWaitLines, ownWaitText, OWN_WAIT_MS, OWN_GAP_MS, OWN_WAIT_PREFIX } from '../desk/bin/candidates.mjs';
 import { admitHead } from '../desk/bin/desk-q.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -449,6 +450,43 @@ t('#1484 AC1 the §1 row read as the person, none and TODO as unset', ['712020:0
   const calls = readFileSync(log, 'utf8').trim().split('\n');
   t('DS-1334 AC3 the merged PRs are listed by base and state, once for both keys, with no search',
     [calls.length, calls.every((c) => /--state merged --base main /.test(c) && !/--search|--author/.test(c))], [2, true]);
+}
+
+// DS-1406 AC4: the person's own ticket listed under "free slot:" a day with admit-candidates off puts
+// one needs-you item naming it, offering the row on or /desk-admit, asked once.
+{
+  const S = scratch('candidates-own-');
+  const now = Date.parse('2026-12-05T00:51:00Z');
+  const list = () => ({ lines: ['your unstarted assigned tickets in DS, ready to admit:', '  1. DS-1370  P1  Bug  x'], result: { ok: true, offered: [{ key: 'DS-1370', own: true }, { key: 'DS-9', own: false }] } });
+  slotLines({ state: S, now, list, ownOnly: true });
+  t('DS-1406 AC4 the kept listing names the person\'s own tickets', slotOwn(S), ['DS-1370']);
+  const store = [];
+  const asks = { add: (text, keys) => { store.push({ id: store.length + 1, text, keys }); return { added: true }; }, list: () => store, remove: (id) => { store.splice(store.findIndex((a) => a.id === id), 1); } };
+  const pass = (at, extra = {}) => ownWaitLines({ state: S, own: slotOwn(S), now: at, admits: false, proposeOn: false, asks, ...extra });
+  const step = OWN_GAP_MS / 2;
+  let at = now;
+  for (; at < now + OWN_WAIT_MS; at += step) pass(at);
+  t('DS-1406 AC4 under a day listed, nothing is asked', store.length, 0);
+  const said = pass(now + OWN_WAIT_MS);
+  t('DS-1406 AC4 at a day, one needs-you item names it', store.map((a) => [a.text, a.keys]), [[ownWaitText(['DS-1370'], { proposeOn: false }), ['DS-1370']]]);
+  t('DS-1406 AC4 it offers turning admit-candidates on or admitting it', /"Admit candidates for a free slot".*Turn both on.*\/desk-admit DS-1370/.test(store[0].text), true);
+  t('DS-1406 AC4 the pass says so', said, ['free slot: needs-you: DS-1370 listed for over 24 hours with nothing to admit it']);
+  pass(now + OWN_WAIT_MS + step);
+  t('DS-1406 AC4 it is asked once, not every pass', store.length, 1);
+  store.length = 0;
+  pass(now + OWN_WAIT_MS + 2 * step);
+  t('DS-1406 AC4 an item the person took off is not put back for the same ticket', store.length, 0);
+  // A gap with no listing starts the clock again; admit-candidates on asks nothing.
+  const S2 = scratch('candidates-own-');
+  const st2 = [];
+  const asks2 = { add: (text, keys) => { st2.push({ text, keys }); return { added: true }; }, list: () => [], remove: () => {} };
+  ownWaitLines({ state: S2, own: ['DS-1'], now, admits: false, proposeOn: true, asks: asks2 });
+  ownWaitLines({ state: S2, own: ['DS-1'], now: now + OWN_WAIT_MS, admits: false, proposeOn: true, asks: asks2 });
+  t('DS-1406 AC4 a ticket not listed for OWN_GAP_MS is timed afresh', st2.length, 0);
+  const S3 = scratch('candidates-own-');
+  for (let a = now; a <= now + OWN_WAIT_MS; a += step) ownWaitLines({ state: S3, own: ['DS-1'], now: a, admits: true, proposeOn: true, asks: asks2 });
+  t('DS-1406 AC4 with admit-candidates on, nothing is asked', st2.length, 0);
+  t('DS-1406 AC4 the text names the one row when Propose is on', ownWaitText(['DS-1', 'DS-2'], { proposeOn: true }).startsWith(`${OWN_WAIT_PREFIX} DS-1, DS-2, your own assigned tickets, have been listed`), true);
 }
 
 process.exit(fails ? 1 : 0);

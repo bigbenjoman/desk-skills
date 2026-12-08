@@ -7,7 +7,9 @@ import {
   parseFinding, findingEntry, addFindings, workerFindings, findingsPath, waiting, lastRun, due, file, step, statusLines,
   checkGroups, createdNumber, issueText, commentBody, readRuns, askText, fileCommand, DAY_MS, publicText, batchFor,
   MAX_FINDINGS, MAX_PROMPT_BYTES, withFilingLock, designText, unreadableNote, deskFiles, fileDraft, silentCall, jiraFor, filingPrompt, admitFiled,
+  retryDue, retryAdmits, RETRY_ADMIT_MS, refusedAskText,
 } from '../desk/bin/desk-findings.mjs';
+import { admitResult } from '../desk/bin/desk-env.mjs';
 import { tryLockFile, unlockFile } from '../desk/bin/dir-lock.mjs';
 import { workerMarkers } from '../desk/bin/harvest.mjs';
 import { scratch } from './scratch.mjs';
@@ -458,6 +460,58 @@ t('findings waiting before any run', statusLines(seed().dir, NOW)[0], 'Desk find
     t('a client repo with no source checkout files nothing in Jira', jiraFor(E, 'acme/desk', { run }), null);
     t('a home repo whose tracker is not jira is filed with gh', jiraFor(stubE({ own: 'acme/studia-web', cfg: { tracker: 'github', 'jira-project': 'DS' } }), 'acme/desk', { run, dir: '/src/desk' }), null);
   }
+}
+
+// DS-1406 AC1: an admit intake refused (exit 11) is recorded with intake's own reason line for the
+// ticket, whatever its stdout carries after the report, never only the exit code.
+{
+  const report = { ran: true, lines: ['triage: started DS-1370', 'not admitted DS-1370: already covered by desk/bin/pass.mjs: 3 of 4 criteria', 'summary: 0 of 1 admitted'], admitted: [], refused: ['DS-1370'], limited: [] };
+  t('DS-1406 AC1 the refusal is intake\'s reason line for the ticket', admitResult({ status: 11, stdout: `${j(report)}\n`, stderr: '' }, 'DS-1370').why, 'not admitted DS-1370: already covered by desk/bin/pass.mjs: 3 of 4 criteria');
+  t('DS-1406 AC1 output printed after the report does not hide it', admitResult({ status: 11, stdout: `${j(report)}\ntriage: DS-1370 log at /x\n`, stderr: '' }, 'DS-1370').why, 'not admitted DS-1370: already covered by desk/bin/pass.mjs: 3 of 4 criteria');
+  t('DS-1406 AC1 with no report, the reason line in the plain output is still found', admitResult({ status: 11, stdout: 'triage: started DS-1371\nnot admitted DS-1371: open triage questions: which lane\n', stderr: '' }, 'DS-1371').why, 'not admitted DS-1371: open triage questions: which lane');
+  t('DS-1406 AC1 a refusal of the whole call, naming no key, is its admits-nothing line', admitResult({ status: 11, stdout: `${j({ ran: true, lines: ['admits nothing: batch standing-1 runs on base feat/x: its tickets merge there'], admitted: [], refused: ['DS-1370'], limited: [] })}\n`, stderr: '' }, 'DS-1370').why, 'admits nothing: batch standing-1 runs on base feat/x: its tickets merge there');
+  t('DS-1406 AC1 any other line it printed comes before the exit code', admitResult({ status: 11, stdout: `${j({ ran: true, lines: ['summary: 0 of 1 admitted'], admitted: [], refused: [] })}\n`, stderr: '' }, 'DS-1370').why, 'summary: 0 of 1 admitted');
+  t('DS-1406 AC1 only with nothing said at all is it the exit code', admitResult({ status: 11, stdout: '', stderr: '' }, 'DS-1370').why, 'intake.mjs exited 11');
+  const lim = admitResult({ status: 11, stdout: j({ ...report, lines: ['not admitted DS-1370: a usage limit stopped its triage'], limited: ['DS-1370'] }), stderr: '' }, 'DS-1370');
+  t('DS-1406 AC2 a usage limit is said as one', j([lim.ok, lim.limited]), j([false, true]));
+  const busy = admitResult({ status: 11, stdout: j({ ran: false, lines: ['intake: another intake holds the lock'] }), stderr: '' }, 'DS-1370');
+  t('DS-1406 AC2 a busy intake is said as one', j([busy.ok, busy.busy]), j([false, true]));
+  t('admitted is still read as admitted', admitResult({ status: 0, stdout: j({ ran: true, lines: ['admitted DS-1 behind the queue'], admitted: ['DS-1'] }), stderr: '' }, 'DS-1').ok, true);
+}
+
+// DS-1406 AC2: a refusal the person must settle goes on needs-you naming the ticket; one refused only
+// for now (busy, a usage limit) is recorded to retry, and a later step admits it again.
+{
+  const dir = scratch('desk-findings-admit-');
+  const asks = [];
+  const ask = (text, key) => { asks.push({ text, key }); return { added: true }; };
+  const verdict = {
+    'DS-1': { ok: false, err: 'not admitted DS-1: open triage questions: which lane' },
+    'DS-2': { ok: false, err: 'not admitted DS-2: already covered by a.mjs: 3 of 4' },
+    'DS-3': { ok: false, err: 'intake is busy', retry: true },
+    'DS-4': { ok: true },
+  };
+  const run = new Date(NOW).toISOString();
+  const lines = admitFiled(dir, { run, keys: ['DS-1', 'DS-2', 'DS-3', 'DS-4'], admit: (k) => verdict[k], ask, now: clock(NOW) });
+  t('DS-1406 AC2 a refusal for the person is put on needs-you naming the ticket', j(asks), j([{ text: refusedAskText('DS-1', verdict['DS-1'].err), key: 'DS-1' }]));
+  t('DS-1406 AC2 the needs-you text names the ticket and its reason', asks[0].text.startsWith('DS-1, a desk finding filed in Jira, was not admitted: not admitted DS-1: open triage questions'), true);
+  t('DS-1406 AC2 an already-covered refusal is left to intake\'s own question', asks.some((a) => a.key === 'DS-2'), false);
+  t('DS-1406 AC2 a transient refusal says it is tried again', lines.includes('  not admitted: DS-3: intake is busy (tried again on a later run)'), true);
+  t('DS-1406 AC2 only the transient one is due again, and not before RETRY_ADMIT_MS', j([retryDue(dir, NOW + RETRY_ADMIT_MS - 1), retryDue(dir, NOW + RETRY_ADMIT_MS)]), j([[], [{ run, key: 'DS-3' }]]));
+  const later = [];
+  const again = retryAdmits(dir, { admitLater: (r, keys, d) => { later.push([r, keys, d === dir]); return null; }, now: clock(NOW + RETRY_ADMIT_MS) });
+  t('DS-1406 AC2 a later step hands it to admitLater under its own run', j([later, again]), j([[[run, ['DS-3'], true]], ['desk findings: admitting DS-3 again, refused only for now before']]));
+  admitFiled(dir, { run, keys: ['DS-3'], admit: () => ({ ok: true }), ask, now: clock(NOW + RETRY_ADMIT_MS) });
+  t('DS-1406 AC2 once admitted it is due no more', j(retryDue(dir, NOW + 3 * RETRY_ADMIT_MS)), j([]));
+  const d2 = scratch('desk-findings-admit-');
+  admitFiled(d2, { run, keys: ['DS-5'], admit: () => ({ ok: false, err: 'intake is busy', retry: true }), ask, now: clock(NOW) });
+  const r2 = retryAdmits(d2, { admitLater: () => 'the admit could not be started (EACCES)', now: clock(NOW + RETRY_ADMIT_MS) });
+  t('DS-1406 AC2 a retry that cannot start stays due', j([r2, retryDue(d2, NOW + 2 * RETRY_ADMIT_MS).map((x) => x.key)]), j([['desk findings: not admitted again: DS-5: the admit could not be started (EACCES)'], ['DS-5']]));
+  const d3 = scratch('desk-findings-admit-');
+  admitFiled(d3, { run, keys: ['DS-6'], admit: () => ({ ok: false, err: 'intake is busy', retry: true }), ask, now: clock(NOW) });
+  const st = step(d3, { perm: 'yes', deps: { admitLater: () => null }, now: clock(NOW + RETRY_ADMIT_MS) });
+  t('DS-1406 AC2 the step retries it even with no filing due', j(st.lines), j(['desk findings: admitting DS-6 again, refused only for now before']));
+  t('DS-1406 AC2 the step at no retries nothing', j(step(d3, { perm: 'no', deps: { admitLater: () => null }, now: clock(NOW + RETRY_ADMIT_MS) }).lines), j([]));
 }
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }
