@@ -10,7 +10,6 @@ import {
   cloudFixPrompt,
   cloudFixWait,
   cloudName,
-  cloudNeeds,
   cloudPrompt,
   cloudSendEnded,
   cloudSetupRows,
@@ -35,6 +34,7 @@ import {
   loginEnv,
 } from '../logins.mjs';
 import { lfsInUse } from '../lfs.mjs';
+import { ticketNeeds } from '../ticket-needs.mjs';
 import { ticketText } from '../ticket-text.mjs';
 import { wallTime } from '../worker-cost.mjs';
 import { readInstalled } from '../installed.mjs';
@@ -180,7 +180,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   let cloudEnvRow;
   try { cloudEnvRow = E.cloudEnvironment(); } catch (e) { park(e.message); return; }
   let needs = null;
-  try { needs = cloudEnvRow ? cloudNeeds(readTriage(STATE, t.key)) : null; } catch { needs = cloudNeeds(null); }
+  try { needs = cloudEnvRow ? ticketNeeds(readTriage(STATE, t.key)) : null; } catch { needs = ticketNeeds(null); }
   if (DRY) { report.spawned.push(`${t.key} (dry run: no cloud session started)`); ctx.cloudSpawned += 1; return; }
   const { login, email } = pick;
   const as = `${pick.fallback ? 'fallback ' : ''}login ${login.name}`;

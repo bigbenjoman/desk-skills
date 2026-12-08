@@ -45,7 +45,7 @@ find . -maxdepth 3 \( -name node_modules -o -name .git -o -name .venv \) -prune 
   -o -name Makefile -o -name 'docker-compose*.yml' -o -name 'compose*.yml' -o -name vercel.json \) -print | sort
 jq -r '.packageManager // empty, (.scripts // {} | to_entries[] | "\(.key)\t\(.value)")' package.json
 find . -maxdepth 1 \( -name .claude -o -name .agents -o -iname claude.md -o -iname agents.md \) -print
-git grep -l -e 'filter=lfs' -- .gitattributes ':(glob)**/.gitattributes'; git lfs version   # Git LFS in use, and installed?
+node ~/.claude/desk/bin/lfs.mjs in-use .; git lfs version   # the .gitattributes declaring Git LFS, and is git-lfs installed?
 # §4 pre-push and PR-description checks: what CI runs, and any hook already in charge of pushes
 grep -rnE 'run:|pull_request\.(body|title)|PR_BODY' .github/workflows 2>/dev/null
 git config --get core.hooksPath

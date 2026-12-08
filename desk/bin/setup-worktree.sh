@@ -555,7 +555,7 @@ trap cleanup EXIT
 
 # The worktree's LFS files, as the header says: nothing at all in a repo that declares none.
 lfs_files() {
-  git -C "$WT" grep -q -e 'filter=lfs' HEAD -- .gitattributes ':(glob)**/.gitattributes' 2>/dev/null || return 0
+  node "$DESK_ENV_DIR/lfs.mjs" in-use "$WT" HEAD >/dev/null 2>&1 || return 0
   local why=""
   if [ -n "$LFS_FLAG" ]; then why="--lfs"
   elif [ -z "$FROZEN" ]; then why="$(node "$DESK_ENV_DIR/lfs.mjs" need "${DESK_STATE:-}/triage/$TICKET.json" 2>/dev/null)" || why=""

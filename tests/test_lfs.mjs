@@ -4,7 +4,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { lfsNeeded, lfsInUse, LFS_PULL } from '../desk/bin/lfs.mjs';
+import { lfsNeeded, lfsInUse, lfsAttributes, LFS_PULL } from '../desk/bin/lfs.mjs';
 import { cloudPrompt, cloudFixPrompt } from '../desk/bin/cloud-worker.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -35,6 +35,11 @@ t('a nested one is too', lfsInUse(repo('nested', { 'apps/web/.gitattributes': '*
 t('.gitattributes without it is not', lfsInUse(repo('plain', { '.gitattributes': '*.sh text eol=lf\n', 'a.txt': 'x' })), false);
 t('filter=lfs outside a .gitattributes is not', lfsInUse(repo('readme', { 'README.md': 'use filter=lfs\n' })), false);
 t('a ref that does not exist is not', lfsInUse(join(T, 'root'), 'origin/nope'), false);
+t('a commented-out rule is not', lfsInUse(repo('commented', { '.gitattributes': '# *.png filter=lfs diff=lfs merge=lfs -text\n  #*.mp3 filter=lfs\n', 'a.txt': 'x' })), false);
+t('filter=lfs inside another attribute is not', lfsInUse(repo('substring', { '.gitattributes': '*.png myfilter=lfs\n', 'a.txt': 'x' })), false);
+t('a rule ending the line in filter=lfs is', lfsInUse(repo('bare', { '.gitattributes': '*.png filter=lfs\n', 'a.txt': 'x' })), true);
+t('the declaring files are listed at a ref, without its prefix', lfsAttributes(join(T, 'nested'), 'HEAD').join(','), 'apps/web/.gitattributes');
+t('and in the working tree', lfsAttributes(join(T, 'nested')).join(','), 'apps/web/.gitattributes');
 
 // AC3: a cloud session in an LFS repo is told to pull before it builds; others are told nothing.
 const brief = { key: 'K-1', repo: 'acme/widgets', base: 'main', branch: 'feat/K-1-x', text: 'Fix it', tests: [] };
