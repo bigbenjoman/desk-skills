@@ -168,6 +168,9 @@ t('DS-1120 AC5 every rule the settle handler can refuse defines its recommendati
 t('DS-1120 AC5 a refused superseded close names its ticket',
   raisedItem('settle-close-superseded', { key: 'AB-1', option: 'close it unmerged' }, 'AB-1: refused').line,
   'AB-1: refused — Recommended: close its PR unmerged: another PR for AB-1 merged and supersedes it');
+t('DS-1120 AC5 a refused mirrored link names the step it would have taken',
+  raisedItem('settle-link-mirror', { key: 'AB-1', option: 'link it' }, 'AB-1: refused').line,
+  'AB-1: refused — Recommended: link it by hand with desk-jira, so its Blocks links match its "Blocked by" lines, or change the line');
 t('DS-1120 AC5 a refused settle\'s item is its line with the rule\'s text',
   raisedItem('reconcile-landed-hold', { key: 'AB-1' }, 'AB-1: reconcile reconcile-landed-hold was refused (queue busy)').line,
   `AB-1: reconcile reconcile-landed-hold was refused (queue busy) — Recommended: ${RECOMMENDS['reconcile-landed-hold']}`);
