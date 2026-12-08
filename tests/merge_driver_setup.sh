@@ -73,9 +73,11 @@ fs.appendFileSync('$T/gh.log', a.join(' ') + '\n');
 if (fs.existsSync('$T/gh.signedout')) { console.error('To get started with GitHub CLI, please run:  gh auth login'); process.exit(4); }
 if (fs.existsSync('$T/gh.broken')) { console.error('error connecting to api.github.com'); process.exit(1); }
 // A shell command run once, so the queue changes mid-loop: gh.midloop at the review read, between a PR's
-// gate and its merge; gh.atlist at the PR list, once the queue's tickets are read and before any gate.
+// gate and its merge; gh.atlist at the PR list, once the queue's tickets are read and before any gate;
+// gh.aftermerge at an epic or promotion PR's merged read, after its merge and before it is recorded.
 const states = a[0] === 'api' && a.includes('graphql') && a.some((x) => x.includes('query PrStates'));
-const hook = a[0] === 'api' && a.includes('graphql') && !states ? '$T/gh.midloop' : a[1] === 'list' ? '$T/gh.atlist' : null;
+const hook = a[0] === 'api' && a.includes('graphql') && !states ? '$T/gh.midloop' : a[1] === 'list' ? '$T/gh.atlist'
+  : a[0] === 'pr' && a[1] === 'view' && at('--json') === 'mergedAt,mergeCommit' ? '$T/gh.aftermerge' : null;
 if (hook && fs.existsSync(hook)) {
   const c = fs.readFileSync(hook, 'utf8');
   fs.rmSync(hook);
@@ -155,10 +157,12 @@ if (a[0] === 'pr' && a[1] === 'list') {
   out({ data: { repository: repo } });
 } else if (a[0] === 'api' && fs.existsSync('$T/api-out.json') && JSON.parse(fs.readFileSync('$T/api-out.json', 'utf8'))[a[1]] !== undefined) {
   // api-out.json: an endpoint's output as gh prints it with its --jq already applied (the base reads
-  // stale-base.mjs makes, base-reads.mjs); a null one is a read GitHub refuses.
+  // stale-base.mjs makes, base-reads.mjs); a null one is a read GitHub refuses. One asked for with -i (a
+  // conditional read, read-cache.mjs condGet) is printed as gh prints it then: a 200 and its JSON body.
   const v = JSON.parse(fs.readFileSync('$T/api-out.json', 'utf8'))[a[1]];
   if (v === null) { console.error('gh: Server Error (HTTP 502)'); process.exit(1); }
-  out(v);
+  if (a.includes('-i')) out('HTTP/2.0 200 OK\r\n\r\n' + (typeof v === 'string' ? v : JSON.stringify(v)));
+  else out(v);
 } else if (a[0] === 'api' && /check-runs\/\d+\/annotations/.test(a[1] ?? '')) {
   // A job's annotations: annotations.json maps a job id to the error its run gave, or to its annotations.
   const id = /check-runs\/(\d+)/.exec(a[1])[1];

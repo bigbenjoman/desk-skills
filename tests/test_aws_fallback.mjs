@@ -1,14 +1,16 @@
-// suite: aws fallback (the watchdog that turns a repo's AWS fallback on, and desk-ci's off and status)
+// suite: aws fallback (the watchdog that turns a repo's AWS fallback on, the overflow check that sends CI to AWS, and desk-ci's off and status)
 // layer: L2
-// covers: desk/bin/aws-fallback.mjs .github/workflows/aws-fallback-watch.yml
-// The watchdog, off and status in-process against fixtures of the contents, variables, runs and jobs
-// API, then `desk-ci.mjs aws-fallback` end to end against a fake gh.
+// covers: desk/bin/aws-fallback.mjs .github/workflows/aws-fallback-watch.yml .github/workflows/ci-overflow.yml .github/desk-ci.yml
+// The watchdog, the overflow check, off and status in-process against fixtures of the contents,
+// variables, runs and jobs API, then `desk-ci.mjs aws-fallback` end to end against a fake gh.
 import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { watch, off, status, watchHome, watchedRepos, queuedAws, onAws, fallbackIssue, appTokenVar, FALLBACK_VAR, WATCHED_VAR, STUCK_MS, HOME_REPO } from '../desk/bin/aws-fallback.mjs';
-import { parseWorkflow, jobSteps, mapping } from '../desk/bin/workflow-yaml.mjs';
+import { watch, off, status, watchHome, watchedRepos, queuedAws, onAws, fallbackIssue, appTokenVar, FALLBACK_VAR, WATCHED_VAR, STUCK_MS, HOME_REPO,
+  overflow, overflowQueue, awsMinutes, capOf, capIssue, OVERFLOW_VAR, STATE_VAR, OVERFLOW_WAIT_MS, OVERFLOW_MIN_QUEUED, DRAIN_MS, BOOT_MS, DEFAULT_CAP, OVERFLOW_WORKFLOWS, OVERFLOW_POLLS } from '../desk/bin/aws-fallback.mjs';
+import { parseCiConfig } from '../desk/bin/desk-ci.mjs';
+import { parseWorkflow, jobSteps, mapping, checkNameOf, unquote } from '../desk/bin/workflow-yaml.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -211,6 +213,219 @@ t('DS-1373 AC4 with no home set, or no config to read, it is desk-skills', [watc
 t('the default home is the schema row\'s default, the one place it is written', HOME_REPO, 'bigbenjoman/desk-skills');
 t('DS-1373 a home that is not owner/name is refused, not guessed', (() => { try { return watchHome(() => 'acme'); } catch (e) { return e.message; } })(), '§4 AWS fallback watch home wants owner/name, not acme');
 t('the issue body tells how to turn it off', fallbackIssue({ repo: 'acme/app', at: 'T', job: job(1, 2, 3), runs: [2] }).body.includes('desk-ci.mjs aws-fallback off --repo acme/app'), true);
+
+// ---- DS-1403: the overflow check ---------------------------------------------------------------
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const OWN = 'acme/desk-skills';
+const AWS = 'studia-linux-arm64-4cpu';
+const SINCE = '2026-11-20';
+const hostedJob = (id, run, min, more = {}) => job(id, run, min, { labels: ['ubuntu-latest'], ...more });
+const awsJob = (id, run, startedMin, endedMin, more = {}) => ({ id, run_id: run, name: `aws ${id}`, status: endedMin == null ? 'in_progress' : 'completed', labels: [AWS],
+  created_at: ago(startedMin + 1), started_at: ago(startedMin), completed_at: endedMin == null ? null : ago(endedMin), ...more });
+const wfRuns = (wf) => `repos/${OWN}/actions/workflows/${wf}/runs?created=%3E%3D${SINCE}&per_page=100&page=1`;
+// live: { <run id>: { path, jobs } } queued or in progress; day: { <workflow file>: [runs] } with
+// `jobs` beside each run for its filter=all read.
+const ovRoutes = ({ vars = {}, live = {}, day = {} } = {}) => {
+  const r = {};
+  for (const [name, v] of Object.entries(vars)) r[`repos/${OWN}/actions/variables/${name}`] = typeof v === 'string' ? { value: v, updated_at: ago(60) } : v;
+  const liveRuns = Object.entries(live).map(([id, x]) => ({ id: Number(id), path: `.github/workflows/${x.path ?? 'tests.yml'}`, status: x.jobs.some((j) => j.status === 'in_progress') ? 'in_progress' : 'queued', jobs: x.jobs }));
+  r[`repos/${OWN}/actions/runs?status=queued&per_page=100`] = { workflow_runs: liveRuns.filter((x) => x.status === 'queued') };
+  r[`repos/${OWN}/actions/runs?status=in_progress&per_page=100`] = { workflow_runs: liveRuns.filter((x) => x.status === 'in_progress') };
+  for (const x of liveRuns) { r[`repos/${OWN}/actions/runs/${x.id}/jobs?filter=latest&per_page=100`] = { jobs: x.jobs }; r[`repos/${OWN}/actions/runs/${x.id}`] = { id: x.id, status: 'completed' }; }
+  for (const wf of [...OVERFLOW_WORKFLOWS, 'ci-overflow.yml']) {
+    const runs = day[wf] ?? [];
+    r[wfRuns(wf)] = { workflow_runs: runs.map(({ jobs: _, ...run }) => run) };
+    for (const run of runs) r[`repos/${OWN}/actions/runs/${run.id}/jobs?filter=all&per_page=100&page=1`] = { jobs: run.jobs ?? [], total_count: (run.jobs ?? []).length };
+  }
+  return r;
+};
+const OV_ENV = { GITHUB_REPOSITORY: OWN, OVERFLOW_TOKEN: 'ov' };
+const OV_WRITES = { [`POST repos/${OWN}/issues`]: { number: 9 } };
+const runOverflow = (routes, { env = OV_ENV, writes = OV_WRITES, aws = [AWS], now = NOW } = {}) => {
+  const f = fakeApi(routes, writes);
+  const issues = fakeApi({}, writes);
+  const log = [];
+  const tokens = [];
+  const write = (path, opts = {}) => { tokens.push(`ov ${opts.method ?? 'GET'} ${path}`); return f.api(path, opts); };
+  const read = (path, opts = {}) => { tokens.push(`gh ${opts.method ?? 'GET'} ${path}`); return f.api(path, opts); };
+  const code = overflow({ env, read, write, issueApi: issues.api, aws, now, sleep: () => {}, log: (l) => log.push(l) });
+  const all = f.writes();
+  const state = all.filter((w) => w.includes(STATE_VAR)).map((w) => JSON.parse(JSON.parse(w.replace(/^\S+ \S+ /, '')).value)).at(-1) ?? null;
+  return { code, log, tokens, writes: all.filter((w) => !w.includes(STATE_VAR)), state, issues: issues.writes(), reads: f.calls.filter((c) => c.startsWith('GET ')) };
+};
+const queue = (n, oldestMin, run = 40) => Array.from({ length: n }, (_, i) => hostedJob(100 + i, run, i === 0 ? oldestMin : 1));
+const ON = `POST repos/${OWN}/actions/variables {"name":"${OVERFLOW_VAR}","value":"on"}`;
+const OFF = `DELETE repos/${OWN}/actions/variables/${OVERFLOW_VAR}`;
+
+t('DS-1403 the thresholds are the ticket\'s', [OVERFLOW_WAIT_MS / 60e3, OVERFLOW_MIN_QUEUED, DRAIN_MS / 60e3, DEFAULT_CAP], [10, 6, 30, 10000]);
+
+// AC4: a hosted job queued over 10 minutes with at least 6 queued turns overflow on and restarts the queued runs.
+const a4 = runOverflow(ovRoutes({ live: {
+  40: { jobs: queue(6, 11) },
+  41: { jobs: [hostedJob(201, 41, 2)], path: 'base-tests.yml' },
+  42: { jobs: [hostedJob(202, 42, 2), { ...hostedJob(203, 42, 20), status: 'in_progress' }] },
+  43: { jobs: [hostedJob(204, 43, 2)], path: 'behaviour-change.yml' },
+} }));
+t('DS-1403 AC4 overflow turns on, then only the tests.yml and base-tests.yml runs with nothing started are cancelled and re-run', a4.writes, [
+  ON, `POST repos/${OWN}/actions/runs/40/cancel`, `POST repos/${OWN}/actions/runs/40/rerun-failed-jobs`,
+  `POST repos/${OWN}/actions/runs/41/cancel`, `POST repos/${OWN}/actions/runs/41/rerun-failed-jobs`,
+]);
+t('DS-1403 AC4 the run passes, says why, and opens no issue', [a4.code, a4.issues, /overflow turned on: 9 hosted jobs queued, job 100 since/.test(a4.log[0])], [0, [], true]);
+t('DS-1403 AC4 runs and jobs are read with GH_TOKEN, the variables and every write with the overflow token', [
+  a4.tokens.filter((c) => / GET repos\/[^ ]+\/actions\/variables\//.test(c)).every((c) => c.startsWith('ov ')),
+  a4.tokens.filter((c) => / GET /.test(c) && !/variables/.test(c)).every((c) => c.startsWith('gh ')),
+  a4.tokens.filter((c) => !/ GET /.test(c)).every((c) => c.startsWith('ov ')),
+], [true, true, true]);
+t('DS-1403 AC4 a variable already set to something else is updated, not created',
+  runOverflow(ovRoutes({ vars: { [OVERFLOW_VAR]: 'off' }, live: { 40: { jobs: queue(6, 11) } } })).writes[0], `PATCH repos/${OWN}/actions/variables/${OVERFLOW_VAR} {"name":"${OVERFLOW_VAR}","value":"on"}`);
+for (const [why, jobs] of [
+  ['5 queued', queue(5, 30)],
+  ['the oldest queued 10 minutes exactly', queue(6, OVERFLOW_WAIT_MS / 60e3)],
+  ['macOS jobs, which queue on their own limit', queue(6, 30).map((j) => ({ ...j, labels: ['macos-latest'] }))],
+  ['jobs queued on the AWS label', queue(6, 30).map((j) => ({ ...j, labels: [AWS] }))],
+]) {
+  const r = runOverflow(ovRoutes({ live: { 40: { jobs } } }));
+  t(`DS-1403 AC4 ${why}: overflow stays off`, [r.writes, r.code, /^acme\/desk-skills: overflow off: /.test(r.log[0])], [[], 0, true]);
+}
+
+// AC4: a run cancelled but not finished within the poll (its always() tests job still running) is
+// saved, and each later check re-runs it once it has finished cancelled.
+const unfinished = runOverflow({ ...ovRoutes({ live: { 40: { jobs: queue(6, 11) } } }), [`repos/${OWN}/actions/runs/40`]: { id: 40, status: 'in_progress' } });
+t('DS-1403 AC4 a cancel not finished in time: no re-run yet, the run saved, and the check passes',
+  [unfinished.writes, unfinished.state?.pending, unfinished.code, unfinished.log.some((l) => /run\(s\) 40 not re-run yet/.test(l))], [[ON, `POST repos/${OWN}/actions/runs/40/cancel`], [40], 0, true]);
+// A check its job's timeout ends mid-loop: every run it is about to cancel is already saved, and the
+// cancel waits across all its runs are capped well inside that timeout.
+{
+  const ids = Array.from({ length: 12 }, (_, i) => 50 + i);
+  const live = Object.fromEntries(ids.map((id) => [id, { jobs: queue(6, 11, id) }]));
+  const routes = ovRoutes({ live });
+  for (const id of ids) routes[`repos/${OWN}/actions/runs/${id}`] = { id, status: 'in_progress' };
+  const f = fakeApi(routes, OV_WRITES);
+  let sleeps = 0;
+  const order = [];
+  // A variable is created by a POST to actions/variables, so its name is only in the body.
+  const api = (path, opts = {}) => { if (opts.method) order.push(`${opts.method} ${path} ${JSON.stringify(opts.body ?? null)}`); return f.api(path, opts); };
+  const code = overflow({ env: OV_ENV, read: api, write: api, issueApi: fakeApi({}, OV_WRITES).api, aws: [AWS], now: NOW, sleep: () => { sleeps++; }, log: () => {} });
+  const firstCancel = order.findIndex((w) => w.includes('/cancel '));
+  const preSave = order.findIndex((w) => w.includes(STATE_VAR));
+  const states = f.writes().filter((w) => w.includes(STATE_VAR)).map((w) => JSON.parse(JSON.parse(w.replace(/^\S+ \S+ /, '')).value).pending);
+  t('DS-1403 AC4 every run to cancel is saved before the first cancel, so a check its timeout ends still leaves them for the next',
+    [preSave > -1 && preSave < firstCancel, states[0]], [true, ids]);
+  t('DS-1403 AC4 the cancel waits across all its runs are capped at OVERFLOW_POLLS polls, inside the job timeout',
+    [sleeps, OVERFLOW_POLLS * 3 < 10 * 60, order.filter((w) => w.includes('/cancel ')).length, states.at(-1), code], [OVERFLOW_POLLS, true, 12, ids, 0]);
+  t('DS-1403 AC4 the state is created once, then updated', order.filter((w) => w.includes(STATE_VAR)).map((w) => w.split(' ')[0]), ['POST', 'PATCH']);
+}
+const RERUN = `POST repos/${OWN}/actions/runs/40/rerun-failed-jobs`;
+const pendingState = JSON.stringify({ day: '2026-11-21', runs: {}, drained: null, pending: [40] });
+const later = (run, newest = 40) => runOverflow({
+  ...ovRoutes({ vars: { [OVERFLOW_VAR]: 'on', [STATE_VAR]: pendingState } }),
+  [`repos/${OWN}/actions/runs/40`]: run,
+  [`repos/${OWN}/actions/workflows/7/runs?branch=feat%2Fx&event=pull_request&per_page=1`]: { workflow_runs: [{ id: newest }] },
+});
+const done = { id: 40, status: 'completed', conclusion: 'cancelled', workflow_id: 7, head_branch: 'feat/x', event: 'pull_request' };
+const l1 = later(done);
+t('DS-1403 AC4 the next check: finished cancelled, so its cancelled jobs re-run and it is dropped', [l1.writes, l1.state?.pending, l1.code], [[RERUN], [], 0]);
+const l2 = later({ ...done, status: 'in_progress' });
+t('DS-1403 AC4 the next check: still finishing, so kept for the one after', [l2.writes, l2.state?.pending], [[], [40]]);
+const l3 = later(done, 41);
+t('DS-1403 AC4 a newer run on its branch has replaced it: not re-run, which would cancel that one', [l3.writes, l3.state?.pending, /run 41 has replaced it/.test(l3.log[0])], [[], [], true]);
+const l4 = later({ ...done, conclusion: 'success' });
+t('DS-1403 AC4 re-run by someone else and finished: dropped', [l4.writes, l4.state?.pending], [[], []]);
+const l5 = later(apiErr);
+t('DS-1403 AC4 its read fails: kept, and the check fails', [l5.writes, l5.state?.pending, l5.code], [[], [40], 1]);
+const l6 = runOverflow(ovRoutes({ vars: { [OVERFLOW_VAR]: 'on', [STATE_VAR]: pendingState } }));
+t('DS-1403 AC4 a saved run that is gone: dropped', [l6.writes, l6.state?.pending, l6.code], [[], [], 0]);
+
+// AC5: overflow on, and no job queued over BOOT_MS for 30 minutes, turns it off.
+const drainedAt = (min) => JSON.stringify({ day: '2026-11-21', runs: {}, drained: ago(min) });
+const booting = { 50: { jobs: [{ ...hostedJob(301, 50, BOOT_MS / 60e3 - 1), labels: [AWS] }] } };
+const a5 = runOverflow(ovRoutes({ vars: { [OVERFLOW_VAR]: 'on', [STATE_VAR]: drainedAt(31) }, live: booting }));
+t('DS-1403 AC5 drained for over 30 minutes (an AWS job booting does not count): overflow turns off', [a5.writes, a5.code, a5.issues], [[OFF], 0, []]);
+t('DS-1403 AC5 the log says since when', a5.log[0].startsWith(`acme/desk-skills: overflow turned off: no job queued over 3 minutes since ${ago(31)}`), true);
+const a5b = runOverflow(ovRoutes({ vars: { [OVERFLOW_VAR]: 'on', [STATE_VAR]: drainedAt(10) } }));
+t('DS-1403 AC5 drained for 10 minutes: left on, keeping since when', [a5b.writes, a5b.state?.drained], [[], ago(10)]);
+const a5c = runOverflow(ovRoutes({ vars: { [OVERFLOW_VAR]: 'on' } }));
+t('DS-1403 AC5 first drained check: left on, and the time recorded', [a5c.writes, a5c.state?.drained], [[], new Date(NOW).toISOString()]);
+const a5d = runOverflow(ovRoutes({ vars: { [OVERFLOW_VAR]: 'on', [STATE_VAR]: drainedAt(40) }, live: { 50: { jobs: [{ ...hostedJob(301, 50, BOOT_MS / 60e3 + 1), labels: [AWS] }] } } }));
+t('DS-1403 AC5 a job queued over 3 minutes: left on, and the drained time cleared', [a5d.writes, a5d.state?.drained, /left on: a job is queued/.test(a5d.log[0])], [[], null, true]);
+const a5e = runOverflow(ovRoutes({ vars: { [OVERFLOW_VAR]: 'on', [STATE_VAR]: JSON.stringify({ day: '2026-11-20', runs: { 7: '1:5' }, drained: ago(40) }) } }));
+t('DS-1403 AC5 the state of another day still carries the drained time, not its minutes', [a5e.writes, a5e.state?.runs], [[OFF], {}]);
+
+// AC6: the day's AWS minutes over the cap turn overflow off and open an issue.
+const busyDay = { 'tests.yml': [{ id: 60, status: 'completed', run_attempt: 1, jobs: [awsJob(1, 60, 200, 20), awsJob(2, 60, 150, 50)] }] };
+const a6o = runOverflow(ovRoutes({ vars: { [OVERFLOW_VAR]: 'on' }, day: busyDay, live: { 40: { jobs: queue(6, 30) } } }), { env: { ...OV_ENV, DESK_CI_OVERFLOW_CAP: '250' } });
+const capBody = a6o.issues.length === 1 ? JSON.parse(a6o.issues[0].replace(/^POST \S+ /, '')) : {};
+t('DS-1403 AC6 over the cap (280 of 250 minutes): overflow off and one issue, even with jobs queued', [a6o.writes, a6o.issues.length, a6o.issues[0]?.split(' ')[1], a6o.code], [[OFF], 1, `repos/${OWN}/issues`, 0]);
+t('DS-1403 AC6 the issue names the day, the minutes and the cap', [capBody.title, capBody.body?.includes('ran 280 minutes on its AWS runners on 2026-11-21 (UTC), over the cap of 250')], ['CI overflow off for acme/desk-skills: over the daily AWS cap on 2026-11-21', true]);
+const a6u = runOverflow(ovRoutes({ vars: { [OVERFLOW_VAR]: 'on' }, day: busyDay }), { env: { ...OV_ENV, DESK_CI_OVERFLOW_CAP: '300' } });
+t('DS-1403 AC6 under the cap: left on, no issue', [a6u.writes, a6u.issues], [[], []]);
+const a6t = runOverflow(ovRoutes({ day: busyDay, live: { 40: { jobs: queue(6, 30) } } }), { env: { ...OV_ENV, DESK_CI_OVERFLOW_CAP: '250' } });
+t('DS-1403 AC6 over the cap and off: a queue does not turn it on, and no second issue opens', [a6t.writes, a6t.issues, /not turned on: .* over the cap/.test(a6t.log[0])], [[], [], true]);
+const a6f = runOverflow(ovRoutes({ vars: { [OVERFLOW_VAR]: 'on' }, day: busyDay }), { env: { ...OV_ENV, DESK_CI_OVERFLOW_CAP: '250' }, writes: { [`POST repos/${OWN}/issues`]: () => { throw new Error('Validation Failed (HTTP 422)'); } } });
+t('DS-1403 AC6 an issue that cannot open: still off, and the run fails', [a6f.writes, a6f.code], [[OFF], 1]);
+t('DS-1403 AC6 the cap: the default when unset or not a positive number', [capOf(undefined), capOf(''), capOf('abc'), capOf('-5'), capOf(' 2500 ')], [DEFAULT_CAP, DEFAULT_CAP, DEFAULT_CAP, DEFAULT_CAP, 2500]);
+t('DS-1403 AC6 the issue says a ci:aws pull request still runs on AWS', capIssue({ repo: OWN, day: 'D', minutes: 1, cap: 1 }).body.includes('`ci:aws` still runs on AWS'), true);
+
+// The AWS minutes: each job once, inside the day, to now when still running; a completed run read once per attempt.
+const from = Date.parse('2026-11-21T00:00:00Z');
+t('DS-1403 minutes: AWS jobs only, each id once, clipped to the day and to now', awsMinutes([
+  awsJob(1, 9, 30, 10), awsJob(1, 9, 30, 10), awsJob(2, 9, 5, null), hostedJob(3, 9, 0, { started_at: ago(60), completed_at: ago(0) }),
+  awsJob(4, 9, 13 * 60, 11 * 60), { ...awsJob(5, 9, 0, 0), started_at: null },
+], [AWS], from, NOW), 20 + 5 + 60);
+const cached = JSON.stringify({ day: '2026-11-21', runs: { 60: '1:280', 61: '1:3' }, drained: null });
+const cday = { 'tests.yml': [{ id: 60, status: 'completed', run_attempt: 1, jobs: [] }, { id: 61, status: 'completed', run_attempt: 2, jobs: [awsJob(7, 61, 30, 20), awsJob(8, 61, 10, 5)] }, { id: 62, status: 'in_progress', run_attempt: 1, jobs: [awsJob(9, 62, 4, null)] }],
+  'ci-overflow.yml': [{ id: 63, status: 'completed', jobs: [awsJob(10, 63, 2, 1)] }] };
+const cr = runOverflow(ovRoutes({ vars: { [OVERFLOW_VAR]: 'on', [STATE_VAR]: cached }, day: cday }), { env: { ...OV_ENV, DESK_CI_OVERFLOW_CAP: '298' } });
+t('DS-1403 minutes: a cached run is not read again, a re-run and a running one are', ['60', '61', '62', '63'].map((id) => cr.reads.some((c) => c.includes(`runs/${id}/jobs?filter=all`))), [false, true, true, true]);
+t('DS-1403 minutes: the cache keeps completed runs by attempt, never a running one', cr.state?.runs, { 60: '1:280', 61: '2:15', 63: '1:1' });
+t('DS-1403 minutes: 280 + 15 + 4 + 1 = 300 is over a cap of 298, with the check\'s own runs counted', cr.writes, [OFF]);
+const many = Array.from({ length: 101 }, (_, i) => awsJob(1000 + i, 64, 3, 1));
+const twoPages = runOverflow({ ...ovRoutes({ vars: { [OVERFLOW_VAR]: 'on' }, day: { 'tests.yml': [{ id: 64, status: 'completed', run_attempt: 1 }] } }),
+  [`repos/${OWN}/actions/runs/64/jobs?filter=all&per_page=100&page=1`]: { jobs: many.slice(0, 100), total_count: 101 },
+  [`repos/${OWN}/actions/runs/64/jobs?filter=all&per_page=100&page=2`]: { jobs: many.slice(100), total_count: 101 } }, { env: { ...OV_ENV, DESK_CI_OVERFLOW_CAP: '201' } });
+t('DS-1403 minutes: a run of over 100 jobs is read page by page (101 x 2 = 202, over a cap of 201)', [twoPages.state?.runs, twoPages.writes], [{ 64: '1:202' }, [OFF]]);
+
+// The rest: no token, no labels, the fallback on, an unreadable repo.
+t('DS-1403 no overflow token: nothing read or written, the run fails naming the secret', (() => { const r = runOverflow(ovRoutes(), { env: { GITHUB_REPOSITORY: OWN } }); return [r.tokens, r.code, /DESK_CI_OVERFLOW_TOKEN/.test(r.log[0])]; })(), [[], 1, true]);
+t('DS-1403 no AWS label declared: nothing to overflow to, and the run fails', (() => { const r = runOverflow(ovRoutes(), { aws: [] }); return [r.tokens, r.code]; })(), [[], 1]);
+const fb = runOverflow(ovRoutes({ vars: { [FALLBACK_VAR]: 'on', [OVERFLOW_VAR]: 'on' }, live: { 40: { jobs: queue(6, 30) } } }));
+t('DS-1403 the AWS fallback on: nothing changes', [fb.writes, fb.state, fb.code], [[], null, 0]);
+const fbp = runOverflow({ ...ovRoutes({ vars: { [FALLBACK_VAR]: 'on', [OVERFLOW_VAR]: 'on', [STATE_VAR]: pendingState }, live: { 40: { jobs: queue(6, 30) } } }),
+  [`repos/${OWN}/actions/runs/40`]: done,
+  [`repos/${OWN}/actions/workflows/7/runs?branch=feat%2Fx&event=pull_request&per_page=1`]: { workflow_runs: [{ id: 40 }] } });
+t('DS-1403 the AWS fallback on: a run an earlier check cancelled is still re-run, and nothing else changes', [fbp.writes, fbp.state?.pending, fbp.code], [[RERUN], [], 0]);
+const broken = runOverflow({ ...ovRoutes({ live: { 40: { jobs: queue(6, 30) } } }), [`repos/${OWN}/actions/runs?status=queued&per_page=100`]: apiErr });
+t('DS-1403 a read that fails: nothing written, and the run fails', [broken.writes, broken.state, broken.code], [[], null, 1]);
+t('DS-1403 the state is saved on every check that read the repo', [a4.state?.day, a6u.state?.day], ['2026-11-21', '2026-11-21']);
+
+// AC3: every job of tests.yml and base-tests.yml carries the one runs-on expression, pinned here as
+// reviewed. Only GitHub evaluates it, so which runner each kind of run lands on is checked on a live
+// run labelled ci:aws, not by a second evaluator here.
+const ADMIT = "${{ github.actor == 'dependabot[bot]' && 'ubuntu-latest' || vars.DESK_AWS_FALLBACK != 'on' && github.event.pull_request.user.login != 'dependabot[bot]' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (vars.DESK_CI_OVERFLOW == 'on' || contains(github.event.pull_request.labels.*.name, 'ci:aws')) && 'studia-linux-arm64-4cpu' || 'ubuntu-latest' }}";
+const ownWf = (f) => parseWorkflow(readFileSync(join(ROOT, '.github/workflows', f), 'utf8'));
+const runsOn = (j) => unquote(j.keys['runs-on']?.value ?? '');
+const ciJobs = ['tests.yml', 'base-tests.yml'].flatMap((f) => ownWf(f).jobs.filter((j) => j.keys['runs-on']).map((j) => ({ f, j })));
+const exprs = [...new Set(ciJobs.map(({ j }) => runsOn(j)))];
+t('DS-1403 AC3 every job in tests.yml and base-tests.yml has the one runs-on expression', [ciJobs.length, exprs.length], [7, 1]);
+t('DS-1403 AC3 job names are unchanged, so the required tests check is the same', ciJobs.map(({ j }) => checkNameOf(j)).join(' | '), 'plan | types | shard ${{ matrix.shard }}/${{ matrix.of }} | bash 3.2 shard ${{ matrix.shard }}/${{ matrix.of }} | tests | record main | base gate');
+const ownAws = parseCiConfig(readFileSync(join(ROOT, '.github/desk-ci.yml'), 'utf8')).awsLabels;
+t('DS-1403 desk-ci.yml declares the AWS label the expression picks', ownAws, [AWS]);
+t('DS-1403 AC3 the expression is the reviewed admission rule: hosted for Dependabot, a fork or the fallback on; AWS on overflow or ci:aws', exprs[0], ADMIT);
+t('DS-1403 AC3 the rule reads the variables the check writes', [ADMIT.includes(`vars.${OVERFLOW_VAR} == 'on'`), ADMIT.includes(`vars.${FALLBACK_VAR} != 'on'`), ADMIT.includes(`'${AWS}'`)], [true, true, true]);
+
+// AC7: the check is scheduled on the AWS label, gated until the runners take this repo's jobs.
+const ov = ownWf('ci-overflow.yml');
+const ovJob = ov.jobs[0];
+const ovStep = jobSteps(ovJob).find((s) => s.run?.value === 'node desk/bin/aws-fallback.mjs overflow');
+const ovEnv = mapping(ovStep?.env?.block ?? []);
+t('DS-1403 AC7 every 10 minutes and by hand', [Object.keys(mapping(ov.on.block)), /\*\/10 \* \* \* \*/.test(mapping(ov.on.block).schedule?.block?.[0]?.text ?? '')], [['schedule', 'workflow_dispatch'], true]);
+t('DS-1403 AC7 it runs on the declared AWS label, outside the hosted pool (hosted for Dependabot, which the schedule never is, and while the fallback is on and the label is not serving)', runsOn(ovJob), `\${{ github.actor == 'dependabot[bot]' && 'ubuntu-latest' || vars.${FALLBACK_VAR} == 'on' && 'ubuntu-latest' || '${AWS}' }}`);
+t('DS-1403 AC7 only while DESK_CI_OVERFLOW_WATCH is on', unquote(ovJob.keys.if?.value ?? ''), "vars.DESK_CI_OVERFLOW_WATCH == 'on'");
+t('DS-1403 AC7 the check gets GH_TOKEN, its own repo-scoped write token and the cap', [ovEnv.GH_TOKEN?.value, ovEnv.OVERFLOW_TOKEN?.value, ovEnv.DESK_CI_OVERFLOW_CAP?.value],
+  ['${{ github.token }}', '${{ secrets.DESK_CI_OVERFLOW_TOKEN }}', '${{ vars.DESK_CI_OVERFLOW_CAP }}']);
+t('DS-1403 the restart list is the workflows whose runs-on reads overflow', OVERFLOW_WORKFLOWS, ['tests.yml', 'base-tests.yml']);
+t('DS-1403 a queue read: the oldest, the count, and nothing drained while a job waits past boot', (() => { const q = overflowQueue([{ run: { id: 1, path: '.github/workflows/tests.yml@refs/heads/main' }, jobs: queue(6, 12, 1) }], [AWS], NOW); return [q.oldest.id, q.queued, q.trigger, q.restart, q.drained]; })(), [100, 6, true, [1], false]);
+t('DS-1403 BOOT_MS is three minutes', BOOT_MS / 60e3, 3);
 
 // ---- desk-ci.mjs aws-fallback, end to end against a fake gh ------------------------------------
 const T = scratch('aws-fallback-');

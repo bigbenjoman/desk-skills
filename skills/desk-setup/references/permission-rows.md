@@ -126,6 +126,7 @@ a row changes, say which of these applies.
 | `upload-images.mjs` | `pr-images` |
 | `desk-ci.mjs protection` | `ci-protection` (unset is `ask`; `no` refuses every `--apply`) |
 | `desk-env sentry api` | `sentry-read` (`yes`, or `ask` with `--approved` outside an autopilot worker; unset reads as `no`) |
+| `sentry-watch.mjs` (each supervisor tick) | `sentry-read` (short of `yes`, no poll), `investigator-run` (short of `yes`, a matching issue goes to the digest instead) |
 | `desk-jira create`, `create-batch` | `jira-assign-self` (a new ticket with no assignee given is assigned to you) |
 | `clearance-state.mjs` | `pr-merge-green`, `merge-feedback-first` |
 | `/desk-checkout`'s collectors (`github_activity.py`, `jira_activity.py`, `claude_activity.py`, `worklog_activity.py`) | `read-own-work`, `read-transcripts`, per repo; `read-others` for `github_activity.py`'s count of everyone's merged PRs (`ask` needs `--include-others <slug>`, not `--include`) |
@@ -133,7 +134,7 @@ a row changes, say which of these applies.
 Every other row is read by no script. It decides harness rules (most `read-*` rows, `git-commit`,
 `slack-draft`) or is enforced by the skills' own written rules (`autopilot-worker-mode`,
 `autopilot-judgement`, `autopilot-reclaim`, `skills-edit`, `vercel-env`, and the `never`/`stop`
-rows). `investigator-run` is read by the Sentry watcher once it ships.
+rows).
 
 ## Round 1 — your work, read
 
@@ -204,7 +205,7 @@ rows). `investigator-run` is read by the Sentry watcher once it ships.
 | Key | Recommended | Unlocks | Exposes | Other options | Rules |
 |---|---|---|---|---|---|
 | `pr-update-branch` | yes | behind-main PRs refreshed server-side before merge | a new CI run. _Reach_: any PR | ask | `Bash(gh pr update-branch *)` |
-| `pr-close-superseded` | ask (needs-you lists each superseded PR with its close command, and it stays open) | under §3b "Settle: close superseded PRs", the pass closes an open desk PR of a ticket another PR for the same ticket has since merged for, with a comment saying how to reopen it | a PR closed unmerged under your name while you are away. Only a PR into the batch's base carrying desk's body fence, opened by desk's account before the superseding PR merged, with no worker or fix try on it; each close is logged with `gh pr reopen` to undo it | yes · no (logged; nothing is closed or listed) | — (the script reads the row and runs `gh pr close` itself) |
+| `pr-close-superseded` | ask (needs-you lists each superseded PR with its close command, and it stays open) | under §3b "Settle: close superseded PRs", the pass closes an open desk PR of a ticket another PR for the same ticket has since merged for, and under §3b "Settle: adopt the containing PR" one whose every commit another open desk PR for the same ticket holds, with a comment saying how to reopen it | a PR closed unmerged under your name while you are away. Only a PR into the batch's base carrying desk's body fence, opened by desk's account before the superseding PR merged (or held whole by the adopted one, itself desk's), with no worker or fix try on it; each close is logged with `gh pr reopen` to undo it | yes · no (logged; nothing is closed or listed) | — (the script reads the row and runs `gh pr close` itself) |
 | `pr-conflict-unreviewed` | yes | DIRTY PRs, and PRs the merge driver holds for failing §4 Merged-tree check, fixed and re-reviewed without a round-trip | a resolution nobody else has read yet | ask | — |
 | `pr-conflict-reviewed` | ask | — | a silent resolution can revert a reviewer's merged work | yes | — |
 | `ci-rerun` | yes | a cancelled run or known flake retried, completed runs only | CI minutes; a rerun on a live run cancels it. _Reach_: any run; the skill checks it completed | ask | `Bash(gh run rerun *)` |
