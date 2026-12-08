@@ -11,10 +11,10 @@ set -u
 S="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=merge_driver_setup.sh
 . "$S/merge_driver_setup.sh"
-# confirmed <pr>: the PR already seen green at its head on an earlier loop (merge-driver.sh's green-<n>
-# record, dated 0), so one loop does what a confirming loop and then the merging one did (DS-1418: each
-# merge-driver.sh loop is several CPU seconds).
-confirmed(){ mkdir -p "$SD"; printf '%s 0\n' "$(jq -r --arg n "$1" '.[$n].sha' "$T/prs.json")" > "$SD/green-$1"; }
+# confirmed <pr> [<dir>]: the PR already seen green at its head on an earlier loop (merge-driver.sh's
+# green-<n> record, dated 0, in <dir>, by default $SD), so one loop does what a confirming loop and then
+# the merging one did: each merge-driver.sh loop is several CPU seconds.
+confirmed(){ local d="${2:-$SD}"; mkdir -p "$d"; printf '%s 0\n' "$(jq -r --arg n "$1" '.[$n].sha' "$T/prs.json")" > "$d/green-$1"; }
 
 # ---- DS-377: a §4 Merge holds path holds a PR into the default branch, never one into a feature base --
 sed -e 's/| Merge holds | `none` |/| Merge holds | `infra\/**: deploys the infrastructure on merge` |/' "$T/config.md" > "$T/config-holds.md"
@@ -360,7 +360,7 @@ jq --arg s "$SHA83" '. + { "183": { "head": "fix/T-83", "base": "main", "sha": $
 q add T-83 Bug C; q set T-83 branch=fix/T-83 state=done result.pr=183
 NESTED="$T/batches/team/run-1"; mkdir -p "$NESTED"
 : > "$T/merges.log"; runner_rec false 2; mv "$T/state/runner.json" "$NESTED/runner.json"
-confirmed 183
+confirmed 183 "$NESTED/merge-driver"
 out=$(DESK_AUTOPILOT_STATE="$NESTED" MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets T-83 2>&1)
 check "DS-1129 a state folder under a batches directory reads the runner.json health writes there" '[ ! -s "$T/merges.log" ] && echo "$out" | grep -q "merges paused"'
 rm -f "$NESTED/runner.json"

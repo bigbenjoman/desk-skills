@@ -93,7 +93,7 @@ EOF
 }
 # seed_queue <base, or ->: the queue and state fresh starts from. queue.mjs builds them once per base
 # (init, set-batch, add, set: about a CPU second, every case), and every later case copies that build
-# with the first case's folder renamed to its own in each file (DS-1418).
+# with the first case's folder renamed to its own in each file.
 seed_queue(){
   local snap="$T/queue-seed-${1//\//_}" f s from
   if [ -f "$snap.case" ]; then

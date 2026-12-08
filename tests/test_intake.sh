@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# suite: intake (standing intake admits a query's tickets into the running batch)
+# suite: intake, part 1 (standing intake admits a query's tickets into the running batch)
 # layer: L2
-# budget: 545 DS-1418 (451 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
+# budget: 325 DS-1418 (the unsplit suite ran 451 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08; each part runs about half its intake, admit and tick runs, 115 and 121, and is budgeted for up to 60% of it)
 # intake.mjs with a fake desk-jira search, a fake triage.sh that writes set lanes, lint, questions,
 # sizes and blockers, the real queue.mjs on a scratch queue, and the supervisor with a fake pass and
 # merge driver: what is admitted, held, handed to the digest, and what the report says. Scratch HOME only.
@@ -188,6 +188,34 @@ jget(){ jq -r --arg p "$2" "$JQ_AT"' at_or($p; "undefined") | if type == "string
 qget(){ jget "$DESK_QUEUE" "$1"; }
 handed(){ node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const e=r.tickets[process.argv[2]]; console.log(e?`${e.outcome}: ${e.text}`:"none")' "$T/state/intake.json" "$1"; }
 running_batch(){ printf '{"version":1,"batch":"b1","supervised":true,"concurrency":2,"tickets":{"R":{"key":"R","state":"running"}}}\n' > "$DESK_QUEUE"; }
+# By hand: intake.mjs admit (/desk-admit). Its output goes to admit.out as it is printed, where a gate
+# can wait on it, and then to stdout.
+admit(){ local rc; (cd "$T/repo" && node "$T/bin/intake.mjs" admit "$@" > "$T/admit.out" 2>&1); rc=$?; cat "$T/admit.out"; return $rc; }
+requeue(){ (cd "$T/repo" && node "$T/bin/queue.mjs" requeue "$1" 2>&1); }
+# DS-687: triage's call on an open blocker in no batch (blocker_needs) decides how it holds the ticket,
+# as plan-batch decides it.
+needs(){ printf '"blockers":[{"key":"%s","category":"new","type":"Story","summary":"Add the export endpoint"}],"blocker_needs":{"%s":{"needs":%s,"why":"%s"}}' "$1" "$1" "$2" "$3"; }
+# The spawn order of a queue. The DS-510 AC2 check passes order a feature batch's queue from inside its
+# eval'd condition string, which shellcheck cannot see.
+# shellcheck disable=SC2120
+order(){ node -e 'console.log(Object.keys(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).tickets).join(" "))' "${1:-$DESK_QUEUE}"; }
+# #1383: a GitHub-issues repo, with §3 gh-issue-edit set to $1, and an issue's body.
+issues_cfg(){ GH_ISSUE_EDIT="$1" config yes '`none`'; printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | `none` |\n| Unit tests | `bash tests/run.sh` |\n' >> "$T/cfg/repos/acme__widgets/config.md"; }
+issue_body(){ mkdir -p "$T/issues"; printf '## Goal\nRefunds show in the ledger.\n\n## Proposal\nWrite a ledger row per refund.\n' > "$T/issues/$1.md"; }
+SK="$S/../skills/desk-admit/SKILL.md"
+# finish: the last check, that no triage gate timed out, then the summary line, and the part's exit status.
+finish(){
+  out=$(cat "$T/gate.timeouts" 2>/dev/null)
+  check "no triage gate timed out: each case ran in the order its gates set" '[ -z "$out" ]'
+  echo "$PASS checks passed, $FAIL failed"
+  [ "$FAIL" -eq 0 ]; exit
+}
+
+# This file runs as two CI suites, each with its own CPU budget: part 1 (this suite) runs the cases up
+# to DS-351's checkout and stops there; part 2 (test_intake_features.sh, which runs this file with
+# INTAKE_PART=2) skips them and runs every case from there on. Part 2's cases read nothing part 1 sets
+# up but the helpers above.
+if [ "${INTAKE_PART:-1}" = 1 ]; then
 
 # ---- AC10: no query, no intake -------------------------------------------------------------------
 config yes '`none`'; running_batch; search A-1
@@ -316,9 +344,7 @@ check "DS-407 AC4: an ordinary dev ticket in no batch still holds the build, as 
 check "DS-682 AC4: a blocker whose key the ticket'\''s ben_steps names is a merge-only gate" '[ "$(qget tickets.P-4.state)" = triaged ] && [ "$(qget tickets.P-4.merge_after)" = OPS-4 ]'
 check "DS-682 AC5: a step word inside a blocker'\''s summary no longer makes it a step: it is a full hold" '[ "$(qget tickets.P-5.state)" = parked ] && [ "$(qget tickets.P-5.held_outside)" = OUT-8 ] && [ "$(qget tickets.P-5.merge_after)" = undefined ]'
 
-# DS-687: triage's call on an open blocker in no batch (blocker_needs) decides how it holds the ticket,
-# as plan-batch decides it. OUT-21..OUT-26 are ordinary dev tickets in no batch.
-needs(){ printf '"blockers":[{"key":"%s","category":"new","type":"Story","summary":"Add the export endpoint"}],"blocker_needs":{"%s":{"needs":%s,"why":"%s"}}' "$1" "$1" "$2" "$3"; }
+# DS-687 (needs): OUT-21..OUT-26 are ordinary dev tickets in no batch.
 JUDGEMENT=yes config yes
 rec N-1 A "$(needs OUT-21 '"build"' 'builds the endpoint it calls')"
 rec N-2 A "$(needs OUT-22 '"merge"' 'lands the flag it ships behind')"
@@ -504,7 +530,6 @@ rec G-2 A "$(design https://claude.ai/artifact/G2 null),\"lint\":[{\"severity\":
 out=$(intake)
 check "DS-358 AC5: a blocking design lint on the unread canvas still parks the ticket on its design" '[ "$(qget tickets.G-2.state)" = parked ] && grep -q "^design not snapshotted: https://claude.ai/artifact/G2" <<< "$(qget tickets.G-2.park.question)"'
 check "DS-358: the design-parked ticket keeps its blocker in the batch" '[ "$(qget tickets.G-2.held_by)" = R ]'
-requeue(){ (cd "$T/repo" && node "$T/bin/queue.mjs" requeue "$1" 2>&1); }
 out=$(requeue G-2)
 check "DS-358: a requeue holds it behind its unmerged blocker, never straight to a worker" '[ "$(qget tickets.G-2.state)" = parked ] && grep -q "^held by orchestrator: blocked by R" <<< "$(qget tickets.G-2.park.question)" && grep -q "held behind R until they merge" <<< "$out"'
 node -e 'const f=process.argv[1],fs=require("fs"),q=JSON.parse(fs.readFileSync(f,"utf8")); q.tickets.R={key:"R",state:"done",merged_at:"2026-10-01T00:00:00Z"}; Object.assign(q.tickets["G-2"],{park:{question:"design not snapshotted: x"}}); fs.writeFileSync(f,JSON.stringify(q))' "$DESK_QUEUE"
@@ -512,8 +537,6 @@ out=$(requeue G-2)
 check "DS-358: with its blocker merged, a requeue sends it to a worker" '[ "$(qget tickets.G-2.state)" = triaged ] && [ "$(qget tickets.G-2.held_by)" = null ]'
 
 # ---- by hand: intake.mjs admit (/desk-admit) -----------------------------------------------------
-# Its output goes to admit.out as it is printed, where a gate can wait on it, and then to stdout.
-admit(){ local rc; (cd "$T/repo" && node "$T/bin/intake.mjs" admit "$@" > "$T/admit.out" 2>&1); rc=$?; cat "$T/admit.out"; return $rc; }
 config yes '`none`'; running_batch; rm -f "$T/state/intake.json"
 rec H-1 A; n=$(count "$T/triage.calls")
 out=$(admit H-1 --by ben); rc=$?
@@ -592,10 +615,7 @@ rec P-4 A '"blockers":[{"key":"OPS-4","category":"new","type":"Task","summary":"
 out2=$(admit P-4); rc=$?
 check "DS-407 AC1: /desk-admit admits it runnable too, and never names the person'\''s step to admit next" '[ $rc -eq 0 ] && [ "$(qget tickets.P-4.merge_after)" = OPS-4 ] && [ "$(qget tickets.P-4.state)" = triaged ] && ! grep -q "^admit next" <<< "$out2"'
 check "admit: --front moves each admitted ticket to the front" 'grep -q "H-4 moved to the front of the spawn order" <<< "$out" && [ "$(node -e "console.log(Object.keys(JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\")).tickets)[0])" "$DESK_QUEUE")" = H-5 ]'
-# The spawn order of a queue, and a ticket's state set in it by hand. The DS-510 AC2 check passes
-# order a feature batch's queue from inside its eval'd condition string, which shellcheck cannot see.
-# shellcheck disable=SC2120
-order(){ node -e 'console.log(Object.keys(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).tickets).join(" "))' "${1:-$DESK_QUEUE}"; }
+# A ticket's state set in the queue by hand.
 qstate(){ node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"utf8")); q.tickets[process.argv[2]].state=process.argv[3]; f.writeFileSync(p,JSON.stringify(q))' "$DESK_QUEUE" "$1" "$2"; }
 was=$(order); out=$(admit H-1); rc=$?
 check "DS-510 AC4: without --front, a ticket already in the batch is said so and the order is unchanged" '[ $rc -eq 0 ] && grep -qx "H-1 is already in batch b1 (triaged)" <<< "$out" && ! grep -qE "front|stays at" <<< "$out" && [ "$(order)" = "$was" ]'
@@ -624,7 +644,6 @@ rec H-8 A
 out=$(admit H-6 H-8); rc=$?
 check "DS-300 AC2: an epic and a ticket in one call: the ticket is admitted, the epic reported to plan" '[ $rc -ne 11 ] && [ "$(qget tickets.H-8.state)" = triaged ] && grep -q "^admitted H-8 by hand into batch b1" <<< "$out" && grep -q "^plan H-6 as a feature batch" <<< "$out"'
 config yes '`none`'
-SK="$S/../skills/desk-admit/SKILL.md"
 check "DS-300: the desk-admit skill routes a plan line to the /desk-autopilot epic flow" 'grep -q "^Each \`plan <EPIC> as a feature batch beside the standing batch: /desk-autopilot <EPIC>\` line means" "$SK" && grep -q "Load \`desk-autopilot\` and run its epic flow" "$SK" && ! grep -q "| \`an epic\` | Plan it as a feature batch" "$SK"'
 check "DS-391 AC5: the desk-admit skill admits an open blocker named by admit next with no question, and no longer asks to" \
   'grep -q "^\`admit next: <B>...\` line\*\* names the open blockers in no batch" "$SK" && grep -q "^again for exactly those, at once, with no question" "$SK" && ! grep -q "which is not done and not in the batch" "$SK"'
@@ -662,8 +681,6 @@ check "#1332 desk-admit writes No UI. with the line's reason and admits it again
 # #1383: on a GitHub-issues repo, admit writes what desk can draft from the issue itself (the criteria
 # triage drafted, "No UI." where nothing renders, "None." and the test command) with gh issue edit under
 # §3 gh-issue-edit, lints it again and admits it; a text with no testable outcome is one needs-you ask.
-issues_cfg(){ GH_ISSUE_EDIT="$1" config yes '`none`'; printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | `none` |\n| Unit tests | `bash tests/run.sh` |\n' >> "$T/cfg/repos/acme__widgets/config.md"; }
-issue_body(){ mkdir -p "$T/issues"; printf '## Goal\nRefunds show in the ledger.\n\n## Proposal\nWrite a ledger row per refund.\n' > "$T/issues/$1.md"; }
 LINT_AC='{"severity":"blocking","rule":"criteria","message":"no acceptance criteria: add an \"Acceptance criteria\" section (an Epic'\''s \"Definition of done\") of AC1: Given …, when …, then … items"}'
 LINT_UI='{"severity":"blocking","rule":"design","message":"no design link and no \"No UI.\" line: put the Figma or Claude Design URL in a Design section, or write \"No UI.\" there"}'
 DRAFTED='"drafted_criteria":["Given a refund, when it is issued, then the ledger has a row for it","AC2: Given two refunds, when both are issued, then the ledger has two rows"]'
@@ -966,7 +983,10 @@ check "DS-1136: its hold is read on the feature base while that batch is live, a
   '[ "$(node --input-type=module -e "import { holdBase } from \"$B/intake.mjs\"; const e = { base: \"feat/V-1\", batch: \"V-1\" }; console.log([holdBase(e, \"main\", new Set([\"V-1\"])), holdBase(e, \"main\", new Set()), holdBase({ base: \"main\" }, \"main\", new Set()), holdBase({}, \"main\", new Set())].join(\" \"))")" = "feat/V-1 main main main" ]'
 rm -f "$T/recs/V-5.batchrules.json"
 rm -rf "$VB" "$T/state/asks.json"
+finish
+fi
 
+# ---- part 2 (test_intake_features.sh) --------------------------------------------------------------
 # ---- DS-351: an epic admitted with no session ------------------------------------------------------
 # The checkout gets an origin to push the feature branch to. expand-parent and plan-batch are fakes in
 # the batch's state: the children named in $T/children/<EPIC>, and a feature-mode plan that wants a
@@ -2109,8 +2129,4 @@ check "DS-1136 AC4: a by-hand admission, which fills what triage drafted, says s
 check "DS-1136: an admission naming no base leaves its triage on the batch's own base (no DESK_TRIAGE_BASE)" \
   'grep -qx "RH-3 standing base=none free=0" "$T/triage.base" && grep -qx "RH-2 standing base=none free=0" "$T/triage.base"'
 
-out=$(cat "$T/gate.timeouts" 2>/dev/null)
-check "no triage gate timed out: each case ran in the order its gates set" '[ -z "$out" ]'
-
-echo "$PASS checks passed, $FAIL failed"
-[ "$FAIL" -eq 0 ]
+finish

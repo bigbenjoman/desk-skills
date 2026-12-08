@@ -5,9 +5,8 @@
 // parks or asks about one, and triages that ticket again first when it differs.
 //
 //   triage-inputs.mjs hash <TICKET> [--state <dir>]       the hash now; exit 1, saying why, when unread
-//   triage-inputs.mjs recorded <TICKET> [--state <dir>]   what is already settled for it, as triage's prompt binds it
 //   triage-inputs.mjs both <TICKET> [--state <dir>]       the hash's line (empty when unread), then what is
-//                                                         recorded: triage.sh's one process for the two
+//                                                         already settled for it, as triage's prompt binds it
 //
 // Where the text comes from follows triage.sh: a tracker key from desk-jira, `issue-<n>` from gh, and
 // any other id from its ticket file under <state>/tickets/.
@@ -121,8 +120,8 @@ if (isMain) {
   const at = args.indexOf('--state');
   const state = at >= 0 ? args[at + 1] : stateDir();
   const [cmd, key] = at >= 0 ? args.filter((a, i) => i !== at && i !== at + 1) : args;
-  if (!key || !['hash', 'recorded', 'both'].includes(cmd)) {
-    console.error('usage: triage-inputs.mjs hash|recorded|both <TICKET> [--state <dir>]');
+  if (!key || !['hash', 'both'].includes(cmd)) {
+    console.error('usage: triage-inputs.mjs hash|both <TICKET> [--state <dir>]');
     process.exit(2);
   }
   if (cmd === 'both') {
@@ -130,8 +129,7 @@ if (isMain) {
     let h = ''; try { h = liveHash(key, { state }).hash ?? ''; } catch { h = ''; }
     let r = ''; try { r = recordedFor(key, state); } catch { r = ''; }
     process.stdout.write(`${h}\n${r}`);
-  } else if (cmd === 'recorded') process.stdout.write(recordedFor(key, state));
-  else {
+  } else {
     const h = liveHash(key, { state });
     if (h.why) { console.error(`${key}: inputs not read: ${h.why}`); process.exit(1); }
     console.log(h.hash);
