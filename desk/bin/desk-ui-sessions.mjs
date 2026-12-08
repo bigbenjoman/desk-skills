@@ -15,7 +15,7 @@
 // What the child writes is drawn as frames (desk-ui-frames.mjs), kept in memory for as long as this
 // server runs and sent to each stream open on the conversation (subscribe), with a `state` frame each
 // time its state, exit or hand-off changes and a `user` frame for each message the person sent.
-// A tool call the repo's settings neither allow nor deny asks the person (DS-704): the child's
+// A tool call the repo's settings neither allow nor deny asks the person: the child's
 // permission-prompt tool is desk-ui-approve.mjs, which reaches this server on its relay socket, a
 // `permission_request` frame draws the card, and answer() sends back allow or deny for that one call,
 // drawn as a `permission` frame. A conversation seeded from Jira or GitHub text says so on each card.
@@ -28,7 +28,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { alive } from './dir-lock.mjs';
 import { frame, openStream } from './desk-ui-events.mjs';
-import { framesOf, inputOf } from './desk-ui-frames.mjs';
+import { framesOf } from './desk-ui-frames.mjs';
 
 const MAX_LIVE = 4;
 const MAX_STARTS = 10;
@@ -111,7 +111,12 @@ export const shownArgs = (e) => sessionArgs(e).map((a) => (a === e.seed ? '<seed
 // Whether a conversation's seed quotes Jira or GitHub text (seedOf's sources), so each card it shows
 // allows one call at a time and says why.
 export const seededFrom = (quotes) => (Array.isArray(quotes) ? quotes : []).some((q) => /^(jira|github) /.test(String(q?.source ?? '')));
-const sameToken = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+// Byte lengths, not string lengths: timingSafeEqual throws on buffers of different lengths.
+function sameToken(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const x = Buffer.from(a), y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+}
 
 // One stream-json user message holding only the person's own text.
 export const userMessage = (text) => ({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } });
@@ -265,7 +270,8 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     });
     e.lastActiveAt = now();
     emit(e, { type: 'permission_request', requestId, toolUseId: typeof m.toolUseId === 'string' ? m.toolUseId.slice(0, 200) : null,
-      tool, input: inputOf(m.input), seeded: !!e.seeded });
+      // The input whole, never clipped: Allow runs exactly what the card shows.
+      tool, input: m.input && typeof m.input === 'object' && !Array.isArray(m.input) ? m.input : {}, seeded: seededFrom(e.quotes) });
   }
   // The person's answer to card `requestId` in conversation `id`: `allow` runs that one call, `deny`
   // refuses it. -> [status, body]
@@ -384,7 +390,7 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     const t = now();
     const e = { id: randomBytes(16).toString('hex'), sessionId: randomUUID(), purpose: c.purpose, slug: c.slug, repo: c.repo,
       ticket: c.ticket ?? null, subscription: c.subscription ?? null, configDir: c.configDir ?? null, cwd: c.cwd, seed: c.seed,
-      quotes: Array.isArray(c.quotes) ? c.quotes : [], seeded: seededFrom(c.quotes), copy: c.copy ?? null, state: 'starting', server: process.pid, turns: 0, startedAt: t, lastActiveAt: t };
+      quotes: Array.isArray(c.quotes) ? c.quotes : [], copy: c.copy ?? null, state: 'starting', server: process.pid, turns: 0, startedAt: t, lastActiveAt: t };
     items.push(e);
     prune();
     save();

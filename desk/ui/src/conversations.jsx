@@ -391,10 +391,17 @@ function Refusal({ name, denial, onHandoff }) {
 
 export const SEEDED_NOTE = 'This chat started from Jira and GitHub text, so each command is allowed one at a time.';
 const ANSWERED = { allow: 'Allowed once.', deny: 'Denied.', cancelled: 'Withdrawn: Claude stopped before you answered.' };
-// What a card asks about: the command for Bash, otherwise the tool and the one argument a tool card shows.
+// What a card asks about, whole, since Allow runs exactly this input: [head, what, rest, label]. Bash
+// shows its command, then any field it sets but its description; any other tool, its whole input.
 export function askedFor(p) {
-  if (p.tool === 'Bash' && typeof p.input?.command === 'string') return ['Claude wants to run:', p.input.command];
-  return [`Claude wants to use ${p.tool}${argOf(p.input) ? ':' : '.'}`, argOf(p.input)];
+  const input = p.input && typeof p.input === 'object' ? p.input : {};
+  const json = (o) => (Object.keys(o).length ? JSON.stringify(o, null, 2) : '');
+  if (p.tool === 'Bash' && typeof input.command === 'string') {
+    const { command, description: _, ...rest } = input;
+    return ['Claude wants to run:', command, json(rest), `Claude wants to run: ${command}`];
+  }
+  const head = `Claude wants to use ${p.tool}${json(input) ? ':' : '.'}`;
+  return [head, json(input), '', `${head} ${argOf(input)}`.trim()];
 }
 
 // A call Claude asks the person about (§8.2, v1.5 relay): Allow once or Deny, y or n while the card has
@@ -403,7 +410,7 @@ export function askedFor(p) {
 function Permission({ p, onAnswer }) {
   const [busy, setBusy] = useState(false);
   const pending = p.decision == null;
-  const [head, what] = askedFor(p);
+  const [head, what, rest, label] = askedFor(p);
   const answer = async (decision) => {
     if (!pending || busy) return;
     setBusy(true);
@@ -415,12 +422,13 @@ function Permission({ p, onAnswer }) {
     if (e.key === 'y' || e.key === 'n') { e.preventDefault(); answer(e.key === 'y' ? 'allow' : 'deny'); }
   };
   return (
-    <div role="group" aria-label={`${head} ${what}`.trim()} tabIndex={pending ? 0 : undefined} onKeyDown={onKeyDown} data-permission={p.decision ?? 'pending'}
+    <div role="group" aria-label={label} tabIndex={pending ? 0 : undefined} onKeyDown={onKeyDown} data-permission={p.decision ?? 'pending'}
       className="flex flex-col gap-1.5 rounded-md border border-needs-bd bg-needs-bg px-3 py-2 text-[13px] outline-none focus-visible:shadow-[0_0_0_2px_var(--focus)]">
       <span className="flex flex-wrap items-baseline gap-x-2">
         <span>{head}</span>
-        {what && <code className="font-mono text-[12.5px] font-medium break-all">{what}</code>}
+        {what && <code className="max-h-64 overflow-auto whitespace-pre-wrap font-mono text-[12.5px] font-medium break-all">{what}</code>}
       </span>
+      {rest && <code className="max-h-40 overflow-auto whitespace-pre-wrap font-mono text-[12px] break-all text-muted-fg">{rest}</code>}
       {pending ? (
         <span className="flex flex-wrap items-center gap-2">
           <WriteButton variant="primary" disabled={busy} aria-keyshortcuts="y" onClick={() => answer('allow')}>Allow once<span aria-hidden="true" className="ml-1.5"><Kbd>y</Kbd></span></WriteButton>

@@ -19,7 +19,7 @@ const INPUT_MAX = 2048;
 
 const clip = (s, n) => (s.length > n ? `${s.slice(0, n)}…` : s);
 // A tool call's input as the card shows it: each string field clipped to `max`, nothing nested kept.
-export function inputOf(input, max = INPUT_MAX) {
+function inputOf(input, max = INPUT_MAX) {
   const out = {};
   for (const [k, v] of Object.entries(input && typeof input === 'object' ? input : {})) {
     if (typeof v === 'string') out[k] = clip(v, max);
