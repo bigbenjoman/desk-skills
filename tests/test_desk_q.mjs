@@ -485,6 +485,7 @@ t('AC10 q shows the cursor and leaves the alternate screen', A.output.buf.endsWi
 t('AC10 q restores normal input mode', A.modes.join(), 'true,false');
 t('DS-1424 AC2 leaving pops the title it pushed and sets none', Q.LEAVE_SCREEN.includes('\x1b[23;0t') && !Q.LEAVE_SCREEN.includes('\x1b]0;'), true);
 t('DS-1424 the title drops control characters', Q.titleSeq('a\x1bb\x07'), '\x1b]0;desk-q › ab\x07');
+t('DS-1424 the title drops a whole escape sequence, not just its ESC', Q.titleSeq('\x1b[31mred'), '\x1b]0;desk-q › red\x07');
 
 const B = screen();
 await sleep(20);

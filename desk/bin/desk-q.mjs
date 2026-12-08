@@ -268,11 +268,11 @@ const ESC = '\x1b[';
 // Mouse reporting in SGR form (1000 + 1006), so a click on the breadcrumb, a tab or a row arrives
 // as ESC [ < button ; column ; row M.
 // The terminal's title is pushed on entry (22;0t) and popped on leaving (23;0t), so leaving gives back the
-// title it had; a terminal without a title stack ignores both.
+// title it had; a terminal without a title stack ignores both, and keeps desk-q's last title.
 const ENTER_SCREEN = `${ESC}?1049h${ESC}?25l${ESC}?1000h${ESC}?1006h${ESC}22;0t`;
 export const LEAVE_SCREEN = `${ESC}23;0t${ESC}?1006l${ESC}?1000l${ESC}?25h${ESC}?1049l`;
-// OSC 0: the tab and window title, "desk-q" or "desk-q › <repo>", control characters dropped.
-export const titleSeq = (repo) => `\x1b]0;desk-q${repo ? ` › ${String(repo).replace(/[\x00-\x1f\x7f]/g, '')}` : ''}\x07`;
+// OSC 0: the tab and window title, "desk-q" or "desk-q › <repo>", printable text only.
+export const titleSeq = (repo) => `\x1b]0;desk-q${repo ? ` › ${printable(String(repo))}` : ''}\x07`;
 const MOUSE = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/g;
 const PARTIAL_MS = 30;
 const REVERSE = '7';
