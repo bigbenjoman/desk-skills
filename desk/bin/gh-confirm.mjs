@@ -18,7 +18,7 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { FAILED, latestPerCheck, normaliseRollup } from './gate.mjs';
+import { failedChecks, normaliseRollup } from './gate.mjs';
 import { ghMerged, recordOutside, sameHead } from './merge-log.mjs';
 
 export const CONFIRM_ENV = Object.freeze({ DESK_GH_CONFIRM: '1' });
@@ -27,10 +27,9 @@ export const CONFIRM_ENV = Object.freeze({ DESK_GH_CONFIRM: '1' });
 export const confirmPr = (repo, pr, { env = process.env, run } = {}) =>
   ghMerged(repo, pr, { more: true, env: { ...env, ...CONFIRM_ENV }, ...(run ? { run } : {}) });
 
-// The checks failed on their latest run, as the gate judges them (gate.mjs FAILED, latestPerCheck), each
-// as `<workflow> / <name>`, from statusCheckRollup nodes.
-const failed = (nodes) => latestPerCheck(normaliseRollup(nodes))
-  .filter((c) => c.status === 'completed' && FAILED.has(c.conclusion)).map((c) => (c.workflow ? `${c.workflow} / ${c.name}` : c.name));
+// The checks failed on their latest run, as the gate judges them (gate.mjs failedChecks), from
+// statusCheckRollup nodes.
+const failed = (nodes) => failedChecks(normaliseRollup(nodes));
 // A pr_state `checks` entry (merge-driver.sh pr_state: a JSON array of type, name, workflow, status,
 // conclusion or state, link, startedAt, completedAt) back as the rollup node it was read from.
 const nodeOf = (s) => {
@@ -49,7 +48,10 @@ export function changedFrom(g, state) {
   if (!state) return null;
   const was = state.review || 'NONE';
   if ((g.review || 'NONE') !== was) return `its review decision is ${g.review || 'NONE'}, not ${was}`;
-  const before = new Set(failed((Array.isArray(state.checks) ? state.checks : []).map(nodeOf).filter(Boolean)));
+  // Already failed: as the gate judged the checks its verdict rests on (`failed`, its checksFailed),
+  // which a list holding only the first page of a PR's checks would miss; else as the loop's list read them.
+  const before = new Set(Array.isArray(state.failed) ? state.failed
+    : failed((Array.isArray(state.checks) ? state.checks : []).map(nodeOf).filter(Boolean)));
   const now = failed(g.rollup ?? []).filter((n) => !before.has(n));
   return now.length ? `${now.join(', ')} failed` : null;
 }

@@ -175,6 +175,13 @@ function mirror(name, prs, { beat = 10000, on = true, synced = 30000, daemon = t
     [GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, state: rerun, read: live({ rollup: [lint(1, 'FAILURE'), lint(2, 'SUCCESS'), lint(3, 'FAILURE')] }) }).line,
       GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, state: rerun, read: live({ rollup: [lint(1, 'FAILURE'), lint(2, 'SUCCESS')] }) }).line],
     ['changed\tci / lint failed', `ok\t${sha}`]);
+  // The loop's list may hold only the first page of a PR's checks (the mirror keeps 50): the failures the
+  // gate judged (its checksFailed, passed as the state's `failed`) are the ones already failed.
+  const paged = { sha, review: 'APPROVED', checks: [], failed: ['ci / lint'] };
+  t('AC4 a failure the gate already judged, past the page the loop\'s list holds, is not a new failure; another check failing is',
+    [GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, state: paged, read: live({ rollup: [lint(1, 'FAILURE')] }) }).line,
+      GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, state: paged, read: live({ rollup: [lint(1, 'FAILURE'), { name: 'test', workflowName: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' }] }) }).line],
+    [`ok\t${sha}`, 'changed\tci / test failed']);
   t('AC4 with no loop state, only a draft or closed PR is held back', [GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, read: live({ review: 'CHANGES_REQUESTED' }) }).code, GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, read: live({ draft: true }) }).code], [0, 3]);
 }
 
@@ -224,6 +231,7 @@ if (a[0] === 'pr' && a[1] === 'view') {
     const fromMirror = gate(`${n}-mirror`, n, { root, reads: 'on', view: { number: n, title: 'a different PR', headRefOid: 'nope', statusCheckRollup: [] } });
     t(`AC6 ${name}: the verdict from the mirror's copy equals the verdict from the live read`, [fromMirror.status, strip(fromMirror.out)], [0, strip(live.out)]);
     t(`AC2 ${name}: the gate read the PR from the mirror, and sent no PR read`, [fromMirror.out?.read, fromMirror.calls.filter((l) => l.startsWith('pr view')).length], ['mirror', 0]);
+    if (name === 'red') t('AC4 the gate reports the one check it judged failed (checksFailed), the baseline of the merge\'s confirming read', [fromMirror.out?.checksFailed?.length, fromMirror.out?.checksFailed?.[0]?.endsWith('tests')], [1, true]);
   }
   t('AC9 with the row off the gate reads the PR live, with today\'s fields', gate('off', 11, { root: join(T, 'gate-none'), reads: 'off', view: cases.green.live }).calls[0],
     'pr view 11 --repo acme/widgets --json number,title,headRefOid,headRefName,baseRefName,isDraft,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup');

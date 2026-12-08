@@ -2272,7 +2272,11 @@ EOF_RESOLVE
   # pinned to the head the gate read.
   # A merge it gives up here closes its claim (a `failed` event), so the claim neither holds off another
   # merger nor credits this driver with a merge someone else makes meanwhile.
-  conf=$(${mcall[@]+"${mcall[@]}"} node "$DESK_RUN_BIN/gh-confirm.mjs" merge "$n" "$sha" ${pst:+--state "$pst"} ${key:+--ticket "$key"} --repo "$REPO" 2>/dev/null); crc=$?
+  # The checks already failed are the ones the gate judged (its checksFailed), not the loop's list, which
+  # may hold only the first page of a PR's checks.
+  local cst="$pst"
+  [ -z "$pst" ] || cst=$(printf '%s' "$pst" | jq -c --argjson g "$g" 'if ($g.checksFailed | type) == "array" then . + {failed: $g.checksFailed} else . end' 2>/dev/null) || cst="$pst"
+  conf=$(${mcall[@]+"${mcall[@]}"} node "$DESK_RUN_BIN/gh-confirm.mjs" merge "$n" "$sha" ${cst:+--state "$cst"} ${key:+--ticket "$key"} --repo "$REPO" 2>/dev/null); crc=$?
   case "$crc" in
     0) ;;
     5) lease_free "$n"; unit_done 0; rm -f "$SD/green-$n"

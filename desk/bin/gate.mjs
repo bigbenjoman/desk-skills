@@ -232,6 +232,12 @@ export function latestPerCheck(checks) {
   return [...keep, ...best.values()];
 }
 
+// The checks failed on their latest run, each as `<workflow> / <name>`, from normaliseRollup's checks:
+// what `gate.mjs pr` reports as `checksFailed`, and what the merge's confirming read (gh-confirm.mjs)
+// counts as already failed when the verdict was reached.
+export const failedChecks = (checks) => latestPerCheck(checks)
+  .filter((c) => c.status === 'completed' && FAILED.has(c.conclusion)).map((c) => (c.workflow ? `${c.workflow} / ${c.name}` : c.name));
+
 // Whether workflow run `r` (as readRuns lists it) is superseded: a run of the same workflow at the same
 // commit, for the same event, created after it (a higher run id, which GitHub gives in creation order) has
 // completed. Only the same event: a newer run of another trigger (a review or label event whose jobs are
@@ -1215,7 +1221,7 @@ if (isMain) {
           holdsMet: owned.satisfied.map(({ glob, why }) => ({ glob, why })),
           defaultBranch, holdsApply: pr.baseRefName === defaultBranch,
           autoMergeHold: autoMergeHold({ required, extra }),
-          waiver, files: filesOk ? files : null, read: pr.read,
+          waiver, files: filesOk ? files : null, read: pr.read, checksFailed: failedChecks(checks),
         }));
       }
     } else if (cmd === 'may-arm') {
