@@ -7531,11 +7531,13 @@ const prUnread = new Set();
 // as pr_status (statusOfView). A PR the supervisor tick's batched read covers (pr-status-batch.mjs) is
 // answered from it with no GitHub read; any other is read live. So is one read `finished`, just after
 // its worker finished (it may have pushed since the tick), which drops it from the tick's read for the
-// rest of the pass. Either read's head and updatedAt key the PR's kept review threads (PR_FINGERPRINTS).
+// rest of the pass. Only this pass's own read keys the PR's kept review threads (PR_FINGERPRINTS): the
+// tick's may predate a reply, which a thread read from its fingerprint would miss, then resolve the thread.
 function readPrStatus(n, { finished = false } = {}) {
   const args = ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,url,mergedAt,isDraft,reviewDecision,reviews,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,author,statusCheckRollup,commits,mergeCommit,updatedAt'];
   if (finished) PR_TICK.delete(Number(n));
   let v = PR_TICK.get(Number(n));
+  const fromTick = !!v;
   // A read this pass already made is answered from it (PR_READS), and is not a live read to compare.
   const live = !v && PR_READS.before('gh', args) === undefined;
   if (!v) {
@@ -7543,7 +7545,7 @@ function readPrStatus(n, { finished = false } = {}) {
     try { v = JSON.parse(raw); } catch { return null; }
   }
   if (!v?.state) return null;
-  if (v.headRefOid && v.updatedAt) PR_FINGERPRINTS.set(String(n), { head: v.headRefOid, updated: v.updatedAt });
+  if (!fromTick && v.headRefOid && v.updatedAt) PR_FINGERPRINTS.set(String(n), { head: v.headRefOid, updated: v.updatedAt });
   // The mirror in shadow (mirror/shadow.mjs): an open PR's live read compared with the mirror's copy
   // and logged; the status below is still the live read's. The tick's read is not live: it may predate
   // the mirror's copy, which would read as a mismatch the mirror's age does not explain.

@@ -31,7 +31,7 @@ const spec = (n, f = {}) => ({ n, state: 'OPEN', draft: false, mergeable: 'MERGE
   checks: [['tests', 'COMPLETED', 'SUCCESS', 'ci']], contexts: [], reviews: [], ...f });
 const head = (s) => `h${s.n}`;
 const gql = (s) => ({
-  state: s.state, url: `https://github.com/${REPO}/pull/${s.n}`, mergedAt: s.merged ? iso(NOW - 60000) : null, updatedAt: iso(NOW - 30000), isDraft: s.draft,
+  state: s.state, url: `https://github.com/${REPO}/pull/${s.n}`, mergedAt: s.merged ? iso(NOW - 60000) : null, isDraft: s.draft,
   reviewDecision: s.decision, mergeable: s.mergeable, mergeStateStatus: s.mergeState, headRefOid: head(s), headRefName: `fix/K-${s.n}`,
   baseRefName: 'main', baseRefOid: 'base1', author: { __typename: s.app ? 'Bot' : 'User', login: s.app ?? 'me' }, mergeCommit: s.merged ? { oid: `m${s.n}` } : null,
   reviews: { totalCount: s.reviews.length, nodes: s.reviews.map(([login, state, commit], i) => ({ id: `R${s.n}-${i}`, author: { login }, body: `review ${i}`, state, submittedAt: iso(NOW - 120000), commit: { oid: commit } })) },
@@ -173,7 +173,6 @@ function fakeGh(nodes, { missing = [], fail = false } = {}) {
   const file = join(T, 'repo-state', B.TICK_FILE);
   mkdirSync(join(T, 'repo-state'), { recursive: true });
   const view = B.viewOf(gql(FIXTURES.green));
-  t('the view carries the PR\'s head and updatedAt, which key its kept review threads (pass.mjs PR_FINGERPRINTS)', [view.headRefOid, view.updatedAt], ['h3', iso(NOW - 30000)]);
   B.writeTick(file, { repo: REPO, at: iso(Date.now()), prs: { 3: view }, queries: [{ prs: [3], cost: 1 }] });
   t('AC2 a pass reads the tick\'s PRs from its file', [...B.readTick(file, REPO).keys()], [3]);
   t('AC2 as the view the batched read made', B.readTick(file, REPO).get(3), view);
