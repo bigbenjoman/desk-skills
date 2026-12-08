@@ -807,11 +807,14 @@ import {
 import {
   CLOSE_GRANT,
   CLOSE_SUPERSEDED,
+  DROP_WORKTREE,
   LINK_GRANT,
   issueOf,
   linkArgs,
+  removeFinished,
   settleModes,
   unlinkArgs,
+  worktreeRead,
 } from './pass/settle.mjs';
 import {
   FRESH_LOG_MS,
@@ -3298,6 +3301,37 @@ const RECONCILE_VERBS = {
   close: (a) => { const r = shOut('gh', ['pr', 'close', String(a.pr), '--repo', GH_REPO, '--comment', a.comment]); return r.ok ? null : r.out; },
   link: (a) => { const r = shOut('desk-jira', linkArgs(a.key, a.other)); return r.ok && linkMade(r.out) ? null : r.out; },
   unlink: (a) => { const r = shOut('desk-jira', unlinkArgs(a.key, a.other)); return r.ok && /^(unlinked|not linked): /m.test(r.out) ? null : r.out; },
+  'drop-worktree': (a) => {
+    const r = removeFinished(a, (args) => shOut('git', ['-C', MAIN, ...args]));
+    if (r.branchLeft) report.failed.push(`${a.key}: its worktree ${a.wt} was removed, but not its branch ${a.branch} (${lastLine(r.branchLeft)})`);
+    return r.refused;
+  },
+};
+// What settle-drop-worktree reads of worktree `wt` (settle.mjs worktreeRead), its ticket's PR `pr`.
+// Origin's branches are fetched, pruned, once a pass, before the first worktree's commits are read.
+let worktreeFetch = null;
+const readWorktree = (wt, pr) => worktreeRead({
+  users: () => dirUsers(wt, [process.pid, process.ppid])?.map((u) => usersText([u])) ?? null,
+  git: (args) => { const r = shOut('git', ['-C', wt, ...args]); return r.ok ? r.out : null; },
+  fetched: () => (worktreeFetch ??= shOut('git', ['-C', MAIN, 'fetch', '-q', '--prune', 'origin']).ok),
+  prHead: () => {
+    if (pr == null) return null;
+    const r = shOut('git', ['-C', MAIN, 'ls-remote', 'origin', `refs/pull/${Number(pr)}/head`]);
+    return r.ok ? r.out.trim().split(/\s+/)[0] || null : null;
+  },
+});
+// The folders in §2 Worktrees directory as settle-drop-worktree reads them, and the keys other batches of
+// this repo hold. Only read while that verb is not off.
+const worktreeSnapshot = () => {
+  if (RECONCILE_MODES[DROP_WORKTREE] === 'off' || !WORKTREES || !existsSync(WORKTREES)) return { worktreeDirs: [] };
+  let slug = null;
+  try { slug = E.repoSlug(); } catch { /* outside a repo there are no other batches */ }
+  const others = slug == null ? [] : listBatches(slug).filter((b) => resolve(b.queue) !== resolve(QUEUE_FILE) && existsSync(b.queue));
+  const { tickets, unread } = repoOwners(others, readQueue);
+  const tracker = (name) => { try { const x = E.ticketKind(name); return onJira && x.ok && x.kind === 'tracker'; } catch { return false; } };
+  const worktreeDirs = readdirSync(WORKTREES, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+    .map((e) => ({ name: e.name, path: join(WORKTREES, e.name).replace(/\/+$/, ''), tracker: tracker(e.name) }));
+  return { worktreeDirs, root: MAIN, owned: new Set(tickets.map((t) => t.key)), ownersUnread: unread.length > 0 };
 };
 if (anyRule(RECONCILE_MODES)) {
   const file = join(STATE, 'reconcile.json');
@@ -3316,7 +3350,7 @@ if (anyRule(RECONCILE_MODES)) {
       }
       return { tickets, triage: Object.fromEntries(Object.keys(tickets).map((k) => [k, triageRec(k)])), modes: RECONCILE_MODES, ledger, passAt: PASS_AT,
         base: DEFAULT_BRANCH, ticketPattern: ticketPatternRow(), stepPutOffs: stepPutOffs(),
-        prs, handle: conflictHandle, repo: GH_REPO, closeGrant: E.permission(CLOSE_GRANT), linkGrant: E.permission(LINK_GRANT),
+        prs, handle: conflictHandle, repo: GH_REPO, closeGrant: E.permission(CLOSE_GRANT), linkGrant: E.permission(LINK_GRANT), ...worktreeSnapshot(),
         trackerKeys: new Set(Object.keys(tickets).filter((k) => { const x = E.ticketKind(k); return onJira && x.ok && x.kind === 'tracker'; })) };
     },
     decide: decideReconcile,
@@ -3331,6 +3365,7 @@ if (anyRule(RECONCILE_MODES)) {
       },
       tracker: (a) => { if (!onJira) return null; try { return clearsRead.ticket(a.key); } catch { return null; } },
       'pr-state': (a) => { try { const v = clearsRead.pr(Number(a.pr)); return v?.state ? { state: String(v.state).toUpperCase(), mergedAt: v.mergedAt || null } : null; } catch { return null; } },
+      worktree: (a) => readWorktree(a.wt, a.pr),
       // Jira answers 404 for an issue that does not exist; any other failure is unread.
       issue: (a) => {
         if (!onJira) return null;
