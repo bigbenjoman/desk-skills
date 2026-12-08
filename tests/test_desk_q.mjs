@@ -395,7 +395,8 @@ const G = '\x1b[38;5;247m';
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const { PassThrough } = await import('node:stream');
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
-const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
+// SGR and cursor codes, and an OSC 8 hyperlink's opening and closing codes.
+const ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\]8;;[^\x07]*\x07/g;
 
 // `opts` is passed on to interactive (its `word`, `leversWith`, …).
 function screen(start, columns = 80, clock = Date.now, M = Q, opts = {}) {
@@ -1351,6 +1352,17 @@ NYs.ui.finish(0);
   const needsAt = q1936.findIndex((l) => /^ {2}Needs you · 1$/.test(l)), sessionAt = q1936.findIndex((l) => /^ {2}For a session · 1$/.test(l));
   t('issue-1936 AC1 the person\'s follow item is under Needs you, the session\'s under For a session below it',
     `${needsAt > 0} ${sessionAt > needsAt} ${/SQ-1 .*invoice totals/.test(q1936[needsAt + 1] ?? '')} ${/SQ-2 .*export\.mjs/.test(q1936[sessionAt + 1] ?? '')}`, 'true true true true');
+}
+// DS-1422 AC3: a ticket requeued for a fix try on its open PR (triaged, its PR still open) is ready on
+// home's READY and under the Queue's Ready group alike.
+{
+  const F = world({ voicepa: null, 'pr-ninja': null, pranicuk: null, 'desk-skills': null, fixq: { port: 3720, conc: '2 / 3', beat: 1, queue: { batch: 'fq', concurrency: 2, tickets: {
+    'FQ-1': { state: 'triaged', result: { pr: 91 }, pr_status: { pr: 91, state: 'OPEN', isDraft: false, checks: [] }, requeued_at: minsAgo(1) },
+  } } } });
+  const fig = JSON.parse(F.run('--json', 'home').out).repos.find((r) => r.name === 'fixq');
+  const q1422 = lines(F.run('--plain', 'fixq').out);
+  const at = q1422.findIndex((l) => /^ {2}Ready · \d+$/.test(l));
+  t('DS-1422 AC3 READY counts what the Queue lists under Ready', `${fig.ready} | ${q1422[at]?.trim()} ${/FQ-1/.test(q1422[at + 1] ?? '')}`, '1 | Ready · 1 true');
 }
 
 // mixed's queue order is not its group order: needs you, ready, blocked, running, ready, waiting.
@@ -3318,7 +3330,11 @@ t('DS-654 AC6 too early', L654.text, '○ Levers too early to say │ testing 2 
 L654 = await leversLine654({ line: WORKING654 });
 t('DS-654 AC7 working: the headline in the workers line\'s running colour', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;108m▼ Levers 4.1% cheaper per ticket\x1b[39m')}`,
   '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 │ Open Levers ↗ | true');
-t('DS-654 AC11 the link is underlined, and the underline ends with it', `${L654.raw.endsWith('\x1b[4mOpen Levers ↗\x1b[24m')} ${L654.raw.split('\x1b[4m').length}`, 'true 2');
+t('DS-654 AC11 the link is underlined, and the underline ends with it', `${L654.raw.endsWith('\x1b[4mOpen Levers ↗\x1b[24m\x1b]8;;\x07')} ${L654.raw.split('\x1b[4m').length}`, 'true 2');
+// DS-1422 AC1: Open Levers is an OSC 8 hyperlink to the built page's file URL, so a terminal that does
+// not pass a click through (VS Code's) opens it on ctrl+click or cmd+click.
+t('DS-1422 AC1 Open Levers is an OSC 8 link to the page\'s file URL, around the underlined run only',
+  `${L654.raw.endsWith(`\x1b]8;;${pathToFileURL(join(LV, 'index.html')).href}\x07\x1b[4mOpen Levers ↗\x1b[24m\x1b]8;;\x07`)} ${L654.raw.split('\x1b]8;;').length}`, 'true 3');
 L654 = await leversLine654({ line: { ...WORKING654, state: 'needs_you', needs_you: 1 } });
 t('DS-654 AC8 one lever needs you, in the needs-you magenta', `${L654.text} | ${L654.raw.includes('\x1b[1;38;5;176m1 needs you\x1b[22;39m')}`,
   '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 · 1 needs you │ Open Levers ↗ | true');
@@ -3326,6 +3342,7 @@ L654 = await leversLine654({ line: WORKING654, age: 180 });
 t('DS-654 AC9 a page built 3 hours ago, the headline in the warning colour', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;180m● Levers page built 3h ago\x1b[39m')}`,
   '● Levers page built 3h ago │ the supervisor may be stopped │ Rebuild and open ↗ | true');
 t('DS-654 AC11 every state\'s link ends its underline', L654.raw.endsWith('\x1b[4mRebuild and open ↗\x1b[24m'), true);
+t('DS-1422 AC1 a link that rebuilds first is no hyperlink: only v rebuilds', L654.raw.includes('\x1b]8;;'), false);
 // DS-1064 AC2: beside a repo person-use holds, whose passes run, a stale page names no supervisor.
 {
   put1064();
