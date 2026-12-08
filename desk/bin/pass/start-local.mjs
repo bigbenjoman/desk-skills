@@ -46,7 +46,6 @@ import {
 import { copyFixtures, worktreeHead } from '../live-read.mjs';
 import { parseSetupSteps } from '../pass-metrics.mjs';
 import { remoteHung } from '../remote-git.mjs';
-import { processCwds } from '../suite-wait.mjs';
 import {
   issueChanged,
   refreshBrief,
@@ -485,7 +484,7 @@ export function setUpWorktree(ctx, t) {
   const claim = claimLock(E.HOME, wt);
   let talk = null, talkCause = 'step';
   try { takeLock(claim); } catch (e) { talk = `${CONVERSATION_HOLD} ${wt}, or may: its claim lock is held (${e.message})`; talkCause = claimCause(e); }
-  if (!talk && kept) talk = conversationHold(wt) ?? userHold(wt, processCwds({ fresh: true }));
+  if (!talk && kept) talk = conversationHold(wt) ?? userHold(wt, { fresh: true });
   if (talk) {
     dropLock(claim);
     holdForTalk(t.key, talk, talkCause);

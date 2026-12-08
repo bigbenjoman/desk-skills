@@ -333,7 +333,7 @@ import {
 import { readLedger as readSpendLedger } from './desk-spend.mjs';
 import {
   claimLock,
-  heldBy,
+  heldBy as holdRecord,
   heldFolders,
   registryPath,
 } from './desk-ui-sessions.mjs';
@@ -6342,12 +6342,13 @@ function conversationHold(wt) {
 }
 // A process the pass did not start working in worktree `wt` (a skill in a Desk terminal or in Terminal,
 // say), or a skill desk-ui opened in Terminal whose shell has not got there yet (its hold record,
-// desk-ui-sessions.mjs heldBy), as the hold's why, or null. Pass `processCwds({ fresh: true })` under
-// the claim lock.
-function userHold(wt, cwds = processCwds()) {
-  const hold = heldBy(E.HOME, wt);
+// desk-ui-sessions.mjs heldBy), as the hold's why, or null. Pass `{ fresh: true }` under the claim lock.
+// The hold record is read before the processes are: desk-ui drops it only once Terminal's shell works in
+// the worktree, so a record gone by the time it is read means that shell is already in the snapshot.
+function userHold(wt, { fresh = false } = {}) {
+  const hold = holdRecord(E.HOME, wt);
   if (hold) return `its worktree ${wt} is held: ${hold.why}`;
-  const users = dirUsers(wt, [process.pid, process.ppid], cwds) ?? [];
+  const users = dirUsers(wt, [process.pid, process.ppid], processCwds({ fresh })) ?? [];
   return users.length ? `its worktree ${wt} is the working directory of ${usersText(users)}, which the pass did not start` : null;
 }
 // Runs `record()`, which records `key`'s worker running in worktree `wt`, unless a Desk conversation
@@ -6362,7 +6363,7 @@ function recordUnlessTalk(key, wt, record) {
   try { takeLock(dir); } catch (e) { talk = `${CONVERSATION_HOLD} ${wt}, or may: its claim lock is held (${e.message})`; cause = claimCause(e); }
   if (!talk) {
     try {
-      talk = conversationHold(wt) ?? userHold(wt, processCwds({ fresh: true }));
+      talk = conversationHold(wt) ?? userHold(wt, { fresh: true });
       if (!talk) return record();
     } finally { dropLock(dir); }
   }

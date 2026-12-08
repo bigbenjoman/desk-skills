@@ -72,8 +72,20 @@ export function writeHold(home, dir, { until, why }) {
   renameSync(tmp, file);
   return token;
 }
-// Removes `dir`'s hold record when it is still the one `token` names (a later open's is left).
+// Where the Terminal command for hold `token` writes its shell's pid once it has cd'd into the worktree:
+// only that shell's arrival ends the hold, never another process passing through the worktree.
+export const arrivalPath = (home, dir, token) => `${holdPath(home, dir)}.${token}.arrived`;
+// The pid the Terminal command for hold `token` wrote on arrival, or null.
+export function arrivedPid(home, dir, token) {
+  try {
+    const pid = Number(readFileSync(arrivalPath(home, dir, token), 'utf8').trim());
+    return Number.isInteger(pid) && pid > 0 ? pid : null;
+  } catch { return null; }
+}
+// Removes `dir`'s hold record when it is still the one `token` names (a later open's is left), and the
+// arrival file of `token` either way.
 export function dropHold(home, dir, token) {
+  rmSync(arrivalPath(home, dir, token), { force: true });
   const file = holdPath(home, dir);
   try { if (JSON.parse(readFileSync(file, 'utf8'))?.token !== token) return; } catch { return; }
   rmSync(file, { force: true });

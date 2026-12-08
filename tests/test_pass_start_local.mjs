@@ -251,7 +251,7 @@ const spawnCtx = (state, extra = {}) => {
   const ctx = {
     state, bin: '/release/bin', main: '/main', E: { HOME: join(T, 'home-749') }, SETUP_FETCH_S: '30', WORKTREES,
     claimCause: () => 'step', conversationHold: () => null,
-    userHold: (wt, cwds) => { rec.asked.push([wt, Array.isArray(cwds)]); return why; },
+    userHold: (wt, opts) => { rec.asked.push([wt, opts?.fresh === true]); return why; },
     holdForTalk: (key, talk, cause) => rec.holds.push([key, talk, cause]),
     lastLine: (s) => s, lateTips: () => {}, q: () => true, report: { recovered: [] }, setupTimes: new Map(),
     shOut: (cmd, args) => { rec.setup.push([cmd, ...args]); return { ok: false, out: '' }; },

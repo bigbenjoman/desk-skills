@@ -271,8 +271,16 @@ t('a Terminal open answers at once, its claim lock released and a hold record le
   [slow.status, handoffs.at(-1)?.startsWith(`cd '${MOVED}' &&`), isHeld(S.claimLock(H, MOVED)), Boolean(hold), hold?.until > Date.now() + 5 * 60 * 1000], [201, true, false, true, true]);
 const again = await B.api('POST', '/api/terminals', { repo: 'acme__studia-web', skill: 'desk-ticket', ticket: 'SV-3882', place: 'terminal' });
 t('while no shell has got there, the hold still refuses another start there as busy', [again.status, again.json?.error?.code], [409, 'busy']);
-const shell = spawn('sleep', ['30'], { cwd: MOVED, stdio: 'ignore' });
-t('once a process works in the worktree, the hold record is dropped: the process holds it itself', await until(() => !S.heldBy(H, MOVED), 6000), true);
+const ARRIVED = S.arrivalPath(H, MOVED, hold?.token);
+t('the Terminal command writes its shell\'s pid to the hold\'s arrival file once it is in the worktree',
+  handoffs.at(-1)?.startsWith(`cd '${MOVED}' && printf %s $$ > '${ARRIVED}' && `), true);
+const passer = spawn('sleep', ['30'], { cwd: MOVED, stdio: 'ignore' });
+await new Promise((r) => setTimeout(r, 2500));
+t('another process working in the worktree (a git helper, say) does not end the hold', S.heldBy(H, MOVED)?.token, hold?.token);
+passer.kill('SIGKILL');
+const shell = spawn('/bin/sh', ['-c', `cd '${MOVED}' && printf %s $$ > '${ARRIVED}' && exec sleep 30`], { stdio: 'ignore' });
+t('once Terminal\'s own shell has arrived, the hold record is dropped: the shell holds it itself',
+  [await until(() => !S.heldBy(H, MOVED), 6000), existsSync(ARRIVED)], [true, false]);
 shell.kill('SIGKILL');
 S.writeHold(H, MOVED, { until: Date.now() - 1, why: 'ended' });
 t('a hold record past its end holds nothing', S.heldBy(H, MOVED), null);

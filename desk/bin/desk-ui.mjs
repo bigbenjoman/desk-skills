@@ -197,7 +197,7 @@ import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { frame, makeFeed, openStream } from './desk-ui-events.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
-import { ID as SESSION_ID, claimLock, dropHold, heldBy, makeBroker, registryPath, seedOf, shellWord, shownArgs, writeHold } from './desk-ui-sessions.mjs';
+import { ID as SESSION_ID, arrivalPath, arrivedPid, claimLock, dropHold, heldBy, makeBroker, registryPath, seedOf, shellWord, shownArgs, writeHold } from './desk-ui-sessions.mjs';
 import { isHeld, tryLock, unlock } from './dir-lock.mjs';
 import { runningHere } from './pass/shared.mjs';
 import { dirUsers, processCwds, usersText } from './suite-wait.mjs';
@@ -1387,7 +1387,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     // the pass's check under the lock (pass.mjs recordUnlessTalk userHold) then sees; Terminal's shell is
     // held for by its hold record, which the pass reads too, until it gets there.
     try {
-      const r = await startSkill({ slug, skill, ticket, other, cols, rows, place, Q, all, main, root, cwd });
+      const r = await startSkill({ slug, skill, ticket, other, cols, rows, place, Q, all, main, root, cwd, hold });
       if (hold) { if (r.ok) watchArrival(cwd, hold); else dropHold(E.HOME, cwd, hold); }
       return r;
     } catch (e) {
@@ -1395,27 +1395,32 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       throw e;
     } finally { release?.(); }
   }
-  // Drops `dir`'s hold record `token` once a process other than this server works in `dir`, which then
-  // holds it by itself; stops when the record has ended or been replaced. A server that stops first
-  // leaves the record to end at its `until`.
+  // Drops `dir`'s hold record `token` once the Terminal shell it was written for works in `dir`: the
+  // shell writes its own pid to the hold's arrival file after its cd (startSkill), and the record is
+  // dropped only while that pid's working directory is in `dir`, so the shell then holds it by itself.
+  // No other process in the worktree (a git helper, an editor) ends the hold. Stops when the record has
+  // ended or been replaced. A server that stops first leaves the record to end at its `until`.
   function watchArrival(dir, token) {
     const timer = setInterval(() => {
-      if (heldBy(E.HOME, dir)?.token !== token) return clearInterval(timer);
-      if (!(dirUsers(dir, [process.pid], processCwds({ fresh: true })) ?? []).length) return undefined;
+      if (heldBy(E.HOME, dir)?.token !== token) { dropHold(E.HOME, dir, token); return clearInterval(timer); }
+      const pid = arrivedPid(E.HOME, dir, token);
+      if (!pid || !(dirUsers(dir, [process.pid], processCwds({ fresh: true })) ?? []).some((p) => p.pid === pid)) return undefined;
       dropHold(E.HOME, dir, token);
       return clearInterval(timer);
     }, ARRIVE_POLL_MS);
     timer.unref?.();
   }
   // openSkill once the folder is settled (and, for a worktree, claimed): the login, then the start.
-  async function startSkill({ slug, skill, ticket, other, cols, rows, place, Q, all, main, root, cwd }) {
+  // With `hold` (a Terminal open's hold token), Terminal's command reports its shell's arrival.
+  async function startSkill({ slug, skill, ticket, other, cols, rows, place, Q, all, main, root, cwd, hold = null }) {
     const chosen = chooseLogin(Q, all, slug, main.repo, other, 'terminal');
     if (chosen.refuse) return refused(chosen.refuse[1], chosen.refuse[2], chosen.refuse[0]);
     const argv = ['claude', `/${skill}${ticket ? ` ${ticket}` : ''}`];
     // DESK_REPO_ROOT stays the primary checkout, as a worker's does, even when claude runs in a worktree.
     const env = { DESK_REPO_DIR: cwd, DESK_REPO_ROOT: root, ...(chosen.login.configDir ? { CLAUDE_CONFIG_DIR: chosen.login.configDir } : {}) };
     if (place === 'terminal') {
-      const command = [`cd ${shellWord(cwd)} &&`, ...Object.entries(env).map(([k, v]) => `${k}=${shellWord(v)}`), 'claude', shellWord(argv[1])].join(' ');
+      const arrive = hold ? [`printf %s $$ > ${shellWord(arrivalPath(E.HOME, cwd, hold))} &&`] : [];
+      const command = [`cd ${shellWord(cwd)} &&`, ...arrive, ...Object.entries(env).map(([k, v]) => `${k}=${shellWord(v)}`), 'claude', shellWord(argv[1])].join(' ');
       const exit = await handoff(command);
       audit('terminal', ['osascript', '<skill>', command], exit, { repo: slug, ticket: ticket ?? null, subscription: chosen.email });
       return exit === 0 ? { ok: true, command, cwd: tilde(cwd), subscription: chosen.email } : refused('osascript', "Terminal didn't open. See the server log.");
