@@ -105,8 +105,16 @@ spawns_trust_checkout(){
   node -e 'require("fs").writeFileSync(process.argv[1], JSON.stringify({ projects: { [process.argv[2]]: { hasTrustDialogAccepted: true } } }))' "$HOME/.claude.json" "$CL_MAIN"
 }
 
+# The config.md grants the recoveries' RC section (tests/test_pass_spawns_recovery.sh) adds, git-push
+# and pr-open, which every section after it ran with.
+spawns_rc_grants(){
+node -e 'const f = process.argv[1], fs = require("fs"); fs.writeFileSync(f, fs.readFileSync(f, "utf8").replace(/^(\| `autopilot-workers` .*\n)/m, "$1| `git-push` | Push | `yes` | `yes` |\n| `pr-open` | Open a PR | `yes` | `yes` |\n"))' "$T/config.md"
+}
+
 # X-3's and X-2's batches, each one ticket started by a pass --batch whose worktree setup names its
 # database: X-3's migrate went through, X-2's failed (tests/test_pass_spawns_recovery.sh, DS-431).
+# The recoveries build them with DESK_QUEUE set to their RR queue, so they are not this repo's batches
+# under DESK_HOME and hold none of its worker slots: a part that rebuilds them sets that queue first.
 spawns_x3_batch(){
 cat > "$T/desk/bin/setup-worktree.sh" <<EOF
 mkdir -p "$T/wt/\$2"; echo "[setup-worktree] worktree=$T/wt/\$2"; echo "[setup-worktree] branch=\$3"

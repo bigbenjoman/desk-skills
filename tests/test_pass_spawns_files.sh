@@ -28,6 +28,8 @@ git clone -q -b main "$T/rc-origin.git" "$T/rc-other" 2>/dev/null
 echo x > "$T/rc-other/x.txt"; git -C "$T/rc-other" add x.txt; git -C "$T/rc-other" commit -q -m "fix(x): D-1 add x, again"; git -C "$T/rc-other" push -q origin HEAD:main 2>/dev/null
 git -C "$T/repo" fetch -q origin
 git -C "$T/repo" remote set-url origin "file://$T/remotes/acme/widgets.git"
+spawns_rc_grants
+export DESK_QUEUE="$T/queue-rr.json" DESK_AUTOPILOT_STATE="$T/state-rr"; mkdir -p "$T/state-rr/logs" "$T/state-rr/tickets" "$T/state-rr/handoffs"
 spawns_x3_batch
 spawns_x2_batch
 printf '#!/bin/sh\nexit 0\n' > "$T/stub/gh"
