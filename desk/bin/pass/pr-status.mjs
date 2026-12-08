@@ -27,7 +27,10 @@
 //                                      conflict try, fix_tries as given (else fixTries is null)
 //   read-pr {key, pr, was}             -> PR #pr's status (with its history, triggers and errors kept
 //                                      from `was`, the ticket's last pr_status), or null unread. GitHub
-//                                      is asked once a pass per PR; a second ticket's read reuses it
+//                                      is asked once a pass per PR; a second ticket's read reuses it.
+//                                      { held: why } where the read was refused or held for the GitHub
+//                                      budget (gh-budget.mjs heldUntil): no PR is read again this pass,
+//                                      and that PR and every one after it are unread, not failed
 //   follow-on {key, fields, expect, pr, url, by}   as below, and only while the ticket is done on PR
 //                                      #pr of url's repo (onThisPr) and, with `by` ({key, archived, url})
 //                                      not archived, while by.key still holds them (tookPostMerge)
@@ -189,6 +192,17 @@ export function* decidePrStatus(s) {
   // status: one left without it would owe that PR's review for good (harvest.mjs postMergeUnmade).
   // Only the first acts on it as a draft, undrafted or reopened PR, so nothing is done to the PR twice.
   const reads = {};
+  // Why GitHub reads stopped this pass: a read came back held or refused for the budget, so each PR not yet
+  // read is unread, and no further read is asked for until the hold ends (a later pass).
+  let held = null;
+  const heldPrs = [];
+  // A PR's read as the decision takes it: null for unread, a held read stopping every read after it.
+  function* readPr(t, n) {
+    const r = held ? null : yield { type: 'read-pr', key: t.key, pr: n, was: t.pr_status };
+    if (r?.held) held = r.held;
+    if (held) { if (!heldPrs.includes(n)) heldPrs.push(n); return null; }
+    return r;
+  }
   // The tickets whose post-merge read was written this pass, as owner or not: the loop reaches an owner
   // another ticket on its PR already wrote for with its snapshot from before that write.
   const postMergeWritten = new Set();
@@ -252,7 +266,7 @@ export function* decidePrStatus(s) {
     }
     if (!st) {
       const again = n in reads;
-      st = yield { type: 'read-pr', key: t.key, pr: n, was: t.pr_status };
+      st = yield* readPr(t, n);
       // A PR already known merged or closed (read again only for its merge commit or post-merge
       // criteria) is gone, not unread: an outage hold waits on no PR it already knows has left.
       if (!st) { if (!(n in prStates) && !unread.includes(n)) unread.push(n); continue; }
@@ -325,7 +339,7 @@ export function* decidePrStatus(s) {
       let pm = st;
       if ([...live, ...gone].some((o) => o.key !== t.key)) {
         if (!(n in reads)) {
-          const r = yield { type: 'read-pr', key: t.key, pr: n, was: t.pr_status };
+          const r = yield* readPr(t, n);
           if (r) {
             reads[n] = r;
             yield { type: 'pr-status', key: t.key, status: r };
@@ -357,6 +371,7 @@ export function* decidePrStatus(s) {
     }
   }
   for (const m of merges) yield { type: 'out', line: `merge recorded: ${m}` };
+  if (held) yield { type: 'out', line: `PR status: ${held}, so no more PRs were read this pass: ${heldPrs.length} left unread, not failed (${heldPrs.map((n) => `#${n}`).join(', ')}); the next pass reads them` };
   if (previews.length) {
     const r = yield { type: 'free-previews', done: previews };
     if (r?.unreadable) yield { type: 'out', line: `preview builds: leases were unreadable, so no preview-build unit was freed this pass (${r.unreadable})` };

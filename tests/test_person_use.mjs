@@ -3,7 +3,7 @@
 // covers: desk/bin/person-use.mjs desk/bin/machine.mjs desk/bin/pass/shared.mjs desk/bin/pass/report.mjs
 // person-use.mjs on fixture `ps` output and a fixed clock; the machine profile's row checks; the
 // placement rule by itself, and the pass's hold it records (desk-q's line and place are in
-// test_desk_q_eta.mjs, the pass's in test_pass_spawns.sh).
+// test_desk_q_eta.mjs, the pass's in test_pass_spawns_recovery.sh).
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { personUseRows, parsePs, othersHold, overThreshold, nextMode, modeHolds, readProcs, modeLine, parseIdle, idleSources, readIdle, sampleBaseline, baselineOf, baselineFormulaLine } from '../desk/bin/person-use.mjs';
