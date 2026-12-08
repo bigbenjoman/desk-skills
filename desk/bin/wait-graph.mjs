@@ -95,15 +95,16 @@ export function buildGraph(batches, { person = null, prWhy = null } = {}) {
 
   const memo = new Map();
   // The ids a chain of waits from `start` ends at, each id read once, so a dense graph stays linear.
-  // Those in `seen` to begin with are never roots.
-  const ends = (start, seen = new Set()) => {
+  // Those in `seen` to begin with are never roots. With `lifts(from, to)`, an edge it lifts is no wait.
+  const ends = (start, seen = new Set(), lifts = null) => {
     const roots = new Set();
     for (let edge = start; edge.length;) {
       const next = [];
       for (const id of edge) {
         if (seen.has(id)) continue;
         seen.add(id);
-        const w = nodes.get(id)?.waits ?? [];
+        const from = nodes.get(id);
+        const w = (from?.waits ?? []).filter((to) => !lifts?.(from, nodes.get(to)));
         if (w.length) next.push(...w); else roots.add(id);
       }
       edge = next;
@@ -129,6 +130,9 @@ export function buildGraph(batches, { person = null, prWhy = null } = {}) {
     return [...rootMap.values()].map((r) => ({ ...r, count: r.behind.size })).sort((a, b) => b.count - a.count || a.key.localeCompare(b.key));
   };
 
+  // Who moves next on node `n`: { owner, outside } (ownerOf).
+  const ownerAt = (n) => ({ owner: ownerOf(n, batches, person, prWhy), outside: !!n.outside });
+
   let cycles = null;
   return {
     nodes,
@@ -140,22 +144,24 @@ export function buildGraph(batches, { person = null, prWhy = null } = {}) {
       return new Set([...ends(keys.map((k) => resolveKey(s, k)), new Set(self == null ? [] : [idOf(s, self)]))].map((id) => nodes.get(id).key));
     },
     // Who moves next on the node `key` names from the batch at `stateDir`: { owner, outside } (ownerOf).
-    ownerFrom: (stateDir, key) => {
-      const n = nodes.get(resolveKey(stateDir, key));
-      return { owner: ownerOf(n, batches, person, prWhy), outside: !!n.outside };
-    },
-    // Whether `key` as seen from the batch at `stateDir` is outside every batch read, as deadFrom reads it.
-    outsideFrom: (stateDir, key) => !!nodes.get(resolveKey(stateDir, key)).outside,
+    ownerFrom: (stateDir, key) => ownerAt(nodes.get(resolveKey(stateDir, key))),
     // The dead roots a chain of waits from `keys` in the batch at `stateDir` ends at, as roots are listed:
     // a ticket not yet in the batch reads them so before it is admitted. `entries` are its own triage
     // record's blockers, which name an outside blocker's priority and labels as a held ticket's would.
     // A blocker of its own batch already through is no wait, as buildGraph reads a held ticket's edges.
-    deadFrom: (stateDir, keys, entries = []) => [...ends(keys.map((k) => resolveKey(stateDir, k))
-      .filter((id) => nodes.get(id).stateDir !== stateDir || !blockerThrough(nodes.get(id).t)))].flatMap((id) => {
-      const n = nodes.get(id);
-      const dead = deadOf(n, batches, (Array.isArray(entries) ? entries : []).filter((e) => e?.key === n.key));
-      return dead ? [{ ...rootOf(n, batches, person, prWhy), dead }] : [];
-    }),
+    // `lifts(from, to, owner)` says whether the pass lifts the hold of `from` (null: the ticket not yet in
+    // the batch) on node `to`, whose { owner, outside } is `owner()`; it is asked at every edge of the walk,
+    // so a hold the pass lifts is no wait at the first hop or behind a ticket already held.
+    deadFrom: (stateDir, keys, entries = [], { lifts = null } = {}) => {
+      const lift = lifts && ((from, to) => lifts(from, to, () => ownerAt(to)));
+      return [...ends(keys.map((k) => resolveKey(stateDir, k))
+        .filter((id) => nodes.get(id).stateDir !== stateDir || !blockerThrough(nodes.get(id).t))
+        .filter((id) => !lift?.(null, nodes.get(id))), new Set(), lift)].flatMap((id) => {
+        const n = nodes.get(id);
+        const dead = deadOf(n, batches, (Array.isArray(entries) ? entries : []).filter((e) => e?.key === n.key));
+        return dead ? [{ ...rootOf(n, batches, person, prWhy), dead }] : [];
+      });
+    },
     // Whether following waits from `from` in queue `q`'s batch reaches `key` there.
     reaches: (q, from, key) => {
       if (from === key) return true;
@@ -260,6 +266,12 @@ function cycleLine(graph, c) {
   const batches = new Set(c.ids.map((id) => graph.nodes.get(id).stateDir)).size;
   return `WAIT-GRAPH CYCLE (report only): ${c.ids.length} ticket(s) across ${batches} batch(es) wait on each other, so none can clear: ${c.edges.map(edge).join('; ')}`;
 }
+
+// Whether the person moves a node next, from ownerFrom's { owner, outside }: one in a batch that is theirs.
+// One outside every batch is desk's once it has landed, as it has no move left. Under config §3b
+// wait-graph-dead-roots the pass never lifts a landed hold on such a node (pass/parks.mjs personKept,
+// pass/reconcile.mjs personEdge), and admit reads the walk by the same rule (intake.mjs deadWait).
+export const personMoves = (o) => o.owner === 'person' && !o.outside;
 
 // A root node as the graph lists it.
 function rootOf(n, batches, person, prWhy) {

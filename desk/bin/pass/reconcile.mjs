@@ -41,7 +41,7 @@ import { claimed, ownPark, clearsKeys, typedKey } from '../reconcile-modes.mjs';
 import { releaseLanded, closeSuperseded, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, CLOSE_GRANT,
   linkMirror, blockedByLines, LINK_MIRROR, LINK_GRANT, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from './settle.mjs';
 import { projectOf } from '../link-requests.mjs';
-import { DEAD_ROOTS_ROW } from '../wait-graph.mjs';
+import { DEAD_ROOTS_ROW, personMoves } from '../wait-graph.mjs';
 
 export { MASTER_ROW, RULES, ruleModes, anyRule, keysNamed } from '../reconcile-modes.mjs';
 
@@ -147,7 +147,7 @@ function* personEdge(t, by, s, rule) {
   if (mode === 'off') return false;
   for (const p of by) {
     const o = yield { type: 'edge-owner', key: t.key, blocker: p };
-    if (o && (o.owner !== 'person' || o.outside)) continue;
+    if (o && !personMoves(o)) continue;
     const line = o ? `${p} is yours to move next in the wait graph, so the pass never releases ${t.key} from it`
       : `who moves ${p} next could not be read from the wait graph, so ${t.key} is not released from it this pass`;
     yield* noteOnce(s, rule, `${t.key}|person-edge|${p}|${mode}`, t.key, mode === 'on' ? `hold kept: ${line}` : `(shadow ${DEAD_ROOTS_ROW}) would keep the hold: ${line}`);

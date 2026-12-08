@@ -153,6 +153,7 @@ import {
   deskConfigRoot,
   fallbackAt,
   isNone,
+  jiraName,
   machineProfilePath,
   machineValue,
   machineWhy,
@@ -5023,6 +5024,14 @@ const detail = (r, x) => needSegs(r, x).map((s) => s[0]).join('');
 export { detail as needText };
 // Why an unmerged PR needs the person, as prNeed's `why` ({ code, … }), or null when it does not.
 export const prWhy = (r, t) => (prRow(t) ? prNeed(r.q, t, r.ctx, null).why ?? null : null);
+// The wait graph's options (wait-graph.mjs buildGraph): the person's tracker name and prWhy. The pass
+// (pass.mjs passGraph) and admit (intake.mjs deadWait) both build with them, so who moves a node next
+// (ownerFrom) reads the same in each.
+export const graphOptions = () => {
+  let person = null;
+  try { person = jiraName(); } catch { /* no name set: an outside root assigned to the person shows their name */ }
+  return { person, prWhy };
+};
 // The green PRs a batch leaves to whoever merges for it (prNeed's byBatch), as { key, pr, text }, `text`
 // what desk-q's Merging row says after the PR number: needs-you shows each as moving without the person.
 export const batchMerging = (r) => Object.entries(r.q?.tickets ?? {}).filter(([, t]) => t?.result?.pr != null && prRow(t))

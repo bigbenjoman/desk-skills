@@ -1042,6 +1042,12 @@ check "DS-1140 an outside post-launch blocker open in Jira but already on the ba
   '[ $rc6 -eq 0 ] && ! grep -q "desk-waits" <<< "$out6" && [ "$(qget tickets.DR-6)" != undefined ]'
 check "DS-1140 negative control: one whose code is not on the base is still sent back as a dead root" \
   '[ $rc7 -eq 11 ] && grep -q "^not admitted DR-7: desk-waits: DR-7 would wait on L-3, which will not clear" <<< "$out7"'
+# Behind DR-6, before any pass: the walk reaches L-5 through DR-6's recorded hold, which the pass lifts as
+# it lifts DR-6's own, so DR-12 is no more behind a dead root than DR-6 is.
+rec DR-12 A '"blockers":[{"key":"DR-6","category":"new","type":"Story"}]'
+out12=$(admit DR-12); rc12=$?
+check "DS-1140 a ticket behind one held on a landed outside blocker is admitted: the landed hold is no wait at a later hop either" \
+  '[ $rc12 -eq 0 ] && ! grep -q "desk-waits" <<< "$out12" && [ "$(qget tickets.DR-12)" != undefined ]'
 # Only an outside hold is let off so: one triage gated on the merge alone lifts only once Done in Jira
 # (pass/parks.mjs decideMergeHolds), so a post-launch one already on the base is still a dead root.
 rec DR-8 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}],"blocker_needs":{"L-5":{"needs":"merge","why":"its flag must ship first"}}'
@@ -1063,6 +1069,14 @@ rec DR-10 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority"
 out10=$(admit DR-10); rc10=$?
 check "DS-1140 a post-launch blocker on the base, done with its PR merged in another batch, is no dead root: admit holds the ticket" \
   '[ $rc10 -eq 0 ] && ! grep -q "desk-waits" <<< "$out10" && [ "$(qget tickets.DR-10)" != undefined ]'
+# And its twin: done there with its own PR closed unmerged, its code on the base by another. The pass's
+# graph (graphOptions' prWhy) gives that PR to the person, so personKept keeps the hold: admit, reading
+# the graph built the same way, sends it back.
+printf '{"version":1,"batch":"X-9","tickets":{"L-5":{"key":"L-5","state":"done","result":{"pr":86},"pr_status":{"pr":86,"state":"CLOSED"}}}}\n' > "$OB/queue.json"
+rec DR-11 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}]'
+out11=$(admit DR-11); rc11=$?
+check "DS-1140 a post-launch blocker on the base, done in another batch with its own PR closed unmerged, is the person's: admit sends it back" \
+  '[ $rc11 -eq 11 ] && grep -q "^not admitted DR-11: desk-waits: DR-11 would wait on L-5, which will not clear" <<< "$out11" && [ "$(qget tickets.DR-11)" = undefined ]'
 rm -rf "$OB"
 config yes; rm -f "$DESK_QUEUE"; [ -e "$T/queue.dr" ] && mv "$T/queue.dr" "$DESK_QUEUE"
 # #1312: a blocker in the batch Done in Jira (its first merge moved it there) that went round again since

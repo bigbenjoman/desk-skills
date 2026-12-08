@@ -279,7 +279,7 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
 
 // ---- DS-1140: the break a dead root's rule recommends, the shadow line, and the reads admit and reconcile make
 {
-  const { breakOf, deadLines, deadRootsMode } = await import('../desk/bin/wait-graph.mjs');
+  const { breakOf, deadLines, deadRootsMode, personMoves } = await import('../desk/bin/wait-graph.mjs');
   const g = buildGraph([
     batch('r', '/s/r', {
       P: { state: 'parked', park: { question: 'later' } }, Q: { state: 'parked', park: { question: 'which copy?' } }, F: { state: 'failed' }, R: { state: 'running' },
@@ -322,6 +322,19 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
     t('DS-1140 AC2 a merged same-batch blocker behind a chain is no dead root either', j(m.deadFrom('/s/r', ['H-5'])), j([]));
     t('DS-1140 AC2 negative control: an unmerged post-launch same-batch blocker is still a dead root', j(m.deadFrom('/s/r', ['N']).map((r) => r.key)), j(['N']));
   }
+  {
+    // H-6 held on outside O-2, post-launch: an edge `lifts` drops is no wait at any hop, the joining ticket's or H-6's.
+    const l = buildGraph([batch('r', '/s/r', { 'H-6': held('O-2', { held_outside: 'O-2' }) },
+      { triage: { 'H-6': { blockers: [{ key: 'O-2', category: 'new', priority: 'Post-launch' }] } } })]);
+    const asked = [];
+    const lifts = (from, to, owner) => { asked.push(`${from?.key ?? '-'}>${to.key} ${owner().outside}`); return to.key === 'O-2'; };
+    t('DS-1140 AC2 an edge lifted behind a held ticket is no wait: no dead root', j(l.deadFrom('/s/r', ['H-6'], [], { lifts })), j([]));
+    t('DS-1140 AC2 lifts is asked at the first hop and at each later edge, with the node\'s owner', j(asked), j(['->H-6 false', 'H-6>O-2 true']));
+    t('DS-1140 AC2 negative control: with no lifts the same chain ends at the dead root', j(l.deadFrom('/s/r', ['H-6']).map((r) => r.key)), j(['O-2']));
+    t('DS-1140 AC2 an outside blocker lifted at the first hop is no wait either', j(l.deadFrom('/s/r', ['O-2'], [], { lifts })), j([]));
+  }
+  t('DS-1140 the person moves next only on a node of theirs in a batch',
+    j([{ owner: 'person', outside: false }, { owner: 'person', outside: true }, { owner: 'desk', outside: false }].map(personMoves)), j([true, false, false]));
 
   // Who moves next on a blocker, as reconcile asks it of an edge.
   t('DS-1140 AC4 a blocker parked on the person is the person\'s edge', j(g.ownerFrom('/s/r', 'Q')), j({ owner: 'person', outside: false }));

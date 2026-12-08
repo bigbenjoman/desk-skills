@@ -325,9 +325,9 @@ import {
 } from './desk-q-eta.mjs';
 import {
   andList,
+  graphOptions,
   groupsNow,
   keysOf,
-  prWhy,
 } from './desk-q-model.mjs';
 import { readLedger as readSpendLedger } from './desk-spend.mjs';
 import { diagnose } from './diagnose.mjs';
@@ -3264,9 +3264,7 @@ const DEAD_ROOTS = deadRootsMode(E.configValue(DEAD_ROOTS_ROW));
 // The wait graph over every batch of every repo, this batch read as `q`: { graph, unread }.
 function passGraph(q) {
   const { batches, unread } = loadBatches({ own: { repo: E.repoSlug(), batch: E.batchName(), stateDir: STATE, q } });
-  let person = null;
-  try { person = E.jiraName(); } catch { /* no name set: an outside root assigned to the person shows their name */ }
-  return { graph: buildGraph(batches, { person, prWhy }), unread };
+  return { graph: buildGraph(batches, graphOptions()), unread };
 }
 // Built once for this step's edge-owner reads.
 let reconcileGraph = null;

@@ -41,6 +41,7 @@ import { splitOwnEpic, closedUnlanded, isEpic, openLanded } from '../desk-q-eta.
 import { keysOf } from '../desk-q-model.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { INTAKE_EVERY_MS } from '../intake.mjs';
+import { personMoves } from '../wait-graph.mjs';
 import { LINKS_MADE, ownWords, deskSteps, parkFollowOn, set, say, foreignParkPr } from './shared.mjs';
 import { redraftable, unrunFields } from '../fix-tries.mjs';
 import { tryLabel } from './fix-tries.mjs';
@@ -466,7 +467,7 @@ function* personKept(t, keys, s) {
   if (mode === 'off') return kept;
   for (const p of keys) {
     const o = yield { type: 'edge-owner', key: t.key, blocker: p };
-    if (o && (o.owner !== 'person' || o.outside)) continue;
+    if (o && !personMoves(o)) continue;
     if (mode === 'on') kept.add(p);
     else yield epicLine(`outside hold (shadow wait-graph-dead-roots): would keep ${t.key} held behind ${p}: ${o ? 'it is yours to move next in the wait graph' : 'who moves it next could not be read from the wait graph'}`);
   }
