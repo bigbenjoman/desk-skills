@@ -168,6 +168,11 @@ export function echoes(texts, findings, { n = ECHO_WORDS, evidenceN = EVIDENCE_W
   });
 }
 const ECHOED = 'a group repeated a finding\'s own words, so it was not posted';
+// A group in Jira (a private project) that echoes is filed from its findings' own text instead of
+// dropped (DS-1423): a new ticket titled after the first finding, a criterion per finding's fix; a
+// comment that lists them. The GitHub home repo is public, so there an echoing group is still dropped.
+const ownTitle = (what) => { const w = clean(what); return w.length <= 100 ? `fix: ${w}` : `fix: ${w.slice(0, 100).replace(/\s+\S*$/, '')}…`; };
+const ownWhat = (fs) => fs.map((f) => f.what).join('\n\n');
 
 // The model's groups, checked: each id a waiting finding's and used once, a match only a listed issue,
 // a new issue only with a title, a what and criteria, and no text repeating a finding's own words
@@ -185,18 +190,24 @@ export function checkGroups(payload, findings, candidates, { isDeskFile, jira = 
     if (g.match != null) {
       const n = jira ? String(g.match).trim().replace(/^#/, '').toUpperCase() : Number(g.match);
       if (!refs.has(n)) { dropped.push(`a group matched ${jira ? n : `#${g.match}`}, which the search did not list`); continue; }
-      if (echoes([g.comment], findings, { isDeskFile })) { dropped.push(ECHOED); continue; }
+      const echoed = echoes([g.comment], findings, { isDeskFile });
+      if (echoed && !jira) { dropped.push(ECHOED); continue; }
       ids.forEach((id) => used.add(id));
-      comments.push({ ...(jira ? { key: n } : { number: n }), ids, comment: clean(g.comment), findings: ids.map((id) => known.get(id)) });
+      const fs = ids.map((id) => known.get(id));
+      comments.push({ ...(jira ? { key: n } : { number: n }), ids, comment: echoed ? fs.map((f) => clean(f.what)).join(' ') : clean(g.comment), findings: fs, ...(echoed ? { ownText: true } : {}) });
       continue;
     }
-    const acs = [].concat(g.acs ?? []).map((a) => clean(a)).filter(Boolean);
+    let acs = [].concat(g.acs ?? []).map((a) => clean(a)).filter(Boolean);
     if (!clean(g.title) || !clean(g.what) || !acs.length) { dropped.push('a new issue came back without a title, a what or criteria'); continue; }
-    if (echoes([g.title, g.what, ...acs, g.design, g.out_of_scope, g.verification], findings, { isDeskFile })) { dropped.push(ECHOED); continue; }
+    const fs = ids.map((id) => known.get(id));
+    const echoed = echoes([g.title, g.what, ...acs, g.design, g.out_of_scope, g.verification], findings, { isDeskFile });
+    if (echoed && !jira) { dropped.push(ECHOED); continue; }
+    if (echoed) acs = fs.map((f) => clean(f.fix));
     ids.forEach((id) => used.add(id));
-    issues.push({ ids, title: clean(g.title), what: String(g.what).trim(), acs, design: clean(g.design) || 'No UI.',
-      outOfScope: clean(g.out_of_scope) || 'Anything the findings below do not name.', verification: clean(g.verification) || 'The targeted suites for the files it changes. CI runs the full suite.',
-      findings: ids.map((id) => known.get(id)),
+    issues.push({ ids, title: echoed ? ownTitle(fs[0].what) : clean(g.title), what: echoed ? ownWhat(fs) : String(g.what).trim(), acs,
+      design: echoed ? 'No UI.' : clean(g.design) || 'No UI.',
+      outOfScope: (!echoed && clean(g.out_of_scope)) || 'Anything the findings below do not name.', verification: (!echoed && clean(g.verification)) || 'The targeted suites for the files it changes. CI runs the full suite.',
+      findings: fs, ...(echoed ? { ownText: true } : {}),
       ...(jira ? { size: JIRA_SIZES.includes(String(g.size ?? '').trim().toUpperCase()) ? String(g.size).trim().toUpperCase() : 'S', label: findingLabel(g.label) } : {}) });
   }
   return { comments, issues, dropped };
@@ -209,13 +220,19 @@ const reportedLine = (fs, isDeskFile) => {
 const markers = (fs) => fs.map((f) => `<!-- desk-finding:${f.id} -->`).join('\n');
 const same = (s) => s;
 
+// A Design section desk-jira's lint passes (ticket-lint.mjs: a "No UI." or "Terminal output only." line,
+// or a link), whatever the model wrote there: desk's own changes print to a terminal, so a section without
+// one opens with "Terminal output only." and keeps the model's note below it (DS-1423).
+const PASSES_DESIGN = /^\W*no ui\b|^\W*(?:terminal|cli|command[- ]line)(?: output)? only\b|https?:\/\//im;
+export const designText = (d) => { const s = String(d ?? '').trim(); return !s ? 'No UI.' : PASSES_DESIGN.test(s) ? s : `Terminal output only.\n\n${s}`; };
+
 // A new issue's title and body, in desk-skills' issue format, with every model-written field through
 // `scrub` (publicText) and only the evidence `isDeskFile` passes (deskFiles). -> {title, body}
 export function issueText(g, { scrub = same, isDeskFile } = {}) {
   const body = [
     '## What happens', '', scrub(g.what), '', reportedLine(g.findings, isDeskFile), '',
     '## Acceptance criteria', '', ...g.acs.map((a, i) => `${i + 1}. ${scrub(a.replace(/^\d+[.)]\s*/, ''))}`), '',
-    '## Design', '', scrub(g.design), '',
+    '## Design', '', designText(scrub(g.design)), '',
     '## Out of scope', '', scrub(g.outOfScope), '',
     '## Verification', '', scrub(g.verification), '',
     markers(g.findings),
@@ -388,9 +405,9 @@ export async function liveDeps({ refused, approved = false } = {}) {
 }
 
 // This run's share of the waiting findings, and the issues their searches found: the oldest
-// MAX_FINDINGS, fewer where the prompt would pass MAX_PROMPT_BYTES. -> {findings, candidates, prompt}
-export function batchFor(findings, candidatesOf, { jira = false } = {}) {
-  let batch = findings.slice(0, MAX_FINDINGS);
+// MAX_FINDINGS (or `max`), fewer where the prompt would pass MAX_PROMPT_BYTES. -> {findings, candidates, prompt}
+export function batchFor(findings, candidatesOf, { jira = false, max = MAX_FINDINGS } = {}) {
+  let batch = findings.slice(0, Math.min(max, MAX_FINDINGS));
   const cands = (fs) => [...new Map(fs.flatMap((f) => candidatesOf.get(f.id) ?? []).map((c) => [refLabel(c), c])).values()];
   for (;;) {
     const candidates = cands(batch);
@@ -442,7 +459,7 @@ export function admitFiled(dir, { run, repo = null, keys, admit, now = () => new
 
 // `admitLater(run, keys)` starts the admits after the run, outside it (liveDeps: a detached admit-filed);
 // without it they run here, once the run is recorded.
-function post(dir, posts, { gh, jira, run, at, failed: before = [], cost = null, admitLater = null }) {
+function post(dir, posts, { gh, jira, run, at, failed: before = [], cost = null, admitLater = null, retried = null }) {
   const { repo } = posts;
   const to = filerFor(posts, { gh, jira });
   const filed = [], commented = [], failed = [...before];
@@ -465,8 +482,8 @@ function post(dir, posts, { gh, jira, run, at, failed: before = [], cost = null,
   // The run is recorded before any admit: a triage can outlast the pass that files, and a run cut off
   // there would leave the step due again.
   const keys = to.admit ? filed.map((r) => r.key) : [];
-  const lines = [`desk findings → ${to.where}: ${said.length ? said.join(', ') : 'nothing filed'}${left ? `; ${left} left for the next run` : ''}`, ...failed.map((f) => `  not done: ${f}`)];
-  append(runsPath(dir), [{ run, at: at(), kind: 'run', repo, ...to.run, filed: filed.length, commented: commented.length, failed, ...(keys.length ? { admitting: keys } : {}), left, cost }]);
+  const lines = [`desk findings → ${to.where}: ${said.length ? said.join(', ') : 'nothing filed'}${left ? `; ${left} left for the next run` : ''}`, ...(retried ? [`  retried with a smaller batch after ${retried}`] : []), ...failed.map((f) => `  not done: ${f}`)];
+  append(runsPath(dir), [{ run, at: at(), kind: 'run', repo, ...to.run, filed: filed.length, commented: commented.length, failed, ...(retried ? { retried } : {}), ...(keys.length ? { admitting: keys } : {}), left, cost }]);
   if (keys.length && admitLater) {
     const why = admitLater(run, keys, dir);
     lines.push(why ? `  not admitted: ${keys.join(', ')}: ${why}` : `  admitting ${keys.join(', ')} behind the queue, after this run: desk-q shows how each went`);
@@ -509,11 +526,26 @@ export function file(dir, { gh, jira = null, model, target, privateNames = () =>
     try { list = JSON.parse(r.out || '[]').filter((c) => Number.isInteger(c?.number)); } catch { /* an unreadable result lists nothing */ }
     found.set(f.id, list);
   }
-  const { findings, candidates, prompt } = batchFor(all, found, { jira: !!jira });
-  const m = model(prompt);
+  let { findings, candidates, prompt } = batchFor(all, found, { jira: !!jira });
+  let m = model(prompt);
   // No login may take the call now: nothing is recorded, so a later pass tries again.
   if (m.notRun) return { lines: [`desk findings: ${all.length} waiting, not filed: ${m.notRun}`], filed: [], commented: [], left: all.length };
-  if (m.error) return { lines: end({ repo, failed: [`model call: ${m.error}`], left: all.length, cost: m.cost ?? null }, [`desk findings: the grouping call failed (${m.error}); the next run tries again`]), filed: [], commented: [], left: all.length };
+  // A grouping call killed or silent is tried once more on half the batch (DS-1423), each failure
+  // logged with its cause and batch size; a second failure files nothing, so every finding stays queued.
+  const plural = (n) => `${n} finding${n === 1 ? '' : 's'}`;
+  let retried = null;
+  if (m.error) {
+    retried = `model call on ${plural(findings.length)}: ${m.error}`;
+    ({ findings, candidates, prompt } = batchFor(all, found, { jira: !!jira, max: Math.max(1, Math.floor(findings.length / 2)) }));
+    const again = model(prompt);
+    const cost = m.cost == null && again.cost == null ? null : (m.cost ?? 0) + (again.cost ?? 0);
+    const err = again.notRun ?? again.error;
+    if (err) {
+      const failed = [retried, `retry on ${plural(findings.length)}: ${err}`];
+      return { lines: end({ repo, failed, left: all.length, cost }, [`desk findings: the grouping call failed twice (${failed.join('; ')}); the ${all.length} waiting stay queued for the next run`]), filed: [], commented: [], left: all.length };
+    }
+    m = { ...again, cost };
+  }
 
   const names = [...findings.map((f) => f.ticket), ...privateNames(repo)];
   const how = { scrub: (s) => publicText(s, { repo, names }), isDeskFile };
@@ -529,11 +561,12 @@ export function file(dir, { gh, jira = null, model, target, privateNames = () =>
     const lines = [`desk findings → ${jira ? `Jira ${jira.project}` : repo}, dry run: nothing posted`,
       ...posts.comments.flatMap((g) => ['', `--- comment on ${refLabel(g)}`, g.body]),
       ...posts.issues.flatMap((g) => ['', `--- new ${jira ? `ticket (size ${g.size}, label ${g.label})` : 'issue'}: ${g.title}`, g.body]),
+      ...(retried ? [`  retried with a smaller batch after ${retried}`] : []),
       ...dropped.map((d) => `  not done: ${d}`),
       '', `Saved to ${draftPath(dir)}: \`file --approved\` posts exactly this.`];
     return { lines, filed: [], commented: [], left: all.length };
   }
-  return post(dir, posts, { gh, jira, run, at, failed: dropped, cost: m.cost ?? null, admitLater });
+  return post(dir, posts, { gh, jira, run, at, failed: dropped, cost: m.cost ?? null, admitLater, retried });
 }
 
 // Posts the last dry run's draft as it was shown, with no new model call, skipping any group whose
