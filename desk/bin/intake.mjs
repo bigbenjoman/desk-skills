@@ -8,6 +8,7 @@
 //   node intake.mjs push <TICKET> [--json]   a producer's ticket, now: the same per-ticket path as a run, with
 //                                            no search and no interval, then a supervisor tick at once once
 //                                            it is admitted (pushTicket: exit 0, 10 or 11)
+//   node intake.mjs readmit [--json]         admit again the tickets whose already-covered question was answered build or narrow
 //   node intake.mjs forget <TICKET>          take a ticket out of the register: the next intake triages it again
 //   node intake.mjs admit <TICKET>... [--by <who>] [--into <batch> | --base <branch>] [--session] [--front] [--assign yes|no] [--json]
 //                                            /desk-admit: the same checks on tickets the person names, now
@@ -86,13 +87,13 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { isEpic, blockersFact } from './desk-q-eta.mjs';
 import { machineCap, idlePass, lastBeat, liveBeat } from './borrow.mjs';
-import { addAsk, settleAdmitted } from './asks.mjs';
+import { addAsk, answeredAsks, settleAdmitted } from './asks.mjs';
 import { askCovered, coveredRefusal as coveredOn } from './covered.mjs';
 import { usagePace } from './usage-pace.mjs';
 import { readUsage } from './usage-probe.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue as readQueueAt, keyPattern, labelPark, personStepPark, blockerHold, startWithout, sizePark, holdThrough, mergedCurrent,
-  coveredWhy, lintBlocking, RULES_EXIT, rulesPath, callsLeft, modelCallsOf, stepLabel } from './batch-state.mjs';
+  coveredAskPrefix, coveredWhy, lintBlocking, RULES_EXIT, rulesPath, callsLeft, modelCallsOf, stepLabel } from './batch-state.mjs';
 import { expediteLabel } from './queue-writer.mjs';
 import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
@@ -1617,6 +1618,53 @@ function wakeSupervisor() {
   }
 }
 
+// ---- an already-covered question answered build or narrow ---------------------------------------
+// A ticket refused as already covered (covered.mjs askCovered) is admitted again once the person answers
+// its question, with no /desk-admit: `build` at the next supervisor tick (its refusal no longer holds,
+// covered.mjs coveredRefusal), `narrow` once its Jira ticket was updated after the answer (the person
+// answers, then edits its criteria), when the triage judges the narrowed ticket afresh. Measuring from
+// the answer leaves out desk's own writes in the call that asked (its size or design filled, its
+// assignee set), which all come before it. Each answer is acted on once, recorded in the repo's
+// <state>/covered-readmit.json by its ask id; an admit a usage limit or a busy intake stopped is tried
+// again at a later tick. Answers older than READMIT_WINDOW_MS are left to the person.
+export const READMIT_FILE = 'covered-readmit.json';
+export const READMIT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+const readmitPath = (state) => join(E.repoStateOf(state), READMIT_FILE);
+const coveredKey = (a) => {
+  const key = Array.isArray(a.until) && a.until.length === 1 ? a.until[0] : null;
+  return key && String(a.text ?? '').startsWith(coveredAskPrefix(key)) ? key : null;
+};
+// The build or narrow answers to covered questions not yet acted on: [{id, key, chose, answered_at}].
+export function coveredAnswers(state, now = Date.now()) {
+  const done = readJson(readmitPath(state), {})?.done ?? {};
+  return answeredAsks(E.repoStateOf(state)).flatMap((a) => {
+    const key = coveredKey(a);
+    if (!key || !['build', 'narrow'].includes(a.chose)) return [];
+    if (done[a.id] || !(now - Date.parse(a.answered_at) < READMIT_WINDOW_MS)) return [];
+    return [{ id: a.id, key, chose: a.chose, answered_at: a.answered_at }];
+  });
+}
+// Admits each answered ticket again: `updatedOf(key)` is its Jira `updated` time (null unread), `admit(key)`
+// admitByHand's result. -> {lines}
+export async function readmitCovered(state = E.stateDir(), { now = Date.now(), updatedOf = (k) => jiraIssue(k)?.fields?.updated ?? null, admit = (k) => admitByHand([k], { state, by: 'answer' }) } = {}) {
+  const lines = [];
+  for (const a of coveredAnswers(state, now)) {
+    if (a.chose === 'narrow') {
+      const up = Date.parse(updatedOf(a.key) ?? '');
+      if (!(up > Date.parse(a.answered_at))) continue;
+    }
+    const r = await admit(a.key);
+    const said = (r?.lines ?? []).filter((l) => l.includes(a.key)).pop();
+    lines.push(`intake: ${a.key} answered ${a.chose} on its already-covered question: ${said ?? (r?.admitted?.includes(a.key) ? `admitted ${a.key}` : 'not admitted')}`);
+    // Busy or a usage limit: nothing settled it, so a later tick admits it again.
+    if (r?.ran === false || r?.limited?.includes(a.key)) continue;
+    const f = readJson(readmitPath(state), {}) ?? {};
+    f.done = { ...(f.done ?? {}), [a.id]: { key: a.key, chose: a.chose, at: new Date(now).toISOString(), admitted: !!r?.admitted?.includes(a.key) } };
+    try { writeFileSync(readmitPath(state), `${JSON.stringify(f, null, 2)}\n`); } catch (e) { lines.push(`intake: ${a.key}'s readmit could not be recorded (${e.message})`); }
+  }
+  return { lines };
+}
+
 export function forget(key, state = E.stateDir()) {
   const reg = readIntake(state);
   if (!reg.tickets[key]) return false;
@@ -1663,10 +1711,13 @@ if (isMain) {
     const r = await pushTicket(rest.find((a) => !a.startsWith('--')));
     console.log(json ? JSON.stringify(r) : r.lines.join('\n'));
     process.exitCode = r.code;
+  } else if (cmd === 'readmit') {
+    const r = await readmitCovered();
+    console.log(json ? JSON.stringify(r) : r.lines.join('\n'));
   } else if (cmd === 'forget' && rest[0] && E.SAFE_ID.test(rest[0])) {
     console.log(forget(rest[0]) ? `intake: ${rest[0]} forgotten: the next intake triages it again if the query still finds it` : `intake: ${rest[0]} is not in the register`);
   } else {
-    console.error('usage: intake.mjs run [--json] [--force] | intake.mjs push <TICKET> [--json] | intake.mjs forget <TICKET> | intake.mjs admit <TICKET>... [--by <who>] [--into <batch> | --base <branch>] [--session] [--front] [--assign yes|no] [--json]');
+    console.error('usage: intake.mjs run [--json] [--force] | intake.mjs push <TICKET> [--json] | intake.mjs readmit [--json] | intake.mjs forget <TICKET> | intake.mjs admit <TICKET>... [--by <who>] [--into <batch> | --base <branch>] [--session] [--front] [--assign yes|no] [--json]');
     process.exit(EXIT.SHOW_PERSON);
   }
 }

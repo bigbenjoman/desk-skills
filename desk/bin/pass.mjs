@@ -176,10 +176,13 @@ import {
 import { ANSWER_HEAD } from './briefing.mjs';
 import { callLogin } from './call-login.mjs';
 import {
+  admitCandidatesOn,
   admitRun,
+  ownWaitLines,
   priorityOf,
   slotCandidatesOn,
   slotLines,
+  slotOwn,
 } from './candidates.mjs';
 import {
   anyRunning,
@@ -812,10 +815,13 @@ import {
   runSteps,
 } from './pass/run-phase.mjs';
 import {
+  ADOPT_PR,
   CLOSE_GRANT,
   CLOSE_SUPERSEDED,
   DROP_WORKTREE,
   LINK_GRANT,
+  havePrHead,
+  headContains,
   issueOf,
   linkArgs,
   removeFinished,
@@ -2012,7 +2018,7 @@ function judgeCheckout(key, head, pr) {
   const dir = join(WORKTREES, `judge.${key}`);
   const short = String(head).slice(0, 12);
   if (existsSync(dir)) dropJudgeCheckout(dir);
-  if (!shOut('git', ['-C', MAIN, 'cat-file', '-e', `${head}^{commit}`]).ok) sh('git', ['-C', MAIN, 'fetch', '-q', 'origin', `refs/pull/${pr}/head`], { tolerant: true });
+  havePrHead((args) => shOut('git', ['-C', MAIN, ...args]), head, pr);
   const add = shOut('git', ['-C', MAIN, 'worktree', 'add', '--detach', dir, head]);
   return add.ok ? { dir } : { why: `no checkout at the PR's head ${short} could be made for the judge to read (${lastLine(add.out)}), so no judge was asked` };
 }
@@ -3342,6 +3348,10 @@ const RECONCILE_VERBS = {
   close: (a) => { const r = shOut('gh', ['pr', 'close', String(a.pr), '--repo', GH_REPO, '--comment', a.comment]); return r.ok ? null : r.out; },
   link: (a) => { const r = shOut('desk-jira', linkArgs(a.key, a.other)); return r.ok && linkMade(r.out) ? null : r.out; },
   unlink: (a) => { const r = shOut('desk-jira', unlinkArgs(a.key, a.other)); return r.ok && /^(unlinked|not linked): /m.test(r.out) ? null : r.out; },
+  adopt: (a) => {
+    if (a.fields.length) { const r = qTry(['set', a.key, ...a.fields]); if (!r.ok) return r.out; }
+    return a.close ? RECONCILE_VERBS.close(a) : null;
+  },
   'drop-worktree': (a) => {
     const r = removeFinished(a, (args) => shOut('git', ['-C', MAIN, ...args]));
     if (r.branchLeft) report.failed.push(`${a.key}: its worktree ${a.wt} was removed, but not its branch ${a.branch} (${lastLine(r.branchLeft)}) — Recommended: check it holds no commit off origin (git -C ${MAIN} log ${a.branch} --not --remotes=origin prints nothing), then delete it by hand (git -C ${MAIN} branch -D ${a.branch}); only the head read before, ${a.head}, was checked to be on origin`);
@@ -3384,9 +3394,9 @@ if (anyRule(RECONCILE_MODES)) {
       const { tickets } = queue();
       let ledger = null;
       try { ledger = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none kept yet */ }
-      // The open PRs a superseded close may act on: only read while that verb is not off. Unread, none.
+      // The open PRs a superseded close or an adopt may act on: only read while one is not off. Unread, none.
       let prs = [];
-      if (RECONCILE_MODES[CLOSE_SUPERSEDED] !== 'off') {
+      if (RECONCILE_MODES[CLOSE_SUPERSEDED] !== 'off' || RECONCILE_MODES[ADOPT_PR] !== 'off') {
         try { prs = openPrList().prs.filter((p) => p.baseRefName === DEFAULT_BRANCH && !p.isCrossRepository); } catch { prs = []; }
       }
       return { tickets, triage: Object.fromEntries(Object.keys(tickets).map((k) => [k, triageRec(k)])), modes: RECONCILE_MODES, ledger, passAt: PASS_AT,
@@ -3415,6 +3425,7 @@ if (anyRule(RECONCILE_MODES)) {
         try { return issueOf(JSON.parse(r.out)); } catch { return null; }
       },
       wait: (a) => { sayWait(a.cause, a.line); },
+      contains: (a) => headContains((args) => shOut('git', ['-C', MAIN, ...args], { fresh: true }), a),
       evidence: (a, s) => {
         const t = s.tickets[a.key];
         const head = t.worktree && existsSync(t.worktree) ? revParse(t.worktree, 'HEAD') : (t.branch && revParse(MAIN, `refs/heads/${t.branch}`)) || 'none';
@@ -7342,6 +7353,7 @@ const PASS_NOW = Date.parse(process.env.DESK_PASS_AT ?? '') || Date.now();
 // for a free slot" on, the unassigned ones too (candidates.mjs slotLines). With §3b "Admit candidates for
 // a free slot" on as well, it admits the first that passes the checks, one a run, through intake.mjs
 // admit, which assigns an unassigned one to the person under §3 jira-assign-self (candidates.mjs admitRun).
+// With it off, the person's own listed for a day put one needs-you item (candidates.mjs ownWaitLines).
 // The intake admit's own refusal, as its line naming the ticket.
 const admitCandidate = (key) => {
   const { admitted, limited, assigned, why } = intakeAdmit(key);
@@ -7350,6 +7362,8 @@ const admitCandidate = (key) => {
 if (onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length
   && !lowMemory && !MAINT.hold) {
   epicLines.push(...slotLines({ state: STATE, now: PASS_NOW, dry: DRY, ownOnly: !slotCandidatesOn() }));
+  // The person's own listed there a day with nothing admitting them: one needs-you item says so.
+  epicLines.push(...ownWaitLines({ state: STATE, own: slotOwn(STATE), now: PASS_NOW, dry: DRY, admits: slotCandidatesOn() && admitCandidatesOn(), proposeOn: slotCandidatesOn() }));
   epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, now: PASS_NOW, dry: DRY, admit: admitCandidate,
     assignSelf: E.permission('jira-assign-self'),
     checks: { landed: (k, b) => landedOn(k, b, REPO_DEFAULT), elsewhere: (k, b) => unpromotedBase(k, b) } }));

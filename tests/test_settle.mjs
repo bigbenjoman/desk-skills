@@ -1,11 +1,11 @@
-// suite: pass phase: settle verbs (release a hold whose blockers landed, close a superseded desk PR, mirror Blocked by lines as links, remove finished worktrees), run by reconcile
+// suite: pass phase: settle verbs (release a hold whose blockers landed, close a superseded desk PR, mirror Blocked by lines as links, adopt the containing one of two desk PRs, remove finished worktrees), run by reconcile
 // layer: L2
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideReconcile, ruleModes } from '../desk/bin/pass/reconcile.mjs';
-import { settleModes, releaseLanded, closeSuperseded, linkMirror, dropWorktree, worktreeRead, removeFinished, supersedingPr, blockedByLines, issueOf, SETTLE_ROWS,
-  RELEASE_LANDED, CLOSE_SUPERSEDED, LINK_MIRROR, DROP_WORKTREE, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from '../desk/bin/pass/settle.mjs';
+import { settleModes, releaseLanded, closeSuperseded, linkMirror, adoptPr, headContains, dropWorktree, worktreeRead, removeFinished, supersedingPr, blockedByLines, issueOf,
+  SETTLE_ROWS, RELEASE_LANDED, CLOSE_SUPERSEDED, LINK_MIRROR, ADOPT_PR, DROP_WORKTREE, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from '../desk/bin/pass/settle.mjs';
 import { dirUsers, usersText } from '../desk/bin/suite-wait.mjs';
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { scratch } from './scratch.mjs';
@@ -26,7 +26,8 @@ const snap = (tickets, more = {}) => ({ tickets, triage: {}, modes: modes('off',
   trackerKeys: new Set(), ticketPattern: 'AB-[0-9]+', stepPutOffs: [], prs: [], handle: 'desk-bot', repo: 'o/r', closeGrant: 'yes', ...more });
 
 const READS = { landed: { landed: false, onBase: false, open: [] }, 'merged-pr': { pr: null }, tracker: 'indeterminate', evidence: { head: null, base: null },
-  'pr-state': { state: 'MERGED', mergedAt: at(-1000) }, worktree: null, issue: null, settle: true, note: undefined, wait: undefined, failed: undefined, ledger: undefined };
+  'pr-state': { state: 'MERGED', mergedAt: at(-1000) }, worktree: null, issue: null, contains: null, settle: true, note: undefined, wait: undefined, failed: undefined,
+  ledger: undefined };
 function run(s, answers = {}) {
   const handlers = Object.fromEntries(Object.keys(READS).map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : READS[type];
@@ -34,7 +35,7 @@ function run(s, answers = {}) {
   }]));
   const actions = runSteps({ name: 'reconcile', snapshot: () => s, decide: decideReconcile, handlers, report: { failed: [] } });
   return { actions, settles: actions.filter((a) => a.type === 'settle'), notes: actions.filter((a) => a.type === 'note'),
-    waits: actions.filter((a) => a.type === 'wait'), reads: actions.filter((a) => a.type === 'pr-state'), ledger: actions.find((a) => a.type === 'ledger')?.ledger };
+    waits: actions.filter((a) => a.type === 'wait'), reads: actions.filter((a) => a.type === 'pr-state'), contains: actions.filter((a) => a.type === 'contains'), ledger: actions.find((a) => a.type === 'ledger')?.ledger };
 }
 const verbs = (r) => j(r.settles.map((a) => [a.key, a.verb]));
 
@@ -42,7 +43,7 @@ const verbs = (r) => j(r.settles.map((a) => [a.key, a.verb]));
 t('each verb has its own row, unset off', j(settleModes(() => null)), j(Object.fromEntries(SETTLE_ROWS.map((r) => [r, 'off']))));
 t('a row reads off, shadow or on', settleModes((id) => (id === RELEASE_LANDED ? 'Shadow' : 'maybe'))[RELEASE_LANDED], 'shadow');
 t('anything else is off', settleModes(() => 'maybe')[CLOSE_SUPERSEDED], 'off');
-t('every verb has an id, preconditions, act and undo', [releaseLanded, closeSuperseded, linkMirror, dropWorktree].every((v) => SETTLE_ROWS.includes(v.id)
+t('every verb has an id, preconditions, act and undo', [releaseLanded, closeSuperseded, linkMirror, adoptPr, dropWorktree].every((v) => SETTLE_ROWS.includes(v.id)
   && ['preconditions', 'act', 'undo'].every((k) => typeof v[k] === 'function')), true);
 
 // ---- release a landed hold ----
@@ -393,6 +394,116 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
   const refused = mirror(base, undefined, {}, { settle: false });
   t('a refused link is not recorded as desk\'s', Object.keys(refused.ledger.mirrored).length, 0);
   t('what it made is forgotten once its ticket leaves the queue', Object.keys(mirror(base, byKey(queued('AB-9')), { ledger: r.ledger }).ledger.mirrored).length, 0);
+}
+
+// ---- adopt the containing PR ----
+{
+  // Git ancestry fixtures: c1 <- c2 on one line, c1 <- c3 beside it, and c4 on c2 only in origin, under a PR ref.
+  const root = scratch('settle-adopt-');
+  const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  const g = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { env, encoding: 'utf8' }).trim();
+  const origin = join(root, 'origin'), clone = join(root, 'clone');
+  g(root, 'init', '-q', origin);
+  const commit = (name, parent) => {
+    if (parent) g(origin, 'checkout', '-q', '--detach', parent);
+    writeFileSync(join(origin, 'f'), name);
+    g(origin, 'add', 'f');
+    g(origin, 'commit', '-q', '-m', name);
+    return g(origin, 'rev-parse', 'HEAD');
+  };
+  const c1 = commit('c1'), c2 = commit('c2'), c3 = commit('c3', c1);
+  g(origin, 'branch', 'main', c2);
+  g(root, 'clone', '-q', '--branch', 'main', origin, clone);
+  g(origin, 'branch', 'side', c3);
+  const c4 = commit('c4', c2);
+  g(origin, 'update-ref', 'refs/pull/7/head', c4);
+  const git = (args) => { const r = spawnSync('git', ['-C', clone, ...args], { env, encoding: 'utf8' }); return { ok: r.status === 0, code: r.status, out: `${r.stdout}${r.stderr}`.trim() }; };
+  t('a head holds an ancestor of it', headContains(git, { head: c2, pr: 1, of: c1, ofPr: 2 }), true);
+  t('a head does not hold its descendant', headContains(git, { head: c1, pr: 1, of: c2, ofPr: 2 }), false);
+  t('a head holds itself', headContains(git, { head: c2, pr: 1, of: c2, ofPr: 2 }), true);
+  t('a head the clone lacks is fetched from its PR ref', headContains(git, { head: c4, pr: 7, of: c1, ofPr: 2 }), true);
+  t('two heads beside each other: neither holds the other', [headContains(git, { head: c3, pr: 8, of: c2, ofPr: 1 }), headContains(git, { head: c2, pr: 1, of: c3, ofPr: 8 })].join(), 'false,false');
+  t('a head no PR ref gives is unread', headContains(git, { head: 'f'.repeat(40), pr: 9, of: c1, ofPr: 2 }), null);
+  t('a head that is no SHA is unread, with no git call', headContains(() => { throw new Error('called'); }, { head: null, pr: 9, of: c1, ofPr: 2 }), null);
+
+  const H10 = 'a'.repeat(40), H11 = 'b'.repeat(40);
+  const two = (more10 = {}, more11 = {}) => [pr(10, { headRefOid: H10, ...more10 }), pr(11, { headRefName: 'feat/AB-1-more', headRefOid: H11, ...more11 })];
+  const tk = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-thing', result: { pr: '10' }, worktree: null, ...more });
+  const adoptOn = (more = {}) => snap(byKey(tk()), { prs: two(), modes: modes('off', { [ADOPT_PR]: 'on' }), ...more });
+  // PR 11's head holds PR 10's; not the other way.
+  const elevenHolds = (a) => a.pr === 11;
+  {
+    const s = adoptOn();
+    const r = run(s, { contains: elevenHolds });
+    t('AC1 the containing PR is adopted and the other closed', j(r.settles.map((a) => [a.key, a.verb, a.adopt, a.pr, a.close])), j([['AB-1', 'adopt', 11, 10, true]]));
+    t('AC1 adopting records it as the ticket\'s PR, on its branch', j(r.settles[0].fields), j(['result.pr=11', 'branch=feat/AB-1-more']));
+    t('AC1 ancestry is read both ways', j(r.contains.map((a) => [a.pr, a.ofPr])), j([[10, 11], [11, 10]]));
+    t('AC1 the close comment names the adopted PR and how to reopen', r.settles[0].comment.startsWith('desk is closing this PR unmerged: PR #11 for AB-1 holds every commit of its head (aaaaaaaaa), and is AB-1\'s PR now.')
+      && r.settles[0].comment.includes('`gh pr reopen 10 --repo o/r, then queue.mjs set AB-1 result.pr=10 branch=feat/AB-1-thing`'), true);
+    t('AC1 logged with how to undo it', r.settles[0].did, 'PR #11 adopted, PR #10 closed unmerged: PR #11 holds every commit of PR #10 (undo: gh pr reopen 10 --repo o/r, then queue.mjs set AB-1 result.pr=10 branch=feat/AB-1-thing)');
+    t('AC1 with a decision entry', j([r.settles[0].option, r.settles[0].category]), j(['adopt #11 and close #10', 'engineering']));
+    t('AC1 the other way round, the recorded PR is kept and only the other closed', j(run(s, { contains: (a) => a.pr === 10 }).settles.map((a) => [a.adopt, a.pr, a.fields])), j([[10, 11, []]]));
+    t('AC1 a draft_pr naming the closed PR is cleared', j(run({ ...s, tickets: byKey(tk({ draft_pr: 10 })) }, { contains: elevenHolds }).settles[0].fields), j(['result.pr=11', 'branch=feat/AB-1-more', 'draft_pr=null']));
+    t('AC1 the same head both sides: the recorded PR is kept', j(run(s, { contains: true }).settles.map((a) => [a.adopt, a.pr])), j([[10, 11]]));
+    t('AC1 the same head, the one on its branch where neither is recorded', j(run({ ...s, tickets: byKey(tk({ result: null, branch: 'feat/AB-1-more' })) }, { contains: true }).settles.map((a) => [a.adopt, a.pr])), j([[11, 10]]));
+    const again = run({ ...s, ledger: r.ledger, passAt: at(60000) }, { contains: elevenHolds });
+    t('AC1 settled once at these heads: not again (a person reopened it)', again.settles.length + again.waits.length, 0);
+    t('AC1 a new head is another state', run({ ...s, prs: two({}, { headRefOid: 'c'.repeat(40) }), ledger: r.ledger }, { contains: elevenHolds }).settles.length, 1);
+
+    // AC2
+    const apart = run(s, { contains: false });
+    t('AC2 neither holding the other: nothing closed or adopted', apart.settles.length, 0);
+    t('AC2 one item names both', j(apart.waits.map((w) => [w.key, w.cause])), j([['AB-1', 'step']]));
+    t('AC2 naming both PRs and their branches', apart.waits[0].line.startsWith('AB-1: PRs #10 (feat/AB-1-thing) and #11 (feat/AB-1-more) are both open for it, and neither holds the other\'s commits'), true);
+    t('AC2 and again next pass while both stay open', run({ ...s, ledger: apart.ledger }, { contains: false }).waits.length, 1);
+    t('AC2 at shadow: said once, no item', j([run({ ...s, modes: modes('off', { [ADOPT_PR]: 'shadow' }) }, { contains: false }).waits.length,
+      run({ ...s, modes: modes('off', { [ADOPT_PR]: 'shadow' }) }, { contains: false }).notes.map((n) => n.line)]), j([0, ['PRs #10 and #11 left as they are: neither PR #10 nor PR #11 holds the other\'s commits']]));
+
+    // AC3
+    const other = run({ ...s, prs: two({}, { author: { login: 'someone' } }) }, { contains: elevenHolds });
+    t('AC3 a PR by another author: nothing changed, nothing raised', other.settles.length + other.waits.length, 0);
+    t('AC3 and neither head is read', other.contains.length, 0);
+    t('AC3 the reason is logged once', j(other.notes.map((n) => n.line)), j(['PRs #10 and #11 left as they are: PR #11 was opened by someone, not by desk\'s account']));
+    t('AC3 nor a PR without desk\'s fence', run({ ...s, prs: two({ body: 'a person wrote this' }) }, { contains: elevenHolds }).settles.length, 0);
+
+    // §3 pr-close-superseded
+    const ask = run({ ...s, closeGrant: 'ask' }, { contains: elevenHolds });
+    t('at ask the PR is adopted and the close is the person\'s', j(ask.settles.map((a) => [a.adopt, a.close, a.fields])), j([[11, false, ['result.pr=11', 'branch=feat/AB-1-more']]]));
+    t('at ask one item names the close', j(ask.waits.map((w) => [w.cause, w.line.includes('gh pr close 10 --repo o/r')])), j([['grant', true]]));
+    const adopted = byKey(tk({ result: { pr: '11' }, branch: 'feat/AB-1-more' }));
+    const next = run({ ...s, tickets: adopted, closeGrant: 'ask', ledger: ask.ledger }, { contains: elevenHolds });
+    t('at ask, next pass: nothing adopted again, the item again', j([next.settles.length, next.waits.length]), j([0, 1]));
+    t('once granted, the close is made', j(run({ ...s, tickets: adopted, ledger: ask.ledger }, { contains: elevenHolds }).settles.map((a) => [a.pr, a.close, a.fields])), j([[10, true, []]]));
+    const setBack = run({ ...s, closeGrant: 'ask', ledger: ask.ledger }, { contains: elevenHolds });
+    t('set back by a person after the adoption: not adopted again, nor its close asked', setBack.settles.length + setBack.waits.length, 0);
+    t('set back: said once', j(setBack.notes.map((n) => n.line)), j(['PRs #10 and #11 left as they are: PR #11 was adopted at these heads, and AB-1 has been set back since']));
+    t('set back, then granted: the PR the person chose is not closed', run({ ...s, ledger: ask.ledger }, { contains: elevenHolds }).settles.length, 0);
+    const no = run({ ...s, closeGrant: 'no' }, { contains: elevenHolds });
+    t('at no it is adopted, and the close not made is logged once', j([no.settles[0].close, no.waits.length, no.notes.map((n) => n.line)]),
+      j([false, 0, ['PR #10 not closed: PR #11 holds every commit of PR #10, but config §3 pr-close-superseded is no']]));
+
+    // the other preconditions
+    const unmet = (name, more, answers, why) => {
+      const x = run({ ...s, ...more }, answers);
+      t(`${name}: left`, x.settles.length + x.waits.length, 0);
+      t(`${name}: logged`, j(x.notes.map((n) => n.line)), j([`PRs #10 and #11 left as they are: ${why}`]));
+    };
+    unmet('ancestry unread', {}, { contains: null }, 'whether PR #10 or PR #11 holds the other\'s head could not be read');
+    unmet('a worker running', { tickets: byKey(tk({ state: 'running' })) }, { contains: elevenHolds }, 'a worker is running on AB-1');
+    unmet('a fix try pending on either', { tickets: byKey(tk({ fix: { kind: 'review', pr: 11 } })) }, { contains: elevenHolds }, 'a fix try on PR #11 is still to run');
+    unmet('into another base', { prs: two({ baseRefName: 'release' }) }, { contains: elevenHolds }, 'PR #10 is into release, not main');
+    unmet('its worktree on the other branch', { tickets: byKey(tk({ worktree: '/w/AB-1' })) }, { contains: elevenHolds }, 'its worktree holds feat/AB-1-thing, not PR #11\'s feat/AB-1-more, so a fix try there would miss it');
+    t('with a worktree on the kept PR\'s branch, it is closed', run({ ...s, tickets: byKey(tk({ worktree: '/w/AB-1' })) }, { contains: (a) => a.pr === 10 }).settles.length, 1);
+    const three = run({ ...s, prs: [...two(), pr(12, { headRefName: 'fix/AB-1-third' })] }, { contains: elevenHolds });
+    t('three open PRs for one ticket: left, said once', j([three.settles.length, three.contains.length, three.notes.map((n) => n.line)]), j([0, 0, ['PRs #10, #11, #12 are all open for it, so none is adopted or closed']]));
+    t('one open PR: nothing read', run({ ...s, prs: two().slice(0, 1) }).contains.length, 0);
+
+    const shadow = run({ ...s, modes: modes('off', { [ADOPT_PR]: 'shadow' }), closeGrant: 'ask' }, { contains: elevenHolds });
+    t('shadow: one would-do line, whatever §3 says', j([shadow.settles.length, shadow.settles[0].shadow, shadow.settles[0].would.startsWith('would adopt PR #11 and close PR #10 unmerged'), shadow.waits.length]), j([1, true, true, 0]));
+    t('off: no ancestry is read', run({ ...s, modes: modes('off') }, { contains: elevenHolds }).contains.length, 0);
+    const both = run({ ...s, modes: modes('off', { [ADOPT_PR]: 'on', [CLOSE_SUPERSEDED]: 'on' }), tickets: byKey(tk({ done_by: { pr: 20 } })) }, { contains: elevenHolds });
+    t('a PR the superseded close shut this pass is not settled again', j(both.settles.map((a) => [a.rule, a.pr])), j([[CLOSE_SUPERSEDED, 10], [CLOSE_SUPERSEDED, 11]]));
+  }
 }
 
 // ---- AC7 the decider is given no settle verb ----
