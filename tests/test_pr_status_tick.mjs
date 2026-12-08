@@ -20,6 +20,10 @@ process.env.HOME = join(T, 'home');
 process.env.DESK_HOME = join(T, 'home', '.claude', 'desk');
 process.env.DESK_CONFIG_ROOT = join(T, 'config');
 const B = await import('../desk/bin/pr-status-batch.mjs');
+// A pass that ran to its end exits with one of these: its ready PRs here have no merge driver, so it
+// ends showing the person (SHOW_PERSON). Anything else is a crash.
+const { EXIT } = await import('../desk/bin/batch-state.mjs');
+const ENDED = Object.values(EXIT);
 
 const iso = (ms) => new Date(ms).toISOString();
 const NOW = Date.now();
@@ -87,7 +91,9 @@ function pass(name, tickets, tick) {
       DESK_LOCK_DIR: join(state, 'locks'), WT_DIR: join(W, 'wt'), AUTOPILOT_HEALTH_CHECKS: 'off', AUTOPILOT_ORCHESTRATOR: 'test', AUTOPILOT_MIN_AVAIL_GB: '0',
       AUTOPILOT_PORT_FLOOR: String(floor += 100), DESK_MIRROR_DIR: join(T, 'no-mirror'), DESK_MIRROR_SHADOW_DIR: join(state, 'shadow'), GH_LOG: join(state, 'gh.log'),
       ...(tick ? { [B.TICK_ENV]: tick } : {}) } });
-  if (!existsSync(join(state, 'gh.log'))) console.log(`pass ${name} made no gh call: status ${r.status} signal ${r.signal}\n${String(r.stderr ?? '').split('\n').slice(-15).join('\n')}`);
+  if (!existsSync(join(state, 'gh.log')) || !ENDED.includes(r.status)) {
+    console.log(`pass ${name}: status ${r.status} signal ${r.signal}${existsSync(join(state, 'gh.log')) ? '' : ', no gh call'}\n${[r.stdout, r.stderr].map((s) => String(s ?? '').split('\n').slice(-25).join('\n')).join('\n')}`);
+  }
   const calls = existsSync(join(state, 'gh.log')) ? readFileSync(join(state, 'gh.log'), 'utf8').split('\n') : [];
   const kept = JSON.parse(readFileSync(q, 'utf8')).tickets;
   // The status read (pass.mjs readPrStatus), by its field list: other steps read other fields of a PR.
@@ -96,7 +102,7 @@ function pass(name, tickets, tick) {
 
 const a = pass('batch-a', { 'A-1': 7, 'A-2': 8 }, tickFile);
 const b = pass('batch-b', { 'B-1': 9 }, tickFile);
-t('both batches\' passes ran', [a.status, b.status], [0, 0]);
+t('both batches\' passes ran to their end', [ENDED.includes(a.status), ENDED.includes(b.status)], [true, true]);
 t('AC2 neither pass reads a PR the tick covers from GitHub', [a.views(7), b.views(9)], [0, 0]);
 t('AC2 each keeps the tick\'s status on its ticket', [a.pr('A-1')?.state, a.pr('A-1')?.isDraft, a.pr('A-1')?.head, b.pr('B-1')?.state, b.pr('B-1')?.head], ['OPEN', false, 'h7', 'OPEN', 'h9']);
 t('AC3 a PR opened after the tick\'s read is read live, once', a.views(8), 1);
