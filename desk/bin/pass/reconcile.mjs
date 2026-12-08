@@ -64,6 +64,7 @@ export const RECOMMENDS = Object.freeze({
   [RELEASE_LANDED]: 'release its hold: every blocker it waits on is on the base',
   [CLOSE_SUPERSEDED]: 'close its PR unmerged: another PR for <KEY> merged and supersedes it',
   [LINK_MIRROR]: '<OPTION> by hand with desk-jira, so its Blocks links match its "Blocked by" lines, or change the line',
+  [ADOPT_PR]: '<OPTION> by hand (gh pr close, then queue.mjs set <KEY> result.pr=<the kept PR>): the PR kept holds every commit of the one closed',
   [DROP_WORKTREE]: 'remove its worktree and branch by hand (git worktree remove, then git branch -D): <KEY> is finished and its worktree holds nothing a remote lacks',
 });
 // An item rule `rule` raises for `{key, option}`: {ok: true, line} with the rule's recommendation after
