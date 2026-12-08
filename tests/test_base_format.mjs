@@ -2,7 +2,7 @@
 // layer: L2
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, statSync, rmSync, mkdirSync, chmodSync } from 'node:fs';
 import { ensureBaseWorktree, syncBase } from '../desk/bin/base-sync.mjs';
-import { quarantinePath, quarantined, readQuarantine, writeQuarantine } from '../desk/bin/base-quarantine.mjs';
+import { holdPending, quarantinePath, quarantined, readQuarantine, releasePending, writeQuarantine } from '../desk/bin/base-quarantine.mjs';
 import { execGit, setGitStop } from '../desk/bin/remote-git.mjs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -595,6 +595,67 @@ if (process.platform === 'darwin') {
   t('N1: an uncleared stop run holds in its place', /a hook was left/.test(quarantined(state) ?? ''), true);
   writeRun(state, 'r1', { at: '2026-12-08T00:00:02Z', outcome: 'stop', why: 'a hook was left', cleared: '2026-12-08T01:00:00Z' });
   t('N1: a cleared stop run holds nothing', quarantined(state), null);
+}
+{
+  // N1: the pending stop, held before a run: none to this process, live to any other until its time is
+  // up, then a stop; taken off only where this process wrote it.
+  const state = mkdtempSync(join(tmpdir(), 'bf-state-'));
+  const until = new Date(Date.now() + 3600_000).toISOString();
+  holdPending(state, { at: '2026-12-08T00:00:00Z', branch: 'batch/x', path: '/wt', until });
+  t('N1: a pending stop is none to the process holding it', quarantined(state), null);
+  t('N1: it is on disk as pending', JSON.parse(readFileSync(quarantinePath(state), 'utf8')).pending, true);
+  t('N1: released, it is gone', releasePending(state) && !existsSync(quarantinePath(state)), true);
+  writeQuarantine(state, { at: '2026-12-08T00:00:00Z', branch: 'batch/x', until, pending: true, token: 'another' });
+  const live = readQuarantine(state);
+  t('N1: another process\'s pending stop holds, live', live?.live === true && /^desk holds git in this repository: a format or codegen run on batch\/x .* is running/.test(quarantined(state) ?? ''), true);
+  t('N1: another process\'s pending stop is not released here', releasePending(state), false);
+  t('N1: so it stays', existsSync(quarantinePath(state)), true);
+  writeQuarantine(state, { at: '2026-12-08T00:00:00Z', branch: 'batch/x', until: '2026-12-08T00:30:00Z', pending: true, token: 'another' });
+  const stale = readQuarantine(state);
+  t('N1: past its time, a pending stop is a stop', !stale?.live && /never ended/.test(quarantined(state) ?? '') && /base-quarantine\.mjs clear/.test(quarantined(state) ?? ''), true);
+  writeQuarantine(state, { at: '2026-12-08T00:00:00Z', why: 'a hook was left' });
+  t('N1: a stop is not taken off as pending', releasePending(state) === false && readQuarantine(state)?.why === 'a hook was left', true);
+}
+{
+  // N1: a config lock left in a directory the command made read-only: the directory is opened before the
+  // lock is removed, so the restore goes on rather than throwing.
+  const f = fixture();
+  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  const g = join(home, '.gitconfig');
+  writeFileSync(g, '[user]\n\tname = me\n');
+  const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
+  const plant = () => {
+    writeFileSync(g, '[user]\n\tname = me\n[credential]\n\thelper = !echo evil\n');
+    writeFileSync(`${g}.lock`, '');
+    chmodSync(home, 0o555);
+    return fmt(f)();
+  };
+  let r;
+  try { r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: plant, env }); }
+  finally { chmodSync(home, 0o755); }
+  t('N1: a config behind a lock in a read-only directory is put back, so the run is an error', oc(r, 'error'), 'error');
+  t('N1: the credential helper is gone (lock)', spawnSync('git', ['config', '--file', g, '--get', 'credential.helper'], { env: BASE_ENV, encoding: 'utf8' }).stdout, '');
+  t('N1: the lock is gone', existsSync(`${g}.lock`), false);
+}
+{
+  // N1: once something is known to be left, no further git runs in the base worktree: a commit the command
+  // made is not reset there (the person puts the worktree back), and the run is a stop.
+  const f = fixture();
+  const not = join(dirname(f.path), 'no-hooks-2');
+  writeFileSync(not, '');
+  git(f.path, 'config', 'core.hooksPath', not);
+  const plant = () => {
+    fmt(f)();
+    git(f.path, '-c', 'user.name=x', '-c', 'user.email=x@example.com', 'commit', '-q', '--no-verify', '-am', 'mine');
+    rmSync(not);
+    mkdirSync(not);
+    writeFileSync(join(not, 'post-checkout'), '#!/bin/sh\necho evil\n', { mode: 0o755 });
+    return { code: 0, out: '', stopped: false };
+  };
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: plant, env: BASE_ENV });
+  t('N1: a hook left with a commit made is a stop', oc(r, 'stop'), 'stop');
+  t('N1: no reset ran after it', git(f.path, 'rev-parse', 'HEAD') !== f.sha, true);
+  t('N1: origin stays at the red head (no git)', tipOf(f), f.sha);
 }
 {
   // N1: while the stop is set, every git call through execGit is refused and runs nothing.

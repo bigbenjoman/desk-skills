@@ -253,12 +253,17 @@ export function restoreFiles({ was, bytes, read, git }) {
   for (const [f, w] of was) {
     let r = once(f, w);
     if (r.left) {
-      unflag(f);
-      // A lock file left beside it keeps every `git config --file` from writing it. The run is under the
-      // base-sync lock, so no git of desk's holds one now.
-      rmSync(`${f}.lock`, { recursive: true, force: true });
       const dir = openDir(dirname(f));
-      try { const again = once(f, w); r = { changed: r.changed || again.changed, left: again.left }; }
+      try {
+        unflag(f);
+        // A lock file left beside it keeps every `git config --file` from writing it. The run is under the
+        // base-sync lock, so no git of desk's holds one now. Removed once its directory is open again; one
+        // that still cannot be is this file left, never a throw that skips the files after it.
+        unflag(`${f}.lock`);
+        rmSync(`${f}.lock`, { recursive: true, force: true });
+        const again = once(f, w);
+        r = { changed: r.changed || again.changed, left: again.left };
+      } catch (e) { r = { changed: true, left: `${f}: ${e.message}` }; }
       finally { putMode(dir); }
     }
     if (r.changed) changed.push(f);
@@ -633,20 +638,25 @@ function settle({ path, base, sha, items, run, checks, git, before, list, sec0, 
   // name this repository's worktree, so no later pass fetches or merges through it.
   const [dirNow, commonNow] = ptrLeft.length ? [null, null] : where.read();
   const moved = ptrLeft.length > 0 || !dirNow || !commonNow || real(dirNow) !== real(where.gitDir) || real(commonNow) !== real(where.common);
+  // A config file, hook or repository already known to be left is a stop whatever else is found, and git
+  // in `path` would read it (a planted fsmonitor or smudge filter runs on a checkout or reset), so no
+  // further git runs there: no config read as a whole, no checkout, no reset. The person puts it back.
+  const stuck = byFile.left.length > 0 || hk.left.length > 0 || modsLeft.length > 0 || nestedLeft.length > 0;
+  const noGit = moved || stuck;
   // Then the config as the base worktree reads it, for what the files did not cover.
-  const all = moved ? { changed: [], left: [] } : restoreSecurity({ path, was: sec0, list, git, made });
+  const all = noGit ? { changed: [], left: [] } : restoreSecurity({ path, was: sec0, list, git, made });
   const cfg = { changed: [...new Set([...byFile.changed, ...all.changed])], left: [...new Set([...byFile.left, ...all.left])] };
   // A commit a command made, or a branch it checked out (git with its own -c user.*, which neither the
   // scratch global config nor hookless stops): HEAD is put back on its branch at origin's base. Left there,
   // every later sync would refuse the worktree for holding a commit origin's base does not.
-  const head = moved ? { moved: false, left: false } : reHead({ git, base, head0, back });
+  const head = noGit ? { moved: false, left: false } : reHead({ git, base, head0, back });
   // Anything still not as before is read by the pass's next git call in any checkout of the repository:
   // that is no error to note and carry on from, but a stop (`stop`), which the pass keeps until the person
   // clears it (base-quarantine.mjs).
   const left = [...ptrLeft, ...cfg.left, ...hk.left, ...modsLeft, ...nestedLeft, ...(head.left ? [`HEAD of ${path}`] : [])];
   if (moved || left.length || head.moved || ptrChanged.length || mods.length || cfg.changed.length || hk.changed.length || nested.length) {
     // Not where HEAD could not be put back on its own ref: the reset would move another branch.
-    if (!moved && !head.left) back();
+    if (!noGit && !head.left) back();
     const said = [
       ...(head.moved ? [`${head.what} while ${kinds} ran, so desk did not push (${head.left ? `still not as before: HEAD is ${head.now}` : `put back at origin's ${base}`})`] : []),
       ...(moved ? [`the repository ${path} resolves to changed while ${kinds} ran, so desk did not push and ran no git there; still not as before: ${ptrLeft.length ? ptrLeft.join(', ') : `git resolves it to ${dirNow ?? '(unreadable)'} and ${commonNow ?? '(unreadable)'}, not ${where.gitDir} and ${where.common}`}`] : []),

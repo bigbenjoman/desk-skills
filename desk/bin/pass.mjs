@@ -47,9 +47,11 @@ import {
   writeRun as writeBaseFormatRun,
 } from './base-format.mjs';
 import {
+  holdPending,
   quarantineLine,
   raiseStop,
   readQuarantine,
+  releasePending,
   writeQuarantine,
 } from './base-quarantine.mjs';
 import {
@@ -1362,14 +1364,15 @@ const DEFAULT_BRANCH = E.defaultBranch();
 // the repository desk could not put back, which any git call in any checkout of it would run. While it is
 // set the pass runs nothing at all (no git, no worker, no base gate, no sync): it keeps the one needs-you
 // item raised and ends, until the person clears the stop. `error` ends it with the pass's queue writes
-// kept (the verdict's recordPass), for a stop set mid-pass.
+// kept (the verdict's recordPass), for a stop set mid-pass. A live pending stop (another process's format
+// or codegen run still going) ends it the same way with no needs-you item, to be read again next pass.
 function endOnGitStop(rec, { status = 'show_person', said = '' } = {}) {
   const line = quarantineLine(rec, STATE);
   if (!line) return;
   setGitStop(line);
-  const raised = DRY ? {} : raiseStop(STATE, rec);
+  const raised = DRY || rec.live ? {} : raiseStop(STATE, rec);
   const unraised = raised.error ? `; its needs-you item could not be recorded (${raised.error}), so the next pass tries again` : '';
-  process.exit(verdict(status, `${said}git stop: ${line}${unraised}`));
+  process.exit(verdict(rec.live ? 'nothing_yet' : status, `${said}git stop: ${line}${unraised}`));
 }
 endOnGitStop(readQuarantine(STATE));
 // The merged tree git wrote for each branch conflictFiles read, by branch. Declared here because
@@ -4258,17 +4261,30 @@ function baseFormatSettle(key) {
   // or runs out of time (`reap`), so nothing it started writes after the run is checked and put back,
   // or after the lock is given up. Its push starts a preview build, so it holds the base's unit of the
   // preview-build slot, as the pass's own sync does.
+  // The git stop is held pending (base-quarantine.mjs holdPending) before the commands run, while the
+  // state directory is still desk's alone: a run that keeps the stop from being written after it, or never
+  // returns, leaves that one standing. It is taken off only once the run ends in no stop. A run that
+  // throws is a stop: what it put back is unknown.
+  let held = false;
   const locked = withBaseSyncLock(STATE, BASE_RED.branch, () => {
     const wt = ensureBaseWorktree({ main: MAIN, worktrees: WORKTREES, base: BASE_RED.branch, state: STATE });
-    return wt.ok
-      ? runBaseFormat({ path: wt.path, base: BASE_RED.branch, sha, items: act.items, checks: checks.map((c) => c.name),
+    if (!wt.ok) return { outcome: 'error', why: wt.why };
+    const until = new Date(Date.now() + act.items.length * (BASE_FORMAT_RUN_MS + 120_000) + 15 * 60_000).toISOString();
+    try { holdPending(STATE, { at: PASS_AT, branch: BASE_RED.branch, path: wt.path, until }); held = true; }
+    catch (e) { return { outcome: 'error', why: `the git stop could not be held before the run (${lastLine(e.message)}), so nothing ran` }; }
+    try {
+      return runBaseFormat({ path: wt.path, base: BASE_RED.branch, sha, items: act.items, checks: checks.map((c) => c.name),
         slot: baseSyncSlot(BASE_RED.branch, slotOpts()),
         run: (it, env) => BL.runItem({ bin: BIN, root: wt.path, dir: it.dir, cmd: it.cmd, lock: 'nolock', prefix: E.commandPrefix(), env,
-          runFor: BASE_FORMAT_RUN_MS, reap: true, timeout: BASE_FORMAT_RUN_MS + 60_000 }) })
-      : { outcome: 'error', why: wt.why };
+          runFor: BASE_FORMAT_RUN_MS, reap: true, timeout: BASE_FORMAT_RUN_MS + 60_000 }) });
+    } catch (e) { return { outcome: 'stop', path: wt.path, left: [`the base worktree ${wt.path}`], why: `the run threw before it finished putting the repository back (${lastLine(e.message)})` }; }
   });
   // A lock not taken is withBaseSyncLock's { ok: false, why }: nothing ran.
   const r = locked?.outcome ? locked : { outcome: 'error', why: locked?.why ?? `the base-sync lock of ${BASE_RED.branch} was not taken` };
+  if (held && r.outcome !== 'stop') {
+    try { releasePending(STATE); }
+    catch (e) { report.stalled.push(`git stop: the pending stop of ${BASE_RED.branch}'s ${what} run could not be taken off (${lastLine(e.message)}), so it holds as a stop once its time is up`); }
+  }
   // A base that moved since the red read is read again next pass, at its new head; one whose preview-build
   // slot is taken runs nothing, and is tried again next pass. Neither is recorded as the spell's run.
   if (r.outcome === 'moved') return { key, line: `desk did not run ${what} on ${BASE_RED.branch}: ${r.why}, so the next pass reads it again before any repair ticket is admitted` };

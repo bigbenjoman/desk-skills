@@ -14,6 +14,12 @@
 // checkouts share the repository's hooks and config. One that cannot be read holds as one set. Where it
 // could not be written at all, the batch's base-format.json record of that run, outcome `stop`, holds in
 // its place (fail closed), until `clear` marks it cleared.
+// A pending stop (holdPending) is written before the commands run, while the state directory is still
+// desk's alone, and taken off (releasePending) only once the run ended in no stop: so a run that keeps the
+// stop from being written after it, or never returns, leaves the pending one standing. Until its `until`
+// it holds every other process's git (a sibling batch's pass, the merge driver) with no needs-you item, as
+// the run may still be going; past it, it is a stop like any other. The process that wrote it is not held.
+import { randomBytes } from 'node:crypto';
 import { readFileSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -36,20 +42,49 @@ const stopRuns = (state) => {
   return Object.entries(runs && typeof runs === 'object' ? runs : {}).filter(([, r]) => r?.outcome === 'stop' && !r.cleared);
 };
 
-// -> the stop ({ at, branch, path, why, ask? }), or null where none is set. One there but unreadable is a
-// stop all the same, with why saying so; with none, an uncleared `stop` run record is one.
-export function readQuarantine(state) {
-  const p = quarantinePath(state);
+// This process's token on a pending stop it wrote, so its own run's git is not held by it.
+const OWN = randomBytes(8).toString('hex');
+
+// The stop file as it is: { rec } | { missing: true } | { rec: { why } } where it cannot be read.
+function readFile(p) {
   let raw;
   try { raw = readFileSync(p, 'utf8'); } catch (e) {
-    if (e.code !== 'ENOENT') return { why: `${p} could not be read (${e.message})` };
-    const [run] = stopRuns(state);
-    return run ? { at: run[1].at ?? null, why: run[1].why ?? 'a format or codegen run left the repository not as before', fallback: true } : null;
+    return e.code === 'ENOENT' ? { missing: true } : { rec: { why: `${p} could not be read (${e.message})` } };
   }
   try {
     const r = JSON.parse(raw);
-    return r && typeof r === 'object' && !Array.isArray(r) ? r : { why: `${p} does not hold a record` };
-  } catch (e) { return { why: `${p} does not parse (${e.message})` }; }
+    return { rec: r && typeof r === 'object' && !Array.isArray(r) ? r : { why: `${p} does not hold a record` } };
+  } catch (e) { return { rec: { why: `${p} does not parse (${e.message})` } }; }
+}
+
+// -> the stop ({ at, branch, path, why, ask?, live? }), or null where none is set. One there but unreadable
+// is a stop all the same, with why saying so; with none, an uncleared `stop` run record is one. A pending
+// stop is none to the process that wrote it, `live` (git held, no needs-you item) to any other until its
+// `until`, and a stop past it.
+export function readQuarantine(state, now = Date.now()) {
+  const p = quarantinePath(state);
+  const f = readFile(p);
+  if (f.missing) {
+    const [run] = stopRuns(state);
+    return run ? { at: run[1].at ?? null, why: run[1].why ?? 'a format or codegen run left the repository not as before', fallback: true } : null;
+  }
+  const r = f.rec;
+  if (r.pending !== true) return r;
+  if (r.token === OWN) return null;
+  const until = Date.parse(r.until ?? '');
+  if (until > now) return { ...r, live: true, why: `a format or codegen run on ${r.branch ?? 'a batch base'} started at ${r.at ?? '(unknown)'} is running, so desk runs no git in this repository until it ends (by ${r.until})` };
+  return { ...r, why: `a format or codegen run on ${r.branch ?? 'a batch base'} started at ${r.at ?? '(unknown)'} never ended (it was due to by ${r.until ?? '(unknown)'}), so what it left was never checked` };
+}
+// Writes the pending stop before a run (`rec`: { at, branch, path, until }). Throws where it cannot be.
+export function holdPending(state, rec) { writeQuarantine(state, { ...rec, pending: true, token: OWN }); }
+// Takes off the pending stop this process wrote, once its run ended in no stop. Any other record (a stop,
+// another process's pending one) is left. -> true where it took one off. Throws where it could not.
+export function releasePending(state) {
+  const p = quarantinePath(state);
+  const f = readFile(p);
+  if (f.missing || f.rec.pending !== true || f.rec.token !== OWN) return false;
+  rmSync(p, { force: true });
+  return true;
 }
 // Writes the stop, first undoing what could keep it from being written (a directory in its place, a
 // read-only or flagged state directory). Throws where it still cannot be.
@@ -64,16 +99,21 @@ export function writeQuarantine(state, rec) {
 // The line a refused git call or pass says, or null where no stop is set.
 export function quarantineLine(rec, state) {
   if (!rec) return null;
+  if (rec.live) return `desk holds git in this repository: ${rec.why}`;
   return `desk stopped git in this repository${rec.at ? ` at ${rec.at}` : ''}: ${rec.why ?? 'no reason recorded'}. Check the repository's hooks, git config and ${rec.path ?? 'base worktree'} by hand, then clear it with: node ${join(BIN, 'base-quarantine.mjs')} clear (${quarantinePath(state)})`;
 }
 // Raises the stop's one needs-you item (the same text each pass, so asks.mjs keeps it one) and keeps its
 // id on the stop, so clearing it takes the item off too. -> { line, error? }
 export function raiseStop(state, rec) {
   const line = quarantineLine(rec, state);
-  if (!line) return { line };
+  // A live pending stop is a run going on, not yet the person's.
+  if (!line || rec.live) return { line };
   try {
     const { id } = addAsk(repoStateOf(state), line, Date.now(), { kind: 'security' });
-    if (rec.at && !rec.fallback && rec.ask !== id) writeQuarantine(state, { ...rec, ask: id });
+    if (rec.at && !rec.fallback && rec.ask !== id) {
+      const { why, live, ...kept } = rec;
+      writeQuarantine(state, { ...(rec.pending ? kept : rec), ask: id });
+    }
     return { line };
   } catch (e) { return { line, error: String(e.message).split('\n')[0] }; }
 }
