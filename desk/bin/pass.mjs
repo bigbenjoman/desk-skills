@@ -138,9 +138,11 @@ import {
 } from './batch-state.mjs';
 import {
   epicMerged,
+  finishedOnRecord,
   lastPromotionRecorded,
   listBatches,
   mergeAfterKinds,
+  otherRunningBatches,
   prState as batchPrState,
   repoBatchKeys,
   repoTickets,
@@ -925,6 +927,10 @@ import {
 } from './pass/ticketless-prs.mjs';
 import { decideTrackerDone } from './pass/tracker-done.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
+import {
+  decideBaseMoves,
+  unblockModes,
+} from './pass/unblock.mjs';
 import {
   decideRelease,
   decideRenames,
@@ -7318,6 +7324,28 @@ runSteps({
   report,
 });
 
+// ---- blockers on another batch's base ------------------------------------
+// The decision is pass/unblock.mjs decideBaseMoves, under config §3b "Auto-unblock"; a move is
+// queue.mjs transfer, and the batches it may move into are those running as their queues record them.
+const UNBLOCK_MODES = unblockModes((id) => E.configValue(id));
+if (anyRule(UNBLOCK_MODES) && REPO_SLUG != null) {
+  let unblockBatch = null;
+  try { unblockBatch = E.batchName(); } catch { /* the standing batch */ }
+  runSteps({
+    name: 'base moves',
+    snapshot: () => ({ ...holdsSnapshot({ defaultBranch: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT, now: PASS_NOW }), modes: UNBLOCK_MODES, logins: E.verdictLogins(),
+      queueBin: join(SHOWN_BIN, 'queue.mjs'), batch: unblockBatch }),
+    decide: decideBaseMoves,
+    handlers: {
+      ...EPIC_HANDLERS,
+      unpromoted: (a) => unpromotedBase(a.key, a.into),
+      running: () => otherRunningBatches(REPO_SLUG, QUEUE_FILE, () => REPO_DEFAULT, finishedOnRecord).map((b) => ({ name: b.name ?? null, base: b.base })),
+      transfer: (a) => qTry(['transfer', a.key, a.to, ...(a.retarget ? ['--retarget'] : [])]),
+    },
+    report,
+  });
+}
+
 // ---- merge holds on the person's steps -----------------------------------
 // The decision is pass/parks.mjs decideMergeHolds; whether a blocker landed is the handler below.
 runSteps({
@@ -10118,22 +10146,6 @@ if (!DRY) {
     ...externalWaits.filter((w) => down.has(w.login)).map((w) => ({ key: w.key, cause: 'gate reviewer down' })),
     ...Object.values(qEnd.tickets).filter((t) => ST.waitCause(t, { now: PASS_AT }) === ST.MERGE_HELD).map((t) => ({ key: t.key, cause: ST.MERGE_HELD })),
   ];
-  // desk-q audit: what desk-q shows for this batch, held against the queue, this line and the
-  // registry. Each invariant it finds broken is a desk finding (desk-findings.mjs), once a day; an audit that
-  // cannot run (desk-q-audit.mjs auditOutcome) is said and the pass goes on.
-  {
-    const id = batch ? `${SLUG}:${batch}` : SLUG;
-    const a = spawnSync('node', [join(BIN, 'desk-q.mjs'), 'audit', id, '--own-batch'], { encoding: 'utf8', timeout: AUDIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
-    const { why, breaks = [] } = auditOutcome(a, AUDIT_TIMEOUT_MS);
-    if (why) {
-      lines.push(`desk-q audit: did not run for ${id} (${why})`);
-    } else if (breaks.length) {
-      try {
-        const fresh = logBreaks(E.repoStateOf(STATE), breaks, { repo: id, day: localDay(), findingsDir: STATE });
-        lines.push(`desk-q audit: ${breaks.length} break${breaks.length === 1 ? '' : 's'} in ${id}${fresh.length ? `, ${fresh.join(', ')} logged as a desk finding` : ', each logged as a desk finding already today'}`);
-      } catch (e) { lines.push(`desk-q audit: ${breaks.length} break(s) in ${id} not logged as a desk finding (${String(e?.message ?? e).split('\n')[0]})`); }
-    }
-  }
   // Held behind the person's own step: a blocker in the batch parked as one, or one in no batch that
   // reads as one (outsideStepOf, as the person-step holds above read it).
   const stepSnap = { tickets: qEnd.tickets, ...personLabels() };
@@ -10157,6 +10169,26 @@ const late = [...ledgerLate, ...recordPass((prev) => {
   const moved = report.spawned.length > 0 || merged || released;
   return { held: heldWhy, hold: HOLD, errors: 0, error: null, idle_at: idle ? PASS_AT : null, progress_at: moved ? PASS_AT : prev.progress_at ?? null, held_tickets: heldEnd, merged_tickets: mergedEnd, merge_gaps: mergeGapsEnd, undraft_errors: undraftErrors, pace_blind: PACE_BLIND, ...collisionRec };
 })];
+// desk-q audit: what desk-q shows for this batch, held against the queue, this pass's metrics line and
+// the registry. Each invariant it finds broken is a desk finding (desk-findings.mjs), once a day; an
+// audit that cannot run (desk-q-audit.mjs auditOutcome) is said and the pass goes on. It reads
+// queue.json, and the line counted `running` from the pass's own view, so it runs after the pass's last
+// queue write above: before it, a running ticket this pass harvested still read running there.
+if (!DRY) {
+  let batch = null;
+  try { batch = E.batchName(); } catch { /* the standing batch */ }
+  const id = batch ? `${SLUG}:${batch}` : SLUG;
+  const a = spawnSync('node', [join(BIN, 'desk-q.mjs'), 'audit', id, '--own-batch'], { encoding: 'utf8', timeout: AUDIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'] });
+  const { why, breaks = [] } = auditOutcome(a, AUDIT_TIMEOUT_MS);
+  if (why) {
+    lines.push(`desk-q audit: did not run for ${id} (${why})`);
+  } else if (breaks.length) {
+    try {
+      const fresh = logBreaks(E.repoStateOf(STATE), breaks, { repo: id, day: localDay(), findingsDir: STATE });
+      lines.push(`desk-q audit: ${breaks.length} break${breaks.length === 1 ? '' : 's'} in ${id}${fresh.length ? `, ${fresh.join(', ')} logged as a desk finding` : ', each logged as a desk finding already today'}`);
+    } catch (e) { lines.push(`desk-q audit: ${breaks.length} break(s) in ${id} not logged as a desk finding (${String(e?.message ?? e).split('\n')[0]})`); }
+  }
+}
 lines[tableAt] = sh('node', [join(BIN, 'queue.mjs'), 'render'], { tolerant: true });
 // The last write's refusals, and fields another writer had changed, are the person's too.
 if (late.length) {
