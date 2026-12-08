@@ -60,6 +60,13 @@ t('a suite named twice runs once', every(plan(['test_c.sh', 'test_c.sh'], secs, 
 t('no suites gives no shards', plan([], secs, 6).shards.length, 0);
 t('the matrix: shard, of, suites and the one shard that runs the hook self-test', matrix(few), { include: [{ shard: 1, of: 2, suites: 'test_c.sh', hook: true }, { shard: 2, of: 2, suites: 'test_j.mjs', hook: false }] });
 
+// ---- a suite given a shard to itself -------------------------------------------------------------
+const solo = plan(names, secs, 3, 3, ['test_c.sh', 'test_absent.sh']);
+t('alone: it takes one of the n shards, the last, and no other suite joins it', [solo.shards.map((x) => x.shard), solo.shards.at(-1).suites, solo.shards.at(-1).seconds], [[1, 2, 3], ['test_c.sh'], 200]);
+t('alone: every suite still runs once, and one not chosen is not added', every(solo), [...names].sort());
+t('alone: the log still counts each shard\'s lanes', describe(solo).split('\n')[0], '3 shard(s) of 3 lanes each, 20.1 min in all, even split 2.2 min, longest suite 6.2 min');
+t('alone: with nothing else chosen it is the whole plan', plan(['test_c.sh'], secs, 6, 3, ['test_c.sh']).shards.map((x) => [x.shard, x.suites]), [[1, ['test_c.sh']]]);
+
 // ---- suites a desk/local-gate status from desk's App passed on this tree -------------------------
 const TREE = 'a'.repeat(40);
 const app = { login: 'desk-gate[bot]', id: 901, type: 'Bot' };
@@ -107,6 +114,9 @@ const onPr = argsOn('pull_request');
 t('DS-1365 AC6 the step passes its pull request head to --local-gate, and a push passes no --local-gate',
   [env.EVENT?.value, env.HEAD_SHA?.value, onPr[onPr.indexOf('--local-gate') + 1], argsOn('push').includes('--local-gate')],
   ['${{ github.event_name }}', '${{ github.event.pull_request.head.sha }}', 'd'.repeat(40), false]);
+const onPush = argsOn('push');
+t('a push gives the full compare_pass replay a shard to itself, and a pull request, which replays one suite, does not',
+  [onPush[onPush.indexOf('--alone') + 1], onPr.includes('--alone')], ['test_compare_pass.sh', false]);
 
 // ---- a run's log -> durations --------------------------------------------------------------------
 const log = [
@@ -154,6 +164,8 @@ try {
   const whole = JSON.parse(cli('--json').stdout);
   t('cli with no flags plans every suite into SHARDS shards', [whole.shards.length, whole.shards.flatMap((x) => x.suites).length], [SHARDS, suites.length]);
   t('cli --shards overrides the count', JSON.parse(cli('--shards', '2', '--json').stdout).shards.length, 2);
+  const held = JSON.parse(cli('--alone', 'test_compare_pass.sh', '--jobs', '3', '--json').stdout);
+  t('cli --alone keeps SHARDS shards, one holding that suite only, with every suite still run', [held.shards.length, held.shards.at(-1).suites, held.shards.flatMap((x) => x.suites).length], [SHARDS, ['test_compare_pass.sh'], suites.length]);
   t('cli refuses a name that is no suite, no suites, or a bad count', [cli('--suites', 'test_nope.sh').status, cli('--suites', '').status, cli('--shards', '0', '--suites', 'test_lint.sh').status, cli('--jobs', '0', '--suites', 'test_lint.sh').status], [2, 2, 2, 2]);
 
   // ---- DS-927 AC2, AC3: main's durations artifact, else the committed file ------------------------
