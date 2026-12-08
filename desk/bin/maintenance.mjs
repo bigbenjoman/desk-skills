@@ -264,7 +264,9 @@ const restart = () => (process.env.DESK_RESTART_CMD
 // ---- auto-release ------------------------------------------------------------------------------
 // Between windows, a pass installs desk-skills main once origin/main has moved past the installed
 // commit and main's `tests` check passed on it, so merged work runs within minutes. While the head's
-// check has not passed, it installs the newest commit between the two whose check has. It waits while
+// check has not passed, it installs the newest commit between the two whose check has. Either way the
+// commit must also have passed the macOS lane (macosCheck), so it installs the newest commit at or
+// below that one the lane has passed, and waits on macOS while the lane has passed none. It waits while
 // any repo has a worker at Stage 7 (opening its PR) that can still push (stage7Gone), up to a bound
 // (stage7Wait), and does nothing while
 // a window is open. Its state is release.json beside the window's: when origin was last fetched, the
@@ -306,6 +308,65 @@ function checkAnswer(r) {
   if (word === 'success') return { state: 'success', word };
   if (['pending', 'queued', 'in_progress', 'waiting', 'requested', 'cancelled'].includes(word)) return { state: 'pending', word };
   return { state: 'failure', word };
+}
+
+// The macOS lane (.github/workflows/nightly-macos.yml) on `sha`, which must also have passed before a
+// commit is installed, so a macOS-only break never reaches the person's machines. It passed where a
+// run on that commit concluded success with each of its suite shard jobs ('macOS shard …') a
+// success; a run that only planned, skipping the suite, does not count. The lane runs on main's
+// head every 6 hours, so most commits are never tested. `runs` is a memo for one auto-release step;
+// `seen` (release.json's macos_runs) keeps each run's verdict between passes, so a completed run's
+// jobs are read once. Tests stand in for it with DESK_RELEASE_MACOS_CMD (run with sh -c, the commit
+// appended; it prints success for a commit the lane passed). -> {state: 'success' | 'none'} | {error}
+export const MACOS_WORKFLOW = 'nightly-macos.yml';
+export const MACOS_SHARD = 'macOS shard';
+// The successful runs read, a step at a time: about 25 days of the lane on a busy main.
+const MACOS_RUNS = 100;
+export function macosCheck(dir, sha, { runs, seen }) {
+  if (process.env.DESK_RELEASE_MACOS_CMD) {
+    const r = shell(`${process.env.DESK_RELEASE_MACOS_CMD} ${sha}`, { cwd: dir });
+    if (!r.ok) return { error: said(r) };
+    return { state: lastLine(r.out).trim().toLowerCase() === 'success' ? 'success' : 'none' };
+  }
+  if (!runs.list) {
+    const r = run('gh', ['run', 'list', '--workflow', MACOS_WORKFLOW, '--branch', 'main', '--status', 'success', '--limit', String(MACOS_RUNS), '--json', 'databaseId,headSha'], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
+    let list = null;
+    for (const text of [r.out, lastLine(r.out)]) { try { list ??= JSON.parse(text); } catch { /* said below */ } }
+    if (!r.ok || !Array.isArray(list)) return { error: `the macOS lane's runs could not be read (${said(r)})` };
+    runs.list = list;
+    // Only the runs still listed are kept between passes.
+    const ids = new Set(list.map((x) => String(x.databaseId)));
+    for (const id of Object.keys(seen)) if (!ids.has(id)) delete seen[id];
+  }
+  for (const x of runs.list.filter((y) => y.headSha === sha)) {
+    const id = String(x.databaseId);
+    if (seen[id] == null) {
+      const jq = `[.jobs[] | select(.name | startswith("${MACOS_SHARD}")) | .conclusion] | if length > 0 and all(. == "success") then "passed" else "skipped" end`;
+      const r = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
+      const word = lastLine(r.out).trim();
+      if (!r.ok || !word) return { error: `the jobs of macOS run ${id} could not be read (${said(r)})` };
+      seen[id] = word === 'passed';
+    }
+    if (seen[id]) return { state: 'success' };
+  }
+  return { state: 'none' };
+}
+
+// The newest commit on main's first-parent line after `base`, from `to` down, that the macOS lane
+// passed and whose `tests` check passed too (`to`'s already has).
+// -> {sha} | {sha: null} | {error}
+function newestMacos(git, src, base, to, memo) {
+  const line = git('rev-list', '--first-parent', `${base}..${to}`).out.split('\n').filter(Boolean);
+  for (const sha of line) {
+    const m = macosCheck(src, sha, memo);
+    if (m.error) return { error: m.error };
+    if (m.state !== 'success') continue;
+    if (sha === to) return { sha };
+    const c = releaseCheck(src, sha);
+    if (c.error) return { error: `main's ${RELEASE_CHECK} check on ${short(sha)} could not be read (${c.error})` };
+    if (c.state === 'success') return { sha };
+  }
+  return { sha: null };
 }
 
 // The newest commit on main's first-parent line after `base` and before `head` whose check passed.
@@ -474,6 +535,23 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
       }
       to = p.sha;
       why = `; main's head ${short(head)} was not installed: its ${RELEASE_CHECK} check ${failed ? 'failed' : c.word === 'cancelled' ? 'was cancelled, and is read again next pass' : 'is still running'} (${c.word})`;
+    }
+    // Only a commit the macOS lane passed is installed: the newest one from `to` down that it has.
+    const seen = { ...(s.macos_runs ?? {}) };
+    const m = newestMacos(git, src, base, to, { runs: {}, seen });
+    if (JSON.stringify(seen) !== JSON.stringify(s.macos_runs ?? {})) { s.macos_runs = seen; save(); }
+    const ahead = `release: desk-skills main ${short(head)} is ahead of the installed ${short(base)}`;
+    if (m.error) {
+      lines.push(`${ahead}; waiting, ${m.error}, so nothing was installed`);
+      return { lines };
+    }
+    if (!m.sha) {
+      lines.push(`${ahead}; waiting on macOS: the macOS lane has passed no commit since the installed one${to !== head ? ` up to ${short(to)}, the newest whose ${RELEASE_CHECK} check passed` : ''}, so the installed version stays at ${short(base)}`);
+      return { lines };
+    }
+    if (m.sha !== to) {
+      why += `${to === head ? `; main's head ${short(head)} was not installed` : `; nor was ${short(to)}`}: the macOS lane has not passed it, and ${short(m.sha)} is the newest commit it has passed`;
+      to = m.sha;
     }
     // A release the release watch rolled back keeps the previous one pinned until main carries the revert.
     const watch = await releaseWatch();

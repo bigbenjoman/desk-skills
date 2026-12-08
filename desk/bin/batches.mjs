@@ -496,8 +496,10 @@ export function belongsElsewhere(key, rec = null, own = E.queueFile()) {
       why: `${key} is already queued in ${copyWhere(there)} (${there.t.state}): a ticket is queued in one repo at most; if it belongs here, drop it there first (queue.mjs drop ${key}, in ${there.ghRepo}'s checkout)` };
   }
   // A child of another epic moved into this queue to sit behind its blocker (queue.mjs transfer
-  // --sibling) belongs here, while its own epic's batch still runs.
-  if (existsSync(own) && peek({ queue: own }).q?.tickets?.[key]?.moved_from?.sibling) return null;
+  // --sibling), or to land on the default branch first (--main-first), belongs here, while its own
+  // epic's batch still runs.
+  const movedIn = existsSync(own) ? peek({ queue: own }).q?.tickets?.[key]?.moved_from : null;
+  if (movedIn?.sibling || movedIn?.main_first) return null;
   const epic = rec?.epic?.key;
   const feature = epic && live.find((x) => x.b.name === epic && !promoted(x.q));
   if (feature) return { batch: epic, epic, why: `${key} is a child of epic ${epic}, whose feature batch ${epic} is running: it joins that batch, never another` };

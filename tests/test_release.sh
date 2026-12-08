@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# suite: auto-release (a pass installs desk-skills main once it passed its tests check)
+# suite: auto-release (a pass installs desk-skills main once it passed its tests check and the macOS lane)
 # layer: L2
 # maintenance.mjs step on a fixed clock (DESK_MAINT_NOW), against a fake desk-skills checkout cloned
 # from a scratch origin, a stubbed check-status command, an install.sh that records each run and
@@ -14,7 +14,7 @@ mkdir -p "$T/home" "$T/desk" "$T/state"
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
 unset DESK_REPO_OVERRIDE DESK_SLUG DESK_STATE DESK_REPO_DIR DESK_REPO_ROOT DESK_WORKTREES_DIR DESK_DEFAULT_BRANCH \
-  DESK_MAINT_NOW DESK_BOOT_TIME DESK_SOURCE_CHECKOUT DESK_RELEASE_CHECK_CMD
+  DESK_MAINT_NOW DESK_BOOT_TIME DESK_SOURCE_CHECKOUT DESK_RELEASE_CHECK_CMD DESK_RELEASE_MACOS_CMD
 PASS=0; FAIL=0; out=""
 check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     out: ${out:-}"; fi; }
 
@@ -54,10 +54,13 @@ upstream(){ if [ -n "${2:-}" ]; then echo x > "$T/seed/$2"; git -C "$T/seed" add
 originhead(){ git -C "$T/seed" rev-parse HEAD; }
 srchead(){ git -C "$T/desk-src" rev-parse HEAD; }
 
-# The check: prints $T/check.<commit> where there is one, else $T/check.state, and records the commit
-# asked about.
-printf '#!/bin/sh\necho "$1" >> "%s/check.calls"\nif [ -f "%s/check.$1" ]; then cat "%s/check.$1"; else cat "%s/check.state"; fi\n' "$T" "$T" "$T" "$T" > "$T/check.sh"
-echo pending > "$T/check.state"
+# stub <name> <state>: $T/<name>.sh prints $T/<name>.<commit> where there is one, else
+# $T/<name>.state, and records the commit asked about. One for the tests check, one for the macOS
+# lane (every commit passes it until the macOS cases below say otherwise).
+stub(){ printf '#!/bin/sh\necho "$1" >> "%s/%s.calls"\nif [ -f "%s/%s.$1" ]; then cat "%s/%s.$1"; else cat "%s/%s.state"; fi\n' \
+  "$T" "$1" "$T" "$1" "$T" "$1" "$T" "$1" > "$T/$1.sh"; echo "$2" > "$T/$1.state"; }
+stub check pending
+stub macos success
 
 # The session registry (claude agents --json) and PR states (gh pr view <n> ... --json state,...) the
 # Stage 7 wait reads: $T/agents.json, unreadable while $T/registry.down exists, and $T/pr.<n>, else
@@ -75,6 +78,10 @@ if [ "\$1" = api ]; then
   if [ -f "$T/runs.\$sha" ]; then jq -r "\$4" "$T/runs.\$sha"; else echo '{"check_runs":[]}' | jq -r "\$4"; fi
   exit
 fi
+# The macOS lane's read (macosCheck without DESK_RELEASE_MACOS_CMD): its successful runs from
+# $T/macos-runs.json, and each run's jobs from $T/jobs.<id> through the real jq expression.
+if [ "\$1 \$2" = "run list" ]; then echo "run list" >> "$T/ghrun.calls"; cat "$T/macos-runs.json"; exit; fi
+if [ "\$1 \$2" = "run view" ]; then echo "run view \$3" >> "$T/ghrun.calls"; jq -r "\$7" "$T/jobs.\$3"; exit; fi
 [ "\$1 \$2" = "pr view" ] || exit 1
 s=\$(cat "$T/pr.\$3" 2>/dev/null || echo OPEN)
 printf '{"state":"%s"}\n' "\$s"
@@ -83,7 +90,7 @@ chmod +x "$T/bin/claude" "$T/bin/gh"; export PATH="$T/bin:$PATH"
 printf '[{"sessionId":"s-live","pid":%s}]\n' "$$" > "$T/agents.json"
 
 export DESK_CONFIG="$T/config.md" DESK_HOME="$T/desk" DESK_AUTOPILOT_STATE="$T/state" DESK_QUEUE="$T/queue.json" \
-  DESK_SOURCE_CHECKOUT="$T/desk-src" DESK_RELEASE_CHECK_CMD="sh $T/check.sh" DESK_MAINT_DIR="$T/maint"
+  DESK_SOURCE_CHECKOUT="$T/desk-src" DESK_RELEASE_CHECK_CMD="sh $T/check.sh" DESK_RELEASE_MACOS_CMD="sh $T/macos.sh" DESK_MAINT_DIR="$T/maint"
 printf '{"version":1,"batch":"r","tickets":{}}\n' > "$T/queue.json"
 cd "$T/repo" || exit 1
 calls(){ if [ -f "$T/$1.calls" ]; then wc -l < "$T/$1.calls" | tr -d ' '; else echo 0; fi; }
@@ -377,6 +384,45 @@ out=$(DESK_RELEASE_CHECK_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:00Z node "$B/mai
 check "DS-1359 AC3 replaced commits are passed over and the newest first-parent commit whose tests check passed is installed" \
   '[ "$(installed)" = "$s1" ] && grep -q -- "-> ${s1:0:12} (.*) installed, .*main.s head ${hd:0:12} was not installed: its tests check is still running (pending)" <<< "$out"'
 check "DS-1359 AC3 each commit is read through gh api, newest first, stopping at the one that passed" '[ "$(tr "\n" " " < "$T/check.calls")" = "$hd $x2 $x1 $s1 " ]'
+inst=$(calls install)
+
+# ---- DS-1309: only a commit the macOS lane passed is installed ------------------------------------
+# lane <commit>: the macOS lane passed it; every other commit reads $T/macos.state, none from here.
+lane(){ echo success > "$T/macos.$1"; }
+echo none > "$T/macos.state"; echo success > "$T/check.state"; was=$(installed)
+upstream k1; k1=$(originhead); lane "$k1"; upstream k2; upstream k3; k3=$(originhead)
+refetch; step 2026-10-27T10:59:10Z
+check "DS-1309 AC1 a head the lane has not passed installs the newest commit it has, and says which" \
+  '[ "$(installed)" = "$k1" ] && grep -q "${was:0:12} -> ${k1:0:12} (.*) installed, main.s tests check passed on it; main.s head ${k3:0:12} was not installed: the macOS lane has not passed it, and ${k1:0:12} is the newest commit it has passed" <<< "$out"'
+step 2026-10-27T10:59:20Z
+check "DS-1309 AC2 no commit since the last release passed the lane: nothing installed, waiting on macOS" \
+  '[ "$(installed)" = "$k1" ] && grep -q "release: desk-skills main ${k3:0:12} is ahead of the installed ${k1:0:12}; waiting on macOS: the macOS lane has passed no commit since the installed one, so the installed version stays at ${k1:0:12}" <<< "$out"'
+lane "$k3"
+step 2026-10-27T10:59:30Z
+check "DS-1309 AC3 the lane green on a newer commit installs that commit" \
+  '[ "$(installed)" = "$k3" ] && grep -q "${k1:0:12} -> ${k3:0:12} (2 merge(s) to main) installed, main.s tests check passed on it\"" <<< "$out"'
+# A head whose tests check did not pass, the newest commit whose did not passed by the lane, and below
+# it one the lane passed whose tests check failed: the commit below that, passed by both, is installed.
+upstream n0; n0=$(originhead); lane "$n0"; upstream n1; n1=$(originhead); lane "$n1"; echo failure > "$T/check.$n1"
+upstream n2; n2=$(originhead); upstream n3; n3=$(originhead); echo cancelled > "$T/check.$n3"
+refetch; step 2026-10-27T10:59:40Z
+check "DS-1309 AC1 past the tests check's pick, a commit is installed only where both passed" \
+  '[ "$(installed)" = "$n0" ] && grep -q "${k3:0:12} -> ${n0:0:12} (1 merge(s) to main) installed, main.s tests check passed on it; main.s head ${n3:0:12} was not installed: its tests check was cancelled, and is read again next pass (cancelled); nor was ${n2:0:12}: the macOS lane has not passed it, and ${n0:0:12} is the newest commit it has passed" <<< "$out"'
+# Through gh and the real jq: a run whose shards all passed counts; a plan-only success does not.
+upstream q1; q1=$(originhead); upstream q2; q2=$(originhead); upstream q3; q3=$(originhead)
+printf '[{"databaseId":502,"headSha":"%s"},{"databaseId":501,"headSha":"%s"},{"databaseId":400,"headSha":"%s"}]\n' "$q2" "$q1" "$k1" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS plan","conclusion":"success"},{"name":"macOS shard 1/2","conclusion":"success"},{"name":"macOS shard 2/2","conclusion":"success"}]}\n' > "$T/jobs.501"
+printf '{"jobs":[{"name":"macOS plan","conclusion":"success"},{"name":"macOS shard ${{ matrix.shard }}/${{ matrix.of }}","conclusion":"skipped"}]}\n' > "$T/jobs.502"
+: > "$T/ghrun.calls"; refetch
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:50Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1309 a plan-only success is passed over, and the commit whose shards all passed is installed" \
+  '[ "$(installed)" = "$q1" ] && grep -q "main.s head ${q3:0:12} was not installed: the macOS lane has not passed it, and ${q1:0:12} is the newest commit it has passed" <<< "$out"'
+check "DS-1309 the runs are listed once a step, and only the runs on commits walked have their jobs read" '[ "$(tr "\n" " " < "$T/ghrun.calls")" = "run list run view 502 run view 501 " ]'
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-27T10:59:55Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1309 a run's verdict is kept, so the next pass reads no jobs again, and waits on macOS" \
+  '[ "$(tr "\n" " " < "$T/ghrun.calls")" = "run list run view 502 run view 501 run list " ] && grep -q "waiting on macOS" <<< "$out" && [ "$(installed)" = "$q1" ]'
+lane "$q3"; echo success > "$T/macos.state"
+refetch; step 2026-10-27T10:59:58Z
 inst=$(calls install)
 
 # ---- AC8: the maintenance window open ----------------------------------------------------------
