@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { watch, off, status, watchHome, watchedRepos, queuedAws, onAws, fallbackIssue, appTokenVar, FALLBACK_VAR, WATCHED_VAR, STUCK_MS, HOME_REPO,
-  overflow, overflowQueue, awsMinutes, capOf, capIssue, OVERFLOW_VAR, STATE_VAR, OVERFLOW_WAIT_MS, OVERFLOW_MIN_QUEUED, DRAIN_MS, BOOT_MS, DEFAULT_CAP, OVERFLOW_WORKFLOWS } from '../desk/bin/aws-fallback.mjs';
+  overflow, overflowQueue, awsMinutes, capOf, capIssue, OVERFLOW_VAR, STATE_VAR, OVERFLOW_WAIT_MS, OVERFLOW_MIN_QUEUED, DRAIN_MS, BOOT_MS, DEFAULT_CAP, OVERFLOW_WORKFLOWS, OVERFLOW_POLLS } from '../desk/bin/aws-fallback.mjs';
 import { parseCiConfig } from '../desk/bin/desk-ci.mjs';
 import { parseWorkflow, jobSteps, mapping, checkNameOf, unquote } from '../desk/bin/workflow-yaml.mjs';
 import { scratch } from './scratch.mjs';
@@ -293,6 +293,28 @@ for (const [why, jobs] of [
 const unfinished = runOverflow({ ...ovRoutes({ live: { 40: { jobs: queue(6, 11) } } }), [`repos/${OWN}/actions/runs/40`]: { id: 40, status: 'in_progress' } });
 t('DS-1403 AC4 a cancel not finished in time: no re-run yet, the run saved, and the check passes',
   [unfinished.writes, unfinished.state?.pending, unfinished.code, unfinished.log.some((l) => /run\(s\) 40 not re-run yet/.test(l))], [[ON, `POST repos/${OWN}/actions/runs/40/cancel`], [40], 0, true]);
+// A check its job's timeout ends mid-loop: every run it is about to cancel is already saved, and the
+// cancel waits across all its runs are capped well inside that timeout.
+{
+  const ids = Array.from({ length: 12 }, (_, i) => 50 + i);
+  const live = Object.fromEntries(ids.map((id) => [id, { jobs: queue(6, 11, id) }]));
+  const routes = ovRoutes({ live });
+  for (const id of ids) routes[`repos/${OWN}/actions/runs/${id}`] = { id, status: 'in_progress' };
+  const f = fakeApi(routes, OV_WRITES);
+  let sleeps = 0;
+  const order = [];
+  // A variable is created by a POST to actions/variables, so its name is only in the body.
+  const api = (path, opts = {}) => { if (opts.method) order.push(`${opts.method} ${path} ${JSON.stringify(opts.body ?? null)}`); return f.api(path, opts); };
+  const code = overflow({ env: OV_ENV, read: api, write: api, issueApi: fakeApi({}, OV_WRITES).api, aws: [AWS], now: NOW, sleep: () => { sleeps++; }, log: () => {} });
+  const firstCancel = order.findIndex((w) => w.includes('/cancel '));
+  const preSave = order.findIndex((w) => w.includes(STATE_VAR));
+  const states = f.writes().filter((w) => w.includes(STATE_VAR)).map((w) => JSON.parse(JSON.parse(w.replace(/^\S+ \S+ /, '')).value).pending);
+  t('DS-1403 AC4 every run to cancel is saved before the first cancel, so a check its timeout ends still leaves them for the next',
+    [preSave > -1 && preSave < firstCancel, states[0]], [true, ids]);
+  t('DS-1403 AC4 the cancel waits across all its runs are capped at OVERFLOW_POLLS polls, inside the job timeout',
+    [sleeps, OVERFLOW_POLLS * 3 < 10 * 60, order.filter((w) => w.includes('/cancel ')).length, states.at(-1), code], [OVERFLOW_POLLS, true, 12, ids, 0]);
+  t('DS-1403 AC4 the state is created once, then updated', order.filter((w) => w.includes(STATE_VAR)).map((w) => w.split(' ')[0]), ['POST', 'PATCH']);
+}
 const RERUN = `POST repos/${OWN}/actions/runs/40/rerun-failed-jobs`;
 const pendingState = JSON.stringify({ day: '2026-11-21', runs: {}, drained: null, pending: [40] });
 const later = (run, newest = 40) => runOverflow({

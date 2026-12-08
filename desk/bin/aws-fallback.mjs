@@ -109,9 +109,10 @@ function liveRuns(read, repo) {
 }
 
 // Cancels a run and, once it has finished, re-runs its cancelled jobs (and only those, so a job that
-// already passed does not run twice), so they pick their runners again. -> 'rerun'; 'pending' when it
-// was cancelled but not re-run (not finished in time, or the re-run failed); 'failed' when not cancelled.
-function restart(read, write, repo, id, sleep, log) {
+// already passed does not run twice), so they pick their runners again. `budget.polls`, shared across
+// a caller's restarts, caps their waits together. -> 'rerun'; 'pending' when it was cancelled but not
+// re-run (not finished in time, or the re-run failed); 'failed' when not cancelled.
+function restart(read, write, repo, id, sleep, log, budget = { polls: Infinity }) {
   try { write(`repos/${repo}/actions/runs/${id}/cancel`, { method: 'POST' }); } catch (e) {
     if (e.status !== 409) { log(`${repo}: run ${id} could not be cancelled: ${msg(e)}`); return 'failed'; }
   }
@@ -122,9 +123,10 @@ function restart(read, write, repo, id, sleep, log) {
         log(`${repo}: run ${id} cancelled and its cancelled jobs re-run`);
         return 'rerun';
       }
+      if (budget.polls-- <= 0) break;
       sleep(POLL_MS);
     }
-    log(`${repo}: run ${id} cancelled but not finished after ${(CANCEL_POLLS * POLL_MS) / 1000} s, so not re-run`);
+    log(`${repo}: run ${id} cancelled but not finished in time, so not re-run`);
   } catch (e) {
     log(`${repo}: run ${id} cancelled but not re-run: ${msg(e)}`);
   }
@@ -241,6 +243,9 @@ export const DEFAULT_CAP = 10000;
 export const OVERFLOW_WORKFLOWS = ['tests.yml', 'base-tests.yml'];
 const CHECK_WORKFLOW = 'ci-overflow.yml';
 const RUN_PAGES = 10;
+// The cancel polls one check spends across all its restarts: 5 minutes, half ci-overflow.yml's 10-minute
+// timeout, so the check ends and saves what it left for the next one.
+export const OVERFLOW_POLLS = 100;
 const UBUNTU = /^ubuntu-/i;
 const onUbuntu = (labels) => (labels ?? []).some((l) => typeof l === 'string' && UBUNTU.test(l.trim()));
 const fileOf = (run) => basename(String(run.path ?? '').replace(/@.*$/, ''));
@@ -418,12 +423,21 @@ export function overflow({ env, read, write, issueApi, aws, now, sleep, log }) {
     } else {
       setVar(write, repo, OVERFLOW_VAR, cur, 'on');
       log(`${repo}: overflow turned on: ${q.queued} hosted jobs queued, ${q.oldest.name} since ${q.oldest.created_at ?? q.oldest.started_at} (${used})`);
+      // Every run about to be cancelled is saved first, so a check ended mid-loop (its job's timeout)
+      // still leaves them for the next check to re-run; the save after the loop keeps only those not re-run.
+      const kept = next.pending;
+      const saved = JSON.stringify({ ...next, pending: [...new Set([...kept, ...q.restart])] });
+      setVar(write, repo, STATE_VAR, stateVar, saved);
+      stateVar = { ...stateVar, value: saved };
+      const budget = { polls: OVERFLOW_POLLS };
+      const left = [];
       for (const id of q.restart) {
-        const r = restart(read, write, repo, id, sleep, log);
-        if (r === 'pending') next.pending.push(id);
+        const r = restart(read, write, repo, id, sleep, log, budget);
+        if (r === 'pending') left.push(id);
         else if (r === 'failed') code = 1;
       }
-      if (next.pending.length) log(`${repo}: run(s) ${next.pending.join(', ')} not re-run yet: each check tries again`);
+      next.pending = [...new Set([...kept, ...left])];
+      if (left.length) log(`${repo}: run(s) ${left.join(', ')} not re-run yet: each check tries again`);
     }
   } catch (e) { log(`${repo}: ${msg(e)}`); code = 1; }
   try { setVar(write, repo, STATE_VAR, stateVar, JSON.stringify(next)); } catch (e) { log(`${repo}: could not save ${STATE_VAR}: ${msg(e)}`); code = 1; }
