@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine } from '../desk/bin/desk-design.mjs';
+import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine, serve } from '../desk/bin/desk-design.mjs';
 import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -756,6 +756,19 @@ for (const it of items) { const i = document.createElement('img'); i.src = it.sr
   await browser.close();
   t('v3 file://: support.js and the asset load from disk', shown, 'true true');
   t('v3 file://: no request leaves the folder', off.join(' '), '');
+
+  // A saved /_blob/ stylesheet has no extension: served for a <link rel=stylesheet>, it applies.
+  const cs = join(T, 'blob-css');
+  put(join(cs, 'project/b.html'), `<!doctype html><link rel="stylesheet" href="../assets/${B1}"><main>x</main>`);
+  put(join(cs, `assets/${B1}`), 'main { background: rgb(1, 2, 3); }');
+  const { server: csServer, origin: csOrigin } = await serve(cs);
+  const csBrowser = await chromium.launch();
+  const csPage = await csBrowser.newPage();
+  await csPage.goto(`${csOrigin}project/b.html`, { waitUntil: 'networkidle' });
+  const bg = await csPage.evaluate(() => getComputedStyle(document.querySelector('main')).backgroundColor);
+  await csBrowser.close();
+  csServer.close();
+  t('render: an extensionless stylesheet asset applies', bg, 'rgb(1, 2, 3)');
 
   // DS-382 AC2: a board that still asks claude.ai for a file fails the render, and the request is
   // refused before it leaves the machine.

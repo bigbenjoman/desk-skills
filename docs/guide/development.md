@@ -130,9 +130,11 @@ pushing, a worker runs `tests/related.sh` on its own machine and the PR records 
 which suites it left to CI. Every run, pull requests included, uses
 Node 24, the version desk runs on. The `macOS` workflow's scheduled run skips the suite when main's
 head is the commit the lane last tested, green or red; a dispatch always runs it. While the Linux
-run is red, or the macOS lane is red, cancelled or over 36 hours old (a skip on the commit it last
+run is red, or the macOS lane is red, cancelled or over 12 hours old (a skip on the commit it last
 tested keeps it fresh), an issue labelled `ci-main-red` stays open, assigned to the repo's
-owner, and `/desk-needs-you` lists it for them.
+owner, and `/desk-needs-you` lists it for them. The auto-release installs only a commit the macOS
+lane has passed, which means all of its shards succeeded on that commit. Until the lane passes one,
+the installed version stays where it is.
 
 The Linux suites run in parallel `shard` jobs (`SHARDS` in `tests/plan_shards.mjs`, six), which it balances by each
 suite's duration on main's latest push run (its `suite-durations` artifact), or, when none can be
