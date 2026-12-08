@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, appendFileS
 import { execFileSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readRegister, lookup, putOffEntry, addPutOff, clearPutOff, parseInputs, refreshInputs, notNowPath, legacyPath, questionKey, entryKey, inputsHash, NOT_NOW, addClaim, claimOf, clearClaim, expiredUnsurfaced, markResurfaced, markMigrationReported, migrationCounts } from '../desk/bin/not-now.mjs';
+import { readRegister, lookup, putOffEntry, addPutOff, clearPutOff, parseInputs, refreshInputs, notNowPath, legacyPath, questionKey, entryKey, inputsHash, NOT_NOW, addClaim, claimOf, clearClaim, expiredUnsurfaced, markResurfaced, markMigrationReported, migrationCounts, putOffFor, resurfacedLine } from '../desk/bin/not-now.mjs';
 import { scratch } from './scratch.mjs';
 import { readRegisterBeforeDs1110 } from './fixtures/not-now-read-register-before-ds-1110.mjs';
 let fails = 0;
@@ -94,6 +94,44 @@ t('clearing what is not there is refused', clearPutOff({ ticket: 'V-7', question
   t('once recorded it is not said again, and is still asked', `${expiredUnsurfaced(r2, now + 3600000).length} ${lookup(r2, { ticket: 'D-1', question: 'Which tier?', inputs: {} }, now + 3600000).status}`, '0 changed');
   addPutOff(putOffEntry({ question: 'Which tier?', ticket: 'D-1', inputs: {}, at: new Date(now).toISOString() }), d);
   t('put off again, it is hidden until the new deadline', lookup(readRegister(d), { ticket: 'D-1', question: 'Which tier?', inputs: {} }, now + 3600000).status, 'put_off');
+  rmSync(d, { recursive: true, force: true });
+}
+
+// DS-1111: how long an answer puts its item off, and what a resurfacing says.
+{
+  const of = (s) => JSON.stringify(putOffFor(s));
+  t('DS-1111 "not now 30d" is thirty days', of('not now 30d'), '{"days":30,"rest":""}');
+  t('DS-1111 "Not now, 2w" is fourteen', of('Not now, 2w'), '{"days":14,"rest":""}');
+  t('DS-1111 a not-now text opens with it, before its owner', of('30d Priya'), '{"days":30,"rest":"Priya"}');
+  t('DS-1111 none named is the default week, the text kept', of('Priya'), '{"days":7,"rest":"Priya"}');
+  t('DS-1111 a number that is not a duration is not one', of('not now 3dB louder'), '{"days":7,"rest":"not now 3dB louder"}');
+  t('DS-1111 nor is zero', of('0d'), '{"days":7,"rest":"0d"}');
+  t('DS-1111 a length past 999 days is capped, so a forwarded "not now <n>d" reads back the same', `${putOffFor('143w').days} ${putOffFor(`not now ${putOffFor('143w').days}d`).days}`, '999 999');
+  const at = '2026-01-01T09:00:00.000Z';
+  const day = 86400000;
+  t('DS-1111 AC2 a resurfacing gives its age and what it holds', resurfacedLine({ at, deadline: '2026-01-08T09:00:00.000Z' }, 3, Date.parse(at) + 8 * day),
+    'It was put off on 2026-01-01 until 2026-01-08, which has passed. It is 8 days old and holds 3 tickets.');
+  t('DS-1111 AC2 one ticket, one day', resurfacedLine({ at, deadline: at, by: 'Ben' }, 1, Date.parse(at) + day + 1),
+    'Ben put it off on 2026-01-01 until 2026-01-01, which has passed. It is 1 day old and holds 1 ticket.');
+}
+
+// DS-1111 AC3, AC4: put off for 30 days, it is not said at day 7; at day 30 it is said once, and again only
+// after it is put off again and that deadline passes.
+{
+  const d = scratch('desk-not-now-30d-');
+  const at = '2026-01-01T09:00:00.000Z';
+  const day = 86400000;
+  const of = { ticket: 'L-1', question: 'Which plan?', inputs: {} };
+  addPutOff(putOffEntry({ ...of, at, days: putOffFor('not now 30d').days }), d);
+  const r = readRegister(d);
+  t('DS-1111 AC4 at day 7 it is still put off', `${lookup(r, of, Date.parse(at) + 7 * day).status} ${expiredUnsurfaced(r, Date.parse(at) + 7 * day).length}`, 'put_off 0');
+  t('DS-1111 AC4 nor at day 29', expiredUnsurfaced(r, Date.parse(at) + 29 * day).length, 0);
+  const now = Date.parse(at) + 30 * day;
+  t('DS-1111 AC4 at day 30 it resurfaces', expiredUnsurfaced(r, now).map((x) => x.ticket).join(), 'L-1');
+  markResurfaced(expiredUnsurfaced(r, now)[0], d, new Date(now).toISOString());
+  t('DS-1111 AC3 later passes do not say it again', expiredUnsurfaced(readRegister(d), now + 10 * day).length, 0);
+  addPutOff(putOffEntry({ ...of, at: new Date(now + 10 * day).toISOString() }), d);
+  t('DS-1111 AC3 put off again, it is said again at the new deadline', `${expiredUnsurfaced(readRegister(d), now + 16 * day).length} ${expiredUnsurfaced(readRegister(d), now + 17 * day).length}`, '0 1');
   rmSync(d, { recursive: true, force: true });
 }
 
@@ -388,6 +426,12 @@ t('a bad ticket id is refused with exit 11', run(['add', '../x', Q]).code, 11);
 t('DS-1110 check without a ticket is refused with the usage', run(['check', Q]).code, 11);
 t('DS-1110 the key is the ticket\'s, cause\'s and question\'s', JSON.parse(readFileSync(notNowPath(sdir), 'utf8').trim()).key, entryKey({ ticket: 'V-7', question: Q }));
 t('DS-1110 migrate --dry-run prints the counts', run(['migrate', '--dry-run']).out.trim(), 'dry run: 0 legacy entries would move to keys by ticket, cause and subject; 1 put off after, 0 past their deadline, 0 with no ticket');
+{
+  run(['add', 'V-9', Q, '--for', '30d']);
+  const e = readFileSync(notNowPath(sdir), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).find((x) => x.ticket === 'V-9');
+  t('DS-1111 AC4 add --for 30d puts it off for thirty days', Math.round((Date.parse(e?.deadline) - Date.parse(e?.at)) / 86400000), 30);
+  t('DS-1111 add --for refuses what is not a length', run(['add', 'V-9', Q, '--for', 'soon']).code, 11);
+}
 
 // issue-1687: a session's claim on a needs-you item is an entry of its own, read by claimOf, cleared by
 // clearClaim, never put off, and left out of `list`.
