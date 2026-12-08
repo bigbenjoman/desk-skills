@@ -62,7 +62,7 @@ can overrule one in review rather than finding it in the diff.
 records that command and the check that proves its result on a line of their own inside the fence,
 each a JSON string and a command item as a §4 row writes one:
 `<!-- desk-pr:sweep v=1 command="<the command>" check="<its check>" -->`. Where config §3b
-"Settle: rebuild conflicting sweeps" is on, a pass that finds the PR in conflict merges the base in
+"Settle: rebuild conflicting sweeps" (`desk-env get settle-sweep-redo`) is on, a pass that finds the PR in conflict merges the base in
 taking the base's side and runs the command again rather than sending a conflict fix worker
 (`desk/bin/sweep-redo.mjs`). A sweep with no such command records no line.
 
