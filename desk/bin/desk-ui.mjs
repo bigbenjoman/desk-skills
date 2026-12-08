@@ -309,6 +309,8 @@ const MAX_WATCH = 40;
 const MAX_WRITE_BODY = 6 * MAX_TEXT + 1024;
 const WRITE_TIMEOUT_MS = 5 * 60 * 1000;
 const READ_TIMEOUT_MS = 60 * 1000;
+// How often the Subscriptions tab's sign-in check (desk-env logins check) is run again.
+const SIGNIN_EVERY_MS = 60 * 1000;
 // How long queue.mjs stop waits for a running pass (its DESK_STOP_PASS_WAIT_MS) before refusing: well
 // inside WRITE_TIMEOUT_MS, so a stop behind a long pass answers with its own refusal, not a timeout.
 const STOP_PASS_WAIT_MS = 2 * 60 * 1000;
@@ -1003,15 +1005,36 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // config pin into the file; each row joined with its usage (desk-q-model subscriptionUsageJson). Each
   // OpenCode Go key is checked first (desk-q-model checkGoKeys), so a Go row reads OpenCode's own windows.
   //   -> { body, goSubs, checks: Map(key file -> this read's check) } | { refuse }
+  // Which Claude and Codex logins are signed out: desk-env logins check --json, run in the background and
+  // read again once a minute, so a read never waits on the CLIs it calls. Until a check has answered every
+  // login reads as signed in, as desk-q's Usage does. -> Set of `<kind> <name>`
+  const loginCheck = { at: -Infinity, out: new Set(), running: false };
+  function signedOutNow() {
+    if (!loginCheck.running && clock() - loginCheck.at >= SIGNIN_EVERY_MS) {
+      loginCheck.running = true;
+      loginCheck.at = clock();
+      run(join(binDir(), 'desk-env.mjs'), ['logins', 'check', '--json'], { env: E.otherRepoEnv() }, READ_TIMEOUT_MS).then((r) => {
+        let list = null;
+        try { list = JSON.parse(r.stdout).logins; } catch { /* not JSON */ }
+        if (r.exit === 0 && Array.isArray(list)) {
+          const was = [...loginCheck.out].join();
+          loginCheck.out = new Set(list.filter((l) => l.state === 'signed out' || (l.state === 'not set up' && l.why === 'signed out')).map((l) => `${l.tool} ${l.name}`));
+          if ([...loginCheck.out].join() !== was) feed.changed();
+        }
+      }).catch((e) => console.error(`desk-ui: logins check: ${e.message}`)).finally(() => { loginCheck.running = false; });
+    }
+    return loginCheck.out;
+  }
   async function subscriptionsRead() {
     const { ran, json } = await inLane(SUBS_LANE, () => deskEnvJson(['subscription', 'list', '--json']));
     if (!json) return { refuse: deskRefusal(ran) };
+    const signedOut = signedOutNow();
     const G = await import('./go-usage.mjs');
     const { Q, all } = await loadAll();
     const goSubs = G.goSubscriptions();
     const checks = await Q.checkGoKeys(goSubs, G.checkGoKey);
     const use = new Map(Q.subscriptionUsageJson(all, { now: clock() }).map(({ n, ...u }) => [n, u]));
-    const rows = json.subscriptions.map((s) => ({ ...s, ...(use.get(s.n) ?? { reading: null, workers: null, limit: null }) }));
+    const rows = json.subscriptions.map((s) => ({ ...s, signed_out: signedOut.has(`${s.kind} ${s.name}`), ...(use.get(s.n) ?? { reading: null, workers: null, limit: null }) }));
     return { body: { file: tilde(json.file), exists: json.exists, errors: json.errors, subscriptions: rows, repos: json.repos }, goSubs, checks };
   }
   // desk-env's refusal of a read (exit 1 or 4: its text, 409), or a failure (500).

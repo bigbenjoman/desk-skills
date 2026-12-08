@@ -351,3 +351,168 @@ describe('the usage banners and the sidebar', () => {
     expect(usageBadge(subs)).toEqual({ pct: 88, hot: true });
   });
 });
+
+// ---- the Subscriptions tab (DS-1285): GET /api/subscriptions, desk-env's numbered rows ----
+const WIN = (pct, resets_at) => ({ pct, resets_at, status: null });
+const MON6 = new Date(2026, 10, 30, 6, 0).getTime();
+const DEC23 = new Date(2026, 11, 23, 0, 0).getTime();
+const row = (n, kind, name, more = {}) => ({ n, kind, name, account: `${name}@studia.example`, plan: null, model: null, coding: null, reviews: null, coding_repos: [], reviews_repos: [],
+  rule: 'unused', signed_out: false, reading: { five_hour: null, seven_day: null, monthly: null, none: ['five_hour', 'seven_day', 'monthly'], why: null }, workers: null, limit: null, ...more });
+const apiRows = () => [
+  row(1, 'claude', 'login-3', { plan: 'Ultra', reading: { five_hour: null, seven_day: WIN(25, RESET), monthly: null, none: ['five_hour', 'monthly'] } }),
+  row(2, 'claude', 'login-4', { plan: 'Ultra', reviews_repos: ['studia__ai-agents'] }),
+  row(3, 'claude', 'login-5', { plan: 'Ultra' }),
+  row(4, 'codex', 'default', { reviews: 'default', reviews_repos: ['studia__desk-skills', 'studia__studia-web'], reading: { five_hour: null, seven_day: WIN(31, MON6), monthly: null, none: ['five_hour', 'monthly'] }, workers: { local: 2, cloud: 0 } }),
+  row(5, 'codex', 'login-3', { signed_out: true }),
+  row(6, 'opencode-go', 'opencode-go', { plan: 'Go Plus', model: 'opencode-go/kimi-k3.1-pro', coding: 'default', coding_repos: ['studia__desk-skills', 'studia__studia-web', 'studia__ai-agents'],
+    reading: { five_hour: WIN(9, H5), seven_day: WIN(22, MON6), monthly: WIN(13, DEC23), none: [] }, workers: { local: 6, cloud: 0 } }),
+  row(7, 'opencode-go', 'second', { model: 'opencode-go/kimi-k3.1-pro', reading: { five_hour: WIN(0, H5), seven_day: WIN(5, MON6), monthly: WIN(3, DEC23), none: [] } }),
+];
+const apiRepos = () => [
+  { slug: 'studia__ai-agents', coding: 6, coding_pinned: false, reviews: 2, reviews_pinned: true, same_reviewer: false },
+  { slug: 'studia__desk-skills', coding: 6, coding_pinned: false, reviews: 4, reviews_pinned: false, same_reviewer: false },
+  { slug: 'studia__studia-web', coding: 6, coding_pinned: false, reviews: 4, reviews_pinned: false, same_reviewer: false },
+];
+const jsonOf = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+// A server for the tab: its rows and repos as given, writes recorded in `calls`, and PUT /api/repos/<slug>/<role> applied.
+function serveSubs({ rows = apiRows(), repos = apiRepos(), role = () => ({ exit: 0, stdout: '', stderr: '', was: null }), down = false } = {}) {
+  const calls = [];
+  const get = vi.fn(async (url, init) => {
+    if (down) throw new TypeError('fetch failed');
+    if (url === '/api/subscriptions') return jsonOf({ file: '~/.config/desk/subscriptions.md', exists: true, errors: [], subscriptions: rows, repos });
+    const m = /^\/api\/repos\/([^/]+)\/(coding|reviews)$/.exec(url);
+    if (m && init?.method === 'PUT') {
+      const body = JSON.parse(init.body);
+      calls.push({ method: 'PUT', url, body });
+      const r = repos.find((x) => x.slug === m[1]);
+      r[m[2]] = body.subscription === 'default' ? (m[2] === 'coding' ? 6 : 4) : body.subscription;
+      r[`${m[2]}_pinned`] = body.subscription !== 'default';
+      r.same_reviewer = r.coding === r.reviews;
+      return jsonOf({ exit: 0, stdout: '', stderr: '' });
+    }
+    if (/^\/api\/subscriptions\/\d+\/role$/.test(url) && init?.method === 'POST') {
+      const body = JSON.parse(init.body);
+      calls.push({ method: 'POST', url, body });
+      const out = role(url, body);
+      return jsonOf(out, out.exit === 0 ? 200 : 409);
+    }
+    return Promise.reject(new Error(`no ${url} in these tests`));
+  });
+  return { get, calls };
+}
+const subsTab = async (s) => {
+  window.innerWidth = 1440;
+  render(<Usage snapshot={snapshotOf(subscriptions())} path="/usage/subscriptions" get={s.get} />);
+};
+const rowOf = (n) => document.querySelector(`[data-sub-row="${n}"]`);
+const text = (el) => el.textContent.replace(/\s+/g, ' ').trim();
+
+describe('the Subscriptions tab', () => {
+  it('AC1 lists every subscription as desk-q numbers it, with its roles and its limits', async () => {
+    await subsTab(serveSubs());
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    expect([...document.querySelectorAll('table')[0].querySelectorAll('th')].map((h) => h.textContent).filter(Boolean))
+      .toEqual(['#', 'Subscription', 'Plan', 'Model', 'Coding', 'Reviews', '5 hour', '7 day', 'Month', 'Workers', 'Actions']);
+    expect(document.querySelectorAll('[data-sub-row]').length).toBe(7);
+    expect(text(rowOf(6))).toBe('6 opencode-go@studia.example Go Plus kimi-k3.1-pro All repos — 9% 23:10 22% Mon 06:00 13% 23 Dec 6 ⋯');
+    expect(text(rowOf(2))).toContain('1 repo');
+    expect(text(rowOf(1))).toContain('Claude Ultra n/a — — n/a 25% Tue 08:00 n/a');
+    expect(text(rowOf(7))).toContain('Go kimi-k3.1-pro');
+    expect(document.querySelector('[data-roles]').textContent).toBe('Coding uses #6 Go Plus · Reviews use #4 Codex · 8 workers running');
+  });
+
+  it('AC2 Use for coding makes the row the default and a toast says who finishes where, with Undo', async () => {
+    const s = serveSubs({ role: () => ({ exit: 0, stdout: '', stderr: '', was: { n: 1, kind: 'claude', name: 'login-3', workers: { local: 2, cloud: 1 } } }) });
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    fireEvent.click(within(rowOf(6)).getByRole('button', { name: '#6 Go Plus actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Use for coding/ }));
+    const toast = await screen.findByText('Coding now uses #6 Go Plus. 3 workers finish on #1 Claude Ultra.');
+    expect(s.calls).toEqual([{ method: 'POST', url: '/api/subscriptions/6/role', body: { role: 'coding', kind: 'opencode-go', name: 'opencode-go' } }]);
+    expect(within(toast.closest('[data-toast]')).getByRole('button', { name: 'Undo' })).toBeTruthy();
+  });
+
+  it('AC3 Undo puts the previous default back', async () => {
+    const s = serveSubs({ role: () => ({ exit: 0, stdout: '', stderr: '', was: { n: 1, kind: 'claude', name: 'login-3', workers: null } }) });
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    fireEvent.click(within(rowOf(6)).getByRole('button', { name: '#6 Go Plus actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Use for coding/ }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Undo' }));
+    await vi.waitFor(() => expect(s.calls.length).toBe(2));
+    expect(s.calls[1]).toEqual({ method: 'POST', url: '/api/subscriptions/1/role', body: { role: 'coding', kind: 'claude', name: 'login-3' } });
+  });
+
+  it('a refusal from desk shows as written, with no Undo', async () => {
+    const s = serveSubs({ role: () => ({ exit: 1, stdout: '', stderr: 'subscription: #6 cannot review\n' }) });
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    fireEvent.click(within(rowOf(6)).getByRole('button', { name: '#6 Go Plus actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Use for reviews/ }));
+    expect((await screen.findByText(/Couldn't change reviews/)).textContent).toContain('subscription: #6 cannot review');
+    expect(screen.queryByRole('button', { name: 'Undo' })).toBe(null);
+  });
+
+  it('AC4 a repo pinned from its Codes on select reads Pinned · #4 Codex, and a matching reviewer is badged', async () => {
+    const s = serveSubs();
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    const web = () => document.querySelector('[data-repo-row="studia-web"]');
+    fireEvent.click(within(web()).getByRole('button', { name: 'studia-web codes on' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Pin to #4 Codex/ }));
+    await vi.waitFor(() => expect(text(web().querySelector('[data-pin="coding"]'))).toBe('Pinned · #4 Codex'));
+    expect(s.calls).toEqual([{ method: 'PUT', url: '/api/repos/studia__studia-web/coding', body: { subscription: 4, kind: 'codex', name: 'default' } }]);
+    expect(within(web()).getByText('Same reviewer')).toBeTruthy();
+    expect(within(document.querySelector('[data-repo-row="desk-skills"]')).queryByText('Same reviewer')).toBe(null);
+  });
+
+  it('a repo is pinned back to the default from the same menu', async () => {
+    const s = serveSubs();
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    const ai = document.querySelector('[data-repo-row="ai-agents"]');
+    expect(text(ai.querySelector('[data-pin="reviews"]'))).toBe('Pinned · #2 Claude Ultra');
+    fireEvent.click(within(ai).getByRole('button', { name: 'ai-agents reviewed by' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Default: #4 Codex/ }));
+    await vi.waitFor(() => expect(s.calls).toEqual([{ method: 'PUT', url: '/api/repos/studia__ai-agents/reviews', body: { subscription: 'default' } }]));
+  });
+
+  it('AC5 the coding subscription at its limit shows an amber banner naming it, the repos waiting and when it lifts', async () => {
+    const rows = apiRows();
+    rows[5] = { ...rows[5], limit: { type: 'five_hour', at: H5 }, reading: { ...rows[5].reading, five_hour: WIN(100, H5) } };
+    const s = serveSubs({ rows });
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    const b = document.querySelector('[data-limit-banner="6"]');
+    expect(b.getAttribute('role')).toBe('alert');
+    expect(text(b)).toContain('#6 Go Plus has used its 5-hour allowance. ai-agents, desk-skills and studia-web wait until 23:10');
+    expect(within(b).getByRole('button', { name: 'Pin a repo elsewhere' })).toBeTruthy();
+    fireEvent.click(within(b).getByRole('button', { name: 'Use #7 Go for coding' }));
+    await vi.waitFor(() => expect(s.calls[0]).toEqual({ method: 'POST', url: '/api/subscriptions/7/role', body: { role: 'coding', kind: 'opencode-go', name: 'second' } }));
+  });
+
+  it('no banner while the coding subscription has room', async () => {
+    await subsTab(serveSubs());
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    expect(document.querySelector('[data-limit-banner]')).toBe(null);
+  });
+
+  it('AC6 a signed-out subscription says so, and its menu items are off with the reason', async () => {
+    await subsTab(serveSubs());
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    expect(within(rowOf(5)).getByText('Signed out')).toBeTruthy();
+    expect(text(rowOf(5))).toContain("desk won't use it until you sign it back in");
+    fireEvent.click(within(rowOf(5)).getByRole('button', { name: '#5 Codex actions' }));
+    for (const name of [/Use for coding/, /Use for reviews/]) {
+      const item = screen.getByRole('menuitem', { name });
+      expect(item.disabled).toBe(true);
+      expect(item.getAttribute('title')).toBe('login-3@studia.example is signed out: sign it in again first.');
+    }
+  });
+
+  it('AC7 with the server down it says so rather than showing an empty table', async () => {
+    await subsTab(serveSubs({ down: true }));
+    expect((await screen.findByRole('alert')).textContent).toContain("Desk can't reach its local server");
+    expect(document.querySelector('[data-sub-row]')).toBe(null);
+  });
+});

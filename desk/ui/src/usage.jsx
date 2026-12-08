@@ -5,7 +5,8 @@
 // Subscriptions are read from the snapshot's `subscriptions` (desk-q-model subscriptionsJson), which the
 // server's probe loop keeps fresh, drawn again every 30 s so the stamp and the pace move with the clock;
 // tokens and charges from GET /api/costs (costs.jsx).
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { SubscriptionsTab } from './subscriptions-tab.jsx';
 import { BillsTab, Budgets, ByCaller, TokensCard, TopTickets, useCallers, useCosts } from './costs.jsx';
 import { Icon } from './icons.jsx';
 import { ticketPath } from './routes.js';
@@ -310,13 +311,13 @@ function SectionHead({ id, title, children }) {
   );
 }
 
-const TABS = [['usage', 'Usage', '/usage'], ['bills', 'Bills', '/usage/bills']];
+const TABS = [['subscriptions', 'Subscriptions', '/usage/subscriptions'], ['usage', 'Usage', '/usage'], ['bills', 'Bills', '/usage/bills']];
 
 // `get` is the window's fetch, through which the costs read and every subscription write go.
 export function Usage({ snapshot, path = '/usage', go = () => {}, get = (u, o) => fetch(u, o) }) {
   const now = useNow();
   const subs = snapshot?.subscriptions ?? null;
-  const tab = path === '/usage/bills' ? 'bills' : 'usage';
+  const tab = path === '/usage/bills' ? 'bills' : path === '/usage/subscriptions' ? 'subscriptions' : 'usage';
   const [days, setDays] = useState(14);
   const [repo, setRepo] = useState(null);
   const [view, setView] = useState('repo');
@@ -328,9 +329,6 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = (u, o) =
   const [adding, setAdding] = useState(false);
   const write = (body) => postJson(get, '/api/logins', body);
   const onAdd = () => setAdding(true);
-  useEffect(() => {
-    if (path === '/usage/subscriptions') document.getElementById('subscriptions')?.scrollIntoView?.({ block: 'start' });
-  }, [path]);
   const stamp = subs && !subs.error ? probeStamp(subs, now) : null;
   // What workers spent, from the token log: drawn whether or not the subscriptions have been read.
   const spend = (
@@ -355,7 +353,8 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = (u, o) =
           ))}
         </nav>
       </div>
-      {tab === 'bills' ? <BillsTab read={costs} get={get} refresh={refreshCosts} /> : !subs || subs.error ? (
+      {tab === 'subscriptions' ? <SubscriptionsTab get={get} rev={snapshot?.rev} snapshot={snapshot} now={now} onAdd={onAdd} />
+        : tab === 'bills' ? <BillsTab read={costs} get={get} refresh={refreshCosts} /> : !subs || subs.error ? (
         <div className="flex max-w-[1180px] flex-col gap-6 p-5">
           {!subs ? <p className="m-0 text-[13px] text-muted-fg">Waiting for the server's first usage reading.</p> : (
             <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px]" data-subs-error="">
