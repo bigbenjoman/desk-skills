@@ -17,14 +17,14 @@ import { answered } from './decider.mjs';
 import { notReached } from './park-words.mjs';
 import { prNames } from './recoveries.mjs';
 import { ownedIds, spineMerger } from './spine-check.mjs';
-import { isSpineOf, ownsSpecsOf, runsInCloud } from './pass/shared.mjs';
+import { isSpineOf, ownsSpecsOf, runsInCloud, notDeskPr } from './pass/shared.mjs';
 import { parseClearsWhen, describeCond, CLEARS_WHEN_FORMS, runCheck, ownDraftWhy, withQuestion, personClears } from './clears-when.mjs';
 import { recordMerge, recordEstimateMerge, ghMergedPrs, describe as describeHistory, sizeOf } from './desk-q-eta.mjs';
 import { LIVE_MS, beatFile, parseNext } from './borrow.mjs';
 import { markRearmed } from './loop-tick.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { queueFile, stateDir, wakeMergeDriver, skillsDir, concurrencyLimits, SAFE_ID, BRANCH_NAME, PRODUCTION_BRANCH, configValue, configValues, repoRoot, rotateRound, sessionDefaultMode, DONTASK_WARNING,
-  ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf, deskHome } from './desk-env.mjs';
+  ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf, deskHome, verdictLogins } from './desk-env.mjs';
 import { placement, featureRole, runsText, handOver } from './cloud-worker.mjs';
 import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './dir-lock.mjs';
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
@@ -1071,6 +1071,17 @@ const otherRunning = () => otherRunningBatches(repoSlug(), QUEUE, () => baseOf({
 // git output in it, and returns what it holds. -> the path removed, or null when there is none. Throws
 // `refusal(holds)`, removing nothing, when it holds work or git cannot read it.
 function removeWorktree(wt, held, refusal) {
+  const read = worktreeHolds(wt, held);
+  if (!read) return null;
+  const { holds, branch } = read;
+  if (holds.length) throw new Error(refusal(holds));
+  execFileSync('git', ['-C', repoRoot(), 'worktree', 'remove', '--force', wt], { stdio: ['ignore', 'pipe', 'pipe'] });
+  if (branch !== 'HEAD') { try { execFileSync('git', ['-C', repoRoot(), 'branch', '-D', branch], { stdio: ['ignore', 'pipe', 'pipe'] }); } catch { /* already gone */ } }
+  return wt;
+}
+// What worktree `wt` holds, as `held` reads it (removeWorktree), or that git cannot read it, with its
+// branch. -> { holds, branch }, or null when there is no worktree. Nothing is removed.
+function worktreeHolds(wt, held) {
   if (!existsSync(wt)) return null;
   const lines = (...a) => execFileSync('git', ['-C', wt, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).split('\n').filter(Boolean);
   const holds = [];
@@ -1080,10 +1091,7 @@ function removeWorktree(wt, held, refusal) {
     branch = lines('rev-parse', '--abbrev-ref', 'HEAD')[0];
     holds.push(...held({ dirty, branch, lines }));
   } catch (e) { holds.push(`git cannot read it (${String(e.stderr || e.message).trim().split('\n')[0]})`); }
-  if (holds.length) throw new Error(refusal(holds));
-  execFileSync('git', ['-C', repoRoot(), 'worktree', 'remove', '--force', wt], { stdio: ['ignore', 'pipe', 'pipe'] });
-  if (branch !== 'HEAD') { try { execFileSync('git', ['-C', repoRoot(), 'branch', '-D', branch], { stdio: ['ignore', 'pipe', 'pipe'] }); } catch { /* already gone */ } }
-  return wt;
+  return { holds, branch };
 }
 
 // The worktree a worker of `key` was given, cut from `cut`: removed with its local branch when it holds
@@ -1107,12 +1115,80 @@ function dropStaleWorktree(key, cut) {
 // naming the worktree and what it holds, when it has uncommitted files or commits no origin ref has.
 function dropWorktree(key, t) {
   const wt = t.worktree || join(worktreesDir(), key);
-  return removeWorktree(wt, ({ dirty, lines }) => {
-    const holds = dirty.length ? [`uncommitted or untracked files: ${firstFive(dirty)}`] : [];
-    const unpushed = unpushedOf((a) => lines(...a).join('\n'));
-    if (unpushed.length) holds.push(`${unpushed.length} commit(s) not pushed: ${firstFive(unpushed)}`);
-    return holds;
-  }, (holds) => `${key}'s worktree ${wt} holds work origin does not have (${holds.join('; ')}): push or discard it, then drop ${key} again. Nothing was dropped`);
+  return removeWorktree(wt, unsavedWork, (holds) => `${key}'s worktree ${wt} holds work origin does not have (${holds.join('; ')}): push or discard it, then drop ${key} again. Nothing was dropped`);
+}
+// What a worktree holds that origin lacks, as removeWorktree's `held` reads it: uncommitted or untracked
+// files, and commits no origin ref has.
+function unsavedWork({ dirty, lines }) {
+  const holds = dirty.length ? [`uncommitted or untracked files: ${firstFive(dirty)}`] : [];
+  const unpushed = unpushedOf((a) => lines(...a).join('\n'));
+  if (unpushed.length) holds.push(`${unpushed.length} commit(s) not pushed: ${firstFive(unpushed)}`);
+  return holds;
+}
+// Why the worktree of `key` (ticket `t`) is not clean, or null when it is or there is none: what it holds
+// that origin lacks, or that git cannot read it. Nothing is removed.
+function worktreeUnsaved(key, t) {
+  const wt = t.worktree || join(worktreesDir(), key);
+  const holds = worktreeHolds(wt, unsavedWork)?.holds ?? [];
+  return holds.length ? `its worktree ${wt} holds work origin does not have (${holds.join('; ')})` : null;
+}
+
+// Why ticket `t`'s open PR may not be moved to another base, or null when it may: only a PR desk opened
+// (on the branch its worker made, by desk's account, not adopted) with its head recorded, so the move
+// can be pinned to that head.
+function retargetRefusal(t, logins) {
+  const s = t.pr_status ?? {};
+  const n = t.result?.pr;
+  if (s.state !== 'OPEN') return `its PR #${n} is ${s.state ? String(s.state).toLowerCase() : 'not read yet'}, not open`;
+  const foreign = notDeskPr(t, logins);
+  if (foreign) return `its ${foreign}, so it is left on its base`;
+  if (!/^[0-9a-f]{40}$/i.test(String(s.head ?? ''))) return `its PR #${n} has no head recorded to pin the move to`;
+  return null;
+}
+
+// Why moving head `head` from base `from` onto `base` would carry `from`'s own work into the PR, or null
+// when it would not: the commits `head` took from `from` (up to their merge base) that neither `base` nor
+// the repo's default branch has. A feature base's work would otherwise show in the PR's diff and merge
+// with it; the default branch's reaches every base anyway, so its commits are not counted. Reads origin
+// fresh; a read that fails is a reason too, since the move cannot be shown safe.
+function carriedFrom(head, from, base) {
+  const def = configValue('default-branch') ?? 'main';
+  const git = (...a) => String(execGit('git', ['-C', repoRoot(), ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: REMOTE_GIT_MS })).trim();
+  const refs = [...new Set([from, base, def])];
+  try {
+    git('fetch', '-q', '--no-tags', 'origin', ...refs.map((b) => `+refs/heads/${b}:refs/remotes/origin/${b}`));
+    git('cat-file', '-e', `${head}^{commit}`);
+    const fork = git('merge-base', head, `origin/${from}`);
+    const n = Number(git('rev-list', '--count', fork, `^origin/${base}`, `^origin/${def}`));
+    return n > 0 ? `carries ${n} commit(s) of ${from} that ${base} lacks, which would join its diff there: rebase it onto ${base} first` : null;
+  } catch (e) {
+    return `could not be checked for ${from}'s commits against ${base} (${String(e.stderr || e.message).trim().split('\n').pop()})`;
+  }
+}
+
+// Moves open PR `n` from base `from` to `base`, pinned to head `head`: refused before any change where
+// GitHub reads it closed, at another head or on another base, or where its head carries `from`'s own
+// commits that `base` lacks (carriedFrom); put back on `from`, and refused, where
+// its head moved while it was changed. -> nothing; throws why it was not moved.
+function retargetPr(n, head, from, base) {
+  const repo = ghRepo();
+  const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const view = () => JSON.parse(gh(['pr', 'view', String(n), '--repo', repo, '--json', 'state,headRefOid,baseRefName']));
+  const short = (sha) => String(sha ?? '?').slice(0, 9);
+  let before;
+  try { before = view(); } catch (e) { throw new Error(`PR #${n} could not be read (${String(e.stderr || e.message).trim().split('\n').pop()}), so its base was not changed. Nothing was moved`); }
+  if (before.state !== 'OPEN') throw new Error(`PR #${n} is ${String(before.state).toLowerCase()} on GitHub, so its base was not changed. Nothing was moved`);
+  if (before.headRefOid !== head) throw new Error(`PR #${n}'s head is ${short(before.headRefOid)} on GitHub, not ${short(head)} as recorded, so its base was not changed. Nothing was moved`);
+  if (before.baseRefName === base) return;
+  if (before.baseRefName !== from) throw new Error(`PR #${n} targets ${before.baseRefName}, not ${from}, so its base was not changed. Nothing was moved`);
+  const carried = carriedFrom(head, from, base);
+  if (carried) throw new Error(`PR #${n}'s head ${short(head)} ${carried}, so its base was not changed. Nothing was moved`);
+  try { gh(['pr', 'edit', String(n), '--repo', repo, '--base', base]); } catch (e) { throw new Error(`gh pr edit could not move PR #${n} onto ${base} (${String(e.stderr || e.message).trim().split('\n').pop()}). Nothing was moved`); }
+  let after = null;
+  try { after = view(); } catch { /* below */ }
+  if (after?.headRefOid === head && after.baseRefName === base) return;
+  try { gh(['pr', 'edit', String(n), '--repo', repo, '--base', from]); } catch { /* named below */ }
+  throw new Error(`PR #${n} ${after ? `moved to head ${short(after.headRefOid)} while its base was changed` : 'could not be read back after its base was changed'}, so it was put back on ${from}. Nothing was moved`);
 }
 
 // The answers `key` was given here, carried to the batch whose state directory is `to`: its briefing
@@ -1147,10 +1223,20 @@ function carryAnswers(key, to) {
 // main first" on) lets a child of a running feature batch join the standing batch, so a change that
 // restructures code lands on the default branch before its base builds on it. With `handOver`, that
 // batch (one transfer --base started for it) is handed to the supervisor in the same write.
-function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = false } = {}) {
+// With `retarget`, a ticket whose open PR desk opened goes too, PR and all: it stays done there, its
+// worktree kept, which must hold nothing origin lacks, and its PR moved onto that batch's base pinned to
+// its recorded head (retargetPr), as the last step before the queues are written. Its blockers in that
+// batch then hold its merge (merge_order) and those in no batch hold it until Done and landed there
+// (merge_after), as the merge holds of a built ticket do.
+function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = false, retarget = false } = {}) {
   const t = ticket(q, key);
   if (t.state === 'running') throw new Error(`${key} is running: stop its worker first. Nothing was moved`);
-  if (t.result?.pr != null && t.pr_status?.state !== 'CLOSED') throw new Error(`${key} has PR #${t.result.pr} against this batch's base: close it first. Nothing was moved`);
+  const withPr = t.result?.pr != null && t.pr_status?.state !== 'CLOSED';
+  if (withPr && !retarget) throw new Error(`${key} has PR #${t.result.pr} against this batch's base: close it first, or move it with --retarget, which moves the PR onto that batch's base too. Nothing was moved`);
+  if (withPr) {
+    const why = retargetRefusal(t, verdictLogins()) ?? worktreeUnsaved(key, t);
+    if (why) throw new Error(`${key} not moved with its PR: ${why}. Nothing was moved`);
+  }
   const behind = Object.values(q.tickets).filter((o) => o.key !== key && blockersOf(o).includes(key)).map((o) => o.key);
   if (behind.length) throw new Error(`${behind.join(', ')} ${behind.length === 1 ? 'is' : 'are'} held behind ${key} in this batch: release ${behind.length === 1 ? 'it' : 'them'} first. Nothing was moved`);
   const name = /^standing$/i.test(to) ? null : to;
@@ -1231,7 +1317,21 @@ function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = f
     else (local.has(p) ? stays : theirs).push(p);
   }
   if (theirs.length) throw new Error(`${key} is held behind ${theirs.join(', ')}, which ${theirs.length === 1 ? 'is not a blocker' : 'are not blockers'} of it in Jira, so ${batchWord(dest)} could not keep the hold: release it first. Nothing was moved`);
-  const said = admitInto(tq, key, r, { state: dest.state, by: t.admitted_by ?? null, holds, outside, mergeAfter, holdSpine: true, pin: t.levers ?? null });
+  let said = admitInto(tq, key, r, { state: dest.state, by: t.admitted_by ?? null, holds, outside, mergeAfter, holdSpine: true, pin: t.levers ?? null });
+  if (withPr) {
+    // admitInto added its outside blockers (and that batch's spine and plan holds) to `holds`.
+    const inBatch = holds.filter((k) => !outside.includes(k));
+    const after = [...new Set([...mergeAfter, ...outside])];
+    const admitted = tq.tickets[key];
+    tq.tickets[key] = {
+      ...t, collides_with: admitted.collides_with, ...(admitted.levers ? { levers: admitted.levers } : {}),
+      held_by: null, held_outside: null, outside_read: null, unpromoted: null, open_blocker_pr: null, freed_from: null, base_move: null,
+      merge_order: inBatch.join('|') || null, merge_after: after.join('|') || null,
+      pr_status: { ...t.pr_status, base: dest.base },
+    };
+    said = `its PR #${t.result.pr} moved from ${t.pr_status.base ?? baseOf(q)} onto ${dest.base}, pinned to head ${String(t.pr_status.head).slice(0, 9)}`
+      + `${inBatch.length ? `; merges only after ${inBatch.join(', ')}` : ''}${after.length ? `; merges only once ${after.join(', ')} ${after.length === 1 ? 'is' : 'are'} Done and landed there` : ''}`;
+  }
   // A ticket here merge-ordered behind it (merge_order) no longer orders its merge on a shared file, which
   // this batch's base no longer shares. One whose Jira blocker it is still merges only once that lands:
   // Done in Jira and on the base (merge_after), as a blocker in no batch holds it at plan-batch. Worked out
@@ -1248,7 +1348,9 @@ function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = f
     o.merge_after = [...new Set([...String(o.merge_after ?? '').split('|').filter(Boolean), key])].join('|');
     ordered.push(o.key);
   }
-  const removed = dropStaleWorktree(key, baseOf(q));
+  // A moved PR keeps its worktree and branch, which hold its work.
+  const removed = withPr ? null : dropStaleWorktree(key, baseOf(q));
+  if (withPr) retargetPr(Number(t.result.pr), t.pr_status.head, t.pr_status.base ?? baseOf(q), dest.base);
   // Its triage record goes with it: admit and every pass read a ticket's record from their own batch.
   mkdirSync(join(dest.state, 'triage'), { recursive: true });
   copyFileSync(recFile, join(dest.state, 'triage', `${key}.json`));
@@ -1269,7 +1371,7 @@ function transfer(q, key, to, { sibling = false, mainFirst = false, handOver = f
   writeQueue(dest.queue, tq);
   delete q.tickets[key];
   save(q);
-  return `${key} moved from ${batchWord(from)} to ${batchWord(dest)}: ${said}${stays.length ? ` (its hold on ${stays.join(', ')}, for this batch's files, spine or epic, stays here)` : ''}${ordered.length ? `; ${ordered.join(', ')} still ${ordered.length === 1 ? 'merges' : 'merge'} only once ${key} is Done and landed` : ''}; its next worker starts on ${dest.base}${removed ? `. Its worktree ${removed}, cut from ${baseOf(q)} with no work of its own, was removed` : ''}`;
+  return `${key} moved from ${batchWord(from)} to ${batchWord(dest)}: ${said}${stays.length ? ` (its hold on ${stays.join(', ')}, for this batch's files, spine or epic, stays here)` : ''}${ordered.length ? `; ${ordered.join(', ')} still ${ordered.length === 1 ? 'merges' : 'merge'} only once ${key} is Done and landed` : ''}; ${withPr ? `its fix and review tries run on its branch, its PR now into ${dest.base}` : `its next worker starts on ${dest.base}`}${removed ? `. Its worktree ${removed}, cut from ${baseOf(q)} with no work of its own, was removed` : ''}`;
 }
 
 const [, , cmd, ...args] = process.argv;
@@ -1642,20 +1744,22 @@ switch (cmd) {
   // (batches.mjs batchOnBase) and handed to the supervisor as it takes the ticket, which only §3
   // autopilot-workers yes allows, as for admit --base; a batch started here is taken back if the move is
   // refused.
+  // --retarget: a ticket with an open PR desk opened goes too, its PR moved onto that batch's base (transfer).
   case 'transfer': {
-    const [key, to, branch] = args.filter((a) => a !== '--sibling' && a !== '--main-first');
+    const [key, to, branch] = args.filter((a) => a !== '--sibling' && a !== '--main-first' && a !== '--retarget');
     const sibling = args.includes('--sibling');
     const mainFirst = args.includes('--main-first');
-    if (!key || !to || (to === '--base' && !branch)) throw new Error('usage: queue.mjs transfer <TICKET> <batch | standing | --base <branch>> [--sibling | --main-first]');
+    const retarget = args.includes('--retarget');
+    if (!key || !to || (to === '--base' && !branch)) throw new Error('usage: queue.mjs transfer <TICKET> <batch | standing | --base <branch>> [--sibling | --main-first] [--retarget]');
     if (mainFirst && (sibling || !/^standing$/i.test(to))) throw new Error('queue.mjs transfer: --main-first moves a ticket into the standing batch only, without --sibling. Nothing was moved');
-    if (to !== '--base') { console.log(transfer(q, key, to, { sibling, mainFirst })); break; }
+    if (to !== '--base') { console.log(transfer(q, key, to, { sibling, mainFirst, retarget })); break; }
     ticket(q, key);
     // Starting one hands it to the supervisor with no plan approval, which needs what admit --base needs.
     const grant = permission('autopilot-workers');
     const b = batchOnBase(branch, { mayStart: grant === 'yes', cannot: `starting one without a plan approval needs config §3 ${permissionKey('autopilot-workers')} to be "yes" (it is "${grant}")` });
     if (b.why) throw new Error(`${key} not moved onto ${branch}: ${b.why}. Nothing was moved`);
     let said;
-    try { said = transfer(q, key, b.name, { sibling, handOver: b.started }); } catch (e) { if (b.started) settleStarted(b); throw e; }
+    try { said = transfer(q, key, b.name, { sibling, retarget, handOver: b.started }); } catch (e) { if (b.started) settleStarted(b); throw e; }
     if (b.started) clearStartMark(b);
     console.log(b.started ? `${said}; batch ${b.name} was ${b.adopted ? 'left unsupervised by a cut-off start, taken over' : `started on ${b.base} for it`} and handed to the supervisor` : said);
     break;

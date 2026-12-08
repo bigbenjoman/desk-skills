@@ -550,13 +550,13 @@ export function describeCond(c) {
 }
 
 // Whether commit `a` is an ancestor of `b` in the clone `git(args)` runs in; throws where git cannot say.
-const isAncestor = (git, a, b) => {
+export const isAncestor = (git, a, b) => {
   const r = git(['merge-base', '--is-ancestor', a, b]);
   if (r.ok) return true;
   if (r.code === 1) return false;
   throw new Error(`git merge-base ${a} ${b}: ${String(r.out).split('\n').pop()}`);
 };
-const hasCommit = (git, sha) => git(['cat-file', '-e', `${sha}^{commit}`]).ok;
+export const hasCommit = (git, sha) => git(['cat-file', '-e', `${sha}^{commit}`]).ok;
 
 // Whether `sha` is on origin/<branch>, from a clone that has just fetched it. `git(args)` runs git there
 // and returns {ok, code, out}. A commit the branch lacks can still land while the branch head is an

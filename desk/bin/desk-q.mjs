@@ -55,8 +55,8 @@
 // Timeline, By day and Epics, Costs on home and on a repo, Usage, every Claude and Codex login on this
 // computer, and What's new, the behaviour settings shipped since it was last opened, and clicks on the breadcrumb, the tabs, the rows and home's Levers line (as v, which opens
 // the Levers page); piped output gets the plain text. On a repo's or an epic's Queue, or a ticket's
-// screen, n resolves the selected needs-you item: its options as needs-you.mjs list gives them,
-// numbered, or for an open question a line to type the answer in (tab between the two), recorded by
+// screen, n resolves the selected needs-you item, as enter or a click on a Needs you row of a Queue does: its options as needs-you.mjs list gives them,
+// numbered, or for an open question a line to type the answer in (tab between the two; a digit typed on it while empty picks that option), recorded by
 // needs-you.mjs record as /desk-needs-you records it, as resolve typed after : is.
 // The only queue writes are the move and workers commands, each a queue.mjs command against the queue
 // of the repo named, and resolve's needs-you.mjs record. Usage changes a login's rule or removes it with desk-env's logins set and remove,
@@ -262,13 +262,19 @@ export const REREAD_MS = 30 * 1000;
 const LOG_LINES = 40;
 const MOVE_KEYS = 'shift+↑↓ move · t top · b bottom · + − workers';
 const RESOLVE_KEY = 'n resolve';
+// A row under Needs you on a Queue, a ticket or an item that is not one. Enter resolves it.
+const resolvable = (x) => x?.needs === true;
 // The question before the supervisor goes off, in the terminal's own text colour with its keys bold.
 export const askLine = (name) => segLine([[`Turn off the supervisor for ${name}? Running workers finish.  `, null], ['y', BOLD], [' / ', null], ['n', BOLD]]);
 const ESC = '\x1b[';
 // Mouse reporting in SGR form (1000 + 1006), so a click on the breadcrumb, a tab or a row arrives
 // as ESC [ < button ; column ; row M.
-const ENTER_SCREEN = `${ESC}?1049h${ESC}?25l${ESC}?1000h${ESC}?1006h`;
-export const LEAVE_SCREEN = `${ESC}?1006l${ESC}?1000l${ESC}?25h${ESC}?1049l`;
+// The terminal's title is pushed on entry (22;0t) and popped on leaving (23;0t), so leaving gives back the
+// title it had; a terminal without a title stack ignores both, and keeps desk-q's last title.
+const ENTER_SCREEN = `${ESC}?1049h${ESC}?25l${ESC}?1000h${ESC}?1006h${ESC}22;0t`;
+export const LEAVE_SCREEN = `${ESC}23;0t${ESC}?1006l${ESC}?1000l${ESC}?25h${ESC}?1049l`;
+// OSC 0: the tab and window title, "desk-q" or "desk-q › <repo>", printable text only.
+export const titleSeq = (repo) => `\x1b]0;desk-q${repo ? ` › ${printable(String(repo))}` : ''}\x07`;
 const MOUSE = /\x1b\[<(\d+);(\d+);(\d+)([Mm])/g;
 const PARTIAL_MS = 30;
 const REVERSE = '7';
@@ -435,7 +441,7 @@ export const addWrite = (tool, name, check) => (check?.source === 'found' ? ['se
 // The full-screen view is a place (every repo, a repo, an epic, a ticket) and, for every place but a
 // ticket, a view of it: Queue, Timeline, By day or Epics. Tab, 1–4, w and a click on the tab line change the view
 // and keep the place; Enter, Esc and a click on the breadcrumb change the place and keep the view.
-// ↑↓ select, : takes a command, q quits, and r, while desk is installed at another release than the one
+// ↑↓ select, : takes a command, q quits, and R, while desk is installed at another release than the one
 // it started on, starts it again on that one. Redraws every REFRESH_MS, rereading the queues when their
 // files changed (stateStamp) or REREAD_MS has passed, keeping the selection on the same repo or ticket.
 export function interactive({
@@ -445,7 +451,7 @@ export function interactive({
   addCheckMs = ADD_CHECK_MS, subscriptionWith = deskEnvSubscription, leversWith = rebuildLevers, needsYouWith = needsYouRun, word = null,
   restart = restartInstalled, goKeyWith = checkGoKey,
 } = {}) {
-  // The release it started on, and the installed one while that differs (withRelease), which r restarts on.
+  // The release it started on, and the installed one while that differs (withRelease), which R restarts on.
   const started = startedRelease();
   let newer = null;
   // Started on a repo (`desk-q <repo>`, scopeWord), the screen loads only that repo, as run() does,
@@ -488,7 +494,7 @@ export function interactive({
   // `details`: Home's notes show their raw detail under them (d).
   // `screen`, `crumbs`: what the last build made, which a frame writes without reading anything.
   // `reading`, `held`: an input read is being handled, and the frame it will write when it ends.
-  let view = null, tab = 'queue', sel = 0, selId = null, scroll = null, msg = '', cmd = null, ask = null, screen = null, crumbs = [], done = false, timer = null, probeTimer = null, checkin = false, zoom = 'auto', layout = null;
+  let title = null, view = null, tab = 'queue', sel = 0, selId = null, scroll = null, msg = '', cmd = null, ask = null, screen = null, crumbs = [], done = false, timer = null, probeTimer = null, checkin = false, zoom = 'auto', layout = null;
   let unfold = new Set(), reading = false, held = null, details = false;
   // Usage's account check: `checked` the last one's logins by checkKey, at `checkedAt`; `checking` while
   // one runs. `saving` while a rule change or removal runs, `saveGen` counting the saves begun, and
@@ -577,7 +583,7 @@ export function interactive({
       if (x?.repo) return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · enter change subscription · a add${undo ? ' · u undo' : ''} · ${cmdKeys}` };
       const copy = x?.fix ? ' · y copy command' : '';
       const model = x?.sub?.tool === GO ? 'm model · ' : '';
-      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? `c use for coding · ${newer ? '' : 'r use for reviews · '}${model}` : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
+      return { badge: '', ...s, keys: `↑↓ select · ${VIEW_KEYS} · ${s.rows.length ? `c use for coding · r use for reviews · ${model}` : ''}a add${s.rows.length ? ` · x remove${copy}` : ''}${undo ? ' · u undo' : ''} · ${cmdKeys}` };
     }
     if (tab === 'whatsnew' && hasTabs()) {
       if (!news) {
@@ -615,10 +621,12 @@ export function interactive({
     }
     if (view.kind === 'repo') {
       const rp = repoPlace(repos, view.slug);
+      const mid = `${VIEW_KEYS} · ${rp.q ? `${MOVE_KEYS} · c parked dates · ` : ''}`;
       return { badge: badge([rp]), ...repoParts(rp, { now, width: w, checkin, pinUsage: true }), ...claude(rp.q && !rp.error ? [rp] : null),
-        keys: `↑↓ select · enter open · ${VIEW_KEYS} · ${rp.q ? `${MOVE_KEYS} · c parked dates · ` : ''}${RESOLVE_KEY} · ${cmdKeys}` };
+        keys: `↑↓ select · enter open · ${mid}${RESOLVE_KEY} · ${cmdKeys}`, needsKeys: `enter resolve · ↑↓ select · ${mid}${cmdKeys}` };
     }
-    if (view.kind === 'epic') return { badge: badge([r]), ...repoParts(r, { now, width: w, checkin, epic: view.epic, pinUsage: true }), ...claude(own), keys: `↑↓ select · enter open · ${VIEW_KEYS} · c parked dates · ${RESOLVE_KEY} · ${cmdKeys}` };
+    if (view.kind === 'epic') return { badge: badge([r]), ...repoParts(r, { now, width: w, checkin, epic: view.epic, pinUsage: true }), ...claude(own),
+      keys: `↑↓ select · enter open · ${VIEW_KEYS} · c parked dates · ${RESOLVE_KEY} · ${cmdKeys}`, needsKeys: `enter resolve · ↑↓ select · ${VIEW_KEYS} · c parked dates · ${cmdKeys}` };
     if (!r.q?.tickets?.[view.key]) return { head: [`${view.key} is no longer in ${r.name}'s queue.`], rows: [], foot: [], keys: cmdKeys };
     if (view.kind === 'log') {
       const p = logPath(r, view.key);
@@ -645,6 +653,8 @@ export function interactive({
       try { screen = build(); } catch (e) { screen = { head: [`Could not draw this screen: ${describeCrash(e)}`], rows: [], foot: [], keys: 'esc back · q quit' }; }
       screen = withRelease(screen);
       crumbs = crumbParts();
+      const t = titleSeq(view.slug ? repoOf(view.slug)?.name ?? view.slug : null);
+      if (t !== title) output.write(title = t);
       frame();
     });
   }
@@ -699,7 +709,7 @@ export function interactive({
     // usage lines stay put above it and the keys, a blank line above them.
     // A message's lines are split at `\n`, each wrapped under its own indent.
     const said = String(msg ?? '').split('\n').flatMap((p) => { const lead = /^ */.exec(p)[0]; return wrap(p, w - lead.length).map((l) => lead + l); });
-    const status = [...(screen.usage ? ['', ...screen.usage.map(fit)] : []), ...[...said, ...(ask ? [ask.line ?? askLine(ask.name)] : cmd != null ? [`:${cmd}`] : resolveLine(w) ?? keyLines(screen.keys, w))].filter(Boolean).map(fit)];
+    const status = [...(screen.usage ? ['', ...screen.usage.map(fit)] : []), ...[...said, ...(ask ? [ask.line ?? askLine(ask.name)] : cmd != null ? [`:${cmd}`] : resolveLine(w) ?? keyLines(screen.needsKeys && resolvable(rows[sel]) ? screen.needsKeys : screen.keys, w))].filter(Boolean).map(fit)];
     const room = Math.max(1, h - status.length - pinned.length);
     const first = 1 + head.length;
     let top = 0;
@@ -1063,13 +1073,13 @@ export function interactive({
       choose: () => { if (d.at == null) drop = null; else pickOption(d, d.at); }, close: () => { drop = null; } });
   }
   // The keys an open list of options shares (the dropdown, the model menu): ↑↓ `move` from option `from`
-  // of `count`, enter chooses, esc closes, and ←→, tab and q close it and go on to do what they do.
-  // -> true when the key was the list's.
+  // of `count`, enter chooses, esc closes, and ←→, tab, q and R (while it restarts) close it and go on
+  // to do what they do. -> true when the key was the list's.
   function listKey(str, key, { from, count, move, choose, close }) {
     if (key.name === 'up' || key.name === 'down') { if (count) move(Math.max(0, Math.min(count - 1, from + (key.name === 'up' ? -1 : 1)))); return true; }
     if (key.name === 'return' || key.name === 'enter') { choose(); return true; }
     if (key.name === 'escape') { close(); return true; }
-    if (['left', 'right', 'tab'].includes(key.name) || str === 'q') { close(); return false; }
+    if (['left', 'right', 'tab'].includes(key.name) || str === 'q' || (str === 'R' && newer)) { close(); return false; }
     return true;
   }
   // c or r: the selected subscription becomes the coding or reviews default at once (desk-env subscription
@@ -1251,15 +1261,18 @@ export function interactive({
   // or for an open question the answer line first; tab switches between the two. The choice is recorded
   // by needs-you.mjs record, and the queues are reread so the screen shows what it did.
   const resolveOpen = () => ['pick', 'text'].includes(resolving?.phase);
-  function resolveKey(rows) {
+  // `orOpen`, from enter on a Needs you ticket row, is where it goes instead when the item has no options.
+  function resolveKey(rows, orOpen = null) {
     const x = view.kind === 'ticket' ? null : rows[sel];
     const key = view.kind === 'ticket' ? view.key : x?.item ?? x?.id;
     if (!key) { msg = 'Select a row under Needs you first.'; return; }
-    startResolve({ word: x?.word ?? repoOf(x?.open?.slug ?? view.slug)?.word, key });
+    startResolve({ word: x?.word ?? repoOf(x?.open?.slug ?? view.slug)?.word, key, orOpen });
   }
+  const resolvesHere = () => ['repo', 'epic'].includes(view.kind) && tab === 'queue';
   // `pick` and `text` come from a resolve typed after :, which records without opening the strip
   // unless the option needs text it was not given.
-  function startResolve({ word, key, pick = null, text = '' }) {
+  function startResolve({ word, key, pick = null, text = '', orOpen = null }) {
+    if (!word && orOpen) return go(orOpen);
     if (resolving) { msg = resolving.phase === 'recording' ? 'Still recording the last answer.' : `Still reading ${resolving.key}'s options.`; return; }
     if (!word) { msg = `${key} is in no batch desk-q can name, so it has nothing to resolve here.`; return; }
     resolving = { word, key, phase: 'loading' };
@@ -1278,6 +1291,7 @@ export function interactive({
         const item = itemFor(list, key, word);
         if (!item) {
           resolving = null;
+          if (orOpen) { go(orOpen); return draw(); }
           msg = `${key} is not on the needs-you list, so it has no options to pick. One put off with not-now still takes :resolve ${word} ${key} drop.`;
           return draw();
         }
@@ -1300,7 +1314,8 @@ export function interactive({
     });
     frame();
   }
-  // The keys while the strip or the answer line is open: digits pick, enter records, esc cancels.
+  // The keys while the strip or the answer line is open: digits pick, enter records, esc cancels. An
+  // empty answer line takes a digit naming an option as that pick; once it holds text, digits are typed.
   function resolveInput(str, key) {
     const s = resolving;
     if (key.name === 'escape') { resolving = null; msg = ''; return; }
@@ -1308,8 +1323,8 @@ export function interactive({
       if (s.question) resolving = s.phase === 'pick' ? { ...s, phase: 'text', action: freeTextAction(s.item), text: '' } : { ...s, phase: 'pick' };
       return;
     }
-    if (s.phase === 'pick') {
-      const a = /^[1-9]$/.test(str ?? '') ? s.item.actions[Number(str) - 1]?.action : null;
+    const a = /^[1-9]$/.test(str ?? '') ? s.item.actions[Number(str) - 1]?.action : null;
+    if (s.phase === 'pick' || (a && s.question && !s.text)) {
       if (!a) return;
       // An option's own text line is named for it; only the question's free-text option is its answer line.
       if (takesText(a)) resolving = { ...s, phase: 'text', action: a, text: '', question: s.question && a === freeTextAction(s.item) };
@@ -1370,7 +1385,8 @@ export function interactive({
       if (!pickable(screen.rows[i])) return draw();
       sel = i; selId = screen.rows[i]?.id ?? null;
       const o = screen.rows[i]?.open;
-      if (o) go(o);
+      if (resolvesHere() && resolvable(screen.rows[i])) resolveKey(screen.rows, o);
+      else if (o) go(o);
       else if (usageTab() && screen.rows[i].repo && !adding && col >= DROP_IN && col < DROP_IN + R_RUNS) openDrop(screen.rows[i]);
     }
     draw();
@@ -1521,18 +1537,20 @@ export function interactive({
       // A ticket's keys name the PR of its selected blocker, and Usage's whether the selected login has a
       // sign-in command to copy, so a new selection there is a new screen.
       return (view.kind === 'ticket' || usageTab()) && selId !== was ? draw() : frame();
-    } else if (usageTab() && (['x', 'u', 'y'].includes(str) || (['c', 'r'].includes(str) && rows[sel]?.sub && !(str === 'r' && newer)))) usageKey(str, rows[sel]); // r restarts while a newer release waits, as its banner says
+    } else if (usageTab() && (['x', 'u', 'y'].includes(str) || (['c', 'r'].includes(str) && rows[sel]?.sub))) usageKey(str, rows[sel]);
     else if (usageTab() && str === 'm' && rows[sel]?.sub && !adding) openModels(rows[sel]);
     else if (usageTab() && str === 'a') addKey(rows[sel]);
     else if (usageTab() && (key.name === 'return' || key.name === 'enter') && rows[sel]?.repo && !adding) openDrop(rows[sel]);
     else if (newsTab() && str === 'o') optInKey(rows[sel]);
     else if (newsTab() && (key.name === 'return' || key.name === 'enter')) { if (rows[sel]?.setting) msg = detailText(rows[sel].setting); }
+    else if ((key.name === 'return' || key.name === 'enter') && resolvesHere() && resolvable(rows[sel])) resolveKey(rows, rows[sel].open);
     else if (key.name === 'return' || key.name === 'enter') { const o = rows[sel]?.open; if (o) go(o); }
-    else if (str === 'n' && ((['repo', 'epic'].includes(view.kind) && tab === 'queue') || view.kind === 'ticket')) resolveKey(rows);
+    else if (str === 'n' && (resolvesHere() || view.kind === 'ticket')) resolveKey(rows);
     else if (key.name === 'escape' && adding && usageTab()) stopWaiting();
     else if (key.name === 'escape') back();
     else if (str === 'q') return finish(0);
-    else if (str === 'r' && newer) return finish(0, () => restart());
+    // R, not r, restarts: r is Usage's reviews key, and a restart is rare and announced by its banner.
+    else if (str === 'R' && newer) return finish(0, () => restart());
     else if (str === ':') { cmd = ''; msg = ''; return frame(); }
     else if (str === 'a' && view.kind === 'overview' && tab === 'queue') view = { ...view, all: !view.all };
     else if (['a', 'y', 'f'].includes(str) && view.kind === 'ticket' && screen?.can?.[str]) { if (!unfold.delete(str)) unfold.add(str); msg = ''; }
@@ -1631,6 +1649,8 @@ const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
+// Run under node, a terminal that names its tabs by process would say "node".
+if (isMain) process.title = 'desk-q';
 // `desk-q rollback <commit>`: the release watch's rollback, on demand (release-watch.mjs). It reads no
 // queue. Not awaited: release-watch's imports reach back into this module, which must finish loading first.
 if (isMain && process.argv[2] === 'rollback') {

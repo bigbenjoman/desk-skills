@@ -22,7 +22,7 @@ export function coveredRefusal(r, state) {
 export function askCovered(at, key, over, now = Date.now()) {
   const state = repoStateOf(at);
   const prefix = coveredAskPrefix(key);
-  const text = `${prefix} by ${over.path}: ${over.share}. Build it anyway (then /desk-admit ${key} again admits it), narrow it to the part not covered (then /desk-admit ${key} again), or drop it?`;
+  const text = `${prefix} by ${over.path}: ${over.share}. Build it anyway (then /desk-admit ${key} again admits it), narrow it to the part not covered (answer narrow, then edit the ticket: desk admits it again once it is edited), or drop it?`;
   for (const a of readAsks(state)) if (a.text.startsWith(prefix) && a.text !== text) removeAsk(state, a.id);
   return addAsk(state, text, now, { until: [key], settles: 'admit', choice: { options: COVERED_CHOICES } });
 }
@@ -34,5 +34,5 @@ export function askCovered(at, key, over, now = Date.now()) {
 export function coveredPark(r, state) {
   const over = coveredRefusal(r, state);
   if (!over) return null;
-  return `${coveredWhy(over)}. Build it anyway (answer build), narrow it to the part not covered (edit the ticket, then answer narrowed), or drop it (queue.mjs drop ${r.ticket})?`;
+  return `${coveredWhy(over)}. Build it anyway (answer build), narrow it to the part not covered (answer narrowed, then edit the ticket), or drop it (queue.mjs drop ${r.ticket})?`;
 }
