@@ -1028,7 +1028,7 @@ function ghApi(path) {
 
 // Every job of a run, every attempt included, or null when a page could not be read (the budget ran
 // out, or the call failed).
-function readJobs(get, repo, id) {
+export function readJobs(get, repo, id) {
   const js = [];
   for (let p = 1; ; p++) {
     let page;

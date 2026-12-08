@@ -213,11 +213,19 @@ const dependabot = wf(`  inverted:
 `);
 t('a Dependabot branch to self-hosted fails; != and fromJSON forms pass', linted(dependabot), 'inverted@5');
 
-// This repo's own workflows: hosted labels only, so nothing to lint.
+// This repo's own workflows: hosted, or the AWS label its .github/desk-ci.yml declares (DS-1403's
+// overflow), so nothing to lint, read with that file or without it.
 const ownWf = (f) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../.github/workflows', f), 'utf8');
 const own = ownWf('tests.yml');
-t('own workflow classifies', placed(own), 'plan=self-hosted@34 types=self-hosted@151 shard=self-hosted@171 bash32_shard=self-hosted@237 tests=self-hosted@286 record=self-hosted@348');
+t('own workflow classifies', placed(own), 'plan=self-hosted@40 types=self-hosted@157 shard=self-hosted@177 bash32_shard=self-hosted@243 tests=self-hosted@292 record=self-hosted@354');
 t('own workflow lints clean', linted(own), '');
+{
+  const cfg = parseCiConfig(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../.github/desk-ci.yml'), 'utf8'));
+  const files = ['tests.yml', 'base-tests.yml', 'ci-overflow.yml', 'aws-fallback-watch.yml', 'behaviour-change.yml', 'ci-main-red.yml', 'nightly-macos.yml'];
+  t('DS-1403 own desk-ci.yml: one AWS label, no finding, every other workflow kept hosted', `${cfg.awsLabels} ${cfg.findings.length} ${cfg.hostedWorkflows.join(',')}`,
+    'studia-linux-arm64-4cpu 0 aws-fallback-watch.yml,behaviour-change.yml,ci-main-red.yml,nightly-macos.yml');
+  t('DS-1403 every own workflow lints clean with its AWS label declared', files.map((f) => linted(ownWf(f), { awsLabels: cfg.awsLabels, hostedWorkflow: cfg.hostedWorkflows.includes(f) })).join(''), '');
+}
 
 // The bash 3.2 shards start straight after the plan, which runs the bash 3.2 check and builds bash 3.2
 // for them; the check fails nothing in the plan, and the tests job fails on it by name.
