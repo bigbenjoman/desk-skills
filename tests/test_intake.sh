@@ -1566,8 +1566,24 @@ cleared E-49
 startepic E-51 E-52; drafted "$PART" E-52; out=$(admit E-51 --by ben); clear_calls
 editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P0"), owners: { AC1: "E-52" } }, drop: [] }))' "$PART")"
 answer E-51 "Launch Priority is the top one"; out=$(btick)
-check "DS-1317: a priority only the person sets that their edit does not name is filed with no approval" 'grep -q "customfield_10207=P0$" "$T/jira.calls" && ! grep -q -- "--approved" "$T/jira.calls"'
+check "DS-1317: a priority only the person sets that their edit does not name is taken out, and the person is asked for it" '! grep -q "^create" "$T/jira.calls" && ! grep -q "Launch Priority: P0" "$ES/E-51/feature.json" && ! grep -q approved "$ES/E-51/feature.json" && grep -q "its spine has no value for Launch Priority" <<< "$(pq E-51)"'
 cleared E-51
+# A value only the person sets already on the draft with no approval (a plan drafted before the drafter
+# lost it) is not approved by a later edit that only mentions it.
+startepic E-59 E-60; drafted "$PART" E-60; out=$(admit E-59 --by ben); clear_calls
+node -e 'const fs = require("fs"); const p = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); p.draft = p.draft.replace("Launch Priority: TBD", "Launch Priority: P0"); fs.writeFileSync(process.argv[1], JSON.stringify(p))' "$ES/E-59/feature.json"
+editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P0"), owners: { AC1: "E-60" } }, drop: [] }))' "$PART")"
+answer E-59 "Give AC1 to E-60 for the P0 incident"; out=$(btick)
+check "DS-1317: an edit that only mentions a value already on the draft without approval approves nothing, and the person is asked for it" '! grep -q "^create" "$T/jira.calls" && ! grep -q approved "$ES/E-59/feature.json" && ! grep -q "Launch Priority: P0" "$ES/E-59/feature.json" && grep -q "its spine has no value for Launch Priority" <<< "$(pq E-59)"'
+cleared E-59
+# Only the draft's header lines are read for a value only the person sets: a body line that reads alike stays.
+startepic E-61 E-62; drafted "${PART/Launch Priority: TBD/Launch Priority: P2}
+The fixture reads:
+Priority: P0" E-62; out=$(admit E-61 --by ben); clear_calls
+check "DS-1317: the drafter's body line reading as a priority only the person sets is kept" 'grep -q "Priority: P0" "$ES/E-61/feature.json" && grep -q "Launch Priority: P2" "$ES/E-61/feature.json"'
+answer E-61 start; out=$(btick)
+check "DS-1317: that body line reaches the filed description, and the spine files with the drafted priority" 'grep -q "^Priority: P0$" "$ES/E-61/spine.md" && grep -q "customfield_10207=P2$" "$T/jira.calls"'
+cleared E-61
 startepic E-55 E-56; drafted "${PART/Launch Priority: TBD/Launch Priority: P0}" E-56; out=$(admit E-55 --by ben); clear_calls
 check "DS-1317 AC2: a priority only the person sets that the drafter writes is left out, and the person is asked for it with every value" '! grep -q "Launch Priority" "$ES/E-55/feature.json" && grep -q "its spine has no value for Launch Priority (customfield_10207), one of P0, P1, P2 " <<< "$(pq E-55)"'
 editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD\n", ""), owners: { AC1: "E-56" } }, drop: [] }))' "$PART")"
@@ -1578,6 +1594,7 @@ startepic E-57 E-58; drafted "$PART" E-58; out=$(admit E-57 --by ben); clear_cal
 editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P0"), owners: { AC1: "E-58" } }, drop: [] }))' "$PART")"
 answer E-57 "Launch Priority P0"; out=$(btick); rm -f "$T/create.recordfails"
 check "DS-1317: a spine filed whose approval could not be recorded keeps its key, so nothing files it twice" '[ "$(grep -c "^create" "$T/jira.calls")" = 1 ] && [ "$(eget E-57 tickets.E-11.state)" = triaged ] && [ "$(node -e "console.log(JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\")).spine)" "$ES/E-57/feature.json")" = E-11 ]'
+check "DS-1317: the start says the approval was not recorded, from desk-jira's error rather than its readback, once" 'grep -q "its spine E-11 was filed, though desk-jira then failed: E-11 now has customfield_10207=P0, but recording the decision on the ticket failed: comment it by hand" <<< "$out" && ! grep -q spine_note "$ES/E-57/feature.json"'
 cleared E-57
 startepic E-53 E-54; drafted "$PART" E-54; out=$(admit E-53 --by ben); clear_calls
 editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P9"), owners: { AC1: "E-54" } }, drop: [] }))' "$PART")"

@@ -168,14 +168,16 @@ function headerOf(line, known) {
   return null;
 }
 
-// A draft's parts: {summary, type, headers: [{key, value}], blocks: [KEY], body}. `keys` are the lower-case
-// names of the fields this spine carries, headers as well as the filing ones. With no `size` among them a
-// `Size:` line belongs to the body, as its first line, where triage reads it.
+// A draft's parts: {summary, type, headers: [{key, value}], blocks: [KEY], body, lines, headerLines}. `keys`
+// are the lower-case names of the fields this spine carries, headers as well as the filing ones. With no
+// `size` among them a `Size:` line belongs to the body, as its first line, where triage reads it. `lines`
+// is the trimmed draft's lines, and `headerLines` [{line, key, value}] the ones taken as headers, by index.
 export function parseDraft(draft, { keys = [] } = {}) {
   const lines = String(draft).trim().split('\n');
   const sizeField = keys.includes('size');
   const known = (k) => FILING_KEY.test(k) || keys.includes(k);
   const headers = [];
+  const headerLines = [];
   const taken = new Set();
   let sizeLine = null;
   // Reads headers from line `from`, past any other labelled line, up to the first line of prose: where it stopped.
@@ -187,6 +189,7 @@ export function parseDraft(draft, { keys = [] } = {}) {
       const h = headerOf(l, known);
       if (h) {
         taken.add(i);
+        headerLines.push({ line: i, ...h });
         if (h.key === 'size' && !sizeField) sizeLine = l; else headers.push(h);
       } else if (CONTEXT_LINE.test(l) || !LABELLED.test(l)) break;
     }
@@ -211,6 +214,8 @@ export function parseDraft(draft, { keys = [] } = {}) {
     headers,
     blocks: [...new Set(headers.filter((h) => h.key === 'blocks').flatMap((h) => h.value.match(ISSUE_KEY) ?? []))],
     body: [...(sizeLine ? [sizeLine] : []), ...lines.filter((_, i) => !taken.has(i))].join('\n').trim(),
+    lines,
+    headerLines,
   };
 }
 
@@ -307,16 +312,18 @@ function readSpine(draft, env) {
   return { ...parsed, fields, missing: absent.map((id) => fieldLine(id, typeCatalog(), { withUserOnly: true })), invalid, unread: catalog.why };
 }
 
-// `draft` without a header giving a §4 Priorities only you set value: the drafter may not choose one, so
-// the person is asked for it.
+// `draft` without a header giving a §4 Priorities only you set value, so the person is asked for it: the
+// drafter may not choose one, nor an editor the person's edit did not ask to. Only a line the draft's
+// header walk took is dropped (parseDraft, read as readSpine reads it), never a body line that reads alike.
 function withoutTop(draft, env) {
   const top = userOnly();
-  if (!top.length || !spineFields().includes(priorityField())) return draft;
-  const named = fieldKeys(priorityField(), fieldCatalog(null, env));
-  return draft.split('\n').filter((l) => {
-    const h = headerOf(l.trim(), (k) => named.includes(k));
-    return !(h && top.includes(h.value.toLowerCase()));
-  }).join('\n');
+  const any = spineFields();
+  if (!top.length || !any.includes(priorityField())) return draft;
+  const catalog = fieldCatalog(null, env);
+  const named = fieldKeys(priorityField(), catalog);
+  const p = parseDraft(draft, { keys: any.flatMap((id) => fieldKeys(id, catalog)) });
+  const drop = new Set(p.headerLines.filter((h) => named.includes(h.key) && top.includes(h.value.toLowerCase())).map((h) => h.line));
+  return drop.size ? p.lines.filter((_, i) => !drop.has(i)).join('\n') : draft;
 }
 
 // What the person is asked when a spine lacks a field it must carry.
@@ -653,7 +660,9 @@ function fileSpine({ epic, state, env, draft, approved }) {
   const key = E.createdJiraKey(r.stdout);
   // A key printed is a spine filed, even where a step after it failed (recording an approval on it):
   // kept, so the next start does not file a second one, and the failure is said.
-  if (key) return r.status === 0 ? { key } : { key, note: `its spine ${key} was filed, but ${lastLine(r).replace(/^desk-jira: /, '')}` };
+  // The failure is stderr's last line: stdout ends on what desk-jira read back of the filed spine.
+  const failed = String(r.stderr ?? '').trim().split('\n').pop() || lastLine(r);
+  if (key) return r.status === 0 ? { key } : { key, note: `its spine ${key} was filed, though desk-jira then failed: ${failed.replace(/^desk-jira: /, '')}` };
   return { why: `filing its spine was refused (${lastLine(r)})` };
 }
 
@@ -671,8 +680,21 @@ function linkSpine({ spine, env, draft }) {
 }
 
 // Seeds the batch with `children` (and, in feature mode, the spine, filed first) and takes the epic out
-// of it: -> {lines} or {why}.
-function startPlan({ epic, state, env, children }) {
+// of it: -> {lines} or {why}. A note fileSpine left on the filed spine (an approval it could not record)
+// is kept in feature.json beside the key until it is said, on whichever answer this start gives, as a
+// start cut short after filing never files again.
+function startPlan(args) {
+  const r = seedPlan(args);
+  const path = join(args.state, 'feature.json');
+  const plan = readJson(path, null);
+  const note = plan?.spine_note;
+  if (!note) return r;
+  const { spine_note: _said, ...rest } = plan;
+  writeFileSync(path, `${JSON.stringify(rest, null, 2)}\n`);
+  return r.why ? { why: `${r.why}; ${note}` } : { ...r, lines: [r.lines[0], note, ...r.lines.slice(1)] };
+}
+
+function seedPlan({ epic, state, env, children }) {
   let v = planOf(children, env);
   if (v.why) return v;
   // Asked before the spine is filed, so a plan that cannot start leaves nothing in Jira.
@@ -680,7 +702,6 @@ function startPlan({ epic, state, env, children }) {
   const early = unsettled(v);
   if (early) return early;
   let spine = null;
-  let note = null;
   if (wantsSpine(v, epic)) {
     const path = join(state, 'feature.json');
     const plan = readJson(path, null);
@@ -691,8 +712,7 @@ function startPlan({ epic, state, env, children }) {
       const f = fileSpine({ epic, state, env, draft: plan.draft, approved: plan.approved });
       if (f.why) return f;
       spine = f.key;
-      note = f.note ?? null;
-      writeFileSync(path, `${JSON.stringify({ ...plan, spine }, null, 2)}\n`);
+      writeFileSync(path, `${JSON.stringify({ ...plan, spine, ...(f.note ? { spine_note: f.note } : {}) }, null, 2)}\n`);
     }
     const unlinked = linkSpine({ spine, env, draft: plan.draft });
     if (unlinked) return { why: unlinked };
@@ -725,7 +745,7 @@ function startPlan({ epic, state, env, children }) {
   const why = stale.reduce((w, t) => w ?? q(['set', t.key, 'park=null']), null) ?? (ask ? q(['park', epic, ask]) : q(['drop', epic]));
   if (why) return { why: `its queue could not be written (${why})` };
   return { lines: [`${epic}'s feature batch started on ${after.base ?? 'its feature branch'}${spine ? `, with its spine ${spine} first` : ''}: ${children.length} ${children.length === 1 ? 'child' : 'children'} seeded by plan-batch`,
-    ...(note ? [note] : []), ...(ask ? [`${epic} stays parked for you in /desk-needs-you: ${ask}`] : [])] };
+    ...(ask ? [`${epic} stays parked for you in /desk-needs-you: ${ask}`] : [])] };
 }
 
 // Applies an edit to the plan, then starts the batch: -> {lines} or {why} (asked again).
@@ -747,15 +767,22 @@ function editPlan({ epic, state, env, children, edit, claude }) {
   if (e.plan) {
     const spine = readSpine(e.plan.draft, env);
     if (spine.invalid.length) return { why: `your edit could not be applied: ${spine.invalid.join('; ')}` };
-    // A priority only the person sets is approved by their own edit when that edit put it on the spine
-    // and names it. One already there counts only with an earlier edit's approval (the drafter never
-    // leaves one: withoutTop), and keeps it. Any other approval is dropped.
+    // A priority only the person sets is approved by their own edit only when the edit changed the
+    // spine's priority to it and names it. One already there keeps an earlier edit's approval of that
+    // same value. Any other such value (left by an earlier editor, or by a plan drafted before the
+    // drafter lost it: withoutTop) is taken out of the draft, so the person is asked for it, and any
+    // other approval is dropped. A passing mention of a value already there approves nothing.
     const same = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
     const top = topValue(spine);
-    const had = topValue(readSpine(plan.draft, env));
-    const was = same(had, plan.approved?.value) ? had : null;
-    if (top && !same(top, was) && holdsWord(edit, top)) e.plan.approved = { value: top, said: String(edit) };
-    else if (!top || !same(e.plan.approved?.value, top)) delete e.plan.approved;
+    const old = readSpine(plan.draft, env);
+    const had = old.fields.map((f) => f.split('=')).find(([id]) => id === priorityField())?.slice(1).join('=').trim() ?? null;
+    const set = top && !same(top, had) && holdsWord(edit, top);
+    const keep = top && same(top, had) && same(plan.approved?.value, top);
+    if (set) e.plan.approved = { value: top, said: String(edit) };
+    else if (!keep) {
+      delete e.plan.approved;
+      if (top && !plan.spine) e.plan.draft = withoutTop(e.plan.draft, env);
+    }
     writeFileSync(path, `${JSON.stringify(e.plan, null, 2)}\n`);
   }
   const v = planOf(kept, env);
