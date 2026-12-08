@@ -426,9 +426,10 @@ function Permission({ p, onAnswer }) {
       className="flex flex-col gap-1.5 rounded-md border border-needs-bd bg-needs-bg px-3 py-2 text-[13px] outline-none focus-visible:shadow-[0_0_0_2px_var(--focus)]">
       <span className="flex flex-wrap items-baseline gap-x-2">
         <span>{head}</span>
-        {what && <code className="max-h-64 overflow-auto whitespace-pre-wrap font-mono text-[12.5px] font-medium break-all">{what}</code>}
+        {what && <code className="whitespace-pre-wrap font-mono text-[12.5px] font-medium break-all">{what}</code>}
       </span>
-      {rest && <code className="max-h-40 overflow-auto whitespace-pre-wrap font-mono text-[12px] break-all text-muted-fg">{rest}</code>}
+      {/* Never capped or scrolled: the card grows to show every line Allow would run. */}
+      {rest && <code className="whitespace-pre-wrap font-mono text-[12px] break-all text-muted-fg">{rest}</code>}
       {pending ? (
         <span className="flex flex-wrap items-center gap-2">
           <WriteButton variant="primary" disabled={busy} aria-keyshortcuts="y" onClick={() => answer('allow')}>Allow once<span aria-hidden="true" className="ml-1.5"><Kbd>y</Kbd></span></WriteButton>
