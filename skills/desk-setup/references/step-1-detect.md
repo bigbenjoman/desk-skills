@@ -45,6 +45,7 @@ find . -maxdepth 3 \( -name node_modules -o -name .git -o -name .venv \) -prune 
   -o -name Makefile -o -name 'docker-compose*.yml' -o -name 'compose*.yml' -o -name vercel.json \) -print | sort
 jq -r '.packageManager // empty, (.scripts // {} | to_entries[] | "\(.key)\t\(.value)")' package.json
 find . -maxdepth 1 \( -name .claude -o -name .agents -o -iname claude.md -o -iname agents.md \) -print
+node ~/.claude/desk/bin/lfs.mjs in-use .; git lfs version   # the .gitattributes declaring Git LFS, and is git-lfs installed?
 # §4 pre-push and PR-description checks: what CI runs, and any hook already in charge of pushes
 grep -rnE 'run:|pull_request\.(body|title)|PR_BODY' .github/workflows 2>/dev/null
 git config --get core.hooksPath
@@ -110,6 +111,13 @@ How to turn what you find into rows:
   user every line it prints: how many tickets in flight came in under the old row, and that they
   keep working (an `issue-<n>` ticket's PR still closes its issue). It prints nothing when no ticket
   is affected.
+- **Git LFS.** Where a `.gitattributes` the scan lists declares `filter=lfs` and `git lfs version`
+  fails, tell the user this repo keeps files in Git LFS and git-lfs is not installed, and how to
+  install it, as their own action: `brew install git-lfs` on macOS, `sudo apt install git-lfs` on
+  Linux or WSL, then `git lfs install` once. Say that a worker's worktree holds pointer files and
+  pulls the real ones only when its ticket renders, needs a database or needs local services, so a
+  ticket that needs them fails worktree setup until it is installed. With git-lfs installed, or no
+  `filter=lfs`, say nothing.
 - **Jira credentials.** If `desk-jira where` shows no email or token, tell the user to write them
   (`CREDS` from `desk-env where`), as their own action, and wait:
 
