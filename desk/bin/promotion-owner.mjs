@@ -18,7 +18,7 @@
 // base are not), is one needs-you item naming the owner and the step (needs-you.mjs ownerItems). The
 // driver clears the record once the PR merges or closes, or the row is off.
 //
-// While the feature batch's children are not all merged into the base (gate.mjs promotionReadiness, the
+// While the feature batch's children are not all merged into the base (batch-state.mjs promotionReadiness, the
 // answer the driver's epic PR hold and `gate.mjs may-arm` read too), an auto-merge armed on its promotion
 // PR would land the half-finished epic once its required checks pass, so the driver turns it off
 // (armedStep): drive prints a `disarm` line, which merge-driver.sh's disarm takes, under "Promotion
@@ -38,8 +38,9 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { lock, unlock } from './dir-lock.mjs';
 import { execGit } from './remote-git.mjs';
+import { promotionReadiness, unreadyWhy } from './batch-state.mjs';
 import { lastPromotionRecorded, orchestratorHolder } from './batches.mjs';
-import { normaliseRollup, parseStateChecks, promotionReadiness, unreadyWhy } from './gate.mjs';
+import { normaliseRollup, parseStateChecks } from './gate.mjs';
 import { baseGateRed, baseChecksHold } from './pass/base-gate.mjs';
 import { logTaken } from './standing.mjs';
 

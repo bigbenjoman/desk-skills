@@ -223,7 +223,7 @@
 # batch's epic PR while it is held for its children (a child not through, or holds they carried in), and,
 # under §3b "Promotion owner" shadow or on (off reads nothing), one on a feature batch's promotion PR while a
 # child has not merged into the base: GitHub would merge either once its required checks pass, landing a
-# half-finished epic. Both read gate.mjs promotionReadiness, as `gate.mjs may-arm <n>` does, at most once
+# half-finished epic. Both read batch-state.mjs promotionReadiness, as `gate.mjs may-arm <n>` does, at most once
 # every 5 minutes, and say in one line why and which children are open. The one PR it may undraft
 # is a feature batch's promotion PR, which it owns: once green with the base gate passed at its head,
 # under §3b "Promotion owner" on and §3 pr-ready (promotion-owner.mjs). Every loop, at most once every
@@ -1360,15 +1360,15 @@ instruction_held(){ # instruction_held <n> <key> <gate json> -> 0 when the merge
 # An epic batch not in feature mode lands its base through one epic PR into §0 Default branch, which
 # pass.mjs opens once every child has merged and records as the queue's promotion. Out of draft it is
 # merged as a child is, under the epic's key. Holds its children carried into the base leave it to a
-# person, as pass.mjs says. Whether its children are through is gate.mjs promotionReadiness, the answer
+# person, as pass.mjs says. Whether its children are through is batch-state.mjs promotionReadiness, the answer
 # promotion-owner.mjs and `gate.mjs may-arm` read too. -> `<n>\t<epic key>\tepic` for one to try, or nothing.
 epic_pr(){
   local line n key carried open why st view
-  line=$(node --input-type=module - "$GATE" "$DESK_QUEUE" <<'NODE'
+  line=$(node --input-type=module - "$DESK_RUN_BIN/batch-state.mjs" "$DESK_QUEUE" <<'NODE'
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-const [gate, qf] = process.argv.slice(2);
-const { promotionReadiness, unreadyWhy } = await import(pathToFileURL(gate).href);
+const [bs, qf] = process.argv.slice(2);
+const { promotionReadiness, unreadyWhy } = await import(pathToFileURL(bs).href);
 let q = {};
 try { q = JSON.parse(readFileSync(qf, 'utf8')); } catch { process.exit(0); }
 const r = promotionReadiness(q);
@@ -1443,7 +1443,7 @@ epic_armed(){ # epic_armed <n> <why> [<the PR as gh pr view read it>]
 # and a feature batch's promotion PR, which this driver owns, has its steps taken: its base synced once
 # it lags past half of §3b "Promotion lag cap (hours)", and it is taken out of draft once green with the
 # base gate passed at its head (promotion-owner.mjs, under §3b "Promotion owner"). While its children
-# are not all merged into the base (gate.mjs promotionReadiness), an auto-merge armed on it is turned
+# are not all merged into the base (batch-state.mjs promotionReadiness), an auto-merge armed on it is turned
 # off: under "Promotion owner" shadow or on, promotion-owner.mjs hands it back as a `disarm` line, which
 # this driver's disarm takes (logged and recorded as every disarm is); the sync and undraft wait for on.
 # Looked at once every PROMOTION_OWNER_SECS at most, since it reads the PR and fetches.

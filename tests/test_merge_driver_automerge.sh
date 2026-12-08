@@ -3,7 +3,7 @@
 # layer: L3
 # The real merge-driver.sh, promotion-owner.mjs and gate.mjs, one loop at a time, set up by
 # merge_driver_setup.sh. The driver turns off an auto-merge armed on the batch's promotion or epic PR
-# while it is not ready (gate.mjs promotionReadiness). A feature's promotion PR is disarmed under §3b
+# while it is not ready (batch-state.mjs promotionReadiness). A feature's promotion PR is disarmed under §3b
 # "Promotion owner" shadow and on, and left under off; an epic PR, the driver's to merge, is disarmed
 # whatever that row says, as every PR it holds is. Nothing is touched once the children are through, or
 # with nothing armed.
@@ -58,7 +58,7 @@ po_config off; feature_setup off state=running; aloop
 check "promotion PR, children open, owner off: nothing read, nothing disarmed" \
   '[ "$(disarmed_calls 701)" = 0 ] && [ "$(armed 701)" = true ] && ! echo "$out" | grep -q "disarm"'
 
-po_config on; feature_setup done "branch=fix/T-71" "state=done" "result.pr=710" "merged_at=2026-12-06T11:00:00Z"; aloop
+po_config on; feature_setup through "branch=fix/T-71" "state=done" "result.pr=710" "merged_at=2026-12-06T11:00:00Z"; aloop
 check "promotion PR, every child merged into the base: an armed auto-merge is left alone" \
   '[ "$(disarmed_calls 701)" = 0 ] && [ "$(armed 701)" = true ] && ! echo "$out" | grep -q "disarm"'
 
@@ -99,7 +99,7 @@ po_config on; epic_setup carried branch=fix/T-61 state=done result.pr=610 merged
 check "epic PR, its children carried §4 Merge holds into the base: held for the person, and disarmed" \
   'echo "$out" | grep -qF "epic PR #601 HELD: its children carried §4 Merge holds into feat/TE" && [ "$(disarmed_calls 601)" = 1 ] && [ "$(armed 601)" = false ]'
 
-po_config on; epic_setup done branch=fix/T-61 state=done result.pr=610 merged_at=2026-12-06T10:00:00Z; aloop
+po_config on; epic_setup through branch=fix/T-61 state=done result.pr=610 merged_at=2026-12-06T10:00:00Z; aloop
 check "epic PR, every child through: an armed auto-merge is left alone" \
   '[ "$(disarmed_calls 601)" = 0 ] && ! echo "$out" | grep -q "#601 auto-merge disarmed"'
 
