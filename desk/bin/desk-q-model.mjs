@@ -3657,17 +3657,30 @@ function windowCell(x, k, now) {
 // subscription list` gives it: each window it has as { pct, resets_at (epoch ms or null), status }, null
 // with no reading of it, and the windows it lacks in `none`; `why` where its reading cannot be read; the
 // workers running on it ({ local, cloud }, null where desk does not count them, as for a Codex login); and
-// its limit while one holds ({ type, at }, epoch ms).   -> [{ n, reading, workers, limit }]
-export function subscriptionUsageJson(repos, { now = Date.now() } = {}) {
-  return usageTable(repos, now).all.filter((x) => x.n != null).map((x) => {
+// its limit while one holds ({ type, at }, epoch ms), the default's that a fallback switch keeps too
+// (fallbackOut). `plan_label` and `model_label` are the PLAN and MODEL cells' words. `checked` is the
+// account check's Map by checkKey: `unusable` is then { label, why } for a login desk won't use, else null.
+//   -> [{ n, plan_label, model_label, unusable, reading, workers, limit }]
+export function subscriptionUsageJson(repos, { now = Date.now(), checked = null } = {}) {
+  return usageTable(repos, now, checked).all.filter((x) => x.n != null).map((x) => {
     const reading = { none: [], why: x.reading?.why ?? null };
     for (const k of ['five_hour', 'seven_day', 'monthly']) {
       if (!hasWindow(x, k)) { reading.none.push(k); reading[k] = null; continue; }
       const u = windowRead(x, k, now);
       reading[k] = u ? { pct: u.pct, resets_at: u.at, status: u.status ?? null } : null;
     }
-    return { n: x.n, reading, workers: x.workers ?? null, limit: limitJson(x.limit ?? (x.tool === 'codex' ? x.out : null)) };
+    const kept = x.tool === 'codex' ? x.out : x.tool === 'claude' ? fallbackOut(repos, x.login, now) : null;
+    // With accounts pinned, a row desk won't use names no tier: its folder's may be another account's.
+    const plan = planText(unusable(x) && x.multi ? { ...x, plan: null } : x);
+    return { n: x.n, plan_label: plan, model_label: modelRun(x)[0], unusable: unusableJson(x), reading, workers: x.workers ?? null, limit: limitJson(x.limit ?? kept) };
   });
+}
+// `unusable` as the app reads it: the badge's words and what is wrong with the login, or null.
+function unusableJson(x) {
+  if (!unusable(x)) return null;
+  const { state, why, liveEmail } = x.check;
+  if (state === 'signed out' || String(why ?? '').startsWith('signed out')) return { label: 'Signed out', why: 'is signed out' };
+  return state === 'wrong account' ? { label: 'Wrong account', why: `is signed in to ${liveEmail}` } : { label: 'Not set up', why: 'is not set up' };
 }
 // Whether a row is a role's default, as numberRows set it. Claude's fallback is neither.
 const codesAll = (x) => !!x.codes;

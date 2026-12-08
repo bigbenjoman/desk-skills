@@ -345,6 +345,11 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   const { pathToFileURL } = await import('node:url');
   const { call: callPort, freePort } = await import('./local-http.mjs');
   writeFileSync(join(T, 'bin', 'claude'), '#!/bin/sh\nd="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"\n[ -f "$d/status.json" ] || { echo \'{"loggedIn": false}\'; exit 1; }\ncat "$d/status.json"\n', { mode: 0o755 });
+  // personal is signed in to its own account, spare to another's, and work to none.
+  for (const [dir, email] of [[PERSONAL, 'ben@studia.example'], [join(H, '.claude-logins', 'spare'), 'other@studia.example']]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'status.json'), JSON.stringify({ loggedIn: true, email }));
+  }
   const keys = join(env.DESK_CONFIG_ROOT, 'opencode-logins');
   mkdirSync(keys, { recursive: true });
   const key = (name, text) => { writeFileSync(join(keys, `${name}.key`), text); chmodSync(join(keys, `${name}.key`), 0o600); };
@@ -402,13 +407,15 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   t('DS-1284 AC1 each repo\'s coding and reviews, default or pinned, and same_reviewer',
     repo(l1.json, 'studia__studia-web'), { slug: 'studia__studia-web', coding: 2, coding_pinned: true, reviews: 4, reviews_pinned: false, same_reviewer: false });
 
-  t('DS-1285 AC6 the first read does not wait on the sign-in check', rows.map((r) => r.signed_out), rows.map(() => false));
+  t('DS-1285 AC6 the first read does not wait on the sign-in check', rows.map((r) => r.unusable), rows.map(() => null));
+  t('DS-1285 AC1 each row carries its PLAN and MODEL words', [rows[5].plan_label, rows[5].model_label, rows[3].plan_label, rows[3].model_label], ['Go Plus', 'not set', 'Codex', 'n/a']);
   let checked = rows;
-  for (let i = 0; i < 200 && !checked[1]?.signed_out; i += 1) {
+  for (let i = 0; i < 200 && !checked[1]?.unusable; i += 1) {
     await new Promise((r) => setTimeout(r, 100));
     checked = (await list()).subscriptions;
   }
-  t('DS-1285 AC6 once it answers, the signed-out login reads signed out and the signed-in one does not', [checked[1]?.signed_out, checked[0]?.signed_out], [true, false]);
+  t('DS-1285 AC6 once it answers: signed out, on another account, and a signed-in login usable', [checked[1]?.unusable?.label, checked[2]?.unusable, checked[0]?.unusable],
+    ['Signed out', { label: 'Wrong account', why: 'is signed in to other@studia.example' }, null]);
 
   // AC3
   const snapOf = () => readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');

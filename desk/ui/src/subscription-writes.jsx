@@ -21,9 +21,9 @@ async function resultOf(r) {
   const message = body?.error?.message ?? (strip([body?.stderr, body?.stdout].filter(Boolean).join('\n')) || `Desk's server answered ${r.status}. See the server log.`);
   return { phase, out: strip(body?.stdout), message, body };
 }
-async function postJson(get, url, body) {
+async function postJson(get, url, body, method = 'POST') {
   try {
-    return await resultOf(await get(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
+    return await resultOf(await get(url, { method,headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
   } catch {
     return { phase: 'failed', out: '', message: "Desk couldn't reach its server, so nothing changed. Try again once it's back.", body: null };
   }

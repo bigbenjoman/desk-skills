@@ -356,14 +356,16 @@ describe('the usage banners and the sidebar', () => {
 const WIN = (pct, resets_at) => ({ pct, resets_at, status: null });
 const MON6 = new Date(2026, 10, 30, 6, 0).getTime();
 const DEC23 = new Date(2026, 11, 23, 0, 0).getTime();
+const PLANS = { claude: 'Claude', codex: 'Codex', 'opencode-go': 'Go' };
 const row = (n, kind, name, more = {}) => ({ n, kind, name, account: `${name}@studia.example`, plan: null, model: null, coding: null, reviews: null, coding_repos: [], reviews_repos: [],
-  rule: 'unused', signed_out: false, reading: { five_hour: null, seven_day: null, monthly: null, none: ['five_hour', 'seven_day', 'monthly'], why: null }, workers: null, limit: null, ...more });
+  rule: 'unused', unusable: null, reading: { five_hour: null, seven_day: null, monthly: null, none: ['five_hour', 'seven_day', 'monthly'], why: null }, workers: null, limit: null,
+  plan_label: kind === 'claude' && more.plan ? `Claude ${more.plan}` : more.plan ?? PLANS[kind], model_label: kind !== 'opencode-go' ? 'n/a' : more.model?.replace('opencode-go/', '') ?? 'not set', ...more });
 const apiRows = () => [
   row(1, 'claude', 'login-3', { plan: 'Ultra', reading: { five_hour: null, seven_day: WIN(25, RESET), monthly: null, none: ['five_hour', 'monthly'] } }),
   row(2, 'claude', 'login-4', { plan: 'Ultra', reviews_repos: ['studia__ai-agents'] }),
   row(3, 'claude', 'login-5', { plan: 'Ultra' }),
   row(4, 'codex', 'default', { reviews: 'default', reviews_repos: ['studia__desk-skills', 'studia__studia-web'], reading: { five_hour: null, seven_day: WIN(31, MON6), monthly: null, none: ['five_hour', 'monthly'] }, workers: { local: 2, cloud: 0 } }),
-  row(5, 'codex', 'login-3', { signed_out: true }),
+  row(5, 'codex', 'login-3', { unusable: { label: 'Signed out', why: 'is signed out' } }),
   row(6, 'opencode-go', 'opencode-go', { plan: 'Go Plus', model: 'opencode-go/kimi-k3.1-pro', coding: 'default', coding_repos: ['studia__desk-skills', 'studia__studia-web', 'studia__ai-agents'],
     reading: { five_hour: WIN(9, H5), seven_day: WIN(22, MON6), monthly: WIN(13, DEC23), none: [] }, workers: { local: 6, cloud: 0 } }),
   row(7, 'opencode-go', 'second', { model: 'opencode-go/kimi-k3.1-pro', reading: { five_hour: WIN(0, H5), seven_day: WIN(5, MON6), monthly: WIN(3, DEC23), none: [] } }),
@@ -400,9 +402,11 @@ function serveSubs({ rows = apiRows(), repos = apiRepos(), role = () => ({ exit:
   });
   return { get, calls };
 }
-const subsTab = async (s) => {
+// The snapshot's side of the tab: the repos' names and ready counts, and who waits on a limit.
+const tabSubs = (more = {}) => ({ ...subscriptions(), ...more });
+const subsTab = async (s, subs = tabSubs()) => {
   window.innerWidth = 1440;
-  render(<Usage snapshot={snapshotOf(subscriptions())} path="/usage/subscriptions" get={s.get} />);
+  return render(<Usage snapshot={snapshotOf(subs)} path="/usage/subscriptions" get={s.get} />);
 };
 const rowOf = (n) => document.querySelector(`[data-sub-row="${n}"]`);
 const text = (el) => el.textContent.replace(/\s+/g, ' ').trim();
@@ -457,6 +461,8 @@ describe('the Subscriptions tab', () => {
     expect(screen.queryByRole('button', { name: 'Undo' })).toBe(null);
   });
 
+  // The fake takes the pin as a desk that can code on Codex would; today's desk refuses it, which the
+  // next test covers.
   it('AC4 a repo pinned from its Codes on select reads Pinned · #4 Codex, and a matching reviewer is badged', async () => {
     const s = serveSubs();
     await subsTab(s);
@@ -468,6 +474,35 @@ describe('the Subscriptions tab', () => {
     expect(s.calls).toEqual([{ method: 'PUT', url: '/api/repos/studia__studia-web/coding', body: { subscription: 4, kind: 'codex', name: 'default' } }]);
     expect(within(web()).getByText('Same reviewer')).toBeTruthy();
     expect(within(document.querySelector('[data-repo-row="desk-skills"]')).queryByText('Same reviewer')).toBe(null);
+  });
+
+  it('a pin desk refuses shows its text, and the cell stays as it was', async () => {
+    const s = serveSubs();
+    const take = s.get.getMockImplementation();
+    s.get.mockImplementation(async (url, init) => (init?.method === 'PUT' ? jsonOf({ exit: 1, stdout: '', stderr: 'desk cannot code on codex yet\n' }, 409) : take(url, init)));
+    await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    const web = document.querySelector('[data-repo-row="studia-web"]');
+    fireEvent.click(within(web).getByRole('button', { name: 'studia-web codes on' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Pin to #4 Codex/ }));
+    expect((await screen.findByText(/Couldn't pin studia-web/)).textContent).toContain('desk cannot code on codex yet');
+    expect(text(web.querySelector('[data-pin="coding"]'))).toBe('Default · #6 Go Plus');
+  });
+
+  it('the rows are read again when the usage reading moves', async () => {
+    const s = serveSubs();
+    const page = await subsTab(s);
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    const before = s.get.mock.calls.filter(([u]) => u === '/api/subscriptions').length;
+    page.rerender(<Usage snapshot={snapshotOf(tabSubs())} path="/usage/subscriptions" get={s.get} />);
+    await vi.waitFor(() => expect(s.get.mock.calls.filter(([u]) => u === '/api/subscriptions').length).toBe(before + 1));
+  });
+
+  it('a limit the fallback carries says where new work starts, naming no repo as waiting', async () => {
+    const rows = apiRows().map((r) => ({ ...r, coding: r.n === 1 ? 'default' : null, limit: r.n === 1 ? { type: 'five_hour', at: H5 } : null }));
+    await subsTab(serveSubs({ rows }), tabSubs({ waiting: [], fallback: { name: 'login-4', email: 'login-4@studia.example', active: true, why: 'limit' } }));
+    await screen.findByRole('heading', { name: 'Subscriptions' });
+    expect(text(document.querySelector('[data-limit-banner="1"]'))).toContain('New work starts on login-4@studia.example, the fallback, until 23:10.');
   });
 
   it('a repo is pinned back to the default from the same menu', async () => {
@@ -485,7 +520,7 @@ describe('the Subscriptions tab', () => {
     const rows = apiRows();
     rows[5] = { ...rows[5], limit: { type: 'five_hour', at: H5 }, reading: { ...rows[5].reading, five_hour: WIN(100, H5) } };
     const s = serveSubs({ rows });
-    await subsTab(s);
+    await subsTab(s, tabSubs({ waiting: [{ name: 'opencode-go', type: 'five_hour', at: H5, repos: ['ai-agents', 'desk-skills', 'studia-web'].map((name) => ({ name, ready: 0 })) }] }));
     await screen.findByRole('heading', { name: 'Subscriptions' });
     const b = document.querySelector('[data-limit-banner="6"]');
     expect(b.getAttribute('role')).toBe('alert');

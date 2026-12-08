@@ -17,7 +17,7 @@ export function useNow(ms = 30_000) {
 
 // A limit's window as the screen names it, "7-day"; null for a limit no window is named for (a hold
 // whose type is `unknown`), which the copy then calls the usage limit.
-const WINDOW_WORD = { five_hour: '5-hour', seven_day: '7-day' };
+const WINDOW_WORD = { five_hour: '5-hour', seven_day: '7-day', monthly: 'monthly' };
 export const windowWord = (type) => WINDOW_WORD[type] ?? null;
 
 // The Claude subscription repos run on when nothing pins them, or null (an off default is none).
