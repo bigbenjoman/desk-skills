@@ -1621,21 +1621,21 @@ function wakeSupervisor() {
 // ---- an already-covered question answered build or narrow ---------------------------------------
 // A ticket refused as already covered (covered.mjs askCovered) is admitted again once the person answers
 // its question, with no /desk-admit: `build` at the next supervisor tick (its refusal no longer holds,
-// covered.mjs coveredRefusal), `narrow` once its Jira ticket was updated after the answer (its criteria
-// edited), when the triage judges the narrowed ticket afresh. Each answer is acted on once, recorded in
+// covered.mjs coveredRefusal), `narrow` once its Jira ticket was updated after the question was asked
+// (its criteria edited, before or after the answer), when the triage judges the narrowed ticket afresh. Each answer is acted on once, recorded in
 // the repo's <state>/covered-readmit.json by its ask id; an admit a usage limit or a busy intake stopped
 // is tried again at a later tick. Answers older than READMIT_WINDOW_MS are left to the person.
 export const READMIT_FILE = 'covered-readmit.json';
 export const READMIT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 const readmitPath = (state) => join(E.repoStateOf(state), READMIT_FILE);
-// The build or narrow answers to covered questions not yet acted on: [{id, key, chose, answered_at}].
+// The build or narrow answers to covered questions not yet acted on: [{id, key, chose, asked_at, answered_at}].
 export function coveredAnswers(state, now = Date.now()) {
   const done = readJson(readmitPath(state), {})?.done ?? {};
   return answeredAsks(E.repoStateOf(state)).flatMap((a) => {
     const key = Array.isArray(a.until) && a.until.length === 1 ? a.until[0] : null;
     if (!key || !String(a.text ?? '').startsWith(coveredAskPrefix(key)) || !['build', 'narrow'].includes(a.chose)) return [];
     if (done[a.id] || !(now - Date.parse(a.answered_at) < READMIT_WINDOW_MS)) return [];
-    return [{ id: a.id, key, chose: a.chose, answered_at: a.answered_at }];
+    return [{ id: a.id, key, chose: a.chose, asked_at: a.at ?? a.answered_at, answered_at: a.answered_at }];
   });
 }
 // Admits each answered ticket again: `updatedOf(key)` is its Jira `updated` time (null unread), `admit(key)`
@@ -1645,7 +1645,7 @@ export async function readmitCovered(state = E.stateDir(), { now = Date.now(), u
   for (const a of coveredAnswers(state, now)) {
     if (a.chose === 'narrow') {
       const up = Date.parse(updatedOf(a.key) ?? '');
-      if (!(up > Date.parse(a.answered_at))) continue;
+      if (!(up > Date.parse(a.asked_at))) continue;
     }
     const r = await admit(a.key);
     const said = (r?.lines ?? []).filter((l) => l.includes(a.key)).pop();

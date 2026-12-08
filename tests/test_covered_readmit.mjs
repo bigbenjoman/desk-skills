@@ -39,13 +39,23 @@ const refused = (key, why) => ({ ran: true, lines: [`not admitted ${key}: ${why}
   answerAsk(S, id, { chose: 'narrow', at: NOW });
   const admits = [];
   const admit = (k) => { admits.push(k); return refused(k, 'already covered by desk/bin/pass.mjs: 2 of 3 criteria'); };
-  await readmitCovered(S, { now: NOW + 60_000, updatedOf: () => new Date(NOW - 1000).toISOString(), admit });
-  t('AC3 narrow waits while the ticket is unedited since the answer', [admits, coveredAnswers(S, NOW + 60_000).length], [[], 1]);
+  await readmitCovered(S, { now: NOW + 60_000, updatedOf: () => new Date(NOW - 120_000).toISOString(), admit });
+  t('AC3 narrow waits while the ticket is unedited since the question was asked', [admits, coveredAnswers(S, NOW + 60_000).length], [[], 1]);
   await readmitCovered(S, { now: NOW + 60_000, updatedOf: () => null, admit });
   t('AC3 narrow waits while Jira cannot be read', admits, []);
   const r = await readmitCovered(S, { now: NOW + 120_000, updatedOf: () => new Date(NOW + 90_000).toISOString(), admit });
-  t('AC3 narrow admits it again once its criteria were edited', admits, ['DS-1387']);
+  t('AC3 narrow admits it again once its criteria were edited after the answer', admits, ['DS-1387']);
   t('AC3 a refusal again is said and recorded; its own question is intake\'s', [r.lines[0].endsWith('not admitted DS-1387: already covered by desk/bin/pass.mjs: 2 of 3 criteria'), coveredAnswers(S, NOW + 120_000)], [true, []]);
+}
+
+// narrow, with the criteria edited before the answer was given: admitted at the next tick.
+{
+  const S = scratch('covered-readmit-');
+  const { id } = askCovered(S, 'DS-1388', over, NOW - 60_000);
+  answerAsk(S, id, { chose: 'narrow', at: NOW });
+  const admits = [];
+  await readmitCovered(S, { now: NOW + 1, updatedOf: () => new Date(NOW - 30_000).toISOString(), admit: (k) => { admits.push(k); return admitted(k); } });
+  t('AC3 narrow admits it once its criteria were edited after the question, even before the answer', admits, ['DS-1388']);
 }
 
 // A busy intake or a usage limit settles nothing: tried again; drop and other asks are not acted on.

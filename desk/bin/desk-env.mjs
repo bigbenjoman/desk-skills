@@ -813,7 +813,10 @@ export function admitResult(x, key, busyWhy = 'intake is busy') {
   if (x.status === 0 && there) return { ok: true, line: there };
   const errLines = String(x.stderr ?? '').split('\n').map((l) => l.trim()).filter(Boolean);
   const refusal = [...mine, ...errLines].findLast((l) => l.startsWith(`not admitted ${key}:`));
-  const why = refusal ?? out?.error ?? mine.at(-1) ?? (x.error?.message || errLines.at(-1) || `intake.mjs exited ${x.status}`);
+  // A refusal of the whole call (`admits nothing: why`: another base, an unread queue, no supervisor)
+  // names no key, so the report's last line stands in before the exit code.
+  const whole = (out?.lines ?? said.filter((l) => !l.startsWith('{'))).findLast((l) => /^admits nothing: /.test(l) || /^intake: admits nothing/.test(l));
+  const why = refusal ?? out?.error ?? mine.at(-1) ?? whole ?? (x.error?.message || errLines.at(-1) || (out?.lines ?? []).at(-1) || said.filter((l) => !l.startsWith('{')).at(-1) || `intake.mjs exited ${x.status}`);
   // That repo's intake was busy (its lock held past the wait): nothing was refused, so it is tried again.
   if (out?.ran === false && !out.error) return { ok: false, busy: true, why: (out.lines ?? []).at(-1) ?? busyWhy };
   // A usage limit stopped its triage: nothing was refused, so it is tried again once the limit lifts.

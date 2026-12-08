@@ -683,6 +683,15 @@ check "DS-1237 AC4 turning both off ends the idle once more, and then the batch 
 node -e 'const fs = require("fs"), f = process.argv[1], s = JSON.parse(fs.readFileSync(f, "utf8")); delete s.idle_slots; fs.writeFileSync(f, JSON.stringify(s))' "$T/state/supervisor.json"
 out=$(tick)
 check "DS-1237 AC3 an idle recorded before the rows were kept, with both off, runs no pass" '[ "$(count "$T/pass.calls")" = 6 ]'
+# DS-1406 AC4: with both rows off, the person's own tickets the last listing named wake a pass on the
+# same interval, so it times their wait (candidates.mjs ownWaitLines); none named, none runs.
+printf '{"at":"2026-01-01T00:00:00Z","own_only":true,"lines":[],"own":["J-1"]}\n' > "$T/state/candidates.json"
+out=$(tick); backdate 1900; out=$(tick)
+check "DS-1406 AC4 with both rows off and the person's own ticket listed, the idle batch runs a pass once the interval has passed" '[ "$(count "$T/pass.calls")" = 7 ]'
+printf '{"at":"2026-01-01T00:00:00Z","own_only":true,"lines":[],"own":[]}\n' > "$T/state/candidates.json"
+out=$(tick); backdate 1900; out=$(tick)
+check "DS-1406 AC4 with none of theirs listed, it stays idle" '[ "$(count "$T/pass.calls")" = 7 ]'
+rm -f "$T/state/candidates.json"
 SECTION3B=""; config yes yes
 verdict '{"status":"idle","code":11,"message":"IDLE","waiting":[],"parked":[],"notify":true,"push":[]}'
 

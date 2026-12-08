@@ -62,7 +62,8 @@
 //     park a pass settles waits on an Actions run or a PR's checks. The standing batch also ends its
 //     idle when either free-slot row in config §3b changes, and, with "Propose candidates for a free
 //     slot" on, once CANDIDATES_EVERY_MS (30 minutes) has passed, so a pass lists the tracker's
-//     candidates and, with "Admit candidates" on too, admits one. Each idle tick refreshes the
+//     candidates and, with "Admit candidates" on too, admits one; with either row off, on the same
+//     interval while the last listing named the person's own tickets, so a pass times their wait. Each idle tick refreshes the
 //     batch's heartbeat (so desk-q and needs-you read it as run, not stopped), and still runs the
 //     check-in (killed past 5 minutes, DESK_CHECKIN_TIMEOUT_MS) and moves the weekly maintenance
 //     window and the auto-release on (maintenance.mjs step), pushing what the step pushes, and runs the
@@ -117,7 +118,7 @@ import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
 import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting, coveredAnswers } from './intake.mjs';
-import { admitCandidatesOn, slotCandidatesOn, CANDIDATES_EVERY_MS } from './candidates.mjs';
+import { admitCandidatesOn, slotCandidatesOn, slotOwn, CANDIDATES_EVERY_MS } from './candidates.mjs';
 import { actOnPlan } from './epic-plan.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { admits } from './dependabot.mjs';
@@ -890,8 +891,11 @@ function batchInterval(intake) {
   // And, for the standing batch, a change to either free-slot row, or with Propose on the candidates'
   // interval passing: only a pass reads the tracker for them, and admits one with Admit on too. An idle
   // recorded before the rows were kept has no idle_slots, and is not a change.
+  // With either row off, the person's own tickets the last listing named still wake a pass on that
+  // interval, so a pass times how long they wait with nothing admitting them (candidates.mjs ownWaitLines).
   const slots = slotRows();
-  const slotDue = (s.idle_slots !== undefined && s.idle_slots !== slots) || (slots?.startsWith('on/') && since >= CANDIDATES_EVERY_MS);
+  const ownWaiting = slots != null && slots !== 'on/on' && (() => { try { return slotOwn(state).length > 0; } catch { return false; } })();
+  const slotDue = (s.idle_slots !== undefined && s.idle_slots !== slots) || ((slots?.startsWith('on/') || ownWaiting) && since >= CANDIDATES_EVERY_MS);
   if (s.idle && s.idle === fingerprint(q) && !answeredNow && !closedOut && !recheck && !watchDue && !auditDone && !promotionDue && !slotDue) {
     intakeAlone();
     const reaped = reapDecider(state, s);
@@ -1039,10 +1043,14 @@ const dropLock = (state) => unlockFile(supervisorLock(state));
 // report, empty when it was not due. Triage runs a model per ticket, so it gets the longest wait.
 const INTAKE_TIMEOUT_MS = 30 * 60 * 1000;
 function runIntake() {
-  if (!intakeQuery()) return [];
-  const r =spawnSync(process.execPath, [join(HERE, 'intake.mjs'), 'run', '--json'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: INTAKE_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
-  try { return JSON.parse(String(r.stdout ?? '').trim()).lines ?? []; } catch {
-    return [`intake: failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`];
+  return intakeQuery() ? intakeLines('run', 'failed') : [];
+}
+// `intake.mjs <sub> --json`'s report lines: its last line that reads as JSON, else `intake: <failed>`
+// with the last of what it printed.
+function intakeLines(sub, failed) {
+  const r = spawnSync(process.execPath, [join(HERE, 'intake.mjs'), sub, '--json'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: INTAKE_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
+  try { return JSON.parse(String(r.stdout ?? '').trim().split('\n').filter((l) => l.startsWith('{')).pop()).lines ?? []; } catch {
+    return [`intake: ${failed} (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`];
   }
 }
 
@@ -1050,10 +1058,7 @@ function runIntake() {
 // again (intake.mjs readmit), with no /desk-admit: the child runs only while such an answer waits.
 function runReadmit() {
   try { if (!coveredAnswers(E.stateDir()).length) return []; } catch { return []; }
-  const r = spawnSync(process.execPath, [join(HERE, 'intake.mjs'), 'readmit', '--json'], { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: INTAKE_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 });
-  try { return JSON.parse(String(r.stdout ?? '').trim().split('\n').filter((l) => l.startsWith('{')).pop()).lines ?? []; } catch {
-    return [`intake: readmit failed (${`${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-2).join(' / ') || `exited ${r.status ?? r.signal}`}); the next tick tries again`];
-  }
+  return intakeLines('readmit', 'readmit failed');
 }
 
 // Phase gates (phase-gate.mjs step), under config §3b gate-advance: the lines for the report. It reads
