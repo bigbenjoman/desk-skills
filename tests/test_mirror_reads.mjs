@@ -168,8 +168,8 @@ function mirror(name, prs, { beat = 10000, on = true, synced = 30000, daemon = t
     ['changed\tit is a draft', 'changed\tit is closed', 'changed\tits review decision is CHANGES_REQUESTED, not APPROVED', 'changed\tci / test failed', 'changed\tdeploy failed', 'changed\tci / test failed']);
   // The gate judges a check by its latest run (gate.mjs latestPerCheck): a check whose older run failed and
   // whose latest passed in the loop's state, failing again on a newer run, is a new failure.
-  const run = (id, conclusion) => JSON.stringify(['CheckRun', 'lint', 'ci', 'COMPLETED', conclusion, `https://github.com/acme/widgets/actions/runs/${id}/job/${id}`, null, null]);
-  const rerun = { sha, review: 'APPROVED', checks: [run(1, 'FAILURE'), run(2, 'SUCCESS')] };
+  const checkRun = (id, conclusion) => JSON.stringify(['CheckRun', 'lint', 'ci', 'COMPLETED', conclusion, `https://github.com/acme/widgets/actions/runs/${id}/job/${id}`, null, null]);
+  const rerun = { sha, review: 'APPROVED', checks: [checkRun(1, 'FAILURE'), checkRun(2, 'SUCCESS')] };
   const lint = (id, conclusion) => ({ name: 'lint', workflowName: 'ci', status: 'COMPLETED', conclusion, detailsUrl: `https://github.com/acme/widgets/actions/runs/${id}/job/${id}` });
   t('AC4 a check failing again on its latest run, after an older failure and a pass, is a new failure',
     [GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, state: rerun, read: live({ rollup: [lint(1, 'FAILURE'), lint(2, 'SUCCESS'), lint(3, 'FAILURE')] }) }).line,

@@ -100,8 +100,9 @@ tl_prs ac7 "301|$SHA301|SUCCESS"
 RV_CONFIG="$T/config-prod-no.md"; rvloop; rvloop
 check "DS-1248 AC7: the driver sends no open-PR list" '! grep -q "^pr list" "$T/gh.log"'
 check "DS-1248 AC7: and no review threads query" '! grep -q "^api graphql" "$T/gh.log"'
+# The one other view is the merge log's, after the merge, naming who merged it (merge-log.mjs ghMergedBy).
 check "DS-1248 AC2: the gate reads the PR from the mirror, sending no PR view but the merge's confirming read" \
-  '[ "$(grep "^pr view 301 " "$T/gh.log" | grep -vc -- "--json $CONFIRM_FIELDS$")" = 0 ] && [ "$(gated "$SHA301")" -ge 1 ]'
+  '[ "$(grep "^pr view 301 " "$T/gh.log" | grep -v -- "--json $CONFIRM_FIELDS$" | grep -vc -- "--json state,headRefOid,mergedBy$")" = 0 ] && [ "$(gated "$SHA301")" -ge 1 ]'
 check "DS-1248 AC4: the merge follows one live read of the PR, pinned to the head it gave" \
   '[ "$(grep -c "^pr view 301 --repo acme/widgets --json $CONFIRM_FIELDS$" "$T/gh.log")" = 1 ] && grep -qx "301 main $SHA301" "$T/merges.log" && echo "$out" | grep -q "#301 MERGED"'
 
@@ -176,11 +177,12 @@ check "DS-1248 AC3: while it waits on the person, its verdict is reused, with no
 jq '.at -= 1801' "$SD/verdict-305.json" > "$SD/v.tmp" && mv "$SD/v.tmp" "$SD/verdict-305.json"
 rvloop
 check "DS-1248 AC3: a verdict 30 minutes old is read afresh" '[ "$(gated "$SHA305")" = $((n0 + 1)) ] && ! echo "$out" | grep -q "#305 verdict reused"'
+# The hold lifts with the config, which a kept verdict is keyed on (merge-driver.sh config_tag), so the
+# verdict is not reused: it is gated afresh before it merges. A hold lifting with nothing else changed
+# (the person's answer) reads afresh the loop after: test_merge_driver_dependabot.sh DS-1155 AC4.
 RV_CONFIG="$T/config-prod-no.md"; rvloop
-check "DS-1248 AC3: once nothing waits on the person, a reused verdict is not merged on: it is read afresh first" \
-  '[ -z "$(merged)" ] && echo "$out" | grep -q "#305 green at e30555555: nothing holds it now, and its verdict was reused while it was held — read afresh before merging"'
-rvloop
-check "DS-1248 AC3: the next loop gates it afresh and merges it" '[ "$(gated "$SHA305")" = $((n0 + 2)) ] && grep -qx "305 main $SHA305" "$T/merges.log"'
+check "DS-1248 AC3: once nothing waits on the person, a reused verdict is not merged on: it is gated afresh, then merged" \
+  '! echo "$out" | grep -q "#305 verdict reused" && [ "$(gated "$SHA305")" = $((n0 + 2)) ] && grep -qx "305 main $SHA305" "$T/merges.log"'
 
 # ---- AC1: a green PR held behind a repaired PR, and that repaired PR, reuse their verdicts while unchanged ----
 SHAP=e309999999999999999999999999999999999999; SHAR=e310000000000000000000000000000000000000; HEADR=f310000000000000000000000000000000000000
