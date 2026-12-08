@@ -1474,8 +1474,7 @@ ticketless_prs(){
   [ -n "$rec" ] || return 0
   if [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then raw=$(cat "$MERGE_DRIVER_OPEN_PRS" 2>/dev/null) || return 0
   else
-    raw=$(gh_pr_list --repo "$REPO" --state open --base "$BASE_BRANCH" --limit "$PR_LIST_LIMIT" \
-        --json number,isDraft,baseRefName,author 2>/dev/null | by_author "$AUTHOR" "$PR_LIST_LIMIT") || return 0
+    raw=$(mirror_pr_list "$REPO" open "$BASE_BRANCH" "$PR_LIST_LIMIT" number,isDraft,baseRefName,author 2>/dev/null | by_author "$AUTHOR" "$PR_LIST_LIMIT") || return 0
   fi
   try_unowned "$rec" "$raw" "no ticket owns it" "no ticket owns"
 }
@@ -1638,8 +1637,7 @@ note_repairs(){
   if [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then
     raw=$(jq -c --arg b "$BASE_BRANCH" '[.[] | select(.baseRefName == $b)]' "$MERGE_DRIVER_OPEN_PRS" 2>/dev/null) || return 0
   else
-    raw=$(gh_pr_list --repo "$REPO" --state open ${BASE_BRANCH:+--base "$BASE_BRANCH"} --limit "$PR_LIST_LIMIT" \
-        --json number,headRefOid,mergeStateStatus,author 2>/dev/null | by_author "$AUTHOR" "$PR_LIST_LIMIT") || return 0
+    raw=$(mirror_pr_list "$REPO" open "$BASE_BRANCH" "$PR_LIST_LIMIT" number,headRefOid,mergeStateStatus,author 2>/dev/null | by_author "$AUTHOR" "$PR_LIST_LIMIT") || return 0
   fi
   while IFS="$TAB" read -r n sha ms; do
     [ -n "$n" ] || continue

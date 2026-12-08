@@ -46,32 +46,29 @@ signed_out(){ [ "$1" -ne 75 ] && { [ "$1" -eq 4 ] || grep -qiE 'gh auth login|no
 # How this loop reads PRs (mirror/reads.mjs, MIRROR_READS its path): `on` from the GitHub mirror's copy,
 # `degraded` live with the mirror down, `off` live as before. Read once per loop into MIRROR_MODE.
 mirror_mode(){ node "$MIRROR_READS" mode 2>/dev/null | cut -f1 | grep -E '^(on|off|degraded)$' || echo off; }
-# gh_pr_list <gh pr list arguments>: with MIRROR_MODE on, a list of open PRs is the mirror's (of --base,
-# where given), each PR with every field desk reads from gh's --json and its `fingerprint`, or exit 3 with
-# why on stderr where the mirror's copy is too old: the list is unread this loop. Degraded, gh is read
-# under DESK_GH_MIRROR=degraded, which the call log records; off, or a list not of open PRs, as gh gives it.
-# The mirror's list holds exactly the --json fields asked for, and fails (exit 1) on one its copy lacks.
-# One the mirror says to read live (it went down since the loop read its mode) is read live, marked.
-gh_pr_list(){
-  local a prev="" base="" repo="" st="" fields="" out rc
-  for a in "$@"; do
-    case "$prev" in --base) base="$a" ;; --repo|-R) repo="$a" ;; --state) st="$a" ;; --json) fields="$a" ;; esac
-    prev="$a"
-  done
+# mirror_pr_list <repo> <state> <base> <limit> <fields>: the PRs pr_list (below) gives. With MIRROR_MODE
+# on, a list of open PRs is the mirror's (of <base>, where given), each PR with exactly the <fields> asked
+# for and its `fingerprint`, or exit 3 with why on stderr where the mirror's copy is too old: the list is
+# unread this loop. It fails (exit 1) on a field the mirror's copy lacks. One the mirror says to read live
+# (it went down since the loop read its mode) is read live with pr_list under DESK_GH_MIRROR=degraded,
+# which the call log records, as is every list while degraded; off, or a list not of open PRs, pr_list.
+mirror_pr_list(){
+  local out rc
   case "${MIRROR_MODE:-off}" in
-    on) if [ "$st" = open ] && [ -n "$repo" ]; then
-          out=$(node "$MIRROR_READS" list "$repo" ${base:+--base "$base"} ${fields:+--json "$fields"}); rc=$?
-          if [ "$rc" -eq 2 ]; then DESK_GH_MIRROR=degraded gh pr list "$@"; return; fi
+    on) if [ "$2" = open ] && [ -n "$1" ]; then
+          out=$(node "$MIRROR_READS" list "$1" ${3:+--base "$3"} --json "$5"); rc=$?
+          if [ "$rc" -eq 2 ]; then DESK_GH_MIRROR=degraded pr_list "$@"; return; fi
           [ "$rc" -ne 0 ] || printf '%s\n' "$out"
           return "$rc"
-        else gh pr list "$@"; fi ;;
-    degraded) DESK_GH_MIRROR=degraded gh pr list "$@" ;;
-    *) gh pr list "$@" ;;
+        else pr_list "$@"; fi ;;
+    degraded) DESK_GH_MIRROR=degraded pr_list "$@" ;;
+    *) pr_list "$@" ;;
   esac
 }
-# gh_pr_view <n> --repo <owner/name> --json <fields>: one PR as gh_pr_list reads a list: with MIRROR_MODE
-# on, the mirror's copy with its `fingerprint`, or exit 3 (unread this loop, a refresh asked) or 1 (a
-# field its copy lacks); read live and marked where the mirror says to, or degraded; off, as gh gives it.
+# gh_pr_view <n> --repo <owner/name> --json <fields>: one PR as mirror_pr_list reads a list: with
+# MIRROR_MODE on, the mirror's copy with its `fingerprint`, or exit 3 (unread this loop, a refresh asked)
+# or 1 (a field its copy lacks); read live and marked where the mirror says to, or degraded; off, as gh
+# gives it.
 gh_pr_view(){
   local a prev="" repo="" fields="" out rc
   for a in "$@"; do
@@ -87,22 +84,6 @@ gh_pr_view(){
         else gh pr view "$@"; fi ;;
     degraded) DESK_GH_MIRROR=degraded gh pr view "$@" ;;
     *) gh pr view "$@" ;;
-  esac
-}
-# mirror_pr_list <repo> <state> <base> <limit> <fields>: pr_list as gh_pr_list reads a list: with
-# MIRROR_MODE on, an open list is the mirror's (exit 3 unread this loop, 1 a field its copy lacks); read
-# live with pr_list, and marked, where the mirror says to, or degraded; off, or not open, pr_list itself.
-mirror_pr_list(){
-  local out rc
-  case "${MIRROR_MODE:-off}" in
-    on) if [ "$2" = open ] && [ -n "$1" ]; then
-          out=$(node "$MIRROR_READS" list "$1" ${3:+--base "$3"} --json "$5"); rc=$?
-          if [ "$rc" -eq 2 ]; then DESK_GH_MIRROR=degraded pr_list "$@"; return; fi
-          [ "$rc" -ne 0 ] || printf '%s\n' "$out"
-          return "$rc"
-        else pr_list "$@"; fi ;;
-    degraded) DESK_GH_MIRROR=degraded pr_list "$@" ;;
-    *) pr_list "$@" ;;
   esac
 }
 
