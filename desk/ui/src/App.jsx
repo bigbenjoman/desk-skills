@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Prefs, useColorScheme, usePrefs } from './color-scheme.js';
 import { Frame, WINDOW_DRAG } from './frame.jsx';
-import { keep, kept, saveKept, useKept } from './kept.js';
+import { keep, kept, reloadApp, useKept } from './kept.js';
 import { Palette, useRecent } from './palette.jsx';
 import { linkTarget, ROUTES, screenAt } from './routes.js';
 import { blockedIn, useConnection, Writes } from './connection.jsx';
@@ -41,7 +41,6 @@ function systemView(c, get) {
 // §2.5's app banners. `Later` hides App updated until Desk next comes to the front at least an hour on.
 export const LATER_MS = 60 * 60 * 1000;
 const FAILED_SEEN = 'desk:build-failed-dismissed';
-export const reloadApp = () => { saveKept(); window.location.reload(); };
 
 function useAppBanners(c, get, reload) {
   const [later, setLater] = useState(null);

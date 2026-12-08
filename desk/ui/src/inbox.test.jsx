@@ -1227,7 +1227,8 @@ describe('the Inbox\'s ways to other screens (DS-1044)', () => {
     fireEvent.click(row('SV-3844'));
     key('o');
     const panel = document.querySelector('[data-start-panel]');
-    expect(within(panel).getByRole('heading', { name: 'Start a conversation about SV-3844' })).toBeTruthy();
+    // The panel reads its terminals (DS-749) before it shows the sheet.
+    expect(await within(panel).findByRole('heading', { name: 'Start a conversation about SV-3844' })).toBeTruthy();
     expect(detail().querySelector('[data-question]').textContent).toBe(Q3844);
     await waitFor(() => expect(s.starts).toEqual(['/api/sessions/start?repo=acme__studia-web&ticket=SV-3844']));
     fireEvent.click(within(panel).getByRole('button', { name: 'Keep reading' }));
@@ -1240,7 +1241,7 @@ describe('the Inbox\'s ways to other screens (DS-1044)', () => {
     await waitFor(() => expect(row('SV-3844')).toBeTruthy());
     fireEvent.click(row('SV-3844'));
     fireEvent.click(within(detail()).getByRole('button', { name: /^Open conversation/ }));
-    expect(screen.getByRole('heading', { name: 'Start a conversation about SV-3844' })).toBeTruthy();
+    expect(await screen.findByRole('heading', { name: 'Start a conversation about SV-3844' })).toBeTruthy();
     key('Escape');
     expect(document.querySelector('[data-start-panel]')).toBeNull();
     expect(screen.getByRole('article', { name: 'SV-3844 detail' })).toBeTruthy();

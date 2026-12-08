@@ -17,3 +17,28 @@ export function call(port, method, path, { headers = {}, body } = {}) {
     req.end();
   });
 }
+
+// An event stream from GET `path`, read as it comes: { events: [{ event, data }], opened (its status, null
+// when the request failed), close() }.
+export function eventStream(port, path, headers = {}) {
+  const events = [];
+  let req;
+  const opened = new Promise((resolve) => {
+    req = request({ host: '127.0.0.1', port, method: 'GET', path, agent: false, headers: { Host: `127.0.0.1:${port}`, ...headers } }, (res) => {
+      let buf = '';
+      res.setEncoding('utf8');
+      res.on('data', (d) => {
+        buf += d;
+        for (let i = buf.indexOf('\n\n'); i >= 0; i = buf.indexOf('\n\n')) {
+          const block = buf.slice(0, i); buf = buf.slice(i + 2);
+          const event = /^event: (.*)$/m.exec(block)?.[1], data = /^data: (.*)$/m.exec(block)?.[1];
+          if (event && data) events.push({ event, data: JSON.parse(data) });
+        }
+      });
+      resolve(res.statusCode);
+    });
+    req.on('error', () => resolve(null));
+    req.end();
+  });
+  return { events, opened, close: () => req.destroy() };
+}

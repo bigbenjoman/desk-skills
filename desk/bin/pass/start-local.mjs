@@ -448,7 +448,7 @@ export async function spawnHandoff(ctx, t, pick) {
 // retried }. `ok` is the verdict, never the directory's existence: setup-worktree.sh removes a
 // worktree it could not finish, and a half-built one must not get a worker.
 export function setUpWorktree(ctx, t) {
-  const { state: STATE, bin: BIN, main: MAIN, E, SETUP_FETCH_S, WORKTREES, claimCause, conversationHold, holdForTalk, lastLine, lateTips, q, report, setupTimes, shOut } = ctx;
+  const { state: STATE, bin: BIN, main: MAIN, E, SETUP_FETCH_S, WORKTREES, claimCause, conversationHold, userHold, holdForTalk, lastLine, lateTips, q, report, setupTimes, shOut } = ctx;
   const wt = join(WORKTREES, t.key);
   // Read before setup-worktree.sh, which makes a worktree that is not there: a round left in one the
   // requeue removed for a fresh branch is not resumed.
@@ -479,11 +479,12 @@ export function setUpWorktree(ctx, t) {
   // marker) and removes it again when it fails, and re-syncs a kept one's settings, agents and
   // migrations. So the worktree's claim lock is held while it runs: a Desk conversation started
   // meanwhile works in a copy (desk-ui worktreeClaim). A conversation already in a kept one holds it,
-  // and nothing is set up until it ends.
+  // and so does a skill desk-ui started there since the spawn loop's check (a process working in it, or
+  // one opened in Terminal whose shell has not got there yet): nothing is set up until it ends.
   const claim = claimLock(E.HOME, wt);
   let talk = null, talkCause = 'step';
   try { takeLock(claim); } catch (e) { talk = `${CONVERSATION_HOLD} ${wt}, or may: its claim lock is held (${e.message})`; talkCause = claimCause(e); }
-  if (!talk && kept) talk = conversationHold(wt);
+  if (!talk && kept) talk = conversationHold(wt) ?? userHold(wt, { fresh: true });
   if (talk) {
     dropLock(claim);
     holdForTalk(t.key, talk, talkCause);

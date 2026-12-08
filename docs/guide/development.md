@@ -139,6 +139,13 @@ The Linux suites run in parallel `shard` jobs (`SHARDS` in `tests/plan_shards.mj
 suite's duration on main's latest push run (its `suite-durations` artifact), or, when none can be
 fetched, the committed `tests/suite_durations.json`, and it says which. Each shard runs three suites
 at once, so it plans six times three lanes; a suite with no duration is planned at the 75th percentile.
+On a pull request it leaves out the suites a `desk/local-gate` status on the head (`desk/bin/local-gate.mjs`)
+says passed on the tree CI checked out, and names them as passed locally. The status names a suite by
+its file with `_` and `.` as `-` (`test-ci-mjs` for `test_ci.mjs`), since §4 Local gate attestation
+names take only lowercase letters, digits and `-`. Only the newest such status
+counts, only a success, and only one posted by desk's GitHub App: its bot user's id and the App's id
+are the `DESK_APP_BOT_ID` and `DESK_APP_ID` repo variables, and with either unset nothing counts.
+`test_lint.sh` and the browser suites always run. A push reads no status.
 The one check named `tests` passes only when every shard and the bash 3.2 check did, and names each
 failed shard's suites. To refresh the committed durations from a green run on main:
 `gh run view <run id> --log | node tests/plan_shards.mjs --record`.

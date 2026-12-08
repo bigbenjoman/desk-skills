@@ -1369,7 +1369,7 @@ export function Inbox({ get, snapshot, go, path = '/inbox', routes = {} }) {
                   : <p className="m-auto max-w-[36ch] text-center text-[13px] text-muted-fg">Choose an item to read its question, or press <Kbd>j</Kbd> to open the first.</p>}
           </div>
         )}
-        {panel && <StartPanel slug={currentSlug} ticket={panel.ticket ?? undefined} snapshot={snapshot} get={get} go={go} onClose={() => setStarting(false)} />}
+        {panel && <StartPanel key={`${currentSlug}/${panel.ticket ?? ''}`} slug={currentSlug} ticket={panel.ticket ?? undefined} kind={panel.kind} snapshot={snapshot} get={get} go={go} onClose={() => setStarting(false)} />}
       </div>
       {toast && <PutOff key={toast.id + (toast.error ? ':error' : '')} toast={toast} undo={undo} />}
     </main>

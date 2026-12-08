@@ -110,7 +110,10 @@ t('DS-1192 AC5 every phase\'s report action goes through the cause router', /rep
   t('DS-1192 worktreeHold\'s default cause is step', /const worktreeHold = \(why, cause = 'step'\)/.test(src['pass.mjs']), true);
   t('DS-1192 a worktree held by its last worker\'s commits that §3 git-push keeps the pass from pushing is said as a grant', holdCause(/config §3 git-push is/), 'grant');
   t('DS-1192 one whose push waits on the preview slot waits on nobody', holdCause(/the pass's push of them \$\{slot\.wait\}/), 'slot');
-  t('DS-1192 one another process works in is the person\'s step', holdCause(/is the working directory of/), 'step');
+  // DS-749: a worktree another process works in is said by userHold, whose why busyWorktree holds on.
+  t('DS-1192 one another process works in is the person\'s step',
+    [/is the working directory of \$\{usersText\(users\)\}/.test(src['pass.mjs']), /const talk = conversationHold\(wt\) \?\? userHold\(wt\);/.test(src['pass.mjs']), holdCause(/return worktreeHold\(talk\);/)].join(' '),
+    'true true step');
   const refused = src['pass.mjs'].split('\n').filter((l) => /return worktreeHold\(.*was refused/.test(l));
   t('DS-1192 a refused push of its last worker\'s commits, with a lease or without, is said by why it was refused',
     j([refused.length, refused.every((l) => /, pushCause\((forced|pushed)\)\);$/.test(l))]), j([2, true]));

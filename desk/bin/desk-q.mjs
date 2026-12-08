@@ -119,6 +119,7 @@ import {
   auditCommand,
   benchCommand,
   checkFlags,
+  checkGoKeys,
   checkKey,
   costCheck,
   costNameOf,
@@ -151,6 +152,7 @@ import {
   needsYouEnv,
   nextNumber,
   noSupervisor,
+  numberOf,
   openLeversPage,
   overviewParts,
   parkedBadge,
@@ -427,6 +429,11 @@ const placeOf = (v) => (v.kind === 'timeline' || v.kind === 'days'
   : v.kind === 'costs' ? { place: v.slug ? { kind: 'repo', slug: v.slug } : v.name ? { kind: 'cost', name: v.name } : { kind: 'overview', all: false }, tab: 'costs' }
     : { place: v, tab: null });
 
+// The desk-env logins command that lists a login being added, once its folder signs in: `set <tool>
+// <name> unused` while the file does not list it (the check's source `found`, whose rule reads standby
+// whenever the file exists), or null when the file already does.   -> [args] or null
+export const addWrite = (tool, name, check) => (check?.source === 'found' ? ['set', tool, name, 'unused'] : null);
+
 // The full-screen view is a place (every repo, a repo, an epic, a ticket) and, for every place but a
 // ticket, a view of it: Queue, Timeline, By day or Epics. Tab, 1–4, w and a click on the tab line change the view
 // and keep the place; Enter, Esc and a click on the breadcrumb change the place and keep the view.
@@ -493,8 +500,9 @@ export function interactive({
   let unfold = new Set(), reading = false, held = null, details = false;
   // Usage's account check: `checked` the last one's logins by checkKey, at `checkedAt`; `checking` while
   // one runs. `saving` while a rule change or removal runs, `saveGen` counting the saves begun, and
-  // `recheck` once a check that overlapped a save was dropped; `undo`, what u puts back.
-  let checked = null, checkedAt = null, checking = false, saving = false, saveGen = 0, recheck = false, undo = null;
+  // `recheck` once a check that overlapped a save was dropped; `undo`, what u puts back; `refused`
+  // ({ id, text }), why c or r could not use a row the file does not list, which that row shows.
+  let checked = null, checkedAt = null, checking = false, saving = false, saveGen = 0, recheck = false, undo = null, refused = null;
   // Adding a subscription: `picking` ({ kind, name }) while its kind and name are chosen, then `adding`
   // (as isAdding describes) until the check finds it signed in, or its OpenCode Go key accepted, or esc
   // stops it, the check rerun by `addTimer`; `goChecking` while a Go key check runs. `selBeforeAdd`, the
@@ -565,7 +573,7 @@ export function interactive({
     keepTab();
     if (tab === 'usage' && hasTabs()) {
       if (!checking && (checkedAt == null || now - checkedAt >= CHECK_EVERY_MS)) checkLogins();
-      const s = usageParts(repos, { now, width: w, checked, adding, picking, drop, menu, selected: selId });
+      const s = usageParts(repos, { now, width: w, checked, adding, picking, drop, menu, refused, selected: selId });
       // While a name is typed every printable key is the name's.
       if (picking) return { badge: '', ...s, keys: picking.kind ? 'type a name · enter add · esc cancel' : '1 2 3 choose a kind · enter add · esc cancel' };
       if (adding?.tool === GO) return { badge: '', ...s, keys: '1 2 3 choose a kind · y copy the path · esc stop adding' };
@@ -773,7 +781,7 @@ export function interactive({
   function setTab(id) {
     if (!tabOk(id)) { msg = ['cost', 'supplier'].includes(view.kind) ? onlyCosts(view.name) : id === 'costs' ? NO_COSTS_HERE : id === 'usage' ? NO_USAGE_HERE : id === 'whatsnew' ? NO_WHATS_NEW_HERE : NO_EPICS_HERE; return; }
     if (view.kind === 'supplier') { if (id !== 'costs') { back(); setTab(id); } return; }
-    tab = id; sel = 0; selId = null; scroll = null; msg = ''; undo = null; drop = null; menu = null;
+    tab = id; sel = 0; selId = null; scroll = null; msg = ''; undo = null; refused = null; drop = null; menu = null;
   }
 
   // ---- Usage's keys ----
@@ -852,8 +860,8 @@ export function interactive({
   }
   const stopAdding = () => { clearInterval(addTimer); addTimer = null; adding = null; };
   // The check found the folder being added. The first add's folder for the current account is pinned to
-  // whatever it signed in to. Otherwise, signed in, it stays unused (settleAccounts pins a new
-  // Claude folder first; a computer with no subscriptions file gets the rule written, so it has one);
+  // whatever it signed in to. Otherwise, signed in, it is listed unused (addWrite: one the file already
+  // lists, as a Claude folder settleAccounts pinned, is left as it is);
   // signed in to an account already listed, it keeps waiting and the panel says so. Anything else waits
   // for the next check, as does a save while another is running.
   function addChecked() {
@@ -866,12 +874,13 @@ export function interactive({
     const taken = sameAccountAs(c) ? c.liveEmail?.toLowerCase() ?? null : null;
     if (taken !== (a.taken ?? null)) adding = { ...a, taken };
     if (c?.state === 'signed in') {
-      if (c.rule !== 'standby' && saving) return;
+      const write = addWrite(a.tool, a.login.name, c);
+      if (write && saving) return;
       stopAdding();
       selId = `login ${checkKey(a.tool, a.login.configDir)}`;
       const said = `${c.email ?? a.label ?? 'The new account'} is added, unused. Press ${a.tool === 'codex' ? 'r on it to use it for reviews' : 'c on it to use it for coding'}.`;
-      if (c.rule === 'standby') msg = said;
-      else saveLogin(['set', a.tool, a.login.name, 'unused'], said, null);
+      if (!write) msg = said;
+      else saveLogin(write, said, null);
     }
   }
   // The current account's folder is signed in: pinning it starts multi-account mode, ~/.claude going to
@@ -972,8 +981,8 @@ export function interactive({
       if (usageTab()) draw();
     });
   }
-  // On each probe tick, every saved OpenCode Go subscription's key is checked again, one at a time, so its
-  // row shows OpenCode's windows as they are now (goChecks). One still running skips the tick.
+  // On each probe tick, every saved OpenCode Go subscription's key is checked again (checkGoKeys), so its
+  // row shows OpenCode's windows as they are now. One still running skips the tick.
   let goUsageChecking = false;
   function goUsageCheck() {
     if (goUsageChecking) return;
@@ -981,13 +990,7 @@ export function interactive({
     try { subs = goSubscriptions(); } catch { return; }
     if (!subs.length) return;
     goUsageChecking = true;
-    (async () => {
-      for (const s of subs) {
-        const c = await Promise.resolve().then(() => goKeyWith(s)).catch((e) => ({ state: 'error', why: describeCrash(e) }));
-        // A check that failed keeps the last answer OpenCode gave, rather than blanking the row.
-        if (c.state !== 'error' || !goChecks.has(s.dir)) goChecks.set(s.dir, c);
-      }
-    })().finally(() => { goUsageChecking = false; if (!done && usageTab()) draw(); });
+    checkGoKeys(subs, goKeyWith).finally(() => { goUsageChecking = false; if (!done && usageTab()) draw(); });
   }
   function saveGo(a) {
     saveStarted();
@@ -1005,7 +1008,9 @@ export function interactive({
       if (!done) draw();
     });
   }
-  const notSaved = (r) => `Not saved: ${(r.err || r.out).trim().split('\n').filter(Boolean).at(-1)?.replace(/^(logins|desk-env subscription set): /, '') ?? `desk-env exited ${r.code}`}`;
+  // desk-env's reason for refusing a write: the last line it printed, without its command's prefix.
+  const whyNot = (r) => (r.err || r.out || '').trim().split('\n').filter(Boolean).at(-1)?.replace(/^(logins|desk-env subscription set): /, '') ?? `desk-env exited ${r.code}`;
+  const notSaved = (r) => `Not saved: ${whyNot(r)}`;
   // A login made the default, given a rule or removed, then the footer says what changed (`said`,
   // `\n` between its lines) and u puts back `then`: { args, said }, the desk-env logins command that
   // undoes it and what the footer says once it has.
@@ -1014,7 +1019,7 @@ export function interactive({
     saveStarted();
     msg = 'Saving…';
     run(args, (r) => {
-      if (r.code === 0) { undo = then; msg = said; }
+      if (r.code === 0) { undo = then; msg = said; refused = null; }
       else msg = notSaved(r);
       saveEnded();
       if (!done) draw();
@@ -1072,35 +1077,56 @@ export function interactive({
   // c or r: the selected subscription becomes the coding or reviews default at once (desk-env subscription
   // default), the old one unused. The repos that follow the default move with it from their next worker;
   // the old default's running workers finish there. A kind desk can't do that work on yet, a subscription
-  // desk won't use, or the default itself is refused with why, and nothing is written.
+  // desk won't use, or the default itself is refused with why, and nothing is written. A found folder the
+  // file does not list is listed first (registerThenUse), and a refusal there is said on its row too.
   function useFor(role, x) {
     const s = x.sub, coding = role === 'coding';
     const Role = coding ? 'Coding' : 'Reviews';
+    refused = null;
     if (coding ? s.codes : s.reviews) { msg = `${Role} already ${coding ? 'uses' : 'use'} ${s.name}.`; return; }
     if (!(coding ? CODES_ON : REVIEWS_ON).includes(s.tool)) { msg = `${s.name} can't be chosen for ${role}: desk can't ${coding ? 'code' : 'review'} on ${KIND_LABEL[s.tool]} yet.`; return; }
+    if (s.no && s.n == null) { refuse(role, x, 'desk won\'t use it until it is signed in again', x.fix ? ' y copies the command that signs it in.' : ''); return; }
     if (s.no) { msg = `${s.name} can't be chosen for ${role}: desk won't use it until it is signed in again.${x.fix ? ' y copies the command that signs it in.' : ''}`; return; }
     const was = screen?.defaults?.[role] ?? null;
-    // A found folder with no number goes through its tool's default, which leaves an OpenCode Go coding
-    // default in place: it would say coding moved while Go still codes.
-    // Reviews are set only by number: a found folder's tool default is the coding default, so r there
-    // would move coding and leave reviews where they were.
-    if (!coding && s.n == null) { msg = `${s.name} can't be chosen for reviews: it is not in the subscriptions file, so it has no number to choose it by (desk-env subscription list).`; return; }
-    if (coding && s.n == null && was?.tool === GO) { msg = `${s.name} can't be chosen for coding while ${was.name} codes: it has no number yet. Press c on a numbered Claude row first, then on this one.`; return; }
     // A count desk does not keep (a Codex row's workers) is left out rather than read as 0. A row's count
     // is of its coding workers, so reviews name none: a Claude reviewer's would read as reviews.
     const counts = !coding ? [] : [s.running != null ? `${s.running} worker${s.running === 1 ? '' : 's'} started on it` : null,
       was?.running != null ? `${was.running} ${was.running === 1 ? 'is' : 'are'} finishing on ${was.name}` : null].filter(Boolean);
     const said = `✓ ${Role} now ${coding ? 'uses' : 'use'} ${s.name}.${counts.length ? ` ${counts.join('; ')}.` : ''} u undoes.`;
-    // A found folder the file does not list has no number yet, so it goes through its tool's default. A
-    // number another terminal has since given to another subscription is not written to.
-    const args = s.n != null ? ['default', role, String(s.n)] : null;
-    if (args && !stillNumbered(s)) { msg = `The subscriptions changed since this screen was drawn, so ${s.name} was not chosen. Look again, then press ${coding ? 'c' : 'r'}.`; return; }
+    // A number another terminal has since given to another subscription is not written to.
+    if (s.n != null && !stillNumbered(s)) { msg = `The subscriptions changed since this screen was drawn, so ${s.name} was not chosen. Look again, then press ${coding ? 'c' : 'r'}.`; return; }
     // The undo goes by number too, so desk-env still refuses an old default since turned off or signed
     // out, and checks first that the number is still the old default's.
     const back = was && { args: was.n != null ? ['default', role, String(was.n)] : ['default', was.tool, was.login.name], run: was.n != null ? subscriptionWith : loginsWith,
       check: was.n != null ? () => stillNumbered(was) : null, said: `${Role} ${coding ? 'uses' : 'use'} ${was.name} again.` };
-    if (args) saveLogin(args, said, back, subscriptionWith);
-    else saveLogin(['default', x.login.tool, x.login.name], said, back);
+    if (s.n != null) saveLogin(['default', role, String(s.n)], said, back, subscriptionWith);
+    else registerThenUse(role, x, said, back);
+  }
+  // c or r on a found folder the file does not list: it has no number yet, so it is listed unused first
+  // (desk-env logins set), then made the role's default by the number that gives it. A listing refused
+  // writes nothing else, and the row says why.
+  function registerThenUse(role, x, said, back) {
+    const s = x.sub;
+    saveStarted();
+    msg = 'Saving…';
+    const end = () => { saveEnded(true); if (!done) draw(); };
+    loginsWith(['set', s.tool, s.login.name, 'unused'], (r) => {
+      forgetLogins();
+      if (r.code !== 0) { refuse(role, x, whyNot(r)); end(); return; }
+      const n = numberOf(s.tool, s.login.dir);
+      if (n == null) { refuse(role, x, 'it is listed now, unused, but the subscriptions file gives it no number', ' Look again, then press it again.'); end(); return; }
+      subscriptionWith(['default', role, String(n)], (d) => {
+        if (d.code === 0) { undo = back; msg = said; }
+        else refuse(role, x, whyNot(d), ' It is listed now, unused.');
+        end();
+      });
+    });
+  }
+  // Why c or r could not use row `x`, on its line and in the footer (`more` after the footer's reason).
+  function refuse(role, x, reason, more = '') {
+    const why = reason.replace(/\.$/, '');
+    refused = { id: x.id, text: `can't use for ${role}: ${why}` };
+    msg = `Can't use ${x.sub.name} for ${role}: ${why}.${more}`;
   }
   // m: a Go row's model menu opens under it, listing the models OpenCode offers its account (desk-env
   // subscription models), read in the background. Any other kind takes no model, and says so.

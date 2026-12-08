@@ -23,6 +23,9 @@ import {
   checksRerun,
   dateHeld,
   describeCrash,
+  epicBatch,
+  epicHolders,
+  epicHoldersText,
   failedWhy,
   handoffWaitText,
   holdsKept,
@@ -3454,6 +3457,11 @@ export function stillNumbered(sub) {
   const subs = listedSubs();
   return !!subs && numbered(subs).some((s) => s.n === sub.n && s.tool === sub.tool && s.dir === sub.login.dir);
 }
+// The number the file gives the `tool` login in folder `dir`, or null where it does not list it.
+export function numberOf(tool, dir) {
+  const subs = listedSubs();
+  return (subs && numbered(subs).find((s) => s.tool === tool && s.dir === dir)?.n) ?? null;
+}
 // The number the next subscription added gets, or null when the file cannot be read.
 export function nextNumber() {
   const subs = listedSubs();
@@ -3467,6 +3475,18 @@ export function goNameRefusal(name) {
 // The newest key check of each OpenCode Go subscription, by its key file (go-usage.mjs checkGoKey), which
 // desk-q fills as it checks: an accepted key's check carries OpenCode's own windows, which its row shows.
 export const goChecks = new Map();
+// Each OpenCode Go subscription's key checked again with `check` (go-usage.mjs checkGoKey), one at a time,
+// into goChecks: a check that failed keeps the last answer OpenCode gave, rather than blanking the row.
+//   -> Map(key file -> this round's check)
+export async function checkGoKeys(subs, check) {
+  const now = new Map();
+  for (const s of subs) {
+    const c = await Promise.resolve().then(() => check(s)).catch((e) => ({ state: 'error', why: describeCrash(e) }));
+    now.set(s.dir, c);
+    if (c.state !== 'error' || !goChecks.has(s.dir)) goChecks.set(s.dir, c);
+  }
+  return now;
+}
 // Every row of the one table, in `desk-env subscription list`'s order: each Claude and Codex row given its
 // number `n` (null for a found folder the file does not list, which goes last), each OpenCode Go
 // subscription as a row of its own with its reading (go-usage.mjs), and each row's `pins`, the repos
@@ -3633,6 +3653,22 @@ function windowCell(x, k, now) {
   const off = x.login.rule === 'off';
   return [...(u.status ? [[`${u.status} `, off ? GREY : WARN]] : []), [`${u.pct}%`, off ? GREY : u.pct >= 100 || u.limited ? WARN : GOOD], ...(u.at == null ? [] : [[` ${resetText(u.at, now)}`, off ? GREY : null]])];
 }
+// Each numbered subscription's usage as desk-ui's subscription routes serve it, by the number `desk-env
+// subscription list` gives it: each window it has as { pct, resets_at (epoch ms or null), status }, null
+// with no reading of it, and the windows it lacks in `none`; `why` where its reading cannot be read; the
+// workers running on it ({ local, cloud }, null where desk does not count them, as for a Codex login); and
+// its limit while one holds ({ type, at }, epoch ms).   -> [{ n, reading, workers, limit }]
+export function subscriptionUsageJson(repos, { now = Date.now() } = {}) {
+  return usageTable(repos, now).all.filter((x) => x.n != null).map((x) => {
+    const reading = { none: [], why: x.reading?.why ?? null };
+    for (const k of ['five_hour', 'seven_day', 'monthly']) {
+      if (!hasWindow(x, k)) { reading.none.push(k); reading[k] = null; continue; }
+      const u = windowRead(x, k, now);
+      reading[k] = u ? { pct: u.pct, resets_at: u.at, status: u.status ?? null } : null;
+    }
+    return { n: x.n, reading, workers: x.workers ?? null, limit: limitJson(x.limit ?? (x.tool === 'codex' ? x.out : null)) };
+  });
+}
 // Whether a row is a role's default, as numberRows set it. Claude's fallback is neither.
 const codesAll = (x) => !!x.codes;
 const reviewsAll = (x) => !!x.reviews;
@@ -3682,7 +3718,9 @@ export function loginRow(x, now, cols = usageCols(null)) {
   const no = unusable(x);
   // With accounts pinned, a row desk won't use shows no plan: its folder's may be another account's.
   const plan = no && x.multi ? null : planText(x);
-  const windows = no ? fitCell([[no, YOU]], U_WINDOWS)
+  // Why c or r just could not use it (`refused`, desk-q's) takes the place of its windows, as `no` does.
+  const why = x.refused ? `◆ ${x.refused}` : no;
+  const windows = why ? fitCell([[why, YOU]], U_WINDOWS)
     : [...fitCell(windowCell(x, 'five_hour', now), U_5H), ...fitCell(windowCell(x, 'seven_day', now), U_7D), ...fitCell(windowCell(x, 'monthly', now), U_MONTH),
       ...fitCell([subWorkers(x.workers)], U_WORKERS)];
   const [m, mk] = modelRun(x);
@@ -3950,13 +3988,14 @@ function addPanel(a, w) {
 // pinned the account lines, a note per login desk won't use and for logins with no reading, and when they
 // were read. While a login is being added (`adding`), its row waits, unused, and the foot says how to sign
 // it in. `following` names the repos on the Claude default; `defaults` is each role's default row's `sub`
-// (loginRow), null with none. `selected` is the selected row's id.
-function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, menu = null, selected = null } = {}) {
+// (loginRow), null with none. `selected` is the selected row's id. `refused` ({ id, text }) is why c or
+// r could not use a row, which that row shows.
+function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, menu = null, refused = null, selected = null } = {}) {
   const u = usageTable(repos, now, checked);
   const t = { ...u, claude: u.claude.filter((x) => !isAdding(adding, x)), codex: u.codex.filter((x) => !isAdding(adding, x)), all: u.all.filter((x) => !isAdding(adding, x)) };
   const w = width ?? 104;
   const cols = usageCols(width);
-  const subRows = t.all.map((x) => loginRow(x, now, cols));
+  const subRows = t.all.map((x) => loginRow(refused && rowId(x) === refused.id ? { ...x, refused: refused.text } : x, now, cols));
   // A Go row whose model menu is open has it under its row.
   const goAt = !adding && !picking && menu ? subRows.findIndex((r) => r.sub.tool === GO && r.sub.n === menu.n) : -1;
   const m = goAt >= 0 ? modelMenu(menu) : null;
@@ -5415,6 +5454,14 @@ function stagesHead(r) {
   const line = MS.stagesLine(MS.summary(MS.readStages(repoStateOf(r.stateDir))));
   return line ? [segLine([[line, null]])] : [];
 }
+// The children holding each epic batch's epic PR, and why (batch-state.mjs epicHolders): one line per
+// batch whose epic PR waits on any.
+export function epicHoldHead(r) {
+  return (r.batches ?? [r]).flatMap((b) => {
+    const hs = epicBatch(b.q) ? epicHolders(b.q) : [];
+    return hs.length ? [`${b.batch ? `batch ${b.batch}: ` : ''}epic PR held by ${epicHoldersText(hs)}`] : [];
+  });
+}
 // The repo's time parked by cause this week (stuck-time.mjs), one line once a ticket has sat stuck in it.
 function stuckHead(r, now) {
   if (!r.stateDir) return [];
@@ -5506,6 +5553,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...cloudCapHead(r),
     ...passHead(r, now),
     ...stagesHead(r),
+    ...epicHoldHead(r),
     ...stuckHead(r, now),
     ...findingsHead(r.stateDir, now),
     ...admitHead(r, now),
