@@ -4226,18 +4226,26 @@ function baseFormatSettle(key) {
     return null;
   }
   // Under the base-sync lock the pass's, the base gate's and the merge driver's syncs of the base take
-  // (promotion-owner.mjs), so none of them runs git in the base worktree while the commands do.
+  // (promotion-owner.mjs), so none of them runs git in the base worktree while the commands do. Each
+  // command runs under run-for.mjs in a process group of its own, all of which is stopped when it ends
+  // or runs out of time (`reap`), so nothing it started writes after the run is checked and put back,
+  // or after the lock is given up. Its push starts a preview build, so it holds the base's unit of the
+  // preview-build slot, as the pass's own sync does.
   const locked = withBaseSyncLock(STATE, BASE_RED.branch, () => {
     const wt = ensureBaseWorktree({ main: MAIN, worktrees: WORKTREES, base: BASE_RED.branch });
     return wt.ok
       ? runBaseFormat({ path: wt.path, base: BASE_RED.branch, sha, items: act.items, checks: checks.map((c) => c.name),
-        run: (it, env) => BL.runItem({ bin: BIN, root: wt.path, dir: it.dir, cmd: it.cmd, lock: 'nolock', prefix: E.commandPrefix(), env, timeout: BASE_FORMAT_RUN_MS }) })
+        slot: baseSyncSlot(BASE_RED.branch, slotOpts()),
+        run: (it, env) => BL.runItem({ bin: BIN, root: wt.path, dir: it.dir, cmd: it.cmd, lock: 'nolock', prefix: E.commandPrefix(), env,
+          runFor: BASE_FORMAT_RUN_MS, reap: true, timeout: BASE_FORMAT_RUN_MS + 60_000 }) })
       : { outcome: 'error', why: wt.why };
   });
   // A lock not taken is withBaseSyncLock's { ok: false, why }: nothing ran.
   const r = locked?.outcome ? locked : { outcome: 'error', why: locked?.why ?? `the base-sync lock of ${BASE_RED.branch} was not taken` };
-  // A base that moved since the red read is read again next pass, at its new head.
+  // A base that moved since the red read is read again next pass, at its new head; one whose preview-build
+  // slot is taken runs nothing, and is tried again next pass. Neither is recorded as the spell's run.
   if (r.outcome === 'moved') return { key, line: `desk did not run ${what} on ${BASE_RED.branch}: ${r.why}, so the next pass reads it again before any repair ticket is admitted` };
+  if (r.outcome === 'slot') return { key, line: `desk did not run ${what} on ${BASE_RED.branch} yet: ${r.why}, so the next pass tries it again before any repair ticket is admitted` };
   writeBaseFormatRun(STATE, id, { at: PASS_AT, sha, redHead, outcome: r.outcome, fixes: act.fixes, ...(r.commit ? { commit: r.commit } : {}), ...(r.why ? { why: r.why } : {}) });
   if (r.outcome === 'pushed') {
     const undo = baseFormat.undo(st, r.commit);

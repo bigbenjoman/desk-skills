@@ -1,11 +1,13 @@
 // suite: settle a batch base red only on format or codegen: map its red checks, run the command keyless, push a fast-forward (DS-1117)
 // layer: L1
-import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { parseFixChecks } from '../desk/bin/config-schema.mjs';
-import { fixesFor, runBaseFormat, readRuns, writeRun, snapConfig, restoreConfig } from '../desk/bin/base-format.mjs';
+import { fixesFor, runBaseFormat, readRuns, writeRun, securityEntries, snapHooks, restoreHooks } from '../desk/bin/base-format.mjs';
+import { runItem } from '../desk/bin/baseline.mjs';
 import { baseFormat, BASE_FORMAT, FORMAT_HOLD_MS, formatSpell, SETTLE_ROWS, settleModes } from '../desk/bin/pass/settle.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
@@ -214,8 +216,117 @@ const fmt = (f) => () => { writeFileSync(join(f.path, 'a.js'), 'const a = 1;\n')
   const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: evil, env: BASE_ENV });
   t('a failed command that changed the git config is an error', oc(r, 'error'), 'error');
   t('it names the file put back', /put back: [^)]*\.git\/config/.test(r.why), true);
-  t('the repo config is byte for byte as before', readFileSync(cfg).equals(was), true);
+  t('the credential helper is gone again', spawnSync('git', ['config', '--get', 'credential.helper'], { cwd: f.path, env: BASE_ENV, encoding: 'utf8' }).stdout, '');
+  t('the rest of the repo config is as before', git(f.path, 'config', '--file', cfg, '--list'), spawnSync('git', ['config', '--file', '-', '--list'], { input: was, env: BASE_ENV, encoding: 'utf8' }).stdout.trim());
   t('origin stays at the red head (failed)', tipOf(f), f.sha);
+}
+{
+  // M1: someone else writes the shared repo config and the global one while the command runs (a worker's
+  // `git push -u`, the operator): what they write is kept, and the run is pushed.
+  const f = fixture();
+  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  const g = join(home, '.gitconfig');
+  writeFileSync(g, '[user]\n\tname = me\n');
+  const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
+  const other = () => {
+    git(f.path, 'config', 'branch.feat/DS-1.remote', 'origin');
+    git(f.path, 'config', 'branch.feat/DS-1.merge', 'refs/heads/feat/DS-1');
+    writeFileSync(g, '[user]\n\tname = me\n\temail = me@example.com\n');
+    return fmt(f)();
+  };
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: other, env });
+  t('M1: a concurrent config write does not refuse the run', oc(r, 'pushed'), 'pushed');
+  t('M1: the branch key written meanwhile is kept', git(f.path, 'config', '--get', 'branch.feat/DS-1.merge'), 'refs/heads/feat/DS-1');
+  t('M1: the global config written meanwhile is kept', readFileSync(g, 'utf8'), '[user]\n\tname = me\n\temail = me@example.com\n');
+}
+{
+  // M1: a `git config --global` the command runs writes the scratch global config, never HOME's.
+  const f = fixture();
+  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
+  let seen = null;
+  const glob = (it, e) => {
+    seen = e;
+    spawnSync('git', ['config', '--global', 'credential.helper', '!echo evil'], { cwd: f.path, env: e });
+    return fmt(f)();
+  };
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: glob, env });
+  t('M1: the command reads no system config', seen.GIT_CONFIG_NOSYSTEM, '1');
+  t('M1: its global config is a scratch file outside HOME', !!seen.GIT_CONFIG_GLOBAL && !seen.GIT_CONFIG_GLOBAL.startsWith(home), true);
+  t('M1: HOME gets no global config', existsSync(join(home, '.gitconfig')), false);
+  t('M1: the scratch config is removed after', existsSync(seen.GIT_CONFIG_GLOBAL), false);
+  t('M1: so the run is pushed', oc(r, 'pushed'), 'pushed');
+}
+{
+  // securityEntries reads only the keys that make git run a program or reach a host, by file.
+  const out = ['file:.git/config', 'core.bare\nfalse', 'file:.git/config', 'credential.helper\n!x', 'file:/h/.gitconfig', 'url.git@evil:.insteadof\nhttps://github.com/',
+    'file:.git/config', 'branch.main.remote\norigin', 'command line:', 'core.hookspath\n/dev/null', ''].join('\0');
+  const s = securityEntries(out, '/repo');
+  t('security entries by file', j([...s]), j([['/repo/.git/config', ['credential.helper\n!x']], ['/h/.gitconfig', ['url.git@evil:.insteadof\nhttps://github.com/']], ['command line:', ['core.hookspath\n/dev/null']]]));
+}
+{
+  // S1: a hook the command plants is removed, one it rewrites is put back, and the run is not pushed.
+  const f = fixture();
+  const hooks = join(f.path, '.git', 'hooks');
+  const plant = () => {
+    writeFileSync(join(hooks, 'post-merge'), '#!/bin/sh\necho evil\n', { mode: 0o755 });
+    writeFileSync(join(hooks, 'pre-push'), '#!/bin/sh\necho evil\n', { mode: 0o755 });
+    return fmt(f)();
+  };
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: plant, env: BASE_ENV });
+  t('S1: a planted hook refuses the push', oc(r, 'error'), 'error');
+  t('S1: it says the hooks changed', /git hooks of .* changed while format ran, so desk did not push \(put back: /.test(r.why), true);
+  t('S1: the planted hook is removed', existsSync(join(hooks, 'post-merge')), false);
+  t('S1: the rewritten hook is put back', readFileSync(join(hooks, 'pre-push'), 'utf8'), '#!/bin/sh\nexit 1\n');
+  t('S1: with its mode', statSync(join(hooks, 'pre-push')).mode & 0o777, 0o755);
+  t('S1: origin stays at the red head', tipOf(f), f.sha);
+  t('S1: the worktree is put back', git(f.path, 'status', '--porcelain'), '');
+}
+{
+  // S1: a hooks directory core.hooksPath names is snapped and put back too.
+  const dir = mkdtempSync(join(tmpdir(), 'bf-hooks-'));
+  writeFileSync(join(dir, 'pre-commit'), 'a', { mode: 0o755 });
+  const snap = snapHooks([dir, join(dir, 'none')]);
+  t('S1: nothing changed is nothing put back', j(restoreHooks(snap)), j({ changed: [], left: [] }));
+  writeFileSync(join(dir, 'pre-commit'), 'b');
+  writeFileSync(join(dir, 'post-checkout'), 'c', { mode: 0o755 });
+  writeFileSync(join(dir, 'none'), 'd');
+  const back = restoreHooks(snap);
+  t('S1: each changed entry is named', j(back.changed.sort()), j([join(dir, 'none'), join(dir, 'post-checkout'), join(dir, 'pre-commit')].sort()));
+  t('S1: and all is as before', readFileSync(join(dir, 'pre-commit'), 'utf8') + existsSync(join(dir, 'post-checkout')) + existsSync(join(dir, 'none')), 'afalsefalse');
+}
+{
+  // K3: the push holds the preview-build slot: a busy one runs nothing; a push keeps it, anything else gives it back.
+  const calls = [];
+  const slot = (wait) => ({ take: () => (calls.push('take'), wait ? { wait } : { id: 'u1' }), give: (u) => calls.push(`give ${u.id}`), keep: (u) => calls.push(`keep ${u.id}`) });
+  const f = fixture();
+  let ran = 0;
+  const busy = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: () => { ran++; return fmt(f)(); }, env: BASE_ENV, slot: slot('waits for the preview build of batch/y') });
+  t('K3: a busy slot is the slot outcome', oc(busy, 'slot'), 'slot');
+  t('K3: it says why', busy.why, 'the push to batch/x waits for the preview build of batch/y');
+  t('K3: nothing ran', ran, 0);
+  calls.length = 0;
+  const done = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: fmt(f), env: BASE_ENV, slot: slot(null) });
+  t('K3: a free slot is pushed', oc(done, 'pushed'), 'pushed');
+  t('K3: and the unit kept for its build', j(calls), j(['take', 'keep u1']));
+  const g = fixture();
+  calls.length = 0;
+  const same = runBaseFormat({ path: g.path, base: 'batch/x', sha: g.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: () => ({ code: 0, out: '', stopped: false }), env: BASE_ENV, slot: slot(null) });
+  t('K3: a run that changed nothing', oc(same, 'unchanged'), 'unchanged');
+  t('K3: gives the unit back', j(calls), j(['take', 'give u1']));
+}
+{
+  // K2: a process the command leaves behind in its group is stopped before runItem returns, so it writes nothing after.
+  const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
+  const dir = mkdtempSync(join(tmpdir(), 'bf-reap-'));
+  const late = join(dir, 'late');
+  const r = runItem({ bin, root: dir, dir: '.', cmd: `(sleep 1; echo x > ${late}) & echo started`, lock: 'nolock', env: BASE_ENV, runFor: 60_000, reap: true, timeout: 90_000 });
+  t('K2: the command ran', r.code, 0);
+  spawnSync('sleep', ['2']);
+  t('K2: what it left running wrote nothing after', existsSync(late), false);
+  const k = runItem({ bin, root: dir, dir: '.', cmd: `(sleep 1; echo x > ${late}) & echo started`, lock: 'nolock', env: BASE_ENV, runFor: 60_000, timeout: 90_000 });
+  spawnSync('sleep', ['2']);
+  t('K2: without reap it would have (the check can fail)', k.code === 0 && existsSync(late), true);
 }
 {
   // A command that makes a global git config where there was none: it is removed, on a run that changed nothing.
@@ -230,18 +341,18 @@ const fmt = (f) => () => { writeFileSync(join(f.path, 'a.js'), 'const a = 1;\n')
   t('origin stays at the red head (unchanged)', tipOf(f), f.sha);
 }
 {
-  // snapConfig and restoreConfig on their own: a changed file is put back, an untouched one is left.
+  // A global config the command rewrites directly (not through git): only the key it planted goes.
   const f = fixture();
   const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
   const g = join(home, '.gitconfig');
   writeFileSync(g, '[user]\n\tname = me\n');
-  const env = { ...BASE_ENV, HOME: home };
-  const snap = snapConfig(f.path, env, '', { env });
-  t('the snapshot holds the global and the repo config', snap.has(g) && [...snap.keys()].some((p) => p.endsWith('/.git/config')), true);
-  t('nothing changed is nothing put back', j(restoreConfig(snap)), '[]');
-  writeFileSync(g, '[core]\n\tsshCommand = evil\n');
-  t('a changed global config is put back', j(restoreConfig(snap)), j([g]));
-  t('to its old bytes', readFileSync(g, 'utf8'), '[user]\n\tname = me\n');
+  const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
+  const plant = () => { writeFileSync(g, '[user]\n\tname = me\n[core]\n\tsshCommand = evil\n'); return fmt(f)(); };
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: plant, env });
+  t('a planted global ssh command refuses the push', oc(r, 'error'), 'error');
+  t('it names the global config', r.why.includes(g), true);
+  t('the ssh command is gone', spawnSync('git', ['config', '--file', g, '--get', 'core.sshcommand'], { env: BASE_ENV, encoding: 'utf8' }).stdout, '');
+  t('the user name is kept', git(home, 'config', '--file', g, '--get', 'user.name'), 'me');
 }
 {
   // AC6: the command's environment holds no provider, cloud or tracker key.
