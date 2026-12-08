@@ -368,6 +368,10 @@ t('DS-1403 no overflow token: nothing read or written, the run fails naming the 
 t('DS-1403 no AWS label declared: nothing to overflow to, and the run fails', (() => { const r = runOverflow(ovRoutes(), { aws: [] }); return [r.tokens, r.code]; })(), [[], 1]);
 const fb = runOverflow(ovRoutes({ vars: { [FALLBACK_VAR]: 'on', [OVERFLOW_VAR]: 'on' }, live: { 40: { jobs: queue(6, 30) } } }));
 t('DS-1403 the AWS fallback on: nothing changes', [fb.writes, fb.state, fb.code], [[], null, 0]);
+const fbp = runOverflow({ ...ovRoutes({ vars: { [FALLBACK_VAR]: 'on', [OVERFLOW_VAR]: 'on', [STATE_VAR]: pendingState }, live: { 40: { jobs: queue(6, 30) } } }),
+  [`repos/${OWN}/actions/runs/40`]: done,
+  [`repos/${OWN}/actions/workflows/7/runs?branch=feat%2Fx&event=pull_request&per_page=1`]: { workflow_runs: [{ id: 40 }] } });
+t('DS-1403 the AWS fallback on: a run an earlier check cancelled is still re-run, and nothing else changes', [fbp.writes, fbp.state?.pending, fbp.code], [[RERUN], [], 0]);
 const broken = runOverflow({ ...ovRoutes({ live: { 40: { jobs: queue(6, 30) } } }), [`repos/${OWN}/actions/runs?status=queued&per_page=100`]: apiErr });
 t('DS-1403 a read that fails: nothing written, and the run fails', [broken.writes, broken.state, broken.code], [[], null, 1]);
 t('DS-1403 the state is saved on every check that read the repo', [a4.state?.day, a6u.state?.day], ['2026-11-21', '2026-11-21']);
@@ -393,8 +397,8 @@ const ovJob = ov.jobs[0];
 const ovStep = jobSteps(ovJob).find((s) => s.run?.value === 'node desk/bin/aws-fallback.mjs overflow');
 const ovEnv = mapping(ovStep?.env?.block ?? []);
 t('DS-1403 AC7 every 10 minutes and by hand', [Object.keys(mapping(ov.on.block)), /\*\/10 \* \* \* \*/.test(mapping(ov.on.block).schedule?.block?.[0]?.text ?? '')], [['schedule', 'workflow_dispatch'], true]);
-t('DS-1403 AC7 it runs on the declared AWS label, outside the hosted pool (hosted only for Dependabot, which the schedule never is)', runsOn(ovJob), `\${{ github.actor == 'dependabot[bot]' && 'ubuntu-latest' || '${AWS}' }}`);
-t('DS-1403 AC7 only while DESK_CI_OVERFLOW_WATCH is on and the fallback is off', unquote(ovJob.keys.if?.value ?? ''), "vars.DESK_CI_OVERFLOW_WATCH == 'on' && vars.DESK_AWS_FALLBACK != 'on'");
+t('DS-1403 AC7 it runs on the declared AWS label, outside the hosted pool (hosted for Dependabot, which the schedule never is, and while the fallback is on and the label is not serving)', runsOn(ovJob), `\${{ github.actor == 'dependabot[bot]' && 'ubuntu-latest' || vars.${FALLBACK_VAR} == 'on' && 'ubuntu-latest' || '${AWS}' }}`);
+t('DS-1403 AC7 only while DESK_CI_OVERFLOW_WATCH is on', unquote(ovJob.keys.if?.value ?? ''), "vars.DESK_CI_OVERFLOW_WATCH == 'on'");
 t('DS-1403 AC7 the check gets GH_TOKEN, its own repo-scoped write token and the cap', [ovEnv.GH_TOKEN?.value, ovEnv.OVERFLOW_TOKEN?.value, ovEnv.DESK_CI_OVERFLOW_CAP?.value],
   ['${{ github.token }}', '${{ secrets.DESK_CI_OVERFLOW_TOKEN }}', '${{ vars.DESK_CI_OVERFLOW_CAP }}']);
 t('DS-1403 the restart list is the workflows whose runs-on reads overflow', OVERFLOW_WORKFLOWS, ['tests.yml', 'base-tests.yml']);

@@ -120,7 +120,7 @@ measures:
 | overflow on, and no job on any label queued over 3 minutes (an AWS runner takes a minute or two to boot) | records when that began, and turns overflow off once it has lasted 30 minutes |
 | overflow on, and the day's AWS minutes (UTC) over the cap | turns overflow off and opens an issue `CI overflow off for <repo>: over the daily AWS cap on <day>` |
 | overflow off and over the cap | leaves it off, whatever queues, until the next UTC day |
-| `DESK_AWS_FALLBACK` on | changes nothing |
+| `DESK_AWS_FALLBACK` on | runs on a GitHub-hosted runner, since the AWS label is not serving, and only re-runs the runs an earlier check saved; nothing else changes |
 
 macOS jobs queue on their own 5-job limit, which AWS does not relieve, so they never trigger it. The
 cap is the repo variable `DESK_CI_OVERFLOW_CAP` in minutes a day (default 10,000, about $37 on

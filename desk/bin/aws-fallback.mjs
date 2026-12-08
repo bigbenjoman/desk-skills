@@ -381,7 +381,14 @@ export function overflow({ env, read, write, issueApi, aws, now, sleep, log }) {
     q = overflowQueue(liveRuns(read, repo), aws, now);
     usage = dayMinutes(read, repo, aws, state.runs, now);
   } catch (e) { log(`${repo}: unchanged, ${msg(e)}`); return 1; }
-  if (fallback.on) { log(`${repo}: unchanged, its AWS fallback is on, so no job runs on AWS`); return 0; }
+  if (fallback.on) {
+    log(`${repo}: unchanged, its AWS fallback is on, so no job runs on AWS`);
+    if (!state.pending.length) return 0;
+    // Runs an earlier check cancelled still re-run: their jobs now go to GitHub-hosted runners.
+    const r = retryPending(read, write, repo, state.pending, log);
+    try { setVar(write, repo, STATE_VAR, stateVar, JSON.stringify({ day: dayOf(now), runs: state.runs, drained: state.drained, pending: r.pending })); } catch (e) { log(`${repo}: could not save ${STATE_VAR}: ${msg(e)}`); return 1; }
+    return r.failed ? 1 : 0;
+  }
   const day = dayOf(now);
   const used = `${Math.round(usage.minutes)} of ${cap} AWS minutes used on ${day}`;
   const next = { day, runs: usage.runs, drained: null, pending: [] };
