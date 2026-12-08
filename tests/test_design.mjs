@@ -475,7 +475,7 @@ t('DS-1290 AC2 re-save: the record carries on from the version before', `${sourc
 // AC3: a fresh clone downloads no design ref until asked, then unpacks a byte-identical folder.
 const dB = clone('design-b');
 t('DS-1290 a fresh clone fetches no design refs', git(dB, 'for-each-ref', 'refs/desk/').trim(), '');
-t('DS-1290 AC3 fetch: the refs come down from origin', fetchDesignRefs(dB).ok, true);
+t('DS-1290 AC3 fetch: the refs come down from origin', fetchDesignRefs(dB, { fallback: false }).ok, true);
 const u = unpackDesign(dB, DIR, 'DS-1300');
 t('DS-1290 AC3 fetch: unpacked into the design directory', `${u.state} ${u.path} ${u.version}`, 'fetched docs/design/DS-1300/ 2');
 t('DS-1290 AC3 fetch: byte-identical to the folder save built', sameBytes(join(dB, DIR, 'DS-1300'), built(dSnap, 'v2')), true);
@@ -502,12 +502,12 @@ put(join(other, 'project/index.html'), '<h1>other</h1>');
 t('DS-1290 publish: a folder whose ref holds another artifact is refused', throws(() => publish(other, P)).includes('already holds https://claude.ai/design/p/refs1'), true);
 // AC4: a base that still tracks the folder and has no ref for it is read as before.
 const tracked = { key: 'KAN-751', text: `## Design\n${XURL} · docs/design/KAN-727/\n` };
-const pRefs = publishedDesigns(pRoot, DIR);
+const pRefs = publishedDesigns(pRoot, DIR, { fallback: false });
 t('DS-1290 AC4 readers: no ref, so the tracked copy is found as before', `${pRefs.offline} ${checkTicket(tracked, { root: pRoot, dir: DIR, ref: 'origin/main', refs: pRefs }).length}`, 'false 0');
 t('DS-1290 AC4 copies: the tracked copy', copiesOf(tracked.text, { root: pRoot, dir: DIR, ref: 'origin/main', refs: pRefs }).map((c) => c.copy).join(), 'docs/design/KAN-727/');
 // The readers count a published design as saved, and copies reads the folder it unpacks to.
 const onRefs = { key: 'DS-1301', text: '## Design\nhttps://claude.ai/design/p/refs1 · docs/design/DS-1300/\n' };
-const cRefs = publishedDesigns(clone('design-c'), DIR);
+const cRefs = publishedDesigns(clone('design-c'), DIR, { fallback: false });
 t('DS-1290 readers: a published design is saved', checkTicket(onRefs, { root: join(T, 'design-c'), dir: DIR, ref: 'origin/main', refs: cRefs }).length, 0);
 t('DS-1290 readers: without the refs it is not', checkTicket(onRefs, { root: join(T, 'design-c'), dir: DIR, ref: 'origin/main' }).map((f) => f.severity).join(), 'blocking');
 t('DS-1290 copies: a published design is read from its folder, naming the ref', copiesOf(onRefs.text, { root: join(T, 'design-c'), dir: DIR, ref: 'origin/main', refs: cRefs }).map((c) => `${c.copy} ${c.ref}`).join(), 'docs/design/DS-1300/ refs/desk/designs/DS-1300');
@@ -515,7 +515,7 @@ put(join(T, 'design-c', DIR, 'DS-1300/source.json'), JSON.stringify({ url: 'http
 t('DS-1290 copies: a folder holding another artifact is not read as the published design', copiesOf(onRefs.text, { root: join(T, 'design-c'), dir: DIR, ref: 'origin/main', refs: cRefs }).map((c) => `${c.copy} ${c.ref}`).join(), 'null null');
 // AC5: with origin unreachable, the readers fall back on this machine's copies and say so.
 git(dB, 'remote', 'set-url', 'origin', join(T, 'no-such-origin.git'));
-const offline = publishedDesigns(dB, DIR);
+const offline = publishedDesigns(dB, DIR, { fallback: false });
 t('DS-1290 AC5 offline: the fetch fails and says so', `${offline.offline} ${!!offline.error}`, 'true true');
 const offFound = checkTicket(onRefs, { root: dB, dir: DIR, ref: 'origin/main', refs: offline });
 t('DS-1290 AC5 offline: the design ref as last fetched still counts', offFound.map((f) => f.severity).join(), 'advisory');
@@ -524,15 +524,16 @@ const offSnap = checkTicket({ key: 'KAN-752', text: `## Design\n${XURL}\n` }, { 
 t('DS-1290 AC5 offline: a snapshot-only design is read from the local snapshot, saying so', `${offSnap.map((f) => f.severity).join()} ${offSnap.some((f) => f.message.includes(`snapshotted at ${join(IST, 'designs/KAN-727')}`))}`, 'advisory,advisory true');
 t('DS-1290 AC5 offline: publish fails with exit 3, keeping the design', throws(() => publish(dSnap, { ...P, root: dB })).startsWith('3:could not reach origin'), true);
 t('DS-1290 no origin at all is not offline', publishedDesigns(repo('design-no-origin'), DIR).offline, false);
-// AC6: where cloud sessions cannot fetch refs/desk/*, the same commit also goes to a branch.
+// AC6: where cloud sessions cannot fetch refs/desk/*, the same commit also goes to a branch. Until
+// DS-1289 records otherwise that is the default, so these run with no `fallback` passed.
 // A pre-push hook that refuses every push: a design push does not run it.
 put(join(dA, '.git/hooks/pre-push'), '#!/bin/sh\nexit 1\n'); chmodSync(join(dA, '.git/hooks/pre-push'), 0o755);
-const p4 = publish(dSnap, { ...P, fallback: true });
+const p4 = publish(dSnap, { ...P, fallback: undefined });
 t('DS-1290 AC6 fallback: the design is pushed to desk-designs/<FOLDER> too', `${p4.branch} ${lsRemote('refs/heads/*').join(' ')}`, 'desk-designs/DS-1300 refs/heads/desk-designs/DS-1300 refs/heads/main');
 t('DS-1290 AC6 fallback: the branch and the ref are the same commit', git(dA, 'ls-remote', 'origin', 'refs/heads/desk-designs/DS-1300').split('\t')[0] === git(dA, 'ls-remote', 'origin', p4.ref).split('\t')[0], true);
 git(dA, 'push', '-q', '--no-verify', 'origin', `:${p4.ref}`);
 const dD = clone('design-d');
-t('DS-1290 AC6 fallback: a clone reads the branch into the design refs, with the ref gone', `${fetchDesignRefs(dD, { fallback: true }).ok} ${designsOnRefs(dD, DIR).map((d) => `${d.name}@${d.version}`).join()}`, 'true DS-1300@2');
+t('DS-1290 AC6 fallback: a clone reads the branch into the design refs, with the ref gone', `${fetchDesignRefs(dD).ok} ${designsOnRefs(dD, DIR).map((d) => `${d.name}@${d.version}`).join()}`, 'true DS-1300@2');
 // AC7: a public repo pushes nothing and keeps the design in the local snapshot.
 const before = lsRemote('refs/*').join(' ');
 const pub = publish(dSnap, { ...P, visibility: 'public' });

@@ -1072,8 +1072,9 @@ const DESIGN_REFS = 'refs/desk/designs/';
 const FALLBACK_BRANCHES = 'desk-designs/';
 // Whether a `claude --cloud` session can fetch refs/desk/*, as the cloud smoke test records it.
 // Where it cannot, publish also pushes each design to a desk-designs/<FOLDER> branch, and the
-// readers fetch those into the same local refs.
-const CLOUD_FETCHES_DESK_REFS = true;
+// readers fetch those into the same local refs. False until the cloud smoke test (DS-1289) records
+// that a cloud session can fetch them: the branches are the side that works either way.
+const CLOUD_FETCHES_DESK_REFS = false;
 
 const NET_TIMEOUT = 60_000;
 const gitRaw = (root, args, { env, input, encoding = 'utf8', timeout } = {}) => execFileSync('git', ['-C', root, ...args], {
@@ -1151,8 +1152,8 @@ export function designsOnRefs(root, dir) {
 // What the readers check a ticket against: origin's design refs fetched first, then read from this
 // clone. `offline` is true when origin could not be reached, so the readers fall back on what this
 // machine holds (its refs as last fetched, and the snapshot) and say so.
-export function publishedDesigns(root, dir) {
-  const f = fetchDesignRefs(root);
+export function publishedDesigns(root, dir, { fallback } = {}) {
+  const f = fetchDesignRefs(root, { fallback });
   return { designs: designsOnRefs(root, dir), offline: !f.ok && f.remote, error: f.ok ? null : f.error };
 }
 
