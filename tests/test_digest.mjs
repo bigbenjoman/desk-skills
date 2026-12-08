@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, appendFileS
 import { spawn } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkinTimes, latestSlot, checkin, answer, override, urgentParks, readDecisions, openQuestions, askAgain, doneParks, jiraTarget, jiraLine, repos, DEFAULT_TIMES, baseSyncLine } from '../desk/bin/digest.mjs';
+import { checkinTimes, latestSlot, checkin, answer, override, urgentParks, readDecisions, openQuestions, askAgain, doneParks, jiraTarget, jiraLine, repos, DEFAULT_TIMES, baseSyncLine, putOffList } from '../desk/bin/digest.mjs';
 import { baseFailingText } from '../desk/bin/desk-q.mjs';
 import { jiraSearch } from '../desk/bin/jira-search.mjs';
 import { addPutOff, putOffEntry } from '../desk/bin/not-now.mjs';
@@ -165,7 +165,7 @@ t('DS-1113 AC1 and each ticket on it says its age', page6.includes('  `P-1`, put
     { key: 'OPS-7', kind: 'step', need: 'Run the staging migration', at: '2026-10-20T09:00:00.000Z', by: 'Ben', held: 5 },
     { key: 'base-push', kind: 'base-push', need: 'Push the batch base', at: '2026-10-24T09:00:00.000Z', by: null, held: 0 },
     // needs-you's own row for a parked ticket the page already lists as a question: not listed twice.
-    { key: 'M-01', kind: 'parked', need: 'Which copy for M-01?', at: '2026-10-01T09:00:00.000Z', by: 'Ben', held: 0 },
+    { key: 'M-01', kind: 'parked', need: 'Which copy for M-01?', at: '2026-10-01T09:00:00.000Z', by: 'Ben', held: 0, row: true },
   ];
   const rM = await checkin({ times: DEFAULT_TIMES, now: at('2026-10-27', '17:01'), dir: join(root, 'digest-many'), list: [M], bin: BIN, self: 'acme__many',
     putOffs: () => new Map([[M.state, items]]) });
@@ -178,6 +178,10 @@ t('DS-1113 AC1 and each ticket on it says its age', page6.includes('  `P-1`, put
     `${listed[0]} ${pageM[pageM.indexOf(listed[0]) + 1].includes('ask-again')}`, '- `OPS-7` (step): Run the staging migration Put off on 2026-10-20 by Ben, 7 days ago; 5 tickets held behind it; asked again when its inputs change. false');
   t('DS-1113 AC1 a parked ticket says its age and held count', listed[1], '- `M-12`: Which copy for M-12? Put off on 2026-10-12 by Ben, 15 days ago; 3 tickets held behind it; asked again when its inputs change.');
   t('DS-1113 AC1 the headline counts all 14 put off', readFileSync(rM.page, 'utf8').includes('; 14 put off'), true);
+  // A repo-level item keyed to a listed ticket (a dropped-blocker link) is its own put-off; only a ticket row is dropped.
+  const link = { key: 'M-02', kind: 'link', need: 'Drop the link to X-9', at: '2026-10-05T09:00:00.000Z', by: 'Ben', held: 0 };
+  t('DS-1113 AC1 a link put off on a listed ticket is still listed, its ticket row is not',
+    putOffList(M, undefined, new Set(), [link, { ...link, kind: 'parked', row: true }]).filter((p) => p.tickets.includes('M-02')).map((p) => p.kind ?? 'question').join(), 'question,link');
 }
 t('DS-143 AC7 changed inputs are asked, saying what changed', page6.includes('`P-3` (parked): Which plan tier? (Changed since Ben put it off on 2026-10-21: pr 1 → 2.)'), true);
 t('DS-143 AC2 a check made instead of asking is listed with what it showed', page6.includes('### Checked instead of asking') && page6.includes('`P-4`: Is the DNS record in? Checked dig +short api.acme.dev: 203.0.113.7'), true);

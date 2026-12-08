@@ -267,7 +267,7 @@ export function putOffQuestions(r, register = readRegister(r.state)) {
 
 // Every put-off of a batch, as the page lists them: its parked tickets' put-off questions and
 // plan-first item (putOffQuestions) and needs-you's other put-offs (`items`, needs-you.mjs
-// putOffItems, less a ticket those questions already list), less tickets in `done`, each with `held`,
+// putOffItems, less a ticket row those questions already list), less tickets in `done`, each with `held`,
 // the held tickets waiting behind it, most held first, then longest put off.
 export function putOffList(r, register = readRegister(r.state), done = new Set(), items = []) {
   const q = readJson(r.queue, null);
@@ -277,7 +277,7 @@ export function putOffList(r, register = readRegister(r.state), done = new Set()
   const parks = asked
     .map((p) => ({ ...p, tickets: p.tickets.filter((k) => !done.has(k)), ...(p.each ? { each: p.each.filter((e) => !done.has(e.ticket)) } : {}) }))
     .filter((p) => p.tickets.length).map((p) => ({ ...p, held: heldBy(p.tickets) }));
-  const others = items.filter((i) => !done.has(i.key) && !listed.has(i.key)).map((i) => ({ question: i.need, kind: i.kind, at: i.at, by: i.by, tickets: [i.key], held: i.held ?? 0 }));
+  const others = items.filter((i) => !done.has(i.key) && !(i.row && listed.has(i.key))).map((i) => ({ question: i.need, kind: i.kind, at: i.at, by: i.by, tickets: [i.key], held: i.held ?? 0 }));
   return [...parks, ...others].sort((a, b) => (b.held - a.held) || String(a.at ?? '').localeCompare(String(b.at ?? '')) || a.tickets[0].localeCompare(b.tickets[0]));
 }
 // How many put-offs a batch's section lists, most held first; the rest are counted on one line.

@@ -3135,14 +3135,14 @@ export function needsCount(r) {
 // the queue itself (digest.mjs putOffQuestions), as the digest lists them: { key, kind, need, at, by,
 // held }, `key` as desk-q's TICKET column shows it, `at` and `by` from its not-now entry, and `held`
 // the held tickets waiting behind it. Ticket rows (`offRows`) come with every kind, a parked one
-// included: the digest drops a ticket its own put-off questions already list.
+// included, marked `row`: the digest drops a row whose ticket its own put-off questions already list.
 export function putOffItems(r) {
   const { offItems, offRows } = needsCount(r);
   const its = (item, l, held, key) => ({ key, kind: item.kind, need: one(item.need ?? ''), at: l.entry?.at ?? null, by: l.entry?.by ?? null, held });
   return [
     ...offItems.filter((s) => !s.item.planFirst && !PARK_KINDS.includes(s.item.kind)).map((s) => its(s.item,
       lookupItem(readRegister(s.dir ?? s.r.stateDir), putOffKey(s.r, s.t, s.item)), s.item.behind ?? s.behind ?? (s.r.q ? heldBehind(s.r, s.t.key) : 0), itemKey(s.t, s.item))),
-    ...offRows.map((x) => its(x.item, x.l, heldBehind(x.r, x.t.key), x.t.key)),
+    ...offRows.map((x) => ({ ...its(x.item, x.l, heldBehind(x.r, x.t.key), x.t.key), row: true })),
   ];
 }
 // Each batch's putOffItems, keyed by its resolved state folder, over every batch desk-q loads; a load
