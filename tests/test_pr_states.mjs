@@ -57,6 +57,12 @@ r = P.withStates(list.slice(0, 20), 'acme/widgets', { run: fake((nums) => (nums.
 t('a half that still fails keeps its PRs without state, and says gh\'s error', [calls.map((c) => c.length), r.err, r.list.filter((p) => p.statusCheckRollup).length, r.list.find((p) => p.number === 3).headRefOid],
   [[20, 10, 10], 'HTTP 502: Bad Gateway', 10, undefined]);
 calls = [];
+r = P.withStates(list.slice(0, 20), 'acme/widgets', { run: (args) => { const nums = numsOf(args); if (nums.length > 10) { calls.push(nums); return { status: null, stdout: '', stderr: '', error: { code: 'ETIMEDOUT' } }; } return fake(() => null, calls)(args); } });
+t('a page gh is ended on at its own timeout, saying nothing, is split in two as a timeout', [calls.map((c) => c.length), r.err, r.list.filter((p) => p.statusCheckRollup).length], [[20, 10, 10], null, 20]);
+let sent = [];
+P.withStates(list.slice(0, 1), 'acme/123', { run: (args) => { sent = args; return fake()(args); } });
+t('the repo owner and name go as strings (-f), so a name like 123 is not sent as a number', sent.slice(4), ['-f', 'owner=acme', '-f', 'name=123']);
+calls = [];
 r = P.withStates(list.slice(0, 20), 'acme/widgets', { run: fake(() => 'GraphQL: API rate limit already exceeded for user ID 1.', calls) });
 t('a refusal for the rate limit is not split', [calls.length, r.err], [1, 'GraphQL: API rate limit already exceeded for user ID 1.']);
 // gh exits 1 when GitHub's reply carries errors beside its data (an alias it could not resolve).

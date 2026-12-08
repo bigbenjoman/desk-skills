@@ -51,11 +51,14 @@ export function readStates(repo, numbers, { run = ghRun } = {}) {
   const states = new Map();
   let err = null;
   const ask = (nums, split) => {
-    const r = run(['api', 'graphql', '-f', `query=${statesQuery(nums)}`, '-F', `owner=${owner}`, '-F', `name=${name}`]);
+    // -f, not -F: -F would send a repo named 123, true or null as a number, boolean or null, not a String!.
+    const r = run(['api', 'graphql', '-f', `query=${statesQuery(nums)}`, '-f', `owner=${owner}`, '-f', `name=${name}`]);
     let data = null;
     try { data = JSON.parse(r.stdout)?.data?.repository ?? null; } catch { data = null; }
     if (r.status !== 0 || !data) {
-      const line = String(r.stderr || '').trim().split('\n').filter(Boolean).pop() || `gh exited ${r.status}`;
+      // A call ended at ghRun's own timeout has no stderr: it is a timeout all the same, so it splits.
+      const line = String(r.stderr || '').trim().split('\n').filter(Boolean).pop()
+        || (r.error?.code === 'ETIMEDOUT' ? 'gh timed out' : `gh exited ${r.status}`);
       if (!data && split && nums.length > 1 && SPLITS.test(line)) {
         const h = Math.ceil(nums.length / 2);
         ask(nums.slice(0, h), false); ask(nums.slice(h), false);
