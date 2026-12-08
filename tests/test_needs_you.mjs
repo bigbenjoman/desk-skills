@@ -5463,6 +5463,11 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1430 AC2 and stays visible as an FYI line', `${lines1430.slice(0, 2).join('\n')}\n${/^cloud1430 cloud-archive:[0-9a-f]{8} cloud-archive .*\| 1 cloud session has finished/.test(lines1430[2])}`,
     'Nothing needs you in cloud1430.\nFor your information: 1 item desk counts as nothing for you to do; done or gone clears one.\ntrue');
   t('DS-1430 AC2 desk-q shows it under For your information, not Needs you', `${/For your information · 1\b/.test(strip(repoScreen(standing())))} ${/Needs you · /.test(strip(repoScreen(standing())))}`, 'true false');
+  {
+    const { queuePageJson } = await import('../desk/bin/desk-q-model.mjs');
+    const rows = queuePageJson(standing()).rows.filter((x) => x.kind === 'cloud-archive');
+    t('DS-1430 the desk app lists it under For your information too, not Needs you', rows.map((x) => `${x.group} ${x.state}`).join(), 'fyi fyi');
+  }
   t('DS-1430 AC2 the idle unblock push never chooses it', pickUnblock(c().items, 'acme__cloud1430', Date.now()), null);
   // A session recorded abandoned, its ticket not done, is housekeeping too.
   putArchived((f) => ({ ...f, pending: [{ key: 'G-2', session: 'session_g2', name: 'cloud1430-ticket-G-2', url: 'https://claude.ai/code/session_g2', login: { name: 'c', email: null, config_dir: '/logins/c' }, at: minsAgo(26 * 60) }] }));

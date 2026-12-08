@@ -23,7 +23,7 @@ const REASON_LINES = 5;
 export const STATE = {
   running: ['●', 'running', 'run'], finishing: ['●', 'running', 'run'], ready: ['○', 'ready', 'ready'], queued: ['○', 'ready', 'ready'],
   merging: ['▸', 'merging', 'merge'], checks: ['▸', 'on checks', 'merge'], waiting: ['·', 'waiting', 'wait'], needs: ['◆', 'needs you', 'needs'], stuck: ['◆', 'needs you', 'needs'],
-  failed: ['✕', 'failed', 'fail'], done: ['✓', 'done', 'done'], follow: ['▹', 'check', 'wait'], putoff: ['◇', 'put off', 'wait'],
+  failed: ['✕', 'failed', 'fail'], done: ['✓', 'done', 'done'], follow: ['▹', 'check', 'wait'], fyi: ['·', 'fyi', 'wait'], putoff: ['◇', 'put off', 'wait'],
 };
 export const stateOf = (t) => STATE[t.state] ?? STATE[t.group] ?? ['·', t.state ?? 'unknown', 'wait'];
 const RULE = { run: 'border-l-run bg-run-bg', ready: 'border-l-ready bg-ready-bg', merge: 'border-l-merge bg-merge-bg', wait: 'border-l-border bg-subtle',

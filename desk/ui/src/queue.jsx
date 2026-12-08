@@ -85,6 +85,7 @@ const GROUPS = (name) => [
   ['merging', 'Merging', 'merging', null, false],
   ['ready', 'Ready', 'ready', 'Nothing ready. Waiting tickets start as their blockers finish.', false],
   ['waiting', 'Waiting', 'waiting', null, false],
+  ['fyi', 'For your information', 'fyi', null, true],
   ['putoff', 'Put off', 'putoff', null, true],
   ['done', 'Done', 'done', null, false],
 ];

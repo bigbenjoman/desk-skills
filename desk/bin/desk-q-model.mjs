@@ -6675,7 +6675,7 @@ export function repoJson(repos, r, { now = Date.now(), checkin = false } = {}) {
 // runs its passes, and every row desk-q's Queue draws, under the group the app shows it in (desk-q's
 // state keys): ticket rows in queue order, then each counted item that is not a ticket row (a step, an
 // ask, a sign-in, …; `kind` says which) as desk-q adds them, so a count never names more than the rows
-// show: needs, follow (For a session), putoff (put off with not-now, which no count includes), the
+// show: needs, follow (For a session), fyi (For your information, counted nowhere), putoff (put off with not-now, which no count includes), the
 // rest, and done (what the header's done figure counts: done today, archived ones included), newest merge first. `need` is desk-q's WHAT IT NEEDS and `starts` / `ships` its STARTS
 // and SHIPS; `holders` are the tickets a ready one waits for on a shared file's budget, and `behind` its
 // unmerged blockers. A repo with no batch yet has only its items, and figures only while a session's ask
@@ -6689,10 +6689,11 @@ export function queuePageJson(r, { now = Date.now(), checkin = false } = {}) {
   // A row put off reads as put off, and a step-held one as waiting, as desk-q labels them (LABEL[gk(x)]).
   const item = (k) => (it) => {
     const { need, what } = itemTexts(r, it);
-    return { key: itemKey(it.t, it.item), kind: it.item.kind ?? 'item', group: k, state: k === AFTER || k === PUT_OFF ? k : 'needs', pos: null, need,
+    return { key: itemKey(it.t, it.item), kind: it.item.kind ?? 'item', group: k, state: k === AFTER || k === FYI || k === PUT_OFF ? k : 'needs', pos: null, need,
       holders: [], behind: [], starts: '—', ships: '—', title: what || null, lane: null, size: null };
   };
-  const items = [...nc.items.map(item('needs')), ...[...nc.follows, ...nc.checking].map(item(AFTER)), ...nc.offItems.map(item(PUT_OFF))];
+  // An item for information only (needs-you.mjs forInfo) is in fyi, For your information, as desk-q draws it.
+  const items = [...nc.items.map(item('needs')), ...[...nc.follows, ...nc.checking].map(item(AFTER)), ...(nc.fyi ?? []).map(item(FYI)), ...nc.offItems.map(item(PUT_OFF))];
   // A repo with no batch but a session's ask has home's row for it (hasBatch), so its header counts what its rows show.
   // A merged row's lead may have no queue while another of its batches has one, so every batch is asked.
   if (!(r.batches ?? [r]).some((b) => b.q)) return { ...id, error: null, figures: r.asks?.length ? repoFigures(r, nc, now, checkin) : null, passes: null, rows: items };
