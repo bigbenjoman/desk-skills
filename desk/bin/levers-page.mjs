@@ -866,7 +866,9 @@ function entryHtml(e, page, nowMs) {
   } else {
     detail = `<p class="note">${esc(cap(e.why?.figures ?? 'No before-and-after recorded'))}.</p>`;
   }
-  const html = (d) => `<details class="ce" id="change-${esc(e.id)}" data-kind="${esc(e.kind)}" data-repos="${esc(entryRepos(e).join(' '))}"${ba ? ' data-ba' : ''}><summary><span class="w num">${esc(clock(e.at, tz))}</span><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="note repo">${esc(clip(e.repo))}</span><span class="t">${esc(clip(e.title))}</span><span class="r">${right}</span></summary><div class="cd">${d}</div></details>`;
+  // A change `levers undo` reverses names its repo and lever, for the Desk window's Undo.
+  const undo = e.undo ? ` data-undo-repo="${esc(e.repo)}" data-undo-lever="${esc(e.lever)}"` : '';
+  const html = (d) => `<details class="ce" id="change-${esc(e.id)}" data-kind="${esc(e.kind)}" data-repos="${esc(entryRepos(e).join(' '))}"${ba ? ' data-ba' : ''}${undo}><summary><span class="w num">${esc(clock(e.at, tz))}</span><span class="kind">${esc(KIND_LABEL[e.kind] ?? 'Change')}</span><span class="note repo">${esc(clip(e.repo))}</span><span class="t">${esc(clip(e.title))}</span><span class="r">${right}</span></summary><div class="cd">${d}</div></details>`;
   const full = html(detail);
   // Whatever a change holds, it takes at most ENTRY_BYTES of a page, so a page of them stays under 300 KB.
   return Buffer.byteLength(full) <= ENTRY_BYTES ? full : html('<p class="note">Too long to show here: desk-changes lists it in full.</p>');
@@ -1296,8 +1298,11 @@ function headOf(view, { now, failed = null }) {
 // `stamp`), sub (the line beside the title) }.
 export function deskHead(view, { now, failed = null }) {
   const h = headOf(view, { now, failed });
-  return { age: h.age, built: h.built, banner: h.banner, levers: h.names.length, counts: h.counts, stamp_class: h.stamp_class, sub: SUB };
+  return { age: h.age, built: h.built, banner: h.banner, banner_kind: bannerKind(h.banner), levers: h.names.length, counts: h.counts, stamp_class: h.stamp_class, sub: SUB };
 }
+// Which banner bannerHtml drew, read from it, so the Desk window shows the same one in its own words:
+// 'failed', 'old', 'stale' or null.
+const bannerKind = (html) => (!html ? null : html.includes('class="banner crit"') ? 'old' : html.includes('couldn’t update') ? 'failed' : 'stale');
 
 function shell(view, { page, tab, title, crumb = null, body, now, extraHead = {} }) {
   const tz = view.tz ?? 'UTC';

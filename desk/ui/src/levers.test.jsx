@@ -1,7 +1,7 @@
 // The Levers screen over a real Levers build: tests/levers-fixture.mjs, run in Node, writes the slices,
 // the static pages rendered from the same view, and desk-ui's own answer (desk/bin/desk-ui-levers.mjs) to
 // each GET /api/levers/<page>, so the screen and the static page are compared on the same fixture.
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -43,11 +43,13 @@ const staticMain = (file) => readFileSync(join(OUT, 'pages', file), 'utf8').spli
 const text = (html) => { const d = document.createElement('div'); d.innerHTML = html; return d.textContent.replace(/\s+/g, ' ').trim(); };
 // Markup as the DOM holds it, so the page's file and the screen's body compare alike: parsed and written
 // back (`hidden` as `hidden=""`, `&#39;` as `'`), without the hidden and style attributes the screen
-// sets as the static page's script does.
+// sets as the static page's script does, and without the Undo buttons the window adds to a change the page
+// marks data-undo-repo (the Undo tests below cover those).
 const markup = (html) => {
   const d = document.createElement('div');
   d.innerHTML = html;
   for (const el of d.querySelectorAll('[hidden], [style]')) { el.removeAttribute('hidden'); el.removeAttribute('style'); }
+  for (const b of d.querySelectorAll('button[data-undo]')) b.remove();
   return d.innerHTML;
 };
 
@@ -193,10 +195,83 @@ describe('Levers', () => {
     expect(markup(body().innerHTML)).toBe(markup(staticMain('trends.html')));
   });
 
-  it('AC8 (B) out of date: the banner, and the page greyed', async () => {
+  it('DS-712 AC1 a build under an hour old: no banner, and the age beside the title', async () => {
+    await open('/levers');
+    expect(document.querySelector('[data-banner]')).toBeNull();
+    expect(document.querySelector('[data-stamp]').textContent).toBe('Built 08:07 · 3 min ago');
+  });
+
+  it('DS-712 AC2 built 3 hours ago: the amber banner, with Rebuild', async () => {
+    await open('/levers', server({}, '@stale'));
+    const b = document.querySelector('.banner.warn[data-banner="stale"]');
+    expect(b.querySelector('span').textContent).toBe('Built 3 hours ago. The supervisor may have stopped, so these numbers may be behind.');
+    expect(within(b).getByRole('button', { name: 'Rebuild' })).toBeTruthy();
+  });
+
+  it('AC8 (B) DS-712 AC3 out of date: the red banner with Rebuild as the primary button, and the page greyed', async () => {
     await open('/levers', server({}, '@old'));
-    expect(document.querySelector('.banner.crit').textContent).toMatch(/^These numbers are out of date\. Nothing has rebuilt Levers since Tue 29 Dec, 08:07\./);
+    const b = document.querySelector('.banner.crit[data-banner="old"]');
+    expect(b.querySelector('span').textContent).toBe('Built 30 hours ago, so these numbers are out of date. Nothing has rebuilt Levers since Tue 29 Dec, 08:07.');
+    expect(within(b).getByRole('button', { name: 'Rebuild' }).className).toMatch(/bg-primary/);
     expect(document.querySelector('main.lv').getAttribute('data-age')).toBe('old');
+  });
+
+  it('DS-712 AC4 Rebuild runs levers-view build, says so while it runs, then shows the new build', async () => {
+    let finish;
+    let rebuilt = false;
+    const get = server({
+      '/api/levers/rebuild': () => new Promise((r) => { finish = () => { rebuilt = true; r(json({ exit: 0, stdout: 'levers-view: wrote view.json\n', stderr: '' })); }; }),
+      '/api/levers/overview': () => { const a = answer('overview', rebuilt ? '' : '@stale'); return json(a.json, a.status); },
+    });
+    await open('/levers', get);
+    fireEvent.click(within(document.querySelector('[data-banner]')).getByRole('button', { name: 'Rebuild' }));
+    await waitFor(() => expect(document.querySelector('[data-banner="rebuilding"]').textContent).toBe('Rebuilding Levers…'));
+    const post = get.mock.calls.find(([u]) => u === '/api/levers/rebuild');
+    expect([post[1].method, post[1].body]).toEqual(['POST', '{}']);
+    await act(async () => finish());
+    await waitFor(() => expect(document.querySelector('[data-banner]')).toBeNull());
+    expect(document.querySelector('[data-stamp]').textContent).toBe('Built 08:07 · 3 min ago');
+  });
+
+  it('DS-712 AC5 a rebuild that couldn’t read a line keeps the last good build and says which, with Try again', async () => {
+    const sentence = 'Couldn’t rebuild Levers. Line 214 of lever-evals.jsonl in studia-web can’t be read. Showing the last good build, from 05:12.';
+    const get = server({ '/api/levers/overview': () => json({ ...answer('overview', '@stale').json, failed: sentence }) });
+    await open('/levers', get);
+    const b = document.querySelector('[data-banner="failed"]');
+    expect(b.querySelector('span').textContent).toBe(sentence);
+    expect(within(b).getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+
+  it('DS-712 a rebuild the command fails: the last good build stays, with the command’s error as written', async () => {
+    const get = server({ '/api/levers/rebuild': () => json({ exit: 1, stdout: '', stderr: 'levers-view: another Levers build held the lock' }, 500) }, '@stale');
+    await open('/levers', get);
+    fireEvent.click(within(document.querySelector('[data-banner]')).getByRole('button', { name: 'Rebuild' }));
+    await waitFor(() => expect(document.querySelector('[data-banner="failed"]')).toBeTruthy());
+    expect(document.querySelector('[data-banner="failed"] span').textContent).toBe('Couldn’t rebuild Levers. Showing the last good build, from 08:07.');
+    expect(document.querySelector('[data-banner="failed"] pre').textContent).toBe('levers-view: another Levers build held the lock');
+  });
+
+  it('DS-712 AC11 a keep desk made has its undo on Changes, which runs levers undo and shows its output', async () => {
+    const get = server({ '/api/repos/acme__desk-skills/levers': () => json({ exit: 0, stdout: 'levers: undone\n', stderr: '' }) });
+    render(<Levers path="/levers/changes" go={vi.fn()} snapshot={{ levers: { built: { as_of: new Date(NOW).toISOString() } }, repos: [{ name: 'desk-skills', slug: 'acme__desk-skills' }] }} get={get} />);
+    await waitFor(() => expect(document.querySelector('[data-undo]')).toBeTruthy());
+    const ce = document.querySelector('[data-undo]').closest('[data-undo-repo]');
+    expect(ce.getAttribute('data-undo-repo')).toBe('desk-skills');
+    const leverName = ce.getAttribute('data-undo-lever');
+    fireEvent.click(ce.querySelector('[data-undo]'));
+    await waitFor(() => expect(document.querySelector('[data-undone="done"]')).toBeTruthy());
+    // Undone, the change's Undo is gone until the next build: a second levers undo would reverse the first.
+    expect(ce.querySelector('[data-undo]')).toBeNull();
+    const call = get.mock.calls.find(([u]) => u === '/api/repos/acme__desk-skills/levers');
+    expect(JSON.parse(call[1].body)).toEqual({ op: 'undo', lever: leverName });
+    expect(document.querySelector('[data-undone] span').textContent).toBe(`Ran levers undo desk-skills ${leverName}`);
+    expect(document.querySelector('[data-undone] pre').textContent).toBe('levers: undone');
+    // Leaving Changes and coming back on the same build brings no Undo back for it.
+    cleanup();
+    render(<Levers path="/levers/changes" go={vi.fn()} snapshot={{ levers: { built: { as_of: new Date(NOW).toISOString() } }, repos: [{ name: 'desk-skills', slug: 'acme__desk-skills' }] }} get={get} />);
+    await waitFor(() => expect(document.querySelector(`[data-undo-repo="desk-skills"][data-undo-lever="${leverName}"] .cd`)).toBeTruthy());
+    await act(async () => {});
+    expect(document.querySelector(`[data-undo-repo="desk-skills"][data-undo-lever="${leverName}"] [data-undo]`)).toBeNull();
   });
 
   it('AC11 a new build on the stream reads the page again', async () => {

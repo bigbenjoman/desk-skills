@@ -81,7 +81,32 @@ now = F.NOW + 20 * 60_000;
 writeFileSync(join(DIR, 'build.json'), JSON.stringify({ failed: { at: new Date(F.NOW + 15 * 60_000).toISOString(), reason: 'timeout', where: 'the build ran out of time after 2 minutes' } }));
 const failed = await get('/api/levers/overview');
 t('a failed build: the banner says so and names the build shown', /Levers couldn’t update at 08:22: the build ran out of time after 2 minutes\. You’re seeing the build from 08:07\./.test(failed.body.banner), true);
+t('DS-712 the window is told which banner the static page drew', [late.body.banner_kind, old.body.banner_kind, failed.body.banner_kind], ['stale', 'old', 'failed']);
+t('DS-712 a failed build: the window’s banner sentence names it', failed.body.failed, 'Couldn’t rebuild Levers. The build ran out of time after 2 minutes. Showing the last good build, from 08:07.');
+now = F.NOW + 80 * 60_000;
+t('DS-712 a build that failed over an hour ago: no sentence', (await get('/api/levers/overview')).body.failed, undefined);
 rmSync(join(DIR, 'build.json'));
+
+// ---- DS-712 AC5: a rebuild that can't read an input line keeps the last good build, and names the line
+now = F.NOW + 3 * 60_000;
+const DSR = view.repos.find((r) => r.name === 'desk-skills');
+const evalsFile = join(HOME, '.desk-autopilot', DSR.slug, 'lever-evals.jsonl');
+writeFileSync(join(DIR, 'view.json'), JSON.stringify({ ...view, generated_at: new Date(F.NOW + 60 * 60_000).toISOString(), line: { ...view.line, state: 'broken', error: { file: evalsFile, line: 214, message: 'Unexpected token' } } }));
+const broken = await get('/api/levers/overview');
+t('DS-712 AC5 a broken build: the last good copy, saying which line it couldn’t read',
+  [broken.status, broken.body.generated_at, broken.body.failed],
+  [200, ov.body.generated_at, 'Couldn’t rebuild Levers. Line 214 of lever-evals.jsonl in desk-skills can’t be read. Showing the last good build, from 08:07.']);
+writeFileSync(join(DIR, 'view.json'), `${JSON.stringify(view)}\n`);
+t('DS-712 a good build again: no sentence', (await get('/api/levers/overview')).body.failed, undefined);
+
+// ---- DS-712 AC6: a lever waiting on Ben is an Inbox item, with each levers decide choice
+const { makeLevers } = await import('../desk/bin/desk-ui-levers.mjs');
+const leverItems = makeLevers({ dir: () => DIR, now: () => now }).inboxItems();
+const codex = leverItems.find((i) => i.lever === 'codex');
+t('DS-712 AC6 codex waiting in desk-skills is an Inbox lever item, named by when it was asked', [codex?.id, codex?.kind, codex?.key, codex?.repo, codex?.actions], [`lever:desk-skills:codex:${codex?.since}`, 'lever', 'codex', 'desk-skills', []]);
+t('DS-712 the item is told apart from another question on the same lever', /^lever:desk-skills:codex:\d{4}-/.test(codex?.id ?? ''), true);
+t('DS-712 AC6 its choices are levers decide commands', codex?.choices.map((c) => c.command), ['levers decide desk-skills codex off', 'levers decide desk-skills codex trial']);
+t('DS-712 AC6 its question and evidence', [codex?.question, codex?.text], ['codex in desk-skills needs your decision', 'codex turned off twice']);
 
 // ---- AC13: a slice that can't be read answers with the last good copy and why
 renameSync(join(DIR, 'view', 'trends.json'), join(DIR, 'view', 'trends.json.away'));

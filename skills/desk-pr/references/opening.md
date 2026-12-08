@@ -73,14 +73,15 @@ by.
 images somewhere to land. Then follow §5 PR lifecycle; the usual order is: upload the images, post
 the Stage 4b self-review (`desk-ticket` Stage 7), and — if §3 `pr-ready`, `pr-auto-merge` and
 `pr-merge-green` all allow, and §4 Repo merge settings allow auto-merge — `gh pr ready <n> &&
-node ~/.claude/desk/bin/gate.mjs may-arm && gh pr merge <n> --auto --<§4 Merge method>
+node ~/.claude/desk/bin/gate.mjs may-arm <n> && gh pr merge <n> --auto --<§4 Merge method>
 --match-head-commit <headRefOid>`. **Arm auto-merge only
 when GitHub's gate and ours coincide**: every check that runs on this repo's PRs is either in §4
 Required checks (which GitHub enforces) or in §4 Advisory checks. GitHub's auto-merge waits only for
 the checks branch protection requires, so where another check runs (a path-filtered API suite, say)
 it would merge past that check failing. **Never arm it while §4 Merge extra checks (`desk-env list merge-extra-checks`) names a check**
 (`gate.mjs may-arm` refuses then, exit 3, and `gate.mjs pr <n>` prints the reason as
-`autoMergeHold`): auto-merge would merge past it still queued. Otherwise do not arm it: undraft, and merge when the head is green by the definition below,
+`autoMergeHold`): auto-merge would merge past it still queued. Nor on a batch's promotion or epic PR
+whose children are not all through (`gate.mjs may-arm <n>` refuses that too, exit 3). Otherwise do not arm it: undraft, and merge when the head is green by the definition below,
 which `node ~/.claude/desk/bin/gate.mjs pr <n> --repo <repo>` reads as `.gate.state` `pass`, naming
 any check still pending in `.gate.reasons`. Merging needs the head
 **green** as the config defines it (desk-config "Green": every §4 Required checks entry completed
