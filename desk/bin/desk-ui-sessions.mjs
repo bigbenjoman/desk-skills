@@ -589,7 +589,12 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
       // there now: Terminal carries it on there only while nobody does, as a message would (send).
       const held = live.has(id) ? null : await busy(e, () => {});
       if (held) return [409, { error: { code: 'folder', message: `${held}, so this conversation cannot carry on there in Terminal. Start a new one.` } }];
+      // 'close', not 'exit': only once its output is all read can its turn's last line be known. Bounded,
+      // so a process the turn left holding its output open cannot hold the hand-off with it.
+      const child = live.get(id);
+      const drained = child ? new Promise((r) => { child.once('close', r); setTimeout(r, 2 * STOP_GRACE_MS).unref(); }) : null;
       await stopChild(id);
+      await drained;
       // Its turn may have recorded the answer while the child stopped: then it is read-only and ends
       // here, and Terminal never opens in the folder the worker resumes in.
       if (e.recorded) {

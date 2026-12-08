@@ -73,7 +73,14 @@ process.stdin.on('data', (d) => {
   }
 });
 // Asked to stop: what the 'onend' file names is written first, as a turn still finishing would.
+// What 'late' names is written after it exits, by a child holding its stdout: 'exit' before the output.
 process.stdin.on('end', () => {
+  if (existsSync(dir + '/late')) {
+    const text = readFileSync(readFileSync(dir + '/late', 'utf8'), 'utf8');
+    require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => process.stdout.write(process.argv[1]), 300)', text], { stdio: ['ignore', 'inherit', 'ignore'] });
+    appendFileSync(dir + '/exits.jsonl', JSON.stringify({ pid: process.pid }) + '\\n');
+    process.exit(0);
+  }
   if (existsSync(dir + '/onend')) process.stdout.write(readFileSync(readFileSync(dir + '/onend', 'utf8'), 'utf8'));
   setTimeout(() => { appendFileSync(dir + '/exits.jsonl', JSON.stringify({ pid: process.pid }) + '\\n'); process.exit(0); }, 150);
 });
@@ -241,6 +248,18 @@ t('AC3 a hand-off whose turn records the answer as it stops is refused as read-o
 t('AC3 and Terminal is not opened', opened.length, before);
 const ih = await item(ch.id);
 t('AC3 the conversation is recorded by the session and ended, not handed off', [ih?.state, ih?.recorded?.by, ih?.handedOffAt ?? null], ['ended', 'session', null]);
+
+// ---- AC3: the same when the record line is read only after the child has exited
+rmSync(join(T, 'replay'));
+const cx = await talked();
+writeFileSync(join(T, 'replay'), join(T, 'quiet.jsonl'));
+await message(cx.id, 'Record it yourself.');
+writeFileSync(join(T, 'late'), join(T, 'open.jsonl'));
+const beforeLate = opened.length;
+const hx = await send('POST', `/api/sessions/${cx.id}/handoff`, { target: 'terminal' });
+rmSync(join(T, 'late'));
+t('AC3 a record read after the child exits still refuses the hand-off, and Terminal is not opened', [hx.status, hx.json?.error?.code, opened.length - beforeLate], [409, 'read_only', 0]);
+t('AC3 and the conversation is recorded by the session and ended', [(await item(cx.id))?.state, (await item(cx.id))?.recorded?.by, (await item(cx.id))?.handedOffAt ?? null], ['ended', 'session', null]);
 
 // ---- AC3: a session's record of a 2,000-character answer is seen, though the card's copy is clipped
 const LONG = 'teal '.repeat(400).trim();
