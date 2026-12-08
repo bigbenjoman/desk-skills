@@ -1025,6 +1025,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'revert-first|3b|Revert first on a red post-merge lane', // DS-1187
     'promotion-owner|3b|Promotion owner', // DS-1151
     'promotion-lag-cap|3b|Promotion lag cap (hours)', // DS-1151
+    'promotion-merge|3b|Promotion merge', // DS-1152
     'done-when|4|Done when', // DS-1166
     'handoff-requeue|3b|Requeue an unstarted handoff', // DS-1185
     'stall-sentinel|3b|Stall sentinel', // DS-1182

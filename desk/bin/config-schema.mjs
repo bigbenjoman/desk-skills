@@ -882,6 +882,7 @@ export const ROWS = Object.freeze([
   v('settle-link-mirror', '3b', 'Settle: mirror Blocked by lines', 'off-shadow-on', 'shadow', dflt('off')),
   v('promotion-owner', '3b', 'Promotion owner', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('promotion-lag-cap', '3b', 'Promotion lag cap (hours)', 'number', '24', dflt('24')),
+  v('promotion-merge', '3b', 'Promotion merge', 'yes-no', 'no', dflt('no')),
   v('ask-gate', '3b', 'Ask gate', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('feature-main-first', '3b', 'Feature main first', 'off-shadow-on', 'shadow', dflt('off')),
   v('gate-advance', '3b', 'Phase gate advance', 'off-dry-on', 'on', dflt('on')),
