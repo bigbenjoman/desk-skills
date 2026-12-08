@@ -245,15 +245,16 @@ const outsideLift = (to, owner, outside, rec, read) => !!rec && outside.includes
 const ownDefault = () => E.configValue('default-branch') || 'main';
 
 // Where the pass of wait-graph node `from`'s batch reads a landing: { base, via, where }. `where` is null
-// for this repo (`own`, its slug) and { repo, root } for another configured one (its §0 GitHub repo and §2
-// Primary repo root); `base` is that batch's base, else its repo's default branch; `via` is its repo's
-// default branch (blockerTruth). Null for another repo whose checkout is unset or missing, where nothing
-// can be read.
+// for this repo (`own`, its slug) and { repo, root } for another configured one: its §2 Primary repo root,
+// and the GitHub repo that checkout's origin names, as its pass reads it (desk-env.mjs ghRepo), else its §0
+// GitHub repo; `base` is that batch's base, else its repo's default branch; `via` is its repo's default
+// branch (blockerTruth). Null for another repo whose checkout is unset or missing, where nothing can be read.
 function holderRead(from, own) {
   if (!from.repo || from.repo === own) return { base: from.b?.q?.base ?? ownDefault(), via: ownDefault(), where: null };
   const root = E.repoDirs(from.repo).root;
   if (!root || !existsSync(root)) return null;
-  const repo = E.repoConfigValue(from.repo, 'gh-repo') ?? from.repo.replace('__', '/');
+  const repo = E.ownerRepoFromUrl(E.git(root, 'remote', 'get-url', 'origin'))
+    ?? E.repoConfigValue(from.repo, 'gh-repo') ?? from.repo.replace('__', '/');
   const via = E.repoConfigValue(from.repo, 'default-branch') || 'main';
   return { base: from.b?.q?.base ?? via, via, where: { repo, root } };
 }

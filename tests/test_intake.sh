@@ -1091,8 +1091,10 @@ rm -rf "$OB"
 # and checkout, not in this repo's. L-9 merged into acme/other's main only: its pass lifts OB-1's hold,
 # so DR-15 behind OB-1 is admitted. Merged into this repo's main only: that pass keeps it, so DR-16 is
 # sent back. Its checkout is written with `<slug>`, which in its config means acme__other, not this repo.
+# Its §0 GitHub repo row is stale (acme/other-old): its pass reads the checkout's origin, acme/other, first.
 mkdir -p "$T/cfg/repos/acme__other" "$T/checkouts/acme__other"
-printf '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/other` |\n\n## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | `%s` |\n' "$T/checkouts/<slug>" > "$T/cfg/repos/acme__other/config.md"
+git -C "$T/checkouts/acme__other" init -q; git -C "$T/checkouts/acme__other" remote add origin git@github.com:acme/other.git
+printf '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/other-old` |\n\n## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | `%s` |\n' "$T/checkouts/<slug>" > "$T/cfg/repos/acme__other/config.md"
 check "DS-1140 <slug> in another repo's config row is that repo's slug, not this one's" \
   '[ "$(cd "$T/repo" && node --input-type=module -e "import { repoDirs } from \"$B/desk-env.mjs\"; console.log(repoDirs(\"acme__other\").root)")" = "$T/checkouts/acme__other" ]'
 OTQ=$(node --input-type=module -e "import { batchPaths } from \"$B/desk-env.mjs\"; const p = batchPaths('acme__other', 'OB'); console.log(p.queue + '\t' + p.state)")
