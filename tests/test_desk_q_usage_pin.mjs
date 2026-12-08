@@ -130,7 +130,7 @@ f = S.frame();
 t('enter opens its CODES ON menu', isOpen(f), true);
 t('AC2 the menu names the role and the repo', f.some((l) => l.includes('CODES ON for forewatt')), true);
 t('AC2 it lists the default first, a pin to each signed-in subscription with its usage, then Add', menuOf(f).slice(1).map((l) => l.replace(/\s+/g, ' ').trim()).join(' | '),
-  "1 This computer's default: #1 Claude Ultra ✓ | 2 Pin to #1 Claude Ultra 5h 31% · 7d 61% | 3 Pin to #2 Claude Max 5x 5h 58% · 7d 72% | 4 Pin to #3 Claude Pro no data | 5 Add a subscription…");
+  "1 This computer's default: #1 Claude Ultra ✓ | 2 Pin to #1 Claude Ultra 5h 31% · 7d 61% | 3 Pin to #2 Claude Max 5x 5h 58% · 7d 72% | 4 Pin to #3 Claude Pro no data | 5 Pin to #4 Codex no data | 6 Add a subscription…");
 t('AC2 the repo\'s cell shows the menu open, ▴', codesOf(f), 'default · #1 Claude Ultra ▴');
 
 // ---- AC3: 4 pins forewatt's coding to #3
@@ -225,8 +225,16 @@ await S.press(`\x1b[<0;1;${line3}M`);
 await sleep(300);
 t('a click left of the box closes the menu and writes nothing', `${isOpen(S.frame())} | ${writes - wrote} writes | ${pinText()}`, 'false | 0 writes | default | claude spare');
 
-// ---- Add a subscription… starts the add
+// ---- DS-1304 AC6: desk codes on Codex, so a Codex subscription is offered for coding, and u undoes it
 await S.press('c', '5');
+f = await S.until((x) => !x.includes('Saving…') && x.some((l) => l.startsWith('✓ forewatt is pinned')));
+t('DS-1304 AC6 5: forewatt\'s coding is pinned to #4 Codex, and u undoes', `${pinText()} | ${message(f)?.[0]}`, 'codex codexmain | claude spare | ✓ forewatt is pinned to #4 Codex. u undoes.');
+await S.press('u');
+f = await S.until((x) => !x.includes('Saving…') && x.some((l) => l.includes('again.')));
+t('DS-1304 AC6 u: forewatt follows the default again', `${pinText()} | ${f.includes('forewatt follows the default again.')}`, 'default | claude spare | true');
+
+// ---- Add a subscription… starts the add
+await S.press('c', '6');
 f = S.frame();
 t('Add a subscription… closes the menu and asks which kind', `${isOpen(f)} | ${f.some((l) => l.includes('Which kind?'))}`, 'false | true');
 await S.press(ESC);
