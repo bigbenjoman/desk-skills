@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import * as E from './desk-env.mjs';
 import { projectsDirs } from './claude-logins.mjs';
+import { dirtyOf } from './pass/settle.mjs';
 
 export const CLAIM_ROW = E.CONFIG_ROWS['claim-release'].row;
 export const DEFAULT_CLAIM_HOURS = 12;
@@ -101,6 +102,5 @@ export function claimWorktree(t, dir = E.worktreesDir()) {
 // The worktree's uncommitted paths (`git status --porcelain`, untracked included). Throws when git
 // cannot read it.
 export function uncommitted(wt) {
-  const out = execFileSync('git', ['-C', wt, 'status', '--porcelain'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  return out.split('\n').filter(Boolean).map((l) => l.slice(3));
+  return dirtyOf((a) => execFileSync('git', ['-C', wt, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
 }
