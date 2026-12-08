@@ -304,6 +304,16 @@ t('issue-1785 AC3 liveWorkers counts a worker for a running local row with no se
   t('DS-1369 a cloud fix try stopped since the line is not counted as a local worker', out(C.run('audit', 'shop')), '0 desk-q audit: shop clean');
 }
 
+// ---- DS-1387: one live local worker, held against the pass that wrote its line just now, as a pass
+// auditing itself (--own-batch) reads it once its queue changes are written before the audit
+{
+  const out = (r) => `${r.code} ${r.out.trim()}`;
+  const one = (running) => world({ tickets: { 'SH-1': RUNNING }, line: { held_by: {}, cap: CAP, running }, agents: LIVE });
+  t('DS-1387 AC3 one live local worker and a fresh pass counting it audits clean', out(one(1).run('audit', 'shop', '--own-batch')), '0 desk-q audit: shop clean');
+  t('DS-1387 AC4 one live local worker and a pass counting zero breaks pass-running', out(one(0).run('audit', 'shop', '--own-batch')),
+    '1 pass-running: shop shows 1 local worker running, but its last pass counted 0 running');
+}
+
 // ---- AC1/AC3: a ready row's hold against the last pass's held reason
 {
   const W = world({ tickets: { 'SH-1': RUNNING, 'SH-2': READY }, line: { held_by: { 'SH-2': 'memory' }, cap: CAP }, agents: LIVE });

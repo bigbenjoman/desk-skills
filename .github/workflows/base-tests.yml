@@ -95,5 +95,6 @@ jobs:
     permissions:
       contents: read
       actions: read
+      statuses: read
       issues: write
     uses: ./.github/workflows/tests.yml

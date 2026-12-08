@@ -217,7 +217,7 @@ t('a Dependabot branch to self-hosted fails; != and fromJSON forms pass', linted
 // overflow), so nothing to lint, read with that file or without it.
 const ownWf = (f) => readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../.github/workflows', f), 'utf8');
 const own = ownWf('tests.yml');
-t('own workflow classifies', placed(own), 'plan=self-hosted@40 types=self-hosted@144 shard=self-hosted@164 bash32_shard=self-hosted@230 tests=self-hosted@279 record=self-hosted@341');
+t('own workflow classifies', placed(own), 'plan=self-hosted@40 types=self-hosted@157 shard=self-hosted@177 bash32_shard=self-hosted@243 tests=self-hosted@292 record=self-hosted@354');
 t('own workflow lints clean', linted(own), '');
 {
   const cfg = parseCiConfig(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../.github/desk-ci.yml'), 'utf8'));
