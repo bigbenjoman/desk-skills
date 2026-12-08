@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { scratch } from './scratch.mjs';
+import { eventStream } from './local-http.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)?.slice(0, 300)}${ok ? '' : ` (want ${JSON.stringify(want)?.slice(0, 300)})`}`); };
@@ -136,29 +137,6 @@ function call(port, method, path, { headers = {}, body } = {}) {
     req.end();
   });
 }
-// An event stream: { events: [{ event, data }], close }.
-function stream(port, path, headers) {
-  const events = [];
-  let req;
-  const opened = new Promise((resolve) => {
-    req = request({ host: '127.0.0.1', port, method: 'GET', path, agent: false, headers: { Host: `127.0.0.1:${port}`, ...headers } }, (res) => {
-      let buf = '';
-      res.setEncoding('utf8');
-      res.on('data', (d) => {
-        buf += d;
-        for (let i = buf.indexOf('\n\n'); i >= 0; i = buf.indexOf('\n\n')) {
-          const block = buf.slice(0, i); buf = buf.slice(i + 2);
-          const ev = /^event: (.*)$/m.exec(block)?.[1], data = /^data: (.*)$/m.exec(block)?.[1];
-          if (ev) events.push({ event: ev, data: JSON.parse(data) });
-        }
-      });
-      resolve(res.statusCode);
-    });
-    req.on('error', () => resolve(null));
-    req.end();
-  });
-  return { events, opened, close: () => req.destroy() };
-}
 const handoffs = [];
 async function serverOn(port) {
   const server = UI.makeServer({ p: port, log: () => {}, ptyd: SOCK, handoff: async (command) => { handoffs.push(command); return 0; } });
@@ -168,7 +146,7 @@ async function serverOn(port) {
   const auth = { Origin: ORIGIN, Cookie: String(r.headers['set-cookie'] ?? '').split(';')[0], 'X-Desk-Load': r.json?.loadToken ?? '' };
   server.meta = async () => (await call(port, 'GET', '/api/meta', { headers: auth })).json;
   server.api = (method, path, body) => call(port, method, path, { headers: { ...auth, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
-  server.stream = (path) => stream(port, path, auth);
+  server.stream = (path) => eventStream(port, path, auth);
   return server;
 }
 const closeServer = (s) => new Promise((r) => { s.close(() => r()); s.closeAllConnections?.(); });
@@ -238,9 +216,11 @@ t('a size out of range is refused', (await B.api('POST', `/api/terminals/${opene
 t('stdin with another field is refused', (await B.api('POST', `/api/terminals/${opened.id}/stdin`, { data: 'x', argv: ['sh'] })).status, 400);
 t('a terminal that is not one is 404', [(await B.api('POST', '/api/terminals/0123456789abcdef/stdin', { data: 'x' })).status, (await B.api('POST', '/api/terminals/..%2f/stdin', { data: 'x' })).status], [404, 404]);
 sse.close();
-const terminalStart = await B.api('POST', '/api/terminals', { repo: 'acme__studia-web', skill: 'desk-ticket', ticket: 'SV-3880', place: 'terminal' });
-t('with place terminal the skill opens in Terminal, in its worktree on the repo\'s subscription', [terminalStart.status, handoffs.length, handoffs[0]],
-  [201, 1, `cd '${TREE}' && DESK_REPO_DIR='${TREE}' DESK_REPO_ROOT='${ROOT}' CLAUDE_CONFIG_DIR='${OPS}' claude '/desk-ticket SV-3880'`]);
+const busyStart = await B.api('POST', '/api/terminals', { repo: 'acme__studia-web', skill: 'desk-ticket', ticket: 'SV-3880', place: 'terminal' });
+t('a second start while the first terminal\'s claude works in the worktree is refused as busy, and nothing opens', [busyStart.status, busyStart.json?.error?.code, handoffs.length, starts().length], [409, 'busy', 0, 1]);
+const terminalStart = await B.api('POST', '/api/terminals', { repo: 'acme__studia-web', skill: 'desk-ticket', place: 'terminal' });
+t('with place terminal the skill opens in Terminal, in the repo\'s checkout on the repo\'s subscription', [terminalStart.status, handoffs.length, handoffs[0]],
+  [201, 1, `cd '${ROOT}' && DESK_REPO_DIR='${ROOT}' DESK_REPO_ROOT='${ROOT}' CLAUDE_CONFIG_DIR='${OPS}' claude '/desk-ticket'`]);
 t('a running worker\'s ticket is refused over HTTP as 409', (await B.api('POST', '/api/terminals', { repo: 'acme__studia-web', skill: 'desk-ticket', ticket: 'SV-3881' })).status, 409);
 t('a request naming a command is refused and starts nothing', [(await B.api('POST', '/api/terminals', { repo: 'acme__studia-web', skill: 'desk-ticket', argv: ['sh'] })).status, starts().length], [400, 1]);
 

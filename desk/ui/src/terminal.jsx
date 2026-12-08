@@ -55,7 +55,7 @@ export function useTerminals(get, again = 0) {
 // The running terminal a skill opened about `ticket` in repo `slug`, newest first, or null.
 export const liveTerminal = (items, slug, ticket) => (ticket ? items.filter((t) => t.repo === slug && t.ticket === ticket && t.state === 'running')
   .sort((a, b) => Date.parse(b.startedAt ?? 0) - Date.parse(a.startedAt ?? 0))[0] ?? null : null);
-export const terminalTitle = (t) => [t.ticket, t.skill && `/${t.skill}`].filter(Boolean).join(' · ') || 'Terminal';
+const terminalTitle = (t) => [t.ticket, t.skill && `/${t.skill}`].filter(Boolean).join(' · ') || 'Terminal';
 
 const LOST = "This view lost its live connection to the terminal. The terminal itself may still be running.";
 const GONE = "Desk's terminal service stopped, so this terminal ended with it.";
@@ -81,7 +81,9 @@ export function TerminalPanel({ t, get, onClose = null, onAgain = null, Events =
     let live = true, ended = false, es = null, ro = null, timer = null, tm = null, sent = Promise.resolve(), size = null;
     setLost(false); setGone(false);
     (async () => {
-      tm = await open(box.current);
+      // xterm.js loads on first use: a failed load (a build swapped since this window opened) loses the
+      // view, whose Reconnect loads it again, and leaves the terminal running.
+      try { tm = await open(box.current); } catch { if (live) setLost(true); return; }
       if (!live) { tm.dispose(); return; }
       // Each batch of keystrokes waits for the one before it, so they reach Claude in the order typed.
       tm.onData((data) => {

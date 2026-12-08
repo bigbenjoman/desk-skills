@@ -133,6 +133,16 @@ describe('a skill in a terminal inside Desk', () => {
     await waitFor(() => expect(streams).toHaveLength(2));
   });
 
+  it('xterm.js failing to load shows the terminal as disconnected, and Reconnect loads it again', async () => {
+    openTerm.mockRejectedValueOnce(new Error('Failed to fetch dynamically imported module'));
+    await panel({ get: api({ terminals: { available: true, items: [RUNNING] } }) });
+    await waitFor(() => expect(document.querySelector('[data-lost]')).toBeTruthy());
+    expect(streams).toHaveLength(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+    await waitFor(() => expect(streams).toHaveLength(1));
+    expect(document.querySelector('[data-lost]')).toBeNull();
+  });
+
   it('AC4 with terminals unavailable, Desk is not offered for the skill and Terminal is', async () => {
     const get = api({ terminals: { available: false, items: [] } });
     await panel({ get, kind: 'session' });

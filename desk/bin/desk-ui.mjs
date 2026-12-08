@@ -207,7 +207,7 @@ import * as S from './desk-ui-settings.mjs';
 import { makeWorkerStreams, resultBody, roundEvents } from './desk-ui-worker.mjs';
 import { priorityOf } from './candidates.mjs';
 import { makeTerminals } from './desk-ui-terminals.mjs';
-import { repoOfDir, socketPath as ptydSocket } from './desk-ptyd.mjs';
+import { SIZE, repoOfDir, socketPath as ptydSocket } from './desk-ptyd.mjs';
 import { AGENTS, forwardOnMain, gitIn, oldCode, readInstalled, runningVersion } from './installed.mjs';
 import { claudeAccount, loginEnv, readSubscriptions, repoSubscription, tilde, toolLogins } from './logins.mjs';
 import { loginOf } from './claude-logins.mjs';
@@ -478,9 +478,9 @@ const TERMINAL_FIELDS = new Set(['repo', 'skill', 'ticket', 'login', 'cols', 'ro
 // A keystroke batch or a paste: at most 3 bytes a character stays under the daemon's 64 KB write.
 const MAX_STDIN = 16_000;
 const MAX_STDIN_BODY = 128 * 1024;
-// openSkill's refusal codes (its own checks, chooseLogin's and the daemon's) as HTTP statuses.
+// openSkill's refusal codes (its own checks and the daemon's) as HTTP statuses; chooseLogin's carry their own.
 const OPEN_STATUS = { place: 400, skill: 400, ticket: 400, login: 400, repo: 400, argv: 400, cwd: 400, env: 400,
-  checkout: 409, running: 409, busy: 409, subscription: 409, usage_limit: 429, limit: 429, unavailable: 503, claude: 503 };
+  checkout: 409, running: 409, busy: 409, limit: 429, unavailable: 503, claude: 503 };
 const TERMINAL_STATUS = { not_found: 404, exited: 409, data: 400, unavailable: 503 };
 const EMAIL = /^[^\s@`]{1,128}@[^\s@`]{1,128}\.[^\s@`]{1,63}$/;
 const MAX_MESSAGE = 16000;
@@ -1339,29 +1339,40 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // `o` is { repo: slug, skill, ticket?, login?, cols?, rows?, place? }. -> the daemon's answer ({ ok, id,
   // sessionId, pid } plus cwd and subscription) or { ok: false, error: { code, message } }. With place
   // `terminal` the same command opens in Terminal instead: -> { ok, command } once osascript ran it.
+  // A refused open: its code, message and, where the check that refused it set one, its HTTP status.
+  const refused = (code, message, status) => ({ ok: false, error: { code, message, ...(status ? { status } : {}) } });
   async function openSkill(o = {}) {
-    const no = (code, message) => ({ ok: false, error: { code, message } });
     const { repo: slug, skill, ticket, login: other, cols, rows, place = 'desk' } = o;
-    if (place !== 'desk' && place !== 'terminal') return no('place', 'place is desk or terminal.');
-    if (typeof skill !== 'string' || !SKILL.test(skill)) return no('skill', 'skill is a desk skill\'s name.');
-    if (ticket !== undefined && (typeof ticket !== 'string' || !KEY.test(ticket))) return no('ticket', 'ticket is a ticket key.');
-    if (other !== undefined && (typeof other !== 'string' || !EMAIL.test(other))) return no('login', 'login is the email of one of this computer\'s subscriptions.');
+    if (place !== 'desk' && place !== 'terminal') return refused('place', 'place is desk or terminal.');
+    if (typeof skill !== 'string' || !SKILL.test(skill)) return refused('skill', 'skill is a desk skill\'s name.');
+    if (ticket !== undefined && (typeof ticket !== 'string' || !KEY.test(ticket))) return refused('ticket', 'ticket is a ticket key.');
+    if (other !== undefined && (typeof other !== 'string' || !EMAIL.test(other))) return refused('login', 'login is the email of one of this computer\'s subscriptions.');
     const { Q, all } = await loadAll();
     const batches = typeof slug === 'string' ? all.filter((r) => r.slug === slug) : [];
-    if (!batches.length) return no('repo', 'That is not a configured repo.');
+    if (!batches.length) return refused('repo', 'That is not a configured repo.');
     const main = batches.find((r) => r.batch == null) ?? batches[0];
     let root;
-    try { root = Q.checkoutOf(main, `open ${skill} in`).cwd; } catch (e) { return no('checkout', e.message); }
-    let cwd = root;
+    try { root = Q.checkoutOf(main, `open ${skill} in`).cwd; } catch (e) { return refused('checkout', e.message); }
+    let cwd = root, release = null;
     if (ticket) {
-      if (batches.some((b) => b.q?.tickets?.[ticket]?.state === 'running')) return no('running', `A worker is running ${ticket} in its worktree, so nothing opened: wait for it to finish.`);
+      if (batches.some((b) => b.q?.tickets?.[ticket]?.state === 'running')) return refused('running', `A worker is running ${ticket} in its worktree, so nothing opened: wait for it to finish.`);
       const rec = batches.map((b) => b.q?.tickets?.[ticket]).find(Boolean);
       cwd = claimWorktree({ ...rec, key: ticket }, E.repoDirs(slug).worktrees) ?? root;
-      // The Start sheet offers no copy for a skill (startPlan's `copy`), so a worktree in use refuses it.
-      if (cwd !== root && (broker.inFolder(cwd) || claimHeld(cwd))) return no('busy', `${ticket}'s worktree is in use by a conversation or a worker starting, so nothing opened. Try again once it is free.`);
+      // The Start sheet offers no copy for a skill (startPlan's `copy`), so a worktree in use refuses it,
+      // by startPlan's own test, under the claim lock until the skill has started.
+      if (cwd !== root) {
+        if (broker.inFolder(cwd)) return refused('busy', `${ticket}'s worktree is in use by a conversation, so nothing opened. Try again once it is free.`);
+        const claim = await worktreeClaim(cwd, ticket, async () => batches);
+        if (claim.why) return refused('busy', `${ticket}'s worktree can't be used now: ${claim.why}. Nothing opened; try again once it is free.`);
+        release = claim.release;
+      }
     }
+    try { return await startSkill({ slug, skill, ticket, other, cols, rows, place, Q, all, main, root, cwd }); } finally { release?.(); }
+  }
+  // openSkill once the folder is settled (and, for a worktree, claimed): the login, then the start.
+  async function startSkill({ slug, skill, ticket, other, cols, rows, place, Q, all, main, root, cwd }) {
     const chosen = chooseLogin(Q, all, slug, main.repo, other, 'terminal');
-    if (chosen.refuse) return no(chosen.refuse[1], chosen.refuse[2]);
+    if (chosen.refuse) return refused(chosen.refuse[1], chosen.refuse[2], chosen.refuse[0]);
     const argv = ['claude', `/${skill}${ticket ? ` ${ticket}` : ''}`];
     // DESK_REPO_ROOT stays the primary checkout, as a worker's does, even when claude runs in a worktree.
     const env = { DESK_REPO_DIR: cwd, DESK_REPO_ROOT: root, ...(chosen.login.configDir ? { CLAUDE_CONFIG_DIR: chosen.login.configDir } : {}) };
@@ -1369,7 +1380,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const command = [`cd ${shellWord(cwd)} &&`, ...Object.entries(env).map(([k, v]) => `${k}=${shellWord(v)}`), 'claude', shellWord(argv[1])].join(' ');
       const exit = await handoff(command);
       audit('terminal', ['osascript', '<skill>', command], exit, { repo: slug, ticket: ticket ?? null, subscription: chosen.email });
-      return exit === 0 ? { ok: true, command, cwd: tilde(cwd), subscription: chosen.email } : no('osascript', "Terminal didn't open. See the server log.");
+      return exit === 0 ? { ok: true, command, cwd: tilde(cwd), subscription: chosen.email } : refused('osascript', "Terminal didn't open. See the server log.");
     }
     const r = await terminals.open({ argv, cwd, env, cols, rows });
     audit('terminal', argv, r.ok ? 'started' : null, { repo: slug, ticket: ticket ?? null, subscription: chosen.email, id: r.id ?? null, refused: r.ok ? null : r.error?.code ?? null });
@@ -1395,7 +1406,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if ([body.cols, body.rows].some((n) => n !== undefined && !Number.isInteger(n))) return refuse(res, 400, 'size', 'cols and rows are whole numbers.');
     let r;
     try { r = await openSkill(body); } catch (e) { console.error(`desk-ui: terminals: ${e.message}`); return refuse(res, 500, 'read', "Could not read desk's state; see the server log."); }
-    if (!r.ok) return refuse(res, OPEN_STATUS[r.error.code] ?? 500, r.error.code, r.error.message);
+    if (!r.ok) return refuse(res, r.error.status ?? OPEN_STATUS[r.error.code] ?? 500, r.error.code, r.error.message);
     const { ok: _ok, ...out } = r;
     return send(res, 201, out);
   }
@@ -1417,7 +1428,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       const body = await jsonOnly(req, res, query, new Set(['cols', 'rows']));
       if (!body) return undefined;
       const { cols, rows } = body;
-      if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 10 || cols > 500 || rows < 5 || rows > 300) return refuse(res, 400, 'size', 'cols is 10 to 500 and rows 5 to 300.');
+      const fits = (n, [lo, hi]) => Number.isInteger(n) && n >= lo && n <= hi;
+      if (!fits(cols, SIZE.cols) || !fits(rows, SIZE.rows)) return refuse(res, 400, 'size', `cols is ${SIZE.cols[0]} to ${SIZE.cols[1]} and rows ${SIZE.rows[0]} to ${SIZE.rows[1]}.`);
       r = await terminals.resize(id, cols, rows);
     }
     if (!r.ok) return refuse(res, TERMINAL_STATUS[r.error?.code] ?? 500, r.error?.code ?? 'terminal', r.error?.message ?? 'The pty daemon refused it.');
@@ -1436,7 +1448,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     };
     res.on('close', () => { ended = true; terminals.detach(id, on); });
     const r = await terminals.attach(id, on);
-    if (!r.ok) return refuse(res, r.error?.code === 'not_found' ? 404 : 503, r.error?.code ?? 'unavailable', r.error?.code === 'not_found' ? 'No such terminal.' : r.error?.message);
+    if (!r.ok) return refuse(res, TERMINAL_STATUS[r.error?.code] ?? 503,r.error?.code ?? 'unavailable', r.error?.code === 'not_found' ? 'No such terminal.' : r.error?.message);
     openStream(res, { ...BASE_HEADERS, 'X-Desk-Boot': boot });
     put(frame('backfill', { scrollback: r.scrollback ?? '', state: r.state ?? null, code: r.code ?? null }));
     open = true;

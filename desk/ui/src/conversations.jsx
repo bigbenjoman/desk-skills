@@ -6,9 +6,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { usePrefsContext } from './color-scheme.js';
 import { waited } from './frame.jsx';
-import { conversationPath, terminalPath, ticketPath } from './routes.js';
+import { conversationPath, ticketPath } from './routes.js';
 import { Button, WriteButton, clock, dayClock, dayTime, useCopy } from './system.jsx';
-import { TerminalPanel, liveTerminal, terminalTitle, useTerminals } from './terminal.jsx';
+import { TerminalPanel, liveTerminal, useTerminals } from './terminal.jsx';
 import { useNow } from './usage-figures.js';
 
 // A repo's name as the copy owns it: desk-skills’ subscription, studia-web’s subscription.
@@ -80,8 +80,8 @@ function whereText(plan, command = null) {
 
 // The Start sheet (§8.1): inline beside what it is about, never a dialog. `slug` and `ticket` say what
 // the conversation is about; `onClose` is Keep reading, which starts nothing; `onStarted(conversation)`
-// follows a start. With a ticket the sheet also offers /desk-ticket <KEY> in a terminal, chosen first
-// where `skill` names it; `onTerminal(terminal)` follows one started inside Desk.
+// follows a start. With a ticket and `onTerminal(terminal)`, which follows one started inside Desk, the
+// sheet also offers /desk-ticket <KEY> in a terminal, chosen first where `skill` names it.
 export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted, skill = null, onTerminal }) {
   const now = useNow();
   const { prefs } = usePrefsContext();
@@ -94,7 +94,8 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted, sk
   const [from, setFrom] = useState(ticket && skill ? 'skill' : 'fresh');
   const [inTerminal, setInTerminal] = useState(null);
   const terms = useTerminals(get);
-  const skillName = ticket ? (skill ?? 'desk-ticket') : null;
+  // Only a sheet with somewhere to show the terminal (`onTerminal`, StartPanel's) offers the skill.
+  const skillName = ticket && onTerminal ? (skill ?? 'desk-ticket') : null;
   const bySkill = !!skillName && from === 'skill';
   const command = skillName && `/${skillName} ${ticket}`;
   const skillPlaces = SKILL_IN.filter((o) => o.id !== 'desk' || terms.available === true);
@@ -674,11 +675,10 @@ function Row({ c, name, on, now, onOpen }) {
   );
 }
 
-// The routes under /conversations: { start: { slug, ticket } } or { terminal } or { id } or {}.
+// The routes under /conversations: { start: { slug, ticket } } or { id } or {}.
 export function conversationAt(path) {
   const [, , a, b, c] = path.split('/').map((s) => { try { return decodeURIComponent(s); } catch { return s; } });
   if (a === 'start' && b) return { start: { slug: b, ticket: c || undefined } };
-  if (a === 'terminal' && b) return { terminal: b };
   return a ? { id: a } : {};
 }
 
@@ -707,9 +707,6 @@ export function Conversations({ path, go, snapshot, get, routes, Events = global
   const now = useNow();
   const at = conversationAt(path);
   const { items, failed } = useSessions(get, path);
-  const terms = useTerminals(get, path);
-  const term = at.terminal ? terms.items.find((x) => x.id === at.terminal) ?? null : null;
-  const liveTerms = terms.items.filter((x) => x.state === 'running');
   const nameOf = (slug) => repoSubscription(snapshot, slug ?? '').name;
   const g = grouped(items ?? [], now);
   const shown = at.id ? (items ?? []).find((c) => c.id === at.id) ?? null : null;
@@ -728,33 +725,16 @@ export function Conversations({ path, go, snapshot, get, routes, Events = global
       <nav aria-label="Conversations" className="flex w-80 shrink-0 flex-col overflow-auto border-r border-border">
         {items == null && !failed && <div aria-busy="true" aria-label="Loading" className="m-3 h-9 animate-pulse rounded-md bg-muted" />}
         {failed && <p role="alert" className="m-3 text-[13px] text-muted-fg">Couldn't read conversations from Desk's server. It tries again every few seconds.</p>}
-        {items?.length === 0 && !liveTerms.length && <p className="m-3 text-[13px] text-muted-fg">No conversations yet.</p>}
+        {items?.length === 0 && <p className="m-3 text-[13px] text-muted-fg">No conversations yet.</p>}
         {section('Live', g.live)}
-        {liveTerms.length > 0 && (
-          <section aria-label="Terminals" className="flex flex-col">
-            <h2 className="px-3 pt-3 pb-1 text-xs font-medium text-muted-fg">Terminals</h2>
-            <ul>{liveTerms.map((x) => (
-              <li key={x.id}>
-                <button type="button" onClick={() => go(terminalPath(x.id))} aria-current={x.id === at.terminal ? 'true' : undefined} data-terminal-row={x.id}
-                  className={`flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] ${x.id === at.terminal ? 'bg-muted' : 'hover:bg-subtle'}`}>
-                  <span aria-hidden="true" className="text-run">●</span>
-                  <span className="truncate">{[terminalTitle(x), x.repo && nameOf(x.repo), x.startedAt && waited(x.startedAt, now)].filter(Boolean).join(' · ')}</span>
-                </button>
-              </li>
-            ))}</ul>
-          </section>
-        )}
         {section('Ended today', g.today)}
         {section('Earlier', g.earlier)}
       </nav>
       <div className="flex min-w-0 flex-1 overflow-auto">
         {at.start && (
           <StartSheet key={`${at.start.slug}/${at.start.ticket ?? ''}`} slug={at.start.slug} ticket={at.start.ticket} snapshot={snapshot} get={get}
-            onClose={close} onStarted={(c) => go(conversationPath(c.id))} onTerminal={(x) => go(terminalPath(x.id))} />
+            onClose={close} onStarted={(c) => go(conversationPath(c.id))} />
         )}
-        {at.terminal && (term ? <TerminalPanel key={term.id} t={term} get={get} Events={Events}
-          onAgain={term.repo ? () => go(startPath(term.repo, term.ticket)) : null} />
-          : terms.available !== null && <p className="m-5 text-[13px] text-muted-fg">This terminal has ended and is no longer kept.</p>)}
         {shown && <Conversation key={shown.id} c={shown} name={nameOf(shown.repo)} get={get} go={go} Events={Events} />}
       </div>
     </div>

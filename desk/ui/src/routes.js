@@ -59,7 +59,6 @@ export const shownScreens = (routes) => SCREENS.filter((s) => routes[s.id] && s.
 
 // Where one conversation is.
 export const conversationPath = (id) => `/conversations/${encodeURIComponent(id)}`;
-export const terminalPath = (id) => `/conversations/terminal/${encodeURIComponent(id)}`;
 
 // Where a ticket's page is, for a repo named `repo` (the snapshot's repos[].name).
 export const ticketPath = (repo, key) => `/t/${encodeURIComponent(repo)}/${encodeURIComponent(key)}`;
