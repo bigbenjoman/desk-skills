@@ -154,6 +154,17 @@ session, an empty one just made by `queue.mjs init` included, gets nothing until
 register is `<state>/intake.json`. Feature-mode epics are never taken in this way: they keep their
 spine and owner-table approval.
 
+**The Sentry watcher** runs next, where §3 `sentry-read` is `yes` and the §4 Sentry rows and §3b
+Sentry anomaly rule are set: at most every 5 minutes, `sentry-watch.mjs` lists the issues in §4
+Sentry projects and environment matching the rule's query and records each once, by Sentry id, in
+`<state>/sentry.json`. One under the rule's events or users is checked again each poll for 24 hours.
+One at or over both starts an investigator (`investigator.mjs <issue id>`, its log in <!-- prose-ok: DS-212 builds investigator.mjs; until then the watcher hands the issue to the digest -->
+`<state>/investigators/`), one at a time per repo: while one runs, the next waits for a later tick.
+Short of §3 `investigator-run` `yes`, at §3b Investigations per day, or with no investigator
+installed, it goes to the check-in digest with its Sentry link instead;
+`sentry-watch.mjs clear <issue id>` takes it off. A failed Sentry call records nothing, the tick's
+report says why, and the next tick polls again.
+
 **By hand**, `/desk-admit <TICKET>...` makes the same checks now on the tickets the person names and
 admits each that passes into the supervisor's batch (`intake.mjs admit`), with no query needed;
 what fails a check comes back to the person with why, not to the digest.
