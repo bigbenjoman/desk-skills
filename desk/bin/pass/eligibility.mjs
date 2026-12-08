@@ -132,9 +132,7 @@ export function* decideEligibility(s) {
   if (s.usageHold) yield say(null, 'stalled', `${usageHeldText(s.usageHold)} (probe: ${s.probes.filter(Boolean).join('; ') || 'not run'})`);
   // What holds every spawn, the first that applies. `harm` false leaves out memory harm and the GitHub
   // budget, which are this computer's and so hold no cloud session: what is left holds those too (cloudHeld).
-  // The repository's git stop first (base-quarantine.mjs): a worker's git would read what a command left.
-  const holdOf = (harm) => s.gitStop ? `the repository's git stop holds every spawn (${s.gitStop})`
-    : s.maintHold ? 'the maintenance window holds every spawn' : s.usageHold ? usageHeldText(s.usageHold) : overBudget ? 'the batch budget holds every spawn' : s.modelsBad ? 'config §3b "Worker models" holds every spawn'
+  const holdOf = (harm) => s.maintHold ? 'the maintenance window holds every spawn' : s.usageHold ? usageHeldText(s.usageHold) : overBudget ? 'the batch budget holds every spawn' : s.modelsBad ? 'config §3b "Worker models" holds every spawn'
     : !s.checkin.ok ? 'config §3b "Check-in times" holds every spawn'
     : s.health.holding.length ? `a failing health check (${s.health.holding.join(', ')}) holds every spawn`
     : !g.may ? `config §3 ${g.key} is "${g.perm}"`

@@ -2340,6 +2340,9 @@ while true; do
   LOOP=$((LOOP + 1))
   touch "$LOOP_MARK"
   reopen_log
+  # The repository's git stop (base-quarantine.mjs): nothing is merged, synced or fetched while it is set.
+  GIT_STOP=$(node "$DESK_RUN_BIN/base-quarantine.mjs" show </dev/null 2>/dev/null || true)
+  if [ -n "$GIT_STOP" ]; then log "held: $GIT_STOP"; pause 120; continue; fi
   : > "$SD/offline-seen"; : > "$SD/light-unread"; OFFLINE_PARTIAL=""
   [ -n "${MERGE_DRIVER_SEEN:-}" ] || : > "$SEEN"
   # The light loop (--base) has no tickets, chain or epic PR: only the desk PRs into its base.

@@ -3,6 +3,7 @@
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, statSync, rmSync, mkdirSync, chmodSync } from 'node:fs';
 import { ensureBaseWorktree, syncBase } from '../desk/bin/base-sync.mjs';
 import { quarantinePath, quarantined, readQuarantine, writeQuarantine } from '../desk/bin/base-quarantine.mjs';
+import { execGit, setGitStop } from '../desk/bin/remote-git.mjs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -583,7 +584,26 @@ if (process.platform === 'darwin') {
   writeFileSync(quarantinePath(state), '{ not json');
   t('N1: an unreadable stop still holds', /does not parse/.test(quarantined(state) ?? ''), true);
   rmSync(quarantinePath(state));
-  t('N1: a cleared stop holds nothing', quarantined(state), null);
+  t('N1: a removed stop holds nothing', quarantined(state), null);
+  // A directory planted where the stop is written does not keep it from being written.
+  mkdirSync(quarantinePath(state));
+  writeQuarantine(state, { at: '2026-12-08T00:00:01Z', why: 'again' });
+  t('N1: the stop is written over a planted directory', readQuarantine(state)?.why, 'again');
+  rmSync(quarantinePath(state));
+  // Fail closed: with no stop file, a run recorded as a stop and not cleared holds.
+  writeRun(state, 'r1', { at: '2026-12-08T00:00:02Z', outcome: 'stop', why: 'a hook was left' });
+  t('N1: an uncleared stop run holds in its place', /a hook was left/.test(quarantined(state) ?? ''), true);
+  writeRun(state, 'r1', { at: '2026-12-08T00:00:02Z', outcome: 'stop', why: 'a hook was left', cleared: '2026-12-08T01:00:00Z' });
+  t('N1: a cleared stop run holds nothing', quarantined(state), null);
+}
+{
+  // N1: while the stop is set, every git call through execGit is refused and runs nothing.
+  setGitStop('desk stopped git in this repository: test');
+  let err = null;
+  try { execGit('git', ['--version'], { encoding: 'utf8' }); } catch (e) { err = e; }
+  t('N1: execGit refuses git under the stop', err?.stopped === true && /git not run: desk stopped git/.test(err.message), true);
+  setGitStop(null);
+  t('N1: and runs it once the stop is gone', /^git version/.test(execGit('git', ['--version'], { encoding: 'utf8' })), true);
 }
 {
   // X2: a command that commits its own change: the commit is reset away and the run is not pushed.

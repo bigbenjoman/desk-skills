@@ -54,8 +54,8 @@
 // What it did is kept in <state>/base-format.json, one entry per red spell: { [ranId]: { at, sha, redHead,
 // outcome, commit?, why? } }, so each spell is run at most once and a base still red after it goes on as before.
 import { readFileSync, writeFileSync, renameSync, mkdirSync, rmSync, mkdtempSync, lstatSync, statSync, readdirSync, readlinkSync, symlinkSync, chmodSync, existsSync, realpathSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
+import { openDir, openTree, putMode, unflag } from './unlock-path.mjs';
 import { dirname, join, resolve } from 'node:path';
 import { secretEnvNames } from './env-secrets.mjs';
 import { catchUp, checkQuote, git as baseGit, nonFastForward } from './base-sync.mjs';
@@ -105,38 +105,6 @@ export function writeRun(state, id, rec) {
 }
 
 const firstLine = (s) => String(s ?? '').split('\n').map((l) => l.trim()).find(Boolean) ?? '';
-
-// What a command can do, as the same user, to keep a path from being put back: take the write bit off a
-// directory, or (on darwin) set a user flag (uchg, uappnd) on it or a file. Each is undone before a
-// restore is tried again; a system flag (schg) needs root, which no command here has.
-const unflag = (p) => {
-  if (process.platform !== 'darwin') return;
-  try { execFileSync('chflags', ['-h', 'nouchg,nouappnd', p], { stdio: 'ignore' }); } catch { /* not there, or not ours */ }
-};
-// Gives directory `d` its owner's write and search bits back and clears its user flags.
-//   -> its mode before, to put back (putMode), or null where it was not a directory or needed nothing
-function openDir(d) {
-  unflag(d);
-  try {
-    const s = lstatSync(d);
-    if (!s.isDirectory() || (s.mode & 0o300) === 0o300) return null;
-    chmodSync(d, (s.mode & 0o7777) | 0o300);
-    return { d, mode: s.mode & 0o7777 };
-  } catch { return null; }
-}
-const putMode = (was) => { if (was) try { chmodSync(was.d, was.mode); } catch { /* gone */ } };
-// `p` and everything under it, without following a link, made removable: each directory writable, every
-// user flag cleared. -> nothing; what it could not open, the retry reads as still there.
-function openTree(p) {
-  let s;
-  try { s = lstatSync(p); } catch { return; }
-  unflag(p);
-  if (!s.isDirectory()) return;
-  openDir(p);
-  let names = [];
-  try { names = readdirSync(p); } catch { return; }
-  for (const n of names) openTree(join(p, n));
-}
 
 // The git config keys that make git run a program, read another file as config or hooks, or reach a host
 // or send a header other than the one asked: written by a command, the pass's next git call would act on
@@ -286,6 +254,9 @@ export function restoreFiles({ was, bytes, read, git }) {
     let r = once(f, w);
     if (r.left) {
       unflag(f);
+      // A lock file left beside it keeps every `git config --file` from writing it. The run is under the
+      // base-sync lock, so no git of desk's holds one now.
+      rmSync(`${f}.lock`, { recursive: true, force: true });
       const dir = openDir(dirname(f));
       try { const again = once(f, w); r = { changed: r.changed || again.changed, left: again.left }; }
       finally { putMode(dir); }
@@ -447,7 +418,7 @@ function restoreHooksDir(dir, was, changed) {
     }
     // Deepest first, so a parent made read-only again does not refuse a child's chmod.
     for (const [p, m] of modes.sort(([x], [y]) => y.length - x.length)) chmodSync(p, m);
-    if (rootMode != null) chmodSync(dir, rootMode);
+    if (rootMode != null && modeNow() !== rootMode) chmodSync(dir, rootMode);
     const again = readTree(dir);
     return again.size !== was.size || [...was].some(([r, a]) => !sameEntry(a, again.get(r))) || (rootMode != null && modeNow() !== rootMode);
   } catch { return true; }
@@ -471,7 +442,9 @@ export function reHead({ git, base, head0, back }) {
   if (was.ref !== head0.ref) {
     git(head0.ref === 'HEAD' ? ['checkout', '-q', '--force', '--detach', `origin/${base}`] : ['checkout', '-q', '--force', head0.ref.replace(/^refs\/heads\//, ''), '--']);
   }
-  back();
+  // Reset only once HEAD is back on its own ref: on any other, the reset would move a branch that is not
+  // the base's.
+  if (read().ref === head0.ref) back();
   const now = read();
   const left = now.sha !== head0.sha || now.ref !== head0.ref;
   return { moved: true, what, left, now: `${now.ref === 'HEAD' ? 'detached' : now.ref} at ${String(now.sha).slice(0, 12)}` };
@@ -672,7 +645,8 @@ function settle({ path, base, sha, items, run, checks, git, before, list, sec0, 
   // clears it (base-quarantine.mjs).
   const left = [...ptrLeft, ...cfg.left, ...hk.left, ...modsLeft, ...nestedLeft, ...(head.left ? [`HEAD of ${path}`] : [])];
   if (moved || left.length || head.moved || ptrChanged.length || mods.length || cfg.changed.length || hk.changed.length || nested.length) {
-    if (!moved) back();
+    // Not where HEAD could not be put back on its own ref: the reset would move another branch.
+    if (!moved && !head.left) back();
     const said = [
       ...(head.moved ? [`${head.what} while ${kinds} ran, so desk did not push (${head.left ? `still not as before: HEAD is ${head.now}` : `put back at origin's ${base}`})`] : []),
       ...(moved ? [`the repository ${path} resolves to changed while ${kinds} ran, so desk did not push and ran no git there; still not as before: ${ptrLeft.length ? ptrLeft.join(', ') : `git resolves it to ${dirNow ?? '(unreadable)'} and ${commonNow ?? '(unreadable)'}, not ${where.gitDir} and ${where.common}`}`] : []),
