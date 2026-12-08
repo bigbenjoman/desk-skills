@@ -117,8 +117,12 @@ def git(root, *args):
 
 
 def desk_env(root, *args):
-    """(exit code, stdout) of desk-env.mjs run for this repo."""
-    script = os.path.join(DESK_HOME, "bin", "desk-env.mjs")
+    """(exit code, stdout) of desk-env's command line (desk-env-cli.mjs) run for this repo. A rollback
+    can make current a release from before desk-env-cli.mjs, without rewriting this hook: there
+    desk-env.mjs is the command line, so it runs that, as the desk-env PATH shim does."""
+    script = os.path.join(DESK_HOME, "bin", "desk-env-cli.mjs")
+    if not os.path.isfile(script):
+        script = os.path.join(DESK_HOME, "bin", "desk-env.mjs")
     env = dict(os.environ, DESK_REPO_DIR=root)
     try:
         p = subprocess.run(["node", script, *args], capture_output=True, text=True, timeout=10,

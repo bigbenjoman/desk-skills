@@ -12,7 +12,7 @@
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-handoff.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; mkdir -p "$HOME"
 : > "$GIT_CONFIG_GLOBAL"
@@ -678,7 +678,7 @@ check "DS-1051 a session started fresh: the one that fits"     '[ $rc -eq 0 ] &&
 
 # ---- DS-1170 AC2: SessionEnd lists the queued items the session did not take (needs-you.mjs queued) ----
 # A DESK_HOME whose needs-you.mjs prints QUEUED_OUT when asked `queued <slug>`, so only the hook is tested.
-D2="$T/desk-end"; mkdir -p "$D2/bin" "$D2/handoff"; ln -s "$SRC/desk/bin/desk-env.mjs" "$D2/bin/desk-env.mjs"
+D2="$T/desk-end"; mkdir -p "$D2/bin" "$D2/handoff"; ln -s "$SRC/desk/bin/desk-env.mjs" "$D2/bin/desk-env.mjs"; ln -s "$SRC/desk/bin/desk-env-cli.mjs" "$D2/bin/desk-env-cli.mjs"
 printf 'const a = process.argv.slice(2).join(" ");\nconsole.log(a === "queued acme__demo" ? (process.env.QUEUED_OUT ?? "") : `wrong arguments: ${a}`);\nif (a !== "queued acme__demo") process.exitCode = 11;\n' > "$D2/bin/needs-you.mjs"
 # Claude Code shows a SessionEnd hook only its stderr on exit 2, and drops its stdout and JSON.
 send(){ err=$(printf '{"hook_event_name":"SessionEnd","session_id":"%s","cwd":"%s","reason":"prompt_input_exit"}' "$1" "$R/sub" \
@@ -690,5 +690,13 @@ send se2 ''
 check "DS-1170 AC2: with none queued, a session ending says nothing" '[ $rc -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
 out=$(printf '{"hook_event_name":"SessionEnd","session_id":"se3","cwd":"%s"}' "$P/sub" | DESK_HOME="$D2" QUEUED_OUT=x python3 "$HOOK" 2>&1); rc=$?
 check "DS-1170 AC2: a refused queued command (exit 11) says nothing" '[ $rc -eq 0 ] && [ -z "$out" ]'
+
+# A rollback can make current a release from before desk-env-cli.mjs, without rewriting this
+# hook; there desk-env.mjs is the command line, so the hook still reads the threshold through it.
+D3="$T/desk-old"; mkdir -p "$D3/bin"; ln -s "$SRC/desk/bin/desk-env.mjs" "$D3/bin/desk-env.mjs"
+config '`45`'; transcript "$T/rb.jsonl" 100000
+out=$(printf '{"hook_event_name":"PostToolUse","session_id":"rb1","transcript_path":"%s","cwd":"%s"}' "$T/rb.jsonl" "$R/sub" \
+  | DESK_HOME="$D3" DESK_HANDOFF_PID=rb1 python3 "$HOOK" 2>&1); rc=$?
+check "DS-1305: with only desk-env.mjs in the release, 50% of 200k still injects at the row's 45%" '[ $rc -eq 0 ] && [[ "$(ctx)" == *"threshold 45%"* ]]'
 
 echo "$PASS checks passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

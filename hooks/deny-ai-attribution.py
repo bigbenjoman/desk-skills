@@ -735,7 +735,9 @@ def self_test():
     expect("local slug shape", bool(re.match(r"^local__loc-[0-9a-f]{8}$", loc_slug)), True)
     if mjs:
         for d, slug in ((forb, forb_slug), (allow, allow_slug), (loc, loc_slug)):
-            out = subprocess.run(["node", mjs, "where"], capture_output=True, text=True,
+            # desk-env's command line lives beside the module it imports.
+            cli = os.path.join(os.path.dirname(mjs), "desk-env-cli.mjs")
+            out = subprocess.run(["node", cli, "where"], capture_output=True, text=True,
                                  env={**os.environ, "DESK_REPO_DIR": d}).stdout
             m = re.search(r"^SLUG='([^']*)'", out, re.M)
             expect(f"desk-env where slug for {os.path.basename(d)}", m and m.group(1), slug)

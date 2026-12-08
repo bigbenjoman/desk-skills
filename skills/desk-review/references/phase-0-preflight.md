@@ -52,12 +52,32 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   and effort each role runs at (config §3b Codex review, `desk-env get codex-models`), and, where §3b
   Codex risky paths (`desk-env list codex-risky-paths`) names globs, `risky=<the file that chose the
   finder's effort>` or `risky=no`: record them in the results file's `codex` (the core's
-  *The verdict*), `risky` as `"risky": "<that file>"` or `"risky": "no"`. With more than one Codex login, each call and the probe run on this computer's Codex
-  default and name it on stderr (`desk-codex: on Codex login <name>`); a default at its limit fails
-  as a sole login does, and no call moves to another login. Where its calls printed that line, add `"login": "<name>"` to the results file's
-  `codex`, or every name the run's calls printed, comma-separated (`"default, login-2"`). Exit 75 means no Codex login can take the call (the
-  default is off or not signed in): codex is unusable for this run (below).
-  Off, everything here and in Phases 3 and 4 runs exactly as written.
+  *The verdict*), `risky` as `"risky": "<that file>"` or `"risky": "no"`. With more than one Codex login, the probe runs on the repo's
+  reviews subscription (its reviewer pin, else this computer's reviews default) and every later call in
+  this review keeps the one the probe ran on, even if the default changes meanwhile (on a PR, run
+  `desk-codex probe --cd <the PR's worktree>` once Phase 1 has made it, so its calls keep their own; within
+  the hour it starts no new call); each names its
+  login on stderr (`desk-codex: on Codex login <name>`). Where its calls printed that line, add `"login": "<name>"` to the results file's
+  `codex`, or every name the run's calls printed, comma-separated (`"default, login-2"`). Each call also prints
+  `desk-codex: on subscription <label>` (`#4 Codex Pro`): add `"subscription": "<label>"` to `codex`,
+  so the verdict names the subscription that reviewed it. Exit 75 means no Codex login can take the call (the
+  subscription is off, a pin names none, or its kind cannot review yet): codex is unusable for this run (below).
+- **A Claude login or an OpenCode Go subscription can be the reviews subscription.** desk-codex then runs
+  every probe, finder and refuter call there (`claude -p`, read-only tools), never on Codex, and each
+  call also prints `desk-codex: vendor <claude|opencode-go>` (`settings` adds ` vendor=<v>`). Record
+  that vendor for the `codex` seat and as `refuted_by` for its refutations: the run reads
+  `same-vendor` under the core's rule, which is what it is, and needs no **proceed**. A call that
+  cannot start there exits 76, as below.
+- **Exit 76 means the review waits**: the repo's reviews subscription is at its limit or signed out,
+  and desk reviews the PR on no other subscription, same-vendor included. Do not fall back: stop the
+  review and post nothing. Interactively, tell the user what it printed and when to run it again. A
+  worker parks with, as its question, exactly the text desk-codex printed after `park question: `
+  (`review waits for subscription #4 Codex Pro: …`), and with `AUTOPILOT_PARK_CLEARS_WHEN: after <the
+  time on its "waits until" line>` where it printed one. The pass reads that question as a review
+  waiting on its subscription: the pass report and the ticket's row in desk-q name the subscription and
+  its reset, and the pass requeues it then; with no time (signed out) the row asks the person to sign
+  it in.
+- Off, everything here and in Phases 3 and 4 runs exactly as written.
 
 **If codex is unusable, or §3 says `no`, stop and ask** (a worker does not ask; it falls back and
 says so in `AUTOPILOT_DONE`):

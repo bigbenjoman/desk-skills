@@ -56,7 +56,7 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as E from '../desk-env.mjs';
 import { ghCallPath, httpHeader, identityOf, readCalls, splitHttp } from '../gh-calls.mjs';
-import { RESERVE_BEHAVIOUR, RESERVE_SHARE, belowReserve, figure, headersOf, readBudget, readingOf, record as recordBudget } from '../gh-budget.mjs';
+import { belowReserve, figure, headersOf, readBudget, readingOf, record as recordBudget, reserveShare } from '../gh-budget.mjs';
 import { readInstalled } from '../installed.mjs';
 import * as S from './store.mjs';
 import * as C from './client.mjs';
@@ -547,7 +547,7 @@ export function logReserve(was, reserved, share, log) {
 // else 0); a repo going below it, or back above, is logged once.
 export async function daemon({ root = S.mirrorRoot(), log = say, run = ghRun, auth = null, rand = Math.random, clock = Date.now, sleep = (ms, since) => S.napUntilAsked(ms, root, since),
   on = () => { E.forgetMachineProfile(); return S.mirrorOn(); },
-  reserve = () => (E.machineBehaviour(RESERVE_BEHAVIOUR).value === 'on' ? RESERVE_SHARE : 0),
+  reserve = () => reserveShare(E.machineBehaviour),
   repos = () => E.configuredRepos(), commit = () => readInstalled()?.commit ?? null, once = false } = {}) {
   const was = S.readMirror(root);
   if (S.daemonRunning(was, { now: clock() }) && was.pid !== process.pid) { log(`another mirror daemon is running (pid ${was.pid}), so this one exits`); return 1; }

@@ -1,6 +1,6 @@
 # Generated regions, each what the code says
 
-Each finding carries the refuter's vendor (<!-- facts: refuted-by -->`refuted_by`: `claude` or `codex`, not an agent; absent when `UNREFUTED`<!-- /facts -->).
+Each finding carries the refuter's vendor (<!-- facts: refuted-by -->`refuted_by`: `claude`, `codex` or `opencode-go`, not an agent; absent when `UNREFUTED`<!-- /facts -->).
 
 The plan prints its rule:
 

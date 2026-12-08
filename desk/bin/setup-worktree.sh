@@ -91,7 +91,7 @@ TICKET="${1:?usage: setup-worktree.sh [--for-worker] [--frozen <commit> <dir>] [
 BRANCH="${2:?usage: setup-worktree.sh [--for-worker] [--frozen <commit> <dir>] [--batch <name>] <TICKET> <branch>}"
 
 # The ticket names a directory and a database: its shape is checked first (no /, no ..).
-[ -n "$FROZEN" ] || node "$DESK_ENV_MJS" ticket-kind "$TICKET" >/dev/null || exit 2
+[ -n "$FROZEN" ] || node "$DESK_ENV_CLI" ticket-kind "$TICKET" >/dev/null || exit 2
 desk_load_paths || exit 1
 
 MAIN="$DESK_REPO_ROOT"
@@ -110,8 +110,8 @@ cfg_opt() { local v; if v="$(desk_cfg "$1" 2>/dev/null)" && [ -n "$v" ]; then pr
 # never run as a command and a note in backticks is never read as a value.
 cfg_items() {
   local rc=0
-  ROW="$(node "$DESK_ENV_MJS" "$1" "$2" 2>/dev/null)" || rc=$?
-  [ "$rc" != 4 ] || fail "$(node "$DESK_ENV_MJS" "$1" "$2" 2>&1 >/dev/null || true)"
+  ROW="$(node "$DESK_ENV_CLI" "$1" "$2" 2>/dev/null)" || rc=$?
+  [ "$rc" != 4 ] || fail "$(node "$DESK_ENV_CLI" "$1" "$2" 2>&1 >/dev/null || true)"
   [ "$rc" = 0 ]
 }
 
@@ -119,7 +119,7 @@ cfg_items() {
 # A new worktree is cut only on a name a worker can push. A finished one is handed back on the branch
 # it is already on (checked against it below), so a kept round still resumes.
 if [ ! -d "$WT" ] || [ -f "$MARKER" ]; then
-  WHY=$(node "$DESK_ENV_MJS" branch-check "$BRANCH" 2>&1) || fail "${WHY#desk: }"
+  WHY=$(node "$DESK_ENV_CLI" branch-check "$BRANCH" 2>&1) || fail "${WHY#desk: }"
 fi
 
 # ---- toolchain ---------------------------------------------------------------------------------
@@ -638,7 +638,7 @@ switch_kept() {
   st="$(git -C "$WT" status --porcelain --untracked-files=normal 2>&1)" || fail "$why: git cannot read it: $st"
   [ -z "$st" ] || fail "$why: it has changes:
 $st"
-  local check; check=$(node "$DESK_ENV_MJS" branch-check "$BRANCH" 2>&1) || fail "${check#desk: }"
+  local check; check=$(node "$DESK_ENV_CLI" branch-check "$BRANCH" 2>&1) || fail "${check#desk: }"
   if [ "$ref" = "refs/heads/$BRANCH" ]; then free_branch; git -C "$WT" checkout --quiet "$BRANCH" || fail "$why: git checkout $BRANCH failed"
   else git -C "$WT" checkout --quiet -b "$BRANCH" --track "origin/$BRANCH" || fail "$why: git checkout -b $BRANCH origin/$BRANCH failed"; fi
   say "$WT was on $on, clean and at ${target:0:12}, the commit $BRANCH is at — switched it to $BRANCH"

@@ -38,7 +38,7 @@
 //   start-gate             -> the pid of the base gate started in the background
 //   pending {pending}      the last action: whether the gate keeps the batch from being idle
 import { BASE_RED_MS, BASE_RED_REPAIR_MS, baseRedWait } from './deadlines.mjs';
-import { evaluateGate } from '../gate.mjs';
+import { evaluateGate, latestPerCheck } from '../gate.mjs';
 import { reviewGates } from '../fix-tries.mjs';
 import { waitOn } from './shared.mjs';
 
@@ -57,6 +57,23 @@ export function redChecks(checks, { lists = {}, only = null, aside = new Set() }
 // The red checks base-gate.mjs finish() counts as failures on the promotion PR (redChecks, above).
 export const baseGateRed = (checks, { required = [], stateChecks = [], draft = false } = {}) =>
   redChecks(checks, { lists: { required }, only: required, aside: draft ? reviewGates(stateChecks) : new Set() });
+
+// What else a draft promotion PR leaves draft on, beside the gate's own run, where a §4 Required check reads
+// skipped (CI that does not run on a draft): each §4 Base checks check passed on its head, the full suite
+// its base's push ran. { red, waiting }: those that finished other than with success, and those not yet
+// reported or still running. Out of draft, or with no required check skipped, nothing is asked.
+export function baseChecksHold(checks, { required = [], baseChecks = [], draft = false } = {}) {
+  const latest = latestPerCheck(checks ?? []);
+  const red = [];
+  const waiting = [];
+  if (!draft || !latest.some((c) => required.includes(c.name) && c.conclusion === 'skipped')) return { red, waiting };
+  for (const n of baseChecks) {
+    const hits = latest.filter((c) => c.name === n);
+    if (!hits.length || hits.some((c) => c.status !== 'completed')) waiting.push(n);
+    else if (hits.some((c) => c.conclusion !== 'success')) red.push(n);
+  }
+  return { red, waiting };
+}
 
 export function* decideBaseGate(s) {
   const pending = yield* gate(s);

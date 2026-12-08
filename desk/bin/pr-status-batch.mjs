@@ -37,7 +37,7 @@ const ZERO_TIME = '0001-01-01T00:00:00Z';
 // The fields of each PR, under the mirror's named-PR query (mirror.mjs prsQuery) and with its review
 // node. Not the mirror's own fields: a status context's description is left out, as gh pr view has none,
 // and the PR's author carries its type.
-const FIELDS = `state url mergedAt isDraft reviewDecision mergeable mergeStateStatus headRefOid headRefName baseRefName baseRefOid
+const FIELDS = `state url mergedAt updatedAt isDraft reviewDecision mergeable mergeStateStatus headRefOid headRefName baseRefName baseRefOid
   author { __typename login } mergeCommit { oid }
   reviews(last: ${REVIEWS_LAST}) { totalCount nodes { ${REVIEW_NODE} } }
   commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { contexts(first: ${CONTEXTS}) { pageInfo { hasNextPage }
@@ -66,7 +66,7 @@ export function viewOf(node) {
   const commit = node.commits?.nodes?.[0]?.commit ?? null;
   const contexts = commit?.statusCheckRollup?.contexts?.nodes;
   return {
-    state: node.state, url: node.url ?? '', mergedAt: node.mergedAt ?? null, isDraft: !!node.isDraft, reviewDecision: node.reviewDecision ?? '',
+    state: node.state, url: node.url ?? '', mergedAt: node.mergedAt ?? null, updatedAt: node.updatedAt ?? null, isDraft: !!node.isDraft, reviewDecision: node.reviewDecision ?? '',
     reviews: (node.reviews?.nodes ?? []).map((r) => ({ id: r.id ?? '', author: { login: r.author?.login ?? '' }, body: r.body ?? '', state: r.state ?? '',
       submittedAt: r.submittedAt ?? null, commit: { oid: r.commit?.oid ?? '' } })),
     mergeable: node.mergeable ?? '', mergeStateStatus: node.mergeStateStatus ?? '', headRefOid: node.headRefOid ?? '', headRefName: node.headRefName ?? '',
