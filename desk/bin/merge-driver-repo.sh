@@ -43,6 +43,7 @@ IFS="$(printf '\t')" read -r R_STATE R_REPO R_AUTHOR R_BIN R_EXITS <<EOF_R
 $R
 EOF_R
 mkdir -p "$R_STATE/merge-driver" || exit 1
+# shellcheck disable=SC2034  # MIRROR_READS is read by mirror_mode and mirror_pr_list in merge-driver-lib.sh
 MIRROR_READS="$R_BIN/mirror/reads.mjs"
 if [ -n "$LOG" ]; then exec >>"$R_STATE/merge-driver.log" 2>&1; fi
 log(){ echo "$(date -u +%H:%M:%SZ) $*"; }
@@ -216,6 +217,7 @@ EOF_P
   # searches are though ordinary reads still work. With each PR's checks and review decision, so a loop
   # reuses an unchanged PR's verdict: read a page at a time, retrying a page GitHub times out on (pr_list).
   # With mirror reads on, the GitHub mirror's list (mirror_pr_list).
+  # shellcheck disable=SC2034  # MIRROR_MODE is read by mirror_pr_list in merge-driver-lib.sh
   MIRROR_MODE=$(mirror_mode)
   raw=$(mirror_pr_list "$R_REPO" open "" "$LIST_LIMIT" "number,title,headRefName,baseRefName,isDraft,author,$PR_STATE_FIELDS" 2>"$GH_ERR"); rc=$?
   grep '^pr_list: ' "$GH_ERR" 2>/dev/null | while IFS= read -r l; do log "${l#pr_list: }"; done
