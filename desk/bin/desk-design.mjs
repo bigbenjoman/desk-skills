@@ -30,11 +30,14 @@
 //       commits the snapshot into <design dir>/ on docs/design-<EPIC or KEY>, a branch off the batch's
 //       base in its own worktree, for the PR that puts it in the repo; nothing when the base already
 //       holds that version. --shared prints the same unshared: or check: line save does
-//   node desk-design.mjs publish <snapshot dir | saved dir>
-//       pushes the design, as save builds it, to refs/desk/designs/<EPIC or KEY> on origin: one commit
-//       per save, its parent the version before. No branch, no PR, nothing when the ref already holds
-//       it. In a public repo it pushes nothing and the design stays in the local snapshot; exit 3 when
-//       the repo's visibility cannot be read
+//   node desk-design.mjs publish <snapshot dir | saved dir> [--force]
+//       pushes the design, as save builds it (renders left off by the keep rule, each printed as
+//       dropped:), to refs/desk/designs/<EPIC or KEY> on origin: one commit per save, its parent the
+//       version before. No branch, no PR, nothing when the ref already holds it; exit 3, pushing
+//       nothing, when the ref holds a newer version (--force pushes this one over it). In a public
+//       repo it pushes nothing and the design stays in <state>/designs/<FOLDER>, copied there if it
+//       was not. Exit 3, the design kept there too, when the push is refused, origin cannot be
+//       reached or the repo's visibility cannot be read
 //   node desk-design.mjs fetch [<FOLDER> ...]
 //       unpacks each published design (every one without a folder) into <design dir>/<FOLDER>/ of
 //       this checkout, which git ignores; exit 3 when origin cannot be reached
@@ -77,7 +80,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1122,7 +1125,8 @@ export function propose(src, { root, dir, ref, worktrees }) {
   if (!existsSync(wt)) git(root, 'worktree', 'add', '-q', '-B', branch, wt, pushed ? `origin/${branch}` : ref);
   else if (git(wt, 'rev-parse', '--abbrev-ref', 'HEAD') !== branch) fail(`${wt} is not on ${branch}: remove that worktree or check ${branch} out there`);
   const r = save(src, { root: wt, dir, tickets: [], epic: name });
-  git(wt, 'add', '-A', '--', r.path);
+  // -f: fetch puts the design directory in the clone's shared info/exclude.
+  git(wt, 'add', '-f', '-A', '--', r.path);
   try { git(wt, 'diff', '--cached', '--quiet'); return { state: 'unchanged', branch, worktree: wt, path: r.path, ref, pushed }; } catch { /* staged changes */ }
   git(wt, 'commit', '-q', '-m', `docs(design): save the ${name} design canvas, version ${r.source.version}`);
   return { state: 'committed', branch, worktree: wt, path: r.path, ref, pushed, sha: git(wt, 'rev-parse', 'HEAD'), remote: r.remote };
@@ -1133,12 +1137,10 @@ export function propose(src, { root, dir, ref, worktrees }) {
 // Designs live on refs no ordinary clone or fetch downloads, one ref per saved folder, one commit per
 // save. A worktree unpacks them into the design directory, which git ignores.
 const DESIGN_REFS = 'refs/desk/designs/';
-const FALLBACK_BRANCHES = 'desk-designs/';
-// Whether a `claude --cloud` session can fetch refs/desk/*, as the cloud smoke test records it.
-// Where it cannot, publish also pushes each design to a desk-designs/<FOLDER> branch, and the
-// readers fetch those into the same local refs. False until the cloud smoke test (DS-1289) records
-// that a cloud session can fetch them: the branches are the side that works either way.
-const CLOUD_FETCHES_DESK_REFS = false;
+// Whether a `claude --cloud` session can fetch refs/desk/*, as the cloud smoke test (DS-1289) records
+// it. False, the safe side, until it records that one can (Ben, 2026-12-08): design tickets are then
+// refused to cloud sessions and run locally. Nothing is pushed to a branch for them either way.
+export const CLOUD_FETCHES_DESK_REFS = false;
 
 const NET_TIMEOUT = 60_000;
 const gitRaw = (root, args, { env, input, encoding = 'utf8', timeout } = {}) => execFileSync('git', ['-C', root, ...args], {
@@ -1151,17 +1153,28 @@ const withTempIndex = (fn) => {
   try { return fn({ GIT_INDEX_FILE: join(tmp, 'index') }); } finally { rmSync(tmp, { recursive: true, force: true }); }
 };
 
-// The tree of <folder>'s files, written into <root>'s object store byte for byte: no line-ending or
-// attribute filter, and nothing left out for being git-ignored, as the design directory is.
+// The files of a saved folder the keep rule keeps (collect's, for a snapshot): every file but the
+// renders, which it returns as `dropped`. source.json and the README are kept as they are.
+export function keptFiles(folder) {
+  const all = walkFiles(folder);
+  const files = new Set(all.filter((f) => f === 'source.json' || f === 'README.md'));
+  const dropped = keepRest(folder, all, files, {});
+  return { files: [...files].sort(), dropped };
+}
+
+// The tree of <folder>'s files the keep rule keeps, written into <root>'s object store byte for
+// byte: no line-ending or attribute filter, and nothing left out for being git-ignored, as the design
+// directory is. {tree, dropped}; `tree` is null when the rule keeps nothing.
 function treeOf(root, folder) {
-  const files = walkFiles(folder).sort();
-  if (!files.length) fail(`nothing to publish: ${folder} holds no files`);
+  const { files, dropped } = keptFiles(folder);
+  if (!files.length) return { tree: null, dropped };
   const shas = gitOut(root, ['hash-object', '-w', '--no-filters', '--stdin-paths'], { input: `${files.map((f) => join(folder, f)).join('\n')}\n` }).split('\n');
   const lines = files.map((f, i) => `${statSync(join(folder, f)).mode & 0o111 ? '100755' : '100644'} ${shas[i]}\t${f.split(sep).join('/')}`);
-  return withTempIndex((env) => {
+  const tree = withTempIndex((env) => {
     gitRaw(root, ['update-index', '--add', '--index-info'], { env, input: `${lines.join('\n')}\n` });
     return gitOut(root, ['write-tree'], { env });
   });
+  return { tree, dropped };
 }
 
 // Writes the tree at <rev> into <dest> byte for byte, replacing whatever was there.
@@ -1187,18 +1200,26 @@ export function unpackTree(root, rev, dest) {
   return entries.length;
 }
 
+// Adds <pattern> to the clone's info/exclude, shared by every worktree, as setup-worktree.sh's
+// exclude_from_git does: out of `git status` without touching the repo's .gitignore.
+function excludeFromGit(root, pattern) {
+  let at = gitOut(root, ['rev-parse', '--git-path', 'info/exclude']);
+  if (!isAbsolute(at)) at = join(root, at);
+  const had = existsSync(at) ? readFileSync(at, 'utf8') : '';
+  if (had.split(/\r?\n/).includes(pattern)) return;
+  mkdirSync(dirname(at), { recursive: true });
+  writeFileSync(at, `${had}${had && !had.endsWith('\n') ? '\n' : ''}${pattern}\n`);
+}
+
 // The source.json a ref's tree holds, or null.
 const sourceAt = (root, rev) => { try { return JSON.parse(gitRaw(root, ['show', `${rev}:source.json`])); } catch { return null; } };
 const hasRemote = (root, remote) => { try { gitRaw(root, ['remote', 'get-url', remote]); return true; } catch { return false; } };
 
 // Brings origin's design refs into this clone's refs/desk/designs/*, pruning any origin deleted.
-// Where cloud sessions cannot fetch refs/desk/*, publish pushes every design to a desk-designs/*
-// branch as well, and those are what is fetched, into the same local refs.
-// {ok, remote: false when there is no <remote>, error}.
-export function fetchDesignRefs(root, { remote = 'origin', fallback = !CLOUD_FETCHES_DESK_REFS } = {}) {
+// Only the design refs are fetched: never a branch. {ok, remote: false when there is no <remote>, error}.
+export function fetchDesignRefs(root, { remote = 'origin' } = {}) {
   if (!hasRemote(root, remote)) return { ok: false, remote: false, error: `no ${remote} remote` };
-  const spec = fallback ? `+refs/heads/${FALLBACK_BRANCHES}*:${DESIGN_REFS}*` : `+${DESIGN_REFS}*:${DESIGN_REFS}*`;
-  try { gitRaw(root, ['fetch', '-q', '--prune', '--no-tags', remote, spec], { timeout: NET_TIMEOUT }); return { ok: true, remote: true, error: null }; }
+  try { gitRaw(root, ['fetch', '-q', '--prune', '--no-tags', remote, `+${DESIGN_REFS}*:${DESIGN_REFS}*`], { timeout: NET_TIMEOUT }); return { ok: true, remote: true, error: null }; }
   catch (e) { return { ok: false, remote: true, error: gitErr(e) }; }
 }
 
@@ -1216,23 +1237,57 @@ export function designsOnRefs(root, dir) {
 // What the readers check a ticket against: origin's design refs fetched first, then read from this
 // clone. `offline` is true when origin could not be reached, so the readers fall back on what this
 // machine holds (its refs as last fetched, and the snapshot) and say so.
-export function publishedDesigns(root, dir, { fallback } = {}) {
-  const f = fetchDesignRefs(root, { fallback });
+export function publishedDesigns(root, dir) {
+  const f = fetchDesignRefs(root);
   return { designs: designsOnRefs(root, dir), offline: !f.ok && f.remote, error: f.ok ? null : f.error };
 }
 
 const offlineNote = (refs) => `design: could not fetch the design refs from origin (${refs.error}), so this read what this machine holds: the design refs as last fetched and the local snapshot`;
 
+// Which of two source.json records is the newer: by version where both read as numbers or both as
+// dates, else by when each was fetched. Above 0 when <a> is newer than <b>, below 0 when older, 0
+// when they are the same version or cannot be told apart.
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}/;
+export function compareVersions(a, b) {
+  const x = String(a?.version ?? ''); const y = String(b?.version ?? '');
+  if (x === y) return 0;
+  const order = (p, q) => (Number.isNaN(p) || Number.isNaN(q) ? null : Math.sign(p - q));
+  const num = (v) => (/^\d+(\.\d+)?$/.test(v) ? Number(v) : NaN);
+  const date = (v) => (ISO_DATE.test(String(v ?? '')) ? Date.parse(v) : NaN);
+  return order(num(x), num(y)) ?? order(date(x), date(y)) ?? order(date(a?.fetched_at), date(b?.fetched_at)) ?? 0;
+}
+
+// Keeps a design publish did not push in <state>/designs/: where it already is (<src> inside it, or a
+// snapshot of the same version or a newer one), else copied to <state>/designs/<name>. Returns where.
+function keepLocal(src, { state, name, meta }) {
+  if (!state) fail(`no state directory to keep ${src} in: the design is only in ${src}`, 3);
+  const designs = join(state, 'designs');
+  const abs = resolve(src);
+  if (abs.startsWith(designs + sep)) return abs;
+  const snap = snapshotOf(state, meta.url);
+  if (snap && compareVersions(readJson(join(snap, 'source.json')), meta) >= 0) return snap;
+  const dest = join(designs, name);
+  const held = readJson(join(dest, 'source.json'));
+  if (held?.url && canonicalUrl(held.url) !== canonicalUrl(meta.url)) fail(`${dest} holds ${held.url}, so ${src} could not be kept there: the design is only in ${src}`, 3);
+  rmSync(dest, { recursive: true, force: true });
+  mkdirSync(designs, { recursive: true });
+  cpSync(abs, dest, { recursive: true });
+  return dest;
+}
+
 // Publishes a design to refs/desk/designs/<name> on <remote>: <src> is a snapshot, which is saved as
 // save builds it (over the version before, so its record carries on), or a folder save already built
-// under <root>/<dir>/, pushed as it is. The new commit's parent is the ref's last one. Nothing is
-// pushed when the ref already holds that tree, and nothing at all unless <visibility> says the repo
-// is private (or internal): anyone can fetch a public repo's refs, so its designs stay in the local
-// snapshot. With `fallback` the same commit also goes to the desk-designs/<name> branch.
-export function publish(src, { root, dir, ref, remote = 'origin', visibility, fallback = !CLOUD_FETCHES_DESK_REFS, now }) {
+// under <root>/<dir>/, pushed as the keep rule leaves it (`dropped` lists the renders left off). The
+// new commit's parent is the ref's last one, and no branch is ever pushed. Nothing is pushed when the
+// ref already holds that tree, or holds a newer version (`older`, naming both) unless `force`.
+// Nothing at all unless <visibility> says the repo is private (or internal): anyone can fetch a
+// public repo's refs, so its new designs stay on this machine (`public`). `migrate` (migrate's own
+// path, never the CLI's) lists the refs migrate covers besides <ref>: a folder one of them already
+// tracks is public already, so a public repo pushes it too. A design not pushed, or whose push fails
+// (exit 3), is kept in <state>/designs/<name>, copied there if it was not.
+export function publish(src, { root, dir, ref, remote = 'origin', visibility, state, force = false, migrate = null, now }) {
   const meta = readJson(join(src, 'source.json'));
   if (!meta?.url) fail(`no design at ${src}: record it first (desk-design write, import or save)`);
-  if (visibility !== 'private' && visibility !== 'internal') return { state: visibility === 'public' ? 'public' : 'unknown', path: src };
   const home = join(root, dir);
   const abs = resolve(src);
   const saved = abs.startsWith(home + sep) ? relative(home, abs).split(sep) : null;
@@ -1245,45 +1300,53 @@ export function publish(src, { root, dir, ref, remote = 'origin', visibility, fa
   // A folder the base still tracks for another artifact would hide this design from every reader.
   const held = onBase.find((c) => c.path === `${join(dir, name)}/`);
   if (held && canonicalUrl(held.url) !== canonicalUrl(meta.url)) fail(`${held.path} on ${ref} holds ${held.url}: give this design another folder (--epic when it is saved)`);
+  const keep = () => keepLocal(abs, { state, name, meta });
+  // A failure to publish keeps the design on this machine first, so the worker parks with it safe.
+  const failKept = (why) => { const kept = keep(); fail(`${why}: nothing was pushed, and the design is kept in ${kept}`, 3); };
+  const isTracked = (r) => { try { return savedAt(root, dir, r).some((c) => c.path === `${join(dir, name)}/` && canonicalUrl(c.url) === canonicalUrl(meta.url)); } catch { return false; } };
+  const alreadyPublic = Array.isArray(migrate) && [ref, ...migrate].filter(Boolean).some(isTracked);
+  if (visibility === 'public' && !alreadyPublic) return { state: 'public', name, path: keep() };
+  if (visibility !== 'private' && visibility !== 'internal' && visibility !== 'public') failKept('could not read whether the repo is private (gh signed out, or offline)');
   const refName = `${DESIGN_REFS}${name}`;
   let parent = null;
-  try { parent = gitOut(root, ['ls-remote', remote, refName], { timeout: NET_TIMEOUT }).split(/\s/)[0] || null; }
-  catch (e) { fail(`could not reach ${remote} to publish ${name} (${gitErr(e)}): the design stays in ${src}`, 3); }
-  if (parent) gitRaw(root, ['fetch', '-q', '--no-tags', remote, `+${refName}:${refName}`], { timeout: NET_TIMEOUT });
+  try {
+    parent = gitOut(root, ['ls-remote', remote, refName], { timeout: NET_TIMEOUT }).split(/\s/)[0] || null;
+    if (parent) gitRaw(root, ['fetch', '-q', '--no-tags', remote, `+${refName}:${refName}`], { timeout: NET_TIMEOUT });
+  } catch (e) { failKept(`could not reach ${remote} to publish ${name} (${gitErr(e)})`); }
   const prev = parent ? sourceAt(root, parent) : null;
   if (prev?.url && canonicalUrl(prev.url) !== canonicalUrl(meta.url)) fail(`${refName} already holds ${prev.url}: give this design another folder (--epic when it is saved)`);
+  if (prev && !force && compareVersions(prev, meta) > 0) return { state: 'older', name, ref: refName, sha: parent, version: String(meta.version), newer: String(prev.version) };
 
-  let tree; let version = meta.version; let remoteUrls = [];
-  if (saved) tree = treeOf(root, abs);
+  let tree; let version = meta.version; let remoteUrls = []; let dropped = [];
+  if (saved) ({ tree, dropped } = treeOf(root, abs));
   else {
     const tmp = mkdtempSync(join(tmpdir(), 'desk-design-publish-'));
     try {
       if (parent) unpackTree(root, parent, join(tmp, dir, name));
       const r = save(abs, { root: tmp, dir, tickets: [], epic: name, ...(now ? { now } : {}) });
       version = r.source.version; remoteUrls = r.remote;
-      tree = treeOf(root, join(tmp, dir, name));
+      const t = treeOf(root, join(tmp, dir, name));
+      tree = t.tree; dropped = [...new Set([...(r.dropped ?? []), ...t.dropped])].sort();
     } finally { rmSync(tmp, { recursive: true, force: true }); }
   }
-  const branch = fallback ? `${FALLBACK_BRANCHES}${name}` : null;
-  // --no-verify: a pre-push hook checks the code being pushed, and a design commit is not HEAD.
-  const pushTo = (sha) => {
-    gitRaw(root, ['push', '-q', '--no-verify', remote, `${sha}:${refName}`], { timeout: NET_TIMEOUT });
-    if (branch) gitRaw(root, ['push', '-q', '--no-verify', remote, `${sha}:refs/heads/${branch}`], { timeout: NET_TIMEOUT });
-    gitRaw(root, ['update-ref', refName, sha]);
-  };
+  if (!tree) fail(`nothing to publish: the keep rule leaves no file in ${src}`);
   if (parent && gitOut(root, ['rev-parse', `${parent}^{tree}`]) === tree) {
-    if (branch) pushTo(parent);
-    return { state: 'unchanged', name, ref: refName, sha: parent, parent: null, branch, version, remote: remoteUrls };
+    return { state: 'unchanged', name, ref: refName, sha: parent, parent: null, version, remote: remoteUrls, dropped };
   }
   const sha = gitOut(root, ['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', `design: ${name}, version ${version}\n\n${meta.url}`]);
-  try { pushTo(sha); } catch (e) { fail(`could not push ${refName} to ${remote} (${gitErr(e)}): the design stays in ${src}`, 3); }
-  return { state: 'published', name, ref: refName, sha, parent, branch, version, remote: remoteUrls };
+  // --no-verify: a pre-push hook checks the code being pushed, and a design commit is not HEAD.
+  try { gitRaw(root, ['push', '-q', '--no-verify', remote, `${sha}:${refName}`], { timeout: NET_TIMEOUT }); }
+  catch (e) { failKept(`could not push ${refName} to ${remote} (${gitErr(e)})`); }
+  gitRaw(root, ['update-ref', refName, sha]);
+  return { state: 'published', name, ref: refName, sha, parent, version, remote: remoteUrls, dropped };
 }
 
 // Unpacks a published design from this clone's refs/desk/designs/<name> into <root>/<dir>/<name>/,
 // byte for byte. A folder this branch still tracks is left alone: unpacking over it would change
 // tracked files. So is one holding files no version of the ref has (`local`), such as a save not
-// yet published: only a copy of an earlier or the current version is replaced.
+// yet published: only a copy of an earlier or the current version is replaced, its renders aside (the
+// keep rule's, as publish leaves them off). The design directory goes into the clone's info/exclude,
+// shared by every worktree, so what is unpacked stays out of `git status` whatever .gitignore says.
 export function unpackDesign(root, dir, name) {
   if (!safeId(name)) fail(`not a folder name for a design: ${name}`);
   const refName = `${DESIGN_REFS}${name}`;
@@ -1293,8 +1356,10 @@ export function unpackDesign(root, dir, name) {
   const dest = join(root, rel);
   if (existsSync(dest) && walkFiles(dest).length) {
     const versions = gitOut(root, ['log', '--format=%T', refName]).split('\n');
-    if (!versions.includes(treeOf(root, dest))) return { state: 'local', path: `${rel}/`, ref: refName };
+    const { tree } = treeOf(root, dest);
+    if (tree && !versions.includes(tree)) return { state: 'local', path: `${rel}/`, ref: refName };
   }
+  excludeFromGit(root, `/${dir.split(sep).join('/').replace(/\/+$/, '')}/`);
   const files = unpackTree(root, refName, dest);
   return { state: 'fetched', path: `${rel}/`, ref: refName, files, version: sourceAt(root, refName)?.version ?? null };
 }
@@ -1643,17 +1708,20 @@ if (isMain) {
       const share = sharingLine(shared, readJson(join(resolve(target), 'source.json'))?.url);
       if (share) console.log(share);
     } else if (cmd === 'publish') {
-      if (!target) fail('usage: desk-design publish <snapshot dir | saved dir>');
+      const force = [target, ...rest].includes('--force');
+      const src = [target, ...rest].find((a) => a && a !== '--force');
+      if (!src) fail('usage: desk-design publish <snapshot dir | saved dir> [--force]');
       const root = toplevel(); const repo = E.ghRepo();
-      const settings = E.ghRepoSettings(repo);
+      let settings = null;
+      try { settings = E.ghRepoSettings(repo); } catch { /* unreadable: publish keeps the design local */ }
       const visibility = settings?.visibility ?? (settings?.private === true ? 'private' : settings?.private === false ? 'public' : null);
-      const r = publish(resolve(target), { root, dir: designDir(), ref: baseRef(root), visibility: visibility && String(visibility).toLowerCase() });
+      const r = publish(resolve(src), { root, dir: designDir(), ref: baseRef(root), state: E.stateDir(), force, visibility: visibility && String(visibility).toLowerCase() });
+      for (const d of r.dropped ?? []) console.log(`dropped: ${d} (a rendered screenshot: desk-design render draws them on demand)`);
       if (r.state === 'public') console.log(`kept local: ${r.path}: the design stays on this machine because ${repo} is public, and anyone can fetch a public repo's refs`);
-      else if (r.state === 'unknown') { console.log(`kept local: ${r.path}: could not read whether ${repo} is private (gh signed out, or offline), so nothing was pushed; run it again once gh can read the repo`); process.exit(3); }
+      else if (r.state === 'older') { console.log(`refused: ${r.ref} on origin holds version ${r.newer}, newer than version ${r.version} being published, so nothing was pushed; re-save the newer version, or publish --force to make version ${r.version} the newest`); process.exit(3); }
       else {
         if (r.state === 'unchanged') console.log(`unchanged: ${r.ref} on origin already holds version ${r.version} (${r.sha.slice(0, 7)})`);
         else console.log(`published: ${r.ref} on origin (${r.sha.slice(0, 7)}, version ${r.version}${r.parent ? `, after ${r.parent.slice(0, 7)}` : ', its first version'})`);
-        if (r.branch) console.log(`branch: ${r.branch} on origin too, as cloud sessions cannot fetch refs/desk/*`);
         for (const u of r.remote) console.log(`remote: ${u} (loads from the network, so it will not render offline)`);
       }
     } else if (cmd === 'fetch') {
