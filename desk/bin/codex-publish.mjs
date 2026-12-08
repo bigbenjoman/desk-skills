@@ -20,9 +20,10 @@
 // file names or final message hold what looks like a key (secretsIn).
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { envEntries } from './cloud-env.mjs';
+import { SANDBOX_WRITE } from './codex-exec.mjs';
 import { envFileRels } from './desk-lines.mjs';
 import { isEnvFileName, isSecret, keyPrefixesIn } from './env-secrets.mjs';
 
@@ -66,8 +67,7 @@ export function checksSandbox({ script, writable = [], platform = process.platfo
   const os = { darwin: 'macos', linux: 'linux' }[platform];
   if (!os) return null;
   return { bin: 'codex', args: ['sandbox', os, '--full-auto',
-    ...['sandbox_workspace_write.network_access=false', 'sandbox_workspace_write.exclude_tmpdir_env_var=true', 'sandbox_workspace_write.exclude_slash_tmp=true',
-      `sandbox_workspace_write.writable_roots=${JSON.stringify(writable)}`].flatMap((c) => ['-c', c]),
+    ...[...SANDBOX_WRITE, `sandbox_workspace_write.writable_roots=${JSON.stringify(writable)}`].flatMap((c) => ['-c', c]),
     '--', 'bash', script, '--head'] };
 }
 
@@ -81,13 +81,50 @@ export function gitConfigDigest(wt, env = process.env) {
   return `sha256:${createHash('sha256').update(out).digest('hex')}`;
 }
 
-const gitOut = (wt, ...a) => execFileSync('git', ['-C', wt, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+// Every git command the supervisor runs in a patch's worktree starts with these: no core.fsmonitor runs,
+// whatever config names one (a nested repository's too: -c reaches git's child processes).
+export const SAFE_GIT = Object.freeze(['-c', 'core.fsmonitor=false']);
+const gitOut = (wt, ...a) => execFileSync('git', ['-C', wt, ...SAFE_GIT, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+
+const digestOf = (abs) => {
+  try { return lstatSync(abs).isFile() ? `sha256:${createHash('sha256').update(readFileSync(abs)).digest('hex')}` : null; } catch { return null; }
+};
+
+// The untracked files in `wt`, each with its digest: what worktree setup put there (copy-env.sh copies
+// each §4 Env file, ignored by git or not) before a Codex attempt starts. codex-worker.mjs records it on
+// the patch as `setup`.   -> [{ path, sha256 }]
+export function setupFiles(wt, { max = 500 } = {}) {
+  const out = [];
+  for (const path of gitOut(wt, 'ls-files', '--others', '--exclude-standard', '-z').split('\0').filter((p) => p && !p.endsWith('/'))) {
+    const sha256 = digestOf(join(wt, path));
+    if (sha256) out.push({ path, sha256 });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+const isEnvFile = (rel, envFiles) => isEnvFileName(basename(rel)) || envFileRels(envFiles).includes(rel);
 
 // Every path the patch changes, added, deleted or untracked, relative to the worktree (a rename as its
-// two sides). Ignored files are not part of it: a commit never takes them.
-export function patchPaths(wt) {
-  return gitOut(wt, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames')
-    .split('\0').filter(Boolean).map((e) => e.slice(3)).filter(Boolean);
+// two sides). Ignored files are not part of it: a commit never takes them. Nor is an env file setup put
+// there (`keep`, setupFiles at the attempt's start) while it is still untracked and unchanged: Codex did
+// not write it. Changed, it is listed, and refused. `submodules` is git status's --ignore-submodules:
+// `dirty` lists a submodule whose commit changed without running git inside it, `all` lists none.
+export function patchPaths(wt, { envFiles = [], keep = [], submodules = 'dirty' } = {}) {
+  const kept = new Map(keep.filter((k) => k?.path && isEnvFile(k.path, envFiles)).map((k) => [k.path, k.sha256]));
+  return gitOut(wt, 'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames', `--ignore-submodules=${submodules}`)
+    .split('\0').filter(Boolean)
+    .filter((e) => !(e.startsWith('?? ') && kept.has(e.slice(3)) && kept.get(e.slice(3)) === digestOf(join(wt, e.slice(3)))))
+    .map((e) => e.slice(3)).filter(Boolean);
+}
+
+// The setup files patchPaths leaves out, which `git add` must leave out too.   -> pathspecs to add after `--`
+export const addSpecs = (kept) => ['.', ...kept.map((p) => `:(exclude,literal)${p}`)];
+
+// The paths the index holds as a submodule (a gitlink, mode 160000).
+function gitlinks(wt) {
+  return new Set(gitOut(wt, 'ls-files', '--stage', '-z').split('\0')
+    .filter((e) => e.startsWith('160000 ')).map((e) => e.slice(e.indexOf('\t') + 1)));
 }
 
 // The folders of code the supervisor runs on the commit and push: the hooks folders desk-setup and
@@ -103,9 +140,14 @@ const inside = (root, p) => p === root || p.startsWith(`${root}${sep}`);
 const real = (p) => { try { return realpathSync(p); } catch { return null; } };
 
 // Why path `rel` of the patch in `wt` is one a Claude worker could not have written, or null.
-export function deniedWhy(wt, rel, { envFiles = [], outside = runsOutside(wt) } = {}) {
-  const parts = rel.split('/');
+// A nested repository or a submodule is refused whole: once committed, the supervisor's git commands would
+// run inside it, under a config (a core.fsmonitor, a hook) that no digest of the worktree's own covers.
+export function deniedWhy(wt, rel, { envFiles = [], outside = runsOutside(wt), links = new Set() } = {}) {
+  const parts = rel.split('/').filter(Boolean);
   if (parts[0] === '.git') return "the worktree's git metadata";
+  if (parts.includes('.git')) return 'git metadata of a nested repository';
+  if (links.has(rel.replace(/\/$/, ''))) return 'a submodule (a gitlink), which git would run commands inside';
+  if (rel.endsWith('/')) return 'a nested git repository, which git would run commands inside';
   if (parts[0] === '.claude') return "the worktree's .claude/ folder, which a worker may not write";
   const ran = outside.find((d) => rel === d || rel.startsWith(`${d}/`));
   if (ran) return `the repo's git hooks or pre-push checks (${ran}/), which the supervisor runs outside the Codex sandbox`;
@@ -116,19 +158,27 @@ export function deniedWhy(wt, rel, { envFiles = [], outside = runsOutside(wt) } 
   if (parent && !inside(root, parent)) return `under a link that leads outside the worktree, to ${parent}`;
   let st = null;
   try { st = lstatSync(abs); } catch { return null; }
+  // git status names a folder only for a nested repository or a submodule; it lists a plain one's files.
+  if (st.isDirectory()) return 'a nested git repository or submodule, which git would run commands inside';
   if (!st.isSymbolicLink()) return null;
   const to = resolve(dirname(abs), readlinkSync(abs));
   const lands = real(to) ?? to;
   return inside(root, lands) ? null : `a link to ${to}, outside the worktree`;
 }
 
-// The check: -> { kind: 'empty' } | { kind: 'denied', denied: [{ path, why }] } | { kind: 'ok', paths }
-export function checkPatch(wt, { envFiles = [] } = {}) {
-  const paths = patchPaths(wt);
+// The check. `keep` is the patch's `setup` (setupFiles): those still untracked and unchanged are no part
+// of it, and `kept` names them for staging to leave out (addSpecs).
+// -> { kind: 'empty' } | { kind: 'denied', denied: [{ path, why }] } | { kind: 'ok', paths, kept }
+export function checkPatch(wt, { envFiles = [], keep = [] } = {}) {
+  const paths = patchPaths(wt, { envFiles, keep });
   if (!paths.length) return { kind: 'empty' };
   const outside = runsOutside(wt);
-  const denied = paths.map((path) => ({ path, why: deniedWhy(wt, path, { envFiles, outside }) })).filter((d) => d.why);
-  return denied.length ? { kind: 'denied', denied } : { kind: 'ok', paths };
+  const links = gitlinks(wt);
+  const denied = paths.map((path) => ({ path, why: deniedWhy(wt, path, { envFiles, outside, links }) })).filter((d) => d.why);
+  if (denied.length) return { kind: 'denied', denied };
+  const listed = new Set(paths);
+  const kept = keep.map((k) => k?.path).filter((p) => p && !listed.has(p) && existsSync(join(wt, p)) && isEnvFile(p, envFiles));
+  return { kind: 'ok', paths, kept };
 }
 
 // The values of the worktree's env files a key could be copied from: each one isSecret names, 8

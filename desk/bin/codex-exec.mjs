@@ -28,8 +28,11 @@ export const KILL_GRACE_MS = 5000;
 export const CODEX_MODEL = 'gpt-6.1-sol';
 // A coding run's workspace-write sandbox, the command line's `-c` overrides: only the workspace is
 // writable, with no network, no approval asked, and neither temporary folder codex adds by default.
-export const SANDBOX_CONFIG = Object.freeze(['sandbox_workspace_write.network_access=false',
-  'sandbox_workspace_write.exclude_tmpdir_env_var=true', 'sandbox_workspace_write.exclude_slash_tmp=true', 'approval_policy="never"']);
+// SANDBOX_WRITE is the sandbox part alone, which a Codex patch's pre-push checks run under too
+// (codex-publish.mjs checksSandbox), so a change here reaches both.
+export const SANDBOX_WRITE = Object.freeze(['sandbox_workspace_write.network_access=false',
+  'sandbox_workspace_write.exclude_tmpdir_env_var=true', 'sandbox_workspace_write.exclude_slash_tmp=true']);
+export const SANDBOX_CONFIG = Object.freeze([...SANDBOX_WRITE, 'approval_policy="never"']);
 const EXIT_FOR = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 };
 
 // A coding run's codexExec result -> { ok, why }: the bench's and a Codex worker's one reading of it.

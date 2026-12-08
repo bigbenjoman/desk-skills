@@ -1585,12 +1585,27 @@ codex_park C-11 src/c.txt
 git -C "$T/wt/C-11" add -A; git -C "$T/wt/C-11" -c user.name=x -c user.email=x@x commit -q -m "C-11 first attempt" -m "Coded by Codex; checked, committed and pushed by the desk supervisor."
 echo corrected > "$T/wt/C-11/src/c.txt"
 jq --arg s "$(git -C "$T/wt/C-11" rev-parse HEAD)" '.codex_patch.start = $s' "$T/state-rc/parks/C-11.json" > "$T/c11.json" && mv "$T/c11.json" "$T/state-rc/parks/C-11.json"
+# C-12: worktree setup copied in an env file git does not ignore (copy-env.sh), recorded on the patch as
+# `setup`: Codex left it untouched, so its patch is published without it, the file left in place.
+codex_park C-12 src/c.txt
+echo 'API_KEY=setup-copied-value-0001' > "$T/wt/C-12/.env.local"
+jq --arg d "$(node -e 'console.log("sha256:" + require("crypto").createHash("sha256").update(require("fs").readFileSync(process.argv[1])).digest("hex"))' "$T/wt/C-12/.env.local")" \
+  '.codex_patch.setup = [{path: ".env.local", sha256: $d}]' "$T/state-rc/parks/C-12.json" > "$T/c12.json" && mv "$T/c12.json" "$T/state-rc/parks/C-12.json"
+# C-13: its patch holds a nested git repository, whose own config names a core.fsmonitor.
+codex_park C-13 src/c.txt
+git init -q "$T/wt/C-13/sub"; echo x > "$T/wt/C-13/sub/x.txt"; git -C "$T/wt/C-13/sub" config core.fsmonitor "touch $T/rc-c13-fsmonitor-ran"
+# C-14: a pass committed, pushed and opened its draft PR #93, and was killed before recording the PR.
+codex_park C-14 src/c.txt
+git -C "$T/wt/C-14" add -A; git -C "$T/wt/C-14" -c user.name=x -c user.email=x@x commit -q -m "C-14" -m "Coded by Codex; checked, committed and pushed by the desk supervisor."
+git -C "$T/wt/C-14" push -q origin HEAD:refs/heads/fix/C-14 2>/dev/null; git -C "$T/wt/C-14" rev-parse HEAD > "$T/rc-c14-sha"
 cp "$T/stub/gh" "$T/stub/gh.rc"
 cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 echo "\$*" >> "$T/rc-gh.log"
 case "\$*" in
   "pr create"*) echo "https://github.com/acme/widgets/pull/92" ;;
+  "pr list"*"--head fix/C-14 "*"number"*) echo 93 ;;
+  "pr view 93 "*) printf '{"state":"OPEN","headRefName":"fix/C-14","headRefOid":"%s","isDraft":true}\n' "\$(cat "$T/rc-c14-sha")" ;;
 esac
 exit 0
 EOF
@@ -1625,10 +1640,16 @@ check "DS-1304 a requeued attempt over an earlier attempt's commit has its own p
   '[ "$(git -C "$T/rc-origin.git" rev-parse refs/heads/fix/C-11)" = "$(git -C "$T/wt/C-11" rev-parse HEAD)" ] && [ "$(git -C "$T/wt/C-11" log -1 --format=%s HEAD^)" = "C-11 first attempt" ] && [ "$(git -C "$T/wt/C-11" show HEAD:src/c.txt)" = corrected ] && [ "$(field C-11 state)" = "\"done\"" ]'
 check "DS-1304 the pre-push checks run inside Codex's sandbox, with no network and a throwaway HOME" \
   'grep -F "/C-1.pre-push.sh" "$T/rc-sandbox.log" | grep -q "^HOME=[^ ]*/codex-checks/C-1.run/home TMPDIR=[^ ]*/codex-checks/C-1.run/tmp sandbox \(macos\|linux\) --full-auto .*-c sandbox_workspace_write.network_access=false .*writable_roots=\[[^]]*C-1.run" && ! grep -q "HOME=$HOME " "$T/rc-sandbox.log"'
+check "DS-1304 an untouched env file worktree setup copied in, unignored, is left out of the patch, which is published" \
+  '[ "$(field C-12 state)" = "\"done\"" ] && [ "$(git -C "$T/wt/C-12" show --name-only --format= HEAD)" = src/c.txt ] && [ "$(git -C "$T/wt/C-12" status --porcelain)" = "?? .env.local" ]'
+check "DS-1304 a nested git repository in the patch commits and pushes nothing, parks naming it, and its fsmonitor never runs" \
+  '[ "$(git -C "$T/wt/C-13" rev-parse HEAD)" = "$(git -C "$T/repo" rev-parse main)" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-13 >/dev/null && [ "$(field C-13 state)" = "\"parked\"" ] && field C-13 park.question | grep -qF "sub/ (a nested git repository" && [ ! -e "$T/rc-c13-fsmonitor-ran" ]'
+check "DS-1304 a draft opened at this commit by a pass killed before recording it is adopted, not parked" \
+  '[ "$(field C-14 state)" = "\"done\"" ] && [ "$(field C-14 result.pr)" = 93 ] && [ "$(field C-14 tracker_steps)" = "\"due\"" ] && [ "$(field C-14 tracker_by)" = "\"codex\"" ] && ! grep -q "^pr create.*fix/C-14" "$T/rc-gh.log"'
 git -C "$T/repo" config --local --unset desk.sneak
 out=$(node "$B/pass.mjs" 2>&1)
-check "DS-1304 a second pass publishes nothing again" '[ "$(grep -c "^pr create.*fix/C-" "$T/rc-gh.log")" = 2 ] && [ "$(field C-2 state)" = "\"parked\"" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-7 >/dev/null'
-for k in 1 2 3 4 5 6 7 8 9 10 11; do q set "C-$k" state=done; done; mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/stub/codex"
+check "DS-1304 a second pass publishes nothing again" '[ "$(grep -c "^pr create.*fix/C-" "$T/rc-gh.log")" = 3 ] && [ "$(field C-2 state)" = "\"parked\"" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-7 >/dev/null'
+for k in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do q set "C-$k" state=done; done; mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/stub/codex"
 # #1532 AC4: the live red spell's repair, its worker failed with the fix committed and not pushed while main
 # is still red, has its branch pushed and its draft opened by the pass (pushRepairFix), not asked about.
 RK="base-red-main-20261126175511"; MS=$(git -C "$T/repo" rev-parse main)

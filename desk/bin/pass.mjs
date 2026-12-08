@@ -276,7 +276,9 @@ import {
 } from './cloud-worker.mjs';
 import { codexFixUp } from './codex-attempt.mjs';
 import {
+  SAFE_GIT,
   SUPERVISOR_MARK,
+  addSpecs,
   checkPatch,
   checksEnv,
   checksSandbox,
@@ -288,6 +290,7 @@ import {
   fixCommitMessage,
   gitConfigDigest,
   movedQuestion,
+  patchPaths,
   prBody as codexPrBody,
   prePushFailure,
   prePushQuestion,
@@ -3584,26 +3587,33 @@ function publishCodexPatch(t) {
   // off for time returns before the check below), not from Codex: it parks rather than being scanned
   // alone and committed on top, which would push what the checks committed unread.
   const moved = (sha) => parkAgain(movedQuestion(t.key, sha, sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true })), `its Codex patch's worktree changed after the commit its checks run on (${String(sha).slice(0, 12)}): parked, nothing pushed`);
-  if (committed && (tip !== committed || dirtyTree(wt))) return moved(committed);
+  let envFiles = [];
+  try { const v = E.configValues('env-files'); envFiles = v && !E.isNone(v) ? v : []; } catch { /* no row */ }
+  // The untracked files worktree setup put here before the attempt (codex-worker.mjs `setup`): an env file
+  // among them, unchanged, is no part of the patch, nor a change to its worktree after the commit.
+  const keep = Array.isArray(rec.setup) ? rec.setup.filter((k) => k && typeof k.path === 'string' && typeof k.sha256 === 'string') : [];
+  // Changed since the commit: any path but those, read with no fsmonitor and without running git in a
+  // submodule (codex-publish.mjs patchPaths). Unreadable reads as changed.
+  const changed = () => { try { return patchPaths(wt, { envFiles, keep, submodules: 'all' }).length > 0; } catch { return true; } };
+  if (committed && (tip !== committed || changed())) return moved(committed);
   if (!committed) {
-    let envFiles = [];
-    try { const v = E.configValues('env-files'); envFiles = v && !E.isNone(v) ? v : []; } catch { /* no row */ }
     let check;
-    try { check = checkPatch(wt, { envFiles }); } catch (e) { return left(`its patch could not be read (${lastLine(e.message)})`); }
+    try { check = checkPatch(wt, { envFiles, keep }); } catch (e) { return left(`its patch could not be read (${lastLine(e.message)})`); }
     if (check.kind === 'empty') return parkAgain(emptyQuestion(t.key, final, { withheld: secretsIn(wt, { envFiles, final }).length > 0 }), 'its Codex worker finished with no changes: parked with its final message, nothing pushed');
     if (check.kind === 'denied') return parkAgain(deniedQuestion(t.key, check.denied), `its Codex patch touches ${check.denied.map((d) => d.path).join(', ')}, which a worker may not write: parked naming each, nothing committed or pushed`);
-    const add = shOut('git', ['-C', wt, 'add', '-A']);
+    // Setup's untouched env files stay out of the commit, as out of the patch.
+    const add = shOut('git', ['-C', wt, ...SAFE_GIT, 'add', '-A', '--', ...addSpecs(check.kept ?? [])]);
     if (add.ok) {
       // Every staged file as text, whatever .gitattributes says (--text, no textconv or external diff),
       // its `+++ b/<path>` line included, so a key in a binary file is seen too; and every staged file's
       // name, as --name-only lists it, since a new empty file has no `+++` line at all.
-      const diff = shOut('git', ['-C', wt, 'diff', '--cached', '--text', '--no-textconv', '--no-ext-diff', '--no-color', '--no-renames', '-U0'], { maxBuffer: 256 * 1024 * 1024 });
-      const names = shOut('git', ['-C', wt, 'diff', '--cached', '--name-only', '-z', '--no-renames'], { maxBuffer: 64 * 1024 * 1024 });
+      const diff = shOut('git', ['-C', wt, ...SAFE_GIT, 'diff', '--cached', '--text', '--no-textconv', '--no-ext-diff', '--no-color', '--no-renames', '-U0'], { maxBuffer: 256 * 1024 * 1024 });
+      const names = shOut('git', ['-C', wt, ...SAFE_GIT, 'diff', '--cached', '--name-only', '-z', '--no-renames'], { maxBuffer: 64 * 1024 * 1024 });
       const added = [...diff.out.split('\n').filter((l) => l.startsWith('+')), ...names.out.split('\0').filter(Boolean)].join('\n');
       const unread = !diff.ok ? diff : !names.ok ? names : null;
       const hits = unread ? [{ where: 'the patch', what: `its diff could not be read (${lastLine(unread.out)})` }] : secretsIn(wt, { envFiles, added, final });
       if (hits.length) {
-        shOut('git', ['-C', wt, 'reset', '-q']);
+        shOut('git', ['-C', wt, ...SAFE_GIT, 'reset', '-q']);
         return parkAgain(secretQuestion(t.key, hits), `its Codex patch or final message holds what looks like a key: parked, nothing committed or pushed`);
       }
     }
@@ -3679,8 +3689,8 @@ function publishCodexPatch(t) {
   // It is read again just before the push itself (guard), after the slot is taken. The config is read
   // first each time: git status runs a core.fsmonitor the config names, with the pass's environment.
   if (configMoved()) return parkAgain(configQuestion(t.key, committed), `its Codex patch's git config changed during its pre-push checks: parked, nothing pushed`);
-  if (sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true }) !== committed || dirtyTree(wt)) return moved(committed);
-  const guard = () => (configMoved() ? 'config' : sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true }) !== committed || dirtyTree(wt) ? 'moved' : null);
+  if (sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true }) !== committed || changed()) return moved(committed);
+  const guard = () => (configMoved() ? 'config' : sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true }) !== committed || changed() ? 'moved' : null);
   const unsafe = (r) => (r.guarded === 'config' ? parkAgain(configQuestion(t.key, committed), `its Codex patch's git config changed before its push: parked, nothing pushed`) : r.guarded ? moved(committed) : false);
   const built =`codex_built=${JSON.stringify({ n: rec.n ?? null, plan: rec.plan ?? null, subscription: rec.subscription ?? null })}`;
   if (fixPr) {
@@ -3703,13 +3713,16 @@ function publishCodexPatch(t) {
     noHooks: true,
     sha: committed,
     guard,
+    dirty: changed,
   });
   if (r.guarded) return unsafe(r);
   if (r.unlisted != null) { report.recovered.push(`${t.key}: its Codex patch is committed, but its PRs could not be listed (${r.unlisted}): the next pass tries again`); return true; }
   if (r.wait) { report.recovered.push(`${t.key}: its Codex patch is committed, but ${r.wait}: the next pass tries the push again`); return true; }
   if (r.why && r.pushed) { report.recovered.push(`${t.key}: ${r.why}: the next pass tries again`); return true; }
   if (r.why) return left(r.why);
-  report.done.push(`${t.key}: ${prVerdict(r.pr, t)}; its Codex patch (${codedBy(rec)}) checked, committed, pushed and opened as draft PR #${r.pr} by the pass; its tracker steps follow`);
+  report.done.push(r.adopted
+    ? `${t.key}: ${prVerdict(r.pr, t)}; its Codex patch (${codedBy(rec)}) was already pushed and open as PR #${r.pr}, at this commit, from a pass that ended before recording it: recorded on it; its tracker steps follow`
+    : `${t.key}: ${prVerdict(r.pr, t)}; its Codex patch (${codedBy(rec)}) checked, committed, pushed and opened as draft PR #${r.pr} by the pass; its tracker steps follow`);
   return true;
 }
 // The commit the supervisor made from this attempt's patch: the one commit made directly on `start`, the
@@ -3724,7 +3737,7 @@ function madeCommit(wt, start) {
   return sh('git', ['-C', wt, 'log', '-1', '--format=%B', sha], { tolerant: true }).includes(SUPERVISOR_MARK) ? sha : null;
 }
 // Git hooks off, for a commit or push of a Codex patch, which could have changed one.
-const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
+const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null', ...SAFE_GIT];
 // The passes a Codex patch's pre-push checks may be cut off for time on before it parks.
 const CHECK_CUTOFFS = 3;
 // One push of a ticket's branch under the preview-build slot, kept on a push that went (on PR `pr`'s
@@ -3759,18 +3772,34 @@ function labelledCreate(create, waiver, key, opened) {
 // -> { pr } | { why } (refused; `pushed` where the branch went and only gh pr create failed) | { wait } (a
 //    slot, or a push with no answer or a 5xx: try again later) | { unlisted } (its PRs could not be listed)
 //    | { guarded } (`guard`'s reason, slotPush's, not to push: nothing pushed)
-function pushDraft(t, { title, body, summary, refuse = () => null, fields = [], noHooks = false, sha = null, guard }) {
+// `dirty()` says the worktree holds changes it may not push over (a Codex patch's reads past setup's env
+// files). With `sha`, an open PR from the branch whose head is already that commit is this push's, from a
+// pass that ended after gh pr create and before recording it: it is adopted, recorded as one opened here
+// would be (`adopted` set), never read as someone else's PR.
+function pushDraft(t, { title, body, summary, refuse = () => null, fields = [], noHooks = false, sha = null, guard, dirty = () => dirtyTree(t.worktree) }) {
   const wt = t.worktree;
   const rows = pushRowsDenied();
   if (rows.length) return { why: `config §3 ${rows.map((k) => `${k} is "${E.permission(k)}"`).join(' and ')}`, grant: true };
   const refused = refuse();
   if (refused) return { why: refused };
-  if (dirtyTree(wt)) return { why: `its worktree ${wt} has uncommitted changes` };
+  if (dirty()) return { why: `its worktree ${wt} has uncommitted changes` };
   const own = sh('git', ['-C', wt, 'rev-list', '--count', `origin/${DEFAULT_BRANCH}..${t.branch}`], { tolerant: true });
   if (!(Number(own) > 0)) return { why: `its branch ${t.branch} has no commit of its own on ${DEFAULT_BRANCH}` };
   const open = shOut('gh', ['pr', 'list', '--repo', GH_REPO, '--head', t.branch, '--state', 'all', '--json', 'number', '-q', '.[0].number']);
   if (!open.ok) return { unlisted: lastLine(open.out) };
-  if (/^\d+$/.test(open.out)) return { why: `PR #${open.out} already exists from ${t.branch}` };
+  if (/^\d+$/.test(open.out)) {
+    if (sha) {
+      const seen = shOut('gh', ['pr', 'view', open.out, '--repo', GH_REPO, '--json', 'state,headRefName,headRefOid,isDraft']);
+      if (!seen.ok) return { unlisted: lastLine(seen.out) };
+      let pr = null;
+      try { pr = JSON.parse(seen.out); } catch { /* unread: not adopted */ }
+      if (pr?.state === 'OPEN' && pr.headRefName === t.branch && pr.headRefOid === sha) {
+        q('set', t.key, ...doneOnPr(open.out, { draft: pr.isDraft === true, summary: summary(open.out) }), ...fields);
+        return { pr: open.out, adopted: true };
+      }
+    }
+    return { why: `PR #${open.out} already exists from ${t.branch}` };
+  }
   const push = slotPush(t, null, { noHooks, sha, guard });
   if (push.guarded || push.wait || push.why) return push;
   // A key with no ticket (a red-base repair, a slug) opens titled in the repo's conventional form and
@@ -3820,7 +3849,7 @@ function pushRepairFix(t) {
 const branchHead = (wt, branch) => sh('git', ['-C', wt, 'rev-parse', branch], { tolerant: true }) || null;
 // The §3 rows pushDraft needs that are not granted.
 function pushRowsDenied() { return ['git-push', 'pr-open'].filter((k) => E.permission(k) !== 'yes'); }
-function dirtyTree(wt) { return !!sh('git', ['-C', wt, 'status', '--porcelain'], { tolerant: true }); }
+function dirtyTree(wt) { return !!sh('git', ['-C', wt, ...SAFE_GIT, 'status', '--porcelain'], { tolerant: true }); }
 // Repair `t`'s worktree where its branch holds a commit of its own on the default branch, else null.
 function ownFixTree(t) {
   const wt = t.worktree && existsSync(t.worktree) ? t.worktree : null;

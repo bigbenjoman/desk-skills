@@ -2,23 +2,28 @@
 // layer: L2
 // covers: desk/bin/codex-publish.mjs desk/bin/pass/tracker-steps.mjs
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { SANDBOX_WRITE } from '../desk/bin/codex-exec.mjs';
 import {
+  addSpecs,
   checkPatch,
   checksEnv,
   checksSandbox,
   codedBy,
   commitMessage,
   deniedQuestion,
+  deniedWhy,
   emptyQuestion,
   fixCommitMessage,
   gitConfigDigest,
+  patchPaths,
   prBody,
   prePushFailure,
   prePushQuestion,
   secretQuestion,
   secretsIn,
+  setupFiles,
   titleFrom,
 } from '../desk/bin/codex-publish.mjs';
 import { codexMark, cloudMark, decideTrackerSteps } from '../desk/bin/pass/tracker-steps.mjs';
@@ -84,6 +89,41 @@ mkdirSync(other);
   t('AC2 the check commits nothing', git(wt, 'rev-list', '--count', 'HEAD').trim(), '1');
 }
 
+// ---- a nested repository or submodule is refused, and no fsmonitor runs -------------------------------
+{
+  const wt = tree('nested');
+  writeFileSync(join(wt, 'src', 'a.txt'), 'b\n');
+  const ran = join(dir, 'fsmonitor-ran');
+  git(dir, 'init', '-q', join(wt, 'sub'));
+  writeFileSync(join(wt, 'sub', 'x.txt'), 'x\n');
+  git(join(wt, 'sub'), 'config', 'core.fsmonitor', `touch ${ran}`);
+  git(wt, 'config', 'core.fsmonitor', `touch ${ran}`);
+  const c = checkPatch(wt);
+  t('a nested git repository in the patch is denied, by its folder', j((c.denied ?? []).map((d) => d.path)), j(['sub/']));
+  t('... and no core.fsmonitor ran, the worktree\'s or the nested one\'s', existsSync(ran), false);
+  t('a path through a nested .git folder is denied at any depth', deniedWhy(wt, 'pkg/inner/.git/config', { outside: [] }), 'git metadata of a nested repository');
+  t('a submodule (a gitlink in the index) is denied', deniedWhy(wt, 'lib', { outside: [], links: new Set(['lib']) }), 'a submodule (a gitlink), which git would run commands inside');
+}
+
+// ---- env files worktree setup put there before the attempt ------------------------------------------
+{
+  const wt = tree('setup');
+  writeFileSync(join(wt, '.env.local'), 'API_KEY=setup-copied-value-0001\n');
+  writeFileSync(join(wt, 'notes.txt'), 'left by an earlier attempt\n');
+  const setup = setupFiles(wt);
+  t('setupFiles records each untracked file with its digest', j(setup.map((s) => s.path).sort()), j(['.env.local', 'notes.txt']));
+  writeFileSync(join(wt, 'src', 'a.txt'), 'b\n');
+  const c = checkPatch(wt, { keep: setup });
+  t('an env file setup put there, unchanged, is no part of the patch', `${c.kind} ${j([...c.paths].sort())} ${j(c.kept)}`, `ok ${j(['notes.txt', 'src/a.txt'])} ${j(['.env.local'])}`);
+  git(wt, 'add', '-A', '--', ...addSpecs(c.kept));
+  t('... and staging leaves it out', git(wt, 'diff', '--cached', '--name-only').trim().split('\n').sort().join(' '), 'notes.txt src/a.txt');
+  git(wt, 'reset', '-q');
+  t('... nor is it a change once the patch is committed', j(patchPaths(wt, { keep: setup, submodules: 'all' }).filter((p) => p === '.env.local')), '[]');
+  writeFileSync(join(wt, '.env.local'), 'API_KEY=changed-by-the-patch\n');
+  const d = checkPatch(wt, { keep: setup });
+  t('changed, it is refused as any env file is', j((d.denied ?? []).map((x) => x.path)), j(['.env.local']));
+}
+
 // ---- AC3: an empty patch --------------------------------------------------------------------------
 {
   const wt = tree('empty');
@@ -129,6 +169,7 @@ mkdirSync(other);
   const box = checksSandbox({ script: '/s/pre.sh', writable: ['/run', '/tmp'], platform: 'darwin' });
   t('the checks run in Codex\'s sandbox on macOS, workspace-write', box.args.slice(0, 3).join(' '), 'sandbox macos --full-auto');
   t('... with no network', box.args.includes('sandbox_workspace_write.network_access=false'), true);
+  t('... and every sandbox setting a coding run has, from the one list', SANDBOX_WRITE.every((s) => box.args.includes(s)), true);
   t('... writing only the run\'s own folders past the worktree', box.args.includes('sandbox_workspace_write.writable_roots=["/run","/tmp"]'), true);
   t('... running the pre-push script on HEAD', box.args.slice(-4).join(' '), '-- bash /s/pre.sh --head');
   t('and on Linux', checksSandbox({ script: '/s', platform: 'linux' }).args[1], 'linux');

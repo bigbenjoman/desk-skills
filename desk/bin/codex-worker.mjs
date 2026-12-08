@@ -35,7 +35,7 @@ import { CODEX_MODEL, SANDBOX_CONFIG, codexExec, codexVerdict, execArgs } from '
 import { codexReading } from './codex-usage.mjs';
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
 import { checkLogin, numbered, planOf, readSubscriptions, signInCommand, subTitle, withBenchGo } from './logins.mjs';
-import { WORKER_ENV_KEEP, titleFrom } from './codex-publish.mjs';
+import { WORKER_ENV_KEEP, setupFiles, titleFrom } from './codex-publish.mjs';
 import { deskJira, ticketText } from './ticket-text.mjs';
 import { codexRanAt, sessionLog } from './codex-usage.mjs';
 import { mergeExit, processRows, runsFile, startOf, supersededBy } from './worker-stop.mjs';
@@ -241,6 +241,10 @@ async function run(o) {
   const brief = o.brief && existsSync(o.brief) ? readFileSync(o.brief, 'utf8') : '';
   const head = () => { try { return `${git(o.wt, 'rev-parse', 'HEAD')} ${git(o.wt, 'symbolic-ref', '-q', 'HEAD')}`; } catch { return null; } };
   const before = head();
+  // The untracked files worktree setup put here (copy-env.sh's env files, gitignored or not), so the
+  // supervisor can leave those Codex did not touch out of the patch (codex-publish.mjs checkPatch).
+  let setup = [];
+  try { setup = setupFiles(o.wt); } catch { /* none read: each untracked env file is refused */ }
   console.log(`[codex-worker] ${o.ticket}: codex exec on ${label}, ${CODEX_MODEL} at ${CODEX_EFFORT}, sandbox workspace-write in ${o.wt}`);
   // Codex writes nothing to the log while it runs, so a progress event each minute keeps the pass's
   // quiet-pass watchdog (pass/advance.mjs) from reading a healthy build as wedged; RUN_TIMEOUT_S ends a hung one.
@@ -277,7 +281,7 @@ async function run(o) {
   // title, the PR a review fix-up is for, and the commit this attempt started from (`start`), so only a
   // commit the supervisor made from this attempt's patch is ever taken for one, never an earlier attempt's.
   const start = before?.split(' ')[0] || null;
-  const patch = { worktree: o.wt, final_message: final, subscription: label, n: sub.n ?? null, plan: planOf(sub) ?? null, title: titleFrom(o.ticket, ticket), ...(start ? { start } : {}), ...(fixPr ? { fix_pr: fixPr } : {}) };
+  const patch = { worktree: o.wt, final_message: final, subscription: label, n: sub.n ?? null, plan: planOf(sub) ?? null, title: titleFrom(o.ticket, ticket), ...(start ? { start } : {}), setup, ...(fixPr ? { fix_pr: fixPr } : {}) };
   const park = { question, ...(end.kind === 'patch' ? { codex_patch: patch } : { codex_wait: { kind: end.kind, subscription: label } }) };
   mkdirSync(join(o.state, 'parks'), { recursive: true });
   writeFileSync(join(o.state, 'parks', `${o.ticket}.json`), `${JSON.stringify(park, null, 2)}\n`);
