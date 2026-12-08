@@ -146,7 +146,7 @@ waitfor(){ local n=0; while [ $n -lt 150 ]; do eval "$1" && return 0; sleep 0.1;
 # The register as the watcher left it: issue <id> started by the watcher, with a pid long gone.
 seed(){ local i; printf '{"last_poll":null,"issues":{' > "$T/state/sentry.json"; for i in "$@"; do
   printf '"%s":{"at":"2026-12-08T10:00:00.000Z","outcome":"investigated","started_at":"%s","pid":999999,"log":"%s/state/investigators/%s.log","issue":{"short_id":"WEB-%s","title":"TypeError","permalink":"https://acme.sentry.io/issues/%s/","count":50,"users":5}},' \
-    "$i" "$(node -e 'console.log(new Date().toISOString())')" "$T" "$i" "$i" "$i"; done
+    "$i" "$(node -e 'console.log(new Date().toISOString())')" "$T" "$i" "$i" "$i" >> "$T/state/sentry.json"; done
   node -e 'const f=process.argv[1]; const s=require("fs").readFileSync(f,"utf8").replace(/,$/,"")+"}}\n"; require("fs").writeFileSync(f,s)' "$T/state/sentry.json"; }
 reg(){ jq -r --arg i "$1" ".issues[\$i]$2" "$T/state/sentry.json"; }
 investigate(){ (cd "$T/repo" && node "$T/bin/investigator.mjs" "$1" 2>&1); }
