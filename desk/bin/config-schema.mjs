@@ -862,6 +862,8 @@ export const ROWS = Object.freeze([
   v('settle-release-landed', '3b', 'Settle: release landed holds', 'off-shadow-on', 'shadow', dflt('off')),
   v('settle-close-superseded', '3b', 'Settle: close superseded PRs', 'off-shadow-on', 'shadow', dflt('off')),
   v('settle-drop-worktree', '3b', 'Settle: remove finished worktrees', 'off-shadow-on', 'shadow', dflt('off')),
+  v('auto-unblock', '3b', 'Auto-unblock', 'off-shadow-on', 'shadow', dflt('off')),
+  v('unblock-base-move', '3b', "Unblock: move to the blocker's base", 'off-shadow-on', 'on', dflt('on')),
   v('settle-link-mirror', '3b', 'Settle: mirror Blocked by lines', 'off-shadow-on', 'shadow', dflt('off')),
   v('promotion-owner', '3b', 'Promotion owner', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('promotion-lag-cap', '3b', 'Promotion lag cap (hours)', 'number', '24', dflt('24')),

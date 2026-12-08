@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { FIGMA_URL, baseRef, checkTicket, designDir, sections } from './desk-design.mjs';
 import { configValue, isNone, stateDir } from './desk-env.mjs';
 import { isEpic } from './desk-q-eta.mjs';
+import { NO_UI, designPasses, prose } from './design-line.mjs';
 
 // The text with every line inside a {code}/{noformat} block or a ``` fence blanked, so nothing in
 // code reads as prose and line numbers still match the source. Each block's line numbers are pushed
@@ -43,15 +44,11 @@ function blankCode(text, blocks = []) {
   });
 }
 
-// Prose only: monospace, code spans and URLs say nothing about the ticket's own state.
-const prose = (s) => s.replace(/\{\{.*?\}\}/g, ' ').replace(/`[^`\n]*`/g, ' ').replace(/\b(?:https?|mailto):[^\s|\]]+/gi, ' ');
 const quote = (s) => { const t = s.trim(); return t.length > 90 ? `${t.slice(0, 87)}...` : t; };
 
 // "for the user to confirm" is behaviour; "(to confirm)" and "to be confirmed" leave a fact open.
 const OPEN = [/\bTBD\b/, /\bTBC\b/, /\bTODO\b/, /\bto be (?:decided|confirmed)\b/i, /\bdecide\b/i, /\bneeds? a decision\b/i,
   /\bproposals? for\b/i, /\(to confirm\)/i, /\bpending sign-?off\b/i];
-// A Design section line saying the change only prints to a terminal: as good as "No UI.".
-const TERMINAL_ONLY = /^\W*(?:terminal|cli|command[- ]line)(?: output)? only\b/i;
 const SCOPE = /^(?:outcome|acceptance criteria|definition of done|out of scope)\b/i;
 export const CRITERIA = /^(?:acceptance criteria|definition of done)\b/i;
 // A criterion typed `AC<n> (ops):` or `AC<n> (person):` is one only an operator or a person can meet,
@@ -246,11 +243,10 @@ export function lintTicket(t, { root, dir, ref } = {}) {
   }
 
   const design = sec(/^design\b/i);
-  const noUi = all.some((l) => /^\W*no ui\b/i.test(prose(l.text)))
-    || !!design?.lines.some((l) => TERMINAL_ONLY.test(prose(l.text)));
-  // A Figma URL counts wherever the description has it. A Claude Design link counts only in the
-  // Design section, where the saved-copy check and triage look for it.
-  if (!noUi && !FIGMA_URL.test(t.text ?? '') && !(design && design.lines.some((l) => /https?:\/\//i.test(l.text)))) {
+  // A "No UI." line counts wherever the description has it, and a Figma URL too. A terminal-only line
+  // or a Claude Design link counts only in the Design section, where the saved-copy check and triage look for it.
+  const noUi = all.some((l) => NO_UI.test(prose(l.text)));
+  if (!noUi && !FIGMA_URL.test(t.text ?? '') && !(design && designPasses(design.lines.map((l) => l.text)))) {
     add('blocking', 'design', 'no design link and no "No UI." line: put the Figma or Claude Design URL in a Design section, or write "No UI." (or "Terminal output only.") there');
   }
 
