@@ -1031,6 +1031,18 @@ touch "$T/promos.fails"
 check "DS-816 a promotion list GitHub cannot read is unread, not false" '[ "$(landed L-1)" = null ] && [ "$(landed L-5)" = true ]'
 rm -f "$T/promos.fails"
 check "DS-816 AC4: admit holds a blocker outside only while it is unpromoted" '[ "$(outside L-1 L-2 L-3 L-4 L-5)" = "L-3,L-4" ]'
+# DS-1140: an outside blocker still open in Jira (post-launch) whose code is already on main (L-5's merge
+# commit is) is no dead root at row on: the pass lifts that hold on its next read. One not on main still is.
+[ -e "$DESK_QUEUE" ] && mv "$DESK_QUEUE" "$T/queue.dr"
+running_batch; DEAD_ROOTS=on config yes '`none`'
+rec DR-6 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}]'
+rec DR-7 A '"blockers":[{"key":"L-3","category":"new","type":"Story","priority":"Post-launch"}]'
+out6=$(admit DR-6); rc6=$?; out7=$(admit DR-7); rc7=$?
+check "DS-1140 an outside post-launch blocker open in Jira but already on the base is not a dead root: admit holds the ticket" \
+  '[ $rc6 -eq 0 ] && ! grep -q "desk-waits" <<< "$out6" && [ "$(qget tickets.DR-6)" != undefined ]'
+check "DS-1140 negative control: one whose code is not on the base is still sent back as a dead root" \
+  '[ $rc7 -eq 11 ] && grep -q "^not admitted DR-7: desk-waits: DR-7 would wait on L-3, which will not clear" <<< "$out7"'
+config yes; rm -f "$DESK_QUEUE"; [ -e "$T/queue.dr" ] && mv "$T/queue.dr" "$DESK_QUEUE"
 # #1312: a blocker in the batch Done in Jira (its first merge moved it there) that went round again since
 # is held while it has not merged its current work; one merged and not gone round again is not.
 heldDone(){ (cd "$T/repo" && node -e 'import(process.argv[2]).then((m) => console.log(m.holdsFor({ blockers: [{ key: "B-1", category: "done" }] }, JSON.parse(process.argv[1]), "main").held.join()))' "$1" "$T/bin/intake.mjs"); }
