@@ -47,10 +47,13 @@ mkdirSync(dirname(qp), { recursive: true });
 writeFileSync(qp, JSON.stringify({ version: 1, batch: 'res', concurrency: 2, tickets: {
   'R-1': { key: 'R-1', state: 'parked', park: { question: 'which copy, A or B?', since: iso(NOW - HOUR) } },
   'R-2': { key: 'R-2', state: 'triaged' },
+  'R-4': { key: 'R-4', state: 'failed' },
+  'R-5': { key: 'R-5', state: 'done', result: { pr: 905 }, merged_at: iso(NOW - HOUR), pr_status: { pr: 905, state: 'MERGED', merged_at: iso(NOW - HOUR) },
+    follow_on: [{ step: 'check `node desk/bin/totals.mjs` prints the totals', row: null }] },
 } }));
 const state = join(H, '.desk-autopilot', slug);
 for (const d of ['triage', 'orchestrators', 'logs']) mkdirSync(join(state, d), { recursive: true });
-for (const k of ['R-1', 'R-2']) writeFileSync(join(state, 'triage', `${k}.json`), JSON.stringify({ ticket: k, summary: `${k} title`, size: 'M', epic: null }));
+for (const k of ['R-1', 'R-2', 'R-4', 'R-5']) writeFileSync(join(state, 'triage', `${k}.json`), JSON.stringify({ ticket: k, summary: `${k} title`, size: 'M', epic: null }));
 writeFileSync(join(state, 'asks.json'), JSON.stringify({ next: 2, asks: [{ id: 1, text: 'sign in to the staging dashboard', at: iso(NOW - HOUR) }] }));
 
 // What the stub's list --json gives: a parked question, a PR item, a triage question, an ask, and a
@@ -201,6 +204,100 @@ const records = (calls) => calls.filter((c) => c[0] === 'record');
   t('t on an item row moves nothing and says nothing about a ticket', s.text().includes('ask:1 is done'), false);
   s.ui.finish(0);
 }
+// enter on a Needs you row resolves it, as n does, and the key line says so first.
+const selectRow = async (s, key) => {
+  for (let i = 0; i < 8 && !s.frame().some((l) => l.startsWith('›') && l.includes(key)); i++) await s.type(DOWN);
+};
+const keyLine = (s) => s.frame().find((l) => /select/.test(l) && /q quit/.test(l)) ?? '';
+{
+  const s = screen({ kind: 'repo', slug });
+  await s.type('1');
+  await selectRow(s, 'R-1');
+  t('AC4 a Needs you ticket selected leads the keys with enter resolve', keyLine(s).trim().startsWith('enter resolve · ↑↓ select'), true);
+  await s.type(ENTER);
+  t('AC1 enter on a parked ticket under Needs you reads its options', s.calls[0], ['list', '--json', '--no-settle', 'res']);
+  t('and opens its answer line rather than the ticket', s.last(), 'answer: _  enter record · tab options · esc cancel');
+  s.ui.finish(0);
+}
+{
+  const s = screen({ kind: 'repo', slug });
+  await s.type('1');
+  await selectRow(s, 'ask:1');
+  t('AC4 an item row selected leads the keys with enter resolve', keyLine(s).trim().startsWith('enter resolve'), true);
+  await s.type(ENTER);
+  t('AC1 enter on an item row opens its options', s.last(), 'ask:1: 1 done (recommended) · 2 not-now  esc cancel');
+  s.ui.finish(0);
+}
+{
+  const s = screen({ kind: 'repo', slug });
+  await s.type('1');
+  const y = s.frame().findIndex((l) => / R-1 /.test(l)) + 1;
+  await s.type(`\x1b[<0;10;${y}M`);
+  t('AC1 a click on a Needs you row opens its answer line', s.last(), 'answer: _  enter record · tab options · esc cancel');
+  s.ui.finish(0);
+}
+{
+  const s = screen({ kind: 'repo', slug });
+  await s.type('1');
+  await selectRow(s, 'R-2');
+  t('a row not under Needs you keeps enter open', keyLine(s).trim().startsWith('↑↓ select · enter open'), true);
+  s.ui.finish(0);
+}
+{
+  const s = screen({ kind: 'repo', slug });
+  await s.type('1');
+  t('a check for a session is listed under For a session', s.frame().some((l) => /^ {2}For a session · 1$/.test(l)), true);
+  for (let i = 0; i < 12 && !s.frame().some((l) => l.startsWith('›') && l.includes('▹ check')); i++) await s.type(DOWN);
+  t('its row can be selected', s.frame().some((l) => l.startsWith('›') && l.includes('▹ check')), true);
+  t('with its row selected the keys keep enter open', keyLine(s).trim().startsWith('↑↓ select · enter open'), true);
+  await s.type(ENTER);
+  t('and enter reads no options for it', s.calls, []);
+  s.ui.finish(0);
+}
+{
+  const s = screen({ kind: 'repo', slug });
+  await s.type('1');
+  await selectRow(s, 'R-4');
+  t('AC4 a failed ticket, under Needs you too, leads the keys with enter resolve', keyLine(s).trim().startsWith('enter resolve'), true);
+  await s.type(ENTER);
+  t('and with no options listed for it, enter opens the ticket', s.text().includes('l log'), true);
+  s.ui.finish(0);
+}
+{
+  const s = screen({ kind: 'repo', slug }, { list: { v: 1, items: [] } });
+  await s.type('1');
+  await selectRow(s, 'R-1');
+  await s.type(ENTER);
+  t('enter on a Needs you ticket with no options opens the ticket', s.text().includes('l log'), true);
+  s.ui.finish(0);
+}
+
+// A digit on the empty answer line picks the option it names; once the line holds text, it is typed.
+{
+  const s = screen(ticket('R-1'));
+  await s.type('n', '2');
+  t('AC2 a digit on the empty answer line picks that option', records(s.calls), [['record', 'res', 'R-1', 'drop']]);
+  s.ui.finish(0);
+}
+{
+  const s = screen(ticket('R-1'));
+  await s.type('n', '4');
+  t('AC2 an option that records text opens its own line', s.last(), 'override: _  enter record · esc cancel');
+  s.ui.finish(0);
+}
+{
+  const s = screen(ticket('R-1'));
+  await s.type('n', '9');
+  t('a digit naming no option is typed', s.last(), 'answer: 9_  enter record · tab options · esc cancel');
+  s.ui.finish(0);
+}
+{
+  const s = screen(ticket('R-1'));
+  await s.type('n', ...'B', '2', ENTER);
+  t('AC3 a digit after text goes into the answer', records(s.calls), [['record', 'res', 'R-1', 'resume', 'B2']]);
+  s.ui.finish(0);
+}
+
 // A row that needs nothing has no options.
 {
   const s = screen(ticket('R-2'), { list: { v: 1, items: [] } });
