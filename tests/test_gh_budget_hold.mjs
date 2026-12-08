@@ -237,6 +237,12 @@ esac
     r = rg(args, env);
     t(`DS-1394 AC6 under the hold ${name} is sent at once`, [r.status, sent(r)], [0, true]);
   }
+  // A pass's health check sends `gh auth status --active` every pass: the 2026-12-06 replay found 47 sent
+  // under the hold, so it is a read the hold holds, and health.mjs reads the held exit as the limit used up.
+  r = rg(['auth', 'status', '--active'], { DESK_GH_ROLE: 'background' });
+  t('DS-1394 AC7 a background `gh auth status` under the hold is held, not sent', [isRead(['auth', 'status', '--active']), r.status, sent(r)], [true, B.BUDGET_EXIT, false]);
+  r = rg(['auth', 'status'], {});
+  t('DS-1394 the person\'s own `gh auth status` is sent', [r.status, sent(r)], [0, true]);
   r = rg(['pr', 'view', '12'], { DESK_GH_ROLE: 'background', GH_TOKEN: 'ghp_another' });
   t('DS-1394 another identity\'s read is not held', [r.status, sent(r)], [0, true]);
   r = rg(['pr', 'view', '13'], {});

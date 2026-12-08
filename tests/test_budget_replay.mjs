@@ -7,7 +7,7 @@
 // scratch config only. Scratch folders only.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { asRecorded, callReplayLines, collectTickets, escalationBrief, escalationId, escapedIn, holdsCall, judgePrompt, measures, noWorse, openIds, parseArgs, parseCallArgs, readCallLog, readMisses, renderReport, replayCalls, replayTicket, runEscalation, runReplay } from '../desk/bin/budget-replay.mjs';
+import { asRecorded, callReplayLines, collectTickets, escalationBrief, escalationId, escapedIn, holdsCall, judgePrompt, measures, mutationSites, noWorse, openIds, parseArgs, parseCallArgs, readCallLog, readMisses, renderReport, replayCalls, replayTicket, runEscalation, runReplay } from '../desk/bin/budget-replay.mjs';
 import { addRepoLever, repoConfigValues } from '../desk/bin/desk-env.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -217,6 +217,29 @@ t('AC2 a clean rebuild\'s brief carries the ticket, or says where to take its in
   t('DS-1394 the replay holds what the wrapper holds: api rate_limit, the mirror\'s and the person\'s reads go out', [holdsCall({ role: 'background', cmd: 'api rate_limit', read: true }), holdsCall({ role: 'worker', cmd: 'api rate_limit' }), holdsCall({ role: 'mirror', cmd: 'pr view', read: true }), holdsCall({ role: 'interactive', cmd: 'pr view' }), holdsCall({ role: 'worker', cmd: 'pr view' })], [false, false, false, false, true]);
   t('DS-1394 no refusal: nothing to replay, and the report says so', [replayCalls(records.filter((r) => r.exit === 0)).refusal, /No refusal/.test(callReplayLines(replayCalls([]))[0])], [null, true]);
   t('DS-1394 the report names the counts', callReplayLines(x).some((l) => l === `Calls still sent under the hold (writes, and the mirror's and the person's own): ${x.sent.length}`), true);
+  // The 2026-12-06 replay still sent 243 calls: a pass's `gh auth status` every pass, `api rate_limit`
+  // (free), and `api graphql` logged with no query or read field. The first is held now; the others are
+  // counted apart, the GraphQL ones judged from their caller's own source.
+  const more = [
+    ...Array.from({ length: 6 }, (_, k) => rec(at0 + 30000 + k * 120000, { caller: 'pass.mjs', role: 'background', cmd: 'auth status', api: 'rest', exit: 0 })),
+    ...Array.from({ length: 4 }, (_, k) => rec(at0 + 31000 + k * 120000, { caller: 'pass.mjs', role: 'background', cmd: 'api rate_limit', api: 'rest', exit: 0 })),
+    ...Array.from({ length: 5 }, (_, k) => rec(at0 + 32000 + k * 120000, { caller: 'pass.mjs', role: 'background', cmd: 'api graphql' })),
+    ...Array.from({ length: 2 }, (_, k) => rec(at0 + 33000 + k * 120000, { caller: 'merge-driver.sh', role: 'background', cmd: 'api graphql' })),
+    ...Array.from({ length: 3 }, (_, k) => rec(at0 + 34000 + k * 120000, { caller: 'pr-watch.mjs', role: 'worker', cmd: 'api graphql' })),
+    rec(at0 + 35000, { caller: 'pass.mjs', role: 'background', cmd: 'api graphql', read: false, exit: 0 }),
+    rec(at0 + 36000, { caller: 'zsh', role: 'interactive', cmd: 'api graphql' }),
+  ];
+  const y = replayCalls([...records, ...more].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)), { refusedAt: '2026-12-06T00:51:00Z' });
+  t('DS-1394 AC7 a pass\'s `gh auth status` under the hold is held', y.held.filter((r) => r.cmd === 'auth status').length, 6);
+  t('DS-1394 AC7 `api rate_limit` is counted as free, apart from the calls sent', [y.free.length, y.sent.some((r) => r.cmd === 'api rate_limit')], [4, false]);
+  t('DS-1394 AC7 mutation sites are read from each caller\'s source', [mutationSites('pass.mjs'), mutationSites('merge-driver.sh'), mutationSites('pr-watch.mjs'), mutationSites('pr-reads.mjs'), mutationSites('no-such.mjs'), mutationSites('../pass.mjs')], [2, 1, 0, 0, null, null]);
+  t('DS-1394 AC7 an unclassed `api graphql` is unknown, named with its caller\'s mutation sites', [y.unknown.length, y.unknownBy], [7, [{ caller: 'pass.mjs', n: 5, sites: 2 }, { caller: 'merge-driver.sh', n: 2, sites: 1 }]]);
+  t('DS-1394 AC7 one from a caller with no mutation site only reads, so it is held', y.held.filter((r) => r.caller === 'pr-watch.mjs').length, 3);
+  t('DS-1394 AC7 a logged write and the person\'s own GraphQL call are still sent', y.sent.filter((r) => r.cmd === 'api graphql').map((r) => r.caller).sort(), ['pass.mjs', 'zsh']);
+  t('DS-1394 AC7 with them, what is sent is the writes and the person\'s own calls, at most 10', [y.sent.length, y.sent.length <= 10, y.after.length === y.sent.length + y.free.length + y.unknown.length + y.held.length], [5, true, true]);
+  const lines = callReplayLines(y);
+  t('DS-1394 the report names the free and unknown calls apart', [lines.includes('Free calls, not counted as sent (`api rate_limit`, which GitHub does not count): 4'),
+    lines.includes('  5  pass.mjs: 2 GraphQL mutation sites in it, so some may be writes'), lines.includes('  2  merge-driver.sh: 1 GraphQL mutation site in it, so some may be writes')], [true, true, true]);
   t('DS-1394 calls mode arguments', [parseCallArgs(['a.jsonl', '--refused-at', '2026-12-06T00:51:00Z', '--json']).refusedAt, (() => { try { parseCallArgs(['--from', 'soon']); return 'parsed'; } catch (e) { return /takes a time/.test(e.message); } })()], ['2026-12-06T00:51:00Z', true]);
 }
 

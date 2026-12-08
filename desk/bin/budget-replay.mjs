@@ -47,10 +47,14 @@
 // before the wrapper marked them, the first failed API call at or after --refused-at, taken from budget.log.
 // From it until the hold would end, every call by the refused identity is replayed: a read (`read`, else
 // read from its command) by a worker or a background process is held, and anything else (a write, the
-// mirror's or the person's own call) still goes.
+// mirror's or the person's own call) still goes. Two kinds are counted apart from those sent: `api
+// rate_limit`, which GitHub does not count, as free; and a worker's or background process's `api graphql`
+// logged with no `read` field, whose query the log lost, as unknown, judged from its caller's own source:
+// a caller with no GraphQL mutation in it only reads, so its calls are held, and the rest stay unknown,
+// named with the caller's mutation sites.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { budgetSpent, budgetTries, byPerson, conflictStall, escalationStep, trySnapshot, progressOf, sameFinding, sentFor, stuckFindings,
@@ -425,22 +429,53 @@ const isApi = (r) => r?.api === 'rest' || r?.api === 'graphql';
 // holdsRead): its logged `read` where it has one (false for a write and for a confirming read), else its
 // command read as isRead does, a `gh api` path as a GET.
 export const holdsCall = (r) => holdsRead({ role: r?.role, args: String(r?.cmd ?? '').split(' ').filter(Boolean), read: typeof r?.read === 'boolean' ? r.read : undefined });
+// `gh api rate_limit`: GitHub does not count it and answers it on an empty bucket, so it is free, neither
+// sent against the budget nor held.
+export const isFreeCall = (r) => r?.cmd === 'api rate_limit';
+// A worker's or background process's `api graphql` the log cannot class: logged with no `read` field (a log
+// from before the wrapper wrote one), so its query, the only thing that tells a read from a write, is lost.
+export const isUnknownCall = (r) => r?.cmd === 'api graphql' && typeof r?.read !== 'boolean'
+  && holdsRead({ role: r?.role, args: ['api', 'graphql'], read: true });
+// The GraphQL mutations a caller's own source sends: lines outside a comment spelling `mutation(` or
+// `mutation {`, as a query passed to `gh api graphql` does (pass.mjs's thread reply and resolve, the merge
+// driver's resolve). -> the count, or null where `caller` (a file name as callerOf logs it) is not a file in
+// `dir`, desk's bin folder, so it cannot be judged.
+const BIN = dirname(fileURLToPath(import.meta.url));
+const MUTATION_SITE = /(?<![_A-Za-z])mutation\s*[({]/;
+const COMMENT_LINE = /^\s*(?:\/\/|#|\*|\/\*)/;
+export function mutationSites(caller, { dir = BIN } = {}) {
+  if (!caller || /[/\\]/.test(caller) || caller.startsWith('.')) return null;
+  const text = readText(join(dir, caller));
+  return text == null ? null : text.split('\n').filter((l) => !COMMENT_LINE.test(l) && MUTATION_SITE.test(l)).length;
+}
 // The episode in `records` (readCallLog's) replayed under the refusal hold. The hold starts at the first
 // refusal (isRefused, else the first failed API call at or after `refusedAt`) and lasts until its reset,
 // which the log does not hold, so until the next :05 past the hour plus the whole jitter (the longest it
-// can be). -> { refusal: record | null, until (ms), identity, after, sent: [record], held: [record] }:
-// `after` the calls the log has from the refusal's identity after it and before the hold ends, `sent`
-// those still going under the hold, `held` those it holds. A held record (the old empty-bucket hold) was
-// never sent, and is in neither.
-export function replayCalls(records, { refusedAt = null } = {}) {
+// can be). -> { refusal: record | null, until (ms), identity, after, free, unknown, unknownBy, sent, held }:
+// `after` the calls the log has from the refusal's identity after it and before the hold ends; `free` its
+// `api rate_limit` calls (isFreeCall); `unknown` the `api graphql` calls it cannot class (isUnknownCall)
+// from a caller with a mutation site, or whose source cannot be read, and `unknownBy` those by caller with
+// its mutation sites ([{ caller, n, sites }]); `held` those the hold holds, with the unclassed GraphQL calls
+// of a caller with no mutation site, which only reads; `sent` the rest, still going under the hold. A held
+// record (the old empty-bucket hold) was never sent, and is in none of them.
+export function replayCalls(records, { refusedAt = null, binDir = BIN } = {}) {
   const lo = refusedAt ? Date.parse(refusedAt) : null;
   const i = records.findIndex((r) => isRefused(r) || (lo != null && Date.parse(r.at) >= lo && isApi(r) && r.exit !== 0 && !r.held));
-  if (i < 0) return { refusal: null, until: null, identity: null, after: [], sent: [], held: [] };
+  if (i < 0) return { refusal: null, until: null, identity: null, after: [], free: [], unknown: [], unknownBy: [], sent: [], held: [] };
   const refusal = records[i], at = Date.parse(refusal.at);
   const until = refusalUntil({ reset: null, now: at, jitter: 1 }).until;
   const after = records.slice(i + 1).filter((r) => r.identity === refusal.identity && isApi(r) && !r.held && Date.parse(r.at) < until);
-  const held = after.filter(holdsCall);
-  return { refusal, until, identity: refusal.identity, after, sent: after.filter((r) => !holdsCall(r)), held };
+  const sites = new Map();
+  const siteOf = (c) => { if (!sites.has(c)) sites.set(c, mutationSites(c, { dir: binDir })); return sites.get(c); };
+  const free = [], unknown = [], sent = [], held = [];
+  for (const r of after) {
+    if (isFreeCall(r)) free.push(r);
+    else if (isUnknownCall(r)) (siteOf(r.caller) === 0 ? held : unknown).push(r);
+    else (holdsCall(r) ? held : sent).push(r);
+  }
+  const unknownBy = [...unknown.reduce((m, r) => m.set(r.caller ?? 'unknown', (m.get(r.caller ?? 'unknown') ?? 0) + 1), new Map())]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([caller, n]) => ({ caller, n, sites: siteOf(caller) }));
+  return { refusal, until, identity: refusal.identity, after, free, unknown, unknownBy, sent, held };
 }
 // The replay's report lines: the refusal, the hold, and the calls after it that the log sent and that the
 // hold would still send, by caller.
@@ -453,7 +488,10 @@ export function callReplayLines(x) {
     `The hold would last until ${new Date(x.until).toISOString()} (the next :05 past the hour plus the whole ${REFUSAL_JITTER_MS / 1000}s jitter: the log holds no reset).`,
     '', `Calls the log has after the refusal, before the hold ends: ${x.after.length}`, ...by(x.after),
     '', `Calls still sent under the hold (writes, and the mirror's and the person's own): ${x.sent.length}`, ...by(x.sent),
-    '', `Reads the hold holds: ${x.held.length}`,
+    '', `Free calls, not counted as sent (\`api rate_limit\`, which GitHub does not count): ${x.free.length}`, ...by(x.free),
+    '', `GraphQL calls the log cannot class (\`api graphql\` logged with no query or read field), not counted as sent: ${x.unknown.length}`,
+    ...x.unknownBy.map((u) => `  ${u.n}  ${u.caller}: ${u.sites == null ? 'its source is not in desk\'s bin folder, so not judged' : `${u.sites} GraphQL mutation site${u.sites === 1 ? '' : 's'} in it, so some may be writes`}`),
+    '', `Reads the hold holds: ${x.held.length}${(() => { const n = x.held.filter(isUnknownCall).length; return n ? ` (${n} of them unclassed \`api graphql\` calls from callers with no mutation site, so reads)` : ''; })()}`,
   ];
 }
 
@@ -550,7 +588,7 @@ if (isMain && process.argv[2] === 'calls') {
   try {
     const o = parseCallArgs(process.argv.slice(3));
     const x = replayCalls(readCallLog(o.files, o), o);
-    if (o.json) console.log(JSON.stringify({ refusal: x.refusal, until: x.until && new Date(x.until).toISOString(), identity: x.identity, after: x.after.length, sent: x.sent.length, held: x.held.length }, null, 2));
+    if (o.json) console.log(JSON.stringify({ refusal: x.refusal, until: x.until && new Date(x.until).toISOString(), identity: x.identity, after: x.after.length, sent: x.sent.length, free: x.free.length, unknown: x.unknown.length, unknown_by: x.unknownBy, held: x.held.length }, null, 2));
     else console.log(callReplayLines(x).join('\n'));
   } catch (e) {
     console.error(e.message);

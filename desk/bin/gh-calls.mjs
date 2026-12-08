@@ -224,9 +224,11 @@ export function bucketOf(args) {
 }
 
 // The gh porcelain commands that only read, by command and subcommand (`*` any subcommand). Anything not
-// named here counts as a write, so the budget never holds it.
+// named here counts as a write, so the budget never holds it. `auth status` reads the token's user from
+// the API (apiOf: rest): a pass's health check sends it every pass, so a refusal hold holds it too
+// (DS-1394), and health.mjs reads the held exit as the limit used up, never a sign-out.
 const READS = {
-  pr: ['view', 'list', 'status', 'checks', 'diff'], issue: ['view', 'list', 'status'], run: ['view', 'list', 'watch', 'download'],
+  auth: ['status'], pr: ['view', 'list', 'status', 'checks', 'diff'], issue: ['view', 'list', 'status'], run: ['view', 'list', 'watch', 'download'],
   workflow: ['view', 'list'], release: ['view', 'list', 'download'], repo: ['view', 'list'], search: ['*'], status: ['*'],
   label: ['list'], cache: ['list'], ruleset: ['view', 'list', 'check'], gist: ['view', 'list'], secret: ['list'], variable: ['list', 'get'],
 };
