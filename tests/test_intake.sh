@@ -1048,6 +1048,13 @@ rec DR-12 A '"blockers":[{"key":"DR-6","category":"new","type":"Story"}]'
 out12=$(admit DR-12); rc12=$?
 check "DS-1140 a ticket behind one held on a landed outside blocker is admitted: the landed hold is no wait at a later hop either" \
   '[ $rc12 -eq 0 ] && ! grep -q "desk-waits" <<< "$out12" && [ "$(qget tickets.DR-12)" != undefined ]'
+# The same in one intake run: DR-13 (B) held on landed L-5, then DR-14 (C) behind it, admitted together,
+# so C's walk reaches L-5 through B's hold recorded moments before, read against B's batch's base.
+rec DR-13 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}]'
+rec DR-14 A '"blockers":[{"key":"DR-13","category":"new","type":"Story"}]'
+out13=$(admit DR-13 DR-14); rc13=$?
+check "DS-1140 B then C admitted in one run, B on a landed outside blocker: both are admitted, neither sent back as a dead root" \
+  '[ $rc13 -eq 0 ] && ! grep -q "desk-waits" <<< "$out13" && [ "$(qget tickets.DR-13)" != undefined ] && [ "$(qget tickets.DR-14)" != undefined ]'
 # Only an outside hold is let off so: one triage gated on the merge alone lifts only once Done in Jira
 # (pass/parks.mjs decideMergeHolds), so a post-launch one already on the base is still a dead root.
 rec DR-8 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}],"blocker_needs":{"L-5":{"needs":"merge","why":"its flag must ship first"}}'

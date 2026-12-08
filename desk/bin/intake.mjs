@@ -103,8 +103,8 @@ import { triageCalls, decisionEntry, appendDecisions } from './decisions.mjs';
 import { tryLockFile, unlockFile } from './dir-lock.mjs';
 import { ownRow, ownPerm, rowUnset, readAssignee, ownTicket, ownPlan, unownedLine, askLine } from './own-ticket.mjs';
 import { DRAFTED_NOTE, changesClause, draftedCriteria, fillTicket, noTestableOutcome, numberedCriteria } from './ticket-fill.mjs';
-import { DEAD_ROOTS_ROW, breakOf, buildGraph, deadRootsMode, deadWords, loadBatches, personMoves } from './wait-graph.mjs';
-import { graphOptions, keysOf } from './desk-q-model.mjs';
+import { DEAD_ROOTS_ROW, breakOf, buildGraph, deadRootsMode, deadWords, graphOptions, loadBatches, personMoves } from './wait-graph.mjs';
+import { keysOf } from './desk-q-model.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const INTAKE_EVERY_MS = 15 * 60 * 1000;

@@ -23,6 +23,7 @@ import { blockersOf } from './queue-states.mjs';
 import { lookup, readRegister } from './not-now.mjs';
 import { strongGroups } from './spawn-order.mjs';
 import { DESK_STEP_KINDS } from './step-label.mjs';
+import { prWhy } from './desk-q-model.mjs';
 
 // A Launch Priority value or a label naming post-launch.
 const POST_LAUNCH = /\bpost[\s_-]?launch\b/i;
@@ -272,6 +273,15 @@ function cycleLine(graph, c) {
 // wait-graph-dead-roots the pass never lifts a landed hold on such a node (pass/parks.mjs personKept,
 // pass/reconcile.mjs personEdge), and admit reads the walk by the same rule (intake.mjs deadWait).
 export const personMoves = (o) => o.owner === 'person' && !o.outside;
+
+// buildGraph's options: the person's tracker name and desk-q-model.mjs prWhy. The pass (pass.mjs
+// passGraph) and admit (intake.mjs deadWait) both build with them, so who moves a node next (ownerFrom)
+// reads the same in each. desk-q-model.mjs imports this module too; prWhy is read only when called.
+export const graphOptions = () => {
+  let person = null;
+  try { person = E.jiraName(); } catch { /* no name set: an outside root assigned to the person shows their name */ }
+  return { person, prWhy };
+};
 
 // A root node as the graph lists it.
 function rootOf(n, batches, person, prWhy) {

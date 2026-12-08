@@ -325,7 +325,6 @@ import {
 } from './desk-q-eta.mjs';
 import {
   andList,
-  graphOptions,
   groupsNow,
   keysOf,
 } from './desk-q-model.mjs';
@@ -1213,6 +1212,7 @@ import {
   compareLine,
   deadLines,
   deadRootsMode,
+  graphOptions,
   loadBatches,
   reportCycles,
 } from './wait-graph.mjs';
