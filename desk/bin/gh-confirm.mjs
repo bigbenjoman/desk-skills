@@ -5,13 +5,14 @@
 // merged on that copy alone: this read gives the head the merge is pinned to, and says whether the PR's
 // draft state, review decision or checks moved since the copy the verdict rests on.
 //
-//   node gh-confirm.mjs merge <PR> <sha> [--state <json>] [--ticket <key>] [--repo <owner/name>]
+//   node gh-confirm.mjs merge <PR> <sha> [--state <json>] [--base <branch>] [--ticket <key>] [--repo <owner/name>]
 //     before the merge driver merges PR at <sha> (the head its gate read): one live read, then
 //       exit 0  `ok\t<head>`        open at <sha>, nothing moved: merge pinned to it
 //       exit 3  `moved\t<head>`     open at another head: not merged on a verdict for <sha>
 //               `changed\t<why>`    open at <sha>, but a draft, closed, its review decision changed or
 //                                   a check failed since the PR's state the loop read (--state, merge-driver.sh
-//                                   pr_state): not merged on that verdict
+//                                   pr_state), or it targets another branch than --base (GitHub pins a
+//                                   merge to its head, never to its target): not merged on that verdict
 //       exit 4  `unread\t<why>`     the read failed, or this script did
 //       exit 5  `merged\t<line>`    GitHub already shows it merged: recorded in the merge log as
 //                                   recordOutside records it, and not merged again
@@ -57,7 +58,7 @@ export function changedFrom(g, state) {
 }
 
 // What the merge driver does with PR at `sha`, from one confirming read. -> { code, line }
-export function beforeMerge({ repo, pr, sha, state = null, ticket = null, read = confirmPr, path }) {
+export function beforeMerge({ repo, pr, sha, state = null, base = null, ticket = null, read = confirmPr, path }) {
   const g = read(repo, pr);
   if (!g) return { code: 4, line: `unread\tGitHub could not be read for PR #${pr}` };
   if (g.merged) {
@@ -65,6 +66,7 @@ export function beforeMerge({ repo, pr, sha, state = null, ticket = null, read =
     return { code: 5, line: `merged\t${o.line}` };
   }
   if (!sameHead(g.head, sha)) return { code: 3, line: `moved\t${g.head ?? 'none'}` };
+  if (base && g.base !== base) return { code: 3, line: `changed\tit targets ${g.base ?? 'no branch'}, not ${base}` };
   const why = changedFrom(g, state);
   if (why) return { code: 3, line: `changed\t${why}` };
   return { code: 0, line: `ok\t${g.head}` };
@@ -78,14 +80,14 @@ if (isMain) {
   const flag = (f) => { const i = a.indexOf(f); return i < 0 ? null : a[i + 1] ?? null; };
   const [cmd, pr, sha] = a;
   if (cmd !== 'merge' || !/^[1-9]\d*$/.test(pr ?? '') || !/^[0-9a-f]{7,40}$/.test(sha ?? '')) {
-    console.error('usage: gh-confirm.mjs merge <PR> <sha> [--state <json>] [--ticket <key>] [--repo <owner/name>]');
+    console.error('usage: gh-confirm.mjs merge <PR> <sha> [--state <json>] [--base <branch>] [--ticket <key>] [--repo <owner/name>]');
     process.exit(2);
   }
   // Any failure here is an unread confirm, never one the driver could take for a merge on GitHub.
   try {
     const repo = flag('--repo') ?? E.ghRepo();
     const st = flag('--state');
-    const r = beforeMerge({ repo, pr, sha, state: st ? JSON.parse(st) : null, ticket: flag('--ticket') });
+    const r = beforeMerge({ repo, pr, sha, state: st ? JSON.parse(st) : null, base: flag('--base'), ticket: flag('--ticket') });
     console.log(r.line);
     process.exitCode = r.code;
   } catch (e) {

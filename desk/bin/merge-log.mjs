@@ -133,16 +133,17 @@ export function record({ repo, pr, sha, by, event, ticket = null, why = null, me
 export const sameHead = (a, b) => typeof a === 'string' && typeof b === 'string' && a.length >= 7 && b.length >= 7 && (a.startsWith(b) || b.startsWith(a));
 
 // The PR as GitHub has it: { merged, head, login }, `login` the merger it names (null for none), or
-// null when it could not be read. `more` adds { state, draft, review, rollup } (its statusCheckRollup),
-// for a read that confirms a merge (gh-confirm.mjs); `env` is the environment gh runs under.
+// null when it could not be read. `more` adds { state, draft, review, rollup, base } (its
+// statusCheckRollup and baseRefName), for a read that confirms a merge (gh-confirm.mjs); `env` is the
+// environment gh runs under.
 export function ghMerged(repo, pr, { more = false, env = process.env, run = spawnSync } = {}) {
-  const fields = `state,headRefOid,mergedBy${more ? ',isDraft,reviewDecision,statusCheckRollup' : ''}`;
+  const fields = `state,headRefOid,mergedBy${more ? ',isDraft,reviewDecision,statusCheckRollup,baseRefName' : ''}`;
   const r = run('gh', ['pr', 'view', String(pr), '--repo', repo, '--json', fields], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000, env });
   if (r?.status !== 0) return null;
   try {
     const v = JSON.parse(r.stdout);
     const g = { merged: v.state === 'MERGED', head: v.headRefOid ? String(v.headRefOid) : null, login: v.mergedBy?.login ? String(v.mergedBy.login) : null };
-    return more ? { ...g, state: v.state ?? null, draft: !!v.isDraft, review: v.reviewDecision || 'NONE', rollup: Array.isArray(v.statusCheckRollup) ? v.statusCheckRollup : [] } : g;
+    return more ? { ...g, state: v.state ?? null, draft: !!v.isDraft, review: v.reviewDecision || 'NONE', rollup: Array.isArray(v.statusCheckRollup) ? v.statusCheckRollup : [], base: v.baseRefName ? String(v.baseRefName) : null } : g;
   } catch { return null; }
 }
 // The login GitHub names as the PR's merger: a string, null when it names none, or undefined when it

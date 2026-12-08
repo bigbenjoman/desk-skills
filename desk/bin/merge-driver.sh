@@ -1944,8 +1944,8 @@ stale_base(){ # stale_base <n> <sha> <gate json> <key>
 }
 
 # held_wait <n> <sha>: PR <n>, green and confirmed at <sha>, is held by something its gate verdict does
-# not decide: a person's step (the production gate, the batch's tap, a merge grant only they give), a
-# repaired PR merging first (repair_held), stale checks (checks_current) or the merged-tree check
+# not decide: a person's step (the production gate, the batch's tap, a merge grant only they give, a
+# promotion or epic PR's approval under promotion_covered), a repaired PR merging first (repair_held), stale checks (checks_current) or the merged-tree check
 # (tree_checked), each looked at again every loop. Its kept verdict is reused at that head (try_pr)
 # rather than read afresh every loop, and read afresh once nothing holds it, before it merges.
 # held_waits <n> <sha>: whether it is so marked.
@@ -2269,7 +2269,8 @@ EOF_RESOLVE
   if ! tree_checked "$n" "$sha" "$key" "$want"; then next_release "$n"; held_wait "$n" "$sha"; return 1; fi
   # The promotion or epic PR under §3b Promotion merge: on its row, or the person's approval of this head
   # and target, read afresh (promotion-owner.mjs covers).
-  if [ -n "$PROMO_KIND" ] && ! promotion_covered "$n" "$sha" "$want" "$PROMO_KIND"; then disarm "$n" "$g"; next_release "$n"; return 1; fi
+  # It waits on a person, as the holds below do, so the PR is marked held (held_wait).
+  if [ -n "$PROMO_KIND" ] && ! promotion_covered "$n" "$sha" "$want" "$PROMO_KIND"; then disarm "$n" "$g"; next_release "$n"; held_wait "$n" "$sha"; return 1; fi
   # Last of the gate, so the person is asked only about a PR that would merge otherwise.
   # A Dependabot PR's is its tap, after the grant below, so the person is never offered a merge desk may not make.
   # Each hold below waits only on a person, so the PR is marked so (held_wait) and its verdict is
@@ -2322,7 +2323,7 @@ EOF_RESOLVE
   if [ -z "$EPIC_KEY" ] && [ "$want" != "$(printf '%s' "$g" | jq -r '.defaultBranch // empty')" ]; then
     base_unit "$n" "$want" || return 1
   fi
-  local mmethod="$MERGE_METHOD" live
+  local mmethod="$MERGE_METHOD"
   if [ -n "$PROMO_KIND" ]; then
     # A promotion PR carries its base's history, so it lands as a merge commit, never squashed.
     [ "$PROMO_KIND" = promotion ] && mmethod=merge
@@ -2348,16 +2349,20 @@ EOF_RESOLVE
   # so the merge log names them as GitHub does (`github <login>`, `unknown` where it names none) at the
   # head GitHub merged, and nothing is merged here. Open at another head than the gate read, or at it but
   # a draft, closed, its review decision changed or a check failed since the state this loop read
-  # (pr_state): not merged on that verdict. Unread: a verdict that rests on the mirror's copy (the gate's
-  # `read`, or mirror reads on) is never merged on alone, so it waits; otherwise it merges as before,
-  # pinned to the head the gate read.
+  # (pr_state): not merged on that verdict. GitHub pins a merge to its head, never to its target, so a
+  # promotion or epic PR's read also checks it still targets the branch its gate read (--base): one
+  # retargeted since is not merged into. Unread: a verdict that rests on the mirror's copy (the gate's
+  # `read`, or mirror reads on), or a promotion or epic PR whose target went unread, is never merged on
+  # alone, so it waits; otherwise it merges as before, pinned to the head the gate read.
   # A merge it gives up here closes its claim (a `failed` event), so the claim neither holds off another
   # merger nor credits this driver with a merge someone else makes meanwhile.
   # The checks already failed are the ones the gate judged (its checksFailed), not the loop's list, which
-  # may hold only the first page of a PR's checks.
-  local cst="$pst"
-  [ -z "$pst" ] || cst=$(printf '%s' "$pst" | jq -c --argjson g "$g" 'if ($g.checksFailed | type) == "array" then . + {failed: $g.checksFailed} else . end' 2>/dev/null) || cst="$pst"
-  conf=$(${mcall[@]+"${mcall[@]}"} node "$DESK_RUN_BIN/gh-confirm.mjs" merge "$n" "$sha" ${cst:+--state "$cst"} ${key:+--ticket "$key"} --repo "$REPO" 2>/dev/null); crc=$?
+  # may hold only the first page of a PR's checks. A PR none of the loop's lists holds (a feature batch's
+  # promotion PR, read from the queue) is compared with the review decision its gate read.
+  local cst
+  cst=$(jq -cn --arg p "$pst" --argjson g "$g" '(if $p == "" then {review: ($g.reviewDecision // "")} else ($p | fromjson) end)
+    + (if ($g.checksFailed | type) == "array" then {failed: $g.checksFailed} else {} end)' 2>/dev/null) || cst="$pst"
+  conf=$(${mcall[@]+"${mcall[@]}"} node "$DESK_RUN_BIN/gh-confirm.mjs" merge "$n" "$sha" ${cst:+--state "$cst"} ${PROMO_KIND:+--base "$want"} ${key:+--ticket "$key"} --repo "$REPO" 2>/dev/null); crc=$?
   case "$crc" in
     0) ;;
     5) lease_free "$n"; unit_done 0; rm -f "$SD/green-$n"
@@ -2366,22 +2371,14 @@ EOF_RESOLVE
        if [ "${conf%%"$TAB"*}" = moved ]; then log "#$n is open at ${conf#*"$TAB"} on GitHub, not ${sha:0:9}, the head its gate read — not merging; gated again next loop"
        else log "#$n at ${sha:0:9}: GitHub's live read says ${conf#*"$TAB"} since the copy its gate read — not merging; gated again next loop"; fi
        return 1 ;;
-    *) if [ "$MIRROR_MODE" = on ] || [ "$(printf '%s' "$g" | jq -r '.read // empty' 2>/dev/null)" = mirror ]; then
+    *) if [ -n "$PROMO_KIND" ]; then
+         lease_free "$n"; unit_done 0; merge_unclaim "$n" "$sha" "$key" "the live read before the merge failed"
+         log "#$n could not be read live before its merge (${conf#*"$TAB"}), so its target $want is unconfirmed — not merging this $PROMO_KIND PR this loop"; return 1
+       elif [ "$MIRROR_MODE" = on ] || [ "$(printf '%s' "$g" | jq -r '.read // empty' 2>/dev/null)" = mirror ]; then
          lease_free "$n"; unit_done 0; merge_unclaim "$n" "$sha" "$key" "the live read before the merge failed"
          log "#$n could not be read live before its merge (${conf#*"$TAB"}), and its verdict rests on the GitHub mirror's copy — not merging it this loop"; return 1
        fi ;;
   esac
-  # GitHub pins a merge to its head, never to its target: the promotion or epic PR's target and head are
-  # read once more right before it, after every wait above, so a retarget since the gate read is not
-  # merged into.
-  if [ -n "$PROMO_KIND" ]; then
-    live=$(gh pr view "$n" --repo "$REPO" --json baseRefName,headRefOid 2>/dev/null | jq -r '"\(.baseRefName) \(.headRefOid)"' 2>/dev/null)
-    if [ "$live" != "$want $sha" ]; then
-      node "$DESK_RUN_BIN/merge-log.mjs" record "$n" "$sha" --by "$MERGER" --event failed ${key:+--ticket "$key"} --why "now ${live:-unread}, not $want at $sha" --repo "$REPO" >/dev/null 2>&1
-      lease_free "$n"; unit_done 0
-      log "#$n NOT merged: it is now ${live:-unread}, not $want at ${sha:0:9} as evaluated — read again next loop"; return 1
-    fi
-  fi
   out=$(${mcall[@]+"${mcall[@]}"} gh pr merge "$n" --repo "$REPO" "--$mmethod" --match-head-commit "$sha" 2>&1); mrc=$?
   if [ -n "$MLEASE_ENFORCED" ] && { [ "$mrc" -eq 124 ] || [ "$mrc" -eq 137 ]; }; then
     # Its claim stays in the merge log, so no other merger takes the PR before GitHub is read again. It

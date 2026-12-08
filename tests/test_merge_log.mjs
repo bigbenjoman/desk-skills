@@ -125,11 +125,11 @@ t('DS-1030 outside: open or unread on GitHub writes nothing',
   [o3, o4, M.readLog(path).filter((e) => ['47', '48'].includes(e.pr)).length], [null, null, 0]);
 // ghMerged with `more`: the fields a merge's confirming read compares, under the env it is given.
 let seenGh = null;
-const runGh = (cmd, a, o) => { seenGh = { a: a.join(' '), env: o.env.X }; return { status: 0, stdout: JSON.stringify({ state: 'OPEN', headRefOid: 'beef123', mergedBy: null, isDraft: false, reviewDecision: '', statusCheckRollup: [{ name: 'tests' }] }) }; };
-t('ghMerged more: reads draft, review and checks too, under the env given',
+const runGh = (cmd, a, o) => { seenGh = { a: a.join(' '), env: o.env.X }; return { status: 0, stdout: JSON.stringify({ state: 'OPEN', headRefOid: 'beef123', mergedBy: null, isDraft: false, reviewDecision: '', statusCheckRollup: [{ name: 'tests' }], baseRefName: 'main' }) }; };
+t('ghMerged more: reads draft, review, checks and base too, under the env given',
   [M.ghMerged(R, 49, { more: true, env: { X: '1' }, run: runGh }), seenGh],
-  [{ merged: false, head: 'beef123', login: null, state: 'OPEN', draft: false, review: 'NONE', rollup: [{ name: 'tests' }] },
-    { a: `pr view 49 --repo ${R} --json state,headRefOid,mergedBy,isDraft,reviewDecision,statusCheckRollup`, env: '1' }]);
+  [{ merged: false, head: 'beef123', login: null, state: 'OPEN', draft: false, review: 'NONE', rollup: [{ name: 'tests' }], base: 'main' },
+    { a: `pr view 49 --repo ${R} --json state,headRefOid,mergedBy,isDraft,reviewDecision,statusCheckRollup,baseRefName`, env: '1' }]);
 
 // DS-835: the ticket on a record, and a PR's latest outcome.
 M.record({ repo: R, pr: 50, sha: 'f0f0f0f', by: D, event: 'merged', ticket: 'DS-1', now: NOW, path });

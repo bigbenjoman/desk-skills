@@ -142,7 +142,7 @@ function mirror(name, prs, { beat = 10000, on = true, synced = 30000, daemon = t
 
 // ---- the call log: a confirming read and a degraded read are marked ------------------------------------------
 {
-  const args = ['pr', 'view', '1', '--repo', 'acme/widgets', '--json', 'state,headRefOid,mergedBy,isDraft,reviewDecision,statusCheckRollup'];
+  const args = ['pr', 'view', '1', '--repo', 'acme/widgets', '--json', 'state,headRefOid,mergedBy,isDraft,reviewDecision,statusCheckRollup,baseRefName'];
   const rec = (env) => record({ args, exit: 0, env, caller: 't' });
   t('AC10 a read under DESK_GH_CONFIRM=1 is logged as a confirming read', [rec({ DESK_GH_CONFIRM: '1' }).confirm, rec({}).confirm], [true, undefined]);
   t('AC8 a read under DESK_GH_MIRROR=degraded is logged as mirror-degraded', [rec({ DESK_GH_MIRROR: 'degraded' }).mirror, rec({}).mirror], ['degraded', undefined]);
@@ -182,6 +182,13 @@ function mirror(name, prs, { beat = 10000, on = true, synced = 30000, daemon = t
     [GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, state: paged, read: live({ rollup: [lint(1, 'FAILURE')] }) }).line,
       GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, state: paged, read: live({ rollup: [lint(1, 'FAILURE'), { name: 'test', workflowName: 'ci', status: 'COMPLETED', conclusion: 'FAILURE' }] }) }).line],
     [`ok\t${sha}`, 'changed\tci / test failed']);
+  // A promotion or epic PR's merge passes the target its gate read (--base): GitHub pins a merge to its
+  // head, never to its target, so one retargeted since is not merged into.
+  t('AC4 a promotion or epic PR still targeting the branch its gate read merges; one retargeted since does not',
+    [GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, state, base: 'main', read: live({ base: 'main' }) }).line,
+      GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, state, base: 'main', read: live({ base: 'feat/x' }) }).line,
+      GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, state, read: live({ base: 'feat/x' }) }).line],
+    [`ok\t${sha}`, 'changed\tit targets feat/x, not main', `ok\t${sha}`]);
   t('AC4 with no loop state, only a draft or closed PR is held back', [GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, read: live({ review: 'CHANGES_REQUESTED' }) }).code, GC.beforeMerge({ repo: 'acme/widgets', pr: 1, sha, read: live({ draft: true }) }).code], [0, 3]);
 }
 
