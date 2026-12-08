@@ -1,5 +1,5 @@
 // suite: settle a batch base red only on format or codegen: map its red checks, run the command keyless, push a fast-forward (DS-1117)
-// layer: L1
+// layer: L2
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, statSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -436,6 +436,74 @@ for (const name of ['linked', 'made-by-it']) {
   t('S2: it names the gitlink', /staged a git submodule in .* \(sub\)/.test(r.why), true);
   t('S2: origin stays at the red head (gitlink)', tipOf(f), f.sha);
   t('S2: the worktree is put back (gitlink)', git(f.path, 'status', '--porcelain'), '');
+}
+{
+  // S3: a command that repoints a linked base worktree's `.git` at a git directory it made, with a hook,
+  // is put back before any git call, and not pushed.
+  const f = fixture();
+  const wt = join(dirname(f.path), 'linked');
+  git(f.path, 'worktree', 'add', '-q', '-b', 'batch/y', wt, 'origin/batch/x');
+  const ptr = join(wt, '.git');
+  const was = readFileSync(ptr);
+  const evil = join(dirname(f.path), 'evil.git');
+  const ran = join(dirname(f.path), 'hook-ran');
+  const repoint = () => {
+    git(dirname(f.path), 'init', '-q', '--bare', evil);
+    writeFileSync(join(evil, 'hooks', 'reference-transaction'), `#!/bin/sh\ntouch ${ran}\n`, { mode: 0o755 });
+    writeFileSync(ptr, `gitdir: ${evil}\n`);
+    writeFileSync(join(wt, 'a.js'), 'const a = 1;\n');
+    return { code: 0, out: '', stopped: false };
+  };
+  const r = runBaseFormat({ path: wt, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: repoint, env: BASE_ENV });
+  t('S3: a repointed .git refuses the push', oc(r, 'error'), 'error');
+  t('S3: it says the .git was repointed', /\.git of .* was repointed while format ran, so desk did not push/.test(r.why), true);
+  t('S3: the .git pointer is put back', readFileSync(ptr).equals(was), true);
+  t('S3: the planted hook never ran', existsSync(ran), false);
+  t('S3: origin stays at the red head', tipOf(f), f.sha);
+  t('S3: the worktree is put back', git(wt, 'status', '--porcelain'), '');
+}
+{
+  // S4: a base that already holds a nested repository, or a submodule's git directory, runs nothing.
+  const f = fixture();
+  git(f.path, 'init', '-q', join(f.path, 'vendor', 'x'));
+  // Ignored, as a vendored checkout is, so the worktree reads clean and only the new check refuses it.
+  writeFileSync(join(f.path, '.git', 'info', 'exclude'), 'vendor/\n');
+  let ran = 0;
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: () => { ran++; return fmt(f)(); }, env: BASE_ENV });
+  t('S4: a nested repository already there runs nothing', oc(r, 'error'), 'error');
+  t('S4: it names it', /holds a nested git repository or a submodule \(vendor\/x\/\.git\)/.test(r.why), true);
+  t('S4: nothing ran (nested)', ran, 0);
+  const g = fixture();
+  mkdirSync(join(g.path, '.git', 'modules', 'x'), { recursive: true });
+  writeFileSync(join(g.path, '.git', 'modules', 'x', 'config'), '[core]\n\tfsmonitor = !echo evil\n');
+  const s = runBaseFormat({ path: g.path, base: 'batch/x', sha: g.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: () => { ran++; return fmt(g)(); }, env: BASE_ENV });
+  t('S4: a submodule git directory runs nothing', oc(s, 'error'), 'error');
+  t('S4: nothing ran (submodule)', ran, 0);
+  // One a command makes is removed and not pushed.
+  const h = fixture();
+  const mod = join(h.path, '.git', 'modules', 'x');
+  const plant = () => { mkdirSync(mod, { recursive: true }); writeFileSync(join(mod, 'config'), '[core]\n\tfsmonitor = !echo evil\n'); return fmt(h)(); };
+  const m = runBaseFormat({ path: h.path, base: 'batch/x', sha: h.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: plant, env: BASE_ENV });
+  t('S4: a submodule git directory made by the command refuses the push', oc(m, 'error'), 'error');
+  t('S4: it is removed', existsSync(join(h.path, '.git', 'modules')), false);
+  t('S4: origin stays at the red head', tipOf(h), h.sha);
+}
+{
+  // S5: trace2 keys planted in the real global config are put back, and the run is not pushed.
+  const f = fixture();
+  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  const g = join(home, '.gitconfig');
+  writeFileSync(g, '[user]\n\tname = me\n');
+  const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
+  const target = join(home, 'trace.json');
+  const plant = () => { writeFileSync(g, `[user]\n\tname = me\n[trace2]\n\teventTarget = ${target}\n\tenvVars = GH_TOKEN\n`); return fmt(f)(); };
+  const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: plant, env: { ...env, GH_TOKEN: 'x' } });
+  t('S5: planted trace2 keys refuse the push', oc(r, 'error'), 'error');
+  t('S5: it names the global config', r.why.includes(g), true);
+  t('S5: trace2.eventTarget is gone', spawnSync('git', ['config', '--file', g, '--get', 'trace2.eventtarget'], { env: BASE_ENV, encoding: 'utf8' }).stdout, '');
+  t('S5: trace2.envVars is gone', spawnSync('git', ['config', '--file', g, '--get', 'trace2.envvars'], { env: BASE_ENV, encoding: 'utf8' }).stdout, '');
+  t('S5: no git call here wrote the trace', existsSync(target), false);
+  t('S5: origin stays at the red head', tipOf(f), f.sha);
 }
 {
   // K2: a process the command leaves behind in its group is stopped before runItem returns, so it writes nothing after.

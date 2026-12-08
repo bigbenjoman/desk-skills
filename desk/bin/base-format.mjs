@@ -20,9 +20,16 @@
 //    those, and each file any include names, is compared and put back the same way, read by itself.
 //    Each file is put back on its own first (restoreFiles), so one a command leaves unparsable gets its
 //    bytes of before back and keeps none of the others from being put back.
-//  - nested repositories: a `.git` a command makes in the work tree is removed and the run not pushed,
-//    and a run that stages a gitlink is not pushed, as the pass's next git status would run that
-//    repository's own config (nestedGits). submodule.* keys are security keys for the same reason.
+//  - the repository itself: the work tree's own `.git` (a linked worktree's pointer file) and its gitdir's
+//    `commondir` are put back first, before any other git call, and the run is not pushed; where git still
+//    resolves the repository anywhere else, no git call runs there at all (snapPointer, restorePointer).
+//  - nested repositories: a base that already holds one, or a submodule's git directory, runs nothing,
+//    as their own config and hooks are not checked here. A `.git` or submodule git directory a command
+//    makes is removed and the run not pushed, and a run that stages a gitlink is not pushed, as the pass's
+//    next git status would run that repository's own config (nestedGits). submodule.* keys are security
+//    keys for the same reason.
+//  - trace2: trace2.* keys are security keys, and every git call here runs with trace2 off (TRACE_OFF), so
+//    no trace target a command planted is sent the pass's environment.
 //  - git hooks: the hooks directory git reads (`--git-path hooks`, which follows core.hooksPath, and the
 //    common one) is put back file by file (snapHooks, restoreHooks). A hooks path that is not a directory
 //    (core.hooksPath=/dev/null) holds no hook, and is only checked to be one still.
@@ -93,7 +100,10 @@ const firstLine = (s) => String(s ?? '').split('\n').map((l) => l.trim()).find(B
 // or send a header other than the one asked: written by a command, the pass's next git call would act on
 // it with the pass's credentials. Matched on the key as `git config --list` prints it (section and name
 // lower-cased).
-export const SECURITY_KEY = /^(?:credential\..+|extensions\..+|core\.(?:sshcommand|fsmonitor|hookspath|askpass|gitproxy|pager|editor|worktree|attributesfile|repositoryformatversion)|url\..+\.(?:insteadof|pushinsteadof)|include\.path|includeif\..+\.path|remote\..+|http\..+|filter\..+|diff\..+\.(?:textconv|command)|merge\..+\.driver|gpg\..+|sequence\.editor|uploadpack\..+|protocol\..+|safe\.directory|submodule\..+|(?:fetch|push)\.recursesubmodules)$/i;
+export const SECURITY_KEY = /^(?:credential\..+|extensions\..+|core\.(?:sshcommand|fsmonitor|hookspath|askpass|gitproxy|pager|editor|worktree|attributesfile|repositoryformatversion)|url\..+\.(?:insteadof|pushinsteadof)|include\.path|includeif\..+\.path|remote\..+|http\..+|filter\..+|diff\..+\.(?:textconv|command)|merge\..+\.driver|gpg\..+|sequence\.editor|uploadpack\..+|protocol\..+|safe\.directory|submodule\..+|(?:fetch|push)\.recursesubmodules|trace2\..+)$/i;
+// Every git call here runs with trace2 off whatever a config says (the environment outranks it), so a
+// trace2.eventTarget or trace2.envVars no check here caught still writes nothing of the pass's.
+const TRACE_OFF = { GIT_TRACE2: '0', GIT_TRACE2_EVENT: '0', GIT_TRACE2_PERF: '0' };
 const isInclude = (k) => /^(?:include\.path|includeif\..+\.path)$/i.test(k);
 const keyOf = (entry) => { const nl = entry.indexOf('\n'); return nl < 0 ? entry : entry.slice(0, nl); };
 
@@ -251,6 +261,32 @@ export function nestedGits(root) {
   return out.sort();
 }
 
+// The base worktree's own `.git` (a linked worktree's is a file naming its gitdir), or its gitdir's
+// `commondir` (naming the common one), as it is now: what git resolves the repository from.
+//   -> { kind: 'file', data, mode } | { kind: 'link', data } | { kind: 'dir', dev, ino } | null where not there
+export function snapPointer(p) {
+  let s;
+  try { s = lstatSync(p); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+  if (s.isSymbolicLink()) return { kind: 'link', data: readlinkSync(p) };
+  if (s.isDirectory()) return { kind: 'dir', dev: s.dev, ino: s.ino };
+  return { kind: 'file', data: readFileSync(p), mode: s.mode & 0o7777 };
+}
+const samePointer = (a, b) => (a === null || b === null ? a === b : a.kind === b.kind
+  && (a.kind === 'dir' ? a.dev === b.dev && a.ino === b.ino : a.kind === 'link' ? a.data === b.data : a.data.equals(b.data)));
+// Puts `p` back as `was` (snapPointer) where it changed: what is there now is removed and the file or link
+// written again. A directory (a main checkout's `.git`, the repository itself) cannot be made again here.
+//   -> { changed: bool, left: bool }
+export function restorePointer(p, was) {
+  try {
+    if (samePointer(was, snapPointer(p))) return { changed: false, left: false };
+    if (was?.kind === 'dir') return { changed: true, left: true };
+    rmSync(p, { recursive: true, force: true });
+    if (was?.kind === 'link') symlinkSync(was.data, p);
+    else if (was?.kind === 'file') { writeFileSync(p, was.data, { mode: was.mode }); chmodSync(p, was.mode); }
+    return { changed: true, left: !samePointer(was, snapPointer(p)) };
+  } catch { return { changed: true, left: true }; }
+}
+
 // Every entry under `dir`, by its path in it: a directory's mode, a file's bytes and mode, a link's
 // target. -> Map(rel -> { kind, data?, mode? }), or null where `dir` is not there.
 // The directory itself is the entry '.', with the target it links to where it is a link.
@@ -347,7 +383,8 @@ const NO_SLOT = { take: () => ({}), give: () => {}, keep: () => {} };
 //   -> { outcome: 'pushed', commit } | { outcome: 'unchanged' } | { outcome: 'moved', why }
 //    | { outcome: 'slot', why } | { outcome: 'failed', why } | { outcome: 'rejected', why } | { outcome: 'error', why }
 // Every outcome but `pushed` leaves the worktree back at origin's base, as it was found.
-export function runBaseFormat({ path, base, sha, items, run, env = process.env, checks = [], slot = NO_SLOT }) {
+export function runBaseFormat({ path, base, sha, items, run, env: given = process.env, checks = [], slot = NO_SLOT }) {
+  const env = { ...given, ...TRACE_OFF };
   const keyless = keylessEnv(env);
   const git = (args) => baseGit(path, args, { hookless: true, env: keyless });
   const before = { hookless: true, env };
@@ -357,8 +394,24 @@ export function runBaseFormat({ path, base, sha, items, run, env = process.env, 
   if (tip !== sha) return { outcome: 'moved', why: `origin's ${base} moved from the red head ${String(sha).slice(0, 12)} to ${String(tip).slice(0, 12)}` };
   // Read without `hookless`, whose core.hooksPath=/dev/null would name /dev/null as the hooks directory:
   // rev-parse runs no hook.
-  const gitPath = (args) => { const r = baseGit(path, ['rev-parse', '--path-format=absolute', ...args], { env }); return r.ok && r.out ? resolve(path, r.out) : null; };
+  const gitPath = (args, e = env) => { const r = baseGit(path, ['rev-parse', '--path-format=absolute', ...args], { env: e }); return r.ok && r.out ? resolve(path, r.out) : null; };
   const common = gitPath(['--git-common-dir']);
+  const gitDir = gitPath(['--git-dir']);
+  if (!common || !gitDir) return { outcome: 'error', why: `could not read where the repository of ${path} is, so nothing ran there` };
+  // What git resolves the repository from: the work tree's own `.git` and, for a linked worktree, its
+  // gitdir's `commondir`. A command that repoints either would have the pass's next git call there run a
+  // repository it made; each is put back before any other git call (settle).
+  const pointers = [join(path, '.git'), ...(real(gitDir) !== real(common) ? [join(gitDir, 'commondir')] : [])];
+  let pointers0;
+  try { pointers0 = new Map(pointers.map((p) => [p, snapPointer(p)])); }
+  catch (e) { return { outcome: 'error', why: `could not read the .git of ${path}: ${e.message}` }; }
+  const where = { pointers0, gitDir, common, read: () => [gitPath(['--git-dir'], keyless), gitPath(['--git-common-dir'], keyless)] };
+  // A repository already nested in the work tree, or a submodule's git directory: its own config and hooks
+  // are run by the pass's next git status or a fetch that recurses, and nothing here reads them, so
+  // nothing runs in such a base.
+  const modules = [...new Set([join(common, 'modules'), join(gitDir, 'modules')])];
+  const held = [...nestedGits(path), ...modules.filter((m) => isThere(m))];
+  if (held.length) return { outcome: 'error', why: `${path} holds a nested git repository or a submodule (${held.join(', ')}), whose own config and hooks desk does not check, so nothing ran there` };
   // The git config as the pass's git calls read it, in the base worktree and in every other checkout of
   // the repository (read, never run: --list starts nothing): the files the base worktree reads, then each
   // other checkout's config.worktree and each file an include names, whatever its condition, that the
@@ -419,9 +472,6 @@ export function runBaseFormat({ path, base, sha, items, run, env = process.env, 
   let hooks0;
   try { hooks0 = snapHooks([gitPath(['--git-path', 'hooks']), common && join(common, 'hooks')]); }
   catch (e) { return { outcome: 'error', why: `could not read the git hooks of ${path}: ${e.message}` }; }
-  // The repositories already nested in the work tree: one a command makes would be committed as a gitlink,
-  // and its own config, which nothing here reads, run by the pass's next git status in it.
-  const gits0 = new Set(nestedGits(path));
   // A slot another build holds runs nothing. The unit is only asked for here, and given back: the one the
   // push holds is taken right before it (settle), as every base push does, so the commands' time does
   // not come out of its lease.
@@ -430,11 +480,11 @@ export function runBaseFormat({ path, base, sha, items, run, env = process.env, 
   slot.give(probe);
   const scratch = mkdtempSync(join(tmpdir(), 'desk-base-format-'));
   const files = { was: files0, bytes: bytes0, read: readOne(git) };
-  try { return settle({ path, base, sha, items, run, checks, git, before, list, sec0, made, files, common, hooks0, gits0, scratch, env, slot }); }
+  try { return settle({ path, base, sha, items, run, checks, git, before, list, sec0, made, files, common, hooks0, modules, where, scratch, env, slot }); }
   finally { rmSync(scratch, { recursive: true, force: true }); }
 }
 
-function settle({ path, base, sha, items, run, checks, git, before, list, sec0, made, files, common, hooks0, gits0, scratch, env, slot }) {
+function settle({ path, base, sha, items, run, checks, git, before, list, sec0, made, files, common, hooks0, modules, where, scratch, env, slot }) {
   // -ff: a directory holding a repository of its own is removed too.
   const back = () => { git(['reset', '-q', '--hard', `origin/${base}`]); git(['clean', '-ffdq']); };
   const kinds = [...new Set(items.map((i) => i.fix))].join(' and ');
@@ -446,6 +496,19 @@ function settle({ path, base, sha, items, run, checks, git, before, list, sec0, 
     const r = run(it, cmdEnv);
     if (r.code !== 0 || r.stopped) { failed = { it, r }; break; }
   }
+  // The work tree's `.git` and its gitdir's `commondir` first, before any other git call: one a command
+  // repointed at a repository it made would have every call below run that repository's config and hooks.
+  // Where they cannot be put back, or git still resolves somewhere else, no git call runs here at all.
+  const ptr = [...where.pointers0].map(([p, was]) => [p, restorePointer(p, was)]);
+  const ptrChanged = ptr.filter(([, r]) => r.changed).map(([p]) => p);
+  const ptrLeft = ptr.filter(([, r]) => r.left).map(([p]) => p);
+  const [dirNow, commonNow] = ptrLeft.length ? [null, null] : where.read();
+  if (ptrLeft.length || !dirNow || !commonNow || real(dirNow) !== real(where.gitDir) || real(commonNow) !== real(where.common)) {
+    return { outcome: 'error', why: `the repository ${path} resolves to changed while ${kinds} ran, so desk did not push and ran no git there${ptrChanged.length ? ` (put back: ${ptrChanged.join(', ')})` : ''}; still not as before: ${ptrLeft.length ? ptrLeft.join(', ') : `git resolves it to ${dirNow ?? '(unreadable)'} and ${commonNow ?? '(unreadable)'}, not ${where.gitDir} and ${where.common}`}` };
+  }
+  // A submodule's git directory a command made: its config and hooks would run on the next git status.
+  const mods = modules.filter((m) => isThere(m));
+  for (const m of mods) rmSync(m, { recursive: true, force: true });
   // A command that wrote a credential helper, an ssh command, a url rewrite or an fsmonitor into a config
   // git reads, or a hook, would have the next git call here, the push with the pass's credentials, or a
   // later base-sync merge and push run it. Each is put back before any git call, whatever the run's
@@ -460,11 +523,14 @@ function settle({ path, base, sha, items, run, checks, git, before, list, sec0, 
   const hk = restoreHooks(hooks0);
   // A repository a command made in the work tree: its `.git` is removed, so nothing commits it as a gitlink
   // or runs its config.
-  const nested = nestedGits(path).filter((g) => !gits0.has(g));
+  // There was none before the commands (runBaseFormat refuses a base that holds one).
+  const nested = nestedGits(path);
   for (const g of nested) rmSync(join(path, g), { recursive: true, force: true });
-  if (cfg.changed.length || cfg.left.length || hk.changed.length || hk.left.length || nested.length) {
+  if (ptrChanged.length || mods.length || cfg.changed.length || cfg.left.length || hk.changed.length || hk.left.length || nested.length) {
     back();
     const said = [
+      ...(ptrChanged.length ? [`the .git of ${path} was repointed while ${kinds} ran, so desk did not push (put back: ${ptrChanged.join(', ')})`] : []),
+      ...(mods.length ? [`a submodule's git directory was made while ${kinds} ran, so desk did not push (removed: ${mods.join(', ')})`] : []),
       ...(nested.length ? [`a git repository was made in ${path} while ${kinds} ran, so desk did not push (removed: ${nested.join(', ')})`] : []),
       ...(cfg.changed.length || cfg.left.length ? [`the git config ${path} reads changed while ${kinds} ran, so desk did not push${cfg.changed.length ? ` (put back: ${cfg.changed.join(', ')})` : ''}${cfg.left.length ? `; still not as before: ${cfg.left.join(', ')}` : ''}`] : []),
       ...(hk.changed.length || hk.left.length ? [`the git hooks of ${path} changed while ${kinds} ran, so desk did not push${hk.changed.length ? ` (put back: ${hk.changed.join(', ')})` : ''}${hk.left.length ? `; still not as before: ${hk.left.join(', ')}` : ''}`] : []),
