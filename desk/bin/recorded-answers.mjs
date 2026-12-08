@@ -54,7 +54,7 @@ export function neverApplies(park, answer = '') {
   const cat = ASK_CATEGORIES.includes(park?.recommends?.category) ? park.recommends.category : askCategoryIn(`${q} ${answer}`);
   if (cat) return `it is in the ${cat} ask category, which is never answered by default`;
   const d = parseDecision(JSON.stringify(park?.recommends ?? null));
-  if (d.ok && neverDefaults(d)) return `its ${d.decision.category} call is one desk never takes for you`;
+  if (d.ok && neverDefaults(d.decision)) return `its ${d.decision.category} call is one desk never takes for you`;
   const never = neverDefault(q, answer);
   if (never) return never;
   if (park?.approve || asksApproval(q)) return 'it awaits approval of an exact write';
