@@ -124,8 +124,11 @@ moves; a cancelled one pushes nothing. Each move goes in `maintenance.log` as a 
   or the loop (`digest.mjs checkin`), runs the check-in on its own while its tickets stay parked.
 - **What it lists.** Per repo: every open question (each parked ticket's question, a hold is not
   one, and each triaged or held ticket's unknowns), every call taken and every question settled by checking
-  since the last digest, and, under `Put off`, each question the user put off whose inputs have not
-  changed, once, with the date and an `ask-again` command; a put-off question is never pushed. A question
+  since the last digest, and, under `Put off`, everything the user put off whose inputs have not
+  changed, of every kind desk-q counts as put off: each parked question once, with the date, how long
+  ago and an `ask-again` command, and each other needs-you item by its key and kind. Each says how
+  many held tickets wait behind it; the ten holding most are listed, most held first, then longest
+  put off, and a `+N more` line counts the rest. A put-off is never pushed. A question
   still open at the next check-in is listed again, and the batch carries on meanwhile with every
   ticket it does not block. It is pushed only when something is new (a question the last page did
   not list, or a call taken since); otherwise the page is written and nothing is pushed. A question
