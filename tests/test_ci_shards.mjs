@@ -1,5 +1,5 @@
 // suite: CI full-scope jobs (every job that runs every suite takes its suites from plan_shards, within 40 minutes)
-// layer: L1
+// layer: L2
 // DS-1338 AC3: reads every .github/workflows/*.yml. A job that runs suites (tests/ci_shard.sh, run.sh or
 // related.sh, or ci_shard_run.sh) must take them from tests/plan_shards.mjs: a step of its own that writes the matrix, or a
 // matrix that is the output of the `needs` job whose step does. It must have timeout-minutes of 40 or less.
