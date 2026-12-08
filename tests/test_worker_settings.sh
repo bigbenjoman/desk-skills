@@ -88,6 +88,15 @@ check "DS-1089 AC3 no rule runs any command under the test lock" \
   '! jq -e ".permissions.allow[] | select(test(\"with-lock\\\\.sh test( --cwd [^ ]+)?( --)?( \\\\*|:\\\\*|\\\\*)\\\\)$\"))" "$T/ws.json" >/dev/null'
 check "desk-review verdict.mjs allowed by path, not node"  'allows "Bash(node $HOME/.agents/skills/desk-review/bin/verdict.mjs:*)" && allows "Bash(node ~/.agents/skills/desk-review/bin/verdict.mjs:*)" && ! allows "Bash(node:*)"'
 check "desk-review review-range.mjs allowed by path"  'allows "Bash(node $HOME/.agents/skills/desk-review/bin/review-range.mjs:*)" && allows "Bash(node ~/.agents/skills/desk-review/bin/review-range.mjs:*)"'
+# runs <command>: some allow rule would let the worker run it, read as Claude Code reads a rule
+# (`:*` and `*` match any rest), so a wider rule than the exact one counts too.
+runs(){ jq -e --arg c "$1" '[.permissions.allow[] | select(startswith("Bash(") and endswith(")")) | .[5:-1]
+  | sub(":\\*$"; "*") | gsub("(?<x>[.+?^${}()|\\[\\]\\\\])"; "\\\(.x)") | gsub("\\*"; ".*")
+  | . as $p | select($c | test("^" + $p + "$"))] | length > 0' "$T/ws.json" >/dev/null; }
+check "DS-1420 AC2 a worker may run review-range.mjs from desk-review's bin, both spellings" \
+  'runs "node $HOME/.agents/skills/desk-review/bin/review-range.mjs HEAD~3" && runs "node ~/.agents/skills/desk-review/bin/review-range.mjs HEAD~3"'
+check "DS-1420 AC2 and is still refused other scripts in that bin and the skills folder" \
+  '! runs "node $HOME/.agents/skills/desk-review/bin/other.mjs" && ! runs "node ~/.agents/skills/desk-review/bin/other.mjs" && ! runs "node $HOME/.agents/skills/desk-ticket/bin/review-range.mjs"'
 
 PMROW='`pnpm`' settings '`bash tests/run.sh`' '| Storybook | `apps/web: pnpm build-storybook` |'
 check "DS-382 AC3 a Storybook item in a package directory runs under the browser lock" \
