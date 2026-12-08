@@ -204,8 +204,13 @@ export function deskPluginStep(commit) {
   const plugin = `${CLOUD_MARKETPLACE_DIR}/desk/.claude-plugin/plugin.json`;
   return [
     `Before step 1, bring the desk plugin to the installed desk release \`${short}\`: where the \`version\` in \`${plugin}\` is not \`0.0.0-${short}\`, rebuild it from that commit with ` +
-      `\`src="$(mktemp -d)" && git -C "$src" init -q && git -C "$src" fetch -q --depth 1 https://github.com/${DESK_SOURCE_REPO}.git ${commit} && git -C "$src" checkout -q FETCH_HEAD && node "$src/desk/bin/plugin-build.mjs" ${CLOUD_MARKETPLACE_DIR}\`, ` +
-      `and run desk-review from that build (its \`desk/skills/desk-review/SKILL.md\` where \`/desk:desk-review\` is an older copy). If the fetch or the build fails, say so in the PR body and go on with the plugin as it is.`,
+      `\`src="$(mktemp -d "\${TMPDIR:-/tmp}/desk-src.XXXXXX")" && git -C "$src" init -q && git -C "$src" fetch -q --depth 1 https://github.com/${DESK_SOURCE_REPO}.git ${commit} && git -C "$src" checkout -q FETCH_HEAD && node "$src/desk/bin/plugin-build.mjs" ${CLOUD_MARKETPLACE_DIR}\`. ` +
+      'If the fetch or the build fails, say so in the PR body and go on with the plugin as it is. ' +
+      // Rebuilt or not, the plugin Claude Code loaded at the session's start may be an older copy, and the
+      // build's SKILL.md read as a plain file leaves its plugin root unset, so the brief names each part of that build.
+      `Rebuilt or not, run desk-review in step 7 from that build alone: follow \`${CLOUD_MARKETPLACE_DIR}/desk/skills/desk-review/SKILL.md\` in place of \`/desk:desk-review\`, ` +
+      `read its plugin root as \`${CLOUD_MARKETPLACE_DIR}/desk\` (its \`references/plugin.md\`), put \`${CLOUD_MARKETPLACE_DIR}/desk/bin\` first on PATH for every desk command, ` +
+      `and launch each named agent as \`general-purpose\` with its role read from \`${CLOUD_MARKETPLACE_DIR}/desk/agents/<name>.md\`, never as \`desk:<name>\`.`,
     '',
   ];
 }
