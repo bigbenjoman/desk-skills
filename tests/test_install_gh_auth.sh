@@ -6,7 +6,7 @@
 # missing count where a signed-in gh leaves it; only a signed-out or revoked gh is counted as missing.
 # With two accounts signed in, only the active one's state counts.
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-install-gh.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 SH="${BASH:-bash}"
 export HOME="$T/home"; mkdir -p "$HOME/.claude/desk"

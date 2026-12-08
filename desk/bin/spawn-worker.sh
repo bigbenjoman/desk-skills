@@ -36,7 +36,7 @@ BRIEFING="${4:-}"
 
 desk_load_paths || exit 1
 desk_require_headless || exit 1
-node "$DESK_ENV_MJS" ticket-kind "$TICKET" >/dev/null || exit 2
+node "$DESK_ENV_CLI" ticket-kind "$TICKET" >/dev/null || exit 2
 command -v claude >/dev/null 2>&1 || { echo "FAIL: claude CLI not on PATH" >&2; exit 1; }
 
 STATE="$DESK_STATE"
@@ -143,8 +143,8 @@ unset FORCE_PROMPT_CACHING_5M
 START="${AUTOPILOT_START_STAGE:-0}"
 [ -n "${AUTOPILOT_TASK:-}" ] && START=task
 [ -n "${AUTOPILOT_RESUME:-}" ] && START=resume
-if ! EFFORT="$(node "$DESK_ENV_MJS" effort "$START" 2>/dev/null </dev/null)"; then
-  echo "FAIL: $(node "$DESK_ENV_MJS" effort "$START" 2>&1 >/dev/null </dev/null) — refusing to spawn $TICKET" >&2
+if ! EFFORT="$(node "$DESK_ENV_CLI" effort "$START" 2>/dev/null </dev/null)"; then
+  echo "FAIL: $(node "$DESK_ENV_CLI" effort "$START" 2>&1 >/dev/null </dev/null) — refusing to spawn $TICKET" >&2
   exit 1
 fi
 # A fix try's own effort (AUTOPILOT_EFFORT: a Fable escalation try's, fix-tries.mjs escalationStep) wins.
@@ -170,10 +170,15 @@ fi
 # config folder is its session's own, $STATE/endpoint/<ticket>/<session>: fresh and empty at the
 # session's first start, and the same folder, holding only that session, when it resumes. The key file
 # and its folder are denied to every tool in its settings. ENDPOINT is `<provider> <base url>`.
+# AUTOPILOT_GO_KEY, set by pass.mjs for a repo that codes on an OpenCode Go subscription, is that
+# subscription's key file, read in place of the providers file's.
 ENDPOINT=""
 ENDPOINT_LAUNCH=()
+GO_KEY="${AUTOPILOT_GO_KEY:-}"
+GO_KEY_ARGS=()
+[ -n "$GO_KEY" ] && GO_KEY_ARGS=(--key-file "$GO_KEY")
 case "$MODEL" in */*)
-  if ! ENDPOINT="$(node "$BIN/worker-endpoint.mjs" deny "$SETTINGS" "$MODEL" </dev/null)"; then
+  if ! ENDPOINT="$(node "$BIN/worker-endpoint.mjs" deny "$SETTINGS" "$MODEL" ${GO_KEY:+"$GO_KEY"} </dev/null)"; then
     echo "FAIL: $TICKET runs on the endpoint model $MODEL, whose endpoint cannot be used — refusing to spawn" >&2
     [ -n "${AUTOPILOT_PREFLIGHT:-}" ] && echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
     exit 1
@@ -184,7 +189,7 @@ ENDPOINT_HOME="$STATE/endpoint/$TICKET"
 endpoint_launch() { # <session> [--resume]: ENDPOINT_LAUNCH, the command claude runs behind, for that session
   ENDPOINT_LAUNCH=()
   [ -n "$ENDPOINT" ] || return 0
-  ENDPOINT_LAUNCH=(node "$BIN/worker-endpoint.mjs" run --ticket "$TICKET" --session "$1" --model "$MODEL" --config-dir "$ENDPOINT_HOME/$1" ${2:+"$2"} --)
+  ENDPOINT_LAUNCH=(node "$BIN/worker-endpoint.mjs" run --ticket "$TICKET" --session "$1" --model "$MODEL" --config-dir "$ENDPOINT_HOME/$1" ${GO_KEY_ARGS[@]+"${GO_KEY_ARGS[@]}"} ${2:+"$2"} --)
 }
 DENIED="$(printf '%s\n' "$WS_OUT" | grep '^CONFIG_DENIED: ' || true)"
 printf '%s\n' "$WS_OUT" | grep '^CONFIG_WARN: ' | sed 's/^/[spawn] /' >&2 || true
@@ -204,7 +209,7 @@ AGENT_NAMES="$(printf '%s\n' "$AGENTS_OUT" | sed -n 's/^AGENTS: //p')"
 # an item naming its app's directory (`apps/portal: DATABASE_URL`) included.
 while IFS="$(printf '\t')" read -r _ v; do
   case "$v" in ''|none|*[!A-Za-z0-9_]*) ;; *) unset "$v" ;; esac
-done < <(node "$DESK_ENV_MJS" cmds db-url-var 2>/dev/null </dev/null || true)
+done < <(node "$DESK_ENV_CLI" cmds db-url-var 2>/dev/null </dev/null || true)
 # Nor does a key: the worker starts with no key variable but the credentials it and an install run on
 # (env-secrets.mjs names --keep-worker), so neither echo, ps nor a bare test run can show one.
 KEYS="$(node "$BIN/env-secrets.mjs" names --keep-worker </dev/null)" || { echo "FAIL: could not list the key variables to clear — refusing to spawn $TICKET" >&2; exit 1; }
@@ -217,6 +222,26 @@ while IFS= read -r v; do [ -n "$v" ] && unset "$v"; done <<< "$KEYS"
 ENV_RC=0; ENV_OUT="$(cd "$WT" && bash "$BIN/copy-env.sh" --existing 2>&1)" || ENV_RC=$?
 [ "$ENV_RC" -eq 0 ] || printf '%s\n' "$ENV_OUT" >&2
 [ "$ENV_RC" -ne 3 ] || { echo "FAIL: an env file in $WT may still hold a key — refusing to spawn $TICKET" >&2; exit 1; }
+# A repo that codes on a Codex subscription (AUTOPILOT_CODEX_HOME, that login's folder, from pass.mjs):
+# a fresh ticket's worker is codex exec in its sandbox on that login (codex-worker.mjs), and so is its
+# preflight. Work that commits and pushes (a task, a resume, a later stage) runs on Claude: pass.mjs
+# sends it there, and a stray folder is dropped here for it. Its model and effort are Codex's own.
+# AUTOPILOT_CODEX_SUB is that subscription's stable name, for the attempt's start record, and
+# AUTOPILOT_ATTEMPT the pass's launch attempt this start is.
+CODEX_HOME_DIR=""
+CODEX_SUB=""
+if [ -n "${AUTOPILOT_CODEX_HOME:-}" ] && [ -z "${AUTOPILOT_TASK:-}${AUTOPILOT_RESUME:-}${AUTOPILOT_START_STAGE:-}" ]; then
+  command -v codex >/dev/null 2>&1 || { echo "FAIL: codex CLI not on PATH, and $TICKET codes on a Codex subscription — refusing to spawn" >&2; exit 1; }
+  CODEX_HOME_DIR="$AUTOPILOT_CODEX_HOME"
+  CODEX_SUB="${AUTOPILOT_CODEX_SUB:-}"
+  CODEX_ARGS=(--ticket "$TICKET" --wt "$WT" --codex-home "$CODEX_HOME_DIR" --state "$STATE")
+  if [ -n "${AUTOPILOT_PREFLIGHT:-}" ]; then
+    for p in "${TOOL_PROBES[@]}"; do CODEX_ARGS+=(--probe "$p"); done
+    exec node "$BIN/codex-worker.mjs" preflight "${CODEX_ARGS[@]}" </dev/null
+  fi
+  read -r MODEL EFFORT < <(node "$BIN/codex-worker.mjs" model </dev/null)
+fi
+unset AUTOPILOT_CODEX_HOME AUTOPILOT_CODEX_SUB
 # With no tracker (config §4 Tracker `none`) there is no Jira step to prove reachable.
 TRACKER="$(desk_cfg tracker 2>/dev/null || echo unset)"
 CONFIG_NOTE=""
@@ -246,7 +271,7 @@ desk_tool_args worker || { echo "FAIL: could not read the tool list (worker-tool
 TOOL_ARGS=(${DESK_TOOL_ARGS[@]+"${DESK_TOOL_ARGS[@]}"})
 # With the memory lever on (config §3b Phase 0 levers), auto-memory is off for the worker and its
 # folder is not granted: a fresh session's brief carries a digest of the index instead (below).
-MEMORY_LEVER="$(node "$DESK_ENV_MJS" levers memory 2>/dev/null </dev/null || true)"
+MEMORY_LEVER="$(node "$DESK_ENV_CLI" levers memory 2>/dev/null </dev/null || true)"
 [ "$MEMORY_LEVER" != on ] && [ -d "$DESK_MEMORY_DIR" ] && ADD_DIRS+=(--add-dir "$DESK_MEMORY_DIR")
 
 # lever-part: preflight block start
@@ -282,7 +307,7 @@ AGENTS=OK or AGENTS=BLOCKED — AGENTS=OK only if every one of these is a subage
   PRE_EFFORT_ARGS=()
   PASSED=""
   FINGERPRINT=""
-  if [ "$(node "$DESK_ENV_MJS" levers preflight 2>/dev/null </dev/null || true)" = on ]; then
+  if [ "$(node "$DESK_ENV_CLI" levers preflight 2>/dev/null </dev/null || true)" = on ]; then
     PRE_EFFORT_ARGS=(--effort low)
     MASK_ARGS=(--mask "WORKTREE=$WT" --mask "TICKET=$TICKET" --mask "BRANCH=$BRANCH")
     # With an app per database, `database=` lists each: the first keeps the one mask name.
@@ -594,12 +619,12 @@ $(cat "$CONTRACT_DIR/$f")"
   done
 fi
 # The worker's display name, <repo>-ticket-<KEY>: one name per ticket however often it respawns.
-WORKER_NAME="$(node "$DESK_ENV_MJS" get gh-repo 2>/dev/null </dev/null; true)"
+WORKER_NAME="$(node "$DESK_ENV_CLI" get gh-repo 2>/dev/null </dev/null; true)"
 WORKER_NAME="${WORKER_NAME##*/}-ticket-$TICKET"
 # A batch base (queue.mjs set-batch base=…) arrives as DESK_DEFAULT_BRANCH. The skills read
 # <default> from config §0, which still names the repo default, so the worker is told outright.
-CFG_DEFAULT="$(node "$DESK_ENV_MJS" get default-branch 2>/dev/null </dev/null; true)"
-CFG_ROW="$(DESK_DEFAULT_BRANCH='' node "$DESK_ENV_MJS" get default-branch 2>/dev/null; true)"
+CFG_DEFAULT="$(node "$DESK_ENV_CLI" get default-branch 2>/dev/null </dev/null; true)"
+CFG_ROW="$(DESK_DEFAULT_BRANCH='' node "$DESK_ENV_CLI" get default-branch 2>/dev/null; true)"
 if [ -n "$CFG_DEFAULT" ] && [ "$CFG_DEFAULT" != "$CFG_ROW" ]; then
   SYSTEM="$SYSTEM
 
@@ -644,8 +669,12 @@ fi
 # phase0-report.mjs, and its start, model and effort into the log for worker-cost.mjs. A record that
 # cannot be written never stops a spawn. AUTOPILOT_MODEL_FALLBACK (from pass.mjs) is the model the
 # worker-model lever drew that the CLI could not start on, so this start runs on the row's model, and
-# AUTOPILOT_FINDER_FALLBACK the same for the finder-model lever's finders.
+# AUTOPILOT_FINDER_FALLBACK the same for the finder-model lever's finders. The start names its attempt,
+# its runner, and a Codex build's subscription, which its exit and stop rows are read against.
+RUNNER=claude
+[ -z "$CODEX_HOME_DIR" ] || RUNNER=codex
 node "$BIN/phase0-report.mjs" spawn-line --ticket "$TICKET" --session "$SID" --stage "$START" --model "${MODEL:-default}" \
+  ${AUTOPILOT_ATTEMPT:+--attempt "$AUTOPILOT_ATTEMPT"} --runner "$RUNNER" ${CODEX_SUB:+--subscription "$CODEX_SUB"} \
   ${ENDPOINT:+--endpoint "${ENDPOINT%% *}" --endpoint-url "${ENDPOINT#* }"} \
   ${AUTOPILOT_MODEL_FALLBACK:+--model-fallback "$AUTOPILOT_MODEL_FALLBACK"} \
   ${AUTOPILOT_MODEL_FALLBACK_WHY:+--model-fallback-why "$AUTOPILOT_MODEL_FALLBACK_WHY"} \
@@ -684,7 +713,7 @@ fi
 # The commit author and committer, from config §1 Git author name / email. A worker is refused
 # `git config` and `git -c`, so without these its commits carry the name and hostname email git
 # guesses. A row that is unset or `none` sets nothing; one desk cannot read is warned about and sets nothing.
-if GIT_AUTHOR_ROW="$(node "$DESK_ENV_MJS" git-author 2>/dev/null </dev/null)"; then
+if GIT_AUTHOR_ROW="$(node "$DESK_ENV_CLI" git-author 2>/dev/null </dev/null)"; then
   IFS="$(printf '\t')" read -r GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL <<EOF
 $GIT_AUTHOR_ROW
 EOF
@@ -719,15 +748,27 @@ export DESK_TOKEN_LOG_MJS="$BIN/token-log.mjs" DESK_TOKEN_STATE="$STATE"
 endpoint_launch "$SID" ${AUTOPILOT_RESUME:+--resume}
 # A supervisor's tick deletes the files it has seen; with none installed, nothing older than a day is kept.
 find "$DESK_EXITS_DIR" -type f -mtime +0 -delete 2>/dev/null || true
-# ${arr[@]+"${arr[@]}"}: bash 3.2 (stock macOS) treats an empty array as unbound under set -u.
-desk_detach bash -c 'round() { node "$DESK_TOKEN_LOG_MJS" record --state "$DESK_TOKEN_STATE" --ticket "$DESK_EXIT_KEY" --session "$DESK_EXIT_SID" --log "$DESK_WORKER_LOG" </dev/null >/dev/null 2>&1 || true; }
+# Runs the worker, records its round in the token log, then writes its exit record and the wake-up file.
+EXIT_WRAP='round() { node "$DESK_TOKEN_LOG_MJS" record --state "$DESK_TOKEN_STATE" --ticket "$DESK_EXIT_KEY" --session "$DESK_EXIT_SID" --log "$DESK_WORKER_LOG" </dev/null >/dev/null 2>&1 || true; }
 trap "round; exit 143" TERM HUP INT
 "$@"; rc=$?; trap - TERM HUP INT; at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; rec="$(printf "{\"session\":\"%s\",\"code\":%d,\"at\":\"%s\"}" "$DESK_EXIT_SID" "$rc" "$at")"
 round
 node "$DESK_STOP_MJS" exit "$DESK_EXIT_FILE" "$DESK_EXIT_SID" "$rc" "$at" </dev/null >/dev/null 2>&1 || printf "%s\n" "$rec" > "$DESK_EXIT_FILE"
 tmp="$DESK_EXITS_DIR/.$DESK_EXIT_KEY.$$.tmp"
 { printf "%s\n" "$rec" > "$tmp" && mv -f "$tmp" "$DESK_EXITS_DIR/$DESK_EXIT_KEY.$(date +%s).json"; } 2>/dev/null || rm -f "$tmp" 2>/dev/null
-exit "$rc"' desk-worker \
+exit "$rc"'
+# A Codex coding worker: codex-worker.mjs run, detached the same way, its output appended to the log.
+if [ -n "$CODEX_HOME_DIR" ]; then
+  desk_detach bash -c "$EXIT_WRAP" desk-worker node "$BIN/codex-worker.mjs" run "${CODEX_ARGS[@]}" --session-id "$SID" --branch "$BRANCH" ${BRIEFING:+--brief "$BRIEFING"} \
+    ${AUTOPILOT_ATTEMPT:+--attempt "$AUTOPILOT_ATTEMPT"} ${CODEX_SUB:+--subscription "$CODEX_SUB"} \
+    >> "$LOG" 2>&1 < /dev/null &
+  disown $! 2>/dev/null || true
+  printf '[spawn] ticket=%s pid=? port=%s model=%s session=%s runner=codex%s\n' "$TICKET" "$PORT" "$MODEL" "$SID" "${AUTOPILOT_DRY_RUN:+ (dry run)}"
+  printf '[spawn] log=%s\n' "$LOG"
+  exit 0
+fi
+# ${arr[@]+"${arr[@]}"}: bash 3.2 (stock macOS) treats an empty array as unbound under set -u.
+desk_detach bash -c "$EXIT_WRAP" desk-worker \
   ${ENDPOINT_LAUNCH[@]+"${ENDPOINT_LAUNCH[@]}"} claude -p "$PROMPT" \
   "${RESUME_ARGS[@]}" \
   --name "$WORKER_NAME" \

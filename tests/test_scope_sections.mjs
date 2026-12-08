@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { writeFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildMap, decide, mentions, globRe, loads, parseNameStatus, repoMap, addedExports, changedNames, ALWAYS, LAYERS, suiteHeader, importClosure, changesAgainst, fullScope, BASH32_PR_SLOW } from './scope_sections.mjs';
+import { buildMap, decide, mentions, globRe, loads, parseNameStatus, repoMap, addedExports, changedNames, changedEntries, ALWAYS, LAYERS, suiteHeader, importClosure, changesAgainst, fullScope, BASH32_PR_SLOW } from './scope_sections.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const g = JSON.stringify(got); const w = JSON.stringify(want); const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`); };
@@ -61,13 +61,28 @@ t('a script launched by a path built from a directory is claimed through its lau
 t('a bare name in a spawn is not a launch', claims('desk/bin/lone.mjs'), []);
 t('claims: imports: names in its text claim nothing, its imports do', [claims('desk/bin/lib.sh').includes('test_data.mjs'), claims('bin/tool').includes('test_data.mjs'), claims('desk/bin/lock.mjs').includes('test_data.mjs')], [false, false, true]);
 t('desk-env.mjs is claimed, but nothing is followed through it', [claims('desk/bin/desk-env.mjs'), claims('desk/bin/lone.mjs')], [['test_drive.sh', 'test_pass.mjs'], []]);
+const M = (...paths) => paths.map((path) => ({ status: 'M', path }));
+{
+  // DS-1337 AC2: desk-env's command line is claimed by the suites running it, by path or through
+  // desk-env.sh, which launches it; what it imports is not followed, and a change to it runs only them.
+  const ct = { ...tree,
+    'desk/bin/desk-env.sh': 'desk_get() { node "$DESK_ENV_CLI" get "$1"; }',
+    'desk/bin/desk-env-cli.mjs': "import { x } from './desk-env.mjs';\nimport { lock } from './lock.mjs';\nswitch (cmd) {}",
+    'tests/test_cli.mjs': "// suite: cli\nspawnSync('node', [join(BIN, 'desk-env-cli.mjs'), 'get', 'x'])",
+    'tests/test_sh.sh': '# suite: sh\n. "$B/desk-env.sh"\ndesk_get x',
+  };
+  const cm = buildMap(Object.keys(ct), (p) => ct[p]);
+  const cc = (p) => [...(cm.claims.get(p) ?? [])].sort();
+  t('DS-1337 AC2 the command line is claimed by a suite running it and one sourcing desk-env.sh', cc('desk/bin/desk-env-cli.mjs'), ['test_cli.mjs', 'test_sh.sh']);
+  t('DS-1337 AC2 and nothing it imports is followed', [cc('desk/bin/lock.mjs').includes('test_cli.mjs'), cc('desk/bin/lock.mjs').includes('test_sh.sh')], [false, false]);
+  t('DS-1337 AC2 a change to it runs only them', decide(M('desk/bin/desk-env-cli.mjs'), cm).suites, ['test_cli.mjs', 'test_lint.sh', 'test_sh.sh']);
+}
 t('covers claims documents, not scripts', [claims('skills/desk-b/SKILL.md'), claims('docs/notes.md'), claims('skills/desk-b/bin/helper.mjs')], [['test_docs.mjs'], ['test_docs.mjs'], []]);
 t('a named skill directory claims everything under it', [claims('skills/desk-a/references/one.md'), claims('skills/desk-a/SKILL.md')], [['test_docs.mjs', 'test_skill_a.mjs'], ['test_docs.mjs', 'test_skill_a.mjs']]);
 t('the always-run suites claim nothing', [...map.claims.values()].some((s) => s.has('test_lint.sh')), false);
 t('shell scripts by extension or shebang', [...map.shells].sort(), ['bin/tool', 'desk/bin/drive.sh', 'desk/bin/lib.sh', 'install.sh', 'tests/run.sh', 'tests/test_drive.sh', 'tests/test_lint.sh']);
 
-const M = (...paths) => paths.map((path) => ({ status: 'M', path }));
-const scope = (ch) => { const d = decide(ch, map); return `${d.scope}: ${d.scope === 'full' ? d.reason : d.suites.join(' ')}`; };
+const scope =(ch) => { const d = decide(ch, map); return `${d.scope}: ${d.scope === 'full' ? d.reason : d.suites.join(' ')}`; };
 t('nothing changed', scope([]), 'none: ' + ALWAYS.join(' '));
 t('a script runs its suites and the always set', scope(M('desk/bin/lib.sh')), 'some: test_drive.sh test_lint.sh');
 // The suites checking every test file against the rules for them run on any change under tests/, a
@@ -81,33 +96,62 @@ t('a script runs its suites and the always set', scope(M('desk/bin/lib.sh')), 's
 }
 t('a changed suite runs itself', scope(M('tests/test_docs.mjs')), 'some: test_docs.mjs test_lint.sh');
 t('a shell change lists its scripts for bash 3.2', decide(M('desk/bin/lib.sh'), map).shells, ['bin/tool', 'desk/bin/drive.sh', 'desk/bin/lib.sh', 'tests/test_drive.sh', 'tests/test_lint.sh']);
-t('README.md alone is a document', scope(M('README.md')), 'full: no suite claims README.md');
-t('fail closed: a file no suite claims runs everything', scope(M('desk/bin/lone.mjs')), 'full: no suite claims desk/bin/lone.mjs');
-t('fail closed: a new unclaimed file runs everything', scope([{ status: 'A', path: 'desk/bin/new.mjs' }]), 'full: no suite claims desk/bin/new.mjs');
-t('fail closed: a claimed file beside an unclaimed one', scope(M('desk/bin/lib.sh', 'desk/bin/lone.mjs')), 'full: no suite claims desk/bin/lone.mjs');
+// DS-1337 AC4: a file no suite claims runs only ALWAYS, and is named in `unclaimed`.
+t('DS-1337 AC4 README.md alone runs only the always set', scope(M('README.md')), 'some: test_lint.sh');
+t('DS-1337 AC4 a file no suite claims runs only the always set', scope(M('desk/bin/lone.mjs')), 'some: test_lint.sh');
+t('DS-1337 AC4 and is reported unclaimed, in the reason too', [decide(M('desk/bin/lone.mjs'), map).unclaimed, decide(M('desk/bin/lone.mjs'), map).reason],
+  [['desk/bin/lone.mjs'], '1 changed file(s) reach 1 of 6 suites, and no suite claims desk/bin/lone.mjs (only test_lint.sh covers it)']);
+t('DS-1337 AC4 a new unclaimed file too', [scope([{ status: 'A', path: 'desk/bin/new.mjs' }]), decide([{ status: 'A', path: 'desk/bin/new.mjs' }], map).unclaimed], ['some: test_lint.sh', ['desk/bin/new.mjs']]);
+t('DS-1337 AC4 a claimed file beside an unclaimed one runs the claimed file\'s suites', [scope(M('desk/bin/lib.sh', 'desk/bin/lone.mjs')), decide(M('desk/bin/lib.sh', 'desk/bin/lone.mjs'), map).unclaimed], ['some: test_drive.sh test_lint.sh', ['desk/bin/lone.mjs']]);
+t('DS-1337 AC4 a claimed change reports no unclaimed file', decide(M('desk/bin/lib.sh'), map).unclaimed, []);
 t('tests/run.sh runs everything', scope(M('tests/run.sh')), 'full: tests/run.sh is shared by every suite');
-t('a test helper no suite claims runs everything', scope(M('tests/helper.mjs')), 'full: no suite claims tests/helper.mjs');
-t('a fixture no suite claims runs everything', scope(M('tests/fixtures/a.md')), 'full: no suite claims tests/fixtures/a.md');
+t('DS-1337 AC4 a test helper no suite claims runs only the always set', scope(M('tests/helper.mjs')), 'some: test_lint.sh');
+t('DS-1337 AC4 a fixture no suite claims too', scope(M('tests/fixtures/a.md')), 'some: test_lint.sh');
 t('desk-env.mjs runs everything', scope(M('desk/bin/desk-env.mjs')), 'full: desk/bin/desk-env.mjs is shared by every suite');
 t('config-schema.mjs, the source of desk-env.mjs\'s id tables, runs everything', scope(M('desk/bin/config-schema.mjs')), 'full: desk/bin/config-schema.mjs is shared by every suite');
-t('install.sh no suite claims runs everything', scope(M('install.sh')), 'full: no suite claims install.sh');
+t('DS-1337 AC4 install.sh no suite claims runs only the always set', scope(M('install.sh')), 'some: test_lint.sh');
 t('a workflow runs everything', scope(M('.github/workflows/tests.yml')), 'full: .github/workflows/tests.yml is shared by every suite');
+// DS-1337 AC3: only the tests workflow and the actions it uses are shared; another .github/ file is not.
+t('DS-1337 AC3 the actions the workflow uses run everything', scope(M('.github/actions/setup/action.yml')), 'full: .github/actions/setup/action.yml is shared by every suite');
+t('DS-1337 AC3 another .github/ file is not full', [scope(M('.github/CODEOWNERS')), scope(M('.github/workflows/release.yml')), scope(M('.github/pull_request_template.md'))], ['some: test_lint.sh', 'some: test_lint.sh', 'some: test_lint.sh']);
 t('a root file runs everything', scope(M('.gitignore')), 'full: .gitignore is a root file');
-t('a deletion runs everything', scope([{ status: 'D', path: 'desk/bin/queue.mjs' }]), 'full: desk/bin/queue.mjs was deleted');
-t('a rename runs everything', scope([{ status: 'R', path: 'desk/bin/q2.mjs', from: 'desk/bin/queue.mjs' }]), 'full: desk/bin/queue.mjs was renamed to desk/bin/q2.mjs');
+// DS-1337 AC5: a deleted or renamed file runs the suites that claimed it in the base tree; with no base
+// tree to read, it is still full.
+t('a deletion with no base tree runs everything', scope([{ status: 'D', path: 'desk/bin/queue.mjs' }]), 'full: desk/bin/queue.mjs was deleted, with no base tree to read what claimed it');
+t('a rename with no base tree runs everything', scope([{ status: 'R', path: 'desk/bin/q2.mjs', from: 'desk/bin/queue.mjs' }]), 'full: desk/bin/queue.mjs was renamed to desk/bin/q2.mjs, with no base tree to read what claimed it');
+{
+  // The tree after: queue.mjs is gone, and pass.mjs imports q2.mjs (the rename) or nothing (the deletion).
+  const gone = { ...tree, 'desk/bin/pass.mjs': tree['desk/bin/pass.mjs'].replace("import { q } from './queue.mjs';\n", '') };
+  delete gone['desk/bin/queue.mjs'];
+  const gmap = buildMap(Object.keys(gone), (p) => gone[p]);
+  const gscope = (ch) => { const d = decide(ch, gmap, { before: map }); return [d.scope, d.suites.join(' '), d.unclaimed]; };
+  t('DS-1337 AC5 a deletion runs the suites that claimed it before', gscope([{ status: 'D', path: 'desk/bin/queue.mjs' }, ...M('desk/bin/pass.mjs')]), ['some', 'test_drive.sh test_lint.sh test_pass.mjs', []]);
+  t('DS-1337 AC5 a deletion alone too', gscope([{ status: 'D', path: 'desk/bin/queue.mjs' }]), ['some', 'test_drive.sh test_lint.sh test_pass.mjs', []]);
+  t('DS-1337 AC5 a rename runs the suites that claimed the old path', gscope([{ status: 'R', path: 'desk/bin/q2.mjs', from: 'desk/bin/queue.mjs' }]), ['some', 'test_drive.sh test_lint.sh test_pass.mjs', ['desk/bin/q2.mjs']]);
+  t('DS-1337 AC5 a deleted file nothing claimed before is unclaimed, not full', gscope([{ status: 'D', path: 'desk/bin/lone.mjs' }]), ['some', 'test_lint.sh', ['desk/bin/lone.mjs']]);
+  t('DS-1337 AC5 a deleted foundational file is still full', decide([{ status: 'D', path: 'tests/run.sh' }], gmap, { before: map }).reason, 'tests/run.sh is shared by every suite, and was deleted');
+  t('DS-1337 AC5 a deleted root config file is still full', decide([{ status: 'D', path: '.gitignore' }], gmap, { before: map }).reason, '.gitignore is a root file, and was deleted');
+}
+// DS-1337 AC6: the runner, the environment it gives suites and this script stay full.
+t('DS-1337 AC6 tests/run.sh, suite_env.sh and scope_sections.mjs are still full', [scope(M('tests/run.sh')), scope(M('tests/suite_env.sh')), scope(M('tests/scope_sections.mjs'))],
+  ['full: tests/run.sh is shared by every suite', 'full: tests/suite_env.sh is shared by every suite', 'full: tests/scope_sections.mjs is shared by every suite']);
 t('a file many suites reach runs those suites, not everything', scope(M('desk/bin/lock.mjs')), 'some: test_data.mjs test_drive.sh test_lint.sh test_pass.mjs');
-t('full runs every suite and checks every shell script', [decide(M('install.sh'), map).suites.length, decide(M('install.sh'), map).shells.length], [6, 7]);
+t('full runs every suite and checks every shell script', [decide(M('tests/run.sh'), map).suites.length, decide(M('tests/run.sh'), map).shells.length], [6, 7]);
 // The shell suites tests.yml runs again under bash 3.2: only where a shell script changed.
 t('DS-1312 AC1 a shell change runs its shell suites under bash 3.2', [decide(M('desk/bin/lib.sh'), map).bash32, decide(M('bin/tool'), map).bash32], [['test_drive.sh', 'test_lint.sh'], ['test_drive.sh', 'test_lint.sh']]);
 t('DS-1312 AC2 a change with no shell script plans no bash 3.2 suite, at any scope', [decide(M('desk/bin/lock.mjs'), map).bash32, decide(M('README.md'), map).bash32, decide(M('tests/test_pass.mjs'), map).bash32, decide([], map).bash32], [[], [], [], []]);
 t('DS-1312 a change to the bash 3.2 lane wiring alone runs the bash 3.2 suites', [decide(M('.github/actions/bash32/action.yml'), map).bash32, decide(M('.github/workflows/tests.yml'), map).bash32, decide(M('.github/workflows/nightly-macos.yml'), map).bash32], [['test_drive.sh', 'test_lint.sh'], ['test_drive.sh', 'test_lint.sh'], []]);
-t('DS-1312 a full scope with a shell change runs every shell suite; a deleted script counts', [decide(M('install.sh'), map).bash32, decide([{ status: 'D', path: 'desk/bin/gone.sh' }], map).bash32], [['test_drive.sh', 'test_lint.sh'], ['test_drive.sh', 'test_lint.sh']]);
+t('DS-1312 a full scope with a shell change runs every shell suite; a deleted script counts', [decide(M('tests/run.sh'), map).bash32, decide([{ status: 'D', path: 'desk/bin/gone.sh' }], map).bash32], [['test_drive.sh', 'test_lint.sh'], ['test_drive.sh', 'test_lint.sh']]);
 {
-  // AC3: a pull request's bash 3.2 lane leaves the suites too slow under bash 3.2 to the push to main.
+  // AC3: a pull request's bash 3.2 lane leaves the suites too slow under bash 3.2 to the macOS lane.
   const stree = { ...tree, 'tests/test_pass_spawns.sh': '# suite: pass: spawns\n"$SRC/desk/bin/drive.sh"' };
   const smap = buildMap(Object.keys(stree), (p) => stree[p]);
-  t('DS-1312 AC3 a pull request plans no BASH32_PR_SLOW suite under bash 3.2, a push to main does', [[...BASH32_PR_SLOW], decide(M('desk/bin/drive.sh'), smap).suites.includes('test_pass_spawns.sh'), decide(M('desk/bin/drive.sh'), smap).bash32, decide(M('install.sh'), smap).bash32, fullScope(smap, '--full').bash32], [['test_pass_spawns.sh'], true, ['test_drive.sh', 'test_lint.sh'], ['test_drive.sh', 'test_lint.sh'], ['test_drive.sh', 'test_lint.sh', 'test_pass_spawns.sh']]);
+  t('DS-1312 AC3 a pull request plans no BASH32_PR_SLOW suite under bash 3.2', [[...BASH32_PR_SLOW], decide(M('desk/bin/drive.sh'), smap).suites.includes('test_pass_spawns.sh'), decide(M('desk/bin/drive.sh'), smap).bash32, decide(M('tests/run.sh'), smap).bash32], [['test_pass_spawns.sh'], true, ['test_drive.sh', 'test_lint.sh'], ['test_drive.sh', 'test_lint.sh']]);
+  const push = fullScope(smap, '--full');
+  t('DS-1360 AC1 a push plans every suite, no bash 3.2 suite, and every shell script for the bash 3.2 scan', [push.suites.includes('test_pass_spawns.sh'), push.bash32, push.shells.length > 0 && push.shells.length === smap.shells.size], [true, [], true]);
 }
+// DS-1337 AC4 meets DS-1312: an unclaimed shell script runs only the always set, and only its shell suites under bash 3.2.
+t('an unclaimed shell script runs bash 3.2 only on the always set', [scope(M('install.sh')), decide(M('install.sh'), map).bash32], ['some: test_lint.sh', ['test_lint.sh']]);
 // A suite that replays other suites claims them with a covers: glob, and nothing they name.
 const replay = { ...tree, 'tests/test_replay.sh': '# suite: replay\n# covers: tests/test_d*.sh\nbash compare.sh' };
 const rmap = buildMap(Object.keys(replay), (p) => replay[p]);
@@ -134,7 +178,8 @@ t('issue-1760 a covers file glob claims the scripts and documents it matches',
   [fclaims('skills/desk-b/bin/helper.mjs'), fclaims('skills/desk-b/SKILL.md'), fclaims('skills/desk-a/SKILL.md').includes('test_listed.mjs')], [['test_listed.mjs'], ['test_docs.mjs', 'test_listed.mjs'], false]);
 t('issue-1760 a covers file path claims a script as naming it does: changing it runs that suite, not everything', [decide(M('desk/bin/lone.mjs'), fmap).scope, decide(M('desk/bin/lone.mjs'), fmap).suites.includes('test_listed.mjs')], ['some', true]);
 t('issue-1760 a script a covers file glob and another suite claim runs both', [decide(M('desk/bin/lock.mjs'), fmap).scope, ['test_listed.mjs', 'test_pass.mjs'].map((x) => decide(M('desk/bin/lock.mjs'), fmap).suites.includes(x))], ['some', [true, true]]);
-t('issue-1760 a script only a covers file glob claims is unclaimed: changing it runs everything', decide(M('skills/desk-b/bin/helper.mjs'), fmap).reason, 'no suite claims skills/desk-b/bin/helper.mjs bar a covers file glob');
+t('issue-1760 a script only a covers file glob claims is unclaimed: changing it runs the globbing suites and names it', [decide(M('skills/desk-b/bin/helper.mjs'), fmap).suites, decide(M('skills/desk-b/bin/helper.mjs'), fmap).unclaimed],
+  [['test_lint.sh', 'test_listed.mjs'], ['skills/desk-b/bin/helper.mjs']]);
 t('issue-1760 a covers: line glob still claims no script', fclaims('desk/bin/lock.mjs').includes('test_globbed.mjs'), false);
 t('issue-1760 the covers file is claimed by the suite naming it, so changing it runs that suite', decide(M('tests/x.covers'), fmap).suites.includes('test_listed.mjs'), true);
 }
@@ -158,7 +203,7 @@ t('DS-986 AC2 an L3 suite runs for a file it claims directly', local(M('desk/bin
 t('DS-986 AC2 and for a change to the suite itself', local(M('tests/test_e2e.sh')), ['some', 'test_e2e.sh test_lint.sh', '']);
 t('DS-986 AC2 one direct claim among the changed files runs it, and it is not left for CI', local(M('desk/bin/queue.mjs', 'desk/bin/pass.mjs')), ['some', 'test_drive.sh test_e2e.sh test_lint.sh test_pass.mjs', '']);
 t('DS-986 AC3 L1 and L2 suites reached through imports run as without l3Direct', [local(M('desk/bin/queue.mjs'))[1], decide(M('desk/bin/queue.mjs'), lmap).suites.filter((s) => !s.startsWith('test_e2e')).join(' ')], ['test_drive.sh test_lint.sh test_pass.mjs', 'test_drive.sh test_lint.sh test_pass.mjs']);
-t('DS-986 AC4 a full scope runs every suite, L3 included', local(M('install.sh')), ['full', lmap.suites.map((s) => s.file).join(' '), '']);
+t('DS-986 AC4 a full scope runs every suite, L3 included', local(M('tests/run.sh')), ['full', lmap.suites.map((s) => s.file).join(' '), '']);
 t('DS-986 AC5 without l3Direct (CI) L3 suites are selected through imports as before, and nothing is left',
   [decide(M('desk/bin/queue.mjs'), lmap).suites.join(' '), 'ci' in decide(M('desk/bin/queue.mjs'), lmap), decide(M('desk/bin/queue.mjs'), lmap).reason],
   ['test_drive.sh test_e2e.sh test_lint.sh test_pass.mjs', false, '1 changed file(s) reach 4 of 8 suites']);
@@ -200,6 +245,46 @@ const S = (after) => [{ status: 'M', path: 'desk/bin/config-schema.mjs', exports
 t('DS-976 AC1 config-schema.mjs gaining an export runs the suites that use it', cscope(S(`${schema}export const newRow = 1;\n`)), 'some: test_lint.sh test_schema_user.mjs');
 t('DS-976 AC2 an edited config-schema.mjs export runs everything', cscope(S(schema.replace("export const EXTRA_MODELS = ['finder', 'text'];", "export const EXTRA_MODELS = ['finder', 'text', 'other'];"))), 'full: desk/bin/config-schema.mjs is shared by every suite');
 t('DS-976 AC3 a removed config-schema.mjs export runs everything', cscope(S(schema.replace("export const LEVERS_AUTO = 'auto';\n", ''))), 'full: desk/bin/config-schema.mjs is shared by every suite');
+// DS-1337 AC1: a change that only edits, adds or removes config-schema.mjs's ROWS entries runs the suites
+// using those rows (and those claiming the module directly), not every suite.
+{
+  const sch = (a, b, extra = '') => `import { v } from './rows.mjs';\n\nexport const ROWS = Object.freeze([\n  // the rows\n  v('alpha', '4', 'Alpha', 'text', '${a}'),\n  v('beta', '4', 'Beta', 'text',\n    '${b}'),\n${extra}]);\n\nexport const AFTER = 1;\n`;
+  const base = sch('a', 'b');
+  t('DS-1337 AC1 changedEntries: an edited entry, one carried onto a second line, an added and a removed one', [
+    changedEntries(base, sch('a2', 'b')),
+    changedEntries(base, sch('a', 'b2')),
+    changedEntries(base, sch('a', 'b', "  v('gamma', '4', 'Gamma', 'text', 'g'),\n")),
+    changedEntries(base, base.replace("  v('alpha', '4', 'Alpha', 'text', 'a'),\n", '')),
+    changedEntries(base, base.replace('// the rows', '// the rows, in order')),
+  ], [['alpha'], ['beta'], ['gamma'], ['alpha'], []]);
+  t('DS-1337 AC1 changedEntries: a reorder, a line that is no entry, or any other statement is not entries only', [
+    changedEntries(base, base.replace("  v('alpha', '4', 'Alpha', 'text', 'a'),\n", '').replace(']);', "  v('alpha', '4', 'Alpha', 'text', 'a'),\n]);")),
+    changedEntries(base, sch('a', 'b', '  ...EXTRA,\n')),
+    changedEntries(base, base.replace('AFTER = 1', 'AFTER = 2')),
+    changedEntries(base, sch('a', 'b', "  v('alpha', '4', 'Again', 'text', 'x'),\n")),
+  ], [null, null, null, null]);
+  t('DS-1337 AC1 changedEntries on the real config-schema.mjs', changedEntries(schema, schema.replace("v('done-state', '4', 'Done state', 'text', 'Done')", "v('done-state', '4', 'Done state', 'text', 'Closed')")), ['done-state']);
+  const et = {
+    'desk/bin/rows.mjs': 'export const v = () => 0;',
+    'desk/bin/config-schema.mjs': base,
+    'desk/bin/desk-env.mjs': "import { ROWS } from './config-schema.mjs';\nexport const alphaValue = () => value('alpha');\nexport const y = 1;\n",
+    'desk/bin/other.sh': '#!/usr/bin/env bash\ndesk-env get beta',
+    'tests/run.sh': "#!/usr/bin/env bash\necho \"$(desk-env get 'gamma')\"\nfor name in a; do :; done",
+    'tests/test_registry.mjs': "// suite: registry\nimport { CONFIG_ROWS } from '../desk/bin/desk-env.mjs';",
+    'tests/test_lint.sh': '# suite: lint\n# covers: **',
+    'tests/test_schema.mjs': "// suite: schema\nimport { ROWS } from '../desk/bin/config-schema.mjs';",
+    'tests/test_alpha.mjs': "// suite: first\nimport { alphaValue } from '../desk/bin/desk-env.mjs';",
+    'tests/test_other.sh': '# suite: other\nbash "$SRC/desk/bin/other.sh"',
+    'tests/test_none.mjs': "// suite: none\nimport { y } from '../desk/bin/desk-env.mjs';",
+  };
+  const em = buildMap(Object.keys(et), (p) => et[p]);
+  const es = (entries) => { const d = decide([{ status: 'M', path: 'desk/bin/config-schema.mjs', entries }], em); return `${d.scope}: ${d.scope === 'full' ? d.reason : d.suites.join(' ')}`; };
+  t('DS-1337 AC1 an entry desk-env.mjs code uses runs the suites reaching that code, and those reading every row', es(['alpha']), 'some: test_alpha.mjs test_lint.sh test_registry.mjs test_schema.mjs');
+  t('DS-1337 AC1 an entry a script names runs the suites claiming the script', es(['beta']), 'some: test_lint.sh test_other.sh test_registry.mjs test_schema.mjs');
+  t('DS-1337 AC1 a comment-only change runs the suites claiming the module directly', es([]), 'some: test_lint.sh test_schema.mjs');
+  t('DS-1337 AC1 an entry a foundational file names is still full', es(['gamma']), 'full: desk/bin/config-schema.mjs is shared by every suite, and its changed ROWS entries (gamma) reach: tests/run.sh, shared by every suite, names gamma');
+  t('DS-1337 AC1 a one-word id a foundational file has only as an ordinary word is not full', es(['name']), 'some: test_lint.sh test_registry.mjs test_schema.mjs');  t('DS-1337 AC1 the reason names the entries', decide([{ status: 'M', path: 'desk/bin/config-schema.mjs', entries: ['beta'] }], em).reason.endsWith('narrowed on the changed names in desk/bin/config-schema.mjs ROWS: beta'), true);
+}
 const env = 'import { x } from "./y.mjs";\n\nexport const one = 1;\n\nexport function two(a) {\n  return a;\n}\n';
 t('DS-818 addedExports: new exports, in any place, with comments', addedExports(env, 'import { x } from "./y.mjs";\n\nexport const one = 1;\n// three\nexport const three = (a) => a;\n\nexport function two(a) {\n  return a;\n}\n/** four */\nexport async function four() {}\nexport const FIVE = [\'a\'];\n'), ['three', 'four', 'FIVE']);
 t('DS-818 addedExports: an unchanged module adds none', addedExports(env, env), []);
@@ -398,10 +483,20 @@ t('DS-999 AC1 an edited function and a new one beside it narrow on both', change
 t('DS-999 AC1 and run the suites reaching them', shown(byName(N('desk/bin/desk-env.mjs', placementOld, envPlacement))), ['some', true]);
 const machineOld = envReal.replace('  const v = M.profileValue(machineProfile(), key);', '  const p = machineProfile();\n  const v = p?.sizing[key]?.value ?? p?.hardware[key]?.value;');
 t('DS-999 AC1 machineValue\'s edit is full: PATHS, built on load, names repoRoot, which reaches it', shown(byName(N('desk/bin/desk-env.mjs', machineOld, envReal))),
-  ['full', 'desk/bin/desk-env.mjs is shared by every suite, and the change is not narrowed by name: desk/bin/desk-env.mjs runs one at load: const PATHS = { (repoRoot)']);
-const cliLine = '          for (const w of M.sizingWarnings(M.rewrittenSizing(profile, proposal), hw)) console.log(`\\nwarning: ${w}`);\n';
-t('DS-999 AC2 an edit to the command line, module-level code, is full', byName(N('desk/bin/desk-env.mjs', envReal.replace(cliLine, ''), envReal)).reason,
-  'desk/bin/desk-env.mjs is shared by every suite, and the change is not narrowed by name: a top-level statement that runs code when the module loads changed: if (isMain) {');
+  ['full', 'desk/bin/desk-env.mjs is shared by every suite, and the change is not narrowed by name: desk/bin/desk-env.mjs runs one at load: export const PATHS = { (repoRoot)']);
+// DS-1337 AC2: desk-env's command line is its own module, desk-env-cli.mjs; an edit to it runs the suites
+// running it (those reaching desk-env.sh among them), with or without byName, and not every suite.
+const CLI = 'desk/bin/desk-env-cli.mjs';
+const cliReal = readFileSync(join(R, CLI), 'utf8');
+const cliRunners = real.suites.map((s) => s.file).filter((s) => ALWAYS.includes(s) || real.claims.get(CLI)?.has(s));
+t('DS-1337 AC1 a renamed row on this repo runs test_config_row_refs.mjs, which reads every row', decide([{ status: 'M', path: 'desk/bin/config-schema.mjs', entries: ['jira-cloudid'] }], real).suites?.includes('test_config_row_refs.mjs'), true);
+t('DS-1337 AC2 desk-env.mjs has no command line of its own', [/^if \(isMain\)/m.test(envReal), /^ {2}switch \(cmd\) \{$/m.test(cliReal)], [false, true]);
+const cliLine = '        for (const w of M.sizingWarnings(M.rewrittenSizing(profile, proposal), hw)) console.log(`\\nwarning: ${w}`);\n';
+t('DS-1337 AC2 the fixture line is in the command line', cliReal.includes(cliLine), true);
+for (const [how, d] of [['with byName', byName(N(CLI, cliReal.replace(cliLine, ''), cliReal))], ['in CI', decide(M(CLI), real)]]) {
+  t(`DS-1337 AC2 an edit to the command line runs only the suites running it, ${how}`, [d.scope, d.suites.filter((s) => !cliRunners.includes(s)), d.suites.length < real.suites.length], ['some', [], true]);
+}
+t('DS-1337 AC2 the suites running it include one launching it through desk-env.sh and one running it by path', ['test_desk_env_sh.sh', 'test_test_scope.mjs'].map((s) => cliRunners.includes(s)), [true, true]);
 t('DS-999 AC2 so is an edited top-level call, a class, or a constant a call sets on load', [
   changedNames('export const a = 1;\nsetup();\n', 'export const a = 1;\nsetup(2);\n').full,
   changedNames('export class A {}\n', 'export class A { x() {} }\n').full,
@@ -412,7 +507,12 @@ t('DS-999 AC2 and DEFAULT_BROWSER_PROFILE\'s initializer in desk-env.mjs, which 
 const rowDefaultOld = envReal.replace('const rowDefault = (id) => ROWS.find((e) => e.id === id).default;', 'const rowDefault = (id) => ROWS.find((e) => e.id === id)?.default;');
 t('DS-999 AC2 and a function such an initializer calls: rowDefault, run on load for DEFAULT_BROWSER_PROFILE', [rowDefaultOld !== envReal, changedNames(rowDefaultOld, envReal).names, byName(N('desk/bin/desk-env.mjs', rowDefaultOld, envReal)).reason.includes('runs one at load')],
   [true, ['rowDefault'], true]);
-t('DS-999 AC2 and a function the command line runs before its switch', byName(N('desk/bin/desk-env.mjs', envReal.replace('const pinConfig = () => { pinned = true; };', 'const pinConfig = () => { pinned = !false; };'), envReal)).reason.endsWith('runs one at load: if (isMain) { (pinConfig)'), true);
+{
+  // DS-1337 AC2: a function the command line runs before its switch is an export it imports now, so an
+  // edit to it runs the suites running the command line, not every suite.
+  const d = byName(N('desk/bin/desk-env.mjs', envReal.replace('const pinConfig = () => { pinned = true; };', 'const pinConfig = () => { pinned = !false; };'), envReal));
+  t('DS-1337 AC2 a function the command line runs before its switch runs the suites running it', [d.scope, cliRunners.filter((s) => !ALWAYS.includes(s) && layerOf(s) !== 'L3').filter((s) => !d.suites.includes(s))], ['some', []]);
+}
 t('DS-999 AC3 a removed, renamed or unexported name is full', [
   changedNames(envReal, envReal.replace(/\bexport function repoDirs\(/, 'export function repoDirectories(')).full,
   changedNames(envReal, envReal.replace(/\bexport function repoDirs\(/, 'function repoDirs(')).full,
@@ -426,7 +526,7 @@ t('DS-999 AC5 an edit to a config-schema.mjs function runs the suites reaching i
 t('DS-999 AC5 one TYPES, built on load, reaches is full',byName(N('desk/bin/config-schema.mjs', schema.replace('  if (items == null || isNone(items)) return null;\n  const one', '  if (items == null || isNone(items)) return null;\n  if (!items.length) return undefined;\n  const one'), schema)).reason,
   'desk/bin/config-schema.mjs is shared by every suite, and the change is not narrowed by name: desk/bin/config-schema.mjs runs one at load: export const TYPES = Object.freeze({ (gitAuthorOf)');
 t('DS-999 AC6 the reason names the changed functions', [mem.reason.endsWith(', narrowed on the changed names in desk/bin/desk-env.mjs: linuxMeminfo'), mem.narrowed], [true, ['desk/bin/desk-env.mjs: linuxMeminfo']]);
-t('DS-999 a comment-only change narrows on nothing', changedNames(envReal, envReal.replace('// ---- CLI ---', '// ---- the CLI ---')), { names: [] });
+t('DS-999 a comment-only change narrows on nothing', changedNames(envReal, envReal.replace("// A configured repo's directories from its own config", "// A configured repo's own directories, from its config")), { names: [] });
 t('DS-999 a new helper that runs code on load, or an edit that does not stand alone, is full', [
   changedNames('export const a = 1;\n', 'export const a = 1;\nconst b = read();\n').full,
   changedNames('export function f() {}\nexport const a = 1;\n', 'export function f() {} main();\nexport const a = 1;\n').full,
@@ -760,8 +860,9 @@ try {
   t('cli --github-output writes scope, reason, suites, shells, bash32', [gh.status, lines[0], lines[2] === `suites=${listed.join(' ')}`, lines[3].startsWith('shells='), lines[4] === `bash32=${listed.filter((s) => s.endsWith('.sh') && !BASH32_PR_SLOW.has(s)).join(' ')}`], [0, 'scope=full', true, true, true]);
   writeFileSync(out, '');
   spawnSync(process.execPath, [join(R, 'tests/scope_sections.mjs'), '--full', '--github-output'], { encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: out } });
-  const fullB32 = readFileSync(out, 'utf8').split('\n').find((l) => l.startsWith('bash32='))?.slice(7).split(' ') ?? [];
-  t('DS-1312 cli --full plans every shell suite for bash 3.2', [fullB32.length > 0, fullB32.every((s) => /^test_.*\.sh$/.test(s)), fullB32.length === listed.filter((s) => s.endsWith('.sh')).length, fullB32.includes('test_pass_spawns.sh')], [true, true, true, true]);
+  const fullOut = readFileSync(out, 'utf8').split('\n');
+  const fullShells = fullOut.find((l) => l.startsWith('shells='))?.slice(7).split(' ').filter(Boolean) ?? [];
+  t('DS-1360 AC1 cli --full (a push) writes an empty bash32= and every shell script in shells=', [fullOut.includes('bash32='), fullShells.length > 0, fullShells.includes('tests/bash32_check.sh')], [true, true, true]);
 
   // ---- a worktree's untracked files ---------------------------------------------------------------
   // A desk resume file or a desk-review run's scratch files, left untracked, are not the change.

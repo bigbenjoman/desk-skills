@@ -4,7 +4,7 @@
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d)"; mkdir -p "$T/home" "$T/xdg"
+S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-harness.XXXXXX")"; mkdir -p "$T/home" "$T/xdg"
 trap 'rm -rf "$T"' EXIT
 H="$S/../"skills/desk-setup/bin/harness-rules.py
 export HOME="$T/home" XDG_CONFIG_HOME="$T/xdg" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
@@ -457,6 +457,13 @@ check "  … but keeps a guard this repo's own merge rule still needs" 'jq -e ".
 chmod 000 "$CR/acme__ops/config.md"
 run --ledger "$T/sa.json" --settings "$SA" add "$T/empty.json"
 check "a config desk-env cannot read is named, and its repo gets no sweep rules" '[ $rc -eq 0 ] && [[ "$out" == *"unread   $CR/acme__ops/config.md"* ]] && [[ "$out" == *"DROPPED  allow Bash(gh pr merge * --repo acme/ops --rebase"* ]] && ! grep -q -- "acme/ops" "$SA"'
-chmod 644 "$CR/acme__ops/config.md"; rm -rf "$CR"
+chmod 644 "$CR/acme__ops/config.md"
+# A rollback can make current a release from before desk-env-cli.mjs; the sweep then reads each
+# repo's config through desk-env.mjs, the command line there, rather than naming every config unread.
+rm "$HOME/.claude/desk/bin"; mkdir -p "$HOME/.claude/desk/bin"; ln -s "$S/../desk/bin/desk-env.mjs" "$HOME/.claude/desk/bin/desk-env.mjs"
+mkrepo rb; printf '.claude/settings.local.json\n' > "$T/rb/.gitignore"; RB="$T/rb/.claude/settings.local.json"
+run --ledger "$T/rb.json" --settings "$RB" add "$T/empty.json"
+check "DS-1305: with only desk-env.mjs in the release, the sweep still reads each repo's config" '[ $rc -eq 0 ] && [[ "$out" != *unread* ]] && grep -qF -- "--repo acme/ops --rebase --match-head-commit" "$RB"'
+rm -rf "$CR"
 
 echo; echo "$PASS passed, $FAIL failed"; [ $FAIL = 0 ]

@@ -13,7 +13,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"
-T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-compare.XXXXXX")"; trap 'rm -rf "$T"' EXIT
 # compare_pass.sh caches a base commit's recording here, never in the real cache.
 export XDG_CACHE_HOME="$T/cache"
 PASS=0; FAIL=0
@@ -35,7 +35,7 @@ console.log('A-1 is $3 at ' + new Date().toISOString() + ' from ' + import.meta.
 EOF
   cat > "$T/$1/tests/test_pass.sh" <<'EOF'
 #!/usr/bin/env bash
-SRC="$(cd "$(dirname "$0")/.." && pwd)"; B="$SRC/desk/bin"; D="$(mktemp -d)"
+SRC="$(cd "$(dirname "$0")/.." && pwd)"; B="$SRC/desk/bin"; D="$(mktemp -d "${TMPDIR:-/tmp}/test-compare.XXXXXX")"
 export DESK_QUEUE="$D/queue.json"
 echo '{"tickets":{"A-1":{"state":"triaged","added_at":"2026-01-02T03:04:05Z"}}}' > "$DESK_QUEUE"
 out=$(node "$B/pass.mjs" 2>&1)
@@ -147,7 +147,7 @@ check "an elapsed time in worded minutes an hour apart is listed" '[ $rc = 1 ] &
 cut='set state=running worktree=${import.meta.url} port=4770 idle_pas… — fetching ${process.env.SHA} failed'
 fieldtree cut1 "why: \`$cut\`" "failed: $cut"
 fieldtree cut2 "why: \`set state=running worktree=\${import.meta.url} port=47705 idle_passes=0 lo… — fetching \${process.env.SHA} failed\`" 'failed: set state=running worktree=${import.meta.url} port=47705 idle_passes=0 log_bytes=97 — fetching ${process.env.SHA} failed'
-printf '#!/usr/bin/env bash\nD="$(mktemp -d)"; export DESK_QUEUE="$D/queue.json"\necho %s > "$DESK_QUEUE"\n' "'{\"tickets\":{}}'" > "$T/cut1/tests/test_pass.sh"
+printf '#!/usr/bin/env bash\nD="$(mktemp -d "${TMPDIR:-/tmp}/cut.XXXXXX")"; export DESK_QUEUE="$D/queue.json"\necho %s > "$DESK_QUEUE"\n' "'{\"tickets\":{}}'" > "$T/cut1/tests/test_pass.sh"
 printf 'case "$PWD" in */base) export SHA=4a1f0c2e9 ;; *) export SHA=8b2e1d3f7 ;; esac\nnode desk/bin/pass.mjs; echo "ok   the pass"\n' >> "$T/cut1/tests/test_pass.sh"
 cp "$T/cut1/tests/test_pass.sh" "$T/cut2/tests/test_pass.sh"
 cmp "$T/cut1" "$T/cut2"
@@ -256,7 +256,7 @@ console.log($2);
 EOF
   cat > "$T/$1/tests/test_pass.sh" <<'EOF'
 #!/usr/bin/env bash
-SRC="$(cd "$(dirname "$0")/.." && pwd)"; B="$SRC/desk/bin"; D="$(mktemp -d)"
+SRC="$(cd "$(dirname "$0")/.." && pwd)"; B="$SRC/desk/bin"; D="$(mktemp -d "${TMPDIR:-/tmp}/test-compare.XXXXXX")"
 export DESK_QUEUE="$D/queue.json" DESK_USAGE_DIR="${CMP_PROBE_USAGE:-$D/usage}"; mkdir -p "$DESK_USAGE_DIR"
 echo '{"tickets":{"A-1":{"state":"triaged"}}}' > "$DESK_QUEUE"
 echo $(( $(date +%s) * 1000 - 600000 )) > "$DESK_USAGE_DIR/probe.at"
@@ -321,7 +321,7 @@ mkdir -p "$T/commits/desk/bin" "$T/commits/tests"
 echo "console.log('heads ' + process.env.C1 + ' ' + process.env.C2);" > "$T/commits/desk/bin/pass.mjs"
 cat > "$T/commits/tests/test_pass.sh" <<'EOF'
 #!/usr/bin/env bash
-SRC="$(cd "$(dirname "$0")/.." && pwd)"; D="$(mktemp -d)"
+SRC="$(cd "$(dirname "$0")/.." && pwd)"; D="$(mktemp -d "${TMPDIR:-/tmp}/test-compare.XXXXXX")"
 c(){ git init -q "$D/$1" && git -C "$D/$1" -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m same && git -C "$D/$1" rev-parse HEAD; }
 C1=$(c one); case "$SRC" in */head) sleep 1 ;; esac; C2=$(c two)
 C1=$C1 C2=$C2 node "$SRC/desk/bin/pass.mjs" >/dev/null; echo "ok   the commits"

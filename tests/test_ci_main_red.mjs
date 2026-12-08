@@ -28,21 +28,21 @@ t('a timed-out scheduled run is red', mac(run('timed_out', 9, { event: 'schedule
 t('a cancelled push run is red', mac(run('cancelled', 1), run('success', 3)).red, true);
 t('a later green push supersedes a cancelled scheduled run', mac(run('success', 1), run('cancelled', 9, { event: 'schedule' })).red, false);
 const stale = mac(run('success', 40));
-t('a run over 36 h old is red', stale.red, true);
+t('a run over 12 h old is red', stale.red, true);
 t('and says it is stale, with the age', /stale: the latest run that finished started 40 h ago/.test(stale.line), true);
-t('35 h is still fresh', mac(run('success', 35)).red, false);
+t('DS-1309 AC5 a run 13 h old is stale', /stale: the latest run that finished started 13 h ago/.test(mac(run('success', 13)).line), true);
+t('11 h is still fresh', mac(run('success', 11)).red, false);
 t('the age is the latest not-cancelled run, past a cancelled one', /started 50 h ago/.test(mac(run('cancelled', 2), run('success', 50)).line), true);
 t('only cancelled runs: red and stale', /stale: no run on main finished without being cancelled/.test(mac(run('cancelled', 2), run('cancelled', 26)).line), true);
 t('no run at all is red', mac().red, true);
-// The gate skips a schedule after a lane run under 24 h old, so up to about 48 h can pass between suite
-// runs; a push in that gap finishes its tests run before its macOS run, which is then running.
-t('over 36 h old with a run on main in progress: not stale', macosLane([run('success', 40)], NOW, true).red, false);
+// A run on main in progress is the latest run, so the lane is not stale while it runs.
+t('over 12 h old with a run on main in progress: not stale', macosLane([run('success', 40)], NOW, true).red, false);
 t('a run in progress does not hide a failure', macosLane([run('failure', 40)], NOW, true).red, true);
 // A scheduled run that skipped the suite is no result; it keeps the lane fresh only on the commit last tested.
 t('a skipped schedule run on another commit does not freshen a stale lane', mac(run('success', 1, { event: 'schedule', skipped: true, headSha: 'fedcba9876' }), run('success', 40)).red, true);
 t('DS-1308 a skip on the commit last tested keeps a quiet main fresh', mac(run('success', 1, { event: 'schedule', skipped: true }), run('success', 40)).red, false);
 t('DS-1308 but not a red one', mac(run('success', 1, { event: 'schedule', skipped: true }), run('failure', 40)).red, true);
-t('DS-1308 a skip older than 36 h keeps nothing fresh', mac(run('success', 37, { event: 'schedule', skipped: true }), run('success', 40)).red, true);
+t('DS-1308 a skip older than 12 h keeps nothing fresh', mac(run('success', 13,{ event: 'schedule', skipped: true }), run('success', 40)).red, true);
 t('DS-1308 a replaced run on that commit is no skip', mac(run('cancelled', 1, { skipped: true }), run('success', 40)).red, true);
 t('nor hide a red one', mac(run('success', 1, { event: 'schedule', skipped: true }), run('failure', 20)).red, true);
 t('a skipped schedule run over a green lane is green', mac(run('success', 1, { event: 'schedule', skipped: true }), run('success', 20)).red, false);
@@ -122,6 +122,17 @@ const gaps = slots.map((s, i) => ((slots[(i + 1) % slots.length] - s + 1440) % 1
 t('DS-1308 AC3 at most 4 slots a day, every day', slots.length >= 1 && slots.length <= 4 && slots.every(Number.isFinite), true);
 t('DS-1308 AC3 about 6 h apart', gaps.every((g) => g >= 5 && g <= 7), true);
 t('DS-1308 AC1 the lane runs on its schedule and a dispatch, never a push', `${WF.on.value || '(block)'} ${Object.keys(triggers).join()}`, '(block) schedule,workflow_dispatch');
+
+// The alarm starts only for main's runs, so another branch's run never replaces main's waiting one in
+// its concurrency group; the job's condition still keeps only main's own runs.
+{
+  const red = parseWorkflow(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '.github', 'workflows', 'ci-main-red.yml'), 'utf8'));
+  const on = mapping(red.on.block), run = mapping(on.workflow_run?.block ?? []);
+  t('DS-1361 AC1 a completed run starts the alarm only on main', `${run.workflows?.value} ${run.types?.value} ${run.branches?.value}`, '[tests, macOS] [completed] [main]');
+  t('DS-1361 AC4 the daily schedule still runs it', `${Object.keys(on).join()} ${(on.schedule?.block ?? []).map(keyOf).map((kv) => kv && unquote(kv.value)).join()}`, "workflow_run,schedule 47 6 * * *");
+  const cond = red.jobs.find((j) => j.id === 'track')?.keys.if?.block.map((l) => l.text).join(' ') ?? '';
+  t('DS-1361 AC2 AC3 the job still keeps only main\'s own push, schedule and dispatch runs', ['github.event_name == \'schedule\'', 'head_branch == \'main\'', 'head_repository.full_name == github.repository', 'event == \'push\'', 'event == \'schedule\'', 'event == \'workflow_dispatch\''].every((s) => cond.includes(s)), true);
+}
 
 // The slow and flaky suites in the shard result files.
 const shards = ['rc=0\nfailed=\nflaked=test_b.sh\nslow=test_a.mjs=41.250/30\n', 'rc=0\nfailed=\nflaked=test_b.sh test_c.mjs\nslow=\n', 'rc=0\nfailed=\nflaked=\n'];
@@ -237,6 +248,17 @@ exit 0
   t('DS-1340 AC3 alarm: a new issue for a replaced run names it, not the daily check', /^issue create --label ci-main-red --title [^\n]* --body \*\*macOS\*\* finished \*\*cancelled\*\* before any shard started on main at 1111111: u11$/m.test(named.gh.join('\n')), true);
   put('issues.json', [{ number: 9 }]);
   t('DS-1340 AC3 alarm: and an open issue gets no comment for it', cli(['alarm'], replaced).gh.some((l) => l.startsWith('issue comment')), false);
+
+  // DS-1359: pushes to main share one tests group too, so a waiting tests run can be replaced.
+  const testsCut = (id) => ({ RUN_ID: id, RUN_NAME: 'tests', RUN_EVENT: 'push', RUN_URL: `u${id}`, RUN_SHA: '3333333', RUN_CONCLUSION: 'cancelled', RUN_CREATED: live(0) });
+  put('jobs-30.json', { jobs: [] });
+  put('jobs-31.json', { jobs: [{ name: 'plan', conclusion: 'success', steps: [{ name: 'Set up job' }] }, { name: 'shard 1/6', conclusion: 'cancelled', steps: [{ name: 'Set up job' }] }] });
+  const redCut = cli(['alarm'], testsCut('30'));
+  t('DS-1359 alarm: a replaced tests run adds no comment to the open issue', [redCut.gh.some((l) => l.startsWith('issue comment')), redCut.gh.includes('issue edit 9 --add-assignee owner1')].join(), 'false,true');
+  t('DS-1359 alarm: a tests run cancelled after its jobs started still comments', cli(['alarm'], testsCut('31')).gh.some((l) => l.startsWith('issue comment 9 --body **tests** finished **cancelled** on main')), true);
+  put('runs-nightly-macos.yml.json', [{ databaseId: 10, conclusion: 'success', event: 'push', url: 'u10', headSha: '0000000', createdAt: live(3) }]);
+  const greenCut = cli(['alarm'], testsCut('30'));
+  t('DS-1359 alarm: the issue closes without naming a replaced tests run as passing', [greenCut.gh.includes('issue close 9'), greenCut.gh.some((l) => /^issue comment 9 --body Green again: the latest/.test(l))].join(), 'true,true');
   put('issues.json', []);
 
   // 60 runs replaced before any shard started fill the first page and more; the green run is 61st.
