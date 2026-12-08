@@ -242,6 +242,18 @@ const putOff = (ticket, question, dir = '/state', cause = null) => ({ ticket, qu
   t('DS-1109 AC3 a triage park still held behind a blocker keeps it', lifts(freed(lanePark({ held_by: 'AB-9' }))), '[]');
   const shFreed = run({ ...snap(byKey({ key: 'AB-1', state: 'triaged' }), { putOffs: [putOff('AB-1', 'q', '/state', 'held')] }), modes: modes('on', { 'reconcile-keyed-waits': 'shadow' }) });
   t('DS-1109 AC3 at shadow it is said once, nothing lifted', j([lifts(shFreed), shFreed.notes.length]), j(['[]', 1]));
+  // The hold put off as its own needs-you item (link:<T>:<B>, unpromoted:<T>:<B>) goes once T no longer
+  // waits on B; an item of another blocker, or one whose link still stands, keeps its own.
+  const items = [putOff('link:AB-1:AB-2', 'link:AB-1:AB-2 link', '/state', 'link'), putOff('unpromoted:AB-1:AB-2', 'unpromoted:AB-1:AB-2 unpromoted', '/state', 'unpromoted'),
+    putOff('link:AB-1:AB-9', 'link:AB-1:AB-9 link', '/state', 'link')];
+  const itemRun = (x) => lifts(run(snap(byKey(x), { putOffs: items })));
+  t('DS-1109 AC3 a hold\'s link and unpromoted items lose their not-now once it is released', itemRun({ key: 'AB-1', state: 'triaged' }),
+    j([['link:AB-1:AB-2', 'link:AB-1:AB-2 link'], ['unpromoted:AB-1:AB-2', 'unpromoted:AB-1:AB-2 unpromoted'], ['link:AB-1:AB-9', 'link:AB-1:AB-9 link']]));
+  t('DS-1109 AC3 a hold still behind AB-9 keeps that item, not AB-2\'s', itemRun(held('AB-1', 'AB-9')),
+    j([['link:AB-1:AB-2', 'link:AB-1:AB-2 link'], ['unpromoted:AB-1:AB-2', 'unpromoted:AB-1:AB-2 unpromoted']]));
+  t('DS-1109 AC3 a link still marked (a cycle) keeps its item', itemRun({ key: 'AB-1', state: 'triaged', cycle_link: 'AB-2|AB-9' }), j([['unpromoted:AB-1:AB-2', 'unpromoted:AB-1:AB-2 unpromoted']]));
+  t('DS-1109 AC3 a merge still ordered after AB-2 keeps its items', itemRun({ key: 'AB-1', state: 'done', merge_after: 'AB-2' }), j([['link:AB-1:AB-9', 'link:AB-1:AB-9 link']]));
+  t('DS-1109 AC3 an item of a ticket not queued here keeps it', lifts(run(snap(byKey({ key: 'AB-5', state: 'triaged' }), { putOffs: items }))), '[]');
 }
 {
   // AC4 Done in Jira, its PR still open

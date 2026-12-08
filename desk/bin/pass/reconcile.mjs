@@ -39,7 +39,7 @@ import { isHeld, holdsKept, stoppedHold, dateHeld, personStepPark, mergedCurrent
 import { PR_UNTIL } from '../asks.mjs';
 import { closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { outsideLanded } from './parks.mjs';
-import { openPrLine } from './shared.mjs';
+import { openPrLine, keysOf } from './shared.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { mergedPrs } from '../queue-store.mjs';
 import { parkClass, WAITING_CLASSES } from '../failure-class.mjs';
@@ -268,9 +268,25 @@ function* keyedPark(t, s, truths) {
 // A hold released by any step (the merge driver's release_chain, the pass's release-due, a triage park's
 // lifted holds, an outside hold, a person) leaves its not-now behind it: each `held` put-off of a queued
 // ticket that no longer holds is lifted in the pass after, deadline and all. One still held keeps its own.
+// A hold shown as its own item (needs-you `link:<T>:<B>`, cause `link`, or `unpromoted:<T>:<B>`, cause
+// `unpromoted`) is put off under that item's key, so it goes the same way once queued T no longer waits
+// on B: no hold on it, no merge order on it, and no link marker (Won't Do, dropped, cycle) still naming it.
+const HOLD_ITEMS = { link: 'link', unpromoted: 'unpromoted' };
+const LINK_MARKERS = ['wont_do_link', 'dropped_link', 'cycle_link'];
+export function holdItemGone(tickets, item) {
+  const m = /^(link|unpromoted):([^:]+):(.+)$/.exec(String(item));
+  const t = m && tickets[m[2]];
+  if (!t) return false;
+  const b = m[3];
+  if (holdsKept(t) && blockersOf(t).includes(b)) return false;
+  if (keysOf(t.merge_after).includes(b)) return false;
+  return m[1] !== 'link' || !LINK_MARKERS.some((f) => keysOf(t[f]).includes(b));
+}
 function* releasedHolds(s) {
   const gone = new Set((s.putOffs ?? []).filter((e) => e.cause === 'held' && s.tickets[e.ticket] && !holdsKept(s.tickets[e.ticket])).map((e) => e.ticket));
   for (const k of gone) yield* liftPutOffs(s, k, 'held');
+  const items = new Map((s.putOffs ?? []).filter((e) => HOLD_ITEMS[e.cause] && String(e.ticket).startsWith(`${e.cause}:`) && holdItemGone(s.tickets, e.ticket)).map((e) => [e.ticket, e.cause]));
+  for (const [k, cause] of items) yield* liftPutOffs(s, k, cause);
 }
 
 // An ask (asks.mjs) whose `until` names PRs (#<n>) is closed once every PR it names has merged and every
