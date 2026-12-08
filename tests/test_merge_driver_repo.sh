@@ -4,7 +4,7 @@
 # The real merge-driver.sh --all-batches (merge-driver-repo.sh) over the standing batch and two named
 # batches on bases of their own, set up by merge_driver_setup.sh with the repo's own paths in place of
 # an explicit queue and state: one pid holds or points every batch's lock, a green PR in each batch
-# merges onto that batch's base, a red base holds only its own batch, one `gh pr list` serves a sweep,
+# merges onto that batch's base, a red base holds only its own batch, one PR list (a page at a time) serves a sweep,
 # a sweep's lines are not said again on the next, and TERM lets every lock go. A desk PR no ticket owns
 # into a live batch's base merges in that batch's loop; into a base no live batch owns, in a light loop
 # under the standing grant, which lists a PR without desk's fence and leaves a production branch alone.
@@ -64,7 +64,8 @@ kill -TERM "\$PPID"
 EOF
 chmod +x "$T/stub/sleep"
 sweep(){ : > "$T/gh.log"; rm -f "$T/sleeps"; out=$(MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --all-batches 2>&1); rc=$?; }
-lists(){ grep -c "^pr list" "$T/gh.log"; }
+# The sweep's list asks GraphQL a page at a time (pr_list): with no more open PRs than a page, one call.
+lists(){ grep -cE "^pr list|query DeskPrPage" "$T/gh.log"; }
 # The repo's lock, then the standing batch's, X-1's and Y-1's: each lock's pid, or - with none.
 RL="$SS/merge-driver/repo.lock.d"
 locks(){ for d in "$RL" "$SS/merge-driver.lock.d" "$XS/merge-driver.lock.d" "$YS/merge-driver.lock.d"; do cat "$d/pid" 2>/dev/null || echo -; done | paste -sd' ' -; }
@@ -143,7 +144,7 @@ cp "$T/sq.json" "$SQ"
 
 # ---- a list as long as its limit falls back to each batch's own --------------------------------
 : > "$T/gh.log"; out=$(MERGE_DRIVER_LIST_LIMIT=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --all-batches 2>&1); rc=$?
-check "a PR list at its limit is said once, and each batch lists its own PRs that sweep" 'echo "$out" | grep -q "the open PR list reached its limit of 1, so each batch lists its own this sweep" && [ "$(grep -c "^pr list.*--base" "$T/gh.log")" -ge 3 ]'
+check "a PR list at its limit is said once, and each batch lists its own PRs that sweep" 'echo "$out" | grep -q "the open PR list reached its limit of 1, so each batch lists its own this sweep" && [ "$(grep -cE "^pr list.*--base|query DeskPrPage.* -f base=" "$T/gh.log")" -ge 3 ]'
 
 # ---- waiting with nothing to merge, the driver marks its lock idle; merging, it does not -----------
 idles(){ paste -sd' ' - < "$T/idle.log" 2>/dev/null; }
@@ -341,10 +342,52 @@ rvsweep
 check "DS-1228: a PR an empty standing batch's queue records on its feature base is its own loop's, never the light loop's too" 'echo "$out" | grep -q "merge driver up: .*base=feat/s .*light loop" && [ "$(echo "$out" | grep -c "#303 red at [0-9a-f]*: ")" = 1 ]'
 mv "$SQ.kept" "$SQ"; cp "$T/prs.json" "$T/prs.303"; jq '.["303"].state = "closed"' "$T/prs.303" > "$T/prs.json"
 
+# ---- the sweep's list reads small pages, and asks a page GitHub times out on again, smaller ---------
+# On 7 Dec 2026 a repo with 109 open PRs had GitHub answer gh's one 100-PR list with its checks 502 Bad
+# Gateway on every sweep, so nothing merged. Other authors' PRs count towards the pages too.
+cp "$T/prs.json" "$T/prs.paged"
+jq '. + {"401": {head: "other/401", base: "main", sha: "4010000000000000000000000000000000000000", state: "open", draft: false, author: "someone", checks: [["test", "SUCCESS"]]},
+  "402": {head: "other/402", base: "main", sha: "4020000000000000000000000000000000000000", state: "open", draft: false, author: "someone", checks: []},
+  "403": {head: "other/403", base: "main", sha: "4030000000000000000000000000000000000000", state: "open", draft: true, author: "app/dependabot", checks: []}}' "$T/prs.paged" > "$T/prs.json"
+OPEN_N=$(jq '[.[] | select(.state == "open")] | length' "$T/prs.json")
+sweeplist(){ grep "query DeskPrPage" "$T/gh.log" | grep -v -- " -f base="; }
+psweep(){ : > "$T/gh.log"; rm -f "$T/sleeps"; out=$(MERGE_DRIVER_GREEN_SECS=0 MERGE_DRIVER_PAGE_RETRY_SECS=0 MERGE_DRIVER_PAGE_SIZE="$1" bash "$B/merge-driver.sh" --all-batches 2>&1); rc=$?; }
+psweep 2
+check "the sweep's list reads $OPEN_N open PRs 2 at a time, each page from the last one's cursor" '[ "$(sweeplist | wc -l | tr -d " ")" = $(( (OPEN_N + 1) / 2 )) ] && [ "$(sweeplist | grep -c -- " -F first=2")" = "$(sweeplist | wc -l | tr -d " ")" ] && [ "$(sweeplist | grep -c -- " -f after=")" = $(( (OPEN_N + 1) / 2 - 1 )) ]'
+check "every page's PRs reach the sweep's list, the author's kept, gh's shape kept" 'jq -e "(map(.number) | index(401) == null and index(403) == null) and (map(select(.number == 204))[0] | .author.login == \"tester\" and .statusCheckRollup[0].workflowName == \"ci\" and .reviewDecision == \"\")" "$SS/merge-driver/open-prs.json" >/dev/null && ! echo "$out" | grep -q "could not list PRs"'
+echo 6 > "$T/gh.pagecap"; psweep 25
+check "a page GitHub answers 502 is asked again with half the PRs, said in the log, and the sweep goes on" 'echo "$out" | grep -q "a page of 25 PRs failed (HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)): retry 1 of 3 in 0s, 12 PRs a page" && echo "$out" | grep -q "a page of 12 PRs failed .*retry 2 of 3 in 0s, 6 PRs a page" && sweeplist | tail -1 | grep -q -- " -F first=6" && ! echo "$out" | grep -q "could not list PRs" && jq -e "map(.number) | index(204) != null and index(401) == null" "$SS/merge-driver/open-prs.json" >/dev/null'
+echo 1 > "$T/gh.pagecap"; psweep 25
+check "a list GitHub still refuses at 5 PRs a page is retried 3 times, then said with GitHub's error, and waited on" '[ "$(sweeplist | wc -l | tr -d " ")" = 4 ] && sweeplist | tail -1 | grep -q -- " -F first=5" && echo "$out" | grep -q "could not list PRs (HTTP 502: 502 Bad Gateway" && [ "$(head -1 "$T/sleeps")" = 120 ]'
+rm -f "$T/gh.pagecap"; cp "$T/prs.paged" "$T/prs.json"
+
 # ---- signed out, the one PR list stops the driver -----------------------------------------------
 touch "$T/gh.signedout"
 sweep
 check "a signed-out gh stops the driver, saying so" '[ $rc -eq 1 ] && echo "$out" | grep -q "FAIL: gh is signed out" && [ "$(locks)" = "- - - -" ]'
 rm -f "$T/gh.signedout"
+
+# ---- another author's PRs: no write call on any of them -----------------------------------------
+# Approved and clean, or in conflict, green, and on the very branches the batches' tickets own.
+cat > "$T/prs.json" <<EOF
+{
+  "301": { "author": "teammate", "head": "fix/T-1", "base": "main",   "sha": "$SHA1", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]], "reviewDecision": "APPROVED", "mergeState": "CLEAN" },
+  "302": { "author": "teammate", "head": "fix/T-2", "base": "feat/x", "sha": "$SHA2", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]], "mergeState": "DIRTY" },
+  "303": { "author": "teammate", "head": "fix/T-3", "base": "feat/y", "sha": "$SHA3", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]], "reviewDecision": "APPROVED", "mergeState": "BEHIND" }
+}
+EOF
+bq "$SQ" s1 T-1 -; bq "$XQ" X-1 T-2 feat/x; bq "$YQ" Y-1 T-3 feat/y
+rm -f "$T/merges.log"; : > "$T/all.log"; others=""
+# The shared list, then each batch's own list (the shared one at its limit), two sweeps of each.
+for limit in 1000 1000 0 0; do
+  : > "$T/gh.log"; rm -f "$T/sleeps"; out=$(MERGE_DRIVER_LIST_LIMIT=$limit MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --all-batches 2>&1); rc=$?
+  cat "$T/gh.log" >> "$T/all.log"; others="$others$out"
+done
+out="$others"
+# The author filter is applied locally (by_author: gh's --author is a search), so a list that is not
+# filtered by --author must at least read each PR's author; the Dependabot list names its own author.
+check "DS-1156 AC3: no PR list the driver reads is without its author filter" 'grep -q "^pr list" "$T/all.log" && ! grep "^pr list" "$T/all.log" | grep -Ev -- "--author |--json ([^ ]*,)?author(,| |$)" | grep -q .'
+check "DS-1156 AC3: another author's PR gets no merge, auto-merge, branch update or other write" '[ ! -s "$T/merges.log" ] && ! grep -Eq "^(pr (merge|update-branch|ready|edit|comment|review|close)|run rerun)|mutation" "$T/all.log"'
+check "DS-1156 AC3: the driver reads and names none of them, so it pushes and rebases nothing of theirs" '! grep -Eq "^pr [a-z-]+ 30[123]( |$)" "$T/all.log" && ! echo "$out" | grep -Eq "#30[123]"'
 
 finish repo

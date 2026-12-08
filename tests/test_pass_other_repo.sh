@@ -10,7 +10,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
-T="$(mktemp -d)"; mkdir -p "$T/home" "$T/state/logs" "$T/state/triage" "$T/desk/bin" "$T/stub" "$T/wt"
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-pass-other.XXXXXX")"; mkdir -p "$T/home" "$T/state/logs" "$T/state/triage" "$T/desk/bin" "$T/stub" "$T/wt"
 export HOME="$T/home" DESK_CONFIG_ROOT="$T/home/.config/desk" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
 unset DESK_CONFIG DESK_REPO_OVERRIDE DESK_SLUG DESK_STATE DESK_REPO_DIR DESK_REPO_ROOT DESK_WORKTREES_DIR DESK_DEFAULT_BRANCH \
@@ -82,6 +82,8 @@ chmod +x "$T/stub/claude" "$T/stub/gh" "$T/stub/desk-jira" "$T/stub/lsof"
 
 export PATH="$T/stub:$PATH" DESK_HOME="$T/desk" DESK_AUTOPILOT_STATE="$T/state" \
   DESK_QUEUE="$T/queue.json" AUTOPILOT_MIN_AVAIL_GB=0 AUTOPILOT_HEALTH_CHECKS=off AUTOPILOT_ORCHESTRATOR=test
+# shellcheck source=digest_sent.sh
+. "$S/digest_sent.sh"; digest_sent "$HOME/.desk-autopilot/digest"
 cd "$T/zendesk" || exit 1
 q(){ node "$B/queue.mjs" "$@" >/dev/null 2>&1; }
 qg(){ jq -r ".tickets[\"$1\"]$2" "$DESK_QUEUE"; }

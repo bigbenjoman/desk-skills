@@ -48,14 +48,14 @@ const cli = (dir, args, extra = {}) => {
 };
 // The same through desk-env's passthrough.
 const deskEnv = (dir, args) => {
-  const r = spawnSync(process.execPath, [join(root, 'desk/bin/desk-env.mjs'), 'lease', ...args], { encoding: 'utf8', cwd: S, env: env({ DESK_LEASE_DIR: dir }) });
+  const r = spawnSync(process.execPath, [join(root, 'desk/bin/desk-env-cli.mjs'), 'lease', ...args], { encoding: 'utf8', cwd: S, env: env({ DESK_LEASE_DIR: dir }) });
   return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
 };
 // desk-env preview-slot: the preview-build slot for §4 Vercel's team, taken before a push.
 {
   const conf = (vercel) => { const c = join(S, `conf-${n++}.md`); writeFileSync(c, `## 4. Tracker, tools and team\n| Field | Value |\n|---|---|\n| Vercel | ${vercel} |\n`); return c; };
   const slot = (dir, config, args) => {
-    const r = spawnSync(process.execPath, [join(root, 'desk/bin/desk-env.mjs'), 'preview-slot', ...args], { encoding: 'utf8', cwd: S, env: env({ DESK_LEASE_DIR: dir, DESK_CONFIG: config }) });
+    const r = spawnSync(process.execPath, [join(root, 'desk/bin/desk-env-cli.mjs'), 'preview-slot', ...args], { encoding: 'utf8', cwd: S, env: env({ DESK_LEASE_DIR: dir, DESK_CONFIG: config }) });
     return { code: r.status, out: r.stdout.trim(), err: r.stderr.trim() };
   };
   const d = fresh(); const team = conf('`acme` `web: prj_1`');
@@ -267,7 +267,7 @@ try {
   {
     const d = fresh(); const o = [owner(), owner(), owner()];
     const machine = join(S, 'machine-preview.md');
-    const set = spawnSync(process.execPath, [join(root, 'desk/bin/desk-env.mjs'), 'machine', 'set', 'preview-build-slots=2', `lease-kinds=${ALL_ON}`], { encoding: 'utf8', cwd: S, env: env({ DESK_MACHINE: machine }) });
+    const set = spawnSync(process.execPath, [join(root, 'desk/bin/desk-env-cli.mjs'), 'machine', 'set', 'preview-build-slots=2', `lease-kinds=${ALL_ON}`], { encoding: 'utf8', cwd: S, env: env({ DESK_MACHINE: machine }) });
     t('machine set writes preview-build-slots', set.status, 0);
     const got = o.map((c) => cli(d, ['acquire', 'preview-build', 'acme', '--ttl', '600', '--pid', String(c.pid)], { DESK_MACHINE: machine }));
     t('two preview builds for a team, then refused', got.map((r) => r.code), [0, 0, 3]);

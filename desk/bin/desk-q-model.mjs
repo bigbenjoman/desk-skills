@@ -462,12 +462,18 @@ export { logStage, STAGE_TAIL };
 export { LIVE_MS };
 // Each state reads as a glyph and a word, so it holds without colour. The screen draws five, named
 // by who moves the ticket next; the rest are reasons inside one of them: an untriaged ticket is
-// ready, and one held outside the batch or whose worker stopped needs the user.
+// waiting until the pass that follows it, and one held outside the batch or whose worker stopped needs the user.
 // `finishing`: a running ticket whose worker said it finished, holding no worker until a pass records it.
 // `checks`: a draft whose red checks name no file it changes, waiting on their one rerun (checksRerun).
 // `held`: held back by the orchestrator to free capacity (queue.mjs hold --for), listed apart from Waiting.
-const GROUP_OF = { queued: 'ready', stuck: 'needs', failed: 'needs', finishing: 'waiting', checks: 'merging', held: 'waiting' };
+// `queued`: in the queue but not admitted (no pass spawns it), until a pass has run since it was added.
+// `unadmitted`: queued with a triage record past a pass since it was added, which nothing moves.
+const GROUP_OF = { queued: 'waiting', unadmitted: 'needs', stuck: 'needs', failed: 'needs', finishing: 'waiting', checks: 'merging', held: 'waiting' };
 const groupOf = (k) => GROUP_OF[k] ?? k;
+const unadmittedKey = (k) => k === 'queued' || k === 'unadmitted';
+// The commands that admit a ticket left queued in batch `r`: out of its own batch, then /desk-admit,
+// which triages it afresh, routes it and holds it behind its blockers (admit skips none of them).
+const admitCmds = (r, key) => [`node ~/.claude/desk/bin/queue.mjs${r.batch ? ` --batch ${r.batch}` : ''} drop ${key}`, `/desk-admit ${key}`];
 // A reason key draws as its group: the same glyph, word and colour (STATE_SGR), unless it has a word of its own.
 const byGroup = (m) => { for (const k of Object.keys(GROUP_OF)) m[k] ??= m[groupOf(k)]; return m; };
 // Every label desk-q can draw, by state key; exported for the test that each one shown has key text.
@@ -523,13 +529,15 @@ export function titler(titles) {
 // plan's question on them is open: nothing in the batch moves it, and once the user confirms it can
 // start without them it moves as any other ticket does. A held ticket is waiting when it moves without
 // the user and needs them when it does not (holdOf). A done ticket's unmerged PR is merging or needs
-// the user (prNeed). A queued ticket has not been triaged yet. `ctx` is the repo's holdContext;
+// the user (prNeed). A queued ticket is not admitted, which pass.mjs never spawns (unadmitted, ctx.unadmitted).
+// `ctx` is the repo's holdContext;
 // without one, nothing merges or lets a held ticket start by itself.
 export const shownState = (q, t, ctx = NOBODY) => stateOf(q, t, ctx, new Set());
 function stateOf(q, t, ctx, seen) {
   if (prRow(t)) return prNeed(q, t, ctx, null).k;
   if (t.state === 'running' && (ctx.finished?.(t.key) || ctx.gone?.(t))) return 'finishing';
   if (['running', 'done', 'failed'].includes(t.state)) return t.state;
+  if (t.state === 'queued') return ctx.unadmitted?.(t) ? 'unadmitted' : 'queued';
   if (stalledHandoff(t, ctx)) return 'needs';
   if (outsideOf(t).length && (t.open_questions ?? 0) > 0) return 'stuck';
   if (isHeld(t)) return heldAsks(t) ? 'needs' : holdOf(q, t, ctx, seen).k;
@@ -544,7 +552,7 @@ function stateOf(q, t, ctx, seen) {
   if (t.state === 'parked' || (t.open_questions ?? 0) > 0) return 'needs';
   if (slotWait(t)) return 'waiting';
   if (ctx.priorityFor?.(t)) return 'waiting';
-  return t.state === 'queued' ? 'queued' : 'ready';
+  return 'ready';
 }
 
 // A pending handoff the last pass found held by full slots, or by a collision with a running ticket's
@@ -637,6 +645,9 @@ function holdContext(r) {
   const printedDone = (key) => { try { return saidDone(readFileSync(join(r.stateDir, 'logs', `${key}.log`), 'utf8')); } catch { return false; } };
   // The Jira status category ticket `key`'s triage record last read for its blocker `b`, or undefined.
   const blockerCategory = (key, b) => (triageOf(r, key)?.blockers ?? []).find((x) => x?.key === b)?.category;
+  // Whether queued ticket `t` has a triage record and a pass has run since it was added (one with no
+  // added_at is taken as older than any pass): nothing moves a queued ticket on from there.
+  const unadmitted = (t) => triageOf(r, t.key) != null && r.last != null && !(Date.parse(t.added_at ?? '') >= r.last);
   // The base the pass sends a conflict's fix try against: the batch's own, else the repo's default.
   let base = typeof r.q?.base === 'string' ? r.q.base.trim() : '';
   if (!base) { try { base = String(repoConfigValue(r.slug, 'default-branch') ?? '').trim(); } catch { /* an unreadable row reads as main */ } }
@@ -679,7 +690,7 @@ function holdContext(r) {
   const afterKinds = (t) => mergeAfterKinds(t, { keys: (keys ??= repoBatchKeys(r.slug, [r.q])), rec: triageOf(r, t.key),
     stepLabels: personStepLabels(r.slug), inputLabels: personInputLabels(r.slug) });
   // The repo's own §3b Phase 0 levers, which an unpinned ticket's lever reads (fix-tries.mjs budgetOn).
-  return { levers: repoLevers(r.slug), afterKinds, releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy };
+  return { levers: repoLevers(r.slug), afterKinds, releases, merges, priorityFor, batchMerges: granted && r.live && !releases, mergeHolds: list('merge-holds').length > 0, reruns, rerunsRun: merges && reruns, basePush, live: r.live, stage, finished, gone: (t) => workerGone(t, r.sids, r.stateDir), printedDone, blockerCategory, stepOf: personStepOf(r, r.slug), base: base || 'main', required: list('required-checks'), advisory: list('advisory-checks'), uploadPage: uploadPause()?.page ?? null, stateChecks, outages, planFirstMs: planFirstWaitMs(r.slug), clearsWhenMs: clearsWhenMaxMs(r.slug), handledBy, unadmitted };
 }
 
 // What a held ticket waits on, as { k, text, act }: `waiting` when it moves without the user, `needs`
@@ -1210,8 +1221,9 @@ export function triageOf(at, key) {
   if (!m.has(key)) m.set(key, readTriageRecord(at.stateDir, key));
   return m.get(key);
 }
-// A ticket's lane: the queue's, else its triage record's `tr`.
-const laneOf = (t, tr) => (t.lane && t.lane !== '?' ? t.lane : tr?.lane ?? '?');
+// A ticket's lane: the queue's, which is what the pass runs it by, '?' included; its triage record's
+// `tr` only where the queue holds none.
+const laneOf = (t, tr) => t.lane || tr?.lane || '?';
 
 // A running ticket's stage: its worker's last marker, so it is never behind the worker, else the last
 // pass's reading of the queue. `log` says which; `at` is when the worker said it, or the last pass.
@@ -1706,8 +1718,9 @@ export function forecastOf(r, { now = Date.now(), checkin = false } = {}) {
   // `cloud`: it runs, or starts, in a cloud session; `now`: the next pass may start it, as nothing but a
   // slot holds it (startHold), so it goes before a ticket a file, a session or the last pass holds.
   const slotOnly = (t) => ['slot', 'cloud', undefined].includes(startHold(r, t)?.kind);
-  const rows = r.rows.map(({ t, k, st }) => ({ key: t.key, k: k === 'waiting' && (heldOutside(t) || behindYou(t)) ? 'stuck' : k, size: sizeIn(triageOf(r, t.key)), stage: st.stage, held: blockersOf(t), collides: list(t.collides_with), epic: ep.of[t.key] ?? null,
-    cloud: k === 'running' ? runsInCloud(t) : startsInCloud(t), now: (['ready', 'queued'].includes(k) && slotOnly(t)) || (k === 'waiting' && slotWait(t)),
+  // A ticket not admitted is not dated: no pass starts it until it is.
+  const rows = r.rows.map(({ t, k, st }) => ({ key: t.key, k: unadmittedKey(k) || (k === 'waiting' && (heldOutside(t) || behindYou(t))) ? 'stuck' : k, size: sizeIn(triageOf(r, t.key)), stage: st.stage, held: blockersOf(t), collides: list(t.collides_with), epic: ep.of[t.key] ?? null,
+    cloud: k === 'running' ? runsInCloud(t) : startsInCloud(t), now: (k === 'ready' && slotOnly(t)) || (k === 'waiting' && slotWait(t)),
     // A ready ticket with a free slot and nothing holding it starts at the next pass, as its row says.
     free: k === 'ready' && r.live && !startHold(r, t) }));
   // Nothing starts before the next pass; the cloud sessions this batch may take are §3b's less those
@@ -1817,11 +1830,12 @@ const undatedBlockers = (r, F, t) => blockersOf(t).filter((b) => r.q.tickets[b] 
 // Why a ticket has no date, short enough for a row.
 function undatedWhy(r, F, x) {
   // A cloud row needs no worker (startHold): with no cloud session free it says which.
-  const cloud = ['ready', 'queued'].includes(x.k) && startsInCloud(x.t) ? startHold(r, x.t) : null;
+  if (unadmittedKey(x.k)) return 'not admitted: no pass starts it';
+  const cloud = x.k === 'ready' && startsInCloud(x.t) ? startHold(r, x.t) : null;
   if (cloud?.kind === 'cloud' || cloud?.kind === 'config') return cloud.text;
   if (r.workers === 0 && !startsInCloud(x.t)) return 'workers set to 0: nothing starts';
   // Passes stopped: what each would be doing, without a date.
-  if (F.paused && ['ready', 'waiting', 'queued'].includes(x.k)) return detail(r, x);
+  if (F.paused && ['ready', 'waiting'].includes(x.k)) return detail(r, x);
   const sh = x.k === 'needs' && stalledHandoff(x.t, r.ctx);
   if (sh) return sh.text;
   if (x.k === 'needs') return isHeld(x.t) && !heldAsks(x.t) ? holdOf(r.q, x.t, r.ctx).text : `needs your answer · ~${typical(F, x.t.key)} h once answered`;
@@ -4986,7 +5000,8 @@ function needSegs(r, x, now = Date.now()) {
   if (sh) return [[sh.requeue ? `${sh.text}: requeue it` : sh.text, null]];
   if (k === 'needs') return [[t.state === 'parked' ? (t.park?.question ?? 'parked') : `${t.open_questions} triage question(s) open: answer them`, null]];
   if (k === 'failed') return [[stoppedText(t), null]];
-  if (k === 'queued') return [['triaging', null]];
+  if (k === 'queued') return [['not admitted yet: no pass starts it until it is', null]];
+  if (k === 'unadmitted') return [['not admitted, so no pass starts it: drop it, then /desk-admit it', null]];
   return [['', null]];
 }
 // Why the pass's re-sort moved an unstarted row ahead (pass.mjs resort_why), or null.
@@ -5365,7 +5380,7 @@ export function stateKey(ks, width, { personMerges = false } = {}) {
 // cloud-able tickets wait to start.
 const personHead = (r) => {
   const p = personMode(r);
-  const cloud = (r.batches ?? [r]).some((b) => (b.rows ?? []).some((x) => ['ready', 'queued'].includes(x.k) && startsInCloud(x.t)));
+  const cloud = (r.batches ?? [r]).some((b) => (b.rows ?? []).some((x) => x.k === 'ready' && startsInCloud(x.t)));
   return p ? [`${personModeLine(p.floor ?? 1, { cloud })}${p.since ? ` · since ${p.since.slice(11, 16)}` : ''}`] : [];
 };
 
@@ -5440,7 +5455,7 @@ function moveOf(r, row, k, t, h, now) {
   }
   // With passes stopped nothing new starts and no held ticket starts, so only resuming them moves it.
   const higher = r.ctx?.priorityFor?.(t);
-  if (!r.live && (['ready', 'queued'].includes(k) || h?.k === 'waiting' || clearsPark(t, r.ctx) || slotWait(t) || higher)) {
+  if (!r.live && (k === 'ready' || h?.k === 'waiting' || clearsPark(t, r.ctx) || slotWait(t) || higher)) {
     const why = h ? h.text : clearsPark(t, r.ctx) ? clearsText(t) : slotWait(t) ? slotWaitText(t) : higher ? priorityWaitWords(higher) : '';
     const text = `Will not move until passes resume${why ? `: ${why}` : ''}.`;
     return supervisorOff(r) ? { text, lead: 'Run:', cmds: [resumeOf(r)] } : { text, lead: `${capital(resumeOf(r))}.` };
@@ -5481,7 +5496,11 @@ function moveOf(r, row, k, t, h, now) {
       lead: `Answer, in ${r.name}, and the orchestrator decides whether to requeue it${at ? ` (a requeue resumes it at Stage ${at})` : ''}:`, cmds: [answerCmd(t.key)] };
   }
   if (k === 'failed') return { text: `Needs you: its worker stopped: ${failedWhy(t)}`, lead: `Requeue it, in ${r.name}, or drop it:`, cmds: [`node ~/.claude/desk/bin/queue.mjs requeue ${t.key}`] };
-  if (k === 'queued') return { text: 'Moves without you: it is being triaged.' };
+  if (k === 'queued') return { text: 'Not admitted yet: it is in the queue, but no pass starts it until it is admitted. Once it has a triage record and is still not admitted after a pass, it needs you.' };
+  if (k === 'unadmitted') {
+    return { text: 'Needs you. Not admitted: it has a triage record, but its queue entry has stayed queued since before the last pass, and no pass starts a queued ticket.',
+      lead: `Take it out of the queue, then admit it again, which triages it afresh and holds it behind its blockers, in ${r.name}:`, cmds: admitCmds(r, t.key) };
+  }
   if (r.workers === 0) return { text: 'Will not start: workers are set to 0. Raise them with +.' };
   return { text: `Moves without you: it ${readyWhy(r, t)}.` };
 }
@@ -5546,7 +5565,7 @@ function timingFields(r, F, x, h, now) {
   }
   const open = h ? unmergedBlockers(r.q, t).map((b) => blockerHold(r.q, t.key, b, r.ctx, new Set([t.key]))) : [];
   const prs = open.map((b) => b.name).filter((n) => /^#\d+$/.test(n));
-  const starts = k === 'running' ? 'running now' : k === 'stuck' ? 'not until its outside blockers are done'
+  const starts = k === 'running' ? 'running now' : unadmittedKey(k) ? 'not until it is admitted' : k === 'stuck' ? 'not until its outside blockers are done'
     // Once its PRs merge, a pass lets the ticket start only where something moves holds (holdOf).
     : h && (h.k === 'needs' || open.some((b) => b.you)) ? (open.length && prs.length === open.length
       ? (r.ctx.releases ? `at the next pass after ${listed(prs)} ${prs.length > 1 ? 'merge' : 'merges'}` : `once ${listed(prs)} ${prs.length > 1 ? 'merge' : 'merges'} and you let it start`)
@@ -5557,7 +5576,7 @@ function timingFields(r, F, x, h, now) {
           : F?.paused ? 'when passes resume' : '—';
   const b = F && !undatable(F) ? undatedBlockers(r, F, t) : [];
   const why = !F ? null : F.idle ? idleNote(r) : F.none ? noHistory(r, F) : F.paused ? `${capital(stoppedNote(r, now))}.`
-    : h || ['stuck', 'running', 'failed'].includes(k) ? null : r.workers === 0 ? 'Workers are set to 0, so nothing starts.'
+    : h || unadmittedKey(k) || ['stuck', 'running', 'failed'].includes(k) ? null : r.workers === 0 ? 'Workers are set to 0, so nothing starts.'
       : k === 'needs' ? 'Press c to date it as if answered at the next check-in.' : b.length ? `Until ${listed(b)} ${b.length > 1 ? 'have dates' : 'has a date'}.` : null;
   const u = promoOf(t);
   if (u) return [['Starts', [[starts, null]]], ['Ships', [[`not until ${u.branch} is promoted`, null], [`  ${capital(promotionWords(u))}.`, DIM]]]];
@@ -5888,7 +5907,7 @@ function moveTicket(r, key, verb, to) {
     : clearsPark(x.t, r.ctx) ? ` It is ${clearsText(x.t)}, and starts from here.`
     : x.k === 'waiting' ? ` It still waits on ${unmergedBlockers(r.q, x.t).join(', ') || 'its blockers'}, then starts from here.`
     : x.k === 'stuck' ? ` It is still held outside this batch: moving it does not start it.`
-      : x.k === 'needs' ? ' It still needs you first.' : x.k === 'queued' ? ' It still waits for triage.' : '';
+      : x.k === 'needs' ? ' It still needs you first.' : unadmittedKey(x.k) ? ' It is not admitted yet: moving it does not start it.' : '';
   return `${key} → position ${n} of ${last}, placed by you.${why}`;
 }
 

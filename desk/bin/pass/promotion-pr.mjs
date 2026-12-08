@@ -52,13 +52,26 @@ const prLink = (repo, n) => `https://github.com/${repo}/pull/${n}`;
 export function* decidePromotion(s) {
   if (!s.ready) return;
   const p = s.promotion;
-  if (s.featureMode && p == null) yield* opening(s);
-  else if (s.featureMode && p?.pr != null && !s.gateBusy) yield* nextPromotion(s, p);
+  if (opensFirst(s)) yield* opening(s);
+  else if (awaitsMerge(s)) yield* nextPromotion(s, p);
   // Each one opened after an earlier merged keeps that merge as `since`, and every earlier merge in
   // `merged`, through a retry too: needs-you ages a child's follow-on steps from the epic PR that
   // promoted it (needs-you.mjs outAt), so a reopen must not drop one.
-  if (s.epicOn && s.epicDue && (p?.pr == null || p.merged_at)) yield* opening(s, epicCarry(p));
+  if (opensEpic(s)) yield* opening(s, epicCarry(p));
 }
+
+// When decidePromotion opens a PR, from the fields of its snapshot: a feature batch's first promotion
+// PR, the next one once the recorded one has merged, and an epic PR once every child has merged.
+const opensFirst = (s) => s.featureMode && s.promotion == null;
+const awaitsMerge = (s) => s.featureMode && s.promotion?.pr != null && !s.gateBusy
+  && !(s.promotion.merged ?? []).some((m) => m.pr === s.promotion.pr);
+const opensEpic = (s) => s.epicOn && s.epicDue && (s.promotion?.pr == null || !!s.promotion.merged_at);
+
+// Whether decidePromotion may open a promotion or epic PR this pass, for the base sync, which syncs the
+// base before it opens. `merged(pr)` reads whether the recorded promotion PR has merged (its
+// promotion-merge read). A merged one that was the last slice opens nothing, so this can be true of a
+// pass that opens none.
+export const promotionOpens = (s, merged) => opensFirst(s) || (awaitsMerge(s) && merged(s.promotion.pr)) || opensEpic(s);
 
 // The promotion or epic PR's title.
 export const promotionTitle = (epic, base, source, slice) => `${epic ?? 'Feature'}: promote ${base} to ${source}${slice ? ` (slice ${slice})` : ''}`;
@@ -73,7 +86,6 @@ function* opening(s, carry = {}) {
 // is followed by the next one, opened as the first was, and the count toward the next slice starts
 // from that merge. The ledger comment is written afresh on the new PR by the next ledger update.
 function* nextPromotion(s, p) {
-  if ((p.merged ?? []).some((m) => m.pr === p.pr)) return;
   const v = yield { type: 'promotion-merge', pr: p.pr };
   if (v?.state !== 'MERGED') return;
   const slice = p.slice ?? 1;
