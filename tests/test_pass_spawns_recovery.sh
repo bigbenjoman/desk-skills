@@ -586,8 +586,8 @@ check "nor one whose commit someone amended on origin, author, date and subject 
   '[ "$(git --git-dir="$T/wb-origin.git" rev-parse refs/heads/fix/W-20)" = "$W20_ORIGIN" ] && field W-20 worktree_busy.why | grep -qF "but origin/fix/W-20 has 1 commit(s) the head does not hold by their patch"'
 # DS-1428: W-25's, W-26's and W-27's origin branch merged its base (x) in; its last worker then rebased
 # onto that base and committed d, so origin's merge is the one commit the head lacks. W-25's and W-27's
-# merge is automatic; W-26's carries an edit of its own, as a hand resolution does. W-27's pass runs a
-# git with no --remerge-diff.
+# merge is automatic; W-26's carries an edit of its own, as a hand resolution does, which its head also
+# holds, so only the remerge-diff tells them apart. W-27's pass runs a git with no --remerge-diff.
 for k in 25 26 27; do
   wb_clone "W-$k"; q add "W-$k"
   git -C "$T/wt/W-$k" checkout -q -b "base-W-$k"; echo x > "$T/wt/W-$k/x.txt"; git -C "$T/wt/W-$k" add x.txt; git -C "$T/wt/W-$k" commit -q -m x
@@ -599,6 +599,7 @@ for k in 25 26 27; do
   fi
   git -C "$T/wt/W-$k" push -q origin "fix/W-$k" 2>/dev/null
   git -C "$T/wt/W-$k" reset -q --hard "base-W-$k"; echo d > "$T/wt/W-$k/d.txt"; git -C "$T/wt/W-$k" add d.txt; git -C "$T/wt/W-$k" commit -q -m d
+  if [ "$k" = 26 ]; then echo e > "$T/wt/W-$k/e.txt"; git -C "$T/wt/W-$k" add e.txt; git -C "$T/wt/W-$k" commit -q -m e; fi
   q set "W-$k" "worker_head={\"sha\":\"$(git -C "$T/wt/W-$k" rev-parse HEAD)\"}"
 done
 W25_HEAD=$(git -C "$T/wt/W-25" rev-parse HEAD); W25_ORIGIN=$(git --git-dir="$T/wb-origin.git" rev-parse refs/heads/fix/W-25)
