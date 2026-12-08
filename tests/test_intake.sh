@@ -69,6 +69,7 @@ cp "$B/intake.mjs" "$B/supervisor.mjs" "$B/epic-plan.mjs" "$T/bin/"
 cat > "$T/fakes/desk-jira" <<EOF
 #!/bin/sh
 echo "\$*" >> "$T/jira.calls"
+[ "\$1" = create ] && [ -f "$T/create.recordfails" ] && { echo "created E-11"; echo "desk-jira: E-11 now has customfield_10207=P0, but recording the decision on the ticket failed: comment it by hand" >&2; exit 1; }
 [ "\$1" = create ] && { echo "created E-11"; exit 0; }
 [ "\$1" = get ] && [ -f "$T/get/\$2.json" ] && { cat "$T/get/\$2.json"; exit 0; }
 [ "\$1" = edit ] && [ -f "$T/edit.fails" ] && { echo "desk-jira: HTTP 400 from Jira" >&2; exit 1; }
@@ -1558,7 +1559,8 @@ cleared E-33
 startepic E-49 E-50; drafted "$PART" E-50; out=$(admit E-49 --by ben); clear_calls
 editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P0"), owners: { AC1: "E-50" } }, drop: [] }))' "$PART")"
 answer E-49 "Edit: set Launch Priority to P0 on the spine, then start the batch."; out=$(btick)
-check "DS-1317 AC1: the editor is offered a priority only the person sets, and their edit naming it files the spine with it, approved" 'grep -q "^- Launch Priority (customfield_10207), one of P0, P1, P2$" "$ES/E-49/plan-edit.prompt.md" && grep -q "customfield_10208=M customfield_10207=P0 --approved set to P0 by the person.s answer to the plan for E-49 in /desk-needs-you: Edit: set Launch Priority to P0 on the spine, then start the batch." "$T/jira.calls" && [ "$(eget E-49 tickets.E-49)" = undefined ]'
+check "DS-1317 AC1: the editor is offered a priority only the person sets, and their edit naming it files the spine with it, approved" 'grep -q "^- Launch Priority (customfield_10207), one of P0, P1, P2$" "$ES/E-49/plan-edit.prompt.md" && grep -q "customfield_10208=M customfield_10207=P0 --approved set to P0 by the person.s answer to the plan for E-49 in /desk-needs-you: Edit: set Launch Priority to P0 on the spine, then start the batch." "$T/jira.calls"'
+check "DS-1317 AC1: the batch starts on that tick, spine first" '[ "$(eget E-49 tickets.E-49)" = undefined ] && [ "$(eget E-49 tickets.E-11.state)" = triaged ] && [ "$(eget E-49 tickets.E-50.held_by)" = E-11 ]'
 check "DS-1317 AC2: the drafter is still offered only the values outside Priorities only you set" 'grep -q "^- Launch Priority (customfield_10207), one of P1, P2$" "$ES/E-49/plan-draft.prompt.md"'
 cleared E-49
 startepic E-51 E-52; drafted "$PART" E-52; out=$(admit E-51 --by ben); clear_calls
@@ -1566,10 +1568,20 @@ editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].r
 answer E-51 "Launch Priority is the top one"; out=$(btick)
 check "DS-1317: a priority only the person sets that their edit does not name is filed with no approval" 'grep -q "customfield_10207=P0$" "$T/jira.calls" && ! grep -q -- "--approved" "$T/jira.calls"'
 cleared E-51
+startepic E-55 E-56; drafted "$PART" E-56; out=$(admit E-55 --by ben); clear_calls
+editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P0"), owners: { AC1: "E-56" } }, drop: [] }))' "$PART")"
+answer E-55 "Keep it as it is: the P0 incident work goes separately"; out=$(btick)
+check "DS-1317: an edit naming the value but not the priority approves nothing" 'grep -q "customfield_10207=P0$" "$T/jira.calls" && ! grep -q -- "--approved" "$T/jira.calls"'
+cleared E-55
+startepic E-57 E-58; drafted "$PART" E-58; out=$(admit E-57 --by ben); clear_calls; : > "$T/create.recordfails"
+editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P0"), owners: { AC1: "E-58" } }, drop: [] }))' "$PART")"
+answer E-57 "Launch Priority P0"; out=$(btick); rm -f "$T/create.recordfails"
+check "DS-1317: a spine filed whose approval could not be recorded keeps its key, so nothing files it twice" '[ "$(grep -c "^create" "$T/jira.calls")" = 1 ] && [ "$(eget E-57 tickets.E-11.state)" = triaged ] && [ "$(node -e "console.log(JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\")).spine)" "$ES/E-57/feature.json")" = E-11 ]'
+cleared E-57
 startepic E-53 E-54; drafted "$PART" E-54; out=$(admit E-53 --by ben); clear_calls
-editor '{"cannot": "Launch Priority has no value P9: it accepts P0, P1, P2"}'
+editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P9"), owners: { AC1: "E-54" } }, drop: [] }))' "$PART")"
 answer E-53 "Launch Priority is P9"; out=$(btick)
-check "DS-1317 AC3: an edit naming a value the field does not have comes back unapplied, naming the field's values" 'grep -qF "Where a field lists its values, a value not among them is one the field does not have" "$ES/E-53/plan-edit.prompt.md" && grep -q "your edit could not be applied: Launch Priority has no value P9: it accepts P0, P1, P2" <<< "$(pq E-53)" && ! grep -q "^create" "$T/jira.calls"'
+check "DS-1317 AC3: an edit setting a value the field does not have comes back unapplied, naming the field's values" 'grep -qF "Where a field lists its values, a value not among them is one the field does not have" "$ES/E-53/plan-edit.prompt.md" && grep -q "your edit could not be applied: Launch Priority has no value P9: it accepts P0, P1, P2" <<< "$(pq E-53)" && ! grep -q "^create" "$T/jira.calls" && grep -q "Launch Priority: TBD" "$ES/E-53/feature.json"'
 cleared E-53
 
 # When Jira's field names cannot be read, a header by a name only they hold cannot be matched, and it says so.
