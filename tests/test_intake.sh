@@ -1056,6 +1056,13 @@ rec DR-9 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":
 out9=$(admit DR-9); rc9=$?
 check "DS-1140 a post-launch blocker on the base but in another batch is not read as outside: it is sent back" \
   '[ $rc9 -eq 11 ] && grep -q "^not admitted DR-9: desk-waits: DR-9 would wait on L-5, which will not clear" <<< "$out9" && [ "$(qget tickets.DR-9)" = undefined ]'
+# Its twin: done there with its PR merged, desk's to move in the wait graph, so the pass lifts the hold
+# (pass/parks.mjs personKept keeps only the person's) and admit holds the ticket, naming no dead root.
+printf '{"version":1,"batch":"X-9","tickets":{"L-5":{"key":"L-5","state":"done","merged_at":"2026-11-02T00:00:00Z","result":{"pr":85},"pr_status":{"pr":85,"state":"MERGED"}}}}\n' > "$OB/queue.json"
+rec DR-10 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}]'
+out10=$(admit DR-10); rc10=$?
+check "DS-1140 a post-launch blocker on the base, done with its PR merged in another batch, is no dead root: admit holds the ticket" \
+  '[ $rc10 -eq 0 ] && ! grep -q "desk-waits" <<< "$out10" && [ "$(qget tickets.DR-10)" != undefined ]'
 rm -rf "$OB"
 config yes; rm -f "$DESK_QUEUE"; [ -e "$T/queue.dr" ] && mv "$T/queue.dr" "$DESK_QUEUE"
 # #1312: a blocker in the batch Done in Jira (its first merge moved it there) that went round again since

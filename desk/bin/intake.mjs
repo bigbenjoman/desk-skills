@@ -199,18 +199,19 @@ const holdKeys = (holds) => [...holds.held, ...holds.outside, ...holds.merge];
 // would wait on it for ever, so it is sent back with one desk-waits line naming the root and its break.
 // At shadow the line says it would have been, and the ticket is admitted as before. `q` is the queue of the
 // batch at `stateDir` it joins, null for one not started yet, which reads as empty. -> { send, line } or null.
-// Of `outside` (holdsFor's outside holds, a subset of `keys`), a blocker the graph finds in no batch whose
-// code is already on `base`, with no PR of it left open, is no wait either, though Jira has it open: the
-// pass lifts such a hold on its next read (pass/parks.mjs outsideLanded), so it is left out of the walk
-// (landedOutside) rather than read as a dead root. Only those: a merge hold lifts only once Done in Jira
-// (pass/parks.mjs decideMergeHolds), and one in another batch is read as that batch's node, as the pass does.
+// Of `outside` (holdsFor's outside holds, a subset of `keys`), a blocker whose code is already on `base`,
+// with no PR of it left open, is no wait either, though Jira has it open: the pass lifts such a hold on its
+// next read (pass/parks.mjs outsideLanded) unless the wait graph gives its next move to the person
+// (pass/parks.mjs personKept, by passKeeps), so it is left out of the walk (landedOutside) rather than read
+// as a dead root. Only those: a merge hold lifts only once Done in Jira (pass/parks.mjs decideMergeHolds),
+// and one the pass keeps (failed in another batch, say) is read as that batch's node, as the pass does.
 function deadWait(key, rec, { stateDir, batch, q, keys: held, outside = [], base }) {
   const mode = deadRootsMode(E.configValue(DEAD_ROOTS_ROW));
   if (mode === 'off' || !held.length) return null;
   let roots;
   try {
     const graph = buildGraph(loadBatches({ own: { repo: E.repoSlug(), batch, stateDir, q: q ?? { tickets: {} } } }).batches);
-    const keys = held.filter((k) => !(outside.includes(k) && graph.outsideFrom(stateDir, k) && landedOutside(k, rec, base)));
+    const keys = held.filter((k) => !(outside.includes(k) && !passKeeps(graph.ownerFrom(stateDir, k)) && landedOutside(k, rec, base)));
     if (!keys.length) return null;
     roots = graph.deadFrom(stateDir, keys, rec.blockers);
   } catch (e) { return { send: false, line: `desk-waits: whether ${key} waits on a dead root could not be read (${String(e?.message ?? e).split('\n')[0]}), so it is admitted as before` }; }
@@ -221,7 +222,11 @@ function deadWait(key, rec, { stateDir, batch, q, keys: held, outside = [], base
   return mode === 'on' ? { send: true, line } : { send: false, line: `${line} (shadow ${DEAD_ROOTS_ROW}: admitted as before)` };
 }
 
-// Whether `key`, a blocker of `rec` the caller has found in no batch, is open in Jira but has its code on
+// Whether the pass keeps a landed outside hold, from the wait graph's ownerFrom `o`: only where the person
+// moves the node next and it is in a batch, as pass/parks.mjs personKept keeps one at row on.
+const passKeeps = (o) => o.owner === 'person' && !o.outside;
+
+// Whether `key`, an outside blocker of `rec` (holdsFor), is open in Jira but has its code on
 // `base` by git with no PR of it left open, as the pass reads one landed (pass/parks.mjs outsideLanded,
 // both by desk-q-eta.mjs openLanded). One Done is held outside only while it has not landed (holdsFor).
 export function landedOutside(key, rec, base) {
