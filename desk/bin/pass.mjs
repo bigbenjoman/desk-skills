@@ -138,9 +138,11 @@ import {
 } from './batch-state.mjs';
 import {
   epicMerged,
+  finishedOnRecord,
   lastPromotionRecorded,
   listBatches,
   mergeAfterKinds,
+  otherRunningBatches,
   prState as batchPrState,
   repoBatchKeys,
   repoTickets,
@@ -173,10 +175,13 @@ import {
 import { ANSWER_HEAD } from './briefing.mjs';
 import { callLogin } from './call-login.mjs';
 import {
+  admitCandidatesOn,
   admitRun,
+  ownWaitLines,
   priorityOf,
   slotCandidatesOn,
   slotLines,
+  slotOwn,
 } from './candidates.mjs';
 import {
   anyRunning,
@@ -925,6 +930,10 @@ import {
 } from './pass/ticketless-prs.mjs';
 import { decideTrackerDone } from './pass/tracker-done.mjs';
 import { decideTrackerSteps } from './pass/tracker-steps.mjs';
+import {
+  decideBaseMoves,
+  unblockModes,
+} from './pass/unblock.mjs';
 import {
   decideRelease,
   decideRenames,
@@ -7284,6 +7293,7 @@ const PASS_NOW = Date.parse(process.env.DESK_PASS_AT ?? '') || Date.now();
 // for a free slot" on, the unassigned ones too (candidates.mjs slotLines). With §3b "Admit candidates for
 // a free slot" on as well, it admits the first that passes the checks, one a run, through intake.mjs
 // admit, which assigns an unassigned one to the person under §3 jira-assign-self (candidates.mjs admitRun).
+// With it off, the person's own listed for a day put one needs-you item (candidates.mjs ownWaitLines).
 // The intake admit's own refusal, as its line naming the ticket.
 const admitCandidate = (key) => {
   const { admitted, limited, assigned, why } = intakeAdmit(key);
@@ -7292,6 +7302,8 @@ const admitCandidate = (key) => {
 if (onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length
   && !lowMemory && !MAINT.hold) {
   epicLines.push(...slotLines({ state: STATE, now: PASS_NOW, dry: DRY, ownOnly: !slotCandidatesOn() }));
+  // The person's own listed there a day with nothing admitting them: one needs-you item says so.
+  epicLines.push(...ownWaitLines({ state: STATE, own: slotOwn(STATE), now: PASS_NOW, dry: DRY, admits: slotCandidatesOn() && admitCandidatesOn(), proposeOn: slotCandidatesOn() }));
   epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, now: PASS_NOW, dry: DRY, admit: admitCandidate,
     assignSelf: E.permission('jira-assign-self'),
     checks: { landed: (k, b) => landedOn(k, b, REPO_DEFAULT), elsewhere: (k, b) => unpromotedBase(k, b) } }));
@@ -7317,6 +7329,28 @@ runSteps({
   },
   report,
 });
+
+// ---- blockers on another batch's base ------------------------------------
+// The decision is pass/unblock.mjs decideBaseMoves, under config §3b "Auto-unblock"; a move is
+// queue.mjs transfer, and the batches it may move into are those running as their queues record them.
+const UNBLOCK_MODES = unblockModes((id) => E.configValue(id));
+if (anyRule(UNBLOCK_MODES) && REPO_SLUG != null) {
+  let unblockBatch = null;
+  try { unblockBatch = E.batchName(); } catch { /* the standing batch */ }
+  runSteps({
+    name: 'base moves',
+    snapshot: () => ({ ...holdsSnapshot({ defaultBranch: DEFAULT_BRANCH, repoDefault: REPO_DEFAULT, now: PASS_NOW }), modes: UNBLOCK_MODES, logins: E.verdictLogins(),
+      queueBin: join(SHOWN_BIN, 'queue.mjs'), batch: unblockBatch }),
+    decide: decideBaseMoves,
+    handlers: {
+      ...EPIC_HANDLERS,
+      unpromoted: (a) => unpromotedBase(a.key, a.into),
+      running: () => otherRunningBatches(REPO_SLUG, QUEUE_FILE, () => REPO_DEFAULT, finishedOnRecord).map((b) => ({ name: b.name ?? null, base: b.base })),
+      transfer: (a) => qTry(['transfer', a.key, a.to, ...(a.retarget ? ['--retarget'] : [])]),
+    },
+    report,
+  });
+}
 
 // ---- merge holds on the person's steps -----------------------------------
 // The decision is pass/parks.mjs decideMergeHolds; whether a blocker landed is the handler below.
