@@ -325,8 +325,9 @@ running passes for every other ticket, and put the question where an answer come
   an ask missing any is refused, naming it. `--reversible`, for a step the work can go on without,
   stands for `--if-silent` and says desk builds without it and wires it in once they answer. One that waits on tickets happening (`--until
   <TICKET>[,<TICKET>...]`) is dropped by the pass once they are all merged or done (`needs-you: ask
-  <n> dropped`). Pass `--until` only for such a wait, never for a step the person still owes once
-  they merge.
+  <n> dropped`). One waiting on a PR names it as `#<n>` in the same list, and the reconcile step closes
+  it once every PR and ticket it names has merged, its not-now with it. Pass `--until` only for such a
+  wait, never for a step the person still owes once they merge.
 - **A choice for the person** is an ask with options: `needs-you.mjs ask <repo> "<the question,
   saying what each option does>" --options <a>|<b> --recommend <a>`, with `--blocked`, `--why` and
   `--if-silent` as above (`--recommend` is its recommendation). Each option is one word and an
