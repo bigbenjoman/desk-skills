@@ -1855,11 +1855,10 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     let rec = null;
     try {
       return await runPlanned(res, path, e.slug, 'record', WRITES.record, async ({ repo, batches }) => {
-        // A conversation in a copy holds no worktree, so its ticket can resume and park again on another
-        // question while it is open: its answer is to the question it started on, never the new one.
-        const asked = parkedTicket(e.ticket, batches)?.park.question;
-        if (e.park && asked !== undefined && asked !== e.park) {
-          return { refuse: [409, 'park', `${e.ticket} has parked on a different question since this conversation started, so this answer was not recorded. Read the new question in the Inbox.`] };
+        // A conversation in a copy holds no worktree, so its ticket can resume while it is open, then park
+        // again or reach a PR: its answer is to the park it started on, and to nothing that came after it.
+        if (e.park && parkedTicket(e.ticket, batches)?.park.question !== e.park) {
+          return { refuse: [409, 'park', `${e.ticket} is no longer parked on the question this conversation started on, so this answer was not recorded. See what it needs now in the Inbox.`] };
         }
         const p = await planRecord(repo, e.ticket, { action: ['answer', 'resume'], text });
         if (p.refuse) return p;
