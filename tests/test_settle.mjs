@@ -6,9 +6,9 @@ import { settleModes, releaseLanded, closeSuperseded, linkMirror, dropWorktree, 
   RELEASE_LANDED, CLOSE_SUPERSEDED, LINK_MIRROR, DROP_WORKTREE, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from '../desk/bin/pass/settle.mjs';
 import { dirUsers, usersText } from '../desk/bin/suite-wait.mjs';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { scratch } from './scratch.mjs';
 import { DESK_PR_FENCE } from '../desk/bin/pass/ticketless-prs.mjs';
 import { deciderSettings } from '../desk/bin/decider.mjs';
 import { HELD_PREFIX } from '../desk/bin/batch-state.mjs';
@@ -162,7 +162,7 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
 
 // ---- DS-1116 remove a finished ticket's worktree, on git fixtures ----
 {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'settle-wt-')));
+  const dir = realpathSync(scratch('settle-wt-'));
   const g = (cwd, ...a) => execFileSync('git', ['-C', cwd, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   const main = join(dir, 'main');
   const wts = join(dir, 'worktrees');
@@ -287,7 +287,6 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
   t('DS-1116 the decider is given no worktree removal', [...deciderSettings({ bin: '/b', state: '/s' }).permissions.allow, ...deciderSettings({ bin: '/b', state: '/s', judgement: 'yes' }).permissions.allow].filter((a) => /worktree|drop-worktree/.test(a)).join(), '');
   const quietWt = withNoIo(() => run(wsnap(byKey(done('AB-1')), ['AB-1']), { worktree: { users: [], dirty: [], unpushed: [], branch: 'feat/AB-1-x', head: 'abc' } }).settles.length);
   t('DS-1116 the decision does no IO', j([quietWt.out, quietWt.threw, quietWt.calls]), j([1, null, []]));
-  rmSync(dir, { recursive: true, force: true });
 }
 
 // ---- mirror "Blocked by" lines as Blocks links ----
