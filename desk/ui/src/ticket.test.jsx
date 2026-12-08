@@ -241,7 +241,8 @@ describe('Open conversation on the ticket page (DS-1044)', () => {
     const { get } = open(DS563, { routes: CONV });
     await screen.findByText(DS563.title);
     fireEvent.click(screen.getByRole('button', { name: 'Open conversation' }));
-    expect(within(sheet()).getByRole('heading', { name: 'Start a conversation about DS-563' })).toBeTruthy();
+    // The panel reads its terminals (DS-749) before it shows the sheet.
+    expect(await within(sheet()).findByRole('heading', { name: 'Start a conversation about DS-563' })).toBeTruthy();
     expect(screen.getByText(DS563.title)).toBeTruthy();
     expect(get).toHaveBeenCalledWith('/api/sessions/start?repo=bigbenjoman__desk-skills&ticket=DS-563');
     fireEvent.click(within(sheet()).getByRole('button', { name: 'Keep reading' }));
@@ -252,7 +253,7 @@ describe('Open conversation on the ticket page (DS-1044)', () => {
     open(DS563, { routes: CONV });
     await screen.findByText(DS563.title);
     fireEvent.keyDown(window, { key: 'o' });
-    expect(within(sheet()).getByRole('heading', { name: 'Start a conversation about DS-563' })).toBeTruthy();
+    expect(await within(sheet()).findByRole('heading', { name: 'Start a conversation about DS-563' })).toBeTruthy();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(sheet()).toBeNull();
   });

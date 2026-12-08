@@ -8,6 +8,7 @@ import { usePrefsContext } from './color-scheme.js';
 import { waited } from './frame.jsx';
 import { conversationPath, ticketPath } from './routes.js';
 import { Button, WriteButton, clock, dayClock, dayTime, useCopy } from './system.jsx';
+import { TerminalPanel, liveTerminal, useTerminals } from './terminal.jsx';
 import { useNow } from './usage-figures.js';
 
 // A repo's name as the copy owns it: desk-skills’ subscription, studia-web’s subscription.
@@ -46,6 +47,10 @@ export function offered(others, startable = null) {
 
 const PLACE = { desk: 'desk', terminal: 'terminal', iterm: 'terminal' };
 const OPEN_IN = [{ id: 'desk', label: 'Desk (chat)' }, { id: 'terminal', label: 'Terminal' }, { id: 'phone', label: 'Phone' }];
+// Where a skill runs: in a terminal inside Desk only while the server says its terminals are available.
+const SKILL_IN = [{ id: 'desk', label: 'Desk' }, { id: 'terminal', label: 'Terminal' }];
+// The skill a needs-you item's kind runs by default: an item only an interactive session can do.
+export const skillFor = (kind) => (kind === 'session' ? 'desk-ticket' : null);
 const TAG = 'inline-flex h-5 items-center rounded-full px-2 text-[11.5px] font-medium text-muted-fg ring-1 ring-inset ring-border';
 
 function RadioCard({ on, disabled = false, title, aside, recommended = false, children, onPick }) {
@@ -65,16 +70,21 @@ function RadioCard({ on, disabled = false, title, aside, recommended = false, ch
 }
 
 // Where the conversation runs, from GET /api/sessions/start: the worktree, or why it starts in a copy.
-function whereText(plan) {
+// A skill (`command`) gets no copy, so it cannot run while the worktree is in use.
+function whereText(plan, command = null) {
   if (!plan.copy) return null;
   const who = { worker: 'A worker is', process: 'Another program is', conversation: 'Another conversation is' }[plan.busy] ?? 'Something is';
+  if (command) return `${who} using this ticket's worktree, so ${command} can't run in it now. Try again once it is free.`;
   return `${who} using this folder, so the conversation starts in a fresh copy: ${plan.folder}${plan.branch ? ` (${plan.branch})` : ''}.`;
 }
 
 // The Start sheet (§8.1): inline beside what it is about, never a dialog. `slug` and `ticket` say what
 // the conversation is about; `onClose` is Keep reading, which starts nothing; `onStarted(conversation)`
-// follows a start.
-export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) {
+// follows a start. With a ticket and `onTerminal(terminal)`, which follows one started inside Desk, the
+// sheet also offers /desk-ticket <KEY> in a terminal, chosen first where `skill` names it; `terms` is
+// what StartPanel read from GET /api/terminals (useTerminals), so a sheet with no skill reads nothing more.
+const NO_TERMINALS = { available: null, items: [] };
+export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted, skill = null, onTerminal, terms = NO_TERMINALS }) {
   const now = useNow();
   const { prefs } = usePrefsContext();
   const [plan, setPlan] = useState(null);
@@ -83,6 +93,14 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
   const [pick, setPick] = useState(undefined);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const [from, setFrom] = useState(ticket && skill ? 'skill' : 'fresh');
+  const [inTerminal, setInTerminal] = useState(null);
+  // Only a sheet with somewhere to show the terminal (`onTerminal`, StartPanel's) offers the skill.
+  const skillName = ticket && onTerminal ? (skill ?? 'desk-ticket') : null;
+  const bySkill = !!skillName && from === 'skill';
+  const command = skillName && `/${skillName} ${ticket}`;
+  const skillPlaces = SKILL_IN.filter((o) => o.id !== 'desk' || terms.available === true);
+  const place = skillPlaces.some((o) => o.id === openIn) ? openIn : skillPlaces[0].id;
   const { name, repo, sub, others } = repoSubscription(snapshot, slug);
   const limit = sub?.limit ?? null;
   const choices = limit ? offered(others, plan?.startable) : [];
@@ -112,8 +130,9 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
   // conversation starting (§8.5); Cancel start ends it as soon as the server names it.
   const cancelled = useRef(false);
   const start = async () => {
-    setBusy(true); setError(null);
+    setBusy(true); setError(null); setInTerminal(null);
     cancelled.current = false;
+    if (bySkill) return startSkill();
     const body = { purpose: ticket ? (plan?.parked ? 'park' : 'ticket') : 'blank', repo: slug, ...(ticket ? { ticket } : {}), mode: 'chat', ...(other ? { login: other.email } : {}) };
     try {
       const r = await get('/api/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -127,9 +146,25 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
     } catch { if (cancelled.current) return; setError("Desk's server didn't answer, so nothing started. Try again."); }
     setBusy(false);
   };
+  // The skill in a terminal inside Desk, or in Terminal, on the same subscription a conversation would use.
+  const startSkill = async () => {
+    const body = { repo: slug, skill: skillName, ticket, place, ...(other ? { login: other.email } : {}) };
+    try {
+      const r = await get('/api/terminals', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const out = await r.json().catch(() => null);
+      if (cancelled.current) {
+        if (r.status === 201 && out?.id) await get(`/api/terminals/${encodeURIComponent(out.id)}/kill`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).catch(() => {});
+        return;
+      }
+      if (r.status === 201 && place === 'desk' && out?.id) { onTerminal?.({ id: out.id, skill: skillName, ticket, repo: slug, state: 'running', startedAt: new Date().toISOString() }); return; }
+      if (r.status === 201) setInTerminal(command);
+      else setError(out?.error?.message ?? `Desk's server didn't start it (${r.status}). Try again.`);
+    } catch { if (!cancelled.current) setError("Desk's server didn't answer, so nothing started. Try again."); }
+    setBusy(false);
+  };
   const cancel = () => { cancelled.current = true; onClose?.(); };
 
-  const where = plan ? whereText(plan) : null;
+  const where = plan ? whereText(plan, bySkill ? command : null) : null;
   const folder = (
     <>
       <dt className="text-muted-fg">Folder</dt>
@@ -139,7 +174,7 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
             : planFailed ? <span className="text-muted-fg">Couldn't read where it runs from Desk's server.</span>
               : <span aria-busy="true" className="block h-4 w-48 animate-pulse rounded bg-muted" />}
         </span>
-        {plan?.copy && plan.copies && (
+        {plan?.copy && plan.copies && !bySkill && (
           <span className="block text-[12.5px] text-muted-fg" data-copies="">{`The copy is made in ${plan.copies} and removed when the conversation ends.`}</span>
         )}
       </dd>
@@ -154,9 +189,14 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
     <div className="flex flex-col gap-2">
       <span id="start-from" className="text-xs font-medium text-muted-fg">Start from</span>
       <div role="radiogroup" aria-labelledby="start-from" className="flex flex-col gap-2">
-        <RadioCard on title="Fresh, with the ticket's briefing" recommended>{`Starts clean with ${ticket}'s briefing${plan?.parked ? ' and the question it parked on' : ''}.`}</RadioCard>
+        <RadioCard on={!bySkill} title="Fresh, with the ticket's briefing" recommended={!skill} onPick={() => setFrom('fresh')}>{`Starts clean with ${ticket}'s briefing${plan?.parked ? ' and the question it parked on' : ''}.`}</RadioCard>
         {plan?.worker && (
           <RadioCard on={false} disabled title="Continue the worker's session">The worker is still running. You can start fresh or wait until it stops.</RadioCard>
+        )}
+        {skillName && (
+          <RadioCard on={bySkill} title={`Run ${command}`} recommended={!!skill} onPick={() => setFrom('skill')}>
+            Runs the skill in a terminal, with its questions and slash commands as Claude Code shows them.
+          </RadioCard>
         )}
       </div>
     </div>
@@ -166,11 +206,15 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
       <dt className="text-muted-fg">Open in</dt>
       <dd>
         <span role="radiogroup" aria-label="Open in" className="inline-flex rounded-md border border-border bg-muted p-0.5">
-          {OPEN_IN.map((o) => (
-            <button key={o.id} type="button" role="radio" aria-checked={openIn === o.id} onClick={() => setOpenIn(o.id)}
-              className={`h-6 rounded-[5px] px-2.5 text-[12.5px] ${openIn === o.id ? 'bg-background font-medium shadow-sm' : 'text-muted-fg hover:text-foreground'}`}>{o.label}</button>
-          ))}
+          {(bySkill ? skillPlaces : OPEN_IN).map((o) => {
+            const on = (bySkill ? place : openIn) === o.id;
+            return (
+              <button key={o.id} type="button" role="radio" aria-checked={on} onClick={() => setOpenIn(o.id)}
+                className={`h-6 rounded-[5px] px-2.5 text-[12.5px] ${on ? 'bg-background font-medium shadow-sm' : 'text-muted-fg hover:text-foreground'}`}>{o.label}</button>
+            );
+          })}
         </span>
+        {bySkill && terms.available === false && <span className="block text-[12.5px] text-muted-fg" data-no-terminals="">Desk's terminals aren't running on this computer, so it opens in Terminal.</span>}
       </dd>
     </>
   );
@@ -179,12 +223,15 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
       <p className="text-[12.5px] text-muted-fg" data-capacity="">
         {`Not counted in the machine's ${cap != null ? `${cap} ` : ''}worker slots.${runs ? ` Uses ${runs.name}'s usage window.` : ''}`}
       </p>
-      {!desk && <p className="text-[12.5px] text-muted-fg" data-open-in="">Desk starts conversations in its own chat for now. Choose Desk (chat) to start this one.</p>}
+      {!bySkill && !desk && <p className="text-[12.5px] text-muted-fg" data-open-in="">Desk starts conversations in its own chat for now. Choose Desk (chat) to start this one.</p>}
     </>
   );
-  const label = busy ? 'Starting…' : other ? `Start on ${other.email ?? other.label}` : waiting ? `Start after ${resetAt ?? 'the reset'}` : 'Start conversation';
+  const label = busy ? 'Starting…' : other ? `Start on ${other.email ?? other.label}` : waiting ? `Start after ${resetAt ?? 'the reset'}`
+    : bySkill ? (place === 'desk' ? `Run ${command}` : 'Open in Terminal') : 'Start conversation';
+  const startable = !busy && !waiting && (bySkill ? terms.available !== null && !plan?.copy : desk) && (plan || planFailed);
 
-  if (busy) return <Starting title={[ticket, name].filter(Boolean).join(' · ')} name={name} subscription={runs?.email ?? null} onCancel={cancel} />;
+  // Terminal opens as soon as the server hands it the command, so that start has no Cancel.
+  if (busy) return <Starting title={[ticket, name].filter(Boolean).join(' · ')} name={name} subscription={runs?.email ?? null} onCancel={bySkill && place === 'terminal' ? null : cancel} />;
   return (
     <section aria-labelledby="start-title" className="flex w-full max-w-[560px] flex-col gap-3.5 p-5" data-start-sheet="">
       <h2 id="start-title" className="text-base font-semibold tracking-tight">Start a conversation about {ticket ?? name}</h2>
@@ -211,9 +258,9 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
               </RadioCard>
             </div>
           </div>
-          {plan?.worker && startFrom}
+          {(plan?.worker || skillName) && startFrom}
           <dl className="grid grid-cols-[76px_1fr] gap-x-3 gap-y-1.5 text-[13px]">
-            {!plan?.worker && <><dt className="text-muted-fg">Start from</dt><dd>Fresh, with the ticket's briefing</dd></>}
+            {!plan?.worker && !skillName && <><dt className="text-muted-fg">Start from</dt><dd>Fresh, with the ticket's briefing</dd></>}
             {folder}
             {openInRow}
           </dl>
@@ -237,9 +284,10 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted }) 
         </>
       )}
       {error && <p role="alert" className="rounded-md border border-fail-bd bg-fail-bg px-3 py-2 text-[13px]">{error}</p>}
+      {inTerminal && <p role="status" className="rounded-md border border-done-bd bg-done-bg px-3 py-2 text-[13px]" data-in-terminal="">{`Opened ${inTerminal} in Terminal.`}</p>}
       <div className="flex justify-end gap-2">
         <Button variant="outline" onClick={onClose}>Keep reading</Button>
-        <WriteButton variant="primary" disabled={busy || waiting || !desk || (!plan && !planFailed)} onClick={start}>{label}</WriteButton>
+        <WriteButton variant="primary" disabled={!startable} onClick={start}>{label}</WriteButton>
       </div>
     </section>
   );
@@ -406,7 +454,7 @@ function Starting({ title, name, subscription, onCancel }) {
         <span className="h-4 w-2/3 animate-pulse rounded bg-muted" />
         <span className="h-4 w-1/2 animate-pulse rounded bg-muted" />
       </div>
-      <span><Button onClick={onCancel}>Cancel start</Button></span>
+      {onCancel && <span><Button onClick={onCancel}>Cancel start</Button></span>}
     </section>
   );
 }
@@ -550,13 +598,49 @@ export function Conversation({ c, name, get, go, Events = globalThis.EventSource
 // only kind the server's start routes read (desk-ui.mjs KEY). A GitHub issue or slug ticket has none yet.
 export const startsOn = (ticket) => ticket == null || /^[A-Z][A-Z0-9]+-\d+$/.test(ticket);
 
-// The Start sheet as the right-side panel (§8): beside an Inbox item, a ticket page or a worker, so what
-// the conversation is about stays in view. Keep reading closes it; a start opens the conversation.
-export function StartPanel({ slug, ticket, snapshot, get, go, onClose }) {
+const PANEL = { min: 420, max: 800, start: 560, step: 20 };
+// The right-side panel's left edge, dragged or moved with the arrow keys, from PANEL.min to PANEL.max wide.
+function PanelEdge({ width, setWidth }) {
+  const clamp = (w) => Math.min(PANEL.max, Math.max(PANEL.min, Math.round(w)));
+  const drag = (e) => {
+    e.preventDefault();
+    const x0 = e.clientX, w0 = width;
+    const move = (m) => setWidth(clamp(w0 + x0 - m.clientX));
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  const key = (e) => {
+    if (e.key === 'ArrowLeft') { e.preventDefault(); setWidth(clamp(width + PANEL.step)); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); setWidth(clamp(width - PANEL.step)); }
+  };
   return (
-    <aside data-start-panel="" className="flex w-[560px] shrink-0 flex-col overflow-auto border-l border-border bg-background">
-      <StartSheet key={`${slug}/${ticket ?? ''}`} slug={slug} ticket={ticket} snapshot={snapshot} get={get} onClose={onClose}
-        onStarted={(c) => go(conversationPath(c.id))} />
+    <div role="separator" aria-orientation="vertical" aria-label="Panel width" aria-valuemin={PANEL.min} aria-valuemax={PANEL.max} aria-valuenow={width}
+      tabIndex={0} onPointerDown={drag} onKeyDown={key}
+      className="w-1 shrink-0 cursor-col-resize border-l border-border hover:bg-ring focus-visible:bg-focus focus-visible:outline-none" />
+  );
+}
+
+// The Start sheet as the right-side panel (§8): beside an Inbox item, a ticket page or a worker, so what
+// the conversation is about stays in view. Keep reading closes it; a start opens the conversation. A
+// skill running in a terminal about the ticket shows here in place of the sheet, from where it is now,
+// and closing the panel leaves it running. `kind` is the needs-you item's, which picks the skill first.
+export function StartPanel({ slug, ticket, kind, snapshot, get, go, onClose, Events, openTerminal, reload }) {
+  const [width, setWidth] = useState(PANEL.start);
+  const [started, setStarted] = useState(null);
+  const [fresh, setFresh] = useState(false);
+  const terms = useTerminals(get);
+  const shown = started ?? (fresh ? null : liveTerminal(terms.items, slug, ticket));
+  const again = () => { setStarted(null); setFresh(true); };
+  return (
+    <aside data-start-panel="" style={{ width }} className="flex shrink-0 border-border bg-background">
+      <PanelEdge width={width} setWidth={setWidth} />
+      <div className="flex min-w-0 flex-1 flex-col overflow-auto">
+        {shown ? <TerminalPanel key={shown.id} t={shown} get={get} onClose={onClose} onAgain={again} Events={Events} open={openTerminal} reload={reload} />
+          : terms.available === null && !fresh ? <div aria-busy="true" aria-label="Loading" className="m-5 h-9 animate-pulse rounded-md bg-muted" />
+            : <StartSheet key={`${slug}/${ticket ?? ''}`} slug={slug} ticket={ticket} skill={skillFor(kind)} snapshot={snapshot} get={get} onClose={onClose}
+              onStarted={(c) => go(conversationPath(c.id))} onTerminal={setStarted} terms={terms} />}
+      </div>
     </aside>
   );
 }

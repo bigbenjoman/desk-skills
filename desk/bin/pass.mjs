@@ -325,6 +325,7 @@ import {
 import { readLedger as readSpendLedger } from './desk-spend.mjs';
 import {
   claimLock,
+  heldBy as holdRecord,
   heldFolders,
   registryPath,
 } from './desk-ui-sessions.mjs';
@@ -1792,7 +1793,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
 Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   E, DEFAULT_BRANCH, GH_REPO,
   ownedBrief, reviewRun, handoffStart, handoffPr, lastLine, freePort, memHeld, leaseToWorker, startModel, preflightStart, actedOn, fixStarted,
-  recordUnlessTalk, conversationHold, holdForTalk, claimCause,
+  recordUnlessTalk, conversationHold, userHold, holdForTalk, claimCause,
   get RESUME() { return RESUME; },
   get conflictHandle() { return conflictHandle; },
   get WORKTREES() { return WORKTREES; },
@@ -6253,18 +6254,30 @@ function conversationHold(wt) {
   const talk = heldFolders(registryPath(E.HOME)).find((c) => inWt(c.cwd));
   return talk ? `${CONVERSATION_HOLD} ${wt} (pid ${talk.pid})` : null;
 }
+// A process the pass did not start working in worktree `wt` (a skill in a Desk terminal or in Terminal,
+// say), or a skill desk-ui opened in Terminal whose shell has not got there yet (its hold record,
+// desk-ui-sessions.mjs heldBy), as the hold's why, or null. Pass `{ fresh: true }` under the claim lock.
+// The hold record is read before the processes are: desk-ui drops it only once Terminal's shell works in
+// the worktree, so a record gone by the time it is read means that shell is already in the snapshot.
+function userHold(wt, { fresh = false } = {}) {
+  const hold = holdRecord(E.HOME, wt);
+  if (hold) return `its worktree ${wt} is held: ${hold.why}`;
+  const users = dirUsers(wt, [process.pid, process.ppid], processCwds({ fresh })) ?? [];
+  return users.length ? `its worktree ${wt} is the working directory of ${usersText(users)}, which the pass did not start` : null;
+}
 // Runs `record()`, which records `key`'s worker running in worktree `wt`, unless a Desk conversation
-// holds that worktree now. Checked under the claim lock desk-ui takes to put a conversation there
-// (desk-ui-sessions.mjs claimLock), so a conversation started since the spawn loop's check either holds
-// it here, and the worker waits as the loop's hold does, or finds the worker running and works in a
-// copy. -> record()'s result, or 'held'
+// holds that worktree now, or a process works in it (a skill desk-ui started in a terminal, which no
+// registry names). Checked under the claim lock desk-ui takes to put a conversation or a skill there
+// (desk-ui-sessions.mjs claimLock), so one started since the spawn loop's check either holds it here,
+// and the worker waits as the loop's hold does, or finds the worker running and works in a copy or is
+// refused. -> record()'s result, or 'held'
 function recordUnlessTalk(key, wt, record) {
   const dir = claimLock(E.HOME, wt);
   let talk = null, cause = 'step';
   try { takeLock(dir); } catch (e) { talk = `${CONVERSATION_HOLD} ${wt}, or may: its claim lock is held (${e.message})`; cause = claimCause(e); }
   if (!talk) {
     try {
-      talk = conversationHold(wt);
+      talk = conversationHold(wt) ?? userHold(wt, { fresh: true });
       if (!talk) return record();
     } finally { dropLock(dir); }
   }
@@ -6293,10 +6306,8 @@ function busyWorktree(t, { push = false } = {}) {
   const resumed = toResume(t) || toHandoff(t);
   const wt = resumed ? t.worktree : join(WORKTREES, t.key);
   if (!wt || !existsSync(wt)) return null;
-  const talk = conversationHold(wt);
+  const talk = conversationHold(wt) ?? userHold(wt);
   if (talk) return worktreeHold(talk);
-  const users = dirUsers(wt, [process.pid, process.ppid]) ?? [];
-  if (users.length) return worktreeHold(`its worktree ${wt} is the working directory of ${usersText(users)}, which the pass did not start`);
   if (!(t.fix && !t.fix.finished) || resumed) return null;
   const git = (args) => { const o = shOut('git', ['-C', wt, ...args]); return o.ok ? o.out : null; };
   const branch = git(['rev-parse', '--abbrev-ref', 'HEAD']);

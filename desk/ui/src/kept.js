@@ -25,6 +25,9 @@ export function saveKept() {
   if (!s) return;
   for (const [key, value] of live) { try { s.setItem(PREFIX + key, JSON.stringify(value())); } catch { /* storage refused: only the restore is lost */ } }
 }
+// Reloads the window, the kept values written first: App updated's Reload, and a terminal xterm.js
+// could not load into.
+export const reloadApp = () => { saveKept(); window.location.reload(); };
 function arm() {
   if (armed || typeof window === 'undefined') return;
   armed = true;
