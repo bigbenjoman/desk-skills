@@ -186,6 +186,7 @@ export const SPLITS = [
       ['handoff-1m-45', '- **Handoff at context % on a 1M window.** Propose `20`', 1], // proposes 45 on a 1M window too
       ['DS-1135', '**Then run `desk-env drift` and show its report', 1], // drift --rows, and its GRANT lines
       ['DS-1135', '`STALLS` or `DONTASK` line is offered as a change', 1], // a GRANT line is offered too
+      ['DS-1293', 'It is relative to the repo root and committed, so', 1], // canvases live on refs/desk/designs, the directory git-ignored
     ],
   },
   {

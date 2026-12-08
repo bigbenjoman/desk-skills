@@ -175,6 +175,27 @@ time on the push that follows. A new commit runs them again.
 
 Fill the `pre-push` slot of the §1 block from the run.
 
+### Before opening the PR, and before every push to it: no design files
+
+Design canvases live on `refs/desk/designs` (`desk-design`), never on a branch, so a PR that adds or
+changes a file under §2 Design canvases directory (`desk-env get design-dir`) is refused here and by
+the merge driver alike. Run desk's gate on HEAD before opening the PR and before every push:
+
+```bash
+node ~/.claude/desk/bin/gate.mjs design-files --local --base <default>
+```
+
+- **Exit 3: do not push.** It prints each file under the directory the branch adds, changes, or
+  renames into it, in a folder the default branch does not track, and on stderr the fix for each
+  folder: `desk-design migrate` for a design committed on the branch, or `git rm -r --cached
+  <folder>` for a published design unpacked into the tree. Run it, commit, and run the check again. A
+  canvas the ticket needs is published with `desk-design`, not committed.
+- **A diff that only deletes files there passes**, as does a row set to `none`.
+- **A folder the default branch still tracks is legacy and passes**: one migrate left there stays
+  editable. The check names each such folder on stderr; the merge driver does not hold for it either.
+- **Exit 1** is the check failing to run (no `origin/<default>`, or not a git checkout): fix that,
+  never push past it.
+
 ### Before opening the PR, and before every push to it: the preview-build lease
 
 Where PRs deploy previews, opening the PR and every push to it start a preview build, and a Vercel

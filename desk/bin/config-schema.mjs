@@ -21,6 +21,7 @@
 // The §3c rule ledger and the rows inside a 'table' entry's table are the person's own, so they have
 // no entries.
 
+import { posix } from 'node:path';
 import { behaviourOf } from './behaviours.mjs';
 import { parseHostActions, REGISTRY, holdCheckIds } from './host-actions.mjs';
 import { PROD_ROWS, PROD_REFUSED_WHY } from './standing.mjs';
@@ -31,6 +32,20 @@ export class DeskConfigError extends Error {}
 export const isNone = (v) => (Array.isArray(v) ? v.length === 1 && isNone(v[0]) : /^none$/i.test(String(v ?? '').trim()));
 // `none` beside other items is a note written in backticks, which configValues refuses.
 export const mixesNone = (items) => items.length > 1 && items.some((x) => isNone(x));
+
+// §2 Design canvases directory as every reader takes it: repo-relative, `/`-separated, no trailing
+// slash; `docs/design` where unset or TODO, null where `none`. `override` (DESK_DESIGN_DIR, where the
+// caller honours it) wins over the row. Throws on a folder outside the repo.
+export function designDirOf(raw, override) {
+  const given = String(override || [].concat(raw ?? [])[0] || '').trim().replace(/^`|`$/g, '');
+  const v = given && !/^todo\b/i.test(given) ? given : 'docs/design/';
+  if (isNone(v)) return null;
+  const rel = posix.normalize(v.replace(/\\/g, '/')).replace(/\/+$/, '');
+  if (rel === '.' || rel === '..' || rel.startsWith('/') || rel.startsWith('../')) {
+    throw new DeskConfigError(`config §2 "Design canvases directory" must be a folder inside the repo, not ${v}`);
+  }
+  return rel;
+}
 
 // ---- the row grammars ------------------------------------------------------------------------
 // desk-env re-exports each under the same name.

@@ -275,6 +275,7 @@ import {
   queuedPath,
   queuedRows,
 } from './config-gaps.mjs';
+import { designDirOf } from './config-schema.mjs';
 import { settledCriteria } from './decisions-change.mjs';
 import {
   admits as dependabotAdmits,
@@ -1374,8 +1375,8 @@ function artifactsItem(g) {
 // The copies saved under the repo's Design canvases directory on its batch's base, as desk-design's
 // savedAt reads them (origin/<base> where fetched), or none.
 function savedOnBase(r) {
-  const dir = String(repoConfigValue(r.slug, 'design-dir') ?? 'docs/design/').trim().replace(/\/+$/, '');
-  if (!dir || /^none$/i.test(dir)) return [];
+  let dir = null; try { dir = designDirOf(repoConfigValue(r.slug, 'design-dir')); } catch { /* a folder outside the repo */ }
+  if (!dir) return [];
   const base = r.q?.base ?? defaultOf(r);
   for (const ref of [`origin/${base}`, base]) { try { return savedAt(rootOf(r), dir, ref); } catch { /* no such ref */ } }
   return [];
