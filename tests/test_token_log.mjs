@@ -289,8 +289,9 @@ server.close();
 // ---- spawn-worker.sh's exit wrapper, run as it is written there with a stub in claude's place: it
 // records the round when the worker exits, and when a stop signals its group
 const sw = readFileSync(join(HERE, '..', 'desk', 'bin', 'spawn-worker.sh'), 'utf8');
-const from = sw.indexOf("desk_detach bash -c '") + "desk_detach bash -c '".length;
-const script = sw.slice(from, sw.indexOf("' desk-worker", from));
+// The wrapper is EXIT_WRAP, which both the Claude and the Codex worker run under.
+const from = sw.indexOf("EXIT_WRAP='") + "EXIT_WRAP='".length;
+const script = sw.slice(from, sw.indexOf("exit \"$rc\"'\n", from) + 'exit "$rc"'.length);
 const { spawn } = await import('node:child_process');
 const W = join(T, 'wrap');
 mkdirSync(join(W, 'logs'), { recursive: true });

@@ -143,7 +143,7 @@ let out = pass(env);
 t('AC1 the worker starts on the default subscription, not the roomier one', on('Y-1'), 'login-2');
 t('AC1 its queue record names the subscription and its folder', `${row('Y-1').login.email} ${row('Y-1').login.config_dir}`, `login-2@example.com ${dirOf('login-2')}`);
 t('AC1 spawn-worker.sh is given that folder', loginArg(calls('Y-1').at(-1)), dirOf('login-2'));
-t('AC1 the report names the login', /Y-1 port=.* login=login-2;/.test(out), true);
+t('AC1 the report names the login', /Y-1 port=.* login=login-2 on #\d+ Claude[^;]*;/.test(out), true);
 
 // AC2, AC3: the repo's row pins login-3.
 env = world(THREE, fresh, { sub: 'login-3@example.com' });
@@ -174,7 +174,7 @@ for (const [why, how] of [['killed', 'pending'], ['maintenance', 'maintenance'],
   out = pass(env);
   t(`AC5 ${why}: it resumes its own session on b, not the new default`, calls('K-1').at(-1), `K-1|sess-1|${dirOf('b')}|resume`);
   t(`AC5 ${why}: the preflight runs there too`, calls('K-1')[0], `K-1|preflight|${dirOf('b')}|`);
-  t(`AC5 ${why}: the report names the login`, /K-1 resumed .* login=b;/.test(out), true);
+  t(`AC5 ${why}: the report names the login`, /K-1 resumed .* login=b on #\d+ Claude[^;]*;/.test(out), true);
 }
 // A row from before rows named a login resumes on what spawn-worker.sh recorded.
 env = world(MOVED, RESUMING('pending', { login: undefined }));
@@ -230,7 +230,7 @@ out = pass(env);
 t('fallback AC1 the refused ticket was preflighted on the default first', calls('Y-1').map(loginArg).slice(0, 2).join(' '), `${dirOf('b')} ${dirOf('c')}`);
 t('fallback AC1 the same pass starts new work on the fallback', `${row('Y-1').state} ${on('Y-1')} ${row('Y-1').login.fallback} ${loginArg(calls('Y-1').at(-1))} ${row('Y-2').state} ${on('Y-2')}`, `running c true ${dirOf('c')} running c`);
 t('fallback AC3 the switch is logged with its reason', out.includes('login: new workers start on fallback login c, as default login b is at the 5-hour usage limit'), true);
-t('fallback AC3 the spawn line names the login', /Y-1 port=.* login=c \(fallback\);/.test(out), true);
+t('fallback AC3 the spawn line names the login', /Y-1 port=.* login=c \(fallback\) on #\d+ Claude[^;]*;/.test(out), true);
 t('fallback the switch is recorded and the default\'s hold no longer holds the batch', `${batchOf().login_fallback?.login} ${batchOf().usage_hold ?? null}`, 'c null');
 rmSync(LIMITED);
 // As a pass minutes later: the last probe of b is not one started under a minute ago, so it is not shared.
@@ -261,7 +261,7 @@ writeFileSync(join(dirOf('c'), '.claude.json'), JSON.stringify({ oauthAccount: {
 out = pass(env);
 t('issue-1890 AC1 the switch is made at the share', out.includes('login: new workers start on fallback login c, as default login b is at 98% of the 5-hour usage limit, past the switch to the fallback at 95%'), true);
 t('issue-1890 AC2 the ticket is preflighted and spawned on the fallback, never the default', `${row('Y-1').state} ${on('Y-1')} ${calls('Y-1').map(loginArg).join(' ')}`, `running c ${dirOf('c')} ${dirOf('c')}`);
-t('issue-1890 AC2 the spawn line names the fallback', /Y-1 port=.* login=c \(fallback\);/.test(out), true);
+t('issue-1890 AC2 the spawn line names the fallback', /Y-1 port=.* login=c \(fallback\) on #\d+ Claude[^;]*;/.test(out), true);
 t('issue-1890 AC2 no spawn line names the default', /Y-1 port=.* login=b[;\s]/.test(out), false);
 // A repo pinned to an email never falls back.
 env = world([['b', 'default', 10, 10], ['c', 'fallback', 10, 10]], TWO, { sub: 'b@example.com' });
@@ -300,7 +300,7 @@ function cloudWorld(tickets, { trusted = ['b', 'c'], fallbackOn = true, logins =
 env = cloudWorld({ 'CL-1': CLOUD('CL-1') });
 out = pass(env);
 t('issue-1894 AC1 a cloud ticket starts its session under the fallback login', `${row('CL-1').state} ${row('CL-1').stage} ${cloudCalls().join(' ')}`, `running cloud ${dirOf('c')}`);
-t('issue-1894 AC1 the spawn line names the fallback login', out.includes('CL-1 in a cloud session on c@example.com (fallback login c): https://claude.ai/code/'), true);
+t('issue-1894 AC1 the spawn line names the fallback login', /CL-1 in a cloud session on c@example\.com \(fallback login c\) on #\d+ Claude[^:]*: https:\/\/claude\.ai\/code\//.test(out), true);
 t('issue-1894 AC1 the ticket keeps the fallback login it started on', `${row('CL-1').cloud.login.name} ${row('CL-1').cloud.login.fallback}`, 'c true');
 // With new work on the fallback no worker keeps desk-q from probing the default, so the pass notes the
 // default's known reset beside its probe stamp, where usage-probe.mjs's hold reads it.
@@ -335,7 +335,7 @@ t('issue-1894 AC2 and one line says why', /cloud sessions: none starts this pass
 // While new work runs on the default, a cloud ticket starts there as before.
 env = cloudWorld({ 'CL-6': CLOUD('CL-6') }, { fallbackOn: false });
 out = pass(env);
-t('issue-1894 on the default a cloud ticket starts there as before', `${row('CL-6').state} ${cloudCalls().join(' ')} ${out.includes('CL-6 in a cloud session on b@example.com (login b): ')}`, `running ${dirOf('b')} true`);
+t('issue-1894 on the default a cloud ticket starts there as before', `${row('CL-6').state} ${cloudCalls().join(' ')} ${/CL-6 in a cloud session on b@example\.com \(login b\) on #\d+ Claude[^:]*: /.test(out)}`, `running ${dirOf('b')} true`);
 
 // AC8, AC9: a worker whose session ended at b's limit, c with room.
 const PAUSED = { key: 'K-2', state: 'running', open_questions: 0, session_id: 'sess-2', branch: 'fix/K-2', worktree: join(W, 'wt', 'K-2'), stage: '4/9', login: { name: 'b', config_dir: dirOf('b') } };
@@ -379,7 +379,7 @@ env = world([['login-2', 'default', 70, 70], ['login-3', 'off', 10, 10]], fresh,
 out = pass(env);
 t('a pin to an off subscription starts nothing, and the ticket stays queued', `${row('Y-1').state} ${calls('Y-1').length}`, 'triaged 0');
 // The repo's slug is its git remote's, which this fixture repo has none of: desk-env names the one it reads.
-const E_SLUG = () => /^SLUG='([^']*)'/m.exec(spawnSync('node', [join(BIN, 'desk-env.mjs'), 'where'], { env, cwd: join(W, 'repo'), encoding: 'utf8' }).stdout)?.[1];
+const E_SLUG = () => /^SLUG='([^']*)'/m.exec(spawnSync('node', [join(BIN, 'desk-env-cli.mjs'), 'where'], { env, cwd: join(W, 'repo'), encoding: 'utf8' }).stdout)?.[1];
 const item = /^NOTIFY: 1 item\(s\) need you — (\S+)$/m.exec(out)?.[1] ?? null;
 t('it is one item needing you, named for the repo', item === E_SLUG(), true);
 t('its stall names the repo, the email and the command that moves it', out.includes(`${item}: this repo's config §3b "Subscription" row names login-3@example.com, which is off (claude login-3), so nothing new starts for ${item}`)

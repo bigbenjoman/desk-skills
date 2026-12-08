@@ -54,7 +54,12 @@ import {
   CHECKIN_TIME,
   checkinTimesOf,
 } from './config-schema.mjs';
-import { readHanded } from './decider.mjs';
+import {
+  readDeciderLog,
+  readHanded,
+  settleCounts,
+  settleLines,
+} from './decider.mjs';
 import { readDecisions } from './decisions.mjs';
 import * as E from './desk-env.mjs';
 import {
@@ -137,6 +142,7 @@ import {
   readStopRows,
   reviewLines,
   weekOf,
+  windowStart,
 } from './stop-review.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -528,7 +534,7 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
     for (const l of levers) lines.push(`- ${l.open ? '[ ] ' : ''}${l.line}`);
     lines.push('', `open: ${leversPage}`, '');
   }
-  for (const g of groups.filter((x) => x.questions.length || x.follows?.length || x.sessions?.length || x.decisions.length || x.checks?.length || x.putOff?.length || x.promotion?.key || jiraLine(x.slug, x.jira) || x.stalled?.length || x.held?.length || x.waiting?.length || x.warnings?.length || x.moves?.length || x.base || x.stops || x.takenForYou?.length)) {
+  for (const g of groups.filter((x) => x.questions.length || x.follows?.length || x.sessions?.length || x.decisions.length || x.checks?.length || x.putOff?.length || x.promotion?.key || jiraLine(x.slug, x.jira) || x.stalled?.length || x.held?.length || x.waiting?.length || x.warnings?.length || x.moves?.length || x.base || x.stops || x.settles || x.takenForYou?.length)) {
     lines.push(batchHeading(g), '');
     const jl = jiraLine(g.slug, g.jira);
     if (jl) lines.push(jl, '');
@@ -626,6 +632,8 @@ export function renderPage({ slot, since, groups, bin = E.binDir(), maintenance 
     }
     // The first page of each week: why worker sessions stopped, this week against the week before.
     if (g.stops) lines.push('### Why work stopped: this week against the week before', '', ...reviewLines(g.stops), '');
+    // And, on the repo's standing batch, what code and the decider settled.
+    if (g.settles) lines.push('### Settles: this week against the week before', '', ...g.settles, '');
   }
   return footer();
 }
@@ -679,6 +687,18 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
     const stopWeek = weekOf(slot.id);
     const stopStates = (r) => (r.batch ? [r.state] : [r.state, ...archivedBatches({ queueRoot: dirname(r.queue), stateRoot: r.state }).map((b) => b.state)]);
     const stopsOf = (r) => (last?.stop_week === stopWeek ? null : compareStops(stopStates(r).flatMap(readStopRows), { now: slot.at.getTime() }));
+    // The same page carries each repo's settle counts (decider.mjs settleCounts), on its standing batch,
+    // from every batch of the repo the page lists and the standing batch's archived ones.
+    const settlesOf = (r) => {
+      if (r.batch || last?.stop_week === stopWeek) return null;
+      const states = [...new Set([...stopStates(r), ...list.filter((x) => x.slug === r.slug && x.batch).map((x) => x.state)])];
+      const log = states.flatMap(readDeciderLog);
+      const decisions = states.flatMap((s) => readDecisions(s).taken);
+      const end = slot.at.getTime();
+      const start = windowStart(end);
+      const lines = settleLines({ now: settleCounts(log, decisions, start, end), before: settleCounts(log, decisions, windowStart(end, undefined, 2), start) });
+      return lines.length ? lines : null;
+    };
     // Going to production is asked once a day, in the last slot; nothing merged asks nothing.
     // Promotion is the repo's, so only its standing batch asks it. A repo with the standing item on has
     // that item in needs-you instead, so the window asks nothing.
@@ -719,6 +739,7 @@ export async function checkin({ times, now = new Date(), dir = digestDir(), list
         warnings: [...readWarnings(r.state), ...followOnWarnings(r)].filter(inWindow),
         moves: readQueueMoves(r.state).filter(inWindow),
         stops: stopsOf(r),
+        settles: settlesOf(r),
       };
     });
     const maintenance = digestNotes().filter(inWindow);

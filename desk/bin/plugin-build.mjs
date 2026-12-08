@@ -30,7 +30,7 @@ export const MARKETPLACE = 'desk-skills';
 export const PLUGIN = 'desk';
 export const SKILL = 'skills/desk-review';
 // The desk commands the skill runs bare, and the script each one runs.
-export const SHIMS = { 'desk-env': 'desk/bin/desk-env.mjs', 'desk-codex': 'desk/bin/desk-codex.mjs', 'desk-gh': 'desk/bin/desk-gh.mjs' };
+export const SHIMS = { 'desk-env': 'desk/bin/desk-env-cli.mjs', 'desk-codex': 'desk/bin/desk-codex.mjs', 'desk-gh': 'desk/bin/desk-gh.mjs' };
 
 const walk = (d) => readdirSync(d).sort().flatMap((f) => { const p = join(d, f); return statSync(p).isDirectory() ? walk(p) : [p]; });
 const read = (root, f) => readFileSync(join(root, f), 'utf8');

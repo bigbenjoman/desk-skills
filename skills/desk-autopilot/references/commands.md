@@ -33,7 +33,7 @@ node ~/.claude/desk/bin/queue.mjs set-batch supervised=true approved.workers=tru
 node ~/.claude/desk/bin/queue.mjs set-batch approved.undraft=true     # Stage 3: §3 pr-ready is ask and the user approved undrafting this batch's clean PRs
 node ~/.claude/desk/bin/queue.mjs set-batch approved.merge=true       # Stage 3: §3 autopilot-merge / pr-merge-green are ask and the user approved merging this batch's green PRs (=false when declined)
 node ~/.claude/desk/bin/queue.mjs approve-batch --shown <target>:<pr>@<sha>,…   # the person's one tap on the batch's approve-batch item (needs-you records it): pins each head shown and the target
-node ~/.claude/desk/bin/desk-env.mjs merge-grant                      # config, batch or none, and why: whether the merge driver may merge this batch
+node ~/.claude/desk/bin/desk-env-cli.mjs merge-grant                  # config, batch or none, and why: whether the merge driver may merge this batch
 node ~/.claude/desk/bin/queue.mjs render                              # status
 node ~/.claude/desk/bin/queue.mjs rebuild ABC-120                     # ledger lever: the batch's queue rebuilt from the log, written to queue.rebuilt.json beside queue.json, and each field that differs (`standing`, or none: this batch)
 node ~/.claude/desk/bin/ask-ledger.mjs                                # ledger lever: every ask the repo's ledger holds (raised, presented, answered, acted), one JSON line each
@@ -113,3 +113,9 @@ name with its plan as its logs record it, its 5-hour use and reset (or that its 
 7-day use and reset, and when that reading was logged. It is read from the session logs in the
 login's own folder (`codex-usage.mjs`), at no token cost, so a login with no recent call shows its
 last reading; a window past its reset shows no reading.
+
+`node ~/.claude/desk/bin/go-usage.mjs readings` prints each OpenCode Go subscription by number and
+name, with its account, plan and model, whether OpenCode refused its key, its 5-hour, 7-day and
+monthly use and reset times, and why desk would start nothing on it, where it would not. The use is the allowance ledger's (`bench-quota.mjs`), the bench's and
+live workers' own spend on the subscription's model against that model's monthly limit, so use of
+the subscription outside desk is not counted; a subscription no run has spent shows no data.
