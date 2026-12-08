@@ -78,7 +78,6 @@ import {
   browserSignins,
 } from './health.mjs';
 import { handedByIntake } from './intake.mjs';
-import { handedBySentry } from './sentry-watch.mjs';
 import {
   jiraSearch,
   keySearch,
@@ -137,6 +136,7 @@ import {
   attachArchive,
   everyTicket,
 } from './queue-store.mjs';
+import { handedBySentry } from './sentry-watch.mjs';
 import { readTaken } from './standing.mjs';
 import {
   compare as compareStops,

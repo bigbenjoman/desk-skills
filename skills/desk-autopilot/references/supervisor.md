@@ -158,7 +158,7 @@ spine and owner-table approval.
 Sentry anomaly rule are set: at most every 5 minutes, `sentry-watch.mjs` lists the issues in §4
 Sentry projects and environment matching the rule's query and records each once, by Sentry id, in
 `<state>/sentry.json`. One under the rule's events or users is checked again each poll for 24 hours.
-One at or over both starts an investigator (`investigator.mjs <issue id>`, its log in
+One at or over both starts an investigator (`investigator.mjs <issue id>`, its log in <!-- prose-ok: DS-212 builds investigator.mjs; until then the watcher hands the issue to the digest -->
 `<state>/investigators/`), one at a time per repo: while one runs, the next waits for a later tick.
 Short of §3 `investigator-run` `yes`, at §3b Investigations per day, or with no investigator
 installed, it goes to the check-in digest with its Sentry link instead;
