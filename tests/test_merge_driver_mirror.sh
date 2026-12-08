@@ -93,7 +93,7 @@ SHA303=e303333333333333333333333333333333333333; SHA304=e30444444444444444444444
 SHA305=e305555555555555555555555555555555555555; MOVED=f302222222222222222222222222222222222222
 SHA306=e306666666666666666666666666666666666666; SHA307=e307777777777777777777777777777777777777
 # The fields of the merge's one confirming read (gh-confirm.mjs, merge-log.mjs ghMerged with `more`).
-CONFIRM_FIELDS=state,headRefOid,mergedBy,isDraft,reviewDecision,statusCheckRollup
+CONFIRM_FIELDS=state,headRefOid,mergedBy,isDraft,reviewDecision,statusCheckRollup,baseRefName
 
 # ---- AC7, AC2, AC4: a green PR is listed, gated and reviewed from the mirror, and merged after one live read ----
 tl_prs ac7 "301|$SHA301|SUCCESS"

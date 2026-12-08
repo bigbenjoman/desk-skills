@@ -2358,10 +2358,15 @@ EOF_RESOLVE
   # merger nor credits this driver with a merge someone else makes meanwhile.
   # The checks already failed are the ones the gate judged (its checksFailed), not the loop's list, which
   # may hold only the first page of a PR's checks. A PR none of the loop's lists holds (a feature batch's
-  # promotion PR, read from the queue) is compared with the review decision its gate read.
+  # promotion PR, read from the queue) is compared with the review decision its gate read. The verdict
+  # goes in on stdin, as it can outgrow an argument (a PR's whole file list); no state built, no merge.
   local cst
-  cst=$(jq -cn --arg p "$pst" --argjson g "$g" '(if $p == "" then {review: ($g.reviewDecision // "")} else ($p | fromjson) end)
-    + (if ($g.checksFailed | type) == "array" then {failed: $g.checksFailed} else {} end)' 2>/dev/null) || cst="$pst"
+  cst=$(printf '%s' "$g" | jq -c --arg p "$pst" '(if $p == "" then {review: (.reviewDecision // "")} else ($p | fromjson) end)
+    + (if (.checksFailed | type) == "array" then {failed: .checksFailed} else {} end)' 2>/dev/null)
+  if [ -z "$cst" ]; then
+    lease_free "$n"; unit_done 0; merge_unclaim "$n" "$sha" "$key" "the state to confirm the merge against could not be built"
+    log "#$n at ${sha:0:9}: the state its confirming read compares with could not be built — not merging it this loop"; return 1
+  fi
   conf=$(${mcall[@]+"${mcall[@]}"} node "$DESK_RUN_BIN/gh-confirm.mjs" merge "$n" "$sha" ${cst:+--state "$cst"} ${PROMO_KIND:+--base "$want"} ${key:+--ticket "$key"} --repo "$REPO" 2>/dev/null); crc=$?
   case "$crc" in
     0) ;;
