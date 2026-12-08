@@ -3338,7 +3338,7 @@ const RECONCILE_VERBS = {
   unlink: (a) => { const r = shOut('desk-jira', unlinkArgs(a.key, a.other)); return r.ok && /^(unlinked|not linked): /m.test(r.out) ? null : r.out; },
   'drop-worktree': (a) => {
     const r = removeFinished(a, (args) => shOut('git', ['-C', MAIN, ...args]));
-    if (r.branchLeft) report.failed.push(`${a.key}: its worktree ${a.wt} was removed, but not its branch ${a.branch} (${lastLine(r.branchLeft)})`);
+    if (r.branchLeft) report.failed.push(`${a.key}: its worktree ${a.wt} was removed, but not its branch ${a.branch} (${lastLine(r.branchLeft)}) — Recommended: delete the branch by hand (git -C ${MAIN} branch -D ${a.branch}); its head is on origin`);
     return r.refused;
   },
 };
