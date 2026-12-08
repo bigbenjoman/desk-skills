@@ -635,8 +635,9 @@ function intervalRound(named) {
   // What pushes admitted since the last tick goes in this tick's report with intake's own lines. Push
   // leaves them in the state folder it ran in, which a tick pinned to a batch shares with it.
   // Phase gates before intake, so a ticket a gate labels this tick is admitted in the same tick.
-  const intake = [...takePushed(E.stateDir()), ...(named ? [] : runGates()), ...runIntake(), ...runSentryWatch()];
-  intake.push(...expeditedHanded(E.stateDir()));
+  // The expedited push goes before the Sentry poll, which a slow Sentry can hold for a minute.
+  const intake = [...takePushed(E.stateDir()), ...(named ? [] : runGates()), ...runIntake()];
+  intake.push(...expeditedHanded(E.stateDir()), ...runSentryWatch());
   templateCheck(batches[0].state);
   spendCheck(batches[0].state);
   batches.forEach((b, i) => {
