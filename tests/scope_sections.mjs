@@ -993,9 +993,10 @@ export function parseNameStatus(text) {
 // runs it before merge. One changed file the suite does claim directly runs it.
 // Shell suites a pull request's bash 3.2 lane leaves to the macOS lane: each
 // alone, under bash 3.2, outlasts the Linux shards by more than the 3 minutes DS-1312 AC3 allows the
-// lane. CI run 47200319855: test_pass_spawns.sh took 867 s under bash 3.2 (534 s on Linux), against
-// 9.6 minutes for the Linux shards' slowest suites.
-export const BASH32_PR_SLOW = new Set(['test_pass_spawns.sh']);
+// lane. None now: CI run 47200319855 had test_pass_spawns.sh at 867 s under bash 3.2 (534 s on Linux),
+// against 9.6 minutes for the Linux shards' slowest suites, and DS-1425 split it into five parts, the
+// largest about a third of it.
+export const BASH32_PR_SLOW = new Set([]);
 const shSuites = (suites) => suites.filter((s) => s.endsWith('.sh') && !BASH32_PR_SLOW.has(s));
 // Not shell scripts, but a change to them changes how the bash 3.2 shards run, so it runs them.
 const BASH32_WIRING = (p) => p.startsWith('.github/actions/bash32/') || p === '.github/workflows/tests.yml';

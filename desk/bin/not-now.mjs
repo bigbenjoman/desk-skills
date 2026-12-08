@@ -277,10 +277,12 @@ export function lookup(register, of, now = Date.now()) {
 export const changedLine = (entry, what) => `Changed since ${entry.by ?? 'it was'} put ${entry.by ? 'it ' : ''}off on ${day(entry.at)}: ${what.join('; ') || 'its inputs'}.`;
 // The line one asked again at its deadline carries.
 export const expiredLine = (entry) => `${entry.by ?? 'It was'} put ${entry.by ? 'it ' : ''}off${entry.at ? ` on ${day(entry.at)}` : ''} until ${day(entry.deadline)}, which has passed.`;
+// Whole days from `at` to `now` (ms), NaN where `at` is not a date.
+export const daysSince = (at, now = Date.now()) => Math.floor((now - Date.parse(at)) / DAY_MS);
 // The line a pass says once when a put-off resurfaces: expiredLine, then its age and how many tickets
 // wait behind what it hid (`held`).
 export function resurfacedLine(entry, held, now = Date.now()) {
-  const days = Math.floor((now - Date.parse(entry.at)) / DAY_MS);
+  const days = daysSince(entry.at, now);
   const age = Number.isFinite(days) && days >= 0 ? `${days} day${days === 1 ? '' : 's'} old` : 'of unknown age';
   return `${expiredLine(entry)} It is ${age} and holds ${held === 1 ? '1 ticket' : `${held} tickets`}.`;
 }

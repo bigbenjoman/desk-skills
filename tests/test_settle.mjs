@@ -2,8 +2,8 @@
 // layer: L2
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideReconcile, ruleModes } from '../desk/bin/pass/reconcile.mjs';
-import { settleModes, releaseLanded, closeSuperseded, linkMirror, adoptPr, headContains, dropWorktree, worktreeRead, removeFinished, supersedingPr, blockedByLines, issueOf,
-  SETTLE_ROWS, RELEASE_LANDED, CLOSE_SUPERSEDED, LINK_MIRROR, ADOPT_PR, DROP_WORKTREE, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from '../desk/bin/pass/settle.mjs';
+import { settleModes, releaseLanded, closeSuperseded, linkMirror, sweepRedo, sweepMarker, adoptPr, headContains, dropWorktree, worktreeRead, removeFinished, supersedingPr,
+  blockedByLines, issueOf, SETTLE_ROWS, RELEASE_LANDED, CLOSE_SUPERSEDED, LINK_MIRROR, SWEEP_REDO, ADOPT_PR, DROP_WORKTREE, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from '../desk/bin/pass/settle.mjs';
 import { dirUsers, usersText } from '../desk/bin/suite-wait.mjs';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, realpathSync, writeFileSync } from 'node:fs';
@@ -43,7 +43,7 @@ const verbs = (r) => j(r.settles.map((a) => [a.key, a.verb]));
 t('each verb has its own row, unset off', j(settleModes(() => null)), j(Object.fromEntries(SETTLE_ROWS.map((r) => [r, 'off']))));
 t('a row reads off, shadow or on', settleModes((id) => (id === RELEASE_LANDED ? 'Shadow' : 'maybe'))[RELEASE_LANDED], 'shadow');
 t('anything else is off', settleModes(() => 'maybe')[CLOSE_SUPERSEDED], 'off');
-t('every verb has an id, preconditions, act and undo', [releaseLanded, closeSuperseded, linkMirror, adoptPr, dropWorktree].every((v) => SETTLE_ROWS.includes(v.id)
+t('every verb has an id, preconditions, act and undo', [releaseLanded, closeSuperseded, linkMirror, sweepRedo, adoptPr, dropWorktree].every((v) => SETTLE_ROWS.includes(v.id)
   && ['preconditions', 'act', 'undo'].every((k) => typeof v[k] === 'function')), true);
 
 // ---- release a landed hold ----
@@ -394,6 +394,39 @@ const doneBy = (more = {}) => ({ key: 'AB-1', state: 'done', branch: 'feat/AB-1-
   const refused = mirror(base, undefined, {}, { settle: false });
   t('a refused link is not recorded as desk\'s', Object.keys(refused.ledger.mirrored).length, 0);
   t('what it made is forgotten once its ticket leaves the queue', Object.keys(mirror(base, byKey(queued('AB-9')), { ledger: r.ledger }).ledger.mirrored).length, 0);
+}
+
+// ---- DS-1197 rebuild a conflicting sweep by its recorded command ----
+{
+  const MARK = '<!-- desk-pr:sweep v=1 command="pnpm sort-imports" check="apps/api: pnpm test \\"a b\\"" -->';
+  t('DS-1197 the marker reads its command and check', j(sweepMarker(`## Summary\n\n${MARK}\n\nmore`)), j({ command: 'pnpm sort-imports', check: 'apps/api: pnpm test "a b"' }));
+  t('DS-1197 a body with no marker records none', sweepMarker('## Summary\nnothing'), null);
+  t('DS-1197 nor does an unread body', sweepMarker(null), null);
+  t('DS-1197 a marker inside other text is not one', sweepMarker(`see ${MARK}`), null);
+  t('DS-1197 an empty command is none', sweepMarker('<!-- desk-pr:sweep v=1 command="" check="x" -->'), null);
+  t('DS-1197 a command with no check is none', sweepMarker('<!-- desk-pr:sweep v=1 command="x" -->'), null);
+  t('DS-1197 a command holding a newline is none', sweepMarker('<!-- desk-pr:sweep v=1 command="a\\nb" check="x" -->'), null);
+  t('DS-1197 another version is none', sweepMarker('<!-- desk-pr:sweep v=2 command="a" check="x" -->'), null);
+
+  const HEAD = 'a'.repeat(40);
+  const st = (ticket = {}, pr = {}, more = {}) => ({ ticket: { key: 'AB-1', sweep: true, worktree: '/wt/AB-1', state: 'pr', ...ticket },
+    pr: { number: 10, head: HEAD, branch: 'chore/AB-1-sort', body: MARK, ...pr }, base: 'main', conflict: true, ...more });
+  const why = (s) => { const p = sweepRedo.preconditions(s); return p.ok ? 'ok' : p.why; };
+  t('DS-1197 a sweep PR in conflict recording its command may be rebuilt', why(st()), 'ok');
+  t('DS-1197 a ticket that is no sweep is not', why(st({ sweep: false })), 'AB-1 is not a sweep');
+  t('DS-1197 a PR not in conflict is not', why(st({}, {}, { conflict: false })), 'PR #10 does not conflict with main');
+  t('DS-1197 AC4 a PR recording no command is not', why(st({}, { body: 'plain' })), 'PR #10 records no sweep command and check');
+  t('DS-1197 a PR whose head is unread is not', why(st({}, { head: null })), "PR #10's head could not be read");
+  t('DS-1197 a ticket with a worker running is not', why(st({ state: 'running' })), 'a worker is running on AB-1');
+  t('DS-1197 a ticket with no worktree is not', why(st({ worktree: null })), 'AB-1 has no worktree to rebuild it in');
+  t('DS-1197 a head already rebuilt is not again', why(st({ sweep_redo: { head: HEAD, outcome: 'refused' } })), 'PR #10 was rebuilt at aaaaaaaaa already (refused)');
+  t('DS-1197 a new head is', why(st({ sweep_redo: { head: 'b'.repeat(40), outcome: 'refused' } })), 'ok');
+  t('DS-1197 the act names the worktree, head and both commands', j(sweepRedo.act(st())),
+    j({ verb: 'sweep-redo', pr: 10, branch: 'chore/AB-1-sort', head: HEAD, worktree: '/wt/AB-1', command: 'pnpm sort-imports', check: 'apps/api: pnpm test "a b"' }));
+  t('DS-1197 its undo puts the head back, leased on the pushed one', sweepRedo.undo({ ...st(), pushed: 'c'.repeat(40) }),
+    `git push --force-with-lease=chore/AB-1-sort:${'c'.repeat(40)} origin ${HEAD}:refs/heads/chore/AB-1-sort`);
+  t('DS-1197 its row is a settle row, unset off', settleModes(() => null)[SWEEP_REDO], 'off');
+  t('DS-1197 reconcile runs no sweep rebuild', verbs(run(snap(byKey({ key: 'AB-1', sweep: true, state: 'pr', worktree: '/wt' }), { modes: modes('off', { [SWEEP_REDO]: 'on' }) }))), '[]');
 }
 
 // ---- adopt the containing PR ----
