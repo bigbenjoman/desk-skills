@@ -1048,6 +1048,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'sentry-token-file|4|Sentry token file', // DS-210
     ...['auto-reconcile|3b|Reconcile typed waits', 'reconcile-done-merged|3b|Reconcile: Done and merged', 'reconcile-person-step|3b|Reconcile: your finished steps',
       'reconcile-landed-hold|3b|Reconcile: landed blockers', 'reconcile-typed-clears|3b|Reconcile: prose waits on one ticket', 'reconcile-retry|3b|Reconcile: retry failed tickets'], // DS-1106
+    'reconcile-put-off-cleared|3b|Reconcile: cleared put-offs', // DS-1111
     'dependabot-merge|4|Dependabot merge', // DS-1155
     'codex-risky-paths|3b|Codex risky paths',
     'promotion-cmd|4|Promotion command', // DS-1164

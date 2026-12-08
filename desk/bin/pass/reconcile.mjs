@@ -1,5 +1,5 @@
 // The reconcile step: the waits code can settle, settled by code each pass, so the decider and the person
-// see only what needs judgement. Five rules, each reading a typed wait state and ending in a queue verb
+// see only what needs judgement. Six rules, each reading a typed wait state and ending in a queue verb
 // that already exists, with no model. pass.mjs calls it right after decideClears, with its handlers.
 //
 // Config §3b "Reconcile typed waits" (auto-reconcile: off, shadow, on; unset is off) and one row per
@@ -25,7 +25,8 @@
 //                        adopt {fields, pr, close, comment}: the fields set, then PR pr closed if close |
 //                        drop-worktree {wt, branch, head}. At
 //                        shadow nothing is carried out, and `would` is logged. `question`, `option` and
-//                        `category` are its entry in the decision log
+//                        `category` are its entry in the decision log; a `quiet` one is logged in
+//                        reconcile.jsonl alone
 //   note {rule, id, key, line}  a line said once and changing nothing (an untyped park, a precondition
 //                               a settle verb found unmet)
 //   wait {key, cause, line}     a line for the person this pass (a PR close §3 asks for, two PRs neither
@@ -34,14 +35,14 @@
 //   failed {key, cause, line}   the standing line of a failed ticket this step retries or has raised
 //   ledger {ledger}             what the step remembers between passes (<state>/reconcile.json)
 import { createHash } from 'node:crypto';
-import { isHeld, stoppedHold, dateHeld, personStepPark, mergedCurrent, failedWhy } from '../batch-state.mjs';
+import { isHeld, stoppedHold, dateHeld, personStepPark, mergedCurrent, failedWhy, heldBehindOf } from '../batch-state.mjs';
 import { closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { outsideLanded } from './parks.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { mergedPrs } from '../queue-store.mjs';
 import { parkClass, WAITING_CLASSES } from '../failure-class.mjs';
 import { subjectOf } from '../decider.mjs';
-import { questionKey } from '../not-now.mjs';
+import { questionKey, entryKey } from '../not-now.mjs';
 import { normaliseLine } from '../evidence.mjs';
 import { claimed, ownPark, clearsKeys, typedKey } from '../reconcile-modes.mjs';
 import { releaseLanded, closeSuperseded, adoptPr, adoptedOf, notDeskPr, dropWorktree, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, ADOPT_PR,
@@ -465,6 +466,32 @@ function* typedClears(t, s) {
   });
 }
 
+// Whether what put-off `e` hid has settled: the ticket it is keyed to is no longer parked on that
+// question (a park's put-off) or has its current work merged or is done with no PR (any other's: a PR
+// closed unmerged still waits on drop or requeue), and no ticket of `tickets`
+// is still held behind it. A put-off for a ticket not in `tickets` is left: nothing here says what
+// became of it.
+export function putOffCleared(e, tickets) {
+  const t = tickets?.[e?.ticket];
+  if (!t || e.claim) return false;
+  const own = (e.cause ?? 'park') === 'park'
+    ? !(t.state === 'parked' && entryKey({ ticket: t.key, question: t.park?.question ?? '' }) === entryKey(e))
+    : mergedCurrent(tickets, t.key) || (t.state === 'done' && t.result?.pr == null);
+  return own && heldBehindOf({ tickets }, t.key).size === 0;
+}
+// A put-off whose hold has cleared is removed, and nothing is said to the person.
+function* clearedPutOffs(s) {
+  for (const e of s.putOffs ?? []) {
+    if (!putOffCleared(e, s.tickets)) continue;
+    yield* settle(s, 'reconcile-put-off-cleared', {
+      id: `${entryKey(e)}|${e.at}`, key: e.ticket, verb: 'clear-put-off', quiet: true, category: 'tracker',
+      putOff: { ticket: e.ticket, cause: e.cause ?? null, subject: e.subject ?? null, question: e.question }, dir: s.putOffDir,
+      would: `would clear its put-off "${e.question}", which holds nothing now`, did: `put-off "${e.question}" cleared: it holds nothing now`,
+      question: `${e.ticket}'s put-off "${e.question}" holds nothing now: clear it?`, option: 'clear it',
+    });
+  }
+}
+
 // A failed ticket is requeued only on changed evidence (its head moved while it stayed failed, or the base
 // moved under a red base) or on its timer; its third failure at one class and head is raised to the
 // person, once while the head and failure signature are unchanged. A class that waits on a person or a
@@ -528,7 +555,8 @@ function* retry(t, s, ledger) {
 
 // The snapshot: tickets, triage (each ticket's triage record), modes (ruleModes), ledger (what the last
 // passes left), passAt (ISO), base (the batch's base), trackerKeys, ticketPattern (§4 Ticket key pattern),
-// stepPutOffs ([{ticket: 'step:<KEY>', question, dir}], the put-off step items). For the settle verbs
+// stepPutOffs ([{ticket: 'step:<KEY>', question, dir}], the put-off step items), putOffs (the batch's
+// not-now entries) and putOffDir (the state folder that register is in). For the settle verbs
 // (pass/settle.mjs), whose modes are in `modes` too: prs (the open PRs into the base, as the pass lists
 // them, with headRefOid; read while a superseded close or an adopt is not off), handle (desk's logins),
 // repo (§0 GitHub repo), closeGrant (§3 pr-close-superseded) and linkGrant (§3 jira-edit); worktreeDirs
@@ -559,6 +587,7 @@ export function* decideReconcile(s) {
     if (on(s, 'reconcile-retry') && t.state === 'failed') yield* retry(t, view, ledger);
   }
   if (on(s, 'reconcile-person-step')) yield* personStepPutOffs(view);
+  if (on(s, 'reconcile-put-off-cleared')) yield* clearedPutOffs(view);
   if ((s.modes[CLOSE_SUPERSEDED] ?? 'off') !== 'off') yield* supersededPrs(view);
   if ((s.modes[ADOPT_PR] ?? 'off') !== 'off') yield* containingPrs(view);
   if ((s.modes[LINK_MIRROR] ?? 'off') !== 'off') yield* mirrorLinks(view);

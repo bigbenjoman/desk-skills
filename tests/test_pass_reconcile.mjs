@@ -105,6 +105,31 @@ const prose = (key, text) => ({ key, state: 'parked', park: { question: 'waiting
   t('AC5 clearPutOff clears the step put-off from the settle payload', clearPutOff(c.putOff, dir).ok, true);
 }
 
+// ---- DS-1111 AC1 put-offs whose hold has cleared ----
+{
+  const { putOffEntry } = await import('../desk/bin/not-now.mjs');
+  const off = (ticket, question, more = {}) => putOffEntry({ ticket, question, at: at(-86400000), ...more });
+  const park = (key, question, more = {}) => ({ key, state: 'parked', park: { question }, ...more });
+  const cleared = (tickets, putOffs) => run(snap(tickets, { putOffs, putOffDir: '/s' })).settles.filter((a) => a.rule === 'reconcile-put-off-cleared');
+  const parked = byKey(park('AB-1', 'Which colour?'));
+  t('DS-1111 AC1 a park still parked on that question keeps its put-off', cleared(parked, [off('AB-1', 'which colour')]).length, 0);
+  const answered = byKey({ key: 'AB-1', state: 'queued' });
+  const c = cleared(answered, [off('AB-1', 'Which colour?')])[0];
+  t('DS-1111 AC1 a park cleared since loses its put-off', j([c?.verb, c?.putOff, c?.dir]), j(['clear-put-off', { ticket: 'AB-1', cause: 'park', subject: 'Which colour?', question: 'Which colour?' }, '/s']));
+  t('DS-1111 AC1 and nothing is shown to the person', c?.quiet, true);
+  t('DS-1111 AC1 a park on another question since loses it too', cleared(byKey(park('AB-1', 'Which size?')), [off('AB-1', 'Which colour?')]).length, 1);
+  t('DS-1111 AC1 a ticket done loses it', cleared(byKey({ key: 'AB-1', state: 'done' }), [off('AB-1', 'Which colour?')]).length, 1);
+  t('DS-1111 AC1 not while a ticket is still held behind it', cleared(byKey({ key: 'AB-1', state: 'queued' }, held('AB-2', 'AB-1')), [off('AB-1', 'Which colour?')]).length, 0);
+  t('DS-1111 AC1 a ticket in no batch here is left', cleared({}, [off('AB-9', 'Which colour?')]).length, 0);
+  const pr = off('AB-1', 'AB-1 pr', { cause: 'pr', subject: '' });
+  const open = { key: 'AB-1', state: 'done', result: { pr: 7 }, pr_status: { pr: 7, state: 'OPEN' } };
+  t('DS-1111 AC1 a put-off PR is kept while it is unmerged', cleared(byKey(open), [pr]).length, 0);
+  t('DS-1111 AC1 and cleared once it has merged', cleared(byKey({ ...open, merged_at: at(-1000) }), [pr]).length, 1);
+  t('DS-1111 AC1 a put-off PR closed unmerged is kept: drop or requeue is still open', cleared(byKey({ ...open, pr_status: { pr: 7, state: 'CLOSED' } }), [pr]).length, 0);
+  t('DS-1111 AC1 a put-off on a ticket done with no PR is cleared', cleared(byKey({ key: 'AB-1', state: 'done' }), [off('AB-1', 'AB-1 failed', { cause: 'failed', subject: '' })]).length, 1);
+  t('DS-1111 AC1 at shadow nothing is cleared', run(snap(answered, { putOffs: [off('AB-1', 'Which colour?')], putOffDir: '/s', modes: modes('on', { 'reconcile-put-off-cleared': 'shadow' }) })).settles.map((a) => a.shadow).join(), 'true');
+}
+
 // ---- AC6, AC7, AC8 failures ----
 const failed = (episode, why = 'the worker ended with no marker') => byKey({ key: 'AB-1', state: 'failed', failed: { why, at: episode } });
 const HEAD = { head: 'aaaaaaaaaaaa', base: 'bbbbbbbbbbbb' };

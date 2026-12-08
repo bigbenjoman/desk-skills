@@ -24,19 +24,10 @@ import { FIRST_RUN } from './logins.mjs';
 import { disputeLine, fixItems, upheldLines } from './fix-tries.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
 import { answerEntriesSince } from './handoff.mjs';
+import { LFS_PULL } from './lfs.mjs';
+import { ticketNeeds } from './ticket-needs.mjs';
 
 export const CLOUD_NO_EFFORT = 'the effort lever is on, and a cloud session cannot be given an effort';
-
-// What verifying a ticket needs that a cloud environment may provide, from its triage record: a browser
-// for its Stage 5 screenshots (`renders`, or lane D), a database (`needs_db`), and the §4 Local services
-// it names (`needs_services`). -> { browser, db, services: [name] }
-export function cloudNeeds(rec) {
-  return {
-    browser: rec?.lane === 'D' || rec?.renders === true,
-    db: rec?.needs_db === true,
-    services: Array.isArray(rec?.needs_services) ? [...new Set(rec.needs_services.map((s) => String(s ?? '').trim()).filter(Boolean))] : [],
-  };
-}
 
 // A ticket runs locally when what it needs is on this computer only, and says why; otherwise in the
 // cloud. The triage record decides: `renders` (Stage 5 screenshots need a browser and a dev server),
@@ -51,7 +42,7 @@ export function cloudNeeds(rec) {
 export function placement(rec, location, { feature = null, effort = false, env = null } = {}) {
   if (location !== 'cloud') return { where: 'local', why: null };
   const why = [];
-  const need = cloudNeeds(rec);
+  const need = ticketNeeds(rec);
   const lacks = (what) => `cloud environment ${env.name} provides no ${what} (config §3b "Cloud environment")`;
   if (effort) why.push(CLOUD_NO_EFFORT);
   if (feature) why.push(feature);
@@ -316,7 +307,7 @@ const andList = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join('
 export const DOCKER_START = 'Before starting any local service, run `docker info`: if it fails, the Docker daemon is not running, so start it with `service docker start` (or `dockerd` in the background where there is no service), wait until `docker info` answers, and say in one line that you started it.';
 
 // How the session starts what the ticket needs in its cloud environment, and takes its screenshots.
-// `needs` is cloudNeeds' result; `setup` holds the §4 rows they come from, each a list of items:
+// `needs` is ticketNeeds' result; `setup` holds the §4 rows they come from, each a list of items:
 // { services, migrate, seed, dev, dbVars } (services as §4 Local services writes them, `<service> :<port>`).
 // `shots` is the session's screenshot ref (shotsRef).
 function servicesSection({ branch, base, needs, setup, shots }) {
@@ -361,6 +352,8 @@ export const dbVarNames = () => [...new Set(rowItems('db-url-var').map((v) => pa
 const envCheck = (env) => (env ? [`Before anything else, check you are in the \`${env.name}\` cloud environment: run \`printenv ${CLOUD_ENV_VAR}\`. ` +
   `If it does not print exactly \`${env.name}\`, stop there: change nothing, push nothing, open no PR, and end with the line \`wrong cloud environment: <what it printed, or none>\`.`, ''] : []);
 
+const lfsStep = (lfs) => (lfs ? [LFS_PULL, ''] : []);
+
 // issue-1974: a cloud session that ends its turn pauses, and nothing wakes it when a background command
 // it left running ends, so it never ends a turn waiting on one.
 export const CLOUD_FOREGROUND = 'Run long commands, the test suite among them, in the foreground with a Bash timeout long enough for them, and never end your turn while a background command is still running: nothing wakes this session when it ends. If a command will outlast that, push what you have as WIP first.';
@@ -368,19 +361,21 @@ export const CLOUD_FOREGROUND = 'Run long commands, the test suite among them, i
 // The cloud session's whole brief: it reads nothing from this computer. `review` is set where the session
 // has desk-review (deskReviewEnabled), and adds reviewSteps; null leaves the brief as it was. `env` is
 // config §3b "Cloud environment" (parseCloudEnv), or null; with one, the session first checks it runs
-// there, and `needs` (cloudNeeds), `setup` and `shots` (servicesSection) say how it starts what it needs.
+// there, and `needs` (ticket-needs.mjs ticketNeeds), `setup` and `shots` (servicesSection) say how it starts what it needs.
 // `handoff` is the handoff briefing (handoff.mjs renderHandoff) of a ticket an earlier session on the
 // person's computer worked and pushed: the session builds on that branch rather than cutting
 // it afresh, and the briefing follows the ticket. Null leaves the brief as it was. `desk` is the installed
 // release's commit (installed.json): with `review` too, the session first rebuilds its plugin from it
-// (deskPluginStep) and stamps that build's commit.
-export function cloudPrompt({ key, repo, base, branch, text, tests, rules, review = null, desk = null, env = null, needs = null, setup = null, shots = shotsRef(branch, new Date().toISOString()), handoff = null }) {
+// (deskPluginStep) and stamps that build's commit. `lfs` is whether the repository keeps files in Git
+// LFS (lfs.mjs lfsInUse): the session pulls them first (LFS_PULL).
+export function cloudPrompt({ key, repo, base, branch, text, tests, rules, review = null, desk = null, env = null, needs = null, setup = null, shots = shotsRef(branch, new Date().toISOString()), handoff = null, lfs = false }) {
   const built = review ? deskPluginStep(desk) : [];
   const run = tests?.length ? `Run ${tests.map((c) => `\`${c}\``).join(' and ')} before you push, and fix what fails.` : 'Run the repo\'s tests for what you change before you push, and fix what fails.';
   return [
     `Work ticket ${key} in ${repo}, unattended: nobody reads this session, so take every call yourself and say what you chose in the PR body.`,
     '',
     ...envCheck(env),
+    ...lfsStep(lfs),
     ...built,
     `1. Do the smallest change that meets the ticket's acceptance criteria below. ${run} ${CLOUD_FOREGROUND}`,
     // A change that branches on a value it never read the source of is the P0 a local review then finds.
@@ -888,13 +883,14 @@ export function cloudFixMsg({ pr, branch, fix, rules, relay = null, lease = null
 // `relay` is relayFor's for a session that has heard nothing yet: every answer and note on the ticket.
 // `head` is the PR's head as the try started (pass/start-cloud.mjs cloudFixHead): every push leases against it, or
 // against its own last push, so a late push from the session it replaces is never overwritten, and
-// each is claimed naming `claim`, the id desk gave it (writerId).
-export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = null, needs = null, setup = null, relay = null, head = null, claim = null }) {
+// each is claimed naming `claim`, the id desk gave it (writerId). `lfs` as cloudPrompt's.
+export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = null, needs = null, setup = null, relay = null, head = null, claim = null, lfs = false }) {
   return [
     `Work a fix try on PR #${pr} of ticket ${key} in ${repo}, unattended: nobody reads this session, so take every call yourself and say what you chose in a PR comment. ` +
       `The PR is open on \`${branch}\`: check that branch out from origin and work on it.`,
     '',
     ...envCheck(env),
+    ...lfsStep(lfs),
     cloudFixMsg({ pr, branch, fix, rules, relay }),
     ...(head && claim ? leaseLines(branch, head, claim) : []),
     '',
