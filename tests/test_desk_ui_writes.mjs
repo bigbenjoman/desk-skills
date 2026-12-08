@@ -41,14 +41,14 @@ const repo = (slug, port, tickets, perms = '') => {
   return root;
 };
 const SW_ROOT = repo('acme__studia-web', 3700, {
-  'SV-3844': { key: 'SV-3844', state: 'queued', open_questions: 1 },
+  'SV-3844': { key: 'SV-3844', state: 'triaged', open_questions: 1 },
   'SV-3845': { key: 'SV-3845', state: 'parked', park: { question: 'awaiting approval: post this comment?',
     approve: { kind: 'jira-comment', target: 'SV-3845', body: 'The fix is in PR #12.' } } },
   'SV-3846': { key: 'SV-3846', state: 'queued' },
   'SV-3847': { key: 'SV-3847', state: 'running', session_id: 's-3847', stage: '4/9 verify' },
 }, // Merging a green PR is asked, so a batch grant lets desk merge in studia-web's batch.
 '## 3. Permissions\n\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| `autopilot-merge` | x | `yes` | `ask` |\n| `pr-merge-green` | x | `yes` | `ask` |\n\n');
-repo('acme__desk-skills', 3800, { 'DS-1': { key: 'DS-1', state: 'queued', open_questions: 1 } });
+repo('acme__desk-skills', 3800, { 'DS-1': { key: 'DS-1', state: 'triaged', open_questions: 1 } });
 // DS-737: the standing batch is held on a usage limit too, which needs-you lists as a note (DS-1300), and
 // its repo is pinned to a subscription set off, which it lists as the subscription-off item.
 const RESETS = Math.floor(Date.now() / 1000) + 2 * 86400;
