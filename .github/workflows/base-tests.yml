@@ -1,11 +1,14 @@
 name: base tests
 
-# The full suite on each push to a feature base (feat/**), the branch a batch's PRs merge into before
+# The suites its change from main reaches (every suite where that cannot be read) on each push to a
+# feature base (feat/**), the branch a batch's PRs merge into before
 # its promotion PR takes them to main. tests.yml runs on pull requests, which GitHub does not run while
 # the promotion PR conflicts, and on pushes to main only, so without this a fix pushed to a red feature
 # base is never checked. Its checks are named after this job (`base tests / tests`, the one the merge
 # driver reads through §4 Base checks), never plain `tests`, so it cannot stand in for the required PR
-# check. Every push gets its own run and finishes, as on main: base-red reads each commit's result.
+# check. One run per base goes at a time and one waits: a push that lands while one waits replaces it,
+# and a run that started always finishes. base-red reads the newest completed run of the base's newest
+# commits, so a commit whose waiting run was replaced is read through the commit above it.
 #
 # desk's ticket branches are named feat/<KEY>-<slug> too, and each of their pushes already runs tests.yml
 # on its PR, so the gate job first asks GitHub whether the pushed branch is a ticket's. Only a branch
@@ -25,6 +28,12 @@ name: base tests
 on:
   push:
     branches: ['feat/**']
+
+# Per base ref, so one base never cancels or waits on another's runs. Not tests.yml's group, which a
+# called workflow sharing would deadlock.
+concurrency:
+  group: base-tests-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -85,5 +94,6 @@ jobs:
     permissions:
       contents: read
       actions: read
+      statuses: read
       issues: write
     uses: ./.github/workflows/tests.yml

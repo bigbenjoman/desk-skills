@@ -1,6 +1,6 @@
 // suite: gh-calls (the GitHub call log's gh wrapper and its report)
 // layer: L2
-// covers: desk/bin/gh-calls.mjs desk/bin/gh-shim/gh desk/bin/gh-shim/env.sh desk/bin/desk-gh.mjs
+// covers: desk/bin/gh-calls.mjs desk/bin/gh-shim/gh desk/bin/gh-shim/env.sh desk/bin/desk-gh.mjs desk/bin/gh-budget.mjs install.sh
 // The wrapper runs a stub gh by absolute path and adds one line per call to the log; the report counts
 // the top callers for an hour, REST and GraphQL apart, then by role and token identity. Scratch
 // directory only.
@@ -8,7 +8,8 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SHIM_DIR, SWEPT_FILE, apiOf, callerIn, callerOf, commandOf, dropRateLimitAnswers, ghCacheDir, ghCallPath, graphqlCost, identityOf, rateLimitAnswer, readCalls, record, repoOf, reportLines, shimmedPath, windowOf } from '../desk/bin/gh-calls.mjs';
+import { SHIM_DIR, SWEPT_FILE, apiOf, callerIn, callerOf, commandOf, dropRateLimitAnswers, ghCacheDir, ghCallPath, graphqlCost, identityOf, rateLimitAnswer, readCalls, record, refusedLine, repoOf, reportLines, shimmedPath, tokenOfRecord, tokenTypeOf, windowOf } from '../desk/bin/gh-calls.mjs';
+import { PROBE_QUERY, refusalLines, refusalsIn } from '../desk/bin/gh-budget.mjs';
 import { BEHAVIOURS, behaviourOf, registryProblems } from '../desk/bin/behaviours.mjs';
 import { localDay } from '../desk/bin/machine.mjs';
 import { scratch } from './scratch.mjs';
@@ -23,9 +24,17 @@ const T = scratch('gh-calls-');
 const STUB = join(T, 'stub');
 mkdirSync(STUB);
 // The stub gh prints its arguments; `api -i` answers as gh does on a 304, a status line and exit 1;
-// STUB_PIPE ends it by SIGPIPE, as a gh writing to a closed pipe ends.
+// STUB_PIPE ends it by SIGPIPE, as a gh writing to a closed pipe ends. STUB_REFUSE (a file each call's
+// arguments are added to) refuses every call for a rate limit, as gh prints it, but the two reads the
+// wrapper probes the refusing counter with, which answer with their rate-limit headers.
 writeFileSync(join(STUB, 'gh'), `#!/bin/sh
 if [ -n "$STUB_PIPE" ]; then kill -PIPE $$; fi
+if [ -n "$STUB_REFUSE" ]; then
+  echo "$*" >> "$STUB_REFUSE"
+  if [ "$1 $2" = "api graphql" ]; then printf 'HTTP/2.0 200 OK\\r\\nX-Ratelimit-Resource: graphql\\r\\nX-Ratelimit-Used: 5000\\r\\nX-Ratelimit-Remaining: 0\\r\\nX-Ratelimit-Reset: 1764903900\\r\\n\\r\\n{"data":{"rateLimit":{"used":5000,"remaining":0,"resetAt":"2025-12-05T03:05:00Z"}}}'; exit 0; fi
+  if [ "$1 $2 $3" = "api -i rate_limit" ]; then printf 'HTTP/2.0 200 OK\\r\\nX-Ratelimit-Resource: core\\r\\nX-Ratelimit-Used: 3\\r\\nX-Ratelimit-Reset: 1764903480\\r\\n\\r\\n{"resources":{"core":{"limit":5000,"used":3,"remaining":4997,"reset":1764903480},"graphql":{"limit":5000,"used":0,"remaining":5000,"reset":1764903480}}}'; exit 0; fi
+  echo "GraphQL: API rate limit already exceeded for user ID 1." >&2; echo "a second line" >&2; exit 1
+fi
 if [ -n "$STUB_ENTRY" ]; then if [ -e "$STUB_ENTRY" ]; then echo "entry: kept"; else echo "entry: gone"; fi; fi
 if [ "$1" = api ] && [ "$3" = -i ]; then printf 'HTTP/2.0 304 Not Modified\\r\\nEtag: "x"\\r\\n\\r\\n'; exit 1; fi
 echo "stub: $*"; echo "stub err" >&2; exit \${STUB_EXIT:-0}
@@ -82,12 +91,23 @@ t('AC2 a 304 is logged as not counted', [L[3].status, L[3].counted], [304, false
 
 // AC8: the line carries the role and whose token was used, never the token.
 t('AC8 no role set reads as interactive; gh\'s own login is named', [L[0].role, L[0].identity], ['interactive', 'login octo']);
+t('DS-1393 a call GitHub did not refuse keeps no stderr', 'stderr' in L[0], false);
 run(['run', 'list'], { DESK_GH_ROLE: 'worker' });
 run(['run', 'list'], { DESK_GH_ROLE: 'background', GH_TOKEN: 'ghs_INSTALLATION' });
 run(['run', 'list'], { DESK_GH_ROLE: 'mirror', DESK_GH_IDENTITY: 'app installation 42' });
 L = lines();
 t('AC8 the role and identity of each call', L.slice(4).map((x) => [x.role, x.identity]),
   [['worker', 'login octo'], ['background', 'app installation'], ['mirror', 'app installation 42']]);
+t('DS-1393 AC5 each line names its token type', [L[0].token, ...L.slice(4).map((x) => x.token)],
+  ['gh login, OAuth (gho_)', 'gh login, OAuth (gho_)', 'App installation (ghs_)', 'App installation (ghs_)']);
+const KEYRING = join(T, 'gh-keyring');
+mkdirSync(KEYRING);
+writeFileSync(join(KEYRING, 'hosts.yml'), 'github.com:\n    users:\n        octo:\n    git_protocol: https\n    user: octo\n');
+t('DS-1393 AC5 tokenTypeOf: a PAT in the environment, a keyring login, no login', [tokenTypeOf({ HOME: T, GH_TOKEN: 'github_pat_x' }), tokenTypeOf({ HOME: T, GITHUB_TOKEN: 'ghp_x' }),
+  tokenTypeOf({ HOME: T, GH_CONFIG_DIR: KEYRING }), tokenTypeOf({ HOME: join(T, 'nowhere') })],
+['fine-grained PAT (github_pat_)', 'classic PAT (ghp_)', 'keyring OAuth (gho_)', 'unknown']);
+t('DS-1393 AC5 a line from before the token field is typed by its identity', ['app installation', 'login octo', 'token in GH_TOKEN 1a2b3c4d', undefined].map((identity) => tokenOfRecord({ identity })),
+  ['App installation (ghs_)', 'gh login (token type not logged)', 'token in the environment (type not logged)', 'unknown']);
 t('AC8 no token is written to the log', readdirSync(LOG).some((f) => /SECRET|INSTALLATION/.test(readFileSync(join(LOG, f), 'utf8'))), false);
 const tok = (v) => identityOf({ HOME: T, GITHUB_TOKEN: v });
 t('AC8 a token in GITHUB_TOKEN is named by its variable and a fingerprint, never itself',
@@ -105,6 +125,38 @@ const before = lines().length;
 r = run(['pr', 'list'], { STUB_PIPE: '1' });
 t('a gh ended by SIGPIPE: exit 141, no unsettled await', [r.status, /unsettled/i.test(r.stderr)], [141, false]);
 t('a gh ended by SIGPIPE is logged', lines().at(-1)?.exit, 'signal SIGPIPE');
+
+// DS-1393 AC1-AC3: a call GitHub refused for a rate limit keeps the first line of its stderr, and the
+// wrapper reads which counter refused it into budget.log, at most once a minute.
+const MIRROR = join(T, 'mirror');
+const PROBED = join(T, 'refused.calls');
+const refuse = (args, env = {}) => run(args, { STUB_REFUSE: PROBED, DESK_MIRROR_DIR: MIRROR, ...env });
+const probes = () => readFileSync(PROBED, 'utf8').trim().split('\n').filter((l) => l === 'api -i rate_limit' || l.startsWith('api graphql -i '));
+r = refuse(['pr', 'view', '7', '--repo', 'acme/widgets']);
+t('DS-1393 AC1 a refused call: gh\'s stderr and exit code pass through', [r.status, r.stderr],
+  [1, 'GraphQL: API rate limit already exceeded for user ID 1.\na second line\n']);
+t('DS-1393 AC1 its line holds the first line of its stderr', [lines().at(-1).cmd, lines().at(-1).stderr], ['pr view', 'GraphQL: API rate limit already exceeded for user ID 1.']);
+t('DS-1393 AC2 one graphql rateLimit read and one rate_limit read, each with -i', probes().sort(), ['api -i rate_limit', `api graphql -i -f query=${PROBE_QUERY}`]);
+let probed = refusalsIn(MIRROR, new Date(0), new Date(Date.now() + 60000));
+t('DS-1393 AC2 budget.log holds both reads\' x-ratelimit-resource, -used and -reset headers, with the call', [probed.length, probed[0]?.identity, probed[0]?.cmd, probed[0]?.bucket, probed[0]?.caller, probed[0]?.stderr,
+  probed[0]?.graphql?.headers, probed[0]?.rate_limit?.headers],
+[1, 'login octo', 'pr view', 'graphql', 'fake-pass.mjs', 'GraphQL: API rate limit already exceeded for user ID 1.',
+  { 'x-ratelimit-resource': 'graphql', 'x-ratelimit-used': '5000', 'x-ratelimit-reset': '1764903900' },
+  { 'x-ratelimit-resource': 'core', 'x-ratelimit-used': '3', 'x-ratelimit-reset': '1764903480' }]);
+t('DS-1393 AC2 and what their bodies count', [probed[0]?.graphql?.rateLimit, probed[0]?.rate_limit?.resources?.graphql],
+  [{ used: 5000, remaining: 0, resetAt: '2025-12-05T03:05:00Z' }, { used: 0, remaining: 5000, reset: 1764903480 }]);
+refuse(['pr', 'list']);
+refuse(['api', 'repos/acme/widgets']);
+t('DS-1393 AC3 more refusals within the minute: each logged, no second probe', [lines().slice(-2).map((x) => x.stderr?.slice(0, 8)), probes().length, refusalsIn(MIRROR, new Date(0), new Date(Date.now() + 60000)).length],
+  [['GraphQL:', 'GraphQL:'], 2, 1]);
+writeFileSync(join(MIRROR, 'budget-probe.json'), JSON.stringify({ 'login octo': new Date(Date.now() - 61000).toISOString() }));
+refuse(['pr', 'list']);
+t('DS-1393 AC3 a refusal a minute after the last probe is probed again', probes().length, 4);
+refuse(['pr', 'list'], { GH_TOKEN: 'github_pat_other' });
+t('DS-1393 AC3 another token\'s refusal has its own minute', probes().length, 6);
+t('DS-1393 refusedLine: the first line, only for a rate-limit refusal', [refusedLine('\nHTTP 403: API rate limit exceeded for user ID 1. (https://api.github.com/x)\nmore'),
+  refusedLine('You have exceeded a secondary rate limit'), refusedLine('HTTP 404: Not Found'), refusedLine('')],
+['HTTP 403: API rate limit exceeded for user ID 1. (https://api.github.com/x)', 'You have exceeded a secondary rate limit', null, null]);
 
 // DS-1383 AC3 / AC4 through the wrapper: a run-list read keeps its filter, and a token never reaches the log.
 run(['api', 'repos/acme/widgets/actions/runs?status=queued&per_page=100']);
@@ -279,6 +331,85 @@ const cli = spawnSync(process.execPath, [DESK_GH, 'calls', '--hour', '2026-12-02
 t('AC3 desk-gh calls prints the report', [cli.status, cli.stdout.includes('REST: 79 calls'), cli.stdout.includes('GraphQL: 1 call'), cli.stdout.includes('By role:')], [0, true, true, true]);
 t('AC3 desk-gh calls refuses a bad flag', spawnSync(process.execPath, [DESK_GH, 'calls', '--bogus'], { encoding: 'utf8' }).status, 2);
 t('shimmedPath keeps other entries in order', shimmedPath('/a:/b/gh-shim:/c', false), '/a:/c');
+
+// DS-1393 AC5: GraphQL points per hour, by token type and by caller, over a window of three token types.
+const two = windowOf('2026-12-02T14', new Date(), 2);
+t('DS-1393 AC5 windowOf: N clock hours from the one named', two.to.getTime() - two.from.getTime(), 2 * 3600000);
+const atP = (min) => new Date(two.from.getTime() + min * 60000).toISOString();
+const gq = (min, caller, token, more = {}) => ({ at: atP(min), caller, role: 'worker', identity: 'x', token, api: 'graphql', counted: true, ...more });
+const pts = [gq(1, 'pass.mjs', 'keyring OAuth (gho_)'), gq(2, 'pass.mjs', 'keyring OAuth (gho_)'), gq(3, 'mirror.mjs', 'App installation (ghs_)', { cost: 3 }),
+  gq(4, 'claude', 'fine-grained PAT (github_pat_)'), gq(61, 'claude', 'fine-grained PAT (github_pat_)'),
+  gq(62, 'pass.mjs', 'keyring OAuth (gho_)', { counted: false, status: 304 }), gq(63, 'pass.mjs', 'keyring OAuth (gho_)', { held: 'budget', counted: false }),
+  { at: atP(64), caller: 'old.mjs', identity: 'app installation', api: 'graphql', counted: true },
+  { at: atP(5), caller: 'rest.mjs', identity: 'x', token: 'keyring OAuth (gho_)', api: 'rest', counted: true }];
+const pr = reportLines(pts, { ...two });
+const pAt = pr.findIndex((l) => l.startsWith('GraphQL points by hour'));
+t('DS-1393 AC5 GraphQL points by hour, token type and caller: a reported cost where recorded, else one point; 304s and held reads left out', [pr[pAt], ...pr.slice(pAt + 1)], [
+  'GraphQL points by hour (an estimate: a query\'s reported cost where its record has one, else one point for each GraphQL call counted):',
+  `  ${localDay(two.from)} 14:00  6 points`,
+  '    by token type: 3 App installation (ghs_), 2 keyring OAuth (gho_), 1 fine-grained PAT (github_pat_)',
+  '    by caller: 3 mirror.mjs, 2 pass.mjs, 1 claude',
+  `  ${localDay(two.from)} 15:00  2 points`,
+  '    by token type: 1 App installation (ghs_), 1 fine-grained PAT (github_pat_)',
+  '    by caller: 1 claude, 1 old.mjs',
+]);
+t('DS-1393 AC5 no GraphQL call, no points section', reportLines(pts.filter((x) => x.api === 'rest'), { ...two }).some((l) => l.startsWith('GraphQL points')), false);
+
+// DS-1393 AC6: each refusal budget.log probed, the counter that refused it beside the token's own.
+const RB = join(T, 'refusal-mirror');
+mkdirSync(RB);
+const probeLine = (min, p) => `${atP(min)} login octo: refusal probe ${JSON.stringify(p)}`;
+const P1 = { cmd: 'pr view', caller: 'pass.mjs', stderr: 'GraphQL: API rate limit already exceeded for user ID 1.',
+  graphql: { status: 200, headers: { 'x-ratelimit-resource': 'graphql', 'x-ratelimit-used': '5000', 'x-ratelimit-reset': '1764903900' } },
+  rate_limit: { status: 200, headers: { 'x-ratelimit-resource': 'core', 'x-ratelimit-used': '3', 'x-ratelimit-reset': '1764903480' }, resources: { graphql: { used: 0, remaining: 5000, reset: 1764903480 } } } };
+writeFileSync(join(RB, 'budget.log'), [`${atP(2)} login octo: no GitHub budget figure (x), so calls go out as before`, probeLine(3, P1),
+  probeLine(130, P1), probeLine(70, { cmd: 'pr list', graphql: { error: 'no answer in 5s' }, rate_limit: { error: 'gh exited 1: x' } })].join('\n'));
+const rf = refusalsIn(RB, two.from, two.to);
+t('DS-1393 AC6 refusalsIn: the window\'s probes, oldest first, other lines left', rf.map((x) => [x.identity, x.cmd]), [['login octo', 'pr view'], ['login octo', 'pr list']]);
+const clk = (s) => { const d = new Date(s * 1000), p = (x) => String(x).padStart(2, '0'); return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
+const rfl = refusalLines(rf);
+t('DS-1393 AC6 each refusal names the counter that refused it and its reset, beside the token\'s own counter\'s reset', rfl.slice(1).map((l) => l.replace(/^ {2}\d\d:\d\d:\d\d {2}/, '  T  ')), [
+  'Rate-limit refusals probed (budget.log, at most one probe a minute per token): 2',
+  '  T  login octo, pr view by pass.mjs: GraphQL: API rate limit already exceeded for user ID 1.',
+  `    refused by the graphql counter: used 5,000, resets ${clk(1764903900)}; the token's own graphql counter (rate_limit): used 0, resets ${clk(1764903480)}`,
+  '  T  login octo, pr list',
+  '    the GraphQL probe failed: no answer in 5s; the rate_limit probe failed: gh exited 1: x',
+]);
+t('DS-1393 AC6 no probe, no section', refusalLines([]), []);
+// A REST call is refused by its own bucket, as rate_limit reads it, not by the GraphQL probe's counter; a
+// secondary limit is no counter at all.
+const rateLimitRead = { status: 200, headers: P1.rate_limit.headers, resources: { graphql: { used: 0, reset: 1764903480 }, core: { used: 5000, reset: 1764903600 } } };
+const restRef = { at: 0, identity: 'login octo', cmd: 'api repos/a/b', bucket: 'core', stderr: 'gh: API rate limit exceeded for user ID 1. (HTTP 403)', graphql: P1.graphql, rate_limit: rateLimitRead };
+const secRef = { ...restRef, cmd: 'pr view', bucket: 'graphql', stderr: 'gh: You have exceeded a secondary rate limit. (HTTP 403)' };
+t('DS-1393 AC6 a REST refusal names the core counter; a secondary limit names none',
+  refusalLines([restRef, secRef, { ...restRef, rate_limit: { error: 'gh exited 1: x' } }]).filter((l) => l.startsWith('    ')), [
+    `    refused by the core counter (rate_limit): used 5,000, resets ${clk(1764903600)}`,
+    `    a secondary rate limit, which no counter shows; the token's own graphql counter (rate_limit): used 0, resets ${clk(1764903480)}`,
+    '    the rate_limit probe failed: gh exited 1: x',
+  ]);
+const cli2 = spawnSync(process.execPath, [DESK_GH, 'calls', '--hour', '2026-12-02T14', '--hours', '2'], { encoding: 'utf8', env: { ...process.env, DESK_GH_LOG_DIR: RL, DESK_MIRROR_DIR: RB } });
+t('DS-1393 desk-gh calls --hours: points by hour and the refusals probed', [cli2.status, cli2.stdout.includes('GraphQL points by hour'), cli2.stdout.includes('Rate-limit refusals probed (budget.log, at most one probe a minute per token): 2')], [0, true, true]);
+
+// DS-1393 AC4: install.sh writes each Claude login profile's env so gh resolves to the wrapper ahead of
+// Homebrew's gh; a CLAUDE_ENV_FILE of the person's own is kept. Scratch profile only.
+const LOGIN = join(T, 'home', '.claude-logins', 'login-1');
+mkdirSync(LOGIN, { recursive: true });
+const LOGIN_SETTINGS = join(LOGIN, 'settings.json');
+writeFileSync(LOGIN_SETTINGS, '{"model":"opus","env":{"FOO":"1"}}\n');
+const shimEnv = (mode, file) => spawnSync('/bin/bash', ['--norc', '-c',
+  'eval "$(sed -n \'/^DESK_WRITE_JSON_PY="$(cat <<.PY.$/,/^)"$/p\' "$1")"; export DESK_WRITE_JSON_PY; eval "$(sed -n \'/^gh_shim_env() {$/,/^}$/p\' "$1")"; gh_shim_env "$2" "$3" "$4"',
+  'gh-shim-env', join(ROOT, 'install.sh'), mode, file, SHIM_DIR], { encoding: 'utf8' }).status;
+t('DS-1393 AC4 a login profile without the wrapper: check 1, apply 0, then check 0', [shimEnv('check', LOGIN_SETTINGS), shimEnv('apply', LOGIN_SETTINGS), shimEnv('check', LOGIN_SETTINGS)], [1, 0, 0]);
+const profileEnv = JSON.parse(readFileSync(LOGIN_SETTINGS, 'utf8')).env;
+t('DS-1393 AC4 the profile\'s env names the wrapper\'s env file and folder, its own settings kept', profileEnv, { FOO: '1', CLAUDE_ENV_FILE: join(SHIM_DIR, 'env.sh'), DESK_GH_SHIM: SHIM_DIR });
+const HOMEBREW = join(T, 'opt-homebrew-bin');
+mkdirSync(HOMEBREW);
+symlinkSync(join(STUB, 'gh'), join(HOMEBREW, 'gh'));
+const resolvedGh = spawnSync('/bin/bash', ['--norc', '-c', '. "$CLAUDE_ENV_FILE"; command -v gh'], { encoding: 'utf8', env: { PATH: `${HOMEBREW}:/usr/bin:/bin`, ...profileEnv } }).stdout.trim();
+t('DS-1393 AC4 a session shell of that profile resolves gh to the wrapper ahead of Homebrew\'s', resolvedGh, join(SHIM_DIR, 'gh'));
+const OWN = join(T, 'own-settings.json');
+writeFileSync(OWN, '{"env":{"CLAUDE_ENV_FILE":"/h/mine.sh"}}\n');
+t('DS-1393 AC4 a CLAUDE_ENV_FILE of the person\'s own is kept', [shimEnv('apply', OWN), readFileSync(OWN, 'utf8')], [3, '{"env":{"CLAUDE_ENV_FILE":"/h/mine.sh"}}\n']);
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);

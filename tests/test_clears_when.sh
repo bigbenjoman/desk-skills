@@ -10,7 +10,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
-T="$(mktemp -d)"; mkdir -p "$T/home" "$T/state/logs" "$T/desk/bin" "$T/stub" "$T/wt" "$T/gh" "$T/jira"
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-clears.XXXXXX")"; mkdir -p "$T/home" "$T/state/logs" "$T/desk/bin" "$T/stub" "$T/wt" "$T/gh" "$T/jira"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
@@ -924,6 +924,48 @@ check "DS-864 a branch origin does not have could not be checked, so the park is
 check "DS-864 a commit this clone lacks waits as before" '[ "$(cut -d"|" -f3 <<< "$r")" = "{\"holds\":false,\"note\":\"0123456789 is not on origin/fix/Y yet\"}" ]'
 check "DS-864 the default branch or a batch base moving on is how a PR's commit arrives, so it waits as before" \
   '[ "$(cut -d"|" -f4 <<< "$r")" = "{\"holds\":false,\"note\":\"${ahead:0:9} is not on origin/main yet\"}" ]'
+
+# DS-1400: base contains <branch>, where the branch was deleted from origin, read in a fixture clone
+# with a fake list of merged PRs, as pass.mjs reads it.
+F="$T/ds1400"; mkdir -p "$F"; git init -q --bare -b main "$F/origin.git"; git clone -q "$F/origin.git" "$F/c" 2>/dev/null
+h(){ git -C "$F/c" "$@"; }
+h commit -q --allow-empty -m init; h push -q origin main
+h checkout -q -b feat/base; h push -q origin feat/base
+mk(){ h checkout -q -b "$1" feat/base; h commit -q --allow-empty -m "$1"; h push -q origin "$1"; h checkout -q feat/base; }
+mk fix/gone; h merge -q --no-ff --no-edit fix/gone; merge=$(h rev-parse HEAD)
+h checkout -q -b fix/squash feat/base; echo s > "$F/c/s.txt"; h add s.txt; h commit -q -m squash; h push -q origin fix/squash
+squashhead=$(h rev-parse HEAD); h checkout -q feat/base; h merge -q --squash fix/squash; h commit -q -m "squash (#3)"; squash=$(h rev-parse HEAD)
+mk fix/live; h merge -q --no-ff --no-edit fix/live
+h push -q origin feat/base
+mk fix/never
+h checkout -q -b fix/elsewhere main; h commit -q --allow-empty -m elsewhere; h push -q origin fix/elsewhere
+h checkout -q main; h merge -q --no-ff --no-edit fix/elsewhere; elsewhere=$(h rev-parse HEAD); h push -q origin main
+for b in fix/gone fix/squash fix/never fix/elsewhere; do h push -q origin --delete "$b"; done
+r=$(node --input-type=module -e "
+import { execFileSync } from 'node:child_process';
+import { checkCond, baseHasBranch } from '$B/clears-when.mjs';
+const git = (args) => { try { return { ok: true, out: execFileSync('git', ['-C', '$F/c', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() }; } catch (e) { return { ok: false, code: e.status, out: String(e.stderr) }; } };
+const prs = { 'fix/gone': [{ number: 2, mergeCommit: { oid: '$merge' }, headRefOid: 'x' }],
+  'fix/squash': [{ number: 3, mergeCommit: { oid: '$squash' }, headRefOid: '$squashhead' }],
+  'fix/elsewhere': [{ number: 4, mergeCommit: { oid: '$elsewhere' }, headRefOid: '$elsewhere' }] };
+let asked = 0;
+const merged = (b) => { asked++; if (b === 'fix/unread') throw new Error('gh pr list --head fix/unread: HTTP 502'); return prs[b] ?? []; };
+const at = (branch, base = 'feat/base') => JSON.stringify(checkCond({ kind: 'base-contains', branch }, { baseContains: (b) => baseHasBranch(git, base, b, { merged }) }));
+const live = at('fix/live'); const liveAsked = asked;
+console.log([at('fix/gone'), at('fix/squash'), at('fix/never'), at('fix/elsewhere'), live, liveAsked, at('fix/unread'), at('fix/live', 'feat/missing')].join('|'));
+")
+f(){ cut -d"|" -f"$1" <<< "$r"; }
+check "DS-1400 AC1 a branch merged into the base and then deleted holds, through its PR's merge commit" \
+  '[ "$(f 1)" = "{\"holds\":true,\"note\":\"fix/gone is gone from origin, and feat/base has its merged PR #2 (${merge:0:9})\"}" ]'
+check "DS-1400 AC1 so does one squash-merged into the base and then deleted" \
+  '[ "$(f 2)" = "{\"holds\":true,\"note\":\"fix/squash is gone from origin, and feat/base has its merged PR #3 (${squash:0:9})\"}" ]'
+check "DS-1400 AC2 a branch never merged whose ref is gone stays parked, saying it could not be found" \
+  '[ "$(f 3)" = "{\"holds\":false,\"note\":\"fix/never could not be found on origin, and no PR from it merged\"}" ]'
+check "DS-1400 a deleted branch whose PR merged somewhere the base has not taken stays parked, naming the PR" \
+  '[ "$(f 4)" = "{\"holds\":false,\"note\":\"fix/elsewhere could not be found on origin, and feat/base has none of its merged PRs (#4)\"}" ]'
+check "DS-1400 a branch still on origin is read from origin as before, without asking GitHub for its PRs" '[ "$(f 5)" = "{\"holds\":true}" ] && [ "$(f 6)" = 0 ]'
+check "DS-1400 a merged-PR list that cannot be read is an error, so the park is left as it is" '[ "$(f 7)" = "{\"error\":\"gh pr list --head fix/unread: HTTP 502\"}" ]'
+check "DS-1400 a base missing from origin is an error, not a deleted branch" '[[ "$(f 8)" == "{\"error\":\"git fetch feat/missing: "* ]]'
 
 # Ask or take, where the worker contract sends a parking worker, gives every form with a line written in it, and each reads as its form.
 contract="$S/../skills/desk-autopilot/references/ask-or-take.md"

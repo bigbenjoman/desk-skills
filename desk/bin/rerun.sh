@@ -31,7 +31,7 @@ preview_lease(){ # preview_lease <n> <names> <full>
 # and the step goes ahead without one. -> 0 to go ahead, 1 to wait for a later loop.
 preview_unit(){ # preview_unit <n> <state> <what it does>
   local said rc
-  said=$(node "$RERUN_BIN/desk-env.mjs" preview-slot --wait 0 "$REPO#$1" 2>&1 >/dev/null); rc=$?
+  said=$(node "$RERUN_BIN/desk-env-cli.mjs" preview-slot --wait 0 "$REPO#$1" 2>&1 >/dev/null); rc=$?
   case "$rc" in
     0) case "$said" in shadow:*) log "#$1 preview build: $said";; esac; return 0 ;;
     3) log "#$1 $2, but waits on the preview build before $3: ${said#refused: }"; return 1 ;;

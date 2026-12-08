@@ -3,11 +3,11 @@
 // covers: desk/bin/desk-wait.mjs desk/bin/log-tool-calls.mjs desk/bin/lock-priority.mjs
 // Real with-lock.sh runs against a scratch lock dir with one slot and the slot lease off, their output
 // written to a file the way the Bash tool writes a background task's. Scratch directories only.
-import { closeSync, existsSync, openSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
-import { parseArgs, standing, recordLine, treeOf, MAX_DEFAULT } from '../desk/bin/desk-wait.mjs';
+import { parseArgs, standing, recordLine, treeOf, MAX_DEFAULT, RECHECK_MS, START_GRACE_MS } from '../desk/bin/desk-wait.mjs';
 import { waitCalls } from '../desk/bin/log-tool-calls.mjs';
 import { callerClass, priorityMode, waitsForever } from '../desk/bin/lock-priority.mjs';
 import { psRows } from '../desk/bin/desk-env.mjs';
@@ -49,9 +49,9 @@ t('anything the lease client runs, however it is named, is a wait too',
   standing([wrapper, { pid: 12, ppid: 11, etime: '00:01', args: '/opt/node/bin/node /x/slot-lease.mjs holders' },
     { pid: 13, ppid: 12, etime: '00:00', args: '/usr/bin/xcrun git rev-parse --show-toplevel' }, { pid: 15, ppid: 13, etime: '00:00', args: '/Library/Developer/CommandLineTools/usr/bin/git-x' }]).state, 'waiting');
 t('what the wrapper\'s config reads run (a git shim under desk-env get or machine get) is a wait too',
-  standing([wrapper, { pid: 12, ppid: 11, etime: '00:01', args: 'node /x/desk-env.mjs get suite-weight' },
+  standing([wrapper, { pid: 12, ppid: 11, etime: '00:01', args: 'node /x/desk-env-cli.mjs get suite-weight' },
     { pid: 13, ppid: 12, etime: '00:00', args: '/usr/bin/xcrun git rev-parse --show-toplevel' },
-    { pid: 16, ppid: 11, etime: '00:01', args: 'node /x/desk-env.mjs machine get test-lock-slots' },
+    { pid: 16, ppid: 11, etime: '00:01', args: 'node /x/desk-env-cli.mjs machine get test-lock-slots' },
     { pid: 17, ppid: 16, etime: '00:00', args: '/usr/bin/xcrun git remote get-url origin' }]).state, 'waiting');
 t('headroom admission\'s watcher and the judge it runs are a wait too',
   standing([wrapper, { pid: 12, ppid: 11, etime: '00:01', args: 'node /x/admission.mjs watch test --pid 11 --marker /l/desk-test.waiting/11' },
@@ -65,7 +65,7 @@ t('a suite whose file name only ends in admission.mjs, run under the mkdir path\
   standing([wrapper, { pid: 12, ppid: 11, etime: '00:01', args: 'node tests/test_admission.mjs' },
     { pid: 13, ppid: 12, etime: '00:00', args: '/opt/node/bin/node /x/admission.mjs judge test --pid 99' }]), { state: 'started', pid: 12 });
 t('a suite desk-env workspace-test runs under the mkdir path\'s wrapper has started',
-  standing([wrapper, { pid: 12, ppid: 11, etime: '00:01', args: 'node /x/desk-env.mjs workspace-test apps/web' },
+  standing([wrapper, { pid: 12, ppid: 11, etime: '00:01', args: 'node /x/desk-env-cli.mjs workspace-test apps/web' },
     { pid: 13, ppid: 12, etime: '00:01', args: 'pnpm vitest run' }]), { state: 'started', pid: 13 });
 t('the command, exec\'d into the wrapper\'s pid, has started', standing([shell, { ...wrapper, args: 'bash tests/run.sh' }, { pid: 14, ppid: 11, etime: '00:01', args: 'node tests/test_x.mjs' }]), { state: 'started', pid: 11 });
 t('a run that takes no lock has started from its shell', standing([{ pid: 20, ppid: 1, etime: '00:03', args: '/bin/zsh -c bash tests/run.sh' }]), { state: 'started', pid: 20 });
@@ -197,6 +197,63 @@ try {
       q2.c.kill('SIGTERM'); await q2.done;
     }
     r.c.kill('SIGTERM'); await r.done;
+  }
+  // DS-1413: lsof, stubbed on PATH, records each call and names the holder from a file (once it has
+  // been called `LSOF_AFTER` times), so its calls can be counted.
+  {
+    const stubs = fresh('stub');
+    writeFileSync(join(stubs, 'lsof'), '#!/bin/sh\necho call >> "$LSOF_CALLS"\nn=$(grep -c . "$LSOF_CALLS")\n[ "$n" -ge "${LSOF_AFTER:-1}" ] && [ -s "$LSOF_PIDS" ] && cat "$LSOF_PIDS" && exit 0\nexit 1\n', { mode: 0o755 });
+    const stubbed = (pid, more = {}) => {
+      const d = fresh('lsof');
+      const calls = join(d, 'calls'), pids = join(d, 'pids');
+      writeFileSync(calls, ''); writeFileSync(pids, pid == null ? '' : `${pid}\n`);
+      return { calls, count: () => readFileSync(calls, 'utf8').split('\n').filter(Boolean).length,
+        env: { PATH: `${stubs}:${process.env.PATH}`, LSOF_CALLS: calls, LSOF_PIDS: pids, ...more } };
+    };
+    t('DS-1413 lsof re-reads the holders every 30 s at most by default', RECHECK_MS, 30_000);
+    // AC1, at a tenth of the scale: 60 polls of 200 ms with a 3 s re-check, as 60 polls of 2 s with 30 s.
+    {
+      const r = background(nodeSleep(30_000)); held.push(r);
+      const s = stubbed(r.c.pid);
+      const w = wait(r.out, ['--max', '12'], { ...s.env, DESK_WAIT_RECHECK_MS: '3000' });
+      t('DS-1413 AC1 a run held through the wait is still followed as started', [w.rc, /^started \d+$/.test(w.out.trim())], [0, true]);
+      const calls = s.count();
+      t('DS-1413 AC1 lsof ran at most once per re-check interval, not once per poll', [calls >= 1, calls <= 5], [true, true]) || console.log({ calls, out: w.out, err: w.err });
+      r.c.kill('SIGTERM'); await r.done;
+    }
+    // AC2: the holder exits; the next poll reads done, without waiting out the re-check interval.
+    {
+      const r = background(nodeSleep(1500));
+      const s = stubbed(r.c.pid);
+      const w = wait(r.out, ['--max', '20'], { ...s.env, DESK_WAIT_RECHECK_MS: '60000' });
+      t('DS-1413 AC2 a holder that exits reads done at once, not at the re-check', [w.rc, w.out.trim().split('\n')[0], w.seconds < 8], [0, 'done ?', true]) || console.log(w);
+    }
+    // AC4: nothing holds the file for the first polls; a holder found on a later one is followed as the run.
+    {
+      const r = background(nodeSleep(3000));
+      const s = stubbed(r.c.pid, { LSOF_AFTER: '4' });
+      const w = wait(r.out, ['--max', '20'], s.env);
+      t('DS-1413 AC4 a holder found a few polls in is followed until it ends', [w.rc, w.out.trim().split('\n')[0], w.seconds >= 2, w.seconds < 10, s.count() >= 4], [0, 'done ?', true, true, true]) || console.log(w);
+    }
+    // A file nobody ever holds is a run that has ended, once the start window has passed.
+    {
+      const out = join(tasks, `b${n++}.output`); writeFileSync(out, 'finished\n');
+      const s = stubbed(null);
+      const w = wait(out, ['--max', '20'], s.env);
+      t('DS-1413 a file nobody holds reads done after the start window', [w.rc, w.out.trim(), w.seconds >= START_GRACE_MS / 1000 - 1, w.seconds < 10], [0, 'done ?\nfinished', true, true]) || console.log(w);
+    }
+    // AC3: with no lsof on PATH, the holders come from /proc where it can be read.
+    if (existsSync('/proc/self/fd')) {
+      const bare = fresh('bare');
+      for (const tool of ['ps', 'git', 'sh', 'bash', 'env', 'uname']) {
+        const at = spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
+        if (at.startsWith('/')) symlinkSync(at, join(bare, tool));
+      }
+      const r = background(nodeSleep(30_000)); held.push(r);
+      const w = wait(r.out, ['--max', '1'], { PATH: bare });
+      t('DS-1413 AC3 with no lsof, /proc names the holder', [w.rc, /^started \d+$/.test(w.out.trim())], [0, true]) || console.log(w);
+      r.c.kill('SIGTERM'); await r.done;
+    } else console.log('skip DS-1413 AC3: no /proc here');
   }
   // A pid is waited on until it exits.
   {

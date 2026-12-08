@@ -44,8 +44,9 @@
 //     2 failed starts in a row sends one notification naming the repo and the reason;
 //   - when a pass exits needing the person, hands what the recovery rules never settle to the check-in
 //     digest and starts one headless decider session (decider.mjs) for the rest, unless one is still
-//     running; each tick stops a decider past its time, and records what an ended one cost, settled
-//     and handed on, in the log and the batch notes;
+//     running, leaving to code what a code step settles under config §3b "Decider: judgement items
+//     only"; each tick stops a decider past its time, and records what an ended one cost, settled
+//     and handed on, in the log and the batch notes, and in decider.jsonl what the weekly settle counts read;
 //   - first, where config §3b "Intake query" names a query, runs standing intake (intake.mjs) at most
 //     every 15 minutes: it admits the new tickets a worker can take, starting a batch handed over at
 //     once if none is live, and its lines go into the tick's report, after those of any ticket a
@@ -79,6 +80,9 @@
 // tick at a time runs woken rounds (supervisor.tick.lock), each at least 20s after the last, and a
 // round's passes count a quiet pass only once an interval has passed since the last that did.
 //
+// Before the round's passes, each tick reads every open ticket PR of the round's batches in batched
+// GraphQL queries (pr-status-batch.mjs) and names the file it keeps to the passes in DESK_PR_TICK, so a
+// pass reads those PRs' status from it rather than one `gh pr view` each.
 // After intake, each tick runs repo-templates.mjs check, which at most hourly records in the standing
 // batch's templates.json which of the repo's committed copies of desk's templates are behind them.
 // After every batch, each tick refreshes the machine-wide Levers page (levers-refresh.mjs).
@@ -110,13 +114,22 @@ import { psRows } from './ps-rows.mjs';
 import { ghCallPath } from './gh-calls.mjs';
 import { startTimes } from './leases.mjs';
 import { readQueue, describeCrash, isHeld, bareHold, spinePark, IDLE_RECHECK_MS, RUN_RECHECK_MS, waitingOnRun } from './batch-state.mjs';
-import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder } from './batches.mjs';
+import { batchPinned, runBatches, listBatches, alive, orchestratorHolder, supervisorHolder, ticketPrOpen } from './batches.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { archiveCheck } from './batch.mjs';
 import { intakeQuery, prOpen, handedByIntake, takePushed, pushWaiting } from './intake.mjs';
 import { admitCandidatesOn, slotCandidatesOn, CANDIDATES_EVERY_MS } from './candidates.mjs';
 import { actOnPlan } from './epic-plan.mjs';
+import {
+  TICK_ENV,
+  TICK_FILE,
+  mirrorFresh,
+  openTicketPrs,
+  readStatuses,
+  tickLine,
+  writeTick,
+} from './pr-status-batch.mjs';
 import { readCloseouts } from './closeout.mjs';
 import { admits } from './dependabot.mjs';
 import { postMergeDue } from './post-merge.mjs';
@@ -139,7 +152,9 @@ import { lastBeat, writeBeat, dueTick, loopFrom, PASS_LIMIT_ENV } from './borrow
 import { recordAsks } from './ask-ledger.mjs';
 import { raised, duePushes, markPushed } from './question-arms.mjs';
 import { due as findingsDue } from './findings-log.mjs';
-import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine, takeGaps, gapTextWanted, withGapText } from './decider.mjs';
+import { DECIDER_TIMEOUT_MS, deciderItems, presort, freshItems, handItems, pruneHanded, readHanded, dropHanded, answered, liveState, startDecider, readResult, outcome, reportLine, noteOutcome, runningBatches, restateKeys, baseSyncLine, takeGaps, gapTextWanted, withGapText,
+  JUDGEMENT_ROW, judgementMode, judgementSort, logDecider, repeatRows, sessionRow } from './decider.mjs';
+import { ruleModes } from './reconcile-modes.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_INTERVAL = DEFAULT_PASS_INTERVAL_S;
@@ -402,7 +417,8 @@ function toMerge(q) {
   const rows = Object.values(q.tickets ?? {});
   const pending = rows.filter((t) => ['queued', 'triaged', 'running'].includes(t.state) || isHeld(t) || spinePark(t));
   if (pending.length) return pending.map((t) => t.key);
-  return rows.filter((t) => t.state === 'done' && t.result?.pr != null && prOpen(t.result.pr)).map((t) => t.key);
+  // A PR the queue records as merged or closed is not read (batches.mjs ticketPrOpen).
+  return rows.filter((t) => t.state === 'done' && ticketPrOpen(t)).map((t) => t.key);
 }
 // The desk PRs no ticket owns (the pass's ticketless_prs) the merge driver may merge: fenced and still
 // open, and only under §3's own grant, never a batch's Stage 3 approval (merge-driver.sh try_pr). A named
@@ -631,6 +647,7 @@ function intervalRound(named) {
   intake.push(...expeditedHanded(E.stateDir()));
   templateCheck(batches[0].state);
   spendCheck(batches[0].state);
+  prStatusTick(batches);
   batches.forEach((b, i) => {
     if (!named) enterBatch(b.name);
     try {
@@ -652,6 +669,28 @@ function intervalRound(named) {
   leversRefresh(batches[0].state);
   try { keepAwake(batches); } catch { /* the next tick tries again */ }
   return ran;
+}
+
+// Every open ticket PR of the round's batches, read in batched queries once for the round
+// (pr-status-batch.mjs) and named to its passes in DESK_PR_TICK, so each pass reads them with no GitHub
+// read of its own. A round with no such PR, or whose read could not be kept, names none: its passes
+// read live. Its line goes to the standing batch's log.
+function prStatusTick(batches) {
+  delete process.env[TICK_ENV];
+  try {
+    const repo = E.ghRepo();
+    const numbers = openTicketPrs(batches.flatMap((b) => { try { return [readQueue(b.queue)]; } catch { return []; } }));
+    if (!numbers.length) return;
+    const read = readStatuses({ repo, numbers });
+    const file = repoFile(TICK_FILE);
+    writeTick(file, { repo, at: new Date().toISOString(), prs: read.views, queries: read.queries });
+    process.env[TICK_ENV] = file;
+    // How many the mirror would serve were mirror reads on: the measure for that switch.
+    const fresh = mirrorFresh(repo, numbers);
+    logTo(batches[0].state)([`== ${stamp()} ${tickLine(numbers, read, fresh)}`]);
+  } catch (e) {
+    try { logTo(batches[0].state)([`== ${stamp()} PR status: the round's batched read failed, so each pass reads its PRs live: ${describeCrash(e)}`]); } catch { /* nowhere to say it */ }
+  }
 }
 
 // ---- keep-awake (macOS) ----------------------------------------------------------------------
@@ -979,7 +1018,7 @@ function configRefused(state, s, log, intake) {
     log([`== ${stamp()} config check: off (DESK_CONFIG_PREFLIGHT=off), so the pass runs whatever the config holds`]);
     return false;
   }
-  const r = spawnSync(process.execPath, [join(HERE, 'desk-env.mjs'), 'get', '--json', ...E.SECTIONS.flatMap((x) => ['--section', x])], {
+  const r = spawnSync(process.execPath, [join(HERE, 'desk-env-cli.mjs'), 'get', '--json', ...E.SECTIONS.flatMap((x) => ['--section', x])], {
     cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: CONFIG_CHECK_MS, maxBuffer: 16 * 1024 * 1024,
   });
   // Exit 3 is no config: the pass says so itself.
@@ -1443,6 +1482,7 @@ function reapDecider(state, s, now = new Date()) {
   // ran never reached it, so it still counts as one since the hand-over and reaches the next session.
   const repeated = handItems(state, o.handed, new Date(Math.floor((Date.parse(rec.started) || now.getTime()) / 1000) * 1000)).filter((x) => x.repeats);
   noteOutcome(state, o, now);
+  logDecider(state, [sessionRow(rec, o, q, now)]);
   s.decider = null;
   s.settled = o.settled.map((x) => ({ id: x.item.id, was: liveState(x.item) }));
   // A queue that could not be read says nothing of which parks are gone.
@@ -1482,7 +1522,15 @@ function decide(state, s, v, q, now = new Date()) {
     const r = spawnSync(process.execPath, [join(HERE, 'needs-you.mjs'), 'list', E.repoSlug(), '--json', '--no-settle'], { cwd: process.cwd(), encoding: 'utf8' });
     try { withGapText(items, JSON.parse(r.stdout).items); } catch { lines.push(`decider: needs-you's list could not be read for the review gaps it quotes (${String(r.stderr || r.stdout || '').trim().split('\n').pop() || `exit ${r.status}`}), so each such line is sorted as before`); }
   }
-  const { hand, ask, waits, drop, take } = presort(items, state, { judgement, workerMay: (row) => E.permission(row) === 'yes' });
+  logDecider(state, repeatRows(state, items, now));
+  const { hand, ask: forSession, waits, drop, take } = presort(items, state, { judgement, workerMay: (row) => E.permission(row) === 'yes' });
+  // Sorted by cause class under config §3b "Decider: judgement items only" (decider.mjs judgementSort):
+  // at `on`, one a code step settles once its preconditions hold is left to that step.
+  const row = (id) => { try { return E.configValue(id); } catch { return null; } };
+  const mode = judgementMode(row(JUDGEMENT_ROW));
+  const pattern = row('ticket-pattern');
+  const sorted = judgementSort(forSession, mode, { tickets: q.tickets ?? {}, modes: ruleModes(row), pattern: pattern && !E.isNone(pattern) && !/^todo\b/i.test(String(pattern).trim()) ? pattern : null });
+  const ask = sorted.ask;
   // A PR's review gaps the person's call, each recommended outside the ask categories, are taken for the
   // person under autopilot-judgement yes and logged (decider.mjs takeGaps): off the digest, unless taking
   // one is refused or it was taken once already, which hands it on.
@@ -1504,6 +1552,12 @@ function decide(state, s, v, q, now = new Date()) {
     dropHanded(state, waiting.map((i) => i.id));
     lines.push(`decider: taken off the digest, each waits on its recorded clears-when: ${waiting.map((i) => i.ticket).join(', ')}`);
   }
+  // Nor one a code step settles, at `on`.
+  if (mode === 'on' && sorted.code.length) {
+    const off = sorted.code.filter((x) => handedNow[x.item.id]).map((x) => x.item.id);
+    if (off.length) dropHanded(state, off);
+    lines.push(`decider: left to code, as a pass settles each: ${sorted.code.map((x) => `${x.item.ticket} (${x.rule}: ${x.what})`).join(', ')}`);
+  }
   // Nor is a done ticket's line, which nothing is left to act on.
   const doneNow = drop.filter((i) => handedNow[i.id]);
   if (doneNow.length) {
@@ -1522,9 +1576,12 @@ function decide(state, s, v, q, now = new Date()) {
   lines.push(...asksOf(added.map((x) => x.item), q, [raised]));
   const fresh = freshItems(state, ask.filter((i) => !was.has(i.id)));
   // An unreadable clears-when no session will see now (handed on, or handed already and unanswered)
-  // is none from here.
+  // is none from here. Not one left to code at `on`: the next pass types it, and a pass records it none
+  // itself once its restate lapses (clears-when.mjs restateLapsed), so a write that failed this pass is
+  // tried again rather than handed to the person.
   const freshIds = new Set(fresh.map((i) => i.id));
-  lines.push(...restatedNone(items.filter((i) => !freshIds.has(i.id) && !changed.includes(i))));
+  const toCode = new Set(mode === 'on' ? sorted.code.map((x) => x.item.id) : []);
+  lines.push(...restatedNone(items.filter((i) => !freshIds.has(i.id) && !changed.includes(i) && !toCode.has(i.id))));
   if (!fresh.length) return lines;
   if (s.decider) return [...lines, `decider: one is still running (pid ${s.decider.pid}, since ${s.decider.started}), so none starts for ${fresh.map((i) => i.ticket).join(', ')}`];
   // A session started at the limit fails at once; its items wait for the pass that finds it lifted.
@@ -1541,6 +1598,15 @@ function decide(state, s, v, q, now = new Date()) {
   if (started.wait) return [...lines, `decider: not started, ${started.wait}; ${fresh.map((i) => i.ticket).join(', ')} wait for the next decider`, ...restampRestate(fresh, now)];
   s.decider = started;
   lines.push(...asksOf(fresh, q, [raised, () => ({ step: 'presented', via: 'decider', ref: started.id })]));
+  const at = now.toISOString();
+  const wouldSkip = mode === 'shadow' ? sorted.code.filter((x) => freshIds.has(x.item.id)) : [];
+  const unclassified = sorted.unclassified.filter((i) => freshIds.has(i.id));
+  logDecider(state, [
+    ...wouldSkip.map((x) => ({ at, kind: 'would-skip', ticket: x.item.ticket, item: x.item.id, rule: x.rule })),
+    ...unclassified.map((i) => ({ at, kind: 'unclassified', ticket: i.ticket, item: i.id, text: i.text })),
+  ]);
+  if (wouldSkip.length) lines.push(`decider (shadow): would have left to code, as a pass settles each: ${wouldSkip.map((x) => `${x.item.ticket} (${x.rule})`).join(', ')}`);
+  if (unclassified.length) lines.push(`decider: given with no cause class, logged as unclassified: ${unclassified.map((i) => i.ticket).join(', ')}`);
   return [...lines, `decider: started (pid ${s.decider.pid})${s.decider.login ? ` on login ${s.decider.login}` : ''} for ${fresh.map((i) => i.ticket).join(', ')}; its output is ${s.decider.out}`];
 }
 
