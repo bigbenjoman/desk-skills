@@ -257,6 +257,10 @@ import {
 } from './claims.mjs';
 import { describeCond } from './clears-when.mjs';
 import {
+  openPrOf,
+  openPrRefusal,
+} from './closeout.mjs';
+import {
   cloudArchiveAsks,
   finishedCloud,
   keptOff,
@@ -3658,8 +3662,11 @@ export function record({ word, ticket, action, text = '', by = null, now = Date.
   };
   // Done on a ticket whose PR merged in another repo: recorded done here with that PR, read as merged
   // (pr_status and merged_at), so no pass reads its number as one of this repo's PRs and the tickets
-  // held behind it are released as behind any merge.
+  // held behind it are released as behind any merge. One with a PR of this repo still open (closeout.mjs
+  // openPrOf, read now) is refused, naming that PR, as every other done record is.
   const elsewhereDone = ({ repo, pr, mergedAt }) => {
+    const open = openPrOf(x.t, { how: 'done', read: (n) => readPr(n).v?.state, here: `https://github.com/${ghRepoOf(r)}`.toLowerCase() });
+    if (open) return say(false, `${openPrRefusal(ticket, open)}, and it stays on your list.`);
     const at = mergedAt && !String(mergedAt).startsWith('0001-') ? new Date(mergedAt).toISOString() : new Date(now).toISOString();
     const how = `you said done; PR #${pr} merged in ${repo}${mergedAt ? ` at ${utc(at)}` : ''}`;
     const status = { pr, state: 'MERGED', merged_at: at, url: `https://github.com/${repo}/pull/${pr}` };

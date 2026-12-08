@@ -1542,6 +1542,10 @@ const PHASE_HANDLERS = {
 };
 // A line under WAITING ON YOU or "waiting, nothing for you to do", by its cause.
 const sayWait = (cause, line) => report.say(cause, line);
+// The same line said by two steps (the clears step and the reconcile step, of a ticket Done in Jira
+// with its PR open) is one item: said the first time only.
+const saidWaits = new Set();
+const sayWaitOnce = (cause, line) => { if (!saidWaits.has(line)) { saidWaits.add(line); sayWait(cause, line); } };
 // The soft deadline (pass/soft-deadline.mjs), from the hard limit the supervisor kills this pass at and
 // the time this process started, as the supervisor's timer did: past it, SOFT.defer(what) is true for
 // the work that can wait for the next pass, and says so once, as waiting on the next pass.
@@ -3195,6 +3199,9 @@ const CLEARS_HANDLERS = {
     return checkCond(a.cond, { ...clearsRead, push: (p) => pushParked(t, p), file: (f) => existsSync(condPath(f, { worktree: t.worktree, state: STATE })) });
   },
   'own-merged': (a, s) => { try { return { pr: ownMergedPr(s.tickets[a.key]) }; } catch (e) { return { error: e.message }; } },
+  // Whether a park's "ticket <KEY> done" has a PR of KEY still open, as the reconcile step reads it.
+  landed: (a) => blockerTruth(a.key, DEFAULT_BRANCH, String(E.configValue('default-branch') ?? '').trim() || 'main'),
+  wait: (a) => { sayWaitOnce(a.cause, a.line); },
   'pr-verdict': (a, s) => prVerdict(a.pr, verdictTicket(a, s)),
   'tail-after-merge': (a, s) => tailAfterMerge(s.tickets[a.key]),
   'other-merged': (a, s) => {
@@ -3377,7 +3384,7 @@ if (anyRule(RECONCILE_MODES)) {
         if (!r.ok) return /^HTTP 404 /m.test(r.out) ? { exists: false } : null;
         try { return issueOf(JSON.parse(r.out)); } catch { return null; }
       },
-      wait: (a) => { sayWait(a.cause, a.line); },
+      wait: (a) => { sayWaitOnce(a.cause, a.line); },
       evidence: (a, s) => {
         const t = s.tickets[a.key];
         const head = t.worktree && existsSync(t.worktree) ? revParse(t.worktree, 'HEAD') : (t.branch && revParse(MAIN, `refs/heads/${t.branch}`)) || 'none';
@@ -6642,7 +6649,16 @@ const SPAWN_HANDLERS = {
   ...PHASE_HANDLERS,
   'file-budget': (a, s) => holdsOnBudget(s.t),
   'fix-try-stale': (a, s) => fixTryStale(s.t),
-  shipped: (a, s) => shippedElsewhere(s.t),
+  // Shipped outside its worker, but with a PR of its own still open (closeout.mjs openPrOf): the done
+  // record is refused, naming that PR, and it spawns as any other ticket does, its worker on that PR.
+  shipped: (a, s) => {
+    const hit = shippedElsewhere(s.t);
+    if (!hit) return null;
+    const open = openPrOf(s.t, { pr: hit.pr ?? null, how: 'merged', read: (n) => clearsRead.pr(n).state });
+    if (!open) return hit;
+    report.clears.push(`${openPrRefusal(a.key, open)}, though ${hit.pr != null ? `PR #${hit.pr} merged from ${hit.branch}` : 'it is Done in Jira'} outside its worker`);
+    return null;
+  },
   fresh: (a, s) => startsFresh(s.t),
   placement: (a) => E.triagePlacement(triageRec(a.key)),
   'rows-needed': (a) => rowsNeeded(a.key, triageRec(a.key)),

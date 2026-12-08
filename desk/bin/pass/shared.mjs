@@ -137,6 +137,9 @@ const FOREIGN_LEAD = new RegExp(`^${foreignLead('(\\d+)')}`);
 export const foreignParkPr = (question) => Number(FOREIGN_LEAD.exec(String(question ?? ''))?.[1]) || null;
 // The park a ticket gets when PR #n, not its own (notOwnPr's `why`), was taken or reported as its result.
 export const foreignQuestion = (n, why) => `${foreignLead(n)}${why}. desk takes as a ticket's result only a PR on the branch its worker made, opened by desk's account, so nothing is done to #${n}: no fix or review try, undraft, reopen or merge. If #${n} already holds this ticket's work, take the ticket out of the batch; otherwise requeue it so a worker makes it on its own branch`;
+// The one item for ticket `key`, Done in Jira while its PR #n is still open: nothing waiting on it closes.
+// The clears step and the reconcile step both say it in these words, so the pass says it once.
+export const openPrLine = (key, n) => `${key} is Done in Jira, but its PR #${n} is still open, so nothing about it is closed: merge or close #${n}, or move ${key} out of Done`;
 // A merged PR's merge commit as gh reads it (`mergeCommit`), or null where GitHub names none.
 export const mergeOid = (v) => (/^[0-9a-f]{40}$/.test(String(v?.mergeCommit?.oid ?? '')) ? v.mergeCommit.oid : null);
 

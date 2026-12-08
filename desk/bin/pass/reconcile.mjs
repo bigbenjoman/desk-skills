@@ -35,10 +35,11 @@
 //   failed {key, cause, line}   the standing line of a failed ticket this step retries or has raised
 //   ledger {ledger}             what the step remembers between passes (<state>/reconcile.json)
 import { createHash } from 'node:crypto';
-import { isHeld, stoppedHold, dateHeld, personStepPark, mergedCurrent, failedWhy, needsSession } from '../batch-state.mjs';
+import { isHeld, holdsKept, stoppedHold, dateHeld, personStepPark, mergedCurrent, failedWhy, needsSession } from '../batch-state.mjs';
 import { PR_UNTIL } from '../asks.mjs';
 import { closedUnlanded, isEpic } from '../desk-q-eta.mjs';
 import { outsideLanded } from './parks.mjs';
+import { openPrLine } from './shared.mjs';
 import { blockersOf } from '../queue-states.mjs';
 import { mergedPrs } from '../queue-store.mjs';
 import { parkClass, WAITING_CLASSES } from '../failure-class.mjs';
@@ -80,14 +81,22 @@ const on = (s, rule) => s.modes[rule] !== 'off';
 // A waiting ticket Done in Jira with its own PR merged is recorded done. One sent back for work after a
 // merge (an after-merge tail, or a merge kept from an earlier round) is not finished by that merge.
 // One Done in Jira with a PR of its still open closes nothing: the person is told once a pass, naming the PR.
+// A ticket it may not record done (held, claimed, a spine's or finished batch's park, queued) still gets
+// that item: its recorded PR is read, and Jira only where the PR is open.
 function* doneMerged(t, s) {
-  if (!waiting(t) || t.merged_tail != null || !s.trackerKeys.has(t.key)) return false;
+  if (t.merged_tail != null || !s.trackerKeys.has(t.key)) return false;
   const recorded = [t.result?.pr, t.draft_pr, t.pr_status?.pr].some((n) => n != null);
   if (!recorded && !t.branch) return false;
   let status;
   function* jiraDone() {
     if (status === undefined) status = yield { type: 'tracker', key: t.key };
     return status === 'done';
+  }
+  if (!waiting(t)) {
+    if (!recorded) return false;
+    const own = yield { type: 'merged-pr', key: t.key };
+    if (own?.open != null && (yield* jiraDone())) yield* openPrDone(t, own.open, s);
+    return false;
   }
   // The cheaper read goes first: a PR's state where one is recorded, else the ticket's status.
   if (!recorded && !(yield* jiraDone())) return false;
@@ -108,7 +117,7 @@ function* doneMerged(t, s) {
 
 // Done in Jira, its PR #n still open: one item for the person each pass at on, said once at shadow.
 function* openPrDone(t, n, s) {
-  const line = `${t.key} is Done in Jira, but its PR #${n} is still open, so nothing about it is closed: merge or close #${n}, or move ${t.key} out of Done`;
+  const line = openPrLine(t.key, n);
   if (s.modes['reconcile-done-merged'] === 'on') yield { type: 'wait', key: t.key, cause: 'step', line };
   else yield* noteOnce(s, 'reconcile-done-merged', `${t.key}|open|${n}`, t.key, `would put to you: ${line}`);
 }
@@ -225,16 +234,27 @@ function* subjectLanded(p, s, truths) {
 
 // A park waiting on `ticket <KEY> done` is settled once KEY's PR has merged into the base, whatever KEY's
 // Jira says: requeued with the condition for its worker, its not-now lifted. A lane left for a person,
-// or a park the ask gate put to the person, is theirs: it is said once and left.
+// or a park the ask gate put to the person, is never requeued for a worker: its wait is settled by
+// handing it to the person, its clears-when recorded none with why (park.stale, which needs-you shows)
+// and its not-now lifted, so it is no longer shown as waiting on finished work.
 function* keyedPark(t, s, truths) {
   const c = t.park?.clears_when;
-  if (!ownPark(t) || isHeld(t) || c?.kind !== 'ticket-done' || !c.ticket || t.park?.gate?.asked) return false;
+  if (!ownPark(t) || isHeld(t) || c?.kind !== 'ticket-done' || !c.ticket) return false;
   const p = String(c.ticket).toUpperCase();
   if (p === t.key.toUpperCase() || !(yield* subjectLanded(p, s, truths))) return false;
   const what = `${p} merged into ${s.base}`;
-  if (needsSession(t)) {
-    yield* noteOnce(s, KEYED_WAITS, `${t.key}|session|${p}`, t.key, `its park waits on ${p} done, and ${what}, but it is lane ${t.lane ?? 'C or D'}: left parked for a person`);
-    return false;
+  const theirs = t.park?.gate?.asked ? 'the ask gate put it to you' : needsSession(t) ? `it is lane ${t.lane ?? 'C or D'}, which no worker resumes` : null;
+  if (theirs) {
+    const stale = `its wait on ${p} is over (${what}), and ${theirs}: it is yours to take on`;
+    const handed = yield* settle(s, KEYED_WAITS, {
+      id: `${t.key}|park|${p}|yours`, key: t.key, verb: 'set', category: 'engineering',
+      fields: [`park.clears_when=${JSON.stringify({ kind: 'none' })}`, `park.stale=${stale}`],
+      would: `would hand its park to you: it waits on ${p} done, and ${what}, but ${theirs}`,
+      did: `park handed to you: it waited on ${p} done, and ${what}, but ${theirs}`,
+      question: `${t.key} is parked until ${p} is done, and ${what}, but ${theirs}: hand it to the person?`, option: 'hand it to the person',
+    });
+    if (handed) yield* liftPutOffs(s, t.key, 'park');
+    return handed;
   }
   const done = yield* settle(s, KEYED_WAITS, {
     id: `${t.key}|park|${p}`, key: t.key, verb: 'requeue', what, category: 'engineering',
@@ -243,6 +263,14 @@ function* keyedPark(t, s, truths) {
   });
   if (done) yield* liftPutOffs(s, t.key, 'park');
   return done;
+}
+
+// A hold released by any step (the merge driver's release_chain, the pass's release-due, a triage park's
+// lifted holds, an outside hold, a person) leaves its not-now behind it: each `held` put-off of a queued
+// ticket that no longer holds is lifted in the pass after, deadline and all. One still held keeps its own.
+function* releasedHolds(s) {
+  const gone = new Set((s.putOffs ?? []).filter((e) => e.cause === 'held' && s.tickets[e.ticket] && !holdsKept(s.tickets[e.ticket])).map((e) => e.ticket));
+  for (const k of gone) yield* liftPutOffs(s, k, 'held');
 }
 
 // An ask (asks.mjs) whose `until` names PRs (#<n>) is closed once every PR it names has merged and every
@@ -519,7 +547,7 @@ export function* decideReconcile(s) {
     if (on(s, 'reconcile-retry') && t.state === 'failed') yield* retry(t, view, ledger);
   }
   if (on(s, 'reconcile-person-step')) yield* personStepPutOffs(view);
-  if (on(s, KEYED_WAITS)) yield* keyedAsks(view);
+  if (on(s, KEYED_WAITS)) { yield* keyedAsks(view); yield* releasedHolds(view); }
   if ((s.modes[CLOSE_SUPERSEDED] ?? 'off') !== 'off') yield* supersededPrs(view);
   if ((s.modes[LINK_MIRROR] ?? 'off') !== 'off') yield* mirrorLinks(view);
   yield { type: 'ledger', ledger };

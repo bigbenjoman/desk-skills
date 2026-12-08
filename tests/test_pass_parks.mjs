@@ -26,7 +26,7 @@ const READS = {
   'merge-park': null, check: { holds: false }, 'own-merged': { pr: null }, 'other-merged': null, 'drop-worktree': null, 'tail-after-merge': false, write: true, requeue: { ok: true, out: '' }, 'pr-verdict': null,
   'lift-put-off': { ok: true }, 'read-blockers': { unread: [], why: '' }, triage: {}, 'epic-merged': false, 'other-repo': false, landed: L(false), 'landed-here': false, unpromoted: null,
 };
-const WRITES = ['set', 'report', 'front', 'park', 'date-line', 'epic-line'];
+const WRITES = ['set', 'report', 'front', 'park', 'date-line', 'epic-line', 'wait'];
 function drive(decide, s, answers = {}, steps = true) {
   const handlers = Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : READS[type];
@@ -84,6 +84,21 @@ const BASE_CONTAINS = 'base-contains';
   t('a dry run lifts no not-now entry', j(types(clears({ ...s, dry: true }, { check: { holds: true } }))), j(['merge-park', 'check', 'own-merged', 'other-merged', 'requeue', 'set', 'report']));
   const refused = clears(s, { check: { holds: true }, requeue: { ok: false, out: 'locked\nqueue busy' } });
   t('a refused requeue leaves it parked', j([sets(refused), lines(refused)]), j([[], ['A: "PR #41 merged" holds, but the requeue was refused (queue busy): left parked']]));
+}
+// DS-1109 AC4: "ticket <KEY> done" holds on Jira alone. KEY Done there with a PR still open closes
+// nothing: one item names the PR, and the park waits. Unread, it waits too.
+{
+  const DONE = { kind: 'ticket-done', ticket: 'AB-9' };
+  const s = clearsSnap(byKey(parked('A', DONE)), { putOff: new Set(['A']) });
+  const open = clears(s, { check: { holds: true }, landed: L(true, [57]) });
+  const w = open.filter((a) => a.type === 'wait');
+  t('DS-1109 AC4 a park on a ticket Done in Jira with its PR open settles nothing', j(settles(open)), '[]');
+  t('DS-1109 AC4 one item names the open PR, on that ticket', j(w.map((a) => [a.key, a.cause, a.line.includes('AB-9 is Done in Jira, but its PR #57 is still open')])), j([['AB-9', 'step', true]]));
+  t('DS-1109 AC4 and the park is said left', j(lines(open)), j(['A: "AB-9 done" holds in Jira, but AB-9\'s PR #57 is still open: left parked']));
+  const unread = clears(s, { check: { holds: true }, landed: { landed: null, onBase: null, open: [] } });
+  t('DS-1109 AC4 one whose PRs cannot be read settles nothing either', j([settles(unread), unread.filter((a) => a.type === 'wait').length]), j([[], 0]));
+  t('DS-1109 AC4 with none open it is requeued as before', j(types(settles(clears(s, { check: { holds: true }, landed: L(true) })))), j(['requeue', 'set', 'lift-put-off']));
+  t('DS-1109 AC4 another condition reads no PRs', clears(clearsSnap(byKey(parked('A', PR_MERGED))), { check: { holds: true }, landed: () => { throw new Error('read'); } }).some((a) => a.type === 'landed'), false);
 }
 // issue-1724: a park the person answered since it parked is requeued though its check does not hold,
 // since the check usually measures what the answered worker does; with no answer it waits as before.
