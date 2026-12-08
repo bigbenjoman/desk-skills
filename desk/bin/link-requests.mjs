@@ -11,7 +11,7 @@
 export const LINK_MARK = 'AUTOPILOT_LINK';
 
 export const KEY = /^[A-Z][A-Z0-9]*-[0-9]+$/;
-const project = (key) => String(key).replace(/-[0-9]+$/, '');
+export const projectOf = (key) => String(key).replace(/-[0-9]+$/, '');
 // A type as desk-jira link matches it: any case, hyphens or underscores for spaces, "is" optional.
 const norm = (w) => w.toLowerCase().replace(/[-_\s]+/g, ' ').trim().replace(/^is /, '');
 const BLOCKS = new Set(['blocks', 'blocked by']);
@@ -44,8 +44,8 @@ export function linkCall(r, { ticket, perm, onJira }) {
   if (!onJira) return { make: false, why: `the tracker is not Jira, so there is nothing to link: ${r.raw}` };
   for (const k of [r.key, r.other]) if (!KEY.test(k)) return { make: false, why: `${k} is not an issue key: ${r.raw}` };
   if (r.key === r.other) return { make: false, why: `an issue cannot be linked to itself: ${r.raw}` };
-  const own = project(ticket);
-  const outside = [r.key, r.other].find((k) => project(k) !== own);
+  const own = projectOf(ticket);
+  const outside = [r.key, r.other].find((k) => projectOf(k) !== own);
   if (outside) return { make: false, why: `${outside} is not in ${ticket}'s project ${own}, so the pass does not link it: ${linkCommand(r)}` };
   if (BLOCKS.has(norm(r.type))) return { make: false, why: `a Blocks link changes the order tickets spawn in, so it is yours to make: ${linkCommand(r)}` };
   if (perm !== 'yes') return { make: false, why: `config §3 jira-edit is "${perm}", so the pass did not make it: ${linkCommand(r)}` };

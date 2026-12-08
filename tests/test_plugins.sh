@@ -5,7 +5,7 @@
 # HOME and a stub `claude`. A folder that changed under an unchanged version is UNBUMPED (claude plugin
 # update cannot apply it) and must not set exit 10; a bumped version is OUTDATED and must.
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-plugins.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"
 PASS=0; FAIL=0

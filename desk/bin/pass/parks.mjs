@@ -53,9 +53,12 @@ import { tryLabel } from './fix-tries.mjs';
 // A claimed ticket is released only by the claims loop, once its session is idle and its worktree
 // clean, so a condition that holds never hands it to a worker under a live session. A ticket left in a
 // finished feature batch is the person's to move, whatever its earlier park waited on.
-const clearable = (t) => {
+// A park the ask gate asks the person on (park.gate, ask-gate.mjs routeOf) is theirs, whatever its
+// condition: never requeued off it until they answer (settleClear's answered park).
+const clearable = (t, s) => {
   const c = t.park?.clears_when;
-  return !(t.state !== 'parked' || isHeld(t) || spinePark(t) || leftPark(t) || t.park?.claim?.session || !recorded(c) || passRuns(c.kind));
+  return !(t.state !== 'parked' || isHeld(t) || spinePark(t) || leftPark(t) || t.park?.claim?.session || !recorded(c) || passRuns(c.kind)
+    || (t.park?.gate?.asked && !s.answered?.has(t.key)));
 };
 // "base contains <branch>" is checked after the base sync, so the pass that syncs the base also
 // requeues what waited on it ("parks waiting on the base").
@@ -82,7 +85,7 @@ export function decideLapsedRestates(s) {
 // other than a not-now).
 export function* decideClears(s) {
   for (const t of Object.values(s.tickets)) {
-    if (clearable(t) && (t.park.clears_when.kind === BASE_CONTAINS) === s.onBase) yield* settleClear(t, s);
+    if (clearable(t, s) && (t.park.clears_when.kind === BASE_CONTAINS) === s.onBase) yield* settleClear(t, s);
     else if (!s.onBase && foreignOf(t)) yield* settleForeign(t, foreignOf(t), s);
   }
 }

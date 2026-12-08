@@ -416,11 +416,12 @@ export const leftPark = (t) => t?.state === 'parked' && String(t.park?.question 
 
 // A park waiting on the §4 Live reads it named (live-read.mjs), or on the §4 Host actions handler it
 // asked for (host-actions.mjs), which a pass runs on the host and settles: it waits on the pass, not on
-// the person.
+// the person. Unless the ask gate asks the person on it (park.gate, ask-gate.mjs routeOf): then it is
+// theirs, and the pass runs neither the read nor the handler for it.
 export const LIVE_READ = 'live-read';
 export const HOST_ACTION = 'host-action';
 export const passRuns = (kind) => kind === LIVE_READ || kind === HOST_ACTION;
-export const waitingOnRead = (t) => t?.state === 'parked' && passRuns(t.park?.clears_when?.kind);
+export const waitingOnRead = (t) => t?.state === 'parked' && passRuns(t.park?.clears_when?.kind) && !t.park?.gate?.asked;
 
 // Why a triage record's design is not one a worker can build from, or null when its Design section
 // links at least one Claude Design canvas and each is saved on the batch's base or snapshotted
@@ -884,9 +885,11 @@ export const planFirstPutOff = (keys) => ({ ticket: 'plan-first', cause: 'waitin
 // person's while its clears-when is unreadable: that waits on the decider to restate it, and becomes
 // none (theirs) once the decider has seen it, or a pass finds no restate came in time (clears-when.mjs
 // RESTATE_MS). The digest and needs-you leave it out, and desk-q shows it as waiting.
+// Nor is one the ask gate asks the person on (park.gate, ask-gate.mjs routeOf): theirs, whatever it waits on.
 export const settlesByScript = (t) => {
   const c = t?.park?.clears_when;
-  return t?.state === 'parked' && !isHeld(t) && !t.park?.claim?.session && !!c?.kind && c.kind !== 'none' && !personClears(c, t.park.question) && !needsSession(t);
+  return t?.state === 'parked' && !isHeld(t) && !t.park?.claim?.session && !!c?.kind && c.kind !== 'none' && !personClears(c, t.park.question) && !needsSession(t)
+    && !t.park?.gate?.asked;
 };
 
 // A park that has waited longer than `ms` (claims.mjs clearsWhenMaxMs) on something no PR or CI run

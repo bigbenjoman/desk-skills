@@ -141,7 +141,7 @@ export const ENTRIES = Object.freeze({
     layer: 'quality-risk', trialled: true,
     mechanism: metric('dollars per start', null),
     trips: [POST_MERGE_REVERT, ownStepError('desk-env effort'), AUDIT_P0],
-    code: [code('desk/bin/desk-env.mjs', 'effort')],
+    code: [code('desk/bin/desk-env.mjs', 'effort'), code('desk/bin/desk-env-cli.mjs', 'effort')],
     preconditions: [Object.freeze({ id: 'worker-location', want: 'local', status: 'needs local workers', why: 'effort is set on the local claude launch; a cloud worker never takes it' })],
   },
   // desk-review's Claude finder seats on each model against §3b Worker models' finders (`config`). Bea,
@@ -150,7 +150,7 @@ export const ENTRIES = Object.freeze({
     layer: 'quality-risk', trialled: true, model: 'finder', values: [MODEL_BASELINE, ...FINDER_MODELS], baseline: MODEL_BASELINE,
     mechanism: metric('dollars per start', null),
     trips: [POST_MERGE_REVERT, ownStepError('desk-env model finder'), AUDIT_P0],
-    code: [code('desk/bin/desk-env.mjs', 'model finder')],
+    code: [code('desk/bin/desk-env.mjs', 'model finder'), code('desk/bin/desk-env-cli.mjs', 'model finder')],
     preconditions: [Object.freeze({ id: 'worker-finder-model', not: FINDER_MODELS, status: `finders already on ${FINDER_MODELS.join('/')}`, why: `§3b Worker models already runs its finders on one of ${FINDER_MODELS.join(', ')}, so that value would be the baseline` })],
   },
   // Every start of a ticket on each model in place of §3b Worker models' standard and high models
