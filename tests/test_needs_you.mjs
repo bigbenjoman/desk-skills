@@ -4696,6 +4696,8 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
     'S-5': held('S-1'),
     // Requeued for more work after it merged here, then stopped: repo B's earlier merge is not this round's.
     'S-6': { state: 'failed', lane: 'A', merged_at: minsAgo(20) },
+    // DS-1109 AC5: its PR here (#55) still open beside the one merged in another repo.
+    'S-7': { state: 'failed', lane: 'A', draft_pr: 55 },
   } });
   // GitHub knows S-4's merged PR in web799 only; no repo's queue records it.
   const reads = { ...STUB, merged: (slug, key) => (slug === 'acme__web799' && key === 'S-4' ? { pr: 77, mergedAt: minsAgo(30) } : null) };
@@ -4729,6 +4731,11 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-799 AC2 a PR found on GitHub is recorded the same way', `${d4.ok} ${zq()['S-4'].result.pr} ${prStatusOf(zq()['S-4'])?.state}`, 'true 77 MERGED');
   const d2 = N.record({ word: 'zen799', ticket: 'S-2', action: 'done', reads });
   t('DS-799 AC4 done on a stopped ticket with no merged PR anywhere is refused, naming its actions', `${d2.ok} ${/done is not an action for a stopped item \(requeue, not-now/.test(d2.line)} ${zq()['S-2'].state}`, 'false true failed');
+  // DS-1109 AC5: one with a PR of this repo still open is refused, naming that PR, though another repo's merged.
+  const open55 = { ...reads, merged: (slug, key) => (slug === 'acme__web799' && key === 'S-7' ? { pr: 78, mergedAt: minsAgo(30) } : null), pr: (r, n) => (n === 55 ? { v: { state: 'OPEN' }, err: '' } : STUB.pr(r, n)) };
+  t('DS-1109 AC5 its item still offers done', zen()['S-7'] ? 'listed' : 'missing', 'listed');
+  const d7 = N.record({ word: 'zen799', ticket: 'S-7', action: 'done', reads: open55 });
+  t('DS-1109 AC5 done on a ticket whose PR here is still open is refused, naming the PR', `${d7.ok} ${/S-7 is not recorded done: its PR #55 is still open/.test(d7.line)} ${zq()['S-7'].state}`, 'false true failed');
 }
 
 // ---- an action a session hands the person is recorded with `ask`, and listed until done
@@ -5346,14 +5353,15 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   let c = items();
   t('one item for the batch, naming the finished session whose end failed, with its URL and why',
     `${c.length} ${/^cloud-archive:[0-9a-f]{8}$/.test(c[0]?.t.key)} ${c[0]?.need}`,
-    '1 true 1 cloud session has finished in cloud1311 and is still open: archive it in claude.ai/code: C-3 https://claude.ai/code/session_c?from=cli (desk could not archive it: denied (exit 1))');
+    '1 true 1 cloud session has finished in cloud1311 and is still open: archive it in claude.ai/code: C-3 https://claude.ai/code/session_c?from=cli on an account desk did not record (desk could not archive it: denied (exit 1))');
   t('a running session, one whose PR has not merged, a local ticket and one the pass has still to end are not listed', ['session_a', 'session_b', 'session_d'].some((x) => c[0]?.need.includes(x)), false);
-  t('desk-q counts it once', N.needsCount(loadRepos(Date.now(), 'cloud1311').find((r) => r.slug === 'acme__cloud1311' && r.batch == null)).items.filter((i) => i.item.kind === 'cloud-archive').length, 1);
+  const nc1311 = N.needsCount(loadRepos(Date.now(), 'cloud1311').find((r) => r.slug === 'acme__cloud1311' && r.batch == null));
+  t('desk-q lists it once, for information only (DS-1430), and counts it nowhere', `${nc1311.fyi.filter((i) => i.item.kind === 'cloud-archive').length} ${nc1311.items.filter((i) => i.item.kind === 'cloud-archive').length}`, '1 0');
   const shown = c[0].t.key;
   // C-1's closing follow-up fails after the list was shown: it joins the list, and the shown item's done no longer answers it.
   putArchived((f) => ({ ...f, ended: [...f.ended, { key: 'C-1', session: 'session_a', name: 'cloud1311-ticket-C-1', url: 'https://claude.ai/code/session_a?from=cli', branch: 'feat/c-1', head: 'a'.repeat(40), at: minsAgo(25), via: 'follow-up', error: 'no answer in 60s' }] }));
   c = items();
-  t('issue-1621 a session whose closing follow-up failed is listed, saying so', c[0]?.need.includes("cloud1311-ticket-C-1 https://claude.ai/code/session_a?from=cli (desk's closing follow-up failed: no answer in 60s)"), true);
+  t('issue-1621 a session whose closing follow-up failed is listed, saying so', c[0]?.need.includes("cloud1311-ticket-C-1 https://claude.ai/code/session_a?from=cli on an account desk did not record (desk's closing follow-up failed: no answer in 60s)"), true);
   const stale = N.record({ word: 'cloud1311', ticket: shown, action: 'done' });
   t('a done on a list another session has since joined is refused, and records nothing', `${stale.ok} ${items()[0]?.sessions.length}`, 'false 2');
   c = items();
@@ -5368,13 +5376,13 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('issue-1621 a session the pass ended cleanly is not listed', items().length, 0);
   putArchived((f) => ({ ...f, ended: f.ended.map((e) => (e.session === 'session_d' ? { ...e, pushed_at: minsAgo(0), pushed_head: 'e'.repeat(40) } : e)) }));
   c = items();
-  t('issue-1621 a session that pushed after the pass ended it is listed, saying so', c[0]?.need, '1 cloud session has finished in cloud1311 and is still open: archive it in claude.ai/code: cloud1311-ticket-C-4 https://claude.ai/code/session_d?from=cli (it pushed to feat/c-4 after desk ended it)');
+  t('issue-1621 a session that pushed after the pass ended it is listed, saying so', c[0]?.need, '1 cloud session has finished in cloud1311 and is still open: archive it in claude.ai/code: cloud1311-ticket-C-4 https://claude.ai/code/session_d?from=cli on an account desk did not record (it pushed to feat/c-4 after desk ended it)');
   N.record({ word: 'cloud1311', ticket: c[0].t.key, action: 'done' });
   // A named batch archived with a session not recorded hands it to the standing batch's list. One
   // recorded abandoned rather than done (no `done`) is not ended by the pass, so it is listed at once.
   putArchived((f) => ({ ...f, pending: [{ key: 'E-1', session: 'session_e', name: 'cloud1311-ticket-E-1', url: 'https://claude.ai/code/session_e', at: minsAgo(5) }] }));
   c = items();
-  t('the standing batch lists a session an archived batch handed it', c[0]?.need, '1 cloud session has finished in cloud1311 and is still open: archive it in claude.ai/code: cloud1311-ticket-E-1 https://claude.ai/code/session_e');
+  t('the standing batch lists a session an archived batch handed it', c[0]?.need, '1 cloud session has finished in cloud1311 and is still open: archive it in claude.ai/code: cloud1311-ticket-E-1 https://claude.ai/code/session_e on an account desk did not record');
   N.record({ word: 'cloud1311', ticket: c[0].t.key, action: 'done' });
   t('and its done takes it off the handed list', `${items().length} ${JSON.parse(readFileSync(join(state, 'cloud-archived.json'), 'utf8')).pending.length}`, '0 0');
 
@@ -5392,7 +5400,7 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const shown1743 = items()[0].t.key;
   hand(handed(6, 5));
   t('issue-1743 the item lists the three unmarked sessions under a new key', `${named()} ${items()[0].t.key === shown1743}`, 'session_e4,session_e5,session_e6 false');
-  t('issue-1743 it offers drop beside done and not-now', items()[0].actions.map((a) => a[0]).join(), 'done,not-now,drop');
+  t('issue-1743 it offers drop beside done and not-now', items()[0].actions.map((a) => a[0]).join(), 'done,gone,not-now,drop');
   const none1743 = N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'drop', text: 'session_zz' });
   t('issue-1743 a drop naming no session the item lists is refused, and records nothing', `${none1743.ok} ${none1743.line.includes('"session_zz" is none of them')} ${named()}`, 'false true session_e4,session_e5,session_e6');
   // Dropped by its URL on the key shown before E-6 joined: a drop names one session, so the stale key still finds it.
@@ -5419,6 +5427,40 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'drop', text: 'session_e7b' });
   t('issue-1743 a drop by one of their session ids takes that one alone', `${named()} ${readKeptOf().get('session_e7b')?.mark}`, 'session_e7a live');
   N.record({ word: 'cloud1311', ticket: items()[0].t.key, action: 'done' });
+}
+
+// ---- DS-1430: an archive item names each session's account, is housekeeping listed for information
+// only, never counted or pushed, and takes "already gone" in one answer.
+{
+  const { pickUnblock } = await import('../desk/bin/unblock-push.mjs');
+  const url = 'https://claude.ai/code/session_g1?from=cli';
+  put('cloud1430', { port: 4930, beat: 1, tickets: {
+    'G-1': { state: 'done', location: 'cloud', merged_at: minsAgo(120), result: { pr: 8 },
+      cloud: { session: 'session_g1', url, name: 'cloud1430-ticket-G-1', started: minsAgo(300), login: { name: 'b', email: 'b@example.com', config_dir: '/logins/b' } } },
+  } });
+  const state = join(env.HOME, '.desk-autopilot', 'acme__cloud1430');
+  const file = join(state, 'cloud-archived.json');
+  const putArchived = (change) => { let f = {}; try { f = JSON.parse(readFileSync(file, 'utf8')); } catch { /* none yet */ } writeFileSync(file, JSON.stringify(change(f))); };
+  putArchived((f) => ({ ...f, ended: [{ key: 'G-1', session: 'session_g1', url, branch: null, head: null, at: minsAgo(110), via: 'archive', error: 'denied (exit 1)' }] }));
+  const c = () => N.collect({ word: 'cloud1430' });
+  const items = () => c().items.filter((i) => i.kind === 'cloud-archive');
+  const standing = () => loadRepos(Date.now(), 'cloud1430').find((r) => r.slug === 'acme__cloud1430' && r.batch == null);
+  t('DS-1430 AC1 the item names the account each session ran on', items()[0]?.need.includes(`cloud1430-ticket-G-1 ${url} on b@example.com (desk could not archive it`), true);
+  const nc = N.needsCount(standing()), j = N.listItems({ word: 'cloud1430', reads: null });
+  t('DS-1430 AC2 it is never in the needs-you count, however new', `${nc.shown} ${nc.fyi.length} ${j.count} ${j.fyi} ${j.items.find((i) => i.kind === 'cloud-archive')?.fyi}`, '0 1 0 1 true');
+  const lines1430 = N.listText(c()).split('\n');
+  t('DS-1430 AC2 and stays visible as an FYI line', `${lines1430.slice(0, 2).join('\n')}\n${/^cloud1430 cloud-archive:[0-9a-f]{8} cloud-archive .*\| 1 cloud session has finished/.test(lines1430[2])}`,
+    'Nothing needs you in cloud1430.\nFor your information: 1 item desk counts as nothing for you to do; done or gone clears one.\ntrue');
+  t('DS-1430 AC2 desk-q shows it under For your information, not Needs you', `${/For your information · 1\b/.test(strip(repoScreen(standing())))} ${/Needs you · /.test(strip(repoScreen(standing())))}`, 'true false');
+  t('DS-1430 AC2 the idle unblock push never chooses it', pickUnblock(c().items, 'acme__cloud1430', Date.now()), null);
+  // A session recorded abandoned, its ticket not done, is housekeeping too.
+  putArchived((f) => ({ ...f, pending: [{ key: 'G-2', session: 'session_g2', name: 'cloud1430-ticket-G-2', url: 'https://claude.ai/code/session_g2', login: { name: 'c', email: null, config_dir: '/logins/c' }, at: minsAgo(26 * 60) }] }));
+  t('DS-1430 AC2 a session whose ticket is not done is never counted either', `${!!items()[0]?.fyi} ${N.needsCount(standing()).shown}`, 'true 0');
+  t('DS-1430 AC1 an account no email was recorded for is named by its login', items()[0]?.need.includes('cloud1430-ticket-G-2 https://claude.ai/code/session_g2 on login c'), true);
+  t('DS-1430 AC3 "already gone" is one of its options, recorded with no text', items()[0]?.actions.some(([a]) => a === 'gone'), true);
+  const gone = N.record({ word: 'cloud1430', ticket: items()[0].t.key, action: 'gone' });
+  t('DS-1430 AC3 gone closes it, recording its sessions archived as done does',
+    `${gone.ok} ${gone.line.endsWith('recorded all 2 sessions already gone, so it is off your list.')} ${items().length} ${JSON.parse(readFileSync(file, 'utf8')).sessions.sort().join()}`, 'true true 0 session_g1,session_g2');
 }
 
 // ---- DS-896: a ticket's blockers, read by desk-q, needs-you and queue.mjs watch from one helper, in the
