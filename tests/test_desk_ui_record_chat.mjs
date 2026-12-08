@@ -77,7 +77,8 @@ process.stdin.on('data', (d) => {
 process.stdin.on('end', () => {
   if (existsSync(dir + '/late')) {
     const text = readFileSync(readFileSync(dir + '/late', 'utf8'), 'utf8');
-    require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => process.stdout.write(process.argv[1]), 300)', text], { stdio: ['ignore', 'inherit', 'ignore'] });
+    const late = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => process.stdout.write(process.argv[1]), 300)', text], { stdio: ['ignore', 'inherit', 'ignore'] });
+    appendFileSync(dir + '/lates.jsonl', JSON.stringify({ pid: late.pid }) + '\\n');
     appendFileSync(dir + '/exits.jsonl', JSON.stringify({ pid: process.pid }) + '\\n');
     process.exit(0);
   }
@@ -129,8 +130,14 @@ const send = (method, path, body) => call(method, path, { headers: auth, body: b
 const item = async (id) => ((await send('GET', '/api/sessions')).json?.items ?? []).find((i) => i.id === id);
 const record = (id, text) => send('POST', `/api/sessions/${id}/record`, { text });
 const message = (id, text) => send('POST', `/api/sessions/${id}/messages`, { text });
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 // A conversation about SV-3844 that has had one turn, waiting for Ben: -> { id, pid }
+// It starts once every earlier stub child (and a late writer one left) is gone: a process still working
+// in the worktree keeps a new conversation out of it, and the copy it takes instead fails here, where
+// the worktree is no git checkout.
 async function talked() {
+  const gone = await until(() => [...starts(), ...lines('lates.jsonl')].every((s) => !alive(s.pid)));
+  if (!gone) throw new Error('an earlier conversation\'s child is still running in SV-3844\'s worktree');
   const before = starts().length;
   const r = await send('POST', '/api/sessions', { purpose: 'park', repo: SLUG, ticket: 'SV-3844' });
   if (r.status !== 201) throw new Error(`start answered ${r.status}: ${JSON.stringify(r.json)}`);
