@@ -313,6 +313,15 @@ const rootLine = (r) => `${r.key} ${r.count} ${r.owner}${r.dead ? ` dead:${r.dea
   t('DS-1140 AC2 a blocker whose chain ends at a dead root is found before admit', j(g.deadFrom('/s/r', ['H-2']).map((r) => `${r.key} ${r.dead.why}`)), j(['P post-launch']));
   t('DS-1140 AC2 an outside blocker its own record gives a post-launch priority is a dead root', j(g.deadFrom('/s/r', ['NEW-9'], [{ key: 'NEW-9', priority: 'Post-launch' }]).map((r) => r.key)), j(['NEW-9']));
   t('DS-1140 AC2 negative control: a blocker ending at a live root is no dead root', j(g.deadFrom('/s/r', ['H-4', 'F'])), j([]));
+  {
+    // A post-launch blocker of the same batch whose merge is recorded, its Jira still open: through, so no wait.
+    const m = buildGraph([batch('r', '/s/r', {
+      M: { state: 'done', merged_at: '2026-12-07T00:00:00Z' }, N: { state: 'queued' }, 'H-5': held('M'),
+    }, { triage: { M: { priority: 'Post-launch' }, N: { priority: 'Post-launch' } } })]);
+    t('DS-1140 AC2 a merged same-batch blocker is no dead root at admit, as buildGraph drops its edge', j(m.deadFrom('/s/r', ['M'])), j([]));
+    t('DS-1140 AC2 a merged same-batch blocker behind a chain is no dead root either', j(m.deadFrom('/s/r', ['H-5'])), j([]));
+    t('DS-1140 AC2 negative control: an unmerged post-launch same-batch blocker is still a dead root', j(m.deadFrom('/s/r', ['N']).map((r) => r.key)), j(['N']));
+  }
 
   // Who moves next on a blocker, as reconcile asks it of an edge.
   t('DS-1140 AC4 a blocker parked on the person is the person\'s edge', j(g.ownerFrom('/s/r', 'Q')), j({ owner: 'person', outside: false }));

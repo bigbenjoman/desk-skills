@@ -147,7 +147,9 @@ export function buildGraph(batches, { person = null, prWhy = null } = {}) {
     // The dead roots a chain of waits from `keys` in the batch at `stateDir` ends at, as roots are listed:
     // a ticket not yet in the batch reads them so before it is admitted. `entries` are its own triage
     // record's blockers, which name an outside blocker's priority and labels as a held ticket's would.
-    deadFrom: (stateDir, keys, entries = []) => [...ends(keys.map((k) => resolveKey(stateDir, k)))].flatMap((id) => {
+    // A blocker of its own batch already through is no wait, as buildGraph reads a held ticket's edges.
+    deadFrom: (stateDir, keys, entries = []) => [...ends(keys.map((k) => resolveKey(stateDir, k))
+      .filter((id) => nodes.get(id).stateDir !== stateDir || !blockerThrough(nodes.get(id).t)))].flatMap((id) => {
       const n = nodes.get(id);
       const dead = deadOf(n, batches, (Array.isArray(entries) ? entries : []).filter((e) => e?.key === n.key));
       return dead ? [{ ...rootOf(n, batches, person, prWhy), dead }] : [];
