@@ -23,7 +23,7 @@ node ~/.claude/desk/bin/needs-you.mjs list <repo>
 
 Use the second for a named repo. `list` first settles what finished outside desk (a
 merged PR, a pushed worktree), a line each: show them. If it then prints `Nothing needs you…` alone, say
-that line and stop. A usage-limit hold is never an item: its `Lifts by itself: …` note asks nothing.
+that line and stop. `Lifts by itself: …` notes and `For your information:` items ask nothing.
 
 Otherwise it prints:
 

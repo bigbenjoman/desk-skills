@@ -448,6 +448,7 @@ import {
   saveNamedFixtures,
 } from './live-read.mjs';
 import {
+  claudeAccount,
   readSubscriptions,
   repoSubscription,
   untrustedRepos,
@@ -2632,11 +2633,25 @@ const othersPrItems = (repos, scope, read, now) => repoRecords(repos, scope).fla
 // Not-now and drop mark sessions, not the item (cloud-worker.mjs recordKept), since the key changes as
 // sessions join or leave: not-now marks each session it named, and `drop <session>` marks one that
 // still answers, taking it off while the rest stay. A marked session is left out of the item while it
-// is listed for the same reason (keptOff).
+// is listed for the same reason (keptOff). Gone records them archived as done does, for a session that
+// no longer shows anywhere. An item whose sessions' tickets are all done, past CLOUD_FYI_MS from its
+// newest session's finish, is housekeeping: listed for information (fyi), never counted.
 const CLOUD_ARCHIVE = 'cloud-archive';
+export const CLOUD_FYI_MS = 24 * 3_600_000;
 // A register entry for an archive item, whose sessions are kept off the list by their own marks, not by it.
 export const keptBySession = (entry) => String(entry?.ticket ?? '').startsWith(`${CLOUD_ARCHIVE}:`);
-function cloudItems(batches) {
+// An item listed for information only: in no count, and never pushed.
+export const forInfo = (i) => !!i.fyi;
+// The account archive ask `d` ran on: the email its session started on, else the one its login's folder
+// records, else its login's name; null where no login was recorded.
+function cloudAccountOf(d) {
+  const l = d.login;
+  if (!l || typeof l !== 'object') return null;
+  if (l.email) return l.email;
+  if ('config_dir' in l) { const e = claudeAccount({ configDir: l.config_dir }).email; if (e) return e; }
+  return l.name ? `login ${l.name}` : null;
+}
+function cloudItems(batches, now = Date.now()) {
   return batches.filter((b) => !b.error && b.q).flatMap((r) => {
     let archive = {};
     try { archive = readArchive(r.queuePath).tickets; } catch { /* an unreadable archive lists none of its tickets */ }
@@ -2646,12 +2661,15 @@ function cloudItems(batches) {
     if (!done.length) return [];
     const sessions = done.map((d) => d.session);
     const id = createHash('sha256').update(sessions.join('\n')).digest('hex').slice(0, 8);
-    const list = done.map((d) => `${d.name ?? d.key} ${d.url}${d.why ? ` (${d.why})` : ''}`).join('; ');
-    return [{ r, dir: r.stateDir, t: { key: `${CLOUD_ARCHIVE}:${r.batch == null ? '' : `${r.batch}:`}${id}` }, item: { kind: CLOUD_ARCHIVE, repoLevel: true, sessions, asks: done,
+    const list = done.map((d) => `${d.name ?? d.key} ${d.url} on ${cloudAccountOf(d) ?? 'an account desk did not record'}${d.why ? ` (${d.why})` : ''}`).join('; ');
+    const since = timeOf(done[done.length - 1].at);
+    const fyi = done.every((d) => d.done) && since != null && now - since > CLOUD_FYI_MS;
+    return [{ r, dir: r.stateDir, t: { key: `${CLOUD_ARCHIVE}:${r.batch == null ? '' : `${r.batch}:`}${id}` }, item: { kind: CLOUD_ARCHIVE, repoLevel: true, sessions, asks: done, ...(fyi ? { fyi } : {}),
       need: `${done.length === 1 ? '1 cloud session has' : `${done.length} cloud sessions have`} finished in ${r.name ?? r.slug} and ${done.length === 1 ? 'is' : 'are'} still open: archive ${done.length === 1 ? 'it' : 'these'} in claude.ai/code: ${list}`,
-      actions: [['done', 'once you have archived them, done records them so they are not listed again'], ['not-now', 'not-now keeps each session it names off this list, however it is regrouped, until one is listed for a new reason'],
+      actions: [['done', 'once you have archived them, done records them so they are not listed again'], ['gone', null, `already gone: ${done.length === 1 ? 'it no longer shows' : 'they no longer show'} in claude.ai/code, so gone records ${done.length === 1 ? 'it' : 'them'} archived as done does`],
+        ['not-now', 'not-now keeps each session it names off this list, however it is regrouped, until one is listed for a new reason'],
         ['drop', 'drop <session> (its id, URL or name) takes one session that still answers off this item and keeps it off, however it is regrouped, until it is listed for a new reason; the rest stay']],
-      since: timeOf(done[done.length - 1].at) } }];
+      since } }];
   });
 }
 // Every ask in cloud-archive item `i` that `which` names: by its session id or URL (one session), else
@@ -3063,6 +3081,7 @@ function stampItem(r, x, item, by = null) {
 // { r, t, item }, so a reader can draw a row for every one it counts; `offItems` those put off.
 // Follow items a session can do (forSession) are not in `shown` or `items`: `follows` lists those nobody
 // has taken on and `checking` those a session has claimed (followChecks), desk-q's "For a session".
+// Items for information only (forInfo) are in neither either: `fyi` lists them.
 export function needsCount(r) {
   const registers = new Map();
   const register = (b) => { if (!registers.has(b.stateDir)) registers.set(b.stateDir, readRegister(b.stateDir)); return registers.get(b.stateDir); };
@@ -3119,10 +3138,15 @@ export function needsCount(r) {
   const own = (r.batches ?? [r]).filter((x) => x.q);
   for (const s of [...signinItems(own, own), ...trustItems(own, own), ...pageItems(own, { home: true })]) place(s, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is theirs, not the person's: not counted.
+  // An item for information only (forInfo) is listed in `fyi`, in no count; put off or dropped, it stays so.
+  const fyi = [];
   for (const s of [...askItems(r.batches ?? [r]), ...stalledItems(own), ...personHoldItems(own), ...ticketlessItems(own), ...cloudItems(own), ...proposalItems(own)]) {
-    if (!s.item.waitingOn) place(s, s.dir);
+    if (s.item.waitingOn) continue;
+    if (!forInfo(s.item)) { place(s, s.dir); continue; }
+    const st = lookupItem(register({ stateDir: s.dir }), putOffKey(s.r, s.t, s.item)).status;
+    if (st === 'put_off') { putOff++; offItems.push(s); } else if (st !== 'dismissed') fyi.push(s);
   }
-  return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, follows, checking };
+  return { shown: rows.length + items.length, putOff, rows, stepRows, items, offItems, follows, checking, fyi };
 }
 
 // The batches `word` names, else every batch desk-q's home screen shows.
@@ -3250,7 +3274,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
     if (s.item.waitingOn) waiting.push({ r: s.r, t: s.t, ...s.item, broken: false });
     else repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   }
-  for (const s of cloudItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of cloudItems(inScope, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   // Unscoped, every configured repo: a quiet repo, which the home screen does not show, is where a lane goes stale.
   if (ciRed) for (const s of ciRedItems(repos, word ? scope : repos, ciRed)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   if (othersPrs) for (const s of othersPrItems(repos, word ? scope : repos, othersPrs, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
@@ -3320,10 +3344,12 @@ const noteOf = (i) => `${i.note ? ` ${i.note}` : ''}${i.contract?.missing?.lengt
 // never as the person's.
 export const forSession = (i) => i.kind === 'follow' && i.who === 'agent';
 const sessionText = (c) => `For a session: ${c.length} check${c.length === 1 ? '' : 's'} after merge a session can run or read; claim one (claim <item> --by <session>), or say done once it has run.`;
+const fyiText = (c) => `For your information: ${c.length} item${c.length === 1 ? '' : 's'} desk counts as nothing for you to do; done or gone clears one.`;
 export function listText(c, now = Date.now()) {
-  const mine = c.items.filter((i) => !forSession(i)), theirs = c.items.filter(forSession);
+  const fyi = c.items.filter(forInfo);
+  const mine = c.items.filter((i) => !forSession(i) && !forInfo(i)), theirs = c.items.filter((i) => forSession(i) && !forInfo(i));
   const nothing = `Nothing needs you${c.named ? ` in ${c.named.name}` : ''}.${putOffLine(c)}${movingLine(c)}`;
-  if (!mine.length && !theirs.length) return nothing;
+  if (!mine.length && !theirs.length && !fyi.length) return nothing;
   // A repo-level item is the person's own step, so who runs the batch says nothing about it.
   const lines = mine.length ? [...new Set(mine.filter((i) => !i.repoLevel).map((i) => i.r))].map(runLine) : [nothing];
   const repos = [...new Set(mine.map((i) => i.r))];
@@ -3347,6 +3373,10 @@ export function listText(c, now = Date.now()) {
   if (theirs.length) {
     lines.push(sessionText(theirs));
     byRoot(theirs).forEach(itemLines);
+  }
+  if (fyi.length) {
+    lines.push(fyiText(fyi));
+    fyi.forEach(itemLines);
   }
   return lines.join('\n');
 }
@@ -3378,7 +3408,7 @@ function itemJson(i, now) {
   return { id: `${i.r.word}:${i.t.key}:${i.kind}`, cause: i.cause ?? null, kind: i.kind, repo: i.r.repo, batch: i.r.word, key: i.t.key, ticket,
     ...(({ as_of, age_s }) => ({ since: as_of, waited_s: age_s }))(inputAge(i.since, now)),
     question: i.need, note: i.note || null, behind: i.behind ?? 0, production_broken: !!i.broken, repo_level: !!i.repoLevel,
-    ...(i.kind === 'follow' ? { who: i.who } : {}),
+    ...(i.kind === 'follow' ? { who: i.who } : {}), ...(forInfo(i) ? { fyi: true } : {}),
     actions: i.actions.map(([action, why, note]) => ({ action, recommended: why != null, why: why ?? null, note: note ?? null })),
     contract: i.contract ?? null };
 }
@@ -3386,7 +3416,7 @@ function itemJson(i, now) {
 // The list as data, what `list --json` prints. With `settle` it first settles what has shipped, as list
 // does (refresh), and `settled` holds the lines that says; without it, it writes nothing. `count` is
 // the items that need the person; `for_session` the follow items a session can do (forSession), which
-// `items` lists too, each with its `who`.
+// `items` lists too, each with its `who`; `fyi` those listed for information only (forInfo), each `fyi`.
 export function listItems({ word = null, settle = false, now = Date.now(), repos = null, reads = READS } = {}) {
   const settled = settle ? refresh({ word, now, ...(repos ? { repos } : {}), reads }) : [];
   const c = collect({ word, now, repos: settle || !repos ? loadRepos(now) : repos, reads });
@@ -3401,7 +3431,7 @@ export function listItems({ word = null, settle = false, now = Date.now(), repos
   };
   return { v: 1, generated_at: new Date(now).toISOString(), settled: settle, settled_lines: settled,
     inputs: { queues: batches.map((b) => ({ batch: b.word, ...inputAge(mtimeOf(b.queuePath), now) })) },
-    scope: c.named ? c.named.name : null, count: c.items.filter((i) => !forSession(i)).length, for_session: c.items.filter(forSession).length, put_off: c.putOff, items: c.items.map(json),
+    scope: c.named ? c.named.name : null, count: c.items.filter((i) => !forSession(i) && !forInfo(i)).length, for_session: c.items.filter((i) => forSession(i) && !forInfo(i)).length, fyi: c.items.filter(forInfo).length, put_off: c.putOff, items: c.items.map(json),
     moving: c.moving.map(({ r, key, pr, text }) => ({ batch: r.word, key, pr, text })),
     waiting: c.waiting.map((i) => ({ batch: i.r.word, key: i.t.key, pr: i.pr, waiting_on: i.waitingOn, question: i.need })),
     held: c.held.map(({ r, key, text }) => ({ batch: r.word, key, text })),
@@ -4037,7 +4067,7 @@ function answerRepoItem(i, { ticket, verb, text, now, reads }) {
   if (i.kind === OTHERS_PRS) return say(true, 'noted: the list is read from GitHub each time, and a PR leaves it once it is merged, closed or neither approved and clean nor in conflict; done records nothing.');
   if (i.kind === CLOUD_ARCHIVE) {
     try { recordArchived(i.r.stateDir, i.sessions); } catch (e) { return say(false, `recording it was refused (${one(e.message)}), so it stays on your list.`); }
-    return say(true, `recorded ${i.sessions.length === 1 ? 'the session' : `all ${i.sessions.length} sessions`} archived, so it is off your list.`);
+    return say(true, `recorded ${i.sessions.length === 1 ? 'the session' : `all ${i.sessions.length} sessions`} ${verb === 'gone' ? 'already gone' : 'archived'}, so it is off your list.`);
   }
   if (i.kind === 'ticketless') return say(true, `noted: the next pass that finds PR #${i.pr} merged or closed drops this item; done records nothing.`);
   if (i.kind === SIGNIN) return say(true, 'noted: the next pass checks the login again; once it passes this item goes and the upload queue resumes.');
