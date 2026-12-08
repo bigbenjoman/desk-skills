@@ -69,6 +69,7 @@ export const RECOMMENDS = Object.freeze({
   'reconcile-landed-hold': 'release its hold: every blocker it waits on is on the base',
   'reconcile-typed-clears': 'restate its clears-when as <OPTION>, the one ticket it waits on, or as none',
   'reconcile-retry': 'read its log, then finish it by hand or drop it; requeue it (queue.mjs requeue <KEY>) only once the failure is understood',
+  [KEYED_WAITS]: 'settle <KEY> by hand, as everything it waits on has merged: requeue its park (queue.mjs requeue <KEY>), or take it on yourself where it is lane C or D or the ask gate put it to you, or close its ask; then clear its not-now',
   'reconcile-put-off-cleared': 'clear its put-off by hand (not-now.mjs clear <KEY> "<its question>"): it holds nothing now',
   // The settle verbs (pass/settle.mjs) run through the same settle handler, so a refused one is raised too.
   [RELEASE_LANDED]: 'release its hold: every blocker it waits on is on the base',
