@@ -207,16 +207,26 @@ const holdKeys = (holds) => [...holds.held, ...holds.outside, ...holds.merge];
 // (`outside`, holdsFor's, read against `rec` and `base`) and those of each ticket already held on the
 // way (its held_outside, its triage record and its batch's base). The graph is built with the pass's
 // options (graphOptions), so who moves a node next reads as the pass reads it. A merge hold is not
-// lifted so (pass/parks.mjs decideMergeHolds lifts it only once Done in Jira).
+// lifted so (pass/parks.mjs decideMergeHolds lifts it only once Done in Jira). A held ticket's landing is
+// read where its own batch's pass reads it (holderRead): in its repo's GitHub repo and checkout, on its
+// batch's base or that repo's default branch, so a ticket held in another repo's batch is lifted or kept
+// as that repo's pass lifts or keeps it.
 function deadWait(key, rec, { stateDir, batch, q, keys, outside = [], base }) {
   const mode = deadRootsMode(E.configValue(DEAD_ROOTS_ROW));
   if (mode === 'off' || !keys.length) return null;
   let roots;
   try {
-    const graph = buildGraph(loadBatches({ own: { repo: E.repoSlug(), batch, stateDir, q: q ?? { tickets: {} } } }).batches, graphOptions());
-    roots = graph.deadFrom(stateDir, keys, rec.blockers, { lifts: (from, to, owner) => (from
-      ? outsideLift(to, owner, keysOf(from.t?.held_outside), from.b?.triage?.(from.key), from.b?.q?.base ?? (E.configValue('default-branch') || 'main'))
-      : outsideLift(to, owner, outside, rec, base)) });
+    const own = E.repoSlug();
+    const graph = buildGraph(loadBatches({ own: { repo: own, batch, stateDir, q: q ?? { tickets: {} } } }).batches, graphOptions());
+    roots = graph.deadFrom(stateDir, keys, rec.blockers, { lifts: (from, to, owner) => {
+      if (!from) return outsideLift(to, owner, outside, rec, base);
+      const read = holderRead(from, own);
+      const held = keysOf(from.t?.held_outside);
+      // Another repo whose checkout cannot be read: whether its pass lifts the hold is unknown, so it is
+      // no grounds to send the ticket back.
+      if (!read) return held.includes(to.key) && !personMoves(owner());
+      return outsideLift(to, owner, held, from.b?.triage?.(from.key), read.base, read.where);
+    } });
   } catch (e) { return { send: false, line: `desk-waits: whether ${key} waits on a dead root could not be read (${String(e?.message ?? e).split('\n')[0]}), so it is admitted as before` }; }
   if (!roots.length) return null;
   const [r] = roots;
@@ -228,15 +238,29 @@ function deadWait(key, rec, { stateDir, batch, q, keys, outside = [], base }) {
 // Whether the pass lifts a ticket's hold on wait-graph node `to`: one of its outside holds (`outside`),
 // open in Jira with its code on `base` (landedOutside, by its triage record `rec`), that the person does
 // not move next (`owner()`, the graph's { owner, outside } for it).
-const outsideLift = (to, owner, outside, rec, base) => !!rec && outside.includes(to.key) && !personMoves(owner()) && landedOutside(to.key, rec, base);
+// `where` ({ repo, root }, null for this repo) is where its landing is read (blockerTruth).
+const outsideLift = (to, owner, outside, rec, base, where = null) => !!rec && outside.includes(to.key) && !personMoves(owner()) && landedOutside(to.key, rec, base, where);
+
+// Where the pass of wait-graph node `from`'s batch reads a landing: { base, where }, `where` null for this
+// repo (`own`, its slug) and { repo, root } for another configured one (its §0 GitHub repo and §2 Primary
+// repo root), `base` that batch's base or its repo's default branch. Null for another repo whose checkout
+// is unset or missing, where nothing can be read.
+function holderRead(from, own) {
+  if (!from.repo || from.repo === own) return { base: from.b?.q?.base ?? (E.configValue('default-branch') || 'main'), where: null };
+  const root = E.repoDirs(from.repo).root;
+  if (!root || !existsSync(root)) return null;
+  const repo = E.repoConfigValue(from.repo, 'gh-repo') ?? from.repo.replace('__', '/');
+  return { base: from.b?.q?.base ?? (E.repoConfigValue(from.repo, 'default-branch') || 'main'), where: { repo, root } };
+}
 
 // Whether `key`, an outside blocker of `rec` (holdsFor), is open in Jira but has its code on
 // `base` by git with no PR of it left open, as the pass reads one landed (pass/parks.mjs outsideLanded,
 // both by desk-q-eta.mjs openLanded). One Done is held outside only while it has not landed (holdsFor).
-export function landedOutside(key, rec, base) {
+// `where` ({ repo, root }) reads it in another repo's GitHub repo and checkout (blockerTruth).
+export function landedOutside(key, rec, base, where = null) {
   const b = (Array.isArray(rec.blockers) ? rec.blockers : []).find((e) => e?.key === key);
   if (!b || b.category === 'done') return false;
-  return openLanded(b, isEpic({ name: b.type }) ? null : blockerTruth(key, base));
+  return openLanded(b, isEpic({ name: b.type }) ? null : blockerTruth(key, base, base, where));
 }
 
 // `gh pr list` on `repo` with `args`, as an array, or null when GitHub cannot be read.
@@ -322,11 +346,12 @@ export const landedOn = (key, base, via = base) => blockerTruth(key, base, via).
 // promotes it, or, whatever its state, its head on origin/<base> (a feature base that merged the PR's
 // branch before the PR merged into main, or without it); false when none is, null when GitHub cannot be
 // read. `open` is the numbers of its open PRs whose head origin/<base> does not already hold: one whose
-// head it holds has nothing left to bring there.
-export function blockerTruth(key, base, via = base) {
+// head it holds has nothing left to bring there. `where` ({ repo, root }) reads another repo's GitHub repo
+// and checkout in place of this one's.
+export function blockerTruth(key, base, via = base, where = null) {
   const unread = { landed: null, onBase: null, open: [] };
   let repo, root;
-  try { repo = E.ghRepo(); root = E.repoRoot(); } catch { return unread; }
+  try { ({ repo, root } = where ?? { repo: E.ghRepo(), root: E.repoRoot() }); } catch { return unread; }
   const mine = prsNamingKey(repo, ['open', 'merged', 'closed'], key);
   if (!mine) return unread;
   const headOn = (p) => reaches(root, base, p.headRefOid);
