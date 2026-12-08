@@ -22,9 +22,8 @@
 //   read-epics {keys}                   -> { ok, out } from ticket-facts.mjs --epic
 //   epic-line {line}                    a line of the epics report
 import { lastPromotion } from '../batches.mjs';
-import { epicCarry, epicHolders, epicDue } from '../batch-state.mjs';
+import { epicCarry, epicHolders, epicDue, promotionHolds } from '../batch-state.mjs';
 import { epicReviewCall, FIX_TRIES_MAX } from '../base-fix.mjs';
-import { promotionHolds } from '../gate.mjs';
 import { ledgerHash } from '../ledger.mjs';
 import { epicUnread } from '../desk-q-eta.mjs';
 import { mergeOid, waitOn } from './shared.mjs';
