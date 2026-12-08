@@ -1,6 +1,6 @@
 // suite: gate (one definition of green)
 // layer: L2
-import { evaluateGate, isAdvisory, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON, autoMergeHold, draftSkipped, readyAtOf, runsOnReady, promotionReadiness, unreadyWhy } from '../desk/bin/gate.mjs';
+import { evaluateGate, isAdvisory, supersededRun, staleCrossEvent, offlineQueued, offlineRecord, OFFLINE_RUNNER_MS, normaliseRollup, parseHolds, matchHolds, promotionHolds, keyChanged, readKeyedFiles, globToRegExp, latestPerCheck, branchMatches, untriggeredChecks, staleTriggers, baseUntriggered, readWorkflows, workflowsCache, jobsCache, cachedJob, JOB_TTL_MS, refCommit,parseStateChecks, stateFailing, parseFlaky, flakyWaiver, failureNotes, notesIn, parseCodeowners, codeOwnersOf, codeOwnerHolds, isCodeOwnerHold, holdKind, holdNeedsPerson, holdConfigGap, agentLast, NO_REASON, autoMergeHold, draftSkipped, readyAtOf, runsOnReady, promotionReadiness, unreadyWhy } from '../desk/bin/gate.mjs';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -421,6 +421,21 @@ wfCalls.length = 0;
 readWorkflows({ repo: 'o/r', ref: SHA_A, run: wfApi, cache: noDir() });
 readWorkflows({ repo: 'o/r', ref: SHA_A, run: wfApi, cache: noDir() });
 t('DS-1331 with no cache dir nothing is kept on disk for the next caller', wfCalls.length, 6);
+}
+{
+  // A job the gate read by id is answered from disk for JOB_TTL_MS, across gate runs.
+  const dir = scratch('gate-jobs-');
+  const sent = [];
+  const job = (args) => { sent.push(args[1]); if (args[1].endsWith('/9')) throw new Error('HTTP 502'); return JSON.stringify({ id: 7, status: 'queued', labels: ['self-hosted'], created_at: '2026-12-07T09:00:00Z', steps: [] }); };
+  const at = Date.parse('2026-12-07T10:00:00Z');
+  const run = (now) => { const c = jobsCache(() => dir, { now }); const j = [cachedJob(c, 'o/r', 7, job), cachedJob(c, 'o/r', 9, job)]; c.save(); return j; };
+  const first = run(at);
+  run(at + 4 * 60 * 1000);
+  t('DS-1399 AC5 a job read under 5 minutes ago is answered from the cache with no request', sent.filter((p) => p.endsWith('/7')).length, 1);
+  t('DS-1399 AC5 it keeps the fields the offline check reads', JSON.stringify(first[0]), '{"status":"queued","labels":["self-hosted"],"created_at":"2026-12-07T09:00:00Z"}');
+  t('DS-1399 AC5 a job that could not be read is not kept', sent.filter((p) => p.endsWith('/9')).length, 2);
+  run(at + JOB_TTL_MS + 60 * 1000);
+  t('DS-1399 AC5 past 5 minutes the job is read again', sent.filter((p) => p.endsWith('/7')).length, 2);
 }
 
 // A base cut before main added 'feat/**' to the trigger: the head's copy and the base's copy lack it,
