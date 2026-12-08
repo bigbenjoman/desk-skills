@@ -764,6 +764,20 @@ export function startDecider({ state, slug, bin, report, items, rules, webRead =
 // login }, or { wait }, starting nothing, when no login can take it now or the pass's last health check
 // found the API refusing its login (health.mjs refusedLogin).
 export function startHeadless({ state, kind, id, settings, prompt, addDirs, effort, cwd, env: callerEnv = process.env, claude = 'claude', now = new Date() }) {
+  const call = headlessCall({ state, kind, id, settings, prompt, addDirs, effort, env: callerEnv, now });
+  if (call.wait) return call;
+  const fd = openSync(call.out, 'w');
+  const child = spawn(claude, call.args, { cwd, env: call.env, detached: true, stdio: ['ignore', fd, fd] });
+  closeSync(fd);
+  child.on('error', () => {});
+  child.unref();
+  return { id, pid: child.pid ?? null, started: now.toISOString(), out: call.out, login: call.login };
+}
+
+// What one short headless session runs with, its settings and prompt written to <state>/<kind>/<id>.*:
+// { args (claude's), env, out (where its `--output-format json` result goes), login }, or { wait } as
+// startHeadless gives it. The caller starts it, detached or not.
+export function headlessCall({ state, kind, id, settings, prompt, addDirs, effort, env: callerEnv = process.env, now = new Date() }) {
   const { login, env, wait } = callLogin({ env: callerEnv, now: now.getTime() });
   if (wait) return { wait };
   const refused = refusedLogin(state, login, login ? loginOf(callerEnv.CLAUDE_CONFIG_DIR) : null);
@@ -773,17 +787,10 @@ export function startHeadless({ state, kind, id, settings, prompt, addDirs, effo
   const file = join(dir, `${id}.settings.json`);
   writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
   writeFileSync(join(dir, `${id}.prompt.md`), prompt);
-  const out = join(dir, `${id}.json`);
-  const fd = openSync(out, 'w');
-  const child = spawn(claude, ['-p', prompt, '--output-format', 'json', '--setting-sources', '', '--strict-mcp-config',
-    '--permission-mode', 'dontAsk', '--settings', file, ...addDirs.flatMap((d) => ['--add-dir', d]), '--effort', effort], {
-    // One short session: the 5-minute prompt cache costs less to write than the 1-hour one.
-    cwd, env: { ...env, FORCE_PROMPT_CACHING_5M: '1' }, detached: true, stdio: ['ignore', fd, fd],
-  });
-  closeSync(fd);
-  child.on('error', () => {});
-  child.unref();
-  return { id, pid: child.pid ?? null, started: now.toISOString(), out, login: login?.name ?? null };
+  const args = ['-p', prompt, '--output-format', 'json', '--setting-sources', '', '--strict-mcp-config',
+    '--permission-mode', 'dontAsk', '--settings', file, ...addDirs.flatMap((d) => ['--add-dir', d]), '--effort', effort];
+  // One short session: the 5-minute prompt cache costs less to write than the 1-hour one.
+  return { args, env: { ...env, FORCE_PROMPT_CACHING_5M: '1' }, out: join(dir, `${id}.json`), login: login?.name ?? null };
 }
 
 // The payload on the last `mark` line of a headless session's `--output-format json` text:

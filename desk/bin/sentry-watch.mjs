@@ -21,9 +21,18 @@
 // next tick polls again. With §3 sentry-read not `yes`, no Sentry call is made; with it `yes` but a
 // §4 Sentry row or the rule unset, none either, and the report says which, once a poll interval.
 //
+// Every tick, before any poll and whatever §3 sentry-read says, each investigator started is settled
+// (settleInvestigators): the result it wrote in <state>/investigators/<issue id>.result.json (it never
+// writes the register) is recorded on the issue as its `result` (filed, existing, no cause, failed);
+// one still running past INVESTIGATOR_TIMEOUT_MS is stopped, its whole process group, and recorded
+// `timed out`, with any ticket it had already created; one that ended with no result is `failed`.
+// Each settled one adds a row to <state>/investigator.jsonl and a line to the batch notes with its
+// session's cost, as the decider's sessions do. One whose result carries a `digest` text (no cause, a
+// case for a higher priority, a failure or a time-out) is listed by the check-in digest until cleared.
+//
 //   node sentry-watch.mjs run [--json] [--force]   one poll now (--force: whether or not one is due)
-//   node sentry-watch.mjs clear <issue id>         take a handed or capped issue off the digest
-import { existsSync, readFileSync, mkdirSync, openSync, closeSync, realpathSync } from 'node:fs';
+//   node sentry-watch.mjs clear <issue id>         take an issue off the digest
+import { existsSync, readFileSync, mkdirSync, openSync, closeSync, realpathSync, appendFileSync, rmSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,6 +47,9 @@ const BELOW_FOR_MS = 24 * 60 * 60 * 1000;
 const PAGE = 100;
 const CALL_TIMEOUT_MS = 60 * 1000;
 const INVESTIGATOR = 'investigator.mjs';
+// How long an investigator may run before a tick stops it. The investigator's own session limit and
+// its last moment to start a Jira write sit inside this (investigator.mjs).
+export const INVESTIGATOR_TIMEOUT_MS = 20 * 60 * 1000;
 // Outcomes a later poll looks at again; every other one is settled.
 const OPEN = new Set(['below', 'waiting']);
 const HANDED = new Set(['handed', 'capped']);
@@ -47,7 +59,8 @@ const enc = encodeURIComponent;
 
 // ---- the register ------------------------------------------------------------------------------
 // {last_poll, issues: {ID: {at, outcome, issue: {short_id, title, permalink, count, users,
-//  first_seen}, checked_at, handed_at, why, started_at, pid, log, ended_at}}}
+//  first_seen}, checked_at, handed_at, why, started_at, pid, log, ended_at, result, ticket, reason,
+//  cost, digest, cleared_at}}}
 const sentryPath = (state) => join(state, 'sentry.json');
 function readSentry(state) {
   const r = readJson(sentryPath(state), null);
@@ -55,15 +68,26 @@ function readSentry(state) {
 }
 const writeSentry = (state, r) => writeTextAtomic(sentryPath(state), `${JSON.stringify(r, null, 2)}\n`);
 
-// What the digest lists: every issue handed on or capped, with why and its Sentry link.
+// Where an investigator writes what it found, and how far it got: {stage, created?} while it runs,
+// then {done: true, result, summary, ticket?, reason?, digest?, session, cost, ended_at}.
+export const resultPath = (state, id) => join(state, 'investigators', `${id}.result.json`);
+
+// An investigated issue the digest lists: its result carries a digest text not yet cleared.
+const listedInvestigation = (e) => e.outcome === 'investigated' && !!e.digest && !e.cleared_at;
+// What the digest lists: every issue handed on or capped, with why and its Sentry link, then every
+// investigation whose result the person should see.
 export const handedBySentry = (state) => Object.entries(readSentry(state).issues)
-  .filter(([, e]) => HANDED.has(e.outcome))
-  .map(([id, e]) => ({ id, ticket: e.issue?.short_id ?? id, text: `${e.issue?.title ?? 'Sentry issue'}: ${e.why} (${e.issue?.permalink ?? 'no link'})`, at: e.handed_at ?? e.at }));
+  .filter(([, e]) => HANDED.has(e.outcome) || listedInvestigation(e))
+  .map(([id, e]) => ({
+    id, ticket: e.issue?.short_id ?? id, lead: HANDED.has(e.outcome) ? 'no investigator started' : 'investigated',
+    text: `${e.issue?.title ?? 'Sentry issue'}: ${HANDED.has(e.outcome) ? e.why : e.digest} (${e.issue?.permalink ?? 'no link'})`,
+    at: HANDED.has(e.outcome) ? e.handed_at ?? e.at : e.ended_at ?? e.started_at ?? e.at,
+  }));
 
 // ---- Sentry ------------------------------------------------------------------------------------
 // One GET through `desk-env sentry api`, which checks §3 sentry-read and keeps the token off argv.
 // -> { json } or { error }
-function sentryApi(path) {
+export function sentryApi(path) {
   const r = spawnSync(process.execPath, [join(HERE, 'desk-env.mjs'), 'sentry', 'api', path],
     { cwd: process.cwd(), env: process.env, encoding: 'utf8', timeout: CALL_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 64 * 1024 * 1024 });
   if (r.error || r.status !== 0) {
@@ -97,35 +121,95 @@ function startInvestigator(state, id) {
   } finally { closeSync(fd); }
 }
 
-// The short id of the issue whose investigator is still running, or null; one found ended is marked so.
-function runningInvestigator(reg, at) {
-  let running = null;
+// The short id of the issue whose investigator is still running, or null. settleInvestigators has
+// already settled every one that ended.
+function runningInvestigator(reg) {
   for (const e of Object.values(reg.issues)) {
-    if (e.outcome !== 'investigated' || !e.pid || e.ended_at) continue;
-    if (alive(e.pid)) running ??= e.issue?.short_id ?? String(e.pid);
-    else e.ended_at = at;
+    if (e.outcome === 'investigated' && e.pid && !e.ended_at && alive(e.pid)) return e.issue?.short_id ?? String(e.pid);
   }
-  return running;
+  return null;
+}
+
+// Stops an investigator's process group: it was started detached, so it leads one, and the session it
+// runs is in it. A pid that no longer leads a group is not it.
+const stopGroup = (pid, signal) => { try { process.kill(-pid, signal); } catch { /* gone */ } };
+
+// Records each investigator's result on its issue, and stops one past INVESTIGATOR_TIMEOUT_MS (module
+// header). In place on `reg`. -> { lines, changed }
+export function settleInvestigators(state, reg, now = new Date()) {
+  const at = now.toISOString();
+  const lines = [];
+  const rows = [];
+  let changed = false;
+  for (const [id, e] of Object.entries(reg.issues)) {
+    if (e.outcome !== 'investigated') continue;
+    // One stopped at its limit that still lives is killed outright.
+    if (e.result === 'timed out' && e.pid && alive(e.pid)) stopGroup(e.pid, 'SIGKILL');
+    if (e.result || !e.started_at) continue;
+    const r = readJson(resultPath(state, id), null);
+    const short = e.issue?.short_id ?? id;
+    let got;
+    if (r?.done) {
+      got = { result: String(r.result ?? 'failed'), summary: String(r.summary ?? r.result ?? ''), ticket: r.ticket ?? null, reason: r.reason ?? null,
+        digest: r.digest ?? null, session: r.session === true, cost: Number.isFinite(r.cost) ? r.cost : null, ended_at: r.ended_at ?? at };
+    } else if (e.pid && alive(e.pid)) {
+      if (now - Date.parse(e.started_at) < INVESTIGATOR_TIMEOUT_MS) continue;
+      stopGroup(e.pid, 'SIGTERM');
+      const made = r?.created ? `; it had created ${r.created}, which was not pushed` : r?.stage ? `; it was ${r.stage}` : '';
+      const mins = Math.round(INVESTIGATOR_TIMEOUT_MS / 60000);
+      got = { result: 'timed out', summary: `timed out after ${mins} minutes and was stopped${made}`, ticket: r?.created ?? null, session: true, cost: null, ended_at: at,
+        digest: `the investigator ran past ${mins} minutes and was stopped, nothing pushed${made}; its log is ${e.log ?? 'missing'}` };
+    } else {
+      const made = r?.created ? `; it had created ${r.created}, which was not pushed` : '';
+      got = { result: 'failed', summary: `ended without a result${made}`, ticket: r?.created ?? null, session: !!r?.stage, cost: null, ended_at: at,
+        digest: `the investigator ended without a result${made}; its log is ${e.log ?? 'missing'}` };
+    }
+    // One stopped or crashed never removed the code it exported.
+    if (!r?.done) rmSync(join(state, 'investigators', `${id}.tree`), { recursive: true, force: true });
+    Object.assign(e, Object.fromEntries(Object.entries(got).filter(([k, v]) => v != null && k !== 'summary' && k !== 'session')));
+    changed = true;
+    lines.push(`sentry: ${short} investigated: ${got.summary}`);
+    rows.push({ at, kind: 'session', id, short_id: short, result: got.result, ticket: got.ticket, ran: got.session, cost: got.cost });
+  }
+  recordSessions(state, rows);
+  return { lines, changed };
+}
+
+// Each settled investigation's cost, as the decider's sessions record theirs: a row in
+// <state>/investigator.jsonl and a line in the batch notes. Unknown, never zero, where none was read.
+function recordSessions(state, rows) {
+  if (!rows.length) return;
+  mkdirSync(state, { recursive: true });
+  appendFileSync(join(state, 'investigator.jsonl'), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+  const cost = (c) => (c == null ? 'cost unknown' : `$${c.toFixed(2)}`);
+  appendFileSync(join(state, 'batch-notes.md'), rows.map((r) => `- [investigator] ${r.at} ${r.short_id}: ${r.ran ? `a session ran: ${cost(r.cost)}` : 'no session ran'}; ${r.result}${r.ticket ? ` ${r.ticket}` : ''}\n`).join(''));
 }
 
 // ---- one poll ----------------------------------------------------------------------------------
 function runWatch({ state = E.stateDir(), force = false, now = new Date() } = {}) {
-  if (E.permission('sentry-read') !== 'yes') return { ran: false, lines: [] };
+  const grant = E.permission('sentry-read');
+  // Investigators already started are settled whatever the grant says now.
+  if (grant !== 'yes' && !existsSync(sentryPath(state))) return { ran: false, lines: [] };
   mkdirSync(state, { recursive: true });
   const lockFile = join(state, 'sentry-watch.lock');
   const got = tryLockFile(lockFile);
   if (got !== true) return { ran: false, lines: [`sentry: skipped, another poll is running (pid ${got ?? '?'})`] };
   try {
     const reg = readSentry(state);
-    if (!force && reg.last_poll && now - Date.parse(reg.last_poll) < POLL_EVERY_MS) return { ran: false, lines: [] };
+    const settled = settleInvestigators(state, reg, now);
+    const done = () => { if (settled.changed) writeSentry(state, reg); return { ran: false, lines: settled.lines }; };
+    if (grant !== 'yes') return done();
+    if (!force && reg.last_poll && now - Date.parse(reg.last_poll) < POLL_EVERY_MS) return done();
     const s = E.sentryConfig();
     if (!s.on || !s.rule) {
       reg.last_poll = now.toISOString();
       writeSentry(state, reg);
       const why = [...s.problems, ...(s.rule ? [] : ['§3b "Sentry anomaly rule" is unset, none or not `<query>; events >= <n>; users >= <n>`'])];
-      return { ran: false, lines: [`sentry: not polled, though §3 sentry-read is yes: ${why.join('; ')}`] };
+      return { ran: false, lines: [...settled.lines, `sentry: not polled, though §3 sentry-read is yes: ${why.join('; ')}`] };
     }
-    return poll(state, reg, s, now);
+    const r = poll(state, reg, s, now);
+    if (r.failed && settled.changed) writeSentry(state, reg);
+    return { ...r, lines: [...settled.lines, ...r.lines] };
   } finally { unlockFile(lockFile); }
 }
 
@@ -145,7 +229,7 @@ function poll(state, reg, s, now) {
   // page no longer lists them; then this page's, as Sentry ordered them.
   const waiting = Object.entries(reg.issues).filter(([, e]) => e.outcome === 'waiting').sort(([, a], [, b]) => String(a.at).localeCompare(String(b.at)));
   const order = [...waiting.map(([id, e]) => [id, found.get(id) ?? e.issue]), ...[...found].filter(([id]) => reg.issues[id]?.outcome !== 'waiting')];
-  let running = runningInvestigator(reg, at);
+  let running = runningInvestigator(reg);
   const today = localDay(now);
   let startedToday = Object.values(reg.issues).filter((e) => e.started_at && localDay(new Date(e.started_at)) === today).length;
   const grant = E.permission('investigator-run');
@@ -192,7 +276,8 @@ function poll(state, reg, s, now) {
   return { ran: true, lines };
 }
 
-// Take a handed or capped issue off the digest; it stays in the register, so it is not started later.
+// Take a handed or capped issue, or an investigation's result, off the digest; it stays in the
+// register, so it is not started later.
 // Under the poll's lock, waiting out a running poll, so neither write loses the other's.
 // -> 'cleared', 'not handed', or 'busy' (a poll held the lock past CLEAR_WAIT_MS)
 const CLEAR_WAIT_MS = 2 * CALL_TIMEOUT_MS;
@@ -208,8 +293,10 @@ function clear(id, state = E.stateDir()) {
   try {
     const reg = readSentry(state);
     const key = reg.issues[id] ? id : Object.keys(reg.issues).find((k) => reg.issues[k].issue?.short_id === id);
-    if (!key || !HANDED.has(reg.issues[key].outcome)) return 'not handed';
-    reg.issues[key] = { ...reg.issues[key], outcome: 'cleared', cleared_at: new Date().toISOString() };
+    const e = key ? reg.issues[key] : null;
+    if (!e || !(HANDED.has(e.outcome) || listedInvestigation(e))) return 'not handed';
+    // An investigated issue keeps its outcome and result; only its digest line goes.
+    reg.issues[key] = { ...e, ...(HANDED.has(e.outcome) ? { outcome: 'cleared' } : {}), cleared_at: new Date().toISOString() };
     writeSentry(state, reg);
     return 'cleared';
   } finally { unlockFile(lockFile); }
