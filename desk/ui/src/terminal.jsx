@@ -2,6 +2,7 @@
 // its output streams from GET /api/events?terminal=<id>, the last 256 KB first, so a reopened panel shows
 // what ran before; keystrokes go to /stdin in the order typed, and the panel's size to /resize.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { reloadApp } from './kept.js';
 import { Button } from './system.jsx';
 
 const RESIZE_MS = 60;
@@ -35,8 +36,8 @@ export async function xterm(el) {
 }
 
 // The terminals GET /api/terminals lists: { available, items }, `available` null until read and false
-// when the server could not say. Read again whenever `again` changes.
-export function useTerminals(get, again = 0) {
+// when the server could not say.
+export function useTerminals(get) {
   const [s, setS] = useState({ available: null, items: [] });
   useEffect(() => {
     let live = true;
@@ -49,7 +50,7 @@ export function useTerminals(get, again = 0) {
       } catch { if (live) setS({ available: false, items: [] }); }
     })();
     return () => { live = false; };
-  }, [get, again]);
+  }, [get]);
   return s;
 }
 // The running terminal a skill opened about `ticket` in repo `slug`, newest first, or null.
@@ -58,11 +59,13 @@ export const liveTerminal = (items, slug, ticket) => (ticket ? items.filter((t) 
 const terminalTitle = (t) => [t.ticket, t.skill && `/${t.skill}`].filter(Boolean).join(' · ') || 'Terminal';
 
 const LOST = "This view lost its live connection to the terminal. The terminal itself may still be running.";
-const GONE = "Desk's terminal service stopped, so this terminal ended with it.";
+const UNLOADED = "Desk was updated since this window opened, so it can't draw the terminal. Reload Desk to see it. The terminal itself is still running.";
+const GONE ="Desk's terminal service stopped, so this terminal ended with it.";
 
 // One terminal. `onClose` closes the panel and leaves the terminal running; `onAgain` starts the skill afresh.
-export function TerminalPanel({ t, get, onClose = null, onAgain = null, Events = globalThis.EventSource, open = xterm }) {
+export function TerminalPanel({ t, get, onClose = null, onAgain = null, Events = globalThis.EventSource, open = xterm, reload = reloadApp }) {
   const box = useRef(null);
+  const [unloaded, setUnloaded] = useState(false);
   const [state, setState] = useState(t.state ?? 'running');
   const [code, setCode] = useState(t.code ?? null);
   const [lost, setLost] = useState(false);
@@ -81,9 +84,9 @@ export function TerminalPanel({ t, get, onClose = null, onAgain = null, Events =
     let live = true, ended = false, es = null, ro = null, timer = null, tm = null, sent = Promise.resolve(), size = null;
     setLost(false); setGone(false);
     (async () => {
-      // xterm.js loads on first use: a failed load (a build swapped since this window opened) loses the
-      // view, whose Reconnect loads it again, and leaves the terminal running.
-      try { tm = await open(box.current); } catch { if (live) setLost(true); return; }
+      // xterm.js loads on first use. A failed load (a build swapped since this window opened deletes its
+      // file, and the browser keeps the failure) needs the window reloaded; the terminal keeps running.
+      try { tm = await open(box.current); } catch { if (live) setUnloaded(true); return; }
       if (!live) { tm.dispose(); return; }
       // Each batch of keystrokes waits for the one before it, so they reach Claude in the order typed.
       tm.onData((data) => {
@@ -122,9 +125,9 @@ export function TerminalPanel({ t, get, onClose = null, onAgain = null, Events =
     return () => { live = false; es?.close(); ro?.disconnect(); clearTimeout(timer); tm?.dispose(); };
   }, [t.id, Events, open, post, again]);
 
-  const running = state === 'running' && !gone && !lost;
+  const running = state === 'running' && !gone && !lost && !unloaded;
   const title = terminalTitle(t);
-  const status = gone ? 'Ended' : lost ? 'Disconnected' : running ? 'Running' : 'Ended';
+  const status = gone ? 'Ended' : lost || unloaded ? 'Disconnected' : running ? 'Running' : 'Ended';
   return (
     <section aria-label={title} className="flex h-full min-h-0 w-full flex-col text-[13px]" data-terminal-panel={t.id}>
       <header className="flex items-center gap-2 border-b border-border px-5 py-3">
@@ -135,7 +138,12 @@ export function TerminalPanel({ t, get, onClose = null, onAgain = null, Events =
       </header>
       <div ref={box} role="application" aria-label={`Terminal: ${title}`} className="min-h-0 flex-1 bg-background px-2 py-2" data-terminal="" />
       {error && <p role="alert" className="mx-5 my-2 rounded-md border border-fail-bd bg-fail-bg px-3 py-2">{error}</p>}
-      {gone ? (
+      {unloaded ? (
+        <div role="alert" className="flex flex-col gap-2 border-t border-border px-5 py-3" data-unloaded="">
+          <span>{UNLOADED}</span>
+          <span><Button onClick={reload}>Reload Desk</Button></span>
+        </div>
+      ) : gone ? (
         <div role="alert" className="flex flex-col gap-2 border-t border-border px-5 py-3" data-gone="">
           <span>{GONE}</span>
           {onAgain && <span><Button onClick={onAgain}>Start again</Button></span>}

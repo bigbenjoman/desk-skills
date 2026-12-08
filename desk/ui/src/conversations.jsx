@@ -624,7 +624,7 @@ function PanelEdge({ width, setWidth }) {
 // the conversation is about stays in view. Keep reading closes it; a start opens the conversation. A
 // skill running in a terminal about the ticket shows here in place of the sheet, from where it is now,
 // and closing the panel leaves it running. `kind` is the needs-you item's, which picks the skill first.
-export function StartPanel({ slug, ticket, kind, snapshot, get, go, onClose, Events, openTerminal }) {
+export function StartPanel({ slug, ticket, kind, snapshot, get, go, onClose, Events, openTerminal, reload }) {
   const [width, setWidth] = useState(PANEL.start);
   const [started, setStarted] = useState(null);
   const [fresh, setFresh] = useState(false);
@@ -635,7 +635,7 @@ export function StartPanel({ slug, ticket, kind, snapshot, get, go, onClose, Eve
     <aside data-start-panel="" style={{ width }} className="flex shrink-0 border-border bg-background">
       <PanelEdge width={width} setWidth={setWidth} />
       <div className="flex min-w-0 flex-1 flex-col overflow-auto">
-        {shown ? <TerminalPanel key={shown.id} t={shown} get={get} onClose={onClose} onAgain={again} Events={Events} open={openTerminal} />
+        {shown ? <TerminalPanel key={shown.id} t={shown} get={get} onClose={onClose} onAgain={again} Events={Events} open={openTerminal} reload={reload} />
           : terms.available === null && !fresh ? <div aria-busy="true" aria-label="Loading" className="m-5 h-9 animate-pulse rounded-md bg-muted" />
             : <StartSheet key={`${slug}/${ticket ?? ''}`} slug={slug} ticket={ticket} skill={skillFor(kind)} snapshot={snapshot} get={get} onClose={onClose}
               onStarted={(c) => go(conversationPath(c.id))} onTerminal={setStarted} />}

@@ -6339,18 +6339,25 @@ function conversationHold(wt) {
   const talk = heldFolders(registryPath(E.HOME)).find((c) => inWt(c.cwd));
   return talk ? `${CONVERSATION_HOLD} ${wt} (pid ${talk.pid})` : null;
 }
+// A process the pass did not start working in worktree `wt` (a skill in a Desk terminal or in Terminal,
+// say), read afresh, as the hold's why, or null.
+function userHold(wt, cwds = processCwds()) {
+  const users = dirUsers(wt, [process.pid, process.ppid], cwds) ?? [];
+  return users.length ? `its worktree ${wt} is the working directory of ${usersText(users)}, which the pass did not start` : null;
+}
 // Runs `record()`, which records `key`'s worker running in worktree `wt`, unless a Desk conversation
-// holds that worktree now. Checked under the claim lock desk-ui takes to put a conversation there
-// (desk-ui-sessions.mjs claimLock), so a conversation started since the spawn loop's check either holds
-// it here, and the worker waits as the loop's hold does, or finds the worker running and works in a
-// copy. -> record()'s result, or 'held'
+// holds that worktree now, or a process works in it (a skill desk-ui started in a terminal, which no
+// registry names). Checked under the claim lock desk-ui takes to put a conversation or a skill there
+// (desk-ui-sessions.mjs claimLock), so one started since the spawn loop's check either holds it here,
+// and the worker waits as the loop's hold does, or finds the worker running and works in a copy or is
+// refused. -> record()'s result, or 'held'
 function recordUnlessTalk(key, wt, record) {
   const dir = claimLock(E.HOME, wt);
   let talk = null, cause = 'step';
   try { takeLock(dir); } catch (e) { talk = `${CONVERSATION_HOLD} ${wt}, or may: its claim lock is held (${e.message})`; cause = claimCause(e); }
   if (!talk) {
     try {
-      talk = conversationHold(wt);
+      talk = conversationHold(wt) ?? userHold(wt, processCwds({ fresh: true }));
       if (!talk) return record();
     } finally { dropLock(dir); }
   }
@@ -6379,10 +6386,8 @@ function busyWorktree(t, { push = false } = {}) {
   const resumed = toResume(t) || toHandoff(t);
   const wt = resumed ? t.worktree : join(WORKTREES, t.key);
   if (!wt || !existsSync(wt)) return null;
-  const talk = conversationHold(wt);
+  const talk = conversationHold(wt) ?? userHold(wt);
   if (talk) return worktreeHold(talk);
-  const users = dirUsers(wt, [process.pid, process.ppid]) ?? [];
-  if (users.length) return worktreeHold(`its worktree ${wt} is the working directory of ${usersText(users)}, which the pass did not start`);
   if (!(t.fix && !t.fix.finished) || resumed) return null;
   const git = (args) => { const o = shOut('git', ['-C', wt, ...args]); return o.ok ? o.out : null; };
   const branch = git(['rev-parse', '--abbrev-ref', 'HEAD']);

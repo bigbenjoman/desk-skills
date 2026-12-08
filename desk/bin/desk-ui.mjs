@@ -482,6 +482,8 @@ const MAX_STDIN_BODY = 128 * 1024;
 const OPEN_STATUS = { place: 400, skill: 400, ticket: 400, login: 400, repo: 400, argv: 400, cwd: 400, env: 400,
   checkout: 409, running: 409, busy: 409, limit: 429, unavailable: 503, claude: 503 };
 const TERMINAL_STATUS = { not_found: 404, exited: 409, data: 400, unavailable: 503 };
+// How long a skill opened in Terminal keeps its worktree's claim waiting for Terminal's shell to get there.
+const ARRIVE_MS = 5000;
 const EMAIL = /^[^\s@`]{1,128}@[^\s@`]{1,128}\.[^\s@`]{1,63}$/;
 const MAX_MESSAGE = 16000;
 const MAX_MESSAGE_BODY = 6 * MAX_MESSAGE + 1024;
@@ -1362,12 +1364,22 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       // by startPlan's own test, under the claim lock until the skill has started.
       if (cwd !== root) {
         if (broker.inFolder(cwd)) return refused('busy', `${ticket}'s worktree is in use by a conversation, so nothing opened. Try again once it is free.`);
-        const claim = await worktreeClaim(cwd, ticket, async () => batches);
+        const claim = await worktreeClaim(cwd, ticket, async () => (await loadAll()).all.filter((r) => r.slug === slug));
         if (claim.why) return refused('busy', `${ticket}'s worktree can't be used now: ${claim.why}. Nothing opened; try again once it is free.`);
         release = claim.release;
       }
     }
-    try { return await startSkill({ slug, skill, ticket, other, cols, rows, place, Q, all, main, root, cwd }); } finally { release?.(); }
+    // The claim holds until a process works in the worktree, which the pass's check under the lock
+    // (pass.mjs recordUnlessTalk) then sees: the pty's claude at once, Terminal's shell once it gets there.
+    try {
+      const r = await startSkill({ slug, skill, ticket, other, cols, rows, place, Q, all, main, root, cwd });
+      if (release && r.ok && place === 'terminal') await arrived(cwd);
+      return r;
+    } finally { release?.(); }
+  }
+  // Waits up to ARRIVE_MS for a process other than this server to work in `dir`.
+  async function arrived(dir) {
+    for (let t = 0; t < ARRIVE_MS && !(dirUsers(dir, [process.pid], processCwds({ fresh: true })) ?? []).length; t += 250) await new Promise((r) => setTimeout(r, 250));
   }
   // openSkill once the folder is settled (and, for a worktree, claimed): the login, then the start.
   async function startSkill({ slug, skill, ticket, other, cols, rows, place, Q, all, main, root, cwd }) {
