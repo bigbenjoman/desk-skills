@@ -73,9 +73,11 @@ fs.appendFileSync('$T/gh.log', a.join(' ') + '\n');
 if (fs.existsSync('$T/gh.signedout')) { console.error('To get started with GitHub CLI, please run:  gh auth login'); process.exit(4); }
 if (fs.existsSync('$T/gh.broken')) { console.error('error connecting to api.github.com'); process.exit(1); }
 // A shell command run once, so the queue changes mid-loop: gh.midloop at the review read, between a PR's
-// gate and its merge; gh.atlist at the PR list, once the queue's tickets are read and before any gate.
+// gate and its merge; gh.atlist at the PR list, once the queue's tickets are read and before any gate;
+// gh.aftermerge at an epic or promotion PR's merged read, after its merge and before it is recorded.
 const states = a[0] === 'api' && a.includes('graphql') && a.some((x) => x.includes('query PrStates'));
-const hook = a[0] === 'api' && a.includes('graphql') && !states ? '$T/gh.midloop' : a[1] === 'list' ? '$T/gh.atlist' : null;
+const hook = a[0] === 'api' && a.includes('graphql') && !states ? '$T/gh.midloop' : a[1] === 'list' ? '$T/gh.atlist'
+  : a[0] === 'pr' && a[1] === 'view' && at('--json') === 'mergedAt,mergeCommit' ? '$T/gh.aftermerge' : null;
 if (hook && fs.existsSync(hook)) {
   const c = fs.readFileSync(hook, 'utf8');
   fs.rmSync(hook);
