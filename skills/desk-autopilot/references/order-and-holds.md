@@ -145,10 +145,11 @@ moves with `--retarget`: it stays done, its PR is moved onto that base pinned to
 its worktree is kept, and its blockers there hold its merge (`merge_order`, `merge_after`). Only a PR
 desk opened moves; one adopted, on another branch or by another account is left alone, and the
 report says so. A move the transfer refuses (a worktree holding work origin lacks, a hold that
-cannot go) is listed under WAITING ON YOU every pass, with the exact `queue.mjs transfer` command.
-Nothing moves a child of the feature batch's own epic (its blockers reach it through the feature
-base), a ticket under a `hold --until` condition, or one whose blockers sit on two other bases, which
-no single batch brings together. At `shadow` the report lists each move it would make. A ticket's blockers are read from GitHub at
+cannot go, a PR whose head carries its feature base's own commits, with a note to rebase it first)
+is listed under WAITING ON YOU every pass, with the exact `queue.mjs transfer` command.
+A child of the feature batch's own epic stays in its epic's batch: the report names the move it
+would have made, every pass, and makes none. Nothing moves a ticket under a `hold --until`
+condition, or one whose blockers sit on two other bases, which no single batch brings together. At `shadow` the report lists each move it would make. A ticket's blockers are read from GitHub at
 most once every 30 minutes (`base_move.read`).
 
 A ticket parked for its lane (C, D), its size (L, XL) or its design is planned like any other: its

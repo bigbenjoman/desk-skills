@@ -12,7 +12,9 @@
 // goes with it (transfer --retarget), moved onto that base pinned to its recorded head, but only a PR desk
 // opened: one adopted, on another branch or by another account is left alone, and said so. A move the
 // transfer refuses (a worktree holding work origin lacks, a hold that cannot go) is handed to the person
-// with the exact command, every pass until it moves or the wait ends.
+// with the exact command, every pass until it moves or the wait ends: a PR whose head carries its feature
+// base's own commits among them, with a note to rebase it first. A child of a feature batch's own epic
+// stays in that batch: the move it would make is named in the report, every pass, and not made.
 //
 // Whether a blocker merged elsewhere reads GitHub, so a ticket's blockers are read at most once every
 // IDLE_RECHECK_MS (base_move.read), as the outside holds are, and each blocker once a pass.
@@ -67,8 +69,9 @@ export function* decideBaseMoves(s) {
   const asked = new Map();
   let running;
   for (const t of Object.values(s.tickets)) {
-    // A child of this feature batch's epic stays in it: its blockers reach it through the feature base.
-    if (s.epic && s.triage[t.key]?.epic?.key === s.epic) continue;
+    // A child of this feature batch's epic stays in it (DS-1138 Decisions, 2026-12-08): a move it would
+    // make is named in the report, never made.
+    const child = !!s.epic && s.triage[t.key]?.epic?.key === s.epic;
     // A condition the person set (hold --until) does not go with a move: it stays here under it.
     if (t.held_until) continue;
     const waits = outsideWaits(t, s.triage[t.key] ?? null, s.tickets);
@@ -101,6 +104,7 @@ export function* decideBaseMoves(s) {
     if (!dest) continue;
     const withPr = t.state === 'done';
     const why = `${found.blocker}, which ${withPr ? 'its PR waits on' : 'holds it'}, merged into ${found.branch}, the base of ${where(dest)}, and is not on ${s.defaultBranch}`;
+    if (child) { yield epicLine(`base move: ${t.key}: ${why}, but it is a child of this batch's epic ${s.epic}, so it stays here`); continue; }
     if (withPr) {
       const foreign = notDeskPr(t, s.logins);
       if (foreign) { yield epicLine(`base move: ${t.key}: ${why}, but ${foreign}, so it is left alone`); continue; }

@@ -59,9 +59,17 @@ t('the rule is on under an on master when unset', modes('on', null)[BASE_MOVE], 
   const feature = run(snap(s.tickets, s.triage, { defaultBranch: 'feat/E-1' }), { unpromoted: { branch: 'main', state: 'none' }, running: [{ name: null, base: 'main' }] });
   t('a blocker on the default branch moves nothing out of a feature batch', j([feature.of('transfer').length, feature.of('epic-line').length]), j([0, 0]));
   // Nor does a blocker on another batch's base move a child of the batch's own epic, or hand it on: it
-  // stays in its feature batch, so nothing is read for it either.
+  // stays in its feature batch, and the report names the move it skipped (DS-1138 Decisions 2026-12-08).
   const child = run(snap(s.tickets, { 'DS-704': { ...rec('DS-700'), epic: { key: 'E-1' } } }, { defaultBranch: 'feat/E-1', epic: 'E-1' }));
-  t('a child of this feature batch\'s epic is neither read, moved nor handed on', j([child.of('unpromoted').length, child.of('transfer').length, child.of('report').length, child.of('epic-line').length]), j([0, 0, 0, 0]));
+  t('a child of this feature batch\'s epic is neither moved nor handed on', j([child.of('transfer').length, child.of('report').length]), j([0, 0]));
+  t('the report names the move it skipped for an epic child', child.of('epic-line')[0]?.line,
+    'base move: DS-704: DS-700, which holds it, merged into feat/DS-691, the base of batch DS-691, and is not on feat/E-1, but it is a child of this batch\'s epic E-1, so it stays here');
+  const childPr = run(snap(byKey(built('DS-705', 'DS-700')), { 'DS-705': { ...rec('DS-700'), epic: { key: 'E-1' } } }, { defaultBranch: 'feat/E-1', epic: 'E-1' }));
+  t('an epic child with a PR is named, not retargeted', j([childPr.of('transfer').length, childPr.of('epic-line').length]), j([0, 1]));
+  const childShadow = run(snap(s.tickets, { 'DS-704': { ...rec('DS-700'), epic: { key: 'E-1' } } }, { defaultBranch: 'feat/E-1', epic: 'E-1', modes: modes('shadow') }));
+  t('shadow names a skipped epic-child move the same way', childShadow.of('epic-line')[0]?.line.endsWith('so it stays here'), true);
+  const nowhere = run(snap(s.tickets, { 'DS-704': { ...rec('DS-700'), epic: { key: 'E-1' } } }, { defaultBranch: 'feat/E-1', epic: 'E-1' }), { unpromoted: null });
+  t('an epic child whose blocker is on no other base is not named', nowhere.of('epic-line').length, 0);
   const other = run(snap(s.tickets, { 'DS-704': { ...rec('DS-700'), epic: { key: 'E-2' } } }, { defaultBranch: 'feat/E-1', epic: 'E-1' }));
   t('a ticket of another epic in a feature batch still moves', other.of('transfer').length, 1);
   // A condition hold the person set stays here: a move would drop it.
@@ -95,6 +103,12 @@ t('the rule is on under an on master when unset', modes('on', null)[BASE_MOVE], 
   t('AC2 handed on under WAITING ON YOU, as a step', j([line?.list, line?.cause]), j(['waiting', 'step']));
   t('AC2 naming why', line?.line.includes('holds work origin does not have (uncommitted or untracked files: a.mjs)'), true);
   t('AC2 with the exact transfer command', line?.line.endsWith('then run node /bin/queue.mjs --batch DS-1100 transfer DS-705 DS-691 --retarget'), true);
+  // A head carrying its feature base's own commits is refused by the transfer (queue.mjs carriedFrom), so
+  // it is handed on the same way, with the rebase note, never retargeted.
+  const carried = 'PR #41\'s head aaaaaaaaa carries 3 commit(s) of feat/E-1 that feat/DS-691 lacks, which would join its diff there: rebase it onto feat/DS-691 first, so its base was not changed. Nothing was moved';
+  const c = run(s, { transfer: { ok: false, out: carried } }).of('report')[0];
+  t('AC2 a head carrying its feature base\'s commits is handed on with the rebase note and the command',
+    j([c?.cause, c?.line.includes('rebase it onto feat/DS-691 first'), c?.line.endsWith('then run node /bin/queue.mjs --batch DS-1100 transfer DS-705 DS-691 --retarget')]), j(['step', true, true]));
   t('AC2 the command as moveCommand words it', moveCommand('/q.mjs', null, 'X-1', null, false), 'node /q.mjs transfer X-1 standing');
 }
 
