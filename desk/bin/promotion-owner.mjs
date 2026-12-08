@@ -55,9 +55,9 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { lock, unlock } from './dir-lock.mjs';
 import { execGit } from './remote-git.mjs';
-import { promotionReadiness, unreadyWhy } from './batch-state.mjs';
+import { promotionReadiness, unreadyWhy, promotionHolds } from './batch-state.mjs';
 import { lastPromotionRecorded, orchestratorHolder } from './batches.mjs';
-import { normaliseRollup, parseStateChecks, promotionHolds } from './gate.mjs';
+import { normaliseRollup, parseStateChecks } from './gate.mjs';
 import { baseGateRed, baseChecksHold } from './pass/base-gate.mjs';
 import { logTaken, sameSha } from './standing.mjs';
 
@@ -143,7 +143,7 @@ export function baseLag(log, nowMs) {
 //   merge        §3b "Promotion merge" is yes (mergeOn)
 //   prodOff      §4 "Main deploys production" is no (prodOff)
 //   approval     the batch's promotion_approval, or null
-//   carried      the holds its children carried into the base (gate.mjs promotionHolds), or []
+//   carried      the holds its children carried into the base (batch-state.mjs promotionHolds), or []
 //   base, source, mode, now
 // pr.base is the PR's target branch. -> null with no open PR, else { record, act: 'sync' | 'undraft' |
 // 'merge' | null, by: 'standing' | 'approval' (a merge's grant), stale, changed }. A merge is the
