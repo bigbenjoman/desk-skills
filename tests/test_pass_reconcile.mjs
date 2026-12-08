@@ -2,7 +2,7 @@
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideReconcile, ruleModes, anyRule, keysNamed, RULES, RETRY_WAIT_MS, RECOMMENDS, raisedItem } from '../desk/bin/pass/reconcile.mjs';
-import { SETTLE_ROWS } from '../desk/bin/pass/settle.mjs';
+import { SETTLE_ROWS, SWEEP_REDO } from '../desk/bin/pass/settle.mjs';
 import { HELD_PREFIX } from '../desk/bin/batch-state.mjs';
 import { renderPage } from '../desk/bin/digest.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
@@ -189,8 +189,9 @@ const HEAD = { head: 'aaaaaaaaaaaa', base: 'bbbbbbbbbbbb' };
 
 // ---- DS-1120 AC5 and AC6: an item a rule raises carries that rule's own recommendation, or is refused ----
 t('DS-1120 AC5 every rule defines its recommendation', RULES.every((r) => typeof RECOMMENDS[r] === 'string' && RECOMMENDS[r].trim() !== ''), true);
+// A sweep rebuild runs from fix tries (pass/fix-tries.mjs), never through the settle handler, so it raises no item.
 t('DS-1120 AC5 every rule the settle handler can refuse defines its recommendation, the settle verbs included',
-  [...RULES, ...SETTLE_ROWS].every((r) => raisedItem(r, { key: 'AB-1', option: 'x' }, 'x').ok), true);
+  [...RULES, ...SETTLE_ROWS.filter((r) => r !== SWEEP_REDO)].every((r) => raisedItem(r, { key: 'AB-1', option: 'x' }, 'x').ok), true);
 t('DS-1120 AC5 a refused superseded close names its ticket',
   raisedItem('settle-close-superseded', { key: 'AB-1', option: 'close it unmerged' }, 'AB-1: refused').line,
   'AB-1: refused — Recommended: close its PR unmerged: another PR for AB-1 merged and supersedes it');
