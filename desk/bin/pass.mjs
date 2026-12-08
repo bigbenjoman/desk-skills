@@ -276,6 +276,7 @@ import {
   SUPERVISOR_MARK,
   checkPatch,
   checksEnv,
+  checksSandbox,
   codedBy,
   commitMessage,
   configQuestion,
@@ -1271,7 +1272,9 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -3552,15 +3555,30 @@ function publishCodexPatch(t) {
   if (rows.length) return left(`config §3 ${rows.map((k) => `${k} is "${E.permission(k)}"`).join(' and ')}`);
   let final = '';
   try { final = readFileSync(rec.final_message, 'utf8'); } catch { /* none kept */ }
+  // The commit this Codex attempt started from (codex-worker.mjs `start`). A commit is this attempt's only
+  // when the supervisor made it directly on that one: an earlier attempt's commit, left in a worktree a
+  // requeue reused, is where this attempt started, so its own patch is checked and committed on top.
+  const start = typeof rec.start === 'string' && /^[0-9a-f]{40,64}$/.test(rec.start) ? rec.start : null;
+  if (!start) return left('its patch record names no commit its Codex attempt started from, so a commit of the supervisor\'s could not be told from an earlier attempt\'s: requeue it to build again');
+  const tip = sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true });
   // A commit made on a pass whose record of it was lost is found whatever the tree holds: a dirty tree
   // over it is what its checks left, and parks below, never scanned alone and committed on top.
-  let committed = t.park?.codex_committed ?? madeCommit(wt, t.branch, fixPr);
-  let configAt = t.park?.codex_config ?? null;
+  const recorded = t.park?.codex_committed;
+  const onStart = (sha) => !!sha && sh('git', ['-C', wt, 'rev-parse', '-q', '--verify', `${sha}^`], { tolerant: true }) === start;
+  let committed = tip === start ? null : onStart(recorded) ? recorded : madeCommit(wt, start);
+  if (tip !== start && !committed) return left(`its worktree's HEAD (${String(tip || 'unreadable').slice(0, 12)}) moved from the commit its Codex attempt started from (${start.slice(0, 12)}), and not by a commit the supervisor made from this patch`);
+  // The config recorded at this commit: a record for another commit (an earlier attempt's) is not this one's.
+  let configAt = committed && t.park?.codex_committed === committed ? t.park?.codex_config ?? null : null;
+  const configNow = () => { try { return gitConfigDigest(wt); } catch { return null; } };
+  // Read before any git command that could run a hook or helper the config names (git status runs a
+  // core.fsmonitor): a config changed since the commit parks with no such command run.
+  const configMoved = () => configNow() !== configAt;
+  if (configAt && configMoved()) return parkAgain(configQuestion(t.key, committed), `its Codex patch's git config changed after its commit (${String(committed).slice(0, 12)}): parked, nothing pushed`);
   // Once the patch is committed, anything after it, a commit or a file, came from its checks (a run cut
   // off for time returns before the check below), not from Codex: it parks rather than being scanned
   // alone and committed on top, which would push what the checks committed unread.
   const moved = (sha) => parkAgain(movedQuestion(t.key, sha, sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true })), `its Codex patch's worktree changed after the commit its checks run on (${String(sha).slice(0, 12)}): parked, nothing pushed`);
-  if (committed && (dirtyTree(wt) || sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true }) !== committed)) return moved(committed);
+  if (committed && (tip !== committed || dirtyTree(wt))) return moved(committed);
   if (!committed) {
     let envFiles = [];
     try { const v = E.configValues('env-files'); envFiles = v && !E.isNone(v) ? v : []; } catch { /* no row */ }
@@ -3591,8 +3609,7 @@ function publishCodexPatch(t) {
   // The git config the push will run with, as it stands before any check has run: a commit found again
   // (madeCommit) or recorded without it had no checks run on it, as both are recorded, and written to
   // the queue, before the checks start.
-  const configNow = () => { try { return gitConfigDigest(wt); } catch { return null; } };
-  if (!t.park?.codex_committed || !configAt) {
+  if (!configAt) {
     configAt = configNow();
     if (!configAt) return left('its git config could not be read');
     q('set', t.key, `park.codex_committed=${committed}`, `park.codex_config=${configAt}`);
@@ -3601,8 +3618,6 @@ function publishCodexPatch(t) {
     const f = flushQueue();
     if (!f.ok || f.conflicts.some((c) => c.ticket === t.key)) { report.recovered.push(`${t.key}: its Codex patch is committed at ${String(committed).slice(0, 12)}, but the queue did not record it: the next pass finds the commit again and runs its checks`); return true; }
   }
-  const configMoved = () => configNow() !== configAt;
-  if (configMoved()) return parkAgain(configQuestion(t.key, committed), `its Codex patch's git config changed after its commit (${String(committed).slice(0, 12)}): parked, nothing pushed`);
   // The checks run in what is left of the pass, a minute kept for its own end, at most ten minutes:
   // with less than one left, or a run cut off, they wait for the next pass, which finds the commit
   // again (madeCommit) should this pass's record of it be lost.
@@ -3620,10 +3635,22 @@ function publishCodexPatch(t) {
   if (base.ok) {
     mkdirSync(dirname(script), { recursive: true });
     writeFileSync(script, `${base.out}\n`);
-    // Run in checksEnv, not the pass's environment: the checks run code the patch can change.
-    const ghDir = join(STATE, 'codex-checks', 'gh-signed-out');
-    mkdirSync(ghDir, { recursive: true });
-    const pre = shOut('bash', [script, '--head'], { cwd: wt, timeout: room, env: checksEnv(process.env, { ghDir }), maxBuffer: 256 * 1024 * 1024 });
+    // The checks run code the patch can change, so they run back inside Codex's sandbox (checksSandbox:
+    // no network, writes only to the worktree, this run's own empty HOME and TMPDIR, and the test lock's
+    // folder) and in checksEnv, never with the pass's environment, HOME or git and gh sign-ins.
+    const run = join(STATE, 'codex-checks', `${t.key}.run`);
+    rmSync(run, { recursive: true, force: true });
+    const home = join(run, 'home');
+    const tmp = join(run, 'tmp');
+    const codexHome = join(STATE, 'codex-checks', 'codex-home');
+    for (const d of [home, tmp, codexHome]) mkdirSync(d, { recursive: true });
+    const lockDir = process.env.DESK_LOCK_DIR || '/tmp';
+    const realOr = (p) => { try { return realpathSync(p); } catch { return p; } };
+    const box = checksSandbox({ script, writable: [realOr(run), realOr(lockDir)] });
+    if (!box) return parkAgain(prePushQuestion(t.key, `scripts/desk/pre-push.sh --head (Codex has no sandbox command on ${process.platform} to run it in)`, committed), `its Codex patch is committed, but its pre-push checks have no sandbox to run in on ${process.platform}: parked, nothing pushed`);
+    const env = checksEnv(process.env, { home, tmp, ghDir: join(home, '.config', 'gh'),
+      paths: { DESK_HOME: E.deskHome(), DESK_CONFIG_ROOT: E.deskConfigRoot(), DESK_SKILLS_DIR: E.skillsDir(), DESK_LOCK_DIR: lockDir, CODEX_HOME: codexHome } });
+    const pre = shOut(box.bin, box.args, { cwd: wt, timeout: room, env, maxBuffer: 256 * 1024 * 1024 });
     if (!pre.ok && pre.timedOut) {
       // A run cut off for time waits for the next pass, CHECK_CUTOFFS times at most: a check that always
       // runs past its time parks rather than deferring every pass.
@@ -3643,10 +3670,11 @@ function publishCodexPatch(t) {
   // commit the scans passed is pushed, by its SHA, and only while the worktree still holds it unchanged.
   // Nor while the git config the push runs differs from the one recorded at the commit: the push runs
   // with the pass's environment, so a helper or ssh command the checks wrote would run with its tokens.
-  // It is read again just before the push itself (guard), after the slot is taken.
-  if (dirtyTree(wt) || sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true }) !== committed) return moved(committed);
+  // It is read again just before the push itself (guard), after the slot is taken. The config is read
+  // first each time: git status runs a core.fsmonitor the config names, with the pass's environment.
   if (configMoved()) return parkAgain(configQuestion(t.key, committed), `its Codex patch's git config changed during its pre-push checks: parked, nothing pushed`);
-  const guard = () => (dirtyTree(wt) || sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true }) !== committed ? 'moved' : configMoved() ? 'config' : null);
+  if (sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true }) !== committed || dirtyTree(wt)) return moved(committed);
+  const guard = () => (configMoved() ? 'config' : sh('git', ['-C', wt, 'rev-parse', 'HEAD'], { tolerant: true }) !== committed || dirtyTree(wt) ? 'moved' : null);
   const unsafe = (r) => (r.guarded === 'config' ? parkAgain(configQuestion(t.key, committed), `its Codex patch's git config changed before its push: parked, nothing pushed`) : r.guarded ? moved(committed) : false);
   const built =`codex_built=${JSON.stringify({ n: rec.n ?? null, plan: rec.plan ?? null, subscription: rec.subscription ?? null })}`;
   if (fixPr) {
@@ -3678,15 +3706,16 @@ function publishCodexPatch(t) {
   report.done.push(`${t.key}: ${prVerdict(r.pr, t)}; its Codex patch (${codedBy(rec)}) checked, committed, pushed and opened as draft PR #${r.pr} by the pass; its tracker steps follow`);
   return true;
 }
-// A commit the supervisor already made from this patch, whose park record (codex_committed) a pass
-// lost: the newest commit carrying SUPERVISOR_MARK that is not yet on what the patch goes to (the PR's
-// branch for a review fix-up, else the default branch), HEAD or below it: a commit its checks made on
-// top does not hide it.   -> its SHA, or null
-function madeCommit(wt, branch, fixPr) {
-  const log = shOut('git', ['-C', wt, 'log', '--format=%H%x00%B%x1e', `${fixPr ? `origin/${branch}` : `origin/${DEFAULT_BRANCH}`}..HEAD`], { maxBuffer: 64 * 1024 * 1024 });
-  if (!log.ok) return null;
-  const hit = log.out.split('\x1e').map((e) => e.replace(/^\s+/, '').split('\0')).find(([sha, msg]) => sha && msg?.includes(SUPERVISOR_MARK));
-  return hit?.[0] || null;
+// The commit the supervisor made from this attempt's patch: the one commit made directly on `start`, the
+// commit the attempt started from, on HEAD's first-parent line, where it carries SUPERVISOR_MARK. A
+// commit its checks made on top does not hide it; an earlier attempt's commit, below `start`, is never
+// it.   -> its SHA, or null
+function madeCommit(wt, start) {
+  if (!shOut('git', ['-C', wt, 'merge-base', '--is-ancestor', start, 'HEAD']).ok) return null;
+  const first = shOut('git', ['-C', wt, 'rev-list', '--first-parent', '--reverse', `${start}..HEAD`], { maxBuffer: 64 * 1024 * 1024 });
+  const sha = first.ok ? first.out.split('\n')[0]?.trim() : '';
+  if (!sha || sh('git', ['-C', wt, 'rev-parse', `${sha}^`], { tolerant: true }) !== start) return null;
+  return sh('git', ['-C', wt, 'log', '-1', '--format=%B', sha], { tolerant: true }).includes(SUPERVISOR_MARK) ? sha : null;
 }
 // Git hooks off, for a commit or push of a Codex patch, which could have changed one.
 const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];

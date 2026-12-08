@@ -1547,8 +1547,17 @@ codex_park() { # <key> [<change>...]: a worktree on fix/<key> with the changes u
   printf 'Changed %s. Ran its tests: 2 passed.\n' "$*" > "$T/state-rc/logs/$k.codex-final.md"
   local cq="codex patch: $k's changes are left uncommitted in $T/wt/$k; it waits for the supervisor to check and publish them. Not reached: the check, commit, push, PR, review and Jira steps"
   q add "$k"; q set "$k" lane=A "branch=fix/$k" "worktree=$T/wt/$k"; q park "$k" "$cq"
-  jq -n --arg q "$cq" --arg wt "$T/wt/$k" --arg f "$T/state-rc/logs/$k.codex-final.md" --arg title "feat: $k make c" \
-    '{question: $q, codex_patch: {worktree: $wt, final_message: $f, subscription: "#4 Codex pro", n: 4, plan: "pro", title: $title}}' > "$T/state-rc/parks/$k.json"; }
+  jq -n --arg q "$cq" --arg wt "$T/wt/$k" --arg f "$T/state-rc/logs/$k.codex-final.md" --arg title "feat: $k make c" --arg start "$(git -C "$T/wt/$k" rev-parse HEAD)" \
+    '{question: $q, codex_patch: {worktree: $wt, final_message: $f, subscription: "#4 Codex pro", n: 4, plan: "pro", title: $title, start: $start}}' > "$T/state-rc/parks/$k.json"; }
+# Codex's sandbox command, stubbed: it notes how it was called and runs the command after `--`.
+cat > "$T/stub/codex" <<EOF
+#!/bin/sh
+[ "\$1" = sandbox ] || exit 64
+echo "HOME=\$HOME TMPDIR=\$TMPDIR \$*" >> "$T/rc-sandbox.log"
+while [ \$# -gt 0 ] && [ "\$1" != -- ]; do shift; done; shift
+exec "\$@"
+EOF
+chmod +x "$T/stub/codex"
 codex_park C-1 src/c.txt
 codex_park C-2 src/c.txt .env
 codex_park C-3
@@ -1569,6 +1578,13 @@ codex_park C-9 src/c.txt
 codex_park C-10 src/c.txt
 git -C "$T/wt/C-10" add -A; git -C "$T/wt/C-10" -c user.name=x -c user.email=x@x commit -q -m "C-10 checked" -m "Coded by Codex; checked, committed and pushed by the desk supervisor."
 echo s > "$T/wt/C-10/sneak.txt"; git -C "$T/wt/C-10" add sneak.txt; git -C "$T/wt/C-10" -c user.name=x -c user.email=x@x commit -q -m sneak; echo l > "$T/wt/C-10/late.txt"
+# C-11: a requeued Codex attempt. The earlier attempt's commit (the supervisor's, its checks failed) is
+# where this one started, its correction left uncommitted on top: it is checked, committed and pushed,
+# not taken for the earlier commit and parked as a worktree changed after it.
+codex_park C-11 src/c.txt
+git -C "$T/wt/C-11" add -A; git -C "$T/wt/C-11" -c user.name=x -c user.email=x@x commit -q -m "C-11 first attempt" -m "Coded by Codex; checked, committed and pushed by the desk supervisor."
+echo corrected > "$T/wt/C-11/src/c.txt"
+jq --arg s "$(git -C "$T/wt/C-11" rev-parse HEAD)" '.codex_patch.start = $s' "$T/state-rc/parks/C-11.json" > "$T/c11.json" && mv "$T/c11.json" "$T/state-rc/parks/C-11.json"
 cp "$T/stub/gh" "$T/stub/gh.rc"
 cat > "$T/stub/gh" <<EOF
 #!/bin/sh
@@ -1605,10 +1621,14 @@ check "DS-1304 git config the pre-push checks wrote pushes nothing, and parks na
 check "DS-1304 the pre-push checks see no global git config, so no credential helper of the person's" '[ "$(git -C "$T/repo" config --local --get desk.sneak)" = no-global ]'
 check "DS-1304 a lost record of the commit, with the checks' commit and a file over it, pushes nothing, and parks" \
   '! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-10 >/dev/null && [ "$(field C-10 state)" = "\"parked\"" ] && field C-10 park.question | grep -qF "but its worktree has since changed" && [ "$(git -C "$T/wt/C-10" log -1 --format=%s)" = sneak ] && [ "$(git -C "$T/wt/C-10" status --porcelain)" = "?? late.txt" ]'
+check "DS-1304 a requeued attempt over an earlier attempt's commit has its own patch committed on top and pushed" \
+  '[ "$(git -C "$T/rc-origin.git" rev-parse refs/heads/fix/C-11)" = "$(git -C "$T/wt/C-11" rev-parse HEAD)" ] && [ "$(git -C "$T/wt/C-11" log -1 --format=%s HEAD^)" = "C-11 first attempt" ] && [ "$(git -C "$T/wt/C-11" show HEAD:src/c.txt)" = corrected ] && [ "$(field C-11 state)" = "\"done\"" ]'
+check "DS-1304 the pre-push checks run inside Codex's sandbox, with no network and a throwaway HOME" \
+  'grep -F "/C-1.pre-push.sh" "$T/rc-sandbox.log" | grep -q "^HOME=[^ ]*/codex-checks/C-1.run/home TMPDIR=[^ ]*/codex-checks/C-1.run/tmp sandbox \(macos\|linux\) --full-auto .*-c sandbox_workspace_write.network_access=false .*writable_roots=\[[^]]*C-1.run" && ! grep -q "HOME=$HOME " "$T/rc-sandbox.log"'
 git -C "$T/repo" config --local --unset desk.sneak
 out=$(node "$B/pass.mjs" 2>&1)
-check "DS-1304 a second pass publishes nothing again" '[ "$(grep -c "^pr create.*fix/C-" "$T/rc-gh.log")" = 1 ] && [ "$(field C-2 state)" = "\"parked\"" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-7 >/dev/null'
-for k in 1 2 3 4 5 6 7 8 9 10; do q set "C-$k" state=done; done; mv "$T/stub/gh.rc" "$T/stub/gh"
+check "DS-1304 a second pass publishes nothing again" '[ "$(grep -c "^pr create.*fix/C-" "$T/rc-gh.log")" = 2 ] && [ "$(field C-2 state)" = "\"parked\"" ] && ! git -C "$T/rc-origin.git" rev-parse -q --verify refs/heads/fix/C-7 >/dev/null'
+for k in 1 2 3 4 5 6 7 8 9 10 11; do q set "C-$k" state=done; done; mv "$T/stub/gh.rc" "$T/stub/gh"; rm -f "$T/stub/codex"
 # #1532 AC4: the live red spell's repair, its worker failed with the fix committed and not pushed while main
 # is still red, has its branch pushed and its draft opened by the pass (pushRepairFix), not asked about.
 RK="base-red-main-20261126175511"; MS=$(git -C "$T/repo" rev-parse main)

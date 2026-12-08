@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import {
   checkPatch,
   checksEnv,
+  checksSandbox,
   codedBy,
   commitMessage,
   deniedQuestion,
@@ -118,6 +119,20 @@ mkdirSync(other);
   t('the checks get the worker\'s allow-list and desk\'s config paths, and no token', j(Object.keys(env).filter((k) => !/^GIT_(AUTHOR|COMMITTER)_/.test(k)).sort()), j(['DESK_AUTOPILOT_WORKER', 'DESK_CONFIG', 'DESK_HOME', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_TERMINAL_PROMPT', 'HOME', 'PATH']));
   t('... no global or system git config, where the person\'s credential helper is', `${env.GIT_CONFIG_GLOBAL} ${env.GIT_CONFIG_NOSYSTEM}`, '/dev/null 1');
   t('... and gh signed out, given a folder', checksEnv({ HOME: '/h' }, { ghDir: '/s/gh' }).GH_CONFIG_DIR, '/s/gh');
+  const boxed = checksEnv({ HOME: '/h', TMPDIR: '/t' }, { home: '/run/home', tmp: '/run/tmp', paths: { DESK_HOME: '/d', CODEX_HOME: '/c', GH_TOKEN: 'tok', DESK_CONFIG_ROOT: '/r' } });
+  t('a throwaway HOME and TMPDIR stand in for the person\'s', `${boxed.HOME} ${boxed.TMPDIR}`, '/run/home /run/tmp');
+  t('... with desk\'s own folders given as paths, and nothing else from them', `${boxed.DESK_HOME} ${boxed.DESK_CONFIG_ROOT} ${boxed.CODEX_HOME} ${boxed.GH_TOKEN}`, '/d /r /c undefined');
+}
+
+// ---- the pre-push checks' sandbox ----------------------------------------------------------------------
+{
+  const box = checksSandbox({ script: '/s/pre.sh', writable: ['/run', '/tmp'], platform: 'darwin' });
+  t('the checks run in Codex\'s sandbox on macOS, workspace-write', box.args.slice(0, 3).join(' '), 'sandbox macos --full-auto');
+  t('... with no network', box.args.includes('sandbox_workspace_write.network_access=false'), true);
+  t('... writing only the run\'s own folders past the worktree', box.args.includes('sandbox_workspace_write.writable_roots=["/run","/tmp"]'), true);
+  t('... running the pre-push script on HEAD', box.args.slice(-4).join(' '), '-- bash /s/pre.sh --head');
+  t('and on Linux', checksSandbox({ script: '/s', platform: 'linux' }).args[1], 'linux');
+  t('a platform with no Codex sandbox has none', checksSandbox({ script: '/s', platform: 'win32' }), null);
 }
 
 // ---- the git config the push runs with -----------------------------------------------------------------

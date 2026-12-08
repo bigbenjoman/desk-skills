@@ -279,8 +279,10 @@ async function run(o) {
   if (end.kind === 'failed') return failed(end.why);
   const question = parkQuestion(o.ticket, end, { wt: o.wt, final });
   // A patch names what pass.mjs publishCodexPatch needs: the subscription by number and plan, the PR
-  // title, and the PR a review fix-up is for.
-  const patch = { worktree: o.wt, final_message: final, subscription: label, n: sub.n ?? null, plan: planOf(sub) ?? null, title: titleFrom(o.ticket, ticket), ...(fixPr ? { fix_pr: fixPr } : {}) };
+  // title, the PR a review fix-up is for, and the commit this attempt started from (`start`), so only a
+  // commit the supervisor made from this attempt's patch is ever taken for one, never an earlier attempt's.
+  const start = before?.split(' ')[0] || null;
+  const patch = { worktree: o.wt, final_message: final, subscription: label, n: sub.n ?? null, plan: planOf(sub) ?? null, title: titleFrom(o.ticket, ticket), ...(start ? { start } : {}), ...(fixPr ? { fix_pr: fixPr } : {}) };
   const park = { question, ...(end.kind === 'patch' ? { codex_patch: patch } : { codex_wait: { kind: end.kind, subscription: label } }) };
   mkdirSync(join(o.state, 'parks'), { recursive: true });
   writeFileSync(join(o.state, 'parks', `${o.ticket}.json`), `${JSON.stringify(park, null, 2)}\n`);

@@ -11,11 +11,13 @@
 // git hooks and its pre-push script. That refusal reads paths as git names them; what stops a hook or
 // a changed pre-push script running whatever the path is pass.mjs: it commits and pushes with hooks
 // off and runs the default branch's pre-push script, never the worktree's. The commands that script
-// runs (§4 Pre-push checks) do run code the patch can change (package scripts, tests) outside the
-// sandbox, so pass.mjs runs them in checksEnv: the worker's own allow-list, with no key or token in
-// it and none of the person's git or gh sign-ins; and since they could write the git config the push
-// runs with, it pushes only while that config reads as it did at the commit (gitConfigDigest). And since the sandbox limits writes, not reads, nothing is published whose patch, file names or
-// final message hold what looks like a key (secretsIn).
+// runs (§4 Pre-push checks) run code the patch can change (package scripts, tests), so pass.mjs runs
+// them back inside Codex's sandbox (checksSandbox: no network, writes only to the worktree and a
+// throwaway HOME and TMPDIR) in checksEnv: the worker's own allow-list, with no key or token in it and
+// none of the person's git or gh sign-ins. As a second line, it pushes only while the git config the
+// push runs with reads as it did at the commit (gitConfigDigest), read before any other git command
+// after the checks. And since the sandbox limits writes, not reads, nothing is published whose patch,
+// file names or final message hold what looks like a key (secretsIn).
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
@@ -34,20 +36,39 @@ const CHECKS_DESK_KEEP = /^DESK_(HOME|CONFIG|CONFIG_FILE|CONFIG_ROOT|AUTOPILOT_S
 
 // The environment the supervisor runs a patch's pre-push checks in: the worker's allow-list, plus the
 // DESK_ variables above where none holds a key, marked as a worker's, and with git never prompting.
-// HOME stays (desk's own paths hang off it), so the person's git and gh sign-ins are kept out another
-// way: no global or system git config (where a credential helper such as osxkeychain or `gh auth
-// git-credential` is set), a gh config folder `ghDir` with no sign-in in it, and a fixed git identity
-// so a test that commits still can.
-export function checksEnv(env = process.env, { ghDir = null } = {}) {
+// The person's git and gh sign-ins are kept out: `home` stands in for HOME (an empty folder, so no
+// ~/.ssh, ~/.gitconfig or gh sign-in is found there), no global or system git config (where a
+// credential helper such as osxkeychain or `gh auth git-credential` is set), a gh config folder
+// `ghDir` with no sign-in in it, and a fixed git identity so a test that commits still can. `tmp` is
+// TMPDIR, and `paths` the folders desk's own commands find their config and locks by (DESK_HOME,
+// DESK_CONFIG_ROOT, ...), set explicitly since HOME no longer leads to them.
+export function checksEnv(env = process.env, { ghDir = null, home = null, tmp = null, paths = {} } = {}) {
   const kept = Object.entries(env).filter(([k, v]) => typeof v === 'string'
     && (WORKER_ENV_KEEP.test(k) || (CHECKS_DESK_KEEP.test(k) && !isSecret(k, v))));
+  const given = Object.entries(paths).filter(([k, v]) => typeof v === 'string' && v && (CHECKS_DESK_KEEP.test(k) || k === 'CODEX_HOME') && !isSecret(k, v));
   return {
-    ...Object.fromEntries(kept), DESK_AUTOPILOT_WORKER: '1', GIT_TERMINAL_PROMPT: '0',
+    ...Object.fromEntries(kept), ...Object.fromEntries(given), DESK_AUTOPILOT_WORKER: '1', GIT_TERMINAL_PROMPT: '0',
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
     GIT_AUTHOR_NAME: 'desk checks', GIT_AUTHOR_EMAIL: 'desk-checks@localhost',
     GIT_COMMITTER_NAME: 'desk checks', GIT_COMMITTER_EMAIL: 'desk-checks@localhost',
+    ...(home ? { HOME: home } : {}), ...(tmp ? { TMPDIR: tmp } : {}),
     ...(ghDir ? { GH_CONFIG_DIR: ghDir } : {}),
   };
+}
+
+// The command that runs the pre-push script `script` (`--head`) inside Codex's own sandbox, as the Codex
+// worker ran: workspace-write on the working folder (the worktree) plus `writable` (the run's own HOME and
+// TMPDIR, and the test lock's folder), no network. So the checks, which run code the patch can change,
+// cannot write the repo's shared .git/config (a worktree's git metadata is outside it), the person's own
+// config, ~/.ssh or any folder on PATH, and cannot send anything they read anywhere.
+//   -> { bin, args }, or null on a platform Codex has no sandbox command for
+export function checksSandbox({ script, writable = [], platform = process.platform }) {
+  const os = { darwin: 'macos', linux: 'linux' }[platform];
+  if (!os) return null;
+  return { bin: 'codex', args: ['sandbox', os, '--full-auto',
+    ...['sandbox_workspace_write.network_access=false', 'sandbox_workspace_write.exclude_tmpdir_env_var=true', 'sandbox_workspace_write.exclude_slash_tmp=true',
+      `sandbox_workspace_write.writable_roots=${JSON.stringify(writable)}`].flatMap((c) => ['-c', c]),
+    '--', 'bash', script, '--head'] };
 }
 
 // A digest of the git config the push will run with, read as the pass reads it (`env`): every value
@@ -159,7 +180,8 @@ export function titleFrom(key, text) {
 }
 
 // The commit message: the PR's title, and the subscription that coded it. SUPERVISOR_MARK in it tells a
-// commit the supervisor made from a patch (pass.mjs madeCommit).
+// commit the supervisor made from a patch (pass.mjs madeCommit, which takes only one made directly on
+// the commit its Codex attempt started from).
 export const SUPERVISOR_MARK = 'checked, committed and pushed by the desk supervisor';
 export const commitMessage = (title, rec) => `${title}\n\nCoded by ${codedBy(rec)} with codex exec; ${SUPERVISOR_MARK}.\n`;
 export const fixCommitMessage = (key, pr, rec) => `fix: ${key} review fix-up on PR #${pr}\n\nCoded by ${codedBy(rec)} with codex exec; ${SUPERVISOR_MARK}.\n`;

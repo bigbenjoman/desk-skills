@@ -188,6 +188,7 @@ const lastCall = () => JSON.parse(readFileSync(stubLog, 'utf8').trim().split('\n
     `${said.length} ${said[0]?.[0]} ${said[0]?.[1].startsWith('codex patch: DS-1')}`, '1 AUTOPILOT_PARK true');
   t('its command line carries the session id, so queue.mjs stop finds it', startsSession(`node ${BIN}/codex-worker.mjs run --ticket DS-1 --session-id sid-1 --branch b`, 'sid-1'), true);
   t('DS-1304 AC4 its patch names the subscription\'s number and plan, and the PR title', j([park.codex_patch?.n ?? null, 'plan' in (park.codex_patch ?? {}), park.codex_patch?.title, 'fix_pr' in (park.codex_patch ?? {})]), j([null, true, 'feat: DS-1 Codex build', false]));
+  t('DS-1304 its patch names the commit the attempt started from, so only its own commit is taken for one', park.codex_patch?.start, head);
   git(wt, 'checkout', '--', 'src.txt');
 }
 
