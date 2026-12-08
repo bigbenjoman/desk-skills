@@ -476,12 +476,36 @@ function RecordedNote({ recorded, ticket }) {
       <span className="font-semibold">{session ? '✓ The session recorded:' : `✓ Recorded at ${at}: answer ${ticket}.`}</span>
       {recorded.line && <pre className="m-0 font-mono text-[12.5px] break-words whitespace-pre-wrap" data-record-line="">{recorded.line}</pre>}
       {session && <span>{`at ${at}.`}</span>}
+      {messageOf(recorded.message) && <SessionMessage message={messageOf(recorded.message)} />}
     </div>
   );
 }
 
-// What replaces the composer once an answer is recorded: the worker resumes in this folder at the next pass.
-const readOnlyText = (resumesAt) => `The worker resumes in this folder ${resumesAt ? `at ${clock(Date.parse(resumesAt))}` : 'at the next pass'}, so this conversation is now read-only. `
+// What a record's stdout tells a live session's batch: its MESSAGE line, { to, line }, or null.
+export const messageOf = (stdout) => {
+  const line = String(stdout ?? '').split('\n').find((l) => l.startsWith('MESSAGE '));
+  const m = line && /^MESSAGE (.+?): /.exec(line);
+  return m ? { to: m[1] === '(no batch name recorded)' ? null : m[1], line } : null;
+};
+// A live session's batch reads answers only when it is told: the MESSAGE line to pass it.
+export function SessionMessage({ message }) {
+  const [copied, copy] = useCopy();
+  return (
+    <div data-message="" className="flex flex-col gap-2.5 rounded-lg border border-border px-3.5 py-3">
+      <p className="text-[13.5px]">{message.to
+        ? <>A live Claude session runs this batch (<b>{message.to}</b>). Pass it this message:</>
+        : 'A live Claude session runs this batch. Pass it this message:'}</p>
+      <pre className="m-0 rounded-md border border-border bg-subtle px-3 py-2 font-mono text-[12.5px] break-words whitespace-pre-wrap">{message.line}</pre>
+      <div><Button variant="primary" onClick={() => copy(message.line)}>{copied ? 'Copied' : 'Copy message'}</Button></div>
+      <span className="text-[12.5px] text-muted-fg">Desk can't send to a session directly yet.</span>
+    </div>
+  );
+}
+
+// What replaces the composer once an answer is recorded: the worker resumes in this folder at the next
+// pass, or, where a live session runs its batch, once that session is passed the message.
+const readOnlyText = ({ resumesAt, message }) => `The worker resumes in this folder ${message ? 'once its batch\'s session is passed the message above'
+  : resumesAt ? `at ${clock(Date.parse(resumesAt))}` : 'at the next pass'}, so this conversation is now read-only. `
   + "Two sessions writing in one worktree would undo each other's work. You can still read and copy everything here.";
 
 const STOP_WAIT_MS = 10_000;
@@ -614,7 +638,7 @@ export function Conversation({ c, name, get, go, Events = globalThis.EventSource
         <OutcomeBar ticket={c.ticket} draft={draft} setDraft={setEdited} busy={recording?.phase === 'busy'} running={running} result={recording} onRecord={record} />
       )}
       {recorded ? (
-        <p role="status" className="border-t border-border bg-subtle px-5 py-3" data-read-only="">{readOnlyText(recorded.resumesAt)}</p>
+        <p role="status" className="border-t border-border bg-subtle px-5 py-3" data-read-only="">{readOnlyText(recorded)}</p>
       ) : handedOffAt ? (
         <p role="status" className="border-t border-border px-5 py-3 text-muted-fg" data-handed-off="">{`Handed off at ${clock(Date.parse(handedOffAt))}. This panel is now read-only.`}</p>
       ) : lost ? (

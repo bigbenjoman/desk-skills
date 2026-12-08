@@ -118,6 +118,15 @@ function oneCommand(s) {
 }
 // The lines a record printed, without the MESSAGE line meant for a live session's batch.
 export const recordLine = (out) => String(out ?? '').split('\n').filter((l) => l.trim() && !l.startsWith('MESSAGE ')).join('\n');
+// That MESSAGE line, or null: a live session runs the batch, so the answer is not requeued until it is
+// passed on.
+export const recordMessage = (out) => String(out ?? '').split('\n').find((l) => l.startsWith('MESSAGE ')) ?? null;
+// What a record that took keeps: its lines, its MESSAGE line, and when the worker resumes, which a
+// MESSAGE line leaves unknown.
+export const recordOfOutput = (out, resumesAt) => {
+  const message = recordMessage(out);
+  return { line: recordLine(out), message, resumesAt: message ? null : resumesAt };
+};
 
 // A path as one shell word.
 const shellWord = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
@@ -264,7 +273,7 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     const v = viewOf(e.id);
     for (const f of framesOf(m, v.at)) {
       emit(e, f);
-      sawRecord(e, v, f);
+      sawRecord(e, v, f, m);
     }
     // An interrupt Claude Code took ends the turn, whether or not a result follows it.
     if (m?.type === 'control_response' && m.response?.request_id === v.interrupting) {
@@ -284,18 +293,20 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     if (e.recorded && e.state === 'waiting') end(e.id);
   }
   // The session running needs-you's record of an answer to its own ticket, which succeeded: from then
-  // on it is read-only, as one recorded through the record route is.
-  function sawRecord(e, v, f) {
+  // on it is read-only, as one recorded through the record route is. The command is read from the line
+  // Claude Code wrote, `m`, not from the frame, whose copy is clipped for the card.
+  function sawRecord(e, v, f, m) {
     if (!e.ticket || e.recorded) return;
     if (f.type === 'assistant') {
-      for (const b of f.content) {
-        const r = b.type === 'tool_use' && b.name === 'Bash' ? recordOf(b.input?.command) : null;
+      for (const b of m.message.content) {
+        const r = b?.type === 'tool_use' && b.name === 'Bash' ? recordOf(b.input?.command) : null;
         if (r && r[1] === e.ticket) (v.records ??= new Set()).add(b.id);
       }
       return;
     }
     if (f.type !== 'tool_result' || f.isError || !v.records?.has(f.toolUseId)) return;
-    markRecorded(e, { by: 'session', line: recordLine(f.summary), resumesAt: null });
+    markRecorded(e, { by: 'session', ...recordOfOutput(f.summary, null) });
+    if (e.recorded.message) return; // its batch's session requeues it, at no time known here
     Promise.resolve().then(() => onRecorded(e)).then((at) => {
       if (!at || !e.recorded) return;
       e.recorded.resumesAt = at;
@@ -496,10 +507,11 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
   }
 
   const iso = (t) => (t == null ? null : new Date(t).toISOString());
-  // An answer recorded from it, as the panel reads it: { at, by: 'you' | 'session', line, resumesAt }, or null.
+  // An answer recorded from it, as the panel reads it: { at, by: 'you' | 'session', line, message, resumesAt },
+  // or null; `message` the MESSAGE line for the session running its batch, which requeues it.
   function recordedOf(e) {
     const r = e.recorded;
-    return r ? { at: iso(r.at), by: r.by, line: r.line ?? '', resumesAt: r.resumesAt ?? null } : null;
+    return r ? { at: iso(r.at), by: r.by, line: r.line ?? '', message: r.message ?? null, resumesAt: r.resumesAt ?? null } : null;
   }
   function itemOf(e) {
     return { id: e.id, purpose: e.purpose, repo: e.slug, ticket: e.ticket, mode: 'chat', state: e.state,

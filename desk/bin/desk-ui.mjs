@@ -157,8 +157,9 @@
 //   POST /api/sessions/<id>/record {text}   records its ticket's answer with the record route's command,
 //        needs-you.mjs record <batch> <KEY> answer|resume <text> (whichever the ticket offers: a park's
 //        is resume), answered as that route answers (exit and output, 200/202/409 by exit). On exit 0 it
-//        is read-only from then on (`recorded`: { at, by, line, resumesAt }, resumesAt the next pass of
-//        the batch holding the ticket), its child stopped and every later message refused (409
+//        is read-only from then on (`recorded`: { at, by, line, message, resumesAt }, resumesAt the next
+//        pass of the batch holding the ticket, or null where `message` is the MESSAGE line a live session
+//        running that batch must be passed to requeue it), its child stopped and every later message refused (409
 //        read_only), because the worker resumes in its folder. A session that runs that record itself,
 //        successfully, is read-only the same way once its turn ends.
 //   DELETE /api/sessions/<id>               ends it; its transcript is kept
@@ -198,7 +199,7 @@ import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { makeFeed } from './desk-ui-events.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
-import { ID as SESSION_ID, claimLock, makeBroker, recordLine, registryPath, seedOf, shownArgs } from './desk-ui-sessions.mjs';
+import { ID as SESSION_ID, claimLock, makeBroker, recordOfOutput, registryPath, seedOf, shownArgs } from './desk-ui-sessions.mjs';
 import { isHeld, tryLock, unlock } from './dir-lock.mjs';
 import { runningHere } from './pass/shared.mjs';
 import { dirUsers, processCwds, usersText } from './suite-wait.mjs';
@@ -1458,7 +1459,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
         return { ...p, changed: true, extra: { id },
           readBack: async (ran) => {
             if (ran.exit !== 0) return {};
-            rec = { line: recordLine(ran.stdout), resumesAt: ticketPassAt(batches, e.ticket) };
+            rec = recordOfOutput(ran.stdout, ticketPassAt(batches, e.ticket));
             return { recorded: held.done(rec) };
           } };
       });

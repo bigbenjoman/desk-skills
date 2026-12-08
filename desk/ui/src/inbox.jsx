@@ -11,7 +11,7 @@ import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidt
 import { Button, clock, Command, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
-import { AnswerHelp, MAX_ANSWER, resultOf, StartPanel, startsOn } from './conversations.jsx';
+import { AnswerHelp, MAX_ANSWER, messageOf, resultOf, SessionMessage, StartPanel, startsOn } from './conversations.jsx';
 
 export const KIND_TIPS = {
   parked: 'A worker stopped to ask you something.',
@@ -134,12 +134,6 @@ function primaryLabel(item, o, nextCheckin) {
   return `Record "${o.action}"`;
 }
 
-// What a record's stdout tells a live session's batch: its MESSAGE line, { to, line }, or null.
-const messageOf = (stdout) => {
-  const line = String(stdout ?? '').split('\n').find((l) => l.startsWith('MESSAGE '));
-  const m = line && /^MESSAGE (.+?): /.exec(line);
-  return m ? { to: m[1] === '(no batch name recorded)' ? null : m[1], line } : null;
-};
 const recordLines = (stdout) => String(stdout ?? '').split('\n').filter((l) => l && !l.startsWith('MESSAGE ')).join('\n');
 
 // How long an item has waited, and whether that is past 3 days (amber) or 7 (red).
@@ -306,21 +300,6 @@ function Outcome({ result, again }) {
         <pre className="m-0 font-mono text-[12.5px] break-words whitespace-pre-wrap">{result.out || result.message}</pre>
         <div className="mt-1"><Button variant="outline" onClick={again}>Choose another answer</Button></div>
       </div>
-    </div>
-  );
-}
-
-// A live session's batch reads answers only when it is told: the MESSAGE line to pass it.
-function SessionMessage({ message }) {
-  const [copied, copy] = useCopy();
-  return (
-    <div data-message="" className="flex flex-col gap-2.5 rounded-lg border border-border px-3.5 py-3">
-      <p className="text-[13.5px]">{message.to
-        ? <>A live Claude session runs this batch (<b>{message.to}</b>). Pass it this message:</>
-        : 'A live Claude session runs this batch. Pass it this message:'}</p>
-      <pre className="m-0 rounded-md border border-border bg-subtle px-3 py-2 font-mono text-[12.5px] break-words whitespace-pre-wrap">{message.line}</pre>
-      <div><Button variant="primary" onClick={() => copy(message.line)}>{copied ? 'Copied' : 'Copy message'}</Button></div>
-      <span className="text-[12.5px] text-muted-fg">Desk can't send to a session directly yet.</span>
     </div>
   );
 }

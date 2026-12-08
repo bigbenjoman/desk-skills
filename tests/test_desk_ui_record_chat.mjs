@@ -170,7 +170,7 @@ const turn = (tool) => [
   { type: 'result', subtype: 'success', is_error: false },
 ].map((l) => JSON.stringify(l)).join('\n') + '\n';
 writeFileSync(join(T, 'failed.jsonl'), turn({ error: true, out: 'needs-you: refused (exit 11)' }));
-writeFileSync(join(T, 'took.jsonl'), turn({ error: false, out: `${RECORDED}\nMESSAGE (no batch name recorded): requeue SV-3844` }));
+writeFileSync(join(T, 'took.jsonl'), turn({ error: false, out: RECORDED }));
 const c3 = await talked();
 writeFileSync(join(T, 'replay'), join(T, 'failed.jsonl'));
 await message(c3.id, 'Record it yourself.');
@@ -181,11 +181,12 @@ await message(c3.id, 'Try again.');
 await until(async () => (await item(c3.id))?.state === 'ended');
 const i3 = await item(c3.id);
 t('AC3 one that took turns the chat read-only once its turn ends', [i3?.state, i3?.recorded?.by], ['ended', 'session']);
-t('AC4 it keeps the record line, without the MESSAGE line', i3?.recorded?.line, RECORDED);
+t('AC4 it keeps the record line', [i3?.recorded?.line, i3?.recorded?.message], [RECORDED, null]);
 t('AC4 and when the worker resumes', await until(async () => (await item(c3.id))?.recorded?.resumesAt === NEXT), true);
 t('AC3 its child is stopped', await until(() => exited(c3.pid)), true);
 t('AC3 the server refuses any further message', (await message(c3.id, 'And now?')).json?.error?.code, 'read_only');
 t('the record route itself was not run for it', lines('calls.jsonl').length, 2);
+ctl({ stdout: `${RECORDED}\n`, exit: 0 });
 
 // ---- AC3: a session that recorded its answer and was then stopped ends too
 const openTurn = turn({ error: false, out: RECORDED }).split('\n').filter((l) => l && !l.includes('"type":"result"')).join('\n') + '\n';
@@ -198,6 +199,25 @@ await until(async () => (await item(cs.id))?.recorded != null);
 const stop = await send('POST', `/api/sessions/${cs.id}/interrupt`, {});
 t('AC3 the recorded turn can be stopped', stop.status, 202);
 t('AC3 once stopped with no result, it ends and its child stops', [await until(async () => (await item(cs.id))?.state === 'ended'), await until(() => exited(cs.pid))], [true, true]);
+
+// ---- AC3: a session's record of a 2,000-character answer is seen, though the card's copy is clipped
+const LONG = 'teal '.repeat(400).trim();
+const longTurn = turn({ error: false, out: RECORDED }).replace("answer 'Use teal.'", `answer '${LONG}'`);
+writeFileSync(join(T, 'long.jsonl'), longTurn);
+rmSync(join(T, 'replay'));
+const cl = await talked();
+writeFileSync(join(T, 'replay'), join(T, 'long.jsonl'));
+await message(cl.id, 'Record it yourself.');
+t('AC3 a long answer the session recorded turns the chat read-only', await until(async () => (await item(cl.id))?.state === 'ended'), true);
+
+// ---- AC1 AC2: a batch a live session runs is requeued by that session, so the chat names its message
+const MSG = 'MESSAGE studia-web-loop: SV-3844 was answered through desk-needs-you: requeue it (node ~/.claude/desk/bin/queue.mjs requeue SV-3844).';
+ctl({ stdout: `studia-web SV-3844: answer recorded; not requeued, because a live session runs studia-web: message it to requeue SV-3844.\n${MSG}\n`, exit: 0 });
+rmSync(join(T, 'replay'));
+const cm = await talked();
+const rm = await record(cm.id, 'Use teal.');
+t('AC2 a record a live batch session must requeue keeps its MESSAGE line, and names no time', [rm.status, rm.json?.recorded?.message, rm.json?.recorded?.resumesAt], [200, MSG, null]);
+t('AC2 its record line leaves the MESSAGE line out', rm.json?.recorded?.line, 'studia-web SV-3844: answer recorded; not requeued, because a live session runs studia-web: message it to requeue SV-3844.');
 
 // ---- AC3: only a command that is needs-you's record alone counts as the session recording it
 const { recordOf } = await import(pathToFileURL(join(BIN, 'desk-ui-sessions.mjs')).href);

@@ -457,6 +457,17 @@ describe('recording the answer from a conversation', () => {
     expect([...note.children].map((e) => e.textContent)).toEqual(['✓ The session recorded:', LINE, 'at 10:31.']);
   });
 
+  it('AC2 a record a live batch session must requeue shows its message to pass on, and the note says so', async () => {
+    const message = 'MESSAGE studia-web-loop: SV-3844 was answered through desk-needs-you: requeue it.';
+    const recorded = { at: new Date(2026, 10, 29, 10, 14).toISOString(), by: 'you', line: LINE, message, resumesAt: null };
+    await panel({ get: talk({ status: 200, body: { exit: 0, stdout: `${LINE}\n${message}\n`, stderr: '', recorded } }) });
+    await act(async () => { fireEvent.click(within(bar()).getByRole('button', { name: 'Record answer' })); });
+    const box = document.querySelector('[data-recorded="you"] [data-message]');
+    expect(box.querySelector('pre').textContent).toBe(message);
+    expect(within(box).getByRole('button', { name: 'Copy message' })).toBeTruthy();
+    expect(document.querySelector('[data-read-only]').textContent).toBe(READ_ONLY.replace('at 10:17', "once its batch's session is passed the message above"));
+  });
+
   it('offers no outcome bar on a conversation that is not about a park, nor before Claude has replied', async () => {
     await panel({ item: { ...ITEM, purpose: 'ticket' } });
     expect(bar()).toBeNull();
