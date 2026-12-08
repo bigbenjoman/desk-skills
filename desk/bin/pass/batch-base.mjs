@@ -20,7 +20,8 @@
 //   epicOpen     an epic batch's epic PR is open
 //   sliceBad     config §3b "Promotion slice size (children)" said as unreadable, or null
 //   behindMax    how many commits behind the default branch a base outside feature mode may be and
-//                still spawn while its sync is blocked
+//                still spawn while its sync is blocked, and any base under Feature main first on while
+//                it is not synced
 //   syncEvery    the sync interval in ms: a base only behind the default branch syncs once this long
 //                after its last sync (queue base_synced_at); 0 syncs it on every pass
 //   promotionDue this pass may open a promotion or epic PR (pass/promotion-pr.mjs promotionOpens)
@@ -35,6 +36,10 @@
 //   usageHold    the batch's usage hold as the pass found it, or null
 //   repoLogin    the repo's own login: only a limit there holds the batch
 //   baselineOn   config §4 Baseline checks is on
+//   mainFirst    config §3b "Feature main first" as read: off, shadow or on;  mainFirstBad  the row
+//                said as unreadable, or null
+//   repeats      the files the base's sync conflicted on at REPEAT_HEADS base heads within REPEAT_WINDOW_MS
+//                (conflict-record.mjs repeatBaseConflicts), [] at off
 //   dry          a dry run
 //   now          the time, in ms
 //
@@ -76,6 +81,8 @@ import { tries } from '../fix-tries.mjs';
 import { behindPrs } from '../desk-q-model.mjs';
 import { summary } from '../baseline.mjs';
 import { QUIET_PASSES, WEDGE_PASSES, sameLogin, liftedHow, untilText, resumeText, pausedOn, usageHeldText, tryWhat, tryNo, waitOn as waitOnFor, SLOT_FRONT_MS } from './shared.mjs';
+import { MAIN_FIRST_ROW } from '../main-first.mjs';
+import { REPEAT_WINDOW_MS } from '../conflict-record.mjs';
 
 // What endTry kept of the last try, for its report line.
 const keptNote = (x) => (!x?.kept ? '' : x.kept.ref ? `; its unpushed ${String(x.kept.sha).slice(0, 12)} is kept on ${x.kept.ref}`
@@ -109,6 +116,8 @@ export function* decideBaseSync(s) {
   const featureMode = q.feature === true;
   // A config row only the person can correct: the pass reads it as its default until they do.
   if (featureMode && s.sliceBad) yield waitOn('step', s.sliceBad);
+  const mainFirst = s.mainFirst ?? 'off';
+  if (s.mainFirstBad) yield waitOn('step', s.mainFirstBad);
   // An open child PR whose required check the default branch's workflow runs on the base, but the
   // base's does not (pr_status.behind, from the last pass), gets CI only once the base is synced, so the
   // base syncs even with nothing to spawn. So does an open epic PR, which merges into the default branch.
@@ -299,6 +308,8 @@ export function* decideBaseSync(s) {
   // the gate is done, and spawns carry on from origin's base as it stands.
   const { gateBusy } = s;
   let metConflict = false;
+  // The sync ran and left the base current (a dry run: as it would).
+  let synced = false;
   // A failed sync that holds every spawn (a refused push, a base missing on origin or not granted to be
   // pushed back, one that could not be fetched, a base worktree that could not be made) is the person's,
   // as one needs-you item for the batch. Only a refused push carries a command.
@@ -335,6 +346,7 @@ export function* decideBaseSync(s) {
     const waitedSince = Date.parse(q.base_slot_wait?.since ?? '');
     const front = Number.isFinite(waitedSince) && s.now - waitedSince >= SLOT_FRONT_MS;
     const sync = yield { type: 'sync', path: wt.path, front };
+    synced = sync.ok === true;
     if (sync.reason === 'slot' && !q.base_slot_wait && !s.dry) yield setBatch(`base_slot_wait=${JSON.stringify({ since: s.passAt })}`);
     const ciNote = staleCI.length ? `, and syncing it starts CI on ${staleCI.join(', ')}, whose required checks only ${SOURCE}'s workflow runs on ${BASE}` : '';
     // A base that syncs is no longer in conflict, so a later conflict starts its tries afresh. The epic
@@ -453,6 +465,23 @@ export function* decideBaseSync(s) {
     } else if (g.sha && g.sha === (yield originSha(BASE))) {
       const c = yield* conflicted(g.conflict, g.tree_check ?? null);
       gateConflict = c.line ? { worker: true, line: c.line } : { worker: false, line: c.person };
+    }
+  }
+  // Config §3b "Feature main first". A file the base's sync keeps conflicting on is one item each: the
+  // batch's change to it lands on the default branch first, so later syncs stop meeting it. And a base
+  // past its lag that this pass did not sync (the base gate runs, or the sync waits for the preview-build
+  // slot) starts no new ticket until it syncs; one whose sync is blocked holds as above.
+  if (mainFirst !== 'off') {
+    for (const r of s.repeats ?? []) {
+      yield waitOn('step', `main first: syncing ${SOURCE} into ${BASE} conflicted on ${r.file} at ${r.heads} base heads within ${REPEAT_WINDOW_MS / 86400000} days, the last ${String(r.last).slice(0, 10)}: land this batch's change to ${r.file} on ${SOURCE} first, so the next sync stops meeting it (config §3b "${MAIN_FIRST_ROW}" ${mainFirst})`);
+    }
+    if (!baseHold && !synced && behindBy !== null && behindBy > s.behindMax) {
+      const past = `${lag}, more than the ${s.behindMax} it may lag, and not synced this pass`;
+      if (mainFirst === 'on') {
+        baseHold = true;
+        baseLag = `${lag}, more than the ${s.behindMax} it may lag`;
+        yield waitOn('rerun', `base sync: ${past}, so no new ticket spawns until it syncs (config §3b "${MAIN_FIRST_ROW}" on)`);
+      } else yield baseLine(`base sync: ${past}; config §3b "${MAIN_FIRST_ROW}" on would start no new ticket until it syncs (shadow, so spawning carries on)`);
     }
   }
   // The base worktree is a running fix worker's, or about to be, so nothing else works in it this pass.
