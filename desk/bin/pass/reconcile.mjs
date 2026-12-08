@@ -44,7 +44,7 @@ import { releaseLanded, closeSuperseded, dropWorktree, supersedingPr, prTicket, 
   linkMirror, blockedByLines, LINK_MIRROR, LINK_GRANT, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from './settle.mjs';
 import { projectOf } from '../link-requests.mjs';
 
-export { MASTER_ROW, RULES, ruleModes, anyRule, keysNamed } from '../reconcile-modes.mjs';
+export { MASTER_ROW, RULES, ruleModes, modesUnder, anyRule, keysNamed } from '../reconcile-modes.mjs';
 
 // What each rule recommends the person do with an item it raises to them: its settle refused, or, for
 // the retry rule, its retries spent. Written per rule, never by a model; <KEY> is the item's ticket and
