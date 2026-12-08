@@ -2987,7 +2987,8 @@ function machineLine(running, cap, room, avail, drivers = 0, mem = null) {
 
 // The Levers line, under the machine line: the levers' headline, its figures, then a link to the page
 // (levers-refresh.mjs pageState's `p`). `link: 'levers'` marks it for a click to find; `href`, the
-// page's file URL where the link only opens it, makes the link an OSC 8 hyperlink a terminal opens.
+// page's file URL where the link's words only open the page, makes it an OSC 8 hyperlink. A terminal
+// opens the file as it stands, where v may rebuild an old page first.
 const LEVERS_ARROW = ' ↗';
 const agoShort = (ms) => { const m = Math.floor(ms / 60000); return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
 // What stops the page updating, in words: build.json's failure, else a page built with a broken line.
@@ -3021,6 +3022,7 @@ function leversLine(p, now, width = null, { personHeld: held = false } = {}) {
     }
     segs.push(...link('Open Levers'));
   }
+  // Only "Open Levers" and "Open the last good page" promise no build.
   const opens = p.page && (fault || !p.stale);
   return { ...segLine(fitRuns(segs, width)), link: 'levers', ...(opens ? { href: pathToFileURL(p.page).href } : {}) };
 }

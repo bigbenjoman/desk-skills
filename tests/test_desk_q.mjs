@@ -1353,6 +1353,20 @@ NYs.ui.finish(0);
   t('issue-1936 AC1 the person\'s follow item is under Needs you, the session\'s under For a session below it',
     `${needsAt > 0} ${sessionAt > needsAt} ${/SQ-1 .*invoice totals/.test(q1936[needsAt + 1] ?? '')} ${/SQ-2 .*export\.mjs/.test(q1936[sessionAt + 1] ?? '')}`, 'true true true true');
 }
+// DS-1422 AC2: a check whose only writes are desk's own setup (install a release, start a session) is
+// listed and counted as a check for a session, not as needing you.
+{
+  const merged1422 = (pr, step) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: [{ step, row: null }] });
+  const F = world({ voicepa: null, 'pr-ninja': null, pranicuk: null, 'desk-skills': null, setupq: { port: 3730, conc: '2 / 3', beat: 1, perms: { 'autopilot-merge': 'yes' }, queue: { batch: 'uq', concurrency: 2, tickets: {
+    'UQ-1': merged1422(93, "install a desk release, start a claude.ai cloud session on a repo that reviews with desk, and confirm its PR body carries desk-commit 0.0.0-<that release's 12-char commit> and the next pass logs no stale-desk finding for it"),
+  } } } });
+  const ov1422 = unbanded(F.run('--plain').out);
+  const q1422 = lines(F.run('--plain', 'setupq').out);
+  const sessionAt = q1422.findIndex((l) => /^ {2}For a session · 1$/.test(l));
+  t('DS-1422 AC2 a check behind desk\'s own setup is a check for a session, listed as ▹ check and not counted as needing you',
+    `${ov1422[0].startsWith('◆ nothing needs you · 1 check for a session')} | ${q1422.some((l) => /^ {2}Needs you/.test(l))} ${sessionAt > 0} ${/UQ-1 .*▹ check/.test(q1422[sessionAt + 1] ?? '')}`,
+    'true | false true true');
+}
 // DS-1422 AC3: a ticket requeued for a fix try on its open PR (triaged, its PR still open) is ready on
 // home's READY and under the Queue's Ready group alike.
 {
@@ -3357,6 +3371,8 @@ t('DS-1422 AC1 a link that rebuilds first is no hyperlink: only v rebuilds', L65
 L654 = await leversLine654({ line: WORKING654, age: 180, failed: FAILED654 });
 t('DS-654 AC10 a last build that failed, the headline in red', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;210m● Levers couldn\'t update\x1b[39m')}`,
   `● Levers couldn't update │ ${WHERE} │ Open the last good page ↗ | true`);
+t('DS-1422 AC1 the last good page is a hyperlink to it, though v tries the build again first',
+  L654.raw.includes(`\x1b]8;;${pathToFileURL(join(LV, 'index.html')).href}\x07`), true);
 L654 = await leversLine654({ line: { ...WORKING654, cheaper_pct: -2.3 } });
 t('DS-654 AC19 dearer than the baseline, the headline in the warning colour', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;180m▲ Levers 2.3% dearer per ticket\x1b[39m')}`,
   '▲ Levers 2.3% dearer per ticket │ kept 3 · testing 2 │ Open Levers ↗ | true');
@@ -3365,6 +3381,7 @@ t('DS-654 no page built yet', L654.text, '○ Levers page not built yet │ Buil
 // A page just past the 10-minute rebuild, waiting for the next supervisor tick, is no fault.
 L654 = await leversLine654({ line: WORKING654, age: 15 });
 t('DS-654 a page 15 minutes old reads as current, not as a stopped supervisor', L654.text, '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 │ Open Levers ↗');
+t('DS-1422 AC1 a page 15 minutes old is still a hyperlink, though v rebuilds it first', L654.raw.includes('\x1b]8;;file:'), true);
 // Home at 60, 80 and 120 columns keeps the Levers line whole where it fits, and cuts a
 // longer one after a whole field with " …", never inside one or after a separator.
 {
