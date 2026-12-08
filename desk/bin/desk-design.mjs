@@ -731,13 +731,18 @@ const TYPES = {
 
 // The saved folder over HTTP on a loopback port, so module scripts and fonts load as they would
 // from the artifact (file:// refuses both); a file outside it, or missing, is a 404.
-function serve(dir) {
+// A saved /_blob/ asset has no extension, so its type comes from what the page asked for: a
+// stylesheet served as application/octet-stream is dropped, and the board paints unstyled.
+const DEST_TYPES = { style: 'text/css', script: 'text/javascript' };
+
+export function serve(dir) {
   const server = createServer((req, res) => {
     let rel;
     try { rel = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname).slice(1)); } catch { rel = '..'; }
     const p = join(dir, rel);
     if (rel.startsWith('..') || isAbsolute(rel) || !existsSync(p) || !statSync(p).isFile()) { res.writeHead(404); res.end(); return; }
-    res.writeHead(200, { 'content-type': TYPES[extname(p).toLowerCase()] ?? 'application/octet-stream' });
+    const type = TYPES[extname(p).toLowerCase()] ?? DEST_TYPES[req.headers['sec-fetch-dest']] ?? 'application/octet-stream';
+    res.writeHead(200, { 'content-type': type });
     res.end(readFileSync(p));
   });
   return new Promise((ok) => server.listen(0, '127.0.0.1', () => ok({ server, origin: `http://127.0.0.1:${server.address().port}/` })));
