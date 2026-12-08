@@ -81,8 +81,10 @@ function whereText(plan, command = null) {
 // The Start sheet (§8.1): inline beside what it is about, never a dialog. `slug` and `ticket` say what
 // the conversation is about; `onClose` is Keep reading, which starts nothing; `onStarted(conversation)`
 // follows a start. With a ticket and `onTerminal(terminal)`, which follows one started inside Desk, the
-// sheet also offers /desk-ticket <KEY> in a terminal, chosen first where `skill` names it.
-export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted, skill = null, onTerminal }) {
+// sheet also offers /desk-ticket <KEY> in a terminal, chosen first where `skill` names it; `terms` is
+// what StartPanel read from GET /api/terminals (useTerminals), so a sheet with no skill reads nothing more.
+const NO_TERMINALS = { available: null, items: [] };
+export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted, skill = null, onTerminal, terms = NO_TERMINALS }) {
   const now = useNow();
   const { prefs } = usePrefsContext();
   const [plan, setPlan] = useState(null);
@@ -93,7 +95,6 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted, sk
   const [error, setError] = useState(null);
   const [from, setFrom] = useState(ticket && skill ? 'skill' : 'fresh');
   const [inTerminal, setInTerminal] = useState(null);
-  const terms = useTerminals(get);
   // Only a sheet with somewhere to show the terminal (`onTerminal`, StartPanel's) offers the skill.
   const skillName = ticket && onTerminal ? (skill ?? 'desk-ticket') : null;
   const bySkill = !!skillName && from === 'skill';
@@ -638,7 +639,7 @@ export function StartPanel({ slug, ticket, kind, snapshot, get, go, onClose, Eve
         {shown ? <TerminalPanel key={shown.id} t={shown} get={get} onClose={onClose} onAgain={again} Events={Events} open={openTerminal} reload={reload} />
           : terms.available === null && !fresh ? <div aria-busy="true" aria-label="Loading" className="m-5 h-9 animate-pulse rounded-md bg-muted" />
             : <StartSheet key={`${slug}/${ticket ?? ''}`} slug={slug} ticket={ticket} skill={skillFor(kind)} snapshot={snapshot} get={get} onClose={onClose}
-              onStarted={(c) => go(conversationPath(c.id))} onTerminal={setStarted} />}
+              onStarted={(c) => go(conversationPath(c.id))} onTerminal={setStarted} terms={terms} />}
       </div>
     </aside>
   );
