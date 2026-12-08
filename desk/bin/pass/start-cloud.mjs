@@ -30,13 +30,13 @@ import {
   readHandoff,
   renderHandoff,
 } from '../handoff.mjs';
-import { readInstalled } from '../installed.mjs';
 import {
   cloudStartPark,
   loginEnv,
 } from '../logins.mjs';
 import { ticketText } from '../ticket-text.mjs';
 import { wallTime } from '../worker-cost.mjs';
+import { readInstalled } from '../installed.mjs';
 import {
   toHandoff,
   toResume,
@@ -223,7 +223,7 @@ export function spawnCloud(ctx, t, pick, { handoff = false } = {}) {
   const setup = cloudEnvRow ? cloudSetupRows() : null;
   const prompt = f ? cloudFixPrompt({ key: t.key, repo: GH_REPO, pr: f.pr, branch: t.branch, fix: f, rules: cloudRules(ctx), text, env: cloudEnvRow, needs, setup, relay, head: claim ? head.head : null, claim })
     : cloudPrompt({ key: t.key, repo: GH_REPO, base: DEFAULT_BRANCH, branch: t.branch, text, tests: E.isNone(tests) ? [] : tests, rules: cloudRules(ctx), review: cloudReview(ctx),
-      env: cloudEnvRow, needs, setup, shots, handoff: handedOn, desk: readInstalled()?.commit ?? null });
+      desk: readInstalled()?.commit ?? null, env: cloudEnvRow, needs, setup, shots, handoff: handedOn });
   const mode = cloudStartMode((() => { try { return E.configValue('cloud-auto-mode'); } catch { return null; } })());
   const s = startCloud(prompt, { name, env, cwd: MAIN, mode });
   if (s.error) {

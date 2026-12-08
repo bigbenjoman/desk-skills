@@ -235,16 +235,23 @@ export const SHARED_VARS_NOTE = "Every variable set in this environment reaches 
 // The block that builds CLOUD_REVIEW_PLUGIN's marketplace at CLOUD_MARKETPLACE_DIR, the `directory`
 // source a repo's `.claude/settings.json` names (cloud-worker.mjs deskReviewSettings). The same for every
 // repo, under its own guards, so an environment that serves several holds it once. A failed clone or
-// build is said and the script goes on: the session then starts without desk-review.
+// build is said and the script goes on: the session then starts without desk-review. `commit` is the
+// installed release's (installed.json): with a full one the block fetches and builds that commit, so the
+// environment installs the release this computer runs; without one, the default branch's tip.
 export const REVIEW_GUARD = `desk plugin ${CLOUD_REVIEW_PLUGIN}`;
-export function reviewBlock() {
+export function reviewBlock(commit = null) {
   const dir = q(CLOUD_MARKETPLACE_DIR);
+  const url = q(`https://github.com/${DESK_SOURCE_REPO}.git`);
+  const pinned = /^[0-9a-f]{40}$/.test(String(commit ?? ''));
+  const get = pinned
+    ? `  { git init --quiet "$src/desk-skills" && git -C "$src/desk-skills" fetch --quiet --depth 1 ${url} ${commit} && git -C "$src/desk-skills" checkout --quiet FETCH_HEAD; } || { echo "desk setup: FAILED: could not fetch ${DESK_SOURCE_REPO} at ${commit.slice(0, 12)}, so no desk-review" >&2; return 0; }`
+    : `  git clone --quiet --depth 1 ${url} "$src/desk-skills" || { echo "desk setup: FAILED: could not clone ${DESK_SOURCE_REPO}, so no desk-review" >&2; return 0; }`;
   return [
     guardOpen(REVIEW_GUARD),
-    `# Builds the desk plugin at ${CLOUD_MARKETPLACE_DIR}, where a repo's .claude/settings.json enables it for cloud self-review.`,
+    `# Builds the desk plugin at ${CLOUD_MARKETPLACE_DIR}, where a repo's .claude/settings.json enables it for cloud self-review${pinned ? `, from the installed desk release ${commit.slice(0, 12)}: after installing another release, paste this block again` : ''}.`,
     'desk_review_plugin() {',
     '  local src; src="$(mktemp -d)" || return 0',
-    `  git clone --quiet --depth 1 ${q(`https://github.com/${DESK_SOURCE_REPO}.git`)} "$src/desk-skills" || { echo "desk setup: FAILED: could not clone ${DESK_SOURCE_REPO}, so no desk-review" >&2; return 0; }`,
+    get,
     `  node "$src/desk-skills/desk/bin/plugin-build.mjs" ${dir} && echo "desk setup: desk plugin built at ${CLOUD_MARKETPLACE_DIR}" || echo "desk setup: FAILED: the desk plugin build, so no desk-review" >&2`,
     '}',
     '( desk_review_plugin )',
@@ -252,9 +259,10 @@ export function reviewBlock() {
   ].join('\n');
 }
 
-// The whole script for the checkout at `root` of `ghRepo`; `review` adds reviewBlock after the repo's.
-export function setupScript(root, ghRepo, { review = false } = {}) {
-  return `#!/bin/bash\n# desk cloud environment setup. One environment serves every desk repo: paste each repo's block, guards and all, one after another.\n# ${SHARED_VARS_NOTE}\n${repoBlock(ghRepo, stepsOf(detect(root)))}\n${review ? `${reviewBlock()}\n` : ''}`;
+// The whole script for the checkout at `root` of `ghRepo`; `review` adds reviewBlock after the repo's,
+// built from `desk`, the installed release's commit.
+export function setupScript(root, ghRepo, { review = false, desk = null } = {}) {
+  return `#!/bin/bash\n# desk cloud environment setup. One environment serves every desk repo: paste each repo's block, guards and all, one after another.\n# ${SHARED_VARS_NOTE}\n${repoBlock(ghRepo, stepsOf(detect(root)))}\n${review ? `${reviewBlock(desk)}\n` : ''}`;
 }
 
 // Whether cloud sessions in `ghRepo` self-review, read from `settingsText`, its default branch's
@@ -496,7 +504,8 @@ const rowValues = (E, id) => { try { return E.configValues(id) ?? []; } catch { 
 async function main(cmd, args) {
   if (cmd === 'script') {
     const { ghRepo, root, folder } = await repoContext();
-    const text = setupScript(root, ghRepo, { review: true });
+    const { readInstalled } = await import('./installed.mjs');
+    const text = setupScript(root, ghRepo, { review: true, desk: readInstalled()?.commit ?? null });
     if (args.includes('--write')) {
       mkdirSync(folder, { recursive: true });
       writeFileSync(join(folder, 'cloud-setup.sh'), text);

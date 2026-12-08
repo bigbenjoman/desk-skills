@@ -16,7 +16,7 @@ import { execFileSync } from 'node:child_process';
 import { attributionForbidden, repoStateOf } from '../desk/bin/desk-env.mjs';
 import { costTable, ticketCost, preflightLine } from '../desk/bin/worker-cost.mjs';
 import { runningHere } from '../desk/bin/maintenance.mjs';
-import { ranInCloud, deskCommitOf, deskCommitStep, deskPluginStep, staleDesk, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
+import { ranInCloud, deskCommitOf, deskCommitStep, staleDesk, staleDeskId, deskPluginStep, DESK_SOURCE_REPO, DESK_COMMIT_MARK, ticketNotes, relayFor, relaySection, MAX_RELAY } from '../desk/bin/cloud-worker.mjs';
 import { cloudFixWait, cloudFixReply, CLOUD_FIX_WAIT_MS, CLOUD_STALL_SHARE, DOCKER_START, cloudIdleNudge, idleSessions, sessionIdle, cloudNudgeWindow, CLOUD_NUDGE_MSG, CLOUD_FOREGROUND } from '../desk/bin/cloud-worker.mjs';
 import { readEnded, recordEnded, endCloud, archiveListed, claudeHelp, cloudPushedAfter, cloudArchiveAsks, endedAs, LEASE_REFUSED, WRITER_PUSHED, writerSaid, claimedHead, madeHere, writerMade, writerId, goneClaims, carryGone } from '../desk/bin/cloud-worker.mjs';
 import { cloudStartCommand, cloudStartPark, loginEnv, firstRunGaps, firstRunPark, externalImports, tilde } from '../desk/bin/logins.mjs';
@@ -871,7 +871,9 @@ t('issue-1552 a feedback try quotes the whole review body, saying where it was c
   const calls = [];
   const older = (v) => (a, b) => { calls.push([a, b]); return v; };
   const f = staleDesk({ key: 'issue-42', pr: 7, reported: old, installed: full, older: older(true) });
-  t('issue-1779 AC2 a commit older than the installed release is a finding', !!f && f.what.includes(`ran desk ${old}, older than the installed release ${full.slice(0, 12)}`) && f.evidence.length === 2 && !!f.fix, true);
+  t('issue-1779 AC2 a commit older than the installed release is a finding', !!f && f.what.includes(`older than the installed release ${full.slice(0, 12)}`) && f.what.includes(`ran desk ${old}`) && f.evidence.length === 2 && !!f.fix, true);
+  t('DS-1372 AC3 the finding is keyed by its release, the same whatever the PR or the stale commit',
+    [staleDesk({ key: 'issue-43', pr: 8, reported: 'c'.repeat(12), installed: full, older: older(true) }).release, f.release].every((r) => staleDeskId(r) === staleDeskId(full)) && staleDeskId(full) !== staleDeskId('d'.repeat(40)), true);
   t('issue-1779 AC2 it is judged against the installed commit', JSON.stringify(calls[0]), JSON.stringify([old, full]));
   t('issue-1779 AC2 not older, or not placeable, is no finding', `${staleDesk({ key: 'k', pr: 7, reported: old, installed: full, older: older(false) })} ${staleDesk({ key: 'k', pr: 7, reported: old, installed: full, older: older(null) })}`, 'null null');
   calls.length = 0;
@@ -880,36 +882,28 @@ t('issue-1552 a feedback try quotes the whole review body, saying where it was c
     [null, 'none'].map((r) => staleDesk({ key: 'k', pr: 7, reported: r, installed: full, older: older(true) })).concat(
       ['release-2026-11', null, full.slice(0, 12)].map((i) => staleDesk({ key: 'k', pr: 7, reported: old, installed: i, older: older(true) }))).map(String).join(' '), 'null null null null null');
 }
-// DS-1419: a reviewing session rebuilds its desk plugin from the installed release, and stamps that build.
+// DS-1372: a session started after a release rebuilds its desk plugin from that release, and stamps that build.
 {
-  const full = 'c'.repeat(40);
-  const review = { config: { 'review-bar': 'default' }, post: false };
-  const lines = (p) => p.split('\n');
-  const rv = cloudPrompt({ ...base1555, review, desk: full });
-  const step = deskPluginStep(full);
-  const at = lines(rv).indexOf(step);
-  t('DS-1419 AC1 AC2 a reviewing session\'s brief rebuilds the plugin from the installed commit, before step 1',
-    at > 0 && lines(rv)[at + 2].startsWith('1. ') && step.includes(`fetch -q --depth 1 https://github.com/bigbenjoman/desk-skills.git ${full}`) && step.includes(`"version": "0.0.0-${full.slice(0, 12)}"`), true);
-  t('DS-1419 AC1 its stamp reads the build that step left, not ~/.claude/plugins',
-    rv.includes(deskCommitStep({ built: true })) && deskCommitStep({ built: true }).includes(`${CLOUD_MARKETPLACE_DIR}/desk/.claude-plugin/plugin.json`) && !rv.includes('find ~/.claude/plugins'), true);
-  t('DS-1419 AC1 a rebuilt plugin is run from the rebuilt files alone, as the stamp names it: its root, its bin first on PATH, its agents',
-    [`read its plugin root as \`${CLOUD_MARKETPLACE_DIR}/desk\``, `put \`${CLOUD_MARKETPLACE_DIR}/desk/bin\` first on PATH`, `${CLOUD_MARKETPLACE_DIR}/desk/agents/<name>.md`, 'never as `desk:<name>`', 'in place of `/desk:desk-review`', 'Rebuilt or not,'].every((x) => step.includes(x)), true);
-  t('DS-1419 no step without review, or without a full installed commit, and the stamp is as before',
-    [cloudPrompt({ ...base1555, desk: full }), ...[null, 'unversioned-2026-12-08T00:00:00Z', 'release-2026-11', full.slice(0, 12)].map((desk) => cloudPrompt({ ...base1555, review, desk }))]
-      .map((p) => !p.includes('Before step 1, make the desk plugin') && p.includes(deskCommitStep())).join(), 'true,true,true,true,true');
-  // The step's own command, run against this checkout (its HEAD, fetched from a local URL in place of
-  // GitHub's), builds the plugin at that commit, so the stamp it gives is the installed commit.
-  const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-  const head = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-  const out = join(S, 'ds1419-market');
-  const cmd = /`(src="\$\(mktemp [^`]+)`/.exec(deskPluginStep(head))[1]
-    .replace('https://github.com/bigbenjoman/desk-skills.git', `file://${root}`).replace(` ${CLOUD_MARKETPLACE_DIR}`, ` ${out}`)
-    .replace('${TMPDIR:-/tmp}/desk-src.XXXXXX', `${S}/src.XXXXXX`);
-  let version = null;
-  try { execFileSync('bash', ['-c', cmd], { stdio: 'ignore' }); version = JSON.parse(readFileSync(join(out, 'desk', '.claude-plugin', 'plugin.json'), 'utf8')).version; } catch (e) { version = `failed: ${e.message.split('\n')[0]}`; }
-  t('DS-1419 AC1 the step\'s command builds the plugin at the installed commit', version, `0.0.0-${head.slice(0, 12)}`);
-  t('DS-1419 AC1 the stamp of that build is the installed commit, so the pass logs no stale desk',
-    staleDesk({ key: 'k', pr: 7, reported: deskCommitOf(`<!-- ${DESK_COMMIT_MARK}: ${version} -->`), installed: head, older: () => true }), null);
+  const full = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const review = { config: { tracker: 'jira' }, post: false };
+  const p = cloudPrompt({ ...base1555, review, desk: full });
+  const step = p.split('\n').find((l) => l.startsWith('Before step 1, bring the desk plugin')) ?? '';
+  t('DS-1372 AC1 a reviewing session\'s brief rebuilds the plugin from the installed commit, before step 1', step.includes(`installed desk release \`${full.slice(0, 12)}\``) && step.includes(`fetch -q --depth 1 https://github.com/${DESK_SOURCE_REPO}.git ${full}`) && step.includes(`plugin-build.mjs" ${CLOUD_MARKETPLACE_DIR}`) && p.indexOf(step) < p.indexOf('1. Do the smallest'), true);
+  t('DS-1372 AC2 its stamp reads the build it made, not an older copy', p.split('\n').find((l) => l.startsWith('4. ')).includes(`grep -H '"version"' ${CLOUD_MARKETPLACE_DIR}/desk/.claude-plugin/plugin.json`) && p.includes(deskCommitStep({ built: true })), true);
+  t('DS-1372 no rebuild without review, or without a full installed commit', [cloudPrompt({ ...base1555, desk: full }), cloudPrompt({ ...base1555, review, desk: null }), cloudPrompt({ ...base1555, review, desk: 'release-2026-11' })]
+    .every((x) => !x.includes('bring the desk plugin') && x.includes(deskCommitStep())), true);
+  t('DS-1419 rebuilt or not, desk-review runs from that build alone: its root, its bin first on PATH, its agents, and a templated temp dir',
+    [`read its plugin root as \`${CLOUD_MARKETPLACE_DIR}/desk\``, `put \`${CLOUD_MARKETPLACE_DIR}/desk/bin\` first on PATH`, `${CLOUD_MARKETPLACE_DIR}/desk/agents/<name>.md`, 'never as `desk:<name>`', 'in place of `/desk:desk-review`', 'Rebuilt or not,', 'mktemp -d "${TMPDIR:-/tmp}/desk-src.XXXXXX"'].every((x) => step.includes(x)), true);
+  t('DS-1372 the step is [] for no commit', deskPluginStep('abc').length, 0);
+  // The step's command, run as written against this checkout in place of GitHub: the build it leaves is that commit's.
+  const cmd = /with `([^`]+)`/.exec(step)?.[1] ?? '';
+  const out = join(S, 'ds1372-market');
+  const src = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim();
+  const run = cmd.replace(`https://github.com/${DESK_SOURCE_REPO}.git`, `file://${src}`).replace(CLOUD_MARKETPLACE_DIR, out);
+  let built = '';
+  try { execFileSync('bash', ['-c', run], { stdio: ['ignore', 'pipe', 'pipe'] }); built = JSON.parse(readFileSync(join(out, 'desk', '.claude-plugin', 'plugin.json'), 'utf8')).version; } catch (e) { built = `failed: ${e.message.split('\n')[0]}`; }
+  t('DS-1372 AC1 AC4 the rebuild step builds the plugin at the installed commit with plugin-build.mjs', built, `0.0.0-${full.slice(0, 12)}`);
+  t('DS-1372 AC2 and deskCommitOf reads that build\'s version as the installed commit', deskCommitOf(`<!-- ${DESK_COMMIT_MARK}: ${built} -->`), full.slice(0, 12));
 }
 // issue-1779 (comment): a fix try sent to a cloud session relays the answers and notes recorded since its last send.
 {

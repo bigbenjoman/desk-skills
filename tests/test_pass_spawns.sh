@@ -579,19 +579,11 @@ check "issue-1779 AC1 with pr-edit not yes, it is not edited but put on needs-yo
 git init -q "$T/deskrel"; git -C "$T/deskrel" commit -q --allow-empty -m one; git -C "$T/deskrel" commit -q --allow-empty -m two
 REL_OLD=$(git -C "$T/deskrel" rev-parse --short=12 HEAD~1); REL_NEW=$(git -C "$T/deskrel" rev-parse HEAD)
 jq -cn --arg c "$REL_NEW" --arg f "$T/deskrel" '{ commit: $c, dirty: false, at: "2026-11-28T10:00:00Z", from: $f }' > "$DESK_HOME/installed.json"
-# DS-1419: the default branch on origin enables the desk plugin, so the brief has the session rebuild it
-# from the installed release first, and stamp that build.
-DS1419_SET=$(printf '{"enabledPlugins":{"desk@desk-skills":true}}\n' | git -C "$CL_MAIN" hash-object -w --stdin)
-DS1419_CLAUDE=$(printf '100644 blob %s\tsettings.json\n' "$DS1419_SET" | git -C "$CL_MAIN" mktree)
-DS1419_TREE=$( { git -C "$CL_MAIN" ls-tree HEAD | grep -v "	.claude$"; printf '040000 tree %s\t.claude\n' "$DS1419_CLAUDE"; } | git -C "$CL_MAIN" mktree)
-# The pass fetches origin, so the commit goes on origin's main, which is put back as it was after.
-DS1419_ORIGIN=$(git -C "$CL_MAIN" remote get-url origin); DS1419_WAS=$(git -C "$DS1419_ORIGIN" rev-parse -q --verify refs/heads/main || true)
-git -C "$CL_MAIN" push -q -f "$DS1419_ORIGIN" "$(git -C "$CL_MAIN" commit-tree "$DS1419_TREE" -p HEAD -m 'enable desk'):refs/heads/main"
 cloud_issue 904 94 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #904\n\n<!-- desk-commit: 0.0.0-%s -->' "$REL_OLD")"
-if [ -n "$DS1419_WAS" ]; then git -C "$DS1419_ORIGIN" update-ref refs/heads/main "$DS1419_WAS"; else git -C "$DS1419_ORIGIN" update-ref -d refs/heads/main; fi
-git -C "$CL_MAIN" fetch -q --prune origin
-check "DS-1419 AC1 AC2 a reviewing session started after a release rebuilds its desk plugin from the installed commit before step 1, and stamps that build" 'grep -qF "Before step 1, make the desk plugin you review with the installed desk release, \`$REL_NEW\`" "$T/cloud-prompt" && grep -qF "fetch -q --depth 1 https://github.com/bigbenjoman/desk-skills.git $REL_NEW" "$T/cloud-prompt" && grep -qF "grep -H '"'"'\"version\"'"'"' /opt/desk-skills-marketplace/desk/.claude-plugin/plugin.json" "$T/cloud-prompt"'
-check "issue-1779 AC2 AC3 a cloud session on an older desk commit is logged as a desk finding from the pass" 'jq -e --arg o "$REL_OLD" "select(.ticket == \"issue-904\" and .source == \"pass\" and (.what | contains(\"ran desk \" + \$o + \", older than the installed release\")))" "$T/state-cl/findings.jsonl" >/dev/null && echo "$out" | grep -qF "issue-904: the cloud session for issue-904 ran desk $REL_OLD"'
+check "issue-1779 AC2 AC3 a cloud session on an older desk commit is logged as a desk finding from the pass" 'jq -e --arg o "$REL_OLD" --arg n "${REL_NEW:0:12}" "select(.ticket == \"issue-904\" and .source == \"pass\" and (.what | contains(\"older than the installed release \" + \$n)) and (.what | contains(\"ran desk \" + \$o)))" "$T/state-cl/findings.jsonl" >/dev/null && echo "$out" | grep -qF "issue-904: cloud sessions ran a desk older than the installed release ${REL_NEW:0:12} (first seen: the session for issue-904 ran desk $REL_OLD)"'
+# DS-1372 AC3: another cloud PR on a desk older than the same release adds no second finding and no second report.
+cloud_issue 907 97 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #907\n\n<!-- desk-commit: %s -->' "$REL_OLD")"
+check "DS-1372 AC3 a second stale cloud PR on the same release is not reported again" '[ "$(field issue-907 state)" = "\"done\"" ] && [ "$(grep -c "older than the installed release" "$T/state-cl/findings.jsonl")" = 1 ] && ! echo "$out" | grep -q "older than the installed release"'
 cloud_issue 905 95 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #905\n\n<!-- desk-commit: %s -->' "${REL_NEW:0:12}")"
 check "issue-1779 AC2 one on the installed release is no finding" '[ "$(field issue-905 state)" = "\"done\"" ] && ! grep -q "issue-905" "$T/state-cl/findings.jsonl"'
 cloud_issue 906 96 "$T/config-ck.md" "$(printf 'Done.\n\nCloses #906\n\n<!-- desk-commit: none -->')"
