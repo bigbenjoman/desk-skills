@@ -4,6 +4,7 @@ import { CLASSES, WAITING_CLASSES, PARK_RULES, parkClass, FIX_RULES, fixClass, r
 import { makeBaseReads } from '../desk/bin/base-reads.mjs';
 import { openCache } from '../desk/bin/read-cache.mjs';
 import { join } from 'node:path';
+import { rmSync } from 'node:fs';
 import { scratch } from './scratch.mjs';
 import { fixCall, fixBrief, draftChecksFix, parseOperatorChecks, staleCall } from '../desk/bin/fix-tries.mjs';
 let fails = 0;
@@ -516,16 +517,21 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
 }
 
 // With `disk`, what does not change is kept from one reader (a pass) to the next: a commit's completed
-// check runs, the ETag of one still running, a log GitHub failed, and a check the base never ran.
+// check runs, the ETag of one still running, a log GitHub failed, and a check the base never ran; and
+// (DS-1251) the ETag of where a head stands, the base's commits up to the tip it read, a finished job's tests.
 {
   const R = 'acme/widgets', TIP = 'd'.repeat(40), C2 = 'e'.repeat(40);
   const file = join(scratch('base-disk-'), 'base-reads.json');
   const http = (status, body = '', etag = null) => `HTTP/2.0 ${status} ${status === 304 ? 'Not Modified' : 'OK'}\r\n${etag ? `Etag: ${etag}\r\n` : ''}\r\n${body}`;
   const page = (rows) => JSON.stringify({ total_count: rows.length, check_runs: rows.map(([name, status, conclusion]) => ({ name, status, conclusion, details_url: null })) });
   const runsAt = (sha) => `repos/${R}/commits/${sha}/check-runs?filter=latest&per_page=100`;
+  const standsAt = `repos/${R}/compare/main...${HEAD}`, sinceMb = `repos/${R}/compare/${MB}...main?per_page=100`;
+  const stands = (tip) => JSON.stringify({ base_commit: { sha: tip }, merge_base_commit: { sha: MB, commit: { committer: { date: '2026-12-01T00:00:00Z' } } } });
   const answers = {
-    [`repos/${R}/compare/main...${HEAD}`]: { ok: true, out: `${TIP}\t${MB}` },
-    [`repos/${R}/compare/${MB}...main?per_page=100`]: { ok: true, out: `${TIP}\t${C2}\n${C2}\t${MB}` },
+    [standsAt]: { ok: true, out: http(200, stands(TIP), '"b1"') },
+    [sinceMb]: { ok: true, out: `${TIP}\t${C2}\n${C2}\t${MB}` },
+    [`repos/${R}/actions/runs/7/jobs?per_page=100`]: { ok: true, out: '3' },
+    [`repos/${R}/actions/jobs/3/logs`]: { ok: true, out: '--- FAIL: TestWidget\n' },
     [runsAt(TIP)]: { ok: true, out: http(200, page([['plan', 'completed', 'success']]), '"t1"') },
     [runsAt(C2)]: { ok: true, out: http(200, page([['plan', 'in_progress', null]]), '"c1"') },
     [runsAt(MB)]: { ok: true, out: http(200, page([['plan', 'completed', 'success']]), '"m1"') },
@@ -538,7 +544,9 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
     const calls = [], disk = openCache(file);
     const gh = (args) => {
       calls.push(args);
-      if (args.includes('If-None-Match: "c1"')) return { ok: false, out: http(304) };
+      // A conditional read whose ETag is still the answer's is a 304, as gh gives it (a non-zero exit).
+      const sentTag = args.find((a) => a.startsWith('If-None-Match: '))?.slice('If-None-Match: '.length);
+      if (sentTag && answers[args[1]]?.out?.includes(`Etag: ${sentTag}\r\n`)) return { ok: false, out: http(304) };
       return answers[args[1]] ?? { ok: false, out: '' };
     };
     const reads = makeBaseReads({ gh, repo: R, branch: 'main', disk });
@@ -548,6 +556,7 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   const first = `${one.br.latestOnBase('plan')} ${one.br.latestOnBase('lint')} ${JSON.stringify(one.reads.checkRunsAt(C2, 'plan'))} ${one.br.failingTests({ runId: '9', name: 'x' })} ${one.br.failingTests({ runId: '8', name: 'x' })}`;
   t('DS-1399 the first pass reads as before', first, 'pass null [{"status":"in_progress","conclusion":null,"details_url":null}] null null');
   t('DS-1399 AC4 a check no base commit ran is recorded on the repo\'s disk with the commits walked', JSON.stringify(one.disk.get('never-on-base:lint')), `{"walked":3,"tip":"${TIP}"}`);
+  const oneTests = JSON.stringify(one.br.failingTests({ runId: '7', name: 'x' }));
   one.disk.save();
   const two = pass();
   t('DS-1399 AC4 the next walk for that check is skipped: no commit\'s check runs read', `${two.br.latestOnBase('lint')} ${two.calls.filter((a) => a[1].includes('/check-runs')).length}`, 'null 0');
@@ -561,19 +570,36 @@ t('#1640 AC3 and when another shard fails at the next attempt, it names that one
   t('DS-1399 AC1 one the budget held (never sent) is asked for again', two.n(`repos/${R}/actions/jobs/2/logs`), 1);
   const later = openCache(file, { now: Date.now() + 25 * 60 * 60 * 1000 });
   t('DS-1399 AC1 a failure is remembered for a day only', later.get('failed:job-log:1'), undefined);
+  t('DS-1251 the first pass read a finished job\'s failing tests', oneTests, '["TestWidget"]');
+  t('DS-1251 it read where the head stands with -i, to keep the ETag, and the base\'s commits up to the tip it read', `${one.calls.find((a) => a[1] === standsAt)?.includes('-i')} ${one.n(sinceMb)} ${JSON.stringify(one.reads.baseAtOf(HEAD))}`,
+    `true 1 {"base_sha":"${TIP}","merge_base":"${MB}","merge_base_at":"2026-12-01T00:00:00Z"}`);
+  const stood = two.calls.find((a) => a[1] === standsAt);
+  t('DS-1251 the next pass reads where the head stands with its kept ETag, and its 304 gives the same answer', `${stood?.includes('If-None-Match: "b1"')} ${two.reads.mergeBaseOf(HEAD)}`, `true ${MB}`);
+  t('DS-1251 the base\'s commits since the merge base to that same tip come from disk with no request', two.n(sinceMb), 0);
+  t('DS-1251 a finished job\'s failing tests come from disk with no request', `${JSON.stringify(two.br.failingTests({ runId: '7', name: 'x' }))} ${two.n(`repos/${R}/actions/jobs/3/logs`)}`, '["TestWidget"] 0');
+  two.disk.save();
   // The base gains a commit that runs the check: a record from the old tip, however long its walk, skips nothing.
   const C3 = 'f'.repeat(40), d = openCache(file);
   d.set('never-on-base:lint', { walked: 25, tip: TIP }, { ttl: 6 * 60 * 60 * 1000 }); d.save();
-  answers[`repos/${R}/compare/${MB}...main?per_page=100`] = { ok: true, out: `${C3}\t${TIP}\n${TIP}\t${C2}\n${C2}\t${MB}` };
+  answers[standsAt] = { ok: true, out: http(200, stands(C3), '"b2"') };
+  answers[sinceMb] = { ok: true, out: `${C3}\t${TIP}\n${TIP}\t${C2}\n${C2}\t${MB}` };
   answers[runsAt(C3)] = { ok: true, out: http(200, page([['lint', 'completed', 'failure']]), '"f1"') };
   const three = pass();
   t('DS-1399 AC4 once the base gains a commit the walk runs again and sees the check fail there', `${three.br.latestOnBase('lint')} ${three.n(runsAt(C3))} ${three.n(runsAt(TIP))}`, 'fail 1 0');
+  t('DS-1251 once the base tip moves, its new ETag answers in full and the commits are read again up to the new tip', `${three.n(standsAt)} ${three.n(sinceMb)} ${JSON.stringify(three.disk.get(`base-commits:${MB}`)?.tip)}`, `1 1 "${C3}"`);
+  three.disk.save();
   // A green list whose last run finished moments ago may still gain a run GitHub creates late.
   const C4 = '9'.repeat(40);
   answers[runsAt(C4)] = { ok: true, out: http(200, JSON.stringify({ total_count: 1, check_runs: [{ name: 'plan', status: 'completed', conclusion: 'success', details_url: null, completed_at: new Date().toISOString() }] }), '"n1"') };
   const four = pass(); four.reads.checkRunsAt(C4, 'plan'); four.disk.save();
   const five = pass(); five.reads.checkRunsAt(C4, 'plan');
   t('DS-1399 AC2 a list whose last run finished under 10 minutes ago is read again, with its ETag', five.calls.find((a) => a[1] === runsAt(C4))?.includes('If-None-Match: "n1"'), true);
+  // The disk deleted: everything is read again, unconditionally, and the answers are the same.
+  const kept = pass(), keptAnswers = `${kept.br.latestOnBase('lint')} ${kept.br.latestOnBase('plan')} ${JSON.stringify(kept.br.failingTests({ runId: '7', name: 'x' }))}`;
+  rmSync(file, { force: true });
+  const six = pass(), sixAnswers = `${six.br.latestOnBase('lint')} ${six.br.latestOnBase('plan')} ${JSON.stringify(six.br.failingTests({ runId: '7', name: 'x' }))}`;
+  t('DS-1251 AC6 with the disk deleted a pass gives the same answers', sixAnswers, keptAnswers);
+  t('DS-1251 AC6 and reads them again, with no ETag to send', `${six.n(standsAt)} ${six.n(sinceMb)} ${six.n(runsAt(TIP))} ${six.n(`repos/${R}/actions/jobs/3/logs`)} ${six.calls.some((a) => a.some((x) => String(x).startsWith('If-None-Match')))}`, '1 1 1 1 false');
 }
 
 if (fails) { console.log(`${fails} check(s) failed`); process.exit(1); }

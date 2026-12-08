@@ -152,10 +152,12 @@ if (a[0] === 'pr' && a[1] === 'list') {
   out({ data: { repository: repo } });
 } else if (a[0] === 'api' && fs.existsSync('$T/api-out.json') && JSON.parse(fs.readFileSync('$T/api-out.json', 'utf8'))[a[1]] !== undefined) {
   // api-out.json: an endpoint's output as gh prints it with its --jq already applied (the base reads
-  // stale-base.mjs makes, base-reads.mjs); a null one is a read GitHub refuses.
+  // stale-base.mjs makes, base-reads.mjs); a null one is a read GitHub refuses. One asked for with -i (a
+  // conditional read, read-cache.mjs condGet) is printed as gh prints it then: a 200 and its JSON body.
   const v = JSON.parse(fs.readFileSync('$T/api-out.json', 'utf8'))[a[1]];
   if (v === null) { console.error('gh: Server Error (HTTP 502)'); process.exit(1); }
-  out(v);
+  if (a.includes('-i')) out('HTTP/2.0 200 OK\r\n\r\n' + (typeof v === 'string' ? v : JSON.stringify(v)));
+  else out(v);
 } else if (a[0] === 'api' && /check-runs\/\d+\/annotations/.test(a[1] ?? '')) {
   // A job's annotations: annotations.json maps a job id to the error its run gave, or to its annotations.
   const id = /check-runs\/(\d+)/.exec(a[1])[1];
