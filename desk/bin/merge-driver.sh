@@ -219,7 +219,12 @@
 # One of kind `verdict` the pass sends to a review worker (fix-tries.mjs verdictTry).
 # It never undrafts a child PR, and never arms auto-merge (the platform's idea of green is not this one); an
 # armed auto-merge on a held PR, or one with feedback outstanding, is disarmed, and so is any armed
-# auto-merge while §4 Merge extra checks names a check (gate.mjs autoMergeHold). The one PR it may undraft
+# auto-merge while §4 Merge extra checks names a check (gate.mjs autoMergeHold). So is one armed on the
+# batch's epic PR while it is held for its children (a child not through, or holds they carried in), and,
+# under §3b "Promotion owner" shadow or on (off reads nothing), one on a feature batch's promotion PR while a
+# child has not merged into the base: GitHub would merge either once its required checks pass, landing a
+# half-finished epic. Both read batch-state.mjs promotionReadiness, as `gate.mjs may-arm <n>` does, at most once
+# every 5 minutes, and say in one line why and which children are open. The one PR it may undraft
 # is a feature batch's promotion PR, which it owns: once green with the base gate passed at its head,
 # under §3b "Promotion owner" on and §3 pr-ready (promotion-owner.mjs). Every loop, at most once every
 # 5 minutes, it records the batch's open promotion or epic PR's owner and next step on the queue's
@@ -251,10 +256,10 @@
 #                                confirming appends the epoch its hold ends, so the sweep waits only that long
 #   MERGE_DRIVER_LIST_LIMIT=<n>  with --all-batches, the most open PRs its one list reads (default 1000);
 #                                a list that long has each batch list its own that sweep
-#   MERGE_DRIVER_PAGE_SIZE=<n>, MERGE_DRIVER_PAGE_RETRY_SECS=<n>
-#                                a PR list with checks reads this many PRs a page (default 25), and a
-#                                page GitHub times out on is asked again with half as many after this
-#                                many seconds times the try (default 10; 0 asks at once) (pr_list)
+#   MERGE_DRIVER_LIST_RETRY_SECS=<n>, MERGE_DRIVER_LIST_RETRY_MAX_SECS=<n>
+#                                an open-PR list that failed (not for the rate limit) is tried again
+#                                after the first, doubled for each failure in a row up to the second
+#                                (defaults 120 and 600) (list_wait)
 #   MERGE_DRIVER_GREEN_SECS=<n>  how long a head must stay green before it merges (default 60)
 #   MERGE_DRIVER_LEASE_WAIT_SECS=<n>, MERGE_DRIVER_MERGE_SECS=<n>
 #                                with the merge lease kind not off, how long it waits for the merge
@@ -487,7 +492,7 @@ cd "$DESK_REPO_ROOT" || exit 1
 # only when the last loop that logged about it said something else: each key keeps the lines of the
 # loop that last logged it in $SAID/<key>, under that loop's number, and the loop before's in .prev.
 # Files rather than variables, since log also runs in subshells.
-LOOP=0; SAID=""
+LOOP=0; SAID=""; LIST_RUN=0
 log(){
   local msg="$*" key=""
   case "$msg" in
@@ -583,15 +588,19 @@ prs(){
   local map raw rc; if [ "$#" -gt 0 ]; then map="$(ticket_map "$@")"; else map="$(ticket_map ${KEY_LIST[@]+"${KEY_LIST[@]}"})"; fi || return 1
   # In a sweep, the author's open PRs on every base were read once for all the repo's batches.
   if [ "$st" = open ] && [ -n "$author" ] && [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then raw="$(cat "$MERGE_DRIVER_OPEN_PRS" 2>"$GH_ERR")"; rc=$?
-  else
-    # Every author's, filtered to the author here: --author is a GitHub search (by_author).
-    # With PRS_RAW's checks, a page at a time (pr_list). An open list is the GitHub mirror's with mirror
-    # reads on (mirror_pr_list), which returns 3 where its copy is unread this loop.
-    raw="$(mirror_pr_list "$REPO" "$st" "$base" "$PR_LIST_LIMIT" "number,title,headRefName,baseRefName,isDraft,author${PRS_RAW:+,$PR_STATE_FIELDS}" 2>"$GH_ERR")"; rc=$?
+  elif [ "$st" = open ]; then
+    # Every author's, filtered to the author here (open_prs), with only theirs read for their checks.
+    # The GitHub mirror's with mirror reads on (open_prs), which returns 3 where its copy is unread this loop.
+    raw="$(open_prs "$REPO" "$base" "$author" "$PR_LIST_LIMIT" number,title,headRefName,baseRefName,isDraft,author ${PRS_RAW:+states})"; rc=$?
     [ "$rc" -eq 3 ] && return 3
+  else
+    # Every author's, filtered to the author here: --author is a GitHub search (by_author). Marked in the
+    # call log as read with the mirror down, as an open list is (open_prs).
+    raw="$(if [ "${MIRROR_MODE:-off}" = degraded ]; then export DESK_GH_MIRROR=degraded; fi
+        gh pr list --repo "$REPO" --state "$st" ${base:+--base "$base"} --limit "$PR_LIST_LIMIT" \
+        --json "number,title,headRefName,baseRefName,isDraft,author" 2>"$GH_ERR")"; rc=$?
     if [ "$rc" -eq 0 ]; then
-      local lim=0; [ "$st" = open ] && lim="$PR_LIST_LIMIT"
-      raw="$(printf '%s' "$raw" | by_author "$author" "$lim" 2>"$GH_ERR")" || rc=1
+      raw="$(printf '%s' "$raw" | by_author "$author" 0 2>"$GH_ERR")" || rc=1
     fi
   fi
   if [ "$rc" -ne 0 ]; then
@@ -1210,7 +1219,7 @@ close_merged(){
   if [ "$CLOSE_PERM" != yes ]; then log "#$n $key left as it is: config §3 jira-close-own-merged is $CLOSE_PERM"; return 0; fi
   case "$DONE_STATE" in ''|TODO*|none) log "#$n $key not moved: config §4 Done state is not set — run /desk-setup"; return 0 ;; esac
   if ! open=$(PRS_BASE='' PRS_ANY=1 prs open "$key"); then
-    log "#$n $key not moved to $DONE_STATE: open PRs could not be listed ($(tail -1 "$GH_ERR" 2>/dev/null))"; return 0
+    log "#$n $key not moved to $DONE_STATE: open PRs could not be listed ($(gh_err_line "$GH_ERR"))"; return 0
   fi
   open=$(printf '%s\n' "$open" | awk -F'\t' -v n="$n" '$1 != "" && $1 != n { printf "%s#%s", s, $1; s = " " }')
   if [ -n "$open" ]; then log "#$n $key left as it is: $open still open on the key"; return 0; fi
@@ -1391,42 +1400,46 @@ instruction_held(){ # instruction_held <n> <key> <gate json> -> 0 when the merge
 # An epic batch not in feature mode lands its base through one epic PR into §0 Default branch, which
 # pass.mjs opens once every child has merged and records as the queue's promotion. Out of draft it is
 # merged as a child is, under the epic's key. Holds its children carried into the base leave it to a
-# person, as pass.mjs says. -> `<n>\t<epic key>\tepic` for one to try, or nothing.
+# person, as pass.mjs says. Whether its children are through is batch-state.mjs promotionReadiness, the answer
+# promotion-owner.mjs and `gate.mjs may-arm` read too. -> `<n>\t<epic key>\tepic` for one to try, or nothing.
 epic_pr(){
-  local line n key carried open st
-  line=$(node --input-type=module - "$DESK_RUN_BIN/batch-state.mjs" "$GATE" "$DESK_QUEUE" <<'NODE'
+  local line n key carried open why st view
+  line=$(node --input-type=module - "$DESK_RUN_BIN/batch-state.mjs" "$DESK_QUEUE" <<'NODE'
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-const [bs, gate, qf] = process.argv.slice(2);
-const { epicBatch, epicChildren, holdThrough } = await import(pathToFileURL(bs).href);
-const { promotionHolds } = await import(pathToFileURL(gate).href);
+const [bs, qf] = process.argv.slice(2);
+const { promotionReadiness, unreadyWhy } = await import(pathToFileURL(bs).href);
 let q = {};
 try { q = JSON.parse(readFileSync(qf, 'utf8')); } catch { process.exit(0); }
-const p = q.promotion || {};
-if (!epicBatch(q) || p.pr == null || p.merged_at) process.exit(0);
-const carried = promotionHolds(Object.values(q.tickets || {}), p.since ?? null).length > 0;
-const open = epicChildren(q).filter((t) => !holdThrough(q.tickets, t.key)).map((t) => t.key);
-console.log([p.pr, q.epic, carried ? 'held' : '-', open.join(', ') || '-'].join('\t'));
+const r = promotionReadiness(q);
+if (r?.kind !== 'epic') process.exit(0);
+console.log([r.pr, q.epic, r.carried.length ? 'held' : '-', r.open.join(', ') || '-', r.ready ? '-' : `epic PR, ${unreadyWhy(r)}`].join('\t'));
 NODE
 ) || return 0
   [ -n "$line" ] || return 0
-  IFS="$TAB" read -r n key carried open <<EOF_EPIC
+  IFS="$TAB" read -r n key carried open why <<EOF_EPIC
 $line
 EOF_EPIC
   # It runs in a $( ): what it logs goes to stderr, so only the PR's line is read.
   # A child still in the batch and not through (batch-state.mjs holdThrough: its current work merged,
   # so not one requeued since its first merge) would land on §0 Default branch half done, so the PR
-  # waits for it.
-  if [ "$open" != - ]; then log "epic PR #$n HELD: child(ren) $open not yet closed out (merged into $BASE_BRANCH, or dropped from the batch)" >&2; return 0; fi
+  # waits for it, and an auto-merge armed on it is turned off (epic_armed).
+  if [ "$open" != - ]; then
+    log "epic PR #$n HELD: child(ren) $open not yet closed out (merged into $BASE_BRANCH, or dropped from the batch)" >&2
+    epic_armed "$n" "$why"
+    return 0
+  fi
   # Read with its state, so an unchanged epic PR reuses its verdict (pr_state): from the mirror with its
   # fingerprint where reads are on (gh_pr_view). The pass records an epic PR that was already open,
   # whoever wrote it: only the handle's own is merged.
-  st=$(gh_pr_view "$n" --repo "$REPO" --json "number,state,isDraft,title,baseRefName,author,$PR_STATE_FIELDS" 2>/dev/null) || st=""
-  [ -z "$st" ] || printf '%s' "$st" | jq -c '[.]' > "$LIST_EPIC" 2>/dev/null || true
-  st=$(printf '%s' "$st" | jq -r --arg me "$AUTHOR" '"\(.state) \(.isDraft) \(if ((.author.login // "") | ascii_downcase) == ($me | ascii_downcase) then "own" else "other" end)"' 2>/dev/null)
+  view=$(gh_pr_view "$n" --repo "$REPO" --json "number,state,isDraft,title,baseRefName,author,$PR_STATE_FIELDS" 2>/dev/null) || view=""
+  [ -z "$view" ] || printf '%s' "$view" | jq -c '[.]' > "$LIST_EPIC" 2>/dev/null || true
+  st=$(printf '%s' "$view" | jq -r --arg me "$AUTHOR" '"\(.state) \(.isDraft) \(if ((.author.login // "") | ascii_downcase) == ($me | ascii_downcase) then "own" else "other" end)"' 2>/dev/null)
   [ -n "$st" ] || { log "epic PR #$n could not be read — not merging it this loop" >&2; return 0; }
   if [ "$carried" = held ]; then
     log "epic PR #$n HELD: its children carried §4 Merge holds into $BASE_BRANCH, so a person merges it" >&2
+    # Read this loop already, so it costs no call of its own.
+    epic_armed "$n" "$why" "$view"
     # Held for the person all the same, so green at a head it gets their one push for that head, but only
     # once it is out of draft: a draft is not yet theirs to merge. Its record is left as it is in draft, so
     # a head already pushed is not pushed again when it leaves draft once more. A closed one gets none.
@@ -1448,18 +1461,52 @@ EOF_EPIC
   esac
 }
 
+# An epic PR held for its children (open, or holds they carried) is not GitHub's to merge either: an
+# auto-merge armed on it, by a session or by hand, would land the half-finished epic once its required
+# checks pass, so it is disarmed (disarm), with the one line saying why and which children are open.
+# Whatever §3b "Promotion owner" says: the epic PR is this driver's to merge, as a child is, and it
+# disarms an armed auto-merge on every PR it holds. Read at most once every PROMOTION_OWNER_SECS while
+# held (it costs a gh call), unless epic_pr read it this loop, and read again next loop when GitHub
+# refused the disarm. It runs inside epic_pr's $( ), so it logs to stderr.
+epic_armed(){ # epic_armed <n> <why> [<the PR as gh pr view read it>]
+  local stamp="$SD/epic-armed-$1-at" now v="${3:-}" g
+  if [ -z "$v" ]; then
+    now=$(date +%s)
+    [ "$now" -ge $(( $(cat "$stamp" 2>/dev/null || echo 0) + PROMOTION_OWNER_SECS )) ] || return 0
+    echo "$now" > "$stamp"
+    v=$(gh pr view "$1" --repo "$REPO" --json state,headRefOid,autoMergeRequest 2>/dev/null </dev/null) || return 0
+  fi
+  g=$(printf '%s' "$v" | jq -c 'select(.state == "OPEN" and .autoMergeRequest != null) | { autoMerge: true, sha: .headRefOid }' 2>/dev/null)
+  [ -n "$g" ] || return 0
+  if disarm "$1" "$g" </dev/null >&2; then log "#$1 auto-merge disarmed: $2" >&2; else rm -f "$stamp"; fi
+}
+
 # The batch's open promotion or epic PR gets one owner record and next step on the queue's promotion,
 # and a feature batch's promotion PR, which this driver owns, has its steps taken: its base synced once
 # it lags past half of §3b "Promotion lag cap (hours)", and it is taken out of draft once green with the
-# base gate passed at its head (promotion-owner.mjs, under §3b "Promotion owner"). Looked at once every
-# PROMOTION_OWNER_SECS at most, since it reads the PR and fetches.
+# base gate passed at its head (promotion-owner.mjs, under §3b "Promotion owner"). While its children
+# are not all merged into the base (batch-state.mjs promotionReadiness), an auto-merge armed on it is turned
+# off: under "Promotion owner" shadow or on, promotion-owner.mjs hands it back as a `disarm` line, which
+# this driver's disarm takes (logged and recorded as every disarm is); the sync and undraft wait for on.
+# Looked at once every PROMOTION_OWNER_SECS at most, since it reads the PR and fetches.
 PROMOTION_OWNER_SECS="${MERGE_DRIVER_PROMOTION_SECS:-300}"
 promotion_owner(){
-  local stamp="$SD/promotion-owner-at" now line
+  local stamp="$SD/promotion-owner-at" now line n sha why
   now=$(date +%s)
   [ "$now" -ge $(( $(cat "$stamp" 2>/dev/null || echo 0) + PROMOTION_OWNER_SECS )) ] || return 0
   echo "$now" > "$stamp"
-  while IFS= read -r line; do [ -n "$line" ] && log "$line"; done <<EOF_OWNER
+  while IFS= read -r line; do
+    case "$line" in
+      '') ;;
+      "disarm$TAB"*)
+        IFS="$TAB" read -r _ n sha why <<EOF_DISARM
+$line
+EOF_DISARM
+        # One GitHub refused is logged by disarm, and tried again at the next look.
+        disarm "$n" "$(jq -cn --arg s "$sha" '{ autoMerge: true, sha: $s }')" </dev/null && log "#$n auto-merge disarmed: $why" ;;
+      *) log "$line" ;;
+    esac
+  done <<EOF_OWNER
 $(DESK_QUEUE="$DESK_QUEUE" DESK_STATE="$DESK_STATE" DESK_GH_REPO="$REPO" DESK_REPO_ROOT="$DESK_REPO_ROOT" node "$DESK_RUN_BIN/promotion-owner.mjs" drive 2>&1)
 EOF_OWNER
 }
@@ -1474,7 +1521,7 @@ ticketless_prs(){
   [ -n "$rec" ] || return 0
   if [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then raw=$(cat "$MERGE_DRIVER_OPEN_PRS" 2>/dev/null) || return 0
   else
-    raw=$(mirror_pr_list "$REPO" open "$BASE_BRANCH" "$PR_LIST_LIMIT" number,isDraft,baseRefName,author 2>/dev/null | by_author "$AUTHOR" "$PR_LIST_LIMIT") || return 0
+    raw=$(open_prs "$REPO" "$BASE_BRANCH" "$AUTHOR" "$PR_LIST_LIMIT" number,isDraft,baseRefName,author) || return 0
   fi
   try_unowned "$rec" "$raw" "no ticket owns it" "no ticket owns"
 }
@@ -1503,8 +1550,8 @@ EOF_UNOWNED
 # loop's. Runs in a $( ) too.
 base_prs(){
   local raw rec
-  # Every author's PRs into the base, filtered to the author here: --author is a GitHub search (by_author).
-  raw=$(mirror_pr_list "$REPO" open "$BASE_BRANCH" "$PR_LIST_LIMIT" "number,title,headRefName,baseRefName,isDraft,body,createdAt,author,$PR_STATE_FIELDS" 2>/dev/null | by_author "$AUTHOR" "$PR_LIST_LIMIT") || { log "could not list the PRs into $BASE_BRANCH" >&2; echo 1 > "$SD/light-unread"; return 0; }
+  # Every author's PRs into the base, filtered to the author here: --author is a GitHub search (open_prs).
+  raw=$(open_prs "$REPO" "$BASE_BRANCH" "$AUTHOR" "$PR_LIST_LIMIT" number,title,headRefName,baseRefName,isDraft,body,createdAt,author states) || { log "could not list the PRs into $BASE_BRANCH" >&2; echo 1 > "$SD/light-unread"; return 0; }
   printf '%s' "$raw" > "$SD/open-prs.json" || { echo 1 > "$SD/light-unread"; return 0; }
   # With each PR's head and checks, so an unchanged one reuses its verdict (pr_state).
   printf '%s' "$raw" > "$LIST_RAW" 2>/dev/null || true
@@ -1567,8 +1614,8 @@ dependabot_prs(){
   # At none no Dependabot PR is tried, so no ask the driver raised still stands.
   if [ "$row" = none ]; then dependabot_drop_asks "  "; return 0; fi
   # Every author's PRs into the base, filtered to Dependabot's here: --author is a GitHub search
-  # (by_author). gh names a GitHub App's PR author app/<its slug>.
-  raw=$(mirror_pr_list "$REPO" open "$BASE_BRANCH" "$PR_LIST_LIMIT" "number,title,isDraft,baseRefName,author,$PR_STATE_FIELDS" 2>/dev/null | by_author app/dependabot "$PR_LIST_LIMIT") || return 0
+  # (open_prs). gh names a GitHub App's PR author app/<its slug>.
+  raw=$(open_prs "$REPO" "$BASE_BRANCH" app/dependabot "$PR_LIST_LIMIT" number,title,isDraft,baseRefName,author states) || return 0
   # With each PR's state, so an unchanged one reuses its verdict (pr_state).
   printf '%s' "$raw" > "$LIST_DEPENDABOT" 2>/dev/null || true
   lines=$(printf '%s' "$raw" | node "$DEPENDABOT" list "$row" 2>/dev/null) || return 0
@@ -1637,7 +1684,7 @@ note_repairs(){
   if [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then
     raw=$(jq -c --arg b "$BASE_BRANCH" '[.[] | select(.baseRefName == $b)]' "$MERGE_DRIVER_OPEN_PRS" 2>/dev/null) || return 0
   else
-    raw=$(mirror_pr_list "$REPO" open "$BASE_BRANCH" "$PR_LIST_LIMIT" number,headRefOid,mergeStateStatus,author 2>/dev/null | by_author "$AUTHOR" "$PR_LIST_LIMIT") || return 0
+    raw=$(open_prs "$REPO" "$BASE_BRANCH" "$AUTHOR" "$PR_LIST_LIMIT" number,baseRefName,author,headRefOid,mergeStateStatus) || return 0
   fi
   while IFS="$TAB" read -r n sha ms; do
     [ -n "$n" ] || continue
@@ -2427,15 +2474,22 @@ while true; do
   if [ -z "$BASE_ONLY" ]; then join_queue_tickets; release_chain; fi
 
   # The light loop's list, with each PR's state, is kept by base_prs below.
-  rm -f "$LIST_RAW" "$LIST_DEPENDABOT" "$LIST_EPIC"; CONFIG_TAG=$(config_tag); MIRROR_MODE=$(mirror_mode)
-  if [ -n "$BASE_ONLY" ]; then list=""; rc=0; else list=$(PRS_RAW="$LIST_RAW" prs open); rc=$?
-    # A page of the list GitHub timed out on, asked again (pr_list).
-    grep '^pr_list: ' "$GH_ERR" 2>/dev/null | while IFS= read -r l; do log "${l#pr_list: }"; done; fi
-  if [ "$rc" -eq 3 ]; then log "the open PRs are unread this loop: $(tail -1 "$GH_ERR" 2>/dev/null) — a fresh copy comes with the mirror's next cycle"; pause 60 1; continue; fi
+  rm -f "$LIST_RAW" "$LIST_DEPENDABOT" "$LIST_EPIC" "$GH_ERR.states"; CONFIG_TAG=$(config_tag); MIRROR_MODE=$(mirror_mode)
+  if [ -n "$BASE_ONLY" ]; then list=""; rc=0; else list=$(PRS_RAW="$LIST_RAW" prs open); rc=$?; fi
+  if [ "$rc" -eq 3 ]; then log "the open PRs are unread this loop: $(gh_err_line "$GH_ERR") — a fresh copy comes with the mirror's next cycle"; pause 60 1; continue; fi
   # Signed out, every later loop fails the same way, so the driver stops and says so: the supervisor
   # reads this line as the reason, rather than a driver that runs and never merges.
-  if [ "$rc" -eq 4 ]; then log "FAIL: gh is signed out ($(tail -1 "$GH_ERR" 2>/dev/null)) — nothing can merge until \`gh auth login\`; stopping"; exit 1; fi
-  [ "$rc" -eq 0 ] || { log "could not list PRs ($(tail -1 "$GH_ERR" 2>/dev/null))"; pause 120 1; continue; }
+  if [ "$rc" -eq 4 ]; then log "FAIL: gh is signed out ($(gh_err_line "$GH_ERR")) — nothing can merge until \`gh auth login\`; stopping"; exit 1; fi
+  # A failed list is tried again after a wait that grows with each failure in a row (list_wait), so a list
+  # GitHub keeps timing out is not asked for every 2 minutes; one refused for the rate limit waits 120s.
+  if [ "$rc" -ne 0 ]; then
+    LIST_RUN=$((LIST_RUN + 1)); wait_s=$(list_wait "$LIST_RUN")
+    if grep -qiE 'rate limit' "$GH_ERR" 2>/dev/null; then wait_s=120; fi
+    log "could not list PRs (gh: $(gh_err_line "$GH_ERR")); $LIST_RUN in a row, tried again in ${wait_s}s"
+    pause "$wait_s" 1; continue
+  fi
+  LIST_RUN=0
+  [ ! -s "$GH_ERR.states" ] || log "could not read the checks of every listed PR (gh: $(gh_err_line "$GH_ERR.states")); each one unread is gated afresh"
   note_repairs </dev/null
   drafts=$(printf '%s\n' "$list" | awk -F'\t' '$2 == "true" { printf "#%s ", $1 }'); [ -n "$drafts" ] && log "draft (still reviewing): $drafts"
   ready=$(printf '%s\n' "$list" | awk -F'\t' '$2 == "false" { print $1 "\t" $3 "\t-" }')
