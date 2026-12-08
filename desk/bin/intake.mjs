@@ -209,8 +209,9 @@ const holdKeys = (holds) => [...holds.held, ...holds.outside, ...holds.merge];
 // options (graphOptions), so who moves a node next reads as the pass reads it. A merge hold is not
 // lifted so (pass/parks.mjs decideMergeHolds lifts it only once Done in Jira). A held ticket's landing is
 // read where its own batch's pass reads it (holderRead): in its repo's GitHub repo and checkout, on its
-// batch's base or that repo's default branch, so a ticket held in another repo's batch is lifted or kept
-// as that repo's pass lifts or keeps it.
+// batch's base or that repo's default branch, with a promotion into that repo's default branch landing it
+// as the pass's `landed` read does (blockerTruth's `via`), so a ticket held in another repo's batch is
+// lifted or kept as that repo's pass lifts or keeps it.
 function deadWait(key, rec, { stateDir, batch, q, keys, outside = [], base }) {
   const mode = deadRootsMode(E.configValue(DEAD_ROOTS_ROW));
   if (mode === 'off' || !keys.length) return null;
@@ -219,13 +220,13 @@ function deadWait(key, rec, { stateDir, batch, q, keys, outside = [], base }) {
     const own = E.repoSlug();
     const graph = buildGraph(loadBatches({ own: { repo: own, batch, stateDir, q: q ?? { tickets: {} } } }).batches, graphOptions());
     roots = graph.deadFrom(stateDir, keys, rec.blockers, { lifts: (from, to, owner) => {
-      if (!from) return outsideLift(to, owner, outside, rec, base);
+      if (!from) return outsideLift(to, owner, outside, rec, { base, via: ownDefault(), where: null });
       const read = holderRead(from, own);
       const held = keysOf(from.t?.held_outside);
       // Another repo whose checkout cannot be read: whether its pass lifts the hold is unknown, so it is
       // no grounds to send the ticket back.
       if (!read) return held.includes(to.key) && !personMoves(owner());
-      return outsideLift(to, owner, held, from.b?.triage?.(from.key), read.base, read.where);
+      return outsideLift(to, owner, held, from.b?.triage?.(from.key), read);
     } });
   } catch (e) { return { send: false, line: `desk-waits: whether ${key} waits on a dead root could not be read (${String(e?.message ?? e).split('\n')[0]}), so it is admitted as before` }; }
   if (!roots.length) return null;
@@ -236,31 +237,36 @@ function deadWait(key, rec, { stateDir, batch, q, keys, outside = [], base }) {
 }
 
 // Whether the pass lifts a ticket's hold on wait-graph node `to`: one of its outside holds (`outside`),
-// open in Jira with its code on `base` (landedOutside, by its triage record `rec`), that the person does
-// not move next (`owner()`, the graph's { owner, outside } for it).
-// `where` ({ repo, root }, null for this repo) is where its landing is read (blockerTruth).
-const outsideLift = (to, owner, outside, rec, base, where = null) => !!rec && outside.includes(to.key) && !personMoves(owner()) && landedOutside(to.key, rec, base, where);
+// open in Jira with its code on `read.base` (landedOutside, by its triage record `rec`), that the person
+// does not move next (`owner()`, the graph's { owner, outside } for it).
+const outsideLift = (to, owner, outside, rec, read) => !!rec && outside.includes(to.key) && !personMoves(owner()) && landedOutside(to.key, rec, read);
 
-// Where the pass of wait-graph node `from`'s batch reads a landing: { base, where }, `where` null for this
-// repo (`own`, its slug) and { repo, root } for another configured one (its §0 GitHub repo and §2 Primary
-// repo root), `base` that batch's base or its repo's default branch. Null for another repo whose checkout
-// is unset or missing, where nothing can be read.
+// This repo's §0 Default branch, which the pass reads a promotion into as landing (pass.mjs REPO_DEFAULT).
+const ownDefault = () => E.configValue('default-branch') || 'main';
+
+// Where the pass of wait-graph node `from`'s batch reads a landing: { base, via, where }. `where` is null
+// for this repo (`own`, its slug) and { repo, root } for another configured one (its §0 GitHub repo and §2
+// Primary repo root); `base` is that batch's base, else its repo's default branch; `via` is its repo's
+// default branch (blockerTruth). Null for another repo whose checkout is unset or missing, where nothing
+// can be read.
 function holderRead(from, own) {
-  if (!from.repo || from.repo === own) return { base: from.b?.q?.base ?? (E.configValue('default-branch') || 'main'), where: null };
+  if (!from.repo || from.repo === own) return { base: from.b?.q?.base ?? ownDefault(), via: ownDefault(), where: null };
   const root = E.repoDirs(from.repo).root;
   if (!root || !existsSync(root)) return null;
   const repo = E.repoConfigValue(from.repo, 'gh-repo') ?? from.repo.replace('__', '/');
-  return { base: from.b?.q?.base ?? (E.repoConfigValue(from.repo, 'default-branch') || 'main'), where: { repo, root } };
+  const via = E.repoConfigValue(from.repo, 'default-branch') || 'main';
+  return { base: from.b?.q?.base ?? via, via, where: { repo, root } };
 }
 
-// Whether `key`, an outside blocker of `rec` (holdsFor), is open in Jira but has its code on
-// `base` by git with no PR of it left open, as the pass reads one landed (pass/parks.mjs outsideLanded,
-// both by desk-q-eta.mjs openLanded). One Done is held outside only while it has not landed (holdsFor).
-// `where` ({ repo, root }) reads it in another repo's GitHub repo and checkout (blockerTruth).
-export function landedOutside(key, rec, base, where = null) {
+// Whether `key`, an outside blocker of `rec` (holdsFor), is open in Jira but has its code on `base` by git
+// with no PR of it left open, as the pass reads one landed (pass/parks.mjs outsideLanded, both by
+// desk-q-eta.mjs openLanded). One Done is held outside only while it has not landed (holdsFor). `via` and
+// `where` are blockerTruth's: the default branch a promotion into lands it through, and the other repo's
+// GitHub repo and checkout to read it in.
+export function landedOutside(key, rec, { base, via = base, where = null }) {
   const b = (Array.isArray(rec.blockers) ? rec.blockers : []).find((e) => e?.key === key);
   if (!b || b.category === 'done') return false;
-  return openLanded(b, isEpic({ name: b.type }) ? null : blockerTruth(key, base, base, where));
+  return openLanded(b, isEpic({ name: b.type }) ? null : blockerTruth(key, base, via, where));
 }
 
 // `gh pr list` on `repo` with `args`, as an array, or null when GitHub cannot be read.

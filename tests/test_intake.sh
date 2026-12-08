@@ -1110,6 +1110,21 @@ rec DR-16 A '"blockers":[{"key":"OB-1","category":"new","type":"Story"}]'
 out16=$(admit DR-16); rc16=$?
 check "DS-1140 negative control: landed only in this repo, not in the holding batch's, it is still sent back as a dead root" \
   '[ $rc16 -eq 11 ] && grep -q "^not admitted DR-16: desk-waits: DR-16 would wait on L-9, which will not clear" <<< "$out16" && [ "$(qget tickets.DR-16)" = undefined ]'
+# The holding batch runs on a feature base, feat/ob, and L-9 merged into epic/L9, which was promoted into
+# acme/other's main by a squash whose commit feat/ob holds: that pass's landed read (blockerTruth with its
+# repo's default branch as `via`) lifts OB-1's hold, so DR-17 is admitted. The checkout is $T/repo.
+cp "$T/prs.dr.json" "$T/prs.json"; cp "$T/promos.json" "$T/promos.dr.json"
+printf '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/other` |\n\n## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | `%s` |\n' "$T/repo" > "$T/cfg/repos/acme__other/config.md"
+git -C "$T/repo" push -q origin "$L5SHA:refs/heads/feat/ob"; git -C "$T/repo" fetch -q origin
+printf '{"version":1,"batch":"OB","base":"feat/ob","tickets":{"OB-1":{"key":"OB-1","state":"held","held_by":"L-9","held_outside":"L-9"}}}\n' > "$OTQ"
+printf '[{"number":203,"state":"MERGED","title":"fix: L-9 x","headRefName":"fix/L-9-x","baseRefName":"epic/L9","mergedAt":"2026-11-01T10:00:00Z"}]\n' > "$T/prs.other.json"
+printf '[{"number":95,"headRefName":"epic/L9","baseRefName":"main","mergedAt":"2026-11-03T09:00:00Z","mergeCommit":{"oid":"%s"}}]\n' "$L5SHA" > "$T/promos.json"
+rec DR-17 A '"blockers":[{"key":"OB-1","category":"new","type":"Story"}]'
+out17=$(admit DR-17); rc17=$?
+check "DS-1140 held in another repo's feature batch on a blocker squash-promoted into that repo's main, which its base holds: admitted, as that pass lifts it" \
+  '[ $rc17 -eq 0 ] && ! grep -q "desk-waits" <<< "$out17" && [ "$(qget tickets.DR-17)" != undefined ]'
+git -C "$T/repo" push -q origin --delete feat/ob
+mv "$T/promos.dr.json" "$T/promos.json"; rm -f "$T/prs.other.json"
 mv "$T/prs.dr.json" "$T/prs.json"; rm -rf "$T/cfg/repos/acme__other" "$(dirname "$OTQ")" "$OTS"
 config yes; rm -f "$DESK_QUEUE"; [ -e "$T/queue.dr" ] && mv "$T/queue.dr" "$DESK_QUEUE"
 # #1312: a blocker in the batch Done in Jira (its first merge moved it there) that went round again since
