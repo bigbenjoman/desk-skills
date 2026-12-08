@@ -294,7 +294,7 @@ const env = (seq, e, atTime = `2026-11-20T10:00:${String(seq).padStart(2, '0')}Z
   const a = { batch: 'B1', version: 3, tickets: { 'DS-1': { key: 'DS-1', state: 'running', log_bytes: 10, pr_status: { state: 'OPEN' } }, 'DS-2': { key: 'DS-2', state: 'queued' } } };
   const b = { batch: 'B1', version: 4, tickets: { 'DS-1': { key: 'DS-1', state: 'parked', log_bytes: 99, idle_passes: 2, progress_at: 'x' }, 'DS-2': { key: 'DS-2', state: 'queued' } } };
   t('AC10 the ticket and field, with both values', j(L.diffQueues(a, b)), j([{ ticket: 'DS-1', field: 'state', before: 'running', after: 'parked' }]));
-  t('AC10 the projection-only fields are the design\'s six', j(L.PROJECTION_ONLY), j(['log_bytes', 'idle_passes', 'pr_status', 'suite_wait_since', 'progress_sha', 'progress_at']));
+  t('AC10 the projection-only fields are the design\'s six, and DS-1105\'s output clock', j(L.PROJECTION_ONLY), j(['log_bytes', 'idle_passes', 'pr_status', 'suite_wait_since', 'progress_sha', 'progress_at', 'output_at']));
   t('AC10 the same queue has no difference', L.diffQueues(a, structuredClone(a)).length, 0);
   t('AC10 key order inside a value is no difference', L.diffQueues({ tickets: { A: { r: { x: 1, y: 2 } } } }, { tickets: { A: { r: { y: 2, x: 1 } } } }).length, 0);
 }

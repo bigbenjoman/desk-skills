@@ -2,7 +2,8 @@
 // implementation for the pass (pass.mjs, its fix tries and outage step) and the merge driver
 // (stale-base.mjs, before it re-runs a red ready PR): the job's check runs at the PR's exact merge base,
 // and its newest completed run among the newest commits the default branch has gained since that merge
-// base (latestOnBase says how many). Each read once per reader (`cache`); one gh cannot read is unknown.
+// base (latestOnBase says how many). Each commit's check runs are read once per reader (`cache`), every
+// job's answered from that one read; one gh cannot read is unknown.
 //
 // makeBaseReads({ gh, repo, branch, cached }): gh(args) -> { ok, out } runs `gh` with args; cached(key,
 // read) memoises a read for the reader's lifetime (the pass gives its own, which its other reads share;
@@ -20,15 +21,39 @@ export const memo = (cache = new Map()) => (key, read) => {
 };
 
 export function makeBaseReads({ gh, repo, branch, cached = memo() }) {
-  const checkRunsAt = (sha, name) => cached(`check-runs:${sha}:${name}`, () => {
-    const r = gh(['api', `repos/${repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&filter=latest&per_page=100`, '--jq', '[.check_runs[] | {status, conclusion, details_url}]']);
-    try { return r.ok ? JSON.parse(r.out) : null; } catch { return null; }
+  // Every job's latest check runs at a commit, read in one call and kept per reader: a walk asks about one
+  // job at a time, and every PR's walk crosses the same base commits, so reading by name made one call per
+  // job per commit (several hundred a pass for jobs the base never runs, past the supervisor's timeout).
+  // -> Map name -> [{ status, conclusion, details_url }], or null unread (then each job is read by name).
+  const runsByName = (sha) => cached(`check-runs:${sha}`, () => {
+    const r = gh(['api', `repos/${repo}/commits/${sha}/check-runs?filter=latest&per_page=100`, '--paginate', '--jq', '.check_runs[] | {name, status, conclusion, details_url}']);
+    if (!r.ok) return null;
+    const byName = new Map();
+    try {
+      for (const line of r.out.split('\n').filter(Boolean)) {
+        const { name, ...run } = JSON.parse(line);
+        if (!byName.has(name)) byName.set(name, []);
+        byName.get(name).push(run);
+      }
+    } catch { return null; }
+    return byName;
   });
-  // Where a head stands: the default branch's tip and its merge base with it, or null unread.
+  // One job's latest check runs at a commit: from the commit's one read, else read by its name.
+  const checkRunsAt = (sha, name) => {
+    const all = runsByName(sha);
+    if (all) return all.get(name) ?? [];
+    return cached(`check-runs:${sha}:${name}`, () => {
+      const r = gh(['api', `repos/${repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&filter=latest&per_page=100`, '--jq', '[.check_runs[] | {status, conclusion, details_url}]']);
+      try { return r.ok ? JSON.parse(r.out) : null; } catch { return null; }
+    });
+  };
+  // Where a head stands: the default branch's tip and its merge base with it, with the merge base's
+  // commit time where GitHub gives one (`merge_base_at`), or null unread.
   const baseAtOf = (head) => cached(`base-at:${head}`, () => {
-    const r = gh(['api', `repos/${repo}/compare/${encodeURIComponent(branch)}...${head}`, '--jq', '[.base_commit.sha, .merge_base_commit.sha] | @tsv']);
-    const [base_sha, merge_base] = r.ok ? r.out.split('\t') : [];
-    return /^[0-9a-f]{40}$/.test(base_sha ?? '') && /^[0-9a-f]{40}$/.test(merge_base ?? '') ? { base_sha, merge_base } : null;
+    const r = gh(['api', `repos/${repo}/compare/${encodeURIComponent(branch)}...${head}`, '--jq', '[.base_commit.sha, .merge_base_commit.sha, .merge_base_commit.commit.committer.date] | @tsv']);
+    const [base_sha, merge_base, at] = r.ok ? r.out.trim().split('\t') : [];
+    if (!/^[0-9a-f]{40}$/.test(base_sha ?? '') || !/^[0-9a-f]{40}$/.test(merge_base ?? '')) return null;
+    return { base_sha, merge_base, ...(Number.isFinite(Date.parse(at ?? '')) ? { merge_base_at: at } : {}) };
   });
   const mergeBaseOf = (head) => baseAtOf(head)?.merge_base ?? null;
   // The default branch's own commits since a merge base, newest first: its first-parent line from its

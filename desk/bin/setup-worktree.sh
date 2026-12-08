@@ -82,6 +82,8 @@ if [ "${1:-}" = "--for-worker" ]; then FOR_WORKER=1; shift; fi
 if [ -n "$FOR_WORKER" ]; then
   KEYS="$(node "$DESK_ENV_DIR/env-secrets.mjs" names --keep-runtime </dev/null)" || { echo "FAIL: could not list the key variables to clear" >&2; exit 1; }
   while IFS= read -r v; do [ -n "$v" ] && unset "$v"; done <<< "$KEYS"
+  # Every command it runs goes through with-lock.sh, which clears the rest but for an install.
+  export DESK_NO_KEYS=1
 fi
 FROZEN=""; FROZEN_DIR=""
 if [ "${1:-}" = "--frozen" ]; then FROZEN="${2:?--frozen needs a commit and a directory}"; FROZEN_DIR="${3:?--frozen needs a commit and a directory}"; shift 3; fi
@@ -89,7 +91,7 @@ TICKET="${1:?usage: setup-worktree.sh [--for-worker] [--frozen <commit> <dir>] [
 BRANCH="${2:?usage: setup-worktree.sh [--for-worker] [--frozen <commit> <dir>] [--batch <name>] <TICKET> <branch>}"
 
 # The ticket names a directory and a database: its shape is checked first (no /, no ..).
-[ -n "$FROZEN" ] || node "$DESK_ENV_MJS" ticket-kind "$TICKET" >/dev/null || exit 2
+[ -n "$FROZEN" ] || node "$DESK_ENV_CLI" ticket-kind "$TICKET" >/dev/null || exit 2
 desk_load_paths || exit 1
 
 MAIN="$DESK_REPO_ROOT"
@@ -108,8 +110,8 @@ cfg_opt() { local v; if v="$(desk_cfg "$1" 2>/dev/null)" && [ -n "$v" ]; then pr
 # never run as a command and a note in backticks is never read as a value.
 cfg_items() {
   local rc=0
-  ROW="$(node "$DESK_ENV_MJS" "$1" "$2" 2>/dev/null)" || rc=$?
-  [ "$rc" != 4 ] || fail "$(node "$DESK_ENV_MJS" "$1" "$2" 2>&1 >/dev/null || true)"
+  ROW="$(node "$DESK_ENV_CLI" "$1" "$2" 2>/dev/null)" || rc=$?
+  [ "$rc" != 4 ] || fail "$(node "$DESK_ENV_CLI" "$1" "$2" 2>&1 >/dev/null || true)"
   [ "$rc" = 0 ]
 }
 
@@ -117,7 +119,7 @@ cfg_items() {
 # A new worktree is cut only on a name a worker can push. A finished one is handed back on the branch
 # it is already on (checked against it below), so a kept round still resumes.
 if [ ! -d "$WT" ] || [ -f "$MARKER" ]; then
-  WHY=$(node "$DESK_ENV_MJS" branch-check "$BRANCH" 2>&1) || fail "${WHY#desk: }"
+  WHY=$(node "$DESK_ENV_CLI" branch-check "$BRANCH" 2>&1) || fail "${WHY#desk: }"
 fi
 
 # ---- toolchain ---------------------------------------------------------------------------------
@@ -147,8 +149,7 @@ if [ -n "$INSTALL_CMDS" ]; then
 fi
 
 run_tool() { # run_tool <dir relative to the worktree> <configured command> [<with-lock.sh lock>]
-  if [ -n "${3:-}" ]; then ( cd "$WT/$1" && bash "$DESK_ENV_DIR/with-lock.sh" "$3" -- sh -c "${PREFIX:+$PREFIX }$2" )
-  else ( cd "$WT/$1" && sh -c "${PREFIX:+$PREFIX }$2" ); fi
+  ( cd "$WT/$1" && bash "$DESK_ENV_DIR/with-lock.sh" "${3:-nolock}" -- sh -c "${PREFIX:+$PREFIX }$2" )
 }
 run_cmds() { # run_cmds <DIR<TAB>CMD lines> [<lock>] — every item, each in its directory; stops at the first failure
   local d c
@@ -621,13 +622,35 @@ to_origin_tip(){ # to_origin_tip <worktree>
   say "brought $BRANCH to origin's tip $(git -C "$1" rev-parse --short=12 HEAD)"
 }
 
+# A kept worktree on another branch (or detached) is switched to the ticket's branch only when nothing
+# can be lost: no changes, no untracked files, and HEAD at the very commit the ticket's branch is at (the
+# local branch, else origin's). An adopted PR's -takeover branch, cut at the original's head, is so.
+# Anything else fails as before, naming the branch the worktree is on and what holds it there.
+switch_kept() {
+  local have="$1" on="branch '${1:-?}'" ref target head st why
+  [ -n "$have" ] || on="a detached HEAD"
+  why="$WT is on $on, not $BRANCH — refusing to hand it out for this ticket"
+  if git -C "$MAIN" show-ref --verify --quiet "refs/heads/$BRANCH"; then ref="refs/heads/$BRANCH"
+  elif git -C "$MAIN" show-ref --verify --quiet "refs/remotes/origin/$BRANCH"; then ref="refs/remotes/origin/$BRANCH"
+  else fail "$why: $BRANCH is neither a local branch nor on origin"; fi
+  target="$(git -C "$MAIN" rev-parse "$ref^{commit}")"; head="$(git -C "$WT" rev-parse HEAD 2>/dev/null || true)"
+  [ "$head" = "$target" ] || fail "$why: it is at ${head:0:12}, and $BRANCH at ${target:0:12}"
+  st="$(git -C "$WT" status --porcelain --untracked-files=normal 2>&1)" || fail "$why: git cannot read it: $st"
+  [ -z "$st" ] || fail "$why: it has changes:
+$st"
+  local check; check=$(node "$DESK_ENV_CLI" branch-check "$BRANCH" 2>&1) || fail "${check#desk: }"
+  if [ "$ref" = "refs/heads/$BRANCH" ]; then free_branch; git -C "$WT" checkout --quiet "$BRANCH" || fail "$why: git checkout $BRANCH failed"
+  else git -C "$WT" checkout --quiet -b "$BRANCH" --track "origin/$BRANCH" || fail "$why: git checkout -b $BRANCH origin/$BRANCH failed"; fi
+  say "$WT was on $on, clean and at ${target:0:12}, the commit $BRANCH is at — switched it to $BRANCH"
+}
+
 mkdir -p "$DESK_WORKTREES_DIR"
 step_done config
 
 if [ -d "$WT" ] && [ ! -f "$MARKER" ]; then
   say "worktree already exists at $WT — leaving its code alone"
   have_branch="$(git -C "$WT" branch --show-current 2>/dev/null || true)"
-  [ "$have_branch" = "$BRANCH" ] || fail "$WT is on branch '${have_branch:-?}', not $BRANCH — refusing to hand it out for this ticket"
+  [ "$have_branch" = "$BRANCH" ] || switch_kept "$have_branch"
   to_origin_tip "$WT"; step_done checkout
   # ...but ALWAYS re-sync the harness rules and the agent links (a worktree created before either
   # existed has none), and re-apply the database rule, so the `database=` line below is true now.

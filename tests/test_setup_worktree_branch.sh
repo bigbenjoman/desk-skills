@@ -7,7 +7,7 @@
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"; T="$(cd "$(mktemp -d)" && pwd -P)"
+S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"; T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-setup-wt-branch.XXXXXX")" && pwd -P)"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; mkdir -p "$HOME"
 : > "$GIT_CONFIG_GLOBAL"; git config --global user.email t@example.com; git config --global user.name t
@@ -166,5 +166,32 @@ remote_only claude/t-33; git -C "$T/repo" fetch -q origin; git -C "$T/repo" bran
 tip=$(advance claude/t-33)
 out=$(DESK_BRANCH_FROM_ORIGIN=1 bash "$B/setup-worktree.sh" --for-worker T-33 claude/t-33 2>&1); rc=$?
 check "#1003 a local branch behind origin is checked out at origin's tip" '[ $rc -eq 0 ] && on_branch "$T/wt/T-33" claude/t-33 && [ "$(git -C "$T/wt/T-33" rev-parse HEAD)" = "$tip" ]'
+
+# DS-1318: a kept worktree on the original branch, clean and at the commit an adopted -takeover branch is
+# at, is switched to the -takeover branch; one with changes, or at another commit, still fails.
+takeover() { # takeover <n>: T-<n>'s kept worktree on fix/T-<n>, with fix/T-<n>-takeover cut at its head.
+  git -C "$T/repo" branch -q "fix/T-$1" main; git -C "$T/repo" push -q origin "fix/T-$1"
+  bash "$B/setup-worktree.sh" --for-worker "T-$1" "fix/T-$1" >/dev/null 2>&1
+  git -C "$T/repo" branch -q "fix/T-$1-takeover" "fix/T-$1"; git -C "$T/repo" push -q origin "fix/T-$1-takeover"
+}
+takeover 41; W="$T/wt/T-41"; sha=$(git -C "$W" rev-parse HEAD)
+out=$(bash "$B/setup-worktree.sh" --for-worker T-41 fix/T-41-takeover 2>&1); rc=$?
+check "DS-1318 AC2 a clean worktree at the takeover branch's commit is switched to it" '[ $rc -eq 0 ] && on_branch "$W" fix/T-41-takeover && [ "$(git -C "$W" rev-parse HEAD)" = "$sha" ] && [[ "$out" == *"switched it to fix/T-41-takeover"* ]] && [[ "$out" == *"branch=fix/T-41-takeover"* ]]'
+check "DS-1318 AC2 the original branch is left where it was" '[ "$(git -C "$T/repo" rev-parse fix/T-41)" = "$sha" ]'
+takeover 42; W="$T/wt/T-42"; git -C "$T/repo" branch -q -D fix/T-42-takeover; git -C "$T/repo" fetch -q origin
+out=$(bash "$B/setup-worktree.sh" --for-worker T-42 fix/T-42-takeover 2>&1); rc=$?
+check "DS-1318 a takeover branch only origin has is checked out tracking origin" '[ $rc -eq 0 ] && on_branch "$W" fix/T-42-takeover && [ "$(git -C "$W" rev-parse --abbrev-ref "@{u}")" = origin/fix/T-42-takeover ]'
+takeover 43; W="$T/wt/T-43"; printf 'dirty\n' > "$W/a.txt"
+out=$(bash "$B/setup-worktree.sh" --for-worker T-43 fix/T-43-takeover 2>&1); rc=$?
+check "DS-1318 one with changes still fails, left on its branch" '[ $rc -ne 0 ] && [[ "$out" == *"is on branch '"'"'fix/T-43'"'"', not fix/T-43-takeover"*"changes"*"a.txt"* ]] && on_branch "$W" fix/T-43 && grep -qx dirty "$W/a.txt"'
+takeover 44; W="$T/wt/T-44"; : > "$W/new.txt"
+out=$(bash "$B/setup-worktree.sh" --for-worker T-44 fix/T-44-takeover 2>&1); rc=$?
+check "DS-1318 one with untracked files still fails" '[ $rc -ne 0 ] && [[ "$out" == *"new.txt"* ]] && on_branch "$W" fix/T-44'
+takeover 45; W="$T/wt/T-45"; printf 'more\n' > "$W/a.txt"; git -C "$W" commit -q -am more
+out=$(bash "$B/setup-worktree.sh" --for-worker T-45 fix/T-45-takeover 2>&1); rc=$?
+check "DS-1318 one at another commit still fails, naming both" '[ $rc -ne 0 ] && [[ "$out" == *"refusing to hand it out"*"fix/T-45-takeover at"* ]] && on_branch "$W" fix/T-45'
+takeover 46; W="$T/wt/T-46"
+out=$(bash "$B/setup-worktree.sh" --for-worker T-46 fix/T-46-gone 2>&1); rc=$?
+check "DS-1318 a branch that exists nowhere still fails" '[ $rc -ne 0 ] && [[ "$out" == *"neither a local branch nor on origin"* ]] && on_branch "$W" fix/T-46'
 
 echo "setup-worktree branch: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

@@ -107,6 +107,13 @@ Once that PR is open it closes each older open vendor PR whose every upgrade it 
 already pins at the same commit, naming the new one, and leaves open any other. A run whose upgrades leave `vendor/` as
 `main` has it opens no PR.
 
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| A skill says there is no config for this repo | Run `/desk-setup` in that repo. `desk-env where` shows the slug it looked up; a clone with no GitHub `origin` gets a `local__…` slug of its own, so its config is separate from any clone that has one |
+| A green PR is never merged by autopilot | It touches a §4 Merge holds path, has outstanding review feedback, has no clean §4 Local review verdict at its head, needs an approving review that GitHub requires, or `pr-merge-green` / `autopilot-merge` is not `yes` and merging was not approved for the batch at Stage 3 |
+
 ## Skills, one copy each
 
 Every skill on the machine, desk's or anyone else's, has **one real copy** in

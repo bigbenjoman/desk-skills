@@ -58,6 +58,10 @@ still TODO: <rows>
 The `git / PR` line goes on with the GitHub issue rows: `close-linked-issue <a> · issue-create <a> ·
 issue-comment <a>`.
 
+A `sentry` line follows the `services` line: `sentry    : org <slug / none> · projects <slugs / none> ·
+env <environment / none> · token <file, mode 600 / missing / readable by others> · read <a> ·
+investigator <a> · rule <query; events >= n; users >= n / none> · per day <n> · labels <…/none>`.
+
 Started from another repo (step 2's *Starting from another repo*), add one line under the block:
 `copied yes: <key> · <key> … (from <owner/name>)`, naming every §3 and §3b row written `yes` from the
 start-point table without being asked one by one, or `none`.

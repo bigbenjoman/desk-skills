@@ -564,11 +564,33 @@ check "DS-143 and is asked" 'echo "$out" | grep -q "^NOTIFY: .*N-1"'
 out=$(node "$B/answer.mjs" N-1 "not now" 2>&1)
 reg="$T/state-d/not-now.jsonl"
 check "DS-143 AC5 a not-now answer lands in the register with the question, date and inputs" 'echo "$out" | grep -q "N-1: put off in" && node -e "const e = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\").trim()); process.exit(e.question === process.argv[2] && /^20/.test(e.at) && e.inputs[\"pr-head\"] === \"a1\" && e.ticket === \"N-1\" ? 0 : 1)" "$reg" "$NQ"'
+# DS-1110 AC6: a put-off past its deadline (here N-9's, a week after 2026-01-01) is said once by the next pass.
+node -e 'import(process.argv[1]).then((m) => m.addPutOff(m.putOffEntry({ question: "Which tier for N-9?", ticket: "N-9", inputs: {}, at: "2026-01-01T09:00:00.000Z" }), process.argv[2]))' "$B/not-now.mjs" "$T/state-d"
+node -e 'import(process.argv[1]).then((m) => m.addPutOff(m.putOffEntry({ ticket: "cloud-archive:n9", cause: "cloud-archive", subject: "", question: "cloud-archive:n9 cloud-archive", inputs: {}, at: "2026-01-01T09:00:00.000Z" }), process.argv[2]))' "$B/not-now.mjs" "$T/state-d"
+# DS-1110 AC4: a legacy entry, migrated by another reader before the pass, is reported by the next pass, once.
+node -e 'import(process.argv[1]).then((m) => { require("fs").appendFileSync(m.notNowPath(process.argv[2]), JSON.stringify({ key: m.questionKey("Old one for N-8?"), question: "Old one for N-8?", ticket: "N-8", at: new Date().toISOString(), inputs: {}, hash: m.inputsHash({}) }) + "\n"); m.readRegister(process.argv[2]); })' "$B/not-now.mjs" "$T/state-d"
 out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1110 AC4 a migration another reader wrote is reported by the next pass" 'echo "$out" | grep -qF "not-now register: 1 entry keyed by question alone moved to keys by ticket, cause and subject"'
+check "DS-1110 an archive item past its deadline is not said to resurface, its sessions being kept off by their own marks" '! echo "$out" | grep -qF "cloud-archive:n9"'
 check "DS-143 AC6 a parked question put off is no longer waiting on the person" '! echo "$out" | grep -q "^NOTIFY: .*N-1"'
+check "DS-1110 AC6 a put-off past its deadline is said once under WAITING ON YOU" 'echo "$out" | awk "/^WAITING ON YOU/,0" | grep -qF "N-9: Which tier for N-9? — It was put off on 2026-01-01 until 2026-01-08, which has passed. It is no longer put off." && grep -q "\"resurfaced_at\"" "$reg"'
 nlog a1; q set N-1 state=running
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-143 AC6 the same question with unchanged inputs is not asked again" '[ "$(field N-1 state)" = "\"parked\"" ] && ! echo "$out" | grep -q "^NOTIFY: .*N-1" && echo "$out" | grep -q "^  N-1: $NQ (put off on 20"'
+check "DS-1110 AC6 the next pass does not say it again" '! echo "$out" | grep -qF "N-9: Which tier for N-9?"'
+check "DS-1110 AC4 nor report the migration again" '! echo "$out" | grep -qF "keyed by question alone moved"'
+# DS-1110: a dry-run pass may read the register but never writes it, the wait graph's read of every batch's
+# register included. Real legacy lines (tests/fixtures/not-now-legacy-real.jsonl, scrubbed) are appended
+# unmigrated; the dry pass must leave the register, its legacy copy and the state folder's listing as they were.
+cp "$reg" "$reg.before-dry"
+cat "$SRC/tests/fixtures/not-now-legacy-real.jsonl" >> "$reg"
+cp "$reg" "$reg.dry-expect"
+legacy="$T/state-d/not-now.legacy.json"; legacy_was=$(cat "$legacy" 2>/dev/null || echo none)
+ls_was=$(ls -a "$T/state-d")
+out=$(AUTOPILOT_DRY_RUN=1 node "$B/pass.mjs" 2>&1)
+check "DS-1110 a dry-run pass says what it would migrate" 'echo "$out" | grep -qF "not-now register (dry run): would move"'
+check "DS-1110 a dry-run pass leaves a legacy register byte for byte as it was, its legacy copy and the folder too" 'cmp -s "$reg" "$reg.dry-expect" && [ "$(cat "$legacy" 2>/dev/null || echo none)" = "$legacy_was" ] && [ "$(ls -a "$T/state-d")" = "$ls_was" ]'
+mv "$reg.before-dry" "$reg"; rm -f "$reg.dry-expect"
 cp "$reg" "$reg.ok"; printf '{"key": "torn\n' >> "$reg"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-143 AC8 an unreadable register is reported, and the put-off question asked as usual" 'echo "$out" | awk "/^WAITING ON YOU/,0" | grep -q "not-now register: unreadable" && echo "$out" | grep -q "^NOTIFY: .*N-1"'
@@ -629,8 +651,8 @@ q set N-3 state=done; q set N-4 state=done
 
 # The check-in digest. C-1 parks on a broken live service, C-2 on an ordinary question; a last digest
 # dated in the future keeps the check-in itself out of the way until it is removed.
-export DESK_QUEUE="$T/queue-c.json" DESK_AUTOPILOT_STATE="$T/state-c" DESK_DIGEST_DIR="$T/digest"; mkdir -p "$T/state-c/logs" "$T/digest"
-echo '{"slot":"9999-01-01T00:00","through":"9999-01-01T00:00:00.000Z"}' > "$T/digest/last.json"
+export DESK_QUEUE="$T/queue-c.json" DESK_AUTOPILOT_STATE="$T/state-c" DESK_DIGEST_DIR="$T/digest"; mkdir -p "$T/state-c/logs"
+digest_sent "$T/digest"
 q init c
 for k in C-1 C-2 C-3; do q add "$k"; done
 q park C-1 "PRODUCTION BROKEN: checkout returns 500 on every order"; q park C-2 "which empty-state copy?"; q set C-3 state=done
@@ -638,6 +660,16 @@ out=$(node "$B/pass.mjs" --json 2>&1)
 pushes(){ echo "$out" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).push.map(p=>p.key).join(" ")))'; }
 check "DS-140 AC9 a production-broken park is pushed at once, alone" 'pushes | grep -qxE "urgent:[^ ]+:C-1"'
 check "DS-140 AC10 an ordinary park is not pushed between check-ins" '! pushes | grep -q C-2'
+# DS-1110: with a production-broken park pushed, the pass checks whether a session holds it (pushClaim).
+# A dry run must make that check on a read-only register: real legacy lines (scrubbed) left byte for byte,
+# no legacy copy written, the state folder's listing unchanged.
+regc="$T/state-c/not-now.jsonl"
+cp "$SRC/tests/fixtures/not-now-legacy-real.jsonl" "$regc"
+lsc_was=$(ls -a "$T/state-c")
+out=$(AUTOPILOT_DRY_RUN=1 node "$B/pass.mjs" --json 2>&1)
+check "DS-1110 a dry run still pushes the production-broken park" 'pushes | grep -qxE "urgent:[^ ]+:C-1"'
+check "DS-1110 a dry run checking a pushed park's claim writes no migration into the register" 'cmp -s "$regc" "$SRC/tests/fixtures/not-now-legacy-real.jsonl" && [ ! -e "$T/state-c/not-now.legacy.json" ] && [ "$(ls -a "$T/state-c")" = "$lsc_was" ]'
+rm -f "$regc"
 printf '%s\n' '{"id":"o1","override_of":"d1","at":"2026-10-22T09:00:00.000Z","repo":"acme/widgets","ticket":"C-3","question":"Badge colour?","was":"brand","chose":"neutral","by":"Ben"}' > "$T/state-c/decisions.jsonl"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-140 AC8 the next pass lists an overridden decision under WAITING ON YOU" 'echo "$out" | awk "/^WAITING ON YOU/,0" | grep -qF "C-3: decision overridden — \"Badge colour?\" is now \"neutral\" (was \"brand\"), by Ben at 2026-10-22T09:00:00.000Z"'
@@ -664,6 +696,9 @@ check "DS-140 AC1 a pass past a slot builds the digest and pushes it" 'pushes | 
 first=$(pushes); pages=$(ls "$T/digest"/*.md | wc -l)
 out=$(node "$B/pass.mjs" --json 2>&1)
 check "DS-140 AC4 the next pass builds no second page, and carries the same key for a failed notification to retry" '[ "$(ls "$T/digest"/*.md | wc -l)" = "$pages" ] && [ "$(pushes | grep -o "digest:[^ ]*")" = "$(echo "$first" | grep -o "digest:[^ ]*")" ]'
+# The digest checks are done: out of the way again, so a later pass that crosses a check-in time builds
+# no page (tests/compare_pass.sh's two trees would cross it at different runs).
+digest_sent "$T/digest"
 { cat "$T/config.md"; printf '\n## 3b. Cost and autonomy\n| Field | Recommended | Your setting |\n|---|---|---|\n| Check-in times | `08:00, 17:00` | `8am and 5pm` |\n'; } > "$T/config-c.md"
 q add C-4; q set C-4 state=triaged lane=A branch=fix/C-4
 out=$(DESK_CONFIG="$T/config-c.md" node "$B/pass.mjs" 2>&1)
@@ -935,11 +970,16 @@ q add W-2; q set W-2 state=triaged lane=A branch=fix/W-2
 out=$(node "$B/pass.mjs" 2>&1)
 check "a worker paused at the limit is not reported not progressing, however old its last progress" '! echo "$out" | grep -q "W-1: NOT PROGRESSING" && [ "$(field W-1 waits)" = null ]'
 check "DS-344 AC1 a worker that exited at the weekly limit is not failed, and is paused with the reset time" '[ "$(field W-1 state)" = "\"running\"" ] && [ "$(field W-1 usage_paused.type)" = "\"seven_day\"" ] && [ "$(field W-1 usage_paused.resets_at)" = "$wreset" ] && echo "$out" | grep -q "^paused on the usage limit: W-1 on the weekly usage limit until .* UTC" && ! spawned_for W-1'
-check "DS-344 AC1 the batch holds every spawn on it, after one probe" '[ "$(field W-2 state)" = "\"triaged\"" ] && ! grep -qx W-2 "$T/preflights" && echo "$out" | grep -q "the weekly usage limit until .* holds every spawn and resume" && [ "$(wc -l < "$T/probes" | tr -d " ")" = 1 ] && [ "$(bfield usage_hold.type)" = "\"seven_day\"" ]'
-# AC3: a subscription switch, so a probe succeeds days before the reset.
+check "DS-344 AC1 the batch holds every spawn on it, with no probe made before its known reset (DS-1127 AC1)" '[ "$(field W-2 state)" = "\"triaged\"" ] && ! grep -qx W-2 "$T/preflights" && echo "$out" | grep -q "the weekly usage limit until .* holds every spawn and resume" && [ ! -s "$T/probes" ] && [ "$(bfield usage_hold.type)" = "\"seven_day\"" ]'
+# DS-1127 AC1: a probe that would succeed is still not made before the known reset, so nothing lifts.
 probe_says ok
 out=$(node "$B/pass.mjs" 2>&1)
-check "DS-344 AC3 once a probe succeeds before the reset, the paused worker resumes in its own session on its model" 'echo "$out" | grep -q "W-1 exited at the weekly usage limit, which lifted (a probe call succeeded): queued to resume in its own session" && spawned_for W-1 | grep -q "^W-1 sess-w1 .*resume=yes$" && [ "$(field W-1 model_tier)" = "\"standard\"" ] && [ "$(field W-1 model)" = "\"sonnet\"" ] && [ "$(field W-1 usage_paused)" = null ]'
+check "DS-1127 AC1 a limit with a known reset is not probed before it, and the worker stays paused" '[ ! -s "$T/probes" ] && [ "$(field W-1 usage_paused.type)" = "\"seven_day\"" ] && ! spawned_for W-1 && [ "$(field W-2 state)" = "\"triaged\"" ]'
+# AC3: the same limit naming no reset time lifts once a probe succeeds. The earlier cases' probes were
+# rejected at limits with resets still ahead, so this stands for a pass after them.
+resets_passed; usage_exit W-1 0 seven_day
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-344 AC3 once a probe succeeds on a limit with no reset time, the paused worker resumes in its own session on its model" 'echo "$out" | grep -q "W-1 exited at the weekly usage limit, which lifted (a probe call succeeded): queued to resume in its own session" && spawned_for W-1 | grep -q "^W-1 sess-w1 .*resume=yes$" && [ "$(field W-1 model_tier)" = "\"standard\"" ] && [ "$(field W-1 model)" = "\"sonnet\"" ] && [ "$(field W-1 usage_paused)" = null ]'
 check "its resumed session starts its progress clock again: no earlier progress time, and nothing reported not progressing" '[ "$(field W-1 progress_at)" = null ] && ! echo "$out" | grep -q "W-1: NOT PROGRESSING"'
 check "DS-344 AC3 and the held ticket spawns as normal, with no requeue" '[ "$(field W-2 state)" = "\"running\"" ] && [ "$(bfield usage_hold)" = null ]'
 q set W-1 state=done; q set W-2 state=done
@@ -978,12 +1018,16 @@ cp "$T/claude.saved" "$T/stub/claude"
 
 # AC2: P-1's preflight is refused at the limit. It is not failed, P-2 is not preflighted, and the
 # batch holds until a probe succeeds; then both spawn. AC4: P-3's preflight fails for another reason.
-probe_says limited "$wreset" seven_day; : > "$T/preflights"
+# The probe's limit names no reset time, so the hold lifts on a probe (DS-1127: a known reset is not
+# probed before it).
+resets_passed; probe_says limited 0 seven_day; : > "$T/preflights"
 echo P-1 > "$T/limit-preflight"
 for k in P-1 P-2; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-344 AC2 a preflight refused at the limit leaves its ticket as it was, not failed" '[ "$(field P-1 state)" = "\"triaged\"" ] && [ "$(field P-1 spawn_failed)" = null ] && ! echo "$out" | grep -q "P-1: preflight failed"'
 check "DS-344 AC2 nothing else is preflighted or spawned that pass, and the batch is held on the limit" '[ "$(cat "$T/preflights")" = P-1 ] && [ "$(field P-2 state)" = "\"triaged\"" ] && [ "$(bfield usage_hold.preflight)" = "\"P-1\"" ] && [ "$(bfield usage_hold.type)" = "\"seven_day\"" ] && echo "$out" | grep -q "P-1: its preflight was refused at the weekly usage limit"'
+check "DS-1259 AC1 an attempt refused at the limit records the route its preflight ran on" \
+  '[ "$(jq -c "[.outcome, .routes.preflight, .session]" "$DESK_AUTOPILOT_STATE/workers/P-1.launch.jsonl")" = "[\"usage_limit\",\"default\",null]" ]'
 : > "$T/preflights"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-344 AC2 while the probe is refused, the next pass preflights nothing" '[ ! -s "$T/preflights" ] && [ "$(field P-1 state)" = "\"triaged\"" ]'

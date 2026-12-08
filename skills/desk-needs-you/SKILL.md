@@ -23,7 +23,7 @@ node ~/.claude/desk/bin/needs-you.mjs list <repo>
 
 Use the second for a named repo. `list` first settles what finished outside desk (a
 merged PR, a pushed worktree), a line each: show them. If it then prints `Nothing needs you…` alone, say
-that line and stop.
+that line and stop. A usage-limit hold is never an item: its `Lifts by itself: …` note asks nothing.
 
 Otherwise it prints:
 
@@ -44,16 +44,14 @@ step; `record` each. `(it does not say …)` names what an ask lacks: supply it.
 `<kind>` is `parked` (lane A, B or E), `session` (lane C or D), `plan-first` (a batch's lane C
 work no session claimed, past §3b "Plan-first wait before needs-you (hours)", as one item), `spine` (feature specs), `plan` (an
 epic admitted with `/desk-admit` or by intake: its drafted plan, in the file the need names, waits
-for start, discard or an edit, and its children wait behind it. The supervisor acts on the answer
-at its next tick: start starts the feature batch, an edit is applied as it stands and the batch
-starts, and discard removes the batch and releases the children. An edit it cannot apply cleanly
+for start, discard or an edit, and its children wait behind it. At its next tick the supervisor
+starts the feature batch on start, applies an edit and starts it, or on discard removes the batch
+and frees the children. An edit it cannot apply cleanly
 comes back as a new `plan` item naming why), `triage`
-(open triage questions), `held` (a hold only you can let start, or `admit` a blocker in no batch, or `promote` its other branch), `stopped` (a worker gave up), `pr`
+(open triage questions), `held` (a hold only you can let start, or `admit` a blocker in no batch, or `promote` its other branch, or move it `onto` that branch), `stopped` (a worker gave up), `pr`
 (an unmerged PR only the user's step on GitHub moves; one closed unmerged recommends `drop`),
-`worktree` (no worker spawns into its worktree until it is clean), `usage` (a usage limit holds the batch:
-one item, `usage-limit`, that lifts by itself or sooner after a subscription
-switch), `base-push` (approve the sync) or `follow` (try it first: `references/follow.md`); `config`, `templates`: run `/desk-update`. A `pr` item stuck on a step
-outside GitHub has none: its need names the step, and it leaves once its check is green.
+`worktree` (no worker spawns into its worktree until it is clean), `base-push` (approve the sync) or `follow` (try it first: `references/follow.md`); `config`, `templates`: run `/desk-update`. A `pr` item stuck on a step
+outside GitHub has none: its need names the step, and it leaves once its check is green. A need starting `queued for` is a browser read: do it here in a browser.
 
 ## 2. Ask, four at a time
 
@@ -87,15 +85,14 @@ Leave `"<text>"` off for every action but `answer`, `resume`, `reject`, `overrid
 `promote`. Each prints what it records.
 
 - **`MESSAGE <name>: <text>`** on the next line: a live session runs that batch, so the ticket was
-  answered but not requeued. `SendMessage` that text to the session named `<name>`. If it is unreachable,
-  run `ListAgents` once and send to the row for the same batch; else tell the user to pass it to
-  that repo's session.
+  answered but not requeued. `SendMessage` that text to the session named `<name>`. If unreachable,
+  run `ListAgents` once and send to that batch's row; else ask the user to pass it on.
 - **`drop`**: out of its batch, its clean worktree removed (`queue.mjs drop`).
 - **`open`** (lane C or D) and **`admit`**: record nothing; show the line naming the
   `/desk-ticket` or `/desk-admit`.
 - **`not-now`**: puts it in the not-now register; `list` and `left` hide it until its
-  question, blocker or PR head changes, it gains an action, or 3 or more held tickets wait behind
-  it (listed first, saying how many).
+  question, blocker or PR head changes or it gains an action. One holding a ticket stays listed
+  and needs an owner: ask the user: `not-now "<owner>"`.
 - **`waiting`**: as `not-now`, until the PR gets an approval or its head moves.
 - **A refusal** (exit 11): show the line; offer to answer differently or skip it.
 

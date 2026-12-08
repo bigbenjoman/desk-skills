@@ -64,7 +64,7 @@ const RAMPS = Object.freeze({
 export const POST_MERGE_REVERT = Object.freeze({ id: 'post-merge-revert', when: 'a post-merge revert is recorded for a ticket on the lever\'s arm' });
 // A quality-risk lever's blind post-merge audit finding a P0 on an on-arm PR. `by` names the module that
 // applies it, where it is not one of levers-trips.mjs's detectors.
-const AUDIT_P0 = Object.freeze({ id: 'audit-p0', by: 'levers-audit.mjs', when: 'the blind audit of a merged PR drawn on for the lever finds a P0' });
+export const AUDIT_P0 = Object.freeze({ id: 'audit-p0', by: 'levers-audit.mjs', when: 'the blind audit of a merged PR drawn on for the lever finds a P0' });
 // The codex lever's dead seats: a desk-codex review call that timed out (exit 124) or found no Codex
 // login to take it (75). More than `rate` of the last `calls` such calls on on-arm tickets trips it.
 const CODEX_DEAD_SEATS = Object.freeze({ id: 'codex-dead-seats', exits: Object.freeze([124, 75]), calls: 10, rate: 0.2, when: 'more than 20% of the last 10 desk-codex calls on on-arm tickets died (exit 124 or 75)' });
@@ -141,7 +141,7 @@ export const ENTRIES = Object.freeze({
     layer: 'quality-risk', trialled: true,
     mechanism: metric('dollars per start', null),
     trips: [POST_MERGE_REVERT, ownStepError('desk-env effort'), AUDIT_P0],
-    code: [code('desk/bin/desk-env.mjs', 'effort')],
+    code: [code('desk/bin/desk-env.mjs', 'effort'), code('desk/bin/desk-env-cli.mjs', 'effort')],
     preconditions: [Object.freeze({ id: 'worker-location', want: 'local', status: 'needs local workers', why: 'effort is set on the local claude launch; a cloud worker never takes it' })],
   },
   // desk-review's Claude finder seats on each model against §3b Worker models' finders (`config`). Bea,
@@ -150,7 +150,7 @@ export const ENTRIES = Object.freeze({
     layer: 'quality-risk', trialled: true, model: 'finder', values: [MODEL_BASELINE, ...FINDER_MODELS], baseline: MODEL_BASELINE,
     mechanism: metric('dollars per start', null),
     trips: [POST_MERGE_REVERT, ownStepError('desk-env model finder'), AUDIT_P0],
-    code: [code('desk/bin/desk-env.mjs', 'model finder')],
+    code: [code('desk/bin/desk-env.mjs', 'model finder'), code('desk/bin/desk-env-cli.mjs', 'model finder')],
     preconditions: [Object.freeze({ id: 'worker-finder-model', not: FINDER_MODELS, status: `finders already on ${FINDER_MODELS.join('/')}`, why: `§3b Worker models already runs its finders on one of ${FINDER_MODELS.join(', ')}, so that value would be the baseline` })],
   },
   // Every start of a ticket on each model in place of §3b Worker models' standard and high models
@@ -269,6 +269,8 @@ export const REASON_CODES = Object.freeze({
   frozen_second_revert: 'the lever was reverted a second time in this repo, so it is frozen there',
   no_figure_yet: 'a guardrail has no figure yet, so the maximum sample holds rather than reverts',
   revert_no_figure: 'the lever was reverted on a guardrail with no figure, so that revert no longer counts',
+  revert_held_no_bound: 'a guardrail read worse than its margin but its interval has no upper bound, so the lever is held and Ben decides',
+  trip_held: 'a single event tripped the lever, which is not firm enough to turn it off, so it is held and Ben decides',
   audit_recorded: 'a blind audit of a merged PR was recorded',
   audit_p0: 'a blind audit found a P0 in a merged PR drawn on for the lever',
   state_unreadable: 'the repo\'s lever log could not be read, so its tickets cannot be assigned arms',

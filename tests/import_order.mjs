@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// The import shape test_lint.sh holds a module to: each named import with two or more names lists one
+// The import shape the static stage (tests/static_checks.mjs, its `imports` check) holds a module to,
+// and test_lint.sh shows can fail: each named import with two or more names lists one
 // name per line with a trailing comma, the names in code-point order (of the name before any `as`),
 // and the import statements in code-point order of their module path as written. A side-effect import
 // (`import './x.mjs'`) is never moved: the statements on each side of it are ordered separately.
@@ -9,7 +10,8 @@
 //
 // The import block runs from the first top-level `import` to the end of the last. A comment inside it
 // travels with the import below it; anything else inside it but blank lines is a file --fix refuses.
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 const cmp = (a, b) => {
   const x = [...a], y = [...b];
@@ -120,15 +122,27 @@ function formatImports(text) {
   return [...lines.slice(0, sts[0].start), ...body.join('\n').split('\n'), ...lines.slice(prevEnd + 1)].join('\n');
 }
 
-const args = process.argv.slice(2), fix = args[0] === '--fix';
-let failed = false;
-for (const f of fix ? args.slice(1) : args) {
-  try {
-    const text = readFileSync(f, 'utf8');
-    if (fix) {
-      const next = formatImports(text);
-      if (next !== text) writeFileSync(f, next);
-    } else for (const p of importProblems(text)) { failed = true; console.log(`${f}:${p.line}: ${p.problem}`); }
-  } catch (e) { failed = true; console.log(`${f}: ${e.message}`); }
+// The `<file>:<line>: <problem>` lines for each file, a file that cannot be read or parsed included.
+export function fileProblems(files, read = (f) => readFileSync(f, 'utf8')) {
+  return files.flatMap((f) => {
+    try { return importProblems(read(f)).map((p) => `${f}:${p.line}: ${p.problem}`); } catch (e) { return [`${f}: ${e.message}`]; }
+  });
 }
-process.exit(failed ? 1 : 0);
+
+const isMain = () => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+};
+if (isMain()) {
+  const args = process.argv.slice(2), fix = args[0] === '--fix';
+  let failed = false;
+  if (fix) {
+    for (const f of args.slice(1)) {
+      try {
+        const text = readFileSync(f, 'utf8');
+        const next = formatImports(text);
+        if (next !== text) writeFileSync(f, next);
+      } catch (e) { failed = true; console.log(`${f}: ${e.message}`); }
+    }
+  } else for (const l of fileProblems(args)) { failed = true; console.log(l); }
+  process.exit(failed ? 1 : 0);
+}

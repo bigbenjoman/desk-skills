@@ -5,7 +5,7 @@ import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseClearsWhen } from '../desk/bin/clears-when.mjs';
-import { TRANSIENT_EXIT, hookEnvFailure, parseArgs, pushWithRetry, refusalLine, slotLabel, transientPush, unreachedPush } from '../desk/bin/push-retry.mjs';
+import { RULE_EXIT, TRANSIENT_EXIT, hookEnvFailure, parseArgs, pushWithRetry, refusalLine, ruleParkLine, ruleParked, ruleRefusal, slotLabel, transientPush, unreachedPush } from '../desk/bin/push-retry.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -185,6 +185,86 @@ t('DS-803 AC2 a worker\'s push says so, unretried', [r.code, r.calls.length, r.s
 r = await run(['origin', 'b'], [{ status: 1, out: FORMAT }]);
 t('and says nothing over a real failing check', r.said, []);
 
+// DS-1297: a push the repository's rules turn down parks once, naming the rule and each file.
+// Outputs in the shapes GitHub prints them: GH001's size limit, and GH013 rulesets on file type and path.
+const SIZE_RULE = [
+  'remote: error: Trace: 3f1c0a9e5b7d2c4f8a6e1b0d9c7f5a3e2b4d6c8a0f1e3d5b7c9a2e4f6b8d0c1a',
+  'remote: error: See https://gh.io/lfs for more information.',
+  'remote: error: File public/video/demo.mp4 is 142.37 MB; this exceeds GitHub\'s file size limit of 100.00 MB',
+  'remote: error: GH001: Large files detected. You may want to try Git Large File Storage - https://git-lfs.github.com.',
+  'To github.com:acme/web.git',
+  ' ! [remote rejected] feat/A-1 -> feat/A-1 (pre-receive hook declined)',
+  'error: failed to push some refs to \'github.com:acme/web.git\'',
+].join('\n');
+const TYPE_RULE = [
+  'remote: error: GH013: Repository rule violations found for refs/heads/feat/A-1.',
+  'remote: Review all repository rules at https://github.com/acme/web/rules?ref=refs%2Fheads%2Ffeat%2FA-1',
+  'remote: ',
+  'remote: - Cannot push files with restricted file extensions (.exe, .dll)',
+  'remote:   Found 2 violations:',
+  'remote: ',
+  'remote:   tools/setup.exe',
+  'remote:   tools/lib/helper.dll',
+  'remote: ',
+  'To github.com:acme/web.git',
+  ' ! [remote rejected] feat/A-1 -> feat/A-1 (push declined due to repository rule violations)',
+  'error: failed to push some refs to \'github.com:acme/web.git\'',
+].join('\n');
+const PATH_RULE = [
+  'remote: error: GH013: Repository rule violations found for refs/heads/feat/A-1.',
+  'remote: ',
+  'remote: - Cannot push changes to restricted file paths',
+  'remote:   Found 1 violation:',
+  'remote: ',
+  'remote:   .github/workflows/deploy.yml',
+  'remote: ',
+  'remote: - Changes must be made through a pull request.',
+  'remote: ',
+  ' ! [remote rejected] feat/A-1 -> feat/A-1 (push declined due to repository rule violations)',
+].join('\n');
+const NO_FILE_RULE = [
+  'remote: error: GH013: Repository rule violations found for refs/heads/feat/A-1.',
+  'remote: ',
+  'remote: - Commits must have verified signatures.',
+  ' ! [remote rejected] feat/A-1 -> feat/A-1 (push declined due to repository rule violations)',
+].join('\n');
+for (const [name, out, files] of [
+  ['the size rule', SIZE_RULE, ['public/video/demo.mp4']],
+  ['the file-type rule', TYPE_RULE, ['tools/setup.exe', 'tools/lib/helper.dll']],
+  ['the path rule', PATH_RULE, ['.github/workflows/deploy.yml']],
+  ['a rule naming no file', NO_FILE_RULE, []],
+  ['a secret-scanning path field', 'remote: error: GH013: Repository rule violations found for refs/heads/b.\nremote:   locations:\nremote:     - commit: abc123\nremote:       path: config/keys.env:3\n ! [remote rejected] b -> b (push declined due to repository rule violations)', ['config/keys.env']],
+]) {
+  t(`DS-1297 AC1 ${name} is a rule refusal, not a 5xx`, [transientPush(out), ruleRefusal(out)?.files], [false, files]);
+}
+t('DS-1297 AC1 the size rule keeps the remote\'s lines, its trace id cut', ruleRefusal(SIZE_RULE).lines, [
+  'See https://gh.io/lfs for more information.',
+  'File public/video/demo.mp4 is 142.37 MB; this exceeds GitHub\'s file size limit of 100.00 MB',
+  'GH001: Large files detected. You may want to try Git Large File Storage - https://git-lfs.github.com.',
+]);
+t('DS-1297 AC4 a rule naming no file is quoted by the remote\'s own lines', ruleRefusal(NO_FILE_RULE).lines,
+  ['GH013: Repository rule violations found for refs/heads/feat/A-1.', '- Commits must have verified signatures.']);
+t('DS-1297 AC4 with no remote lines at all, by git\'s reason', ruleRefusal(' ! [remote rejected] b -> b (protected branch hook declined)').lines, ['protected branch hook declined']);
+for (const [name, out] of [
+  ['a 5xx', REJECTED_500], ['a non-fast-forward', NFF.out], ['a failed pre-push check', FORMAT], ['nothing', ''],
+  ['a 5xx with remote lines', 'remote: Internal Server Error\n ! [remote rejected] b -> b (Internal Server Error)'],
+]) t(`DS-1297 not a rule refusal: ${name}`, ruleRefusal(out), null);
+for (const [name, out, file] of [['size', SIZE_RULE, 'public/video/demo.mp4'], ['file-type', TYPE_RULE, 'tools/setup.exe, tools/lib/helper.dll'], ['path', PATH_RULE, '.github/workflows/deploy.yml']]) {
+  r = await run(['origin', 'feat/A-1'], [{ status: 1, out }, OK]);
+  const park = r.said.filter((l) => l.startsWith('AUTOPILOT_PARK: '));
+  t(`DS-1297 AC1 AC2 the ${name} rule: one try, no wait, exit ${RULE_EXIT}, one park naming the files`,
+    [r.code, r.calls.length, r.slept, park.length, park[0]?.includes(`files: ${file}`) || park[0]?.endsWith(`file: ${file}`)], [RULE_EXIT, 1, [], 1, true]);
+}
+r = await run(['origin', 'feat/A-1'], [{ status: 1, out: NO_FILE_RULE }]);
+t('DS-1297 AC4 the park quotes the remote\'s message, naming no file', r.said.at(-1),
+  'AUTOPILOT_PARK: the repository\'s rules turned down the push of feat/A-1, so it was not retried: GH013: Repository rule violations found for refs/heads/feat/A-1. / - Commits must have verified signatures.');
+t('DS-1297 AC2 the printed park is one the pass knows not to push again, and a 5xx park is not', [ruleParked(r.said.at(-1)), ruleParked('GitHub answered the push of b with a 5xx for over ten minutes')], [true, false]);
+t('DS-1297 the park line reads as the parser reads a park', ruleParkLine({ reason: 'x', lines: ['a'], files: ['f'] }, 'b'), 'AUTOPILOT_PARK: the repository\'s rules turned down the push of b, so it was not retried: a; file: f');
+r = await run(['origin', 'b'], [E5, { status: 1, out: TYPE_RULE }]);
+t('DS-1297 AC3 a 5xx is still retried, and a rule refusal after it stops there', [r.code, r.calls.length, r.slept], [RULE_EXIT, 2, [30]]);
+sl = await slotted([{ status: 1, out: SIZE_RULE }], { id: 'L-9' });
+t('DS-1297 a rule refusal gives the slot back: it started no build', [sl.code, sl.log], [RULE_EXIT, ['take', 'give L-9']]);
+
 // The CLI, against a stub git that prints $STUB_OUT and exits $STUB_RC.
 const dir = scratch('push-retry-');
 const log = join(dir, 'calls');
@@ -211,7 +291,7 @@ t('the CLI refuses any other push, running nothing', [c.status, pushes().length]
   writeFileSync(conf, '## 4. Tracker, tools and team\n| Field | Value |\n|---|---|\n| Vercel | `acme` |\n');
   writeFileSync(mach, '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `preview-build=on` | test |\n');
   const envs = { DESK_CONFIG: conf, DESK_MACHINE: mach, DESK_LEASE_DIR: ld };
-  const deskEnv = (a) => spawnSync(process.execPath, [join(dirname(bin), 'desk-env.mjs'), ...a], { encoding: 'utf8', env: { ...process.env, ...envs } });
+  const deskEnv = (a) => spawnSync(process.execPath, [join(dirname(bin), 'desk-env-cli.mjs'), ...a], { encoding: 'utf8', env: { ...process.env, ...envs } });
   const held = () => deskEnv(['lease', 'list', '--json']).stdout.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l).label);
   deskEnv(['preview-slot', '--wait', '0', "another PR's build"]);
   writeFileSync(log, '');
@@ -240,7 +320,7 @@ t('the CLI refuses any other push, running nothing', [c.status, pushes().length]
   t('DS-912 a release whose unit was renewed since keeps it', held(), [own]);
   // Another team's lease, or another repo's, labelled for a branch of the same name, is not this push's.
   rmSync(ld, { recursive: true, force: true });
-  spawnSync(process.execPath, [join(dirname(bin), 'desk-env.mjs'), 'lease', 'acquire', 'preview-build', 'other-team', '--ttl', '600', '--no-owner', '--label', wait], { encoding: 'utf8', env: { ...process.env, ...envs } });
+  spawnSync(process.execPath, [join(dirname(bin), 'desk-env-cli.mjs'), 'lease', 'acquire', 'preview-build', 'other-team', '--ttl', '600', '--no-owner', '--label', wait], { encoding: 'utf8', env: { ...process.env, ...envs } });
   deskEnv(['preview-slot', '--wait', '0', 'someone/else@fix/A-1']);
   writeFileSync(log, '');
   c = cli(['origin', 'fix/A-1'], { ...envs, STUB_OUT: 'pushed', STUB_RC: '0' });

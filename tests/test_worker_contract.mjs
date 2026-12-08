@@ -7,7 +7,6 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { rewrittenBy, checkRewritten } from './split_check.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -184,75 +183,8 @@ t('DS-587 AC5 batch-notes-header keeps its refused with-lock.sh rule', notes.inc
   t('DS-839 AC1 Stage 8 puts a comment it may not post in the park file\'s approve', read('worker-contract-stage-8.md').replace(/\s+/g, ' ').includes('write the park file with the same body as its `approve`'), true);
 }
 
-// AC4: each heading of the contract before the split is in exactly one of the new files.
-const before = readFileSync(join(root, 'tests/fixtures/worker-contract-before-split.md'), 'utf8');
-const headings = before.split('\n').filter((l) => /^#{1,3} /.test(l));
-t('AC4 the old contract has its 14 headings', headings.length, 14);
-for (const h of headings) {
-  const homes = files.filter((f) => read(f).split('\n').includes(h));
-  t(`AC4 "${h}" is in exactly one file`, homes.length, 1);
-}
-
-// AC4: and no rule is dropped. Every paragraph of the old contract is in one of the new files, word
-// for word (whitespace aside): the split moves text, it does not reword it.
-const norm = (s) => s.replace(/\s+/g, ' ').trim();
-const after = norm(files.map(read).join('\n\n'));
-// A paragraph ends at a blank line or where a list item starts, so each bullet is checked on its own.
-const paras = before.split(/\n[ \t]*\n|\n(?=[ \t]*(?:[-*]|\d+\.) )/).map(norm).filter(Boolean);
-// The fixture stays frozen, so a paragraph a later ticket rewrote is named here, by text only it holds.
-const REWRITTEN = [
-  ['DS-368', 'P0, P1 or P2 on rounds 1 and 2', 1], // round 2 reads the fix range and carries P2s
-  ['DS-368', 'round 3 reads **only the fix range**', 1],
-  ['DS-368', '**Round 3, only P2s**', 1],
-  ['DS-368', 'it exists only from round 3', 1],
-  // each §3b and §4 row a worker reads is named with its desk-env call
-  ...[
-    'a tracker key (§4 Ticket key pattern)', 'The config file itself is readable','with §4 Command prefix in front unless', '§4 Priorities only you set.**',
-    'With §4 Tracker `none` there are none', '§4 Review state (skip if it is `none`) works', 'with no preview deployments, §4 Staging)',
-    'The cap is config §3b', 'Spawn gate (available memory)"; by default', 'where §4 Pre-push checks is set', 'runs §4 Related tests through',
-    'in place of §4 Typecheck and Lint', '§4 Required checks (and Advisory checks) for what CI', '**Structural tests a new or changed entry point trips.**',
-    '**Your database variables.**', 'Run §4 Local review command on your branch', 'runs §4 Project subagents sync and hard-fails',
-    'reading as §4 Clean review verdict', '§4 Local database says how', 'it opens the PR and leaves the ticket', '§4 Codegen (e.g.',
-    '**The package manager**: only', 'for a service §4 Local services names', 'a review from §4 Local review command, carrying',
-  ].map((s) => ['DS-405', s, 1]),
-  ['DS-398', 'takes the read subcommands only', 1], // `git -C <worktree>` takes the local writes too
-  ['DS-398', '`ps`, `pgrep`. **Not** `sed`', 1], // echo, printf and true join the reading tools
-  ['DS-427', '```bash codex exec --sandbox read-only ', 1], // the probe skips the trusted-directory check
-  ['DS-458', 'wording calls park as before.', 1], // the rule as it stands, not against an earlier behaviour
-  ['DS-458', 'Nobody is reading live, so drop the running commentary.', 1], // print a stage line, suppress nothing
-  ['DS-511', 'check headroom, keep the cap, proceed', 1], // a refused with-lock.sh drops to the lower cap
-  ['AA-184', '**Screenshot capture**, only where §3', 1], // the route covers any screenshot or image script
-  ['DS-576', '```bash gh pr review <n> --repo <repo> --comment --body-file <report> ```', 1], // review-post.mjs posts it
-  ['DS-576', '**Use the plain form above: never a `GH_TOKEN=… gh pr review …` prefix.**', 1], // as §4 Review account
-  ['DS-564', '**A fix that grows parks**', 1], // under autopilot-judgement it is a scope call taken
-  ['DS-564', 'the orchestrator routes it.', 1], // a gap a sibling ticket owns goes to ask-or-take
-  // cut or shortened to fit the busy-lock rule in the Stage 4 file's cap; batch-notes-header keeps the why
-  ['DS-587', 'A parallel test runner (Jest, Vitest and most others) sizes itself', 1],
-  ['DS-587', 'For an item at the root (`<DIR>` `.`), `with-lock.sh test <CMD> …` works as well.', 1],
-  ['DS-587', 'A brief spike is fine: sustained time up there is what hurts.', 1],
-  // a park is its park file, with a gated write's exact text as `approve`, and never a message
-  ['DS-839', '1. **Print the question**', 1],
-  ['DS-839', '`SendMessage` the orchestrator with `notify_when_idle: true`', 1],
-  ['DS-839', '3. If you are re-invoked, read the answer file', 1],
-  ['DS-839', '4. Otherwise **end your turn**.', 1],
-  ['DS-839', 'target, fields, the exact body), then `AUTOPILOT_PARK`.', 1],
-  ['DS-839', 'record, `{"question": "<one line>"}`) and', 1],
-  // shortened to fit the core's cap: the payload also goes in the park file as `approve` (Stage 8 file)
-  ['#775', '(the exact Jira text, the PR body, the diff, whatever needs approving)', 1],
-  ['#775', 'read-only to you apart from your park and image files', 1],
-  // shortened to fit the push-nothing region in the Stage 4 file's cap; the briefing's batch notes assign the port
-  ['DS-889', 'kill a server you did not start, it is likely another session\'s.', 1],
-  ['DS-889', 'it posts at a head nothing has reviewed.', 1], // the verdict rule shortened; desk-review phase-7-post.md holds it whole
-  // shortened to fit the Stage 3 file's cap: a hung call now ends at its timeout, and desk-review's Phase 4 holds UNREFUTED
-  ['DS-857', 'heartbeating into your log so the orchestrator cannot see the stall', 1],
-  // its last sentence repeated the paragraph's first; cut to fit the DESK_FINDING pointer in the core's cap
-  ['issue-1592', 'so echoing one from Bash records', 1],
-
-];
-checkRewritten({ t, label: 'AC4', rewritten: REWRITTEN, items: paras });
-const dropped = paras.filter((p) => !after.includes(p) && !rewrittenBy(REWRITTEN, p));
-t(`AC4 every paragraph of the old contract survives the split (${paras.length} read)`, dropped.length, 0);
-for (const p of dropped) console.log(`     dropped: ${p.slice(0, 120)}`);
+// AC4: each heading and paragraph of the contract before the split is in exactly one of the new
+// files, word for word: the static stage's check (tests/split_cases.mjs).
 
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exit(fails ? 1 : 0);

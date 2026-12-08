@@ -1,6 +1,6 @@
 // suite: pass phase: ticketless PRs (the open PRs a desk session opened that no ticket owns)
 // layer: L1
-import { decideTicketless, ticketlessPrs, ownerOf, waitingOn, DESK_PR_FENCE } from '../desk/bin/pass/ticketless-prs.mjs';
+import { decideTicketless, ticketlessPrs, ownerOf, repoOwners, waitingOn, DESK_PR_FENCE } from '../desk/bin/pass/ticketless-prs.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -66,6 +66,29 @@ t('a PR into another branch than the batch\'s base is not listed', ticketlessPrs
   t('a PR list gh could not read leaves the record as it is', j(decideTicketless(snap({ prs: null, recorded: ticketlessPrs(snap()) }))), '[]');
   t('no GitHub handle: nothing is listed or dropped', j(decideTicketless(snap({ handle: null, recorded: ticketlessPrs(snap()) }))), '[]');
   t('a dry run writes no record', j(decideTicketless(snap({ dry: true })).map((a) => a.type)), '["out","out"]');
+}
+
+// DS-1154: with another batch's queue unread, the record only shrinks.
+{
+  const rec = ticketlessPrs(snap());
+  t('DS-1154 a queue unread: a recorded PR a readable ticket has since adopted leaves the record',
+    j(decideTicketless(snap({ ownersUnread: true, recorded: rec, tickets: [...TICKETS, { key: 'DS-9', result: { pr: 10 } }] }))),
+    j([{ type: 'set-batch', fields: [`ticketless_prs=${j(rec.filter((p) => p.pr !== 10))}`] }]));
+  t('DS-1154 a queue unread: a PR not yet recorded is not added, and nothing is said',
+    j(decideTicketless(snap({ ownersUnread: true, recorded: rec.filter((p) => p.pr !== 10) }))), '[]');
+  t('DS-1154 a queue unread with nothing recorded: nothing is listed', j(decideTicketless(snap({ ownersUnread: true }))), '[]');
+  t('DS-1154 a queue unread: a recorded PR that closed still leaves the record',
+    j(decideTicketless(snap({ ownersUnread: true, prs: [], recorded: rec }))), j([{ type: 'set-batch', fields: ['ticketless_prs=null'] }]));
+}
+
+// ---- repoOwners: the tickets and bases of every batch, as the pass and the merge driver's light loop read them
+{
+  const queues = { a: { tickets: { 'DS-1': { key: 'DS-1' } }, base: 'feat/a' }, b: { tickets: { 'DS-2': { key: 'DS-2' } } } };
+  const read = (q) => { if (!queues[q]) throw new Error('unreadable'); return queues[q]; };
+  const got = repoOwners([{ queue: 'a' }, { queue: 'gone' }, { queue: 'b' }], read, { tickets: [{ key: 'DS-0' }], heads: ['main'] });
+  t('DS-1154 every readable batch adds its tickets after the start ones', j(got.tickets.map((x) => x.key)), '["DS-0","DS-1","DS-2"]');
+  t('DS-1154 a batch adds its base when it has one, and an unreadable one adds nothing', j(got.heads), '["main","feat/a"]');
+  t('DS-1154 an unreadable queue is named in unread', j(got.unread), '["gone"]');
 }
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');

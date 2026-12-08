@@ -2,30 +2,35 @@
 // A repo's AWS fallback: the repo variable DESK_AWS_FALLBACK, which every AWS job's runs-on reads, so
 // at `on` the repo's CI runs on GitHub-hosted runners. Everything goes through `gh api`.
 //   node aws-fallback.mjs watch
-// The watchdog (.github/workflows/aws-fallback-watch.yml, every 10 minutes). For each repo in
+// The watchdog (.github/workflows/aws-fallback-watch.yml, every 10 minutes here, or called from a
+// workflow in another repo, which is then GITHUB_REPOSITORY and holds the issues). For each repo in
 // DESK_AWS_WATCHED_REPOS (comma-separated owner/name) it reads the AWS runner labels the repo's
 // .github/desk-ci.yml declares at its default branch. A repo with a job queued on one of them for over
 // 15 minutes gets its fallback turned on, an issue in this repo naming it, the time and the oldest
 // queued job, and then every run with a job queued on one cancelled and its cancelled jobs re-run; a
 // comment on the issue names any run not re-run. A repo whose fallback is on already is left as
 // it is, and gets an issue only when none was opened since the fallback went on. One that declares no
-// labels, or whose file cannot be read, is never changed. FALLBACK_TOKEN reads and writes the watched
-// repos; GH_TOKEN opens the issue in GITHUB_REPOSITORY. Exit 1 when a repo could not be read or fully
-// handled.
+// labels, or whose file cannot be read, is never changed. Each watched repo is read with its owner's
+// GitHub App installation token, APP_TOKEN_<OWNER> (appTokenVar), and a repo whose owner has none is
+// left unchecked; FALLBACK_TOKEN only writes (the variable, cancels and re-runs); GH_TOKEN opens the
+// issue in GITHUB_REPOSITORY. Exit 1 when a repo could not be read or fully handled.
 //   node aws-fallback.mjs off --repo owner/name
 // Deletes the repo's DESK_AWS_FALLBACK and reads it back, so its next runs queue for its AWS runners.
 //   node aws-fallback.mjs status [--repo owner/name]
 // Whether each repo's fallback is on and since when (the variable's updated_at), and when the
-// watchdog in HOME_REPO last ran. Without --repo, every repo HOME_REPO watches.
+// watchdog in its home last ran. Without --repo, every repo the home watches. The home is §4 AWS
+// fallback watch home (watchHome), whose aws-fallback-watch.yml runs the watch or calls this repo's.
 // desk-ci.mjs runs off and status as `desk-ci.mjs aws-fallback off|status`.
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseCiConfig, CI_CONFIG, ghCall, awsSet } from './desk-ci.mjs';
+import { configValue } from './desk-env.mjs';
+import { ROWS } from './config-schema.mjs';
 
 export const FALLBACK_VAR = 'DESK_AWS_FALLBACK';
 export const WATCHED_VAR = 'DESK_AWS_WATCHED_REPOS';
 const WATCHDOG = 'aws-fallback-watch.yml';
-const HOME_REPO = 'bigbenjoman/desk-skills';
+export const HOME_REPO = ROWS.find((e) => e.id === 'aws-watch-home').default;
 export const STUCK_MS = 15 * 60e3;
 const ISSUE_PAGES = 20;
 const CANCEL_POLLS = 20;
@@ -34,6 +39,9 @@ const REPO = /^[\w.-]+\/[\w.-]+$/;
 
 const msg = (e) => String(e?.message ?? e).trim().split('\n')[0];
 const ghApi = (token) => (path, opts = {}) => ghCall(path, { ...opts, token });
+
+// The environment variable holding an owner's App installation token: APP_TOKEN_SOPHOS_EDUCATION for Sophos-Education.
+export const appTokenVar = (owner) => `APP_TOKEN_${owner.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
 
 // DESK_AWS_WATCHED_REPOS's value -> { repos: owner/name each once, bad: entries that are not one }.
 export function watchedRepos(value) {
@@ -83,12 +91,12 @@ function turnOn(api, repo, cur) {
 
 // Cancels a run and, once it has finished, re-runs its cancelled jobs (and only those, so a job that
 // already passed does not run twice), so they pick their runners again. -> true when re-run.
-function restart(api, repo, id, sleep, log) {
+function restart(read, write, repo, id, sleep, log) {
   try {
-    try { api(`repos/${repo}/actions/runs/${id}/cancel`, { method: 'POST' }); } catch (e) { if (e.status !== 409) throw e; }
+    try { write(`repos/${repo}/actions/runs/${id}/cancel`, { method: 'POST' }); } catch (e) { if (e.status !== 409) throw e; }
     for (let i = 0; i < CANCEL_POLLS; i++) {
-      if (api(`repos/${repo}/actions/runs/${id}`).status === 'completed') {
-        api(`repos/${repo}/actions/runs/${id}/rerun-failed-jobs`, { method: 'POST' });
+      if (read(`repos/${repo}/actions/runs/${id}`).status === 'completed') {
+        write(`repos/${repo}/actions/runs/${id}/rerun-failed-jobs`, { method: 'POST' });
         log(`${repo}: run ${id} cancelled and its cancelled jobs re-run`);
         return true;
       }
@@ -143,33 +151,33 @@ function ensureIssue(issueApi, home, repo, cur, log) {
   return openIssue(issueApi, home, repo, { title: issueTitle(repo), body }, log) != null;
 }
 
-// One watched repo. -> true when it was read and fully handled.
-function watchRepo({ api, issueApi, home, repo, now, sleep, log }) {
+// One watched repo, read with `read` and written with `write`. -> true when it was read and fully handled.
+function watchRepo({ read, write, issueApi, home, repo, now, sleep, log }) {
   let aws;
-  try { aws = readLabels(api, repo); } catch (e) {
+  try { aws = readLabels(read, repo); } catch (e) {
     log(`${repo}: unchanged, cannot read its ${CI_CONFIG}: ${msg(e)}`);
     return false;
   }
   if (!aws.length) { log(`${repo}: unchanged, its ${CI_CONFIG} declares no aws-runner-labels`); return true; }
   let oldest, runs;
   try {
-    const cur = readFallback(api, repo);
+    const cur = readFallback(read, repo);
     if (cur.on) {
       log(`${repo}: AWS fallback on since ${cur.updatedAt ?? 'an unknown time'}, left on`);
       return ensureIssue(issueApi, home, repo, cur, log);
     }
-    const live = ['queued', 'in_progress'].flatMap((s) => api(`repos/${repo}/actions/runs?status=${s}&per_page=100`)?.workflow_runs ?? []);
-    const jobs = live.flatMap((r) => (api(`repos/${repo}/actions/runs/${r.id}/jobs?filter=latest&per_page=100`)?.jobs ?? []).map((j) => ({ run_id: r.id, ...j })));
+    const live = ['queued', 'in_progress'].flatMap((s) => read(`repos/${repo}/actions/runs?status=${s}&per_page=100`)?.workflow_runs ?? []);
+    const jobs = live.flatMap((r) => (read(`repos/${repo}/actions/runs/${r.id}/jobs?filter=latest&per_page=100`)?.jobs ?? []).map((j) => ({ run_id: r.id, ...j })));
     ({ oldest, runs } = queuedAws(jobs, aws, now));
     if (!oldest) { log(`${repo}: unchanged, no job queued on ${aws.join(', ')} for over ${STUCK_MS / 60e3} minutes`); return true; }
-    turnOn(api, repo, cur);
+    turnOn(write, repo, cur);
   } catch (e) {
     log(`${repo}: unchanged, ${msg(e)}`);
     return false;
   }
   log(`${repo}: AWS fallback turned on: ${oldest.name} queued since ${oldest.created_at ?? oldest.started_at}`);
   const n = openIssue(issueApi, home, repo, fallbackIssue({ repo, at: new Date(now).toISOString(), job: oldest, runs }), log);
-  const left = runs.filter((id) => !restart(api, repo, id, sleep, log));
+  const left = runs.filter((id) => !restart(read, write, repo, id, sleep, log));
   if (left.length && n != null) {
     try {
       issueApi(`repos/${home}/issues/${n}/comments`, { method: 'POST', body: { body: `Not re-run (the cancel or the re-run failed, or the cancel had not finished; the watchdog's log says which): ${left.join(', ')}. Cancel and re-run them by hand.` } });
@@ -178,15 +186,23 @@ function watchRepo({ api, issueApi, home, repo, now, sleep, log }) {
   return n != null && !left.length;
 }
 
-// The watchdog's run. -> its exit code.
-export function watch({ env, api, issueApi, now, sleep, log }) {
+// The watchdog's run. `apiFor(token)` is the API called with that token. -> its exit code.
+export function watch({ env, apiFor, issueApi, now, sleep, log }) {
   const { repos, bad } = watchedRepos(env[WATCHED_VAR]);
   let code = 0;
   for (const b of bad) { log(`${b}: not an owner/name in ${WATCHED_VAR}, skipped`); code = 1; }
   if (!repos.length) { log(`no repos watched: ${WATCHED_VAR} is empty`); return code; }
-  if (!env.FALLBACK_TOKEN) { log(`no token to read the watched repos: set the DESK_AWS_FALLBACK_TOKEN secret (${repos.join(', ')} unchecked)`); return 1; }
+  if (!env.FALLBACK_TOKEN) { log(`no token to write to the watched repos: set the DESK_AWS_FALLBACK_TOKEN secret (${repos.join(', ')} unchecked)`); return 1; }
+  const write = apiFor(env.FALLBACK_TOKEN);
   for (const repo of repos) {
-    if (!watchRepo({ api, issueApi, home: env.GITHUB_REPOSITORY, repo, now, sleep, log })) code = 1;
+    const owner = repo.split('/')[0];
+    const token = env[appTokenVar(owner)];
+    if (!token) {
+      log(`${repo}: unchecked, no GitHub App token for ${owner} in ${appTokenVar(owner)}: the App is not installed on ${owner}, or the workflow did not mint its token`);
+      code = 1;
+      continue;
+    }
+    if (!watchRepo({ read: apiFor(token), write, issueApi, home: env.GITHUB_REPOSITORY, repo, now, sleep, log })) code = 1;
   }
   return code;
 }
@@ -227,6 +243,16 @@ export function status({ api, repos, home = HOME_REPO, log }) {
   return code;
 }
 
+// The watchdog's home: §4 AWS fallback watch home, read with `read`, else HOME_REPO where the row is
+// unset or there is no config to read. -> owner/name; throws on a value that is not one.
+export function watchHome(read = () => configValue('aws-watch-home')) {
+  let v;
+  try { v = read(); } catch { v = null; }
+  if (v == null || !String(v).trim()) return HOME_REPO;
+  if (!REPO.test(String(v).trim())) throw new Error(`§4 AWS fallback watch home wants owner/name, not ${v}`);
+  return String(v).trim();
+}
+
 const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const USAGE = 'usage: aws-fallback.mjs watch | off --repo owner/name | status [--repo owner/name]';
 
@@ -237,12 +263,16 @@ export function cli(args, env = process.env) {
   const log = (l) => console.log(l);
   const repo = flag('repo');
   if (repo != null && !REPO.test(repo)) { console.error(`--repo wants owner/name, not ${repo}`); return 2; }
-  if (cmd === 'watch') return watch({ env, api: ghApi(env.FALLBACK_TOKEN), issueApi: ghApi(), now: Date.now(), sleep: sleepMs, log });
+  if (cmd === 'watch') return watch({ env, apiFor: ghApi, issueApi: ghApi(), now: Date.now(), sleep: sleepMs, log });
   if (cmd === 'off') {
     if (!repo) { console.error('usage: aws-fallback off --repo owner/name'); return 2; }
     return off({ api: ghApi(), repo, log });
   }
-  if (cmd === 'status') return status({ api: ghApi(), repos: repo ? [repo] : [], log });
+  if (cmd === 'status') {
+    let home;
+    try { home = watchHome(); } catch (e) { console.error(msg(e)); return 2; }
+    return status({ api: ghApi(), repos: repo ? [repo] : [], home, log });
+  }
   console.error(USAGE);
   return 2;
 }

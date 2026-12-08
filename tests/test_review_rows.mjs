@@ -16,7 +16,7 @@ let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const ENV_BIN = join(ROOT, 'desk', 'bin', 'desk-env.mjs');
+const ENV_BIN = join(ROOT, 'desk', 'bin', 'desk-env-cli.mjs');
 const T = scratch('desk-review-rows-');
 const read = (f) => readFileSync(join(ROOT, f), 'utf8').replace(/\s+/g, ' ');
 const COUNTS = 'p0=0 p1=0 gaps=0';
@@ -72,8 +72,10 @@ t('AC1 the row\'s own command stays an extra review', tools.includes('The row\'s
 t('AC1 the review fix path and a review sweep run it too', read('skills/desk-review-response/SKILL.md').includes('the review `desk-env review-cmd` prints') && read('skills/desk-autopilot/references/worker-contract-task.md').includes('the command `desk-env review-cmd` prints'), true);
 
 // AC2: a fix try reviews its new head through Stage 4b, and the contract holds there too.
-const task = fixTask({ key: 'T-1', fix: { try: 1, of: 2, pr: 850, kind: 'review', findings: [{ sev: 'P1', text: 'x' }] } });
+// A desk review fix try pushes for CI and a review try instead (DS-1133 AC4); the person's still self-reviews.
+const task = fixTask({ key: 'T-1', fix: { try: 1, of: 2, pr: 850, kind: 'review', person: true, findings: [{ sev: 'P1', text: 'x' }] } });
 t('AC2 a fix try goes through Stage 4b and reviews the new head with desk-review', task.includes('self-review it (Stage 4b)') && task.includes('review the new head with desk-review and post that review on the PR'), true);
+t('AC2 a review fix try desk drafted posts no review itself, for CI first (DS-1133 AC4)', fixTask({ key: 'T-1', fix: { try: 1, of: 2, pr: 850, kind: 'review', findings: [{ sev: 'P1', text: 'x' }] } }).includes('Skip Stage 4b and post no review of the new head yourself'), true);
 t('AC2 and the contract it loads says the same of a fix try', tools.includes('that is what you run and post, on a fix try too'), true);
 
 // AC3: the verdict such a worker posts clears the PR under voicepa's rows.

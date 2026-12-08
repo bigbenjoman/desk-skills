@@ -74,6 +74,9 @@ t('and none with the lever off', Object.keys(QA.raisedOf(parked('A'), queue(park
     [`ask:acme__widgets:MB:${SINCE}`, 'MB: MB: which layout?'],
   ]);
   t('a production-broken park is the pass\'s to push, a park never handed on is not, nor a mixed one blocking nothing', ['PB', 'NH', 'M'].some((k) => due(b, q).includes(k)), false);
+  const qb = queue(parked('BR', 'one-at-a-time', 'No worker has a browser: read the Zendesk ticket in Chrome and say what the customer asked.'),
+    parked('BW', 'one-at-a-time', 'No worker has a browser: click Publish on the Zendesk article in Chrome?'), running('R'));
+  t('DS-1170 AC1/AC3: a browser read handed on is never pushed; a browser write still is', due(batch(qb, ['BR', 'BW']), qb), ['BW']);
   t('not yet sent, the same asks are due again the next tick', due(b, q), ['O', 'MB']);
   t('a register write that fails is a report line, not a throw', (() => {
     mkdirSync(join(b.state, 'ask-pushes.json'));

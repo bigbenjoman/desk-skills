@@ -35,6 +35,12 @@
 set -euo pipefail
 
 DESK_ENV_MJS="${DESK_ENV_MJS:-$HOME/.claude/desk/bin/desk-env.mjs}"
+# desk-env's command line, beside the module: every config read below runs it. A rollback
+# (install.sh --rollback, release-watch) can make current a release from before desk-env-cli.mjs,
+# without rewriting this copy in ~/.local/bin; desk-env.mjs is the command line there (and hands on
+# to desk-env-cli.mjs where both exist), so it runs that, as the desk-env PATH shim does.
+DESK_ENV_CLI="${DESK_ENV_CLI:-$(dirname "$DESK_ENV_MJS")/desk-env-cli.mjs}"
+[[ -r "$DESK_ENV_CLI" ]] || DESK_ENV_CLI="$DESK_ENV_MJS"
 
 # `owner/name` from any git remote URL. The FALLBACK for when desk-env.mjs is missing, and a port of
 # its ownerRepoFromUrl: any host (ssh aliases included), trailing slashes and .git dropped, and the
@@ -75,8 +81,8 @@ fallback_slug() {
 # never eval'd. CONFIG_JSON stays empty where that run gave no `where`, and each read then runs node.
 CONFIG_ROW_IDS=(tracker jira-site jira-project jira-priority jira-size-field jira-required-fields jira-field-defaults jira-priority-user-only jira-assign-self)
 SLUG="" CONFIG_PATH="" REPO_DIR="" CONFIG_JSON=""
-if [[ -r "$DESK_ENV_MJS" ]] && command -v node >/dev/null 2>&1; then
-  CONFIG_JSON=$({ node "$DESK_ENV_MJS" get --json --where "${CONFIG_ROW_IDS[@]}" 2>/dev/null || true; } | jq -c 'select(.where | type == "object")' 2>/dev/null || true)
+if [[ -r "$DESK_ENV_CLI" ]] && command -v node >/dev/null 2>&1; then
+  CONFIG_JSON=$({ node "$DESK_ENV_CLI" get --json --where "${CONFIG_ROW_IDS[@]}" 2>/dev/null || true; } | jq -c 'select(.where | type == "object")' 2>/dev/null || true)
   if [[ -n "$CONFIG_JSON" ]]; then
     { IFS= read -r -d '' SLUG; IFS= read -r -d '' CONFIG_PATH; IFS= read -r -d '' REPO_DIR; } \
       < <(jq -j '.where | (.slug, "\u0000", .config, "\u0000", .creds, "\u0000")' <<<"$CONFIG_JSON") || true
@@ -85,7 +91,7 @@ if [[ -r "$DESK_ENV_MJS" ]] && command -v node >/dev/null 2>&1; then
     while IFS= read -r line; do
       k="${line%%=*}"; v="${line#*=}"; v="${v#$sq}"; v="${v%$sq}"; v=${v//"$esc"/$sq}
       case "$k" in SLUG) SLUG="$v" ;; CONFIG) CONFIG_PATH="$v" ;; CREDS) REPO_DIR="$v" ;; esac
-    done < <(node "$DESK_ENV_MJS" where 2>/dev/null || true)
+    done < <(node "$DESK_ENV_CLI" where 2>/dev/null || true)
   fi
 else
   SLUG=$(fallback_slug)
@@ -99,15 +105,15 @@ fi
 # One row of this repo's config, or empty: its value from CONFIG_JSON, so there is one parser.
 # Without desk-env there is no config to read.
 cfg() {
-  [[ -n "$SLUG" && -r "$DESK_ENV_MJS" ]] || return 0
+  [[ -n "$SLUG" && -r "$DESK_ENV_CLI" ]] || return 0
   if [[ -n "$CONFIG_JSON" ]]; then jq -r --arg id "$1" '.rows[$id].value // empty' <<<"$CONFIG_JSON"; return 0; fi
-  node "$DESK_ENV_MJS" get "$1" 2>/dev/null || true
+  node "$DESK_ENV_CLI" get "$1" 2>/dev/null || true
 }
 # A §3 row as yes|ask|no|never|stop; empty without desk-env, which reads as not granted.
 cfg_perm() {
-  [[ -n "$SLUG" && -r "$DESK_ENV_MJS" ]] || return 0
+  [[ -n "$SLUG" && -r "$DESK_ENV_CLI" ]] || return 0
   if [[ -n "$CONFIG_JSON" ]]; then cfg "$1"; return 0; fi
-  node "$DESK_ENV_MJS" perm "$1" 2>/dev/null || true
+  node "$DESK_ENV_CLI" perm "$1" 2>/dev/null || true
 }
 # First word of a row ('KAN "Voice PA"; Task, Bug' -> KAN); `none` reads as empty.
 first_word_raw() { printf '%s' "$1" | awk '{print $1}' | tr -d '`,;' | tr '[:upper:]' '[:lower:]'; }
@@ -301,33 +307,33 @@ print_links() {
 # A row of this repo's config as the config schema parses it (desk-env get --json's `parsed`), as JSON;
 # [] when it is unset or has an item the schema refuses.
 cfg_parsed() {
-  [[ -n "$SLUG" && -r "$DESK_ENV_MJS" ]] || { printf '[]'; return 0; }
+  [[ -n "$SLUG" && -r "$DESK_ENV_CLI" ]] || { printf '[]'; return 0; }
   if [[ -n "$CONFIG_JSON" ]]; then jq -c --arg id "$1" '.rows[$id].parsed // []' <<<"$CONFIG_JSON"; return 0; fi
-  { node "$DESK_ENV_MJS" get --json "$1" 2>/dev/null || true; } | jq -c --arg id "$1" '.rows[$id].parsed // []' 2>/dev/null || printf '[]'
+  { node "$DESK_ENV_CLI" get --json "$1" 2>/dev/null || true; } | jq -c --arg id "$1" '.rows[$id].parsed // []' 2>/dev/null || printf '[]'
 }
 
 # A list row of this repo's config, as a JSON array of its items; `none` and unset are [].
 cfg_list() {
-  [[ -n "$SLUG" && -r "$DESK_ENV_MJS" ]] || { printf '[]'; return 0; }
+  [[ -n "$SLUG" && -r "$DESK_ENV_CLI" ]] || { printf '[]'; return 0; }
   if [[ -n "$CONFIG_JSON" ]]; then
     jq -c --arg id "$1" '.rows[$id].items // [] | map(select(length > 0 and (ascii_downcase != "none")))' <<<"$CONFIG_JSON"
     return 0
   fi
-  { node "$DESK_ENV_MJS" list "$1" 2>/dev/null || true; } | jq -Rsc 'split("\n") | map(select(length > 0 and (ascii_downcase != "none")))'
+  { node "$DESK_ENV_CLI" list "$1" 2>/dev/null || true; } | jq -Rsc 'split("\n") | map(select(length > 0 and (ascii_downcase != "none")))'
 }
 
 # config §4 Required fields for an issue type, as JSON (desk-env.mjs requiredFields); unset is no rules.
 # From CONFIG_JSON, desk-env's answer for every type the rules name, the type looked up case-blind.
 cfg_required() {
   local none='{"need":[],"malformed":[]}'
-  [[ -n "$SLUG" && -r "$DESK_ENV_MJS" ]] || { printf '%s' "$none"; return 0; }
+  [[ -n "$SLUG" && -r "$DESK_ENV_CLI" ]] || { printf '%s' "$none"; return 0; }
   if [[ -n "$CONFIG_JSON" ]]; then
     jq -c --arg t "$1" '($t | gsub("^\\s+|\\s+$"; "") | "^\\Q" + gsub("\\\\E"; "\\E\\\\E\\Q") + "\\E$") as $want
       | (.required_fields // {need: {}, malformed: []}) as $r
       | {need: ([$r.need | to_entries[] | select(.key | test($want; "i")) | .value] | first // []), malformed: $r.malformed}' <<<"$CONFIG_JSON"
     return 0
   fi
-  node "$DESK_ENV_MJS" required-fields "$1" 2>/dev/null || printf '%s' "$none"
+  node "$DESK_ENV_CLI" required-fields "$1" 2>/dev/null || printf '%s' "$none"
 }
 
 # Field rules from config §4, checked before create or edit sends anything:
@@ -395,8 +401,9 @@ rule_errors() {
 # DEFAULT_PAIRS (field=value pairs for fields_from_args), FROM_PARENT (the fields to copy off the
 # parent once it is read) and DEFAULT_HINTS (why a field stays unfilled, said beside the rules'
 # refusal of it: one with no default, or one taken from the parent when the create names none).
+# NO_PARENT_HINT, where set, says the last in place of a create's "this create names none" advice.
 # <type> <parent key, or @<row> of a create-batch, or ""> <pairs…>
-DEFAULT_PAIRS=() FROM_PARENT=() DEFAULT_HINTS=''
+DEFAULT_PAIRS=() FROM_PARENT=() DEFAULT_HINTS='' NO_PARENT_HINT=''
 fill_defaults() {
   local type="$1" parent="$2" need k d
   shift 2
@@ -410,7 +417,7 @@ fill_defaults() {
       DEFAULT_HINTS+="  $k: §4 Field defaults gives it none"$'\n'
     elif jq -e '.parent' <<<"$d" >/dev/null; then
       if [[ -n "$parent" ]]; then FROM_PARENT+=("$k")
-      else DEFAULT_HINTS+="  $k: §4 Field defaults takes it from the parent, and this create names none: add parent=<KEY> or $k=<value>"$'\n'; fi
+      else DEFAULT_HINTS+="  $k: §4 Field defaults takes it from the parent, and ${NO_PARENT_HINT:-this create names none: add parent=<KEY> or $k=<value>}"$'\n'; fi
     else DEFAULT_PAIRS+=("$k=$(jq -r '.value' <<<"$d")"); fi
   done < <(jq -r '.[]' <<<"$need")
 }
@@ -1159,6 +1166,9 @@ desk-jira <command> [args]
                                   to one of §4 Priority's two highest values first prints the
                                   ready tickets it would hold and for how long; --check runs every
                                   check and sends nothing
+  fill-defaults <KEY> [--dry-run] fills each config §4 Required fields field the issue has blank
+                                  that §4 Field defaults gives a value (or takes from its parent),
+                                  read back as edit does; --dry-run prints what it would fill
   assign <KEY> <accountId|me> [--route]
                                   sets the assignee and reads it back, failing when it did not stick;
                                   anyone but you needs --route (§3 jira-route)
@@ -1722,6 +1732,60 @@ case "$cmd" in
       [[ "$got" == "$want" ]] || die "desk-jira: the parent of $key reads back as ${got:--}, not ${want:-none}: the parent did not stick"
     fi
     if [[ -n "$APPROVED" ]]; then record_approval "$key" "$f" "$APPROVED"; fi
+    ;;
+
+  fill-defaults)
+    # The §4 Required fields an existing issue has blank that §4 Field defaults fills, written as edit
+    # writes them and read back: what create fills on a new ticket, for one filed without it (triage
+    # runs it before the model reads the ticket: triage-rules.mjs).
+    [[ $# -ge 1 ]] || die 'usage: desk-jira fill-defaults <KEY> [--dry-run]'
+    key="$1"; shift
+    [[ "$key" =~ ^[A-Z][A-Z0-9]*-[0-9]+$ ]] || die "desk-jira: not an issue key: $key"
+    dry=0
+    for a in "$@"; do case "$a" in --dry-run) dry=1 ;; *) die "desk-jira: fill-defaults takes only --dry-run, got: $a" ;; esac; done
+    ensure_auth
+    load_rules
+    issue=$(api GET "api/2/issue/$key?fields=issuetype,parent") || exit 2
+    type=$(printf '%s' "$issue" | jq -r '.fields.issuetype.name // empty')
+    [[ -n "$type" ]] || die "desk-jira: could not read the issue type of $key, so its required fields are unknown"
+    parent=$(printf '%s' "$issue" | jq -r '.fields.parent.key // empty')
+    need=$(cfg_required "$type" | jq -c '.need | unique')
+    if [[ "$need" == '[]' ]]; then echo "nothing to fill: config §4 Required fields names none for a $type"; exit 0; fi
+    have=$(api GET "api/2/issue/$key?fields=$(printf '%s' "$need" | jq -r 'join(",")')") || exit 2
+    # The fields it already has are passed as create's given pairs, so fill_defaults fills only the rest.
+    given=()
+    while IFS= read -r k; do [[ -n "$k" ]] && given+=("$k=set"); done \
+      < <(printf '%s' "$have" | jq -r --argjson need "$need" "$JQ_BLANK"' .fields as $f | $need[] | select($f[.] | blank | not)')
+    NO_PARENT_HINT="$key has none"
+    fill_defaults "$type" "$parent" ${given[@]+"${given[@]}"}
+    pairs=(${DEFAULT_PAIRS[@]+"${DEFAULT_PAIRS[@]}"}) hints="$DEFAULT_HINTS"
+    if [[ ${#pairs[@]} -eq 0 && ${#FROM_PARENT[@]} -eq 0 ]]; then
+      echo "nothing to fill on $key"
+      [[ -z "$hints" ]] || printf '%s' "$hints"
+      exit 0
+    fi
+    f='{}'
+    if [[ ${#pairs[@]} -gt 0 ]]; then f=$(fields_from_args "${pairs[@]}") || exit 2; fi
+    if [[ ${#FROM_PARENT[@]} -gt 0 ]]; then f=$(inherit_fields "$parent" "$f"); fi
+    if (( dry )); then
+      echo "would fill $key (dry run, nothing sent):"
+      printf '%s' "$f" | jq -r "$JQ_VAL"'to_entries[] | .key as $k | "  \($k): \(.value | val)\(if any($from[]; . == $k) then " (from \($p))" else "" end)"' \
+        --argjson from "$(printf '%s\n' ${FROM_PARENT[@]+"${FROM_PARENT[@]}"} | jq -Rsc 'split("\n") | map(select(length > 0))')" --arg p "$parent"
+      [[ -z "$hints" ]] || printf '%s' "$hints"
+      exit 0
+    fi
+    errs=$(rule_errors edit "$type" "$f" "") || die "desk-jira: could not check the field rules"
+    [[ -z "$errs" ]] || die "$errs"
+    # A description default is held to edit's description checks.
+    if printf '%s' "$f" | jq -e '.description | type == "string"' >/dev/null; then
+      errs=$(desc_errors "$(printf '%s' "$f" | jq -r '.description')") || die "desk-jira: could not check the description"
+      [[ -z "$errs" ]] || die "$errs"
+    fi
+    json PUT "api/2/issue/$key" -d "$(jq -n --argjson f "$f" '{fields:$f}')" >/dev/null
+    back=$(api GET "api/2/issue/$key?fields=$(printf '%s' "$f" | jq -r 'keys | join(",")')")
+    echo "filled $key from §4 Field defaults - read back:"
+    printf '%s' "$back" | jq -r --argjson sent "$f" "$JQ_VAL$JQ_BLANK$JQ_READBACK"'readback($sent; [])'
+    [[ -z "$hints" ]] || printf '%s' "$hints"
     ;;
 
   assign)

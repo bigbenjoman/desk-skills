@@ -216,8 +216,9 @@ export function landings(queue, branch) {
 const SHA40 = /^[0-9a-f]{40}$/;
 const lanesOf = (lanes) => lanes.map((r) => ({ name: r.name, id: String(r.id), url: r.url ?? null }));
 
-// The step's reads and writes on GitHub and the main checkout `cwd`, for the pass.
-export function ghIo({ state, repo, branch, cwd, gh = ghCall }) {
+// The step's reads and writes on GitHub and the main checkout `cwd`, for the pass. `taken(what)` is
+// told of each rerun GitHub took (the pass lists it under Taken for you).
+export function ghIo({ state, repo, branch, cwd, gh = ghCall, taken = null }) {
   const api = (path) => { try { return JSON.parse(gh(['api', path])); } catch { return null; } };
   const git = (args) => { try { return { ok: true, out: execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) }; } catch (e) { return { ok: false, status: e?.status ?? null, out: String(e?.stdout ?? '') }; } };
   const parents = new Map();
@@ -241,7 +242,11 @@ export function ghIo({ state, repo, branch, cwd, gh = ghCall }) {
     },
     view: (id) => { try { return JSON.parse(gh(['run', 'view', String(id), '--repo', repo, '--json', 'jobs'])); } catch { return null; } },
     notes: (jobId) => jobAnnotations(repo, jobId),
-    rerun: (id) => { try { gh(['run', 'rerun', String(id), '--repo', repo, '--failed']); return true; } catch (e) { return String(e?.stderr || e?.message || e).trim().split('\n').pop(); } },
+    rerun: (id) => {
+      try { gh(['run', 'rerun', String(id), '--repo', repo, '--failed']); } catch (e) { return String(e?.stderr || e?.message || e).trim().split('\n').pop(); }
+      taken?.(`reran run ${id} to judge a red default branch (revert-first)`);
+      return true;
+    },
     // Whether the revert of `sha` is clean on the branch's tip: a later commit touching a file it changed,
     // and git merge-tree of its first parent onto the tip with `sha` as the base. Read from a fresh
     // fetch only: a stale tip could hide the later commit. A later merge counts by its first-parent diff.

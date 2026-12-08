@@ -4,12 +4,32 @@ name: aws fallback watch
 # (comma-separated owner/name) with a job queued on one of its declared AWS runner labels for over
 # 15 minutes gets its DESK_AWS_FALLBACK variable turned on, so its CI runs on GitHub-hosted runners,
 # an issue here naming it, and its queued runs cancelled and re-run (desk/bin/aws-fallback.mjs). It
-# never turns a fallback off: `desk-ci.mjs aws-fallback off` does. The DESK_AWS_FALLBACK_TOKEN secret
-# is a fine-grained token with Variables and Actions write and Contents read on the watched repos.
+# never turns a fallback off: `desk-ci.mjs aws-fallback off` does. It reads each watched repo with an
+# installation token of the read-only desk-mirror-reader GitHub App (secrets DESK_GH_APP_ID and
+# DESK_GH_APP_PRIVATE_KEY), minted below once per owner as APP_TOKEN_<OWNER>: a repo whose owner has no
+# step here, or whose token could not be minted, is logged unchecked and fails the run. The
+# DESK_AWS_FALLBACK_TOKEN secret, a fine-grained token with Variables and Actions write on the watched
+# repos, is used only for the writes: the fallback variable, and cancelling and re-running runs.
+# A repo in the watched org can run it instead, from its own aws-fallback-watch.yml calling this one
+# with its own three secrets and its DESK_AWS_WATCHED_REPOS as the watched-repos input; the issue then
+# opens in that repo (skills/desk-ci/references/aws-fallback.md).
 on:
   schedule:
     - cron: '*/10 * * * *'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      watched-repos:
+        description: The repos to watch, comma-separated owner/name (the caller's DESK_AWS_WATCHED_REPOS)
+        type: string
+        required: true
+    secrets:
+      DESK_GH_APP_ID:
+        required: true
+      DESK_GH_APP_PRIVATE_KEY:
+        required: true
+      DESK_AWS_FALLBACK_TOKEN:
+        required: true
 
 permissions:
   contents: read
@@ -27,12 +47,32 @@ jobs:
       contents: read
       issues: write
     steps:
+      # Named, because a called workflow checks out its caller by default.
       - uses: actions/checkout@v4
         with:
+          repository: bigbenjoman/desk-skills
           persist-credentials: false
+      - name: Mint the App's read token for bigbenjoman
+        id: app-bigbenjoman
+        continue-on-error: true
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.DESK_GH_APP_ID }}
+          private-key: ${{ secrets.DESK_GH_APP_PRIVATE_KEY }}
+          owner: bigbenjoman
+      - name: Mint the App's read token for Sophos-Education
+        id: app-sophos-education
+        continue-on-error: true
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.DESK_GH_APP_ID }}
+          private-key: ${{ secrets.DESK_GH_APP_PRIVATE_KEY }}
+          owner: Sophos-Education
       - name: Turn on the fallback of each repo whose AWS runners stopped taking jobs
         env:
           GH_TOKEN: ${{ github.token }}
           FALLBACK_TOKEN: ${{ secrets.DESK_AWS_FALLBACK_TOKEN }}
-          DESK_AWS_WATCHED_REPOS: ${{ vars.DESK_AWS_WATCHED_REPOS }}
+          APP_TOKEN_BIGBENJOMAN: ${{ steps.app-bigbenjoman.outputs.token }}
+          APP_TOKEN_SOPHOS_EDUCATION: ${{ steps.app-sophos-education.outputs.token }}
+          DESK_AWS_WATCHED_REPOS: ${{ inputs.watched-repos || vars.DESK_AWS_WATCHED_REPOS }}
         run: node desk/bin/aws-fallback.mjs watch

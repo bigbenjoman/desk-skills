@@ -10,7 +10,7 @@ import { execFileSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordExit, stopsFile, writeStopRow, writtenSince } from '../desk/bin/worker-stop.mjs';
-import { logMarkersOf, recordSessionStop, stopRowOf } from '../desk/bin/stop-row.mjs';
+import { baseStopRowOf, logMarkersOf, recordBaseStop, recordSessionStop, stopRowOf } from '../desk/bin/stop-row.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -165,6 +165,65 @@ writeFileSync(join(state, 'handoffs', 'B.json'), '{}');
 utimesSync(join(state, 'handoffs', 'B.json'), 2000, 2000);
 t('recordSessionStop infers a handoff from a briefing written since the spawn',
   recordSessionStop(state, 'B', 'sD', { actions: [], markers: {}, after: { state: 'failed' } }).class, 'handoff');
+
+// baseStopRowOf: a base conflict fix's session, which is no ticket, gets a row from what became of its try.
+const base = (o) => baseStopRowOf({ at: AT, ...o });
+const said2 = (...ks) => logOf(...ks.map((k) => `${k}: x`));
+t('DS-1219 a try that finished: done, record-done, desk',
+  shape(base({ outcome: 'finished: pushed', log: said2('AUTOPILOT_DONE') })), j(['done', false, 'AUTOPILOT_DONE', false, 'record-done', 'desk', null]));
+t('DS-1219 a try whose push landed with no marker: inferred done, record-done',
+  shape(base({ outcome: 'ended with no marker', extra: { landed: true } })), j(['done', true, null, false, 'record-done', 'desk', null]));
+t('DS-1219 a try that parked: parked, park, the person\'s',
+  shape(base({ outcome: 'parked: which side?', log: said2('AUTOPILOT_PARK') })), j(['parked', false, 'AUTOPILOT_PARK', false, 'park', 'person', null]));
+t('DS-1219 a park only on the busy test lock is desk\'s, its next try starting from it',
+  base({ outcome: 'parked: lock', extra: { lock_wait: true }, log: said2('AUTOPILOT_PARK') }).owner, 'desk');
+t('DS-1219 its last end marker wins, as baseFixOutcome reads it',
+  base({ outcome: 'finished: pushed', log: said2('AUTOPILOT_PARK', 'AUTOPILOT_DONE') }).marker, 'AUTOPILOT_DONE');
+t('DS-1219 AC3 a try that died with no end marker: inferred failed, mark-failed, the person\'s',
+  shape(base({ outcome: 'ended with no marker' })), j(['failed', true, null, false, 'mark-failed', 'person', null]));
+t('DS-1219 AC3 a wedged try the pass killed: inferred killed, reaped',
+  shape(base({ outcome: 'was stopped as wedged, with no output for 6 passes', reaped: true })), j(['killed', true, null, true, 'mark-failed', 'person', null]));
+t('DS-1219 a try that could not be resumed: killed, mark-failed',
+  shape(base({ outcome: 'could not be resumed after it was stopped for the maintenance window: x', killed: true })), j(['killed', true, null, false, 'mark-failed', 'person', null]));
+t('DS-1219 a try ended because new work moved off its login is desk\'s',
+  base({ outcome: 'exited at the weekly usage limit … so it ends', extra: { usage_moved: true } }).owner, 'desk');
+t('DS-1219 stopped for the maintenance window: killed, reaped, resume-maintenance',
+  shape(base({ resume: 'maintenance', reaped: true })), j(['killed', true, null, true, 'resume-maintenance', 'desk', null]));
+t('DS-1219 exited at a usage limit it waits on: resume-usage, not a kill',
+  shape(base({ resume: 'usage' })), j(['failed', true, null, false, 'resume-usage', 'desk', null]));
+t('DS-1219 every base row is a stop class',
+  [['finished: x', ''], ['parked: x', said2('AUTOPILOT_PARK')], ['ended with no marker', '']].map(([outcome, log]) => base({ outcome, log }).class).join(' '), 'done parked failed');
+t('DS-1219 a handoff after a DONE naming its PR still reads done, as a ticket\'s log does',
+  base({ outcome: 'finished: pushed', log: logOf('AUTOPILOT_DONE: pr=12', 'AUTOPILOT_HANDOFF: 7') }).class, 'done');
+t('DS-1219 a park with no PARK marker is never parked, as for a ticket', base({ outcome: 'parked: x' }).class, 'failed');
+
+// recordBaseStop, into the base fix's exit file in a feature batch's state folder (AC1) and the
+// standing batch's (AC2), keeping the wrapper's record.
+for (const [label, sub, key] of [['AC1 a feature batch', join('batches', 'DS-691'), 'base-feat-DS-691-desk-app'], ['AC2 the standing batch', '', 'base-feat-y']]) {
+  const root = scratch('worker-stop-base-');
+  const st = join(root, sub);
+  const bfile = join(st, 'workers', `${key}.exit.json`);
+  mkdirSync(dirname(bfile), { recursive: true });
+  recordExit(bfile, 'sid-b', 0, AT);
+  const r = recordBaseStop(st, key, 'sid-b', { outcome: 'finished: pushed', log: said2('AUTOPILOT_DONE') });
+  const e = JSON.parse(readFileSync(bfile, 'utf8'));
+  t(`DS-1219 ${label}: the base fix's exit file gains its stop row beside the wrapper's record`, j([e.session, e.code, e.at, e.stop?.class, e.stop?.host_action]), j(['sid-b', 0, AT, 'done', 'record-done']));
+  t(`DS-1219 ${label}: and returns it`, r?.class, 'done');
+  const again = recordBaseStop(st, key, 'sid-b', { outcome: 'finished: pushed', log: said2('AUTOPILOT_DONE') });
+  t(`DS-1219 ${label}: the same row for the same session is not written twice`, j([again, readFileSync(stopsFile(bfile), 'utf8').trim().split('\n').length]), j([null, 1]));
+}
+{
+  const st = scratch('worker-stop-base-dead-');
+  mkdirSync(join(st, 'workers'));
+  const bfile = join(st, 'workers', 'base-feat-z.exit.json');
+  recordExit(bfile, 'sid-d', 1, AT);
+  recordBaseStop(st, 'base-feat-z', 'sid-d', { outcome: 'ended with no marker', log: '' });
+  const e = JSON.parse(readFileSync(bfile, 'utf8'));
+  t('DS-1219 AC3 a base fix session that died with no end marker: the class inferred, marked so', j([e.code, e.stop.class, e.stop.end_marker_inferred]), j([1, 'failed', true]));
+  recordBaseStop(st, 'base-feat-z', 'sid-d', { resume: 'usage' });
+  t('DS-1219 a different host action for the same session is written', JSON.parse(readFileSync(bfile, 'utf8')).stop.host_action, 'resume-usage');
+  t('DS-1219 no session, no row', recordBaseStop(st, 'base-feat-z', null, { outcome: 'x' }), null);
+}
 
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exit(fails ? 1 : 0);

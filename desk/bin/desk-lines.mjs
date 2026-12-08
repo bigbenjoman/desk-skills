@@ -36,6 +36,10 @@ export function workerReads(env = process.env) {
   return { dirs: w.dirs, creds: w.creds ?? null, envFiles: Array.isArray(w.envFiles) ? w.envFiles : [] };
 }
 
+// The §4 Env files row's items as repo-relative paths, as worker-settings.mjs denies them in each
+// checkout: a leading `./` dropped, and no absolute path or `..`.
+export const envFileRels = (items) => (items ?? []).map((p) => String(p).trim().replace(/^(\.\/)+/, '')).filter((p) => p && !p.includes('..') && !p.startsWith('/'));
+
 const real = (p) => { try { return realpathSync(p); } catch { return null; } };
 const within = (p, dir) => p === dir || p.startsWith(dir.endsWith(sep) ? dir : `${dir}${sep}`);
 const forms = (p) => [...new Set([resolve(p), real(p)].filter(Boolean))];

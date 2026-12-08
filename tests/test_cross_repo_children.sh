@@ -10,7 +10,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
-T="$(mktemp -d)"; mkdir -p "$T/home" "$T/state/triage" "$T/desk/bin"
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-cross-repo.XXXXXX")"; mkdir -p "$T/home" "$T/state/triage" "$T/desk/bin"
 export HOME="$T/home" DESK_CONFIG_ROOT="$T/home/.config/desk" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
 unset DESK_CONFIG DESK_REPO_OVERRIDE DESK_SLUG DESK_STATE DESK_REPO_DIR DESK_REPO_ROOT DESK_WORKTREES_DIR DESK_DEFAULT_BRANCH \
@@ -72,6 +72,8 @@ if (mode === 'ok') {
   console.log(JSON.stringify({ ran: true, lines: [\`admitted \${key} by plan-batch into batch the standing batch (lane A, size S)\`], admitted: [key], refused: [] }));
 } else if (mode === 'already') {
   console.log(JSON.stringify({ ran: true, lines: [\`\${key} is already in batch web-1 (triaged)\`], admitted: [], refused: [] }));
+} else if (mode === 'epic') {
+  console.log(JSON.stringify({ ran: true, lines: [\`started \${key}'s feature batch\`], admitted: [], refused: [], epics: [key] }));
 } else {
   console.log(JSON.stringify({ ran: true, lines: [\`not admitted \${key}: the queue is locked\`], admitted: [], refused: [key] }));
   process.exitCode = 11;
@@ -125,6 +127,12 @@ echo already > "$T/intake.mode"
 seed SV-3994 SV-3995
 check "AC2: a child the other repo already holds is said to be there, with no question" \
   '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -qF "  SV-3994 → acme/studia-web: SV-3994 is already in batch web-1 (triaged)" && ! printf "%s\n" "$out" | grep -q "NOT ADMITTED"'
+# An epic the other repo starts as its own feature batch is listed there under `epics`: admitted, not refused.
+echo epic > "$T/intake.mode"
+seed SV-3994 SV-3995
+check "DS-1136: an epic the other repo starts as a feature batch is said to be there, not refused" \
+  '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -qF "  SV-3994 → acme/studia-web: started epic SV-3994'"'"'s feature batch" && ! printf "%s\n" "$out" | grep -q "NOT ADMITTED"'
+echo already > "$T/intake.mode"
 # Queued in that repo's own queue on the same Jira site, it is still handed there, not refused; a ticket
 # that runs here but is queued there is refused, naming that repo's batch.
 WEBQ="$T/desk/repos/acme__studia-web/queue.json"; mkdir -p "${WEBQ%/*}"

@@ -1,8 +1,10 @@
 // Claude's fallback login (logins.mjs fallbackOf): new work of a repo following the default starts there
 // while the default is full, and on the default again once it has room. Only new sessions move: a
-// resumed one stays on the login it started on, waiting for that login's reset, so nothing moves
-// mid-session. The pass reads the default each time; these decide on what it read, and run nothing.
+// worker paused at the default's limit is requeued as a fresh session on the fallback (pass/advance.mjs
+// decideUsageLimit), never switched mid-session. The pass reads the default each time; these decide on
+// what it read, and run nothing.
 import { fullWindow } from './usage-pace.mjs';
+import { liveEmail, loginUnusable } from './logins.mjs';
 import { limitName } from './usage-limit.mjs';
 import { untilText } from './pass/shared.mjs';
 
@@ -29,11 +31,11 @@ const atLimit = (w, at) => at >= 100 || w.pct >= 100;
 const shareText = (w, at, past = 'the switch to the fallback') => (atLimit(w, at) ? `at ${limitName(w.type)}` : `at ${w.pct}% of ${limitName(w.type)}, past ${past} at ${at}%`);
 
 // Why the fallback login has no room at the switch share `at`, from its newest reading, or null: a
-// fallback at or past the share the default switches at would only switch back. At 100 this is never
-// asked.
+// fallback at or past the share the default switches at would only switch back, and one at its own
+// limit would only pause the work moved there, so with no login that has room the work waits for the
+// default's reset.
 export function fallbackPast({ reading = null, at = 100, now = Date.now() } = {}) {
-  if (at >= 100) return null;
-  const w = fullWindow(reading, now, at);
+  const w = fullWindow(reading, now, Math.min(at, 100));
   return w ? `is itself ${shareText(w, at, 'the switch')}${untilText(w)}` : null;
 }
 
@@ -59,16 +61,8 @@ export function fallbackCall({ def, fallback, full, usable = null, record = null
   return { on: 'default', record: undefined, line: null };
 }
 
-// The email a logins.mjs checkLogin answer is signed in to, lower-cased, or null when signed out or unread.
-export const liveEmail = (check) => (check?.state === 'signed in' ? check.email?.toLowerCase() ?? null : null);
-// Why a checked login cannot take new work, or null: { kind: 'signed out' }, or, for a folder pinned to an
-// account (DS-528), { kind: 'wrong account', live } while it is signed in to another. An email the check
-// could not read is no other account: the preflight says what is wrong with such a login.
-export function loginUnusable(login, check) {
-  if (check.state === 'signed out') return { kind: 'signed out' };
-  const live = liveEmail(check);
-  return login.account && live && live !== login.account ? { kind: 'wrong account', live } : null;
-}
+// The one account rule, kept in logins.mjs so a review's login choice (codex-login.mjs) shares it.
+export { liveEmail, loginUnusable };
 
 // Why fallback login `fallback` cannot take new work, or null: the one rule the pass's workers and the
 // pass's own model calls (call-login.mjs) both decide on. It runs nothing; what it needs is passed in,

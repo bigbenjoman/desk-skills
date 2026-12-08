@@ -10,6 +10,8 @@ import { execFileSync } from 'node:child_process';
 import { parseDecision } from './decisions.mjs';
 import { refusedStep, keyPattern } from './batch-state.mjs';
 import { acceptCall } from './accept-gaps.mjs';
+import { ruleParked } from './push-retry.mjs';
+import { MERGED_WINDOW } from './desk-q-eta.mjs';
 
 export const RECOMMENDS_MARK = 'AUTOPILOT_PARK_RECOMMENDS';
 
@@ -35,13 +37,14 @@ export const takeable = (decision, judgement) => !!decision && !acceptCall(decis
 export const recommendedAnswer = (d, by = 'the pass') => `${d.chose}. This was the option the last worker recommended when it parked on this ${d.category} call, `
   + `which is a worker's to take (worker contract, Ask or take): ${by} took it, not the person. Build it and carry on rather than park on it again.`;
 
-// A park saying its push or draft PR did not happen. A force-push, or a step no worker is ever
-// allowed, is not one: a plain push cannot finish it.
+// A park saying its push or draft PR did not happen. A force-push, a step no worker is ever
+// allowed, or a push the repository's rules turned down (push-retry.mjs exit 77) is not one: a plain
+// push cannot finish it.
 const PUSH_OR_PR = /\b(?:git push|push(?:ed|ing|es)?|gh pr create|(?:open|creat)\w* (?:the |a |its )?(?:draft )?PR|(?:draft )?PR (?:was |is )?not (?:open|creat)\w*)\b/i;
 const NOT_DONE = /\b(?:refus\w*|denied|den(?:y|ies)|not (?:allowed|granted|permitted|opened|created)|blocked|fail\w*|could(?:n't| not)|can(?:not|'t)|unable)\b/i;
 export function pushPark(question) {
   const s = String(question ?? '');
-  return PUSH_OR_PR.test(s) && NOT_DONE.test(s) && !refusedStep(s);
+  return PUSH_OR_PR.test(s) && NOT_DONE.test(s) && !refusedStep(s) && !ruleParked(s);
 }
 
 // The last `--title "<title>"` a worker wrote (the gh pr create it could not run), or null.
@@ -57,19 +60,31 @@ export function prNames(key) {
   return (p) => re.test(String(p?.title ?? '')) || re.test(String(p?.headRefName ?? ''));
 }
 
+// The number of the one open PR in `prs` (an open-PR list, such as the pass's shared one) whose title or
+// head branch names `key`, whose head is `branch`, and that is not from a fork; null with none or several.
+// handoff.mjs openPrOf's unrecorded match, read from a list already sent rather than a list of its own.
+export function ownOpenNaming(prs, key, branch) {
+  const names = prNames(key);
+  const own = (Array.isArray(prs) ? prs : []).filter((p) => names(p) && !p?.isCrossRepository && Number.isFinite(Number(p?.number)));
+  return own.length === 1 && branch && own[0].headRefName === branch ? Number(own[0].number) : null;
+}
+
 // The merged PR whose title or head branch names `key`, or null.
 export function mergedNaming(key, prs) {
   return (Array.isArray(prs) ? prs : []).find(prNames(key)) ?? null;
 }
 
 // The PRs in `state` on `repo` (owner/name; gh's own repo for `cwd` when null) whose branch names `key`,
-// or with `inTitle` its title too. `search` narrows the list by GitHub's text search first, which reads
-// titles and bodies but never a branch; without it every PR in that state is read, and a list `limit`
-// long may be cut short, so it throws.
-export function prsNaming(repo, state, key, { fields, inTitle = false, search = true, limit = 30, cwd } = {}) {
-  const prs = JSON.parse(execFileSync('gh', ['pr', 'list', ...(repo ? ['--repo', repo] : []), '--state', state, ...(search ? ['--search', key] : []), '--limit', String(limit), '--json', `number,headRefName,${fields}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...(cwd ? { cwd } : {}) }) || '[]');
+// or with `inTitle` its title too. Every PR in that state is listed and the key matched here, never by a
+// GitHub search (--search), whose limit is far tighter than ordinary reads. An open list OPEN_LIMIT long
+// may be cut short, so it throws; a merged or closed one is the newest MERGED_WINDOW created (gh lists
+// newest first), so a PR older than those is not seen.
+const OPEN_LIMIT = 500;
+export function prsNaming(repo, state, key, { fields, inTitle = false, cwd } = {}) {
+  const limit = state === 'open' ? OPEN_LIMIT : MERGED_WINDOW;
+  const prs = JSON.parse(execFileSync('gh', ['pr', 'list', ...(repo ? ['--repo', repo] : []), '--state', state, '--limit', String(limit), '--json', `number,headRefName,${fields}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 << 20, ...(cwd ? { cwd } : {}) }) || '[]');
   const list = Array.isArray(prs) ? prs : [];
-  if (!search && list.length >= limit) throw new Error(`GitHub lists ${limit} or more ${state} PRs, so the list may be cut short`);
+  if (state === 'open' && list.length >= limit) throw new Error(`GitHub lists ${limit} or more ${state} PRs, so the list may be cut short`);
   const names = prNames(key);
   return list.filter((x) => Number.isFinite(Number(x?.number)) && names(inTitle ? x : { headRefName: x?.headRefName }));
 }

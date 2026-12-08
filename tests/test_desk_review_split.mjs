@@ -7,7 +7,8 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { norm, walk, rewrittenBy, checkRewritten } from './split_check.mjs';
+import { CAP } from './skill_size.mjs';
+import { norm, walk } from './split_check.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -20,11 +21,9 @@ const phaseFiles = readdirSync(refs).filter((f) => /^phase-.*\.md$/.test(f)).sor
 const files = ['SKILL.md', ...phaseFiles];
 const before = readFileSync(join(root, 'tests/fixtures/desk-review-before-split.md'), 'utf8');
 
-// AC1: the core is within the size check's cap (tests/test_skill_size.mjs), and the file before
-// the split was not.
-const CAP = 20480;
+// AC1: the core is within the size check's cap (tests/skill_size.mjs, the static stage's check), and
+// the file before the split was not.
 const within = (s) => Buffer.byteLength(s) <= CAP;
-t(`AC1 the core is at most 20,480 bytes (${Buffer.byteLength(core)})`, within(core), true);
 t('AC1 the size check fails one byte over', within('x'.repeat(CAP + 1)), false);
 t('AC1 and the file before the split would have failed it', within(before), false);
 
@@ -43,85 +42,9 @@ t(`AC3 the core names reference files (${new Set(named).size})`, new Set(named).
 t('AC3 every reference file the core names exists', JSON.stringify(named.filter((f) => !existsSync(join(refs, f)))), '[]');
 t('AC3 a phase file that cannot be read stops the review', core.includes('**A phase file you cannot read stops the review.**'), true);
 
-// The fixture stays frozen, so a heading, row or paragraph a later ticket rewrote is named here, by
-// text only it holds.
-const REWRITTEN = [
-  ['DS-176', 'desk-review-codex-brief.txt', 3], // the codex brief's path is per run
-  ['DS-176', 'desk-review-results.json', 3], // and so is the results file's
-  ...[ // the fix range, and carrying P2s, start at round 2
-    'from round 3, the SHA the previous round reviewed',
-    '**From round 3, the fix range instead**',
-    '### Round 3 and above: the fix range',
-    'By round 3 the branch has been read whole twice',
-    'never origin/<base>...HEAD from round 3',
-    'verdict.mjs refuses a round-3 results file',
-    '**From round 3 a P2 can be carried**',
-    'and from round 3 a fourth, the carried line',
-    '`carried: true` for a P2 carried from round 3',
-    '`since`: from round 3 only',
-    'lines (four from round 3)',
-    'From round 3 a fourth line follows the heading',
-    'except P2s carried from round 3',
-  ].map((s) => ['DS-368', s, 1]),
-  ['DS-369', 'first three lines are computed', 1], // the method line follows the heading
-  ['DS-513', 'code_claim: yes | no', 1], // a gap says whether code or only the person can settle it
-  ['DS-513', 'REQUIREMENT GAPS (2, 1 unverified)', 1], // and the report shows one the person settles
-  // each §3b and §4 row a worker reads is named with its desk-env call
-  ...[
-    'Read the `CONFIG` file. `EXISTS=no` means stop', '§4 Tracker, Ticket key pattern, Other work id patterns',
-    "Every other missing row follows the config's rule 7", '§4 Project subagents sync is set, run it once', 'or §4 Merge holds |',
-    'told to invoke the skill §4 Review domain experts names', '§3b Subagents that may run without asking still applies',
-    'Match §4 Ticket key pattern against', '| §4 Other work id patterns |', 'If one of §4 Required checks reads this verdict',
-  ].map((s) => ['DS-405', s, 1]),
-  ['DS-398', 'It exits 3: there is none', 1], // desk-env model prints `none` and exits 0
-  ['DS-427', '```bash codex exec --sandbox read-only ', 3], // each codex command skips the trusted-directory check
-  ['DS-456', 'Use when reviewing a branch, a PR or the open PR queue in this repo before a human', 1], // the description says when, not how
-  ['DS-456', 'Fix it with `! codex login`, or say', 1], // the preflight question leads with its recommended option
-  ['DS-584', 'She reads the ticket and the diff, not their output.', 1], // and the calls already taken on it
-  ['DS-834', 'with two exceptions**, both for claims', 1], // a finder also traces a server-set value
-  ['DS-833', 'different counts (above). `--paginate` is not optional', 1], // the landed check allows the accepted re-verdict
-  ['DS-845', '"refuted_by": "codex", "deferred": false } ] }', 1], // the results example shows both refuter vendors
-  // trimmed so the core holds the generated refuted_by region under its cap
-  ...['and never one remembered from an earlier run', 'is the expected result for most changes and is not a failure',
-    'goes in place of `~/.agents/skills` where it is set'].map((s) => ['DS-886', s, 1]),
-  ['DS-888', '`git status --porcelain` must print nothing. The finders', 1], // Phase 0 runs desk-env tree-status
-  // the lever-off refutation runs through codex-exec.mjs review, which takes `--cd` after `review` and no other codex flag
-  ['DS-857', 'after `--sandbox read-only`, so codex reads the PR', 1],
-  ['DS-857', '**No `-c`, `--config`, `-m` or `-p`.**', 1],
-  // a desk script is reached through <desk bin>: CLAUDE_PLUGIN_ROOT's, else ~/.claude's (tests/test_plugin_root_paths.mjs)
-  ['issue-1559', 'node ~/.claude/desk/bin/review-post.mjs <n>', 1],
-  // trimmed so the core holds the plugin root line under its cap (references/plugin.md has the rest)
-  ['issue-1561', 'heading from the results file, tested by', 1],
-];
-const kept = (s) => !rewrittenBy(REWRITTEN, s);
-
-// AC2: each heading of the old file is in exactly one new file.
+// AC2: each heading, table row and paragraph of the old file is in exactly one file, word for word:
+// the static stage's check (tests/split_cases.mjs).
 const lines = (f) => read(f).split('\n');
-const headings = before.split('\n').filter((l) => /^#{1,3} /.test(l));
-t('AC2 the old file has its 22 headings', headings.length, 22);
-for (const h of headings.filter(kept)) t(`AC2 "${h}" is in exactly one file`, files.filter((f) => lines(f).includes(h)).length, 1);
-
-// AC2: each table body row is in exactly one file; a header or separator row in at least one.
-const rows = before.split('\n').filter((l) => /^\|/.test(l));
-const header = new Set(before.split('\n').flatMap((l, i, a) => (/^\|/.test(l) && /^\|[-| ]+\|$/.test(a[i + 1] || '') ? [l] : [])));
-const body = rows.filter((r) => !header.has(r) && !/^\|[-| ]+\|$/.test(r));
-t(`AC2 the old file's table rows are read (${body.length} body rows)`, body.length > 50, true);
-for (const r of rows.filter(kept)) {
-  const n = files.filter((f) => lines(f).includes(r)).length;
-  if (body.includes(r)) t(`AC2 row "${r.slice(0, 60)}" is in exactly one file`, n, 1);
-  else t(`AC2 header "${r.slice(0, 40)}" is in a file`, n >= 1, true);
-}
-
-// AC2: every paragraph of the old file is in a new file word for word (whitespace aside). Tables
-// are checked row by row above. Not split_check.mjs's checkSplit: it counts a paragraph by
-// substring, so the old file's bare "Then:" reads as in two files (the core's, and the end of a
-// Phase 7 paragraph).
-const after = norm(files.map(read).join('\n\n'));
-const paras = before.split(/\n[ \t]*\n|\n(?=[ \t]*(?:[-*]|\d+\.) )/).filter((p) => !/^\|/.test(p.trimStart())).map(norm).filter(Boolean);
-checkRewritten({ t, label: 'AC2', rewritten: REWRITTEN, items: [...paras, ...body] });
-const dropped = paras.filter((p) => !after.includes(p) && kept(p));
-t(`AC2 every paragraph of the old file survives the split (${paras.length} read)`, dropped.length, 0);
-for (const p of dropped) console.log(`     dropped: ${p.slice(0, 120)}`);
 
 // DS-176 AC1: concurrent reviews share a scratchpad, so no skill or doc names a fixed path for a
 // brief or the results file, and desk-review names a per-run one for each.

@@ -3,7 +3,13 @@
 // as workers failing one by one.
 //
 // Each check, and when it is required:
-//   gh       `gh auth status --active`            always
+//   gh       `gh auth status --active`            always; at most hourly once it passes or meets the limit,
+//                                                 while gh's login is unchanged; any failure every run
+//                                                 (GH_LOGIN_TTL_MS, ghKept). The
+//                                                 limit's reset, and the line's
+//                                                 GitHub budget note, come from the machine's budget
+//                                                 figure while the mirror row is on and holds one
+//                                                 (budgetFigure), else from `gh api rate_limit`
 //   jira     `desk-jira whoami`                   where §4 Tracker is jira
 //   claude   `claude auth status`                 always; and in the folder of the Claude default and of
 //                                                 the login this repo's Subscription row pins, where the
@@ -44,7 +50,37 @@
 //            posts verdicts from (§4 Review       must be one of them. It never holds a spawn: failing,
 //            account's gh config directory, else  it holds review and fix tries on PRs red only on a
 //            the default gh login)                §4 State check of kind verdict (pass.mjs), told as one
-//                                                 item for the repo, a mismatch or a sign-in
+//                                                 item for the repo, a mismatch or a sign-in. A login
+//                                                 read is not read again that local day as that account
+//   runner   the repo's queued Actions jobs and   a job queued 15 minutes or more for a self-hosted
+//            its self-hosted runners (`gh api     runner (labels other than GitHub-hosted images) while no
+//            repos/{r}/actions/runners`)          online runner carries every label it asks for: one item
+//                                                 for the repo naming the runner (`health:<slug>:runner`).
+//                                                 It holds no spawn: every batch's merge driver merges
+//                                                 nothing while the repo's runner.json records it, and the
+//                                                 first run finding no such job clears it. A read that fails
+//                                                 keeps it for up to RUNNER_HOLD_MS from its last good read
+//                                                 The Actions read itself is stored in runner.json and used
+//                                                 by every batch of the repo for RUN_LIST_TTL_MS (10 min),
+//                                                 one pass reading while the others wait; it reads the jobs
+//                                                 of the oldest QUEUED_RUNS_READ (5) waiting runs. Each run
+//                                                 list is also stored alone as it answers (run-lists.mjs),
+//                                                 so a later read failing costs it no second read
+//   deploy   the default branch's latest run of   one that failed is one item per workflow and head commit
+//            each workflow whose name or file     (`health:<slug>:deploy:<workflow id>:<sha>`) carrying the
+//            says deploy                          follow-up ticket's draft, queued for filing: its summary,
+//                                                 priority (filingPriority), workflow and run. Holds nothing
+//   mirror   the GitHub mirror's last cycle        while its daemon runs and is on: a note naming the App token
+//            (mirror/store.mjs app.json)          as unavailable, or each repo read on the gh login and why
+//                                                 (mirrorAppNotes); and this repo's snapshot failing
+//            (mirror/store.mjs <slug>/repo.json)  30 minutes or more in a row: one item
+//                                                 (`health:<slug>:mirror-snapshot`, mirrorSnapshotItem)
+//                                                 naming the repo, its last error, failure count and next
+//                                                 try, cleared by the first snapshot that answers. Holds nothing
+//            (mirror/store.mjs mirror.json)       while the machine profile row github-mirror is on: its
+//                                                 last heartbeat over 10 minutes old, or none, is red,
+//                                                 one item naming its age (`health:<slug>:mirror`,
+//                                                 mirrorHeartbeatItem). Holds nothing
 //
 // A check that does not answer within 20 seconds has failed, "timed out". A remote check that times
 // out or cannot reach its host is a network failure: it is run once more, 5 seconds later, before it
@@ -65,6 +101,11 @@
 // (`health:<slug>:<id>`); whoever sends the pass's pushes sends a key once, so a check that stays
 // failing is not pushed again, and one that recovers and fails again is.
 //
+// With the machine profile row github-budget-hold on (off when unset), the GitHub budget holds new
+// spawns too (`budgetHold`, read afresh on every run): while the machine's core or GraphQL figure is
+// below the reserve github-reserve keeps (with that row off, used up) and resets over 10 minutes from
+// now, until that reset. No figure read (the mirror off, or no answer since the reset) holds nothing.
+//
 // AUTOPILOT_HEALTH_CHECKS=off skips them (the report says so); DESK_FREE_DISK_GB stands in for the
 // free-disk figure, DESK_HEALTH_TIMEOUT_MS for the 20 seconds and DESK_HEALTH_RETRY_MS for the 5,
 // in tests.
@@ -80,6 +121,16 @@ import { probeNow } from './usage-probe.mjs';
 import { accountEnv } from './review-post.mjs';
 import { signedIn, SIGNIN_CMD } from './upload-queue.mjs';
 import { sessionFile } from './find-playwright.mjs';
+import { HOSTED_LABEL } from './desk-ci.mjs';
+import { FAILED } from './post-merge.mjs';
+import { priorityOf } from './candidates.mjs';
+import { tryLock, unlock, writeJsonAtomic } from './dir-lock.mjs';
+import { daemonRunning, HELD_MS, mirrorOn, mirrorRoot, readApp, readMirror, readRepo, snapshotFailing } from './mirror/store.mjs';
+import { figure, readBudget, reserveShare, SHOWN, SPAWN_HOLD_BEHAVIOUR, spawnHold } from './gh-budget.mjs';
+import { identityOf } from './gh-calls.mjs';
+import { SERVER_ERROR } from './clears-when.mjs';
+import { BUDGET_EXIT } from './gh-budget.mjs';
+import { RUN_LIST_TTL_MS, readRunnerRecord, runListPath, runnerFile, storedRunList, storeRunList, updateRunnerRecord } from './run-lists.mjs';
 
 export const HEALTH_TTL_MS = 15 * 60 * 1000;
 export const CHECK_TIMEOUT_MS = 20 * 1000;
@@ -106,14 +157,16 @@ const HOLDS_NO_SPAWN = new Set(['browser']);
 // What a failed command's output says when the host could not be reached, as against a refused sign-in.
 // It is read over the whole output: a CLI often prints the connection error above a closing hint.
 const NETWORK = /timed? ?out|timeout|could not resolve|couldn't resolve|no such host|name resolution|getaddrinfo|ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|network is unreachable|connection (refused|reset)|error connecting|failed to connect|unable to connect|could not connect|could not reach|internet connection|dial tcp|offline/i;
-// A host that answered with a server error (`HTTP 502`, `503 Service Unavailable`): reached, and no
-// sign-in. Read before NETWORK, as a 504's "Gateway Timeout" is the host's answer, not a lost connection.
-const SERVER = /\bHTTP(?:\/[\d.]+)?:? 5\d\d\b|\b5\d\d (?:Bad Gateway|Service Unavailable|Gateway Time-?out|Internal Server Error)\b|\bstatus(?: code)?:? 5\d\d\b/i;
-const failureKind = (out) => (SERVER.test(out ?? '') ? 'server' : NETWORK.test(out ?? '') ? 'network' : 'auth');
+// A host that answered with a server error (clears-when.mjs SERVER_ERROR): reached, and no sign-in.
+// Read before NETWORK, as a 504's "Gateway Timeout" is the host's answer, not a lost connection.
+const failureKind = (out) => (SERVER_ERROR.test(out ?? '') ? 'server' : NETWORK.test(out ?? '') ? 'network' : 'auth');
 // A server error is tried again after 5, 15 and 45 minutes, then three times longer each time up to a
 // day, and told as one item for the repo once the third retry has failed too. It holds no spawn.
 const SERVER_BACKOFF_MS = Object.freeze([5, 15, 45].map((m) => m * 60 * 1000));
 const SERVER_BACKOFF_CAP_MS = 24 * 60 * 60 * 1000;
+// How many tries that ladder has before it is told: a park waiting on GitHub backs off along it too
+// (pass.mjs clearsWhenOf), and goes to the person once it is spent.
+export const SERVER_BACKOFF_STEPS = SERVER_BACKOFF_MS.length;
 // How long after its `n`th failing try in a row a server error is tried again.
 export const serverDelay = (n) => Math.min(SERVER_BACKOFF_MS[n - 1] ?? SERVER_BACKOFF_MS.at(-1) * 3 ** (n - SERVER_BACKOFF_MS.length), SERVER_BACKOFF_CAP_MS);
 const serverTold = (b) => (b?.n ?? 0) > SERVER_BACKOFF_MS.length;
@@ -125,6 +178,19 @@ const serverTold = (b) => (b?.n ?? 0) > SERVER_BACKOFF_MS.length;
 const GH_LIMIT = /rate limit exceeded/i;
 const GH_SIGNED_OUT = /HTTP 401|bad credentials/i;
 const ghLimited = (out) => GH_LIMIT.test(out) && !GH_SIGNED_OUT.test(out);
+// The GitHub login check is not run again for an hour after it last checked the login (health.json
+// `gh_at`), while gh's login (identityOf, `gh_identity`) is unchanged: signing in again shows at once.
+// Only a pass or a used-up limit is kept, neither of which holds a spawn. Any failure is run again on
+// the next run as before: a sign-out holds spawns, so signing in again must show on the next pass,
+// and a run that never reached GitHub (no gh, no connection, a server error) checked nothing.
+export const GH_LOGIN_TTL_MS = 60 * 60 * 1000;
+const ghLoginAge = (prev, now) => now - Date.parse(prev?.gh_at ?? '');
+function ghKept(prev, now, identity) {
+  const r = prev?.results?.gh;
+  const age = ghLoginAge(prev, now);
+  if (!r || !(age >= 0 && age < GH_LOGIN_TTL_MS) || prev.gh_identity !== identity) return false;
+  return r.ok === true || r.kind === 'limit';
+}
 // A gh older than `--active` (Ubuntu 24.04's 2.45) refuses the flag, which is no sign-out: there the
 // check reads every account, as it did before the flag. install.sh falls back the same way.
 const GH_NO_ACTIVE = /unknown flag: --active/;
@@ -136,7 +202,35 @@ const resetIso = (out) => {
   const at = Number(String(out ?? '').trim() || NaN);
   return Number.isFinite(at) && at > 0 ? new Date(at * 1000).toISOString() : null;
 };
-async function ghLimitReset(timeoutMs, cmdEnv) {
+// A machine profile that does not read leaves the mirror off here.
+const mirrorIsOn = () => { try { return mirrorOn(); } catch { return false; } };
+// The machine's budget figure (gh-budget.mjs) for `resource`'s bucket of whose token `cmdEnv` carries,
+// read from disk alone while the mirror is on: { remaining, limit, reset, age_s, ... }, or null (the
+// mirror off, or no answer read since the bucket's last reset), when the rate limit is read instead.
+export function budgetFigure(cmdEnv = process.env, { resource = 'core', root = mirrorRoot(), now = Date.now() } = {}) {
+  if (!mirrorIsOn()) return null;
+  try { return figure(readBudget(root)[identityOf(cmdEnv)]?.[resource], now); } catch { return null; }
+}
+// Whether the machine profile's github-budget-hold row is on (off when unset, or a profile that does not read).
+export const budgetHoldOn = () => { try { return E.machineBehaviour(SPAWN_HOLD_BEHAVIOUR).value === 'on'; } catch { return false; } };
+// The budget hold on new worker spawns (gh-budget.mjs spawnHold), from the machine's core and GraphQL
+// figures for `cmdEnv`'s token, against the reserve the github-reserve row keeps (none while it is off,
+// when only an empty bucket holds): { resource, remaining, limit, kept, reset (s), until (ISO), text },
+// `text` the line saying so, or null where the row is off, nothing is low, or no figure reads
+// (budgetFigure: the mirror off, or no answer read), when spawns go as without the row.
+export function budgetHold(cmdEnv = process.env, { root = mirrorRoot(), now = Date.now() } = {}) {
+  if (!budgetHoldOn()) return null;
+  const figs = Object.fromEntries(SHOWN.map((resource) => [resource, budgetFigure(cmdEnv, { resource, root, now })]));
+  const share = (() => { try { return reserveShare(E.machineBehaviour); } catch { return 0; } })();
+  const h = spawnHold(figs, { share, now });
+  if (!h) return null;
+  const until = new Date(h.reset * 1000).toISOString();
+  const name = h.resource === 'graphql' ? 'GraphQL' : h.resource;
+  return { ...h, until, text: `the GitHub budget holds new spawns until its reset at ${until}: ${name} has ${h.remaining} of ${h.limit} left, ${h.kept ? `under the ${h.kept} kept in reserve` : 'used up'} (machine profile row ${SPAWN_HOLD_BEHAVIOUR})` };
+}
+async function ghLimitReset(timeoutMs, cmdEnv, now = Date.now()) {
+  const f = budgetFigure(cmdEnv ?? process.env, { now });
+  if (f) return new Date(f.reset * 1000).toISOString();
   const r = await runCommand(RATE_LIMIT_CMD, timeoutMs, cmdEnv, true);
   return r.ok ? resetIso(r.out) : null;
 }
@@ -144,6 +238,8 @@ async function ghLimitReset(timeoutMs, cmdEnv) {
 // gh command may have used up GraphQL's limit (gh pr …) rather than core's, so this waits for the later.
 const PARK_RATE_LIMIT_CMD = ['gh', 'api', 'rate_limit', '--jq', '[.resources.core.reset, .resources.graphql.reset] | max'];
 export function ghLimitResetNow() {
+  const figs = ['core', 'graphql'].map((resource) => budgetFigure(process.env, { resource }));
+  if (figs.every(Boolean)) return new Date(Math.max(...figs.map((f) => f.reset)) * 1000).toISOString();
   const r = spawnSync(PARK_RATE_LIMIT_CMD[0], PARK_RATE_LIMIT_CMD.slice(1), { encoding: 'utf8', timeout: CHECK_TIMEOUT_MS });
   return r.status === 0 ? resetIso(r.stdout) : null;
 }
@@ -209,7 +305,8 @@ export function notRequired(id) {
     return t === 'jira' ? null : `§4 Tracker is "${t || 'unset'}"`;
   }
   if (id === 'codex' && off('codex-review')) return `config §3 ${E.permissionKey('codex-review')} is "${E.permission('codex-review')}"`;
-  if (id === 'browser' && off('pr-images')) return `config §3 ${E.permissionKey('pr-images')} is "${E.permission('pr-images')}"`;
+  // The upload class decides it (standing.mjs): its standing row where set, else pr-images.
+  if (id === 'browser' && E.classPerm('upload') === 'no') return `config §3 ${E.classKey('upload')} is "${E.standingAnswer('upload').answer}"`;
   return null;
 }
 
@@ -244,7 +341,9 @@ function runCommand([cmd, ...args], timeoutMs, cmdEnv = undefined, keepOut = fal
     child.on('close', (code, signal) => {
       if (code === 0) finish(keepOut ? { ok: true, out: out.trim() } : { ok: true });
       const last = out.trim().split('\n').map((l) => l.trim()).filter(Boolean).at(-1);
-      finish({ ok: false, why: `${last ? `${last.slice(0, 160)}; ` : ''}exited ${code ?? signal}`, kind: failureKind(out), ...(ghLimited(out) ? { limited: true } : {}), ...(GH_NO_ACTIVE.test(out) ? { noActive: true } : {}) });
+      // A read desk's gh wrapper held for an empty budget (exit BUDGET_EXIT) is the API limit used up, as
+      // GitHub's own refusal is: never a sign-in.
+      finish({ ok: false, why: `${last ? `${last.slice(0, 160)}; ` : ''}exited ${code ?? signal}`, kind: failureKind(out), ...(ghLimited(out) || (cmd === 'gh' && code === BUDGET_EXIT) ? { limited: true } : {}), ...(GH_NO_ACTIVE.test(out) ? { noActive: true } : {}) });
     });
   });
 }
@@ -305,8 +404,8 @@ function diskCheck(env) {
 }
 
 // `mayRestart`: this run failing would be the database's DB_RESTART_AFTER-th in a row, with a restart
-// left today.
-async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false) {
+// left today. `now` is the run's clock, which a mirror budget figure is judged by.
+async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false, now = Date.now()) {
   if (id === 'browser') return browserCheck();
   if (id === 'disk') return diskCheck(env);
   // Local: no host to be unreachable, so never retried and never part of the network verdict.
@@ -332,7 +431,7 @@ async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false) {
     let r = await runCommand(byId[id].cmd, timeoutMs);
     if (id === 'gh' && r.noActive) r = await runCommand(GH_ALL_ACCOUNTS, timeoutMs);
     delete r.noActive;
-    if (id === 'gh' && r.limited) { delete r.limited; return { ...r, kind: 'limit', reset: await ghLimitReset(timeoutMs) }; }
+    if (id === 'gh' && r.limited) { delete r.limited; return { ...r, kind: 'limit', reset: await ghLimitReset(timeoutMs, undefined, now) }; }
     delete r.limited;
     return r;
   };
@@ -346,8 +445,12 @@ async function runCheck(id, env, timeoutMs, retryMs, mayRestart = false) {
 // gate, who, fix }: `kind` is `mismatch` (the login read is not on the row), `config` (a row that does
 // not read), the sign-in's `auth` or `network` failure of `gh api user` as that account, or `limit`
 // (its GitHub API limit used up, with `reset`), which is noted and never told.
+// A login read on the local day `today` as the same account (`kept`, the last run's result, with its
+// `read_day`) is not read again that day: it is judged against the gate as it reads now. Only a read
+// the gate counted is kept, and only while gh's identity for that account (identityOf) is unchanged: a
+// mismatch holds review and fix tries, so switching gh to an account the gate counts shows at once.
 const REVIEWER_CMD =['gh', 'api', 'user', '--jq', '.login'];
-async function reviewerCheck(env, timeoutMs, retryMs) {
+async function reviewerCheck(env, timeoutMs, retryMs, { kept = null, today = null, now = Date.now() } = {}) {
   let gate, acct;
   try { gate = E.gateReviewers(); } catch (e) { return { ok: false, kind: 'config', why: e.message, fix: 'correct §4 Gate reviewers with /desk-update' }; }
   if (!gate) return null;
@@ -356,10 +459,13 @@ async function reviewerCheck(env, timeoutMs, retryMs) {
   // As review-post.mjs posts: the account's config directory with no token, else gh as it stands.
   const cmdEnv = acct ? accountEnv(acct, env) : undefined;
   const run = () => runCommand(REVIEWER_CMD, timeoutMs, cmdEnv, true);
-  let r = await run();
+  const identity = identityOf(cmdEnv ?? env);
+  const reuse = !!today && kept?.ok === true && kept.read_day === today && kept.who === who && kept.identity === identity && !!kept.login;
+  let r = reuse ? { ok: true, out: kept.login } : await run();
+  const read = { read_day: reuse ? kept.read_day : today, identity, ...(reuse ? { kept: true } : {}) };
   if (!r.ok && r.kind === 'network') { await new Promise((res) => setTimeout(res, retryMs)); r = { ...(await run()), retried: true }; }
   // The account's API limit used up is no sign-in: noted, never told, and it clears at its reset.
-  if (!r.ok && r.limited) return { ok: false, kind: 'limit', gate, who, why: `gh api user as ${who}: the GitHub API limit is used up`, reset: await ghLimitReset(timeoutMs, cmdEnv) };
+  if (!r.ok && r.limited) return { ok: false, kind: 'limit', gate, who, why: `gh api user as ${who}: the GitHub API limit is used up`, reset: await ghLimitReset(timeoutMs, cmdEnv, now) };
   if (!r.ok) {
     const fix = r.kind === 'network' ? "check this machine's connection to GitHub; it is not reaching it, which is not a sign-in"
       : r.kind === 'server' ? 'none needed: GitHub answered with a server error, which is not a sign-in, and a later pass reads it again'
@@ -367,10 +473,246 @@ async function reviewerCheck(env, timeoutMs, retryMs) {
     return { ok: false, kind: r.kind ?? 'auth', gate, who, why: `gh api user as ${who} failed: ${r.why}`, fix };
   }
   const login = String(r.out ?? '').split('\n')[0].trim();
-  if (gate.some((g) => g.toLowerCase() === login.toLowerCase())) return { ok: true, gate, login, who };
-  return { ok: false, kind: 'mismatch', gate, login, who,
+  if (gate.some((g) => g.toLowerCase() === login.toLowerCase())) return { ok: true, gate, login, who, ...read };
+  return { ok: false, kind: 'mismatch', gate, login, who, ...read,
     why: `the review gate counts ${gate.join(', ')}; desk posts verdicts as ${login || '(no login read)'}`,
     fix: `set §4 Review account to ${gate.length === 1 ? gate[0] : `one of ${gate.join(', ')}`} with its gh config directory, or add ${login || 'that login'} to the gate's reviewer list and to §4 Gate reviewers` };
+}
+
+// ---- the repo's self-hosted runners and deploy workflows, read through the Actions API ------------
+const RUNNER_WAIT_MS = 15 * 60 * 1000;
+// How long a missing runner, last read at `checked`, still pauses merges while no later read succeeds
+// (the checks off, or the Actions API refusing): past it the pause lapses rather than holding for good.
+export const RUNNER_HOLD_MS = 2 * HEALTH_TTL_MS;
+const PAGE = 100;
+// The oldest unfinished runs whose jobs are read, queued before in-progress and JOB_READS_AT_ONCE at a
+// time, so a long queue costs a bounded number of calls.
+const QUEUED_RUNS_READ = 5;
+const JOB_READS_AT_ONCE = 5;
+const DEPLOY_WORKFLOW = /deploy/i;
+// The repo-wide record of the runner check, beside every batch's state, which each batch's merge
+// driver reads (merge-driver.sh), so one batch's finding pauses them all. Its `read` is the last
+// Actions read, which every batch of the repo uses for RUN_LIST_TTL_MS rather than reading again.
+const readRunnerFile = (state) => readRunnerRecord(runnerFile(state));
+// A stored read and a batch's finding never overwrite each other (run-lists.mjs updateRunnerRecord).
+const updateRunnerFile = (state, change) => updateRunnerRecord(runnerFile(state), change);
+// Held while one pass reads the Actions API, so a pass starting meanwhile waits for its read.
+const runnerReadLock = (state) => `${runnerFile(state)}.reading`;
+const RUNNER_READ_WAIT_MS = 2 * 60 * 1000;
+const uniqueSets = (sets) => [...new Map(sets.map((l) => [l.join(), l])).values()];
+async function ghRead(path, timeoutMs) {
+  const r = await runCommand(['gh', 'api', path], timeoutMs, undefined, true);
+  const name = path.split('?')[0];
+  if (!r.ok) return { why: `gh api ${name} failed: ${r.why}` };
+  try { return { v: JSON.parse(r.out || '{}') }; } catch { return { why: `gh api ${name} did not answer JSON` }; }
+}
+const lowered = (labels) => [].concat(labels ?? []).map((l) => String(l?.name ?? l).toLowerCase());
+const unreadCut = (read, eligible) => ({ ok: null, why: `read the jobs of only the oldest ${read} of ${eligible} runs waiting ${RUNNER_WAIT_MS / 60000} minutes or more` });
+const selfHosted = (labels) => labels.length > 0 && !labels.every((l) => HOSTED_LABEL.test(l));
+const queuedAt = (x) => Date.parse(x?.created_at ?? x?.started_at ?? '');
+// The label sets a held missing-runner record waits on: its `blocked`, or for an older record with one
+// stuck job its `labels`; null otherwise, which keeps a cut read unread.
+const heldSets = (rec) => {
+  if (Array.isArray(rec?.blocked) && rec.blocked.length) return rec.blocked;
+  return rec?.waiting === 1 && Array.isArray(rec.labels) ? [rec.labels] : null;
+};
+
+// The runs whose jobs a read at `now` reads: the oldest QUEUED_RUNS_READ of those that have waited
+// RUNNER_WAIT_MS, queued before in-progress.
+const choose = (runs, now) => runs.filter((r) => now - queuedAt(r) >= RUNNER_WAIT_MS)
+  .sort((a, b) => (b.queued === true) - (a.queued === true) || queuedAt(a) - queuedAt(b)).slice(0, QUEUED_RUNS_READ);
+
+// The self-hosted jobs of `runs` queued and kept by `keep`, JOB_READS_AT_ONCE runs at a time.
+// -> { jobs } or { why } where a read failed.
+async function readJobs(repo, runs, keep, timeoutMs) {
+  const jobs = [];
+  for (let i = 0; i < runs.length; i += JOB_READS_AT_ONCE) {
+    const batch = runs.slice(i, i + JOB_READS_AT_ONCE);
+    const read = await Promise.all(batch.map((run) => ghRead(`repos/${repo}/actions/runs/${run.id}/jobs?filter=latest&per_page=${PAGE}`, timeoutMs)));
+    const failed = read.find((j) => j.why);
+    if (failed) return { why: failed.why };
+    read.forEach((j, n) => {
+      for (const job of [].concat(j.v.jobs ?? [])) {
+        const labels = lowered(job.labels);
+        if (job.status === 'queued' && keep(job) && selfHosted(labels)) {
+          jobs.push({ name: job.name, labels, created_at: job.created_at ?? null, started_at: job.started_at ?? null, html_url: job.html_url ?? null, workflow: batch[n].name ?? job.workflow_name ?? null });
+        }
+      }
+    });
+  }
+  return { jobs };
+}
+const readRunners = async (repo, timeoutMs) => {
+  const rr = await ghRead(`repos/${repo}/actions/runners?per_page=${PAGE}`, timeoutMs);
+  return rr.why ? rr : { runners: [].concat(rr.v.runners ?? []).map((r) => ({ name: r.name, status: r.status, labels: lowered(r.labels) })) };
+};
+
+// One read of the repo's Actions, kept for up to ttlMs, so it holds every unfinished run and
+// self-hosted queued job that will have waited RUNNER_WAIT_MS within that time: `runs` ({ id, name,
+// created_at, queued }), `jobsOf` the ids of the runs whose jobs were read (those a read now chooses,
+// then the next to wait, up to QUEUED_RUNS_READ), `jobs` those jobs, and the runners, read whenever a
+// job was kept or a run was left unread. Each pass applies the wait with its own clock (runnerCheck).
+// -> { at, runs, jobsOf, jobs, runners } or { why } where a read failed.
+// The read is dated by its oldest run list, as a list may be one stored by an earlier pass (run-lists.mjs).
+async function readActions(repo, state, now, timeoutMs, ttlMs) {
+  const soon = (x) => now + ttlMs - queuedAt(x) >= RUNNER_WAIT_MS;
+  // A run is in progress once any of its jobs started, while a later job still waits for its runner.
+  // A queued run has a job waiting by definition, so queued runs are read before in-progress ones.
+  const eligible = [];
+  let at = now;
+  for (const status of ['queued', 'in_progress']) {
+    const runs = await runList(repo, status, state, now, timeoutMs, ttlMs);
+    if (runs.why) return { why: runs.why };
+    at = Math.min(at, runs.at);
+    eligible.push(...runs.runs.filter(soon).map((r) => ({ ...r, queued: status === 'queued' }))
+      .sort((a, b) => queuedAt(a) - queuedAt(b)));
+  }
+  const old = choose(eligible, now);
+  for (const r of eligible.filter((x) => !old.includes(x))) if (old.length < QUEUED_RUNS_READ) old.push(r);
+  const { jobs, why } = await readJobs(repo, old, soon, timeoutMs);
+  if (why) return { why };
+  let runners = null;
+  if (jobs.length || eligible.length > old.length) {
+    const rr = await readRunners(repo, timeoutMs);
+    if (rr.why) return { why: rr.why };
+    ({ runners } = rr);
+  }
+  const runs = eligible.map((r) => ({ id: r.id, name: r.name ?? null, created_at: new Date(queuedAt(r)).toISOString(), queued: r.queued }));
+  return { at: new Date(at).toISOString(), runs, jobsOf: old.map((r) => r.id), jobs, runners };
+}
+
+// The repo's run list of `status`: the one stored under ttlMs ago, else read and stored at once, so a
+// read after it that fails (a jobs or runners read) does not cost this list a second read.
+// -> { at (ms), runs } or { why }.
+async function runList(repo, status, state, now, timeoutMs, ttlMs) {
+  const file = runnerFile(state);
+  const stored = storedRunList(file, status, { now, perPage: PAGE, ttlMs });
+  if (stored) return stored;
+  const r = await ghRead(runListPath(repo, status, PAGE), timeoutMs);
+  if (r.why) return { why: r.why };
+  const runs = [].concat(r.v.workflow_runs ?? []);
+  if (ttlMs > 0) storeRunList(file, status, runs, { now, perPage: PAGE });
+  return { at: now, runs };
+}
+
+// The runs a read at `now` would choose whose jobs the stored read did not read: a run that has come
+// to wait since it was made. Its jobs are read onto the stored read (topUp), not the whole read again.
+const unreadChosen = (read, now) => choose(read.runs, now).filter((run) => !read.jobsOf.includes(run.id));
+async function topUp(repo, read, runs, timeoutMs, ttlMs) {
+  const keep = (x) => Date.parse(read.at) + ttlMs - queuedAt(x) >= RUNNER_WAIT_MS;
+  const { jobs, why } = await readJobs(repo, runs, keep, timeoutMs);
+  if (why) return { why };
+  let { runners } = read;
+  if (runners === null && jobs.length) {
+    const rr = await readRunners(repo, timeoutMs);
+    if (rr.why) return { why: rr.why };
+    ({ runners } = rr);
+  }
+  return { ...read, jobsOf: [...read.jobsOf, ...runs.map((r) => r.id)], jobs: [...read.jobs, ...jobs], runners };
+}
+
+// A stored read is fresh while under ttlMs old and whole; a missing or unreadable one is read again.
+// One stamped a little after this pass's clock was read by a pass that started later, and is fresh.
+const freshRead = (rec, now, ttlMs) => {
+  const r = rec?.read;
+  const age = now - Date.parse(r?.at ?? '');
+  return Math.abs(age) < ttlMs && Array.isArray(r.runs) && Array.isArray(r.jobsOf) && Array.isArray(r.jobs) && (r.runners === null || Array.isArray(r.runners)) ? r : null;
+};
+const pause = (ms) => new Promise((res) => setTimeout(res, ms));
+
+// The repo's Actions read, shared by every batch of the repo on this machine: the stored one while
+// fresh with every chosen run's jobs read, otherwise one pass under runnerReadLock reads the jobs it
+// lacks, or the whole read once stale, and a pass finding the lock held waits for that and uses it. A
+// failed read is not stored, so the next pass reads again. ttlMs 0 reads every time.
+async function sharedRead(repo, state, now, timeoutMs, ttlMs) {
+  if (!(ttlMs > 0)) return readActions(repo, state, now, timeoutMs, ttlMs);
+  const lockDir = runnerReadLock(state);
+  const until = Date.now() + RUNNER_READ_WAIT_MS;
+  const usable = (r) => (r && !unreadChosen(r, now).length ? r : null);
+  for (;;) {
+    const stored = usable(freshRead(readRunnerFile(state), now, ttlMs));
+    if (stored) return stored;
+    if (tryLock(lockDir, { maxAgeMs: RUNNER_READ_WAIT_MS }) === true) {
+      try {
+        const fresh = freshRead(readRunnerFile(state), now, ttlMs);
+        if (usable(fresh)) return fresh;
+        const read = fresh ? await topUp(repo, fresh, unreadChosen(fresh, now), timeoutMs, ttlMs) : await readActions(repo, state, now, timeoutMs, ttlMs);
+        if (!read.why) updateRunnerFile(state, (rec) => ({ ...(rec ?? {}), read }));
+        return read;
+      } finally { unlock(lockDir); }
+    }
+    if (Date.now() >= until) return readActions(repo, state, now, timeoutMs, ttlMs);
+    await pause(200);
+  }
+}
+
+// A job queued RUNNER_WAIT_MS or longer for a self-hosted runner while no online runner carries every
+// label it asks for. -> { ok: true }, { ok: null, why } where a read failed, or { ok: false, runner,
+// labels, job, workflow, url, since, waiting, why }: `runner` names the runners that would take it, or
+// says none is registered.
+// `held` is every label set still pausing merges (heldSets): this batch's last good read's, and the
+// repo-wide runner.json's, which any batch may have written. The Actions read is the repo's shared one
+// (sharedRead), so each batch decides on the same read with its own held sets.
+// `checked` is when the Actions read it decided on was made, which a stored read keeps.
+async function runnerCheck(repo, now, timeoutMs, held, { state, ttlMs }) {
+  const read = await sharedRead(repo, state, now, timeoutMs, ttlMs);
+  if (read.why) return { ok: null, why: read.why };
+  // The wait is this pass's: the runs and jobs that have waited RUNNER_WAIT_MS by now.
+  const waited = (x) => now - queuedAt(x) >= RUNNER_WAIT_MS;
+  const eligible = read.runs.filter(waited);
+  const readOf = eligible.filter((r) => read.jobsOf.includes(r.id)).length;
+  const jobs = read.jobs.filter(waited);
+  const cut = eligible.length > readOf;
+  const checked = read.at;
+  if (!jobs.length && !(cut && held)) return cut ? { ...unreadCut(readOf, eligible.length), checked } : { ok: true, checked };
+  const runners = read.runners ?? [];
+  const fits = (r, job) => job.labels.every((l) => r.labels.includes(l));
+  const stuck = jobs.filter((job) => !runners.some((r) => r.status === 'online' && fits(r, job))).sort((a, b) => queuedAt(a) - queuedAt(b));
+  // Runs past the cut may hold the stuck job, so a cut read that found none is unread, never ok (an ok
+  // would lift a merge pause those jobs still need), unless every held outage's runner is back online.
+  const online = (labels) => runners.some((r) => r.status === 'online' && fits(r, { labels }));
+  if (!stuck.length) return !cut || (held && held.every(online)) ? { ok: true, checked } : { ...unreadCut(readOf, eligible.length), checked };
+  const job = stuck[0];
+  const named = runners.filter((r) => fits(r, job));
+  const runner = named.length ? named.map((r) => `${r.name} (${r.status})`).join(', ') : `no runner registered on ${repo} with those labels`;
+  const more = stuck.length > 1 ? `; ${stuck.length - 1} more job(s) wait the same way` : '';
+  // Every distinct label set a stuck job waits on, so a later cut read lifts the pause only once each has a runner.
+  // A cut read also keeps every held set: its job may sit past the cut, so only a full read drops one.
+  const sets = [...stuck.map((j) => j.labels), ...(cut && held ? held : [])];
+  const blocked = uniqueSets(sets);
+  return {
+    ok: false, checked, runner, names: named.map((r) => r.name), labels: job.labels, blocked, job: job.name, workflow: job.workflow, url: job.html_url ?? null, since: new Date(queuedAt(job)).toISOString(), waiting: stuck.length,
+    why: `job "${job.name}"${job.workflow ? ` of ${job.workflow}` : ''} has waited ${Math.floor((now - queuedAt(job)) / 60000)} min for a self-hosted runner labelled ${job.labels.join(', ')}, and none is online: ${runner}${more}`,
+  };
+}
+
+// The priority a ticket desk files for the person sits at: the first §4 Priority below the top one that
+// is not among §4 Priorities only you set, or null where the row lists none.
+function filingPriority() {
+  try {
+    const top = new Set([].concat(E.configValues('jira-priority-user-only') ?? []).map((v) => String(v).trim().toLowerCase()));
+    return priorityOf(E.configValues('jira-priority')).names.slice(1).find((n) => !top.has(n.toLowerCase())) ?? null;
+  } catch { return null; }
+}
+
+// The default branch's latest completed run of each workflow whose name or file says deploy, kept where
+// it failed. -> { ok, failed: [{ workflow, id, sha, url, conclusion }] }, or { ok: null, why } where the read failed.
+async function deployCheck(repo, branch, timeoutMs) {
+  const r = await ghRead(`repos/${repo}/actions/runs?branch=${encodeURIComponent(branch)}&status=completed&per_page=${PAGE}`, timeoutMs);
+  if (r.why) return { ok: null, why: r.why };
+  const latest = new Map();
+  for (const run of [].concat(r.v.workflow_runs ?? []).filter((x) => x.event !== 'pull_request')) {
+    const was = latest.get(run.workflow_id);
+    if (!was || Date.parse(run.created_at) > Date.parse(was.created_at)) latest.set(run.workflow_id, run);
+  }
+  const failed = [...latest.values()].filter((x) => DEPLOY_WORKFLOW.test(`${x.name ?? ''} ${x.path ?? ''}`) && FAILED.has(x.conclusion))
+    .map((x) => ({ workflow: x.name ?? x.path, id: x.workflow_id, sha: x.head_sha, url: x.html_url, conclusion: x.conclusion }));
+  return { ok: !failed.length, failed };
+}
+
+// The follow-up ticket a failed deploy run is queued to be filed as.
+function deployDraft(branch, d) {
+  return { summary: `Deploy failing on ${branch}: ${d.workflow} at ${String(d.sha).slice(0, 9)}`, priority: filingPriority(), workflow: d.workflow, run: d.url, sha: d.sha };
 }
 
 function readRecord(state) {
@@ -455,13 +797,60 @@ function nextStreak(prev, units) {
   return Object.fromEntries(units.map(({ key, kind }) => [key, { kind, n: was[key]?.kind === kind ? was[key].n + 1 : 1 }]));
 }
 
+// The GitHub mirror's notes for the health line, read from its last cycle (mirror/mirror.mjs): the App
+// token unavailable, so every mirror read spends the gh login's bucket, or each repo read on the gh login
+// and why. None while no mirror daemon runs, or it is off. They hold nothing.
+export function mirrorAppNotes({ root = mirrorRoot(), now = Date.now() } = {}) {
+  const m = readMirror(root);
+  if (!daemonRunning(m, { now }) || m.on === false) return [];
+  const a = readApp(root);
+  if (!a) return [];
+  if (!a.available) return [`GitHub mirror: the App token is unavailable (${a.why ?? 'not yet read'}), so every mirror read uses the gh login`];
+  const login = Object.entries(a.repos ?? {}).filter(([, r]) => r?.via === 'login');
+  return login.length ? [`GitHub mirror: ${login.map(([repo, r]) => `${repo} reads on the gh login (${r.why ?? 'no App token'})`).join('; ')}`] : [];
+}
+
+// The GitHub mirror's item for this repo while its snapshot has failed for 30 minutes or
+// more in a row (mirror/store.mjs snapshotFailing): { stall, push }, or null. None while no mirror
+// daemon runs, or it is off; it clears on the first snapshot that answers. It holds nothing.
+export function mirrorSnapshotItem(slug, { root = mirrorRoot(), now = Date.now() } = {}) {
+  const m = readMirror(root);
+  if (!daemonRunning(m, { now }) || m.on === false) return null;
+  const r = readRepo(slug, root);
+  const f = snapshotFailing(r, now);
+  if (!f) return null;
+  const what = `the GitHub mirror's snapshot of ${r.repo ?? slug} has failed ${f.failures} time${f.failures === 1 ? '' : 's'} in a row since ${f.since} (last: ${f.error}); it is tried again at ${f.next_try_at}, backing off up to 30 minutes`;
+  return {
+    stall: `health: ${what} — reads of its PRs from the mirror stay stale until one answers; nothing is held`,
+    push: { key: `health:${slug}:mirror-snapshot`, text: `desk ${slug}: ${what}. Reads of its PRs from the mirror stay stale until a snapshot answers; nothing is held` },
+  };
+}
+
+// The GitHub mirror red while the machine profile has it on and its last heartbeat (mirror.json
+// cycle_at) is over HELD_MS old, or it has never beaten: { note, stall, push } naming the heartbeat's
+// age, or null. None while the mirror is off. It holds nothing.
+export function mirrorHeartbeatItem(slug, { root = mirrorRoot(), now = Date.now() } = {}) {
+  if (!mirrorIsOn()) return null;
+  const at = readMirror(root)?.cycle_at;
+  const age = now - Date.parse(at ?? '');
+  if (age <= HELD_MS) return null;
+  const what = Number.isFinite(age) ? `the GitHub mirror's last heartbeat was ${Math.round(age / 60000)} min ago (${at})` : 'the GitHub mirror has never beaten on this computer';
+  const fix = 'start it again (node ~/.claude/desk/bin/mirror/mirror.mjs install)';
+  return {
+    note: `GitHub mirror red: ${what}`,
+    stall: `health: ${what}, over ${HELD_MS / 60000} minutes — fix: ${fix}; reads from the mirror stay stale until it beats again; nothing is held`,
+    push: { key: `health:${slug}:mirror`, text: `desk ${slug}: ${what}, so reads from the mirror stay stale. Fix: ${fix}; nothing is held` },
+  };
+}
+
 // Run the checks, or reuse the last run's results while they all passed under 15 minutes ago, and
 // say what a pass does with them: `failing` holds spawns, `line` is the report's one health line,
 // `stalls` the lines naming each failure told to the person and its fix, `push` one entry for each,
 // and `unconfirmed` the remote failures rechecked before they are told.
 export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = Date.now(), env = process.env } = {}) {
   if (/^off$/i.test(env.AUTOPILOT_HEALTH_CHECKS ?? '')) {
-    return { off: true, failing: [], holding: [], recovered: [], unconfirmed: [], stalls: [], push: [], reviewer: null, line: 'health: checks off (AUTOPILOT_HEALTH_CHECKS=off)' };
+    // The budget hold is the machine row's, not a check, so the switch leaves it standing.
+    return { off: true, failing: [], holding: [], budgetHold: budgetHold(env, { now }), recovered: [], unconfirmed: [], stalls: [], push: [], reviewer: null, line: 'health: checks off (AUTOPILOT_HEALTH_CHECKS=off)' };
   }
   const reviewerWanted = (() => { try { return E.gateReviewers() != null; } catch { return true; } })();
   const skip = Object.fromEntries(CHECKS.map((c) => [c.id, notRequired(c.id)]).filter(([, why]) => why));
@@ -478,14 +867,28 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   const others = listed.filter((l) => isDir(l.dir) && pinned.has(l.dir));
   const reusedLogins = others.every((l) => prev?.logins?.[loginKey(l)]?.ok);
   const reused = age >= 0 && age < HEALTH_TTL_MS && wanted.every((id) => prev.results?.[id]?.ok) && reusedLogins
-    && (reviewerWanted ? prev.reviewer?.ok === true : !prev.reviewer);
+    && (reviewerWanted ? prev.reviewer?.ok === true : !prev.reviewer)
+    // A missing runner pauses merges, so it is read again on every pass until it clears.
+    && prev.runner?.ok !== false;
+  const repo = (() => { try { return E.ghRepo(); } catch { return null; } })();
+  // §0 Default branch, never defaultBranch(), which a named batch sets to its base.
+  const branch = (() => { try { return E.configValue('default-branch') || 'main'; } catch { return null; } })();
   let results;
   let loginResults;
   let reviewer = null;
+  let runner = null;
+  let deploy = null;
   let at;
+  // A missing runner is kept only while its last good read is under RUNNER_HOLD_MS old.
+  const holdsRunner = (rec) => rec?.ok === false && now - Date.parse(rec.checked ?? '') < RUNNER_HOLD_MS;
+  // The repo-wide record as this run's runner read found it, and whether that read answered.
+  let shared = null;
+  let runnerAnswered = false;
   const calls = {};
-  // A server error whose retry is not yet due is not run again: its last result stands.
+  // A server error whose retry is not yet due is not run again: its last result stands. So does the
+  // GitHub login check's, while ghKept.
   let waiting = new Set();
+  let ghKeptNow = false;
   // The database container's restarts on today's local date, and which failing run in a row this
   // would be for the database check.
   const today = localDay(new Date(now));
@@ -496,16 +899,33 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   if (reused) {
     ({ results, at, logins: loginResults = {} } = prev);
     reviewer = reviewerWanted ? prev.reviewer : null;
+    runner = prev.runner ?? null;
+    deploy = prev.deploy ?? null;
   } else {
     const timeoutMs = Number(env.DESK_HEALTH_TIMEOUT_MS) > 0 ? Number(env.DESK_HEALTH_TIMEOUT_MS) : CHECK_TIMEOUT_MS;
     const retryMs = env.DESK_HEALTH_RETRY_MS != null && Number(env.DESK_HEALTH_RETRY_MS) >= 0 ? Number(env.DESK_HEALTH_RETRY_MS) : RETRY_DELAY_MS;
+    const runnerTtl = env.DESK_RUNNER_READ_TTL_MS != null && Number(env.DESK_RUNNER_READ_TTL_MS) >= 0 ? Number(env.DESK_RUNNER_READ_TTL_MS) : RUN_LIST_TTL_MS;
     waiting = new Set(wanted.filter((id) => prev?.results?.[id]?.kind === 'server' && now < Date.parse(prev.backoff?.[id]?.next ?? '')));
+    if (wanted.includes('gh') && ghKept(prev, now, identityOf(env))) { waiting.add('gh'); ghKeptNow = true; }
     const due = wanted.filter((id) => !waiting.has(id));
-    const [ran, ranLogins, ranReviewer] = await Promise.all([
-      Promise.all(due.map((id) => runCheck(id, env, timeoutMs, retryMs, id === 'database' && restartDue && restarts.length < DB_RESTARTS_PER_DAY))),
+    const heldRunner = holdsRunner(prev?.runner) ? prev.runner : null;
+    // A cut read keeps the sets every batch holds, not just this one's: the pause it may lift is the
+    // repo-wide runner.json, which another batch's read may have written.
+    shared = readRunnerFile(state);
+    const heldBoth = [...(heldSets(heldRunner) ?? []), ...(holdsRunner(shared) ? heldSets(shared) ?? [] : [])];
+    const held = heldBoth.length ? uniqueSets(heldBoth) : null;
+    const [ran, ranLogins, ranReviewer, ranRunner, ranDeploy] = await Promise.all([
+      Promise.all(due.map((id) => runCheck(id, env, timeoutMs, retryMs, id === 'database' && restartDue && restarts.length < DB_RESTARTS_PER_DAY, now))),
       Promise.all(others.map((l) => runCommand(byId.claude.cmd, timeoutMs, loginEnv(l, env)))),
-      reviewerWanted ? reviewerCheck(env, timeoutMs, retryMs) : null,
+      reviewerWanted ? reviewerCheck(env, timeoutMs, retryMs, { kept: prev?.reviewer, today, now }) : null,
+      repo ? runnerCheck(repo, now, timeoutMs, held, { state, ttlMs: runnerTtl }) : null,
+      repo && branch ? deployCheck(repo, branch, timeoutMs) : null,
     ]);
+    // A read that failed says nothing new: the last failure found stands, with the read's error beside it.
+    const keepLast = (r, was) => (r?.ok === null && was?.ok === false ? { ...was, unread: r.why } : r);
+    runnerAnswered = !!ranRunner && ranRunner.ok !== null;
+    runner = runnerAnswered ? ranRunner : keepLast(ranRunner, heldRunner);
+    deploy = keepLast(ranDeploy, prev?.deploy);
     results = Object.fromEntries(wanted.map((id) => [id, waiting.has(id) ? prev.results[id] : ran[due.indexOf(id)]]));
     // Past the day's allowance, any failing run is capped, the first of a new outage too, so its one
     // item says so.
@@ -583,11 +1003,38 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     const rev = reviewer ? { reviewer: { ...reviewer, told: reviewerTold }, ...(reviewerOut ? { reviewer_streak: reviewerStreak } : {}) } : {};
     const answered = Object.keys(calls).length ? { calls } : {};
     const backingOff = serverIds.length ? { backoff } : {};
-    writeFileSync(healthFile(state), `${JSON.stringify({ at, results, failing, streak, ...kept, ...rev, ...answered, ...backingOff }, null, 2)}\n`);
+    const actions = { ...(runner ? { runner } : {}), ...(deploy ? { deploy } : {}) };
+    // When the GitHub login check last ran, which ghKept reads.
+    const gh = !wanted.includes('gh') ? {} : waiting.has('gh') ? { gh_at: prev?.gh_at, gh_identity: prev?.gh_identity } : { gh_at: at, gh_identity: identityOf(env) };
+    writeJsonAtomic(healthFile(state), { at, results, failing, streak, ...gh, ...kept, ...rev, ...answered, ...backingOff, ...actions });
+    // Only a read that answered goes to the repo-wide record, and never over a later batch's read: a
+    // failed read leaves the last answer, which the merge driver stops honouring RUNNER_HOLD_MS after it.
+    if (runnerAnswered) {
+      updateRunnerFile(state, (was) => {
+        // Never over a finding from a later read. A pause another batch wrote while this read ran
+        // (a write this run did not see) is one it never weighed: an ok read leaves it for that
+        // batch's next read to lift, and a missing runner keeps its label sets beside its own.
+        if (Date.parse(was?.checked ?? '') > Date.parse(runner.checked)) return null;
+        const newer = holdsRunner(was) && (was.at !== shared?.at || was.checked !== shared?.checked);
+        if (newer && runner.ok) return null;
+        const blocked = newer ? { blocked: uniqueSets([...runner.blocked ?? [], ...heldSets(was) ?? []]) } : {};
+        // The stored Actions read is kept beside the finding, for every batch's next check.
+        return { at, ...runner, ...blocked, ...(was?.read ? { read: was.read } : {}), ...(was?.lists ? { lists: was.lists } : {}) };
+      });
+    }
   }
 
   const when = reused ? `checked ${Math.round(age / 60000)} min ago, reused` : 'checked now';
   const notes = [when];
+  if (ghKeptNow) notes.push(`GitHub login checked ${Math.round(ghLoginAge(prev, now) / 60000)} min ago, kept for up to an hour`);
+  if (reviewer?.kept) notes.push(`reviewer login ${reviewer.login} read today, kept until tomorrow`);
+  const budget = budgetFigure(env, { now });
+  if (budget) notes.push(`GitHub budget: core ${budget.remaining} of ${budget.limit} left, resets at ${new Date(budget.reset * 1000).toISOString()} (from the mirror, ${budget.age_s}s old)`);
+  // Read on every run, never reused: it is a disk read, and a hold lifts at its reset.
+  const budgetHeld = budgetHold(env, { now });
+  if (budgetHeld) notes.push(budgetHeld.text);
+  const heartbeat = mirrorHeartbeatItem(slug, { now });
+  if (heartbeat) notes.push(heartbeat.note);
   if (failing.includes('database') && results.database.engine) notes.push(notResponding(results.database));
   const container = perTicketDb(env).container;
   if (restartedNow) {
@@ -615,6 +1062,12 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
   // The default is removed only once another login is the default.
   const missingFix = (l) => `${l.stored === 'default' ? 'make another login the default (desk-env logins default claude <name>) and then ' : ''}remove its row (desk-env logins remove claude ${l.name}) or sign it in (${signInCommand(l)})`;
   for (const l of missing) notes.push(`claude login ${l.name} listed at ${l.folder}, which does not exist: ${missingFix(l)}`);
+  if (runner?.ok === false) notes.push('a self-hosted runner is missing: merges in this repo paused, not holding spawns');
+  for (const [what, r] of [['runner', runner], ['deploy', deploy]]) {
+    const why = r?.ok === null ? r.why : r?.unread;
+    if (why) notes.push(`${what} check could not read the repo's Actions (${why})${r.unread ? '; keeping its last result' : ''}`);
+  }
+  notes.push(...mirrorAppNotes({ now }));
   const line = !failing.length ? `health: all checks pass (${notes.join('; ')})`
     : `health: ${failing.length} check(s) failing — ${failing.join(', ')}${network ? ', every remote check: the network' : ''} — ${holding.length ? 'holding new spawns' : 'not holding spawns'} (${notes.join('; ')})`;
   const shown = units.filter(told);
@@ -661,7 +1114,23 @@ export async function health({ state = E.stateDir(), slug = E.repoSlug(), now = 
     stalls.push(`health: reviewer: ${reviewerOut.why} — fix: ${reviewerOut.fix}; ${words}`);
     push.push({ key: held.key, text: `desk ${slug}: ${held.signin ? `the account desk posts review verdicts from cannot be read (${reviewerOut.why})` : reviewerOut.why}, so ${words}. Fix: ${reviewerOut.fix}` });
   }
-  return { off: false, reused, at, results, failing, holding, recovered, unconfirmed, notRequired: skip, line, stalls, push, reviewer: held, logins: loginResults };
+  if (runner?.ok === false) {
+    const fix = runner.names?.length ? `bring ${runner.names.join(' or ')} back online` : `register a runner labelled ${runner.labels.join(', ')} on ${repo}`;
+    stalls.push(`health: self-hosted runner: ${runner.why} — fix: ${fix}; merges in this repo pause until a check finds one online, and new workers still start`);
+    push.push({ key: `health:${slug}:runner`, text: `desk ${slug}: ${runner.why}, so merges in this repo are paused. Fix: ${fix}; merges resume on the first health check that finds one online` });
+  }
+  for (const d of deploy?.ok === false ? deploy.failed : []) {
+    const draft = deployDraft(branch, d);
+    const what = `the deploy workflow "${d.workflow}" ended ${d.conclusion} on ${branch} at ${String(d.sha).slice(0, 9)} (${d.url})`;
+    const ticket = `"${draft.summary}"${draft.priority ? ` at ${draft.priority}` : ''}, naming the workflow and run`;
+    stalls.push(`health: ${what} — a follow-up ticket is queued for filing: ${ticket}`);
+    push.push({ key: `health:${slug}:deploy:${d.id}:${d.sha}`, text: `desk ${slug}: ${what}. Follow-up ticket to file: ${ticket}`, draft });
+  }
+  for (const item of [heartbeat, mirrorSnapshotItem(slug, { now })].filter(Boolean)) {
+    stalls.push(item.stall);
+    push.push(item.push);
+  }
+  return { off: false, reused, at, results, failing, holding, budgetHold: budgetHeld, recovered, unconfirmed, notRequired: skip, line, stalls, push, reviewer: held, logins: loginResults, runner, deploy };
 }
 
 // Why a health run (`rec`: health()'s result or its health.json record) found the API refusing a real

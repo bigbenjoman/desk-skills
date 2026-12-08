@@ -9,7 +9,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; B="$S/../desk/bin"
-T="$(cd "$(mktemp -d)" && pwd -P)"
+T="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/test-installed.XXXXXX")" && pwd -P)"
 # shellcheck source=lib/stray_drivers.sh
 . "$S/lib/stray_drivers.sh"
 # Every fake driver this started, or installed.mjs restart started, holding a lock or not.
@@ -54,13 +54,23 @@ mkdir -p "\$D"; echo \$\$ > "\$D/pid"
 trap 'rm -rf "\$D"; exit 143' TERM
 while true; do if [ -f "$T/busy" ]; then tail -f /dev/null; else sleep 30; fi; done
 EOF
+# With $T/linger.n holding N, a bootout returns while the job is still torn down: the next N prints
+# still find it, and a bootstrap before it has gone fails. With $T/bsfail holding N, the next N
+# bootstraps fail as launchd's generic I/O error does.
 cat > "$T/fakes/launchctl" <<EOF
 #!/bin/sh
 echo "\$@" >> "$T/launchctl.calls"
+fail(){ printf 'Bootstrap failed: 5: Input/output error\nTry re-running the command as root for richer errors.\n' >&2; exit 5; }
 case "\$1" in
-  print) [ -f "$T/loaded" ] ;;
-  bootstrap) touch "$T/loaded" ;;
-  bootout) rm -f "$T/loaded" ;;
+  print) [ -f "$T/loaded" ] || exit 1
+    [ -f "$T/linger" ] || exit 0
+    n=\$(cat "$T/linger")
+    if [ "\$n" -gt 0 ]; then echo \$((n - 1)) > "$T/linger"; else rm -f "$T/linger" "$T/loaded"; exit 1; fi ;;
+  bootstrap) [ -f "$T/linger" ] && fail
+    n=\$(cat "$T/bsfail" 2>/dev/null || echo 0)
+    if [ "\$n" -gt 0 ]; then echo \$((n - 1)) > "$T/bsfail"; fail; fi
+    touch "$T/loaded" ;;
+  bootout) if [ -f "$T/linger.n" ]; then mv "$T/linger.n" "$T/linger"; else rm -f "$T/loaded"; fi ;;
 esac
 EOF
 chmod +x "$T/bin/merge-driver.sh" "$T/fakes/launchctl"
@@ -341,6 +351,45 @@ check "AC5: the plist records the installed version the agent was loaded at" 'gr
 n=$(grep -c "^bootstrap" "$T/launchctl.calls")
 out=$(restart)
 check "AC3: an unchanged agent is still reloaded" '[ "$(grep -c "^bootstrap" "$T/launchctl.calls")" = $((n + 1)) ]'
+
+# ---- DS-1353: a reload racing the bootout of a running agent ----------------------------------------
+export DESK_BOOTSTRAP_BACKOFF_MS=20
+echo 2 > "$T/linger.n"; echo 1 > "$T/bsfail"; : > "$T/launchctl.calls"
+out=$(restart); rc=$?
+seq="$(grep -A5 "^bootout " "$T/launchctl.calls" | cut -d" " -f1 | tr "\n" " ")"
+check "DS-1353 AC1: after bootout it waits until the label is no longer loaded before it bootstraps" \
+  '[ "$seq" = "bootout print print print bootstrap bootstrap " ]'
+check "DS-1353 AC2: a bootstrap that fails once is retried, and the agent is reloaded and loaded" \
+  '[ $rc -eq 0 ] && grep -q "^supervisor com.desk-skills.supervisor.acme__widgets: rewritten with node $NODE and reloaded$" <<< "$out" && [ -f "$T/loaded" ]'
+# install.sh's restart step, which counts each agent left unreloaded in the install's warnings.
+fn="$(sed -n '/^restart_running() {/,/^}/p' "$S/../install.sh")"
+check "DS-1353: restart_running is found in install.sh" '[ -n "$fn" ]'
+eval "$fn"
+WARNINGS=0; RUNNING=""; DESKDIR="$T"
+warn(){ printf '  WARN  %s\n' "$1"; WARNINGS=$((WARNINGS + 1)); }
+show_err(){ printf '%s\n' "$1"; }
+echo 9 > "$T/bsfail"; : > "$T/launchctl.calls"
+restart_running > "$T/rr.out"
+out="$(cat "$T/rr.out")"
+check "DS-1353 AC2: a bootstrap that keeps failing is tried four times" '[ "$(grep -c "^bootstrap" "$T/launchctl.calls")" = 4 ] && [ ! -f "$T/loaded" ]'
+check "DS-1353 AC3: an agent left unloaded is in the install's warning count, with launchd's error on one line" \
+  '[ "$WARNINGS" = 1 ] && [[ "$out" == *"  WARN  supervisor com.desk-skills.supervisor.acme__widgets: could not be reloaded: supervisor: "*" failed 4 times: Bootstrap failed: 5: Input/output error Try re-running the command as root for richer errors"* ]]'
+check "DS-1353 AC3: its line says it is off and how to turn it back on" \
+  '[[ "$out" == *"richer errors. It is off now, so no passes run. Turn it back on: desk-q widgets supervisor on"* ]]'
+# With another configured repo also named widgets, desk-q knows this one as acme/widgets.
+mkdir -p "$T/cfg/repos/other__widgets"; : > "$T/cfg/repos/other__widgets/config.md"
+touch "$T/loaded"; echo 9 > "$T/bsfail"
+out=$(restart)
+check "DS-1353 AC3: where two repos share its name, the line names it as desk-q does, owner/name" \
+  '[[ "$out" == *"Turn it back on: desk-q acme/widgets supervisor on"* ]]'
+rm -rf "$T/cfg/repos/other__widgets"
+# Another repo's config that cannot be read leaves the line naming it by its full slug.
+mkdir -p "$T/cfg/repos/broken__repo/config.md"
+touch "$T/loaded"; echo 9 > "$T/bsfail"
+out=$(restart); rc=$?
+check "DS-1353 AC3: an unreadable config elsewhere still gives the line, naming the repo owner/name" \
+  '[ $rc -eq 0 ] && [[ "$out" == *"Turn it back on: desk-q acme/widgets supervisor on"* ]]'
+rm -rf "$T/bsfail" "$T/cfg/repos/broken__repo"
 
 # ---- #735: a loaded systemd supervisor is rewritten with this node and restarted, as on Linux -----
 cat > "$T/fakes/systemctl" <<EOF

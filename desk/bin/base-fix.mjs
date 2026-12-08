@@ -33,7 +33,7 @@ export const mergeTry = (x) => !x?.kind;
 export const cleanedTry = (x) => mergeTry(x) || x?.kind === 'checks';
 const fileList = (files) => (files?.length ? files.join(', ') : 'not listed');
 
-// Whether merge try `x` counts against FIX_TRIES_MAX: not one that parked only on the busy test lock, nor
+// Whether try `x` (a merge try, or a review or check try, prTryCall) counts against FIX_TRIES_MAX: not one that parked only on the busy test lock, nor
 // one ended at a usage limit on a login new work had moved off (pass/batch-base.mjs decideBaseSync).
 export const countedTry = (x) => !x.lock_wait && !x.usage_moved;
 // The merge tries that count against the cap now: those since the last try whose push landed on the
@@ -206,10 +206,12 @@ export function epicReviewCall(rec, v, { alive }) {
 
 // The tries on one PR of the base's (kind `review` or `checks`): at most FIX_TRIES_MAX per PR and one per
 // head. This PR's running try is waited on while its worker is live. Once its tries are spent it is
-// stuck, even while another kind's worker holds the worktree, so a spent PR stays the person's.
+// stuck, even while another kind's worker holds the worktree, so a spent PR stays the person's. A try
+// countedTry leaves out (one ended at a usage limit on a login new work had moved off) is neither a try
+// spent nor one made at its head: the next try takes that head over on the login new work starts on.
 //   -> wait | stuck (why, tried) | spawn (fix)
 function prTryCall(rec, v, { alive, kind, lead }) {
-  const done = (rec?.tries ?? []).filter((x) => x.kind === kind && x.pr === v.pr);
+  const done = (rec?.tries ?? []).filter((x) => x.kind === kind && x.pr === v.pr && countedTry(x));
   const last = done[done.length - 1] ?? null;
   const live = rec?.running && alive ? (rec.tries?.[rec.tries.length - 1] ?? {}) : null;
   if (live && live.kind === kind && live.pr === v.pr) return { call: 'wait', try: last };
@@ -257,7 +259,7 @@ export function epicReviewTask({ base, source, fix }) {
 //   -> wait | stuck (why, tried) | person (why, tried) | spawn (fix)
 export function promotionChecksCall(rec, v, { alive, push }) {
   if (push && !push.ok) {
-    const tried = (rec?.tries ?? []).filter((x) => x.kind === 'checks' && x.pr === v.pr).length;
+    const tried = (rec?.tries ?? []).filter((x) => x.kind === 'checks' && x.pr === v.pr && countedTry(x)).length;
     return { call: 'person', why: `${v.failing.join(', ')} ${v.failing.length === 1 ? 'fails' : 'fail'}, and config §3 ${push.key} is "${push.perm}", so no worker may push a fix to the base${push.perm === 'ask' ? ' (run passes with AUTOPILOT_BASE_PUSH_APPROVED=1 to let one)' : ''}`, tried };
   }
   const c = prTryCall(rec, v, { alive, kind: 'checks', lead: `still failing ${v.failing.join(', ')} at ${short(v.head)}` });

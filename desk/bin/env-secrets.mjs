@@ -8,7 +8,8 @@
 //   env-secrets.mjs pathspecs              print a git pathspec for each env file name, at any depth
 //
 // A variable holds a key when its name says so (*_KEY, *_TOKEN, *_PASS, *_PWD, *_CREDENTIALS, *SECRET*,
-// *PASSWORD*, *APIKEY*, the Bedrock AWS credentials, `-` and `.` read as `_`), its value starts with a
+// *PASSWORD*, *APIKEY*, the Bedrock AWS credentials, a cloud profile or credentials path (CLOUD_NAME),
+// `-` and `.` read as `_`), its value starts with a
 // known key prefix (SECRET_VALUE) or holds a private key or service account on any of its lines
 // (SECRET_ANYWHERE). A DESK_* name (NOT_BY_NAME) is never a key by name (DESK_EXIT_KEY is a ticket id),
 // though its value still can be. A value public by design (PUBLIC_VALUE: a publishable key) is not a
@@ -19,18 +20,28 @@
 // and with-lock.sh's install clear the rest. --keep-worker also leaves out, on Bedrock, the AWS
 // credentials the worker process signs in with: spawn-worker.sh clears the rest, and a worker's test
 // run or install clears those too (with-lock.sh).
-import { readFileSync, writeFileSync, statSync, lstatSync, unlinkSync, realpathSync } from 'node:fs';
+import { readFileSync, statSync, lstatSync, realpathSync } from 'node:fs';
 import { dirname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeTextAtomic } from './dir-lock.mjs';
 
 // A name that is a key whatever its value, even one shaped like a public value (PUBLIC_VALUE).
 const STRONG_NAME = /(_PASS|_PASSWD|_PWD|_CREDENTIALS?)$|(^|_)SECRET|PASSWORD|PASSPHRASE/i;
 const SECRET_NAME = /(_KEY|_TOKEN)$|APIKEY/i;
 // A key whatever its name or where in the value, its quotes escaped or not: a PEM private key, a cloud
 // service-account file.
-const SECRET_ANYWHERE = /-----BEGIN [A-Z ]*PRIVATE KEY-----|\\?"type\\?"\s*:\s*\\?"service_account/;
+const PEM_PRIVATE = /-----BEGIN [A-Z ]*PRIVATE KEY-----/;
+const SERVICE_ACCOUNT = /\\?"type\\?"\s*:\s*\\?"service_account/;
+const SECRET_ANYWHERE = new RegExp(`${PEM_PRIVATE.source}|${SERVICE_ACCOUNT.source}`);
 const prefixes = (list) => new RegExp(`^(${list.map((p) => p.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')).join('|')})`);
-const WEBHOOKS = ['https://hooks.slack.com/', 'https://discord.com/api/webhooks/', 'https://discordapp.com/api/webhooks/'];
+// Each webhook URL prefix, with what free text must hold after it for keyPrefixesIn to name it: a Slack
+// URL's route (services, workflows, triggers, actions, app…), a Slack id (T…, A…), an id and a secret;
+// a Discord webhook's id and token.
+const SLACK_BODY = /^[a-z-]+\/[A-Z][A-Z0-9]{8,}\/[A-Za-z0-9]+\/[A-Za-z0-9/]{20,}/;
+const DISCORD_BODY = /^\d{17,}\/[\w-]{50,}/;
+const WEBHOOK_BODY = [['https://hooks.slack.com/', SLACK_BODY], ['https://discord.com/api/webhooks/', DISCORD_BODY],
+  ['https://discordapp.com/api/webhooks/', DISCORD_BODY]];
+const WEBHOOKS = WEBHOOK_BODY.map(([p]) => p);
 const SECRET_VALUE = prefixes(['sk-', 'sk_live_', 'sk_test_', 'rk_live_', 'rk_test_', 'whsec_', 'xoxb-', 'xoxp-', 'xoxa-',
   'xoxe-', 'xapp-', 'AKIA', 'ASIA', 'AIza', 'ghp_', 'gho_', 'ghu_', 'ghs_', 'github_pat_', 'glpat-', ...WEBHOOKS]);
 // More provider prefixes, each a key only in a word shaped like a generated one (keyShaped), since a
@@ -40,9 +51,19 @@ const SECRET_VALUE = prefixes(['sk-', 'sk_live_', 'sk_test_', 'rk_live_', 'rk_te
 const SHAPED_VALUE = prefixes(['SG.', 'npm_', 'hf_', 'shpat_', 'shpss_', 'shpca_', 'shppa_', 'gsk_', 'lin_api_', 'sntrys_',
   'sntryu_', 'sq0csp-', 'sq0atp-', 'xoxs-', 'xoxr-', 'ghr_', 'secret_', 'ntn_', 'r8_', 'sk.', 'figd_', 'glc_', 'glsa_', 'pypi-']);
 // Keys whose prefix is too short, or whose body holds dots, for the prefix-and-shape rule, each matched
-// whole: an Airtable personal access token, a Doppler token (`dp.st.<config>.<token>`).
-const WHOLE_VALUE = [/^pat[A-Za-z0-9]{14}\.[0-9a-f]{64}/, /^dp\.(?:st|pt|ct|sa|scim|audit)\.[A-Za-z0-9_.-]{16,}/];
+// whole: an Airtable personal access token, a Doppler token (`dp.st.<config>.<token>`). Each with the
+// prefix it is named by.
+const WHOLE_VALUE = [[/^pat[A-Za-z0-9]{14}\.[0-9a-f]{64}/, 'pat'], [/^dp\.(?:st|pt|ct|sa|scim|audit)\.[A-Za-z0-9_.-]{16,}/, 'dp.']];
 const WEBHOOK = prefixes(WEBHOOKS);
+// What free text must hold after a provider's prefix for keyPrefixesIn to name it: the length or shape
+// that provider generates (webhooks: WEBHOOK_BODY). A prefix not listed needs a key's shape after it (keyShaped).
+const GITHUB_BODY = /^[A-Za-z0-9]{36}/;
+const STRIPE_BODY = /^[A-Za-z0-9]{24}/;
+const KEY_BODY = new Map([
+  ['ghp_', GITHUB_BODY], ['gho_', GITHUB_BODY], ['ghu_', GITHUB_BODY], ['ghs_', GITHUB_BODY], ['ghr_', GITHUB_BODY],
+  ['sk_live_', STRIPE_BODY], ['sk_test_', STRIPE_BODY], ['rk_live_', STRIPE_BODY], ['rk_test_', STRIPE_BODY],
+  ...WEBHOOK_BODY,
+]);
 // Never a key by name: desk's own (DESK_EXIT_KEY is a ticket id). Its value is still checked.
 const NOT_BY_NAME = /^DESK_/;
 // A value public by design, which a bundler ships to every browser: a publishable key, a PostHog
@@ -54,6 +75,16 @@ const RUNTIME = /^CLAUDE_|^(ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN|ANTHROPIC_FOU
 // Claude Code on Bedrock signs in with the AWS credentials in its environment. Each is a key by name
 // (AWS_BEARER_TOKEN_BEDROCK ends in neither _KEY nor _TOKEN), kept only for the worker process itself.
 const BEDROCK_RUNTIME = /^(AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_BEARER_TOKEN_BEDROCK)$/;
+// A cloud profile, or the path of a file or endpoint a cloud CLI reads its credentials or token cache
+// from: a key by name whatever its value, since it reaches the key without holding it. On Bedrock the
+// worker process keeps the AWS ones it may sign in with (CLOUD_BEDROCK), as it keeps BEDROCK_RUNTIME.
+const CLOUD_NAMES = ['AWS_PROFILE', 'AWS_DEFAULT_PROFILE', 'AWS_SHARED_CREDENTIALS_FILE', 'AWS_CONFIG_FILE',
+  'AWS_WEB_IDENTITY_TOKEN_FILE', 'AWS_ROLE_ARN', 'AWS_CONTAINER_CREDENTIALS_FULL_URI', 'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI',
+  'AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE', 'CLOUDSDK_CONFIG', 'CLOUDSDK_ACTIVE_CONFIG_NAME', 'CLOUDSDK_AUTH_ACCESS_TOKEN_FILE',
+  'CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE', 'AZURE_CONFIG_DIR', 'AZURE_FEDERATED_TOKEN_FILE', 'AZURE_CLIENT_CERTIFICATE_PATH',
+  'KUBECONFIG', 'DOCKER_CONFIG'];
+const CLOUD_NAME = new RegExp(`^(${CLOUD_NAMES.join('|')})$`);
+const CLOUD_BEDROCK = new RegExp(`^(${CLOUD_NAMES.filter((n) => n.startsWith('AWS_')).join('|')})$`);
 
 const bare = (value) => String(value ?? '').trim().replace(/^["'`]/, '');
 export const isSecret = (name, value) => {
@@ -67,7 +98,7 @@ export const isSecret = (name, value) => {
     || words(raw).some((w) => WEBHOOK.test(w) || keyWord(w))) return true;
   if (NOT_BY_NAME.test(name)) return false;
   const n = name.replace(/[-.]/g, '_');
-  if (STRONG_NAME.test(n)) return true;
+  if (STRONG_NAME.test(n) || CLOUD_NAME.test(n.toUpperCase())) return true;
   // A public value is not a key under a _KEY or _TOKEN name (NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY).
   return !PUBLIC_VALUE.test(v) && (SECRET_NAME.test(n) || BEDROCK_RUNTIME.test(n.toUpperCase()));
 };
@@ -79,29 +110,62 @@ export const isSecret = (name, value) => {
 function tails(w) {
   const out = [w];
   // After every character that is not a letter or digit, so a label joined by any of them (`Slack:`,
-  // `Slack-`, `Slack|`) is seen. By UTF-16 index, as slice counts: an emoji must not shift the cut.
+  // `Slack-`, `Slack=`) is seen. By UTF-16 index, as slice counts: an emoji must not shift the cut.
   for (let k = 0; k < w.length - 1; k++) if (!/[A-Za-z0-9]/.test(w[k])) out.push(w.slice(k + 1));
   return out;
 }
-// A generated key's shape: 16 characters or more, with a digit or capital past its prefix's first four,
+// A generated key's shape: 16 characters or more, with a digit or capital past the first `skip`,
 // or 24 or more of any kind.
-function keyShaped(w) { return w.length >= 24 || (w.length >= 16 && /[0-9A-Z]/.test(w.slice(4))); }
-function words(text) { return text.split(/[\s,;"'`()<>[\]{}]+/).flatMap(tails); }
+function keyShaped(w, skip = 4) { return w.length >= 24 || (w.length >= 16 && /[0-9A-Z]/.test(w.slice(skip))); }
+// An `sk-` body of short lower-case words or numbers joined by hyphens, a sentence's `?` or `!` after
+// it allowed, is a test fixture in free text, not a key: a provider's generated `sk-` body has a capital,
+// a part longer than 12, or a UUID (`sk-lf-<uuid>`), which stays a key.
+const SK_FIXTURE = /^[a-z0-9]{1,12}(-[a-z0-9]{1,12})*[?!]*$/;
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/;
+const skFixture = (b) => SK_FIXTURE.test(b) && !UUID.test(b);
+// `|` separates words too, so a regex alternation of prefixes (`sk-x|xoxb-`) is not one long word.
+function words(text) { return text.split(/[\s,;"'`()<>[\]{}|]+/).flatMap(tails); }
 // A word that starts with a key prefix and is shaped like a generated key up to the first `.`, `:`, `/`
 // or `@` past its prefix, where a host or URL goes on (`sk-learn-inference.default.svc`, `SG.…@smtp…`):
 // no listed key holds one past its prefix but SendGrid's, whose first part alone is a key's length.
-function keyWord(w) {
-  if (WHOLE_VALUE.some((r) => r.test(w))) return true;
-  const p =SECRET_VALUE.exec(w) || SHAPED_VALUE.exec(w);
-  if (!p) return false;
-  const cut = w.slice(p[0].length).search(/[.:/@]/);
-  return keyShaped(cut < 0 ? w : w.slice(0, p[0].length + cut));
+// Strict (free text) measures only what follows the prefix: a provider's own body (KEY_BODY), else a
+// key's shape, never an `sk-` fixture (skFixture). -> the key's prefix, or null.
+function keyWord(w, strict = false) {
+  const whole = WHOLE_VALUE.find(([r]) => r.test(w));
+  if (whole) return whole[1];
+  const p = SECRET_VALUE.exec(w) || SHAPED_VALUE.exec(w);
+  if (!p) return null;
+  const rest = w.slice(p[0].length);
+  if (strict && KEY_BODY.has(p[0])) return KEY_BODY.get(p[0]).test(rest) ? p[0] : null;
+  const cut = rest.search(/[.:/@]/);
+  if (strict) {
+    const b = cut < 0 ? rest : rest.slice(0, cut);
+    return keyShaped(b, 0) && !(p[0] === 'sk-' && skFixture(b)) ? p[0] : null;
+  }
+  return keyShaped(cut < 0 ? w : w.slice(0, p[0].length + cut)) ? p[0] : null;
 }
 const holdsKey = (text) => SECRET_ANYWHERE.test(text)
   || words(text).some((w) => (w.length >= 16 && SECRET_VALUE.test(w)) || keyWord(w));
+
+// The kinds of key free text holds (a worker's transcript), each once: the known prefix of each word
+// whose body after it is shaped like that provider's generated key (strict keyWord: a transcript names
+// hosts like sk-learn-inference, test fixtures like ghs_INSTALLATION and bare webhook prefixes, which an
+// env file's stray line would not), `private key` for a PEM private key and `service account` for a
+// service account file. Never more of a key than its prefix, so the answer can be shown and logged.
+export function keyPrefixesIn(text) {
+  const raw = String(text ?? '');
+  const out = new Set();
+  if (PEM_PRIVATE.test(raw)) out.add('private key');
+  if (SERVICE_ACCOUNT.test(raw)) out.add('service account');
+  for (const w of words(raw)) {
+    const p = keyWord(w, true);
+    if (p) out.add(p);
+  }
+  return [...out];
+}
 // A private key whose BEGIN line is here and whose END line is not.
 const PEM_END = /-----END [A-Z ]*PRIVATE KEY-----/;
-const pemOpen = (text) => /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(text) && !PEM_END.test(text);
+const pemOpen = (text) => PEM_PRIVATE.test(text) && !PEM_END.test(text);
 
 // The dotenv files a product's keys live in, as Read-rule globs: what a worker is refused to read
 // (worker-settings.mjs, desk-lines.mjs). `.env.example` and the like hold no values and stay readable.
@@ -218,7 +282,7 @@ export function stripEnvText(text) {
 // ones, since they may be any account's.
 export const secretEnvNames = (env = process.env, { keepRuntime = false, keepWorker = false } = {}) => {
   const bedrock = !!env.CLAUDE_CODE_USE_BEDROCK && !/^(0|false)?$/i.test(env.CLAUDE_CODE_USE_BEDROCK);
-  const kept = (k) => ((keepRuntime || keepWorker) && RUNTIME.test(k)) || (keepWorker && bedrock && BEDROCK_RUNTIME.test(k));
+  const kept = (k) => ((keepRuntime || keepWorker) && RUNTIME.test(k)) || (keepWorker && bedrock && (BEDROCK_RUNTIME.test(k) || CLOUD_BEDROCK.test(k)));
   return Object.entries(env).filter(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(k) && isSecret(k, v) && !kept(k)).map(([k]) => k);
 };
 
@@ -234,12 +298,16 @@ function cli([cmd, ...args]) {
       console.error(`env-secrets.mjs: ${dest} resolves outside ${here}; not writing it`);
       return 4;
     }
-    const { text, removed } = stripEnvText(readFileSync(src, 'utf8'));
+    const before = readFileSync(src, 'utf8');
+    const { text, removed } = stripEnvText(before);
     const mode = statSync(src).mode & 0o777;
-    // A link, symbolic or hard, is replaced, not written through: a hard link shares the original's contents.
     const was = lstatSync(dest, { throwIfNoEntry: false });
-    if (was && (was.isSymbolicLink() || was.nlink > 1)) unlinkSync(dest);
-    writeFileSync(dest, text, { mode });
+    // A file stripped where it is with nothing to take out is left untouched, so a command reading it
+    // meanwhile (a base worktree's gate) never sees it part-written.
+    if (was?.isFile() && was.nlink === 1 && resolve(src) === resolve(dest) && text === before) return 0;
+    // Written beside it and moved over it, so it is never seen part-written either. A link, symbolic or
+    // hard, is replaced so, not written through: a hard link shares the original's contents.
+    writeTextAtomic(dest, text, { mode });
     for (const n of removed) console.log(n);
     return 0;
   }

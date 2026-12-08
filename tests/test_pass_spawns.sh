@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: pass: spawns (memory, branches, other batches, cloud workers, busy worktrees, recoveries, links, collisions, screenshot uploads)
 # layer: L3
-# budget: 205 DS-943 (136 whole pass.mjs runs, each about 1.3 CPU s with its queue.mjs children; 155-169 s on CI at 124 runs)
+# budget: 205 DS-943 (138 whole pass.mjs runs, each about 1.3 CPU s with its queue.mjs children; 155-169 s on CI at 124 runs)
 # pass.mjs deciding what starts: the memory ladder, a branch with a placeholder left in, --batch,
 # cloud workers, a state=running write the queue refuses, a kept worktree in use, routine recoveries,
 # read-only repo clones, issue links, post-merge steps, fix tries on a moved head, and per-file
@@ -29,6 +29,28 @@ check "DS-271 AC3 the memory line has no runner segment" 'echo "$out" | grep -qE
 q add M-3; q set M-3 state=triaged; q set-batch concurrency=3
 out=$(DESK_MEM_AVAIL_GB=12 AUTOPILOT_MIN_AVAIL_GB=100000 node "$B/pass.mjs" 2>&1)
 check "DS-271 AC3 held for memory, the pass writes no waiting marker" '[ "$(field M-3 state)" = "\"triaged\"" ] && [ "$(ls "$MT")" = ci.json ]'
+
+# ---- the soft deadline: a pass the supervisor gives a limit (DESK_PASS_LIMIT_MS) starts no worker past
+# 80% of it, and still prints its verdict and writes its metrics line. A 1 ms limit is past at once.
+export DESK_QUEUE="$T/queue-sd.json" DESK_AUTOPILOT_STATE="$T/state-sd"
+mkdir -p "$T/state-sd/logs"
+q init sd; q set-batch concurrency=2
+q add SD-1; q set SD-1 state=triaged branch=fix/SD-1
+jout=$(DESK_PASS_LIMIT_MS=1 node "$B/pass.mjs" --json 2>/dev/null)
+check "pass soft deadline: past it, the triaged ticket is not started and stays queued for the next pass" \
+  '[ "$(field SD-1 state)" = "\"triaged\"" ] && [ "$(field SD-1 session_id)" = null ]'
+check "pass soft deadline: the pass still prints its JSON verdict, naming the deferred start" \
+  'echo "$jout" | jq -e "(.status | type == \"string\") and .status != \"error\" and (.message | test(\"deferred: past soft deadline — starting workers\"))" >/dev/null'
+check "pass soft deadline: the pass still writes its metrics line, recording what it deferred: the starts, then the merged-PR reads and the daily levers evaluation" \
+  '[ "$(wc -l < "$T/state-sd/passes.jsonl")" -eq 1 ] && tail -n 1 "$T/state-sd/passes.jsonl" | jq -e ".spawned == 0 and .deferred == [\"starting workers: the tickets not yet started stay queued\", \"merge stages and review misses: the merged PRs not yet read stay due\", \"the daily levers evaluation: it stays due\"]" >/dev/null'
+check "pass soft deadline: the why-idle line gives the deadline as the reason, so no desk finding says the ticket has none" \
+  'echo "$jout" | grep -q "the pass was past its soft deadline, so it started none" && ! echo "$jout" | grep -q "no reason recorded"'
+# The control: under a limit not yet near, the same ticket starts, and nothing is deferred.
+out=$(DESK_PASS_LIMIT_MS=1200000 node "$B/pass.mjs" 2>&1)
+check "pass soft deadline: before it, the same ticket starts and nothing is said deferred" \
+  '[ "$(field SD-1 state)" = "\"running\"" ] && ! echo "$out" | grep -q "deferred: past soft deadline" && ! tail -n 1 "$T/state-sd/passes.jsonl" | jq -e "has(\"deferred\")" >/dev/null'
+check "pass soft deadline: its heartbeat records when the supervisor kills it, about the limit after the pass, so its batch reads live until then" \
+  'node -e "const b = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")); const d = Date.parse(b.until) - Date.parse(b.pass); process.exit(d > 1100e3 && d <= 1200e3 ? 0 : 1)" "$T"/state-sd/orchestrators/*.json'
 
 # ---- DS-346: a queued branch with a convention placeholder left in, and no worktree yet, is
 # rebuilt from the key and the triage summary before the worktree is set up. A kept worktree's is not.
@@ -101,11 +123,11 @@ export DESK_REPO_OVERRIDE=acme/widgets
 X1Q="$DESK_HOME/repos/acme__widgets/batches/X-1/queue.json"; X1S="$HOME/.desk-autopilot/acme__widgets/batches/X-1"
 STQ="$DESK_HOME/repos/acme__widgets/queue.json"
 cat > "$T/desk/bin/setup-worktree.sh" <<EOF
-node "$B/desk-env.mjs" paths | grep -E '^DESK_(QUEUE|STATE)=' > "$T/x1-setup"
+node "$B/desk-env-cli.mjs" paths | grep -E '^DESK_(QUEUE|STATE)=' > "$T/x1-setup"
 mkdir -p "$T/wt/\$2"; echo "[setup-worktree] steps=config:1,checkout:2,install:41"; echo "[setup-worktree] worktree=$T/wt/\$2"; echo "[setup-worktree] branch=\$3"
 EOF
 cat > "$T/desk/bin/spawn-worker.sh" <<EOF
-if [ "\$3" = preflight ]; then echo "[preflight] pass"; else node "$B/desk-env.mjs" paths | grep -E '^DESK_(QUEUE|STATE)=' > "$T/x1-spawn"; echo "[spawn] ticket=\$1"; fi
+if [ "\$3" = preflight ]; then echo "[preflight] pass"; else node "$B/desk-env-cli.mjs" paths | grep -E '^DESK_(QUEUE|STATE)=' > "$T/x1-spawn"; echo "[spawn] ticket=\$1"; fi
 EOF
 q --batch X-1 init x1; q --batch X-1 add X-9; q --batch X-1 set X-9 state=triaged
 # X-11's worktree is left from a setup that did not finish: setup-worktree.sh completes it, install included.
@@ -158,6 +180,9 @@ EOF
 cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 echo "\$*" >> "$T/gh-calls"
+# DS-1246: desk's gh wrapper holding a read for an empty bucket, exit 75: the PR list, or the branch read.
+[ "\$1 \$2" = "pr list" ] && [ -e "$T/cloud-held-prs" ] && { echo "desk gh wrapper: this background read was not sent" >&2; exit 75; }
+[ "\$1" = api ] && [ -e "$T/cloud-held-branch" ] && case "\$2" in */branches/*) echo "desk gh wrapper: this background read was not sent" >&2; exit 75 ;; esac
 [ "\$1 \$2" = "pr list" ] && [ -e "$T/cloud-prs.json" ] && cat "$T/cloud-prs.json"
 [ "\$1" = api ] && [ -e "$T/cloud-push-fail" ] && case "\$2" in */branches/*) echo 'gh: Server Error (HTTP 502)' >&2; exit 1 ;; esac
 [ "\$1" = api ] && [ -e "$T/cloud-push" ] && case "\$2" in */branches/*) cat "$T/cloud-push" ;; esac
@@ -222,7 +247,7 @@ check "issue-1895 AC1 AC2 with no .claude/settings.json on the default branch, t
 check "DS-124 AC2 a cloud ticket starts as a cloud session, recorded running" '[ "$(field CW-1 state)" = "\"running\"" ] && [ "$(field CW-1 cloud.session)" = "\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"" ]'
 check "the cloud session is named <repo>-ticket-<KEY>, and the name is kept with it" '[ "$(cat "$T/cloud-name")" = "--name|widgets-ticket-CW-1" ] && [ "$(field CW-1 cloud.name)" = "\"widgets-ticket-CW-1\"" ]'
 check "DS-124 AC2 its prompt carries the ticket's text and its branch" 'grep -q "AC1: it saves" "$T/cloud-prompt" && grep -q "feat/CW-1" "$T/cloud-prompt"'
-check "DS-124 AC2 no worktree or local worker is made for it" '[ ! -e "$T/wt/CW-1" ] && [ "$(field CW-1 session_id)" = null ] && echo "$out" | grep -q "CW-1 in a cloud session on login [a-z]*: https://claude.ai/code/"'
+check "DS-124 AC2 no worktree or local worker is made for it" '[ ! -e "$T/wt/CW-1" ] && [ "$(field CW-1 session_id)" = null ] && echo "$out" | grep -qE "CW-1 in a cloud session on login [a-z]* on #[0-9]+ Claude[^:]*: https://claude.ai/code/"'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-124 AC2 with no PR yet it stays running, and the pass says so" '[ "$(field CW-1 state)" = "\"running\"" ] && echo "$out" | grep -q "CW-1: cloud session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj.from=cli&m=0, no PR yet"'
 # issue-1553 AC2: a session with no PR and no push past its start plus its ETA (its saved first
@@ -230,6 +255,14 @@ check "DS-124 AC2 with no PR yet it stays running, and the pass says so" '[ "$(f
 cl_was=$(field CW-1 cloud)
 q set CW-1 "cloud=$(node -e 'const c = JSON.parse(process.argv[1]); c.started = new Date(Date.now() - 6 * 3600e3).toISOString(); console.log(JSON.stringify(c))' "$cl_was")"
 node -e 'const h = 3600e3, n = Date.now(), i = (t) => new Date(t).toISOString(); console.log(JSON.stringify({ key: "CW-1", at: i(n - 6 * h), starts: i(n - 6 * h), ships: i(n - 3 * h), could_run_to: i(n - 2 * h), model: 2 }))' > "$T/state-cl/eta.jsonl"
+# DS-1246 AC5: past its ETA, a held read (exit 75) is unread: neither "no PR" nor "nothing pushed".
+: > "$T/cloud-held-prs"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1246 AC5 a held PR list is unread: the session is neither sent a retry nor flagged, and the pass says why" '[ ! -e "$T/cloud-sent" ] && [ "$(field CW-1 cloud.retried_at)" = null ] && ! echo "$out" | grep -q "CW-1: .*possibly stuck" && echo "$out" | grep -q "CW-1: cloud session .*: GitHub.s read of its PRs failed, so it is neither nudged nor flagged this pass"'
+rm -f "$T/cloud-held-prs"; : > "$T/cloud-held-branch"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1246 AC5 a held branch read is never nothing pushed: no retry, no flag" '[ ! -e "$T/cloud-sent" ] && [ "$(field CW-1 cloud.retried_at)" = null ] && ! echo "$out" | grep -q "CW-1: .*possibly stuck" && echo "$out" | grep -q "CW-1: cloud session .*, no PR yet"'
+rm -f "$T/cloud-held-branch"
 out=$(node "$B/pass.mjs" 2>&1)
 # issue-1553 comment 1: an errored session looks as quiet as a stuck one, so it is sent one retry follow-up before it is flagged.
 check "issue-1553 a quiet or errored session past its ETA is sent one retry follow-up, not flagged yet" 'echo "$out" | grep -F "CW-1: cloud session https://claude.ai/code/session_01Vy49H7Z4T3CSgAhSxsuhqj" | grep -qF "sent it one retry follow-up, in case it stopped on an error" && ! echo "$out" | grep -q "CW-1: .*possibly stuck" && [ "$(cat "$T/cloud-sent")" = "session_01Vy49H7Z4T3CSgAhSxsuhqj|--output-format|json" ] && [ "$(field CW-1 cloud.retried_at)" != null ]'
@@ -649,7 +682,7 @@ printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `claude` | `defaul
 cloud_ticket CW-12; rm -f "$T/cloud-login"
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-cl.md" node "$B/pass.mjs" 2>&1)
 check "#1581 AC1 AC4 a cloud ticket starts under the repo's subscription's folder, not the pass's login" '[ "$(cat "$T/cloud-login" 2>/dev/null)" = "$HOME/.claude-logins/b" ] && [ "$(field CW-12 state)" = "\"running\"" ]'
-check "#1581 AC2 the spawn line names the account, and the ticket keeps it for desk-q" 'echo "$out" | grep -qF "CW-12 in a cloud session on b@example.com (login b): https://claude.ai/code/" && [ "$(field CW-12 cloud.login.email)" = "\"b@example.com\"" ]'
+check "#1581 AC2 the spawn line names the account, and the ticket keeps it for desk-q" 'echo "$out" | grep -qE "CW-12 in a cloud session on b@example\.com \(login b\) on #[0-9]+ Claude[^:]*: https://claude\.ai/code/" && [ "$(field CW-12 cloud.login.email)" = "\"b@example.com\"" ]'
 # issue-1553: its retry follow-up goes from the login the session started on, which owns it.
 q set CW-12 "cloud=$(node -e 'const c = JSON.parse(process.argv[1]); c.started = new Date(Date.now() - 6 * 3600e3).toISOString(); console.log(JSON.stringify(c))' "$(field CW-12 cloud)")"
 node -e 'const h = 3600e3, n = Date.now(), i = (t) => new Date(t).toISOString(); console.log(JSON.stringify({ key: "CW-12", at: i(n - 6 * h), starts: i(n - 6 * h), ships: i(n - 3 * h), could_run_to: i(n - 2 * h), model: 2 }))' > "$T/state-cl/eta.jsonl"
@@ -667,7 +700,7 @@ node -e 'const r = Math.round(Date.now() / 1000); console.log(JSON.stringify({ t
 cloud_ticket CW-40; rm -f "$T/cloud-login"
 out=$(env -u CLAUDE_CONFIG_DIR DESK_SUBSCRIPTIONS="$T/subs-fb.md" DESK_USAGE_DIR="$T/usage-fb" node "$B/pass.mjs" 2>&1)
 check "issue-1890 AC3 with new work on the fallback, a cloud session starts on the fallback login too" 'echo "$out" | grep -qF "login: new workers start on fallback login c" && [ "$(cat "$T/cloud-login" 2>/dev/null)" = "$HOME/.claude-logins/c" ] && [ "$(field CW-40 state)" = "\"running\"" ]'
-check "issue-1890 AC3 and its spawn line names the fallback login, and no spawn line names the default" 'echo "$out" | grep -qF "CW-40 in a cloud session on c@example.com (fallback login c): https://claude.ai/code/" && ! echo "$out" | grep -qE "in a cloud session on b@example.com|\(login b\)"'
+check "issue-1890 AC3 and its spawn line names the fallback login, and no spawn line names the default" 'echo "$out" | grep -qE "CW-40 in a cloud session on c@example\.com \(fallback login c\) on #[0-9]+ Claude[^:]*: https://claude\.ai/code/" && ! echo "$out" | grep -qE "in a cloud session on b@example.com|\(login b\)"'
 # issue-1965 AC2: CW-41's session started on b, now at its limit while new work runs on c. Its fix try is
 # not sent there: the session is recorded abandoned, and the try waits for its archive, not for b.
 # AC3: CW-42's session is on c, where new work runs: its try is sent, and the line names that login. Its
@@ -822,7 +855,7 @@ check "DS-752 AC5 a cloud ticket whose state=running write is refused starts no 
   '[ ! -e "$T/cloud-prompt" ] && [ "$(field RR-4 state)" = "\"triaged\"" ] && [ "$(field RR-4 cloud)" = null ] && echo "$out" | grep -q "RR-4: queue write refused, not recorded, so no cloud session was started"'
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-752 AC6 with the write recorded, the cloud session starts and is recorded running" \
-  '[ -e "$T/cloud-prompt" ] && [ "$(field RR-4 state)" = "\"running\"" ] && [ "$(field RR-4 stage)" = "\"cloud\"" ] && [ "$(field RR-4 cloud.session)" = "\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"" ] && echo "$out" | grep -q "RR-4 in a cloud session on login [a-z]*: https://claude.ai/code/"'
+  '[ -e "$T/cloud-prompt" ] && [ "$(field RR-4 state)" = "\"running\"" ] && [ "$(field RR-4 stage)" = "\"cloud\"" ] && [ "$(field RR-4 cloud.session)" = "\"session_01Vy49H7Z4T3CSgAhSxsuhqj\"" ] && echo "$out" | grep -qE "RR-4 in a cloud session on login [a-z]* on #[0-9]+ Claude[^:]*: https://claude.ai/code/"'
 q set RR-4 state=done
 # The running write is recorded but the session's, after it started, is refused: the ticket keeps the
 # time it started, so later passes still watch for its PR rather than skip a running ticket with no log.
@@ -1335,7 +1368,7 @@ q set W-21 "worker_head={\"sha\":\"$(git -C "$T/wt/W-21" rev-parse HEAD)\"}"; wb
 sed 's/^| Ticket key pattern | `T-\[0-9\]+` |$/&\n| Vercel | `acme` `web: prj_1` |/' "$T/config-gp.md" > "$T/config-gpv.md"
 printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `preview-build=on` | test |\n' > "$T/machine-pv.md"
 pv(){ DESK_CONFIG="$T/config-gpv.md" DESK_MACHINE="$T/machine-pv.md" DESK_LEASE_DIR="$T/leases-pv" "$@"; }
-pv node "$B/desk-env.mjs" lease acquire preview-build acme --ttl 600 --no-owner --label "another PR's push" >/dev/null
+pv node "$B/desk-env-cli.mjs" lease acquire preview-build acme --ttl 600 --no-owner --label "another PR's push" >/dev/null
 out=$(pv node "$B/pass.mjs" 2>&1)
 check "a push the preview-build slot is taken for waits for a later pass, naming it" \
   '[ "$(git --git-dir="$T/wb-origin.git" rev-parse refs/heads/fix/W-21)" != "$W21_HEAD" ] && ! grep -q "^W-21 " "$T/wb-spawns" && field W-21 worktree_busy.why | grep -qF "the pass'"'"'s push of them waits on the preview build for acme: the preview-build slot for acme is held by another PR'"'"'s push"'
@@ -1397,9 +1430,8 @@ cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 echo "\$*" >> "$T/rc-gh.log"
 case "\$*" in
-  *"--state merged --search D-1 in:title"*) echo '[{"number":8,"title":"fix(x): D-10 other","headRefName":"fix/D-10"},{"number":88,"title":"fix(x): D-1 add x","headRefName":"fix/D-1-again"}]' ;;
-  *"--state merged --search D-2 in:title"*) echo '[{"number":89,"title":"fix(x): D-2 add x","headRefName":"fix/D-2-again"}]' ;;
-  *"--state merged --search"*) echo '[]' ;;
+  *"--search"*|*"--author"*) echo 'GraphQL: API rate limit exceeded for search' >&2; exit 1 ;;
+  *"--state merged "*) echo '[{"number":8,"title":"fix(x): D-10 other","headRefName":"fix/D-10"},{"number":88,"title":"fix(x): D-1 add x","headRefName":"fix/D-1-again"},{"number":89,"title":"fix(x): D-2 add x","headRefName":"fix/D-2-again"}]' ;;
   "pr create"*) echo "https://github.com/acme/widgets/pull/91" ;;
 esac
 exit 0
@@ -1520,6 +1552,21 @@ node -e 'const [f, g] = process.argv.slice(1), fs = require("fs"); fs.writeFileS
 : > "$T/rc-gh.log"; out=$(DESK_CONFIG="$T/config-tl.md" node "$B/pass.mjs" 2>&1)
 check "DS-1212 AC4 a red-base repair in a repo with the row set opens its draft with the ticketless label, in conventional form" \
   'grep -qE "^pr create --repo acme/widgets --draft --base main --head fix/$RK2 --title fix: pin the clock in the date spec --body-file .*/state-rc/pr-bodies/$RK2.md --label no-jira$" "$T/rc-gh.log" && [ "$(field "$RK2" result.pr)" = 91 ]'
+# A repair whose push origin refuses for good (its branch there moved on) keeps the head refused, so the
+# stall check stops counting on that push and the red can go to a fixing PR or a second repair.
+RK3="base-red-main-20261126180000"
+git -C "$T/repo" worktree add -q -b "fix/$RK3" "$T/wt/$RK3" main
+echo h > "$T/wt/$RK3/guard.txt"; git -C "$T/wt/$RK3" add guard.txt; git -C "$T/wt/$RK3" commit -q -m "fix(guards): $RK3 one"
+git -C "$T/wt/$RK3" push -q origin "fix/$RK3" 2>/dev/null
+git -C "$T/wt/$RK3" commit -q --amend -m "fix(guards): $RK3 two"
+printf '{"branch":"main","sha":"%s","checks":[{"name":"tests","sha":"%s","url":null}],"merges":[],"repair_key":"%s","since":"2026-11-26T18:00:00Z","at":"%s"}\n' "$MS" "$MS" "$RK3" "$(node -e 'console.log(new Date().toISOString())')" > "$T/state-rc/base-red.json"
+q add "$RK3"; q set "$RK3" state=failed lane=A "branch=fix/$RK3" "worktree=$T/wt/$RK3"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1125 a repair push origin refuses is said, and the head it refused is kept on the repair" \
+  '[ "$(field "$RK3" push_refused)" = "\"$(git -C "$T/wt/$RK3" rev-parse HEAD)\"" ] && echo "$out" | grep -qF "$RK3: its worker left a fix while main is still red, but the pass did not push it: git push origin fix/$RK3 was refused"'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1125 and the next pass does not try that head again" \
+  'echo "$out" | grep -qF "$RK3: its worker left a fix while main is still red, but the pass did not push it: its push was refused at $(git -C "$T/wt/$RK3" rev-parse HEAD | cut -c1-12), so it is not tried again until a new commit lands"'
 rm -f "$T/state-rc/base-red.json"
 
 # DS-1214 AC3: the driver's red record is live and the batch has escalated it, but main's required
@@ -1813,10 +1860,10 @@ check "DS-785 the pass keeps the merged PR's merge commit, which needs-you judge
 check "DS-570 a review that left none, or one by anyone but the §1 handle, adds no follow-on step" \
   '[ "$(field PM-2 merged_at)" != null ] && [ "$(field PM-2 follow_on)" = null ] && [ "$(field PM-3 follow_on)" = null ] && [ "$(pending PM-3)" = false ]'
 : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
-# The one call a settled pass still makes is DS-836's list of the handle's open PRs (ticketless PRs): it
-# reads no merged PR again.
+# The one call a settled pass still makes is the pass's one open-PR list (DS-1334 AC5), which the
+# ticketless PRs step filters: it reads no merged PR again.
 # A merged PR's stage read (merge-stages.mjs) is the next of the backlog each pass, never one read before.
-check "DS-570 the next pass reads no PR again and adds no step twice" '! grep -v "^pr list .* --author ben " "$T/gh-calls" | grep -v "mergedAt timelineItems" | grep -q . &&[ "$(field PM-1 follow_on.length)" = 2 ] && [ "$(field PM-10 follow_on.length)" = 2 ] && [ "$(field PM-11 follow_on.length)" = 3 ] && [ "$(field PM-13 follow_on.length)" = 3 ] && [ "$(field PM-14 follow_on.length)" = 3 ]'
+check "DS-570 the next pass reads no PR again and adds no step twice" '! grep -v "^pr list .* --state open --limit [0-9]* --json number,title,url," "$T/gh-calls" | grep -v "mergedAt timelineItems" | grep -q . &&[ "$(field PM-1 follow_on.length)" = 2 ] && [ "$(field PM-10 follow_on.length)" = 2 ] && [ "$(field PM-11 follow_on.length)" = 3 ] && [ "$(field PM-13 follow_on.length)" = 3 ] && [ "$(field PM-14 follow_on.length)" = 3 ]'
 # A merge recorded before the pass read it still gains its steps: the merge driver's (merged_at set, its
 # kept status still open), and needs-you's done or a hand-shipped ticket's (the kept status set merged,
 # carrying the criteria an earlier read of the open PR kept).
@@ -2094,9 +2141,8 @@ cat > "$T/stub/gh" <<'EOF'
 case "$*" in
   "pr view 701 "*|"pr view 703 "*|"pr view 704 "*|"pr view 705 "*) echo '{"state":"MERGED","isDraft":false,"mergedAt":"2026-11-12T09:01:00Z"}' ;;
   "pr view 702 "*) echo '{"state":"OPEN","isDraft":true,"mergedAt":null}' ;;
-  *"--state merged --search MT-1 in:title"*) echo '[{"number":701,"title":"fix(x): MT-1 add x","headRefName":"fix/MT-1"}]' ;;
-  *"--state merged --search MT-5 in:title"*) echo '[{"number":705,"title":"fix(x): MT-5 add x","headRefName":"fix/MT-5"}]' ;;
-  "pr list --repo "*" --state merged --search "*) echo '[{"number":701,"headRefName":"fix/MT-1","mergedAt":"2099-01-01T09:01:00Z"},{"number":704,"headRefName":"fix/MT-4","mergedAt":"2099-01-01T09:01:00Z"}]' ;;
+  *"--search"*|*"--author"*) echo 'GraphQL: API rate limit exceeded for search' >&2; exit 1 ;;
+  "pr list --repo "*" --state merged --limit "*" --json number,title,headRefName,mergedAt,url,createdAt") echo '[{"number":701,"title":"fix(x): MT-1 add x","headRefName":"fix/MT-1","mergedAt":"2099-01-01T09:01:00Z"},{"number":704,"title":"fix(x): MT-4 add x","headRefName":"fix/MT-4","mergedAt":"2099-01-01T09:01:00Z"},{"number":705,"title":"fix(x): MT-5 add x","headRefName":"fix/MT-5","mergedAt":"2099-01-01T09:01:00Z"}]' ;;
   "pr list"*) echo '[]' ;;
 esac
 exit 0
@@ -2427,6 +2473,29 @@ sleep 3; xb running; kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; wai
 out=$(cat "$T/xbf.out")
 check "DS-664 a ticket another batch starts while the pass waits for the borrow lock holds the file" \
   '! spawned XF-1 && echo "$out" | grep "^held back by a collision:" | grep -qF "XF-1 (src/big.ts has 1 running of its 1: XO-1 in batch XB-1)"'
+# DS-1411 AC5: XO-1 handed off in XB-1 fills its place only while it could start there.
+xh(){ printf '{%s"tickets":{"XO-1":{"key":"XO-1","state":"triaged","handoff":"pending"%s}}}\n' "${1:-}" "${2:-}" > "$XBQ/queue.json"; }
+xh "\"usage_hold\":{\"type\":\"seven_day\",\"resets_at\":$(( $(date +%s) + 86400 ))},"; fbq xbg '1'; fbt XG-1 triaged src/big.ts
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC5 another batch's handoff held there by a usage limit fills no place: the ticket on its file starts" \
+  'spawned XG-1 && ! echo "$out" | grep -qF "XO-1 in batch XB-1"'
+xh "\"usage_hold\":{\"type\":\"seven_day\",\"login_dir\":\"$T/other-login\",\"resets_at\":$(( $(date +%s) + 86400 ))},"; fbq xbj '1'; fbt XJ-1 triaged src/big.ts
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC5 a usage hold left there on another login holds nothing: the handoff still fills its place" \
+  '! spawned XJ-1 && echo "$out" | grep "^held back by a collision:" | grep -qF "XO-1 in batch XB-1"'
+# A repo that codes on Go has no Claude login for new work: a usage hold there holds nothing, and the pass runs.
+printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `opencode-go` | `plus` | `%s` | `default` |\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| `plus` | `-` | `Go Plus` | `opencode-go/kimi-k3.1-pro` |\n' "$T/go-plus.key" > "$T/subs-xgo.md"
+xh "\"usage_hold\":{\"type\":\"seven_day\",\"resets_at\":$(( $(date +%s) + 86400 ))},"; fbq xbk '1'; fbt XK-1 triaged src/big.ts
+out=$(DESK_SUBSCRIPTIONS="$T/subs-xgo.md" DESK_OPENCODE_USAGE_URL=http://127.0.0.1:9/v1/usage node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC5 a Go repo with no Claude login reads another batch's usage hold without crashing: the handoff fills its place" \
+  '! echo "$out" | grep -q TypeError && echo "$out" | grep "^held back by a collision:" | grep -qF "XO-1 in batch XB-1"'
+xh '' ',"held_by":"XO-9"'; fbq xbh '1'; fbt XH-1 triaged src/big.ts
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC5 another batch's handoff behind an unmerged blocker fills no place either" 'spawned XH-1'
+xh; fbq xbi '1'; fbt XI-1 triaged src/big.ts
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC5 AC6 another batch's handoff that could start fills its place, as before" \
+  '! spawned XI-1 && echo "$out" | grep "^held back by a collision:" | grep -qF "XI-1 (src/big.ts has 1 running or handed off of its 1: XO-1 in batch XB-1"'
 rm -rf "${XBQ:?}" "${XBS:?}" "${X3Q:?}" "${X3S:?}"
 
 # ---- DS-575: admitted tickets naming one file start in queue order within its budget, and none is asked
@@ -2480,6 +2549,38 @@ check "#1515 AC4 its handoff wait records the collision and no deadline, for des
   '[ "$(field HO-6 waits.handoff | jq -c "[.collision, .deadline, .escalated]")" = "[[{\"file\":\"src/edge.ts\",\"with\":[\"HO-5\"]}],null,null]" ]'
 check "#1515 two handoffs naming one file do not hold each other: the first in queue order starts and the other waits behind it" \
   'spawned HO-7 && ! spawned HO-8 && echo "$out" | grep -qF "HO-8: held by collision on src/hot.ts with HO-7"'
+
+# ---- DS-1411: a handoff that cannot start this pass fills no place for its files, here or in another
+# batch: not with the batch held on a usage limit, a blocker unmerged or a question open. Once it can
+# start it fills its place again, and a running worker fills its own whatever holds the batch.
+# src/big.ts has 2 places: HO-21 runs on it, HO-22 is handed off on it, and HO-23 is new on it.
+fbq hoc '2'; mkdir -p "$DESK_AUTOPILOT_STATE/handoffs"
+fbt HO-21 running src/big.ts; q set HO-21 session_id=live-21
+hot HO-22 src/big.ts; fbt HO-23 triaged src/big.ts
+usage_hold(){ q set-batch "usage_hold={\"since\":\"2026-12-07T00:00:00Z\",\"type\":\"seven_day\",\"resets_at\":$(( $(date +%s) + 86400 )),\"preflight\":\"$1\",\"paused\":[]}"; }
+usage_hold HO-22
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC1 a handoff held by a usage limit fills no place: the new ticket on its file is not held as a collision, and the handoff is named among no holders" \
+  '! spawned HO-23 && ! echo "$out" | grep "^held back by a collision:" | grep -qF "HO-23" && ! echo "$out" | grep -qF "HO-22 (handed off)"'
+check "DS-1411 AC8 the metrics line records no collision hold for the new ticket" \
+  'tail -n 1 "$T/state-hoc/passes.jsonl" | jq -e "([(.collisions // [])[] | select(.key == \"HO-23\")] == []) and ((.held_by // {}) | to_entries | map(select(.key == \"HO-23\" and .value == \"collision\")) == [])" >/dev/null'
+# Blocked as the pass leaves a ticket whose blockers are not merged: parked, kind hold, held_by set.
+q set-batch usage_hold=null; q set HO-22 state=parked held_by=HO-21 'park={"question":"HELD: blocked by HO-21 — starts once their PRs merge","kind":"hold"}'; : > "$T/fb-spawns"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC3 a handoff whose blocker has not merged fills no place: the new ticket on its file starts" \
+  'spawned HO-23 && ! spawned HO-22 && ! echo "$out" | grep "^held back by a collision:" | grep -qF "HO-22 (handed off)"'
+q set HO-23 state=triaged; q set HO-22 state=triaged park=null held_by=null open_questions=1; : > "$T/fb-spawns"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC4 a handoff with a question open for the person fills no place: the new ticket on its file starts" \
+  'spawned HO-23 && ! spawned HO-22'
+q set HO-23 state=triaged; q set HO-22 open_questions=0; q set-batch concurrency=1; : > "$T/fb-spawns"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC6 AC7 once its hold lifts the handoff fills its place again, beside the running worker: the new ticket is held by both" \
+  '! spawned HO-23 && echo "$out" | grep "^held back by a collision:" | grep -qF "HO-23 (src/big.ts has 2 running or handed off of its 2: HO-21, HO-22 (handed off))"'
+fbq hod '1'; fbt HO-25 running src/big.ts; q set HO-25 session_id=live-25; fbt HO-26 triaged src/big.ts; usage_hold HO-26
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1411 AC7 a running worker still fills its place with the batch held on a usage limit" \
+  'echo "$out" | grep "^held back by a collision:" | grep -qF "HO-26 (src/big.ts has 1 running of its 1: HO-25)"'
 
 # ---- #1667: a ticket a person placed at the front (--front, or a move) above a pending handoff takes a
 # serial file they both need ahead of it; the handoff waits with its briefing kept. Unplaced, a ticket
@@ -3121,6 +3222,32 @@ check "DS-1036 AC5 a drawn model the CLI cannot start on: the worker runs on the
   'grep -qx "WM-2 model= fallback=sonnet" "$T/wm-spawns" && [ "$(field WM-2 state)" = "\"running\"" ] && [ "$(field WM-2 model)" = "\"default\"" ] && [ "$(field WM-2 model_fallback)" = "\"sonnet\"" ] && echo "$out" | grep -q "WM-2 .*model=default (the worker-model lever drew sonnet, which the CLI could not start on)"'
 check "DS-1036 the drawn model's preflight tells spawn-worker.sh it was drawn, so a rejection is not the preflight lever's step; the baseline's retry does not" \
   'grep -qx "WM-2 model=sonnet drawn=1 finder= drawn_finder=" "$T/wm-preflights" && grep -qx "WM-2 model= drawn= finder= drawn_finder=" "$T/wm-preflights" && grep -qx "WM-3 model= drawn= finder= drawn_finder=" "$T/wm-preflights"'
+# DS-1259: each start attempt leaves one launch evidence line (model-router-evidence.mjs).
+launch(){ jq -c "$2" "$T/state-wm/workers/$1.launch.jsonl"; }
+check "DS-1259 AC1 a fresh start that drew sonnet records its attempt, session, routes and outcome" \
+  '[ "$(launch WM-1 "[.v, .kind, .routes, .outcome, .fallback, (.attempt | length > 0), .session]")" = "[1,\"fresh\",{\"configured\":\"default\",\"drawn\":\"sonnet\",\"preflight\":\"sonnet\"},\"spawned\",null,true,$(field WM-1 session_id)]" ]'
+check "DS-1259 AC1 a forced fallback records the drawn route, the preflight-selected one and why" \
+  '[ "$(launch WM-2 "[.routes, .outcome, .fallback]")" = "[{\"configured\":\"default\",\"drawn\":\"sonnet\",\"preflight\":\"default\"},\"spawned\",\"model_rejected\"]" ]'
+# AC4: the same three starts again with capture off, then with a sink that cannot be written: the
+# preflights and spawns they make are the same as with capture on.
+wm_trace(){ cat "$T/wm-preflights" "$T/wm-spawns" "$T/wm-whys"; }
+trace_on=$(wm_trace)
+wm_again(){ for k in WM-1 WM-2 WM-3; do q set "$k" state=triaged session_id=null; done; : > "$T/wm-spawns"; : > "$T/wm-preflights"; : > "$T/wm-whys"; }
+wm_again; lines_before=$(cat "$T/state-wm/workers/"*.launch.jsonl | wc -l)
+DESK_LAUNCH_EVIDENCE=off node "$B/pass.mjs" >/dev/null 2>&1; trace_off=$(wm_trace)
+check "DS-1259 AC4 with capture off the draw, preflights and launch arguments are the same, and nothing is recorded" \
+  '[ -n "$trace_on" ] && [ "$trace_off" = "$trace_on" ] && [ "$(cat "$T/state-wm/workers/"*.launch.jsonl | wc -l)" = "$lines_before" ]'
+wm_again; mv "$T/state-wm/workers" "$T/state-wm/workers.kept"; : > "$T/state-wm/workers"
+node "$B/pass.mjs" >/dev/null 2>&1; trace_nosink=$(wm_trace)
+rm -f "$T/state-wm/workers"; mv "$T/state-wm/workers.kept" "$T/state-wm/workers"
+check "DS-1259 AC4 with the sink unwritable the draw, preflights and launch arguments are the same" '[ "$trace_nosink" = "$trace_on" ]'
+# DS-1260 AC2: the shadow observer (model-router-observe.mjs) on, with its store unavailable: the pass
+# neither runs nor waits on it, so the same starts make the same draw, preflights and launches.
+mkdir -p "$T/usage-obs"; : > "$T/usage-obs/model-router-observer"
+printf '{"shadow":"on","approval":{"provider":"opencode-go","origin":"https://opencode.ai","projection_version":1,"approved_at":"2026-12-01T00:00:00Z","revoked_at":null},"key_file":"router.key","deadline_ms":120000,"request_limit_per_day":5,"billing":{"limits_verified":true,"overage":false,"shares_quota_with_workers":false},"observe":{"activated_at":"2026-01-01T00:00:00Z","until":null,"retention_days":7}}' > "$T/usage-obs/model-router.json"
+wm_again; DESK_USAGE_DIR="$T/usage-obs" node "$B/pass.mjs" >/dev/null 2>&1; trace_obs=$(wm_trace)
+check "DS-1260 AC2 with observation on and its store unavailable the draw, preflights and launch arguments are the same" \
+  '[ "$trace_obs" = "$trace_on" ] && [ -f "$T/usage-obs/model-router-observer" ] && [ ! -e "$T/usage-obs/model-router-requests.jsonl" ]'
 for k in WM-1 WM-2 WM-3; do q set "$k" state=done session_id=null; done
 fm_pin='levers={"set":["finder-model"],"arms":{"finder-model":"haiku"},"trial_ids":{},"values":{"finder-model":"haiku"},"at":"2026-11-27T00:00:00Z"}'
 q add WM-4; q set WM-4 state=triaged lane=A branch=feat/WM-4 "$fm_pin"
@@ -3130,6 +3257,7 @@ check "DS-1036 AC5 a drawn finder model the CLI cannot start on: proved beside t
   'grep -qx "WM-4 model= drawn= finder= drawn_finder=haiku" "$T/wm-preflights" && [ "$(grep -c "^WM-4 model= drawn= finder= drawn_finder=$" "$T/wm-preflights")" = 1 ] && grep -qx "WM-4 model= fallback= finder_fallback=haiku" "$T/wm-spawns" && [ "$(field WM-4 finder_fallback)" = "\"haiku\"" ] && [ "$(field WM-1 finder_fallback)" = null ] && echo "$out" | grep -q "WM-4 .*the finder-model lever drew haiku, which the CLI could not start on"'
 check "DS-1036 a drawn finder model failing beside another check is no fallback: the preflight's failure stands and nothing starts" \
   '[ "$(grep -c "^WM-5 " "$T/wm-preflights")" = 1 ] && ! grep -q "^WM-5 " "$T/wm-spawns" && [ "$(field WM-5 state)" != "\"running\"" ] && [ "$(field WM-5 finder_fallback)" = null ]'
+check "DS-1259 AC1 a failed preflight is an attempt's outcome, with no session" '[ "$(launch WM-5 "[.outcome, .session]")" = "[\"preflight_failed\",null]" ]'
 # DS-1200: an endpoint value whose endpoint cannot be used (no providers file in this scratch HOME, so
 # no key file) is refused before any preflight on it, and the start runs on the row's model.
 for k in WM-4 WM-5; do q set "$k" state=done session_id=null; done
@@ -3137,5 +3265,13 @@ q add WM-6; q set WM-6 state=triaged lane=A branch=feat/WM-6 "$(wm_pin opencode-
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1200 AC3 an endpoint value its endpoint refuses: the start runs on the row's model, never preflighted on the endpoint, and its start record says why" \
   'grep -qx "WM-6 model= fallback=opencode-go/kimi-k3.1-pro" "$T/wm-spawns" && ! grep -q "^WM-6 model=opencode-go" "$T/wm-preflights" && [ "$(field WM-6 model_fallback)" = "\"opencode-go/kimi-k3.1-pro\"" ] && grep -q "^WM-6 why=there is no providers file at " "$T/wm-whys" && echo "$out" | grep -q "WM-6 .*model=default (the worker-model lever drew opencode-go/kimi-k3.1-pro, whose endpoint refused the start: there is no providers file at "'
+check "DS-1259 AC5 an endpoint refusal is recorded as a code, never its reason in words, which names a path" \
+  '[ "$(launch WM-6 "[.routes.drawn, .routes.preflight, .fallback]")" = "[\"opencode-go/kimi-k3.1-pro\",\"default\",\"endpoint_refused\"]" ] && ! grep -q "providers file" "$T/state-wm/workers/WM-6.launch.jsonl"'
+# A ticket with a draft PR behind it that starts at Stage 0 again is no fresh local build.
+q set WM-6 state=done session_id=null
+q add WM-7; q set WM-7 state=triaged lane=A branch=feat/WM-7 draft_pr=97
+node "$B/pass.mjs" >/dev/null 2>&1
+check "DS-1259 AC3 a Stage 0 start with a draft PR behind it is recorded as restarted, not fresh" \
+  '[ "$(launch WM-7 "[.kind, .outcome]")" = "[\"restarted\",\"spawned\"]" ]'
 
 echo "pass: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

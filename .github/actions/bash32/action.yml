@@ -1,0 +1,36 @@
+name: bash 3.2 on Linux
+description: >-
+  bash 3.2.57, the stock macOS /bin/bash, built by tests/ci_bash32.sh and cached, first on PATH, so
+  `bash` and every `#!/usr/bin/env bash` script in the later steps run under it.
+inputs:
+  on-path:
+    description: >-
+      'false' only builds and caches it, leaving PATH alone: tests.yml's plan job does, so the
+      shards that need it restore one build rather than each building their own.
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/restore@v4
+      id: cache
+      with:
+        path: ~/.cache/desk-bash32
+        key: bash-3.2.57-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tests/ci_bash32.sh') }}
+    - name: Build bash 3.2
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash tests/ci_bash32.sh "$HOME/.cache/desk-bash32"
+    # Saved straight after a build that finished, never by a post step, which would also save a build
+    # a step timeout cut short.
+    - uses: actions/cache/save@v4
+      if: steps.cache.outputs.cache-hit != 'true'
+      with:
+        path: ~/.cache/desk-bash32
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+    - name: Put bash 3.2 first on PATH
+      if: inputs.on-path != 'false'
+      shell: bash
+      run: |
+        echo "$HOME/.cache/desk-bash32/bin" >> "$GITHUB_PATH"
+        v=$("$HOME/.cache/desk-bash32/bin/bash" -c 'echo "$BASH_VERSION"')
+        case "$v" in 3.2.57*) echo "bash $v" ;; *) echo "::error::the cached bash is $v, not 3.2.57"; exit 1 ;; esac

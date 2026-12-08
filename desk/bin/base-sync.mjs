@@ -45,11 +45,13 @@ export function seedEnvFiles({ main, path }) {
   const files = rowItems('env-files');
   const outside = files.filter((rel) => isAbsolute(rel) || rel.split(/[/\\]/).includes('..'));
   const lacking = files.filter((rel) => !outside.includes(rel) && !existsSync(join(path, rel)));
-  if (!lacking.length) return { copied: [], missing: outside };
+  // Every sync, whatever the row says or lacks: --base also takes the keys out of the env files already
+  // there, since a copy made before keys were left out still holds them.
   try {
     execFileSync('bash', [join(dirname(fileURLToPath(import.meta.url)), 'copy-env.sh'), '--base'],
       { cwd: path, env: { ...process.env, DESK_ENV_FROM: main }, stdio: 'ignore' });
   } catch { /* a file it could not copy is missing below */ }
+  if (!lacking.length) return { copied: [], missing: outside };
   const vars = rowItems('db-url-var');
   const copied = [], missing = [...outside];
   for (const rel of lacking) {
@@ -64,7 +66,8 @@ export function seedEnvFiles({ main, path }) {
 // push goes through origin/<base> and HEAD:refs/heads/<base>, and a branch can be checked out in one
 // worktree only, so the primary checkout or another worktree holding <base> would otherwise leave
 // nowhere to sync it. Neither of those is ever touched. One made on the branch by an earlier pass is
-// still reused: it is known by its path. Either way it gets the env files it lacks (seedEnvFiles).
+// still reused: it is known by its path. Either way it gets the env files it lacks, and the keys are
+// taken out of those it has (seedEnvFiles).
 // -> { ok: true, path, made, env: { copied, missing } } | { ok: false, path, why }
 export function ensureBaseWorktree({ main, worktrees, base }) {
   const r = baseWorktree({ main, worktrees, base });

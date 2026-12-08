@@ -2,7 +2,7 @@
 // layer: L1
 import { runPhase, runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideLapsedRestates, decideClears, decidePersonSteps, decidePersonInputs, decideDateHolds, decideOutsideBlockers, decideOutsideHolds,
-  decideMergeHolds, decideMergeOrder, decideUntilHolds } from '../desk/bin/pass/parks.mjs';
+  decideMergeHolds, decideMergeOrder, decideUntilHolds, decideClaimRelease, claimReleaseStands } from '../desk/bin/pass/parks.mjs';
 import { HELD_PREFIX, STOPPED_PREFIX, UNTIL_PREFIX, badLabelText, dateHeld, IDLE_RECHECK_MS, isHeld, parkKind, personStepPark } from '../desk/bin/batch-state.mjs';
 import { parseUntil } from '../desk/bin/hold-until.mjs';
 import { newPark, applySet } from '../desk/bin/queue-writer.mjs';
@@ -513,6 +513,85 @@ const RELEASE = ['state=triaged', 'park=null', 'held_until=null', 'held_reason=n
   t('DS-1031 and still holds once that round is done on an unmerged PR', j(reopened), '[]');
   const dry = drive(decideMergeOrder, { ...s({ key: 'A', merged_at: 'x' }, null), dry: true }, {}, false);
   t('DS-1031 a dry run writes nothing', j(sets(dry)), '[]');
+}
+
+// ---- a parked ticket's file claims ----
+// A ticket parked past §3b's hours stops holding back the tickets it shares files with.
+{
+  const H = 3600e3;
+  const hoursAgo = (h) => new Date(NOW - h * H).toISOString();
+  const holder = (h, fields = {}) => ({ key: 'P', state: 'parked', park: { question: 'which colour?', since: hoursAgo(h) }, collides_with: 'B|C', ...fields });
+  const later = { key: 'B', state: 'done', result: { pr: 12 }, collides_with: 'P', merge_order: 'P|A' };
+  const startHeld = held('C', 'P|A', { collides_with: 'P', overlap_held: 'P' });
+  // Each held ticket's triage record reads, with no Jira blocker: one that does not read keeps its claims.
+  const read0 = { B: { blockers: [] }, C: { blockers: [] } };
+  const snap = (p, more = {}) => ({ tickets: byKey(p, later, startHeld, { key: 'A', state: 'running' }), feature: false, releaseMs: 12 * H, now: NOW, dry: false, ...more, triage: { ...read0, ...more.triage } });
+  const run = (s) => drive(decideClaimRelease, s, {}, false);
+  const fresh = run(snap(holder(11)));
+  t('DS-1161 AC1 a ticket parked under the hours keeps its file claims', j(fresh), '[]');
+  const old = run(snap(holder(13)));
+  t('DS-1161 AC1 one parked past them frees the merge order and the start hold on it, others kept',
+    j(old.filter((a) => a.type === 'set').map((a) => [a.key, a.fields])), j([['B', ['merge_order=A', 'freed_from=P']], ['C', ['held_by=A', 'freed_from=P']]]));
+  const before = run({ ...snap(holder(13)), tickets: byKey(holder(13), { key: 'A', state: 'running' }, held('C', 'P|A', { collides_with: 'P', overlap_held: 'P|A', freed_from: 'Z' })) });
+  t('DS-1161 AC1 freed_from keeps what it named, so the merge driver\'s --deps skip the parked one too', j(before.find((a) => a.type === 'set')?.fields), j(['held_by=A', 'freed_from=Z|P']));
+  // A start hold plan-batch did not record as a shared file's alone (overlap_held) may be a person's
+  // `queue.mjs hold`, or one planned before the field: it stays.
+  const explicit = run({ ...snap(holder(13)), tickets: byKey(holder(13), { key: 'A', state: 'running' }, held('C', 'P|A', { collides_with: 'P' })) });
+  t('DS-1161 AC1 a start hold not named in overlap_held is kept, a person\'s queue.mjs hold included', j(explicit), '[]');
+  // Each release is written only while the record it was decided on stands, checked again under the
+  // queue lock: a `queue.mjs hold C P` landing meanwhile takes P out of overlap_held, held_by unchanged.
+  // The flush checks it against the ticket as the release leaves it (tests/test_queue_writer.mjs DS-1161).
+  const guard = old.find((a) => a.type === 'set' && a.key === 'C')?.when;
+  const cur = (c, p = holder(13)) => ({ tickets: byKey(p, c) });
+  const releasedC = { ...startHeld, held_by: 'A', freed_from: 'P' };
+  t('DS-1161 AC1 a release carries its guard, which holds before and after its own write',
+    typeof guard === 'function' && guard(startHeld, cur(startHeld)) && guard(releasedC, cur(releasedC)), true);
+  const personHeld = { ...releasedC, overlap_held: null };
+  t('DS-1161 AC1 a person\'s hold landing meanwhile keeps the release from being written', guard(personHeld, cur(personHeld)), false);
+  const claimedNow = holder(13, { park: { question: 'q', since: hoursAgo(13), claim: { session: 's-1', at: hoursAgo(0) } } });
+  t('DS-1161 AC1 so does a session claiming the parked one meanwhile', guard(releasedC, cur(releasedC, claimedNow)), false);
+  t('DS-1161 AC1 and the parked one resuming meanwhile', guard(releasedC, cur(releasedC, { ...holder(13), state: 'running', park: null })), false);
+  const repark = { ...startHeld, park: { question: `${HELD_PREFIX}: blocked by P, A, Z` } };
+  t('DS-1161 AC1 and a person\'s hold naming another blocker meanwhile, which writes a new park', guard(repark, cur(repark)), false);
+  t('DS-1161 AC1 a release that frees its ticket leaves park null, which its guard holds for', guard({ ...releasedC, park: null }, cur(releasedC)), true);
+  t('DS-1161 AC1 a merge-order release alone guards only the parked one', claimReleaseStands([], ['P'])({ key: 'B', merge_order: 'A' }, cur(later)), true);
+  t('DS-1161 AC1 each release line names its ticket, so the pass says it only once its write is kept', j(old.filter((a) => a.type === 'out').map((a) => a.key)), j(['B', 'C']));
+  t('DS-1161 AC1 and each release is logged', j(lines(old, 'out')), j([
+    'file claims released: B no longer waits on P (parked 13 h) for the files they share, parked past §3b\'s 12 h',
+    'file claims released: C no longer waits on P (parked 13 h) for the files they share, parked past §3b\'s 12 h']));
+  const jira = run(snap(holder(13), { triage: { B: { blockers: [{ key: 'P', category: 'indeterminate' }] } } }));
+  t('DS-1161 AC1 a Jira blocker is no file claim, so it still holds', j(jira.filter((a) => a.type === 'set').map((a) => a.key)), '["C"]');
+  const inherited = run(snap(holder(13), { containers: { S: { subtasks: ['C'], blocked_by: [{ key: 'P' }] } } }));
+  t('DS-1161 AC1 nor is one its container story hands it', j(inherited.filter((a) => a.type === 'set').map((a) => a.key)), '["B"]');
+  const viaStory = run(snap(holder(13), { triage: { C: { blockers: [{ key: 'S' }] } }, containers: { S: { subtasks: ['P'], blocked_by: [] } } }));
+  t('DS-1161 AC1 nor a subtask of a container story it is blocked by', j(viaStory.filter((a) => a.type === 'set').map((a) => a.key)), '["B"]');
+  // triage.sh sets a ticket's record aside for its run (up to 600 s), and a failed run leaves none: its
+  // Jira blockers cannot be read, so a parked one it shares files with must not be freed as a file claim.
+  const keyed = (as) => j(as.filter((a) => a.type === 'set').map((a) => a.key));
+  t('DS-1161 AC1 a ticket whose triage record does not read (mid-triage, or a failed run) keeps its claims', keyed(run(snap(holder(13), { triage: { B: null, C: null } }))), '[]');
+  t('DS-1161 AC1 so does one whose record has no blocker list read', keyed(run(snap(holder(13), { triage: { B: { facts_error: 'jira 503' }, C: { blockers: 'unread' } } }))), '[]');
+  t('DS-1161 AC1 only the ticket whose record does not read keeps them', keyed(run(snap(holder(13), { triage: { C: null } }))), '["B"]');
+  // triage.sh's model writes the record with no `blockers` key; ticket-facts.mjs adds it later, so a run
+  // failing between them leaves a record whose Jira blockers were never read.
+  const modelOnly = run(snap(holder(13), { triage: { B: { lane: 'A', blocker_needs: {} } } }));
+  t('DS-1161 AC1 so does one whose record the model wrote and ticket-facts never read, its merge order kept', keyed(modelOnly), '["C"]');
+  t('DS-1161 AC1 a key no tracker holds (links n/a) has no Jira blockers, so its claims are freed', keyed(run(snap(holder(13), { triage: { B: { links: 'n/a' } } }))), '["B","C"]');
+  const heldGuard = old.find((a) => a.type === 'set' && a.key === 'C')?.when;
+  const setZ = { ...releasedC, held_by: 'P|Z' };
+  t('DS-1161 AC1 a person\'s set held_by=P|Z landing meanwhile keeps the release from being written', heldGuard(setZ, cur(setZ)), false);
+  const noShare = run({ ...snap(holder(13)), tickets: byKey(holder(13), { ...later, collides_with: null }) });
+  t('DS-1161 AC1 a merge order on a ticket it shares no file with is left', j(noShare), '[]');
+  const feature = run(snap(holder(13), { feature: true }));
+  t('DS-1161 AC1 in a feature batch a start hold stays, the plan may order it, the merge order goes', j(feature.filter((a) => a.type === 'set').map((a) => [a.key, a.fields])), j([['B', ['merge_order=A', 'freed_from=P']]]));
+  const claimed = run(snap(holder(13, { park: { question: 'q', since: hoursAgo(13), claim: { session: 's-1', at: hoursAgo(1) } } })));
+  t('DS-1161 AC1 a park a session has claimed is being worked, so it keeps its claims', j(claimed), '[]');
+  t('DS-1161 AC1 at 0 hours nothing is ever released', j(run(snap(holder(1000), { releaseMs: 0 }))), '[]');
+  t('DS-1161 AC1 a dry run writes nothing and says what it would free', j([sets(run(snap(holder(13), { dry: true }))), lines(run(snap(holder(13), { dry: true })), 'out').length]), j([[], 2]));
+  t('DS-1161 AC1 a park with no time recorded is not released', j(run(snap(holder(13, { park: { question: 'q' } })))), '[]');
+  // AC2: once released, a resumed holder claims nothing back: the freed ticket's merge order is not
+  // restored, and the holder's branch meets what merged as any conflict does.
+  const resumed = run({ ...snap(holder(13)), tickets: byKey({ ...holder(13), state: 'running', park: null }, { ...later, merge_order: 'A' }, held('C', 'A', { collides_with: 'P', overlap_held: 'P' })) });
+  t('DS-1161 AC2 a resumed holder takes no released claim back', j(resumed), '[]');
 }
 
 // ---- DS-895: a park's kind ----

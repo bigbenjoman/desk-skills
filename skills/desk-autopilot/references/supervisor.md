@@ -158,6 +158,27 @@ spine and owner-table approval.
 admits each that passes into the supervisor's batch (`intake.mjs admit`), with no query needed;
 what fails a check comes back to the person with why, not to the digest.
 
+**Rules before the model.** config §3b "Triage rules first" runs the checks that need no model
+before triage's model reads the ticket (`triage-rules.mjs`, run by `triage.sh`). At `on`, an
+admission settles a ticket with no model call where its Jira Repository field names another repo set
+up for desk (admitted there, as plan-batch does), names a repo not set up (refused, saying so), it has
+a blocking lint finding (refused with the line), or a Blocks link names a ticket in no batch that has
+not landed (intake holds it, register outcome `held`, and settles it again each run until the blocker
+lands; by hand it is refused, to admit again then). Size L or XL, or a pending priority proposal,
+sets lane C in code with no lane challenge, and a required field §4 Field defaults fills is written
+first (`desk-jira fill-defaults`, under §3 `jira-edit`). Facts that could not be read settle nothing.
+A session's own triage and an epic's children always get the model's record. At `shadow`, the
+default, the verdict is only recorded beside the model's (the record's `rules`). Every admission logs
+`triage: <KEY> made N model call(s)`.
+
+**Semantic checks, optional.** config §4 "Triage semantic checker" is `off` by default, and triage
+logs that it skipped them. Set to a command (`triage-checker.mjs` has the request and reply), triage
+asks it after the rules whether the ticket's scope matches the code and whether it repeats earlier
+work, records the answers as the record's `semantic` and gives them to its model as advice. A reply
+off the schema is no verdict, a checker that fails or times out is logged, and a verdict that
+disagrees with a rule's is logged, and a rule that settles the ticket wins: admission never waits on the checker.
+`triage-checker-claude.mjs` is a reference checker that asks Claude on the login new workers use.
+
 #### Raising a ticket from an event: push
 
 A producer that raises a ticket from an event (the Sentry investigator, or any other) admits it with
@@ -171,6 +192,6 @@ created the ticket in §4 Jira project (its key matches §4 Ticket key pattern) 
 
 | Exit | Meaning |
 |---|---|
-| 0 | Admitted, its batch named. Or already in the queue, the register or another batch, or done in Jira: nothing changed |
-| 10 | Not admitted yet, and pushing again later may admit it: its triage failed, a standing batch could not be started, or another intake held the lock for 30 minutes |
+| 0 | Admitted, its batch named, or admitted in the repo its Repository field names. Or already in the queue, the register or another batch, or done in Jira: nothing changed |
+| 10 | Not admitted yet, and pushing again later may admit it: its triage failed, a standing batch could not be started, another intake held the lock for 30 minutes, or a rule held it until a blocker lands |
 | 11 | Not admitted until the person acts, with the reason printed: a key that does not match the pattern (refused before any Jira call), §3 `autopilot-workers` not `yes`, a batch not handed over or on a base, an epic, a ticket routed to another batch, or one handed to the digest (lane C or D, a blocking lint finding, open questions, size L or XL, or a third failed triage in a row) |

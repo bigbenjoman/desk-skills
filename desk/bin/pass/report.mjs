@@ -20,6 +20,7 @@ import { isHeld, batchIdle, waitingOnRead, settlesByScript, agedPark, ageingText
 import { DEFAULT_CLEARS_WHEN_MAX_HOURS } from '../claims.mjs';
 import { restating } from '../clears-when.mjs';
 import { promotionHolds } from '../gate.mjs';
+import { mergedPrs } from '../queue-store.mjs';
 import { lookup, inputsHash } from '../not-now.mjs';
 import { PERSON_OFF } from '../person-use.mjs';
 import { urgentParks } from '../digest.mjs';
@@ -193,7 +194,7 @@ export function decideReportLines(s) {
   // A put-off park asked again is listed under PARKED, saying what changed.
   const parked = [...s.report.parked];
   for (const p of s.askedAgain) {
-    const l = `${p.key}: ${p.question} — ${lookup(s.register, { question: p.question, inputs: p.now }).line}`;
+    const l = `${p.key}: ${p.question} — ${lookup(s.register, { ticket: p.key, question: p.question, inputs: p.now }).line}`;
     parked.push(l);
     acts.push({ type: 'report', key: p.key, list: 'parked', line: l });
   }
@@ -257,6 +258,11 @@ const ownParks = (s) => Object.values(s.queue.tickets).filter((t) => t.state ===
     const ageing = ageingOf(t, s);
     return { t, p: { key: t.key, question: t.park?.question ?? '', ...(s.parkNotes.has(t.key) ? { note: s.parkNotes.get(t.key) } : {}), ...(ageing ? { ageing } : {}) } };
   });
+// Whether an ownParks park is the person's. One with a note is: the PR it waits on conflicts with its
+// base or was closed unmerged, so it cannot merge on its own and the condition a pass checks would never
+// hold. So is one that has waited past §3b's limit on something no PR or CI run settles, whatever its
+// note, and one whose condition no pass checks.
+const personsPark = ({ t, p }) => !!(p.note || p.ageing || !passChecks(t));
 export function verdictOf(s) {
   const r = s.report;
   const waiting = [
@@ -265,10 +271,7 @@ export function verdictOf(s) {
     ...r.personStalls,
     ...s.blocked.map((b) => `${b.key}: ${b.open_questions} question(s) open — answer with answer.mjs ${b.key} "<answer>"`),
   ];
-  // A park with a note is still the person's: the PR it waits on conflicts with its base or was closed
-  // unmerged, so it cannot merge on its own and the condition a pass checks would never hold. So is one
-  // that has waited past §3b's limit on something no PR or CI run settles, whatever its note.
-  const parked = ownParks(s).filter(({ t, p }) => p.note || p.ageing || !passChecks(t)).map(({ p }) => p);
+  const parked = ownParks(s).filter(personsPark).map(({ p }) => p);
   const idle = batchIdle(s.queue, (n) => s.prStates[n] ?? null) && !s.gatePending && !s.epicPending && !s.promotionPending && !s.followPending && !s.previewDbPending;
   const status = idle ? 'idle' : (waiting.length || parked.length) ? 'show_person' : s.spawned ? 'go_on' : 'nothing_yet';
   const needsYou = [...parked.map((p) => p.key), ...waiting.map((x) => x.split(':')[0])];
@@ -301,9 +304,62 @@ function notifyLine(q, needsYou) {
   return `NOTIFY: ${roots.length} item(s) need you${held.size ? `, holding ${held.size} ticket(s)` : ''} — ${named.join(', ')}`;
 }
 
-// The verdict's opening line, and the parks that are pushed now rather than shown in the session (a
-// park reading production broken, whatever it waits on), given the snapshot verdictOf takes plus `slug`.
-// An idle batch still holding a park a pass settles is not finished: the line says how many wait.
+// A PR held for a person by a §4 Merge hold and green at the head the merge driver recorded (hold_green),
+// as one push keyed on that head: the supervisor sends a key once while it stays, so a head is pushed
+// once. A ticket's PR, read from `queue.tickets`; the epic PR, from `queue.promotion`; and a desk PR no
+// ticket owns, from `queue.ticketless_hold_green` while `ticketless_prs` still lists it open; a
+// Dependabot PR, from `queue.dependabot_hold_green`, which the merge driver empties of PRs no longer
+// open. A PR already merged or closed is never pushed. A base-red repair's (`isRepair`) is urgent, since
+// nothing else merges into the red base before it. A record the driver marked `green: false` (red or
+// rerunning at that head) is `keep`: its key stays among those sent, and nothing is sent for it.
+// A ticket's merge is judged for the recorded PR alone: `merged_at` keeps a ticket's first merge through
+// a rework, so a reworked ticket's next PR, held and green, is still pushed. A merge naming no PR, with
+// none kept as merged_pr, is result.pr's (queue.mjs ownPr reads it so), or any PR's where there is none.
+const FINAL = new Set(['MERGED', 'CLOSED']);
+const ticketPrDone = (t, n) => Number(t.merge?.pr) === n || mergedPrs(t).some((x) => x.pr === n)
+  || (!!t.merged_at && t.merge?.pr == null && !mergedPrs(t).length && (t.result?.pr == null || Number(t.result.pr) === n))
+  || (FINAL.has(t.pr_status?.state) && (t.pr_status?.pr == null || Number(t.pr_status.pr) === n));
+export function heldGreenPushes(queue, slug, isRepair = () => false) {
+  const held = (g, hold) => !!g?.head && String(hold ?? '').startsWith('merge hold: ');
+  const recs = Object.values(queue?.tickets ?? {})
+    .filter((t) => held(t?.hold_green, t?.merge_blocked) && !ticketPrDone(t, Number(t.hold_green.pr)))
+    .map((t) => ({ id: t.key, g: t.hold_green, hold: t.merge_blocked }));
+  // The epic PR's hold is its own note, or the one its children carried, which only hold_green names. An
+  // epic PR's merge is `merged_at`; a feature batch's promotion PR's, an entry in `merged`.
+  const p = queue?.promotion;
+  const epicHold = String(p?.merge_blocked ?? '').startsWith('merge hold: ') ? p.merge_blocked : p?.hold_green?.hold;
+  if (held(p?.hold_green, epicHold) && p.pr === p.hold_green.pr && !p.merged_at && !(p.merged ?? []).some((m) => m.pr === p.pr)) {
+    recs.push({ id: 'epic', g: p.hold_green, hold: epicHold });
+  }
+  const open = new Set((queue?.ticketless_prs ?? []).map((x) => Number(x.pr)));
+  for (const g of Object.values(queue?.ticketless_hold_green ?? {})) {
+    if (held(g, g?.hold) && open.has(Number(g.pr))) recs.push({ id: `pr-${g.pr}`, g, hold: g.hold, who: 'A desk PR no ticket owns' });
+  }
+  for (const g of Object.values(queue?.dependabot_hold_green ?? {})) {
+    if (held(g, g?.hold)) recs.push({ id: `dependabot-${g.pr}`, g, hold: g.hold, who: 'A Dependabot PR' });
+  }
+  return recs.map(({ id, g, hold, who }) => {
+    const urgent = id !== 'epic' && isRepair(id);
+    return {
+      key: `${urgent ? 'urgent-hold' : 'hold'}:${slug}:${id}:${g.head}`,
+      text: `${urgent ? 'URGENT: ' : ''}${id === 'epic' ? 'The epic PR' : who ?? id}: PR #${g.pr} is green at ${String(g.head).slice(0, 9)} and waits on you to merge it, under its ${hold}${urgent ? '. It repairs the red base, so nothing else merges until it does' : ''}`,
+      ...(g.green === false ? { keep: true } : {}),
+    };
+  });
+}
+
+// The JSON verdict's `push` and `push_keep` from everything the pass pushes: `push` holds only what may
+// be sent, and `push_keep` the keys of `keep` pushes, which a reader keeps among those it sent only if it
+// already sent them. A reader that knows only `push` so never sends a kept one as green.
+export const verdictPushes = (all) => ({
+  push: all.filter((p) => !p.keep),
+  push_keep: all.filter((p) => p.keep).map((p) => p.key),
+});
+
+// The verdict's opening line, and what is pushed now rather than shown in the session (a park reading
+// production broken, whatever it waits on, and heldGreenPushes), given the snapshot verdictOf takes
+// plus `slug` and `isRepair`. An idle batch still holding a park a pass settles is not finished: the
+// line says how many wait.
 export function decideVerdict(s) {
   const v = verdictOf(s);
   const acts = [];
@@ -311,7 +367,10 @@ export function decideVerdict(s) {
   if (v.needsYou.length) acts.push(line(notifyLine(s.queue, v.needsYou)));
   else if (v.idle && waits) acts.push(line(`NOTIFY: nothing needs you — ${waits} park(s) wait on a condition a pass checks, and are requeued once it holds`));
   else if (v.idle) acts.push(line('NOTIFY: the batch is finished — nothing left to run'));
-  for (const p of urgentParks(ownParks(s).map(({ p }) => p), s.slug)) acts.push({ type: 'push', push: p });
+  // An expedited ticket's park is pushed only once it is the person's: one a pass settles on its own (a
+  // blocker's PR, a CI run) waits, and is pushed by a later pass if it becomes theirs.
+  for (const p of urgentParks(ownParks(s).map((o) => ({ ...o.p, expedited: !!o.t.expedited && personsPark(o) })), s.slug)) acts.push({ type: 'push', push: p });
+  for (const p of heldGreenPushes(s.queue, s.slug, s.isRepair)) acts.push({ type: 'push', push: p });
   return acts;
 }
 
@@ -323,7 +382,7 @@ export function decideVerdict(s) {
 //               (worker-cost.mjs costTable of the batch's cost, or null with none)
 export function decideVerdictLines(s) {
   const tickets = Object.values(s.queue?.tickets ?? {});
-  const acts = s.push.map((p) => line(`PUSH: ${p.text}`));
+  const acts = s.push.filter((p) => !p.keep).map((p) => line(`PUSH: ${p.text}`));
   acts.push(line(s.out.length ? s.out.join('\n') : 'no change this pass'));
   for (const l of s.footer) acts.push(line(l));
   acts.push(line(''), { type: 'table' });
@@ -523,6 +582,7 @@ export function heldText(hold) {
 //   lockQueue     keys the test-lock queue held
 //   collisions    keys held on a file's budget beside a running ticket (the report's held-back line)
 //   cloud         keys placed in the cloud whose cloud starts were full or shut off this pass
+//   soft          the spawn loop stopped at the pass's soft deadline (pass/soft-deadline.mjs)
 //   slotted       keys the spawn loop refused a local slot, deferred retries included
 //   slotsStarted  false where some of those slots went to starts that never came up
 //   said          the pass's report lines (report.waiting, report.waits, report.stalled)
@@ -535,7 +595,8 @@ export function whyIdle(s) {
   const n = s.unspawned.length;
   const lead = `why idle: ${n} eligible ticket(s) spawned nothing`;
   const whole = (s.hold?.cause === 'test-lock' ? null : heldText(s.hold))
-    ?? (s.usage ? 'the usage limit was met this pass' : s.mem ? 'a local start was refused its memory share, so no other local ticket started' : null);
+    ?? (s.usage ? 'the usage limit was met this pass' : s.mem ? 'a local start was refused its memory share, so no other local ticket started'
+      : s.soft ? 'the pass was past its soft deadline, so it started none; the next pass does' : null);
   if (whole) return { line: `${lead} — ${whole}`, unexplained: [] };
   const groups = new Map();
   const add = (why, key) => groups.set(why, [...(groups.get(why) ?? []), key]);

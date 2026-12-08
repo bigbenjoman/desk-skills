@@ -99,9 +99,13 @@ const append = (path, lines) => {
   appendFileSync(path, lines.map((l) => `${JSON.stringify(l)}\n`).join(''));
 };
 
+// How many of the newest merged PRs desk's background reads list and match locally (gh lists them
+// newest-created first, so a PR opened before them is not seen).
+export const MERGED_WINDOW = 1000;
+
 // GitHub's newest `limit` merged PRs in `repo`, each with the JSON `fields` named. Throws when gh cannot
 // read them. stop-review.mjs's merge backfill reads them through this too.
-export function ghMergedList(repo, { limit = 1000, fields = 'number,mergedAt' } = {}) {
+export function ghMergedList(repo, { limit = MERGED_WINDOW, fields = 'number,mergedAt' } = {}) {
   const out = execFileSync('gh', ['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', String(limit), '--json', fields],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   return JSON.parse(out);

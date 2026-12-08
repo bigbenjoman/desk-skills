@@ -23,17 +23,48 @@ no review feedback outstanding, outside §4 Merge holds, pinned to its head. Str
 only under §3's own grant, never a batch's Stage 3 approval. No ticket means no fix or review worker,
 so a red check, a conflict or a missing review waits for a person. Into §0 Default branch it merges
 only where §4 Main deploys production is `no`: at `yes`, or unset, the driver holds it and its
-needs-you item says a person merges it. A PR without the fence is only listed. Better still,
+needs-you item says a person merges it. The supervisor's driver sweeps the standing batch even with
+no ticket on its queue, so these still merge while it is empty; a named batch with no tickets is
+skipped. A PR without the fence is only listed. A desk PR into a
+base no live batch owns (a feature base whose batch is archived or has no tickets) is the
+supervisor's merge driver's: each sweep runs a light loop for every such base of the handle's open
+PRs, §0 Default branch and production aside, under the standing batch's state, while no one batch is
+named and §3's own grant stands (a Stage 3 approval does not cover it). No queue records those PRs,
+so it reads each one as the pass's ticketless step does: one a ticket in any batch owns is left to
+that batch, one with desk's fence goes through the same gate, and one without is listed in the merge
+driver's log only. The supervisor starts the driver for those bases after a reboot too. Better still,
 adopt it as you open it,
 `queue.mjs adopt <KEY> <PR>`: it is taken in as done on that PR, by its branch, so the driver merges
 it with the rest and the pass and desk-q show it. Its key is an id from §4 Other work id patterns
 (with no tracker, `issue-<n>` or a slug). Never make one up in the tracker's pattern: the driver
 moves that ticket to Done when the PR merges, so a tracker key goes in only as the ticket filed for
 this PR, with `--filed`. The PR must be yours (§1 GitHub handle) and open into the batch's base.
+A PR by another author is taken over instead, `queue.mjs takeover <KEY> <PR>`: its head commit goes
+to a new branch `<its branch>-takeover`, a draft PR of yours opens from it with the same title and
+body and a line naming the PR it takes over, and that PR is adopted. Closing the original is the
+person's to approve, so needs-you asks them, naming both PRs.
 Adopted with its ticket (`--filed`, a tracker key or `issue-<n>`), it gets the pass's fix and review
 tries on its own branch for review findings, red checks and conflicts, within the same caps as any
 batch PR. Adopted with none, no worker takes it: a draft, a finding or a red check is settled on the
 PR itself, and the pass says so, naming what it found.
+
+**Another author's PR is not in the merge driver's lists.** Those read only your own (§1 GitHub handle), and an epic PR someone else opened is left to them, not merged. The one exception is a Dependabot PR that §4 Dependabot merge admits, below, which needs-you leaves out of the others it lists.
+Where config §3 `read-others` is `yes`, needs-you shows the others that are approved and clean or in
+conflict as one `others-prs` item a repo, each with its age, to be seen only.
+
+**A Dependabot PR has no ticket either, and merges only by §4 Dependabot merge.** At `patch` the
+merge driver merges an open Dependabot PR into the base when its title's one "from X to Y" is a patch
+bump; at `minor`, a patch or minor bump; at `none`, or unset, none. A major bump, a grouped update, a
+pre-release or a title with no plain versions is never merged (under 0.x each part counts one level
+up, as a caret range reads it). The rest is the gate of a desk PR no ticket owns: out of draft, green, a
+clean review at its head (a person runs it: no review worker takes one), outside §4 Merge holds,
+under §3's own grant, and the title read again at the gate, so one Dependabot retitles to a major
+bump stops there. Only the standing batch's driver lists them, after the batch's own PRs. Into §0
+Default branch where §4 Main deploys production is not `no`, it raises one needs-you ask per PR,
+merge or leave, never applied by default: on merge the driver merges it once the rest of the gate
+passes, on leave it holds it for a person, and the ask goes once the PR is closed, or the row goes back
+to `none`. As with a desk PR no ticket owns, the standing batch's driver lists them even while its
+queue is empty.
 
 **This section applies as written where config §3 `autopilot-merge` and `pr-merge-green` are both
 `yes`, or where the user approved merging this batch at Stage 3 (the queue's `approved.merge` is
@@ -81,12 +112,14 @@ other base (a feature batch's) deploys nothing, so it merges as any other; the h
 base's own PR into the default branch. The driver records it on the child's ticket as it merges, and
 each pass names it under `WAITING ON YOU` against the promotion PR until that PR merges.
 
-The other exception is a hold that names its routine (`<glob>: <why>; desk runs: <command>`) where §3
-`merge-hold-routine` is `yes`: the driver takes the PR through the rest of the gate, then runs each
-routine once at the head, in a detached checkout of it, and merges pinned to that head only if every
-one exits 0 and the head has not moved. A routine that fails is recorded with the step it failed at
-(its last line of output), and is not run again until a new head; put that under `WAITING ON YOU`.
-You never run a routine yourself: it is the driver's, outside any session's permission mode.
+The other exception is a hold that names a hold check desk ships (`<glob>: <why>; desk checks:
+<handler id>`) where §3 `merge-hold-routine` is `yes`: the driver takes the PR through the rest of the
+gate, then runs each check once at the head (a handler in desk's own code, no shell, never the PR's
+code), and merges pinned to that head only if every one passes and the head has not moved. A check
+that fails is recorded with why, and is not run again until a new head; put that under `WAITING ON
+YOU`. You never run a check yourself: it is the driver's. An item carrying command text (`; desk runs:
+<command>`) is refused when config is read and holds for a person. A PR held for the person that goes
+green pushes them once for that head, urgently where it is a base-red repair.
 
 **Known flaky checks: the one written waiver.** A PR whose only red checks are named in §4 Known
 flaky checks (`` `<check>: <glob> [<glob>…]` ``, or `` `<check>: <test file> > <test name>` `` for one

@@ -59,6 +59,18 @@ Then per-finding detail: evidence, suggested fix, and a collapsed `<details>` ho
 reasoning and the refuter's proof. If nothing survives, lead with **"No P0, P1 or P2 findings"**
 and one line on what was checked.
 
+## Each finding's check
+
+The results file gives each counted finding a test, a command or a text assertion can prove fixed a
+`check`, so a later fix try settles it by running that check, not by a model reading it again:
+`{"test": "<command running the test that fails while it stands>"}`, `{"command": "<command that
+exits 0 once it is fixed>"}`, or `{"file": "<repo path>", "absent": "<text the faulty code holds>"}`
+(or `"present"`: text a fix must add). Each is one line, run from the worktree root. Where no check
+can settle it, `"semantic": true`; one with neither is read as semantic. A finding a review try
+settled by its saved check (`fix-tries.mjs --verify`, below the review try's briefing) and still
+failing is `"checked": true`, `CONFIRMED` with its `check` and no `refuted_by`. `verdict.mjs` puts
+them on its last line, the checks line, which the autopilot pass saves on the fix try.
+
 ## The round's findings line
 
 **When a round ends, print its findings line.** A round ends once its fixes are committed, or at once

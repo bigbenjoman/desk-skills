@@ -10,7 +10,7 @@
 # shellcheck disable=SC2034
 set -u
 S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
-T="$(mktemp -d)"; mkdir -p "$T/home" "$T/state/logs" "$T/desk/bin" "$T/stub" "$T/wt" "$T/gh" "$T/jira"
+T="$(mktemp -d "${TMPDIR:-/tmp}/test-clears.XXXXXX")"; mkdir -p "$T/home" "$T/state/logs" "$T/desk/bin" "$T/stub" "$T/wt" "$T/gh" "$T/jira"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
@@ -545,6 +545,19 @@ say "AUTOPILOT_PARK: the rate limit resets at $RESET; please run desk-env mem st
 # DS-1094: a gh rate limit named with no reset waits out the one gh api rate_limit reads, two hours off.
 q add TW-7 Story A; q set TW-7 state=running branch=feat/TW-7 session_id=gone
 say "AUTOPILOT_PARK: gh pr create failed: HTTP 403: API rate limit exceeded for user ID 111733264. Not reached: the PR, the Jira comment" > "$T/state/logs/TW-7.log"
+# DS-1344: TW-8 SV-4166's wording of a GitHub limit; TW-9 a GitHub 502, its first backoff; TW-10 a
+# 502 again after one backoff, its second, though two answered parks came first (round 3); TW-11 a limit
+# again after three timers in a row, for the person; TW-12 a 502 after a usage-limit timer and two
+# answered parks, its first backoff.
+for k in TW-8 TW-9 TW-10 TW-11 TW-12; do q add "$k" Story A; q set "$k" state=running "branch=feat/$k" session_id=gone; done
+say "AUTOPILOT_PARK: GitHub's API rate limit blocked updating PR #4021's description and posting its self-review. Re-run both from pr-body.md and pullbot-review.md in the worktree once the limit resets. Not reached: the Jira comment" > "$T/state/logs/TW-8.log"
+say "AUTOPILOT_PARK: GitHub returned HTTP 502 on gh pr edit; re-run it once GitHub recovers. Not reached: the Jira comment" > "$T/state/logs/TW-9.log"
+q set TW-10 'prev_park={"question":"GitHub returned HTTP 502 on gh pr edit","round":3,"clears_when":{"kind":"after","at":"2026-12-01T08:05:00.000Z","github_wait":1}}'
+say "AUTOPILOT_PARK: GitHub returned HTTP 503 on gh pr edit again. Not reached: the Jira comment" > "$T/state/logs/TW-10.log"
+q set TW-11 'prev_park={"question":"GitHub'"'"'s API rate limit blocked gh pr create","round":3,"clears_when":{"kind":"after","at":"2026-12-01T08:45:00.000Z","github_wait":3}}'
+say "AUTOPILOT_PARK: GitHub's API rate limit blocked gh pr create again. Not reached: the PR" "AUTOPILOT_PARK_CLEARS_WHEN: when GitHub feels better" > "$T/state/logs/TW-11.log"
+q set TW-12 'prev_park={"question":"Codex usage limit; it resets at 2026-12-01 08:00 UTC","round":3,"clears_when":{"kind":"after","at":"2026-12-01T08:00:00.000Z"}}'
+say "AUTOPILOT_PARK: GitHub returned HTTP 502 on gh pr edit. Not reached: the Jira comment" > "$T/state/logs/TW-12.log"
 GH_RESET=$(( $(date +%s) + 7200 )); echo "$GH_RESET" > "$T/gh/rate-reset"
 GH_RESET_ISO=$(node -e 'console.log(new Date(Number(process.argv[1]) * 1000).toISOString())' "$GH_RESET")
 BEFORE=$(node -e 'console.log(Date.now())')
@@ -674,7 +687,7 @@ check "DS-1093 AC5 and so is a worker's own after line, which the report names" 
 check "DS-1093 the run its last park cleared on, parked on again, stays the person's" '[ "$(field TW-5 park.clears_when)" = "{\"kind\":\"none\"}" ]'
 check "DS-1093 a reset whose park asks the person for a step stays theirs" '[ "$(field TW-6 park.clears_when)" = "{\"kind\":\"none\"}" ]'
 check "DS-1094 AC1 a gh rate limit naming no reset is recorded after the reset gh api rate_limit gives" \
-  '[ "$(field TW-7 park.clears_when)" = "{\"kind\":\"after\",\"at\":\"$GH_RESET_ISO\"}" ] && [ "$(field TW-7 state)" = "\"parked\"" ] && grep -qF "TW-7: its park waits only on $GH_RESET_ISO passed" <<< "$out"'
+  '[ "$(field TW-7 park.clears_when)" = "{\"kind\":\"after\",\"at\":\"$GH_RESET_ISO\",\"github_wait\":1}" ] && [ "$(field TW-7 state)" = "\"parked\"" ] && grep -qF "TW-7: its park waits only on $GH_RESET_ISO passed" <<< "$out"'
 r=$(node --input-type=module -e "
 import { settlesByScript } from '$B/batch-state.mjs';
 import { verdictOf } from '$B/pass/report.mjs';
@@ -682,8 +695,24 @@ const q = JSON.parse((await import('node:fs')).readFileSync('$DESK_QUEUE', 'utf8
 const tickets = Object.fromEntries(['TW-7', 'E-2'].map((k) => [k, q.tickets[k]]));
 const v = verdictOf({ queue: { tickets }, report: { failed: [], waiting: [], personStalls: [] }, blocked: [], putOff: new Set(), parkNotes: new Map(), prStates: {} });
 console.log([settlesByScript(q.tickets['TW-7']), v.needsYou.join(',')].join('|'));
+const ds1344 = Object.fromEntries(['TW-8', 'TW-9', 'TW-10', 'TW-11'].map((k) => [k, q.tickets[k]]));
+const w = verdictOf({ queue: { tickets: ds1344 }, report: { failed: [], waiting: [], personStalls: [] }, blocked: [], putOff: new Set(), parkNotes: new Map(), prStates: {} });
+console.log(['TW-8', 'TW-9', 'TW-10', 'TW-11'].map((k) => settlesByScript(q.tickets[k])).join(',') + '|' + w.needsYou.join(','));
 ")
-check "DS-1094 AC3 a park waiting on a timer is not counted among the items that need a person" '[ "$r" = "true|E-2" ]'
+check "DS-1094 AC3 a park waiting on a timer is not counted among the items that need a person" '[ "$(head -1 <<< "$r")" = "true|E-2" ]'
+mins(){ node -e 'const [, at, b, a] = process.argv; const d = (Date.parse(JSON.parse(at)) - Number(b)) / 60e3; console.log(d >= Number(process.argv[4]) && d <= Number(process.argv[4]) + (Number(a) - Number(b)) / 60e3)' "$(field "$1" park.clears_when.at)" "$BEFORE" "$AFTER" "$2"; }
+check "DS-1344 AC1 a GitHub limit worded as blocking a call is recorded after the reset gh api rate_limit gives" \
+  '[ "$(field TW-8 park.clears_when)" = "{\"kind\":\"after\",\"at\":\"$GH_RESET_ISO\",\"github_wait\":1}" ] && [ "$(field TW-8 state)" = "\"parked\"" ] && grep -qF "TW-8: its park waits only on $GH_RESET_ISO passed: recorded as its clears-when" <<< "$out"'
+check "DS-1344 AC3 a GitHub 502 backs off 5 minutes, and the clears line says why no reset was used" \
+  '[ "$(mins TW-9 5)" = true ] && grep -qF "so a pass settles it; no reset used (a GitHub server error names no reset), so it backs off 5 minutes, step 1 of 3" <<< "$(grep -F "TW-9: " <<< "$out")"'
+check "DS-1344 AC6 one more after a GitHub timer backs off the next step, 15 minutes, whatever parks came before it" \
+  '[ "$(mins TW-10 15)" = true ] && [ "$(field TW-10 park.clears_when.github_wait)" = 2 ] && grep -qF "it backs off 15 minutes, step 2 of 3" <<< "$(grep -F "TW-10: " <<< "$out")"'
+check "DS-1344 AC6 a GitHub park after another kind of timer starts the backoffs at the first step" \
+  '[ "$(mins TW-12 5)" = true ] && [ "$(field TW-12 park.clears_when.github_wait)" = 1 ] && grep -qF "step 1 of 3" <<< "$(grep -F "TW-12: " <<< "$out")"'
+check "DS-1344 AC6 once the backoffs are spent it is the person's, an unreadable clears-when too, and the report says so" \
+  '[ "$(field TW-11 park.clears_when)" = "{\"kind\":\"none\"}" ] && grep -qF "TW-11: its park waits only on GitHub again, after 3 timers in a row on it: the 3 backoffs are spent, so it is the person'"'"'s" <<< "$out" && ! grep -q "TW-11: unreadable clears-when" <<< "$out"'
+check "DS-1344 AC4 the timer parks settle by script, so none reaches NOTIFY, needs-you or the decider; the spent one does" \
+  '[ "$(tail -1 <<< "$r")" = "true,true,true,false|TW-11" ] && ! grep -E "NOTIFY:.*TW-(8|9|10)\b" <<< "$out"'
 check "DS-496 AC2 the pass makes the push, requeues, and tells the next worker" \
   'on_origin P-1 && [ "$(field P-1 state)" = "\"triaged\"" ] && [ "$(field P-1 branch)" = "\"feat/P-1\"" ] && [ "$(field P-1 cleared.what)" = "\"git push origin feat/P-1 succeeds\"" ] && grep -q "P-1: \"git push origin feat/P-1 succeeds\" holds: requeued" <<< "$out"'
 check "DS-496 AC2 another 5xx: the park stays, its condition kept for the next pass" \
@@ -896,6 +925,48 @@ check "DS-864 a commit this clone lacks waits as before" '[ "$(cut -d"|" -f3 <<<
 check "DS-864 the default branch or a batch base moving on is how a PR's commit arrives, so it waits as before" \
   '[ "$(cut -d"|" -f4 <<< "$r")" = "{\"holds\":false,\"note\":\"${ahead:0:9} is not on origin/main yet\"}" ]'
 
+# DS-1400: base contains <branch>, where the branch was deleted from origin, read in a fixture clone
+# with a fake list of merged PRs, as pass.mjs reads it.
+F="$T/ds1400"; mkdir -p "$F"; git init -q --bare -b main "$F/origin.git"; git clone -q "$F/origin.git" "$F/c" 2>/dev/null
+h(){ git -C "$F/c" "$@"; }
+h commit -q --allow-empty -m init; h push -q origin main
+h checkout -q -b feat/base; h push -q origin feat/base
+mk(){ h checkout -q -b "$1" feat/base; h commit -q --allow-empty -m "$1"; h push -q origin "$1"; h checkout -q feat/base; }
+mk fix/gone; h merge -q --no-ff --no-edit fix/gone; merge=$(h rev-parse HEAD)
+h checkout -q -b fix/squash feat/base; echo s > "$F/c/s.txt"; h add s.txt; h commit -q -m squash; h push -q origin fix/squash
+squashhead=$(h rev-parse HEAD); h checkout -q feat/base; h merge -q --squash fix/squash; h commit -q -m "squash (#3)"; squash=$(h rev-parse HEAD)
+mk fix/live; h merge -q --no-ff --no-edit fix/live
+h push -q origin feat/base
+mk fix/never
+h checkout -q -b fix/elsewhere main; h commit -q --allow-empty -m elsewhere; h push -q origin fix/elsewhere
+h checkout -q main; h merge -q --no-ff --no-edit fix/elsewhere; elsewhere=$(h rev-parse HEAD); h push -q origin main
+for b in fix/gone fix/squash fix/never fix/elsewhere; do h push -q origin --delete "$b"; done
+r=$(node --input-type=module -e "
+import { execFileSync } from 'node:child_process';
+import { checkCond, baseHasBranch } from '$B/clears-when.mjs';
+const git = (args) => { try { return { ok: true, out: execFileSync('git', ['-C', '$F/c', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() }; } catch (e) { return { ok: false, code: e.status, out: String(e.stderr) }; } };
+const prs = { 'fix/gone': [{ number: 2, mergeCommit: { oid: '$merge' }, headRefOid: 'x' }],
+  'fix/squash': [{ number: 3, mergeCommit: { oid: '$squash' }, headRefOid: '$squashhead' }],
+  'fix/elsewhere': [{ number: 4, mergeCommit: { oid: '$elsewhere' }, headRefOid: '$elsewhere' }] };
+let asked = 0;
+const merged = (b) => { asked++; if (b === 'fix/unread') throw new Error('gh pr list --head fix/unread: HTTP 502'); return prs[b] ?? []; };
+const at = (branch, base = 'feat/base') => JSON.stringify(checkCond({ kind: 'base-contains', branch }, { baseContains: (b) => baseHasBranch(git, base, b, { merged }) }));
+const live = at('fix/live'); const liveAsked = asked;
+console.log([at('fix/gone'), at('fix/squash'), at('fix/never'), at('fix/elsewhere'), live, liveAsked, at('fix/unread'), at('fix/live', 'feat/missing')].join('|'));
+")
+f(){ cut -d"|" -f"$1" <<< "$r"; }
+check "DS-1400 AC1 a branch merged into the base and then deleted holds, through its PR's merge commit" \
+  '[ "$(f 1)" = "{\"holds\":true,\"note\":\"fix/gone is gone from origin, and feat/base has its merged PR #2 (${merge:0:9})\"}" ]'
+check "DS-1400 AC1 so does one squash-merged into the base and then deleted" \
+  '[ "$(f 2)" = "{\"holds\":true,\"note\":\"fix/squash is gone from origin, and feat/base has its merged PR #3 (${squash:0:9})\"}" ]'
+check "DS-1400 AC2 a branch never merged whose ref is gone stays parked, saying it could not be found" \
+  '[ "$(f 3)" = "{\"holds\":false,\"note\":\"fix/never could not be found on origin, and no PR from it merged\"}" ]'
+check "DS-1400 a deleted branch whose PR merged somewhere the base has not taken stays parked, naming the PR" \
+  '[ "$(f 4)" = "{\"holds\":false,\"note\":\"fix/elsewhere could not be found on origin, and feat/base has none of its merged PRs (#4)\"}" ]'
+check "DS-1400 a branch still on origin is read from origin as before, without asking GitHub for its PRs" '[ "$(f 5)" = "{\"holds\":true}" ] && [ "$(f 6)" = 0 ]'
+check "DS-1400 a merged-PR list that cannot be read is an error, so the park is left as it is" '[ "$(f 7)" = "{\"error\":\"gh pr list --head fix/unread: HTTP 502\"}" ]'
+check "DS-1400 a base missing from origin is an error, not a deleted branch" '[[ "$(f 8)" == "{\"error\":\"git fetch feat/missing: "* ]]'
+
 # Ask or take, where the worker contract sends a parking worker, gives every form with a line written in it, and each reads as its form.
 contract="$S/../skills/desk-autopilot/references/ask-or-take.md"
 rows=$(CW="$B/clears-when.mjs" node -e '
@@ -906,7 +977,8 @@ rows=$(CW="$B/clears-when.mjs" node -e '
   });')
 check "each form's example reads" '[ "$(head -1 <<< "$rows")" = "{\"bad\":[]}" ]'
 r=$(node --input-type=module -e "
-import { parseClearsWhen, checkCond, transientClear } from '$B/clears-when.mjs';
+import { parseClearsWhen, checkCond, transientTimer } from '$B/clears-when.mjs';
+const transientClear = (q, now, o) => transientTimer(q, now, o)?.cond ?? null;
 const p = (s) => JSON.stringify(parseClearsWhen(s));
 const c = parseClearsWhen('after 2026-12-01T10:00:00Z').cond;
 const at = (iso) => JSON.stringify(checkCond(c, { now: () => Date.parse(iso) }));
@@ -931,7 +1003,8 @@ check "DS-1093 an after with no zone, or not a real time, is refused" '[ "$(cut 
 check "DS-1093 a reset as resetText prints it reads; one passed, or with no limit named, is not a timer; a run with its # is" \
   '[ "$(cut -d"|" -f6- <<< "$r")" = "{\"kind\":\"after\",\"at\":\"2026-12-01T10:00:00.000Z\"}|null|{\"kind\":\"run-completed\",\"run\":41048026799}|null" ]'
 r=$(node --input-type=module -e "
-import { transientClear } from '$B/clears-when.mjs';
+import { transientTimer } from '$B/clears-when.mjs';
+const transientClear = (q, n, o) => transientTimer(q, n, o)?.cond ?? null;
 const now = Date.parse('2026-12-01T08:00:00Z');
 let reads = 0;
 const ghReset = (iso) => () => { reads++; return iso; };
@@ -947,7 +1020,8 @@ console.log([transientClear('gh: API rate limit exceeded for user ID 1', now, { 
 check "DS-1094 AC1 a gh rate limit hit with no reset reads gh's; one passed or unread is no timer; a named reset, another rate limit or a question about one does not read it" \
   '[ "$r" = "{\"kind\":\"after\",\"at\":\"2026-12-01T09:00:00.000Z\"}|null|null|{\"kind\":\"after\",\"at\":\"2026-12-01T10:00:00.000Z\"}|null|null|{\"kind\":\"after\",\"at\":\"2026-12-01T09:30:00.000Z\"}|null|4" ]'
 r=$(node --input-type=module -e "
-import { transientClear } from '$B/clears-when.mjs';
+import { transientTimer } from '$B/clears-when.mjs';
+const transientClear = (q, n, o) => transientTimer(q, n, o)?.cond ?? null;
 const now = Date.parse('2026-12-01T08:00:00Z');
 const at = { ghReset: () => '2026-12-01T09:00:00.000Z' };
 console.log(['gh pr create failed because the GitHub API rate limit is used up',
@@ -957,7 +1031,44 @@ console.log(['gh pr create failed because the GitHub API rate limit is used up',
 check "DS-1094 AC1 gh's own wordings of a limit hit, primary, GraphQL and secondary, each read gh's reset" \
   '[ "$r" = "2026-12-01T09:00:00.000Z|2026-12-01T09:00:00.000Z|2026-12-01T09:00:00.000Z" ]'
 r=$(node --input-type=module -e "
-import { transientClear } from '$B/clears-when.mjs';
+import { transientTimer, githubWait } from '$B/clears-when.mjs';
+const transientClear = (q, n, o) => transientTimer(q, n, o)?.cond ?? null;
+const now = Date.parse('2026-12-02T06:02:40Z');
+const sv4166 = \"GitHub's API rate limit blocked updating PR #4021's description and posting its self-review. Re-run both from pr-body.md and pullbot-review.md in the worktree once the limit resets.\";
+const sv4921 = \"GitHub's API rate limit for the gh account blocked opening the SV-4921 draft PR; retry after the limit resets\";
+let reads = 0;
+const gh = (iso) => ({ ghReset: () => { reads++; return iso; }, backoffMs: 15 * 60e3 });
+const at = (q, o) => transientClear(q, now, o)?.at ?? null;
+console.log([at(sv4166, gh('2026-12-02T07:00:00.000Z')), at(sv4921, gh('2026-12-02T07:00:00.000Z')),
+  at('gh pr edit was stopped by the GitHub GraphQL rate limit', gh('2026-12-02T07:00:00.000Z')), reads].join('|'));
+console.log([transientTimer(sv4166, now, gh(null)), transientTimer(sv4166, now, gh('2026-12-02T06:00:00.000Z'))].map((x) => JSON.stringify(x)).join('|'));
+console.log(['GitHub returned HTTP 502 on gh pr edit; re-run it once GitHub recovers.',
+  'gh pr create failed: 503 Service Unavailable', 'GitHub answered HTTP 500 on gh pr view 12'].map((q) => JSON.stringify(transientTimer(q, now, { backoffMs: 5 * 60e3 }))).join('|'));
+reads = 0;
+console.log([at(\"GitHub's API rate limit blocked updating PR #4021. Should we switch accounts or wait?\", gh('2026-12-02T07:00:00.000Z')),
+  at('GitHub returned HTTP 502 on gh pr edit. Should we retry now?', gh(null)),
+  at('GitHub returned HTTP 502 on gh pr edit', { ghReset: () => null }),
+  at('Claude rate limit blocked the review', gh(null)), at('The e2e job got HTTP 500 from the app on GitHub Actions', gh(null)),
+  githubWait(sv4166), githubWait('GitHub returned HTTP 502'), githubWait('Codex usage limit; it resets at 2026-12-01 10:00 UTC'), reads].join('|'));
+console.log(['gh pr edit failed with HTTP 504', 'gh: HTTP 502 Bad Gateway', 'HTTP 503 from api.github.com on gh pr view 9',
+  'GitHub returned a server error on gh pr edit', 'the GraphQL API answered status 500', 'gh pr ready failed (HTTP 500)'].map(githubWait).join(',') + '|' +
+  ['GitHub PR is ready, but Jira returned HTTP 503 on the closing transition', 'gh run view 991 --log shows the smoke step getting HTTP 503 from staging',
+  'The e2e check on GitHub failed: the app answered HTTP 500', 'GitHub returned HTTP 501 on gh pr edit', 'HTTP 500 from GitHub Actions smoke tests'].map(githubWait).join(',') + '|' +
+  (at('GitHub returned HTTP 503. Ben must merge the PR manually', gh(null)) ?? ''));
+")
+check "DS-1344 AC1 a GitHub rate limit worded as blocking or stopping a call reads gh's reset" \
+  '[ "$(sed -n 1p <<< "$r")" = "2026-12-02T07:00:00.000Z|2026-12-02T07:00:00.000Z|2026-12-02T07:00:00.000Z|3" ]'
+check "DS-1344 AC2 with gh's reset unread or passed, it backs off from now and says why" \
+  '[ "$(sed -n 2p <<< "$r")" = "{\"cond\":{\"kind\":\"after\",\"at\":\"2026-12-02T06:17:40.000Z\"},\"why\":\"gh api rate_limit gave no reset it could read\"}|{\"cond\":{\"kind\":\"after\",\"at\":\"2026-12-02T06:17:40.000Z\"},\"why\":\"the reset gh api rate_limit gave, 2026-12-02T06:00:00.000Z, is not after now\"}" ]'
+check "DS-1344 AC3 a GitHub server error backs off from now" \
+  'five="{\"cond\":{\"kind\":\"after\",\"at\":\"2026-12-02T06:07:40.000Z\"},\"why\":\"a GitHub server error names no reset\"}"; [ "$(sed -n 3p <<< "$r")" = "$five|$five|$five" ]'
+check "DS-1344 AC5 one that asks the person stays theirs; no backoff given, another vendor or an app's 500 on Actions is no GitHub timer" \
+  '[ "$(sed -n 4p <<< "$r")" = "|||||true|true|false|0" ]'
+check "DS-1344 AC3 AC5 a 500, 502, 503 or 504 GitHub answered is a GitHub server error, another host's beside a GitHub mention is not, and a merge named for the person stays theirs" \
+  '[ "$(sed -n 5p <<< "$r")" = "true,true,true,true,true,true|false,false,false,false,false|" ]'
+r=$(node --input-type=module -e "
+import { transientTimer } from '$B/clears-when.mjs';
+const transientClear = (q, n, o) => transientTimer(q, n, o)?.cond ?? null;
 const now = Date.parse('2026-12-01T08:00:00Z');
 let reads = 0;
 const at = { ghReset: () => { reads++; return '2026-12-01T09:00:00.000Z'; } };

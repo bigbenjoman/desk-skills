@@ -108,7 +108,7 @@ rm -f "$T/agents.json"
 conflict; pass; live; limit_event "$(( $(date +%s) + 3600 ))"
 for _ in 1 2 3 4 5 6 7; do pass; done
 check "DS-320 a worker paused on the usage limit is waited on, not wedged" \
-  '[ ! -s "$T/kills" ] && [ "$(jq -r .base_fix.running "$DESK_QUEUE")" != null ] && [[ "$out" == *"base-feat-x on the 5-hour usage limit until "*"then it resumes, or sooner once a probe call succeeds"* ]] && [[ "$out" != *"by hand"* ]]'
+  '[ ! -s "$T/kills" ] && [ "$(jq -r .base_fix.running "$DESK_QUEUE")" != null ] && [[ "$out" == *"base-feat-x on the 5-hour usage limit until "*", then it resumes"* ]] && [[ "$out" != *"or sooner once a probe call succeeds"* ]] && [[ "$out" != *"by hand"* ]]'
 rm -f "$T/agents.json"
 # Its session exits at the limit, as a headless worker's does: held until the limit lifts, never ended
 # as no marker, then resumed in its own session as the same try, once per limit. The log is aged so the
@@ -139,17 +139,51 @@ check "DS-320 a try stopped for the maintenance window waits while spawns are he
 sed -i.bak 's/Run detached headless workers | `yes` | `no`/Run detached headless workers | `yes` | `yes`/' "$C/config.md"; pass
 check "DS-320 then it is resumed in its own session as the same try, and the flag cleared" \
   'grep -q "^base-feat-x .*RESUME session=$sid " "$T/spawns" && [[ "$out" == *"base-feat-x resumed — stopped for the maintenance window"* ]] && [ "$(jq -r .base_fix.resume "$DESK_QUEUE")" = null ] && [ "$(jq -r ".base_fix.tries | length" "$DESK_QUEUE")" = 1 ] && [ "$(jq -r ".base_fix.tries[0].outcome" "$DESK_QUEUE")" = null ]'
+# DS-1274: a try started on the repo's OpenCode Go subscription (its record's go and model) resumes on
+# that subscription's key file and model, never on a Claude login's; while its endpoint refuses a
+# start it waits, its try kept. goresume <case>: a stopped try that ran on #1 Go Plus.
+GOEP=opencode-go/kimi-k3.1-pro
+goresume(){
+  : > "$T/spawns"; fresh "$1"; feature; fixrow yes
+  conflict; pass; sid=$(jq -r .base_fix.running "$DESK_QUEUE"); age_log
+  node "$B/queue.mjs" set-batch "base_fix=$(jq -c --arg k "$T/$1-usage/keys/plus.key" --arg m "$GOEP" '.base_fix + {resume: "maintenance", model: $m, go: {n: 1, name: "plus", key_file: $k, model: $m, label: "#1 Go Plus"}}' "$DESK_QUEUE")" >/dev/null
+}
+goresume bgowait; pass
+check "DS-1274 a Go try whose endpoint refuses a start waits to resume, its try kept" \
+  '! grep -q "RESUME" "$T/spawns" && [[ "$out" == *"base-feat-x: its session runs on #1 Go Plus ($GOEP), whose endpoint refuses a start now: "* ]] && [ "$(jq -r .base_fix.running "$DESK_QUEUE")" = "$sid" ] && [ "$(jq -r ".base_fix.tries[0].outcome" "$DESK_QUEUE")" = null ]'
+goresume bgo; U="$T/bgo-usage"; mkdir -p "$U/keys"; echo k-plus > "$U/keys/plus.key"; chmod 600 "$U/keys/plus.key"
+printf '{"providers":{"opencode-go":{"base_url":"https://opencode.ai/inference/go/anthropic","key_file":"keys/plus.key"}}}' > "$U/bench-providers.json"
+printf '{"plans":[{"provider":"OpenCode","plan":"Go","price":10,"currency":"USD","read":"2026-11-20","url":"https://opencode.ai/docs/console/go","windows":[{"name":"monthly","hours":720,"size":60,"unit":"usd"}],"serves":[{"model":"%s"}]}]}' "$GOEP" > "$U/plans.json"
+printf '{"at":"%s","report":"/bench/report.md","plans":"%s","arms":[{"arm":"go-kimi","model":"%s"}]}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$U/plans.json" "$GOEP" > "$U/bench-results.jsonl"
+printf '| Tool | Name | Folder | Rule |\n|---|---|---|---|\n| `opencode-go` | `plus` | `%s` | `unused` |\n\n| Name | Account | Plan | Model |\n|---|---|---|---|\n| `plus` | `-` | `Go Plus` | `%s` |\n' "$U/keys/plus.key" "$GOEP" > "$U/subscriptions.md"
+age_probes; out=$(DESK_USAGE_DIR="$U" DESK_SUBSCRIPTIONS="$U/subscriptions.md" node "$B/pass.mjs" 2>&1); rc=$?
+check "DS-1274 a Go try resumes on its subscription's key file and model, as the same try" \
+  'grep -q "^base-feat-x .*RESUME session=$sid .* GO key=$U/keys/plus.key model=$GOEP$" "$T/spawns" && [[ "$out" == *"base-feat-x resumed — stopped for the maintenance window; session $sid port="*" on #1 Go Plus (conflict fix try 1 of 2"* ]] && [ "$(jq -r ".base_fix.tries | length" "$DESK_QUEUE")" = 1 ] && [ "$(jq -r .base_fix.go.key_file "$DESK_QUEUE")" = "$U/keys/plus.key" ]'
+# A base fix try on a repo that codes on the Go subscription (its coding default here) starts there,
+# and the pass records go and model on base_fix itself, so a maintenance stop resumes it there with no
+# hand-written record. The key check goes to a closed local port: a key not checked stops nothing.
+: > "$T/spawns"; fresh bgostart; feature; fixrow yes
+sed 's/| `unused` |$/| `default` |/' "$U/subscriptions.md" > "$T/bgostart-subs.md"
+gopass(){ age_probes; out=$(DESK_USAGE_DIR="$U" DESK_SUBSCRIPTIONS="$T/bgostart-subs.md" DESK_OPENCODE_USAGE_URL=http://127.0.0.1:9/v1/usage node "$B/pass.mjs" 2>&1); rc=$?; }
+conflict; gopass; sid=$(jq -r .base_fix.running "$DESK_QUEUE")
+check "DS-1274 a base fix try on the Go repo starts on the subscription's key file and model" \
+  'grep -q "^base-feat-x .*conflict fix try 1 of 2 on feat/x.* GO key=$U/keys/plus.key model=$GOEP$" "$T/spawns" && [[ "$out" == *"base-feat-x port="*" on #1 Go Plus"* ]]'
+check "DS-1274 and the pass records go and model on base_fix itself" \
+  '[ "$(jq -r .base_fix.go.key_file "$DESK_QUEUE")" = "$U/keys/plus.key" ] && [ "$(jq -r .base_fix.model "$DESK_QUEUE")" = "$GOEP" ] && [ "$(jq -r .base_fix.go.label "$DESK_QUEUE")" = "#1 Go Plus" ]'
+age_log; node "$B/queue.mjs" set-batch "base_fix=$(jq -c '.base_fix + {resume: "maintenance"}' "$DESK_QUEUE")" >/dev/null; : > "$T/spawns"; gopass
+check "DS-1274 a maintenance stop resumes it on Go from what the pass recorded" \
+  'grep -q "^base-feat-x .*RESUME session=$sid .* GO key=$U/keys/plus.key model=$GOEP$" "$T/spawns"'
 # The retired autopilot-usage-resume row stops nothing: a worker at the limit is paused whatever it says.
 : > "$T/kills"; fresh bnoresume; feature; fixrow yes; echo '| `autopilot-usage-resume` | Resume across the usage limit | `no` | `no` |' >> "$C/config.md"
 conflict; pass; live; limit_event "$(( $(date +%s) + 3600 ))"; pass
 check "DS-344 a base fix worker at the limit is paused, never stopped, whatever the retired row says" \
   '[ ! -s "$T/kills" ] && [ $rc -ne 11 ] && [ "$(jq -r .base_fix.running "$DESK_QUEUE")" != null ] && [[ "$out" == *"base-feat-x on the 5-hour usage limit until "* ]] && [[ "$out" != *"by hand"* ]]'
 rm -f "$T/agents.json"
-# A probe call that succeeds lifts the limit before its reset (a subscription switch): the exited
-# worker is resumed then, not at the reset.
+# A limit that names no reset time lifts once a probe call succeeds: the exited worker is resumed then.
+# DS-1127: one with a known reset is never probed before it, so this one carries none.
 : > "$T/spawns"; fresh bprobe; feature; fixrow yes
-conflict; pass; sid=$(jq -r .base_fix.running "$DESK_QUEUE"); limit_event "$(( $(date +%s) + 86400 ))"; age_log; probe_ok; pass; probe_off
-check "DS-344 a probe call that succeeds resumes an exited base fix worker before its reset" \
+conflict; pass; sid=$(jq -r .base_fix.running "$DESK_QUEUE"); limit_event 0; age_log; probe_ok; pass; probe_off
+check "DS-344 a probe call that succeeds resumes an exited base fix worker at a limit with no reset time" \
   'grep -q "^base-feat-x .*RESUME session=$sid " "$T/spawns" && [[ "$out" == *"which lifted (a probe call succeeded)"* ]]'
 # A base fix whose preflight the usage limit refused: no try is spent, nothing else spawns, and the
 # batch holds on the limit rather than failing the try.
@@ -206,6 +240,26 @@ echo 30 > "$T/idle-pu.txt"
 out=$(AUTOPILOT_PERSON_USE=on AUTOPILOT_PERSON_USE_PS="$T/ps-pu.out" AUTOPILOT_PERSON_IDLE="$T/idle-pu.txt" DESK_MACHINE="$T/machine-pu.md" node "$B/pass.mjs" 2>&1); rc=$?
 check "DS-1061 AC3 with person-use on and its floor full, the base sync's conflict fix try 1 starts that pass" \
   'grep -q "^base-feat-x .*conflict fix try 1 of 2 on feat/x" "$T/spawns" && [[ "$out" == *"local cap 0"* ]] && [[ "$out" != *"starts once a worker may"* ]]'
+
+# DS-1390: the base fix start and resume run before the report's lines exist, so a try that is held or
+# a dry run says why through the base's lines and the pass carries on to its end.
+: > "$T/spawns"; fresh bdry; feature; fixrow yes; conflict; age_probes
+out=$(AUTOPILOT_DRY_RUN=1 node "$B/pass.mjs" 2>&1); rc=$?
+check "DS-1390 AC1 a dry run with a conflict fix try due says it would start it, and finishes the pass" \
+  '[[ "$out" == *"base conflict fix (dry run): would start try 1 of 2 on feat/x in $C/wt/base-feat-x"* ]] && [[ "$out" != *"pass.mjs crashed"* ]] && ! grep -q "^base-" "$T/spawns"'
+: > "$T/spawns"; fresh bheld; feature; fixrow yes; conflict; age_probes
+# A second run waits, this repo's own, so the queue is at its hold and this repo has used its share.
+# The sync holds the try on the test lock before spawnBaseFix, whose own held line is only reached later.
+mkdir -p "$T/stub-full"; printf ' 9103     1 /bin/bash /home/u/.claude/desk/bin/with-lock.sh test --cwd . -- bash tests/run.sh\n' >> "$T/ps-lq.out"
+printf '#!/bin/sh\nprintf "p9103\\ncbash\\nfcwd\\nn%s/repo\\n"\n' "$C" > "$T/stub-full/lsof"; chmod +x "$T/stub-full/lsof"
+out=$(PATH="$T/stub-full:$T/stub-lq:$PATH" AUTOPILOT_LOCK_QUEUE=on DESK_LOCK_DIR="$T/locks-lq" node "$B/pass.mjs" 2>&1); rc=$?
+check "DS-1390 AC2 a conflict fix try due with the test lock held says it is held on the lock, and finishes the pass" \
+  '[[ "$out" == *"Conflict fix try 1 of 2 starts once a worker may (none may this pass: test lock queue: "* ]] && [[ "$out" == *"why idle: "* ]] && [[ "$out" != *"pass.mjs crashed"* ]] && ! grep -q "^base-" "$T/spawns"'
+: > "$T/spawns"; fresh bdryresume; feature; fixrow yes
+conflict; pass; sid=$(jq -r .base_fix.running "$DESK_QUEUE"); limit_event "$(( $(date +%s) - 60 ))"; age_log; age_probes
+out=$(AUTOPILOT_DRY_RUN=1 node "$B/pass.mjs" 2>&1); rc=$?
+check "DS-1390 AC3 a dry run with a try at a lifted usage limit says it would resume it, and finishes the pass" \
+  '[[ "$out" == *"base conflict fix (dry run): would resume session $sid on feat/x, which exited at the 5-hour usage limit"* ]] && [[ "$out" != *"pass.mjs crashed"* ]] && ! grep -q "RESUME" "$T/spawns"'
 
 # DS-1034 AC2: a spawn of the fix worker that is refused spends no try, and the next pass tries again;
 # after 3 refused starts the conflict is the person's, naming the file and why.

@@ -177,6 +177,8 @@ export function archivable(q, key) {
   // A merged PR's criteria its review left for after the merge that the pass has not made follow-on
   // steps yet: an append it skipped is owed to the next pass, so the ticket stays.
   if (!closed && postMergeUnmade(t)) return false;
+  // A Done move the merge driver held is the pass's to make (pass/done-when.mjs), on a live ticket.
+  if (!closed && t.done_when === 'due') return false;
   if ([q.batch, q.spine, q.epic].includes(key)) return false;
   return !Object.values(q.tickets).some((o) => o?.key !== key && (blockersOf(o).includes(key) || HOLD_FIELDS.some((f) => keys(o?.[f]).includes(key))));
 }
@@ -208,13 +210,31 @@ export const same = (a, b) => canon(a) === canon(b);
 // Every writer stamps a ticket's updated_at, so two writers both changing it is no conflict: the later wins.
 const LATEST = ['updated_at'];
 
+// A batch field's sub-field one writer rewrites from the rest each loop: the merge driver's
+// promotion.owner (promotion-owner.mjs). A write that changed only it never outweighs another writer's
+// change to the rest of the field, such as the pass's next promotion record, which is buffered until
+// its flush: the rest lands, keeping the owner write only where the other writer left the owner alone.
+// A field absent or null at base reads as empty, since an owner write there creates `{ owner }` alone.
+const DERIVED = { promotion: 'owner' };
+const objectLike = (x) => !!x && typeof x === 'object' && !Array.isArray(x);
+const onlySub = (b, x, sub) => (b == null || objectLike(b)) && objectLike(x) && same({ ...b, [sub]: undefined }, { ...x, [sub]: undefined });
+
 // Lays the fields `mine` changed from `base` onto `out` (a copy of `theirs`), one field at a time. A
-// field `theirs` also changed, to another value, keeps theirs and is listed in `conflicts`.
+// field `theirs` also changed, to another value, keeps theirs and is listed in `conflicts`, but for a
+// DERIVED sub-field change alone on one side, which yields to the other side's change.
 function mergeFields(base, mine, theirs, out, ticket, conflicts) {
   for (const f of new Set([...Object.keys(base), ...Object.keys(mine)])) {
     if (same(base[f], mine[f])) continue;
     if (!same(base[f], theirs[f]) && !same(mine[f], theirs[f])) {
       if (LATEST.includes(f)) { if (String(mine[f] ?? '') > String(theirs[f] ?? '')) out[f] = mine[f]; continue; }
+      const sub = ticket === null ? DERIVED[f] : undefined;
+      if (sub && onlySub(base[f], theirs[f], sub) && !onlySub(base[f], mine[f], sub)) {
+        if (!objectLike(mine[f]) || !same(base[f]?.[sub], mine[f][sub])) { if (mine[f] === undefined) delete out[f]; else out[f] = mine[f]; continue; }
+        out[f] = { ...mine[f], [sub]: theirs[f][sub] };
+        if (out[f][sub] === undefined) delete out[f][sub];
+        continue;
+      }
+      if (sub && onlySub(base[f], mine[f], sub) && !onlySub(base[f], theirs[f], sub)) continue;
       conflicts.push({ ticket, field: f });
       continue;
     }

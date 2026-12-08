@@ -1,34 +1,32 @@
 // The checks a skill split shares: a SKILL.md moved into a core and reference files must keep every
 // heading, table row and paragraph of the file before the split, each in exactly one of the new files.
-// A suite imports checkSplit and passes its own assertion function, so the lines it prints are its own.
+// The static stage (tests/static_checks.mjs) runs checkSplit on each split tests/split_cases.mjs lists,
+// passing its own assertion function, so the lines it prints are its own.
 //
-//   checkSplit({ t, label, before, files, read, headings, minRows })
+//   checkSplit({ t, label, before, files, read, headings, minRows, rewritten, depth, shared })
 //
 // `before` is the old file's text, `files` the new files' names, `read(f)` a file's text. `headings`
 // is how many the old file had and `minRows` the fewest table body rows it may have, so a fixture that
 // stops being read fails rather than passing with nothing to check. checkSize, stepTable and
 // paragraphs are the AC1 size check, the core's step table and the paragraph split, for a suite that
 // checks those too.
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { PROSE_OPT_OUT } from './prose_check.mjs';
+import { CAP, UNSPLIT } from './skill_size.mjs';
 
 export const norm = (s) => s.replace(/\s+/g, ' ').trim();
 
 // A file's paragraphs, normalised: blank-line blocks, with each list item its own, and tables left out.
 export const paragraphs = (text) => text.split(/\n[ \t]*\n|\n(?=[ \t]*(?:[-*]|\d+\.) )/).filter((p) => !/^\|/.test(p.trimStart())).map(norm).filter(Boolean);
 
-// The core is at most 20,480 bytes, the bound is a real one, and the skill is off the size check's
-// allow-list.
-export function checkSize({ t, root, name, core, before }) {
-  const CAP = 20480;
+// The bound is a real one, and the skill is off the size check's allow-list. That the core is within
+// the 20,480 bytes is the static stage's check (tests/static_checks.mjs).
+export function checkSize({ t, name, before }) {
   const within = (s) => Buffer.byteLength(s) <= CAP;
-  t(`AC1 the core is at most 20,480 bytes (${Buffer.byteLength(core)} bytes)`, within(core), true);
   t('AC1 the size check fails one byte over', within('x'.repeat(CAP + 1)), false);
   t('AC1 and the file before the split would have failed it', within(before), false);
-  const unsplit = readFileSync(join(root, 'tests/test_skill_size.mjs'), 'utf8').match(/^const UNSPLIT = \[([^\]]*)\]/m);
-  t('AC1 the size check\'s UNSPLIT list is read', Boolean(unsplit), true);
-  t(`AC1 ${name} is off UNSPLIT`, unsplit?.[1].includes(`'${name}'`) ?? true, false);
+  t(`AC1 ${name} is off UNSPLIT`, UNSPLIT.includes(name), false);
 }
 
 // The core's step table: for each step, the sections it moved (in *italics*) and the one file to read.
@@ -50,11 +48,14 @@ export function checkRewritten({ t, label, rewritten, items }) {
 const OPT_OUT_OR_SPAN = new RegExp(`(\`+)[^\`]*?\\1|[ \\t]*${PROSE_OPT_OUT.source}`, 'g');
 export const withoutOptOuts = (s) => s.replace(OPT_OUT_OR_SPAN, (m, span) => (span ? m : ''));
 
-export function checkSplit({ t, label, before, files, read: readRaw, headings: headingCount, minRows, rewritten = [] }) {
+// `depth` is the deepest heading level counted (desk-autopilot's old file has a `####`), and `shared`
+// lists paragraphs that may be in more than one file because the text is a substring of another
+// paragraph (desk-review's bare "Then:", which ends a Phase 7 paragraph as well).
+export function checkSplit({ t, label, before, files, read: readRaw, headings: headingCount, minRows, rewritten = [], depth = 3, shared = [] }) {
   const read = (f) => withoutOptOuts(readRaw(f));
   const lines = (f) => read(f).split('\n').map((l) => l.trim());
   const kept = (s) => !rewrittenBy(rewritten, s);
-  const headings = before.split('\n').filter((l) => /^#{1,3} /.test(l));
+  const headings = before.split('\n').filter((l) => new RegExp(`^#{1,${depth}} `).test(l));
   t(`${label} the old file has its ${headingCount} headings`, headings.length, headingCount);
   for (const h of headings.filter(kept)) t(`${label} "${h}" is in exactly one file`, files.filter((f) => lines(f).includes(h)).length, 1);
 
@@ -79,7 +80,7 @@ export function checkSplit({ t, label, before, files, read: readRaw, headings: h
   const counts = paras.map((p) => after.filter((a) => a.includes(p)).length);
   const dropped = paras.filter((_, i) => counts[i] === 0);
   // A heading is counted line by line above; as a substring, "# x" is also inside every "## x".
-  const twice = paras.filter((p, i) => counts[i] > 1 && !/^#{1,6} /.test(p));
+  const twice = paras.filter((p, i) => counts[i] > 1 && !/^#{1,6} /.test(p) && !shared.includes(p));
   t(`${label} every paragraph of the old file survives the split (${paras.length} read)`, dropped.length, 0);
   for (const p of dropped) console.log(`     dropped: ${p.slice(0, 120)}`);
   t(`${label} and each is in exactly one file`, twice.map((p) => p.slice(0, 80)).join(' / '), '');

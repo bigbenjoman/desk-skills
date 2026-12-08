@@ -850,7 +850,7 @@ export function cloudFixMsg({ pr, branch, fix, rules, relay = null, lease = null
 // "Cloud environment" set, it first checks it runs there, and is told how to start the database and
 // services its ticket needs. Its PR has its screenshots already, so it is given no screenshot ref.
 // `relay` is relayFor's for a session that has heard nothing yet: every answer and note on the ticket.
-// `head` is the PR's head as the try started (pass.mjs cloudFixHead): every push leases against it, or
+// `head` is the PR's head as the try started (pass/start-cloud.mjs cloudFixHead): every push leases against it, or
 // against its own last push, so a late push from the session it replaces is never overwritten, and
 // each is claimed naming `claim`, the id desk gave it (writerId).
 export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = null, needs = null, setup = null, relay = null, head = null, claim = null }) {

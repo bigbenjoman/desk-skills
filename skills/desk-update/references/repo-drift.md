@@ -23,7 +23,8 @@ grants, and each ticket that needs it parks naming it (needs-you lists those par
   ```
 
   It copies the template's row into the config's own table, beside the row above it in the
-  template, with the answer as its setting; it prints `ADDED §3 <key>: <the line>` and
+  template, with the answer as its setting (where the config has no row of that table, the
+  template's whole subsection comes with it, its other rows left out); it prints `ADDED §3 <key>: <the line>` and
   `perm <key> = <answer>`. It refuses a row the config already has (that is `/desk-setup`'s to
   change) and a §3 answer that is not `yes`, `ask` or `no` where the row takes one.
 - **A row the user skips is left out**, not written as `no`: it stays `MISSING`, so the next run asks
@@ -53,21 +54,25 @@ row and spawns; with none, the ticket parks at once (`NEEDS ROW — …`) rather
 
 ## Merge holds an agent can clear
 
-A §4 Merge holds item whose step is a check an agent can run, written with no routine, puts every PR
+A §4 Merge holds item whose step is a check an agent can run, written with no hold check, puts every PR
 it holds to the user. Sort the row's items with the classifier needs-you reads:
 
 ```bash
 node ~/.claude/desk/bin/gate.mjs hold-kind     # <kind>\t<item>, for each §4 Merge holds item
 ```
 
-- **Each `agent` line gets a routine proposed**, built and tested as `/desk-setup` builds one
-  (`desk-setup/references/step-1-detect.md`, *Merge holds*): a read-only script at
-  `<CREDS>/routines/<name>.sh` (`desk-env where` prints `CREDS`), run on a recent PR the hold covers
-  and on a negative control for each way the check fails, each exit code shown. On a yes, show the
-  item as it would become, `` `<glob>: <why>; desk runs: bash <the script's absolute path>` ``, and
-  offer `/desk-setup` to write it, with §3 `merge-hold-routine` `yes` where it is not. Where no
-  command can perform the check, say so and offer to drop the hold instead.
-- **`person` and `routine` lines are left as they are**, except a `person` line whose step is plainly a
+- **Each `refused` line is rewritten.** It carries command text (`; desk runs: <command>`), which desk
+  no longer runs, or names an id that is no hold check desk ships; until it changes, its path is held
+  for the user. Where a hold check desk ships performs the same check (`desk/bin/host-actions.mjs`, a
+  handler marked `hold`), show the item as it would become, `` `<glob>: <why>; desk checks: <handler
+  id>` ``, and offer `/desk-setup` to write it. Where none does, show it with the `; desk runs: …`
+  part taken off, so it reads as the person's hold it now is, and say a hold check for it is a desk
+  ticket to file.
+- **Each `agent` line gets a hold check proposed** where desk ships one that performs its check: show
+  the item as it would become, `` `<glob>: <why>; desk checks: <handler id>` ``, and offer
+  `/desk-setup` to write it, with §3 `merge-hold-routine` `yes` where it is not. Where none does, say
+  so, and offer to drop the hold or keep it as the user's.
+- **`person` and `check` lines are left as they are**, except a `person` line whose step is plainly a
   read or check an agent can run, in none of the ask classes, that printed `person` on an incidental
   word ("the pages it would publish"): treat it as an `agent` line. A hold the user wants kept as
   theirs whatever its wording takes `person only` in its reason, which makes `hold-kind` print `person`.

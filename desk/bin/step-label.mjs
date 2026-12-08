@@ -3,8 +3,9 @@
 //
 //   host     it names the command of a §4 row of type command, a §4 Check builds entry or a §4 Live
 //            reads entry: a command desk runs on this computer
-//   follow   it names a §4 Merge holds routine (`<why>; desk runs: <command>`), which the merge
-//            driver runs itself where §3 merge-hold-routine is yes
+//
+// `follow` is the label a park relabelled for a merge hold's command kept; no config row gives one now
+// (a merge hold names a handler id, never a command), so it stays only for undo.
 //
 // The park keeps the label it had beside the new one (park.relabel.was) and stays on the person's
 // list, since nothing runs a host step for it yet: a question that only quotes a command loses
@@ -12,7 +13,7 @@
 // per ticket and step, so the check-in digest lists it as one line with its override: replying undo
 // puts the original label back at the next pass, and that step is never relabelled again. A step is
 // only ever relabelled toward desk's own lanes, never to a grant: nothing here answers a park.
-import { ROWS, parseCommandItem, parseOperatorChecks, parseLiveReads, parseHolds, isNone } from './config-schema.mjs';
+import { ROWS, parseCommandItem, parseOperatorChecks, parseLiveReads, isNone } from './config-schema.mjs';
 
 export const DESK_STEP_KINDS = ['host', 'follow'];
 // The choice an override takes to put the original label back.
@@ -25,11 +26,9 @@ const items = (values, id) => {
   } catch { return []; }
 };
 
-// What desk runs, from the config `values(id)` reads (desk-env.mjs configValues): { host, follow },
-// each [{ cmd, row }] with `row` the config row's name. A row that does not read gives nothing.
-// Merge holds routines count only where `routinePerm` (§3 merge-hold-routine) is yes: the merge
-// driver runs none otherwise.
-export function deskSteps(values, routinePerm) {
+// What desk runs, from the config `values(id)` reads (desk-env.mjs configValues): { host }, each
+// [{ cmd, row }] with `row` the config row's name. A row that does not read gives nothing.
+export function deskSteps(values) {
   const host = [];
   for (const r of ROWS) {
     if (r.section !== '4' || r.type !== 'command') continue;
@@ -37,9 +36,7 @@ export function deskSteps(values, routinePerm) {
   }
   for (const c of parseOperatorChecks(items(values, 'check-builds')).checks) host.push({ cmd: c.command, row: 'Check builds' });
   for (const c of parseLiveReads(items(values, 'live-reads')).reads) host.push({ cmd: c.command, row: 'Live reads' });
-  const follow = routinePerm !== 'yes' ? []
-    : parseHolds(items(values, 'merge-holds')).filter((h) => h.routine).map((h) => ({ cmd: h.routine, row: 'Merge holds' }));
-  return { host, follow };
+  return { host };
 }
 
 const squash = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -54,22 +51,18 @@ export function namesCommand(text, cmd) {
 }
 
 // The label park `question` takes, given what desk runs (`steps`, from deskSteps): { kind, cmd, row }
-// for the first command it names, a routine before a host command, or null where it names none.
+// for the first command it names, or null where it names none.
 export function stepLabel(question, steps) {
-  for (const kind of ['follow', 'host']) {
-    const hit = (steps?.[kind] ?? []).find((s) => namesCommand(question, s.cmd));
-    if (hit) return { kind, cmd: squash(hit.cmd), row: hit.row };
-  }
-  return null;
+  const hit = (steps?.host ?? []).find((s) => namesCommand(question, s.cmd));
+  return hit ? { kind: 'host', cmd: squash(hit.cmd), row: hit.row } : null;
 }
 
 // The decision the relabel of park `step` is logged as (decisions.mjs parseDecision's shape): the
 // digest lists it as one line under the ticket's key, and an override choosing UNDO puts `was` back.
 // The step is in its question, so each step of a ticket is its own decision, whichever session parked it.
 export function relabelCall(label, was, step) {
-  const what = label.kind === 'host' ? 'a command desk runs on this computer' : 'a routine the merge driver runs';
   return {
-    question: `Its park "${squash(step)}" names \`${label.cmd}\` (config §4 ${label.row}), ${what}, so it was relabelled ${label.kind} from ${was}: desk's own step. Reply ${UNDO} to put it back as yours.`,
+    question: `Its park "${squash(step)}" names \`${label.cmd}\` (config §4 ${label.row}), a command desk runs on this computer, so it was relabelled ${label.kind} from ${was}: desk's own step. Reply ${UNDO} to put it back as yours.`,
     options: [label.kind, UNDO],
     chose: label.kind,
     category: 'engineering',

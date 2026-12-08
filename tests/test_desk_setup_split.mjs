@@ -8,7 +8,8 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkSplit, checkSize, stepTable, paragraphs, norm, walk } from './split_check.mjs';
+import { SETUP_NOT_MOVED as NOT_MOVED } from './split_cases.mjs';
+import { checkSize, stepTable, paragraphs, norm, walk } from './split_check.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -16,42 +17,20 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const skill = join(root, 'skills/desk-setup');
 const refs = join(skill, 'references');
 const core = readFileSync(join(skill, 'SKILL.md'), 'utf8');
-// permission-rows.md is the interview's row reference, not moved text; it is checked by its own suites.
-// mode-costs.md and step-1-cloud-env.md were written after the split, so they hold no moved text either.
-const NOT_MOVED = ['permission-rows.md', 'mode-costs.md', 'step-1-cloud-env.md'];
+// The reference files that hold no moved text (tests/split_cases.mjs says why).
 const refFiles = readdirSync(refs).filter((f) => f.endsWith('.md') && !NOT_MOVED.includes(f)).sort();
 const files = ['SKILL.md', ...refFiles];
 const read = (f) => (f === 'SKILL.md' ? core : readFileSync(join(refs, f), 'utf8'));
 const lines = (f) => read(f).split('\n');
 const before = readFileSync(join(root, 'tests/fixtures/desk-setup-before-split.md'), 'utf8');
 
-// AC1: the core is at most 20,480 bytes, the bound is a real one, and desk-setup is off the size
-// check's allow-list.
-checkSize({ t, root, name: 'desk-setup', core, before });
+// AC1: the core is at most 20,480 bytes (the static stage's check, tests/static_checks.mjs), the
+// bound is a real one, and desk-setup is off the size check's allow-list.
+checkSize({ t, name: 'desk-setup', before });
 
-// AC2: each heading, table row and paragraph of the old file is in exactly one file, word for word.
-// The headings counted include the `# §0 this repo` comments of step 1's detection block.
-const REWRITTEN = [
-  ['DS-368', 'P2s a third round carried are out of `p2`', 1], // round 2 carries P2s too
-  ['DS-457', '**Then §3b** (five rounds)', 1], // every row of the template's §3b table is asked
-  ['DS-457', 'runs unchecked, as it does today', 1], // stated as the rule now stands
-  ['DS-457', 'backed up first; today the unpinned', 1],
-  ['DS-511', 'Say that autopilot and clearance will never merge a PR', 1], // a hold's routine lets autopilot merge it
-  ['DS-660', 'Any size they want different is a hand edit to that file afterwards', 1], // a size set by hand is an override now
-  ['DS-660', 'says what changed since it was written. Nothing changed: say so and move on.', 1], // and lists the overrides apart
-  ['#741', "the author this repo's commits use", 1], // the user's own commits across branches, GitHub's merges left out
-  ['#827', 'and **§3 / §3b as the first option of each question**', 1], // a start from another repo is one table to confirm
-  ['#827', 'Offer it as the starting point; ask the row.', 1],
-  ['#827', 'Four per round, as many rounds as it takes. |', 1],
-  ['#827', '**Before the autopilot round, say this plainly:**', 1],
-  ['DS-890', 'git commit -m "<§5 PR title format>: add the desk', 2], // config's row is §5 PR title
-  ['DS-890', '`vercel switch <§4 Vercel team>`', 1], // the team is §4 Vercel's first item
-  ['handoff-1m-45', '- **Handoff at context % on a 1M window.** Propose `20`', 1], // proposes 45 on a 1M window too
-  ['DS-1135', '**Then run `desk-env drift` and show its report', 1], // drift --rows, and its GRANT lines
-  ['DS-1135', '`STALLS` or `DONTASK` line is offered as a change', 1], // a GRANT line is offered too
-];
-checkSplit({ t, label: 'AC2', before, files, read, headings: 33, minRows: 40, rewritten: REWRITTEN });
-// The rewritten paragraphs are exempt from the check above, so their new text is checked here.
+// AC2: each heading, table row and paragraph of the old file is in exactly one file, word for word:
+// the static stage's check (tests/split_cases.mjs). The paragraphs it lists as rewritten are exempt
+// from it, so their new text is checked here.
 t('DS-1135 the re-run runs drift --rows', norm(core).includes('**Then run `desk-env drift --rows` and show its report before asking anything.**'), true);
 t('DS-1135 the re-run names GRANT and ASKS lines', ['(`GRANT`: `pr-auto-merge` with auto-merge off)', '§3 row\'s asks (`ASKS`)'].every((s) => norm(core).includes(s)), true);
 t('DS-1135 a GRANT line is offered as a change', norm(core).includes('`STALLS`, `GRANT` or `DONTASK` line is offered as a change, never made without an answer'), true);

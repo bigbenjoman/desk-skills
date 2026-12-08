@@ -49,7 +49,8 @@ t('#770 an unclosed run is plain text', items('`A` (a stray ``` here)'), 'A');
 
 // End to end: `desk-env list` on a §4 row that carries a note.
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const BIN = join(ROOT, 'desk', 'bin', 'desk-env.mjs');
+const BIN = join(ROOT, 'desk', 'bin', 'desk-env-cli.mjs');
+const MODULE = join(ROOT, 'desk', 'bin', 'desk-env.mjs');
 const T = scratch('desk-config-');
 const cfg = join(T, 'config.md');
 writeFileSync(cfg, '## 4. Tracker\n\n| Field | Value |\n|---|---|\n'
@@ -105,7 +106,7 @@ t('DS-844 AC1 the template Evidence workflow cell answered none lists none alone
 const marked = join(T, 'answered-marker.md');
 writeFileSync(marked, readFileSync(join(ROOT, 'desk-config.md'), 'utf8').replaceAll('`TODO`', '`DS844ANSWER`'));
 const readRows = (file, script) => execFileSync('node', ['--input-type=module', '-e', `
-  import { CONFIG_ROWS, configValue, configValues } from ${JSON.stringify(BIN)};
+  import { CONFIG_ROWS, configValue, configValues } from ${JSON.stringify(MODULE)};
   ${script}`], { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: file, DESK_MACHINE: join(T, 'none.md'), HOME: T } }).trim();
 const todoRows = readRows(marked, `console.log(Object.keys(CONFIG_ROWS).filter((id) => !CONFIG_ROWS[id].table && configValue(id) === 'DS844ANSWER').join(' '));`).split(' ').filter(Boolean);
 const todoCells = readFileSync(join(ROOT, 'desk-config.md'), 'utf8').split('\n').filter((l) => /^\|.*`TODO`/.test(l)).length;
@@ -155,7 +156,7 @@ let o = outside([BIN, 'perm', 'jira-comment']);
 t('AC1 perm outside a repo exits 3', o.code, 3);
 t('AC1 and says no repo config was found', /no repo config found/.test(o.err), true);
 t('AC1 and prints neither yes nor no', o.out, '');
-o = outside(['--input-type=module', '-e', `import { permission } from ${JSON.stringify(BIN)}; console.log(permission('jira-comment'));`]);
+o = outside(['--input-type=module', '-e', `import { permission } from ${JSON.stringify(MODULE)}; console.log(permission('jira-comment'));`]);
 t('AC4 permission() with no config throws', o.code !== 0 && o.out === '', true);
 t('AC4 and names the missing config', /no repo config found/.test(o.err), true);
 rmSync(away, { recursive: true, force: true });
@@ -266,6 +267,53 @@ t('DS-1135 AC3 drift --rows lists every §3 row with its expected asks after the
   'ASKS     §3 batch-base-push ask: one ask per use, each one stalling a worker until you answer'].join('\n'));
 t('DS-1135 AC3 the listing is not drift: it exits 0', d.code, 0);
 t('DS-1135 AC3 without --rows there is no listing', drift(conf({ perms: { 'batch-base-push': 'ask' } })).out, 'no drift');
+
+// DS-1176 AC8 the doctor warns where a repo's gateway test key has no provider-side budget, or one that
+// would allow more than the repo's monthly budget in a month. The budget listing is stubbed.
+{
+  const { gatewayBudgetDrift, budgetLine, parseBudgetList, listGatewayBudgets, repoBudgetDrift } = await import('../desk/bin/desk-env.mjs');
+  const j = JSON.stringify;
+  const src = { keyFile: '~/k', apiKeyId: 'api_key_id_abc', teamId: 'team_1', tokenSecret: 'desk/vercel-token' };
+  const budget = (o) => ({ scopeType: 'api-key', scopeId: 'abc', limitAmount: 5, refreshPeriod: 'monthly', active: true, archived: false, ...o });
+  const lines = async (budgets, monthlyCents = 500, source = src) => (await gatewayBudgetDrift({ repo: 'ai-agents', source, monthlyCents, list: async () => budgets })).map(budgetLine).join('\n') || 'none';
+  t('DS-1176 AC8 a key with no budget is warned of', await lines([budget({ scopeId: 'other' })]),
+    "BUDGET   ai-agents's gateway test key api_key_id_abc has no provider-side budget, so only desk's ledger stops its spend: set one that allows at most $5.00 a month");
+  t('DS-1176 AC8 an inactive or archived budget is no budget', (await lines([budget({ active: false }), budget({ archived: true })])).includes('has no provider-side budget'), true);
+  t('DS-1176 AC8 a monthly budget within the repo\'s monthly budget is no finding', await lines([budget()]), 'none');
+  t('DS-1176 AC8 a daily budget that allows more in a month is warned of', await lines([budget({ limitAmount: 1, refreshPeriod: 'daily' })]),
+    "BUDGET   ai-agents's gateway test key api_key_id_abc has a daily budget of $1.00, which allows up to $31.00 in a month, over its monthly budget of $5.00: lower it");
+  t('DS-1176 AC8 a weekly budget counts the six weeks a month can touch', (await lines([budget({ limitAmount: 1, refreshPeriod: 'weekly' })], 500)).includes('up to $6.00 in a month'), true);
+  t('DS-1176 AC8 with several budgets on the key, the tightest one counts', await lines([budget({ limitAmount: 1, refreshPeriod: 'daily' }), budget({ limitAmount: 2 })]), 'none');
+  t('DS-1176 AC8 a listing that fails leaves the budget unverified, naming why', (await gatewayBudgetDrift({ repo: 'ai-agents', source: src, monthlyCents: 500, list: async () => { throw new Error('the gateway budget list answered HTTP 403'); } })).map(budgetLine)[0],
+    "BUDGET   ai-agents's gateway test key api_key_id_abc has an unverified provider-side budget: the gateway budget list answered HTTP 403");
+  t('DS-1176 AC8 a source naming no key id is unverified too', (await lines([], 500, { keyFile: '~/k' })).includes('names no apiKeyId'), true);
+  t('DS-1176 AC8 a repo with no gateway source is not checked', (await gatewayBudgetDrift({ repo: 'x', source: undefined, monthlyCents: 0, list: async () => { throw new Error('read'); } })).length, 0);
+
+  // The real listing: one GET per page, its token resolved as the check runs, its body checked field by field.
+  const calls = [];
+  const pages = [{ budgets: [budget({ limitAmount: '3' })], nextCursor: 'c2' }, { budgets: [budget({ scopeId: 'z' })], nextCursor: null }];
+  const fetch = async (url, init) => { calls.push([url, init.headers.Authorization]); return { ok: true, json: async () => pages[calls.length - 1] }; };
+  const got = await listGatewayBudgets(src, { fetch, resolveSecret: (id) => (id === 'desk/vercel-token' ? { value: 'tok' } : { error: 'nope' }) });
+  t('DS-1176 AC8 the listing reads every page of api-key budgets for the team, with the resolved token', j([got.map((b) => [b.scopeId, b.limitAmount]), calls.map(([u, a]) => [new URL(u).pathname, new URL(u).searchParams.get('scopeType'), new URL(u).searchParams.get('teamId'), new URL(u).searchParams.get('cursor'), a])]),
+    j([[['abc', 3], ['z', 5]], [['/ai-gateway/budgets/list', 'api-key', 'team_1', null, 'Bearer tok'], ['/ai-gateway/budgets/list', 'api-key', 'team_1', 'c2', 'Bearer tok']]]));
+  const err = async (p) => { try { await p; return 'no error'; } catch (e) { return e.message; } };
+  t('DS-1176 AC8 a token that does not resolve reads nothing', await err(listGatewayBudgets(src, { fetch, resolveSecret: () => ({ error: 'AccessDenied' }) })), 'the Vercel token desk/vercel-token could not be resolved: AccessDenied');
+  t('DS-1176 AC8 a source with no token secret reads nothing', (await err(listGatewayBudgets({ apiKeyId: 'x' }, { fetch }))).includes('names no tokenSecret'), true);
+  t('DS-1176 AC8 a malformed budget is an error, not no budget', (() => { try { parseBudgetList({ budgets: [budget({ refreshPeriod: 'hourly' })] }); return 'read'; } catch (e) { return e.message; } })(), 'unexpected gateway budget list: refreshPeriod "hourly"');
+
+  // drift itself: the repo's source is read from the spend sources on this computer.
+  const spend = join(T, 'spend-ac8');
+  mkdirSync(spend, { recursive: true });
+  writeFileSync(join(spend, 'sources.json'), JSON.stringify({ widgets: { gateway: { keyFile: '~/k' } } }));
+  const was = process.env.DESK_SPEND_DIR;
+  process.env.DESK_SPEND_DIR = spend;
+  const c = join(T, 'ac8.md');
+  writeFileSync(c, `${P0}${conf()}`);
+  try { t('DS-1176 AC8 drift checks the repo its config names, from its spend source', (await repoBudgetDrift(parseConfigFile(c))).map(budgetLine).join(), "BUDGET   widgets's gateway test key has an unverified provider-side budget: its gateway source names no apiKeyId"); }
+  finally { if (was == null) delete process.env.DESK_SPEND_DIR; else process.env.DESK_SPEND_DIR = was; }
+  const r = spawnSync(process.execPath, [BIN, 'drift'], { encoding: 'utf8', env: driftEnv({ DESK_CONFIG: c, DESK_SPEND_DIR: spend, PATH: '/usr/bin:/bin' }) });
+  t('DS-1176 AC8 desk-env drift prints the BUDGET line and exits 1', `${r.stdout.trim().split('\n').find((l) => l.startsWith('BUDGET')) ? 'BUDGET' : r.stdout + r.stderr} ${r.status}`, 'BUDGET 1');
+}
 
 // §4 Suite weight comes from the repo's committed settings (env.DESK_SUITE_WEIGHT in
 // .claude/settings.json) over the config's row, and drift names a row that disagrees.
@@ -642,6 +690,59 @@ a = addRow(conf({ b3: false }), '3b', 'Worker models', 'default');
 t('DS-389 a §3b row is added by its name, before the row below it', `${a.code} ${a.file.split('\n').findIndex((l) => l.startsWith('| Worker models'))} ${a.file.split('\n').findIndex((l) => l.startsWith('| Check-in times'))}`,
   `0 ${a.file.split('\n').findIndex((l) => l.startsWith('| Check-in times')) - 1} ${a.file.split('\n').findIndex((l) => l.startsWith('| Check-in times'))}`);
 t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
+{
+  const realEnv = (c) => driftEnv({ DESK_CONFIG: c, DESK_CONFIG_TEMPLATE: join(ROOT, 'desk-config.md') });
+  const c = join(T, 'gate.md');
+  writeFileSync(c, `${P4}| Pre-push checks | \`none\` |\n`);
+  const run = (...args) => { try { return { code: 0, out: execFileSync('node', [BIN, 'add-row', ...args], { encoding: 'utf8', env: realEnv(c), stdio: 'pipe' }).trim() }; } catch (e) { return { code: e.status, err: String(e.stderr).trim() }; } };
+  const w = run('4', 'Local gate attestation', 'web = pnpm --filter web test', 'python = apps/data/scripts/test-like-ci.sh', '--note', 'set by you');
+  t('local gate: add-row writes a list row one span per value', w.out, 'ADDED §4 Local gate attestation: | Local gate attestation | `web = pnpm --filter web test` `python = apps/data/scripts/test-like-ci.sh` (set by you) |');
+  const items = execFileSync('node', [BIN, 'list', 'local-gate'], { encoding: 'utf8', env: realEnv(c) }).trim().split('\n');
+  t('local gate: and desk-env reads both items back', items.join(' | '), 'web = pnpm --filter web test | python = apps/data/scripts/test-like-ci.sh');
+  const v = run('4', 'Merge method', 'merge', 'squash');
+  t('local gate: a value row given two values is refused', `${v.code} ${/takes one value, not 2/.test(v.err ?? '')}`, '4 true');
+}
+
+// DS-1381: a row whose whole table the config lacks brings the template's subsection with it, the
+// table's other rows left out, before the next template heading the config has.
+{
+  const realEnv = (c) => driftEnv({ DESK_CONFIG: c, DESK_CONFIG_TEMPLATE: join(ROOT, 'desk-config.md') });
+  const tplText = readFileSync(join(ROOT, 'desk-config.md'), 'utf8');
+  const cut = (text, heading) => { const ls = text.split('\n'); const s = ls.indexOf(heading); const e = ls.findIndex((l, i) => i > s && /^##/.test(l)); return [...ls.slice(0, s), ...ls.slice(e)].join('\n'); };
+  const between = (text, from, to) => { const ls = text.split('\n'); return ls.slice(ls.indexOf(from), ls.indexOf(to)).join('\n'); };
+  const c = join(T, 'standing.md');
+  const run = (...args) => { try { return { code: 0, out: execFileSync('node', [BIN, 'add-row', ...args], { encoding: 'utf8', env: realEnv(c), stdio: 'pipe' }).trim() }; } catch (e) { return { code: e.status, err: String(e.stderr).trim() }; } };
+  const driftOut = () => { try { return execFileSync('node', [BIN, 'drift'], { encoding: 'utf8', env: realEnv(c), stdio: 'pipe' }); } catch (e) { return String(e.stdout); } };
+  const heads = () => readFileSync(c, 'utf8').split('\n').filter((l) => l === '### Standing answers').length;
+  const at = (key) => readFileSync(c, 'utf8').split('\n').findIndex((l) => l.startsWith(`| \`${key}\` |`));
+  // The template's subsection with only standing-merge left in its table, set to yes (x).
+  const want = between(tplText, '### Standing answers', '### Local and shared state').split('\n')
+    .filter((l) => !/^\| `standing-/.test(l) || l.startsWith('| `standing-merge` |'))
+    .map((l) => (l.startsWith('| `standing-merge` |') ? l.replace(/`TODO` \|$/, '`yes` (x) |') : l)).join('\n');
+  t('DS-1381 the fixture template has a Standing answers table with a TODO standing-merge', want.includes('| `ask` | `yes` (x) |'), true);
+  writeFileSync(c, cut(tplText, '### Standing answers'));
+  t('DS-1381 the fixture config has no Standing answers heading', heads(), 0);
+  const w = run('3', 'standing-merge', 'yes', '--note', 'x');
+  t('DS-1381 AC1 add-row exits 0 and prints ADDED', `${w.code} ${(w.out ?? w.err).split('\n')[0].startsWith('ADDED §3 standing-merge: ')}`, '0 true');
+  t('DS-1381 AC1 the config holds the template\'s heading, intro, header and trailing prose with that one row, before Local and shared state',
+    between(readFileSync(c, 'utf8'), '### Standing answers', '### Local and shared state'), want);
+  t('DS-1381 AC1 desk-env perm reads it back', execFileSync('node', [BIN, 'perm', 'standing-merge'], { encoding: 'utf8', env: realEnv(c) }).trim(), 'yes');
+  const d = driftOut();
+  t('DS-1381 AC3 drift names no line for standing-merge', d.includes('standing-merge'), false);
+  t('DS-1381 AC3 drift still names each standing row not yet added', ['undraft', 'base-push', 'ci-rerun', 'upload', 'prod-deploy', 'prod-migration'].every((k) => d.includes(`MISSING  §3 standing-${k}:`)), true);
+  const u = run('3', 'standing-undraft', 'yes');
+  t('DS-1381 AC2 the next row goes in the same table, after standing-merge', `${u.code} ${at('standing-undraft') - at('standing-merge')}`, '0 1');
+  t('DS-1381 AC2 the config still has exactly one Standing answers heading', heads(), 1);
+  const rest = [['base-push', 'yes'], ['ci-rerun', 'yes'], ['upload', 'yes'], ['prod-deploy', 'ask'], ['prod-migration', 'ask']].map(([k, v]) => run('3', `standing-${k}`, v).code);
+  t('DS-1381 with all seven standing rows answered, drift prints no drift', `${rest.join(' ')} ${heads()} ${driftOut().trim()}`, '0 0 0 0 0 1 no drift');
+  // AC4: with the template's next heading missing too, it goes before the one after that, not at the end.
+  writeFileSync(c, cut(cut(tplText, '### Standing answers'), '### Local and shared state'));
+  const n = run('3', 'standing-merge', 'yes', '--note', 'x');
+  t('DS-1381 AC4 with no Local and shared state heading it goes before Not configurable', `${n.code} ${between(readFileSync(c, 'utf8'), '### Standing answers', '### Not configurable')}`, `0 ${want}`);
+  writeFileSync(c, readFileSync(c, 'utf8').replace(/### Standing answers[^]*?(?=### Not configurable)/, '### Standing answers\n\n'));
+  const e = run('3', 'standing-undraft', 'yes');
+  t('DS-1381 a config with the heading but no row of its table is refused, never given a second heading', `${e.code} ${heads()}`, '4 1');
+}
 
 // DS-568 AC4: a config with no §4 Person-step labels row is named MISSING against the real template, so
 // /desk-setup asks for it (its step 1 says to, writing none when given none), and none reads as no labels.
@@ -656,17 +757,17 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
   t('DS-568 AC4 /desk-setup asks for the row, writing none when given none', /\*\*Person-step labels\.\*\* Ask [^]*?with none named, or with Tracker `none`, write `none`/.test(setup), true);
   const w = execFileSync('node', [BIN, 'add-row', '4', 'Person-step labels', 'none'], { encoding: 'utf8', env: realEnv(c), stdio: 'pipe' });
   t('DS-568 AC4 an answer of none is written as the row', `${w.startsWith('ADDED §4')} ${readFileSync(c, 'utf8').includes('| Person-step labels | `none` |')}`, 'true true');
-  const read = execFileSync('node', ['--input-type=module', '-e', `import { personStepLabels } from ${JSON.stringify(BIN)}; console.log(JSON.stringify(personStepLabels()));`], { encoding: 'utf8', env: realEnv(c) }).trim();
+  const read = execFileSync('node', ['--input-type=module', '-e', `import { personStepLabels } from ${JSON.stringify(MODULE)}; console.log(JSON.stringify(personStepLabels()));`], { encoding: 'utf8', env: realEnv(c) }).trim();
   t('DS-568 AC3 a row of none names no labels', read, '[]');
   writeFileSync(c, `${P4}| Labels | \`any\` |\n| Person-step labels | \`ben-step\` \`Operator-Task\` |\n`);
-  t('DS-568 AC1 each label is read, lowercased', execFileSync('node', ['--input-type=module', '-e', `import { personStepLabels } from ${JSON.stringify(BIN)}; console.log(JSON.stringify(personStepLabels()));`], { encoding: 'utf8', env: realEnv(c) }).trim(), '["ben-step","operator-task"]');
+  t('DS-568 AC1 each label is read, lowercased', execFileSync('node', ['--input-type=module', '-e', `import { personStepLabels } from ${JSON.stringify(MODULE)}; console.log(JSON.stringify(personStepLabels()));`], { encoding: 'utf8', env: realEnv(c) }).trim(), '["ben-step","operator-task"]');
 }
 
 // A config with no §4 Person-input labels row has it named MISSING, an answer of none is written as
 // the row, and none reads as no labels.
 {
   const realEnv = (c) => driftEnv({ DESK_CONFIG: c, DESK_CONFIG_TEMPLATE: join(ROOT, 'desk-config.md') });
-  const inputs = (c) => execFileSync('node', ['--input-type=module', '-e', `import { personInputLabels } from ${JSON.stringify(BIN)}; console.log(JSON.stringify(personInputLabels()));`], { encoding: 'utf8', env: realEnv(c) }).trim();
+  const inputs = (c) => execFileSync('node', ['--input-type=module', '-e', `import { personInputLabels } from ${JSON.stringify(MODULE)}; console.log(JSON.stringify(personInputLabels()));`], { encoding: 'utf8', env: realEnv(c) }).trim();
   const c = join(T, 'inputs.md');
   writeFileSync(c, `${P4}| Labels | \`any\` |\n| Person-step labels | \`ben-step\` |\n`);
   let out = '';
@@ -908,6 +1009,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'priority-hold-max-h|3b|Queue order: priority hold limit (hours)', // DS-1180
     'sweep-files|3b|Sweep: files in scope', // DS-1193
     'sweep-wait-max-h|3b|Sweep: wait limit (hours)', // DS-1193
+    'expedite-label|3b|Expedite label', // DS-208
     'placed-order|3b|Queue order: placed tickets', // #1625
     'move-threshold|3b|Queue order: move threshold', // #1625
     'clears-when-max-hours|3b|Show a park a pass checks after (hours)',
@@ -916,22 +1018,55 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'cloud-auto-mode|3b|Cloud sessions start in Auto', // #1976
     'stale-check-paths|4|Stale-check paths', // DS-1055
     'overlap-holds|3b|Overlap holds', // DS-1031
+    'epic-sibling-sync|3b|Epic sibling sync', // DS-1142
     'outage-reruns-max|3b|Outage re-runs per run', // DS-1183
     'merge-extra-checks|4|Merge extra checks', // DS-1188
     'base-checks|4|Base checks', // DS-1184
     'revert-first|3b|Revert first on a red post-merge lane', // DS-1187
+    'promotion-owner|3b|Promotion owner', // DS-1151
+    'promotion-lag-cap|3b|Promotion lag cap (hours)', // DS-1151
+    'done-when|4|Done when', // DS-1166
     'handoff-requeue|3b|Requeue an unstarted handoff', // DS-1185
     'stall-sentinel|3b|Stall sentinel', // DS-1182
     'stall-hours|3b|Stall hours', // DS-1182
+    'triage-rules-first|3b|Triage rules first', // DS-1136
+    "file-claim-release-hours|3b|Release a parked ticket's file claims after (hours)", // DS-1161
+    'test-run-deadline|4|Test run deadline (minutes)', // DS-1173
     'shadow-review|3b|Shadow review of cloud PRs', // issue-1981
     'batch-priority|3b|Batch priority', // #1938
     'main-deploys-prod|4|Main deploys production', // DS-1121
+    'ask-gate|3b|Ask gate', // DS-1101
     'ticketless-label|4|Ticketless PR label', // DS-1212
     'production|4|Production', // DS-1165: post-merge reads it
+    'sentry-anomaly-rule|3b|Sentry anomaly rule', // DS-210
+    'investigations-per-day|3b|Investigations per day', // DS-210
+    'investigator-labels|3b|Investigator labels', // DS-210
+    'sentry-org|4|Sentry org', // DS-210
+    'sentry-projects|4|Sentry projects', // DS-210
+    'sentry-environment|4|Sentry environment', // DS-210
+    'sentry-token-file|4|Sentry token file', // DS-210
+    ...['auto-reconcile|3b|Reconcile typed waits', 'reconcile-done-merged|3b|Reconcile: Done and merged', 'reconcile-person-step|3b|Reconcile: your finished steps',
+      'reconcile-landed-hold|3b|Reconcile: landed blockers', 'reconcile-typed-clears|3b|Reconcile: prose waits on one ticket', 'reconcile-retry|3b|Reconcile: retry failed tickets'], // DS-1106
+    'dependabot-merge|4|Dependabot merge', // DS-1155
     'codex-risky-paths|3b|Codex risky paths',
+    'promotion-cmd|4|Promotion command', // DS-1164
+    'promotion-standing-item|4|Promotion: standing item', // DS-1164
     'cloud-idle-nudge|3b|Nudge an idle cloud session after (minutes)', // issue-1974
+    'stall-restart|3b|Restart a hung worker', // DS-1105
+    'smoke-tier|4|Smoke tier', // DS-1176
+    'local-gate|4|Local gate attestation',
+    'feature-main-first|3b|Feature main first', // DS-1194
+    'refactor-labels|4|Refactor labels', // DS-1194
+    'aws-watch-home|4|AWS fallback watch home',
+    'gate-advance|3b|Phase gate advance', // DS-1189
+    'settle-release-landed|3b|Settle: release landed holds', 'settle-close-superseded|3b|Settle: close superseded PRs',
+    'triage-semantic-checker|4|Triage semantic checker', // DS-1175
+    'decider-judgement-only|3b|Decider: judgement items only', // DS-1174
+    'settle-link-mirror|3b|Settle: mirror Blocked by lines', // DS-1118
   ];
-  const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings']; // DS-550, #1383, #1434, #1709, #1592
+  const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run', // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
+    'standing-merge', 'standing-undraft', 'standing-base-push', 'standing-ci-rerun', 'standing-upload', 'standing-prod-deploy', 'standing-prod-migration', // DS-1158
+    'pr-close-superseded'];
   const sorted = (a) => [...a].sort().join('\n');
   const rowsNow = Object.entries(CONFIG_ROWS).map(([id, r]) => [id, r.section, r.row, ...(r.table ? ['table'] : [])].join('|'));
   t('DS-867 AC4 CONFIG_ROWS holds exactly the ids, sections and rows it held, and the ones added since', sorted(rowsNow), sorted([...BEFORE_ROWS, ...ADDED_ROWS]));
@@ -968,13 +1103,14 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
   // One good and one bad item per type: [type, good, bad or null where nothing is refused, fatal].
   const CASES = [
     ['text', 'anything at all', null], ['perm', 'ask', 'maybe', false], ['perm-merged', 'merged', 'gone', false],
-    ['whole', '4', 'four', false], ['whole-or-none', 'none', '-1', false], ['promotion-slice', '5', '11', false],
+    ['perm-tap', 'tap', 'tapped', false], ['perm-prod', 'ask', 'yes', false], // DS-1158
+    ['whole', '4', 'four', false], ['whole-or-none', 'none', '-1', false], ['sentry-rule', 'is:unresolved; events >= 1; users >= 1', 'is:unresolved', false], ['promotion-slice', '5', '11', false],
     ['number', '1.5', 'soon', false], ['number-or-off', 'off', 'on', false], ['gb', '16', '0', false], ['port', '3228', '70000', false],
     ['subagent-cap', 'no cap', 'lots', false], ['concurrency', '2 / 3', 'two', false], ['times', '08:00, 17:00', 'morning', false],
     ['yes-no', 'no', 'maybe', false], ['on-off', 'on', 'yes', false], ['tracker', 'none', 'linear', false],
     ['merge-method', 'rebase', 'squash-merge', false], ['suite-weight', 'heavy', 'medium', false], ['status-table', 'quiet', 'loud', false], ['queue-priority', 'strict', 'high', false],
-    ['placed-order', 'move-and-say', 'move', false], ['overlap-holds', 'start', 'starts', false], ['off-shadow-on', 'shadow', 'dry-run', false],
-    ['batches-run-by', 'session', 'cron', false], ['batch-priority', 'high', 'urgent', false], ['ai-attribution', 'allowed', 'sometimes', false], ['regex', 'KAN-[0-9]+', 'KAN-[0-9', false],
+    ['placed-order', 'move-and-say', 'move', false], ['overlap-holds', 'start', 'starts', false], ['done-when', 'production', 'deploy', false], ['off-shadow-on', 'shadow', 'dry-run', false], ['off-dry-on', 'dry', 'shadow', false], // DS-1189
+    ['batches-run-by', 'session', 'cron', false], ['batch-priority', 'high', 'urgent', false], ['ai-attribution', 'allowed', 'sometimes', false], ['dependabot-merge', 'minor', 'major', false], ['regex', 'KAN-[0-9]+', 'KAN-[0-9', false],
     ['command', 'apps/api: uv run pytest', null], ['test-signin', 'apps/portal: dev@example.test', 'apps/portal: hunter2', false], ['signin-permissions', 'apps/portal: HELP_ARTICLES, ADMIN', 'apps/portal: help articles', false],['preview-db', 'delete: neonctl branches delete {db}', 'delete: x {name}', false], ['service-port', 'search: 8108', 'Typesense on port 8108', false],
     ['required-fields', 'Bug: customfield_1', 'customfield_1', false], ['field-defaults', 'customfield_1 = from parent', 'customfield_1', false], ['lever', 'codex, effort', 'turbo', false],
     ['budget', '25', '25 USD', true], ['worker-models', 'default', 'fast', true], ['worker-effort', 'task=low', '4b=extreme', true],
@@ -985,10 +1121,13 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['flaky-check', 'e2e: e2e/** playwright.config.ts', 'e2e:', false], ['state-check', 'Review gate: approval', 'Review gate: external', false],
     ['operator-check', 'Flows image: ./build.sh', 'Flows image', false], ['live-read', 'gateway-models: ./fetch.sh', 'gateway/models: ./fetch.sh', false],
     ['host-action', 'none', './fetch.sh staging', false],
-    ['merge-hold', 'package.json#scripts: changes CI; desk runs: ./ci.sh', '', false],
+    ['merge-hold', 'package.json#scripts: changes CI', 'package.json#scripts: changes CI; desk runs: ./ci.sh', false],
+    ['gate-suite', 'python = apps/data: ./t.sh', 'pnpm test', false],
   ];
-  t('DS-869 a merge-hold item parses to parseHolds\' hold', JSON.stringify(TYPES['merge-hold'].parse('package.json#scripts: changes CI; desk runs: ./ci.sh').value),
-    JSON.stringify({ glob: 'package.json#scripts', path: 'package.json', key: 'scripts', why: 'changes CI', routine: './ci.sh' }));
+  t('DS-869 a merge-hold item parses to parseHolds\' hold', JSON.stringify(TYPES['merge-hold'].parse('package.json#scripts: changes CI').value),
+    JSON.stringify({ glob: 'package.json#scripts', path: 'package.json', key: 'scripts', why: 'changes CI', handler: null, refused: null }));
+  t('DS-1157 AC2 a merge-hold item carrying command text is refused when config is read, naming it and the handler-id form',
+    /^`package\.json#scripts: changes CI; desk runs: \.\/ci\.sh` carries command text.*desk checks: <handler id>/.test(TYPES['merge-hold'].parse('package.json#scripts: changes CI; desk runs: ./ci.sh').error ?? ''), true);
   t('DS-869 the Merge holds row declares the merge-hold type', ROWS.find((e) => e.id === 'merge-holds').type, 'merge-hold');
   t('DS-868 every type has a parse case', Object.keys(TYPES).filter((n) => !CASES.some(([c]) => c === n)).join(' '), '');
   for (const [name, good, badItem, fatal] of CASES) {

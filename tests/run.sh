@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Runs every desk-skills regression test. Each test uses a throwaway HOME and git repos; nothing
-# touches your real ~/.claude, ~/.config/desk, repos, Jira or GitHub. Written for bash 3.2 (stock
+# touches your real ~/.claude, ~/.config/desk, ~/.desk-autopilot, repos, Jira or GitHub. Every suite
+# starts with a HOME of the run's own (below), so one that sets none still cannot reach the live desk
+# state. Written for bash 3.2 (stock
 # macOS /bin/bash) as well as 4+/5.
 #   tests/run.sh                          every suite
 #   tests/run.sh test_jira.sh test_ci.mjs only those suites (file names or paths under tests/), plus
@@ -8,7 +10,8 @@
 #   tests/run.sh --no-hook-test <suite>...  without the hook self-test (every CI shard but the first)
 #   tests/run.sh -j 3 [<suite>...]        up to 3 suites at once, the longest recorded in
 #                                         suite_durations.json first; each suite's report is printed in
-#                                         one piece, in name order. -j 1 runs them one after another in
+#                                         one piece, in name order, after a `done <suite> <secs>s` line each
+#                                         suite prints the moment it finishes. -j 1 runs them one after another in
 #                                         name order. Without -j: `desk-env get test-cap`, else a quarter
 #                                         of the cores (at least 1).
 # Every suite's TMPDIR is a symlink to a real temporary directory of its own, on Linux as on a Mac.
@@ -36,7 +39,7 @@
 # budget_of). DESK_SUITE_DURATIONS names a
 # file the run writes { seconds, cpu } to, each keyed by suite file, for tests/plan_shards.mjs --merge.
 set -u
-BUDGETS_FAIL_FROM=2026-12-08
+BUDGETS_FAIL_FROM=2026-12-22
 budgets=${DESK_SUITE_BUDGETS:-}; today=${DESK_SUITE_BUDGETS_TODAY:-$(date -u +%Y-%m-%d)}; durations_out=${DESK_SUITE_DURATIONS:-}
 case "$budgets" in
   '') ;;
@@ -82,6 +85,8 @@ if [ "${TEST_JOB_TOKENS:-}" != held ] && [ -f "$jt_bin" ] && [ "$(node "$jt_bin"
   for v in DESK_LEASE_DIR DESK_MACHINE DESK_CONFIG_ROOT DESK_TEST_LOCK_SLOTS DESK_LOCK_DIR; do
     eval "jv=\${$v-}"; [ -z "$jv" ] || jt_env="$jt_env export $v=$(printf %q "$jv");"
   done
+  # And the caller's HOME, which the suites do not get (below): the machine's job pool is under it.
+  jt_env="$jt_env export HOME=$(printf %q "$HOME");"
 fi
 export TEST_JOB_TOKENS=held
 # shellcheck source=suite_env.sh
@@ -89,7 +94,10 @@ export TEST_JOB_TOKENS=held
 # Where the run's record goes ($TEST_RUNS_LOG, set empty for none). A run.sh a suite starts records
 # nothing: only the outer run is a run.
 runs_log=${TEST_RUNS_LOG-$HOME/.desk-autopilot/test-runs.jsonl}; export TEST_RUNS_LOG=
-OUT="$(mktemp -d "${TMPDIR:-/tmp}/desk-test.XXXXXX")" || exit 1
+# A Mac's TMPDIR ends in a slash; without it here, every suite's paths would carry a // that the paths
+# a program prints back (normalised) do not.
+tmp_root=${TMPDIR:-/tmp}; tmp_root=${tmp_root%/}
+OUT="$(mktemp -d "$tmp_root/desk-test.XXXXXX")" || exit 1
 OUTR="$(cd "$OUT" && pwd -P)" || exit 1
 # Every suite's TMPDIR is a symlink to the real temporary directory, as a Mac's /var/folders is (under
 # /var, itself a link to /private/var), so a test that confuses a path with its resolved form fails
@@ -97,6 +105,23 @@ OUTR="$(cd "$OUT" && pwd -P)" || exit 1
 # it leaves running can be told from its neighbours' (stray_drivers.sh).
 ln -s "$(cd "${TMPDIR:-/tmp}" && pwd -P)" "$OUT/tmp" || exit 1
 export TMPDIR="$OUT/tmp"
+# Where the system's mktemp makes up a name outside TMPDIR (macOS 27), suites get lib/tmpdir_mktemp's
+# first on PATH, which passes it -p "$TMPDIR": what a suite leaves running is then found in its own.
+mt=$(TMPDIR="$OUTR" mktemp -d) && case "$mt" in "$OUTR"/*) ;; *) export PATH="$T/lib/tmpdir_mktemp:$PATH" ;; esac # bare-mktemp: probe, a template would pick the directory and hide the answer
+rm -rf "$mt"
+# Every suite starts with a HOME of the run's own, not the caller's. Desk's scripts find the live state
+# (~/.desk-autopilot/<slug>, the queue under ~/.claude/desk) from HOME once no DESK_* variable names it,
+# and a worker's checkout resolves to the live repo's slug: a suite that spawns one without setting its
+# own HOME would read and write the person's real register (DS-1110, twice on 30 Nov and once on 1 Dec).
+# Only what suites need from the caller's HOME is linked in: git's identity, and desk's pinned Playwright
+# with its browsers (install.sh's ~/.claude/desk/playwright, where CI installs it too).
+suite_home="$OUT/home"; mkdir -p "$suite_home" || exit 1
+for p in .gitconfig .claude/desk/playwright Library/Caches/ms-playwright .cache/ms-playwright; do
+  [ -e "$HOME/$p" ] || continue
+  mkdir -p "$(dirname "$suite_home/$p")" && ln -s "$HOME/$p" "$suite_home/$p"
+done
+export HOME="$suite_home"
+unset XDG_CONFIG_HOME XDG_STATE_HOME XDG_DATA_HOME
 # shellcheck source=lib/stray_drivers.sh
 . "$T/lib/stray_drivers.sh"
 # The run's template repos (tests/lib/repo_template.sh): built once, shared by every suite in it. Not
@@ -267,11 +292,23 @@ fi
 # Up to $jobs suites run at once, each in its own temporary HOME and directories (the suites' own
 # mktemp), and each is reported once it and every suite before it in name order have finished. With
 # -j 1 each runs in the foreground, one after another. $live holds the started suites not yet done.
-started=0; shown=0; live=""
+started=0; shown=0; live=""; said=" "
+# A one-line mark `done <suite> <seconds>s` for each suite as it finishes, whatever its place in name
+# order, so a run cut off part way still shows which suites finished. The reports follow in name order.
+say_done() { for k in $live; do
+    [ -f "$OUT/$k.done" ] || continue
+    case "$said" in *" $k "*) continue ;; esac
+    said="$said$k "; read -r _ dsecs _ <"$OUT/$k.done"; echo "done ${name[$k]} ${dsecs}s"
+  done; }
 while [ $shown -lt $n ]; do
-  if [ -f "$OUT/$shown.done" ]; then report $shown; shown=$((shown + 1)); continue; fi
-  still=""; running=0
-  for k in $live; do [ -f "$OUT/$k.done" ] || { still="$still $k"; running=$((running + 1)); }; done
+  if [ -f "$OUT/$shown.done" ]; then say_done; report $shown; shown=$((shown + 1)); continue; fi
+  say_done; still=""; running=0
+  # A suite leaves $live once it is done and its line is printed: one that finished since say_done ran
+  # stays for the next pass.
+  for k in $live; do
+    if [ ! -f "$OUT/$k.done" ]; then still="$still $k"; running=$((running + 1))
+    else case "$said" in *" $k "*) ;; *) still="$still $k" ;; esac; fi
+  done
   live=$still
   if [ $running -lt "$jobs" ] && [ $started -lt $n ]; then
     i=${ord[$started]}

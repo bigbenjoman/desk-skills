@@ -143,9 +143,35 @@ export const capAfter = (c, now) => (c?.kind === 'after' && Date.parse(c.at) - n
 // for a step or a choice: asksStep, ASKS_CHOICE, a later step named for someone (then Ben needs to run …, then run …), or an
 // approval (the person's to give, whatever finishes first). A GitHub rate limit a gh command hit, with
 // no reset named, takes the one `ghReset` reads (health.mjs ghLimitResetNow: gh api rate_limit, an ISO
-// time or null). Only a limit hit: a question that merely names GitHub's rate limit is the person's.
+// time or null). Only a limit hit, in any wording ("exceeded", "hit", "blocked updating PR #9",
+// "stopped by GitHub's API rate limit"): a question that merely names GitHub's rate limit is the
+// person's. Where gh gives no reset still ahead, or a GitHub call failed with a server error (HTTP 500,
+// 502, 503 or 504), it waits `backoffMs` from now (pass.mjs steps it along health.mjs serverDelay).
 const LIMIT_WORDS = /\b(?:usage|rate)[- ]limits?\b|\bquota\b|\bout of (?:usage|credits)\b/i;
-const GH_RATE = /\bAPI rate limit (?:already )?exceeded for (?:user|installation)\b|\b(?:gh|GitHub|GraphQL)\b[^.;\n?]{0,60}?(?:\brate[- ]limited\b|\brate[- ]limits? (?:(?:is|was|has been|got) )?(?:already )?(?:exceeded|hit|used up)\b|\b(?:hit|exceeded|used up) (?:the |its |a |our )?(?:API |GraphQL |secondary )?rate[- ]limits?\b)/i;
+const GH_WORD = String.raw`\b(?:gh|GitHub|GraphQL)\b`;
+const GH_LIMIT_NAME = String.raw`\b(?:(?:API|GraphQL|secondary|core|REST)\s+)?rate[- ]limits?\b`;
+const STOPPED = String.raw`(?:block(?:ed|s|ing)?|stop(?:ped|s|ping)?|prevent(?:ed|s|ing)?|cut\s+(?:\w+\s+)?off|refus(?:ed|es|ing)|reject(?:ed|s|ing)|denied|halt(?:ed|s)?|interrupt(?:ed|s)?|exhausted|reached|ran out|kicked in)\b`;
+const GH_RATE = new RegExp(String.raw`\bAPI rate limit (?:already )?exceeded for (?:user|installation)\b|${GH_WORD}[^.;\n?]{0,60}?(?:\brate[- ]limited\b|\brate[- ]limits? (?:(?:is|was|has been|got) )?(?:already )?(?:exceeded|hit|used up)\b|\b(?:hit|exceeded|used up) (?:the |its |a |our )?(?:API |GraphQL |secondary )?rate[- ]limits?\b|${GH_LIMIT_NAME}[^.;\n?]{0,40}?\b${STOPPED})|\b${STOPPED}[^.;\n?]{0,30}?\b(?:by|on)\b[^.;\n?]{0,30}?${GH_WORD}[^.;\n?]{0,30}?${GH_LIMIT_NAME}`, 'i');
+// A host that answered with a server error (`HTTP 502`, `503 Service Unavailable`, `status 500`);
+// health.mjs reads a failed check's output with it too.
+export const SERVER_ERROR = /\bHTTP(?:\/[\d.]+)?:? 5\d\d\b|\b5\d\d (?:Bad Gateway|Service Unavailable|Gateway Time-?out|Internal Server Error)\b|\bstatus(?: code)?:? 5\d\d\b/i;
+// A GitHub call that failed with a server error: GitHub (gh and its command, GraphQL, api.github.com)
+// is what answered it, straight before the error ("GitHub returned HTTP 502", "gh pr create failed:
+// 503 Service Unavailable", "gh pr ready failed (HTTP 500)", "a GitHub server error") or named after it
+// ("HTTP 503 from GitHub"). Only
+// 500, 502, 503 and 504. Not GitHub Actions, and not a sentence that only mentions GitHub beside
+// another host's error ("GitHub PR is ready, but Jira returned HTTP 503", "gh run view shows HTTP 503
+// from staging").
+const GH_HOST = String.raw`(?:\bgh(?:\s+(?!(?:but|and|while|shows?|says?)\b)[a-z][\w-]*){0,2}(?:\s+#?\d+)?|\bGitHub(?!\s+Actions)(?:['’]s)?(?:\s+(?:REST|GraphQL))?(?:\s+API)?|\bGraphQL(?:\s+API)?|\bapi\.github\.com)`;
+const GH_ANSWERED = String.raw`\s+(?:again\s+)?(?:returned|answered|gave|sent|responded(?:\s+with)?|failed(?:\s+with)?|errored(?:\s+with)?|threw)`;
+const GH_5XX = new RegExp(String.raw`${GH_HOST}(?:${GH_ANSWERED})?\s*:?\s*[([]?\s*(?:(?:an?|with)\s+)?(?:${SERVER_ERROR.source}|(?:internal\s+)?server\s+error\b)|${GH_HOST}${GH_ANSWERED}\s+[([]?(?:an?\s+)?50[0234]\b|(?:${SERVER_ERROR.source})\s+from\s+(?:the\s+)?(?:GitHub(?!\s+Actions)|gh|GraphQL|(?:https?://)?api\.github\.com)\b`, 'i');
+const ghServerError = (q) => {
+  const m = GH_5XX.exec(q);
+  return !!m && (!/\b5\d\d\b/.test(m[0]) || /\b50[0234]\b/.test(m[0]));
+};
+// Whether a park's question names a GitHub rate limit hit or a GitHub server error: the waits pass.mjs
+// bounds along the backoff ladder.
+export const githubWait = (question) => GH_RATE.test(String(question ?? '')) || ghServerError(String(question ?? ''));
 const RESET_AT = new RegExp(`\\b(?:resets?|lifts?)\\b[^.;\\n]{0,40}?(?:(${ISO_TIME})|(\\d{4}-\\d\\d-\\d\\d)[ T](\\d\\d:\\d\\d(?::\\d\\d)?)\\s*UTC\\b)`, 'i');
 const CI_RUN = /\b(?:wait(?:s|ing)?\s+(?:on|for)|until)\s+(?:the\s+)?(?:(?:CI|GitHub Actions|Actions|workflow|e2e|evidence)\s+)?run\s+#?(\d+)\b/i;
 // A question that waits on someone's approval or sign-off ("until he approves", "waiting on Ben's
@@ -203,15 +229,34 @@ const waitsOnSignOff = (q) => WAITS_ON_SIGN_OFF.test(String(q ?? ''));
 // load?') stays in it.
 const ASKS_CHOICE = /\?(?=[\s"'`)\]”’*]|$)|\b(?:should|shall) (?:we|I)\b|\bdo you (?:want|prefer)\b|\bwould you (?:like|rather|prefer)\b|\bplease advise\b|(?<!(?<!\bof\b[^;!?\n]*)\b(?:run|CI|it|results?|jobs?|workflows?|checks?|logs?|builds?|tests?|suites?|#?\d+)\s+(?:to|will|would|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)(?<!(?:^|[.;!?\n]\s*)(?:GitHub\s+Actions|GitHub|Actions)\s+(?:will|would|should|can|could|may|might|must)\s+(?:\w+ly\s+)?)\b(?:advise|let me know|tell me)\b[^;!?\n]*?\b(?:whether|which|if)\b/i;
 const QUOTED_SPAN = /`[^`\n]*`|(?<=\b(?:tests?|specs?|checks?|jobs?|steps?|workflows?|named|titled|called)\s+)(?:"[^"\n]*"|“[^”\n]*”|'(?:[^'\n]|'(?=\w))*'(?!\w)|‘(?:[^’\n]|’(?=\w))*’(?!\w))/gi;
-export function transientClear(question, now, { ghReset } = {}) {
+// { cond, why }: the timer, and for a backoff why no reset was used; null where there is none.
+// `ghJitter(resetMs)`, where given, is added to the reset a GitHub rate limit waits for (ms).
+export function transientTimer(question, now, { ghReset, backoffMs, ghJitter = null } = {}) {
   const q = String(question ?? '');
-  if (asksStep(q) || [q.replace(QUOTED_SPAN, '""'), q.replace(QUOTED_SPAN, (s) => s.replaceAll('?', ''))].some((t) => ASKS_CHOICE.test(t)) || /\bapprov(?:e|al|ed)\b/i.test(q) || new RegExp(`\\b(?:needs? to|has to|must|then)\\s+${ASK_VERB}`, 'i').test(q)) return null;
+  if (asksStep(q) || [q.replace(QUOTED_SPAN, '""'), q.replace(QUOTED_SPAN, (s) => s.replaceAll('?', ''))].some((t) => ASKS_CHOICE.test(t)) || /\bapprov(?:e|al|ed)\b/i.test(q) || new RegExp(`\\b(?:needs? to|has to|must|then)\\s+(?:${ASK_VERB}|(?:merge|review|confirm|decide)\\b|(?:sign|log)\\s+in\\b)`, 'i').test(q)) return null;
+  const after = (at) => ({ kind: 'after', at: new Date(at).toISOString() });
   const reset = LIMIT_WORDS.test(q) ? RESET_AT.exec(q) : null;
   let at = reset ? realTime(reset[1] ?? `${reset[2]}T${reset[3]}Z`) : NaN;
-  if (!reset && ghReset && GH_RATE.test(q)) at = Date.parse(ghReset() ?? '');
-  if (at > now) return capAfter({ kind: 'after', at: new Date(at).toISOString() }, now);
+  const ghRate = !(at > now) && GH_RATE.test(q);
+  const read = ghRate && ghReset ? ghReset() ?? null : null;
+  if (ghRate && ghReset) at = Date.parse(read ?? '');
+  if (at > now && ghJitter && GH_RATE.test(q)) at += ghJitter(at);
+  if (at > now) return { cond: capAfter(after(at), now) };
   const run = CI_RUN.exec(q);
-  return run ? { kind: 'run-completed', run: Number(run[1]) } : null;
+  if (run) return { cond: { kind: 'run-completed', run: Number(run[1]) } };
+  if (!(backoffMs > 0)) return null;
+  const why = ghRate
+    ? (read ? `the reset gh api rate_limit gave, ${read}, is not after now` : 'gh api rate_limit gave no reset it could read')
+    : ghServerError(q) ? 'a GitHub server error names no reset' : null;
+  return why ? { cond: after(now + backoffMs), why } : null;
+}
+
+// A worker's own `after <time>` on a park GitHub's rate limit stopped (the form ask-or-take.md tells it to
+// write) waits `ghJitter(atMs)` past that time too, as transientTimer's reset does; any other `cond` as it is.
+export function withGhJitter(cond, question, ghJitter) {
+  const at = cond?.kind === 'after' ? Date.parse(cond.at) : NaN;
+  if (!ghJitter || !Number.isFinite(at) || !GH_RATE.test(String(question ?? ''))) return cond;
+  return { ...cond, at: new Date(at + ghJitter(at)).toISOString() };
 }
 
 const STATE_PREFIX = /^\$(?:DESK_STATE|\{DESK_STATE\})(?:\/|$)/;
@@ -504,6 +549,15 @@ export function describeCond(c) {
   }
 }
 
+// Whether commit `a` is an ancestor of `b` in the clone `git(args)` runs in; throws where git cannot say.
+const isAncestor = (git, a, b) => {
+  const r = git(['merge-base', '--is-ancestor', a, b]);
+  if (r.ok) return true;
+  if (r.code === 1) return false;
+  throw new Error(`git merge-base ${a} ${b}: ${String(r.out).split('\n').pop()}`);
+};
+const hasCommit = (git, sha) => git(['cat-file', '-e', `${sha}^{commit}`]).ok;
+
 // Whether `sha` is on origin/<branch>, from a clone that has just fetched it. `git(args)` runs git there
 // and returns {ok, code, out}. A commit the branch lacks can still land while the branch head is an
 // ancestor of it (a push fast-forwards); once the branch has moved to a head that is not, it never can,
@@ -512,20 +566,47 @@ export function describeCond(c) {
 // once, so a fetch moving the ref between the two checks cannot read as neither.
 export function commitOnBranch(git, sha, branch, { merges = false } = {}) {
   const not = { holds: false, note: `${sha} is not on origin/${branch} yet` };
-  if (!git(['cat-file', '-e', `${sha}^{commit}`]).ok) return not;
+  if (!hasCommit(git, sha)) return not;
   const ref = `origin/${branch}`;
   const tip = git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
   if (!tip.ok) throw new Error(`git rev-parse ${ref}: ${String(tip.out).split('\n').pop() || 'no such ref'}`);
   const head = String(tip.out).trim();
-  const isAncestor = (a, b) => {
-    const r = git(['merge-base', '--is-ancestor', a, b]);
-    if (r.ok) return true;
-    if (r.code === 1) return false;
-    throw new Error(`git merge-base ${a} ${b}: ${String(r.out).split('\n').pop()}`);
-  };
-  if (isAncestor(sha, head)) return { holds: true };
-  if (merges || isAncestor(head, sha)) return not;
+  if (isAncestor(git, sha, head)) return { holds: true };
+  if (merges || isAncestor(git, head, sha)) return not;
   return { holds: false, never: `the branch ${ref} has moved to ${head.slice(0, 9)}, which ${sha} does not build on, so ${sha} can no longer land there: the push it waits on is stale` };
+}
+
+// Whether origin's <base> has every commit on origin's <branch>, fetching both into the clone `git(args)`
+// runs in ({ok, code, out}). A branch deleted after its PR merged is resolved through that PR instead:
+// `merged(branch)` gives the PRs merged from it ([{number, mergeCommit: {oid}, headRefOid}], throwing
+// where GitHub cannot be read), and the base holds the branch once it has one's merge commit or head.
+// Neither need be fetched: one the base reached came with the base's own fetch. `why` is added to a
+// note saying the base is behind. Throws where a fetch fails for any reason but the branch being gone.
+export function baseHasBranch(git, base, branch, { merged, why = '' } = {}) {
+  const fetch = (name) => git(['fetch', '-q', 'origin', `refs/heads/${name}:refs/remotes/origin/${name}`]);
+  const last = (r) => String(r.out ?? '').trim().split('\n').pop();
+  const b = fetch(base);
+  if (!b.ok) throw new Error(`git fetch ${base}: ${last(b)}`);
+  const f = fetch(branch);
+  if (f.ok) {
+    const r = git(['rev-list', '--count', `origin/${base}..origin/${branch}`]);
+    if (!r.ok) throw new Error(`git rev-list origin/${base}..origin/${branch}: ${last(r)}`);
+    const n = Number(String(r.out).trim());
+    return n ? { holds: false, note: `${base} is ${n} commit(s) behind ${branch}${why}` } : { holds: true };
+  }
+  if (!/couldn't find remote ref/i.test(String(f.out))) throw new Error(`git fetch ${branch}: ${last(f)}`);
+  const prs = merged(branch) ?? [];
+  const has = (sha) => !!sha && hasCommit(git, sha) && isAncestor(git, sha, `origin/${base}`);
+  for (const p of prs) {
+    const sha = [p?.mergeCommit?.oid, p?.headRefOid].find(has);
+    if (sha) return { holds: true, note: `${branch} is gone from origin, and ${base} has its merged PR #${p.number} (${sha.slice(0, 9)})` };
+  }
+  return {
+    holds: false,
+    note: prs.length
+      ? `${branch} could not be found on origin, and ${base} has none of its merged PRs (${prs.map((p) => `#${p.number}`).join(', ')})`
+      : `${branch} could not be found on origin, and no PR from it merged`,
+  };
 }
 
 // Does it hold now? {holds: bool, note?} or {error}. `note` is what the next worker or the report

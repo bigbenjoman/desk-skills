@@ -14,6 +14,7 @@
 //   base      the batch's base branch
 //   recorded  the queue's `ticketless_prs`, or null
 //   reviewsUnread  the PRs' review requests could not be read: each PR keeps the `waiting_on` recorded for it
+//   ownersUnread   another batch's queue could not be read: the record may lose PRs but gains none
 //   dry       a dry run
 import { prNames } from '../recoveries.mjs';
 
@@ -28,6 +29,21 @@ export function ownerOf(pr, tickets) {
   return tickets.find((t) => (t.branch && t.branch === pr.headRefName)
     || [t.result?.pr, t.draft_pr].some((x) => x != null && Number(x) === n)
     || prNames(t.key)(pr))?.key ?? null;
+}
+
+// The snapshot's `tickets` and `heads`: `start`'s, then those of each batch in `batches` ({ queue }),
+// read with `read`. A batch whose queue cannot be read owns nothing it can show, and its queue is in
+// `unread`: a caller that would merge what no ticket owns stops on it.
+export function repoOwners(batches, read, start = { tickets: [], heads: [] }) {
+  const tickets = [...start.tickets]; const heads = [...start.heads]; const unread = [];
+  for (const b of batches) {
+    try {
+      const o = read(b.queue);
+      tickets.push(...Object.values(o.tickets ?? {}));
+      if (o.base) heads.push(o.base);
+    } catch { unread.push(b.queue); }
+  }
+  return { tickets, heads, unread };
 }
 
 // Who PR `p` waits on for a review, other than `handle`: its pending review requests as gh lists them
@@ -68,10 +84,13 @@ function waitingField(s, p) {
 //   { type: 'set-batch', fields }  the queue's `ticketless_prs`, written only when it changed
 //   { type: 'out', line }          a report line for each PR listed for the first time
 // An unread PR list leaves the record as it is, so a gh failure neither lists nor drops anything.
+// With another batch's queue unread (`ownersUnread`), that batch may own any PR, so the record only
+// shrinks: a PR already recorded stays until a readable ticket owns it or it closes, and none is added.
 export function decideTicketless(s) {
   if (s.prs == null || !s.handle) return [];
-  const now = ticketlessPrs(s);
   const was = Array.isArray(s.recorded) ? s.recorded : [];
+  const all = ticketlessPrs(s);
+  const now = s.ownersUnread ? all.filter((p) => was.some((w) => Number(w?.pr) === p.pr)) : all;
   const out = [];
   if (!s.dry && JSON.stringify(now) !== JSON.stringify(was)) {
     out.push({ type: 'set-batch', fields: [`ticketless_prs=${now.length ? JSON.stringify(now) : 'null'}`] });

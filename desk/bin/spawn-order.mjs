@@ -84,6 +84,28 @@ export const reach = (key, from, succ) => {
   return seen;
 };
 
+// Every strongly connected group of two or more keys (Tarjan) reached from `starts` through `next(key)`,
+// each in the order its members leave the stack. A plain depth-first search misses a key that reaches a
+// cycle only through a key it has already finished.
+export function strongGroups(starts, next) {
+  let n = 0; const idx = new Map(); const low = new Map(); const on = new Set(); const stack = []; const groups = [];
+  const strong = (v) => {
+    idx.set(v, n); low.set(v, n++); stack.push(v); on.add(v);
+    for (const w of next(v)) {
+      if (!idx.has(w)) { strong(w); low.set(v, Math.min(low.get(v), low.get(w))); }
+      else if (on.has(w)) low.set(v, Math.min(low.get(v), idx.get(w)));
+    }
+    if (low.get(v) === idx.get(v)) {
+      const g = [];
+      let x;
+      do { x = stack.pop(); on.delete(x); g.push(x); } while (x !== v);
+      if (g.length > 1) groups.push(g);
+    }
+  };
+  for (const s of starts) if (!idx.has(s)) strong(s);
+  return groups;
+}
+
 // `list` with blockers before what they block, otherwise in the order given: `blockers(item)` the keys
 // holding an item, `keyOf(item)` its own. A cycle falls back to its first item.
 export const blockersFirst = (list, blockers, keyOf = (x) => x) => {
@@ -116,8 +138,9 @@ export const chainName = (f) => {
 // -> { order: those tickets' keys in their new order, gates, moved: [{ key, why }] for each that overtook
 //    another, changed }
 export const unstarted = (t) => ['queued', 'triaged', 'parked'].includes(t.state) && !t.spawned_at;
-// A ticket the re-sort may move: unstarted, and nobody placed it.
-export const resortable = (t) => unstarted(t) && !t.placed;
+// A ticket the re-sort may move: unstarted, nobody placed it, and not expedited (config §3b Expedite
+// label: it keeps its place at the front, queue-writer.mjs toExpedited).
+export const resortable = (t) => unstarted(t) && !t.placed && !t.expedited;
 // With `rank(key)` (priorityRank: lower is higher priority) and `priority` strict or soft, a higher
 // priority starts first within each kind's list, before SPAWN_ORDER_RULE: the per-person constraint on
 // the throughput order (§3b "Queue order: priority"). At `off`, or without `rank`, priority is not read.

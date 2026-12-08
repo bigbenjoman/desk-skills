@@ -142,11 +142,13 @@ export function newProblems(problems, recorded) {
 // One command item, in `root`, under its lock. -> { out, code, stopped }
 // `timeout` (ms) bounds the whole call, the wait for the lock included; `runFor` (ms) bounds only the
 // command, from when it holds the lock (run-for.mjs). Either running out is `stopped`.
+/** @param {{ bin: string, root: string, dir: string, cmd: string, lock: string, prefix?: string, env?: NodeJS.ProcessEnv, timeout?: number, runFor?: number }} item */
 export function runItem({ bin, root, dir, cmd, lock, prefix = '', env, timeout, runFor }) {
   const full = prefix ? `${prefix} ${cmd}` : cmd;
   const sh = ['sh', '-c', full];
   const argv = runFor == null ? sh : [process.execPath, join(bin, 'run-for.mjs'), String(runFor), '--', ...sh];
-  const r = spawnSync(join(bin, 'with-lock.sh'), [lock, '--cwd', dir, '--', ...argv], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, env, timeout });
+  // A command desk starts holds no key (with-lock.sh clears them under DESK_NO_KEYS).
+  const r = spawnSync(join(bin, 'with-lock.sh'), [lock, '--cwd', dir, '--', ...argv], { cwd: root, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, env: { ...(env ?? process.env), DESK_NO_KEYS: '1' }, timeout });
   const out = `${r.stdout ?? ''}${r.stderr ?? ''}`;
   const late = runFor != null && r.status === RUN_FOR_STOPPED && out.includes(stoppedLine(runFor));
   return { out, code: r.status ?? 1, stopped: r.status == null || late };

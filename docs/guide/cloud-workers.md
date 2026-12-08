@@ -1,0 +1,39 @@
+# Cloud workers
+
+A ticket that needs nothing on your computer can run in a Claude Code cloud session instead of a
+local worker. It doesn't use your memory or CPU, so more tickets run at once, and your computer is
+only used for what has to be local (screenshots, a local dev server, the test lock). Cloud is
+opt-in: Worker location is `local` until you set it to `cloud` in `/desk-setup`.
+
+## Set it up
+
+Once per repo, on every Claude login desk may start cloud sessions on. That is the repo's
+Subscription login and, if you set one, the machine's fallback login. `/desk-setup` walks through
+each step; this is the order:
+
+1. **Write the setup script.** In the repo, run `node ~/.claude/desk/bin/cloud-env.mjs script --write`.
+   It writes `~/.config/desk/repos/<owner>__<name>/cloud-setup.sh`, which pins the toolchain,
+   installs dependencies, generates ORM clients, installs Playwright and pulls the compose images.
+   It ends with a block that builds the desk plugin, so cloud sessions can review their own PRs. One
+   environment can serve several repos: paste each repo's block one after another, with the plugin
+   block once at the end.
+2. **Create the environment on claude.ai/code.** Open the environment picker, choose *New
+   environment*, paste the script into **Setup script**, set **Network access**, and add the
+   **environment variables** the dev server and tests need. `cloud-env.mjs hosts` lists the hosts to
+   allow and the variable names, never their values. Every variable in an environment is readable
+   by every session in it.
+3. **Make it the environment `claude --cloud` uses, for each login.** The picker on claude.ai does
+   not decide this, and `--environment` accepts only self-hosted environments. In a terminal, for
+   each login run `CLAUDE_CONFIG_DIR=<that login's folder> claude`, then `/remote-env`, pick the
+   environment, and `/exit`. This saves `remote.defaultEnvironmentId` in that login's settings.
+   Without it, cloud sessions run in the Default environment, without your script.
+4. **Let cloud sessions review their own PRs.** `cloud-env.mjs review --pr` opens a PR adding the
+   desk plugin to the repo's committed `.claude/settings.json`. It points at
+   `/opt/desk-skills-marketplace`, which exists only in the cloud environment, so local sessions
+   ignore it. Until it merges, each cloud PR needs a local review try.
+5. **Smoke it.** `node ~/.claude/desk/bin/cloud-smoke.mjs` starts a real cloud session and checks
+   the environment, toolchain, services, migrations and seed, the dev server, one unit test and one
+   signed-in browser test. Set Worker location to `cloud` once it passes. Cloud sessions start in
+   Auto (`--permission-mode auto`) unless §3b "Cloud sessions start in Auto" is `off`; the smoke's
+   `permission-mode` line says whether its session ran in Auto. Where it did not, the CLI ignores the
+   flag, and the mode dropdown on the session's claude.ai/code page is the only way to Auto.

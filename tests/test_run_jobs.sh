@@ -7,7 +7,7 @@
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-run-jobs.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"; mkdir -p "$HOME"
 unset TEST_RUNS_LOG
@@ -15,7 +15,7 @@ PASS=0; FAIL=0
 check(){ if [ -n "${2:-}" ] && eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     out: ${out:-}"; fi; }
 
 R="$T/repo/tests"; mkdir -p "$R"
-for f in run.sh ci_shard.sh suite_env.sh plan_shards.mjs scope_sections.mjs; do cat "$S/$f" > "$R/$f"; done
+for f in run.sh ci_shard.sh ci_shard_run.sh suite_env.sh plan_shards.mjs scope_sections.mjs; do cat "$S/$f" > "$R/$f"; done
 mkdir -p "$R/lib"; cat "$S/lib/stray_drivers.sh" > "$R/lib/stray_drivers.sh"
 mkdir -p "$T/repo/desk/bin"; for f in quantile.mjs untracked.mjs import-closure.mjs; do cat "$S/../desk/bin/$f" > "$T/repo/desk/bin/$f"; done
 printf '{\n  "seconds": {\n    "test_a.sh": 1,\n    "test_b.sh": 50,\n    "test_c.sh": 10,\n    "test_d.sh": 30\n  }\n}\n' > "$R/suite_durations.json"
@@ -204,10 +204,10 @@ checks(){ B=$1; v=$("$B" -c 'echo "${BASH_VERSINFO[0]}"'); at="(bash $v)"
   out=$(DESK_SUITE_BUDGETS=warn "$B" "$R/run.sh" --no-hook-test -j 2 test_over.sh test_one.sh 2>&1); rc=$?
   check "DS-927 AC5 $at warn: a suite over its budget prints a warning naming it, its CPU seconds and its budget, and the run passes" \
     '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -qxE "$over_line" && printf "%s\n" "$out" | grep -qxE "over budget: test_over\.sh=[0-9]+\.[0-9]{3}/0" && [ "$(printf "%s\n" "$out" | grep -c "^::")" = 1 ]'
-  out=$(DESK_SUITE_BUDGETS=enforce DESK_SUITE_BUDGETS_TODAY=2026-12-07 "$B" "$R/run.sh" --no-hook-test -j 1 test_over.sh test_one.sh 2>&1); rc=$?
+  out=$(DESK_SUITE_BUDGETS=enforce DESK_SUITE_BUDGETS_TODAY=2026-12-21 "$B" "$R/run.sh" --no-hook-test -j 1 test_over.sh test_one.sh 2>&1); rc=$?
   check "DS-927 AC5 $at enforce, in the first two weeks: a warning that names the date it fails from, and the run passes" \
-    '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -qxE "$over_line \(a failure from 2026-12-08\)" && printf "%s\n" "$out" | grep -qx "all passed: 2 checks"'
-  out=$(DESK_SUITE_BUDGETS=enforce DESK_SUITE_BUDGETS_TODAY=2026-12-08 "$B" "$R/run.sh" --no-hook-test -j 1 test_over.sh test_one.sh 2>&1); rc=$?
+    '[ $rc -eq 0 ] && printf "%s\n" "$out" | grep -qxE "$over_line \(a failure from 2026-12-22\)" && printf "%s\n" "$out" | grep -qx "all passed: 2 checks"'
+  out=$(DESK_SUITE_BUDGETS=enforce DESK_SUITE_BUDGETS_TODAY=2026-12-22 "$B" "$R/run.sh" --no-hook-test -j 1 test_over.sh test_one.sh 2>&1); rc=$?
   check "DS-927 AC6 $at enforce, from the date: the run fails naming the suite" \
     '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -qxE "::error::test_over\.sh used [0-9]+\.[0-9]{3} CPU seconds, over its budget of 0" && printf "%s\n" "$out" | grep -qx "failed suites: test_over.sh"'
   out=$("$B" "$R/run.sh" --no-hook-test -j 1 test_over.sh 2>&1); rc=$?
@@ -216,11 +216,11 @@ checks(){ B=$1; v=$("$B" -c 'echo "${BASH_VERSINFO[0]}"'); at="(bash $v)"
   check "DS-927 AC5 $at a budget mode that is neither warn nor enforce is refused" '[ $rc -eq 2 ]'
   # A `(main M)` budget: M off a pull request, N on one.
   for e in push ''; do
-    out=$(GITHUB_EVENT_NAME="$e" DESK_SUITE_BUDGETS=enforce DESK_SUITE_BUDGETS_TODAY=2026-12-08 "$B" "$R/run.sh" --no-hook-test -j 1 test_split.sh 2>&1); rc=$?
+    out=$(GITHUB_EVENT_NAME="$e" DESK_SUITE_BUDGETS=enforce DESK_SUITE_BUDGETS_TODAY=2026-12-22 "$B" "$R/run.sh" --no-hook-test -j 1 test_split.sh 2>&1); rc=$?
     check "DS-942 AC1 $at enforce from the date, event '$e': a suite within its main budget passes and is not listed over budget" \
       '[ $rc -eq 0 ] && ! printf "%s\n" "$out" | grep -qE "^::|over budget"'
   done
-  out=$(GITHUB_EVENT_NAME=pull_request DESK_SUITE_BUDGETS=enforce DESK_SUITE_BUDGETS_TODAY=2026-12-08 "$B" "$R/run.sh" --no-hook-test -j 1 test_split.sh 2>&1); rc=$?
+  out=$(GITHUB_EVENT_NAME=pull_request DESK_SUITE_BUDGETS=enforce DESK_SUITE_BUDGETS_TODAY=2026-12-22 "$B" "$R/run.sh" --no-hook-test -j 1 test_split.sh 2>&1); rc=$?
   check "DS-942 AC2 $at enforce from the date, on a pull request: the same suite is held to its pull-request budget and fails" \
     '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -qxE "::error::test_split\.sh used [0-9]+\.[0-9]{3} CPU seconds, over its budget of 0" && printf "%s\n" "$out" | grep -qx "failed suites: test_split.sh"'
   dur="$T/dur$v.json"; rm -f "$dur"
@@ -248,7 +248,7 @@ ci_run(){ RT="$T/ci$2"; mkdir -p "$RT/job"; ln -s "$RT/result" "$RT/job/results"
   export RUNS="$T/ciruns$2" FLAG="$T/ciflag$2"; : > "$RUNS"; rm -f "$FLAG"
   ( cd "$T/repo" && RUNNER_TEMP=$RT SHARD=1 OF=1 SUITES=$1 HOOK=false DESK_SUITE_BUDGETS=${3:-} bash -e -c "$shard_body" ) >/dev/null 2>&1; src=$?
   res=$(cat "$RT/result/shard-1.txt" 2>/dev/null)
-  out=$(cd "$RT/job" && PLAN=success BASH32=success SHARDS=success MATRIX='{"include":[{"shard":1}]}' bash -e -c "$tests_body" 2>&1); trc=$?; }
+  out=$(cd "$RT/job" && PLAN=success BASH32=success TYPES=success SHARDS=success MATRIX='{"include":[{"shard":1}]}' BASH32_SHARDS=skipped BASH32_MATRIX='' bash -e -c "$tests_body" 2>&1); trc=$?; }
 ci_run "test_flaky.sh test_pass.sh" 1
 check "DS-926 AC4 a shard whose suite flaked writes it into its result file, and the tests job passes and names it" \
   '[ $src -eq 0 ] && printf "%s\n" "$res" | grep -qx "flaked=test_flaky.sh" && printf "%s\n" "$res" | grep -qx "rc=0" && [ $trc -eq 0 ] && printf "%s\n" "$out" | grep -qx "shard 1/1 passed" && printf "%s\n" "$out" | grep -qx "shard 1/1 flaked (failed, then passed its retry): test_flaky.sh"'
@@ -260,6 +260,54 @@ check "DS-927 AC1 the shard step leaves its suites' durations beside its result 
 ci_run "test_over.sh test_pass.sh" 3 warn
 check "DS-927 AC8 a shard on main with a suite over budget passes, writes it as slow=, and the tests job passes and names it" \
   '[ $src -eq 0 ] && printf "%s\n" "$res" | grep -qxE "slow=test_over\.sh=[0-9]+\.[0-9]{3}/0" && [ $trc -eq 0 ] && printf "%s\n" "$out" | grep -qE "^shard 1/1 over CPU budget \(<suite>=<CPU seconds>/<budget>\): test_over\.sh="'
+# The bash 3.2 shard's own step writes its result file, read by the same step: a failed one names its
+# suites, and none planned passes only with the job skipped.
+b32_body=$(step_body "Run the suites under bash 3.2")
+( cd "$T/repo" && RUNNER_TEMP=$RT SHARD=1 OF=2 SUITES="test_broken.sh test_pass.sh" HOOK=false bash -e -c "$b32_body" ) >/dev/null 2>&1; src=$?
+res=$(cat "$RT/result/bash32-1.txt" 2>/dev/null)
+check "DS-1312 AC1 the bash 3.2 shard step writes a failed suite into its result file, and fails" \
+  '[ $src -ne 0 ] && printf "%s\n" "$res" | grep -qx "failed=test_broken.sh" && printf "%s\n" "$res" | grep -qx "rc=1"'
+tests_b32(){ out=$(cd "$RT/job" && PLAN=${3:-success} BASH32=${4-success} TYPES=success SHARDS=success MATRIX='{"include":[{"shard":1}]}' BASH32_SHARDS=$1 BASH32_MATRIX=$2 EVENT=${5:-pull_request} bash -e -c "$tests_body" 2>&1); trc=$?; }
+tests_b32 failure '{"include":[{"shard":1},{"shard":2}]}'
+check "DS-1312 AC1 a failed bash 3.2 shard fails the tests job naming its suite, and one with no result file is named" \
+  '[ $trc -ne 0 ] && printf "%s\n" "$out" | grep -qx "bash 3.2 shard 1/2 failed: test_broken.sh" && printf "%s\n" "$out" | grep -q "^bash 3.2 shard 2/2 did not finish" && printf "%s\n" "$out" | grep -qx "shard 1/1 passed"'
+tests_b32 skipped ''
+check "DS-1312 AC2 no bash 3.2 shards planned: the tests job passes with the job skipped, and says so" \
+  '[ $trc -eq 0 ] && printf "%s\n" "$out" | grep -qx "bash 3.2 shards: skipped, the change touches no shell script"'
+tests_b32 success ''
+check "DS-1312 AC2 bash 3.2 shards that ran with none planned fail the tests job" '[ $trc -ne 0 ]'
+tests_b32 skipped '' success success push
+check "DS-1360 AC1/AC2 a push plans no bash 3.2 shards: the tests job passes on the Linux shards, and leaves bash 3.2 to the macOS lane" \
+  '[ $trc -eq 0 ] && printf "%s\n" "$out" | grep -qx "shard 1/1 passed" && printf "%s\n" "$out" | grep -qx "bash 3.2 shards: not run on a push, the bash 3.2 run is left to the macOS lane (nightly-macos.yml)"'
+tests_b32 skipped '' success failure push
+check "DS-1360 AC4 on a push, a failed bash 3.2 static scan still fails the tests job" \
+  '[ $trc -ne 0 ] && printf "%s\n" "$out" | grep -qxF "bash 3.2 check (the plan'"'"'s \"Shell scripts under bash 3.2\" step): failure"'
+# The plan's bash 3.2 step, given a shell suite: a push writes no matrix, a pull request does.
+plan32_body=$(step_body "Plan the bash 3.2 shards")
+plan32(){ : > "$T/plan32.out"; ( cd "$S/.." && GITHUB_OUTPUT="$T/plan32.out" RUNNER_TEMP="$T/plan32" SUITES=test_lint.sh EVENT=$1 bash -e -c "$plan32_body" ) >/dev/null 2>&1; prc=$?; }
+plan32 push
+check "DS-1360 AC1/AC2 on a push the bash 3.2 plan step writes no matrix, whatever the scope lists" '[ $prc -eq 0 ] && [ ! -s "$T/plan32.out" ]'
+plan32 pull_request
+check "DS-1360 AC3 on a pull request the bash 3.2 plan step plans the scope's shell suites" '[ $prc -eq 0 ] && grep -q "^matrix=.*test_lint\.sh" "$T/plan32.out"'
+# The plan's bash 3.2 check fails nothing there; the tests job fails on it by name, unless the plan
+# itself failed, which it names instead.
+tests_b32 skipped '' success failure
+check "DS-1362 AC4 a failed bash 3.2 check in the plan fails the tests job naming it" \
+  '[ $trc -ne 0 ] && printf "%s\n" "$out" | grep -qxF "bash 3.2 check (the plan'"'"'s \"Shell scripts under bash 3.2\" step): failure"'
+tests_b32 skipped '' failure ''
+check "DS-1362 AC4 a failed plan fails the tests job naming the plan, not the check it never reported" \
+  '[ $trc -ne 0 ] && printf "%s\n" "$out" | grep -qx "plan: failure" && ! printf "%s\n" "$out" | grep -q "bash 3.2 check"'
+# The plan's check step itself: the scan always, and Docker's `bash -n` only with bash 3.2 shards planned.
+chk_body=$(step_body "Shell scripts under bash 3.2")
+mkdir -p "$T/dockerbin"; printf '#!/bin/sh\necho "$@" >> "%s/docker.calls"\n' "$T" > "$T/dockerbin/docker"; chmod +x "$T/dockerbin/docker"
+printf '#!/usr/bin/env bash\nv=Ab\necho "${v,,}"\n' > "$T/b4.sh" # bash32: ok the fixture's bash 4 feature, written on purpose
+chk_run(){ rm -f "$T/docker.calls"; out=$(cd "$S/.." && PATH="$T/dockerbin:$PATH" SHELLS="$T/b4.sh" PARSE=$1 bash -e -c "$chk_body" 2>&1); crc=$?; }
+chk_run false
+check "DS-1362 AC2 AC5 with no bash 3.2 shards planned the check scans, fails naming the script and line, and runs no Docker" \
+  '[ $crc -ne 0 ] && printf "%s\n" "$out" | grep -qF "$T/b4.sh:3:" && [ ! -e "$T/docker.calls" ]'
+chk_run true
+check "DS-1362 AC2 with bash 3.2 shards planned the check scans and runs bash -n in Docker" \
+  '[ $crc -ne 0 ] && printf "%s\n" "$out" | grep -qF "$T/b4.sh:3:" && grep -q "^run " "$T/docker.calls"'
 # AC7: the same under bash 3.2.
 case "$(/bin/bash -c 'echo "${BASH_VERSINFO[0]}"' 2>/dev/null)" in
   3) [ "$(/bin/bash -c 'echo "$BASH_VERSION"')" = "$BASH_VERSION" ] || checks /bin/bash ;;

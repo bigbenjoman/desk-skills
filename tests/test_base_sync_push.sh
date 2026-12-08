@@ -67,14 +67,15 @@ stopped(){
 logins default b; stopped m1conflict conflict; pass
 check "DS-1057 a conflict try gone at b's limit, the default with room, ends rather than waiting on b" \
   '[ "$(jq -r .base_fix.running "$DESK_QUEUE")" = null ] && [[ "$out" == *"try 1 of 2 on feat/x exited at the 5-hour usage limit until "*" on login b, which new work has moved off, so it ends; it spends no try"* ]] && [[ "$out" == *"base sync: merged 2 commit(s) from main into feat/x and pushed"* ]] && [[ "$out" != *"base-feat-x on the 5-hour usage limit until "* ]] && ! grep -q "RESUME session=sid-old" "$T/spawns"'
-# AC10, for a review try: login b at its limit, the default login with room. The try waits on b, then
-# resumes there.
+# DS-1127 AC3, for an epic PR review try: login b at its limit, the default login with room. Waiting on b
+# would hold the base until b's reset, so the try ends as a merge try does, spending none (base-fix.mjs
+# prTryCall starts the next at the same head), and its session is never resumed on b.
 logins default b; stopped m1review review; pass
-check "DS-620 AC10 review: it waits on its own login, with no session started on another" \
-  '[ ! -s "$T/spawns" ] && [ "$(jq -r .base_fix.running "$DESK_QUEUE")" = sid-old ] && [ "$(jq -r ".base_fix.tries[0].outcome" "$DESK_QUEUE")" = null ] && [[ "$out" == *"base-feat-x on the 5-hour usage limit until "* ]] && [[ "$out" == *"on login b (session sid-old): it resumes its own session there once the limit lifts"* ]] && [[ "$out" != *"no other login takes new work"* ]]'
+check "DS-1127 AC3 review: a review try gone at b's limit, the default with room, ends rather than waiting on b" \
+  '[ "$(jq -r .base_fix.running "$DESK_QUEUE")" = null ] && [[ "$out" == *"base epic PR review: try 1 of 2 on feat/x exited at the 5-hour usage limit until "*" on login b, which new work has moved off, so it ends; it spends no try"* ]] && [[ "$out" != *"base-feat-x on the 5-hour usage limit until "* ]] && ! grep -q "RESUME session=sid-old" "$T/spawns"'
 : > "$LIM"; limit_event "$(( $(date +%s) - 60 ))"; age_log; pass
-check "DS-620 AC10 review: once b's limit lifts it resumes its own session there, as the same try" \
-  'grep -q "^base-feat-x $C/wt/base-feat-x login=$LB .*RESUME session=sid-old" "$T/spawns" && [ "$(grep -c "^base-feat-x " "$T/spawns")" = 1 ] && [ "$(jq -r ".base_fix.tries | length" "$DESK_QUEUE")" = 1 ]'
+check "DS-1127 AC3 review: once b's limit lifts, the ended try's session is not resumed there" \
+  '! grep -q "RESUME session=sid-old" "$T/spawns" && [ "$(jq -r .base_fix.running "$DESK_QUEUE")" != sid-old ]'
 for kind in conflict review; do
   # One login: it is held and resumed exactly as before.
   logins default; stopped "m5$kind" "$kind" "$LD"; pass
@@ -288,7 +289,7 @@ baseline(){
   git -C "$C/seed" add tc.sh errors.txt; git -C "$C/seed" commit -q -m "a base with an error"; git -C "$C/seed" push -q origin feat/x
 }
 mkdir -p "$T/lock"; export DESK_LOCK_DIR="$T/lock"; ln -s "$B/with-lock.sh" "$T/desk/bin/with-lock.sh"
-DESK_ENV="node $B/desk-env.mjs"
+DESK_ENV="node $B/desk-env-cli.mjs"
 
 # AC1: the first pass that spawns records the base's errors, gives the count, and briefs the worker.
 baseline record; pass
@@ -377,7 +378,7 @@ vercel(){
   printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `preview-build=%s` | test |\n' "$1" > "$C/machine.md"
   export DESK_MACHINE="$C/machine.md" DESK_LEASE_DIR="$C/leases"
 }
-held(){ node "$B/desk-env.mjs" lease acquire preview-build acme --ttl 600 --no-owner --label "another PR's push" >/dev/null 2>&1; }
+held(){ node "$B/desk-env-cli.mjs" lease acquire preview-build acme --ttl 600 --no-owner --label "another PR's push" >/dev/null 2>&1; }
 lease_log(){ cat "$C/leases/"*.jsonl 2>/dev/null; }
 base_units(){ node "$B/leases.mjs" list --json 2>/dev/null | jq -c 'select(.label == "acme/widgets@feat/x")'; }
 fresh slotbusy; vercel on; held; tip=$(origin_tip); pass

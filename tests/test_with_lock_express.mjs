@@ -19,10 +19,12 @@ let n = 0;
 const fresh = (p) => { const d = join(S, `${p}${n++}`); mkdirSync(d, { recursive: true }); return d; };
 const profileText = (rows) => `## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n${Object.entries(rows).map(([k, v]) => `| \`${k}\` | \`${v}\` | test |`).join('\n')}\n`;
 const machine = (rows) => { const p = join(S, `machine-${n++}.md`); writeFileSync(p, profileText(rows)); return p; };
-// A PATH with no flock(1), so the mkdir fallback runs wherever this does.
+// A PATH with no flock(1), so the mkdir fallback runs wherever this does. Each tool is linked as its
+// executable (`type -P`, never a shell builtin's bare name): a light run's command runs as
+// locked-run.mjs's child, which finds `true` only as a file on PATH.
 const noFlock = fresh('bin');
 for (const tool of ['bash', 'sh', 'node', 'git', 'mkdir', 'cat', 'rm', 'mv', 'find', 'sleep', 'dirname', 'ps', 'true', 'pwd', 'sysctl']) {
-  const at = spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
+  const at = spawnSync('bash', ['-c', `type -P ${tool}`], { encoding: 'utf8' }).stdout.trim();
   if (at.startsWith('/')) symlinkSync(at, join(noFlock, tool));
 }
 const hasFlock = spawnSync('sh', ['-c', 'command -v flock'], { encoding: 'utf8' }).status === 0;
@@ -95,6 +97,8 @@ try {
     t(`DS-980 AC4 ${path} path: a small run holds the lane beside the full pool`, holding(c), [1, 'express']);
     t(`DS-980 ${path} path: the pass and a waiting run see the lane's holder as holding the light lock`, JSON.parse(seenHolders(c) || '[]').includes(lane.c.pid), true);
     const second = await hold(c.small, ['light'], { ms: 3000 });
+    // Its waiting line comes after several node starts, which a loaded CI runner can push past 3 s.
+    for (let i = 0; i < 300 && !/all 1 slots and the express lane held/.test(second.err()); i++) await sleep(50);
     t(`DS-980 AC4 ${path} path: a second small run waits while the pool and the lane are held`, [second.started(), /all 1 slots and the express lane held/.test(second.err())], [false, true]);
     full.release(); await full.done;
     for (let i = 0; i < 100 && !second.started(); i++) await sleep(50);
@@ -141,8 +145,9 @@ try {
     t('DS-980 AC3 slot lease on: the pool full, a large run waits for it (75)', big.status, 75);
     const t0 = Date.now();
     const lane = await hold(c.small, ['light', '--timeout', '30'], { ms: 8000 });
+    // The pool's holder, granted its lease, also holds slot 1's lock file, so an older wrapper queues behind it.
     t('DS-980 AC2 slot lease on: the pool full and the lane free, a small run starts at once in the lane',
-      [lane.started(), Date.now() - t0 < 8000, /takes the express lane$/m.test(lane.err()), holding(c)], [true, true, true, ['express']]);
+      [lane.started(), Date.now() - t0 < 8000, /takes the express lane$/m.test(lane.err()), holding(c)], [true, true, true, [1, 'express']]);
     t('DS-980 AC7 slot lease on: its grant line names the express lane', grants(c), ['pool', 'express']);
     const second = wl(c.small, ['light', '--timeout', '3', '--', 'true']);
     t('DS-980 AC4 slot lease on: a second small run waits while the pool and the lane are held (75)', second.status, 75);

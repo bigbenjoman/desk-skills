@@ -212,18 +212,23 @@ worker: at its worktree root, left in place, `phase-7-post.md`):
 ```
 
 - `codex`: with the codex lever on, `{"finder": "<model>:<effort>", "refuter": "<model>:<effort>"}`
-  as `desk-codex settings` prints them, and `login` (Phase 0); left out otherwise.
-- `seats`: every seat dispatched, Bea and simplicity included, each `ran` or `died` (Phase 3).
+  as `desk-codex settings` prints them, and `login` and `subscription` (Phase 0); left out otherwise.
+  Where a codex seat ran, `subscription` is required: the script refuses the file without it.
+- `seats`: every seat dispatched, Bea and simplicity included, each `ran` or `died` (Phase 3). The
+  `codex` seat's `vendor` is the `<v>` of any `vendor <v>` desk-codex printed.
 - `reason`, on a seat that died, says why, where known (`"timed out"`).
   `"fallback": true` where its named agent did not resolve and general-purpose ran its brief (not
   simplicity or domain: general-purpose by design).
 - `findings`: every finding any seat raised, kept even when `REJECTED` or `DUPLICATE`, with its
-  refutation `result` and the refuter's vendor (<!-- facts: refuted-by -->`refuted_by`: `claude` or `codex`, not an agent; absent when `UNREFUTED`<!-- /facts -->).
+  refutation `result` and the refuter's vendor (<!-- facts: refuted-by -->`refuted_by`: `claude`, `codex` or `opencode-go`, not an agent; absent when `UNREFUTED`<!-- /facts -->).
   Scope findings are Bea's (`"seat": "requirements"`); `PREMISE` findings carry no result. `deferred: true` for a
   finding deliberately left unfixed; `carried: true` for a carried P2 (above). A
   merged duplicate is `"result": "DUPLICATE"` with `duplicate_of` naming the finding kept, and it
   still counts unless that one is counted at the same severity or higher: merging must never drop a
   confirmed finding behind a rejected one.
+- `check` on each counted finding a test, a command or a text assertion can prove fixed, else
+  `"semantic": true`; `"checked": true` on one a saved check settled. Their forms are in
+  `references/phase-6-report.md`, *Each finding's check*.
 - `gaps`, `skipped_files`: the open requirement gaps and the files the oversized cap skipped. Every
   count is required, `0` when there are none: one left out is refused, never read as zero.
 - `since`: from round 2 on, the start of the range this round read, as `bin/review-range.mjs` printed it.

@@ -347,6 +347,41 @@ out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.
 check "DS-850 AC3 a repair merged in an earlier red spell does not stop the next spell's repair, and keeps its own row and steps" \
   '[ "$(field base-red-main-20261121090000 state)" = "\"running\"" ] && echo "$out" | grep -q "base-red-main-20261121090000 port=" && [ "$(field base-red-main state)" = "\"done\"" ] && [ "$(field base-red-main merged_at)" != null ] && [ "$(field base-red-main follow_on | jq -r ".[0].step")" = "check main is green" ]'
 q set base-red-main-20261121090000 state=done session_id=null; q drop base-red-main-20261121090000
+# DS-1223: this spell's own repair merged (merge commit M0) with main still red. A failed run from before
+# its merge waits; one on a commit holding it admits a repair keyed from its merge time; past two repairs
+# merged in a day, no third starts and the person is asked once.
+keyat(){ node -e 'console.log("base-red-main-" + new Date(process.argv[1]).toISOString().replace(/\D/g, "").slice(0, 14))' "$1"; }
+M0=9090909090909090909090909090909090909090; M1=9191919191919191919191919191919191919191
+K0=base-red-main-20261201000000; AT0=$(isoago 3600); K1=$(keyat "$AT0")
+# The earlier spell's repair above merged more than a day ago here, so the cap counts only these.
+q set base-red-main merged_at="$(isoago 90000)"
+q add "$K0" Bug A; q set "$K0" state=done branch="fix/$K0" result.pr=950 merged_at="$AT0" "pr_status={\"pr\":950,\"state\":\"MERGED\",\"merge_commit\":\"$M0\"}"
+redrec "$(isoago 60)"; jq --arg k "$K0" '.repair_key = $k | .since = "2026-12-01T00:00:00Z" | .checks[0].url = null' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
+api "repos/acme/widgets/compare/$M0...$MB5" behind
+out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1); red=$(printf '%s\n' "$out" | grep -A1 '^RED BASE:' | tail -1)
+check "DS-1223 AC2 a merged repair, main's newest failed run from before its merge: no repair is admitted, and the line says it waits for a run that includes it" \
+  '[ "$(field "$K1" state)" = null ] && echo "$red" | grep -qF "Repair ticket $K0 (PR #950) merged at $AT0" && echo "$red" | grep -qF "waiting for a run that includes the repair"'
+api "repos/acme/widgets/compare/$M0...$MB5" ahead
+# The same spell as the pass before, so its line is said again only because the repair it is on changed.
+out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1); red=$(printf '%s\n' "$out" | grep -A1 '^RED BASE:' | tail -1)
+check "DS-1223 AC1 a merged repair, main's newest failed run on a commit holding its merge: a repair with a new key is admitted, and the batch line names it" \
+  '[ "$(field "$K1" state)" = "\"running\"" ] && echo "$out" | grep -q "$K1 port=" && echo "$red" | grep -qF "Repair ticket $K1 is admitted to start as a slot frees, after $K0 merged with main still red on a run that includes it" && grep -qF "An earlier repair of this red, $K0 (PR #950)" "$T/state-fb/tickets/$K1.md" && [ "$(field "$K0" state)" = "\"done\"" ]'
+AT1=$(isoago 600)
+q set "$K1" state=done session_id=null result.pr=951 merged_at="$AT1" "pr_status={\"pr\":951,\"state\":\"MERGED\",\"merge_commit\":\"$M1\"}"
+api "repos/acme/widgets/compare/$M1...$MB5" ahead
+out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
+out2=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-f.md" node "$B/pass.mjs" 2>&1)
+check "DS-1223 AC3 two repairs merged within the day and main still red: no third is admitted, and needs-you holds one item naming the failing check and both repairs" \
+  '[ "$(field "$(keyat "$AT1")" state)" = null ] && [ "$(jq --arg a "$K0 (PR #950), $K1 (PR #951)" "[.asks[] | select(.text | contains(\$a) and contains(\"still red on \\\"Lint\\\"\"))] | length" "$T/state-fb/asks.json")" = 1 ] && [ "$(field "$K1" cap_asked)" != null ] && printf "%s\n" "$out2" | sed -n "/^WAITING ON YOU:/,\$p" | grep -qF "main: RED BASE REPAIR — 2 repairs of main merged within 24 hours ($K0 (PR #950), $K1 (PR #951))"'
+# Dropped and archived rows are still read for the cap, so their merges are moved past the day for the
+# cases below. The pass has archived both by now (done, PR merged), where `q set` refuses them, so the
+# archive is re-dated in place too.
+OLD=$(isoago 90000); ARC="${DESK_QUEUE%.json}.archive.json"
+q set "$K0" merged_at="$OLD"; q set "$K1" merged_at="$OLD"
+if [ -f "$ARC" ]; then
+  jq --arg at "$OLD" --arg k0 "$K0" --arg k1 "$K1" 'reduce ($k0, $k1) as $k (.; if .tickets[$k] then .tickets[$k].merged_at = $at else . end)' "$ARC" > "$ARC.tmp" && mv "$ARC.tmp" "$ARC"
+fi
+q drop "$K0"; q drop "$K1"; q set-batch base_red=null
 # A red main whose run failed only at an install step is the runner's: its failed run is re-run once
 # and no repair admitted, nothing more while the rerun goes, and the repair once it fails again.
 sed -e 's/^| `autopilot-workers` .*$/&\n| `ci-rerun` | Re-run CI | `yes` | `yes` |/' "$T/config-f.md" > "$T/config-frr.md"
@@ -383,9 +418,10 @@ out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-frr.md" node "$B/pas
 check "#1281: the same job timing out on main again within a day admits the repair, with no second rerun" \
   '! grep -q "^run rerun 80" "$T/gh-calls" && [ "$(field base-red-main-to2 state)" = "\"running\"" ]'
 q set base-red-main-to2 state=done session_id=null; q drop base-red-main-to2
-# While an earlier spell's repair is still open (parked), a new red admits no second repair: it is noted on
-# the open one, on its row and in its ticket file.
-q add base-red-main-20261123000000 Bug A; q set base-red-main-20261123000000 state=parked branch=fix/base-red-main-20261123000000
+# While an earlier spell's repair is still open and not stalled (done, its PR open), a new red admits no
+# second repair: it is noted on the open one, on its row and in its ticket file. (A parked one has stalled,
+# DS-1125, and is replaced instead: test_pass_base_repair_stalled.mjs.)
+q add base-red-main-20261123000000 Bug A; q set base-red-main-20261123000000 state=done result.pr=950 branch=fix/base-red-main-20261123000000
 redrec "$(isoago 60)"; jq '.repair_key = "base-red-main-20261123050000" | .since = "2026-11-23T05:00:00Z" | .checks[0].url = null' "$T/state-fb/base-red.json" > "$T/state-fb/base-red.tmp" && mv "$T/state-fb/base-red.tmp" "$T/state-fb/base-red.json"
 out=$(AUTOPILOT_BASE_PUSH_APPROVED=1 DESK_CONFIG="$T/config-frr.md" node "$B/pass.mjs" 2>&1)
 check "a second red while a repair ticket is open admits no second ticket, and is noted on the open one" \
@@ -557,7 +593,11 @@ for k in 1 2 3 4 5 6; do q add "R-$k"; q set "R-$k" state=done lane=A "branch=fi
 frx 721 "$H1" "$H1" 'p0=0 p1=1 p2=1'
 frx 722 "$H1" "$H1" 'p0=0 p1=0 p2=1'
 q set R-3 'fix_tries=[{"try":1,"head":"'"$H0"'","kind":"checks","what":"red: Lint"}]'; frx 723 "$H1" "$H1" 'p0=0 p1=1 p2=1'
-q set R-4 'fix_tries=[{"try":1,"head":"'"$H0"'","kind":"review"},{"try":2,"head":"'"$H1"'","kind":"review"}]'; frx 724 "$H2" "$H2" 'p0=0 p1=1 p2=1'
+# R-4's review fix tries are spent and its diagnosis try ran (DS-1133 AC5), so it is stuck; R-7's tries are
+# spent with no diagnosis try yet, so that try goes before the person.
+q set R-4 'fix_tries=[{"try":1,"head":"'"$H0"'","kind":"review"},{"try":2,"head":"'"$H1"'","kind":"review"},{"try":1,"head":"'"$H2"'","kind":"diagnosis"}]'; frx 724 "$H2" "$H2" 'p0=0 p1=1 p2=1'
+q add R-7; q set R-7 state=done lane=A branch=fix/R-7 result.pr=727
+q set R-7 'fix_tries=[{"try":1,"head":"'"$H0"'","kind":"review"},{"try":2,"head":"'"$H1"'","kind":"review"}]'; frx 727 "$H2" "$H2" 'p0=0 p1=1 p2=1'
 q set R-5 'fix_tries=[{"try":1,"head":"'"$H1"'","kind":"review"}]'; frx 725 "$H1" "$H1" 'p0=0 p1=1 p2=1'
 frx 726 "$H1" "$H1" 'p0=1 p1=0 p2=0'
 : > "$T/spawns"; : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
@@ -569,8 +609,10 @@ check "DS-281 AC1 and it is not undrafted" '! grep -q "^pr ready 721" "$T/gh-cal
 check "DS-281 AC6 a review with only P2s is not requeued and stays draft for the person, as today" \
   '[ "$(field R-2 state)" = "\"done\"" ] && [ "$(field R-2 fix)" = null ] && [ "$(field R-2 undraft.call)" = "\"person\"" ] && echo "$out" | grep -q "R-2: DRAFT — PR #722 stays draft: its review verdict at 111111111 is not clean (p2=1)"'
 check "DS-384 AC1 a checks try leaves a review fix its own tries: the review try is try 1 of 2" '[ "$(field R-3 fix.try)" = 1 ] && [ "$(field R-3 fix_tries | jq -r ".[1].kind")" = review ]'
-check "DS-281 AC5 after 2 review fix tries it is not requeued again, and is recorded stuck, naming the finding (DS-335 AC2)" \
-  '[ "$(field R-4 state)" = "\"done\"" ] && [ "$(field R-4 fix_tries | jq length)" = 2 ] && [ "$(field R-4 stuck.why | jq -r .)" = "review not clean after 2 fix tries (2 review): 1 P1 — P1: src/money.ts:12         second currency formatter" ]'
+check "DS-281 AC5 after 2 review fix tries and the diagnosis try it is not requeued again, and is recorded stuck, naming the finding (DS-335 AC2)" \
+  '[ "$(field R-4 state)" = "\"done\"" ] && [ "$(field R-4 fix_tries | jq length)" = 3 ] && [ "$(field R-4 stuck.why | jq -r .)" = "review not clean after 2 fix tries (2 review): 1 P1 — P1: src/money.ts:12         second currency formatter (after the diagnosis try at 222222222222)" ]'
+check "DS-1133 AC5 after 2 review fix tries with no diagnosis try yet, the diagnosis try is requeued before the person gets it" \
+  '[ "$(field R-7 state)" = "\"triaged\"" ] && [ "$(field R-7 fix.kind)" = "\"diagnosis\"" ] && [ "$(field R-7 stuck)" = null ] && echo "$out" | grep -qF "diagnosis try: R-7 requeued for PR #727 — diagnose why the review fix tries did not converge: review not clean after 2 fix tries (2 review): 1 P1" && ! echo "$out" | grep -q "R-7: STUCK"'
 check "DS-281 AC5 and it is put to the person" 'echo "$out" | grep -qF "R-4: STUCK — PR #724: review not clean after 2 fix tries (2 review): 1 P1 — P1: src/money.ts:12"'
 check "DS-281 AC4 a try already made for this head is not made again" \
   '[ "$(field R-5 state)" = "\"done\"" ] && [ "$(field R-5 fix_tries | jq length)" = 1 ] && [ "$(field R-5 stuck.why | jq -r .)" = "review not clean after 1 fix try (1 review): 1 P1 — P1: src/money.ts:12         second currency formatter" ]'
@@ -579,8 +621,8 @@ check "DS-281 AC1 a P0 its review body does not list with a file:line is not req
 
 # The next pass spawns the fix worker, its briefing quoting the P1 and not the P2.
 out=$(node "$B/pass.mjs" 2>&1)
-check "DS-281 AC1 the fix worker's task is the review fix, reviewed again on the new head" \
-  'grep -q "^R-1 .*Your task is fix try 1 of 2 on PR #721.*review the new head with desk-review and post that review on the PR" "$T/spawns"'
+check "DS-281 AC1 the fix worker's task is the review fix, its new head reviewed once CI is green (DS-1133 AC4)" \
+  'grep -q "^R-1 .*Your task is fix try 1 of 2 on PR #721.*Skip Stage 4b and post no review of the new head yourself: the pass waits for CI on it" "$T/spawns"'
 check "DS-281 AC1 its briefing quotes the P1 with its file and line" \
   'grep -q "^- P1: src/money.ts:12         second currency formatter$" "$T/state-r/briefings/R-1.md" && ! grep -q "pager.ts" "$T/state-r/briefings/R-1.md"'
 check "DS-281 AC4 a PR whose fix worker is running is not requeued again" '[ "$(field R-1 fix_tries | jq length)" = 1 ] && [ "$(grep -c "^R-1 " "$T/spawns")" = 1 ]'
@@ -878,7 +920,7 @@ q init rg; q set-batch concurrency=5
 for k in 1 2 3; do q add "G-$k"; q set "G-$k" state=done lane=A "branch=fix/G-$k" "result.pr=74$k"; done
 frg 741 "$H1" "$H1" 1
 frg 742 "$H1" "$H1" 1 none
-q set G-3 'fix_tries=[{"try":1,"head":"'"$H0"'","kind":"review"},{"try":2,"head":"'"$H1"'","kind":"review"}]'; frg 743 "$H2" "$H2" 1
+q set G-3 'fix_tries=[{"try":1,"head":"'"$H0"'","kind":"review"},{"try":2,"head":"'"$H1"'","kind":"review"},{"try":1,"head":"'"$H2"'","kind":"diagnosis"}]'; frg 743 "$H2" "$H2" 1
 : > "$T/spawns"; : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-319 AC1 a draft whose review at its head has only a gap is requeued once for a fix worker" \
   '[ "$(field G-1 state)" = "\"triaged\"" ] && [ "$(field G-1 fix.kind)" = "\"review\"" ] && [ "$(field G-1 fix_tries | jq length)" = 1 ] && echo "$out" | grep -q "fix try 1 of 2: G-1 requeued for PR #741 — review not clean: 1 gap"'
@@ -886,11 +928,11 @@ check "DS-319 AC1 the gap is quoted from the review" '[ "$(field G-1 fix.gaps | 
 check "DS-319 AC1 and it is not put to the person, nor undrafted" '! echo "$out" | grep -q "G-1: DRAFT" && ! grep -q "^pr ready 741" "$T/gh-calls"'
 check "DS-319 a review counting a gap it does not list stays draft for the person" \
   '[ "$(field G-2 state)" = "\"done\"" ] && [ "$(field G-2 fix)" = null ] && echo "$out" | grep -q "G-2: DRAFT — PR #742 stays draft: its review verdict at 111111111 is not clean (gaps=1). Settle the findings or gaps on #742"'
-check "DS-319 AC5 after 2 fix tries it is recorded stuck, with the gap the last try's review gives" \
-  '[ "$(field G-3 state)" = "\"done\"" ] && [ "$(field G-3 stuck.why | jq -r .)" = "review not clean after 2 fix tries (2 review): 1 gap — $GAP" ] && echo "$out" | grep -qF "G-3: STUCK — PR #743: review not clean after 2 fix tries (2 review): 1 gap — $GAP"'
+check "DS-319 AC5 after 2 fix tries and the diagnosis try it is recorded stuck, with the gap the last try's review gives" \
+  '[ "$(field G-3 state)" = "\"done\"" ] && [ "$(field G-3 stuck.why | jq -r .)" = "review not clean after 2 fix tries (2 review): 1 gap — $GAP (after the diagnosis try at 222222222222)" ] && echo "$out" | grep -qF "G-3: STUCK — PR #743: review not clean after 2 fix tries (2 review): 1 gap — $GAP (after the diagnosis try at 222222222222)"'
 out=$(node "$B/pass.mjs" 2>&1)
-check "DS-319 AC2 the fix worker's task closes the gap and reviews the new head again" \
-  'grep -q "^G-1 .*Your task is fix try 1 of 2 on PR #741.*close each requirement gap it quotes.*review the new head with desk-review and post that review on the PR" "$T/spawns"'
+check "DS-319 AC2 the fix worker's task closes the gap, its new head reviewed once CI is green (DS-1133 AC4)" \
+  'grep -q "^G-1 .*Your task is fix try 1 of 2 on PR #741.*close each requirement gap it quotes.*Skip Stage 4b and post no review of the new head yourself: the pass waits for CI on it" "$T/spawns"'
 check "DS-319 AC1 its briefing quotes the gap" 'grep -qxF -- "- Gap: $GAP" "$T/state-rg/briefings/G-1.md"'
 # Without autopilot-judgement yes the same review is the person's, as today.
 export DESK_CONFIG="$T/config-r.md" DESK_QUEUE="$T/queue-rn.json" DESK_AUTOPILOT_STATE="$T/state-rn"

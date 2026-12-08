@@ -1,11 +1,11 @@
 // suite: env-secrets (a worktree's env files and a worker's test runs hold no key)
 // layer: L2
 // covers: desk/bin/env-secrets.mjs desk/bin/copy-env.sh
-// covers: desk/bin/with-lock.sh desk/bin/desk-lines.mjs
+// covers: desk/bin/with-lock.sh desk/bin/desk-lines.mjs desk/bin/baseline.mjs
 // DS-1179: copy-env.sh copies each §4 Env files entry without its key variables and keeps every other
 // setting; with-lock.sh runs a worker's command with no key variable in its environment; desk-env lines
 // refuses a worker an env file. Scratch HOME, repo, worktree and lock directory only.
-import { mkdirSync, readFileSync, writeFileSync, statSync, lstatSync, symlinkSync, linkSync, chmodSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync, statSync, lstatSync, symlinkSync, linkSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync, execFileSync } from 'node:child_process';
@@ -64,6 +64,21 @@ t('on Bedrock keepWorker keeps the AWS credentials the worker process signs in w
 t('an install (keepRuntime) never keeps the AWS credentials, Bedrock or not',
   secretEnvNames(bedrockEnv, { keepRuntime: true }), ['AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'OPENAI_API_KEY', 'AWS_BEARER_TOKEN_BEDROCK']);
 t('keepWorker keeps the runtime credentials too', secretEnvNames(runtimeEnv, { keepWorker: true }), ['OPENAI_API_KEY', 'SLACK_BOT_TOKEN']);
+// DS-1144 AC2: a cloud profile or credentials path is a key by name; the worker on Bedrock keeps the AWS ones it signs in with.
+const cloudEnv = { AWS_PROFILE: 'prod', AWS_SHARED_CREDENTIALS_FILE: '/h/.aws/credentials', AWS_WEB_IDENTITY_TOKEN_FILE: '/t', CLOUDSDK_CONFIG: '/h/gc', AZURE_CONFIG_DIR: '/h/az', KUBECONFIG: '/h/k', AWS_REGION: 'eu-west-2', DESK_PROFILE: 'x' };
+t('DS-1144 AC2 a cloud profile or credentials path is a key; a region and a DESK_ name are not',
+  secretEnvNames(cloudEnv), ['AWS_PROFILE', 'AWS_SHARED_CREDENTIALS_FILE', 'AWS_WEB_IDENTITY_TOKEN_FILE', 'CLOUDSDK_CONFIG', 'AZURE_CONFIG_DIR', 'KUBECONFIG']);
+t('DS-1144 AC2 on Bedrock the worker keeps the AWS profile it may sign in with, and nothing else of the cloud',
+  [secretEnvNames({ ...cloudEnv, CLAUDE_CODE_USE_BEDROCK: '1' }, { keepWorker: true }), secretEnvNames(cloudEnv, { keepWorker: true }).length], [['CLOUDSDK_CONFIG', 'AZURE_CONFIG_DIR', 'KUBECONFIG'], 6]);
+t('DS-1144 AC1 a cloud profile in an env file is left out of a worktree copy', stripEnvText('AWS_PROFILE=prod\nAWS_REGION=eu-west-2\n').removed, ['AWS_PROFILE']);
+// DS-1144 AC6: the prefixes free text holds, never more of the key.
+{
+  const { keyPrefixesIn } = await import('../desk/bin/env-secrets.mjs');
+  const body = ['A', 'b3', 'C4', 'd5', 'E6', 'f7', 'G8', 'h9', 'J0', 'k1', 'L2', 'm3'].join('');
+  t('DS-1144 AC6 keyPrefixesIn names each key prefix once, a private key and a service account by kind',
+    keyPrefixesIn(`Bearer sk-${body} then ghp_${body}${body}, sk-${body}x\n-----BEGIN RSA PRIVATE KEY-----\n{"type": "service_account"}`), ['private key', 'service account', 'sk-', 'ghp_']);
+  t('DS-1144 AC6 prose naming a prefix, a short setting or sk-learn holds none', keyPrefixesIn('use sk- keys, sk_test_1, hf_transfer, sk-learn-inference'), []);
+}
 const open = stripEnvText('SITE_NAME="My site\nOPENAI_API_KEY=sk-1\nLOG_LEVEL=debug\n');
 t('AC1 a quote never closed swallows no later line: each is judged on its own',
   [open.removed, open.text], [['OPENAI_API_KEY'], 'SITE_NAME="My site\n# OPENAI_API_KEY left out by desk: workers hold no keys\nLOG_LEVEL=debug\n']);
@@ -275,6 +290,93 @@ if (process.getuid?.() !== 0) {
   chmodSync(wt, 0o755); chmodSync(join(wt, '.env'), 0o600);
   t('--existing: a copy whose keys can be neither taken out nor removed is exit 3, at once', [r3e.status, /may still hold a key/.test(r3e.stderr)], [3, true]);
 }
+// An env file read-only for its owner (chmod 400, 440) is stripped in place, kept with its mode, never removed.
+const wtBefore = readFileSync(join(wt, '.env'), 'utf8');
+const tmpLeft = () => readdirSync(wt).filter((f) => f.startsWith('.env.tmp.'));
+for (const m of [0o400, 0o440]) {
+  writeFileSync(join(wt, '.env'), 'OLD_API_KEY=sk-old\nLOCAL=1\n'); chmodSync(join(wt, '.env'), m);
+  const rro = existingRun(cfg);
+  const kept = existsSync(join(wt, '.env'));
+  t(`--existing strips an env file of mode ${m.toString(8)} in place and keeps its mode`,
+    [rro.status, rro.stderr, kept && readFileSync(join(wt, '.env'), 'utf8'), kept && (statSync(join(wt, '.env')).mode & 0o777).toString(8), tmpLeft()],
+    [0, '', '# OLD_API_KEY left out by desk: workers hold no keys\nLOCAL=1\n', m.toString(8), []]);
+  if (kept) chmodSync(join(wt, '.env'), 0o600);
+}
+{
+  const roPrim = readFileSync(join(repo, '.env'), 'utf8');
+  chmodSync(join(repo, '.env'), 0o400); rmSync(join(wt, '.env'));
+  const rro = spawnSync('bash', [join(BIN, 'copy-env.sh')], { cwd: wt, env: { ...base, DESK_CONFIG: cfg }, encoding: 'utf8' });
+  chmodSync(join(repo, '.env'), 0o600);
+  t('a copy from a primary env file of mode 400 seeds, stripped, with that mode',
+    [rro.status, rro.stderr, readFileSync(join(wt, '.env'), 'utf8').includes('sk-abc'), (statSync(join(wt, '.env')).mode & 0o777).toString(8), readFileSync(join(repo, '.env'), 'utf8') === roPrim],
+    [0, '', false, '400', true]);
+  t('the copy of a mode 400 file leaves no temporary file', tmpLeft(), []);
+  chmodSync(join(wt, '.env'), 0o600); writeFileSync(join(wt, '.env'), wtBefore);
+}
+
+// ---- DS-1375: webhook signing keys stay out of a worktree and out of what a worker prints -------------
+{
+  const whsec = (n) => `whsec_${'Q7w2E9r4T1y6U3i8O5p0A2s7'.slice(n)}${n}`;
+  const hooks = `CLERK_WEBHOOK_SECRET=${whsec(1)}\nSTRIPE_WEBHOOK_SECRET="${whsec(2)}"\nNEXT_PUBLIC_APP_URL=http://localhost:3000\n`;
+  const prim = join(T, 'hooks-repo'), hwt = join(T, 'hooks-wt'), bwt = join(T, 'hooks-base');
+  execFileSync('git', ['init', '-q', '-b', 'main', prim], { env: base });
+  writeFileSync(join(prim, '.gitignore'), '.env*\n');
+  execFileSync('git', ['-C', prim, 'add', '.gitignore'], { env: base });
+  execFileSync('git', ['-C', prim, 'commit', '-q', '-m', 'init'], { env: base });
+  execFileSync('git', ['-C', prim, 'worktree', 'add', '-q', '-b', 'fix/a', hwt], { env: base });
+  execFileSync('git', ['-C', prim, 'worktree', 'add', '-q', '-b', 'batch/b', bwt], { env: base });
+  writeFileSync(join(prim, '.env.local'), hooks);
+  mkdirSync(join(prim, 'apps/web'), { recursive: true });
+  writeFileSync(join(prim, 'apps/web/.env.local'), hooks);
+  const cfgRow = (row) => { const p = join(T, `hooks-${row.length}.md`); writeFileSync(p, readFileSync(cfg, 'utf8').replace(/\| Env files \|.*\n/, `| Env files | ${row} |\n`).replace(repo, prim)); return p; };
+  const both = cfgRow('`.env.local` `apps/web/.env.local`');
+  const held = (dir) => ['.env.local', 'apps/web/.env.local'].filter((f) => existsSync(join(dir, f)) && readFileSync(join(dir, f), 'utf8').includes('whsec_'));
+  const rn = spawnSync('bash', [join(BIN, 'copy-env.sh')], { cwd: hwt, env: { ...base, DESK_CONFIG: both }, encoding: 'utf8' });
+  t('DS-1375 AC1 a worktree seeded from whsec_ files holds neither webhook key, and keeps the other settings',
+    [rn.status, held(hwt), readFileSync(join(hwt, '.env.local'), 'utf8').includes('NEXT_PUBLIC_APP_URL=http://localhost:3000')], [0, [], true]);
+  t('DS-1375 AC1 it names both as left out', /left out, as keys: CLERK_WEBHOOK_SECRET STRIPE_WEBHOOK_SECRET/.test(rn.stdout), true);
+  // The --base path: a batch base's copies made before keys were left out, one at a path the row no
+  // longer lists.
+  writeFileSync(join(bwt, '.env.local'), hooks);
+  mkdirSync(join(bwt, 'apps/web'), { recursive: true });
+  writeFileSync(join(bwt, 'apps/web/.env.local'), hooks);
+  const rb2 = spawnSync('bash', [join(BIN, 'copy-env.sh'), '--base'], { cwd: bwt, env: { ...base, DESK_CONFIG: cfgRow('`.env.local`') }, encoding: 'utf8' });
+  t('DS-1375 AC1 --base takes both webhook keys out of a base\'s copies, one at a path the row does not list included',
+    [rb2.status, held(bwt), readFileSync(join(bwt, 'apps/web/.env.local'), 'utf8').includes('NEXT_PUBLIC_APP_URL=')], [0, [], true]);
+  writeFileSync(join(bwt, 'apps/web/.env.local'), hooks);
+  const rnone = spawnSync('bash', [join(BIN, 'copy-env.sh'), '--base'], { cwd: bwt, env: { ...base, DESK_CONFIG: cfgRow('`none`') }, encoding: 'utf8' });
+  t('DS-1375 AC1 --base with §4 Env files none still strips an env file already there', [rnone.status, held(bwt)], [0, []]);
+  // The batch base's sync (base-sync.mjs seedEnvFiles) runs it on every sync, not only on one that lacks a file.
+  const seedJs = `import { seedEnvFiles } from ${JSON.stringify(join(BIN, 'base-sync.mjs'))}; console.log(JSON.stringify(seedEnvFiles({ main: ${JSON.stringify(prim)}, path: ${JSON.stringify(bwt)} })));`;
+  for (const row of ['`.env.local`', '`none`']) {
+    writeFileSync(join(bwt, '.env.local'), hooks); writeFileSync(join(bwt, 'apps/web/.env.local'), hooks);
+    const rs = spawnSync('node', ['--input-type=module', '-e', seedJs], { cwd: bwt, env: { ...base, DESK_CONFIG: cfgRow(row) }, encoding: 'utf8' });
+    t(`DS-1375 AC1 a base sync whose env files are all there takes their keys out (Env files ${row})`, [rs.status, held(bwt)], [0, []]);
+  }
+  // A later sync, with nothing left to take out, leaves the files untouched, so the base gate's
+  // commands never read one part-written.
+  const ino = () => ['.env.local', 'apps/web/.env.local'].map((f) => statSync(join(bwt, f)).ino);
+  const was = ino();
+  const again = spawnSync('node', ['--input-type=module', '-e', seedJs], { cwd: bwt, env: { ...base, DESK_CONFIG: cfgRow('`.env.local`') }, encoding: 'utf8' });
+  t('DS-1375 a base sync with no key left to take out rewrites no env file', [again.status, ino()], [0, was]);
+
+  // AC2: a worker in that worktree loads the env files and prints its environment. Its process starts
+  // with the variables spawn-worker.sh clears (env-secrets.mjs names --keep-worker; test_lever_pin.mjs
+  // runs it) taken out of the orchestrator's, here holding both keys as a shell that sourced the
+  // primary's file would.
+  const outer = { ...base, CLERK_WEBHOOK_SECRET: whsec(1), STRIPE_WEBHOOK_SECRET: whsec(2) };
+  const cleared = spawnSync('node', [join(BIN, 'env-secrets.mjs'), 'names', '--keep-worker'], { env: outer, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+  const worker = Object.fromEntries(Object.entries(outer).filter(([k]) => !cleared.includes(k)));
+  const loadJs = "const fs=require('fs');for(const f of ['.env.local','apps/web/.env.local'])for(const l of fs.readFileSync(f,'utf8').split('\\n')){const m=/^([A-Za-z_][A-Za-z0-9_]*)=\"?([^\"]*)\"?$/.exec(l);if(m)process.env[m[1]]=m[2];}console.log(JSON.stringify(process.env))";
+  const loadPy = "import os,re\nfor f in ['.env.local','apps/web/.env.local']:\n  for l in open(f).read().split('\\n'):\n    m=re.match(r'^([A-Za-z_][A-Za-z0-9_]*)=\"?([^\"]*)\"?$',l)\n    if m: os.environ[m.group(1)]=m.group(2)\nprint(dict(os.environ))";
+  const runs = [['node -e', 'node', ['-e', loadJs]], ['printenv after a dotenv load', 'bash', ['-c', 'set -a; . ./.env.local; . apps/web/.env.local; printenv']]];
+  if (spawnSync('python3', ['--version']).status === 0) runs.push(['python -c', 'python3', ['-c', loadPy]]);
+  for (const [label, cmd, args] of runs) {
+    const o = spawnSync(cmd, args, { cwd: hwt, env: worker, encoding: 'utf8' });
+    t(`DS-1375 AC2 ${label} in the worktree prints the settings and no whsec_ value`,
+      [o.status, o.stdout.includes('http://localhost:3000'), o.stdout.includes('whsec_')], [0, true, false]);
+  }
+}
 
 // ---- with-lock.sh runs a worker's command with no key -----------------------------------------------
 const lockDir = join(T, 'locks'); mkdirSync(lockDir);
@@ -287,6 +389,20 @@ const envOf = (cls, extra) => {
 t('AC3 a worker\'s test run under the lock holds no key variable, and keeps the rest', envOf('test', { DESK_AUTOPILOT_WORKER: '1' }), ['LOG_LEVEL', 'DESK_EXIT_KEY']);
 t('AC3 so does its nolock command (a dev server)', envOf('nolock', { DESK_AUTOPILOT_WORKER: '1' }), ['LOG_LEVEL', 'DESK_EXIT_KEY']);
 t('outside a worker the environment is left as it is', envOf('nolock', {}), Object.keys(keyEnv));
+// DS-1144 AC4: every command desk starts (DESK_NO_KEYS=1), not only a worker's, holds no key.
+t('DS-1144 AC4 a command desk starts under the lock holds no key variable', envOf('test', { DESK_NO_KEYS: '1' }), ['LOG_LEVEL', 'DESK_EXIT_KEY']);
+{
+  const o = spawnSync('bash', [join(BIN, 'with-lock.sh'), 'nolock', '--', 'env'], { cwd: wt, encoding: 'utf8',
+    env: { ...lockEnv, DESK_NO_KEYS: '1', AWS_PROFILE: 'prod', AWS_SHARED_CREDENTIALS_FILE: '/home/u/.aws/credentials', KUBECONFIG: '/home/u/.kube/config', AWS_REGION: 'eu-west-2' } });
+  const line = (k) => o.stdout.split('\n').find((l) => l.startsWith(`${k}=`)) ?? null;
+  t('DS-1144 AC2/AC4 no cloud profile, and each credentials path points at nothing so no SDK falls back to the default files',
+    ['AWS_PROFILE', 'AWS_SHARED_CREDENTIALS_FILE', 'AWS_CONFIG_FILE', 'KUBECONFIG', 'AWS_EC2_METADATA_DISABLED', 'AWS_REGION'].map(line),
+    [null, 'AWS_SHARED_CREDENTIALS_FILE=/dev/null', 'AWS_CONFIG_FILE=/dev/null', 'KUBECONFIG=/dev/null', 'AWS_EC2_METADATA_DISABLED=true', 'AWS_REGION=eu-west-2']);
+  const { runItem } = await import('../desk/bin/baseline.mjs');
+  const ran = runItem({ bin: BIN, root: wt, dir: '.', cmd: 'env', lock: 'nolock', env: lockEnv });
+  t('DS-1144 AC4 a format, codegen, build or test item desk runs (baseline.mjs runItem) holds no key variable',
+    Object.keys(keyEnv).filter((k) => ran.out.split('\n').some((l) => l.startsWith(`${k}=`))), ['LOG_LEVEL', 'DESK_EXIT_KEY']);
+}
 const fakeBin = join(T, 'fakebin'); mkdirSync(fakeBin);
 writeFileSync(join(fakeBin, 'node'), '#!/bin/sh\nexit 1\n'); chmodSync(join(fakeBin, 'node'), 0o755);
 const failed = spawnSync('bash', [join(BIN, 'with-lock.sh'), 'nolock', '--', 'echo', 'RAN'], { cwd: wt, env: { ...lockEnv, DESK_AUTOPILOT_WORKER: '1', PATH: `${fakeBin}:${process.env.PATH}` }, encoding: 'utf8' });

@@ -288,13 +288,15 @@ q add J-4; q set J-4 state=done result.pr=600
 printf '%s\n' '{"epic":null,"blockers":[{"key":"X-9","category":"new"},{"key":"J-2","category":"new"}]}' > "$T/state-j/triage/J-1.json"
 printf '%s\n' '{"epic":null,"blockers":[]}' > "$T/state-j/triage/J-2.json"
 blocked indeterminate
-printf '%s\n' '{"fields":{"assignee":null}}' > "$T/jira/X-9.json"
+printf '%s\n' '{"fields":{"assignee":null,"updated":"2026-11-03T00:00:00.000+0000"}}' > "$T/jira/X-9.json"
 printf '%s\n' '{"fields":{"issuelinks":[]}}' > "$T/jira/J-2.json"
 : > "$T/jira-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-221 AC1 a draft PR records isDraft, reviewDecision and mergeable as GitHub reports them" \
   '[ "$(field J-4 pr_status | jq -c "[.isDraft, .reviewDecision, .mergeable]")" = "[true,\"REVIEW_REQUIRED\",\"MERGEABLE\"]" ]'
 check "DS-221 AC2 (DS-599) an open blocker outside the batch is recorded with its status category and assignee, read again from Jira; one inside the batch is not" \
-  '[ "$(field J-1 outside_blockers | jq -c .)" = "[{\"key\":\"X-9\",\"category\":\"indeterminate\",\"assignee\":null}]" ] && [ "$(cat "$T/jira-calls")" = "$(printf "search key in (J-1, J-2) 2 --fields=issuelinks,parent --json\nsearch key in (X-9, J-2) 2 --fields=resolution,resolutiondate --json")" ] || { echo "     calls: $(tr "\n" "," < "$T/jira-calls")"; false; }'
+  '[ "$(field J-1 outside_blockers | jq -c .)" = "[{\"key\":\"X-9\",\"category\":\"indeterminate\",\"assignee\":null}]" ] && [ "$(cat "$T/jira-calls")" = "$(printf "search key in (J-1, J-2) 2 --fields=issuelinks,parent --json\nsearch key in (X-9, J-2) 2 --fields=resolution,resolutiondate,updated --json")" ] || { echo "     calls: $(tr "\n" "," < "$T/jira-calls")"; false; }'
+check "DS-1114 AC2 the read of an open blocker records its Jira updated time on the triage record" \
+  '[ "$(jq -r ".blockers[] | select(.key == \"X-9\") | .updated" "$T/state-j/triage/J-1.json")" = "2026-11-03T00:00:00.000+0000" ]'
 check "DS-221 a ticket with no outside blockers records none" '[ "$(field J-2 outside_blockers)" = "[]" ]'
 check "DS-221 AC4 a pass a session ran names session" '[ "$(pass_rec by)" = "\"session\"" ] && [ "$(pass_rec errors)" = 0 ]'
 STATUS_AT=$(field J-4 pr_status.at); SESSION_AT=$(pass_rec at)
@@ -340,7 +342,8 @@ cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 case "\$*" in
   "pr view 600 "*) echo '{"state":"OPEN","url":"https://github.com/acme/widgets/pull/600","isDraft":true,"reviewDecision":"REVIEW_REQUIRED","mergeable":"MERGEABLE","statusCheckRollup":[]}' ;;
-  *"--search X-7 "*) cat "$T/prs-x7.json" ;;
+  # DS-1332: a blocker's PRs are read by state, with no search, and matched to its key in intake.mjs.
+  "pr list "*"--json number,title,headRefName,state,author,baseRefName"*) cat "$T/prs-x7.json" 2>/dev/null || echo '[]' ;;
   "pr list "*) echo '[]' ;;
   *) exit 1 ;;
 esac
@@ -906,14 +909,11 @@ held_on J-64 J-65 new ',"labels":["ben-input"]'
 held_on J-66 J-67 'done'
 held_on J-68 X-69 indeterminate
 held_on J-70 J-71 new
-held_on J-72 J-73 new; touch "$T/refuse-J-73"
-# J-70's held item is put off on the inputs needs-you keys it to now, in the form entries took before
-# blockers were settled: its blocker's Jira status since moving in flight leaves it put off. J-80's was
-# put off while another blocker held it, so the blocker that holds it now has brought it back.
-held_on J-80 J-81 new
-node -e 'import(process.argv[1]).then((m) => { const off = (t, b, cat) => console.log(JSON.stringify(m.putOffEntry({ question: `${t} held`, ticket: t,
+held_on J-72 J-73 new ',"updated":"2026-11-01T00:00:00.000+0000"'; touch "$T/refuse-J-73"
+# J-70's held item is put off on the inputs needs-you keys it to now.
+node -e 'import(process.argv[1]).then((m) => { const off = (t, b, cat) => console.log(JSON.stringify(m.putOffEntry({ question: `${t} held`, ticket: t, cause: "held", subject: "",
   inputs: { ticket: t, need: `held by ${b} (${cat}, in no batch), outside this batch`, blockers: `${b}:${cat === "to do" ? "new" : "indeterminate"}@none` } })));
-  off("J-70", "J-71", "to do"); off("J-80", "J-82", "in progress"); })' "$B/not-now.mjs" > "$T/state-a/not-now.jsonl"
+  off("J-70", "J-71", "to do"); })' "$B/not-now.mjs" > "$T/state-a/not-now.jsonl"
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-569 AC1 the held ticket's open blocker in no batch is admitted to its batch, and its hold is an ordinary one" \
   'grep -qx "admit J-61 --by pass --assign no" "$T/admits-a" && [ "$(field J-61 state)" != null ] && [ "$(field J-60 held_by)" = "\"J-61\"" ] && [ "$(field J-60 held_outside)" = null ] && [ "$(field J-60 outside_blockers)" = "[]" ] && echo "$out" | grep -q "outside blockers: J-61, holding J-60, admitted to this batch"'
@@ -921,14 +921,23 @@ check "DS-569 AC2 a blocker that is the person's step is not admitted, and its t
   '! grep -q "J-65" "$T/admits-a" && [ "$(field J-65 state)" = null ] && [ "$(field J-64 held_outside)" = "\"J-65\"" ]'
 check "DS-569 AC3 a Done blocker admits nothing, and the held ticket is released to start" \
   '! grep -q "J-67" "$T/admits-a" && [ "$(field J-66 state)" = "\"triaged\"" ] && [ "$(field J-66 held_by)" = null ]'
-check "DS-569 a blocker in another Jira project, and one whose held item was put off, are not admitted" \
-  '! grep -q "X-69" "$T/admits-a" && ! grep -q "J-71" "$T/admits-a" && [ "$(field J-70 held_outside)" = "\"J-71\"" ]'
-check "DS-569 a held item put off before its blockers changed is back, so its blocker is admitted" \
-  'grep -qx "admit J-81 --by pass --assign no" "$T/admits-a" && [ "$(field J-80 held_outside)" = null ]'
-check "DS-569 a blocker intake refuses is said with its reason, and the ticket stays held outside" \
-  'grep -qx "admit J-73 --by pass --assign no" "$T/admits-a" && [ "$(field J-72 held_outside)" = "\"J-73\"" ] && [ "$(field J-72 outside_admit_tried)" = "\"J-73\"" ] && echo "$out" | grep -qF "outside blockers: J-73, holding J-72, not admitted to this batch (not admitted J-73: lane C: needs a plan): admit it with /desk-admit J-73"'
+check "DS-569 a blocker in another Jira project is not admitted" '! grep -q "X-69" "$T/admits-a"'
+check "DS-1114 AC1 a held ticket the person put off still has its outside blocker admitted" \
+  'grep -qx "admit J-71 --by pass --assign no" "$T/admits-a" && [ "$(field J-70 held_outside)" = null ]'
+check "DS-569 a blocker intake refuses is said with its reason, and the ticket stays held outside, tried at the blocker's updated time" \
+  'grep -qx "admit J-73 --by pass --assign no" "$T/admits-a" && [ "$(field J-72 held_outside)" = "\"J-73\"" ] && [ "$(field J-72 outside_admit_tried | jq -c .)" = "{\"J-73\":\"2026-11-01T00:00:00.000+0000\"}" ] && echo "$out" | grep -qF "outside blockers: J-73, holding J-72, not admitted to this batch (not admitted J-73: lane C: needs a plan): admit it with /desk-admit J-73"'
 out=$(node "$B/pass.mjs" 2>&1)
-check "DS-569 a refused blocker is not tried again on the next pass" '[ "$(grep -c "J-73" "$T/admits-a")" = 1 ] && [ "$(wc -l < "$T/admits-a" | tr -d " ")" = 3 ]'
+check "DS-1114 AC3 a refused blocker unchanged in Jira is not tried again on the next pass" '[ "$(grep -c "J-73" "$T/admits-a")" = 1 ] && [ "$(wc -l < "$T/admits-a" | tr -d " ")" = 3 ]'
+# The blocker changes in Jira: the read of J-72's blockers records J-73's new updated time.
+printf '{"epic":null,"blockers":[{"key":"J-73","category":"new","updated":"2026-11-02T00:00:00.000+0000"}]}\n' > "$T/state-a/triage/J-72.json"
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1114 AC2 a refused blocker whose Jira updated time changed is tried again" \
+  '[ "$(grep -c "J-73" "$T/admits-a")" = 2 ] && [ "$(field J-72 outside_admit_tried | jq -c .)" = "{\"J-73\":\"2026-11-02T00:00:00.000+0000\"}" ]'
+# A queue from before the field held times keeps it as a pipe list: tried once more, then spent.
+q set J-72 outside_admit_tried=J-73
+out=$(node "$B/pass.mjs" 2>&1); out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1114 a legacy pipe-list try is re-armed once, then recorded at the blocker's updated time" \
+  '[ "$(grep -c "J-73" "$T/admits-a")" = 3 ] && [ "$(field J-72 outside_admit_tried | jq -c .)" = "{\"J-73\":\"2026-11-02T00:00:00.000+0000\"}" ]'
 held_on J-74 J-75 new
 out=$(DESK_BATCH=a node "$B/pass.mjs" 2>&1)
 check "DS-569 in a named batch the blocker is admitted into that batch" 'grep -qx "admit J-75 --by pass --assign no --into a" "$T/admits-a" && [ "$(field J-74 held_outside)" = null ]'
@@ -1102,7 +1111,9 @@ cat > "$T/stub/gh" <<EOF
 #!/bin/sh
 case "\$*" in
   "pr view 91"[0-9]" "*) n=\$(echo "\$*" | cut -d' ' -f3); echo '{"state":"MERGED","url":"https://github.com/acme/widgets/pull/'"\$n"'","mergedAt":"2026-12-01T02:48:00Z","mergeCommit":{"oid":"$MC"},"statusCheckRollup":[]}' ;;
-  "pr list "*"--state open --search DD-5 "*) if [ -f "$T/dd5-open" ]; then echo '[{"number":925,"title":"fix(x): DD-5 the rest","headRefName":"fix/DD-5-rest"}]'; else echo '[]'; fi ;;
+  "pr list "*"--search"*|"pr list "*"--author"*) echo 'GraphQL: API rate limit exceeded for search' >&2; exit 1 ;;
+  "pr list "*"--state open --limit "*) echo "\$*" >> "$T/dd-open-lists"; tl='{"number":930,"title":"fix: tidy the docs","headRefName":"fix/tidy","baseRefName":"main","body":"<!-- desk-pr: body -->","createdAt":"2026-11-30T10:00:00Z","author":{"login":"ben"}}'
+    if [ -f "$T/dd5-open" ]; then echo '[{"number":925,"title":"fix(x): DD-5 the rest","headRefName":"fix/DD-5-rest","baseRefName":"main","author":{"login":"ben"}},'"\$tl"']'; else echo '['"\$tl"']'; fi ;;
   "pr list "*) echo '[]' ;;
   *) exit 1 ;;
 esac
@@ -1126,10 +1137,12 @@ ddconfig(){
 | \`jira-comment\` | Comment | \`yes\` | \`yes\` |\\
 | \`jira-close-own-merged\` | Done on merge | \`yes\` | \`$1\` |#" "$T/config.md" > "$T/config-dd.md"
   printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | `jira` |\n| Ticket key pattern | `DD-[0-9]+` |\n| Done state | `Done` |\n' >> "$T/config-dd.md"
+  # A GitHub handle, so the ticketless step reads the open PRs in the same pass as the Done steps.
+  printf '\n## 1. Identity\n| Field | Value |\n|---|---|\n| GitHub handle | `ben` |\n' >> "$T/config-dd.md"
 }
 ddconfig yes
 export DESK_CONFIG="$T/config-dd.md" DESK_QUEUE="$T/queue-dd.json" DESK_AUTOPILOT_STATE="$T/state-dd"
-mkdir -p "$T/state-dd/logs"; : > "$T/dd-calls"; touch "$T/dd5-open"; q init dd
+mkdir -p "$T/state-dd/logs"; : > "$T/dd-calls"; : > "$T/dd-open-lists"; touch "$T/dd5-open"; q init dd
 for k in 1 2 3 5; do q add "DD-$k"; q set "DD-$k" state=done "result.pr=91$k"; done
 q merged DD-2 2026-12-01T02:48:00Z --pr 912 --by "session orchestrator"
 q merged DD-3 2026-12-01T02:48:00Z --pr 913 --by "merge-driver acme__widgets"
@@ -1152,6 +1165,8 @@ check "DS-1216 and one whose later PR was merged by hand after a rework, seen on
 check "DS-1216 the merge driver's merge, which it already moved, is read Done: no move and no comment" 'grep -q "^get DD-3" "$T/dd-calls" && ! grep -qE "^(transitions|transition|comment|comments) DD-3" "$T/dd-calls" && echo "$out" | grep -qF "DD-3: PR #913 merged, already Done" && [ "$(field DD-3 tracker_done)" != "\"due\"" ]'
 check "DS-1216 a ticket with another PR open on its key is not moved, and stays due" '! grep -q "^transition DD-5" "$T/dd-calls" && echo "$out" | grep -qF "DD-5: PR #915 merged, left in In Progress: #925 still open on the key" && [ "$(field DD-5 tracker_done)" = "\"due\"" ]'
 check "DS-1216 a moved ticket's linked GitHub issues are closed as the driver closes them" 'echo "$out" | grep -q "^DD-1 linked-issues"'
+check "DS-1334 AC5 the tickets' Done steps and the ticketless step share one open-PR list, with no search" \
+  '[ "$(wc -l < "$T/dd-open-lists" | tr -d " ")" = 1 ] && [ "$(bfield ticketless_prs.0.pr)" = 930 ] && [ "$(bfield ticketless_prs.length)" = 1 ] && ! grep -qE -- "--search|--author" "$T/dd-open-lists"'
 rm -f "$T/dd5-open"; : > "$T/dd-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-1216 once no other PR is open on its key, the next pass moves it" 'grep -qx "transition DD-5 31" "$T/dd-calls" && [ "$(field DD-5 tracker_done)" != "\"due\"" ]'
 check "DS-1216 and makes no Done step again for those already moved" '! grep -qE "^(transition|comment|transitions) DD-[12]" "$T/dd-calls" && [ "$(field DD-2 tracker_done)" != "\"due\"" ]'

@@ -43,6 +43,24 @@ vp 201 "$SHA201" "$CLEAN"
 rvloop; rvloop
 check "DS-433 AC2: once a clean verdict is posted at the head, it merges with no other answer" '[ "$(merged)" = 201 ] && grep -qx "201 main $SHA201" "$T/merges.log"'
 
+# ---- DS-1247: a PR's review threads are read once in a loop, and afresh on the next -----------------
+# threads_reads <n>: how many times gh.log sent PR #n's review-threads query.
+threads_reads(){ grep -cF -- "-F n=$1 -f query=" "$T/gh.log"; }
+vp 201 "$SHA202" "$CLEAN"
+rv_prs reads "201|feat/T-201|$SHA201|feat(rail): T-201 live classes|"
+rvloop
+check "DS-1247 AC1: a green PR's feedback and verdict reads send its review-threads query once in the loop" '[ "$(threads_reads 201)" = 1 ] && echo "$out" | grep -q "#201 green at d20111111, HELD with no clean review at its head: its review verdict is for d20222222"'
+# One driver process loops three times: the thread holding it in loop 1 is gone by loop 2, so loop 2 reads
+# it afresh, marks the PR green on its clean verdict, and loop 3 merges it. A read kept from loop 1 would hold it.
+vp 201 "$SHA201" "$CLEAN"
+jq --arg n 201 '.[$n].extra = [{ id: "X", isResolved: false, path: "src/a.txt", line: 1, comments: { nodes: [{ author: { login: "someone" }, body: "a comment", pullRequestReview: null }] } }]' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"
+printf '#!/bin/sh\njq %s "%s/prs.json" > "%s/prs.tmp" && mv "%s/prs.tmp" "%s/prs.json"\n' "'del(.[\"201\"].extra)'" "$T" "$T" "$T" "$T" >"$T/between.1"; chmod +x "$T/between.1"
+: > "$T/gh.log"; rm -f "$T/sleeps"
+out=$(PATH="$T/loopstub:$PATH" FAKE_LOOPS=3 FAKE_BETWEEN="$T/between" DESK_CONFIG="$T/config-rv.md" MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-driver.sh" --tickets "$RV_TICKETS" 2>&1)
+rm -f "$T/between.1" "$T/sleeps"
+check "DS-1247 AC2: in one driver, a thread open in loop 1 holds it" 'echo "$out" | grep -q "#201 has outstanding review feedback (.*, 1 unresolved)"'
+check "DS-1247 AC2: loop 2 reads the threads afresh, so once the thread is gone it merges, with one threads read a loop" '[ "$(merged)" = 201 ] && grep -qx "201 main $SHA201" "$T/merges.log" && [ "$(threads_reads 201)" = 3 ]'
+
 vp 201 "$SHA201" -
 vp 202 "$SHA202" 'p0=0 p1=0 p2=1 deferred=0 gaps=0 unrefuted=0 partial=0'
 vp 203 "$SHA203" 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0' '<!-- desk-review:carried v=1 p2=2 since=d200000000000000000000000000000000000000 -->'
@@ -62,6 +80,26 @@ vp 201 "$SHA201" "$CLEAN"
 rv_prs ac4 "201|feat/T-201|$SHA201|feat(rail): T-201 live classes|"
 RV_CONFIG="$T/config-rv-no.md"; rvloop; rvloop; RV_CONFIG=""
 check "DS-433 AC4: under §3 autopilot-merge no, a green cleanly reviewed feat PR is not merged" '[ -z "$(merged)" ] && [ $rc -eq 1 ] && echo "$out" | grep -q "the driver merges nothing"'
+
+# DS-1133 AC4: with no merge grant, a ready PR's review fix try pushes CI-first, so its green head
+# gets a review try, and the pass does not put that head to the person to merge meanwhile. A red check's
+# fix try after it posts no verdict either, so the head it leaves is still owed the review.
+SHA200=d200000000000000000000000000000000000000
+vp 201 "$SHA201" -
+rv_prs owed "201|fix/T-201|$SHA201|fix: T-201 a bug|"
+q set T-201 "fix={\"try\":1,\"of\":2,\"pr\":201,\"head\":\"$SHA200\",\"kind\":\"checks\",\"what\":\"w\",\"at\":\"2026-12-01T00:00:00Z\",\"finished\":\"2026-12-01T01:00:00Z\"}" \
+  "fix_tries=[{\"try\":1,\"head\":\"d1ffffffffffffffffffffffffffffffffffffff\",\"kind\":\"review\",\"ready\":true,\"what\":\"w\",\"at\":\"2026-11-30T00:00:00Z\"},{\"try\":1,\"head\":\"$SHA200\",\"kind\":\"checks\",\"what\":\"w\",\"at\":\"2026-12-01T00:00:00Z\"}]"
+out=$(DESK_CONFIG="$T/config-rv-no.md" AUTOPILOT_MIN_AVAIL_GB=0 AUTOPILOT_HEALTH_CHECKS=off node "$B/pass.mjs" --json 2>/dev/null); rc=$?
+check "DS-1133 AC4: with no merge grant, the green head a CI-first try left gets a review try, marked owed" '[ "$(qf T-201 .fix.kind)" = rereview ] && [ "$(qf T-201 .fix.owed)" = true ] && [ "$(qf T-201 .fix.head)" = "$SHA201" ] && [ "$(qf T-201 ".fix_tries[-1].ready")" = true ]'
+check "DS-1133 AC4: and it is held, as nothing for the person to do, not put to them to merge" 'echo "$out" | jq -r ".message" | grep -qF "T-201: MERGE HELD — PR #201 is out of draft and green, but this pass sent it a review try" && ! echo "$out" | jq -r ".waiting[]" | grep -q "T-201:"'
+# The same owed head with changes requested on it: whatever route the fix tries step takes, the person is
+# never told to merge it, and the line still says it waits (DS-203's CHANGES REQUESTED keeps its hold).
+vp 201 "$SHA201" -
+rv_prs owedcr "201|fix/T-201|$SHA201|fix: T-201 a bug|CHANGES_REQUESTED 0"
+q set T-201 "fix={\"try\":1,\"of\":2,\"pr\":201,\"head\":\"$SHA200\",\"kind\":\"checks\",\"what\":\"w\",\"at\":\"2026-12-01T00:00:00Z\",\"finished\":\"2026-12-01T01:00:00Z\"}" \
+  "fix_tries=[{\"try\":1,\"head\":\"d1ffffffffffffffffffffffffffffffffffffff\",\"kind\":\"review\",\"ready\":true,\"what\":\"w\",\"at\":\"2026-11-30T00:00:00Z\"},{\"try\":1,\"head\":\"$SHA200\",\"kind\":\"checks\",\"what\":\"w\",\"at\":\"2026-12-01T00:00:00Z\"}]"
+out=$(DESK_CONFIG="$T/config-rv-no.md" AUTOPILOT_MIN_AVAIL_GB=0 AUTOPILOT_HEALTH_CHECKS=off node "$B/pass.mjs" --json 2>/dev/null); rc=$?
+check "DS-1133 AC4: with changes requested on an owed head, the person is never told to merge it" 'echo "$out" | jq -r ".message" | grep -q "^ *T-201: .*do not merge it" && ! echo "$out" | jq -r ".message" | grep "T-201:" | grep -q "merge it yourself"'
 
 vp 201 "$SHA201" "$CLEAN"; vp 202 "$SHA202" "$CLEAN"
 rv_prs ac5 "201|fix/T-201|$SHA201|fix: T-201 a bug|" "202|feat/T-202|$SHA202|feat: T-202 a feature|"
@@ -178,12 +216,26 @@ ep_q zerotime false; jq '."301".mergedAt = "0001-01-01T00:00:00Z"' "$T/prs.json"
 check "DS-1165: nor is gh's unset time recorded" '[ "$(merged)" = 301 ] && [ "$(jq -r .promotion.merged_at "$DESK_QUEUE")" = null ]'
 ep_q draft true; rvloop; rvloop
 check "DS-508 AC2: a draft epic PR is not merged" '[ -z "$(merged)" ] && echo "$out" | grep -q "epic PR #301 draft (still reviewing)"'
+ep_q other false; jq '."301".author = "teammate"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; rvloop; rvloop
+check "DS-1156 AC3: an epic PR by another author is not merged, nor touched by any write" '[ -z "$(merged)" ] && [ ! -s "$T/merges.log" ] && ! grep -Eq "^(pr (merge|update-branch|ready|edit|comment|review|close)|run rerun)" "$T/gh.log" && echo "$out" | grep -q "epic PR #301 is not by tester"'
 vp 301 "$SHA301" -
 ep_q noreview false; rvloop; rvloop
 check "DS-508 AC2: one with no clean review at its head is held for one" '[ -z "$(merged)" ] && echo "$out" | grep -q "#301 green at e30111111, HELD with no clean review at its head"'
 vp 301 "$SHA301" "$CLEAN"
 ep_q carried false; q set T-31 'promotion_hold=deploys the stack — infra/**'; rvloop; rvloop
 check "DS-508 AC3: §4 Merge holds its children carried into the base leave the epic PR to a person" '[ -z "$(merged)" ] && echo "$out" | grep -q "epic PR #301 HELD: its children carried §4 Merge holds into feat/E"'
+check "DS-1157 AC4: out of draft and green, the epic PR held by carried holds records its head for one push" '[ "$(jq -r .promotion.hold_green.head "$DESK_QUEUE")" = "$SHA301" ] && [ "$(jq -r .promotion.hold_green.pr "$DESK_QUEUE")" = 301 ]'
+ep_q carrieddraft true; q set T-31 'promotion_hold=deploys the stack — infra/**'; rvloop; rvloop
+check "DS-1157 AC4: green but still in draft, it records no head, so no push goes out before it is the person's to merge" '[ -z "$(merged)" ] && [ "$(jq -r .promotion.hold_green "$DESK_QUEUE")" = null ] && echo "$out" | grep -q "epic PR #301 HELD: its children carried"'
+jq '."301".draft = false' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; rvloop
+check "DS-1157 AC4: once out of draft at the same head, that head is recorded for its one push" '[ -z "$(merged)" ] && [ "$(jq -r .promotion.hold_green.head "$DESK_QUEUE")" = "$SHA301" ]'
+AT301=$(jq -r .promotion.hold_green.at "$DESK_QUEUE")
+jq '."301".draft = true' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; rvloop
+check "DS-1157 AC4: back in draft, the pushed head'\''s record is kept, so the supervisor does not forget it was sent" '[ "$(jq -r .promotion.hold_green.head "$DESK_QUEUE")" = "$SHA301" ]'
+jq '."301".draft = false' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; rvloop
+check "DS-1157 AC4: out of draft again at that head, the record is unchanged, so it is no second push" '[ "$(jq -r .promotion.hold_green.at "$DESK_QUEUE")" = "$AT301" ]'
+jq '."301".state = "closed"' "$T/prs.json" > "$T/prs.tmp" && mv "$T/prs.tmp" "$T/prs.json"; rvloop
+check "DS-1157 AC4: a closed epic PR clears its record" '[ "$(jq -r .promotion.hold_green "$DESK_QUEUE")" = null ]'
 ep_q open false; q add T-32 Story B; q set T-32 branch=fix/T-32 state=running; q add T-33 Story C; q set T-33 branch=fix/T-33 state=done result.pr=330; rvloop; rvloop
 check "DS-1103 AC4: a child not yet closed out holds the epic PR's merge, named" '[ -z "$(merged)" ] && echo "$out" | grep -q "epic PR #301 HELD: child(ren) T-32, T-33 not yet closed out (merged into feat/E, or dropped from the batch)"'
 ep_q reworked false; q set T-31 result.pr=311 merged_pr=310; rvloop; rvloop

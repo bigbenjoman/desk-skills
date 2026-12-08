@@ -123,12 +123,30 @@ export const pausedLoginMoveOn = (v) => String(v ?? '').trim() === 'on';
 // default's. Off unless the row is exactly `on`: the default's line counts those repos.
 export const HOME_PINNED_LINES_KEY = 'home-pinned-login-lines';
 export const homePinnedLinesOn = (v) => String(v ?? '').trim() === 'on';
-// The lock-priority lever: a base sync's or red-main repair's run (lock-priority.mjs) takes the head of
-// the lock queue and is never skipped after a long wait. `log` only records the would-reorder lines,
-// `on` acts. Anything else, and an unset row, reads as off.
+// The lock-priority lever: with it `on`, a base sync's or red-main repair's run (lock-priority.mjs) is
+// never skipped after a long wait. Anything else, and an unset row, reads as off. Where a repair goes
+// in the queue is lock-order's.
 export const LOCK_PRIORITY_KEY = 'lock-priority-repair';
 const LOCK_PRIORITY_MODES = Object.freeze(['off', 'log', 'on']);
 export const lockPriorityMode = (v) => { const s = String(v ?? '').trim(); return LOCK_PRIORITY_MODES.includes(s) ? s : 'off'; };
+// The lock queue's order (leases.mjs poolOrder): `fifo` serves arrival order; `fifo-repair-bounded`
+// serves a repair's run before the standing ones, except a standing run repairs have passed over
+// lock-repair-pass-limit times, or one waiting past lock-standing-wait-cap-min, which goes before every
+// repair; `shadow` serves arrival order and logs what the bounded order would serve. Anything else,
+// and an unset row, reads as fifo.
+export const LOCK_ORDER_KEY = 'lock-order';
+const LOCK_ORDER_MODES =Object.freeze(['fifo', 'shadow', 'fifo-repair-bounded']);
+export const lockOrderMode = (v) => { const s = String(v ?? '').trim(); return LOCK_ORDER_MODES.includes(s) ? s : 'fifo'; };
+export const LOCK_PASS_LIMIT_KEY = 'lock-repair-pass-limit';
+export const LOCK_PASS_LIMIT = 2;
+export const LOCK_STANDING_CAP_KEY = 'lock-standing-wait-cap-min';
+export const LOCK_STANDING_CAP_MIN = 120;
+// The durable-request lever: a lock request marked resumable keeps its place in the queue when its owner
+// exits, and a slot that frees for it is held for its resume for lock-handoff-min minutes. Off unless `on`.
+export const LOCK_DURABLE_KEY = 'lock-durable-requests';
+export const lockDurableOn = (v) => String(v ?? '').trim() === 'on';
+export const LOCK_HANDOFF_KEY = 'lock-handoff-min';
+export const LOCK_HANDOFF_MIN = 10;
 // Cloud cap: adjust from data (cloud-cap.mjs reads them). Here, as this file imports nothing: some
 // suites run it on its own.
 export const CLOUD_ADJUST_KEY = 'cloud-cap-adjust';
@@ -148,7 +166,12 @@ export function cloudAdjustProblem(raw) {
 // user's answers and read by bench-quota.mjs.
 export const BENCH_CAP_KEY = 'bench-cap-points';
 export const BENCH_RESERVE_KEY = 'bench-reserve-percent';
+// This computer's monthly ceiling on paid test calls (desk-spend.mjs), in dollars, set by its user:
+// $10 on one Mac and $34 on the other, the $44 D6 sets across both. Unset refuses every reservation.
+export const SPEND_CEILING_KEY = 'spend-ceiling-usd';
 const BENCH_RULES = Object.freeze({
+  [SPEND_CEILING_KEY]: { ok: (n) => n >= 0, want: 'a number of US dollars, 0 or more',
+    why: 'US dollars a month that paid test calls from every repo on this computer may spend, read by desk-spend.mjs; every reservation is refused when unset' },
   [BENCH_CAP_KEY]: { ok: (n) => n > 0, want: 'a positive number of points of the weekly allowance',
     why: 'points of each weekly allowance the bench may spend, set in /desk-setup' },
   [BENCH_RESERVE_KEY]: { ok: (n) => n < 100, want: 'a percentage of the weekly allowance from 0 to under 100',
@@ -162,7 +185,7 @@ const BENCH_RULES = Object.freeze({
     why: 'share of the default login\'s 5-hour or 7-day window at which new work moves to the fallback login; 100 when unset' },
   // The lease broker's per-kind lever, read as text rather than a number.
   'lease-kinds': { text: true, problem: (v) => leaseKindsProblem(v),
-    why: 'off, shadow or on for each lease kind desk-env lease decides; a kind not named is shadow' },
+    why: 'off, shadow or on for each lease kind desk-env lease decides; a kind not named is on' },
   [EXPRESS_LANE_KEY]: onOffRule(EXPRESS_LANE_KEY,
     'on gives a small light run (tests/related.sh) one light slot of its own, outside light-lock-max; off when unset'),
   [JOB_TOKENS_KEY]: onOffRule(JOB_TOKENS_KEY,
@@ -171,8 +194,25 @@ const BENCH_RULES = Object.freeze({
     'on ends a worker paused at a usage limit on a login other than its repo\'s and starts it again on the repo\'s login; off when unset, so it waits for its own login\'s reset'),
   [HOME_PINNED_LINES_KEY]: onOffRule(HOME_PINNED_LINES_KEY,
     'on gives each Claude login a repo is pinned to a usage line on desk-q\'s home; off when unset, so the default\'s line counts those repos'),
+  'gh-call-log': onOffRule('gh-call-log',
+    'on has desk\'s gh wrapper log every gh a process desk starts runs to the machine\'s GitHub call log (gh-calls.mjs); off when unset, so those calls go unlogged'),
+  'github-mirror': onOffRule('github-mirror',
+    'on has the GitHub mirror service (mirror/mirror.mjs) keep every configured repo\'s open PRs on disk; off when unset, so the service stays idle and reads nothing'),
+  'github-reserve': onOffRule('github-reserve',
+    'on keeps 15% of each GitHub rate-limit bucket for writes and your own sessions: below it the mirror reads each repo at most every 5 minutes and defers display-only refreshes; off when unset, so the mirror reads as usual'),
+  'github-budget-hold': onOffRule('github-budget-hold',
+    'on holds new worker spawns while the GitHub core or GraphQL budget is below github-reserve\'s reserve (used up, with that row off) and resets over 10 minutes from now; off when unset, so spawns go as usual'),
   [LOCK_PRIORITY_KEY]: { text: true, problem: (v) => (LOCK_PRIORITY_MODES.includes(v) ? null : `\`${LOCK_PRIORITY_KEY}\` is "${v}": want off, log or on`),
-    why: 'log records where a base sync or red-main repair waiting for a lock slot would go to the head of the queue; on moves it there (with lease-kinds slot=on) and never skips its wait; off when unset' },
+    why: 'on never skips the lock wait of a base sync or red-main repair; off when unset (log reads as off: where a repair goes in the queue is lock-order\'s)' },
+  [LOCK_ORDER_KEY]: { text: true, problem: (v) => (LOCK_ORDER_MODES.includes(v) ? null : `\`${LOCK_ORDER_KEY}\` is "${v}": want ${LOCK_ORDER_MODES.join(', ')}`),
+    why: `fifo-repair-bounded serves a base sync or red-main repair waiting for a lock slot before the standing runs, but not before one repairs passed over ${LOCK_PASS_LIMIT_KEY} times or one waiting over ${LOCK_STANDING_CAP_KEY} (with lease-kinds slot=on); shadow keeps arrival order and logs what it would serve; fifo when unset` },
+  [LOCK_PASS_LIMIT_KEY]: { ok: (n) => Number.isInteger(n) && n >= 1, want: 'a whole number of times, 1 or more',
+    why: `times repairs may be served before a standing lock run that waited longer before it goes ahead of every repair, with lock-order fifo-repair-bounded; ${LOCK_PASS_LIMIT} when unset` },
+  [LOCK_STANDING_CAP_KEY]: { ok: (n) => n > 0, want: 'a number of minutes over 0',
+    why: `minutes a standing lock run may wait before it goes ahead of every repair, with lock-order fifo-repair-bounded; ${LOCK_STANDING_CAP_MIN} when unset` },
+  [LOCK_DURABLE_KEY]: onOffRule(LOCK_DURABLE_KEY,
+    'on keeps a resumable lock request in the queue when its owner exits, and holds a freed slot for its resume (with lease-kinds slot=on); off when unset'),
+  [LOCK_HANDOFF_KEY]: { ok: (n) => n > 0, want: 'a number of minutes over 0', why: `minutes a slot freed for a resumable lock request waits for its resume before going to the next request; ${LOCK_HANDOFF_MIN} when unset` },
   // The WSL page-cache reclaim (vmmem-reclaim.mjs): off unless `on`, its gap and interval 3 GB and 5
   // minutes when unset.
   'vmmem-reclaim': onOffRule('vmmem-reclaim',
@@ -213,16 +253,30 @@ const BENCH_RULES = Object.freeze({
 // fails on one that is not).
 export const ON_OFF_KEYS = Object.freeze(Object.keys(BENCH_RULES).filter((k) => BENCH_RULES[k].onOff));
 // The lever rows profileProblems checks, each with what reads as off when its row is wrong.
-const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login']]);
+const LEVER_ROWS = Object.freeze([[EXPRESS_LANE_KEY, 'the express lane stays off'], [JOB_TOKENS_KEY, 'job tokens stay off'], [LOCK_PRIORITY_KEY, 'lock priority stays off'], [LOCK_ORDER_KEY, 'the lock queue stays first in, first out'], [LOCK_DURABLE_KEY, 'lock requests stay dropped when their owner exits'], ['vmmem-reclaim', 'the WSL reclaim stays off'], [PAUSED_LOGIN_MOVE_KEY, 'a paused worker waits on its own login'], [HOME_PINNED_LINES_KEY, 'home shows no line per pinned login'], ['gh-call-log', 'gh calls go unlogged'], ['github-mirror', 'the GitHub mirror stays idle'], ['github-reserve', 'the mirror keeps no reserve'], ['github-budget-hold', 'a low GitHub budget holds no spawn']]);
 
 // ---- lease kinds ------------------------------------------------------------------------------
 // The lease broker's kinds (leases.mjs takes its list from here, as this file cannot import it) and
 // the modes the lease-kinds row sets each to: off takes nothing, shadow grants and logs what it
 // would have refused, on refuses. A kind the row does not name, or names wrongly, reads as
-// DEFAULT_LEASE_MODE, so a typo never turns a kind on.
+// DEFAULT_LEASE_MODE, on, the protected state, so a typo never loosens the guard.
 export const LEASE_KINDS = Object.freeze(['port', 'slot', 'preview-build', 'merge', 'mem']);
 export const LEASE_MODES = Object.freeze(['off', 'shadow', 'on']);
-export const DEFAULT_LEASE_MODE = 'shadow';
+export const DEFAULT_LEASE_MODE = 'on';
+export const LEASE_KINDS_KEY = 'lease-kinds';
+// The lease-kinds row the proposal makes: every kind on.
+export const LEASE_KINDS_ALL_ON = LEASE_KINDS.map((k) => `${k}=on`).join(',');
+// Whether the row sets the slot kind itself, rather than leaving it to DEFAULT_LEASE_MODE.
+export const slotNamed = (raw) => parseLeaseKinds(raw).modes.slot != null;
+// The profile check's line while the slot kind is on only by default and a lock wrapper from an older
+// release, which reads it as shadow and so waits on the lock files alone, is waiting (leases.mjs
+// olderWaiters, [{ pid, release }]): the slot kind stays in shadow until each is gone, so no slot is
+// granted twice. Null when there is none.
+export function olderWaitersProblem(waiters) {
+  if (!waiters?.length) return null;
+  const each = waiters.map((w) => `${w.release ? `release ${w.release}` : 'an older release'}, pid ${w.pid}`).join('; ');
+  return `\`lease-kinds\` leaves slot on by default, but ${waiters.length === 1 ? 'a lock wrapper waits' : `${waiters.length} lock wrappers wait`} on the lock files alone (${each}): slot stays in shadow until ${waiters.length === 1 ? 'it is' : 'they are'} gone`;
+}
 // `port=on slot=shadow` (spaces or commas between entries) -> { modes: { kind: mode }, unknown: [entry] }.
 export function parseLeaseKinds(raw) {
   const modes = {}; const unknown = []; const garbled = new Set();
@@ -243,21 +297,29 @@ export function leaseKindsProblem(raw) {
   if (unknown.length) return `\`lease-kinds\` names ${unknown.length === 1 ? 'an entry' : 'entries'} it does not know: ${unknown.map((e) => `"${e}"`).join(', ')}: want ${want}`;
   return Object.keys(modes).length ? null : `\`lease-kinds\` is empty: want ${want}`;
 }
+// The machine profile check's line for a lease-kinds value: its problem and what a kind it names
+// wrongly reads as, or null.
+export function leaseKindsLine(raw) {
+  const p = raw == null ? null : leaseKindsProblem(raw);
+  return p ? `${p}; a kind it names wrongly reads as ${DEFAULT_LEASE_MODE}` : null;
+}
 // The checks on Sizing rows a person may have edited by hand, one line each: lease-kinds, the
 // admission rows, whose problems end with the locks granting as with lock-admission off, and the
 // express lane's and job tokens' rows.
 // A profile row's value as written (Sizing, else Hardware), TODO and all, or null.
 export const profileValue = (profile, k) => profile?.sizing?.[k]?.value ?? profile?.hardware?.[k]?.value ?? null;
-export function profileProblems(profile) {
+// `olderWaiters` is leases.mjs olderWaiters's, the lock wrappers of an older release waiting now.
+export function profileProblems(profile, { olderWaiters = [] } = {}) {
   const v = profile?.sizing?.['lease-kinds']?.value;
-  const bad = v == null ? null : leaseKindsProblem(v);
+  const bad = leaseKindsLine(v);
+  const older = v != null && slotNamed(v) ? null : olderWaitersProblem(olderWaiters);
   const admit = admissionRows((k) => profileValue(profile, k)).problems.map((p) => `${p}; the locks grant as with \`lock-admission\` off`);
   const levers = LEVER_ROWS.flatMap(([k, off]) => {
     const raw = profile?.sizing?.[k]?.value;
     const p = raw == null ? null : BENCH_RULES[k].problem(String(raw).trim());
     return p ? [`${p}; ${off}`] : [];
   });
-  return [...(bad ? [bad] : []), ...admit, ...levers];
+  return [...(bad ? [bad] : []), ...(older ? [older] : []), ...admit, ...levers];
 }
 // `bench-run-limit-<provider>`: the most runs the bench may start in a rolling week on a provider it
 // has no meter or allowance ledger for, which it otherwise refuses.
@@ -518,6 +580,7 @@ export function propose(hw, r = RULES) {
   add('light-run-gb', ADMISSION_FIXED['light-run-gb'], 'GB one light suite is counted as taking');
   add('admit-max-pressure', ADMISSION_FIXED['admit-max-pressure'], 'no run is let in above a floor at this memory pressure level or over (1 normal, 2 warn, 4 critical)');
   add('admit-ramp-s', ADMISSION_FIXED['admit-ramp-s'], 'seconds a run let in counts against the next, while its load and memory are not yet in the readings');
+  add(LEASE_KINDS_KEY, LEASE_KINDS_ALL_ON, 'every lease kind on: a second taker of a port, lock slot, preview build, merge or memory waits or is refused rather than sharing it; desk-env machine set lease-kinds=<kind>=shadow (or off) turns one back, and a re-write keeps what you set');
   return rows;
 }
 
@@ -661,7 +724,8 @@ export const sizesProposed = (profile) => Object.keys(profile?.hardware ?? {}).l
 export function rewrittenSizing(profile, proposal, drop = []) {
   const proposed = new Set(proposal.map((s) => s.key));
   const sizing = profile?.sizing ?? {};
-  const keeps = (k) => isOverride(sizing[k]) && !drop.includes(k);
+  // The lease-kinds row is a lever the person sets: a re-write keeps whatever the profile holds.
+  const keeps = (k) => (isOverride(sizing[k]) || (k === LEASE_KINDS_KEY && sizing[k] != null)) && !drop.includes(k);
   const overridden = proposal.map((s) => (keeps(s.key) ? { key: s.key, value: sizing[s.key].value, why: sizing[s.key].why } : s));
   // A proposed row that is another's value takes the override kept for that one, so the write never
   // leaves a ceiling under the floor it was proposed as.
@@ -685,6 +749,6 @@ export function hardwareChanges(profile, hw) {
 // Proposed sizes that differ from the profile's; an override is never one (sizingOverrides).
 export function sizingChanges(profile, proposal) {
   return proposal
-    .filter((s) => profile?.sizing?.[s.key] && !isOverride(profile.sizing[s.key]) && profile.sizing[s.key].value !== s.value)
+    .filter((s) => s.key !== LEASE_KINDS_KEY && profile?.sizing?.[s.key] && !isOverride(profile.sizing[s.key]) && profile.sizing[s.key].value !== s.value)
     .map((s) => ({ key: s.key, was: profile.sizing[s.key].value, now: s.value }));
 }

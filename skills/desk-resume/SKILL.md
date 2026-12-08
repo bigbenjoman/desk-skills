@@ -48,6 +48,11 @@ carries on in the same turn. This command is still the way back in after a `/cle
 5. **Continue from its next step** without asking whether to (once step 1 has the handoff). Say in
    one line which step you are resuming, then do it.
 
+Browser reads and design snapshots workers parked on wait for an interactive session rather than
+being pushed, and a session ending lists the ones it did not take. If the handoff or the session's
+context lists any, say so in one line and leave them to `/desk-needs-you`, which takes them, unless
+the handoff's next step is to take them.
+
 ## Red flags
 
 - Asking the person what to do next when the handoff names a next step

@@ -8,7 +8,7 @@
 set -u
 S="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; B="$SRC/desk/bin"
 NODE="$(node -p process.execPath)"
-T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/merge-driver.XXXXXX")"; T="$(cd "$T" && pwd -P)"
 mkdir -p "$T/home" "$T/state" "$T/stub"
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
@@ -74,7 +74,9 @@ if (fs.existsSync('$T/gh.signedout')) { console.error('To get started with GitHu
 if (fs.existsSync('$T/gh.broken')) { console.error('error connecting to api.github.com'); process.exit(1); }
 // A shell command run once, so the queue changes mid-loop: gh.midloop at the review read, between a PR's
 // gate and its merge; gh.atlist at the PR list, once the queue's tickets are read and before any gate.
-const hook = a[0] === 'api' && a.includes('graphql') ? '$T/gh.midloop' : a[1] === 'list' ? '$T/gh.atlist' : null;
+// A PR list with checks (merge-driver-lib.sh pr_list) is a GraphQL page; it counts as the PR list.
+const page = a[0] === 'api' && a.includes('graphql') && a.some((x) => x.includes('query DeskPrPage'));
+const hook = page || a[1] === 'list' ? '$T/gh.atlist' : a[0] === 'api' && a.includes('graphql') ? '$T/gh.midloop' : null;
 if (hook && fs.existsSync(hook)) {
   const c = fs.readFileSync(hook, 'utf8');
   fs.rmSync(hook);
@@ -82,12 +84,62 @@ if (hook && fs.existsSync(hook)) {
 }
 const prs = JSON.parse(fs.readFileSync(F, 'utf8'));
 const out = (x) => console.log(typeof x === 'string' ? x : JSON.stringify(x));
+// A PR's checks as GitHub's statusCheckRollup gives them. A conclusion of QUEUED is a check run not yet
+// started: status QUEUED, no conclusion.
+const rollup = (p) => (p.checks ?? []).map(([name, conclusion, run, job, startedAt]) => ({ __typename: 'CheckRun', name, status: conclusion === 'QUEUED' ? 'QUEUED' : 'COMPLETED', conclusion: conclusion === 'QUEUED' ? null : conclusion, workflowName: 'ci', startedAt,
+  detailsUrl: run ? 'https://github.com/acme/widgets/actions/runs/' + run + '/job/' + (job ?? run) : undefined }));
 if (a[0] === 'pr' && a[1] === 'list') {
+  // DS-1332, DS-1334: an --author or --search list is refused, as GitHub refused searches for 40 minutes
+  // while ordinary reads worked: the driver lists by base and state and filters locally.
+  if (a.includes('--author') || a.includes('--search')) {
+    console.error('GraphQL: API rate limit exceeded for search'); process.exit(1);
+  }
   const listed = Object.entries(prs).filter(([, p]) => p.state === at('--state') && (!a.includes('--base') || p.base === at('--base'))
       && (!a.includes('--head') || p.head === at('--head')) && (!a.includes('--author') || (p.author ?? 'tester') === at('--author')))
-    .map(([n, p]) => ({ number: Number(n), title: p.title ?? 't', headRefName: p.head, baseRefName: p.base, isDraft: p.draft, headRefOid: p.sha, mergeStateStatus: p.mergeState ?? 'CLEAN' }));
+    .map(([n, p]) => ({ number: Number(n), title: p.title ?? 't', headRefName: p.head, baseRefName: p.base, isDraft: p.draft, headRefOid: p.sha, mergeStateStatus: p.mergeState ?? 'CLEAN',
+      reviewDecision: (p.feedback ?? '').split(' ')[0], autoMergeRequest: p.autoMerge ? { enabledAt: '2026-01-01T00:00:00Z' } : null, statusCheckRollup: rollup(p),
+      body: p.body ?? '', createdAt: '2026-11-29T10:00:00Z', author: { login: p.author ?? 'tester' } }))
+    // Only the fields --json names, as gh returns them, so a read of a field never asked for shows.
+    .map((o) => (at('--json') ? Object.fromEntries(at('--json').split(',').map((k) => [k, o[k]])) : o));
   // -q '.[0].number': the first PR's number, or nothing, as gh prints it.
   if (at('-q') === '.[0].number') console.log(listed[0]?.number ?? ''); else out(listed);
+  // gh.afterdependabot: a shell command run once, after the Dependabot list has answered and before any gate.
+  // Only the Dependabot list's fields start number,title,isDraft, whatever state fields follow them.
+  const after = '$T/gh.afterdependabot';
+  if (String(at('--json') ?? '').startsWith('number,title,isDraft,') && fs.existsSync(after)) {
+    const c = fs.readFileSync(after, 'utf8');
+    fs.rmSync(after);
+    require('child_process').execSync(c, { stdio: 'ignore' });
+  }
+} else if (page) {
+  // One page of pr_list's GraphQL list, in prs.json's order as the pr list above gives it: its state from the query's
+  // states, its base, size and cursor (the index to start at) from -f/-F. gh.pagecap: the most PRs a
+  // page may ask before GitHub answers 502, as it did for 100 PRs with their checks.
+  const v = (k) => (a.find((x) => x.startsWith(k + '=')) ?? '').slice(k.length + 1) || null;
+  const q = v('query'), first = Number(v('first')), from = Number(v('after') ?? 0);
+  if (fs.existsSync('$T/gh.pagecap') && first > Number(fs.readFileSync('$T/gh.pagecap', 'utf8'))) {
+    console.error('HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)'); process.exit(1);
+  }
+  const states = /states:\[([A-Z,]+)\]/.exec(q)[1].toLowerCase().split(',');
+  const all = Object.entries(prs).filter(([, p]) => states.includes(p.state) && (v('base') === null || p.base === v('base')));
+  const nodes = all.slice(from, from + first).map(([n, p]) => {
+    const login = p.author ?? 'tester', bot = login.startsWith('app/');
+    return { number: Number(n), title: p.title ?? 't', headRefName: p.head, baseRefName: p.base, isDraft: p.draft, headRefOid: p.sha,
+      mergeStateStatus: p.mergeState ?? 'CLEAN', reviewDecision: (p.feedback ?? '').split(' ')[0] || null,
+      autoMergeRequest: p.autoMerge ? { enabledAt: '2026-01-01T00:00:00Z', enabledBy: { login, id: 'U_' + login } } : null,
+      body: p.body ?? '', createdAt: '2026-11-29T10:00:00Z', author: bot ? { login: login.slice(4) } : { login, id: 'U_' + login, name: login },
+      statusCheckRollup: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: rollup(p).map(({ workflowName, ...c }) => ({ ...c,
+        checkSuite: { workflowRun: { workflow: { name: workflowName } } }, completedAt: c.status === 'COMPLETED' ? c.startedAt ?? null : null })) } } } }] } };
+  });
+  const more = from + first < all.length;
+  out({ data: { repository: { pullRequests: { nodes, pageInfo: { hasNextPage: more, endCursor: more ? String(from + first) : null } } } } });
+  // The Dependabot list's fields start number,title,isDraft (gh.afterdependabot, below).
+  const after = '$T/gh.afterdependabot';
+  if (q.includes('nodes{number,title,isDraft,') && fs.existsSync(after)) {
+    const c = fs.readFileSync(after, 'utf8');
+    fs.rmSync(after);
+    require('child_process').execSync(c, { stdio: 'ignore' });
+  }
 } else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'state') {
   out(String(prs[a[2]]?.state ?? '').toUpperCase());
 } else if (a[0] === 'pr' && a[1] === 'view' && at('--json') === 'mergedAt,headRefName,baseRefName') {
@@ -109,11 +161,9 @@ if (a[0] === 'pr' && a[1] === 'list') {
   out({ state: String(prs[a[2]]?.state ?? '').toUpperCase(), closingIssuesReferences: (prs[a[2]]?.closes ?? []).map((number) => ({ number })) });
 } else if (a[0] === 'pr' && a[1] === 'view') {
   const p = prs[a[2]];
-  out({ number: Number(a[2]), title: p.title ?? 't', headRefOid: p.sha, headRefName: p.head, baseRefName: p.base, isDraft: p.draft,
+  out({ number: Number(a[2]), title: p.title ?? 't', headRefOid: p.sha, headRefName: p.head, baseRefName: p.base, isDraft: p.draft, author: { login: p.author ?? 'tester' },
     state: p.state.toUpperCase(), mergeable: p.mergeState === 'DIRTY' ? 'CONFLICTING' : 'MERGEABLE', mergeStateStatus: p.mergeState ?? 'CLEAN', reviewDecision: (p.feedback ?? '').split(' ')[0], autoMergeRequest: p.autoMerge ? { enabledAt: '2026-01-01T00:00:00Z' } : null,
-    // A conclusion of QUEUED is a check run not yet started: status QUEUED, no conclusion.
-    statusCheckRollup: p.checks.map(([name, conclusion, run, job, startedAt]) => ({ __typename: 'CheckRun', name, status: conclusion === 'QUEUED' ? 'QUEUED' : 'COMPLETED', conclusion: conclusion === 'QUEUED' ? null : conclusion, workflowName: 'ci', startedAt,
-      detailsUrl: run ? 'https://github.com/acme/widgets/actions/runs/' + run + '/job/' + (job ?? run) : undefined })) });
+    statusCheckRollup: rollup(p) });
 } else if (a[0] === 'api' && fs.existsSync('$T/api-out.json') && JSON.parse(fs.readFileSync('$T/api-out.json', 'utf8'))[a[1]] !== undefined) {
   // api-out.json: an endpoint's output as gh prints it with its --jq already applied (the base reads
   // stale-base.mjs makes, base-reads.mjs); a null one is a read GitHub refuses.
@@ -198,6 +248,12 @@ if (a[0] === 'pr' && a[1] === 'list') {
 } else if (a[0] === 'pr' && a[1] === 'ready') {
   prs[a[2]].draft = false;
   fs.writeFileSync(F, JSON.stringify(prs));
+} else if (a[0] === 'pr' && a[1] === 'merge' && a.includes('--disable-auto')) {
+  // "refuseDisarm": GitHub will not turn this PR's auto-merge off.
+  const p = prs[a[2]];
+  if (!p || p.refuseDisarm) { console.error('disarm refused'); process.exit(1); }
+  p.autoMerge = false;
+  fs.writeFileSync(F, JSON.stringify(prs));
 } else if (a[0] === 'pr' && a[1] === 'merge') {
   const p = prs[a[2]];
   // gh.hang: a merge call that does not return for the seconds it holds (30 when empty), merging nothing before then.
@@ -216,6 +272,17 @@ cat > "$T/stub/sleep" <<'EOF'
 echo "$*" >> "$FAKE_SLEEPS"
 kill -TERM "$PPID"
 EOF
+# This sleep, first on PATH, lets the driver loop on: after loop <n> it runs $T/between.<n> where there is
+# one, and it stops the driver after loop $FAKE_LOOPS.
+mkdir -p "$T/loopstub"
+cat > "$T/loopstub/sleep" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "$FAKE_SLEEPS"
+n=$(wc -l < "$FAKE_SLEEPS" | tr -d ' ')
+if [ -x "$FAKE_BETWEEN.$n" ]; then "$FAKE_BETWEEN.$n"; fi
+if [ "$n" -ge "$FAKE_LOOPS" ]; then kill -TERM "$PPID"; fi
+EOF
+chmod +x "$T/loopstub/sleep"
 # pass.mjs runs beside the driver: the fake registry has no live session.
 printf '#!/bin/sh\necho "[]"\n' > "$T/stub/claude"
 chmod +x "$T/stub/gh" "$T/stub/sleep" "$T/stub/claude"
@@ -234,7 +301,8 @@ merged(){ cut -d' ' -f1 "$T/merges.log" 2>/dev/null | paste -sd' ' -; }
 SD="$T/state/merge-driver"
 
 # The fake desk-jira that moves tickets: each ticket's status in jira-status/<key>, In Progress until a
-# transition moves it (by name, or by the id 31 its one transition to Done lists, as the pass moves it); its web links in jira-links/<key> (none without one). A search finds no other ticket.
+# transition moves it (by name, by the id 31 of its transition to Done, as the pass moves it, or by 32 to Review/QA;
+# with $T/jira-transitions, by the ids that file lists and the states they lead to); its web links in jira-links/<key> (none without one). A search finds no other ticket.
 stub_jira_close(){
   mkdir -p "$T/jira-status" "$T/jira-links"
   cat > "$T/stub/desk-jira" <<EOF
@@ -243,8 +311,9 @@ printf '%s\n' "\$*" >> "$T/jira-close.log"
 f="$T/jira-status/\$2"
 case "\$1" in
   get) st="In Progress"; [ -f "\$f" ] && st="\$(cat "\$f")"; jq -n --arg s "\$st" '{fields: {status: {name: \$s}}}' ;;
-  transition) to="\$3"; [ "\$to" = 31 ] && to=Done; printf '%s' "\$to" > "\$f"; echo "\$2 -> \$to" ;;
-  transitions) printf '31\tClose\t-> Done\n' ;;
+  transitions) if [ -f "$T/jira-transitions" ]; then cat "$T/jira-transitions"; else printf '31\tClose\t-> Done\n32\tReview\t-> Review/QA\n'; fi ;;
+  transition) to="\$3"; if [ -f "$T/jira-transitions" ]; then to="\$(awk -F'\t' -v w="\$3" '\$1 == w { sub(/^-> /, "", \$3); print \$3 }' "$T/jira-transitions")"; to="\${to:-\$3}"; elif [ "\$to" = 31 ]; then to=Done; elif [ "\$to" = 32 ]; then to=Review/QA; fi
+    printf '%s' "\$to" > "\$f"; echo "\$2 -> \$to" ;;
   comments) exit 0 ;;
   comment) echo "commented \$2" ;;
   api) k="\${2#api/2/issue/}"

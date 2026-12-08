@@ -1,30 +1,27 @@
 name: macOS
 
 # The full suite on macOS under the system /bin/bash (3.2.57), the bash every Mac running desk has, on
-# pushes to main (coalesced: see concurrency below). Pull requests run every suite they reach on Linux (tests.yml) and, once ready,
-# only the related ones on macOS (macos-pr.yml), so this catches what only macOS or bash 3.2 shows in
-# the rest: a BSD tool's flags, a bash 4 feature at run time. Every job here, like tests.yml, runs
+# main's head four times a day. Pull requests run every suite they reach on Linux only (tests.yml), so
+# this catches what only macOS or bash 3.2 shows: a BSD tool's flags, a bash 4 feature at run time.
+# Every job here, like tests.yml, runs
 # Node 24, the version desk runs on. It is not a required check: no job is
-# named `tests`, so nothing here writes a check the merge gate counts. The schedule is the quiet-day
-# fallback, running the suite only when no push or dispatch run on main passed in the last 24 h
-# (tests/ci_main_red.mjs nightly-due). ci-main-red.yml opens an issue while it is red, cancelled or stale.
+# named `tests`, so nothing here writes a check the merge gate counts. A scheduled run tests main's
+# head only when it is not the commit the lane last tested, green or red (tests/ci_main_red.mjs
+# nightly-due); a dispatch always tests it. One run per push would ask for more macOS runner-hours a
+# day than the repo's 5 runners give.
+# ci-main-red.yml opens an issue while it is red, cancelled or stale, naming the commits since the last green run.
 on:
-  push:
-    branches: [main]
   schedule:
-    - cron: '17 3 * * *'
+    - cron: '17 */6 * * *'
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Push runs share one group: the run in progress finishes, and a newer push replaces the one waiting,
-# which then tests every commit before it. One run per push would ask for more macOS runner-hours a
-# day than the repo's 5 runners give, and PR macOS checks would queue behind them. A replaced run
-# never started a shard, so tests/ci_main_red.mjs passes over it.
-# Scheduled and dispatched runs queue behind each other in their own group.
+# The run in progress finishes, and a newer run replaces the one waiting. A replaced run never started
+# a shard, so tests/ci_main_red.mjs passes over it.
 concurrency:
-  group: macos-${{ github.event_name == 'push' && 'main' || 'nightly' }}
+  group: macos-main
   cancel-in-progress: false
 
 jobs:
@@ -54,7 +51,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           EVENT: ${{ github.event_name }}
         run: |
-          if [ "$EVENT" = schedule ]; then node tests/ci_main_red.mjs nightly-due --github-output
+          if [ "$EVENT" = schedule ]; then node tests/ci_main_red.mjs nightly-due --head "$GITHUB_SHA" --github-output
           else echo due=true >> "$GITHUB_OUTPUT"; fi
       - name: Plan the shards
         id: shards

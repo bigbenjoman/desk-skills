@@ -75,6 +75,7 @@ import {
 import {
   RERUNS_MAX,
   VERDICT_CHECK,
+  absentReviewGates,
   captureTry,
   openFindings,
   prInConflict,
@@ -937,7 +938,7 @@ export function undraftCall(t, pr, cfg) {
     const why = { ...s.behind, ...s.reopen };
     if (Object.keys(why).length) return { call: 'wait', why: `its base ${pr.base} is to be synced or the PR reopened before CI runs: ${Object.entries(why).map(([c, w]) => `required check "${c}" ${w}`).join('; ')}` };
   }
-  // Checks a workflow skips on a draft never go green there, so only the person's undraft runs them.
+  // Checks a workflow skips on a draft never go green there, so only an undraft runs them.
   const skipped = gate.state !== 'pass' && skippedOnly(pr.checks);
   // A red check is a code change for a fix worker, and a head with no verdict to read is a review for a
   // review worker: the pass sends them there (fix-tries.mjs), and to the person once no try is left.
@@ -946,7 +947,10 @@ export function undraftCall(t, pr, cfg) {
   // desk-gate's verdict check reads the review on the head, not the code, so no fix turns it green:
   // red alone, it is a review worker's (below), and beside other red checks the fix worker's review
   // after its fix clears it.
-  const red = gate.state !== 'pass' && !skipped;
+  // Held only by a review gate that never reported, with no verdict at the head to read, the
+  // review is owed: it goes to a review worker (below), not to the person as a check that is not green.
+  const reviewOwed = !v.clean && !v.settle && absentReviewGates({ checks: pr.checks, untriggered: Object.fromEntries((gate.untriggered ?? []).map((c) => [c, true])) }, cfg).length > 0;
+  const red = gate.state !== 'pass' && !skipped && !reviewOwed;
   if (red) {
     const rr = rerunCall(gate, cfg, n);
     if (rr) return (rr.call === 'wait' && stuck()) || rr;
@@ -1016,7 +1020,9 @@ export function undraftCall(t, pr, cfg) {
   // those as a draft waiting on its cells, and this one waits only on the person's undraft.
   const cells = !shots ? '' : shots.queued ? `; the images in its cells wait in desk's upload queue while its uploader is broken (${shots.queued.why}), named in its body`
     : `; the cells desk's upload could not put in (its output is saved in ${shots.crashed.log}) are a follow-on step for after it merges`;
-  if (skipped) return { ...person(`${SKIPPED_ON_DRAFT}${cells}`, `undraft #${n}`), ...past };
+  // Skipped on a draft, the pass undrafts it only where §3 pr-ready is yes, and the person otherwise:
+  // the undraft starts the run, and the merge driver waits for that run (gate.mjs evaluateGate's readyAt).
+  if (skipped && cfg.perm !== 'yes') return { ...person(`${SKIPPED_ON_DRAFT}${cells}`, `undraft #${n}`), ...past };
   const read = plain ? v.verdict : verdict;
   if (cfg.perm === 'yes') return withCarried({ call: 'ready', why: null, note: null, verdict: read, ...past });
   if (cfg.perm === 'ask' && cfg.approved) {

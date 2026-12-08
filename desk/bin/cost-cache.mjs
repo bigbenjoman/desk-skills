@@ -353,7 +353,7 @@ export function awsLines(groups) {
 export const awsCli = (args) => cliJson('aws', args, AWS_TIMEOUT_MS, { ...process.env, AWS_PAGER: '', AWS_MAX_ATTEMPTS: '1' });
 
 // A profile's groups for the period, in at most AWS_MAX_PAGES requests.
-async function costAndUsage(aws, profile, period) {
+export async function costAndUsage(aws, profile, period) {
   const groups = [];
   let token = null;
   for (let page = 0; page < AWS_MAX_PAGES; page++) {

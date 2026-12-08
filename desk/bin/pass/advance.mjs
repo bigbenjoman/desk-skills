@@ -63,6 +63,7 @@
 //   uncommitted {key}              -> how many files git status lists in the worktree, or null unread
 //   fail {key, why, tail, subtype} mark the ticket failed, with the error its session ended in (or null)
 import { expandHome, SCREENSHOT_FILE } from '../desk-env.mjs';
+import { codexAttemptOf, interruptedQuestion } from '../codex-attempt.mjs';
 import { LIVE_READ, HOST_ACTION, needsSession, unnamedForcePush, approvalText } from '../batch-state.mjs';
 import { endedNormally, followOnIn, unreadableFollowOn, workerEnd, budgetStop, hostFault, errorSubtype } from '../harvest.mjs';
 import { noteLine } from '../decisions.mjs';
@@ -73,7 +74,8 @@ import { crashOf } from '../undraft.mjs';
 import { ticketShotDir } from '../evidence.mjs';
 import { SUITE_WAIT_TEXT } from '../suite-wait.mjs';
 import { STAGE7_CONFLICT } from '../fix-tries.mjs';
-import { QUIET_PASSES, WEDGE_PASSES, SUITE_WAIT_CEILING_MS, FRESH_LOG_MS, TOOL_CALL_CEILING_MS, BUDGET_RESUME_USD, WORKER_BUDGET_ROW, sameLogin, liftedHow, untilText, pausedOn, linksLine, deskSteps, staleUpload, parkFollowOn, resumeRefusal, set, say, waitOn, runsInCloud, notOwnPr, foreignQuestion } from './shared.mjs';
+import { reviewWaitOf, reviewWaitText } from '../review-wait.mjs';
+import { QUIET_PASSES, WEDGE_PASSES, SUITE_WAIT_CEILING_MS, FRESH_LOG_MS, TOOL_CALL_CEILING_MS, BUDGET_RESUME_USD, WORKER_BUDGET_ROW, sameLogin, liftedHow, untilText, resumeText, pausedOn, linksLine, deskSteps, staleUpload, parkFollowOn, resumeRefusal, set, say, waitOn, runsInCloud, notOwnPr, foreignQuestion } from './shared.mjs';
 
 // A ticket recorded done on PR `pr` drops any upload step kept for an earlier PR of it (one closed
 // unmerged before a requeue): that PR will never merge, so its step would never be due.
@@ -201,8 +203,14 @@ export function* decideAdvance(s) {
   // flagged NOT PROGRESSING.
   const pauseCap = s.lockAware ? suiteHoldMs(t.stage) : SUITE_WAIT_CEILING_MS;
   const sinceProgress = s.now - Date.parse(t.progress_at);
-  const lockWait = !hungOver && wrote && live && !done && !handoff && !reboot && waitOnly(log.raw, from)
+  const waiting = !hungOver && wrote && live && waitOnly(log.raw, from);
+  const lockWait = waiting && !done && !handoff && !reboot
     ? yield { type: 'suite-wait', key: t.key, worktree: t.worktree } : null;
+  // When it last wrote anything but waiting (a heartbeat, a wait call, harness bookkeeping): the restart
+  // check (pass/deadlines.mjs hungFor) reads a worker with nothing else for twice its deadline as hung.
+  // Only for a worker still at work: one that has ended is the exit handling's. With the registry unread,
+  // as progressOf does, any output counts, so a working worker never reads as hung for want of a read.
+  const output = wrote && (live || !registry.read) && !hungOver && !waiting && !done && !handoff && !reboot && !park ? [`output_at=${new Date(s.now).toISOString()}`] : [];
   const lockHeld = lockWait === 'suite' || lockWait === 'lock';
   if (hungOver) {
     yield set(t.key, `log_bytes=${log.size}`, ...(t.suite_wait_since != null ? ['suite_wait_since=null'] : []));
@@ -217,7 +225,7 @@ export function* decideAdvance(s) {
       yield waitOn(t.key, 'test-lock', `${t.key}: liveness-lock-aware (shadow) would not flag it NOT PROGRESSING: its only output since the last pass is waiting, ${SUITE_WAIT_TEXT[lockWait]}`);
     }
     if (t.suite_wait_since != null) suitePaused = Math.min(Math.max(0, s.now - t.suite_wait_since), pauseCap);
-    yield set(t.key, `log_bytes=${log.size}`, 'idle_passes=0', ...(t.suite_wait_since != null ? ['suite_wait_since=null'] : []));
+    yield set(t.key, `log_bytes=${log.size}`, 'idle_passes=0', ...output, ...(t.suite_wait_since != null ? ['suite_wait_since=null'] : []));
   } else if (pausedOnLimit) {
     // Waiting for the reset is not a stall.
     if (t.idle_passes) yield set(t.key, 'idle_passes=0');
@@ -362,6 +370,9 @@ export function* decideAdvance(s) {
     // The links the worker asked for are made now; any not made join its question, and its follow-ons
     // below (keep-links).
     const question = park.trim();
+    // A review waiting on its repo's reviews subscription (desk-codex exit 76) is reported as that, naming
+    // the subscription and its reset, never as a generic question (review-wait.mjs).
+    const reviewWait = reviewWaitOf({ question });
     const linkNeeds = yield { type: 'settle-links', key: t.key };
     const asked = `${merging?.call === 'ask' ? `${merging.question}. The park: ${question}` : question}${linkNeeds.length ? `. ${linksLine(linkNeeds)}` : ''}`;
     // A park naming a command desk runs itself is relabelled host or follow (step-label.mjs), keeping the
@@ -386,6 +397,10 @@ export function* decideAdvance(s) {
       : yield { type: 'clears-when', key: t.key, question };
     const reg = yield { type: 'register', key: t.key, question, cond: cleared };
     const recommends = yield { type: 'recommends', key: t.key, question };
+    // The ask gate reads the park beside its text classification, and logs both (ask-gate.mjs). Its
+    // route, where it has one, is kept on the park as it was read now: the pass and the decider ask
+    // the person on it.
+    const gate = wedged ? null : yield { type: 'ask-gate', key: t.key, question, recommends };
     // The write it waits for the person to approve, verbatim from its park file, or what that file lacks.
     // The report carries the whole text, so Stage 6c relays it from there rather than the log.
     const approval = yield { type: 'approval', key: t.key, question };
@@ -398,6 +413,7 @@ export function* decideAdvance(s) {
     // A merge question keeps the park's words as its follow-on too, so a merge by hand still lists them.
     yield set(t.key, `park.inputs=${JSON.stringify(reg.inputs)}`, `park.clears_when=${JSON.stringify(cleared)}`,
       ...(recommends ? [`park.recommends=${JSON.stringify(recommends)}`] : []), ...(approve ? [`park.approve=${JSON.stringify(approve)}`] : []),
+      ...(gate ? [`park.gate=${JSON.stringify(gate)}`] : []),
       ...(merging?.call === 'ask' ? [parkFollowOn(park, t.follow_on)] : []));
     // An answer given in that window found no park to act on (answer.mjs early_answer): applied to this
     // park now that it is recorded with its date and inputs, so its ask is answered and its grant or
@@ -413,6 +429,7 @@ export function* decideAdvance(s) {
     if (read) yield say(t.key, 'clears', `${t.key}: parked only on §4 Live reads ${read.reads.join(', ')} at ${read.head.slice(0, 9)}: each runs from the pass's clean checkout of origin/${s.read.branch} (${s.read.checkout}), never the ticket's worktree; requeued once they finish. The park: ${question}`);
     else if (host) yield say(t.key, 'clears', `${t.key}: parked only on §4 Host actions ${host.handler} at ${host.head.slice(0, 9)}: desk's installed handler runs on this computer, never in the ticket's worktree; requeued once it finishes. The park: ${question}`);
     else if (reg.status === 'put_off') yield say(t.key, 'putOff', `${t.key}: ${question} (put off on ${reg.entry.at.slice(0, 10)})${awaiting}`);
+    else if (reviewWait && merging?.call !== 'ask') yield say(t.key, 'parked', `${t.key}: ${reviewWaitText(reviewWait, { pr: t.fix?.pr ?? t.result?.pr ?? null })}${reg.status === 'changed' ? ` — ${reg.line}` : ''}${awaiting}`);
     else yield say(t.key, 'parked', `${t.key}: ${asked}${reg.status === 'changed' ? ` — ${reg.line}` : ''}${awaiting}`);
   } else if (handoff) yield { type: 'handoff', key: t.key, said: handoff, imgs: logImgDir, stopped };
   else if (done) {
@@ -508,15 +525,38 @@ export function* decideAdvance(s) {
     // Killed mid-run, PR open or not: resumed in its own session by the spawn, ahead of new
     // tickets, unless config §3b refuses another resume.
     const killed = !wedged && !endedNormally(log.text) && t.session_id ? (log.mtimeMs < s.bootMs ? REBOOT : DIED) : null;
-    const stop = killed ? resumeRefusal(s.resume, t, killed) : null;
+    // A Codex build cannot be resumed (codex-attempt.mjs): it is never queued to resume.
+    const codex = killed ? codexAttemptOf(t) : null;
+    const stop = killed && !codex ? resumeRefusal(s.resume, t, killed) : null;
     // A log written in the last two minutes, since this computer started, is a worker the registry
     // has not caught up with, not a dead one: resuming it would put two processes on one session.
     if (killed && killed !== REBOOT && s.now - log.mtimeMs < FRESH_LOG_MS) {
       yield say(t.key, 'quiet', `${t.key}: not in the session registry, but its log was written in the last 2 minutes — left running, checked again next pass`);
       return;
     }
-    if (killed && !stop) {
+    // A Codex build whose process is gone with no exit record was interrupted: it waits with its
+    // worktree kept for inspection. One with an exit code ended on its own, and fails below as any
+    // worker that left no marker.
+    if (codex) {
+      const code = yield { type: 'exit-code', key: t.key };
+      if (code == null) {
+        const question = interruptedQuestion(t);
+        yield { type: 'decisions', key: t.key, pr: null };
+        yield { type: 'park', key: t.key, question, killed: true };
+        yield say(t.key, 'parked', `${t.key}: ${question}`);
+        return;
+      }
+    }
+    if (killed && !stop && !codex) {
       yield* setAndSay(t.key, ['state=triaged', 'resume=pending', `resume_why=${killed}`], 'advanced', `${t.key} killed before it finished (${killed}): queued to resume`);
+      return;
+    }
+    // A Codex build that said it failed (codex-worker.mjs failed) built nothing to publish, so an open PR
+    // on its branch (a rebuild requeued with its PR kept) is an earlier worker's, never this one's done.
+    if (errorSubtype(log.text) === 'codex_failed') {
+      const code = yield { type: 'exit-code', key: t.key };
+      yield { type: 'decisions', key: t.key, pr: null };
+      yield { type: 'fail', key: t.key, why: `its Codex build failed (${workerEnd(log.text)}, ${exitText(code)})`, tail: ` — check ${log.path}`, subtype: 'codex_failed' };
       return;
     }
     // No marker is not evidence of failure. A worker can do everything and exit without
@@ -591,18 +631,28 @@ function* linksOnDone(t, pr) {
 // committed and a fresh session starts from its handoff stage, as queue.mjs requeue sends a paused
 // worker whose process is gone (requeue --end-paused ends a live one first). One already on that login
 // waits for its limit, and the batch with it, as before; and while a limit there holds the batch
-// nothing moves onto it. An unfinished fix try never moves: its next worker continues from the head its
-// last one left (worker_head), which a fresh session after a move could not tell from a commit made by
-// hand.
+// nothing moves onto it, unless it is the default and a fallback login takes new sessions over: then
+// they move to fresh sessions on the fallback. An unfinished fix try (a red-main repair's too) moves as
+// any worker does: requeue leaves its worktree uncommitted at the head its worker left (queue.mjs
+// keepPaused), and its fresh worker takes the same try over from there (pass.mjs busyWorktree). A moved
+// worker's limit is noted for the login it left (usage-probe.mjs noteLimit), so no probe of that login
+// runs before the reset its worker was paused until.
 //
 // The snapshot:
 //   tickets    the queue's tickets, by key
 //   holds      the workers the advance step found paused: { key, limit, was, login }
 //   waiting    the tickets that exited at a limit and wait to resume their own session: { key, login }
-//   moves      false unless the machine profile's paused-login-move is on, and false in a repo with a
-//              fallback login: there nothing moves, each worker waiting on its own login as before, since the login new sessions start on may change mid-pass (a limit,
-//              a pacing reading or a refused preflight on the default, pass.mjs fallBackMidPass) and a
-//              moved worker's fresh session could start back on the login it was moved off
+//   moves      in a repo with no fallback login, false unless the machine profile's paused-login-move is
+//              on; in a repo with one, false while new sessions start on the default: there a
+//              worker moves only onto the fallback, once new sessions start there (canFallBack), since
+//              the login new sessions start on may still change mid-pass (a limit, a pacing reading or
+//              a refused preflight on the default, pass.mjs fallBackMidPass) and a fresh session moved
+//              onto the default could start back on the login it was moved off
+//   canFallBack  true in a repo with a fallback login new sessions do not start on yet: a limit holding
+//              the default moves new sessions to it (fall-back), and the workers paused on the default
+//              to fresh sessions there
+//   fallbackLogin  the fallback login while canFallBack, else null: a paused worker on it whose limit
+//              has not lifted keeps work off it
 //   stored     the queue's usage_hold, or null
 //   preLogin   the login a stored preflight hold ran on
 //   repoLogin  the login new sessions start on: only a limit there holds the batch, and a paused
@@ -611,7 +661,9 @@ function* linksOnDone(t, pr) {
 //   now        the time, in ms
 //
 // Actions, beside `set` and `report`:
-//   move-login {key, from}     -> requeue's line when the worker went to a fresh session, else null
+//   fall-back {limit}          -> the fallback login, once new sessions start there, else null
+//   move-login {key, from, limit}  -> requeue's line when the worker went to a fresh session, else null;
+//              once it went, `limit` (the one it was paused at, null when not known) is noted for `from`
 //   keep-holds {keys}          the paused workers' holds still running, which hold the pass's spawns
 //   lifted {limit, login}      -> whether the limit on that login has lifted
 //   usage-hold {hold}          the batch's hold: { type, resetsAt, preflight, login }
@@ -625,16 +677,16 @@ export function* decideUsageLimit(s) {
     yield set(t.key, 'login_move=null', ...(waiting ? ['resume=usage', `resume_why=was waiting to move off login ${from}, which desk no longer does`] : []));
     if (waiting) yield say(t.key, 'advanced', `${t.key}: no longer moved off login ${from}: it resumes its own session there`);
   }
-  const off = (login) => s.moves !== false && !!s.repoLogin && !!login && !sameLogin(s.repoLogin, login);
-  const fixing = (key) => !!s.tickets[key]?.fix && !s.tickets[key].fix.finished;
-  const onto = `this repo's subscription ${s.repoLogin?.name ?? s.repoLogin?.dir}`;
+  let { repoLogin, fallback, moves } = s;
+  const off = (login) => moves !== false && !!repoLogin && !!login && !sameLogin(repoLogin, login);
+  const onto = () => (fallback ? `fallback login ${fallback}` : `this repo's subscription ${repoLogin?.name ?? repoLogin?.dir}`);
   // -> true when the ticket went to a fresh session there; a requeue refused leaves it as it was.
-  function* move(key, from, was, paused = null) {
+  function* move(key, from, was, paused = null, limit = null) {
     // Recorded paused first, as queue.mjs requeue reads it to take the worker as paused at a limit.
     if (paused) yield paused;
-    const out = yield { type: 'move-login', key, from };
+    const out = yield { type: 'move-login', key, from, limit };
     if (out == null) return false;
-    yield say(key, 'advanced', `${key}: ${was} on login ${from.name ?? from.dir}: moved to a fresh session on ${onto} (${out})`);
+    yield say(key, 'advanced', `${key}: ${was} on login ${from.name ?? from.dir}: moved to a fresh session on ${onto()} (${out})`);
     return true;
   }
   const running = [];
@@ -653,30 +705,45 @@ export function* decideUsageLimit(s) {
   const pre = stored?.preflight ? { key: stored.preflight, limit: { type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null }, login: s.preLogin } : null;
   let holding = null;
   for (const h of [...(pre ? [pre] : []), ...running]) {
-    if (sameLogin(s.repoLogin, h.login) && !(yield { type: 'lifted', limit: h.limit, login: h.login })) { holding = h; break; }
+    if (sameLogin(repoLogin, h.login) && !(yield { type: 'lifted', limit: h.limit, login: h.login })) { holding = h; break; }
+  }
+  // A limit holding the default, in a repo with a fallback login that can take new work, moves new
+  // sessions there (pass.mjs fallBackMidPass), and then the workers paused on the default move to fresh
+  // sessions on it rather than wait for its reset. With no fallback that can take them, they wait, as
+  // they do while a worker paused on the fallback shows it at a limit of its own.
+  let fallbackHeld = false;
+  for (const h of holding && s.canFallBack ? running : []) {
+    if (sameLogin(s.fallbackLogin, h.login) && !(yield { type: 'lifted', limit: h.limit, login: h.login })) { fallbackHeld = true; break; }
+  }
+  if (holding && s.canFallBack && !fallbackHeld) {
+    const to = yield { type: 'fall-back', limit: holding.limit };
+    if (to) { repoLogin = to; fallback = to.name; moves = true; holding = null; }
   }
   const holds = [];
   for (const h of running) {
     const mark = h.was?.type !== h.limit.type || h.was?.resets_at !== h.limit.resetsAt
       ? set(h.key, `usage_paused=${JSON.stringify({ type: h.limit.type, resets_at: h.limit.resetsAt })}`) : null;
-    const moving = !holding && off(h.login) && !fixing(h.key);
-    if (moving && (yield* move(h.key, h.login, `paused on ${limitName(h.limit.type)}${untilText(h.limit)}`, mark))) continue;
+    const moving = !holding && off(h.login);
+    if (moving && (yield* move(h.key, h.login, `paused on ${limitName(h.limit.type)}${untilText(h.limit)}`, mark, h.limit))) continue;
     // Marked already when the move was tried; desk-q reads the mark to show the ticket paused.
     holds.push(moving && mark ? { ...h, marked: true } : h);
   }
   for (const w of holding ? [] : s.waiting ?? []) {
-    if (s.tickets[w.key]?.state === 'triaged' && off(w.login) && !fixing(w.key)) yield* move(w.key, w.login, 'waiting to resume its session after a usage limit');
+    const t = s.tickets[w.key];
+    // The limit it exited at, where its pause was marked: noted for its login once it moves.
+    const limit = t?.usage_paused?.resets_at != null ? { type: t.usage_paused.type, resetsAt: t.usage_paused.resets_at } : null;
+    if (t?.state === 'triaged' && off(w.login)) yield* move(w.key, w.login, 'waiting to resume its session after a usage limit', null, limit);
   }
   yield { type: 'keep-holds', keys: holds.map((h) => h.key) };
   for (const h of holds) {
-    yield say(h.key, 'paused', `${h.key} on ${limitName(h.limit.type)}${untilText(h.limit)}, then it resumes, or sooner once a probe call succeeds`);
+    yield say(h.key, 'paused', `${h.key} on ${limitName(h.limit.type)}${untilText(h.limit)}, ${resumeText(h.limit)}`);
     // desk-q reads this to show the ticket paused rather than at its stage.
     if (!h.marked && (h.was?.type !== h.limit.type || h.was?.resets_at !== h.limit.resetsAt)) {
       yield set(h.key, `usage_paused=${JSON.stringify({ type: h.limit.type, resets_at: h.limit.resetsAt })}`);
     }
   }
   if (holding) yield { type: 'usage-hold', hold: { type: holding.limit.type, resetsAt: holding.limit.resetsAt, preflight: holding === pre ? pre.key : null, login: holding.login } };
-  else if (pre && !sameLogin(s.repoLogin, pre.login)) yield say(null, 'advanced', `${limitName(pre.limit.type)} on login ${pre.login.name} no longer holds the batch, as ${s.fallback ? `new workers start on fallback login ${s.fallback}` : 'this repo\'s subscription is another'}: spawns go ahead`);
+  else if (pre && !sameLogin(repoLogin, pre.login)) yield say(null, 'advanced', `${limitName(pre.limit.type)} on login ${pre.login.name} no longer holds the batch, as ${fallback ? `new workers start on fallback login ${fallback}` : 'this repo\'s subscription is another'}: spawns go ahead`);
   else if (pre) yield say(null, 'advanced', `${limitName(pre.limit.type)} lifted (${liftedHow(pre.limit, s.now)}): spawns and resumes go ahead`);
 }
 

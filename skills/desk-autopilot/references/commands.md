@@ -32,7 +32,8 @@ node ~/.claude/desk/bin/run-by.mjs stage4                             # Stage 4:
 node ~/.claude/desk/bin/queue.mjs set-batch supervised=true approved.workers=true   # Stage 4 with the supervisor: only the approvals the user gave
 node ~/.claude/desk/bin/queue.mjs set-batch approved.undraft=true     # Stage 3: §3 pr-ready is ask and the user approved undrafting this batch's clean PRs
 node ~/.claude/desk/bin/queue.mjs set-batch approved.merge=true       # Stage 3: §3 autopilot-merge / pr-merge-green are ask and the user approved merging this batch's green PRs (=false when declined)
-node ~/.claude/desk/bin/desk-env.mjs merge-grant                      # config, batch or none, and why: whether the merge driver may merge this batch
+node ~/.claude/desk/bin/queue.mjs approve-batch --shown <target>:<pr>@<sha>,…   # the person's one tap on the batch's approve-batch item (needs-you records it): pins each head shown and the target
+node ~/.claude/desk/bin/desk-env-cli.mjs merge-grant                  # config, batch or none, and why: whether the merge driver may merge this batch
 node ~/.claude/desk/bin/queue.mjs render                              # status
 node ~/.claude/desk/bin/queue.mjs rebuild ABC-120                     # ledger lever: the batch's queue rebuilt from the log, written to queue.rebuilt.json beside queue.json, and each field that differs (`standing`, or none: this batch)
 node ~/.claude/desk/bin/ask-ledger.mjs                                # ledger lever: every ask the repo's ledger holds (raised, presented, answered, acted), one JSON line each
@@ -45,6 +46,7 @@ node ~/.claude/desk/bin/queue.mjs release ABC-125                     # end that
 node ~/.claude/desk/bin/queue.mjs backfill-holds --dry-run           # once, by hand: lane, size and design parks with no held_by gain their blockers' holds (drop --dry-run to write)
 node ~/.claude/desk/bin/queue.mjs admit ABC-125                      # add one triaged ticket mid-batch (never re-run plan-batch to do it)
 node ~/.claude/desk/bin/queue.mjs adopt flaky-spec-fix 512           # a PR you opened in the batch with no ticket (a flaky-test fix), keyed by a §4 work id or slug: taken in as done on that PR, so the merge driver merges it and the pass and desk-q list it (--filed for the tracker ticket filed for it)
+node ~/.claude/desk/bin/queue.mjs takeover ABC-130 3478 --filed     # a teammate's PR to finish: its head goes to <branch>-takeover, a draft PR of yours opens from it (same title and body, "Takes over #3478"), that PR is adopted, and needs-you asks you to close the original; a PR of yours is adopted as adopt does
 node ~/.claude/desk/bin/intake.mjs run --force                        # standing intake now (§3b Intake query); the supervisor runs it every 15 minutes
 node ~/.claude/desk/bin/intake.mjs admit ABC-128 --by ben --front     # /desk-admit: intake's checks on named tickets, into the supervisor's batch; exit 11 refused
 node ~/.claude/desk/bin/intake.mjs admit ABC-129 --session            # the same, into the batch this session runs (not handed to the supervisor)
@@ -111,3 +113,9 @@ name with its plan as its logs record it, its 5-hour use and reset (or that its 
 7-day use and reset, and when that reading was logged. It is read from the session logs in the
 login's own folder (`codex-usage.mjs`), at no token cost, so a login with no recent call shows its
 last reading; a window past its reset shows no reading.
+
+`node ~/.claude/desk/bin/go-usage.mjs readings` prints each OpenCode Go subscription by number and
+name, with its account, plan and model, whether OpenCode refused its key, its 5-hour, 7-day and
+monthly use and reset times, and why desk would start nothing on it, where it would not. The use is the allowance ledger's (`bench-quota.mjs`), the bench's and
+live workers' own spend on the subscription's model against that model's monthly limit, so use of
+the subscription outside desk is not counted; a subscription no run has spent shows no data.

@@ -16,7 +16,7 @@ import { fallbackAt, queueFile, repoRoot, subscriptionsPath, thisRepoSubscriptio
 import { readQueue } from './batch-state.mjs';
 import { listBatches } from './batches.mjs';
 import { loginOf } from './claude-logins.mjs';
-import { checkLogin, loginEnv, readSubscriptions, repoSubscription, untrustedRepos } from './logins.mjs';
+import { checkLogin, claudeDefaultSubscription, loginEnv, readSubscriptions, repoSubscription, untrustedRepos } from './logins.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 import { defaultFull, fallbackUnusable, liveEmail } from './fallback-login.mjs';
 import { newestReading, usageDir, usagePace } from './usage-pace.mjs';
@@ -61,7 +61,8 @@ export function switchOn(queues, fb, now) {
 
 // Where the repo's new workers start, as pass.mjs decides it (fallback-login.mjs): `sub`'s login, or
 // its fallback login while new work runs there. Read only: no probe runs and nothing is recorded.
-// A switch a pass recorded stands (switchOn). With none, the default is full (defaultFull) when a
+// A switch a pass recorded (switchOn) holds the default full, and the fallback is still judged, as the
+// pass judges it each time. With none, the default is full (defaultFull) when a
 // limit holds it (`limit`, one just met on it, or a queue's usage_hold) or its newest reading is past
 // config §3b "Switch to the fallback login at %" or its pacing headroom; then the fallback takes the
 // work unless fallback-login.mjs fallbackUnusable, the rule pass.mjs fallbackUsable reads too, says it
@@ -71,17 +72,22 @@ export function newWorkLogin(sub, { queues = [], own, limit = null, now = Date.n
   const def = sub.login;
   const fb = sub.source === 'default' && def ? sub.fallback ?? null : null;
   if (!fb || fb.dir === def.dir) return { login: def, fallback: false, why: null };
-  const rec = switchOn(queues, fb, now);
-  if (rec) return { login: fb, fallback: true, why: `default login ${def.name} is ${rec.why ?? 'full'}` };
   let at = 100;
   try { at = fallbackAt().pct; } catch { /* unread: the window full */ }
-  const held = limit && limit.login?.dir === def.dir ? { type: limit.type ?? 'unknown', resetsAt: limit.resetsAt ?? null } : null;
-  const stored = held ? null : holdOn(queues, def, own, now);
-  const hold = held ?? (stored ? { type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null } : null);
-  const reading = newestReading({ files: [loginProbeLog(usageDir(), def)], login: def, now });
-  let pace = null;
-  try { pace = usagePace({ usage: reading.seven_day, now }); } catch { /* unread: no pacing */ }
-  const full = defaultFull({ hold, reading, pace, at, now });
+  // A recorded switch holds the default full until its limit resets, as the pass reads it; the fallback
+  // is still judged afresh below, so one now past the switch share itself takes no new work.
+  const rec = switchOn(queues, fb, now);
+  let full;
+  if (rec) full = { full: true, why: rec.why ?? 'full', limit: { type: rec.type ?? 'unknown', resetsAt: rec.resets_at ?? null } };
+  else {
+    const held = limit && limit.login?.dir === def.dir ? { type: limit.type ?? 'unknown', resetsAt: limit.resetsAt ?? null } : null;
+    const stored = held ? null : holdOn(queues, def, own, now);
+    const hold = held ?? (stored ? { type: stored.type ?? 'unknown', resetsAt: stored.resets_at ?? null } : null);
+    const reading = newestReading({ files: [loginProbeLog(usageDir(), def)], login: def, now });
+    let pace = null;
+    try { pace = usagePace({ usage: reading.seven_day, now }); } catch { /* unread: no pacing */ }
+    full = defaultFull({ hold, reading, pace, at, now });
+  }
   if (!full.full) return { login: def, fallback: false, why: null };
   const no = fallbackUnusable({ fallback: fb, check: checkLogin(fb), full, at, now,
     defEmail: () => def.account ?? liveEmail(checkLogin(def)),
@@ -91,9 +97,13 @@ export function newWorkLogin(sub, { queues = [], own, limit = null, now = Date.n
     : { login: fb, fallback: true, why: `default login ${def.name} is ${full.why}` };
 }
 
-// The repo's subscription, or this computer's default where this repo's config cannot be read.
+// The repo's subscription, or this computer's default where this repo's config cannot be read. A repo
+// that codes on an OpenCode Go or Codex subscription has no Claude login of its own, so its calls, which
+// run on Claude, take the Claude default.
 function subscriptionOf(subs, env) {
-  try { return thisRepoSubscription({ repoSubscription }, subs, env); } catch { return repoSubscription(subs, { value: env.DESK_SUBSCRIPTION, source: 'DESK_SUBSCRIPTION' }); }
+  let sub;
+  try { sub = thisRepoSubscription({ repoSubscription }, subs, env); } catch { sub = repoSubscription(subs, { value: env.DESK_SUBSCRIPTION, source: 'DESK_SUBSCRIPTION' }); }
+  return sub.go || sub.codex ? claudeDefaultSubscription(subs) : sub;
 }
 
 // -> { login, env, wait, refuse, pick }: the login new work starts on (newWorkLogin; null when the call

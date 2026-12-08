@@ -1,0 +1,15 @@
+{
+  "_source": "Hand-written from the published contracts, not a recorded call: OpenCode Go's decision models (https://opencode.ai/docs/console/go/#decision-models: POST /inference/go/systemone/v1/systemone, body {model, state, questions}) and the SystemOneResponse schema Go points to (https://docs.typesafe.ai/api: {model, answers, usage}; a choice answer {type, choice, confidence, probabilities}; a noul answer {type, noul}).",
+  "ok": {
+    "model": "jev-1.14.0",
+    "answers": {
+      "complexity": { "type": "choice", "choice": "medium", "confidence": 0.42, "probabilities": { "low": 0.2, "medium": 0.6, "high": 0.2 } },
+      "ambiguity": { "type": "noul", "noul": 0.31 },
+      "verifiability": { "type": "noul", "noul": 0.77 }
+    },
+    "usage": { "input_tokens": 412, "output_tokens": 3 }
+  },
+  "validation_error": {
+    "detail": [{ "loc": ["body", "state"], "msg": "Field required", "type": "missing" }]
+  }
+}

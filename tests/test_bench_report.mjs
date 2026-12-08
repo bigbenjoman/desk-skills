@@ -97,7 +97,18 @@ const skippedLine = resultsLine({ report: 'r', plans: 'p', figures: renderReport
 t('DS-1200 an arm skipped before any run has no vendor, and the Claude arm stays the baseline',
   [skippedLine.baseline, skippedLine.arms.find((a) => a.arm === 'go-kimi')?.vendor].join(' | '), 'opus | ');
 t('DS-1038 each arm names the tasks it ran, so the gate compares like with like', results[0].arms.every((a) => Array.isArray(a.ran) && a.ran.length > 0), true);
-t('DS-1038 two arms on Claude: no one baseline arm, and why', [results[0].baseline, results[0].baseline_why].join(' | '), ' | it has 2 arms on Claude (opus, sonnet), so no one baseline arm');
+t('DS-1343 two arms on Claude and none named: the one named opus is the baseline, and why', [results[0].baseline, results[0].baseline_why].join(' | '), 'opus | it has 2 arms on Claude (opus, sonnet) and no --baseline-arm, so the one named opus');
+r = run('--tasks', twoArms.set, '--baseline-arm', 'sonnet');
+const named = JSON.parse(readFileSync(join(USAGE, 'bench-results.jsonl'), 'utf8').trim().split('\n').at(-1));
+t('DS-1343 --baseline-arm names the baseline among two arms on Claude', [r.status, named.baseline, named.baseline_why].join(' | '), '0 | sonnet | named by --baseline-arm');
+r = run('--tasks', twoArms.set, '--baseline-arm', 'go-kimi');
+t('DS-1343 --baseline-arm naming no arm on Claude is refused, and no line is written',
+  [r.status, r.stderr.trim(), readFileSync(join(USAGE, 'bench-results.jsonl'), 'utf8').trim().split('\n').length].join(' | '), '2 | --baseline-arm go-kimi is not an arm on Claude in this report (its arms on Claude: opus, sonnet) | 2');
+const fig = (arm, vendor) => ({ arm, model: arm, vendor, accepted: 1, rejected: 0, failed: 0 });
+const ruled = resultsLine({ report: 'r', plans: 'p', figures: [fig('go-kimi', 'opencode-go'), fig('sonnet', 'claude'), fig('pack-4b', 'claude')] });
+t('DS-1343 two arms on Claude, none named opus: the first in arm order, and why', [ruled.baseline, ruled.baseline_why].join(' | '), 'sonnet | it has 2 arms on Claude (sonnet, pack-4b) and no --baseline-arm, so the first in arm order');
+const noClaude = resultsLine({ report: 'r', plans: 'p', figures: [fig('go-kimi', 'opencode-go')] });
+t('DS-1343 no arm on Claude: no baseline arm, and why', [noClaude.baseline, noClaude.baseline_why].join(' | '), ' | it has no arm on Claude');
 const row = (label) => text.split('\n').find((l) => l.startsWith(`| ${label} |`))?.split(' | ').slice(1).map((c) => c.replace(/ \|$/, ''));
 t('AC1 one table holds both arms', text.includes('| Figure | Phase 0 baseline | opus | sonnet |'), true);
 t('AC1 tasks accepted of tasks run, a failed run in neither', row('Tasks accepted, of tasks run').slice(1).join(' / '), '3 of 4 / 2 of 3');

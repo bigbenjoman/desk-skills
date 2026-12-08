@@ -171,9 +171,9 @@ Recommended is `local`; say that `cloud` runs each ticket that needs nothing on 
 Claude Code cloud session, whose tokens and cost are not reported, so its cost cannot be compared
 with local. At `cloud`, run the trust check (`references/step-1-this-computer.md`, *Cloud trust*) and *Cloud environment*.
 
-**Phase 0 levers are not asked.** A new config gets `none` (every lever off). On a re-run keep what
-the row holds, never turning a lever on or off for the user, and run `desk-env levers`: say its `on:`
-line, and any `unknown:` line it prints in one sentence naming each value, which is read as off.
+**Phase 0 levers are not asked.** A new config gets `none` (every lever off). A re-run keeps the row
+as it is and runs `desk-env levers`: say its `on:` line, and any `unknown:` line in one sentence
+naming each value (read as off).
 Codex review is not asked either: a new config gets its Recommended value, and a re-run keeps it.
 
 **The dev-server port is read, not recalled.** Run `desk-env ports --cap <the cap half of the
@@ -204,6 +204,7 @@ location: a path only, never the token.
 - Ask what they want to change instead of re-interviewing. The `MISSING` rows are asked; a
   `STALLS`, `GRANT` or `DONTASK` line is offered as a change, never made without an answer;
   nothing else is asked unless the user names it.
+- A `MISSING` §4 Sentry row: follow step 1's *Sentry*, re-run paragraph too.
 - Each `desk-env drift` line below is offered whether or not the user asked to change the row.
 - An `UNBOUND` line names a §4 Unit tests or Typecheck item with no worker cap (Jest) or no
   `--concurrency` (`turbo run`), so one locked run can take the machine. Offer the bounded

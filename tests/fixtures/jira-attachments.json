@@ -1,0 +1,51 @@
+{
+  "key": "ABC-1",
+  "fields": {
+    "attachment": [
+      {
+        "self": "https://example.atlassian.net/rest/api/2/attachment/10037",
+        "id": "10037",
+        "filename": "design-attach-saved@admin-390@390.png",
+        "author": { "accountId": "557058:00000000-0000-0000-0000-000000000000", "displayName": "A Developer", "active": true, "accountType": "atlassian" },
+        "created": "2026-12-01T15:14:46.935+0000",
+        "size": 186905,
+        "mimeType": "image/png",
+        "content": "https://example.atlassian.net/rest/api/2/attachment/content/10037",
+        "thumbnail": "https://example.atlassian.net/rest/api/2/attachment/thumbnail/10037"
+      },
+      {
+        "self": "https://example.atlassian.net/rest/api/2/attachment/10038",
+        "id": "10038",
+        "filename": "design-attach-saved@old-board@768.png",
+        "author": { "accountId": "557058:00000000-0000-0000-0000-000000000000", "displayName": "A Developer", "active": true, "accountType": "atlassian" },
+        "created": "2026-12-01T15:14:47.102+0000",
+        "size": 90211,
+        "mimeType": "image/png",
+        "content": "https://example.atlassian.net/rest/api/2/attachment/content/10038",
+        "thumbnail": "https://example.atlassian.net/rest/api/2/attachment/thumbnail/10038"
+      },
+      {
+        "self": "https://example.atlassian.net/rest/api/2/attachment/10039",
+        "id": "10039",
+        "filename": "usage-7d-month.png",
+        "author": { "accountId": "557058:00000000-0000-0000-0000-000000000000", "displayName": "A Developer", "active": true, "accountType": "atlassian" },
+        "created": "2026-12-01T15:20:01.000+0000",
+        "size": 186905,
+        "mimeType": "image/png",
+        "content": "https://example.atlassian.net/rest/api/2/attachment/content/10039",
+        "thumbnail": "https://example.atlassian.net/rest/api/2/attachment/thumbnail/10039"
+      },
+      {
+        "self": "https://example.atlassian.net/rest/api/2/attachment/10040",
+        "id": "10040",
+        "filename": "design-attach-saved-spec@admin-390@390.png",
+        "author": { "accountId": "557058:00000000-0000-0000-0000-000000000000", "displayName": "A Developer", "active": true, "accountType": "atlassian" },
+        "created": "2026-12-01T15:21:12.000+0000",
+        "size": 120044,
+        "mimeType": "image/png",
+        "content": "https://example.atlassian.net/rest/api/2/attachment/content/10040",
+        "thumbnail": "https://example.atlassian.net/rest/api/2/attachment/thumbnail/10040"
+      }
+    ]
+  }
+}

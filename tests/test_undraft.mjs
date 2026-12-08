@@ -101,12 +101,21 @@ for (const clean of [null, '', 'TODO (how the local review says clean)', 'none']
   t(`AC4 ${JSON.stringify(clean)} is the person's, set with /desk-setup`, `${c?.call} ${c?.action}`, 'person set it with /desk-setup');
 }
 
-// DS-323 AC3: checks a workflow skips on a draft are not "not green": once the rest holds, the person undrafts it.
-const withChecks = (checks, reviews) => undraftCall(tk, { number: 701, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: '', reviews, checks },
-  { perm: 'yes', localReview: '/code-review', clean: 'no findings', handle: 'ben', required: ['tests'] });
+// DS-323 AC3: checks a workflow skips on a draft are not "not green". DS-1368: once the rest holds, the
+// pass undrafts it where §3 pr-ready lets it, and the person otherwise.
+const withChecks = (checks, reviews, o = {}) => undraftCall(tk, { number: 701, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: '', reviews, checks },
+  { perm: 'yes', localReview: '/code-review', clean: 'no findings', handle: 'ben', required: ['tests'], ...o });
 const skippedTests = [{ name: 'tests', status: 'completed', conclusion: 'skipped' }, { name: 'lint', status: 'completed', conclusion: 'success' }];
-const sk = withChecks(skippedTests.map((c) => ({ ...c, conclusion: 'skipped' })), [review(marker(ALL_ZERO))]);
-t('DS-323 AC3 a clean draft whose every check was skipped is the person\'s to undraft', `${sk?.call} | ${sk?.why} | ${sk?.action}`, 'person | CI does not run on a draft, so its checks were skipped | undraft #701');
+const allSkipped = skippedTests.map((c) => ({ ...c, conclusion: 'skipped' }));
+const sk = withChecks(allSkipped, [review(marker(ALL_ZERO))]);
+t('DS-1368 AC1 a clean draft whose every check was skipped is undrafted under pr-ready yes', `${sk?.call} ${sk?.verdict?.sha === HEAD}`, 'ready true');
+const askd = withChecks(allSkipped, [review(marker(ALL_ZERO))], { perm: 'ask', permKey: 'pr-ready' });
+t('DS-1368 AC2 under pr-ready ask it is the person\'s to undraft, worded as before', `${askd?.call} | ${askd?.why} | ${askd?.action}`, 'person | CI does not run on a draft, so its checks were skipped | undraft #701');
+t('DS-1368 AC2 under pr-ready ask it is the person\'s even with the batch\'s approval', withChecks(allSkipped, [review(marker(ALL_ZERO))], { perm: 'ask', approved: true, permKey: 'pr-ready' })?.call, 'person');
+t('DS-1368 AC1 one with a conflict is not undrafted', undraftCall(tk, { number: 701, head: HEAD, mergeable: 'CONFLICTING', mergeState: 'DIRTY', body: '', reviews: [review(marker(ALL_ZERO))], checks: allSkipped },
+  { perm: 'yes', localReview: '/code-review', clean: 'no findings', handle: 'ben', required: ['tests'], conflictUnreviewed: 'yes' })?.call, 'conflict');
+t('DS-1368 AC3 one with no verdict at its head goes to a review worker', withChecks(allSkipped, [review(marker(ALL_ZERO, OLD), OLD)])?.call, 'review');
+t('DS-1368 AC3 one whose review has gaps goes to a fix worker under autopilot-judgement yes', withChecks(allSkipped, [review(marker(ALL_ZERO.replace('gaps=0', 'gaps=2')))], { judgement: 'yes' })?.call, 'findings');
 // A skipped required check passes, as branch protection counts it, so beside a success the draft is green.
 t('DS-329 AC1 a clean draft whose required check was skipped beside a passing one undrafts', withChecks(skippedTests, [review(marker(ALL_ZERO))])?.call, 'ready');
 t('DS-323 AC3 one whose review is not clean says that instead', withChecks(skippedTests.map((c) => ({ ...c, conclusion: 'skipped' })), [review(marker(ALL_ZERO.replace('gaps=0', 'gaps=2')))])?.why.includes('gaps=2'), true);
@@ -234,6 +243,16 @@ t('DS-410 AC1 the person is told the repo change, not a re-run', `${u410?.call} 
 t('DS-410 the workflows are read for the PR\'s base at its head, with its branch', read410[0], `${FEAT}@aaa from feature/VPL-627`);
 const fixed410 = basePr(FEAT, "[main, 'feat/**']");
 t('DS-410 negative control: a trigger that takes the base keeps today\'s call and words', `${fixed410?.call} | ${fixed410?.why} | ${fixed410?.action}`, 'checks | its checks are not green: required check "tests" has not reported | fix or re-run the checks on #770');
+// DS-1318: a draft held only by a review gate that never reported, with no verdict at its head, goes to a
+// review worker; with a clean verdict there it is still the person's check that is not green.
+{
+  const GATE = '🔐 Review gate';
+  const cfg1318 = { perm: 'yes', localReview: '/code-review', clean: 'no findings', handle: 'ben', required: ['tests', GATE], stateChecks: [{ name: GATE, kind: 'approval' }] };
+  const draft1318 = (reviews, cfg = cfg1318) => undraftCall(tk, { number: 771, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: '', reviews, checks: green }, cfg);
+  t('DS-1318 AC1 a draft held only by a review gate that never reported, no verdict: a review worker', draft1318([])?.call, 'review');
+  t('DS-1318 with a clean verdict at the head it is the person\'s as before', `${draft1318([review(marker(ALL_ZERO))])?.call} ${draft1318([review(marker(ALL_ZERO))])?.why}`, `checks its checks are not green: required check "${GATE}" has not reported`);
+  t('DS-1318 a bare state check missing is the person\'s as before', draft1318([], { ...cfg1318, stateChecks: [{ name: GATE, kind: null }] })?.call, 'checks');
+}
 read410.length = 0;
 const green410 = undraftCall(tk, { number: 770, head: HEAD, base: FEAT, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: '', reviews: [review(marker(ALL_ZERO))], checks: green },
   { perm: 'yes', localReview: '/code-review', clean: 'no findings', handle: 'ben', required: ['tests'], untriggered: () => { read410.push('read'); return {}; } });
@@ -389,7 +408,7 @@ t('DS-327 AC5 setup step 1 proposes §4 Check builds, not prose only', /\*\*Chec
 t('DS-327 AC5 the config template has the row', /^\| Check builds \| /m.test(doc('../desk-config.md')), true);
 const cbDir = scratch('desk-check-builds-');
 writeFileSync(join(cbDir, 'config.md'), '## 4. Tracker\n\n| Field | Value |\n|---|---|\n| Check builds | `Flows image: ./scripts/ensure-flows-image.sh` |\n');
-const cbList = spawnSync('node', [fileURLToPath(new URL('../desk/bin/desk-env.mjs', import.meta.url)), 'list', 'check-builds'],
+const cbList = spawnSync('node', [fileURLToPath(new URL('../desk/bin/desk-env-cli.mjs', import.meta.url)), 'list', 'check-builds'],
   { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: join(cbDir, 'config.md'), DESK_MACHINE: join(cbDir, 'none.md'), HOME: cbDir } });
 t('DS-327 AC5 desk-env reads the row as check-builds', `${cbList.status} ${cbList.stdout.trim()}`, '0 Flows image: ./scripts/ensure-flows-image.sh');
 rmSync(cbDir, { recursive: true, force: true });
@@ -609,9 +628,12 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
   const askPast = shotDraft(spentCrash, two, { ...noUi, perm: 'ask', permKey: 'pr-ready' });
   t('DS-1124 under §3 pr-ready ask the person undrafts it, told the cells are for after the merge', `${askPast?.call} ${askPast?.why.includes("the cells desk's upload could not put in (its output is saved in l) are a follow-on step for after it merges")}`, 'person true');
   t('DS-1124 worded so needs-you reads it as an undraft, not as cells to fill', `${UPLOAD_CRASHED.test(askPast?.why)} ${/screenshot/.test(askPast?.why)}`, 'false false');
-  const skipPast = undraftCall({ key: 'T-1', ...spentCrash }, { number: 740, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: two, reviews: [review(marker(ALL_ZERO))], checks: [{ name: 'tests', status: 'completed', conclusion: 'skipped' }] },
-    { perm: 'yes', localReview: '/desk-review', clean: 'p0=0 p1=0 gaps=0', handle: 'ben', required: ['tests'], ...noUi });
-  t('DS-1124 CI skipped on the draft: the person undrafts it, and the cells still go with it for after the merge', `${skipPast?.call} ${skipPast?.past?.log} ${skipPast?.why.startsWith("CI does not run on a draft, so its checks were skipped; the cells desk's upload could not put in")}`, 'person l true');
+  const skipDraft = (perm) => undraftCall({ key: 'T-1', ...spentCrash }, { number: 740, head: HEAD, mergeable: 'MERGEABLE', mergeState: 'DRAFT', body: two, reviews: [review(marker(ALL_ZERO))], checks: [{ name: 'tests', status: 'completed', conclusion: 'skipped' }] },
+    { perm, permKey: 'pr-ready', localReview: '/desk-review', clean: 'p0=0 p1=0 gaps=0', handle: 'ben', required: ['tests'], ...noUi });
+  const skipPast = skipDraft('ask');
+  t('DS-1124 CI skipped on the draft under pr-ready ask: the person undrafts it, and the cells still go with it for after the merge', `${skipPast?.call} ${skipPast?.past?.log} ${skipPast?.why.startsWith("CI does not run on a draft, so its checks were skipped; the cells desk's upload could not put in")}`, 'person l true');
+  const skipReady = skipDraft('yes');
+  t('DS-1368 AC1 under pr-ready yes the pass undrafts it, the cells still going with it', `${skipReady?.call} ${skipReady?.past?.log}`, 'ready l');
   t('DS-1124 done says the cell waits for after the merge', plan(spentCrash, '_drag a.png_', { evidence: null, ...have(['a.png']), nonUi: true }), "a.png: desk's upload of it crashed on every try (its output is in l), so the PR leaves draft without it and putting it in is a step for after the merge");
   // #1982 AC2: cells whose job waits in an upload queue this release found GitHub's page broken for go
   // out of draft with the PR, UI or not, the body naming the files queued.
@@ -774,7 +796,7 @@ for (const rerun of ['ask', 'no']) t(`DS-402 AC3 ci-rerun ${rerun}, so the pass 
   t('EV the config template has the row', /^\| Evidence workflow \| /m.test(doc('../desk-config.md')), true);
   const evCfg = scratch('desk-evidence-cfg-');
   writeFileSync(join(evCfg, 'config.md'), '## 4. Tracker\n\n| Field | Value |\n|---|---|\n| Evidence workflow | `pr-evidence.yml` |\n');
-  const evList = spawnSync('node', [fileURLToPath(new URL('../desk/bin/desk-env.mjs', import.meta.url)), 'list', 'evidence-workflow'],
+  const evList = spawnSync('node', [fileURLToPath(new URL('../desk/bin/desk-env-cli.mjs', import.meta.url)), 'list', 'evidence-workflow'],
     { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: join(evCfg, 'config.md'), DESK_MACHINE: join(evCfg, 'none.md'), HOME: evCfg } });
   t('EV desk-env reads the row as evidence-workflow', `${evList.status} ${evList.stdout.trim()}`, '0 pr-evidence.yml');
   rmSync(evCfg, { recursive: true, force: true });
@@ -1069,7 +1091,7 @@ t('DS-576 and another login still is', humanReviewed({ reviews: [review('looks o
   const ra = scratch('desk-review-account-');
   const logins = (row) => {
     writeFileSync(join(ra, 'config.md'), `## 4. Tracker\n\n| Field | Value |\n|---|---|\n${row ? `| Review account | ${row} |\n` : ''}`);
-    const r = spawnSync('node', [fileURLToPath(new URL('../desk/bin/desk-env.mjs', import.meta.url)), 'verdict-logins'],
+    const r = spawnSync('node', [fileURLToPath(new URL('../desk/bin/desk-env-cli.mjs', import.meta.url)), 'verdict-logins'],
       { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: join(ra, 'config.md'), DESK_MACHINE: join(ra, 'none.md'), HOME: ra, DESK_GITHUB_HANDLE: 'ben' } });
     return `${r.status} ${r.stdout.trim()}`;
   };

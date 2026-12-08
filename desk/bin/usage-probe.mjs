@@ -9,16 +9,19 @@
 // that login's: probe.log and probe.at for the default login, probe.<login>.log and probe.<login>.at
 // for another, so another login's reading is never read as the default's. A login may be named by its
 // name in the subscriptions file, whatever its rule, as well as given as a login.
-import { mkdirSync, openSync, closeSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+//
+// desk-q's probe and a pass's (probe, probeShared) are not made of a login at a limit whose reset time
+// is known, before that time, nor of one marked signed out until it is signed in again (probeHeld).
+import { mkdirSync, openSync, closeSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { WINDOWS, WINDOW_LABELS, newestReading, stateDirs, usageDir, probeLog, windowUse } from './usage-pace.mjs';
+import { WINDOWS, WINDOW_LABELS, fullWindow, newestReading, stateDirs, usageDir, probeLog, windowUse } from './usage-pace.mjs';
 import { tryBorrowLock } from './borrow.mjs';
 import { sleepSync } from './dir-lock.mjs';
-import { apiRefusal, resetText, usageLimit } from './usage-limit.mjs';
-import { defaultLogin, loginEnv, readSubscriptions } from './logins.mjs';
+import { apiRefusal, limitName, resetText, usageLimit } from './usage-limit.mjs';
+import { checkLogin, defaultLogin, loginEnv, readSubscriptions } from './logins.mjs';
 import { claudeLogins, loginKey } from './claude-logins.mjs';
 import { codexUsageByLogin } from './codex-usage.mjs';
 
@@ -108,6 +111,65 @@ export const noReadingProbeDue = ({ dir = usageDir(), login = null, now = Date.n
   return now - started < PROBE_GAP_MS && !loggedSince(dir, login, started);
 };
 
+// A login marked signed out: probe.out for the default login, probe.<login>.out for another, beside its
+// probe stamp. It is written when a probe is refused (HTTP 401 or 403, usage-limit.mjs apiRefusal) or a
+// sign-in check (logins.mjs checkLogin) finds the login signed out, and removed when a sign-in check
+// next finds it signed in. -> { at, why } | null
+const outMark = (dir, login) => join(dir, `probe${forLogin(login)}.out`);
+function signedOutMark(dir = usageDir(), login = null) {
+  try { const m = JSON.parse(readFileSync(outMark(dir, login), 'utf8')); return m && typeof m === 'object' ? m : null; } catch { return null; }
+}
+function markSignedOut(dir, login, why) {
+  try { mkdirSync(dir, { recursive: true }); writeFileSync(outMark(dir, login), `${JSON.stringify({ at: new Date().toISOString(), why })}\n`); } catch { /* the probe's answer stands without it */ }
+}
+// What a sign-in check found, kept as the login's mark: signed out marks it, signed in clears it, and a
+// check that could not run changes nothing.  -> the check
+export function noteSignIn(login, check, dir = usageDir()) {
+  if (check?.state === 'signed out') markSignedOut(dir, login, `signed out${check.why ? ` (${check.why})` : ''}`);
+  else if (check?.state === 'signed in') { try { unlinkSync(outMark(dir, login)); } catch { /* none */ } }
+  return check;
+}
+
+// The limit the pass holds a login at, kept beside its probe stamp (probe.until, or probe.<login>.until):
+// the reset it names is otherwise only in the logs of the workers paused there, which no probe reads, so
+// once the pass moves the last of them to the fallback login nothing else would keep a probe of the login
+// from running before that reset. A limit with no reset time, or one already past, is not kept, nor one
+// resetting before a note already kept for the login: several workers paused there at different resets
+// leave the latest.
+const untilNote = (dir, login) => join(dir, `probe${forLogin(login)}.until`);
+export function noteLimit(login, limit, dir = usageDir(), now = Date.now()) {
+  if (!(limit?.resetsAt * 1000 > now)) return;
+  let kept = null;
+  try { kept = JSON.parse(readFileSync(untilNote(dir, login), 'utf8')); } catch { /* none noted */ }
+  if (kept?.resetsAt * 1000 > now && kept.resetsAt >= limit.resetsAt) return;
+  try { mkdirSync(dir, { recursive: true }); writeFileSync(untilNote(dir, login), `${JSON.stringify({ type: limit.type ?? 'unknown', resetsAt: limit.resetsAt })}\n`); } catch { /* the pass's own hold stands without it */ }
+}
+
+// Why no probe of the login is made now, or null. A login at a usage limit whose reset time is known is
+// not probed before that time: its last probe's rejection, a window of its newest reading at its limit,
+// or the limit the pass noted for it (noteLimit) names the reset, and the limit holds until then. A
+// login marked signed out is not probed until it is signed in again: a sign-in check, which makes no
+// model call, is run on it here, and clears the mark once it finds it signed in.
+//   -> { why, limit: { type, resetsAt } | null, refused: { status, why } | null } | null
+function probeHeld({ dir = usageDir(), login = null, claude = 'claude', env = process.env, now = Date.now() } = {}) {
+  const mark = signedOutMark(dir, login);
+  if (mark) {
+    const l = asLogin(login) ?? defaultLogin('claude');
+    if (noteSignIn(login, checkLogin(l, { claude, env }), dir).state !== 'signed in') {
+      return { why: `login ${loginName(login)} is marked signed out (${mark.why ?? 'its probe was refused'}, ${mark.at ?? 'time not recorded'}), so it is not probed until it is signed in again`, limit: null, refused: { status: null, why: mark.why ?? 'signed out' } };
+    }
+  }
+  let last = null;
+  try { last = probeAnswer(readFileSync(loginProbeLog(dir, login), 'utf8'), null).limit; } catch { /* no probe log yet */ }
+  let noted = null;
+  try { noted = JSON.parse(readFileSync(untilNote(dir, login), 'utf8')); } catch { /* none noted */ }
+  const w = fullWindow(readLoginUsage({ login, dir, now }), now);
+  const limit = [last, noted].map((l) => (l?.resetsAt != null && l.resetsAt * 1000 > now ? { type: l.type, resetsAt: l.resetsAt } : null))
+    .concat(w ? { type: w.type, resetsAt: w.resetsAt } : null)
+    .filter(Boolean).reduce((a, b) => (a && a.resetsAt >= b.resetsAt ? a : b), null);
+  return limit ? { why: `login ${loginName(login)} is at ${limitName(limit.type)} until ${resetText(limit.resetsAt)}, so it is not probed before then`, limit, refused: null } : null;
+}
+
 // The probe's environment: the caller's without ANTHROPIC_API_KEY, in the login's folder when given one,
 // on the 5-minute prompt cache, as a one-request call never reads a cache an hour later.
 export function probeEnv(env = process.env, login = null) {
@@ -135,6 +197,8 @@ function claimProbeStart({ dir, lockDir, login, now }) {
 // start time is read and written under a lock, so two windows reaching a probe together start one
 // between them. `done` is called when it exits.  -> { ran: true } | { ran: false, why }
 export async function probe({ dir = usageDir(), lockDir = E.lockDir(), claude = 'claude', env = process.env, login = null, now = Date.now(), done = () => {} } = {}) {
+  const held = probeHeld({ dir, login, claude, env, now });
+  if (held) return { ran: false, why: held.why };
   const claim = claimProbeStart({ dir, lockDir, login, now });
   if (!claim.mine) return { ran: false, why: claim.started != null ? 'one started under a minute ago' : 'another desk-q is starting one' };
   // Written beside the last output and moved over it at exit, so the last reading stays while it runs.
@@ -161,7 +225,7 @@ export async function probe({ dir = usageDir(), lockDir = E.lockDir(), claude = 
 // whatever the limit's reset time says, since a switch to another subscription lifts it early. Its
 // output is kept as the login's probe log, so desk-q's reading is as fresh as the answer.
 // `refused` is the API turning the call away with HTTP 401 or 403 (usage-limit.mjs apiRefusal), which
-// no reset time lifts.
+// no reset time lifts: it marks the login signed out (signedOutMark).
 //   -> { ok: true } | { ok: false, limit: { type, resetsAt } | null, refused: { status, why } | null, why }
 // Its stamp is written as the call ends, before its log, and only with output to log: a pass that finds
 // the stamp under a minute old waits for a log written since it (probeShared), so one with no log to
@@ -184,7 +248,9 @@ function runProbe({ dir, claude, env, login, timeoutMs, stampEnd = false }) {
       renameSync(part, log);
     }
   } catch { /* the answer stands without the reading */ }
-  return probeAnswer(out, r, claude);
+  const a = probeAnswer(out, r, claude);
+  if (a.refused) markSignedOut(dir, login, a.refused.why);
+  return a;
 }
 
 // What one probe's output says: has the limit lifted?  `r` is how the call ended (spawnSync's status,
@@ -224,8 +290,11 @@ function answerSince(dir, login, since) {
 // by another pass or a desk-q window, is not repeated: this waits for that probe's answer, up to its
 // own time limit, and judges on it (`shared: true`). One that never answers keeps the hold, saying
 // so. Only the pass probes this way; health's sign-in check and bench-quota call probeNow directly.
+// A login probeHeld holds is not probed: its answer is `held: true`, with the limit that holds it.
 //   -> probeNow's answer, with `shared: true` when it is another probe's
 export function probeShared({ dir = usageDir(), lockDir = E.lockDir(), claude = 'claude', env = process.env, login = null, timeoutMs = 120_000, pollMs = 1000 } = {}) {
+  const held = probeHeld({ dir, login, claude, env });
+  if (held) return { ok: false, limit: held.limit, refused: held.refused, held: true, why: held.why };
   const until = Date.now() + timeoutMs;
   let started;
   for (;;) {

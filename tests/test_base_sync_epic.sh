@@ -90,6 +90,8 @@ const a = process.argv.slice(2);
 const at = (f) => a[a.indexOf(f) + 1];
 fs.appendFileSync('$T/ghlog', a.join(' ') + '\n');
 const file = (n, ext = 'json') => '$T/ep/' + n + '.' + ext;
+// DS-1246: desk's gh wrapper holding a read for an empty bucket, exit 75.
+if (a[0] === 'pr' && a[1] === 'list' && fs.existsSync('$T/ep/list.held')) { console.error('desk gh wrapper: this background read was not sent'); process.exit(75); }
 if (a[0] === 'pr' && a[1] === 'view' && fs.existsSync(file(a[2]))) {
   const p = JSON.parse(fs.readFileSync(file(a[2]), 'utf8'));
   console.log(at('--jq') === '.state' ? p.state : JSON.stringify(p));
@@ -118,6 +120,10 @@ node "$B/queue.mjs" set T-1 state=done result.pr=801 merged_at=2026-11-06T10:00:
 echo '{"state":"MERGED","mergedAt":"2026-11-06T10:00:00Z"}' > "$T/ep/801.json"
 node "$B/queue.mjs" add T-2 >/dev/null
 node "$B/queue.mjs" set T-2 state=parked 'park={"question":"held by orchestrator: behind T-1, E-8"}' 'held_by=T-1|E-8' held_outside=E-8 >/dev/null
+touch "$T/ep/list.held"; pass
+check "DS-1246 AC5 a held list of the promotion PRs is unread: nothing created or recorded, and the pass says why" \
+  '! grep -q "^pr create" "$T/ghlog" && [ "$(jq -r .promotion.pr "$DESK_QUEUE")" = null ] && [ "$(jq -r .promotion.why "$DESK_QUEUE")" = null ] && [[ "$out" == *"epic PR: not opened this pass — its PRs could not be listed (desk gh wrapper: this background read was not sent); nothing pushed or recorded"* ]] && [[ "$out" != *"epic PR: not opened —"* ]]'
+rm -f "$T/ep/list.held"
 touch "$T/ep/create.fail"; pass
 check "DS-508 AC4 an epic PR that cannot be opened is put to the person with the reason, exit 11, never 10" \
   '[ $rc -eq 11 ] && [[ "${out#*WAITING ON YOU}" == *"epic PR: not opened — gh pr create failed: GraphQL: Resource not accessible by integration. Every child has merged into feat/x, and nothing lands on main until it is open"* ]]'
@@ -146,9 +152,10 @@ check "DS-634 and a verdict it posted with no findings line is noted missing in 
 check "DS-508 AC2 a try that ended with no clean review at the same head goes to the person, exit 11" \
   '[ $rc -eq 11 ] && [[ "${out#*WAITING ON YOU}" == *"EPIC PR: #300 stays draft: no clean review at eeeeeeeeeeee after 1 review try; the last try finished: pr=300 jira=none"* ]] && [ "$(grep -c "^base-feat-x " "$T/spawns")" = 1 ]'
 review "p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0"; pass
-check "DS-508 AC2 a clean review at its head takes it out of draft" 'grep -q "^pr ready 300 --repo acme/widgets" "$T/ghlog" && [ "$(jq -r .isDraft "$T/ep/300.json")" = false ]'
-pass
-check "DS-508 AC3 out of draft with no merge driver granted, it is put to the person naming the rows, exit 11" \
+check "DS-1392 AC1 a clean review at its head, with no merge driver granted, leaves it a draft and puts the step to the person" \
+  '! grep -q "^pr ready 300 " "$T/ghlog" && [ "$(jq -r .isDraft "$T/ep/300.json")" = true ] && [ $rc -eq 11 ] && [[ "${out#*WAITING ON YOU}" == *"EPIC PR: #300 stays draft: no merge driver merges it (config §3 autopilot-merge"* ]]'
+jq '.isDraft = false' "$T/ep/300.json" > "$T/ep/300.tmp" && mv "$T/ep/300.tmp" "$T/ep/300.json"; pass
+check "DS-508 AC3 a PR the person took out of draft, with no merge driver granted, is put to the person naming the rows, exit 11, and not put back" \
   '[ $rc -eq 11 ] && [[ "${out#*WAITING ON YOU}" == *"EPIC PR: #300 is out of draft, but no merge driver merges it (config §3 autopilot-merge"* ]]'
 echo '{"state":"MERGED","mergedAt":"2026-11-07T09:00:00Z"}' > "$T/ep/300.json"; pass
 check "DS-508 AC6 once the epic PR merges, it is recorded and the epic is lifted from the held ticket" \
@@ -275,15 +282,15 @@ Q1="requeue me once the hotfix is on main and main has been merged into feat/x"
 Q2="requeue me once main is merged into feat/x, then build the image"
 fresh bparks; node "$B/queue.mjs" set-batch concurrency=0 >/dev/null; node "$B/queue.mjs" set T-1 state=done >/dev/null
 waitpark W-1 "$Q1"; waitpark W-2 "$Q2"; node "$B/not-now.mjs" add W-2 "$Q2" >/dev/null 2>&1
-put_off(){ node "$B/not-now.mjs" check "$1" >/dev/null 2>&1; [ $? -eq 3 ]; }
-check "DS-542 a put-off park starts in the not-now register" 'put_off "$Q2"'
+put_off(){ node "$B/not-now.mjs" check "$1" "$2" >/dev/null 2>&1; [ $? -eq 3 ]; }
+check "DS-542 a put-off park starts in the not-now register" 'put_off W-2 "$Q2"'
 pass
 check "DS-542 AC1 with nothing to spawn, main is merged into the base and pushed" 'origin_has_main && [[ "$out" == *"base sync: merged 2 commit(s) from main into feat/x and pushed"* ]] && [[ "$out" != *"spawned:"* ]]'
 check "DS-542 AC2 the park on the base containing main is requeued in the same pass, naming the condition" \
   '[ "$(jq -r ".tickets[\"W-1\"].state" "$DESK_QUEUE")" = triaged ] && [[ "$out" == *"W-1: \"the batch base contains main\" holds: requeued"* ]]'
 check "DS-542 AC2 the next worker is told what cleared it" '[ "$(jq -r ".tickets[\"W-1\"].cleared.what" "$DESK_QUEUE")" = "the batch base contains main" ]'
 check "DS-542 AC3 a put-off one is requeued and its not-now entry lifted" \
-  '[ "$(jq -r ".tickets[\"W-2\"].state" "$DESK_QUEUE")" = triaged ] && [[ "$out" == *"W-2: \"the batch base contains main\" holds: requeued, its not-now entry lifted"* ]] && ! put_off "$Q2"'
+  '[ "$(jq -r ".tickets[\"W-2\"].state" "$DESK_QUEUE")" = triaged ] && [[ "$out" == *"W-2: \"the batch base contains main\" holds: requeued, its not-now entry lifted"* ]] && ! put_off W-2 "$Q2"'
 
 fresh bparkconflict; conflict; node "$B/queue.mjs" set-batch concurrency=0 >/dev/null; node "$B/queue.mjs" set T-1 state=done >/dev/null
 waitpark W-3 "$Q1"; tip=$(origin_tip); pass
@@ -348,7 +355,7 @@ openbatch(){
   printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `lease-kinds` | `preview-build=%s` | test |\n' "$2" > "$C/machine.md"
   export DESK_MACHINE="$C/machine.md" DESK_LEASE_DIR="$C/leases"
 }
-pheld(){ node "$B/desk-env.mjs" lease acquire preview-build acme --ttl 600 --no-owner --label "another PR's push" >/dev/null 2>&1; }
+pheld(){ node "$B/desk-env-cli.mjs" lease acquire preview-build acme --ttl 600 --no-owner --label "another PR's push" >/dev/null 2>&1; }
 opened(){ grep -q "^pr create --repo acme/widgets --draft --base main --head feat/x" "$T/ghlog" && [ "$(jq -r .promotion.pr "$DESK_QUEUE")" = 300 ] && [[ "$out" == *"promotion PR #300 opened as a draft, feat/x → main (after an empty commit pushed to feat/x"* ]]; }
 openbatch open1088 on; pheld; tip=$(origin_tip); pass
 check "DS-1088 AC3 with the slot taken, the empty commit that opens the promotion PR is not pushed, and no PR is opened" \
@@ -360,7 +367,7 @@ check "DS-1088 AC3 once the slot is free, a later pass pushes the commit and ope
 check "DS-1088 AC3 the lease log shows the opening commit's preview-build grant for the base" \
   'cat "$C/leases/"*.jsonl | jq -e "select(.event == \"grant\" and .kind == \"preview-build\" and .label == \"acme/widgets@feat/x\")" >/dev/null'
 check "DS-1088 once the promotion PR is open, the opening commit's unit carries its number, as the base's later pushes take it" \
-  '[ "$(node "$B/desk-env.mjs" lease list --json 2>/dev/null | jq -r "select(.kind == \"preview-build\") | .label" | paste -sd, -)" = "acme/widgets#300" ]'
+  '[ "$(node "$B/desk-env-cli.mjs" lease list --json 2>/dev/null | jq -r "select(.kind == \"preview-build\") | .label" | paste -sd, -)" = "acme/widgets#300" ]'
 for mode in off shadow; do
   openbatch "open1088$mode" "$mode"; pheld; pass
   check "DS-1088 AC4 preview-build $mode: the promotion PR opens as before, the slot taken or not" 'opened && [[ "$out" != *"not opened this pass"* ]]'

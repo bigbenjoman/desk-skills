@@ -50,6 +50,8 @@ const onTicket = (slug, key, lever, o = {}, id = 'initial') => ({
 const queueOf = (...tickets) => ({ tickets: Object.fromEntries(tickets.map((x) => [x.key, x])) });
 const run = (slug, queue, states = AUTO) => runTrips({ slug, name: slug.split('__')[1], state: stateOf(slug), queue, states, now: NOW });
 const stateIn = (slug, lever) => leverStatesIn(read(slug).events)[lever].state;
+// The held-trip items, with reason_code remapped to the snake-cased trip id (the tests below name each trip by it).
+const heldOf = (slug) => eventsOf(slug, 'needs_you').filter((e) => e.reason_code === 'trip_held').map((e) => ({ ...e, reason_code: e.trip.replace(/-/g, '_') }));
 // Worker log lines in claude's stream-json shape.
 const init = (session) => ({ type: 'system', subtype: 'init', session_id: session });
 const call = (id, name, input) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
@@ -75,12 +77,12 @@ writeFileSync(log1, jsonl([
 ]));
 const P1before = JSON.stringify(P1);
 const r1 = run(A1, queueOf(P1));
-const trip1 = eventsOf(A1, 'trip');
-t('AC1 preflight is reverted in that repo', [stateIn(A1, 'preflight'), trip1.map((e) => [e.from, e.to])], ['reverted', [['trial', 'reverted']]]);
+const trip1 = heldOf(A1);
+t('AC1 preflight is held on trial in that repo, not reverted', [stateIn(A1, 'preflight'), eventsOf(A1, 'trip').length, trip1.map((e) => e.trip)], ['trial', 0, ['skipped-preflight-failure']]);
 t('AC1 the reason names the trip and the ticket', [trip1[0].reason_code, /skipped-preflight-failure on P-1/.test(trip1[0].reason)], ['skipped_preflight_failure', true]);
 t('AC1 denials the preflight does not check (git stash, a pnpm subcommand the settings refuse) are not a trip: the cited line is the missing pnpm', trip1[0].evidence_line, 7);
-t('AC8 one trip event with actor trip, the ticket, and the record\'s path and line',
-  [trip1.length, trip1[0].kind, trip1[0].actor, trip1[0].ticket, trip1[0].evidence_file, trip1[0].evidence_line], [1, 'trip', 'trip', 'P-1', log1, 7]);
+t('AC8 one needs-you item with actor trip, the ticket, and the record\'s path and line',
+  [trip1.length, trip1[0].kind, trip1[0].actor, trip1[0].ticket, trip1[0].evidence_file, trip1[0].evidence_line], [1, 'needs_you', 'trip', 'P-1', log1, 7]);
 t('AC1 a refusal of the probe command itself trips', (() => {
   const A = 'acme__probe';
   const s = repo(A);
@@ -98,10 +100,10 @@ t('AC1 a refusal of the probe command itself trips', (() => {
     result('u2', 'Permission to use Bash with command pnpm --version has been denied.'),
   ]));
   run(A, queueOf(onTicket(A, 'P-3', 'preflight')));
-  return eventsOf(A, 'trip').map((e) => e.evidence_line);
+  return heldOf(A).map((e) => e.evidence_line);
 })(), [7]);
-t('AC1 the pass line says what tripped', r1.line, 'levers trips: preflight trial → reverted (skipped-preflight-failure on P-1)');
-t('the next pass reverts nothing more', [run(A1, queueOf(P1)).events.length, eventsOf(A1, 'trip').length], [0, 1]);
+t('AC1 the pass line says what tripped', r1.line, 'levers trips held: preflight (skipped-preflight-failure on P-1)');
+t('the next pass asks nothing more', [run(A1, queueOf(P1)).events.length, heldOf(A1).length], [0, 1]);
 t('a refusal in a start that ran its preflight is not a trip', (() => {
   const A = 'acme__ranpreflight';
   const s = repo(A);
@@ -111,7 +113,9 @@ t('a refusal in a start that ran its preflight is not a trip', (() => {
 })(), [0, 'trial']);
 
 // ---- AC7: tickets in flight keep their pin; new tickets get the lever off --------------------------------
-t('AC7 the trip leaves the ticket admitted before it as it was, and it still runs with its pinned set', [JSON.stringify(P1) === P1before, stateIn(A1, 'preflight'), leverOnFor('preflight', P1, { on: [] })], [true, 'reverted', true]);
+const { applyTrips: applyP0 } = await import('../desk/bin/levers-trips.mjs');
+applyP0({ slug: A1, name: 'preflight', trips: [{ lever: 'preflight', trip: 'audit-p0', ticket: 'P-1', from: 'trial', file: join(stateOf(A1), 'audit.jsonl'), line: 1, why: 'a P0', defect: 'a P0' }], now: NOW });
+t('AC7 a confirmed P0 leaves the ticket admitted before it as it was, and it still runs with its pinned set', [JSON.stringify(P1) === P1before, stateIn(A1, 'preflight'), leverOnFor('preflight', P1, { on: [] })], [true, 'reverted', true]);
 const after = assignPin('P-9', { slug: A1, states: AUTO, frozen: false, values: VALUES, now: new Date(NOW) });
 t('AC7 a ticket admitted after the trip gets preflight off and no arm for it', [after.assigned, after.pin.set.includes('preflight'), 'preflight' in after.pin.arms], [true, false, false]);
 
@@ -133,8 +137,8 @@ const waiting = (o = {}) => ({ state: 'done', result: { pr: 5 }, ...o });
 const F1 = onTicket(A2, 'F-1', 'failure-class', waiting({ held_by: 'B-1' }));
 t('a blocker settled 30 hours ago is not yet a trip', [run(A2, queueOf(F1, blocker(-30))).events.length, stateIn(A2, 'failure-class')], [0, 'trial']);
 run(A2, queueOf(F1, blocker(-49)));
-const trip2 = eventsOf(A2, 'trip');
-t('AC2 failure-class is reverted once the wait outlasts its settled blocker by 48 hours', [stateIn(A2, 'failure-class'), trip2.map((e) => [e.reason_code, e.ticket, e.evidence_line])], ['reverted', [['stale_wait', 'F-1', 1]]]);
+const trip2 = heldOf(A2);
+t('AC2 failure-class is held once the wait outlasts its settled blocker by 48 hours', [stateIn(A2, 'failure-class'), trip2.map((e) => [e.reason_code, e.ticket, e.evidence_line])], ['trial', [['stale_wait', 'F-1', 1]]]);
 t('a fix try after the wait ended it', (() => {
   const A = 'acme__tried';
   const s = repo(A);
@@ -155,7 +159,7 @@ t('a missing decision settles when the person answers', (() => {
   mkdirSync(join(s, 'briefings'), { recursive: true });
   writeFileSync(join(s, 'briefings', 'F-3.md'), `# Briefing for F-3\n\n## Answer from the user (${at(-50)})\n\nuse the first option\n`);
   run(A, queueOf(onTicket(A, 'F-3', 'failure-class', waiting({ result: { pr: 6 } }))));
-  return eventsOf(A, 'trip').map((e) => e.reason_code);
+  return heldOf(A).map((e) => e.reason_code);
 })(), ['stale_wait']);
 t('an answer the person wrote 30 hours ago is not yet a trip', (() => {
   const A = 'acme__answeredlate';
@@ -201,23 +205,23 @@ writeFileSync(join(s3, 'post-merge.jsonl'), jsonl([
 ]));
 const offArm = { ...onTicket(A3, 'M-0', 'memory'), levers: { set: [], arms: { memory: 'off' }, trial_ids: { memory: `${A3}/memory/initial` }, fp: {}, block: null, at: at(-100) } };
 run(A3, queueOf(offArm, onTicket(A3, 'M-1', 'memory', { state: 'done', merged_at: at(-40) })));
-t('AC3 memory is reverted on the revert of a ticket on its arm, not the off arm\'s', [stateIn(A3, 'memory'), eventsOf(A3, 'trip').map((e) => [e.reason_code, e.ticket, e.evidence_line])], ['reverted', [['post_merge_revert', 'M-1', 3]]]);
-t('AC3 one revert trips every lever its ticket was on', (() => {
+t('AC3 memory is held on the revert of a ticket on its arm, not the off arm\'s', [stateIn(A3, 'memory'), heldOf(A3).map((e) => [e.reason_code, e.ticket, e.evidence_line])], ['trial', [['post_merge_revert', 'M-1', 3]]]);
+t('AC3 one revert holds every lever its ticket was on', (() => {
   const A = 'acme__twolevers';
   const s = repo(A);
   writeFileSync(join(s, 'post-merge.jsonl'), jsonl([{ kind: 'revert', ticket: 'M-2', pr: 10, at: at(-20) }]));
   const two = { key: 'M-2', state: 'done', merged_at: at(-40), levers: { set: ['memory', 'wrappers'], arms: { memory: 'on', wrappers: 'on' }, trial_ids: { memory: `${A}/memory/initial`, wrappers: `${A}/wrappers/initial` }, fp: {}, block: null, at: at(-100) } };
   run(A, queueOf(two));
-  return [stateIn(A, 'memory'), stateIn(A, 'wrappers'), eventsOf(A, 'trip').map((e) => [e.lever, e.evidence_line]).sort()];
-})(), ['reverted', 'reverted', [['memory', 1], ['wrappers', 1]]]);
+  return [stateIn(A, 'memory'), stateIn(A, 'wrappers'), heldOf(A).map((e) => [e.lever, e.evidence_line]).sort()];
+})(), ['trial', 'trial', [['memory', 1], ['wrappers', 1]]]);
 t('AC3 a ticket drawn on under the trial its lever was adopted from still trips it', (() => {
   const A = 'acme__adopted';
   const s = repo(A);
   append(A, { kind: 'transition', lever: 'memory', from: 'trial', to: 'adopted', actor: 'levers-auto', reason_code: 'adopt_all_conditions', reason: 'every adopt condition held', eval_id: 'evl_y', evidence_file: 'levers-evidence/evl_y.jsonl', at: at(-50) });
   writeFileSync(join(s, 'post-merge.jsonl'), jsonl([{ kind: 'revert', ticket: 'M-3', pr: 13, at: at(-10) }]));
   run(A, queueOf(onTicket(A, 'M-3', 'memory', { state: 'done', merged_at: at(-40) })));
-  return [stateIn(A, 'memory'), eventsOf(A, 'trip').map((e) => [e.from, e.to])];
-})(), ['reverted', [['adopted', 'reverted']]]);
+  return [stateIn(A, 'memory'), heldOf(A).length];
+})(), ['adopted', 1]);
 t('AC3 a revert of a ticket the queue has archived still trips its lever', await (async () => {
   const { attachArchive, archiveDone } = await import('../desk/bin/queue-store.mjs');
   const A = 'acme__archived';
@@ -228,8 +232,8 @@ t('AC3 a revert of a ticket the queue has archived still trips its lever', await
   const moved = archiveDone(qf, q);
   writeFileSync(qf, JSON.stringify(q));
   run(A, attachArchive(JSON.parse(readFileSync(qf, 'utf8')), qf));
-  return [moved, Object.keys(q.tickets), stateIn(A, 'memory'), eventsOf(A, 'trip').map((e) => e.ticket)];
-})(), [['M-4'], [], 'reverted', ['M-4']]);
+  return [moved, Object.keys(q.tickets), stateIn(A, 'memory'), heldOf(A).map((e) => e.ticket)];
+})(), [['M-4'], [], 'trial', ['M-4']]);
 
 // ---- AC4: the lever's own step exited non-zero on an on-arm start ------------------------------------------
 const A4 = 'acme__steperror';
@@ -242,13 +246,13 @@ writeFileSync(join(s4, 'logs', 'W-1.log'), jsonl([
 ]));
 run(A4, queueOf(onTicket(A4, 'W-1', 'wrappers')));
 const needs4 = eventsOf(A4, 'needs_you');
-t('AC4 wrappers is reverted on its own step\'s non-zero exit', [stateIn(A4, 'wrappers'), eventsOf(A4, 'trip').map((e) => [e.reason_code, e.error])], ['reverted', [['own_step_error', 'desk-env lines exited 3: no such file: src/a.ts']]]);
-t('AC4 one needs-you item names the error', [needs4.length, needs4[0]?.reason_code, /desk-env lines exited 3/.test(needs4[0]?.reason)], [1, 'own_step_error', true]);
+t('AC4 wrappers is held on its own step\'s non-zero exit', [stateIn(A4, 'wrappers'), heldOf(A4).map((e) => [e.reason_code, e.error])], ['trial', [['own_step_error', 'desk-env lines exited 3: no such file: src/a.ts']]]);
+t('AC4 one needs-you item names the error', [needs4.length, needs4[0]?.reason_code, /desk-env lines exited 3/.test(needs4[0]?.reason)], [1, 'trip_held', true]);
 const A4b = 'acme__recordedstep';
 const s4b = repo(A4b);
 const cli = spawnSync(process.execPath, [fileURLToPath(new URL('../desk/bin/levers-trips.mjs', import.meta.url)), 'record-step', '--state', s4b, '--ticket', 'D-1', '--lever', 'memory', '--step', 'memory-digest.mjs', '--exit', '1', '--session', 's9'], { encoding: 'utf8' });
 run(A4b, queueOf(onTicket(A4b, 'D-1', 'memory')));
-t('AC4 a step error the spawn recorded in the run record trips too', [cli.status, stateIn(A4b, 'memory'), eventsOf(A4b, 'trip')[0]?.error], [0, 'reverted', 'memory-digest.mjs exited 1']);
+t('AC4 a step error the spawn recorded in the run record trips too', [cli.status, stateIn(A4b, 'memory'), heldOf(A4b)[0]?.error], [0, 'trial', 'memory-digest.mjs exited 1']);
 // ---- DS-1035: a worker's call counts as the step's only when the step is the whole call ------------------------
 {
   // One ticket on `lever`'s arm whose log holds one Bash call `command` exiting with `text`.
@@ -257,7 +261,7 @@ t('AC4 a step error the spawn recorded in the run record trips too', [cli.status
     writeFileSync(join(s, 'workers', 'K-1.runs.jsonl'), jsonl([{ at: at(-50), ticket: 'K-1', session: 'sk' }, ...runs]));
     writeFileSync(join(s, 'logs', 'K-1.log'), jsonl([init('sk'), call('k1', 'Bash', { command }), result('k1', text)]));
     run(slug, queueOf(onTicket(slug, 'K-1', lever)));
-    return [stateIn(slug, lever), eventsOf(slug, 'trip').map((e) => [e.reason_code, e.error])];
+    return [stateIn(slug, lever), heldOf(slug).map((e) => [e.reason_code, e.error])];
   };
   t('AC1 the DS-1012 compound command failing elsewhere does not trip finder-model', tripsOn('acme__ds1012', 'finder-model',
     'desk-env tree-status; git rev-parse HEAD; desk-env model finder; desk-env get review-asks',
@@ -269,10 +273,10 @@ t('AC4 a step error the spawn recorded in the run record trips too', [cli.status
     'desk-env tree-status && git rev-parse HEAD && desk-env model finder && desk-env get review-asks',
   ].map((c, i) => tripsOn(`acme__ds1012shape${i}`, 'finder-model', c, 'Exit code 3\ndesk-env tree-status: fatal: not a git repository\nsonnet\nnone')), [['trial', []], ['trial', []]]);
   t('AC2 desk-env model finder run on its own and exiting 3 trips finder-model', tripsOn('acme__finderalone', 'finder-model',
-    'cd /wt && desk-env model finder', 'Exit code 3\nno finder model'), ['reverted', [['own_step_error', 'desk-env model finder exited 3: no finder model']]]);
+    'cd /wt && desk-env model finder', 'Exit code 3\nno finder model'), ['trial',[['own_step_error', 'desk-env model finder exited 3: no finder model']]]);
   t('AC3 a lever_step record for finder-model with a non-zero exit still trips it', tripsOn('acme__finderrec', 'finder-model',
     'desk-env tree-status; desk-env model finder', 'Exit code 3\nfatal',
-    [{ at: at(-40), ticket: 'K-1', session: 'sk', lever_step: { lever: 'finder-model', step: 'desk-env model finder', exit: 2, error: 'bad row' } }]), ['reverted', [['own_step_error', 'desk-env model finder exited 2: bad row']]]);
+    [{ at: at(-40), ticket: 'K-1', session: 'sk', lever_step: { lever: 'finder-model', step: 'desk-env model finder', exit: 2, error: 'bad row' } }]), ['trial',[['own_step_error', 'desk-env model finder exited 2: bad row']]]);
   t('AC4 a compound command holding a desk-env lines call does not trip wrappers', tripsOn('acme__wrapcompound', 'wrappers',
     'desk-env lines src/a.ts 1,20 && grep -n foo src/b.ts', 'Exit code 1\n1: a'), ['trial', []]);
   const re = stepPattern('desk-env lines');
@@ -292,8 +296,10 @@ writeFileSync(join(s5, 'post-merge.jsonl'), jsonl([{ kind: 'revert', ticket: 'M-
 t('a ticket from the trial before the revert does not trip the trial running now', run(A5, queueOf(onTicket(A5, 'M-5', 'memory'))).events.length, 0);
 run(A5, queueOf(onTicket(A5, 'M-5', 'memory', {}, back.id)));
 const needs5 = eventsOf(A5, 'needs_you');
-t('AC5 the second revert freezes memory in that repo', [stateIn(A5, 'memory'), eventsOf(A5, 'trip').map((e) => [e.from, e.to])], ['frozen', [['trial', 'frozen']]]);
-t('AC5 one needs-you item names the lever and the repo', [needs5.length, needs5[0]?.reason_code, needs5[0]?.lever, /memory is frozen in second/.test(needs5[0]?.reason)], [1, 'frozen_second_revert', 'memory', true]);
+t('AC5 a single post-merge revert after a first revert holds memory rather than freezing it', [stateIn(A5, 'memory'), eventsOf(A5, 'trip').length], ['trial', 0]);
+t('AC5 one needs-you item names the lever and the event', [needs5.length, needs5[0]?.reason_code, needs5[0]?.lever, /post-merge-revert on M-5/.test(needs5[0]?.reason)], [1, 'trip_held', 'memory', true]);
+applyP0({ slug: A5, name: 'second', trips: [{ lever: 'memory', trip: 'audit-p0', ticket: 'M-5', from: 'trial', file: join(s5, 'audit.jsonl'), line: 1, why: 'a P0', defect: 'a P0' }], now: NOW });
+t('AC5 a confirmed P0 as the second revert freezes memory in that repo', [stateIn(A5, 'memory'), eventsOf(A5, 'needs_you').filter((e) => e.reason_code === 'frozen_second_revert').length], ['frozen', 1]);
 
 // ---- what a trip leaves alone ------------------------------------------------------------------------------------
 const A9 = 'acme__pinned';
@@ -321,9 +327,26 @@ t('every registered trip has a detector, or names the module that applies it', O
   const tickets = [onTicket(C1, 'C-1', 'codex', {}, tr.id), onTicket(C1, 'C-2', 'codex', {}, tr.id)];
   tickets[1].levers.at = at(-90);
   const r = run(C1, queueOf(...tickets));
-  const trip = eventsOf(C1, 'trip');
-  t('AC8 3 of the last 10 codex calls dead: codex is reverted in that repo', [stateIn(C1, 'codex'), trip.map((e) => [e.trip, e.reason_code, e.from, e.to])], ['reverted', [['codex-dead-seats', 'codex_dead_seats', 'trial', 'reverted']]]);
-  t('AC8 the trip cites the latest call and says the rate', [trip[0].ticket, trip[0].evidence_line, /3 of its last 10 codex calls died/.test(trip[0].reason), /codex trip/.test(r.line ?? '') || /codex trial → reverted/.test(r.line ?? '')], ['C-2', 11, true, true]);
+  const trip = heldOf(C1);
+  t('AC8 3 of the last 10 codex calls dead: codex is held in that repo', [stateIn(C1, 'codex'), trip.map((e) => [e.trip, e.reason_code])], ['trial', [['codex-dead-seats', 'codex_dead_seats']]]);
+  t('AC8 the item cites the latest call and says the rate', [trip[0].ticket, trip[0].evidence_line, /3 of its last 10 codex calls died/.test(trip[0].reason), /codex/.test(r.line ?? '')], ['C-2', 11, true, true]);
+  // One more call, still over the limit and exiting with codex's own error: the rate asks nothing new, and
+  // does not keep that other trip from being read.
+  codexLog(c1, 'C-3', [1]);
+  const third = onTicket(C1, 'C-3', 'codex', {}, tr.id);
+  third.levers.at = at(-80);
+  run(C1, queueOf(...tickets, third));
+  t('DS-1327 AC2 a rate already held asks nothing new, and another codex trip is still read', heldOf(C1).map((e) => e.trip), ['codex-dead-seats', 'own-step-error']);
+
+  // One call that is both the newest in a window over the rate and codex's own error: the held rate does not
+  // hide the step failure that cites the same call.
+  const C4 = 'acme__codex_same';
+  const c4 = repo(C4);
+  const tr4 = trialOf(C4);
+  codexLog(c4, 'F-1', [124, 124, 124, 0, 0, 0, 0, 0, 0, 1]);
+  run(C4, queueOf(onTicket(C4, 'F-1', 'codex', {}, tr4.id)));
+  run(C4, queueOf(onTicket(C4, 'F-1', 'codex', {}, tr4.id)));
+  t('DS-1327 a held rate trip does not hide an own-step-error citing the same call', heldOf(C4).map((e) => e.trip).sort(), ['codex-dead-seats', 'own-step-error']);
 
   const C2 = 'acme__codex_ok';
   const c2 = repo(C2);
@@ -341,7 +364,7 @@ t('every registered trip has a detector, or names the module that applies it', O
   t('AC8 fewer than 10 calls: no rate yet', run(C3, queueOf(onTicket(C3, 'E-1', 'codex', {}, tr3.id))).events.length, 0);
   codexLog(c3, 'E-1', [0, 1]);
   run(C3, queueOf(onTicket(C3, 'E-1', 'codex', {}, tr3.id)));
-  t('codex exiting with its own error (not a dead seat) is still its own step failing', eventsOf(C3, 'trip').map((e) => e.trip), ['own-step-error']);
+  t('codex exiting with its own error (not a dead seat) is still its own step failing', heldOf(C3).map((e) => e.trip),['own-step-error']);
 }
 // A trip read before a levers undo restored the trial, and written after it, is stamped after the
 // restore, so the log replays it last and the trial reads reverted.
@@ -377,6 +400,32 @@ t('every registered trip has a detector, or names the module that applies it', O
   t('AC3 the audit-p0 trip and its needs_you are written together, in one append', [first.map((e) => e.kind), lines.map((e) => e.kind), new Set(lines.map((e) => e.at)).size], [['trip', 'needs_you'], ['trip', 'needs_you'], 1]);
   applyTrips({ slug: AP, name: 'auditp0', trips: [x], now: NOW + HOUR });
   t('AC3 a pass that replays the trip leaves exactly one needs_you for it', [eventsOf(AP, 'trip').length, eventsOf(AP, 'needs_you').filter((e) => e.evidence_file === x.file && e.evidence_line === 1).length], [1, 1]);
+}
+// DS-1327 AC2: a single event other than a confirmed P0 holds the lever and asks, once; a P0 still reverts at once (AC3).
+{
+  const { applyTrips } = await import('../desk/bin/levers-trips.mjs');
+  const HD = 'acme__held';
+  repo(HD);
+  append(HD, { kind: 'override', lever: 'codex', from: 'off', to: 'trial', actor: 'ben', reason_code: 'ben_override', reason: 'trial codex', at: at(-300) });
+  const x = { lever: 'codex', trip: 'post-merge-revert', ticket: 'K-3', from: 'trial', file: join(stateOf(HD), 'post-merge.jsonl'), line: 4, why: 'its PR #9 was reverted after merging' };
+  const first = applyTrips({ slug: HD, name: 'held', trips: [x], now: NOW });
+  t('DS-1327 AC2 a single post-merge revert holds the lever, trial and not reverted', [stateIn(HD, 'codex'), eventsOf(HD, 'trip').length], ['trial', 0]);
+  t('DS-1327 AC2 and raises one needs-you item naming the event', [first.map((e) => [e.kind, e.reason_code]), /post-merge-revert on K-3/.test(first[0].reason)], [[['needs_you', 'trip_held']], true]);
+  applyTrips({ slug: HD, name: 'held', trips: [x], now: NOW + HOUR });
+  t('DS-1327 AC2 the same event asks only once', eventsOf(HD, 'needs_you').filter((e) => e.reason_code === 'trip_held').length, 1);
+  const p0 = applyTrips({ slug: HD, name: 'held', trips: [{ ...x, trip: 'audit-p0', file: join(stateOf(HD), 'audit.jsonl'), line: 1, defect: 'a.mjs:1: x' }], now: NOW + 2 * HOUR });
+  t('DS-1327 AC3 a confirmed P0 still reverts at once', [p0.map((e) => e.kind), stateIn(HD, 'codex')], [['trip', 'needs_you'], 'reverted']);
+}
+// A rate trip cites its window's newest call: one more call over the limit asks nothing new.
+{
+  const { applyTrips } = await import('../desk/bin/levers-trips.mjs');
+  const RT = 'acme__ratehold';
+  repo(RT);
+  append(RT, { kind: 'override', lever: 'codex', from: 'off', to: 'trial', actor: 'ben', reason_code: 'ben_override', reason: 'trial codex', at: at(-300) });
+  const x = { lever: 'codex', trip: 'codex-dead-seats', ticket: 'K-4', from: 'trial', file: '/x/worker.log', line: 10, why: '3 of its last 10 codex calls died' };
+  const first = applyTrips({ slug: RT, name: 'ratehold', trips: [x], now: NOW });
+  const second = applyTrips({ slug: RT, name: 'ratehold', trips: [{ ...x, line: 11 }], now: NOW + HOUR });
+  t('DS-1327 AC2 a rate trip held asks once while a newer call keeps it over the limit', [first.length, second.length, eventsOf(RT, 'needs_you').filter((e) => e.reason_code === 'trip_held').length], [1, 0, 1]);
 }
 t('a trip event missing its record\'s line is refused', (() => { try { append(A9, { kind: 'trip', lever: 'memory', from: 'trial', to: 'reverted', actor: 'trip', reason_code: 'post_merge_revert', reason: 'x', ticket: 'M-9', evidence_file: 'f' }); return 'appended'; } catch (e) { return /evidence_line/.test(e.message); } })(), true);
 

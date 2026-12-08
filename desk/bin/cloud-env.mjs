@@ -471,6 +471,7 @@ async function repoContext() {
 async function repoSubscription(E) {
   const L = await import('./logins.mjs');
   const r = E.thisRepoSubscription(L, L.readSubscriptions(E.subscriptionsPath()));
+  if (r.go) throw new Error(`cloud-env: this repo codes on OpenCode Go subscription ${r.go.name}, and no cloud session runs on OpenCode Go: its tickets run on this computer`);
   if (!r.login) throw new Error(`cloud-env: ${r.from} names ${r.email}, which no login on this computer is signed in to; sign it in first`);
   return { L, r };
 }
@@ -561,39 +562,50 @@ async function main(cmd, args) {
 // Subscription login, its results read from a scratch branch that is then deleted. -> exit code, 0
 // only when every check passed.
 export async function runSmoke(args = []) {
-  const { E, ghRepo, root } = await repoContext();
-  const { env, who } = await loginEnv(E);
-  const W = await import('./cloud-worker.mjs');
+  const ctx = await repoContext();
+  const { E, ghRepo, root } = ctx;
   const at = args.indexOf('--timeout');
   const minutes = at >= 0 ? Number(args[at + 1]) : 45;
-  const base = (() => { try { return E.configValue('default-branch'); } catch { return null; } })() ?? 'main';
   const branch = `desk/cloud-smoke-${new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '')}`;
   const d = detect(root);
   const checks = smokeChecks({
     services: rowValues(E, 'local-services'), migrate: rowValues(E, 'db-migrate-cmd'), seed: rowValues(E, 'seed-cmd'),
     dev: rowValues(E, 'dev-cmd'), unit: rowValues(E, 'test-cmd'), e2e: rowValues(E, 'e2e-cmd'), signin: rowValues(E, 'test-signin').filter((x) => !E.isNone(E.parseCommandItem(x).cmd)),
   }, [...d.toolchain, ...d.other]);
-  // Always started in Auto, whatever §3b "Cloud sessions start in Auto" says, so the smoke shows whether
-  // claude --cloud honours the flag before the row is relied on.
-  const got = W.startCloud(smokePrompt({ repo: ghRepo, base, branch, checks }), { env, name: `${ghRepo.split('/').pop()}-desk-cloud-smoke`, mode: W.CLOUD_AUTO_MODE });
-  if (got.error) { console.log(`FAIL the smoke session did not start: ${got.error}`); return 1; }
-  if (got.modeRefused) console.log(`NOTE permission-mode: claude --cloud refused --permission-mode ${W.CLOUD_AUTO_MODE}, so the session started without it: ${MODE_DROPDOWN}`);
-  console.log(`smoke session ${got.url}, as ${who}; waiting up to ${minutes} min for ${branch}`);
-  const git = (...a) => spawnSync('git', a, { cwd: root, encoding: 'utf8' });
-  const until = Date.now() + minutes * 60_000;
-  while (!git('ls-remote', '--heads', 'origin', branch).stdout.trim()) {
-    if (Date.now() > until) { console.log(`FAIL no ${branch} on origin after ${minutes} min: see ${got.url}`); return 1; }
-    spawnSync('sleep', ['20']);
-  }
-  const fetched = git('fetch', '--quiet', 'origin', branch);
-  const text = fetched.status === 0 ? git('show', `FETCH_HEAD:${SMOKE_FILE}`).stdout : '';
-  const del = git('push', '--quiet', 'origin', '--delete', branch);
-  if (del.status !== 0) console.log(`could not delete ${branch} on origin: ${del.stderr.trim()}`);
-  const v = smokeVerdict(text || 'null', checks.map((c) => c.name));
+  const got = await cloudRoundTrip({ ctx, label: 'smoke', branch, file: SMOKE_FILE, minutes, prompt: (base) => smokePrompt({ repo: ghRepo, base, branch, checks }) });
+  if (got.error) { console.log(`FAIL ${got.error}`); return 1; }
+  const v = smokeVerdict(got.text || 'null', checks.map((c) => c.name));
   for (const l of v.lines) console.log(l);
   console.log(v.modeLine);
   console.log(v.ok ? 'cloud smoke passed' : `cloud smoke failed: see ${got.url}`);
   return v.ok ? 0 : 1;
+}
+
+// One cloud session under the repo's Subscription login whose report is `file`, committed on scratch
+// branch `branch` and pushed; the branch is read and deleted. `prompt(base, ghRepo)` is its brief, `label` names
+// it (`<repo>-desk-cloud-<label>`). Always started in Auto, whatever §3b "Cloud sessions start in Auto"
+// says, so a smoke shows whether claude --cloud honours the flag before the row is relied on.
+//   -> { text, url } once it reported, else { error, url }
+export async function cloudRoundTrip({ ctx, label, branch, file, minutes, prompt, log = console.log }) {
+  const { E, ghRepo, root } = ctx ?? await repoContext();
+  const { env, who } = await loginEnv(E);
+  const W = await import('./cloud-worker.mjs');
+  const base = (() => { try { return E.configValue('default-branch'); } catch { return null; } })() ?? 'main';
+  const got = W.startCloud(prompt(base, ghRepo), { env, name: `${ghRepo.split('/').pop()}-desk-cloud-${label}`, mode: W.CLOUD_AUTO_MODE });
+  if (got.error) return { error: `the ${label} session did not start: ${got.error}`, url: null };
+  if (got.modeRefused) log(`NOTE permission-mode: claude --cloud refused --permission-mode ${W.CLOUD_AUTO_MODE}, so the session started without it: ${MODE_DROPDOWN}`);
+  log(`${label} session ${got.url}, as ${who}; waiting up to ${minutes} min for ${branch}`);
+  const git = (...a) => spawnSync('git', a, { cwd: root, encoding: 'utf8' });
+  const until = Date.now() + minutes * 60_000;
+  while (!git('ls-remote', '--heads', 'origin', branch).stdout.trim()) {
+    if (Date.now() > until) return { error: `no ${branch} on origin after ${minutes} min: see ${got.url}`, url: got.url };
+    spawnSync('sleep', ['20']);
+  }
+  const fetched = git('fetch', '--quiet', 'origin', branch);
+  const text = fetched.status === 0 ? git('show', `FETCH_HEAD:${file}`).stdout : '';
+  const del = git('push', '--quiet', 'origin', '--delete', branch);
+  if (del.status !== 0) log(`could not delete ${branch} on origin: ${del.stderr.trim()}`);
+  return { text, url: got.url };
 }
 
 // The branch `review --pr` commits the settings on.

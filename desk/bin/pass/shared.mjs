@@ -42,6 +42,9 @@ export const say = (key, list, line) => ({ type: 'report', ...(key ? { key } : {
 export const waitOn = (key, cause, line) => ({ type: 'report', ...(key ? { key } : {}), list: 'waiting', cause, line });
 // Whether two tracker status or state names are the same, as Jira compares them: case and spaces aside.
 export const sameState = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
+// The transition (from a { id, to } list, as the transitions action gives it) that leads to `state`, or
+// null: how both Done steps pick the move.
+export const transitionTo = (list, state) => (list ?? []).find((x) => sameState(x.to, state)) ?? null;
 
 // How long a base sync waits for the preview-build slot before it claims the next free unit
 // (pass/batch-base.mjs), as desk-q's note on the wait says.
@@ -62,7 +65,9 @@ export const SLOT_FRONT_MS = 30 * 60 * 1000;
 export function* judgeDisputes(t, rf, { pr, head, body = '', gate = false, dry = false, refix = null }) {
   if (!rf || !(t?.disputes?.length || t?.rulings?.length)) return rf;
   // A stuck answer's `listed` holds the inline findings reviewFix read too; else only the body's are known.
-  const listed = rf.call === 'requeue' ? rf.fix?.findings ?? [] : rf.listed ?? openFindings(body, ['P0', 'P1', 'P2']);
+  // A requeue's findings carry the check each was frozen with (withChecks), which is no part of the finding
+  // a judge rules on.
+  const listed = rf.call === 'requeue' ? (rf.fix?.findings ?? []).map(({ check: _c, semantic: _s, ...f }) => f) : rf.listed ?? openFindings(body, ['P0', 'P1', 'P2']);
   const standing = standingRulings(t, listed);
   const open = pendingDisputes(t, listed);
   if (!open.length) return withRulings(rf, standing);
@@ -98,11 +103,14 @@ export const sameLogin = (repoLogin, login) => !!repoLogin && !!login && login.d
 // How a limit lifted, once it has: its reset passed, else the probe call succeeded.
 export const liftedHow = (l, now = Date.now()) => (l.resetsAt != null && now >= l.resetsAt * 1000 ? `its reset at ${resetText(l.resetsAt)} passed` : 'a probe call succeeded');
 export const untilText = (l) => (l.resetsAt != null ? ` until ${resetText(l.resetsAt)}` : '');
+// When a paused worker resumes: at its limit's reset, which no probe is made before (pass.mjs lifted),
+// or, with no reset time known, once a probe call succeeds.
+export const resumeText = (l) => (l.resetsAt != null ? 'then it resumes' : 'then it resumes, or sooner once a probe call succeeds');
 // A worker waiting at a usage limit until it lifts (or the grace after its reset) is paused, not quiet.
 // The limit passed in is one the worker has not answered since (usageLimit's `resumed` is false).
 export const pausedOn = (limit, now = Date.now()) => !!limit && !limit.resumed && (limit.resetsAt == null || now < limit.resetsAt * 1000 + LIMIT_GRACE_MS);
 // The batch's usage hold `h` ({ type, resetsAt }), in a line.
-export const usageHeldText = (h) => `${limitName(h.type)}${untilText(h)} holds every spawn and resume, until it lifts or a probe call succeeds`;
+export const usageHeldText = (h) => `${limitName(h.type)}${untilText(h)} holds every spawn and resume, until it lifts${h.resetsAt != null ? '' : ' or a probe call succeeds'}`;
 
 // ---- base fix tries -----------------------------------------------------------
 // What a base_fix try is for: a conflict, a merge §4 Merged-tree check failed, the epic PR's review
@@ -338,6 +346,31 @@ export function cloudArchiveWait(t, archived) {
   if (f.kind === 'conflict' && t.cloud.abandoned_at && t.cloud.abandoned_after_send) return null;
   return t.cloud.url ?? s;
 }
+// How long a fix try waits on that archive before it runs on this computer anyway (DS-1296): archiving
+// has no API, so only the person can do it, and an away person would otherwise stall the try for good.
+export const ARCHIVE_WAIT_LOCAL_MS = 30 * 60 * 1000;
+// When ticket `t`'s archive wait began, in ms, or null where nothing says: the later of its session's
+// recorded abandon (the wait abandons a live session on its first pass, pass/start-cloud.mjs abandonCloud; queue.mjs
+// stopCloud abandons one too) and its fix try's queueing (`fix.at`), since a session abandoned long
+// before this try was queued held nothing until then.
+export function archiveWaitSince(t) {
+  const at = [t?.cloud?.abandoned_at, t?.fix?.at].map((x) => (typeof x === 'string' ? Date.parse(x) : NaN)).filter(Number.isFinite);
+  return at.length && Number.isFinite(Date.parse(t?.cloud?.abandoned_at ?? '')) ? Math.max(...at) : null;
+}
+// Whether ticket `t`'s archive wait has lasted longer than `ms` at `now` (an ISO string or ms). A wait
+// whose start is not recorded never lapses: it waits on the archive as before.
+export function archiveWaitLapsed(t, now, ms = ARCHIVE_WAIT_LOCAL_MS) {
+  const since = archiveWaitSince(t);
+  const n = typeof now === 'number' ? now : Date.parse(now ?? '');
+  return since != null && Number.isFinite(n) && n - since > ms;
+}
+// Whether ticket `t`'s archive-held fix try runs on this computer now (DS-1296): its wait has lapsed
+// (archiveWaitLapsed at `now`), and it may run here. One whose try is placed as a cloud-able ticket
+// (`cloudFix` 'new') while the person is using this computer (`personUse`) may go only to the cloud
+// (placeAtStart), which the archive still bars, so it keeps waiting on the archive as before. The
+// session stays on needs-you's archive list either way.
+export const archiveRunsHere = (t, { now, cloudFix = null, personUse = false } = {}) =>
+  archiveWaitLapsed(t, now) && !(cloudFix === 'new' && personUse);
 // Where a cloud ticket's unfinished fix try on its PR goes, decided as its turn in the spawn loop comes:
 // 'send' to its live session (cloud-worker.mjs sendCloud), 'new' for a new cloud session on the PR's
 // branch where it has none, or null for a local worker: not a cloud PR's, a kind no session takes, a
@@ -685,6 +718,10 @@ export function priorityPool(t, ahead, { local, cloud, localSpare = false, perso
 // (spawn-order.mjs priorityHold `soon`): eligible to spawn (readyToStart, and `collides(t)`, the pass's
 // collision with a running ticket, false), with no unmerged blocker. A park is not triaged.
 export const startsSoon = (t, collides) => readyToStart(t) && !blockersOf(t).length && !collides(t);
+// Whether a handed-off ticket could start this pass, so its files' places stay filled against new
+// tickets (pass.mjs budgetHolds): ready by its own record, no unmerged blocker, and its batch not held
+// on a usage limit (`usageHeld`). One that cannot start fills none until it can.
+export const handoffCanStart = (t, usageHeld) => toHandoff(t) && readyToStart(t) && !blockersOf(t).length && !usageHeld;
 // The `failed=` field pass.mjs markFailed sets on a failed ticket: why, when, and the error subtype its
 // session ended with where there is one, which the ticket ledger's failed event records.
 export const failedField = (why, { subtype = null, at = new Date().toISOString() } = {}) =>

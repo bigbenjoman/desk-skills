@@ -225,7 +225,7 @@ export const both = (p) => [...new Set([p, realpathSync(p)])];
 export const shq = (s) => `'${s.replace(/'/g, "'\\''")}'`;
 
 export function deskEnv(repo, ...args) {
-  const r = spawnSync(process.execPath, [join(HERE, 'desk-env.mjs'), ...args], { cwd: repo.root ?? tmpdir(), env: repo.env, encoding: 'utf8' });
+  const r = spawnSync(process.execPath, [join(HERE, 'desk-env-cli.mjs'), ...args], { cwd: repo.root ?? tmpdir(), env: repo.env, encoding: 'utf8' });
   if (r.status !== 0) throw Object.assign(new Error(`desk-env ${args.join(' ')} for ${repo.name}: ${(r.stderr || '').trim()}`), { exitCode: r.status });
   return r.stdout.trim();
 }
@@ -252,8 +252,8 @@ export function readRepo(name) {
   return repo;
 }
 
-const git = (wt, ...args) => {
-  const r = spawnSync('git', ['-C', wt, ...args], { encoding: 'utf8', env: armEnv() });
+const git = (wt, env, ...args) => {
+  const r = spawnSync('git', ['-C', wt, ...args], { encoding: 'utf8', env });
   if (r.status !== 0) throw new Error(`git ${args[0]} failed: ${(r.stderr || '').trim()}`);
   return r.stdout.trim();
 };
@@ -295,10 +295,10 @@ export function runClaude(task, arm, wt, settings, opts, dir, { command = ['clau
 }
 
 // The arm's whole change against the commit it started on, committed or not.
-function saveDiff(wt, baseline, file) {
-  git(wt, 'add', '-A');
+function saveDiff(wt, baseline, file, env = armEnv()) {
+  git(wt, env, 'add', '-A');
   const fd = openSync(file, 'w');
-  const r = spawnSync('git', ['-C', wt, 'diff', '--cached', '--binary', baseline], { stdio: ['ignore', fd, 'ignore'], env: armEnv() });
+  const r = spawnSync('git', ['-C', wt, 'diff', '--cached', '--binary', baseline], { stdio: ['ignore', fd, 'ignore'], env });
   closeSync(fd);
   if (r.status !== 0) throw new Error('git diff failed');
 }
@@ -335,26 +335,41 @@ export function score(repo, task, wt, dir, timeout = SCORE_TIMEOUT_MS) {
 // the run's. A charge that throws (an unwritable ledger) is rethrown only once the run is scored and
 // saved, so a resumed bench reuses it rather than paying for the session again.
 function runOne(repo, task, arm, order, opts, out, dir, secrets, charge = () => null) {
-  mkdirSync(dir, { recursive: true });
   const result = { task: task.id, arm: arm.name, repo: task.repo, base: task.base, model: arm.model, effort: arm.effort, order: order.map((a) => a.name),
     status: 'failed', why: null, cost: null, tokens: null, attempts: [], ran_at: null, at: new Date().toISOString() };
-  const parent = mkdtempSync(join(realpathSync(tmpdir()), 'desk-bench-'));
+  return runInWorkspace({ dir, result, charge,
+    setup: (wt) => { makeCheckout(repo, task, wt); return { baseline: task.base }; },
+    run: (wt, parent) => {
+      const settings = join(parent, 'settings.json');
+      writeSettings(repo, task, wt, settings, secrets);
+      const run = (arm.runner ?? runClaude)(task, arm, wt, settings, opts, dir);
+      return { ok: run.ok, fields: { cost: run.cost, tokens: run.tokens, attempts: run.attempts, ran_at: run.ranAt, why: run.why ?? null, ...run.extra, ...(run.stopArm ? { stop_arm: run.stopArm } : {}) } };
+    },
+    score: (wt) => score(repo, task, wt, dir) });
+}
+
+// One run in a throwaway workspace, start to tidy-up, writing result.json and diff.patch in `dir`.
+// `setup(wt, parent)` makes the workspace and returns the commit its diff is taken against, with the
+// environment git runs in when that is not the arm's; `run(wt, parent)` is the session, returning
+// { ok, fields } for the result; `score(wt)` checks the change once its diff is saved. Whatever throws
+// is the run's failure, with the reason.
+export function runInWorkspace({ dir, result, setup, run, score: scoreRun, charge = null, prefix = 'desk-bench-' }) {
+  mkdirSync(dir, { recursive: true });
+  const parent = mkdtempSync(join(realpathSync(tmpdir()), prefix));
   const wt = join(parent, 'checkout');
-  let charged = false, chargeError = null;
+  let charged = !charge, chargeError = null;
   const end = () => {
     if (charged) return;
     charged = true;
     try { result.quota = charge(result); } catch (e) { chargeError = e; }
   };
   try {
-    makeCheckout(repo, task, wt);
-    const settings = join(parent, 'settings.json');
-    writeSettings(repo, task, wt, settings, secrets);
-    const run = (arm.runner ?? runClaude)(task, arm, wt, settings, opts, dir);
-    Object.assign(result, { cost: run.cost, tokens: run.tokens, attempts: run.attempts, ran_at: run.ranAt, why: run.why ?? null, ...run.extra, ...(run.stopArm ? { stop_arm: run.stopArm } : {}) });
+    const { baseline, env } = setup(wt, parent);
+    const r = run(wt, parent);
+    Object.assign(result, r.fields);
     end();
-    saveDiff(wt, task.base, join(dir, 'diff.patch'));
-    if (run.ok) Object.assign(result, score(repo, task, wt, dir));
+    saveDiff(wt, baseline, join(dir, 'diff.patch'), env);
+    if (r.ok) Object.assign(result, scoreRun(wt));
   } catch (e) {
     result.status = 'failed';
     result.why = e.message;

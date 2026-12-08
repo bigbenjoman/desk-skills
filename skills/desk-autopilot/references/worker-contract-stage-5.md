@@ -75,27 +75,28 @@ shape the Stage 3 file's §6 allows, with your Bash timeout at its 600000 maximu
 node ~/.claude/desk/bin/push-retry.mjs origin <branch>   # or -u, --set-upstream, or your lease flag before origin
 ```
 
-It runs that `git push`, and while GitHub answers with a 5xx it retries with growing waits. Exit 0
-is pushed. **Exit 75** is GitHub still answering 5xx after about eight minutes: run the command it
-prints, the same one with `--more` first, which waits longer. **A second exit 75** is over ten
-minutes of 5xx: end with your park, naming the tail as ever, and the line after it says what clears it.
-**Exit 76** is the preview-build slot taken by another push's build: nothing was pushed. Run the
-`desk-env preview-slot --wait 540 …` it prints in a call of its own, which waits for that build and
-holds the slot for your push, then the same push again (the wait again if it exits 75). For the 5xx
-park:
+It runs that `git push`, retrying with growing waits while GitHub answers 5xx. Exit 0 is pushed.
+**Exit 75** is still 5xx after about eight minutes: run the command it prints (`--more` first,
+which waits longer). **A second exit 75** is over ten minutes of 5xx: park, naming the tail,
+with the clears-when line below. **Exit 76** is the preview-build slot taken by another push's
+build: nothing was pushed. Run the `desk-env preview-slot --wait 540 …` it prints in a call of its
+own (it waits out that build and holds the slot), then the push again (and the wait, if it exits
+75). For the 5xx park:
 
 ```
 AUTOPILOT_PARK: GitHub answered the push of <branch> with a 5xx for over ten minutes
 AUTOPILOT_PARK_CLEARS_WHEN: git push origin <branch> succeeds
 ```
 
-Copy the condition `push-retry.mjs` printed: for a lease push it is
-`git push --force-with-lease=<branch>:<sha> origin <branch> succeeds`, naming the SHA that push may
-overwrite. Keep "answered": a park saying "refused" beside a branch named with `aws` or `curl` reads
-as a step no worker may run, and no pass tries it. Each pass tries that push and requeues you once it
-goes through, so you carry on from the steps you did not reach. **Any
-other exit is a refusal, not an outage** (a failed pre-push check, a non-fast-forward, a branch
-rule): it was not retried, so fix it or park on it as for any failed step.
+Copy the condition `push-retry.mjs` printed: for a lease push,
+`git push --force-with-lease=<branch>:<sha> origin <branch> succeeds`, the SHA it may overwrite.
+Keep "answered": "refused" beside a branch named with `aws` or `curl` reads as a step no
+worker may run, and no pass tries it. Each pass retries it and requeues you once it succeeds.
+**Exit 77** is the repo's own rules or hooks turning the push down (size, file type, path, branch
+protection): never push again. Park once on the `AUTOPILOT_PARK:` line it printed, unreworded (the
+pass reads it as a push not to retry), with the tail and no clears-when: only a person clears it.
+**Any other exit is a refusal, not an outage** (a failed pre-push check, a non-fast-forward):
+unretried, so fix it or park on it as for any failed step.
 
 **Opening your PR takes the preview-build lease first too**, where §4 Vercel (`desk-env list
 vercel`) is set: `push-retry.mjs` takes it for each push, and before `gh pr create` you take it
@@ -116,8 +117,8 @@ you wait on the preview build). Its `desk-env preview-slot` and `desk-env lease 
   `Read` back, so **look at every shot before you print the marker**: a cookie banner, a fixed navbar
   or an empty element is not evidence.
 
-  **Captured no screenshots? Print no `AUTOPILOT_IMAGES:` line at all**, even though your briefing
-  names the directory: a ticket that renders nothing has no images for the orchestrator to upload.
+  **Captured no screenshots? Print no `AUTOPILOT_IMAGES:` line at all**, though your briefing names
+  the directory.
 
   Leave the image cells as `_drag <file>_` placeholders, but **leave nothing else**: no "delete this
   row once the images are in", no TODO. The body ships to a reviewer as written.

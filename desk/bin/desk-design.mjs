@@ -7,23 +7,29 @@
 //                               [--epic <E>] [--fetched-at <iso>]
 //       writes source.json and README.md into <dir> (a snapshot, or a saved canvas)
 //   node desk-design.mjs save   <src> --key <K> [--epic <E>] [--url <u> --version <v>] [--boards <a,b>]
+//                               [--shared yes|no|unknown]
 //       copies canvas.json, every board's HTML and the local files they reference (support.js,
 //       fonts, CSS, images, and each /_blob/<id> asset as assets/<id><ext>, which the boards are
-//       pointed at) from <src> into <design dir>/<EPIC or KEY>/ of the current checkout, or into the
-//       folder that already holds the same artifact, then writes source.json and README. A
+//       pointed at), and every other file in <src>, from <src> into <design dir>/<EPIC or KEY>/ of
+//       the current checkout, or into the folder that already holds the same artifact, then writes
+//       source.json and README. It saves no rendered screenshot (render draws them on demand): a
+//       png, jpg or webp a source.json lists as rendered, or one under screens/, png/ or
+//       screenshots/ that no text file names, is left out and printed as dropped:, and what an
+//       earlier render wrote into the folder's screens/ is removed. A
 //       support.js the snapshot lacks is copied from its dc-runtime.js, which the artifact serves
 //       in its place. A Slides deck (deck.json and slides/<id>.html) is saved the same way, with an
 //       index.html beside it that shows every slide in order offline. source.json records the
-//       kind: canvas, deck or page
+//       kind: canvas, deck or page. --shared is whether the artifact is shared with the user's
+//       organisation: `no` prints an unshared: line naming how to share it, `unknown` a check: line
 //   node desk-design.mjs import <file> --url <u> --key <K> [--boards <a,b>] [--key ...] [--epic <E>]
 //       takes a design's self-contained HTML export as a single-page snapshot under
 //       <state>/designs/<EPIC or KEY>/ (or the folder already holding the artifact): source.json
 //       records from: export, the file's name and sha256, and its modified time as the version. Exit 4,
 //       recording nothing, when the page loads a file from anything but a data: or blob: URL
-//   node desk-design.mjs propose <snapshot dir>
+//   node desk-design.mjs propose <snapshot dir> [--shared yes|no|unknown]
 //       commits the snapshot into <design dir>/ on docs/design-<EPIC or KEY>, a branch off the batch's
 //       base in its own worktree, for the PR that puts it in the repo; nothing when the base already
-//       holds that version
+//       holds that version. --shared prints the same unshared: or check: line save does
 //   node desk-design.mjs publish <snapshot dir | saved dir>
 //       pushes the design, as save builds it, to refs/desk/designs/<EPIC or KEY> on origin: one commit
 //       per save, its parent the version before. No branch, no PR, nothing when the ref already holds
@@ -45,14 +51,21 @@
 //   node desk-design.mjs snapshots <KEY | ticket file> [--key <K>]
 //       one `<url>\t<snapshot folder, or ->` line per Claude Design artifact the Design section links,
 //       found by URL in this state's designs/ and, in a named batch, the repo state's
-//   node desk-design.mjs render <saved dir>
-//       renders every board at config §5 Breakpoints (default 390 768 1024 1280 1440) and at its own
-//       width into <dir>/screens/<board>@<width>.png, and lists them in the README; exit 4 (nothing
-//       written) when a board fails to load a file, asks claude.ai for one, or renders blank, 6 when
-//       Playwright is missing
+//   node desk-design.mjs render <saved dir> [--widths <w,w>]
+//       renders each board once, at the width it was drawn for, and at each --widths width (labelled
+//       not drawn by the designer), into <dir>/screens/<board>@<width>.png with screens.json listing
+//       them; screens/ ignores itself in git, and source.json and the README are left as saved. Exit
+//       4 (nothing written) when a board fails to load a file, asks claude.ai for one, or renders
+//       blank, 6 when there is no browser to render with (Playwright or its Chromium missing)
+//   node desk-design.mjs attach <saved dir> --key <K>
+//       attaches one screen per board of <K>'s, at the width it was drawn for, to the Jira ticket <K>
+//       as design-<folder>@<board>@<width>.png, then deletes the ones an earlier attach of the same
+//       folder left there; attaches nothing, saying why, when config §3 jira-edit is not yes (or there is no
+//       config) or no screens are rendered
 //   node desk-design.mjs compare <saved dir> --storybook <built folder> --out <dir> [--boards <a,b>]
-//       shoots each board beside the story whose id or title matches its name, at config §5
-//       Breakpoints (as render) and the board's own width, into <out> as canvas-<board>-<w>.png and
+//                                [--widths <w,w>]
+//       shoots each board beside the story whose id or title matches its name, at the board's own
+//       width and each --widths width (as render), into <out> as canvas-<board>-<w>.png and
 //       built-<board>-<w>.png; a board with no story is listed as not compared. Exit 3 when there
 //       is no Storybook index there, 4 (nothing written) when a board or story fails, 6 as render
 //   node desk-design.mjs estimate <saved dir> [--key <K>]
@@ -64,7 +77,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -111,6 +124,7 @@ export function references(text) {
   const add = (r) => { if (r && !refs.includes(r)) refs.push(r); };
   const tags = text.replace(DC_IMPORT, '');
   for (const m of tags.matchAll(/\b(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) add(m[1] ?? m[2]);
+  for (const m of tags.matchAll(/\b(?:image)?srcset\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) candidates(m[1] ?? m[2]).forEach(add);
   for (const m of text.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]+))\s*\)/gi)) add(m[1] ?? m[2] ?? m[3]);
   for (const m of text.matchAll(/@import\s+(?:"([^"]*)"|'([^']*)')/gi)) add(m[1] ?? m[2]);
   return refs.map((r) => r.trim()).filter((r) => r && !r.includes('{{'));
@@ -244,7 +258,41 @@ export function collect(src) {
     if (extname(f).toLowerCase() !== '.js') continue;
     for (const u of scriptLoads(readFileSync(join(src, copyFrom[f] ?? f), 'utf8'))) if (!remote.includes(u)) remote.push(u);
   }
-  return { canvas: canvasRel, deck: deckRel, kind, slides, home, files: [...files].sort(), missing, remote, blobs, copyFrom };
+  const dropped = keepRest(src, all, files, copyFrom);
+  return { canvas: canvasRel, deck: deckRel, kind, slides, home, files: [...files].sort(), missing, remote, blobs, copyFrom, dropped };
+}
+
+// The keep rule. Every other file in the snapshot is kept too (scripts, styles, fonts, canvas and
+// deck data, written specs), and so is every other image, unless it is a rendered screenshot: a
+// png, jpg or webp a source.json lists as rendered, or one under a screens/, png/ or screenshots/
+// folder that no text file in the snapshot names. A file a board loads is already in `files`, so
+// it is kept whatever. Adds the kept files to `files`; returns the dropped ones, which save prints.
+// source.json and the README are save's own, written afresh, and an asset or support.js is kept
+// under the name the boards load it by, not the snapshot's.
+const SHOT_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+const SHOT_DIRS = new Set(['screens', 'png', 'screenshots']);
+const NAMING = new Set(['.html', '.htm', '.css', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.json', '.md', '.txt', '.svg', '.xml', '.yml', '.yaml']);
+function keepRest(src, all, files, copyFrom) {
+  const record = readJson(join(src, 'source.json'));
+  const rendered = [...(record?.screens?.images ?? []), ...(renderedScreens(src)?.images ?? [])];
+  const renders = new Set(rendered.map((s) => s?.file).filter((f) => typeof f === 'string').map((f) => normalize(f)));
+  const renamed = new Set(Object.values(copyFrom));
+  const rest = all.filter((f) => !files.has(f) && !renamed.has(f) && f !== 'source.json' && f !== 'README.md' && basename(f) !== '.DS_Store');
+  const isShot = (f) => SHOT_EXT.has(assetExt(join(src, f)));
+  let texts = null;
+  const named = (f) => {
+    texts ??= [...files, ...rest].filter((t) => !RENDER_RECORDS.includes(t) && NAMING.has(extname(t).toLowerCase()))
+      .map((t) => readFileSync(join(src, copyFrom[t] ?? t), 'utf8'));
+    const name = basename(f); const encoded = encodeURIComponent(name);
+    return texts.some((t) => t.includes(name) || t.includes(encoded));
+  };
+  const dropped = [];
+  for (const f of rest) {
+    const shot = RENDER_RECORDS.includes(f)
+      || (isShot(f) && (renders.has(f) || (dirname(f).split(sep).some((d) => SHOT_DIRS.has(d.toLowerCase())) && !named(f))));
+    if (shot) dropped.push(f); else files.add(f);
+  }
+  return dropped.sort();
 }
 
 // ---- a Slides deck ---------------------------------------------------------------------------
@@ -385,8 +433,6 @@ export function mergeSource(prev, next) {
     if (i < 0) tickets.push(t); else tickets[i] = t;
   }
   tickets.sort((a, b) => a.key.localeCompare(b.key, 'en', { numeric: true }));
-  // Screens describe one version: a write at another version drops them (save removes the images).
-  const screens = next.screens ?? (prev?.screens && String(prev.screens.version) === String(next.version) ? prev.screens : undefined);
   // An HTML export's file name and hash describe its version too.
   const from = next.from ? next : prev?.from && String(prev.version) === String(next.version) ? prev : null;
   // What the artifact is (canvas, deck or page), which check reads to decide whether a link blocks.
@@ -402,7 +448,7 @@ export function mergeSource(prev, next) {
     ...(kind ? { kind } : {}),
     dir: next.dir ?? prev?.dir ?? null, tickets,
     boards: next.boards ?? prev?.boards ?? [], ...(kind === 'deck' && slides ? { slides } : {}),
-    files: next.files ?? prev?.files ?? [], ...(home ? { home } : {}), ...(remote ? { remote } : {}), screens,
+    files: next.files ?? prev?.files ?? [], ...(home ? { home } : {}), ...(remote ? { remote } : {}),
   };
 }
 
@@ -449,34 +495,7 @@ export function readme(source) {
         ? ['| Board | Width | File |', '|---|---|---|', ...boards.map((b) => `| ${cell(b.name)} | ${b.width}px | ${b.file ? cell(at(b.file)) : '-'} |`)]
         : ['canvas.json names no boards.'])]),
     '',
-    ...screensSection(source.screens),
   ].join('\n');
-}
-
-// What `render` drew: each width labelled drawn (a board was drawn at it) or interpolated (none
-// was, so every image at it is a board laid out at a width nobody designed), then each image.
-function screensSection(screens) {
-  if (!screens?.images?.length) return [];
-  const widths = screens.widths.map((w) => w.width);
-  const img = (s) => `[${s.drawn ? 'drawn' : 'image'}](${s.file})`;
-  return [
-    '## Screens',
-    '',
-    `Rendered by \`desk-design render\` from version ${screens.version} on ${screens.rendered_at}, at the`,
-    `Breakpoints (${screens.breakpoints.length ? screens.breakpoints.map((w) => `${w}px`).join(', ') : 'none'}) and each board's own width.`,
-    '',
-    '| Width | Label | Boards drawn at it |',
-    '|---|---|---|',
-    ...screens.widths.map((w) => `| ${w.width}px | ${w.label}${w.breakpoint ? '' : ' (not a breakpoint)'} | ${w.boards.length ? cell(w.boards.join(', ')) : '-'} |`),
-    '',
-    `| Board | ${widths.map((w) => `${w}px`).join(' | ')} |`,
-    `|---|${widths.map(() => '---').join('|')}|`,
-    ...[...new Set(screens.images.map((s) => s.screen))].map((screen) => `| ${cell(screens.images.find((x) => x.screen === screen).board)} | ${widths.map((w) => {
-      const s = screens.images.find((x) => x.screen === screen && x.width === w);
-      return s ? img(s) : '-';
-    }).join(' | ')} |`),
-    '',
-  ];
 }
 
 // Write source.json and README.md into dir. Returns the merged source.
@@ -536,7 +555,7 @@ export function save(src, { root, dir, tickets, epic, url, version, fetchedAt, n
   const prev = readJson(join(dest, 'source.json'));
   if (prev?.url && canonicalUrl(prev.url) !== canonicalUrl(url)) fail(`${destRel} already holds ${prev.url}: pass --epic to save this canvas elsewhere`);
 
-  const { canvas, deck, kind, slides, home, files, missing, remote, blobs, copyFrom } = collect(src);
+  const { canvas, deck, kind, slides, home, files, missing, remote, blobs, copyFrom, dropped } = collect(src);
   if (missing.length) fail(`not saved: the snapshot lacks files the boards reference; read them from the artifact too:\n${missing.map((m) => `missing: ${m}`).join('\n')}`, 4);
   const boards = canvas ? parseBoards(readJson(join(src, canvas)) ?? {}) : [];
   // A batch snapshot lists every ticket sharing the canvas, so parallel workers write identical files.
@@ -546,12 +565,13 @@ export function save(src, { root, dir, tickets, epic, url, version, fetchedAt, n
   const viewer = deck ? 'index.html' : null;
   const saved = viewer ? [...new Set([...files, viewer])].sort() : files;
 
-  // A re-save replaces the old version's files, so none outlive it: its screens included.
-  const stale = String(prev?.screens?.version) !== String(version) ? (prev?.screens?.images ?? []).map((s) => s.file) : [];
-  for (const f of [...(prev?.files ?? []), ...stale]) {
+  // A re-save replaces the old version's files, so none outlive it. Screens are never saved: render
+  // draws them on demand, so what an earlier render left in the folder goes.
+  for (const f of prev?.files ?? []) {
     const p = normalize(join(dest, f));
     if (!saved.includes(f) && p.startsWith(dest + sep) && existsSync(p)) rmSync(p);
   }
+  clearRenders(dest, prev?.screens, renderedScreens(dest));
   for (const f of files) {
     mkdirSync(dirname(join(dest, f)), { recursive: true });
     const from = join(src, copyFrom[f] ?? f);
@@ -571,7 +591,7 @@ export function save(src, { root, dir, tickets, epic, url, version, fetchedAt, n
     url, version, fetched_at: fetchedAt ?? meta?.fetched_at ?? now, dir: name, kind, tickets: all, boards, files: saved,
     home: home.split(sep).join('/'), remote, ...(deck ? { slides } : {}), ...fromExport,
   });
-  return { path: destRel, source, files: saved, remote, reused: !!existing, previous: prev?.version ?? null };
+  return { path: destRel, source, files: saved, remote, dropped, reused: !!existing, previous: prev?.version ?? null };
 }
 
 // ---- import (a design's HTML export) -----------------------------------------------------------
@@ -680,22 +700,24 @@ export function status(target, version, { root, dir } = {}) {
   return { state: String(source.version) === String(version) ? 'current' : 'newer', saved: String(source.version), source };
 }
 
-// ---- render (every board at every breakpoint) --------------------------------------------------
+// ---- render (each board at the width it was drawn for) -----------------------------------------
 
-export const DEFAULT_BREAKPOINTS = [390, 768, 1024, 1280, 1440];
+// Where render writes, inside the saved folder: never saved, and ignored by git wherever it sits.
+export const SCREENS = 'screens';
+// What render writes into screens/ besides the images: the record listing them and its .gitignore.
+const RENDER_RECORDS = ['screens.json', '.gitignore'].map((f) => join(SCREENS, f));
+export const NOT_DRAWN = 'not drawn by the designer';
+// A single page names no width of its own: with no width asked for, it renders at this one.
+export const PAGE_WIDTH = 1280;
 
-const asWidth = (v) => {
-  const n = Number(String(v).trim().replace(/px$/i, ''));
-  return Number.isInteger(n) && n > 0 ? n : fail(`config §5 "Breakpoints" holds ${v}, not a width in pixels`);
-};
-
-// Config §5 Breakpoints as ascending widths: the default when unset, none for `none`.
-export function breakpoints() {
-  let v;
-  try { v = E.configValues('breakpoints'); } catch (e) { if (e instanceof E.DeskConfigError) throw e; v = null; }
-  if (!v) return DEFAULT_BREAKPOINTS;
-  if (E.isNone(v)) return [];
-  return [...new Set(v.map(asWidth))].sort((a, b) => a - b);
+// A --widths value ("390,1280" or "390px 1280px") as ascending widths in pixels.
+export function parseWidths(value) {
+  if (value === undefined || value === null) return [];
+  const ws = String(value).split(/[\s,]+/).filter(Boolean).map((v) => {
+    const n = Number(v.replace(/px$/i, ''));
+    return Number.isInteger(n) && n > 0 ? n : fail(`--widths takes widths in pixels, not ${v}`);
+  });
+  return [...new Set(ws)].sort((a, b) => a - b);
 }
 
 // A board's name as a file name: lower-case words joined by `-`, numbered on a clash with any name
@@ -711,15 +733,19 @@ export function screenNames(boards) {
   });
 }
 
-// What to render: each board at every breakpoint and at its own width, and each width labelled
-// drawn when a board was drawn at it, interpolated when none was.
-export function renderPlan(boards, bps) {
+// What to render: each board once at the width it was drawn for, and at each width asked for, which
+// is labelled not drawn by the designer for every board not drawn at it. A board with no width of its
+// own (a single page's) renders at the widths asked for, else at PAGE_WIDTH.
+export function renderPlan(boards, asked = []) {
   const names = screenNames(boards);
-  const shots = boards.flatMap((b, i) => [...new Set([...bps, b.width])].filter(Number.isFinite).sort((x, y) => x - y)
-    .map((width) => ({ board: b.name, screen: names[i], width, file: `screens/${names[i]}@${width}.png`, drawn: b.width === width })));
+  const shots = boards.flatMap((b, i) => {
+    const own = Number.isFinite(b.width) ? [b.width] : asked.length ? [] : [PAGE_WIDTH];
+    return [...new Set([...own, ...asked])].sort((x, y) => x - y)
+      .map((width) => ({ board: b.name, screen: names[i], width, file: `${SCREENS}/${names[i]}@${width}.png`, drawn: b.width === width }));
+  });
   const widths = [...new Set(shots.map((s) => s.width))].sort((x, y) => x - y).map((width) => {
-    const drawnBy = boards.filter((b) => b.width === width).map((b) => b.name);
-    return { width, label: drawnBy.length ? 'drawn' : 'interpolated', breakpoint: bps.includes(width), boards: drawnBy };
+    const at = shots.filter((s) => s.width === width);
+    return { width, asked: asked.includes(width), drawn: at.filter((s) => s.drawn).map((s) => s.board), not_drawn: at.filter((s) => !s.drawn).map((s) => s.board) };
   });
   return { shots, widths };
 }
@@ -732,13 +758,18 @@ const TYPES = {
 
 // The saved folder over HTTP on a loopback port, so module scripts and fonts load as they would
 // from the artifact (file:// refuses both); a file outside it, or missing, is a 404.
-function serve(dir) {
+// A saved /_blob/ asset has no extension, so its type comes from what the page asked for: a
+// stylesheet served as application/octet-stream is dropped, and the board paints unstyled.
+const DEST_TYPES = { style: 'text/css', script: 'text/javascript' };
+
+export function serve(dir) {
   const server = createServer((req, res) => {
     let rel;
     try { rel = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname).slice(1)); } catch { rel = '..'; }
     const p = join(dir, rel);
     if (rel.startsWith('..') || isAbsolute(rel) || !existsSync(p) || !statSync(p).isFile()) { res.writeHead(404); res.end(); return; }
-    res.writeHead(200, { 'content-type': TYPES[extname(p).toLowerCase()] ?? 'application/octet-stream' });
+    const type = TYPES[extname(p).toLowerCase()] ?? DEST_TYPES[req.headers['sec-fetch-dest']] ?? 'application/octet-stream';
+    res.writeHead(200, { 'content-type': type });
     res.end(readFileSync(p));
   });
   return new Promise((ok) => server.listen(0, '127.0.0.1', () => ok({ server, origin: `http://127.0.0.1:${server.address().port}/` })));
@@ -793,25 +824,58 @@ function boardFile(dir, home, b, verb) {
 
 const servedAt = (origin, rel) => origin + rel.split(sep).map(encodeURIComponent).join('/');
 
-// Renders every board from disk, all or nothing: a board that fails to load a file, or paints
-// nothing, fails the render naming the board and the file, and no image is written.
-// `chromium` is Playwright's.
-export async function render(dir, { chromium, bps = breakpoints(), now = new Date().toISOString(), height = 900 }) {
+// The browser render and compare drive, or exit 6 naming what is missing and the design's link, so
+// a worker parks on it rather than building without the boards.
+async function launch(chromium, url) {
+  try { return await chromium.launch(); } catch (e) {
+    const why = String(e?.message ?? e).split('\n').find((l) => l.trim())?.trim() ?? 'it would not start';
+    return fail(`no browser to render the design with: ${why}. Re-run desk-skills' ./install.sh to install desk's Playwright and its Chromium; until then park naming the missing browser and the Claude Design link ${url}, and do not build from a guess`, 6);
+  }
+}
+
+// What render last wrote into <dir>/screens/, or null when nothing is rendered there.
+export const renderedScreens = (dir) => readJson(join(dir, SCREENS, 'screens.json'));
+
+// Removes what a render wrote into <dir>/screens/: the images each record lists (screens.json, or an
+// older source.json's screens), the record and its .gitignore, then the folder once it is empty. An
+// image of the design's own that save kept there stays.
+function clearRenders(dir, ...records) {
+  const out = join(dir, SCREENS);
+  if (!existsSync(out)) return;
+  const listed = records.flatMap((r) => r?.images ?? []).map((s) => s?.file).filter((f) => typeof f === 'string');
+  for (const f of [...listed, ...RENDER_RECORDS]) {
+    const p = normalize(join(dir, f));
+    if (p.startsWith(out + sep) && existsSync(p) && !lstatSync(p).isDirectory()) rmSync(p);
+  }
+  if (!readdirSync(out).length) rmSync(out, { recursive: true });
+}
+
+// Renders each board from disk, at the width it was drawn for and at each of `widths`, all or
+// nothing: a board that fails to load a file, or paints nothing, fails the render naming the board
+// and the file, and no image is written. The images replace whatever screens/ held, beside a
+// screens.json listing them and a .gitignore that keeps the folder out of git. `chromium` is
+// Playwright's. Returns the screens.json record.
+export async function render(dir, { chromium, widths = [], now = new Date().toISOString(), height = 900 }) {
   const source = readJson(join(dir, 'source.json'));
   if (!source?.url) fail(`no saved canvas at ${dir}: render a folder desk-design save wrote`);
-  const { canvas, deck, home, files, remote } = collect(dir);
+  const { canvas, deck, home, files } = collect(dir);
   if (deck) fail(`${dir} is a Slides deck, drawn at a fixed 1920×1080: open its index.html rather than rendering it`);
-  // A single-page artifact's pages render at every breakpoint, with no width of their own.
+  // A single-page artifact's pages have no width of their own.
   const boards = canvas ? parseBoards(readJson(join(dir, canvas)) ?? {})
     : files.filter((f) => /\.html?$/i.test(f) && dirname(f) === home).map((f) => ({ name: basename(f).replace(/\.html?$/i, ''), width: null, file: basename(f) }));
   if (!boards.length) fail(`${canvas} names no boards: nothing to render`);
-  const plan = renderPlan(boards, bps);
+  const plan = renderPlan(boards, widths);
   const names = screenNames(boards);
   const pages = new Map(boards.map((b, i) => [names[i], boardFile(dir, home, b, 'not rendered')]));
+  // A screen is never written over a file of the design's own, such as an image a board loads.
+  const own = new Set(files);
+  const clash = plan.shots.find((s) => own.has(normalize(s.file)));
+  if (clash) fail(`not rendered: board "${clash.board}" at ${clash.width}px would be written over ${clash.file}, a file of the design's own: rename that file in the design and save it again`);
   const { server, origin } = await serve(dir);
-  const browser = await chromium.launch();
   const images = [];
+  let browser = null;
   try {
+    browser = await launch(chromium, source.url);
     for (const shot of plan.shots) {
       const rel = pages.get(shot.screen);
       const { page, bad } = await openAt(browser, servedAt(origin, rel), shot.width, { height, origin, artifact: source.url });
@@ -819,27 +883,27 @@ export async function render(dir, { chromium, bps = breakpoints(), now = new Dat
       const painted = await page.evaluate(() => !!document.body && (document.body.innerText.trim() !== ''
         || [...document.body.querySelectorAll('*')].some((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })));
       if (!painted) fail(`not rendered: board "${shot.board}" (${rel}) at ${shot.width}px painted nothing`, 4);
-      images.push({ ...shot, png: await page.screenshot({ fullPage: true }) });
+      // Animations and the caret are stilled, so the same design renders the same bytes each time.
+      images.push({ ...shot, png: await page.screenshot({ fullPage: true, animations: 'disabled', caret: 'hide' }) });
       await page.close();
     }
   } finally {
-    await browser.close();
+    await browser?.close();
     server.close();
   }
   // Every board rendered: replace the previous screens.
-  const keep = new Set(images.map((s) => s.file));
-  for (const s of source.screens?.images ?? []) {
-    const p = normalize(join(dir, s.file));
-    if (!keep.has(s.file) && p.startsWith(join(dir, 'screens') + sep) && existsSync(p)) rmSync(p);
-  }
-  mkdirSync(join(dir, 'screens'), { recursive: true });
+  const out = join(dir, SCREENS);
+  clearRenders(dir, source.screens, renderedScreens(dir));
+  mkdirSync(out, { recursive: true });
+  // Ignores what render wrote, by name, so an image of the design's own kept in screens/ stays tracked.
+  writeFileSync(join(out, '.gitignore'), `${['.gitignore', 'screens.json', ...images.map((s) => basename(s.file))].map((f) => `/${f}`).join('\n')}\n`);
   for (const s of images) writeFileSync(join(dir, s.file), s.png);
   const screens = {
-    version: String(source.version), rendered_at: now, breakpoints: bps, widths: plan.widths,
+    version: String(source.version), rendered_at: now, asked: widths, widths: plan.widths,
     images: images.map(({ png, ...s }) => s),
   };
-  // Read off the saved files, so a canvas saved before source.json kept them gets a true README.
-  return writeRecord(dir, { ...source, home: home.split(sep).join('/'), remote, screens });
+  writeFileSync(join(out, 'screens.json'), `${JSON.stringify(screens, null, 2)}\n`);
+  return screens;
 }
 
 // ---- compare (each board beside its Storybook story) ---------------------------------------------
@@ -879,12 +943,12 @@ async function storybookAt(target) {
   return { origin, index: readJson(index), close: () => server.close() };
 }
 
-// Shoots each board beside its matching story at each width (and the board's own), into <out> as
+// Shoots each board beside its matching story at the board's own width and each of `widths`, into <out> as
 // canvas-<board>-<width>.png and built-<board>-<width>.png, the names desk-pr's canvas table uses. A
 // board no story matches is listed, not shot. A board that fails to load a file, or a story that
 // shows Storybook's error screen, fails the run and writes nothing. Requests a story makes that fail
 // are returned as notes: a story may load what its mocks do not serve.
-export async function compare(dir, { chromium, storybook, out, widths = breakpoints(), boards = [], height = 900 }) {
+export async function compare(dir, { chromium, storybook, out, widths = [], boards = [], height = 900 }) {
   const source = readJson(join(dir, 'source.json'));
   if (!source?.url) fail(`no saved canvas at ${dir}: compare a folder desk-design save wrote`);
   const { canvas, home } = collect(dir);
@@ -901,7 +965,7 @@ export async function compare(dir, { chromium, storybook, out, widths = breakpoi
   const pairs = [];
   try {
     served = await serve(dir);
-    browser = await chromium.launch();
+    browser = await launch(chromium, source.url);
     for (const { board: b, story, by } of matches) {
       if (!story) continue;
       const rel = boardFile(dir, home, b, 'not compared');
@@ -1416,6 +1480,82 @@ export function estimateLines(e, { key = null } = {}) {
   return out;
 }
 
+// ---- attach (a ticket's board screens on its Jira ticket) ------------------------------------
+
+// A screen's name on the ticket: the saved folder, then its board and width. A later attach of the
+// same folder replaces only names under its own prefix, so another folder's screens on the ticket
+// stay. `@` cannot occur in a folder name (SAFE_ID), so one folder's prefix never matches another's.
+const attachPrefix = (folder) => `design-${folder}@`;
+export const attachName = (folder, s) => `${attachPrefix(folder)}${s.screen}@${s.width}.png`;
+const attachedBy = (folder, name) => name.startsWith(attachPrefix(folder)) && /@\d+\.png$/.test(name);
+
+// A screen render recorded, checked before it is sent: a regular PNG file inside the folder's own
+// screens/ (no symlink out of it), with a plain board name and a whole width, so a hand-edited
+// screens.json cannot send another file.
+function screenFile(dir, s) {
+  const p = normalize(join(dir, s.file ?? ''));
+  const bad = () => fail(`not a rendered screen of ${dir}: ${JSON.stringify(s.file)}: render the canvas again (desk-design render)`);
+  if (!p.startsWith(join(dir, SCREENS) + sep) || extname(p) !== '.png' || !/^[a-z0-9][a-z0-9-]*$/.test(String(s.screen)) || !Number.isInteger(s.width)) bad();
+  if (!existsSync(p)) fail(`missing: ${s.file}: render the canvas again (desk-design render)`);
+  if (lstatSync(p).isSymbolicLink() || !realpathSync(p).startsWith(join(realpathSync(dir), SCREENS) + sep)) bad();
+  return p;
+}
+
+// One image per board of the ticket (every board when it names none): the one at the width the
+// board was drawn for, or its widest where render recorded no drawn width. Keyed on the screen
+// slug, unique per board, not the board's name: two boards may share a name ("Home" at 390 and at
+// 1280 are `home` and `home-2`), and the ticket names both by that name. `screens` is what render
+// wrote (screens.json); a render of another version counts as none.
+export function ticketScreens(source, key, screens) {
+  const t = (source.tickets ?? []).find((x) => x.key === key);
+  if (!t) fail(`${key} is not a ticket of this saved design (it holds ${(source.tickets ?? []).map((x) => x.key).join(', ') || 'none'})`);
+  const current = screens && String(screens.version) === String(source.version) ? screens.images ?? [] : [];
+  const images = current.filter((s) => !t.boards?.length || t.boards.includes(s.board));
+  const byScreen = new Map();
+  for (const s of images) {
+    const had = byScreen.get(s.screen);
+    if (!had || (s.drawn && !had.drawn) || (s.drawn === had.drawn && s.width > had.width)) byScreen.set(s.screen, s);
+  }
+  return [...byScreen.values()];
+}
+
+// Attaches the ticket's screens to its Jira ticket, then removes those an earlier attach put there.
+// `perm` is config §3 jira-edit: anything but yes attaches nothing. `jira(args)` runs desk-jira and
+// returns its stdout.
+export function attachScreens(dir, { key, perm, jira }) {
+  const source = readJson(join(dir, 'source.json'));
+  if (!source) fail(`no source.json in ${dir}: save the canvas first (desk-design save)`);
+  if (perm !== 'yes') return { state: 'refused', perm };
+  const folder = basename(resolve(dir));
+  if (!safeId(folder)) fail(`not a folder name for a design: ${folder}`);
+  const shots = ticketScreens(source, key, renderedScreens(dir));
+  if (!shots.length) return { state: 'none' };
+  const sources = shots.map((s) => screenFile(dir, s));
+  const earlier = (JSON.parse(jira(['get', key, '--json'])).fields?.attachment ?? []).filter((a) => attachedBy(folder, a.filename));
+  // Staged under the names the ticket shows, in a temp dir desk-jira will send from.
+  const stage = mkdtempSync(join(tmpdir(), 'desk-design-attach-'));
+  try {
+    const files = shots.map((s, i) => { const p = join(stage, attachName(folder, s)); copyFileSync(sources[i], p); return p; });
+    jira(['attach', key, ...files]);
+  } finally { rmSync(stage, { recursive: true, force: true }); }
+  for (const a of earlier) jira(['rest', 'DELETE', `api/3/attachment/${a.id}`]);
+  return { state: 'attached', attached: shots.map((s) => attachName(folder, s)), replaced: earlier.map((a) => a.filename) };
+}
+
+// The --shared a command was given: yes, no or unknown, or undefined when left out.
+function sharedOpt(rest) {
+  const shared = opt(rest, '--shared');
+  if (shared !== undefined && !['yes', 'no', 'unknown'].includes(shared)) fail(`--shared is yes, no or unknown, not ${shared}`);
+  return shared;
+}
+
+// What save says about who can open the artifact, from the sharing setting the skill read.
+export function sharingLine(shared, url) {
+  if (shared === 'no') return `unshared: ${url} is not shared with your organisation, so another developer cannot open it: open it on claude.ai, choose Share, and give your organisation access`;
+  if (shared === 'unknown') return `check: could not tell whether ${url} is shared with your organisation: open it on claude.ai, choose Share, and confirm your organisation has access`;
+  return null;
+}
+
 // ---- the command line ------------------------------------------------------------------------
 
 const isMain = (() => {
@@ -1454,6 +1594,7 @@ if (isMain) {
       if (!target) fail('usage: desk-design save <src> --key <K> [--epic <E>] [--url <u> --version <v>]');
       const tickets = ticketsFromArgs(rest);
       if (!tickets.length) fail('save needs --key');
+      const shared = sharedOpt(rest);
       const root = toplevel(); const dir = designDir();
       const r = save(resolve(target), {
         root, dir, tickets, epic: opt(rest, '--epic'), url: opt(rest, '--url'), version: opt(rest, '--version'),
@@ -1461,15 +1602,35 @@ if (isMain) {
       });
       const was = r.previous && String(r.previous) !== String(r.source.version) ? `, replacing version ${r.previous}` : '';
       console.log(`saved: ${r.path} (${r.files.length} files, version ${r.source.version}${was}${r.reused ? ', the folder already holding this artifact' : ''})`);
+      for (const d of r.dropped) console.log(`dropped: ${d} (a rendered screenshot: desk-design render draws them on demand)`);
       for (const u of r.remote) console.log(`remote: ${u} (loads from the network, so it will not render offline)`);
       console.log(`design: ${r.source.url} · ${r.path}`);
+      const share = sharingLine(shared, r.source.url);
+      if (share) console.log(share);
+    } else if (cmd === 'attach') {
+      const key = opt(rest, '--key');
+      if (!target || !key) fail('usage: desk-design attach <saved dir> --key <K>');
+      let perm = null;
+      try { perm = E.permission('jira-edit'); } catch (e) { if (!(e instanceof E.NoRepoConfigError)) throw e; }
+      const jira = (args) => execFileSync('desk-jira', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      let r;
+      try { r = attachScreens(resolve(target), { key, perm, jira }); }
+      catch (e) { if (e.stderr !== undefined) fail(`desk-jira ${e.spawnargs?.slice(1, 3).join(' ') ?? ''} failed: ${String(e.stderr || e.message).trim()}`); throw e; }
+      const why = r.perm === null ? 'there is no desk config for this repo to grant it (/desk-setup)' : `config §3 ${E.permissionKey('jira-edit')} is "${r.perm}"`;
+      if (r.state === 'refused') console.log(`not attached: ${why}, so no screens go on ${key}; attach them by hand from ${join(target, 'screens')}/`);
+      else if (r.state === 'none') console.log(`not attached: no screens of ${key}'s boards in ${target}: render it first (desk-design render)`);
+      else {
+        for (const n of r.attached) console.log(`attached: ${n} to ${key}`);
+        for (const n of r.replaced) console.log(`replaced: ${n}`);
+      }
     } else if (cmd === 'import') {
       if (!target) fail('usage: desk-design import <file> --url <u> --key <K> [--key ...] [--epic <E>]');
       const r = importExport(resolve(target), { state: E.stateDir(), url: opt(rest, '--url'), tickets: withBoards(ticketsFromArgs(rest), [], ''), epic: opt(rest, '--epic') });
       const was = r.previous && String(r.previous) !== String(r.source.version) ? `, replacing version ${r.previous}` : '';
       console.log(`imported: ${r.path} (version ${r.source.version}${was}; sha256 ${r.source.sha256}; tickets ${r.source.tickets.map((t) => t.key).join(' ')})`);
     } else if (cmd === 'propose') {
-      if (!target) fail('usage: desk-design propose <snapshot dir>');
+      if (!target) fail('usage: desk-design propose <snapshot dir> [--shared yes|no|unknown]');
+      const shared = sharedOpt(rest);
       const root = toplevel(); const ref = baseRef(root);
       const r = propose(resolve(target), { root, dir: designDir(), ref, worktrees: E.worktreesDir() });
       const base = ref.replace(/^origin\//, '');
@@ -1479,6 +1640,8 @@ if (isMain) {
         console.log(`committed: ${r.path} on ${r.branch} in ${r.worktree} (${r.sha.slice(0, 7)}, base ${base}${r.pushed ? ', updating the branch already on origin' : ''})`);
         for (const u of r.remote) console.log(`remote: ${u} (loads from the network, so it will not render offline)`);
       }
+      const share = sharingLine(shared, readJson(join(resolve(target), 'source.json'))?.url);
+      if (share) console.log(share);
     } else if (cmd === 'publish') {
       if (!target) fail('usage: desk-design publish <snapshot dir | saved dir>');
       const root = toplevel(); const repo = E.ghRepo();
@@ -1541,21 +1704,26 @@ if (isMain) {
       }
       process.exit(copies.some((c) => !c.copy) ? 1 : 0);
     } else if (cmd === 'render') {
-      if (!target) fail('usage: desk-design render <saved dir>');
-      const s = await render(resolve(target), { chromium: await playwrightChromium() });
-      console.log(`rendered: ${join(target, 'screens')}/ (${s.screens.images.length} images, version ${s.version})`);
-      for (const w of s.screens.widths) {
-        console.log(`  ${w.width}px ${w.label}${w.breakpoint ? '' : ' (not a breakpoint)'}${w.boards.length ? `: ${w.boards.join(', ')}` : ''}`);
+      if (!target) fail('usage: desk-design render <saved dir> [--widths <w,w>]');
+      const widths = parseWidths(opt(rest, '--widths'));
+      // Playwright loads at launch, so a missing one fails as a missing browser, naming the design.
+      const chromium = { launch: async (...a) => (await playwrightChromium()).launch(...a) };
+      const s = await render(resolve(target), { chromium, widths });
+      console.log(`rendered: ${join(target, SCREENS)}/ (${s.images.length} images, version ${s.version}; git-ignored)`);
+      for (const w of s.widths) {
+        if (w.drawn.length) console.log(`  ${w.width}px drawn: ${w.drawn.join(', ')}`);
+        if (w.not_drawn.length) console.log(`  ${w.width}px ${NOT_DRAWN}: ${w.not_drawn.join(', ')}`);
       }
     } else if (cmd === 'compare') {
       const storybook = opt(rest, '--storybook'); const out = opt(rest, '--out');
-      if (!target || !storybook || !out) fail('usage: desk-design compare <saved dir> --storybook <built folder> --out <dir> [--boards <a,b>]');
+      if (!target || !storybook || !out) fail('usage: desk-design compare <saved dir> --storybook <built folder> --out <dir> [--boards <a,b>] [--widths <w,w>]');
+      const widths = parseWidths(opt(rest, '--widths'));
       // Playwright loads at launch, so a --boards name matching no board exits 2 even with none installed.
       const chromium = { launch: async (...a) => (await playwrightChromium()).launch(...a) };
-      const r = await compare(resolve(target), { chromium, storybook: resolve(storybook), out: resolve(out), boards: opt(rest, '--boards') ?? [] });
+      const r = await compare(resolve(target), { chromium, storybook: resolve(storybook), out: resolve(out), boards: opt(rest, '--boards') ?? [], widths });
       for (const p of r.pairs) {
         console.log(`pair: ${p.board} = story ${p.story.id} (${p.by === 'story' ? 'its id or title and name' : 'its title'} matches the board)`);
-        for (const s of p.shots) console.log(`  ${s.width}px${s.drawn ? ' (drawn)' : ''}: ${s.canvas} ${s.built}`);
+        for (const s of p.shots) console.log(`  ${s.width}px${s.drawn ? ' (drawn)' : ` (${NOT_DRAWN})`}: ${s.canvas} ${s.built}`);
         for (const n of [...new Set(p.shots.flatMap((s) => s.notes))]) console.log(`  note: the story could not load ${n}`);
       }
       for (const u of r.unmatched) console.log(`not compared: ${u}: no story's id or title matches the board's name`);
@@ -1567,7 +1735,7 @@ if (isMain) {
       const key = opt(rest, '--key') ?? null;
       for (const l of estimateLines(uploadEstimate(source, { key, themeCount: themes().length }), { key })) console.log(l);
     } else {
-      fail('usage: desk-design.mjs write|save|import|propose|publish|fetch|status|check|snapshots|copies|render|compare|estimate ... (see the top of the file)');
+      fail('usage: desk-design.mjs write|save|import|propose|publish|fetch|status|check|snapshots|copies|render|attach|compare|estimate ... (see the top of the file)');
     }
   } catch (e) {
     console.error(`desk-design: ${e.message}`);

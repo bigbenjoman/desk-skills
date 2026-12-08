@@ -19,9 +19,10 @@
 import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
-import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, LeaseStoreError, acquire, capacities, poolOf, release } from './leases.mjs';
+import { EXIT_GAVE_UP, EXIT_OK, EXIT_REFUSED, EXIT_UNREADABLE, LeaseStoreError, acquire, capacities, ledgerStarts, poolOf, release } from './leases.mjs';
 import { JOB_TOKENS_KEY, jobTokensOn } from './machine.mjs';
 import { tilde } from './logins.mjs';
+import * as TR from './test-runs.mjs';
 
 // Each waiting try reads the process table, and a suite takes seconds, so once a second is enough.
 const POLL_MS = 1000;
@@ -32,21 +33,38 @@ const on = () => jobTokensOn(E.machineValue(JOB_TOKENS_KEY));
 const USAGE = 'usage: job-token.mjs lever | take --pid <owner> --worktree <dir> [--timeout <s>] [--as <caller>] -- <suite> | release <id> --pid <owner>';
 const pidOf = (v) => (/^\d+$/.test(v ?? '') && Number(v) > 0 ? Number(v) : null);
 
-function take(pid, worktree, suite, { timeout = Infinity, as = 'run.sh' } = {}) {
+// with-lock.sh's light run waiting for its token has a run record (test-runs.mjs), as a wait for a
+// slot has: queued once it waits, with its queue deadline from `report` (TR.gateReport), and closed as
+// gave-up if it gives up.
+function take(pid, worktree, suite, { timeout = Infinity, as = 'run.sh', report = null } = {}) {
   if (!on()) return EXIT_OK;
   const say = (s) => console.error(`${as}: ${s}`);
+  const record = as === 'with-lock.sh';
+  let waited = false;
+  const t0 = Date.now();
+  const endWait = () => { if (record && waited) TR.gaveUp({ cls: 'light', pid, secs: Math.round((Date.now() - t0) / 1000) }); };
   try {
     const p = poolOf('slot', 'job', capacities(E));
     const r = acquire({ kind: 'slot', key: 'job', units: 1, ttl: TTL_S, label: `job ${suite} in ${tilde(worktree)}`, pid, wait: timeout,
       queue: { worktree, cmd: suite, express: false } }, {
       env: E, mode: 'on', caps: () => capacities(E), poll: POLL_MS,
-      onWait: (why, at) => say(`${suite} waits for ${p.one} (${p.capacity} on this machine)${at ? `, position ${at.position} of ${at.waiting}` : ''}: ${why}`),
+      onWait: (why, at) => {
+        if (record && !waited) TR.queueWait({ cls: 'light', pool: 'job', pid, cmd: suite, worktree, report, startsOf: (pids) => ledgerStarts(pids, E.psRows) });
+        waited = true;
+        say(`${suite} waits for ${p.one} (${p.capacity} on this machine)${at ? `, position ${at.position} of ${at.waiting}` : ''}: ${why}`);
+      },
     });
     if (r.lease) console.log(r.lease.id);
+    // A wait that ends with no token is closed: the wrapper gives up, or waits for a light slot afresh.
+    if (r.code !== EXIT_OK) endWait();
     // A timeout of 0 is one try, which the broker calls refused rather than given up.
-    if (r.code === EXIT_GAVE_UP || r.code === EXIT_REFUSED) { say(`${suite} gave up waiting for ${p.one} after ${timeout}s`); return EXIT_GAVE_UP; }
+    if (r.code === EXIT_GAVE_UP || r.code === EXIT_REFUSED) {
+      say(`${suite} gave up waiting for ${p.one} after ${timeout}s`);
+      return EXIT_GAVE_UP;
+    }
     return r.code;
   } catch (e) {
+    endWait();
     if (e instanceof LeaseStoreError) { say(`leases were unreadable (${e.message}), so ${suite} runs without a job token`); return EXIT_UNREADABLE; }
     say(`the lease broker failed (${e.message}), so ${suite} runs without a job token`);
     return 1;
@@ -63,7 +81,9 @@ function cli(argv) {
     const pid = pidOf(opt('pid')), worktree = opt('worktree'), words = at < 0 ? [] : rest.slice(at + 1);
     const t = opt('timeout'), as = opt('as') ?? undefined;
     const timeout = t == null ? Infinity : /^\d+$/.test(t) ? Number(t) : null;
-    if (pid && worktree && words.length === 1 && timeout != null && as !== '') return take(pid, worktree, words[0], { timeout, as });
+    if (pid && worktree && words.length === 1 && timeout != null && as !== '') {
+      return as === 'with-lock.sh' ? TR.gateReport().then((report) => take(pid, worktree, words[0], { timeout, as, report })) : take(pid, worktree, words[0], { timeout, as });
+    }
   }
   if (sub === 'release') {
     const pid = pidOf(opt('pid')), id = head[0];
@@ -79,4 +99,4 @@ const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
-if (isMain) process.exit(cli(process.argv.slice(2)));
+if (isMain) Promise.resolve(cli(process.argv.slice(2))).then((code) => process.exit(code));

@@ -59,8 +59,8 @@ save from the snapshot as above.
 
 **A single-page artifact** (no `project/canvas.json`, no boards) is snapshotted the same way: its
 page (`project/index.html` or whatever HTML it publishes) and every file and `/_blob/<id>` asset the
-page loads. `desk-design.mjs save` copies a page with no canvas.json, and `render` shoots it at every
-breakpoint.
+page loads. `desk-design.mjs save` copies a page with no canvas.json, and `render` shoots it at the
+`--widths` given, else at 1280.
 
 **A Slides deck** (`project/deck.json`, with each slide its `order` lists at
 `project/slides/<id>.html`) is snapshotted the same way: `deck.json`, every slide, and each

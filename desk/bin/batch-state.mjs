@@ -10,6 +10,7 @@ import { postMergeUnmade } from './harvest.mjs';
 import { isRealDay, localDay } from './machine.mjs';
 import { describeUntil, parseUntil } from './hold-until.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
+import { listTail, parkClauses } from './park-words.mjs';
 
 // pass.mjs, plan-batch.mjs, queue.mjs and answer.mjs exit only with these, so the orchestrator branches
 // on a number rather than on wording: go on; nothing to do yet, keep looping; show the person (an
@@ -39,7 +40,10 @@ export function readJsonOrRefuse(path, action) {
 }
 // The paths this module builds under a batch's state folder, `<KEY>` standing for the ticket. Every
 // one goes through statePath, which refuses a name not declared here.
-export const STATE_PATHS = Object.freeze({ triage: 'triage/<KEY>.json', parks: 'parks/<KEY>.json', answers: 'answers/<KEY>.txt' });
+export const STATE_PATHS = Object.freeze({
+  triage: 'triage/<KEY>.json', parks: 'parks/<KEY>.json', answers: 'answers/<KEY>.txt',
+  triageRules: 'triage/<KEY>.rules.json', triageCalls: 'triage/<KEY>.calls',
+});
 export function statePath(stateDir, name, key) {
   if (!Object.hasOwn(STATE_PATHS, name)) throw new Error(`not a declared state path: ${name}`);
   return join(stateDir, STATE_PATHS[name].split('<KEY>').join(key));
@@ -305,6 +309,16 @@ export const isHeld = (t) => t?.state === 'parked' && HELD_KINDS.includes(parkKi
 // this, so a lane C or D, size, design or step park held behind a sibling reads as held to all of them.
 export const holdsKept = (t) => isHeld(t) || (triagePark(t) && blockersOf(t).length > 0);
 
+// An epic's container stories (expand-parent.mjs `containers`: { <story>: { subtasks, blocked_by } }) hand
+// their Jira links to the subtasks that replaced them. A ticket's blockers are its own (`own`, its triage
+// record's) plus the blocked_by of the container it is a subtask of, and a blocker that is a container
+// stands for its subtasks (containerSubtasks).
+export const inheritedBlockers = (key, own, containers) => {
+  const box = Object.values(containers).find((c) => (c.subtasks ?? []).includes(key));
+  return [...own, ...(box?.blocked_by ?? [])];
+};
+export const containerSubtasks = (containers, key) => containers[key]?.subtasks ?? [];
+
 // A blocker outside the batch Done this long with its code merged only into another branch is raised to
 // the person (pass/parks.mjs `unpromoted`, needs-you's unpromoted item).
 export const UNPROMOTED_AFTER_MS = 24 * 3600_000;
@@ -402,11 +416,12 @@ export const leftPark = (t) => t?.state === 'parked' && String(t.park?.question 
 
 // A park waiting on the §4 Live reads it named (live-read.mjs), or on the §4 Host actions handler it
 // asked for (host-actions.mjs), which a pass runs on the host and settles: it waits on the pass, not on
-// the person.
+// the person. Unless the ask gate asks the person on it (park.gate, ask-gate.mjs routeOf): then it is
+// theirs, and the pass runs neither the read nor the handler for it.
 export const LIVE_READ = 'live-read';
 export const HOST_ACTION = 'host-action';
 export const passRuns = (kind) => kind === LIVE_READ || kind === HOST_ACTION;
-export const waitingOnRead = (t) => t?.state === 'parked' && passRuns(t.park?.clears_when?.kind);
+export const waitingOnRead = (t) => t?.state === 'parked' && passRuns(t.park?.clears_when?.kind) && !t.park?.gate?.asked;
 
 // Why a triage record's design is not one a worker can build from, or null when its Design section
 // links at least one Claude Design canvas and each is saved on the batch's base or snapshotted
@@ -428,6 +443,31 @@ export function unreadCanvases(r) {
   return [...(r?.design?.canvases ?? []), ...(r?.design?.artifacts ?? [])].filter((c) => !c.saved && !c.snapshot).map((c) => c.url);
 }
 
+// triage-rules.mjs's exit for a ticket a rule settled, and its record beside the triage record. Here,
+// not there, so intake.mjs reads them without importing triage-rules.mjs, which imports intake.mjs.
+export const RULES_EXIT = 4;
+export const rulesPath = (stateDir, key) => statePath(stateDir, 'triageRules', key);
+// The model calls one triage.sh run of `key` counted, however it exited ($DESK_STATE/triage/<key>.calls),
+// or null when it left none.
+export const callsLeft = (stateDir, key) => {
+  let n = NaN;
+  try { n = Number.parseInt(readFileSync(statePath(stateDir, 'triageCalls', key), 'utf8').trim(), 10); } catch { /* none left */ }
+  return Number.isInteger(n) && n >= 0 ? n : null;
+};
+// The model calls a triage made, as every count of them reads it: its record's model_calls, else the count
+// it left (callsLeft), else 0 for a record written before calls were counted, and null with neither.
+export const modelCallsOf = (rec, calls) => (Number.isInteger(rec?.model_calls) ? rec.model_calls
+  : Number.isInteger(calls) ? calls : rec ? 0 : null);
+
+// The blocking lint findings that keep a ticket from a worker (intake.mjs, and triage-rules.mjs before the
+// model reads it). A canvas no worker can read is not a lint reason as well: the ticket is admitted
+// parked on it (designPark), which names it.
+export function lintBlocking(r) {
+  const unread = unreadCanvases(r);
+  return (Array.isArray(r?.lint) ? r.lint : []).filter((f) => f?.severity === 'blocking'
+    && !(f.rule === 'design' && unread.some((u) => String(f.message ?? '').includes(u))));
+}
+
 // The park for a ticket in any lane whose design no worker can read, or null: a session that can read
 // the artifact snapshots it, since a worker has no Artifact tool and would only park asking for it.
 const DESIGN_PARK_PREFIX = 'design not snapshotted: ';
@@ -442,6 +482,182 @@ export function designParkUrls(question) {
   const q = String(question ?? '');
   return q.startsWith(DESIGN_PARK_PREFIX) ? q.slice(DESIGN_PARK_PREFIX.length).split(/:\s/)[0].split(/,\s*/).filter(Boolean) : null;
 }
+
+// The browser step a park's question names, 'read' or 'write', or null. A read (open a page and see
+// what it says, or a design snapshot, a designPark) waits for the next interactive session, which has a
+// browser, and is never pushed; a write (submit, click, post, change a setting) is asked per action, as
+// any park is. It fails closed: once a browser is named, a write word anywhere in the question (its
+// not-reached tail aside, when that is only a list of steps) makes it a write, and it is a read only
+// when every request in it is one (readRequest): it opens with a read verb and embeds no request of its
+// own, or it is a statement every word of which is in a closed vocabulary. So an unlisted verb
+// anywhere ("refund it", "in Chrome refund it", "it needs refunding", "could you close it") makes it
+// neither: a miss asks the person, where a false read would leave a write unasked.
+const BROWSER = /\b(?:browser|chrome|chromium|claude[- ]in[- ]chrome|signed-in profile)\b/i;
+const BROWSER_WRITE = /\b(?:submit\w*|click\w*|press\w*|tap\w*|(?:un)?tick(?:s|ed|ing)?|check(?:s|ed|ing)? (?:the |a |each )?(?:check)?box\w*|select\w*|post(?:s|ed|ing)?(?![-\w])|publish\w*|upload\w*|send\w*|sav(?:e|es|ed|ing)|creat\w*|delet\w*|remov\w*|archiv\w*|chang\w*|edit\w*|updat\w*|renam\w*|mov(?:e|es|ed|ing)|toggl\w*|enabl\w*|disabl\w*|turn(?:s|ed|ing)? (?:on|off)|set|sets|add(?:s|ed|ing)?|reset\w*|rotat\w*|regenerat\w*|generat\w*|register\w*|fill\w*|enter\w*|typ(?:e|es|ed|ing)|past(?:e|es|ed|ing)|approv\w*|accept\w*|confirm\w*|authori[sz]\w*|connect\w*|assign\w*|transfer\w*|shar(?:e|es|ed|ing)|merg\w*|install\w*|configur\w*|(?:log|sign)(?:s|ging)? (?:in|on|up)|buy\w*|pay\w*|cancel\w*|invit\w*|grant\w*|revok\w*|reply\w*|repl(?:ies|ied)|captur\w*)\b/i;
+const BROWSER_READ = /\b(?:read\w*|view\w*|look\w*|see|seen|check\w*|inspect\w*|open\w*|screenshot\w*|snapshot\w*|cop(?:y|ies|ied)|find|found|verif\w*|show\w*|render\w*)\b/i;
+// A request read whole, never by its first word alone. It is a read when it opens with a read verb
+// (READ_VERB: each stem with only its own endings, so "countersign", "seed" and "checkout" are none,
+// and no verb that is also a write, as "report it", "watch it", "list it" or "check the guest in"
+// are; "open" only with a definite determiner, a possessive, a URL or a ticket key straight after it,
+// as "open a pull request", "open two PRs" or "open draft pull requests" makes one) and
+// what follows it is one object, never a second request: no person, modal, need, connective or -ing
+// verb in it (EMBEDDED: "before refunding it", "for a refund", "where you refund it"), and its words
+// read as a noun phrase (objectOnly: no token without a letter or digit, as a bare dash or "→" is, and
+// no "&", bracket or arrow joining another action, no word
+// followed straight by an object, as "refund it" or "void the charge" are). Every content word in
+// that object is one OBJECT_WORD lists (what a page shows, never a secret), a ticket key, a URL or a
+// number, and a word after "what" or "how" may also be one CLAUSE_WORD lists ("what it shows"), so an
+// unlisted verb anywhere in it ("in Chrome refund $25", "Chrome↪refund") makes it no read. "copy" is
+// none: a copy names a destination too many ways ("to", "as", "in Vercel"), and so is a screenshot,
+// snapshot or render, which makes a file that goes somewhere ("in the Slack thread", "on the Jira
+// ticket", "via Slack"), so asking for one is never a read. Or it is a statement, one of the whole
+// shapes STATEMENTS lists ("No worker has a browser"), or a piece with no letter or digit.
+// Anything else (a modal or pronoun head, a verb after a preposition) is no read.
+const READ_VERB = /^(?:read(?:s|ing)?|view(?:s|ed|ing)?|look(?:s|ed|ing)?|see|seen|inspect(?:s|ed|ing)?|open(?:s|ed|ing)?|find|found|verif(?:y|ies|ied|ying)|show (?:me|us)|compar(?:e|es|ed|ing)|count(?:s|ed|ing)?|measur(?:e|es|ed|ing)|describ(?:e|es|ed|ing)|summari[sz](?:e|es|ed|ing)|brows(?:e|es|ed|ing)|visit(?:s|ed|ing)?|go(?:es)? to|navigat(?:e|es|ed|ing)|scroll(?:s|ed|ing)?|search(?:es|ed|ing)?|preview(?:s|ed|ing)?|examin(?:e|es|ed|ing)|say|tell (?:me|us|desk))\b/i;
+const OPEN_DEFINITE = /^open\w*\s+(?:(?:the|this|that|these|those|its|their|his|her|my|our|it|them)\b|[\w-]+['’]s\b|https?:\/\/|[A-Z][A-Z0-9]+-\d+\b)/i;
+const OPEN_NEW = (s) => /^open\w*\b/i.test(s) && !OPEN_DEFINITE.test(s);
+const EMBEDDED = /\b(?:you|your|yourself|we|our|i|please|can|could|should|would|will|shall|must|may|might|need(?:s|ed|ing)?|let|ensure|make sure|want(?:s|ed)?|ought|kindly|for|before|after|while|until|unless|instead|once|when|whenever|where|because|during|into|onto|by|without|so)\b|\b(?!(?:thing|something|nothing|anything|everything|string|morning|evening|pricing|billing|listing|pending|heading|landing|meeting|ceiling)\b)\w+ing\b/i;
+// A statement is one of an exact list of whole shapes, never a piece whose words merely come from a
+// vocabulary: an open vocabulary kept letting a place through ("In desk using Chrome", "On the board in
+// Chrome use"), which is where a later request writes. Each shape says only that the workers lack the
+// browser, or which browser to use, and names no place, channel, mention, ticket key or URL.
+const THE_BROWSER = String.raw`(?:(?:a|the|any)\s+)?(?:signed-in\s+)?(?:browser(?:\s+profile)?|chrome|chromium|claude[- ]in[- ]chrome|profile)`;
+const THE_WORKERS = String.raw`(?:(?:the|a|an)\s+)?(?:(?:desk|autopilot|headless)\s+)?(?:worker|workers|session|sessions)`;
+const STATEMENTS = [
+  new RegExp(String.raw`^(?:no|not\s+one|none\s+of\s+the)\s+(?:(?:desk|autopilot|headless)\s+)?(?:worker|workers|session|sessions)\s+(?:has|have|can\s+use)\s+${THE_BROWSER}$`, 'i'),
+  new RegExp(String.raw`^${THE_WORKERS}\s+(?:has|have|had)\s+no\s+(?:signed-in\s+)?(?:browser(?:\s+profile)?|chrome|chromium|profile)$`, 'i'),
+  new RegExp(String.raw`^${THE_WORKERS}\s+(?:cannot|can't|can\s+not)\s+use\s+${THE_BROWSER}$`, 'i'),
+  new RegExp(String.raw`^only\s+(?:an|the)\s+interactive\s+session\s+(?:has|can\s+use)\s+${THE_BROWSER}$`, 'i'),
+  new RegExp(String.raw`^(?:use|using)\s+${THE_BROWSER}(?:\s+in\s+(?:chrome|chromium|the\s+browser))?$`, 'i'),
+];
+const statement = (s) => STATEMENTS.some((re) => re.test(s.trim().replace(/\s+/g, ' ')));
+// A URL is one only in plain ASCII URL characters, so nothing glued on ("…/ch_1↪refund") rides in it.
+const URL_TOKEN = /^https?:\/\/[A-Za-z0-9._~:/?#@=%-]+$/i;
+// The words of a read's object, by kind: a determiner, an object pronoun, a word opening a question
+// clause ("say what it shows"), and the function words that are neither content nor a second verb.
+const DETERMINER = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'its', 'their', 'his', 'her', 'my', 'your', 'our',
+  'each', 'every', 'any', 'all', 'some', 'no', 'both']);
+const PRONOUN = new Set(['it', 'them', 'him', 'me', 'us', 'they', 'he', 'she']);
+const QUESTION = new Set(['what', 'which', 'who', 'whom', 'whose', 'how', 'whether', 'if', 'why']);
+const FUNCTION = new Set(['in', 'on', 'at', 'of', 'from', 'with', 'via', 'inside', 'about', 'to', 'across', 'through', 'within',
+  'is', 'are', 'was', 'were', 'be', 'been', 'has', 'have', 'had', 'do', 'does', 'did', 'not']);
+const JOINT = /[—–&+()[\]{}|→⇒⟶➔➜]|->|=>|^[^\p{L}\p{N}]+$/u;
+// The content words a read's object may hold: the services a browser read opens and the things their
+// pages show, with the adjectives that pick one out. Never a secret, key, token or password (production
+// credentials are the person's), nor a word that is also an action ("pull", "draft", "refund").
+const OBJECT_WORD = new Set([
+  'zendesk', 'stripe', 'github', 'jira', 'vercel', 'sentry', 'linear', 'figma', 'notion', 'google', 'drive', 'gmail',
+  'intercom', 'hubspot', 'slack', 'confluence', 'datadog', 'posthog', 'supabase', 'cloudflare', 'shopify', 'chrome',
+  'chromium', 'claude', 'ci', 'signed-in', 'profile', 'browser', 'design', 'designs', 'canvas', 'canvases', 'mockup', 'mockups',
+  'ticket', 'tickets', 'page', 'pages', 'dashboard', 'dashboards', 'article', 'articles', 'board', 'boards', 'issue', 'issues',
+  'charge', 'charges', 'invoice', 'invoices', 'payment', 'payments', 'customer', 'customers', 'user', 'users', 'account',
+  'message', 'messages', 'conversation', 'conversations', 'thread', 'threads', 'comment', 'comments', 'email', 'emails',
+  'error', 'errors', 'log', 'logs', 'report', 'reports', 'chart', 'charts', 'graph', 'graphs', 'screen', 'screens',
+  'document', 'documents', 'doc', 'docs', 'spreadsheet', 'spreadsheets', 'sheet', 'sheets', 'row', 'rows', 'column',
+  'columns', 'table', 'tables', 'status', 'order', 'orders', 'record', 'records', 'entry', 'entries', 'event', 'events',
+  'detail', 'details', 'value', 'values', 'number', 'total', 'totals', 'field', 'fields', 'section', 'sections', 'view',
+  'version', 'versions', 'help', 'centre', 'center', 'help-centre', 'help-center', 'site', 'website', 'app', 'preview',
+  'deployment', 'deployments', 'run', 'runs', 'job', 'jobs', 'result', 'results', 'response', 'responses', 'question',
+  'questions', 'answer', 'answers', 'text', 'title', 'description', 'summary', 'body', 'link', 'links', 'url', 'image',
+  'images', 'screenshot', 'screenshots', 'snapshot', 'frame', 'frames', 'component', 'components', 'story', 'stories',
+  'settings', 'usage', 'billing', 'pricing', 'listing', 'landing', 'heading', 'webhook', 'webhooks', 'endpoint', 'endpoints',
+  'delivery', 'deliveries', 'attempt', 'attempts', 'last', 'latest', 'first', 'current', 'recent', 'new', 'old', 'duplicate',
+  'same', 'staging', 'production', 'public', 'failed', 'today', 'yesterday', 'week', 'month']);
+// Of those, the ones that are verbs too ("charge customers", "email users", "answer"): each may stand
+// only as the head of its noun phrase, last before a function word or the end, never before a word it
+// could act on. The browser's name ends its phrase the same way ("in Chrome answer").
+const VERB_TOO = new Set(['charge', 'charges', 'issue', 'issues', 'order', 'orders', 'report', 'reports', 'log', 'logs', 'record',
+  'records', 'comment', 'comments', 'message', 'messages', 'email', 'emails', 'answer', 'answers', 'question', 'questions',
+  'run', 'runs', 'link', 'links', 'text', 'page', 'pages', 'invoice', 'invoices', 'attempt', 'attempts', 'document',
+  'documents', 'design', 'designs', 'preview', 'screen', 'screens', 'table', 'tables', 'total', 'totals', 'value',
+  'values', 'field', 'fields', 'view', 'chart', 'charts', 'graph', 'graphs', 'frame', 'frames', 'title', 'image', 'images',
+  'board', 'boards', 'version', 'versions', 'detail', 'details', 'payment', 'payments', 'snapshot',
+  'screenshot', 'screenshots', 'profile', 'chrome', 'chromium', 'browser']);
+// The adjectives, which follow a determiner, a possessive or another adjective ("the duplicate charge"),
+// never a noun ("the dashboard duplicate pages").
+const ADJECTIVE = new Set(['last', 'latest', 'first', 'current', 'recent', 'new', 'old', 'duplicate', 'same', 'failed']);
+// Words that may follow "what" or "how" in a read's object, as in "say what the customer asked".
+const CLAUSE_WORD = new Set(['asked', 'asks', 'says', 'said', 'shows', 'showed', 'shown', 'contains', 'wrote', 'written', 'reads',
+  'lists', 'listed', 'looks', 'like', 'means', 'meant']);
+const LISTED = (w, raw) => OBJECT_WORD.has(w) || /^[A-Z][A-Z0-9]+-\d+$/.test(raw) || URL_TOKEN.test(raw) || /^#?\d+$/.test(w);
+function objectOnly(rest) {
+  const words = rest.trim().split(/\s+/).filter(Boolean);
+  if (words.some((w) => JOINT.test(w))) return false;
+  const raws = words.map((w) => w.replace(/^["'“‘]+|["'”’]+$/g, ''));
+  const owns = raws.map((raw) => /['’]s$/i.test(raw));
+  const bare = raws.map((raw) => raw.toLowerCase().replace(/['’]s$/, ''));
+  const kinds = bare.map((w, i) => (DETERMINER.has(w) ? 'D' : PRONOUN.has(w) ? 'R' : QUESTION.has(w) ? 'W' : FUNCTION.has(w) ? 'F'
+    : ADJECTIVE.has(w) ? 'A' : LISTED(w, raws[i]) ? 'C' : CLAUSE_WORD.has(w) ? 'V' : 'X'));
+  let clause = false;
+  return kinds.every((k, i) => {
+    if (k === 'W') clause = true;
+    if (k === 'X' || (k === 'V' && !clause)) return false;         // a word no object holds: "refund", "pull"
+    const next = kinds[i + 1];
+    const prev = kinds[i - 1];
+    if ((k === 'C' || k === 'A') && (next === 'D' || next === 'R')) return false; // a verb and its object: "refund it"
+    if (k === 'C' && VERB_TOO.has(bare[i]) && !owns[i] && next !== undefined && next !== 'F' && next !== 'W') return false;
+    if (k === 'A' && i > 0 && prev !== 'D' && prev !== 'A' && !owns[i - 1]) return false;
+    return !(k === 'R' && (next === 'C' || next === 'A' || next === 'V') && !clause); // "it needs …" outside "what it shows"
+  });
+}
+// A piece with a letter or digit in any script that is no statement ("返金して") is no read.
+// A read verb that writes something for someone ("say", "tell me", "show us", "describe", "summarise")
+// answers here, so one naming a place ("tell us in Slack", "summarise it on the ticket") is a post
+// there, and no read.
+const REPORT_VERB = /^(?:say|tell (?:me|us|desk)|show (?:me|us)|describ(?:e|es|ed|ing)|summari[sz](?:e|es|ed|ing))\b/i;
+const PLACE = /\b(?:in|on|at|of|from|with|via|inside|about|to|across|through|within|into|onto|over|under)\b/i;
+// Any read verb sending its object somewhere ("find the invoice to the customer") writes it there, so a
+// destination after the verb is no read. Only a moving verb ("navigate to", "scroll to") may open its
+// object with "to", which names where the read happens. A URL is one token, so a "to" in its path
+// ("/how-to-read") names no destination.
+const DESTINATION = /\b(?:to|into|onto|towards?)\b/i;
+const MOVING_TO = /^(?:navigat\w*|scroll\w*)$/i;
+function sentTo(verb, rest) {
+  const words = rest.split(/\s+/).filter((w) => w && !URL_TOKEN.test(w.replace(/[.,;:!?)]+$/, '')));
+  if (MOVING_TO.test(verb) && /^to$/i.test(words[0] ?? '')) words.shift();
+  return words.some((w) => DESTINATION.test(w));
+}
+const readRequest = (s) => {
+  if (!READ_VERB.test(s)) return !/[\p{L}\p{N}]/u.test(s) || statement(s);
+  const rest = s.replace(READ_VERB, '');
+  return !OPEN_NEW(s) && !EMBEDDED.test(rest) && !sentTo(s.match(READ_VERB)[0], rest) && !(REPORT_VERB.test(s) && PLACE.test(rest)) && objectOnly(rest);
+};
+// A request ends at a stop or a conjunction in any case ("AND refund it"), and at "to" before anything
+// but a determiner or pronoun ("in Chrome to look at", "to Void it"; not "go to the dashboard"). So
+// "go to Stripe" is no read: a miss that asks the person.
+const REQUESTS = /[,;:.!?](?:\s+|$)|\s+(?:and|then|or|but|so)\s+/i;
+const TO_VERB = /\s+to\s+(?!(?:the|a|an|this|that|these|those|its|their|his|her|my|your|our|it|them|him|me|us|https?)\b)/i;
+const FILLER = /^(?:(?:and|then|or|but|so|please|also|first|now|just|kindly)\s+)+/i;
+// What follows a split "to" is a request of its own only when it opens with a read verb ("to look at
+// …"): anything else is where the request before it sends its object ("to DS-1170"), so no read.
+const toRead = (s) => READ_VERB.test(s.trim().replace(FILLER, '')) && readRequest(s.trim().replace(FILLER, ''));
+// A statement only ever stands before the question's first read request ("No worker has a browser: read
+// …"). Once a read verb has opened a request, at a piece's head or after "to" ("Use Chrome to read …"),
+// every later piece opens with one too, so a piece after it that names the browser and a place
+// (", on DS-1170 in Chrome") is where that read sends its object, and no read.
+function allReads(asked) {
+  let readSeen = false;
+  return asked.split(REQUESTS).map((s) => s.split(TO_VERB)).every(([head, ...tos]) => {
+    const first = head.trim().replace(FILLER, '');
+    if (first && readSeen && !READ_VERB.test(first)) return false;
+    if (first && !readRequest(first)) return false;
+    if (!tos.every(toRead)) return false;
+    if ((first && READ_VERB.test(first)) || tos.length) readSeen = true;
+    return true;
+  });
+}
+// A lane D park (lanePark's) whose design gap is a canvas not yet saved or snapshotted is a design
+// snapshot too; one asking to confirm its lane is not.
+const canvasGapPark = (q) => q.startsWith(laneParkHead('D', false)) && q.includes('its canvas is not on ');
+export function browserStep(question) {
+  const q = String(question ?? '');
+  if (designParkUrls(q)?.length || canvasGapPark(q)) return 'read';
+  if (!BROWSER.test(q)) return null;
+  const asked = parkClauses(q).filter((c) => !listTail(c)).join(' ');
+  if (BROWSER_WRITE.test(asked)) return 'write';
+  return BROWSER_READ.test(asked) && allReads(asked) ? 'read' : null;
+}
+export const browserRead = (question) => browserStep(question) === 'read';
 
 // Lane C always needs a person before code; lane D only while its design is not saved where a worker
 // can read it.
@@ -661,7 +877,7 @@ export const planFirstDue = (t, ms, now = Date.now()) => planFirst(t) && !planFi
 // The one item a batch's due plan-first tickets make, as needs-you lists it and the digest asks it: its
 // lead words, and the not-now key it is put off under, which the same tickets in any order keep.
 export const planFirstWaits = (keys) => `${keys.length} plan-first ticket${keys.length === 1 ? ' waits' : 's wait'} for a session`;
-export const planFirstPutOff = (keys) => ({ question: 'plan-first waiting', inputs: { waiting: [...keys].sort().join(', ') } });
+export const planFirstPutOff = (keys) => ({ ticket: 'plan-first', cause: 'waiting', subject: '', question: 'plan-first waiting', inputs: { waiting: [...keys].sort().join(', ') } });
 
 // A park a pass settles without the person: its recorded clears-when is one a script reads, no step of
 // the person's makes it hold, and a worker rather than a session takes the ticket on once it does. A
@@ -669,9 +885,11 @@ export const planFirstPutOff = (keys) => ({ question: 'plan-first waiting', inpu
 // person's while its clears-when is unreadable: that waits on the decider to restate it, and becomes
 // none (theirs) once the decider has seen it, or a pass finds no restate came in time (clears-when.mjs
 // RESTATE_MS). The digest and needs-you leave it out, and desk-q shows it as waiting.
+// Nor is one the ask gate asks the person on (park.gate, ask-gate.mjs routeOf): theirs, whatever it waits on.
 export const settlesByScript = (t) => {
   const c = t?.park?.clears_when;
-  return t?.state === 'parked' && !isHeld(t) && !t.park?.claim?.session && !!c?.kind && c.kind !== 'none' && !personClears(c, t.park.question) && !needsSession(t);
+  return t?.state === 'parked' && !isHeld(t) && !t.park?.claim?.session && !!c?.kind && c.kind !== 'none' && !personClears(c, t.park.question) && !needsSession(t)
+    && !t.park?.gate?.asked;
 };
 
 // A park that has waited longer than `ms` (claims.mjs clearsWhenMaxMs) on something no PR or CI run
@@ -928,6 +1146,10 @@ export const epicBatch = (q) => q?.feature !== true && !!q?.epic && !!q?.base;
 export const epicChildren = (q) => Object.values(q.tickets ?? {}).filter((t) => !blockersOf(t).includes(q.epic));
 // A child is through once done and merged into the base, or done with no PR (nothing to merge).
 export const childDone = (t) => t.state === 'done' && (!!t.merged_at || t.result?.pr == null);
+// A ticket with no work left in its batch: done, with no PR still open as the queue records it. merged_at
+// keeps a first merge through a rework, so it counts only for a ticket not gone round again since.
+export const ticketFinished = (t) => t?.state === 'done'
+  && (t.result?.pr == null || ['MERGED', 'CLOSED'].includes(prStatusOf(t)?.state) || (!!t.merged_at && !reworked(t)));
 // A blocker is through, so nothing held behind it waits on it: done, with its merge recorded (merged_at)
 // or its PR merged. `prState(n)` is the PR's state where the caller read it from GitHub, and null counts
 // as not merged; without it, the last pass's pr_status is read and a PR it has not read counts as

@@ -1,0 +1,308 @@
+// Starting a worker on the batch base: a base conflict fix, epic review or promotion check try, and
+// resuming one, the shared-budget recount it starts under, the PR that fixed a red base, and a
+// merge-time conflict's record. pass.mjs calls these from its base sync, spawn and repair steps. Each
+// takes the pass context (pass/ctx.mjs) first and reads from it, at the call, the pass's state and
+// helpers by their pass.mjs names (STATE, DRY and MAIN as its state, dry and main). `bf`, the queue's
+// base_fix record, `attempts` and `borrowLock` are read and set on the context, as the pass changes
+// them around these calls. A held or dry-run line goes in `baseOut`: the base's lines until the pass
+// declares its report's `out`, which comes after its first base try, then `out`.
+import {
+  FIX_TRIES_MAX,
+  START_TRIES_MAX,
+  baseFixBrief,
+  baseFixTask,
+  baseFixTicket,
+  epicReviewBrief,
+  epicReviewTask,
+  epicReviewTicket,
+  mergeTry,
+  notStarted,
+  promotionChecksBrief,
+  promotionChecksTask,
+  promotionChecksTicket,
+} from '../base-fix.mjs';
+import {
+  dropUnpushed,
+  startFromKept,
+} from '../base-sync.mjs';
+import { isEndpointModel } from '../bench-gate.mjs';
+import {
+  otherBatches,
+  otherQueues,
+  repoCap,
+  takeBorrowLock,
+} from '../borrow.mjs';
+import { loginOf } from '../claude-logins.mjs';
+import { recordConflicts } from '../conflict-record.mjs';
+import {
+  handoffPath,
+  workerResumePath,
+} from '../handoff.mjs';
+import { limitName } from '../usage-limit.mjs';
+import { endpointStartWhy } from '../worker-endpoint.mjs';
+import { decideSlots } from './eligibility.mjs';
+import {
+  tryNo,
+  tryWhat,
+  untilText,
+} from './shared.mjs';
+import { writeBrief } from './start-local.mjs';
+import {
+  goWaitWhy,
+  loginVars,
+  preflight,
+  preflightHitLimit,
+  preflightNote,
+  signedOut,
+  taskPick,
+} from './start-login.mjs';
+import {
+  existsSync,
+  mkdirSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+
+const MERGE_PR = /^Merge pull request #(\d+)\b|\(#(\d+)\)\s*$/;
+// The PR that fixed the base, from one commit only, so an unrelated merge is never named: with `files`,
+// the newest first-parent commit on the base since the repair began that touched them; without, the
+// only first-parent commit between then and the green read `until`, where there is exactly one. Its PR
+// is read from its merge subject, else as GitHub links it. -> { pr, at } | null, null too where the
+// history cannot be read or the commit has no PR: the base is fixed either way, and none is named.
+export function baseFixer(ctx, since, files, until = null) {
+  const { mainGit, shOut, DEFAULT_BRANCH, GH_REPO } = ctx;
+  const log = mainGit(['log', '--first-parent', '--format=%H%x09%cI%x09%s', `--since=${since}`, ...(until ? [`--until=${until}`] : []),
+    `origin/${DEFAULT_BRANCH}`, ...(files.length ? ['--', ...files] : [])]);
+  if (!log.ok) return null;
+  const commits = log.out.split('\n').filter(Boolean);
+  if (!commits.length || (!files.length && commits.length !== 1)) return null;
+  const [sha, at, subject] = commits[0].split('\t');
+  const m = MERGE_PR.exec(subject ?? '');
+  const pr = m ? Number(m[1] ?? m[2]) : Number(shOut('gh', ['api', `repos/${GH_REPO}/commits/${sha}/pulls`, '--jq', '.[0].number // empty']).out.trim()) || null;
+  return pr ? { pr, at } : null;
+}
+
+// Records a merge-time conflict's files for `what` (a PR, or a base sync) -> a line for the report
+// when nothing could be recorded, else null. A PR's `branch` marks the files it conflicts on in
+// import lines only, which lower no file's places. A dry run records nothing.
+export function noteConflict(ctx, what, { files, ...entry }, branch = null) {
+  const { dry: DRY, importOnlyIn, CONFLICTS_FILE, PASS_AT } = ctx;
+  if (DRY) return null;
+  if (!files?.length) return `conflicts: ${what} is in conflict, but its files could not be worked out, so none went on the conflict record`;
+  const imports = branch ? importOnlyIn(branch, files) : [];
+  const r = recordConflicts(CONFLICTS_FILE, { files, imports, ...entry, at: PASS_AT });
+  return r.error ? `conflicts: ${what}'s conflicting files did not go on the conflict record: ${r.error}` : null;
+}
+
+// A base conflict fix try: a task worker in the base worktree, on the base, under BASE_FIX_KEY, which
+// reads its ticket file. A review or check try is recorded however the spawn goes, so one that could
+// not start counts as one made at this head, and the next pass at the same head puts it to the person.
+// A merge try that does not start spends no try: it goes on base_fix.start (base-fix.mjs notStarted),
+// and the next pass tries again until START_TRIES_MAX spawns have failed or been refused.
+//
+// sharedRoom takes the lock the slots were counted without and counts them again under it, with the
+// other queues read afresh, for one base worker: why none may start, or null where one may.
+export async function sharedRoom(ctx) {
+  const { QUEUE_FILE, SLOTS_SNAP, MACHINE_CAP, REPO_SLUG, repoSideOf, repoSidesOf } = ctx;
+  const l = await takeBorrowLock();
+  if (!l.ok) return `the repo's batches share its §3b cap, and ${l.why}`;
+  ctx.borrowLock = l;
+  process.on('exit', l.release);
+  const queues = otherQueues({ self: QUEUE_FILE });
+  // The other batches' claims are read afresh too: SLOTS_SNAP's `others` is empty when the slots were
+  // counted without the lock, and a higher Batch priority's claim must still hold this worker back.
+  const [again] = decideSlots({
+    ...SLOTS_SNAP, lockWhy: null, baseWanted: true, otherRepos: queues, others: otherBatches({ self: QUEUE_FILE, queues, sideOf: repoSideOf }),
+    repoCaps: MACHINE_CAP == null ? {} : Object.fromEntries(queues.filter((o) => o.error).map((o) => [o.slug, repoCap(o.slug)])),
+    repoSides: repoSidesOf(queues),
+    repoBatches: otherBatches({ self: QUEUE_FILE, queues: queues.filter((o) => o.slug === REPO_SLUG) }),
+  });
+  return again.machine.room <= 0 ? again.machine.line : again.baseRepo.room <= 0 ? again.baseRepo.line
+    : again.priorityRoom <= 0 ? again.priorityLine : null;
+}
+export async function spawnBaseFix(ctx, { wt, fix: asked }) {
+  const { state: STATE, dry: DRY, main: MAIN, bin: BIN, E, PASS_AT, report, q, flushQueue, fresh, baseLines, BASE, SOURCE, BASE_FIX_KEY,
+    lockWhy, BORROW, MACHINE_CAP, SIBLINGS, LOCK_QUEUE, takeLockRoom, models, tierFor, logPreflight, memHeld, sayWait, freePort, shOut,
+    spawnRefusal, leaseToWorker } = ctx;
+  let fix = asked;
+  const review = !mergeTry(fix);
+  const texts = fix.kind === 'checks' ? { ticket: promotionChecksTicket, brief: promotionChecksBrief, task: promotionChecksTask }
+    : review ? { ticket: epicReviewTicket, brief: epicReviewBrief, task: epicReviewTask }
+      : { ticket: baseFixTicket, brief: baseFixBrief, task: baseFixTask };
+  const waited = (why, failed = false) => {
+    if (review || DRY) return;
+    ctx.bf = notStarted(ctx.bf, asked, why, { failed, at: PASS_AT });
+    q('set-batch', `base_fix=${JSON.stringify(ctx.bf)}`);
+  };
+  // A conflict the sync met with nothing else wanting the lock was counted against the shared budgets
+  // without it, so two passes could each take the same last slot: take it now and count again under it.
+  if (!review && !DRY && !ctx.borrowLock && lockWhy == null && (BORROW.on || MACHINE_CAP != null || SIBLINGS)) {
+    const none = await sharedRoom(ctx);
+    if (none) { ctx.baseOut.push(`base ${tryWhat(fix)}: starts once a worker may (none may this pass: ${none})`); waited(none); return; }
+  }
+  // A base try runs suites as a ticket's worker does, so it takes a unit of the test lock gate's room
+  // first: with room for one, a pass starts the base try or a ticket, not both.
+  if (takeLockRoom(['test', 'light'])) { ctx.baseOut.push(`base ${tryWhat(fix)}: held, ${LOCK_QUEUE.line}`); waited(LOCK_QUEUE.line); return; }
+  if (DRY) { ctx.baseOut.push(`base ${tryWhat(fix)} (dry run): would start try ${fix.try} of ${fix.of} on ${BASE} in ${wt}`); return; }
+  // No login to start on: no try is spent, and the next pass looks again.
+  const pick = taskPick(ctx);
+  if (!pick) { waited('no Claude login this repo may start a worker on'); return; }
+  const key = BASE_FIX_KEY;
+  // The last merge try's kept merge is where this one starts, while origin's base and source are still
+  // what it holds; otherwise it starts from the base, and the try says why the kept merge was not used.
+  const prev = review ? null : [...(ctx.bf?.tries ?? [])].reverse().find(mergeTry);
+  let start = {};
+  if (prev?.kept?.sha) {
+    const where = `${prev.kept.ref ?? 'no ref'} at ${String(prev.kept.sha).slice(0, 12)}`;
+    const stale = startFromKept({ path: wt, base: BASE, branch: SOURCE, kept: prev.kept });
+    if (stale) {
+      start = { kept_stale: `${where}: ${stale}` };
+      baseLines.push(`base ${tryWhat(fix)}: try ${prev.try}'s kept merge (${where}) is stale, since ${stale}, so try ${fix.try} starts from ${BASE}`);
+    } else {
+      fix = { ...fix, from: { try: prev.try, ref: prev.kept.ref ?? null, sha: prev.kept.sha } };
+      start = { from: fix.from };
+      baseLines.push(`base ${tryWhat(fix)}: try ${fix.try} starts from try ${prev.try}'s kept merge (${where}), not resolving it again`);
+    }
+  }
+  // A try that does not start leaves the worktree at origin's base for the next sync, and one that
+  // started from a kept merge passes it on.
+  const unstart = () => { if (fix.from) dropUnpushed({ path: wt, base: BASE }); };
+  const fixCtx = { base: BASE, source: SOURCE, epic: fresh.epic, fix };
+  mkdirSync(join(STATE, 'tickets'), { recursive: true });
+  writeFileSync(join(STATE, 'tickets', `${key}.md`), texts.ticket({ key, ...fixCtx }));
+  const made = [...(ctx.bf?.tries ?? []), review ? { kind: fix.kind, try: fix.try, head: fix.head, pr: fix.pr, ...(fix.failing ? { failing: fix.failing } : {}), at: PASS_AT }
+    : { try: fix.try, head: fix.head, source: fix.source, files: fix.files, check: fix.check, ...start, at: PASS_AT }];
+  // A review or check try keeps the merge try's start; a merge try that starts drops it.
+  const kept = review && ctx.bf?.start ? { start: ctx.bf.start } : {};
+  const record = (rest) => q('set-batch', `base_fix=${JSON.stringify({ tries: made, running: null, port: null, ...kept, ...rest })}`);
+  const failed = (outcome, line) => {
+    if (!review) {
+      unstart();
+      waited(`${outcome}: ${String(line).split('\n').map((l) => l.trim()).filter(Boolean).slice(-1)[0] ?? 'no reason given'}`, true);
+      report.failed.push(`${key}: ${line}; ${ctx.bf.start.failed} of ${START_TRIES_MAX} failed starts, so ${ctx.bf.start.failed < START_TRIES_MAX ? 'the next pass tries again' : 'it goes to the person'}`);
+      return;
+    }
+    made[made.length - 1].outcome = outcome;
+    if (fix.from) made[made.length - 1].kept = { ref: fix.from.ref, sha: fix.from.sha };
+    unstart();
+    record({});
+    report.failed.push(`${key}: ${line}`);
+  };
+  ctx.attempts += 1;
+  const model = models.off ? '' : models[tierFor({ key })];
+  const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...pick.vars };
+  const briefPath = writeBrief(ctx, { key }, wt, texts.brief(fixCtx), { notes: true });
+  // On the repo's Go subscription, filled since the pass began: no try is spent, and it waits for the reset.
+  if (goWaitWhy(ctx, pick)) { unstart(); return; }
+  const pre = preflight(ctx, key, wt, workerEnv);
+  // Refused at the usage limit: no try is spent, and the batch holds until the limit lifts.
+  if (pre.limit) { unstart(); preflightHitLimit(ctx, { key }, pre.cost, pick.login); return; }
+  if (pre.failure) { logPreflight(key, pre.cost); failed('failed its preflight', `preflight failed, not spawned —\n${pre.failure}`); return; }
+  // No room under the memory ceiling: no try is spent, as at the usage limit, and the next pass looks again.
+  const memWhy = memHeld(key);
+  if (memWhy) { unstart(); logPreflight(key, pre.cost); sayWait('slot', `${key}: ${memWhy}; the ${tryWhat(fix)} try waits for the next pass`); waited(memWhy); return; }
+  const sid = E.uuid();
+  const port = await freePort();
+  E.rotateRound(key);
+  const logBytes = logPreflight(key, pre.cost);
+  // Each try is a fresh session: an earlier try's handoff briefing or resume file must not stand in for it.
+  for (const p of [handoffPath(STATE, key), workerResumePath(STATE, key)]) if (existsSync(p)) renameSync(p, `${p}.old`);
+  const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), key, wt, sid, briefPath], {
+    cwd: MAIN,
+    env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_TASK: texts.task(fixCtx) },
+  });
+  const refused = spawnRefusal(spawned.out);
+  if (refused) { failed('could not be spawned', refused); return; }
+  leaseToWorker(key, port, spawned.out);
+  made[made.length - 1].session = sid;
+  // A try on the repo's OpenCode Go subscription keeps it and the model it runs on, so a resume runs
+  // there too, with its key file, as a ticket's row does (resumeBaseFix, start-local.mjs resumeKilled).
+  record({ running: sid, port, log_bytes: logBytes, idle_passes: 0, ...(pick.go ? { go: pick.go, model: workerEnv.AUTOPILOT_MODEL } : {}) });
+  // In the file now, as a ticket's running write is, so a pass that ends early never loses the session.
+  flushQueue();
+  report.spawned.push(`${key} port=${port} model=${workerEnv.AUTOPILOT_MODEL || 'default'}${pick.line} (${tryWhat(fix)} try ${fix.try} of ${fix.of} on ${BASE}${review ? `, PR #${fix.pr}` : ''}); ${preflightNote(pre.cost)}`);
+}
+
+// A try's worker that exited at a usage limit since lifted, or was stopped for the maintenance window,
+// resumed in its own session, worktree and log, as resumeKilled resumes a ticket's: the same try, not a
+// new one. `clear` is what the resume settles on base_fix. One that cannot be resumed ends its try,
+// and the next conflict at this head goes to the person with that reason.
+export async function resumeBaseFix(ctx, { wt, why, ended, clear }) {
+  const { state: STATE, dry: DRY, main: MAIN, bin: BIN, inherits: INHERITS, E, report, q, flushQueue, BASE, BASE_FIX_KEY, endTry, recordBaseStopRow,
+    loginDirOf, models, tierFor, logPreflight, memHeld, sayWait, freePort, shOut, spawnRefusal, leaseToWorker } = ctx;
+  const key = BASE_FIX_KEY;
+  const sid = ctx.bf.running;
+  if (DRY) { ctx.baseOut.push(`base conflict fix (dry run): would resume session ${sid} on ${BASE}, which ${ended}`); return; }
+  const fail = (reason) => {
+    const outcome = `could not be resumed after it ${ended}: ${reason}`;
+    endTry(outcome, wt);
+    recordBaseStopRow(key, sid, { outcome, killed: true });
+    report.failed.push(`${key}: ${ended}, and ${outcome}`);
+  };
+  if (!wt) return fail(why ?? 'the base worktree is gone');
+  const loginDir = loginDirOf({ key, login: ctx.bf.login });
+  const login = loginOf(loginDir);
+  // A try started on an OpenCode Go subscription (spawnBaseFix) resumes on that subscription's key file
+  // and model, whatever the repo codes on now, and needs no Claude sign-in, as resumeKilled's ticket does.
+  const go = ctx.bf.go ?? null;
+  const signedOutWhy = go ? null : signedOut(ctx, login);
+  if (signedOutWhy) return fail(signedOutWhy);
+  const model = go ? ctx.bf.model ?? go.model : models.off ? '' : models[tierFor({ key })];
+  // On an endpoint model it resumes there or not at all: while its endpoint refuses a start, it waits.
+  const endpointWhy = isEndpointModel(model) ? endpointStartWhy(model, { keyFile: go?.key_file ?? null }) : null;
+  if (endpointWhy) { sayWait('rerun', `${key}: its session runs on ${go ? `${go.label} (${model})` : model}, whose endpoint refuses a start now: ${endpointWhy}; it waits to resume on the next pass`); return undefined; }
+  const workerEnv = { AUTOPILOT_BRANCH: BASE, AUTOPILOT_DATABASE: 'none', AUTOPILOT_MODEL: model, ...(go ? { AUTOPILOT_GO_KEY: go.key_file } : {}), ...loginVars(ctx, loginDir) };
+  const pre = preflight(ctx, key, wt, workerEnv);
+  // Refused at the usage limit on the repo's own login: the try stays running, paused, and the batch
+  // holds, as a ticket's does, unless new work moves to the fallback login (preflightHitLimit).
+  //
+  // Refused on a login new work no longer starts on (the repo's subscription changed, or new work moved
+  // to the fallback, since the try started, or just now): the limit it was paused at lifted, but the
+  // login refuses it again, at that limit or another (a weekly limit behind a five-hour one), and
+  // nothing in its log records the new one. Waiting would read the old limit as lifted on every pass and
+  // try again, holding the base worktree, and every spawn the base sync holds, until that login's next
+  // reset. The try ends now instead, spending none (usage_moved), as the base sync ends one paused on
+  // such a login (pass/batch-base.mjs), and the next conflict starts a try on the login new work starts on.
+  // With no login for new work at all (REPO_LOGIN null: the subscription names none, or one set off)
+  // nothing could start in its place, so it waits on its own login, as the base sync's moved-off branch
+  // requires a repo login too.
+  if (pre.limit) {
+    const moved = ctx.onRepoLogin(login) && preflightHitLimit(ctx, { key }, pre.cost, login);
+    if (ctx.onRepoLogin(login)) return undefined;
+    if (!ctx.REPO_LOGIN) { preflightHitLimit(ctx, { key }, pre.cost, login); return undefined; }
+    if (!moved) ctx.logPreflight(key, pre.cost);
+    const limit = ctx.probeOnce(login)?.limit ?? null;
+    if (limit) ctx.noteLimit(login, limit);
+    // A merge try whose push put the default branch it merged on origin's base settled that conflict, so
+    // the next one starts its tries afresh (base-fix.mjs liveTries), as the base sync's end of a try says.
+    const trying = ctx.bf.tries?.[ctx.bf.tries.length - 1];
+    const landed = mergeTry(trying) && !!trying?.source && ctx.landed(trying.source);
+    const outcome = `${ended}, but its resume was refused at ${limitName(limit?.type ?? 'unknown')}${limit ? untilText(limit) : ''} on login ${login.name ?? login.dir}, which new work has moved off, so it ends`;
+    const extra = { usage_moved: true, ...(landed ? { landed: true } : {}) };
+    endTry(outcome, wt, extra);
+    recordBaseStopRow(key, sid, { outcome, extra });
+    report.advanced.push(`${key}: ${outcome}; it spends no try, and the next starts on the login new work starts on`);
+    return undefined;
+  }
+  if (pre.failure) { logPreflight(key, pre.cost); return fail(`preflight failed —\n${pre.failure}`); }
+  const memWhy = memHeld(key);
+  if (memWhy) { logPreflight(key, pre.cost); sayWait('slot', `${key}: ${memWhy}; it waits to resume on the next pass`); return undefined; }
+  const port = await freePort();
+  const briefPath = join(STATE, 'briefings', `${key}.md`);
+  const prompt = `Your previous run of this session ended (${ended}). Carry on with your base ${tryWhat(ctx.bf.tries[ctx.bf.tries.length - 1])} on ${BASE} from where you stopped, in your worktree ${wt}. ` +
+    'A command may have been cut off part way: check git status, git log and any suite you had running before you go on, and redo only what did not finish. ' +
+    `Your dev-server port is ${port} — never use ${E.configValue('dev-port') ?? 'the user\'s own port'}. The worker contract in your system prompt still binds.`;
+  const logBytes = logPreflight(key, pre.cost);
+  const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), key, wt, sid, ...(existsSync(briefPath) ? [briefPath] : [])], {
+    cwd: MAIN,
+    env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_RESUME: prompt, AUTOPILOT_NO_HANDOFF: '1' },
+  });
+  const refused = spawnRefusal(spawned.out);
+  if (refused) return fail(refused);
+  leaseToWorker(key, port, spawned.out);
+  ctx.bf = { ...ctx.bf, port, log_bytes: logBytes, idle_passes: 0, ...clear };
+  q('set-batch', `base_fix=${JSON.stringify(ctx.bf)}`);
+  flushQueue();
+  report.spawned.push(`${key} resumed — ${ended}; session ${sid} port=${port}${go ? ` on ${go.label}` : INHERITS ? '' : ` login=${login.name}`} (conflict fix try ${tryNo(ctx.bf)} of ${FIX_TRIES_MAX} on ${BASE}); ${preflightNote(pre.cost)}`);
+}

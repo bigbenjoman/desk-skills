@@ -127,15 +127,53 @@ export const position = (q, key) => unfinished(q).indexOf(key) + 1;
 // where they put it, and the returned text says so.
 export function toFront(q, key) {
   if (q.tickets[key].placed) return `stays at position ${position(q, key)} of the spawn order, where the user placed it`;
+  // An expedited ticket is already ahead of every other; it keeps its place among the expedited ones, so
+  // they keep the order they were admitted in.
+  if (q.tickets[key].expedited) {
+    if (q.tickets[key].state === 'triaged' || q.tickets[key].state === 'queued') q.tickets[key].fronted = true;
+    expeditedFirst(q);
+    return `stays at position ${position(q, key)} of the spawn order, among the expedited tickets in the order they were admitted`;
+  }
   q.tickets = Object.setPrototypeOf({ [key]: q.tickets[key], ...Object.fromEntries(Object.entries(q.tickets).filter(([k]) => k !== key)) },
     Object.getPrototypeOf(q.tickets));
   // Marked until it starts, so a pass that holds it for a slot counts its waits (pass.mjs front_waits).
   if (q.tickets[key].state === 'triaged' || q.tickets[key].state === 'queued') q.tickets[key].fronted = true;
-  return 'moved to the front of the spawn order';
+  // Expedited tickets (config §3b Expedite label) stay ahead of it.
+  expeditedFirst(q);
+  const at = position(q, key);
+  return at > 1 ? `moved to the front of the spawn order, behind the expedited ticket${at > 2 ? 's' : ''} at position${at > 2 ? 's' : ''} 1${at > 2 ? `–${at - 1}` : ''}` : 'moved to the front of the spawn order';
+}
+
+// Config §3b "Expedite label": the label as read, lowercased, or null where the row is unset, `none` or
+// a TODO, when nothing is expedited.
+export function expediteLabel(raw) {
+  const v = String(raw ?? '').trim().replace(/^`|`$/g, '').trim();
+  return !v || /^(none|todo)\b/i.test(v) ? null : v.toLowerCase();
+}
+
+// The unfinished expedited tickets laid first, in the order they hold now; every other ticket keeps its
+// order behind them. -> whether the order changed.
+export function expeditedFirst(q) {
+  const keys = Object.keys(q.tickets);
+  const first = keys.filter((k) => q.tickets[k].expedited && !FINISHED.includes(q.tickets[k].state));
+  const order = [...first, ...keys.filter((k) => !first.includes(k))];
+  if (order.every((k, i) => k === keys[i])) return false;
+  q.tickets = Object.setPrototypeOf(Object.fromEntries(order.map((k) => [k, q.tickets[k]])), Object.getPrototypeOf(q.tickets));
+  return true;
+}
+
+// Ticket `key` marked expedited and put first among the unfinished tickets, ahead of the user's own
+// placing (queue.mjs move) but behind every ticket expedited before it, so expedited tickets keep the
+// order they were admitted in. Done and failed tickets keep their slots, as toFront leaves them.
+export function toExpedited(q, key) {
+  q.tickets[key].expedited = true;
+  expeditedFirst(q);
+  return `expedited (config §3b Expedite label): position ${position(q, key)} of the spawn order, ahead of every ticket not expedited`;
 }
 
 // `order <KEY>…`: the keys named take the places they hold now, in the order named. A ticket running,
-// finished or placed by the user keeps its place, and so does every ticket not named. -> the keys laid.
+// finished, placed by the user or expedited keeps its place, and so does every ticket not named. -> the
+// keys laid.
 export function layOrder(q, named) {
   const { keys, order } = laidOrder(q, named);
   q.tickets = Object.setPrototypeOf(Object.fromEntries(order.map((k) => [k, q.tickets[k]])), Object.getPrototypeOf(q.tickets));
@@ -144,7 +182,7 @@ export function layOrder(q, named) {
 // What layOrder would lay, leaving q as it is -> { keys: the keys laid, order: every key of the queue
 // in its new order }. spawn-order.mjs projects the queue's finish from it.
 export function laidOrder(q, named) {
-  const free = (k) => Object.hasOwn(q.tickets, k) && !FINISHED.includes(q.tickets[k].state) && q.tickets[k].state !== 'running' && !q.tickets[k].placed;
+  const free = (k) => Object.hasOwn(q.tickets, k) && !FINISHED.includes(q.tickets[k].state) && q.tickets[k].state !== 'running' && !q.tickets[k].placed && !q.tickets[k].expedited;
   const keys = [...new Set(named)].filter(free);
   const slots = new Set(keys);
   const next = keys[Symbol.iterator]();

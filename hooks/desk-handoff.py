@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Context handoff hook: keep a desk session's carry-over in .handoffs/ and resume from it.
 
-One script, registered by install.sh on five events; it reads `hook_event_name` from its input.
+One script, registered by install.sh on six events; it reads `hook_event_name` from its input.
 
   UserPromptSubmit, PostToolUse  Once the session's input-side context passes config §2 "Handoff at
                                  context %" (default 45, `0` disables), or on a 1M window §2
@@ -35,6 +35,10 @@ One script, registered by install.sh on five events; it reads `hook_event_name` 
                                  rewritten since it last fired): print
                                  it as an instruction for the compaction summary (its path, and that
                                  its next step is what to carry on with).
+  SessionEnd                     List the items queued for an interactive session (browser reads,
+                                 design snapshots a worker parked on) that no session has taken, on
+                                 stderr with exit 2, the one SessionEnd output Claude Code shows the
+                                 user (needs-you.mjs queued); nothing with none.
 
 Compaction mode: with CLAUDE_AUTOCOMPACT_PCT_OVERRIDE set (1-100), Claude Code compacts this session
 on its own and carries on, so nobody is asked to /clear. Past the threshold the session is told to
@@ -113,8 +117,12 @@ def git(root, *args):
 
 
 def desk_env(root, *args):
-    """(exit code, stdout) of desk-env.mjs run for this repo."""
-    script = os.path.join(DESK_HOME, "bin", "desk-env.mjs")
+    """(exit code, stdout) of desk-env's command line (desk-env-cli.mjs) run for this repo. A rollback
+    can make current a release from before desk-env-cli.mjs, without rewriting this hook: there
+    desk-env.mjs is the command line, so it runs that, as the desk-env PATH shim does."""
+    script = os.path.join(DESK_HOME, "bin", "desk-env-cli.mjs")
+    if not os.path.isfile(script):
+        script = os.path.join(DESK_HOME, "bin", "desk-env.mjs")
     env = dict(os.environ, DESK_REPO_DIR=root)
     try:
         p = subprocess.run(["node", script, *args], capture_output=True, text=True, timeout=10,
@@ -227,7 +235,7 @@ def family(model):
 
 def load_default_1m_since():
     """The oldest version of each family whose default window is 1M, with no [1m]: desk's
-    bin/model-windows.json, which handoff-report.mjs reads too. Unreadable, no model is 1M by default."""
+    bin/model-windows.json, which model-windows.mjs reads too. Unreadable, no model is 1M by default."""
     try:
         with open(os.path.join(DESK_HOME, "bin", "model-windows.json")) as f:
             return {k: tuple(v) for k, v in json.load(f)["default_1m_since"].items()}
@@ -909,6 +917,28 @@ def on_loop(event, data, session, root):
         inject(event, out["text"])
 
 
+def on_session_end(session, root):
+    """SessionEnd in an interactive desk session: the items queued for an interactive session (browser
+    reads, design snapshots) that it did not take, listed to the user (needs-you.mjs queued). Claude Code
+    drops a SessionEnd hook's JSON and stdout and shows only stderr on exit 2, within the hook's
+    registered timeout (15 s), so both lookups together stay under it."""
+    start = time.monotonic()
+    slug = session_slug(load_state(session), root)
+    if not slug:
+        return
+    script = os.path.join(DESK_HOME, "bin", "needs-you.mjs")
+    try:
+        p = subprocess.run(["node", script, "queued", slug], capture_output=True, text=True,
+                           timeout=max(1.0, 13 - (time.monotonic() - start)), cwd=root,
+                           env=dict(os.environ, DESK_REPO_DIR=root))
+    except Exception:
+        return
+    text = p.stdout.strip() if p.returncode == 0 else ""
+    if text:
+        sys.stderr.write(text + "\n")
+        sys.exit(2)
+
+
 def recorded_handoff(state, session, root, source):
     """The handoff this session was told to write before its context emptied: from its own state, or
     after /clear, which mints a new session id, the newest one recorded under the same Claude process.
@@ -1114,6 +1144,8 @@ def main():
         on_session_start(data, session, root)
     elif event == "PreCompact":
         on_pre_compact(session, root)
+    elif event == "SessionEnd":
+        on_session_end(session, root)
 
 
 if __name__ == "__main__":

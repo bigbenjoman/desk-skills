@@ -236,7 +236,8 @@ export function pairTrial({ slug, events, states, values = repoValues(), registr
 // Whether a pair trial's needs-you item (levers-evaluate.mjs raisePairVoided) is Ben's to answer now, `pt`
 // the repo's pair trial (pairTrial): the trial it names, still ended. A lever change that moves the pair
 // off it (one turned off, another kept ahead of one) hides it, and an undo that puts the pair back shows it.
-export const pairAsked = (item, pt) => pt != null && pt.id === item.trial_id && pt.state === 'reverted';
+// A breach held for want of an upper bound (`revert_held_no_bound`) is asked while its trial still runs.
+export const pairAsked = (item, pt) => pt != null && pt.id === item.trial_id && (pt.state === 'reverted' || (item.reason_code === 'revert_held_no_bound' && pt.state === 'trial'));
 
 // Every quality-risk trial running in a repo, singles first in registry order, then the pair:
 //   -> [{ key, id, levers }]
@@ -261,11 +262,20 @@ export function exposureOf(events, trial, ramp, merged = new Set(), registry = R
   return { share, step: ramp.ramp.indexOf(share), carried };
 }
 
+// Whether a trip held for Ben's call is open for `lever` in the run of its state `id` (leverStatesIn's
+// `id`): the ask is spent only by a state change (lever-log.mjs spendsNeedsYou).
+export const tripHeldFor = (events, lever, id) => events.some((e) => e.kind === 'needs_you' && e.reason_code === 'trip_held' && e.lever === lever && (e.from_id ?? null) === (id ?? null));
+
 // The next ramp event due among the repo's quality-risk trials, or null: a trial whose `step_after`
 // merged tickets at its current share ran with no hard trip steps to the ramp's next share. A hard trip
 // reverts its lever (levers-trips.mjs), which ends the trial, so a trial still running has had none.
+// A trip held for Ben's call (`trip_held`) leaves the trial running, so a trial holds its share while one
+// is open for its lever in the state it runs in.
 function rampDue({ slug, key, events, states, values, registry, now, merged }) {
+  const byLever = leverStatesIn(events, registry);
+  const held = (lever) => tripHeldFor(events, lever, byLever[lever]?.id);
   for (const t of qualityTrials({ slug, events, states, values, registry })) {
+    if (t.levers.some(held)) continue;
     const ramp = registry[t.levers[0]].ramp;
     const x = exposureOf(events, t, ramp, merged, registry);
     if (x.step < 0 || x.step >= ramp.ramp.length - 1 || x.carried < ramp.step_after) continue;

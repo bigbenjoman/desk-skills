@@ -12,7 +12,7 @@
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-handoff.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; mkdir -p "$HOME"
 : > "$GIT_CONFIG_GLOBAL"
@@ -423,6 +423,27 @@ eval "$fn"
 SETTINGS="$T/settings.json"
 EVENTS="$(sed -n 's/^HANDOFF_EVENTS="\(.*\)"$/\1/p' "$SRC/install.sh")"
 check "HANDOFF_EVENTS is read from install.sh, PreCompact among them" '[[ " $EVENTS " == *" PreCompact "* ]]'
+check "DS-1170 AC2: SessionEnd is among them"             '[[ " $EVENTS " == *" SessionEnd "* ]]'
+# DS-1382 AC1-AC3: desk-update's check and its by-hand instruction name the events install.sh registers
+UPD="$SRC/skills/desk-update/SKILL.md"
+sorted(){ tr ' ' '\n' | grep . | sort | tr '\n' ' '; }
+WANT="$(printf '%s' "$EVENTS" | sorted)"
+CHECK_LINE="$(grep -F "jq -r '.hooks as \$h" "$UPD")"
+CHECK_EVS="$(printf '%s' "$CHECK_LINE" | grep -o '"[A-Z][A-Za-z]*"' | tr -d '"' | sorted)"
+HAND_EVS="$(grep -A1 -F 'python3 ~/.claude/hooks/desk-handoff.py' "$UPD" | grep -o '`[A-Z][A-Za-z]*`' | tr -d '`' | sorted)"
+check "DS-1382 AC1/AC2: desk-update's handoff check lists install.sh's events" '[ -n "$CHECK_EVS" ] && [ "$CHECK_EVS" = "$WANT" ]'
+check "DS-1382 AC3: desk-update's by-hand registration lists install.sh's events" '[ -n "$HAND_EVS" ] && [ "$HAND_EVS" = "$WANT" ]'
+if command -v jq >/dev/null 2>&1; then
+  FILT="$(printf '%s' "$CHECK_LINE" | sed "s/^jq -r '\(.*\)' ~\/\.claude\/settings\.json\$/\1/")"
+  hooks_for(){ for e in "$@"; do printf '"%s":[{"hooks":[{"type":"command","command":"python3 /h/desk-handoff.py"}]}],' "$e"; done; }
+  six="$(hooks_for $EVENTS)"; five="$(hooks_for ${EVENTS/ SessionEnd/})"
+  printf '{"hooks":{%s"Other":[]}}\n' "$five" > "$T/five.json"
+  printf '{"hooks":{%s"Other":[]}}\n' "$six" > "$T/six.json"
+  printf '{"model":"opus"}\n' > "$T/none.json"
+  check "DS-1382 AC1: the check prints SessionEnd for a settings.json without it" '[ "$(jq -r "$FILT" "$T/five.json")" = "SessionEnd" ]'
+  check "DS-1382 AC2: the check prints nothing with all six events registered" '[ -z "$(jq -r "$FILT" "$T/six.json")" ]'
+  check "DS-1382 AC1: the check prints every event when no hooks are set" '[ "$(jq -r "$FILT" "$T/none.json" | sorted)" = "$WANT" ]'
+fi
 printf '{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"mine.sh"}]}]}}\n' > "$SETTINGS"
 reg(){ rc=0; register_hook "$@" || rc=$?; out=$(cat "$SETTINGS" 2>/dev/null); }
 # shellcheck disable=SC2086
@@ -431,7 +452,7 @@ check "check: not registered is exit 1"                   '[ $rc -eq 1 ]'
 # shellcheck disable=SC2086
 reg apply desk-handoff.py 'python3 "/h/desk-handoff.py"' 15 "" $EVENTS
 q(){ python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(eval(sys.argv[2]))' "$SETTINGS" "$1"; }
-check "apply: each of the five events runs the hook"      '[ "$(q "sum(1 for ev in \"$EVENTS\".split() for e in d[\"hooks\"][ev] for h in e[\"hooks\"] if h[\"command\"]==\"python3 \\\"/h/desk-handoff.py\\\"\" and h[\"timeout\"]==15)")" = 5 ]'
+check "apply: each of the six events runs the hook"       '[ "$(q "sum(1 for ev in \"$EVENTS\".split() for e in d[\"hooks\"][ev] for h in e[\"hooks\"] if h[\"command\"]==\"python3 \\\"/h/desk-handoff.py\\\"\" and h[\"timeout\"]==15)")" = 6 ]'
 check "apply: other settings and hooks are kept"          '[ "$(q "d[\"model\"]")" = opus ] && [ "$(q "d[\"hooks\"][\"Stop\"][0][\"hooks\"][0][\"command\"]")" = mine.sh ]'
 # shellcheck disable=SC2086
 reg check desk-handoff.py 'python3 "/h/desk-handoff.py"' 15 "" $EVENTS
@@ -442,7 +463,7 @@ check "apply again adds nothing"                          '[ "$(q "len(d[\"hooks
 python3 -c 'import json,sys; p=sys.argv[1]; d=json.load(open(p)); d["hooks"]["Stop"]=d["hooks"]["Stop"][:1]; json.dump(d,open(p,"w"))' "$SETTINGS"
 # shellcheck disable=SC2086
 reg apply desk-handoff.py 'python3 "/h/desk-handoff.py"' 15 "" $EVENTS
-check "one event missing: only it is added back"          '[ $rc -eq 0 ] && [ "$(q "[len(d[\"hooks\"][ev]) for ev in \"$EVENTS\".split()]")" = "[1, 1, 2, 1, 1]" ]'
+check "one event missing: only it is added back"          '[ $rc -eq 0 ] && [ "$(q "[len(d[\"hooks\"][ev]) for ev in \"$EVENTS\".split()]")" = "[1, 1, 2, 1, 1, 1]" ]'
 reg apply deny-ai-attribution.py 'python3 "/h/deny.py"' 10 Bash PreToolUse
 check "a matcher is written when given"                   '[ "$(q "d[\"hooks\"][\"PreToolUse\"][0][\"matcher\"]")" = Bash ] && [ "$(q "\"matcher\" in d[\"hooks\"][\"SessionStart\"][0]")" = False ]'
 : > "$SETTINGS"
@@ -654,5 +675,28 @@ PID_PICK=pkclear pick
 check "DS-1051 /clear's record holds after work in another repo" '[ $rc -eq 1 ] && [ -z "$out" ]'
 SID_PICK=pkf pick
 check "DS-1051 a session started fresh: the one that fits"     '[ $rc -eq 0 ] && [ "$out" = "$P/.handoffs/a.md" ]'
+
+# ---- DS-1170 AC2: SessionEnd lists the queued items the session did not take (needs-you.mjs queued) ----
+# A DESK_HOME whose needs-you.mjs prints QUEUED_OUT when asked `queued <slug>`, so only the hook is tested.
+D2="$T/desk-end"; mkdir -p "$D2/bin" "$D2/handoff"; ln -s "$SRC/desk/bin/desk-env.mjs" "$D2/bin/desk-env.mjs"; ln -s "$SRC/desk/bin/desk-env-cli.mjs" "$D2/bin/desk-env-cli.mjs"
+printf 'const a = process.argv.slice(2).join(" ");\nconsole.log(a === "queued acme__demo" ? (process.env.QUEUED_OUT ?? "") : `wrong arguments: ${a}`);\nif (a !== "queued acme__demo") process.exitCode = 11;\n' > "$D2/bin/needs-you.mjs"
+# Claude Code shows a SessionEnd hook only its stderr on exit 2, and drops its stdout and JSON.
+send(){ err=$(printf '{"hook_event_name":"SessionEnd","session_id":"%s","cwd":"%s","reason":"prompt_input_exit"}' "$1" "$R/sub" \
+  | DESK_HOME="$D2" QUEUED_OUT="${2:-}" python3 "$HOOK" 2>&1 >"$T/se-stdout"); rc=$?; out=$(cat "$T/se-stdout"); }
+send se1 'desk: 1 item queued for an interactive session was not taken in this one
+- demo T-1: queued for your next interactive session, a browser read no worker can do: read the page'
+check "DS-1170 AC2: a session ending lists the queued items it did not take, on stderr with exit 2" '[ $rc -eq 2 ] && [ -z "$out" ] && [[ "$err" == "desk: 1 item queued"* ]] && [[ "$err" == *"- demo T-1: queued for your next interactive session"* ]]'
+send se2 ''
+check "DS-1170 AC2: with none queued, a session ending says nothing" '[ $rc -eq 0 ] && [ -z "$out" ] && [ -z "$err" ]'
+out=$(printf '{"hook_event_name":"SessionEnd","session_id":"se3","cwd":"%s"}' "$P/sub" | DESK_HOME="$D2" QUEUED_OUT=x python3 "$HOOK" 2>&1); rc=$?
+check "DS-1170 AC2: a refused queued command (exit 11) says nothing" '[ $rc -eq 0 ] && [ -z "$out" ]'
+
+# A rollback can make current a release from before desk-env-cli.mjs, without rewriting this
+# hook; there desk-env.mjs is the command line, so the hook still reads the threshold through it.
+D3="$T/desk-old"; mkdir -p "$D3/bin"; ln -s "$SRC/desk/bin/desk-env.mjs" "$D3/bin/desk-env.mjs"
+config '`45`'; transcript "$T/rb.jsonl" 100000
+out=$(printf '{"hook_event_name":"PostToolUse","session_id":"rb1","transcript_path":"%s","cwd":"%s"}' "$T/rb.jsonl" "$R/sub" \
+  | DESK_HOME="$D3" DESK_HANDOFF_PID=rb1 python3 "$HOOK" 2>&1); rc=$?
+check "DS-1305: with only desk-env.mjs in the release, 50% of 200k still injects at the row's 45%" '[ $rc -eq 0 ] && [[ "$(ctx)" == *"threshold 45%"* ]]'
 
 echo "$PASS checks passed, $FAIL failed"; [ "$FAIL" -eq 0 ]

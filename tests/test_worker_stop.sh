@@ -9,7 +9,7 @@
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
 set -u
-S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; T="$(mktemp -d)"
+S="$(cd "$(dirname "$0")" && pwd)"; SRC="$(cd "$S/.." && pwd)"; T="$(mktemp -d "${TMPDIR:-/tmp}/test-worker-stop.XXXXXX")"
 PIDS=""
 # shellcheck disable=SC2086  # PIDS is split into one argument per pid on purpose
 reap(){ [ -n "$PIDS" ] && { kill $PIDS 2>/dev/null; wait $PIDS 2>/dev/null; }; PIDS=""; }
@@ -52,7 +52,7 @@ check "AC4: the worker log records the broken rule"        'grep -q "^\[stop-hoo
 task b2
 transcript "$T/t2.jsonl" b1 b2
 stop s1 "$T/t2.jsonl" worker
-check "a newly started task blocks once more, naming only it" 'blocked && [[ "$(reason)" == *b2* ]] && [[ "$(reason)" != *b1* ]]'
+check "a newly started task blocks once more, naming only it" 'blocked && [[ "$(reason)" == *"b2 (Run the suite b2)"* ]] && [[ "$(reason)" != *"b1 (Run the suite b1)"* ]]'
 
 stop s2 "$T/t1.jsonl"
 check "AC3: not a worker, task running: nothing blocked"   '[ $rc -eq 0 ] && [ -z "$out" ]'

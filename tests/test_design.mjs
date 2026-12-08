@@ -6,10 +6,10 @@
 // Claude Design link with no saved copy. Scratch git repos only.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, statSync, utimesSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, publish, fetchDesignRefs, designsOnRefs, publishedDesigns, unpackDesign, unpackTree } from '../desk/bin/desk-design.mjs';
+import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, parseWidths, renderedScreens, NOT_DRAWN, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine, serve, publish, fetchDesignRefs, designsOnRefs, publishedDesigns, unpackDesign, unpackTree } from '../desk/bin/desk-design.mjs';
 import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -50,8 +50,8 @@ const DIR = 'docs/design';
 // ---- parsing ----
 t('parseBoards reads names and widths', parseBoards(json(join(snapshot(join(T, 's0')), 'project/canvas.json'))).map((b) => `${b.name}@${b.width}`).join(' '), 'Admin 390@390 Admin 1280@1280');
 const c0 = collect(join(T, 's0'));
-t('collect: canvas, boards, runtime, stylesheet and the font it loads', c0.files.join(' '),
-  'project/admin-1280.dc.html project/admin-390.dc.html project/canvas.json project/fonts/Inter.woff2 project/styles/fonts.css project/support.js');
+t('collect: canvas, boards, runtime, stylesheet, the font it loads and every other file', c0.files.join(' '),
+  'project/admin-1280.dc.html project/admin-390.dc.html project/canvas.json project/fonts/Inter.woff2 project/styles/fonts.css project/support.js project/unrelated.txt');
 t('collect: a remote font is reported, not copied', c0.remote.join(' '), 'https://fonts.googleapis.com/css2?family=Inter');
 t('collect: nothing missing', c0.missing.length, 0);
 t('canonicalUrl ignores a trailing slash, fragment and host case', canonicalUrl('https://Claude.ai/design/p/abc123/#x'), URL1);
@@ -77,6 +77,7 @@ function snapshotV3(dir, { second = true } = {}) {
 const v3 = snapshotV3(join(T, 'v3'));
 t('v3 parseBoards: boards keyed by file, sized by w', parseBoards(json(join(v3, 'project/canvas.json'))).map((x) => `${x.name}@${x.width}:${x.file}`).join(' '), 'Home@1440:A-Home.dc.html Landscape@390:Landscape.dc.html');
 t('references: a {{…}} binding names no file', references(`<img src="{{janeSrc}}"><img src='{{ s.src }}'><a href="x.html">`).join(' '), 'x.html');
+t('references: each srcset and imagesrcset candidate names a file', references(`<img srcset="a.png 1x, b%20c.png 2x"><link rel="preload" imagesrcset='d.png 100w'>`).join(' '), 'a.png b%20c.png d.png');
 t('references: a <dc-import> prop names no file', references(`<dc-import name="BdValue" src="sstl.co.uk/about-us" label="a > b"></dc-import><img src="x.png">`).join(' '), 'x.png');
 t('blobIds: an id in a script string', blobIds(`const items = [{ src: '/_blob/${B2}' }]`).join(' '), B2);
 const cv3 = collect(v3);
@@ -159,9 +160,52 @@ const a = save(s1, { root: r1, dir: DIR, tickets: [{ key: 'DS-51', boards: [] }]
 t('save: under the epic', a.path, 'docs/design/DS-50/');
 t('save: the font is on disk', read(join(r1, DIR, 'DS-50/project/fonts/Inter.woff2')), 'FONT');
 t('save: support.js is on disk', existsSync(join(r1, DIR, 'DS-50/project/support.js')), true);
-t('save: an unreferenced file is not copied', existsSync(join(r1, DIR, 'DS-50/project/unrelated.txt')), false);
-t('save: source.json records the files', json(join(r1, DIR, 'DS-50/source.json')).files.length, 6);
+t('AC1 save: a file no board references is kept too', read(join(r1, DIR, 'DS-50/project/unrelated.txt')), 'not referenced');
+t('save: source.json records the files', json(join(r1, DIR, 'DS-50/source.json')).files.length, 7);
 t('save: README written', read(join(r1, DIR, 'DS-50/README.md')).includes('| DS-51 |'), true);
+
+// AC1/AC2 and the keep rule: every non-image file and every image a board loads is kept, at
+// any size; a png, jpg or webp is dropped only when a source.json lists it as rendered, or it sits under
+// screens/, png/ or screenshots/ and no text file names it.
+const rKeep = repo('rKeep');
+const sKeep = snapshot(join(T, 'sKeep'));
+const bigLogo = Buffer.alloc(3 * 1024 * 1024, 7); bigLogo.write('\x89PNG', 0, 'latin1');
+put(join(sKeep, 'project/admin-1280.dc.html'), '<script src="support.js"></script><img src="img/logo.png"><img src="screens/loaded.png"><img srcset="screens/Wide%20hero.png 2x, x.png 1x" src="x.png">');
+put(join(sKeep, 'project/x.png'), 'PNG');
+put(join(sKeep, 'project/screens/Wide hero.png'), 'PNG');
+put(join(sKeep, 'project/screenshots/Named shot.png'), 'PNG');
+put(join(sKeep, 'project/notes.txt'), 'See screenshots/Named%20shot.png.');
+put(join(sKeep, 'project/img/logo.png'), bigLogo);
+put(join(sKeep, 'project/screens/loaded.png'), 'PNG');
+put(join(sKeep, 'project/icons/loose.png'), 'PNG');
+put(join(sKeep, 'project/png/hero.png'), 'PNG');
+put(join(sKeep, 'project/spec.md'), 'The hero is png/hero.png.');
+put(join(sKeep, 'project/deck-data.json'), '{"a":1}');
+put(join(sKeep, 'project/app.js'), 'go();');
+put(join(sKeep, 'project/png/admin@390.png'), 'PNG');
+put(join(sKeep, 'project/screenshots/admin.webp'), 'WEBP');
+put(join(sKeep, 'project/boards/PNG/admin.jpg'), 'JPG');
+put(join(sKeep, 'project/listed.png'), 'PNG');
+put(join(sKeep, 'project/logo.gif'), 'GIF');
+put(join(sKeep, 'source.json'), JSON.stringify({ url: URL1, version: '7', screens: { images: [{ file: 'project/listed.png' }, { file: 'project/screens/loaded.png' }] } }));
+const kept = save(sKeep, { root: rKeep, dir: DIR, tickets: [{ key: 'DS-90', boards: [] }] });
+const dKeep = join(rKeep, DIR, 'DS-90');
+t('AC2 save: an image a board loads is kept, at any size', readFileSync(join(dKeep, 'project/img/logo.png')).length, bigLogo.length);
+t('AC2 save: an image a board loads is kept even where a source.json lists it as rendered', existsSync(join(dKeep, 'project/screens/loaded.png')), true);
+t('AC1 save: every non-image file is kept', ['spec.md', 'deck-data.json', 'app.js', 'unrelated.txt'].every((f) => existsSync(join(dKeep, 'project', f))), true);
+t('AC1 save: an image outside screens/, png/ and screenshots/ is kept, and a gif anywhere', `${existsSync(join(dKeep, 'project/icons/loose.png'))} ${existsSync(join(dKeep, 'project/logo.gif'))}`, 'true true');
+t('AC1 save: an image under png/ a text file names is kept', existsSync(join(dKeep, 'project/png/hero.png')), true);
+t('AC2 save: an image a board loads through srcset, URL-encoded, is kept', existsSync(join(dKeep, 'project/screens/Wide hero.png')), true);
+t('AC1 save: an image under screenshots/ a text file names URL-encoded is kept', existsSync(join(dKeep, 'project/screenshots/Named shot.png')), true);
+t('AC1 save: the rendered screenshots are dropped and listed', kept.dropped.join(' '), 'project/boards/PNG/admin.jpg project/listed.png project/png/admin@390.png project/screenshots/admin.webp');
+t('AC1 save: nothing dropped is on disk or in source.json', kept.dropped.some((f) => existsSync(join(dKeep, f)) || kept.files.includes(f)), false);
+{
+  put(join(T, 'keep-config.md'), '## 2. Paths\n| Field | Value |\n|---|---|\n| Design canvases directory | `docs/design/` |\n');
+  const env = { ...process.env, DESK_CONFIG: join(T, 'keep-config.md') };
+  const r = repo('rKeepCli');
+  const out = spawnSync('node', [BIN, 'save', sKeep, '--key', 'DS-90'], { cwd: r, env, encoding: 'utf8' });
+  t('AC1 cli save: prints each dropped file', `${out.status} ${out.stdout.split('\n').filter((l) => l.startsWith('dropped: ')).length} ${out.stdout.includes('dropped: project/listed.png (a rendered screenshot')}`, '0 4 true');
+}
 
 // The README names the boards' folder, and what they load from the network.
 const r658 = repo('r658');
@@ -350,7 +394,8 @@ const rP = repo('rP');
 const sp = save(page, { root: rP, dir: DIR, tickets: [{ key: 'DS-91', boards: [] }] });
 t('save: a single page is saved with no canvas.json asked for', `${sp.path} ${existsSync(join(rP, DIR, 'DS-90/project/index.html'))} ${existsSync(join(rP, DIR, 'DS-90/project/page.css'))}`, 'docs/design/DS-90/ true true');
 t('save: a single page has no boards', sp.source.boards.length, 0);
-t('render plan: a page with no width renders at the breakpoints only', renderPlan([{ name: 'index', width: null }], [390, 1280]).shots.map((s) => s.width).join(' '), '390 1280');
+t('render plan: a page with no width renders at the widths asked for only', renderPlan([{ name: 'index', width: null }], [390, 1280]).shots.map((s) => s.width).join(' '), '390 1280');
+t('render plan: a page with no width and none asked for renders once, not drawn', renderPlan([{ name: 'index', width: null }]).shots.map((s) => `${s.width}:${s.drawn}`).join(' '), '1280:false');
 const nested = join(T, 'nested');
 put(join(nested, 'source.json'), JSON.stringify({ url: 'https://claude.ai/artifact/PAGE2', version: '1' }));
 put(join(nested, 'project/index.html'), '<h1>home</h1>');
@@ -433,6 +478,10 @@ t('AC3 propose: again with nothing new commits nothing', propose(imp.path, { roo
 git(proposed.worktree, 'push', '-q', 'origin', 'docs/design-KAN-727:main');
 git(pRoot, 'fetch', '-q', 'origin');
 t('AC3 propose: once the base holds that version, nothing to do', propose(imp.path, { root: pRoot, dir: DIR, ref: 'origin/main', worktrees: WTS }).state, 'saved');
+{
+  const pCli = spawnSync('node', [BIN, 'propose', imp.path, '--shared', 'no'], { cwd: pRoot, env: { ...baseEnv, DESK_WORKTREES_DIR: WTS }, encoding: 'utf8' });
+  t('AC3 sharing: cli propose --shared no: the no-branch save names how to share the artifact too', `${pCli.status} ${pCli.stdout.includes('no PR needed')} ${pCli.stdout.includes(`\nunshared: ${imp.source.url} is not shared`)} ${pCli.stderr.trim()}`, '0 true true ');
+}
 t('AC3: a later ticket on the canvas reads the committed copy', checkTicket({ key: 'KAN-750', text: `## Design\n${XURL} · docs/design/KAN-727/\n` }, { root: pRoot, dir: DIR, ref: 'origin/main', state: IST }).length, 0);
 t('propose: no snapshot record is refused', throws(() => propose(join(T, 'downloads'), { root: pRoot, dir: DIR, ref: 'origin/main', worktrees: WTS })).startsWith('2:no snapshot at'), true);
 
@@ -616,32 +665,22 @@ const cliMin = runState('import', join(T, 'downloads', 'cli-min.html'), '--url',
 t('cli import: a minified module import is a load, so the page is refused', `${cliMin.status} ${cliMin.stderr.includes('it loads https://x/m.js')}`, '4 true');
 t('cli import: no --key is a usage error', runState('import', join(T, 'downloads', 'cli.html'), '--url', 'https://claude.ai/artifact/CLI1').status, 2);
 
-// ---- render: the plan, the README and config §5 Breakpoints ----
-const BPS = [390, 768, 1024, 1280, 1440];
+// ---- render: the plan, and the widths a ticket asks for ----
 const drawn = [{ name: 'Test 390', width: 390 }, { name: 'Test 960', width: 960 }];
-const plan = renderPlan(drawn, BPS);
-t('plan: each board at every breakpoint', plan.shots.filter((s) => s.board === 'Test 390').map((s) => s.width).join(' '), '390 768 1024 1280 1440');
-t('plan: a board off the breakpoints also at its own width', plan.shots.filter((s) => s.board === 'Test 960').map((s) => s.width).join(' '), '390 768 960 1024 1280 1440');
+const plan = renderPlan(drawn);
+t('AC3 plan: each board once, at the width it was drawn for', plan.shots.map((s) => `${s.board}@${s.width}:${s.drawn}`).join(' '), 'Test 390@390:true Test 960@960:true');
 t('plan: screens/<board>@<width>.png', plan.shots[0].file, 'screens/test-390@390.png');
-t('plan: drawn and interpolated widths', plan.widths.map((w) => `${w.width}:${w.label}${w.breakpoint ? '' : '*'}`).join(' '), '390:drawn 768:interpolated 960:drawn* 1024:interpolated 1280:interpolated 1440:interpolated');
+const asked = renderPlan(drawn, [390, 1280]);
+t('AC4 plan: each board also at each width asked for', asked.shots.map((s) => `${s.screen}@${s.width}:${s.drawn}`).join(' '), 'test-390@390:true test-390@1280:false test-960@390:false test-960@960:true test-960@1280:false');
+t('AC4 plan: each width names the boards drawn at it and those not drawn by the designer', asked.widths.map((w) => `${w.width}${w.asked ? '*' : ''}:${w.drawn.join('+') || '-'}/${w.not_drawn.join('+') || '-'}`).join(' '), '390*:Test 390/Test 960 960:Test 960/- 1280*:-/Test 390+Test 960');
+t('parseWidths: commas, spaces and px, ascending and once each', parseWidths('1280px, 390 390').join(' '), '390 1280');
+t('parseWidths: none given is none', parseWidths(undefined).length, 0);
+t('parseWidths: a width that is not whole pixels exits 2', throws(() => parseWidths('390,wide')), '2:--widths takes widths in pixels, not wide');
 t('screenNames: a clash is numbered', screenNames([{ name: 'Home' }, { name: 'home' }, { name: '!!' }]).join(' '), 'home home-2 board');
 t('screenNames: a number never reuses another board\'s name', screenNames([{ name: 'Home' }, { name: 'home' }, { name: 'Home 2' }]).join(' '), 'home home-2 home-2-2');
-const scr = { version: '7', rendered_at: '2026-10-18T10:00:00Z', breakpoints: BPS, widths: plan.widths, images: plan.shots.map(({ png, ...s }) => s) };
-const rs = readme({ url: URL1, version: '7', fetched_at: 'x', tickets: [], boards: drawn, screens: scr });
-t('README: a breakpoint with no board is interpolated', rs.includes('| 1024px | interpolated | - |'), true);
-t('README: a board at its own width is drawn, not a breakpoint', rs.includes('| 960px | drawn (not a breakpoint) | Test 960 |'), true);
-t('README: links every image', rs.includes('| Test 960 | [image](screens/test-960@390.png) | [image](screens/test-960@768.png) | [drawn](screens/test-960@960.png) |'), true);
-t('merge: screens kept at the same version', mergeSource({ url: URL1, screens: scr }, { url: URL1, version: '7', tickets: [] }).screens?.version, '7');
-t('merge: screens dropped at a new version', mergeSource({ url: URL1, screens: scr }, { url: URL1, version: '8', tickets: [] }).screens, undefined);
-const bp = (row) => {
-  const f = join(T, `bp-${row.length}.md`);
-  put(f, `## 5. Conventions\n| Field | Value |\n|---|---|\n${row ? `| Breakpoints | ${row} |\n` : ''}`);
-  const r = spawnSync('node', ['--input-type=module', '-e', `import { breakpoints } from ${JSON.stringify(BIN)}; console.log(breakpoints().join(' '))`], { env: { ...process.env, DESK_CONFIG: f }, encoding: 'utf8' });
-  return (r.stdout || r.stderr).trim();
-};
-t('breakpoints: unset is the default', bp(''), '390 768 1024 1280 1440');
-t('breakpoints: the row, ascending', bp('`1280` `390` `768`'), '390 768 1280');
-t('breakpoints: none is no breakpoints', bp('`none`'), '');
+const scr = { version: '7', images: [] };
+t('merge: a screens record a saved folder still holds is dropped', mergeSource({ url: URL1, screens: scr }, { url: URL1, version: '7', tickets: [] }).screens, undefined);
+t('README: lists no screens', readme({ url: URL1, version: '7', fetched_at: 'x', tickets: [], boards: drawn, screens: scr }).includes('## Screens'), false);
 
 // ---- estimate: the uploads a saved canvas's PR needs, and the time at the pace ----
 const boardsN = (n) => Array.from({ length: n }, (_, i) => ({ name: `Board ${i + 1}`, width: 1280 }));
@@ -685,17 +724,36 @@ const estCli = spawnSync('node', [BIN, 'estimate', est, '--key', 'DS-90'], { env
 t('AC1 cli estimate: reads config §5 Themes', `${estCli.status} ${estCli.stdout.trim()}`, '0 uploads: 22 (11 boards × 2 themes), about 5 minutes at 6 a minute and 300 an hour');
 t('cli estimate: no saved canvas exits 2', spawnSync('node', [BIN, 'estimate', join(T, 'nowhere')], { env: { ...process.env, DESK_CONFIG: thCfg }, encoding: 'utf8' }).status, 2);
 
-// A re-save at a new version removes the old version's screens.
+// AC1: a save holds the boards' HTML, its assets and source.json, and no screens/; a re-save of a
+// folder an earlier desk-design rendered into removes the screens and their record.
 const r7 = repo('r7');
-save(s1, { root: r7, dir: DIR, tickets: [{ key: 'DS-52', boards: [] }], url: URL1, version: '7' });
+const s7 = save(s1, { root: r7, dir: DIR, tickets: [{ key: 'DS-52', boards: [] }], url: URL1, version: '7' });
 const d7 = join(r7, DIR, 'DS-52');
+t('AC1 save: no screens/ folder and no screens record', `${existsSync(join(d7, 'screens'))} ${s7.files.some((f) => f.startsWith('screens'))} ${'screens' in json(join(d7, 'source.json'))}`, 'false false false');
+t('AC1 save: the boards\' HTML and source.json', `${s7.files.some((f) => /\.html$/.test(f))} ${existsSync(join(d7, 'source.json'))}`, 'true true');
 put(join(d7, 'screens/admin-390@390.png'), 'PNG');
-writeRecord(d7, { ...json(join(d7, 'source.json')), screens: { ...scr, images: [{ board: 'Admin 390', screen: 'admin-390', width: 390, file: 'screens/admin-390@390.png', drawn: true }] } });
+// A folder an older desk-design rendered into lists its screens in source.json; writeRecord drops that field, so the record is written directly.
+put(join(d7, 'source.json'), JSON.stringify({ ...json(join(d7, 'source.json')), screens: { version: '7', images: [{ board: 'Admin 390', screen: 'admin-390', width: 390, file: 'screens/admin-390@390.png', drawn: true }] } }));
 save(s1, { root: r7, dir: DIR, tickets: [{ key: 'DS-52', boards: [] }], url: URL1, version: '7' });
-t('re-save, same version: screens kept', existsSync(join(d7, 'screens/admin-390@390.png')) && read(join(d7, 'README.md')).includes('## Screens'), true);
-save(s4, { root: r7, dir: DIR, tickets: [{ key: 'DS-52', boards: [] }], url: URL1, version: '8' });
-t('re-save, new version: old screens removed', existsSync(join(d7, 'screens/admin-390@390.png')), false);
-t('re-save, new version: README drops them', read(join(d7, 'README.md')).includes('## Screens'), false);
+t('AC1 re-save, same version: old screens removed', `${existsSync(join(d7, 'screens'))} ${'screens' in json(join(d7, 'source.json'))}`, 'false false');
+
+// AC4: no browser to render with exits 6 naming it and the Claude Design link, writing nothing.
+const noBrowser = { launch: async () => { throw new Error("browserType.launch: Executable doesn't exist at /pw/chromium/chrome\n╔══ Looks like Playwright was just installed ══╗"); } };
+const nb = await render(d7, { chromium: noBrowser }).then(() => 'no error', (e) => `${e.code}:${e.message}`);
+t('AC5 render: no browser exits 6', nb.split(':')[0], '6');
+t('AC5 render: names the missing browser and the Claude Design link, and says not to guess', [nb.includes("Executable doesn't exist at /pw/chromium/chrome"), nb.includes(`park naming the missing browser and the Claude Design link ${URL1}`), nb.includes('do not build from a guess')].join(' '), 'true true true');
+t('AC5 render: nothing written', existsSync(join(d7, 'screens')), false);
+
+// A screen is never written over an image the design loads under the same name.
+const rClash = repo('rClash');
+const sClash = snapshot(join(T, 'sClash'));
+put(join(sClash, 'project/admin-390.dc.html'), '<script src="support.js"></script><img src="../screens/admin-390@390.png">');
+put(join(sClash, 'screens/admin-390@390.png'), 'PNG');
+save(sClash, { root: rClash, dir: DIR, tickets: [{ key: 'DS-91', boards: [] }], url: URL1, version: '1' });
+const dClash = join(rClash, DIR, 'DS-91');
+const clash = await render(dClash, { chromium: noBrowser }).then(() => 'no error', (e) => `${e.code}:${e.message}`);
+t('AC3 render: refuses to write a screen over a file of the design\'s own, naming it', `${clash.split(':')[0]} ${clash.includes('would be written over screens/admin-390@390.png')}`, '2 true');
+t('AC3 render: and the design\'s file is untouched', readFileSync(join(dClash, 'screens/admin-390@390.png'), 'utf8'), 'PNG');
 
 // ---- a Slides deck: deck.json and slides/<id>.html (fixtures/design-pm2, from the Prana Motion deck) ----
 const FIX = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'design-pm2');
@@ -746,7 +804,7 @@ t('AC3 deck viewer: an image with only a data-crop gets it as object-position', 
 t('AC3 applyCrops: a style with no object-position gets the crop\'s', applyCrops('<img src="a.png" data-crop="1.4 30% 70%" style="width:10px">'), '<img src="a.png" data-crop="1.4 30% 70%" style="object-position:30% 70%;width:10px">');
 t('AC3 applyCrops: an image with no style gets one', applyCrops("<img data-crop='1 0% 100%' src=a.png>"), "<img data-crop='1 0% 100%' src=a.png style=\"object-position:0% 100%;\">");
 t('AC3 applyCrops: an object-position already set is kept', applyCrops('<img data-crop="1 10% 10%" style="object-position: 50% 0%">'), '<img data-crop="1 10% 10%" style="object-position: 50% 0%">');
-t('deck render: refused, naming the viewer', (await render(dd, { chromium: null, bps: [] }).then(() => 'no error', (e) => `${e.code}:${e.message.includes('open its index.html')}`)), '2:true');
+t('deck render: refused, naming the viewer', (await render(dd, { chromium: null }).then(() => 'no error', (e) => `${e.code}:${e.message.includes('open its index.html')}`)), '2:true');
 const dd2 = save(deckSnap, { root: rD, dir: DIR, tickets: [{ key: 'PM-4', boards: [] }], url: DECK_URL, version: '1792850658-97df' });
 t('deck save: a second ticket reuses the folder', `${dd2.path} ${dd2.reused} ${json(join(dd, 'source.json')).tickets.map((x) => x.key).join(' ')}`, 'docs/design/PM-2/ true PM-3 PM-4');
 const missingSlide = join(T, 'deck-missing');
@@ -797,30 +855,47 @@ if (!pw.entry) {
     return join(r, save(s, { root: r, dir: DIR, tickets: [{ key: 'DS-52', boards: [] }], url: URL1, version: '3' }).path);
   };
   const good = canvasAt('rg');
-  const out = await render(good, { chromium, bps: BPS, now: '2026-10-18T10:00:00Z' });
-  t('render: every board at every breakpoint and its own width', out.screens.images.length, 11);
+  const savedFiles = { source: read(join(good, 'source.json')), readme: read(join(good, 'README.md')) };
+  const out = await render(good, { chromium, now: '2026-10-18T10:00:00Z' });
+  t('AC3 render: each board once, at the width it was drawn for', out.images.map((s) => `${s.screen}@${s.width}:${s.drawn}`).join(' '), 'test-390@390:true test-960@960:true');
   const png = readFileSync(join(good, 'screens/test-960@960.png'));
   t('render: a PNG on disk', png.subarray(1, 4).toString(), 'PNG');
   t('render: at the width', png.readUInt32BE(16), 960);
-  t('render: README labels 1440 interpolated', read(join(good, 'README.md')).includes('| 1440px | interpolated | - |'), true);
+  t('AC3 render: screens.json lists the images', renderedScreens(good)?.images.map((s) => s.file).join(' '), 'screens/test-390@390.png screens/test-960@960.png');
+  t('AC3 render: the screens are git-ignored', ['screens/test-390@390.png', 'screens/screens.json', 'screens/.gitignore'].map((f) => spawnSync('git', ['check-ignore', '-q', f], { cwd: good }).status).join(' '), '0 0 0');
+  t('AC3 render: source.json and the README are left as saved', read(join(good, 'source.json')) === savedFiles.source && read(join(good, 'README.md')) === savedFiles.readme, true);
+  const first = out.images.map((s) => readFileSync(join(good, s.file)));
+  await render(good, { chromium });
+  t('AC6 render: the same design rendered twice gives identical screenshots', out.images.every((s, i) => readFileSync(join(good, s.file)).equals(first[i])), true);
+  const wide = await render(good, { chromium, widths: [390, 1280] });
+  t('AC4 render: the widths asked for as well, labelled not drawn', wide.images.map((s) => `${s.screen}@${s.width}:${s.drawn}`).join(' '), 'test-390@390:true test-390@1280:false test-960@390:false test-960@960:true test-960@1280:false');
+  t('AC4 render: a width asked for is at that width', readFileSync(join(good, 'screens/test-960@1280.png')).readUInt32BE(16), 1280);
+  await render(good, { chromium });
+  t('render: a render replaces the screens an earlier one wrote', existsSync(join(good, 'screens/test-960@1280.png')), false);
+  put(join(good, 'screens/own.png'), 'PNG');
+  await render(good, { chromium });
+  t('render: an image of the design\'s own in screens/ survives a render and stays tracked', `${existsSync(join(good, 'screens/own.png'))} ${spawnSync('git', ['check-ignore', '-q', 'screens/own.png'], { cwd: good }).status}`, 'true 1');
+  rmSync(join(good, 'screens/own.png'));
 
-  // AC3: a missing asset fails the render naming board and file, and writes nothing: the earlier
-  // board's shots succeed first, and the previous render's screens and README stay as they were.
+  // A missing asset fails the render naming board and file, and writes nothing: the earlier
+  // board's shots succeed first, and the previous render's screens stay as they were.
   const broken = canvasAt('rb');
-  await render(broken, { chromium, bps: BPS, now: '2026-10-18T09:00:00Z' });
+  await render(broken, { chromium, now: '2026-10-18T09:00:00Z' });
   // A re-render writes the same bytes, so the file's mtime is what shows whether it was written.
-  const before = { readme: read(join(broken, 'README.md')), png: statSync(join(broken, 'screens/test-390@390.png')).mtimeMs };
+  const before = { record: read(join(broken, 'screens/screens.json')), png: statSync(join(broken, 'screens/test-390@390.png')).mtimeMs };
   rmSync(join(broken, 'project/img/b960.svg'));
-  const err = await render(broken, { chromium, bps: BPS }).then(() => 'no error', (e) => `${e.code}:${e.message}`);
+  const err = await render(broken, { chromium }).then(() => 'no error', (e) => `${e.code}:${e.message}`);
   t('render: a missing asset fails with exit 4', err.startsWith('4:not rendered: board "Test 960"'), true);
   t('render: the asset is named', err.includes('project/img/b960.svg (HTTP 404)'), true);
-  t('render: no image written', statSync(join(broken, 'screens/test-390@390.png')).mtimeMs === before.png && read(join(broken, 'README.md')) === before.readme, true);
+  t('render: no image written', statSync(join(broken, 'screens/test-390@390.png')).mtimeMs === before.png && read(join(broken, 'screens/screens.json')) === before.record, true);
   const fresh = canvasAt('rf');
   rmSync(join(fresh, 'project/img/b960.svg'));
-  await render(fresh, { chromium, bps: BPS }).catch(() => null);
+  await render(fresh, { chromium }).catch(() => null);
   t('render: a first render that fails leaves no screens', existsSync(join(fresh, 'screens')), false);
-  const cliR = run('render', good);
-  t('cli render: exit 0, labels each width', cliR.status === 0 && cliR.stdout.includes('1024px interpolated'), true);
+  const cliR = run('render', good, '--widths', '1280');
+  t('AC4 cli render: exit 0, labelling drawn widths and the ones asked for', `${cliR.status} ${cliR.stdout.trim().split('\n').slice(1).join(' | ')}`,
+    `0   390px drawn: Test 390 |   960px drawn: Test 960 |   1280px ${NOT_DRAWN}: Test 390, Test 960`);
+  t('cli render: a width that is not whole pixels exits 2', run('render', good, '--widths', 'wide').status, 2);
   t('cli render: a missing asset exits 4', run('render', broken).status, 4);
   const blank = canvasAt('rx');
   put(join(blank, 'project/test-390.dc.html'), '<!doctype html><body></body>');
@@ -828,8 +903,8 @@ if (!pw.entry) {
   // 404 is not a missing file, so the board still renders.
   const bound = canvasAt('rt');
   put(join(bound, 'project/test-390.dc.html'), '<!doctype html><main style="height:600px;background:#234">Board <img src="{{logo}}" alt=""></main>');
-  t('render: an unfilled binding does not fail the board', await render(bound, { chromium, bps: [390] }).then(() => 'rendered', (e) => e.message), 'rendered');
-  t('render: a blank board fails', await render(blank, { chromium, bps: [390] }).then(() => 'no error', (e) => e.message.includes('painted nothing')), true);
+  t('render: an unfilled binding does not fail the board', await render(bound, { chromium }).then(() => 'rendered', (e) => e.message), 'rendered');
+  t('render: a blank board fails', await render(blank, { chromium }).then(() => 'no error', (e) => e.message.includes('painted nothing')), true);
 
   // A v3 canvas: keyed boards sized w/h, the runtime saved as support.js, an image the board's script
   // sets from a /_blob/ id, and a binding the runtime fills in (in a <template>, as nothing fetches it).
@@ -846,9 +921,8 @@ for (const it of items) { const i = document.createElement('img'); i.src = it.sr
   put(join(sr, `assets/${B1}`), SVG);
   const rr = repo('v3r-repo');
   const v3dir = join(rr, save(sr, { root: rr, dir: DIR, tickets: [{ key: 'PM-3', boards: [] }], epic: 'PM-2', url: URL1, version: '1' }).path);
-  const v3out = await render(v3dir, { chromium, bps: BPS, now: '2026-10-24T10:00:00Z' }).then((s) => s, (e) => e);
-  t('v3 render: a PNG for every board at every breakpoint', v3out.screens?.images.length ?? v3out.message, 10);
-  t('v3 render: README lists them', read(join(v3dir, 'README.md')).includes('| Phone | [drawn](screens/phone@390.png) |'), true);
+  const v3out = await render(v3dir, { chromium, now: '2026-10-24T10:00:00Z' }).then((s) => s, (e) => e);
+  t('v3 render: a PNG for every board at its own width', v3out.images?.map((s) => s.file).join(' ') ?? v3out.message, 'screens/home@1440.png screens/phone@390.png');
   // From file://, with nothing but the saved folder: every request stays on disk and succeeds.
   const browser = await chromium.launch();
   const page = await browser.newPage();
@@ -861,11 +935,24 @@ for (const it of items) { const i = document.createElement('img'); i.src = it.sr
   t('v3 file://: support.js and the asset load from disk', shown, 'true true');
   t('v3 file://: no request leaves the folder', off.join(' '), '');
 
+  // A saved /_blob/ stylesheet has no extension: served for a <link rel=stylesheet>, it applies.
+  const cs = join(T, 'blob-css');
+  put(join(cs, 'project/b.html'), `<!doctype html><link rel="stylesheet" href="../assets/${B1}"><main>x</main>`);
+  put(join(cs, `assets/${B1}`), 'main { background: rgb(1, 2, 3); }');
+  const { server: csServer, origin: csOrigin } = await serve(cs);
+  const csBrowser = await chromium.launch();
+  const csPage = await csBrowser.newPage();
+  await csPage.goto(`${csOrigin}project/b.html`, { waitUntil: 'networkidle' });
+  const bg = await csPage.evaluate(() => getComputedStyle(document.querySelector('main')).backgroundColor);
+  await csBrowser.close();
+  csServer.close();
+  t('render: an extensionless stylesheet asset applies', bg, 'rgb(1, 2, 3)');
+
   // DS-382 AC2: a board that still asks claude.ai for a file fails the render, and the request is
   // refused before it leaves the machine.
   const home = canvasAt('rh');
   put(join(home, 'project/test-390.dc.html'), '<!doctype html><main style="height:600px">Board<img src="https://claude.ai/_blob/0123456789abcdef0123456789abcdef"></main>');
-  const homeErr = await render(home, { chromium, bps: [390] }).then(() => 'no error', (e) => `${e.code}:${e.message}`);
+  const homeErr = await render(home, { chromium }).then(() => 'no error', (e) => `${e.code}:${e.message}`);
   t('DS-382 AC2 render: a request to claude.ai fails it', homeErr.startsWith('4:not rendered: board "Test 390"') && homeErr.includes('https://claude.ai/_blob/') && homeErr.includes("design tool's host"), true);
 
   // DS-382 AC4/AC5: a built Storybook (index.json and an iframe that renders the story named in its
@@ -887,10 +974,12 @@ else document.getElementById('storybook-root').innerHTML = '<main style="height:
     .every((f) => readFileSync(join(shots, f)).subarray(1, 4).toString() === 'PNG'), true);
   t('DS-382 AC4 compare: the canvas image is at the width', readFileSync(join(shots, 'canvas-test-390-768.png')).readUInt32BE(16), 768);
   t('DS-382 AC5 compare: the board with no story is listed, not shot', `${cmp.unmatched?.join(' ')} ${existsSync(join(shots, 'canvas-test-960-390.png'))}`, 'Test 960 false');
-  put(join(T, 'bp-390.md'), '## 5. Conventions\n| Field | Value |\n|---|---|\n| Breakpoints | `390` |\n');
-  const cliC = spawnSync('node', [BIN, 'compare', good, '--storybook', sb, '--out', join(T, 'shots-cli')], { env: { ...process.env, DESK_CONFIG: join(T, 'bp-390.md') }, encoding: 'utf8' });
+  // Config §5 Breakpoints no longer adds widths: only the board's own and --widths.
+  put(join(T, 'bp-768.md'), '## 5. Conventions\n| Field | Value |\n|---|---|\n| Breakpoints | `768` |\n');
+  const cliC = spawnSync('node', [BIN, 'compare', good, '--storybook', sb, '--out', join(T, 'shots-cli'), '--widths', '1024'], { env: { ...process.env, DESK_CONFIG: join(T, 'bp-768.md') }, encoding: 'utf8' });
   t('DS-382 AC5 cli compare: exit 0 with a board not compared', cliC.status === 0 && cliC.stdout.includes('not compared: Test 960') && cliC.stdout.includes('compared: 1 of 2 boards'), true);
-  t('DS-382 cli compare: shoots at config §5 Breakpoints', `${existsSync(join(T, 'shots-cli/built-test-390-390.png'))} ${existsSync(join(T, 'shots-cli/built-test-390-768.png'))}`, 'true false');
+  t('AC4 cli compare: shoots at the board\'s own width and --widths, not config §5 Breakpoints', ['390', '768', '1024'].map((w) => existsSync(join(T, `shots-cli/built-test-390-${w}.png`))).join(' '), 'true false true');
+  t('AC4 cli compare: a width asked for is labelled not drawn', cliC.stdout.includes(`  1024px (${NOT_DRAWN}): canvas-test-390-1024.png`), true);
   put(join(sb, 'index.json'), JSON.stringify({ v: 5, entries: { 'pages-test-390--default': { id: 'pages-broken--test-390', title: 'Pages/Test 390', name: 'Default', type: 'story' } } }));
   const errC = await compare(good, { chromium, storybook: sb, out: join(T, 'shots-err'), widths: [390] }).then(() => 'no error', (e) => `${e.code}:${e.message}`);
   t('DS-382 compare: a story on the error screen fails with exit 4, writing nothing', `${errC.startsWith('4:not compared: story pages-broken--test-390')} ${existsSync(join(T, 'shots-err'))}`, 'true false');
@@ -919,6 +1008,113 @@ else document.getElementById('storybook-root').innerHTML = '<main style="height:
   } finally {
     await deckBrowser.close();
   }
+}
+
+// attach puts a ticket's board screens on its Jira ticket, replacing an earlier attach's, against the
+// attachments a recorded Jira issue read returns (tests/fixtures/jira-attachments.json).
+{
+  const ISSUE = read(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'jira-attachments.json'));
+  const ad = join(T, 'attach-saved');
+  const images = [['Admin 390', 'admin-390', 390], ['Admin 390', 'admin-390', 1280], ['Admin 1280', 'admin-1280', 390], ['Admin 1280', 'admin-1280', 1280]]
+    .map(([board, screen, width]) => ({ board, screen, width, file: `screens/${screen}@${width}.png`, drawn: screen === `admin-${width}` }));
+  for (const s of images) put(join(ad, s.file), `PNG ${s.screen} ${s.width}`);
+  // A saved design and what render wrote beside it in screens/screens.json.
+  const rendered = (dir, tickets, imgs, version = '7') => {
+    put(join(dir, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets, boards: [] }));
+    put(join(dir, 'screens/screens.json'), JSON.stringify({ version, images: imgs }));
+  };
+  rendered(ad, [{ key: 'ABC-1', boards: ['Admin 390'] }, { key: 'ABC-2' }], images);
+  const fake = () => {
+    const calls = [];
+    return { calls, jira: (args) => {
+      calls.push(args[0] === 'attach' ? [...args.slice(0, 2), ...args.slice(2).map((f) => `${f.split('/').pop()}=${read(f)}`)] : args);
+      return args[0] === 'get' ? ISSUE : '';
+    } };
+  };
+  const f1 = fake();
+  const r1 = attachScreens(ad, { key: 'ABC-1', perm: 'yes', jira: f1.jira });
+  t('AC1 attach: each of the ticket\'s boards goes on the ticket as one screen at the width it was drawn for, named by its folder and board', f1.calls.find((c) => c[0] === 'attach')?.join(' '),
+    'attach ABC-1 design-attach-saved@admin-390@390.png=PNG admin-390 390');
+  t('AC2 attach: an earlier attach\'s screens are deleted once the new ones are on; another folder\'s screens and a file someone else attached are kept', f1.calls.slice(1).map((c) => c.join(' ')).join(' | '),
+    'attach ABC-1 design-attach-saved@admin-390@390.png=PNG admin-390 390 | rest DELETE api/3/attachment/10037 | rest DELETE api/3/attachment/10038');
+  t('AC2 attach: says what it replaced', `${r1.state} ${r1.replaced.join(',')}`, 'attached design-attach-saved@admin-390@390.png,design-attach-saved@old-board@768.png');
+  {
+    const bad = join(T, 'attach-escape');
+    put(join(bad, 'secret.png'), 'not a screen');
+    rendered(bad, [{ key: 'ABC-1' }], [{ board: 'B', screen: 'b', width: 390, file: 'screens/../secret.png' }]);
+    const f = fake();
+    t('attach: a recorded screen outside screens/ is refused before anything is sent', `${throws(() => attachScreens(bad, { key: 'ABC-1', perm: 'yes', jira: f.jira })).startsWith('2:not a rendered screen of')} ${f.calls.length}`, 'true 0');
+    mkdirSync(join(bad, 'screens'), { recursive: true });
+    symlinkSync(join(bad, 'secret.png'), join(bad, 'screens', 'b@390.png'));
+    rendered(bad, [{ key: 'ABC-1' }], [{ board: 'B', screen: 'b', width: 390, file: 'screens/b@390.png' }]);
+    t('attach: a screen that is a symlink is refused before anything is sent', `${throws(() => attachScreens(bad, { key: 'ABC-1', perm: 'yes', jira: f.jira })).startsWith('2:not a rendered screen of')} ${f.calls.length}`, 'true 0');
+  }
+  t('AC1 attach: a ticket naming no boards attaches one screen of every board', (() => { const f = fake(); attachScreens(ad, { key: 'ABC-2', perm: 'yes', jira: f.jira }); return f.calls.find((c) => c[0] === 'attach').slice(2).map((x) => x.split('=')[0]).join(' '); })(),
+    'design-attach-saved@admin-390@390.png design-attach-saved@admin-1280@1280.png');
+  {
+    const wide = join(T, 'attach-undrawn');
+    const imgs = [390, 1280].map((width) => ({ board: 'Home', screen: 'home', width, file: `screens/home@${width}.png`, drawn: false }));
+    for (const s of imgs) put(join(wide, s.file), `PNG ${s.width}`);
+    rendered(wide, [{ key: 'ABC-1' }], imgs);
+    const f = fake();
+    attachScreens(wide, { key: 'ABC-1', perm: 'yes', jira: f.jira });
+    t('AC1 attach: a board with no drawn width recorded goes on as its widest screen', f.calls.find((c) => c[0] === 'attach').slice(2).join(' '), 'design-attach-undrawn@home@1280.png=PNG 1280');
+  }
+  {
+    // Two boards named "Home", drawn at 390 and at 1280: render slugs them home and home-2, and the
+    // ticket names both by their shared name, so each goes on at its own drawn width.
+    const twin = join(T, 'attach-twin');
+    const imgs = [['home', 390], ['home', 390, 1280], ['home-2', 1280], ['home-2', 1280, 390]]
+      .map(([screen, drawnAt, width = drawnAt]) => ({ board: 'Home', screen, width, file: `screens/${screen}@${width}.png`, drawn: width === drawnAt }));
+    for (const s of imgs) put(join(twin, s.file), `PNG ${s.screen} ${s.width}`);
+    rendered(twin, [{ key: 'ABC-1', boards: ['Home'] }], imgs);
+    const f = fake();
+    attachScreens(twin, { key: 'ABC-1', perm: 'yes', jira: f.jira });
+    t('AC1 attach: two boards sharing a name each go on, at the width each was drawn for', f.calls.find((c) => c[0] === 'attach').slice(2).map((x) => x.split('=')[0]).join(' '),
+      'design-attach-twin@home@390.png design-attach-twin@home-2@1280.png');
+  }
+  for (const perm of ['ask', 'no']) {
+    const f = fake();
+    t(`AC4 attach: config §3 jira-edit ${perm} attaches nothing and reads nothing from Jira`, `${attachScreens(ad, { key: 'ABC-1', perm, jira: f.jira }).state} ${f.calls.length}`, 'refused 0');
+  }
+  {
+    const old = join(T, 'attach-old-render');
+    put(join(old, 'screens/a@390.png'), 'PNG');
+    rendered(old, [{ key: 'ABC-1' }], [{ board: 'A', screen: 'a', width: 390, file: 'screens/a@390.png', drawn: true }], '6');
+    t('attach: screens rendered from another version attach nothing', attachScreens(old, { key: 'ABC-1', perm: 'yes', jira: fake().jira }).state, 'none');
+  }
+  t('attach: a ticket not on the saved design is refused', throws(() => attachScreens(ad, { key: 'ABC-9', perm: 'yes', jira: fake().jira })).startsWith('2:ABC-9 is not a ticket of this saved design'), true);
+  const unrendered = join(T, 'attach-unrendered'); put(join(unrendered, 'source.json'), JSON.stringify({ url: URL1, version: '7', tickets: [{ key: 'ABC-1' }], boards: [] }));
+  t('attach: nothing rendered attaches nothing', attachScreens(unrendered, { key: 'ABC-1', perm: 'yes', jira: fake().jira }).state, 'none');
+
+  // The command line, against a desk-jira that logs what it is asked and answers with the recording.
+  const bin = join(T, 'fake-jira-bin'); const log = join(T, 'fake-jira.log');
+  put(join(bin, 'desk-jira'), `#!/bin/sh\necho "$*" >> "${log}"\ncase "$1" in get) cat "${join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'jira-attachments.json')}" ;; attach) shift 2; for f in "$@"; do [ -f "$f" ] || exit 9; done ;; esac\n`);
+  execFileSync('chmod', ['+x', join(bin, 'desk-jira')]);
+  const permCfg = (v) => { const f = join(T, `attach-${v}.md`); put(f, `## 3. Permissions\n\n| Key | Capability | Recommended | Your setting |\n|---|---|---|---|\n| \`jira-edit\` | Edit tickets | \`yes\` | \`${v}\` |\n`); return f; };
+  const attachCli = (v) => spawnSync('node', [BIN, 'attach', ad, '--key', 'ABC-1'], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DESK_CONFIG: permCfg(v) }, encoding: 'utf8' });
+  const yes = attachCli('yes');
+  t('AC1 cli attach: exit 0, naming each screen attached and each one replaced', `${yes.status} ${yes.stdout.trim().split('\n').join(' | ')}`,
+    '0 attached: design-attach-saved@admin-390@390.png to ABC-1 | replaced: design-attach-saved@admin-390@390.png | replaced: design-attach-saved@old-board@768.png');
+  t('AC1 cli attach: the staged files existed when desk-jira sent them', read(log).trim().split('\n').length, 4);
+  const no = attachCli('ask');
+  t('AC4 cli attach: jira-edit ask attaches nothing and says why', `${no.status} ${no.stdout.startsWith('not attached: config §3 jira-edit is "ask", so no screens go on ABC-1')}`, '0 true');
+  t('AC4 cli attach: desk-jira is not called', read(log).trim().split('\n').length, 4);
+  const noCfg = spawnSync('node', [BIN, 'attach', ad, '--key', 'ABC-1'], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, DESK_CONFIG: join(T, 'attach-no-such-config.md') }, encoding: 'utf8' });
+  t('AC4 cli attach: with no config it attaches nothing and says the config is missing', `${noCfg.status} ${noCfg.stdout.startsWith('not attached: there is no desk config for this repo')} ${read(log).trim().split('\n').length}`, '0 true 4');
+}
+
+// save says when the artifact is not shared with the organisation, from the sharing the skill read.
+{
+  t('AC3 sharing: not shared names how to share it', sharingLine('no', URL1), `unshared: ${URL1} is not shared with your organisation, so another developer cannot open it: open it on claude.ai, choose Share, and give your organisation access`);
+  t('AC3 sharing: unknown asks for a check', sharingLine('unknown', URL1).startsWith(`check: could not tell whether ${URL1} is shared with your organisation`), true);
+  t('AC3 sharing: shared says nothing', sharingLine('yes', URL1), null);
+  const r = repo('r-shared');
+  const shCli = (...a) => spawnSync('node', [BIN, 'save', s1, '--key', 'DS-80', '--url', URL1, '--version', '7', ...a], { cwd: r, env, encoding: 'utf8' });
+  const unshared = shCli('--shared', 'no');
+  t('AC3 cli save --shared no: saves, then names how to share it', `${unshared.status} ${unshared.stdout.includes(`\nunshared: ${URL1} is not shared`)}`, '0 true');
+  t('AC3 cli save --shared yes: no sharing line', /^(unshared|check):/m.test(shCli('--shared', 'yes').stdout), false);
+  t('cli save --shared: any other value is a usage error', shCli('--shared', 'maybe').status, 2);
 }
 
 // An admit refused on a value a linked design frame shows is read by the session's design connector

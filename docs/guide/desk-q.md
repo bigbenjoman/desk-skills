@@ -1,0 +1,41 @@
+# desk-q
+
+<img src="../images/desk-q-repo.png" alt="desk-q queue for one repo: tickets grouped as running, ready, merging, waiting and needs you, with start and ship times" width="900">
+
+`desk-q` is a full-screen terminal view of every autopilot queue on the computer. It reads the queues
+straight from their files and changes nothing unless you ask it to (reorder a ticket, change the worker
+count, switch a supervisor, answer a needs-you item), so it is fast and safe to leave open.
+
+On a Queue or a ticket's screen, `n` answers the selected needs-you item without leaving desk-q. It
+shows the same options `/desk-needs-you` gives, numbered. An open question opens a line where you
+type the answer, and `tab` switches between that line and the options. Your choice is recorded by
+the same `needs-you.mjs record` the skill uses, logged as yours.
+
+| Tab | Shows |
+|---|---|
+| **Queue** | Each repo's unfinished tickets, grouped by state, in spawn order |
+| **Timeline** | A bar per ticket from when it starts to when it should ship, with a bar per epic first |
+| **By day** | Tickets grouped by the day they are forecast to ship |
+| **Epics** | Each epic and the state of its children |
+| **Costs** | This month's charges per repo and supplier (GitHub, Vercel, AWS…) |
+| **Usage** | Every Claude and Codex login on the computer, its plan and how much is used |
+| **What's new** | The behaviour settings shipped since you last looked, what each does, and whether it is on here; `o` turns one on |
+
+```bash
+desk-q                          # every batch; arrow keys, Enter, Esc, 1-7 for tabs
+desk-q whats-new                # What's new as plain text; `desk-q whats-new on <setting>` turns one on
+desk-q storefront               # one repo, by any unique prefix of its name
+desk-q storefront top ABC-763   # move a ticket to the front of the spawn order
+desk-q storefront workers 4     # change the batch's worker count
+desk-q resolve storefront ABC-770 resume "use the short copy"   # answer a needs-you item
+desk-q --plain                  # plain text, for pipes
+desk-q --json home              # the same figures as JSON, for scripts
+```
+
+## More screens
+
+<img src="../images/desk-q-overview.png" alt="desk-q home screen: three repos with batches, tickets running, ready, merging and needing you, worker capacity, and Claude and Codex usage bars" width="900">
+
+<img src="../images/desk-q-timeline.png" alt="desk-q Timeline: a bar per ticket from start to forecast ship time, with check-in markers" width="900">
+
+<img src="../images/desk-q-usage.png" alt="desk-q Usage: each Claude and Codex login with its plan and 5-hour and 7-day use, and which login each repo runs on" width="760">

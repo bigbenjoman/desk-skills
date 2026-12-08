@@ -1,0 +1,241 @@
+// suite: pass start local: a worker's briefing, a killed worker's resume and a session after a handoff
+// layer: L1
+import {
+  resumeKilled,
+  spawnHandoff,
+  writeBrief,
+} from '../desk/bin/pass/start-local.mjs';
+import { scratch } from './scratch.mjs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+let fails = 0;
+const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const j = (x) => JSON.stringify(x);
+
+const T = scratch('desk-start-local-');
+let n = 0;
+// A fresh state directory and worktree for each case.
+const dirs = () => {
+  n++;
+  const state = join(T, `state-${n}`);
+  const wt = join(T, `wt-${n}`);
+  mkdirSync(state, { recursive: true });
+  mkdirSync(wt, { recursive: true });
+  return { state, wt };
+};
+// The context pass.mjs builds, with what the briefing reads given.
+const briefCtx = (state, extra = {}) => ({
+  state,
+  ownedBrief: () => '## Owned\n',
+  reviewRun: () => null,
+  baselineBrief: () => '',
+  triageBrief: () => '## Triage\n',
+  sayWait: () => {},
+  ...extra,
+});
+const head = (state, key) => [
+  `Answer file to wait on: ${join(state, 'answers', `${key}.txt`)}`,
+  `Screenshot directory (print it as AUTOPILOT_IMAGES once it holds your screenshots; captured none, print nothing): ${join(state, 'images', key)}/`,
+];
+const answersPart = '## Answer from the user\n\nUse the blue one.\n';
+const binding = `These questions were put to the user before you started. Their answers are binding — do not re-ask them.\n\n${answersPart}`;
+// Answers kept from an earlier briefing come back through collectAnswers, without their last newline.
+const bindingKept = binding.trimEnd();
+const notesPart ='## What sibling workers in this batch have found\n\n- helper X lives in lib/x.mjs\n';
+const seed = (state, key) => {
+  mkdirSync(join(state, 'answers'), { recursive: true });
+  writeFileSync(join(state, 'answers', `${key}.txt`), 'Use the blue one.\n');
+  writeFileSync(join(state, 'batch-notes.md'), '- helper X lives in lib/x.mjs\n');
+};
+
+// AC2: a triaged ticket's briefing, as the merge-base composed it.
+{
+  const { state, wt } = dirs();
+  seed(state, 'DS-1');
+  const path = writeBrief(briefCtx(state), { key: 'DS-1' }, wt);
+  t('AC2 the briefing is written under briefings/', path, join(state, 'briefings', 'DS-1.md'));
+  t('AC2 its text is the merge-base\'s', readFileSync(path, 'utf8'),
+    [...head(state, 'DS-1'), '## Owned\n', '## Triage\n', binding, notesPart].join('\n'));
+  // A respawn keeps the answers already in the briefing, once, and not the rest of it.
+  writeFileSync(join(state, 'answers', 'DS-1.txt'), 'A later answer.\n');
+  writeBrief(briefCtx(state), { key: 'DS-1' }, wt);
+  t('AC2 a respawn keeps the briefing\'s answers once', readFileSync(path, 'utf8'),
+    [...head(state, 'DS-1'), '## Owned\n', '## Triage\n', bindingKept, notesPart].join('\n'));
+}
+
+// AC2: a session after a handoff gets the handoff briefing, and no sibling notes unless asked for.
+{
+  const { state, wt } = dirs();
+  seed(state, 'DS-2');
+  const path = writeBrief(briefCtx(state), { key: 'DS-2' }, wt, '## Handoff: this session starts at Stage 4b\n');
+  t('AC2 a handoff briefing has the handoff before the answers and no notes', readFileSync(path, 'utf8'),
+    [...head(state, 'DS-2'), '## Handoff: this session starts at Stage 4b\n', '## Owned\n', '## Triage\n', binding].join('\n'));
+  writeBrief(briefCtx(state), { key: 'DS-2' }, wt, '## Last round\n', { notes: true });
+  t('AC2 a resumed round keeps the notes', readFileSync(path, 'utf8'),
+    [...head(state, 'DS-2'), '## Last round\n', '## Owned\n', '## Triage\n', bindingKept, notesPart].join('\n'));
+}
+
+// AC2: a ticket whose own PR merged while it was parked runs only the steps after the merge.
+{
+  const { state, wt } = dirs();
+  const tk = { key: 'DS-3', prev_park: { question: 'Merge it?' }, cleared: { what: 'PR #12 merged', tail: { pr: 12 } } };
+  const path = writeBrief(briefCtx(state), tk, wt);
+  const tail = '## Your PR has merged: run only the steps after the merge\n\nThe last round parked on: Merge it?\n' +
+    'A pass found PR #12 merged. Its code is on the base already, so this round does not push, rebase, merge any branch, open or edit a PR, or change code, ' +
+    'whatever the last round or its park left undone before the merge. ' +
+    'Run only the steps left after a merge: desk-ticket Stage 8 (the Jira comment, then the move to §4 Done state where config §3 jira-close-own-merged is yes, else to §4 Review state) and Stage 9, ' +
+    'then end with AUTOPILOT_DONE: pr=12 jira=<its status>. A step config §3 does not grant parks naming that step, as it would at Stage 8.\n';
+  t('AC2 a merged ticket\'s briefing holds the after-merge steps', readFileSync(path, 'utf8'),
+    [...head(state, 'DS-3'), '## Owned\n', '## Triage\n', tail].join('\n'));
+  const cleared = { key: 'DS-4', cleared: { what: 'run 7 completed' } };
+  writeBrief(briefCtx(state), cleared, wt);
+  t('AC2 a cleared park says what cleared it', readFileSync(join(state, 'briefings', 'DS-4.md'), 'utf8'),
+    [...head(state, 'DS-4'), '## Owned\n', '## Triage\n', '## What cleared your last park\n\nA pass found it settled: run 7 completed. Carry on from that result, and do not ask for it again.\n'].join('\n'));
+}
+
+// The context a spawn reads, with every process and queue write stubbed and recorded.
+const spawnCtx = (state, extra = {}) => {
+  const rec = { q: [], running: [], spawns: [], leases: [], logged: [], failed: [], waits: [] };
+  const ctx = {
+    ...briefCtx(state),
+    dry: false, bin: '/release/bin', main: '/main', inherits: true, ownLogin: null, health: {},
+    DEFAULT_BRANCH: 'main', GH_REPO: 'o/r',
+    E: { configValue: (k) => (k === 'dev-port' ? '3200' : null), ticketKind: () => ({ kind: 'jira' }), uuid: () => 'sid-new', rotateRound: () => {} },
+    RESUME: { limit: 2 },
+    models: { finder: null, text: null, off: false, deep: 'opus' },
+    report: { parked: [], paused: [], spawned: [], stalled: [] },
+    q: (...args) => { rec.q.push(args); return true; },
+    recordRunning: (key, sets) => { rec.running.push([key, sets]); return true; },
+    shOut: (cmd, args, opts) => {
+      rec.spawns.push({ cmd, args, env: opts?.env ?? {} });
+      return args.includes('preflight') ? { ok: true, out: '[preflight] pass\n[preflight] cost=0.01 turns=1' } : { ok: true, out: '[spawn] ticket=ok' };
+    },
+    freePort: async () => 3238,
+    memHeld: () => null,
+    logPreflight: (key, cost) => { rec.logged.push([key, cost]); return 0; },
+    leaseToWorker: (key, port) => rec.leases.push([key, port]),
+    markFailed: (key, why) => rec.failed.push([key, why]),
+    sayWait: (cause, line) => rec.waits.push([cause, line]),
+    spawnRefusal: () => null,
+    resumeRefusal: () => null,
+    rebootReady: () => ({ why: null }),
+    handoffPctEnv: () => ({}),
+    fixStarted: () => [],
+    runningKeys: new Set(),
+    reviewKeys: new Set(),
+    actedOn: () => {},
+    handoffMemHeld: new Map(),
+    handoffStart: (tk) => ({ stage: String(tk.handoff_stage), refused: null }),
+    handoffPr: () => 31,
+    tierFor: () => 'deep',
+    startModel: (tk, base) => base,
+    preflightStart: () => ({ failure: null, cost: { usd: 0.01, turns: 1, skipped: false }, limit: false, fellBack: null, finderFellBack: null }),
+    conflictHandle: null,
+    ...extra,
+  };
+  return { ctx, rec };
+};
+
+// AC3: a killed worker whose session can resume, resumed in its own session, starting no real process.
+{
+  const { state, wt } = dirs();
+  const loginDir = join(T, 'login');
+  mkdirSync(loginDir, { recursive: true });
+  const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir } });
+  const tk = { key: 'DS-5', worktree: wt, branch: 'task/DS-5-x', session_id: 'sid-old', model: 'opus', resume: 'killed', resume_why: 'reboot or crash', resumes: 0 };
+  await resumeKilled(ctx, tk);
+  t('AC3 nothing failed', j(rec.failed), '[]');
+  t('AC3 its running row is recorded as at the merge-base', j(rec.running),
+    j([['DS-5', ['resume=null', 'resumes=1', 'port=3238', 'idle_passes=0', 'log_bytes=0']]]));
+  t('AC3 no other queue write', j(rec.q), '[]');
+  t('AC3 a preflight then the resume, both through the stubbed shOut', j(rec.spawns.map((s) => s.args.slice(1))),
+    j([['DS-5', wt, 'preflight'], ['DS-5', wt, 'sid-old']]));
+  t('AC3 the resume runs spawn-worker.sh from the release', rec.spawns[1].args[0], '/release/bin/spawn-worker.sh');
+  t('AC3 its resume prompt names its port and the user\'s', rec.spawns[1].env.AUTOPILOT_RESUME.includes('Your dev-server port is 3238 — never use 3200.'), true);
+  t('AC3 its port is leased to it', j(rec.leases), j([['DS-5', 3238]]));
+  t('AC3 the report line is the merge-base\'s', j(ctx.report.spawned),
+    j(['DS-5 resumed after it was killed (1 of 2) — reboot or crash; session sid-old port=3238; preflight $0.01, 1 turn(s)']));
+  t('AC3 it counts as running', ctx.runningKeys.has('DS-5'), true);
+}
+
+// DS-1277 AC4: a worker that started on an OpenCode Go subscription resumes on it, its key file and
+// model from its row, though the repo now codes on the Claude default.
+{
+  const { state, wt } = dirs();
+  const U = join(T, 'usage-ds1277');
+  mkdirSync(join(U, 'keys'), { recursive: true });
+  const EP = 'opencode-go/kimi-k3.1-pro';
+  const keyFile = join(U, 'keys', 'plus.key');
+  writeFileSync(keyFile, 'k-plus\n');
+  chmodSync(keyFile, 0o600);
+  writeFileSync(join(U, 'bench-providers.json'), j({ providers: { 'opencode-go': { base_url: 'https://opencode.ai/inference/go/anthropic', key_file: 'keys/plus.key' } } }));
+  const plans = join(U, 'plans.json');
+  writeFileSync(plans, j({ plans: [{ provider: 'OpenCode', plan: 'Go', price: 10, currency: 'USD', read: '2026-11-20', url: 'https://opencode.ai/docs/console/go',
+    windows: [{ name: 'monthly', hours: 720, size: 60, unit: 'usd' }], serves: [{ model: EP }] }] }));
+  writeFileSync(join(U, 'bench-results.jsonl'), `${j({ at: new Date().toISOString(), report: '/bench/report.md', plans, arms: [{ arm: 'go-kimi', model: EP }] })}\n`);
+  const subsFile = join(U, 'subscriptions.md');
+  writeFileSync(subsFile, ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', `| \`opencode-go\` | \`plus\` | \`${keyFile}\` | \`unused\` |`, '',
+    '| Name | Account | Plan | Model |', '|---|---|---|---|', `| \`plus\` | \`-\` | \`Go Plus\` | \`${EP}\` |`, ''].join('\n'));
+  const was = { usage: process.env.DESK_USAGE_DIR, subs: process.env.DESK_SUBSCRIPTIONS };
+  Object.assign(process.env, { DESK_USAGE_DIR: U, DESK_SUBSCRIPTIONS: subsFile });
+  const loginDir = join(T, 'login-ds1277');
+  mkdirSync(loginDir, { recursive: true });
+  const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir } });
+  const go = { n: 1, name: 'plus', key_file: keyFile, model: EP, label: '#1 Go Plus' };
+  await resumeKilled(ctx, { key: 'DS-8', worktree: wt, branch: 'feat/DS-8-x', session_id: 'sid-go', model: EP, resume: 'killed', resume_why: 'reboot or crash', resumes: 0,
+    login: { name: 'own', config_dir: loginDir, email: null, go } });
+  t('DS-1277 AC4 nothing waits or fails', j([rec.waits, rec.failed]), '[[],[]]');
+  t('DS-1277 AC4 the resume runs on the subscription it started on: its key file and model', j(rec.spawns.map((s) => [s.args.at(-1), s.env.AUTOPILOT_GO_KEY, s.env.AUTOPILOT_MODEL])),
+    j([['preflight', keyFile, EP], ['sid-go', keyFile, EP]]));
+  t('DS-1277 AC4 its report line names the subscription', ctx.report.spawned[0]?.includes('session sid-go port=3238 on #1 Go Plus;'), true);
+  for (const [k, v] of [['DESK_USAGE_DIR', was.usage], ['DESK_SUBSCRIPTIONS', was.subs]]) if (v == null) delete process.env[k]; else process.env[k] = v;
+}
+
+// AC3: a killed worker whose worktree has gone is marked failed and nothing starts.
+{
+  const { state } = dirs();
+  const { ctx, rec } = spawnCtx(state, { loginDirOf: () => null });
+  await resumeKilled(ctx, { key: 'DS-6', worktree: join(T, 'gone'), resume: 'killed' });
+  t('AC3 a gone worktree fails the resume', j(rec.failed), j([['DS-6', `killed before it finished, and could not be resumed: its worktree ${join(T, 'gone')} is gone. Requeue it for a fresh worker with queue.mjs requeue DS-6`]]));
+  t('AC3 and starts nothing', rec.spawns.length, 0);
+}
+
+// AC4: a ticket handed off, started in a fresh session at the stage it named.
+{
+  const { state, wt } = dirs();
+  mkdirSync(join(state, 'handoffs'), { recursive: true });
+  writeFileSync(join(state, 'handoffs', 'DS-7.json'), j({ ticket: 'DS-7', criteria: ['AC1: it works'], lane: 'A', verification: ['suite passed'] }));
+  writeFileSync(join(state, 'batch-notes.md'), '- a note\n');
+  const { ctx, rec } = spawnCtx(state);
+  const tk = { key: 'DS-7', worktree: wt, branch: 'task/DS-7-x', handoff_stage: '4b' };
+  const pick = { vars: { AUTOPILOT_LOGIN_DIR: '/spare' }, row: 'login=null', line: ' login=spare', login: { name: 'spare' } };
+  await spawnHandoff(ctx, tk, pick);
+  t('AC4 nothing failed or parked', `${rec.failed.length} ${ctx.report.parked.length}`, '0 0');
+  t('AC4 its running row is recorded as at the merge-base', j(rec.running), j([['DS-7', ['session_id=sid-new', 'stage=4b', 'port=3238', 'log_bytes=0', 'idle_passes=0',
+    'handoff=null', 'last_round=null', 'cleared=null', 'model_tier=deep', 'model=opus', 'model_fallback=null', 'finder_fallback=null', 'login=null', 'resume=null', 'resume_why=null',
+    'resumes=null', 'resume_limits=null', 'budget_resumed=null', 'usage_paused=null', 'reboot_stops=null', 'reboot_stop_at=null']]]));
+  t('AC4 no other queue write', j(rec.q), '[]');
+  t('AC4 one spawn, of the new session, with its briefing', j(rec.spawns.map((s) => s.args.slice(1))), j([['DS-7', wt, 'sid-new', join(state, 'briefings', 'DS-7.md')]]));
+  t('AC4 it starts at the stage handed to', rec.spawns[0].env.AUTOPILOT_START_STAGE, '4b');
+  t('AC4 on the picked login', rec.spawns[0].env.AUTOPILOT_LOGIN_DIR, '/spare');
+  const brief = readFileSync(join(state, 'briefings', 'DS-7.md'), 'utf8');
+  t('AC4 its briefing holds the handoff', brief.includes('## Handoff: this session starts at Stage 4b'), true);
+  t('AC4 and no sibling notes', brief.includes('## What sibling workers'), false);
+  t('AC4 the report line is the merge-base\'s', j(ctx.report.spawned),
+    j(['DS-7 fresh session from Stage 4b (handed off) port=3238 model=opus login=spare; preflight $0.01, 1 turn(s)']));
+  t('AC4 it counts as running', ctx.runningKeys.has('DS-7'), true);
+}
+
+// AC4: a handoff start pass.mjs refuses (handoffStart) parks with its reason, starting nothing.
+{
+  const { state, wt } = dirs();
+  const why = 'handed off to "2", which no session starts at, so no session was spawned';
+  const { ctx, rec } = spawnCtx(state, { handoffStart: (tk) => ({ stage: String(tk.handoff_stage), refused: why }) });
+  await spawnHandoff(ctx, { key: 'DS-8', worktree: wt, handoff_stage: '2' }, { vars: {}, row: 'login=null', line: '' });
+  t('AC4 a refused start parks with the merge-base\'s writes', j(rec.q), j([['set', 'DS-8', 'handoff=null'], ['park', 'DS-8', why]]));
+  t('AC4 and its report line', j(ctx.report.parked), j([`DS-8: ${why}`]));
+  t('AC4 and starts nothing', rec.spawns.length, 0);
+}
+
+if (fails) { console.log(`${fails} failed`); process.exit(1); }
+console.log('all passed');

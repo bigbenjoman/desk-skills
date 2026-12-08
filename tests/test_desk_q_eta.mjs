@@ -1060,6 +1060,9 @@ t('issue-1621 AC2 desk-q --json costs carries them too', (endedJson.data?.cloudE
   t('issue-1865 AC2 desk-q shows no archive wait for a conflict-only try the pass sends to its live session', Q.archiveSession(r, t1865), null);
   writeFileSync(join(wt, 'a.txt'), '2\n');
   t('issue-1865 AC3 with uncommitted work in its worktree it runs here, and desk-q shows it waiting on that archive, as the pass does', Q.archiveSession(r, t1865), 'https://claude.ai/code/session_lp');
+  const lapsed = { ...t1865, cloud: { ...t1865.cloud, abandoned_at: iso(FIXED - HOUR) } };
+  t('DS-1296 AC2 past the pass\'s 30-minute bound desk-q no longer shows it waiting on you for that archive', Q.archiveSession(r, lapsed, FIXED), null);
+  t('DS-1296 AC1 within the bound it still does', Q.archiveSession(r, lapsed, FIXED - HOUR + 10 * 60000), 'https://claude.ai/code/session_lp');
 }
 
 // ---- issue-1747 AC4: a ready ticket starts at the next pass while a slot is free for it, local or cloud

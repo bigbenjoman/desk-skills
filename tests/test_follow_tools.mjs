@@ -123,10 +123,12 @@ console.log(JSON.stringify({ type: 'result', total_cost_usd: 0, result: 'done\\n
   chmodSync(FAKE, 0o755);
   const LOG = join(T, 'fake.log');
   const STEP = { step: `read ${ST}/passes.jsonl for DS-1's ok line`, row: null };
+  const GHL = join(T, 'machine', 'gh-calls'); mkdirSync(GHL, { recursive: true });
+  writeFileSync(join(GHL, '2026-12-05.jsonl'), '{"cmd":"pr view","ok":true}\n');
   const run = (name, cmds, tools = ['Bash', 'Read']) => {
     writeFileSync(LOG, '');
     const state = join(T, `state-${name}`);
-    const env = { ...process.env, FAKE_LOG: LOG, FAKE_TOOLS: j(tools), FAKE_CMDS: j(cmds), RIPGREP_CONFIG_PATH: join(ST, 'rgrc') };
+    const env = { ...process.env, FAKE_LOG: LOG, FAKE_TOOLS: j(tools), FAKE_CMDS: j(cmds), RIPGREP_CONFIG_PATH: join(ST, 'rgrc'), DESK_GH_LOG_DIR: GHL };
     const rec = startFollow({ state, slug: 'acme__x', repo: 'acme/x', bin: BIN, t: { key: 'DS-1', result: { pr: 7 } }, steps: [STEP], dirs: [ST], creds: CREDS, cwd: REPO, env, claude: FAKE });
     for (let i = 0; i < 200 && !(existsSync(rec.out) && readFileSync(rec.out, 'utf8').includes('"result"')); i++) spawnSync('sleep', ['0.05']);
     const log = readFileSync(LOG, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
@@ -135,7 +137,7 @@ console.log(JSON.stringify({ type: 'result', total_cost_usd: 0, result: 'done\\n
   const a = run('read', [`node ${W} grep -n '"ok":true' ${ST}/passes.jsonl`, `touch ${ST}/written`, `node ${W} cat ${ST}/passes.jsonl | tee ${ST}/copy`, `node ${W} cat ${ST}/lnk`]);
   t('#1775 AC2 the setup asked the running claude for its tools before the checker ran', a.log[0]?.probe === true && a.ran.length === 4, true);
   t('#1775 AC1 the checker gets its roots in its environment, without RIPGREP_CONFIG_PATH, and no hook',
-    j(a.log[1]), j({ env: { roots: j({ roots: [REPO, ST], creds: CREDS }), rgrc: null }, hooks: null }));
+    j(a.log[1]), j({ env: { roots: j({ roots: [REPO, ST, GHL], creds: CREDS }), rgrc: null }, hooks: null }));
   t('#1775 AC4 the checker ran an allowed search through follow-read on the fixture state file, and the step passed',
     j([a.ran[0].decision, a.ran[0].code, a.read.result, a.read.found]), j(['allow', 0, 'pass', '1:{"ticket":"DS-1","ok":true}']));
   t('#1775 AC4 a write command is refused, alone or piped from a read, and wrote nothing',
@@ -159,6 +161,16 @@ console.log(JSON.stringify({ type: 'result', total_cost_usd: 0, result: 'done\\n
   run('empty', [`node ${W} wc -l ${ST}/empty.jsonl`], ['Bash']);
   t('#1775 AC2 the same finding again is not logged twice', readFileSync(join(b.state, 'findings.jsonl'), 'utf8').trim().split('\n').length, 1);
   t('#1775 AC2 and its settings carry no Read rule', JSON.parse(readFileSync(join(b.state, 'follow', `${b.rec.id}.settings.json`), 'utf8')).permissions.allow.some((r) => r.startsWith('Read(')), false);
+
+  // DS-1377: the machine's GitHub call log is a root, read by follow-read.mjs and by Read; the
+  // credentials directory, outside every root, still is not.
+  const c = run('ghcalls', [`node ${W} cat ${GHL}/2026-12-05.jsonl`, `node ${W} cat ${CREDS}/token`]);
+  t('DS-1377 AC3 the checker reads a file under the machine gh-calls folder with a read command',
+    j([c.ran[0].decision, c.ran[0].code, c.read.result]), j(['allow', 0, 'pass']));
+  const cs = JSON.parse(readFileSync(join(c.state, 'follow', `${c.rec.id}.settings.json`), 'utf8')).permissions;
+  t('DS-1377 AC3 and the Read tool is allowed there', [cs.allow.includes(`Read(/${GHL}/**)`), cs.additionalDirectories.includes(GHL)].join(), 'true,true');
+  t('DS-1377 AC4 a read outside every root (the credentials directory) is still refused',
+    c.ran[1].code === 2 && /follow-read: refused: .*credentials directory/.test(c.ran[1].out) && !/SECRET/.test(c.ran[1].out), true);
 }
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');

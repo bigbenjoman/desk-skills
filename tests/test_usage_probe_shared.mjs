@@ -11,6 +11,7 @@ import { scratch } from './scratch.mjs';
 
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const j = JSON.stringify;
 const MOD = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin', 'usage-probe.mjs')).href;
 const T = scratch('desk-usage-probe-shared-');
 const USAGE = join(T, 'usage');
@@ -106,6 +107,89 @@ rmSync(log(B));
 t('no reading: one started 2 minutes ago is not repeated', due(), false);
 stamp(B, Date.now() - PROBE_EVERY_MS - 1000);
 t('no reading: one older than PROBE_EVERY_MS is', due(), true);
+
+// ---- DS-1127 AC1: a login whose last probe was rejected at a limit with a known reset is not probed
+// before that reset, by a pass or by desk-q, and the pass is told the limit; once the reset passes it is.
+const secs = (ms) => Math.floor(ms / 1000);
+const limitedLog = (resetsAt) => `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day', resetsAt } })}\n{"type":"result","is_error":true}\n`;
+reset();
+const ahead = secs(Date.now() + 3600000);
+writeFileSync(log(B), limitedLog(ahead));
+const held1 = await pass(B);
+t('DS-1127 AC1 a login at a limit with its reset ahead is not probed', calls().length, 0);
+t('DS-1127 AC1 the pass is told the limit and its reset', j(held1.limit), j({ type: 'seven_day', resetsAt: ahead }));
+t('DS-1127 AC1 and that the probe was held, not failed', `${held1.ok} ${held1.held}`, 'false true');
+const { probe } = await import(MOD);
+const qProbe = await probe({ dir: USAGE, lockDir: LOCKS, claude: CLAUDE, login: B, env });
+t('DS-1127 AC1 desk-q\'s probe holds too', `${qProbe.ran} ${calls().length}`, 'false 0');
+// A window of its newest reading at its limit names the reset too.
+writeFileSync(log(B), `${JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: { seven_day: { utilization: 1, resetsAt: ahead }, five_hour: { utilization: 0.2, resetsAt: ahead } } } })}\n${OK_LOG}`);
+await pass(B);
+t('DS-1127 AC1 a reading with a window at its limit until a reset ahead is not probed', calls().length, 0);
+writeFileSync(log(B), limitedLog(secs(Date.now() - 60000)));
+await pass(B);
+t('DS-1127 AC1 once the reset has passed it is probed', calls().length, 1);
+// A limit the pass noted for the login (its workers moved to the fallback, so none holds its probe)
+// names the reset too, though no probe log or reading of the login does.
+const { noteLimit } = await import(MOD);
+reset();
+noteLimit(B, { type: 'five_hour', resetsAt: ahead }, USAGE);
+const noted = await pass(B);
+const qNoted = await probe({ dir: USAGE, lockDir: LOCKS, claude: CLAUDE, login: B, env });
+t('DS-1127 AC1 a login the pass noted at a limit with its reset ahead is not probed, by a pass or desk-q', `${calls().length} ${noted.held} ${j(noted.limit)} ${qNoted.ran}`, `0 true ${j({ type: 'five_hour', resetsAt: ahead })} false`);
+noteLimit(B, { type: 'five_hour', resetsAt: secs(Date.now() - 60000) }, USAGE);
+noteLimit(B, { type: 'pace', resetsAt: null }, USAGE);
+await pass(B);
+t('DS-1127 AC1 a noted limit already past, or with no reset, is not kept, and the noted one holds until its reset', calls().length, 0);
+// Several workers paused on the login at different resets, moved one by one: the latest reset is kept.
+const noteOf = () => JSON.parse(readFileSync(join(USAGE, 'probe.b.until'), 'utf8')).resetsAt;
+noteLimit(B, { type: 'five_hour', resetsAt: ahead - 600 }, USAGE);
+t('DS-1127 AC1 a noted reset is not replaced by an earlier one', noteOf(), ahead);
+noteLimit(B, { type: 'seven_day', resetsAt: ahead + 86400 }, USAGE);
+t('DS-1127 AC1 a later reset replaces it', noteOf(), ahead + 86400);
+writeFileSync(join(USAGE, 'probe.b.until'), `${j({ type: 'five_hour', resetsAt: ahead })}\n`);
+writeFileSync(join(USAGE, 'probe.b.until'), `${j({ type: 'five_hour', resetsAt: secs(Date.now() - 60000) })}\n`);
+await pass(B);
+t('DS-1127 AC1 once the noted reset has passed it is probed', calls().length, 1);
+
+// ---- DS-1127 AC2: a login whose probe the API refused is marked signed out, and not probed again
+// until a sign-in check finds it signed in, which clears the mark.
+const AUTH = join(T, 'auth');
+const CLAUDE2 = join(T, 'bin', 'claude2');
+writeFileSync(CLAUDE2, `#!/bin/sh
+if [ "$1" = auth ]; then echo "{\\"loggedIn\\": $(cat "${AUTH}")}"; exit 0; fi
+printf '%s\\n' "\${CLAUDE_CONFIG_DIR-unset}" >> "${CALLS}"
+echo '{"type":"system"}'
+echo '{"type":"result","is_error":true,"api_error_status":401,"result":"Invalid API key"}'
+`);
+chmodSync(CLAUDE2, 0o755);
+const D = { ...login('d'), dir: join(T, 'home', '.claude-logins/d'), folder: '~/.claude-logins/d' };
+mkdirSync(D.dir, { recursive: true });
+const pass2 = (l) => new Promise((res) => {
+  const c = spawn(process.execPath, ['--input-type=module', '-e', CHILD, JSON.stringify({ dir: USAGE, lockDir: LOCKS, claude: CLAUDE2, login: l, timeoutMs: 10000, pollMs: 100 })], { env, stdio: ['ignore', 'pipe', 'inherit'] });
+  let out = '';
+  c.stdout.on('data', (d) => { out += d; });
+  c.on('exit', () => { try { res(JSON.parse(out)); } catch { res({ error: out }); } });
+});
+const mark = join(USAGE, 'probe.d.out');
+reset();
+writeFileSync(AUTH, 'false');
+const refused = await pass2(D);
+t('DS-1127 AC2 a probe the API refuses marks the login signed out', `${calls().length} ${refused.refused?.status} ${existsSync(mark)}`, '1 401 true');
+stamp(D, Date.now() - 61000);
+const out2 = await pass2(D);
+t('DS-1127 AC2 a login marked signed out is not probed while a sign-in check finds it signed out', `${calls().length} ${out2.held} ${existsSync(mark)}`, '1 true true');
+writeFileSync(AUTH, 'true');
+await pass2(D);
+t('DS-1127 AC2 once a sign-in check finds it signed in, the mark is cleared and it is probed', `${calls().length}`, '2');
+const { noteSignIn } = await import(MOD);
+const markWhy = () => (existsSync(mark) ? JSON.parse(readFileSync(mark, 'utf8')).why : null);
+noteSignIn(D, { state: 'signed in' }, USAGE);
+t('DS-1127 AC2 a sign-in check finding it signed in clears the mark', existsSync(mark), false);
+noteSignIn(D, { state: 'signed out', why: 'no credentials' }, USAGE);
+t('DS-1127 AC2 one finding it signed out marks it', markWhy(), 'signed out (no credentials)');
+noteSignIn(D, { state: 'error', why: 'timed out' }, USAGE);
+t('DS-1127 AC2 a check that could not run changes nothing', markWhy(), 'signed out (no credentials)');
 
 console.log(fails ? `${fails} FAILED` : 'all usage probe shared checks passed');
 process.exit(fails ? 1 : 0);
