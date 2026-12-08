@@ -3467,6 +3467,18 @@ export function goNameRefusal(name) {
 // The newest key check of each OpenCode Go subscription, by its key file (go-usage.mjs checkGoKey), which
 // desk-q fills as it checks: an accepted key's check carries OpenCode's own windows, which its row shows.
 export const goChecks = new Map();
+// Each OpenCode Go subscription's key checked again with `check` (go-usage.mjs checkGoKey), one at a time,
+// into goChecks: a check that failed keeps the last answer OpenCode gave, rather than blanking the row.
+//   -> Map(key file -> this round's check)
+export async function checkGoKeys(subs, check) {
+  const now = new Map();
+  for (const s of subs) {
+    const c = await Promise.resolve().then(() => check(s)).catch((e) => ({ state: 'error', why: describeCrash(e) }));
+    now.set(s.dir, c);
+    if (c.state !== 'error' || !goChecks.has(s.dir)) goChecks.set(s.dir, c);
+  }
+  return now;
+}
 // Every row of the one table, in `desk-env subscription list`'s order: each Claude and Codex row given its
 // number `n` (null for a found folder the file does not list, which goes last), each OpenCode Go
 // subscription as a row of its own with its reading (go-usage.mjs), and each row's `pins`, the repos

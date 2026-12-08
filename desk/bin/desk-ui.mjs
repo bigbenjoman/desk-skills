@@ -921,17 +921,15 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // ---- every subscription, numbered (Usage & costs' Subscriptions tab) ----
   // desk-env subscription list --json, read in the subscriptions lane, as the list moves a repo's
   // config pin into the file; each row joined with its usage (desk-q-model subscriptionUsageJson). Each
-  // OpenCode Go key is checked first, as desk-q's probe tick does, so a Go row reads OpenCode's own windows
-  // (desk-q-model goChecks); a check that failed keeps the last answer OpenCode gave.
-  //   -> { body, checks: Map(key file -> this read's check) } | { refuse }
+  // OpenCode Go key is checked first (desk-q-model checkGoKeys), so a Go row reads OpenCode's own windows.
+  //   -> { body, goSubs, checks: Map(key file -> this read's check) } | { refuse }
   async function subscriptionsRead() {
     const { ran, json } = await inLane(SUBS_LANE, () => deskEnvJson(['subscription', 'list', '--json']));
     if (!json) return { refuse: deskRefusal(ran) };
     const G = await import('./go-usage.mjs');
     const { Q, all } = await loadAll();
     const goSubs = G.goSubscriptions();
-    const checks = new Map(await Promise.all(goSubs.map(async (s) => [s.dir, await G.checkGoKey(s).catch((e) => ({ state: 'error', why: e.message }))])));
-    for (const [dir, c] of checks) if (c.state !== 'error' || !Q.goChecks.has(dir)) Q.goChecks.set(dir, c);
+    const checks = await Q.checkGoKeys(goSubs, G.checkGoKey);
     const use = new Map(Q.subscriptionUsageJson(all, { now: clock() }).map(({ n, ...u }) => [n, u]));
     const rows = json.subscriptions.map((s) => ({ ...s, ...(use.get(s.n) ?? { reading: null, workers: null, limit: null }) }));
     return { body: { file: tilde(json.file), exists: json.exists, errors: json.errors, subscriptions: rows, repos: json.repos }, goSubs, checks };
