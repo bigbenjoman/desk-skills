@@ -55,8 +55,8 @@
 // Timeline, By day and Epics, Costs on home and on a repo, Usage, every Claude and Codex login on this
 // computer, and What's new, the behaviour settings shipped since it was last opened, and clicks on the breadcrumb, the tabs, the rows and home's Levers line (as v, which opens
 // the Levers page); piped output gets the plain text. On a repo's or an epic's Queue, or a ticket's
-// screen, n resolves the selected needs-you item: its options as needs-you.mjs list gives them,
-// numbered, or for an open question a line to type the answer in (tab between the two), recorded by
+// screen, n resolves the selected needs-you item, as enter or a click on a Needs you row of a Queue does: its options as needs-you.mjs list gives them,
+// numbered, or for an open question a line to type the answer in (tab between the two; a digit typed on it while empty picks that option), recorded by
 // needs-you.mjs record as /desk-needs-you records it, as resolve typed after : is.
 // The only queue writes are the move and workers commands, each a queue.mjs command against the queue
 // of the repo named, and resolve's needs-you.mjs record. Usage changes a login's rule or removes it with desk-env's logins set and remove,
@@ -262,6 +262,8 @@ export const REREAD_MS = 30 * 1000;
 const LOG_LINES = 40;
 const MOVE_KEYS = 'shift+↑↓ move · t top · b bottom · + − workers';
 const RESOLVE_KEY = 'n resolve';
+// A row under Needs you on a Queue, a ticket or an item that is not one. Enter resolves it.
+const resolvable = (x) => x?.needs === true;
 // The question before the supervisor goes off, in the terminal's own text colour with its keys bold.
 export const askLine = (name) => segLine([[`Turn off the supervisor for ${name}? Running workers finish.  `, null], ['y', BOLD], [' / ', null], ['n', BOLD]]);
 const ESC = '\x1b[';
@@ -621,10 +623,12 @@ export function interactive({
     }
     if (view.kind === 'repo') {
       const rp = repoPlace(repos, view.slug);
+      const mid = `${VIEW_KEYS} · ${rp.q ? `${MOVE_KEYS} · c parked dates · ` : ''}`;
       return { badge: badge([rp]), ...repoParts(rp, { now, width: w, checkin, pinUsage: true }), ...claude(rp.q && !rp.error ? [rp] : null),
-        keys: `↑↓ select · enter open · ${VIEW_KEYS} · ${rp.q ? `${MOVE_KEYS} · c parked dates · ` : ''}${RESOLVE_KEY} · ${cmdKeys}` };
+        keys: `↑↓ select · enter open · ${mid}${RESOLVE_KEY} · ${cmdKeys}`, needsKeys: `enter resolve · ↑↓ select · ${mid}${cmdKeys}` };
     }
-    if (view.kind === 'epic') return { badge: badge([r]), ...repoParts(r, { now, width: w, checkin, epic: view.epic, pinUsage: true }), ...claude(own), keys: `↑↓ select · enter open · ${VIEW_KEYS} · c parked dates · ${RESOLVE_KEY} · ${cmdKeys}` };
+    if (view.kind === 'epic') return { badge: badge([r]), ...repoParts(r, { now, width: w, checkin, epic: view.epic, pinUsage: true }), ...claude(own),
+      keys: `↑↓ select · enter open · ${VIEW_KEYS} · c parked dates · ${RESOLVE_KEY} · ${cmdKeys}`, needsKeys: `enter resolve · ↑↓ select · ${VIEW_KEYS} · c parked dates · ${cmdKeys}` };
     if (!r.q?.tickets?.[view.key]) return { head: [`${view.key} is no longer in ${r.name}'s queue.`], rows: [], foot: [], keys: cmdKeys };
     if (view.kind === 'log') {
       const p = logPath(r, view.key);
@@ -707,7 +711,7 @@ export function interactive({
     // usage lines stay put above it and the keys, a blank line above them.
     // A message's lines are split at `\n`, each wrapped under its own indent.
     const said = String(msg ?? '').split('\n').flatMap((p) => { const lead = /^ */.exec(p)[0]; return wrap(p, w - lead.length).map((l) => lead + l); });
-    const status = [...(screen.usage ? ['', ...screen.usage.map(fit)] : []), ...[...said, ...(ask ? [ask.line ?? askLine(ask.name)] : cmd != null ? [`:${cmd}`] : resolveLine(w) ?? keyLines(screen.keys, w))].filter(Boolean).map(fit)];
+    const status = [...(screen.usage ? ['', ...screen.usage.map(fit)] : []), ...[...said, ...(ask ? [ask.line ?? askLine(ask.name)] : cmd != null ? [`:${cmd}`] : resolveLine(w) ?? keyLines(screen.needsKeys && resolvable(rows[sel]) ? screen.needsKeys : screen.keys, w))].filter(Boolean).map(fit)];
     const room = Math.max(1, h - status.length - pinned.length);
     const first = 1 + head.length;
     let top = 0;
@@ -1262,15 +1266,18 @@ export function interactive({
   // or for an open question the answer line first; tab switches between the two. The choice is recorded
   // by needs-you.mjs record, and the queues are reread so the screen shows what it did.
   const resolveOpen = () => ['pick', 'text'].includes(resolving?.phase);
-  function resolveKey(rows) {
+  // `orOpen`, from enter on a Needs you ticket row, is where it goes instead when the item has no options.
+  function resolveKey(rows, orOpen = null) {
     const x = view.kind === 'ticket' ? null : rows[sel];
     const key = view.kind === 'ticket' ? view.key : x?.item ?? x?.id;
     if (!key) { msg = 'Select a row under Needs you first.'; return; }
-    startResolve({ word: x?.word ?? repoOf(x?.open?.slug ?? view.slug)?.word, key });
+    startResolve({ word: x?.word ?? repoOf(x?.open?.slug ?? view.slug)?.word, key, orOpen });
   }
+  const resolvesHere = () => ['repo', 'epic'].includes(view.kind) && tab === 'queue';
   // `pick` and `text` come from a resolve typed after :, which records without opening the strip
   // unless the option needs text it was not given.
-  function startResolve({ word, key, pick = null, text = '' }) {
+  function startResolve({ word, key, pick = null, text = '', orOpen = null }) {
+    if (!word && orOpen) return go(orOpen);
     if (resolving) { msg = resolving.phase === 'recording' ? 'Still recording the last answer.' : `Still reading ${resolving.key}'s options.`; return; }
     if (!word) { msg = `${key} is in no batch desk-q can name, so it has nothing to resolve here.`; return; }
     resolving = { word, key, phase: 'loading' };
@@ -1289,6 +1296,7 @@ export function interactive({
         const item = itemFor(list, key, word);
         if (!item) {
           resolving = null;
+          if (orOpen) { go(orOpen); return draw(); }
           msg = `${key} is not on the needs-you list, so it has no options to pick. One put off with not-now still takes :resolve ${word} ${key} drop.`;
           return draw();
         }
@@ -1311,7 +1319,8 @@ export function interactive({
     });
     frame();
   }
-  // The keys while the strip or the answer line is open: digits pick, enter records, esc cancels.
+  // The keys while the strip or the answer line is open: digits pick, enter records, esc cancels. An
+  // empty answer line takes a digit naming an option as that pick; once it holds text, digits are typed.
   function resolveInput(str, key) {
     const s = resolving;
     if (key.name === 'escape') { resolving = null; msg = ''; return; }
@@ -1319,8 +1328,8 @@ export function interactive({
       if (s.question) resolving = s.phase === 'pick' ? { ...s, phase: 'text', action: freeTextAction(s.item), text: '' } : { ...s, phase: 'pick' };
       return;
     }
-    if (s.phase === 'pick') {
-      const a = /^[1-9]$/.test(str ?? '') ? s.item.actions[Number(str) - 1]?.action : null;
+    const a = /^[1-9]$/.test(str ?? '') ? s.item.actions[Number(str) - 1]?.action : null;
+    if (s.phase === 'pick' || (a && s.question && !s.text)) {
       if (!a) return;
       // An option's own text line is named for it; only the question's free-text option is its answer line.
       if (takesText(a)) resolving = { ...s, phase: 'text', action: a, text: '', question: s.question && a === freeTextAction(s.item) };
@@ -1381,7 +1390,8 @@ export function interactive({
       if (!pickable(screen.rows[i])) return draw();
       sel = i; selId = screen.rows[i]?.id ?? null;
       const o = screen.rows[i]?.open;
-      if (o) go(o);
+      if (resolvesHere() && resolvable(screen.rows[i])) resolveKey(screen.rows, o);
+      else if (o) go(o);
       else if (usageTab() && screen.rows[i].repo && !adding && col >= DROP_IN && col < DROP_IN + 2 * R_ROLE) openDrop(screen.rows[i], col < DROP_IN + R_ROLE ? 'coding' : 'reviews');
     }
     draw();
@@ -1538,8 +1548,9 @@ export function interactive({
     else if (usageTab() && (key.name === 'return' || key.name === 'enter' || str === 'c' || (str === 'r' && !newer)) && rows[sel]?.repo && !adding) openDrop(rows[sel], str === 'r' ? 'reviews' : 'coding');
     else if (newsTab() && str === 'o') optInKey(rows[sel]);
     else if (newsTab() && (key.name === 'return' || key.name === 'enter')) { if (rows[sel]?.setting) msg = detailText(rows[sel].setting); }
+    else if ((key.name === 'return' || key.name === 'enter') && resolvesHere() && resolvable(rows[sel])) resolveKey(rows, rows[sel].open);
     else if (key.name === 'return' || key.name === 'enter') { const o = rows[sel]?.open; if (o) go(o); }
-    else if (str === 'n' && ((['repo', 'epic'].includes(view.kind) && tab === 'queue') || view.kind === 'ticket')) resolveKey(rows);
+    else if (str === 'n' && (resolvesHere() || view.kind === 'ticket')) resolveKey(rows);
     else if (key.name === 'escape' && adding && usageTab()) stopWaiting();
     else if (key.name === 'escape') back();
     else if (str === 'q') return finish(0);
