@@ -226,7 +226,7 @@ export function deskPluginStep(commit) {
   const plugin = `${CLOUD_MARKETPLACE_DIR}/desk/.claude-plugin/plugin.json`;
   return `Before step 1, make the desk plugin you review with the installed desk release, \`${commit}\`. ` +
     `Where \`grep -q '"version": "${want}"' ${plugin}\` fails, rebuild it from that commit: ` +
-    `\`src="$(mktemp -d)" && git -C "$src" init -q && git -C "$src" fetch -q --depth 1 https://github.com/${DESK_SOURCE_REPO}.git ${commit} && git -C "$src" checkout -q FETCH_HEAD && node "$src/desk/bin/plugin-build.mjs" ${CLOUD_MARKETPLACE_DIR}\`. ` +
+    `\`src="$(mktemp -d "\${TMPDIR:-/tmp}/desk-src.XXXXXX")" && git -C "$src" init -q && git -C "$src" fetch -q --depth 1 https://github.com/${DESK_SOURCE_REPO}.git ${commit} && git -C "$src" checkout -q FETCH_HEAD && node "$src/desk/bin/plugin-build.mjs" ${CLOUD_MARKETPLACE_DIR}\`. ` +
     'If that fails, keep the build you have and say so in the PR body. Rebuilt or not, the plugin Claude Code loaded when this session started may be an older copy, so in step 7 run desk-review from that build alone: ' +
     `follow \`${CLOUD_MARKETPLACE_DIR}/desk/skills/desk-review/SKILL.md\` in place of \`/desk:desk-review\`, read its plugin root as \`${CLOUD_MARKETPLACE_DIR}/desk\` (its \`references/plugin.md\`), ` +
     `put \`${CLOUD_MARKETPLACE_DIR}/desk/bin\` first on PATH for every desk command, and launch each named agent as \`general-purpose\` with its role read from \`${CLOUD_MARKETPLACE_DIR}/desk/agents/<name>.md\`, never as \`desk:<name>\`.`;

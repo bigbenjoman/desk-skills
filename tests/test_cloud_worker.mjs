@@ -902,9 +902,9 @@ t('issue-1552 a feedback try quotes the whole review body, saying where it was c
   const root = join(dirname(fileURLToPath(import.meta.url)), '..');
   const head = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
   const out = join(S, 'ds1419-market');
-  const cmd = /`(src="\$\(mktemp -d\)"[^`]+)`/.exec(deskPluginStep(head))[1]
+  const cmd = /`(src="\$\(mktemp [^`]+)`/.exec(deskPluginStep(head))[1]
     .replace('https://github.com/bigbenjoman/desk-skills.git', `file://${root}`).replace(` ${CLOUD_MARKETPLACE_DIR}`, ` ${out}`)
-    .replace('src="$(mktemp -d)"', `src="$(mktemp -d "${S}/src.XXXXXX")"`);
+    .replace('${TMPDIR:-/tmp}/desk-src.XXXXXX', `${S}/src.XXXXXX`);
   let version = null;
   try { execFileSync('bash', ['-c', cmd], { stdio: 'ignore' }); version = JSON.parse(readFileSync(join(out, 'desk', '.claude-plugin', 'plugin.json'), 'utf8')).version; } catch (e) { version = `failed: ${e.message.split('\n')[0]}`; }
   t('DS-1419 AC1 the step\'s command builds the plugin at the installed commit', version, `0.0.0-${head.slice(0, 12)}`);
