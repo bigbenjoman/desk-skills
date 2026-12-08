@@ -522,8 +522,10 @@ export const keysOf = (s) => String(s ?? '').split('|').filter(Boolean);
 export const placedFront = (t) => !!t?.placed && readyToStart(t) && !toHandoff(t) && !toResume(t) && !reviewOnlyTry(t);
 // What spawn eligibility (pass/eligibility.mjs) reads off a ticket's own record before its collision
 // check: triaged, with no open question and no blocker cycle to settle, and not an epic batch's deferred
-// child, which waits for its move to the standing batch (pass/parks.mjs decideDeferred says each try).
-export const readyToStart = (t) => t?.state === 'triaged' && (t.open_questions ?? 0) === 0 && keysOf(t.cycle_link).length === 0 && !t.deferred;
+// child the pass may move, which waits for its move to the standing batch (pass/parks.mjs decideDeferred
+// says each try). One that started before (its worktree or PR kept, a resume or handoff due) carries on.
+export const readyToStart = (t) => t?.state === 'triaged' && (t.open_questions ?? 0) === 0 && keysOf(t.cycle_link).length === 0
+  && (!t.deferred || !!t.worktree || t.result?.pr != null || toResume(t) || toHandoff(t));
 // A new start moved to the front of the spawn order: queue.mjs front, or a requeue, marks it `fronted`
 // until it starts (queue-writer.mjs toFront), and nothing of its own record holds it. A person's placing
 // alone (`move`, `order --placed`) does not mark it, as that can put a ticket anywhere in the order.

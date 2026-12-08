@@ -1142,15 +1142,17 @@ export function batchIdle(q, prState = () => null) {
 // An epic batch not in feature mode lands its base on the default branch through one epic PR (the
 // queue's `promotion`), opened once every child has merged into the base. A ticket held behind the
 // epic key itself waits on that PR, so it is not a child the PR waits for; nor is one parked until a
-// commit is on another branch (`commit <sha> on main`: a sibling "Done and on main"), which no merge into
-// this base meets, nor a deferred child not yet through. A hold on a sibling is no such wait: it is
-// released once that sibling merges into the base.
+// commit already on the base is on the default branch (`promotion_wait`, pass/parks.mjs
+// decidePromotionWaits: a sibling "Done and on main"), nor a deferred child not yet through. A hold on a
+// sibling is no such wait: it is released once that sibling merges into the base.
 export const epicBatch = (q) => q?.feature !== true && !!q?.epic && !!q?.base;
 const waitsOnPromotion = (q, t) => blockersOf(t).includes(q.epic)
-  || (t.state === 'parked' && t.park?.clears_when?.kind === 'commit-on' && t.park.clears_when.branch !== q.base);
+  || (t.state === 'parked' && t.promotion_wait != null && t.park?.clears_when?.kind === 'commit-on'
+    && String(t.park.clears_when.sha) === String(t.promotion_wait));
 export const epicChildren = (q) => Object.values(q.tickets ?? {}).filter((t) => !waitsOnPromotion(q, t) && !deferredChild(t));
 // A child carrying the deferred label (`deferred`, recorded by pass/parks.mjs decideDeferred) and not
-// through: it holds no epic PR, is not spawned here, and the pass moves it to the standing batch where it can.
+// through: it holds no epic PR, no new start of it is made here (pass/shared.mjs readyToStart), and the
+// pass moves it to the standing batch where it can.
 export const deferredChild = (t) => !!t?.deferred && !childDone(t);
 // One the pass may move to the standing batch: not started, and not parked, as a move keeps no park.
 export const deferredMovable = (t) => deferredChild(t) && ['queued', 'triaged'].includes(t.state) && !t.worktree && t.result?.pr == null;

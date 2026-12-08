@@ -118,6 +118,9 @@ function slots(s) {
     j(keys(eligibility(snap(tickets), { collides: (a) => { if (!['C', 'E'].includes(a.key)) throw new Error(a.key); return a.key === 'C'; } }).spawnable)), j(['E']));
   t('an epic batch\'s deferred child is not, as it waits for its move to the standing batch',
     j(keys(eligibility(snap(byKey(triaged('C', { deferred: true }), triaged('E')))).spawnable)), j(['E']));
+  t('but one started before and waiting to resume or hand off carries on',
+    j(keys(eligibility(snap(byKey(triaged('C', { deferred: true, resume: 'maintenance' }), triaged('H', { deferred: true, handoff: 'pending' }),
+      triaged('W', { deferred: true, worktree: '/w/W' })))).spawnable).sort()), j(['C', 'H', 'W']));
 }
 {
   const e = eligibility(snap(byKey(triaged('A', { cycle_link: 'B' }), triaged('C', { cycle_link: 'D|E' }), triaged('F'))));

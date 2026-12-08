@@ -734,6 +734,7 @@ import {
   decideClears,
   decideDateHolds,
   decideDeferred,
+  decidePromotionWaits,
   decideLapsedRestates,
   decideMergeHolds,
   decideMergeOrder,
@@ -3905,6 +3906,10 @@ runPhase({ name: 'date holds', snapshot: () => holdsSnapshot({ today: localDay()
 // go to the standing batch.
 runSteps({ name: 'deferred children', snapshot: () => holdsSnapshot({ epicOn: epicBatch(queue()) }), decide: decideDeferred,
   handlers: { ...HOLD_HANDLERS, 'move-standing': (a) => qTry(['transfer', a.key, 'standing']) }, report });
+// The decision is pass/parks.mjs decidePromotionWaits: a child parked until a commit on the base is on the
+// default branch holds no epic PR.
+runSteps({ name: 'promotion waits', snapshot: () => ({ tickets: queue().tickets, epicOn: epicBatch(queue()), defaultBranch: READ_BRANCH, dry: DRY }),
+  decide: decidePromotionWaits, handlers: { ...HOLD_HANDLERS, 'on-base': (a) => { try { return clearsRead.commitOn(a.sha, queue().base).holds; } catch { return null; } } }, report });
 
 // ---- condition holds -----------------------------------------------------
 // The decision is pass/parks.mjs decideUntilHolds (queue.mjs hold --until). Every batch's queue is read

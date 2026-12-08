@@ -320,7 +320,7 @@ export function decideDateHolds(s) {
 
 // ---- deferred children ---------------------------------------------------
 // In an epic batch, a child whose triage record carries the deferred label is recorded `deferred`, so
-// until it is through it holds no epic PR and is not spawned here (batch-state.mjs deferredChild). One
+// until it is through it holds no epic PR and no new start of it is made here (batch-state.mjs deferredChild). One
 // not started and not parked is moved to the standing batch (queue.mjs transfer); a move refused (the
 // standing batch not running, a sibling held behind it) is said and tried again next pass. One already
 // started, or parked, stays where it is. One whose label is taken away is a child again. Labels not read
@@ -351,6 +351,32 @@ export function* decideDeferred(s) {
     const r = yield { type: 'move-standing', key: t.key };
     yield dateLine(`deferred: ${t.key} carries the deferred label, so it holds no epic PR; ${r?.ok ? 'MOVED to the standing batch'
       : `not moved to the standing batch (${String(r?.out ?? 'no answer').split('\n').pop()}), tried again next pass`}`);
+  }
+}
+
+// ---- waits only the epic PR meets ----------------------------------------
+// In an epic batch, a child parked until a commit is on the default branch (`commit <sha> on main`: a
+// sibling "Done and on main") whose commit is already on the base waits on the epic PR, which is what
+// takes it there. It is recorded `promotion_wait=<sha>`, so it holds no epic PR (batch-state.mjs
+// epicChildren). A wait on a commit not on the base, or on another branch, still holds it. A commit not
+// read leaves the record as it is.
+//
+// The snapshot: epicOn, defaultBranch, tickets, dry.
+// Its read: on-base {sha} -> true | false, or null where it could not be read.
+export function* decidePromotionWaits(s) {
+  if (!s.epicOn) return;
+  for (const t of Object.values(s.tickets)) {
+    const c = t.state === 'parked' ? t.park?.clears_when : null;
+    const sha = c?.kind === 'commit-on' && c.branch === s.defaultBranch ? String(c.sha) : null;
+    const had = t.promotion_wait == null ? null : String(t.promotion_wait);
+    if (had === sha) continue;
+    const on = sha ? yield { type: 'on-base', sha } : false;
+    if (on == null) continue;
+    if (s.dry) { if (on) yield dateLine(`promotion wait (dry run): ${t.key}: would stop it holding the epic PR`); continue; }
+    if (on) {
+      yield set(t.key, `promotion_wait=${sha}`);
+      yield dateLine(`promotion wait: ${t.key} waits for ${sha} on ${s.defaultBranch}, which is on the base already, so only the epic PR meets it: it holds no epic PR`);
+    } else if (had) yield set(t.key, 'promotion_wait=null');
   }
 }
 
