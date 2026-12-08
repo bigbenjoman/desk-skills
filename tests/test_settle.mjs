@@ -1,5 +1,5 @@
 // suite: pass phase: settle verbs (release a hold whose blockers landed, close a superseded desk PR, mirror Blocked by lines as links, adopt the containing one of two desk PRs), run by reconcile
-// layer: L1
+// layer: L2
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
 import { decideReconcile, ruleModes } from '../desk/bin/pass/reconcile.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
