@@ -45,7 +45,7 @@ export const FLOWS = Object.freeze([
   { id: 'merge-driver', what: 'the supervisor keeps the batch\'s merge driver running', source: 'docs/guide/autopilot.md:88',
     window: '2d', evidence: { kind: 'file', path: '<state>/merge-driver.log' }, when: { ...SUPERVISED, perm: 'autopilot-merge' } },
   { id: 'notification', what: 'a desktop notification goes out for each new set of items that need you', source: 'docs/guide/autopilot.md:88',
-    window: '1d', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^notification: (?!failed|not sent)' }, when: SUPERVISED },
+    window: '1d', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^notification: sent' }, when: SUPERVISED, ticket: 'DS-1462' },
   { id: 'health-check', what: 'each pass runs the health check and says what holds spawns', source: 'skills/desk-autopilot/SKILL.md:63',
     window: '1h', evidence: { kind: 'log', path: SUPERVISOR_LOG, pattern: '^health: ' }, when: SUPERVISED },
   { id: 'free-slot', what: 'each pass fills a free slot from the candidates', source: 'docs/guide/shipping-changes.md:12',
