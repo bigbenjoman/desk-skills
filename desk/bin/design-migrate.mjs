@@ -35,7 +35,12 @@ const gitRaw = (root, args, { input, env, timeout } = {}) => execFileSync('git',
 });
 const git = (root, args, o) => gitRaw(root, args, o).trim();
 const tryGit = (root, args, o) => { try { return git(root, args, o); } catch { return null; } };
-const gitErr = (e) => String(e?.stderr || e?.message || e).trim().split('\n').pop();
+// git's reason: a remote's own message (a hook's refusal) where there is one, else git's last line.
+const gitErr = (e) => {
+  const all = String(e?.stderr || e?.message || e).trim().split('\n');
+  const remote = all.filter((l) => l.startsWith('remote: ')).map((l) => l.slice(8).trim()).filter(Boolean);
+  return remote.length ? remote.join('; ') : all.pop();
+};
 const short = (sha) => String(sha ?? '').slice(0, 7);
 const withTemp = (prefix, fn) => {
   const tmp = mkdtempSync(join(tmpdir(), prefix));
@@ -168,7 +173,7 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
   const dropped = new Set();
   for (const name of names) {
     const f = folders.get(name);
-    if (f.action === 'retire') { f.ok = true; f.done = `retired: ${f.why}, so no ref was published`; out.retired.push(name); continue; }
+    if (f.action === 'retire') { f.ok = true; f.done = `${f.why}, so no ref was published`; out.retired.push(name); continue; }
     const refName = `${DESIGN_REFS}${name}`;
     const start = onRemote.get(name) ?? null;
     let tip = start;

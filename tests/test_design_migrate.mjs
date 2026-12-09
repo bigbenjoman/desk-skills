@@ -74,9 +74,11 @@ t('AC9 unreadable visibility: nothing published, no PR, says why', `${blind.stat
 
 const gh1 = fakeGh([{ number: 11, headRefName: 'docs/design-OPEN1', baseRefName: 'main' }]);
 const r1 = await run({ gh: gh1 });
-t('AC1: each folder is listed with the branches it came from', has(r1, 'folder: docs/design/OPEN1/ from main, docs/design-OPEN1: publish'), true);
+// Every branch here forks from main, so each carries main's folders too.
+t('AC1: each folder is listed with the branches it came from', has(r1, 'folder: docs/design/OPEN1/ from main, feat/E, docs/design-FAIL, docs/design-OPEN1, docs/design-STALE, desk-shots/DS-1: publish'), true);
+t('AC1: a folder only a batch base holds is listed from it', has(r1, 'folder: docs/design/BASEONLY/ from feat/E: publish'), true);
 t('AC1/AC4: open, recent, unrecorded and unread folders are published; the refused push is not', refs(), 'BASEONLY EMPTY NOSRC OPEN1 RECENT RENDERFAIL SHARED UNK');
-t('AC3: a folder whose tickets finished over 14 days ago is retired with no ref, the folder name aside', `${r1.retired.join(' ')} ${has(r1, 'folder: docs/design/DS-9/ from main: retire')}`, 'DS-9 OLD true');
+t('AC3: a folder whose tickets finished over 14 days ago is retired with no ref, the folder name aside', `${r1.retired.join(' ')} ${has(r1, 'folder: docs/design/DS-9/ from main, feat/E, docs/design-FAIL, docs/design-OPEN1, docs/design-STALE, desk-shots/DS-1: retire')}`, 'DS-9 OLD true');
 t('AC4: no source.json, an empty tickets list and an unread ticket each publish', ['NOSRC', 'EMPTY', 'UNK'].every((n) => r1.published.includes(n)), true);
 t('a folder shared by a finished and an open ticket is published', r1.published.includes('SHARED'), true);
 const tip = git(A, 'ls-remote', 'origin', 'refs/desk/designs/OPEN1').split('\t')[0];
@@ -92,7 +94,7 @@ t('AC10: one PR deletes exactly the confirmed and retired folders', r1.prs.find(
 git(A, 'fetch', '-q', 'origin');
 const migrated = git(A, 'ls-tree', '--name-only', `origin/${mainPr.head}:${DIR}`).split('\n').join(' ');
 t('AC10: the PR branch keeps the folders left tracked, not the directory as a whole', migrated, 'PUSHFAIL RENDERFAIL');
-t('AC10: the PR adds the design directory to .gitignore, after what was there', git(A, 'show', `origin/${mainPr.head}:.gitignore`), 'node_modules/\n/docs/design/');
+t('AC10: the PR adds the design directory to .gitignore, after what was there', JSON.stringify(git(A, 'show', `origin/${mainPr.head}:.gitignore`)), JSON.stringify('node_modules/\n/docs/design/'));
 t('AC10: the PR body lists each deleted path and each folder left tracked', ['`docs/design/OPEN1/`: on `refs/desk/designs/OPEN1`', '`docs/design/OLD/`: every ticket', '## Left tracked', '`docs/design/PUSHFAIL/`: could not push'].every((s) => mainPr.body.includes(s)), true);
 t('AC11: the batch base gets its own delete PR', JSON.stringify(r1.prs.find((p) => p.base === 'feat/E')?.deleted), '["BASEONLY","DS-9","EMPTY","NOSRC","OLD","OPEN1","RECENT","SHARED","UNK"]');
 t('AC12: the open docs/design PR is closed naming the ref', `${gh1.calls.filter((c) => c[0] === 'close').map((c) => c[1]).join(' ')} ${gh1.calls.find((c) => c[0] === 'close')?.[2].includes('refs/desk/designs/OPEN1')}`, '11 true');
