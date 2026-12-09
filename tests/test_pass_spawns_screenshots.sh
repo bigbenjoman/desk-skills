@@ -101,6 +101,11 @@ printf '%s\n' '[upload] uploaded, but found no _drag placeholders matching the f
 out=$(node "$B/pass.mjs" 2>&1); rm -f "$T/upload-left"
 check "DS-492 an upload that matched no cell is partial, never re-uploaded, and not put to the person" \
   '[ "$(field S-5 images_uploaded)" = "\"partial\"" ] && echo "$out" | grep -q "S-5: image upload to PR #765 placed no image: none of its files matches a cell in the body — .*nothing is re-uploaded, and any cell left goes to the undraft step$" && ! echo "$out" | grep -q "INCOMPLETE"'
+# S-5 stays running with a session the registry does not list, left running only while its log is
+# under two minutes old (advance.mjs FRESH_LOG_MS), so it is resumed or parked at whichever run the
+# machine's speed takes it past that age, and the same-tree replay (DS-763 AC4) differs on it. Its
+# check is done: it leaves the queue.
+q drop S-5
 # S-9: every before/after pair is byte for byte the same, so the body has no table: nothing to upload,
 # images_uploaded=none, and nothing for the person.
 q add S-9; q set S-9 state=running session_id=gone lane=A branch=fix/S-9 result.pr=769; frx 769 "$H1" "$H1" 'p0=0 p1=0 p2=0'; dragbody 769 "No visual change: every before/after pair is identical."
