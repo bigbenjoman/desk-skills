@@ -38,13 +38,13 @@ const goesFirst = (r) => toResume(r) || toHandoff(r);
 // row goes ahead of those, so resumes taking every freed slot in turn never starve it. An expedited
 // ticket (config §3b Expedite label, queue-writer.mjs toExpedited) goes ahead of all of them, a ticket the
 // user placed included; expedited tickets keep their queue order, the order they were admitted in.
-// A ticket that unblocks desk's own release, merging or health goes ahead of all of those, and a fix try
-// on its own PR ahead of every resume, handoff and new start not fronted (`firsts`, pass/budget.mjs
-// firstsOf), each of those two kinds highest priority first.
-const rankOf = (r, firsts = {}) => (firsts[r.key]?.tier === FIRST_TIERS.desk ? 5 : r.expedited ? 4 : frontFirst(r) ? 3
-  : firsts[r.key]?.tier === FIRST_TIERS.finishing ? 2 : goesFirst(r) ? 1 : 0);
+// A ticket that unblocks desk's own release, merging or health goes ahead of all of those, then a fix
+// try on its own PR (`firsts`, pass/budget.mjs firstsOf), each of those two kinds highest priority first.
+// An expedited ticket's extra slot stays its own (pass.mjs ticketsFor).
+const TIER_RANK = { [FIRST_TIERS.desk]: 5, [FIRST_TIERS.finishing]: 4 };
+const rankOf = (r, firsts = {}) => TIER_RANK[firsts[r.key]?.tier] ?? (r.expedited ? 3 : frontFirst(r) ? 2 : goesFirst(r) ? 1 : 0);
 const inTierOrder = (firsts = {}) => (a, b) => rankOf(b, firsts) - rankOf(a, firsts)
-  || (firsts[a.key] && firsts[b.key] && firsts[a.key].tier === firsts[b.key].tier ? firsts[a.key].rank - firsts[b.key].rank : 0);
+  || (TIER_RANK[firsts[a.key]?.tier] ? firsts[a.key].rank - firsts[b.key].rank : 0);
 // A ticket linked in Jira as blocked by one held behind it (cycle_link) waits until the person says which
 // comes first, so neither of the two starts while the triage item asks.
 const inCycle = (r) => keysOf(r.cycle_link).length > 0;
@@ -246,7 +246,7 @@ export function decideSlots(s) {
   const mem = memBudget(s.memPool, { wanted });
   const machine = mem.room < workers.room ? mem : workers;
   const repoOf = (n) => repoBudget({
-    batch: s.batch, running: busy, wanted: n, last: s.lastStart, cap: s.cap, batches: s.repoBatches,
+    batch: s.batch, running: busy, wanted: n, last: s.lastStart, urgent: s.urgent ?? 0, cap: s.cap, batches: s.repoBatches,
   });
   const repo = repoOf(wanted);
   // A base conflict fix the sync meets later in the pass wants one slot whether or not a ticket does.

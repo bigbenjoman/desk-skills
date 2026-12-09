@@ -15,7 +15,10 @@ t('the wait is 2 hours', RED_PR_WAIT_MS, 2 * 3_600_000);
 {
   const r = repo(
     row('DIRTY', { pr: 10, kind: 'review', at: at(3) }, { pr_status: { pr: 10, mergeState: 'DIRTY', checks: [] } }),
-    row('CHECKS', { pr: 11, kind: 'review', at: at(2.5) }, { pr_status: { pr: 11, mergeState: 'BLOCKED', checks: [{ name: 'ci', conclusion: 'failure' }] } }),
+    row('CHECKS', { pr: 11, kind: 'review', at: at(2.5) }, { pr_status: { pr: 11, mergeState: 'BLOCKED', checks: [{ name: 'ci', status: 'completed', conclusion: 'failure' }] } }),
+    row('CONFLICTING', { pr: 17, kind: 'review', at: at(2) }, { pr_status: { pr: 17, mergeable: 'CONFLICTING', mergeState: 'UNKNOWN', checks: [] } }),
+    row('STARTED', { pr: 18, kind: 'conflict', at: at(6), started: at(5) }),
+    row('PARKED', { pr: 19, kind: 'conflict', at: at(6) }, { state: 'parked' }),
     row('UNREAD', { pr: 12, kind: 'conflict', at: at(4) }),
     row('SOON', { pr: 13, kind: 'conflict', at: at(1) }),
     row('GREEN', { pr: 14, kind: 'review', at: at(5) }, { pr_status: { pr: 14, mergeState: 'CLEAN', checks: [{ name: 'ci', conclusion: 'success' }] } }),
@@ -25,7 +28,7 @@ t('the wait is 2 hours', RED_PR_WAIT_MS, 2 * 3_600_000);
   );
   t('DS-1496 AC3 each ticket waiting 2 hours or more on a PR in conflict or failing checks, longest first',
     redPrWaits(r, NOW).map((w) => `${w.key} #${w.pr} ${w.red} ${w.ms / 3_600_000}h`),
-    ['UNREAD #12 in conflict 4h', 'DIRTY #10 in conflict 3h', 'CHECKS #11 failing checks 2.5h']);
+    ['UNREAD #12 in conflict 4h', 'DIRTY #10 in conflict 3h', 'CHECKS #11 failing checks 2.5h', 'CONFLICTING #17 in conflict 2h']);
 }
 t('DS-1496 AC3 a repo with no rows names none', redPrWaits({}, NOW), []);
 

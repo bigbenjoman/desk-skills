@@ -4485,9 +4485,9 @@ export function redPrWaits(r, now = Date.now()) {
   const out = [];
   for (const x of r.rows ?? []) {
     const t = x.t, f = t.fix;
-    if (!f || f.finished || f.pr == null || ['running', 'done', 'failed'].includes(t.state)) continue;
+    if (!f || f.finished || f.started || f.pr == null || ['running', 'done', 'failed', 'parked'].includes(t.state)) continue;
     const s = Number(t.pr_status?.pr) === Number(f.pr) ? t.pr_status : null;
-    const red = s ? (s.mergeState === 'DIRTY' ? 'in conflict' : (s.checks ?? []).some((c) => FAILED.has(c.conclusion)) ? 'failing checks' : null)
+    const red = s ? (prInConflict(s) ? 'in conflict' : (s.checks ?? []).some(checkFailed) ? 'failing checks' : null)
       : f.kind === 'conflict' ? 'in conflict' : f.kind === 'checks' ? 'failing checks' : null;
     const ms = now - Date.parse(f.at ?? '');
     if (red && ms >= RED_PR_WAIT_MS) out.push({ key: t.key, pr: f.pr, red, ms });

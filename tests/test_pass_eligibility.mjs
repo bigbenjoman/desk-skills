@@ -547,9 +547,15 @@ function spawnPass(tickets, { ticketSlots = 1, localSlots = ticketSlots, cloudSl
     triaged('X', { expedited: true }), triaged('D'));
   const firsts = { F3: { tier: 1, rank: 2 }, F1: { tier: 1, rank: 0 }, D: { tier: 2, rank: 1 } };
   t('DS-1496 AC2 a ticket that unblocks desk goes ahead of every other, an expedited one included', keys(eligibility(snap(tickets, { firsts })).spawnable)[0], 'D');
-  t('DS-1496 AC1 fix tries on their own PRs go ahead of a resume, a placed and a new ticket, highest priority first',
-    keys(eligibility(snap(tickets, { firsts })).spawnable).join(), 'D,X,F1,F3,R,N,P');
+  t('DS-1496 AC1 fix tries on their own PRs go ahead of an expedited ticket with no PR, a resume, a placed and a new ticket, highest priority first',
+    keys(eligibility(snap(tickets, { firsts })).spawnable).join(), 'D,F1,F3,X,R,N,P');
   t('DS-1496 with no firsts the order is as before', keys(eligibility(snap(tickets)).spawnable).join(), 'X,R,N,P,F3,F1,D');
+  const fronted = byKey(triaged('N'), triaged('W', { fronted: true, front_waits: 5 }), triaged('F'));
+  t('DS-1496 AC1 a fix try goes ahead of a start fronted for a free slot',
+    keys(eligibility(snap(fronted, { firsts: { F: { tier: 1, rank: 3 } } })).spawnable).join(), 'F,W,N');
+  const exp = byKey(triaged('E1', { expedited: true }), triaged('E2', { expedited: true }), triaged('E3', { expedited: true }));
+  t('DS-1496 expedited tickets with no first tier keep their queue order beside fix tries',
+    keys(eligibility(snap(exp, { firsts: { E3: { tier: 1, rank: 0 } } })).spawnable).join(), 'E3,E1,E2');
 }
 
 console.log(fails ? `${fails} FAILED` : 'all checks passed');
