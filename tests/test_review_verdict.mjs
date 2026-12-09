@@ -53,23 +53,25 @@ t('DS-445 AC2 codex timed out: the heading says why it died', heading(timedOut).
 t('DS-445 a reason is only for a seat that died', refused(base({ seats: [seat('correctness'), { ...seat('codex', 'codex'), reason: 'timed out' }] })), 'seat codex: reason says why a seat died, as "timed out"')
 // Every desk-codex call names its subscription, so a run with codex settings records one (DS-1278 AC6).
 const SUB = '#4 Codex Pro'
-const runs = base({ seats: [seat('correctness'), seat('codex', 'codex')], codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low', subscription: SUB } })
+// A codex finder seat that ran names the model it ran (DS-1451 AC2); null, codex reported none, leaves every heading as it was.
+const NO_MODEL = { finder: null }
+const runs = base({ seats: [seat('correctness'), seat('codex', 'codex')], codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low', subscription: SUB, ran: NO_MODEL } })
 t('DS-445 AC4 the heading shows the model and effort each codex role ran at', heading(runs).includes('refuted cross-vendor · codex finder gpt-6.1-sol at medium, refuter gpt-6.1-sol at low ·'), true)
 t('DS-445 AC4 and so does the PR body line', methodLine(runs).includes('· codex finder gpt-6.1-sol at medium, refuter gpt-6.1-sol at low ·'), true)
 t('DS-445 AC4 the counts are untouched', marker(runs), marker(base({ seats: [seat('correctness'), seat('codex', 'codex')] })))
 t('DS-445 a codex run that is not <model>:<effort> is refused', refused(base({ codex: { finder: 'gpt-6.1-sol' } })), 'codex.finder is <model>:<effort>, as desk-codex settings prints it')
 t('DS-445 an unknown codex role is refused', refused(base({ codex: { probe: 'a:low' } })), 'unknown field codex.probe')
-const risky = base({ codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low', risky: 'src/billing/charge.ts', subscription: SUB } })
+const risky = base({ codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low', risky: 'src/billing/charge.ts', subscription: SUB, ran: NO_MODEL } })
 t('DS-1218 AC4 the heading shows the finder\'s effort and the risky path that chose it', heading(risky).includes('codex finder gpt-6.1-sol at medium for risky path src/billing/charge.ts, refuter gpt-6.1-sol at low ·'), true)
-t('DS-1218 AC4 risky=no is recorded and leaves the heading as it was', [refused(base({ codex: { finder: 'gpt-6.1-sol:low', risky: 'no', subscription: SUB } })), heading(base({ codex: { finder: 'gpt-6.1-sol:low', risky: 'no', subscription: SUB } })).endsWith(`codex finder gpt-6.1-sol at low · reviewed by subscription ${SUB}`)].join(), 'accepted,true')
+t('DS-1218 AC4 risky=no is recorded and leaves the heading as it was', [refused(base({ codex: { finder: 'gpt-6.1-sol:low', risky: 'no', subscription: SUB, ran: NO_MODEL } })), heading(base({ codex: { finder: 'gpt-6.1-sol:low', risky: 'no', subscription: SUB, ran: NO_MODEL } })).endsWith(`codex finder gpt-6.1-sol at low · reviewed by subscription ${SUB}`)].join(), 'accepted,true')
 for (const bad of ['', '/abs/x.ts', 7, true]) t(`DS-1218 a codex.risky that is not a repo path or "no" is refused: ${JSON.stringify(bad)}`, refused(base({ codex: { risky: bad } })), 'codex.risky is the risky path that chose the finder\'s effort, or "no", as desk-codex settings prints it')
-const onLogins = base({ codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low', login: 'default, login-2', subscription: SUB } })
+const onLogins = base({ codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low', login: 'default, login-2', subscription: SUB, ran: NO_MODEL } })
 t('DS-470 AC1 the heading names the Codex logins the calls ran on', heading(onLogins).includes('refuter gpt-6.1-sol at low · on Codex logins default, login-2 ·'), true)
 t('DS-470 AC1 one login reads singular', heading(base({ codex: { login: 'login-2' } })).endsWith('refuted cross-vendor · on Codex login login-2'), true)
 t('DS-470 AC1 the counts are untouched', marker(onLogins), marker(base()))
 t('DS-470 a found login named after its folder is accepted', heading(base({ codex: { login: 'default, work@example.com' } })).endsWith('· on Codex logins default, work@example.com'), true)
 for (const login of ['', 'a\nb', 'a, ', ' a', 7]) t(`DS-470 a login that is not a name is refused: ${JSON.stringify(login)}`, refused(base({ codex: { login } })), 'codex.login names the Codex logins the calls ran on, as desk-codex prints them, comma-separated')
-const bySub = base({ codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low', login: 'login-2', subscription: '#4 Codex Pro' } })
+const bySub = base({ codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low', login: 'login-2', subscription: '#4 Codex Pro', ran: NO_MODEL } })
 t('DS-1278 AC6 the verdict names the subscription that reviewed it by number and plan', heading(bySub).endsWith('· on Codex login login-2 · reviewed by subscription #4 Codex Pro'), true)
 t('DS-1278 AC6 and so does the PR body line', methodLine(bySub).includes('· reviewed by subscription #4 Codex Pro'), true)
 t('DS-1278 AC6 a plan not recorded is accepted as desk-codex prints it', refused(base({ codex: { subscription: '#4 Codex (plan unknown)' } })), 'accepted')
@@ -90,6 +92,12 @@ t('DS-1451 AC3 a refuter on another model refutes nothing', refused(ranOn({ refu
   'codex.ran.refuter is gpt-5, not gpt-6.1-sol, the model config §3b Codex review names for the refuter, so its calls failed (desk-codex exit 77): no finding is refuted by codex; those it answered are UNREFUTED')
 t('DS-1451 a ran model that is not one name is refused', refused(ranOn({ finder: 'gpt 5' })), 'codex.ran.finder is the model desk-codex printed its finder calls ran ("desk-codex: ran <model> at <effort>")')
 t('DS-1451 an unknown ran role is refused', refused(ranOn({ probe: 'x' })), 'unknown field codex.ran.probe')
+t('DS-1451 AC2 a codex seat that ran on Codex with no model recorded is refused', refused(base({ codex: { finder: 'gpt-6.1-sol:medium', subscription: SUB } })),
+  'codex.ran.finder is required where the finder ran on Codex through desk-codex: add the model its calls printed ("desk-codex: ran <model> at <effort>"), or null where they printed "ran a model codex did not report"')
+t('DS-1451 AC2 so is a refuter that refuted a finding there', refused(ranOn({ finder: 'gpt-6.1-sol' }, { findings: [f()] })),
+  'codex.ran.refuter is required where the refuter ran on Codex through desk-codex: add the model its calls printed ("desk-codex: ran <model> at <effort>"), or null where they printed "ran a model codex did not report"')
+const unreported = ranOn({ finder: null, refuter: 'gpt-6.1-sol' })
+t('DS-1451 AC2 null where codex reported no model is accepted and named in no heading', [refused(unreported), heading(unreported).includes('· ran gpt-6.1-sol'), heading(unreported).includes('null')].join(), 'accepted,true,false')
 t('DS-1278 AC6 with the codex lever off (no codex settings recorded) none is required', refused(base()), 'accepted')
 // DS-1279 AC1: a Claude or Go reviewer's cold-read seat is same-vendor, read the diff, and names its subscription.
 for (const [vendor, sub] of [['claude', '#2 Claude Ultra'], ['opencode-go', '#7 OpenCode Go Plus']]) {

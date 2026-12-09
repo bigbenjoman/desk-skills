@@ -11,7 +11,8 @@ import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readdirSy
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import * as zlib from 'node:zlib';
-import { subscriptionsPath } from './desk-env.mjs';
+import { spawnSync } from 'node:child_process';
+import { repoSlug, stateDir, subscriptionsPath } from './desk-env.mjs';
 import { isDir, readSubscriptions, toolLogins } from './logins.mjs';
 
 const CODEX_WINDOWS = { five_hour: 300, seven_day: 10080 };
@@ -187,6 +188,24 @@ export function reviewCallEvidence({ dir, wt, since, now = Date.now() }) {
 export const reviewCallsPath = (state) => join(state, 'codex-review-calls.jsonl');
 export function logReviewCall(state, rec) {
   try { mkdirSync(state, { recursive: true }); appendFileSync(reviewCallsPath(state), `${JSON.stringify(rec)}\n`); return true; } catch { return false; }
+}
+
+// One review call on the Codex folder `dir` from checkout `wt`, started at `since` (ms), recorded: the
+// model it ran and the folder's weekly allowance, said through `say` and logged with the caller's
+// `fields` (role, checkout, login, subscription, want, want_effort). An answered call whose log names a
+// model other than `fields.want` is a mismatch.   -> { ran, mismatch }
+export function recordReviewCall({ dir, wt, since, answered, say, fields }) {
+  const { ran, allowance } = reviewCallEvidence({ dir, wt, since });
+  const mismatch = !!(answered && fields.want && ran.model != null && ran.model !== fields.want);
+  say(ran.model ? `ran ${ran.model}${ran.effort ? ` at ${ran.effort}` : ''}` : `ran a model codex did not report (${ran.why})`);
+  say(`allowance ${allowanceWords(allowance)}`);
+  let state = null, slug = null;
+  try { state = stateDir(); } catch { /* unlogged: stderr still says it */ }
+  try { slug = repoSlug(); } catch { /* no repo: logged without one */ }
+  const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  if (state) logReviewCall(state, { at: new Date().toISOString(), slug, ...fields, head: git.status === 0 ? git.stdout.trim() : null, dir,
+    ran: ran.model, ran_effort: ran.effort, answered, mismatch, allowance });
+  return { ran, mismatch };
 }
 
 // Every Codex login with its reading.  -> [{ login, reading }]

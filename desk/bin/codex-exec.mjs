@@ -16,7 +16,7 @@
 // 124 timed out (`codex-exec: timed out after <n>s` on stderr: the review records the seat as died,
 // "timed out"), 127 codex did not start, 1 no final message, 2 usage. After the call it says the model
 // codex's session log names and `codex-exec: allowance <the Codex folder's weekly reading>` on stderr,
-// and logs both in the state directory as desk-codex.mjs does.
+// and logs both in the state directory (codex-usage.mjs recordReviewCall).
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
@@ -210,25 +210,12 @@ async function review(rest) {
   const since = Date.now();
   const r = await readOnlyCall({ prompt, cd, timeout });
   const answered = reportCall(r, { say, timeout });
-  if (!r.error) await logAllowance({ E, say, cd, since, answered });
-}
-
-// After a review call on codex's own model, the model its session log names and the weekly allowance of
-// the Codex folder it ran on: said on stderr and logged as desk-codex logs its calls (codex-usage.mjs
-// logReviewCall), so every review that ran a Codex seat has the reading, with the lever off too.
-async function logAllowance({ E, say, cd, since, answered }) {
+  // On codex's own model, so nothing to mismatch: recorded so a review with the lever off has the reading too.
+  if (r.error) return;
   const U = await import('./codex-usage.mjs');
   const wt = cd ?? process.cwd();
-  const dir = U.codexHome();
-  const { ran, allowance } = U.reviewCallEvidence({ dir, wt, since });
-  if (ran.model) say(`ran ${ran.model}${ran.effort ? ` at ${ran.effort}` : ''}`);
-  say(`allowance ${U.allowanceWords(allowance)}`);
-  let state = null, slug = null;
-  try { state = E.stateDir(); slug = E.repoSlug(); } catch { /* unlogged: stderr still says it */ }
-  let head = null;
-  try { head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { /* not a checkout */ }
-  if (state) U.logReviewCall(state, { at: new Date().toISOString(), slug, role: 'review', checkout: wt, head, login: null, dir, subscription: null,
-    want: null, want_effort: null, ran: ran.model, ran_effort: ran.effort, answered, mismatch: false, allowance });
+  U.recordReviewCall({ dir: U.codexHome(), wt, since, answered, say,
+    fields: { role: 'review', checkout: wt, login: null, subscription: null, want: null, want_effort: null } });
 }
 
 if (isMain && process.argv[2] === 'review') review(process.argv.slice(3));

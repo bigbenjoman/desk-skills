@@ -61,7 +61,7 @@ import { secretDenies } from './bench.mjs';
 import { keyDenies } from './worker-endpoint.mjs';
 import { reviewWaitQuestion } from './review-wait.mjs';
 import { cdAndPrompt, claudeReviewCall, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
-import { allowanceWords, codexHome, logReviewCall, reviewCallEvidence } from './codex-usage.mjs';
+import { codexHome, recordReviewCall } from './codex-usage.mjs';
 
 // The model a Claude login reviews at; its effort is the role's from config §3b Codex review.
 const CLAUDE_REVIEW_MODEL = 'opus';
@@ -204,22 +204,12 @@ function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], 
   });
 }
 
-// A Codex call's evidence, said on stderr and logged in the state directory: the model its session log
-// says it ran and its login's weekly allowance after it. Where that model is not `want.model`, the one
-// config §3b Codex review names for the role, an answered call has failed: exit 77.
-//   -> whether the call still counts as answered
-const headOf = (wt) => { const r = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); return r.status === 0 ? r.stdout.trim() : null; };
+// A Codex call's evidence, said on stderr and logged in the state directory (codex-usage.mjs
+// recordReviewCall). Where the model it ran is not `want.model`, the one config §3b Codex review names
+// for the role, an answered call has failed: exit 77.   -> whether the call still counts as answered
 function observed(role, want, cd, since, answered) {
-  const wt = cd ?? process.cwd();
-  const dir = codexHome(pick.env);
-  const { ran, allowance } = reviewCallEvidence({ dir, wt, since });
-  const mismatch = answered && ran.model != null && ran.model !== want.model;
-  say(ran.model ? `ran ${ran.model}${ran.effort ? ` at ${ran.effort}` : ''}` : `ran a model codex did not report (${ran.why})`);
-  say(`allowance ${allowanceWords(allowance)}`);
-  let state = null;
-  try { state = E.stateDir(); } catch { /* unlogged: stderr still says it */ }
-  if (state) logReviewCall(state, { at: new Date().toISOString(), slug: repo(), role, checkout: checkout(), head: headOf(wt), login: onLogin(), dir, subscription: pick.label ?? null,
-    want: want.model, want_effort: want.effort, ran: ran.model, ran_effort: ran.effort, answered, mismatch, allowance });
+  const { ran, mismatch } = recordReviewCall({ dir: codexHome(pick.env), wt: cd ?? process.cwd(), since, answered, say,
+    fields: { role, checkout: checkout(), login: onLogin(), subscription: pick.label ?? null, want: want.model, want_effort: want.effort } });
   if (!mismatch) return answered;
   say(`codex ran ${ran.model}, not ${want.model}, the model config §3b Codex review names for the ${role === 'probe' ? 'refuter' : role}: this call failed (record the seat as died, "ran ${ran.model}, not ${want.model}")`);
   process.exitCode = 77;

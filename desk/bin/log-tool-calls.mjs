@@ -5,7 +5,8 @@
 //   toolOutcomes(text) -> [{ line, session, tool, input, denied, exit, text }]
 //   bashCalls(text)    -> [{ line, session, command, exit }], every Bash call with a result, 0 when it
 //                         did not error, null when it was refused
-//   codexCalls(text)   -> bashCalls narrowed to the review's desk-codex finder and refuter calls
+//   codexCalls(text)   -> bashCalls narrowed to the review's Codex seat calls: desk-codex finder and
+//                         refuter, and codex-exec.mjs review
 //   waitCalls(text)    -> [{ line, session, kind }], each desk-wait, ps, tail or TaskStop call
 export const DENIED = /Permission to use \S+.*\bdenied\b/;
 const EXIT = /^Exit code (\d+)/;
@@ -104,6 +105,7 @@ export function waitCalls(text) {
   return out;
 }
 
-// A review's call through desk-codex for a finder or a refutation, any path before it.
-const CODEX_CALL = /(?:^|[\s/;&|])desk-codex(?:\.mjs)?\s+(?:finder|refuter)(?:\s|$)/;
+// A review's Codex seat call, any path before it: through desk-codex for a finder or a refutation
+// (the codex lever on), or through codex-exec.mjs review (off), so both arms count their dead seats.
+const CODEX_CALL = /(?:^|[\s/;&|])(?:desk-codex(?:\.mjs)?\s+(?:finder|refuter)|codex-exec\.mjs\s+review)(?:\s|$)/;
 export const codexCalls = (text) => bashCalls(text).filter((c) => CODEX_CALL.test(c.command));

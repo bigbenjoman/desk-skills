@@ -308,6 +308,8 @@ export function tally(r) {
     if ('ran' in r.codex) {
       keysOf(r.codex.ran, CODEX_ROLES, 'codex.ran')
       for (const [role, model] of Object.entries(r.codex.ran)) {
+        // null: its calls printed "ran a model codex did not report", so there is no model to compare.
+        if (model === null) continue
         if (!CODEX_MODEL.test(String(model))) no(`codex.ran.${role} is the model desk-codex printed its ${role} calls ran ("desk-codex: ran <model> at <effort>")`)
         // A call on another model than the row names has failed (desk-codex exit 77): never a clean seat.
         const want = role in r.codex ? String(r.codex[role]).split(':')[0] : null
@@ -327,6 +329,11 @@ export function tally(r) {
     // before desk-codex named subscriptions has none a worker could truthfully add.
     const desk = CODEX_ROLES.some((role) => role in r.codex)
     if (desk && !r[SAVED_ROUND] && !('subscription' in r.codex) && [...seats.values()].some((s) => (s.vendor === 'codex' || s.role === 'codex') && s.status === 'ran')) no('codex.subscription is required where a codex seat ran through desk-codex: add the subscription its calls printed ("desk-codex: on subscription #4 Codex Pro")')
+    // So is the model each role's calls on Codex ran, which the record names (DS-1451 AC2): a finder seat
+    // that ran there, and a refuter that refuted a finding. null where codex reported none.
+    const onCodex = { finder: [...seats.values()].some((s) => s.role === 'codex' && (s.vendor ?? 'codex') === 'codex' && s.status === 'ran'),
+      refuter: !!r.findings?.some?.((f) => f?.refuted_by === 'codex') }
+    if (desk && !r[SAVED_ROUND]) for (const role of CODEX_ROLES) if (onCodex[role] && role in r.codex && !(r.codex.ran && role in r.codex.ran)) no(`codex.ran.${role} is required where the ${role} ran on Codex through desk-codex: add the model its calls printed ("desk-codex: ran <model> at <effort>"), or null where they printed "ran a model codex did not report"`)
   }
   // Correctness fires on every review, so a results file without it is a run that never finished.
   if (!seats.has('correctness')) no('seats must include correctness, which runs on every review')
@@ -619,7 +626,7 @@ const codexRuns = (t) => {
   const runs = CODEX_ROLES.filter((role) => t.codex?.[role]).map((role) => `${role} ${t.codex[role].replace(':', ' at ')}${risky(role)}`)
   const on = (t.codex?.login ? ` · on Codex login${t.codex.login.includes(',') ? 's' : ''} ${t.codex.login}` : '')
     + (t.codex?.subscription ? ` · reviewed by subscription ${t.codex.subscription}` : '')
-    + (t.codex?.ran ? ` · ran ${[...new Set(Object.values(t.codex.ran))].join(', ')}` : '')
+    + (Object.values(t.codex?.ran ?? {}).some((m) => m != null) ? ` · ran ${[...new Set(Object.values(t.codex.ran).filter((m) => m != null))].join(', ')}` : '')
   return runs.length ? ` · codex ${runs.join(', ')}${on}` : on
 }
 
