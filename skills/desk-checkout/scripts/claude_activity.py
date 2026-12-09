@@ -79,6 +79,8 @@ PR_URL = re.compile(r"github\.com/[\w.-]+/[\w.-]+/pull/(\d+)")
 SELF_MARKER = "desk-checkout"
 # What a session produced, read from the result of the tool call that made it.
 ARTIFACT_URL = re.compile(r"https://claude\.ai/(?:code/)?artifact/[\w-]+")
+# An artifact tool action or name part that only looks at artifacts, or removes one: never a publish.
+ARTIFACT_LOOK = re.compile(r"(?:^|[^a-z])(?:read|list|get|view|search|open|pin|unpin|delete|remove|download|quickstart|comments?)(?:[^a-z]|$)")
 ANY_KEY = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
 ISSUE_URL = re.compile(r"github\.com/[\w.-]+/[\w.-]+/issues/(\d+)")
 TICKET_TOOL = re.compile(r"(?:^|_)create_?(?:jira_?)?(?:issue|ticket|work_?item)s?$", re.I)
@@ -220,22 +222,30 @@ def scope_suffix(cwd):
 
 def output_kind(tool):
     """"artifact", "ticket" or "pr" for a tool call that publishes an artifact, creates a tracker
-    ticket or opens a PR; None for any other."""
+    ticket or opens a PR; "url" for any other call, whose result counts only for an artifact link it
+    names; None for a call that only looks at artifacts (a read, list or the like), whose result
+    counts for nothing."""
     name, args = tool.get("name") or "", tool.get("input") or {}
-    if name == "Artifact":
-        return "artifact" if args.get("action") in (None, "publish") and not args.get("asset") else None
+    if "artifact" in name.lower():
+        # Any tool whose name holds Artifact (the built-in one, a prefixed or MCP one) publishes,
+        # but for an action or name that only reads, lists, opens or removes, or an asset upload.
+        action = str(args.get("action") or "")
+        if ARTIFACT_LOOK.search(action) or ARTIFACT_LOOK.search(name.lower().replace("artifact", " ")) \
+                or args.get("asset"):
+            return None
+        return "artifact"
     if name == "Bash":
         cmd = args.get("command") or ""
         if TICKET_CMD.search(cmd):
             return None if re.search(r"\s--check\b", cmd) else "ticket"  # desk-jira's dry run creates nothing
         if PR_CMD.search(cmd) or (PR_API.search(cmd) and not re.search(r"(?:-X\s*|--method[\s=])GET\b", cmd)):
             return "pr"
-        return None
+        return "url"
     if PR_TOOL.search(name):
         return "pr"
     if TICKET_TOOL.search(name):
         return "ticket"
-    return None
+    return "url"
 
 
 def result_text(block):
@@ -251,7 +261,7 @@ def outputs_in(kind, text, error=False):
     (desk-jira's read-back, or a later create-batch row)."""
     if error and kind != "ticket":
         return []
-    if kind == "artifact":
+    if kind in ("artifact", "url"):  # any other tool's result counts for the artifact link it names
         return ARTIFACT_URL.findall(text)[:1]
     if kind == "pr":
         found = PR_URL.findall(text) or re.findall(r'"number"\s*:\s*(\d+)', text)
@@ -318,8 +328,9 @@ def note_outputs(entry, made, outputs):
         elif entry.get("type") == "user" and c.get("type") == "tool_result":
             kind = made.pop(c.get("tool_use_id"), None)
             for out in outputs_in(kind, result_text(c), bool(c.get("is_error"))) if kind else ():
-                if (kind, out) not in outputs:
-                    outputs.append((kind, out))
+                item = ("artifact" if kind == "url" else kind, out)
+                if item not in outputs:
+                    outputs.append(item)
 
 
 def read_agents(path, since, until):
