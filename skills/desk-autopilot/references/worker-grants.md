@@ -92,7 +92,7 @@ settings leave it out. An answer that approves nothing records no grant.
 
 **No grant unlocks the fixed refusals.** A write under the worktree's `.claude/`, a write allowed only
 by a `Write(...)` rule, anything in your own settings, and `gh api` are refused by the harness or the
-launcher whatever §3 or a worker's settings say (the Stage 3 worker contract lists them), and no
+launcher whatever §3 or a worker's settings say (the worker contract's Stage 3 commands file lists them), and no
 worker settings ever allow `aws`, `ssm`, `curl` or `wget`. A park on
 one is answered by opening an interactive `/desk-ticket` session, never by adding an allow rule and
 requeueing: the worker would only park again. desk-needs-you offers such a park as a session item,

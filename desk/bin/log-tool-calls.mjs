@@ -7,6 +7,7 @@
 //                         did not error, null when it was refused
 //   codexCalls(text)   -> bashCalls narrowed to the review's desk-codex finder and refuter calls
 //   waitCalls(text)    -> [{ line, session, kind }], each desk-wait, ps, tail or TaskStop call
+//   deskReads(text)    -> [{ session, bytes }], per start, the desk skill file bytes Read before its first edit
 export const DENIED = /Permission to use \S+.*\bdenied\b/;
 const EXIT = /^Exit code (\d+)/;
 export const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.map((x) => x?.text ?? '').join('\n') : '');
@@ -80,6 +81,35 @@ export function bashCalls(text) {
     const m = error && !denied ? EXIT.exec(body.trim()) : null;
     return { line, session, command: String(input?.command ?? ''), exit: !error ? 0 : m ? Number(m[1]) : null };
   });
+}
+
+// Per start (one per init event, in order), the bytes of desk skill files (a path under a
+// `skills/desk-<name>/` directory) the worker Read before its first Edit, Write or NotebookEdit call,
+// counted from each Read's result text: [{ session, bytes }].
+const DESK_SKILL_FILE = /\/skills\/desk-[^/]+\//;
+const EDITS = new Set(['Edit', 'Write', 'NotebookEdit', 'MultiEdit']);
+export function deskReads(text) {
+  const out = [];
+  const reads = new Map();
+  let cur = null;
+  for (const raw of String(text ?? '').split('\n')) {
+    let d;
+    try { d = JSON.parse(raw); } catch { continue; }
+    if (d?.type === 'system' && d.subtype === 'init') { cur = { session: d.session_id ?? null, bytes: 0, edited: false }; out.push(cur); continue; }
+    if (!cur || cur.edited) continue;
+    if (d?.type === 'assistant') {
+      for (const c of d.message?.content ?? []) {
+        if (c?.type !== 'tool_use') continue;
+        if (EDITS.has(c.name)) { cur.edited = true; break; }
+        if (c.name === 'Read' && DESK_SKILL_FILE.test(String(c.input?.file_path ?? ''))) reads.set(c.id, cur);
+      }
+    } else {
+      for (const { id, failed, text: body } of resultsIn(d)) {
+        if (reads.get(id) === cur && !failed) cur.bytes += Buffer.byteLength(body);
+      }
+    }
+  }
+  return out.map(({ session, bytes }) => ({ session, bytes }));
 }
 
 // The calls a worker spends waiting on its own suite or the test lock, so a report can count them per

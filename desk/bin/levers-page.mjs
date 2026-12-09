@@ -445,6 +445,7 @@ const WHAT = Object.freeze({
   'worker-model': 'Runs a ticket’s workers on another model.',
   'question-handling': 'Changes how a worker handles a question before it parks.',
   'handoff-threshold': 'Hands a long session to a fresh worker once it reaches a set size.',
+  'start-text': 'Starts a resumed worker with only the desk text it needs.',
   ledger: 'Records every queue change in a ticket log beside queue.json.',
   'liveness-lock-aware': 'Stops flagging a worker as not progressing while it only waits on its tests.',
   'progress-budget': 'Gives a ticket fix tries while each one makes progress, up to six.',
@@ -563,6 +564,7 @@ const OFF = Object.freeze({
   effort: 'Every step uses the usual thinking',
   'finder-model': 'Finders stay on their usual model',
   'worker-model': 'Workers stay on their usual model',
+  'start-text': 'Resumed workers read the whole Stage 3 file',
   ledger: 'Queue changes are not logged beside queue.json',
   'ledger-record': 'queue.json is not restored from the ticket log',
   'liveness-lock-aware': 'A worker waiting on its suite or the test lock is still flagged as not progressing',
@@ -685,6 +687,17 @@ function armTables(lever, view) {
     out.push(dataTable('Handoffs, by threshold', 'Per ticket: what it cost and how many times its worker handed off to a fresh session, each threshold against the baseline.',
       [{ label: 'Threshold' }, { label: 'Tickets', num: true }, { label: '$ per ticket', num: true }, { label: 'vs baseline', num: true }, { label: 'Handoffs per ticket', num: true }],
       handoffs.map((r) => ({ head: head(r, 'threshold'), rows: valueRows(r, (a) => `${a}%`, (a, x) => esc(String(x.handoffs_per_ticket ?? DASH))) })), 'handoffs-h'));
+  }
+  const startText = mine('start_text');
+  if (startText.length) {
+    out.push(dataTable('Desk text loaded per start, by arm', 'Per start: the bytes of desk text it loaded (its system prompt, first message and agents file, and the desk skill files it read before its first edit), each arm against the baseline.',
+      [{ label: 'Arm' }, { label: 'Tickets', num: true }, { label: 'Starts', num: true }, { label: 'Bytes per start', num: true }, { label: 'vs baseline', num: true }],
+      startText.map((r) => {
+        const base = r.arms[r.baseline];
+        const order = [...(base ? [r.baseline] : []), ...Object.keys(r.arms).filter((a) => a !== r.baseline)];
+        return { head: head(r, 'arm'), rows: order.map((a) => { const x = r.arms[a]; return [esc(a === r.baseline ? `${a} (baseline)` : a), String(x.tickets), String(x.starts), tokenCount(x.bytes_per_start),
+          a === r.baseline ? DASH : pctVs(x.bytes_per_start, base?.bytes_per_start)]; }) };
+      }), 'start-text-h'));
   }
   const values = mine('values');
   if (values.length) {

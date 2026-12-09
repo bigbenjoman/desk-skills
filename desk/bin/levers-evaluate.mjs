@@ -95,6 +95,11 @@ const r4 = (v) => (v == null || !Number.isFinite(v) ? null : Math.round(v * 1e4)
 
 // ---- what a row measures -----------------------------------------------------------------------------
 const bytesStarts = (r) => (r.start_records ?? []).filter((s) => Number.isFinite(s.system_bytes) && Number.isFinite(s.prompt_bytes));
+// The desk text a start loaded: its system prompt, first message and --agents file, and the desk skill
+// files it Read before its first edit. Only starts with all four recorded count.
+const DESK_BYTES = ['system_bytes', 'prompt_bytes', 'agents_bytes', 'desk_read_bytes'];
+const deskStarts = (r) => (r.start_records ?? []).filter((s) => DESK_BYTES.every((k) => Number.isFinite(s[k])));
+export const deskBytes = (r) => deskStarts(r).reduce((n, s) => n + DESK_BYTES.reduce((m, k) => m + s[k], 0), 0);
 // Each trialled lever's mechanism metric as a rate: the sum of `num` over the sum of `den` per arm.
 // `merged`: dollars per ticket, read on merged tickets only, as the cost estimate is.
 export const MECHANISMS = Object.freeze({
@@ -110,6 +115,7 @@ export const MECHANISMS = Object.freeze({
   'question-handling': { num: (r) => r.ask_usd, den: () => 1 },
   'handoff-threshold': { num: (r) => r.cost, den: () => 1, merged: true },
   'worker-model': { num: (r) => r.cost, den: () => 1, merged: true },
+  'start-text': { num: deskBytes, den: (r) => deskStarts(r).length },
 });
 
 // The tickets a lever is weighed on, by the registry's `rows`: every ticket unless it names some.
@@ -278,6 +284,14 @@ const costByArm = (rows, value, baseline, more = () => ({})) =>
 
 export function handoffReport(rows, value, baseline) {
   return costByArm(rows, value, baseline, (rs) => ({ handoffs_per_ticket: per(rs, (r) => fin(r.handoffs)) }));
+}
+// Per arm of the start-text lever's tickets: the tickets, the starts with every desk text figure
+// recorded, and desk text bytes loaded per such start (deskBytes), what its row shows for each arm.
+export function startTextReport(rows, value, baseline) {
+  return byArm(namedArms(rows, value, baseline), (rs) => {
+    const starts = rs.reduce((n, r) => n + deskStarts(r).length, 0);
+    return { tickets: rs.length, starts, bytes_per_start: starts ? Math.round(rs.reduce((n, r) => n + deskBytes(r), 0) / starts) : null };
+  });
 }
 // The same per value of a model lever (lever-registry.mjs `model`): the tickets and dollars per ticket,
 // and for each value but the baseline its own decision against the baseline (`decided`, by value).
@@ -885,6 +899,7 @@ export function evaluate({
         ...(incomplete.length ? { missing: incomplete } : {}), ...(audits ? { audits } : {}),
         ...(reg.rows === ASKING ? { ask_report: askReport(used) } : {}),
         ...(lever === 'handoff-threshold' ? { handoff_report: handoffReport(merged(used).map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline) } : {}),
+        ...(lever === 'start-text' ? { start_text_report: startTextReport(used.map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline) } : {}),
         ...(reg.model ? { value_report: valueReport(merged(used).map((x) => ({ ...x, lever })), s.value ?? null, reg.baseline, Object.fromEntries(Object.entries(perValue ?? {}).map(([v, x]) => [v, x.d]))) } : {}),
         ...(perValue ? { value: d.value, baseline: reg.baseline, p_required: pRequired, values: Object.fromEntries(Object.entries(perValue).map(([v, x]) => [v, { n: x.n, mechanism: x.mechanism, cost: x.cost, time: x.time, guardrails: x.guardrails, decision: x.d.decision, reason_code: x.d.reason_code, reason: x.d.reason }])) } : {}),
         ...evidence, desk_commit_range: range, claude_versions: versions, inputs_age_s: inputsAge(r, now),

@@ -10,7 +10,7 @@
 //       admitted earlier, so rows plus carried_in equal the report's total for the same --days, and
 //       `rework` is the rows' cost-weighted rework share by cause (rework.mjs)
 //   node phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex>] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>]
-//       [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--log <worker log>]
+//       [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]
 //       one JSON line for spawn-worker.sh to append to $DESK_STATE/workers/<KEY>.runs.jsonl, and with
 //       --log the desk_spawn line worker-cost.mjs reads appended to that log
 //
@@ -37,7 +37,7 @@ import { parkClass } from './failure-class.mjs';
 import { sizeOf } from './desk-q-eta.mjs';
 import { pinDisagrees } from './lever-pin.mjs';
 import { ticketRework, reworkSummary } from './rework.mjs';
-import { toolOutcomes, codexCalls, waitCalls } from './log-tool-calls.mjs';
+import { toolOutcomes, codexCalls, waitCalls, deskReads } from './log-tool-calls.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { quantile } from './quantile.mjs';
 import { readQueue as readQueueFile, reworked } from './batch-state.mjs';
@@ -56,8 +56,8 @@ export function claudeVersion(run = () => spawnSync('claude', ['--version'], { e
 
 // One worker start: when, which session and stage, its model and effort, the desk commit installed,
 // the levers on, the claude version, a hash of each lever's installed code (and any listed file that
-// was missing), and the bytes of the system prompt and first message it was handed.
-export function spawnLine({ ticket, session, attempt = null, runner = null, subscription = null, stage = null, model = null, effort = null, endpoint = null, endpointUrl = null, modelFallback = null, modelFallbackWhy = null, finderFallback = null, systemBytes = null, promptBytes = null, now = new Date(),
+// was missing), and the bytes of the system prompt, first message and --agents file it was handed.
+export function spawnLine({ ticket, session, attempt = null, runner = null, subscription = null, stage = null, model = null, effort = null, endpoint = null, endpointUrl = null, modelFallback = null, modelFallbackWhy = null, finderFallback = null, systemBytes = null, promptBytes = null, agentsBytes = null, now = new Date(),
   installed = readInstalled(), levers = E.levers(), claude = claudeVersion(), fingerprints = leverFingerprints() }) {
   const n = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
   return JSON.stringify({
@@ -77,7 +77,7 @@ export function spawnLine({ ticket, session, attempt = null, runner = null, subs
     ...(finderFallback ? { finder_fallback: finderFallback } : {}),
     desk_commit: installed?.commit ?? null, levers: levers.on, unknown_levers: levers.unknown,
     claude_version: claude, lever_fp: fingerprints.fp, lever_fp_missing: fingerprints.missing,
-    system_bytes: n(systemBytes), prompt_bytes: n(promptBytes),
+    system_bytes: n(systemBytes), prompt_bytes: n(promptBytes), agents_bytes: n(agentsBytes),
   });
 }
 
@@ -208,12 +208,15 @@ function ticketFacts(state, t, from, records) {
   const x = { logs, c, input: 0, output: 0, cost: c?.preflight.cost ?? 0, parks: 0, parkClasses: {}, reviewRounds: 0, denials: {},
     readings: [], badReadings: 0, starts: [], codexCalls: 0, codexDead: 0, waitCalls: {} };
   const starts = {};
+  // Per session, the desk skill bytes each of its starts read before its first edit, in log order.
+  const reads = {};
   for (const file of logs) {
     let text = '';
     try { text = readLogFile(file); } catch { continue; }
     const u = logUsage(text);
     if (u) for (const k of ['input', 'output', 'cost']) x[k] += u[k];
     const l = logFacts(text);
+    for (const r of deskReads(text)) (reads[r.session ?? ''] ??= []).push(r.bytes);
     x.parks += l.parks;
     add(x.parkClasses, l.parkClasses);
     x.reviewRounds += l.reviewRounds;
@@ -229,15 +232,17 @@ function ticketFacts(state, t, from, records) {
   // A start counts as recorded only against a record of its own session, one record per start.
   for (const [sid, n] of Object.entries(starts)) {
     const mine = sid ? records.filter((r) => r.ticket === t.key && r.session === sid).slice(-n) : [];
-    x.starts.push(...mine.map((record) => ({ sid, record })), ...Array(n - mine.length).fill({ sid, record: null }));
+    const own = reads[sid] ?? [];
+    x.starts.push(...[...mine, ...Array(n - mine.length).fill(null)].map((record, i) => ({ sid, record, read: own[i] ?? null })));
   }
   return x;
 }
 // A ticket's starts as its per-ticket row records them, from ticketFacts' session-matched starts.
-const startRecords = (x) => x.starts.map(({ sid, record: s }) => ({
+const startRecords = (x) => x.starts.map(({ sid, record: s, read }) => ({
   at: s?.at ?? null, session: sid || null, stage: s?.stage ?? null, desk_commit: s?.desk_commit ?? null,
   levers: Array.isArray(s?.levers) ? s.levers : null, claude_version: s?.claude_version ?? null,
   lever_fp: s?.lever_fp ?? null, system_bytes: s?.system_bytes ?? null, prompt_bytes: s?.prompt_bytes ?? null,
+  agents_bytes: s?.agents_bytes ?? null, desk_read_bytes: read ?? null,
   ...(s?.model_fallback ? { model_fallback: s.model_fallback } : {}),
   ...(s?.finder_fallback ? { finder_fallback: s.finder_fallback } : {}),
 }));
@@ -660,11 +665,11 @@ if (isMain()) {
     if (args[0] === 'spawn-line') {
       const ticket = opt('--ticket');
       const session = opt('--session');
-      if (!ticket || !session) { console.error('usage: phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex>] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--log <worker log>]'); process.exit(2); }
+      if (!ticket || !session) { console.error('usage: phase0-report.mjs spawn-line --ticket <KEY> --session <id> [--attempt <id>] [--runner <claude|codex>] [--subscription <name>] [--stage <s>] [--model <m>] [--endpoint <provider> --endpoint-url <url>] [--model-fallback <m> [--model-fallback-why <why>]] [--finder-fallback <m>] [--effort <e>] [--system-bytes <n>] [--prompt-bytes <n>] [--agents-bytes <n>] [--log <worker log>]'); process.exit(2); }
       const start = { session, stage: opt('--stage'), model: opt('--model'), effort: opt('--effort') };
       if (opt('--log')) { try { appendFileSync(opt('--log'), spawnEvent(start)); } catch { /* a record that cannot be written never stops a spawn */ } }
       console.log(spawnLine({ ticket, ...start, attempt: opt('--attempt'), runner: opt('--runner'), subscription: opt('--subscription'), endpoint: opt('--endpoint'), endpointUrl: opt('--endpoint-url'), modelFallback: opt('--model-fallback'), modelFallbackWhy: opt('--model-fallback-why'),
-        finderFallback: opt('--finder-fallback'), systemBytes: opt('--system-bytes'), promptBytes: opt('--prompt-bytes') }));
+        finderFallback: opt('--finder-fallback'), systemBytes: opt('--system-bytes'), promptBytes: opt('--prompt-bytes'), agentsBytes: opt('--agents-bytes') }));
     } else if (args.includes('--per-ticket')) {
       const usage = 'usage: phase0-report.mjs --per-ticket [--json] [--days <n> | --since <iso> [--until <iso>]] [--no-ci]';
       const until = opt('--until') == null ? Date.now() : Date.parse(opt('--until'));

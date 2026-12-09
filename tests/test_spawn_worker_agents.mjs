@@ -1,12 +1,12 @@
 // suite: spawn worker agents (a spawned worker can run desk-review's learned-checks step, and gets its named review agents with no .claude/agents)
 // layer: L2
-// covers: desk/bin/spawn-worker.sh desk/bin/worker-settings.mjs desk/bin/worker-agents.mjs desk/bin/review-misses.mjs skills/desk-review/references/** skills/desk-autopilot/references/worker-contract-stage-3.md
+// covers: desk/bin/spawn-worker.sh desk/bin/worker-settings.mjs desk/bin/worker-agents.mjs desk/bin/review-misses.mjs skills/desk-review/references/** skills/desk-autopilot/references/worker-contract-stage-3.md skills/desk-autopilot/references/worker-contract-stage-3-commands.md
 // spawn-worker.sh is run in a dry run through a stub claude that records its argv, in a repo with no
 // .claude/agents. The --settings file it launched the worker with allows the review-misses.mjs command
 // desk-review's Phase 3 names, run alone, and denies no form of it; desk-review says what to write when
 // that step is refused anyway. The --agents file holds every named agent desk-review dispatches, and
 // desk-review says that is how they arrive. Scratch HOME and repo only.
-import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync, statSync, chmodSync, cpSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync, mkdirSync, existsSync, statSync, chmodSync, cpSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -116,6 +116,37 @@ t('AC3 desk-review says the agents may come through --agents with no .claude/age
 t('AC3 and that the review runs the same way', /the review runs exactly as it does with the files on disk/.test(flat(review)), true);
 const contract = flat(readFileSync(join(root, 'skills', 'desk-autopilot', 'references', 'worker-contract-stage-3.md'), 'utf8'));
 t('AC3 the worker contract does not read an absent .claude/agents as a fault', /come through `--agents`, so no `\.claude\/agents\/` is expected/.test(contract), true);
+
+// ---- DS-1437: the start-text lever. A resumed start on the diet arm is pointed at its stage's file and the
+// Stage 3 command forms alone; on the config arm, or with no value, its prompt is today's. The preflight's
+// agent check names exactly the agents the --agents file holds.
+const argsOf = (extra, log) => {
+  spawnSync('bash', [join(root, 'desk/bin/spawn-worker.sh'), 'fix-thing', join(T, 'repo'), SID],
+    { cwd: join(T, 'repo'), env: { ...env(), STUB_LOG: join(T, log), ...extra }, encoding: 'utf8', timeout: 60000 });
+  const p = join(T, `${log}.0`);
+  for (let i = 0; i < 50 && !(existsSync(p) && statSync(p).size); i++) spawnSync('sleep', ['0.1']);
+  return existsSync(p) ? readFileSync(p, 'utf8').split('\0').slice(0, -1) : [];
+};
+const pinned = (value) => writeFileSync(join(T, 'queue.json'), JSON.stringify({ tickets: { 'fix-thing': { key: 'fix-thing', state: 'running',
+  levers: { set: value ? ['start-text'] : [], arms: value ? { 'start-text': value } : {}, ...(value ? { values: { 'start-text': value } } : {}) } } } }));
+const promptOf = (a) => a[a.indexOf('-p') + 1] ?? '';
+const CMDS = join(root, 'skills', 'desk-autopilot', 'references', 'worker-contract-stage-3-commands.md');
+const TODAY = 'read the contract\'s stage file for Stage 4b and its Stage 3 file, whose §6 holds every command form you may run (a dev server\'s included), check git status';
+pinned('diet');
+const diet = promptOf(argsOf({ AUTOPILOT_START_STAGE: '4b' }, 'st-diet'));
+t('DS-1437 AC2 a diet start resumed at a stage reads its stage\'s file and the Stage 3 command-forms file', diet.includes(`read the contract's stage file for Stage 4b and its Stage 3 commands file, ${CMDS}, which holds every command form you may run`), true);
+t('DS-1437 AC2 and is pointed at no whole Stage 3 file', [diet.includes('its Stage 3 file'), diet.includes('worker-contract-stage-3.md')], [false, false]);
+pinned('config');
+t('DS-1437 AC3 a config start resumed at a stage gets today\'s prompt', promptOf(argsOf({ AUTOPILOT_START_STAGE: '4b' }, 'st-config')).includes(TODAY), true);
+pinned(null);
+t('DS-1437 AC3 and so does a ticket with no value', promptOf(argsOf({ AUTOPILOT_START_STAGE: '4b' }, 'st-none')).includes(TODAY), true);
+pinned('diet');
+t('DS-1437 a diet start at Stage 0 gets the same prompt as any', promptOf(argsOf({}, 'st-fresh')).includes('Work the ticket with the desk-ticket skill.'), true);
+rmSync(join(T, 'queue.json'));
+const pre = argsOf({ AUTOPILOT_PREFLIGHT: '1' }, 'st-pre');
+const checked = (/^AGENTS=OK or AGENTS=BLOCKED[^\n]*: ([^\n]*)/m.exec(promptOf(pre))?.[1] ?? '').trim().split(/\s+/).filter(Boolean).sort();
+const filed = Object.keys(json(pre[pre.indexOf('--agents') + 1])).sort();
+t('DS-1437 AC4 the preflight\'s agent check lists the same names as the agents file', [checked.length > 0, JSON.stringify(checked)], [true, JSON.stringify(filed)]);
 
 // ---- issue-1924 AC5: a fix try's own effort (AUTOPILOT_EFFORT, a Fable escalation try's) reaches claude
 // as --effort, over the effort row; a value claude does not take is ignored, and none passes no --effort.

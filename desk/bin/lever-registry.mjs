@@ -192,6 +192,16 @@ export const ENTRIES = Object.freeze({
     code: [code('hooks/desk-handoff.py'), code('desk/bin/handoff.mjs')],
     preconditions: [Object.freeze({ id: 'worker-location', want: 'local', status: 'needs local workers', why: 'the handoff hook runs in a local worker; a cloud worker never takes it' })],
   },
+  // What a worker start loads of desk's own text: `config` tells a session resumed at a stage to read
+  // its stage's file and the whole Stage 3 file; `diet` its stage's file and the Stage 3 command-forms
+  // file alone. Weighed on desk text bytes per start (levers-evaluate.mjs deskBytes).
+  'start-text': {
+    layer: 'low-risk', trialled: true, values: ['config', 'diet'], baseline: 'config',
+    mechanism: metric('desk text bytes loaded per start', 0.1),
+    trips: [POST_MERGE_REVERT],
+    code: [code('desk/bin/spawn-worker.sh', 'start text')],
+    preconditions: [],
+  },
   // The ticket ledger only records queue writes beside queue.json, which stays the truth, so it is not
   // trialled: it is pinned on where a repo wants the log.
   ledger: {

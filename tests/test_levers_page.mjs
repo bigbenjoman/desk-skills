@@ -518,6 +518,18 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
     [rowIn(sec, 'config (baseline)').includes(cellsN('30', '$4.00', '—', '2')), rowIn(sec, '20%').includes(cellsN('30', '$3.00', '−25%', '3.5')), rowIn(sec, '45%').includes(cellsN('30', '$4.40', '+10%', '1'))].join(' '), 'true true true');
   t('AC8 an old #handoffs-h link lands on the handoff-threshold page', run(pages['index.html'], { hash: '#handoffs-h' }).replaced, 'lever-handoff-threshold.html#handoffs-h');
 }
+// DS-1437 AC7: the start-text lever's page shows desk text bytes loaded per start for each arm.
+{
+  const report = { config: { tickets: 30, starts: 90, bytes_per_start: 60000 }, diet: { tickets: 30, starts: 84, bytes_per_start: 45000 } };
+  const built = withEval({ ...ev('start-text', { state: 'trial', on: 30, off: 30 }), start_text_report: report });
+  t('DS-1437 AC7 the view carries each repo\'s latest per-arm start-text report, with its baseline', j((built.panels.start_text?.repos ?? []).map((r) => [r.name, r.lever, r.baseline, Object.keys(r.arms)])), j([['desk-skills', 'start-text', 'config', ['config', 'diet']]]));
+  const pages = P.renderPages(built);
+  const sec = secOf(pages['lever-start-text.html'], 'start-text-h');
+  t('DS-1437 AC7 the baseline first, then diet', [...sec.matchAll(/<th scope="row">([^<]+)<\/th>/g)].map((m) => m[1]).join(','), 'config (baseline),diet');
+  t('DS-1437 AC7 each arm\'s tickets, starts, bytes per start and change against the baseline',
+    [rowIn(sec, 'config (baseline)').includes(cellsN('30', '90', '60,000', '—')), rowIn(sec, 'diet').includes(cellsN('30', '84', '45,000', '−25%'))].join(' '), 'true true');
+  t('DS-1437 AC7 no other lever page has the table', Object.entries(pages).filter(([f, h]) => f !== 'lever-start-text.html' && h.includes('id="start-text-h"')).length, 0);
+}
 {
   const report = { config: { tickets: 40, usd_per_ticket: 10 }, sonnet: { tickets: 40, usd_per_ticket: 6, decision: 'hold', reason: 'blind audits are due and not yet recorded' },
     haiku: { tickets: 40, usd_per_ticket: 12, decision: 'revert', reason: 'acceptance dropped past its margin' } };

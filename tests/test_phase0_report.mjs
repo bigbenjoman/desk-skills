@@ -32,7 +32,7 @@ const levers = (cfg, ...a) => execFileSync('node', [ENV_BIN, 'levers', ...a], { 
 const noRow = config('');
 t('AC5: no levers row: every lever is off', LEVERS.map((l) => levers(noRow, l)).every((v) => v === 'off'), true);
 const valued = LEVERS.filter((l) => isValued(REGISTRY[l]));
-t('AC5: no levers row: a lever with more than two arms reads off, not its baseline', `${valued.length} ${valued.map((l) => levers(noRow, l)).join(' ')}`, `4 ${valued.map(() => 'off').join(' ')}`);
+t('AC5: no levers row: a lever with more than two arms reads off, not its baseline', `${valued.length} ${valued.map((l) => levers(noRow, l)).join(' ')}`, `5 ${valued.map(() => 'off').join(' ')}`);
 t('AC5: no levers row: nothing on', levers(noRow).split('\n')[0], 'on: none');
 t('AC5: the template TODO is off', levers(config('| Phase 0 levers | `none` | `TODO` (names) |'), 'codex'), 'off');
 t('AC5: none is off', levers(config('| Phase 0 levers | `none` | `none` |')).split('\n')[0], 'on: none');
@@ -107,6 +107,26 @@ t('AC8: the spawn line records the levers on', JSON.stringify(line.levers), '["e
 t('AC8: no installed commit is null, never a guess', line.desk_commit, null);
 t('AC8: an empty byte count is null', `${line.system_bytes} ${line.prompt_bytes} ${line.stage}`, '12 null 4b');
 t('AC8: records are read back', spawnRecords(S).length, 2);
+t('DS-1437 the spawn line records the --agents file\'s bytes, null when not passed', `${JSON.parse(spawnLine({ ticket: 'Z-1', session: 's', installed: null, levers: { on: [], unknown: [] }, agentsBytes: '4096' })).agents_bytes} ${line.agents_bytes}`, '4096 null');
+// DS-1437: per start, the desk skill files a worker Read before its first edit, from its own log.
+{
+  const ev = (o) => JSON.stringify(o);
+  const read = (id, path) => ev({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Read', input: { file_path: path } }] } });
+  const res = (id, text, err = false) => ev({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: err, content: text }] } });
+  const edit = (id) => ev({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Edit', input: { file_path: '/wt/a.mjs' } }] } });
+  const init = (sid) => ev({ type: 'system', subtype: 'init', session_id: sid });
+  const log = [
+    init('r1'), read('a', '/h/.agents/skills/desk-autopilot/references/worker-contract-stage-4.md'), res('a', 'x'.repeat(100)),
+    read('b', '/wt/src/app.mjs'), res('b', 'y'.repeat(50)),
+    read('c', '/h/.agents/skills/desk-ticket/SKILL.md'), res('c', 'missing', true),
+    edit('d'), res('d', 'ok'),
+    read('e', '/h/.agents/skills/desk-pr/SKILL.md'), res('e', 'z'.repeat(70)),
+    init('r2'), read('f', '/h/.agents/skills/desk-autopilot/references/worker-contract-stage-3-commands.md'), res('f', 'é'.repeat(10)),
+  ].join('\n');
+  const { deskReads } = await import('../desk/bin/log-tool-calls.mjs');
+  t('DS-1437 a start counts the desk skill files it read before its first edit, by bytes, and no other file, failed read or later read',
+    JSON.stringify(deskReads(log)), JSON.stringify([{ session: 'r1', bytes: 100 }, { session: 'r2', bytes: 20 }]));
+}
 t('the spawn line records the effort', JSON.parse(spawnLine({ ticket: 'Z-1', session: 's', effort: 'high', installed: null, levers: { on: [], unknown: [] } })).effort, 'high');
 t('the spawn line reads default with no effort passed', line.effort, 'default');
 const fell = JSON.parse(spawnLine({ ticket: 'Z-1', session: 's', model: 'default', modelFallback: 'sonnet', installed: null, levers: { on: ['worker-model'], unknown: [] } }));
@@ -376,7 +396,7 @@ t('per-ticket AC3: CI reds on its own branch only', `${p1.ci_reds} ${JSON.string
 t('per-ticket AC3: distinct desk commits and the levers and claude version of each start',
   `${JSON.stringify(p1.desk_commits)} ${JSON.stringify(p1.start_records.map((s) => [s.session, s.levers, s.claude_version]))}`,
   '["feedface00112233"] [["ps-1",["codex"],"2.1.0 (Claude Code)"]]');
-t('per-ticket AC3: a start with no record is there with nothing filled in', JSON.stringify(rowOf('P-7').start_records), '[{"at":null,"session":"ps-7","stage":null,"desk_commit":null,"levers":null,"claude_version":null,"lever_fp":null,"system_bytes":null,"prompt_bytes":null}]');
+t('per-ticket AC3: a start with no record is there with nothing filled in', JSON.stringify(rowOf('P-7').start_records), '[{"at":null,"session":"ps-7","stage":null,"desk_commit":null,"levers":null,"claude_version":null,"lever_fp":null,"system_bytes":null,"prompt_bytes":null,"agents_bytes":null,"desk_read_bytes":0}]');
 const p5 = rowOf('P-5');
 t('per-ticket AC4: a run with no result event leaves the cost incomplete', `${p5.cost_complete} ${p5.unknown_runs} ${p5.runs}`, 'false 1 2');
 t('per-ticket AC4: and no estimate is filled in: the recorded run alone', p5.cost.toFixed(3), (1 + 5 * 0.37 + 0.002).toFixed(3));
