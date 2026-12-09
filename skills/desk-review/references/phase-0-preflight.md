@@ -62,10 +62,6 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   `desk-codex: on subscription <label>` (`#4 Codex Pro`): add `"subscription": "<label>"` to `codex`,
   so the verdict names the subscription that reviewed it. Exit 75 means no Codex login can take the call (the
   subscription is off, a pin names none, or its kind cannot review yet): codex is unusable for this run (below).
-  Exit 78 means config §3b Codex review names a model the Codex login's catalog does not list, and no
-  call ran: codex is unusable for this run too, and the `config fault:` line it printed (the row, the
-  role, the model and the models the login offers) goes to the user, or into a worker's
-  `AUTOPILOT_DONE`, since the row needs one of those models or `default`.
 - **A Claude login or an OpenCode Go subscription can be the reviews subscription.** desk-codex then runs
   every probe, finder and refuter call there (`claude -p`, read-only tools), never on Codex, and each
   call also prints `desk-codex: vendor <claude|opencode-go>` (`settings` adds ` vendor=<v>`). Record
@@ -81,6 +77,17 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   waiting on its subscription: the pass report and the ticket's row in desk-q name the subscription and
   its reset, and the pass requeues it then; with no time (signed out) the row asks the person to sign
   it in.
+- **Exit 78 is a configuration fault**: config §3b Codex review names a model the Codex login's catalog
+  does not list (checked before any call, printing `config fault: … is not in this Codex login's
+  catalog …, which offers <its models>`, so the row needs one of those or `default`), or one the
+  subscription will not serve (codex answered model not found, or not in its catalog). The probe tries the finder's model and
+  the refuter's; each refused one prints `desk-codex: config fault: … <role> model <model> is not
+  servable on …`, and `desk-codex settings` adds ` unservable=<role>:<model>` while the row names it.
+  Codex is unusable for this run (below), and the review never drops to same-vendor unsaid: record the
+  fault line, from `config fault:`, as the results file's `"codex": {"fault": "<line>"}` (beside the
+  `codex` keys SKILL.md's results file lists), so the verdict says why it ran same-vendor, and tell the
+  user to fix the row. A worker does not park on it as on exit 76: it falls back to the same-vendor
+  refuter, records `codex.fault` the same way, and names the fault in `AUTOPILOT_DONE`.
 - Off, everything here and in Phases 3 and 4 runs exactly as written.
 
 **If codex is unusable, or §3 says `no`, stop and ask** (a worker does not ask; it falls back and

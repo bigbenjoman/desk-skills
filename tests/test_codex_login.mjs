@@ -320,8 +320,10 @@ r = codex('finder', 'x');
 t('DS-1278 AC3 and so does its finder', [r.status, r.on], [0, 'codex-2']);
 // DS-1278 AC4: the next review's probe starts on the new default, and its calls follow.
 writeFileSync(record, JSON.stringify({ ok: true, at: new Date().toISOString(), login: 'codex-2' }));
+// codex-3's catalog lists both models, so each is probed (with none, both run at its default: one call).
+models('codex-3', 'm-find', 'm-ref');
 r = codex('probe');
-t('AC3 the probe runs on codex-3 and records it, a pass on codex-2 not standing',[r.status, r.calls, r.on, JSON.parse(readFileSync(record, 'utf8')).login], [0, 1, 'codex-3', 'codex-3']);
+t('AC3 the probe runs on codex-3 and records it, a pass on codex-2 not standing, once for each configured model',[r.status, r.calls, r.on, JSON.parse(readFileSync(record, 'utf8')).login], [0, 2, 'codex-3', 'codex-3']);
 r = codex('refuter', 'x');
 t('DS-1278 AC4 the next review runs on the new default, codex-3', [r.status, r.home, r.on, r.sub], [0, dir('codex-3'), 'codex-3', '#2 Codex Pro']);
 t('a pass under an hour old on the default stands', codex('probe').calls, 0);

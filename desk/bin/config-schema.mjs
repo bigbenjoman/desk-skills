@@ -214,14 +214,31 @@ export function parseWorkerModels(raw) {
     ...Object.fromEntries(EXTRA_MODELS.filter((k) => m[k]).map((k) => [k, m[k]])) };
 }
 
-// Config §3b "Worker location": `local` (also when the row is unset) or `cloud`, where plan-batch
-// sends each ticket that needs nothing on this computer to a cloud session (cloud-worker.mjs). Anything
+// Config §3b "Worker location": `local` (also when the row is unset), `cloud`, where plan-batch sends
+// each ticket that needs nothing on this computer to a cloud session (cloud-worker.mjs), or
+// `cloud local=<n>%`, which keeps n% of those (1 to 99) on this computer (parseLocalShare). Anything
 // else is refused rather than read as local.
 //   -> 'local' | 'cloud', or throws DeskConfigError
 export function parseWorkerLocation(raw) {
+  return workerLocationOf(raw).location;
+}
+// The share of a `cloud local=<n>%` row: n, a whole number from 1 to 99; 0 for `local` or `cloud`.
+//   -> number, or throws DeskConfigError
+export function parseLocalShare(raw) {
+  return workerLocationOf(raw).share;
+}
+// The pin reason (queue.mjs local --reason, a ticket's `pinned`) of a ticket in the local share, and why
+// it runs on this computer, as the plan and the pass say it.
+export const LOCAL_SHARE = 'local-share';
+export const LOCAL_SHARE_WHY = 'in the local share (config §3b Worker location)';
+const LOCAL_SHARE_FORM =/^cloud\s+local\s*=\s*(\d+)\s*%$/;
+function workerLocationOf(raw) {
   const v = String(raw ?? '').trim().toLowerCase();
-  if (v === 'local' || v === 'cloud') return v;
-  throw new DeskConfigError(`desk: config §3b "Worker location" is "${raw}" — want \`local\` or \`cloud\`. Refusing to guess.`);
+  if (v === 'local' || v === 'cloud') return { location: v, share: 0 };
+  const m = LOCAL_SHARE_FORM.exec(v);
+  const n = m ? Number(m[1]) : NaN;
+  if (n >= 1 && n <= 99) return { location: 'cloud', share: n };
+  throw new DeskConfigError(`desk: config §3b "Worker location" is "${raw}" — want \`local\`, \`cloud\`, or \`cloud local=<1 to 99>%\`. Refusing to guess.`);
 }
 
 // Config §3b "Cloud environment": the claude.ai/code environment cloud sessions run in and what it
@@ -254,7 +271,7 @@ export function parseCloudEnv(raw) {
 // the caller to name, and is never on.
 //   leverRow -> { on: [lever], unknown: [name], auto, invalid: message | null }
 //   parseLevers -> { on, unknown }
-export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'progress-budget', 'question-handling', 'review-reuse', 'worker-model', 'wrappers']);
+export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'progress-budget', 'question-handling', 'review-reuse', 'start-text', 'worker-model', 'wrappers']);
 // A model lever's baseline arm (lever-registry.mjs `model`): the model §3b Worker models names for the
 // start, so a ticket on it runs as it would with no trial. Every other value is a model name.
 export const MODEL_BASELINE = 'config';
@@ -337,6 +354,28 @@ export function parseCodexReview(items) {
   }
   out.risky ??= out.finder.effort;
   return out;
+}
+
+// Config §3 "opencode-go": the OpenCode Go models that may be sent repo content, one span each as
+// `<model> <eu|us> zero-retention`, the model as OpenCode names it (an `opencode-go/` prefix is taken).
+// Unset or `no` names none, so every OpenCode Go start is refused. A span in another region, or without
+// the zero-retention mark, is refused, naming it.
+//   -> [{ model, region }], or throws DeskConfigError
+const GO_REGIONS = Object.freeze(['eu', 'us']);
+const ZERO_RETENTION = 'zero-retention';
+export function parseOpencodeGo(items) {
+  const spans = [].concat(items ?? []).map((s) => String(s).trim()).filter(Boolean);
+  if (!spans.length || (spans.length === 1 && /^no$/i.test(spans[0]))) return [];
+  const bad = (span, why) => new DeskConfigError(`desk: config §3 opencode-go span \`${span}\` ${why} — want \`no\`, or one span per model as \`<model> <${GO_REGIONS.join('|')}> ${ZERO_RETENTION}\`, e.g. \`kimi-k3.1-pro eu ${ZERO_RETENTION}\`. Refusing to guess.`);
+  return spans.map((span) => {
+    const words = span.split(/\s+/);
+    if (!words.some((w) => w.toLowerCase() === ZERO_RETENTION)) throw bad(span, `has no \`${ZERO_RETENTION}\` mark, so the model may keep what it is sent;`);
+    const [named, region, mark] = words;
+    const model = named.replace(/^opencode-go\//, '');
+    if (words.length !== 3 || mark.toLowerCase() !== ZERO_RETENTION || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model)) throw bad(span, 'is not one model, its region and the mark;');
+    if (!GO_REGIONS.includes(region.toLowerCase())) throw bad(span, `has region \`${region}\`, and only ${GO_REGIONS.join(' or ')} is allowed;`);
+    return { model, region: region.toLowerCase() };
+  });
 }
 
 // The items of a path-glob row that are not a repo path glob: empty, holding a space, absolute, or with
@@ -668,6 +707,7 @@ export const TYPES = Object.freeze({
   'cloud-env': refusing(parseCloudEnv),
   'codex-review': cell(refusing(parseCodexReview)),
   'codex-risky-paths': cell(refusing(parseCodexRiskyPaths)),
+  'opencode-go': cell(refusing(parseOpencodeGo)),
   'spawn-gate': matching('a spawn gate', () => true, spawnGateOf),
   'file-budget': cell({ parse(items) { const r = fileBudget(items); return r.bad ? fail(r.bad) : ok(r); } }, false),
   'git-author': cell({ parse(items) { const a = gitAuthorOf(items); return a === undefined ? fail(`"${items.join(' | ')}" is not \`Name <email>\` or \`Name\` / \`email\``, true) : ok(a); } }),
@@ -785,7 +825,8 @@ export const ROWS = Object.freeze([
   p('pr-self-review-comment'), p('pr-review-others'), p('pr-reply'), p('pr-request-review'), p('pr-ready'),
   p('pr-auto-merge', forces(settledBy('repo-merge-settings', { clause: AUTO_MERGE_OFF }, 'no', 'gh pr merge --auto cannot arm where the repo has auto-merge off'))),
   p('pr-merge-green'), p('merge-feedback-first'), p('pr-update-branch'), p('pr-close-superseded'),
-  p('pr-conflict-unreviewed'), p('pr-conflict-reviewed'), p('ci-rerun'), p('codex-review'), p('ci-protection'),
+  p('pr-conflict-unreviewed'), p('pr-conflict-reviewed'), p('ci-rerun'), p('codex-review'),
+  p('opencode-go', { type: 'opencode-go', example: 'kimi-k3.1-pro eu zero-retention' }), p('ci-protection'),
   p('gh-close-linked-issue'), p('gh-issue-close'), p('gh-issue-create'), p('gh-issue-comment'), p('gh-issue-edit'),
   // §3 Autopilot
   p('autopilot-workers'), p('autopilot-worker-mode', { type: 'text', example: 'dontAsk' }), p('autopilot-merge'), p('merge-hold-routine'),
@@ -1014,9 +1055,9 @@ export const ROWS = Object.freeze([
   v('sentry-token-file', '4', 'Sentry token file', 'text', '~/.config/desk/repos/<slug>/sentry-token'),
   // §4 People, by role
   v('code-reviewer', '4', 'Code reviewer', 'text', 'Sam Reviewer (sam-reviewer)'),
-  v('infra-owner', '4', 'Infra and security owner', 'text', 'you', unread),
+  v('infra-owner', '4', 'Infra and security owner', 'text', 'you'),
   v('product-owner', '4', 'Product owner', 'text', 'you'),
-  v('designer', '4', 'Designer', 'text', 'none', unread),
+  v('designer', '4', 'Designer', 'text', 'none'),
   v('qa-filers', '4', 'QA filers', 'text', 'none', unread),
   v('ticket-deleters', '4', 'Deletes tickets', 'text', 'you', unread),
   v('former-members', '4', 'No longer on the team', 'text', 'none', unread),

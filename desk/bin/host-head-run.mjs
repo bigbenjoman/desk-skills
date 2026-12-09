@@ -18,7 +18,7 @@
 // the head or base did not export, the suite is not in the tree, the lock stayed busy or the run ran out
 // of time.
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -48,14 +48,18 @@ function args(argv) {
 
 const git = (repo, ...a) => spawnSync('git', ['-C', repo, ...a], { encoding: 'utf8', maxBuffer: 1024 * 1024 });
 
-// Commit `sha` of `repo` as a plain tree in `to` (no .git), through git archive.
-function exportTree(repo, sha, to, scratch) {
+// Commit `sha` of `repo` as a plain tree in `to` (no .git), through git archive, its tar in `scratch`
+// and removed after. -> null, or why it failed. Each step ends at `timeout` ms where one is given.
+export function exportTree(repo, sha, to, scratch, timeout) {
   mkdirSync(to, { recursive: true });
   const tar = join(scratch, `${sha}.tar`);
-  const a = git(repo, 'archive', '--format=tar', '-o', tar, sha);
-  if (a.status !== 0) fail(`git archive of ${sha} failed: ${(a.stderr || '').trim()}`);
-  const x = spawnSync('tar', ['-xf', tar, '-C', to], { encoding: 'utf8' });
-  if (x.status !== 0) fail(`unpacking ${sha} failed: ${(x.stderr || '').trim()}`);
+  try {
+    const a = spawnSync('git', ['-C', repo, 'archive', '--format=tar', '-o', tar, sha], { encoding: 'utf8', timeout, killSignal: 'SIGKILL' });
+    if (a.status !== 0) return `git archive of ${sha} failed: ${(a.stderr || a.error?.message || '').trim()}`;
+    const x = spawnSync('tar', ['-xf', tar, '-C', to], { encoding: 'utf8', timeout, killSignal: 'SIGKILL' });
+    if (x.status !== 0) return `unpacking ${sha} failed: ${(x.stderr || x.error?.message || '').trim()}`;
+    return null;
+  } finally { rmSync(tar, { force: true }); }
 }
 
 // The last OUTPUT_TAIL bytes of what a run printed, cut at a line.
@@ -102,7 +106,8 @@ function main() {
   const headTree = join(o.out, 'head');
   const scratch = join(o.out, 'scratch');
   mkdirSync(scratch, { recursive: true });
-  exportTree(o.repo, o.head, headTree, scratch);
+  const exported = exportTree(o.repo, o.head, headTree, scratch);
+  if (exported) fail(exported);
 
   // The node running this script is desk's own, so it goes first on the run's PATH: the fixed system
   // path the handler was given may not hold one.
@@ -124,7 +129,8 @@ function main() {
     base = mb.stdout.trim();
     if (mb.status !== 0 || !/^[0-9a-f]{40}$/.test(base)) fail(`no merge base of ${o.head} and ${o.base} in ${o.repo}`);
     const baseTree = join(o.out, 'base');
-    exportTree(o.repo, base, baseTree, scratch);
+    const baseExported = exportTree(o.repo, base, baseTree, scratch);
+    if (baseExported) fail(baseExported);
     // compare_pass.sh replays the base's suites, so a suite the base lacks is a run that cannot start.
     if (o.suite && !existsSync(join(baseTree, 'tests', o.suite))) fail(`the base ${base} has no tests/${o.suite}`);
     cmd = [...lock, 'bash', join(headTree, 'tests', 'compare_pass.sh'), ...(o.suite ? ['--suite', o.suite] : []), baseTree, headTree];

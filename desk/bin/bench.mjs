@@ -47,6 +47,8 @@
 // claude is refused before it starts. An arm with no runner on such a provider is an endpoint arm
 // when the providers file (--providers, default bench-providers.json in the desk usage dir) has an
 // entry for it: Claude Code on that provider's Anthropic-compatible endpoint (bench-endpoint.mjs).
+// An OpenCode Go arm runs a task only where the config §3 opencode-go row of the task's repo names its
+// model: otherwise the bench is refused before any run.
 import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync, mkdtempSync, rmSync, cpSync, openSync, closeSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -57,7 +59,7 @@ import { FILE_SAFE, USD, claudeArgs, readRun, readTasks } from './skill-eval.mjs
 import { logTokens } from './worker-cost.mjs';
 import { runItem } from './baseline.mjs';
 import { nearestDir, takesFiles } from './test-scope.mjs';
-import { HOME, lockDir, otherRepoEnv, repoConfigDir, slugOf } from './desk-env.mjs';
+import { HOME, goModelWhy, lockDir, otherRepoEnv, parseConfigFile, repoConfigDir, slugOf } from './desk-env.mjs';
 import * as Q from './bench-quota.mjs';
 import { loadPlans, SCORED } from './bench-report.mjs';
 import { endpointArms, providersPath } from './bench-endpoint.mjs';
@@ -239,7 +241,7 @@ export const cmdItems = (repo, id) => deskEnv(repo, 'cmds', id).split('\n').filt
 export function readRepo(name) {
   const config = join(repoConfigDir(slugOf(name)), 'config.md');
   if (!existsSync(config)) throw new Error(`no desk config for ${name} (looked at ${config}): run /desk-setup there`);
-  const repo = { name, env: { ...otherRepoEnv(), DESK_CONFIG: config } };
+  const repo = { name, config, env: { ...otherRepoEnv(), DESK_CONFIG: config } };
   repo.root = deskEnv(repo, 'get', 'repo-root');
   if (!existsSync(repo.root)) throw new Error(`${name}: §2 Primary repo root ${repo.root} does not exist`);
   repo.env.DESK_REPO_DIR = repo.root;
@@ -435,6 +437,10 @@ export function runBench(opts, log = () => {}) {
     if (!repos.has(t.repo)) repos.set(t.repo, readRepo(t.repo));
     const { orphans } = testRuns(repos.get(t.repo).items, runFiles(t));
     if (orphans.length) throw new Error(`task ${t.id}: no §4 Unit tests item covers ${orphans.join(', ')}`);
+    for (const arm of opts.arms.filter((a) => Q.armVendor(a) === Q.GO)) {
+      const why = goModelWhy(arm.model, parseConfigFile(repos.get(t.repo).config));
+      if (why) throw new Error(`refusing to start: arm ${arm.name} would send task ${t.id} from ${t.repo} to OpenCode Go, and that repo's ${why}`);
+    }
   }
   const arms = endpointArms(opts.arms, resolve(opts.providers ?? providersPath()));
   const out = resolve(opts.out || join(dirname(resolve(opts.tasks)), 'bench-out'));

@@ -201,5 +201,25 @@ t('--no-haiku makes no model call', [r.status, calls().length, scriptOnly.includ
 
 t('--sample must be a whole number', run(['--sample', 'x'], 'bad').status, 2);
 
+// DS-1455: the finder eval's seeded selection (finder-eval.mjs pickPrs, on sampleOf): as many clean PRs as
+// PRs with a known finding, the misses slice apart, and the same seed giving the same PRs in the same order.
+{
+  const { pickPrs, parseSeat } = await import('../desk/bin/finder-eval.mjs');
+  const pr = (id, known = 0, slice) => ({ id, base: 'a'.repeat(40), head: 'b'.repeat(40), known: Array.from({ length: known }, (_, i) => ({ id: `${id}-${i}`, severity: 'P1', file: 'a.js', line: 1 })), ...(slice ? { slice } : {}) });
+  const set = [pr('f1', 1), pr('f2', 2), pr('f3', 1), pr('c1'), pr('c2'), pr('c3'), pr('c4'), pr('c5'), pr('m1', 1, 'misses'), pr('m2', 1, 'misses')];
+  const ids = (p) => ({ main: p.main.map((x) => x.id), misses: p.misses.map((x) => x.id) });
+  const a = ids(pickPrs(set, 'seed-1'));
+  t('DS-1455 AC9 the same seed picks the same PRs in the same order', ids(pickPrs([...set].reverse(), 'seed-1')), a);
+  t('DS-1455 AC2 as many clean PRs as PRs with a known finding', [a.main.filter((id) => id.startsWith('f')).length, a.main.filter((id) => id.startsWith('c')).length], [3, 3]);
+  t('DS-1455 AC11 the misses PRs are drawn apart from the main set', [a.main.some((id) => id.startsWith('m')), [...a.misses].sort()], [false, ['m1', 'm2']]);
+  const seeds = new Set(['1', '2', '3', '4', '5', '6'].map((s) => ids(pickPrs(set, s)).main.join(',')));
+  t('DS-1455 AC9 another seed can pick another order', seeds.size > 1, true);
+  t('DS-1455 --sample caps each half', ids(pickPrs(set, 'seed-1', 2)).main.length, 4);
+  t('DS-1455 a set with no clean PR is refused', (() => { try { pickPrs([pr('f1', 1)], 's'); return ''; } catch (e) { return e.message; } })(), 'the replay set needs at least one PR with a known P0 or P1 finding and one clean PR (it has 1 and 0)');
+  t('DS-1455 AC8 a Claude seat with no effort named runs at high', parseSeat('nadia-security-auditor=sonnet'), { label: 'nadia-security-auditor@sonnet:high', kind: 'claude', seat: 'nadia-security-auditor', model: 'sonnet', effort: 'high' });
+  t('DS-1455 a named effort is kept', parseSeat('lena-code-reviewer=opus:max').effort, 'max');
+  t('DS-1455 an unknown seat is refused', (() => { try { parseSeat('bea-business-analyst=opus'); return ''; } catch (e) { return /is not a finder seat/.test(e.message); } })(), true);
+}
+
 console.log(fails ? `\n${fails} failed` : '\nall passed');
 process.exit(fails ? 1 : 0);

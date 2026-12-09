@@ -191,5 +191,49 @@ t('DS-1127 AC2 one finding it signed out marks it', markWhy(), 'signed out (no c
 noteSignIn(D, { state: 'error', why: 'timed out' }, USAGE);
 t('DS-1127 AC2 a check that could not run changes nothing', markWhy(), 'signed out (no credentials)');
 
+// ---- DS-1448: every window a probe's reading carries is kept and printed under its own key: the
+// recorded overage window (tests/fixtures/usage-windows-overage.jsonl), with a model's own window and a
+// key desk has never seen added to it, as no event here has carried either.
+{
+  const { readLoginUsage, readingsText } = await import(MOD);
+  reset();
+  const rec = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'usage-windows-overage.jsonl'), 'utf8').split('\n')[0]);
+  const at = secs(Date.now() + 2 * 3600000);
+  const u = rec.rate_limit_info.unifiedWindows;
+  u.seven_day.resetsAt = u.seven_day_overage_included.resetsAt = at;
+  Object.assign(u, { seven_day_opus: { utilization: 0.81, resetsAt: at }, lunar_cycle: { utilization: 0.07, resetsAt: at } });
+  writeFileSync(log(B), `${j(rec)}\n${OK_LOG}`);
+  const now = Date.now();
+  const r = readLoginUsage({ login: B, dir: USAGE, now });
+  t('DS-1448 AC1 AC2 AC3 the probe\'s reading keeps the model window, the overage window and the unknown key', j(Object.keys(r.others ?? {})), j(['seven_day_overage_included', 'seven_day_opus', 'lunar_cycle']));
+  const when = new Date(at * 1000).toISOString().slice(0, 16).replace('T', ' ');
+  t('DS-1448 AC1 AC2 AC3 and the readings print each after the two windows, under its own key', readingsText([{ login: B, reading: r }], now),
+    `b  no 5-hour window · 7d 50%, resets ${when} UTC · seven_day_overage_included 50%, resets ${when} UTC · seven_day_opus 81%, resets ${when} UTC · lunar_cycle 7%, resets ${when} UTC`);
+  delete u.seven_day_overage_included; delete u.seven_day_opus; delete u.lunar_cycle;
+  writeFileSync(log(B), `${j(rec)}\n${OK_LOG}`);
+  t('DS-1448 AC6 a reading of the 7-day window alone prints as it always did', readingsText([{ login: B, reading: readLoginUsage({ login: B, dir: USAGE, now }) }], now), `b  no 5-hour window · 7d 50%, resets ${when} UTC`);
+  // A model-scoped rejection: the limit the pass is told keeps its type, which names the model family.
+  writeFileSync(log(B), `${j({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', rateLimitType: 'seven_day_opus', resetsAt: at } })}\n{"type":"result","is_error":true}\n`);
+  const opus = await pass(B);
+  t('DS-1448 AC5 a model-scoped limit holds the probe under its own type', `${calls().length} ${j(opus.limit)}`, `0 ${j({ type: 'seven_day_opus', resetsAt: at })}`);
+}
+
+// DS-1483: a probe start claude refuses with a multi-line error (an Error line, then stack frames) names
+// its first line, the one a refused session start is read by (harvest.mjs startFailure); one line as before.
+{
+  const { probeNow } = await import(MOD);
+  const EIO = 'Error: managed-settings.json: Settings file could not be read: EIO';
+  const refusing = (name, lines) => {
+    const path = join(T, 'bin', name);
+    writeFileSync(path, `#!/bin/sh\n${lines.map((l) => `echo '${l}' >&2`).join('\n')}\nexit 1\n`);
+    chmodSync(path, 0o755);
+    return path;
+  };
+  const multi = probeNow({ dir: join(T, 'usage-1483'), claude: refusing('claude-multi', [EIO, '    at loadSettings (/opt/claude/cli.js:1:2)', '    at main (/opt/claude/cli.js:3:4)']), env: { PATH: process.env.PATH } });
+  t('DS-1483 AC1 a probe start printing a multi-line error names its first line', multi.why.endsWith(`with no answer: ${EIO}`), true);
+  const one = probeNow({ dir: join(T, 'usage-1483'), claude: refusing('claude-one', [EIO]), env: { PATH: process.env.PATH } });
+  t('DS-1483 AC2 a probe start printing one line names it as before', one.why.endsWith(`with no answer: ${EIO}`), true);
+}
+
 console.log(fails ? `${fails} FAILED` : 'all usage probe shared checks passed');
 process.exit(fails ? 1 : 0);
