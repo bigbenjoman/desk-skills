@@ -43,7 +43,8 @@ import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { FILE_SAFE, USD, readRun } from './skill-eval.mjs';
+import { FILE_SAFE, USD, claudeArgs, readRun } from './skill-eval.mjs';
+import { parseFindings } from './bench-arm2.mjs';
 import { REVIEW_AGENTS, buildAgents } from './worker-agents.mjs';
 import { sampleOf } from './bench-replay.mjs';
 import { armEnv } from './bench.mjs';
@@ -214,18 +215,7 @@ export function refutePrompt(findings) {
 }
 
 // ---- reading answers -----------------------------------------------------------------------------
-// A seat's FINDING blocks.  -> [{ severity, file, line, title }], or null where it answered with
-// neither FINDING blocks nor NO FINDINGS (a dead seat).
-export function parseFindings(reply) {
-  const text = String(reply ?? '');
-  const blocks = text.split(/^\s*FINDING\s*$/m).slice(1);
-  if (!blocks.length) return /\bNO FINDINGS\b/.test(text) ? [] : null;
-  return blocks.map((b) => {
-    const field = (k) => new RegExp(`^\\s*${k}:\\s*(.*)$`, 'm').exec(b)?.[1].trim() ?? '';
-    const at = /^(.+?):(\d+)/.exec(field('file').replace(/`/g, ''));
-    return { severity: field('severity').toUpperCase(), file: at ? at[1] : field('file'), line: at ? Number(at[2]) : null, title: field('title'), detail: field('detail'), evidence: field('evidence') };
-  });
-}
+// A seat's FINDING blocks are read by bench-arm2.mjs parseFindings, the one parser of that format.
 
 // The refuter's verdict per finding id (1-based); one it gave none is UNREFUTED.
 export function parseVerdicts(reply, n) {
@@ -359,9 +349,8 @@ const git = (repo, ...a) => spawnSync('git', ['-C', repo, ...a], { encoding: 'ut
 
 // One claude -p call in `cwd`.  -> { status, why?, reply?, cost }
 function claudeCall({ prompt, agent, model, effort, endpoint, agentsFile, budget, timeout, cwd, dir, name }) {
-  const args = ['-p', prompt, '--output-format', 'json', '--setting-sources', '', '--strict-mcp-config', '--no-session-persistence',
-    '--permission-mode', 'dontAsk', '--tools', READ_TOOLS, '--allowedTools', ALLOWED, '--agents', agentsFile, '--agent', agent,
-    '--model', endpoint ? endpoint.model : model, ...(effort ? ['--effort', effort] : []), '--max-budget-usd', String(budget)];
+  const args = claudeArgs({ prompt, arm: 'base', budget, model: endpoint ? endpoint.model : model, effort,
+    extra: ['--no-session-persistence', '--tools', READ_TOOLS, '--allowedTools', ALLOWED, '--agents', agentsFile, '--agent', agent] });
   let command = ['claude'], env = armEnv();
   if (endpoint) {
     const configDir = join(dir, `${name}-claude-config`);
@@ -457,7 +446,7 @@ export function runFinderEval(o, log = () => {}) {
           charge(r);
         }
         if (r.status !== 'ok') { results[s.label][pr.id] = r; continue; }
-        const findings = parseFindings(r.reply);
+        const findings = parseFindings(r.reply ?? '', wt)?.findings.map((f) => ({ ...f, severity: f.severity?.trim().toUpperCase() ?? null })) ?? null;
         if (!findings) { results[s.label][pr.id] = { status: 'failed', why: 'answered with neither FINDING blocks nor NO FINDINGS', at: r.at }; continue; }
         const m = matchFindings(findings, pr.known);
         // Phase 4's anchor check: a finding citing no line at head reaches no refuter.
@@ -468,8 +457,9 @@ export function runFinderEval(o, log = () => {}) {
           log(`refute ${pr.id} (${s.label}): ${toRefute.length} finding(s)`);
           const ref = claudeCall({ prompt: refutePrompt(toRefute), agent: REFUTER, model: o.refuterModel, effort: DEFAULT_EFFORT, agentsFile, budget, timeout: o.timeout, cwd: wt, dir, name: 'refute' });
           charge(ref);
-          if (ref.status === 'not run') { results[s.label][pr.id] = { ...ref, why: `its refutation: ${ref.why}`, at: r.at }; continue; }
-          const v = ref.status === 'ok' ? parseVerdicts(ref.reply, toRefute.length) : toRefute.map(() => 'UNREFUTED');
+          // A refuter that did not finish leaves the run unfinished: UNREFUTED is only for an id a finished refuter gave no verdict.
+          if (ref.status !== 'ok') { results[s.label][pr.id] = { ...ref, why: `its refutation: ${ref.why}`, at: r.at }; continue; }
+          const v = parseVerdicts(ref.reply, toRefute.length);
           toRefute.forEach((f, i) => { f.verdict = v[i]; });
         }
         results[s.label][pr.id] = { status: 'ok', at: r.at, findings, hits: m.hits, extra: m.extra };

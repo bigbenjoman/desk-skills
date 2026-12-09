@@ -237,7 +237,9 @@ const F = ${JSON.stringify(FIND.toString())};
 const find = eval(F);
 const title = (/^## Intent\\n\\n(.*)$/m.exec(prompt) || [])[1] || '';
 let reply = 'NO FINDINGS';
-if (agent === 'ada-devils-advocate') reply = prompt.includes('spurious-lena') ? 'VERDICT 1: CONFIRMED\\nproof: x' : 'VERDICT 1: REJECTED\\ncounter: y';
+if (agent === 'ada-devils-advocate' && prompt.includes('refute-dies')) process.exit(1);
+if (agent === 'lena-code-reviewer' && title.startsWith('refuter dies')) reply = '**FINDING**\\nseverity: P1\\nfile: a.js:2\\ntitle: refute-dies\\ndetail: first line\\nsecond line\\nevidence: a.js:2\\nsuggested_fix: none\\n';
+else if (agent === 'ada-devils-advocate') reply = prompt.includes('spurious-lena') ? 'VERDICT 1: CONFIRMED\\nproof: x' : 'VERDICT 1: REJECTED\\ncounter: y';
 else if (agent === 'lena-code-reviewer' && endpoint) reply = title.startsWith('flag one') ? find('P1', 'a.js:11', 'k1') : title.startsWith('flag two') ? find('P0', 'b.js:5', 'k2') : title.startsWith('clean one') ? find('P1', 'gone.js:3', 'not at head') : 'NO FINDINGS';
 else if (agent === 'lena-code-reviewer') reply = title.startsWith('flag one') ? find('P1', 'a.js:12', 'k1') : title.startsWith('clean one') ? find('P1', 'a.js:1', 'spurious-lena') : title.startsWith('missed one') ? find('P1', 'c.js:4', 'k3') : 'NO FINDINGS';
 else if (agent === 'nadia-security-auditor') {
@@ -358,6 +360,13 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   const order = (o) => readFileSync(join(o, 'report.md'), 'utf8').split('\n').find((l) => l.startsWith('PRs, in the order'));
   tj('DS-1455 AC9 the same seed picks the same PRs in the same order', [again.status, order(join(F, 'out-2'))], [0, main]);
   t('DS-1455 AC9 the seed is in the report', rep.includes('Seed s1 ·'), true);
+  // A refuter that fails leaves the run unfinished, never a finished run full of false positives.
+  const dies = finders(['--eval', evalFile('dies', { pass_rule: RULE, prs: [prs[0], { id: 'r1', title: 'refuter dies', base, head: head('r1'), known: [] }] }), '--seat', 'lena-code-reviewer=opus', '--seed', 's1', '--out', join(F, 'out-dies')]);
+  const dl = readFileSync(join(F, 'out-dies', 'report.md'), 'utf8').split('\n');
+  t('DS-1455 a failed refuter is listed under runs not finished', [dies.status, dl.includes('- lena-code-reviewer@opus:high on r1: failed: its refutation: claude exited 1')].join(), '0,true');
+  t('DS-1455 and its seat gets no result, not a fail', dl.some((l) => l.startsWith('| lena-code-reviewer@opus:high | ') && l.endsWith('| **no result**: 1 of 2 runs did not finish |')), true);
+  const dref = read(flog).find((c) => c.args[c.args.indexOf('--agent') + 1] === 'ada-devils-advocate');
+  t('DS-1455 a decorated FINDING header is read, with its multi-line mechanism', /mechanism: first line\nsecond line\n/.test(dref?.args[dref.args.indexOf('-p') + 1] ?? ''), true);
 }
 
 console.log(fails ? `${fails} FAILED` : 'all checks passed');
