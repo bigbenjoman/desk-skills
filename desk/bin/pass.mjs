@@ -138,6 +138,7 @@ import {
   parkKind,
   parkKindOf,
   parkLacks,
+  parkNeedsRole,
   passLeaseGrant,
   personStep,
   personStepPark,
@@ -148,6 +149,7 @@ import {
   promotionPr,
   readQueue,
   readTriage,
+  routedOpen,
   shippedSet,
   spinePark,
   stoppedHold,
@@ -195,7 +197,10 @@ import {
   workerWeight,
   writeBeat,
 } from './borrow.mjs';
-import { ANSWER_HEAD } from './briefing.mjs';
+import {
+  ANSWER_HEAD,
+  saveAnswer,
+} from './briefing.mjs';
 import { callLogin } from './call-login.mjs';
 import {
   admitCandidatesOn,
@@ -205,6 +210,7 @@ import {
   slotCandidatesOn,
   slotLines,
   slotOwn,
+  slotRoute,
 } from './candidates.mjs';
 import {
   anyRunning,
@@ -437,6 +443,8 @@ import {
   fixStartStage,
   fixTask,
   frozenLine,
+  gapsFix,
+  gapsOnOpenPr,
   grantedPost,
   heldSpell,
   hostFull,
@@ -450,10 +458,12 @@ import {
   redraftable,
   resumesAtSeven,
   reviewOwedHold,
+  routableGaps,
   stageSevenConflictPark,
   staleChecks,
   stuckLessHeld,
   unrunFields,
+  verdictReviewAt,
   withFinish,
   withVerdictHead,
 } from './fix-tries.mjs';
@@ -680,6 +690,7 @@ import {
   refreshInputs,
   resurfacedLine,
 } from './not-now.mjs';
+import { assignedToPerson } from './own-ticket.mjs';
 import { parkCauseOf } from './park-cause.mjs';
 import {
   appendMetrics,
@@ -856,6 +867,7 @@ import {
   parseStatus,
   parseTransitions,
 } from './pass/review-move.mjs';
+import { decideRouteSteps } from './pass/route-steps.mjs';
 import {
   runPhase,
   runSteps,
@@ -1140,6 +1152,19 @@ import {
   readThreads,
   readVerdict,
 } from './review-threads.mjs';
+import {
+  answerDecision,
+  assignBack,
+  peopleRows,
+  personAccount,
+  personName,
+  readAnswer,
+  readTicketText,
+  resolveAccount,
+  resolveMention,
+  routeIdle,
+  routeTicket,
+} from './route-step.mjs';
 import {
   asksForRuling,
   recordRuling,
@@ -3420,6 +3445,81 @@ const runClears = (onBase) => runSteps({
 });
 runClears(false);
 
+// ---- steps routed to another person -----------------------------------------------------
+// The answer `by` gave on ticket `key` to a routed step: in its briefing, for the worker that resumes
+// it, and as an entry in its Decisions (the ticket file desk keeps, and the tracker's under §3 jira-edit).
+function recordAnswer(key, text, at, by) {
+  saveAnswer(STATE, key, `${by} answered on the ticket: ${text}`, at);
+  let row = null;
+  try { row = trackerRow(E.ticketKind(key).kind, E.configValue('tracker')); } catch { /* the ticket file alone */ }
+  const r = recordRuling({ ticket: key, state: STATE, text, stamp: at, who: by, row, perm: (id) => E.permission(id), repo: GH_REPO,
+    given: answerDecision({ text, by, at }) });
+  if (!rulingPlaced(r)) report.failed.push(`${key}: ${by}'s answer is in its briefing, but not in its Decisions (${r?.tracker?.why ?? r?.fileWhy ?? 'desk keeps no ticket file for it'})`);
+}
+// The decision is pass/route-steps.mjs decideRouteSteps: a park whose step config §4 People gives another
+// role is routed to that person under §3 jira-route, and its answer on the ticket brings it back.
+// Every Jira read and write is one of the handlers below (route-step.mjs). The routing's own reads are
+// made only for a park whose step names another person. A ticket done on an open PR held on review gaps
+// a person's call settles is routed the same way (route-steps.mjs), its gaps read from the PR's review.
+// The routable review gaps of ticket `key` done on an open PR (fix-tries.mjs routableGaps): a draft's
+// from desk's own review at the PR's head, read from GitHub. -> {gaps} or {why}.
+const routeGapsOf = (key) => {
+  const t = queue().tickets[key];
+  if (!t || !gapsOnOpenPr(t)) return { gaps: [] };
+  if (!gapsOnOpenPr(t).draft) return { gaps: routableGaps(t) };
+  try {
+    const v = JSON.parse(readOrThrow(`gh pr view ${t.result.pr}`, 'gh', ['pr', 'view', String(t.result.pr), '--repo', GH_REPO, '--json', 'headRefOid,reviews']));
+    const review = verdictReviewAt(v.reviews, conflictHandle, v.headRefOid);
+    return { gaps: review ? routableGaps(t, String(review.body ?? '')) : [] };
+  } catch (e) { return { why: lastLine(e.message) }; }
+};
+// A routed person's answer to PR review gaps, sent to a worker on the PR as the call on them (gapsFix),
+// as the person's own answer through needs-you is. -> {ok, out}.
+const routedGapsFix = (key, answer) => {
+  const t = queue().tickets[key];
+  const fix = gapsFix({ pr: t.result.pr, head: t.pr_status?.head, ready: t.pr_status?.isDraft === false, answer });
+  const fc = fixClass(fix, t);
+  const w = qTry(['set', key, `fix=${JSON.stringify({ ...fix, class: fc.class, class_rule: fc.class_rule, at: PASS_AT })}`]);
+  if (!w.ok) return w;
+  const rq = qRun(['requeue', key]);
+  if (!rq.ok) qTry(['set', key, `fix=${t.fix ? JSON.stringify(t.fix) : 'null'}`]);
+  return rq;
+};
+if (onJira) {
+  const me = personName();
+  const meAccount = personAccount();
+  const tracker = (t) => { try { const x = E.ticketKind(t.key); return x.ok && x.kind === 'tracker'; } catch { return false; } };
+  runSteps({
+    name: 'routed steps',
+    snapshot: () => {
+      const { tickets } = queue();
+      const parked = Object.values(tickets).filter((t) => t.state === 'parked');
+      const held = Object.values(tickets).filter((t) => t.state === 'done' && gapsOnOpenPr(t) && gapsOnOpenPr(t).route !== 'accept');
+      const routedGaps = Object.values(tickets).filter((t) => t.state === 'done' && t.gap_step);
+      return { tickets, onJira, dry: DRY, passAt: PASS_AT, me, meAccount, people: peopleRows(), perm: E.permission('jira-route'),
+        trackerKeys: new Set([...parked, ...held, ...routedGaps].filter(tracker).map((t) => t.key)),
+        gapHeld: new Set(held.map((t) => t.key)),
+        needsRole: Object.fromEntries(parked.map((t) => [t.key, parkNeedsRole(STATE, t.key, t.park?.question)])) };
+    },
+    decide: decideRouteSteps,
+    handlers: {
+      ...PHASE_HANDLERS,
+      assignee: (a) => assignedToPerson(a.key),
+      'ticket-text': (a) => readTicketText(a.key),
+      'resolve-user': (a) => resolveAccount(a.name),
+      'resolve-account': (a) => resolveMention(a.account),
+      route: (a) => routeTicket(a.key, a.account, a.body),
+      answer: (a) => readAnswer(a.key, a.routed),
+      'assign-back': (a) => assignBack(a.key),
+      'record-answer': (a) => recordAnswer(a.key, a.text, a.at, a.by),
+      requeue: (a) => qRun(['requeue', a.key]),
+      gaps: (a) => routeGapsOf(a.key),
+      'gaps-fix': (a) => routedGapsFix(a.key, a.answer),
+    },
+    report,
+  });
+}
+
 // ---- reconcile --------------------------------------------------------------------
 // The decision is pass/reconcile.mjs decideReconcile: the typed waits code settles each pass, under
 // config §3b "Reconcile typed waits" and a row per rule. Its reads and verbs are the handlers below.
@@ -4053,7 +4153,9 @@ function tailAfterMerge(t) {
   return true;
 }
 for (const t of DRY ? [] : Object.values(queue().tickets)) {
-  if (t.state !== 'parked' || isHeld(t) || spinePark(t) || planPark(t) || leftPark(t) || t.park?.claim?.session || needsSession(t) || putOff(t)) continue;
+  // A park routed to another person is theirs until the routed steps (settleRouted) read their answer:
+  // nothing here answers it, takes its recommendation or records it done.
+  if (t.state !== 'parked' || isHeld(t) || spinePark(t) || planPark(t) || leftPark(t) || t.park?.claim?.session || routedOpen(t) || needsSession(t) || putOff(t)) continue;
   // null is a read that failed: left parked, so dropDuplicate never records it done unread.
   if (tailAfterMerge(t) !== false) continue;
   // A ticket sent back for its tail already has its branch merged: its worker's park is the person's,
@@ -5108,8 +5210,23 @@ const VMMEM = (() => {
 })();
 report.recovered.push(...VMMEM.lines);
 const HARM = HARM_HELD.filter((h) => (h.signal !== 'TMPFS-HIGH' || TMPFS.over) && (h.signal !== 'VMMEM-HIGH' || VMMEM.over));
-const harmWhy = HARM.length ? `memory harm: ${HARM.map((h) => h.signal).join(', ')} within the last ${E.HARM_WINDOW_MS / 60000}m (${HARM[0].line})` : null;
-const lowMemory = MIN_AVAIL_GB > 0 && (availGB < MIN_AVAIL_GB || HARM.length > 0);
+// On WSL, Windows' own free memory under 2G holds spawns too, whatever vmmem reads, under the
+// same switches as the harm signals; once held, two readings in a row back over 2G lift it
+// (desk-env.mjs windowsFreeStep). Off WSL nothing is read. The count between passes is kept in STATE.
+const WIN_FREE_FILE = join(STATE, 'windows-free.json');
+const WINFREE = (() => {
+  if (!(MIN_AVAIL_GB > 0 && MEM_MODE !== 'off') || !E.wslOrNot()) return { hold: null, line: null };
+  let prev = null;
+  try { prev = JSON.parse(readFileSync(WIN_FREE_FILE, 'utf8')); } catch { /* first reading */ }
+  const step = E.windowsFreeStep(prev, E.windowsFreeGiB());
+  if (!DRY) try { writeJsonAtomic(WIN_FREE_FILE, step.state); } catch { /* the next pass starts the count afresh */ }
+  return step;
+})();
+if (WINFREE.line) report.recovered.push(WINFREE.line);
+// A harm signal names the hold below; the Windows reading that holds as well is said beside it.
+if (WINFREE.hold && HARM.length) report.recovered.push(`${WINFREE.hold}, which holds spawns too`);
+const harmWhy = HARM.length ? `memory harm: ${HARM.map((h) => h.signal).join(', ')} within the last ${E.HARM_WINDOW_MS / 60000}m (${HARM[0].line})` : WINFREE.hold;
+const lowMemory = MIN_AVAIL_GB > 0 && (availGB < MIN_AVAIL_GB || HARM.length > 0 || !!WINFREE.hold);
 // The disk the worktrees live on, or /tmp, full or out of inodes (fix-tries.mjs hostFull): read from the
 // health check's free-disk result and the memory watch's /tmp holds (HARM, TMPFS-HIGH only while /tmp is
 // still over its line after the sweep). While it holds no fix try is started or spent (applyFix), and the
@@ -7774,6 +7891,10 @@ const admitCandidate = (key) => {
 if (onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length
   && !lowMemory && !MAINT.hold) {
   epicLines.push(...slotLines({ state: STATE, now: PASS_NOW, dry: DRY, ownOnly: !slotCandidatesOn() }));
+  // The person's own left out as outside work are routed to whoever can take the step (route-step.mjs
+  // routeIdle), so none sits in no batch with nothing moving it.
+  epicLines.push(...routeIdle({ state: STATE, left: slotRoute(STATE), perm: E.permission('jira-route'), people: peopleRows(), me: personName(), meAccount: personAccount(), dry: DRY, now: PASS_NOW,
+    io: { record: (key, a, by) => recordAnswer(key, a.text, a.at, by), ask: (text, key) => addAsk(E.repoStateOf(STATE), text, PASS_NOW, { until: [key], settles: 'admit' }) } }).map((l) => `routed steps: ${l}`));
   // The person's own listed there a day with nothing admitting them: one needs-you item says so.
   epicLines.push(...ownWaitLines({ state: STATE, own: slotOwn(STATE), now: PASS_NOW, dry: DRY, admits: slotCandidatesOn() && admitCandidatesOn(), proposeOn: slotCandidatesOn() }));
   epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, now: PASS_NOW, dry: DRY, admit: admitCandidate,
@@ -8045,9 +8166,10 @@ function withHistory(s, was) {
 // An open PR's failed checks each keep the errors their job gave (`errors`, the first as `error`), for
 // needs-you, which makes no network call, and the gate tries: read once per job, and left unset where its
 // annotations could not be read, so the next pass reads them again. `error_notes` keeps each failure's
-// path and title beside its line, for a §4 Known flaky checks test item. A job with no annotated error keeps
-// what its failed log names as `log_errors` instead, read the same way: only a test reporter that
-// annotates puts a failing test's line in `errors`. Every failed job also keeps each path its failed log
+// path and title beside its line, for a §4 Known flaky checks test item. Every failed job also keeps
+// what its failed log names as `log_errors`, read the same way: only a test reporter that annotates puts
+// a failing test's line in `errors`, so a job with none is read by those, and a Fable try's diagnosis is
+// grounded in them (fix-tries.mjs withFailLines). Every failed job also keeps each path its failed log
 // names (`log_paths`) and those on its error lines (`log_fail_paths`), for the rerun a failure naming none
 // of the PR's files gets: the error lines are only the first few, and a runner's headings can fill them.
 function withErrors(s, was) {
@@ -8075,7 +8197,7 @@ function withErrors(s, was) {
     if (errors === undefined) return c;
     // The files its failure annotations point at, for the rerun a failure naming none of the PR's files gets.
     const paths = notes ? [...new Set(notes.filter((x) => x?.annotation_level === 'failure' && x.path).map((x) => String(x.path)))] : old?.error_paths ?? [];
-    return { ...c, error: old ? old.error : errors[0] ?? null, errors, ...(old ? (old.error_notes ? { error_notes: old.error_notes } : {}) : { error_notes: failureNotes(notes) }), ...(paths.length ? { error_paths: paths } : {}), ...logReads(c, found, !errors.length) };
+    return { ...c, error: old ? old.error : errors[0] ?? null, errors, ...(old ? (old.error_notes ? { error_notes: old.error_notes } : {}) : { error_notes: failureNotes(notes) }), ...(paths.length ? { error_paths: paths } : {}), ...logReads(c, found, true) };
   });
   return { ...s, checks };
 }
@@ -9362,6 +9484,9 @@ function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null 
     // Its checks are kept by name, so desk-q drops one from the reason once it is green.
     const checks = c.checks ? { lead: c.lead ?? null, checks: c.checks } : {};
     if (!DRY && (t.stuck?.why !== c.why || t.stuck?.head !== head)) q('set', t.key, `stuck=${JSON.stringify({ why: c.why, pr: n, head, at: PASS_AT, ...checks })}`);
+    // Kept once the mark clears, so the levers evaluation reads a ticket that was ever stuck as not converged.
+    const budget = !!t.was_stuck?.budget || /progress budget:/.test(c.why);
+    if (!DRY && (!t.was_stuck || (budget && !t.was_stuck.budget))) q('set', t.key, `was_stuck=${JSON.stringify({ at: t.was_stuck?.at ?? PASS_AT, budget })}`);
     // Stuck only on gaps desk settles itself (§3 accept-review-gaps unset, accept-gaps.mjs agentSettles):
     // settled now, so it is never a wait on the person (DS-1460 AC1).
     const gaps = personGapsIn(c.why);
@@ -10652,7 +10777,7 @@ if (!DRY) {
   // collision, the test lock queue, a red base, a gate reviewer read as down, a merge hold on a done
   // ticket's open PR), into the repo's stuck-intervals.jsonl and, with the ledger lever on, the ledger.
   // A ticket finished (stuck-time.mjs finishedAt) closes its intervals at its finish.
-  const spawnCause = ST.spawnHoldCause({ why: holdWhy, held, harm: HARM[0]?.signal ?? null });
+  const spawnCause = ST.spawnHoldCause({ why: holdWhy, held, harm: HARM[0]?.signal ?? (WINFREE.hold ? 'WINDOWS-FREE-LOW' : null) });
   let down = new Set();
   try { down = new Set((GR.readRecord(E.repoStateOf(STATE)).outages ?? []).filter((o) => o?.to == null).map((o) => o.login)); } catch { /* none read as down */ }
   // A usage hold names which usage holds each ticket (stuck-time.mjs usageHoldCause).

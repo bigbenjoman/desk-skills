@@ -149,6 +149,7 @@ const RANGE_WHY_MAX = 300
 const REPO_PATH = (p) => typeof p === 'string' && !!p && !/[\r\n]/.test(p) && !p.startsWith('/')
 // With the codex lever on, the model and effort each codex role ran at, as `desk-codex settings` prints them.
 const CODEX_ROLES = ['finder', 'refuter']
+const CODEX_FAULT_MAX = 400
 const CODEX_RUN = /^[A-Za-z0-9][A-Za-z0-9._-]*:[a-z]+$/
 // The model a codex role's calls ran, as `desk-codex: ran <model> at <effort>` names it.
 const CODEX_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
@@ -303,7 +304,10 @@ export function tally(r) {
     seats.set(s.role, s)
   })
   if (r.codex != null) {
-    keysOf(r.codex, [...CODEX_ROLES, 'login', 'risky', 'subscription', 'ran'], 'codex')
+    keysOf(r.codex, [...CODEX_ROLES, 'login', 'risky', 'subscription', 'ran', 'fault'], 'codex')
+    // A configured model the reviews subscription would not serve (desk-codex exit 78, DS-1474): the
+    // fault line desk-codex printed, so a verdict that ran same-vendor for it says why.
+    if ('fault' in r.codex && !(ONE_LINE(r.codex.fault) && r.codex.fault.length <= CODEX_FAULT_MAX)) no(`codex.fault is the configuration fault desk-codex printed, on one line, within ${CODEX_FAULT_MAX} characters`)
     for (const role of CODEX_ROLES) if (role in r.codex && !CODEX_RUN.test(String(r.codex[role]))) no(`codex.${role} is <model>:<effort>, as desk-codex settings prints it`)
     if ('ran' in r.codex) {
       keysOf(r.codex.ran, CODEX_ROLES, 'codex.ran')
@@ -627,7 +631,8 @@ const codexRuns = (t) => {
   const on = (t.codex?.login ? ` · on Codex login${t.codex.login.includes(',') ? 's' : ''} ${t.codex.login}` : '')
     + (t.codex?.subscription ? ` · reviewed by subscription ${t.codex.subscription}` : '')
     + (Object.values(t.codex?.ran ?? {}).some((m) => m != null) ? ` · ran ${[...new Set(Object.values(t.codex.ran).filter((m) => m != null))].join(', ')}` : '')
-  return runs.length ? ` · codex ${runs.join(', ')}${on}` : on
+  const fault = t.codex?.fault ? ` · codex not run: ${t.codex.fault.trim().replace(/^(?:desk-codex: )?config fault: /, 'config fault: ').replace(/`/g, "'")}` : ''
+  return `${runs.length ? ` · codex ${runs.join(', ')}${on}` : on}${fault}`
 }
 
 // The PR body's line on how the review ran: its rounds, its vendor and its fallback seats.

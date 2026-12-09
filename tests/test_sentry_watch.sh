@@ -77,11 +77,17 @@ case "\$url" in
 esac
 EOF
 cp "$B/sentry-watch.mjs" "$B/supervisor.mjs" "$T/bin/"
-# The investigator: logs the issue id it was given, then runs while $T/hold exists.
+# The investigator: logs the issue id it was given, runs while $T/hold exists, then writes a result
+# the digest does not list.
 cat > "$T/bin/investigator.mjs" <<EOF
-import { appendFileSync, existsSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 appendFileSync('$T/investigated', process.argv[2] + '\\n');
-const t = setInterval(() => { if (!existsSync('$T/hold')) clearInterval(t); }, 100);
+const t = setInterval(() => {
+  if (existsSync('$T/hold')) return;
+  clearInterval(t);
+  mkdirSync('$T/state/investigators', { recursive: true });
+  writeFileSync('$T/state/investigators/' + process.argv[2] + '.result.json', JSON.stringify({ done: true, result: 'existing', ticket: 'DS-1', summary: 'already raised as DS-1' }));
+}, 100);
 EOF
 # The supervisor's other steps, faked as test_intake.sh fakes them.
 printf "import { appendFileSync } from 'node:fs';\nappendFileSync('%s/pass.calls', 'pass\\\\n');\nconsole.log(JSON.stringify({ status: 'nothing_yet', code: 10, message: 'no change', waiting: [], parked: [], notify: false, push: [] }));\nprocess.exitCode = 10;\n" "$T" > "$T/bin/pass.mjs"
@@ -127,6 +133,8 @@ check 'AC1 the issue list asks for the projects by slug, environment, rule and n
 check 'the token reaches curl on stdin, never its argv' 'grep -q "Bearer $TOKEN" "$T/curl.stdin" && ! grep -q "$TOKEN" "$T/curl.argv"'
 check 'AC1 the new issue is recorded by its Sentry id' '[ "$(outcome 1)" = investigated ]'
 investigated 1
+# Its result is written before the next poll, which records it rather than reporting it as news.
+waitfor '[ -f "$T/state/investigators/1.result.json" ]'
 check 'AC3 one investigator started, given the issue id' '[ "$(cat "$T/investigated")" = 1 ]'
 check 'AC3 the report says it started' '[[ "$out" == *"WEB-1 crossed the rule (50 events, 5 users): investigator started"* ]]'
 check 'AC3 its log is in the state folder' '[ "$(jq -r ".issues[\"1\"].log" "$T/state/sentry.json")" = "$T/state/investigators/1.log" ]'

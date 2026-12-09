@@ -325,6 +325,7 @@ AGENTS=OK or AGENTS=BLOCKED — AGENTS=OK only if every one of these is a subage
       --part "tools=${TOOL_ARGS[*]-}" --part "model=$MODEL" --part "finder=${AUTOPILOT_FINDER_MODEL:-}" --part "finder-drawn=${AUTOPILOT_FINDER_DRAWN:-}" --part "text=${AUTOPILOT_TEXT_MODEL:-}" \
       --part "dirs=${ADD_DIRS[*]}" --part "checks=$CHECKS" \
       --part "gates=$TRACKER $CODEX_PERM jira:$HAVE_JIRA codex:$HAVE_CODEX ${AUTOPILOT_ALLOW_NO_CODEX:-}" \
+      --part "codex-models=$(node "$DESK_ENV_CLI" levers codex 2>/dev/null </dev/null || true) $(node "$DESK_ENV_CLI" get codex-models 2>/dev/null </dev/null || true)" \
       "${MASK_ARGS[@]}" </dev/null)" || FINGERPRINT=""
     [ -n "$FINGERPRINT" ] && PASSED="{\"fingerprint\":\"$FINGERPRINT\"}"
     SKIP_WHY=""; CROSS=""
@@ -547,6 +548,26 @@ $CHECKS"
     else echo "  $(printf '%s' "$key" | tr 'a-z' 'A-Z')  FAIL     (config §3b Worker models names $key=\"$val\", and the CLI did not answer on it: $(printf '%s' "$GOT" | grep -m 1 . | cut -c1-200))"; fail=1; EXTRA_FAIL=1; fi
   done
 
+  # Each §3b Codex review model, proved on the reviews subscription (desk-codex probe), where reviews
+  # are cross-vendor (codex-review yes, codex installed, the codex lever on): a model the subscription
+  # refuses (exit 78) is a configuration fault naming the setting and the role, and the worker is not
+  # spawned, rather than every review it runs falling to same-vendor unsaid. Any other probe outcome
+  # (a limit, a wait, signed out) is the review's own to meet, as it was.
+  if [ "$CODEX_PERM" = yes ] && [ -n "$HAVE_CODEX" ] && [ "$(node "$DESK_ENV_CLI" levers codex 2>/dev/null </dev/null || true)" = on ]; then
+    PROBE_RC=0
+    PROBE_ERR="$(cd "$WT" && desk_timeout 300 node "$BIN/desk-codex.mjs" probe 2>&1 >/dev/null </dev/null)" || PROBE_RC=$?
+    case "$PROBE_RC" in
+      0) printf '  %-6s %-8s ok\n' CODEXM probe ;;
+      78) while IFS= read -r line; do
+            case "$line" in "desk-codex: config fault: "*) echo "  CODEXM FAIL     (${line#desk-codex: })" ;; esac
+          done <<EOF
+$PROBE_ERR
+EOF
+          fail=1; EXTRA_FAIL=1 ;;
+      *) echo "  CODEXM skipped  (desk-codex probe exited $PROBE_RC, which the review meets itself: $(printf '%s\n' "$PROBE_ERR" | grep -m 1 . | cut -c1-200))" ;;
+    esac
+  fi
+
   # An empty result is not a permissions verdict: the preflight is itself a claude -p call, and
   # the account's session limit makes it fail with no reason at all.
   [ -z "$RESULT" ] && echo "  !! preflight produced no output — check for an account session limit (HTTP 429) before debugging permissions" >&2
@@ -593,7 +614,15 @@ elif [ -n "${AUTOPILOT_START_STAGE:-}" ]; then
   # at the stage named, from the briefing in this first message, not at Stage 0.
   case "$AUTOPILOT_START_STAGE" in 3|4|4b|5|6|7|8|9) ;; *) echo "FAIL: AUTOPILOT_START_STAGE is \"$AUTOPILOT_START_STAGE\" — want a stage from 3 to 9, or 4b" >&2; exit 1 ;; esac
   RESUME_ARGS=(--session-id "$SID")
-  PROMPT="Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT, on branch $BRANCH. Your dev-server port is $PORT — never use $DESK_DEV_PORT. This session starts at Stage $AUTOPILOT_START_STAGE: an earlier session did every stage before it, and the briefing below in this message is what it left for you. Do not redo the stages before it: read the contract's stage file for Stage $AUTOPILOT_START_STAGE and its Stage 3 file, whose §6 holds every command form you may run (a dev server's included), check git status and git log in your worktree, and carry on from Stage $AUTOPILOT_START_STAGE with the desk-ticket skill.${DRY_NOTE}${CONFIG_NOTE}"
+  # lever-part: start text start
+  # The start-text lever's diet arm points the session at the Stage 3 command forms alone, not the
+  # whole Stage 3 file; its config arm, and a ticket with no value, keep the whole file.
+  READS="its Stage 3 file, whose §6 holds every command form you may run (a dev server's included)"
+  case " ${DESK_LEVER_VALUES:-} " in
+    *" start-text=diet "*) READS="its Stage 3 commands file, $CONTRACT_DIR/worker-contract-stage-3-commands.md, which holds every command form you may run (a dev server's included)" ;;
+  esac
+  # lever-part: start text end
+  PROMPT="Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT, on branch $BRANCH. Your dev-server port is $PORT — never use $DESK_DEV_PORT. This session starts at Stage $AUTOPILOT_START_STAGE: an earlier session did every stage before it, and the briefing below in this message is what it left for you. Do not redo the stages before it: read the contract's stage file for Stage $AUTOPILOT_START_STAGE and $READS, check git status and git log in your worktree, and carry on from Stage $AUTOPILOT_START_STAGE with the desk-ticket skill.${DRY_NOTE}${CONFIG_NOTE}"
 else
   RESUME_ARGS=(--session-id "$SID")
   PROMPT="Follow the autopilot worker contract in your system prompt exactly. Your ticket is $TICKET. Your worktree is $WT. Your dev-server port is $PORT — never use $DESK_DEV_PORT. Work the ticket with the desk-ticket skill.${DRY_NOTE}${CONFIG_NOTE}"
@@ -603,7 +632,7 @@ SYSTEM="$(cat "$CONTRACT")"
 SYSTEM="${SYSTEM//\{\{STAGE_DIR\}\}/$CONTRACT_DIR}"
 if [ -n "${AUTOPILOT_TASK:-}" ]; then
   # Every stage file the core's table names, so a missing one refuses the spawn rather than dropping out.
-  STAGES="$(grep -oE 'worker-contract-stage-[0-9]+\.md' "$CONTRACT" | uniq || true)"
+  STAGES="$(grep -oE 'worker-contract-stage-[0-9]+(-[a-z]+)?\.md' "$CONTRACT" | uniq || true)"
   [ -n "$STAGES" ] || { echo "FAIL: worker contract core names no stage sections" >&2; exit 1; }
   for f in worker-contract-task.md $STAGES; do
     [ -s "$CONTRACT_DIR/$f" ] || { echo "FAIL: worker contract section missing at $CONTRACT_DIR/$f" >&2; exit 1; }
@@ -685,6 +714,7 @@ node "$BIN/phase0-report.mjs" spawn-line --ticket "$TICKET" --session "$SID" --s
   ${AUTOPILOT_FINDER_FALLBACK:+--finder-fallback "$AUTOPILOT_FINDER_FALLBACK"} \
   ${AUTOPILOT_ESCALATE:+--escalate "$AUTOPILOT_ESCALATE"} \
   --effort "$EFFORT" --log "$LOG" --system-bytes "$(printf '%s' "$SYSTEM" | wc -c | tr -d ' ')" --prompt-bytes "$(printf '%s' "$PROMPT" | wc -c | tr -d ' ')" \
+  --agents-bytes "$(wc -c < "$AGENTS" 2>/dev/null | tr -d ' ')" \
   >> "$STATE/workers/$TICKET.runs.jsonl" 2>/dev/null || true
 
 cd "$WT"
