@@ -5021,6 +5021,34 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('#911 the next pass drops it', stalled('stall911').length, 0);
 }
 
+// ---- DS-1462: a health check holding every spawn for 10 minutes, or a batch passes stopped moving, is
+// one item naming the check, what desk tried and the one fix; listed in every repo's listing too.
+{
+  put('hold1462', { port: 4962, beat: 1, supervised: true, tickets: { 'D-1': { state: 'triaged', lane: 'A' } } });
+  put('calm1462', { port: 4963, beat: 1, supervised: true, tickets: { 'C-1': { state: 'triaged', lane: 'A' } } });
+  const stateOf = (name) => join(env.HOME, '.desk-autopilot', `acme__${name}`);
+  const health = (name, mins) => writeFileSync(join(stateOf(name), 'health.json'), JSON.stringify({
+    at: minsAgo(0), failing: ['database'], holding: ['database'], since: { database: minsAgo(mins) },
+    results: { database: { ok: false, why: 'docker not found', tried: ['docker did not answer (docker not found), and Docker Desktop.exe was not found under /win/c/ to start it'] } },
+    fixes: { database: 'start Docker and the container acme-pg; the queued tickets spawn on the first pass it answers' } }));
+  const items = (w) => N.collect({ word: w }).items.filter((i) => i.kind === 'repo-stalled');
+  health('hold1462', 5);
+  t('DS-1462 AC2 held under 10 minutes: no item yet', items('hold1462').length, 0);
+  health('hold1462', 12);
+  const h = items('hold1462');
+  t('DS-1462 AC2 held 10 minutes: one item, naming the check, what desk tried and the fix', h.length === 1
+    && /^acme__hold1462: the local database health check has failed since \S+ \(docker not found\), so no new worker starts there\. Desk tried: docker did not answer \(docker not found\), and Docker Desktop\.exe was not found under \/win\/c\/ to start it\. Fix: start Docker and the container acme-pg; the queued tickets spawn on the first pass it answers$/.test(h[0].need), true);
+  t('DS-1462 AC2 its contract recommends the fix', h[0]?.recommendation, 'start Docker and the container acme-pg; the queued tickets spawn on the first pass it answers');
+  t('DS-1462 AC5 another repo\'s listing names it too', N.collect().items.some((i) => i.kind === 'repo-stalled' && i.r.slug === 'acme__hold1462'), true);
+  t('DS-1462 a repo with no hold has none', items('calm1462').length, 0);
+  const standing = () => loadRepos(Date.now(), 'hold1462').find((r) => r.slug === 'acme__hold1462' && r.batch == null);
+  t('DS-1462 desk-q counts it', N.needsCount(standing()).items.some((i) => i.item?.kind === 'repo-stalled' || i.kind === 'repo-stalled'), true);
+  const done = N.record({ word: 'hold1462', ticket: 'repo-stalled', action: 'done' });
+  t('DS-1462 done records nothing and says what clears it', `${done.ok} ${/goes once what stopped the batch clears/.test(done.line)} ${items('hold1462').length}`, 'true true 1');
+  writeFileSync(join(stateOf('hold1462'), 'health.json'), JSON.stringify({ at: minsAgo(0), failing: [], holding: [], results: {} }));
+  t('DS-1462 once the check passes, it goes', items('hold1462').length, 0);
+}
+
 // ---- DS-839: a park on a write awaiting approval shows its exact text under the question.
 {
   const body = 'Fixed in PR #12: the park file carries the text.\n\n* AC1 met\n(AP-1/desk-ticket)';
