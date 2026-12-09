@@ -480,6 +480,9 @@ function statusBadges(r, tz) {
     const d = r.cells.map((c) => offDate(c, tz)).find(Boolean);
     b.push(`<span class="badge b-grey">Off · ${d ? esc(d) : r.cells.some(sampled) ? 'not tested now' : 'never tested'}</span>`);
   }
+  // Eligible in a repo only for the tickets its Worker location's local share keeps on this computer.
+  const share = r.cells.map((c) => c.share_only).find(Boolean);
+  if (share) b.push(`<span class="badge b-grey">${esc(cap(share))}</span>`);
   if (r.needs) b.push('<span class="badge b-needs"><span class="g">◆</span>Needs a look</span>');
   return b.join('');
 }
@@ -612,6 +615,11 @@ function decisionPanel(lever, layer, a) {
 // A check's name as the lever page lists it.
 function checkName(name) {
   const n = String(name ?? '').toLowerCase();
+  // The sequential stop rule's own signals (levers-evaluate.mjs), named before the patterns below catch them.
+  if (n === 'redo') return 'Stage 7 redos per ticket';
+  if (n === 'shadow-misses') return 'Confirmed findings missed, on the shadow sample';
+  const band = /^non-convergence-(.+)$/.exec(String(name ?? ''));
+  if (band) return `Non-converged tickets, band ${band[1]}`;
   if (/accept/.test(n)) return 'Tickets accepted';
   if (/fix/.test(n)) return 'Fix tries and parks per ticket';
   if (/\bci\b|ci[_-]|red/.test(n)) return 'Failed CI runs per ticket';
@@ -632,8 +640,15 @@ const pointWords = (d) => {
 };
 const CHECK = Object.freeze({
   ok: ['s-done', '✓', 'Within the limit'], breached: ['s-fail', '✕', 'Over the limit'], watching: ['s-needs', '◆', 'Close to the limit'],
-  too_early: ['s-grey', '·', 'Too early'], no_data: ['s-grey', '·', 'No data yet'],
+  too_early: ['s-grey', '·', 'Too early'], no_data: ['s-grey', '·', 'No data yet'], not_applicable: ['s-grey', '·', 'Not applicable'],
 });
+// A check's sequential test (levers-evaluate.mjs `sprt`): its statistic against its boundary, or a dash
+// with none. A band's count rule reads in tickets.
+const testWords = (t) => {
+  if (!t || t.statistic == null) return DASH;
+  if (t.rule === 'count') return `${t.statistic} of ${t.boundary} tickets`;
+  return `${t.statistic.toFixed(2)} of ${t.boundary.toFixed(2)}`;
+};
 
 function checksTable(gs) {
   if (!gs.length) return '';
@@ -641,13 +656,13 @@ function checksTable(gs) {
   const rows = gs.map((g) => {
     const [cls, mk, words] = CHECK[g.status] ?? CHECK.no_data;
     // Acceptance is a difference in the share accepted (levers-evaluate.mjs GUARDS, kind 'diff'), so it
-    // reads in points; every other check is a ratio of on to off.
-    const f = /accept/i.test(String(g.name ?? '')) ? pointWords : ratioWords;
+    // reads in points; a shadow sample's misses are a share; every other check is a ratio of on to off.
+    const f = /accept/i.test(String(g.name ?? '')) ? pointWords : g.name === 'shadow-misses' ? share : ratioWords;
     const limit = g.margin != null ? f(g.margin) : DASH;
-    return `<tr><td>${esc(checkName(g.name))}${many ? ` <span class="muted">· ${esc(g.repo)}</span>` : ''}</td><td class="n">${esc(f(g.est))}</td><td class="n">${esc(limit)}</td><td><span class="${cls}"><span class="g">${mk}</span> ${esc(words)}</span></td></tr>`;
+    return `<tr><td>${esc(checkName(g.name))}${many ? ` <span class="muted">· ${esc(g.repo)}</span>` : ''}</td><td class="n">${esc(f(g.est))}</td><td class="n">${esc(limit)}</td><td class="n">${esc(testWords(g.sprt))}</td><td><span class="${cls}"><span class="g">${mk}</span> ${esc(words)}</span></td></tr>`;
   }).join('');
-  return `<section aria-labelledby="ck"><div class="sec-h"><h2 id="ck">Checks that keep it honest</h2><span class="sub">desk turns a lever off if any of these gets worse than its limit</span></div>`
-    + `<div class="tbox"><table class="dtable"><thead><tr><th scope="col">Check</th><th scope="col" class="n">With it on, against off</th><th scope="col" class="n">Limit</th><th scope="col">So far</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
+  return `<section aria-labelledby="ck"><div class="sec-h"><h2 id="ck">Checks that keep it honest</h2><span class="sub">desk holds a lever if any of these crosses its boundary</span></div>`
+    + `<div class="tbox"><table class="dtable"><thead><tr><th scope="col">Check</th><th scope="col" class="n">With it on, against off</th><th scope="col" class="n">Limit</th><th scope="col" class="n">Test, against its boundary</th><th scope="col">So far</th></tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
 
 // One repo's group of a lever's tickets by value (an arm panel's repo entry).
