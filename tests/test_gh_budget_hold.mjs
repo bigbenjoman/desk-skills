@@ -342,7 +342,7 @@ was = M.logReserve(was, { 'acme/widgets': { resource: 'graphql', identity: ID, r
 M.logReserve(was, {}, 0.15, (l) => lines.push(l));
 t('AC1 going below the reserve and back above are each logged once', [lines.length, /below the reserve \(500 of 5000 left, 15% is 750\)/.test(lines[0]), /above the reserve again/.test(lines[1])], [2, true, true]);
 const row = behaviourOf('github-reserve');
-t('AC1 the reserve is a machine row, off unless set on, an early machine included', [row?.where, row?.default, row?.isNew], ['machine', 'off', false]);
+t('AC1 the reserve is a machine row, off unless set on, and new, so an early machine trials it (DS-1463)', [row?.where, row?.default, row?.isNew], ['machine', 'off', true]);
 t('the registry still reads', registryProblems(BEHAVIOURS), []);
 
 // ---- AC8: the first 5 minutes after a reset --------------------------------------------------------
