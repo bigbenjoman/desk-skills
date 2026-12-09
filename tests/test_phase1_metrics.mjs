@@ -1,5 +1,5 @@
 // suite: phase 1 exit metrics (gate 1 to 2 decided from code settles, decider sessions, repeat parks, put-offs, would-restarts and model calls per admit)
-// layer: L2
+// layer: L1
 // covers: desk/bin/phase1-metrics.mjs, desk/bin/phase-gate.mjs, desk/bin/gates.json, desk/bin/gate-report.mjs, desk/bin/not-now.mjs, desk/bin/decider.mjs
 // phase1-metrics.mjs over fixture records: each criterion's pass, fail and too few, a repo with no
 // records too few on every one, the records read from a repo's state folders, a would-restart judged as
