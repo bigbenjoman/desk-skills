@@ -237,9 +237,12 @@ comment accepts gets that comment from the pass, posted as your §1 GitHub handl
 It names each gap's criterion and quotes only what the review and the PR body already say. The ticket
 then goes back to a worker on the PR, which records the acceptance. The pass posts once per gap, and
 never for a gap your own comment on the PR names (one refusing it, say): if a later review still lists
-the gap, or you have spoken to it, it is put to you. `ask` (the Recommended value), unset or anything
-else reads as `no`, and you are given the ready comment to post yourself. `/desk-setup` writes the
-matching auto-mode entry at `yes`.
+the gap, or you have spoken to it, it is put to you. Unset, the pass does the same only for a gap
+whose settling names nothing only you have (no money, legal, production key or credential, customer
+copy, fact only you hold, access or product call), ending the comment with a line saying so; it logs
+the call for the check-in digest and adds a dated entry to the ticket's Decisions, and a gap naming
+any of those comes to you as before. `ask` (the Recommended value), `no` or anything else gives you
+the ready comment to post yourself. `/desk-setup` writes the matching auto-mode entry at `yes`.
 `machine-reboot` is `yes`, `ask` or `no`, and unset reads as `ask`: at `ask` the maintenance window
 puts "ready to reboot" in the next check-in rather than restarting, and at `no` it does neither. With
 FileVault on, `yes` does as `ask` does: a restarted Mac waits at the unlock screen until you log in.

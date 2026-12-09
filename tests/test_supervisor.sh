@@ -719,7 +719,8 @@ out=$(tick); waitlines "$T/driver.calls" "$(started)"
 check "DS-1121 AC1 an idle batch recording a fenced PR no ticket owns starts the merge driver for it" '[ "$(started)" = $((n + 1)) ] && grep -q "is idle: a merge driver only for #11, which no ticket owns" "$LOG"'
 n=$(started); tl_queue b1121b '"ticketless_prs":[{"pr":12,"title":"t","branch":"fix/z","since":null,"fence":false}],'
 out=$(tick)
-check "DS-1121 AC2 one with no desk fence starts none" '[ "$(started)" = "$n" ]'
+waitlines "$T/driver.calls" "$(started)"
+check "DS-1460 AC2 one with no desk fence starts the merge driver too: desk adopts it" '[ "$(started)" = $((n + 1)) ]'
 config yes ask; n=$(started); tl_queue b1121c '"ticketless_prs":[{"pr":13,"title":"t","branch":"fix/w","since":null}],'
 sed -i.bak 's/"approved":{}/"approved":{"merge":true}/' "$DESK_QUEUE"
 out=$(tick)
