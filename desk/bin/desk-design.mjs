@@ -83,7 +83,9 @@
 //                                [--widths <w,w>]
 //       shoots each board beside the story whose id or title matches its name, at the board's own
 //       width and each --widths width (as render), into <out> as canvas-<board>-<w>.png and
-//       built-<board>-<w>.png; a board with no story is listed as not compared. Exit 3 when there
+//       built-<board>-<w>.png; a board whose name matches no story is looked up again without a
+//       trailing width that is its own (`Hero 390` drawn at 390); a board with no story is listed as
+//       not compared. Exit 3 when there
 //       is no Storybook index there, 4 (nothing written) when a board or story fails, 6 as render
 //   node desk-design.mjs estimate <saved dir> [--key <K>]
 //       the uploads the ticket's PR needs once boards are stitched (its boards × config §5 Themes,
@@ -988,20 +990,36 @@ export function storyEntries(index) {
 
 const squash = (s) => String(s ?? '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]/g, '');
 
+// A board drawn once per viewport width carries that width as a final suffix (`Hero 390`,
+// `Hero-1440`, `Hero @ 768px`): its name without it, and the width, else null.
+export function widthSuffix(name) {
+  const m = /^(.*?[^\s\-_@/|·])[\s\-_@/|·]+(\d+)(?:px)?$/i.exec(String(name ?? ''));
+  return m && squash(m[1]) ? { base: m[1], width: Number(m[2]) } : null;
+}
+
 // Each board's story: the one whose id, or title and name, reads as the board's name once case,
 // spaces and punctuation are dropped, else a story whose title does (its last segment counts, so
 // `Checkout/OrderSummary` is the board `Order summary`), taking the one named Default where there is
-// one, else the first. [{board, story | null, by: 'story' | 'title' | null}]
+// one, else the first. A board whose full name matches no story is looked up again by its name
+// without a trailing width (widthSuffix), where that width is the one the board was drawn at, so
+// `Step 2` is never read as a 2px board. [{board, story | null, by: 'story' | 'title' | null}]
 export function matchStories(boards, stories) {
   const last = (t) => t.split('/').at(-1);
-  return boards.map((board) => {
-    const k = squash(board.name);
-    if (!k) return { board, story: null, by: null };
+  const lookup = (name) => {
+    const k = squash(name);
+    if (!k) return { story: null, by: null };
     const exact = stories.find((s) => squash(s.id) === k || squash(`${s.title} ${s.name}`) === k || squash(`${last(s.title)} ${s.name}`) === k);
-    if (exact) return { board, story: exact, by: 'story' };
+    if (exact) return { story: exact, by: 'story' };
     const titled = stories.filter((s) => squash(s.title) === k || squash(last(s.title)) === k);
     const story = titled.find((s) => /^(default|primary)$/.test(squash(s.name))) ?? titled[0] ?? null;
-    return { board, story, by: story ? 'title' : null };
+    return { story, by: story ? 'title' : null };
+  };
+  return boards.map((board) => {
+    const full = lookup(board.name);
+    if (full.story) return { board, ...full };
+    const suffix = widthSuffix(board.name);
+    const bare = suffix && suffix.width === board.width ? lookup(suffix.base) : null;
+    return { board, ...(bare?.story ? bare : full) };
   });
 }
 

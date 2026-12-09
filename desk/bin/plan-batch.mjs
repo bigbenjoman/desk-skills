@@ -17,11 +17,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, triageGate, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse, readQueue, inheritedBlockers, containerSubtasks, ticketFinished } from './batch-state.mjs';
 import { coveredPark } from './covered.mjs';
-import { stateDir, runBin, queueFile, jiraName, githubHandle, configValue, configValues, isNone, batchBase, permission, ticketKind, SAFE_ID, workerLocation, workerBudget, levers, ghRepo,
+import { stateDir, runBin, queueFile, jiraName, githubHandle, configValue, configValues, isNone, batchBase, permission, ticketKind, SAFE_ID, workerLocation, workerLocalShare, workerBudget, levers, ghRepo,
   cloudEnvironment, repoPlacement, admitInRepo, personStepLabels, personInputLabels, refactorLabels, scopeEntry } from './desk-env.mjs';
 import { decisionEntry, appendDecisions } from './decisions.mjs';
 import { liveChange } from './triage-inputs.mjs';
-import { placement, featureRole, runsText, designFetchSetting } from './cloud-worker.mjs';
+import { placement, featureRole, runsText, designFetchSetting, LOCAL_SHARE } from './cloud-worker.mjs';
 import { SIZES, queueEpic } from './desk-q-eta.mjs';
 import { belongsElsewhere, finished, siblingEpicBatch, listBatches } from './batches.mjs';
 import { MAIN_FIRST_ROW, mainFirstMode, mainFirstWhy } from './main-first.mjs';
@@ -793,10 +793,15 @@ const handOver = (r) => admitInRepo(elsewhere(r), r.ticket, { by: 'plan-batch' }
 // Config §3b "Worker location". At cloud, each admitted ticket that needs nothing on this computer can
 // run in a cloud session (cloud-worker.mjs placement), and the plan says which can, and why a ticket
 // stays local, before any worker starts. Where a cloud-able one runs is decided when it starts. A cloud session takes no budget flag.
+// A `cloud local=<n>%` row keeps that share of the cloud-able ones here, each drawn by its key.
 let location;
 let budget;
 let cloudEnv = null;
-try { location = workerLocation(); budget = location === 'cloud' ? workerBudget() : null; cloudEnv = location === 'cloud' ? cloudEnvironment() : null; } catch (e) { refuse(e.message); }
+let share = 0;
+try {
+  location = workerLocation(); budget = location === 'cloud' ? workerBudget() : null; cloudEnv = location === 'cloud' ? cloudEnvironment() : null;
+  share = location === 'cloud' ? workerLocalShare() : 0;
+} catch (e) { refuse(e.message); }
 const featureBatch = feature?.on ? { spine: feature.spine, owners: feature.plan?.owners } : null;
 // The effort lever is read per ticket: from the pin of one already in the queue (an epic's child,
 // seeded before its plan), else from the row, which `queue.mjs add` pins it with.
@@ -805,7 +810,7 @@ try { pinned = JSON.parse(readFileSync(queueFile(), 'utf8')).tickets ?? {}; } ca
 const rowLevers = levers();
 const effortFor = (k) => { try { return location === 'cloud' && leverOnFor('effort', pinned[k], rowLevers); } catch (e) { return refuse(e.message); } };
 const designFetch = designFetchSetting(location);
-const placed = Object.fromEntries(records.map((r) => [r.ticket, placement(r, location, { feature: featureRole(featureBatch, r.ticket), effort: effortFor(r.ticket), env: cloudEnv, designFetch })]));
+const placed = Object.fromEntries(records.map((r) => [r.ticket, placement(r, location, { feature: featureRole(featureBatch, r.ticket), effort: effortFor(r.ticket), env: cloudEnv, designFetch, share, key: r.ticket })]));
 
 // Before it parks or asks about a ticket, the plan reads the live ticket again (triage-inputs.mjs): one
 // whose inputs changed since its triage is triaged again (triage.sh, which runs a full pass on a changed
@@ -842,7 +847,9 @@ if (!process.env.DESK_PLAN_REREAD) {
 say(`\nBATCH PLAN — ${records.length} ticket(s)\n${'='.repeat(60)}`);
 if (location === 'cloud') {
   const n = admitted.filter((r) => placed[r.ticket].where === 'cloud').length;
-  say(`workers: cloud — ${n} of ${admitted.length} admitted ticket(s) can run in a cloud session, placed when each starts; the rest local (config §3b "Worker location")${cloudEnv ? `, in cloud environment ${cloudEnv.name} (config §3b "Cloud environment")` : ''}`);
+  const kept = admitted.filter((r) => placed[r.ticket].share).length;
+  const shareText = share ? `; ${kept} in the local share of ${share}% of cloud-able tickets, pinned to this computer` : '';
+  say(`workers: cloud — ${n} of ${admitted.length} admitted ticket(s) can run in a cloud session, placed when each starts${shareText}; the rest local (config §3b "Worker location")${cloudEnv ? `, in cloud environment ${cloudEnv.name} (config §3b "Cloud environment")` : ''}`);
   say(`budget: ${budget.off ? 'no cap' : `$${budget.usd}`} per local worker (config §3b "Autopilot per-worker budget (USD)"); a cloud session takes no budget, and its tokens and cost are not reported`);
 } else say('workers: local');
 if (notOurs.length) {
@@ -1080,8 +1087,9 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
       ...holdSetsOf(r),
       // Whether it can run in a cloud session; where it does is decided when it starts (pass/shared.mjs
       // placeAtStart). A pin to this computer (location=local) is the person's, kept until location=auto.
-      ...(queued[t]?.location === 'local' ? [] : ['location=auto']),
-      `cloud_ok=${placed[t].where === 'cloud' ? 'true' : 'null'}`,
+      // One in the local share is pinned here as queue.mjs admit pins it.
+      ...(queued[t]?.location === 'local' ? [] : placed[t].share ? ['location=local', `pinned=${LOCAL_SHARE}`] : ['location=auto']),
+      `cloud_ok=${placed[t].where === 'cloud' || (placed[t].share && !effortFor(t)) ? 'true' : 'null'}`,
     ];
     execFileSync('node', [QUEUE, 'set', t, ...sets], { stdio: 'ignore' });
     const park = parkOf(r);

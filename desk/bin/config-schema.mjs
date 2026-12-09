@@ -229,14 +229,31 @@ export function parseWorkerModels(raw) {
     ...Object.fromEntries(EXTRA_MODELS.filter((k) => m[k]).map((k) => [k, m[k]])) };
 }
 
-// Config §3b "Worker location": `local` (also when the row is unset) or `cloud`, where plan-batch
-// sends each ticket that needs nothing on this computer to a cloud session (cloud-worker.mjs). Anything
+// Config §3b "Worker location": `local` (also when the row is unset), `cloud`, where plan-batch sends
+// each ticket that needs nothing on this computer to a cloud session (cloud-worker.mjs), or
+// `cloud local=<n>%`, which keeps n% of those (1 to 99) on this computer (parseLocalShare). Anything
 // else is refused rather than read as local.
 //   -> 'local' | 'cloud', or throws DeskConfigError
 export function parseWorkerLocation(raw) {
+  return workerLocationOf(raw).location;
+}
+// The share of a `cloud local=<n>%` row: n, a whole number from 1 to 99; 0 for `local` or `cloud`.
+//   -> number, or throws DeskConfigError
+export function parseLocalShare(raw) {
+  return workerLocationOf(raw).share;
+}
+// The pin reason (queue.mjs local --reason, a ticket's `pinned`) of a ticket in the local share, and why
+// it runs on this computer, as the plan and the pass say it.
+export const LOCAL_SHARE = 'local-share';
+export const LOCAL_SHARE_WHY = 'in the local share (config §3b Worker location)';
+const LOCAL_SHARE_FORM =/^cloud\s+local\s*=\s*(\d+)\s*%$/;
+function workerLocationOf(raw) {
   const v = String(raw ?? '').trim().toLowerCase();
-  if (v === 'local' || v === 'cloud') return v;
-  throw new DeskConfigError(`desk: config §3b "Worker location" is "${raw}" — want \`local\` or \`cloud\`. Refusing to guess.`);
+  if (v === 'local' || v === 'cloud') return { location: v, share: 0 };
+  const m = LOCAL_SHARE_FORM.exec(v);
+  const n = m ? Number(m[1]) : NaN;
+  if (n >= 1 && n <= 99) return { location: 'cloud', share: n };
+  throw new DeskConfigError(`desk: config §3b "Worker location" is "${raw}" — want \`local\`, \`cloud\`, or \`cloud local=<1 to 99>%\`. Refusing to guess.`);
 }
 
 // Config §3b "Cloud environment": the claude.ai/code environment cloud sessions run in and what it

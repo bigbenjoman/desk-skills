@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, LeverRegistryError, loadRegistry, lever, trialable, preconditions, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints } from '../desk/bin/lever-registry.mjs';
+import { ENTRIES, REGISTRY, GUARDRAILS, DECISION_RULE, LeverRegistryError, loadRegistry, lever, trialable, preconditions, LOCAL_SHARE_ONLY, REASON_CODES, isValued, codeFingerprint, partOf, leverFingerprints } from '../desk/bin/lever-registry.mjs';
 import { LEVERS, MODEL_BASELINE, parseLevers, parseWorkerModels } from '../desk/bin/desk-env.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -59,6 +59,20 @@ t('AC4 effort with a local worker location is eligible', preconditions('effort',
 t('AC4 a lever with no precondition is eligible with a cloud worker location', preconditions('memory', { 'worker-location': 'cloud' }).eligible, true);
 t('AC4 an undeclared lever is never eligible', preconditions('turbo', { 'worker-location': 'local' }).eligible, false);
 
+// DS-1456: at `cloud local=<n>%` the levers needing local workers are eligible, for the local share only.
+const SHARED = { 'worker-location': 'cloud', 'local-share': 25, 'worker-model': 'opus' };
+for (const n of ['effort', 'worker-model', 'handoff-threshold']) {
+  const p = preconditions(n, SHARED);
+  t(`DS-1456 AC12 ${n} reads eligible at a local share, with the note "local share only"`, `${p.eligible} ${p.notes.join()}`, 'true local share only');
+  const plain = preconditions(n, { ...SHARED, 'local-share': 0 });
+  t(`DS-1456 AC11 ${n} at plain cloud stays ineligible with today's reason`, `${plain.eligible} ${/worker-location" is cloud, want local/.test(plain.reasons[0])} ${plain.notes.length}`, 'false true 0');
+}
+t('DS-1456 AC12 a lever needing nothing local has no note', preconditions('memory', SHARED).notes.length, 0);
+t('DS-1456 at local, no note', preconditions('effort', { 'worker-location': 'local' }).notes.length, 0);
+t('DS-1456 the share does not lift another precondition', preconditions('worker-model', { ...SHARED, 'worker-model': 'sonnet' }).eligible, false);
+t('DS-1456 nor notes local share only on a lever another precondition keeps ineligible', preconditions('worker-model', { ...SHARED, 'worker-model': 'sonnet' }).notes.length, 0);
+t('DS-1456 AC12 the note is exported as LOCAL_SHARE_ONLY', LOCAL_SHARE_ONLY, 'local share only');
+
 // The finder-model lever: its models against the row's finders, and its precondition on §3b Worker
 // models' finder=.
 const fm = lever('finder-model');
@@ -95,7 +109,7 @@ t('AC5 memory', min('memory'), 'start bytes down 0.2');
 t('AC5 the other four name a metric with the minimum not yet set', ['failure-class', 'codex', 'review-reuse', 'effort'].every((n) => lever(n).mechanism.metric && lever(n).mechanism.minimum === null && lever(n).mechanism.minimum_set === false), true);
 t('AC5 the three set minimums are marked set', ['preflight', 'wrappers', 'memory'].every((n) => lever(n).mechanism.minimum_set === true), true);
 t('AC5 every lever carries the guardrails', Object.values(REGISTRY).every((l) => Object.keys(GUARDRAILS).every((k) => l.guardrails[k] === GUARDRAILS[k])), true);
-t('AC5 and only question handling has one of its own', Object.values(REGISTRY).filter((l) => l.guardrails !== GUARDRAILS).map((l) => l.name).join(' '), 'question-handling');
+t('AC5 and only question handling has one of its own, and review-reuse, at Stage 7, the redo guardrail', Object.values(REGISTRY).filter((l) => l.guardrails !== GUARDRAILS).map((l) => `${l.name}:${Object.keys(l.guardrails).filter((k) => !Object.hasOwn(GUARDRAILS, k))}`).join(' '), 'review-reuse:redo question-handling:interruptions');
 t('AC5 acceptance within 5 points', GUARDRAILS.acceptance.margin.max_drop_points, 5);
 t('AC5 fix tries and parks rate ratio below 1.25', GUARDRAILS['fix-tries-parks'].margin.max_rate_ratio, 1.25);
 t('AC5 fix tries and parks exclude quota and dependency wait', GUARDRAILS['fix-tries-parks'].excludes.join(', '), 'quota, dependency wait');

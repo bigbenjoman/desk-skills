@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, statSync, symlinkSync, utimesSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, parseWidths, renderedScreens, NOT_DRAWN, screenNames, render, importExport, loads, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine, serve, publish, fetchDesignRefs, designsOnRefs, publishedDesigns, unpackDesign, unpackTree, readCopies, refsFor, prepare, renderUnderLock } from '../desk/bin/desk-design.mjs';
+import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, parseWidths, renderedScreens, NOT_DRAWN, screenNames, render, importExport, loads, callsHome, unbound, storyEntries, matchStories, widthSuffix, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine, serve, publish, fetchDesignRefs, designsOnRefs, publishedDesigns, unpackDesign, unpackTree, readCopies, refsFor, prepare, renderUnderLock } from '../desk/bin/desk-design.mjs';
 import { publishedLinks } from '../desk/bin/pass/start-cloud.mjs';
 import { designStep } from '../desk/bin/cloud-worker.mjs';
 import { designGap, designPark } from '../desk/bin/batch-state.mjs';
@@ -134,6 +134,17 @@ t('DS-382 AC4 matchStories: a title match takes the Default story', `${matched[0
 t('DS-382 AC4 matchStories: title and name pick the story', `${matched[1].story.id} ${matched[1].by}`, 'checkout-ordersummary--empty story');
 t('DS-382 AC4 matchStories: the title\'s last segment and the name', matched[2].story?.id, 'press-kit-hero--wide');
 t('DS-382 AC5 matchStories: a board no story matches', `${matched[3].story} ${matched[3].by}`, 'null null');
+// DS-1478: a per-width board's name ends in its width; the name without it finds the story.
+t('DS-1478 widthSuffix: a separator then a number', ['Hero 390', 'Hero-1440', 'Hero_768', 'Hero @ 1024px', 'Hero 2 390'].map((n) => { const w = widthSuffix(n); return `${w.base}:${w.width}`; }).join(' '), 'Hero:390 Hero:1440 Hero:768 Hero:1024 Hero 2:390');
+t('DS-1478 widthSuffix: none without a separator, a number or a name before it', ['Hero1440', 'Hero', '390', '- 390'].map((n) => String(widthSuffix(n))).join(' '), 'null null null null');
+const perWidth = matchStories([['Order summary 390', 390], ['Order summary-768', 768], ['Order summary @ 1024px', 1024], ['Order summary_1440', 1440], ['Order summary', 390], ['Footer 390', 390]].map(([name, width]) => ({ name, width })), STORIES);
+t('DS-1478 AC1 matchStories: each per-width board finds its story', perWidth.slice(0, 4).map((m) => m.story?.id).join(' '),
+  'checkout-ordersummary--default checkout-ordersummary--default checkout-ordersummary--default checkout-ordersummary--default');
+t('DS-1478 AC4 matchStories: an unsuffixed board matches as before', `${perWidth[4].story.id} ${perWidth[4].by}`, 'checkout-ordersummary--default title');
+t('DS-1478 matchStories: a suffixed board with no story under either name', `${perWidth[5].story} ${perWidth[5].by}`, 'null null');
+const STEP = storyEntries({ entries: { 'step--default': { id: 'step--default', title: 'Step', name: 'Default' } } });
+t('DS-1478 matchStories: a trailing number that is not the board\'s width is part of its name', matchStories([{ name: 'Step 2', width: 390 }, { name: 'Card 0', width: 390 }, { name: 'Step 390', width: 390 }], STEP).map((m) => String(m.story?.id ?? null)).join(' '), 'null null step--default');
+t('DS-1478 matchStories: the full name wins over the name without its width', matchStories([{ name: 'Step 2', width: 390 }], storyEntries({ entries: { 'step-2--default': { id: 'step-2--default', title: 'Step 2', name: 'Default' }, 'step--default': { id: 'step--default', title: 'Step', name: 'Default' } } }))[0].story.id, 'step-2--default');
 t('v3 save: README lists every board', read(join(rv3, DIR, 'PM-2/README.md')).includes('| Landscape | 390px | project/Landscape.dc.html |'), true);
 // Nothing loads from another host, so the boards render offline.
 t('DS-658 AC3 save: README says a canvas loading nothing remote renders offline', read(join(rv3, DIR, 'PM-2/README.md')).includes('Open any board\'s HTML from `project/`: it renders offline with the files saved beside it.'), true);
@@ -1172,6 +1183,22 @@ else document.getElementById('storybook-root').innerHTML = '<main style="height:
   const errC = await compare(good, { chromium, storybook: sb, out: join(T, 'shots-err'), widths: [390] }).then(() => 'no error', (e) => `${e.code}:${e.message}`);
   t('DS-382 compare: a story on the error screen fails with exit 4, writing nothing', `${errC.startsWith('4:not compared: story pages-broken--test-390')} ${existsSync(join(T, 'shots-err'))}`, 'true false');
   t('DS-382 compare: no Storybook index exits 3', spawnSync('node', [BIN, 'compare', good, '--storybook', join(T, 'nothing'), '--out', join(T, 'x')], { encoding: 'utf8' }).status, 3);
+
+  // DS-1478 AC2/AC3: four boards for one story, one per width: all four are compared, each at its
+  // own width, against the story at that width.
+  const pw4 = join(T, 'rpw');
+  put(join(pw4, 'project/canvas.json'), JSON.stringify({ boards: [390, 768, 1024, 1440].map((w) => ({ title: `Hero ${w}`, width: w, file: `hero-${w}.dc.html` })) }));
+  for (const w of [390, 768, 1024, 1440]) put(join(pw4, `project/hero-${w}.dc.html`), `<!doctype html><main style="height:300px;background:#234;color:#fff">Hero ${w}</main>`);
+  const pw4r = repo('rpw-repo');
+  const pw4dir = join(pw4r, save(pw4, { root: pw4r, dir: DIR, tickets: [{ key: 'DS-53', boards: [] }], url: URL1, version: '1' }).path);
+  put(join(sb, 'index.json'), JSON.stringify({ v: 5, entries: { 'pages-hero--default': { id: 'pages-hero--default', title: 'Pages/Hero', name: 'Default', type: 'story' } } }));
+  const cmp4 = await compare(pw4dir, { chromium, storybook: sb, out: join(T, 'shots-pw'), widths: [] }).then((r) => r, (e) => e);
+  t('DS-1478 AC3 compare: four per-width boards, four compared', `${cmp4.pairs?.length ?? cmp4.message} ${cmp4.unmatched?.length}`, '4 0');
+  t('DS-1478 AC2 compare: each board beside the story at its own width', cmp4.pairs?.map((p) => `${p.story.id}:${p.shots.map((s) => `${s.width}${s.drawn ? 'd' : ''}`).join(',')}`).join(' '),
+    'pages-hero--default:390d pages-hero--default:768d pages-hero--default:1024d pages-hero--default:1440d');
+  t('DS-1478 AC2 compare: the canvas image is shot at that width', readFileSync(join(T, 'shots-pw/canvas-hero-1440-1440.png')).readUInt32BE(16), 1440);
+  const cliPw = spawnSync('node', [BIN, 'compare', pw4dir, '--storybook', sb, '--out', join(T, 'shots-pw-cli')], { env: { ...process.env, DESK_CONFIG: join(T, 'bp-390.md') }, encoding: 'utf8' });
+  t('DS-1478 AC3 cli compare: reports four of four boards compared', cliPw.stdout.includes('compared: 4 of 4 boards'), true);
 
   // AC2/AC3: the saved deck's index.html opened from file://, with the network refused.
   const deckBrowser = await chromium.launch();
