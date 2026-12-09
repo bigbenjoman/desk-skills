@@ -544,6 +544,26 @@ $CHECKS"
     else echo "  $(printf '%s' "$key" | tr 'a-z' 'A-Z')  FAIL     (config §3b Worker models names $key=\"$val\", and the CLI did not answer on it: $(printf '%s' "$GOT" | grep -m 1 . | cut -c1-200))"; fail=1; EXTRA_FAIL=1; fi
   done
 
+  # Each §3b Codex review model, proved on the reviews subscription (desk-codex probe), where reviews
+  # are cross-vendor (codex-review yes, codex installed, the codex lever on): a model the subscription
+  # refuses (exit 78) is a configuration fault naming the setting and the role, and the worker is not
+  # spawned, rather than every review it runs falling to same-vendor unsaid. Any other probe outcome
+  # (a limit, a wait, signed out) is the review's own to meet, as it was.
+  if [ "$CODEX_PERM" = yes ] && [ -n "$HAVE_CODEX" ] && [ "$(node "$DESK_ENV_CLI" levers codex 2>/dev/null </dev/null || true)" = on ]; then
+    PROBE_RC=0
+    PROBE_ERR="$(cd "$WT" && desk_timeout 300 node "$BIN/desk-codex.mjs" probe 2>&1 >/dev/null </dev/null)" || PROBE_RC=$?
+    case "$PROBE_RC" in
+      0) printf '  %-6s %-8s ok\n' CODEXM probe ;;
+      78) while IFS= read -r line; do
+            case "$line" in "desk-codex: config fault: "*) echo "  CODEXM FAIL     (${line#desk-codex: })" ;; esac
+          done <<EOF
+$PROBE_ERR
+EOF
+          fail=1; EXTRA_FAIL=1 ;;
+      *) echo "  CODEXM skipped  (desk-codex probe exited $PROBE_RC, which the review meets itself: $(printf '%s\n' "$PROBE_ERR" | grep -m 1 . | cut -c1-200))" ;;
+    esac
+  fi
+
   # An empty result is not a permissions verdict: the preflight is itself a claude -p call, and
   # the account's session limit makes it fail with no reason at all.
   [ -z "$RESULT" ] && echo "  !! preflight produced no output — check for an account session limit (HTTP 429) before debugging permissions" >&2

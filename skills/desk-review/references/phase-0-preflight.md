@@ -77,6 +77,13 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   waiting on its subscription: the pass report and the ticket's row in desk-q name the subscription and
   its reset, and the pass requeues it then; with no time (signed out) the row asks the person to sign
   it in.
+- **Exit 78 is a configuration fault**: the subscription will not serve a model config §3b Codex review
+  names (codex answered model not found, or not in its catalog). The probe tries the finder's model and
+  the refuter's; each refused one prints `desk-codex: config fault: … <role> model <model> is not
+  servable on …`, and `desk-codex settings` adds ` unservable=<role>:<model>` while the row names it.
+  Codex is unusable for this run (below), and the review never drops to same-vendor unsaid: record the
+  fault line, from `config fault:`, as the results file's `"codex": {"fault": "<line>"}`, so the verdict
+  says why it ran same-vendor, and tell the user (a worker, in `AUTOPILOT_DONE`) to fix the row.
 - Off, everything here and in Phases 3 and 4 runs exactly as written.
 
 **If codex is unusable, or §3 says `no`, stop and ask** (a worker does not ask; it falls back and

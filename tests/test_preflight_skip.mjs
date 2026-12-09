@@ -370,5 +370,42 @@ say('reply', result(GOOD));
   t('DS-1200 AC3 a key file open to others refuses the spawn, naming why', [r.status, /the key file .* is open to group or others \(mode 644\)/.test(r.out), /refusing to spawn/.test(r.out)], [1, true, true]);
 }
 
+// DS-1474 AC1 AC2: with cross-vendor reviews (codex-review yes, codex installed, the codex lever on), the
+// preflight probes each §3b Codex review model through desk-codex, and a model the subscription refuses
+// fails the spawn as a configuration fault naming the setting and the role. A fake codex answers as
+// $T/codex-mode says; preflight-lever off, so every preflight runs.
+{
+  const CROSS = join(T, 'cross.md');
+  writeFileSync(CROSS, readFileSync(OFF, 'utf8')
+    .replace('| `autopilot-workers` |', '| `codex-review` | Cross-vendor refutation | `yes` | `yes` |\n| `autopilot-workers` |')
+    .replace('| Phase 0 levers | `none` | `none` |', '| Phase 0 levers | `none` | `codex` |\n| Codex review | `none` | `finder=m-find:medium refuter=m-ref:low timeout=20` |'));
+  writeFileSync(join(T, 'stub', 'codex'), `#!/usr/bin/env bash
+[ "$1" = --version ] && { echo "codex-cli 1.0.0"; exit 0; }
+out=""; prev=""; model=""
+for a in "$@"; do [ "$prev" = --output-last-message ] && out="$a"; [ "$prev" = -m ] && model="$a"; prev="$a"; done
+echo "$model" >> "${T}/codex-calls"
+case "$(cat "${T}/codex-mode")" in
+  ok) echo CODEX_OK > "$out" ;;
+  notfound) [ "$model" = m-find ] && { echo "ERROR: model not found: m-find" >&2; exit 1; }; echo CODEX_OK > "$out" ;;
+  catalog) echo "error: the model is not in catalog" >&2; exit 1 ;;
+  limit) echo "You've hit your usage limit." >&2; exit 1 ;;
+esac
+`);
+  chmodSync(join(T, 'stub', 'codex'), 0o755);
+  say('reply', result(GOOD.replace('CODEX=BLOCKED', 'CODEX=OK')));
+  const probed = (m) => { say('codex-mode', m); rmSync(join(T, 'codex-calls'), { force: true }); rmSync(join(T, 'state', 'codex-probe.json'), { force: true }); return preflight({ DESK_CONFIG: CROSS, DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md') }); };
+  const codexCalls = () => (existsSync(join(T, 'codex-calls')) ? readFileSync(join(T, 'codex-calls'), 'utf8').trim().split('\n').sort() : []);
+  r = probed('ok');
+  t('DS-1474 AC1 the preflight probes each configured codex review model, and passes', [r.status, r.passed, codexCalls(), /CODEXM probe +ok/.test(r.out)], [0, true, ['m-find', 'm-ref'], true]);
+  r = probed('notfound');
+  t('DS-1474 AC1 AC2 a model not found refuses the spawn, naming the setting and the finder role', [r.status, /CODEXM FAIL +\(config fault: config §3b Codex review \(codex-models\) finder model m-find is not servable/.test(r.out), /refuter model/.test(r.out), /refusing to spawn/.test(r.out)], [1, true, false, true]);
+  r = probed('catalog');
+  t('DS-1474 AC1 AC2 a model not in catalog names each role refused', [r.status, /finder model m-find is not servable/.test(r.out), /refuter model m-ref is not servable/.test(r.out)], [1, true, true]);
+  r = probed('limit');
+  t('DS-1474 a probe failing for any other reason is the review\'s to meet: the spawn goes ahead, saying so', [r.status, r.passed, /CODEXM skipped +\(desk-codex probe exited 1/.test(r.out)], [0, true, true]);
+  say('reply', result(GOOD));
+  rmSync(join(T, 'stub', 'codex'));
+}
+
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exit(fails ? 1 : 0);
