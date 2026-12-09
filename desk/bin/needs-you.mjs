@@ -3264,7 +3264,8 @@ const scopeOf = (repos, word) => (word ? batchesNamed(repos, word) : { named: nu
 // `ciRed` (READS.ciRed) reads the red-main issues assigned to the person; null reads none.
 // `baseState` (READS.baseState) reads a base red item's checks on the base; null goes by the record.
 // `othersPrs` (READS.othersPrs) reads the open PRs for the other-authors item; null reads none.
-export function collect({ word = null, now = Date.now(), repos = loadRepos(now, word), reads = READS, ciRed = reads?.ciRed ?? null, baseState = reads?.baseState ?? null, othersPrs = reads?.othersPrs ?? null } = {}) {
+// `copies` (READS.copies) reads the design copies on a batch's base; null takes every artifact as unread.
+export function collect({ word = null, now = Date.now(), repos = loadRepos(now, word), reads = READS, ciRed = reads?.ciRed ?? null, baseState = reads?.baseState ?? null, othersPrs = reads?.othersPrs ?? null, copies = reads?.copies ?? null } = {}) {
   const { named, scope } = scopeOf(repos, word);
   // A batch held on a usage limit lifts by itself: shown as a note, never an item (USAGE_ITEM).
   const items = [], off = [], usage = [];
@@ -3325,12 +3326,12 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
       if (urls?.length) {
         if (!unread.has(r.slug)) unread.set(r.slug, { r: standingOf(repos, r), parked: [] });
         // Read once per repo in a listing: a design published since the park is a copy.
-        // Keyed by base too: each batch reads what is saved on its own base. Through the reads it is
-        // given (reads.copies), so a collect without that read starts no git and takes every URL as unread.
+        // Keyed by base too: each batch reads what is saved on its own base. Through the read it is
+        // given (`copies`), so a collect without it starts no git and takes every URL as unread.
         const at = `${r.slug}\0${r.q?.base ?? defaultOf(r)}`;
-        if (!copiesIn.has(at)) copiesIn.set(at, reads?.copies ? reads.copies(r) : null);
-        const copies = copiesIn.get(at);
-        unread.get(r.slug).parked.push({ r, t: x.t, since, urls, unread: copies ? uncopied(r, urls, copies) : urls });
+        if (!copiesIn.has(at)) copiesIn.set(at, copies ? copies(r) : null);
+        const saved = copiesIn.get(at);
+        unread.get(r.slug).parked.push({ r, t: x.t, since, urls, unread: saved ? uncopied(r, urls, saved) : urls });
         continue;
       }
       const gap = item.kind === 'parked' ? gapOf(x.t.park?.question, (k) => settingIn(r.slug, k)) : null;
@@ -4068,6 +4069,8 @@ function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = R
   // base itself (baseRedDone), so it is found by the record.
   const c = collect({ word, now, repos, reads: null, ciRed: ticket.startsWith(CI_RED) ? (reads ?? READS).ciRed : null,
     othersPrs: ticket === OTHERS_PRS ? (reads ?? READS).othersPrs ?? null : null,
+    // The artifacts item is found as list words it, so a not-now is keyed on the same need.
+    copies: ticket === ARTIFACTS ? (reads ?? READS).copies ?? null : null,
     baseState: ticket.startsWith(BASE_RED) && !action.startsWith('done') ? (reads ?? READS).baseState ?? null : null });
   let i = c.items.find((y) => (y.repoLevel || y.proposal || y.kind === 'step' || y.kind === 'follow' || y.blocker || y.unpromoted || y.finished || y.planFirst || y.promotion != null || y.promotionOwner != null || y.promotionApprove != null) && y.t.key === ticket)
     ?? c.checking.find((y) => y.t.key === ticket);

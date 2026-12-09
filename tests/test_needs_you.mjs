@@ -2234,6 +2234,14 @@ t('issue-1381 AC3 done requeues a ticket whose artifact is saved on the base, wi
 const laneD = { lane: 'D', design: { ref: 'origin/main', canvases: [{ url: ART1, saved: 'docs/design/R-1/', snapshot: null }], artifacts: [{ url: ART2, saved: null, snapshot: null }] } };
 t('issue-1381 AC3 lane D with its canvas saved needs no person; its unread spec page is a design park',
   `${BS.needsPersonLane(laneD)} ${JSON.stringify(BS.designParkUrls(BS.designPark(laneD)))}`, `false ${JSON.stringify([ART2])}`);
+// A not-now on the artifacts item is keyed on the need the listing words, copies included: with one
+// ticket's design published, the next listing still has it put off.
+put('nc', { port: 5410, beat: 1, supervised: true, tickets: { 'R-4': parked('A', 10, artPark([ART3])), 'R-5': parked('A', 20, artPark([ART1])) } });
+spawnSync('git', ['-C', join(T, 'repos', 'nc'), 'remote', 'set-url', 'origin', naOrigin]);
+const nc = () => N.collect({ word: 'nc', reads: { ...STUB, copies: NY.READS.copies } });
+const ncOff = N.record({ word: 'nc', ticket: 'artifacts', action: 'not-now' });
+t('DS-1291 a not-now on the artifacts item with a published copy holds on the next listing',
+  `${ncOff.ok} ${nc().items.some((i) => i.kind === 'artifacts')} ${nc().putOff}`, 'true false 1');
 
 // ---- DS-1170: a browser read or design snapshot is queued for the next interactive session, never pushed;
 // a browser write is asked per action, as today
