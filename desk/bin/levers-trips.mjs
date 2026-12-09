@@ -23,7 +23,7 @@
 //                              another of the lever's trips counts as a rate (codex's dead seats) is
 //                              left to that trip
 //   codex-dead-seats           more than the trip's rate of the last `calls` desk-codex finder and
-//                              refuter calls across the lever's on-arm tickets died (exit 124 or 75),
+//                              refuter calls across the lever's on-arm tickets died (exit 124, 75 or 77),
 //                              cited at the latest of them
 //
 // A trip counts only for a ticket on the lever's arm in its current state: drawn `on` under the trial

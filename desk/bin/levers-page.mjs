@@ -622,6 +622,9 @@ function decisionPanel(lever, layer, a) {
 // A check's name as the lever page lists it.
 function checkName(name) {
   const n = String(name ?? '').toLowerCase();
+  // The codex lever's own checks, ahead of the shared review findings check their names also match.
+  if (n === 'codex-p0-p1') return 'Confirmed P0 and P1 findings per Codex run';
+  if (n === 'codex-unique-share') return 'Share of findings only Codex raised';
   // The sequential stop rule's own signals (levers-evaluate.mjs), named before the patterns below catch them.
   if (n === 'redo') return 'Stage 7 redos per ticket';
   if (n === 'shadow-misses') return 'Confirmed findings missed, on the shadow sample';

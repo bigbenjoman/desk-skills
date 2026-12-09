@@ -237,7 +237,15 @@ export const tokenTotal = (t) => TOKEN_KINDS.reduce((n, k) => n + t[k], 0);
 export const NO_RUN_WHY = 'no worker has run for it';
 export const NO_RESULT_WHY = 'a run left no result event in its log';
 export const noTokens = (why) => ({ input: null, output: null, cache_read: null, cache_write: null, model: null, why });
-const MODEL_USAGE_KINDS = ['inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens'];
+const MODEL_USAGE_KEYS = { input: 'inputTokens', output: 'outputTokens', cache_read: 'cacheReadInputTokens', cache_write: 'cacheCreationInputTokens' };
+const MODEL_USAGE_KINDS = Object.values(MODEL_USAGE_KEYS);
+// One log's tokens by model and kind, from its last result event's modelUsage, or null when it has none.
+//   -> { <model id>: { input, output, cache_read, cache_write } } | null
+export function modelTokens(logText) {
+  const last = lastResult(String(logText ?? ''));
+  if (!last?.modelUsage || !Object.keys(last.modelUsage).length) return null;
+  return Object.fromEntries(Object.entries(last.modelUsage).map(([m, u]) => [m, Object.fromEntries(TOKEN_KINDS.map((k) => [k, Number(u?.[MODEL_USAGE_KEYS[k]]) || 0]))]));
+}
 // One log's token use from its last result event, with each model's tokens, or null when it has none.
 //   -> { input, output, cache_read, cache_write, models: { <model id>: tokens } }
 export function logTokenUse(logText) {
