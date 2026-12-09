@@ -1,12 +1,17 @@
-// suite: desk-q plain output (interactive screen, views, notes and --json, in-process)
+// suite: desk-q plain output (interactive screen, views, queue states and colours, in-process)
 // layer: L2
-// budget: 444 DS-1425 (69 of the original suite's 126 desk-q launches, so 675 s p90 x 69 / 126 = 370 s, x 1.2)
+// budget: 432 DS-1470 (44 of this suite's 76 desk-q launches before its split, so 620 s p90 x 44 / 76 = 359 s, x 1.2)
 // desk/bin/desk-q.mjs imported in-process against the fixture worlds of tests/desk_q_setup.mjs (repo
 // configs, queues, heartbeats and triage records under a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT),
 // and run from the shell where a check needs its command line: the interactive screen and its keys, the
 // Timeline, By day and Epics views, colours, the home notes, levers, --json and leases. The overview, one
 // repo and one ticket from the shell, and the one-shot commands, are in test_desk_q.mjs. Nothing touches
 // your real ~/.claude, ~/.config/desk or state.
+// It runs as two suites: this file runs part 1 (the screen, its views, the Queue's states and colours,
+// up to DS-219), and test_desk_q_interactive_part2.mjs runs this file with DESK_Q_INTERACTIVE_PART=2
+// (stopped batches, named batches, PR states, the home notes, levers, --json and leases). Code outside
+// the two `if (PART === …)` blocks runs in both: put a helper both parts read there, and a new check in
+// the part whose subject it shares.
 import { mkdirSync, writeFileSync, readdirSync, readFileSync, rmSync, utimesSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -34,12 +39,13 @@ import {
 } from './desk_q_setup.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+// Which part runs: 1, or 2 under test_desk_q_interactive_part2.mjs.
+const PART = process.env.DESK_Q_INTERACTIVE_PART === '2' ? 2 : 1;
 
-// The default seven-repo world and its overview from the shell, as test_desk_q.mjs opens with, for the
-// checks below that read them (DS-186 AC11, DS-215 AC8, DS-701's command line). They read nothing that
-// suite's one-shot commands change on its world, so a fresh one here stands in for it.
+// The default seven-repo world, as test_desk_q.mjs opens with, for the checks below that read it
+// (DS-186 AC11, DS-215 AC8, DS-701's command line), and part 1 its overview from the shell. They read
+// nothing that suite's one-shot commands change on its world, so a fresh one here stands in for it.
 const W = world();
-const ov = W.run('--plain');
 
 // ---- the interactive screen, driven in-process through an injected key stream and an 80-column
 // output. desk-env reads HOME when it is first imported, so the module loads after the env is set.
@@ -100,6 +106,57 @@ const lastFrame = (s) => s.output.buf.split('\x1b[H').at(-1).split('\r\n').map((
 // Each coloured run, as "<SGR>:<text>"; `dim` takes dim and the 256-colour greys (232 and up) too.
 const coloured = (l, dim = false) => [...l.matchAll(dim ? /\x1b\[(3[0-7]|2|38;[25];[\d;]+)m([^\x1b]*)\x1b\[(?:39|22)m/g : /\x1b\[(3[0-7]|38;2;[\d;]+|38;5;(?:\d\d?|1\d\d|2[0-2]\d|23[01]))m([^\x1b]*)\x1b\[39m/g)].map((m) => `${m[1]}:${m[2].trim()}`);
 
+// ---- Fixtures and readers both parts use.
+// DS-163's fixed clock: Mon 19 Oct 2026 18:51, local time.
+const FIXED = new Date(2026, 9, 19, 18, 51).getTime();
+const HOUR = 3_600_000, DAY = 24 * HOUR;
+// A repo with a ship history: `hours` per merged size M ticket, each merged an hour before the last.
+// Its pass was a minute before the real clock, so it is live at FIXED too: a quiet batch is paused.
+function dated(name, port, { workers = 2, tickets, hours, at = FIXED, perms = null, supervised = false }) {
+  const triage = Object.fromEntries(Object.keys(tickets).map((k) => [k, { summary: `${k} title`, size: 'M' }]));
+  put(I.T, I.env, name, { port, conc: '2 / 3', beat: 1, perms, queue: { batch: name, concurrency: workers, ...(supervised ? { supervised } : {}), tickets }, triage });
+  writeFileSync(join(I.env.HOME, '.desk-autopilot', `acme__${name}`, 'eta-history.jsonl'), hours.map((h, i) => {
+    const merged = at - (i + 1) * HOUR;
+    return `${JSON.stringify({ key: `H-${i}`, size: 'M', spawned_at: new Date(merged - h * HOUR).toISOString(), merged_at: new Date(merged).toISOString(), hours: h })}\n`;
+  }).join(''));
+}
+const ready = { state: 'triaged', open_questions: 0 };
+const { when: whenAt } = await import('../desk/bin/desk-q-eta.mjs');
+// Times before NOW, a ticket held behind others, a passed check and a merged PR, as the pass records them.
+const ago194 = (m) => new Date(NOW - m * 60000).toISOString();
+const heldBy = (by) => ({ state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by}` } });
+const build = { name: 'build', status: 'completed', conclusion: 'success', started: ago194(20), completed: ago194(12), runner: true };
+const mergedAt = (pr) => ({ state: 'done', result: { pr }, pr_status: { pr, state: 'MERGED', url: null, checks: [], at: ago194(1) } });
+// A repo Queue's group heading, read as "<group> · <count>".
+const GROUP_LINE = /^ {2}([A-Z][a-z]+(?: you)?) · (\d+)$/;
+// The page's rail, its wrapped lines joined.
+const railText = (page) => lines(page).filter((l) => l.startsWith('▌ ')).map((l) => l.slice(2)).join(' ');
+// issue-1543: the state key's lines, plain, and joined.
+const keyLines = (ks, w) => Q.stateKey(ks, w).map((l) => l.line.replace(ANSI, ''));
+const keyText = (ks, w) => keyLines(ks, w).join('\n');
+// Home's column headings, as "REPO|…".
+const cols215 = (ls) => ls.find((l) => l.startsWith('  REPO ')).trim().split(/ {2,}/).join('|');
+// The band a stopped supervisor puts on home.
+const band = (name) => ` ✕ ${name}: the supervisor is off, so no passes run. Run: desk-q ${name} supervisor on`;
+// Contrast in the One Dark palette (DS-217 AC11 below). The default text, plain and bold; every other
+// colour is a 256-colour or 24-bit code, read as drawn.
+const ONE_DARK = { 1: '#e6e9ef', 39: '#abb2bf' };
+const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+const grey256 = xterm256;
+const lum = (c) => c.map((v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; }).reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0);
+const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+const fgOf = (code) => rgbOfSgr(code) ?? (ONE_DARK[code] ? rgb(ONE_DARK[code]) : null);
+const window217 = rgb('#282c34');
+// Every SGR code drawn in the buffers given (DS-215 AC13 below).
+const sgrOf = (bufs) => new Set(bufs.flatMap((b) => [...b.matchAll(/\x1b\[([0-9;]+)m/g)].map((m) => m[1])));
+const RESETS = ['0', '22', '23', '24', '27', '39', '49', '22;39', '22;27;39'];
+// The foreground each code draws text in, bold alone in the default colour; reverse video, underline
+// and backgrounds are not text colours.
+const textCodes = (codes) => [...codes].filter((c) => !RESETS.includes(c) && !c.startsWith('48;') && c !== '7' && c !== '4' && !c.startsWith('1;7;'));
+const textFg = (c) => fgOf(c === '1' ? '39' : c.replace(/^1;/, ''));
+
+if (PART === 1) {
+const ov = W.run('--plain');
 const A = screen();
 await sleep(20);
 const titles = (s) => [...s.output.buf.matchAll(/\x1b\]0;([^\x07]*)\x07/g)].map((m) => m[1]);
@@ -286,20 +343,7 @@ t('a repo with no gate row counts as the default 8 GiB beside a lower one', gate
 t('DS-116 AC12 a batch with more ready than free slots says so', rowOf(room, 'pr-ninja')?.endsWith('2 of 2 · cap 4 · 1 ready with no free slot'), true);
 t('DS-116 AC12 a batch whose ready tickets fit says nothing extra', rowOf(room, 'voicepa')?.endsWith('0 of 5 · cap 5'), true);
 
-// ---- DS-163: the Timeline and By day views, on a fixed clock: Mon 19 Oct 2026 18:51, local time.
-const FIXED = new Date(2026, 9, 19, 18, 51).getTime();
-const HOUR = 3_600_000, DAY = 24 * HOUR;
-// A repo with a ship history: `hours` per merged size M ticket, each merged an hour before the last.
-// Its pass was a minute before the real clock, so it is live at FIXED too: a quiet batch is paused.
-function dated(name, port, { workers = 2, tickets, hours, at = FIXED, perms = null, supervised = false }) {
-  const triage = Object.fromEntries(Object.keys(tickets).map((k) => [k, { summary: `${k} title`, size: 'M' }]));
-  put(I.T, I.env, name, { port, conc: '2 / 3', beat: 1, perms, queue: { batch: name, concurrency: workers, ...(supervised ? { supervised } : {}), tickets }, triage });
-  writeFileSync(join(I.env.HOME, '.desk-autopilot', `acme__${name}`, 'eta-history.jsonl'), hours.map((h, i) => {
-    const merged = at - (i + 1) * HOUR;
-    return `${JSON.stringify({ key: `H-${i}`, size: 'M', spawned_at: new Date(merged - h * HOUR).toISOString(), merged_at: new Date(merged).toISOString(), hours: h })}\n`;
-  }).join(''));
-}
-const ready = { state: 'triaged', open_questions: 0 };
+// ---- DS-163: the Timeline and By day views, on a fixed clock (FIXED, dated() and ready are above).
 dated('tidy', 3700, { hours: [4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8], tickets: {
   'T-1': { state: 'running', stage: '4/9' }, 'T-2': ready, 'T-3': ready, 'T-4': { state: 'parked', park: { question: 'which copy?' } },
   'T-5': { state: 'parked', held_by: 'T-4', park: { question: 'held by orchestrator: blocked by T-4' }, open_questions: 1, outside_blockers: [{ key: 'EXT-5', category: 'new' }] }, 'T-6': ready, 'T-7': ready } });
@@ -314,7 +358,6 @@ function pad10(s) { return s + ' '.repeat(10 - s.length); }
 const datedKeys = Object.keys(tidyF.T).filter((k) => tidyF.T[k]).sort((a, b) => tidyF.T[a].likely - tidyF.T[b].likely);
 const shownDated = tidyTl.filter((l) => /^ {2}T-\d+ .*█/.test(l)).map((l) => l.trim().split(/\s+/)[0]);
 t('DS-163 AC1 one bar row per dated ticket, sorted by ship time', shownDated.join(), datedKeys.join());
-const { when: whenAt } = await import('../desk/bin/desk-q-eta.mjs');
 const t3 = barRow(tidyTl, 'T-3');
 t('DS-163 AC1 a row is its key, its state, a solid bar shaded on, then STARTS, SHIPS and its title (DS-167)',
   /^ {2}T-3 {7}○ ready {6} [ ┆]*█+░*[ ┆]*[ ▸] \S/.test(t3) && t3.endsWith(`${whenAt(tidyF.T['T-3'].likely, FIXED)}`.padEnd(12) + '  T-3 title'), true);
@@ -1060,7 +1103,6 @@ const mixedTriage = join(I.env.HOME, '.desk-autopilot', 'acme__mixed', 'triage')
 writeFileSync(join(mixedTriage, 'M-2.json'), JSON.stringify({ ticket: 'M-2', epic: null, summary: 'M-2 title', size: 'M', lane: 'A', lane_reason: 'mechanical once read', files_in_scope: ['src/m.ts'] }));
 writeFileSync(join(mixedTriage, 'M-5.json'), JSON.stringify({ ticket: 'M-5', epic: null, summary: LONG_T, size: 'M' }));
 const mixed = () => Q.loadRepos(FIXED).find((r) => r.name === 'mixed');
-const GROUP_LINE = /^ {2}([A-Z][a-z]+(?: you)?) · (\d+)$/;
 const groupsAndKeys = (out) => lines(out).map((l) => GROUP_LINE.exec(l)?.slice(1).join(' · ') ?? /^ +\d+ {2}(M-\d)\s/.exec(l)?.[1]).filter(Boolean).join(' | ');
 const mixedQ = Q.repoScreen(mixed(), { width: 140, now: FIXED });
 t('DS-187 AC2 (DS-279 AC1) the Queue is grouped Running, Ready, Waiting, Needs you, each group in queue order', groupsAndKeys(mixedQ),
@@ -1123,11 +1165,9 @@ t('DS-187 AC5 on a narrow terminal the stopped batch\'s resume instruction is wh
 Hs.ui.finish(0);
 
 // ---- DS-194: a done ticket whose PR is still in CI shows as landing, from the pass's pr_status.
-const ago194 = (m) => new Date(NOW - m * 60000).toISOString();
 const ubuntu = { name: 'tests (ubuntu-latest)', status: 'completed', conclusion: 'success', started: ago194(30), completed: new Date(NOW - 30 * 60000 + 455000).toISOString(), runner: true };
 const macos = { name: 'tests (macos-latest)', status: 'queued', conclusion: null, started: ago194(14), completed: null, runner: false };
 const prOpen = (checks) => ({ pr: 164, state: 'OPEN', url: 'https://github.com/acme/land/pull/164', checks, at: ago194(1) });
-const heldBy = (by) => ({ state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by}` } });
 // LD-1 landing; LD-2 held by it alone; LD-3 by it and the running LD-4; LD-0 merged, LD-9 done unread.
 // Its supervisor runs the passes and config §3 lets green PRs merge, so a landing PR merges by itself.
 function landRepo(checks, { beat = 1, ps = prOpen(checks), ld1 = {}, tri1 = {} } = {}) {
@@ -1155,7 +1195,6 @@ async function landingRaw(checks, key = 'LD-1', opts) {
   s.ui.finish(0);
   return { l, head };
 }
-const build = { name: 'build', status: 'completed', conclusion: 'success', started: ago194(20), completed: ago194(12), runner: true };
 const raw194 = await landingRaw([ubuntu, macos]);
 t('DS-194 AC3 the state is cyan, and AC4 a check queued 10 minutes with no runner is yellow', coloured(raw194.l).filter((c) => /merging|#164|runner/.test(c)).join(), '38;5;73:▸ merging,38;5;73:#164,38;5;180:macOS: no runner, 14m');
 const e2eRunning = { name: 'e2e', status: 'in_progress', conclusion: null, started: ago194(5), runner: true };
@@ -1237,7 +1276,6 @@ t('DS-194 AC10 desk-q makes no gh call', readdirSync(I.T).includes('gh-calls'), 
 // holdask's supervisor runs, but merging is ask with no batch approval, so it starts no merge driver.
 const check217 = (name, status) => ({ name, status, conclusion: status === 'completed' ? 'success' : null, started: ago194(5), completed: null, runner: true });
 const prAt = (pr, more = {}) => ({ state: 'done', result: { pr }, pr_status: { pr, state: 'OPEN', url: null, isDraft: false, reviewDecision: null, mergeable: 'MERGEABLE', checks: [check217('tests', 'in_progress')], at: ago194(1), ...more } });
-const mergedAt = (pr) => ({ state: 'done', result: { pr }, pr_status: { pr, state: 'MERGED', url: null, checks: [], at: ago194(1) } });
 const outside = (n, category = 'new') => Array.from({ length: n }, (_, i) => ({ key: `OUT-${i + 1}`, category }));
 const twelveHours = [4, 5, 6, 7, 8, 9, 10, 4, 5, 6, 7, 8];
 dated('hold', 5000, { hours: twelveHours, tickets: {
@@ -1286,8 +1324,6 @@ t('#1681 AC2 (DS-279 AC16) a hold that names no blocker, passes running: waiting
 t('#1681 AC2 with no pass running it needs you, and gives the release command', JSON.stringify(Q.holdOf({ tickets: {} }, { key: 'W-0', ...heldBy('') })),
   JSON.stringify({ k: 'needs', text: 'held, no blocker: release with queue.mjs set W-0 state=triaged', act: 'node ~/.claude/desk/bin/queue.mjs set W-0 state=triaged park=null held_by=null, then node ~/.claude/desk/bin/queue.mjs front W-0' }));
 t('DS-742 AC2 a ticket queue.mjs stop held: needs you, to let it start', cells217('holdsup', 'W-0S'), '◆ needs you | its worker was stopped: let it start');
-// The page's rail, its wrapped lines joined.
-const railText = (page) => lines(page).filter((l) => l.startsWith('▌ ')).map((l) => l.slice(2)).join(' ');
 const w0 = Q.ticketScreen(repo217('holdsup'), 'W-0', { now: FIXED });
 t('#1681 AC2 (DS-218 AC1) its page says so on the rail, the next pass releasing it',
   railText(w0), 'Moves without you: held, no blocker: release with queue.mjs set W-0 state=triaged, or the next pass releases it.');
@@ -1355,8 +1391,6 @@ t('DS-217 AC10 at 80 columns the key line breaks between states, never past the 
   `${k80i > 0} ${key80.slice(k80i).filter((l) => l.length > 80).length} ${key80[k80i + 1]?.startsWith('      ')}`, 'true 0 true');
 // issue-1543 AC2: every label desk-q can draw has key text once a row shows it. `✓ done` is the one
 // label the Queue never lists, so the key never needs it.
-const keyLines = (ks, w) => Q.stateKey(ks, w).map((l) => l.line.replace(ANSI, ''));
-const keyText = (ks, w) => keyLines(ks, w).join('\n');
 t('issue-1543 AC2 every label a row can show is explained in the key',
   Object.keys(Q.LABEL).filter((k) => k !== 'done').filter((k) => !keyText([k]).split(/ │ |\n/).some((e) => { const s = e.replace(/^key {3}/, ''); return s.startsWith(`${Q.LABEL[k]}: `) && !/: (undefined|null)?$/.test(s); })).join(), '');
 t('issue-1543 AC3 a label no row shows is left out: a finishing row alone draws no · waiting', /· waiting/.test(keyText(['finishing'])), false);
@@ -1380,18 +1414,10 @@ const hkKey = hkFrame.find((l) => l.replace(ANSI, '').startsWith('key ')) ?? '';
 t('DS-217 AC10 the key line: each state in its colour, its meaning grey',
   ['\x1b[38;5;247mkey \x1b[39m', '\x1b[38;5;180m· waiting\x1b[39m\x1b[38;5;247m: moves by itself\x1b[39m',
     '\x1b[38;5;176m◆ needs you\x1b[39m\x1b[38;5;247m: nothing moves until you act\x1b[39m'].filter((s) => !hkKey.includes(s)).join(' | '), '');
-// The default text, plain and bold; every other colour is a 256-colour or 24-bit code, read as drawn.
-const ONE_DARK = { 1: '#e6e9ef', 39: '#abb2bf' };
-const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
-const grey256 = xterm256;
-const lum = (c) => c.map((v) => { const s = v / 255; return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4; }).reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0);
-const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
-const fgOf = (code) => rgbOfSgr(code) ?? (ONE_DARK[code] ? rgb(ONE_DARK[code]) : null);
 const hkStart = hkFrame.findIndex((l) => /^\s+# {2}TICKET/.test(l.replace(ANSI, '')));
 const hkLines = hkFrame.slice(hkStart, hkFrame.indexOf(hkKey) + 1);
 const selBg = grey256(Number(/\x1b\[48;5;(\d+)m/.exec(hkLines.join(''))?.[1]));
 const codes = new Set(['39', ...hkLines.flatMap((l) => [...l.matchAll(/\x1b\[([0-9;]+)m/g)].map((m) => m[1])).filter((c) => !['22', '39', '49', '27'].includes(c) && !c.startsWith('48;'))]);
-const window217 = rgb('#282c34');
 t('DS-217 AC11 every text colour in the rows and key line is at least 4.5:1 on the window and the selected row',
   `${selBg != null && codes.has('38;5;247')} ${[...codes].filter((c) => { const f = fgOf(c); return !f || contrast(f, window217) < 4.5 || contrast(f, selBg) < 4.5; }).join()}`, 'true ');
 
@@ -1438,7 +1464,6 @@ t('DS-215 AC15 home keeps the tab line under the breadcrumb, the Queue in revers
 // DS-215 AC16-19: home fits the terminal. mixed has one ready ticket with no free slot.
 // The other fixture repos overfill the machine cap of 10: here the machine has room, so only mixed's own workers hold its ready ticket.
 const fit215 = (width) => lines(Q.overview(Q.loadRepos(NOW).filter((r) => ['hold', 'hue', 'mixed'].includes(r.name)).map((r) => Object.assign(r, { machine: { running: 0, cap: 10, others: [] } })), { now: NOW, avail: 30, width }));
-const cols215 = (ls) => ls.find((l) => l.startsWith('  REPO ')).trim().split(/ {2,}/).join('|');
 const wider = (ls, w) => ls.filter((l) => [...l].length > w).length;
 const f104 = fit215(104), f120 = fit215(120), f160 = fit215(160);
 t('DS-215 AC16 (DS-279 AC14) at 104 columns home drops DONE and MERGING, no line is wider, and the no-free-slot count moves into the notes',
@@ -1540,12 +1565,6 @@ S215.ui.finish(0);
 Rs.ui.finish(0);
 // AC13: no label is drawn dim, and every text colour the home and repo screens draw is 4.5:1 or more
 // on the One Dark window, the selected row and black. The band's text is the window's colour on red.
-const sgrOf = (bufs) => new Set(bufs.flatMap((b) => [...b.matchAll(/\x1b\[([0-9;]+)m/g)].map((m) => m[1])));
-const RESETS = ['0', '22', '23', '24', '27', '39', '49', '22;39', '22;27;39'];
-// The foreground each code draws text in, bold alone in the default colour; reverse video, underline
-// and backgrounds are not text colours.
-const textCodes = (codes) => [...codes].filter((c) => !RESETS.includes(c) && !c.startsWith('48;') && c !== '7' && c !== '4' && !c.startsWith('1;7;'));
-const textFg = (c) => fgOf(c === '1' ? '39' : c.replace(/^1;/, ''));
 const drawn215 = sgrOf([S215, Rs, Sy].map((s) => s.output.buf));
 const sel215 = grey256(Number([...drawn215].find((c) => c.startsWith('48;5;'))?.split(';')[2]));
 const bands215 = [...drawn215].filter((c) => c.startsWith('1;7;'));
@@ -1607,7 +1626,6 @@ t('DS-277 AC5 a light theme keeps the terminal\'s own state colours, never 24-bi
 put215('stall', 5260, 50, 'supervisor', true, { 'ST-1': parked215 });
 put215('idle', 5270, 50, 'supervisor', true, { 'ID-1': ready });
 const ovStall = Q.overview(Q.loadRepos(NOW).filter((r) => ['stall', 'idle'].includes(r.name)), { now: NOW, avail: 30 });
-const band = (name) => ` ✕ ${name}: the supervisor is off, so no passes run. Run: desk-q ${name} supervisor on`;
 t('DS-215 AC4 a stopped handed-over batch with only tickets that need you: still ✕ supervisor off, with its band',
   `${/^ {2}stall +✕ supervisor off · 50m /.test(rowOf(ovStall, 'stall') ?? '')} ${lines(ovStall).includes(band('stall'))}`, 'true true');
 t('DS-215 AC4 a stopped handed-over batch with nothing for the user stays on home while its supervisor is off',
@@ -1834,7 +1852,9 @@ for (const w of [40, 80, 160]) {
 }
 t('DS-218 AC12 at 40, 80 and 160 columns the question wraps in full under the title, and the answer command is whole on its own line', ac12.join(' / '),
   'true true true true / true true true true / true true true true');
+}
 
+if (PART === 2) {
 // ---- DS-219: a batch that has stopped moving, from the pass record, the supervisor's files and launchd.
 const put219 = (name, port, { supervised = true, beat = 1, pass = null, tickets }) => put(I.T, I.env, name, { port, conc: '2 / 3', beat, runBy: supervised ? 'supervisor' : 'session',
   queue: { batch: name, concurrency: 2, ...(supervised ? { supervised: true } : {}), ...(pass ? { pass } : {}), tickets } });
@@ -2005,10 +2025,12 @@ await sleep(20);
 S219.ui.finish(0);
 const drawn219 = sgrOf([S219.output.buf]);
 const bands219 = [...drawn219].filter((c) => c.startsWith('1;7;'));
+// The selected row's background, read as DS-215 AC13 reads it on home.
+const sel219 = grey256(Number([...drawn219].find((c) => c.startsWith('48;5;'))?.split(';')[2]));
 const f219 = lastFrame(S219);
 t('DS-219 AC9 the bands and notes are drawn, and every text colour is 4.5:1 or more on the window, the selected row and black, the band\'s text on red too',
   `${f219.some((l) => l.includes('\x1b[1;7;38;5;210m ✕ err: ')) && f219.some((l) => l.includes('\x1b[38;5;180m▲ np')) && f219.some((l) => l.includes('\x1b[1mRun ./install.sh in desk-skills.\x1b[22m'))} `
-  + `${textCodes(drawn219).filter((c) => { const f = textFg(c); return !f || [window217, sel215, [0, 0, 0]].some((b) => contrast(f, b) < 4.5); }).join()}|${bands219.join()} ${bands219.every((c) => contrast(window217, fgOf(c.slice(4))) >= 4.5)}`,
+  + `${textCodes(drawn219).filter((c) => { const f = textFg(c); return !f || [window217, sel219, [0, 0, 0]].some((b) => contrast(f, b) < 4.5); }).join()}|${bands219.join()} ${bands219.every((c) => contrast(window217, fgOf(c.slice(4))) >= 4.5)}`,
   'true |1;7;38;5;210 true');
 
 // ---- DS-310: a named batch beside the standing one; DS-357: home and the repo's place add them up
@@ -3647,6 +3669,7 @@ try {
   t('#1940 AC2 only the park counts toward n tickets need you', `${Q.needsRows(r1940).map((x) => x.t.key).join()} ${ov1940.find((l) => l.startsWith('◆ '))?.startsWith('◆ 1 ticket')}`, 'U-3 true');
   t('#1940 a condition desk cannot read needs the person, with the release command',
     Q.shownState({ tickets: {} }, { key: 'U-9', ...until1940('whenever', 'x') }, r1940.ctx), 'needs');
+}
 }
 
 console.log(fails ? `${fails} FAILED` : 'all desk-q checks passed');
