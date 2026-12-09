@@ -289,8 +289,8 @@ const DET = '(?:(?:the|this)\\s+)?';
 // Only the spine (or its draft) is the target: "the epic's priority is P0" reports the parent's.
 const PLACE = '(?:spine|draft)';
 const FOLLOW = /^(?:start|run|launch|begin|kick off|go)(?:\s+(?:the|this|it))?(?:\s+(?:batch|plan|work))?(?:\s+now)?$/i;
-// `field` is the priority field's name ("Launch Priority"); the field slot is that name, "priority" or
-// "launch priority", never a free word ("rejected priority: P0").
+// `field` is the priority field's name ("Launch Priority"); the field slot is that name or "priority",
+// never another field's name ("Release Priority") or a free word ("rejected priority: P0").
 export const asksFor = (edit, value, values = [], field = '') => {
   const text = String(edit ?? '').trim();
   const v = String(value ?? '').trim();
@@ -298,7 +298,7 @@ export const asksFor = (edit, value, values = [], field = '') => {
   if (NEGATION.test(text) || DOUBT.test(text)) return false;
   if (values.some((o) => o.toLowerCase() !== v.toLowerCase() && holdsWord(text, o))) return false;
   const name = String(field ?? '').trim().split(/\s+/).filter(Boolean).map(escapeRe).join('\\s+');
-  const FIELD = `(?:${name ? `${name}|` : ''}(?:launch\\s+)?priority)`;
+  const FIELD = `(?:${name ? `${name}|` : ''}priority)`;
   const OBJ = `(?:it|this|${DET}${PLACE}(?:['’]s)?(?:\\s+${FIELD})?|${DET}${FIELD})`;
   const WHERE = `(?:\\s+(?:on|for|in)\\s+${DET}${PLACE})?`;
   const q = `["'“‘]?${escapeRe(v)}["'”’]?`;
