@@ -236,13 +236,26 @@ export function TypedConfirm({ title, body, word, keep, confirm, runs, onConfirm
   );
 }
 
-export function Toast({ text, onDismiss }) {
+// With `ms` it dismisses itself after that long; with `onUndo` it offers Undo.
+export function Toast({ text, onDismiss, onUndo = null, failed = false, ms = 0 }) {
+  useEffect(() => {
+    if (!text || !ms) return undefined;
+    const t = setTimeout(onDismiss, ms);
+    return () => clearTimeout(t);
+  }, [text, ms]);
   if (!text) return null;
   return (
-    <div className="fixed right-4 bottom-4 flex items-center gap-3 rounded-lg border border-border bg-popover px-4 py-3 text-[13.5px] shadow-lg" role="status">
-      <span className="text-done" aria-hidden="true">✓</span>
+    <div className="fixed right-4 bottom-4 z-30 flex max-w-[520px] items-center gap-3 rounded-lg border border-border bg-popover px-4 py-3 text-[13.5px] shadow-lg" role="status" data-toast="">
+      <span className={failed ? 'text-fail' : 'text-done'} aria-hidden="true">{failed ? '✕' : '✓'}</span>
       <span>{text}</span>
+      {onUndo && <Button variant="outline" onClick={onUndo}>Undo</Button>}
       <Button variant="outline" onClick={onDismiss} aria-label="Dismiss">Dismiss</Button>
     </div>
   );
+}
+
+const BADGE = { done: 'bg-done-bg text-done ring-done-bd', needs: 'bg-needs-bg text-needs ring-needs-bd', fail: 'bg-fail-bg text-fail ring-fail-bd',
+  muted: 'bg-muted text-muted-fg ring-border', outline: 'bg-background text-foreground ring-border', primary: 'bg-primary text-primary-fg ring-primary' };
+export function Badge({ tone, children, ...rest }) {
+  return <span {...rest} className={`inline-flex h-5 items-center gap-1 rounded-full px-2 text-[11.5px] font-medium whitespace-nowrap ring-1 ring-inset ${BADGE[tone]}`}>{children}</span>;
 }

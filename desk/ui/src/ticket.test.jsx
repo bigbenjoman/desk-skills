@@ -1,7 +1,7 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { json } from './test-server.js';
-import { NO_FILES, NO_PR, TicketPage, stateLine } from './ticket.jsx';
+import { NO_FILES, NO_PR, PrTab, TicketPage, stateLine } from './ticket.jsx';
 
 const at = (h, m) => new Date(2026, 10, 26, h, m).toISOString();
 const SNAP = { at: at(10, 8), repos: [{ id: 'bigbenjoman__desk-skills', slug: 'bigbenjoman__desk-skills', name: 'desk-skills', jira_browse: 'https://jira.example.net/browse/' }] };
@@ -271,6 +271,18 @@ describe('Open conversation on the ticket page (DS-1044)', () => {
     expect(screen.queryByRole('button', { name: 'Open conversation' })).toBeNull();
     fireEvent.keyDown(window, { key: 'o' });
     expect(sheet()).toBeNull();
+  });
+
+  it('a slow read of the PR before is never shown under the new PR number', async () => {
+    const held = [];
+    const get = () => new Promise((done) => held.push((title) => done(json({ pr: { title } }))));
+    const tab = (number) => <PrTab t={{ pr: { number } }} get={get} base="/api/x" />;
+    const page = render(tab(1));
+    page.rerender(tab(2));
+    await act(async () => held[0]('The first PR'));
+    expect(screen.queryByText('The first PR')).toBeNull();
+    await act(async () => held[1]('The second PR'));
+    expect(screen.getByText('The second PR')).toBeTruthy();
   });
 
   it('neither the button nor o opens anything until Conversations exists', async () => {

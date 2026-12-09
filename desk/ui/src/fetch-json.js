@@ -3,8 +3,8 @@ import { useCallback, useEffect, useState } from 'react';
 
 // GET `url`'s JSON, read again when `deps` change or on refresh(), none while `url` is null: [read,
 // refresh], read null until the first answer for this url. A refused read is failed(its message, else
-// ''), and no answer failed(null, the last read of this url, else null): an answer for another url is
-// never shown under this one.
+// ''), and no answer failed(null, the last read of this url, else null): an answer for another url, or
+// to a read `deps` or refresh() have since replaced, is never shown.
 export function useRead(get, url, failed, deps) {
   const [got, setGot] = useState(null);
   const [n, setN] = useState(0);

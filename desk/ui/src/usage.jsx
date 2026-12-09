@@ -5,23 +5,20 @@
 // Subscriptions are read from the snapshot's `subscriptions` (desk-q-model subscriptionsJson), which the
 // server's probe loop keeps fresh, drawn again every 30 s so the stamp and the pace move with the clock;
 // tokens and charges from GET /api/costs (costs.jsx).
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { SubscriptionsTab } from './subscriptions-tab.jsx';
 import { BillsTab, Budgets, ByCaller, TokensCard, TopTickets, useCallers, useCosts } from './costs.jsx';
 import { Icon } from './icons.jsx';
 import { ticketPath } from './routes.js';
-import { Button, dayTime } from './system.jsx';
+import { Badge, Button, dayTime } from './system.jsx';
 import { AddSheet, CardActions, PickResult, postJson, RepoMenu, useRepoPicks } from './subscription-writes.jsx';
 import { activeFallback, atShare, defaultSub, level, paceOf, paced, probeStamp, useNow, weekLimit, windowWord } from './usage-figures.js';
 import { listed } from './words.js';
 
 const FILL = { done: 'bg-done', needs: 'bg-needs-solid', fail: 'bg-fail' };
 const TEXT = { done: 'text-done', needs: 'text-needs', fail: 'text-fail' };
-const BADGE = { done: 'bg-done-bg text-done ring-done-bd', needs: 'bg-needs-bg text-needs ring-needs-bd', fail: 'bg-fail-bg text-fail ring-fail-bd',
-  muted: 'bg-muted text-muted-fg ring-border', outline: 'bg-background text-foreground ring-border', primary: 'bg-primary text-primary-fg ring-primary' };
-
-function Badge({ tone, children }) {
-  return <span className={`inline-flex h-5 items-center gap-1 rounded-full px-2 text-[11.5px] font-medium whitespace-nowrap ring-1 ring-inset ${BADGE[tone]}`}>{children}</span>;
-}
+// The window's own fetch is one function, so a read keyed on `get` is not re-run by every draw.
+const plainFetch = (u, o) => fetch(u, o);
 
 // A window's bar. `full` draws the limit's red pattern across all of it.
 function Bar({ label, pct, tone, full = false, projection = null, className = 'h-1.5' }) {
@@ -310,13 +307,13 @@ function SectionHead({ id, title, children }) {
   );
 }
 
-const TABS = [['usage', 'Usage', '/usage'], ['bills', 'Bills', '/usage/bills']];
+const TABS = [['subscriptions', 'Subscriptions', '/usage/subscriptions'], ['usage', 'Usage', '/usage'], ['bills', 'Bills', '/usage/bills']];
 
 // `get` is the window's fetch, through which the costs read and every subscription write go.
-export function Usage({ snapshot, path = '/usage', go = () => {}, get = (u, o) => fetch(u, o) }) {
+export function Usage({ snapshot, path = '/usage', go = () => {}, get = plainFetch }) {
   const now = useNow();
   const subs = snapshot?.subscriptions ?? null;
-  const tab = path === '/usage/bills' ? 'bills' : 'usage';
+  const tab = path === '/usage/bills' ? 'bills' : path === '/usage/subscriptions' ? 'subscriptions' : 'usage';
   const [days, setDays] = useState(14);
   const [repo, setRepo] = useState(null);
   const [view, setView] = useState('repo');
@@ -328,9 +325,6 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = (u, o) =
   const [adding, setAdding] = useState(false);
   const write = (body) => postJson(get, '/api/logins', body);
   const onAdd = () => setAdding(true);
-  useEffect(() => {
-    if (path === '/usage/subscriptions') document.getElementById('subscriptions')?.scrollIntoView?.({ block: 'start' });
-  }, [path]);
   const stamp = subs && !subs.error ? probeStamp(subs, now) : null;
   // What workers spent, from the token log: drawn whether or not the subscriptions have been read.
   const spend = (
@@ -355,7 +349,8 @@ export function Usage({ snapshot, path = '/usage', go = () => {}, get = (u, o) =
           ))}
         </nav>
       </div>
-      {tab === 'bills' ? <BillsTab read={costs} get={get} refresh={refreshCosts} /> : !subs || subs.error ? (
+      {tab === 'subscriptions' ? <SubscriptionsTab get={get} snapshot={snapshot} now={now} onAdd={onAdd} />
+        : tab === 'bills' ? <BillsTab read={costs} get={get} refresh={refreshCosts} /> : !subs || subs.error ? (
         <div className="flex max-w-[1180px] flex-col gap-6 p-5">
           {!subs ? <p className="m-0 text-[13px] text-muted-fg">Waiting for the server's first usage reading.</p> : (
             <p role="alert" className="m-0 rounded-md border border-fail-bd bg-fail-bg px-3 py-2.5 text-[13px]" data-subs-error="">

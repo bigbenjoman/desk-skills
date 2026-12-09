@@ -345,6 +345,11 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   const { pathToFileURL } = await import('node:url');
   const { call: callPort, freePort } = await import('./local-http.mjs');
   writeFileSync(join(T, 'bin', 'claude'), '#!/bin/sh\nd="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"\n[ -f "$d/status.json" ] || { echo \'{"loggedIn": false}\'; exit 1; }\ncat "$d/status.json"\n', { mode: 0o755 });
+  // personal is signed in to its own account, spare to another's, and work to none.
+  for (const [dir, email] of [[PERSONAL, 'ben@studia.example'], [join(H, '.claude-logins', 'spare'), 'other@studia.example']]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'status.json'), JSON.stringify({ loggedIn: true, email }));
+  }
   const keys = join(env.DESK_CONFIG_ROOT, 'opencode-logins');
   mkdirSync(keys, { recursive: true });
   const key = (name, text) => { writeFileSync(join(keys, `${name}.key`), text); chmodSync(join(keys, `${name}.key`), 0o600); };
@@ -401,6 +406,26 @@ t('AC12 with the server stopped (no heartbeat), desk-q probes by itself', (await
   t('DS-1284 AC1 a Go row with no key and no ledger reads null', rows[6].reading?.five_hour, null);
   t('DS-1284 AC1 each repo\'s coding and reviews, default or pinned, and same_reviewer',
     repo(l1.json, 'studia__studia-web'), { slug: 'studia__studia-web', coding: 2, coding_pinned: true, reviews: 4, reviews_pinned: false, same_reviewer: false });
+
+  t('DS-1285 AC6 the first read does not wait on the sign-in check, and a login with no folder already reads signed out', rows.map((r) => r.unusable?.label ?? null),
+    [null, null, null, 'Signed out', 'Signed out', null, null]);
+  t('DS-1285 AC1 each row carries its PLAN and MODEL words', [rows[5].plan_label, rows[5].model_label, rows[3].plan_label, rows[3].model_label], ['Go Plus', 'not set', 'Codex', 'n/a']);
+  let checked = rows;
+  for (let i = 0; i < 200 && !checked[1]?.unusable; i += 1) {
+    await new Promise((r) => setTimeout(r, 100));
+    checked = (await list()).subscriptions;
+  }
+  t('DS-1285 AC6 once it answers: signed out, on another account, and a signed-in login usable', [checked[1]?.unusable?.label, checked[2]?.unusable, checked[0]?.unusable],
+    ['Signed out', { label: 'Wrong account', why: 'is signed in to other@studia.example' }, null]);
+  const said = readFileSync(join(PERSONAL, 'status.json'), 'utf8');
+  rmSync(PERSONAL, { recursive: true, force: true });
+  t('DS-1285 AC6 a deleted pinned folder reads signed out, though the last check said signed in', (await list()).subscriptions[0]?.unusable?.label, 'Signed out');
+  mkdirSync(PERSONAL, { recursive: true });
+  writeFileSync(join(PERSONAL, 'status.json'), said);
+  const { takeRefusal } = await import(join(BIN, 'logins.mjs'));
+  t('DS-1285 AC6 desk-env refuses a role on a login signed in to another account',
+    /signed in to b@studia\.example instead of a@studia\.example/.test(takeRefusal({ n: 1, tool: 'claude', name: 'x', account: 'a@studia.example', rule: 'unused', dir: PERSONAL }, 'coding',
+      { check: () => ({ state: 'signed in', email: 'b@studia.example' }) }) ?? ''), true);
 
   // AC3
   const snapOf = () => readFileSync(env.DESK_SUBSCRIPTIONS, 'utf8');
