@@ -15,7 +15,7 @@
 // themselves (an answer, an approval, a sign-in or a run on their machine) needs no one else, and neither
 // does a role whose row is the person. Who takes it: the owner the ticket's description or comments name
 // for a step of that kind, only by an explicit owner field ("Copy owner: Joni Park") or a Jira account
-// mention ([~accountid:…]), never from running text (ticketOwner); a name resolved to the one Jira user
+// mention ([~accountid:…]), never from running text (ownersFor); a name resolved to the one Jira user
 // named exactly so, a mention to that exact account. One that does not resolve exactly is passed over for
 // that role's §4 People row. A step the ticket gives the person, by name or by a mention of their §1 Jira
 // account id, is theirs and never routed.
@@ -178,15 +178,11 @@ function ticketPick(text, role, opts = {}) {
   return null;
 }
 
-// The owner ticket text `text` names for a step of `role`, other than the person: {role: TICKET_ROLE,
-// label, name, ticket: true, account?} (`account` where the ticket names them by a Jira mention), or null
-// where it names none, names the person, or names several different people for that kind of step.
-// `meAccount` is the person's §1 Jira account id.
-export const ticketOwner = (text, role, { me = null, meAccount = null } = {}) => ticketPick(text, role, { me, meAccount })?.owner ?? null;
-
-// Who takes a step of `role`: {owner, fallback}, the owner the ticket's text names (fallback: the role's
-// §4 People row's, taken where that owner does not resolve exactly), else the row's (no fallback). null
-// where it stays the person's: the row names them, or the ticket gives the step to them.
+// Who takes a step of `role`: {owner, fallback}, the owner the ticket's text names ({role: TICKET_ROLE,
+// label, name, ticket: true, account?}, `account` where it names them by a Jira mention; fallback: the
+// role's §4 People row's, taken where that owner does not resolve exactly), else the row's (no fallback).
+// null where it stays the person's: the row names them, or the ticket gives the step to them by name or
+// by a mention of their §1 Jira account id `meAccount`.
 export function ownersFor(role, ticketText, people = {}, { me = null, meAccount = null } = {}) {
   if (!role || rowIsPerson(role, people, { me })) return null;
   const tk = ticketPick(ticketText, role, { me, meAccount });
@@ -195,8 +191,6 @@ export function ownersFor(role, ticketText, people = {}, { me = null, meAccount 
   if (tk?.owner) return { owner: tk.owner, fallback: row };
   return row ? { owner: row, fallback: null } : null;
 }
-// The step's first owner (ownersFor), or null where it stays the person's.
-export const ownerFor = (role, ticketText, people = {}, opts = {}) => ownersFor(role, ticketText, people, opts)?.owner ?? null;
 // The label a routed step's role is said with.
 export const roleLabel = (role) => ROLES[role] ?? (role === TICKET_ROLE ? TICKET_LABEL : role);
 

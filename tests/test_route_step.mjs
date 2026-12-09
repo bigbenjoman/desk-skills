@@ -7,7 +7,10 @@
 // needs-you's routed items. Scratch directories only.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { stepRole, stepOwner, ownerOf, nameOf, routeBody, routeMarker, answerOf, answerDecision, resolveAccount, resolveMention, routeTicket, assignBack, routeIdle, readRouted, routedAnswered, routedWaiting, idleOwner, peopleRows, ROLES, ROUTED_FILE, namedOwners, ticketOwner, ownerFor, ownersFor, readTicketText, TICKET_ROLE, personAccount } from '../desk/bin/route-step.mjs';
+import { stepRole, stepOwner, ownerOf, nameOf, routeBody, routeMarker, answerOf, answerDecision, resolveAccount, resolveMention, routeTicket, assignBack, routeIdle, readRouted, routedAnswered, routedWaiting, idleOwner, peopleRows, ROLES, ROUTED_FILE, namedOwners, ownersFor, readTicketText, TICKET_ROLE, personAccount } from '../desk/bin/route-step.mjs';
+// The step's first owner, and the owner the ticket's text alone names (no §4 People row to fall back to).
+const ownerFor = (role, text, people, opts) => ownersFor(role, text, people, opts)?.owner ?? null;
+const ticketOwner = (text, role, opts) => ownersFor(role, text, {}, opts)?.owner ?? null;
 import { CONFIG_ROWS } from '../desk/bin/desk-env.mjs';
 import { listCandidates, leftOut, OUTSIDE_WHY } from '../desk/bin/candidates.mjs';
 import { scratch } from './scratch.mjs';

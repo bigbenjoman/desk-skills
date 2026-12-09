@@ -21,7 +21,7 @@
 // A generator run by runSteps. Its actions, beside the shared `set` and `report`:
 //   assignee {key}                       -> {mine} whether the ticket is the person's in Jira, or {why}
 //   ticket-text {key}                    -> {text} the ticket's description and comments, read for an
-//                                           owner they name for the step (route-step.mjs ticketOwner), or {why}
+//                                           owner they name for the step (route-step.mjs ownersFor), or {why}
 //   resolve-user {name}                  -> {id} the one Jira user named exactly so, or {why}
 //   resolve-account {account}            -> {id} where a mention's account is one active person, or {why}
 //   route {key, account, body}           -> {ok} once assigned to account and commented, {assigned, why}
