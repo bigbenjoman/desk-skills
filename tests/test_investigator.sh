@@ -34,6 +34,7 @@ SHA=$(git -C "$T/seed" rev-parse HEAD)
 
 TOKEN="sntrys_fake$((RANDOM))"
 printf '%s\n' "$TOKEN" > "$T/sentry-token"; chmod 600 "$T/sentry-token"
+UO_DEFAULT='`P0` `P1`'
 config(){ mkdir -p "$T/cfg/repos/acme__widgets"; cat > "$T/cfg/repos/acme__widgets/config.md" <<EOF
 ## 0. Repo
 | Field | Value |
@@ -70,7 +71,7 @@ config(){ mkdir -p "$T/cfg/repos/acme__widgets"; cat > "$T/cfg/repos/acme__widge
 | Tracker | \`jira\` |
 | Jira project | \`DS\` |
 | Priority | \`customfield_10207\` \`P0\` \`P1\` \`P2\` \`P3\` |
-| Priorities only you set | \`P0\` \`P1\` |
+| Priorities only you set | ${USER_ONLY:-$UO_DEFAULT} |
 | Size field | \`customfield_10208\` |
 | Sentry org | \`acme\` |
 | Sentry projects | \`web\` |
@@ -118,7 +119,8 @@ while [ -f "$T/hold" ]; do sleep 0.1; done
 node -e 'const p = require("fs").readFileSync(process.argv[1], "utf8").trim(); console.log(JSON.stringify({ type: "result", total_cost_usd: 0.42, result: "Read the code.\\nINVESTIGATOR_RESULT: " + p }))' "$T/claude.result"
 EOF
 # desk-jira: logs each call; search answers $T/jira.search; lint fails while $T/lint.fails exists;
-# create keeps the body it was given and makes DS-77; comment keeps its body.
+# create keeps the body it was given and makes DS-77, then fails after printing it while
+# $T/create.fails exists (its read-back cut off); comment keeps its body.
 cat > "$T/fakes/desk-jira" <<EOF
 #!/bin/sh
 echo "\$*" >> "$T/jira.calls"
@@ -126,7 +128,7 @@ echo "worker=\${DESK_AUTOPILOT_WORKER:-}" >> "$T/jira.env"
 case "\$1" in
   search) cat "$T/jira.search" ;;
   lint) cp "\$2" "$T/linted.md"; if [ -f "$T/lint.fails" ]; then echo "BLOCKING: Acceptance criteria missing"; exit 1; fi; echo "lint: clean" ;;
-  create) cp "\$4" "$T/created.md"; echo "created DS-77 https://acme.atlassian.net/browse/DS-77" ;;
+  create) cp "\$4" "$T/created.md"; echo "created DS-77 https://acme.atlassian.net/browse/DS-77"; if [ -f "$T/create.fails" ]; then echo "read-back timed out" >&2; exit 1; fi ;;
   comment) cp "\$3" "$T/comment.md"; echo "commented on \$2" ;;
   *) exit 2 ;;
 esac
@@ -153,7 +155,10 @@ investigate(){ (cd "$T/repo" && node "$T/bin/investigator.mjs" "$1" 2>&1); }
 watch(){ (cd "$T/repo" && node "$T/bin/sentry-watch.mjs" run "$@" 2>&1); }
 handed(){ (cd "$T/repo" && node --input-type=module -e "import { handedBySentry } from '$T/bin/sentry-watch.mjs'; console.log(JSON.stringify(handedBySentry('$T/state')))"); }
 reset(){ rm -rf "$T/state" "$T/curl.calls" "$T/claude.calls" "$T/claude.args" "$T/claude.cwd" "$T/claude.saw" "$T/jira.calls" "$T/jira.env" \
-  "$T/created.md" "$T/linted.md" "$T/comment.md" "$T/push.calls" "$T/hold" "$T/lint.fails"; mkdir -p "$T/state"; echo '{"issues":[]}' > "$T/jira.search"; }
+  "$T/created.md" "$T/linted.md" "$T/comment.md" "$T/push.calls" "$T/hold" "$T/lint.fails" "$T/create.fails"; mkdir -p "$T/state"; echo '{"issues":[]}' > "$T/jira.search"; }
+# investigate() in-process, with extra options (e.g. now:, sessionTimeoutMs:), and its result file.
+investigate_with(){ (cd "$T/repo" && node --input-type=module -e "import { investigate } from '$T/bin/investigator.mjs'; await investigate('$1', { state: '$T/state', $2 })" 2>&1); }
+result(){ jq -r "$2" "$T/state/investigators/$1.result.json"; }
 BUG='{"verdict":"bug","title":"Cart total throws on a line with no price","problem":"The cart total throws when a line has no price, seen by bob@example.com at 203.0.113.9, so checkout fails.","steps":["Add a gift card with no price to the cart","Open the cart"],"expected":"The total skips the line","actual":"TypeError: Cannot read properties of undefined","diagnosis":"src/cart.js:1 reads x.price on an undefined line","fix":"Skip lines with no price in total.","criterion":"Given a cart with a line that has no price, when the cart opens, then the total shows without an error.","unit":"tests/cart.test.js","build_on":"src/cart.js:1 total","priority":"P2","size":"S"}'
 
 # ---- AC1, AC2, AC3, AC6, AC9: a cause in the code is filed, expedited, and pushed ----------------
@@ -192,7 +197,8 @@ check 'AC9 recorded once' '[ "$(count "$T/state/investigator.jsonl")" = 1 ]'
 
 # ---- AC4: an open ticket already carrying the short id -----------------------------------------
 reset; issue 102 80 7; seed 102
-printf '{"issues":[{"key":"DS-5","fields":{"summary":"Cart crash","description":"Seen in Sentry WEB-102, see the link"}},{"key":"DS-6","fields":{"summary":"Other","description":"WEB-1020"}}]}\n' > "$T/jira.search"
+# Newest first, as the search orders them: the near miss (WEB-1020) comes before the real one.
+printf '{"issues":[{"key":"DS-6","fields":{"summary":"Other","description":"WEB-1020"}},{"key":"DS-5","fields":{"summary":"Cart crash","description":"Seen in Sentry WEB-102, see the link"}}]}\n' > "$T/jira.search"
 out=$(investigate 102)
 check 'AC4 it searches the project'"'"'s open tickets for the short id' 'grep -q "^search project = DS AND statusCategory != Done AND text ~ \"\\\\\"WEB-102\\\\\"\"" "$T/jira.calls"'
 check 'AC4 nothing new filed and no session' '! grep -q "^create" "$T/jira.calls" && [ "$(count "$T/claude.calls")" = 0 ]'
@@ -243,9 +249,47 @@ out=$(watch)
 check 'AC8 at its limit the next tick stops it' 'waitfor "! kill -0 $pid 2>/dev/null" && ! pgrep -f "$T/fakes/claude" > /dev/null'
 check 'AC8 the register records it as timed out' '[ "$(reg 106 .result)" = "timed out" ] && [[ "$out" == *"WEB-106 investigated: timed out after 20 minutes and was stopped; it was investigating"* ]]'
 rm -f "$T/hold"; sleep 0.5
-check 'AC8 nothing half-written is pushed' '! grep -q "^create" "$T/jira.calls" 2>/dev/null && [ ! -f "$T/push.calls" ]'
+check 'AC8 once stopped, it files and pushes nothing' '! grep -q "^create" "$T/jira.calls" 2>/dev/null && [ ! -f "$T/push.calls" ]'
 check 'AC8 the digest names it' '[[ "$(handed)" == *"ran past 20 minutes and was stopped, nothing pushed"* ]]'
 check 'AC9 a stopped session'"'"'s cost is unknown, never zero' 'grep -q "WEB-106: a session ran: cost unknown; timed out" "$T/state/batch-notes.md"'
+check 'AC8 the stop is remembered' '[ "$(reg 106 .stopped_at)" != null ] && [ "$(reg 106 .pid)" = "$pid" ]'
+watch > /dev/null
+check 'AC8 the next tick forgets its pid, so a reused one is never signalled' '[ "$(reg 106 .pid)" = null ] && [ "$(reg 106 .result)" = "timed out" ]'
+
+# ---- AC8: the session itself runs past its limit ------------------------------------------------------
+reset; issue 107; printf '%s\n' "$BUG" > "$T/claude.result"; seed 107; touch "$T/hold"
+out=$(investigate_with 107 'sessionTimeoutMs: 1500')
+rm -f "$T/hold"
+check 'AC8 a session past its own limit is stopped and recorded timed out, nothing filed' \
+  '[ "$(result 107 .result)" = "timed out" ] && [[ "$(result 107 .summary)" == "the session ran past"* ]] && ! grep -q "^create" "$T/jira.calls" && [ ! -f "$T/push.calls" ]'
+watch > /dev/null
+check 'AC8 the register records it as timed out' '[ "$(reg 107 .result)" = "timed out" ] && [[ "$(handed)" == *"session ran past"*"nothing was filed"* ]]'
+
+# ---- AC8: out of time before the first Jira write -------------------------------------------------------
+reset; issue 108; printf '%s\n' "$BUG" > "$T/claude.result"; seed 108
+out=$(investigate_with 108 'now: new Date(Date.now() - 13 * 60e3)'; cat "$T/state/investigators/108.result.json" "$T/jira.calls" 2>&1)
+check 'AC8 past the last write it lints but creates and pushes nothing' \
+  'grep -q "^lint " "$T/jira.calls" && ! grep -q "^create" "$T/jira.calls" && [ ! -f "$T/push.calls" ] && [ "$(result 108 .result)" = "timed out" ]'
+
+# ---- a create that printed its key but did not finish ---------------------------------------------------
+reset; issue 109; printf '%s\n' "$BUG" > "$T/claude.result"; seed 109; touch "$T/create.fails"
+out=$(investigate 109)
+check 'a key create printed is kept and pushed, though create then failed' \
+  '[ "$(result 109 .result)" = filed ] && [ "$(result 109 .ticket)" = DS-77 ] && [ "$(cat "$T/push.calls")" = "push DS-77 --json" ] && [[ "$(result 109 .digest)" == *"created DS-77 but did not finish"* ]]'
+
+# ---- an existing-ticket search with more behind its page files nothing ------------------------------
+reset; issue 110; printf '%s\n' "$BUG" > "$T/claude.result"; seed 110
+echo '{"issues":[],"nextPageToken":"abc"}' > "$T/jira.search"
+out=$(investigate 110)
+check 'a partial search files nothing and runs no session' '[ "$(result 110 .result)" = failed ] && ! grep -q "^create" "$T/jira.calls" && [ "$(count "$T/claude.calls")" = 0 ]'
+
+# ---- AC7 with §4 Priorities only you set unset: the top two are still the person's -------------------
+USER_ONLY='`none`' config; reset; issue 111; seed 111
+jq -c '.priority = "P1" | .case = "Checkout is down."' <<<"$BUG" > "$T/claude.result"
+out=$(investigate 111)
+check 'AC7 with the row unset, P1 is still filed at P2 with its case' \
+  '[[ "$(grep "^create Bug" "$T/jira.calls")" == *"customfield_10207=P2"* ]] && [[ "$(result 111 .digest)" == *"case for P1: Checkout is down."* ]]'
+config
 
 echo "investigator: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

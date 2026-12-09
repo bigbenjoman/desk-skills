@@ -39,6 +39,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { alive, tryLockFile, unlockFile, writeTextAtomic } from './dir-lock.mjs';
 import { localDay } from './machine.mjs';
+import { appendRows, costText } from './session-cost.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const POLL_EVERY_MS = 5 * 60 * 1000;
@@ -50,6 +51,8 @@ const INVESTIGATOR = 'investigator.mjs';
 // How long an investigator may run before a tick stops it. The investigator's own session limit and
 // its last moment to start a Jira write sit inside this (investigator.mjs).
 export const INVESTIGATOR_TIMEOUT_MS = 20 * 60 * 1000;
+// How soon after its stop a tick may still kill an investigator's group outright.
+const KILL_WITHIN_MS = 5 * 60 * 1000;
 // Outcomes a later poll looks at again; every other one is settled.
 const OPEN = new Set(['below', 'waiting']);
 const HANDED = new Set(['handed', 'capped']);
@@ -60,7 +63,7 @@ const enc = encodeURIComponent;
 // ---- the register ------------------------------------------------------------------------------
 // {last_poll, issues: {ID: {at, outcome, issue: {short_id, title, permalink, count, users,
 //  first_seen}, checked_at, handed_at, why, started_at, pid, log, ended_at, result, ticket, reason,
-//  cost, digest, cleared_at}}}
+//  cost, digest, stopped_at, cleared_at}}} (pid dropped once a stopped one is killed)
 const sentryPath = (state) => join(state, 'sentry.json');
 function readSentry(state) {
   const r = readJson(sentryPath(state), null);
@@ -145,8 +148,13 @@ export function settleInvestigators(state, reg, now = new Date()) {
   let changed = false;
   for (const [id, e] of Object.entries(reg.issues)) {
     if (e.outcome !== 'investigated') continue;
-    // One stopped at its limit that still lives is killed outright.
-    if (e.result === 'timed out' && e.pid && alive(e.pid)) stopGroup(e.pid, 'SIGKILL');
+    // One this watcher stopped at its limit is killed outright on the next tick, if that comes soon
+    // enough that its pid is still its own, and then forgets the pid, so a reused one is never signalled.
+    if (e.stopped_at && e.pid) {
+      if (now - Date.parse(e.stopped_at) < KILL_WITHIN_MS && alive(e.pid)) stopGroup(e.pid, 'SIGKILL');
+      delete e.pid;
+      changed = true;
+    }
     if (e.result || !e.started_at) continue;
     const r = readJson(resultPath(state, id), null);
     // One that ended before investigators wrote results has nothing to record.
@@ -162,7 +170,7 @@ export function settleInvestigators(state, reg, now = new Date()) {
       stopGroup(e.pid, 'SIGTERM');
       const made = r?.created ? `; it had created ${r.created}, which was not pushed` : r?.stage ? `; it was ${r.stage}` : '';
       const mins = Math.round(INVESTIGATOR_TIMEOUT_MS / 60000);
-      got = { result: 'timed out', summary: `timed out after ${mins} minutes and was stopped${made}`, ticket: r?.created ?? null, session: ran, cost: null, ended_at: at,
+      got = { result: 'timed out', summary: `timed out after ${mins} minutes and was stopped${made}`, ticket: r?.created ?? null, session: ran, cost: null, ended_at: at, stopped_at: at,
         digest: `the investigator ran past ${mins} minutes and was stopped, nothing pushed${made}; its log is ${e.log ?? 'missing'}` };
     } else {
       const made = r?.created ? `; it had created ${r.created}, which was not pushed` : '';
@@ -184,10 +192,8 @@ export function settleInvestigators(state, reg, now = new Date()) {
 // <state>/investigator.jsonl and a line in the batch notes. Unknown, never zero, where none was read.
 function recordSessions(state, rows) {
   if (!rows.length) return;
-  mkdirSync(state, { recursive: true });
-  appendFileSync(join(state, 'investigator.jsonl'), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
-  const cost = (c) => (c == null ? 'cost unknown' : `$${c.toFixed(2)}`);
-  appendFileSync(join(state, 'batch-notes.md'), rows.map((r) => `- [investigator] ${r.at} ${r.short_id}: ${r.ran ? `a session ran: ${cost(r.cost)}` : 'no session ran'}; ${r.result}${r.ticket ? ` ${r.ticket}` : ''}\n`).join(''));
+  appendRows(join(state, 'investigator.jsonl'), rows);
+  appendFileSync(join(state, 'batch-notes.md'), rows.map((r) => `- [investigator] ${r.at} ${r.short_id}: ${r.ran ? `a session ran: ${costText(r.cost)}` : 'no session ran'}; ${r.result}${r.ticket ? ` ${r.ticket}` : ''}\n`).join(''));
 }
 
 // ---- one poll ----------------------------------------------------------------------------------

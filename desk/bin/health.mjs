@@ -127,7 +127,7 @@ import { signedIn, SIGNIN_CMD } from './upload-queue.mjs';
 import { sessionFile } from './find-playwright.mjs';
 import { HOSTED_LABEL } from './desk-ci.mjs';
 import { FAILED } from './post-merge.mjs';
-import { priorityOf } from './candidates.mjs';
+import { highestFilable, priorityOf, userOnlyPriorities } from './candidates.mjs';
 import { tryLock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { daemonRunning, HELD_MS, mirrorOn, mirrorRoot, readApp, readMirror, readRepo, snapshotFailing } from './mirror/store.mjs';
 import { figure, readBudget, reserveShare, SHOWN, SPAWN_HOLD_BEHAVIOUR, spawnHold } from './gh-budget.mjs';
@@ -698,8 +698,7 @@ async function runnerCheck(repo, now, timeoutMs, held, { state, ttlMs }) {
 // is not among §4 Priorities only you set, or null where the row lists none.
 function filingPriority() {
   try {
-    const top = new Set([].concat(E.configValues('jira-priority-user-only') ?? []).map((v) => String(v).trim().toLowerCase()));
-    return priorityOf(E.configValues('jira-priority')).names.slice(1).find((n) => !top.has(n.toLowerCase())) ?? null;
+    return highestFilable(priorityOf(E.configValues('jira-priority')).names, userOnlyPriorities(), 1);
   } catch { return null; }
 }
 

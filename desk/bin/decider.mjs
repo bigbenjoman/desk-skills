@@ -47,6 +47,7 @@ import { refusedLogin } from './health.mjs';
 import { loginOf } from './claude-logins.mjs';
 import { TAKE_CATEGORIES, decisionEntry, appendDecisions } from './decisions.mjs';
 import { recommendedAnswer } from './recoveries.mjs';
+import { appendRows, costText } from './session-cost.mjs';
 
 export const DECIDER_TIMEOUT_MS = 15 * 60 * 1000;
 export const DECIDER_EFFORT = 'low';
@@ -354,9 +355,7 @@ export function readDeciderLog(state) {
   return text.split('\n').flatMap((l) => { if (!l) return []; try { const v = JSON.parse(l); return v && typeof v === 'object' ? [v] : []; } catch { return []; } });
 }
 export function logDecider(state, rows) {
-  if (!rows.length) return;
-  mkdirSync(state, { recursive: true });
-  appendFileSync(deciderLogPath(state), rows.map((r) => `${JSON.stringify(r)}\n`).join(''));
+  appendRows(deciderLogPath(state), rows);
 }
 
 // The repeat parks among `items` not logged yet, as rows: each park once, by its ticket and when it parked.
@@ -857,8 +856,6 @@ export function outcome(rec, result, q = {}, { state = null } = {}) {
   return { settled, handed, cost: result.cost ?? null };
 }
 
-// The cost as the report gives it: unknown when the session left no result, never zero.
-const costText = (cost) => (cost == null ? 'cost unknown' : `$${cost.toFixed(2)}`);
 
 // One line for the batch report: the session's cost and what it settled or handed on.
 export function reportLine(rec, o) {

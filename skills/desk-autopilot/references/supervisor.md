@@ -172,14 +172,17 @@ default branch at one commit, with Read, Grep and Glob alone. It is given what t
 personal data taken out (no request, user, breadcrumbs or local variables), and answers `bug` or
 `none`. For a bug, the investigator lints and creates one Bug in desk-jira's template Bug layout. The
 Bug carries §3b Investigator labels and Expedite label, a size, and the §4 Priority asked for. Where
-that is one of §4 Priorities only you set, it gets the highest one left, and its case goes to the
-digest. Then the investigator pushes it (`intake.mjs push`). For `none`, it files nothing, and its
+that is one of §4 Priorities only you set (or, with that row unset, one of the top two §4 Priority
+names), it gets the highest one left, and its case goes to the digest. Then the investigator pushes it (`intake.mjs push`). For `none`, it files nothing, and its
 reason goes to the digest with the Sentry link. It writes only
 `<state>/investigators/<issue id>.result.json`. Each tick, whatever §3 `sentry-read` says now, the
 watcher records that result on the issue in `sentry.json` (`result`, `ticket`, `reason`). It adds
 the session's cost to `<state>/investigator.jsonl` and the batch notes, as the decider's is
-recorded. One still running after 20 minutes is stopped, its process group with it, and recorded
-`timed out`. No Jira write starts after 15 minutes, so a stopped one has pushed nothing.
+recorded. A session still running after 10 minutes is stopped by the investigator, which files
+nothing and records `timed out`. An investigator still running after 20 minutes is stopped by the
+tick, its process group with it (killed outright on the next tick if it lingers, after which its pid
+is forgotten), and recorded `timed out`. No Jira write starts after 12 minutes, which leaves the
+create and the push their whole time before 20, so a stopped one has pushed nothing.
 
 **By hand**, `/desk-admit <TICKET>...` makes the same checks now on the tickets the person names and
 admits each that passes into the supervisor's batch (`intake.mjs admit`), with no query needed;

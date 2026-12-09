@@ -15,8 +15,9 @@
 // Everything written to Jira is scrubbed of personal data (scrub) again on its way out.
 // It never writes the register: it writes <state>/investigators/<issue id>.result.json, how far it got
 // while it runs and its result once done, which the watcher records on the next tick, stopping it
-// past INVESTIGATOR_TIMEOUT_MS. No Jira write starts past LAST_WRITE_MS, so a stopped one has pushed
-// nothing.
+// past INVESTIGATOR_TIMEOUT_MS. A session past SESSION_TIMEOUT_MS is stopped here and recorded `timed
+// out`. No Jira write starts past LAST_WRITE_MS, which leaves the create and the push their whole
+// time before the watcher's limit, so a stopped one has pushed nothing.
 //
 //   node investigator.mjs <sentry issue id>
 import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -26,17 +27,21 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { writeTextAtomic } from './dir-lock.mjs';
 import { headlessCall, readMarked } from './decider.mjs';
-import { priorityOf } from './candidates.mjs';
+import { highestFilable, priorityOf, userOnlyPriorities } from './candidates.mjs';
+import { exportTree } from './host-head-run.mjs';
+import { jiraSearch } from './jira-search.mjs';
 import { INVESTIGATOR_TIMEOUT_MS, resultPath, sentryApi } from './sentry-watch.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const INVESTIGATOR_MARK = 'INVESTIGATOR_RESULT:';
 // How every investigator prompt starts.
 export const INVESTIGATOR_OPENING = 'You are desk\'s Sentry investigator for ';
-export const SESSION_TIMEOUT_MS = 12 * 60 * 1000;
-export const LAST_WRITE_MS = 15 * 60 * 1000;
+export const SESSION_TIMEOUT_MS = 10 * 60 * 1000;
 const EFFORT = 'low';
 const CALL_TIMEOUT_MS = 2 * 60 * 1000;
+const PUSH_TIMEOUT_MS = 5 * 60 * 1000;
+// The create (one call) and the push both end a minute before the watcher's limit.
+export const LAST_WRITE_MS = INVESTIGATOR_TIMEOUT_MS - CALL_TIMEOUT_MS - PUSH_TIMEOUT_MS - 60 * 1000;
 const SIZES = ['XS', 'S', 'M', 'L'];
 // Event tags that say where it happened, never who it happened to.
 const SAFE_TAGS = new Set(['environment', 'release', 'level', 'handled', 'mechanism', 'logger', 'browser', 'browser.name', 'os', 'os.name',
@@ -141,19 +146,19 @@ const said = (r) => `${r.out}\n${r.err}`.split('\n').map((l) => l.trim()).filter
 const oneLine = (s, max = 600) => { const t = String(s ?? '').replace(/\s+/g, ' ').trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
 
 // desk-jira as a headless autopilot session: it refuses §4 Priorities only you set.
+const jiraEnv = (state) => ({ ...process.env, DESK_STATE: state, DESK_AUTOPILOT_WORKER: '1' });
 function jira(state, args) {
-  return run('desk-jira', args, { env: { ...process.env, DESK_STATE: state, DESK_AUTOPILOT_WORKER: '1' } });
+  return run('desk-jira', args, { env: jiraEnv(state) });
 }
 
-// The open tickets in §4 Jira project naming the issue's short id, newest first. -> { keys } or { error }
+// The open tickets in §4 Jira project naming the issue's short id, newest first. A search with more
+// behind its one page is a failure, so a ticket past it never reads as none. -> { keys } or { error }
 export function ticketsNaming(state, project, short) {
   const id = String(short).replace(/[^A-Za-z0-9_-]/g, '');
-  const r = jira(state, ['search', `project = ${project} AND statusCategory != Done AND text ~ "\\"${id}\\"" ORDER BY created DESC`, '20', '--json', '--fields=summary,description']);
-  if (!r.ok) return { error: `desk-jira search failed (${said(r)})` };
-  let issues;
-  try { issues = JSON.parse(r.out || '{}').issues ?? []; } catch { return { error: 'desk-jira search printed no JSON' }; }
+  const r = jiraSearch({ env: jiraEnv(state) }, `project = ${project} AND statusCategory != Done AND text ~ "\\"${id}\\"" ORDER BY created DESC`, 50, ['summary', 'description']);
+  if (!r.ok) return { error: `desk-jira search failed (${r.why})` };
   const named = new RegExp(`(^|[^A-Za-z0-9-])${id}([^A-Za-z0-9-]|$)`);
-  return { keys: issues.filter((i) => typeof i?.key === 'string' && named.test(JSON.stringify(i.fields ?? {}))).map((i) => i.key) };
+  return { keys: r.issues.filter((i) => typeof i?.key === 'string' && named.test(JSON.stringify(i.fields ?? {}))).map((i) => i.key) };
 }
 
 // The Bug, in desk-jira's ticket template Bug layout, scrubbed.
@@ -207,20 +212,22 @@ export function bugBody({ r, short, permalink, environment, issue, sha, branch, 
   ].join('\n'));
 }
 
-// The §4 Priority to file at: the one asked for, unless it is one §4 Priorities only you set (or not
-// listed), when it is the highest listed one that is not. -> { field, chosen, asked, topAsked } (chosen
-// null where §4 Priority lists none)
+// The §4 Priority to file at: the one asked for, unless it is one only the person sets (or not listed),
+// when it is the highest listed one that is not. Only the person sets §4 Priorities only you set, or,
+// where that row is unset, the top two §4 Priority names, so a P0 or P1 judgement still files below P1.
+// -> { field, chosen, asked, topAsked } (chosen null where §4 Priority lists none)
 export function filingPriority(askedFor) {
   const pr = priorityOf(E.configValues('jira-priority'));
-  const top = new Set([].concat(E.configValues('jira-priority-user-only') ?? []).map((v) => String(v).trim().toLowerCase()).filter((v) => v && v !== 'none'));
-  const filing = pr.names.find((n) => !top.has(n.toLowerCase())) ?? null;
+  const userOnly = userOnlyPriorities();
+  const top = userOnly.size ? userOnly : new Set(pr.names.slice(0, 2).map((n) => n.toLowerCase()));
+  const filing = highestFilable(pr.names, top);
   const asked = pr.names.find((n) => n.toLowerCase() === String(askedFor ?? '').trim().toLowerCase()) ?? null;
   const topAsked = !!asked && top.has(asked.toLowerCase());
   return { field: pr.field, chosen: asked && !topAsked ? asked : filing, asked, topAsked };
 }
 
 // ---- one investigation ---------------------------------------------------------------------------
-export async function investigate(id, { state = E.stateDir(), claude = 'claude', now = new Date() } = {}) {
+export async function investigate(id, { state = E.stateDir(), claude = 'claude', now = new Date(), sessionTimeoutMs = SESSION_TIMEOUT_MS } = {}) {
   const t0 = now.getTime();
   const rec = makeRecorder(state, id);
   const fail = (summary, digest, extra = {}) => rec.done({ result: 'failed', summary, digest, ...extra });
@@ -270,26 +277,29 @@ export async function investigate(id, { state = E.stateDir(), claude = 'claude',
   const sha = head.out.trim();
   const dir = join(state, 'investigators');
   const tree = join(dir, `${id}.tree`);
-  const tar = join(dir, `${id}.tar`);
   rmSync(tree, { recursive: true, force: true });
   mkdirSync(tree, { recursive: true });
   try {
-    const archived = run('git', ['archive', '--format=tar', '-o', tar, sha]);
-    const unpacked = archived.ok ? run('tar', ['-xf', tar, '-C', tree]) : archived;
-    rmSync(tar, { force: true });
-    if (!unpacked.ok) return fail('exporting the code failed', `exporting ${sha.slice(0, 9)} for the session failed: ${said(unpacked)}`);
+    const unexported = exportTree(process.cwd(), sha, tree, dir, CALL_TIMEOUT_MS);
+    if (unexported) return fail('exporting the code failed', `exporting ${sha.slice(0, 9)} for the session failed: ${unexported}`);
     const tr = realpathSync(tree);
 
     rec.stage({ stage: 'investigating', sha });
     const { names } = priorityOf(E.configValues('jira-priority'));
     const facts = eventFacts(issue, latest.json ?? {});
     const prompt = investigatorPrompt({ slug: E.repoSlug(), short, facts, sha, branch, priorities: names });
-    const call = headlessCall({ state, kind: 'investigators', id, settings: investigatorSettings(tr), prompt, addDirs: [tr], effort: EFFORT, now });
+    const call = headlessCall({ state, kind: 'investigators', id, settings: investigatorSettings(tr), prompt, addDirs: [tr], effort: EFFORT });
     if (call.wait) return fail(`no session could start: ${call.wait}`, `no investigator session could start: ${call.wait}`);
     const fd = openSync(call.out, 'w');
+    let ran;
     try {
-      spawnSync(claude, call.args, { cwd: tr, env: call.env, stdio: ['ignore', fd, fd], timeout: SESSION_TIMEOUT_MS, killSignal: 'SIGKILL' });
+      ran = spawnSync(claude, call.args, { cwd: tr, env: call.env, stdio: ['ignore', fd, fd], timeout: sessionTimeoutMs, killSignal: 'SIGKILL' });
     } finally { closeSync(fd); }
+    if (ran.error?.code === 'ETIMEDOUT') {
+      const mins = Math.round(sessionTimeoutMs / 60000);
+      return rec.done({ result: 'timed out', session: true, cost: null, summary: `the session ran past ${mins} minutes and was stopped: nothing filed`,
+        digest: `the investigator session ran past ${mins} minutes and was stopped, so nothing was filed; its output is ${call.out}` });
+    }
     const m = readMarked(call.out, INVESTIGATOR_MARK);
     const cost = m.cost ?? null;
     if (m.error) return fail(`the session left no answer: ${m.error}`, `the investigator session left no answer (${m.error}); its output is ${call.out}`, { session: true, cost });
@@ -341,17 +351,19 @@ function fileBug(state, id, rec, { r, short, permalink, environment, issue, sha,
 
   rec.stage({ stage: 'creating' });
   const made = jira(state, ['create', 'Bug', summary, draft, ...fields]);
+  // A key printed means the ticket exists, though what desk-jira does after (reading it back) failed.
   const key = E.createdJiraKey(made.out);
-  if (!made.ok || !key) return rec.done({ ...base, result: 'failed', summary: 'desk-jira create was refused', digest: `desk-jira create was refused (${said(made)}); the draft is ${draft}${caseText}` });
+  if (!key) return rec.done({ ...base, result: 'failed', summary: 'desk-jira create was refused', digest: `desk-jira create was refused (${said(made)}); the draft is ${draft}${caseText}` });
+  const createNote = made.ok ? [] : [`desk-jira created ${key} but did not finish (${said(made)})`];
   rec.stage({ stage: 'pushing', created: key });
   try { rmSync(draft, { force: true }); } catch { /* gone */ }
 
-  const pushed = run(process.execPath, [join(HERE, 'intake.mjs'), 'push', key, '--json'], { timeout: 5 * 60 * 1000 });
+  const pushed = run(process.execPath, [join(HERE, 'intake.mjs'), 'push', key, '--json'], { timeout: PUSH_TIMEOUT_MS });
   let pushLines = [];
   try { pushLines = JSON.parse(pushed.out.trim().split('\n').pop() || '{}').lines ?? []; } catch { pushLines = [said(pushed)]; }
   const pushSaid = oneLine(pushLines.join(' / ') || said(pushed), 400);
   const admitted = pushed.status === 0;
-  const notes = [...(pr.topAsked ? [`filed ${key} at ${pr.chosen}${caseText}`] : []), ...(admitted ? [] : [`filed ${key}, but the push did not admit it: ${pushSaid}`])];
+  const notes = [...createNote, ...(pr.topAsked ? [`filed ${key} at ${pr.chosen}${caseText}`] : []), ...(admitted ? [] : [`filed ${key}, but the push did not admit it: ${pushSaid}`])];
   return rec.done({ ...base, result: 'filed', ticket: key, summary: `filed ${key}${pr.chosen ? ` at ${pr.chosen}` : ''} and pushed it: ${pushSaid}`, ...(notes.length ? { digest: notes.join('; ') } : {}) });
 }
 
