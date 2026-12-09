@@ -28,8 +28,8 @@ import { findingEntry } from './findings-log.mjs';
 
 const MIN = 60 * 1000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 
-export const KINDS = ['file', 'log', 'pr', 'workflow', 'needs-you'];
-export const WHEN_KEYS = ['platform', 'wsl', 'rows', 'machine', 'perm'];
+const KINDS = ['file', 'log', 'pr', 'workflow', 'needs-you'];
+const WHEN_KEYS =['platform', 'wsl', 'rows', 'machine', 'perm'];
 
 const RUN_BY_SUPERVISOR = ['batches-run-by', 'supervisor'];
 const SUPERVISED = { rows: [RUN_BY_SUPERVISOR] };
@@ -109,7 +109,7 @@ export function rowErrors(f) {
 }
 
 // A path template with its placeholders filled from `ctx.dirs` ({ state, desk, autopilot, repoDesk, home }).
-export function expand(path, dirs) {
+function expand(path, dirs) {
   return path
     .replace(/^~(?=\/|$)/, dirs.home)
     .replace('<state>', dirs.state).replace('<desk>', dirs.desk)
@@ -128,7 +128,7 @@ const mtime = (p) => { try { return statSync(p).mtimeMs; } catch { return null; 
 const newest = (xs) => xs.filter((x) => x != null).reduce((a, b) => (a == null || b > a ? b : a), null);
 
 // How much of a log's end is read: the last matching line of a flow due at least daily sits well inside it.
-export const TAIL_BYTES = 2 * 1024 * 1024;
+const TAIL_BYTES =2 * 1024 * 1024;
 function tailText(path) {
   const size = statSync(path).size, n = Math.min(TAIL_BYTES, size), buf = Buffer.alloc(n);
   const fd = openSync(path, 'r');
@@ -169,7 +169,7 @@ function lastLine(files, re) {
 }
 
 // The default GitHub reader: `gh` with its JSON output, null when it fails or times out.
-export function ghJson(args) {
+function ghJson(args) {
   const r = spawnSync('gh', args, { encoding: 'utf8', timeout: 30_000 });
   if (r.status !== 0) return null;
   try { return JSON.parse(r.stdout); } catch { return null; }
@@ -177,7 +177,7 @@ export function ghJson(args) {
 
 // When the flow's evidence last appeared, as { at } (ms, or null for never), or { error } when it
 // could not be read at all (GitHub unreachable): a read that failed is not a flow that stopped.
-export function evidenceTime(f, ctx) {
+function evidenceTime(f, ctx) {
   const ev = f.evidence, gh = ctx.gh ?? ghJson;
   const repo = (r) => (r == null || r === '<gh-repo>' ? ctx.ghRepo : r === '<home-repo>' ? ctx.homeRepo : r);
   if (['pr', 'workflow'].includes(ev.kind) && !repo(ev.repo)) return { error: `no ${ev.repo ?? '<gh-repo>'} to read: desk records no source checkout with an origin` };
@@ -205,7 +205,7 @@ const meets = (got, want) => (want.startsWith('!') ? got != null && got !== want
 const wantWords = (want) => (want.startsWith('!') ? `not ${want.slice(1)}` : want);
 
 // Why the flow is not owed on this machine, or null when it is.
-export function notOwed(f, ctx) {
+function notOwed(f, ctx) {
   const w = f.when ?? {};
   if (w.platform && ctx.platform !== w.platform) return `only on ${w.platform}`;
   if (w.wsl && !ctx.wsl) return 'only on WSL';
@@ -230,10 +230,10 @@ export function check(flows, ctx, now = ctx.now ?? Date.now()) {
   });
 }
 
-export const broken = (r) => r.state === 'late' || r.state === 'never';
+const broken = (r) => r.state === 'late' || r.state === 'never';
 
 // Where the evidence is looked for, in words.
-export function evidenceWords(f) {
+function evidenceWords(f) {
   const ev = f.evidence;
   if (ev.kind === 'pr') return `a PR matching "${ev.search}"${ev.repo ? ` in ${ev.repo}` : ''}`;
   if (ev.kind === 'workflow') return `a ${ev.conclusion ? `${ev.conclusion} ` : ''}run of ${ev.workflow}${ev.repo ? ` in ${ev.repo}` : ''}`;

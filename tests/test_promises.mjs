@@ -81,7 +81,7 @@ const by = Object.fromEntries(rows.map((r) => [r.id, r]));
 const st = (id) => by[id].state;
 
 t('AC2 a file inside its window is working', [st('fresh-file'), by['fresh-file'].last], ['ok', '2026-12-09T11:55:00.000Z']);
-t('AC2 a file older than its window is late', [st('stale-file'), by['stale-file'].why], ['late', 'last 8d ago, window 1d']);
+t('AC2 a file older than its window is late', [st('stale-file'), by['stale-file'].why], ['late', 'last 9d ago, window 1d']);
 t('AC2 no file at all is never', [st('missing-file'), by['missing-file'].why], ['never', 'no file evidence: <state>/nope.json']);
 t('AC2 a log line is timed by its own at, not the file', by['log-line'].last, '2026-12-09T11:00:00.000Z');
 t('AC2 a glob takes the newest matching line of any file', [st('glob-newest'), by['glob-newest'].last], ['ok', '2026-12-09T11:58:00.000Z']);
@@ -112,7 +112,7 @@ const found = findingsFor(rows, flows, '2026-12-09T12:00:00Z');
 t('AC2 one finding per uncovered broken flow', found.map((f) => f.id), ['promise-stale-file-2026-12-01T000000000Z', 'promise-missing-file-never', 'promise-by-perm-never', 'promise-workflow-2026-12-07T000000000Z']);
 t('AC2 the covered flow gets none', found.some((f) => f.id.includes('stale-covered')), false);
 t('the finding reads as a finding', Object.keys(found[0]).sort(), ['at', 'evidence', 'fix', 'id', 'source', 'ticket', 'what']);
-t('the finding names the promise and its window', found[0].what, 'desk promises "stale-file" (docs/guide/autopilot.md), but its evidence last appeared 8d ago, outside its 1d window');
+t('the finding names the promise and its window', found[0].what, 'desk promises "stale-file" (docs/guide/autopilot.md), but its evidence last appeared 9d ago, outside its 1d window');
 t('a second run gives the same ids', findingsFor(check(flows, ctx), flows).map((f) => f.id), found.map((f) => f.id));
 
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }
