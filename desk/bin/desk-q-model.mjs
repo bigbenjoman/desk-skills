@@ -3479,17 +3479,27 @@ function windowRead(x, k, now) {
     return { pct: passed ? 0 : Math.round(w.used), at: passed || w.resetsAt == null ? null : w.resetsAt * 1000,
       status: !passed && w.status && w.status !== 'ok' ? w.status : null, limited: !passed && !!w.limited };
   }
+  return claudeRead(w, now);
+}
+const claudeRead = (w, now) => {
   const { reset, pct } = windowUse(w ?? { utilization: 0, resetsAt: 0 }, now);
   return { pct, at: reset || !w ? null : w.resetsAt * 1000 };
+};
+// A window's use then its reset, "41% Mon 06:00", the use green and amber at 100%; grey for a login set off.
+function useCells(u, off, now) {
+  return [...(u.status ? [[`${u.status} `, off ? GREY : WARN]] : []), [`${u.pct}%`, off ? GREY : u.pct >= 100 || u.limited ? WARN : GOOD], ...(u.at == null ? [] : [[` ${resetText(u.at, now)}`, off ? GREY : null]])];
 }
-// A window's cell: its use then its reset, "41% Mon 06:00", the use green and amber at 100%; n/a for a
-// window the subscription lacks, no data with no reading of it. A login set off reads grey.
+// A window's cell: n/a for a window the subscription lacks, no data with no reading of it.
 function windowCell(x, k, now) {
   if (!hasWindow(x, k)) return [['n/a', GREY]];
   const u = windowRead(x, k, now);
-  if (!u) return [['no data', GREY]];
-  const off = x.login.rule === 'off';
-  return [...(u.status ? [[`${u.status} `, off ? GREY : WARN]] : []), [`${u.pct}%`, off ? GREY : u.pct >= 100 || u.limited ? WARN : GOOD], ...(u.at == null ? [] : [[` ${resetText(u.at, now)}`, off ? GREY : null]])];
+  return u ? useCells(u, x.login.rule === 'off', now) : [['no data', GREY]];
+}
+// Every other window a Claude reading keeps (a model's, the overage one, one desk has no name for): a
+// line each under its row, from the SUBSCRIPTION column, so a narrow terminal still shows it.
+function otherLines(x, now) {
+  if (x.reading?.at == null || x.refused || unusable(x)) return [];
+  return Object.entries(x.reading.others ?? {}).map(([k, w]) => segLine([[' '.repeat(2 + U_NO), null], [`${k} `, GREY], ...useCells(claudeRead(w, now), x.login.rule === 'off', now)]));
 }
 // Whether a row is a role's default, as numberRows set it. Claude's fallback is neither.
 const codesAll = (x) => !!x.codes;
@@ -3817,12 +3827,13 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
   const t = { ...u, claude: u.claude.filter((x) => !isAdding(adding, x)), codex: u.codex.filter((x) => !isAdding(adding, x)), all: u.all.filter((x) => !isAdding(adding, x)) };
   const w = width ?? 104;
   const cols = usageCols(width);
-  const subRows = t.all.map((x) => loginRow(refused && rowId(x) === refused.id ? { ...x, refused: refused.text } : x, now, cols));
+  const subs = t.all.map((x) => (refused && rowId(x) === refused.id ? { ...x, refused: refused.text } : x));
+  const subRows = subs.map((x) => loginRow(x, now, cols));
   // A Go row whose model menu is open has it under its row.
   const goAt = !adding && !picking && menu ? subRows.findIndex((r) => r.sub.tool === GO && r.sub.n === menu.n) : -1;
   const m = goAt >= 0 ? modelMenu(menu) : null;
   const waitingRow = adding || picking ? [addingRow(adding, cols, picking)] : [];
-  const subTable = subRows.length || waitingRow.length ? [usageHead(cols), ...subRows.flatMap((r, i) => (i === goAt ? [r, ...modelMenuRows(m, cols)] : [r])), ...waitingRow] : [];
+  const subTable = subRows.length || waitingRow.length ? [usageHead(cols), ...subRows.flatMap((r, i) => [r, ...otherLines(subs[i], now), ...(i === goAt ? modelMenuRows(m, cols) : [])]), ...waitingRow] : [];
   const defaults = { coding: subRows.find((r) => r.sub.codes)?.sub ?? null, reviews: subRows.find((r) => r.sub.reviews)?.sub ?? null };
   // The repos sit under the subscriptions they run on, so ↓ from the last subscription selects the first
   // repo. A repo whose dropdown is open has it under its row, in place of the hint under the table.
@@ -6532,5 +6543,5 @@ export const forgetLogins = () => { lastLogins = null; };
 export { LABEL, cut, cutSegs, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
   openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_RUNS, addingName,
-  usageParts, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, target, apply, supervisorState,
+  usageParts, otherLines, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, target, apply, supervisorState,
   checkFlags, loadOrRefuse, scopeWord };
