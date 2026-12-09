@@ -319,6 +319,10 @@ import {
   homePinnedLinesOn,
 } from './machine.mjs';
 import {
+  macosWait,
+  macosWaitText,
+} from './maintenance.mjs';
+import {
   latest as latestMerge,
   readLog as readMergeLog,
   shortSha,
@@ -330,6 +334,7 @@ import {
   followCheckText,
   itemKey,
   leaseTrialCount,
+  macosWaitCount,
   needsCount,
   parkClaim,
 } from './needs-you.mjs';
@@ -4189,6 +4194,14 @@ export function staleReleaseLines(installed, { width = null, plain = false } = {
   const text = `desk updated to ${/^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c} since this desk-q started: `;
   return noteLines([warnNote(STALE_TAG, text, plain ? 'run desk-q again' : 'press R to restart')], STALE_TAG.length, width);
 }
+// The note every screen shows while desk has waited on macOS behind main past MACOS_WAIT_NOTICE_MS
+// (maintenance.mjs macosWait): how long, the reason and the shard. -> note lines, none while it has not
+// or release.json cannot be read
+export function macosWaitLines({ width = null, now = Date.now(), wait } = {}) {
+  let w = wait;
+  if (w === undefined) { try { w = macosWait({ at: now }); } catch { w = null; } }
+  return w ? noteLines([warnNote(STALE_TAG, `${macosWaitText(w, now)}. `, 'needs-you has it')], STALE_TAG.length, width) : [];
+}
 function oldCodeNotes(shown) {
   const at = new Map();
   for (const [kind, one, many, fix] of OLD_CODE) {
@@ -4387,17 +4400,16 @@ function handOverNote(r) {
 }
 
 const needsYouSkill = () => existsSync(join(skillsDir(), 'desk-needs-you', 'SKILL.md'));
-// Home's NEEDS YOU count for a repo row: needsCount's, plus the lease trial's question, which is the
-// machine's and counted once, in the row /desk-needs-you lists it under, live or put off as it lists
-// it. Each row is counted once per call of this, so the header, the table, the key line and the JSON
-// drawn from one call agree. -> (r) -> needsCount's figures
+// Home's NEEDS YOU count for a repo row: needsCount's, plus the lease trial's question and the wait on
+// macOS, which are the machine's and counted once, in the row /desk-needs-you lists each under, live or
+// put off as it lists it. Each row is counted once per call of this, so the header, the table, the key
+// line and the JSON drawn from one call agree. -> (r) -> needsCount's figures
 function homeNeeds(repos, now) {
-  const trial = leaseTrialCount(repos, now);
+  const machine = [leaseTrialCount(repos, now), macosWaitCount(repos, now)].filter(Boolean);
   const seen = new Map();
   return (r) => {
     if (!seen.has(r.slug)) {
-      const c = needsCount(r);
-      seen.set(r.slug, r.slug === trial?.slug ? { ...c, shown: c.shown + trial.shown, putOff: c.putOff + trial.putOff } : c);
+      seen.set(r.slug, machine.filter((m) => m.slug === r.slug).reduce((c, m) => ({ ...c, shown: c.shown + m.shown, putOff: c.putOff + m.putOff }), needsCount(r)));
     }
     return seen.get(r.slug);
   };
