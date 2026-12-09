@@ -2201,7 +2201,11 @@ put('na', { port: 5400, beat: 1, supervised: true, tickets: {
   'R-4': parked('A', 10, artPark([ART3])),
 } });
 spawnSync('git', ['-C', join(T, 'repos', 'na'), 'remote', 'set-url', 'origin', naOrigin]);
-const na = () => N.collect({ word: 'na' }).items;
+// The copies are read through needs-you's own read (READS.copies), which runs git on na's clone: these
+// collects are not on the stubs alone, so DS-929 AC1 does not count them.
+const na = (copies = NY.READS.copies) => N.collect({ word: 'na', reads: { ...STUB, copies } }).items;
+t('DS-1291 AC1 a collect given no copies read takes every artifact as unread',
+  na(null).find((i) => i.kind === 'artifacts')?.need.includes(ART3), true);
 t('issue-1381 AC3 the tickets parked on unread artifacts are one item; another park stays its own', na().map((i) => `${i.t.key} ${i.kind}`).sort().join(), 'R-3 parked,artifacts artifacts');
 const naRow = na().find((i) => i.kind === 'artifacts');
 t('issue-1381 AC3 its need lists every artifact with the tickets it holds, and the one admit that reads them all',

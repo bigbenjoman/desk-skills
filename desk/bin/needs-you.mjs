@@ -725,6 +725,9 @@ export const READS = {
     return execFileSync('desk-jira', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], cwd: at.cwd, env: at.env, maxBuffer: 64 << 20 });
   },
   git: (dir, args) => outOrNull(runOnce('git', ['-C', dir, ...args])),
+  // The design copies a worker can read on batch `r`'s base (savedOnBase): published on a design ref or
+  // saved under its Design canvases directory.
+  copies: (r) => savedOnBase(r),
   // A job's latest state on `branch` as the pass reads it for a PR held there (base-reads.mjs), one reader
   // a listing: (head, name) -> 'pass' | 'fail' | null (unread, or no completed run). It reads through the
   // repo's disk of base reads (base-reads.mjs openBaseDisk), which the pass shares, saved after each answer
@@ -3322,10 +3325,12 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
       if (urls?.length) {
         if (!unread.has(r.slug)) unread.set(r.slug, { r: standingOf(repos, r), parked: [] });
         // Read once per repo in a listing: a design published since the park is a copy.
-        // Keyed by base too: each batch reads what is saved on its own base.
+        // Keyed by base too: each batch reads what is saved on its own base. Through the reads it is
+        // given (reads.copies), so a collect without that read starts no git and takes every URL as unread.
         const at = `${r.slug}\0${r.q?.base ?? defaultOf(r)}`;
-        if (!copiesIn.has(at)) copiesIn.set(at, savedOnBase(r));
-        unread.get(r.slug).parked.push({ r, t: x.t, since, urls, unread: uncopied(r, urls, copiesIn.get(at)) });
+        if (!copiesIn.has(at)) copiesIn.set(at, reads?.copies ? reads.copies(r) : null);
+        const copies = copiesIn.get(at);
+        unread.get(r.slug).parked.push({ r, t: x.t, since, urls, unread: copies ? uncopied(r, urls, copies) : urls });
         continue;
       }
       const gap = item.kind === 'parked' ? gapOf(x.t.park?.question, (k) => settingIn(r.slug, k)) : null;
