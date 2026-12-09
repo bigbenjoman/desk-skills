@@ -16,6 +16,13 @@ the next pass logs the re-arm for needs-you. If you cannot re-arm it, say why wi
 `loop-tick.mjs could-not "<why>"`. A pass run by hand in another session, with no `--next`, leaves the
 loop with the session that recorded its next pass.
 
+**The loop paces itself.** Take the next pass's delay from `loop-tick.mjs pace`, its `seconds`: 60
+after a tick that saw the batch change, doubling while nothing changes, never over 270, under the
+5-minute prompt cache. Schedule the next tick at it and record it with `queue.mjs next-pass
++<seconds>`. Between passes, read what changed with `desk-q delta <repo>`, which prints one line per
+change and nothing when nothing changed, rather than rendering the queue. A session for a batch the
+supervisor runs arms no monitor at all (*Handing a batch to the supervisor*).
+
 Spend follows config §3b. Where "Autopilot batch budget (USD)" is `none`, leave `budget_usd` unset so
 `pass.mjs` never stops spawning, and do not surface a running total as a finding. Where a cap is set,
 `pass.mjs` stops spawning at it and says so. The per-worker budget is a runaway guard, not a cap on
@@ -31,11 +38,16 @@ budget and whether its worktree holds uncommitted work.
 
 **Every park, hold and stall is timed by its cause** (`stuck-time.mjs`). Each pass records in the
 repo's `stuck-intervals.jsonl`, and in the ticket ledger where that lever is on, when a ticket was
-parked (its park kind and failure class) or kept waiting by a hold (usage, memory harm by signal or
-low memory, the lock or the test lock queue, a collision, a red base, a gate reviewer down), and when
-that ended. desk-q's repo screen and the levers report show the week's hours per cause, the tickets
-affected and the top causes, each with the tracking issue `node stuck-time.mjs link <cause> <issue>`
-set; parked hours per ticket is a lever guardrail.
+parked (its park kind and failure class) or kept waiting by a hold (usage, by which: the login's own
+limit, a limit on one model, pacing, both logins past the switch share, or an escalation waiting on
+it; memory harm by signal or low memory, the lock or the test lock queue, a collision, a red base, a
+gate reviewer down), and when that ended. desk-q's repo screen and the levers report show the week's
+hours per cause, the tickets affected and the top causes, each with the tracking issue
+`node stuck-time.mjs link <cause> <issue>` set; parked hours per ticket is a lever guardrail. The
+local Levers Trends page adds, for tickets shipped in the last 30 days, each one's hours held by those
+usage causes, your minutes per park and per escape, and the Codex and OpenCode Go allowance per
+shipped ticket (`hold-hours.mjs`). Only the local Levers writers render it, so it is never in a page
+shared beyond this computer.
 
 **A batch with work ready and nothing moving gets a named diagnosis** (`stall-sentinel.mjs`, config
 §3b "Stall sentinel" and "Stall hours"). Once every pass for "Stall hours" (unset: 3) has had ready
