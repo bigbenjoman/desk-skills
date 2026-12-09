@@ -1,5 +1,5 @@
 // suite: phase 2 exit metrics (gate 2 to 3 decided from key exposures, promotion owners, standing lock wait, unledgered paid calls, host parks and hand merges)
-// layer: L1
+// layer: L2
 // covers: desk/bin/phase2-metrics.mjs, desk/bin/phase-gate.mjs, desk/bin/gates.json, desk/bin/pass/key-scan.mjs, desk/bin/step-label.mjs
 // phase2-metrics.mjs over fixture records: each criterion's pass and fail (and too few where it divides),
 // a key exposure failing the gate whatever the rest say, the records read from a repo's state folders,
