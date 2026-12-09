@@ -158,10 +158,13 @@ pinned('diet');
 const dietSys = systemOf(argsOf(TASK, 'task-diet'));
 t('DS-1436 AC1 a diet task try holds the core and the task section', [dietSys.includes('## Stage sections: read each one when you reach it'), dietSys.includes(headOf('worker-contract-task.md'))], [true, true]);
 t('DS-1436 AC1 and of the stage sections only Stage 4\'s', inlined(dietSys), ['worker-contract-stage-4.md']);
-const flatDiet = flat(dietSys);
+// The task section alone, from its heading to the core's stage-sections heading: the core names every
+// stage file and the stage directory too, so a check on the whole prompt could not fail.
+const taskOf = (sys) => sys.slice(sys.indexOf(headOf('worker-contract-task.md')), sys.indexOf('## Stage sections: read each one when you reach it'));
+const flatDiet = flat(taskOf(dietSys));
 t('DS-1436 AC2 its task section reads the Stage 5 rebase and push rules before any push', /`worker-contract-stage-5\.md` \(§4, the rebase and push rules;[^)]*\) before any push/.test(flatDiet), true);
 t('DS-1436 AC2 and the Stage 3 command forms before a command it has not run yet', /`worker-contract-stage-3-commands\.md` \(the command forms you may run\) before you run a command you have not run yet/.test(flatDiet), true);
-t('DS-1436 AC2 it names every stage file it does not inline, and where they are', [STAGE_FILES.filter((f) => f !== 'worker-contract-stage-4.md' && !flatDiet.includes(`\`${f}\``)), flatDiet.includes(`\`${REFS}\``)], [[], true]);
+t('DS-1436 AC2 its task section names every stage file it does not inline, and where they are', [flatDiet.length > 0, STAGE_FILES.filter((f) => f !== 'worker-contract-stage-4.md' && !flatDiet.includes(`\`${f}\``)), flatDiet.includes(`\`${REFS}\``)], [true, [], true]);
 t('DS-1436 AC2 and no longer says every stage section follows it', flatDiet.includes('a task worker has nothing to read later'), false);
 pinned('config');
 const configSys = systemOf(argsOf(TASK, 'task-config'));
