@@ -402,7 +402,15 @@ if (isMain) {
       if (r.status !== 0) return null;
       try { return JSON.parse(r.stdout)?.fields ?? null; } catch { return null; }
     };
-    const prs = (key) => ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--search', `${key} in:title`, '--json', 'number,mergedAt,baseRefName,headRefName,title', '--limit', '50']);
+    // One read of the newest merged PRs, matched per key locally: a GitHub search (`--search`) has a far
+    // tighter limit than a list by state (DS-1332), so no key costs a search of its own.
+    const { prNames } = await import('./recoveries.mjs');
+    const { MERGED_WINDOW } = await import('./desk-q-eta.mjs');
+    let merged;
+    const prs = (key) => {
+      if (merged === undefined) merged = ghJson(['pr', 'list', '--repo', repo, '--state', 'merged', '--limit', String(MERGED_WINDOW), '--json', 'number,mergedAt,baseRefName,headRefName,title']);
+      return Array.isArray(merged) ? merged.filter(prNames(key)) : null;
+    };
     const gh = {
       openPrs: () => ghJson(['pr', 'list', '--repo', repo, '--state', 'open', '--json', 'number,headRefName,baseRefName', '--limit', '500']),
       create: ({ base, head: h, title, body }) => {
