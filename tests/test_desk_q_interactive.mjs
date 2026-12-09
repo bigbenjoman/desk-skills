@@ -1,15 +1,15 @@
-// suite: desk-q plain output (interactive screen, views, queue states and colours, in-process)
+// suite: desk-q plain output (interactive screen, views, colours, PR states and home notes, in-process)
 // layer: L2
-// budget: 432 DS-1470 (44 of this suite's 76 desk-q launches before its split, so 620 s p90 x 44 / 76 = 359 s, x 1.2)
+// budget: 365 DS-1470 (part 1 took 152 CPU s locally, and a PR run's p90 was about twice a local run before the split, so ~304 s, x 1.2)
 // desk/bin/desk-q.mjs imported in-process against the fixture worlds of tests/desk_q_setup.mjs (repo
 // configs, queues, heartbeats and triage records under a throwaway HOME, DESK_HOME and DESK_CONFIG_ROOT),
 // and run from the shell where a check needs its command line: the interactive screen and its keys, the
 // Timeline, By day and Epics views, colours, the home notes, levers, --json and leases. The overview, one
 // repo and one ticket from the shell, and the one-shot commands, are in test_desk_q.mjs. Nothing touches
 // your real ~/.claude, ~/.config/desk or state.
-// It runs as two suites: this file runs part 1 (the screen, its views, the Queue's states and colours,
-// up to DS-219), and test_desk_q_interactive_part2.mjs runs this file with DESK_Q_INTERACTIVE_PART=2
-// (stopped batches, named batches, PR states, the home notes, levers, --json and leases). Code outside
+// It runs as two suites: this file runs part 1 (the screen and its keys, the views, colours, stopped and
+// named batches, PR states and the home notes, up to DS-654), and test_desk_q_interactive_part2.mjs runs
+// this file with DESK_Q_INTERACTIVE_PART=2 (levers, --json, listings, leases and the narrow Queue). Code outside
 // the two `if (PART === …)` blocks runs in both: put a helper both parts read there, and a new check in
 // the part whose subject it shares.
 import { mkdirSync, writeFileSync, readdirSync, readFileSync, rmSync, utimesSync } from 'node:fs';
@@ -154,6 +154,41 @@ const RESETS = ['0', '22', '23', '24', '27', '39', '49', '22;39', '22;27;39'];
 // and backgrounds are not text colours.
 const textCodes = (codes) => [...codes].filter((c) => !RESETS.includes(c) && !c.startsWith('48;') && c !== '7' && c !== '4' && !c.startsWith('1;7;'));
 const textFg = (c) => fgOf(c === '1' ? '39' : c.replace(/^1;/, ''));
+// A repo Queue's row by its TICKET cell.
+const fxRow = (ls, key) => ls.find((l) => new RegExp(`^ +(-|\\*?\\d+) {2}${key} `).test(l)) ?? '';
+// One cell of a repo Queue row, trimmed, cut where the header puts its column: WAITING is there only
+// while a row shows a time, and TICKET widens to the longest key, so no column has a fixed place.
+const QUEUE_COLS = ['TICKET', 'STATE', 'WAITING', 'WHAT IT NEEDS', 'STARTS', 'SHIPS', 'TITLE'];
+const queueHeadOf = (ls) => ls.find((l) => /TICKET +STATE /.test(l)) ?? '';
+// `rowOf` finds the row: by default the one whose TICKET cell is exactly `key`.
+const cellOf = (ls, key, name, rowOf = fxRow) => {
+  const h = queueHeadOf(ls);
+  const cols = QUEUE_COLS.map((c) => [c, h.indexOf(c)]).filter(([, i]) => i >= 0);
+  const at = cols.findIndex(([c]) => c === name);
+  return at < 0 ? null : rowOf(ls, key).slice(cols[at][1], cols[at + 1]?.[1]).trim();
+};
+// A repo whose standing batch last passed a minute ago, held by `hold` (pass/report.mjs holdOf's shape)
+// with no progress for 185 minutes (DS-1048), and a hold of a cause and scope (DS-1049).
+const put1048 = (name, port, hold) => put(I.T, I.env, name, { port, conc: '2 / 3', beat: 1, queue: { batch: name, concurrency: 2,
+  pass: { at: minsAgo(1), by: 'session', held: `held: ${hold.cause}`, hold, errors: 0, progress_at: minsAgo(185) },
+  tickets: { [`${name.toUpperCase()}-1`]: { state: 'triaged', open_questions: 0 } } } });
+const hold1049 = (cause, scope, more = {}) => ({ cause, scope, numbers: null, holders: [], tickets: [], action: null, ...more });
+// A batch whose worker count is 0 (DS-1049 AC2's acta).
+const putActa = () => put1048('acta', 5930, hold1049('concurrency', 'batch', { numbers: { concurrency: 0 }, action: { text: 'raise it', cmd: `node ${I.env.HOME}/.claude/desk/bin/queue.mjs set-batch concurrency=1` } }));
+// DS-1064: a batch the person using this computer holds. Every overview after it reads this fixture
+// too, so each test that wants it puts it and removes it.
+const put1064 = () => put1048('pua', 6010, hold1049('person', 'batch', { numbers: { floor: 1, used: 1, since: minsAgo(190) }, action: { text: 'turn person-use off on this computer', cmd: 'desk-env machine set person-use=off' } }));
+const rm1064 = () => { for (const d of [join(I.env.DESK_CONFIG_ROOT, 'repos'), join(I.env.DESK_HOME, 'repos'), join(I.env.HOME, '.desk-autopilot')]) rmSync(join(d, 'acme__pua'), { recursive: true, force: true }); };
+// DS-1049 AC5: no note has a formula, a worktree path, a test command, a PID word, an exit code or an
+// internal word; and home's note block, from its first "note" line to the blank line after it.
+const banned1049 = /\b(hold|share|room|gate|suite-bound)\b|standing batch|Stage 4|exit \d|\(exit|worktrees\/|--maxWorkers|tests\/run\.sh|\bpid\b|kill \d|\b(4242|4243|4244|4101|4102)\b|budget_usd|AUTOPILOT_USER_APPROVED|ceil\(| = \d|of the §3b cap|this pass/i;
+const noteBlock = (ls) => { const at = ls.findIndex((l) => l.startsWith('note ')); return at < 0 ? [] : ls.slice(at, ls.indexOf('', at) < 0 ? ls.length : ls.indexOf('', at)); };
+// A dense hold graph: each ticket held by every one before it (as collision holds leave a batch).
+const dense = { tickets: { 'D-0': { key: 'D-0', state: 'running', stage: '3/9' } } };
+for (let i = 1; i <= 30; i++) {
+  const by = Array.from({ length: i }, (_, j) => `D-${j}`).join('|');
+  dense.tickets[`D-${i}`] = { key: `D-${i}`, state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by.split('|').join(', ')} — starts once their PRs merge` } };
+}
 
 if (PART === 1) {
 const ov = W.run('--plain');
@@ -1852,9 +1887,7 @@ for (const w of [40, 80, 160]) {
 }
 t('DS-218 AC12 at 40, 80 and 160 columns the question wraps in full under the title, and the answer command is whole on its own line', ac12.join(' / '),
   'true true true true / true true true true / true true true true');
-}
 
-if (PART === 2) {
 // ---- DS-219: a batch that has stopped moving, from the pass record, the supervisor's files and launchd.
 const put219 = (name, port, { supervised = true, beat = 1, pass = null, tickets }) => put(I.T, I.env, name, { port, conc: '2 / 3', beat, runBy: supervised ? 'supervisor' : 'session',
   queue: { batch: name, concurrency: 2, ...(supervised ? { supervised: true } : {}), ...(pass ? { pass } : {}), tickets } });
@@ -2025,12 +2058,10 @@ await sleep(20);
 S219.ui.finish(0);
 const drawn219 = sgrOf([S219.output.buf]);
 const bands219 = [...drawn219].filter((c) => c.startsWith('1;7;'));
-// The selected row's background, read as DS-215 AC13 reads it on home.
-const sel219 = grey256(Number([...drawn219].find((c) => c.startsWith('48;5;'))?.split(';')[2]));
 const f219 = lastFrame(S219);
 t('DS-219 AC9 the bands and notes are drawn, and every text colour is 4.5:1 or more on the window, the selected row and black, the band\'s text on red too',
   `${f219.some((l) => l.includes('\x1b[1;7;38;5;210m ✕ err: ')) && f219.some((l) => l.includes('\x1b[38;5;180m▲ np')) && f219.some((l) => l.includes('\x1b[1mRun ./install.sh in desk-skills.\x1b[22m'))} `
-  + `${textCodes(drawn219).filter((c) => { const f = textFg(c); return !f || [window217, sel219, [0, 0, 0]].some((b) => contrast(f, b) < 4.5); }).join()}|${bands219.join()} ${bands219.every((c) => contrast(window217, fgOf(c.slice(4))) >= 4.5)}`,
+  + `${textCodes(drawn219).filter((c) => { const f = textFg(c); return !f || [window217, sel215, [0, 0, 0]].some((b) => contrast(f, b) < 4.5); }).join()}|${bands219.join()} ${bands219.every((c) => contrast(window217, fgOf(c.slice(4))) >= 4.5)}`,
   'true |1;7;38;5;210 true');
 
 // ---- DS-310: a named batch beside the standing one; DS-357: home and the repo's place add them up
@@ -2152,18 +2183,6 @@ put(I.T, I.env, 'fixno', { port: 5630, conc: '3 / 5', beat: 1, queue: { batch: '
 put(I.T, I.env, 'fixrr', { port: 5640, conc: '3 / 5', beat: 1, perms: grant, queue: { batch: 'fixrr', concurrency: 3, supervised: true, tickets: { 'F-1': fx['F-1'], 'F-2': fx['F-2'] } } });
 const reposFx = Q.loadRepos(NOW), rGo = reposFx.find((r) => r.name === 'fixgo'), rNo = reposFx.find((r) => r.name === 'fixno'), rRr = reposFx.find((r) => r.name === 'fixrr');
 const qGo = lines(Q.repoScreen(rGo, { now: NOW })), qNo = lines(Q.repoScreen(rNo, { now: NOW })), qRr = lines(Q.repoScreen(rRr, { now: NOW }));
-const fxRow = (ls, key) => ls.find((l) => new RegExp(`^ +(-|\\*?\\d+) {2}${key} `).test(l)) ?? '';
-// One cell of a repo Queue row, trimmed, cut where the header puts its column: WAITING is there only
-// while a row shows a time, and TICKET widens to the longest key, so no column has a fixed place.
-const QUEUE_COLS = ['TICKET', 'STATE', 'WAITING', 'WHAT IT NEEDS', 'STARTS', 'SHIPS', 'TITLE'];
-const queueHeadOf = (ls) => ls.find((l) => /TICKET +STATE /.test(l)) ?? '';
-// `rowOf` finds the row: by default the one whose TICKET cell is exactly `key`.
-const cellOf = (ls, key, name, rowOf = fxRow) => {
-  const h = queueHeadOf(ls);
-  const cols = QUEUE_COLS.map((c) => [c, h.indexOf(c)]).filter(([, i]) => i >= 0);
-  const at = cols.findIndex(([c]) => c === name);
-  return at < 0 ? null : rowOf(ls, key).slice(cols[at][1], cols[at + 1]?.[1]).trim();
-};
 t('DS-279 (DS-280 AC2) a red PR the merge driver reruns is merging, and names the check and the rerun next',
   `${/F-1 +▸ merging/.test(fxRow(qGo, 'F-1'))} ${rail279('F-1', rGo)}`, 'true Moves without you: PR #801, e2e failed · rerun 1 of 2 next.');
 // issue-1747 (19:52): with a fix try left, a red PR nothing reruns waits on the worker that try sends;
@@ -2607,14 +2626,9 @@ t('DS-454 AC4 two repos held for the same reason each keep their note',
   `${notes454('one').join(' / ')} | ${notes454('two').join(' / ')}`,
   'nothing started or merged for 3h 5m. See why: desk-q one | nothing started or merged for 3h 5m. See why: desk-q two');
 
-// ---- DS-1048: a hold on the machine's test lock is one note for every repo it holds.
-// Each repo's standing batch last passed a minute ago, held by `hold` (pass/report.mjs holdOf's shape)
-// with no progress for 185 minutes.
+// ---- DS-1048: a hold on the machine's test lock is one note for every repo it holds (put1048 is above).
 const lock1048 = (waiting, slots, tickets, holders) => ({ cause: 'test-lock', scope: 'machine', tickets, action: null, holders,
   numbers: { waiting, slots, factor: 2, room: 0, stall: true, running: 2, concurrency: 3, queues: [] } });
-const put1048 = (name, port, hold) => put(I.T, I.env, name, { port, conc: '2 / 3', beat: 1, queue: { batch: name, concurrency: 2,
-  pass: { at: minsAgo(1), by: 'session', held: `held: ${hold.cause}`, hold, errors: 0, progress_at: minsAgo(185) },
-  tickets: { [`${name.toUpperCase()}-1`]: { state: 'triaged', open_questions: 0 } } } });
 put1048('tla', 5850, lock1048(8, 3, ['TLA-1'], [{ repo: 'tla', where: '~/tla', cmd: 'bash tests/run.sh', heldS: 300, expectedS: 200 }]));
 put1048('tlb', 5860, lock1048(8, 3, ['TLB-1'], []));
 put1048('tlc', 5870, { cause: 'memory', scope: 'machine', numbers: { availGB: 3.1, minAvailGB: 4 }, holders: [], tickets: [], action: null });
@@ -2710,8 +2724,7 @@ t('DS-1049 AC4 a run past its usual time outside a ticket\'s worktree names its 
 t('DS-1049 AC4 a note with a run past its usual time is a new warning, so one hidden before it shows again',
   /⧗ tests queued/.test(ov1049(['sva', 'svb'], { hidden: new Map([['⧗ tests queued hold test-lock machine', NOW]]) })), true);
 // A note Ben can act on: a batch's worker count at 0, a usage hold; one that clears itself: the machine full.
-const hold1049 = (cause, scope, more = {}) => ({ cause, scope, numbers: null, holders: [], tickets: [], action: null, ...more });
-put1048('acta', 5930, hold1049('concurrency', 'batch', { numbers: { concurrency: 0 }, action: { text: 'raise it', cmd: `node ${I.env.HOME}/.claude/desk/bin/queue.mjs set-batch concurrency=1` } }));
+putActa();
 put1048('actb', 5940, hold1049('machine', 'machine', { detail: 'machine: 9 of 9 workers running — room 0' }));
 put1048('actc', 5950, hold1049('budget', 'batch', { action: { text: 'lift it', cmd: `node ${I.env.HOME}/.claude/desk/bin/queue.mjs set-batch budget_usd=none` } }));
 put(I.T, I.env, 'actd', { port: 5960, conc: '2 / 3', beat: 1, queue: { batch: 'actd', concurrency: 2, usage_hold: { type: 'five_hour', resets_at: Math.floor(NOW / 1000) + 3600, paused: [] },
@@ -2745,10 +2758,7 @@ t('DS-1049 every worker this computer allows running: grey, nothing to do, and n
   `${greyIn(act1049, 'actb').join(' / ')} | ${notesIn(act1049, 'actb').length}`,
   'nothing started or merged for 3h 5m: every worker this computer allows is running. Nothing to do: new workers start as running ones finish. | 0');
 // DS-1064: a batch the person using this computer holds names that as its cause, since when, and the
-// command that lifts it, in its note and its LAST PASS cell.
-// Every overview after it reads this fixture too, so each test that wants it puts it and removes it.
-const put1064 = () => put1048('pua', 6010, hold1049('person', 'batch', { numbers: { floor: 1, used: 1, since: minsAgo(190) }, action: { text: 'turn person-use off on this computer', cmd: 'desk-env machine set person-use=off' } }));
-const rm1064 = () => { for (const d of [join(I.env.DESK_CONFIG_ROOT, 'repos'), join(I.env.DESK_HOME, 'repos'), join(I.env.HOME, '.desk-autopilot')]) rmSync(join(d, 'acme__pua'), { recursive: true, force: true }); };
+// command that lifts it, in its note and its LAST PASS cell (put1064 and rm1064 are above).
 put1064();
 const pu1064 = Q.overview(Q.loadRepos(NOW).filter((r) => r.repo === 'pua'), { now: NOW, avail: 30 });
 rm1064();
@@ -2756,9 +2766,7 @@ t('DS-1064 AC1 a batch held by person-use: a grey note naming it, since when, an
   `${greyIn(lines(pu1064), 'pua').join(' / ')} | ${notesIn(lines(pu1064), 'pua').length} | ${(rowOf(pu1064, 'pua') ?? '').slice(2).replace(/^\S+ +/, '').split(/ {2,}/)[0]}`,
   `nothing started or merged for 3h 5m: you're using this computer since ${new Date(NOW - 190 * 60000).toTimeString().slice(0, 5)} (3h 10m), so its local cap is 1 and this batch's local workers fill it. Workers start once you step away. To start them now, run: desk-env machine set person-use=off | 0 | ▲ person-use 3h 5m`);
 // AC5: no note on any of these screens has a formula, a worktree path, a test command, a PID word, an
-// exit code or an internal word.
-const banned1049 = /\b(hold|share|room|gate|suite-bound)\b|standing batch|Stage 4|exit \d|\(exit|worktrees\/|--maxWorkers|tests\/run\.sh|\bpid\b|kill \d|\b(4242|4243|4244|4101|4102)\b|budget_usd|AUTOPILOT_USER_APPROVED|ceil\(| = \d|of the §3b cap|this pass/i;
-const noteBlock = (ls) => { const at = ls.findIndex((l) => l.startsWith('note ')); return at < 0 ? [] : ls.slice(at, ls.indexOf('', at) < 0 ? ls.length : ls.indexOf('', at)); };
+// exit code or an internal word (banned1049 and noteBlock are above).
 const bands = (ls) => ls.filter((l) => /^ [✕·] /.test(l));
 // The screen with a ticket's run past its usual time, whose holder's pid is 4242.
 put1048('svb', 5910, lockQ1049(['SV-3643'], [run1049('~/studia/desk-skills-worktrees/DS-777', 2500, 600, 4242)]));
@@ -2924,12 +2932,7 @@ const layeredRoots = [...Q.waitRoots(layered, { key: 'Z-T', held_by: 'Z-24a|Z-24
 t('DS-657 AC4 a layered hold graph walks to its one root in well under a second', `${layeredRoots.join()} ${quick(Date.now() - layeredStart, 0)}`, 'Z-0 true');
 
 // ---- A dense hold graph: each ticket held by every one before it (as collision holds leave a batch)
-// has exponentially many paths. The walk reads each blocker once, so it stays fast.
-const dense = { tickets: { 'D-0': { key: 'D-0', state: 'running', stage: '3/9' } } };
-for (let i = 1; i <= 30; i++) {
-  const by = Array.from({ length: i }, (_, j) => `D-${j}`).join('|');
-  dense.tickets[`D-${i}`] = { key: `D-${i}`, state: 'parked', held_by: by, park: { question: `held by orchestrator: blocked by ${by.split('|').join(', ')} — starts once their PRs merge` } };
-}
+// has exponentially many paths (dense, above). The walk reads each blocker once, so it stays fast.
 const denseStart = Date.now();
 const denseStates = Object.values(dense.tickets).map((x) => Q.shownState(dense, x));
 t('a 30-ticket transitively held chain reads every state in well under a second', quick(Date.now() - denseStart, 0), true);
@@ -3004,6 +3007,11 @@ t('DS-1005 AC1 negative: a file the question leaves to a script still waits',
 }
 t('DS-1005 AC3 a PR merging and a run completing still wait, whatever the question asks',
   `${st1005(park1005(q1005, { kind: 'pr-merged', pr: 12 }))} ${st1005(park1005(q1005, { kind: 'run-completed', run: 34 }))}`, 'waiting waiting');
+}
+
+if (PART === 2) {
+// DS-1064 AC2 below reads acta beside pua, as part 1's DS-1049 leaves it.
+putActa();
 
 // ---- DS-654: home's Levers line, and v, a click and `desk-q levers` opening the page ---------------
 // The page's files under the screen's HOME: view.json holding `line`, built `age` minutes before NOW,
