@@ -101,6 +101,9 @@ left(){ for f in "${OLD[@]}"; do [ -e "$f" ] && echo "$f"; done; }
 mkdir -p "$HOME/.agents/.desk-pristine/.claude/desk/bin"
 echo old > "$HOME/.claude/desk/bin/retired-tool.mjs"; echo old > "$HOME/.agents/.desk-pristine/.claude/desk/bin/retired-tool.mjs"
 echo mine > "$HOME/.claude/desk/bin/my-own.sh"
+# A Claude login without the gh wrapper, beside its lock folder and a scratch and a backup one.
+CL="$HOME/.claude-logins"; mkdir -p "$CL/login-1" "$CL/login-1.lock" "$CL/login-2.tmp" "$CL/login-3.bak"
+echo '{}' > "$CL/login-1/settings.json"
 
 # --any-branch: this checkout is a feature branch, or CI's detached merge commit (the guard: test_installed.sh).
 # No git protocol allowed: the guard's fetch never reaches the network or this checkout's origin refs.
@@ -134,6 +137,9 @@ check "#736 a hook registration's apply line is the install with its id accepted
 check "#738 the repo's line warns of both user-level paths of the shadowed skill" '[[ "$out" == *"WARN  o__r: 2 user-level skill path(s) shadow a skill this repo ships"* ]]'
 check "#738 the summary lists the pair, with the repo's slug" \
   '[[ "$summary" == *"Shadowed: "*"  o__r: "*"skills/desk-kiss"*"shadows the repo copy at .claude/skills/desk-kiss"* ]]'
+check "DS-1477 AC3: the gh wrapper prompt names a login without it" '[[ "$out" == *"  $CL/login-1/settings.json"* ]]'
+check "DS-1477 AC1: it names no .lock, .tmp or .bak folder beside the logins" \
+  '[[ "$out" != *"$CL/login-1.lock"* ]] && [[ "$out" != *"$CL/login-2.tmp"* ]] && [[ "$out" != *"$CL/login-3.bak"* ]]'
 check "every skip line is followed by an apply line" \
   '[ "$(printf "%s\n" "$summary" | grep -c "^  SKIP  ")" = "$(printf "%s\n" "$summary" | grep -c "^        apply: ")" ]'
 check "DS-224 AC6: with nothing running, the summary says so in one line" \
@@ -261,7 +267,7 @@ printf '## 2. Paths\n\n| Field | Value |\n|---|---|\n| Worktrees directory | `~/
 
 # --accept and --decline answer the prompts they name with no terminal; an unknown id is a warning.
 rm -f "$HOME/.claude/hooks/deny-ai-attribution.py"
-acc_out="$(GIT_ALLOW_PROTOCOL=none "$SH" "$S/../install.sh" --any-branch --accept=hook-attribution --decline=plugins --accept=no-such-prompt </dev/null 2>&1)"
+acc_out="$(GIT_ALLOW_PROTOCOL=none "$SH" "$S/../install.sh" --any-branch --accept=hook-attribution --accept=gh-shim-env --decline=plugins --accept=no-such-prompt </dev/null 2>&1)"
 # shellcheck disable=SC2034  # acc_summary is read inside check's eval strings
 acc_summary="$(printf '%s\n' "$acc_out" | sed -n '/^Skipped (no terminal)/,/^Next:/p')"
 check "#736 an accepted prompt is applied with no terminal" \
@@ -269,16 +275,22 @@ check "#736 an accepted prompt is applied with no terminal" \
 check "#736 a declined prompt is answered no and not listed as skipped" \
   '[[ "$acc_out" == *"(--decline=plugins)"* ]] && [[ "$acc_summary" != *"Install the missing plugins now"* ]]'
 check "#736 an unknown id is a warning naming it" '[[ "$acc_out" == *"no prompt has the id \"no-such-prompt\""* ]]'
+check "DS-1477 AC2, AC3: the gh wrapper accepted is set in the login, and no settings.json is written in a .lock, .tmp or .bak folder" \
+  '[ "$(jq -r .env.DESK_GH_SHIM "$CL/login-1/settings.json")" = "$HOME/.claude/desk/bin/gh-shim" ] && [ -z "$(find "$CL/login-1.lock" "$CL/login-2.tmp" "$CL/login-3.bak" -type f)" ]'
 
 check "DS-874 AC5 with no machine profile, the machine rows left TODO are counted" '[[ "$acc_out" == *"WARN  acme__machine: 3 unanswered fields"* ]]'
 check "DS-874 AC2 a GitHub handle left TODO is one unanswered field" '[[ "$acc_out" == *"WARN  acme__handle: 1 unanswered fields"* ]]'
 check "DS-874 AC3 an answered row whose note mentions TODO is not counted" '[[ "$acc_out" == *"ok    acme__noted"* ]]'
 mkdir -p "$HOME/.config/desk"
 printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `autopilot-concurrency` | `4 / 8` | x |\n| `memory-ceiling-gb` | `24` | x |\n| `test-cap` | `3` | x |\n' > "$HOME/.config/desk/machine.md"
+# No side folder holds a settings.json, even one the accepted run above wrote, so an install that takes one for a login asks again.
+rm -f "$CL/login-1.lock/settings.json" "$CL/login-2.tmp/settings.json" "$CL/login-3.bak/settings.json"
 # shellcheck disable=SC2034  # prof_out is read inside check's eval string
 prof_out="$(GIT_ALLOW_PROTOCOL=none "$SH" "$S/../install.sh" --any-branch </dev/null 2>&1)"
 check "DS-874 AC1 a machine profile setting the three machine rows answers them: ok, with no warning" \
   '[[ "$prof_out" == *"ok    acme__machine"* ]] && [[ "$prof_out" != *"acme__machine: "*"unanswered"* ]]'
+check "DS-1477 AC1: with every login holding the gh wrapper and lock folders beside them, the install neither asks nor skips it" \
+  '[[ "$prof_out" != *"Put desk'"'"'s gh wrapper first on PATH"* ]]'
 rm -f "$HOME/.config/desk/machine.md"
 
 # #828, DS-874: the repo-config count of unanswered fields (desk-env unset, which install.sh runs)

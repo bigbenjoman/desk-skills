@@ -5360,6 +5360,38 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   if (was.dir == null) delete process.env.DESK_LEASE_DIR;
 }
 
+// ---- DS-1429 AC3: desk behind main past 12 hours waiting on macOS is one machine item, naming the shard
+{
+  const mdir = join(env.HOME, '.desk-autopilot', 'maintenance');
+  mkdirSync(mdir, { recursive: true });
+  const rel = join(mdir, 'release.json');
+  const base = (() => { try { return JSON.parse(readFileSync(join(env.DESK_HOME, 'installed.json'), 'utf8')).commit; } catch { return null; } })() ?? 'a'.repeat(40);
+  const wait = (hours) => writeFileSync(rel, JSON.stringify({ macos_wait: { base, head: 'c'.repeat(40), since: new Date(Date.now() - hours * 3600e3).toISOString(),
+    fault: { run: '702', sha: 'd'.repeat(40), shards: [{ name: 'macOS shard 1/4', why: 'timed out at 40 min' }] } } }));
+  const waits = () => NY.collect({ reads: null }).items.filter((i) => i.kind === 'macos-wait');
+  wait(11);
+  t('DS-1429 AC3 behind main 11 hours waiting on macOS: no item yet', waits().length, 0);
+  wait(13);
+  const items = waits(), i = items[0];
+  const scope = NY.collect({ reads: null }).scope;
+  t('DS-1429 AC3 past 12 hours: one machine item, listed where the lease trial is', `${items.length} ${i?.repoLevel} ${i?.r.slug === NY.leaseTrialHome(scope)}`, '1 true true');
+  t('DS-1429 AC3 it says how long, the reason and the shard', i?.need,
+    `desk is 13h 0m behind main, installed at ${base.slice(0, 12)} and waiting on macOS: the macOS lane failed: macOS shard 1/4 timed out at 40 min in run 702 on dddddddddddd, so merged fixes do not run on this machine. Fix what stops that shard, then run it again (gh workflow run nightly-macos.yml --ref main), and say done`);
+  t('DS-1429 AC3 desk-q counts it once, in that row', JSON.stringify(NY.macosWaitCount(scope)), JSON.stringify({ slug: i?.r.slug, shown: 1, putOff: 0 }));
+  // A list for one repo loads only that repo, so the home is still taken from every repo, as the trial's is.
+  const other = scope.find((b) => !b.error && b.q && b.slug !== i?.r.slug);
+  const inList = (word) => `${NY.collect({ word, reads: null }).items.some((x) => x.kind === 'macos-wait')} ${NY.listItems({ word, reads: null }).items.some((x) => x.kind === 'macos-wait')}`;
+  t('DS-1429 AC3 a list for a repo other than its home leaves the item out, as text and as JSON; its home\'s lists it',
+    `${!!other} ${inList(other?.word)} ${inList(i?.r.word)}`, 'true false false true true');
+  // desk-q's own audit counts home on a one-repo load: another repo's home has no row there, so no count.
+  t('DS-1429 AC3 a one-repo load of a repo other than its home counts nothing there, and does not throw',
+    `${NY.macosWaitCount(loadRepos(Date.now(), other?.word))} ${JSON.stringify(NY.macosWaitCount(loadRepos(Date.now(), i?.r.word)))}`, `null ${JSON.stringify({ slug: i?.r.slug, shown: 1, putOff: 0 })}`);
+  const done = N.record({ word: i.r.word, ticket: 'macos-wait', action: 'done' });
+  t('DS-1429 AC3 done records nothing and says the next release that installs a newer commit clears it', `${done.ok} ${/goes once the macOS lane passes a newer commit/.test(done.line)} ${waits().length}`, 'true true 1');
+  rmSync(rel);
+  t('DS-1429 AC3 with no wait recorded there is no item', waits().length, 0);
+}
+
 // ---- DS-836: a PR a desk session opened that no ticket owns is one item, listed once for its repo
 {
   const rec = { pr: 77, title: 'fix(tests): steady the flaky upload spec', branch: 'fix/flaky-upload', since: minsAgo(90) };

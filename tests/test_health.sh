@@ -657,7 +657,7 @@ rm -f "$T/state/health.json" "$T/state/db-restarts.json"
 mkdir -p "$T/win/c/Program Files/Docker/Docker"
 printf '[boot]\nsystemd=true\n[automount]\nroot = %s/win\n' "$T" > "$T/wsl.conf"
 DD="$T/win/c/Program Files/Docker/Docker/Docker Desktop.exe"
-printf '#!/bin/sh\necho started >> "%s/calls.desktop"\necho down > "%s/mode.docker"\n' "$T" "$T" > "$DD"; chmod +x "$DD"
+printf '#!/bin/sh\necho "started $*" >> "%s/calls.desktop"\necho down > "%s/mode.docker"\n' "$T" "$T" > "$DD"; chmod +x "$DD"
 printf 'services: {}\n' > "$T/repo/compose.yaml"
 EXTRA='| Local services | `search :8108` |' DBROW="postgres container acme-pg" config yes yes
 q add H-43; q set H-43 state=triaged branch=fix/H-43
@@ -666,9 +666,37 @@ DESK_WSL=1 DESK_WSL_CONF="$T/wsl.conf" pj
 check "DS-1462 AC1/AC4 Docker Desktop is started through interop, under the moved automount root" '[ "$(calls desktop)" = 1 ]'
 check "DS-1462 AC1 then the §4 Local services, from the main checkout compose file" 'grep -qxF "compose -f $T/repo/compose.yaml up -d --no-recreate --no-deps search" "$T/calls.docker"'
 check "DS-1462 AC1 the remedy works: the ticket spawns that pass" '[ "$(field H-43 state)" = running ] && grep -q "health: all checks pass" <<< "$out"'
-check "DS-1462 AC1 the health line records what desk tried and how it went" 'grep -qF "Desk tried: docker did not answer (Cannot connect to the Docker daemon" <<< "$out" && grep -qF "so desk started Docker Desktop ($DD) through Windows interop, and docker answered after " <<< "$out" && grep -qF " check(s); desk started the §4 Local services (search)" <<< "$out"'
+check "DS-1462 AC1 the health line records what desk tried and how it went" 'grep -qF "Desk tried: docker did not answer (Cannot connect to the Docker daemon" <<< "$out" && grep -qF "so desk started Docker Desktop ($DD) in the tray (-Autostart) through Windows interop, and docker answered after " <<< "$out" && grep -qF " check(s); desk started the §4 Local services (search)" <<< "$out"'
+check "DS-1497 AC3 Docker Desktop is started in the tray (-Autostart), no dashboard brought forward" '[ "$(cat "$T/calls.desktop")" = "started -Autostart" ]'
 check "DS-1462 AC1 and health.json keeps it" 'grep -qF "desk started the §4 Local services (search)" "$T/state/health.json"'
 q set H-43 state=done
+# DS-1497 AC2: Windows' process list (tasklist.exe, under the same root) shows Docker Desktop running:
+# desk does not start it again, waits for its daemon, and says so in what it tried.
+rm -f "$T/state/health.json" "$T/state/engine-starts.json"
+mkdir -p "$T/win/c/Windows/System32"; TL="$T/win/c/Windows/System32/tasklist.exe"
+cat > "$TL" <<EOF
+#!/bin/sh
+echo "\$*" >> "$T/calls.tasklist"
+printf '\r\n"Docker Desktop.exe","4242","Console","1","312,000 K"\r\n'
+echo down > "$T/mode.docker"
+EOF
+chmod +x "$TL"
+q add H-45; q set H-45 state=triaged branch=fix/H-45
+mode docker nodaemon
+DESK_WSL=1 DESK_WSL_CONF="$T/wsl.conf" pj
+check "DS-1497 AC2 tasklist.exe is asked for Docker Desktop.exe" 'grep -qxF "/FI IMAGENAME eq Docker Desktop.exe /FO CSV /NH" "$T/calls.tasklist"'
+check "DS-1497 AC2 already running: Docker Desktop is not started again, and the ticket spawns once docker answers" '[ "$(calls desktop)" = 1 ] && [ "$(field H-45 state)" = running ]'
+check "DS-1497 AC2 what desk tried says it waited for the daemon instead" 'grep -qF "so Docker Desktop ($DD) was already running (tasklist.exe shows it), so desk did not start it again and waited for its daemon, and docker answered after " <<< "$out"'
+q set H-45 state=done
+# Not in the list (tasklist's no-match message, in any wording): it is started, in the tray.
+printf '#!/bin/sh\necho "INFO: No tasks are running which match the specified criteria."\n' > "$TL"
+rm -f "$T/state/health.json"
+q add H-46; q set H-46 state=triaged branch=fix/H-46
+mode docker nodaemon
+DESK_WSL=1 DESK_WSL_CONF="$T/wsl.conf" pj
+check "DS-1497 AC2 not running: Docker Desktop is started, in the tray" '[ "$(calls desktop)" = 2 ] && [ "$(tail -n 1 "$T/calls.desktop")" = "started -Autostart" ] && [ "$(field H-46 state)" = running ]'
+q set H-46 state=done
+rm -f "$TL" "$T/state/engine-starts.json"
 rm -f "$DD" "$T/state/health.json"
 q add H-44; q set H-44 state=triaged branch=fix/H-44
 mode docker nodaemon
@@ -677,9 +705,10 @@ check "DS-1462 AC1 no Docker Desktop to start: held, the item says what desk tri
 check "DS-1462 AC2 the record holds since when it holds spawns, and its fix" 'node -e "const h = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")); process.exit(h.holding.includes(\"database\") && h.since.database && /start Docker/.test(h.fixes.database) ? 0 : 1)" "$T/state/health.json"'
 first=$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).since.database)' "$T/state/health.json")
 tried=$(node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).results.database.tried))' "$T/state/health.json")
+starts_desktop=$(calls desktop)
 DESK_WSL=0 pj
 check "DS-1462 AC2 a later failing pass keeps the time of the first failure" '[ "$(node -e "console.log(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).since.database)" "$T/state/health.json")" = "$first" ]'
-check "DS-1462 AC1 off WSL, Docker Desktop is never tried: what desk tried stays the first pass's" '[ "$(calls desktop)" = 1 ] && [ "$(node -e "console.log(JSON.stringify(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).results.database.tried))" "$T/state/health.json")" = "$tried" ]'
+check "DS-1462 AC1 off WSL, Docker Desktop is never tried: what desk tried stays the first pass's" '[ "$(calls desktop)" = "$starts_desktop" ] && [ "$(node -e "console.log(JSON.stringify(JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).results.database.tried))" "$T/state/health.json")" = "$tried" ]'
 check "DS-1462 AC2 a later pass that tries nothing still names what desk tried" 'grep -qF "Docker Desktop.exe was not found under $T/win/c/ to start it" <<< "$out"'
 mode docker ok; pj
 q set H-44 state=done
