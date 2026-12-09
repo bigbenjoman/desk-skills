@@ -26,7 +26,10 @@ and limits, so a change must never quietly change how someone else's desk behave
   [`desk/bin/behaviours.mjs`](../../desk/bin/behaviours.mjs): its name, one line on what it does and
   why, the day it shipped, its default (`off`) and `isNew: true`. A repo row also goes in the config
   schema, which takes its default from the registry; a machine row is set with `desk-env machine set`.
-  An on/off setting left out of the registry fails the test suite.
+  An on/off setting left out of the registry fails the test suite. A row that ships off with
+  `isNew: false` never reaches an early computer and never graduates, so the `behaviour change` check
+  fails it unless the line above it gives a dated reason it stays opt-in:
+  `// opt-in: YYYY-MM-DD <who>: <why>`.
 - **Each computer picks a release channel.** `desk-env machine set release-channel=early` turns on
   every new behaviour that is not set in the repo config or machine profile where it lives;
   `stable`, and an unset channel, keeps each at its default.
@@ -38,9 +41,12 @@ and limits, so a change must never quietly change how someone else's desk behave
   your machine profile, keeping the previous file as `.bak`. A repo setting set there holds for
   every repo whose config leaves it unset.
 - **Proven settings graduate.** A new setting that has been on for 7 days on an early computer, with
-  no issue labelled `serious` naming it in its body, is due to be on by default: `/desk-update` on
-  that computer offers the PR that flips it (`desk/bin/graduation.mjs`), labelled and with its
-  CHANGELOG line. A computer or repo that set the setting itself keeps its value.
+  no issue labelled `serious` naming it in its body, is due to be on by default. Once a day the
+  supervisor of any configured repo runs `graduation.mjs daily`: on an early computer it records which
+  new settings read on, and opens the PR that flips each one due, from desk's own checkout, labelled
+  and with its CHANGELOG line. Each PR it opens is listed in the check-in digest, and merges like any
+  other desk PR. `/desk-update` still lists what is due and can open the PR by hand. A computer or repo
+  that set the setting itself keeps its value.
 
 For example, a new `quiet-merges` setting ships as
 `{ name: 'quiet-merges', where: 'repo', shipped: '2026-12-01', default: 'off', isNew: true, what: '…' }`

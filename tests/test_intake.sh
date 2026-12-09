@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# suite: intake (standing intake admits a query's tickets into the running batch)
+# suite: intake, part 1 (standing intake admits a query's tickets into the running batch)
 # layer: L2
+# budget: 125 DS-1418 (the unsplit suite ran 451 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08; this part ran 23% of its CPU locally, 72 of 314 s, so about 104 at p90)
 # intake.mjs with a fake desk-jira search, a fake triage.sh that writes set lanes, lint, questions,
 # sizes and blockers, the real queue.mjs on a scratch queue, and the supervisor with a fake pass and
 # merge driver: what is admitted, held, handed to the digest, and what the report says. Scratch HOME only.
@@ -54,7 +55,8 @@ ${GH_ISSUE_EDIT:+| \`gh-issue-edit\` | Edit an issue body | \`ask\` | \`$GH_ISSU
 | Triage concurrency | \`1\` | \`${TRIAGE_K:-TODO}\` |
 | Batches run by | \`supervisor\` | \`${RUN_BY:-supervisor}\` |
 ${WORKER_LOC:+| Worker location | \`local\` | \`$WORKER_LOC\` |
-}${EXPEDITE:+| Expedite label | \`none\` | \`$EXPEDITE\` |}
+}${EXPEDITE:+| Expedite label | \`none\` | \`$EXPEDITE\` |
+}${DEAD_ROOTS:+| Wait graph: dead roots | \`shadow\` | \`$DEAD_ROOTS\` |}
 EOF
 }
 config yes
@@ -156,6 +158,7 @@ case "\$*" in
   "pr list "*"--head "*) [ -f "$T/promos.fails" ] && exit 1
     node -e 'const a = process.argv, h = a[a.indexOf("--head") + 1], b = a[a.indexOf("--base") + 1], s = a[a.indexOf("--state") + 1]; let v = []; try { v = JSON.parse(require("fs").readFileSync("$T/promos.json", "utf8")); } catch {} console.log(JSON.stringify(v.filter((p) => p.headRefName === h && p.baseRefName === b && (!p.state || p.state === s))))' -- "\$@" ;;
   "pr list "*"--search"*|"pr list "*"--author"*) echo "\$*" >> "$T/search.calls"; echo "GraphQL: API rate limit exceeded for search" >&2; exit 1 ;;
+  "pr list --repo acme/other "*) cat "$T/prs.other.json" 2>/dev/null || echo "[]" ;;
   "pr list "*) echo "\$*" >> "$T/prlist.calls"; cat "$T/prs.json" 2>/dev/null || echo "[]" ;;
   "issue view "*"--json assignees"*) cat "$T/issues/\$3.assignees" 2>/dev/null || echo '{"assignees":[{"login":"someone"}]}' ;;
   "issue edit "*"--add-assignee @me"*) echo "\$*" >> "$T/assign.calls"; echo '{"assignees":[{"login":"me"}]}' > "$T/issues/\$3.assignees" ;;
@@ -187,6 +190,39 @@ jget(){ jq -r --arg p "$2" "$JQ_AT"' at_or($p; "undefined") | if type == "string
 qget(){ jget "$DESK_QUEUE" "$1"; }
 handed(){ node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); const e=r.tickets[process.argv[2]]; console.log(e?`${e.outcome}: ${e.text}`:"none")' "$T/state/intake.json" "$1"; }
 running_batch(){ printf '{"version":1,"batch":"b1","supervised":true,"concurrency":2,"tickets":{"R":{"key":"R","state":"running"}}}\n' > "$DESK_QUEUE"; }
+# By hand: intake.mjs admit (/desk-admit). Its output goes to admit.out as it is printed, where a gate
+# can wait on it, and then to stdout.
+admit(){ local rc; (cd "$T/repo" && node "$T/bin/intake.mjs" admit "$@" > "$T/admit.out" 2>&1); rc=$?; cat "$T/admit.out"; return $rc; }
+requeue(){ (cd "$T/repo" && node "$T/bin/queue.mjs" requeue "$1" 2>&1); }
+# DS-687: triage's call on an open blocker in no batch (blocker_needs) decides how it holds the ticket,
+# as plan-batch decides it.
+needs(){ printf '"blockers":[{"key":"%s","category":"new","type":"Story","summary":"Add the export endpoint"}],"blocker_needs":{"%s":{"needs":%s,"why":"%s"}}' "$1" "$1" "$2" "$3"; }
+# The spawn order of a queue. The DS-510 AC2 check passes order a feature batch's queue from inside its
+# eval'd condition string, which shellcheck cannot see.
+# shellcheck disable=SC2120
+order(){ node -e 'console.log(Object.keys(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).tickets).join(" "))' "${1:-$DESK_QUEUE}"; }
+# #1383: a GitHub-issues repo, with §3 gh-issue-edit set to $1, and an issue's body.
+issues_cfg(){ GH_ISSUE_EDIT="$1" config yes '`none`'; printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | `none` |\n| Unit tests | `bash tests/run.sh` |\n' >> "$T/cfg/repos/acme__widgets/config.md"; }
+issue_body(){ mkdir -p "$T/issues"; printf '## Goal\nRefunds show in the ledger.\n\n## Proposal\nWrite a ledger row per refund.\n' > "$T/issues/$1.md"; }
+SK="$S/../skills/desk-admit/SKILL.md"
+# DS-209: a ticket's intake.json entry as `<outcome> <expedited> <summary>`.
+expd(){ node -e 'const e=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).tickets[process.argv[2]]; console.log(`${e.outcome} ${e.expedited ?? "-"} ${e.summary ?? "-"}`)' "$T/state/intake.json" "$1"; }
+# What the fake triage prints at the usage limit: copied to $T/recs/<KEY>.limit (or .batchlimit) to stop
+# that ticket's triage there.
+echo 'triage stopped at the weekly usage limit, which resets at 2027-01-15 08:00 UTC' > "$T/usage.limit"
+# finish: the last check, that no triage gate timed out, then the summary line, and the part's exit status.
+finish(){
+  out=$(cat "$T/gate.timeouts" 2>/dev/null)
+  check "no triage gate timed out: each case ran in the order its gates set" '[ -z "$out" ]'
+  echo "$PASS checks passed, $FAIL failed"
+  [ "$FAIL" -eq 0 ]; exit
+}
+
+# This file runs as two CI suites, each with its own CPU budget: part 1 (this suite) runs the cases up
+# to DS-351's checkout and stops there; part 2 (test_intake_features.sh, which runs this file with
+# INTAKE_PART=2) skips them and runs every case from there on. Part 2's cases read nothing part 1 sets
+# up but the helpers above.
+if [ "${INTAKE_PART:-1}" = 1 ]; then
 
 # ---- AC10: no query, no intake -------------------------------------------------------------------
 config yes '`none`'; running_batch; search A-1
@@ -253,7 +289,6 @@ rec XP-1 C; rec XP-2 C; mkdir -p "$T/get"
 jq -n '{key: "XP-1", fields: {labels: ["autopilot", "Expedite"], summary: "Checkout 500s on retry"}}' > "$T/get/XP-1.json"
 jq -n '{key: "XP-2", fields: {labels: ["autopilot"], summary: "Plain"}}' > "$T/get/XP-2.json"
 search XP-1 XP-2; out=$(intake)
-expd(){ node -e 'const e=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).tickets[process.argv[2]]; console.log(`${e.outcome} ${e.expedited ?? "-"} ${e.summary ?? "-"}`)' "$T/state/intake.json" "$1"; }
 check "DS-209 AC1: a ticket handed on with the expedite label is recorded expedited, with its summary" '[ "$(expd XP-1)" = "handed true Checkout 500s on retry" ]'
 check "DS-209 AC3: one without the label is handed on as before" '[ "$(expd XP-2)" = "handed - -" ]'
 config yes
@@ -315,9 +350,7 @@ check "DS-407 AC4: an ordinary dev ticket in no batch still holds the build, as 
 check "DS-682 AC4: a blocker whose key the ticket'\''s ben_steps names is a merge-only gate" '[ "$(qget tickets.P-4.state)" = triaged ] && [ "$(qget tickets.P-4.merge_after)" = OPS-4 ]'
 check "DS-682 AC5: a step word inside a blocker'\''s summary no longer makes it a step: it is a full hold" '[ "$(qget tickets.P-5.state)" = parked ] && [ "$(qget tickets.P-5.held_outside)" = OUT-8 ] && [ "$(qget tickets.P-5.merge_after)" = undefined ]'
 
-# DS-687: triage's call on an open blocker in no batch (blocker_needs) decides how it holds the ticket,
-# as plan-batch decides it. OUT-21..OUT-26 are ordinary dev tickets in no batch.
-needs(){ printf '"blockers":[{"key":"%s","category":"new","type":"Story","summary":"Add the export endpoint"}],"blocker_needs":{"%s":{"needs":%s,"why":"%s"}}' "$1" "$1" "$2" "$3"; }
+# DS-687 (needs): OUT-21..OUT-26 are ordinary dev tickets in no batch.
 JUDGEMENT=yes config yes
 rec N-1 A "$(needs OUT-21 '"build"' 'builds the endpoint it calls')"
 rec N-2 A "$(needs OUT-22 '"merge"' 'lands the flag it ships behind')"
@@ -428,7 +461,7 @@ check "a triage that fails is not admitted, and is tried again next run" '[ "$(q
 out=$(intake); out=$(intake)
 check "after three failed triages it goes to the digest" 'grep -q "^handed: triage failed" <<< "$(handed F-1)"'
 # Triage's exit 3 is the usage limit, named as triage's USAGE LIMIT line names it, with its reset time.
-echo 'triage stopped at the weekly usage limit, which resets at 2027-01-15 08:00 UTC' > "$T/recs/U-1.limit"
+cp "$T/usage.limit" "$T/recs/U-1.limit"
 search U-1; out=$(intake)
 check "DS-505 AC4: a triage stopped at the usage limit says so with its reset, not as a failed triage" \
   'grep -q "U-1 not admitted: triage stopped at the weekly usage limit, which resets at 2027-01-15 08:00 UTC; the next intake tries again" <<< "$out" && ! grep -q "produced no triage record\|triage failed" <<< "$out" && [ "$(qget tickets.U-1)" = undefined ]'
@@ -503,7 +536,6 @@ rec G-2 A "$(design https://claude.ai/artifact/G2 null),\"lint\":[{\"severity\":
 out=$(intake)
 check "DS-358 AC5: a blocking design lint on the unread canvas still parks the ticket on its design" '[ "$(qget tickets.G-2.state)" = parked ] && grep -q "^design not snapshotted: https://claude.ai/artifact/G2" <<< "$(qget tickets.G-2.park.question)"'
 check "DS-358: the design-parked ticket keeps its blocker in the batch" '[ "$(qget tickets.G-2.held_by)" = R ]'
-requeue(){ (cd "$T/repo" && node "$T/bin/queue.mjs" requeue "$1" 2>&1); }
 out=$(requeue G-2)
 check "DS-358: a requeue holds it behind its unmerged blocker, never straight to a worker" '[ "$(qget tickets.G-2.state)" = parked ] && grep -q "^held by orchestrator: blocked by R" <<< "$(qget tickets.G-2.park.question)" && grep -q "held behind R until they merge" <<< "$out"'
 node -e 'const f=process.argv[1],fs=require("fs"),q=JSON.parse(fs.readFileSync(f,"utf8")); q.tickets.R={key:"R",state:"done",merged_at:"2026-10-01T00:00:00Z"}; Object.assign(q.tickets["G-2"],{park:{question:"design not snapshotted: x"}}); fs.writeFileSync(f,JSON.stringify(q))' "$DESK_QUEUE"
@@ -511,8 +543,6 @@ out=$(requeue G-2)
 check "DS-358: with its blocker merged, a requeue sends it to a worker" '[ "$(qget tickets.G-2.state)" = triaged ] && [ "$(qget tickets.G-2.held_by)" = null ]'
 
 # ---- by hand: intake.mjs admit (/desk-admit) -----------------------------------------------------
-# Its output goes to admit.out as it is printed, where a gate can wait on it, and then to stdout.
-admit(){ local rc; (cd "$T/repo" && node "$T/bin/intake.mjs" admit "$@" > "$T/admit.out" 2>&1); rc=$?; cat "$T/admit.out"; return $rc; }
 config yes '`none`'; running_batch; rm -f "$T/state/intake.json"
 rec H-1 A; n=$(count "$T/triage.calls")
 out=$(admit H-1 --by ben); rc=$?
@@ -526,18 +556,55 @@ out=$(admit H-2 H-3); rc=$?
 check "admit: a ticket failing a check is refused to the person with why, exit 11" '[ $rc -eq 11 ] && grep -q "^not admitted H-2: open question(s): which tier?$" <<< "$out" && grep -q "^not admitted H-3: lane C: needs a plan$" <<< "$out"'
 check "admit: a refused ticket is not queued or handed to the digest" '[ "$(qget tickets.H-2)" = undefined ] && [ "$(handed H-2)" = none ]'
 
+# A ticket whose blocker is a dead root of the wait graph (post-launch here) would wait on it for ever.
+DEAD_ROOTS=on config yes '`none`'
+rec DR-1 A '"blockers":[{"key":"LATE-1","category":"new","priority":"Post-launch"}]'
+out=$(admit DR-1); rc=$?
+check "DS-1140 AC2: a ticket whose root is dead is sent back with a desk-waits line naming the root and its break" \
+  '[ $rc -eq 11 ] && grep -q "^not admitted DR-1: desk-waits: DR-1 would wait on LATE-1, which will not clear: it is post-launch (priority Post-launch). Break it first: release the tickets behind it from LATE-1" <<< "$out" && [ "$(qget tickets.DR-1)" = undefined ]'
+# With no queue yet, the ticket that would start the standing batch is checked as well.
+mv "$DESK_QUEUE" "$DESK_QUEUE.aside"
+rec DR-4 A '"blockers":[{"key":"LATE-4","category":"new","priority":"Post-launch"}]'
+out=$(admit DR-4); rc=$?
+check "DS-1140 AC2 with no queue yet: the first ticket is sent back too, not admitted on an unread queue" \
+  '[ $rc -eq 11 ] && grep -q "^not admitted DR-4: desk-waits: DR-4 would wait on LATE-4, which will not clear" <<< "$out" && [ ! -e "$DESK_QUEUE" ]'
+mv "$DESK_QUEUE.aside" "$DESK_QUEUE"
+# Only a blocker placement holds it on counts: one triage called not needed holds nothing, dead or not.
+JUDGEMENT=yes DEAD_ROOTS=on config yes '`none`'
+rec DR-5 A '"blockers":[{"key":"LATE-5","category":"new","type":"Story","priority":"Post-launch"}],"blocker_needs":{"LATE-5":{"needs":"none","why":"touches none of its files"}}'
+out=$(admit DR-5); rc=$?
+check "DS-1140 AC2 a dead blocker triage called not needed does not send it back: it holds nothing" \
+  '[ $rc -eq 0 ] && ! grep -q "desk-waits" <<< "$out" && [ "$(qget tickets.DR-5)" != undefined ]'
+node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"utf8")); delete q.tickets["DR-5"]; f.writeFileSync(p,JSON.stringify(q))' "$DESK_QUEUE"
+DEAD_ROOTS=on config yes '`none`'
+DEAD_ROOTS=shadow config yes '`none`'
+rec DR-2 A '"blockers":[{"key":"LATE-2","category":"new","priority":"Post-launch"}]'
+out=$(admit DR-2); rc=$?
+check "DS-1140 at shadow it is admitted as before, and the line says it would have been sent back" \
+  '[ $rc -eq 0 ] && [ "$(qget tickets.DR-2.state)" = parked ] && grep -q "^desk-waits: DR-2 would wait on LATE-2, .*(shadow wait-graph-dead-roots: admitted as before)$" <<< "$out"'
+config yes '`none`'
+rec DR-3 A '"blockers":[{"key":"LATE-3","category":"new","priority":"Post-launch"}]'
+out=$(admit DR-3); rc=$?
+check "DS-1140 negative control: at off nothing reads the wait graph" '[ $rc -eq 0 ] && ! grep -q "desk-waits" <<< "$out"'
+node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"utf8")); delete q.tickets["DR-2"]; delete q.tickets["DR-3"]; f.writeFileSync(p,JSON.stringify(q))' "$DESK_QUEUE"
+
 # Another person's PR for a ticket: an open one refuses it, naming the PR and its author; one only merged
 # reads as done. desk's own PRs, and a merged PR that only mentions it in its body, do not count.
 pr_json(){ printf '{"number":%s,"state":"%s","title":"%s","headRefName":"%s","body":"%s","author":{"login":"%s"},"baseRefName":"main"}' "$@"; }
-printf '[%s,%s,%s,%s,%s]\n' "$(pr_json 41 OPEN "feat: O-1 thing" feat/O-1 "" alice)" "$(pr_json 42 OPEN "Epic roll-up" epic/E "Children: O-2, O-9" alice)" \
+printf '[%s,%s,%s,%s,%s]\n' "$(pr_json 41 OPEN "feat: O-1 thing" feat/O-1 "" alice)" "$(pr_json 42 OPEN "Epic roll-up" epic/E 'Children:\n- [ ] O-2\n- [x] O-9' alice)" \
   "$(pr_json 43 MERGED "fix: O-3 done" fix/O-3 "" bob)" "$(pr_json 44 OPEN "fix: O-4 mine" fix/O-4 "" me)" "$(pr_json 45 MERGED "chore: tidy" chore/x "follows O-5" bob)" \
-  | node -e 'const a = JSON.parse(require("fs").readFileSync(0, "utf8")); a.push(JSON.parse(process.argv[1])); console.log(JSON.stringify(a))' \
-    "$(pr_json 47 OPEN "wip" feat/O-6-start "" carol)" > "$T/prs.json"
-rec O-1 A; rec O-2 A; rec O-3 A; rec O-4 A; rec O-5 A; rec O-6 A; n=$(count "$T/triage.calls"); rm -f "$T/search.calls"
+  | node -e 'const a = JSON.parse(require("fs").readFileSync(0, "utf8")); a.push(...process.argv.slice(1).map((x) => JSON.parse(x))); console.log(JSON.stringify(a))' \
+    "$(pr_json 47 OPEN "wip" feat/O-6-start "" carol)" "$(pr_json 48 OPEN "feat: lint rule" feat/lint 'Motivated by bugs:\n- O-10 crash\n- O-11 leak, as O-10 showed' carol)" \
+    "$(pr_json 49 OPEN "Epic two" epic/E2 'Closes O-11, [O-13](https://jira/O-13), and **O-12**' alice)" > "$T/prs.json"
+rec O-1 A; rec O-2 A; rec O-3 A; rec O-4 A; rec O-5 A; rec O-6 A; rec O-10 A; rec O-12 A; n=$(count "$T/triage.calls"); rm -f "$T/search.calls"
 out=$(DESK_GITHUB_HANDLE=me admit O-1 O-2); rc=$?
 check "admit: a ticket another person has an open PR for is refused, naming the PR and its author" '[ $rc -eq 11 ] && grep -qx "not admitted O-1: already in progress by alice in #41" <<< "$out"'
-check "admit: so is one an open PR of theirs names in its body (an epic roll-up)" 'grep -qx "not admitted O-2: already in progress by alice in #42" <<< "$out"'
+check "admit: so is one an open PR of theirs lists on a checklist line of its body (an epic roll-up)" 'grep -qx "not admitted O-2: already in progress by alice in #42" <<< "$out"'
 check "admit: neither is triaged or queued" '[ "$(count "$T/triage.calls")" = "$n" ] && [ "$(qget tickets.O-1)" = undefined ] && [ "$(qget tickets.O-2)" = undefined ]'
+out=$(DESK_GITHUB_HANDLE=me admit O-12); rc=$?
+check "DS-1433 AC3: one an open roll-up of theirs names after a closing keyword in its body (a serial comma, in bold) is refused too" '[ $rc -eq 11 ] && grep -qx "not admitted O-12: already in progress by alice in #49" <<< "$out" && [ "$(qget tickets.O-12)" = undefined ]'
+out=$(DESK_GITHUB_HANDLE=me admit O-10); rc=$?
+check "DS-1433 AC1: one an open PR of theirs only cites in its body, not in its title or branch, is admitted" '[ $rc -eq 0 ] && ! grep -q "already in progress" <<< "$out" && [ "$(qget tickets.O-10.state)" = triaged ]'
 out=$(DESK_GITHUB_HANDLE=me admit O-3); rc=$?
 check "admit: one another person's merged PR names reads as done, not admitted" '[ $rc -eq 0 ] && grep -qx "O-3 is already done by bob in #43 (merged): nothing triaged or admitted" <<< "$out" && [ "$(qget tickets.O-3)" = undefined ]'
 out=$(DESK_GITHUB_HANDLE=me admit O-4 O-5)
@@ -561,7 +628,7 @@ out=$(DESK_GITHUB_HANDLE=me intake); out2=$(DESK_GITHUB_HANDLE=me intake); confi
 check "intake: a ticket another person's merged PR did is recorded done once, and not said again" 'grep -q "intake: O-8 already done by bob in #46 (merged): nothing triaged or admitted" <<< "$out" && ! grep -q "O-8" <<< "$out2" && grep -q "^done: already done by bob in #46" <<< "$(handed O-8)"'
 rm -f "$T/prs.json"
 echo 'triage stopped at the usage limit' > "$T/recs/U-2.limit"
-cp "$T/recs/U-1.limit" "$T/recs/U-3.limit"
+cp "$T/usage.limit" "$T/recs/U-3.limit"
 out=$(admit U-3); rc=$?
 check "DS-505 AC4: /desk-admit refuses a ticket stopped at the usage limit with the limit, its reset, and to try once it lifts" \
   '[ $rc -eq 11 ] && grep -qx "not admitted U-3: triage stopped at the weekly usage limit, which resets at 2027-01-15 08:00 UTC: run /desk-admit U-3 again once the limit lifts" <<< "$out"'
@@ -591,10 +658,7 @@ rec P-4 A '"blockers":[{"key":"OPS-4","category":"new","type":"Task","summary":"
 out2=$(admit P-4); rc=$?
 check "DS-407 AC1: /desk-admit admits it runnable too, and never names the person'\''s step to admit next" '[ $rc -eq 0 ] && [ "$(qget tickets.P-4.merge_after)" = OPS-4 ] && [ "$(qget tickets.P-4.state)" = triaged ] && ! grep -q "^admit next" <<< "$out2"'
 check "admit: --front moves each admitted ticket to the front" 'grep -q "H-4 moved to the front of the spawn order" <<< "$out" && [ "$(node -e "console.log(Object.keys(JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\")).tickets)[0])" "$DESK_QUEUE")" = H-5 ]'
-# The spawn order of a queue, and a ticket's state set in it by hand. The DS-510 AC2 check passes
-# order a feature batch's queue from inside its eval'd condition string, which shellcheck cannot see.
-# shellcheck disable=SC2120
-order(){ node -e 'console.log(Object.keys(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).tickets).join(" "))' "${1:-$DESK_QUEUE}"; }
+# A ticket's state set in the queue by hand.
 qstate(){ node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"utf8")); q.tickets[process.argv[2]].state=process.argv[3]; f.writeFileSync(p,JSON.stringify(q))' "$DESK_QUEUE" "$1" "$2"; }
 was=$(order); out=$(admit H-1); rc=$?
 check "DS-510 AC4: without --front, a ticket already in the batch is said so and the order is unchanged" '[ $rc -eq 0 ] && grep -qx "H-1 is already in batch b1 (triaged)" <<< "$out" && ! grep -qE "front|stays at" <<< "$out" && [ "$(order)" = "$was" ]'
@@ -623,7 +687,6 @@ rec H-8 A
 out=$(admit H-6 H-8); rc=$?
 check "DS-300 AC2: an epic and a ticket in one call: the ticket is admitted, the epic reported to plan" '[ $rc -ne 11 ] && [ "$(qget tickets.H-8.state)" = triaged ] && grep -q "^admitted H-8 by hand into batch b1" <<< "$out" && grep -q "^plan H-6 as a feature batch" <<< "$out"'
 config yes '`none`'
-SK="$S/../skills/desk-admit/SKILL.md"
 check "DS-300: the desk-admit skill routes a plan line to the /desk-autopilot epic flow" 'grep -q "^Each \`plan <EPIC> as a feature batch beside the standing batch: /desk-autopilot <EPIC>\` line means" "$SK" && grep -q "Load \`desk-autopilot\` and run its epic flow" "$SK" && ! grep -q "| \`an epic\` | Plan it as a feature batch" "$SK"'
 check "DS-391 AC5: the desk-admit skill admits an open blocker named by admit next with no question, and no longer asks to" \
   'grep -q "^\`admit next: <B>...\` line\*\* names the open blockers in no batch" "$SK" && grep -q "^again for exactly those, at once, with no question" "$SK" && ! grep -q "which is not done and not in the batch" "$SK"'
@@ -661,8 +724,6 @@ check "#1332 desk-admit writes No UI. with the line's reason and admits it again
 # #1383: on a GitHub-issues repo, admit writes what desk can draft from the issue itself (the criteria
 # triage drafted, "No UI." where nothing renders, "None." and the test command) with gh issue edit under
 # §3 gh-issue-edit, lints it again and admits it; a text with no testable outcome is one needs-you ask.
-issues_cfg(){ GH_ISSUE_EDIT="$1" config yes '`none`'; printf '\n## 4. Tracker\n| Field | Value |\n|---|---|\n| Tracker | `none` |\n| Unit tests | `bash tests/run.sh` |\n' >> "$T/cfg/repos/acme__widgets/config.md"; }
-issue_body(){ mkdir -p "$T/issues"; printf '## Goal\nRefunds show in the ledger.\n\n## Proposal\nWrite a ledger row per refund.\n' > "$T/issues/$1.md"; }
 LINT_AC='{"severity":"blocking","rule":"criteria","message":"no acceptance criteria: add an \"Acceptance criteria\" section (an Epic'\''s \"Definition of done\") of AC1: Given …, when …, then … items"}'
 LINT_UI='{"severity":"blocking","rule":"design","message":"no design link and no \"No UI.\" line: put the Figma or Claude Design URL in a Design section, or write \"No UI.\" there"}'
 DRAFTED='"drafted_criteria":["Given a refund, when it is issued, then the ledger has a row for it","AC2: Given two refunds, when both are issued, then the ledger has two rows"]'
@@ -965,7 +1026,10 @@ check "DS-1136: its hold is read on the feature base while that batch is live, a
   '[ "$(node --input-type=module -e "import { holdBase } from \"$B/intake.mjs\"; const e = { base: \"feat/V-1\", batch: \"V-1\" }; console.log([holdBase(e, \"main\", new Set([\"V-1\"])), holdBase(e, \"main\", new Set()), holdBase({ base: \"main\" }, \"main\", new Set()), holdBase({}, \"main\", new Set())].join(\" \"))")" = "feat/V-1 main main main" ]'
 rm -f "$T/recs/V-5.batchrules.json"
 rm -rf "$VB" "$T/state/asks.json"
+finish
+fi
 
+# ---- part 2 (test_intake_features.sh) --------------------------------------------------------------
 # ---- DS-351: an epic admitted with no session ------------------------------------------------------
 # The checkout gets an origin to push the feature branch to. expand-parent and plan-batch are fakes in
 # the batch's state: the children named in $T/children/<EPIC>, and a feature-mode plan that wants a
@@ -998,6 +1062,107 @@ touch "$T/promos.fails"
 check "DS-816 a promotion list GitHub cannot read is unread, not false" '[ "$(landed L-1)" = null ] && [ "$(landed L-5)" = true ]'
 rm -f "$T/promos.fails"
 check "DS-816 AC4: admit holds a blocker outside only while it is unpromoted" '[ "$(outside L-1 L-2 L-3 L-4 L-5)" = "L-3,L-4" ]'
+# DS-1140: an outside blocker still open in Jira (post-launch) whose code is already on main (L-5's merge
+# commit is) is no dead root at row on: the pass lifts that hold on its next read. One not on main still is.
+[ -e "$DESK_QUEUE" ] && mv "$DESK_QUEUE" "$T/queue.dr"
+running_batch; DEAD_ROOTS=on config yes '`none`'
+rec DR-6 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}]'
+rec DR-7 A '"blockers":[{"key":"L-3","category":"new","type":"Story","priority":"Post-launch"}]'
+out6=$(admit DR-6); rc6=$?; out7=$(admit DR-7); rc7=$?
+check "DS-1140 an outside post-launch blocker open in Jira but already on the base is not a dead root: admit holds the ticket" \
+  '[ $rc6 -eq 0 ] && ! grep -q "desk-waits" <<< "$out6" && [ "$(qget tickets.DR-6)" != undefined ]'
+check "DS-1140 negative control: one whose code is not on the base is still sent back as a dead root" \
+  '[ $rc7 -eq 11 ] && grep -q "^not admitted DR-7: desk-waits: DR-7 would wait on L-3, which will not clear" <<< "$out7"'
+# Behind DR-6, before any pass: the walk reaches L-5 through DR-6's recorded hold, which the pass lifts as
+# it lifts DR-6's own, so DR-12 is no more behind a dead root than DR-6 is.
+rec DR-12 A '"blockers":[{"key":"DR-6","category":"new","type":"Story"}]'
+out12=$(admit DR-12); rc12=$?
+check "DS-1140 a ticket behind one held on a landed outside blocker is admitted: the landed hold is no wait at a later hop either" \
+  '[ $rc12 -eq 0 ] && ! grep -q "desk-waits" <<< "$out12" && [ "$(qget tickets.DR-12)" != undefined ]'
+# The same in one intake run: DR-13 (B) held on landed L-5, then DR-14 (C) behind it, admitted together,
+# so C's walk reaches L-5 through B's hold recorded moments before, read against B's batch's base.
+rec DR-13 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}]'
+rec DR-14 A '"blockers":[{"key":"DR-13","category":"new","type":"Story"}]'
+out13=$(admit DR-13 DR-14); rc13=$?
+check "DS-1140 B then C admitted in one run, B on a landed outside blocker: both are admitted, neither sent back as a dead root" \
+  '[ $rc13 -eq 0 ] && ! grep -q "desk-waits" <<< "$out13" && [ "$(qget tickets.DR-13)" != undefined ] && [ "$(qget tickets.DR-14)" != undefined ]'
+# Only an outside hold is let off so: one triage gated on the merge alone lifts only once Done in Jira
+# (pass/parks.mjs decideMergeHolds), so a post-launch one already on the base is still a dead root.
+rec DR-8 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}],"blocker_needs":{"L-5":{"needs":"merge","why":"its flag must ship first"}}'
+out8=$(admit DR-8); rc8=$?
+check "DS-1140 a merge-only post-launch blocker already on the base is still sent back as a dead root" \
+  '[ $rc8 -eq 11 ] && grep -q "^not admitted DR-8: desk-waits: DR-8 would wait on L-5, which will not clear" <<< "$out8" && [ "$(qget tickets.DR-8)" = undefined ]'
+# Nor one in another batch, which the walk and the pass read as that batch's node, not as outside. A
+# failed one, as one live there otherwise routes the ticket to that batch (blockerRoute) before the walk.
+OB="$DESK_HOME/repos/acme__widgets/batches/X-9"; mkdir -p "$OB"
+printf '{"version":1,"batch":"X-9","tickets":{"L-5":{"key":"L-5","state":"failed"}}}\n' > "$OB/queue.json"
+rec DR-9 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}]'
+out9=$(admit DR-9); rc9=$?
+check "DS-1140 a post-launch blocker on the base but in another batch is not read as outside: it is sent back" \
+  '[ $rc9 -eq 11 ] && grep -q "^not admitted DR-9: desk-waits: DR-9 would wait on L-5, which will not clear" <<< "$out9" && [ "$(qget tickets.DR-9)" = undefined ]'
+# Its twin: done there with its PR merged, desk's to move in the wait graph, so the pass lifts the hold
+# (pass/parks.mjs personKept keeps only the person's) and admit holds the ticket, naming no dead root.
+printf '{"version":1,"batch":"X-9","tickets":{"L-5":{"key":"L-5","state":"done","merged_at":"2026-11-02T00:00:00Z","result":{"pr":85},"pr_status":{"pr":85,"state":"MERGED"}}}}\n' > "$OB/queue.json"
+rec DR-10 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}]'
+out10=$(admit DR-10); rc10=$?
+check "DS-1140 a post-launch blocker on the base, done with its PR merged in another batch, is no dead root: admit holds the ticket" \
+  '[ $rc10 -eq 0 ] && ! grep -q "desk-waits" <<< "$out10" && [ "$(qget tickets.DR-10)" != undefined ]'
+# And its twin: done there with its own PR closed unmerged, its code on the base by another. The pass's
+# graph (graphOptions' prWhy) gives that PR to the person, so personKept keeps the hold: admit, reading
+# the graph built the same way, sends it back.
+printf '{"version":1,"batch":"X-9","tickets":{"L-5":{"key":"L-5","state":"done","result":{"pr":86},"pr_status":{"pr":86,"state":"CLOSED"}}}}\n' > "$OB/queue.json"
+rec DR-11 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}]'
+out11=$(admit DR-11); rc11=$?
+check "DS-1140 a post-launch blocker on the base, done in another batch with its own PR closed unmerged, is the person's: admit sends it back" \
+  '[ $rc11 -eq 11 ] && grep -q "^not admitted DR-11: desk-waits: DR-11 would wait on L-5, which will not clear" <<< "$out11" && [ "$(qget tickets.DR-11)" = undefined ]'
+rm -rf "$OB"
+# A ticket held in another configured repo's batch, acme/other: OB-1 there, held on post-launch L-9
+# outside any batch. Whether L-9 has landed is read as that repo's pass reads it, in acme/other's PRs
+# and checkout, not in this repo's. L-9 merged into acme/other's main only: its pass lifts OB-1's hold,
+# so DR-15 behind OB-1 is admitted. Merged into this repo's main only: that pass keeps it, so DR-16 is
+# sent back. Its checkout is written with `<slug>`, which in its config means acme__other, not this repo.
+# Its §0 GitHub repo row is stale (acme/other-old): its pass reads the checkout's origin, acme/other, first.
+mkdir -p "$T/cfg/repos/acme__other" "$T/checkouts/acme__other"
+git -C "$T/checkouts/acme__other" init -q; git -C "$T/checkouts/acme__other" remote add origin git@github.com:acme/other.git
+printf '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/other-old` |\n\n## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | `%s` |\n' "$T/checkouts/<slug>" > "$T/cfg/repos/acme__other/config.md"
+check "DS-1140 <slug> in another repo's config row is that repo's slug, not this one's" \
+  '[ "$(cd "$T/repo" && node --input-type=module -e "import { repoDirs } from \"$B/desk-env.mjs\"; console.log(repoDirs(\"acme__other\").root)")" = "$T/checkouts/acme__other" ]'
+OTQ=$(node --input-type=module -e "import { batchPaths } from \"$B/desk-env.mjs\"; const p = batchPaths('acme__other', 'OB'); console.log(p.queue + '\t' + p.state)")
+OTS=${OTQ#*	}; OTQ=${OTQ%%	*}
+mkdir -p "$(dirname "$OTQ")" "$OTS/triage"
+# OB-1 as admit writes a held ticket (queue.mjs heldPark): parked on a hold, its blockers in held_by.
+obq(){ printf '{"version":1,"batch":"OB","base":"%s","tickets":{"OB-1":{"key":"OB-1","state":"parked","park":{"kind":"hold","question":"held by orchestrator: blocked by L-9 — starts once their PRs merge"},"held_by":"L-9","held_outside":"L-9"}}}\n' "$1" > "$OTQ"; }
+obq main
+printf '{"ticket":"OB-1","blockers":[{"key":"L-9","category":"new","type":"Story","priority":"Post-launch"}]}\n' > "$OTS/triage/OB-1.json"
+cp "$T/prs.json" "$T/prs.dr.json"
+printf '[{"number":201,"state":"MERGED","title":"fix: L-9 x","headRefName":"fix/L-9-x","baseRefName":"main","mergedAt":"2026-11-01T10:00:00Z"}]\n' > "$T/prs.other.json"
+rec DR-15 A '"blockers":[{"key":"OB-1","category":"new","type":"Story"}]'
+out15=$(admit DR-15); rc15=$?
+check "DS-1140 a ticket behind one held in another repo's batch on a post-launch blocker landed there is admitted: that repo's PRs are read" \
+  '[ $rc15 -eq 0 ] && ! grep -q "desk-waits" <<< "$out15" && [ "$(qget tickets.DR-15)" != undefined ]'
+rm -f "$T/prs.other.json"
+node -e 'const fs = require("fs"), f = process.argv[1]; fs.writeFileSync(f, JSON.stringify([...JSON.parse(fs.readFileSync(f, "utf8")), { number: 202, state: "MERGED", title: "fix: L-9 x", headRefName: "fix/L-9-x", baseRefName: "main", mergedAt: "2026-11-01T10:00:00Z" }]))' "$T/prs.json"
+rec DR-16 A '"blockers":[{"key":"OB-1","category":"new","type":"Story"}]'
+out16=$(admit DR-16); rc16=$?
+check "DS-1140 negative control: landed only in this repo, not in the holding batch's, it is still sent back as a dead root" \
+  '[ $rc16 -eq 11 ] && grep -q "^not admitted DR-16: desk-waits: DR-16 would wait on L-9, which will not clear" <<< "$out16" && [ "$(qget tickets.DR-16)" = undefined ]'
+# The holding batch runs on a feature base, feat/ob, and L-9 merged into epic/L9, which was promoted into
+# acme/other's main by a squash whose commit feat/ob holds: that pass's landed read (blockerTruth with its
+# repo's default branch as `via`) lifts OB-1's hold, so DR-17 is admitted. The checkout is $T/repo.
+cp "$T/prs.dr.json" "$T/prs.json"; cp "$T/promos.json" "$T/promos.dr.json"
+printf '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/other` |\n\n## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | `%s` |\n' "$T/repo" > "$T/cfg/repos/acme__other/config.md"
+git -C "$T/repo" push -q origin "$L5SHA:refs/heads/feat/ob"; git -C "$T/repo" fetch -q origin
+obq feat/ob
+printf '[{"number":203,"state":"MERGED","title":"fix: L-9 x","headRefName":"fix/L-9-x","baseRefName":"epic/L9","mergedAt":"2026-11-01T10:00:00Z"}]\n' > "$T/prs.other.json"
+printf '[{"number":95,"headRefName":"epic/L9","baseRefName":"main","mergedAt":"2026-11-03T09:00:00Z","mergeCommit":{"oid":"%s"}}]\n' "$L5SHA" > "$T/promos.json"
+rec DR-17 A '"blockers":[{"key":"OB-1","category":"new","type":"Story"}]'
+out17=$(admit DR-17); rc17=$?
+check "DS-1140 held in another repo's feature batch on a blocker squash-promoted into that repo's main, which its base holds: admitted, as that pass lifts it" \
+  '[ $rc17 -eq 0 ] && ! grep -q "desk-waits" <<< "$out17" && [ "$(qget tickets.DR-17)" != undefined ]'
+git -C "$T/repo" push -q origin --delete feat/ob
+mv "$T/promos.dr.json" "$T/promos.json"; rm -f "$T/prs.other.json"
+mv "$T/prs.dr.json" "$T/prs.json"; rm -rf "$T/cfg/repos/acme__other" "$T/checkouts" "$(dirname "$OTQ")" "$OTS"
+config yes; rm -f "$DESK_QUEUE"; [ -e "$T/queue.dr" ] && mv "$T/queue.dr" "$DESK_QUEUE"
 # #1312: a blocker in the batch Done in Jira (its first merge moved it there) that went round again since
 # is held while it has not merged its current work; one merged and not gone round again is not.
 heldDone(){ (cd "$T/repo" && node -e 'import(process.argv[2]).then((m) => console.log(m.holdsFor({ blockers: [{ key: "B-1", category: "done" }] }, JSON.parse(process.argv[1]), "main").held.join()))' "$1" "$T/bin/intake.mjs"); }
@@ -1290,24 +1455,24 @@ listed ET-1 ET-2; out=$(TRIAGE_K=3 config yes '`none`'; DESK_MEM_AVAIL_GB=64 adm
 check "DS-506 AC7: a listed child in triage while its epic starts is said to be there too, exit 0" \
   '[ $rc -eq 0 ] && grep -qx "ET-2 is already in batch ET-1 (parked)" <<< "$out" && ! grep -q "not admitted" <<< "$out"'
 # A child's second triage, in its epic's feature batch, stops at the usage limit: no triage starts after it.
-rec EP-4 A '"epic":{"key":"EP-1","summary":"a feature"}'; rec EP-5 A; rec EP-6 A; cp "$T/recs/U-1.limit" "$T/recs/EP-4.batchlimit"
+rec EP-4 A '"epic":{"key":"EP-1","summary":"a feature"}'; rec EP-5 A; rec EP-6 A; cp "$T/usage.limit" "$T/recs/EP-4.batchlimit"
 rm -f "$T/triage.calls"; out=$(TRIAGE_K=1 config yes '`none`'; admit EP-4 EP-5 EP-6 --by ben); rc=$?
 check "DS-506 AC4: a usage limit in a feature batch's triage starts no more triages" \
   '[ $rc -eq 11 ] && [ "$(tr "\n" " " < "$T/triage.calls")" = "EP-4 EP-4 " ] && grep -q "^not admitted EP-4: .*weekly usage limit.* in feature batch EP-1: run /desk-admit EP-4 again once the limit lifts$" <<< "$out" && grep -qx "not triaged (usage limit, resets 2027-01-15 08:00 UTC): EP-5 EP-6: run /desk-admit EP-5 EP-6 again once the limit lifts" <<< "$out"'
 # After a usage limit, a child in flight is not triaged again to join its epic's feature batch: EP-7's
 # triage ends only once EP-8's limit has been said.
-rec EP-7 A '"epic":{"key":"EP-1","summary":"a feature"}'; gate EP-7 admit.out '^not admitted EP-8'; rec EP-8 A; cp "$T/recs/U-1.limit" "$T/recs/EP-8.limit"
+rec EP-7 A '"epic":{"key":"EP-1","summary":"a feature"}'; gate EP-7 admit.out '^not admitted EP-8'; rec EP-8 A; cp "$T/usage.limit" "$T/recs/EP-8.limit"
 rm -f "$T/triage.calls"; out=$(TRIAGE_K=2 config yes '`none`'; DESK_MEM_AVAIL_GB=64 admit EP-7 EP-8 --by ben); rc=$?
 check "DS-506 AC4: after a usage limit, a child is not triaged again to join its epic's feature batch, and is named to admit again" \
   '[ $rc -eq 11 ] && [ "$(count "$T/triage.calls")" = 2 ] && [ "$(eget EP-1 tickets.EP-7)" = undefined ] && grep -qx "not triaged (usage limit, resets 2027-01-15 08:00 UTC): EP-7: run /desk-admit EP-7 again once the limit lifts" <<< "$out"'
 # An epic's child, triaged in its new feature batch, stops at the usage limit: no triage starts after it.
-rec EQ-1 A '"type":"Epic","branch":"feat/EQ-1-limited"'; rec EQ-2 A; printf 'EQ-2\n' > "$T/children/EQ-1"; cp "$T/recs/U-1.limit" "$T/recs/EQ-2.batchlimit"
+rec EQ-1 A '"type":"Epic","branch":"feat/EQ-1-limited"'; rec EQ-2 A; printf 'EQ-2\n' > "$T/children/EQ-1"; cp "$T/usage.limit" "$T/recs/EQ-2.batchlimit"
 rec EQ-3 A; rec EQ-4 A
 rm -f "$T/triage.calls"; out=$(TRIAGE_K=1 config yes '`none`'; admit EQ-1 EQ-3 EQ-4 --by ben); rc=$?
 check "DS-506 AC4: a usage limit in an epic's child triage starts no more triages, and the epic is named to admit again" \
   '[ $rc -eq 11 ] && [ "$(tr "\n" " " < "$T/triage.calls")" = "EQ-1 EQ-2 " ] && [ ! -e "$EB/EQ-1" ] && grep -q "^not admitted EQ-1: an epic, and its feature batch was not started: child EQ-2 could not be triaged (.*weekly usage limit.*); batch EQ-1 discarded: run /desk-admit EQ-1 again once the limit lifts$" <<< "$out" && grep -qx "not triaged (usage limit, resets 2027-01-15 08:00 UTC): EQ-3 EQ-4: run /desk-admit EQ-3 EQ-4 again once the limit lifts" <<< "$out"'
 # Past a usage limit, a ticket another batch holds is still said to be there, not named to triage again.
-rec EQ-5 A; rec EQ-6 A; cp "$T/recs/U-1.limit" "$T/recs/EQ-5.limit"
+rec EQ-5 A; rec EQ-6 A; cp "$T/usage.limit" "$T/recs/EQ-5.limit"
 out=$(TRIAGE_K=1 config yes '`none`'; admit EQ-5 EP-3 EQ-6 --by ben); rc=$?
 check "DS-506 AC4: after a usage limit, a ticket in another batch is told as ever, and only the rest are named" \
   '[ $rc -eq 11 ] && grep -q "^not admitted EP-3: EP-3 is in batch EP-1" <<< "$out" && grep -qx "not triaged (usage limit, resets 2027-01-15 08:00 UTC): EQ-6: run /desk-admit EQ-6 again once the limit lifts" <<< "$out"'
@@ -1758,7 +1923,7 @@ pool 3; out=$(DESK_MEM_AVAIL_GB=64 admit FA FB FC --by ben); rc=$?
 check "DS-506 AC3: a failed triage refuses that ticket with its reason and admits every other" \
   '[ $rc -eq 11 ] && grep -qx "not admitted FB: triage failed: triage: claude exited 1: fix it and run /desk-admit FB again" <<< "$out" && [ "$(qget tickets.FA.state)" = triaged ] && [ "$(qget tickets.FC.state)" = triaged ] && [ "$(qget tickets.FB)" = undefined ]'
 # AC4: LA stops at the usage limit while LB is still in flight, ending once LA's limit is said; LC to LE never start.
-for k in LA LB LC LD LE; do rec "$k" A; done; cp "$T/recs/U-1.limit" "$T/recs/LA.limit"
+for k in LA LB LC LD LE; do rec "$k" A; done; cp "$T/usage.limit" "$T/recs/LA.limit"
 pool 2; gate LB admit.out '^not admitted LA'; out=$(DESK_MEM_AVAIL_GB=64 admit LA LB LC LD LE --by ben); rc=$?
 check "DS-506 AC4: after a usage limit no triage starts, and the one in flight finishes and is admitted" \
   '[ $rc -eq 11 ] && [ "$(sort "$T/triage.calls" | tr "\n" " ")" = "LA LB " ] && [ "$(qget tickets.LB.state)" = triaged ]'
@@ -2108,8 +2273,4 @@ check "DS-1136 AC4: a by-hand admission, which fills what triage drafted, says s
 check "DS-1136: an admission naming no base leaves its triage on the batch's own base (no DESK_TRIAGE_BASE)" \
   'grep -qx "RH-3 standing base=none free=0" "$T/triage.base" && grep -qx "RH-2 standing base=none free=0" "$T/triage.base"'
 
-out=$(cat "$T/gate.timeouts" 2>/dev/null)
-check "no triage gate timed out: each case ran in the order its gates set" '[ -z "$out" ]'
-
-echo "$PASS checks passed, $FAIL failed"
-[ "$FAIL" -eq 0 ]
+finish

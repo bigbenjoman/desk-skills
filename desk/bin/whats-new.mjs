@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BEHAVIOURS, behaviourOf } from './behaviours.mjs';
 import { readFileSync } from 'node:fs';
-import { deskHome, forgetMachineProfile, machineBehaviour, machineProfilePath } from './desk-env.mjs';
+import { CONFIG_ROWS, deskHome, forgetMachineProfile, machineBehaviour, machineProfilePath, repoBehaviours } from './desk-env.mjs';
 import { writeJsonAtomic } from './dir-lock.mjs';
 import { localDay, profileValue, readProfile } from './machine.mjs';
 
@@ -55,15 +55,43 @@ export function alreadyOn(name, { file = whatsNewFile(), day = localDay() } = {}
   return `${name} is already on here.`;
 }
 
-// Each listed row with its value on this computer (machineBehaviour): -> [{ ...row, value, source }]
-export const withValues = (rows, valueOf = machineBehaviour) => rows.map((r) => { const v = valueOf(r.name); return { ...r, value: v.value, source: v.source }; });
+// Where a value comes from, in the words the tab uses.
+const SOURCE_WORDS = { 'machine config': 'machine profile' };
+const sourceWords = (s) => SOURCE_WORDS[s] ?? s;
+const repoName = (x) => String(x.ghRepo ?? x.slug).split('/').pop();
+// A repo setting's row in a repo's desk config, as `§<section> <row>`, or null for a machine setting.
+export const configRowOf = (name) => { const c = CONFIG_ROWS[name]; return c ? `§${c.section} ${c.row}` : null; };
+
+// What HERE reads for a setting: `v` is its machine value, `per` each configured repo's (repoBehaviours)
+// for a repo setting, else null. Repos that agree are named once, and all of them as "all repos".
+// -> { value, source, here }, value 'mixed' where the repos differ.
+export function hereOf(v, per) {
+  if (!per?.length) return { value: v.value, source: v.source, here: `${v.value} (${sourceWords(v.source)})` };
+  const groups = [];
+  for (const p of per) {
+    const g = groups.find((x) => x.value === p.value && x.source === p.source);
+    if (g) g.repos.push(repoName(p)); else groups.push({ value: p.value, source: p.source, repos: [repoName(p)] });
+  }
+  const where = (g) => (groups.length === 1 && per.length > 1 ? 'all repos' : g.repos.join(', '));
+  const here = groups.map((g) => `${g.value} in ${where(g)} (${sourceWords(g.source)})`).join('; ');
+  const values = new Set(groups.map((g) => g.value));
+  return { value: values.size === 1 ? groups[0].value : 'mixed', source: groups.length === 1 ? groups[0].source : 'repo by repo', here };
+}
+
+// Each listed row with its value here: a machine setting's from this computer's machine profile, a repo
+// setting's from each configured repo, as `desk-env diff` run there reads it.
+// -> [{ ...row, value, source, here, configRow }]
+export const withValues = (rows, valueOf = machineBehaviour, reposOf = repoBehaviours) => rows.map((r) => {
+  const per = r.where === 'repo' ? reposOf(r.name) : null;
+  return { ...r, ...hereOf(valueOf(r.name), per), configRow: r.where === 'repo' ? configRowOf(r.name) : null };
+});
 
 // A row's detail, as enter shows it: what it does, where it is set, and what reads it here.
 export function detailText(r) {
   const where = r.where === 'repo'
-    ? 'A repo setting. o sets it in this computer\'s machine profile, for every repo whose config leaves it unset; a repo that sets it keeps its own value.'
+    ? `A repo setting. o sets it in this computer's machine profile, for every repo whose config leaves it unset; a repo that sets it keeps its own value. To set it in one repo, edit ${r.configRow ?? 'its row'} in that repo's desk config.`
     : 'A machine setting, in this computer\'s machine profile.';
-  return `${r.name}, shipped ${r.shipped}: ${r.what}.\n${where} Here it reads ${r.value}, from ${r.source}.`;
+  return `${r.name}, shipped ${r.shipped}: ${r.what}.\n${where} Here it reads ${r.here ?? `${r.value}, from ${r.source}`}.`;
 }
 
 const DESK_ENV = join(dirname(fileURLToPath(import.meta.url)), 'desk-env-cli.mjs');

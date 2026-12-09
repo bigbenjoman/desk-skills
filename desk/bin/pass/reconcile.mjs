@@ -17,6 +17,7 @@
 //   tracker {key}     -> the ticket's Jira status category, or null where it cannot be read
 //   evidence {key}    -> {head, base}: a failed ticket's branch head and the base's head, each null unread
 //   pr-state {pr}     -> { state: OPEN | CLOSED | MERGED, mergedAt }, or null unread
+//   edge-owner {key, blocker} -> the wait graph's { owner, outside } for blocker of held ticket key
 //   worktree {wt, pr} -> { users, dirty, unpushed, branch, head, onPr } (settle.mjs worktreeRead), null where unread
 //   issue {key}       -> settle.mjs issueOf of the issue, { exists: false } where Jira has no such issue,
 //                        or null unread
@@ -57,8 +58,37 @@ import { releaseLanded, closeSuperseded, adoptPr, adoptedOf, notDeskPr, dropWork
   CLOSE_GRANT, DROP_WORKTREE,
   linkMirror, blockedByLines, LINK_MIRROR, LINK_GRANT, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from './settle.mjs';
 import { projectOf } from '../link-requests.mjs';
+import { DEAD_ROOTS_ROW, personMoves } from '../wait-graph.mjs';
 
 export { MASTER_ROW, RULES, KEYED_WAITS, ruleModes, modesUnder, anyRule, keysNamed } from '../reconcile-modes.mjs';
+
+// What each rule recommends the person do with an item it raises to them: its settle refused, or, for
+// the retry rule, its retries spent. Written per rule, never by a model; <KEY> is the item's ticket and
+// <OPTION> the option its settle would have taken.
+export const RECOMMENDS = Object.freeze({
+  'reconcile-done-merged': 'record it done: its own PR merged and it is Done in Jira',
+  'reconcile-person-step': 'drop it from the batch and clear its not-now: your step is Done in Jira',
+  'reconcile-landed-hold': 'release its hold: every blocker it waits on is on the base',
+  'reconcile-typed-clears': 'restate its clears-when as <OPTION>, the one ticket it waits on, or as none',
+  'reconcile-retry': 'read its log, then finish it by hand or drop it; requeue it (queue.mjs requeue <KEY>) only once the failure is understood',
+  [KEYED_WAITS]: 'settle <KEY> by hand, as everything it waits on has merged: requeue its park (queue.mjs requeue <KEY>), or take it on yourself where it is lane C or D or the ask gate put it to you, or close its ask; then clear its not-now',
+  'reconcile-put-off-cleared': 'clear its put-off by hand (not-now.mjs clear <KEY> "<its question>"): it holds nothing now',
+  // The settle verbs (pass/settle.mjs) run through the same settle handler, so a refused one is raised too.
+  [RELEASE_LANDED]: 'release its hold: every blocker it waits on is on the base',
+  [CLOSE_SUPERSEDED]: 'close its PR unmerged: another PR for <KEY> merged and supersedes it',
+  [LINK_MIRROR]: '<OPTION> by hand with desk-jira, so its Blocks links match its "Blocked by" lines, or change the line',
+  [ADOPT_PR]: '<OPTION> by hand: first queue.mjs set <KEY> with result.pr and branch as the kept PR’s, and draft_pr=null where it names the other, then gh pr close the other unmerged; the PR kept holds every commit of the one closed',
+  [DROP_WORKTREE]: 'remove its worktree and branch by hand (git worktree remove, then git branch -D): <KEY> is finished and its worktree holds nothing a remote lacks',
+});
+// An item rule `rule` raises for `{key, option}`: {ok: true, line} with the rule's recommendation after
+// `line`, or {ok: false, why} where the rule defines none or its text needs an option the item lacks,
+// so no item reaches the person without one.
+export function raisedItem(rule, { key, option = null }, line, recommends = RECOMMENDS) {
+  const rec = String(recommends[rule] ?? '').trim();
+  if (!rec) return { ok: false, why: `rule ${rule} defines no recommendation, so its item was refused` };
+  if (rec.includes('<OPTION>') && !option) return { ok: false, why: `rule ${rule}'s recommendation names the option it settles, and its item gave none, so it was refused` };
+  return { ok: true, line: `${line} — Recommended: ${rec.replaceAll('<KEY>', key).replaceAll('<OPTION>', option ?? '')}` };
+}
 
 // A failed ticket is requeued on a timer at most twice per ticket, failure class and head, the first
 // RETRY_WAIT_MS[0] after the pass that first saw the failure; the failure after those is the person's.
@@ -170,6 +200,23 @@ function* noteOnce(s, rule, id, key, line) {
 }
 // Landed holds are released by the settle verb where its row is not off, else by the reconcile rule.
 const landedRule = (s) => ((s.modes[RELEASE_LANDED] ?? 'off') !== 'off' ? RELEASE_LANDED : 'reconcile-landed-hold');
+// Under config §3b wait-graph-dead-roots, a landed blocker whose next move the wait graph gives the person
+// (`edge-owner`) is the person's edge, and the pass never releases the hold on it; one outside every batch
+// that has landed has no move left, so it is desk's. An owner that could not be read keeps the hold. At
+// shadow it is said once and the hold goes on as before. -> whether the hold is kept.
+function* personEdge(t, by, s, rule) {
+  const mode = s.deadRoots ?? 'off';
+  if (mode === 'off') return false;
+  for (const p of by) {
+    const o = yield { type: 'edge-owner', key: t.key, blocker: p };
+    if (o && !personMoves(o)) continue;
+    const line = o ? `${p} is yours to move next in the wait graph, so the pass never releases ${t.key} from it`
+      : `who moves ${p} next could not be read from the wait graph, so ${t.key} is not released from it this pass`;
+    yield* noteOnce(s, rule, `${t.key}|person-edge|${p}|${mode}`, t.key, mode === 'on' ? `hold kept: ${line}` : `(shadow ${DEAD_ROOTS_ROW}) would keep the hold: ${line}`);
+    if (mode === 'on') return true;
+  }
+  return false;
+}
 function* landedHold(t, s, truths) {
   if (!isHeld(t) || stoppedHold(t) || dateHeld(t) || claimed(t)) return false;
   const by = blockersOf(t);
@@ -179,6 +226,7 @@ function* landedHold(t, s, truths) {
   const ask = { question: `${t.key} was held behind ${by.join(', ')}, and ${what}: release it?`, option: 'release it' };
   if (rule !== RELEASE_LANDED) {
     for (const p of by) if (!(yield* hasLanded(t, p, s, truths))) return false;
+    if (yield* personEdge(t, by, s, rule)) return false;
     const released = yield* settle(s, rule, { id: `${t.key}|${by.join(',')}`, key: t.key, verb: 'release', category: 'engineering',
       would: `would release its hold: ${what}`, did: `hold released: ${what}`, ...ask });
     if (released) yield* liftPutOffs(s, t.key, 'held');
@@ -194,6 +242,7 @@ function* landedHold(t, s, truths) {
   const st = { key: t.key, base: s.base, blockers: [...read, ...by.slice(read.length).map((key) => ({ key, landed: null }))] };
   const pre = releaseLanded.preconditions(st);
   if (!pre.ok) { yield* noteOnce(s, rule, `${t.key}|unmet|${pre.why}`, t.key, `hold kept: ${pre.why}`); return false; }
+  if (yield* personEdge(t, by, s, rule)) return false;
   const ran = ranId(rule, t.key, [...by].sort().join(','));
   // Held again since the release, by a person, when the ticket was written after it: one unchanged since
   // (`was`, its updated_at at the release) is a release whose queue write was lost, so it runs again.
@@ -634,7 +683,9 @@ function* retry(t, s, ledger) {
   }
   const at = String(ev.head).slice(0, 9);
   if (r.failures >= FAILURES_MAX) {
-    const line = `${t.key}: FAILED ${r.failures} times (${cause}) at head ${at}: ${why} — requeue it (queue.mjs requeue ${t.key}), finish it by hand, or drop it`;
+    const item = raisedItem('reconcile-retry', { key: t.key }, `${t.key}: FAILED ${r.failures} times (${cause}) at head ${at}: ${why}`);
+    if (!item.ok) { yield { type: 'note', rule: 'reconcile-retry', id: `${t.key}|refused`, key: t.key, line: item.why }; return; }
+    const { line } = item;
     if (r.raised !== r.sig) {
       const raised = yield* settle(s, 'reconcile-retry', {
         id: `${t.key}|${cause}|${r.head}|${r.sig}|raise`, key: t.key, verb: 'raise', category: 'engineering',
