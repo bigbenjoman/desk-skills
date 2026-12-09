@@ -37,9 +37,10 @@ import { set, say } from './shared.mjs';
 import { stepRole, ownerOf, ownersFor, rowIsPerson, routeStep, settleStep, settledRoute, roleLabel, redecideByRole, TICKET_ROLE } from '../route-step.mjs';
 
 // A park this step may act on: the worker's own park, on a tracker ticket, that no session, gate or
-// gated write has, and no hold or batch-level park stands behind.
-const routable = (t, s) => t.state === 'parked' && !isHeld(t) && !spinePark(t) && !leftPark(t) && !planPark(t)
-  && !t.park?.claim?.session && !t.park?.gate?.asked && !t.park?.approve && s.trackerKeys.has(t.key);
+// gated write has, and no hold or batch-level park stands behind. A parked ticket with no park record
+// (one held behind another, held_by) has no step to route.
+const routable = (t, s) => t.state === 'parked' && !!t.park && !isHeld(t) && !spinePark(t) && !leftPark(t) && !planPark(t)
+  && !t.park.claim?.session && !t.park?.gate?.asked && !t.park?.approve && s.trackerKeys.has(t.key);
 // A ticket done on an open PR whose review gaps this step may act on: one the snapshot found held on
 // them (gapHeld), or one already routed for its current PR, on a tracker ticket with no hold.
 const gapStepOf = (t) => (t.gap_step && t.result?.pr != null && Number(t.gap_step.pr) === Number(t.result.pr) ? t.gap_step : null);

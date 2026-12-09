@@ -281,6 +281,14 @@ const gapSnap = (tk, more = {}) => snap(byKey(tk), { gapHeld: new Set([tk.key]),
   t('a dry run routes nothing and records nothing', j([types(as).includes('route'), sets(as)]), j([false, []]));
 }
 
+// A parked ticket with no park record (held behind another by held_by, as the other-repo hand-over
+// leaves one) has no step to route, and does not stop the step for the tickets after it.
+{
+  const held = { key: 'SV-8', state: 'parked', lane: 'A', held_by: 'SV-9', park: null };
+  const as = drive(snap(byKey(held, parked('SV-1', 'A design call: which layout?'))));
+  t('a parked ticket with no park routes nothing, and the next park is still routed', j([as.some((a) => a.key === 'SV-8'), field(as, 'park.routed')?.to]), j([false, 'Joni Park']));
+}
+
 // The decision starts no process and writes no file.
 {
   const { out, threw, calls } = withNoIo(() => [
