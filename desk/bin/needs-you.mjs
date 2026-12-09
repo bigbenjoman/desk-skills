@@ -522,6 +522,7 @@ import {
 import { blockersOf } from './queue-states.mjs';
 import { readArchive } from './queue-store.mjs';
 import { raiseLine } from './raise-holds.mjs';
+import { earlierAnswerLine } from './recorded-answers.mjs';
 import { prsNaming } from './recoveries.mjs';
 import { stallOf } from './repo-stall.mjs';
 import {
@@ -3024,7 +3025,9 @@ function itemOf(r, x, reads = null, finds = reads) {
     const approval = t.park?.approve?.body ? 'Its exact text awaiting approval follows this line: show it verbatim before you ask.' : '';
     // park.stale explains a condition the pass recorded none; once a new one is recorded it no longer applies.
     const stale = t.park?.stale && t.park.clears_when?.kind === 'none' ? `${capital(t.park.stale)}.` : '';
-    const noteWith = (extra = '') => [stale, t.park?.unpushed ? `${capital(t.park.unpushed)}.` : '', extra, approval].filter(Boolean).join(' ') || undefined;
+    // The person's answer to the same ticket, cause and subject that the pass did not apply, and why.
+    const earlier = r.stateDir ? earlierAnswerLine(r.stateDir, t) : null;
+    const noteWith = (extra = '') => [stale, t.park?.unpushed ? `${capital(t.park.unpushed)}.` : '', earlier, extra, approval].filter(Boolean).join(' ') || undefined;
     const note = noteWith();
     // A worker's park names where the resume after it starts (handoff.mjs requeueStage).
     const at = requeueStage(t)?.stage;

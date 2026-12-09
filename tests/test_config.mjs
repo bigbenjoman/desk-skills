@@ -1069,6 +1069,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'wait-graph-dead-roots|3b|Wait graph: dead roots', // DS-1140
     'reconcile-keyed-waits|3b|Reconcile: waits on landed work', // DS-1109
     'settle-adopt-pr|3b|Settle: adopt the containing PR', // DS-1119
+    'apply-recorded-answers|3b|Apply recorded answers', // DS-1120
     'auto-unblock|3b|Auto-unblock', "unblock-base-move|3b|Unblock: move to the blocker's base", // DS-1138
     'settle-sweep-redo|3b|Settle: rebuild conflicting sweeps', // DS-1197
   ];

@@ -870,6 +870,7 @@ export const ROWS = Object.freeze([
   v('wait-graph-dead-roots', '3b', 'Wait graph: dead roots', 'off-shadow-on', 'shadow', dflt('off')),
   v('settle-sweep-redo', '3b', 'Settle: rebuild conflicting sweeps', 'off-shadow-on', 'shadow', dflt('off')),
   v('settle-adopt-pr', '3b', 'Settle: adopt the containing PR', 'off-shadow-on', 'shadow', dflt('off')),
+  v('apply-recorded-answers', '3b', 'Apply recorded answers', 'off-shadow-on', 'shadow', dflt('off')),
   v('promotion-owner', '3b', 'Promotion owner', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('promotion-lag-cap', '3b', 'Promotion lag cap (hours)', 'number', '24', dflt('24')),
   v('promotion-merge', '3b', 'Promotion merge', 'yes-no', 'no', dflt('no')),

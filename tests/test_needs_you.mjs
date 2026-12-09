@@ -1349,6 +1349,14 @@ t('DS-497 AC1 a ticket requeued off its park and held by its worktree is one ite
 t('DS-497 AC1 a parked ticket with unpushed commits keeps its park\'s item, with them as its note',
   `${yList.filter((l) => l.startsWith('ypsilon Y-2 ')).length} ${yItems()['Y-2'].kind} ${yLine('Y-2').includes(`${refused} Its worktree /w/Y-2 has 1 commit(s) not on origin.`)} ${yItems()['Y-2'].actions[0][0]}`, '1 parked true resume');
 t('a park with nothing unpushed has no note', yItems()['Y-4'].note, undefined);
+// DS-1120 AC2: the person answered the same ticket, cause and subject on other evidence, so the pass did
+// not apply it, and the item shows that earlier answer and why.
+{
+  const { recordAnswer } = await import('../desk/bin/recorded-answers.mjs');
+  recordAnswer(join(env.HOME, '.desk-autopilot', 'acme__ypsilon'), { ticket: 'Y-4', park: { question: 'which plan?', inputs: { plan: 'v1' } }, text: 'the annual plan', by: 'person', at: '2026-12-01T09:00:00.000Z' });
+  t('DS-1120 AC2 a park whose evidence changed since the person answered it shows their earlier answer, not applied', yItems()['Y-4'].note,
+    'You answered this on 2026-12-01: "the annual plan". Not applied: its evidence has changed since.');
+}
 
 // ---- DS-864: a park waiting on a commit its branch has moved past is the person's, saying why.
 {

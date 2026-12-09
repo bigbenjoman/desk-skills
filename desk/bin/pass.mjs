@@ -13,6 +13,7 @@ import {
 import { liveWaiters } from './admit-ledger.mjs';
 import {
   LOG as ASK_GATE_LOG,
+  NO_CAPABILITY,
   effectiveMode,
   gateOf,
   limitsOf,
@@ -798,6 +799,7 @@ import {
   anyRule,
   decideReconcile,
   putOffCleared,
+  raisedItem,
   ruleModes,
 } from './pass/reconcile.mjs';
 import {
@@ -1075,6 +1077,13 @@ import {
   pruneReadRepos,
   refreshReadRepos,
 } from './read-repos.mjs';
+import {
+  MODE_ROW as RECORDED_ROW,
+  appliedCategory,
+  applyMode,
+  matchRecorded,
+  shadowOnce,
+} from './recorded-answers.mjs';
 import {
   RECOMMENDS_MARK,
   mergedNaming,
@@ -2285,6 +2294,9 @@ function shadowAskGate(t, question, log, recommended) {
     gate: afterLastPark(log, 'AUTOPILOT_PARK_GATE'),
     recommended,
   });
+  // The capability the worker names is kept on the park at every mode, so no recorded answer is applied
+  // to it (recorded-answers.mjs neverApplies), an ac-change included.
+  if (fields.capability && fields.capability !== NO_CAPABILITY && !DRY) q('set', t.key, `park.capability=${fields.capability}`);
   // The limits and the month's spend come from desk-spend.mjs, the same rows and ledger `desk-spend
   // reserve` grants against.
   let ledger = [];
@@ -3424,7 +3436,7 @@ const RECONCILE_VERBS = {
   release: (a) => {
     const { set, front } = releaseSteps(a.key, ['held_outside=null', 'outside_read=null']);
     if (!set.ok) return set.out;
-    if (!front.ok) report.failed.push(`${a.key}: released, but not moved to the front (${lastLine(front.out)})`);
+    if (!front.ok) report.failed.push(`${a.key}: released, but not moved to the front (${lastLine(front.out)}) — Recommended: move it to the front (${E.releaseCommand(a.key).split(', then ')[1]}); it is released, so it runs in turn meanwhile`);
     return null;
   },
   set: (a) => { const r = qTry(['set', a.key, ...a.fields]); return r.ok ? null : r.out; },
@@ -3466,7 +3478,7 @@ const RECONCILE_VERBS = {
   },
   'drop-worktree': (a) => {
     const r = removeFinished(a, (args) => shOut('git', ['-C', MAIN, ...args]));
-    if (r.branchLeft) report.failed.push(`${a.key}: its worktree ${a.wt} was removed, but not its branch ${a.branch} (${lastLine(r.branchLeft)})`);
+    if (r.branchLeft) report.failed.push(`${a.key}: its worktree ${a.wt} was removed, but not its branch ${a.branch} (${lastLine(r.branchLeft)}) — Recommended: check it holds no commit off origin (git -C ${MAIN} log ${a.branch} --not --remotes=origin prints nothing), then delete it by hand (git -C ${MAIN} branch -D ${a.branch}); only the head read before, ${a.head}, was checked to be on origin`);
     return r.refused;
   },
 };
@@ -3554,7 +3566,13 @@ if (anyRule(RECONCILE_MODES)) {
           return false;
         }
         const why = RECONCILE_VERBS[a.verb](a);
-        if (why) { report.failed.push(`${a.key}: reconcile ${a.rule} was refused (${lastLine(why)})`); return false; }
+        if (why) {
+          const item = raisedItem(a.rule, a, `${a.key}: reconcile ${a.rule} was refused (${lastLine(why)})`);
+          // A refusal always reaches the person: one whose rule gives no recommendation says so rather than going unseen.
+          report.failed.push(item.ok ? item.line : `${a.key}: reconcile ${a.rule} was refused (${lastLine(why)}), with no recommendation: ${item.why}`);
+          if (!item.ok) reconcileLog(a, item.why);
+          return false;
+        }
         reconcileLog(a, a.did);
         // A quiet settle tells the person nothing: it is in reconcile.jsonl only.
         if (a.quiet) return true;
@@ -3891,6 +3909,39 @@ function settleDecisionsAsk(t) {
   return true;
 }
 
+// A park asking what the person already answered for the same ticket, cause class and subject, on the
+// same evidence (recorded-answers.mjs): their answer is applied (answer.mjs --apply), the ticket
+// requeued, and the call listed under Taken for you. Config §3b apply-recorded-answers: at shadow the
+// pass says once what it would apply and changes nothing.
+const RECORDED_MODE = applyMode(E.configValue(RECORDED_ROW));
+function applyRecordedAnswer(t) {
+  if (RECORDED_MODE === 'off') return false;
+  if (t.park.since && answered(STATE, { ticket: t.key, at: t.park.since })) return false;
+  const m = matchRecorded(STATE, t);
+  if (m?.verdict !== 'apply') return false;
+  const what = `your answer of ${String(m.entry.at).slice(0, 10)} ("${m.entry.answer}") to the same ticket, cause and subject, its evidence unchanged`;
+  if (RECORDED_MODE !== 'on') {
+    try {
+      if (shadowOnce(STATE, m.id, m.evidence, PASS_AT)) report.clears.push(`recorded answers (shadow): ${t.key}: would apply ${what}`);
+    } catch (e) { report.clears.push(`recorded answers (shadow): ${t.key}: not said (${lastLine(e.message)})`); }
+    return false;
+  }
+  flushQueue();
+  const ans = shOut('node', [join(BIN, 'answer.mjs'), '--apply', t.key]);
+  if (!ans.ok) { report.failed.push(`${t.key}: ${what} was not applied (${lastLine(ans.out)}) — Recommended: answer it yourself; the next pass tries the recorded answer again only if nothing was saved`); return false; }
+  const rq = qRun(['requeue', t.key]);
+  if (!rq.ok) {
+    const rec = `Recommended: requeue it (queue.mjs requeue ${t.key}): the answer is in its briefing`;
+    q('set', t.key, `park.recovery=${JSON.stringify(`its recorded answer was applied, but the requeue was refused (${lastLine(rq.out)}). ${rec}`)}`);
+    report.recovered.push(`${t.key}: applied ${what}, but the requeue was refused (${lastLine(rq.out)}): left parked. ${rec}`);
+    return true;
+  }
+  const decision = { question: t.park.question, options: [m.entry.answer, 'ask you again'], chose: m.entry.answer, category: appliedCategory(t.park) };
+  appendDecisions([{ ...decisionEntry({ decision, ticket: t.key, run: `recorded-answer:${PASS_AT}`, repo: GH_REPO, pr: null, at: PASS_AT, source: 'recorded-answer' }), rule: RECORDED_ROW }], STATE);
+  report.recovered.push(`${t.key}: applied ${what}, and requeued; listed under Taken for you`);
+  return true;
+}
+
 // A take call parked with a recommended option: answer it with that option, requeue, log the call. One
 // the pass may not take applies by default at the first check-in pass after a digest listed it, where
 // the ticket's question-handling arm says so (question-arms.mjs defaultsAtCheckin): logged so the
@@ -3968,6 +4019,7 @@ for (const t of DRY ? [] : Object.values(queue().tickets)) {
   if (settleDecisionsAsk(t)) continue;
   if (recorded(t.park?.clears_when)) continue;
   if (finishPush(t)) continue;
+  if (applyRecordedAnswer(t)) continue;
   takeRecommended(t);
 }
 // A ticket left `queued` beside its triage record for a pass interval or more was added and never
