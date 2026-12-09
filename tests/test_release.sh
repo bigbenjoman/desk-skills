@@ -14,7 +14,7 @@ mkdir -p "$T/home" "$T/desk" "$T/state"
 export HOME="$T/home" GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1; : > "$GIT_CONFIG_GLOBAL"
 git config --global user.email t@example.com; git config --global user.name t
 unset DESK_REPO_OVERRIDE DESK_SLUG DESK_STATE DESK_REPO_DIR DESK_REPO_ROOT DESK_WORKTREES_DIR DESK_DEFAULT_BRANCH \
-  DESK_MAINT_NOW DESK_BOOT_TIME DESK_SOURCE_CHECKOUT DESK_RELEASE_CHECK_CMD DESK_RELEASE_MACOS_CMD
+  DESK_MAINT_NOW DESK_BOOT_TIME DESK_SOURCE_CHECKOUT DESK_RELEASE_CHECK_CMD DESK_RELEASE_MACOS_CMD DESK_RELEASE_RERUN_CMD
 PASS=0; FAIL=0; out=""
 check(){ if eval "$2"; then PASS=$((PASS+1)); echo "ok   $1"; else FAIL=$((FAIL+1)); echo "FAIL $1"; echo "     out: ${out:-}"; fi; }
 
@@ -61,6 +61,8 @@ stub(){ printf '#!/bin/sh\necho "$1" >> "%s/%s.calls"\nif [ -f "%s/%s.$1" ]; the
   "$T" "$1" "$T" "$1" "$T" "$1" "$T" "$1" > "$T/$1.sh"; echo "$2" > "$T/$1.state"; }
 stub check pending
 stub macos success
+# The re-run of a cancelled tests run (rerunTests): none to re-run, until the DS-1494 cases say otherwise.
+stub rerun none
 
 # The session registry (claude agents --json) and PR states (gh pr view <n> ... --json state,...) the
 # Stage 7 wait reads: $T/agents.json, unreadable while $T/registry.down exists, and $T/pr.<n>, else
@@ -90,7 +92,7 @@ chmod +x "$T/bin/claude" "$T/bin/gh"; export PATH="$T/bin:$PATH"
 printf '[{"sessionId":"s-live","pid":%s}]\n' "$$" > "$T/agents.json"
 
 export DESK_CONFIG="$T/config.md" DESK_HOME="$T/desk" DESK_AUTOPILOT_STATE="$T/state" DESK_QUEUE="$T/queue.json" \
-  DESK_SOURCE_CHECKOUT="$T/desk-src" DESK_RELEASE_CHECK_CMD="sh $T/check.sh" DESK_RELEASE_MACOS_CMD="sh $T/macos.sh" DESK_MAINT_DIR="$T/maint"
+  DESK_SOURCE_CHECKOUT="$T/desk-src" DESK_RELEASE_CHECK_CMD="sh $T/check.sh" DESK_RELEASE_MACOS_CMD="sh $T/macos.sh" DESK_RELEASE_RERUN_CMD="sh $T/rerun.sh" DESK_MAINT_DIR="$T/maint"
 printf '{"version":1,"batch":"r","tickets":{}}\n' > "$T/queue.json"
 cd "$T/repo" || exit 1
 calls(){ if [ -f "$T/$1.calls" ]; then wc -l < "$T/$1.calls" | tr -d ' '; else echo 0; fi; }
@@ -431,6 +433,46 @@ printf '{"week":"x","phase":"draining","since":"2026-10-27T10:59:00.000Z","windo
 printf '{"version":1,"batch":"r","tickets":{"R-2":{"key":"R-2","state":"running","stage":"3/9"}}}\n' > "$T/queue.json"
 step 2026-10-27T11:00:00Z
 check "AC8 an open window: the auto-release does nothing"   '[ "$(calls install)" = "$inst" ] && ! grep -q "release:" <<< "$out" && grep -q "maintenance: draining" <<< "$out"'
+
+# ---- DS-1494: the macOS lane passed a commit whose tests run on main was cancelled ----------------
+# d1 the lane passed, its tests run cancelled by a later push; p1 above it passed tests but not the
+# lane; the head is still pending. Nothing passed both, so nothing installs until d1's tests re-run.
+rm -f "$T/maint/maintenance.json"; printf '{"version":1,"batch":"r","tickets":{}}\n' > "$T/queue.json"
+echo none > "$T/macos.state"; echo pending > "$T/check.state"; echo busy > "$T/rerun.state"; was=$(installed)
+upstream d1; d1=$(originhead); lane "$d1"; echo cancelled > "$T/check.$d1"
+upstream p1; p1=$(originhead); pass "$p1"; upstream hd2; hd2=$(originhead)
+: > "$T/rerun.calls"; refetch; step 2026-10-28T08:50:00Z
+check "DS-1494 AC1 while a tests run on main is queued or running, the re-run waits and is not counted" \
+  '[ "$(cat "$T/rerun.calls")" = "$d1" ] && grep -q "release: main.s tests run on ${d1:0:12}, .* is re-run once no tests run on main is queued or running" <<< "$out"'
+: > "$T/rerun.calls"; echo rerun > "$T/rerun.state"
+step 2026-10-28T09:00:00Z
+check "DS-1494 AC1 the cancelled tests run of a commit the lane passed is re-run" \
+  '[ "$(installed)" = "$was" ] && [ "$(cat "$T/rerun.calls")" = "$d1" ] && grep -q "release: re-ran main.s tests run on ${d1:0:12}, which the macOS lane passed, and whose tests check has not passed (cancelled), once; it installs once that passes" <<< "$out"'
+step 2026-10-28T09:10:00Z
+check "DS-1494 AC1 it is re-run once" '[ "$(calls rerun)" = 1 ] && ! grep -q "re-ran" <<< "$out"'
+step 2026-10-29T08:49:00Z
+# fyi: the needs-you state folder the item and finding land in (release-watch.mjs fyiState: this repo's batch here).
+fyi(){ find "$HOME/.desk-autopilot" -name "$1" 2>/dev/null | head -1; }
+check "DS-1494 AC3 under 24 hours stalled: nothing is raised" '! grep -q "raised" <<< "$out" && [ -z "$(fyi findings.jsonl)" ]'
+step 2026-10-29T08:50:00Z
+check "DS-1494 AC3 24 hours with nothing installable raises a serious finding and a needs-you item naming what each candidate lacks" \
+  'grep -q "release: raised a serious desk finding and a needs-you item: desk-skills main ${hd2:0:12} has been ahead of the installed ${was:0:12} for 24h 0m with no commit that passed both .*: ${p1:0:12}, the newest commit whose tests check passed, lacks the macOS lane; ${d1:0:12}, passed by the macOS lane, lacks a passing tests check (cancelled, re-run once)" <<< "$out"'
+check "DS-1494 AC3 the finding is serious and the item is on the needs-you list" \
+  'grep -q "serious: releases stopped" "$(fyi findings.jsonl)" && grep -q "lacks the macOS lane" "$(fyi asks.json)"'
+step 2026-10-29T09:10:00Z
+check "DS-1494 AC3 raised once" '! grep -q "raised" <<< "$out" && [ "$(wc -l < "$(fyi findings.jsonl)" | tr -d " ")" = 1 ]'
+pass "$d1"; step 2026-10-29T09:20:00Z
+check "DS-1494 AC1 once the re-run passes, that commit is installed" '[ "$(installed)" = "$d1" ] && ! grep -q "\"stall\"" "$T/maint/release.json"'
+
+# DS-1494 AC2 through gh and the real jq: a scheduled run on main's head e2 tested e1, the newest commit
+# whose tests check passed, and its shard jobs' names say so.
+upstream e1; e1=$(originhead); pass "$e1"; upstream e2; e2=$(originhead)
+printf '[{"databaseId":601,"headSha":"%s"}]\n' "$e2" > "$T/macos-runs.json"
+printf '{"jobs":[{"name":"macOS plan","conclusion":"success"},{"name":"macOS shard 1/2 on %s","conclusion":"success"},{"name":"macOS shard 2/2 on %s","conclusion":"success"}]}\n' "$e1" "$e1" > "$T/jobs.601"
+: > "$T/ghrun.calls"; refetch
+out=$(DESK_RELEASE_MACOS_CMD='' DESK_MAINT_NOW=2026-10-29T09:30:00Z node "$B/maintenance.mjs" step 2>&1)
+check "DS-1494 AC2 a lane run on a newer head that tested an older commit passes the commit it tested" \
+  '[ "$(installed)" = "$e1" ] && [ "$(tr "\n" " " < "$T/ghrun.calls")" = "run list run view 601 " ]'
 
 echo "$PASS checks passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

@@ -4542,6 +4542,23 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
     `${/stays parked on .*Backend tests/.test(r3.line)} ${/no longer waiting on you/.test(r3.line)}`, 'true false');
 }
 
+// ---- DS-1458: a park routed to another person waits on them, listed for information in no count; a
+// park desk did not route names who could take its step.
+{
+  const routed = { to: 'Joni Park', role: 'designer', account: 'acc-joni', at: minsAgo(90), ask: 'Which layout for the pricing card?' };
+  put('route1458', { port: 4158, beat: 1, supervised: true, tickets: {
+    'RT-1': { state: 'parked', lane: 'A', park: { question: 'Which layout for the pricing card?', since: minsAgo(120), routed } },
+    'RT-2': { state: 'parked', lane: 'A', park: { question: 'Which wording for the empty state?', since: minsAgo(120), could_do: { to: 'Ben Lavender', role: 'product-owner' } } },
+  } });
+  const standing = () => loadRepos(Date.now(), 'route1458').find((r) => r.slug === 'acme__route1458' && r.batch == null);
+  const nc = N.needsCount(standing());
+  t('DS-1458 AC2 a routed park is not counted as the person\'s: it is listed for information', `${nc.rows.map((x) => x.t.key)} ${nc.fyi.map((s) => s.t.key)}`, 'RT-2 routed:RT-1');
+  const c = N.collect({ word: 'route1458' });
+  t('DS-1458 AC2 its line names who it waits on and since when', /^RT-1 waits on Joni Park \(Designer\) since \d{4}-\d\d-\d\d \d\d:\d\d UTC: desk routed it to them in Jira with the ask "Which layout for the pricing card\?"/.test(c.items.find((i) => i.kind === 'routed')?.need ?? ''), true);
+  t('DS-1458 AC4 a park desk did not route names who could take its step', c.items.find((i) => i.t.key === 'RT-2')?.note?.includes('Ben Lavender (Product owner) could take this step; desk did not route it'), true);
+  t('DS-1458 AC2 done on the routed item records nothing and is accepted', N.record({ word: 'route1458', ticket: 'routed:RT-1', action: 'done' }).ok, true);
+}
+
 // DS-609: a file an answer names is copied into the ticket's fixtures before the requeue.
 {
   const { openSync, ftruncateSync, closeSync } = await import('node:fs');
@@ -5868,6 +5885,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   world('shadow');
   t('DS-1140 at shadow needs-you lists no dead root', N.collect({ word: 'deadroot' }).items.some((i) => i.kind === 'dead-root'), false);
 }
+
 
 console.log(fails ? `\n${fails} check(s) did not pass` : '\nall passed');
 process.exit(fails ? 1 : 0);
