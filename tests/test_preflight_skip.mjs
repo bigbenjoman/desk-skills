@@ -42,6 +42,7 @@ const config = (name, levers, extra = '') => {
 | Key | Capability | Recommended | Your setting |
 |---|---|---|---|
 | \`autopilot-workers\` | Run detached headless workers | \`yes\` | \`yes\` |
+| \`opencode-go\` | The OpenCode Go models that may be sent repo content | \`no\` | \`kimi-k3.1-pro eu zero-retention\` |
 
 ## 3b. Cost and autonomy
 | Field | Recommended | Your setting |
