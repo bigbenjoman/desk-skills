@@ -2625,8 +2625,8 @@ function sweptRecords(slug, pr) {
       && batchSkip(slug, b.name, q, b.state) == null;
   });
 }
-// Each recorded PR once for its repo, on the standing batch where that one records it, else on a batch
-// the driver sweeps, so a PR a swept batch also records is not held for one it skips: [{ r, p }].
+// Each recorded PR once for its repo, on a batch the driver sweeps where one records it (the standing
+// batch first), else on one it skips, so a PR a swept batch also records is not held for one it skips: [{ r, p }].
 function ticketlessOnce(batches) {
   const seen = new Set();
   const rank = (x) => (batchSkip(x.slug, x.batch, x.q, x.stateDir) != null ? 2 : x.batch == null ? 0 : 1);

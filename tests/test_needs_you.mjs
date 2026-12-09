@@ -5375,13 +5375,20 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const e3 = empty1482('ticketed1482', 7484, granted1482, { supervised: true, tickets: { 'E-9': { state: 'triaged', lane: 'A' } } });
   t('DS-1482 a named batch handed over with a ticket is swept, so its PR still moves without you',
     `${e3.items.filter((i) => i.kind === 'ticketless').length} ${e3.moving.filter((m) => m.key === 'ticketless:12').length}`, '0 1');
-  // Recorded by two named batches the sweep skips: E-1 with no tickets and no merge approval, and E-2 with
+  // Recorded by two named batches the sweep skips: E-1 with no tickets (no batch approval), and E-2 with
   // ticket E-9 and merging approved but not handed over. Neither batch's loop merges it, so it stays the person's.
   const e5 = empty1482('skipped1482', 7486, granted1482, { tickets: {} }, [],
     { supervised: false, approved: { merge: true }, tickets: { 'E-9': { state: 'triaged', lane: 'A' } } });
   const e5Item = e5.items.find((i) => i.kind === 'ticketless' && i.t.key === 'ticketless:12');
   t('DS-1482 a PR an empty batch and a batch not handed over both record is listed once, naming the batch it skips',
     `${e5.items.filter((i) => i.kind === 'ticketless').length} ${e5.moving.filter((m) => m.key === 'ticketless:12').length} ${/it skips batch E-[12]: not handed over/.test(e5Item?.need ?? '')}`, '1 0 true');
+  // The person's case: with §3 merges not granted, E-1 (no tickets) has no merge grant at all, and E-2
+  // (ticket E-9, not handed over) has one only through its batch approval. The sweep runs neither, so
+  // the PR goes to no swept batch and stays on needs-you, once.
+  const e8 = empty1482('nogrant2b1482', 7490, { merge: 'ask', deploysProd: 'no', localReview: '/desk-review' }, { tickets: {} }, [],
+    { supervised: false, approved: { merge: true }, tickets: { 'E-9': { state: 'triaged', lane: 'A' } } });
+  t('DS-1482 an empty batch with no merge grant and a batch not handed over with E-9 and a grant: listed once, not moving',
+    `${e8.items.filter((i) => i.kind === 'ticketless' && i.t.key === 'ticketless:12').length} ${e8.moving.filter((m) => m.key === 'ticketless:12').length}`, '1 0');
   const e6 = empty1482('handed1482', 7487, granted1482, { tickets: {} }, [],
     { supervised: true, approved: { merge: true }, tickets: { 'E-9': { state: 'triaged', lane: 'A' } } });
   t('DS-1482 and once that batch is handed over, its loop merges it: no item',
