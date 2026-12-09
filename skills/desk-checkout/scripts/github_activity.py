@@ -9,6 +9,13 @@ leaves the merge to the person (both read against that repo's own config). For e
 everyone's (the latter only for a configured repo whose own §3 read-others is `yes`, or `ask`
 and passed with --include-others <slug>), so a post's merged count says whose PRs it means.
 
+Each merged PR of yours names the first release that carried it and that release's time, where a
+release is what its repo's config defines, read in this order: §4 Release tags (the first published
+GitHub release whose tag matches and holds the merge), §4 Production (the first successful GitHub
+deployment to a production environment that holds it), §4 Deploy workflow (the first successful run of
+that workflow on §0 Default branch that holds it). A repo with none of them set, or with no desk
+config, says "no release data", and a check-out makes no release claim for that PR.
+
 Issues are listed too: those you opened, closed or commented on in the window, in every repo read,
 grouped by scope, then repo, then label (or, with none, the title's `prefix:`, else a `#NNNN` or a
 title word shared with another such issue, else `other`). On a repo whose §4 Tracker is `none` they
@@ -33,6 +40,7 @@ Usage:
                      [--include-others <slug>]
 """
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -42,6 +50,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from urllib.parse import quote
 
 sys.dont_write_bytecode = True  # a __pycache__ in the installed skill reads as a user edit to install.sh
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -270,6 +279,102 @@ def pr_state(repo, number, cfg=None, login=None):
     return f"{'draft, ' if data.get('isDraft') else ''}{review}, {checks}" + (f"; {hold}" if hold else "")
 
 
+def unset(value):
+    """True for a config value that is unset, `none` or a TODO, as ship-times.mjs shipTargets reads one."""
+    v = (value or "").strip().strip("`")
+    return not v or re.match(r"(none|todo)\b", v, re.I) is not None
+
+
+# A production environment's name, as ship-times.mjs NAMED.prod reads one: `Production`, `prod`, `prod-eu`.
+PROD_ENV = re.compile(r"^prod(uction)?(?![a-z0-9])", re.I)
+STAGING_ENV = re.compile(r"(^|[^a-z])staging(?![a-z])", re.I)
+SLACK = timedelta(hours=1)  # clock slack: nothing made this long before the merge can hold it
+RELEASE_PAGES = 5
+
+
+def pages(path, rows_of, older):
+    """Rows of a newest-first GitHub list, page by page, until a short page or one whose last row
+    `older` says is from before the merge; raises GhFailed."""
+    out = []
+    for page in range(1, RELEASE_PAGES + 1):
+        rows = rows_of(json.loads(gh_call("api", f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}") or "null"))
+        out += rows
+        if len(rows) < 100 or older(rows[-1]):
+            break
+    return out
+
+
+def holds(repo, merge_sha, head):
+    """Whether commit or tag `head` contains merge_sha, read from GitHub's compare; raises GhFailed."""
+    data = json.loads(gh_call("api", f"repos/{repo}/compare/{merge_sha}...{quote(head, safe='')}") or "{}")
+    return data.get("status") in ("ahead", "identical")
+
+
+def deployed_at(statuses):
+    """When a deployment first succeeded, from its statuses (any order), or None where it never did
+    or its latest state other than inactive is not success (ship-times.mjs outcome)."""
+    ordered = sorted(statuses, key=lambda st: st.get("created_at") or "", reverse=True)
+    ended = next((st for st in ordered if st.get("state") != "inactive"), None)
+    if not ended or ended.get("state") != "success":
+        return None
+    return min(st["created_at"] for st in ordered if st.get("state") == "success")
+
+
+def first_release(repo, number, merged_at, cfg):
+    """The first release holding a merged PR, as the repo's config defines one (see the docstring):
+    `first release <name> at <time>`, `no release yet (<why>)`, `release not read (<why>)`, or
+    `no release data` where the config defines none."""
+    get = (lambda k: cfg.get(k)) if cfg else (lambda k: None)
+    tags, prod, workflow = get("release-tags"), get("production"), get("deploy-workflow")
+    if unset(tags) and unset(prod) and unset(workflow):
+        return "no release data"
+    merged = parse_time(merged_at)
+    since = merged - SLACK
+    try:
+        pr = json.loads(gh_call("api", f"repos/{repo}/pulls/{number}") or "{}")
+        merge_sha = pr.get("merge_commit_sha")
+        if not merge_sha:
+            return "release not read (no merge commit is known for it)"
+        if not unset(tags):
+            source = f"no published release tagged {tags} holds it"
+            rows = pages(f"repos/{repo}/releases", lambda r: r or [],
+                         lambda r: bool(r.get("published_at")) and parse_time(r["published_at"]) < since)
+            cands = sorted((r for r in rows if not r.get("draft") and r.get("published_at")
+                            and fnmatch.fnmatchcase(r.get("tag_name") or "", tags.strip("`"))
+                            and parse_time(r["published_at"]) >= since), key=lambda r: r["published_at"])
+            found = next(((r["tag_name"], r["published_at"]) for r in cands if holds(repo, merge_sha, r["tag_name"])), None)
+        elif not unset(prod):
+            source = "no successful production deployment holds it"
+            envs = pages(f"repos/{repo}/environments", lambda r: (r or {}).get("environments") or [], lambda r: False)
+            found = None
+            for name in [e["name"] for e in envs if PROD_ENV.search(e.get("name") or "") and not STAGING_ENV.search(e["name"])]:
+                rows = pages(f"repos/{repo}/deployments?environment={quote(name, safe='')}", lambda r: r or [],
+                             lambda r: parse_time(r["created_at"]) < since)
+                # Oldest first: the first success holding the merge is this environment's first release
+                # of it, and a monorepo's earliest over its production environments is the PR's.
+                for d in sorted((d for d in rows if parse_time(d["created_at"]) >= since), key=lambda d: d["created_at"]):
+                    if found and parse_time(d["created_at"]) >= parse_time(found[1]):
+                        break
+                    at = deployed_at(json.loads(gh_call("api", f"repos/{repo}/deployments/{d['id']}/statuses?per_page=100") or "[]"))
+                    if at and holds(repo, merge_sha, d["sha"]):
+                        if not found or parse_time(at) < parse_time(found[1]):
+                            found = (f"{d.get('environment') or name} deployment of {d['sha'][:7]}", at)
+                        break
+        else:
+            branch = (get("default-branch") or "main").strip("`")
+            source = f"no successful {workflow} run on {branch} holds it"
+            rows = pages(f"repos/{repo}/actions/workflows/{quote(workflow.strip('`'), safe='')}/runs?branch={quote(branch, safe='')}&status=success",
+                         lambda r: (r or {}).get("workflow_runs") or [], lambda r: parse_time(r["created_at"]) < since)
+            cands = sorted((r for r in rows if parse_time(r["created_at"]) >= since), key=lambda r: r["updated_at"])
+            found = next(((f"{workflow.strip('`')} run #{r.get('run_number', r.get('id'))} ({r['head_sha'][:7]})", r["updated_at"])
+                          for r in cands if holds(repo, merge_sha, r["head_sha"])), None)
+    except (GhFailed, ValueError, KeyError, TypeError) as e:
+        return f"release not read ({str(e) or type(e).__name__})"
+    if not found:
+        return f"no release yet ({source})"
+    return f"first release {found[0]} at {parse_time(found[1]).astimezone():%-d %b %H:%M}"
+
+
 def my_commits_in_window(repo, number, login, since, until):
     raw = gh("api", f"repos/{repo}/pulls/{number}/commits", "--paginate")
     count = 0
@@ -389,6 +494,7 @@ def main():
             events.append("opened")
         if within(merged_at):
             events.append("merged")
+            events.append(first_release(repo, pr["number"], merged_at, desk_repos.scope_for_repo_name(repo, repos)[1]))
         elif pr["state"] == "closed" and within(pr.get("closed_at")):
             events.append("closed unmerged")
         elif pr["state"] == "open":

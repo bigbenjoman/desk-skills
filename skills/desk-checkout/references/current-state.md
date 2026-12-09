@@ -31,27 +31,22 @@ seen by them.
 
 ## A claim about when a change reaches production
 
-**A claim about when a merged change reaches production** ("from the next deploy") **is read from
-the latest production deploy first**, in a repo the GitHub collector read:
+**A claim that a merged change is live, or when it reached production, names the first release the
+GitHub collector gave** on that PR's line, and that release's time: "live since v1.3.0, 15:35", never
+the latest deploy when an earlier release carried it. A release is what the PR's repo config defines,
+read in this order (`desk-env get release-tags`, `production`, `deploy-workflow`): a published GitHub
+release whose tag matches §4 Release tags, else a successful GitHub deployment to a production
+environment where §4 Production is set, else a successful run of §4 Deploy workflow on §0 Default
+branch. What the line says, and what the draft does with it:
 
-1. Its newest successful GitHub deployment to production. The list has no status filter and comes
-   newest first, so walk it:
-   `gh api -X GET "repos/<owner/name>/deployments" -f environment=production -f per_page=10`, and
-   for each deployment in turn read
-   `gh api -X GET "repos/<owner/name>/deployments/<id>/statuses" -f per_page=1` (its latest
-   status). Take the first whose latest status is `success`: a newer one that failed or is still
-   queued or in progress is skipped, never compared. The environment may be named `Production`.
-2. With no successful deployment found, the newest successful run of the deploy workflow on the
-   repo's default branch (§0 Default branch, `desk-env get default-branch`;
-   `gh workflow list --repo <owner/name>` names the workflow):
-   `gh run list --repo <owner/name> --workflow <file> --branch <default> --status success --limit 1 --json headSha,updatedAt`.
+- `first release <name> at <time>`: the change is live since then. Say so with that release, never
+  "from the next deploy".
+- `no release yet (<why>)`: no release since the merge holds it. It may be said as merged and not yet
+  released; never as live.
+- `no release data`: the repo's config defines no release (Release tags and Deploy workflow `none`,
+  Production unset or `none`), or the repo has no desk config. The line says only that it merged,
+  and the draft makes no release claim for it: not live, not waiting for a deploy.
+- `release not read (<why>)`: the line says only that it merged, and the claim goes under **Check
+  before posting** with why.
 
-The change is live when that deploy's commit contains the PR's merge commit
-(`gh pr view <n> --repo <owner/name> --json mergeCommit`, then
-`gh api "repos/<owner/name>/compare/<merge sha>...<deploy sha>" --jq .status` is `ahead` or
-`identical`). Then its line says it is live and since when, never "from the next deploy"; only a
-merge the latest deploy does not contain is still waiting for one.
-
-When neither read finds a deploy, the line says only that it merged, and the deploy claim goes
-under **Check before posting** with why ("no production deployment or deploy workflow run found in
-owner/repo").
+A PR merged after the collectors ran has no such line: read it the same way, or say only that it merged.
