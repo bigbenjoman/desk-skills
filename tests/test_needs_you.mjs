@@ -5251,7 +5251,13 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1514 AC3 while the base is red, a draft red on checks no §4 Required check names is not offered §4 Advisory checks', `${/Advisory/.test(d2?.need ?? '')} ${/or wait: main is red/.test(d2?.need ?? '')}`, 'false true');
   const green = world('green1514', 4515, false);
   t('DS-1514 AC3 on a green base the offer stands as before', /under §4 Advisory checks/.test(green.find((i) => i.t.key === 'D-2')?.need ?? ''), true);
-  const row = (word) => JSON.stringify(N.needsCount(loadRepos(Date.now(), word).find((r) => r.slug === `acme__${word}` && r.batch == null)).rows.filter((x) => x.t?.key === 'D-2'));
+  const { needText } = await import('../desk/bin/desk-q-model.mjs');
+  // desk-q's row for D-2, as needs-you counts it.
+  const row = (word) => {
+    const r = loadRepos(Date.now(), word).find((x) => x.slug === `acme__${word}` && x.batch == null);
+    const x = N.needsCount(r).rows.find((y) => y.t?.key === 'D-2');
+    return x ? needText(r, x) : '';
+  };
   t('DS-1514 AC3 nor does desk-q\'s needs-you row while the base is red, which it offers on a green base', `${/Advisory/.test(row('red1514'))} ${/or wait: main is red/.test(row('red1514'))} ${/Advisory/.test(row('green1514'))}`, 'false true true');
 }
 
