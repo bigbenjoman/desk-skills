@@ -1,7 +1,7 @@
 // suite: codex login (desk-codex calls run on the repo's reviewer pin, else the Codex default, keep the
 // one their review started on, and never move to another login)
 // layer: L2
-// covers: desk/bin/codex-login.mjs desk/bin/desk-codex.mjs desk/bin/review-wait.mjs
+// covers: desk/bin/codex-login.mjs desk/bin/desk-codex.mjs desk/bin/review-wait.mjs desk/bin/codex-catalog.mjs
 // A scratch HOME with ~/.codex and folders under ~/.codex-logins, each with its own rollout log in the
 // shape Codex writes, and a fake codex on PATH that records the CODEX_HOME each call ran under. A folder
 // holding a `signed-out` file fails `codex login status`, and one holding `at-limit` fails each call as
@@ -279,10 +279,27 @@ subs(['codex-2', 'in rotation'], ['codex-3', 'in rotation']);
 r = codex('refuter', 'x');
 t('AC1 a file in the older rules: the call runs on the default logins list shows, its first in rotation', [r.status, r.home, r.on], [0, dir('codex-2'), 'codex-2']);
 
+// DS-1481: the preflight's catalog check and /desk-setup's default read the reviews login's catalog,
+// codex-2's, never ~/.codex's.
+const CAT = join(root, 'desk', 'bin', 'codex-catalog.mjs');
+const cat = (arg) => spawnSync('node', [CAT, arg], { env: env(), encoding: 'utf8', timeout: 30000 });
+const models = (name, ...slugs) => writeFileSync(join(dir(name), 'models_cache.json'), JSON.stringify({ models: slugs.map((slug, i) => ({ slug, priority: i + 1 })) }));
+subs(['codex-2', 'default'], ['codex-3', 'unused']);
+models('default', 'other');
+models('codex-2', 'm-ref', 'm-find');
+r = cat('check');
+t('DS-1481 the preflight checks the reviews login\'s catalog, not ~/.codex\'s', [r.status, r.stdout], [0, '  CODEXCAT ok       (finder m-find, refuter m-ref)\n']);
+t('DS-1481 AC5 /desk-setup\'s default is the reviews login\'s catalog default', cat('default').stdout, 'm-ref\n');
+
 // AC2, DS-1278 AC5: codex-2, the default, at its weekly limit and codex-3 with room: the review waits
 // for codex-2, and no call runs on codex-3.
 subs(['codex-2', 'default'], ['codex-3', 'unused']);
 reading('codex-2', five(40), week(100, 20), 'secondary');
+r = cat('check');
+t('DS-1481 a reviews login at its limit is checked against no other login\'s catalog: the preflight says the review waits', [r.status, /CODEXCAT skipped {2}\(the Codex default, codex-2, is at its limit until .*so the review waits/.test(r.stdout)], [0, true]);
+t('DS-1481 AC5 and /desk-setup still reads that login\'s catalog', cat('default').stdout, 'm-ref\n');
+rmSync(join(DEFAULT, 'models_cache.json'));
+rmSync(join(dir('codex-2'), 'models_cache.json'));
 r = codex('refuter', 'x');
 t('AC2 the default at its limit: the review waits (exit 76), with no call on it or on codex-3', [r.status, r.calls, r.on], [76, 0, null]);
 t('AC2 it names the default and the reset it waits for', [/the review waits: the Codex default, codex-2, is at its limit until/.test(r.err), r.until], [true, new Date(inHours(20) * 1000).toISOString()]);

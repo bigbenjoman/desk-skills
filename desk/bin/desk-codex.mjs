@@ -57,7 +57,7 @@ import { secretDenies } from './bench.mjs';
 import { keyDenies } from './worker-endpoint.mjs';
 import { reviewWaitQuestion } from './review-wait.mjs';
 import { cdAndPrompt, claudeReviewCall, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
-import { REVIEW_ROW, notListed, readCatalog, unreadableLine } from './codex-catalog.mjs';
+import { readCatalog, reviewFaults, unreadableLine } from './codex-catalog.mjs';
 
 // The model a Claude login reviews at; its effort is the role's from config §3b Codex review.
 const CLAUDE_REVIEW_MODEL = 'opus';
@@ -148,7 +148,7 @@ function vetModels(roles) {
   if (pick.runner === 'claude') return;
   const cat = readCatalog(pick.env);
   if (cat.unreadable) { catalogGone = true; say(`${unreadableLine(cat)}, so codex runs at the login's own default model`); return; }
-  const faults = roles.map((r) => notListed(cat, cfg[r].model, `${REVIEW_ROW} ${r} model`)).filter(Boolean);
+  const faults = reviewFaults(cat, cfg, roles);
   for (const f of faults) say(`config fault: ${f}`);
   if (faults.length) process.exit(78);
 }

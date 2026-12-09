@@ -4,7 +4,7 @@
 // refused before any call, naming where it was configured and the models the login offers.
 //
 //   node codex-catalog.mjs check     config §3b Codex review's models against its review login's catalog
-//   node codex-catalog.mjs default   the catalog's default model (its first by priority), for /desk-setup
+//   node codex-catalog.mjs default   the reviews login's catalog default (its first by priority), for /desk-setup
 //
 // `check` prints one preflight line (spawn-worker.sh): `CODEXCAT ok`, `skipped` where there is nothing to
 // check (the reviews run on claude, no Codex login can take them, or the row cannot be read) or the
@@ -38,32 +38,50 @@ export const notListed = (cat, model, what) => (!model || cat.models.includes(mo
 
 export const REVIEW_ROW = 'config §3b Codex review (codex-models)';
 
+// The refusal line for each of `roles` whose model in `cfg` (the parsed Codex review row) the catalog does not list.
+export const reviewFaults = (cat, cfg, roles) => roles.map((r) => notListed(cat, cfg[r].model, `${REVIEW_ROW} ${r} model`)).filter(Boolean);
+
 const isMain = (() => {
   try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
   catch { return false; }
 })();
 
+// The repo's reviews login as desk-codex picks it, so `check` and `default` read the catalog its calls run on.
+async function reviewPick(E) {
+  const { codexCallLogin } = await import('./codex-login.mjs');
+  try { return codexCallLogin({ slug: E.repoSlug() }); } catch (e) { return { dead: `the review logins could not be read (${e.message})` }; }
+}
+
 async function check() {
   const E = await import('./desk-env.mjs');
-  const { codexCallLogin } = await import('./codex-login.mjs');
   let cfg;
   try { cfg = E.codexReview(); } catch (e) { console.log(`  CODEXCAT skipped  (the row could not be read: ${e.message})`); process.exit(2); }
-  let pick;
-  try { pick = codexCallLogin({ slug: E.repoSlug() }); } catch (e) { pick = { dead: `the review logins could not be read (${e.message})` }; }
+  const pick = await reviewPick(E);
   if (pick.dead) { console.log(`  CODEXCAT skipped  (${pick.dead}, so no Codex model runs)`); return; }
   if (pick.runner !== 'codex') { console.log(`  CODEXCAT skipped  (the reviews run on ${pick.sub?.tool ?? 'claude'}, so no Codex model runs)`); return; }
+  // desk-codex waits (exit 76) before its own catalog check, so a waiting login is checked once it runs.
+  if (pick.wait) { console.log(`  CODEXCAT skipped  (${pick.wait.why}, so the review waits and no Codex model runs yet)`); return; }
   const cat = readCatalog(pick.env);
   if (cat.unreadable) { console.log(`  CODEXCAT skipped  (${unreadableLine(cat)}, so the Codex seat runs at the login's own default model)`); return; }
-  const faults = ['finder', 'refuter'].map((r) => notListed(cat, cfg[r].model, `${REVIEW_ROW} ${r} model`)).filter(Boolean);
+  const faults = reviewFaults(cat, cfg, ['finder', 'refuter']);
   if (!faults.length) { console.log(`  CODEXCAT ok       (finder ${cfg.finder.model ?? 'default'}, refuter ${cfg.refuter.model ?? 'default'})`); return; }
   for (const f of faults) console.log(`  CODEXCAT FAIL     (${f})`);
   process.exit(78);
+}
+
+// The reviews login's catalog default; with no Codex reviews login, the caller's own (CODEX_HOME, else ~/.codex).
+async function printDefault() {
+  const pick = await reviewPick(await import('./desk-env.mjs'));
+  const { loginEnv } = await import('./logins.mjs');
+  const env = pick.dead || pick.runner !== 'codex' ? process.env : pick.wait && pick.sub ? loginEnv(pick.sub, pick.env) : pick.env;
+  const cat = readCatalog(env);
+  if (!cat.unreadable) console.log(cat.models[0]);
 }
 
 if (isMain) {
   const cmd = process.argv[2];
   // Not awaited: a module check imports may import this one, which must have finished evaluating.
   if (cmd === 'check' && process.argv.length === 3) check();
-  else if (cmd === 'default' && process.argv.length === 3) { const cat = readCatalog(); if (!cat.unreadable) console.log(cat.models[0]); }
+  else if (cmd === 'default' && process.argv.length === 3) printDefault();
   else { console.error('usage: codex-catalog.mjs check | default'); process.exit(2); }
 }
