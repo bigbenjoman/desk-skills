@@ -366,11 +366,14 @@ function main(argv) {
       try { writeRouted(state, reg); return null; } catch (e) { return e.message; }
     });
   }
-  const route = t.park?.route;
-  if (t.state !== 'parked' || !route?.account || !route.body) { console.error(`${key}: its park holds no route to make: nothing routed`); return 11; }
+  // A ticket done on an open PR: the route its review gaps were drafted (gap_step.route, for that PR).
+  const gaps = t.state === 'done' && t.gap_step?.route && t.result?.pr != null && Number(t.gap_step.pr) === Number(t.result.pr);
+  const route = gaps ? t.gap_step.route : t.park?.route;
+  if ((t.state !== 'parked' && !gaps) || !route?.account || !route.body) { console.error(`${key}: ${gaps || t.state === 'done' ? 'its PR\'s review gaps hold' : 'its park holds'} no route to make: nothing routed`); return 11; }
   return routeRecorded(key, route, (at, unc) => {
     const routed = { to: route.to, role: route.role, account: route.account, at, ask: route.ask, ...owed(unc, route.body) };
-    const w = spawnSync('node', [queue, 'set', key, `park.routed=${JSON.stringify(routed)}`, 'park.route=null'], { encoding: 'utf8' });
+    const fields = gaps ? [`gap_step=${JSON.stringify({ pr: t.gap_step.pr, routed })}`] : [`park.routed=${JSON.stringify(routed)}`, 'park.route=null'];
+    const w = spawnSync('node', [queue, 'set', key, ...fields], { encoding: 'utf8' });
     return w.status === 0 ? null : lastLine(w);
   });
 }

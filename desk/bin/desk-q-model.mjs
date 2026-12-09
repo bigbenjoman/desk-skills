@@ -891,6 +891,9 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // Held at this head by the repo's failing reviewer check (pass.mjs gate_hold): needs-you lists that
   // check once, naming every PR it holds, so the PR itself is not a second item.
   if (gateHeldAt(t)) return merging(['red only on its review gate', WARN], [' · held by the reviewer check, one item for the repo', null]);
+  // Its review gaps routed to the person config §4 People gives their step (pass/route-steps.mjs): it
+  // waits on them, not on the person, and needs-you lists it for information only.
+  if (routedOpen(t)) return { k: 'waiting', segs: [[routedText(routedOpen(t)), null]] };
   // What no fix try can move: a check only a person clears, or one still red after both tries.
   const stuck = stuckOf(t, ctx);
   if (stuck) return needs({ code: 'stuck', stuck }, [stuck.why, null]);

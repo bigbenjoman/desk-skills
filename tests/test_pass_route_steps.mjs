@@ -5,6 +5,7 @@ import { decideRouteSteps } from '../desk/bin/pass/route-steps.mjs';
 import { routedOpen, HELD_PREFIX } from '../desk/bin/batch-state.mjs';
 import { shownState } from '../desk/bin/desk-q.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
+import { routableGaps } from '../desk/bin/fix-tries.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -15,7 +16,7 @@ const byKey = (...ts) => Object.fromEntries(ts.map((x) => [x.key, x]));
 const parked = (key, question, park = {}, fields = {}) => ({ key, state: 'parked', lane: 'A', park: { question, since: '2026-12-08T10:00:00.000Z', ...park }, ...fields });
 const snap = (tickets, more = {}) => ({ tickets, onJira: true, trackerKeys: new Set(Object.keys(tickets)), perm: 'yes', people: PEOPLE, me: 'Avaneesh Ramasubban', needsRole: {}, passAt: PASS_AT, dry: false, ...more });
 
-const READS = { assignee: { mine: true }, 'resolve-user': { id: 'acc-joni' }, route: { ok: true }, answer: null, 'assign-back': { ok: true }, requeue: { ok: true, out: '' } };
+const READS = { assignee: { mine: true }, 'resolve-user': { id: 'acc-joni' }, route: { ok: true }, answer: null, 'assign-back': { ok: true }, requeue: { ok: true, out: '' }, gaps: { gaps: [] }, 'gaps-fix': { ok: true, out: '' } };
 const WRITES = ['set', 'report', 'record-answer'];
 function drive(s, answers = {}) {
   const handlers = Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
@@ -142,6 +143,64 @@ for (const q of ['Approve the migration? awaiting approval', 'Sign in to the bro
   const held = parked('SV-8', `${HELD_PREFIX}: blocked by SV-2 — a design call`, {}, { held_by: 'SV-2' });
   t('a hold is never routed', j(drive(snap(byKey(held)))), '[]');
   t('nor anything without Jira', j(drive(snap(byKey(parked('SV-8', 'A design call: which layout?')), { onJira: false }))), '[]');
+}
+
+// ---- AC1: a review gap held on a ticket done on an open PR is routed too ----
+const DESIGN_GAP = 'PERSON\'S CALL · AC2: "the card matches the board": which layout the pricing card takes is a design call. Recommended: two columns';
+const COPY_GAP = 'PERSON\'S CALL · AC3: "the empty state says why": the wording of the empty-state line is new copy. Recommended: "Nothing yet"';
+const onPr = (key, fields = {}) => ({ key, state: 'done', lane: 'A', result: { pr: 77 }, pr_status: { pr: 77, state: 'OPEN', isDraft: true, head: 'abc1234' },
+  undraft: { why: 'verdict at abc1234 not clean (sha=abc1234 p0=0 p1=0 p2=0 gaps=1)' }, ...fields });
+const gapSnap = (tk, more = {}) => snap(byKey(tk), { gapHeld: new Set([tk.key]), ...more });
+{
+  const as = drive(gapSnap(onPr('SV-20')), { gaps: { gaps: [DESIGN_GAP] } });
+  t('AC1 a review gap that is a design call: gaps read, assignee read, user resolved, then routed', j(types(as).filter((x) => !['set', 'report'].includes(x))), j(['gaps', 'assignee', 'resolve-user', 'route']));
+  const route = as.find((a) => a.type === 'route');
+  t('AC1 its comment quotes the gap and names the PR', [route.body.includes(DESIGN_GAP), route.body.includes('PR #77')].join(), 'true,true');
+  const g = field(as, 'gap_step');
+  t('AC1 kept on gap_step for that PR, routed to the Designer', j([g?.pr, g?.routed?.to, g?.routed?.role, g?.routed?.account]), j([77, 'Joni Park', 'designer', 'acc-joni']));
+}
+{
+  const as = drive(gapSnap(onPr('SV-21')), { gaps: { gaps: [DESIGN_GAP, 'PERSON\'S CALL · AC4: "it is fast": whether 2s is fast enough. Recommended: yes'] } });
+  t('AC5 a gap the person settles keeps every gap on the PR theirs', j(types(as)), j(['gaps']));
+  const two = drive(gapSnap(onPr('SV-22')), { gaps: { gaps: [DESIGN_GAP, COPY_GAP] } });
+  t('and gaps of two roles are not split between them', j(types(two)), j(['gaps']));
+}
+{
+  t('a ticket done on a PR not held on gaps reads nothing', j(drive(snap(byKey(onPr('SV-23')), { gapHeld: new Set() }))), '[]');
+  const as = drive(gapSnap(onPr('SV-24')), { gaps: { why: 'gh pr view 77: HTTP 502' } });
+  t('gaps not read are said, and read again next pass', j([types(as), lines(as)[0]]), j([['gaps', 'report'], 'SV-24: PR #77 is held on review gaps, but they could not be read (gh pr view 77: HTTP 502): read again next pass']));
+}
+{
+  const as = drive(gapSnap(onPr('SV-25'), { perm: 'no' }), { gaps: { gaps: [COPY_GAP] }, 'resolve-user': (a) => ({ id: `acc:${a.name}` }) });
+  t('AC4 at no the PR\'s gaps stay the person\'s, naming who could take them', j(field(as, 'gap_step')), j({ pr: 77, could_do: { to: 'Ben Lavender', role: 'product-owner' } }));
+}
+{
+  const ROUTED_GAP = { to: 'Joni Park', role: 'designer', account: 'acc-joni', at: PASS_AT, ask: DESIGN_GAP };
+  const tk = onPr('SV-26', { gap_step: { pr: 77, routed: ROUTED_GAP } });
+  t('AC2 a PR whose gaps are routed reads as waiting, not needs', shownState({ tickets: { 'SV-26': tk } }, tk), 'waiting');
+  t('AC2 and routedOpen names who and since when', routedOpen(tk)?.to, 'Joni Park');
+  t('AC2 a route kept for another PR is not this PR\'s', routedOpen({ ...tk, result: { pr: 78 }, pr_status: { ...tk.pr_status, pr: 78 } }), null);
+  t('AC2 nor once the PR has merged', routedOpen({ ...tk, pr_status: { ...tk.pr_status, state: 'MERGED' } }), null);
+  t('AC2 an unrouted one still needs the person', shownState({ tickets: { 'SV-20': onPr('SV-20') } }, onPr('SV-20')), 'needs');
+  const as = drive(snap(byKey(tk)), { answer: { text: 'Two columns.', at: '2026-12-09T05:00:00.000Z' } });
+  t('AC3 their answer: assigned back, recorded, then sent to a worker on the PR as the gaps call', j(types(as).filter((x) => x !== 'report' && x !== 'set')), j(['answer', 'assign-back', 'record-answer', 'gaps-fix']));
+  t('AC3 the gaps call carries their answer', as.find((a) => a.type === 'gaps-fix')?.answer, 'Joni Park (Designer) answered on the ticket: Two columns.');
+  t('AC3 and the route is recorded answered and sent', j([field(as, 'gap_step')?.routed?.answered, field(as, 'gap_step')?.routed?.sent]), j(['2026-12-09T05:00:00.000Z', true]));
+  const refused = drive(snap(byKey(tk)), { answer: { text: 'Two columns.', at: PASS_AT }, 'gaps-fix': { ok: false, out: 'refused' } });
+  t('AC3 a refused gaps call leaves them answered, not sent', j([field(refused, 'gap_step')?.routed?.answered, field(refused, 'gap_step')?.routed?.sent]), j([PASS_AT, undefined]));
+  const spent = onPr('SV-26', { gap_step: { pr: 77, routed: { ...ROUTED_GAP, answered: PASS_AT, sent: true } } });
+  t('a route spent on an earlier review leaves new gaps routable', types(drive(gapSnap(spent), { gaps: { gaps: [DESIGN_GAP] } })).includes('route'), true);
+  const left = onPr('SV-26', { gap_step: { pr: 77, routed: { ...ROUTED_GAP, answered: PASS_AT } } });
+  t('one answered but not sent is not routed again', j(drive(gapSnap(left), { gaps: { gaps: [DESIGN_GAP] } })), '[]');
+}
+
+// ---- which gaps are routable (fix-tries.mjs routableGaps) ----
+{
+  const review = (...gaps) => `<!-- desk-review -->\n### Requirement gaps\n${gaps.map((g) => `- ${g}`).join('\n')}\n`;
+  t('a draft whose gaps are all the person\'s call: each is routable', j(routableGaps(onPr('SV-30'), review(DESIGN_GAP))), j([DESIGN_GAP]));
+  t('one with an untagged gap still gets a try: none', j(routableGaps(onPr('SV-30'), review(DESIGN_GAP, 'AC5: "it logs": nothing logs it'))), '[]');
+  t('a gap only the person\'s own comment accepts: none', j(routableGaps(onPr('SV-30'), review('PERSON\'S CALL · AC6: "x": y. Recommended: accept it as built'))), '[]');
+  t('a PR not held on gaps: none', j(routableGaps(onPr('SV-30', { undraft: null }), review(DESIGN_GAP))), '[]');
 }
 
 // ---- a dry run reads but writes nothing ----

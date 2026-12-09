@@ -2708,10 +2708,13 @@ const routedItems = (batches) => batches.filter((b) => !b.error && b.q).flatMap(
 // Where a park's step is another person's but desk did not route it: who could take it (park.could_do,
 // at §3 jira-route other than yes or ask, or a name Jira did not resolve), or the route it recommends at
 // `ask` (park.route), with the command that makes it. '' for neither.
+// A ticket done on an open PR keeps the same for its review gaps on gap_step, for that PR only.
 function routeNote(t) {
-  const c = t.park?.could_do;
+  const g = t.state === 'done' && t.gap_step && t.result?.pr != null && Number(t.gap_step.pr) === Number(t.result.pr) ? t.gap_step : null;
+  const at = t.state === 'done' ? g : t.park;
+  const c = at?.could_do;
   if (c?.to) return `${c.to} (${PEOPLE_ROLES[c.role] ?? c.role}) could take this step${c.why ? `, but desk could not route it: ${one(c.why)}` : `; desk did not route it, since config §3 jira-route is not yes`}.`;
-  const p = t.park?.route;
+  const p = at?.route;
   if (p?.to) return routeRecommendation(t.key, `${p.to} (${PEOPLE_ROLES[p.role] ?? p.role})`, p.body);
   return '';
 }
@@ -2902,7 +2905,7 @@ function itemOf(r, x, reads = null, finds = reads) {
   if (x.pr) {
     const stuck = stuckOf(t, r.ctx);
     const gapLines = reads && draftHasGaps(t) ? draftGapsOf(r, t, reads) : null;
-    const need = prPlain(r, t, gapLines, reads), note = [captureNote(stuck), doneNote(t)].filter(Boolean).join(' ');
+    const need = prPlain(r, t, gapLines, reads), note = [captureNote(stuck), doneNote(t), routeNote(t)].filter(Boolean).join(' ');
     // Closed unmerged: nothing merges it, so the ticket leaves the batch, or goes back for a new PR.
     if (t.pr_status?.state === 'CLOSED') return { kind: 'pr', need, note, actions: [['drop', 'its PR was closed without merging, so nothing will merge it; drop takes the ticket out of the batch and removes its clean worktree'], ['requeue'], ['not-now']] };
     const openPr = (...actions) => ({ kind: 'pr', need, note, actions: [...actions, SEND_BACK, ['not-now']] });

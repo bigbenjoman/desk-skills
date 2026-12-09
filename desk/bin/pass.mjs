@@ -412,6 +412,8 @@ import {
   fixStartStage,
   fixTask,
   frozenLine,
+  gapsFix,
+  gapsOnOpenPr,
   grantedPost,
   heldSpell,
   hostFull,
@@ -424,10 +426,12 @@ import {
   redraftable,
   resumesAtSeven,
   reviewOwedHold,
+  routableGaps,
   stageSevenConflictPark,
   staleChecks,
   stuckLessHeld,
   unrunFields,
+  verdictReviewAt,
   withFinish,
   withVerdictHead,
 } from './fix-tries.mjs';
@@ -3342,16 +3346,45 @@ function recordAnswer(key, text, at, by) {
 // The decision is pass/route-steps.mjs decideRouteSteps: a park whose step config §4 People gives another
 // role is routed to that person under §3 jira-route, and its answer on the ticket brings it back.
 // Every Jira read and write is one of the handlers below (route-step.mjs). The routing's own reads are
-// made only for a park whose step names another person.
+// made only for a park whose step names another person. A ticket done on an open PR held on review gaps
+// a person's call settles is routed the same way (route-steps.mjs), its gaps read from the PR's review.
+// The routable review gaps of ticket `key` done on an open PR (fix-tries.mjs routableGaps): a draft's
+// from desk's own review at the PR's head, read from GitHub. -> {gaps} or {why}.
+const routeGapsOf = (key) => {
+  const t = queue().tickets[key];
+  if (!t || !gapsOnOpenPr(t)) return { gaps: [] };
+  if (!gapsOnOpenPr(t).draft) return { gaps: routableGaps(t) };
+  try {
+    const v = JSON.parse(readOrThrow(`gh pr view ${t.result.pr}`, 'gh', ['pr', 'view', String(t.result.pr), '--repo', GH_REPO, '--json', 'headRefOid,reviews']));
+    const review = verdictReviewAt(v.reviews, conflictHandle, v.headRefOid);
+    return { gaps: review ? routableGaps(t, String(review.body ?? '')) : [] };
+  } catch (e) { return { why: lastLine(e.message) }; }
+};
+// A routed person's answer to PR review gaps, sent to a worker on the PR as the call on them (gapsFix),
+// as the person's own answer through needs-you is. -> {ok, out}.
+const routedGapsFix = (key, answer) => {
+  const t = queue().tickets[key];
+  const fix = gapsFix({ pr: t.result.pr, head: t.pr_status?.head, ready: t.pr_status?.isDraft === false, answer });
+  const fc = fixClass(fix, t);
+  const w = qTry(['set', key, `fix=${JSON.stringify({ ...fix, class: fc.class, class_rule: fc.class_rule, at: PASS_AT })}`]);
+  if (!w.ok) return w;
+  const rq = qRun(['requeue', key]);
+  if (!rq.ok) qTry(['set', key, `fix=${t.fix ? JSON.stringify(t.fix) : 'null'}`]);
+  return rq;
+};
 if (onJira) {
   const me = personName();
+  const tracker = (t) => { try { const x = E.ticketKind(t.key); return x.ok && x.kind === 'tracker'; } catch { return false; } };
   runSteps({
     name: 'routed steps',
     snapshot: () => {
       const { tickets } = queue();
       const parked = Object.values(tickets).filter((t) => t.state === 'parked');
+      const held = Object.values(tickets).filter((t) => t.state === 'done' && gapsOnOpenPr(t) && gapsOnOpenPr(t).route !== 'accept');
+      const routedGaps = Object.values(tickets).filter((t) => t.state === 'done' && t.gap_step);
       return { tickets, onJira, dry: DRY, passAt: PASS_AT, me, people: peopleRows(), perm: E.permission('jira-route'),
-        trackerKeys: new Set(parked.filter((t) => { try { const x = E.ticketKind(t.key); return x.ok && x.kind === 'tracker'; } catch { return false; } }).map((t) => t.key)),
+        trackerKeys: new Set([...parked, ...held, ...routedGaps].filter(tracker).map((t) => t.key)),
+        gapHeld: new Set(held.map((t) => t.key)),
         needsRole: Object.fromEntries(parked.map((t) => [t.key, parkNeedsRole(STATE, t.key, t.park?.question)])) };
     },
     decide: decideRouteSteps,
@@ -3364,6 +3397,8 @@ if (onJira) {
       'assign-back': (a) => assignBack(a.key),
       'record-answer': (a) => recordAnswer(a.key, a.text, a.at, a.by),
       requeue: (a) => qRun(['requeue', a.key]),
+      gaps: (a) => routeGapsOf(a.key),
+      'gaps-fix': (a) => routedGapsFix(a.key, a.answer),
     },
     report,
   });
