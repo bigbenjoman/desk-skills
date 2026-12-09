@@ -71,6 +71,8 @@ HOUSEKEEPING = re.compile(
     r"API Error|Please run /login|ENOTFOUND|Authentication failed|rate limit|Credit balance|context (?:is|at) \d+%",
     re.I,
 )
+# A usage-limit, cost or token figure in Claude's reply: never printed, so no block names one.
+USAGE = re.compile(r"usage limit|limit reached|hit your limit|resets \d|Total cost|\d[\d.,]*[kKM]? tokens\b", re.I)
 EDIT_TOOLS = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
 PR_IN_COMMAND = re.compile(r"gh pr (?:merge|ready|view|edit|checks|review|comment|close)\s+(?:-\S+\s+\S+\s+)*#?(\d{3,5})\b")
 PR_URL = re.compile(r"github\.com/[\w.-]+/[\w.-]+/pull/(\d+)")
@@ -79,9 +81,9 @@ SELF_MARKER = "desk-checkout"
 ARTIFACT_URL = re.compile(r"https://claude\.ai/(?:code/)?artifact/[\w-]+")
 ANY_KEY = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
 ISSUE_URL = re.compile(r"github\.com/[\w.-]+/[\w.-]+/issues/(\d+)")
-TICKET_TOOL = re.compile(r"create_?(?:jira_?)?(?:issue|ticket|work_?item)", re.I)
+TICKET_TOOL = re.compile(r"(?:^|_)create_?(?:jira_?)?(?:issue|ticket|work_?item)s?$", re.I)
 TICKET_CMD = re.compile(r"\b(?:desk-jira\s+create(?:-batch)?|jira\s+issue\s+create|acli\s+jira\s+workitem\s+create|gh\s+issue\s+create)\b")
-PR_TOOL = re.compile(r"create_?pull_?request", re.I)
+PR_TOOL = re.compile(r"(?:^|_)create_?pull_?request$", re.I)
 PR_CMD = re.compile(r"\bgh\s+pr\s+create\b")
 # gh api on a repo's pulls collection with fields or a POST: a PR opened through the REST API.
 PR_API = re.compile(r"\bgh\s+api\b[^\n|;&]*?\brepos/\S+?/pulls(?![\w/])[^\n|;&]*?(?:-X\s*POST|--method[\s=]POST|\s-[fF]\s|--(?:raw-)?field|--input)")
@@ -157,6 +159,8 @@ def assistant_parts(entry):
     text = "\n".join(texts) or None
     if text and HOUSEKEEPING.search(text[:300]) and len(text) < 400:
         text = None
+    if text and USAGE.search(text):
+        text = "\n".join(l for l in text.splitlines() if not USAGE.search(l)).strip() or None  # only its lines
     return text, tools
 
 
@@ -223,7 +227,7 @@ def output_kind(tool):
     if name == "Bash":
         cmd = args.get("command") or ""
         if TICKET_CMD.search(cmd):
-            return "ticket"
+            return None if re.search(r"\s--check\b", cmd) else "ticket"  # desk-jira's dry run creates nothing
         if PR_CMD.search(cmd) or (PR_API.search(cmd) and not re.search(r"(?:-X\s*|--method[\s=])GET\b", cmd)):
             return "pr"
         return None
@@ -267,10 +271,10 @@ def outputs_in(kind, text, error=False):
     return ["issue-" + n for n in ISSUE_URL.findall(text)[:1]]
 
 
-def file_times(path):
-    """The timestamps in a JSONL file, and whether it parsed: a file none of whose non-empty lines is
-    a JSON object, or that cannot be opened, did not. A file with no timestamps takes its mtime."""
-    times, lines, parsed = [], 0, 0
+def read_jsonl(path):
+    """A JSONL file's entries (JSON objects) and whether it parsed: a file none of whose non-empty
+    lines is a JSON object, or that cannot be opened, did not."""
+    entries, lines = [], 0
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
@@ -281,70 +285,80 @@ def file_times(path):
                     entry = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if not isinstance(entry, dict):
-                    continue
-                parsed += 1
-                when = entry_time(entry)
-                if when:
-                    times.append(when)
-        if not times and parsed:
-            times = [datetime.fromtimestamp(os.path.getmtime(path)).astimezone()]
+                if isinstance(entry, dict):
+                    entries.append(entry)
     except OSError:
         return [], False
-    return times, parsed > 0 or lines == 0
+    return entries, bool(entries) or lines == 0
 
 
-def journal_agents(path, since, until):
-    """The distinct agent ids a workflow journal's lines in the window name: a run's agents when its
-    folder holds no agent transcripts."""
-    ids = set()
-    try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(entry, dict):
-                    continue
-                when = entry_time(entry)
-                agent = entry.get("agentId") or entry.get("agent_id")
-                if agent and (when is None or since <= when < until):
-                    ids.add(str(agent))
-    except OSError:
-        pass
-    return len(ids)
+def in_window(path, entries, since, until):
+    """The entries of a file in [since, until), each with its time. A file whose lines carry no
+    timestamp takes its mtime for all of them."""
+    timed = [(entry_time(e), e) for e in entries]
+    if entries and not any(t for t, _ in timed):
+        mtime = datetime.fromtimestamp(os.path.getmtime(path)).astimezone()
+        timed = [(mtime, e) for e in entries]
+    return [(t, e) for t, e in timed if t and since <= t < until]
+
+
+def note_outputs(entry, made, outputs):
+    """Record the output-making tool calls of an entry in `made` (by tool_use id), and add to
+    `outputs` what the results of earlier ones name."""
+    content = (entry.get("message") or {}).get("content")
+    if not isinstance(content, list):
+        return
+    for c in content:
+        if not isinstance(c, dict):
+            continue
+        if entry.get("type") == "assistant" and c.get("type") == "tool_use" and c.get("id"):
+            kind = output_kind(c)
+            if kind:
+                made[c["id"]] = kind
+        elif entry.get("type") == "user" and c.get("type") == "tool_result":
+            kind = made.pop(c.get("tool_use_id"), None)
+            for out in outputs_in(kind, result_text(c), bool(c.get("is_error"))) if kind else ():
+                if (kind, out) not in outputs:
+                    outputs.append((kind, out))
 
 
 def read_agents(path, since, until):
-    """The subagents and workflow agents a session ran in [since, until), from the folder beside its
-    transcript: <id>/subagents/*.jsonl, and per workflow run <id>/subagents/workflows/<run>/ its agent
-    transcripts (its journal's agent ids when it has none). Each file counts when a line of it falls in
-    the window, at its first such line; a file that cannot be parsed is skipped and counted."""
+    """The subagents and workflow agents a session ran in [since, until), and what they produced, from
+    the folder beside its transcript: <id>/subagents/*.jsonl, and per workflow run
+    <id>/subagents/workflows/<run>/ its agent transcripts (its journal's distinct agent ids when it has
+    none). A file counts when a line of it falls in the window, at its first such line; its outputs
+    are read as the session's own are. A file that cannot be parsed is skipped and counted."""
     folder = os.path.join(path[:-6], "subagents")
-    out = {"subagents": 0, "runs": 0, "workflow_agents": 0, "skipped": 0, "starts": []}
+    out = {"subagents": 0, "runs": 0, "workflow_agents": 0, "skipped": 0, "starts": [], "outputs": []}
 
     def active(f):
-        times, ok = file_times(f)
+        entries, ok = read_jsonl(f)
         if not ok:
             out["skipped"] += 1
-            return None
-        inside = [t for t in times if since <= t < until]
-        return min(inside) if inside else None
+            return None, []
+        inside = in_window(f, entries, since, until)
+        return (min(t for t, _ in inside) if inside else None), inside
+
+    def agent(f):
+        start, inside = active(f)
+        made = {}
+        for _, e in inside:
+            note_outputs(e, made, out["outputs"])
+        return start
 
     for f in sorted(glob.glob(os.path.join(folder, "*.jsonl"))):
-        start = active(f)
+        start = agent(f)
         if start:
             out["subagents"] += 1
             out["starts"].append(start)
     for run in sorted(glob.glob(os.path.join(folder, "workflows", "*", ""))):
         journal = os.path.join(run, "journal.jsonl")
         agents = [f for f in sorted(glob.glob(os.path.join(run, "**", "*.jsonl"), recursive=True)) if f != journal]
-        starts = list(filter(None, map(active, agents)))
+        starts = list(filter(None, map(agent, agents)))
         n = len(starts)
-        jstart = active(journal) if os.path.exists(journal) else None
+        jstart, jlines = active(journal) if os.path.exists(journal) else (None, [])
         if not n and jstart:
-            n = journal_agents(journal, since, until)
+            n = len({str(e.get("agentId") or e.get("agent_id")) for _, e in jlines if e.get("agentId") or e.get("agent_id")})
         if starts or jstart:
             out["runs"] += 1
             out["workflow_agents"] += n
@@ -406,21 +420,14 @@ def read_session(path, since, until, drafting_from=None):
                 s["tools"][name] += 1
                 if s["prompt_work"]:
                     s["prompt_work"][-1] += 1
-                kind = output_kind(tool)
-                if kind and tool.get("id"):
-                    s["made"][tool["id"]] = kind
                 if name == "Bash":
                     cmd = (tool.get("input") or {}).get("command", "")
                     m = re.search(r"git commit[^\n]*?-m\s+[\"']([^\"'\n]{1,120})", cmd)
                     if m:
                         s["commits"].append(m.group(1))
                     s["prs"].update(PR_IN_COMMAND.findall(cmd))
-            for block in tool_results(entry):
-                kind = s["made"].pop(block.get("tool_use_id"), None)
-                if kind:
-                    for out in outputs_in(kind, result_text(block), bool(block.get("is_error"))):
-                        if (kind, out) not in s["outputs"]:
-                            s["outputs"].append((kind, out))
+            if not entry.get("isSidechain"):
+                note_outputs(entry, s["made"], s["outputs"])
             for blob in filter(None, [prompt, text]):
                 if not in_scope(s["cwd"]):
                     break  # a session elsewhere relaying this team's news must not merge into its items
@@ -432,19 +439,15 @@ def read_session(path, since, until, drafting_from=None):
                 s["first"] = s["first"] or when
                 s["last"] = when
     s["agents"] = read_agents(path, since, cut)
+    for out in s["agents"]["outputs"]:  # what its agents produced is the session's output too
+        if out not in s["outputs"]:
+            s["outputs"].append(out)
     for start in s["agents"]["starts"]:
         # An agent is work of the prompt it ran after.
         i = sum(1 for t in s["prompt_times"] if t <= start) - 1
         if i >= 0:
             s["prompt_work"][i] += 1
     return s
-
-
-def tool_results(entry):
-    if entry.get("type") != "user" or entry.get("isSidechain"):
-        return []
-    content = (entry.get("message") or {}).get("content")
-    return [c for c in content if isinstance(c, dict) and c.get("type") == "tool_result"] if isinstance(content, list) else []
 
 
 def work_line(s):
