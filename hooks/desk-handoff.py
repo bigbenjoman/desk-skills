@@ -80,7 +80,11 @@ one, the stage a fresh session was started at, DESK_START_STAGE), inject once: c
 a fresh worker at that stage from the briefing. Stop blocks once while DESK_HANDOFF_FILE is unwritten
 since. A worker whose own text has printed `AUTOPILOT_DONE:` has finished: neither event hands it
 off. No .handoffs/ file is named and the loop step never runs; SessionStart records the model and,
-on a compaction, makes the next crossing a new one.
+on a compaction, makes the next crossing a new one. A headless worker's SessionStart names no model:
+spawn-worker.sh exports DESK_CONTEXT_WINDOW for the model it launches, and each check where none is
+recorded takes the model of the transcript's first main-chain assistant entry (else ANTHROPIC_MODEL,
+until the transcript names one) and records it. Where none gives a window, the state records `window_unknown` (why), the window reads as 200,000 as before, and
+handoff-report.mjs shows the session's arm as "window unknown".
 
 Any other worker (a fix or base try: AUTOPILOT_TASK, or no DESK_HANDOFF_FILE) never hands off, and
 the hook is silent in it.
@@ -274,16 +278,59 @@ def is_1m(state):
     return not model or family(chosen) == family(model)
 
 
-def window(state, used):
+def env_window():
+    """DESK_CONTEXT_WINDOW as a positive number of tokens, or 0."""
     try:
-        w = int(os.environ.get("DESK_CONTEXT_WINDOW") or 0)
-        if w > 0:
-            return w
+        return max(0, int(os.environ.get("DESK_CONTEXT_WINDOW") or 0))
     except ValueError:
-        pass
+        return 0
+
+
+def window(state, used):
+    w = env_window()
+    if w > 0:
+        return w
     if is_1m(state) or used > SMALL_WINDOW:
         return LARGE_WINDOW
     return SMALL_WINDOW
+
+
+def transcript_model(transcript):
+    """The model of the transcript's first main-chain assistant entry, or None. A headless worker's
+    SessionStart names no model; the first reply it ran says which one it is. Read from the start,
+    stopping at the first entry that names one (`<synthetic>`, Claude Code's own entries, is none)."""
+    try:
+        with open(transcript, "rb") as f:
+            for raw in f:
+                if b'"assistant"' not in raw or b'"model"' not in raw:
+                    continue
+                try:
+                    e = json.loads(raw)
+                except Exception:
+                    continue
+                if e.get("type") != "assistant" or e.get("isSidechain"):
+                    continue
+                m = (e.get("message") or {}).get("model")
+                if isinstance(m, str) and m.strip() and not m.startswith("<"):
+                    return m.strip()
+    except Exception:
+        return None
+    return None
+
+
+def window_unknown(state, used):
+    """Why the session's window cannot be read, or None when it can: no DESK_CONTEXT_WINDOW, no model
+    recorded that gives a window (SessionStart's, the transcript's or ANTHROPIC_MODEL: an id with a
+    version or a [1m]; an alias such as `opus` names neither), and usage not past 200,000. A worker
+    starts with --setting-sources "", so settings.json's model is not its launch. The window then
+    reads as 200,000, as before."""
+    model = str(state.get("model") or "")
+    if env_window() or used > SMALL_WINDOW or "[1m]" in model.lower() or version(model) is not None:
+        return None
+    if os.environ.get("CLAUDE_CODE_DISABLE_1M_CONTEXT"):
+        return None  # every model is held to 200k
+    return ("no model named at launch (DESK_CONTEXT_WINDOW, ANTHROPIC_MODEL), in SessionStart or in "
+            "the transcript")
 
 
 def handoff_dir(root):
@@ -707,7 +754,21 @@ def on_worker_context(event, data, session, root, path):
     if used is None:
         save_state(session, state)
         return
+    # A headless worker's SessionStart names no model: its first reply's model, else the
+    # ANTHROPIC_MODEL it launched under, which a model the transcript names later replaces.
+    if not state.get("model") or state.get("model_from") == "ANTHROPIC_MODEL":
+        model = transcript_model(transcript)
+        if model:
+            state["model"] = model
+            state.pop("model_from", None)
+        elif not state.get("model") and os.environ.get("ANTHROPIC_MODEL"):
+            state.update(model=os.environ["ANTHROPIC_MODEL"], model_from="ANTHROPIC_MODEL")
     w = window(state, used)
+    unknown = window_unknown(state, used)
+    if unknown:
+        state["window_unknown"] = unknown
+    else:
+        state.pop("window_unknown", None)
     # The context at the session's first check: its start-up use, which `desk-env drift` reads.
     state.setdefault("start", {"used": used, "window": w, "at": time.time(), "root": root})
     state.setdefault("base_used", used)
@@ -775,6 +836,7 @@ def on_worker_session_start(data, session):
     if data.get("model"):
         m = data["model"]
         state["model"] = m.get("id") if isinstance(m, dict) else str(m)
+        state.pop("model_from", None)
     if data.get("source") == "compact":
         for k in ("fired_at", "blocked", "stage", "base_used"):
             state.pop(k, None)

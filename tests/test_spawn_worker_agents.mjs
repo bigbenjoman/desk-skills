@@ -1,4 +1,4 @@
-// suite: spawn worker agents (a spawned worker can run desk-review's learned-checks step, and gets its named review agents with no .claude/agents)
+// suite: spawn worker agents (a spawned worker can run desk-review's learned-checks step, and gets its named review agents with no .claude/agents; and DS-1435: the window of the model it launches on)
 // layer: L2
 // covers: desk/bin/spawn-worker.sh desk/bin/worker-settings.mjs desk/bin/worker-agents.mjs desk/bin/review-misses.mjs skills/desk-review/references/** skills/desk-autopilot/references/worker-contract-stage-3.md
 // spawn-worker.sh is run in a dry run through a stub claude that records its argv, in a repo with no
@@ -58,6 +58,7 @@ if [ "$1" = agents ]; then printf '[{"sessionId":"%s","pid":4242}]' "${SID}"; ex
 if [ "$1" = --version ]; then echo '2.1.0 (Claude Code)'; exit 0; fi
 n=0; while [ -e "$STUB_LOG.$n" ]; do n=$((n+1)); done
 printf '%s\\0' "$@" > "$STUB_LOG.$n.tmp"
+printf '%s' "\${DESK_CONTEXT_WINDOW-unset}" > "$STUB_LOG.$n.window"
 mv "$STUB_LOG.$n.tmp" "$STUB_LOG.$n"
 `);
 chmodSync(stub, 0o755);
@@ -130,6 +131,25 @@ const launch = (extra, log) => {
 t('issue-1924 AC5 AUTOPILOT_EFFORT=high launches the worker with --effort high', launch({ AUTOPILOT_EFFORT: 'high' }, 'effort-high'), 'high');
 t('issue-1924 AC5 without it, the effort lever off passes no --effort', val('--effort') ?? null, null);
 t('issue-1924 AC5 a value claude does not take is ignored', launch({ AUTOPILOT_EFFORT: 'turbo' }, 'effort-bad'), null);
+
+// ---- DS-1435: the worker's environment carries the window of the model it launches on
+// (model-windows.mjs contextWindow), since a headless worker's SessionStart names no model for the
+// handoff hook; no model named (the session default) exports none, whatever the parent had set.
+const windowOf = (extra, log) => {
+  spawnSync('bash', [join(root, 'desk/bin/spawn-worker.sh'), 'fix-thing', join(T, 'repo'), SID],
+    { cwd: join(T, 'repo'), env: { ...env(), STUB_LOG: join(T, log), ...extra }, encoding: 'utf8', timeout: 60000 });
+  const p = join(T, `${log}.0`);
+  for (let i = 0; i < 50 && !(existsSync(p) && statSync(p).size); i++) spawnSync('sleep', ['0.1']);
+  return existsSync(`${p}.window`) ? readFileSync(`${p}.window`, 'utf8') : null;
+};
+t('DS-1435 AC1 a worker launched on a 1M-window model gets DESK_CONTEXT_WINDOW=1000000',
+  windowOf({ AUTOPILOT_MODEL: 'claude-opus-5-5' }, 'win-1m'), '1000000');
+t('DS-1435 AC5 one on a 200k-window model gets 200000', windowOf({ AUTOPILOT_MODEL: 'claude-sonnet-4-6' }, 'win-200k'), '200000');
+t('DS-1435 a [1m] model gets 1000000', windowOf({ AUTOPILOT_MODEL: 'claude-sonnet-4-6[1m]' }, 'win-1m-suffix'), '1000000');
+t('DS-1435 CLAUDE_CODE_DISABLE_1M_CONTEXT holds it to 200000',
+  windowOf({ AUTOPILOT_MODEL: 'claude-opus-5-5', CLAUDE_CODE_DISABLE_1M_CONTEXT: '1' }, 'win-off'), '200000');
+t('DS-1435 AC3 no model named exports none, not the parent\'s', windowOf({ DESK_CONTEXT_WINDOW: '123456' }, 'win-none'), 'unset');
+t('DS-1435 an alias, which names no version, exports none', windowOf({ AUTOPILOT_MODEL: 'opus' }, 'win-alias'), 'unset');
 
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exit(fails ? 1 : 0);
