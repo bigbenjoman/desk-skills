@@ -611,6 +611,11 @@ function decisionPanel(lever, layer, a) {
 // A check's name as the lever page lists it.
 function checkName(name) {
   const n = String(name ?? '').toLowerCase();
+  // The sequential stop rule's own signals (levers-evaluate.mjs), named before the patterns below catch them.
+  if (n === 'redo') return 'Stage 7 redos per ticket';
+  if (n === 'shadow-misses') return 'Confirmed findings missed, on the shadow sample';
+  const band = /^non-convergence-(.+)$/.exec(String(name ?? ''));
+  if (band) return `Non-converged tickets, band ${band[1]}`;
   if (/accept/.test(n)) return 'Tickets accepted';
   if (/fix/.test(n)) return 'Fix tries and parks per ticket';
   if (/\bci\b|ci[_-]|red/.test(n)) return 'Failed CI runs per ticket';

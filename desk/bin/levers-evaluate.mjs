@@ -202,14 +202,15 @@ export const stopBoundary = (rows, { names = Object.keys(GUARDRAILS), lever = nu
 });
 
 // The sequential test of guardrail `g` over rows with its value: a rate at its margin against an equal
-// rate; acceptance as the share not accepted, at the pooled share plus its drop margin.
+// rate; acceptance as the share not accepted, at the off arm's share (with half a ticket added) plus its
+// drop margin.
 export const guardTest = (rows, name, boundary) => guardSprt(rows.filter((r) => GUARDS[name].value(r) != null), GUARDS[name], boundary);
 function guardSprt(rows, g, boundary) {
   if (g.kind !== 'diff') return sequentialTest(rows, { value: g.value, ratio: g.margin, boundary });
   const drop = -g.margin;
   return sequentialTest(rows, {
     value: (r) => { const v = g.value(r); return v == null ? null : 1 - v; },
-    ratio: (s) => { const p = (s.kOn + s.kOff) / (s.nOn + s.nOff); return p > 0 ? Math.min(p + drop, 1 - 1e-9) / p : 1; },
+    ratio: (s) => { const p = (s.kOff + 0.5) / (s.nOff + 1); return Math.min(p + drop, 1) / p; },
     overdispersion: false, boundary,
   });
 }
