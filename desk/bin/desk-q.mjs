@@ -220,6 +220,11 @@ import {
   signInParts,
   tilde,
 } from './logins.mjs';
+import { notify } from './notify.mjs';
+import {
+  findStalls,
+  pushStalls,
+} from './repo-stall.mjs';
 import {
   PROBE_EVERY_MS,
   probe,
@@ -1691,6 +1696,16 @@ if (isMain && process.argv[2] === 'rollback') {
 } else if (isMain) {
   const argv = process.argv.slice(2);
   try {
+    // A repo stopped with nobody told is pushed from here too (repo-stall.mjs), once for the
+    // machine, so it reaches the person though no supervisor ticks. Best effort: the view comes first.
+    if (!argv.includes('--help')) {
+      try {
+        pushStalls(findStalls(), (fresh) => {
+          const n = notify('desk: work has stopped', fresh.map((f) => f.need).join(' · '));
+          return n.via && !n.error ? fresh.map((f) => f.key) : [];
+        });
+      } catch { /* the stall shows on needs-you all the same */ }
+    }
     // A terminal on both ends gets the screen; anything piped, --plain and a change typed in the
     // shell get the plain output.
     // The screen's first load, its own reload and its first draw are one build (build-memo.mjs).
