@@ -3,7 +3,7 @@
 // covers: desk/bin/model-router-evidence.mjs
 // Synthetic state directories: a triage record holding ticket text and paths, launch attempts ended at each
 // outcome, worker logs with and without an init event, a runs.jsonl start from before the evidence, and a
-// sink that cannot be written. The pass's own calls are covered in test_pass_spawns.sh.
+// sink that cannot be written. The pass's own calls are covered in test_pass_spawns_screenshots.sh.
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { gzipSync } from 'node:zlib';

@@ -38,6 +38,9 @@
 //   node gh-budget.mjs report [--no-refresh]    each identity's core and GraphQL figure, with its age
 //                                               and, where a bucket has more than one, every reading
 //   node gh-budget.mjs refresh <resource>       ensure, for the identity this environment's token is
+//   node gh-budget.mjs hold-left                the seconds until a background read by this environment's
+//                                               identity may go (heldUntil: the refusal hold or an empty
+//                                               bucket), 0 where nothing holds it; the merge driver waits it
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync } from 'node:fs';
@@ -279,6 +282,99 @@ export function readHold({ budget, identity, resource, role, now = Date.now(), s
   const reset = Math.max(...empty.map((r) => r.reset));
   const until = reset * 1000 + jitterMs(seed, reset);
   return until > now ? { resource, until, reset } : null;
+}
+
+// ---- the refusal hold ------------------------------------------------------------------------------
+// The counter that refuses a call is not always the one /rate_limit reads: GraphQL has been refused for a
+// user while the token's rate_limit read showed thousands of points left, so an empty bucket never showed
+// and readHold held nothing. So the first refusal any desk gh call sees (refusedBy) writes a hold of its
+// own, from the refusal itself, for every read by the identity that was refused, whichever bucket:
+//
+//   <mirror root>/budget-hold.json   { <identity>: { at, until (ms), reset (s or null), resource, from, why } }
+//
+// `until` is the refusal's reset header plus up to REFUSAL_JITTER_MS, else, with no reset header, the next
+// :05 past the hour (UTC) plus the same. A worker's or background process's read (refusalHold) is held
+// until then, as readHold holds one; writes and confirming reads are never held (gh-calls.mjs heldFor).
+export const HOLD_FILE = 'budget-hold.json';
+export const REFUSAL_JITTER_MS = 60 * 1000;
+export const holdFile = (root = mirrorRoot()) => join(root, HOLD_FILE);
+export const readHolds = (root = mirrorRoot()) => readJson(holdFile(root)) ?? {};
+
+// Whether a gh call's answer was a primary rate-limit refusal, from what the gh wrapper saw of it: gh's
+// stderr (PRIMARY_REFUSAL: GraphQL's "API rate limit already exceeded for user ID …", REST's "API rate
+// limit exceeded for user ID …" or "… for installation ID …") or, for `gh api -i`, the answer's head (a
+// 403 or 429 with 0 remaining, or GraphQL's RATE_LIMITED: refusal). A secondary (abuse) limit says
+// nothing about the counter, and the search bucket's "exceeded for search" resets within the minute, so
+// neither is one.
+// -> { reset (s, from the headers) or null, resource or null, request_id } or null.
+const PRIMARY_REFUSAL = /already exceeded|API rate limit exceeded for (?:user|installation) ID/i;
+export function refusedBy({ stderr = '', head = null, body = '' } = {}) {
+  const h = head ? { ...headersOf(head), status: Number(/^HTTP\/[\d.]+ (\d{3})/.exec(String(head))?.[1]) || null } : null;
+  const byHead = h && refusal(h, body) === 'primary';
+  if (!byHead && !PRIMARY_REFUSAL.test(String(stderr ?? ''))) return null;
+  return { reset: h?.reset ?? null, resource: h?.resource ?? null, request_id: h?.request_id ?? null };
+}
+
+// The next :05 past the hour after `now` (UTC), in ms.
+export function nextFivePast(now = Date.now()) {
+  const d = new Date(now);
+  d.setUTCMinutes(5, 0, 0);
+  if (d.getTime() <= now) d.setUTCHours(d.getUTCHours() + 1);
+  return d.getTime();
+}
+
+// When a refusal's hold ends: its reset (s) plus `jitter` (0 to 1) of REFUSAL_JITTER_MS, else, with no
+// reset, the next :05 past the hour plus the same. A reset already past reads as none. -> { until, from }
+export function refusalUntil({ reset = null, now = Date.now(), jitter = Math.random() } = {}) {
+  const extra = Math.floor(Math.min(1, Math.max(0, Number(jitter) || 0)) * REFUSAL_JITTER_MS);
+  if (Number.isFinite(reset) && reset * 1000 > now) return { until: reset * 1000 + extra, from: 'the reset header' };
+  return { until: nextFivePast(now) + extra, from: 'the next :05 past the hour, no reset header' };
+}
+
+// The hold standing for `identity` at `now`, from `holds` (budget-hold.json as read), or null.
+export function refusalHold({ holds, identity, now = Date.now() }) {
+  const h = holds?.[identity];
+  return h && Number.isFinite(h.until) && h.until > now ? h : null;
+}
+
+// Writes the hold a refusal starts for `identity` (refused: refusedBy's), under the write lock, and logs
+// it. One already standing that ends later is kept: a second refusal never shortens a hold. Holds past
+// their end are dropped. -> { hold, wrote } (wrote false where a later one stood). Throws where the file
+// cannot be written.
+export function holdFromRefusal(identity, refused, { root = mirrorRoot(), now = Date.now(), jitter = Math.random(), why = 'a call was refused' } = {}) {
+  const { until, from } = refusalUntil({ reset: refused?.reset ?? null, now, jitter });
+  const hold = { at: new Date(now).toISOString(), until, reset: Number.isFinite(refused?.reset) ? refused.reset : null, resource: refused?.resource ?? null, from, why };
+  mkdirSync(root, { recursive: true });
+  let wrote = false, kept = hold;
+  withDirLock(lockDir(root, 'write'), () => {
+    const all = Object.fromEntries(Object.entries(readHolds(root)).filter(([, h]) => Number.isFinite(h?.until) && h.until > now));
+    if (all[identity]?.until >= until) { kept = all[identity]; return; }
+    all[identity] = hold;
+    writeJsonAtomic(holdFile(root), all);
+    wrote = true;
+  }, { waitMs: 2000, maxAgeMs: 30 * 1000 });
+  if (wrote) {
+    logLine(`${identity}: ${why}${refused?.request_id ? ` (request id ${refused.request_id})` : ''}, so worker and background reads are held until ${new Date(until).toISOString()} (${from}, plus jitter); writes are still sent.`, { root, now });
+  }
+  return { hold: kept, wrote };
+}
+
+// When a background read by `identity` may next go, in ms, from either hold (the refusal hold, and
+// readHold's on any empty bucket, its jitter seeded by `seed`), or null where none holds it.
+export function heldUntil({ root = mirrorRoot(), identity, now = Date.now(), seed = process.pid } = {}) {
+  const r = refusalHold({ holds: readHolds(root), identity, now });
+  const budget = readBudget(root);
+  const empty = Object.keys(budget?.[identity] ?? {}).map((resource) => readHold({ budget, identity, resource, role: 'background', now, seed })?.until ?? null);
+  const all = [r?.until ?? null, ...empty].filter(Number.isFinite);
+  return all.length ? Math.max(...all) : null;
+}
+// Why a read by `identity` that just failed is held for the budget (heldUntil), in words, or null where
+// nothing holds it, or the files cannot be read. Never throws.
+export function holdWhy(opts = {}) {
+  try {
+    const until = heldUntil(opts);
+    return until ? `GitHub reads are held for the budget until ${new Date(until).toISOString()} (a refusal, or an empty bucket)` : null;
+  } catch { return null; }
 }
 
 const lockDir = (root, name) => join(root, `budget-${name}.lock`);
@@ -556,8 +652,13 @@ if (isMain) {
     const C = await import('./gh-calls.mjs');
     const env = { ...process.env, PATH: C.shimmedPath(process.env.PATH, false) };
     await ensure({ identity: C.identityOf(env), resource: rest[0], root: mirrorRoot(env), env, gh: C.realGh(env) });
+  } else if (cmd === 'hold-left' && rest.length === 0) {
+    const C = await import('./gh-calls.mjs');
+    const now = Date.now();
+    const until = heldUntil({ root: mirrorRoot(), identity: C.identityOf(process.env), now, seed: process.ppid });
+    console.log(until ? Math.max(1, Math.ceil((until - now) / 1000)) : 0);
   } else {
-    console.error('usage: gh-budget.mjs report [--no-refresh] | refresh <resource>');
+    console.error('usage: gh-budget.mjs report [--no-refresh] | refresh <resource> | hold-left');
     process.exitCode = 2;
   }
 }

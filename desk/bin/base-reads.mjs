@@ -5,12 +5,64 @@
 // base (latestOnBase says how many). Each commit's check runs are read once per reader (`cache`), every
 // job's answered from that one read; one gh cannot read is unknown.
 //
-// makeBaseReads({ gh, repo, branch, cached }): gh(args) -> { ok, out } runs `gh` with args; cached(key,
-// read) memoises a read for the reader's lifetime (the pass gives its own, which its other reads share;
-// unset, memo() over a new Map).
-import { runsState, failingTestNames, FAILED } from './failure-class.mjs';
+// makeBaseReads({ gh, repo, branch, cached, disk }): gh(args) -> { ok, out[, code] } runs `gh` with args;
+// cached(key, read) memoises a read for the reader's lifetime (the pass gives its own, which its other
+// reads share; unset, memo() over a new Map). `disk` (read-cache.mjs openCache, in the repo's state
+// folder, saved by the caller) keeps across readers what does not change: a commit's completed check
+// runs, the ETag of one still running, a job log GitHub failed, and the checks the base never runs; and
+// the ETag of where a head stands, the base's commits since a merge base up to the tip it was read at,
+// and a finished job's failing tests.
+import {
+  FAILED,
+  allCompleted,
+  failingTestNames,
+  redOrCancelled,
+  runsState,
+} from './failure-class.mjs';
+import { join } from 'node:path';
+import {
+  ETAG_MS,
+  RUNS_JQ,
+  condGet,
+  etagKey,
+  openCache,
+  unlessFailed,
+  unreadFailure,
+} from './read-cache.mjs';
+
+// The repo's disk of base reads, in its state folder (desk-env.mjs repoStateOf), one file every reader
+// shares: the pass, the merge driver (stale-base.mjs) and needs-you. No folder: nothing kept.
+export const openBaseDisk = (repoState) => openCache(repoState ? join(repoState, 'base-reads.json') : null);
 
 const BASE_WALK = 25, HELD_WALK = 100;
+// How long `disk` keeps a commit's check runs once final, a week: they no longer change. Any other list
+// is kept ETAG_MS and read again with its ETag (a 304, which GitHub does not count). And how long a check
+// the base walk found on no commit is taken as one the base never runs.
+const COMPLETE_MS = 7 * 24 * 60 * 60 * 1000, NEVER_MS = 6 * 60 * 60 * 1000;
+// How long after its last run finished a commit's list is taken as final: a check run GitHub creates
+// late (a workflow_run workflow, a job behind `needs`) is not on the list before then.
+const SETTLE_MS = 10 * 60 * 1000;
+// How long `disk` keeps a finished job's failing tests: as long as GitHub can keep its log (400 days at
+// most), so for good. A finished job's log never changes, as a rerun is a job of its own id.
+const JOB_TESTS_MS = 400 * 24 * 60 * 60 * 1000;
+// The where-a-head-stands compare's gh-side projection: the body's own shape, only what baseAt reads.
+const BASE_AT_JQ = '{base_commit: {sha: .base_commit.sha}, merge_base_commit: {sha: .merge_base_commit.sha, commit: {committer: {date: .merge_base_commit.commit.committer.date}}}}';
+const SHA = /^[0-9a-f]{40}$/;
+const baseAt = (j) => {
+  const base_sha = j?.base_commit?.sha, merge_base = j?.merge_base_commit?.sha, at = j?.merge_base_commit?.commit?.committer?.date;
+  if (!SHA.test(base_sha ?? '') || !SHA.test(merge_base ?? '')) return null;
+  return { base_sha, merge_base, ...(Number.isFinite(Date.parse(at ?? '')) ? { merge_base_at: at } : {}) };
+};
+// A commit's check-runs page as listRuns keeps it: { runs, final } where final is every run completed,
+// none failed or cancelled (a rerun changes those) and the last finished over SETTLE_MS ago; { more }
+// where the list runs past its one page; null unread.
+const pickRuns = (j, now = Date.now()) => {
+  if (!Array.isArray(j?.check_runs)) return null;
+  if (Number(j.total_count) > j.check_runs.length) return { more: true };
+  const runs = j.check_runs.map((r) => ({ name: r?.name, status: r?.status, conclusion: r?.conclusion, details_url: r?.details_url ?? null }));
+  const settled = j.check_runs.every((r) => !(now - Date.parse(r?.completed_at) < SETTLE_MS));
+  return { runs, final: allCompleted(runs) && !redOrCancelled(runs) && settled };
+};
 
 // A read memoised in `cache`, its value or the error it threw, each kept and given back as it was.
 export const memo = (cache = new Map()) => (key, read) => {
@@ -20,24 +72,52 @@ export const memo = (cache = new Map()) => (key, read) => {
   return c.v;
 };
 
-export function makeBaseReads({ gh, repo, branch, cached = memo() }) {
+export function makeBaseReads({ gh, repo, branch, cached = memo(), disk = null }) {
+  // A commit's latest check runs, [{ name, status, conclusion, details_url }], or null unread. With
+  // `disk`, one kept final (pickRuns) is answered from it with no request, and any other is read with the
+  // ETag of its last answer (condGet), so an unchanged one is a 304 GitHub does not count; more than one
+  // page is read in full, every page.
+  const listRuns = (sha) => {
+    const path = `repos/${repo}/commits/${sha}/check-runs?filter=latest&per_page=100`;
+    if (disk) {
+      const kept = disk.get(etagKey(path, RUNS_JQ))?.value;
+      if (kept?.final) return kept.runs;
+      const v = condGet(path, pickRuns, disk, (args) => ({ stdout: gh(args).out }), RUNS_JQ, (x) => (x.final ? COMPLETE_MS : ETAG_MS));
+      if (!v) return null;
+      if (!v.more) return v.runs;
+    }
+    const r = gh(['api', path, '--paginate', '--jq', '.check_runs[] | {name, status, conclusion, details_url}']);
+    if (!r.ok) return null;
+    try { return r.out.split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return null; }
+  };
   // Every job's latest check runs at a commit, read in one call and kept per reader: a walk asks about one
   // job at a time, and every PR's walk crosses the same base commits, so reading by name made one call per
   // job per commit (several hundred a pass for jobs the base never runs, past the supervisor's timeout).
   // -> Map name -> [{ status, conclusion, details_url }], or null unread (then each job is read by name).
   const runsByName = (sha) => cached(`check-runs:${sha}`, () => {
-    const r = gh(['api', `repos/${repo}/commits/${sha}/check-runs?filter=latest&per_page=100`, '--paginate', '--jq', '.check_runs[] | {name, status, conclusion, details_url}']);
-    if (!r.ok) return null;
+    const runs = listRuns(sha);
+    if (!Array.isArray(runs)) return null;
     const byName = new Map();
-    try {
-      for (const line of r.out.split('\n').filter(Boolean)) {
-        const { name, ...run } = JSON.parse(line);
-        if (!byName.has(name)) byName.set(name, []);
-        byName.get(name).push(run);
-      }
-    } catch { return null; }
+    for (const { name, ...run } of runs) {
+      if (!byName.has(name)) byName.set(name, []);
+      byName.get(name).push(run);
+    }
     return byName;
   });
+  // A check the base walk found run on none of its commits, kept on `disk` for NEVER_MS with the tip it
+  // walked from and how many commits it read: a walk from that same tip no longer than that one is
+  // skipped, and `disk` says so. Once the base gains a commit the walk runs again, so a run of the check
+  // there is seen; the commits below it come from `disk` (listRuns).
+  const neverKey = (name) => `never-on-base:${name}`;
+  const neverRan = (name, shas) => {
+    const kept = disk?.get(neverKey(name));
+    return shas.length > 0 && kept?.tip === shas[0] && kept.walked >= shas.length;
+  };
+  const ranOnNone = (name, shas) => {
+    if (!disk || !shas.length) return;
+    const kept = disk.get(neverKey(name));
+    disk.set(neverKey(name), { walked: Math.max(shas.length, kept?.tip === shas[0] ? kept.walked : 0), tip: shas[0] }, { ttl: NEVER_MS });
+  };
   // One job's latest check runs at a commit: from the commit's one read, else read by its name.
   const checkRunsAt = (sha, name) => {
     const all = runsByName(sha);
@@ -48,20 +128,25 @@ export function makeBaseReads({ gh, repo, branch, cached = memo() }) {
     });
   };
   // Where a head stands: the default branch's tip and its merge base with it, with the merge base's
-  // commit time where GitHub gives one (`merge_base_at`), or null unread.
+  // commit time where GitHub gives one (`merge_base_at`), or null unread. With `disk` the compare is
+  // read with the ETag of its last answer (condGet): the base tip moves, so the answer is not kept as
+  // final, but one unchanged since is a 304 GitHub does not count.
   const baseAtOf = (head) => cached(`base-at:${head}`, () => {
-    const r = gh(['api', `repos/${repo}/compare/${encodeURIComponent(branch)}...${head}`, '--jq', '[.base_commit.sha, .merge_base_commit.sha, .merge_base_commit.commit.committer.date] | @tsv']);
-    const [base_sha, merge_base, at] = r.ok ? r.out.trim().split('\t') : [];
-    if (!/^[0-9a-f]{40}$/.test(base_sha ?? '') || !/^[0-9a-f]{40}$/.test(merge_base ?? '')) return null;
-    return { base_sha, merge_base, ...(Number.isFinite(Date.parse(at ?? '')) ? { merge_base_at: at } : {}) };
+    const path = `repos/${repo}/compare/${encodeURIComponent(branch)}...${head}`;
+    if (disk) return condGet(path, baseAt, disk, (args) => ({ stdout: gh(args).out }), BASE_AT_JQ);
+    const r = gh(['api', path, '--jq', BASE_AT_JQ]);
+    try { return r.ok ? baseAt(JSON.parse(r.out)) : null; } catch { return null; }
   });
   const mergeBaseOf = (head) => baseAtOf(head)?.merge_base ?? null;
   // The default branch's own commits since a merge base, newest first: its first-parent line from its
   // tip back to the merge base, so a merged PR's branch commits, whose runs are that branch's CI and not
   // the default branch's, are never read as the base. The tip is the one listed commit no other names as
   // a parent, since the compare lists by date, not by parent; with none or several, or a line that stops
-  // short of the merge base, the list is unread. Every page is read. Null unread.
-  const baseCommitsSince = (sha) => cached(`base-commits:${sha}`, () => {
+  // short of the merge base, the list is unread. Every page is read. Null unread. Given `tip` (the base
+  // tip's SHA where the head's compare read it), a line from that tip down to `sha` never changes: `disk`
+  // keeps it, the newest tip's for each merge base, for ETAG_MS, and answers a later ask at that same tip
+  // with no request. A line read from another tip (the base moved between the two reads) is not kept.
+  const linesSince = (sha) => {
     const r = gh(['api', `repos/${repo}/compare/${sha}...${encodeURIComponent(branch)}?per_page=100`, '--paginate', '--jq', '.commits[] | [.sha, ([.parents[].sha] | join(","))] | @tsv']);
     if (!r.ok) return null;
     const rows = r.out.split('\n').filter(Boolean).map((l) => { const [c, ps = ''] = l.split('\t'); return [c, ps.split(',').filter(Boolean)]; });
@@ -72,11 +157,20 @@ export function makeBaseReads({ gh, repo, branch, cached = memo() }) {
     let s = tips[0][0];
     for (; parents.has(s) && line.length < rows.length; s = parents.get(s)[0]) line.push(s);
     return s === sha ? line : null;
+  };
+  const baseCommitsSince = (sha, tip = null) => cached(`base-commits:${sha}${tip ? `@${tip}` : ''}`, () => {
+    const key = `base-commits:${sha}`, kept = tip ? disk?.get(key) : undefined;
+    if (kept?.tip === tip && Array.isArray(kept.line)) return kept.line;
+    const line = linesSince(sha);
+    if (tip && disk && line && (line[0] ?? sha) === tip) disk.set(key, { tip, line }, { ttl: ETAG_MS });
+    return line;
   });
   // The base commits a job is read at for a head, newest first: the newest `walk` commits since the
-  // merge base, and the merge base itself where fewer came since. Null unread.
+  // merge base, and the merge base itself where fewer came since. Null unread. With `disk`, the base tip
+  // the head's compare read is passed on, so a line read up to that same tip is kept (baseCommitsSince).
   const baseWalkOf = (head, walk) => {
-    const since = mergeBaseOf(head), commits = since ? baseCommitsSince(since) : null;
+    const at = baseAtOf(head), since = at?.merge_base ?? null;
+    const commits = since ? baseCommitsSince(since, disk ? at.base_sha : null) : null;
     if (!commits) return null;
     return [...commits.slice(0, walk), ...(commits.length > walk ? [] : [since])];
   };
@@ -84,13 +178,17 @@ export function makeBaseReads({ gh, repo, branch, cached = memo() }) {
   // a check already held, so a job that runs only on some pushes can still clear its hold, else
   // BASE_WALK). Null when a read fails (never an older run read past one), or when none of those commits
   // ran it: a job that does not run on the base's pushes is not read commit by commit back to the merge
-  // base on every pass. -> { state, sha } of that run, or null.
+  // base on every pass, nor walked again while `disk` keeps it as one the base never runs (neverRan).
+  // -> { state, sha } of that run, or null.
   const latestRunOf = (head, name, held = false) => {
-    for (const sha of baseWalkOf(head, held ? HELD_WALK : BASE_WALK) ?? []) {
+    const shas = baseWalkOf(head, held ? HELD_WALK : BASE_WALK) ?? [];
+    if (neverRan(name, shas)) return null;
+    for (const sha of shas) {
       const runs = checkRunsAt(sha, name);
       if (runs == null) return null;
       const state = runsState(runs); if (state) return { state, sha };
     }
+    ranOnNone(name, shas);
     return null;
   };
   const latestOnBaseOf = (head, name, held = false) => latestRunOf(head, name, held)?.state ?? null;
@@ -101,7 +199,9 @@ export function makeBaseReads({ gh, repo, branch, cached = memo() }) {
   // when the newest run fails, no run in the walk failed, or a read fails. -> sha | null.
   const repairOf = (head, name) => cached(`repair:${head}:${name}`, () => {
     let fix = null;
-    for (const sha of baseWalkOf(head, BASE_WALK) ?? []) {
+    const shas = baseWalkOf(head, BASE_WALK) ?? [];
+    if (neverRan(name, shas)) return null;
+    for (const sha of shas) {
       const runs = checkRunsAt(sha, name);
       if (runs == null) return null;
       const state = runsState(runs);
@@ -111,9 +211,19 @@ export function makeBaseReads({ gh, repo, branch, cached = memo() }) {
     return null;
   });
   // A GitHub Actions job's failing tests (failure-class.mjs failingTestNames), by its job id; null unread.
+  // A log GitHub failed is kept failed on `disk` (unlessFailed), so it is not asked for again. Only a
+  // finished job's log is read (GitHub gives none while it runs): the tests read from it are kept on
+  // `disk` for JOB_TESTS_MS.
   const jobTests = (id) => (id ? cached(`job-tests:${id}`, () => {
-    const r = gh(['api', `repos/${repo}/actions/jobs/${id}/logs`]);
-    return r.ok ? failingTestNames(r.out) : null;
+    const kept = disk?.get(`job-tests:${id}`);
+    if (Array.isArray(kept)) return kept;
+    return unlessFailed(disk, `job-log:${id}`, () => {
+      const r = gh(['api', `repos/${repo}/actions/jobs/${id}/logs`]);
+      if (!r.ok) return unreadFailure(r.code, r.out) ? undefined : null;
+      const tests = failingTestNames(r.out);
+      disk?.set(`job-tests:${id}`, tests, { ttl: JOB_TESTS_MS });
+      return tests;
+    });
   }) : null);
   // A PR's red check's failing tests: its job of that name in the run it failed in; null unread.
   const prTests = (f) => {

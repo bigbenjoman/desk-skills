@@ -6,8 +6,8 @@
 # line: a head that matches lists nothing; one that writes a field or prints a line differently lists
 # it; one whose pass crashes is not compared; one that moved a shell case into a unit suite still runs
 # the base's case; a base commit's recording is cached and reused only while nothing it depends on
-# changed. Then the real pass suite against itself lists nothing: all of it on a main push or the
-# nightly run, otherwise only test_pass_other_repo.sh. Scratch dirs only.
+# changed. Then the real pass suite against itself lists nothing: all of it on a Linux main push,
+# otherwise (the macOS lane included) only test_pass_other_repo.sh. Scratch dirs only.
 # covers: tests/test_pass*.sh
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034
@@ -203,6 +203,42 @@ fieldtree frame3 'why: `bang at ${import.meta.url}:5710:40`' 'Error: bang\n    a
 cmp "$T/frame1" "$T/frame3"
 check "DS-1072 AC6 an error whose text differs at a stack frame is still listed" '[ $rc = 1 ] && echo "$out" | grep -qxF "  output base: Error: boom" && echo "$out" | grep -qxF "  output head: Error: bang" && echo "$out" | grep -qF "queue A-1 why: base \"boom at file://<TREE>/desk/bin/pass.mjs:<LINE>\""'
 
+# A GitHub budget hold's end carries up to two minutes of jitter (gh-budget.mjs REFUSAL_JITTER_MS and
+# HOLD_JITTER_MS), so two replays print it that far apart; five minutes apart is still listed.
+held='GitHub reads are held for the budget until ${new Date(Date.parse("2030-01-02T06:05:00Z") + %s).toISOString()} (a refusal, or an empty bucket)'
+fieldtree hold1 '' "PR status: $(printf "$held" 40767)"
+fieldtree hold2 '' "PR status: $(printf "$held" 5772)"
+fieldtree hold3 '' "PR status: $(printf "$held" 119000)"
+fieldtree hold5 '' "PR status: $(printf "$held" 300000)"
+cmp "$T/hold1" "$T/hold2"
+check "a budget hold's end that differs by its jitter is not reported" "$same0"
+cmp "$T/hold2" "$T/hold3"
+check "a budget hold's end that differs by its whole jitter is not reported" "$same0"
+cmp "$T/hold1" "$T/hold5"
+check "a budget hold's end five minutes apart is still listed" '[ $rc = 1 ] && echo "$out" | grep -qF "held for the budget until 2030-01-02T06:05:40.767Z" && echo "$out" | grep -qF "held for the budget until 2030-01-02T06:10:00.000Z"'
+fieldtree hold6 '' 'A-1 runs until ${new Date(Date.parse("2030-01-02T06:05:00Z") + 40767).toISOString()}'
+fieldtree hold7 '' 'A-1 runs until ${new Date(Date.parse("2030-01-02T06:05:00Z") + 5772).toISOString()}'
+cmp "$T/hold6" "$T/hold7"
+check "a time 35 s apart that is no budget hold's end is still listed" '[ $rc = 1 ]'
+check "the jitter the comparison allows a budget hold's end is gh-budget.mjs's" \
+  '[ "$(node --input-type=module -e "import { HOLD_JITTER_MS, REFUSAL_JITTER_MS } from \"$SRC/desk/bin/gh-budget.mjs\"; console.log(Math.max(HOLD_JITTER_MS, REFUSAL_JITTER_MS))")" = "$(sed -n "s/^const HOLD_JITTER_MS = \([0-9_]*\);$/\1/p" "$S/compare_pass.mjs" | tr -d _)" ]'
+
+# A pass that prints differently on the head's first replay only, as one a busy machine slows past a
+# wall-clock window does: the suite is replayed once more on both trees, and the difference the second
+# replay does not list is printed as flaked and fails nothing. One both replays list still fails.
+fieldtree flaky '' 'A-1 is ${import.meta.url.includes("/head/") && !(await import("node:fs")).existsSync(process.env.CMP_FLAKE) ? ((await import("node:fs")).writeFileSync(process.env.CMP_FLAKE, ""), "working") : "running"}'
+out=$(CMP_FLAKE="$T/flaked-once" bash "$S/compare_pass.sh" "$T/flaky" "$T/flaky" 2>"$T/err"); rc=$?
+check "a difference one replay of two lists is printed as flaked, and fails nothing" \
+  '[ $rc = 0 ] && echo "$out" | grep -qxF "flaked (on the first replay only): test_pass.sh run 1 (before: the first pass):" && echo "$out" | grep -qxF "  output head: A-1 is working" && echo "$out" | tail -n 1 | grep -qxF "compare_pass: 2 pass run(s) compared, 0 differ, 0 not compared, 1 flaked (listed by one replay of two only)"'
+check "the suite that listed it is replayed once more on both trees, and said so" \
+  'grep -qF "compare_pass: test_pass.sh listed differences, so replaying them once more on both trees" "$T/err" && grep -qxF "compare_pass: test_pass.sh on the head again" "$T/err" && grep -qxF "compare_pass: test_pass.sh on the base again" "$T/err"'
+out=$(bash "$S/compare_pass.sh" "$T/base" "$T/line" 2>"$T/err"); rc=$?
+check "a difference both replays list fails, printed as the first listed it, with nothing flaked" \
+  '[ $rc = 1 ] && grep -qF "so replaying them once more on both trees" "$T/err" && ! echo "$out" | grep -q flaked && echo "$out" | tail -n 1 | grep -qxF "compare_pass: 2 pass run(s) compared, 2 differ, 0 not compared"'
+out=$(PASS_CMP_RETRY=0 CMP_FLAKE="$T/flaked-twice" bash "$S/compare_pass.sh" "$T/flaky" "$T/flaky" 2>"$T/err"); rc=$?
+check "PASS_CMP_RETRY=0 replays nothing again and lists the difference" \
+  '[ $rc = 1 ] && ! grep -qF "once more" "$T/err" && echo "$out" | grep -qxF "  output head: A-1 is working"'
+
 # A queue stamp an hour apart on the two trees, as one written late under load is; and one set on the head only.
 fieldtree stamp1 'updated_at: new Date(now).toISOString(), spawned_at: now, last_start: new Date(now).toISOString(), cloud: { started: new Date(now).toISOString() }' 'A-1 running'
 fieldtree stamp2 'updated_at: new Date(now + 3600e3).toISOString(), spawned_at: now + 3600e3, last_start: new Date(now + 3600e3).toISOString(), cloud: { started: new Date(now + 3600e3).toISOString() }' 'A-1 running'
@@ -334,6 +370,27 @@ cmp "$T/base" "$T/crash"
 check "DS-763 AC5 a pass that fails to run on one tree is reported not compared, and the run exits non-zero" '[ $rc = 2 ] && echo "$out" | grep -qF "test_pass.sh run 1 (before: the first pass): not compared: the pass failed to run on the head: Error [ERR_MODULE_NOT_FOUND]" && echo "$out" | grep -qE "^compare_pass: 0 pass run\(s\) compared, [0-9]+ differ, 2 not compared$"'
 cmp "$T/crash" "$T/base"
 check "DS-763 AC5 a crash on the base is not compared either" '[ $rc = 2 ] && echo "$out" | grep -qF "not compared: the pass failed to run on the base"'
+
+# A recording $1 of one run that parks A-1 for $2, naming scratch dirs mktemp made in the TMPDIR $3
+# ("$3/pass-setup.XXXXXX", so a TMPDIR ending in a slash, as a Mac's does, gives a //) with the random
+# name $4, in its output and its queue.
+mkrec(){ mkdir -p "$T/$1/test_pass_x.sh"
+  cat > "$T/$1/test_pass_x.sh/1.json" <<EOF
+{"run":1,"started":1000,"ended":2000,"at_line":0,"exit":0,"signal":null,"archive":null,
+ "out":"parked A-1: $2\nlog in $3/pass-setup.$4/state/logs/A-1.log\n",
+ "queue":{"tickets":{"A-1":{"state":"parked","why":"$2","wt":"$3/test-pass-other.$4/wt/A-1"}}}}
+EOF
+}
+mkdir -p "$T/own-tmp"
+mkrec mk-base 'no CI' "$T/own-tmp/" AbC123; mkrec mk-same 'no CI' "$T/own-tmp/" xY9z8Q; mkrec mk-why 'red CI' "$T/own-tmp/" xY9z8Q
+dcmp(){ out=$(TMPDIR=$1 node "$S/compare_pass.mjs" diff "$T/$2" "$T/$3"); rc=$?; }
+dcmp "$T/own-tmp/" mk-base mk-same
+check "DS-1414 AC1 runs that differ only in a mktemp dir's name under a TMPDIR ending in a slash are the same" '[ $rc = 0 ] && [ "$out" = "compare_pass: 1 pass run(s) compared, 0 differ, 0 not compared" ]'
+mkrec mk-base2 'no CI' "$T/own-tmp/sub" AbC123; mkrec mk-same2 'no CI' "$T/own-tmp/sub" xY9z8Q
+dcmp "$T/own-tmp/sub" mk-base2 mk-same2
+check "DS-1414 AC1 and under any other TMPDIR" '[ $rc = 0 ] && [ "$out" = "compare_pass: 1 pass run(s) compared, 0 differ, 0 not compared" ]'
+dcmp "$T/own-tmp/" mk-base mk-why
+check "DS-1414 AC2 runs that also differ in a park reason are still listed as differing" '[ $rc = 1 ] && echo "$out" | grep -qxF "  queue A-1 why: base \"no CI\", head \"red CI\"" && echo "$out" | grep -qxF "  output head: parked A-1: red CI" && ! echo "$out" | grep -q "pass-setup\|test-pass-other"'
 
 # PASS_CMP_KEEP=1 ($1 is 1 or empty), each run in its own scratch TMPDIR $2: the list on stdout, the
 # directory it kept (if it says so) and the command it prints to list them again.
@@ -504,24 +561,34 @@ order serial 1 "$T/order"
 check "DS-960 AC4 with PASS_CMP_SERIAL=1 the trees and suites run one after the other" '[ $rc = 0 ] && [ "$out" = "start end start end start end start end " ]'
 order old '' "$T/order-old"
 check "DS-960 a base whose suites mint no SID_SUFFIX runs one after the other" '[ $rc = 0 ] && [ "$out" = "start end start end start end start end " ]'
+# Most at once: never more suite replays running than PASS_CMP_JOBS, so a busy runner does not stretch
+# every suite many times over.
+: > "$T/jobs.order"; CMP_ORDER="$T/jobs.order" PASS_CMP_JOBS=2 bash "$S/compare_pass.sh" "$T/order" "$T/order" >/dev/null 2>&1; rc=$?
+most=$(awk '/start/ { n++; if (n > m) m = n } /end/ { n-- } END { print m }' "$T/jobs.order")
+check "with PASS_CMP_JOBS=2 at most two suite replays run at once, and all four run" '[ $rc = 0 ] && [ "$most" = 2 ] && [ "$(grep -c start "$T/jobs.order")" = 4 ]'
 
 # The real pass suites against themselves: whatever differs between two runs of one tree is noise.
-# The whole replay takes over 1000 CPU seconds (9 to 17 minutes), so it runs only on a main push and the nightly run
+# The whole replay takes over 1000 CPU seconds (9 to 17 minutes), so it runs only on a main push
 # (a push, schedule or workflow_dispatch event in GitHub Actions), or where PASS_CMP_FULL=1 opts in.
-# A pull request and a local run replay one small suite instead. The trees are directories, so the
-# replay never touches the cache.
+# A pull request and a local run replay one small suite instead, and so does a run PASS_CMP_FULL=0
+# opts out: the macOS lane (nightly-macos.yml), whose 40-minute shards the whole replay cannot fit in.
+# The trees are directories, so the replay never touches the cache.
 full=
 if [ "${PASS_CMP_FULL:-}" = 1 ]; then full=1
+elif [ "${PASS_CMP_FULL:-}" = 0 ]; then full=
 elif [ -n "${GITHUB_ACTIONS:-}" ]; then case "${GITHUB_EVENT_NAME:-}" in push|schedule|workflow_dispatch) full=1 ;; esac; fi
 touch "$T/mark"
 if [ -z "$full" ]; then
   out=$(bash "$S/compare_pass.sh" --suite test_pass_other_repo.sh "$SRC" "$SRC" 2>"$T/err"); rc=$?
-  check "DS-920 AC1 on a pull request or a local run, test_pass_other_repo.sh against the same tree lists nothing" '[ $rc = 0 ] && echo "$out" | grep -qE "^compare_pass: [1-9][0-9]* pass run\(s\) compared, 0 differ, 0 not compared$"'
-  if [ -n "${GITHUB_ACTIONS:-}" ]; then why="this run is a pull request"; else why="this is a local run"; fi
-  echo "SKIP DS-763 AC4 the whole pass shell suite against the same tree: $why, so only test_pass_other_repo.sh was replayed (main pushes and the nightly run replay them all; PASS_CMP_FULL=1 opts a run in)"
+  check "DS-920 AC1 on a pull request or a local run, test_pass_other_repo.sh against the same tree lists nothing" '[ $rc = 0 ] && echo "$out" | grep -qE "^compare_pass: [1-9][0-9]* pass run\(s\) compared, 0 differ, 0 not compared(, [0-9]+ flaked .*)?$"'
+  if [ "${PASS_CMP_FULL:-}" = 0 ]; then why="PASS_CMP_FULL=0 opts this run out"
+  elif [ -n "${GITHUB_ACTIONS:-}" ]; then why="this run is a pull request"; else why="this is a local run"; fi
+  echo "SKIP DS-763 AC4 the whole pass shell suite against the same tree: $why, so only test_pass_other_repo.sh was replayed (Linux main pushes replay them all; PASS_CMP_FULL=1 opts a run in)"
 else
   out=$(bash "$S/compare_pass.sh" "$SRC" "$SRC" 2>"$T/err"); rc=$?
-  check "DS-763 AC4 the whole pass shell suite against the same tree lists nothing" '[ $rc = 0 ] && echo "$out" | grep -qE "^compare_pass: [0-9]{3,} pass run\(s\) compared, 0 differ, 0 not compared$"'
+  check "DS-763 AC4 the whole pass shell suite against the same tree lists nothing" '[ $rc = 0 ] && echo "$out" | grep -qE "^compare_pass: [0-9]{3,} pass run\(s\) compared, 0 differ, 0 not compared(, [0-9]+ flaked .*)?$"'
+  # What flaked is printed in the suite's own output, so a passing run still shows it.
+  if echo "$out" | grep -q "^flaked "; then echo "$out" | grep -A 40 "^flaked " | sed 's/^/     flaked: /'; fi
 fi
 check "DS-963 AC6 the same-tree replay replays the base and caches nothing" 'replayed && ! find "$CD" -newer "$T/mark" -name "*.tar" | grep -q .'
 

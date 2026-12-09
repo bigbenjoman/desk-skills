@@ -54,7 +54,8 @@ ${GH_ISSUE_EDIT:+| \`gh-issue-edit\` | Edit an issue body | \`ask\` | \`$GH_ISSU
 | Triage concurrency | \`1\` | \`${TRIAGE_K:-TODO}\` |
 | Batches run by | \`supervisor\` | \`${RUN_BY:-supervisor}\` |
 ${WORKER_LOC:+| Worker location | \`local\` | \`$WORKER_LOC\` |
-}${EXPEDITE:+| Expedite label | \`none\` | \`$EXPEDITE\` |}
+}${EXPEDITE:+| Expedite label | \`none\` | \`$EXPEDITE\` |
+}${DEAD_ROOTS:+| Wait graph: dead roots | \`shadow\` | \`$DEAD_ROOTS\` |}
 EOF
 }
 config yes
@@ -156,6 +157,7 @@ case "\$*" in
   "pr list "*"--head "*) [ -f "$T/promos.fails" ] && exit 1
     node -e 'const a = process.argv, h = a[a.indexOf("--head") + 1], b = a[a.indexOf("--base") + 1], s = a[a.indexOf("--state") + 1]; let v = []; try { v = JSON.parse(require("fs").readFileSync("$T/promos.json", "utf8")); } catch {} console.log(JSON.stringify(v.filter((p) => p.headRefName === h && p.baseRefName === b && (!p.state || p.state === s))))' -- "\$@" ;;
   "pr list "*"--search"*|"pr list "*"--author"*) echo "\$*" >> "$T/search.calls"; echo "GraphQL: API rate limit exceeded for search" >&2; exit 1 ;;
+  "pr list --repo acme/other "*) cat "$T/prs.other.json" 2>/dev/null || echo "[]" ;;
   "pr list "*) echo "\$*" >> "$T/prlist.calls"; cat "$T/prs.json" 2>/dev/null || echo "[]" ;;
   "issue view "*"--json assignees"*) cat "$T/issues/\$3.assignees" 2>/dev/null || echo '{"assignees":[{"login":"someone"}]}' ;;
   "issue edit "*"--add-assignee @me"*) echo "\$*" >> "$T/assign.calls"; echo '{"assignees":[{"login":"me"}]}' > "$T/issues/\$3.assignees" ;;
@@ -526,18 +528,55 @@ out=$(admit H-2 H-3); rc=$?
 check "admit: a ticket failing a check is refused to the person with why, exit 11" '[ $rc -eq 11 ] && grep -q "^not admitted H-2: open question(s): which tier?$" <<< "$out" && grep -q "^not admitted H-3: lane C: needs a plan$" <<< "$out"'
 check "admit: a refused ticket is not queued or handed to the digest" '[ "$(qget tickets.H-2)" = undefined ] && [ "$(handed H-2)" = none ]'
 
+# A ticket whose blocker is a dead root of the wait graph (post-launch here) would wait on it for ever.
+DEAD_ROOTS=on config yes '`none`'
+rec DR-1 A '"blockers":[{"key":"LATE-1","category":"new","priority":"Post-launch"}]'
+out=$(admit DR-1); rc=$?
+check "DS-1140 AC2: a ticket whose root is dead is sent back with a desk-waits line naming the root and its break" \
+  '[ $rc -eq 11 ] && grep -q "^not admitted DR-1: desk-waits: DR-1 would wait on LATE-1, which will not clear: it is post-launch (priority Post-launch). Break it first: release the tickets behind it from LATE-1" <<< "$out" && [ "$(qget tickets.DR-1)" = undefined ]'
+# With no queue yet, the ticket that would start the standing batch is checked as well.
+mv "$DESK_QUEUE" "$DESK_QUEUE.aside"
+rec DR-4 A '"blockers":[{"key":"LATE-4","category":"new","priority":"Post-launch"}]'
+out=$(admit DR-4); rc=$?
+check "DS-1140 AC2 with no queue yet: the first ticket is sent back too, not admitted on an unread queue" \
+  '[ $rc -eq 11 ] && grep -q "^not admitted DR-4: desk-waits: DR-4 would wait on LATE-4, which will not clear" <<< "$out" && [ ! -e "$DESK_QUEUE" ]'
+mv "$DESK_QUEUE.aside" "$DESK_QUEUE"
+# Only a blocker placement holds it on counts: one triage called not needed holds nothing, dead or not.
+JUDGEMENT=yes DEAD_ROOTS=on config yes '`none`'
+rec DR-5 A '"blockers":[{"key":"LATE-5","category":"new","type":"Story","priority":"Post-launch"}],"blocker_needs":{"LATE-5":{"needs":"none","why":"touches none of its files"}}'
+out=$(admit DR-5); rc=$?
+check "DS-1140 AC2 a dead blocker triage called not needed does not send it back: it holds nothing" \
+  '[ $rc -eq 0 ] && ! grep -q "desk-waits" <<< "$out" && [ "$(qget tickets.DR-5)" != undefined ]'
+node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"utf8")); delete q.tickets["DR-5"]; f.writeFileSync(p,JSON.stringify(q))' "$DESK_QUEUE"
+DEAD_ROOTS=on config yes '`none`'
+DEAD_ROOTS=shadow config yes '`none`'
+rec DR-2 A '"blockers":[{"key":"LATE-2","category":"new","priority":"Post-launch"}]'
+out=$(admit DR-2); rc=$?
+check "DS-1140 at shadow it is admitted as before, and the line says it would have been sent back" \
+  '[ $rc -eq 0 ] && [ "$(qget tickets.DR-2.state)" = parked ] && grep -q "^desk-waits: DR-2 would wait on LATE-2, .*(shadow wait-graph-dead-roots: admitted as before)$" <<< "$out"'
+config yes '`none`'
+rec DR-3 A '"blockers":[{"key":"LATE-3","category":"new","priority":"Post-launch"}]'
+out=$(admit DR-3); rc=$?
+check "DS-1140 negative control: at off nothing reads the wait graph" '[ $rc -eq 0 ] && ! grep -q "desk-waits" <<< "$out"'
+node -e 'const f=require("fs"),p=process.argv[1],q=JSON.parse(f.readFileSync(p,"utf8")); delete q.tickets["DR-2"]; delete q.tickets["DR-3"]; f.writeFileSync(p,JSON.stringify(q))' "$DESK_QUEUE"
+
 # Another person's PR for a ticket: an open one refuses it, naming the PR and its author; one only merged
 # reads as done. desk's own PRs, and a merged PR that only mentions it in its body, do not count.
 pr_json(){ printf '{"number":%s,"state":"%s","title":"%s","headRefName":"%s","body":"%s","author":{"login":"%s"},"baseRefName":"main"}' "$@"; }
-printf '[%s,%s,%s,%s,%s]\n' "$(pr_json 41 OPEN "feat: O-1 thing" feat/O-1 "" alice)" "$(pr_json 42 OPEN "Epic roll-up" epic/E "Children: O-2, O-9" alice)" \
+printf '[%s,%s,%s,%s,%s]\n' "$(pr_json 41 OPEN "feat: O-1 thing" feat/O-1 "" alice)" "$(pr_json 42 OPEN "Epic roll-up" epic/E 'Children:\n- [ ] O-2\n- [x] O-9' alice)" \
   "$(pr_json 43 MERGED "fix: O-3 done" fix/O-3 "" bob)" "$(pr_json 44 OPEN "fix: O-4 mine" fix/O-4 "" me)" "$(pr_json 45 MERGED "chore: tidy" chore/x "follows O-5" bob)" \
-  | node -e 'const a = JSON.parse(require("fs").readFileSync(0, "utf8")); a.push(JSON.parse(process.argv[1])); console.log(JSON.stringify(a))' \
-    "$(pr_json 47 OPEN "wip" feat/O-6-start "" carol)" > "$T/prs.json"
-rec O-1 A; rec O-2 A; rec O-3 A; rec O-4 A; rec O-5 A; rec O-6 A; n=$(count "$T/triage.calls"); rm -f "$T/search.calls"
+  | node -e 'const a = JSON.parse(require("fs").readFileSync(0, "utf8")); a.push(...process.argv.slice(1).map((x) => JSON.parse(x))); console.log(JSON.stringify(a))' \
+    "$(pr_json 47 OPEN "wip" feat/O-6-start "" carol)" "$(pr_json 48 OPEN "feat: lint rule" feat/lint 'Motivated by bugs:\n- O-10 crash\n- O-11 leak, as O-10 showed' carol)" \
+    "$(pr_json 49 OPEN "Epic two" epic/E2 'Closes O-11, [O-13](https://jira/O-13), and **O-12**' alice)" > "$T/prs.json"
+rec O-1 A; rec O-2 A; rec O-3 A; rec O-4 A; rec O-5 A; rec O-6 A; rec O-10 A; rec O-12 A; n=$(count "$T/triage.calls"); rm -f "$T/search.calls"
 out=$(DESK_GITHUB_HANDLE=me admit O-1 O-2); rc=$?
 check "admit: a ticket another person has an open PR for is refused, naming the PR and its author" '[ $rc -eq 11 ] && grep -qx "not admitted O-1: already in progress by alice in #41" <<< "$out"'
-check "admit: so is one an open PR of theirs names in its body (an epic roll-up)" 'grep -qx "not admitted O-2: already in progress by alice in #42" <<< "$out"'
+check "admit: so is one an open PR of theirs lists on a checklist line of its body (an epic roll-up)" 'grep -qx "not admitted O-2: already in progress by alice in #42" <<< "$out"'
 check "admit: neither is triaged or queued" '[ "$(count "$T/triage.calls")" = "$n" ] && [ "$(qget tickets.O-1)" = undefined ] && [ "$(qget tickets.O-2)" = undefined ]'
+out=$(DESK_GITHUB_HANDLE=me admit O-12); rc=$?
+check "DS-1433 AC3: one an open roll-up of theirs names after a closing keyword in its body (a serial comma, in bold) is refused too" '[ $rc -eq 11 ] && grep -qx "not admitted O-12: already in progress by alice in #49" <<< "$out" && [ "$(qget tickets.O-12)" = undefined ]'
+out=$(DESK_GITHUB_HANDLE=me admit O-10); rc=$?
+check "DS-1433 AC1: one an open PR of theirs only cites in its body, not in its title or branch, is admitted" '[ $rc -eq 0 ] && ! grep -q "already in progress" <<< "$out" && [ "$(qget tickets.O-10.state)" = triaged ]'
 out=$(DESK_GITHUB_HANDLE=me admit O-3); rc=$?
 check "admit: one another person's merged PR names reads as done, not admitted" '[ $rc -eq 0 ] && grep -qx "O-3 is already done by bob in #43 (merged): nothing triaged or admitted" <<< "$out" && [ "$(qget tickets.O-3)" = undefined ]'
 out=$(DESK_GITHUB_HANDLE=me admit O-4 O-5)
@@ -998,6 +1037,107 @@ touch "$T/promos.fails"
 check "DS-816 a promotion list GitHub cannot read is unread, not false" '[ "$(landed L-1)" = null ] && [ "$(landed L-5)" = true ]'
 rm -f "$T/promos.fails"
 check "DS-816 AC4: admit holds a blocker outside only while it is unpromoted" '[ "$(outside L-1 L-2 L-3 L-4 L-5)" = "L-3,L-4" ]'
+# DS-1140: an outside blocker still open in Jira (post-launch) whose code is already on main (L-5's merge
+# commit is) is no dead root at row on: the pass lifts that hold on its next read. One not on main still is.
+[ -e "$DESK_QUEUE" ] && mv "$DESK_QUEUE" "$T/queue.dr"
+running_batch; DEAD_ROOTS=on config yes '`none`'
+rec DR-6 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}]'
+rec DR-7 A '"blockers":[{"key":"L-3","category":"new","type":"Story","priority":"Post-launch"}]'
+out6=$(admit DR-6); rc6=$?; out7=$(admit DR-7); rc7=$?
+check "DS-1140 an outside post-launch blocker open in Jira but already on the base is not a dead root: admit holds the ticket" \
+  '[ $rc6 -eq 0 ] && ! grep -q "desk-waits" <<< "$out6" && [ "$(qget tickets.DR-6)" != undefined ]'
+check "DS-1140 negative control: one whose code is not on the base is still sent back as a dead root" \
+  '[ $rc7 -eq 11 ] && grep -q "^not admitted DR-7: desk-waits: DR-7 would wait on L-3, which will not clear" <<< "$out7"'
+# Behind DR-6, before any pass: the walk reaches L-5 through DR-6's recorded hold, which the pass lifts as
+# it lifts DR-6's own, so DR-12 is no more behind a dead root than DR-6 is.
+rec DR-12 A '"blockers":[{"key":"DR-6","category":"new","type":"Story"}]'
+out12=$(admit DR-12); rc12=$?
+check "DS-1140 a ticket behind one held on a landed outside blocker is admitted: the landed hold is no wait at a later hop either" \
+  '[ $rc12 -eq 0 ] && ! grep -q "desk-waits" <<< "$out12" && [ "$(qget tickets.DR-12)" != undefined ]'
+# The same in one intake run: DR-13 (B) held on landed L-5, then DR-14 (C) behind it, admitted together,
+# so C's walk reaches L-5 through B's hold recorded moments before, read against B's batch's base.
+rec DR-13 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}]'
+rec DR-14 A '"blockers":[{"key":"DR-13","category":"new","type":"Story"}]'
+out13=$(admit DR-13 DR-14); rc13=$?
+check "DS-1140 B then C admitted in one run, B on a landed outside blocker: both are admitted, neither sent back as a dead root" \
+  '[ $rc13 -eq 0 ] && ! grep -q "desk-waits" <<< "$out13" && [ "$(qget tickets.DR-13)" != undefined ] && [ "$(qget tickets.DR-14)" != undefined ]'
+# Only an outside hold is let off so: one triage gated on the merge alone lifts only once Done in Jira
+# (pass/parks.mjs decideMergeHolds), so a post-launch one already on the base is still a dead root.
+rec DR-8 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}],"blocker_needs":{"L-5":{"needs":"merge","why":"its flag must ship first"}}'
+out8=$(admit DR-8); rc8=$?
+check "DS-1140 a merge-only post-launch blocker already on the base is still sent back as a dead root" \
+  '[ $rc8 -eq 11 ] && grep -q "^not admitted DR-8: desk-waits: DR-8 would wait on L-5, which will not clear" <<< "$out8" && [ "$(qget tickets.DR-8)" = undefined ]'
+# Nor one in another batch, which the walk and the pass read as that batch's node, not as outside. A
+# failed one, as one live there otherwise routes the ticket to that batch (blockerRoute) before the walk.
+OB="$DESK_HOME/repos/acme__widgets/batches/X-9"; mkdir -p "$OB"
+printf '{"version":1,"batch":"X-9","tickets":{"L-5":{"key":"L-5","state":"failed"}}}\n' > "$OB/queue.json"
+rec DR-9 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}]'
+out9=$(admit DR-9); rc9=$?
+check "DS-1140 a post-launch blocker on the base but in another batch is not read as outside: it is sent back" \
+  '[ $rc9 -eq 11 ] && grep -q "^not admitted DR-9: desk-waits: DR-9 would wait on L-5, which will not clear" <<< "$out9" && [ "$(qget tickets.DR-9)" = undefined ]'
+# Its twin: done there with its PR merged, desk's to move in the wait graph, so the pass lifts the hold
+# (pass/parks.mjs personKept keeps only the person's) and admit holds the ticket, naming no dead root.
+printf '{"version":1,"batch":"X-9","tickets":{"L-5":{"key":"L-5","state":"done","merged_at":"2026-11-02T00:00:00Z","result":{"pr":85},"pr_status":{"pr":85,"state":"MERGED"}}}}\n' > "$OB/queue.json"
+rec DR-10 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}]'
+out10=$(admit DR-10); rc10=$?
+check "DS-1140 a post-launch blocker on the base, done with its PR merged in another batch, is no dead root: admit holds the ticket" \
+  '[ $rc10 -eq 0 ] && ! grep -q "desk-waits" <<< "$out10" && [ "$(qget tickets.DR-10)" != undefined ]'
+# And its twin: done there with its own PR closed unmerged, its code on the base by another. The pass's
+# graph (graphOptions' prWhy) gives that PR to the person, so personKept keeps the hold: admit, reading
+# the graph built the same way, sends it back.
+printf '{"version":1,"batch":"X-9","tickets":{"L-5":{"key":"L-5","state":"done","result":{"pr":86},"pr_status":{"pr":86,"state":"CLOSED"}}}}\n' > "$OB/queue.json"
+rec DR-11 A '"blockers":[{"key":"L-5","category":"new","type":"Story","priority":"Post-launch"}]'
+out11=$(admit DR-11); rc11=$?
+check "DS-1140 a post-launch blocker on the base, done in another batch with its own PR closed unmerged, is the person's: admit sends it back" \
+  '[ $rc11 -eq 11 ] && grep -q "^not admitted DR-11: desk-waits: DR-11 would wait on L-5, which will not clear" <<< "$out11" && [ "$(qget tickets.DR-11)" = undefined ]'
+rm -rf "$OB"
+# A ticket held in another configured repo's batch, acme/other: OB-1 there, held on post-launch L-9
+# outside any batch. Whether L-9 has landed is read as that repo's pass reads it, in acme/other's PRs
+# and checkout, not in this repo's. L-9 merged into acme/other's main only: its pass lifts OB-1's hold,
+# so DR-15 behind OB-1 is admitted. Merged into this repo's main only: that pass keeps it, so DR-16 is
+# sent back. Its checkout is written with `<slug>`, which in its config means acme__other, not this repo.
+# Its §0 GitHub repo row is stale (acme/other-old): its pass reads the checkout's origin, acme/other, first.
+mkdir -p "$T/cfg/repos/acme__other" "$T/checkouts/acme__other"
+git -C "$T/checkouts/acme__other" init -q; git -C "$T/checkouts/acme__other" remote add origin git@github.com:acme/other.git
+printf '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/other-old` |\n\n## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | `%s` |\n' "$T/checkouts/<slug>" > "$T/cfg/repos/acme__other/config.md"
+check "DS-1140 <slug> in another repo's config row is that repo's slug, not this one's" \
+  '[ "$(cd "$T/repo" && node --input-type=module -e "import { repoDirs } from \"$B/desk-env.mjs\"; console.log(repoDirs(\"acme__other\").root)")" = "$T/checkouts/acme__other" ]'
+OTQ=$(node --input-type=module -e "import { batchPaths } from \"$B/desk-env.mjs\"; const p = batchPaths('acme__other', 'OB'); console.log(p.queue + '\t' + p.state)")
+OTS=${OTQ#*	}; OTQ=${OTQ%%	*}
+mkdir -p "$(dirname "$OTQ")" "$OTS/triage"
+# OB-1 as admit writes a held ticket (queue.mjs heldPark): parked on a hold, its blockers in held_by.
+obq(){ printf '{"version":1,"batch":"OB","base":"%s","tickets":{"OB-1":{"key":"OB-1","state":"parked","park":{"kind":"hold","question":"held by orchestrator: blocked by L-9 — starts once their PRs merge"},"held_by":"L-9","held_outside":"L-9"}}}\n' "$1" > "$OTQ"; }
+obq main
+printf '{"ticket":"OB-1","blockers":[{"key":"L-9","category":"new","type":"Story","priority":"Post-launch"}]}\n' > "$OTS/triage/OB-1.json"
+cp "$T/prs.json" "$T/prs.dr.json"
+printf '[{"number":201,"state":"MERGED","title":"fix: L-9 x","headRefName":"fix/L-9-x","baseRefName":"main","mergedAt":"2026-11-01T10:00:00Z"}]\n' > "$T/prs.other.json"
+rec DR-15 A '"blockers":[{"key":"OB-1","category":"new","type":"Story"}]'
+out15=$(admit DR-15); rc15=$?
+check "DS-1140 a ticket behind one held in another repo's batch on a post-launch blocker landed there is admitted: that repo's PRs are read" \
+  '[ $rc15 -eq 0 ] && ! grep -q "desk-waits" <<< "$out15" && [ "$(qget tickets.DR-15)" != undefined ]'
+rm -f "$T/prs.other.json"
+node -e 'const fs = require("fs"), f = process.argv[1]; fs.writeFileSync(f, JSON.stringify([...JSON.parse(fs.readFileSync(f, "utf8")), { number: 202, state: "MERGED", title: "fix: L-9 x", headRefName: "fix/L-9-x", baseRefName: "main", mergedAt: "2026-11-01T10:00:00Z" }]))' "$T/prs.json"
+rec DR-16 A '"blockers":[{"key":"OB-1","category":"new","type":"Story"}]'
+out16=$(admit DR-16); rc16=$?
+check "DS-1140 negative control: landed only in this repo, not in the holding batch's, it is still sent back as a dead root" \
+  '[ $rc16 -eq 11 ] && grep -q "^not admitted DR-16: desk-waits: DR-16 would wait on L-9, which will not clear" <<< "$out16" && [ "$(qget tickets.DR-16)" = undefined ]'
+# The holding batch runs on a feature base, feat/ob, and L-9 merged into epic/L9, which was promoted into
+# acme/other's main by a squash whose commit feat/ob holds: that pass's landed read (blockerTruth with its
+# repo's default branch as `via`) lifts OB-1's hold, so DR-17 is admitted. The checkout is $T/repo.
+cp "$T/prs.dr.json" "$T/prs.json"; cp "$T/promos.json" "$T/promos.dr.json"
+printf '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/other` |\n\n## 2. Paths\n| Field | Value |\n|---|---|\n| Primary repo root | `%s` |\n' "$T/repo" > "$T/cfg/repos/acme__other/config.md"
+git -C "$T/repo" push -q origin "$L5SHA:refs/heads/feat/ob"; git -C "$T/repo" fetch -q origin
+obq feat/ob
+printf '[{"number":203,"state":"MERGED","title":"fix: L-9 x","headRefName":"fix/L-9-x","baseRefName":"epic/L9","mergedAt":"2026-11-01T10:00:00Z"}]\n' > "$T/prs.other.json"
+printf '[{"number":95,"headRefName":"epic/L9","baseRefName":"main","mergedAt":"2026-11-03T09:00:00Z","mergeCommit":{"oid":"%s"}}]\n' "$L5SHA" > "$T/promos.json"
+rec DR-17 A '"blockers":[{"key":"OB-1","category":"new","type":"Story"}]'
+out17=$(admit DR-17); rc17=$?
+check "DS-1140 held in another repo's feature batch on a blocker squash-promoted into that repo's main, which its base holds: admitted, as that pass lifts it" \
+  '[ $rc17 -eq 0 ] && ! grep -q "desk-waits" <<< "$out17" && [ "$(qget tickets.DR-17)" != undefined ]'
+git -C "$T/repo" push -q origin --delete feat/ob
+mv "$T/promos.dr.json" "$T/promos.json"; rm -f "$T/prs.other.json"
+mv "$T/prs.dr.json" "$T/prs.json"; rm -rf "$T/cfg/repos/acme__other" "$T/checkouts" "$(dirname "$OTQ")" "$OTS"
+config yes; rm -f "$DESK_QUEUE"; [ -e "$T/queue.dr" ] && mv "$T/queue.dr" "$DESK_QUEUE"
 # #1312: a blocker in the batch Done in Jira (its first merge moved it there) that went round again since
 # is held while it has not merged its current work; one merged and not gone round again is not.
 heldDone(){ (cd "$T/repo" && node -e 'import(process.argv[2]).then((m) => console.log(m.holdsFor({ blockers: [{ key: "B-1", category: "done" }] }, JSON.parse(process.argv[1]), "main").held.join()))' "$1" "$T/bin/intake.mjs"); }

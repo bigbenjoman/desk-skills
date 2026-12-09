@@ -5,10 +5,10 @@
 // holds. An entry is keyed by its ticket, cause and subject: a park's cause is `park` and its subject the
 // question, so two tickets parked on the same words are two entries. One whose inputs are unchanged is
 // not asked again before its deadline (the digest lists it under "Put off"); one whose inputs changed,
-// or whose deadline has passed, is asked, saying why.
+// or whose deadline has passed, is asked, saying why. "not now 30d" (or 2w) sets a longer deadline.
 //
 //   not-now.mjs check <TICKET> "<question>" [--inputs '<json>']  exit 0: ask (prints why); 3: put off
-//   not-now.mjs add <TICKET> "<question>" [--inputs '<json>']    record a "not now" answer
+//   not-now.mjs add <TICKET> "<question>" [--inputs '<json>'] [--for 30d]  record a "not now" answer
 //   not-now.mjs clear <TICKET> "<question>"                      ask it again from now on
 //   not-now.mjs list
 //   not-now.mjs migrate [--dry-run] [--state <dir>]              move entries keyed by question text alone to the key above
@@ -38,6 +38,16 @@ export const NOT_NOW = /^\s*not now\b/i;
 // How long a put-off hides its item.
 export const DEFAULT_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
+// How long an answer puts its item off, where it names it: "not now 30d", "not now 2w", or a needs-you
+// not-now's text "30d <owner>". -> { days, rest }: DEFAULT_DAYS where it names none, and the text after it.
+const FOR = /^\s*(?:not now\b[\s,:;-]*)?(?:for\s+)?(\d{1,3})\s*(d|days?|w|weeks?)(?![A-Za-z0-9])[\s,:;-]*/i;
+export function putOffFor(text) {
+  const s = String(text ?? '');
+  const m = FOR.exec(s);
+  // Capped at 999 days, so the "not now <n>d" a needs-you answer forwards reads back the same.
+  const n = m ? Math.min(999, Number(m[1]) * (/^w/i.test(m[2]) ? 7 : 1)) : 0;
+  return n > 0 ? { days: n, rest: s.slice(m[0].length) } : { days: DEFAULT_DAYS, rest: s };
+}
 
 const sha = (s) => createHash('sha256').update(s).digest('hex');
 const normal = (q) => String(q).toLowerCase().replace(/\s+/g, ' ').trim().replace(/[\s?.!:;,]+$/, '');
@@ -267,6 +277,15 @@ export function lookup(register, of, now = Date.now()) {
 export const changedLine = (entry, what) => `Changed since ${entry.by ?? 'it was'} put ${entry.by ? 'it ' : ''}off on ${day(entry.at)}: ${what.join('; ') || 'its inputs'}.`;
 // The line one asked again at its deadline carries.
 export const expiredLine = (entry) => `${entry.by ?? 'It was'} put ${entry.by ? 'it ' : ''}off${entry.at ? ` on ${day(entry.at)}` : ''} until ${day(entry.deadline)}, which has passed.`;
+// Whole days from `at` to `now` (ms), NaN where `at` is not a date.
+export const daysSince = (at, now = Date.now()) => Math.floor((now - Date.parse(at)) / DAY_MS);
+// The line a pass says once when a put-off resurfaces: expiredLine, then its age and how many tickets
+// wait behind what it hid (`held`).
+export function resurfacedLine(entry, held, now = Date.now()) {
+  const days = daysSince(entry.at, now);
+  const age = Number.isFinite(days) && days >= 0 ? `${days} day${days === 1 ? '' : 's'} old` : 'of unknown age';
+  return `${expiredLine(entry)} It is ${age} and holds ${held === 1 ? '1 ticket' : `${held} tickets`}.`;
+}
 
 // The put-offs whose deadline has passed that no pass has said so of yet (resurfaced_at), oldest first.
 export function expiredUnsurfaced(register, now = Date.now()) {
@@ -382,11 +401,12 @@ if (isMain) (async () => {
   const args = process.argv.slice(2);
   const flag = (name, takes = true) => { const i = args.indexOf(name); if (i < 0) return null; const v = takes ? args[i + 1] : true; args.splice(i, takes ? 2 : 1); return v; };
   const rawInputs = flag('--inputs');
+  const rawFor = flag('--for');
   const dry = flag('--dry-run', false);
   const dir = flag('--state') ?? undefined;
   const [cmd, ...rest] = args;
   const refuse = (why) => { console.error(why); process.exit(EXIT.SHOW_PERSON); };
-  const usage = 'usage: not-now.mjs check <TICKET> "<question>" [--inputs \'<json>\'] | add <TICKET> "<question>" [--inputs \'<json>\'] | clear <TICKET> "<question>" | list | migrate [--dry-run] [--state <dir>]';
+  const usage = 'usage: not-now.mjs check <TICKET> "<question>" [--inputs \'<json>\'] | add <TICKET> "<question>" [--inputs \'<json>\'] [--for 30d] | clear <TICKET> "<question>" | list | migrate [--dry-run] [--state <dir>]';
   const inputs = () => { const p = parseInputs(rawInputs); if (!p.ok) refuse(p.why); return p.inputs; };
   const ticketOf = (ticket) => { if (!SAFE_ID.test(ticket) || ticket.includes('..')) refuse(`'${ticket}' is not usable as a ticket id (letters, digits, . _ - only; no ..)`); return ticket; };
   if (cmd === 'check' && rest[0] && rest[1]) {
@@ -402,9 +422,11 @@ if (isMain) (async () => {
   if (cmd === 'add' && rest[0] && rest[1]) {
     const [ticket, ...q] = rest;
     ticketOf(ticket);
+    const len = putOffFor(rawFor ?? '');
+    if (rawFor != null && len.rest.trim()) refuse(`--for '${rawFor}' is not a length: give days or weeks, as 30d or 2w`);
     let by = null;
     try { by = configValue('name') ?? null; } catch { /* outside a repo */ }
-    const e = addPutOff(putOffEntry({ question: q.join(' '), ticket, inputs: inputs(), by }), dir);
+    const e = addPutOff(putOffEntry({ question: q.join(' '), ticket, inputs: inputs(), by, days: len.days }), dir);
     console.log(`put off until ${day(e.deadline)}: ${e.key} in ${notNowPath(dir)}`);
     // With the actions the ticket's needs-you item offers, where this is that item's question.
     try { (await import('./needs-you.mjs')).stampActions({ stateDir: dir ?? stateDir(), ticket, question: e.question }); }

@@ -17,8 +17,18 @@
 //     compared. --base-cached: the base was recorded by an earlier comparison, so hours or days
 //     before the head; =<suite>,... names the only suites whose base records were.
 //
+//     --json=<file>: also write the differences there, each as the lines printed for it, keyed by its
+//     suite and run, for suites and settle.
+//
 //   node compare_pass.mjs clean <records> [<suite>...]
 //     Exit 0 when no pass in one tree's records (of those suites only) crashed, 1 naming one that did.
+//
+//   node compare_pass.mjs suites <diff json>
+//     The suites that diff --json listed a difference in, one a line: the ones compare_pass.sh replays again.
+//
+//   node compare_pass.mjs settle <first diff json> <second diff json>
+//     The first replay's differences, against those of a second replay of the suites they were in:
+//     what both list fails, what one only lists is printed as flaked.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
@@ -105,9 +115,19 @@ const MINUTES = /^(\d+)(?:m| minutes?)$/;
 const isSpan = (t) => SPAN.test(t) || MINUTES.test(t);
 const UUID = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
 // A scratch dir a run made: in a suite's own temporary directory under tests/run.sh's run dir
-// (desk-test.XXXXXX/tmp.<i>, or s.<i> resolved), wherever that run dir is, or else under the system's.
-const SCRATCH = String.raw`\/(?:tmp\.)?[A-Za-z0-9._-]*[A-Za-z0-9]{6,}`;
-const TMP = new RegExp(String.raw`(?:(?:\/[^/\s"']+)*\/desk-test\.[A-Za-z0-9]{6}\/(?:tmp|s)\.\d+|(?:\/private)?(?:\/var\/folders\/[^/\s"']+\/[^/\s"']+\/T|\/tmp))` + SCRATCH, 'g');
+// (desk-test.XXXXXX/tmp.<i>, or s.<i> resolved), wherever that run dir is, or else under the system's
+// or the $TMPDIR the comparison ran with, as given or resolved. A TMPDIR ending in a slash, as a
+// Mac's does, puts a // before the scratch dir's name.
+const SCRATCH = String.raw`\/+(?:tmp\.)?[A-Za-z0-9._-]*[A-Za-z0-9]{6,}`;
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const tmpdirs = (() => {
+  const t = (process.env.TMPDIR || '').replace(/\/+$/, '');
+  if (!t) return [];
+  let real = t; try { real = realpathSync(t); } catch { /* as given */ }
+  return [...new Set([t, real])].sort((a, b) => b.length - a.length).map(escapeRe);
+})();
+const TMP = new RegExp(String.raw`(?:` + tmpdirs.map((d) => `${d}|`).join('')
+  + String.raw`(?:\/[^/\s"']+)*\/desk-test\.[A-Za-z0-9]{6}\/(?:tmp|s)\.\d+|(?:\/private)?(?:\/var\/folders\/[^/\s"']+\/[^/\s"']+\/T|\/tmp))` + SCRATCH, 'g');
 // The machine's memory as the pass read it, a process id, and a repo slug hashed from its scratch path.
 const MEM = /\b((?:vmmem|avail|rss)=)[0-9.]+[KMGT]?i?B?|\b[0-9.]+[KMGT]i?B?(?= available\b)/g;
 const PID = /\b(pid:? |"pid":\s*)\d+/g;
@@ -241,13 +261,23 @@ const SLACK = 15_000;
 // An elapsed wall time reads as its length in ms, which is matched as a time is, within the slack.
 const UNIT = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
 const spanMs = (m) => Number(m[1]) * UNIT[m[2]] + Number(m[3]) * UNIT[m[4]];
-const ms = (t) => { const m = SPAN.exec(t), mm = MINUTES.exec(t); return m ? spanMs(m) : mm ? Number(mm[1]) * UNIT.m : /^\d+$/.test(t) ? Number(t) * (t.length === 10 ? 1000 : 1) : Date.parse(t.replace(/ (\d\d:\d\d) UTC$/, 'T$1Z')); };
+const ms = (t) => { if (t.endsWith(JITTERED)) t = t.slice(0, -JITTERED.length); const m = SPAN.exec(t), mm = MINUTES.exec(t); return m ? spanMs(m) : mm ? Number(mm[1]) * UNIT.m : /^\d+$/.test(t) ? Number(t) * (t.length === 10 ? 1000 : 1) : Date.parse(t.replace(/ (\d\d:\d\d) UTC$/, 'T$1Z')); };
 // A time printed to the minute is up to a minute short of the time it stands for, as an elapsed time
 // is up to one of its smaller unit short: a minute for "2h 05m", an hour for "15d 12h".
-const slack = (t) => { const m = SPAN.exec(t); return SLACK + (/ UTC$/.test(t) || MINUTES.test(t) ? 60_000 : m ? UNIT[m[4]] : 0); };
+const slack = (t) => { if (t.endsWith(JITTERED)) return SLACK + HOLD_JITTER_MS; const m = SPAN.exec(t); return SLACK + (/ UTC$/.test(t) || MINUTES.test(t) ? 60_000 : m ? UNIT[m[4]] : 0); };
+// The end of a GitHub budget hold the pass prints ("GitHub reads are held for the budget until <time>")
+// is the refusal's reset, or the next :05 past the hour, plus a random share of up to a minute
+// (gh-budget.mjs REFUSAL_JITTER_MS), or an empty bucket's reset plus a share of up to two minutes hashed
+// from the reading process's parent pid (HOLD_JITTER_MS), so two replays of one pass print it up to two
+// minutes apart. Such a time is marked (JITTERED) and matched within that much more slack. The value is
+// gh-budget.mjs's, kept here as this script is copied into scratch repos without it
+// (test_compare_pass.sh checks the two agree).
+const HOLD_JITTER_MS = 120_000;
+const HELD_UNTIL = /\bheld (?:for the budget )?until $/;
+const JITTERED = '~jitter';
 function timed(text) {
   const times = [];
-  return { text, times, shape: text.replace(TIME, (t) => { times.push(t); return '<TIME>'; }) };
+  return { text, times, shape: text.replace(TIME, (t, at, all) => { times.push(HELD_UNTIL.test(all.slice(Math.max(0, at - 40), at)) ? t + JITTERED : t); return '<TIME>'; }) };
 }
 // A normalized queue value or output line: as shown (text, and shape with its times as <TIME>, its
 // SHAs and ports named by rn), and as matched (cmp, with its times, SHAs and ports as tags, and times
@@ -413,7 +443,10 @@ function lineDiff(a, b, eq = (x, y) => x === y) {
 }
 
 function diff(args) {
-  // Which suites' base records an earlier comparison made: all of them, or those named.
+  // Where to write what differs as JSON as well (--json=<file>, for settle), and which suites' base
+  // records an earlier comparison made: all of them, or those named.
+  const json = /^--json=(.+)$/.exec(args[0] || '');
+  if (json) args = args.slice(1);
   const flag = /^--base-cached(?:=(.*))?$/.exec(args[0] || '');
   const cachedSuites = flag && flag[1] !== undefined ? new Set(flag[1].split(',').filter(Boolean)) : null;
   const [baseDir, headDir, ...roots] = flag ? args.slice(1) : args;
@@ -421,7 +454,14 @@ function diff(args) {
   const suites = [...new Set([...readdirSync(baseDir), ...readdirSync(headDir)])]
     .filter((s) => !s.endsWith('.log')).sort();
   let differ = 0, notCompared = 0, compared = 0;
-  const say = (s) => console.log(s);
+  // Each difference as a block of the lines printed for it, keyed by its suite and run (or check), so
+  // a second replay's can be matched to the first's (settle).
+  const blocks = [];
+  const say = (s, key, suite, kind = 'differ') => {
+    console.log(s);
+    if (key) blocks.push({ key, suite, kind, lines: [s] });
+    else blocks.at(-1)?.lines.push(s);
+  };
   for (const suite of suites) {
     baseCached = !!flag && (!cachedSuites || cachedSuites.has(suite));
     const b = runs(join(baseDir, suite)), h = runs(join(headDir, suite));
@@ -431,18 +471,18 @@ function diff(args) {
     const fails = (d) => { try { return readFileSync(join(d, `${suite}.log`), 'utf8').split('\n').filter((l) => /^FAIL /.test(l)).map((l) => l.replace(/^FAIL +/, '')); } catch { return []; } };
     const fd = lineDiff(fails(baseDir).map(norm), fails(headDir).map(norm));
     for (const [side, names] of [['base', fd.base], ['head', fd.head]]) {
-      for (const n of names) { differ++; say(`${suite}: a check fails on the ${side} only: ${n}`); }
+      for (const n of names) { differ++; say(`${suite}: a check fails on the ${side} only: ${n}`, `${suite} check ${side} ${n}`, suite); }
     }
-    if (!b.size && !h.size) { notCompared++; say(`${suite}: not compared: no pass ran on either tree`); continue; }
+    if (!b.size && !h.size) { notCompared++; say(`${suite}: not compared: no pass ran on either tree`, `${suite} none`, suite, 'not compared'); continue; }
     const all = [...new Set([...b.keys(), ...h.keys()])].sort((x, y) => x - y);
     for (const n of all) {
       const rb = b.get(n), rh = h.get(n);
       const where = `${suite} run ${n}${label((rb || rh).at_line)}`;
-      if (!rb || !rh) { notCompared++; say(`${where}: not compared: the pass ran only on the ${rb ? 'base' : 'head'}`); continue; }
+      if (!rb || !rh) { notCompared++; say(`${where}: not compared: the pass ran only on the ${rb ? 'base' : 'head'}`, `${suite} run ${n}`, suite, 'not compared'); continue; }
       if (crashed(rb) !== crashed(rh)) {
         notCompared++;
         const bad = crashed(rb) ? rb : rh;
-        say(`${where}: not compared: the pass failed to run on the ${bad === rb ? 'base' : 'head'}: ${norm(firstError(bad))}`);
+        say(`${where}: not compared: the pass failed to run on the ${bad === rb ? 'base' : 'head'}: ${norm(firstError(bad))}`, `${suite} run ${n}`, suite, 'not compared');
         continue;
       }
       compared++;
@@ -471,11 +511,56 @@ function diff(args) {
       const db = ob.filter((l) => differs.has(l)), dh = oh.filter((l) => differs.has(l));
       for (const l of db) lines.push(`  output base: ${show(l, dh)}`);
       for (const l of dh) lines.push(`  output head: ${show(l, db)}`);
-      if (lines.length) { differ++; say(`${where}:`); lines.forEach((l) => say(l)); }
+      if (lines.length) { differ++; say(`${where}:`, `${suite} run ${n}`, suite); lines.forEach((l) => say(l)); }
     }
   }
-  say(`compare_pass: ${compared} pass run(s) compared, ${differ} differ, ${notCompared} not compared`);
+  const summary = `compare_pass: ${compared} pass run(s) compared, ${differ} differ, ${notCompared} not compared`;
+  console.log(summary);
+  if (json) writeFileSync(json[1], JSON.stringify({ compared, differ, notCompared, summary, blocks }));
   process.exitCode = notCompared ? 2 : differ ? 1 : 0;
+}
+
+// The suites a diff --json listed a difference in, one a line.
+function suitesOf([file]) {
+  const d = readJson(file);
+  for (const s of new Set((d?.blocks ?? []).filter((b) => b.kind === 'differ').map((b) => b.suite))) console.log(s);
+}
+
+// The first replay's differences against a second replay of the suites they were in: a difference
+// (a suite's run, or a check) both replays list fails, printed as the first listed it; one only one of
+// them lists is printed as flaked and fails nothing. Where nothing flaked, the output is the first
+// replay's, word for word. A second replay that left a run not compared, or whose differences could not
+// be read, settles nothing: every first difference stands. Exit 0 when nothing differs on both, 1 when
+// something does, 2 when the first replay's differences could not be read.
+function settle([firstFile, secondFile]) {
+  const a = readJson(firstFile), b = readJson(secondFile);
+  const say = (s) => console.log(s);
+  if (!a) { say(`compare_pass: could not read ${firstFile}`); process.exitCode = 2; return; }
+  // A second replay that could not be read, or left a run not compared, settles nothing: every
+  // difference the first listed stands, and still differs (exit 1).
+  if (!b || b.notCompared) {
+    a.blocks.forEach((x) => x.lines.forEach(say));
+    say(a.summary);
+    if (!b) say(`compare_pass: could not read the second replay's differences (${secondFile}), so every difference above stands`);
+    else {
+      b.blocks.filter((x) => x.kind === 'not compared').forEach((x) => x.lines.forEach((l) => say(`second replay: ${l}`)));
+      say(`compare_pass: the second replay left ${b.notCompared} run(s) not compared, so every difference above stands`);
+    }
+    process.exitCode = 1;
+    return;
+  }
+  const keysA = new Set(a.blocks.map((x) => x.key)), keysB = new Set(b.blocks.map((x) => x.key));
+  const kept = a.blocks.filter((x) => keysB.has(x.key));
+  const flaked = [...a.blocks.filter((x) => !keysB.has(x.key)).map((x) => ['first', x]),
+    ...b.blocks.filter((x) => !keysA.has(x.key)).map((x) => ['second', x])];
+  kept.forEach((x) => x.lines.forEach(say));
+  if (!flaked.length) { say(a.summary); process.exitCode = 1; return; }
+  for (const [which, x] of flaked) {
+    say(`flaked (on the ${which} replay only): ${x.lines[0]}`);
+    x.lines.slice(1).forEach(say);
+  }
+  say(`compare_pass: ${a.compared} pass run(s) compared, ${kept.length} differ, ${a.notCompared} not compared, ${flaked.length} flaked (listed by one replay of two only)`);
+  process.exitCode = kept.length ? 1 : 0;
 }
 
 // Exit 0 when no pass in a tree's records (of only the suites named, if any) crashed, 1 when one did,
@@ -490,4 +575,6 @@ function clean([dir, ...only]) {
 if (mode === 'record') record(args);
 else if (mode === 'diff') diff(args);
 else if (mode === 'clean') clean(args);
-else { console.error('usage: compare_pass.mjs record <node args...> | diff [--base-cached[=<suite>,...]] <base records> <head records> <tree>... | clean <records> [<suite>...]'); process.exitCode = 2; }
+else if (mode === 'suites') suitesOf(args);
+else if (mode === 'settle') settle(args);
+else { console.error('usage: compare_pass.mjs record <node args...> | diff [--json=<file>] [--base-cached[=<suite>,...]] <base records> <head records> <tree>... | clean <records> [<suite>...] | suites <diff json> | settle <first diff json> <second diff json>'); process.exitCode = 2; }

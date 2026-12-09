@@ -72,11 +72,20 @@ fs.appendFileSync('$T/gh.log', a.join(' ') + '\n');
 // gh.signedout: what gh says, and its exit code, signed out; gh.broken: any other failure.
 if (fs.existsSync('$T/gh.signedout')) { console.error('To get started with GitHub CLI, please run:  gh auth login'); process.exit(4); }
 if (fs.existsSync('$T/gh.broken')) { console.error('error connecting to api.github.com'); process.exit(1); }
+// gh.held: the desk gh wrapper holding a read for the GitHub budget, with its exit code (gh-budget.mjs BUDGET_EXIT).
+if (fs.existsSync('$T/gh.held')) { console.error('desk gh wrapper: this background read was not sent'); process.exit(75); }
+// gh.refuse-from <n>: a pass's PR status read (pr view … --json state,url,…) is refused from the nth on, as
+// GitHub refuses once a counter is spent.
+if (a[0] === 'pr' && a[1] === 'view' && String(at('--json')).startsWith('state,url,') && fs.existsSync('$T/gh.refuse-from')) {
+  const n = fs.readFileSync('$T/gh.log', 'utf8').split('\n').filter((l) => l.startsWith('pr view ') && l.includes('--json state,url,')).length;
+  if (n >= Number(fs.readFileSync('$T/gh.refuse-from', 'utf8'))) { console.error('GraphQL: API rate limit already exceeded for user ID 1.'); process.exit(1); }
+}
 // A shell command run once, so the queue changes mid-loop: gh.midloop at the review read, between a PR's
-// gate and its merge; gh.atlist at the PR list, once the queue's tickets are read and before any gate.
-// A PR list with checks (merge-driver-lib.sh pr_list) is a GraphQL page; it counts as the PR list.
-const page = a[0] === 'api' && a.includes('graphql') && a.some((x) => x.includes('query DeskPrPage'));
-const hook = page || a[1] === 'list' ? '$T/gh.atlist' : a[0] === 'api' && a.includes('graphql') ? '$T/gh.midloop' : null;
+// gate and its merge; gh.atlist at the PR list, once the queue's tickets are read and before any gate;
+// gh.aftermerge at an epic or promotion PR's merged read, after its merge and before it is recorded.
+const states = a[0] === 'api' && a.includes('graphql') && a.some((x) => x.includes('query PrStates'));
+const hook = a[0] === 'api' && a.includes('graphql') && !states ? '$T/gh.midloop' : a[1] === 'list' ? '$T/gh.atlist'
+  : a[0] === 'pr' && a[1] === 'view' && at('--json') === 'mergedAt,mergeCommit' ? '$T/gh.aftermerge' : null;
 if (hook && fs.existsSync(hook)) {
   const c = fs.readFileSync(hook, 'utf8');
   fs.rmSync(hook);
@@ -101,41 +110,16 @@ if (a[0] === 'pr' && a[1] === 'list') {
       body: p.body ?? '', createdAt: '2026-11-29T10:00:00Z', author: { login: p.author ?? 'tester' } }))
     // Only the fields --json names, as gh returns them, so a read of a field never asked for shows.
     .map((o) => (at('--json') ? Object.fromEntries(at('--json').split(',').map((k) => [k, o[k]])) : o));
+  // GitHub's GraphQL times out a list asking every PR's checks once it is long (HTTP 504 after about 11s on
+  // 118 open PRs): here, past 30 PRs. gh.listbroken: the list of every base (no --base) fails with what it holds.
+  if (String(at('--json') ?? '').includes('statusCheckRollup') && listed.length > 30) { console.error('HTTP 504: We couldn\'t respond to your request in time. (https://api.github.com/graphql)'); process.exit(1); }
+  if (!a.includes('--base') && fs.existsSync('$T/gh.listbroken')) { console.error(fs.readFileSync('$T/gh.listbroken', 'utf8').trim()); process.exit(1); }
   // -q '.[0].number': the first PR's number, or nothing, as gh prints it.
   if (at('-q') === '.[0].number') console.log(listed[0]?.number ?? ''); else out(listed);
   // gh.afterdependabot: a shell command run once, after the Dependabot list has answered and before any gate.
   // Only the Dependabot list's fields start number,title,isDraft, whatever state fields follow them.
   const after = '$T/gh.afterdependabot';
   if (String(at('--json') ?? '').startsWith('number,title,isDraft,') && fs.existsSync(after)) {
-    const c = fs.readFileSync(after, 'utf8');
-    fs.rmSync(after);
-    require('child_process').execSync(c, { stdio: 'ignore' });
-  }
-} else if (page) {
-  // One page of pr_list's GraphQL list, in prs.json's order as the pr list above gives it: its state from the query's
-  // states, its base, size and cursor (the index to start at) from -f/-F. gh.pagecap: the most PRs a
-  // page may ask before GitHub answers 502, as it did for 100 PRs with their checks.
-  const v = (k) => (a.find((x) => x.startsWith(k + '=')) ?? '').slice(k.length + 1) || null;
-  const q = v('query'), first = Number(v('first')), from = Number(v('after') ?? 0);
-  if (fs.existsSync('$T/gh.pagecap') && first > Number(fs.readFileSync('$T/gh.pagecap', 'utf8'))) {
-    console.error('HTTP 502: 502 Bad Gateway (https://api.github.com/graphql)'); process.exit(1);
-  }
-  const states = /states:\[([A-Z,]+)\]/.exec(q)[1].toLowerCase().split(',');
-  const all = Object.entries(prs).filter(([, p]) => states.includes(p.state) && (v('base') === null || p.base === v('base')));
-  const nodes = all.slice(from, from + first).map(([n, p]) => {
-    const login = p.author ?? 'tester', bot = login.startsWith('app/');
-    return { number: Number(n), title: p.title ?? 't', headRefName: p.head, baseRefName: p.base, isDraft: p.draft, headRefOid: p.sha,
-      mergeStateStatus: p.mergeState ?? 'CLEAN', reviewDecision: (p.feedback ?? '').split(' ')[0] || null,
-      autoMergeRequest: p.autoMerge ? { enabledAt: '2026-01-01T00:00:00Z', enabledBy: { login, id: 'U_' + login } } : null,
-      body: p.body ?? '', createdAt: '2026-11-29T10:00:00Z', author: bot ? { login: login.slice(4) } : { login, id: 'U_' + login, name: login },
-      statusCheckRollup: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: rollup(p).map(({ workflowName, ...c }) => ({ ...c,
-        checkSuite: { workflowRun: { workflow: { name: workflowName } } }, completedAt: c.status === 'COMPLETED' ? c.startedAt ?? null : null })) } } } }] } };
-  });
-  const more = from + first < all.length;
-  out({ data: { repository: { pullRequests: { nodes, pageInfo: { hasNextPage: more, endCursor: more ? String(from + first) : null } } } } });
-  // The Dependabot list's fields start number,title,isDraft (gh.afterdependabot, below).
-  const after = '$T/gh.afterdependabot';
-  if (q.includes('nodes{number,title,isDraft,') && fs.existsSync(after)) {
     const c = fs.readFileSync(after, 'utf8');
     fs.rmSync(after);
     require('child_process').execSync(c, { stdio: 'ignore' });
@@ -164,12 +148,26 @@ if (a[0] === 'pr' && a[1] === 'list') {
   out({ number: Number(a[2]), title: p.title ?? 't', headRefOid: p.sha, headRefName: p.head, baseRefName: p.base, isDraft: p.draft, author: { login: p.author ?? 'tester' },
     state: p.state.toUpperCase(), mergeable: p.mergeState === 'DIRTY' ? 'CONFLICTING' : 'MERGEABLE', mergeStateStatus: p.mergeState ?? 'CLEAN', reviewDecision: (p.feedback ?? '').split(' ')[0], autoMergeRequest: p.autoMerge ? { enabledAt: '2026-01-01T00:00:00Z' } : null,
     statusCheckRollup: rollup(p) });
+} else if (states) {
+  // pr-states.mjs's page: each PR p<n> by number, as GitHub answers it; gh.statesbroken fails every page.
+  if (fs.existsSync('$T/gh.statesbroken')) { console.error('HTTP 502: Bad Gateway (https://api.github.com/graphql)'); process.exit(1); }
+  const q = a.find((x) => x.includes('query PrStates'));
+  const repo = {};
+  for (const [, n] of q.matchAll(/p(\d+):pullRequest/g)) {
+    const p = prs[n];
+    repo['p' + n] = p ? { number: Number(n), headRefOid: p.sha, mergeStateStatus: p.mergeState ?? 'CLEAN', reviewDecision: (p.feedback ?? '').split(' ')[0] || null,
+      autoMergeRequest: p.autoMerge ? { enabledAt: '2026-01-01T00:00:00Z' } : null,
+      commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes: rollup(p).map(({ workflowName, ...c }) => ({ ...c, checkSuite: { workflowRun: { workflow: { name: workflowName } } } })) } } } }] } } : null;
+  }
+  out({ data: { repository: repo } });
 } else if (a[0] === 'api' && fs.existsSync('$T/api-out.json') && JSON.parse(fs.readFileSync('$T/api-out.json', 'utf8'))[a[1]] !== undefined) {
   // api-out.json: an endpoint's output as gh prints it with its --jq already applied (the base reads
-  // stale-base.mjs makes, base-reads.mjs); a null one is a read GitHub refuses.
+  // stale-base.mjs makes, base-reads.mjs); a null one is a read GitHub refuses. One asked for with -i (a
+  // conditional read, read-cache.mjs condGet) is printed as gh prints it then: a 200 and its JSON body.
   const v = JSON.parse(fs.readFileSync('$T/api-out.json', 'utf8'))[a[1]];
   if (v === null) { console.error('gh: Server Error (HTTP 502)'); process.exit(1); }
-  out(v);
+  if (a.includes('-i')) out('HTTP/2.0 200 OK\r\n\r\n' + (typeof v === 'string' ? v : JSON.stringify(v)));
+  else out(v);
 } else if (a[0] === 'api' && /check-runs\/\d+\/annotations/.test(a[1] ?? '')) {
   // A job's annotations: annotations.json maps a job id to the error its run gave, or to its annotations.
   const id = /check-runs\/(\d+)/.exec(a[1])[1];
@@ -297,6 +295,15 @@ loop(){ out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-d
 pj(){ out=$(AUTOPILOT_MIN_AVAIL_GB=0 AUTOPILOT_HEALTH_CHECKS=off node "$B/pass.mjs" --json 2>/dev/null); rc=$?; }
 js(){ printf '%s' "$out" | jq -r "$1" 2>/dev/null; }
 merged(){ cut -d' ' -f1 "$T/merges.log" 2>/dev/null | paste -sd' ' -; }
+# hold_for <secs>: a refusal hold (gh-budget.mjs budget-hold.json) in $T/mirror for this environment's
+# GitHub identity, ending <secs> from now: the driver reads it with DESK_MIRROR_DIR="$T/mirror".
+hold_for(){
+  local id
+  id=$(node --input-type=module -e "const C = await import('$B/gh-calls.mjs'); console.log(C.identityOf(process.env));")
+  mkdir -p "$T/mirror"
+  jq -n --arg id "$id" --argjson u "$(( ($(date +%s) + $1) * 1000 ))" \
+    '{($id): {at: "2026-12-06T00:51:00.000Z", until: $u, reset: null, resource: "graphql", from: "a test", why: "a test refusal"}}' > "$T/mirror/budget-hold.json"
+}
 # The driver's own state: its reruns, cooldowns and green confirmations.
 SD="$T/state/merge-driver"
 

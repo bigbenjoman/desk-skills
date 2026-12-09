@@ -21,6 +21,9 @@ import {
   checksRerun,
   dateHeld,
   describeCrash,
+  epicBatch,
+  epicHolders,
+  epicHoldersText,
   failedWhy,
   handoffWaitText,
   holdsKept,
@@ -455,7 +458,10 @@ import {
   join,
   resolve,
 } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import {
+  fileURLToPath,
+  pathToFileURL,
+} from 'node:url';
 // The stage reader desk-q's table shares with queue.mjs get, kept on desk-q's exports for its callers.
 export { logStage, STAGE_TAIL };
 
@@ -477,7 +483,7 @@ const admitCmds = (r, key) => [`node ~/.claude/desk/bin/queue.mjs${r.batch ? ` -
 // A reason key draws as its group: the same glyph, word and colour (STATE_SGR), unless it has a word of its own.
 const byGroup = (m) => { for (const k of Object.keys(GROUP_OF)) m[k] ??= m[groupOf(k)]; return m; };
 // Every label desk-q can draw, by state key; exported for the test that each one shown has key text.
-const LABEL = byGroup({ running: '● running', ready: '○ ready', merging: '▸ merging', waiting: '· waiting', needs: '◆ needs you', done: '✓ done', putoff: '◇ put off', follow: '▹ check', finishing: '◑ finishing', checks: '▸ on checks', held: '◌ held' });
+const LABEL = byGroup({ running: '● running', ready: '○ ready', merging: '▸ merging', waiting: '· waiting', needs: '◆ needs you', done: '✓ done', putoff: '◇ put off', follow: '▹ check', fyi: '· fyi', finishing: '◑ finishing', checks: '▸ on checks', held: '◌ held' });
 // The five shown states, in the order the Queue groups them.
 const SHOWN = ['running', 'ready', 'merging', 'waiting', 'needs'];
 const shownOf = (ks) => SHOWN.filter((g) => ks.some((k) => groupOf(k) === g));
@@ -1645,6 +1651,9 @@ export const needsRows = (r) => [...r.rows, ...(r.prs ?? [])].filter((x) => grou
 const waitingCount = (r, nc) => count(r, 'waiting') + (nc?.stepRows?.length ?? 0);
 // The repo's needsCount where it has one to count (a readable batch, or a session's ask), else null.
 const countOf = (r) => (r.error || (!r.q && !r.asks?.length) ? null : needsCount(r));
+// Whether a ticket waits on the person (a needsCount row, or one held behind their step), and so has no
+// date: an item that is no ticket (a step, a check, a sign-in) leaves no ticket undated.
+export const ticketWaitsOnYou = (c) => (c?.rows?.length ?? 0) + (c?.stepRows?.length ?? 0) > 0;
 // A check for a session nobody has taken on is something for the user too, though not counted as needing them.
 const attention = (r) => { const c = countOf(r); return c ? c.shown + (c.follows?.length ?? 0) : 0; };
 // A repo with no batch still has a row while a session's ask waits on the person (asks.mjs).
@@ -1707,7 +1716,10 @@ const forecasts = new Map();
 export function forecastOf(r, { now = Date.now(), checkin = false } = {}) {
   if (!r.q) return null;
   const at = Math.floor(now / MINUTE) * MINUTE;
-  const history = recentHistory(readHistory(r.stateDir), at);
+  // A named batch's own merges and the repo's: a feature batch is dated from the repo's history too.
+  const home = repoStateOf(r.stateDir), own = readHistory(r.stateDir) ?? [];
+  const keys = new Set(own.map((l) => l.key));
+  const history = recentHistory(home === r.stateDir ? own : [...own, ...(readHistory(home) ?? []).filter((l) => !keys.has(l.key))], at);
   const list = (s) => String(s ?? '').split('|').filter(Boolean);
   const ep = epicsOf(r.q.tickets ?? {}, Object.fromEntries(Object.keys(r.q.tickets ?? {}).map((k) => [k, triageOf(r, k)])),
     { jira: /^jira\b/i.test(String(repoConfigValue(r.slug, 'tracker') ?? '').trim()) });
@@ -1967,7 +1979,7 @@ const HUE = LIGHT ? { green: '32', cyan: '36', blue: '34', yellow: '33', magenta
   : TRUECOLOR ? { green: '38;2;152;195;121', cyan: '38;2;86;182;194', blue: '38;2;97;175;239', yellow: '38;2;229;192;123', magenta: '38;2;208;139;227', red: '38;2;240;124;132' }
     : { green: '38;5;108', cyan: '38;5;73', blue: '38;5;75', yellow: '38;5;180', magenta: '38;5;176', red: '38;5;210' };
 // A Needs you row put off with not-now (PUT_OFF) is grey: it is not counted until its inputs change.
-const STATE_SGR = byGroup({ running: HUE.green, merging: HUE.cyan, ready: HUE.blue, waiting: HUE.yellow, needs: HUE.magenta, putoff: GREY, follow: HUE.cyan });
+const STATE_SGR = byGroup({ running: HUE.green, merging: HUE.cyan, ready: HUE.blue, waiting: HUE.yellow, needs: HUE.magenta, putoff: GREY, follow: HUE.cyan, fyi: GREY });
 // The Notices colours: a warning yellow, what needs the user magenta (bold for a count to act on).
 // The band, when nothing can run, is bold and reversed on red.
 const WARN = HUE.yellow, YOU = HUE.magenta, YOU_BOLD = `1;${HUE.magenta}`, BAND = `1;7;${HUE.red}`;
@@ -2095,7 +2107,7 @@ const ownLabel = (k) => LABEL[k] !== LABEL[groupOf(k)];
 // label where a row draws it, then each label of its own a row draws; one no row shows is left out.
 function keyLabels(ks) {
   const on = new Set(ks);
-  return [...shownOf(ks), ...[AFTER, PUT_OFF].filter((k) => on.has(k))].flatMap((g) => {
+  return [...shownOf(ks), ...[AFTER, FYI, PUT_OFF].filter((k) => on.has(k))].flatMap((g) => {
     const of = [...on].filter((k) => groupOf(k) === g);
     return [...(of.some((k) => !ownLabel(k)) ? [g] : []), ...of.filter(ownLabel)];
   });
@@ -2977,7 +2989,9 @@ function machineLine(running, cap, room, avail, drivers = 0, mem = null) {
 }
 
 // The Levers line, under the machine line: the levers' headline, its figures, then a link to the page
-// (levers-refresh.mjs pageState's `p`). `link: 'levers'` marks it for a click to find.
+// (levers-refresh.mjs pageState's `p`). `link: 'levers'` marks it for a click to find; `href`, the
+// page's file URL where the link's words only open the page, makes it an OSC 8 hyperlink. A terminal
+// opens the file as it stands, where v may rebuild an old page first.
 const LEVERS_ARROW = ' ↗';
 const agoShort = (ms) => { const m = Math.floor(ms / 60000); return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
 // What stops the page updating, in words: build.json's failure, else a page built with a broken line.
@@ -3011,7 +3025,9 @@ function leversLine(p, now, width = null, { personHeld: held = false } = {}) {
     }
     segs.push(...link('Open Levers'));
   }
-  return { ...segLine(fitRuns(segs, width)), link: 'levers' };
+  // Only "Open Levers" and "Open the last good page" promise no build.
+  const opens = p.page && (fault || !p.stale);
+  return { ...segLine(fitRuns(segs, width)), link: 'levers', ...(opens ? { href: pathToFileURL(p.page).href } : {}) };
 }
 // The Levers line as plain text, less its arrow.
 const leversText = (p, now, opts) => leversLine(p, now, null, opts).line.replace(new RegExp(`${LEVERS_ARROW}$`), '');
@@ -3312,6 +3328,11 @@ export function stillNumbered(sub) {
   const subs = listedSubs();
   return !!subs && numbered(subs).some((s) => s.n === sub.n && s.tool === sub.tool && s.dir === sub.login.dir);
 }
+// The number the file gives the `tool` login in folder `dir`, or null where it does not list it.
+export function numberOf(tool, dir) {
+  const subs = listedSubs();
+  return (subs && numbered(subs).find((s) => s.tool === tool && s.dir === dir)?.n) ?? null;
+}
 // The number the next subscription added gets, or null when the file cannot be read.
 export function nextNumber() {
   const subs = listedSubs();
@@ -3499,7 +3520,9 @@ export function loginRow(x, now, cols = usageCols(null)) {
   const no = unusable(x);
   // With accounts pinned, a row desk won't use shows no plan: its folder's may be another account's.
   const plan = no && x.multi ? null : planText(x);
-  const windows = no ? fitCell([[no, YOU]], U_WINDOWS)
+  // Why c or r just could not use it (`refused`, desk-q's) takes the place of its windows, as `no` does.
+  const why = x.refused ? `◆ ${x.refused}` : no;
+  const windows = why ? fitCell([[why, YOU]], U_WINDOWS)
     : [...fitCell(windowCell(x, 'five_hour', now), U_5H), ...fitCell(windowCell(x, 'seven_day', now), U_7D), ...fitCell(windowCell(x, 'monthly', now), U_MONTH),
       ...fitCell([subWorkers(x.workers)], U_WORKERS)];
   const [m, mk] = modelRun(x);
@@ -3767,13 +3790,14 @@ function addPanel(a, w) {
 // pinned the account lines, a note per login desk won't use and for logins with no reading, and when they
 // were read. While a login is being added (`adding`), its row waits, unused, and the foot says how to sign
 // it in. `following` names the repos on the Claude default; `defaults` is each role's default row's `sub`
-// (loginRow), null with none. `selected` is the selected row's id.
-function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, menu = null, selected = null } = {}) {
+// (loginRow), null with none. `selected` is the selected row's id. `refused` ({ id, text }) is why c or
+// r could not use a row, which that row shows.
+function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, menu = null, refused = null, selected = null } = {}) {
   const u = usageTable(repos, now, checked);
   const t = { ...u, claude: u.claude.filter((x) => !isAdding(adding, x)), codex: u.codex.filter((x) => !isAdding(adding, x)), all: u.all.filter((x) => !isAdding(adding, x)) };
   const w = width ?? 104;
   const cols = usageCols(width);
-  const subRows = t.all.map((x) => loginRow(x, now, cols));
+  const subRows = t.all.map((x) => loginRow(refused && rowId(x) === refused.id ? { ...x, refused: refused.text } : x, now, cols));
   // A Go row whose model menu is open has it under its row.
   const goAt = !adding && !picking && menu ? subRows.findIndex((r) => r.sub.tool === GO && r.sub.n === menu.n) : -1;
   const m = goAt >= 0 ? modelMenu(menu) : null;
@@ -4099,7 +4123,7 @@ const STALE_TAG = '▲ desk';
 export function staleReleaseLines(installed, { width = null, plain = false } = {}) {
   const c = String(installed);
   const text = `desk updated to ${/^[0-9a-f]{40}$/.test(c) ? c.slice(0, 7) : c} since this desk-q started: `;
-  return noteLines([warnNote(STALE_TAG, text, plain ? 'run desk-q again' : 'press r to restart')], STALE_TAG.length, width);
+  return noteLines([warnNote(STALE_TAG, text, plain ? 'run desk-q again' : 'press R to restart')], STALE_TAG.length, width);
 }
 function oldCodeNotes(shown) {
   const at = new Map();
@@ -5165,6 +5189,8 @@ const PUT_OFF = 'putoff';
 // counted apart, never as needing the user. One that needs a person is a Needs you row. One a session
 // claimed (needs-you.mjs claim) is under For a session too, and says so in WHAT IT NEEDS.
 const AFTER = 'follow';
+// An item listed for information only (needs-you.mjs forInfo) goes under For your information, counted nowhere.
+const FYI = 'fyi';
 // TITLE for a Needs you item that is not a ticket row, by its kind; any other kind shows as itself.
 const ITEM_TITLE = { follow: 'check after merge', ask: 'a session asked you' };
 // A Queue row for a counted item that is not a ticket row, in group `k`. A follow item's need leads
@@ -5177,17 +5203,17 @@ const itemRowOf = (r, k, { now, kw, ww, nw, sw, hw, tw, width = null }) => ({ r:
   const checks = followCheckText(item);
   const shown = item.claim ? `checking (${item.claim.session}) · ${checks}` : checks;
   const what = `${ITEM_TITLE[item.kind] ?? item.kind ?? ''}${(r.batches?.length ?? 0) > 1 && item.kind !== 'step' ? ` · ${b?.batch ?? 'standing batch'}` : ''}`;
-  // Selectable, so n resolves it: `item` is its needs-you key and `word` the batch it is listed under.
+  // Selectable, so n resolves it (enter too, under Needs you): `item` is its needs-you key and `word` the batch it is listed under.
   const row = segRow(`item ${t.key}`, cutRuns([
     [[`  ${rpad('-', 4)}  ${cutPad(itemKey(t, item), kw)}`, null]], [[pad(LABEL[k], STATE_W), STATE_SGR[k]]],
     ...(ww ? [[[pad(itemWait(item, now), ww), null]]] : []),
     fitSegs([[shown, k === PUT_OFF ? GREY : null]], nw - 2, nw),
     ...tailCells({ sw, hw, tw }, '—', '—', what),
   ], width), null);
-  return { ...row, item: t.key, word: b?.word ?? r.word };
+  return { ...row, item: t.key, word: b?.word ?? r.word, ...(k === 'needs' ? { needs: true } : {}) };
 };
 // A capacity hold (held) is a row of Waiting's, listed in a group of its own after it.
-const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Held by the orchestrator', 'held'], ['Needs you', 'needs'], ['For a session', AFTER], ['Put off', PUT_OFF]];
+const GROUPS = [['Running', 'running'], ['Ready', 'ready'], ['Merging', 'merging'], ['Waiting', 'waiting'], ['Held by the orchestrator', 'held'], ['Needs you', 'needs'], ['For a session', AFTER], ['For your information', FYI], ['Put off', PUT_OFF]];
 const queueGroup = (k) => (k === 'held' ? k : groupOf(k));
 
 // `width` is the terminal's: titles take what the row has left, rather than a fixed 60. `epic` keeps
@@ -5200,6 +5226,14 @@ function stagesHead(r) {
   if (!r.stateDir) return [];
   const line = MS.stagesLine(MS.summary(MS.readStages(repoStateOf(r.stateDir))));
   return line ? [segLine([[line, null]])] : [];
+}
+// The children holding each epic batch's epic PR, and why (batch-state.mjs epicHolders): one line per
+// batch whose epic PR waits on any.
+export function epicHoldHead(r) {
+  return (r.batches ?? [r]).flatMap((b) => {
+    const hs = epicBatch(b.q) ? epicHolders(b.q) : [];
+    return hs.length ? [`${b.batch ? `batch ${b.batch}: ` : ''}epic PR held by ${epicHoldersText(hs)}`] : [];
+  });
 }
 // The repo's time parked by cause this week (stuck-time.mjs), one line once a ticket has sat stuck in it.
 function stuckHead(r, now) {
@@ -5290,6 +5324,7 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...cloudCapHead(r),
     ...passHead(r, now),
     ...stagesHead(r),
+    ...epicHoldHead(r),
     ...stuckHead(r, now),
     ...findingsHead(r.stateDir, now),
     ...admitHead(r, now),
@@ -5317,10 +5352,11 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
   // A put-off item goes under Put off, grey, as a put-off ticket row does.
   const items = epic ? [] : nc.items, offItems = epic ? [] : nc.offItems;
   const after = epic ? [] : [...nc.follows, ...nc.checking];
+  const fyi = epic ? [] : nc.fyi ?? [];
   // A row in Merging or Needs you says in WAITING how long it has been there (ageOf), a Merging PR's
   // amber or red by that age.
   const wait = (x) => { const g = ageOf(x, now); return g == null ? '' : span(g); };
-  const its = [...items, ...after, ...offItems];
+  const its = [...items, ...after, ...fyi, ...offItems];
   // A ticket with a PR open has started and has no ship date of its own.
   const starts = (x) => { const a = afterPrs(of(x), x); return x.pr ? 'started' : a ? cut(a, 12) : startsCell(Fof(x), x, now); };
   const ships = (x) => (x.pr ? '—' : shipsCell(Fof(x), x, now));
@@ -5333,7 +5369,9 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     const g = of(x).live && groupOf(x.k) === 'merging' ? ageOf(x, now) : null;
     return g == null || g < STALL_MS ? null : g >= AGE_RED_MS ? FAIL : WARN;
   };
-  const row = (x) => segRow(x.t.key, cutRuns([
+  // A ticket row under Needs you is marked `needs`, so enter resolves it as n does.
+  const row = (x) => ({ ...ticketRow(x), ...(groupOf(gk(x)) === 'needs' ? { needs: true } : {}) });
+  const ticketRow = (x) => segRow(x.t.key, cutRuns([
     [[`  ${rpad(x.pos == null ? '-' : `${placedMoved(x) ? '~' : x.t.placed ? '*' : resortedWhy(x) ? '^' : ''}${x.pos}`, 4)}  ${cutPad(x.t.key, kw)}`, null]], [[pad(LABEL[gk(x)], STATE_W), STATE_SGR[gk(x)]]],
     ...(ww ? [[[pad(wait(x), ww), waitSgr(x)]]] : []),
     // A PR's detail runs to one space before STARTS, so "#164 · tests (macos-latest): no runner, 14m ·
@@ -5344,14 +5382,14 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
     ...tailCells(w, starts(x), ships(x), tt(summary(x))),
   ], width), { kind: 'ticket', slug: of(x).id, key: x.t.key, ...(epic ? { epic } : {}) });
   const itemRow = (k) => itemRowOf(r, k, { now, ...w, width });
-  const extraOf = { needs: items, [AFTER]: after, [PUT_OFF]: offItems };
+  const extraOf = { needs: items, [AFTER]: after, [FYI]: fyi, [PUT_OFF]: offItems };
   const rows = GROUPS.flatMap(([name, k]) => {
     const g = list.filter((x) => queueGroup(gk(x)) === k);
     const extra = extraOf[k] ?? [];
     const n = g.length + extra.length;
     return n ? [segRow(null, [[`  ${name}`, k === PUT_OFF ? GREY : BOLD], [` · ${n}`, GREY]], null), ...g.map(row), ...extra.map(itemRow(k))] : [];
   });
-  const shownKs = [...list.map(gk), ...items.map(() => 'needs'), ...after.map(() => AFTER), ...offItems.map(() => PUT_OFF)];
+  const shownKs = [...list.map(gk), ...items.map(() => 'needs'), ...after.map(() => AFTER), ...fyi.map(() => FYI), ...offItems.map(() => PUT_OFF)];
   const personMerges = list.some((x) => groupOf(gk(x)) === 'merging' && x.pr && personMerge(x.t));
   const foot = !shownKs.length ? ['  No unfinished tickets.'] : ['', ...stateKey(shownKs, width, { personMerges })];
   if (list.some((x) => x.t.placed)) foot.push('', '* placed by you: letting it start or a requeue leaves it where it is');
@@ -5365,7 +5403,8 @@ function repoParts(r, { now = Date.now(), width = null, checkin = false, epic = 
 // What each shown state means, for the key line under a Queue.
 const MEANS = { running: 'holds a worker', ready: 'a pass starts it once a slot is free and nothing holds it', merging: 'merges by itself once green', waiting: 'moves by itself',
   held: 'held by the orchestrator to free capacity, never yours: its release starts it',
-  needs: 'nothing moves until you act', [AFTER]: 'a check after merge a session can run or read: a session claims it, or say done once it has run', [PUT_OFF]: 'you put it off with not-now; back in Needs you once it changes',
+  needs: 'nothing moves until you act', [AFTER]: 'a check after merge a session can run or read: a session claims it, or say done once it has run',
+  [FYI]: 'housekeeping desk counts nowhere: done or gone clears it', [PUT_OFF]: 'you put it off with not-now; back in Needs you once it changes',
   finishing: 'worker done, the next pass records it', checks: 'red checks re-run once, then it merges or gets a fix try' };
 // The key line: each label on screen (keyLabels) in its colour, its meaning grey. Narrower than the
 // line, it breaks between labels, each further line indented under the first.
@@ -6323,7 +6362,7 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
   const tabs = VIEWS.map(([, label], i) => `${i + 1} ${label}`).join('  ');
   const chrome = (view, crumb, shown, fn) => {
     try {
-      const note = shown.some((r) => !r.error && (needsCount(r)?.shown ?? 0) > 0) ? parkedBadge(false) : '';
+      const note = shown.some((r) => !r.error && ticketWaitsOnYou(needsCount(r))) ? parkedBadge(false) : '';
       const own = note && tabs.length + 4 + note.length > width;
       add(view, [`${crumb} · ${clock(now)}`, own || !note ? tabs : `${tabs}    ${note}`, own ? note : null, ...fn()]);
     } catch (e) { fail(`${view} screen`, e); }

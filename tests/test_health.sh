@@ -423,6 +423,11 @@ check "a test pass can turn the checks off"                 'out=$(AUTOPILOT_HEA
 # The real supervisor and its notifier, running the real pass, as on macOS: its notifier is the stub osascript.
 q set-batch supervised=true
 q add H-5; q set H-5 state=triaged branch=fix/H-5
+# The rate-limit cases above had GitHub refuse gh through desk's wrapper, which holds the identity's
+# background reads until the hour turns (gh-budget.mjs holdFromRefusal, DS-1394), and the supervisor's
+# gh is a background read: under that hold its sign-in check reads as the limit, not a sign-out.
+check "DS-1394 the rate-limit cases above left a refusal hold" '[ -f "$T/desk/state/github/budget-hold.json" ]'
+rm -f "$T/desk/state/github/budget-hold.json"
 rm -f "$T/state/health.json" "$T/notify.calls"
 mode gh out
 sup(){ DESK_PLATFORM=darwin node "$B/supervisor.mjs" tick --foreground >/dev/null 2>&1; }
@@ -780,8 +785,9 @@ rm -f "$T/state/health.json"; pj
 check "DS-577 AC4 once the check passes the hold is lifted"               '[ "$(jf H-20 gate_hold)" = null ] && ! grep -q "H-20: GATE" <<< "$out"'
 
 # ---- DS-1129: the repo's self-hosted runners and deploy workflows, from a runners fixture --------
-# Every pass here reads the Actions API afresh, as the shared read (DS-1349, below) is off.
-export DESK_RUNNER_READ_TTL_MS=0
+# Every pass here reads the Actions API afresh, as the shared read (DS-1349, below) is off, and runs
+# the checks again while the runner check fails (DS-1399 AC7, below, tests its 10 minutes).
+export DESK_RUNNER_READ_TTL_MS=0 DESK_HEALTH_RUNNER_RERUN_MS=0
 # gh api answers the Actions reads from $T/actions.<queued|jobs|runners|deploys>.json, logging each
 # path, or refuses them all while $T/mode.actions holds out. Runs other than 77 read their jobs from
 # $T/actions.jobs.other.json while it exists.
@@ -833,6 +839,14 @@ check "DS-1129 AC1 a job queued 40 min with its runner offline is one repo item 
 check "DS-1129 AC1 it is recorded for the merge driver, and holds no spawn"  '[ "$(runner_ok)" = false ] && [ "$(runner_rec)" = false ] && grep -q "^health: all checks pass" <<< "$out" && grep -qF "merges in this repo paused, not holding spawns" <<< "$out"'
 : > "$T/calls.actions"; ha
 check "DS-1129 a missing runner is read again on the next pass, not reused" '[ -s "$T/calls.actions" ] && [[ "$keys" =~ :runner ]]'
+# health_ago <minutes> [deploy minutes]: the last run's time, and its deploy read's, that long ago.
+health_ago(){ node -e 'const f = process.argv[1], m = (n) => new Date(Date.now() - n * 60000).toISOString(); const h = JSON.parse(require("fs").readFileSync(f, "utf8")); h.at = m(process.argv[2]); if (process.argv[3]) h.deploy.checked = m(process.argv[3]); require("fs").writeFileSync(f, JSON.stringify(h))' "$T/state/health.json" "$@"; }
+unset DESK_HEALTH_RUNNER_RERUN_MS
+health_ago 9; : > "$T/calls.actions"; ha
+check "DS-1399 AC7 with the runner check failing, a pass 9 minutes after the last run does not run the checks again" '[ ! -s "$T/calls.actions" ] && [[ "$keys" =~ :runner ]] && [ "$(runner_ok)" = false ]'
+health_ago 11; ha
+check "DS-1399 AC7 once the last run is over 10 minutes old the checks run again" '[ -s "$T/calls.actions" ] && [[ "$keys" =~ :runner ]]'
+export DESK_HEALTH_RUNNER_RERUN_MS=0
 mode actions out; ha
 check "DS-1129 a read that fails keeps the last result, saying so" '[ "$(runner_ok)" = false ] && [[ "$keys" =~ :runner ]] && grep -qF "runner check could not read the repo'\''s Actions (gh api repos/acme/widgets/actions/runs failed: gh: Resource not accessible by integration (HTTP 403); exited 1); keeping its last result" <<< "$out"'
 mode actions ok
@@ -925,6 +939,12 @@ check "DS-1129 AC3 the draft carries its summary, the second priority, the workf
 DEP_FIXED='{"workflow_id":5,"name":"Deploy production","path":".github/workflows/deploy.yml","event":"push","head_sha":"fff1234567890","conclusion":"success","created_at":"2026-11-30T11:00:00Z","html_url":"https://github.com/acme/widgets/actions/runs/950"}'
 rm -f "$T/state/health.json"; deploys "$DEP_FIXED,$DEP_FAIL,$CI_FAIL"; ha
 check "DS-1129 a later deploy run that passed leaves no item"                '! [[ "$keys" =~ :deploy: ]]'
+# DS-1399 AC6: when the checks run again, a deploy read under 10 minutes old is used rather than read.
+rm -f "$T/state/health.json"; deploys "$DEP_FAIL,$DEP_OLD,$CI_FAIL"; ha
+health_ago 16 9; : > "$T/calls.actions"; ha
+check "DS-1399 AC6 a deploy read 9 minutes old is used again while the rest of the checks run" '[ "$(grep -c "runs?branch=" "$T/calls.actions")" = 0 ] && grep -q "runs?status=queued" "$T/calls.actions" && [[ "$keys" =~ :deploy:5:abc1234567890 ]]'
+health_ago 16 11; : > "$T/calls.actions"; ha
+check "DS-1399 AC6 one over 10 minutes old is read again" '[ "$(grep -c "runs?branch=" "$T/calls.actions")" = 1 ]'
 rm -f "$T/state/health.json" "$T/actions.deploys.json" "$T/actions.runners.json" "$T/actions.jobs.json"
 
 # ---- DS-1349: one Actions read per repo per 10 minutes, shared by every batch ---------------------

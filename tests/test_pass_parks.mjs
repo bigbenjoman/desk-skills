@@ -1,7 +1,7 @@
 // suite: pass phase: parks and holds (the clears-when, person-step, date, outside and merge hold decisions)
 // layer: L1
 import { runPhase, runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { decideLapsedRestates, decideClears, decidePersonSteps, decidePersonInputs, decideDateHolds, decideOutsideBlockers, decideOutsideHolds,
+import { decideLapsedRestates, decideClears, decidePersonSteps, decidePersonInputs, decideDateHolds, decideDeferred, decidePromotionWaits, decideOutsideBlockers, decideOutsideHolds,
   decideMergeHolds, decideMergeOrder, decideUntilHolds, decideClaimRelease, claimReleaseStands } from '../desk/bin/pass/parks.mjs';
 import { HELD_PREFIX, STOPPED_PREFIX, UNTIL_PREFIX, badLabelText, dateHeld, IDLE_RECHECK_MS, isHeld, parkKind, personStepPark } from '../desk/bin/batch-state.mjs';
 import { parseUntil } from '../desk/bin/hold-until.mjs';
@@ -24,9 +24,9 @@ function L(landed, open = [], onBase = landed) { return { landed, onBase, open }
 // action), else from READS. A plain decision runs through runPhase, a generator through runSteps.
 const READS = {
   'merge-park': null, check: { holds: false }, 'own-merged': { pr: null }, 'other-merged': null, 'drop-worktree': null, 'tail-after-merge': false, write: true, requeue: { ok: true, out: '' }, 'pr-verdict': null,
-  'lift-put-off': { ok: true }, 'read-blockers': { unread: [], why: '' }, triage: {}, 'epic-merged': false, 'other-repo': false, landed: L(false), 'landed-here': false, unpromoted: null,
+  'lift-put-off': { ok: true }, 'read-blockers': { unread: [], why: '' }, triage: {}, 'epic-merged': false, 'other-repo': false, landed: L(false), 'landed-here': false, unpromoted: null, 'on-base': null, 'edge-owner': null,
 };
-const WRITES = ['set', 'report', 'front', 'park', 'date-line', 'epic-line'];
+const WRITES = ['set', 'report', 'front', 'park', 'date-line', 'epic-line', 'wait', 'move-standing'];
 function drive(decide, s, answers = {}, steps = true) {
   const handlers = Object.fromEntries([...Object.keys(READS), ...WRITES].map((type) => [type, (a) => {
     const v = Object.hasOwn(answers, type) ? answers[type] : READS[type];
@@ -84,6 +84,21 @@ const BASE_CONTAINS = 'base-contains';
   t('a dry run lifts no not-now entry', j(types(clears({ ...s, dry: true }, { check: { holds: true } }))), j(['merge-park', 'check', 'own-merged', 'other-merged', 'requeue', 'set', 'report']));
   const refused = clears(s, { check: { holds: true }, requeue: { ok: false, out: 'locked\nqueue busy' } });
   t('a refused requeue leaves it parked', j([sets(refused), lines(refused)]), j([[], ['A: "PR #41 merged" holds, but the requeue was refused (queue busy): left parked']]));
+}
+// DS-1109 AC4: "ticket <KEY> done" holds on Jira alone. KEY Done there with a PR still open closes
+// nothing: one item names the PR, and the park waits. Unread, it waits too.
+{
+  const DONE = { kind: 'ticket-done', ticket: 'AB-9' };
+  const s = clearsSnap(byKey(parked('A', DONE)), { putOff: new Set(['A']) });
+  const open = clears(s, { check: { holds: true }, landed: L(true, [57]) });
+  const w = open.filter((a) => a.type === 'wait');
+  t('DS-1109 AC4 a park on a ticket Done in Jira with its PR open settles nothing', j(settles(open)), '[]');
+  t('DS-1109 AC4 one item names the open PR, on that ticket', j(w.map((a) => [a.key, a.cause, a.line.includes('AB-9 is Done in Jira, but its PR #57 is still open')])), j([['AB-9', 'step', true]]));
+  t('DS-1109 AC4 and the park is said left', j(lines(open)), j(['A: "AB-9 done" holds in Jira, but AB-9\'s PR #57 is still open: left parked']));
+  const unread = clears(s, { check: { holds: true }, landed: { landed: null, onBase: null, open: [] } });
+  t('DS-1109 AC4 one whose PRs cannot be read settles nothing either', j([settles(unread), unread.filter((a) => a.type === 'wait').length]), j([[], 0]));
+  t('DS-1109 AC4 with none open it is requeued as before', j(types(settles(clears(s, { check: { holds: true }, landed: L(true) })))), j(['requeue', 'set', 'lift-put-off']));
+  t('DS-1109 AC4 another condition reads no PRs', clears(clearsSnap(byKey(parked('A', PR_MERGED))), { check: { holds: true }, landed: () => { throw new Error('read'); } }).some((a) => a.type === 'landed'), false);
 }
 // issue-1724: a park the person answered since it parked is requeued though its check does not hold,
 // since the check usually measures what the answered worker does; with no answer it waits as before.
@@ -234,6 +249,48 @@ const dates = (s) => drive(decideDateHolds, s, {}, false);
   t('a dry run only says what it would do', j(dates(dateSnap(byKey(h), { A: { labels: [] } }, { dry: true }))), j([{ type: 'date-line', line: 'date hold (dry run): A: would release it' }]));
 }
 
+// ---- deferred children ----
+// AC1: an epic batch's unstarted child carrying the deferred label is recorded deferred and moved to
+// the standing batch; a move refused is said and tried again next pass.
+{
+  const snap = (tickets, triage, more = {}) => ({ epicOn: true, tickets, triage, dry: false, ...more });
+  const deferred = (s, answers = {}) => drive(decideDeferred, s, { 'move-standing': { ok: true, out: '' }, ...answers });
+  const as = deferred(snap(byKey({ key: 'A', state: 'triaged' }, { key: 'B', state: 'done', merged_at: '2026-11-17T00:00:00Z' }), { A: { labels: ['autopilot', 'deferred'] }, B: { labels: [] } }));
+  t('AC1 a deferred unstarted child is recorded deferred, then moved to the standing batch', j([sets(as), types(as)]), j([['deferred=true'], ['set', 'move-standing', 'date-line']]));
+  t('AC1 the move is said', lines(as, 'date-line')[0], 'deferred: A carries the deferred label, so it holds no epic PR; MOVED to the standing batch');
+  const no = deferred(snap(byKey({ key: 'A', state: 'triaged', deferred: true }), { A: { labels: ['deferred'] } }), { 'move-standing': { ok: false, out: 'queue: the standing batch is not running. Nothing was moved' } });
+  t('a refused move is said, and the flag is not written again', j([sets(no), lines(no, 'date-line')]),
+    j([[], ['deferred: A carries the deferred label, so it holds no epic PR; not moved to the standing batch (queue: the standing batch is not running. Nothing was moved), tried again next pass']]));
+  const st = deferred(snap(byKey({ key: 'A', state: 'running', worktree: '/w/A' }), { A: { labels: ['deferred'] } }));
+  t('AC1 a started deferred child is recorded deferred, and not moved', j([sets(st), types(st)]), j([['deferred=true'], ['set', 'date-line']]));
+  t('it is said once', lines(st, 'date-line')[0], 'deferred: A carries the deferred label, so it holds no epic PR; it stays in this batch, already started');
+  t('and not said again', j(deferred(snap(byKey({ key: 'A', state: 'running', worktree: '/w/A', deferred: true }), { A: { labels: ['deferred'] } }))), '[]');
+  const pk = deferred(snap(byKey({ key: 'A', state: 'parked', park: { kind: 'until', question: 'held for web' }, held_until: 'web has 0 running' }), { A: { labels: ['Deferred '] } }));
+  t('a parked deferred child is not moved, so its park is kept', j([sets(pk), types(pk)]), j([['deferred=true'], ['set', 'date-line']]));
+  t('a deferred child already through is left alone', j(deferred(snap(byKey({ key: 'A', state: 'done', merged_at: '2026-11-17T00:00:00Z' }), { A: { labels: ['deferred'] } }))), '[]');
+  t('a label taken away makes it a child again', j(sets(deferred(snap(byKey({ key: 'A', state: 'triaged', deferred: true }), { A: { labels: [] } })))), j(['deferred=null']));
+  t('labels not read leave it as it is', j(deferred(snap(byKey({ key: 'A', state: 'triaged' }), { A: { facts_error: 'jira down' } }))), '[]');
+  t('a batch that is no epic batch moves nothing', j(deferred(snap(byKey({ key: 'A', state: 'triaged' }), { A: { labels: ['deferred'] } }, { epicOn: false }))), '[]');
+  t('a dry run only says what it would do', j(types(deferred(snap(byKey({ key: 'A', state: 'triaged' }), { A: { labels: ['deferred'] } }, { dry: true })))), j(['date-line']));
+}
+
+// ---- waits only the epic PR meets ----
+// AC2: a child parked until a commit already on the base is on the default branch holds no epic PR.
+{
+  const snap = (tickets, more = {}) => ({ epicOn: true, defaultBranch: 'main', tickets, dry: false, ...more });
+  const waits = (s, onBase = true) => drive(decidePromotionWaits, s, { 'on-base': onBase });
+  const onMain = (key, sha, branch = 'main', more = {}) => ({ key, state: 'parked', park: { question: 'needs B on main', clears_when: { kind: 'commit-on', sha, branch } }, ...more });
+  const w = waits(snap(byKey(onMain('A', '4f2a9c1'))));
+  t('AC2 a wait on main for a commit on the base is recorded', j(sets(w)), j(['promotion_wait=4f2a9c1']));
+  t('and said', lines(w, 'date-line')[0], 'promotion wait: A waits for 4f2a9c1 on main, which is on the base already, so only the epic PR meets it: it holds no epic PR');
+  t('one for a commit not on the base is not', j(settles(waits(snap(byKey(onMain('A', '4f2a9c1'))), false))), '[]');
+  t('nor one not read', j(settles(waits(snap(byKey(onMain('A', '4f2a9c1'))), null))), '[]');
+  t('nor a wait on another branch, which is not read', j(drive(decidePromotionWaits, snap(byKey(onMain('A', '4f2a9c1', 'feat/X'))), { 'on-base': () => { throw new Error('read'); } })), '[]');
+  t('one recorded is not read again', j(drive(decidePromotionWaits, snap(byKey(onMain('A', '4f2a9c1', 'main', { promotion_wait: '4f2a9c1' }))), { 'on-base': () => { throw new Error('read'); } })), '[]');
+  t('one released is cleared', j(sets(waits(snap(byKey({ key: 'A', state: 'triaged', promotion_wait: '4f2a9c1' }))))), j(['promotion_wait=null']));
+  t('a batch that is no epic batch records nothing', j(waits(snap(byKey(onMain('A', '4f2a9c1')), { epicOn: false }))), '[]');
+}
+
 // ---- condition holds (#1940) ----
 const untilT = (key, cond, fields = {}) => ({ key, state: 'parked', held_until: cond, held_reason: 'held for web',
   park: { kind: 'until', question: `${UNTIL_PREFIX}held for web — starts by itself once ${cond}` }, ...fields });
@@ -326,7 +383,17 @@ const RELEASE = ['state=triaged', 'park=null', 'held_until=null', 'held_reason=n
   t('DS-1107 every linked blocker, Done in Jira or not, is asked whether it landed', j(asked), '["X-1","X-2"]');
   t('one that landed is lifted, the rest still hold, and when they were read is kept', j(sets(as)), j(['held_by=X-2', 'held_outside=X-2', stamp]));
   t('and it says so', lines(as, 'epic-line')[0], 'outside hold: A: X-1 Done and on main; still held behind X-2');
-  const all = drive(decideOutsideHolds, { ...s, triage: { A: { blockers: [rec.blockers[0]] } } }, { landed: L(true) });
+  // DS-1140 AC4: under wait-graph-dead-roots at on, a landed blocker the wait graph gives the person keeps its hold.
+  const owner = (who, outside = false) => ({ landed: (a) => L(a.key === 'X-1'), 'edge-owner': (a) => (a.blocker === 'X-1' ? { owner: who, outside } : null) });
+  const mine = drive(decideOutsideHolds, { ...s, deadRoots: 'on' }, owner('person'));
+  t('DS-1140 AC4 a landed outside blocker that is the person\'s to move keeps the hold at on', j(sets(mine)), j([stamp]));
+  t('DS-1140 AC3 one that is desk\'s is lifted as before', j(sets(drive(decideOutsideHolds, { ...s, deadRoots: 'on' }, owner('desk')))), j(['held_by=X-2', 'held_outside=X-2', stamp]));
+  t('DS-1140 one outside every batch is lifted as before', j(sets(drive(decideOutsideHolds, { ...s, deadRoots: 'on' }, owner('person', true)))), j(['held_by=X-2', 'held_outside=X-2', stamp]));
+  const shadowed = drive(decideOutsideHolds, { ...s, deadRoots: 'shadow' }, owner('person'));
+  t('DS-1140 at shadow it is lifted as before, and the line says it would have been kept',
+    `${j(sets(shadowed))} ${lines(shadowed, 'epic-line')[0]}`, `${j(['held_by=X-2', 'held_outside=X-2', stamp])} outside hold (shadow wait-graph-dead-roots): would keep A held behind X-1: it is yours to move next in the wait graph`);
+  t('DS-1140 at off the owner is never asked', types(drive(decideOutsideHolds, s, owner('person'))).includes('edge-owner'), false);
+  const all =drive(decideOutsideHolds, { ...s, triage: { A: { blockers: [rec.blockers[0]] } } }, { landed: L(true) });
   t('lifting the last releases it to the front', j(types(all.filter((a) => !['epic-merged', 'other-repo', 'landed'].includes(a.type)))), j(['set', 'front', 'epic-line']));
   // A release by hand leaves held_outside behind; a capacity hold set since is ended only by queue.mjs release.
   const cap = { key: 'A', state: 'parked', park: { question: 'held for capacity: other work', kind: 'capacity', from: 'triaged' }, held_outside: 'X-1' };

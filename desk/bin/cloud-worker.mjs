@@ -13,7 +13,7 @@
 // on, and local settings do not reach the session. So with the effort lever on, which promises each
 // session an effort config names, no ticket runs in the cloud (CLOUD_NO_EFFORT).
 import { spawnSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
@@ -24,19 +24,10 @@ import { FIRST_RUN } from './logins.mjs';
 import { disputeLine, fixItems, upheldLines } from './fix-tries.mjs';
 import { ticketIssue } from './closing-keywords.mjs';
 import { answerEntriesSince } from './handoff.mjs';
+import { LFS_PULL } from './lfs.mjs';
+import { ticketNeeds } from './ticket-needs.mjs';
 
 export const CLOUD_NO_EFFORT = 'the effort lever is on, and a cloud session cannot be given an effort';
-
-// What verifying a ticket needs that a cloud environment may provide, from its triage record: a browser
-// for its Stage 5 screenshots (`renders`, or lane D), a database (`needs_db`), and the §4 Local services
-// it names (`needs_services`). -> { browser, db, services: [name] }
-export function cloudNeeds(rec) {
-  return {
-    browser: rec?.lane === 'D' || rec?.renders === true,
-    db: rec?.needs_db === true,
-    services: Array.isArray(rec?.needs_services) ? [...new Set(rec.needs_services.map((s) => String(s ?? '').trim()).filter(Boolean))] : [],
-  };
-}
 
 // A ticket runs locally when what it needs is on this computer only, and says why; otherwise in the
 // cloud. The triage record decides: `renders` (Stage 5 screenshots need a browser and a dev server),
@@ -51,7 +42,7 @@ export function cloudNeeds(rec) {
 export function placement(rec, location, { feature = null, effort = false, env = null } = {}) {
   if (location !== 'cloud') return { where: 'local', why: null };
   const why = [];
-  const need = cloudNeeds(rec);
+  const need = ticketNeeds(rec);
   const lacks = (what) => `cloud environment ${env.name} provides no ${what} (config §3b "Cloud environment")`;
   if (effort) why.push(CLOUD_NO_EFFORT);
   if (feature) why.push(feature);
@@ -184,9 +175,36 @@ export const CLOUD_REVIEW_ROUNDS = 3;
 // (deskCommitStep), which the pass reads (deskCommitOf) and compares with the installed release (staleDesk).
 // The plugin's version is `0.0.0-<12-character commit>` (plugin-build.mjs); `none` with no desk plugin.
 export const DESK_COMMIT_MARK = 'desk-commit';
-export const deskCommitStep = () => `Before you open it, read which desk you run: the \`version\` in the \`.claude-plugin/plugin.json\` of the \`${CLOUD_REVIEW_PLUGIN}\` plugin ` +
-  `(\`find ~/.claude/plugins -path '*desk*/.claude-plugin/plugin.json' -exec grep -H '"version"' {} +\`), which reads \`0.0.0-<commit>\`. ` +
+// `built` is where the session rebuilt the plugin itself (deskPluginStep): it reads that build's version,
+// as Claude Code may hold an older copy under ~/.claude/plugins.
+export const deskCommitStep = ({ built = false } = {}) => `Before you open it, read which desk you run: the \`version\` in the \`.claude-plugin/plugin.json\` of the \`${CLOUD_REVIEW_PLUGIN}\` plugin ` +
+  (built
+    ? `you built at the start (\`grep -H '"version"' ${CLOUD_MARKETPLACE_DIR}/desk/.claude-plugin/plugin.json\`), which reads \`0.0.0-<commit>\`. `
+    : `(\`find ~/.claude/plugins -path '*desk*/.claude-plugin/plugin.json' -exec grep -H '"version"' {} +\`), which reads \`0.0.0-<commit>\`. `) +
   `Put \`<!-- ${DESK_COMMIT_MARK}: <commit> -->\` on a line of its own in the PR body, or \`<!-- ${DESK_COMMIT_MARK}: none -->\` where no desk plugin is installed.`;
+// The repo the desk plugin is built from in a cloud container: public, so it is fetched with no token.
+export const DESK_SOURCE_REPO = 'bigbenjoman/desk-skills';
+const FULL_SHA = /^[0-9a-f]{40}$/;
+// The step that brings a cloud session's desk plugin to the installed release `commit` (installed.json,
+// a full commit), or [] with none. The environment's setup script builds the plugin once per container,
+// and claude.ai keeps that container across releases with no API to rebuild it, so the session
+// rebuilds it with plugin-build.mjs from that commit where the build it was given is another.
+export function deskPluginStep(commit) {
+  if (!FULL_SHA.test(String(commit ?? ''))) return [];
+  const short = commit.slice(0, 12);
+  const plugin = `${CLOUD_MARKETPLACE_DIR}/desk/.claude-plugin/plugin.json`;
+  return [
+    `Before step 1, bring the desk plugin to the installed desk release \`${short}\`: where the \`version\` in \`${plugin}\` is not \`0.0.0-${short}\`, rebuild it from that commit with ` +
+      `\`src="$(mktemp -d "\${TMPDIR:-/tmp}/desk-src.XXXXXX")" && git -C "$src" init -q && git -C "$src" fetch -q --depth 1 https://github.com/${DESK_SOURCE_REPO}.git ${commit} && git -C "$src" checkout -q FETCH_HEAD && node "$src/desk/bin/plugin-build.mjs" ${CLOUD_MARKETPLACE_DIR}\`. ` +
+      'If the fetch or the build fails, say so in the PR body and go on with the plugin as it is. ' +
+      // Rebuilt or not, the plugin Claude Code loaded at the session's start may be an older copy, and the
+      // build's SKILL.md read as a plain file leaves its plugin root unset, so the brief names each part of that build.
+      `Rebuilt or not, run desk-review in step 7 from that build alone: follow \`${CLOUD_MARKETPLACE_DIR}/desk/skills/desk-review/SKILL.md\` in place of \`/desk:desk-review\`, ` +
+      `read its plugin root as \`${CLOUD_MARKETPLACE_DIR}/desk\` (its \`references/plugin.md\`), put \`${CLOUD_MARKETPLACE_DIR}/desk/bin\` first on PATH for every desk command, ` +
+      `and launch each named agent as \`general-purpose\` with its role read from \`${CLOUD_MARKETPLACE_DIR}/desk/agents/<name>.md\`, never as \`desk:<name>\`.`,
+    '',
+  ];
+}
 // The commit a PR body's desk-commit line names (lowercase hex), 'none', or null where it has no such line.
 export function deskCommitOf(body) {
   const m = new RegExp(`<!--\\s*${DESK_COMMIT_MARK}:\\s*(?:0\\.0\\.0-)?([0-9a-f]{7,40}|none)\\s*-->`, 'i').exec(String(body ?? ''));
@@ -197,15 +215,20 @@ export function deskCommitOf(body) {
 // `older(reported, installed)` is true only where the first is an ancestor of the second: a commit that
 // cannot be placed (one newer than the checkout has fetched) is not called older. Nothing is judged
 // without a reported commit or a full installed one (a rollback's `release-<name>`, an unversioned install).
+// Its `what` names the release, not the ticket, and `release` (staleDeskId) keys it: one stale build
+// shows on every cloud PR until it is rebuilt, so it is one finding per release, with the first PR's evidence.
 export function staleDesk({ key, pr, reported, installed, older }) {
-  if (!reported || reported === 'none' || !/^[0-9a-f]{40}$/.test(String(installed ?? ''))) return null;
+  if (!reported || reported === 'none' || !FULL_SHA.test(String(installed ?? ''))) return null;
   if (installed.startsWith(reported) || older(reported, installed) !== true) return null;
   return {
-    what: `the cloud session for ${key} ran desk ${reported}, older than the installed release ${installed.slice(0, 12)}, so rules released since did not reach it`,
+    what: `cloud sessions ran a desk older than the installed release ${installed.slice(0, 12)} (first seen: the session for ${key} ran desk ${reported}), so rules released since did not reach them`,
     evidence: [`PR #${pr}'s body: <!-- ${DESK_COMMIT_MARK}: ${reported} -->`, `installed.json commit ${installed}, which has ${reported} as an ancestor`],
     fix: `rebuild the ${CLOUD_REVIEW_PLUGIN} plugin the cloud environment installs from the installed release (plugin-build.mjs), or point the environment's setup at it`,
+    release: installed,
   };
 }
+// The findings-log id of the stale-desk finding for installed release `installed`: the same for every PR.
+export const staleDeskId = (installed) => createHash('sha256').update(`stale-desk:${installed}`).digest('hex').slice(0, 12);
 
 // Whether a cloud session has desk-review: the repo's committed `.claude/settings.json` (its text, as
 // the session clones it) enables CLOUD_REVIEW_PLUGIN in `enabledPlugins`. Only `true` enables it:
@@ -284,7 +307,7 @@ const andList = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join('
 export const DOCKER_START = 'Before starting any local service, run `docker info`: if it fails, the Docker daemon is not running, so start it with `service docker start` (or `dockerd` in the background where there is no service), wait until `docker info` answers, and say in one line that you started it.';
 
 // How the session starts what the ticket needs in its cloud environment, and takes its screenshots.
-// `needs` is cloudNeeds' result; `setup` holds the §4 rows they come from, each a list of items:
+// `needs` is ticketNeeds' result; `setup` holds the §4 rows they come from, each a list of items:
 // { services, migrate, seed, dev, dbVars } (services as §4 Local services writes them, `<service> :<port>`).
 // `shots` is the session's screenshot ref (shotsRef).
 function servicesSection({ branch, base, needs, setup, shots }) {
@@ -329,6 +352,8 @@ export const dbVarNames = () => [...new Set(rowItems('db-url-var').map((v) => pa
 const envCheck = (env) => (env ? [`Before anything else, check you are in the \`${env.name}\` cloud environment: run \`printenv ${CLOUD_ENV_VAR}\`. ` +
   `If it does not print exactly \`${env.name}\`, stop there: change nothing, push nothing, open no PR, and end with the line \`wrong cloud environment: <what it printed, or none>\`.`, ''] : []);
 
+const lfsStep = (lfs) => (lfs ? [LFS_PULL, ''] : []);
+
 // issue-1974: a cloud session that ends its turn pauses, and nothing wakes it when a background command
 // it left running ends, so it never ends a turn waiting on one.
 export const CLOUD_FOREGROUND = 'Run long commands, the test suite among them, in the foreground with a Bash timeout long enough for them, and never end your turn while a background command is still running: nothing wakes this session when it ends. If a command will outlast that, push what you have as WIP first.';
@@ -336,16 +361,22 @@ export const CLOUD_FOREGROUND = 'Run long commands, the test suite among them, i
 // The cloud session's whole brief: it reads nothing from this computer. `review` is set where the session
 // has desk-review (deskReviewEnabled), and adds reviewSteps; null leaves the brief as it was. `env` is
 // config §3b "Cloud environment" (parseCloudEnv), or null; with one, the session first checks it runs
-// there, and `needs` (cloudNeeds), `setup` and `shots` (servicesSection) say how it starts what it needs.
+// there, and `needs` (ticket-needs.mjs ticketNeeds), `setup` and `shots` (servicesSection) say how it starts what it needs.
 // `handoff` is the handoff briefing (handoff.mjs renderHandoff) of a ticket an earlier session on the
 // person's computer worked and pushed: the session builds on that branch rather than cutting
-// it afresh, and the briefing follows the ticket. Null leaves the brief as it was.
-export function cloudPrompt({ key, repo, base, branch, text, tests, rules, review = null, env = null, needs = null, setup = null, shots = shotsRef(branch, new Date().toISOString()), handoff = null }) {
+// it afresh, and the briefing follows the ticket. Null leaves the brief as it was. `desk` is the installed
+// release's commit (installed.json): with `review` too, the session first rebuilds its plugin from it
+// (deskPluginStep) and stamps that build's commit. `lfs` is whether the repository keeps files in Git
+// LFS (lfs.mjs lfsInUse): the session pulls them first (LFS_PULL).
+export function cloudPrompt({ key, repo, base, branch, text, tests, rules, review = null, desk = null, env = null, needs = null, setup = null, shots = shotsRef(branch, new Date().toISOString()), handoff = null, lfs = false }) {
+  const built = review ? deskPluginStep(desk) : [];
   const run = tests?.length ? `Run ${tests.map((c) => `\`${c}\``).join(' and ')} before you push, and fix what fails.` : 'Run the repo\'s tests for what you change before you push, and fix what fails.';
   return [
     `Work ticket ${key} in ${repo}, unattended: nobody reads this session, so take every call yourself and say what you chose in the PR body.`,
     '',
     ...envCheck(env),
+    ...lfsStep(lfs),
+    ...built,
     `1. Do the smallest change that meets the ticket's acceptance criteria below. ${run} ${CLOUD_FOREGROUND}`,
     // A change that branches on a value it never read the source of is the P0 a local review then finds.
     '2. Before you push: where your change branches on a value an API or server state sets (a status, flag, enum or role read from a response or a stored record), read where that value is set, the endpoint, handler or service that assigns it, and check your branch against every value it can set, not only the one the ticket names. If that source is not in this repository, say so in the PR body as a premise: which value, and why it could not be read.',
@@ -353,7 +384,7 @@ export function cloudPrompt({ key, repo, base, branch, text, tests, rules, revie
       ? `3. Commit on the branch named exactly \`${branch}\`: an earlier session's work on this ticket is pushed there, so check it out from origin (cut it from \`${base}\` only where origin has no such branch), build on that work rather than redo it, and push to it.`
       : `3. Commit on a branch named exactly \`${branch}\`, cut from \`${base}\`, and push it to origin.`,
     `4. Open a draft pull request from \`${branch}\` into \`${base}\` with ${key} in its title, and in its body what changed and how you tested it` +
-      `${ticketIssue(key) != null ? `, and the line \`Closes #${ticketIssue(key)}\` on its own, so the issue closes at merge` : ''}. ${deskCommitStep()}`,
+      `${ticketIssue(key) != null ? `, and the line \`Closes #${ticketIssue(key)}\` on its own, so the issue closes at merge` : ''}. ${deskCommitStep({ built: built.length > 0 })}`,
     '5. If you cannot finish, push what you have and open the draft PR anyway, with WIP in its title and what is left in its body. When you do finish, take both out: the PR counts as finished only once neither is there.',
     `6. Do not change the ticket in the tracker: you have no access to it, and the orchestrator updates it from your PR.`,
     ...reviewSteps(review),
@@ -852,13 +883,14 @@ export function cloudFixMsg({ pr, branch, fix, rules, relay = null, lease = null
 // `relay` is relayFor's for a session that has heard nothing yet: every answer and note on the ticket.
 // `head` is the PR's head as the try started (pass/start-cloud.mjs cloudFixHead): every push leases against it, or
 // against its own last push, so a late push from the session it replaces is never overwritten, and
-// each is claimed naming `claim`, the id desk gave it (writerId).
-export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = null, needs = null, setup = null, relay = null, head = null, claim = null }) {
+// each is claimed naming `claim`, the id desk gave it (writerId). `lfs` as cloudPrompt's.
+export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = null, needs = null, setup = null, relay = null, head = null, claim = null, lfs = false }) {
   return [
     `Work a fix try on PR #${pr} of ticket ${key} in ${repo}, unattended: nobody reads this session, so take every call yourself and say what you chose in a PR comment. ` +
       `The PR is open on \`${branch}\`: check that branch out from origin and work on it.`,
     '',
     ...envCheck(env),
+    ...lfsStep(lfs),
     cloudFixMsg({ pr, branch, fix, rules, relay }),
     ...(head && claim ? leaseLines(branch, head, claim) : []),
     '',

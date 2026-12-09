@@ -129,6 +129,10 @@ export function notOwnPr(t, p, logins) {
   if (p?.author && String(logins ?? '').trim() && !loginIn(p.author, logins)) return `PR #${p.pr} was opened by ${p.author}, not by ${String(logins).split(',').map((x) => x.trim()).join(' or ')}`;
   return null;
 }
+// Why ticket `t`'s recorded PR (`t.result.pr`, read into `t.pr_status`) was not opened by desk, or null:
+// adopted, or not its own (notOwnPr).
+export const notDeskPr = (t, logins) => (t.adopted ? `PR #${t.result?.pr} was adopted, not opened by desk`
+  : notOwnPr(t, { pr: t.result?.pr, branch: t.pr_status?.branch, author: t.pr_status?.author }, logins));
 // How a not-its-own park's question starts: foreignQuestion writes it, foreignParkPr reads it back.
 const foreignLead = (n) => `its PR #${n} is not its own: `;
 // The lead holds no character a pattern reads specially but the group put in for the number.
@@ -137,6 +141,9 @@ const FOREIGN_LEAD = new RegExp(`^${foreignLead('(\\d+)')}`);
 export const foreignParkPr = (question) => Number(FOREIGN_LEAD.exec(String(question ?? ''))?.[1]) || null;
 // The park a ticket gets when PR #n, not its own (notOwnPr's `why`), was taken or reported as its result.
 export const foreignQuestion = (n, why) => `${foreignLead(n)}${why}. desk takes as a ticket's result only a PR on the branch its worker made, opened by desk's account, so nothing is done to #${n}: no fix or review try, undraft, reopen or merge. If #${n} already holds this ticket's work, take the ticket out of the batch; otherwise requeue it so a worker makes it on its own branch`;
+// The one item for ticket `key`, Done in Jira while its PR #n is still open: nothing waiting on it closes.
+// The clears step and the reconcile step both say it in these words, so the pass says it once.
+export const openPrLine = (key, n) => `${key} is Done in Jira, but its PR #${n} is still open, so nothing about it is closed: merge or close #${n}, or move ${key} out of Done`;
 // A merged PR's merge commit as gh reads it (`mergeCommit`), or null where GitHub names none.
 export const mergeOid = (v) => (/^[0-9a-f]{40}$/.test(String(v?.mergeCommit?.oid ?? '')) ? v.mergeCommit.oid : null);
 
@@ -521,8 +528,11 @@ export const keysOf = (s) => String(s ?? '').split('|').filter(Boolean);
 // atFront adds what only the pass knows (not running, its worker not finished), and desk-q reads the rest.
 export const placedFront = (t) => !!t?.placed && readyToStart(t) && !toHandoff(t) && !toResume(t) && !reviewOnlyTry(t);
 // What spawn eligibility (pass/eligibility.mjs) reads off a ticket's own record before its collision
-// check: triaged, with no open question and no blocker cycle to settle.
-export const readyToStart = (t) => t?.state === 'triaged' && (t.open_questions ?? 0) === 0 && keysOf(t.cycle_link).length === 0;
+// check: triaged, with no open question and no blocker cycle to settle, and not an epic batch's deferred
+// child the pass may move, which waits for its move to the standing batch (pass/parks.mjs decideDeferred
+// says each try). One that started before (its worktree or PR kept, a resume or handoff due) carries on.
+export const readyToStart = (t) => t?.state === 'triaged' && (t.open_questions ?? 0) === 0 && keysOf(t.cycle_link).length === 0
+  && (!t.deferred || !!t.worktree || t.result?.pr != null || toResume(t) || toHandoff(t));
 // A new start moved to the front of the spawn order: queue.mjs front, or a requeue, marks it `fronted`
 // until it starts (queue-writer.mjs toFront), and nothing of its own record holds it. A person's placing
 // alone (`move`, `order --placed`) does not mark it, as that can put a ticket anywhere in the order.

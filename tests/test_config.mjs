@@ -1025,6 +1025,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'revert-first|3b|Revert first on a red post-merge lane', // DS-1187
     'promotion-owner|3b|Promotion owner', // DS-1151
     'promotion-lag-cap|3b|Promotion lag cap (hours)', // DS-1151
+    'promotion-merge|3b|Promotion merge', // DS-1152
     'done-when|4|Done when', // DS-1166
     'handoff-requeue|3b|Requeue an unstarted handoff', // DS-1185
     'stall-sentinel|3b|Stall sentinel', // DS-1182
@@ -1047,6 +1048,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'sentry-token-file|4|Sentry token file', // DS-210
     ...['auto-reconcile|3b|Reconcile typed waits', 'reconcile-done-merged|3b|Reconcile: Done and merged', 'reconcile-person-step|3b|Reconcile: your finished steps',
       'reconcile-landed-hold|3b|Reconcile: landed blockers', 'reconcile-typed-clears|3b|Reconcile: prose waits on one ticket', 'reconcile-retry|3b|Reconcile: retry failed tickets'], // DS-1106
+    'reconcile-put-off-cleared|3b|Reconcile: cleared put-offs', // DS-1111
     'dependabot-merge|4|Dependabot merge', // DS-1155
     'codex-risky-paths|3b|Codex risky paths',
     'promotion-cmd|4|Promotion command', // DS-1164
@@ -1060,10 +1062,16 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     'aws-watch-home|4|AWS fallback watch home',
     'gate-advance|3b|Phase gate advance', // DS-1189
     'settle-release-landed|3b|Settle: release landed holds', 'settle-close-superseded|3b|Settle: close superseded PRs',
+    'settle-drop-worktree|3b|Settle: remove finished worktrees', // DS-1116
     'triage-semantic-checker|4|Triage semantic checker', // DS-1175
     'decider-judgement-only|3b|Decider: judgement items only', // DS-1174
     'settle-link-mirror|3b|Settle: mirror Blocked by lines', // DS-1118
     'settle-base-format|3b|Settle: format and codegen on a red base', 'format-cmd|4|Format', 'fix-checks|4|Checks a format or codegen run fixes', // DS-1117
+    'wait-graph-dead-roots|3b|Wait graph: dead roots', // DS-1140
+    'reconcile-keyed-waits|3b|Reconcile: waits on landed work', // DS-1109
+    'settle-adopt-pr|3b|Settle: adopt the containing PR', // DS-1119
+    'auto-unblock|3b|Auto-unblock', "unblock-base-move|3b|Unblock: move to the blocker's base", // DS-1138
+    'settle-sweep-redo|3b|Settle: rebuild conflicting sweeps', // DS-1197
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run', // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
     'standing-merge', 'standing-undraft', 'standing-base-push', 'standing-ci-rerun', 'standing-upload', 'standing-prod-deploy', 'standing-prod-migration', // DS-1158

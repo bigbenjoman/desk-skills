@@ -42,6 +42,22 @@ lock_take(){
 # code for it, or a 401). Never a read the gh wrapper held for an empty budget (exit 75, gh-budget.mjs
 # BUDGET_EXIT), which is unread: whatever its message says, it is not a sign-in problem.
 signed_out(){ [ "$1" -ne 75 ] && { [ "$1" -eq 4 ] || grep -qiE 'gh auth login|not logged in|HTTP 401|bad credentials' "$2" 2>/dev/null; }; }
+# gh_err_line <gh's stderr file> -> its last line that says anything, cut to 300 characters, or "no error
+# text" where it holds none: what a failed read is logged with.
+gh_err_line(){ local l; l=$(grep -v '^[[:space:]]*$' "$1" 2>/dev/null | tail -1 | cut -c1-300); printf '%s' "${l:-no error text}"; }
+
+# budget_wait: where GitHub reads are held for the budget (gh-budget.mjs hold-left: the hold the first
+# refusal wrote, or an empty bucket), logs it and pauses until the hold ends, then succeeds; fails at once
+# where nothing holds them. A list that exits 75 (BUDGET_EXIT), or fails on a refusal that has just
+# written the hold, waits for this rather than retrying in 120 seconds into a refusal.
+MDL_BUDGET="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gh-budget.mjs"
+budget_wait(){
+  local left
+  left="$(node "$MDL_BUDGET" hold-left 2>/dev/null)" || return 1
+  case "$left" in ''|0|*[!0-9]*) return 1 ;; esac
+  log "GitHub reads are held for the budget (a refusal, or an empty bucket): listing again in ${left}s, when the hold ends; writes are still sent"
+  pause "$left" 1
+}
 
 # pause_for <secs>: the wait itself. The sleep runs in the background, since `wait` returns as soon as
 # TERM arrives where a foreground sleep would not.
@@ -55,6 +71,11 @@ pause_for(){
 # hold_left <epoch>: the seconds from now until a confirmation hold ends at <epoch>, at least 1 and at
 # most the 120s a loop with ready PRs waits anyway.
 hold_left(){ local left=$(( $1 - $(date +%s) )); [ "$left" -ge 1 ] || left=1; [ "$left" -le 120 ] || left=120; echo "$left"; }
+
+# list_wait <failures in a row>: the wait before an open-PR list that failed (other than for the rate
+# limit) is tried again: MERGE_DRIVER_LIST_RETRY_SECS (120), doubled for each failure in a row after the
+# first, up to MERGE_DRIVER_LIST_RETRY_MAX_SECS (600). The first list that answers starts it over.
+list_wait(){ backoff_secs "${MERGE_DRIVER_LIST_RETRY_SECS:-120}" "${MERGE_DRIVER_LIST_RETRY_MAX_SECS:-600}" $(( $1 > 1 ? $1 - 1 : 0 )); }
 
 # The pause after a loop with no ready PR: MERGE_DRIVER_IDLE_SECS, doubled on each such loop in a row
 # (IDLE_RUN) up to MERGE_DRIVER_IDLE_MAX_SECS, in slices of MERGE_DRIVER_WAKE_SECS. Where the caller sets
@@ -141,87 +162,26 @@ busy_reset(){ BUSY_RUN=0; rm -f "$1.last"; }
 # kept review threads (merge-driver.sh pr_fingerprint).
 # shellcheck disable=SC2034  # read by the scripts that source this file, in their gh --json lists
 PR_STATE_FIELDS=headRefOid,mergeStateStatus,reviewDecision,autoMergeRequest,statusCheckRollup,updatedAt
-
-# pr_list <repo> <state> <base> <limit> <fields> -> the PRs gh's `pr list --repo <repo> --state <state>
-# [--base <base>] --limit <limit> --json <fields>` gives, newest first, in the shape it prints them. A
-# list without statusCheckRollup is that one gh call, cheap at any size. One with it pages through
-# GraphQL MERGE_DRIVER_PAGE_SIZE PRs at a time (default 25): gh asks 100 PRs a page, each with up to 100
-# checks, and on a repo with 109 open PRs GitHub ran that 11 seconds and answered 502 Bad Gateway, so no
-# sweep listed its PRs. A page GitHub answers with a 502, 503 or 504 or a query timeout is asked again
-# from the same cursor with half the PRs (not below 5), after MERGE_DRIVER_PAGE_RETRY_SECS seconds times
-# the try (default 10), up to 3 times; each retry is said on stderr. Any other failure, or the last
-# retry's, returns gh's exit code with gh's error on stderr, so a signed-out gh still reads as signed out.
-PR_PAGE_SIZE="${MERGE_DRIVER_PAGE_SIZE:-25}"; PR_PAGE_MIN=5; PR_PAGE_RETRIES=3
-PR_PAGE_RETRY_SECS="${MERGE_DRIVER_PAGE_RETRY_SECS:-10}"
-# What gh asks for each field, so the shape matches its own list's (gh's api/query_builder.go).
-pr_page_field(){
-  case "$1" in
-    number|title|headRefName|baseRefName|isDraft|body|createdAt|updatedAt|headRefOid|mergeStateStatus|reviewDecision) printf '%s' "$1" ;;
-    author) printf 'author{login,...on User{id,name}}' ;;
-    autoMergeRequest) printf 'autoMergeRequest{authorEmail,commitBody,commitHeadline,mergeMethod,enabledAt,enabledBy{login,...on User{id,name}}}' ;;
-    statusCheckRollup) printf 'statusCheckRollup:commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename,...on StatusContext{context,state,targetUrl,createdAt},...on CheckRun{name,checkSuite{workflowRun{workflow{name}}},status,conclusion,startedAt,completedAt,detailsUrl}}}}}}}' ;;
-    *) return 1 ;;
-  esac
-}
-# A page's nodes as gh prints them: a null enum or time as Go's zero value, a bot author as app/<login>,
-# the head commit's checks flattened (gh's api/export_pr.go).
-PR_PAGE_JQ='def t0: if . == null then "0001-01-01T00:00:00Z" else . end;
-  def who: (. // {}) as $a | if ($a.id // "") == "" then {is_bot: true, login: ("app/" + ($a.login // ""))}
-    else {id: $a.id, is_bot: false, login: $a.login, name: ($a.name // "")} end;
-  def conv($k):
-    if $k == "author" then .author | who
-    elif $k == "autoMergeRequest" then .autoMergeRequest | if . == null then null else .enabledBy |= who end
-    elif $k == "reviewDecision" or $k == "mergeStateStatus" then (.[$k] // "")
-    elif $k == "statusCheckRollup" then (.statusCheckRollup.nodes // []) as $c
-      | if ($c | length) == 0 then null else [($c[0].commit.statusCheckRollup.contexts.nodes // [])[]
-          | if .__typename == "CheckRun" then {__typename, name, workflowName: (.checkSuite.workflowRun.workflow.name // ""),
-              status: (.status // ""), conclusion: (.conclusion // ""), startedAt: (.startedAt | t0), completedAt: (.completedAt | t0), detailsUrl: (.detailsUrl // "")}
-            else {__typename, context: (.context // ""), state: (.state // ""), targetUrl: (.targetUrl // ""), startedAt: (.createdAt | t0)} end] end
-    else .[$k] end;
-  .data.repository.pullRequests as $l | if ($l | type) != "object" then error("no pullRequests in the answer") else . end
-  | {prs: [$l.nodes[] | . as $p | reduce $f[] as $k ({}; . + {($k): ($p | conv($k))})],
-     next: (if $l.pageInfo.hasNextPage then $l.pageInfo.endCursor else "" end)}'
-pr_list(){
-  local repo="$1" st="$2" base="$3" limit="$4" fields="$5"
-  case ",$fields," in
-    *,statusCheckRollup,*) ;;
-    *) gh pr list --repo "$repo" --state "$st" ${base:+--base "$base"} --limit "$limit" --json "$fields"; return ;;
-  esac
-  local states sel="" f q tmp size="$PR_PAGE_SIZE" first after="" got=0 tries=0 rc page next secs
-  case "$st" in open) states=OPEN ;; merged) states=MERGED ;; closed) states=CLOSED ;; all) states=OPEN,CLOSED,MERGED ;;
-    *) echo "pr_list: no state $st" >&2; return 1 ;; esac
-  for f in $(printf '%s' "$fields" | tr ',' ' '); do
-    f=$(pr_page_field "$f") || { echo "pr_list: no field $f" >&2; return 1; }
-    sel="$sel${sel:+,}$f"
-  done
-  # On one line, as a call's arguments are logged on one.
-  q="query DeskPrPage(\$owner:String!,\$name:String!,\$first:Int!,\$after:String,\$base:String){repository(owner:\$owner,name:\$name){pullRequests(states:[$states],baseRefName:\$base,first:\$first,after:\$after,orderBy:{field:CREATED_AT,direction:DESC}){nodes{$sel},pageInfo{hasNextPage,endCursor}}}}"
-  tmp=$(mktemp -d "${TMPDIR:-/tmp}/pr-list.XXXXXX") || return 1
-  : > "$tmp/prs"
-  while [ "$got" -lt "$limit" ]; do
-    first=$((limit - got)); [ "$first" -le "$size" ] || first="$size"
-    page=$(gh api graphql -H 'Accept: application/vnd.github.merge-info-preview+json' -f query="$q" \
-        -f owner="${repo%%/*}" -f name="${repo#*/}" -F first="$first" ${base:+-f base="$base"} ${after:+-f after="$after"} 2>"$tmp/err"); rc=$?
-    if [ "$rc" -ne 0 ]; then
-      if [ "$tries" -lt "$PR_PAGE_RETRIES" ] && grep -qiE 'HTTP 50[234]|bad gateway|gateway time-?out|service unavailable|timed? ?out|something went wrong while executing your query' "$tmp/err" 2>/dev/null; then
-        tries=$((tries + 1)); size=$((first / 2)); [ "$size" -ge "$PR_PAGE_MIN" ] || size="$PR_PAGE_MIN"
-        secs=$((PR_PAGE_RETRY_SECS * tries))
-        echo "pr_list: a page of $first PRs failed ($(tail -1 "$tmp/err")): retry $tries of $PR_PAGE_RETRIES in ${secs}s, $size PRs a page" >&2
-        [ "$secs" -le 0 ] || sleep "$secs"
-        continue
-      fi
-      cat "$tmp/err" >&2; rm -rf "$tmp"; return "$rc"
-    fi
-    page=$(printf '%s' "$page" | jq -c --argjson f "$(printf '%s' "$fields" | jq -Rc 'split(",")')" "$PR_PAGE_JQ" 2>"$tmp/err") \
-      || { echo "pr_list: an answer that is not a page of PRs: $(tail -1 "$tmp/err")" >&2; rm -rf "$tmp"; return 1; }
-    printf '%s' "$page" | jq -c '.prs' >> "$tmp/prs"
-    got=$((got + $(printf '%s' "$page" | jq '.prs | length')))
-    next=$(printf '%s' "$page" | jq -r '.next')
-    [ -n "$next" ] && [ "$next" != "$after" ] || break
-    after="$next"
-  done
-  jq -cs --argjson lim "$limit" 'add // [] | .[0:$lim]' "$tmp/prs"; rc=$?
-  rm -rf "$tmp"; return "$rc"
+# open_prs <repo> <base> <author> <limit> <fields> [states] -> the open PRs into <base> (every base where
+# empty) that <author> opened (every author's where empty), as a JSON list of <fields>. Never asked with
+# PR_STATE_FIELDS in one `gh pr list`: GitHub's GraphQL times that out (HTTP 502/504) on a repo with many
+# open PRs. The list is read without them, which is cheap however many are open, filtered here (by_author,
+# which refuses a list at <limit>), and with `states` only those PRs' PR_STATE_FIELDS are read,
+# pr-states.mjs's few to a query. gh's error goes to $GH_ERR. Returns gh's exit status (4 signed out), or
+# 1 for a list by_author refuses. A states read that fails still returns 0, the PRs it could not read
+# without their state (so no verdict of theirs is reused), and leaves its error in $GH_ERR.states.
+open_prs(){
+  local repo="$1" base="$2" author="$3" lim="$4" fields="$5" raw full rc
+  rm -f "$GH_ERR.states"
+  raw="$(gh pr list --repo "$repo" --state open ${base:+--base "$base"} --limit "$lim" --json "$fields" 2>"$GH_ERR")"; rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  raw="$(printf '%s' "$raw" | by_author "$author" "$lim" 2>"$GH_ERR")" || return 1
+  if [ "${6:-}" = states ]; then
+    full="$(printf '%s' "$raw" | node "$DESK_ENV_DIR/pr-states.mjs" --repo "$repo" 2>"$GH_ERR.states")"
+    [ -z "$full" ] || raw="$full"
+    [ -s "$GH_ERR.states" ] || rm -f "$GH_ERR.states"
+  fi
+  printf '%s' "$raw"
 }
 # busy_unchanged <seen>: whether this loop's states match the last loop's (kept in <seen>.last), which
 # becomes this loop's. An empty <seen> read no PR, so it never counts as unchanged.

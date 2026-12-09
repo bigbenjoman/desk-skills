@@ -37,6 +37,7 @@ case "\$GH_MODE" in
   tworevoked) two "\$rev" "\$lim" ;;
   ok) printf 'github.com\n  ✓ Logged in to github.com account someone (keyring)\n  - Token scopes: '"'"'repo'"'"', '"'"'workflow'"'"'\n'; exit 0 ;;
   limited) printf 'github.com\n  X Failed to log in to github.com account someone (keyring)\n  - Active account: true\n  - The token in keyring is invalid.\n  - HTTP 403: API rate limit exceeded for user ID 1. (https://api.github.com/)\n  - To re-authenticate, run: gh auth login -h github.com\n' >&2; exit 1 ;;
+  held) printf 'desk gh wrapper: this background read was not sent: GitHub refused a call by login someone as rate limited, so its reads are held until 2026-12-06T01:06:00.000Z (01:06:00 local time). It ends at once with exit 75, the budget exit code, rather than wait: the read is unread, not refused. Writes are still sent.\n' >&2; exit 75 ;;
   out) printf 'You are not logged into any GitHub hosts. To log in, run: gh auth login\n' >&2; exit 1 ;;
   revoked) printf 'github.com\n  X Failed to log in to github.com account someone (keyring)\n  - Active account: true\n  - The token in keyring is invalid.\n  - To re-authenticate, run: gh auth login -h github.com\n' >&2; exit 1 ;;
   bad401) printf 'github.com\n  X Failed to log in to github.com account someone (keyring)\n  - HTTP 401: Bad credentials (https://api.github.com/)\n' >&2; exit 1 ;;
@@ -68,6 +69,12 @@ check "AC3 rate-limited: the scopes are unreadable, a warning, never missing" \
 out="$(GH_MODE=limited GH_RATE=fail "$SH" "$S/../install.sh" --check </dev/null 2>&1)"
 check "AC1 with the reset unreadable, the warning says the hourly reset" \
   '[[ "$out" == *"rate-limited until its hourly reset. The install goes on"* ]]'
+
+# DS-1394: under a refusal hold desk's gh wrapper holds a background `gh auth status` with exit 75 (the
+# supervisor's update runs install.sh with the background role): unchecked, a warning, never missing.
+run held
+check "DS-1394 a sign-in check desk's gh wrapper held (exit 75): a warning, not counted as missing" \
+  '[[ "$out" == *"WARN  gh'"'"'s sign-in was not checked: desk'"'"'s gh wrapper is holding GitHub reads"* ]] && [ "$missing" = "$base" ] && [[ "$out" != *"gh is not signed in"* ]]'
 
 # limited401: a rate-limit line beside bad credentials is still signed out
 for m in out revoked bad401 limited401; do
