@@ -789,11 +789,13 @@ export function configValues(id) {
   return configValuesIn(parseConfig(), id);
 }
 
-// A list row's items, lowercased: [] when the row is unset or `none`, and with no config. Read from
-// this repo's config, or from repo `slug`'s (under `root`) where one is given.
+// A list row's items, lowercased: [] when the row is unset or `none`. Read from this repo's config, or
+// from repo `slug`'s (under `root`) where one is given. Throws where the config or the row cannot be read.
+const loweredRow = (id, slug = null, root = deskConfigRoot()) =>
+  [].concat((slug == null ? configValues(id) : repoConfigValues(slug, id, root)) ?? []).filter((v) => v && !isNone(v)).map((v) => String(v).trim().toLowerCase());
+// The same, [] where it cannot be read.
 function labelsRow(id, slug = null, root = deskConfigRoot()) {
-  try { return [].concat((slug == null ? configValues(id) : repoConfigValues(slug, id, root)) ?? []).filter((v) => v && !isNone(v)).map((v) => String(v).trim().toLowerCase()); }
-  catch { return []; }
+  try { return loweredRow(id, slug, root); } catch { return []; }
 }
 // §4 Person-step labels: the labels marking a ticket as a step only the person takes, which holds the
 // merge of a ticket it blocks (batch-state.mjs labelPark, personStep).
@@ -801,8 +803,9 @@ export function personStepLabels(slug = null) { return labelsRow('person-step-la
 // §4 Person-input labels: a step only the person takes that produces something the build reads (a
 // fixture, a recorded response, a key), which holds the build of a ticket it blocks.
 export function personInputLabels(slug = null) { return labelsRow('person-input-labels', slug); }
-// §4 Priorities only you set, lowercased: [] when unset or `none`, as desk-jira's cfg_list reads it.
-export function userOnlyPriorities(slug = null) { return labelsRow('jira-priority-user-only', slug); }
+// §4 Priorities only you set, lowercased: [] when unset or `none`. A row that cannot be read throws, so
+// a caller about to file at a priority stops rather than taking one only the person sets.
+export function userOnlyPriorities(slug = null) { return loweredRow('jira-priority-user-only', slug); }
 // §4 Refactor labels: the labels marking a ticket as a refactor, which plan-batch sends from a batch on
 // a base to the standing batch under §3b "Feature main first". Unset is `refactor`; `none` is none.
 export function refactorLabels() {

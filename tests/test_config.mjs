@@ -806,6 +806,10 @@ t('DS-389 and drift no longer names it', drift(a.file).out, 'no drift');
   t('DS-1317 a Priorities only you set row of none names no priority', top(c), '[]');
   writeFileSync(c, `${P4}| Labels | \`any\` |\n| Priorities only you set | \`P0\` \`Highest\` |\n`);
   t('DS-1317 each priority only the person sets is read, lowercased', top(c), '["p0","highest"]');
+  writeFileSync(c, `${P4}| Labels | \`any\` |\n| Priorities only you set | \`none\` \`P2\` |\n`);
+  let refused = '';
+  try { top(c); } catch (e) { refused = String(e.stderr); }
+  t('DS-1317 a row that cannot be read throws, never reading as no priority', /mixes `none` with other items/.test(refused), true);
 }
 
 // DS-689 AC5: a config with no §4 Append-only paths row has it named MISSING, /desk-setup asks for it

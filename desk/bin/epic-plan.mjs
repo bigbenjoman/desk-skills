@@ -253,8 +253,9 @@ function fieldKeys(id, catalog) {
     .filter(Boolean).map((k) => k.toLowerCase());
 }
 
-// §4 Priorities only you set, lower-cased: none for a `none` row, as desk-jira reads it.
-const userOnly = () => E.userOnlyPriorities();
+// §4 Priorities only you set, lower-cased: none for a `none` row or one that cannot be read, as desk-jira
+// reads it.
+const userOnly = () => { try { return E.userOnlyPriorities(); } catch { return []; } };
 
 // The field desk-jira guards with that row: §4 Priority's custom field, else Jira's own priority.
 const priorityField = () => {
