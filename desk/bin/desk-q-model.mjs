@@ -3037,6 +3037,9 @@ function leversLine(p, now, width = null, { personHeld: held = false } = {}) {
         : pct >= 0 ? [`▼ Levers ${pct.toFixed(1)}% cheaper per ticket`, STATE_SGR.running] : [`▲ Levers ${(-pct).toFixed(1)}% dearer per ticket`, WARN];
       segs = [head, BAR, ...fig('kept ', l.kept), [' · ', GREY], ...fig('testing ', l.testing), ...needs];
     }
+    // The week's cloud sessions whose usage was never collected (levers-view.mjs cloudCapture).
+    const cc = p.view.panels?.data_quality?.cloud_capture;
+    if (cc?.sessions) segs.push([' · ', GREY], ...fig('cloud usage missing ', `${Math.round(100 * cc.missing / cc.sessions)}%`), [` of ${cc.sessions} this week`, GREY]);
     segs.push(...link('Open Levers'));
   }
   // Only "Open Levers" and "Open the last good page" promise no build.
