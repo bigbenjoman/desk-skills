@@ -12,6 +12,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { workerLocation, workerLocalShare, workerModels, parseWorkerModels, parseWorkerLocation, parseLocalShare, repoConfigValue, repoConfigValues, configValues, LEVERS, MODEL_BASELINE, parseLevers, HOME, deskHome } from './desk-env.mjs';
 import { ALIAS, ROWS } from './config-schema.mjs';
+import { ARMS as REREVIEW_ARMS } from './rereview-seats.mjs';
 
 export const LAYERS = Object.freeze(['low-risk', 'quality-risk']);
 // The evaluation states in which a lever has been kept.
@@ -175,7 +176,7 @@ export const ENTRIES = Object.freeze({
   // requirements on an open gap; `narrow+small` also runs a small diff's round 1 on correctness and
   // requirements alone. The seats an arm drops run in shadow on a sample of its rounds.
   'rereview-seats': {
-    layer: 'quality-risk', trialled: true, values: ['config', 'narrow', 'narrow+small'], baseline: 'config', shadow: true,
+    layer: 'quality-risk', trialled: true, values: REREVIEW_ARMS, baseline: 'config', shadow: true,
     mechanism: metric('dollars per ticket', null),
     trips: [POST_MERGE_REVERT, ownStepError('desk-env seats'), AUDIT_P0],
     code: [code('desk/bin/rereview-seats.mjs'), code('desk/bin/desk-env-cli.mjs', 'seats')],

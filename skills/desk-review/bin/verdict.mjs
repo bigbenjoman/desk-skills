@@ -477,7 +477,7 @@ export function tally(r) {
     .filter((s) => s.status !== 'shadow' && (s.fallback === true || (NAMED_SEATS.includes(s.role) && s.agent === 'general-purpose')))
     .map((s) => s.role)
   const refuters = [...new Set(r.findings.filter((f) => f.severity !== 'PREMISE' && f.refuted_by != null && !inShadow(f)).map((f) => f.refuted_by))]
-  const anchorMissing = r.findings.filter((f) => f.anchor === ANCHOR_MISSING).length
+  const anchorMissing = r.findings.filter((f) => f.anchor === ANCHOR_MISSING && !inShadow(f)).length
   return { sha, round: r.round, since: fixRange ? r.since : null, n, carried, checks, accepted, anchorMissing,
     postMerge: postMerge.map((p) => ({ gap: p.gap.trim(), needs: p.needs, step: p.step.trim() })),
     settled: settled.map((x) => ({ gap: x.gap.trim(), ...settlingEntry(x.entry, x.gap), entry: x.entry.trim().replace(/^[-*]\s+/, '') })), restsOn, targeted, range, fixed,

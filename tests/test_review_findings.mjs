@@ -142,6 +142,9 @@ t('DS-1438 a counted finding cannot be merged into a shadow one', refused(() => 
 t('DS-1438 a shadow seat\'s same-vendor or unrefuted finding leaves the run cross-vendor', render(shadowRound([sf({ refuted_by: 'claude' }), sf({ id: 'S2', result: 'UNREFUTED', refuted_by: undefined })])).includes('vendor=codex-cross'), true)
 t('DS-1438 a shadow seat\'s finding is never carried', refused(() => line(shadowRound([sf({ severity: 'P2', carried: true })]), 'pr')), 'finding S1: seat security ran in shadow, so its finding is never outstanding: not carried, deferred or fixed')
 t('DS-1438 correctness is never in shadow', refused(() => line(base({ seats: [{ role: 'correctness', vendor: 'claude', status: 'shadow' }] }), 'self')), 'seat correctness runs on every round, so it is never in shadow')
+const noAnchor = (o) => ({ result: 'REJECTED', anchor: 'missing', refuted_by: undefined, ...o })
+t('DS-1438 a shadow finding rejected for a missing anchor is not in the posted anchor count, a counted one is',
+  [render(shadowRound([sf(noAnchor())])).includes('missing anchor'), render(shadowRound([f(noAnchor())])).includes('missing anchor')].join(), 'false,true')
 t('DS-1438 a round whose only open findings are in shadow reads clean', render(shadowRound([sf()])).includes('p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0'), true)
 t('DS-1438 the recorder keeps a round\'s shadow counts', JSON.stringify(parseFindings(JSON.stringify(ml)).line).includes('"shadow_confirmed":2,"shadow_missed":1'), true)
 t('DS-1438 the recorder refuses more misses than confirmed findings', parseFindings(JSON.stringify({ ...ml, shadow_missed: 3 })).why, 'shadow_confirmed and shadow_missed must be whole numbers, missed no more than confirmed')
