@@ -125,6 +125,10 @@ t('DS-1291 AC5 before the work starts', unpack5 < designed5.indexOf('1. Do the s
   const made = execFileSync('sh', ['-c', `${cmd.replace(/ && git archive.*$/, '')} && ls -d "my designs/it's/K-1"`], { cwd: out, encoding: 'utf8' }).trim();
   t('DS-1291 AC5 a design directory with a space and a quote is quoted', `${made} ${spaced.includes("printf '%s\\n' '/my designs/it'\\''s/' >> .git/info/exclude")}`, "my designs/it's/K-1 true");
 }
+{
+  const kept = cloudPrompt({ key: 'K-1', repo: 'acme/widgets', base: 'main', branch: 'feat/K-1-x', text: 'Fix it.', tests: [], designs: [{ folder: 'K-1', ref: 'refs/desk/designs/K-1', keep: ['README.md'] }], designDir: 'docs/design' });
+  t('DS-1291 C12 a file the folder tracks is left out of the unpack', kept.includes("git archive 'refs/desk/designs/K-1' -- . ':(exclude,literal)README.md' | tar -x -C 'docs/design/K-1'") && kept.includes('`README.md` is tracked in that folder'), true);
+}
 t('DS-1291 AC5 with no published design the prompt is as before', cloudPrompt({ key: 'K-1', repo: 'acme/widgets', base: 'main', branch: 'feat/K-1-x', text: 'Fix the widget.\n\nAC1: it works', tests: ['bash tests/run.sh'], designs: [], designDir: 'docs/design' }) === prompt, true);
 
 // ---- issue-1555: a session with desk-review reviews its own head and posts the verdict ----

@@ -368,13 +368,15 @@ const lfsStep = (lfs) => (lfs ? [LFS_PULL, ''] : []);
 
 // The cloud session has no desk tools, so a design published on a ref (`designs`: [{folder, ref}], under
 // the repo's Design canvases directory `dir`) is fetched and unpacked with git alone, the directory
-// excluded from git first so nothing of it is committed.
+// excluded from git first so nothing of it is committed. A design's `keep` lists the files its folder
+// tracks on the base (a hand-written README.md): the archive leaves each out, so none is unpacked over.
 // Every path and ref is shell-quoted, so a directory holding a space or a quote unpacks where it says.
 export const designStep = (designs, dir) => (designs?.length && dir ? [
   `Before you read the ticket's design: it is not on any branch, so fetch it. First add the design directory to this clone's exclude file, so nothing of it is committed: \`printf '%s\\n' ${shq(`/${dir}/`)} >> .git/info/exclude\`. Then, for each design:`,
   ...designs.flatMap((d) => [
     `- \`git fetch --no-tags origin ${shq(`+${d.ref}:${d.ref}`)}\``,
-    `- \`mkdir -p ${shq(`${dir}/${d.folder}`)} && git archive ${shq(d.ref)} | tar -x -C ${shq(`${dir}/${d.folder}`)}\``,
+    `- \`mkdir -p ${shq(`${dir}/${d.folder}`)} && git archive ${shq(d.ref)}${d.keep?.length ? ` -- . ${d.keep.map((p) => shq(`:(exclude,literal)${p}`)).join(' ')}` : ''} | tar -x -C ${shq(`${dir}/${d.folder}`)}\``,
+    ...(d.keep?.length ? [`  (${d.keep.map((p) => `\`${p}\``).join(', ')} ${d.keep.length === 1 ? 'is' : 'are'} tracked in that folder, so the design's own ${d.keep.length === 1 ? 'copy is' : 'copies are'} left out: never change ${d.keep.length === 1 ? 'it' : 'them'} for the design.)`] : []),
   ]),
   `Read the design from \`${dir}/\` (\`canvas.json\` names each board and its width), never from the claude.ai link.`,
   '',

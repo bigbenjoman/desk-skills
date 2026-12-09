@@ -33,7 +33,7 @@ import {
   cloudStartPark,
   loginEnv,
 } from '../logins.mjs';
-import { copiesOf, designDir as deskDesignDir, refsFor, tracksOn } from '../desk-design.mjs';
+import { copiesOf, designDir as deskDesignDir, refsFor, trackedIn, tracksOn } from '../desk-design.mjs';
 import { lfsInUse } from '../lfs.mjs';
 import { ticketNeeds } from '../ticket-needs.mjs';
 import { ticketText } from '../ticket-text.mjs';
@@ -71,17 +71,21 @@ export function cloudTicketText(ctx, key) {
   return ticketText(STATE, key, (args) => shOut('desk-jira', args));
 }
 // The designs ticket <text> links that are published on design refs, as cloudPrompt's designStep takes
-// them: {designs: [{folder, ref}], dir}, none where the repo saves none or origin cannot be read. A
-// folder holding a design saved on the base <ref> (its source.json tracked) is left out: the session's
-// clone reads it from there, and unpacking over it would change tracked files. <dir> is §2 Design
-// canvases directory.
+// them: {designs: [{folder, ref, keep?}], dir}, none where the repo saves none or origin cannot be read.
+// A folder holding a design saved on the base <ref> (its source.json tracked) is left out: the session's
+// clone reads it from there, and unpacking over it would change tracked files. A folder tracking only
+// other files (a hand-written README.md) names them as `keep`, which the session's unpack leaves out.
+// <dir> is §2 Design canvases directory.
 export function publishedLinks(root, text, ref, { dir: given } = {}) {
   let dir = given ?? null;
   if (!dir) { try { dir = deskDesignDir(); } catch { return { designs: [], dir: null }; } }
   try {
     const refs = refsFor(text, root, dir);
     const designs = copiesOf(text, { root, dir, ref, refs }).filter((c) => c.ref && !tracksOn(root, ref, posix.join(c.copy, 'source.json')))
-      .map((c) => ({ folder: c.ref.split('/').pop(), ref: c.ref }));
+      .map((c) => {
+        const keep = trackedIn(root, ref, c.copy);
+        return { folder: c.ref.split('/').pop(), ref: c.ref, ...(keep.length ? { keep } : {}) };
+      });
     return { designs: [...new Map(designs.map((d) => [d.ref, d])).values()], dir };
   } catch { return { designs: [], dir }; }
 }

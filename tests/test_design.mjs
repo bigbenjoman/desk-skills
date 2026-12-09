@@ -11,6 +11,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { save, status, checkTicket, designFact, copiesOf, linkedArtifacts, collect, parseBoards, references, blobIds, writeRecord, canonicalUrl, mergeSource, readme, renderPlan, parseWidths, renderedScreens, NOT_DRAWN, screenNames, render, importExport, loads, propose, callsHome, unbound, storyEntries, matchStories, compare, applyCrops, kindOfFiles, uploadEstimate, estimateLines, attachScreens, sharingLine, serve, publish, fetchDesignRefs, designsOnRefs, publishedDesigns, unpackDesign, unpackTree, readCopies, refsFor, prepare, renderUnderLock } from '../desk/bin/desk-design.mjs';
 import { publishedLinks } from '../desk/bin/pass/start-cloud.mjs';
+import { designStep } from '../desk/bin/cloud-worker.mjs';
 import { designGap, designPark } from '../desk/bin/batch-state.mjs';
 import { lintTicket } from '../desk/bin/ticket-lint.mjs';
 import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mjs';
@@ -716,6 +717,21 @@ t('DS-1291 AC6 prepare: and rendered once', `${h1.rendered.join()} ${renders.joi
 t('DS-1291 AC6 prepare: its copy stays out of git status', git(hRoot, 'status', '--porcelain').trim(), '');
 prepare(hIssue, { root: hRoot, dir: DIR, ref: 'origin/main', state: DSTATE, refs: refsFor(onRefs.text, hRoot, DIR), renderDir: okRender });
 t('DS-1291 AC6 prepare: screens already of its version are not rendered again', renders.length, 1);
+// C13: a design folder the branch tracks only unrelated files in is unpacked around them, and rendered.
+{
+  const kRoot = clone('design-h-tracked');
+  put(join(kRoot, DIR, 'DS-1300/README.md'), 'hand-written\n'); git(kRoot, 'add', '-A'); git(kRoot, 'commit', '-q', '-m', 'track a readme');
+  const kRenders = [];
+  const k1 = prepare(hIssue, { root: kRoot, dir: DIR, ref: 'origin/main', state: DSTATE, refs: refsFor(onRefs.text, kRoot, DIR), renderDir: (abs) => { kRenders.push(abs); return okRender(abs); } });
+  t('DS-1291 C13 prepare: a folder tracking only a README.md gets the design unpacked around it, and rendered',
+    `${k1.fetched.join()} ${k1.park} ${json(join(kRoot, DIR, 'DS-1300/source.json')).url} ${kRenders.length}`, 'docs/design/DS-1300/ from refs/desk/designs/DS-1300 null https://claude.ai/design/p/refs1 1');
+  t('DS-1291 C13 prepare: the tracked README.md is left as the branch has it, and says so',
+    `${read(join(kRoot, DIR, 'DS-1300/README.md'))}${git(kRoot, 'status', '--porcelain').trim()} ${k1.warnings.some((w) => w.includes('tracks README.md'))}`, 'hand-written\n true');
+  const k2 = unpackDesign(kRoot, DIR, 'DS-1300');
+  t('DS-1291 C13 unpack again: the copy is already the ref\'s version, the tracked file kept', `${k2.state} ${k2.kept.join()}`, 'current README.md');
+  put(join(kRoot, DIR, 'DS-1300/extra.html'), '<p>not published</p>');
+  t('DS-1291 C13 unpack: a save beside the tracked file that no version has is left alone', unpackDesign(kRoot, DIR, 'DS-1300').state, 'local');
+}
 // The command line's renderDir: render with no --widths (each board once, at its drawn width), under the browser lock.
 const lockStub = join(T, 'lock-stub.sh');
 put(lockStub, `#!/bin/sh\nprintf '%s\\n' "$@" > '${join(T, 'lock-stub.args')}'\necho 'desk-design: rendered'\n`);
@@ -752,8 +768,18 @@ delete process.env.DESK_AUTOPILOT_STATE;
 const jRoot = clone('design-j');
 const jLinks = (ref) => JSON.stringify(publishedLinks(jRoot, onRefs.text, ref, { dir: DIR }));
 t('DS-1291 AC5 publishedLinks: a design on a ref is named by its folder and ref', jLinks('origin/main'), JSON.stringify({ designs: [{ folder: 'DS-1300', ref: 'refs/desk/designs/DS-1300' }], dir: DIR }));
-put(join(jRoot, DIR, 'DS-1300/notes.md'), 'tracked\n'); git(jRoot, 'add', '-A'); git(jRoot, 'commit', '-q', '-m', 'track');
-t('DS-1291 AC5 publishedLinks: a folder the base tracks only other files in is still fetched', jLinks('HEAD'), jLinks('origin/main'));
+put(join(jRoot, DIR, 'DS-1300/notes.md'), 'tracked\n'); put(join(jRoot, DIR, 'DS-1300/README.md'), 'hand-written\n'); git(jRoot, 'add', '-A'); git(jRoot, 'commit', '-q', '-m', 'track');
+t('DS-1291 AC5 publishedLinks: a folder the base tracks only other files in is still fetched, naming them to keep',
+  jLinks('HEAD'), JSON.stringify({ designs: [{ folder: 'DS-1300', ref: 'refs/desk/designs/DS-1300', keep: ['README.md', 'notes.md'] }], dir: DIR }));
+// C12: the session's unpack leaves a tracked README.md as the base has it, though the design holds one too.
+{
+  const step = designStep(publishedLinks(jRoot, onRefs.text, 'HEAD', { dir: DIR }).designs, DIR);
+  const cmd = step.find((l) => l.includes('git archive')).match(/`([^`]+)`/)[1];
+  t('DS-1291 C12 the published design holds a README.md of its own', treeFiles(jRoot, 'refs/desk/designs/DS-1300').includes('README.md'), true);
+  execFileSync('sh', ['-c', cmd], { cwd: jRoot });
+  t('DS-1291 C12 cloud unpack: the tracked README.md is not unpacked over, and the design is', `${read(join(jRoot, DIR, 'DS-1300/README.md'))}${json(join(jRoot, DIR, 'DS-1300/source.json')).url} ${git(jRoot, 'status', '--porcelain', '--untracked-files=no').trim()}`, 'hand-written\nhttps://claude.ai/design/p/refs1 ');
+  git(jRoot, 'clean', '-fdq', '--', DIR);
+}
 put(join(jRoot, DIR, 'DS-1300/source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/refs1' })); git(jRoot, 'add', '-A'); git(jRoot, 'commit', '-q', '-m', 'save');
 t('DS-1291 AC5 publishedLinks: a design saved on the base is not unpacked over', jLinks('HEAD'), JSON.stringify({ designs: [], dir: DIR }));
 t('DS-1291 AC5 publishedLinks: a ticket linking no design names none', JSON.stringify(publishedLinks(jRoot, 'No UI.', 'origin/main', { dir: DIR }).designs), '[]');

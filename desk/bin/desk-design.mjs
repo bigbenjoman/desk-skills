@@ -1106,6 +1106,16 @@ export function tracksOn(root, ref, path) {
   try { return !!execFileSync('git', ['-C', root, 'ls-tree', '-r', '--name-only', ref, '--', path], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return false; }
 }
 
+// The files <ref> tracks under <folder> (repo-relative), each relative to that folder in git's / form,
+// sorted. [] where it tracks none or <ref> does not resolve.
+export function trackedIn(root, ref, folder) {
+  const rel = folder.split(sep).join('/').replace(/\/+$/, '');
+  try {
+    return execFileSync('git', ['-C', root, 'ls-tree', '-r', '-z', '--name-only', '--full-tree', ref, '--', `${rel}/`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+      .split('\0').filter((p) => p.startsWith(`${rel}/`)).map((p) => p.slice(rel.length + 1)).sort();
+  } catch { return []; }
+}
+
 // The base a batch's workers branch from, as origin has it where fetched: origin/<base>, else <base>.
 export function baseRef(root) {
   const base = E.batchBase() ?? E.defaultBranch();
@@ -1175,8 +1185,10 @@ export function keptFiles(folder) {
 // The tree of <folder>'s files the keep rule keeps, written into <root>'s object store byte for
 // byte: no line-ending or attribute filter, and nothing left out for being git-ignored, as the design
 // directory is. {tree, dropped}; `tree` is null when the rule keeps nothing.
-function treeOf(root, folder) {
-  const { files, dropped } = keptFiles(folder);
+function treeOf(root, folder, skip = new Set()) {
+  const kept = keptFiles(folder);
+  const files = kept.files.filter((f) => !skip.has(f.split(sep).join('/')));
+  const { dropped } = kept;
   if (!files.length) return { tree: null, dropped };
   const shas = gitOut(root, ['hash-object', '-w', '--no-filters', '--stdin-paths'], { input: `${files.map((f) => join(folder, f)).join('\n')}\n` }).split('\n');
   const lines = files.map((f, i) => `${statSync(join(folder, f)).mode & 0o111 ? '100755' : '100644'} ${shas[i]}\t${f.split(sep).join('/')}`);
@@ -1187,12 +1199,23 @@ function treeOf(root, folder) {
   return { tree, dropped };
 }
 
-// Writes the tree at <rev> into <dest> byte for byte, replacing whatever was there.
-export function unpackTree(root, rev, dest) {
+// The tree at <rev> with the paths in <skip> left out (its own tree where <skip> is empty).
+function treeWithout(root, rev, skip) {
+  if (!skip.size) return gitOut(root, ['rev-parse', `${rev}^{tree}`]);
+  return withTempIndex((env) => {
+    gitRaw(root, ['read-tree', rev], { env });
+    gitRaw(root, ['update-index', '--force-remove', '-z', '--stdin'], { env, input: `${[...skip].join('\0')}\0` });
+    return gitOut(root, ['write-tree'], { env });
+  });
+}
+
+// Writes the tree at <rev> into <dest> byte for byte, replacing whatever was there, but for the paths
+// in <keep> (relative to <dest>, in git's / form): each is neither written nor removed.
+export function unpackTree(root, rev, dest, keep = new Set()) {
   const entries = gitRaw(root, ['ls-tree', '-r', '-z', rev]).split('\0').filter(Boolean).map((l) => {
     const [head, path] = l.split('\t'); const [mode, type, sha] = head.split(' ');
     return { mode, type, sha, path };
-  }).filter((e) => e.type === 'blob');
+  }).filter((e) => e.type === 'blob' && !keep.has(e.path));
   // Every blob is read and checked before <dest> is touched: a blob this clone lacks and cannot fetch
   // (a --filter=blob:none clone offline) leaves whatever was there as it was.
   let out;
@@ -1212,7 +1235,8 @@ export function unpackTree(root, rev, dest) {
     files.push({ p, mode: e.mode, body: out.subarray(nl + 1, nl + 1 + size) });
     at = nl + 1 + size + 1;
   }
-  rmSync(dest, { recursive: true, force: true });
+  if (!keep.size) rmSync(dest, { recursive: true, force: true });
+  else if (existsSync(dest)) for (const f of walkFiles(dest)) if (!keep.has(f.split(sep).join('/'))) rmSync(join(dest, f), { force: true });
   mkdirSync(dest, { recursive: true });
   for (const f of files) {
     mkdirSync(dirname(f.p), { recursive: true });
@@ -1374,30 +1398,38 @@ export function publish(src, { root, dir, ref, remote = 'origin', visibility, st
 }
 
 // Unpacks a published design from this clone's refs/desk/designs/<name> into <root>/<dir>/<name>/,
-// byte for byte. A folder this branch still tracks is left alone: unpacking over it would change
-// tracked files. So is one holding files no version of the ref has (`local`), such as a save not
-// yet published: only a copy of an earlier or the current version is replaced, its renders aside (the
-// keep rule's, as publish leaves them off). The design directory goes into the clone's info/exclude,
-// shared by every worktree, so what is unpacked stays out of `git status` whatever .gitignore says.
+// byte for byte. A folder holding a design this branch tracks (its source.json tracked) is left alone:
+// unpacking over it would change tracked files. One tracking only other files (a hand-written
+// README.md) is unpacked around them: each is kept as the branch has it, the design's own copy left
+// out, and named in `kept`. A folder holding files no version of the ref has (`local`), such as a save
+// not yet published, is left alone too: only a copy of an earlier or the current version is replaced,
+// its renders aside (the keep rule's, as publish leaves them off). The design directory goes into the
+// clone's info/exclude, shared by every worktree, so what is unpacked stays out of `git status`
+// whatever .gitignore says.
 export function unpackDesign(root, dir, name) {
   if (!safeId(name)) fail(`not a folder name for a design: ${name}`);
   const refName = `${DESIGN_REFS}${name}`;
   try { gitRaw(root, ['rev-parse', '--verify', '--quiet', `${refName}^{commit}`]); } catch { fail(`no design ${name}: ${refName} is not published, or not fetched`, 4); }
   const rel = join(dir, name);
-  if (gitOut(root, ['ls-files', '--', `${rel}/`])) return { state: 'tracked', path: `${rel}/`, ref: refName };
+  const relGit = rel.split(sep).join('/');
+  const tracked = gitRaw(root, ['ls-files', '-z', '--full-name', '--', `${rel}/`]).split('\0').filter((p) => p.startsWith(`${relGit}/`)).map((p) => p.slice(relGit.length + 1));
+  if (tracked.includes('source.json')) return { state: 'tracked', path: `${rel}/`, ref: refName };
+  const keep = new Set(tracked);
+  const kept = keep.size ? { kept: [...keep].sort() } : {};
   const dest = join(root, rel);
   const exclude = () => excludeFromGit(root, `/${dir.split(sep).join('/').replace(/\/+$/, '')}/`);
-  if (existsSync(dest) && walkFiles(dest).length) {
-    const versions = gitOut(root, ['log', '--format=%T', refName]).split('\n');
-    const { tree } = treeOf(root, dest);
+  if (existsSync(dest) && walkFiles(dest).some((f) => !keep.has(f.split(sep).join('/')))) {
+    // Each version's tree without the tracked files, as the folder's is read without them.
+    const versions = gitOut(root, ['log', '--format=%H', refName]).split('\n').filter(Boolean).map((c) => treeWithout(root, c, keep));
+    const { tree } = treeOf(root, dest, keep);
     if (tree && !versions.includes(tree)) return { state: 'local', path: `${rel}/`, ref: refName };
     // Already the ref's newest version (a render's files are not part of the tree): left as it is, so
     // its render stays and a kept worktree is not rendered again.
-    if (tree && tree === versions[0]) { exclude(); return { state: 'current', path: `${rel}/`, ref: refName, version: sourceAt(root, refName)?.version ?? null }; }
+    if (tree && tree === versions[0]) { exclude(); return { state: 'current', path: `${rel}/`, ref: refName, ...kept, version: sourceAt(root, refName)?.version ?? null }; }
   }
   exclude();
-  const files = unpackTree(root, refName, dest);
-  return { state: 'fetched', path: `${rel}/`, ref: refName, files, version: sourceAt(root, refName)?.version ?? null };
+  const files = unpackTree(root, refName, dest, keep);
+  return { state: 'fetched', path: `${rel}/`, ref: refName, files, ...kept, version: sourceAt(root, refName)?.version ?? null };
 }
 
 // Whether the Design section says ticket <key> uses no board from the artifact at <url>: "no board for
@@ -1467,6 +1499,7 @@ export function readCopies(text, { root, dir, ref, state, refs, warn = (m) => co
       return { url: c.url, copy: c.fallback, ref: null };
     }
     if (u?.state === 'local') warn(`design: ${u.path} holds a save not on ${u.ref}, so this reads it as it is`);
+    if (u?.kept?.length) warn(`design: ${u.path} tracks ${u.kept.join(', ')}, so ${u.ref}'s own ${u.kept.length === 1 ? 'copy of it was' : 'copies of them were'} not unpacked over ${u.kept.length === 1 ? 'it' : 'them'}`);
     return c;
   });
 }
@@ -1832,6 +1865,7 @@ if (isMain) {
         else if (u.state === 'local') console.log(`kept: ${u.path} holds files no version of ${u.ref} has, such as a save not yet published: publish it, or remove the folder to fetch`);
         else if (u.state === 'current') console.log(`current: ${u.path} already holds version ${u.version} from ${u.ref}`);
         else console.log(`fetched: ${u.path} (${u.files} files, version ${u.version}, from ${u.ref})`);
+        if (u.kept?.length) console.log(`  left as tracked: ${u.kept.join(', ')}`);
       }
     } else if (cmd === 'status') {
       const version = opt(rest, '--version');
