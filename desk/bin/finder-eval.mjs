@@ -131,8 +131,9 @@ export function loadEvalFile(file) {
     for (const k of ['base', 'head']) if (typeof p[k] !== 'string' || !SHA.test(p[k])) throw new Error(`PR ${p.id}: ${k} must be a commit SHA`);
     if (p.slice != null && p.slice !== 'misses') throw new Error(`PR ${p.id}: slice must be "misses" or left out`);
     if (!Array.isArray(p.known)) throw new Error(`PR ${p.id}: known must be a list (empty for a clean PR)`);
-    for (const k of p.known) {
+    for (const [i, k] of p.known.entries()) {
       if (typeof k?.id !== 'string' || !k.id) throw new Error(`PR ${p.id}: each known finding needs an id`);
+      if (p.known.findIndex((x) => x?.id === k.id) !== i) throw new Error(`PR ${p.id}: known finding id ${k.id} appears twice`);
       if (!SEVERE.includes(k.severity)) throw new Error(`PR ${p.id} finding ${k.id}: severity must be P0 or P1`);
       if (typeof k.file !== 'string' || !k.file || !Number.isInteger(k.line) || k.line < 1) throw new Error(`PR ${p.id} finding ${k.id}: needs a file and a line`);
     }
