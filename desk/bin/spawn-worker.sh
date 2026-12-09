@@ -522,6 +522,9 @@ $CHECKS"
   echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
   [ -z "$RETRY_NOTE" ] || echo "$RETRY_NOTE"
   printf '%s' "$LINES"
+  # No check answered: the CLI's own first line, which pass.mjs matches against a probe start's error to
+  # tell a machine-wide start failure from this ticket's (pass/env-outage.mjs).
+  grep -qE '^[A-Z0-9_]+=(OK|BLOCKED)' <<< "$RESULT" || echo "[preflight] said: $(printf '%s\n' "$RESULT" | grep -m 1 . | cut -c1-200 || true)"
   [ "$attempt" -eq 2 ] && [ -n "$WHY" ] && echo "  !! the session $WHY on the retry either, so no check ran: its lines above are not a permissions verdict" >&2
 
   # §3b Worker models' finder and text models (from pass.mjs; empty when unset) never run in this
@@ -678,7 +681,8 @@ fi
 # cannot be written never stops a spawn. AUTOPILOT_MODEL_FALLBACK (from pass.mjs) is the model the
 # worker-model lever drew that the CLI could not start on, so this start runs on the row's model, and
 # AUTOPILOT_FINDER_FALLBACK the same for the finder-model lever's finders. The start names its attempt,
-# its runner, and a Codex build's subscription, which its exit and stop rows are read against.
+# its runner, and a Codex build's subscription, which its exit and stop rows are read against, and
+# AUTOPILOT_ESCALATE the escalation step a fix try started as, for the usage ledger.
 RUNNER=claude
 [ -z "$CODEX_HOME_DIR" ] || RUNNER=codex
 node "$BIN/phase0-report.mjs" spawn-line --ticket "$TICKET" --session "$SID" --stage "$START" --model "${MODEL:-default}" \
@@ -687,6 +691,7 @@ node "$BIN/phase0-report.mjs" spawn-line --ticket "$TICKET" --session "$SID" --s
   ${AUTOPILOT_MODEL_FALLBACK:+--model-fallback "$AUTOPILOT_MODEL_FALLBACK"} \
   ${AUTOPILOT_MODEL_FALLBACK_WHY:+--model-fallback-why "$AUTOPILOT_MODEL_FALLBACK_WHY"} \
   ${AUTOPILOT_FINDER_FALLBACK:+--finder-fallback "$AUTOPILOT_FINDER_FALLBACK"} \
+  ${AUTOPILOT_ESCALATE:+--escalate "$AUTOPILOT_ESCALATE"} \
   --effort "$EFFORT" --log "$LOG" --system-bytes "$(printf '%s' "$SYSTEM" | wc -c | tr -d ' ')" --prompt-bytes "$(printf '%s' "$PROMPT" | wc -c | tr -d ' ')" \
   --agents-bytes "$(wc -c < "$AGENTS" 2>/dev/null | tr -d ' ')" \
   >> "$STATE/workers/$TICKET.runs.jsonl" 2>/dev/null || true
@@ -712,6 +717,21 @@ if [ -z "${AUTOPILOT_TASK:-}" ] && [ -z "${AUTOPILOT_NO_HANDOFF:-}" ]; then
 else
   unset DESK_HANDOFF_FILE DESK_START_STAGE
 fi
+# The window of the model this worker launches on (model-windows.mjs contextWindow), for the handoff
+# hook: a headless worker's SessionStart names no model, and with --setting-sources "" the hook has no
+# settings to read one from, so without this a 1M worker reads as 200k until it passes 200k.
+# CLAUDE_CODE_DISABLE_1M_CONTEXT holds every model to 200k. No model named (the session default), or
+# one the file has no window for, exports nothing: the hook reads the model from the worker's first reply.
+CTX_WINDOW=""
+[ -n "$MODEL" ] && CTX_WINDOW="$(node --input-type=module -e '
+  const { pathToFileURL } = await import("node:url");
+  const { contextWindow } = await import(pathToFileURL(process.argv[1]).href);
+  const w = contextWindow(process.argv[2]);
+  if (w) process.stdout.write(String(w));' "$BIN/model-windows.mjs" "$MODEL" </dev/null 2>/dev/null || true)"
+if [ -n "$CTX_WINDOW" ] && [ -n "${CLAUDE_CODE_DISABLE_1M_CONTEXT:-}" ] && [ "$CTX_WINDOW" -gt 200000 ]; then
+  CTX_WINDOW=200000
+fi
+if [ -n "$CTX_WINDOW" ]; then export DESK_CONTEXT_WINDOW="$CTX_WINDOW"; else unset DESK_CONTEXT_WINDOW; fi
 # Caches on disk, in the repo's cache folder (desk-env paths), never a tmpfs /tmp: the Node compile
 # cache here, and with-lock.sh gives each test run a temporary folder there with the Jest cache in it.
 if mkdir -p "$DESK_CACHE_DIR/node-compile-cache" "$DESK_CACHE_DIR/jest" "$DESK_CACHE_DIR/runs" 2>/dev/null; then

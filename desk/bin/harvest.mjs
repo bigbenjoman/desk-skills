@@ -219,6 +219,19 @@ export const endedNormally = (logText) => lastResult(logText) != null;
 // own lines (`desk_*` events, before and around the launch), else its session's error, else the last
 // line it said, else the last line of its log that was not an event (the CLI's own error).
 export const NO_OUTPUT = 'ended after its preflight with no output';
+// The line claude printed as it refused to start a session: the last line of a round's log text
+// `text` (from its log_bytes) where that holds no session event at all, only lines that are not one
+// (claude's own error, written to the log with its stderr), else null.
+export function startFailure(text) {
+  let stray = null;
+  for (const line of String(text ?? '').split('\n')) {
+    if (!line.trim()) continue;
+    let d;
+    try { d = JSON.parse(line); } catch { stray = line.trim(); continue; }
+    if (!String(d?.type ?? '').startsWith('desk_')) return null;
+  }
+  return stray ? stray.slice(0, 200) : null;
+}
 export function workerEnd(logText) {
   let events = 0, said = null, result = null, stray = null;
   for (const line of logText.split('\n')) {
