@@ -135,8 +135,8 @@ A session opened from that handoff shows the batch from `supervisor.mjs status` 
 render` (`queue.mjs render --batch <EPIC>` for an epic's batch), then deals only with what waits on the person: parks, answers (Stage 5), gates to relay
 (Stage 6c), the items the decider handed on (`<state>/handed.json`) and the close-out. It runs no
 pass of its own, and starts no loop or driver, while the batch stays handed over. It arms no
-monitor either: no status watch (`queue.mjs watch`), no `pr-watch.mjs` and no memory watch (`desk-env
-mem watch`), each a wake-up that costs a model turn while the supervisor already runs the batch. It
+monitor either: no status watch, no PR watch and no memory watch (*Commands*), each a wake-up that
+costs a model turn while the supervisor already runs the batch. It
 says once that the supervisor is running the batch, and when asked what moved, runs `desk-q delta
 <repo>`, which prints only what changed since its last call.
 
