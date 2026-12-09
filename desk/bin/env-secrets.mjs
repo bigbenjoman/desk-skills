@@ -151,8 +151,10 @@ const holdsKey = (text) => SECRET_ANYWHERE.test(text)
 // END line (or the next PEM line, or the text's end), by 64 or more base64 characters in runs of 16 or
 // more. A committed CI placeholder (a body of `CI_PLACEHOLDER`) or a stub is no key. Runs, not whole
 // words, so a key printed with something joined to each line still counts: grep's `file:2:`, a diff's
-// `-`, Read's line numbers, a quoted source line (`"MIIE…\n" +`), an encrypted key's headers. A written
-// `\n` or `\r`, escaped once or more, separates runs as a newline does.
+// `-`, Read's line numbers, a quoted source line (`"MIIE…\n" +`), an encrypted key's headers. Base64
+// holds no `:` or `-`, so only what follows a line's last one can be key material: a grep prefix's path
+// (`/home/ci/.github/workflows/ci.yml:472:`, `…-473-` for context lines) is never counted, though its
+// letters and `/` are base64's. A written `\n` or `\r`, escaped once or more, ends a line as a newline does.
 const PEM_BODY_MIN = 64;
 const PEM_BEGIN_ALL = new RegExp(PEM_PRIVATE.source, 'g');
 const BASE64_RUN = /[A-Za-z0-9+/]{16,}={0,2}/g;
@@ -160,8 +162,9 @@ function pemKeyBody(text) {
   for (const m of text.matchAll(PEM_BEGIN_ALL)) {
     const after = text.slice(m.index + m[0].length);
     const end = after.search(/-----(BEGIN|END) /);
-    const body = (end < 0 ? after : after.slice(0, end)).replace(/\\+[nr]/g, ' ');
-    const n = [...body.matchAll(BASE64_RUN)].reduce((sum, r) => sum + r[0].length, 0);
+    const lines = (end < 0 ? after : after.slice(0, end)).replace(/\\+[nr]/g, '\n').split(/[\r\n]/);
+    const material = lines.map((l) => l.slice(Math.max(l.lastIndexOf(':'), l.lastIndexOf('-')) + 1));
+    const n = material.flatMap((l) => l.match(BASE64_RUN) ?? []).reduce((sum, r) => sum + r.length, 0);
     if (n >= PEM_BODY_MIN) return true;
   }
   return false;
