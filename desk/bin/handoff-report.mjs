@@ -303,7 +303,6 @@ function sessionOf(file, text) {
 function stampedArm(state, s) {
   if (!state || typeof state !== 'object') return null;
   const a = state.arm;
-  if (state.window_unknown) return unknownArm(state);
   if (a && Number(a.pct) > 0 && Number(a.window) > 0) return { pct: Number(a.pct), window: Number(a.window) };
   if (typeof state.pct !== 'number') return null;
   const window = s.peak > SMALL_WINDOW || default1m(state.model ?? s.model) || /\[1m\]/i.test(String(state.model ?? '')) ? LARGE_WINDOW : SMALL_WINDOW;
@@ -311,7 +310,7 @@ function stampedArm(state, s) {
   return pct > 0 ? { pct, window } : null;
 }
 
-// A session whose window the hook could not read (its state's `window_unknown`, DS-1435: no model at
+// A session whose window the hook could not read (its state's `window_unknown`: no model at
 // launch or in its transcript): its threshold on no window, with why, never read as 200k, which is
 // only the hook's fallback. Null with no threshold armed.
 function unknownArm(state) {

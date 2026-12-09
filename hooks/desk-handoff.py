@@ -82,8 +82,8 @@ since. A worker whose own text has printed `AUTOPILOT_DONE:` has finished: neith
 off. No .handoffs/ file is named and the loop step never runs; SessionStart records the model and,
 on a compaction, makes the next crossing a new one. A headless worker's SessionStart names no model:
 spawn-worker.sh exports DESK_CONTEXT_WINDOW for the model it launches, and each check where none is
-recorded takes the model of the transcript's first main-chain assistant entry and records it. Where
-neither says, the state records `window_unknown` (why), the window reads as 200,000 as before, and
+recorded takes the model of the transcript's first main-chain assistant entry (else ANTHROPIC_MODEL,
+until the transcript names one) and records it. Where none gives a window, the state records `window_unknown` (why), the window reads as 200,000 as before, and
 handoff-report.mjs shows the session's arm as "window unknown".
 
 Any other worker (a fix or base try: AUTOPILOT_TASK, or no DESK_HANDOFF_FILE) never hands off, and
@@ -320,10 +320,12 @@ def transcript_model(transcript):
 
 def window_unknown(state, used):
     """Why the session's window cannot be read, or None when it can: no DESK_CONTEXT_WINDOW, no model
-    recorded (SessionStart or the transcript), no ANTHROPIC_MODEL, and usage not past 200,000. A
-    worker starts with --setting-sources "", so settings.json's model is not its launch. The window
-    then reads as 200,000, as before."""
-    if env_window() or state.get("model") or os.environ.get("ANTHROPIC_MODEL") or used > SMALL_WINDOW:
+    recorded that gives a window (SessionStart's, the transcript's or ANTHROPIC_MODEL: an id with a
+    version or a [1m]; an alias such as `opus` names neither), and usage not past 200,000. A worker
+    starts with --setting-sources "", so settings.json's model is not its launch. The window then
+    reads as 200,000, as before."""
+    model = str(state.get("model") or "")
+    if env_window() or used > SMALL_WINDOW or "[1m]" in model.lower() or version(model) is not None:
         return None
     if os.environ.get("CLAUDE_CODE_DISABLE_1M_CONTEXT"):
         return None  # every model is held to 200k
@@ -752,10 +754,15 @@ def on_worker_context(event, data, session, root, path):
     if used is None:
         save_state(session, state)
         return
-    if not state.get("model"):
+    # A headless worker's SessionStart names no model: its first reply's model, else the
+    # ANTHROPIC_MODEL it launched under, which a model the transcript names later replaces.
+    if not state.get("model") or state.get("model_from") == "ANTHROPIC_MODEL":
         model = transcript_model(transcript)
         if model:
             state["model"] = model
+            state.pop("model_from", None)
+        elif not state.get("model") and os.environ.get("ANTHROPIC_MODEL"):
+            state.update(model=os.environ["ANTHROPIC_MODEL"], model_from="ANTHROPIC_MODEL")
     w = window(state, used)
     unknown = window_unknown(state, used)
     if unknown:
@@ -829,6 +836,7 @@ def on_worker_session_start(data, session):
     if data.get("model"):
         m = data["model"]
         state["model"] = m.get("id") if isinstance(m, dict) else str(m)
+        state.pop("model_from", None)
     if data.get("source") == "compact":
         for k in ("fired_at", "blocked", "stage", "base_used"):
             state.pop(k, None)

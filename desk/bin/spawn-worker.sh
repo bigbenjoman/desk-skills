@@ -705,7 +705,7 @@ else
 fi
 # The window of the model this worker launches on (model-windows.mjs contextWindow), for the handoff
 # hook: a headless worker's SessionStart names no model, and with --setting-sources "" the hook has no
-# settings to read one from, so without this a 1M worker reads as 200k until it passes 200k (DS-1435).
+# settings to read one from, so without this a 1M worker reads as 200k until it passes 200k.
 # CLAUDE_CODE_DISABLE_1M_CONTEXT holds every model to 200k. No model named (the session default), or
 # one the file has no window for, exports nothing: the hook reads the model from the worker's first reply.
 CTX_WINDOW=""

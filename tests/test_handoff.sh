@@ -681,6 +681,13 @@ TM=''
 wtranscript "$T/u64.jsonl" 64000 "5/9 evidence"
 whook PostToolUse wm3 "$T/u64.jsonl"
 check "DS-1435 AC4 no model at launch or in the transcript: the state records the window as unknown, with why" '[ "$(st wm3 "(s.get(\"model\"), s[\"arm\"][\"window\"])")" = "(None, 200000)" ] && [[ "$(st wm3 "s[\"window_unknown\"]")" == *"no model named at launch"* ]]'
+ANTHROPIC_MODEL=claude-opus-5-5 whook PostToolUse wm6 "$T/u64.jsonl"
+check "DS-1435 AC4 an ANTHROPIC_MODEL it launched under gives the window when the transcript names none" '[ "$(st wm6 "(s[\"model\"], s[\"model_from\"], s[\"arm\"][\"window\"], \"window_unknown\" in s)")" = "('"'"'claude-opus-5-5'"'"', '"'"'ANTHROPIC_MODEL'"'"', 1000000, False)" ]'
+TM=claude-sonnet-4-6; wtranscript "$T/u64named.jsonl" 64000 "5/9 evidence"; TM=''
+ANTHROPIC_MODEL=claude-opus-5-5 whook PostToolUse wm6 "$T/u64named.jsonl"
+check "DS-1435 and a model the transcript names later replaces it" '[ "$(st wm6 "(s[\"model\"], \"model_from\" in s, s[\"arm\"][\"window\"])")" = "('"'"'claude-sonnet-4-6'"'"', False, 200000)" ]'
+ANTHROPIC_MODEL=opus whook PostToolUse wm7 "$T/u64.jsonl"
+check "DS-1435 AC4 an alias, which names no window, leaves the window unknown" '[[ "$(st wm7 "s[\"window_unknown\"]")" == *"no model named at launch"* ]]'
 out=$(printf '{"hook_event_name":"PostToolUse","session_id":"wm4","transcript_path":"%s","cwd":"%s"}' "$T/u64.jsonl" "$R" | DESK_AUTOPILOT_WORKER=1 DESK_HANDOFF_FILE="$WFILE" DESK_LEVER_VALUES="$LV" DESK_CONTEXT_WINDOW=1000000 python3 "$HOOK")
 check "DS-1435 AC4 the window spawn-worker.sh exports is a known one" '[ "$(st wm4 "(s[\"arm\"][\"window\"], \"window_unknown\" in s)")" = "(1000000, False)" ]'
 # AC5: a 200k-window worker records 200,000 and hands off where it did before.
