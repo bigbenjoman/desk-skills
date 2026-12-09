@@ -220,10 +220,12 @@ R.done();
 subscriptions(ROWS3);
 account(join(H, '.claude.json'), 'me@example.test', 'Ultra');
 
-// ---- DS-533 AC14, AC16: a folder desk could not pin is not set up, named by its folder
+// ---- DS-533 AC14, AC16: a folder desk could not pin is not set up, named by its folder. It holds a
+// sign-in that no longer works: one with none is no login at all (DS-1459).
 const L5 = join(H, '.claude-logins', 'login-5');
 mkdirSync(L5, { recursive: true });
 writeFileSync(join(L5, '.signed-out'), '');
+writeFileSync(join(L5, '.credentials.json'), '{}');
 const U = open();
 await sleep(20);
 await U.press('6');
@@ -335,6 +337,23 @@ auth(CW, signedIn(idToken(claim('work@x.io', 'plus'))));
 subscriptions([PERSONAL, ['codex', 'codexmain', '~/.codex', 'off'], ['codex', 'cw', '~/.codex-work', 'default']]);
 v = await codexRow('work@x.io');
 t('DS-532 AC7 a Codex login whose folder is ~/.codex-work is labelled by its own id_token\'s email', v.row, LEAD('work@x.io'));
+
+// DS-1450: readings and holds grouped by the account each login is signed in to. spare now signs in to
+// work's account (another case), and gone has no folder, so no account to read. Folders of their own,
+// as the view's checks above have moved work and spare.
+const ONE = join(H, '.claude-logins', 'one'), TWO = join(H, '.claude-logins', 'two');
+for (const [d, e] of [[ONE, 'work@example.test'], [TWO, 'Work@Example.test']]) { mkdirSync(d, { recursive: true }); account(join(d, '.claude.json'), e, 'Max 5x'); }
+const Model = await import(join(BIN, 'desk-q-model.mjs'));
+const Logins = await import(join(BIN, 'logins.mjs'));
+const GONE = join(H, '.claude-logins', 'gone');
+const lg = (name, dir) => ({ tool: 'claude', name, folder: dir, dir, configDir: dir, rule: null, source: 'file' });
+const grouped = (gs) => gs.map((g) => `${g.label}=${g.items.map((x) => x.login.name).join('+')}`).join(' ');
+t('DS-1450 AC1/AC5 readings group by the account each folder records; a login with no readable account stands alone, marked',
+  grouped(Logins.groupByAccount([lg('one', ONE), lg('two', TWO), lg('gone', GONE)].map((login) => ({ login, reading: { at: null } })), (r) => Logins.loginAccount(r.login))),
+  'work@example.test=one+two gone (account unknown)=gone');
+const held = Model.holdsByAccount([{ login: lg('one', ONE), out: null }, { login: lg('two', TWO), out: { at: at(26, 9, 0), type: 'seven_day' } }, { login: lg('gone', GONE), out: null }]);
+t('DS-1450 AC2 a hold on one login is reported on each login of its account, and on no other',
+  held.map((x) => `${x.login.name}:${x.out ? x.out.type : '-'}`).join(' '), 'one:seven_day two:seven_day gone:-');
 
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} FAILED` : 'all desk-q Usage accounts checks passed');

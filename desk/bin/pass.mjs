@@ -4,10 +4,16 @@
 // This is deliberately a script rather than model instructions: the orchestrator's
 // context must stay flat whether the batch has 2 tickets or 20, so the per-ticket
 // detail lives here and only a summary reaches the conversation.
-import { gapParts } from './accept-gaps.mjs';
+import {
+  agentRuling,
+  agentSettles,
+  gapName,
+  gapParts,
+} from './accept-gaps.mjs';
 import { liveWaiters } from './admit-ledger.mjs';
 import {
   LOG as ASK_GATE_LOG,
+  NO_CAPABILITY,
   effectiveMode,
   gateOf,
   limitsOf,
@@ -39,6 +45,22 @@ import {
   promotionChecksCall,
   startDue,
 } from './base-fix.mjs';
+import {
+  RUN_TIMEOUT_MS as BASE_FORMAT_RUN_MS,
+  fixesFor,
+  readRuns as readBaseFormatRuns,
+  runBaseFormat,
+  writeRun as writeBaseFormatRun,
+} from './base-format.mjs';
+import {
+  holdPending,
+  quarantineLine,
+  raiseStop,
+  readQuarantine,
+  releasePending,
+  stoppedOutcome,
+  writeQuarantine,
+} from './base-quarantine.mjs';
 import {
   makeBaseReads,
   memo,
@@ -279,7 +301,10 @@ import {
   writerSaid,
 } from './cloud-worker.mjs';
 import { withCodexSessions } from './codex-worker.mjs';
-import { ALIAS } from './config-schema.mjs';
+import {
+  ALIAS,
+  parseFixChecks,
+} from './config-schema.mjs';
 import {
   conflictTimes,
   conflictsPath,
@@ -297,6 +322,7 @@ import { settledCriteria } from './decisions-change.mjs';
 import {
   appendDecisions,
   appendNotes,
+  askCategoryIn,
   decisionEntry,
   noteLine,
   parseDecision,
@@ -405,6 +431,7 @@ import {
   ciReviewOwed,
   confirmMergeable,
   diffHunks,
+  draftHasGaps,
   failedSteps,
   feedbackReply,
   fixStartStage,
@@ -417,6 +444,7 @@ import {
   landingRefusal,
   landingRetries,
   parseOperatorChecks,
+  personGapsIn,
   prInConflict,
   rebuildPush,
   redraftable,
@@ -721,6 +749,14 @@ import {
   toHandoff,
   toResume,
 } from './pass/eligibility.mjs';
+import {
+  heldPass,
+  holdWith,
+  outageOf,
+  outagePush,
+  outageText,
+  tellDue,
+} from './pass/env-outage.mjs';
 import { decideEvidenceFailures } from './pass/evidence-failures.mjs';
 import {
   decideBaseRelease,
@@ -782,6 +818,7 @@ import {
   anyRule,
   decideReconcile,
   putOffCleared,
+  raisedItem,
   ruleModes,
 } from './pass/reconcile.mjs';
 import {
@@ -824,15 +861,20 @@ import {
 } from './pass/run-phase.mjs';
 import {
   ADOPT_PR,
+  BASE_FORMAT,
   CLOSE_GRANT,
   CLOSE_SUPERSEDED,
   DROP_WORKTREE,
+  FORMAT_HOLD_MS,
   LINK_GRANT,
   SWEEP_REDO,
+  baseFormat,
+  formatSpell,
   havePrHead,
   headContains,
   issueOf,
   linkArgs,
+  ranId,
   removeFinished,
   settleModes,
   unlinkArgs,
@@ -1060,6 +1102,13 @@ import {
   refreshReadRepos,
 } from './read-repos.mjs';
 import {
+  MODE_ROW as RECORDED_ROW,
+  appliedCategory,
+  applyMode,
+  matchRecorded,
+  shadowOnce,
+} from './recorded-answers.mjs';
+import {
   RECOMMENDS_MARK,
   mergedNaming,
   ownOpenNaming,
@@ -1074,6 +1123,7 @@ import {
   REMOTE_GIT_MS,
   execGit,
   markRemoteHung,
+  setGitStop,
 } from './remote-git.mjs';
 import {
   ghIo as revertIo,
@@ -1222,6 +1272,8 @@ import {
   withQueuedNote,
 } from './undraft.mjs';
 import * as UQ from './upload-queue.mjs';
+import { recordSessions } from './usage-ledger.mjs';
+import { limitModel } from './usage-limit.mjs';
 import {
   newestReading,
   paceAt,
@@ -1370,6 +1422,21 @@ const QUEUE_FILE = E.queueFile();
 const askLines = [];
 const GH_REPO = E.ghRepo();
 const DEFAULT_BRANCH = E.defaultBranch();
+// The repository's git stop (base-quarantine.mjs): set where a format or codegen settle left something in
+// the repository desk could not put back, which any git call in any checkout of it would run. While it is
+// set the pass runs nothing at all (no git, no worker, no base gate, no sync): it keeps the one needs-you
+// item raised and ends, until the person clears the stop. `error` ends it with the pass's queue writes
+// kept (the verdict's recordPass), for a stop set mid-pass. A live pending stop (another process's format
+// or codegen run still going) ends it the same way with no needs-you item, to be read again next pass.
+function endOnGitStop(rec, { status = 'show_person', said = '' } = {}) {
+  const line = quarantineLine(rec, STATE);
+  if (!line) return;
+  setGitStop(line);
+  const raised = DRY || rec.live ? {} : raiseStop(STATE, rec);
+  const unraised = raised.error ? `; its needs-you item could not be recorded (${raised.error}), so the next pass tries again` : '';
+  process.exit(verdict(rec.live ? 'nothing_yet' : status, `${said}git stop: ${line}${unraised}`));
+}
+endOnGitStop(readQuarantine(STATE));
 // The merged tree git wrote for each branch conflictFiles read, by branch. Declared here because
 // phases before the fix tries (Stage 7 conflicts, undraft) call conflictFiles too.
 const CONFLICT_TREES = new Map();
@@ -1824,6 +1891,7 @@ Object.defineProperties(CTX, Object.getOwnPropertyDescriptors({
   set usageHold(v) { USAGE_HOLD = v; },
   get usageStop() { return usageStop; },
   set usageStop(v) { usageStop = v; },
+  get envOutage() { return envOutage; },
 }));
 // What pass/start-local.mjs reads off the context by its name here, each read at the call, as this pass
 // declares some later.
@@ -2267,6 +2335,9 @@ function shadowAskGate(t, question, log, recommended) {
     gate: afterLastPark(log, 'AUTOPILOT_PARK_GATE'),
     recommended,
   });
+  // The capability the worker names is kept on the park at every mode, so no recorded answer is applied
+  // to it (recorded-answers.mjs neverApplies), an ac-change included.
+  if (fields.capability && fields.capability !== NO_CAPABILITY && !DRY) q('set', t.key, `park.capability=${fields.capability}`);
   // The limits and the month's spend come from desk-spend.mjs, the same rows and ledger `desk-spend
   // reserve` grants against.
   let ledger = [];
@@ -2684,7 +2755,28 @@ const ADVANCE_HANDLERS = {
     try { return uncommitted(s.t.worktree).length; } catch { return null; }
   },
   fail: (a) => markFailed(a.key, a.why, { tail: a.tail, subtype: a.subtype }),
+  outage: (a) => envOutage(a.key, { said: a.said, stage: a.stage }),
 };
+// ---- environment outage (pass/env-outage.mjs) ------------------------------
+// The queue's env_hold: claude could not start on this computer at all. While it stands no
+// start is made, and each pass probes one start, spawning again once it succeeds. `envStop` is set when
+// it holds this pass.
+let ENV_HOLD = queue().env_hold ?? null;
+let envStop = false;
+// Ticket `key`'s start failed: with `pre`, its preflight, where every check failed at once; without, a
+// start that failed outright with `said` (a cloud start's error, or the line a local session's claude
+// printed as it refused to start, pass/advance.mjs). It is an environment outage, not the
+// ticket's failure, where a probe start fails with the same error (pass/env-outage.mjs outageOf): the ticket is left as it stands (queued, or handed off at `stage`), the
+// hold recorded, and nothing more spawns this pass.  -> whether it was one
+function envOutage(key, { pre = null, said = null, stage = null } = {}) {
+  const error = outageOf({ pre, said, probe: () => probeOnce() });
+  if (!error) return false;
+  ENV_HOLD = holdWith(ENV_HOLD, { key, stage, error, at: new Date().toISOString() });
+  envStop = true;
+  if (!DRY) q('set-batch', `env_hold=${JSON.stringify(ENV_HOLD)}`);
+  report.stalled.push(`${key}: its claude start failed, and a probe start failed the same way (${error}): an environment outage, so it is held, not failed, and nothing more spawns until a probe start succeeds`);
+  return true;
+}
 // A running ticket's log as the decision reads it: null where it has none yet, or runs in the cloud.
 function advanceLog(t) {
   if (runsInCloud(t) && t.cloud) return null;
@@ -2758,6 +2850,7 @@ let USAGE_HOLD = null;
 let repoUnusable = null;
 // Set when a limit met this pass holds the rest of it: a refused preflight, or a base worker paused.
 let usageStop = false;
+
 runSteps({
   name: 'usage limit',
   snapshot: () => {
@@ -3384,7 +3477,7 @@ const RECONCILE_VERBS = {
   release: (a) => {
     const { set, front } = releaseSteps(a.key, ['held_outside=null', 'outside_read=null']);
     if (!set.ok) return set.out;
-    if (!front.ok) report.failed.push(`${a.key}: released, but not moved to the front (${lastLine(front.out)})`);
+    if (!front.ok) report.failed.push(`${a.key}: released, but not moved to the front (${lastLine(front.out)}) — Recommended: move it to the front (${E.releaseCommand(a.key).split(', then ')[1]}); it is released, so it runs in turn meanwhile`);
     return null;
   },
   set: (a) => { const r = qTry(['set', a.key, ...a.fields]); return r.ok ? null : r.out; },
@@ -3426,7 +3519,7 @@ const RECONCILE_VERBS = {
   },
   'drop-worktree': (a) => {
     const r = removeFinished(a, (args) => shOut('git', ['-C', MAIN, ...args]));
-    if (r.branchLeft) report.failed.push(`${a.key}: its worktree ${a.wt} was removed, but not its branch ${a.branch} (${lastLine(r.branchLeft)})`);
+    if (r.branchLeft) report.failed.push(`${a.key}: its worktree ${a.wt} was removed, but not its branch ${a.branch} (${lastLine(r.branchLeft)}) — Recommended: check it holds no commit off origin (git -C ${MAIN} log ${a.branch} --not --remotes=origin prints nothing), then delete it by hand (git -C ${MAIN} branch -D ${a.branch}); only the head read before, ${a.head}, was checked to be on origin`);
     return r.refused;
   },
 };
@@ -3514,7 +3607,13 @@ if (anyRule(RECONCILE_MODES)) {
           return false;
         }
         const why = RECONCILE_VERBS[a.verb](a);
-        if (why) { report.failed.push(`${a.key}: reconcile ${a.rule} was refused (${lastLine(why)})`); return false; }
+        if (why) {
+          const item = raisedItem(a.rule, a, `${a.key}: reconcile ${a.rule} was refused (${lastLine(why)})`);
+          // A refusal always reaches the person: one whose rule gives no recommendation says so rather than going unseen.
+          report.failed.push(item.ok ? item.line : `${a.key}: reconcile ${a.rule} was refused (${lastLine(why)}), with no recommendation: ${item.why}`);
+          if (!item.ok) reconcileLog(a, item.why);
+          return false;
+        }
         reconcileLog(a, a.did);
         // A quiet settle tells the person nothing: it is in reconcile.jsonl only.
         if (a.quiet) return true;
@@ -3550,40 +3649,68 @@ if (anyRule(RECONCILE_MODES)) {
 // the PR, whoever runs the batch, to post the review's verdict again with it accepted (fix-tries.mjs
 // acceptedFix). A read that fails leaves it for the next pass. Where config §3 accept-review-gaps is yes,
 // the pass posts that acceptance itself as the handle (fix-tries.mjs grantedPost), then reads the PR
-// again, so only what GitHub shows from the handle requeues it.
-const acceptGrant = E.permission('accept-review-gaps') === 'yes';
+// again, so only what GitHub shows from the handle requeues it. Where the row is unset (DS-1460), it
+// does the same for a gap desk may settle on the review's own recommendation (accept-gaps.mjs
+// agentSettles: no ask category, access or product call named), logs the call for the check-in digest
+// and keeps it as a dated entry in the ticket's Decisions, so it never reaches needs-you. `no` or `ask`
+// leaves every such gap to the person, as before.
+const acceptRow = E.permissionOrUnset('accept-review-gaps');
+const acceptGrant = acceptRow === 'yes';
+const acceptAgent = acceptRow == null;
+// The call desk took on a gap it settled with no grant: in the decision log (the digest's "Decisions
+// taken") and the ticket's Decisions (ruling-decisions.mjs recordRuling: its ticket file, and the
+// tracker's copy where §3 lets desk edit it). A write that fails is said, and the acceptance stands.
+function logAgentAccept(t, n, post) {
+  const named = post.gaps.map(gapName).join(', ');
+  const chose = `accept ${named} as built, as the review recommends`;
+  appendDecisions([decisionEntry({ decision: { question: `PR #${n} review gap${post.gaps.length === 1 ? '' : 's'} recommended for acceptance: ${post.gaps.map((g) => g.replace(/\s+/g, ' ')).join(' | ')}`, options: [chose, 'leave the gap to the person'], chose, category: 'review' }, ticket: t.key, run: null, repo: GH_REPO, pr: n, source: 'pass' })], STATE);
+  let row = null;
+  try { row = trackerRow(E.ticketKind(t.key).kind ?? null, E.configValue('tracker')); } catch { /* the ticket file alone */ }
+  let r = null;
+  try { r = recordRuling({ ticket: t.key, state: STATE, text: agentRuling(post.gaps, n), stamp: PASS_AT, who: 'desk', row, perm: (id) => E.permission(id), repo: GH_REPO }); } catch (e) { r = { file: 'failed', fileWhy: e.message }; }
+  if (!r || !rulingPlaced(r)) report.recovered.push(`${t.key}: settled ${named} on PR #${n}, but its Decisions entry is not everywhere it belongs (${!r ? 'its text names no criterion' : r.file === 'failed' ? r.fileWhy : r.tracker?.why ?? r.file}): the decision log has it`);
+}
 const readAccepting = (n) => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,isDraft,headRefOid,body,comments,reviews']));
-for (const t of Object.values(queue().tickets)) {
-  if (t.state === 'running' || t.state === 'queued' || !awaitsAcceptance(t)) continue;
+// One ticket's PR, as the loop below reads it: true once it requeued the ticket for a worker on the PR.
+// The fix-tries step calls it too, for a PR it has just found stuck on gaps desk settles itself
+// (DS-1460), so the gap is settled in that pass and never waits on the person.
+function settleAcceptance(t) {
   const n = t.result.pr;
   let v;
   try { v = readAccepting(n); } catch (e) {
     sayWait('step', `${t.key}: PR #${n} waits on the person accepting review gaps, and whether they have could not be read (${e.message}): the next pass reads it again`);
-    continue;
+    return false;
   }
   let c = acceptedFix(t, v, { logins: conflictHandle });
-  const post = !c && acceptGrant ? grantedPost(t, v, { logins: conflictHandle }) : null;
+  const post = !c && (acceptGrant || acceptAgent) ? grantedPost(t, v, { logins: conflictHandle, agent: acceptAgent }) : null;
   if (post) {
     const named = post.gaps.map((g) => gapParts(g).ac ?? 'a gap').join(', ');
-    if (DRY) { report.recovered.push(`${t.key} (dry run): would accept ${named} on PR #${n} under config §3 accept-review-gaps, then requeue it`); continue; }
+    const under = post.agent ? "on the review's own recommendation (config §3 accept-review-gaps unset; nothing only the person has is named)" : 'under config §3 accept-review-gaps';
+    if (DRY) { report.recovered.push(`${t.key} (dry run): would accept ${named} on PR #${n} ${under}, then requeue it`); return false; }
     const r = shOut('gh', ['pr', 'comment', String(n), '--repo', GH_REPO, '--body', post.body]);
-    if (!r.ok) { sayWait('rerun', `${t.key}: config §3 accept-review-gaps is yes, but posting the acceptance of ${named} on PR #${n} was refused (${lastLine(r.out)}): the next pass tries again`); continue; }
+    if (!r.ok) { sayWait('rerun', `${t.key}: posting the acceptance of ${named} on PR #${n} ${under} was refused (${lastLine(r.out)}): the next pass tries again`); return false; }
     try { v = readAccepting(n); } catch (e) {
-      sayWait('rerun', `${t.key}: accepted ${named} on PR #${n} under config §3 accept-review-gaps, but the PR could not be read again (${e.message}): the next pass requeues it`);
-      continue;
+      sayWait('rerun', `${t.key}: accepted ${named} on PR #${n} ${under}, but the PR could not be read again (${e.message}): the next pass requeues it`);
+      return false;
     }
     c = acceptedFix(t, v, { logins: conflictHandle });
-    if (!c) { sayWait('step', `${t.key}: accepted ${named} on PR #${n} under config §3 accept-review-gaps, but the PR does not show it from ${conflictHandle.split(',')[0]}: check which account gh is signed in as`); continue; }
+    if (!c) { sayWait('step', `${t.key}: accepted ${named} on PR #${n} ${under}, but the PR does not show it from ${conflictHandle.split(',')[0]}: check which account gh is signed in as`); return false; }
+    if (post.agent) logAgentAccept(t, n, post);
   }
-  if (!c) continue;
+  if (!c) return false;
   const named = c.acceptance.gaps.map((g) => gapParts(g).ac ?? 'a gap').join(', ');
   const said = `${c.acceptance.by} accepted ${named} on PR #${n}${c.acceptance.url ? ` (${c.acceptance.url})` : ''}`;
-  if (DRY) { report.recovered.push(`${t.key} (dry run): ${said}; would requeue it for a worker on the PR to record it`); continue; }
+  if (DRY) { report.recovered.push(`${t.key} (dry run): ${said}; would requeue it for a worker on the PR to record it`); return false; }
   const fc = fixClass(c.fix, t);
   q('set', t.key, `fix=${JSON.stringify({ ...c.fix, class: fc.class, class_rule: fc.class_rule, at: PASS_AT })}`);
   const rq = qRun(['requeue', t.key]);
-  if (!rq.ok) { q('set', t.key, `fix=${t.fix ? JSON.stringify(t.fix) : 'null'}`); sayWait('rerun', `${t.key}: ${said}, but the requeue was refused (${lastLine(rq.out)}): the next pass tries again`); continue; }
+  if (!rq.ok) { q('set', t.key, `fix=${t.fix ? JSON.stringify(t.fix) : 'null'}`); sayWait('rerun', `${t.key}: ${said}, but the requeue was refused (${lastLine(rq.out)}): the next pass tries again`); return false; }
   report.recovered.push(`${t.key}: ${said}: requeued for a worker on the PR to post the review's verdict again with it accepted`);
+  return true;
+}
+for (const t of Object.values(queue().tickets)) {
+  if (t.state === 'running' || t.state === 'queued' || !awaitsAcceptance(t)) continue;
+  settleAcceptance(t);
 }
 
 // ---- routine recoveries (recoveries.mjs) ------------------------------------------
@@ -3823,6 +3950,39 @@ function settleDecisionsAsk(t) {
   return true;
 }
 
+// A park asking what the person already answered for the same ticket, cause class and subject, on the
+// same evidence (recorded-answers.mjs): their answer is applied (answer.mjs --apply), the ticket
+// requeued, and the call listed under Taken for you. Config §3b apply-recorded-answers: at shadow the
+// pass says once what it would apply and changes nothing.
+const RECORDED_MODE = applyMode(E.configValue(RECORDED_ROW));
+function applyRecordedAnswer(t) {
+  if (RECORDED_MODE === 'off') return false;
+  if (t.park.since && answered(STATE, { ticket: t.key, at: t.park.since })) return false;
+  const m = matchRecorded(STATE, t);
+  if (m?.verdict !== 'apply') return false;
+  const what = `your answer of ${String(m.entry.at).slice(0, 10)} ("${m.entry.answer}") to the same ticket, cause and subject, its evidence unchanged`;
+  if (RECORDED_MODE !== 'on') {
+    try {
+      if (shadowOnce(STATE, m.id, m.evidence, PASS_AT)) report.clears.push(`recorded answers (shadow): ${t.key}: would apply ${what}`);
+    } catch (e) { report.clears.push(`recorded answers (shadow): ${t.key}: not said (${lastLine(e.message)})`); }
+    return false;
+  }
+  flushQueue();
+  const ans = shOut('node', [join(BIN, 'answer.mjs'), '--apply', t.key]);
+  if (!ans.ok) { report.failed.push(`${t.key}: ${what} was not applied (${lastLine(ans.out)}) — Recommended: answer it yourself; the next pass tries the recorded answer again only if nothing was saved`); return false; }
+  const rq = qRun(['requeue', t.key]);
+  if (!rq.ok) {
+    const rec = `Recommended: requeue it (queue.mjs requeue ${t.key}): the answer is in its briefing`;
+    q('set', t.key, `park.recovery=${JSON.stringify(`its recorded answer was applied, but the requeue was refused (${lastLine(rq.out)}). ${rec}`)}`);
+    report.recovered.push(`${t.key}: applied ${what}, but the requeue was refused (${lastLine(rq.out)}): left parked. ${rec}`);
+    return true;
+  }
+  const decision = { question: t.park.question, options: [m.entry.answer, 'ask you again'], chose: m.entry.answer, category: appliedCategory(t.park) };
+  appendDecisions([{ ...decisionEntry({ decision, ticket: t.key, run: `recorded-answer:${PASS_AT}`, repo: GH_REPO, pr: null, at: PASS_AT, source: 'recorded-answer' }), rule: RECORDED_ROW }], STATE);
+  report.recovered.push(`${t.key}: applied ${what}, and requeued; listed under Taken for you`);
+  return true;
+}
+
 // A take call parked with a recommended option: answer it with that option, requeue, log the call. One
 // the pass may not take applies by default at the first check-in pass after a digest listed it, where
 // the ticket's question-handling arm says so (question-arms.mjs defaultsAtCheckin): logged so the
@@ -3900,6 +4060,7 @@ for (const t of DRY ? [] : Object.values(queue().tickets)) {
   if (settleDecisionsAsk(t)) continue;
   if (recorded(t.park?.clears_when)) continue;
   if (finishPush(t)) continue;
+  if (applyRecordedAnswer(t)) continue;
   takeRecommended(t);
 }
 // A ticket left `queued` beside its triage record for a pass interval or more was added and never
@@ -4311,6 +4472,7 @@ if (BASE_RED) {
   else if ((!BASE_PUSH.ok || DRY) && openRepair(key, qB)) noteOnOpen(openRepair(key, qB), key);
   else if (!BASE_PUSH.ok) baseRedRepair = { off: `config §3 ${BASE_PUSH.key} is "${BASE_PUSH.perm}", so no worker is started to repair it` };
   else if (DRY) baseRedRepair = { key, state: 'to be admitted (dry run)' };
+  else if ((baseRedRepair = baseFormatSettle(key))) { /* the format or codegen settle holds the repair back */ }
   else {
     const reran = baseReran(), timeouts = baseTimeouts();
     const first = baseRerun(BASE_RED, { reran, timeouts, view: (id) => ghRun(id, 'jobs'), status: (id) => ghRun(id, 'status,conclusion'), perm: E.classPerm('ci-rerun'),
@@ -4330,6 +4492,131 @@ if (BASE_RED) {
       admitBaseRepair(key, was, closed, qB, notes.join('; ') || null, after);
     }
   }
+}
+// A batch base red only on checks §4 "Checks a format or codegen run fixes" names (pass/settle.mjs
+// baseFormat, under §3b settle-base-format) has §4 Format or §4 Codegen run in its own worktree, keyless,
+// once per red spell; what they change is pushed as a fast-forward (base-format.mjs runBaseFormat).
+// -> the repair's state for batchLine where the settle holds the repair back (it pushed, and waits for the
+// runs of its commit; or git refused the push, which is the person's once), or null where the repair goes
+// on as before: the verb is off, its preconditions fail, it is in shadow, its run changed nothing or
+// failed, or the base is still red after its push.
+function baseFormatSettle(key) {
+  const mode = RECONCILE_MODES[BASE_FORMAT] ?? 'off';
+  if (mode === 'off') return null;
+  // The red checks as the pass read them now (readBaseNow), never the driver's older record alone: a check
+  // gone red since is in the fresh read. A summary check's failed jobs are carried from the record where
+  // the fresh read names none for the same run. No fresh red read, and the verb does not run.
+  const kept = new Map((BASE_RED.checks ?? []).map((c) => [c.name, c]));
+  const fresh = BASE_NOW?.state === 'red' && Array.isArray(BASE_NOW.checks) ? BASE_NOW.checks.filter(Boolean).map((c) => {
+    const k = kept.get(c.name);
+    return c.jobs || !k?.jobs || k.url !== c.url ? c : { ...c, jobs: k.jobs };
+  }) : null;
+  const checks = fresh ?? BASE_RED.checks;
+  const sha = fresh ? BASE_NOW.sha : BASE_RED.sha;
+  // The commits the red checks failed on: a push that fixed nothing is followed by runs failing on its commit.
+  const redHead = [...new Set(checks.map((c) => c.sha).filter(Boolean))].sort().join(',') || sha;
+  // One record per red spell (its since): a run's later passes read it, whatever head the red moves to.
+  const id = ranId(BASE_FORMAT, BASE_RED.branch, BASE_RED.since ?? redHead);
+  const now = Date.parse(PASS_AT);
+  const spell = formatSpell(readBaseFormatRuns(STATE)[id] ?? null, redHead, now);
+  const { ran } = spell;
+  const red = checks.map((c) => `"${c.name}"`).join(', ');
+  if (spell.hold || spell.after) {
+    const mins = Math.max(0, Math.floor((now - Date.parse(ran.at)) / 60_000));
+    const age = Number.isFinite(mins) ? `${mins} min ago` : 'at a time not recorded';
+    // Still red on the commits it was red on, within FORMAT_HOLD_MS of the push: the runs of the pushed commit are to come.
+    if (spell.hold) return { key, line: `desk ran ${ran.fixes?.join(' and ') ?? 'its fix'} on ${BASE_RED.branch} for ${red} and pushed ${String(ran.commit).slice(0, 12)} ${age} (${ran.at}): no repair ticket is admitted while the runs of that commit are to come, for up to ${FORMAT_HOLD_MS / 3_600_000} h from the push. Repair ticket ${key} is admitted if it is still red after them (undo: ${baseFormat.undo({ branch: BASE_RED.branch }, ran.commit)})` };
+    const why = ran.redHead === redHead ? `no run of it has turned the red after ${FORMAT_HOLD_MS / 3_600_000} h (pushed ${age})` : 'still red';
+    report.clears.push(`settle ${BASE_FORMAT}: ${BASE_RED.branch}: ${why} on ${red} after desk pushed ${String(ran.commit).slice(0, 12)}, so the repair goes on as before`);
+    return null;
+  }
+  const cmds = (row) => { const v = E.configValues(row); return !v || E.isNone(v[0]) ? [] : v.map(E.parseCommandItem); };
+  const st = { branch: BASE_RED.branch, sha, batchBase: E.batchBase(), checks, fresh: !!fresh,
+    fixChecks: parseFixChecks(E.configValues('fix-checks')), commands: { format: cmds('format-cmd'), codegen: cmds('codegen-cmd') },
+    push: BASE_PUSH, fixRunning: !!queue().base_fix?.running, gateRunning: queue().gate?.state === 'running', ran };
+  const pre = baseFormat.preconditions(st);
+  if (!pre.ok) {
+    // A base none of whose red checks a fix is named for is not this verb's, and is said nowhere.
+    if (st.branch === st.batchBase && fixesFor(st.checks, st.fixChecks.checks).fixes.length) report.clears.push(`settle ${BASE_FORMAT}: ${BASE_RED.branch}: not run: ${pre.why}`);
+    return null;
+  }
+  const act = baseFormat.act(st);
+  const what = `${act.fixes.join(' and ')} (${act.items.map((i) => (i.dir === '.' ? i.cmd : `${i.dir}: ${i.cmd}`)).join(', ')})`;
+  if (mode !== 'on') {
+    // Logged once per spell: the shadow record is no run, so turning the verb on runs it in this spell.
+    if (!spell.logged) {
+      report.clears.push(`settle (shadow) ${BASE_FORMAT}: ${BASE_RED.branch}: would run ${what} on it, red on ${red}, and push what it changes as a fast-forward`);
+      writeBaseFormatRun(STATE, id, { at: PASS_AT, sha, redHead, outcome: 'shadow', fixes: act.fixes });
+    }
+    return null;
+  }
+  // Under the base-sync lock the pass's, the base gate's and the merge driver's syncs of the base take
+  // (promotion-owner.mjs), so none of them runs git in the base worktree while the commands do. Each
+  // command runs under run-for.mjs in a process group of its own, all of which is stopped when it ends
+  // or runs out of time (`reap`), so nothing it started writes after the run is checked and put back,
+  // or after the lock is given up. Its push starts a preview build, so it holds the base's unit of the
+  // preview-build slot, as the pass's own sync does.
+  // The git stop is held pending (base-quarantine.mjs holdPending) before the commands run, while the
+  // state directory is still desk's alone: a run that keeps the stop from being written after it, or never
+  // returns, leaves that one standing. It is taken off only once the run ends in no stop. A run that
+  // throws is a stop: what it put back is unknown.
+  let held = false;
+  const locked = withBaseSyncLock(STATE, BASE_RED.branch, () => {
+    const wt = ensureBaseWorktree({ main: MAIN, worktrees: WORKTREES, base: BASE_RED.branch, state: STATE });
+    // A stop another batch set since this pass's start: a live pending one holds this run, unrecorded; a
+    // full one ends the pass (below), so neither spends the spell's try as an `error`.
+    if (wt.stopped) return stoppedOutcome(STATE, wt.why);
+    if (!wt.ok) return { outcome: 'error', why: wt.why };
+    const until = new Date(Date.now() + act.items.length * (BASE_FORMAT_RUN_MS + 120_000) + 15 * 60_000).toISOString();
+    try { holdPending(STATE, { at: PASS_AT, branch: BASE_RED.branch, path: wt.path, until }); held = true; }
+    catch (e) {
+      // Another batch's run holds it, or a stop set since this pass began: nothing runs, and the next pass reads it.
+      if (e.code === 'EEXIST') return stoppedOutcome(STATE, 'the repository\'s git stop is already held, by another format or codegen run or a stop');
+      return { outcome: 'error', why: `the git stop could not be held before the run (${lastLine(e.message)}), so nothing ran` };
+    }
+    try {
+      return runBaseFormat({ path: wt.path, base: BASE_RED.branch, sha, items: act.items, checks: checks.map((c) => c.name),
+        slot: baseSyncSlot(BASE_RED.branch, slotOpts()),
+        run: (it, env) => BL.runItem({ bin: BIN, root: wt.path, dir: it.dir, cmd: it.cmd, lock: 'nolock', prefix: E.commandPrefix(), env,
+          runFor: BASE_FORMAT_RUN_MS, reap: true, timeout: BASE_FORMAT_RUN_MS + 60_000 }) });
+    } catch (e) { return { outcome: 'stop', path: wt.path, left: [`the base worktree ${wt.path}`], why: `the run threw before it finished putting the repository back (${lastLine(e.message)})` }; }
+  });
+  // A lock not taken is withBaseSyncLock's { ok: false, why }: nothing ran.
+  const r = locked?.outcome ? locked : { outcome: 'error', why: locked?.why ?? `the base-sync lock of ${BASE_RED.branch} was not taken` };
+  if (held && r.outcome !== 'stop') {
+    try { releasePending(STATE); }
+    catch (e) { report.stalled.push(`git stop: the pending stop of ${BASE_RED.branch}'s ${what} run could not be taken off (${lastLine(e.message)}), so it holds as a stop once its time is up`); }
+  }
+  // A base that moved since the red read is read again next pass, at its new head; one whose preview-build
+  // slot is taken runs nothing, and is tried again next pass. Neither is recorded as the spell's run.
+  if (r.outcome === 'moved') return { key, line: `desk did not run ${what} on ${BASE_RED.branch}: ${r.why}, so the next pass reads it again before any repair ticket is admitted` };
+  if (r.outcome === 'slot') return { key, line: `desk did not push ${what} on ${BASE_RED.branch} yet: ${r.why}, so the next pass tries it again before any repair ticket is admitted` };
+  if (r.outcome === 'held') return { key, line: `desk did not run ${what} on ${BASE_RED.branch} yet: ${r.why}, so the next pass reads it again before any repair ticket is admitted` };
+  // A full stop set since this pass began (another batch's run left one): the pass ends on it, nothing recorded.
+  if (r.outcome === 'gitstop') endOnGitStop(r.rec, { status: 'error', said: `${BASE_RED.branch}: desk did not run ${what}, red on ${red}: ` });
+  // A run that left something desk could not put back is the repository's git stop, kept until the person
+  // clears it: every git call in any checkout of the repository would run what it left. The stop is saved
+  // first; where it cannot be, the run's own record (outcome `stop`) holds in its place. The pass then
+  // ends, running no further git.
+  if (r.outcome === 'stop') {
+    const rec = { at: PASS_AT, branch: BASE_RED.branch, path: r.path ?? null, why: `${what} on ${BASE_RED.branch} left ${(r.left ?? []).join(', ') || 'the repository'} not as before (${r.why})` };
+    let unsaved = '';
+    try { writeQuarantine(STATE, rec); } catch (e) { unsaved = `the stop file could not be written (${lastLine(e.message)}); `; }
+    try { writeBaseFormatRun(STATE, id, { at: PASS_AT, sha, redHead, outcome: 'stop', fixes: act.fixes, why: rec.why }); }
+    catch (e) { unsaved += `its run record could not be written either (${lastLine(e.message)}), so the next pass may not see the stop; `; }
+    endOnGitStop(rec, { status: 'error', said: `${BASE_RED.branch}: desk ran ${what}, red on ${red}, and it left the repository not as before; ${unsaved}` });
+  }
+  writeBaseFormatRun(STATE, id, { at: PASS_AT, sha, redHead, outcome: r.outcome, fixes: act.fixes, ...(r.commit ? { commit: r.commit } : {}), ...(r.why ? { why: r.why } : {}) });
+  if (r.outcome === 'pushed') {
+    const undo = baseFormat.undo(st, r.commit);
+    report.advanced.push(`${BASE_RED.branch}: settle ${BASE_FORMAT}: ran ${what} on it, red on ${red}, and pushed ${r.commit.slice(0, 12)} as a fast-forward (undo: ${undo})`);
+    const decision = { question: `${BASE_RED.branch} is red only on ${red}: run ${act.fixes.join(' and ')} on it and push the result?`, options: [`run ${act.fixes.join(' and ')} and push`, 'admit a repair ticket'], chose: `run ${act.fixes.join(' and ')} and push`, category: 'engineering' };
+    appendDecisions([{ ...decisionEntry({ decision, ticket: key, run: `settle:${PASS_AT}`, repo: GH_REPO, pr: null, at: PASS_AT, source: 'reconcile' }), rule: BASE_FORMAT }], STATE);
+    return { key, line: `desk ran ${what} on ${BASE_RED.branch} and pushed ${r.commit.slice(0, 12)}: no repair ticket is admitted while the runs of that commit are to come. Repair ticket ${key} is admitted if it is still red after them (undo: ${undo})` };
+  }
+  if (r.outcome === 'rejected') return { key, line: `desk ran ${what} on ${BASE_RED.branch}, red on ${red}, and did not force its push: ${r.why}. Fix ${BASE_RED.branch} by hand, or leave it: the next pass admits repair ticket ${key} as before`, needs: true };
+  report.clears.push(`settle ${BASE_FORMAT}: ${BASE_RED.branch}: ${r.outcome === 'unchanged' ? `${what} changed nothing` : r.why}, so the repair goes on as before`);
+  return null;
 }
 // Whether a red check's failed run is on a commit holding merged repair `w`'s merge commit (its kept
 // pr_status, else its PR read now), compared on GitHub: { holds: true | false | null, merge, why? }.
@@ -5246,7 +5533,7 @@ const promotionChecksDue = baseWorkerMay && promoRed != null && !fresh.base_fix?
   && promotionChecksCall(fresh.base_fix, { pr: promoPr.pr, head: promoPr.head, failing: promoRed }, { alive: false, push: BASE_PUSH }).call === 'spawn';
 // A blind audit due in the repo (levers-audit.mjs) claims its one slot too, within the batch's own
 // number, where this pass could start it; runAudits defers it under pacing rather than starting it.
-const auditDue = !DRY && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE.hold && !usageStop && !HEALTH.budgetHold
+const auditDue = !DRY && REPO_SLUG != null && !lowMemory && !MAINT.hold && !PACE.hold && !usageStop && !ENV_HOLD && !HEALTH.budgetHold
   && running.length + (fresh.base_fix?.running ? 1 : 0) < concurrency
   && (() => { try { return Object.values(E.leverStates({}).states).includes('auto') && auditWanted(REPO_SLUG); } catch { return false; } })();
 // The person is using this computer (person-use.mjs): while the keyboard or mouse has had input within
@@ -5743,7 +6030,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
         const raw = sh('git', ['-C', MAIN, 'rev-list', '--count', `origin/${BASE}..origin/${SOURCE}`], quiet);
         return /^\d+$/.test(raw) ? Number(raw) : null;
       },
-      worktree: () => ensureBaseWorktree({ main: MAIN, worktrees: WORKTREES, base: BASE }),
+      worktree: () => ensureBaseWorktree({ main: MAIN, worktrees: WORKTREES, base: BASE, state: STATE }),
       'fix-log': () => {
         const log = join(STATE, 'logs', `${BASE_FIX_KEY}.log`);
         let raw = Buffer.alloc(0);
@@ -5771,7 +6058,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       // A base push moves its PRs' merge state and the base's refs, and syncBase runs git without sh or shOut.
       // Each push starts a preview build, so it holds the base's preview-build unit.
       // Under the base-sync lock the merge driver's own sync of a feature base takes (promotion-owner.mjs).
-      sync: (a) => (PR_READS.clear(), PR_TICK.clear(), refsMoved++, withBaseSyncLock(STATE, BASE, () => syncBase({ path: a.path, base: BASE, branch: SOURCE, push: mayPushBase, dry: DRY, check: mergedTreeCheck(),
+      sync: (a) => (PR_READS.clear(), PR_TICK.clear(), refsMoved++, withBaseSyncLock(STATE, BASE, () => syncBase({ path: a.path, base: BASE, branch: SOURCE, push: mayPushBase, dry: DRY, check: mergedTreeCheck(), state: STATE,
         slot: baseSyncSlot(BASE, { ...slotOpts(), front: !!a.front }) }))),
       'drop-ref': (a) => { sh('git', ['-C', MAIN, 'update-ref', '-d', a.ref], quiet); },
       'note-conflict': (a) => noteConflict(CTX, a.what, a.entry),
@@ -6325,12 +6612,28 @@ const stateRow = parseStateChecks(E.configValues('state-checks'));
 // §4 Known flaky checks, for the fix tries and the draft path (waivedAt).
 const flakyRow = parseFlaky(E.configValues('flaky-checks'));
 const spawnedBefore = localSpawned();
+// A stored environment outage holds every start until a probe start succeeds: then the hold and its
+// needs-you ask go, and the tickets it held start again as they stand, a handoff from its stage.
+if (ENV_HOLD) {
+  const h = heldPass(ENV_HOLD, probeOnce());
+  if (h.lift) {
+    if (h.ask && !DRY) {
+      try { removeAsk(E.repoStateOf(STATE), h.ask); } catch (e) { report.recovered.push(`environment: the outage's needs-you ask ${h.ask} could not be taken off (${lastLine(e.message)})`); }
+    }
+    if (!DRY) q('set-batch', 'env_hold=null');
+    report.recovered.push(h.line);
+    ENV_HOLD = null;
+  } else {
+    envStop = true;
+    report.stalled.push(h.line);
+  }
+}
 // A base conflict fix try this pass starts (pass/start-basefix.mjs).
-if (baseFix) await spawnBaseFix(CTX, baseFix);
+if (baseFix && !envStop) await spawnBaseFix(CTX, baseFix);
 
 // A try's worker that exited at a usage limit since lifted, or was stopped for the maintenance window,
 // resumed in its own session, worktree and log: the same try, not a new one.
-if (baseFixResume) await resumeBaseFix(CTX, baseFixResume);
+if (baseFixResume && !envStop) await resumeBaseFix(CTX, baseFixResume);
 
 // Why a ticket's worktree must not get a worker now, or null. A worktree another process works in (a
 // session fixing the branch by hand) would have the worker reset or push over its work, and the pass
@@ -6438,6 +6741,20 @@ function busyWorktree(t, { push = false } = {}) {
       freeSlot(slot);
       return worktreeHold(`${why}: its last worker rebased it, and the pass's git push ${lease} origin ${branch} was refused (${lastLine(forced.out)})`, pushCause(forced));
     }
+    // Origin's only extra commits are automatic merges (a merge of the base, say): merged into the head
+    // and pushed, no force, so nothing on origin is overwritten.
+    const merged = merges ? mergeAutoMerges(git, branch, merges.split('\n').filter(Boolean)) : null;
+    if (merged?.head) {
+      const plain = shOut('git', ['-C', wt, 'push', 'origin', branch]);
+      if (plain.ok) {
+        keepSlot(slot);
+        report.recovered.push(`${t.key}: merged origin/${branch} into ${t.worker_head.sha.slice(0, 9)}, the head its last worker rebased it to, and pushed ${branch} to ${merged.head.slice(0, 9)}, no force: origin's only commits the head lacked are automatic merges, ${merged.shas.map((s) => s.slice(0, 9)).join(', ')}, each with an empty remerge-diff`);
+        return null;
+      }
+      git(['reset', '-q', '--keep', t.worker_head.sha]);
+      freeSlot(slot);
+      return worktreeHold(`${why}: its last worker rebased it, and origin/${branch}'s only extra commits are automatic merges, but the pass's git push origin ${branch} of the head with them merged in was refused (${lastLine(plain.out)})`, pushCause(plain));
+    }
     const has = merges ? `${merges.split('\n').filter(Boolean).length} merge commit(s) the head does not hold, whose resolutions git cherry cannot compare`
       : lost ? `${lost.length} commit(s) the head does not hold by their patch` : 'commits git cherry could not compare';
     freeSlot(slot);
@@ -6462,6 +6779,28 @@ function rewriteUndone(git, tip, rw) {
     return { oid, messageHeadline: body ?? '', messageBody: '', authors: [{ name, email }] };
   });
   return [...(rw.strip ? attributionFound({ commits }) : []), ...authorMismatches({ commits }, rw.author)];
+}
+// Origin's branch merged into the head (git merge --no-edit), where every commit origin has that the head
+// lacks is either a merge whose remerge-diff is empty (git merged it with no hand resolution or edit) or
+// in the head by its patch (git cherry), and the merge leaves the head's tree as it was, so it brings
+// nothing back that the head dropped (a change its worker reverted, say). -> { head, shas }: the new head
+// and the merges, or null with the head untouched: a merge with a resolution, a commit the head lacks, a
+// git without --remerge-diff, a merge that stopped, or one that changed the tree.
+function mergeAutoMerges(git, branch, shas) {
+  const cherry = git(['cherry', 'HEAD', `origin/${branch}`]);
+  if (cherry == null || cherry.split('\n').some((l) => l.startsWith('+'))) return null;
+  if (!shas.every((sha) => git(['show', '--remerge-diff', '--format=', sha]) === '')) return null;
+  const was = git(['rev-parse', 'HEAD']);
+  const tree = was && git(['rev-parse', 'HEAD^{tree}']);
+  if (!tree) return null;
+  if (git(['merge', '-q', '--no-edit', `origin/${branch}`]) == null) {
+    git(['merge', '--abort']);
+    return null;
+  }
+  const head = git(['rev-parse', 'HEAD']);
+  if (head && git(['rev-parse', 'HEAD^{tree}']) === tree) return { head, shas };
+  git(['reset', '-q', '--keep', was]);
+  return null;
 }
 // Origin's commits on `branch` (up to `tip`, none a merge) that git cherry finds no patch for (`lost`,
 // its '+ <sha>' lines) are still the head's when either holds, and the reason, else null:
@@ -6829,7 +7168,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     name: 'spawn loop',
     // stop: the base fix's preflight above was refused at the usage limit, or its worker is paused at it,
     // or a start in this loop met the limit.
-    snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || usageStop, attempts, slots: memStop ? 0 : slotsFor(t, step.ahead),
+    snapshot: () => ({ t, at: PASS_AT, dry: DRY, stop: baseHold || usageStop || envStop, attempts, slots: memStop ? 0 : slotsFor(t, step.ahead),
       cloudAttempts: CTX.cloudAttempts, cloudSlots, cloudRunning: cloudRunning + CTX.cloudAttempts, cloudLimit: cloudCapN, cloudAdjusted: !!CLOUD_CAP, cloudHeld, cloudUntrusted: gap?.why ?? null,
       localSpare: LOCAL_SPARE, personUse: PERSON.on, reserve: stallReleased(t.key) ? 0 : localOnlyAhead(step.ahead),
       rerun: rerunAllowed.has(t.key), resume: toResume(t), handoff: toHandoff(t), cloudFix: cloudFixOf(t), archiveWait: archiveWaitOf(t), pushed: pushedOf(t),
@@ -6858,13 +7197,13 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (verdict.how === 'resume') {
     // eslint-disable-next-line no-await-in-loop
     await resumeKilled(CTX, t);
-    if (usageStop) break;
+    if (usageStop || envStop) break;
     continue;
   }
   if (verdict.how === 'handoff') {
     // eslint-disable-next-line no-await-in-loop
     await spawnHandoff(CTX, t, verdict.pick);
-    if (usageStop) break;
+    if (usageStop || envStop) break;
     continue;
   }
   if (verdict.how === 'send') {
@@ -6873,6 +7212,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   }
   if (verdict.how === 'cloud') {
     spawnCloud(CTX, t, verdict.pick);
+    if (envStop) break;
     continue;
   }
   // A handoff in a new cloud session from its pushed branch.
@@ -6943,6 +7283,7 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
   if (pre.failure) {
     ended('preflight_failed');
     logPreflight(t.key, pre.cost);
+    if (envOutage(t.key, { pre })) break;
     // spawn_failed: no worker ran, so a requeue does not read this as the model falling short.
     markFailed(t.key, `preflight failed, not spawned —\n${pre.failure}`, { sets: ['spawn_failed=true'] });
     continue;
@@ -7009,7 +7350,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     // Codex build's exit and stop rows.
     env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_ATTEMPT: launch.attempt, ...(resumed.stage ? { AUTOPILOT_START_STAGE: resumed.stage } : {}),
       // A fix try's worker is given the fix as its task, in place of working the ticket from Stage 0.
-      ...(t.fix && !t.fix.finished && !resumed.stage ? { AUTOPILOT_TASK: fixTask(t, reviewRun()) } : {}),
+      // AUTOPILOT_ESCALATE: the escalation step it is, recorded on the start for the usage ledger.
+      ...(t.fix && !t.fix.finished && !resumed.stage ? { AUTOPILOT_TASK: fixTask(t, reviewRun()), ...(t.fix.escalate ? { AUTOPILOT_ESCALATE: t.fix.escalate } : {}) } : {}),
       ...(DRY ? { AUTOPILOT_DRY_RUN: '1' } : {}) },
   });
   const refused = spawnRefusal(spawned.out);
@@ -7100,7 +7442,8 @@ if (!baseKeepsLock && !auditDue) borrowLock?.release();
 function saveUsage() {
   const was = queue().usage_hold;
   if (USAGE_HOLD) {
-    const rec = { since: was?.since ?? PASS_AT, type: USAGE_HOLD.type, resets_at: USAGE_HOLD.resetsAt, preflight: USAGE_HOLD.preflight ?? null,
+    const model = limitModel(USAGE_HOLD.type);
+    const rec = { since: was?.since ?? PASS_AT, type: USAGE_HOLD.type, ...(model ? { model } : {}), resets_at: USAGE_HOLD.resetsAt, preflight: USAGE_HOLD.preflight ?? null,
       paused: usageHolds.map((h) => h.key),
       ...(USAGE_HOLD.login && USAGE_HOLD.login.dir !== OWN_LOGIN.dir ? { login_dir: USAGE_HOLD.login.configDir } : {}) };
     q('set-batch', `usage_hold=${JSON.stringify(rec)}`);
@@ -7110,6 +7453,17 @@ function saveUsage() {
   if (queue().benched != null) q('set-batch', 'benched=null');
 }
 saveUsage();
+// An outage held past OUTAGE_TELL_MS is one needs-you ask and one push, each naming its error and start.
+let ENV_PUSH = null;
+if (ENV_HOLD && tellDue(ENV_HOLD, Date.now())) {
+  ENV_PUSH = outagePush(E.repoSlug(), ENV_HOLD);
+  if (!ENV_HOLD.ask && !DRY) {
+    try {
+      ENV_HOLD.ask = addAsk(E.repoStateOf(STATE), outageText(E.repoSlug(), ENV_HOLD)).id;
+      q('set-batch', `env_hold=${JSON.stringify(ENV_HOLD)}`);
+    } catch (e) { report.stalled.push(`environment: the outage could not be put on needs-you (${lastLine(e.message)})`); }
+  }
+}
 const borrowLine = borrowedLine(ticketPlan, { share: concurrency, running: ticketWorkers, spawned: localSpawned(), lockHeld: lockQueueHeld.length });
 
 // ---- epics ---------------------------------------------------------------
@@ -8365,6 +8719,21 @@ runSteps({
   handlers: UNDRAFT_HANDLERS,
   report,
 });
+// A draft this pass newly left on review gaps desk settles itself (§3 accept-review-gaps unset,
+// accept-gaps.mjs agentSettles) is settled now, as a ready PR's are in applyFix, and its DRAFT line is
+// taken back off the person's list: it never waits on them (DS-1460 AC1). grantedPost posts nothing
+// where any of its gaps names what only the person has, and then the line stands.
+if (acceptAgent && !DRY) {
+  for (const t of Object.values(queue().tickets)) {
+    if (t.state === 'running' || t.state === 'queued' || t.undraft?.at !== PASS_AT || !draftHasGaps(t) || !awaitsAcceptance(t)) continue;
+    if (!settleAcceptance(t)) continue;
+    const mine = (line) => String(line).startsWith(`${t.key}: DRAFT — PR #${t.result.pr} `);
+    // In place: other steps hold these lists.
+    const drop = (list, at) => { for (let i = list.length - 1; i >= 0; i--) if (mine(at(list[i]))) list.splice(i, 1); };
+    for (const list of ['waiting', 'waits']) if (Array.isArray(report[list])) drop(report[list], (l) => l);
+    if (Array.isArray(report.causes)) drop(report.causes, (c) => c.line);
+  }
+}
 function saveUndraft(t, rec) {
   const w = undraftWrite(t, rec, { dry: DRY, at: PASS_AT });
   if (w) q('set', w.key, ...w.fields);
@@ -8986,10 +9355,17 @@ function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null 
   }
   if (c.call === 'stuck') {
     if (c.waiver?.length && addWaiverLabel(t, n, head, c.waiver)) return;
-    sayWait('step', `${t.key}: STUCK — PR #${n}: ${c.why}`);
     // Its checks are kept by name, so desk-q drops one from the reason once it is green.
     const checks = c.checks ? { lead: c.lead ?? null, checks: c.checks } : {};
     if (!DRY && (t.stuck?.why !== c.why || t.stuck?.head !== head)) q('set', t.key, `stuck=${JSON.stringify({ why: c.why, pr: n, head, at: PASS_AT, ...checks })}`);
+    // Stuck only on gaps desk settles itself (§3 accept-review-gaps unset, accept-gaps.mjs agentSettles):
+    // settled now, so it is never a wait on the person (DS-1460 AC1).
+    const gaps = personGapsIn(c.why);
+    if (!DRY && acceptAgent && gaps.length && gaps.every((g) => agentSettles(g, askCategoryIn))) {
+      const now = queue().tickets[t.key];
+      if (now && now.state !== 'running' && now.state !== 'queued' && awaitsAcceptance(now) && settleAcceptance(now)) return;
+    }
+    sayWait('step', `${t.key}: STUCK — PR #${n}: ${c.why}`);
     return;
   }
   // While the disk or /tmp is full (hostFullNow) no fix try is written, so none is spent or started: the
@@ -9150,6 +9526,7 @@ async function spawnAudit({ key, item, sha, model, task, brief, what = `blind au
   const workerEnv = { ...baseEnv, ...pick.vars };
   const preflight_usd = pre.cost.skipped ? null : pre.cost.usd;
   if (wait) return { wait: 'window_tight', why: wait, preflight_usd };
+  if (pre.failure && envOutage(key, { pre })) { logPreflight(key, pre.cost); return { wait: 'environment outage', why: 'claude cannot start on this computer (an environment outage)', preflight_usd }; }
   if (pre.failure) { logPreflight(key, pre.cost); return { error: `preflight failed — ${pre.failure.split('\n')[0]}`, preflight_usd }; }
   const memWhy = memHeld(key);
   if (memWhy) { logPreflight(key, pre.cost); return { wait: 'memory', why: memWhy, preflight_usd }; }
@@ -9191,7 +9568,7 @@ function auditMergeCommit(item) {
 // and shadow-review.mjs read a room reason as that), and a shadow review's merge hold stays on meanwhile.
 const reviewRoom = () => (SOFT.defer('blind audits and shadow reviews: none is started, each stays queued') ? 'deferred: past soft deadline'
   : HEALTH.budgetHold ? HEALTH.budgetHold.text
-  : lowMemory || usageStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
+  : lowMemory || usageStop || envStop || MAINT.hold || repoUnlocked || MACHINE.room - localSpawned() <= 0 || REPO.room - localSpawned() <= 0
   || attempts >= reviewSlots() ? 'no room'
   : PRIORITY_ROOM - localSpawned() <= 0 || attempts >= PRIORITY_ROOM ? PRIORITY_LINE : null);
 // A blind audit leaves the slot kept for a shadow review holding a merge (SHADOW_AHEAD).
@@ -9654,6 +10031,7 @@ async function promotionChecksStep(qx) {
 // Starts a try on a PR of the base's in the base worktree, after the spawn summary is printed, so it says
 // its own.
 async function startBaseTry(fix) {
+  if (envStop) { out.push('base fix: no try starts, since claude cannot start on this computer (an environment outage)'); return; }
   const [s0, f0, l0] = [report.spawned.length, report.failed.length, portLeaseLines.size];
   await spawnBaseFix(CTX, { wt: baseWt, fix });
   // The report's port lines were printed before this try picked its port.
@@ -9814,6 +10192,7 @@ const logRestart = (entry) => { try { appendFileSync(STALL_RESTART_LOG, `${JSON.
 const handoffHoldOf = (key) => (held === PACE_HELD && spawnable.some((r) => r.key === key) ? null : held)
   ?? (baseHold ? 'the batch base holds every spawn this pass'
     : USAGE_HOLD || usageStop ? 'a usage limit holds every spawn and resume'
+    : envStop ? 'claude cannot start on this computer (an environment outage), so nothing spawns'
     : lowMemory || memStop ? 'available memory holds new workers'
     : handoffMemHeld.get(key) ?? (repoUnlocked ? repoLine : lockQueueHeld.includes(key) ? 'the test-lock queue holds it for the next pass' : null));
 // GitHub's mergeability answer for PR n read again now, { mergeable, mergeState }, or null where the
@@ -10106,6 +10485,7 @@ if (CHECKIN.ok && !DRY) {
 lines.push(...askLines);
 push.push(...HEALTH.push, ...claimPush, ...uploadPush(qEnd.tickets, GH_REPO));
 push.push(...(MAINT.push ?? []));
+if (ENV_PUSH) push.push(ENV_PUSH);
 // The status table, filled in once this pass's last queue write has been made.
 let tableAt = -1;
 runPhase({
@@ -10187,6 +10567,9 @@ if (!DRY && ledgerOn()) {
   // What each ask's steps cost in tokens, each step once its figures can be read (ask-ledger.mjs measure).
   lines.push(...measureAsks(STATE, { queue: QUEUE_FILE, on: true, by: 'pass' }));
 }
+// Each ended worker session's usage line, once per reading of its log, whatever the ledger lever says
+// (usage-ledger.mjs recordSessions).
+if (!DRY) lines.push(...await recordSessions(STATE, { queue: QUEUE_FILE }));
 {
   const l = DRY ? null : recordLine({ restore: LEDGER_RESTORE, ignored: RECORD.ignored });
   if (l) lines.push(l);

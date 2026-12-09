@@ -14,7 +14,8 @@
 // is `codex login status` under its CODEX_HOME, whose output is never shown: it can quote part of an
 // API key. Its email and plan are the id_token's payload in that folder's auth.json (codexAccount);
 // the access and refresh tokens are never read out. Signed-in folders under ~/.claude-logins and ~/.codex-logins that the file does not
-// list are found: unused when there is a file, with no rule when there is none. A login removed
+// list are found: unused when there is a file, with no rule when there is none. One with no sign-in, or
+// named *.lock, *.tmp or *.bak, is not a login at all (notALogin). A login removed
 // from the rules leaves its folder and sign-in alone: the file's Removed table names the folder, so it
 // is not found again.
 //
@@ -568,14 +569,65 @@ export function claudeAccount(l) {
   return { email: text(a?.emailAddress), plan: text(a?.planDisplayName) };
 }
 
+// Why a folder under a tool's logins folder is not a login, or null when it is one. A name ending in
+// .lock, .tmp or .bak is never one, whatever it holds. Any other is one only once it holds a sign-in:
+// Claude's .credentials.json or an oauthAccount in its .claude.json (macOS keeps the credentials in the
+// keychain), Codex's auth.json. A process started with CLAUDE_CONFIG_DIR on a stray path leaves a folder
+// with only a fresh .claude.json, which is not a subscription to sign in to.
+const SCRATCH = /\.(lock|tmp|bak)$/i;
+export function notALogin(tool, dir) {
+  const scratch = basename(dir).match(SCRATCH);
+  if (scratch) return `its name ends in ${scratch[0]}`;
+  const signedIn = tool === 'claude'
+    ? existsSync(join(dir, '.credentials.json')) || !!readJson(join(dir, '.claude.json'))?.oauthAccount
+    : existsSync(join(dir, 'auth.json'));
+  return signedIn ? null : 'it holds no sign-in';
+}
+
+// The account a login spends, as grouping reads it: two logins signed in to one account share that
+// account's limits, so readings, holds and the logins check group them by it. Its email is the one its
+// folder records (a Claude login's .claude.json, else its pin; a Codex login's auth.json; an OpenCode Go
+// row's own cell), lower-cased; the caller may pass the folder's email it already read (`email`). A
+// login whose account cannot be read stands as its own account, marked account unknown.
+//   -> { key, email, unknown, label }
+export const ACCOUNT_UNKNOWN = 'account unknown';
+const folderEmail = (l) => (l.tool === GO ? l.account : l.tool === 'codex' ? codexAccount(l).email : claudeAccount(l).email) ?? null;
+const emailKey = (s) => (typeof s === 'string' && s.trim() ? s.trim().toLowerCase() : null);
+export function loginAccount(l, email = folderEmail(l)) {
+  const e = emailKey(email) ?? (l.tool === 'claude' ? emailKey(l.account) : null);
+  return e ? { key: e, email: e, unknown: false, label: e } : { key: `${l.tool}:${l.dir}`, email: null, unknown: true, label: `${l.name} (${ACCOUNT_UNKNOWN})` };
+}
+// `items` grouped by the account each spends, in the order each account is first met: `accountOfItem`
+// gives an item's loginAccount.  -> [{ key, email, unknown, label, items }]
+export function groupByAccount(items, accountOfItem) {
+  const groups = new Map();
+  for (const it of items) {
+    const a = accountOfItem(it);
+    if (!groups.has(a.key)) groups.set(a.key, { ...a, items: [] });
+    groups.get(a.key).items.push(it);
+  }
+  return [...groups.values()];
+}
+
 // Folders under a tool's logins folder that no login in `listed` points at and `removed` does not name.
-export function unlistedFolders(tool, listed, removed = []) {
+function folderCandidates(tool, listed, removed) {
   const root = loginsFolder(tool);
   let names = [];
   try { names = readdirSync(root).sort(); } catch { return []; }
   const taken = new Set([...listed, ...removed].filter((l) => l.tool === tool).map((l) => l.dir));
   return names.map((n) => join(root, n)).filter((d) => isDir(d) && !taken.has(d));
 }
+// Those of them that are logins (notALogin). A folder in `keep` is one whatever it holds: desk-q's add
+// flow passes the folder it is waiting on a sign-in for.
+export function unlistedFolders(tool, listed, removed = [], { keep = [] } = {}) {
+  return folderCandidates(tool, listed, removed).filter((d) => keep.includes(d) || !notALogin(tool, d));
+}
+// Those of them that are not, each with why, for desk-env logins to name.
+//   -> [{ tool, name, dir, why }]
+export function skippedFolders(tool, listed, removed = []) {
+  return folderCandidates(tool, listed, removed).map((dir) => ({ tool, name: basename(dir), dir, why: notALogin(tool, dir) })).filter((s) => s.why);
+}
+export const skippedLine = (s) => `skipped ${s.tool} folder ${tilde(s.dir)}: ${s.why}, so it is not a subscription`;
 // The folder a new login of `tool` gets: login-<n> under its logins folder, n one past the `count` of
 // logins it has, moved on past a name or folder that is listed, removed or already on disk.
 //   -> { name, dir }
@@ -611,14 +663,15 @@ export const foundLogin = (tool, dir, subs) => login({ tool, name: basename(dir)
 // then the folders under its logins folder the file neither lists nor removed, then `extra`. The default keeps its
 // place: the file's own row for it (a name, a rule) replaces it, and a file that lists other logins of
 // the tool but not this one gives it no rule. Folders that do not exist are kept: the caller filters.
+// A folder under the logins folder that is not a login (notALogin) is left out unless `keep` names it.
 //   -> [login]
-export function toolLogins(tool, subs, extra = []) {
+export function toolLogins(tool, subs, extra = [], { keep = [] } = {}) {
   // With pins, Claude has no default login: every account has its own folder.
   const own = tool === 'claude' && multiAccount(subs);
   const out = own ? [] : [defaultLogin(tool)];
   const add = (l) => { if (!out.some((o) => o.dir === l.dir) && !(own && !l.configDir)) out.push(l); };
   for (const l of subs.logins) if (l.tool === tool) add(l);
-  for (const dir of unlistedFolders(tool, out, subs.removed)) add(foundLogin(tool, dir, subs));
+  for (const dir of unlistedFolders(tool, out, subs.removed, { keep })) add(foundLogin(tool, dir, subs));
   for (const l of extra) add(l);
   if (!own) {
     const fileDefault = subs.logins.find((l) => l.tool === tool && l.dir === out[0].dir);
@@ -678,7 +731,21 @@ export function checkLogins(subs, { tools = TOOLS, ...opts } = {}) {
     }
   }
   const logins = sortLogins(checked);
-  return { exists: subs.exists, errors: subs.errors, logins, usable: logins.filter(isUsable) };
+  const interactive = interactiveAccount();
+  return { exists: subs.exists, errors: subs.errors, logins, usable: logins.filter(isUsable), interactive, shared: sharedWithInteractive(logins, interactive) };
+}
+// The interactive login's account: the one ~/.claude (Claude Code with CLAUDE_CONFIG_DIR unset) is
+// signed in to, read from its .claude.json even in multi-account mode, where the check skips ~/.claude.
+//   -> loginAccount's { key, email, unknown, label }
+export const interactiveAccount = () => { const d = defaultLogin('claude'); return loginAccount(d, claudeAccount(d).email); };
+// A Claude worker login: its own folder, not turned off.
+const isWorkerLogin = (l) => l.tool === 'claude' && !!l.configDir && l.rule !== 'off';
+// Each Claude worker login signed in to the interactive login's account, by checkLogins' liveEmail: the
+// two share one account's limits.  -> [{ tool, name, account }]
+export function sharedWithInteractive(logins, interactive) {
+  if (interactive.unknown) return [];
+  return logins.filter((l) => isWorkerLogin(l) && l.liveEmail?.toLowerCase() === interactive.email)
+    .map((l) => ({ tool: l.tool, name: l.name, account: interactive.email }));
 }
 export const isUsable = (l) => l.state === 'signed in' && (l.rule === 'in rotation' || l.rule === 'standby');
 
@@ -1251,6 +1318,15 @@ const fileHead = (subs, path) => [
 ];
 const tableLines = (subs, path, head, body) => [...fileHead(subs, path), ...columns(head, body)];
 
+// checkLogins' `shared` as lines: each worker login on the interactive login's account, or that none is.
+// With no Claude worker login (only ~/.claude) there is nothing to compare, and nothing is said.
+export function sharedLines(r) {
+  if (!r.logins.some(isWorkerLogin)) return [];
+  if (r.interactive.unknown) return ["the interactive login's account (~/.claude) could not be read, so no worker login was checked against it"];
+  if (!r.shared.length) return [`no worker login shares an account with the interactive login (${r.interactive.email})`];
+  return r.shared.map((s) => `${s.tool} ${s.name} shares ${s.account} with the interactive login (~/.claude): work on either spends that one account's limits`);
+}
+
 // `fallbackAt`, config §3b "Switch to the fallback login at %", goes beside the fallback's rule.
 export function checkLines(r, path, { fallbackAt = null } = {}) {
   const head = ['TOOL', 'NAME', 'FOLDER', 'STATE', 'ACCOUNT', 'PLAN', 'RULE'];
@@ -1268,6 +1344,7 @@ export function checkLines(r, path, { fallbackAt = null } = {}) {
   const found = r.logins.filter((l) => l.source === 'found');
   if (found.length && !r.exists) notes.push(`found ${found.map((l) => `${l.tool} ${l.name}`).join(', ')}: no rule until one is set (desk-env logins set <tool> <name> unused)`);
   if (found.length && r.exists) notes.push(`found ${found.map((l) => `${l.tool} ${l.name}`).join(', ')}, not in the file: unused`);
+  if (r.interactive && r.shared) notes.push(...sharedLines(r));
   return [
     ...tableLines(r, path, head, body),
     ...(notes.length ? ['', ...notes] : []),

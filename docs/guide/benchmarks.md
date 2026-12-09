@@ -68,7 +68,8 @@ weekly window, when less than the reserve is left, or when the reading is missin
 minutes or cannot be parsed. A missing reading is never read as zero. The whole rise in weekly use
 during a run's session, other work on that account included, is that run's `quota.points` in its
 `result.json`; the reading is taken again once the session ends, before the hidden tests are scored,
-so a long wait for the test lock is not counted, and is kept per computer in `<usage dir>/bench-quota.jsonl`. The points are printed at
+so a long wait for the test lock is not counted, and is kept per computer in `<usage dir>/bench-quota.jsonl`, with every window
+of each reading by its key in `windows_before` and `windows_after`. The points are printed at
 every stop and in the report. Run it again once the window resets and it picks up at the first task
 and arm not yet scored. The cap and reserve are per computer, set as the machine profile's Sizing rows
 `bench-cap-points` and `bench-reserve-percent` (unset: 10 points and 25%), which `/desk-setup` asks

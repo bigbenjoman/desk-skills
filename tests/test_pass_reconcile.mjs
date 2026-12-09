@@ -1,7 +1,8 @@
 // suite: pass phase: reconcile (the waits code settles: done and merged, person steps, landed holds, typed clears-when, failure retries)
 // layer: L1
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
-import { decideReconcile, ruleModes, anyRule, keysNamed, RULES, RETRY_WAIT_MS } from '../desk/bin/pass/reconcile.mjs';
+import { decideReconcile, ruleModes, anyRule, keysNamed, RULES, RETRY_WAIT_MS, RECOMMENDS, raisedItem } from '../desk/bin/pass/reconcile.mjs';
+import { SETTLE_ROWS, SWEEP_REDO, BASE_FORMAT } from '../desk/bin/pass/settle.mjs';
 import { HELD_PREFIX } from '../desk/bin/batch-state.mjs';
 import { renderPage } from '../desk/bin/digest.mjs';
 import { withNoIo } from './pass_phase_trap.mjs';
@@ -155,6 +156,7 @@ const HEAD = { head: 'aaaaaaaaaaaa', base: 'bbbbbbbbbbbb' };
   const still = run(snap(failed('e3'), { ledger: third.ledger, passAt: at(2e8) }), { evidence: { ...HEAD, base: 'cccccccccccc' } });
   t('AC8 not raised or requeued again', verbs(still), '[]');
   t('AC8 the item keeps its wording', still.failed[0]?.line === third.failed[0]?.line && !!third.failed[0]?.line, true);
+  t('DS-1120 AC5 the raised item carries the recommendation its rule defines', third.failed[0]?.line?.endsWith(` — Recommended: ${RECOMMENDS['reconcile-retry'].replaceAll('<KEY>', 'AB-1')}`), true);
   const fourth = run(snap(failed('e4'), { ledger: third.ledger, passAt: at(3e8) }));
   t('AC8 the same evidence failing again is not raised again', verbs(fourth), '[]');
   const decision = run(snap(failed('e1', 'needs your approval')), {});
@@ -184,6 +186,33 @@ const HEAD = { head: 'aaaaaaaaaaaa', base: 'bbbbbbbbbbbb' };
   t('AC10 with the rule that fired', page.includes('`AB-1` rule `reconcile-landed-hold`'), true);
   t('AC10 and not as a session\'s decision', page.includes('### Decisions taken'), false);
 }
+
+// ---- DS-1120 AC5 and AC6: an item a rule raises carries that rule's own recommendation, or is refused ----
+t('DS-1120 AC5 every rule defines its recommendation', RULES.every((r) => typeof RECOMMENDS[r] === 'string' && RECOMMENDS[r].trim() !== ''), true);
+// A sweep rebuild runs from fix tries (pass/fix-tries.mjs), and a base format run from baseFormatSettle
+// (pass.mjs), which words its own lines, never through the settle handler, so neither raises an item.
+t('DS-1120 AC5 every rule the settle handler can refuse defines its recommendation, the settle verbs included',
+  [...RULES, ...SETTLE_ROWS.filter((r) => r !== SWEEP_REDO && r !== BASE_FORMAT)].every((r) => raisedItem(r, { key: 'AB-1', option: 'x' }, 'x').ok), true);
+t('DS-1120 AC5 a refused superseded close names its ticket',
+  raisedItem('settle-close-superseded', { key: 'AB-1', option: 'close it unmerged' }, 'AB-1: refused').line,
+  'AB-1: refused — Recommended: close its PR unmerged: another PR for AB-1 merged and supersedes it');
+t('DS-1120 AC5 a refused mirrored link names the step it would have taken',
+  raisedItem('settle-link-mirror', { key: 'AB-1', option: 'link it' }, 'AB-1: refused').line,
+  'AB-1: refused — Recommended: link it by hand with desk-jira, so its Blocks links match its "Blocked by" lines, or change the line');
+t('DS-1120 AC5 a refused settle\'s item is its line with the rule\'s text',
+  raisedItem('reconcile-landed-hold', { key: 'AB-1' }, 'AB-1: reconcile reconcile-landed-hold was refused (queue busy)').line,
+  `AB-1: reconcile reconcile-landed-hold was refused (queue busy) — Recommended: ${RECOMMENDS['reconcile-landed-hold']}`);
+{
+  const s = snap(byKey(prose('AB-3', 'once AB-7 has shipped')));
+  const [a] = run(s).settles;
+  t('DS-1120 AC5 a refused typed-clears names the ticket it waits on, never its own',
+    raisedItem(a.rule, a, 'AB-3: refused').line, 'AB-3: refused — Recommended: restate its clears-when as ticket AB-7 done, the one ticket it waits on, or as none');
+}
+t('DS-1120 AC5 a refused keyed-wait close names the ask it would have closed',
+  raisedItem('reconcile-keyed-waits', { key: 'ask:3', option: 'close it' }, 'ask:3: refused').line.includes('settle ask:3 by hand, as everything it waits on has merged'), true);
+t('DS-1120 AC6 an item with no recommendation is refused', j(raisedItem('reconcile-new', { key: 'AB-1' }, 'x')), j({ ok: false, why: 'rule reconcile-new defines no recommendation, so its item was refused' }));
+t('DS-1120 AC6 and so is one whose rule\'s text is blank', raisedItem('reconcile-retry', { key: 'AB-1' }, 'x', { 'reconcile-retry': '' }).ok, false);
+t('DS-1120 AC6 and one whose text needs the option its item lacks', raisedItem('reconcile-typed-clears', { key: 'AB-1' }, 'x').ok, false);
 
 // ---- DS-1109 a merge closes every wait keyed to it ----
 const lifts = (r) => j(r.actions.filter((a) => a.type === 'lift').map((a) => [a.key, a.putOff.question]));

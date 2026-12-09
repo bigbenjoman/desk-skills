@@ -106,7 +106,8 @@ a command acts on the standing batch.
 that one field between passes: never by hand-spawning, and never by holding tickets out of the batch.
 
 `node ~/.claude/desk/bin/usage-probe.mjs readings` prints each Claude login by name, with its 5-hour
-and 7-day use and reset times.
+and 7-day use and reset times, then any other window its reading carries (a model's own, the overage
+one) under its own key.
 
 On a computer with a Codex login, the same command then prints a Codex section: each Codex login by
 name with its plan as its logs record it, its 5-hour use and reset (or that its plan has none), its
