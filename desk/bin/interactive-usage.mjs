@@ -40,6 +40,7 @@ const asPrompt = (text) => {
   const args = tag(text, 'command-args');
   return `/${name.replace(/^\//, '')}${args ? ` ${args}` : ''}`;
 };
+const isLoopCommand = (text) => skillName(tag(text, 'command-name') ?? '') === 'loop';
 // /loop's arguments are an optional interval, then the prompt it repeats.
 const loopPrompt = (args) => String(args ?? '').replace(/^\s*\d+\s*[smhd]\b\s*/i, '').trim();
 
@@ -62,9 +63,10 @@ export function wakeOf(d, s) {
   if (PEER.test(t)) return { trigger: 'peer message' };
   // A skill's body echoes its arguments, and a typed /loop names its prompt: neither is a tick.
   if (SKILL_BASE.test(t)) return null;
-  if (skillName(tag(t, 'command-name') ?? '') === 'loop') return { trigger: 'prompt or command' };
   const as = asPrompt(t);
-  const loop =[...s.loops].find((p) => as === p || t === p || t.includes(p));
+  // A dynamic /loop's tick is the `/loop <input>` it scheduled for itself.
+  if (isLoopCommand(t)) return s.loops.has(as) ? { trigger: 'loop', prompt: as } : { trigger: 'prompt or command' };
+  const loop = [...s.loops].find((p) => as === p || t === p || t.includes(p));
   if (loop) return { trigger: 'loop', prompt: loop };
   if (meta || NOT_A_WAKE.some((p) => t.startsWith(p))) return null;
   return { trigger: 'prompt or command' };
@@ -148,7 +150,7 @@ export function interactiveUsage({ dirs = projectsDirs(), window, worktrees = wo
       if (r && Number.isFinite(r.at)) count(r, skill, wake);
       const base = d.type === 'user' ? SKILL_BASE.exec(textOf(d.message?.content)) : null;
       if (base) skill = skillName(basename(base[1]));
-      if (d.type === 'user' && skillName(tag(textOf(d.message?.content), 'command-name') ?? '') === 'loop') {
+      if (d.type === 'user' && isLoopCommand(textOf(d.message?.content))) {
         const p = loopPrompt(tag(textOf(d.message.content), 'command-args'));
         if (p) s.loops.add(p);
       }

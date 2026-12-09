@@ -91,7 +91,9 @@ write(join(P, 'S4.jsonl'), [
   base('S4', 'desk-autopilot'), req('S4', 'd2', { tools: [['Bash', 'x4', { command: 'node ~/.claude/desk/bin/pass.mjs --json' }]] }), result('S4', 'x4', '{}'), req('S4', 'd3'),
   user('S4', 'summarise the open PRs'), req('S4', 'd4'),
   user('S4', '<command-message>desk-autopilot</command-message>\n<command-name>/desk-autopilot</command-name>\n<command-args>pass</command-args>'), req('S4', 'd5'),
-  user('S4', '<command-message>loop</command-message>\n<command-name>/loop</command-name>\n<command-args>10m /desk-autopilot pass</command-args>'), req('S4', 'd6'),
+  user('S4', '<command-message>loop</command-message>\n<command-name>/loop</command-name>\n<command-args>10m /desk-autopilot pass</command-args>'), req('S4', 'd6', { tools: [['ScheduleWakeup', 'w2', { delaySeconds: 60, prompt: '/loop check CI' }]] }), result('S4', 'w2', 'ok'),
+  // A dynamic /loop's tick re-enters /loop with the input it scheduled.
+  user('S4', '<command-message>loop</command-message>\n<command-name>/loop</command-name>\n<command-args>check CI</command-args>'), req('S4', 'd7'),
 ]);
 
 // AC7: a request before anything woke the session (its prompt lost to a resume).
@@ -130,6 +132,7 @@ t('AC4 a request in both the parent and the subagent file, and one logged twice,
 
 // ---- AC5
 t('AC5 the loop\'s use is split by prompt', [reqs(S.S4.triggers, 'loop: /desk-autopilot pass'), reqs(S.S4.triggers, 'loop: summarise the open PRs'), reqs(S.S4.triggers, 'prompt or command')], [3, 1, 2]);
+t('AC5 a dynamic /loop\'s tick is a loop tick, a typed /loop is not', reqs(S.S4.triggers, 'loop: /loop check CI'), 1);
 
 // ---- AC6
 t('AC6 peak context and compactions', [S.S2.peak, S.S2.compactions, S.S1.compactions], [900, 1, 0]);
@@ -147,7 +150,7 @@ t('AC7 unattributed rows print', /^ {2}unattributed /m.test(text), true);
 // The session totals are cache-report's interactive row, plus the subagents it counts apart.
 const cache = cacheReport({ dirs: DIRS, windows: [WINDOW], worktrees: [] }).windows[0].rows;
 t('main-thread requests match cache-report\'s interactive row', [rep.main, rep.sidechain], [cache.interactive.requests, cache.subagent.requests]);
-t('the footnote says so', /\(24 main-thread request\(s\), as cache-report's interactive row counts them, and 4 subagent request\(s\); skipped 1 line\(s\)/.test(text), true);
+t('the footnote says so', /\(25 main-thread request\(s\), as cache-report's interactive row counts them, and 4 subagent request\(s\); skipped 1 line\(s\)/.test(text), true);
 
 // ---- AC8: the CLI prints the report and writes nothing
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [`${join(dir, e.name)} ${statSync(join(dir, e.name)).mtimeMs}`])).sort();
