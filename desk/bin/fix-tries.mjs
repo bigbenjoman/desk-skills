@@ -1837,6 +1837,19 @@ export function gapsOnOpenPr(t) {
   const tagged = draftHasGaps(t) ? [] : personGapsIn(stuck?.why);
   return tagged.length && tagged.every(acceptOnly) ? { route: 'accept', gaps: tagged } : { route: 'answer', draft: draftHasGaps(t) };
 }
+// The review gaps a ticket done on an open PR holds for a person's call alone, one each, so the step they
+// need can go to whoever config §4 People gives it (pass/route-steps.mjs): a draft's, from its review at
+// its head (`reviewBody`), where every gap it lists is tagged the person's call (an untagged one still
+// gets a try); a ready PR's, from a stuck record at its head naming no finding beside them. [] for none,
+// and for any gap only the person's own comment accepts, which is theirs to post.
+export function routableGaps(t, reviewBody = null) {
+  const held = gapsOnOpenPr(t);
+  if (!held || held.route === 'accept') return [];
+  const why = stuckAtHead({ ...t, pr_status: statusOf(t) })?.why;
+  if (!held.draft && stuckFindings(why).length) return [];
+  const gaps = held.draft ? reviewGaps(reviewBody ?? '') : personGapsIn(why);
+  return gaps.length && gaps.every(personsCall) && !gaps.some(acceptOnly) ? gaps : [];
+}
 // The gaps fix the person's acceptance on the PR sends it to (gapsFix), so its worker posts the round's
 // verdict again with those gaps accepted. `v`: the PR as `gh pr view --json
 // state,isDraft,headRefOid,comments,reviews` gives it; `logins`: desk's verdict logins, the §1 GitHub

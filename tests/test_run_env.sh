@@ -23,10 +23,13 @@ check(){ if [ -n "${2:-}" ] && eval "$2"; then PASS=$((PASS+1)); echo "ok   $1";
 R="$T/repo"; mkdir -p "$R/tests" "$R/hooks"
 cat "$S/run.sh" > "$R/tests/run.sh"; cat "$S/suite_env.sh" > "$R/tests/suite_env.sh"; cat "$S/related.sh" > "$R/tests/related.sh"
 mkdir -p "$R/tests/lib"; cat "$S/lib/stray_drivers.sh" > "$R/tests/lib/stray_drivers.sh"
+mkdir -p "$R/desk/bin"; cat "$S/../desk/bin/wsl-tools.mjs" > "$R/desk/bin/wsl-tools.mjs"
 printf 'print("ok stub hook")\n' > "$R/hooks/deny-ai-attribution.py"
 cat > "$R/tests/test_probe.sh" <<'EOF'
 #!/usr/bin/env bash
-env | grep -E '^(DESK_|DATABASE_URL=|DIRECT_DATABASE_URL=)' | sort > "$PROBE_OUT"
+env | grep -E '^(DESK_|DATABASE_URL=|DIRECT_DATABASE_URL=)' | grep -vE '^DESK_(WSL|WSL_CONF|WINDOWS_GUARD|WINDOWS_GUARD_ROOT)=' | sort > "$PROBE_OUT"
+{ echo "wsl=${DESK_WSL-unset}"; echo "conf=${DESK_WSL_CONF-}"; echo "confroot=$(sed -n 's/^root = //p' "${DESK_WSL_CONF:-/dev/null}")"; echo "guard=${DESK_WINDOWS_GUARD-}"; echo "root=${DESK_WINDOWS_GUARD_ROOT-}"
+  echo "path=$PATH"; } > "$PROBE_WSL"
 env | grep -E '^AUTOPILOT_' | sort > "$PROBE_AP"
 t=${TMPDIR%/}; d=$(mktemp -d "${TMPDIR:-/tmp}/probe.XXXXXX")
 { [ -L "$t" ] && echo link; echo "real $(cd "$t" && pwd -P)"
@@ -35,7 +38,7 @@ rmdir "$d"
 echo "ok probe"
 EOF
 git init -q -b main "$R"; git -C "$R" add -A; git -C "$R" commit -q -m init
-export PROBE_OUT="$T/probe.env" PROBE_TMP="$T/probe.tmp" PROBE_AP="$T/probe.ap"
+export PROBE_OUT="$T/probe.env" PROBE_TMP="$T/probe.tmp" PROBE_AP="$T/probe.ap" PROBE_WSL="$T/probe.wsl"
 # A temporary directory with no symlink in its path, as Linux's /tmp is.
 LIN="$(cd "$T" && pwd -P)/lintmp"; mkdir -p "$LIN"
 
@@ -136,5 +139,46 @@ EOF
 cp "$GIT_CONFIG_GLOBAL" "$HOME/.gitconfig"
 out=$(env -u GIT_CONFIG_GLOBAL bash "$R/tests/run.sh" test_gitid.sh 2>&1); rc=$?
 check "DS-1110 the caller's git identity still reaches the suite" '[ $rc -eq 0 ] && [ "$(cat "$PROBE_HOME")" = t@example.com ]'
+
+# DS-1497 AC1: no suite starts a real Windows program on WSL. The "real" automount root here is a
+# scratch one (TEST_REAL_WSL_CONF stands in for /etc/wsl.conf), holding a Docker Desktop.exe that records
+# being run and a PATH directory. Every suite runs off WSL (DESK_WSL=0), with an automount root of the
+# run's own and no PATH entry under the real one; a suite that reaches a tool under the real root all
+# the same fails, and the tool is not started.
+REAL="$T/realwin"; DD="$REAL/c/Program Files/Docker/Docker/Docker Desktop.exe"
+mkdir -p "$(dirname "$DD")" "$REAL/c/Windows/System32"
+printf '#!/bin/sh\necho ran >> "%s/desktop.ran"\n' "$T" > "$DD"; chmod +x "$DD"
+printf '[automount]\nroot = %s\n' "$REAL" > "$T/real-wsl.conf"
+: > "$PROBE_WSL"
+out=$(TEST_REAL_WSL_CONF="$T/real-wsl.conf" PATH="$REAL/c/Windows/System32:$REAL/data/bin:$PATH" bash "$R/tests/run.sh" test_probe.sh 2>&1); rc=$?
+check "DS-1497 run.sh with the probe suite passes" '[ $rc -eq 0 ]'
+w=$(cat "$PROBE_WSL")
+croot=$(printf '%s\n' "$w" | sed -n 's/^confroot=//p')
+check "DS-1497 AC1 every suite runs as off WSL (DESK_WSL=0)" 'printf "%s\n" "$w" | grep -qx "wsl=0"'
+check "DS-1497 AC1 its DESK_WSL_CONF names an automount root of the run's own, not the real one" \
+  'case "$croot" in */automount/) ! printf "%s" "$croot" | grep -qF "$REAL" ;; *) false ;; esac'
+check "DS-1497 AC1 its PATH has no entry on a Windows drive under the real automount root" '! printf "%s\n" "$w" | grep "^path=" | grep -qF "$REAL/c/"'
+check "DS-1497 AC1 a PATH entry under the real root that is no drive (a Linux mount) is kept" 'printf "%s\n" "$w" | grep "^path=" | grep -qF "$REAL/data/bin"'
+# An automount root of / (drives at /c/) still leaves the Linux PATH whole.
+printf '[automount]\nroot = /\n' > "$T/root-wsl.conf"; : > "$PROBE_WSL"
+out=$(TEST_REAL_WSL_CONF="$T/root-wsl.conf" bash "$R/tests/run.sh" test_probe.sh 2>&1); rc=$?
+check "DS-1497 AC1 with the automount root at /, run.sh still runs its suites" '[ $rc -eq 0 ] && grep -q "^path=.*/usr/bin" "$PROBE_WSL"'
+check "DS-1497 AC1 the guard is set: a file of the suite's own, and the real root" \
+  'printf "%s\n" "$w" | grep -q "^guard=.*\.windows$" && printf "%s\n" "$w" | grep -qx "root=$REAL/"'
+# A suite that points DESK_WSL_CONF back at the real root and asks for Docker Desktop, as health.mjs does.
+cat > "$R/tests/test_realwin.mjs" <<'EOF'
+(await import('node:fs')).appendFileSync(process.env.PROBE_RUNS, 'run\n');
+const { windowsPath } = await import(new URL('../desk/bin/wsl-tools.mjs', import.meta.url));
+const exe = windowsPath('Docker Desktop.exe', { env: { DESK_WSL_CONF: process.env.PROBE_REAL_CONF } });
+if (exe) (await import('node:child_process')).spawnSync(exe);
+console.log('ok asked for Docker Desktop');
+EOF
+rm -f "$T/desktop.ran" "$T/realwin.runs"
+out=$(PROBE_RUNS="$T/realwin.runs" TEST_REAL_WSL_CONF="$T/real-wsl.conf" PROBE_REAL_CONF="$T/real-wsl.conf" bash "$R/tests/run.sh" test_realwin.mjs 2>&1); rc=$?
+check "DS-1497 AC1 a suite reaching a program under the real automount root fails, naming it" \
+  '[ $rc -ne 0 ] && printf "%s\n" "$out" | grep -qF "FAIL the suite reached a real Windows program under the automount root $REAL/: $DD"'
+check "DS-1497 AC1 and the program is not started" '[ ! -e "$T/desktop.ran" ]'
+check "DS-1497 AC1 a guard failure is not retried: the suite ran once" '[ "$(wc -l < "$T/realwin.runs" | tr -d " ")" = 1 ] && ! printf "%s\n" "$out" | grep -qx -- "-- first run"'
+rm -f "$R/tests/test_realwin.mjs"
 
 echo "run env: $PASS passed, $FAIL failed"; [ "$FAIL" -eq 0 ]
