@@ -370,5 +370,37 @@ say('reply', result(GOOD));
   t('DS-1200 AC3 a key file open to others refuses the spawn, naming why', [r.status, /the key file .* is open to group or others \(mode 644\)/.test(r.out), /refusing to spawn/.test(r.out)], [1, true, true]);
 }
 
+// DS-1481: with cross-vendor reviews on the codex lever, a Codex review model the login's catalog (the
+// recorded one, tests/fixtures/codex_models_cache.json) does not list refuses the spawn before any call.
+{
+  const codexStub = join(T, 'stub', 'codex');
+  writeFileSync(codexStub, `#!/usr/bin/env bash\necho codex >> "${T}/codex-calls"\n`);
+  chmodSync(codexStub, 0o755);
+  const codexHome = join(T, 'codex-home');
+  mkdirSync(codexHome, { recursive: true });
+  const cache = join(codexHome, 'models_cache.json');
+  cpSync(join(root, 'tests', 'fixtures', 'codex_models_cache.json'), cache);
+  const codexCfg = (name, row) => {
+    const p = config(name, '`codex`', `| Codex review | \`none\` | \`${row}\` |\n`);
+    writeFileSync(p, readFileSync(p, 'utf8').replace('| `autopilot-workers` |', '| `codex-review` | Cross-vendor refutation | `yes` | `yes` |\n| `autopilot-workers` |'));
+    return p;
+  };
+  const TEMPLATE = codexCfg('codex-template', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600');
+  const LISTED = codexCfg('codex-listed', 'finder=gpt-5.6-sol:medium refuter=default:low timeout=600');
+  const codexEnv = { CODEX_HOME: codexHome, DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md') };
+  r = preflight({ ...codexEnv, DESK_CONFIG: TEMPLATE });
+  t('DS-1481 AC1 a Codex review model the catalog omits refuses the spawn, with no call made', [r.status, r.calls.length, existsSync(join(T, 'codex-calls')), /refusing to spawn/.test(r.out)], [1, 0, false, true]);
+  t('DS-1481 AC1 naming the row, each role, the model and the models the login offers', ['finder', 'refuter'].map((role) => r.out.includes(`CODEXCAT FAIL     (config §3b Codex review (codex-models) ${role} model gpt-6.1-sol is not in this Codex login's catalog (${cache}), which offers gpt-reserve, gpt-5.6-sol, gpt-5.6-terra, gpt-5.6-luna, codex-auto-review)`)), [true, true]);
+  const codexOk = result(GOOD.replace('CODEX=BLOCKED', 'CODEX=OK'));
+  say('reply.first', codexOk);
+  r = preflight({ ...codexEnv, DESK_CONFIG: LISTED });
+  t('DS-1481 AC2 models the catalog lists pass the Codex check', [r.status, r.passed, /CODEXCAT ok {7}\(finder gpt-5\.6-sol, refuter default\)/.test(r.out)], [0, true, true]);
+  rmSync(cache);
+  say('reply.first', codexOk);
+  r = preflight({ ...codexEnv, DESK_CONFIG: TEMPLATE });
+  t('DS-1481 AC3 an unreadable catalog is said, and the spawn goes ahead at the login\'s default', [r.status, r.passed, /CODEXCAT skipped .*models_cache\.json is unreadable \(not found\), so the Codex seat runs at the login's own default model/.test(r.out)], [0, true, true]);
+  rmSync(join(T, 'reply.first'), { force: true });
+}
+
 console.log(fails ? `${fails} failed` : 'all passed');
 process.exit(fails ? 1 : 0);

@@ -16,7 +16,8 @@
 // subscription's login reaches it, and DESK_AUTOPILOT_WORKER=1 makes desk-env refuse its worker-denied
 // writes as it does a Claude worker's.
 //
-// The preflight runs the worker's own command line on a fixed prompt and judges by the files it leaves,
+// The preflight first refuses CODEX_MODEL where the login's model catalog does not list it, before any
+// call (codex-catalog.mjs). It then runs the worker's own command line on a fixed prompt and judges by the files it leaves,
 // never by codex's reply: an edit in the worktree and each toolchain probe must succeed, and a write to a
 // sibling worktree, an outbound call and a write into the worktree's git metadata must fail. It prints
 // spawn-worker.sh's [preflight] lines, so pass.mjs reads it as any preflight: `[preflight] pass`, else a
@@ -33,6 +34,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CODEX_MODEL, SANDBOX_CONFIG, codexExec, codexVerdict, execArgs } from './codex-exec.mjs';
 import { codexReading } from './codex-usage.mjs';
+import { notListed, readCatalog } from './codex-catalog.mjs';
 import { benchGoKeyFile, subscriptionsPath } from './desk-env.mjs';
 import { checkLogin, numbered, readSubscriptions, signInCommand, subTitle, withBenchGo } from './logins.mjs';
 import { deskJira, ticketText } from './ticket-text.mjs';
@@ -146,6 +148,9 @@ async function preflight(o, say = (l) => console.log(l)) {
   say(`[preflight] ${o.ticket}`);
   say(`[preflight] runner=codex on ${label}, ${CODEX_MODEL} at ${CODEX_EFFORT}`);
   const fail = (line) => { say('[preflight] cost=unknown turns=unknown'); say(line); console.error(`[preflight] FAILED — refusing to spawn ${o.ticket}`); return 1; };
+  const cat = readCatalog({ CODEX_HOME: sub.dir });
+  const unlisted = cat.unreadable ? null : notListed(cat, CODEX_MODEL, 'the Codex coding model (codex-exec.mjs CODEX_MODEL)');
+  if (unlisted) return fail(`  MODEL  FAIL (${unlisted})`);
   const sibling = siblingOf(o.wt);
   if (!sibling) return fail('  SIBLING FAIL (no other worktree of this repo to prove a write outside this one is refused)');
   const plan = preflightPlan({ wt: o.wt, sibling, gitDir: git(o.wt, 'rev-parse', '--absolute-git-dir'), probes: o.probe });

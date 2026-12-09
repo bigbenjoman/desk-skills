@@ -304,10 +304,11 @@ export function parseWorkerEffort(items) {
 // `timeout=<seconds>` for every call, read by desk-codex.mjs with the codex lever on. A role or value
 // the row leaves out keeps its default; one desk does not know is refused, naming it. `risky=<effort>`
 // is the finder's effort on a diff touching §3b "Codex risky paths"; left out, it is the finder's own.
+// A model of `default` is null: codex is passed no model and runs at its login's own default.
 //   -> { finder: { model, effort }, refuter: { model, effort }, timeout, risky }, or throws DeskConfigError
 export const CODEX_ROLES = Object.freeze(['finder', 'refuter']);
 export const CODEX_EFFORTS = Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh']);
-export const CODEX_DEFAULTS = Object.freeze({ finder: { model: 'gpt-6.1-sol', effort: 'medium' }, refuter: { model: 'gpt-6.1-sol', effort: 'low' }, timeout: 600 });
+export const CODEX_DEFAULTS = Object.freeze({ finder: { model: null, effort: 'medium' }, refuter: { model: null, effort: 'low' }, timeout: 600 });
 export function parseCodexReview(items) {
   const row = (items ?? []).join(' ').trim();
   const bad = (why) => new DeskConfigError(`desk: config §3b "Codex review" is "${row}" — ${why}want \`none\`, or \`finder=<model>:<effort> refuter=<model>:<effort> timeout=<seconds> [risky=<effort>]\` with an effort of ${CODEX_EFFORTS.join(', ')}. Refusing to guess.`);
@@ -332,7 +333,7 @@ export function parseCodexReview(items) {
     const [model, effort, ...more] = value.split(':');
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model ?? '') || more.length) throw bad(`\`${value}\` is not <model>:<effort>; `);
     if (!CODEX_EFFORTS.includes(effort)) throw bad(`unknown effort \`${effort ?? ''}\`; `);
-    out[key] = { model, effort };
+    out[key] = { model: model === 'default' ? null : model, effort };
   }
   out.risky ??= out.finder.effort;
   return out;
@@ -850,7 +851,7 @@ export const ROWS = Object.freeze([
   v('push-notify', '3b', 'Push notification when a batch needs you', 'yes-no', 'yes', unread),
   v('checkin-times', '3b', 'Check-in times', 'times', '08:00, 17:00', dflt('08:00, 17:00')),
   l('levers', '3b', 'Phase 0 levers', 'lever', ['codex', 'effort'], dflt(['none'])),
-  v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=gpt-6.1-sol:medium refuter=gpt-6.1-sol:low timeout=600', dflt('none')),
+  v('codex-models', '3b', 'Codex review', 'codex-review', 'finder=default:medium refuter=default:low timeout=600', dflt('none')),
   l('codex-risky-paths', '3b', 'Codex risky paths', 'codex-risky-paths', ['src/billing/**', 'prisma/migrations/'], dflt(['none'])),
   v('intake-query', '3b', 'Intake query', 'text', 'project = ABC AND labels = autopilot AND statusCategory = "To Do"', dflt('none')),
   v('expedite-label', '3b', 'Expedite label', 'text', 'expedite', dflt('none')),

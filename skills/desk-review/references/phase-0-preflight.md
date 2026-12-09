@@ -62,6 +62,10 @@ workers deny it, and it is the pattern that posts to the wrong PR when a placeho
   `desk-codex: on subscription <label>` (`#4 Codex Pro`): add `"subscription": "<label>"` to `codex`,
   so the verdict names the subscription that reviewed it. Exit 75 means no Codex login can take the call (the
   subscription is off, a pin names none, or its kind cannot review yet): codex is unusable for this run (below).
+  Exit 78 means config §3b Codex review names a model the Codex login's catalog does not list, and no
+  call ran: codex is unusable for this run too, and the `config fault:` line it printed (the row, the
+  role, the model and the models the login offers) goes to the user, or into a worker's
+  `AUTOPILOT_DONE`, since the row needs one of those models or `default`.
 - **A Claude login or an OpenCode Go subscription can be the reviews subscription.** desk-codex then runs
   every probe, finder and refuter call there (`claude -p`, read-only tools), never on Codex, and each
   call also prints `desk-codex: vendor <claude|opencode-go>` (`settings` adds ` vendor=<v>`). Record

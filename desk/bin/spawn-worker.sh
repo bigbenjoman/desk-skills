@@ -283,6 +283,21 @@ if [ -n "${AUTOPILOT_PREFLIGHT:-}" ]; then
   # The READ check's Read is what the worker reread hook records, under the session's id.
   READ_FILE="$STATE/workers/$TICKET.preflight-read.txt"
   cd "$WT"
+  # A Codex review model its login's catalog does not list refuses the spawn here, before any call and
+  # whatever the preflight lever skips (codex-catalog.mjs check, exit 78). Its line otherwise joins the
+  # checks': ok, or skipped where the catalog is unreadable and the seat runs at the login's default.
+  CAT_LINES=""
+  if [ "$CODEX_PERM" = yes ] && [ -n "$HAVE_CODEX" ] && [ "$(node "$DESK_ENV_CLI" levers codex 2>/dev/null </dev/null || true)" = on ]; then
+    CAT_RC=0
+    CAT_LINES="$(node "$BIN/codex-catalog.mjs" check </dev/null 2>&1)" || CAT_RC=$?
+    if [ "$CAT_RC" = 78 ]; then
+      echo "[preflight] $TICKET"
+      echo "[preflight] cost=unknown turns=unknown"
+      printf '%s\n' "$CAT_LINES"
+      echo "[preflight] FAILED — refusing to spawn $TICKET" >&2
+      exit 1
+    fi
+  fi
   # One line per check; a TOOLn line for every toolchain binary, so a second toolchain (a Python
   # backend beside a JS frontend) is proved to execute, not just the first.
   CHECKS="W_IN=OK or W_IN=BLOCKED  — write the file $WT/.preflight.tmp containing x
@@ -522,6 +537,7 @@ $CHECKS"
   echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
   [ -z "$RETRY_NOTE" ] || echo "$RETRY_NOTE"
   printf '%s' "$LINES"
+  [ -z "$CAT_LINES" ] || printf '%s\n' "$CAT_LINES"
   # No check answered: the CLI's own first line, which pass.mjs matches against a probe start's error to
   # tell a machine-wide start failure from this ticket's (pass/env-outage.mjs).
   grep -qE '^[A-Z0-9_]+=(OK|BLOCKED)' <<< "$RESULT" || echo "[preflight] said: $(printf '%s\n' "$RESULT" | grep -m 1 . | cut -c1-200 || true)"

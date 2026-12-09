@@ -30,7 +30,8 @@
 // An arm runs on claude unless it carries a `runner` (a caller's arm, such as bench-arm3.mjs's Codex
 // sides): runner(task, arm, wt, settingsFile, opts, dir) -> { ok, why, cost, tokens, attempts, ranAt,
 // extra, stopArm }, `extra` being more fields for result.json and `stopArm`, when set, why this arm
-// starts no further run in this invocation.
+// starts no further run in this invocation. An arm's `refuse(env)`, where it has one, is asked before
+// any of its runs, the quota guard's reading included: a reason it returns stops that arm alone.
 //
 // Each weekly allowance is guarded too (bench-quota.mjs): before a run, the account it spends is read,
 // and the bench stops, naming the account, at the per-computer cap of points it may use in one weekly
@@ -452,6 +453,8 @@ export function runBench(opts, log = () => {}) {
       if (!guard.stopped && armStops.has(arm.name)) return { arm: arm.name, status: 'not run', why: `stopped: ${armStops.get(arm.name)}`, dir: null };
       // The guard reads the account the run spends, so an arm with its own environment gives it here too.
       const env = arm.env ? arm.env(armEnv()) : armEnv();
+      const refused = arm.refuse?.(env) ?? null;
+      if (refused) { armStops.set(arm.name, refused); log(`stopped ${arm.name}: ${refused}`); return { arm: arm.name, status: 'not run', why: `stopped: ${refused}`, dir: null }; }
       const paid = guard.begin({ vendor: Q.armVendor(arm), env, id: `${dir}@${new Date().toISOString()}`, label: `${task.id} (${arm.name})`, fields: { task: task.id, arm: arm.name }, arm });
       if (paid.notRun) return { arm: arm.name, ...paid.notRun };
       log(`run ${task.id} (${arm.name})`);

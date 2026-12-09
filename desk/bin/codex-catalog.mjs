@@ -1,0 +1,69 @@
+#!/usr/bin/env node
+// The models a Codex login offers, read from the catalog codex keeps in that login's folder
+// (models_cache.json under CODEX_HOME, else ~/.codex), so a configured model the login does not list is
+// refused before any call, naming where it was configured and the models the login offers.
+//
+//   node codex-catalog.mjs check     config §3b Codex review's models against its review login's catalog
+//   node codex-catalog.mjs default   the catalog's default model (its first by priority), for /desk-setup
+//
+// `check` prints one preflight line (spawn-worker.sh): `CODEXCAT ok`, `skipped` where there is nothing to
+// check (the reviews run on claude, no Codex login can take them, or the row cannot be read) or the
+// catalog is unreadable, in which case desk-codex runs every role at the login's own default model; or
+// `FAIL` naming each role's unlisted model, exit 78. `default` prints nothing where the catalog is unreadable.
+// Exit: 0 · 78 a configured model the catalog does not list · 2 usage or an unreadable config row.
+import { readFileSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const catalogPath = (env = process.env) => join(env.CODEX_HOME || join(homedir(), '.codex'), 'models_cache.json');
+
+// -> { path, models: [slug, …] in the catalog's priority order } | { path, unreadable: why }
+export function readCatalog(env = process.env) {
+  const path = catalogPath(env);
+  let j;
+  try { j = JSON.parse(readFileSync(path, 'utf8')); } catch (e) { return { path, unreadable: e.code === 'ENOENT' ? 'not found' : e.message.split('\n')[0] }; }
+  const rows = Array.isArray(j?.models) ? j.models.filter((m) => typeof m?.slug === 'string' && m.slug) : [];
+  if (!rows.length) return { path, unreadable: 'it lists no models' };
+  const rank = (m) => (Number.isFinite(m.priority) ? m.priority : Infinity);
+  return { path, models: [...rows].sort((a, b) => rank(a) - rank(b)).map((m) => m.slug) };
+}
+
+export const unreadableLine = (cat) => `this Codex login's model catalog ${cat.path} is unreadable (${cat.unreadable})`;
+
+// The line refusing `model`, which `what` names (`config §3b Codex review (codex-models) finder model`),
+// where the catalog does not list it; null where it does, or where no model is set.
+export const notListed = (cat, model, what) => (!model || cat.models.includes(model) ? null
+  : `${what} ${model} is not in this Codex login's catalog (${cat.path}), which offers ${cat.models.join(', ')}`);
+
+export const REVIEW_ROW = 'config §3b Codex review (codex-models)';
+
+const isMain = (() => {
+  try { return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); }
+  catch { return false; }
+})();
+
+async function check() {
+  const E = await import('./desk-env.mjs');
+  const { codexCallLogin } = await import('./codex-login.mjs');
+  let cfg;
+  try { cfg = E.codexReview(); } catch (e) { console.log(`  CODEXCAT skipped  (the row could not be read: ${e.message})`); process.exit(2); }
+  let pick;
+  try { pick = codexCallLogin({ slug: E.repoSlug() }); } catch (e) { pick = { dead: `the review logins could not be read (${e.message})` }; }
+  if (pick.dead) { console.log(`  CODEXCAT skipped  (${pick.dead}, so no Codex model runs)`); return; }
+  if (pick.runner !== 'codex') { console.log(`  CODEXCAT skipped  (the reviews run on ${pick.sub?.tool ?? 'claude'}, so no Codex model runs)`); return; }
+  const cat = readCatalog(pick.env);
+  if (cat.unreadable) { console.log(`  CODEXCAT skipped  (${unreadableLine(cat)}, so the Codex seat runs at the login's own default model)`); return; }
+  const faults = ['finder', 'refuter'].map((r) => notListed(cat, cfg[r].model, `${REVIEW_ROW} ${r} model`)).filter(Boolean);
+  if (!faults.length) { console.log(`  CODEXCAT ok       (finder ${cfg.finder.model ?? 'default'}, refuter ${cfg.refuter.model ?? 'default'})`); return; }
+  for (const f of faults) console.log(`  CODEXCAT FAIL     (${f})`);
+  process.exit(78);
+}
+
+if (isMain) {
+  const cmd = process.argv[2];
+  // Not awaited: a module check imports may import this one, which must have finished evaluating.
+  if (cmd === 'check' && process.argv.length === 3) check();
+  else if (cmd === 'default' && process.argv.length === 3) { const cat = readCatalog(); if (!cat.unreadable) console.log(cat.models[0]); }
+  else { console.error('usage: codex-catalog.mjs check | default'); process.exit(2); }
+}
