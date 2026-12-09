@@ -3286,8 +3286,9 @@ const repoName = (repos, slug) => repos.find((r) => r.slug === slug)?.name ?? sh
 // one); `workers` is null for Codex, whose calls desk does not count per login; `check` is the account
 // check's entry, null with none; `use` is { def, pinned: [repo name] }, `def` the tool's default login.
 // A Claude row's `multi` is true while the file pins accounts: a found folder the check left out is then
-// not set up, never just signed out.
-function usageTable(repos, now, checked = null) {
+// not set up, never just signed out. `keep` names the folders desk-q's add flow is waiting on a sign-in
+// for, listed though they hold none yet (logins.mjs notALogin).
+function usageTable(repos, now, checked = null, keep = []) {
   const dirs = stateDirs({ self: usageDir() });
   const multi = pinnedFile();
   const missing = (l) => (l.source !== 'found' ? null : multi && l.tool === 'claude' ? { state: 'not set up', why: 'signed out' } : { state: 'signed out' });
@@ -3298,11 +3299,11 @@ function usageTable(repos, now, checked = null) {
     pinned: l.tool === 'claude' ? pinnedTo(uses, l).map((s) => repoName(repos, s.slug)) : [] });
   // With accounts pinned every account has a row, its folder there or not: a pinned account whose folder
   // is gone shows as not signed in, with the command that signs it in (and makes the folder).
-  const listed = claudeLogins();
+  const listed = claudeLogins(process.env, { keep });
   const gone = multi ? readSubscriptions(subscriptionsPath()).logins.filter((l) => l.tool === 'claude' && l.account && !listed.some((o) => o.dir === l.dir)) : [];
   const claude = [...listed, ...gone].map((l) => ({ tool: 'claude', login: l, plan: accountOf(l).plan, reading: readUsage({ dirs, login: l, now }), out: holdOut(repos, l, now),
     workers: runningOn(repos, l, { split: true }), check: checkOf(l), use: useOf(l), multi }));
-  const codex = codexLogins().map((l) => codexReading(l, now)).map((x) => ({ tool: 'codex', login: x.login, plan: accountOf(x.login).plan, reading: x.claude,
+  const codex = codexLogins({ keep }).map((l) => codexReading(l, now)).map((x) => ({ tool: 'codex', login: x.login, plan: accountOf(x.login).plan, reading: x.claude,
     out: x.until != null ? { at: x.until, type: x.reading.five_hour?.limited ? 'five_hour' : 'seven_day' } : null,
     workers: null, check: checkOf(x.login), use: useOf(x.login) }));
   // One login of a tool is its default, whatever the file says.
@@ -3793,7 +3794,7 @@ function addPanel(a, w) {
 // (loginRow), null with none. `selected` is the selected row's id. `refused` ({ id, text }) is why c or
 // r could not use a row, which that row shows.
 function usageParts(repos, { now = Date.now(), width = null, checked = null, adding = null, picking = null, drop = null, menu = null, refused = null, selected = null } = {}) {
-  const u = usageTable(repos, now, checked);
+  const u = usageTable(repos, now, checked, adding ? [adding.login.dir, adding.first?.next.dir].filter(Boolean) : []);
   const t = { ...u, claude: u.claude.filter((x) => !isAdding(adding, x)), codex: u.codex.filter((x) => !isAdding(adding, x)), all: u.all.filter((x) => !isAdding(adding, x)) };
   const w = width ?? 104;
   const cols = usageCols(width);

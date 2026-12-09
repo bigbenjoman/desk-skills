@@ -153,6 +153,44 @@ t('issue-1780 AC3 check --json: each Claude login\'s untrusted repos', JSON.stri
 c = await cli('check');
 t('issue-1780 AC3 check names a login that trusts every repo', c.out.split('\n').includes('claude login-2 trusts every configured repo'), true);
 t('issue-1780 AC3 and one that does not, with the command for each', c.out.includes(`claude login-9 has not trusted o__alpha; run once in a terminal:\n  o__alpha: cd ${CKA} && CLAUDE_CONFIG_DIR=~/.claude-logins/login-9 claude, then choose "Yes, I trust this folder", and exit`), true);
+// DS-1459: a folder under the logins folder with no sign-in, or named *.lock, *.tmp or *.bak, is no login.
+// Beside them: `empty` (no sign-in) and login-9 (signed in), both found above.
+const CL = join(H, '.claude-logins'), XL = join(H, '.codex-logins');
+mkdirSync(join(CL, 'gmail.lock'), { recursive: true });
+writeFileSync(join(CL, 'gmail.lock', '.claude.json'), '{"numStartups":1}');
+claudeIn(join(CL, 'signed.bak'), 'bak@example.com', 'Pro');
+mkdirSync(join(CL, 'keyed'), { recursive: true });
+writeFileSync(join(CL, 'keyed', '.credentials.json'), '{}');
+mkdirSync(join(XL, 'labelled'), { recursive: true });
+writeFileSync(join(XL, 'labelled', 'desk-label'), 'new\n');
+mkdirSync(join(XL, 'authed'), { recursive: true });
+writeFileSync(join(XL, 'authed', 'auth.json'), '{}');
+const fileSubs = parseSubscriptions(FILE);
+const foundOf = (tool, opts) => toolLogins(tool, fileSubs, [], opts).filter((l) => l.source === 'found').map((l) => `${l.name}:${l.rule}`).join();
+t('DS-1459 AC1 AC2 AC4 only a signed-in folder with an ordinary name is found, on standby', foundOf('claude'), 'keyed:standby,login-9:standby');
+t('DS-1459 AC1 a Codex folder is found only once it holds auth.json', foundOf('codex'), 'authed:standby');
+t('DS-1459 a folder the add flow keeps is listed while it waits on its sign-in', foundOf('codex', { keep: [join(XL, 'labelled')] }), 'authed:standby,labelled:standby');
+writeFileSync(CALLS, '');
+const skipCheck = checkLogins(fileSubs, fakes);
+t('DS-1459 AC1 the check neither lists nor calls claude on a folder that is no login', `${skipCheck.logins.map((l) => l.name).filter((n) => /lock|bak|empty/.test(n))} ${/gmail\.lock|signed\.bak|empty/.test(readFileSync(CALLS, 'utf8'))}`, ' false');
+t('DS-1459 AC3 each skipped folder with why', L.skippedFolders('claude', fileSubs.logins, fileSubs.removed).map((s) => `${s.name}: ${s.why}`).join('; '),
+  'empty: it holds no sign-in; gmail.lock: its name ends in .lock; signed.bak: its name ends in .bak');
+// list migrates this older-rules file and keeps a dated copy; both are undone below for the checks after.
+const subsBefore = readFileSync(SUBS, 'utf8');
+c = await cli('list');
+t('DS-1459 AC3 desk-env logins list prints one line per skipped folder', c.out.split('\n').filter((l) => l.startsWith('skipped ')).join('\n'), [
+  'skipped claude folder ~/.claude-logins/empty: it holds no sign-in, so it is not a subscription',
+  'skipped claude folder ~/.claude-logins/gmail.lock: its name ends in .lock, so it is not a subscription',
+  'skipped claude folder ~/.claude-logins/signed.bak: its name ends in .bak, so it is not a subscription',
+  'skipped codex folder ~/.codex-logins/labelled: it holds no sign-in, so it is not a subscription',
+].join('\n'));
+c = await cli('check');
+t('DS-1459 AC3 and so does check, with no note asking to sign in to one', `${c.out.includes('skipped claude folder ~/.claude-logins/gmail.lock: ')} ${/gmail\.lock (is|has)|signed\.bak (is|has)|\bempty is/.test(c.out)}`, 'true false');
+c = await cli('check', '--json');
+t('DS-1459 AC3 check --json names them under skipped', JSON.parse(c.out).skipped.map((s) => `${s.tool}:${s.name}`).join(), 'claude:empty,claude:gmail.lock,claude:signed.bak,codex:labelled');
+for (const d of [join(CL, 'gmail.lock'), join(CL, 'signed.bak'), join(CL, 'keyed'), join(XL, 'labelled'), join(XL, 'authed')]) rmSync(d, { recursive: true });
+for (const n of readdirSync(dirname(SUBS)).filter((x) => x.startsWith('subscriptions.md.bak-'))) rmSync(join(dirname(SUBS), n));
+writeFileSync(SUBS, subsBefore);
 // DS-532 AC8: a Codex auth.json with an id_token, an access token and a refresh token; the check's JSON
 // carries the id_token's email and plan, and neither other token's text.
 const ACCESS = ['access', 'fixture0token0never0shown'].join('-'), REFRESH = ['refresh', 'fixture0token0never0shown'].join('-');
