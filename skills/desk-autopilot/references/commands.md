@@ -114,6 +114,12 @@ name with its plan as its logs record it, its 5-hour use and reset (or that its 
 login's own folder (`codex-usage.mjs`), at no token cost, so a login with no recent call shows its
 last reading; a window past its reset shows no reading.
 
+`node ~/.claude/desk/bin/quota-calib.mjs run --login <name> --arm <name>=<model> [--arm …]` measures
+how much of that login's weekly allowance each token type costs on each model, and writes the weights
+to `quota-weights.json` in the usage dir. Only a person starts it, on a login nothing else is using,
+within the bench cap (`docs/guide/benchmarks.md`, "Calibrating quota weights"). A pass, the
+supervisor or a schedule never runs it, and it refuses to start inside one.
+
 `node ~/.claude/desk/bin/go-usage.mjs readings` prints each OpenCode Go subscription by number and
 name, with its account, plan and model, whether OpenCode refused its key, its 5-hour, 7-day and
 monthly use and reset times, and why desk would start nothing on it, where it would not. The use is the allowance ledger's (`bench-quota.mjs`), the bench's and

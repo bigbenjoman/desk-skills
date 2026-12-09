@@ -93,7 +93,8 @@ export const noRunner = (account) => `${account.name} has no runner that sends i
 // The stop for a reading that cannot be trusted, before a run or (`when`) after one.
 export const unreadable = (account, why, when = '') => `the ${account.label} quota is unreadable for ${account.name}${when}: ${why}`;
 
-const staleWhy = (age) => `its newest weekly reading is ${Math.round(age / 60000)} minutes old, past the ${FRESH_MS / 60000}-minute freshness window`;
+const STALE = 'freshness window';
+const staleWhy = (age) => `its newest weekly reading is ${Math.round(age / 60000)} minutes old, past the ${FRESH_MS / 60000}-minute ${STALE}`;
 
 // A reading's weekly window as { used (percent), resetsAt (s), at (ms) }, or { why } naming what makes it
 // unreadable. A missing reading is never zero.
@@ -229,14 +230,21 @@ export function runPoints(before, after) {
   return { points: round1(Math.max(0, after.used - before.used)), resetsAt: before.resetsAt };
 }
 
-// Whether a run may start.  -> null | why it may not
-export function gate({ account, reading, used, settings }) {
-  if (reading.why) return unreadable(account, reading.why);
-  if (used >= settings.cap) return `the bench has used ${used} of its ${settings.cap}-point cap of ${account.name}'s weekly allowance this week`;
+// Whether a run may start, and which guard stops it: `freshness` (the reading is older than FRESH_MS),
+// `reading` (it is missing or cannot be trusted otherwise), `cap` or `reserve`. `next` is the points the
+// run is expected to take: a run that would pass the cap or go under the reserve stops before it starts.
+//   -> null | { guard, why }
+export function gateGuard({ account, reading, used, settings, next = 0 }) {
+  if (reading.why) return { guard: reading.why.includes(STALE) ? 'freshness' : 'reading', why: unreadable(account, reading.why) };
+  if (used >= settings.cap) return { guard: 'cap', why: `the bench has used ${used} of its ${settings.cap}-point cap of ${account.name}'s weekly allowance this week` };
+  if (next > 0 && used + next > settings.cap) return { guard: 'cap', why: `the bench has used ${used} of its ${settings.cap}-point cap of ${account.name}'s weekly allowance this week, and the next run would take about ${round1(next)} more` };
   const left = round1(100 - reading.used);
-  if (left < settings.reserve) return `${account.name} has ${left}% of its weekly allowance left, under the ${settings.reserve}% interactive reserve`;
+  if (left < settings.reserve) return { guard: 'reserve', why: `${account.name} has ${left}% of its weekly allowance left, under the ${settings.reserve}% interactive reserve` };
+  if (next > 0 && left - next < settings.reserve) return { guard: 'reserve', why: `${account.name} has ${left}% of its weekly allowance left, and the next run would take about ${round1(next)} of it, under the ${settings.reserve}% interactive reserve` };
   return null;
 }
+//   -> null | why it may not
+export const gate = (o) => gateGuard(o)?.why ?? null;
 
 // The points line printed at every stop and in the report.
 export const pointsLine = (account, used, settings, reading) =>
@@ -244,9 +252,10 @@ export const pointsLine = (account, used, settings, reading) =>
 
 // Before one run: reads the account, and either says why the run may not start or records its ledger
 // line. `fields` sit in that line after the account's name. An OpenCode Go run needs the plan table
-// (`plans`, as bench-report.mjs's loadPlans returns it) and its `arm`.
-//   -> { line, why } | { line, before, entry }
-export function startRun({ account, settings, ledger = ledgerPath(), env = process.env, id, fields = {}, plans, arm, now = Date.now() }) {
+// (`plans`, as bench-report.mjs's loadPlans returns it) and its `arm`. `next` is the points a metered
+// run is expected to take (gateGuard); a stop on a metered account names its `guard`.
+//   -> { line, why, guard? } | { line, before, entry }
+export function startRun({ account, settings, ledger = ledgerPath(), env = process.env, id, fields = {}, plans, arm, now = Date.now(), next = 0 }) {
   if (!metered(account.vendor) && typeof arm?.runner !== 'function') return { line: `quota: ${account.name}: no runner`, why: noRunner(account) };
   if (account.vendor === GO) return goStart({ account, settings, ledger, id, fields, plans, arm, now });
   if (!metered(account.vendor)) return limitStart({ account, ledger, id, fields, now });
@@ -254,8 +263,8 @@ export function startRun({ account, settings, ledger = ledgerPath(), env = proce
   const before = readWeekly(account, { env });
   const used = benchUsed(readLedger(ledger), account, before);
   const line = pointsLine(account, used, settings, before);
-  const why = gate({ account, reading: before, used, settings });
-  if (why) return { line, why };
+  const stop = gateGuard({ account, reading: before, used, settings, next });
+  if (stop) return { line, why: stop.why, guard: stop.guard };
   const entry = { id, account: account.key, name: account.name, ...fields, resetsAt: before.resetsAt, before: before.used, after: null, points: null, at: new Date().toISOString(), pid: process.pid, ...(closes.length ? { closes } : {}) };
   record(entry, ledger);
   return { line, before, entry };

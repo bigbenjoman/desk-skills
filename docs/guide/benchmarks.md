@@ -126,6 +126,41 @@ tokens come from the session's own log. Its USD figure is claude's pricing at An
 is kept as `claude_priced_usd`, its `cost` is null, and it spends none of `--total-budget-usd`. On
 OpenCode Go, the proxy also records each response's `usage.opencode.allowance` for the guard.
 
+**Calibrating quota weights.** `quota-calib.mjs` measures how much of one Claude login's weekly
+allowance a token of each type costs on each model, so a cheaper model's saving can be counted in
+quota rather than dollars:
+
+```
+node quota-calib.mjs run --login <name> --arm <name>=<model> [--arm …] [--rounds <n>] [--calls <n>] [--gap-s <s>] [--drift <points>]
+node quota-calib.mjs fit <run file>
+```
+
+Each round runs three chunks per arm, each of `--calls` (default 4) `claude -p` calls on the login:
+`output` (about 20k tokens written), `input` (about 90k tokens of fresh input) and `cached` (the same
+90k tokens again, read from the cache). Each chunk is a run under the bench guard above: a fresh probe
+before and after it, its line in `bench-quota.jsonl`, and a stop before any chunk that would pass the
+cap or go under the reserve (it expects what the arm's last chunk of that kind took, or one point
+before any has run), or whose reading is missing or past the 30-minute freshness window. The stop
+names the guard: `cap`, `reserve`, `freshness` or `reading`. The weekly reading moves in whole steps,
+so set the cap for the run: every chunk should move the reading, or the fit has only rounding to go
+on.
+
+It refuses a login anything else is using, naming each: a ticket running on it in any batch (a worker
+here or a cloud session), a base fix, or a live session in that login's agent registry. Between
+chunks it waits `--gap-s` (default 60) seconds, and the reading before the next chunk, and one more
+after the last, is the idle-drift check: a rise of more than `--drift` points (default 0) while none
+of its chunks ran aborts the run with no weights written. So does a failed chunk or a weekly reset
+mid-run. Only a person starts it: it refuses inside an autopilot worker, a pass the supervisor started,
+or a cloud or scheduled Claude session.
+
+Each chunk's tokens by model and type, and the readings around it, go to
+`<usage dir>/quota-calib/<run>.jsonl`. The fit is least squares on the rise since the run's first
+reading, with a constant per chunk for the probes' own use, and the weights (weekly percent per
+million tokens) go to `<usage dir>/quota-weights.json` under the login's name, with `fitted_at`, each
+weight's standard error, and `loose`: the weights whose 95% interval is wider than 5% of them, usually
+fresh input, which claude mostly caches. A type no chunk used is `null`. A fit that cannot tell two
+weights apart, or that puts one below zero, writes nothing.
+
 **`bench-build.mjs`** writes that task set from merged PRs. For each one it records the base and
 merge commits and the ticket its title or branch names. It keeps the ticket's key, size, summary and
 description as they read when the PR's first commit was authored: later edits are undone from the
