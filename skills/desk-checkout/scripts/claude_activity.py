@@ -398,7 +398,7 @@ def section_share():
     except (ValueError, KeyError, TypeError):
         return None, f"desk-env get {SECTION_ROW} printed no row"
     if row.get("errors"):
-        return None, "; ".join(str(e) for e in row["errors"])
+        return None, "; ".join(str(e.get("error", e)) if isinstance(e, dict) else str(e) for e in row["errors"])
     raw, note = (row.get("value"), "set") if row.get("set") else (row.get("default"), "unset, its default")
     if not re.fullmatch(r"\d+", str(raw or "").strip()):
         return None, f"{SECTION_ROW} reads {raw!r}, not a whole number"

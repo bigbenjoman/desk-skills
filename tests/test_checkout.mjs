@@ -316,7 +316,7 @@ lacks('DS-1511 AC5 and no row error', co, 'section share: not read');
   withShare('0');
   has('DS-1511 AC2 a share of 0 gives no item a section', script('claude_activity.py', '--day', DAY).stdout, 'section share: 0% (config §3b Check-out section share, set); 0% turns sections off, so every item keeps one bullet');
   withShare('lots');
-  has('DS-1511 a share that is not a whole number is named, and no item gets a section', script('claude_activity.py', '--day', DAY).stdout, 'section share: not read (');
+  has('DS-1511 a share that is not a whole number is named by desk-env\'s own message, and no item gets a section', script('claude_activity.py', '--day', DAY).stdout, 'section share: not read ("lots" is not a whole number); every item keeps one bullet');
   withShare('150');
   has('DS-1511 a share over 100 is named, never clamped', script('claude_activity.py', '--day', DAY).stdout, 'section share: not read (checkout-section-share reads 150, over 100); every item keeps one bullet');
   writeFileSync(cfgFile, saved);
