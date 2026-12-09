@@ -271,7 +271,7 @@ export function parseCloudEnv(raw) {
 // the caller to name, and is never on.
 //   leverRow -> { on: [lever], unknown: [name], auto, trial: [lever], invalid: message | null }
 //   parseLevers -> { on, unknown }
-export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'progress-budget', 'question-handling', 'review-reuse', 'worker-model', 'wrappers']);
+export const LEVERS = Object.freeze(['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'ledger', 'ledger-record', 'liveness-lock-aware', 'memory', 'preflight', 'progress-budget', 'question-handling', 'review-reuse', 'start-text', 'worker-model', 'wrappers']);
 // A model lever's baseline arm (lever-registry.mjs `model`): the model §3b Worker models names for the
 // start, so a ticket on it runs as it would with no trial. Every other value is a model name.
 export const MODEL_BASELINE = 'config';
@@ -359,6 +359,28 @@ export function parseCodexReview(items) {
   }
   out.risky ??= out.finder.effort;
   return out;
+}
+
+// Config §3 "opencode-go": the OpenCode Go models that may be sent repo content, one span each as
+// `<model> <eu|us> zero-retention`, the model as OpenCode names it (an `opencode-go/` prefix is taken).
+// Unset or `no` names none, so every OpenCode Go start is refused. A span in another region, or without
+// the zero-retention mark, is refused, naming it.
+//   -> [{ model, region }], or throws DeskConfigError
+const GO_REGIONS = Object.freeze(['eu', 'us']);
+const ZERO_RETENTION = 'zero-retention';
+export function parseOpencodeGo(items) {
+  const spans = [].concat(items ?? []).map((s) => String(s).trim()).filter(Boolean);
+  if (!spans.length || (spans.length === 1 && /^no$/i.test(spans[0]))) return [];
+  const bad = (span, why) => new DeskConfigError(`desk: config §3 opencode-go span \`${span}\` ${why} — want \`no\`, or one span per model as \`<model> <${GO_REGIONS.join('|')}> ${ZERO_RETENTION}\`, e.g. \`kimi-k3.1-pro eu ${ZERO_RETENTION}\`. Refusing to guess.`);
+  return spans.map((span) => {
+    const words = span.split(/\s+/);
+    if (!words.some((w) => w.toLowerCase() === ZERO_RETENTION)) throw bad(span, `has no \`${ZERO_RETENTION}\` mark, so the model may keep what it is sent;`);
+    const [named, region, mark] = words;
+    const model = named.replace(/^opencode-go\//, '');
+    if (words.length !== 3 || mark.toLowerCase() !== ZERO_RETENTION || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model)) throw bad(span, 'is not one model, its region and the mark;');
+    if (!GO_REGIONS.includes(region.toLowerCase())) throw bad(span, `has region \`${region}\`, and only ${GO_REGIONS.join(' or ')} is allowed;`);
+    return { model, region: region.toLowerCase() };
+  });
 }
 
 // The items of a path-glob row that are not a repo path glob: empty, holding a space, absolute, or with
@@ -690,6 +712,7 @@ export const TYPES = Object.freeze({
   'cloud-env': refusing(parseCloudEnv),
   'codex-review': cell(refusing(parseCodexReview)),
   'codex-risky-paths': cell(refusing(parseCodexRiskyPaths)),
+  'opencode-go': cell(refusing(parseOpencodeGo)),
   'spawn-gate': matching('a spawn gate', () => true, spawnGateOf),
   'file-budget': cell({ parse(items) { const r = fileBudget(items); return r.bad ? fail(r.bad) : ok(r); } }, false),
   'git-author': cell({ parse(items) { const a = gitAuthorOf(items); return a === undefined ? fail(`"${items.join(' | ')}" is not \`Name <email>\` or \`Name\` / \`email\``, true) : ok(a); } }),
@@ -807,7 +830,8 @@ export const ROWS = Object.freeze([
   p('pr-self-review-comment'), p('pr-review-others'), p('pr-reply'), p('pr-request-review'), p('pr-ready'),
   p('pr-auto-merge', forces(settledBy('repo-merge-settings', { clause: AUTO_MERGE_OFF }, 'no', 'gh pr merge --auto cannot arm where the repo has auto-merge off'))),
   p('pr-merge-green'), p('merge-feedback-first'), p('pr-update-branch'), p('pr-close-superseded'),
-  p('pr-conflict-unreviewed'), p('pr-conflict-reviewed'), p('ci-rerun'), p('codex-review'), p('ci-protection'),
+  p('pr-conflict-unreviewed'), p('pr-conflict-reviewed'), p('ci-rerun'), p('codex-review'),
+  p('opencode-go', { type: 'opencode-go', example: 'kimi-k3.1-pro eu zero-retention' }), p('ci-protection'),
   p('gh-close-linked-issue'), p('gh-issue-close'), p('gh-issue-create'), p('gh-issue-comment'), p('gh-issue-edit'),
   // §3 Autopilot
   p('autopilot-workers'), p('autopilot-worker-mode', { type: 'text', example: 'dontAsk' }), p('autopilot-merge'), p('merge-hold-routine'),

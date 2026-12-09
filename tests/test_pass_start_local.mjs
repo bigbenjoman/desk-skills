@@ -177,8 +177,11 @@ const spawnCtx = (state, extra = {}) => {
   const subsFile = join(U, 'subscriptions.md');
   writeFileSync(subsFile, ['| Tool | Name | Folder | Rule |', '|---|---|---|---|', `| \`opencode-go\` | \`plus\` | \`${keyFile}\` | \`unused\` |`, '',
     '| Name | Account | Plan | Model |', '|---|---|---|---|', `| \`plus\` | \`-\` | \`Go Plus\` | \`${EP}\` |`, ''].join('\n'));
-  const was = { usage: process.env.DESK_USAGE_DIR, subs: process.env.DESK_SUBSCRIPTIONS };
-  Object.assign(process.env, { DESK_USAGE_DIR: U, DESK_SUBSCRIPTIONS: subsFile });
+  // The repo's config §3 opencode-go row names the model (DS-1452), so its content may go to it.
+  const configFile = join(U, 'config.md');
+  writeFileSync(configFile, '## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| `opencode-go` | models | `no` | `kimi-k3.1-pro eu zero-retention` |\n');
+  const was = { usage: process.env.DESK_USAGE_DIR, subs: process.env.DESK_SUBSCRIPTIONS, config: process.env.DESK_CONFIG };
+  Object.assign(process.env, { DESK_USAGE_DIR: U, DESK_SUBSCRIPTIONS: subsFile, DESK_CONFIG: configFile });
   const loginDir = join(T, 'login-ds1277');
   mkdirSync(loginDir, { recursive: true });
   const { ctx, rec } = spawnCtx(state, { loginDirOf: () => loginDir, ownLogin: { dir: resolve(loginDir), configDir: loginDir } });
@@ -189,7 +192,7 @@ const spawnCtx = (state, extra = {}) => {
   t('DS-1277 AC4 the resume runs on the subscription it started on: its key file and model', j(rec.spawns.map((s) => [s.args.at(-1), s.env.AUTOPILOT_GO_KEY, s.env.AUTOPILOT_MODEL])),
     j([['preflight', keyFile, EP], ['sid-go', keyFile, EP]]));
   t('DS-1277 AC4 its report line names the subscription', ctx.report.spawned[0]?.includes('session sid-go port=3238 on #1 Go Plus;'), true);
-  for (const [k, v] of [['DESK_USAGE_DIR', was.usage], ['DESK_SUBSCRIPTIONS', was.subs]]) if (v == null) delete process.env[k]; else process.env[k] = v;
+  for (const [k, v] of [['DESK_USAGE_DIR', was.usage], ['DESK_SUBSCRIPTIONS', was.subs], ['DESK_CONFIG', was.config]]) if (v == null) delete process.env[k]; else process.env[k] = v;
 }
 
 // AC3: a killed worker whose worktree has gone is marked failed and nothing starts.

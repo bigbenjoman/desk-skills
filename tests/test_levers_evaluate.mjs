@@ -105,7 +105,7 @@ t('AC14 the evidence file holds every row the evaluation read, with the excluded
 t('AC14 the row holds the evidence file\'s sha256', a1.evidence_sha256, createHash('sha256').update(readFileSync(join(stateOf(A1), a1.evidence_file))).digest('hex'));
 t('AC14 the transition cites the same evaluation and file', [e.eval_id, e.evidence_file, e.evidence_sha256], [a1.eval_id, a1.evidence_file, a1.evidence_sha256]);
 const a1all = evalsOf(A1);
-t('AC13 every trialled lever gets one row, holds included', a1all.map((x) => x.lever).sort(), ['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'memory', 'preflight', 'question-handling', 'review-reuse', 'worker-model', 'wrappers']);
+t('AC13 every trialled lever gets one row, holds included', a1all.map((x) => x.lever).sort(), ['codex', 'effort', 'failure-class', 'finder-model', 'handoff-threshold', 'memory', 'preflight', 'question-handling', 'review-reuse', 'start-text', 'worker-model', 'wrappers']);
 t('AC13 a quality-risk lever with no state recorded is on trial and weighed', a1all.filter((x) => x.layer === 'quality-risk').map((x) => [x.state, x.reason_code]), [['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample'], ['trial', 'below_min_sample']]);
 const pre = a1all.find((x) => x.lever === 'preflight');
 t('AC13 a hold carries its reason code and what would change it next', [pre.decision, pre.reason_code, pre.next.needs], ['hold', 'below_min_sample', '30 more merged tickets in the smaller arm']);
@@ -506,7 +506,7 @@ t('AC15 the first of four passes evaluates; the rest find today done', passes, [
 const pooled = jsonl(join(T, 'home', '.desk-autopilot', 'levers', 'pooled-evals.jsonl'));
 t('AC15 the pooled estimates are written once that day, across the four repos', [pooled.filter((p) => p.lever === 'wrappers').length, pooled.find((p) => p.lever === 'wrappers')?.n, pooled.find((p) => p.lever === null)?.repos.length], [1, { on: 32, off: 32, outcomes: { on: 32, off: 32 } }, 4]);
 t('AC15 every repo got its rows from that one run', ['one', 'two', 'three', 'four'].map((n) => evalsOf(`acme__${n}`).filter((x) => x.lever === 'wrappers').length), [1, 1, 1, 1]);
-t('AC15 its line names what it did', /^levers evaluate: 44 lever row\(s\) across 4 repo\(s\); no change$/.test(first.line), true);
+t('AC15 its line names what it did', /^levers evaluate: 48 lever row\(s\) across 4 repo\(s\); no change$/.test(first.line), true);
 t('AC15 the next day it runs again', evaluateDue({ now: NOW + DAY, configRoot, tz: 'UTC', rowsFor }).status, 'ran');
 
 // ---- review findings: each guarded -------------------------------------------------------------------------------------------------------------------
@@ -1476,6 +1476,24 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   const viaPins = costEstimate(mix.map((r, i) => ({ cost: r.cost, on: r.on, slug: 'a', size: 'S', admitted_at: at(-10), merged_at: at(-1), key: `X-${i}`, pin: { arms: { wrappers: r.on ? 'on' : 'off', memory: r.factorial.memory ? 'on' : 'off' } } })), { seed: 'ac12', scope: 'repo', lever: 'wrappers', registry: FAC });
   t('AC12 the evaluation\'s cost estimate reads the factorial arms from each ticket\'s pin', Math.abs(viaPins.ratio - 1) < 0.05, true);
   t('AC12 a factorial arm no ticket varies on is left out, so the fit stands', Math.abs(costRatio(doubled.map((r) => ({ ...r, factorial: { memory: 1 } }))) - 2) < 0.05, true);
+}
+
+// DS-1437: the start-text lever is weighed on desk text bytes per start (the system prompt, first message,
+// --agents file and desk skill files read before the first edit), over the starts that recorded all four,
+// and its row reports each arm's bytes per start.
+{
+  const { MECHANISMS, startTextReport } = await import('../desk/bin/levers-evaluate.mjs');
+  const s = (sys, prompt, agents, read) => ({ system_bytes: sys, prompt_bytes: prompt, agents_bytes: agents, desk_read_bytes: read });
+  const row = { start_records: [s(1000, 200, 300, 500), s(1000, 100, 300, 100), s(1000, 100, null, 100)] };
+  const m = MECHANISMS['start-text'];
+  t('DS-1437 AC1 the mechanism sums the four figures over the starts that recorded all of them', [m.num(row), m.den(row)], [3500, 2]);
+  const rows = [
+    { lever: 'start-text', arm: 'config', start_records: [s(1000, 200, 300, 1500)] },
+    { lever: 'start-text', arm: 'diet', start_records: [s(1000, 200, 300, 500), s(1000, 200, 300, 300)] },
+    { lever: 'start-text', arm: 'diet', start_records: [] },
+  ];
+  t('DS-1437 AC7 the report gives each arm its tickets, starts and bytes per start',
+    JSON.stringify(startTextReport(rows, null, 'config')), JSON.stringify({ config: { tickets: 1, starts: 1, bytes_per_start: 3000 }, diet: { tickets: 2, starts: 2, bytes_per_start: 1900 } }));
 }
 
 rmSync(T, { recursive: true, force: true });
