@@ -498,6 +498,21 @@ env = world(ROOMY_OTHER, {});
 preset({ usage_hold: holdRow(null, 'c') });
 got = calling(env);
 t('DS-621 a hold left on another subscription holds nothing', `${got.decider} ${got.wait}`, `${dirOf('b')} null`);
+
+// DS-1486 AC1: accounts pinned, the repo on worker login b, and a hold the pass recorded on its own
+// ~/.claude (no login_dir). With ~/.claude signed in to b's account the hold is the account's, so it
+// holds b and nothing starts; with ~/.claude on another account it holds nothing.
+const PINNED_B = `| Tool | Name | Folder | Account | Rule |\n|---|---|---|---|---|\n| \`claude\` | \`b\` | \`~/.claude-logins/b\` | \`b@example.com\` | \`default\` |\n`;
+for (const [own, want] of [['b@example.com', `triaged 0 Y-1 ${dirOf('b')}`], ['other@example.com', 'running 2 null null']]) {
+  env = world([['b', 'default', 10, 10]], fresh);
+  writeFileSync(process.env.DESK_SUBSCRIPTIONS, PINNED_B);
+  writeFileSync(join(H, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: own } }));
+  const { login_dir: _none, ...onOwn } = holdRow();
+  preset({ usage_hold: onOwn });
+  pass(env);
+  t(`DS-1486 AC1 a hold on ~/.claude signed in to ${own}: Y-1's state, its calls, and the hold kept (now naming b)`,
+    `${row('Y-1').state} ${calls('Y-1').length} ${batchOf().usage_hold?.preflight ?? null} ${batchOf().usage_hold?.login_dir ?? null}`, want);
+}
 // A bench a pass from before left steers nothing: the calls stay on the repo's subscription.
 env = world(ROOMY_DEFAULT, {});
 preset({ benched: { b: benchRow('b', null) } });
