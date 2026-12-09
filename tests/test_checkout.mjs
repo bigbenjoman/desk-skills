@@ -329,7 +329,7 @@ lacks('DS-1511 AC5 and no row error', co, 'section share: not read');
   for (const part of ['a **lead line**', '**Decisions**', '**Measured**: what was measured, each figure with its sample size', '**Next**: what happens next']) has(`DS-1511 AC1 a section has ${part}`, items, part);
   has('DS-1511 AC2 below the share an item keeps one bullet', items, 'keeps the one-bullet form');
   has('DS-1511 AC3 a section follows the sensitivity rules', items, 'A section follows the same rules as any other item, the sensitivity rules\nbelow included');
-  has('DS-1511 AC1 SKILL.md points at the section line', skillText, "An item whose work reaches the collector's `section share:` line");
+  has('DS-1511 AC1 SKILL.md sends substantive work to items.md, where the section rule is', skillText, 'biggest first, ranked and detailed\n   as `references/items.md` says.');
 }
 const tail = script('claude_activity.py', '--day', DAY, '--session', 'aaaa', '--tail', '1').stdout;
 has('claude: --session prints the last replies in full', tail, 'Opened https://github.com/acme/app/pull/345 for APP-12.');

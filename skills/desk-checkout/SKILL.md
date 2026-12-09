@@ -183,8 +183,7 @@ Then sort:
    name, and what it was about or decided. A meeting whose Gemini notes carry a decision others
    need gets that decision in its line.
 2. **Substantive work**: every item that changed something, biggest first, ranked and detailed
-   as `references/items.md` says. An item whose work reaches the collector's `section share:` line
-   gets a lead line and sub-bullets (decisions, what was measured, what is next) instead of one bullet.
+   as `references/items.md` says.
 3. **Asks**: approvals, decisions, budget caps. Each as `@Name`, what, and why now.
 4. **Ticket housekeeping**: one line, e.g. "Triaged 20 tickets". Tickets a session created are its
    output, under 2 (`references/items.md`).
