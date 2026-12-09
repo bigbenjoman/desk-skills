@@ -6,6 +6,7 @@
 //   bashCalls(text)    -> [{ line, session, command, exit }], every Bash call with a result, 0 when it
 //                         did not error, null when it was refused
 //   codexCalls(text)   -> bashCalls narrowed to the review's desk-codex finder and refuter calls
+//   codexReviews(text) -> [{ seat, vendor, login, n }], each Codex review call, desk-codex's or codex-exec.mjs review's
 //   waitCalls(text)    -> [{ line, session, kind }], each desk-wait, ps, tail or TaskStop call
 export const DENIED = /Permission to use \S+.*\bdenied\b/;
 const EXIT = /^Exit code (\d+)/;
@@ -105,5 +106,23 @@ export function waitCalls(text) {
 }
 
 // A review's call through desk-codex for a finder or a refutation, any path before it.
-const CODEX_CALL = /(?:^|[\s/;&|])desk-codex(?:\.mjs)?\s+(?:finder|refuter)(?:\s|$)/;
+const CODEX_CALL = /(?:^|[\s/;&|])desk-codex(?:\.mjs)?\s+(?:finder|refuter)(?=\s|$)/;
 export const codexCalls = (text) => bashCalls(text).filter((c) => CODEX_CALL.test(c.command));
+
+// Every Codex review call a log shows, through desk-codex (the codex lever) or codex-exec.mjs review
+// (any path before either), in order: its seat (`finder` or `refuter`; a codex-exec call is a refuter
+// when its prompt asks to refute a finding); the vendor that ran it (desk-codex's `vendor <claude|
+// opencode-go>` where a Claude login or a Go subscription reviewed, else `codex`); the Codex login it
+// ran on where its output names one (`on Codex login <name>`), else null; and the number of the
+// subscription it ran on where its output names one (`on subscription #<n> …`, codex-login.mjs
+// reviewerLabel), else null.  -> [{ seat, vendor, login, n }]
+const CODEX_EXEC_REVIEW = /(?:^|[\s/;&|])codex-exec(?:\.mjs)?\s+review(?:\s|$)/;
+const CODEX_LOGIN = /desk-codex: .*?\bon Codex login (\S+)/;
+const CODEX_VENDOR = /desk-codex: vendor (\S+)/;
+const CODEX_SUB = /desk-codex: .*?\bon subscription #(\d+)\b/;
+export const codexReviews = (text) => outcomes(text).filter((o) => o.tool === 'Bash').flatMap(({ input, body }) => {
+  const cmd = String(input?.command ?? '');
+  const seat = CODEX_CALL.exec(cmd)?.[0].trim().split(/\s+/).at(-1) ?? (CODEX_EXEC_REVIEW.test(cmd) ? (/Refute this/.test(cmd) ? 'refuter' : 'finder') : null);
+  const n = CODEX_SUB.exec(body ?? '')?.[1];
+  return seat ? [{ seat, vendor: CODEX_VENDOR.exec(body ?? '')?.[1] ?? 'codex', login: CODEX_LOGIN.exec(body ?? '')?.[1] ?? null, n: n == null ? null : Number(n) }] : [];
+});

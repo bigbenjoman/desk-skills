@@ -13,6 +13,11 @@
 #                                                               diff command that lists them again
 #   PASS_CMP_SERIAL=1 bash tests/compare_pass.sh ...            run the trees and suites one after the
 #                                                               other rather than side by side
+#   PASS_CMP_JOBS=6 bash tests/compare_pass.sh ...              side by side, at most 6 suite replays at
+#                                                               once (default: no limit)
+#   PASS_CMP_RETRY=0 bash tests/compare_pass.sh ...             list what differs without replaying it again
+# A suite that lists a difference is replayed once more on both trees. A difference that one replay
+# lists and the other does not is printed as flaked and fails nothing; one both list fails.
 # A base given as a commit is replayed once: its recording is cached in
 # ${XDG_CACHE_HOME:-~/.cache}/desk-skills/compare-pass (the last 5), keyed by the commit, the node, git
 # and bash versions, the suites and these scripts; a base suite that failed a check is left out of it
@@ -25,7 +30,7 @@ suites=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --suite) [ $# -ge 2 ] || { echo "compare_pass: --suite needs a suite name" >&2; exit 2; }; suites+=("${2##*/}"); shift 2 ;;
-    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,26p' "$0"; exit 0 ;;
     -*) echo "compare_pass: unknown option $1" >&2; exit 2 ;;
     *) break ;;
   esac
@@ -80,11 +85,39 @@ GIT_AUTHOR_DATE="$(date +%s) +0000"; GIT_COMMITTER_DATE=$GIT_AUTHOR_DATE
 export GIT_AUTHOR_DATE GIT_COMMITTER_DATE
 # One suite $2 on the tree $1, in its own scratch HOME. Its exit status is kept beside its log, as a
 # suite run side by side cannot hand it back.
-run(){ echo "compare_pass: $2 on the $1" >&2
-  (cd "$W/$1" && PATH="$W/shim:$PATH" PASS_CMP_OUT="$W/rec/$1/$2" PASS_CMP_SUITE_LOG="$W/rec/$1/$2.log" \
-    "$SH" "tests/$2" > "$W/rec/$1/$2.log" 2>&1 < /dev/null)
+# The records go under $W/$REC: rec for the first replay, rec2 for a suite replayed again.
+REC=rec
+run(){ echo "compare_pass: $2 on the $1${3:+ $3}" >&2
+  (cd "$W/$1" && PATH="$W/shim:$PATH" PASS_CMP_OUT="$W/$REC/$1/$2" PASS_CMP_SUITE_LOG="$W/$REC/$1/$2.log" \
+    "$SH" "tests/$2" > "$W/$REC/$1/$2.log" 2>&1 < /dev/null)
   echo $? > "$W/st/$1/$2"
-  mkdir -p "$W/rec/$1/$2"; }
+  mkdir -p "$W/$REC/$1/$2"; }
+# Each tree's replay of one suite runs beside the other's, and with PASS_CMP_JOBS set, at most that many
+# suite replays run at once. Every suite of both trees at once (34 on a 4-CPU runner) stretches each
+# suite's run many times over, so the pass's wall-clock windows (a worker log written in the last two
+# minutes, a lock waited for a few seconds) can fall differently on the two trees, which the second
+# replay of a suite that differed settles. A cap is not the default: the suites spend much of their time
+# waiting, so on main's 4-CPU shard a cap of 8 ran the whole replay past the job's 40 minutes, where
+# no cap takes about 28.
+maxjobs=${PASS_CMP_JOBS:-}
+case "$maxjobs" in ''|*[!0-9]*|0) maxjobs=100000 ;; esac
+# Stopped, it ends each suite it started and everything under it before the scratch dir goes: a
+# suite started with & ignores SIGINT.
+tree_kill(){ local c; for c in $(ps -A -o pid= -o ppid= | awk -v p="$1" '$2 == p { print $1 }'); do tree_kill "$c"; done
+  kill -TERM "$1" 2>/dev/null; }
+stop_suites(){ local p; trap "" INT TERM
+  for p in ${pids[@]+"${pids[@]}"}; do tree_kill "$p"; done; wait; exit 130; }
+# Runs each "<tree> <suite>" given ($3 a note for the log line), side by side, at most $maxjobs at once.
+side_by_side(){ local it t su note
+  pids=()
+  trap stop_suites INT TERM
+  for it in "$@"; do
+    while [ "$(jobs -rp | wc -l)" -ge "$maxjobs" ]; do sleep 1; done
+    read -r t su note <<< "$it"
+    run "$t" "$su" "$note" & pids+=($!)
+  done
+  wait
+  trap 'exit 130' INT; trap 'exit 143' TERM; }
 
 # The cache key: everything the base's recording depends on besides the base tree itself, as the
 # recorder and suite_env.sh come from this checkout rather than the base. So do the usage probe's
@@ -132,18 +165,12 @@ if [ "${PASS_CMP_SERIAL:-}" = 1 ] || ! grep -q '^SID_SUFFIX=' "$W/base/tests/pas
   for s in ${bsuites[@]+"${bsuites[@]}"}; do run base "$s"; done
   for s in "${suites[@]}"; do run head "$s"; done
 else
-  # Stopped, it ends each suite it started and everything under it before the scratch dir goes: a
-  # suite started with & ignores SIGINT.
-  tree_kill(){ local c; for c in $(ps -A -o pid= -o ppid= | awk -v p="$1" '$2 == p { print $1 }'); do tree_kill "$c"; done
-    kill -TERM "$1" 2>/dev/null; }
-  stop_suites(){ local p; trap "" INT TERM
-    for p in ${pids[@]+"${pids[@]}"}; do tree_kill "$p"; done; wait; exit 130; }
-  pids=()
-  trap stop_suites INT TERM
-  for s in ${bsuites[@]+"${bsuites[@]}"}; do run base "$s" & pids+=($!); done
-  for s in "${suites[@]}"; do run head "$s" & pids+=($!); done
-  wait
-  trap 'exit 130' INT; trap 'exit 143' TERM
+  items=()
+  for s in "${suites[@]}"; do
+    for b in ${bsuites[@]+"${bsuites[@]}"}; do [ "$b" != "$s" ] || { items+=("base $s"); break; }; done
+    items+=("head $s")
+  done
+  side_by_side "${items[@]}"
 fi
 # The base suites just replayed join the entry when they ran clean; the oldest entries past 5 go. One
 # that failed a check, or exited non-zero, is left out and said; a suite stopped by a signal, or a pass
@@ -176,7 +203,27 @@ fi
 # the suites whose base records came from the cache and no others.
 clist=$(printf '%s' "$cached" | tr '\n' ',')
 dargs=("$S/compare_pass.mjs" diff ${hit:+"--base-cached=${clist%,}"} "$W/rec/base" "$W/rec/head" ${broots[@]+"${broots[@]}"} "$W/head" "$W")
-"$NODE" "${dargs[@]}"; rc=$?
+if [ "${PASS_CMP_RETRY:-1}" = 0 ]; then "$NODE" "${dargs[@]}"; rc=$?
+else
+  "$NODE" "$S/compare_pass.mjs" diff --json="$W/diff1.json" "${dargs[@]:2}" > "$W/diff1.out"; rc=$?
+  again=()
+  if [ $rc = 1 ]; then
+    while IFS= read -r s; do [ -n "$s" ] && again+=("$s"); done < <("$NODE" "$S/compare_pass.mjs" suites "$W/diff1.json")
+  fi
+  if [ ${#again[@]} -eq 0 ]; then cat "$W/diff1.out"
+  else
+    # Each suite that listed a difference, replayed once more on both trees from the start, as a
+    # pass's run depends on the runs before it. The base is replayed even where it came from the cache.
+    echo "compare_pass: ${again[*]} listed differences, so replaying them once more on both trees" >&2
+    REC=rec2; mkdir -p "$W/rec2/base" "$W/rec2/head"; items=()
+    for s in "${again[@]}"; do items+=("base $s again" "head $s again"); done
+    if [ "${PASS_CMP_SERIAL:-}" = 1 ] || ! grep -q '^SID_SUFFIX=' "$W/base/tests/pass_setup.sh" 2>/dev/null; then
+      for s in "${again[@]}"; do run base "$s" again; run head "$s" again; done
+    else side_by_side "${items[@]}"; fi
+    "$NODE" "$S/compare_pass.mjs" diff --json="$W/diff2.json" "$W/rec2/base" "$W/rec2/head" "$W/base" "$W" "$W/head" "$W" > /dev/null
+    "$NODE" "$S/compare_pass.mjs" settle "$W/diff1.json" "$W/diff2.json"; rc=$?
+  fi
+fi
 if [ "${PASS_CMP_KEEP:-}" = 1 ] && [ $rc -ne 0 ]; then
   trap - EXIT
   echo "compare_pass: kept the recordings and both trees in $W; list them again with:" >&2

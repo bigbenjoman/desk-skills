@@ -98,6 +98,7 @@ const row = (re) => out.split('\n').some((l) => re.test(l));
 t('AC2 each Claude login: name, folder, account, plan and rule', row(/^claude\s+login-2\s+~\/\.claude-logins\/login-2\s+signed in\s+work@example\.com\s+Max 5x\s+in rotation$/), true);
 t('AC3 the default login\'s plan is planDisplayName from ~/.claude.json', by('claude', 'default').plan, 'Ultra');
 t('AC3 printed as Ultra', row(/^claude\s+default\s+~\/\.claude\s+signed in\s+ben@example\.com\s+Ultra\s+in rotation$/), true);
+t('DS-1450 AC3 without pins, a worker login on the interactive login\'s account is named with it', r.shared.map((s) => `${s.tool}:${s.name}:${s.account}`).join(), 'claude:login-4:ben@example.com');
 t('AC4 a signed-out login is marked signed out', by('claude', 'login-3').state, 'signed out');
 t('AC4 with the command that signs it in', out.includes('sign it in, in another terminal: CLAUDE_CONFIG_DIR=~/.claude-logins/login-3 claude, then /login'), true);
 t('AC17 the second name on one account is not set up, not pinnable, and nothing is duplicate', `${by('claude', 'login-4').state} ${by('claude', 'login-4').pinnable} ${r.logins.some((l) => l.state === 'duplicate')}`, 'not set up false false');
@@ -359,6 +360,26 @@ const tw = checkLogins(twice, fakes);
 t('two rows pinned to one email: the first keeps it', `${stOf(tw, 'login-2').state} ${stOf(tw, 'login-3').state} ${stOf(tw, 'login-3').pinnable}`, 'signed in not set up false');
 t('and the second says whose it is', stOf(tw, 'login-3').why, 'pinned to the same account as login-2');
 t('loginJson carries the account fields and no duplicateOf', JSON.stringify(loginJson(stOf(pc, 'login-4'))).includes('"pinnable":true') && !('duplicateOf' in loginJson(stOf(pc, 'login-4'))) && loginJson(stOf(pc, 'login-4')).liveEmail === 'c@x.io', true);
+// ---- DS-1450: a worker login on the interactive login's account (~/.claude, ben@example.com here)
+t('DS-1450 AC4 logins on other accounts: no shared account', `${pc.interactive.email} ${pc.shared.length}`, 'ben@example.com 0');
+t('DS-1450 AC4 and the check says so', checkLines(pc, join(T, 'subscriptions.md')).includes('no worker login shares an account with the interactive login (ben@example.com)'), true);
+claudeIn(L3, 'Ben@Example.com', 'Ultra');
+const sharing = checkLogins(parseSubscriptions(PINNED.replace('`B@x.io`', '`ben@example.com`')), fakes);
+t('DS-1450 AC3 in multi-account mode, the worker login on the interactive account is named with that account', sharing.shared.map((s) => `${s.name}:${s.account}`).join(), 'login-3:ben@example.com');
+t('DS-1450 AC3 the check prints it', checkLines(sharing, join(T, 'subscriptions.md')).includes('claude login-3 shares ben@example.com with the interactive login (~/.claude): work on either spends that one account\'s limits'), true);
+t('DS-1450 AC3 a login turned off is no worker login', checkLogins(parseSubscriptions(PINNED.replace('`B@x.io` | `standby`', '`ben@example.com` | `off`')), fakes).shared.length, 0);
+writeFileSync(join(H, '.claude.json'), '{}');
+const blind = checkLogins(parseSubscriptions(PINNED.replace('`B@x.io`', '`ben@example.com`')), fakes);
+t('DS-1450 an interactive account that cannot be read shares none, and says so', `${blind.shared.length} ${checkLines(blind, join(T, 'subscriptions.md')).includes('the interactive login\'s account (~/.claude) could not be read, so no worker login was checked against it')}`, '0 true');
+claudeIn(join(H, '.claude'), 'ben@example.com', 'Ultra', { claudeJson: join(H, '.claude.json') });
+claudeIn(L3, 'b@x.io', 'Pro');
+// ---- DS-1450: grouping by account
+const acct = (l, e) => L.loginAccount(l, e);
+t('DS-1450 AC1 an account is its email, lower-cased', acct({ tool: 'claude', name: 'a', dir: '/a' }, ' Ben@Example.com ').key, 'ben@example.com');
+t('DS-1450 AC5 a login with no readable account stands alone, marked account unknown', JSON.stringify(acct({ tool: 'claude', name: 'login-9', dir: '/l9' }, null)),
+  '{"key":"claude:/l9","email":null,"unknown":true,"label":"login-9 (account unknown)"}');
+const groups = L.groupByAccount([['a', 'X@y.io'], ['b', null], ['c', 'x@Y.io'], ['d', null]], ([n, e]) => acct({ tool: 'claude', name: n, dir: `/${n}` }, e));
+t('DS-1450 AC1/AC5 two logins on one account group as one; each unknown stands alone', groups.map((g) => `${g.label}=${g.items.map(([n]) => n).join('+')}`).join(' '), 'x@y.io=a+c b (account unknown)=b d (account unknown)=d');
 for (const d of [L2, L3, L4]) rmSync(d, { recursive: true, force: true });
 
 // ---- pin and migrate (DS-530), each scenario in a fresh HOME and config folder
