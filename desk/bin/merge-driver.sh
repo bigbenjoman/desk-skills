@@ -20,8 +20,8 @@
 # --base     only inside such a sweep, in place of --tickets and --deps: the light loop for a base no
 #            live batch owns, under the standing batch's state and §3's grant. It reads the author's open
 #            PRs into that base with their bodies: each no ticket owns and carrying desk's body fence
-#            (pass/ticketless-prs.mjs), out of draft, goes through the gate as a desk PR no ticket owns does; one
-#            without it is listed only, in this log. Its own records, the base-red one too, are kept
+#            (pass/ticketless-prs.mjs) or not, out of draft, goes through the gate as a desk PR no ticket owns
+#            does (DS-1460). Its own records, the base-red one too, are kept
 #            under <state>/merge-driver/bases/<base, its slashes as ~>, apart from the standing batch's.
 #
 # Which PRs are the batch's: open, authored by config §1's GitHub handle, based on §0 Default branch
@@ -34,8 +34,8 @@
 # And the desk PRs no ticket owns, as the pass records them on the queue (`ticketless_prs`,
 # pass/ticketless-prs.mjs): one carrying desk's body fence, open and out of draft, goes through the same
 # gate with no ticket, so nothing is noted on a ticket and no fix or review worker is sent; once merged,
-# the next pass drops its record. One with no fence (`fence: false`) is only listed, in this log and in
-# needs-you. Into §0 Default branch it merges only where §4 Main deploys production is `no`, read
+# the next pass drops its record. One with no fence (`fence: false`) is adopted the same way (DS-1460):
+# green and clean-reviewed at its head, it merges under §3's own grant. Into §0 Default branch it merges only where §4 Main deploys production is `no`, read
 # afresh at the merge: at `yes`, or unset, it is held, and one needs-you item asks the person to merge it.
 # And, in the standing batch's loop only, the open Dependabot PRs into its base, where §4 Dependabot merge
 # admits their bump (dependabot.mjs: `patch`, or `minor` for patch and minor; a major bump, a grouped
@@ -1494,33 +1494,33 @@ promotion_covered(){
 }
 
 # The desk PRs no ticket owns that the pass recorded on the queue (pass/ticketless-prs.mjs), read against
-# the open PRs into the base: each one with desk's fence, out of draft, -> `<n>\t-\tticketless` to try.
-# One with no fence is listed only. One no longer open into the base is the next pass's to drop. It runs
+# the open PRs into the base: each one out of draft, fenced or not (DS-1460), -> `<n>\t-\tticketless` to
+# try. One no longer open into the base is the next pass's to drop. It runs
 # in a $( ): what it logs goes to stderr, as epic_pr's does.
 ticketless_prs(){
   local rec raw
-  rec=$(jq -r '(.ticketless_prs // [])[] | select(.pr != null) | "\(.pr)\t\(if .fence == false then "no" else "yes" end)"' "$DESK_QUEUE" 2>/dev/null) || return 0
+  rec=$(jq -r '(.ticketless_prs // [])[] | select(.pr != null) | .pr' "$DESK_QUEUE" 2>/dev/null) || return 0
   [ -n "$rec" ] || return 0
   if [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then raw=$(cat "$MERGE_DRIVER_OPEN_PRS" 2>/dev/null) || return 0
   else
     raw=$(gh pr list --repo "$REPO" --state open --base "$BASE_BRANCH" --limit "$PR_LIST_LIMIT" \
         --json number,isDraft,baseRefName,author 2>/dev/null | by_author "$AUTHOR" "$PR_LIST_LIMIT") || return 0
   fi
-  try_unowned "$rec" "$raw" "no ticket owns it" "no ticket owns"
+  try_unowned "$rec" "$raw" "no ticket owns"
 }
 
-# try_unowned <n\t(yes|no) lines> <open PRs json> <why, for a listed one> <what, for a draft>: each PR
-# still open into the base, with desk's fence and out of draft, -> `<n>\t-\tticketless` to try. One with
-# no fence is listed only, in this log.
+# try_unowned <PR numbers, one a line> <open PRs json> <what, for a draft>: each PR still open into the
+# base and out of draft, with desk's fence or without it, -> `<n>\t-\tticketless` to try.
 try_unowned(){
-  local n fence st
-  while IFS="$TAB" read -r n fence; do
+  local n st
+  while IFS="$TAB" read -r n; do
     [ -n "$n" ] || continue
     st=$(printf '%s' "$2" | jq -r --argjson n "$n" --arg b "$BASE_BRANCH" \
       'first(.[] | select(.number == $n and .baseRefName == $b) | .isDraft | tostring) // ""' 2>/dev/null)
     [ -n "$st" ] || continue
-    if [ "$fence" = no ]; then log "#$n listed only: $3 and it has no desk fence, so desk does not merge it" >&2
-    elif [ "$st" = true ]; then log "#$n draft (still reviewing), a desk PR $4" >&2
+    # One with no desk fence is adopted all the same (DS-1460): the gate below merges it only green and
+    # clean-reviewed at its head, under §3's own grant, as it does a fenced one.
+    if [ "$st" = true ]; then log "#$n draft (still reviewing), a desk PR $3" >&2
     else printf '%s\t-\tticketless\n' "$n"; fi
   done <<EOF_UNOWNED
 $1
@@ -1561,10 +1561,10 @@ if (standingLoop) {
     theirs = new Set((q.ticketless_prs ?? []).filter((p) => p?.pr != null).map((p) => String(p.pr)));
   }
 }
-for (const p of ticketlessPrs({ prs, tickets, heads, handle, base })) if (!theirs.has(String(p.pr))) console.log(`${p.pr}\t${p.fence === false ? 'no' : 'yes'}`);
+for (const p of ticketlessPrs({ prs, tickets, heads, handle, base })) if (!theirs.has(String(p.pr))) console.log(String(p.pr));
 NODE
 ) || { log "could not judge the PRs into $BASE_BRANCH" >&2; echo 1 > "$SD/light-unread"; return 0; }
-  try_unowned "$rec" "$raw" "it is into $BASE_BRANCH, which no live batch owns," "into $BASE_BRANCH, which no live batch owns"
+  try_unowned "$rec" "$raw" "into $BASE_BRANCH, which no live batch owns"
 }
 
 # prod_gate <n> <sha> -> 0 when the desk PR no ticket owns is held from §0 Default branch because merging
@@ -2372,7 +2372,7 @@ EOF_RESOLVE
 }
 
 if [ -n "$BASE_ONLY" ]; then
-  [ -z "$SWEEP_FIRST" ] || log "merge driver up: repo=$REPO base=$BASE_BRANCH author=$AUTHOR light loop: no live batch owns this base, so desk-fenced PRs into it merge under the standing batch's grant (merge-by=$GRANT_BY) and the rest are listed only"
+  [ -z "$SWEEP_FIRST" ] || log "merge driver up: repo=$REPO base=$BASE_BRANCH author=$AUTHOR light loop: no live batch owns this base, so the author's PRs no ticket owns into it merge under the standing batch's grant (merge-by=$GRANT_BY)"
 elif [ -z "${MERGE_DRIVER_SWEEP:-}" ] || [ -n "$SWEEP_FIRST" ]; then log "merge driver up: repo=$REPO base=$BASE_BRANCH author=$AUTHOR tickets=[${KEY_LIST[*]:-}] deps=[${DEP_LIST[*]:-none}] method=$MERGE_METHOD merge-by=$GRANT_BY required=[$(printf '%s' "$REQUIRED" | paste -sd ',' -)] ci-rerun=$RERUN_PERM update-branch=$UPDATE_PERM feedback-first=$FEEDBACK_RAW flaky=[$(printf '%s' "$FLAKY" | cut -f1 | paste -sd ',' -)] state=[$(printf '%s' "$STATE_CHECKS" | cut -f1 | paste -sd ',' -)]"; fi
 # One release pass and out: for tests, and for checking by hand what would be released now.
 if [ -n "${MERGE_DRIVER_RELEASE_ONLY:-}" ]; then release_chain </dev/null; exit 0; fi
@@ -2431,6 +2431,9 @@ while true; do
   LOOP=$((LOOP + 1))
   touch "$LOOP_MARK"
   reopen_log
+  # The repository's git stop (base-quarantine.mjs): nothing is merged, synced or fetched while it is set.
+  GIT_STOP=$(node "$DESK_RUN_BIN/base-quarantine.mjs" show </dev/null 2>/dev/null || true)
+  if [ -n "$GIT_STOP" ]; then log "held: $GIT_STOP"; pause 120; continue; fi
   : > "$SD/offline-seen"; : > "$SD/light-unread"; OFFLINE_PARTIAL=""
   [ -n "${MERGE_DRIVER_SEEN:-}" ] || : > "$SEEN"
   # The light loop (--base) has no tickets, chain or epic PR: only the desk PRs into its base.

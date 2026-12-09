@@ -131,7 +131,12 @@ export async function resumeKilled(ctx, t) {
     if (preflightHitLimit(ctx,t, pre.cost, login)) report.paused.push(`${t.key}: its preflight was refused at the usage limit on its own login ${login.name}, so it waits for that login`);
     return undefined;
   }
-  if (pre.failure) { logPreflight(t.key, pre.cost); return fail(`preflight failed —\n${pre.failure}`); }
+  if (pre.failure) {
+    logPreflight(t.key, pre.cost);
+    // An environment outage (pass/env-outage.mjs): it keeps its resume for the pass a probe start succeeds.
+    if (ctx.envOutage(t.key, { pre, stage: t.stage ?? null })) return undefined;
+    return fail(`preflight failed —\n${pre.failure}`);
+  }
   const memWhy = memHeld(t.key);
   if (memWhy) { logPreflight(t.key, pre.cost); sayWait('slot', `${t.key}: ${memWhy}; it waits to resume on the next pass`); return undefined; }
   const port = await freePort(t);
@@ -155,8 +160,12 @@ export async function resumeKilled(ctx, t) {
     `${fixtures ? ` ${fixtures.trimEnd()}` : ''}`;
   const log = join(STATE, 'logs', `${t.key}.log`);
   logPreflight(t.key, pre.cost);
+  // How it was resumed, keyed by its round's start in the log, so a resume claude refuses to start (an
+  // environment outage, pass/advance.mjs) goes back to wait to resume as it was.
+  const logBytes = existsSync(log) ? statSync(log).size : 0;
   if (!recordRunning(t.key, ['resume=null', `resumes=${n}`, `port=${port}`, 'idle_passes=0', ...(boot ? ['reboot_stop_at=null'] : []), ...fixStarted(t),
-    `log_bytes=${existsSync(log) ? statSync(log).size : 0}`], 'no worker was resumed; it waits to resume on the next pass')) return undefined;
+    `log_bytes=${logBytes}`, `resumed_as=${JSON.stringify({ resume: t.resume ?? null, resumes: t.resumes ?? null, log_bytes: logBytes })}`],
+  'no worker was resumed; it waits to resume on the next pass')) return undefined;
   const spawned = shOut('bash', [join(BIN, 'spawn-worker.sh'), t.key, t.worktree, t.session_id, ...(existsSync(briefPath) ? [briefPath] : [])], {
     cwd: MAIN,
     // A fix try resumed is still a task worker, which never hands off (spawn-worker.sh's DESK_HANDOFF_FILE).
@@ -406,7 +415,12 @@ export async function spawnHandoff(ctx, t, pick) {
   ({ pick } = started);
   const { pre } = started;
   const model = workerEnv.AUTOPILOT_MODEL;
-  if (pre.failure) { logPreflight(t.key, pre.cost); return fail(`preflight failed —\n${pre.failure}`); }
+  if (pre.failure) {
+    logPreflight(t.key, pre.cost);
+    // An environment outage (pass/env-outage.mjs): the handoff is kept, to start from its stage once a probe start succeeds.
+    if (ctx.envOutage(t.key, { pre, stage: handedTo })) return undefined;
+    return fail(`preflight failed —\n${pre.failure}`);
+  }
   const memWhy = memHeld(t.key);
   if (memWhy) { logPreflight(t.key, pre.cost); handoffMemHeld.set(t.key, memWhy); sayWait('slot', `${t.key}: ${memWhy}; the handoff waits for the next pass`); return undefined; }
   const sid = E.uuid();

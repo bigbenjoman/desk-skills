@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # suite: compare_pass (a fixture comparison lists what a head's pass.mjs does differently from its base's)
-# budget: 150 (main 2200) GH-1598 a pull request's smoke replay ran 61-81 CPU s, a main push's full one 1442-1822
+# budget: 210 (main 2200) DS-1418 a pull request's smoke replay ran up to 175 CPU s in CI runs from 2026-12-01 to 12-08, a main push's full one 1442-1822 (GH-1598)
 # layer: L3
 # tests/compare_pass.sh over scratch trees whose stand-in pass.mjs writes one queue field and prints one
 # line: a head that matches lists nothing; one that writes a field or prints a line differently lists
