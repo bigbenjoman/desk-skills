@@ -30,6 +30,7 @@ import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import * as G from './gate-report.mjs';
 import * as P1 from './phase1-metrics.mjs';
+import * as P2 from './phase2-metrics.mjs';
 import { rangeWindow } from './cache-report.mjs';
 import { repoTickets } from './batches.mjs';
 import { reworked } from './batch-state.mjs';
@@ -83,15 +84,20 @@ export const extensionOf = (rec, last) => (rec.extended && rec.extended.from ===
 export const windowOf = (gate, last, rec = {}) => ({ name: 'current', from: last, to: extensionOf(rec, last)?.until ?? last + gate.window_days * DAY_MS });
 export const baselineOf = (gate) => rangeWindow('baseline', `${gate.baseline.from}..${gate.baseline.to}`);
 
-// The gate's figures and metrics over `w`: { checks, verdict, metrics, baseline }. A "phase1-exit" gate's
-// metrics are its repo's (phase1-metrics.mjs), by slug.
+// The gate's figures and metrics over `w`: { checks, verdict, metrics, baseline }. A "phase1-exit" or
+// "phase2-exit" gate's metrics are its repo's (phase1-metrics.mjs, phase2-metrics.mjs), by slug.
 export const PHASE1 = 'phase1-exit';
+export const PHASE2 = 'phase2-exit';
 export function judge(gate, records, w, cycle) {
   const base = baselineOf(gate);
   if (!base) throw new Error(`gate ${gate.id}: its baseline ${gate.baseline?.from}..${gate.baseline?.to} is not a range of days`);
   if (gate.metrics === PHASE1) {
     const grace = cycle.s * 1000;
     const j = P1.judge({ slug: records.slug, baseline: P1.figuresOf(records, base, grace), current: P1.figuresOf(records, w, grace) });
+    return { ...j, baseline: { from: base.from, to: base.to } };
+  }
+  if (gate.metrics === PHASE2) {
+    const j = P2.judge({ slug: records.slug, baseline: P2.figuresOf(records, base), current: P2.figuresOf(records, w) });
     return { ...j, baseline: { from: base.from, to: base.to } };
   }
   const baseline = G.figuresOf(records, base), current = G.figuresOf(records, w);
@@ -279,7 +285,8 @@ export function readTimes(slug = E.repoSlug(), repo = E.ghRepo()) {
 // A gate is its own repo's: the supervisor runs for every repo on the computer, each with its own Jira.
 export const repoGates = (gates, repo) => gates.filter((g) => !g.repo || g.repo === repo);
 export const readRecords = (gate = null, slug = E.repoSlug()) => ({
-  records: gate?.metrics === PHASE1 ? P1.gather(P1.repoRecords(slug)) : G.gather(), cycle: G.cycleOf(slug) });
+  records: gate?.metrics === PHASE1 ? P1.gather(P1.repoRecords(slug)) : gate?.metrics === PHASE2 ? P2.gather(P2.repoRecords(slug, gate.repo ?? E.ghRepo())) : G.gather(),
+  cycle: G.cycleOf(slug) });
 export function configMode() { try { return gateMode(E.configValue('gate-advance')); } catch { return DEFAULT_MODE; } }
 
 // A gate is the repo's, not a batch's: its record, lock and undo live in the repo's state folder, so a

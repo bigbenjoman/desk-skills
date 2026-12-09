@@ -9,7 +9,7 @@ import { writeFileSync, appendFileSync, readFileSync, mkdirSync } from 'node:fs'
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { keyPrefixesIn } from '../desk/bin/env-secrets.mjs';
-import { scanSession, transcriptKeys, transcriptSources, callLabel, keyScanPath, committedFile, fileRead } from '../desk/bin/pass/key-scan.mjs';
+import { scanSession, transcriptKeys, transcriptSources, callLabel, keyScanPath, exposureLog, committedFile, fileRead } from '../desk/bin/pass/key-scan.mjs';
 import { scratch } from './scratch.mjs';
 
 let fails = 0;
@@ -61,6 +61,13 @@ let threw = false;
 try { scanSession({ stateDir: state, key: 'AA-63', session: 'flaky1', log: flaky, ask: () => { throw new Error('asks.json locked'); } }); } catch { threw = true; }
 const retried = scanSession({ stateDir: state, key: 'AA-63', session: 'flaky1', log: flaky, ask });
 t('an ask that throws leaves the log to be read again, so the next pass still asks', [threw, retried?.prefixes, asks.length], [true, ['sk-'], 3]);
+{
+  const rows = readFileSync(exposureLog(state), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  t('each ask is one exposure line with its time, ticket, session and prefixes, kept after a later read of the session',
+    rows.map((r) => [r.key, r.session, r.prefixes, r.committed, Number.isFinite(Date.parse(r.at))]),
+    [['AA-60', '933cbb5a', ['sk-', 'xoxb-'], false, true], ['AA-60', '933cbb5a', ['ghp_'], false, true], ['AA-63', 'flaky1', ['sk-'], false, true]]);
+  t('nor does the exposure line keep more of a key than its prefix', readFileSync(exposureLog(state), 'utf8').includes(body.slice(0, 6)), false);
+}
 
 // Repo fixtures and grep patterns are not keys: only what follows a prefix counts, against that provider's minimum.
 const falseAlerts = [
@@ -217,6 +224,7 @@ t('DS-1431 AC3 a key read from a committed file says it is committed in the repo
   [committed?.prefixes, asks.at(-1)?.includes('committed in the repo, not leaked to the worker'),
     asks.at(-1)?.includes('a file committed in the repo at this content'), asks.at(-1)?.includes('Rotate it, then find how it reached the worker')],
   [['private key'], true, true, false]);
+t('a key read only from a committed file is an exposure line marked committed', JSON.parse(readFileSync(exposureLog(state), 'utf8').trim().split('\n').at(-1)).committed, true);
 const readsChanged = join(state, 'AA-73.log');
 writeFileSync(readsChanged, toolUse('toolu_r2', 'Read', { file_path: join(repo, 'changed.pem') }) + resultOf('toolu_r2', readFileSync(join(repo, 'changed.pem'), 'utf8'))
   + toolUse('toolu_r3', 'Read', { file_path: tracked }) + resultOf('toolu_r3', readFileSync(tracked, 'utf8')));

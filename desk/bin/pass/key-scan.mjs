@@ -7,7 +7,7 @@
 //
 // What a session's log was read up to is kept in <state>/key-scan.json, so a log is read once however
 // many passes find its worker exited, and a resumed session's new lines are read when it exits again.
-import { readFileSync, statSync, lstatSync, openSync, readSync, closeSync } from 'node:fs';
+import { appendFileSync, readFileSync, statSync, lstatSync, openSync, readSync, closeSync } from 'node:fs';
 import { join, dirname, basename, resolve, isAbsolute } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { keyPrefixesIn, keyWordsIn, isSecret } from '../env-secrets.mjs';
@@ -17,6 +17,9 @@ import { writeJsonAtomic } from '../dir-lock.mjs';
 const KEPT = 500;
 
 export const keyScanPath = (stateDir) => join(stateDir, 'key-scan.json');
+// One line per ask, { at, key, session, prefixes, committed }, kept for good: key-scan.json keeps only
+// what each session was read up to, and an answered ask leaves asks.json in time.
+export const exposureLog = (stateDir) => join(stateDir, 'key-exposures.jsonl');
 
 // Every string in stream-json text: each line parsed, so an escape (`\n`) never joins a key to the word
 // before it; a line that does not parse is read as it is.
@@ -225,7 +228,7 @@ function readFrom(path, from) {
 // it holds a key. -> { prefixes, text } when it asked, else null. A log that cannot be read is null,
 // and is read again next time. The ask goes before what was read is saved, so an ask that throws leaves
 // the log to be read again rather than lost.
-export function scanSession({ stateDir, key, session, log, ask }) {
+export function scanSession({ stateDir, key, session, log, ask, now = Date.now() }) {
   if (!session || !log) return null;
   let seen = {};
   try { seen = JSON.parse(readFileSync(keyScanPath(stateDir), 'utf8')) ?? {}; } catch { /* none yet */ }
@@ -249,7 +252,11 @@ export function scanSession({ stateDir, key, session, log, ask }) {
   const sources = (prefixes.length ? transcriptSources(read.text) : [])
     .map(({ files, ...s }) => (files?.length && files.every(committed) ? { ...s, committed: true } : s));
   const text = prefixes.length ? securityText(session, key, prefixes, sources) : null;
-  if (text) ask(text);
+  if (text) {
+    ask(text);
+    const committed = sources.length > 0 && sources.every((s) => s.committed);
+    appendFileSync(exposureLog(stateDir), `${JSON.stringify({ at: new Date(now).toISOString(), key, session, prefixes, committed })}\n`);
+  }
   delete seen[session];
   seen[session] = { key, bytes: read.size, ...(prefixes.length ? { prefixes } : {}) };
   const names = Object.keys(seen);
