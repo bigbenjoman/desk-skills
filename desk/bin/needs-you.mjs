@@ -238,7 +238,6 @@ import {
   triagePark as parkedAtTriage,
   unpromotedHolds,
 } from './batch-state.mjs';
-import { roleLabel, isPerson as rowIsPerson, nameOf, routeRecommendation, routedWaiting } from './route-step.mjs';
 import {
   batchHolding,
   copiesElsewhere,
@@ -531,6 +530,13 @@ import {
   check as templatesCheck,
   readRecord as templatesRecord,
 } from './repo-templates.mjs';
+import {
+  isPerson as rowIsPerson,
+  nameOf,
+  roleLabel,
+  routeRecommendation,
+  routedWaiting,
+} from './route-step.mjs';
 import {
   shownOf,
   tapWaiting,

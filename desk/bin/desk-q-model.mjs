@@ -38,6 +38,7 @@ import {
   prStatusOf,
   promotionWords,
   readJsonOrRefuse,
+  routedOpen,
   sessionClaim,
   slotHeldBy,
   spinePark,
@@ -46,7 +47,6 @@ import {
   unpromotedHolds,
   untilHeld,
   untilWords,
-  routedOpen,
   waitingOnRead,
 } from './batch-state.mjs';
 import {
