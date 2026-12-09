@@ -10,11 +10,12 @@ everyone's (the latter only for a configured repo whose own §3 read-others is `
 and passed with --include-others <slug>), so a post's merged count says whose PRs it means.
 
 Each merged PR of yours names the first release that carried it and that release's time, where a
-release is what its repo's config defines, read in this order: §4 Release tags (the first published
-GitHub release whose tag matches and holds the merge), §4 Production (the first successful GitHub
-deployment to a production environment that holds it), §4 Deploy workflow (the first successful run of
-that workflow on §0 Default branch that holds it). A repo with none of them set, or with no desk
-config, says "no release data", and a check-out makes no release claim for that PR.
+release is read in this order, each source used only where the one before has no records at all: the
+repo's own published GitHub releases, read straight from the repo (the first that holds the merge),
+then §4 Production (the first successful GitHub deployment to a production environment that holds it,
+as ship-times.mjs reads it), then §4 Deploy workflow (the first successful run of that workflow on §0
+Default branch that holds it). A repo with no published release and neither row set says "no release
+data", and a check-out makes no release claim for that PR.
 
 Issues are listed too: those you opened, closed or commented on in the window, in every repo read,
 grouped by scope, then repo, then label (or, with none, the title's `prefix:`, else a `#NNNN` or a
@@ -40,7 +41,6 @@ Usage:
                      [--include-others <slug>]
 """
 import argparse
-import fnmatch
 import json
 import os
 import re
@@ -308,29 +308,32 @@ def holds(repo, merge_sha, head):
 
 
 def first_release(repo, number, merged_at, cfg):
-    """The first release holding a merged PR, as the repo's config defines one (see the docstring):
+    """The first release holding a merged PR (see the module docstring for the order):
     `first release <name> at <time>`, `no release yet (<why>)`, `release not read (<why>)`, or
-    `no release data` where the config defines none."""
+    `no release data` where the repo publishes no release and its config defines none."""
     get = (lambda k: cfg.get(k)) if cfg else (lambda k: None)
-    tags, prod, workflow = get("release-tags"), get("production"), get("deploy-workflow")
-    if unset(tags) and unset(prod) and unset(workflow):
-        return "no release data"
+    prod, workflow = get("production"), get("deploy-workflow")
     merged = parse_time(merged_at)
     since = merged - SLACK
     try:
+        # The repo's own releases, newest first: the list runs back past the merge, so an empty one
+        # means the repo publishes none and the config's sources are read instead.
+        rows = [r for r in pages(f"repos/{repo}/releases", lambda r: r or [],
+                                 lambda r: bool(r.get("published_at")) and parse_time(r["published_at"]) < since)
+                if not r.get("draft") and r.get("published_at")]
+        if not rows and unset(prod) and unset(workflow):
+            return "no release data"
         pr = json.loads(gh_call("api", f"repos/{repo}/pulls/{number}") or "{}")
         merge_sha = pr.get("merge_commit_sha")
         if not merge_sha:
             return "release not read (no merge commit is known for it)"
-        if not unset(tags):
-            source = f"no published release tagged {tags} holds it"
-            rows = pages(f"repos/{repo}/releases", lambda r: r or [],
-                         lambda r: bool(r.get("published_at")) and parse_time(r["published_at"]) < since)
-            cands = sorted((r for r in rows if not r.get("draft") and r.get("published_at")
-                            and fnmatch.fnmatchcase(r.get("tag_name") or "", tags.strip("`"))
-                            and parse_time(r["published_at"]) >= since), key=lambda r: r["published_at"])
+        found = None
+        if rows:
+            source = "no published GitHub release holds it"
+            cands = sorted((r for r in rows if parse_time(r["published_at"]) >= since), key=lambda r: r["published_at"])
             found = next(((r["tag_name"], r["published_at"]) for r in cands if holds(repo, merge_sha, r["tag_name"])), None)
-        elif not unset(prod):
+            return release_line(found, source)
+        if not unset(prod):
             # Read as the post-merge watch reads it (ship-times.mjs: deployment records on a
             # production environment, a rollback is not live), so the two never disagree.
             raw = desk_repos.run_for(cfg, "ship-times.mjs", "first", repo, str(number), merged_at, merge_sha, timeout=180)
@@ -340,7 +343,11 @@ def first_release(repo, number, merged_at, cfg):
             source = got.get("why") or "no production deployment holds it"
             dep = got.get("deployment") or {}
             found = (f"{dep.get('environment') or 'production'} deployment of {str(dep.get('sha'))[:7]}", got["at"]) if got.get("state") == "live" else None
-        else:
+            # Only a repo with no production deployment record at all falls through to its deploy
+            # workflow: one that has them (a rollback included) is answered by them.
+            if found or got.get("recorded", True) or unset(workflow):
+                return release_line(found, source)
+        if not unset(workflow):
             branch = (get("default-branch") or "main").strip("`")
             source = f"no successful {workflow} run on {branch} holds it"
             rows = pages(f"repos/{repo}/actions/workflows/{quote(workflow.strip('`'), safe='')}/runs?branch={quote(branch, safe='')}&status=success",
@@ -348,8 +355,13 @@ def first_release(repo, number, merged_at, cfg):
             cands = sorted((r for r in rows if parse_time(r["created_at"]) >= since), key=lambda r: r["updated_at"])
             found = next(((f"{workflow.strip('`')} run #{r.get('run_number', r.get('id'))} ({r['head_sha'][:7]})", r["updated_at"])
                           for r in cands if holds(repo, merge_sha, r["head_sha"])), None)
+        return release_line(found, source)
     except (GhFailed, ValueError, KeyError, TypeError) as e:
         return f"release not read ({str(e) or type(e).__name__})"
+
+
+def release_line(found, source):
+    """A release `(name, time)` as its line, or `no release yet (<source>)` where none was found."""
     if not found:
         return f"no release yet ({source})"
     return f"first release {found[0]} at {parse_time(found[1]).astimezone():%-d %b %H:%M}"

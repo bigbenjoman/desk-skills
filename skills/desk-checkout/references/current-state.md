@@ -33,19 +33,20 @@ seen by them.
 
 **A claim that a merged change is live, or when it reached production, names the first release the
 GitHub collector gave** on that PR's line, and that release's time: "live since v1.3.0, 15:35", never
-the latest deploy when an earlier release carried it. A release is what the PR's repo config defines,
-read in this order (`desk-env get release-tags`, `production`, `deploy-workflow`): a published GitHub
-release whose tag matches §4 Release tags, else a successful GitHub deployment to a production
-environment where §4 Production is set (read as the post-merge watch reads it, `ship-times.mjs`: a
-change the newest production deployment no longer holds is rolled back, not live), else a successful
-run of §4 Deploy workflow on §0 Default branch. What the line says, and what the draft does with it:
+the latest deploy when an earlier release carried it. A release is read in this order, each source
+only where the one before has no records at all: the repo's own published GitHub releases, read
+straight from the repo; else a successful GitHub deployment to a production environment where §4
+Production is set (`desk-env get production`; read as the post-merge watch reads it, `ship-times.mjs`:
+a change the newest production deployment no longer holds is rolled back, not live); else a
+successful run of §4 Deploy workflow (`desk-env get deploy-workflow`) on §0 Default branch. What the
+line says, and what the draft does with it:
 
 - `first release <name> at <time>`: the change is live since then. Say so with that release, never
   "from the next deploy".
 - `no release yet (<why>)`: no release since the merge holds it. It may be said as merged and not yet
   released; never as live.
-- `no release data`: the repo's config defines no release (Release tags and Deploy workflow `none`,
-  Production unset or `none`), or the repo has no desk config. The line says only that it merged,
+- `no release data`: the repo publishes no GitHub release and its config defines none (Production
+  and Deploy workflow unset or `none`, or no desk config). The line says only that it merged,
   and the draft makes no release claim for it: not live, not waiting for a deploy.
 - `release not read (<why>)`: the line says only that it merged, and the claim goes under **Check
   before posting** with why.

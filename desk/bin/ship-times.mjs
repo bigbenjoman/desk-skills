@@ -227,11 +227,15 @@ export function firstLine(e) { return String(e?.stderr || e?.message || e).trim(
 //   node ship-times.mjs first <owner/repo> <pr> <merged_at> <merge sha>
 // prints one JSON line, read the way the post-merge watch reads it (shipReader on the prod target):
 // {state: 'live', at, url, deployment} | {state: 'none', why} (not live: none holds it, or a rollback)
-// | {state: 'unread', why}. Whether a deployment holds the merge is read from GitHub's compare, so no
-// checkout of the repo is needed.
+// | {state: 'unread', why}. A 'none' with `recorded: false` means no production environment has any
+// deployment record at all (the repo does not deploy through them), not that one is missing this merge.
+// Whether a deployment holds the merge is read from GitHub's compare, so no checkout of the repo is needed.
 export function firstProd(repo, pr, mergedAt, sha, gh = ghRead) {
+  const base = ghDeploys(repo, null, gh);
+  let recorded = 0;
   const deploys = {
-    ...ghDeploys(repo, null, gh),
+    ...base,
+    list: (...a) => { const l = base.list(...a); recorded += l.length; return l; },
     contains: (shas, head) => {
       try {
         const st = JSON.parse(gh(['api', `repos/${repo}/compare/${shas[0]}...${head}`])).status;
@@ -246,7 +250,7 @@ export function firstProd(repo, pr, mergedAt, sha, gh = ghRead) {
   const shipped = out.written.find((w) => w.kind === 'shipped');
   if (shipped) return { state: 'live', at: shipped.prod_at, url: shipped.url, deployment: shipped.deployment };
   if (out.unread.length) return { state: 'unread', why: out.unread[0] };
-  return { state: 'none', why: out.unshipped[0]?.why ?? 'no production deployment holds it' };
+  return { state: 'none', why: out.unshipped[0]?.why ?? 'no production deployment holds it', recorded: recorded > 0 };
 }
 
 if (process.argv[1] && process.argv[1].endsWith('ship-times.mjs') && process.argv[2] === 'first') {

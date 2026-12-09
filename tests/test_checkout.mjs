@@ -465,6 +465,7 @@ t('DS-1488 picks the top work, earlier first on a tie, plus the last; a listing 
 
 // github_activity.py: the user's PRs that moved on the day, grouped by scope.
 const pr = (repo, number, title, extra = {}) => ({ repository_url: `https://api.github.com/repos/${repo}`, number, title, state: 'open', created_at: before, user: { login: 'me' }, pull_request: {}, ...extra });
+put('repos_acme_app_releases_per_page_100_page_1', []); // DS-1507: acme/app publishes no release
 put('mine', { items: [
   pr('acme/app', 10, 'Fix the redirect', { created_at: at(9), state: 'closed', closed_at: at(15), pull_request: { merged_at: at(15) } }),
   pr('acme/other', 11, 'Other thing', { created_at: at(9) }),
@@ -523,6 +524,7 @@ has('github: the header names the user and the day', go, '# GitHub activity for 
 has('github: opened and merged on the day', go, '## This check-out PRs (1)\n- acme/app#10 Fix the redirect — opened; merged');
 has('DS-1507 AC5 a repo with only default rows: no release data, no error', go, '- acme/app#10 Fix the redirect — opened; merged; no release data\n');
 t('DS-1507 AC5 and no release read for it', readFileSync(join(FAKE, 'calls.log'), 'utf8').includes('repos/acme/app/pulls/10\n'), false);
+t('DS-1507 AC5 the repo\'s own releases are read with no config row', readFileSync(join(FAKE, 'calls.log'), 'utf8').includes('repos/acme/app/releases?per_page=100&page=1'), true);
 has('github: a side project, with its state', go, '## Side project PRs (1)\n- acme/side#14 Side work — opened; draft, review required, failing: lint');
 has('github: pushed commits, less merges and older ones', go, '- nobody/x#12 A pushed PR — 1 commit pushed; approved, checks green');
 lacks('github: a PR nothing happened to is left out', go, 'Untouched today');
@@ -673,9 +675,9 @@ t('#1666 and a label', themed['9'], 'label: bug');
   t('issue-1537 a red check that is not a state check is not read for a reason', calls.includes('check-runs/78'), false);
 }
 
-// DS-1507: a merged PR names the first release that carried it and when, a release being what its
-// repo's config defines (§4 Release tags, §4 Production, §4 Deploy workflow), or says there is no
-// release data; a repo with only default rows reads nothing more for it.
+// DS-1507: a merged PR names the first release that carried it and when, read from the repo's own
+// published releases, else §4 Production, else §4 Deploy workflow, each only where the one before has
+// no records at all; or says there is no release data, reading nothing more for it.
 {
   const sideRows = { Tracker: 'none', 'Check-out destination': 'none', 'Merge holds': '.github/**: changes CI`, `src/owned/**: needs code-owner approval', 'State checks': '🔐 Review gate: approval' };
   const sidePerms = { 'read-transcripts': 'yes', 'read-own-work': 'yes' };
@@ -690,16 +692,16 @@ t('#1666 and a label', themed['9'], 'label: bug');
   };
   const line = (out) => (out.split('\n').find((l) => l.startsWith('- acme/side#40')) || '');
 
-  // Release tags: the 9 Dec case. Released in v1.3.0 at 15:35 and again in v1.3.1 at 16:53; v1.3.0 is
-  // the one named. A release from before the merge, a draft and a tag the pattern does not match are not.
-  side({ 'Release tags': 'v*', Production: 'https://example.com, deployed by Vercel from main' });
-  put('repos_acme_side_releases_per_page_100_page_1', [
+  // The repo's own releases, read with no config row: the 9 Dec case. Released in v1.3.0 at 15:35 and
+  // again in v1.3.1 at 16:53; v1.3.0 is the one named. A release from before the merge and a draft are not.
+  side({ Production: 'https://example.com, deployed by Vercel from main' });
+  const released = [
     { tag_name: 'v1.4.0', draft: true, published_at: null },
     { tag_name: 'v1.3.1', draft: false, published_at: relAt(16, 53) },
-    { tag_name: 'nightly-7', draft: false, published_at: relAt(15, 20) },
     { tag_name: 'v1.3.0', draft: false, published_at: relAt(15, 35) },
     { tag_name: 'v1.2.9', draft: false, published_at: relAt(10, 0) },
-  ]);
+  ];
+  put('repos_acme_side_releases_per_page_100_page_1', released);
   put('repos_acme_side_compare_m40_v1_3_0', { status: 'ahead' });
   put('repos_acme_side_compare_m40_v1_3_1', { status: 'ahead' });
   const tagged = runFrom();
@@ -707,13 +709,18 @@ t('#1666 and a label', themed['9'], 'label: bug');
   t('DS-1507 AC1/AC3 the first release holding the merge is named with its time, not the later one', line(tagged.stdout),
     `- acme/side#40 Side merged — merged; first release v1.3.0 at 26 Oct ${hhmm(relAt(15, 35))}`);
   t('DS-1507 the later release is never compared once the first is found', tagged.calls.includes('compare/m40...v1.3.1'), false);
-  t('DS-1507 nor one from before the merge, or one the pattern does not match', /compare\/m40\.\.\.(v1\.2\.9|nightly)/.test(tagged.calls), false);
-  t('DS-1507 release tags win over §4 Production', tagged.calls.includes('/deployments'), false);
+  t('DS-1507 nor one from before the merge, or a draft', /compare\/m40\.\.\.(v1\.2\.9|v1\.4\.0)/.test(tagged.calls), false);
+  t('DS-1507 the repo\'s releases win over §4 Production', tagged.calls.includes('/deployments'), false);
 
-  // Release tags set, but nothing released since the merge holds it yet.
+  // The repo publishes releases, but none since the merge holds it yet: its releases still answer.
   put('repos_acme_side_compare_m40_v1_3_0', { status: 'diverged' });
   put('repos_acme_side_compare_m40_v1_3_1', { status: 'behind' });
-  t('DS-1507 no release holding it yet is said, and why', line(runFrom().stdout), '- acme/side#40 Side merged — merged; no release yet (no published release tagged v* holds it)');
+  const unreleased = runFrom();
+  t('DS-1507 no release holding it yet is said, and why', line(unreleased.stdout), '- acme/side#40 Side merged — merged; no release yet (no published GitHub release holds it)');
+  t('DS-1507 and a repo that publishes releases is not read through §4 Production', unreleased.calls.includes('/deployments'), false);
+
+  // A repo that publishes no release falls through to the config's sources.
+  put('repos_acme_side_releases_per_page_100_page_1', [{ tag_name: 'v2.0.0-rc', draft: true, published_at: null }]);
 
   // §4 Production: the first successful production deployment holding it. A failed one, one older than
   // the merge, and a staging environment are passed over.
@@ -742,27 +749,41 @@ t('#1666 and a label', themed['9'], 'label: bug');
   t('DS-1507 a rolled-back change is not named as released', line(runFrom().stdout),
     '- acme/side#40 Side merged — merged; no release yet (newest successful deployment does not contain the merge)');
 
-  // §4 Deploy workflow, with no release tags and Production none: its first successful run on the
-  // default branch holding the merge.
-  side({ Production: 'none', 'Deploy workflow': 'deploy.yml' });
+  // §4 Deploy workflow: its first successful run on the default branch holding the merge.
   put('repos_acme_side_actions_workflows_deploy_yml_runs_branch_main_status_success_per_page_100_page_1', { workflow_runs: [
     { id: 92, run_number: 12, head_sha: 'fff9999aaaa', created_at: relAt(16, 40), updated_at: relAt(16, 53) },
     { id: 91, run_number: 11, head_sha: 'eee8888aaaa', created_at: relAt(15, 20), updated_at: relAt(15, 35) },
   ] });
   put('repos_acme_side_compare_m40_eee8888aaaa', { status: 'identical' });
-  t('DS-1507 AC1 §4 Deploy workflow: its first run holding the merge', line(runFrom().stdout),
-    `- acme/side#40 Side merged — merged; first release deploy.yml run #11 (eee8888) at 26 Oct ${hhmm(relAt(15, 35))}`);
+  const viaRun = `- acme/side#40 Side merged — merged; first release deploy.yml run #11 (eee8888) at 26 Oct ${hhmm(relAt(15, 35))}`;
+  // A rollback stays a rollback with §4 Deploy workflow set too: the repo's deployment records answer it.
+  side({ Production: 'https://example.com, deployed by Vercel from main', 'Deploy workflow': 'deploy.yml' });
+  const rolled = runFrom();
+  t('DS-1507 a rollback is not overruled by a deploy workflow run', line(rolled.stdout),
+    '- acme/side#40 Side merged — merged; no release yet (newest successful deployment does not contain the merge)');
+  t('DS-1507 and the workflow is not read when production records exist', rolled.calls.includes('actions/workflows'), false);
+  // §4 Production set, but no production environment holds any deployment record: the workflow answers.
+  put('repos_acme_side_environments_per_page_100_page_1', { environments: [{ name: 'staging' }] });
+  const fell = runFrom();
+  t('DS-1507 AC1 Production with no deployment record falls back to §4 Deploy workflow', line(fell.stdout), viaRun);
+  t('DS-1507 and Production was read first', fell.calls.includes('repos/acme/side/environments'), true);
+  // Without §4 Deploy workflow, that is no release yet, saying why.
+  side({ Production: 'https://example.com, deployed by Vercel from main' });
+  t('DS-1507 Production with no deployment record and no workflow: no release yet', line(runFrom().stdout),
+    '- acme/side#40 Side merged — merged; no release yet (no deployment record on a production environment (a workflow run is not one))');
+  side({ Production: 'none', 'Deploy workflow': 'deploy.yml' });
+  t('DS-1507 AC1 §4 Deploy workflow with Production none: its first run holding the merge', line(runFrom().stdout), viaRun);
 
-  // AC2: no release tags and §4 Production none (or unset): no release data, and nothing more is read.
+  // AC2: no published release and §4 Production none (or unset): no release data, and nothing more is read.
   for (const [what, rows] of [['Production none', { Production: 'none' }], ['no rows set', {}]]) {
     side(rows);
     const none = runFrom();
     t(`DS-1507 AC2 ${what}: no release data`, line(none.stdout), '- acme/side#40 Side merged — merged; no release data');
-    t(`DS-1507 AC2 ${what}: and no release read`, /pulls\/40\n|releases|deployments|actions\/workflows/.test(none.calls), false);
+    t(`DS-1507 AC2 ${what}: and nothing past the release list read`, /pulls\/40\n|deployments|environments|actions\/workflows/.test(none.calls), false);
   }
 
   // A read that fails is said, never guessed.
-  side({ 'Release tags': 'v*' });
+  put('repos_acme_side_releases_per_page_100_page_1', released);
   rmSync(join(FAKE, 'repos_acme_side_pulls_40.json'));
   t('DS-1507 a failed read says the release was not read', line(runFrom().stdout).startsWith('- acme/side#40 Side merged — merged; release not read ('), true);
   side({});
@@ -932,7 +953,9 @@ has('#1471 and its ask is dropped', current, 'Any ask in its bullet is\ndropped,
 has('#1471 a failed ticket read goes under Check before posting', current, 'name the ticket under **Check before posting** as last\nseen by them.');
 has('DS-1507 a live claim names the collector\'s first release, with its time', current, 'names the first release the\nGitHub collector gave** on that PR\'s line, and that release\'s time');
 has('DS-1507 never the latest deploy when an earlier release carried it', current, 'never\nthe latest deploy when an earlier release carried it');
-has('DS-1507 a release is read from config rows only', current, '`desk-env get release-tags`, `production`, `deploy-workflow`');
+has('DS-1507 releases are read from the repo, then the config rows', current, 'the repo\'s own published GitHub releases, read\nstraight from the repo');
+has('DS-1507 the config rows are config reads', current, '(`desk-env get production`;');
+lacks('DS-1507 no Release tags row', current, 'release-tags');
 has('DS-1507 a first release is live, never from the next deploy', current, '- `first release <name> at <time>`: the change is live since then. Say so with that release, never\n  "from the next deploy".');
 has('DS-1507 no release data: no release claim', current, 'and the draft makes no release claim for it: not live, not waiting for a deploy.');
 has('DS-1507 an unread release goes under Check before posting', current, '- `release not read (<why>)`: the line says only that it merged, and the claim goes under **Check\n  before posting** with why.');
