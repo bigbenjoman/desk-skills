@@ -515,13 +515,14 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
     }
     const head = git('rev-parse', '--verify', '-q', 'refs/remotes/origin/main').out;
     const base = readInstalled()?.commit ?? git('rev-parse', 'HEAD').out;
-    if (!head || head === base) return none;
-    // Installed at or past origin/main (local commits on main): nothing to release.
-    if (git('merge-base', '--is-ancestor', head, base).ok) return none;
-    const lines = [];
     const save = () => writeRelease(dir, s);
-    // macos_wait says macOS holds the release; a pass that finds something else holding it drops it.
+    // macos_wait says macOS holds the release; a pass that finds something else holding it, or nothing
+    // to release, drops it.
     const endMacosWait = () => { if (s.macos_wait) { delete s.macos_wait; save(); } };
+    if (!head) return none;
+    // Installed at or past origin/main (local commits on main): nothing to release.
+    if (head === base || git('merge-base', '--is-ancestor', head, base).ok) { endMacosWait(); return none; }
+    const lines = [];
     // A reason is recorded, and said, once per commit.
     const blocked = (why, sha = head) => {
       if (s.blocked?.sha === sha && s.blocked.why === why) return { lines };
@@ -531,7 +532,10 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
       lines.push(`release: desk-skills main ${short(sha)} not installed: ${why}`);
       return { lines };
     };
-    if (!git('merge-base', '--is-ancestor', base, head).ok) return blocked(`the installed commit ${short(base)} is not on origin/main, so it was not replaced; run /desk-update`);
+    if (!git('merge-base', '--is-ancestor', base, head).ok) {
+      endMacosWait();
+      return blocked(`the installed commit ${short(base)} is not on origin/main, so it was not replaced; run /desk-update`);
+    }
 
     const c = releaseCheck(src, head);
     if (c.error) return { lines: [`release: desk-skills main ${short(head)} is ahead of the installed ${short(base)}; waiting, main's ${RELEASE_CHECK} check could not be read (${c.error})`] };

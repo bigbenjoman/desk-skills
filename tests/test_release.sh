@@ -449,6 +449,10 @@ echo success > "$T/check.state"
 lane "$q3"; echo success > "$T/macos.state"
 refetch; step 2026-10-27T10:59:59Z
 check "DS-1429 AC3 the release that installs a newer commit ends the wait on macOS" '[ "$(installed)" = "$q3" ] && [ -z "$(mwait)" ]'
+# A wait left naming the installed commit, with main at that commit: nothing to release, so no wait.
+node -e 'const f = process.argv[1], fs = require("fs"); const s = JSON.parse(fs.readFileSync(f, "utf8")); s.macos_wait = { base: process.argv[2], head: process.argv[2], since: "2026-10-26T00:00:00.000Z", fault: null }; fs.writeFileSync(f, JSON.stringify(s))' "$T/maint/release.json" "$q3"
+step 2026-10-27T10:59:59.500Z
+check "DS-1429 AC3 a pass with nothing to release ends a wait on macOS left behind" '[ "$(installed)" = "$q3" ] && [ -z "$(mwait)" ]'
 inst=$(calls install)
 
 # ---- AC8: the maintenance window open ----------------------------------------------------------
