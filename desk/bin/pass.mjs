@@ -8516,11 +8516,12 @@ const faultOf = (f) => {
 // What a person clears, as the fix tries split a red PR's checks (fix-tries.mjs splitFailing).
 const clearsRows = { operator: operatorRow.checks, builds: buildRow.checks, premerge: preMergeRow.checks, steps: checkSteps };
 const baseReads = (head) => (head ? { baseRead: BASE_READS.forHead(head), refreshBase: E.permission('pr-update-branch') === 'yes' } : {});
-// Whether a person put a draft back: { hold } as personHold gives it, or { unread } with why the PR's events could not say.
+// Whether a person put a draft back: { hold, redrafts } as personHold gives it, with the events it read, or { unread } with why the PR's events could not say.
 const draftHold = (t, n) => {
   const ev = shOut('gh', ['api', '--paginate', `repos/${GH_REPO}/issues/${n}/events?per_page=100`, '--jq', REDRAFT_JQ]);
   if (!ev.ok) return { unread: ev.out.split('\n').pop() };
-  return { hold: personHold(t, n, ev.out.split('\n').filter(Boolean).map((l) => { const [at, by] = l.split('\t'); return { at, by }; })) };
+  const redrafts = ev.out.split('\n').filter(Boolean).map((l) => { const [at, by] = l.split('\t'); return { at, by }; });
+  return { hold: personHold(t, n, redrafts), redrafts };
 };
 const git = (args) => shOut('git', ['-C', MAIN, ...args]);
 // A PR's branch updated from its base (gh pr update-branch): a new head, so a new preview build, so it

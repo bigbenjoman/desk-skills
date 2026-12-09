@@ -45,9 +45,12 @@ import { verdictHandle } from './pass/shared.mjs';
 import { shadowRead } from './mirror/shadow.mjs';
 import { REVIEWS_LAST, REVIEW_NODE, THREAD_NODE } from './mirror/store.mjs';
 
+// The PR's latest conversation comments the read carries, for the posts after a clean verdict (latePosts).
+export const COMMENTS_LAST = 100;
 export const THREADS_QUERY = `query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){
-  headRefOid reviewDecision
+  headRefOid reviewDecision author{login}
   reviews(last:${REVIEWS_LAST}){nodes{${REVIEW_NODE}}}
+  comments(last:${COMMENTS_LAST}){nodes{id author{login} body createdAt}}
   reviewThreads(first:100){nodes{${THREAD_NODE}}}}}}`;
 
 // ---- a PR's THREADS_QUERY payload, kept on disk while the PR is unchanged ----
@@ -119,7 +122,23 @@ export function readThreads(payload, { handle, clean, shadow = null }) {
       && LOCAL_MARKERS.includes(firstLine(opener?.body)) && i < at;
     (ours ? resolve : left).push(threadOf(t));
   }
-  return { decision: pr.reviewDecision || 'NONE', head: pr.headRefOid ?? '', verdict: settles ? latest.verdict.sha : null, review, resolve, left };
+  const late = settles ? latePosts(pr, reviews.find((r) => r.id === latest.id)?.submittedAt, own) : [];
+  return { decision: pr.reviewDecision || 'NONE', head: pr.headRefOid ?? '', verdict: settles ? latest.verdict.sha : null, review, resolve, left, late };
+}
+
+// The reviews and conversation comments posted on the PR after desk's clean verdict at its head, which
+// that verdict never read (DS-1490): each { id, login, at, body }, oldest first. Not the PR's author's,
+// nor desk's own (`own`, the handle's): only another reviewer's, a person, PullBot or a Codex check
+// alike. `since` is the verdict's submittedAt; none read, none is late. pass/fix-tries.mjs sends the
+// P0s and P1s they name to a fix try (fix-tries.mjs lateFix).
+export function latePosts(pr, since, own = () => false) {
+  const from = Date.parse(since ?? '');
+  if (!Number.isFinite(from)) return [];
+  const author = pr?.author?.login ?? null;
+  const posts = [...(pr?.reviews?.nodes ?? []).map((r) => ({ id: r.id, login: r.author?.login ?? null, at: r.submittedAt, body: r.body })),
+    ...(pr?.comments?.nodes ?? []).map((c) => ({ id: c.id, login: c.author?.login ?? null, at: c.createdAt, body: c.body }))];
+  return posts.filter((x) => x.id && x.login && x.login !== author && !own(x.login) && Date.parse(x.at ?? '') > from && String(x.body ?? '').trim())
+    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 
 // An outside reviewer's read of the PR, for a §4 State check of kind external: whether `login` has

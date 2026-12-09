@@ -227,7 +227,8 @@ const tryQuote = (f) => (f.kind === 'review' ? { ...(f.findings?.length ? { find
   : f.kind === 'protected' ? { paths: f.paths } : f.kind === 'renames' ? { renames: f.renames }
     : f.kind === 'conflict' && f.base_sha ? { base_sha: f.base_sha, merge_base: f.merge_base }
       : f.kind === 'checks' && f.checks?.length ? { checks: f.checks.map((c) => c.name), ...(f.checks.some((c) => c.own_tests?.length) ? { own: f.checks.filter((c) => c.own_tests?.length).map((c) => c.name) } : {}) }
-        : f.kind === 'feedback' && f.external?.login ? { external: { login: f.external.login } } : {});
+        : f.kind === 'feedback' && f.external?.login ? { external: { login: f.external.login } }
+          : f.kind === 'instruction' ? { ...(f.from ? { from: f.from } : {}), ...(f.sources?.length ? { sources: f.sources } : {}), ...(f.redraft_at ? { redraft_at: f.redraft_at } : {}) } : {});
 
 // ---- handoffs and resumes --------------------------------------------------
 // What a session stopped at the per-worker budget gets on top of that budget, once, to commit, push

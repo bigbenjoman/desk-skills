@@ -1,0 +1,157 @@
+// suite: findings after desk's clean verdict reach a fix try (DS-1490): another reviewer's P0 or P1, a redraft with its reason, and queue.mjs handback on a done ticket's open PR
+// layer: L2
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawnSync, execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { runSteps } from '../desk/bin/pass/run-phase.mjs';
+import { decideFixTries } from '../desk/bin/pass/fix-tries.mjs';
+import { decideUndraft } from '../desk/bin/pass/undraft.mjs';
+import { fixTryQuote } from '../desk/bin/pass/shared.mjs';
+import { lateFix, instructionFix, fixBrief, fixTask } from '../desk/bin/fix-tries.mjs';
+import { readThreads, latePosts, THREADS_QUERY } from '../desk/bin/review-threads.mjs';
+import { redraftAsk, redraftAnswered } from '../desk/bin/undraft.mjs';
+let fails = 0;
+const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const j = (x) => JSON.stringify(x);
+
+const HEAD = 'a'.repeat(40);
+const ALL_ZERO = 'p0=0 p1=0 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0';
+const marker = (counts, sha = HEAD) => `<!-- desk-review:local -->\n<!-- desk-review:verdict v=1 sha=${sha} ${counts} vendor=codex-cross round=1 -->\nclean`;
+const VERDICT_AT = '2026-12-09T10:00:00Z';
+const verdict = { id: 'R-desk', author: { login: 'desk-bot' }, body: marker(ALL_ZERO), state: 'COMMENTED', submittedAt: VERDICT_AT, commit: { oid: HEAD } };
+const P1 = '**P1** desk/bin/queue.mjs:509 requeue refuses the done ticket, so the fix never starts';
+const payload = ({ reviews = [], comments = [] } = {}) => ({ data: { repository: { pullRequest: {
+  headRefOid: HEAD, reviewDecision: 'REVIEW_REQUIRED', author: { login: 'desk-bot' },
+  reviews: { nodes: [verdict, ...reviews] }, comments: { nodes: comments }, reviewThreads: { nodes: [] } } } } });
+const comment = (id, login, at, body) => ({ id, author: { login }, createdAt: at, body });
+
+// The read carries the PR's author and its conversation comments.
+t('the threads read asks for the PR author and its comments', /author\{login\}/.test(THREADS_QUERY) && /comments\(last:\d+\)\{nodes\{id author\{login\} body createdAt\}\}/.test(THREADS_QUERY), true);
+
+// AC1: a post after the clean verdict, from anyone but the PR's author (or desk's own handle), is late.
+{
+  const p = payload({ comments: [comment('C-early', 'codex', '2026-12-09T09:00:00Z', P1), comment('C-late', 'codex', '2026-12-09T11:00:00Z', P1),
+    comment('C-own', 'desk-bot', '2026-12-09T11:00:00Z', P1), comment('C-empty', 'teammate', '2026-12-09T11:00:00Z', '  ')],
+  reviews: [{ id: 'R-pullbot', author: { login: 'pullbot[bot]' }, body: P1, state: 'COMMENTED', submittedAt: '2026-12-09T12:00:00Z', commit: { oid: HEAD } }] });
+  const r = readThreads(p, { handle: 'desk-bot', clean: ALL_ZERO });
+  t('AC1 the clean verdict at the head is read', r.verdict, HEAD);
+  t('AC1 only posts after it, by another reviewer, with text, are late, oldest first', j(r.late.map((x) => x.id)), j(['C-late', 'R-pullbot']));
+  const dirty = payload({ comments: [comment('C-late', 'codex', '2026-12-09T11:00:00Z', P1)] });
+  dirty.data.repository.pullRequest.reviews.nodes[0] = { ...verdict, body: marker('p0=0 p1=1 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0') };
+  t('AC1 with no clean verdict at the head nothing is late (the review fix route has it)', readThreads(dirty, { handle: 'desk-bot', clean: ALL_ZERO }).late.length, 0);
+  t('AC1 a verdict with no time reads nothing late', latePosts(p.data.repository.pullRequest, null).length, 0);
+  t('AC1 a payload with no comments (an older read) still reads', j(readThreads({ data: { repository: { pullRequest: { headRefOid: HEAD, reviews: { nodes: [verdict] }, reviewThreads: { nodes: [] } } } } }, { handle: 'desk-bot', clean: ALL_ZERO }).late), '[]');
+}
+
+// AC1: the late posts' P0s and P1s, each with its file:line, go to one fix try quoting them.
+{
+  const posts = [{ id: 'C-late', login: 'codex', at: '2026-12-09T11:00:00Z', body: `Review of the head:\n\n${P1}\n\nP2 desk/bin/x.mjs:3 a nit` },
+    { id: 'C-chat', login: 'teammate', at: '2026-12-09T11:05:00Z', body: 'Looks good, but is the P1 real?' }];
+  const c = lateFix({ key: 'T-1' }, { pr: 2409, head: HEAD, posts });
+  t('AC1 a late P1 with its file:line sends a fix try', j([c?.call, c?.fix?.kind, c?.fix?.from, c?.fix?.pr, c?.fix?.head === HEAD, c?.fix?.ready]), j(['requeue', 'instruction', 'review', 2409, true, true]));
+  t('AC1 quoting the finding, not the P2 or the chat', c.fix.answer, `codex: ${P1}`);
+  t('AC1 recording the post it came from', j(c.fix.sources), j(['C-late']));
+  t('AC1 a post with no P0 or P1 at a file:line sends none', lateFix({ key: 'T-1' }, { pr: 2409, head: HEAD, posts: [posts[1]] }), null);
+  t('AC1 a post already sent is not sent again (its try recorded it)', lateFix({ key: 'T-1', fix_tries: [{ kind: 'instruction', sources: ['C-late'] }] }, { pr: 2409, head: HEAD, posts }), null);
+  t('AC1 nor while its try is the current fix', lateFix({ key: 'T-1', fix: { kind: 'instruction', sources: ['C-late'] } }, { pr: 2409, head: HEAD, posts }), null);
+  const brief = fixBrief({ key: 'T-1', fix: c.fix });
+  t('AC1 the briefing quotes the finding and who posted it', brief.includes('## Review findings posted after the clean verdict on PR #2409') && brief.includes(`> codex: ${P1}`) && brief.includes('codex posted these findings'), true);
+  const task = fixTask({ key: 'T-1', fix: c.fix });
+  t('AC1 its worker fixes them, leaves the PR out of draft and reviews the new head', task.includes('fix the findings posted on PR #2409') && task.includes('leave the PR out of draft') && task.includes('review the new head'), true);
+  t('AC1 the try kept on the ticket records its sources', j(fixTryQuote(c.fix)), j({ from: 'review', sources: ['C-late'] }));
+}
+
+// AC1 through the pass's fix tries step: a green, clean ready PR with a late P1 is requeued, not put to the person.
+{
+  const GATE = { required: ['tests'], advisory: [] };
+  const s = { undrafted: [{ t: { key: 'T-1', state: 'done', branch: 'task/T-1', result: { pr: 2409 } }, s: { pr: 2409, state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeState: 'CLEAN', head: HEAD, checks: [{ name: 'tests', status: 'completed', conclusion: 'success', runId: '1' }] } }],
+    rowErrors: [], dry: false, base: 'main', reviewer: null, gate: GATE, stateChecks: [], conflictRows: {}, feedbackFirst: true, judgement: 'no' };
+  const fb = readThreads(payload({ comments: [comment('C-late', 'codex', '2026-12-09T11:00:00Z', P1)] }), { handle: 'desk-bot', clean: ALL_ZERO });
+  const reads = { ctx: { repo: 'o/r', base: 'main', ...GATE, operator: [], builds: [], premerge: [], stateChecks: [], reruns: () => 0, cooledDown: true, waived: () => false }, baseMerge: () => false,
+    moves: () => ({ carry: () => false, scope: () => null, baseMerge: () => false }), comments: () => [], atHead: () => ({ clean: true }), verdict: () => ({ clean: true }) };
+  const handlers = { reads: () => reads, feedback: () => ({ ...fb, payload: {} }), 'gate-hold': () => null, apply: () => 'requeued', out: () => null, report: () => null, set: () => null, 'external-seen': () => null };
+  const report = { failed: [] };
+  const as = runSteps({ name: 'fix tries', snapshot: () => s, decide: decideFixTries, handlers, report });
+  const applied = as.filter((a) => a.type === 'apply');
+  t('AC1 the pass sends the ticket to a fix try on its PR', j(applied.map((a) => [a.call.call, a.call.fix?.kind, a.call.fix?.from])), j([['requeue', 'instruction', 'review']]));
+  t('AC1 and puts nothing to the person', as.filter((a) => a.type === 'report').length + report.failed.length, 0);
+}
+
+// AC1: the merge driver holds a PR whose instruction fix is open (merge-driver.sh instruction_held reads its kind).
+{
+  const driver = readFileSync(fileURLToPath(new URL('../desk/bin/merge-driver.sh', import.meta.url)), 'utf8');
+  t('AC1 the merge waits while that fix is open', /instruction_held\(\)[\s\S]{0,400}\[ "\$open" = instruction \]/.test(driver) && instructionFix({}, { pr: 1, head: HEAD, answer: 'x', from: 'review' }).kind === 'instruction', true);
+}
+
+// AC2: a redraft with its reason posted is a fix try with that reason; once its try has run it holds nothing.
+{
+  const redrafts = [{ at: '2026-12-09T11:00:00Z', by: 'orchestrator' }];
+  const comments = [comment('C1', 'orchestrator', '2026-12-09T10:55:00Z', 'Codex found a P1 at desk/bin/queue.mjs:509: requeue refuses the done ticket'),
+    comment('C2', 'someone-else', '2026-12-09T11:01:00Z', 'drive-by'), comment('C3', 'orchestrator', '2026-12-09T09:00:00Z', 'an old note')];
+  const a = redraftAsk({}, redrafts, comments);
+  t('AC2 the redrafter\'s reason, posted around the redraft, is read', j(a), j({ at: redrafts[0].at, by: 'orchestrator', why: comments[0].body }));
+  t('AC2 a redraft with no reason posted asks nothing (it stays the person\'s hold)', redraftAsk({}, redrafts, [comments[1], comments[2]]), null);
+  t('AC2 a redraft whose fix try recorded it is answered', redraftAnswered({ fix_tries: [{ kind: 'instruction', redraft_at: redrafts[0].at }] }, redrafts), true);
+  t('AC2 and asks nothing more', redraftAsk({ fix: { redraft_at: redrafts[0].at } }, redrafts, comments), null);
+
+  const ticket = (fields = {}) => ({ key: 'A', state: 'done', branch: 'task/A', result: { pr: 701 }, undraft: { call: 'ready', pr: 701 }, ...fields });
+  const view = { headRefOid: HEAD, headRefName: 'task/A', baseRefName: 'main', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', body: '', comments,
+    reviews: [{ id: 'R1', author: { login: 'ben' }, body: marker(ALL_ZERO), commit: { oid: HEAD } }], statusCheckRollup: [{ name: 'tests', status: 'COMPLETED', conclusion: 'SUCCESS' }] };
+  const snap = (tk) => ({ drafts: [{ t: tk, s: { pr: 701, state: 'OPEN', isDraft: true, head: HEAD, base: 'main', checks: [] } }], spine: null, dry: false, at: '2026-12-09T12:00:00Z', repo: 'o/r', base: 'main',
+    cfg: { perm: 'yes', permKey: 'pr-ready', approved: false, rerun: 'yes', localReview: '/desk-review', clean: ALL_ZERO, judgement: 'no', conflictUnreviewed: 'no', conflictReviewed: 'no', handle: 'ben', required: ['tests'], advisory: [], stateChecks: [], builds: [], evidence: null, upload: 'no' },
+    gates: { required: ['tests'], advisory: [] }, evidenceErrors: null, buildErrors: [], fixRowErrors: [], clearsRows: {}, failureClass: false, gatedByReviewer: () => false,
+    reads: { untriggered: () => ({}), runOf: () => null, fault: () => null, stale: () => ({}), baseMoves: () => ({ carry: () => false, scope: () => null, baseMerge: () => false, behind: () => null }),
+      driver: () => ({ reruns: () => 0, rerunsOk: () => 0, cancels: () => 0, cooledDown: true }), built: () => null, evidenceRun: () => null, missingShots: () => [], shotDir: () => '/s', baseReads: () => ({}), reviewComments: () => ({ comments: [] }) } });
+  const drive = (tk, events) => {
+    const TYPES = ['pr-view', 'events', 'cancel', 'build', 'rebuilt', 'evidence', 'ready', 'comment', 'update-branch', 'pr-files', 'conflict-files', 'base-at',
+      'set', 'report', 'out', 'set-batch', 'apply-fix', 'take', 'gate-hold', 'upload', 'rerun-draft', 'carried', 'record-carry', 'verdict-read', 'note', 'undraft-error', 'evidence-failures', 'body-note'];
+    const answer = (type, a) => (type === 'pr-view' ? view : type === 'events' ? events : ['cancel', 'build', 'rebuilt', 'evidence'].includes(type) ? a.rec
+      : ['ready', 'comment', 'update-branch'].includes(type) ? { ok: true, out: '' } : null);
+    const handlers = Object.fromEntries(TYPES.map((type) => [type, (a) => answer(type, a)]));
+    return runSteps({ name: 'undraft', snapshot: () => snap(tk), decide: decideUndraft, handlers, report: { failed: [] } });
+  };
+  const held = { hold: { why: 'it was put back to draft by orchestrator', action: 'undraft #701' }, redrafts };
+  const as = drive(ticket(), held);
+  const fix = as.find((a) => a.type === 'apply-fix')?.fix;
+  t('AC2 the pass sends a fix try with the reason, not a hold', j([fix?.call, fix?.fix?.kind, fix?.fix?.from, fix?.fix?.redraft_at, fix?.fix?.answer]), j(['requeue', 'instruction', 'redraft', redrafts[0].at, comments[0].body]));
+  t('AC2 nothing is put to the person and it is not undrafted', as.filter((a) => (a.type === 'report' && a.list === 'waiting') || a.type === 'ready').length, 0);
+  const rec = JSON.parse(as.filter((a) => a.type === 'set').flatMap((a) => a.fields).find((f) => f.startsWith('undraft='))?.slice(8) ?? '{}');
+  t('AC2 its record is no hold', rec.call, 'wait');
+  const after = drive(ticket({ fix_tries: [{ kind: 'instruction', redraft_at: redrafts[0].at }] }), held);
+  t('AC2 once its try has run, the redraft holds nothing: the clean draft leaves draft', after.some((a) => a.type === 'ready') && !after.some((a) => a.type === 'apply-fix'), true);
+  const silent = drive(ticket(), { hold: held.hold, redrafts: [{ at: '2026-12-09T13:00:00Z', by: 'ben' }] });
+  t('AC2 a redraft with no reason stays the person\'s hold', silent.some((a) => a.type === 'report' && a.list === 'waiting' && /HELD/.test(a.line)) && !silent.some((a) => a.type === 'apply-fix'), true);
+}
+
+// AC3: queue.mjs handback on a done ticket with an open PR sends it to a fix try, without --fresh.
+{
+  const T = mkdtempSync(join(tmpdir(), 'test-ds1490-'));
+  try {
+    mkdirSync(join(T, 'home'), { recursive: true }); mkdirSync(join(T, 'state', 'logs'), { recursive: true });
+    writeFileSync(join(T, 'config.md'), '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/widgets` |\n| Default branch | `main` |\n');
+    execFileSync('git', ['init', '-q', join(T, 'repo')]);
+    const env = { ...process.env, HOME: join(T, 'home'), DESK_CONFIG: join(T, 'config.md'), DESK_QUEUE: join(T, 'queue.json'), DESK_REPO_DIR: join(T, 'repo'), DESK_AUTOPILOT_STATE: join(T, 'state') };
+    delete env.CLAUDE_CONFIG_DIR;
+    const Q = fileURLToPath(new URL('../desk/bin/queue.mjs', import.meta.url));
+    const q = (...a) => spawnSync(process.execPath, [Q, ...a], { env, encoding: 'utf8' });
+    const tk = () => JSON.parse(readFileSync(join(T, 'queue.json'), 'utf8')).tickets['D-1'];
+    q('init', 't'); q('add', 'D-1'); q('set', 'D-1', 'state=triaged', 'lane=A');
+    q('set', 'D-1', 'state=done', 'stage=9/9', 'result.pr=2409', `pr_status={"pr":2409,"state":"OPEN","isDraft":false,"head":"${HEAD}"}`);
+    const refused = q('requeue', 'D-1');
+    t('AC3 requeue still refuses it, and names handback', refused.status !== 0 && /queue\.mjs handback D-1 "<what to fix>"/.test(refused.stdout + refused.stderr), true);
+    const r = q('handback', 'D-1', 'Codex: P1 at desk/bin/queue.mjs:509, requeue refuses the done ticket');
+    t('AC3 one command sends it back', r.status, 0);
+    const now = tk();
+    t('AC3 requeued with a fix try on its open PR, its reason quoted', j([now.state, now.fix?.kind, now.fix?.from, now.fix?.pr, now.fix?.ready, now.fix?.head === HEAD, now.fix?.answer]),
+      j(['triaged', 'instruction', 'handback', 2409, true, true, 'Codex: P1 at desk/bin/queue.mjs:509, requeue refuses the done ticket']));
+    t('AC3 its PR is kept, not restarted from Stage 0', now.result?.pr, 2409);
+    t('AC3 and the output says so', /sent back for a fix try on its open PR #2409/.test(r.stdout), true);
+    q('add', 'D-2'); q('set', 'D-2', 'state=triaged', 'lane=A'); q('set', 'D-2', 'state=done', 'stage=9/9');
+    t('AC3 a done ticket with no open PR is still not handed back', q('handback', 'D-2', 'x').status !== 0, true);
+  } finally { rmSync(T, { recursive: true, force: true }); }
+}
+
+console.log(fails ? `\n${fails} failed` : '\nall passed');
+process.exit(fails ? 1 : 0);

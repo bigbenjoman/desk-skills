@@ -1885,12 +1885,41 @@ export const pushNothing = (excepted) => (excepted ? `${PUSH_NOTHING} ${PUSH_NOT
 // gaps call, not one of the pass's tries; numbered as the last of the tries made, for the views that
 // show a try's number. `ready` is a PR out of draft, which its worker leaves out of draft and the merge
 // driver holds (merge-driver.sh instruction_held) until this fix is finished.
-export function instructionFix(t, { pr, head, ready, answer }) {
+// `from` says who sent it back, where it was not the person through needs-you (DS-1490): 'review', the
+// P0s and P1s another reviewer posted after desk's clean verdict (lateFix, `by` their logins, `sources`
+// the ids of the posts quoted); 'redraft', the reason posted by whoever put the PR back to draft
+// (`by`, and `redraft_at`, that redraft's time); 'handback', a session's (queue.mjs handback). Each holds
+// the merge as the person's own does, and is reviewed again on its new head.
+export function instructionFix(t, { pr, head, ready, answer, from = null, by = null, sources = null, redraft_at = null }) {
   const n = triesMade(t.fix_tries) + 1;
-  return { try: n, of: n, kind: 'instruction', pr, head: head ?? null, ready: ready === true, what: 'your instruction', answer };
+  const what = from === 'review' ? `review findings ${by ? `${by} ` : ''}posted after its clean verdict`
+    : from === 'redraft' ? `put back to draft${by ? ` by ${by}` : ''}, with a reason`
+      : from === 'handback' ? 'sent back for a fix' : 'your instruction';
+  return { try: n, of: n, kind: 'instruction', pr, head: head ?? null, ready: ready === true, what, answer,
+    ...(from ? { from } : {}), ...(by ? { by } : {}), ...(sources?.length ? { sources } : {}), ...(redraft_at ? { redraft_at } : {}) };
+}
+// The posts (review-threads.mjs latePosts) whose P0s and P1s, each with its file:line (openFindings), a
+// fix try has already been sent for are left out: the rest, if any name one, go to a fix try on the PR
+// with each finding quoted, as an instruction fix (from 'review'), so the merge is held until it is done
+// and its new head reviewed. Not a try the pass counts against its caps, nor one put to the person.
+// -> { call: 'requeue', fix } | null.
+const sentSources = (t) => new Set([t.fix, ...(t.fix_tries ?? [])].flatMap((x) => x?.sources ?? []));
+export function lateFix(t, { pr, head, ready = true, posts }) {
+  const sent = sentSources(t);
+  const found = (posts ?? []).filter((x) => !sent.has(x.id)).map((x) => ({ ...x, findings: openFindings(x.body, ['P0', 'P1']) })).filter((x) => x.findings.length);
+  if (!found.length || !head) return null;
+  const by = [...new Set(found.map((x) => x.login))].join(', ');
+  const answer = found.flatMap((x) => x.findings.map((f) => {
+    const text = String(f.text).replace(/^[-*]\s+/, '');
+    return `${x.login}: ${/^[#>*_\s-]*P[01]\b/.test(text) ? text : `${f.sev}: ${text}`}`;
+  })).join('\n');
+  return { call: 'requeue', fix: instructionFix(t, { pr, head, ready, answer, from: 'review', by, sources: found.map((x) => x.id) }) };
 }
 // A fix that carries out what the person said, rather than repairing what the pass found.
 export const personCall = (f) => f?.kind === 'gaps' || f?.kind === 'instruction';
+// The briefing section an instruction fix's is under, by who sent it (instructionFix `from`).
+const instructionHeading = (f) => (f.from === 'review' ? 'Review findings posted after the clean verdict'
+  : f.from === 'redraft' ? 'Put back to draft' : f.from === 'handback' ? 'Sent back for a fix' : "The person's instruction");
 // A try drafted from the PR as it read then, so dropped rather than spawned once the PR moved past it or
 // it was parked before its worker started: not a person's call, a review they sent back, or a renames
 // try, each of which its worker carries out at the PR as it is now.
@@ -2647,9 +2676,15 @@ export function fixBrief(t, review = null) {
         : acceptedReverdict(f, t.key))].join('\n');
   }
   if (f.kind === 'instruction') {
-    return [`## The person's instruction on PR #${f.pr}`, '',
-      `Your PR #${f.pr} is ${f.ready ? 'open and out of draft' : 'a draft'} on this branch${f.head ? ` (head ${String(f.head).slice(0, 12)})` : ''}, and the person sent it back to you with this instruction:`, '',
-      ...String(f.answer ?? '').split('\n').map((l) => `> ${l}`), '', 'Carry out that instruction, and nothing else.', ''].join('\n');
+    const sent = f.from === 'review' ? `${f.by ?? 'another reviewer'} posted these findings on it after desk's clean verdict, which never read them:`
+      : f.from === 'redraft' ? `${f.by ?? 'someone'} put it back to draft${f.redraft_at ? ` at ${f.redraft_at}` : ''} and posted why:`
+        : f.from === 'handback' ? 'it was sent back to you for a fix, with this reason:' : 'the person sent it back to you with this instruction:';
+    const close = f.from === 'review'
+      ? 'Fix each finding, or dispute one you are sure is wrong with a PR comment naming it and why, and nothing else.'
+      : 'Carry out that instruction, and nothing else.';
+    return [`## ${instructionHeading(f)} on PR #${f.pr}`, '',
+      `Your PR #${f.pr} is ${f.ready ? 'open and out of draft' : 'a draft'} on this branch${f.head ? ` (head ${String(f.head).slice(0, 12)})` : ''}, and ${sent}`, '',
+      ...String(f.answer ?? '').split('\n').map((l) => `> ${l}`), '', close, ''].join('\n');
   }
   if (f.kind === 'protected') {
     return [`## Protected files try ${f.try} of ${f.of}: PR #${f.pr}`, '',
@@ -2990,7 +3025,7 @@ function fixTaskText(t, review = null) {
     : f.kind === 'sync' ? `merge origin/${f.base} into your branch (git merge, never a rebase or a force push), run the repo's checks on the merged head, and fix each break the merge brought in, in a commit of its own after the merge: this task is your authority to merge it`
     : f.kind === 'feedback' ? 'validate each review thread it quotes (desk-review-response), fix what is right, answer every thread with gh pr comment naming it, and park on one you cannot fix, naming it and what blocks it'
     : gaps ? 'do what the call says about each gap, and nothing else'
-    : instruction ? 'do what the instruction says, and nothing else'
+    : instruction ? (f.from === 'review' ? 'fix each finding it quotes, or dispute one you are sure is wrong, and nothing else' : 'do what the instruction says, and nothing else')
       : f.kind === 'review' ? (f.gaps?.length || f.taken?.length
         ? `${f.findings?.length ? `fix each ${findingKinds(f.findings)} finding it quotes and ` : ''}${f.gaps?.length ? 'close each requirement gap it quotes by the call it needs' : 'carry out the recommendation it quotes for each gap marked the person\'s call'}, recorded as the briefing says, or park on a gap that needs a product or another person's ruling, and nothing else`
         : `fix each ${findingKinds(f.findings)} finding it quotes${f.findings?.some((x) => x.sev === 'P2') ? ', or carry one in your review of the new head where fixing it would mean another round' : ''}, or dispute one you are sure is wrong as the briefing says, and nothing else`)
@@ -3007,7 +3042,7 @@ function fixTaskText(t, review = null) {
     : f.kind === 'sync' ? ' said=<one line: what the merge broke and how you fixed it, or what still fails and why>' : '';
   const task = gaps
     ? `Your task is to carry out ${f.by === 'decider' ? 'the call desk took for the person' : 'the person\'s call'} on the review gaps of PR #${f.pr}, already open on your branch: the "Your call" section of your briefing quotes it. `
-    : instruction ? `Your task is to carry out the person's instruction on PR #${f.pr}, already open on your branch: the "The person's instruction" section of your briefing quotes it. `
+    : instruction ? `Your task is to ${f.from === 'review' ? 'fix the findings posted on' : `carry out ${f.from ? 'the reason given for' : "the person's instruction on"}`} PR #${f.pr}, already open on your branch: the "${instructionHeading(f)}" section of your briefing quotes ${f.from === 'review' ? 'them' : 'it'}. `
     : `Your task is ${f.person ? 'the fix try the person sent' : f.extra ? 'the extra fix try' : `fix try ${f.try} of ${f.of}`} on PR #${f.pr}, already open on your branch: the "Fix try" section of your briefing says what is wrong. `;
   const verifyAndPush = f.kind === 'review' && !f.person
     ? ciFirst
