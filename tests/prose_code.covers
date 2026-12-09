@@ -1,5 +1,6 @@
 agents/*.md
 desk/bin/*.mjs
+desk/bin/mirror/reads.mjs
 desk/bin/mirror/shadow.mjs
 desk/bin/mirror/store.mjs
 desk/bin/pass/base-gate.mjs
