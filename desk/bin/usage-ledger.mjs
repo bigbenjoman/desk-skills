@@ -35,6 +35,7 @@
 //                                                exit 1 naming each session or month that is not, 2 on usage
 import { readQueue } from './batch-state.mjs';
 import { ranInCloud } from './cloud-worker.mjs';
+import { MODEL_BASELINE } from './desk-env.mjs';
 import {
   lastStage,
   readLogFile,
@@ -118,12 +119,15 @@ export const startKind = (stage) => (START_KINDS.includes(stage) ? stage : 'fres
 // entry) and its start record `rec`: { arms, applied, why }. A ticket with no arms is { arms: null,
 // applied: null, why: null }. A start not on the drawn arm: a cloud session (no lever reaches one), an
 // escalation step (its own model and effort), a model fallback (the drawn model could not start), or a
-// Stage 7 start, which runs on §3b Worker models' text model whatever the worker-model lever drew.
+// Stage 7 start on a ticket whose worker-model lever drew a model, which ran on another: §3b Worker
+// models' text model, where one is set, runs a Stage 7 session whatever the lever drew (pass/start-local.mjs).
 export function armOf(t, rec, { cloud = false, startStage = null } = {}) {
   const arms = t?.levers?.arms && typeof t.levers.arms === 'object' && Object.keys(t.levers.arms).length ? { ...t.levers.arms } : null;
   if (!arms) return { arms: null, applied: null, why: null };
   const stage = String(rec?.stage ?? startStage ?? '');
-  const why = cloud ? 'cloud' : rec?.escalate ? 'escalation' : rec?.model_fallback ? 'model-fallback' : /^7\b/.test(stage) ? 'stage7-text-model' : null;
+  const drew = text(t.levers.values?.['worker-model']);
+  const textModel = /^7\b/.test(stage) && drew != null && drew !== MODEL_BASELINE && rec?.model !== drew;
+  const why = cloud ? 'cloud' : rec?.escalate ? 'escalation' : rec?.model_fallback ? 'model-fallback' : textModel ? 'stage7-text-model' : null;
   return { arms, applied: why == null, why };
 }
 

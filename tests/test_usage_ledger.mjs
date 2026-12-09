@@ -113,7 +113,8 @@ t('AC1: once a session ends its line is written, the others not again', `${usage
 // ---- AC3, AC4: a ticket on lever arms, an escalation, a model fallback, Stage 7, stopping mid-stage ----
 const arms = { set: ['worker-model'], arms: { 'worker-model': 'on' }, values: { 'worker-model': 'sonnet' } };
 const b2 = batch({ 'DS-3': { key: 'DS-3', lane: 'A', state: 'done', levers: arms } });
-const runs = [['s-1', '0', {}], ['s-2', '7', {}], ['s-3', 'task', { escalate: 'fable' }], ['s-4', '0', { model_fallback: 'sonnet', model_fallback_why: 'the CLI rejected it' }]];
+// s-2 is a Stage 7 session on §3b's text model; s-5 one with no text model set, so on the drawn model.
+const runs = [['s-1', '0', { model: 'sonnet' }], ['s-2', '7', { model: 'opus' }], ['s-3', 'task', { escalate: 'fable' }], ['s-4', '0', { model_fallback: 'sonnet', model_fallback_why: 'the CLI rejected it' }], ['s-5', '7', { model: 'sonnet' }]];
 runs.forEach(([s, stage, extra], i) => {
   const hh = String(8 + i).padStart(2, '0');
   // s-1 says done; s-2 parks; s-3 and s-4 end part way through a stage (a handoff, a kill).
@@ -125,12 +126,13 @@ await recordAll(b2);
 const by = Object.fromEntries(lines(b2).map((l) => [l.session, l]));
 t('AC3: a start on its drawn arm records it applied', j([by['s-1']?.arms, by['s-1']?.arm_applied, by['s-1']?.arm_why]), j([{ 'worker-model': 'on' }, true, null]));
 t('AC3: a Stage 7 start runs on the text model, not the arm', j([by['s-2']?.arm_applied, by['s-2']?.arm_why]), j([false, 'stage7-text-model']));
+t('AC3: a Stage 7 start with no text model set ran on the arm', j([by['s-5']?.arm_applied, by['s-5']?.arm_why]), j([true, null]));
 t('AC3: an escalation step runs on its own model, not the arm', j([by['s-3']?.arm_applied, by['s-3']?.arm_why]), j([false, 'escalation']));
 t('AC3: a model fallback ran the row\'s model, not the arm', j([by['s-4']?.arm_applied, by['s-4']?.arm_why]), j([false, 'model-fallback']));
 t('AC3: a cloud session takes no arm', j(U.armOf({ levers: arms }, null, { cloud: true })), j({ arms: { 'worker-model': 'on' }, applied: false, why: 'cloud' }));
 t('AC3: a ticket on no arm records none', j(U.armOf({ levers: { set: [] } }, null)), j({ arms: null, applied: null, why: null }));
 t('AC4: an escalation sets the escalated flag and names its step', j([by['s-3']?.escalated, by['s-3']?.escalation, by['s-1']?.escalated]), j([true, 'fable', false]));
-t('AC4: a session that said neither done nor parked stopped mid-stage', j(['s-1', 's-2', 's-3', 's-4'].map((s) => by[s]?.stopped_mid)), j([false, false, true, true]));
+t('AC4: a session that said neither done nor parked stopped mid-stage', j(['s-1', 's-2', 's-3', 's-4', 's-5'].map((s) => by[s]?.stopped_mid)), j([false, false, true, true, true]));
 t('AC4: a session killed with no result event has null tokens and why, never 0', j([by['s-4']?.tokens, by['s-4']?.why]), j([null, U.NO_RESULT_WHY]));
 t('AC4: a start record carries the escalation step spawn-worker.sh passes', JSON.parse(phase0SpawnLine({ ticket: 'DS-3', session: 's', escalate: 'fable', installed: null, levers: { on: [], unknown: [] }, claude: null, fingerprints: { fp: null, missing: [] } })).escalate, 'fable');
 
