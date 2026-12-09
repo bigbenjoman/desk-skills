@@ -162,7 +162,7 @@ weeklyAt(64);
 const next = quotaRun('next');
 t('AC2 the next run closes the killed run', JSON.stringify(next.entry?.closes), '["killed"]');
 weeklyAt(66);
-Q.endRun({ account: claudeAccount, settings, ledger: killLedger, env: probeEnv, before: next.before, entry: next.entry, label: 'next' });
+const nextEnd = Q.endRun({ account: claudeAccount, settings, ledger: killLedger, env: probeEnv, before: next.before, entry: next.entry, label: 'next' });
 weeklyAt(75);
 const later = quotaRun('later');
 t('AC2 the killed run counts its 4 points to the next reading, not the 15 to now', `${later.why ?? 'runs'}: ${/the bench has used (\S+) of 10 points this week, weekly use 75%$/.exec(later.line)?.[1]}`, 'runs: 6');
@@ -366,6 +366,7 @@ t('DS-1276 AC6 the bench gate counts every line of the model, tagged or not', Q.
 
 // DS-1450: the account a reading belongs to, beside the per-login key the ledger keeps.
 t('DS-1450 AC5 a Claude login whose account cannot be read is its own account, marked', claudeAccount.account, `${claudeAccount.login.name} (account unknown)`);
+t('DS-1450 AC1 a run\'s quota record carries the account its reading belongs to', `${nextEnd.quota.account} / ${nextEnd.quota.onAccount}`, `${claudeAccount.name} / ${claudeAccount.account}`);
 const twoDir = join(T, 'home', '.claude-logins', 'two');
 mkdirSync(twoDir, { recursive: true });
 writeFileSync(join(twoDir, '.claude.json'), JSON.stringify({ oauthAccount: { emailAddress: 'Me@X.io' } }));

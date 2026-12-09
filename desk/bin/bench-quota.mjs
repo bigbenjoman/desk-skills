@@ -77,7 +77,7 @@ export const metered = (vendor) => vendor === 'claude' || vendor === 'codex';
 // OpenCode Go model's allowance (Go limits each model on its own), or another provider as a whole.
 // `account` is the account a Claude or Codex reading belongs to (logins.mjs loginAccount): the lower-cased
 // email the login is signed in to, or the login marked account unknown; two logins on one account share
-// it. `key` stays the login, as the ledger records it.
+// it, and a run's quota record carries it as `onAccount`. `key` stays the login, as the ledger records it.
 //   -> { vendor, label, login, key, account, name } (an OpenCode Go account: { vendor, label, model, key, name })
 export function accountFor(vendor, env = process.env, arm = null) {
   if (vendor === GO) return { vendor, label: 'OpenCode Go', model: arm?.model ?? null, key: `${GO}:${arm?.model}`, name: `OpenCode Go model ${arm?.model}` };
@@ -276,10 +276,12 @@ export function endRun({ account, settings, ledger = ledgerPath(), env = process
   let after = readWeekly(account, { env });
   // The reading the run started on, read again, says nothing of what the run spent.
   if (!after.why && !(after.at > before.at)) after = { why: 'no weekly reading newer than the one the run started on' };
-  if (after.why) return { quota: { account: account.name, before: before.used, after: null, points: null, why: after.why }, stop: unreadable(account, after.why, ` after ${label}`) };
+  // `onAccount`: the account the reading belongs to, so runs on two logins of one account read as one.
+  const on = { account: account.name, onAccount: account.account };
+  if (after.why) return { quota: { ...on, before: before.used, after: null, points: null, why: after.why }, stop: unreadable(account, after.why, ` after ${label}`) };
   const p = runPoints(before, after);
   record({ ...entry, resetsAt: p.resetsAt, after: after.used, points: p.points }, ledger);
-  return { quota: { account: account.name, before: before.used, after: after.used, points: p.points }, line: pointsLine(account, benchUsed(readLedger(ledger), account, after), settings, after) };
+  return { quota: { ...on, before: before.used, after: after.used, points: p.points }, line: pointsLine(account, benchUsed(readLedger(ledger), account, after), settings, after) };
 }
 
 // ---- OpenCode Go: the bench's own allowance ledger ------------------------------------------------

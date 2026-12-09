@@ -342,17 +342,16 @@ t('DS-532 AC7 a Codex login whose folder is ~/.codex-work is labelled by its own
 const ONE = join(H, '.claude-logins', 'one'), TWO = join(H, '.claude-logins', 'two');
 for (const [d, e] of [[ONE, 'work@example.test'], [TWO, 'Work@Example.test']]) { mkdirSync(d, { recursive: true }); account(join(d, '.claude.json'), e, 'Max 5x'); }
 const Model = await import(join(BIN, 'desk-q-model.mjs'));
-const Probe = await import(join(BIN, 'usage-probe.mjs'));
+const Logins = await import(join(BIN, 'logins.mjs'));
 const GONE = join(H, '.claude-logins', 'gone');
 const lg = (name, dir) => ({ tool: 'claude', name, folder: dir, dir, configDir: dir, rule: null, source: 'file' });
 const grouped = (gs) => gs.map((g) => `${g.label}=${g.items.map((x) => x.login.name).join('+')}`).join(' ');
-t('DS-1450 AC1/AC5 readings group by account for calibration; a login with no readable account stands alone, marked',
-  grouped(Probe.usageByAccount({ rows: [lg('one', ONE), lg('two', TWO), lg('gone', GONE)].map((login) => ({ login, reading: { at: null } })) })),
+t('DS-1450 AC1/AC5 readings group by the account each folder records; a login with no readable account stands alone, marked',
+  grouped(Logins.groupByAccount([lg('one', ONE), lg('two', TWO), lg('gone', GONE)].map((login) => ({ login, reading: { at: null } })), (r) => Logins.loginAccount(r.login))),
   'work@example.test=one+two gone (account unknown)=gone');
 const held = Model.holdsByAccount([{ login: lg('one', ONE), out: null }, { login: lg('two', TWO), out: { at: at(26, 9, 0), type: 'seven_day' } }, { login: lg('gone', GONE), out: null }]);
-t('DS-1450 AC2 a hold on one login is reported under the account, on each of its logins',
-  held.map((x) => `${x.login.name}:${x.account.label}:${x.out ? `${x.out.type} on ${x.out.login ?? x.login.name}` : '-'}`).join(' '),
-  'one:work@example.test:seven_day on two two:work@example.test:seven_day on two gone:gone (account unknown):-');
+t('DS-1450 AC2 a hold on one login is reported on each login of its account, and on no other',
+  held.map((x) => `${x.login.name}:${x.out ? x.out.type : '-'}`).join(' '), 'one:seven_day two:seven_day gone:-');
 
 rmSync(T, { recursive: true, force: true });
 console.log(fails ? `${fails} FAILED` : 'all desk-q Usage accounts checks passed');

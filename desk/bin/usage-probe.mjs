@@ -21,7 +21,7 @@ import { WINDOWS, WINDOW_LABELS, fullWindow, newestReading, stateDirs, usageDir,
 import { tryBorrowLock } from './borrow.mjs';
 import { sleepSync } from './dir-lock.mjs';
 import { apiRefusal, limitName, resetText, usageLimit } from './usage-limit.mjs';
-import { checkLogin, defaultLogin, groupByAccount, loginAccount, loginEnv, readSubscriptions } from './logins.mjs';
+import { checkLogin, defaultLogin, loginEnv, readSubscriptions } from './logins.mjs';
 import { claudeLogins, loginKey } from './claude-logins.mjs';
 import { codexUsageByLogin } from './codex-usage.mjs';
 
@@ -63,12 +63,6 @@ export const readLoginUsage = ({ login, dir = usageDir(), now = Date.now() }) =>
 // Every Claude login with its reading.  -> [{ login, reading }]
 export const usageByLogin = ({ now = Date.now() } = {}) =>
   claudeLogins().map((login) => ({ login, reading: readUsage({ login, now }) }));
-
-// usageByLogin grouped by the account each login is signed in to (logins.mjs loginAccount), for
-// calibration: two logins on one account share its limits, so their readings are one account's.
-//   -> [{ key, email, unknown, label, items: [{ login, reading }] }]
-export const usageByAccount = ({ now = Date.now(), rows = usageByLogin({ now }) } = {}) =>
-  groupByAccount(rows, (r) => loginAccount(r.login));
 
 // One login's line: its name, then each window's use and reset time. A login with no recent reading
 // says so rather than showing a figure, and a window its subscription lacks is named as lacking.

@@ -3097,7 +3097,7 @@ function claudeSide(repos, now, subs) {
   const follows = followsDefault(uses);
   return { login, name: loginLabel(login), reading, n: claudeLogins().length, pinned: [...bySlug.values()].filter((s) => !on(s)).length, bySlug,
     follows, fallbackAt: fallback ? switchShares(repos, follows) : [],
-    limit: limitOf({ out: holdOut(repos, login, now), reading }, now), others: othersOn(repos, now, login, uses) };
+    limit: limitOf({ out: accountHoldOut(repos, login, now), reading }, now), others: othersOn(repos, now, login, uses) };
 }
 // The repo rows of loginUses' `uses` pinned to Claude login `l`.
 const pinnedTo = (uses, l) => uses.pinned.filter((s) => s.login.dir === l.dir);
@@ -3284,21 +3284,20 @@ const holdOut = (repos, l, now) => ((h) => (h ? { at: h.resets_at ?? null, type:
 const repoName = (repos, slug) => repos.find((r) => r.slug === slug)?.name ?? shortName(String(slug));
 
 // A login row's account (logins.mjs loginAccount, from accountOf's cached read).
-const rowAccount = (x) => loginAccount(x.login, accountOf(x.login).email ?? x.login.account ?? null);
+const rowAccount = (x) => loginAccount(x.login, accountOf(x.login).email);
 // Claude rows' holds reported under their account: two logins signed in to one account share its
-// limits, so a hold on either is the account's, and each row gets `account` and, with none of its own,
-// the first hold among its account's logins, `login` naming the login it was recorded on.
-//   -> `rows`, each with `account` set and `out` filled
+// limits, so a hold on either is the account's, and a row with no hold of its own takes the first
+// among its account's logins.  -> `rows`, `out` filled
 function holdsByAccount(rows) {
   for (const g of groupByAccount(rows, rowAccount)) {
     const held = g.items.find((x) => x.out);
-    for (const x of g.items) {
-      x.account = { key: g.key, email: g.email, unknown: g.unknown, label: g.label };
-      if (!x.out && held) x.out = { ...held.out, login: held.login.name };
-    }
+    if (held) for (const x of g.items) x.out ??= held.out;
   }
   return rows;
 }
+// Claude login `l`'s hold as holdsByAccount reads it: its own, else one on a login on its account.
+const accountHoldOut = (repos, l, now) =>
+  holdsByAccount([l, ...claudeLogins().filter((o) => o.dir !== l.dir)].map((o) => ({ login: o, out: holdOut(repos, o, now) })))[0].out;
 
 // Each tool's logins as the view's rows: { tool, login, plan, reading, out, workers, check, use }. `out` is
 // { at, type } while the login is at its limit (a batch here holds on it, or its Codex reading is at
