@@ -8,6 +8,9 @@
 // subscription runs the same way on that subscription's key file and model (`--key-file`), held to
 // that subscription's own windows (go-usage.mjs) rather than the bench gate.
 //
+// An OpenCode Go model runs only where the repo's config §3 opencode-go row names it: any start on one
+// it does not name, a review's through codex-exec.mjs included, is refused before anything is sent.
+//
 //   node worker-endpoint.mjs deny <settings file> <model> [<key file>]
 //       adds the provider's key file (or the one given) and its folder to the settings' deny rules, for
 //       every tool, and prints `<provider> <base url>`; exit 1, printing why, where it cannot be used
@@ -28,6 +31,7 @@ import { allowanceWhy, benchStanding, isEndpointModel, readResults, standingLimi
 import { GO, accountFor, allowanceOf, armVendor, ledgerPath, readLedger, record } from './bench-quota.mjs';
 import { loadPlans } from './bench-report.mjs';
 import { removeRun, writeRun } from './endpoint-runs.mjs';
+import { goModelWhy, parseConfig } from './desk-env.mjs';
 import { goReading, goStartWhy, goSubscriptions, subscriptionLimit } from './go-usage.mjs';
 import { subTitle } from './logins.mjs';
 
@@ -76,11 +80,17 @@ export function endpointAccount(model, { rows = null, results, plansOf = loadPla
   return { account, limit: l.limit, standing };
 }
 
-// Why a worker may not start on the model now, or null: its key file, then its bench row and allowance.
-// On a Go subscription's `keyFile`: that key file, then the model's bench result and the subscription's
-// own windows.
-export function endpointStartWhy(model, { providers, rows, results, plansOf, ledger, settings, env, now, keyFile = null, subs = null } = {}) {
+// Why the repo's config §3 opencode-go row keeps its content from `model`, or null: a model on another
+// provider is not the row's to refuse. `config` is a parsed config, the current repo's by default.
+const goRowWhy =(model, config = null) => (armVendor({ model }) === GO ? goModelWhy(model, config ?? parseConfig()) : null);
+
+// Why a worker may not start on the model now, or null: the repo's opencode-go row, its key file, then
+// its bench row and allowance. On a Go subscription's `keyFile`: that key file, then the model's bench
+// result and the subscription's own windows.
+export function endpointStartWhy(model, { providers, rows, results, plansOf, ledger, settings, env, now, keyFile = null, subs = null, config = null } = {}) {
   if (!isEndpointModel(model)) return `${model} is not an endpoint model`;
+  const row = goRowWhy(model, config);
+  if (row) return row;
   const ep = workerEndpoint(model, { providers, keyFile });
   if (ep.why) return ep.why;
   if (keyFile) {
@@ -117,8 +127,10 @@ export function ledgerLine(entry, values, { ended = null, seen = null } = {}) {
 
 // One start of a worker on the model.  -> Promise of its exit code
 export function runWorker({ ticket, session, model, configDir, resume = false, command, args = [], providers, results, plansOf,
-  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null }) {
+  ledger = ledgerPath(), settings = null, env = process.env, runs, spawnFn = spawn, now = () => Date.now(), every = LEDGER_EVERY_MS, keyFile = null, subs = null, config = null }) {
   const refuse = (why) => { console.error(`worker-endpoint: refusing to start ${ticket} on ${model}: ${why}`); return Promise.resolve(1); };
+  const row = goRowWhy(model, config);
+  if (row) return refuse(row);
   const ep = workerEndpoint(model, { providers, keyFile });
   if (ep.why) return refuse(ep.why);
   const a = keyFile ? subscriptionAccount(model, keyFile, { results, plansOf, subs }) : endpointAccount(model, { results, plansOf, env });
@@ -193,6 +205,8 @@ const isMain = (() => {
 if (isMain) {
   const [cmd, ...rest] = process.argv.slice(2);
   if (cmd === 'deny' && (rest.length === 2 || rest.length === 3)) {
+    const row = goRowWhy(rest[1]);
+    if (row) { console.error(`worker-endpoint: ${rest[1]}: ${row}`); process.exit(1); }
     const ep = workerEndpoint(rest[1], { keyFile: rest[2] || null });
     if (ep.why) { console.error(`worker-endpoint: ${rest[1]}: ${ep.why}`); process.exit(1); }
     addDenies(rest[0], ep.endpoint.keyFile);
