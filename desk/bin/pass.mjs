@@ -6717,8 +6717,10 @@ const SPAWN_HANDLERS = {
       const file = join(STATE, 'tickets', `${a.key}.md`);
       const read = () => { try { return existsSync(file) ? readFileSync(file, 'utf8') : null; } catch { return null; } };
       const before = read();
-      const refreshed = refreshTicketFile(CTX, s.t);
-      if (read() !== before) return sayWait('rerun', `${a.key}: not parked on its design${refreshed.line}; its worktree setup reads the refreshed ticket on the next pass`);
+      // A refresh that throws (an unwritable ticket file) parks as before rather than stop the pass.
+      let refreshed = null;
+      try { refreshed = refreshTicketFile(CTX, s.t); } catch { refreshed = null; }
+      if (refreshed && read() !== before) return sayWait('rerun', `${a.key}: not parked on its design${refreshed.line}; its worktree setup reads the refreshed ticket on the next pass`);
     }
     // A question for the person before any worker runs: no slot is taken.
     if (!DRY) q('park', a.key, '--kind', 'question', a.line);
