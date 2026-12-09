@@ -433,11 +433,14 @@ export function* decideAdvance(s) {
     else yield say(t.key, 'parked', `${t.key}: ${asked}${reg.status === 'changed' ? ` — ${reg.line}` : ''}${awaiting}`);
   } else if (handoff) yield { type: 'handoff', key: t.key, said: handoff, imgs: logImgDir, stopped };
   else if (done) {
-    // DS-1468: a DONE that names no PR (or names it as pr=#n) is recorded on the PR its branch has open,
-    // so result.pr, which the merge driver and desk-q read, is never left empty while a PR is open.
+    // A DONE that names no PR (or names it as pr=#n) is recorded on the PR its branch has open, else on
+    // the one open PR whose title or head names its key, so result.pr, which the merge driver and desk-q
+    // read, is never left empty while its PR is open.
     const marked = /pr=#?(\d+)/.exec(done)?.[1] ?? null;
-    const onBranch = marked || !t.branch ? null : yield { type: 'open-pr', key: t.key, branch: t.branch };
-    let pr = marked ?? (/^\d+$/.test(String(onBranch ?? '')) ? String(onBranch) : null);
+    const asPr = (n) => (/^\d+$/.test(String(n ?? '')) ? String(n) : null);
+    let pr = marked;
+    if (!pr && t.branch) pr = asPr(yield { type: 'open-pr', key: t.key, branch: t.branch });
+    if (!pr) pr = asPr(yield { type: 'open-pr-naming', key: t.key });
     // A PR is a ticket's result only on the branch its worker made, opened by desk's account: another
     // person's PR (their epic roll-up, say) taken as one would get desk's fix and review tries pushed to it.
     // One the worker did not report, found open on its branch, is simply not recorded.

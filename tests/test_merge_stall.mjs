@@ -8,7 +8,7 @@ const j = (x) => JSON.stringify(x);
 
 const NOW = Date.parse('2026-12-09T12:00:00.000Z');
 const HEAD = 'a'.repeat(40);
-const green = (s) => s.checks.every((c) => c.conclusion === 'success');
+const green = (s) => s.checks.length > 0 && s.checks.every((c) => String(c.conclusion).toLowerCase() === 'success');
 const ready = (key, pr, fields = {}) => ({ key, state: 'done', result: { pr }, pr_status: { pr, state: 'OPEN', isDraft: false, mergeState: 'CLEAN', head: HEAD, checks: [{ name: 'test', conclusion: 'success' }], ...fields } });
 const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
 
@@ -35,6 +35,37 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
   t('AC3 a hold on a PR whose number starts with this one\'s is not this one\'s', longer.stalls.length, 1);
   const moved = mergeStalls({ tickets: [ready('DS-1', 2363, { head: 'b'.repeat(40) })], seen: first.seen, now: later, green });
   t('AC3 a new head starts the 15 minutes again', j([moved.stalls.length, moved.seen[2363].since]), j([0, later]));
+  const oldRed = mergeStalls({ tickets: [ready('DS-1', 2363)], seen: first.seen, log: [`${hhmm(NOW - 120_000)} #2363 red at bbbbbbbbb: test failed`], now: later, green });
+  t('AC3 a red line about an earlier head accounts for none at this head', oldRed.stalls.length, 1);
+  const thisRed = mergeStalls({ tickets: [ready('DS-1', 2363)], seen: first.seen, log: [`${hhmm(NOW - 120_000)} #2363 red at aaaaaaaaa: test failed`], now: later, green });
+  t('AC3 a line about this head does', thisRed.stalls.length, 0);
+}
+// ---- AC3: what the driver said of a PR, repeats it left out of the log included --------------------
+{
+  const seen = { 2363: { head: HEAD, since: NOW - STALL_MS } };
+  const heldLine = '#2363 HELD by §4 Merge holds — a person merges it';
+  const held = mergeStalls({ tickets: [ready('DS-1', 2363)], said: { 2363: { at: NOW - 60_000, lines: [heldLine] } }, seen, log: [], now: NOW, green });
+  t('AC3 a hold the driver still says, though its log line has scrolled away, accounts for it', held.stalls.length, 0);
+  const dropped = mergeStalls({ tickets: [ready('DS-1', 2363)], said: { 2363: { at: NOW - STALL_MS - 1, lines: [heldLine] } }, seen, log: [`${hhmm(NOW - STALL_MS - 1)} ${heldLine}`], now: NOW, green });
+  t('AC3 a hold the driver has not said for 15 minutes accounts for nothing: it no longer looks at the PR', j(dropped.stalls.map((x) => x.last)), j([heldLine]));
+  const never = mergeStalls({ tickets: [ready('DS-1', 2363)], said: {}, seen, log: [`${hhmm(NOW - 60_000)} ${heldLine}`], now: NOW, green });
+  t('AC3 with a driver keeping its record and none of the PR, the PR is a stall', never.stalls.length, 1);
+  const confirming = mergeStalls({ tickets: [ready('DS-1', 2363)], said: { 2363: { at: NOW - 60_000, lines: ['#2363 green at aaaaaaaaa — confirming'] } }, seen, now: NOW, green });
+  t('AC3 a PR the driver looks at and neither merges nor holds is a stall', confirming.stalls.length, 1);
+}
+// ---- AC3: a ready PR its ticket's status does not show, from the driver's own open list ----------------
+{
+  const view = (number, fields = {}) => ({ number, title: 'a change', headRefName: 'claude/x', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: HEAD, statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }], ...fields });
+  const tickets = [
+    { key: 'DS-2', state: 'running', cloud: { pr: 2376 }, result: null },
+    { key: 'DS-3', state: 'done', branch: 'fix/DS-3', result: null },
+    { key: 'DS-4', state: 'done', cloud: { pr: 2380 }, result: null, pr_status: { pr: 2380, state: 'MERGED' } },
+  ];
+  const prs = [view(2376), view(2379, { title: 'fix(DS-3): the widget', headRefName: 'claude/fix-widget' }), view(2380), view(2390, { title: 'not a batch ticket' }), view(2391, { title: 'DS-3 too', isDraft: true })];
+  const first = mergeStalls({ tickets, prs, now: NOW, green });
+  t('AC3 a ready PR recorded only under cloud.pr, or named only by its title, is watched; a merged, an unowned and a draft one are not', j(Object.keys(first.seen)), j(['2376', '2379']));
+  const r = mergeStalls({ tickets, prs, seen: first.seen, now: NOW + STALL_MS, green });
+  t('AC3 each is a stall under its ticket after 15 minutes', j(r.stalls.map((x) => [x.pr, x.key])), j([[2376, 'DS-2'], [2379, 'DS-3']]));
 }
 // ---- what is not ready is never kept --------------------------------------------------------------
 {

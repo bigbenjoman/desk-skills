@@ -225,7 +225,7 @@ export function applySet(t, pairs, now = new Date().toISOString()) {
   if (loc && !sets.some(([k]) => k === 'pinned')) delete t.pinned;
   t.updated_at = now;
   const named = new Set(sets.map(([k]) => k.split('.')[0]));
-  // DS-1468: a ticket recorded done keeps its PR in result.pr, the one field the merge driver and desk-q
+  // A ticket recorded done keeps its PR in result.pr, the one field the merge driver and desk-q
   // read, wherever its writer kept the number (a cloud session's cloud.pr, a draft's draft_pr). Not where
   // the write sets result or result.pr itself, nor on a ticket done by another's PR, which keeps none.
   // Never an earlier round's, which a requeue keeps: a cloud PR opened before the ticket's last requeue,

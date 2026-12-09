@@ -561,8 +561,9 @@ GREEN_HOLD_SECS="${MERGE_DRIVER_GREEN_SECS:-60}"
 
 # The id -> (branch, PRs, regex) map, rebuilt each loop because the queue learns branches as tickets spawn.
 # A recorded branch is matched exactly, as is, in an open list, any PR number the ticket records
-# (result.pr, cloud.pr, draft_pr); in an open list an id with no PR recorded falls back to its family's
-# first key in a PR's head or title (prs), and in a merged list one with no branch to the bounded regex.
+# (result.pr, cloud.pr, draft_pr); in an open list an id none of whose recorded PRs is open falls back to
+# its family's first key in a PR's head or title (prs), and in a merged list one with no branch to the
+# bounded regex.
 ticket_map(){   # ticket_map <key>...
   node --input-type=module - "$DESK_RUN_BIN/batch-state.mjs" "$DESK_QUEUE" "$@" <<'NODE'
 import { readFileSync } from 'node:fs';
@@ -573,8 +574,10 @@ let q = {};
 try { q = JSON.parse(readFileSync(qf, 'utf8')).tickets || {}; } catch { /* no queue: regex only */ }
 const prsOf = (t) => [t?.result?.pr, t?.cloud?.pr, t?.draft_pr].map(Number).filter((n) => Number.isInteger(n) && n > 0);
 // The key's family, its letters and dash (DS-, T-): a head or title whose first key of that family is
-// another one is that ticket's PR, whatever else it names. None for an issue-<n> key.
-const famOf = (k) => (/^[A-Za-z][A-Za-z0-9_]*-[0-9]+$/.test(k) ? `(?<![A-Za-z0-9-])${k.replace(/[0-9]+$/, '').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}[0-9]+(?![0-9])` : '');
+// another one is that ticket's PR, whatever else it names. An issue-<n> key's family is issue-<n> and
+// #<n>, which keyPattern counts as naming it too; prs reads a #<n> as issue-<n>.
+const famOf = (k) => (/^issue-[0-9]+$/.test(k) ? '(?<![A-Za-z0-9-])issue-[0-9]+(?![0-9])|#[0-9]+(?![0-9])'
+  : /^[A-Za-z][A-Za-z0-9_]*-[0-9]+$/.test(k) ? `(?<![A-Za-z0-9-])${k.replace(/[0-9]+$/, '').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}[0-9]+(?![0-9])` : '');
 console.log(JSON.stringify(keys.map((k) => ({ key: k, branch: (q[k] && q[k].branch) || '', prs: prsOf(q[k]), re: keyPattern(k), fam: famOf(k) }))));
 NODE
 }
@@ -613,21 +616,22 @@ prs(){
   fi
   # PRS_RAW: where the list is kept, with each PR's head and checks, for pr_state.
   [ -z "${PRS_RAW:-}" ] || printf '%s' "$raw" > "$PRS_RAW"
-  # An open PR that names a key recording no PR is the key's whatever branch it records (DS-1468: a cloud
-  # PR's head is not the branch the queue held, and was never merged), where the first key of its family
-  # in its head, else in its title, is that key: a PR on fix/T-9, or titled "fix(T-9): follows T-1", is
-  # never T-1's. A ticket that records its PR keeps that one. A PR on a recorded branch, or one an open
-  # list finds recorded on a ticket, is that ticket's before any key its title merely names; a merged
-  # list matches no recorded number, which may be an earlier round's.
+  # An open PR that names a key none of whose recorded PRs is open is the key's whatever branch it
+  # records, as a cloud session's PR need not be on the branch the queue holds, where the first key of its
+  # family in its head, else in its title, is that key: a PR on fix/T-9, or titled "fix(T-9): follows
+  # T-1", is never T-1's. A ticket whose recorded PR is open keeps that one. A PR on a recorded branch, or
+  # one an open list finds recorded on a ticket, is that ticket's before any key its title merely names; a
+  # merged list matches no recorded number, which may be an earlier round's.
   printf '%s' "$raw" \
     | jq -r --argjson m "$map" --arg base "$base" --arg any "$any" --arg open "$([ "$st" = open ] && echo 1)" '
         def first_of($fam; $s): [$s | match($fam; "g") | .string] | .[0];
-        .[] | select($base == "" or .baseRefName == $base) | . as $p
+        [.[] | .number] as $listed
+        | .[] | select($base == "" or .baseRefName == $base) | . as $p
         | [ $m[] | select((.branch != "" and $p.headRefName == .branch) or ($open != "" and ((.prs // []) | index($p.number)))) | .key ] as $own
         | [ $m[] | .re as $re | .key as $key
             | select(if .branch == "" or $any != "" then (($p.title + " " + $p.headRefName) | test($re))
-                     elif $open != "" and ((.prs // []) | length) == 0 and (.fam // "") != ""
-                       then ((first_of(.fam; $p.headRefName) // first_of(.fam; $p.title)) == $key)
+                     elif $open != "" and ([(.prs // [])[] | select(. as $n | $listed | index($n))] | length) == 0 and (.fam // "") != ""
+                       then ((first_of(.fam; $p.headRefName) // first_of(.fam; $p.title) // "") | sub("^#"; "issue-")) == $key
                      else false end) | .key ] as $named
         | ($own + $named) as $k
         | select(($k | length) > 0)
