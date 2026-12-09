@@ -32,7 +32,7 @@
 // its latest `pair` event for that trial (levers-evaluate.mjs writes them): adopted or settled is the
 // repo's default, both on; reverted ends the trial with the levers kept alone.
 //
-// The draw rules (DS-1454). A quality-risk lever is on trial in a repo only while its levers row names it
+// The draw rules. A quality-risk lever is on trial in a repo only while its levers row names it
 // `trial:<lever>` beside `auto`: `auto` alone enrols none. The instrument rule: a ticket never carries a
 // finder lever's arm beside a worker lever's (instrumentRule). While the codex trial runs in a repo, no
 // worker model lever is drawn there, and the assign event says so under `barred`. A lever may declare the
@@ -75,7 +75,7 @@ import { fileURLToPath } from 'node:url';
 import { leverStates, leversFrozen, queueFile, repoSlug, stateDir, SAFE_ID } from './desk-env.mjs';
 import { MODEL_LEGACY_ON, legacyModelValue } from './config-schema.mjs';
 import { REGISTRY, KEPT_STATES, leverFingerprints, preconditions, repoValues, unassignableText, isValued, armOn, inBand } from './lever-registry.mjs';
-import { appendWith, isStateChange, read } from './lever-log.mjs';
+import { appendWith, isStateChange, read, spendsNeedsYou } from './lever-log.mjs';
 import { pinAtAdmission } from './lever-pin.mjs';
 import { readQueue } from './batch-state.mjs';
 import { listBatches, repoTickets } from './batches.mjs';
@@ -282,6 +282,15 @@ export function exposureOf(events, trial, ramp, merged = new Set(), registry = R
 // `id`): the ask is spent only by a state change (lever-log.mjs spendsNeedsYou).
 export const tripHeldFor = (events, lever, id) => events.some((e) => e.kind === 'needs_you' && e.reason_code === 'trip_held' && e.lever === lever && (e.from_id ?? null) === (id ?? null));
 
+// Whether trial `t` ({ key, id }) is held for harm (levers-evaluate.mjs `held_for_harm`): a lever's hold
+// names its lever and the run of its state, `byLever` the repo's lever states (leverStatesIn); a pair's
+// names its trial. Until Ben answers it (lever-log.mjs spendsNeedsYou), a held trial draws no ticket on,
+// so no ticket admitted after the hold carries its arm.
+//   -> the open hold event, or undefined
+export const harmHeld = (events, t, byLever) => events.find((e, i) => e.kind === 'needs_you' && e.reason_code === 'held_for_harm'
+  && (isPairKey(t.key) ? e.pair === t.key && e.trial_id === t.id : e.lever === t.key && (e.state_id ?? null) === (byLever[t.key]?.id ?? null))
+  && !events.slice(i + 1).some((x) => spendsNeedsYou(e, x)));
+
 // The next ramp event due among the repo's quality-risk trials, or null: a trial whose `step_after`
 // merged tickets at its current share ran with no hard trip steps to the ramp's next share. A hard trip
 // reverts its lever (levers-trips.mjs), which ends the trial, so a trial still running has had none.
@@ -319,7 +328,7 @@ const capRoom = (inFlight, registry, cap, isKey) => {
 };
 
 // The codex lever pins the review model: while its trial runs in a repo no worker model lever is drawn
-// there, so codex adopts or stops before any worker model draws (DS-1454).
+// there, so codex adopts or stops before any worker model draws.
 export const REVIEW_LEVER = 'codex';
 // The instrument rule: a ticket carries no finder lever's arm beside a worker lever's, so neither arm
 // is blurred by the other. Drawn on for one, it has no arm in the others already; drawn on for none, a
@@ -397,7 +406,7 @@ function qualityDraw({ slug, size = null, events, byLever, states, frozen, value
   const running = frozen ? [] : qualityTrials({ slug, events, states, values, registry, trial });
   const codexTrial = running.find((t) => t.key === REVIEW_LEVER);
   const trials = running.filter((t) => {
-    if (!inBand(registry[t.key], size)) return false;
+    if (!inBand(registry[t.key], size) || harmHeld(events, t, byLever)) return false;
     if (codexTrial && registry[t.key]?.model === 'worker') { out.barred[t.key] = codexTrial.id; return false; }
     return true;
   });
@@ -519,7 +528,7 @@ function draw({ slug, key, size, events, states, frozen, values, random, now, re
       // The factorial layer: drawn on independently of every other lever, at its share, while its own
       // in-flight cap leaves room; a ticket outside its bands draws no arm of it.
       if (!inBand(l, size)) continue;
-      const on = (!isValued(l) || onValues(l, gate).length > 0) && roomFor(l) && random() < (l.share ?? l.ramp.on_share);
+      const on = !harmHeld(events, { key: name }, byLever) && (!isValued(l) || onValues(l, gate).length > 0) && roomFor(l) && random() < (l.share ?? l.ramp.on_share);
       let arm = !isValued(l) ? (on ? 'on' : 'off') : on ? onValue(l, random, gate) : l.baseline;
       const fell = on && isValued(l) ? gate(arm) : null;
       if (fell) { fallbacks[name] = { value: arm, why: fell.why }; arm = l.baseline; }
@@ -708,7 +717,7 @@ export function rollbackPin(pin, { slug, events, registry = REGISTRY, now = new 
     if (!l || pin.rollbacks?.[lever] || !(armOn(l, arm) || arm === 'adopted')) continue;
     const s = byLever[lever];
     if (pin.trial_ids?.[lever] !== trialId(slug, lever, s)) continue;
-    const hold = events.find((e) => e.kind === 'needs_you' && e.reason_code === 'held_for_harm' && e.lever === lever && (e.state_id ?? null) === (s.id ?? null));
+    const hold = harmHeld(events, { key: lever }, byLever);
     if (!hold) continue;
     out ??= { ...pin, set: [...(pin.set ?? [])], ...(pin.values ? { values: { ...pin.values } } : {}), rollbacks: { ...(pin.rollbacks ?? {}) } };
     const to = isValued(l) ? l.baseline : 'off';

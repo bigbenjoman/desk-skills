@@ -752,8 +752,9 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const LOCAL = { 'worker-location': 'local' };
   const IDLE = Array.from({ length: 10 }, () => ({ set: [], arms: {} }));
   const only = (slug, ...levers) => { for (const l of QUALITY) if (!levers.includes(l)) byHand(slug, l, 'off', daysAgo(2)); };
-  const admit = (slug, n, { prefix, size = 'S', inFlight = IDLE, registry = REGISTRY, random = seededRandom(54) }) =>
-    Array.from({ length: n }, (_, i) => assignPin(`${prefix}-${i + 1}`, { slug, size, random, now: NOW, inFlight, merged: [], values: LOCAL, registry }).pin);
+  const admit = (slug, n, { prefix, size = 'S', inFlight = IDLE, registry = REGISTRY, random = seededRandom(54), merged = [] }) =>
+    Array.from({ length: n }, (_, i) => assignPin(`${prefix}-${i + 1}`, { slug, size, random, now: NOW, inFlight, merged, values: LOCAL, registry }).pin);
+  const keys = (prefix, n) => Array.from({ length: n }, (_, i) => `${prefix}-${i + 1}`);
 
   // AC1: the instrument rule. With finder-model and worker-model both on trial, no ticket carries an arm
   // of each, whichever it was drawn on, and each kind's off arm is still drawn.
@@ -801,7 +802,26 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('AC5 tickets outside its band draw no arm of it', [...b5m, ...b5u].some((p) => p.arms['review-reuse'] != null || p.set.includes('review-reuse')), false);
   const b5full = admit('b5', 100, { prefix: 'BF', registry: band, inFlight: qualityFull });
   t('AC5 the in-flight cap still applies', b5full.some((p) => p.set.includes('review-reuse')), false);
-  t('AC5 a fixed share does not ramp', read('b5').events.some((e) => e.kind === 'ramp'), false);
+  // With every band ticket merged, its carriers are past step_after: a lever with no fixed share ramps there.
+  admit('b5', 1, { prefix: 'BX', registry: band, merged: keys('BS', 400) });
+  t('AC5 a fixed share does not ramp, its carriers merged past step_after', read('b5').events.some((e) => e.kind === 'ramp'), false);
+  only('b5r', 'review-reuse');
+  admit('b5r', 300, { prefix: 'R' });
+  admit('b5r', 1, { prefix: 'RX', merged: keys('R', 300) });
+  t('AC5 the same lever with no fixed share ramps there', read('b5r').events.some((e) => e.kind === 'ramp'), true);
+
+  // A lever held for harm draws no ticket on from the hold until Ben answers it, so no ticket admitted
+  // after the hold carries its arm and then rolls back off it.
+  only('h8', 'codex');
+  t('a lever on trial is drawn on before a hold for harm', admit('h8', 40, { prefix: 'HB' }).some((p) => p.set.includes('codex')), true);
+  append('h8', { kind: 'needs_you', lever: 'codex', actor: 'levers-evaluate', reason_code: 'held_for_harm', reason: 'held for harm', guardrail: 'ci-reds', state_id: null, at: NOW.toISOString() });
+  t('held for harm: no ticket admitted after the hold draws it', admit('h8', 60, { prefix: 'HA' }).some((p) => p.arms.codex != null || p.set.includes('codex')), false);
+  append('h8', { kind: 'override', lever: 'codex', to: 'trial', actor: 'ben', reason_code: 'ben_override', reason: 'keep testing codex', at: NOW.toISOString() });
+  t('Ben answers the hold, keeping it on trial: it is drawn on again', admit('h8', 60, { prefix: 'HK' }).some((p) => p.set.includes('codex')), true);
+  const facH = loadRegistry({ ...ENTRIES, memory: { ...ENTRIES.memory, layer: 'factorial' } });
+  only('h8f');
+  append('h8f', { kind: 'needs_you', lever: 'memory', actor: 'levers-evaluate', reason_code: 'held_for_harm', reason: 'held for harm', guardrail: 'ci-reds', state_id: null, at: NOW.toISOString() });
+  t('a factorial lever held for harm is drawn off for every ticket', admit('h8f', 60, { prefix: 'HF', registry: facH }).every((p) => p.arms.memory === 'off'), true);
 
   // AC10: a row reading `auto` alone enrols no quality-risk lever; naming trial:<lever> enrols it.
   const { leverStates } = await import('../desk/bin/desk-env.mjs');

@@ -438,7 +438,7 @@ export function ticketRows({ queue, state, slug, batch = null, since, until = In
       start_records: starts, login: t.login?.name ?? null, pin: pinOf(t.levers),
       // A start that recorded levers other than the pin's set, or ran on another model than the one its
       // worker-model or finder-model lever drew: false with no pin.
-      pin_mismatch: starts.some((s) => pinDisagrees(t.levers?.set, s.levers) || !!s.model_fallback || !!s.finder_fallback),
+      pin_mismatch: starts.some((s) => pinDisagrees(t.levers?.set, s.levers, t.levers?.rollbacks) || !!s.model_fallback || !!s.finder_fallback),
       // What the starts after the first cost, as a share of `cost`, by cause and failure class (rework.mjs).
       rework_share: rework.share, rework_cost: rework.cost, rework_by_cause: rework.by_cause, rework_by_class: rework.by_class,
       rework_starts: rework.starts,
@@ -454,7 +454,7 @@ export function pinMismatches({ queue, state, since }) {
   let q;
   try { q = readQueueFile(queue); } catch { return []; }
   return spawnRecords(state)
-    .filter((r) => Date.parse(r.at) >= since && pinDisagrees(q.tickets?.[r.ticket]?.levers?.set, r.levers))
+    .filter((r) => Date.parse(r.at) >= since && pinDisagrees(q.tickets?.[r.ticket]?.levers?.set, r.levers, q.tickets?.[r.ticket]?.levers?.rollbacks))
     .map((r) => ({ key: r.ticket, session: r.session, at: r.at, pin: q.tickets[r.ticket].levers.set, levers: r.levers }))
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }

@@ -1445,6 +1445,10 @@ t('the rule: frozen trials hold', decide({ ...base, ...good, frozen: true }).rea
   for (const code of ['trip_held', 'revert_held_no_bound']) {
     t(`AC9 held for ${code}: the pin is unchanged`, rollbackPin(pin, { slug: 'r8', events: [{ ...harm, reason_code: code }] }), null);
   }
+  t('AC8 a hold for harm Ben has answered rolls back no ticket', rollbackPin(pin, { slug: 'r8', events: [harm, { id: 'k1', kind: 'override', lever: 'worker-model', to: 'trial', actor: 'ben', reason_code: 'ben_override', at: at(-0.5) }] }), null);
+  const { pinDisagrees } = await import('../desk/bin/lever-pin.mjs');
+  t('AC8 a start before the rollback, which ran the lever, still agrees with the rolled-back pin', [pinDisagrees(back.set, ['worker-model'], back.rollbacks), pinDisagrees(back.set, [], back.rollbacks)], [false, false]);
+  t('AC8 a start off the pin on another lever still disagrees', pinDisagrees(back.set, ['codex'], back.rollbacks), true);
   t('AC9 a hold for harm in an earlier run of the lever\'s state does not roll back a ticket drawn under this one', rollbackPin({ ...pin, trial_ids: { 'worker-model': 'r8/worker-model/t2' } }, { slug: 'r8', events: [{ id: 't2', kind: 'override', lever: 'worker-model', to: 'trial', actor: 'ben', reason_code: 'ben_override', at: at(-2) }, harm] }), null);
 
   // AC10: an evaluation of a repo whose row names no quality-risk lever with trial: enrols none.
