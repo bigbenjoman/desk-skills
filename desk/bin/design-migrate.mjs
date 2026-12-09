@@ -20,7 +20,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DESIGN_REFS, NET_TIMEOUT, canonicalUrl, checkCopy, compareVersions, designDir, gitErr, gitOut as git, gitRaw, keptFiles, treeOf, unpackTree, withTempIndex } from './desk-design.mjs';
+import { DESIGN_REFS, NET_TIMEOUT, canonicalUrl, checkCopy, compareVersions, designDir, gitErr, gitOut as git, gitRaw, keptFiles, safeId, treeOf, unpackTree, withTempIndex } from './desk-design.mjs';
 
 export const RETIRE_DAYS = 14;
 // The branch each delete PR comes from is this followed by the branch it deletes from, so a re-run on
@@ -168,10 +168,15 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
     const start = onRemote.get(name) ?? null;
     let tip = start;
     const keep = (why) => { f.ok = false; f.kept = why; out.kept.push({ name, why }); say(`kept: ${dir}/${name}/ stays tracked: ${why}`); };
+    // desk fetches a design only by a name it accepts, so a folder named otherwise would be published
+    // where nothing could fetch it back.
+    if (!safeId(name)) { keep(`desk cannot fetch a design named ${name} (a name is letters, digits, '.', '_' and '-', starting with a letter or digit)`); continue; }
     // Distinct copies, oldest version first; a tie goes to the default branch, then a base, then a branch.
     const copies = [...new Map(f.copies.map((c) => [c.tree, c])).values()]
       .sort((a, b) => compareVersions(a.source, b.source) || RANK[a.kind] - RANK[b.kind]);
     let failed = null;
+    // Whether a copy with no source.json was added to the ref's history.
+    let unrecorded = false;
     // What the keep rule leaves of each copy, by its tree: every branch holding that tree shares it.
     const keptOf = new Map();
     // The newest recorded version on the ref (its source.json) and its tree: a copy with no source.json
@@ -199,7 +204,7 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
       // A version newer than this copy, saved since, stays the newest.
       if (held && c.source && compareVersions(held, c.source) > 0) continue;
       tip = git(root, ['commit-tree', kept, ...(tip ? ['-p', tip] : []), '-m', `design: ${name}, migrated from ${c.branch}${c.source?.url ? `\n\n${c.source.url}` : ''}`]);
-      if (c.source) { held = c.source; heldTree = kept; }
+      if (c.source) { held = c.source; heldTree = kept; } else unrecorded = true;
     }
     for (const c of f.copies) c.kept = keptOf.get(c.tree) ?? null;
     if (failed) { keep(failed); continue; }
@@ -210,6 +215,17 @@ export async function migrate({ root, dir, remote = 'origin', defaultBranch, bas
       const entries = gitRaw(root, ['ls-tree', '-z', tip]).split('\0').filter((l) => l && l.split('\t')[1] !== 'source.json');
       const tree = git(root, ['mktree', '-z'], { input: `${[...entries, record].join('\0')}\0` });
       tip = git(root, ['commit-tree', tree, '-p', tip, '-m', `design: ${name}, its source.json (version ${held.version ?? '?'}) added${held.url ? `\n\n${held.url}` : ''}`]);
+    }
+    // The design ref sweep deletes a ref, history and all, once every ticket its tip's source.json lists
+    // has finished. A copy with no source.json cannot show its design is done, so once one is in the
+    // history the tip lists no tickets, which the sweep keeps; the commit message names the ones removed.
+    const tipSource = unrecorded ? sourceIn(root, tip) : null;
+    if (Array.isArray(tipSource?.tickets) && tipSource.tickets.length) {
+      const blob = git(root, ['hash-object', '-w', '--stdin'], { input: `${JSON.stringify({ ...tipSource, tickets: [] }, null, 2)}\n` });
+      const entries = gitRaw(root, ['ls-tree', '-z', tip]).split('\0').filter((l) => l && l.split('\t')[1] !== 'source.json');
+      const tree = git(root, ['mktree', '-z'], { input: `${[...entries, `100644 blob ${blob}\tsource.json`].join('\0')}\0` });
+      const listed = tipSource.tickets.map((t) => (typeof t === 'string' ? t : t?.key)).filter(Boolean).join(', ');
+      tip = git(root, ['commit-tree', tree, '-p', tip, '-m', `design: ${name}, its tickets cleared (${listed}): a migrated copy has no source.json, so its design is not known to be done`]);
     }
     if (tip !== start) {
       try { gitRaw(root, ['push', '-q', '--no-verify', remote, `${tip}:${refName}`], { timeout: NET_TIMEOUT }); }
@@ -335,7 +351,7 @@ export function mergedReader(read, limit = MERGED_LIMIT) {
 // A ticket's state: finished when its PR merged into the default branch, or (an epic child merged into
 // its batch's base) when the epic's promotion took it there, or Done in Jira with no PR to merge. A PR
 // merged while Jira shows the ticket not done is a requeue, and one reverted on the default branch
-// since is not finished either.
+// since, its own PR or its promotion's, is not finished either. `promoted(key)` -> {at, pr} | null.
 export function ticketState({ root, repo, defaultBranch, remote = 'origin', jira, prs, promoted }) {
   const cache = new Map();
   return (key) => {
@@ -350,14 +366,18 @@ export function ticketState({ root, repo, defaultBranch, remote = 'origin', jira
       const own = merged.filter((p) => keyRe.test(`${p.title ?? ''} ${p.headRefName ?? ''}`));
       const toDefault = own.filter((p) => p.baseRefName === defaultBranch).map((p) => p.mergedAt).filter(Boolean).sort();
       let at = toDefault.at(-1) ?? null;
+      const nums = own.map((p) => `#${p.number}`);
       if (!at && own.length) {
-        at = promoted(key);
-        if (!at) return { state: 'open', why: `${key} merged into ${own[0].baseRefName}, which has not been promoted to ${defaultBranch}` };
+        const promo = promoted(key);
+        if (!promo?.at) return { state: 'open', why: `${key} merged into ${own[0].baseRefName}, which has not been promoted to ${defaultBranch}` };
+        // A revert of the promotion names its PR, not the key: one the batch does not name cannot be checked.
+        if (promo.pr == null) return { state: 'unknown', why: `${key} reached ${defaultBranch} in a promotion its batch does not name, so a revert of it cannot be checked` };
+        at = promo.at;
+        nums.push(`#${promo.pr}`);
       }
       if (at) {
         if (!done) return { state: 'open', why: `${key} was requeued: its PR merged, but Jira shows it ${fields.status.name}` };
-        const nums = own.map((p) => `#${p.number}`);
-        const pattern = `^Revert.*(${[key, ...nums].map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`;
+        const pattern = `^Revert.*(${[key, ...nums].map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})([^0-9]|$)`;
         const reverts = tryGit(root, ['log', `refs/remotes/${remote}/${defaultBranch}`, `--since=${at}`, '-E', `--grep=${pattern}`, '--format=%H']);
         if (reverts) return { state: 'open', why: `${key} was reverted on ${defaultBranch}` };
         return { state: 'finished', at };
@@ -392,7 +412,7 @@ if (isMain) {
   try {
     const E = await import('./desk-env.mjs');
     const { listBatches, allBatches } = await import('./batches.mjs');
-    const { readQueue, promotedAt } = await import('./batch-state.mjs');
+    const { readQueue, promotedAt, promotionPr } = await import('./batch-state.mjs');
     const { everyTicket } = await import('./queue-store.mjs');
     let root;
     try { root = execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); }
@@ -410,7 +430,12 @@ if (isMain) {
     let all = null;
     const promoted = (key) => {
       all ??= queues(allBatches(slug));
-      for (const q of all) { const t = everyTicket(q)[key]; if (t) { const at = promotedAt(q, t); if (at) return at; } }
+      for (const q of all) {
+        const t = everyTicket(q)[key];
+        const at = t ? promotedAt(q, t) : null;
+        // As the design ref sweep reads it: the promotion merged after the child, else the batch's own.
+        if (at) return { at, pr: promotionPr(q, t)?.pr ?? q.promotion?.pr ?? null };
+      }
       return null;
     };
     const jira = (key) => {

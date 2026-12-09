@@ -94,7 +94,7 @@ import { isEpic } from './desk-q-eta.mjs';
 import { excludeFromGit } from './git-exclude.mjs';
 import { parseCapture } from './stitch-boards.mjs';
 
-const safeId = (s) => E.SAFE_ID.test(String(s ?? '')) && !String(s).includes('..');
+export const safeId = (s) => E.SAFE_ID.test(String(s ?? '')) && !String(s).includes('..');
 const fail = (msg, code = 2) => { const e = new Error(msg); e.code = code; throw e; };
 
 // ---- the canvas ------------------------------------------------------------------------------

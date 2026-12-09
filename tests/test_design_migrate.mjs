@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { migrate, classify, ticketState, foldersOn, mergedReader, MERGED_LIMIT, RETIRE_DAYS } from '../desk/bin/design-migrate.mjs';
-import { checkCopy } from '../desk/bin/desk-design.mjs';
+import { checkCopy, designsOnRefs } from '../desk/bin/desk-design.mjs';
 import { findPlaywright, importPlaywright } from '../desk/bin/find-playwright.mjs';
 import { scratch } from './scratch.mjs';
 
@@ -162,7 +162,10 @@ t('AC3: a retired folder on a docs branch does not hold the branch', rq.branches
 t('AC12: a docs PR whose folders all equal the default branch\'s, published, is closed', ghQ.calls.some((c) => c[0] === 'close' && c[1] === 22), true);
 const sameTip = git(Q, 'rev-parse', 'refs/desk/designs/SAME');
 t('a copy with no source.json stays in the ref\'s history, the recorded version its tip', `${JSON.parse(git(Q, 'show', `${sameTip}:source.json`)).url} ${git(Q, 'log', '--format=%T', sameTip).split('\n').includes(git(Q, 'rev-parse', `origin/docs/design-UNREC:${DIR}/SAME`))} ${rq.branches.delete.includes('docs/design-UNREC')}`, 'https://claude.ai/design/p/SAME true true');
-t('AC2: a branch copy with no source.json is the ref\'s newest, with the recorded source.json added', `${git(Q, 'show', `${sameTip}:board.html`)} ${git(Q, 'rev-parse', `${sameTip}:source.json`) === git(Q, 'rev-parse', `origin/main:${DIR}/SAME/source.json`)}`, '<p>changed</p> true');
+const sameRecord = JSON.parse(git(Q, 'show', `origin/main:${DIR}/SAME/source.json`));
+const sameAtTip = JSON.parse(git(Q, 'show', `${sameTip}:source.json`));
+t('AC2: a branch copy with no source.json is the ref\'s newest, with the recorded source.json added', `${git(Q, 'show', `${sameTip}:board.html`)} ${JSON.stringify({ ...sameAtTip, tickets: sameRecord.tickets }) === JSON.stringify(sameRecord)}`, '<p>changed</p> true');
+t('a ref holding a copy with no source.json lists no tickets at its tip, so the design ref sweep keeps it', `${sameRecord.tickets.length} ${designsOnRefs(Q, DIR).find((d) => d.name === 'SAME')?.tickets.length} ${git(Q, 'log', '-1', '--format=%s', sameTip).includes('tickets cleared (DS-1)')}`, '1 0 true');
 t('C1: a base copy on the ref is deleted from that base', rq.prs.find((p) => p.base === 'feat/B')?.deleted.join(' '), 'AGED BONLY GONE SAME');
 // A ref already newer than the default branch's copy.
 const R = join(T, 'r.git');
@@ -183,6 +186,17 @@ const ghW2 = fakeGh([{ number: 31, headRefName: 'desk-design-migrate/main', base
 await migrate({ root: W, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: () => ({ ok: true }), gh: ghW2, now: NOW });
 t('C4: a re-run with nothing to delete closes the earlier delete PR, saying why', `${ghW2.calls.map((c) => `${c[0]}:${c[1]}`).join(' ')} ${ghW2.calls[0]?.[2]?.includes('nothing main tracks that is safe to delete')}`, 'close:31 true');
 
+// A folder named so desk cannot fetch it back is left tracked, unpublished.
+const uOrigin = join(T, 'u.git');
+execFileSync('git', ['init', '-q', '--bare', '-b', 'main', uOrigin]);
+const U = join(T, 'u');
+execFileSync('git', ['clone', '-q', uOrigin, U], { stdio: 'ignore' });
+folder(U, 'legacy+design', { keys: ['DS-1'] });
+folder(U, 'FINE', { keys: ['DS-1'] });
+git(U, 'add', '-A'); git(U, 'commit', '-q', '-m', 'd'); git(U, 'push', '-q', 'origin', 'main');
+const ru = await migrate({ root: U, dir: DIR, defaultBranch: 'main', visibility: 'private', ticket, check: () => ({ ok: true }), gh: fakeGh([]), now: NOW });
+t('a folder whose name desk cannot fetch by is not published and stays tracked, saying why', `${refs(U)} ${ru.prs.map((p) => p.deleted.join(',')).join(' ')} ${has(ru, 'kept: docs/design/legacy+design/ stays tracked: desk cannot fetch a design named legacy+design')}`, 'FINE FINE true');
+
 // C7: a deck with no index.html beside it fails the check before any browser.
 const D = join(T, 'deck');
 put(join(D, 'source.json'), src('https://claude.ai/design/p/deck', '1', ['DS-1']));
@@ -197,10 +211,13 @@ t('C9: fetch with no folders lists a ref with no source.json', fetched.includes(
 // ticketState: the live reads, stood in for.
 const S = join(T, 's');
 execFileSync('git', ['clone', '-q', origin, S], { stdio: 'ignore' });
-put(join(S, 'r.txt'), 'x'); git(S, 'add', '-A'); git(S, 'commit', '-q', '-m', 'Revert "feat: DS-7 thing (#70)"'); git(S, 'push', '-q', 'origin', 'HEAD:main'); git(S, 'fetch', '-q');
-const jira = { 'DS-6': { status: { name: 'Done', statusCategory: { key: 'done' } } }, 'DS-7': { status: { name: 'Done', statusCategory: { key: 'done' } } }, 'DS-8': { status: { name: 'To Do', statusCategory: { key: 'new' } } }, 'DS-10': { status: { name: 'Done', statusCategory: { key: 'done' } }, resolutiondate: ago(40) }, 'DS-11': { status: { name: 'Done', statusCategory: { key: 'done' } } } };
-const prs = { 'DS-6': [{ number: 60, title: 'feat: DS-6 x', baseRefName: 'main', mergedAt: ago(20) }], 'DS-7': [{ number: 70, title: 'feat: DS-7 thing', baseRefName: 'main', mergedAt: ago(20) }], 'DS-8': [{ number: 80, title: 'DS-8 y', baseRefName: 'main', mergedAt: ago(20) }], 'DS-10': [], 'DS-11': [{ number: 110, title: 'DS-11 z', baseRefName: 'feat/E', mergedAt: ago(20) }], 'DS-12': [{ number: 120, title: 'DS-12 z', baseRefName: 'feat/E', mergedAt: ago(20) }] };
-const ts = ticketState({ root: S, repo: 'o/r', defaultBranch: 'main', jira: (k) => jira[k] ?? (k === 'DS-12' ? jira['DS-6'] : null), prs: (k) => prs[k] ?? [], promoted: (k) => (k === 'DS-11' ? ago(16) : null) });
+put(join(S, 'r.txt'), 'x'); git(S, 'add', '-A'); git(S, 'commit', '-q', '-m', 'Revert "feat: DS-7 thing (#70)"');
+put(join(S, 'p.txt'), 'x'); git(S, 'add', '-A'); git(S, 'commit', '-q', '-m', 'Revert "Merge pull request #510 from o/feat/F"'); git(S, 'push', '-q', 'origin', 'HEAD:main'); git(S, 'fetch', '-q');
+const done = { status: { name: 'Done', statusCategory: { key: 'done' } } };
+const jira = { 'DS-6': done, 'DS-7': done, 'DS-8': { status: { name: 'To Do', statusCategory: { key: 'new' } } }, 'DS-10': { ...done, resolutiondate: ago(40) }, 'DS-11': done, 'DS-13': done, 'DS-14': done, 'DS-15': done };
+const prs = { 'DS-6': [{ number: 60, title: 'feat: DS-6 x', baseRefName: 'main', mergedAt: ago(20) }], 'DS-7': [{ number: 70, title: 'feat: DS-7 thing', baseRefName: 'main', mergedAt: ago(20) }], 'DS-8': [{ number: 80, title: 'DS-8 y', baseRefName: 'main', mergedAt: ago(20) }], 'DS-10': [], 'DS-11': [{ number: 110, title: 'DS-11 z', baseRefName: 'feat/E', mergedAt: ago(20) }], 'DS-12': [{ number: 120, title: 'DS-12 z', baseRefName: 'feat/E', mergedAt: ago(20) }], 'DS-13': [{ number: 130, title: 'DS-13 z', baseRefName: 'feat/F', mergedAt: ago(20) }], 'DS-14': [{ number: 140, title: 'DS-14 z', baseRefName: 'feat/G', mergedAt: ago(20) }], 'DS-15': [{ number: 150, title: 'DS-15 z', baseRefName: 'feat/H', mergedAt: ago(20) }] };
+const PROMOS = { 'DS-11': { at: ago(16), pr: 500 }, 'DS-13': { at: ago(16), pr: 510 }, 'DS-14': { at: ago(16), pr: null }, 'DS-15': { at: ago(16), pr: 51 } };
+const ts = ticketState({ root: S, repo: 'o/r', defaultBranch: 'main', jira: (k) => jira[k] ?? (k === 'DS-12' ? jira['DS-6'] : null), prs: (k) => prs[k] ?? [], promoted: (k) => PROMOS[k] ?? null });
 const st = (k) => { const s = ts(k); return `${s.state}${s.at ? `@${Math.round((NOW - Date.parse(s.at)) / 86_400_000)}` : ''}`; };
 t('ticketState: a PR merged into the default branch finishes the ticket', st('DS-6'), 'finished@20');
 t('ticketState: a revert on the default branch since leaves it unfinished', st('DS-7'), 'open');
@@ -208,6 +225,9 @@ t('ticketState: a merged PR on a ticket Jira shows not done is a requeue', `${st
 t('ticketState: Done in Jira with no PR finishes it at its resolution', st('DS-10'), 'finished@40');
 t('ticketState: an epic child counts from its epic\'s promotion', st('DS-11'), 'finished@16');
 t('ticketState: an epic child not yet promoted is not finished', st('DS-12'), 'open');
+t('ticketState: an epic child whose promotion PR was reverted on the default branch is not finished', `${st('DS-13')} ${ts('DS-13').why.includes('reverted')}`, 'open true');
+t('ticketState: an epic child promoted by a PR its batch does not name is unknown', st('DS-14'), 'unknown');
+t('ticketState: a revert of #510 is not one of promotion #51', st('DS-15'), 'finished@16');
 t('ticketState: a ticket Jira cannot return is unknown', st('DS-404'), 'unknown');
 
 // mergedReader: one list by state for every key, which ticketState matches; a list at its limit is unknown.
