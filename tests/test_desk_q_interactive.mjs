@@ -1995,8 +1995,9 @@ t('DS-512 AC4 / DS-666 AC4 a driver whose lock names the installed version, what
   notesOf('drvnew').length, 0);
 t('DS-219 AC6 / DS-1049 AC2 a loaded agent whose last run failed: the red band names the repo, the reason from its log and the command to check it, with no exit code',
   `${bandAt219('cant: the supervisor cannot start, so no passes run: supervisor: no repo config found for acme/cant. Check it: desk-q cant supervisor') >= 0} ${bandAt219('cant: the supervisor cannot start, so no passes run: supervisor: no repo config found for acme/cant. Check it: desk-q cant supervisor') < needs219}`, 'true true');
-// land's open PR needs you too: nothing there may merge it.
-t('DS-219 AC7 the needs-you count is followed by how long the oldest has waited', /^◆ 3 tickets need you {2}oldest 2h 10m │ wait 2 · land 1$/.test(lines(ov219)[needs219]), true);
+// land's open PR needs you too: nothing there may merge it. cant's loaded timer has run no pass for 40
+// minutes, so it is a stalled repo (repo-stall.mjs, DS-1462 AC5): one item there.
+t('DS-219 AC7 the needs-you count is followed by how long the oldest has waited', /^◆ 4 tickets need you {2}oldest 2h 10m │ wait 2 · land 1 · cant 1$/.test(lines(ov219)[needs219]), true);
 t('DS-219 AC8 a supervised batch with every ticket done and a PR still open: live, not stopped, its rows read by their tickets',
   `${cell219('land')} ${notesOf('land').length} ${/LD-1 +◆ needs you +#50 · no checks reported yet · merge it once green/.test(Q.repoScreen(Q.loadRepos(NOW).find((r) => r.name === 'land'), { now: NOW }))}`, '● supervisor · 1m ago 0 true');
 const S219 = screen({ kind: 'overview', all: true }, 240, () => NOW);
