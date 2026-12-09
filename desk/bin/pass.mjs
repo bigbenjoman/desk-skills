@@ -1238,6 +1238,7 @@ import {
   withQueuedNote,
 } from './undraft.mjs';
 import * as UQ from './upload-queue.mjs';
+import { recordSessions } from './usage-ledger.mjs';
 import {
   newestReading,
   paceAt,
@@ -7094,7 +7095,8 @@ for (const step of deferringOrder(spawnable, (x) => x.key)) {
     // Codex build's exit and stop rows.
     env: { ...process.env, ...workerEnv, AUTOPILOT_PORT: String(port), AUTOPILOT_ATTEMPT: launch.attempt, ...(resumed.stage ? { AUTOPILOT_START_STAGE: resumed.stage } : {}),
       // A fix try's worker is given the fix as its task, in place of working the ticket from Stage 0.
-      ...(t.fix && !t.fix.finished && !resumed.stage ? { AUTOPILOT_TASK: fixTask(t, reviewRun()) } : {}),
+      // AUTOPILOT_ESCALATE: the escalation step it is, recorded on the start for the usage ledger.
+      ...(t.fix && !t.fix.finished && !resumed.stage ? { AUTOPILOT_TASK: fixTask(t, reviewRun()), ...(t.fix.escalate ? { AUTOPILOT_ESCALATE: t.fix.escalate } : {}) } : {}),
       ...(DRY ? { AUTOPILOT_DRY_RUN: '1' } : {}) },
   });
   const refused = spawnRefusal(spawned.out);
@@ -10309,6 +10311,9 @@ if (!DRY && ledgerOn()) {
   // What each ask's steps cost in tokens, each step once its figures can be read (ask-ledger.mjs measure).
   lines.push(...measureAsks(STATE, { queue: QUEUE_FILE, on: true, by: 'pass' }));
 }
+// Each ended worker session's usage line, once per reading of its log, whatever the ledger lever says
+// (usage-ledger.mjs recordSessions).
+if (!DRY) lines.push(...await recordSessions(STATE, { queue: QUEUE_FILE }));
 {
   const l = DRY ? null : recordLine({ restore: LEDGER_RESTORE, ignored: RECORD.ignored });
   if (l) lines.push(l);
