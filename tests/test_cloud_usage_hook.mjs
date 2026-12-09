@@ -11,7 +11,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { scratch } from './scratch.mjs';
 import { briefMark, briefOf, installerOf, newKey, open, parseUsageRef, runHook, seal, stampOf, totalUsage, transcriptFiles, usageRef, USAGE_REF_ROOT, PAYLOAD_FILE } from '../desk/bin/cloud-usage-hook.mjs';
-import { cloudPrompt } from '../desk/bin/cloud-worker.mjs';
+import { cloudFixPrompt, cloudPrompt } from '../desk/bin/cloud-worker.mjs';
 import { usageBlock } from '../desk/bin/cloud-env.mjs';
 
 let fails = 0;
@@ -28,9 +28,15 @@ t('the installer id is the key\'s fingerprint, 16 hex', [/^[0-9a-f]{16}$/.test(A
 const prompt = cloudPrompt({ key: 'K-1', repo: 'acme/widgets', base: 'main', branch: BRANCH, text: 'Do the thing.', tests: [], rules: [], usage: A.installer });
 t('AC1 a brief with an installer ends with the desk brief marker', prompt.trim().split('\n').at(-1), briefMark({ installer: A.installer, branch: BRANCH }));
 t('AC5 a brief with no installer carries no marker', cloudPrompt({ key: 'K-1', repo: 'acme/widgets', base: 'main', branch: BRANCH, text: 'x', tests: [], rules: [] }).includes('desk-brief'), false);
+// A fix try starts a new session desk started: its brief carries the same marker, so its stop pushes too.
+const fixTry = { try: 1, of: 2, pr: 40, kind: 'checks', head: 'aaaa1111bbbb2222', checks: [{ name: 'Lint', url: 'https://ci/run/7' }] };
+const fixPrompt = cloudFixPrompt({ key: 'K-1', repo: 'acme/widgets', pr: 40, branch: BRANCH, fix: fixTry, rules: {}, text: 'Do the thing.', usage: A.installer });
+t('AC1 a fix try\'s brief with an installer ends with the desk brief marker', fixPrompt.trim().split('\n').at(-1), briefMark({ installer: A.installer, branch: BRANCH }));
+t('AC5 a fix try\'s brief with no installer carries no marker', cloudFixPrompt({ key: 'K-1', repo: 'acme/widgets', pr: 40, branch: BRANCH, fix: fixTry, rules: {}, text: 'x' }).includes('desk-brief'), false);
 const user = (content, extra = {}) => ({ type: 'user', message: { role: 'user', content }, ...extra });
 t('the marker is read from the first prompt, string content', briefOf([user(prompt)]), { installer: A.installer, branch: BRANCH });
 t('the marker is read from the first prompt, text blocks', briefOf([user([{ type: 'text', text: prompt }])]), { installer: A.installer, branch: BRANCH });
+t('AC1 the marker is read from a fix try\'s first prompt', briefOf([user(fixPrompt)]), { installer: A.installer, branch: BRANCH });
 t('AC5 a marker only in a later prompt is no brief', briefOf([user('hello'), user(prompt)]), null);
 t('a subagent\'s prompt is not the session\'s first', briefOf([user(prompt, { isSidechain: true }), user('hello')]), null);
 t('a marker naming a branch that is no ref name is refused', briefOf([user('<!-- desk-brief installer=0123456789abcdef branch=../x -->')]), null);

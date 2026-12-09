@@ -918,7 +918,7 @@ export function cloudFixMsg({ pr, branch, fix, rules, relay = null, lease = null
 // `head` is the PR's head as the try started (pass/start-cloud.mjs cloudFixHead): every push leases against it, or
 // against its own last push, so a late push from the session it replaces is never overwritten, and
 // each is claimed naming `claim`, the id desk gave it (writerId). `lfs` as cloudPrompt's.
-export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = null, needs = null, setup = null, relay = null, head = null, claim = null, lfs = false }) {
+export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = null, needs = null, setup = null, relay = null, head = null, claim = null, lfs = false, usage = null }) {
   return [
     `Work a fix try on PR #${pr} of ticket ${key} in ${repo}, unattended: nobody reads this session, so take every call yourself and say what you chose in a PR comment. ` +
       `The PR is open on \`${branch}\`: check that branch out from origin and work on it.`,
@@ -934,6 +934,8 @@ export function cloudFixPrompt({ key, repo, pr, branch, fix, rules, text, env = 
     `## The ticket`,
     '',
     String(text ?? '').trim(),
+    // A fix try's session is a session desk started too: its usage hook pushes its usage as a first start's does.
+    ...(usage ? ['', briefMark({ installer: usage, branch })] : []),
   ].join('\n');
 }
 
