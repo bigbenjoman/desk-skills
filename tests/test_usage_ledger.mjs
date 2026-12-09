@@ -101,6 +101,11 @@ t('AC2: the finder agents it ran, the model and effort that ran, and its login a
 t('AC2: its tokens by type, fresh input apart from the cache', j(a.tokens), j({ input: 100, output: 200, cache_read: 3000, cache_write: 700 }));
 t('AC2: the usage windows at its start and its end', j([a.windows.start.five_hour.utilization, a.windows.start.seven_day.utilization, a.windows.end.five_hour.utilization, a.windows.end.seven_day.utilization]), j([0.1, 0.4, 0.2, 0.42]));
 t('AC2: a session with no finders and no reading says so as null', j([l1[1].finders, l1[1].windows.start, l1[1].effort, l1[1].start_stage]), j([null, null, 'medium', '5']));
+// DS-1448: windowEvents also keeps an event of other windows alone (the overage window); it is no
+// 5-hour or 7-day reading, so it never stands as a run's start or end window.
+const overageEv = { type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { seven_day_overage_included: { utilization: 0.5, resetsAt: 1795500000 } } } };
+const ends = U.runFacts(jsonl([overageEv, rateEv(0.1, 0.4), rateEv(0.2, 0.42), overageEv])).windows;
+t('DS-1448: an event of other windows alone is not a run\'s start or end reading', j([ends.start?.five_hour?.utilization, ends.end?.seven_day?.utilization]), j([0.1, 0.42]));
 t('the lines are kept in the ledger file beside the use cache, not in the ticket ledger', j([existsSync(b1.usage), existsSync(ledgerPaths(b1.ledger).events)]), j([true, false]));
 
 // ---- AC7: the writer run again adds nothing --------------------------------------------------------
@@ -303,15 +308,16 @@ t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdo
   // The PR body, commit messages and Jira comments are composed by the skills a worker runs and the
   // scripts they call, none of which can be run here against a ledger: so every tracked file but the
   // tests, of any kind (skills, agents, hooks, bin/desk-jira, templates), is read for what could carry a
-  // ledger figure. Only the pass, which writes the lines, imports or runs the usage ledger, and only the
-  // ticket ledger names its event; the writer's report lines carry no figure.
+  // ledger figure. Only the pass, which writes the lines, and the Levers view, whose Trends page renders
+  // on this computer alone (test_levers_page.mjs checks only the local Levers writers render it), import or
+  // run the usage ledger, and only the ticket ledger names its event; the writer's report lines carry no figure.
   const root = fileURLToPath(new URL('..', import.meta.url));
   const tracked = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' });
   const all = tracked.stdout.split('\0').filter((f) => f && !f.startsWith('tests/') && f !== 'desk/bin/usage-ledger.mjs')
     .flatMap((f) => { try { const s = readFileSync(join(root, f), 'utf8'); return s.includes('\0') ? [] : [[f, s]]; } catch { return []; } });
   t('AC11: the scan reads the tracked files, the Jira client and the skills among them', j([tracked.status, all.some(([f]) => f === 'bin/desk-jira'), all.some(([f]) => f.startsWith('skills/'))]), j([0, true, true]));
   const importers = all.filter(([, s]) => /(?:from\s+|import\(\s*)['"][^'"]*usage-ledger\.mjs|\bnode\s+['"]?\S*usage-ledger\.mjs/.test(s)).map(([f]) => f);
-  t('AC11: only the pass, which writes the lines, imports or runs the usage ledger', j(importers.sort()), j(['desk/bin/pass.mjs']));
+  t('AC11: only the pass, which writes the lines, and the local Levers view import or run the usage ledger', j(importers.sort()), j(['desk/bin/levers-view.mjs', 'desk/bin/pass.mjs']));
   const readers2 = all.filter(([, s]) => s.includes('usage.jsonl')).map(([f]) => f);
   t('AC11: nothing but the usage ledger names its file', j(readers2), '[]');
   const failing = await U.recordSessions(join(T, 'none'), { queue: join(T, 'none', 'queue.json'), path: join(T, 'none', 'usage.jsonl'), loginFor: login, readers });
