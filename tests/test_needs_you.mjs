@@ -2235,16 +2235,23 @@ const laneD = { lane: 'D', design: { ref: 'origin/main', canvases: [{ url: ART1,
 t('issue-1381 AC3 lane D with its canvas saved needs no person; its unread spec page is a design park',
   `${BS.needsPersonLane(laneD)} ${JSON.stringify(BS.designParkUrls(BS.designPark(laneD)))}`, `false ${JSON.stringify([ART2])}`);
 // A not-now on the artifacts item is keyed on the need the listing words, copies included: with one
-// ticket's design published, the next listing, read with copies or without, still has it put off.
+// ticket's design published, the next listing and the queued list still have it put off, and a copy
+// landing for the other brings it back.
 put('nc', { port: 5410, beat: 1, supervised: true, tickets: { 'R-4': parked('A', 10, artPark([ART3])), 'R-5': parked('A', 20, artPark([ART1])) } });
 spawnSync('git', ['-C', join(T, 'repos', 'nc'), 'remote', 'set-url', 'origin', naOrigin]);
-const nc = (copies = NY.READS.copies) => N.collect({ word: 'nc', reads: { ...STUB, copies } });
+const nc = () => N.collect({ word: 'nc', reads: { ...STUB, copies: NY.READS.copies } });
 const ncQueued = () => N.queuedText({ word: 'nc', repos: loadRepos(Date.now(), 'nc') });
 t('DS-1291 AC1 the artifacts item is on the session-end queued list before it is put off, its published design not worded as unread',
   `${ncQueued().includes(ART1)} ${ncQueued().includes(ART3)} ${ncQueued().includes('R-4 has a copy of each artifact now')}`, 'true false true');
 const ncOff = N.record({ word: 'nc', ticket: 'artifacts', action: 'not-now' });
-t('DS-1291 a not-now on the artifacts item with a published copy holds on the next listing, with copies read or not',
-  `${ncOff.ok} ${nc().items.some((i) => i.kind === 'artifacts')} ${nc().putOff} ${nc(null).items.some((i) => i.kind === 'artifacts')} ${ncQueued().includes(ART1)}`, 'true false 1 false false');
+t('DS-1291 a not-now on the artifacts item with a published copy holds on the next listing and the queued list',
+  `${ncOff.ok} ${nc().items.some((i) => i.kind === 'artifacts')} ${nc().putOff} ${ncQueued().includes(ART1)}`, 'true false 1 false');
+writeFileSync(join(naPub, 'source.json'), JSON.stringify({ url: ART1, version: '1', kind: 'canvas' }));
+spawnSync('git', ['-C', naPub, 'add', '-A']);
+spawnSync('git', ['-C', naPub, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'design R-5']);
+spawnSync('git', ['-C', naPub, 'push', '-q', naOrigin, 'HEAD:refs/desk/designs/R-5']);
+t('DS-1291 a copy landing since the not-now brings the artifacts item back, saying done sends both',
+  /^2 tickets \(R-[45] and R-[45]\) parked on a claude\.ai artifact that now has a copy/.test(nc().items.find((i) => i.kind === 'artifacts')?.need ?? ''), true);
 
 // ---- DS-1170: a browser read or design snapshot is queued for the next interactive session, never pushed;
 // a browser write is asked per action, as today

@@ -1399,12 +1399,9 @@ function gapAnswer(i, verb, now, say) {
 // item, `artifacts`, naming each artifact and its tickets; its done requeues each ticket whose
 // artifacts all have a copy now.
 const ARTIFACTS = 'artifacts';
-// A put-off is keyed on the wording with every artifact unread, as a collect with no copies read words
-// it, so the list (which reads the copies), a record and the session-end queued list all key it alike.
+// Its put-off is keyed on this wording, copies included, so a copy landing brings it back: every
+// collect that keys or shows it reads the copies (list, record's not-now, the session-end queued list).
 function artifactsItem(g) {
-  return { ...artifactsWords(g), putOffNeed: artifactsWords({ ...g, parked: g.parked.map((p) => ({ ...p, unread: undefined })) }).need };
-}
-function artifactsWords(g) {
   // A ticket whose artifacts all have a copy now (saved, published or snapshotted since it parked) is
   // not listed as unread: done sends it back to a worker.
   const unread = g.parked.filter((p) => (p.unread ?? p.urls).length);
@@ -4074,6 +4071,8 @@ function recordRepoItem({ word, ticket, action, text = '', now, repos, reads = R
   // base itself (baseRedDone), so it is found by the record.
   const c = collect({ word, now, repos, reads: null, ciRed: ticket.startsWith(CI_RED) ? (reads ?? READS).ciRed : null,
     othersPrs: ticket === OTHERS_PRS ? (reads ?? READS).othersPrs ?? null : null,
+    // The artifacts item is found as list words it, so a not-now is keyed on the same need.
+    copies: ticket === ARTIFACTS ? (reads ?? READS).copies ?? null : null,
     baseState: ticket.startsWith(BASE_RED) && !action.startsWith('done') ? (reads ?? READS).baseState ?? null : null });
   let i = c.items.find((y) => (y.repoLevel || y.proposal || y.kind === 'step' || y.kind === 'follow' || y.blocker || y.unpromoted || y.finished || y.planFirst || y.promotion != null || y.promotionOwner != null || y.promotionApprove != null) && y.t.key === ticket)
     ?? c.checking.find((y) => y.t.key === ticket);
