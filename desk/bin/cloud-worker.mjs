@@ -17,7 +17,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
-import { repoStateOf, configValues, isNone } from './desk-env.mjs';
+import { repoStateOf, configValues, isNone, rowValue } from './desk-env.mjs';
 import { parseCommandItem, parseServicePort } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
@@ -29,6 +29,13 @@ import { ticketNeeds } from './ticket-needs.mjs';
 
 export const CLOUD_NO_EFFORT = 'the effort lever is on, and a cloud session cannot be given an effort';
 
+// Config §3b "Cloud sessions fetch design refs", as placement takes it where workers run at <location>:
+// `unknown` for a local batch, or where the row cannot be read, so a design ticket stays local.
+export function designFetchSetting(location) {
+  if (location !== 'cloud') return 'unknown';
+  try { return rowValue('cloud-design-fetch').value ?? 'unknown'; } catch { return 'unknown'; }
+}
+
 // A ticket runs locally when what it needs is on this computer only, and says why; otherwise in the
 // cloud. The triage record decides: `renders` (Stage 5 screenshots need a browser and a dev server),
 // `needs_db` (a database), `needs_services` (§4 Local services) and `needs_local` (anything else only
@@ -38,7 +45,8 @@ export const CLOUD_NO_EFFORT = 'the effort lever is on, and a cloud session cann
 // question nobody answered. `feature` is the ticket's part in a feature batch, when it has one: the
 // spine and a child owning acceptance specs are checked in a local worktree when they finish, so either
 // runs locally. `effort` is whether the effort lever is on. `designFetch` is config §3b "Cloud sessions
-// fetch design refs": a ticket linking a design (its record's `design`) runs locally unless it is `yes`.
+// fetch design refs" (designFetchSetting): a ticket linking a design (its record's `design`, or a
+// `design_error`) runs locally unless it is `yes`.
 //   -> { where: 'local' | 'cloud', why: string | null }
 export function placement(rec, location, { feature = null, effort = false, env = null, designFetch = 'unknown' } = {}) {
   if (location !== 'cloud') return { where: 'local', why: null };
@@ -47,8 +55,9 @@ export function placement(rec, location, { feature = null, effort = false, env =
   const lacks = (what) => `cloud environment ${env.name} provides no ${what} (config §3b "Cloud environment")`;
   if (effort) why.push(CLOUD_NO_EFFORT);
   if (feature) why.push(feature);
+  // A design triage could not read may be linked all the same, so it counts as one.
   const designs = [...(rec?.design?.canvases ?? []), ...(rec?.design?.artifacts ?? [])];
-  if (designs.length && designFetch !== 'yes') why.push(`it links a design, and config §3b "Cloud sessions fetch design refs" is ${designFetch ?? 'unknown'}, not yes, so its design is fetched and rendered on this computer`);
+  if ((designs.length || rec?.design_error) && designFetch !== 'yes') why.push(`${designs.length ? 'it links a design' : `its design could not be read (${rec.design_error})`}, and config §3b "Cloud sessions fetch design refs" is ${designFetch ?? 'unknown'}, not yes, so its design is fetched and rendered on this computer`);
   if (need.browser && !env?.browser) why.push(env ? `it renders, and ${lacks('browser')}` : 'it renders: its screenshots need the browser lock and a local dev server');
   if (need.db && !env?.db) why.push(env ? `it needs a database, and ${lacks('database')}` : 'it needs a local database');
   const missing = need.services.filter((s) => !env?.services?.includes(s));
@@ -360,11 +369,13 @@ const lfsStep = (lfs) => (lfs ? [LFS_PULL, ''] : []);
 // The cloud session has no desk tools, so a design published on a ref (`designs`: [{folder, ref}], under
 // the repo's Design canvases directory `dir`) is fetched and unpacked with git alone, the directory
 // excluded from git first so nothing of it is committed.
+// Every path and ref is shell-quoted, so a directory holding a space or a quote unpacks where it says.
+const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 export const designStep = (designs, dir) => (designs?.length && dir ? [
-  `Before you read the ticket's design: it is not on any branch, so fetch it. First add the design directory to this clone's exclude file, so nothing of it is committed: \`printf '%s\\n' '/${dir}/' >> .git/info/exclude\`. Then, for each design:`,
+  `Before you read the ticket's design: it is not on any branch, so fetch it. First add the design directory to this clone's exclude file, so nothing of it is committed: \`printf '%s\\n' ${shq(`/${dir}/`)} >> .git/info/exclude\`. Then, for each design:`,
   ...designs.flatMap((d) => [
-    `- \`git fetch --no-tags origin +${d.ref}:${d.ref}\``,
-    `- \`mkdir -p ${dir}/${d.folder} && git archive ${d.ref} | tar -x -C ${dir}/${d.folder}\``,
+    `- \`git fetch --no-tags origin ${shq(`+${d.ref}:${d.ref}`)}\``,
+    `- \`mkdir -p ${shq(`${dir}/${d.folder}`)} && git archive ${shq(d.ref)} | tar -x -C ${shq(`${dir}/${d.folder}`)}\``,
   ]),
   `Read the design from \`${dir}/\` (\`canvas.json\` names each board and its width), never from the claude.ai link.`,
   '',

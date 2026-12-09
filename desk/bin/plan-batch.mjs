@@ -18,10 +18,10 @@ import { join, resolve } from 'node:path';
 import { laneUnchecked, lanePark, needsPersonLane, designGap, designPark, sizePark, labelPark, stepLabel, blockerHold, triageGate, startWithout, EXIT, crashShowsPerson, describeCrash, readTriage, readJsonOrRefuse, readQueue, inheritedBlockers, containerSubtasks, ticketFinished } from './batch-state.mjs';
 import { coveredPark } from './covered.mjs';
 import { stateDir, runBin, queueFile, jiraName, githubHandle, configValue, configValues, isNone, batchBase, permission, ticketKind, SAFE_ID, workerLocation, workerBudget, levers, ghRepo,
-  cloudEnvironment, repoPlacement, admitInRepo, personStepLabels, personInputLabels, refactorLabels, scopeEntry, rowValue } from './desk-env.mjs';
+  cloudEnvironment, repoPlacement, admitInRepo, personStepLabels, personInputLabels, refactorLabels, scopeEntry } from './desk-env.mjs';
 import { decisionEntry, appendDecisions } from './decisions.mjs';
 import { liveChange } from './triage-inputs.mjs';
-import { placement, featureRole, runsText } from './cloud-worker.mjs';
+import { placement, featureRole, runsText, designFetchSetting } from './cloud-worker.mjs';
 import { SIZES, queueEpic } from './desk-q-eta.mjs';
 import { belongsElsewhere, finished, siblingEpicBatch, listBatches } from './batches.mjs';
 import { MAIN_FIRST_ROW, mainFirstMode, mainFirstWhy } from './main-first.mjs';
@@ -804,9 +804,7 @@ let pinned = {};
 try { pinned = JSON.parse(readFileSync(queueFile(), 'utf8')).tickets ?? {}; } catch { /* no queue yet: every ticket reads the row */ }
 const rowLevers = levers();
 const effortFor = (k) => { try { return location === 'cloud' && leverOnFor('effort', pinned[k], rowLevers); } catch (e) { return refuse(e.message); } };
-// §3b Cloud sessions fetch design refs: unset or unreadable, a design ticket stays local.
-let designFetch = 'unknown';
-try { designFetch = location === 'cloud' ? rowValue('cloud-design-fetch').value : designFetch; } catch { /* unknown */ }
+const designFetch = designFetchSetting(location);
 const placed = Object.fromEntries(records.map((r) => [r.ticket, placement(r, location, { feature: featureRole(featureBatch, r.ticket), effort: effortFor(r.ticket), env: cloudEnv, designFetch })]));
 
 // Before it parks or asks about a ticket, the plan reads the live ticket again (triage-inputs.mjs): one

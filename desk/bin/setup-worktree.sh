@@ -572,9 +572,10 @@ lfs_files() {
 
 # A worker's design, before it starts (desk-design prepare): each published design its ticket links
 # unpacked into the Design canvases directory, and each board rendered once at its drawn width. A design
-# found nowhere, or no browser to render it, is printed as `design-park=<question>`, and pass.mjs parks
-# the ticket rather than start a worker that would build from a guess. Any other failure is a warning:
-# the worker reads its design with desk-design copies, as before.
+# found nowhere, or one that does not render (no browser among the reasons), is printed as
+# `design-park=<question>`, and pass.mjs parks the ticket rather than start a worker that would build
+# from a guess. prepare itself failing is a warning: the worker reads its design with desk-design
+# copies, as before.
 prepare_design() {
   [ -n "$FOR_WORKER" ] && [ -z "$FROZEN" ] || return 0
   local out rc=0 line

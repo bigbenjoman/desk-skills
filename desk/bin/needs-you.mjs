@@ -3279,7 +3279,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   };
   // Tickets parked on a claude.ai artifact no session has read, by repo: one item each (artifactsItem).
   const unread = new Map();
-  // Each repo's readable copies (savedOnBase), by slug.
+  // Each batch's readable copies (savedOnBase), by repo slug and base.
   const copiesIn = new Map();
   // The repo-level and step items, put off under their own key as any other item is.
   // `dir` is where it is put off, its batch's state folder unless the item names another.
@@ -3322,8 +3322,10 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
       if (urls?.length) {
         if (!unread.has(r.slug)) unread.set(r.slug, { r: standingOf(repos, r), parked: [] });
         // Read once per repo in a listing: a design published since the park is a copy.
-        if (!copiesIn.has(r.slug)) copiesIn.set(r.slug, savedOnBase(r));
-        unread.get(r.slug).parked.push({ r, t: x.t, since, urls, unread: uncopied(r, urls, copiesIn.get(r.slug)) });
+        // Keyed by base too: each batch reads what is saved on its own base.
+        const at = `${r.slug}\0${r.q?.base ?? defaultOf(r)}`;
+        if (!copiesIn.has(at)) copiesIn.set(at, savedOnBase(r));
+        unread.get(r.slug).parked.push({ r, t: x.t, since, urls, unread: uncopied(r, urls, copiesIn.get(at)) });
         continue;
       }
       const gap = item.kind === 'parked' ? gapOf(x.t.park?.question, (k) => settingIn(r.slug, k)) : null;

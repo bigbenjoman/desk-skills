@@ -59,7 +59,7 @@
 //   node desk-design.mjs prepare <KEY | ticket file> [--key <K>]
 //       readies a worker's worktree: unpacks each published design the ticket links and renders each
 //       copy's boards at their drawn widths (under the browser lock). Exit 5, with a `park:` line,
-//       when a linked design has no copy anywhere or no browser can render it
+//       when a linked design has no copy anywhere or a copy does not render (no browser, among others)
 //   node desk-design.mjs render <saved dir> [--widths <w,w>]
 //       renders each board once, at the width it was drawn for, and at each --widths width (labelled
 //       not drawn by the designer), into <dir>/screens/<board>@<width>.png with screens.json listing
@@ -1100,6 +1100,12 @@ export function savedAt(root, dir, ref) {
     .filter((c) => c.url);
 }
 
+// Whether <ref> tracks any file under folder <path> of the repo at <root>; false where <ref> does not
+// resolve.
+export function tracksOn(root, ref, path) {
+  try { return !!execFileSync('git', ['-C', root, 'ls-tree', '-r', '--name-only', ref, '--', path], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return false; }
+}
+
 // The base a batch's workers branch from, as origin has it where fetched: origin/<base>, else <base>.
 export function baseRef(root) {
   const base = E.batchBase() ?? E.defaultBranch();
@@ -1247,11 +1253,24 @@ export function publishedDesigns(root, dir) {
   return { designs: designsOnRefs(root, dir), offline: !f.ok && f.remote, error: f.ok ? null : f.error };
 }
 
+// A ticket's text as written: a Jira description is wiki markup, where desk-jira's markdown conversion
+// escapes `-` and `_` in a code span ({{…/p/1a2b\-3c4d}}); unescaped, the link and the repo path read
+// as written.
+export function plainText(text) {
+  return String(text ?? '').replace(/\\([-_*+^~?#{}[\]|!])/g, '$1');
+}
+
+// The folder ticket <issue>'s design is saved under: its epic's key when it has one, else its own.
+export function designFolderOf(issue) {
+  const parent = issue.fields?.parent;
+  return parent && isEpic(parent.fields?.issuetype) ? parent.key : issue.key;
+}
+
 // publishedDesigns for a reader of ticket <text>, or null when the ticket links no claude.ai artifact or
 // the repo saves none, so a ticket with no design never reaches origin.
 export function refsFor(text, root, dir) {
   if (!root || !dir) return null;
-  const plain = String(text ?? '').replace(/\\([-_*+^~?#{}[\]|!])/g, '$1');
+  const plain = plainText(text);
   return claudeDesignLinks(designSection(plain)).length || linkedArtifacts(plain).length ? publishedDesigns(root, dir) : null;
 }
 
@@ -1404,7 +1423,7 @@ export function usesNoBoard(section, url, key) {
 // uses no board from (usesNoBoard) is left out: nothing in it needs reading. `artifacts` is the same
 // for each claude.ai artifact the ticket links outside its Design section (linkedArtifacts).
 export function designFact(text, { root, dir, ref, state, key, refs }) {
-  const plain = String(text ?? '').replace(/\\([-_*+^~?#{}[\]|!])/g, '$1');
+  const plain = plainText(text);
   const section = designSection(plain);
   const saved = dir ? [...(refs?.designs ?? []), ...savedAt(root, dir, ref)] : [];
   const readable = (url) => ({ url, saved: saved.find((c) => canonicalUrl(c.url) === canonicalUrl(url))?.path ?? null, snapshot: snapshotOf(state, url) });
@@ -1421,7 +1440,7 @@ export function designFact(text, { root, dir, ref, state, key, refs }) {
 // `ref` naming it, else the folder in this checkout, else the one committed on <ref>, else its
 // snapshot under <state>, else null (no copy: nothing a worker can read).
 export function copiesOf(text, { root, dir, ref, state, refs }) {
-  const plain = String(text ?? '').replace(/\\([-_*+^~?#{}[\]|!])/g, '$1');
+  const plain = plainText(text);
   let onRef = [];
   try { onRef = dir ? savedAt(root, dir, ref) : []; } catch { /* a ref that does not resolve holds none */ }
   const published = dir ? refs?.designs ?? [] : [];
@@ -1462,11 +1481,8 @@ export function readCopies(text, { root, dir, ref, state, refs, warn = (m) => co
 // (usesNoBoard): then nothing needs saving, and it is advisory.
 export function checkTicket(issue, { root, dir, ref = baseRef(root), state, refs }) {
   const key = issue.key;
-  // A Jira description is wiki markup, where desk-jira's markdown conversion escapes `-` and `_` in
-  // a code span ({{…/p/1a2b\-3c4d}}); unescaped, the link and the repo path read as written.
-  const text = String(issue.text ?? issue.fields?.description ?? '').replace(/\\([-_*+^~?#{}[\]|!])/g, '$1');
-  const parent = issue.fields?.parent;
-  const epic = parent && isEpic(parent.fields?.issuetype) ? parent.key : null;
+  const text = plainText(issue.text ?? issue.fields?.description);
+  const folder = designFolderOf(issue);
   const section = designSection(text);
   const findings = [];
   const links = claudeDesignLinks(section);
@@ -1480,7 +1496,7 @@ export function checkTicket(issue, { root, dir, ref = baseRef(root), state, refs
   for (const url of links) {
     const saved = onBase.find((c) => canonicalUrl(c.url) === canonicalUrl(url));
     if (!saved) {
-      const message = `design: ${key}'s Design section links the Claude Design artifact ${url}, but no copy is saved under ${dir}/ on ${ref}: save it to ${join(dir, epic ?? key)}/ (desk-design save)`;
+      const message = `design: ${key}'s Design section links the Claude Design artifact ${url}, but no copy is saved under ${dir}/ on ${ref}: save it to ${join(dir, folder)}/ (desk-design save)`;
       const snap = state ? snapshotOf(state, url) : null;
       const page = snap && kindAt(snap) === 'page';
       findings.push(!snap && usesNoBoard(section, url, key) ? { severity: 'advisory', message: `design: ${key}'s Design section links the Claude Design artifact ${url} but says the ticket uses no board from it, so nothing needs saving` }
@@ -1495,7 +1511,7 @@ export function checkTicket(issue, { root, dir, ref = baseRef(root), state, refs
   // session that can answer the platform's prompt to read it must read it before any worker starts.
   for (const url of others) {
     if (onBase.some((c) => canonicalUrl(c.url) === canonicalUrl(url))) continue;
-    const message = `design: ${key} links the claude.ai artifact ${url} outside its Design section, but no copy is saved under ${dir}/ on ${ref}: read it once in an interactive session and save it to ${join(dir, epic ?? key)}/ (desk-design write, then save or propose)`;
+    const message = `design: ${key} links the claude.ai artifact ${url} outside its Design section, but no copy is saved under ${dir}/ on ${ref}: read it once in an interactive session and save it to ${join(dir, folder)}/ (desk-design write, then save or propose)`;
     const snap = state ? snapshotOf(state, url) : null;
     findings.push(snap ? { severity: 'advisory', message: `${message}; it is snapshotted at ${snap}, so the worker saves it from there` } : { severity: 'blocking', message });
   }
@@ -1506,26 +1522,27 @@ export function checkTicket(issue, { root, dir, ref = baseRef(root), state, refs
 // published design it links unpacked into <dir>/ (readCopies), and each design copy in the worktree
 // rendered by <renderDir>(abs folder) -> {code, out}, once per board at its drawn width, unless its
 // screens are already of that version. -> {fetched, rendered, warnings, park}: `park` is the question
-// when a linked design has no copy anywhere, or no browser can render one (renderDir's exit 6), and
-// the worker must not build from a guess.
+// when a linked design has no copy anywhere, or a copy cannot be rendered (no browser is renderDir's
+// exit 6), and the worker must not build from a guess. A Design-section link the ticket uses no board
+// from (usesNoBoard) needs no copy.
 export function prepare(issue, { root, dir, ref, state, refs, renderDir }) {
   const key = issue.key;
-  const text = String(issue.text ?? issue.fields?.description ?? '').replace(/\\([-_*+^~?#{}[\]|!])/g, '$1');
-  const parent = issue.fields?.parent;
-  const epic = parent && isEpic(parent.fields?.issuetype) ? parent.key : null;
+  const text = plainText(issue.text ?? issue.fields?.description);
+  const section = designSection(text);
+  const inSection = new Set(claudeDesignLinks(section).map(canonicalUrl));
   const warnings = [];
   const copies = readCopies(text, { root, dir, ref, state, refs, warn: (m) => warnings.push(m) });
   const out = { fetched: copies.filter((c) => c.ref).map((c) => `${c.copy} from ${c.ref}`), rendered: [], warnings, park: null };
-  const missing = copies.filter((c) => !c.copy);
+  const missing = copies.filter((c) => !c.copy && !(inSection.has(canonicalUrl(c.url)) && usesNoBoard(section, c.url, key)));
   if (missing.length) {
-    const looked = `${DESIGN_REFS}${epic ?? key}`;
+    const looked = `${DESIGN_REFS}${designFolderOf(issue)}`;
     const why = [refs?.error ? `fetching the design refs failed: ${refs.error}` : null, ...warnings].filter(Boolean).join('; ') || `origin's design refs hold no copy of it (${refs ? 'fetched' : 'not read'})`;
     out.park = `design not found, so no worker was spawned to build ${key} from a guess: it links ${missing.map((c) => c.url).join(', ')}, which is on no design ref (looked for ${looked}), in no copy tracked on ${ref} and in no snapshot on this computer; ${why}. Publish it (desk-design publish) or snapshot it (/desk-admit ${key}), then requeue ${key}`;
     return out;
   }
   const seen = new Set();
   for (const c of copies) {
-    const abs = isAbsolute(c.copy) ? null : join(root, c.copy);
+    const abs = !c.copy || isAbsolute(c.copy) ? null : join(root, c.copy);
     if (!abs || seen.has(abs) || !['canvas', 'page'].includes(kindAt(abs))) continue;
     seen.add(abs);
     const version = readJson(join(abs, 'source.json'))?.version;
@@ -1533,13 +1550,18 @@ export function prepare(issue, { root, dir, ref, state, refs, renderDir }) {
     const r = renderDir(abs);
     if (r.code === 0) { out.rendered.push(c.copy); continue; }
     const said = String(r.out ?? '').trim().split('\n').filter(Boolean).pop()?.replace(/^desk-design: /, '').replace(/; until then park.*$/, '') ?? `exit ${r.code}`;
-    if (r.code === 6) {
-      out.park = `design not rendered, so no worker was spawned to build ${key} from a guess: ${said}. Its Claude Design link is ${c.url}. Once a browser is installed, requeue ${key}`;
-      return out;
-    }
-    warnings.push(`design: ${c.copy} was not rendered (${said}), so the worker renders it`);
+    // Any render failure parks: the worker would otherwise start with no render of a board to build to.
+    out.park = `design not rendered, so no worker was spawned to build ${key} from a guess: ${r.code === 6 ? said : `${c.copy} did not render (${said})`}. Its Claude Design link is ${c.url}. ${r.code === 6 ? 'Once a browser is installed' : 'Once it renders (desk-design render)'}, requeue ${key}`;
+    return out;
   }
   return out;
+}
+
+// Renders saved design <abs> once per board at its drawn width (render with no --widths), waiting for
+// the machine's browser lock as a worker's render does: prepare's renderDir. <lock> is with-lock.sh.
+export function renderUnderLock(abs, { lock = join(dirname(fileURLToPath(import.meta.url)), 'with-lock.sh') } = {}) {
+  const r = spawnSync(lock, ['browser', process.execPath, fileURLToPath(import.meta.url), 'render', abs], { encoding: 'utf8' });
+  return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? r.error.message : ''}` };
 }
 
 function loadIssue(arg, keyOpt) {
@@ -1842,12 +1864,7 @@ if (isMain) {
       if (!dir) { console.log('none: this repo saves no designs'); process.exit(0); }
       const issue = loadIssue(target, opt(rest, '--key'));
       const refs = refsFor(issue.text ?? issue.fields?.description, root, dir);
-      // Each render waits for the machine's browser lock, as a worker's would.
-      const renderDir = (abs) => {
-        const r = spawnSync(join(dirname(fileURLToPath(import.meta.url)), 'with-lock.sh'), ['browser', process.execPath, fileURLToPath(import.meta.url), 'render', abs], { encoding: 'utf8' });
-        return { code: r.status ?? 1, out: `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? r.error.message : ''}` };
-      };
-      const r = prepare(issue, { root, dir, ref: baseRef(root), state: E.stateDir(), refs, renderDir });
+      const r = prepare(issue, { root, dir, ref: baseRef(root), state: E.stateDir(), refs, renderDir: (abs) => renderUnderLock(abs) });
       for (const f of r.fetched) console.log(`fetched: ${f}`);
       for (const p of r.rendered) console.log(`rendered: ${p}`);
       for (const w of r.warnings) console.log(`warning: ${w}`);

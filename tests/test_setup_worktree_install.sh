@@ -110,4 +110,19 @@ out=$(DESK_INSTALL_RETRY_DELAY_S=0 bash "$B/setup-worktree.sh" --for-worker T-5 
 check "AC4 Install failing twice: setup fails quoting both runs"  '[ $rc -ne 0 ] && [[ "$out" == *"FAIL: config §4 Install failed twice"*"first run: ERR_PNPM_FETCH failed, 2 left; second run: ERR_PNPM_FETCH failed, 1 left"* ]]'
 check "AC4 Install failing twice: the half-made worktree is gone" '[ ! -d "$T/wt/T-5" ] && ! git -C "$T/repo" show-ref --verify --quiet refs/heads/fix/T-5'
 
+# DS-1291 AC8: a ticket linking a design found on no ref, in no tracked copy and in no snapshot is
+# readied by the real desk-design prepare, which parks it, and setup prints the question for pass.mjs.
+awk '{ print } /^\| Worktrees directory \|/ { print "| Design canvases directory | `docs/design/` |" }' "$T/config.md" > "$T/config-design.md"
+cat > "$T/stub/desk-jira" <<'EOF'
+#!/bin/sh
+printf '%s\n' '{"key":"T-6","fields":{"summary":"x","description":"## Design\nhttps://claude.ai/design/p/nowhere\n"}}'
+EOF
+chmod +x "$T/stub/desk-jira"
+out=$(DESK_CONFIG="$T/config-design.md" bash "$B/setup-worktree.sh" --for-worker T-6 fix/T-6 2>&1); rc=$?
+check "DS-1291 AC8 a design found nowhere: setup prints design-park= naming the ref looked for and the link" \
+  '[ $rc -eq 0 ] && echo "$out" | grep -q "^\[setup-worktree\] design-park=design not found, so no worker was spawned to build T-6 from a guess: it links https://claude.ai/design/p/nowhere, .*looked for refs/desk/designs/T-6"'
+awk '{ print } /^\| Worktrees directory \|/ { print "| Design canvases directory | `none` |" }' "$T/config.md" > "$T/config-no-design.md"
+out=$(DESK_CONFIG="$T/config-no-design.md" bash "$B/setup-worktree.sh" --for-worker T-7 fix/T-7 2>&1); rc=$?
+check "DS-1291 a repo that saves no designs prints no design-park" '[ $rc -eq 0 ] && ! echo "$out" | grep -q "design-park="'
+
 echo "setup-worktree install: $PASS passed, $FAIL failed"; rm -rf "$T"; [ "$FAIL" -eq 0 ]

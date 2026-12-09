@@ -8,7 +8,7 @@
 import { mkdirSync, writeFileSync, readFileSync, chmodSync, rmSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, cloudStartMode, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, CLOUD_DISPUTE_LINE, cloudFixPrompt, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR } from '../desk/bin/cloud-worker.mjs';
+import { placement, cloudPrompt, deskReviewEnabled, CLOUD_REVIEW_PLUGIN, CLOUD_REVIEW_ROUNDS, parseCloudStart, startCloud, cloudStartMode, firstRunPrompt, findCloudPr, cloudWall, cloudName, finishedCloud, readArchived, recordArchived, cloudStall, cloudEta, parseCloudSend, sendCloud, cloudSendEnded, CLOUD_RETRY_MSG, CLOUD_NO_EFFORT, attributionFound, authorMismatches, stripAttribution, rewriteCommits, ATTRIBUTION_MARKS, unfinishedMark, cloudIdle, cloudFollowUpMsg, CLOUD_IDLE_FOLLOWUPS, cloudFixMsg, CLOUD_DISPUTE_LINE, cloudFixPrompt, shotsRef, CLOUD_ENV_VAR, noVerdictReason, selfReviewOff, deskReviewSettings, CLOUD_MARKETPLACE_DIR, designFetchSetting } from '../desk/bin/cloud-worker.mjs';
 import { ticketNeeds } from '../desk/bin/ticket-needs.mjs';
 import { cloudFixRoute, runsInCloud, fixInCloud, cloudArchiveWait, localConflictCloud, startsInCloud, fromCloudPr, placeTicket, unpushedIn } from '../desk/bin/pass/shared.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
@@ -46,6 +46,23 @@ t('DS-1291 AC4 with no setting given it stays local', at(designed).startsWith('l
 t('DS-1291 AC4 at yes it may run in the cloud', fetchAt('yes'), 'cloud');
 t('DS-1291 AC4 a spec page linked outside the Design section counts too', fetchAt('unknown', rec({ design: { canvases: [], artifacts: [{ url: 'https://claude.ai/public/artifacts/s' }] } })).startsWith('local: it links a design'), true);
 t('DS-1291 AC4 a ticket linking no design is placed as before', fetchAt('unknown', rec({ design: { canvases: [], artifacts: [], figma: false } })), 'cloud');
+t('DS-1291 AC4 a design triage could not read counts as one, naming why', fetchAt('unknown', rec({ design_error: 'desk-design check failed' })), 'local: its design could not be read (desk-design check failed), and config §3b "Cloud sessions fetch design refs" is unknown, not yes, so its design is fetched and rendered on this computer');
+// AC4: what plan-batch and queue pass placement, read from config §3b.
+{
+  const cfg = join(S, 'design-fetch-config.md');
+  const row = (v) => writeFileSync(cfg, `## 3b. Cost and autonomy\n| Field | Value |\n|---|---|\n| Cloud sessions fetch design refs | \`${v}\` |\n`);
+  const was = process.env.DESK_CONFIG;
+  process.env.DESK_CONFIG = cfg;
+  row('yes');
+  t('DS-1291 AC4 a cloud batch reads cloud-design-fetch from config', designFetchSetting('cloud'), 'yes');
+  t('DS-1291 AC4 so a design ticket runs in the cloud at yes', fetchAt(designFetchSetting('cloud')), 'cloud');
+  t('DS-1291 AC4 a local batch reads no setting', designFetchSetting('local'), 'unknown');
+  row('no');
+  t('DS-1291 AC4 and at no the design ticket runs locally', fetchAt(designFetchSetting('cloud')).startsWith('local: it links a design, and config §3b "Cloud sessions fetch design refs" is no'), true);
+  writeFileSync(cfg, '## 3b. Cost and autonomy\n| Field | Value |\n|---|---|\n');
+  t('DS-1291 AC4 an unset row reads unknown', designFetchSetting('cloud'), 'unknown');
+  if (was === undefined) delete process.env.DESK_CONFIG; else process.env.DESK_CONFIG = was;
+}
 t('AC3 triage\'s own reason (stub binaries) is the plan\'s reason', at(rec({ needs_local: 'its checks run the stub gh and claude binaries in tests/' })),
   'local: its checks run the stub gh and claude binaries in tests/');
 t('AC3 every reason is given', at(rec({ renders: true, needs_db: true })).split('; ').length, 2);
@@ -95,10 +112,19 @@ t('before it pushes, it reads where each server-set value its change branches on
 // DS-1291 AC5: a design published on a ref is fetched and unpacked with git alone, the design directory excluded first.
 const designed5 = cloudPrompt({ key: 'K-1', repo: 'acme/widgets', base: 'main', branch: 'feat/K-1-x', text: 'Fix the widget.', tests: [], designs: [{ folder: 'K-1', ref: 'refs/desk/designs/K-1' }], designDir: 'docs/design' });
 const exclude5 = designed5.indexOf("printf '%s\\n' '/docs/design/' >> .git/info/exclude");
-const fetch5 = designed5.indexOf('git fetch --no-tags origin +refs/desk/designs/K-1:refs/desk/designs/K-1');
-const unpack5 = designed5.indexOf('mkdir -p docs/design/K-1 && git archive refs/desk/designs/K-1 | tar -x -C docs/design/K-1');
+const fetch5 = designed5.indexOf("git fetch --no-tags origin '+refs/desk/designs/K-1:refs/desk/designs/K-1'");
+const unpack5 = designed5.indexOf("mkdir -p 'docs/design/K-1' && git archive 'refs/desk/designs/K-1' | tar -x -C 'docs/design/K-1'");
 t('DS-1291 AC5 the prompt excludes the design directory, then fetches the ref, then unpacks it', exclude5 > -1 && fetch5 > exclude5 && unpack5 > fetch5, true);
 t('DS-1291 AC5 before the work starts', unpack5 < designed5.indexOf('1. Do the smallest change'), true);
+// Each path is quoted, so a design directory holding a space or a quote unpacks where it says.
+{
+  const spaced = cloudPrompt({ key: 'K-1', repo: 'acme/widgets', base: 'main', branch: 'feat/K-1-x', text: 'Fix it.', tests: [], designs: [{ folder: 'K-1', ref: 'refs/desk/designs/K-1' }], designDir: "my designs/it's" });
+  const cmd = spaced.split('\n').find((l) => l.includes('mkdir -p')).match(/`([^`]+)`/)[1];
+  const out = join(S, 'design-quote');
+  mkdirSync(out, { recursive: true });
+  const made = execFileSync('sh', ['-c', `${cmd.replace(/ && git archive.*$/, '')} && ls -d "my designs/it's/K-1"`], { cwd: out, encoding: 'utf8' }).trim();
+  t('DS-1291 AC5 a design directory with a space and a quote is quoted', `${made} ${spaced.includes("printf '%s\\n' '/my designs/it'\\''s/' >> .git/info/exclude")}`, "my designs/it's/K-1 true");
+}
 t('DS-1291 AC5 with no published design the prompt is as before', cloudPrompt({ key: 'K-1', repo: 'acme/widgets', base: 'main', branch: 'feat/K-1-x', text: 'Fix the widget.\n\nAC1: it works', tests: ['bash tests/run.sh'], designs: [], designDir: 'docs/design' }) === prompt, true);
 
 // ---- issue-1555: a session with desk-review reviews its own head and posts the verdict ----
