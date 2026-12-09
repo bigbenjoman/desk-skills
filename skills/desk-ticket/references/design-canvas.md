@@ -5,11 +5,13 @@ or anywhere else a spec or notes page); it covers that
 stage's check and Stage 1's save. A session that reached Stage 1 without reading it at Stage 0
 (one resumed from the resume file) reads it at Stage 1.
 
-**A Claude Design canvas is saved into the repo (Stages 0–1).** A shared artifact is viewable from
-another account but not editable, and a headless worker cannot read one at all, so whenever a
-ticket's Design section links a Claude Design artifact, the canvas goes into the repo and every
-reader works from there. At Stage 0, check it (it also says where the copy belongs: under the
-ticket's epic, or the ticket itself):
+**A Claude Design canvas is saved and published to its design ref (Stages 0–1).** A shared artifact
+is viewable from another account but not editable, and a headless worker cannot read one at all, so
+whenever a ticket's Design section links a Claude Design artifact, the canvas is saved once and
+published to `refs/desk/designs/<FOLDER>` on origin, a ref ordinary clones and fetches never
+download. Every reader works from that copy, unpacked into §2 Design canvases directory (`desk-env
+get design-dir`), which git ignores. It is never committed to a branch. At Stage 0, check it (it
+also says which folder the copy belongs in: the ticket's epic's, or the ticket's own):
 
 ```bash
 node ~/.claude/desk/bin/desk-design.mjs check <TICKET>    # blocking: … names the URL and the path; exit 1
@@ -77,7 +79,7 @@ build from a guess at the boards. Exit 4 names a board and a file it could not l
 A `blocking` line means no copy is saved yet. With the Artifact tool, list the artifact's files
 (`action:list scope:files`) and read `project/canvas.json`, every board's `project/*.dc.html`, and
 the `support.js`, stylesheets and fonts they load, with `paths` and `out_dir: $DESK_STATE/designs/<TICKET>/`. <!-- prose-ok: support.js is a design artifact's file, not desk's -->
-Then, on the branch after Stage 1:
+Then, in the ticket's worktree after Stage 1:
 
 ```bash
 node ~/.claude/desk/bin/desk-design.mjs save $DESK_STATE/designs/<TICKET> --key <TICKET> \
@@ -94,13 +96,38 @@ added to it. It writes `source.json` (URL, version, fetched-at, the tickets usin
 with the ticket-to-board table, and refuses, saving nothing, when a board references a file the
 snapshot lacks (`missing:`): read that file too. A `remote:` line is a file loaded from the network,
 which will not render offline; say so. Then render it as above (exit 4 writes no image: save the
-file it names too), and commit the folder on the ticket's branch: its HTML, assets and
-`source.json`, never the git-ignored `screens/`. Then make the
-ticket's Design section carry both the artifact URL and the repo path (the `design:` line it prints),
-via `desk-jira edit` under §3 `jira-edit`.
+file it names too), and publish it:
+
+```bash
+node ~/.claude/desk/bin/desk-design.mjs publish <saved folder>
+```
+
+It pushes the folder to `refs/desk/designs/<FOLDER>` on origin, one commit per save, leaving the
+renders out (each printed as `dropped:`). **Never commit the folder**: desk's PR gate and the merge
+driver refuse a PR that adds a file under the design directory (`desk-pr`, "no design files"). Where
+`git status` still lists it, add `/<§2 Design canvases directory>/` to the file
+`git rev-parse --git-path info/exclude` names, as `fetch` does when it unpacks a published design;
+`fetch` itself stops before that step when the folder has no ref (a public repo's `kept local:`) or
+holds a newer save than its ref. What `publish` prints:
+
+- `published:` or `unchanged:`: the ref holds this version.
+- `kept local:`: the repo is public, and anyone can fetch a public repo's refs, so the design stays on
+  this machine, in `$DESK_STATE/designs/<FOLDER>`. Build from it as saved.
+- `refused:` (exit 3): the ref holds a newer version. Re-save the newer one; `--force` makes this
+  version the newest, and only on the user's confirmation.
+- Any other exit 3: the push failed, or origin or the repo's visibility could not be read. The design
+  is kept in `$DESK_STATE/designs/<FOLDER>`; say so, naming the error.
+
+An autopilot worker saves and never publishes: `publish` is refused to it, and the orchestrator
+publishes a snapshot at admission (`/desk-admit` step 1a).
+
+Then make the ticket's Design section carry both the artifact URL and the design folder (the
+`design:` line `save` prints), via `desk-jira edit` under §3 `jira-edit`.
 
 **The groom states the PR's upload count and time.** Once a canvas is saved, either here or already
-(`check` prints `ok`, or an `advisory` naming the path), estimate what the PR's images will cost:
+(`check` prints `ok`, or an `advisory` naming the path), estimate what the PR's images will cost,
+after `desk-design.mjs fetch <FOLDER>` where this checkout has no copy yet (`estimate` reads only the
+folder on disk):
 
 ```bash
 node ~/.claude/desk/bin/desk-design.mjs estimate <saved folder> --key <TICKET>
