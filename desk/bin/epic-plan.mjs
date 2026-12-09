@@ -265,6 +265,18 @@ const priorityField = () => {
 // Whether `text` holds `word` as a whole word, in any case.
 const holdsWord = (text, word) => new RegExp(`(^|[^\\w-])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i').test(String(text ?? ''));
 
+// Whether the person's `edit` plainly asks for `value`, a §4 Priorities only you set value, so that it
+// is their approval of it: it names `value`, names no other of the field's `values`, and holds no
+// negation anywhere ("do not set it to P0", "P1, not P0", "anything but P0"). Read strictly on purpose:
+// an edit this refuses only means the value is taken out and the person asked for it again, while one it
+// wrongly took would file a priority only they set that they never gave.
+const NEGATION = /\b(?:not|no|never|none|nor|neither|without|except|excluding|avoid|instead|rather|unless|but|cannot|can't|won't|don't|doesn't|didn't|isn't|aren't|shouldn't|mustn't)\b|n't\b|n['’]t\b/i;
+export const asksFor = (edit, value, values = []) => {
+  const text = String(edit ?? '');
+  return holdsWord(text, value) && !NEGATION.test(text)
+    && !values.some((v) => v.toLowerCase() !== String(value).toLowerCase() && holdsWord(text, v));
+};
+
 // One required field, for a person or a drafter to read. The drafter is never offered a value of §4
 // Priorities only you set; the person's own edit may give one (`withUserOnly`), as their answer is
 // that row's approval.
@@ -771,12 +783,14 @@ function editPlan({ epic, state, env, children, edit, claude }) {
     // spine's priority to it and names it. One already there keeps an earlier edit's approval of that
     // same value. Any other such value (left by an earlier editor, or by a plan drafted before the
     // drafter lost it: withoutTop) is taken out of the draft, so the person is asked for it, and any
-    // other approval is dropped. A passing mention of a value already there approves nothing.
+    // other approval is dropped. A passing mention of a value already there approves nothing, nor does
+    // an edit that names it only to refuse it or beside another of the field's values (asksFor).
     const same = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
     const top = topValue(spine);
     const old = readSpine(plan.draft, env);
     const had = old.fields.map((f) => f.split('=')).find(([id]) => id === priorityField())?.slice(1).join('=').trim() ?? null;
-    const set = top && !same(top, had) && holdsWord(edit, top);
+    const values = top ? fieldCatalog(spine.type, env).allowed[priorityField()] ?? [] : [];
+    const set = top && !same(top, had) && asksFor(edit, top, values);
     const keep = top && same(top, had) && same(plan.approved?.value, top);
     if (set) e.plan.approved = { value: top, said: String(edit) };
     else if (!keep) {
