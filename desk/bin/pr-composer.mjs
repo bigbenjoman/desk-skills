@@ -15,16 +15,20 @@
 //   - With neither, the files are dropped on the textarea, else pasted into it, as a person would.
 //     A route is kept only once the textarea's value changes after it (GitHub writes "Uploading
 //     <file>" at once); one that changes nothing is a page change, never a stall to wait out.
+//   - A textarea a click cannot reach (covered, or not shown until focused) is focused directly, and
+//     the file control looked for as above.
+//   - Every selector looked for, and what it found, is kept in the result's `tried`, which
+//     saveSnapshot writes beside the page when the page has changed.
 
-import { readFileSync } from 'node:fs';
-import { basename } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { UploadStop, mimeOf } from './upload-batches.mjs';
 
 // Shared with the throttle exit: the run stops and nothing is uploaded, so the queue holds every
 // repo's uploads rather than spending the PR's tries.
 export const EXIT_PAGE_CHANGED = 7;
 export const NO_COMPOSER = "GitHub's PR page changed: no comment composer found by role, placeholder or legacy id";
-export const NO_FILE_INPUT = "GitHub's PR page changed: the comment composer has no file input or add-files button once focused";
+export const NO_FOCUS = "GitHub's PR page changed: the comment composer could not be focused by a click or directly";
 export const NO_FILE_ROUTE = "GitHub's PR page changed: the comment composer took no file by its file input, add-files button, drop or paste";
 
 // How long a page that loaded signed in gets to show a composer, and the focused one its file input:
@@ -41,11 +45,14 @@ const names = (x) => ['add files', 'attach', 'upload'].map((w) => `contains(${lo
 const ADD_FILES = `${names('normalize-space(.)')} or ${names('@aria-label')} or ${names('@title')} or .//*[contains(@class, "octicon-paperclip")]`;
 
 // In the order they are preferred; the first that matches anything gives the composer.
+const COMPOSER_SELECTORS = ['role=textbox[name="Markdown value"]', 'textarea[placeholder="Leave a comment"]', 'textarea#new_comment_field'];
 const composerLocators = (page) => [
   page.getByRole('textbox', { name: 'Markdown value', exact: true }),
-  page.locator('textarea[placeholder="Leave a comment"]'),
-  page.locator('textarea#new_comment_field'),
+  page.locator(COMPOSER_SELECTORS[1]),
+  page.locator(COMPOSER_SELECTORS[2]),
 ];
+const INPUT_XPATH = 'ancestor::*[count(.//textarea)=1][.//input[@type="file"]][1]//input[@type="file"]';
+const BUTTON_XPATH = `ancestor::*[count(.//textarea)=1][.//button[${ADD_FILES}]][1]//button[${ADD_FILES}]`;
 
 // Files as the page takes them: a path, or { name, mimeType, buffer } (the bytes upload-batches.mjs
 // read once), each as base64 for the page to build a File from.
@@ -76,53 +83,100 @@ async function handOver(textarea, files, how, wait) {
 
 // setFiles for a composer with neither a file input nor an add-files button: drop, else paste, the
 // first that the textarea answers kept for every later call, -> which one. Neither answering stops the run.
-function dropOrPaste(textarea, wait) {
+function dropOrPaste(textarea, wait, tried) {
   let kept = null;
   return async (files) => {
     for (const how of kept ? [kept] : ['drop', 'paste']) {
-      if (await handOver(textarea, files, how, wait)) { kept = how; return how; }
+      const took = await handOver(textarea, files, how, wait);
+      if (!kept) tried.push({ looked: `a ${how} on the textarea`, found: took ? 'taken' : 'the textarea did not change' });
+      if (took) { kept = how; return how; }
     }
     throw new UploadStop(EXIT_PAGE_CHANGED, NO_FILE_ROUTE);
   };
 }
 
-// -> null (no composer), { textarea, input: null, setFiles: null, route: null } (one, but it could not
-// be focused), or { textarea, input, setFiles, route }: the composer's textarea, its hidden file input
-// (null when there is none), setFiles(files), which uploads through `route`: `input`, `chooser` (the
-// add-files button's file chooser) or `drop` (a drop, else a paste, on the textarea; its setFiles
-// returns which the textarea took).
+// The textarea focused for an upload: a click, else (a click that cannot reach it) a direct focus.
+// -> 'click', 'focus', or null where neither took.
+async function focusOn(textarea, focus, tried) {
+  try {
+    await textarea.scrollIntoViewIfNeeded({ timeout: focus });
+    await textarea.click({ timeout: focus });   // no file input, and no upload POST, until it is focused
+    tried.push({ looked: 'a click on the textarea', found: 'focused' });
+    return 'click';
+  } catch (e) {
+    if (!isTimeout(e)) throw e;
+    tried.push({ looked: 'a click on the textarea', found: `timed out: ${String(e.message).split('\n')[0]}` });
+  }
+  try {
+    await textarea.focus({ timeout: focus });
+    const on = await textarea.evaluate((el) => document.activeElement === el);
+    tried.push({ looked: 'a direct focus on the textarea', found: on ? 'focused' : 'not focused' });
+    return on ? 'focus' : null;
+  } catch (e) {
+    if (!isTimeout(e)) throw e;
+    tried.push({ looked: 'a direct focus on the textarea', found: 'timed out' });
+    return null;
+  }
+}
+
+// -> { textarea: null, tried } (no composer), { textarea, input: null, setFiles: null, route: null,
+// tried } (one, but it could not be focused), or { textarea, input, setFiles, route, tried }: the
+// composer's textarea, its hidden file input (null when there is none), setFiles(files), which uploads
+// through `route`: `input`, `chooser` (the add-files button's file chooser) or `drop` (a drop, else a
+// paste, on the textarea; its setFiles returns which the textarea took). `tried` lists each selector or
+// route looked for and what it found, in order; a drop route adds its tries as setFiles makes them.
 export async function findComposer(page, { wait = COMPOSER_WAIT_MS, focus = FILE_INPUT_WAIT_MS } = {}) {
+  const tried = [];
   const found = composerLocators(page);
   try {
     await found.reduce((a, b) => a.or(b)).first().waitFor({ state: 'attached', timeout: wait });
   } catch (e) {
-    if (isTimeout(e)) return null;
-    throw e;
+    if (!isTimeout(e)) throw e;
   }
   let textarea = null;
-  for (const l of found) {
-    if (await l.count()) { textarea = l.last(); break; }
+  for (const [i, l] of found.entries()) {
+    const n = textarea ? null : await l.count();
+    tried.push({ looked: COMPOSER_SELECTORS[i], found: n == null ? 'not looked for' : `${n} match(es)` });
+    if (n) textarea = l.last();
   }
-  if (!textarea) return null;
-  try {
-    await textarea.scrollIntoViewIfNeeded({ timeout: focus });
-    await textarea.click({ timeout: focus });   // no file input, and no upload POST, until it is focused
-  } catch (e) {
-    if (isTimeout(e)) return { textarea, input: null, setFiles: null, route: null };
-    throw e;
-  }
-  const input = textarea.locator('xpath=ancestor::*[count(.//textarea)=1][.//input[@type="file"]][1]').locator('input[type="file"]').first();
-  const button = textarea.locator(`xpath=ancestor::*[count(.//textarea)=1][.//button[${ADD_FILES}]][1]`).locator(`xpath=.//button[${ADD_FILES}]`).first();
+  if (!textarea) return { textarea: null, tried };
+  if (!await focusOn(textarea, focus, tried)) return { textarea, input: null, setFiles: null, route: null, tried };
+  const input = textarea.locator(`xpath=${INPUT_XPATH}`).first();
+  const button = textarea.locator(`xpath=${BUTTON_XPATH}`).first();
   try {
     await input.or(button).first().waitFor({ state: 'attached', timeout: focus });
   } catch (e) {
     if (!isTimeout(e)) throw e;
-    return { textarea, input: null, setFiles: dropOrPaste(textarea, focus), route: 'drop' };
   }
-  if (await input.count()) return { textarea, input, setFiles: (paths) => input.setInputFiles(paths), route: 'input' };
+  const inputs = await input.count(), buttons = await button.count();
+  tried.push({ looked: `the file input: ${INPUT_XPATH}`, found: `${inputs} match(es)` }, { looked: `the add-files button: ${BUTTON_XPATH}`, found: `${buttons} match(es)` });
+  if (inputs) return { textarea, input, setFiles: (paths) => input.setInputFiles(paths), route: 'input', tried };
+  if (!buttons) return { textarea, input: null, setFiles: dropOrPaste(textarea, focus, tried), route: 'drop', tried };
   const setFiles = async (paths) => {
     const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: focus }), button.click({ timeout: focus })]);
     await chooser.setFiles(paths);
   };
-  return { textarea, input: null, setFiles, route: 'chooser' };
+  return { textarea, input: null, setFiles, route: 'chooser', tried };
+}
+
+// The page as it stands, for building the next fix from: no scripts, styles or svg paths, and no
+// hidden input's value or meta content, which hold the session's tokens.
+export const pageHtml = (page) => page.evaluate(() => {
+  const doc = document.documentElement.cloneNode(true);
+  doc.querySelectorAll('script, style, link, noscript, template, svg *').forEach((el) => el.remove());
+  doc.querySelectorAll('input[type="hidden"]').forEach((el) => el.removeAttribute('value'));
+  doc.querySelectorAll('meta').forEach((el) => el.removeAttribute('content'));
+  return `<!doctype html>\n${doc.outerHTML}`;
+});
+
+// Saves the page (pageHtml) and what findComposer tried to <dir>/upload-page/<at>-pr<pr>.html and
+// .json, the record naming the page's file. -> the record's path, or throws where neither could be written.
+export async function saveSnapshot(page, { dir, pr, why, tried = [], at = new Date() }) {
+  const base = join(dir, 'upload-page', `${at.toISOString().replace(/[:.]/g, '-')}-pr${pr}`);
+  mkdirSync(join(dir, 'upload-page'), { recursive: true });
+  let html = null, url = null, failed = null;
+  try { url = page.url(); html = await pageHtml(page); } catch (e) { failed = String(e?.message ?? e).split('\n')[0]; }
+  if (typeof html === 'string') writeFileSync(`${base}.html`, html);
+  writeFileSync(`${base}.json`, `${JSON.stringify({ at: at.toISOString(), pr, url, why, tried, page: typeof html === 'string' ? `${base}.html` : null, ...(failed ? { page_not_saved: failed } : {}) }, null, 2)}\n`);
+  return `${base}.json`;
 }

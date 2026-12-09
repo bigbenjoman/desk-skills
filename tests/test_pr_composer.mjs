@@ -13,7 +13,7 @@
 import { chmodSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { findComposer, NO_COMPOSER, NO_FILE_ROUTE } from '../desk/bin/pr-composer.mjs';
+import { findComposer, pageHtml, NO_COMPOSER, NO_FILE_ROUTE } from '../desk/bin/pr-composer.mjs';
 import { uploadSandbox } from './upload_harness.mjs';
 import { findPlaywright, importPlaywright, loadSessionCookies } from '../desk/bin/find-playwright.mjs';
 import { browserProfile, psRows } from '../desk/bin/desk-env.mjs';
@@ -24,6 +24,7 @@ const t = (name, got, want) => {
   const g = typeof got === 'string' ? got : JSON.stringify(got); const w = typeof want === 'string' ? want : JSON.stringify(want);
   const ok = g === w; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${g}${ok ? '' : ` (want ${w})`}`);
 };
+const j = (x) => JSON.stringify(x);
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIX = join(HERE, 'fixtures', 'github-pr');
 const fixture = (name) => join(FIX, `${name}.html`);
@@ -167,10 +168,23 @@ if (!pw.entry) {
   await page.waitForFunction(() => (window.taken ?? []).length >= 2, null, { timeout: 3000 }).catch(() => {});
   t('#1982 AC1: with no drop taken, the files are pasted, and the next batch goes straight to the paste', `${await page.evaluate(() => (window.taken ?? []).join(', '))} ${quick}`, 'paste one.png 3, paste two.png 3 true');
 
+  // A textarea a click cannot reach (another element covers it) is focused directly, and its file
+  // control found as before; one that cannot be focused at all says so.
+  await open('react-current');
+  await page.waitForSelector('#_r_24_');
+  await page.evaluate(() => { const d = document.createElement('div'); d.id = 'cover'; d.style.cssText = 'position:fixed;inset:0;z-index:9999;background:transparent'; document.body.append(d); });
+  c = await findComposer(page, opts);
+  t('DS-1491 AC1: a covered textarea is focused directly and takes files through the add-files chooser', c ? `${await which(c.textarea)} ${c.route} ${await c.textarea.evaluate((el) => document.activeElement === el)}` : 'null', 'new chooser true');
+  t('DS-1491 AC2: and what was tried says the click timed out and the direct focus took', j((c?.tried ?? []).filter((x) => /textarea$/.test(x.looked)).map((x) => `${x.looked}: ${x.found.split(':')[0]}`)), j(['a click on the textarea: timed out', 'a direct focus on the textarea: focused']));
+  await page.evaluate(() => { const ta = document.querySelector('#_r_24_'); ta.blur(); ta.addEventListener('focus', () => ta.blur()); });
+  c = await findComposer(page, opts);
+  t('DS-1491 AC1: one that takes no focus by either gives no route', c ? `${await which(c.textarea)} ${c.setFiles} ${c.route}` : 'null', 'new null null');
+
   await open('no-composer');
   const t0 = Date.now();
   c = await findComposer(page, opts);
-  t('no composer by role, placeholder or legacy id is null', c, null);
+  t('no composer by role, placeholder or legacy id gives no textarea', c?.textarea ?? null, null);
+  t('DS-1491 AC2: and lists each selector it looked for', j((c?.tried ?? []).map((x) => x.looked)), j(['role=textbox[name="Markdown value"]', 'textarea[placeholder="Leave a comment"]', 'textarea#new_comment_field']));
   t('and is said once the wait passes, not later', Date.now() - t0 < opts.wait + 2000, true);
   await browser.close();
 
@@ -193,6 +207,10 @@ export const chromium = { launchPersistentContext: async (_profile, opts) => {
   t('AC4: within 30 seconds', r.ms < 30000, true);
   t('AC4: printing that GitHub\'s PR page changed', r.stderr.includes(`[upload] ${NO_COMPOSER}`), true);
   t('AC4: with no Playwright timeout trace', noTrace(r.out), true);
+  const said = /selectors tried and a page snapshot: (\S+\.json)\)/.exec(r.stderr)?.[1];
+  let snap = null; try { snap = JSON.parse(readFileSync(said, 'utf8')); } catch { /* not saved */ }
+  t('DS-1491 AC2: it names the record it saved in the state folder', said?.startsWith(join(T, 'state', 'upload-page')) ?? false, true);
+  t('DS-1491 AC2: which lists the selectors tried and the page saved, with no scripts', snap ? `${snap.tried.length} ${snap.why === NO_COMPOSER} ${!/<script/i.test(readFileSync(snap.page, 'utf8'))}` : 'none', '3 true true');
   r = served('signed-out');
   t('AC5: a signed-out page still exits 6', `${r.status}`, '6');
   t('AC5: with the sign-in message', r.stderr.includes(SIGN_IN), true);
@@ -254,19 +272,13 @@ if (!smoke) {
       const c = await findComposer(page);
       const desc = c ? await c.textarea.evaluate((el) => `${el.id} placeholder="${el.placeholder}" aria-label="${el.getAttribute('aria-label')}"`) : 'none';
       console.log(`smoke: composer textarea: ${desc}; files go in by ${c?.input ? 'input' : c?.setFiles ? 'chooser' : 'nothing'}`);
-      t(`smoke: ${repo}#${pr} has a composer`, !!c, true);
+      t(`smoke: ${repo}#${pr} has a composer`, !!c?.textarea, true);
       t(`smoke: ${repo}#${pr}'s composer has a way to add files once focused (nothing is uploaded)`, !!c?.setFiles, true);
       // DESK_COMPOSER_CAPTURE=<file> also saves the page as it stands once the composer is focused, to
       // build a fixture from: no scripts, styles or svg paths, and no hidden input's value or meta
       // content, which hold the session's tokens. Nothing is uploaded.
       if (process.env.DESK_COMPOSER_CAPTURE) {
-        const html = await page.evaluate(() => {
-          const doc = document.documentElement.cloneNode(true);
-          doc.querySelectorAll('script, style, link, noscript, template, svg *').forEach((el) => el.remove());
-          doc.querySelectorAll('input[type="hidden"]').forEach((el) => el.removeAttribute('value'));
-          doc.querySelectorAll('meta').forEach((el) => el.removeAttribute('content'));
-          return `<!doctype html>\n${doc.outerHTML}`;
-        });
+        const html = await pageHtml(page);
         writeFileSync(process.env.DESK_COMPOSER_CAPTURE, html);
         console.log(`smoke: saved the focused page to ${process.env.DESK_COMPOSER_CAPTURE} (${html.length} chars)`);
       }

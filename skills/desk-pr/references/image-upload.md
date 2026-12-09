@@ -51,10 +51,13 @@ Playwright reads `PLAYWRIGHT_BROWSERS_PATH` once, on first import.
    the last `textarea[placeholder="Leave a comment"]` (review-thread reply boxes are the same kind of
    textbox, above the composer), and only then `textarea#new_comment_field`, the classic page's id.
    Never select by the React id (`_r_24_`): it changes on every load. Then `scrollIntoViewIfNeeded()`
-   → `click()`. Without the focus there is no file input on the React page and no POST to
+   → `click()`, and where the click cannot reach it (covered, or not shown until focused), `focus()`.
+   Without the focus there is no file input on the React page and no POST to
    `/upload/policies/assets` on either. Signed in with none of the three found means GitHub changed
    its page: stop and say so (`upload-images.mjs` exits 7 with "GitHub's PR page changed"), never
-   retry.
+   retry. On any page change it saves the selectors it tried and the page, stripped of its tokens, to
+   `upload-page/` in the batch's state folder and names the record in that line: build the fix's
+   fixture from it.
 4. **The file input is hidden.** It is the `input[type=file]` in the composer's nearest ancestor that
    holds one and no other textarea (the classic page's form), so a reply box's input is never taken
    for it, and on the React page appears only after step 3's focus.
