@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: merge driver: clean review verdicts and epic PRs (offline, fake gh)
 # layer: L3
+# budget: 555 DS-1418 (461 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh: a PR
 # merges on a clean desk-review verdict at its head (carried across a clean base merge, by the review
 # account, under the review-reuse lever), and an epic batch's PR into main (and pass.mjs on its hold).

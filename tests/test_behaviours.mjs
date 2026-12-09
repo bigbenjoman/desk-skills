@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync, readdirSync, symlinkSync, mkdirSync, exist
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BEHAVIOURS, registryProblems, channelOf, channelProblem, resolveBehaviour, diffLines, behaviourOf } from '../desk/bin/behaviours.mjs';
-import { changedRows, addedEntries, behaviourCheck, rowsOf, LABEL } from '../desk/bin/behaviour-change.mjs';
+import { changedRows, addedEntries, behaviourCheck, rowsOf, optInProblems, optInReasons, LABEL } from '../desk/bin/behaviour-change.mjs';
 import { ROWS } from '../desk/bin/config-schema.mjs';
 import { benchSettingError, ON_OFF_KEYS } from '../desk/bin/machine.mjs';
 import { parseWorkflow, mapping, jobSteps, unquote } from '../desk/bin/workflow-yaml.mjs';
@@ -34,7 +34,14 @@ t('each machine behaviour row is one desk-env machine set takes', BEHAVIOURS.fil
 t('every on/off config row is a behaviour row', ROWS.filter((e) => e.type === 'on-off' && !e.behaviour).map((e) => e.id), []);
 t('every on/off machine lever is a machine row of the registry', ON_OFF_KEYS.filter((k) => behaviourOf(k)?.where !== 'machine'), []);
 t('the machine levers are found', ON_OFF_KEYS.includes('job-tokens') && !ON_OFF_KEYS.includes('lock-priority-repair'), true);
-t('backfilled rows are not new behaviours', BEHAVIOURS.filter((r) => r.isNew).map((r) => r.name), []);
+// DS-1463 AC2: each row that ships off is new, so early computers trial it and it can graduate, or says
+// on the line above it, dated, why it stays opt-in.
+const shipped = readFileSync(join(BIN, 'behaviours.mjs'), 'utf8');
+t('DS-1463 AC2 every default-off row is new or carries a dated opt-in reason', optInProblems(BEHAVIOURS, shipped), []);
+t('DS-1463 AC2 the rows that stay opt-in, each with its day and reason', [...optInReasons(shipped)].map(([n, r]) => [n, r.day, r.who]),
+  [['admit-candidates', '2026-12-09', 'desk (DS-1463)'], ['pushed-cloud', '2026-12-09', 'desk (DS-1463)'], ['promotion-standing-item', '2026-12-09', 'desk (DS-1463)']]);
+t('DS-1463 AC2 the rest of the default-off rows are new', BEHAVIOURS.filter((r) => r.default === 'off' && !r.isNew).length + BEHAVIOURS.filter((r) => r.isNew).length, BEHAVIOURS.filter((r) => r.default === 'off').length);
+t('DS-1463 AC2 sixteen default-off rows are new', BEHAVIOURS.filter((r) => r.isNew).length, 16);
 const row = (over) => ({ name: 'quiet-merges', where: 'repo', what: 'one line', shipped: '2026-12-01', default: 'off', isNew: true, ...over });
 t('a new behaviour must ship off', registryProblems([row({ default: 'on' })]), ['behaviour `quiet-merges`: a new behaviour ships off, so its default is off']);
 t('a day that does not exist is refused', registryProblems([row({ shipped: '2026-02-30' })]), ['behaviour `quiet-merges`: shipped is "2026-02-30", want a real YYYY-MM-DD']);
@@ -65,7 +72,8 @@ const bin = join(T, 'bin');
 mkdirSync(bin);
 for (const f of readdirSync(BIN)) if (f !== 'behaviours.mjs') symlinkSync(join(BIN, f), join(bin, f));
 const registry = readFileSync(join(BIN, 'behaviours.mjs'), 'utf8');
-const marked = registry
+// The fixture: every row not new, then the two marked new.
+const marked = registry.replace(/isNew: true,/g, 'isNew: false,')
   .replace("{ name: 'borrow-idle', where: 'repo', shipped: '2026-10-21', default: 'off', isNew: false,", "{ name: 'borrow-idle', where: 'repo', shipped: '2026-10-21', default: 'off', isNew: true,")
   .replace("{ name: 'job-tokens', where: 'machine', shipped: '2026-11-24', default: 'off', isNew: false,", "{ name: 'job-tokens', where: 'machine', shipped: '2026-11-24', default: 'off', isNew: true,");
 t('the copy marks two rows new', (marked.match(/isNew: true,/g) ?? []).length, 2);
@@ -153,13 +161,31 @@ const check = (labels = '[]') => {
 };
 writeFileSync(regPath, registry.replace('// The behaviour registry', '// The registry of behaviours'));
 t('cli: a comment-only change passes without the label', check(), { code: 0, out: 'no behaviour setting is added, changed or removed in desk/bin/behaviours.mjs' });
-writeFileSync(regPath, registry.replace("name: 'handoff-requeue', where: 'repo', shipped: '2026-11-29', default: 'off',", "name: 'handoff-requeue', where: 'repo', shipped: '2026-11-29', default: 'on',"));
+writeFileSync(regPath, registry.replace("name: 'handoff-requeue', where: 'repo', shipped: '2026-11-29', default: 'off', isNew: true,", "name: 'handoff-requeue', where: 'repo', shipped: '2026-11-29', default: 'on', isNew: false,"));
 t('cli: a changed default without the label fails', check().code, 1);
 writeFileSync(logPath, '# Changelog\n\n- 2026-12-01 handoff-requeue now on\n- 2026-11-30 first\n');
 t('cli: with the label and an entry it passes', check(JSON.stringify([LABEL])), { code: 0, out: `behaviour settings in desk/bin/behaviours.mjs: handoff-requeue changed\nit carries the \`${LABEL}\` label and a CHANGELOG.md entry` });
 writeFileSync(regPath, registry.replace("{ name: 'borrow-idle', where: 'repo'", "{ name: 'baseline-checks', where: 'repo'"));
 t('cli: a registry naming a row twice fails, with the label', check(JSON.stringify([LABEL])).code, 1);
 t('cli: labels that are not a JSON array of names exit 2', check('bug').code, 2);
+// DS-1463 AC1: an added row that ships off must be new, unless it carries a dated opt-in reason.
+writeFileSync(logPath, '# Changelog\n\n- 2026-12-09 quiet-merges\n- 2026-11-30 first\n');
+const addRow = (rowText, above = '') => registry.replace("].map((r) => Object.freeze(r)));", `${above ? `  ${above}\n` : ''}  ${rowText}\n].map((r) => Object.freeze(r)));`);
+const quiet = (def, isNew) => `{ name: 'quiet-merges', where: 'repo', shipped: '2026-12-09', default: '${def}', isNew: ${isNew}, what: 'merges say less' },`;
+writeFileSync(regPath, addRow(quiet('off', true)));
+t('DS-1463 AC1 cli: an added row that ships off and is new passes', check(JSON.stringify([LABEL])).code, 0);
+writeFileSync(regPath, addRow(quiet('off', false)));
+const stuck = check(JSON.stringify([LABEL]));
+t('DS-1463 AC1 cli: an added row that ships off and is not new fails, with the label and an entry', [stuck.code, stuck.out.split('\n')[0]],
+  [1, 'desk/bin/behaviours.mjs: behaviour `quiet-merges`: ships off and is not new, so no computer trials it and it never graduates: mark it `isNew: true`, ship it on as a fix, or put `// opt-in: YYYY-MM-DD <who>: <why>` on the line above it']);
+writeFileSync(regPath, addRow(quiet('on', false)));
+t('DS-1463 AC1 cli: an added row that ships on (a fix) passes', check(JSON.stringify([LABEL])).code, 0);
+writeFileSync(regPath, addRow(quiet('off', false), '// opt-in: 2026-12-09 Sam: merges are each repo\'s own call'));
+t('DS-1463 AC1 cli: an added opt-in row with a dated reason above it passes', check(JSON.stringify([LABEL])).code, 0);
+for (const [what, above] of [['no day', '// opt-in: Sam: why'], ['a day that does not exist', '// opt-in: 2026-02-30 Sam: why'], ['no reason', '// opt-in: 2026-12-09 Sam:'], ['a blank line between', '// opt-in: 2026-12-09 Sam: why\n']]) {
+  writeFileSync(regPath, addRow(quiet('off', false), above));
+  t(`DS-1463 AC1 cli: an opt-in reason with ${what} does not count`, check(JSON.stringify([LABEL])).code, 1);
+}
 git('rm', '-q', '--cached', 'desk/bin/behaviours.mjs'); git('commit', '-q', '-m', 'no registry');
 writeFileSync(regPath, registry);
 t('cli: a registry the base lacks is all added rows', check().out.split('\n')[0].startsWith('behaviour settings in desk/bin/behaviours.mjs: baseline-checks added'), true);

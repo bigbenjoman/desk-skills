@@ -523,6 +523,25 @@ export function parseOperatorChecks(items) {
   return { checks, errors };
 }
 
+// §4 Checks a format or codegen run fixes: `<check>: format` or `<check>: codegen`, the check named
+// exactly as GitHub shows it, split at its last `: ` so a check name may hold one. Each fix is the §4 row
+// of that name (Format, Codegen) whose commands the pass runs on a batch base red only on such checks
+// (base-format.mjs). -> { checks: [{ name, fix }], errors: [item] }
+const FIX_KINDS = Object.freeze(['format', 'codegen']);
+export function parseFixChecks(items) {
+  const checks = [];
+  const errors = [];
+  for (const x of items || []) {
+    if (!x || /^none$/i.test(x.trim())) continue;
+    const i = x.lastIndexOf(': ');
+    const name = i < 0 ? '' : x.slice(0, i).trim();
+    const fix = i < 0 ? '' : x.slice(i + 2).trim().toLowerCase();
+    if (!name || !FIX_KINDS.includes(fix) || checks.some((c) => c.name === name)) errors.push(`\`${x}\``);
+    else checks.push({ name, fix });
+  }
+  return { checks, errors };
+}
+
 // §4 Live reads items: `<name>: <command>`, as parseOperatorChecks reads them, where the name is a file
 // name too, so it holds no path. A paid call carries both its £ caps after the name, as
 // `<name> [£0.10/call, £2/day]: <command>`; a bracket without both, or a name given twice in any case,
@@ -655,6 +674,7 @@ export const TYPES = Object.freeze({
   'flaky-check': itemsOf(parseFlaky, 'flaky', '`<check>: <glob> [<glob>…]` or `<check>: <file> > <test>`'),
   'state-check': itemsOf(parseStateChecks, 'checks', `\`<check>\`, \`<check>: ${STATE_KINDS.join('|')}\` or \`<check>: external <login>\``),
   'operator-check': itemsOf(parseOperatorChecks, 'checks', '`<check>: <what fixes it>`'),
+  'fix-check': itemsOf(parseFixChecks, 'checks', `\`<check>: ${FIX_KINDS.join('|')}\`, each check once`),
   'live-read': itemsOf(parseLiveReads, 'reads', `${LIVE_READ_FORMS}, a name of letters, digits, . _ and -`),
   'host-action': itemsOf((items) => parseHostActions(items), 'ids', 'the id of a host action handler desk ships'),
   'gate-suite': matching('`<suite> = [<dir>: ]<command>`, the suite of lowercase letters, digits and -', (s) => parseGateItem(s) != null, parseGateItem),
@@ -867,9 +887,11 @@ export const ROWS = Object.freeze([
   v('auto-unblock', '3b', 'Auto-unblock', 'off-shadow-on', 'shadow', dflt('off')),
   v('unblock-base-move', '3b', "Unblock: move to the blocker's base", 'off-shadow-on', 'on', dflt('on')),
   v('settle-link-mirror', '3b', 'Settle: mirror Blocked by lines', 'off-shadow-on', 'shadow', dflt('off')),
+  v('settle-base-format', '3b', 'Settle: format and codegen on a red base', 'off-shadow-on', 'shadow', dflt('off')),
   v('wait-graph-dead-roots', '3b', 'Wait graph: dead roots', 'off-shadow-on', 'shadow', dflt('off')),
   v('settle-sweep-redo', '3b', 'Settle: rebuild conflicting sweeps', 'off-shadow-on', 'shadow', dflt('off')),
   v('settle-adopt-pr', '3b', 'Settle: adopt the containing PR', 'off-shadow-on', 'shadow', dflt('off')),
+  v('apply-recorded-answers', '3b', 'Apply recorded answers', 'off-shadow-on', 'shadow', dflt('off')),
   v('promotion-owner', '3b', 'Promotion owner', 'off-shadow-on', 'shadow', dflt('shadow')),
   v('promotion-lag-cap', '3b', 'Promotion lag cap (hours)', 'number', '24', dflt('24')),
   v('promotion-merge', '3b', 'Promotion merge', 'yes-no', 'no', dflt('no')),
@@ -912,6 +934,7 @@ export const ROWS = Object.freeze([
   l('state-checks', '4', 'State checks', 'state-check', ['🔐 Review gate: approval', '🏁 CI gate']),
   l('operator-checks', '4', "Checks workers can't fix", 'operator-check', ['Flows image missing: build it: ensure-flows-image.sh']),
   l('check-builds', '4', 'Check builds', 'operator-check', ['Flows image: ./scripts/ensure-flows-image.sh']),
+  l('fix-checks', '4', 'Checks a format or codegen run fixes', 'fix-check', ['Format: format', 'Codegen drift: codegen'], dflt(['none'])),
   l('live-reads', '4', 'Live reads', 'live-read', ['gateway-models: ./scripts/fetch-gateway-models.sh staging']),
   l('host-actions', '4', 'Host actions', 'host-action', ['none'], dflt(['none'])),
   l('smoke-tier', '4', 'Smoke tier', 'text', ['anthropic/claude-haiku-5-5'], dflt(['none'])),
@@ -953,6 +976,7 @@ export const ROWS = Object.freeze([
   l('integration-cmd', '4', 'Integration tests', 'command', ['pnpm test:integration']),
   l('acceptance-specs', '4', 'Acceptance specs', 'text', ['tests/acceptance/', 'pnpm vitest run tests/acceptance -t "{ids}"']),
   l('build-cmd', '4', 'Build', 'command', ['pnpm build']),
+  l('format-cmd', '4', 'Format', 'command', ['pnpm prettier --write .']),
   l('codegen-cmd', '4', 'Codegen', 'command', ['pnpm prisma generate']),
   l('pre-push-checks', '4', 'Pre-push checks', 'command', ['pnpm prisma generate', 'pnpm lint', 'pnpm typecheck']),
   l('local-gate', '4', 'Local gate attestation', 'gate-suite', ['web = pnpm --filter web test', 'python = apps/api: uv run pytest'], dflt(['none'])),
