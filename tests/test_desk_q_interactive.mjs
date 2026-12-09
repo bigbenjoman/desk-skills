@@ -1896,6 +1896,30 @@ t('issue-1519 AC1 a ticket added 8h ago and parked until its requeue a minute ag
   `${cell1519('requeue1519')} ${notesIn(lines(ov1519), 'requeue1519').length}`, '● session · 1m ago 0');
 t('issue-1519 AC4 a ready ticket waiting 8h with no start or merge still reads no progress',
   `${cell1519('stall1519')} | ${notesIn(lines(ov1519), 'stall1519').join(' / ')}`, '▲ no progress 8h 0m | nothing started or merged for 8h 0m. See why: desk-q stall1519');
+// DS-1513: a repo of several batches is idle only while every batch is. Each named batch's pass is the
+// latest, so the merged row leads with it.
+const batch1513 = (name, b, pass, tickets) => {
+  const slug = `acme__${name}`, q = join(I.env.DESK_HOME, 'repos', slug, 'batches', b, 'queue.json'), s = join(I.env.HOME, '.desk-autopilot', slug, 'batches', b);
+  mkdirSync(dirname(q), { recursive: true });
+  mkdirSync(join(s, 'orchestrators'), { recursive: true });
+  writeFileSync(q, JSON.stringify({ version: 1, batch: b, concurrency: 2, pass, tickets: Object.fromEntries(Object.entries(tickets).map(([k, v]) => [k, { key: k, ...v }])) }));
+  writeFileSync(join(s, 'orchestrators', 'q.json'), JSON.stringify({ queue: q, batch: b, pid: 1, at: minsAgo(1) }));
+};
+const pass1513 = (progress) => ({ at: minsAgo(1), by: 'session', held: null, errors: 0, progress_at: minsAgo(progress) });
+put219('work1513', 6010, { supervised: false, beat: 3, pass: pass1513(30), tickets: { 'WK-1': run215, 'WK-2': ready } });
+batch1513('work1513', 'F-1', pass1513(400), { 'FA-1': merged1519 });
+put219('done1513', 6020, { supervised: false, beat: 3, pass: pass1513(100), tickets: { 'DN-1': merged1519 } });
+batch1513('done1513', 'F-2', pass1513(400), { 'FB-1': merged1519 });
+const repos1513 = Q.loadRepos(NOW).filter((r) => r.repo.endsWith('1513'));
+const ov1513 = Q.overview(repos1513, { now: NOW, avail: 30 });
+const cell1513 = (name) => (rowOf(ov1513, name) ?? '').slice(2).replace(/^\S+ +/, '').split(/ {2,}/)[0];
+const head1513 = (name) => lines(Q.repoScreen(Q.repoPlace(repos1513, `acme__${name}`), { now: NOW })).find((l) => l.includes('last pass ')) ?? '';
+t('DS-1513 AC1/AC3 a finished feature batch beside a working standing batch: the repo row and header show the live state, never idle',
+  `${cell1513('work1513')} | ${/idle/.test(head1513('work1513'))} ${/● session/.test(head1513('work1513'))}`, '● session · 1m ago | false true');
+// The clock form holds only while 100 minutes ago is still today, so a run just after midnight checks the line's shape.
+const today1513 = new Date(NOW - 100 * 60000).toDateString() === new Date(NOW).toDateString();
+t('DS-1513 AC2 every batch finished: idle since the latest of their last-progress times',
+  today1513 ? cell1513('done1513') : /^● idle since \d+ [A-Z][a-z]{2}/.test(cell1513('done1513')), today1513 ? `● idle since ${new Date(NOW - 100 * 60000).toTimeString().slice(0, 5)}` : true);
 t('DS-219 AC2 / DS-1049 AC2 two errored passes in a row: the red band above the header names the repo, the error\'s first line and the command to check it; one does not',
   `${bandAt219('err: the last 2 passes errored: no repo config found for acme/err. Run /desk-autopilot in err to see it.')} ${needs219} ${/err1:/.test(ov219)}`, `0 ${needs219} false`);
 t('DS-219 AC3 a session running passes beside the loaded supervisor: ▲ supervisor + session, and one note with both fixes',

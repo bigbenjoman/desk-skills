@@ -1694,7 +1694,10 @@ export function repoRow(bs) {
   const ok = bs.filter((b) => !b.error);
   const lead = (ok.length ? ok : bs).reduce((a, b) => ((b.last ?? -Infinity) > (a.last ?? -Infinity) ? b : a));
   const tag = (b, xs) => xs.map((x) => ({ ...x, b }));
-  return { ...lead, name: lead.repo, word: lead.repo, id: lead.slug, batch: null, batches: ok,
+  // The repo is idle only while every batch is, since the latest of them: a finished batch's idle never hides one still working.
+  const idles = ok.filter((b) => b.stall).map((b) => b.stall.idle), sinces = idles.map((i) => i?.since).filter((s) => s != null);
+  const idle = idles.length && idles.every(Boolean) ? { since: sinces.length ? Math.max(...sinces) : null } : null;
+  return { ...lead, name: lead.repo, stall: lead.stall && { ...lead.stall, idle }, word: lead.repo, id: lead.slug, batch: null, batches: ok,
     unreadable: ok.length ? bs.filter((b) => b.error) : [], error: ok.length ? null : lead.error,
     rows: ok.flatMap((b) => tag(b, b.rows)), prs: ok.flatMap((b) => tag(b, b.prs)), done: ok.reduce((a, b) => a + b.done, 0),
     triaging: [...new Set(ok.flatMap((b) => b.triaging ?? []))].sort(),
