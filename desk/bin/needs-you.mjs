@@ -2561,8 +2561,9 @@ const ciRedItems = (repos, scope, read) => repoRecords(repos, scope).flatMap((r)
 // ---- a PR under the handle that no ticket owns (pass.mjs ticketless_prs): one item a PR -------------
 // desk adopts it, with its body fence or without (DS-1460): the merge driver merges it once green and
 // clean-reviewed at its head, and it is no item at all, since nothing in it waits on what only the
-// person has. Only where §3 does not grant merging outright, or it goes into §0 Default branch and §4
-// Main deploys production is not `no`, is the merge the person's: then it is an item, naming that row,
+// person has. Only where §3 does not grant merging outright, it goes into §0 Default branch and §4
+// Main deploys production is not `no`, or §4 Local review command is unset (no review can be read at its
+// head), is the merge the person's: then it is an item, naming that row,
 // until a person merges or closes it. Each one a
 // pass records is one item, listed once for its repo however many of its batches record it, on the
 // standing batch where that one does. done records nothing: the next pass that finds the PR merged or
@@ -2583,6 +2584,12 @@ function ticketlessNeed(r, p) {
   const prod = base === defaultOf(r) ? String(repoConfigValue(r.slug, 'main-deploys-prod') ?? '').trim().toLowerCase().split(/\s+/)[0] : 'no';
   if (prod !== 'no') {
     return `${opened}, and no ticket owns it, but merging it into ${base} deploys production (§4 Main deploys production is ${prod || 'unset'}), so desk does not merge it: review it, then merge or close it yourself${prod ? '' : `; if a merge into ${base} deploys nothing, set the row to no with /desk-setup`}`;
+  }
+  // With no §4 Local review command, no review can be read at its head and no worker is sent to it, so
+  // the driver holds it for a person (merge-driver.sh REVIEW_HOLD): the review is the person's.
+  const review = String(repoConfigValue(r.slug, 'local-review') ?? '').trim().toLowerCase().split(/\s+/)[0];
+  if (!review || review === 'todo' || review === 'none') {
+    return `${opened}, and no ticket owns it, but no review can be read at its head (§4 Local review command is ${review || 'unset'}) and no worker reviews a PR no ticket owns, so desk does not merge it: review it, then merge or close it yourself`;
   }
   return null;
 }
@@ -2905,7 +2912,8 @@ function itemOf(r, x, reads = null, finds = reads) {
     if (ask && !ask.left.length) return { ...openPr(['waiting', 'once the approval is asked for, waiting keeps it off this list until it gets one or its head moves'], ['done']), approval: true };
     // A check build desk ran that failed is the branch's to fix, so a worker on the PR is recommended.
     if (stuck?.checks.some((c) => c.build)) {
-      return { kind: 'pr', need, note, actions: [[SEND_BACK[0], 'desk built it and the build failed, which a change on its branch fixes: resume "<instruction>" sends it to a worker on the PR with what to fix', SEND_BACK[2]], ['done'], ['not-now']] };
+      return { kind: 'pr', need, note, why_you: 'its fix tries ended stuck on the failed build, so only your resume, saying what to change, sends it back to a worker',
+        actions: [[SEND_BACK[0], 'desk built it and the build failed, which a change on its branch fixes: resume "<instruction>" sends it to a worker on the PR with what to fix', SEND_BACK[2]], ['done'], ['not-now']] };
     }
     // A step off GitHub (a staging migration, a build desk does not run) has no recommendation: its need
     // names the step, and the item leaves the list once every check it is still stuck on is green.
@@ -3022,6 +3030,7 @@ function itemOf(r, x, reads = null, finds = reads) {
   // Queued since before the last pass: no pass starts it and no answer admits it (desk-q-model admitCmds).
   if (x.k === 'unadmitted') {
     return { kind: 'unadmitted', need: 'not admitted: its queue entry has stayed queued past a pass, and no pass starts a queued ticket',
+      why_you: 'admitting a ticket is yours: no pass admits one, so only you drop it and admit it again with /desk-admit',
       actions: [['drop', `takes it out of this batch; then /desk-admit ${t.key} triages it afresh and admits it behind its blockers`], ['not-now']] };
   }
   // Its questions as the digest page words them, so a put-off entry keys to the same text.

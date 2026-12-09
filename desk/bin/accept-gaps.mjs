@@ -61,6 +61,11 @@ export function gapParts(gap) {
 const nameOf = (p) => p.ac ?? (p.criterion ? `"${p.criterion}"` : null);
 // Whether a gap has a label or a quoted criterion, so a comment on the PR can name it.
 export const nameable = (gap) => nameOf(gapParts(gap)) != null;
+// A gap as a line names it: its label (AC3, DoD2), else its quoted criterion.
+export const gapName = (gap) => nameOf(gapParts(gap)) ?? 'a gap';
+// The ticket's Decisions entry text for gaps desk accepted itself (agentSettles) on PR #n. It reads as a
+// scope ruling whatever names the gaps, so a gap named by its quoted criterion gets its entry too.
+export const agentRuling = (gaps, n) => `${gaps.map(gapName).join(', ')} accepted as built on PR #${n}, on the review's recommendation: a scope ruling desk settled (DS-1460)`;
 // Whether `body` names `gap`, by its label or its quoted criterion.
 const names = (gap, body) => {
   const p = gapParts(gap);

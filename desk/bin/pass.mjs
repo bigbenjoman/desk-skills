@@ -4,7 +4,12 @@
 // This is deliberately a script rather than model instructions: the orchestrator's
 // context must stay flat whether the batch has 2 tickets or 20, so the per-ticket
 // detail lives here and only a summary reaches the conversation.
-import { agentSettles, gapParts } from './accept-gaps.mjs';
+import {
+  agentRuling,
+  agentSettles,
+  gapName,
+  gapParts,
+} from './accept-gaps.mjs';
 import { liveWaiters } from './admit-ledger.mjs';
 import {
   LOG as ASK_GATE_LOG,
@@ -402,12 +407,11 @@ import {
   acceptedFix,
   adoptedCall,
   awaitsAcceptance,
-  draftHasGaps,
-  personGapsIn,
   baseSpells,
   ciReviewOwed,
   confirmMergeable,
   diffHunks,
+  draftHasGaps,
   failedSteps,
   feedbackReply,
   fixStartStage,
@@ -420,6 +424,7 @@ import {
   landingRefusal,
   landingRetries,
   parseOperatorChecks,
+  personGapsIn,
   prInConflict,
   rebuildPush,
   redraftable,
@@ -3565,14 +3570,14 @@ const acceptAgent = acceptRow == null;
 // taken") and the ticket's Decisions (ruling-decisions.mjs recordRuling: its ticket file, and the
 // tracker's copy where §3 lets desk edit it). A write that fails is said, and the acceptance stands.
 function logAgentAccept(t, n, post) {
-  const named = post.gaps.map((g) => gapParts(g).ac ?? 'a gap').join(', ');
+  const named = post.gaps.map(gapName).join(', ');
   const chose = `accept ${named} as built, as the review recommends`;
   appendDecisions([decisionEntry({ decision: { question: `PR #${n} review gap${post.gaps.length === 1 ? '' : 's'} recommended for acceptance: ${post.gaps.map((g) => g.replace(/\s+/g, ' ')).join(' | ')}`, options: [chose, 'leave the gap to the person'], chose, category: 'review' }, ticket: t.key, run: null, repo: GH_REPO, pr: n, source: 'pass' })], STATE);
   let row = null;
   try { row = trackerRow(E.ticketKind(t.key).kind ?? null, E.configValue('tracker')); } catch { /* the ticket file alone */ }
   let r = null;
-  try { r = recordRuling({ ticket: t.key, state: STATE, text: `${named} accepted as built on PR #${n}, on the review's recommendation; settled by desk (DS-1460)`, stamp: PASS_AT, who: 'desk', row, perm: (id) => E.permission(id), repo: GH_REPO }); } catch (e) { r = { file: 'failed', fileWhy: e.message }; }
-  if (r && !rulingPlaced(r)) report.recovered.push(`${t.key}: settled ${named} on PR #${n}, but its Decisions entry is not everywhere it belongs (${r.file === 'failed' ? r.fileWhy : r.tracker?.why ?? r.file}): the decision log has it`);
+  try { r = recordRuling({ ticket: t.key, state: STATE, text: agentRuling(post.gaps, n), stamp: PASS_AT, who: 'desk', row, perm: (id) => E.permission(id), repo: GH_REPO }); } catch (e) { r = { file: 'failed', fileWhy: e.message }; }
+  if (!r || !rulingPlaced(r)) report.recovered.push(`${t.key}: settled ${named} on PR #${n}, but its Decisions entry is not everywhere it belongs (${!r ? 'its text names no criterion' : r.file === 'failed' ? r.fileWhy : r.tracker?.why ?? r.file}): the decision log has it`);
 }
 const readAccepting = (n) => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,isDraft,headRefOid,body,comments,reviews']));
 // One ticket's PR, as the loop below reads it: true once it requeued the ticket for a worker on the PR.

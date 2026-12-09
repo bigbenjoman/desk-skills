@@ -1091,8 +1091,12 @@ check "DS-1460 AC1 and a dated entry in the ticket's Decisions" \
   'grep -q "^## Decisions" "$T/state-ag/tickets/AG-1.md" && grep -qF "AC3 accepted as built on PR #861, on the review" "$T/state-ag/tickets/AG-1.md"'
 check "DS-1460 AC3 a gap naming a product call is the person's: nothing posted, nothing logged, still done on the PR" \
   '! grep -q "^pr comment 862 " "$T/ag/calls" && [ "$(field AG-2 state)" = "\"done\"" ] && [ "$(field AG-2 fix)" = null ] && ! grep -qs "\"AG-2\"" "$T/state-ag/decisions.jsonl" && ! grep -q "^## Decisions" "$T/state-ag/tickets/AG-2.md"'
+# Put AG-1 back where only desk's recognising its own comment (deskAccepted, spokenFor) can stop a post:
+# done on PR #861 again, its gaps fix cleared, stuck on the same gap again.
+q set AG-1 state=done fix=null result.pr=861 "stuck={\"why\":$(jq -n --arg g "$GAP_OK" '"review gaps only you can settle: " + $g'),\"head\":\"$H1\"}"
 out=$(node "$B/pass.mjs" 2>&1)
-check "DS-1460 AC1 a second pass posts nothing more" '[ "$(grep -c "^pr comment 861 " "$T/ag/calls")" = 1 ]'
+check "DS-1460 AC1 a second pass, the ticket back on the gap, posts nothing more: desk reads its own comment as the acceptance" \
+  '[ "$(grep -c "^pr comment 861 " "$T/ag/calls")" = 1 ] && [ "$(field AG-1 fix.kind)" = "\"gaps\"" ]'
 # The same gap on a ready PR the pass first finds stuck on it this pass (no stuck record yet, §3
 # autopilot-judgement yes, as config-g.md has it): settled in that pass, never said as waiting on you.
 q add AG-3; q set AG-3 state=done lane=A branch=fix/AG-3 result.pr=863 "pr_status={\"pr\":863,\"state\":\"OPEN\",\"isDraft\":false,\"head\":\"$H1\"}"

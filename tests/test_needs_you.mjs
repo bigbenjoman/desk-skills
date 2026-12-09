@@ -117,6 +117,7 @@ function put(name, r) {
     (r.promotionRef ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Promotion ref | \`${r.promotionRef}\` |\n` : '') +
     (r.standing ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Promotion: standing item | \`${r.standing}\` |\n| Promotion command | \`true\` |\n` : '') +
     (r.deploysProd ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Main deploys production | \`${r.deploysProd}\` |\n` : '') +
+    (r.localReview ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Local review command | \`${r.localReview}\` |\n` : '') +
     (r.inputLabels ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Person-input labels | \`${r.inputLabels}\` |\n` : '') +
     (r.stepLabels ? `\n## 4. Repo\n\n| Field | Value |\n|---|---|\n| Person-step labels | \`${r.stepLabels}\` |\n` : '') +
     (r.people ? `\n## 4. Repo\n\n### People, by role\n\n| Role | Currently | Confirmed |\n|---|---|---|\n${Object.entries(r.people).map(([k, v]) => `| ${k} | \`${v}\` | \`yes\` |`).join('\n')}\n` : ''));
@@ -4397,6 +4398,7 @@ const registerOf = (name) => { const f = NN.notNowPath(loadRepos().find((r) => r
   t('DS-1408 needs-you an unadmitted ticket says it is not admitted and offers drop, then /desk-admit, not answer',
     `${items['U-1']?.kind} | ${/^not admitted/.test(items['U-1']?.need ?? '')} | ${items['U-1']?.actions.map((a) => a[0]).join()} | ${items['U-1']?.actions[0][1]?.includes('/desk-admit U-1')} | ${items['U-2']}`,
     'unadmitted | true | drop,not-now | true | undefined');
+  t('DS-1460 AC4 its reason names what only the person supplies: the admission', items['U-1']?.contract?.why_you, 'admitting a ticket is yours: no pass admits one, so only you drop it and admit it again with /desk-admit');
 }
 
 // A held ticket's triage item put off comes back when a blocker is added, removed or done, not when one
@@ -5286,11 +5288,17 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   // DS-1460 AC2: one the merge driver merges by itself (§3 grants it, a merge into main deploys nothing),
   // fenced or not, is no needs-you item: nothing in it waits on what only the person has.
   for (const [name, port, fence] of [['adopt1460', 7460, {}], ['bare1460', 7461, { fence: false }]]) {
-    put(name, { port, beat: 1, merge: 'yes', deploysProd: 'no', batch: { ticketless_prs: [{ ...rec, pr: 80, ...fence }] }, tickets: { 'A-1': { state: 'triaged', lane: 'A' } } });
+    put(name, { port, beat: 1, merge: 'yes', deploysProd: 'no', localReview: '/desk-review', batch: { ticketless_prs: [{ ...rec, pr: 80, ...fence }] }, tickets: { 'A-1': { state: 'triaged', lane: 'A' } } });
     const c = N.collect({ word: name });
     t(`DS-1460 AC2 a ${fence.fence === false ? 'fence-less' : 'fenced'} PR the merge driver merges under §3's grant is no needs-you item`, c.items.filter((i) => i.kind === 'ticketless').length, 0);
     t(`DS-1460 AC2 and it is shown as moving without you, so one held red or unreviewed stays in sight`, c.moving.filter((m) => m.key === 'ticketless:80').map((m) => m.pr).join(), '80');
   }
+  // With no §4 Local review command no review can be read at its head, so the driver holds it for a
+  // person (merge-driver.sh REVIEW_HOLD): the review is the person's, and it stays an item naming the row.
+  put('norev1460', { port: 7462, beat: 1, merge: 'yes', deploysProd: 'no', batch: { ticketless_prs: [{ ...rec, pr: 81, fence: false }] }, tickets: { 'A-1': { state: 'triaged', lane: 'A' } } });
+  const norev = N.collect({ word: 'norev1460' });
+  t('DS-1460 AC3 with no §4 Local review command, a PR the driver can never merge stays the person\'s, naming the row', `${norev.items.find((i) => i.kind === 'ticketless')?.need} | ${norev.moving.filter((m) => m.key === 'ticketless:81').length}`,
+    'PR #81 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main is under your handle with no desk fence, and no ticket owns it, but no review can be read at its head (§4 Local review command is unset) and no worker reviews a PR no ticket owns, so desk does not merge it: review it, then merge or close it yourself | 0');
   const need1121 = (name, port, r) => {
     put(name, { port, beat: 1, ...r, batch: { ticketless_prs: [{ ...rec, pr: 79 }] }, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
     return N.collect({ word: name }).items.filter((i) => i.kind === 'ticketless').map((i) => i.need);

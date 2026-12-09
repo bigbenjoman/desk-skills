@@ -1499,28 +1499,28 @@ promotion_covered(){
 # in a $( ): what it logs goes to stderr, as epic_pr's does.
 ticketless_prs(){
   local rec raw
-  rec=$(jq -r '(.ticketless_prs // [])[] | select(.pr != null) | "\(.pr)\t\(if .fence == false then "no" else "yes" end)"' "$DESK_QUEUE" 2>/dev/null) || return 0
+  rec=$(jq -r '(.ticketless_prs // [])[] | select(.pr != null) | .pr' "$DESK_QUEUE" 2>/dev/null) || return 0
   [ -n "$rec" ] || return 0
   if [ -n "${MERGE_DRIVER_OPEN_PRS:-}" ]; then raw=$(cat "$MERGE_DRIVER_OPEN_PRS" 2>/dev/null) || return 0
   else
     raw=$(gh pr list --repo "$REPO" --state open --base "$BASE_BRANCH" --limit "$PR_LIST_LIMIT" \
         --json number,isDraft,baseRefName,author 2>/dev/null | by_author "$AUTHOR" "$PR_LIST_LIMIT") || return 0
   fi
-  try_unowned "$rec" "$raw" "no ticket owns it" "no ticket owns"
+  try_unowned "$rec" "$raw" "no ticket owns"
 }
 
-# try_unowned <n\t(yes|no) lines> <open PRs json> <why, unused since DS-1460> <what, for a draft>: each PR
-# still open into the base and out of draft, with desk's fence or without it, -> `<n>\t-\tticketless` to try.
+# try_unowned <PR numbers, one a line> <open PRs json> <what, for a draft>: each PR still open into the
+# base and out of draft, with desk's fence or without it, -> `<n>\t-\tticketless` to try.
 try_unowned(){
-  local n fence st
-  while IFS="$TAB" read -r n fence; do
+  local n st
+  while IFS="$TAB" read -r n; do
     [ -n "$n" ] || continue
     st=$(printf '%s' "$2" | jq -r --argjson n "$n" --arg b "$BASE_BRANCH" \
       'first(.[] | select(.number == $n and .baseRefName == $b) | .isDraft | tostring) // ""' 2>/dev/null)
     [ -n "$st" ] || continue
     # One with no desk fence is adopted all the same (DS-1460): the gate below merges it only green and
     # clean-reviewed at its head, under §3's own grant, as it does a fenced one.
-    if [ "$st" = true ]; then log "#$n draft (still reviewing), a desk PR $4" >&2
+    if [ "$st" = true ]; then log "#$n draft (still reviewing), a desk PR $3" >&2
     else printf '%s\t-\tticketless\n' "$n"; fi
   done <<EOF_UNOWNED
 $1
@@ -1561,10 +1561,10 @@ if (standingLoop) {
     theirs = new Set((q.ticketless_prs ?? []).filter((p) => p?.pr != null).map((p) => String(p.pr)));
   }
 }
-for (const p of ticketlessPrs({ prs, tickets, heads, handle, base })) if (!theirs.has(String(p.pr))) console.log(`${p.pr}\t${p.fence === false ? 'no' : 'yes'}`);
+for (const p of ticketlessPrs({ prs, tickets, heads, handle, base })) if (!theirs.has(String(p.pr))) console.log(String(p.pr));
 NODE
 ) || { log "could not judge the PRs into $BASE_BRANCH" >&2; echo 1 > "$SD/light-unread"; return 0; }
-  try_unowned "$rec" "$raw" "it is into $BASE_BRANCH, which no live batch owns," "into $BASE_BRANCH, which no live batch owns"
+  try_unowned "$rec" "$raw" "into $BASE_BRANCH, which no live batch owns"
 }
 
 # prod_gate <n> <sha> -> 0 when the desk PR no ticket owns is held from §0 Default branch because merging

@@ -1854,17 +1854,21 @@ export function acceptedFix(t, v, { logins }) {
 // nor a quoted criterion, which no comment can name, so nothing could show it was posted for.
 // With `agent` (config §3 accept-review-gaps unset, DS-1460), only the gaps desk may settle on the
 // review's own recommendation are posted (accept-gaps.mjs agentSettles): one naming an ask category,
-// access or a product call stays the person's. Where any open gap is such a one, none is posted, so the
-// PR goes to the person whole, as today. The comment then ends AGENT_SETTLED, and `agent` is true.
+// access or a product call stays the person's. Where any tagged gap is not one desk may settle (it names
+// what only the person has, recommends anything but acceptance, or cannot be named), none is posted, so
+// the PR goes to the person whole, as today. The comment then ends AGENT_SETTLED, and `agent` is true.
 export function grantedPost(t, v, { logins, agent = false }) {
   const handle = String(logins ?? '').split(',')[0].trim();
   if (!handle || v?.state !== 'OPEN' || !v.headRefOid || (t.fix && !t.fix.finished)) return null;
   const review = verdictReviewAt(v.reviews, logins, v.headRefOid);
   const items = [...(v.comments ?? []), ...(v.reviews ?? [])].map((x) => (deskAccepted(x?.body) ? { ...x, author: { login: handle } } : x));
-  const open = review ? reviewGaps(review.body).filter(acceptOnly).filter(nameable) : [];
+  const tagged = review ? reviewGaps(review.body).filter(personsCall) : [];
+  // The veto reads every tagged gap on the review, before the accept-only filter, so a gap recommending
+  // anything but acceptance, or one no comment can name, keeps the whole set the person's.
+  if (agent && !tagged.every((g) => nameable(g) && agentSettles(g, askCategoryIn))) return null;
+  const open = tagged.filter(acceptOnly).filter(nameable);
   const spoken = spokenFor(open, items, { handle });
   const gaps = open.filter((g) => !spoken.includes(g));
-  if (agent && !gaps.every((g) => agentSettles(g, askCategoryIn))) return null;
   return gaps.length ? { gaps, agent, body: grantComment(gaps, evidenceIn(v.body, gaps), agent ? AGENT_SETTLED : GRANTED) } : null;
 }
 

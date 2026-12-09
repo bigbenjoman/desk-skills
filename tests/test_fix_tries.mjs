@@ -2,7 +2,8 @@
 // layer: L1
 import { readFileSync } from 'node:fs';
 import { deniedRoute, triesMade, fixCall as fixCallRaw, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix as reviewFixRaw, reviewGaps, reviewTry, verdictTry, absentReviewGates, draftChecksFix as draftChecksFixRaw, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, escalationStep, rebuildPush, landingRefusal, landingRetries, ESCALATE_MODEL, ESCALATE_EFFORT, ESCALATIONS, stuckFindings, resumeConflict, conflictTriesMade, conflictSpent, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting, stuckAtHead, gapsOnOpenPr, verdictAt, withVerdictHead, reviewOnlyRefusal, VERDICT_HEADS_KEPT } from '../desk/bin/fix-tries.mjs';
-import { AGENT_SETTLED, GRANTED, agentSettles } from '../desk/bin/accept-gaps.mjs';
+import { AGENT_SETTLED, GRANTED, agentRuling, agentSettles, gapName } from '../desk/bin/accept-gaps.mjs';
+import { answerEntry } from '../desk/bin/decisions-change.mjs';
 import { externalPassed } from '../desk/bin/gate.mjs';
 import { askCategoryIn } from '../desk/bin/decisions.mjs';
 import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin/undraft.mjs';
@@ -524,6 +525,15 @@ t('#1434 grant negative: nor on a closed PR, nor while another fix waits for its
   }
   t('DS-1460 AC3 beside a gap only the person can settle, none is posted: the PR goes to them whole',
     grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([ACC_GAP, named('whether the link stays is a product decision').replace('AC3', 'AC4')]) }] }), { ...accOpts, agent: true }), null);
+  // A gap recommending anything but acceptance is never filtered out before the veto: the set goes to the person whole.
+  t('DS-1460 AC3 beside a gap recommending anything but acceptance, none is posted: the PR goes to them whole',
+    grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([ACC_GAP, `- PERSON'S CALL · AC4: "the link stays" — open. Recommended: rename it to batch_name`]) }] }), { ...accOpts, agent: true }), null);
+  t('DS-1460 AC3 nor beside a tagged gap no comment can name', grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([ACC_GAP, UNNAMED]) }] }), { ...accOpts, agent: true }), null);
+  t('DS-1460 the grant still posts the accepting gap beside one recommending something else', grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([ACC_GAP, `- PERSON'S CALL · AC4: "the link stays" — open. Recommended: rename it to batch_name`]) }] }), accOpts)?.gaps.length, 1);
+  // The Decisions entry settles scope whatever names the gap: its label, or only its quoted criterion.
+  const quoted = `PERSON'S CALL · "the export button shows" — only a live run checks it. Recommended: accept it as built`;
+  t('DS-1460 AC1 the Decisions entry text names the gap by its label, else its quoted criterion, and always reads as a scope ruling',
+    `${gapName(ACC_GAP.slice(2))}|${gapName(quoted)}|${Boolean(answerEntry({ text: agentRuling([quoted], 7), who: 'desk', today: '2026-12-09' }))}|${agentRuling([quoted], 7).includes('"the export button shows" accepted as built on PR #7')}`, 'AC3|"the export button shows"|true|true');
   t('DS-1460 AC1 agentSettles takes an accepting gap that names nothing only the person has, and never a non-accepting one', `${agentSettles(ACC_GAP.slice(2), askCategoryIn)} ${agentSettles(REC_GAP.slice(2), askCategoryIn)}`, 'true false');
   t('DS-1460 the grant (accept-review-gaps yes) still posts any accepting gap, marked GRANTED', grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([named('whether the link stays is a product decision')]) }] }), accOpts)?.body.endsWith(GRANTED), true);
 }
