@@ -304,6 +304,10 @@ import {
   triageCalls,
   workerCalls,
 } from './decisions.mjs';
+import {
+  passSweep as designRefSweep,
+  sweepDue as designRefSweepDue,
+} from './design-refs.mjs';
 import * as E from './desk-env.mjs';
 import {
   ghIssueCreate,
@@ -979,10 +983,6 @@ import {
   prMergedAt,
   readPostMerge,
 } from './post-merge.mjs';
-import {
-  passSweep as designRefSweep,
-  sweepDue as designRefSweepDue,
-} from './design-refs.mjs';
 import {
   mayChangePr,
   prReads,
