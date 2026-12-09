@@ -807,7 +807,6 @@ import {
   decideUntilHolds,
   outsideStepOf,
 } from './pass/parks.mjs';
-import { decideRouteSteps } from './pass/route-steps.mjs';
 import {
   decidePrStatus,
   followState,
@@ -867,6 +866,7 @@ import {
   parseStatus,
   parseTransitions,
 } from './pass/review-move.mjs';
+import { decideRouteSteps } from './pass/route-steps.mjs';
 import {
   runPhase,
   runSteps,
