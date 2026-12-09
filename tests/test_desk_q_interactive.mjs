@@ -67,7 +67,8 @@ const G = '\x1b[38;5;247m';
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const { PassThrough } = await import('node:stream');
 const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
-const ANSI = /\x1b\[[0-9;?]*[A-Za-z]/g;
+// SGR and cursor codes, and an OSC 8 hyperlink's opening and closing codes.
+const ANSI = /\x1b\[[0-9;?]*[A-Za-z]|\x1b\]8;;[^\x07]*\x07/g;
 
 // `opts` is passed on to interactive (its `word`, `leversWith`, …).
 function screen(start, columns = 80, clock = Date.now, M = Q, opts = {}) {
@@ -1023,6 +1024,31 @@ NYs.ui.finish(0);
   const needsAt = q1936.findIndex((l) => /^ {2}Needs you · 1$/.test(l)), sessionAt = q1936.findIndex((l) => /^ {2}For a session · 1$/.test(l));
   t('issue-1936 AC1 the person\'s follow item is under Needs you, the session\'s under For a session below it',
     `${needsAt > 0} ${sessionAt > needsAt} ${/SQ-1 .*invoice totals/.test(q1936[needsAt + 1] ?? '')} ${/SQ-2 .*export\.mjs/.test(q1936[sessionAt + 1] ?? '')}`, 'true true true true');
+}
+// DS-1422 AC2: a check whose only writes are desk's own setup (install a release, start a session) is
+// listed and counted as a check for a session, not as needing you.
+{
+  const merged1422 = (pr, step) => ({ state: 'done', lane: 'A', result: { pr }, merged_at: minsAgo(5), pr_status: { pr, state: 'MERGED', merged_at: minsAgo(5) }, follow_on: [{ step, row: null }] });
+  const F = world({ voicepa: null, 'pr-ninja': null, pranicuk: null, 'desk-skills': null, setupq: { port: 3730, conc: '2 / 3', beat: 1, perms: { 'autopilot-merge': 'yes' }, queue: { batch: 'uq', concurrency: 2, tickets: {
+    'UQ-1': merged1422(93, "install a desk release, start a claude.ai cloud session on a repo that reviews with desk, and confirm its PR body carries desk-commit 0.0.0-<that release's 12-char commit> and the next pass logs no stale-desk finding for it"),
+  } } } });
+  const ov1422 = unbanded(F.run('--plain').out);
+  const q1422 = lines(F.run('--plain', 'setupq').out);
+  const sessionAt = q1422.findIndex((l) => /^ {2}For a session · 1$/.test(l));
+  t('DS-1422 AC2 a check behind desk\'s own setup is a check for a session, listed as ▹ check and not counted as needing you',
+    `${ov1422[0].startsWith('◆ nothing needs you · 1 check for a session')} | ${q1422.some((l) => /^ {2}Needs you/.test(l))} ${sessionAt > 0} ${/UQ-1 .*▹ check/.test(q1422[sessionAt + 1] ?? '')}`,
+    'true | false true true');
+}
+// DS-1422 AC3: a ticket requeued for a fix try on its open PR (triaged, its PR still open) is ready on
+// home's READY and under the Queue's Ready group alike.
+{
+  const F = world({ voicepa: null, 'pr-ninja': null, pranicuk: null, 'desk-skills': null, fixq: { port: 3720, conc: '2 / 3', beat: 1, queue: { batch: 'fq', concurrency: 2, tickets: {
+    'FQ-1': { state: 'triaged', result: { pr: 91 }, pr_status: { pr: 91, state: 'OPEN', isDraft: false, checks: [] }, requeued_at: minsAgo(1) },
+  } } } });
+  const fig = JSON.parse(F.run('--json', 'home').out).repos.find((r) => r.name === 'fixq');
+  const q1422 = lines(F.run('--plain', 'fixq').out);
+  const at = q1422.findIndex((l) => /^ {2}Ready · \d+$/.test(l));
+  t('DS-1422 AC3 READY counts what the Queue lists under Ready', `${fig.ready} | ${q1422[at]?.trim()} ${/FQ-1/.test(q1422[at + 1] ?? '')}`, '1 | Ready · 1 true');
 }
 
 // mixed's queue order is not its group order: needs you, ready, blocked, running, ready, waiting.
@@ -3000,7 +3026,11 @@ t('DS-654 AC6 too early', L654.text, '○ Levers too early to say │ testing 2 
 L654 = await leversLine654({ line: WORKING654 });
 t('DS-654 AC7 working: the headline in the workers line\'s running colour', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;108m▼ Levers 4.1% cheaper per ticket\x1b[39m')}`,
   '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 │ Open Levers ↗ | true');
-t('DS-654 AC11 the link is underlined, and the underline ends with it', `${L654.raw.endsWith('\x1b[4mOpen Levers ↗\x1b[24m')} ${L654.raw.split('\x1b[4m').length}`, 'true 2');
+t('DS-654 AC11 the link is underlined, and the underline ends with it', `${L654.raw.endsWith('\x1b[4mOpen Levers ↗\x1b[24m\x1b]8;;\x07')} ${L654.raw.split('\x1b[4m').length}`, 'true 2');
+// DS-1422 AC1: Open Levers is an OSC 8 hyperlink to the built page's file URL, so a terminal that does
+// not pass a click through (VS Code's) opens it on ctrl+click or cmd+click.
+t('DS-1422 AC1 Open Levers is an OSC 8 link to the page\'s file URL, around the underlined run only',
+  `${L654.raw.endsWith(`\x1b]8;;${pathToFileURL(join(LV, 'index.html')).href}\x07\x1b[4mOpen Levers ↗\x1b[24m\x1b]8;;\x07`)} ${L654.raw.split('\x1b]8;;').length}`, 'true 3');
 L654 = await leversLine654({ line: { ...WORKING654, state: 'needs_you', needs_you: 1 } });
 t('DS-654 AC8 one lever needs you, in the needs-you magenta', `${L654.text} | ${L654.raw.includes('\x1b[1;38;5;176m1 needs you\x1b[22;39m')}`,
   '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 · 1 needs you │ Open Levers ↗ | true');
@@ -3008,6 +3038,7 @@ L654 = await leversLine654({ line: WORKING654, age: 180 });
 t('DS-654 AC9 a page built 3 hours ago, the headline in the warning colour', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;180m● Levers page built 3h ago\x1b[39m')}`,
   '● Levers page built 3h ago │ the supervisor may be stopped │ Rebuild and open ↗ | true');
 t('DS-654 AC11 every state\'s link ends its underline', L654.raw.endsWith('\x1b[4mRebuild and open ↗\x1b[24m'), true);
+t('DS-1422 AC1 a link that rebuilds first is no hyperlink: only v rebuilds', L654.raw.includes('\x1b]8;;'), false);
 // DS-1064 AC2: beside a repo person-use holds, whose passes run, a stale page names no supervisor.
 {
   put1064();
@@ -3022,6 +3053,8 @@ t('DS-654 AC11 every state\'s link ends its underline', L654.raw.endsWith('\x1b[
 L654 = await leversLine654({ line: WORKING654, age: 180, failed: FAILED654 });
 t('DS-654 AC10 a last build that failed, the headline in red', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;210m● Levers couldn\'t update\x1b[39m')}`,
   `● Levers couldn't update │ ${WHERE} │ Open the last good page ↗ | true`);
+t('DS-1422 AC1 the last good page is a hyperlink to it, though v tries the build again first',
+  L654.raw.includes(`\x1b]8;;${pathToFileURL(join(LV, 'index.html')).href}\x07`), true);
 L654 = await leversLine654({ line: { ...WORKING654, cheaper_pct: -2.3 } });
 t('DS-654 AC19 dearer than the baseline, the headline in the warning colour', `${L654.text} | ${L654.raw.startsWith('\x1b[38;5;180m▲ Levers 2.3% dearer per ticket\x1b[39m')}`,
   '▲ Levers 2.3% dearer per ticket │ kept 3 · testing 2 │ Open Levers ↗ | true');
@@ -3030,6 +3063,7 @@ t('DS-654 no page built yet', L654.text, '○ Levers page not built yet │ Buil
 // A page just past the 10-minute rebuild, waiting for the next supervisor tick, is no fault.
 L654 = await leversLine654({ line: WORKING654, age: 15 });
 t('DS-654 a page 15 minutes old reads as current, not as a stopped supervisor', L654.text, '▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 │ Open Levers ↗');
+t('DS-1422 AC1 a page 15 minutes old is still a hyperlink, though v rebuilds it first', L654.raw.includes('\x1b]8;;file:'), true);
 // Home at 60, 80 and 120 columns keeps the Levers line whole where it fits, and cuts a
 // longer one after a whole field with " …", never inside one or after a separator.
 {
