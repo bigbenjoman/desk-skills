@@ -62,7 +62,7 @@ function ask(slug, n, now, root, why) {
 }
 
 // One PR for a verdict. -> { source: 'mirror', value, view, fingerprint, fetched_at } | { source: 'unread',
-// why } (a refresh asked) | { source: 'live', mode, why }. A copy holding only the first of a PR's checks
+// why } (a refresh asked) | { source: 'gone', why } (GitHub has no such PR) | { source: 'live', mode, why }. A copy holding only the first of a PR's checks
 // (more than the mirror keeps) reads live, as no refresh would give it the rest: the mirror is degraded
 // for that PR, so the read is marked so. `checks` false (a read of its review threads alone) takes such a
 // copy as it is. `since` (ms) makes a copy fetched at or before it unread too, as one too old is: a read
@@ -72,6 +72,9 @@ export function prRead(repo, n, { root = S.mirrorRoot(), now = Date.now(), mode 
   if (md.mode !== 'on') return { source: 'live', mode: md.mode, why: md.why };
   const slug = S.slugOf(repo);
   const r = S.readPr(slug, n, { root, now });
+  // GitHub answered that it has no such PR, in a copy fetched after `since`: that answer, not unread,
+  // as asking again would only store the same null and leave the PR unread on every read.
+  if (r?.gone && !(since != null && !(Date.parse(r.fetched_at) > since))) return { source: 'gone', why: r.why };
   const open = r?.value && r.value.state !== 'MERGED';
   const old = open && !(now - Date.parse(r.fetched_at) <= FRESH_MS);
   const early = open && since != null && !(Date.parse(r.fetched_at) > since);
@@ -168,7 +171,7 @@ if (isMain) {
   const flag = (f) => { const a = process.argv.slice(2), i = a.indexOf(f); return i < 0 ? null : a[i + 1] ?? null; };
   const answer = (r, ok) => {
     if (r.source === 'mirror') { console.log(JSON.stringify(ok(r))); return 0; }
-    console.error(`${r.source === 'unread' ? 'unread' : `read live (${r.mode})`}: ${r.why}`);
+    console.error(`${r.source === 'unread' || r.source === 'gone' ? r.source : `read live (${r.mode})`}: ${r.why}`);
     return r.source === 'unread' ? 3 : 2;
   };
   if (cmd === 'mode') { const m = readMode(); console.log(m.why ? `${m.mode}\t${m.why}` : m.mode); }

@@ -109,6 +109,16 @@ function mirror(name, prs, { beat = 10000, on = true, synced = 30000, daemon = t
     [RD.prRead('acme/widgets', 1, { root, now: NOW, mode: ON, since: NOW - 30000 }), !!S.readRequest(SLUG, 1, root)],
     [{ source: 'unread', why: `its copy fetched at ${iso(NOW - 60000)}, not after ${iso(NOW - 30000)}` }, true]);
   t('AC9 with the row off, every read is live', RD.prRead('acme/widgets', 1, { root, now: NOW, mode: { mode: 'off', why: 'x' } }).source, 'live');
+  // GitHub answered it has no PR 9: the mirror's served copy holds null. That answer is read as such on
+  // every read, never unread (a refresh would only store the same null again).
+  S.writeClosed(SLUG, { prs: { 9: { value: null, fetched_at: iso(NOW - 20000), source: 'request', fingerprint: null } } }, root);
+  const gone = [1, 2].map(() => RD.prRead('acme/widgets', 9, { root, now: NOW, mode: ON }));
+  t('a served copy GitHub answered as no such PR reads gone on every read, and asks no refresh',
+    [gone.map((g) => g.source), gone[1].why, !!S.readRequest(SLUG, 9, root)], [['gone', 'gone'], 'GitHub has no PR 9 in this repo', false]);
+  t('a finished read takes that answer when fetched after `since`', RD.prRead('acme/widgets', 9, { root, now: NOW, mode: ON, since: NOW - 30000 }).source, 'gone');
+  t('but one fetched before `since` is unread, and asks a refresh',
+    [RD.prRead('acme/widgets', 9, { root, now: NOW, mode: ON, since: NOW - 10000 }).source, !!S.readRequest(SLUG, 9, root)], ['unread', true]);
+  t('and a null copy a refresh was asked past is unread until served', RD.prRead('acme/widgets', 9, { root, now: NOW, mode: ON }).source, 'unread');
 }
 
 // ---- the open-PR list, and a PR's review threads ---------------------------------------------------------------

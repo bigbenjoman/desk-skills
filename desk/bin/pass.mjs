@@ -2664,9 +2664,10 @@ const ADVANCE_HANDLERS = {
   },
   'pr-verdict': (a, s) => prVerdict(a.pr, verdictTicket(a, s)),
   'pr-conflict': (a, s) => {
-    let unread = false;
-    const v = confirmedStatus(readPrStatus(a.pr, { finished: finishedAt(a.key), unread: () => { unread = true; } }), s.t?.pr_status);
+    let unread = false, gone = null;
+    const v = confirmedStatus(readPrStatus(a.pr, { finished: finishedAt(a.key), unread: () => { unread = true; }, gone: (why) => { gone = why; } }), s.t?.pr_status);
     if (unread) return { unread: true };
+    if (gone) return { gone };
     return v?.state === 'OPEN' && prInConflict(v) ? { base: v.base ?? DEFAULT_BRANCH } : null;
   },
   done: (a, s) => (PR_TICK.delete(Number(a.pr)), recordDone(CTX, s.t, { log: s.log.path, h: s.log.h, pr: a.pr, summary: a.summary, line: a.line, sets: a.sets })),
@@ -7603,7 +7604,9 @@ const prUnread = new Set();
 // any copy fresh enough is taken).
 function finishedAt(key) { return logWrittenAt(STATE, key) ?? 0; }
 // `unread` is called where the mirror's copy is unread, so a caller can tell that from a failed read.
-function readPrStatus(n, { finished = null, unread = null } = {}) {
+// `gone` is called with the mirror's reason where its copy is GitHub saying it has no such PR: a failed
+// read, as a live one would be, never unread (a refresh would only store the same answer).
+function readPrStatus(n, { finished = null, unread = null, gone = null } = {}) {
   const args = ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,url,mergedAt,isDraft,reviewDecision,reviews,mergeable,mergeStateStatus,headRefOid,headRefName,baseRefName,baseRefOid,author,statusCheckRollup,commits,mergeCommit,updatedAt'];
   if (finished != null) PR_TICK.delete(Number(n));
   let v = PR_TICK.get(Number(n));
@@ -7612,6 +7615,7 @@ function readPrStatus(n, { finished = null, unread = null } = {}) {
   if (!v) {
     const m = mirrorPrRead(GH_REPO, n, { since: finished });
     if (m.source === 'unread') { unread?.(); return null; }
+    if (m.source === 'gone') { gone?.(m.why); return null; }
     if (m.source === 'mirror') v = m.view;
     else {
       // A read this pass already made is answered from it (PR_READS), and is not a live read to compare.

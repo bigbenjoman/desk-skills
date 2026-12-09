@@ -455,6 +455,15 @@ export function* decideAdvance(s) {
         yield say(t.key, 'quiet', `${t.key}: finished with PR #${pr}, whose copy in the GitHub mirror predates the finish — whether it conflicts with its base is read next pass, before it is recorded done`);
         return;
       }
+      // The mirror's copy is GitHub answering it has no such PR: parked naming that, as a refresh would
+      // only store the same answer and leave the ticket neither done nor parked on every pass.
+      if (conflict?.gone) {
+        const question = `its worker reported PR #${pr}, which is not on GitHub in this repo (${conflict.gone}): not recorded done. Check the PR number its worker said (${done.trim()})`;
+        yield { type: 'decisions', key: t.key, pr: null };
+        yield { type: 'park', key: t.key, question };
+        yield say(t.key, 'parked', `${t.key}: ${question}`);
+        return;
+      }
       if (conflict) {
         const question = `${STAGE7_CONFLICT} PR #${pr} conflicts with ${conflict.base}, and its Stage 7 session finished without bringing ${conflict.base} in (it said: ${done.trim()}): not recorded done. It goes to a conflict fix try, which merges ${conflict.base} in, resolves the conflict, runs the targeted suites and pushes`;
         yield { type: 'decisions', key: t.key, pr: null };

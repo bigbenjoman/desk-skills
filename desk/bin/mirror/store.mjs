@@ -254,11 +254,14 @@ const oldWhy = (slug, age, root) => {
 export function prAnswer(slug, number, p, { root = mirrorRoot(), now = Date.now(), live = alive } = {}) {
   const age = Math.max(0, Math.round((now - Date.parse(p.fetched_at)) / 1000));
   const asked = readRequest(slug, number, root);
-  const why = repoStale(slug, { root, now, live })
-    ?? (asksPast(asked, p) ? `asked at ${asked.at} (${asked.why}) for a copy newer than this one` : null)
+  const before = repoStale(slug, { root, now, live })
+    ?? (asksPast(asked, p) ? `asked at ${asked.at} (${asked.why}) for a copy newer than this one` : null);
+  const why = before
     ?? (p.value === null ? `GitHub has no PR ${number} in this repo` : null)
     ?? (p.value.state !== 'MERGED' && age * 1000 > STALE_MS ? oldWhy(slug, age, root) : null);
-  return { value: p.value, fetched_at: p.fetched_at, source: p.source, age_s: age, stale: why != null, why, fingerprint: p.fingerprint };
+  // `gone`: GitHub's own answer that it has no such PR, in a copy no newer one has been asked for, so a
+  // reader takes it as an answer (a failed read) rather than asking for the same answer again.
+  return { value: p.value, fetched_at: p.fetched_at, source: p.source, age_s: age, stale: why != null, why, fingerprint: p.fingerprint, gone: before == null && p.value === null };
 }
 
 // The mirror's status from disk alone, so it answers at once whether or not a daemon runs: { running,
