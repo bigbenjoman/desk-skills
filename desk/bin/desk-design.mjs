@@ -1187,13 +1187,18 @@ export function propose(src, { root, dir, ref, worktrees }) {
 // save. A worktree unpacks them into the design directory, which git ignores.
 export const DESIGN_REFS = 'refs/desk/designs/';
 
-const NET_TIMEOUT = 60_000;
-const gitRaw = (root, args, { env, input, encoding = 'utf8', timeout } = {}) => execFileSync('git', ['-C', root, ...args], {
+export const NET_TIMEOUT = 60_000;
+export const gitRaw = (root, args, { env, input, encoding = 'utf8', timeout } = {}) => execFileSync('git', ['-C', root, ...args], {
   encoding, input: input == null ? undefined : Buffer.from(input), timeout, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 1 << 30, env: env ? { ...process.env, ...env } : process.env,
 });
-const gitOut = (root, args, o) => gitRaw(root, args, o).trim();
-const gitErr = (e) => String(e?.stderr ?? e?.message ?? e).trim().split('\n').pop();
-const withTempIndex = (fn) => {
+export const gitOut = (root, args, o) => gitRaw(root, args, o).trim();
+// git's reason: a remote's own message (a hook's refusal) where there is one, else git's last line.
+export const gitErr = (e) => {
+  const all = String(e?.stderr || e?.message || e).trim().split('\n');
+  const remote = all.filter((l) => l.startsWith('remote: ')).map((l) => l.slice(8).trim()).filter(Boolean);
+  return remote.length ? remote.join('; ') : all.pop();
+};
+export const withTempIndex = (fn) => {
   const tmp = mkdtempSync(join(tmpdir(), 'desk-design-index-'));
   try { return fn({ GIT_INDEX_FILE: join(tmp, 'index') }); } finally { rmSync(tmp, { recursive: true, force: true }); }
 };
@@ -1274,14 +1279,15 @@ export function fetchDesignRefs(root, { remote = 'origin' } = {}) {
 }
 
 // The designs this clone holds on refs/desk/designs/*: [{name, ref, path, url, version}], `path`
-// where it unpacks under <dir>.
-export function designsOnRefs(root, dir) {
+// where it unpacks under <dir>. Only those with a source.json URL, unless `any` (a folder migrate
+// published with no source.json is on a ref too).
+export function designsOnRefs(root, dir, { any = false } = {}) {
   let refs = [];
   try { refs = gitOut(root, ['for-each-ref', '--format=%(refname)', DESIGN_REFS]).split('\n').filter(Boolean); } catch { return []; }
   return refs.map((ref) => {
     const name = ref.slice(DESIGN_REFS.length); const s = sourceAt(root, ref);
     return { name, ref, path: `${join(dir, name)}/`, url: s?.url, version: s?.version };
-  }).filter((d) => d.url && safeId(d.name));
+  }).filter((d) => (any || d.url) && safeId(d.name));
 }
 
 // What the readers check a ticket against: origin's design refs fetched first, then read from this
@@ -1793,7 +1799,7 @@ if (isMain) {
       const f = fetchDesignRefs(root);
       if (!f.ok) { console.log(`offline: could not fetch the design refs from origin (${f.error}); the designs this clone already holds are unchanged`); process.exit(3); }
       const names = [target, ...rest].filter(Boolean);
-      const all = names.length ? names : designsOnRefs(root, dir).map((d) => d.name);
+      const all = names.length ? names : designsOnRefs(root, dir, { any: true }).map((d) => d.name);
       if (!all.length) console.log('none: origin has no published designs');
       for (const name of all) {
         const u = unpackDesign(root, dir, name);

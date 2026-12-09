@@ -20,27 +20,16 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DESIGN_REFS, canonicalUrl, checkCopy, compareVersions, designDir, keptFiles, treeOf, unpackTree } from './desk-design.mjs';
+import { DESIGN_REFS, NET_TIMEOUT, canonicalUrl, checkCopy, compareVersions, designDir, gitErr, gitOut as git, gitRaw, keptFiles, treeOf, unpackTree, withTempIndex } from './desk-design.mjs';
 
 export const RETIRE_DAYS = 14;
 // The branch each delete PR comes from is this followed by the branch it deletes from, so a re-run on
 // any machine finds the PR already open.
 export const MIGRATE_BRANCH = 'desk-design-migrate/';
 const RANK = { default: 0, base: 1, docs: 2, shots: 3 };
-const NET_TIMEOUT = 60_000;
 const DAY = 86_400_000;
 
-const gitRaw = (root, args, { input, env, timeout } = {}) => execFileSync('git', ['-C', root, ...args], {
-  encoding: 'utf8', input, timeout, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 1 << 30, env: env ? { ...process.env, ...env } : process.env,
-});
-const git = (root, args, o) => gitRaw(root, args, o).trim();
 const tryGit = (root, args, o) => { try { return git(root, args, o); } catch { return null; } };
-// git's reason: a remote's own message (a hook's refusal) where there is one, else git's last line.
-const gitErr = (e) => {
-  const all = String(e?.stderr || e?.message || e).trim().split('\n');
-  const remote = all.filter((l) => l.startsWith('remote: ')).map((l) => l.slice(8).trim()).filter(Boolean);
-  return remote.length ? remote.join('; ') : all.pop();
-};
 const short = (sha) => String(sha ?? '').slice(0, 7);
 const withTemp = (prefix, fn) => {
   const tmp = mkdtempSync(join(tmpdir(), prefix));
@@ -84,8 +73,7 @@ export function classify(sources, ticket, now) {
 // A commit on <base> that deletes each <dir>/<name>/ and has .gitignore ignore <dir>/, built in a
 // temporary index so no checkout is touched. -> its sha.
 export function deleteCommit(root, base, dir, names, message) {
-  return withTemp('desk-design-migrate-index-', (tmp) => {
-    const env = { GIT_INDEX_FILE: join(tmp, 'index') };
+  return withTempIndex((env) => {
     git(root, ['read-tree', base], { env });
     const files = gitRaw(root, ['ls-files', '-z', '--', ...names.map((n) => `${dir}/${n}/`)], { env }).split('\0').filter(Boolean);
     if (files.length) gitRaw(root, ['update-index', '--force-remove', '-z', '--stdin'], { env, input: `${files.join('\0')}\0` });
