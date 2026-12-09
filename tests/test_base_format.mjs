@@ -1,10 +1,10 @@
 // suite: settle a batch base red only on format or codegen: map its red checks, run the command keyless, push a fast-forward (DS-1117)
 // layer: L2
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, statSync, rmSync, mkdirSync, chmodSync } from 'node:fs';
+import { writeFileSync, readFileSync, existsSync, statSync, rmSync, mkdirSync, chmodSync } from 'node:fs';
+import { scratch } from './scratch.mjs';
 import { ensureBaseWorktree, syncBase } from '../desk/bin/base-sync.mjs';
 import { holdPending, quarantinePath, quarantined, readQuarantine, releasePending, stoppedOutcome, writeQuarantine } from '../desk/bin/base-quarantine.mjs';
 import { execGit, setGitStop } from '../desk/bin/remote-git.mjs';
-import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -90,7 +90,7 @@ const j = (x) => JSON.stringify(x);
 
 // ---- the run record ----
 {
-  const state = mkdtempSync(join(tmpdir(), 'bf-state-'));
+  const state = scratch('bf-state-');
   t('no record reads empty', j(readRuns(state)), '{}');
   writeRun(state, 'a', { at: '2026-12-01T00:00:00Z', outcome: 'pushed' });
   writeRun(state, 'b', { at: '2026-12-01T00:00:01Z', outcome: 'unchanged' });
@@ -112,7 +112,7 @@ const oc = (r, want) => (r.outcome === want ? want : `${r.outcome}: ${r.why}`);
 // A bare origin holding `batch/x` with one file, a base worktree cloned from it, and a second clone
 // standing for anyone else who pushes. -> { origin, path, other, sha }
 function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'bf-'));
+  const dir = scratch('bf-');
   const origin = join(dir, 'origin.git');
   git(dir, 'init', '-q', '--bare', '-b', 'main', origin);
   const seed = join(dir, 'seed');
@@ -227,7 +227,7 @@ const fmt = (f) => () => { writeFileSync(join(f.path, 'a.js'), 'const a = 1;\n')
   // M1: someone else writes the shared repo config and the global one while the command runs (a worker's
   // `git push -u`, the operator): what they write is kept, and the run is pushed.
   const f = fixture();
-  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  const home = scratch('bf-home-');
   const g = join(home, '.gitconfig');
   writeFileSync(g, '[user]\n\tname = me\n');
   const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
@@ -245,7 +245,7 @@ const fmt = (f) => () => { writeFileSync(join(f.path, 'a.js'), 'const a = 1;\n')
 {
   // M1: a `git config --global` the command runs writes the scratch global config, never HOME's.
   const f = fixture();
-  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  const home = scratch('bf-home-');
   const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
   let seen = null;
   const glob = (it, e) => {
@@ -287,7 +287,7 @@ const fmt = (f) => () => { writeFileSync(join(f.path, 'a.js'), 'const a = 1;\n')
 }
 {
   // S1: a hooks directory core.hooksPath names is snapped and put back too.
-  const dir = mkdtempSync(join(tmpdir(), 'bf-hooks-'));
+  const dir = scratch('bf-hooks-');
   writeFileSync(join(dir, 'pre-commit'), 'a', { mode: 0o755 });
   const snap = snapHooks([dir, join(dir, 'none')]);
   t('S1: nothing changed is nothing put back', j(restoreHooks(snap)), j({ changed: [], left: [] }));
@@ -334,13 +334,13 @@ const fmt = (f) => () => { writeFileSync(join(f.path, 'a.js'), 'const a = 1;\n')
 {
   // K7: core.hooksPath=/dev/null (hooks turned off) holds no hook to snap: the run goes ahead and is pushed.
   const f = fixture();
-  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  const home = scratch('bf-home-');
   writeFileSync(join(home, '.gitconfig'), '[core]\n\thooksPath = /dev/null\n');
   const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
   const r = runBaseFormat({ path: f.path, base: 'batch/x', sha: f.sha, items: [{ fix: 'format', dir: '.', cmd: 'pnpm fmt' }], run: fmt(f), env });
   t('K7: core.hooksPath=/dev/null still runs and pushes', oc(r, 'pushed'), 'pushed');
   // A hooks path that is a file and becomes a directory of hooks is not pushed.
-  const dir = mkdtempSync(join(tmpdir(), 'bf-hooks-'));
+  const dir = scratch('bf-hooks-');
   const p = join(dir, 'off');
   writeFileSync(p, '');
   const snap = snapHooks([p]);
@@ -389,7 +389,7 @@ for (const name of ['linked', 'made-by-it']) {
   const f = fixture();
   const wt = join(dirname(f.path), 'linked');
   git(f.path, 'worktree', 'add', '-q', '-b', 'batch/y', wt);
-  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  const home = scratch('bf-home-');
   const g = join(home, '.gitconfig');
   writeFileSync(g, '[user]\n\tname = me\n');
   const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
@@ -494,7 +494,7 @@ for (const name of ['linked', 'made-by-it']) {
   t('L2: the common hook gets its contents of before back', readFileSync(hook, 'utf8'), '#!/bin/sh\nexit 1\n');
   t('L1: the common credential helper is put back', spawnSync('git', ['config', '--file', join(common, 'config'), '--get', 'credential.helper'], { env: BASE_ENV, encoding: 'utf8' }).stdout, '');
   t('L1: origin stays at the red head', tipOf(f), f.sha);
-  const again = ensureBaseWorktree({ main: f.path, worktrees, base: 'batch/x', state: mkdtempSync(join(tmpdir(), 'bf-state-')) });
+  const again = ensureBaseWorktree({ main: f.path, worktrees, base: 'batch/x', state: scratch('bf-state-') });
   t('L1: the base worktree, put back, is reused', again.ok ? 'ok' : again.why, 'ok');
 }
 {
@@ -518,7 +518,7 @@ for (const name of ['linked', 'made-by-it']) {
 }
 {
   // N1: the hooks directory's own mode, changed by the command, is put back.
-  const dir = mkdtempSync(join(tmpdir(), 'bf-hooks-'));
+  const dir = scratch('bf-hooks-');
   writeFileSync(join(dir, 'pre-commit'), 'a', { mode: 0o755 });
   const snap = snapHooks([dir]);
   writeFileSync(join(dir, 'post-checkout'), 'evil', { mode: 0o755 });
@@ -532,7 +532,7 @@ if (process.platform === 'darwin') {
   // N1: a credential helper written into the global config, which is then made immutable (uchg): the flag
   // is cleared and the helper put back.
   const f = fixture();
-  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  const home = scratch('bf-home-');
   const g = join(home, '.gitconfig');
   writeFileSync(g, '[user]\n\tname = me\n');
   const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
@@ -571,7 +571,7 @@ if (process.platform === 'darwin') {
 {
   // N1: the repository's git stop, once set, refuses every base worktree and sync until it is cleared.
   const f = fixture();
-  const state = mkdtempSync(join(tmpdir(), 'bf-state-'));
+  const state = scratch('bf-state-');
   t('N1: no stop reads as none', readQuarantine(state), null);
   writeQuarantine(state, { at: '2026-12-08T00:00:00Z', branch: 'batch/x', path: f.path, why: 'a hook was left' });
   const wt = ensureBaseWorktree({ main: f.path, worktrees: dirname(f.path), base: 'batch/x', state });
@@ -599,7 +599,7 @@ if (process.platform === 'darwin') {
 {
   // N1: the pending stop, held before a run: none to this process, live to any other until its time is
   // up, then a stop; taken off only where this process wrote it.
-  const state = mkdtempSync(join(tmpdir(), 'bf-state-'));
+  const state = scratch('bf-state-');
   const until = new Date(Date.now() + 3600_000).toISOString();
   holdPending(state, { at: '2026-12-08T00:00:00Z', branch: 'batch/x', path: '/wt', until });
   t('N1: a pending stop is none to the process holding it', quarantined(state), null);
@@ -624,8 +624,8 @@ if (process.platform === 'darwin') {
   // E3: a stop another batch takes after this pass's start reaches the format run at ensureBaseWorktree
   // (`stopped`). A live pending one holds the run, unrecorded; a full one ends the pass; neither is an
   // `error`, which would be recorded as the red spell's one try.
-  const state = mkdtempSync(join(tmpdir(), 'bf-state-'));
-  const wts = mkdtempSync(join(tmpdir(), 'bf-wts-'));
+  const state = scratch('bf-state-');
+  const wts = scratch('bf-wts-');
   t('E3: no stop, the outcome is held (taken off in between)', stoppedOutcome(state, 'was held').outcome, 'held');
   const until = new Date(Date.now() + 3600_000).toISOString();
   writeQuarantine(state, { at: '2026-12-08T00:00:00Z', branch: 'batch/y', until, pending: true, token: 'another' });
@@ -639,10 +639,10 @@ if (process.platform === 'darwin') {
   // A stop set after ensureBaseWorktree's own check reaches its git calls as execGit's refusal: it is
   // still `stopped`, so the pass reads the stop rather than recording an error as the spell's try.
   const f = fixture();
-  const clean = mkdtempSync(join(tmpdir(), 'bf-state-'));
+  const clean = scratch('bf-state-');
   let mid;
   setGitStop('desk stopped git in this repository: test');
-  try { mid = ensureBaseWorktree({ main: f.path, worktrees: mkdtempSync(join(tmpdir(), 'bf-wts-')), base: 'batch/x', state: clean }); }
+  try { mid = ensureBaseWorktree({ main: f.path, worktrees: scratch('bf-wts-'), base: 'batch/x', state: clean }); }
   finally { setGitStop(null); }
   t('E3: a stop its git calls meet is still stopped', mid.ok === false && mid.stopped === true && /git not run/.test(mid.why), true);
 }
@@ -650,7 +650,7 @@ if (process.platform === 'darwin') {
   // N1: a config lock left in a directory the command made read-only: the directory is opened before the
   // lock is removed, so the restore goes on rather than throwing.
   const f = fixture();
-  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  const home = scratch('bf-home-');
   const g = join(home, '.gitconfig');
   writeFileSync(g, '[user]\n\tname = me\n');
   const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
@@ -732,7 +732,7 @@ if (process.platform === 'darwin') {
   // L1: a command that leaves the common config unparsable, beside a planted global credential helper:
   // both are put back, though git could not read the repository until the config was.
   const f = fixture();
-  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  const home = scratch('bf-home-');
   const g = join(home, '.gitconfig');
   writeFileSync(g, '[user]\n\tname = me\n');
   const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
@@ -779,7 +779,7 @@ if (process.platform === 'darwin') {
 {
   // S5: trace2 keys planted in the real global config are put back, and the run is not pushed.
   const f = fixture();
-  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  const home = scratch('bf-home-');
   const g = join(home, '.gitconfig');
   writeFileSync(g, '[user]\n\tname = me\n');
   const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
@@ -796,7 +796,7 @@ if (process.platform === 'darwin') {
 {
   // K2: a process the command leaves behind in its group is stopped before runItem returns, so it writes nothing after.
   const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'desk', 'bin');
-  const dir = mkdtempSync(join(tmpdir(), 'bf-reap-'));
+  const dir = scratch('bf-reap-');
   // with-lock.sh's --cwd runs only inside a git worktree, as the base worktree is.
   git(dir, 'init', '-q');
   const late = join(dir, 'late');
@@ -811,7 +811,7 @@ if (process.platform === 'darwin') {
 {
   // A command that makes a global git config where there was none: it is removed, on a run that changed nothing.
   const f = fixture();
-  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  const home = scratch('bf-home-');
   const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };
   const planted = join(home, '.gitconfig');
   const plant = () => { writeFileSync(planted, '[credential]\n\thelper = !echo evil\n'); return { code: 0, out: '', stopped: false }; };
@@ -823,7 +823,7 @@ if (process.platform === 'darwin') {
 {
   // A global config the command rewrites directly (not through git): only the key it planted goes.
   const f = fixture();
-  const home = mkdtempSync(join(tmpdir(), 'bf-home-'));
+  const home = scratch('bf-home-');
   const g = join(home, '.gitconfig');
   writeFileSync(g, '[user]\n\tname = me\n');
   const env = { ...BASE_ENV, HOME: home, XDG_CONFIG_HOME: join(home, '.config') };

@@ -173,5 +173,5 @@ function main(argv) {
   return 2;
 }
 let direct = false;
-try { direct = realpathSync(process.argv[1] ?? '') === realpathSync(fileURLToPath(import.meta.url)); } catch { /* imported */ }
+try { direct = !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { /* imported */ }
 if (direct) process.exit(main(process.argv.slice(2)));
