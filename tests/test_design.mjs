@@ -734,6 +734,11 @@ const noBrowserRender = () => ({ code: 6, out: "desk-design: no browser to rende
 const i1 = prepare(hIssue, { root: iRoot, dir: DIR, ref: 'origin/main', state: DSTATE, refs: refsFor(onRefs.text, iRoot, DIR), renderDir: noBrowserRender });
 t('DS-1291 AC7 prepare: no browser parks, naming it and the Claude Design link', `${i1.park?.startsWith('design not rendered, so no worker was spawned to build DS-1301 from a guess: no browser to render the design with: chromium not found')} ${i1.park?.includes('Its Claude Design link is https://claude.ai/design/p/refs1')} ${i1.park?.includes('until then')}`, 'true true false');
 const iOther = prepare(hIssue, { root: iRoot, dir: DIR, ref: 'origin/main', state: DSTATE, refs: refsFor(onRefs.text, iRoot, DIR), renderDir: () => ({ code: 4, out: 'desk-design: not rendered: board "A" painted nothing' }) });
+const unusedRenders = [];
+const i2Root = clone('design-i2');
+const unusedIssue = { key: 'DS-1303', text: '## Design\nhttps://claude.ai/design/p/refs1\nThis ticket uses no board from it.\n' };
+const nb2 = prepare(unusedIssue, { root: i2Root, dir: DIR, ref: 'origin/main', state: DSTATE, refs: refsFor(unusedIssue.text, i2Root, DIR), renderDir: (abs) => { unusedRenders.push(abs); return noBrowserRender(); } });
+t('DS-1291 prepare: a link the ticket uses no board from is not rendered, so no browser does not park it', `${nb2.park} ${unusedRenders.length}`, 'null 0');
 t('DS-1291 AC6 prepare: any other render failure parks too, naming it and the link', [iOther.park?.startsWith('design not rendered, so no worker was spawned to build DS-1301 from a guess: docs/design/DS-1300/ did not render (not rendered: board "A" painted nothing)'), iOther.park?.includes('Its Claude Design link is https://claude.ai/design/p/refs1'), iOther.park?.includes('Once it renders (desk-design render), requeue DS-1301')].join(' '), 'true true true');
 // AC8: a design on no ref, in no tracked copy and in no snapshot parks before any build, naming the ref, link and fetch error.
 const nowhere = { key: 'DS-1302', text: '## Design\nhttps://claude.ai/design/p/nowhere\n', fields: { parent: { key: 'DS-1287', fields: { issuetype: { name: 'Epic' } } } } };
@@ -748,7 +753,9 @@ const jRoot = clone('design-j');
 const jLinks = (ref) => JSON.stringify(publishedLinks(jRoot, onRefs.text, ref, { dir: DIR }));
 t('DS-1291 AC5 publishedLinks: a design on a ref is named by its folder and ref', jLinks('origin/main'), JSON.stringify({ designs: [{ folder: 'DS-1300', ref: 'refs/desk/designs/DS-1300' }], dir: DIR }));
 put(join(jRoot, DIR, 'DS-1300/notes.md'), 'tracked\n'); git(jRoot, 'add', '-A'); git(jRoot, 'commit', '-q', '-m', 'track');
-t('DS-1291 AC5 publishedLinks: a folder the base tracks is not unpacked over', jLinks('HEAD'), JSON.stringify({ designs: [], dir: DIR }));
+t('DS-1291 AC5 publishedLinks: a folder the base tracks only other files in is still fetched', jLinks('HEAD'), jLinks('origin/main'));
+put(join(jRoot, DIR, 'DS-1300/source.json'), JSON.stringify({ url: 'https://claude.ai/design/p/refs1' })); git(jRoot, 'add', '-A'); git(jRoot, 'commit', '-q', '-m', 'save');
+t('DS-1291 AC5 publishedLinks: a design saved on the base is not unpacked over', jLinks('HEAD'), JSON.stringify({ designs: [], dir: DIR }));
 t('DS-1291 AC5 publishedLinks: a ticket linking no design names none', JSON.stringify(publishedLinks(jRoot, 'No UI.', 'origin/main', { dir: DIR }).designs), '[]');
 
 // ---- the command line, reading config §2 Design canvases directory ----

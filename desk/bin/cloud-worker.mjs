@@ -17,7 +17,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
-import { repoStateOf, configValues, isNone, rowValue } from './desk-env.mjs';
+import { repoStateOf, configValues, isNone, rowValue, shellQuote as shq } from './desk-env.mjs';
 import { parseCommandItem, parseServicePort } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
@@ -370,7 +370,6 @@ const lfsStep = (lfs) => (lfs ? [LFS_PULL, ''] : []);
 // the repo's Design canvases directory `dir`) is fetched and unpacked with git alone, the directory
 // excluded from git first so nothing of it is committed.
 // Every path and ref is shell-quoted, so a directory holding a space or a quote unpacks where it says.
-const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 export const designStep = (designs, dir) => (designs?.length && dir ? [
   `Before you read the ticket's design: it is not on any branch, so fetch it. First add the design directory to this clone's exclude file, so nothing of it is committed: \`printf '%s\\n' ${shq(`/${dir}/`)} >> .git/info/exclude\`. Then, for each design:`,
   ...designs.flatMap((d) => [

@@ -57,7 +57,7 @@ import {
   existsSync,
   readFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 
 // A ticket plan-batch placed in the cloud starts as one `claude --cloud` session, with no worktree,
 // preflight or local worker. The session reads nothing from this computer, the tracker included, so
@@ -72,14 +72,15 @@ export function cloudTicketText(ctx, key) {
 }
 // The designs ticket <text> links that are published on design refs, as cloudPrompt's designStep takes
 // them: {designs: [{folder, ref}], dir}, none where the repo saves none or origin cannot be read. A
-// folder the base <ref> tracks is left out: the session's clone reads it from there, and unpacking over
-// it would change tracked files. <dir> is §2 Design canvases directory.
+// folder holding a design saved on the base <ref> (its source.json tracked) is left out: the session's
+// clone reads it from there, and unpacking over it would change tracked files. <dir> is §2 Design
+// canvases directory.
 export function publishedLinks(root, text, ref, { dir: given } = {}) {
   let dir = given ?? null;
   if (!dir) { try { dir = deskDesignDir(); } catch { return { designs: [], dir: null }; } }
   try {
     const refs = refsFor(text, root, dir);
-    const designs = copiesOf(text, { root, dir, ref, refs }).filter((c) => c.ref && !tracksOn(root, ref, c.copy))
+    const designs = copiesOf(text, { root, dir, ref, refs }).filter((c) => c.ref && !tracksOn(root, ref, posix.join(c.copy, 'source.json')))
       .map((c) => ({ folder: c.ref.split('/').pop(), ref: c.ref }));
     return { designs: [...new Map(designs.map((d) => [d.ref, d])).values()], dir };
   } catch { return { designs: [], dir }; }

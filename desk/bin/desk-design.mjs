@@ -1524,16 +1524,17 @@ export function checkTicket(issue, { root, dir, ref = baseRef(root), state, refs
 // screens are already of that version. -> {fetched, rendered, warnings, park}: `park` is the question
 // when a linked design has no copy anywhere, or a copy cannot be rendered (no browser is renderDir's
 // exit 6), and the worker must not build from a guess. A Design-section link the ticket uses no board
-// from (usesNoBoard) needs no copy.
+// from (usesNoBoard) needs no copy and is not rendered.
 export function prepare(issue, { root, dir, ref, state, refs, renderDir }) {
   const key = issue.key;
   const text = plainText(issue.text ?? issue.fields?.description);
   const section = designSection(text);
   const inSection = new Set(claudeDesignLinks(section).map(canonicalUrl));
   const warnings = [];
-  const copies = readCopies(text, { root, dir, ref, state, refs, warn: (m) => warnings.push(m) });
+  const unused = (url) => inSection.has(canonicalUrl(url)) && usesNoBoard(section, url, key);
+  const copies = readCopies(text, { root, dir, ref, state, refs, warn: (m) => warnings.push(m) }).filter((c) => !unused(c.url));
   const out = { fetched: copies.filter((c) => c.ref).map((c) => `${c.copy} from ${c.ref}`), rendered: [], warnings, park: null };
-  const missing = copies.filter((c) => !c.copy && !(inSection.has(canonicalUrl(c.url)) && usesNoBoard(section, c.url, key)));
+  const missing = copies.filter((c) => !c.copy);
   if (missing.length) {
     const looked = `${DESIGN_REFS}${designFolderOf(issue)}`;
     const why = [refs?.error ? `fetching the design refs failed: ${refs.error}` : null, ...warnings].filter(Boolean).join('; ') || `origin's design refs hold no copy of it (${refs ? 'fetched' : 'not read'})`;
