@@ -145,7 +145,7 @@ t('AC1 step: while the auto-release holds its lock, nothing is judged', [out.lin
 rmSync(join(d1, 'release.lock.d'), { recursive: true });
 let since = null;
 out = watchRelease({ dir: d1, src: S, home: h1, at: new Date(T0 + 3 * H), rowsFor: (o) => { since = o.since; return clean(); } });
-t('AC1 step: a closed window is judged and said', [readWatch(d1).judged[R].verdict, out.lines.length, /clean: 10 ticket\(s\), fix tries 1\.00, parked hours 2\.0/.test(out.lines[0])], ['clean', 1, true]);
+t('AC1 step: a closed window is judged and said', [readWatch(d1).judged[R].verdict, out.lines.length, /clean: 10 ticket\(s\), fix tries 1\.00, median parked hours 2\.0/.test(out.lines[0])], ['clean', 1, true]);
 t('AC1 step: the rows reach back as far as the lever evaluation reads, for tickets that queued long before', (T0 + 3 * H - since) / (24 * H), 180);
 const v1 = readWatch(d1).judged[R];
 t('DS-1471 AC5: the stored verdict names the tickets on each side, so it can be replayed', [v1.now.keys.length, v1.before.keys.length, v1.before.keys.every((k) => before.some((r) => `o__app ${r.key}` === k))], [10, 10, true]);
