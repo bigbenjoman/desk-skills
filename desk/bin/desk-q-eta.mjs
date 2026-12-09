@@ -466,6 +466,12 @@ export const blockersFact = (issue) => (issue?.fields?.issuelinks ?? [])
 const LANDS = /^(done|fixed)$/i;
 export const closedUnlanded = (b) => b?.category === 'done' && typeof b.resolution === 'string' && !!b.resolution.trim() && !LANDS.test(b.resolution.trim());
 
+// Whether a blocker record `b` not Done in Jira has landed by git all the same, from blockerTruth `truth`:
+// a PR naming it is on the base and none is left open. An epic never lands so: each slice's promotion
+// names it long before its last child lands, so it lands only through its epic PR. The one rule admit
+// (intake.mjs holdsFor, landedOutside) and the pass (pass/parks.mjs outsideLanded) both read.
+export const openLanded = (b, truth) => !isEpic({ name: b?.type }) && truth?.onBase === true && !truth.open?.length;
+
 // A ticket's blockers split from those that are its own epic: its Jira parent epic (`epicKey`) or the
 // epic its batch runs (`batchEpic`). An epic is Done only once its children are, so a link to it would
 // hold the ticket for ever: it is ignored, and reported. -> {blockers, own: [key]}
