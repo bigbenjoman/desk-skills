@@ -112,8 +112,9 @@ t('DS-1192 AC5 every phase\'s report action goes through the cause router', /rep
   t('DS-1192 one whose push waits on the preview slot waits on nobody', holdCause(/the pass's push of them \$\{slot\.wait\}/), 'slot');
   t('DS-1192 one another process works in is the person\'s step', holdCause(/is the working directory of/), 'step');
   const refused = src['pass.mjs'].split('\n').filter((l) => /return worktreeHold\(.*was refused/.test(l));
+  // Three: the lease push of a rebased head, the plain push of a rebased head with origin's automatic merges merged in (DS-1428), and the plain push.
   t('DS-1192 a refused push of its last worker\'s commits, with a lease or without, is said by why it was refused',
-    j([refused.length, refused.every((l) => /, pushCause\((forced|pushed)\)\);$/.test(l))]), j([2, true]));
+    j([refused.length, refused.every((l) => /, pushCause\((forced|plain|pushed)\)\);$/.test(l))]), j([3, true]));
   t('DS-1192 one that got no answer or a 5xx is a re-run, as the next pass pushes again; any other refusal is the person\'s step',
     /const pushCause = \(r\) => \(r\.unreached \|\| transientPush\(r\.out\) \? 'rerun' : 'step'\);/.test(src['pass.mjs']), true);
 }

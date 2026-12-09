@@ -69,6 +69,9 @@ const f = logFacts(one);
 t('a denial counts once, by its event or its tool result', JSON.stringify(f.denials), '{"git stash":1,"sed":1,"Write":1}');
 t('a failed tool call that is not a denial is not counted', Object.values(f.denials).reduce((a, b) => a + b, 0), 3);
 t('a park the worker printed is counted', f.parks, 1);
+const timed = logFacts(JSON.stringify({ type: 'assistant', timestamp: '2026-12-07T20:07:00.000Z', message: { content: [{ type: 'text', text: 'AUTOPILOT_PARK: which price?' }] } }));
+t('DS-1471: a park carries the time of its log line, and null where the line has none',
+  JSON.stringify([timed.parkRecords.map((p) => p.at), f.parkRecords.map((p) => p.at)]), '[["2026-12-07T20:07:00.000Z"],[null]]');
 t('a Stage 4b entry is a review round', f.reviewRounds, 1);
 t('a reading with no window is unreadable, not zero', `${f.readings.length} ${f.badReadings}`, '1 1');
 t('commandKey: gh with its subcommand', commandKey('Bash', { command: 'gh api repos/x' }), 'gh api');
@@ -361,7 +364,7 @@ t('per-ticket AC2: rows plus carried_in equal the aggregate and the printed tota
 utimesSync(old1, (NOW - 12 * DAY_MS) / 1000, (NOW - 12 * DAY_MS) / 1000);
 const p1 = rowOf('P-1');
 const FIELDS = ['slug', 'batch', 'key', 'type', 'lane', 'size', 'admitted_at', 'merged_at', 'state', 'cost', 'cost_complete', 'input', 'output',
-  'preflight_cost', 'runs', 'unknown_runs', 'starts', 'fix_tries', 'parks', 'parks_by_class', 'review_rounds', 'denials', 'denials_by_command',
+  'preflight_cost', 'runs', 'unknown_runs', 'starts', 'fix_tries', 'parks', 'parks_by_class', 'park_records', 'review_rounds', 'denials', 'denials_by_command',
   'ci_reds', 'ci_reds_by_job', 'desk_commits', 'start_records', 'login', 'pin', 'pin_mismatch'];
 t('per-ticket AC3: every row holds every field', pt.rows.every((r) => FIELDS.every((k) => k in r)), true);
 t('per-ticket AC3: identity, type, lane, size, admitted and login', `${p1.slug} ${p1.key} ${p1.type} ${p1.lane} ${p1.size} ${p1.admitted_at === tickets[liveQ]['P-1'].added_at} ${p1.login}`, 'o__r P-1 Story A M true work');
@@ -371,6 +374,8 @@ t('per-ticket AC3: cost, tokens and starts', `${p1.cost.toFixed(3)} ${p1.input} 
 t('per-ticket AC3: preflight dollars are in the cost and on their own', `${rowOf('P-4').preflight_cost.toFixed(2)} ${rowOf('P-4').cost.toFixed(3)}`, '0.20 2.682');
 t('per-ticket AC3: fix tries, a capture not a try', p1.fix_tries, 1);
 t('per-ticket AC3: parks by class', JSON.stringify(p1.parks_by_class), '{"missing decision":1,"runner or resource":1}');
+t('DS-1471: each park is recorded with its class, and its time where the log line carries one',
+  JSON.stringify(p1.park_records.map((p) => p.class).sort()), '["missing decision","runner or resource"]');
 t('per-ticket AC3: Stage 4b rounds and permission denials', `${p1.review_rounds} ${p1.denials} ${JSON.stringify(p1.denials_by_command)}`, '1 1 {"gh api":1}');
 t('per-ticket AC3: CI reds on its own branch only', `${p1.ci_reds} ${JSON.stringify(p1.ci_reds_by_job)} ${rowOf('P-2').ci_reds}`, '2 {"test":2} 0');
 t('per-ticket AC3: distinct desk commits and the levers and claude version of each start',
