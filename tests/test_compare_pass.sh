@@ -234,6 +234,25 @@ fieldtree held3 'hold: { cause: "test-lock", holders: [{ cmd: "bash tests/run.sh
 cmp "$T/held1" "$T/held3"
 check "issue-1598 a test-lock holder's age read on one tree only is listed" '[ $rc = 1 ] && echo "$out" | grep -qxF "  queue A-1 hold.holders.0.heldS: base <STAMP:number>, head null"'
 
+# A shared usage probe's age in seconds alone, a second older on one tree, as a pass reads it under load;
+# and one a hundred seconds older.
+probeage(){ fieldtree "$1" "why: \"the shared probe, started $2s ago, gave no answer\"" "usage: the shared probe, started $2s ago, gave no answer"; }
+probeage age1 154; probeage age2 155; probeage age3 254
+cmp "$T/age1" "$T/age2"
+check "base-red DS-1287 an age in seconds a second apart between the trees is not reported" "$same0"
+cmp "$T/age1" "$T/age3"
+check "base-red DS-1287 an age in seconds a hundred seconds apart is still listed" '[ $rc = 1 ] && echo "$out" | grep -qF "output head: usage: the shared probe, started 254s ago"'
+
+# A hold worked out from now as a pass does it, half an hour on, reached 16 seconds into the run on a
+# head slowed as a loaded machine slows it (Atomics.wait sleeps without spending CPU); and one worked
+# out an hour on there.
+slowhold(){ fieldtree "$1" "held: (Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, $2), new Date(Date.now() + $3 * 60e3).toISOString())" "held until \${q.tickets['A-1'].held}"; }
+slowhold hold1 0 30; slowhold hold2 16000 30; slowhold hold3 16000 60
+cmp "$T/hold1" "$T/hold2"
+check "base-red DS-1287 a time worked out from now later in a run that took longer on one tree is not reported" "$same0"
+cmp "$T/hold1" "$T/hold3"
+check "base-red DS-1287 a time worked out differently in that slower run is still listed" '[ $rc = 1 ] && echo "$out" | grep -qF "output head: held until "'
+
 # Each tree's commit abbreviated as the pass prints it: one of them all digits, as one in about 70 is.
 mktree shabase running running 1 ' at origin/main 332065893'
 mktree shahead running running 1 ' at origin/main 4a1f0c2e9'
