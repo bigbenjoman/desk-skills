@@ -55,7 +55,7 @@ import { questionKey, entryKey } from '../not-now.mjs';
 import { normaliseLine } from '../evidence.mjs';
 import { claimed, ownPark, clearsKeys, typedKey, KEYED_WAITS } from '../reconcile-modes.mjs';
 import { releaseLanded, closeSuperseded, adoptPr, adoptedOf, notDeskPr, dropWorktree, supersedingPr, prTicket, ranId, RELEASE_LANDED, CLOSE_SUPERSEDED, ADOPT_PR,
-  CLOSE_GRANT, DROP_WORKTREE,
+  CLOSE_GRANT, DROP_WORKTREE, BASE_FORMAT,
   linkMirror, blockedByLines, LINK_MIRROR, LINK_GRANT, MIRROR_EVERY_MS, MIRROR_WALK_MAX } from './settle.mjs';
 import { projectOf } from '../link-requests.mjs';
 import { DEAD_ROOTS_ROW, personMoves } from '../wait-graph.mjs';
@@ -77,6 +77,7 @@ export const RECOMMENDS = Object.freeze({
   [RELEASE_LANDED]: 'release its hold: every blocker it waits on is on the base',
   [CLOSE_SUPERSEDED]: 'close its PR unmerged: another PR for <KEY> merged and supersedes it',
   [LINK_MIRROR]: '<OPTION> by hand with desk-jira, so its Blocks links match its "Blocked by" lines, or change the line',
+  [BASE_FORMAT]: 'run the base\'s format or codegen command (config §4) by hand on <KEY>, then commit and push it: its red checks are ones that run fixes',
   [ADOPT_PR]: '<OPTION> by hand: first queue.mjs set <KEY> with result.pr and branch as the kept PR’s, and draft_pr=null where it names the other, then gh pr close the other unmerged; the PR kept holds every commit of the one closed',
   [DROP_WORKTREE]: 'remove its worktree and branch by hand (git worktree remove, then git branch -D): <KEY> is finished and its worktree holds nothing a remote lacks',
 });
