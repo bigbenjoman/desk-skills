@@ -214,6 +214,10 @@ worker: at its worktree root, left in place, `phase-7-post.md`):
 - `codex`: with the codex lever on, `{"finder": "<model>:<effort>", "refuter": "<model>:<effort>"}`
   as `desk-codex settings` prints them, and `login` and `subscription` (Phase 0); left out otherwise.
   Where a codex seat ran, `subscription` is required: the script refuses the file without it.
+  `ran`: `{"finder": "<model>", "refuter": "<model>"}`, each the model its calls' `desk-codex: ran
+  <model> at <effort>` line names (left out where none printed one). A finder that ran another model
+  than `finder` names is a dead codex seat, and a refuter that did refutes nothing (Phases 3 and 4):
+  the script refuses the file otherwise.
 - `seats`: every seat dispatched, Bea and simplicity included, each `ran` or `died` (Phase 3). The
   `codex` seat's `vendor` is the `<v>` of any `vendor <v>` desk-codex printed.
 - `reason`, on a seat that died, says why, where known (`"timed out"`).

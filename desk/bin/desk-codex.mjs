@@ -17,6 +17,14 @@
 // `desk-codex: timed out after <n>s` on stderr, exit 124: the review records that seat as died.
 // A worker can pass no codex flag through this: only a role, --cd and the prompt.
 //
+// After each call on Codex it reads the call's own session log in the login's folder and says on stderr
+// `desk-codex: ran <model> at <effort>` (or that codex reported none), which the review records as the
+// model that ran, and `desk-codex: allowance <the login's weekly reading>`. Both go, with the role, the
+// checkout's head and the model configured, in the state directory's codex-review-calls.jsonl
+// (codex-usage.mjs logReviewCall), never into the review's PR text. A call whose log names a model other
+// than the one the row names for its role has failed, whatever it answered: it says so, exit 77, and the
+// review records the seat as died with that reason.
+//
 // With a subscriptions file, each probe runs on the repo's reviews subscription: its reviewer pin in
 // the file's Repos table, else this computer's reviews default, the Codex default (codex-login.mjs),
 // with CODEX_HOME set for it. The probe records that subscription for the checkout it runs from, and
@@ -39,7 +47,8 @@
 // is a wait, exit 76, as a subscription at its limit is: the review never moves to Codex.
 //
 // Exit: 0 answered · codex's (or claude's) own non-zero exit · 124 timed out · 75 no login can take it ·
-// 76 the review waits for its subscription · 2 usage · 3 lever off or §3 refuses.
+// 76 the review waits for its subscription · 77 codex ran another model than the row names · 2 usage ·
+// 3 lever off or §3 refuses.
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -52,6 +61,7 @@ import { secretDenies } from './bench.mjs';
 import { keyDenies } from './worker-endpoint.mjs';
 import { reviewWaitQuestion } from './review-wait.mjs';
 import { cdAndPrompt, claudeReviewCall, diffFiles, finderRun, readOnlyCall, reportCall } from './codex-exec.mjs';
+import { allowanceWords, codexHome, logReviewCall, reviewCallEvidence } from './codex-usage.mjs';
 
 // The model a Claude login reviews at; its effort is the role's from config §3b Codex review.
 const CLAUDE_REVIEW_MODEL = 'opus';
@@ -178,6 +188,7 @@ function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], 
   if (pick.runner === 'claude') say(`vendor ${vendor()}`);
   const refuse = (m) => (!m.trim() ? 'with no final message' : role === 'probe' && !m.includes('CODEX_OK') ? 'without CODEX_OK' : null);
   const given = pick.runner === 'claude' && role === 'finder' ? withDiff(prompt, cd, base) : { prompt, dir: null };
+  const since = Date.now();
   const call = pick.runner !== 'claude' ? readOnlyCall({ prompt, cd, model, effort, env: pick.env, timeout: cfg.timeout })
     : claudeReviewCall({ prompt: given.prompt, cd, model, effort, deny: credentialDenies(), env: pick.env, timeout: cfg.timeout, go: pick.sub.tool === GO ? { keyFile: pick.sub.dir, model: pick.sub.model } : null });
   call.finally(() => { if (given.dir) rmSync(given.dir, { recursive: true, force: true }); }).then((r) => {
@@ -187,9 +198,32 @@ function run(role, prompt, cd, at = role === 'probe' ? cfg.refuter : cfg[role], 
       waitExit(r.error ? `could not start claude (${r.error})` : r.refused ? `could not start: ${r.refused}` : 'answered that it is at its usage limit (HTTP 429)');
     }
     const answered = reportCall(r, { say, timeout: cfg.timeout, label: `${role}, ${model} at ${effort}`, refuse, tool: tool() });
-    writeRecord(answered);
-    if (answered && role === 'probe') say(describe());
+    const ok = pick.runner === 'claude' || r.error ? answered : observed(role, { model, effort }, cd, since, answered);
+    writeRecord(ok);
+    if (ok && role === 'probe') say(describe());
   });
+}
+
+// A Codex call's evidence, said on stderr and logged in the state directory: the model its session log
+// says it ran and its login's weekly allowance after it. Where that model is not `want.model`, the one
+// config §3b Codex review names for the role, an answered call has failed: exit 77.
+//   -> whether the call still counts as answered
+const headOf = (wt) => { const r = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: wt, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); return r.status === 0 ? r.stdout.trim() : null; };
+function observed(role, want, cd, since, answered) {
+  const wt = cd ?? process.cwd();
+  const dir = codexHome(pick.env);
+  const { ran, allowance } = reviewCallEvidence({ dir, wt, since });
+  const mismatch = answered && ran.model != null && ran.model !== want.model;
+  say(ran.model ? `ran ${ran.model}${ran.effort ? ` at ${ran.effort}` : ''}` : `ran a model codex did not report (${ran.why})`);
+  say(`allowance ${allowanceWords(allowance)}`);
+  let state = null;
+  try { state = E.stateDir(); } catch { /* unlogged: stderr still says it */ }
+  if (state) logReviewCall(state, { at: new Date().toISOString(), slug: repo(), role, checkout: checkout(), head: headOf(wt), login: onLogin(), dir, subscription: pick.label ?? null,
+    want: want.model, want_effort: want.effort, ran: ran.model, ran_effort: ran.effort, answered, mismatch, allowance });
+  if (!mismatch) return answered;
+  say(`codex ran ${ran.model}, not ${want.model}, the model config §3b Codex review names for the ${role === 'probe' ? 'refuter' : role}: this call failed (record the seat as died, "ran ${ran.model}, not ${want.model}")`);
+  process.exitCode = 77;
+  return false;
 }
 
 const [role, ...rest] = process.argv.slice(2);

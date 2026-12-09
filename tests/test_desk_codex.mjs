@@ -59,6 +59,12 @@ case "$(cat "${T}/mode")" in
   long) head -c 300000 /dev/zero | tr '\\0' a > "$out" ;;
   stdin) if IFS= read -r line; then echo "STDIN:$line" > "$out"; else echo "NO STDIN" > "$out"; fi ;;
   fail) echo "You've hit your usage limit." >&2; exit 1 ;;
+  logged) wd="$PWD"; m=""; prev=""
+    for a in "$@"; do [ "$prev" = --cd ] && wd="$a"; [ "$prev" = -m ] && m="$a"; prev="$a"; done
+    [ -s "${T}/ranmodel" ] && m="$(cat "${T}/ranmodel")"
+    d="$CODEX_HOME/sessions/2026/12/09"; mkdir -p "$d"; now="$(date +%s)"
+    printf '{"type":"session_meta","payload":{"cwd":"%s"}}\\n{"type":"turn_context","payload":{"model":"%s","effort":"low"}}\\n{"timestamp":"%s","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":12,"window_minutes":300,"resets_at":%s},"secondary":{"used_percent":42,"window_minutes":10080,"resets_at":%s},"plan_type":"pro"}}}\\n' "$wd" "$m" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$((now + 3600))" "$((now + 86400))" > "$d/rollout-$$-$RANDOM.jsonl"
+    printf 'FINAL ANSWER\\n' > "$out" ;;
 esac
 `);
 chmodSync(fake, 0o755);
@@ -92,7 +98,7 @@ const env = (cfg) => {
   // No subscriptions file, whatever this computer has: the call keeps the caller's environment
   // (test_codex_login.mjs covers the subscriptions).
   return { ...e, PATH: `${join(T, 'bin')}:${process.env.PATH}`, DESK_CONFIG: cfg, DESK_AUTOPILOT_STATE: join(T, 'state'),
-    DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md') };
+    DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md'), CODEX_HOME: join(T, 'codex-home') };
 };
 const codex = (args, { cfg = ON, input } = {}) => {
   rmSync(join(T, 'calls'), { force: true });
@@ -182,6 +188,32 @@ mode('fail');
 r = codex(['refuter', 'x']);
 t('a failed call exits with codex\'s code and names its error', [r.status, /usage limit/.test(r.err), r.out], [1, true, '']);
 
+// DS-1451: the model each call ran, read from codex's own session log, and its login's weekly allowance.
+const calls = join(T, 'state', 'codex-review-calls.jsonl');
+const lastCall = () => readFileSync(calls, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).at(-1);
+mode('logged');
+rmSync(join(T, 'ranmodel'), { force: true });
+r = codex(['finder', '--cd', T, 'Read the review brief in b.txt']);
+t('DS-1451 AC2 the finder runs on its model and says the model its session log names', [r.status, pair('-m'), /desk-codex: ran m-find at low\n/.test(r.err)], [0, 'm-find', true]);
+t('DS-1451 AC4 it says the login\'s weekly allowance after the call', /desk-codex: allowance weekly 42% used, resets \d{4}-\d\d-\d\dT/.test(r.err), true);
+let call = lastCall();
+t('DS-1451 AC2 AC4 the call is logged with its role, checkout, the model named and the model that ran, and the allowance',
+  [call.role, call.want, call.ran, call.mismatch, call.answered, call.allowance.used, call.allowance.why], ['finder', 'm-find', 'm-find', false, true, 42, null]);
+r = codex(['refuter', '--cd', T, 'Refute: a.ts:1']);
+t('DS-1451 AC2 the refuter runs on its own model, and that is the one logged', [r.status, pair('-m'), lastCall().role, lastCall().ran], [0, 'm-ref', 'refuter', 'm-ref']);
+writeFileSync(join(T, 'ranmodel'), 'gpt-other');
+r = codex(['finder', '--cd', T, 'x']);
+t('DS-1451 AC3 a call whose log names another model has failed, exit 77, saying which and to record the seat as died',
+  [r.status, /codex ran gpt-other, not m-find, the model config §3b Codex review names for the finder: this call failed \(record the seat as died/.test(r.err)], [77, true]);
+call = lastCall();
+t('DS-1451 AC3 the log marks it a mismatch, with the allowance still read', [call.ran, call.mismatch, call.allowance.used], ['gpt-other', true, 42]);
+t('DS-1451 AC3 and the probe record does not stand for it', JSON.parse(readFileSync(record, 'utf8')).ok, false);
+rmSync(join(T, 'ranmodel'), { force: true });
+rmSync(join(T, 'codex-home'), { recursive: true, force: true });
+mode('answer');
+r = codex(['refuter', 'x']);
+t('DS-1451 a call with no session log is not failed, and says codex reported no model and no reading', [r.status, /ran a model codex did not report/.test(r.err), /allowance no weekly reading/.test(r.err), lastCall().ran], [0, true, true, null]);
+
 // AC5 and AC8: a passing probe under an hour old stands; a failure never does.
 mode('probe');
 rmSync(record, { force: true });
@@ -227,6 +259,9 @@ r = review(['x']);
 t('DS-857 AC5 a hung lever-off call is ended at the timeout, exit 124, saying timed out', [r.status, r.secs < 10, /timed out after 2s/.test(r.err), r.out], [124, true, true, '']);
 t('DS-857 AC5 codex and its children are gone', [alive(join(T, 'pid')), alive(join(T, 'sleep'))], [false, false]);
 t('DS-857 the review form takes no codex flag', [review(['-m', 'x', 'y']).status, review(['a', '--model', 'b']).status], [2, 2]);
+mode('logged');
+r = review(['--cd', T, 'x']);
+t('DS-1451 AC4 with the lever off a review call says and logs its weekly allowance too', [r.status, /codex-exec: allowance weekly 42% used/.test(r.err), lastCall().role, lastCall().allowance.used], [0, true, 'review', 42]);
 
 // DS-1279: a Claude or OpenCode Go reviewer's call command lines (codex-exec.mjs claudeReviewCall). A fake
 // claude, and a fake node standing in for worker-endpoint.mjs's, record their argv and answer as claude -p

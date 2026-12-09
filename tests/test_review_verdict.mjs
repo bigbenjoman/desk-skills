@@ -79,6 +79,17 @@ const NEEDS_SUB = 'codex.subscription is required where a codex seat ran through
 t('DS-1278 AC6 a codex seat that ran through desk-codex with no subscription is refused', refused(base({ codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low', login: 'login-2' } })), NEEDS_SUB)
 t('DS-1278 AC6 so is one with only the refuter recorded', refused(base({ codex: { refuter: 'gpt-6.1-sol:low' } })), NEEDS_SUB)
 t('DS-1278 AC6 a codex seat that died needs no subscription', refused(base({ seats: [seat('correctness'), { ...seat('codex', 'codex', 'died'), reason: 'timed out' }], codex: { finder: 'gpt-6.1-sol:medium' } })), 'accepted')
+// DS-1451: the model each codex role's calls ran, as desk-codex printed it; another than the row names is a failed seat.
+const ranOn = (ran, o = {}) => base({ codex: { finder: 'gpt-6.1-sol:medium', refuter: 'gpt-6.1-sol:low', subscription: SUB, ran }, ...o })
+t('DS-1451 AC2 the record names the model that ran, and the heading says it', [refused(ranOn({ finder: 'gpt-6.1-sol', refuter: 'gpt-6.1-sol' })), heading(ranOn({ finder: 'gpt-6.1-sol', refuter: 'gpt-6.1-sol' })).endsWith(`· reviewed by subscription ${SUB} · ran gpt-6.1-sol`)].join(), 'accepted,true')
+t('DS-1451 AC3 a codex seat that ran on another model than the finder\'s is refused as a clean seat', refused(ranOn({ finder: 'gpt-5' })),
+  'codex.ran.finder is gpt-5, not gpt-6.1-sol, the model config §3b Codex review names for the finder, so its calls failed (desk-codex exit 77): the codex seat is "status": "died", with the reason desk-codex printed')
+const mismatchDied = ranOn({ finder: 'gpt-5' }, { seats: [seat('correctness'), { ...seat('codex', 'codex', 'died'), reason: 'ran gpt-5, not gpt-6.1-sol' }] })
+t('DS-1451 AC3 recorded as died with the reason, it is accepted, not clean, and the heading says why', [refused(mismatchDied), reads(mismatchDied), heading(mismatchDied).includes('codex (ran gpt-5, not gpt-6.1-sol) seat died')].join(), 'accepted,false,true')
+t('DS-1451 AC3 a refuter on another model refutes nothing', refused(ranOn({ refuter: 'gpt-5' }, { findings: [f()] })),
+  'codex.ran.refuter is gpt-5, not gpt-6.1-sol, the model config §3b Codex review names for the refuter, so its calls failed (desk-codex exit 77): no finding is refuted by codex; those it answered are UNREFUTED')
+t('DS-1451 a ran model that is not one name is refused', refused(ranOn({ finder: 'gpt 5' })), 'codex.ran.finder is the model desk-codex printed its finder calls ran ("desk-codex: ran <model> at <effort>")')
+t('DS-1451 an unknown ran role is refused', refused(ranOn({ probe: 'x' })), 'unknown field codex.ran.probe')
 t('DS-1278 AC6 with the codex lever off (no codex settings recorded) none is required', refused(base()), 'accepted')
 // DS-1279 AC1: a Claude or Go reviewer's cold-read seat is same-vendor, read the diff, and names its subscription.
 for (const [vendor, sub] of [['claude', '#2 Claude Ultra'], ['opencode-go', '#7 OpenCode Go Plus']]) {

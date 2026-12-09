@@ -469,6 +469,33 @@ t('red CI for the evaluation is one list call, no per-run view', [ghCalls, liste
   t('a parked ticket whose only round was lost, with no findings file, is a gap, not clean', got[2], null);
   t('a carried line does not clear a lost round', got[3], null);
   t('a parked ticket with no rounds and no notes counts none', got[4], 0);
+
+  // DS-1451: the codex seat's figures, summed over the rounds that printed them; none printed is no figure.
+  const seatOf = (o) => ({ codex: o });
+  put('X-1', [line(H1, 1, 'self', seatOf({ runs: 1, p0_p1: 1, unique: 1, confirmed: 3 })), line(H2, 1, 'pr', seatOf({ runs: 1, p0_p1: 0, unique: 1, confirmed: 1 })),
+    line(H2, 2, 'pr', { from: H1, carried: true, ...seatOf({ runs: 1, p0_p1: 5, unique: 5, confirmed: 5 }) })], []);
+  put('X-2', [line(H1, 1)], []);
+  const x = withOutcomes(['X-1', 'X-2'].map((key) => ({ key, batch: 'gaps', state: 'parked', merged_at: null })), [{ name: 'gaps', state: st }]).rows
+    .map((r) => [r.codex_runs, r.codex_p0_p1, r.codex_unique, r.codex_confirmed]);
+  t('DS-1451 AC1 a ticket\'s codex runs, confirmed P0 and P1, unique and confirmed findings are its rounds\' sums, a carried line left out', x[0], [2, 1, 2, 4]);
+  t('DS-1451 AC1 a ticket whose rounds printed none has no codex figure, never 0', x[1], [null, null, null, null]);
+}
+{
+  // DS-1451 AC1: the codex lever's own guardrails read the on arm's rate over the off arm's, worse below 0.8.
+  const { guardrailEstimates, GUARDS } = await import('../desk/bin/levers-evaluate.mjs');
+  const cRow = (on, runs, p0p1, unique, confirmed) => ({ slug: 'acme__c', on, codex_runs: runs, codex_p0_p1: p0p1, codex_unique: unique, codex_confirmed: confirmed });
+  const arm = (on, n, f) => Array.from({ length: n }, (_, i) => cRow(on, ...f(i)));
+  const names = ['codex-p0-p1', 'codex-unique-share'];
+  t('DS-1451 AC1 both are floors at 0.8', names.map((k) => [GUARDS[k].kind, GUARDS[k].below, GUARDS[k].margin]), [['ratio', true, 0.8], ['ratio', true, 0.8]]);
+  const same = [...arm(true, 45, (i) => [2, i % 2, 1, 4]), ...arm(false, 45, (i) => [2, i % 2, 1, 4])];
+  const ok = guardrailEstimates(same, { seed: 's', minN: 40, names });
+  t('DS-1451 AC1 an on arm finding as much as the off arm reads within the limit', ok.map((g) => [g.name, g.est, g.status]), [['codex-p0-p1', 1, 'ok'], ['codex-unique-share', 1, 'ok']]);
+  const fewer = [...arm(true, 45, () => [2, 0, 0, 4]), ...arm(false, 45, () => [2, 2, 2, 4])];
+  const bad = guardrailEstimates(fewer, { seed: 's', minN: 40, names });
+  t('DS-1451 AC1 an on arm whose Codex seat finds and alone finds far less is breached', bad.map((g) => [g.name, g.est, g.status]), [['codex-p0-p1', 0, 'breached'], ['codex-unique-share', 0, 'breached']]);
+  const more = [...arm(true, 45, () => [2, 2, 2, 4]), ...arm(false, 45, (i) => [2, i % 2, i % 2, 4])];
+  t('DS-1451 AC1 one finding more is never worse', guardrailEstimates(more, { seed: 's', minN: 40, names }).map((g) => g.status), ['ok', 'ok']);
+  t('DS-1451 a ticket with no codex figure is left out, not read as 0', guardrailEstimates([...same, ...arm(true, 10, () => [null, null, null, null])], { seed: 's', minN: 40, names }).map((g) => g.est), [1, 1]);
 }
 {
   // A red main its workflow has since gone green on is not counted against the ticket.

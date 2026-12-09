@@ -7,7 +7,8 @@
 // name no account, so a reading is the login's whose folder it was read from. Nothing here reads
 // auth.json; logins.mjs codexAccount reads only the id_token's payload (email and plan), never the
 // access or refresh token.
-import { closeSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { join } from 'node:path';
 import * as zlib from 'node:zlib';
 import { subscriptionsPath } from './desk-env.mjs';
@@ -150,6 +151,42 @@ export function readCodexUsage({ login, now = Date.now() }) {
   const out = { ...best, none: [...best.none] };
   for (const k of KEYS) if (out[k] && out[k].resetsAt * 1000 <= now) out[k] = null;
   return out;
+}
+
+// The weekly allowance reading of the Codex folder `dir`, as a review call logs it: the share used, when
+// it resets and whether it is at its limit, read after the call so its own usage is in it. `why` says why
+// there is none: no reading in its logs, a plan with no weekly window, or a window past its reset.
+//   -> { used, resets_at: ISO, limited, at: ISO | null, plan, why: null } | { used: null, ..., why }
+export function weeklyAllowance(dir, now = Date.now()) {
+  const r = readCodexUsage({ login: { dir }, now });
+  const at = r.at == null ? null : new Date(r.at).toISOString();
+  const w = r.seven_day;
+  if (w) return { used: w.used, resets_at: new Date(w.resetsAt * 1000).toISOString(), limited: w.limited, at, plan: r.plan, why: null };
+  const why = r.at == null ? 'no Codex session log under it holds a usage reading' : r.none.includes('seven_day') ? 'its plan has no weekly window' : 'its weekly window has reset since the last reading';
+  return { used: null, resets_at: null, limited: false, at, plan: r.plan, why };
+}
+// That reading in words, for a call's stderr.
+export const allowanceWords = (a) => (a.used == null ? `no weekly reading (${a.why})`
+  : `weekly ${a.used}% used${a.limited ? ', at its limit' : ''}, resets ${a.resets_at}`);
+
+// The Codex folder a call in environment `env` runs on, as codex itself picks it.
+export const codexHome = (env = process.env) => env.CODEX_HOME || join(homedir(), '.codex');
+
+// What one review call on the Codex folder `dir` ran at, and that folder's weekly allowance after it:
+// the model and effort named by the session log of the call's checkout `wt` written since `since` (ms)
+// (codexRanAt), with `why` where no log names them.   -> { ran: { model, effort, why }, allowance }
+export function reviewCallEvidence({ dir, wt, since, now = Date.now() }) {
+  let ran = { model: null, effort: null, why: 'no Codex session log names the call\'s checkout' };
+  try { const log = sessionLog(dir, wt, since); if (log) ran = codexRanAt(readFileSync(log, 'utf8')); } catch { /* no session evidence */ }
+  return { ran, allowance: weeklyAllowance(dir, now) };
+}
+
+// The review calls' log: one JSON line per Codex review call, in the repo's state directory, with the
+// role, the checkout and its head, the login, the model configured and the one that ran, and the weekly
+// allowance reading after it. It stays on this computer: no allowance figure goes into a PR.
+export const reviewCallsPath = (state) => join(state, 'codex-review-calls.jsonl');
+export function logReviewCall(state, rec) {
+  try { mkdirSync(state, { recursive: true }); appendFileSync(reviewCallsPath(state), `${JSON.stringify(rec)}\n`); return true; } catch { return false; }
 }
 
 // Every Codex login with its reading.  -> [{ login, reading }]
