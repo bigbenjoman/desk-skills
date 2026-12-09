@@ -8,7 +8,8 @@
 // What a session's log was read up to is kept in <state>/key-scan.json, so a log is read once however
 // many passes find its worker exited, and a resumed session's new lines are read when it exits again.
 import { readFileSync, statSync, openSync, readSync, closeSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname, basename } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { keyPrefixesIn, isSecret } from '../env-secrets.mjs';
 import { writeJsonAtomic } from '../dir-lock.mjs';
 
@@ -79,8 +80,11 @@ export function callLabel(name, input) {
 // Where each key in stream-json text was printed: the tool call whose result (or own input) held it,
 // the worker's own text, or a log line of no message. -> [{ prefixes, source }], one per source in the
 // order first seen. A result whose call was in an earlier read (a resumed session) is named by its id.
+// A Read call's output also carries the file it read (`file`), for committedFile.
 export function transcriptSources(text) {
   const calls = new Map();
+  const reads = new Map();
+  const files = new Map();
   const found = new Map();
   const note = (source, strings) => {
     const prefixes = [...new Set(strings.flatMap(keyPrefixesIn))];
@@ -94,30 +98,55 @@ export function transcriptSources(text) {
     let o;
     try { o = JSON.parse(line); } catch { note('a log line that is not JSON', [line]); continue; }
     const content = Array.isArray(o?.message?.content) ? o.message.content : [];
-    for (const c of content) if (c?.type === 'tool_use' && c.id) calls.set(c.id, callLabel(c.name, c.input));
+    for (const c of content) {
+      if (c?.type !== 'tool_use' || !c.id) continue;
+      calls.set(c.id, callLabel(c.name, c.input));
+      if (c.name === 'Read' && typeof c.input?.file_path === 'string') reads.set(c.id, c.input.file_path);
+    }
     // A result line's top-level copy of the output (tool_use_result) is the same call's.
     const results = content.filter((c) => c?.type === 'tool_result');
     const callOf = (id) => calls.get(id) ?? `a tool call (${id || 'no id'}) from an earlier part of the log`;
     for (const c of content) {
       if (c?.type === 'tool_use') note(`${callLabel(c.name, c.input)}, in its own input`, strings(c.input));
-      else if (c?.type === 'tool_result') note(`the output of ${callOf(c.tool_use_id)}`, strings(c.content));
+      else if (c?.type === 'tool_result') {
+        note(`the output of ${callOf(c.tool_use_id)}`, strings(c.content));
+        if (reads.has(c.tool_use_id)) files.set(`the output of ${callOf(c.tool_use_id)}`, reads.get(c.tool_use_id));
+      }
       else if (o.type === 'assistant') note('the worker\'s own text', strings(c));
       else note(`a ${o.type || 'log'} message`, strings(c));
     }
     const rest = { ...o, message: o.message ? { ...o.message, content: undefined } : undefined };
     note(results.length === 1 ? `the output of ${callOf(results[0].tool_use_id)}` : `a ${o.type || 'log'} line`, strings(rest));
   }
-  return [...found].map(([source, prefixes]) => ({ prefixes, source }));
+  return [...found].map(([source, prefixes]) => ({ prefixes, source, ...(files.has(source) ? { file: files.get(source) } : {}) }));
+}
+
+// Whether `file` is tracked in its git repository at the content it has now: a key read from such a
+// file is committed in the repo, not leaked to the worker. A file gone, untracked, changed since its
+// last commit or outside a repo is not.
+export function committedFile(file) {
+  if (typeof file !== 'string' || !file.startsWith('/')) return false;
+  const git = (...args) => spawnSync('git', ['-C', dirname(file), ...args], { encoding: 'utf8', timeout: 10000 });
+  const head = git('rev-parse', '--verify', '--quiet', `HEAD:./${basename(file)}`);
+  const now = git('hash-object', '--', basename(file));
+  return head.status === 0 && now.status === 0 && !!head.stdout.trim() && head.stdout.trim() === now.stdout.trim();
 }
 
 // The security ask for session `session` of ticket `key` whose transcript holds keys with `prefixes`,
 // printed where `sources` (transcriptSources) says: the first few, then how many more.
 const SOURCES_SHOWN = 5;
 const quoted = (ps) => ps.map((p) => `"${p}"`).join(', ');
+// A source read from a file committed in the repo (`committed`) says so, and when every source is one
+// the ask says the key is committed in the repo, not leaked to the worker.
+const COMMITTED = ', a file committed in the repo at this content';
 export const securityText = (session, key, prefixes, sources = []) => {
-  const shown = sources.slice(0, SOURCES_SHOWN).map((s) => `${s.source} (${quoted(s.prefixes)})`);
+  const shown = sources.slice(0, SOURCES_SHOWN).map((s) => `${s.source}${s.committed ? COMMITTED : ''} (${quoted(s.prefixes)})`);
   const more = sources.length > SOURCES_SHOWN ? `; and ${sources.length - SOURCES_SHOWN} more` : '';
-  return `Security: worker session ${session} (${key}) has a key in its transcript, starting ${quoted(prefixes)}.${shown.length ? ` Printed by: ${shown.join('; ')}${more}.` : ''} Rotate it, then find how it reached the worker: workers hold no keys. A key with no known prefix (an AWS secret access key) is not detected.`;
+  const printed = shown.length ? ` Printed by: ${shown.join('; ')}${more}.` : '';
+  if (sources.length && sources.every((s) => s.committed)) {
+    return `Security: worker session ${session} (${key}) read a key committed in the repo, starting ${quoted(prefixes)}.${printed} It is committed in the repo, not leaked to the worker: if it is a real key, rotate it and take it out of the repo.`;
+  }
+  return `Security: worker session ${session} (${key}) has a key in its transcript, starting ${quoted(prefixes)}.${printed} Rotate it, then find how it reached the worker: workers hold no keys. A key with no known prefix (an AWS secret access key) is not detected.`;
 };
 
 function readFrom(path, from) {
@@ -147,7 +176,8 @@ export function scanSession({ stateDir, key, session, log, ask }) {
   } catch { return null; }
   if (read.size === Number(seen[session]?.bytes)) return null;
   const prefixes = transcriptKeys(read.text);
-  const sources = prefixes.length ? transcriptSources(read.text) : [];
+  const sources = (prefixes.length ? transcriptSources(read.text) : [])
+    .map(({ file, ...s }) => (file && committedFile(file) ? { ...s, committed: true } : s));
   const text = prefixes.length ? securityText(session, key, prefixes, sources) : null;
   if (text) ask(text);
   delete seen[session];

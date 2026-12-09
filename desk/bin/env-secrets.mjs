@@ -147,15 +147,33 @@ function keyWord(w, strict = false) {
 const holdsKey = (text) => SECRET_ANYWHERE.test(text)
   || words(text).some((w) => (w.length >= 16 && SECRET_VALUE.test(w)) || keyWord(w));
 
+// Whether free text holds a PEM private key with key material in it: a BEGIN line followed, up to its
+// END line (or the next PEM line, or the text's end), by 64 or more base64 characters in words that are
+// base64 alone. A committed CI placeholder (a body of `CI_PLACEHOLDER`) or a stub is no key; an
+// encrypted key's `Proc-Type:` and `DEK-Info:` headers are skipped, its body still counted. Words are
+// split at whitespace and at a written `\n` or `\r`, as a command's printf or a JSON string holds them.
+const PEM_BODY_MIN = 64;
+const PEM_BEGIN_ALL = new RegExp(PEM_PRIVATE.source, 'g');
+function pemKeyBody(text) {
+  for (const m of text.matchAll(PEM_BEGIN_ALL)) {
+    const after = text.slice(m.index + m[0].length);
+    const end = after.search(/-----(BEGIN|END) /);
+    const body = end < 0 ? after : after.slice(0, end);
+    const n = body.split(/\s+|\\[nr]/).filter((w) => /^[A-Za-z0-9+/]+=*$/.test(w)).reduce((s, w) => s + w.length, 0);
+    if (n >= PEM_BODY_MIN) return true;
+  }
+  return false;
+}
+
 // The kinds of key free text holds (a worker's transcript), each once: the known prefix of each word
 // whose body after it is shaped like that provider's generated key (strict keyWord: a transcript names
 // hosts like sk-learn-inference, test fixtures like ghs_INSTALLATION and bare webhook prefixes, which an
-// env file's stray line would not), `private key` for a PEM private key and `service account` for a
+// env file's stray line would not), `private key` for a PEM private key with key material (pemKeyBody) and `service account` for a
 // service account file. Never more of a key than its prefix, so the answer can be shown and logged.
 export function keyPrefixesIn(text) {
   const raw = String(text ?? '');
   const out = new Set();
-  if (PEM_PRIVATE.test(raw)) out.add('private key');
+  if (pemKeyBody(raw)) out.add('private key');
   if (SERVICE_ACCOUNT.test(raw)) out.add('service account');
   for (const w of words(raw)) {
     const p = keyWord(w, true);
