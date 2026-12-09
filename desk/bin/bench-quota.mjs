@@ -38,7 +38,7 @@ export const RESERVE_KEY = BENCH_RESERVE_KEY;
 // A reading older than this says too little about the allowance now.
 export const FRESH_MS = 30 * 60 * 1000;
 // Two readings whose weekly resets are this close are the same window.
-const SAME_WINDOW_S = 60 * 60;
+export const SAME_WINDOW_S = 60 * 60;
 const round1 = (x) => Math.round(x * 10) / 10;
 
 // The cap and reserve, each from the machine profile or its default. A value that is not a number (or
@@ -243,8 +243,6 @@ export function gateGuard({ account, reading, used, settings, next = 0 }) {
   if (next > 0 && left - next < settings.reserve) return { guard: 'reserve', why: `${account.name} has ${left}% of its weekly allowance left, and the next run would take about ${round1(next)} of it, under the ${settings.reserve}% interactive reserve` };
   return null;
 }
-//   -> null | why it may not
-export const gate = (o) => gateGuard(o)?.why ?? null;
 
 // The points line printed at every stop and in the report.
 export const pointsLine = (account, used, settings, reading) =>

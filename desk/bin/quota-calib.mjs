@@ -15,8 +15,9 @@
 // registry, since their use would read as the chunks'. Each chunk runs under the bench's quota guard
 // (bench-quota.mjs startRun and endRun): its own line in bench-quota.jsonl, a fresh probe before and
 // after it, and a stop before any chunk that would pass the bench cap or the reserve, or whose reading
-// is missing or older than FRESH_MS, naming the guard: the next chunk is expected to take what the arm's
-// last chunk of its kind took, or one whole step before any has run. A chunk is --calls (default 4)
+// is missing or older than FRESH_MS, naming the guard: the next chunk is expected to take the most an
+// earlier chunk of its arm and kind took, else of its arm, and never less than one point. A guard stop
+// still runs the idle-drift check below before it fits the chunks so far. A chunk is --calls (default 4)
 // `claude -p` calls on the login, with the probe's arguments and the arm's model, of one of CHUNK_KINDS,
 // each weighted to a different token type, so the types can be told apart. Every arm runs each kind
 // once per --rounds (default 2). Size the bench cap for it: each chunk should move the reading by
@@ -53,13 +54,12 @@ import { otherQueues } from './borrow.mjs';
 import { baseFixKey, batchPaths } from './desk-env.mjs';
 import { runsInCloud } from './pass/shared.mjs';
 import { sleepSync } from './dir-lock.mjs';
-import { TOKEN_KINDS } from './worker-cost.mjs';
+import { TOKEN_KINDS, modelTokens } from './worker-cost.mjs';
 
 const USAGE = 'usage: quota-calib.mjs run --login <name> --arm <name>=<model> [--arm …] [--rounds <n>] [--calls <n>] [--gap-s <seconds>] [--drift <points>]\n       quota-calib.mjs fit <run file>';
 export const WEIGHT_UNIT = 'weekly allowance percent per million tokens';
 const CHUNK_TIMEOUT_MS = 10 * 60 * 1000;
-// Two readings whose weekly resets are this close are the same window (bench-quota.mjs).
-const SAME_WINDOW_S = 60 * 60;
+const { SAME_WINDOW_S } = Q;
 const round = (x, d = 4) => Number(x.toPrecision(d));
 // A weight is loose when its 95% interval (two standard errors) is wider than this share of it.
 export const LOOSE = 0.05;
@@ -85,18 +85,6 @@ export function chunkArgs(prompt, model) {
   return args;
 }
 
-// A session's tokens by model and type, from its last result event's modelUsage.
-//   -> { <model>: { input, output, cache_read, cache_write } } | null
-const USAGE_KEYS = { input: 'inputTokens', output: 'outputTokens', cache_read: 'cacheReadInputTokens', cache_write: 'cacheCreationInputTokens' };
-export function chunkUsage(text) {
-  let last = null;
-  for (const line of String(text ?? '').split('\n')) {
-    try { const e = JSON.parse(line); if (e?.type === 'result') last = e; } catch { /* not an event */ }
-  }
-  if (!last?.modelUsage || !Object.keys(last.modelUsage).length) return null;
-  return Object.fromEntries(Object.entries(last.modelUsage).map(([m, u]) => [m, Object.fromEntries(TOKEN_KINDS.map((k) => [k, Number(u?.[USAGE_KEYS[k]]) || 0]))]));
-}
-
 // Adds one call's tokens into a chunk's.
 const addUsage = (into, u) => {
   for (const [m, t] of Object.entries(u)) { into[m] ??= Object.fromEntries(TOKEN_KINDS.map((k) => [k, 0])); for (const k of TOKEN_KINDS) into[m][k] += t[k]; }
@@ -108,7 +96,7 @@ function runCall({ login, model, call, env, claude }) {
   const r = spawnSync(claude, chunkArgs(call.prompt, model), { env: probeEnv(env, login), encoding: 'utf8', timeout: CHUNK_TIMEOUT_MS, input: call.input ?? '', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   if (r.error) return { ok: false, why: r.error.code === 'ETIMEDOUT' ? `no answer within ${CHUNK_TIMEOUT_MS / 60000} minutes` : r.error.message };
   if (r.status !== 0) return { ok: false, why: `${claude} exited ${r.status ?? r.signal}${(r.stderr ?? '').trim() ? `: ${r.stderr.trim().split('\n').pop().slice(0, 200)}` : ''}` };
-  const usage = chunkUsage(r.stdout);
+  const usage = modelTokens(r.stdout);
   return usage ? { ok: true, usage } : { ok: false, why: 'its output has no result event with token use' };
 }
 
@@ -137,7 +125,8 @@ export const namedLogin = (name) => claudeLogins().find((l) => l.name === name) 
 
 // What uses the login now, each in words: a running ticket recorded on it in any batch here, in a
 // cloud session or as a worker here; a base fix on it; a live session in its agent registry. A queue or
-// registry that cannot be read is named too, since a failure must never read as "nothing".
+// registry that cannot be read, or a running ticket whose login is not recorded, is named too, since a
+// failure must never read as "nothing".
 //   -> [why]
 export function loginUsers(login, { queues = otherQueues({}), registry = readRegistry } = {}) {
   const on = login.configDir ?? null;
@@ -147,8 +136,11 @@ export function loginUsers(login, { queues = otherQueues({}), registry = readReg
     if (o.error) { users.push(`${where}'s queue cannot be read (${o.error}), so what runs there is unknown`); continue; }
     const state = batchPaths(o.slug, o.batch).state;
     for (const [key, t] of Object.entries(o.q.tickets ?? {})) {
-      if (t?.state !== 'running' || workerLoginDir(state, key) !== on) continue;
-      users.push(`${key} in ${where}, ${runsInCloud(t) ? 'in a cloud session' : 'a worker here'}`);
+      if (t?.state !== 'running') continue;
+      // A cloud session's login is on its queue row; a worker's in the file spawn-worker.sh writes.
+      const cloud = runsInCloud(t), dir = cloud ? (t.cloud?.login ? t.cloud.login.config_dir ?? null : false) : workerLoginDir(state, key, false);
+      if (dir === false) users.push(`${key} in ${where}, ${cloud ? 'a cloud session' : 'a worker here'} whose login is not recorded`);
+      else if ((dir || null) === on) users.push(`${key} in ${where}, ${cloud ? 'in a cloud session' : 'a worker here'}`);
     }
     if (o.q.base_fix?.running && workerLoginDir(state, baseFixKey(o.q.base ?? 'base')) === on) users.push(`the base fix in ${where}`);
   }
@@ -279,6 +271,11 @@ export function calibrate({ login, arms, rounds = 2, calls = 4, gapMs = 60_000, 
     const rise = reading.used - prev.after;
     return rise > drift ? `the weekly reading rose ${round(rise, 3)} points ${when}, while no chunk ran: something else used login ${login.name}` : null;
   };
+  // The idle-drift check on a fresh reading after the last chunk's gap.  -> null | why
+  const idleDrift = () => {
+    const last = read(account, { env: lenv });
+    return last.why ? `the idle-drift check after the last chunk has no reading (${last.why})` : driftWhy(done.at(-1), last, 'after the last chunk');
+  };
   const plan = [];
   for (let r = 0; r < rounds; r++) for (const arm of arms) for (const kind of Object.keys(CHUNK_KINDS)) plan.push({ round: r + 1, arm, kind });
   for (const [i, p] of plan.entries()) {
@@ -287,7 +284,10 @@ export function calibrate({ login, arms, rounds = 2, calls = 4, gapMs = 60_000, 
     const s = start({ account, settings, env: lenv, id: `quota-calib:${run}:${i + 1}`, fields: { calib: run, arm: p.arm.name, kind: p.kind }, next: expected(done, p.arm.name, p.kind) });
     if (s.why) {
       log(s.line);
-      return finish({ outcome: 'stopped', guard: s.guard ?? 'reading', why: `stopped before ${label} by the ${s.guard ?? 'reading'} guard: ${s.why}`, ...fitOrNot(done, login, run, weights) });
+      const guard = s.guard ?? 'reading', stopped = `stopped before ${label} by the ${guard} guard: ${s.why}`;
+      const moved = done.length ? idleDrift() : null;
+      if (moved) return finish({ outcome: 'aborted', guard, why: `${stopped}; aborted: ${moved}; no weights written` });
+      return finish({ outcome: 'stopped', guard, why: stopped, ...fitOrNot(done, login, run, weights) });
     }
     const prev = done.at(-1);
     const moved = prev && driftWhy(prev, s.before, `between chunk ${i} and chunk ${i + 1}`);
@@ -306,9 +306,7 @@ export function calibrate({ login, arms, rounds = 2, calls = 4, gapMs = 60_000, 
     log(`  ${e.quota.points} points; ${e.line}`);
   }
   sleep(gapMs);
-  const last = read(account, { env: lenv });
-  if (last.why) return finish({ outcome: 'aborted', why: `aborted: the idle-drift check after the last chunk has no reading (${last.why}); no weights written` });
-  const moved = driftWhy(done.at(-1), last, 'after the last chunk');
+  const moved = idleDrift();
   if (moved) return finish({ outcome: 'aborted', why: `aborted: ${moved}; no weights written` });
   const f = fitOrNot(done, login, run, weights);
   return finish({ outcome: f.fit ? 'fitted' : 'stopped', ...f });

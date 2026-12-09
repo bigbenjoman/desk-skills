@@ -139,9 +139,10 @@ Each round runs three chunks per arm, each of `--calls` (default 4) `claude -p` 
 `output` (about 20k tokens written), `input` (about 90k tokens of fresh input) and `cached` (the same
 90k tokens again, read from the cache). Each chunk is a run under the bench guard above: a fresh probe
 before and after it, its line in `bench-quota.jsonl`, and a stop before any chunk that would pass the
-cap or go under the reserve (it expects what the arm's last chunk of that kind took, or one point
-before any has run), or whose reading is missing or past the 30-minute freshness window. The stop
-names the guard: `cap`, `reserve`, `freshness` or `reading`. The weekly reading moves in whole steps,
+cap or go under the reserve (it expects the most an earlier chunk of that arm and kind took, else of
+that arm, and never less than one point), or whose reading is missing or past the 30-minute freshness
+window. The stop names the guard: `cap`, `reserve`, `freshness` or `reading`, and fits the chunks so
+far only once the idle-drift check below passes. The weekly reading moves in whole steps,
 so set the cap for the run: every chunk should move the reading, or the fit has only rounding to go
 on.
 
