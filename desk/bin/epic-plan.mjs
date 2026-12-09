@@ -271,7 +271,8 @@ const holdsWord = (text, word) => new RegExp(`(^|[^\\w-])${word.replace(/[.*+?^$
 // wrongly took would file a priority only they set that they never gave. So the edit must:
 // - hold a clause (split at sentence ends, commas, "then" and "and") that is, whole, an assignment of
 //   `value` in a form it knows: the value alone ("P0"), a priority field set to it ("Launch Priority:
-//   P0", "priority = P0"), or a setting verb ending "to/as/at <value>" ("set the spine to P0"). It is
+//   P0", "priority = P0"), or a setting verb ending "to/as/at <value>" ("set the spine to P0"), each
+//   optionally followed by where ("set Launch Priority to P1 on the spine"). It is
 //   a list of forms that assign, not of words that refuse, so a refusal in words it does not know
 //   ("cancel the change to P0", "undo the move to P0", "from P0 to P2") matches no form;
 // - name no other of the field's `values` ("P1 or P0") and hold no negation or reversal anywhere
@@ -288,7 +289,8 @@ export const asksFor = (edit, value, values = []) => {
   if (!v || !values.length) return false;
   if (NEGATION.test(text) || values.some((o) => o.toLowerCase() !== v.toLowerCase() && holdsWord(text, o))) return false;
   const q = `["'“‘]?${escapeRe(v)}["'”’]?`;
-  const forms = new RegExp(`^(?:${q}|(?:[\\w-]+\\s+){0,3}priority\\s*[:=]\\s*${q}|${SET_VERB}\\s+(?:[\\w'’-]+\\s+){0,4}(?:to|as|at)\\s+${q})$`, 'i');
+  const where = `(?:\\s+(?:on|for|in)\\s+(?:the\\s+|its\\s+|this\\s+)?(?:spine|epic|feature|plan|draft|ticket))?`;
+  const forms = new RegExp(`^(?:${q}|(?:[\\w-]+\\s+){0,3}priority\\s*[:=]\\s*${q}|${SET_VERB}\\s+(?:[\\w'’-]+\\s+){0,4}(?:to|as|at)\\s+${q})${where}$`, 'i');
   return text.split(/[.;!?\n,]+|\s+(?=(?:then|and)\b)/i)
     .map((c) => c.trim().replace(LEAD, '').trim())
     .some((c) => forms.test(c));
