@@ -11,6 +11,7 @@ import { readAsks } from './asks.mjs';
 import { START_TRIES_MAX } from './base-fix.mjs';
 import {
   HOST_ACTION,
+  Refusal,
   badLabelText,
   bareHold,
   bareHoldText,
@@ -332,6 +333,7 @@ import {
   needsCount,
   parkClaim,
 } from './needs-you.mjs';
+import { isWsl } from './notify.mjs';
 import {
   HUMAN_CAPABILITY,
   PARK_CAUSES,
@@ -441,8 +443,13 @@ import {
   readState as readCapState,
 } from './worker-cap.mjs';
 import {
+  automountRoot,
+  onPath,
+  windowsPath,
+} from './wsl-tools.mjs';
+import {
   execFileSync,
-  spawn,
+  spawnSync,
 } from 'node:child_process';
 import {
   closeSync,
@@ -3044,7 +3051,7 @@ function openLeversPage(p, opener, before) {
     return `Couldn't build Levers: ${fault}. There's no earlier page to open. Fix that${line ? ' line' : ''}, then press v again.`;
   }
   if (!p.page) return "Levers isn't built yet: another build is still running. Press v again in a moment.";
-  try { opener(p.page); } catch (e) { return `Could not open ${p.page}: ${describeCrash(e)}`; }
+  try { opener(p.page); } catch (e) { return couldNotOpen(p.page, e); }
   if (fault) return `Couldn't update Levers: ${fault}. Opened the last good page, built ${hhmm(p.builtAt)}.`;
   return `Opened Levers in your browser. Built ${before !== undefined && p.builtAt !== before ? 'just now' : hhmm(p.builtAt)}.`;
 }
@@ -6530,12 +6537,42 @@ export function auditCommand(argv, now) {
 
 // ---- shared with the interactive screen (desk-q.mjs) -------------------------------------------
 
-// Opens a URL in the system's browser or file viewer, not waiting for it.
-export function systemOpener(url) {
-  const cmd = process.platform === 'darwin' ? 'open' : process.platform === 'win32' ? 'explorer' : 'xdg-open';
-  const p = spawn(cmd, [url], { detached: true, stdio: 'ignore' });
-  p.on('error', () => {});
-  p.unref();
+// A page that did not open: `shown` is the path or URL to give the person, a Windows path under WSL.
+export class OpenFailed extends Refusal {
+  constructor(why, shown) { super(why); this.shown = shown; }
+}
+export const couldNotOpen = (target, e) => `Could not open ${e?.shown ?? target}: ${describeCrash(e)}`;
+const isUrl = (s) => /^[a-z][a-z0-9+.-]*:\/\//i.test(s);
+// cmd.exe reads & | < > ^ ( ) in an argument interop passes unquoted, as it does one with no space in it.
+const cmdArg = (s) => (/\s/.test(s) ? s : s.replace(/[&|<>^()]/g, '^$&'));
+
+// How to open `target` (a URL or a local file) here: { tries: [[cmd, args, cwd]], shown, none }, each
+// try run in turn until one exits 0; `none` says why there is nothing to try. Under WSL it opens in the
+// Windows default browser: wslview where installed, else cmd.exe's start, found under the automount
+// root when PATH lacks it, given the file's Windows path.
+export function openPlan(target, { plat = process.platform, env = process.env, wsl = plat === 'linux' && (!!env.WSL_DISTRO_NAME || isWsl(env)), has = onPath,
+  winTool = (name) => windowsPath(name, { env, has }), winPathOf = (f) => String(spawnSync('wslpath', ['-w', f], { encoding: 'utf8', timeout: 10_000 }).stdout ?? '').trim() || null } = {}) {
+  if (plat === 'darwin') return { tries: [['open', [target]]], shown: target };
+  if (plat === 'win32') return { tries: [['cmd.exe', ['/c', 'start', '', target]]], shown: target };
+  if (!wsl) return has('xdg-open') ? { tries: [['xdg-open', [target]]], shown: target } : { tries: [], shown: target, none: 'xdg-open is not on PATH, and nothing else here opens it' };
+  const shown = isUrl(target) ? target : winPathOf(target) ?? target;
+  const cmd = winTool('cmd.exe'), root = `${automountRoot(env)}c/`;
+  const tries = [...(has('wslview') ? [['wslview', [target]]] : []), ...(cmd ? [[cmd, ['/c', 'start', '', cmdArg(shown)], existsSync(root) ? root : undefined]] : [])];
+  return { tries, shown, none: tries.length ? null : `neither wslview nor cmd.exe is on PATH or under ${root}` };
+}
+
+// Opens a URL or file in the system's browser or file viewer. Throws OpenFailed when nothing could start
+// it or what did exited non-zero.
+export function systemOpener(target, { run = spawnSync, ...deps } = {}) {
+  const { tries, shown, none } = openPlan(target, deps);
+  if (!tries.length) throw new OpenFailed(none, shown);
+  const failed = [];
+  for (const [cmd, args, cwd] of tries) {
+    const r = run(cmd, args, { stdio: 'ignore', timeout: 15_000, ...(cwd ? { cwd } : {}) });
+    if (!r.error && r.status === 0) return;
+    failed.push(`${basename(cmd)} ${r.error ? r.error.code ?? r.error.message : r.status == null ? `stopped by ${r.signal}` : `exited ${r.status}`}`);
+  }
+  throw new OpenFailed(failed.join('; '), shown);
 }
 
 // Log text can carry a worker's own escape codes; only printable text reaches the screen.

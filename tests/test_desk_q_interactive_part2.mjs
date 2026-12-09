@@ -191,6 +191,26 @@ t('DS-654 AC17 a page over 10 minutes old is rebuilt first too', run654(['levers
 t('DS-654 AC18 desk-q levers --plain prints the line without its arrow, then the page\'s path', run654(['levers', '--plain'], { line: WORKING654 }),
   `▼ Levers 4.1% cheaper per ticket │ kept 3 · testing 2 │ Open Levers\n${join(LV, 'index.html')} | 0`);
 
+// The system opener, with the computer it runs on stubbed: which command opens a page, and what desk-q says when none does.
+{
+  const CMD = '/mnt/c/Windows/System32/cmd.exe', WIN = '\\\\wsl.localhost\\Ubuntu\\home\\a\\index.html';
+  const wsl1492 = { plat: 'linux', wsl: true, env: { DESK_WSL_CONF: '/nonexistent' }, has: () => false, winTool: (n) => (n === 'cmd.exe' ? CMD : null), winPathOf: () => WIN };
+  const tries = (target, o = {}) => JSON.stringify(Q.openPlan(target, { ...wsl1492, ...o }).tries.map(([c, a]) => [c, a]));
+  t('DS-1492 AC1 on WSL with no wslview a file opens through cmd.exe under the automount root, given its Windows path', tries('/home/a/index.html'), JSON.stringify([[CMD, ['/c', 'start', '', WIN]]]));
+  t('DS-1492 AC1 wslview goes first where installed, cmd.exe after it', tries('/home/a/index.html', { has: (n) => n === 'wslview' }), JSON.stringify([['wslview', ['/home/a/index.html']], [CMD, ['/c', 'start', '', WIN]]]));
+  t('DS-1492 AC1 a URL keeps its address, its & escaped for cmd.exe', tries('https://x.test/a?b=1&c=2'), JSON.stringify([[CMD, ['/c', 'start', '', 'https://x.test/a?b=1^&c=2']]]));
+  t('DS-1492 AC1 WSL_DISTRO_NAME alone reads as WSL', Q.openPlan('/home/a/index.html', { ...wsl1492, wsl: undefined, env: { WSL_DISTRO_NAME: 'Ubuntu', DESK_WSL: '0', DESK_WSL_CONF: '/nonexistent' } }).shown, WIN);
+  const said = (o, run) => { try { Q.systemOpener('/home/a/index.html', { ...wsl1492, ...o, run }); return 'opened'; } catch (e) { return Q.couldNotOpen('/home/a/index.html', e); } };
+  t('DS-1492 AC1 cmd.exe exiting 0 is opened', said({}, () => ({ status: 0 })), 'opened');
+  t('DS-1492 AC2 cmd.exe exiting non-zero says it could not open, with the Windows path', said({}, () => ({ status: 1 })), `Could not open ${WIN}: cmd.exe exited 1`);
+  t('DS-1492 AC2 an opener that cannot start says so too', said({ has: (n) => n === 'wslview' }, () => ({ error: Object.assign(new Error('spawn'), { code: 'ENOENT' }), status: null })), `Could not open ${WIN}: wslview ENOENT; cmd.exe ENOENT`);
+  t('DS-1492 AC2 neither wslview nor cmd.exe found', said({ winTool: () => null }, () => ({ status: 0 })), `Could not open ${WIN}: neither wslview nor cmd.exe is on PATH or under /mnt/c/`);
+  t('DS-1492 AC3 Linux with no xdg-open says the same, with the path', said({ wsl: false }, () => ({ status: 0 })), 'Could not open /home/a/index.html: xdg-open is not on PATH, and nothing else here opens it');
+  levers654({ line: WORKING654 });
+  const out = Q.run(['levers'], { now: NOW, opener: (u) => Q.systemOpener(u, { ...wsl1492, run: () => ({ status: 1 }) }), rebuild: () => {}, say: () => {} });
+  t('DS-1492 AC2 desk-q levers never says Opened when the page did not open', out, `Could not open ${WIN}: cmd.exe exited 1`);
+}
+
 // ---- DS-701: desk-q --json, the same views as data
 // Home's JSON and its plain screen for this process's fixture world, read at one clock and one
 // free-memory figure, so the two differ only if the JSON counts differently.

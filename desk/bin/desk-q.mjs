@@ -127,6 +127,7 @@ import {
   costCheck,
   costNameOf,
   costsParts,
+  couldNotOpen,
   countOf,
   cut,
   cutSegs,
@@ -1606,20 +1607,20 @@ export function interactive({
     } else if (str === 'o' && (bySupplier() || (view.kind === 'overview' && tab === 'costs'))) {
       const x = rows[sel];
       if (!x?.bill) msg = x ? `No billing page to open for ${x.id.replace(/^(cost|supplier) /, '')}.` : 'No row to open the bill of.';
-      else { try { opener(x.bill); msg = `Opened ${x.bill}`; } catch (e) { msg = `Could not open ${x.bill}: ${describeCrash(e)}`; } }
+      else { try { opener(x.bill); msg = `Opened ${x.bill}`; } catch (e) { msg = couldNotOpen(x.bill, e); } }
     } else if (str === 'o' && view.kind === 'supplier') {
       const url = screen?.bill;
       if (!url) msg = `No ${SUPPLIER_BILL[view.supplier]} page to open for ${view.name}.`;
-      else { try { opener(url); msg = `Opened ${url}`; } catch (e) { msg = `Could not open ${url}: ${describeCrash(e)}`; } }
+      else { try { opener(url); msg = `Opened ${url}`; } catch (e) { msg = couldNotOpen(url, e); } }
     } else if (str === 'o' && view.kind === 'ticket') {
       const url = jiraUrlFor(repoOf(view.slug)?.slug ?? view.slug, view.key);
       if (!url) msg = `No Jira site in ${repoOf(view.slug)?.name ?? view.slug}'s config, so there is nothing to open.`;
-      else { try { opener(url); msg = `Opened ${url}`; } catch (e) { msg = `Could not open ${url}: ${describeCrash(e)}`; } }
+      else { try { opener(url); msg = `Opened ${url}`; } catch (e) { msg = couldNotOpen(url, e); } }
     } else if (str === 'g' && view.kind === 'ticket') {
       const r = repoOf(view.slug);
       const pr = r ? prToOpen(r, view.key, selId) : null;
       if (!pr) msg = `${view.key} has no PR in CI to open.`;
-      else { try { opener(pr.url); msg = `Opened ${pr.url}`; } catch (e) { msg = `Could not open ${pr.url}: ${describeCrash(e)}`; } }
+      else { try { opener(pr.url); msg = `Opened ${pr.url}`; } catch (e) { msg = couldNotOpen(pr.url, e); } }
     } else return;
     draw();
   }
