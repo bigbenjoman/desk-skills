@@ -297,6 +297,8 @@ import {
   defaultOf,
   fallbackOf,
   goModelCommand,
+  groupByAccount,
+  loginAccount,
   loginLabelOf,
   migrateLogins,
   multiAccount,
@@ -3095,7 +3097,7 @@ function claudeSide(repos, now, subs) {
   const follows = followsDefault(uses);
   return { login, name: loginLabel(login), reading, n: claudeLogins().length, pinned: [...bySlug.values()].filter((s) => !on(s)).length, bySlug,
     follows, fallbackAt: fallback ? switchShares(repos, follows) : [],
-    limit: limitOf({ out: holdOut(repos, login, now), reading }, now), others: othersOn(repos, now, login, uses) };
+    limit: limitOf({ out: accountHoldOut(repos, login, now), reading }, now), others: othersOn(repos, now, login, uses) };
 }
 // The repo rows of loginUses' `uses` pinned to Claude login `l`.
 const pinnedTo = (uses, l) => uses.pinned.filter((s) => s.login.dir === l.dir);
@@ -3281,6 +3283,22 @@ const holdOut = (repos, l, now) => ((h) => (h ? { at: h.resets_at ?? null, type:
 // A configured repo's name as desk-q shows it: its queue's name, else its slug's repo part.
 const repoName = (repos, slug) => repos.find((r) => r.slug === slug)?.name ?? shortName(String(slug));
 
+// A login row's account (logins.mjs loginAccount, from accountOf's cached read).
+const rowAccount = (x) => loginAccount(x.login, accountOf(x.login).email);
+// Claude rows' holds reported under their account: two logins signed in to one account share its
+// limits, so a hold on either is the account's, and a row with no hold of its own takes the first
+// among its account's logins.  -> `rows`, `out` filled
+function holdsByAccount(rows) {
+  for (const g of groupByAccount(rows, rowAccount)) {
+    const held = g.items.find((x) => x.out);
+    if (held) for (const x of g.items) x.out ??= held.out;
+  }
+  return rows;
+}
+// Claude login `l`'s hold as holdsByAccount reads it: its own, else one on a login on its account.
+const accountHoldOut = (repos, l, now) =>
+  holdsByAccount([l, ...claudeLogins().filter((o) => o.dir !== l.dir)].map((o) => ({ login: o, out: holdOut(repos, o, now) })))[0].out;
+
 // Each tool's logins as the view's rows: { tool, login, plan, reading, out, workers, check, use }. `out` is
 // { at, type } while the login is at its limit (a batch here holds on it, or its Codex reading is at
 // one); `workers` is null for Codex, whose calls desk does not count per login; `check` is the account
@@ -3307,6 +3325,7 @@ function usageTable(repos, now, checked = null) {
     workers: null, check: checkOf(x.login), use: useOf(x.login) }));
   // One login of a tool is its default, whatever the file says.
   for (const list of [claude, codex]) if (list.length === 1) list[0].use = { ...list[0].use, def: list[0].login, isDefault: true };
+  holdsByAccount(claude);
   for (const x of claude) x.limit = limitOf(x, now);
   const follows = followsDefault(uses);
   const fallbackAt = uses.fallback ? switchShares(repos, follows) : [];
@@ -6511,6 +6530,6 @@ export const forgetLogins = () => { lastLogins = null; };
 // What the screen draws with, beside what is exported where it is defined.
 export { LABEL, cut, cutSegs, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
-  openLeversPage, leversDue, U_NAME, accountOf, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_RUNS, addingName,
+  openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_RUNS, addingName,
   usageParts, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, target, apply, supervisorState,
   checkFlags, loadOrRefuse, scopeWord };
