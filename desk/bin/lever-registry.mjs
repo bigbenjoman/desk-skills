@@ -209,7 +209,8 @@ export const ENTRIES = Object.freeze({
   },
   // What a worker start loads of desk's own text: `config` tells a session resumed at a stage to read
   // its stage's file and the whole Stage 3 file; `diet` its stage's file and the Stage 3 command-forms
-  // file alone. Weighed on desk text bytes per start (levers-evaluate.mjs deskBytes).
+  // file alone, and starts a fix or review try (AUTOPILOT_TASK) with the Stage 4 section alone of the
+  // stage sections, where `config` inlines every one. Weighed on desk text bytes per start (levers-evaluate.mjs deskBytes).
   'start-text': {
     layer: 'low-risk', trialled: true, values: ['config', 'diet'], baseline: 'config',
     mechanism: metric('desk text bytes loaded per start', 0.1),
