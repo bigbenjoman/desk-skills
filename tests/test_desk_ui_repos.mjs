@@ -24,6 +24,10 @@ writeFileSync(join(process.env.DESK_CONFIG_ROOT, 'ui-token'), `${TOKEN}\n`, { mo
 const NOW = Date.now();
 const iso = (ms) => new Date(ms).toISOString();
 const MIN = 60e3;
+// `m` minutes ago, kept in today (the local day the done figure counts) for m up to 60, newest last:
+// in the first hour of a day the span since midnight is shared out in the same order instead.
+const DAY0 = new Date(NOW).setHours(0, 0, 0, 0);
+const agoToday = (m) => NOW - Math.min(m * MIN, ((NOW - DAY0) * m) / 61);
 // Each repo: its config, its queue and, where `pass` is given, a session's heartbeat at that time.
 function repo(slug, port, tickets, { pass = null, concurrency = 2 } = {}) {
   mkdirSync(join(process.env.DESK_CONFIG_ROOT, 'repos', slug), { recursive: true });
@@ -47,8 +51,8 @@ const skills = repo('acme__desk-skills', 3900, {
   ...Object.fromEntries(READY.map((k) => [k, { key: k, state: 'triaged' }])),
   'DS-672': { key: 'DS-672', state: 'running', stage: 0 },
   'DS-673': { key: 'DS-673', state: 'parked', held_by: 'DS-672', park: { question: 'held by orchestrator: blocked by DS-672' } },
-  'DS-590': { key: 'DS-590', state: 'done', merged_at: iso(NOW - 60 * MIN), result: { pr: 640 } },
-  'DS-591': { key: 'DS-591', state: 'done', merged_at: iso(NOW - 30 * MIN), result: { pr: 641 } },
+  'DS-590': { key: 'DS-590', state: 'done', merged_at: iso(agoToday(60)), result: { pr: 640 } },
+  'DS-591': { key: 'DS-591', state: 'done', merged_at: iso(agoToday(30)), result: { pr: 641 } },
 }, { pass: NOW - MIN, concurrency: 2 });
 writeFileSync(join(skills, 'passes.jsonl'), `${JSON.stringify({ at: iso(NOW - MIN), collisions: READY.map((k) => ({ key: k, with: ['DS-606'], files: ['skills/desk-pr/scripts/upload.mjs'] })) })}\n`);
 mkdirSync(join(skills, 'triage'), { recursive: true });
@@ -155,11 +159,11 @@ t('a holder in another batch is held by its key', [across.holders, across.need],
 // ---- the Done group lists what the header's done figure counts: done today, archived ones included,
 // and not a live ticket done another day
 repo('acme__done-days', 3940, {
-  'DD-1': { key: 'DD-1', state: 'done', merged_at: iso(NOW - 5 * MIN), result: { pr: 1 } },
+  'DD-1': { key: 'DD-1', state: 'done', merged_at: iso(agoToday(5)), result: { pr: 1 } },
   'DD-2': { key: 'DD-2', state: 'done', merged_at: iso(NOW - 3 * 24 * 60 * MIN), result: { pr: 2 } },
 }, { pass: NOW - MIN });
 writeFileSync(join(process.env.DESK_HOME, 'repos', 'acme__done-days', 'queue.archive.json'),
-  JSON.stringify({ tickets: { 'DD-0': { key: 'DD-0', state: 'done', merged_at: iso(NOW - 10 * MIN), result: { pr: 0 } } } }));
+  JSON.stringify({ tickets: { 'DD-0': { key: 'DD-0', state: 'done', merged_at: iso(agoToday(10)), result: { pr: 0 } } } }));
 const daysQ = (await get('/api/repos/acme__done-days')).body;
 const doneRows = daysQ.rows.filter((r) => r.group === 'done').map((r) => r.key);
 t("the Done group's rows are the header's done figure", [doneRows, daysQ.figures.done], [['DD-1', 'DD-0'], 2]);
