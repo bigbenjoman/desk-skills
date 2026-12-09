@@ -86,11 +86,16 @@ export function ensureBaseWorktree({ main, worktrees, base, state = null }) {
 // this repository's `<common>/worktrees/`, whose `commondir` names that common directory. A format or
 // codegen command can repoint it (base-format.mjs), and where that could not be put back, every git call
 // there (the sync's fetch, with the pass's environment) would run a repository the command made. Read from
-// the files alone, no git call in `path`. -> null, or what is wrong
+// the files alone, no git call in `path`. -> null, or { why, stopped? } for what is wrong (`stopped` where
+// the git stop refused the one git call it makes, in `main`)
 function ownPointer(main, path, real) {
   const c = git(main, ['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  if (!c.ok || !c.out) return `could not read where the repository of ${main} is`;
+  if (!c.ok || !c.out) return { why: `could not read where the repository of ${main} is`, stopped: c.stopped };
   const common = real(resolve(main, c.out));
+  const wrong = pointerWrong(path, common, real);
+  return wrong ? { why: wrong } : null;
+}
+function pointerWrong(path, common, real) {
   const p = join(path, '.git');
   try {
     if (!lstatSync(p).isFile()) return `${p} is not the pointer file git writes for a worktree`;
@@ -115,7 +120,7 @@ function baseWorktree({ main, worktrees, base }) {
   })).find((w) => w.dir && real(w.dir) === real(path));
   if (mine && (mine.detached || mine.branch === base)) {
     const bad = ownPointer(main, path, real);
-    return bad ? { ok: false, path, why: `${bad}, so desk runs no git there: move ${path} aside so the base worktree can be made again` } : { ok: true, path, made: false };
+    return bad ? { ok: false, path, why: `${bad.why}, so desk runs no git there: move ${path} aside so the base worktree can be made again`, stopped: bad.stopped } : { ok: true, path, made: false };
   }
   if (mine) return { ok: false, path, why: `${path} has ${mine.branch ?? 'another branch'} checked out, not ${base}: move it aside so the base worktree can be made` };
   if (existsSync(path)) return { ok: false, path, why: `${path} exists but is not a worktree of ${main}: move it aside so the base worktree can be made` };
