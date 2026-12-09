@@ -47,6 +47,7 @@ import { lintTicket } from './ticket-lint.mjs';
 import { mergedNaming, prNames } from './recoveries.mjs';
 import { listBatches, liveBatch, repoTickets } from './batches.mjs';
 import { loginIn } from './gate.mjs';
+import { routedAnswered } from './route-step.mjs';
 
 // Jira's largest page for a search returning fields.
 export const SEARCH_MAX = 100;
@@ -118,9 +119,11 @@ export const ownAssignee = (person) => `assignee = ${person ? jqlValue(person) :
 const OUTSIDE = /\b(decide|decision|whether|policy|should we|adopt(?:ion)?|licen[cs]e|keys?|rotat(?:e|ion)|credentials?|access|IAM|WAF|DNS|infra(?:structure)?)\b/i;
 // A label naming operations work, which a summary saying "ops" does not.
 const OPS_LABEL = /\b((?:dev)?ops)\b/i;
+// How every outsideWork reason starts.
+export const OUTSIDE_WHY = 'a decision or work outside the repo';
 // Why `issue` reads as a decision or work outside the repo, naming the word and where, or null.
 function outsideWork(issue) {
-  const why = (word, where) => `a decision or work outside the repo ("${word}" in its ${where})`;
+  const why = (word, where) => `${OUTSIDE_WHY} ("${word}" in its ${where})`;
   const s = OUTSIDE.exec(String(issue?.fields?.summary ?? ''));
   if (s) return why(s[1], 'summary');
   for (const l of [].concat(issue?.fields?.labels ?? [])) {
@@ -134,9 +137,11 @@ function outsideWork(issue) {
 // label reads as a decision or work outside the repo, or it is a Task with an open blocker or, unless
 // it is the person's own (`own`), a parent epic in `liveEpics`. The person's own child of a live epic not
 // yet in its batch is a candidate: the admit (intake.mjs) places it into that epic's feature batch.
-export function leftOut(issue, { queued = new Set(), liveEpics = new Set() } = {}, { own = false } = {}) {
+// One in `answered` (its outside step was routed and answered: route-step.mjs routeIdle) is no longer
+// outside work: its answer is what the work needed.
+export function leftOut(issue, { queued = new Set(), liveEpics = new Set(), answered = new Set() } = {}, { own = false } = {}) {
   if (queued.has(issue?.key)) return 'in a batch already';
-  const out = outsideWork(issue);
+  const out = answered.has(issue?.key) ? null : outsideWork(issue);
   if (out) return out;
   if (!/^task$/i.test(issue?.fields?.issuetype?.name ?? '')) return null;
   const open = blockersFact(issue).filter((b) => b.category !== 'done').map((b) => b.key);
@@ -203,7 +208,7 @@ const authorOf = (p) => String(p?.author?.login ?? '').trim() || null;
 export function listCandidates({ project, priority, person = null, handle = null, ownOnly = false, reads, now = Date.now(), checkMax = CHECK_MAX }) {
   const pr = priorityOf(priority);
   const fields = ['issuelinks', 'parent', 'created', ...(pr.field === 'priority' ? [] : [pr.field])];
-  const ctx = { queued: reads.queued(), liveEpics: reads.liveEpics() };
+  const ctx = { queued: reads.queued(), liveEpics: reads.liveEpics(), answered: reads.answered?.() ?? new Set() };
   const left = [];
   const pool = [];
   // `more`: a match was not read, on a page past the first or in a lower tier no search was needed for.
@@ -229,7 +234,8 @@ export function listCandidates({ project, priority, person = null, handle = null
         if (theirs) why = `open PR #${theirs.number} by ${authorOf(theirs) ?? 'an unknown author'}`;
         else if (naming.length) openPr.set(i.key, naming[0].number);
       }
-      if (why) left.push({ key: i.key, why });
+      // The person's own left out as outside work is routed to whoever can take it (route-step.mjs routeIdle).
+      if (why) left.push({ key: i.key, why, ...(mine && why.startsWith(OUTSIDE_WHY) ? { own: true, summary: i.fields?.summary ?? '' } : {}) });
       else { if (mine) own.add(i.key); pool.push(i); }
     }
   }
@@ -335,6 +341,7 @@ export function defaultReads({ repo, root, base }) {
       ?.filter((p) => Date.parse(p?.mergedAt) >= since.getTime()) ?? null,
     queued: () => { try { return new Set(repoTickets(E.repoSlug(), listBatches()).map((t) => t.key)); } catch { return new Set(); } },
     liveEpics: () => { try { return new Set(listBatches().filter((b) => b.name && liveBatch(b.name)).map((b) => b.name)); } catch { return new Set(); } },
+    answered: () => { try { return routedAnswered(E.stateDir()); } catch { return new Set(); } },
   };
 }
 
@@ -372,7 +379,8 @@ export function slotLines({ state, now = Date.now(), dry = false, ownOnly = fals
   if (!Array.isArray(kept?.lines) || !(now - Date.parse(kept.at) < CANDIDATES_EVERY_MS) || Boolean(kept.own_only) !== ownOnly) {
     const got = list({ ownOnly });
     const own = (got.result?.ok ? got.result.offered ?? [] : []).filter((c) => c.own).map((c) => c.key);
-    kept = { at: new Date(now).toISOString(), own_only: ownOnly, lines: got.lines, own };
+    const route = (got.result?.ok ? got.result.left ?? [] : []).filter((l) => l.own).map(({ key, why, summary }) => ({ key, why, summary }));
+    kept = { at: new Date(now).toISOString(), own_only: ownOnly, lines: got.lines, own, route };
     if (!dry) { try { writeFileSync(file, `${JSON.stringify(kept, null, 2)}\n`); } catch { /* read again next pass */ } }
   }
   return kept.lines.map((l) => `free slot: ${l}`);
@@ -381,6 +389,11 @@ export function slotLines({ state, now = Date.now(), dry = false, ownOnly = fals
 // The person's own tickets the kept listing names (slotLines), [] before one is kept.
 export function slotOwn(state) {
   try { const k = JSON.parse(readFileSync(join(state, 'candidates.json'), 'utf8')).own; return Array.isArray(k) ? k.filter((x) => typeof x === 'string') : []; } catch { return []; }
+}
+
+// The person's own tickets the kept listing left out as outside work (slotLines): [{key, why, summary}].
+export function slotRoute(state) {
+  try { const k = JSON.parse(readFileSync(join(state, 'candidates.json'), 'utf8')).route; return Array.isArray(k) ? k.filter((x) => typeof x?.key === 'string') : []; } catch { return []; }
 }
 
 // The person's own assigned tickets listed under "free slot:" while nothing admits them (§3b "Admit

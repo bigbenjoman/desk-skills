@@ -1180,7 +1180,9 @@ desk-jira <command> [args]
                                   the type is needed only when they have links of more than one type
 
   comment <KEY> <body-file|text>
-  comments <KEY>                  existing comments (check idempotency markers)
+  comments <KEY> [--json]         existing comments (check idempotency markers); --json: the raw
+                                  comments, each with its author's accountId and full timestamp
+  users <name>                    the active Jira people matching a name: accountId and display name
 
   transitions <KEY>               available transitions, with ids
   transition <KEY> <name-or-id>   exact or case-insensitive name match
@@ -1829,11 +1831,25 @@ case "$cmd" in
     ;;
 
   comments)
-    [[ $# -ge 1 ]] || die 'usage: desk-jira comments <KEY>'
+    [[ $# -ge 1 ]] || die 'usage: desk-jira comments <KEY> [--json]'
+    [[ $# -eq 1 || "${2:-}" == --json ]] || die "desk-jira: comments takes only --json, got: $2"
     ensure_auth
-    api GET "api/2/issue/$1/comment" \
-      | jq -r 'if (.comments|length)==0 then "no comments" else
-          .comments[] | "--- \(.author.displayName) \(.created[0:10]) (id \(.id))\n\(.body)" end'
+    if [[ "${2:-}" == --json ]]; then
+      api GET "api/2/issue/$1/comment?maxResults=100" | jq '.comments // []'
+    else
+      api GET "api/2/issue/$1/comment" \
+        | jq -r 'if (.comments|length)==0 then "no comments" else
+            .comments[] | "--- \(.author.displayName) \(.created[0:10]) (id \(.id))\n\(.body)" end'
+    fi
+    ;;
+
+  users)
+    # Who a name is in Jira: each active person matching it, as <accountId><TAB><display name>.
+    [[ $# -eq 1 && -n "$1" ]] || die 'usage: desk-jira users <name>'
+    ensure_auth
+    q=$(jq -rn --arg q "$1" '$q | @uri')
+    api GET "api/3/user/search?query=$q&maxResults=20" \
+      | jq -r '.[] | select((.accountType // "atlassian") == "atlassian" and (.active // true)) | "\(.accountId)\t\(.displayName)"'
     ;;
 
   transitions)

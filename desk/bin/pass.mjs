@@ -116,6 +116,7 @@ import {
   parkKind,
   parkKindOf,
   parkLacks,
+  parkNeedsRole,
   passLeaseGrant,
   personStep,
   personStepPark,
@@ -173,7 +174,7 @@ import {
   workerWeight,
   writeBeat,
 } from './borrow.mjs';
-import { ANSWER_HEAD } from './briefing.mjs';
+import { ANSWER_HEAD, saveAnswer } from './briefing.mjs';
 import { callLogin } from './call-login.mjs';
 import {
   admitCandidatesOn,
@@ -183,6 +184,7 @@ import {
   slotCandidatesOn,
   slotLines,
   slotOwn,
+  slotRoute,
 } from './candidates.mjs';
 import {
   anyRunning,
@@ -760,6 +762,9 @@ import {
   decideUntilHolds,
   outsideStepOf,
 } from './pass/parks.mjs';
+import { decideRouteSteps } from './pass/route-steps.mjs';
+import { answerDecision, answerOf, assignBack, peopleRows, personName, readComments, resolveAccount, routeIdle, routeTicket } from './route-step.mjs';
+import { assignedToPerson } from './own-ticket.mjs';
 import {
   decidePrStatus,
   followState,
@@ -3322,6 +3327,47 @@ const runClears = (onBase) => runSteps({
   report,
 });
 runClears(false);
+
+// ---- steps routed to another person -----------------------------------------------------
+// The answer `by` gave on ticket `key` to a routed step: in its briefing, for the worker that resumes
+// it, and as an entry in its Decisions (the ticket file desk keeps, and the tracker's under §3 jira-edit).
+function recordAnswer(key, text, at, by) {
+  saveAnswer(STATE, key, `${by} answered on the ticket: ${text}`, at);
+  let row = null;
+  try { row = trackerRow(E.ticketKind(key).kind, E.configValue('tracker')); } catch { /* the ticket file alone */ }
+  const r = recordRuling({ ticket: key, state: STATE, text, stamp: at, who: by, row, perm: (id) => E.permission(id), repo: GH_REPO,
+    given: answerDecision({ text, by, at }) });
+  if (!rulingPlaced(r)) report.failed.push(`${key}: ${by}'s answer is in its briefing, but not in its Decisions (${r?.tracker?.why ?? r?.fileWhy ?? 'desk keeps no ticket file for it'})`);
+}
+// The decision is pass/route-steps.mjs decideRouteSteps: a park whose step config §4 People gives another
+// role is routed to that person under §3 jira-route, and its answer on the ticket brings it back.
+// Every Jira read and write is one of the handlers below (route-step.mjs). The routing's own reads are
+// made only for a park whose step names another person.
+if (onJira) {
+  const me = personName();
+  runSteps({
+    name: 'routed steps',
+    snapshot: () => {
+      const { tickets } = queue();
+      const parked = Object.values(tickets).filter((t) => t.state === 'parked');
+      return { tickets, onJira, dry: DRY, passAt: PASS_AT, me, people: peopleRows(), perm: E.permission('jira-route'),
+        trackerKeys: new Set(parked.filter((t) => { try { const x = E.ticketKind(t.key); return x.ok && x.kind === 'tracker'; } catch { return false; } }).map((t) => t.key)),
+        needsRole: Object.fromEntries(parked.map((t) => [t.key, parkNeedsRole(STATE, t.key, t.park?.question)])) };
+    },
+    decide: decideRouteSteps,
+    handlers: {
+      ...PHASE_HANDLERS,
+      assignee: (a) => assignedToPerson(a.key),
+      'resolve-user': (a) => resolveAccount(a.name),
+      route: (a) => routeTicket(a.key, a.account, a.body),
+      answer: (a) => { const c = readComments(a.key); return c.why ? { why: c.why } : answerOf(c.comments, a.routed); },
+      'assign-back': (a) => assignBack(a.key),
+      'record-answer': (a) => recordAnswer(a.key, a.text, a.at, a.by),
+      requeue: (a) => qRun(['requeue', a.key]),
+    },
+    report,
+  });
+}
 
 // ---- reconcile --------------------------------------------------------------------
 // The decision is pass/reconcile.mjs decideReconcile: the typed waits code settles each pass, under
@@ -7416,6 +7462,10 @@ const admitCandidate = (key) => {
 if (onJira && !E.batchName() && queue().supervised === true && running.length < concurrency && !spawnable.length
   && !lowMemory && !MAINT.hold) {
   epicLines.push(...slotLines({ state: STATE, now: PASS_NOW, dry: DRY, ownOnly: !slotCandidatesOn() }));
+  // The person's own left out as outside work are routed to whoever can take the step (route-step.mjs
+  // routeIdle), so none sits in no batch with nothing moving it.
+  epicLines.push(...routeIdle({ state: STATE, left: slotRoute(STATE), perm: E.permission('jira-route'), people: peopleRows(), me: personName(), dry: DRY, now: PASS_NOW,
+    io: { record: (key, a, by) => recordAnswer(key, a.text, a.at, by), ask: (text, key) => addAsk(E.repoStateOf(STATE), text, PASS_NOW, { until: [key], settles: 'admit' }) } }).map((l) => `routed steps: ${l}`));
   // The person's own listed there a day with nothing admitting them: one needs-you item says so.
   epicLines.push(...ownWaitLines({ state: STATE, own: slotOwn(STATE), now: PASS_NOW, dry: DRY, admits: slotCandidatesOn() && admitCandidatesOn(), proposeOn: slotCandidatesOn() }));
   epicLines.push(...admitRun({ state: STATE, base: DEFAULT_BRANCH, now: PASS_NOW, dry: DRY, admit: admitCandidate,

@@ -80,6 +80,15 @@ cleared put-offs").
   keeps it beside the park's cause (`park-cause.mjs`), and `desk-q parks` counts parks by cause and
   by what they lacked, so desk can grant it or run it itself. A park with no `lacks` has it read from
   its question. A park awaiting approval of a write names that write as `approve`, not `lacks`.
+- **A park whose step only another person can take names their role in the park file as
+  `needs_role`**: the config §4 People role id (`designer`, `product-owner`, `infra-owner` or
+  `code-reviewer`), as `{"question": "<the exact ask>", "needs_role": "designer"}`, or `you` for a
+  step the person takes themselves (an answer, an approval, a run on their machine). New copy is the
+  product owner's, a design call the designer's, live access or credentials the infra and security
+  owner's, a review account's run the code reviewer's. With none, the pass reads the role from the
+  question's words or a §4 People name in it. Under §3 `jira-route` the pass then routes the ticket
+  to that person in Jira with the question as the ask (`route-step.mjs`), so it waits on them, not on
+  the user, and comes back with their answer recorded. Write the question as the ask itself.
 - **An input may be a list of plain values**, as `{"conflict-files": ["a.ts", "b.ts"]}`, stored
   joined (`a.ts, b.ts`); a nested object is not. Inputs that cannot be read are logged under the
   pass's `park inputs:` and read as none: the park is asked as usual, with no notice for the person to clear.
