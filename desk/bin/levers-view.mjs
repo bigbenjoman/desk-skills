@@ -133,8 +133,12 @@ export function timeView(t, minN) {
 
 // A guardrail's status from its probability of being worse than its margin: breached may show before
 // the minimum sample, because the revert rule fires early; ok and watching may not. One with no
-// estimate but a probability, or recorded too early, has no figure yet: too early, never breached.
+// estimate but a probability, or recorded too early, has no figure yet: too early, never breached. One
+// whose sequential test crossed its boundary is breached; one that does not apply to the lever, or a
+// signal read by its sequential test alone (levers-evaluate.mjs), keeps the status it was written with.
 export function guardrailStatus(g, n, minN) {
+  if (g?.sprt?.crossed) return 'breached';
+  if (g?.status === 'not_applicable' || g?.kind === 'sequential') return g.status ?? 'no_data';
   if (g && g.est == null && (g.p_worse != null || g.status === 'too_early')) return 'too_early';
   if (!g || (g.p_worse == null && g.est == null)) return 'no_data';
   if (g.p_worse != null && g.p_worse >= DECISION_RULE.probability) return 'breached';
@@ -493,10 +497,11 @@ const STEP_ERROR = /^(.+?) exited (\d+)(?::|$)/;
 // starts towards, and each `levers decide` choice with its command. Empty for a lever the registry lacks.
 function decisionView({ e, before, all, repo, base }) {
   // An item on an ended pair trial (levers-evaluate.mjs raisePairVoided) is decided on the pair's key. A
-  // breach held for want of a bound is asked while its trial runs, which `levers decide` refuses: no choices.
+  // breach held for want of a bound, or a hold for harm, is asked while its trial runs, which `levers decide`
+  // refuses: no choices.
   if (e.pair != null) {
     return { reason_code: e.reason_code ?? null, pair: e.pair, levers: e.levers ?? null, evidence: e.evidence_file ? { file: e.evidence_file, line: null } : null,
-      choices: e.reason_code === 'revert_held_no_bound' ? [] : PAIR_CHOICES.map((choice) => ({ choice, command: `levers decide ${repo} ${e.pair} ${choice}` })) };
+      choices: ['revert_held_no_bound', 'held_for_harm'].includes(e.reason_code) ? [] : PAIR_CHOICES.map((choice) => ({ choice, command: `levers decide ${repo} ${e.pair} ${choice}` })) };
   }
   const reg = REGISTRY[e.lever];
   if (!reg) return {};
@@ -793,7 +798,7 @@ export function buildView({ root = autopilotRoot(), configRoot = deskConfigRoot(
   return {
     v: VERSION, generated_at: new Date(generatedAt).toISOString(), tz,
     repos: repoView, baseline,
-    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, hold_hours: holdHoursPanel(repos, root, now, holdInputs), merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), bench: benchPanel(machine.bench, now) },
+    panels: { status, waiting, cost, guardrails, board, changes, change_log: changeLogView, overhead, data_quality: dataQuality, trends, hold_hours: holdHoursPanel(repos, root, now, holdInputs), merge_stages: mergeStagesPanel(configured, root), stuck_time: stuckTimePanel(configured, root, now), asks: armPanel(repos, latest, 'ask_report'), handoffs: armPanel(repos, latest, 'handoff_report'), values: armPanel(repos, latest, 'value_report'), start_text: armPanel(repos, latest, 'start_text_report'), bench: benchPanel(machine.bench, now) },
     line,
   };
 }
@@ -830,7 +835,8 @@ function mergeStagesPanel(configured, root) {
 // Each repo's latest per-arm report under `key` (levers-evaluate.mjs: `ask_report`, the asks' tokens and
 // dollars per ticket by step, pushes, digests, the share defaulted and the median answer latency;
 // `handoff_report`, tickets, dollars and handoffs per ticket; `value_report`, a model lever's tickets,
-// dollars per ticket and each value's decision against the baseline), for each lever whose evaluation carries
+// dollars per ticket and each value's decision against the baseline; `start_text_report`, tickets, starts and
+// desk text bytes per start), for each lever whose evaluation carries
 // one, with that lever's baseline arm: { repos: [{ name, lever, at, state, baseline, arms: { <arm>: report } }] }.
 function armPanel(repos, latest, key) {
   return {

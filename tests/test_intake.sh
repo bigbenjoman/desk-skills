@@ -596,8 +596,10 @@ printf '[%s,%s,%s,%s,%s]\n' "$(pr_json 41 OPEN "feat: O-1 thing" feat/O-1 "" ali
   "$(pr_json 43 MERGED "fix: O-3 done" fix/O-3 "" bob)" "$(pr_json 44 OPEN "fix: O-4 mine" fix/O-4 "" me)" "$(pr_json 45 MERGED "chore: tidy" chore/x "follows O-5" bob)" \
   | node -e 'const a = JSON.parse(require("fs").readFileSync(0, "utf8")); a.push(...process.argv.slice(1).map((x) => JSON.parse(x))); console.log(JSON.stringify(a))' \
     "$(pr_json 47 OPEN "wip" feat/O-6-start "" carol)" "$(pr_json 48 OPEN "feat: lint rule" feat/lint 'Motivated by bugs:\n- O-10 crash\n- O-11 leak, as O-10 showed' carol)" \
-    "$(pr_json 49 OPEN "Epic two" epic/E2 'Closes O-11, [O-13](https://jira/O-13), and **O-12**' alice)" > "$T/prs.json"
-rec O-1 A; rec O-2 A; rec O-3 A; rec O-4 A; rec O-5 A; rec O-6 A; rec O-10 A; rec O-12 A; n=$(count "$T/triage.calls"); rm -f "$T/search.calls"
+    "$(pr_json 49 OPEN "Epic two" epic/E2 'Closes O-11, [O-13](https://jira/O-13), and **O-12**' alice)" \
+    "$(pr_json 50 OPEN "Epic three" epic/E3 'Steps:\n- [ ] Investigate crash; see O-14 for context\n- [ ] Fixes O-16 crash\n- [ ]\nO-17 is cited here' dave)" \
+    "$(pr_json 51 OPEN "chore: split" chore/split 'Closes\nO-15' dave)" > "$T/prs.json"
+rec O-1 A; rec O-2 A; rec O-3 A; rec O-4 A; rec O-5 A; rec O-6 A; rec O-10 A; rec O-12 A; rec O-14 A; rec O-15 A; rec O-16 A; rec O-17 A; n=$(count "$T/triage.calls"); rm -f "$T/search.calls"
 out=$(DESK_GITHUB_HANDLE=me admit O-1 O-2); rc=$?
 check "admit: a ticket another person has an open PR for is refused, naming the PR and its author" '[ $rc -eq 11 ] && grep -qx "not admitted O-1: already in progress by alice in #41" <<< "$out"'
 check "admit: so is one an open PR of theirs lists on a checklist line of its body (an epic roll-up)" 'grep -qx "not admitted O-2: already in progress by alice in #42" <<< "$out"'
@@ -606,6 +608,14 @@ out=$(DESK_GITHUB_HANDLE=me admit O-12); rc=$?
 check "DS-1433 AC3: one an open roll-up of theirs names after a closing keyword in its body (a serial comma, in bold) is refused too" '[ $rc -eq 11 ] && grep -qx "not admitted O-12: already in progress by alice in #49" <<< "$out" && [ "$(qget tickets.O-12)" = undefined ]'
 out=$(DESK_GITHUB_HANDLE=me admit O-10); rc=$?
 check "DS-1433 AC1: one an open PR of theirs only cites in its body, not in its title or branch, is admitted" '[ $rc -eq 0 ] && ! grep -q "already in progress" <<< "$out" && [ "$(qget tickets.O-10.state)" = triaged ]'
+out=$(DESK_GITHUB_HANDLE=me admit O-14); rc=$?
+check "DS-1484 AC1: one a checklist line of their open PR only cites (\"see O-14 for context\") is admitted" '[ $rc -eq 0 ] && ! grep -q "already in progress" <<< "$out" && [ "$(qget tickets.O-14.state)" = triaged ]'
+out=$(DESK_GITHUB_HANDLE=me admit O-17); rc=$?
+check "DS-1484 AC1: an empty checklist item does not take the key that opens the next line as its subject" '[ $rc -eq 0 ] && ! grep -q "already in progress" <<< "$out" && [ "$(qget tickets.O-17.state)" = triaged ]'
+out=$(DESK_GITHUB_HANDLE=me admit O-15); rc=$?
+check "DS-1484 AC2: one their open PR closes with the keyword and the key split across a newline is refused" '[ $rc -eq 11 ] && grep -qx "not admitted O-15: already in progress by dave in #51" <<< "$out" && [ "$(qget tickets.O-15)" = undefined ]'
+out=$(DESK_GITHUB_HANDLE=me admit O-16); rc=$?
+check "DS-1484 AC3: one a checklist line of theirs delivers (a closing keyword) is still refused" '[ $rc -eq 11 ] && grep -qx "not admitted O-16: already in progress by dave in #50" <<< "$out" && [ "$(qget tickets.O-16)" = undefined ]'
 out=$(DESK_GITHUB_HANDLE=me admit O-3); rc=$?
 check "admit: one another person's merged PR names reads as done, not admitted" '[ $rc -eq 0 ] && grep -qx "O-3 is already done by bob in #43 (merged): nothing triaged or admitted" <<< "$out" && [ "$(qget tickets.O-3)" = undefined ]'
 out=$(DESK_GITHUB_HANDLE=me admit O-4 O-5)

@@ -29,6 +29,7 @@ export const PACK_ARM = 'pack-4b';
 export const START_4B_FILES = Object.freeze([
   'desk-autopilot/references/worker-contract-stage-4.md',
   'desk-autopilot/references/worker-contract-stage-3.md',
+  'desk-autopilot/references/worker-contract-stage-3-commands.md',
   'desk-review/SKILL.md',
   'desk-review/references/phase-0-preflight.md',
   'desk-review/references/phase-1-target.md',

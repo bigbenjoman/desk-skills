@@ -16,7 +16,7 @@
 //                                          back as the inputs now: decidePutOffRefresh)
 //   { type: 'park-inputs', key, question, inputs }  a put-off park's refreshed inputs, written only
 //                                          while the ticket is still parked on `question`
-import { isHeld, batchIdle, waitingOnRead, settlesByScript, agedPark, ageingText, heldBehindOf, promotionHolds } from '../batch-state.mjs';
+import { isHeld, batchIdle, waitingOnRead, routedOpen, settlesByScript, agedPark, ageingText, heldBehindOf, promotionHolds } from '../batch-state.mjs';
 import { DEFAULT_CLEARS_WHEN_MAX_HOURS } from '../claims.mjs';
 import { restating } from '../clears-when.mjs';
 import { mergedPrs } from '../queue-store.mjs';
@@ -251,8 +251,9 @@ const ageingOf = (t, s) => {
   const now = s.now ?? Date.now();
   return agedPark(t, s.clearsWhenMaxMs ?? DEFAULT_CLEARS_WHEN_MAX_HOURS * 3600e3, now) ? ageingText(t, now) : null;
 };
-// Each park the person could be shown: its own reason, not put off, and no live read the pass is running.
-const ownParks = (s) => Object.values(s.queue.tickets).filter((t) => t.state === 'parked' && !isHeld(t) && !s.putOff.has(t.key) && !waitingOnRead(t))
+// Each park the person could be shown: its own reason, not put off, no live read the pass is running, and
+// not routed to another person (pass/route-steps.mjs), whose answer it waits on.
+const ownParks = (s) => Object.values(s.queue.tickets).filter((t) => t.state === 'parked' && !isHeld(t) && !s.putOff.has(t.key) && !waitingOnRead(t) && !routedOpen(t))
   .map((t) => {
     const ageing = ageingOf(t, s);
     return { t, p: { key: t.key, question: t.park?.question ?? '', ...(s.parkNotes.has(t.key) ? { note: s.parkNotes.get(t.key) } : {}), ...(ageing ? { ageing } : {}) } };

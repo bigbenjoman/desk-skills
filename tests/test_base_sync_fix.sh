@@ -144,8 +144,10 @@ check "DS-320 then it is resumed in its own session as the same try, and the fla
 # that subscription's key file and model, never on a Claude login's; while its endpoint refuses a
 # start it waits, its try kept. goresume <case>: a stopped try that ran on #1 Go Plus.
 GOEP=opencode-go/kimi-k3.1-pro
+# gorow: the repo's config §3 opencode-go row names that model (DS-1452), so its content may go to it.
+gorow(){ printf '| `opencode-go` | The OpenCode Go models that may be sent repo content | `no` | `kimi-k3.1-pro eu zero-retention` |\n' >> "$C/config.md"; }
 goresume(){
-  : > "$T/spawns"; fresh "$1"; feature; fixrow yes
+  : > "$T/spawns"; fresh "$1"; feature; fixrow yes; gorow
   conflict; pass; sid=$(jq -r .base_fix.running "$DESK_QUEUE"); age_log
   node "$B/queue.mjs" set-batch "base_fix=$(jq -c --arg k "$T/$1-usage/keys/plus.key" --arg m "$GOEP" '.base_fix + {resume: "maintenance", model: $m, go: {n: 1, name: "plus", key_file: $k, model: $m, label: "#1 Go Plus"}}' "$DESK_QUEUE")" >/dev/null
 }
@@ -163,7 +165,7 @@ check "DS-1274 a Go try resumes on its subscription's key file and model, as the
 # A base fix try on a repo that codes on the Go subscription (its coding default here) starts there,
 # and the pass records go and model on base_fix itself, so a maintenance stop resumes it there with no
 # hand-written record. The key check goes to a closed local port: a key not checked stops nothing.
-: > "$T/spawns"; fresh bgostart; feature; fixrow yes
+: > "$T/spawns"; fresh bgostart; feature; fixrow yes; gorow
 sed 's/| `unused` |$/| `default` |/' "$U/subscriptions.md" > "$T/bgostart-subs.md"
 gopass(){ age_probes; out=$(DESK_USAGE_DIR="$U" DESK_SUBSCRIPTIONS="$T/bgostart-subs.md" DESK_OPENCODE_USAGE_URL=http://127.0.0.1:9/v1/usage node "$B/pass.mjs" 2>&1); rc=$?; }
 conflict; gopass; sid=$(jq -r .base_fix.running "$DESK_QUEUE")
