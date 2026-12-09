@@ -1,6 +1,6 @@
-// suite: needs-you (every item desk-q counts as needing the person, and recording each answer)
+// suite: needs-you, part 1 (every item desk-q counts as needing the person, and recording each answer)
 // layer: L2
-// budget: 115 DS-943 (831 checks over a dozen fixture worlds, each with git repos; 49-88 s on CI)
+// budget: 90 DS-1418 (the unsplit suite ran 294 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08; this part ran 62 s locally where the unsplit one ran 254, so about 72 at p90)
 // covers: desk/bin/needs-you.mjs desk/bin/asks.mjs desk/bin/decider.mjs desk/bin/cloud-worker.mjs skills/desk-needs-you/**
 // Fixture repos, queues, heartbeats, triage records and decision logs under a throwaway HOME,
 // DESK_HOME and DESK_CONFIG_ROOT. DESK_HOME/bin links the real scripts, except answer.mjs: a fake
@@ -12,6 +12,10 @@ import { fileURLToPath } from 'node:url';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { scratch } from './scratch.mjs';
 const require = createRequire(import.meta.url);
+// This file runs as two CI suites, each with its own CPU budget. Both run its top-level setup and
+// checks; part 1 (this suite) runs the blocks before DS-685's, and part 2 (test_needs_you_part2.mjs,
+// which runs this file with NEEDS_YOU_PART=2) runs DS-685's and everything after it.
+const PART = process.env.NEEDS_YOU_PART === '2' ? 2 : 1;
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 
@@ -896,7 +900,7 @@ const accWait = presort([{ kind: 'waiting', ticket: 'K-1', text: 'K-1: STUCK —
 t('#1434 AC1 the decider hands on a gap only the person\'s own comment accepts, and takes nothing for it', `${accWait.hand.length} ${accWait.ask.length} ${/own GitHub handle/.test(accWait.hand[0]?.why ?? '')}`, '1 0 true');
 t('#1434 AC1 so does a park marking acceptance as its recommendation', presort([{ kind: 'parked', lane: 'A', text: 'PR #9\'s review gap on AC3: accept it as built (recommended), or amend AC3?' }]).hand.length, 1);
 t('#1434 a review gap whose pick is not to accept it goes to the decider as before', presort([{ kind: 'parked', lane: 'A', text: 'PR #9\'s review gap on AC3: amend AC3 to the shipped wording (recommended), or accept it?' }]).ask.length, 1);
-{
+if (PART === 1) {
   const gated = presort([{ kind: 'parked', lane: 'A', ticket: 'G-1', text: 'Which helper?', gate: { mode: 'on', asked: true, why: 'a purchase is always asked' } }]);
   t('DS-1168 the decider hands on a park the ask gate asks, naming why', `${gated.hand.length} ${/ask gate asks you.*purchase/.test(gated.hand[0]?.why ?? '')}`, '1 true');
   const free = presort([{ kind: 'parked', lane: 'A', ticket: 'G-2', text: 'It costs $1 (recommended: run it)', gate: { mode: 'on', asked: false, why: 'it names no host action handler with a gated capability' } }]);
@@ -1166,7 +1170,7 @@ t('DS-701 a different approval is another cause', phi701['V-2'] !== phi701['V-1'
 t('DS-701 a PR held by a failing check beside the approval has no shared cause', phi701['V-6'], null);
 t('DS-701 the cause is keyed to its repo', phi701['V-1']?.startsWith('acme__phi:approval:'), true);
 // DS-1131 AC3: items sharing one root are listed as one item naming each of them.
-{
+if (PART === 1) {
   const lines = N.listText(N.collect({ word: 'phi' })).split('\n');
   const json = N.listItems({ word: 'phi', reads: null }).items;
   const head = json.find((i) => i.dependants?.includes('V-1') && i.dependants.includes('V-8'));
@@ -1359,7 +1363,7 @@ t('a park with nothing unpushed has no note', yItems()['Y-4'].note, undefined);
 }
 
 // ---- DS-864: a park waiting on a commit its branch has moved past is the person's, saying why.
-{
+if (PART === 1) {
   const stale = 'the branch origin/fix/S-1 has moved to 41736d45a, which 68c709f5a does not build on, so 68c709f5a can no longer land there: the push it waits on is stale';
   put('ds864', { port: 4951, beat: 1, supervised: true, tickets: {
     'S-1': { state: 'parked', lane: 'A', branch: 'fix/S-1', park: { question: 'push 68c709f5a onto fix/S-1', since: minsAgo(40), clears_when: { kind: 'none' }, stale } },
@@ -1902,7 +1906,7 @@ const m5 = N.record({ word: 'omega', ticket: 'M-5', action: 'move', text: 'F-1' 
 t('DS-380 a worktree holding untracked files is never removed, and nothing moves', `${m5.ok} ${/holds work cut from main \(uncommitted changes or untracked files\)/.test(m5.line)} ${existsSync(join(wt('M-5'), 'new.js'))} ${'M-5' in queueOf('omega').tickets} ${'M-5' in fQueue().tickets}`, 'false true true true false');
 
 // ---- DS-425: the decider moves an answered park into the batch its answer names, through needs-you's move
-{
+if (PART === 1) {
   const D = await import('../desk/bin/decider.mjs');
   const oState = join(env.HOME, '.desk-autopilot', 'acme__omega');
   const BASE_Q = 'M-8 needs src/feature.js, which is only on the feat/f base: which base should it build on?';
@@ -2103,7 +2107,7 @@ put('nuo', { port: 5309, beat: 1, supervised: true, tickets: {
   'N-2': parked('A', 30, 'needs worker-web-read to read the vendor terms page'),
   'H-1': { state: 'parked', lane: 'A', held_by: 'N-1', park: { question: 'held by orchestrator: blocked by N-1 — starts once their PRs merge (H-1)' } },
 } });
-{
+if (PART === 1) {
   const owned = N.record({ word: 'nuo', ticket: 'unset:worker-web-read', action: 'not-now', text: 'Ben Lavender' });
   const again = N.record({ word: 'nuo', ticket: 'unset:worker-web-read', action: 'not-now' });
   const register = readFileSync(NN.notNowPath(loadRepos().find((r) => r.name === 'nuo').stateDir), 'utf8').trim().split('\n');
@@ -2439,7 +2443,7 @@ t('DS-577 AC8 desk-q counts it once, beside the PRs it does not hold', N.needsCo
 t('DS-577 AC8 the list shows it as one line', here('list', 'rv').out.split('\n').filter((l) => l.startsWith('rv reviewer reviewer')).length, 1);
 const rvDone = N.record({ word: 'rv', ticket: 'reviewer', action: 'done' });
 t('DS-577 AC8 done records nothing and says the next pass checks again', `${rvDone.ok} ${/next pass checks the account again/.test(rvDone.line)}`, 'true true');
-{
+if (PART === 1) {
   const c = join(env.DESK_CONFIG_ROOT, 'repos', 'acme__rv', 'config.md');
   const was = readFileSync(c, 'utf8');
   writeFileSync(c, was.replace('| Gate reviewers | `agent-pullbot` |', '| Gate reviewers | `any` |'));
@@ -2450,7 +2454,7 @@ writeFileSync(join(env.HOME, '.desk-autopilot', 'acme__rv', 'health.json'), JSON
 t('DS-577 AC4 a passing reviewer check lists no item', rv().some((i) => i.kind === 'reviewer'), false);
 
 // ---- DS-675: the browser profile's login failing is one item for the machine, whatever waits on it
-{
+if (PART === 1) {
   const rvState = join(env.HOME, '.desk-autopilot', 'acme__rv');
   const { signinId } = await import('../desk/bin/health.mjs');
   const signinDir = join(env.HOME, '.desk-autopilot', 'health-browser-signin');
@@ -2483,7 +2487,7 @@ t('DS-577 AC4 a passing reviewer check lists no item', rv().some((i) => i.kind =
 }
 
 // ---- DS-790: GitHub's PR page changing pauses the upload queue: one desk item, not one per PR -------
-{
+if (PART === 1) {
   const uq = join(env.DESK_HOME, 'upload-queue.json');
   const rvBatch = () => N.collect({ word: 'rv' }).scope[0];
   const alphaBatch = () => N.collect({ word: 'alpha' }).scope[0];
@@ -2588,7 +2592,7 @@ t('DS-399 its handoff briefing still names the lane it was', H.readHandoff(sigma
 
 // ---- DS-1198: a lane C park asked before anything was built is requeued from the start, not handed
 // back at self-review, and resume's line says so.
-{
+if (PART === 1) {
   const uWt = join(T, 'ds1198-wt');
   spawnSync('git', ['init', '-q', '-b', 'fix/U-1', uWt]);
   spawnSync('git', ['-C', uWt, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x']);
@@ -2789,7 +2793,7 @@ put('kappa687', { port: 5687, beat: 1, supervised: true, tickets: { 'K-7': { ...
 t('DS-687 a merge-only gate triage called is no step item; a step called merge or build still is', N.collect({ word: 'kappa687' }).items.filter((i) => i.kind === 'step').map((i) => i.t.key).sort().join(), 'step:OPS-8,step:OPS-9');
 // DS-1221: a merge_after key that is a ticket in any of the repo's batches is merge order, built by a
 // worker, so it is no step item; one parked there on a Person-step label no worker builds still is.
-{
+if (PART === 1) {
   const { labelPark } = BSs;
   const stepPark = { question: labelPark({ labels: ['ben-step'] }, ['ben-step']) };
   put('sigma1221', { port: 5221, beat: 1, supervised: true, stepLabels: 'ben-step', tickets: {
@@ -2838,6 +2842,12 @@ const kfOnly = () => N.needsCount(repoRow([kfBatch()]));
 t('DS-407 AC2 put off from the feature batch, it is put off in the standing batch\'s register', `${kfOff.ok} ${kfOff.line.includes(join('.desk-autopilot', 'acme__kappa407', 'not-now'))}`, 'true true');
 t('DS-407 AC2 and every count reads it put off: the repo, the feature batch alone, and the list', `${N.needsCount(kRow()).shown} ${N.needsCount(kfBatch()).putOff} ${kfOnly().shown} ${kp().filter((i) => i.kind === 'step').length}`, '0 1 0 0');
 
+// ---- DS-929 AC1 for part 1: its collects and refreshes started no gh, git, desk-jira or launchctl process.
+// Part 2 checks its own at its end, with DS-929 AC2.
+if (PART === 1) t('DS-929 AC1 (part 1) no collect or refresh on the stubs started a gh, git, desk-jira or launchctl process', startedOnStubs.join(' | '), '');
+
+// ---- part 2 (test_needs_you_part2.mjs) runs from here to the summary --------------------------------
+if (PART === 2) {
 // ---- DS-685: a step only the person takes that holds a ticket's build (held_outside) is a step item too
 {
   const held = (by) => ({ state: 'parked', lane: 'A', held_by: by, held_outside: by, park: { question: `held by orchestrator: blocked by ${by}` } });
@@ -5271,6 +5281,11 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const i = items[0];
   t('DS-959 AC9 7 days in with every kind on trial: one machine item, listed under the first batch the home screen shows',
     `${items.length} ${i?.repoLevel} ${i?.r.slug === NY.leaseTrialHome(NY.collect({ now, reads: null }).scope)}`, '1 true true');
+  // A list for one repo loads only that repo, so the home is still taken from every repo.
+  const other = NY.collect({ now, reads: null }).scope.find((b) => !b.error && b.q && b.slug !== i?.r.slug);
+  const inList = (word) => `${NY.collect({ word, now, reads: null }).items.some((x) => x.kind === 'lease-trial')} ${NY.listItems({ word, now, reads: null }).items.some((x) => x.kind === 'lease-trial')}`;
+  t('DS-1418 a list for a repo other than its home leaves the trial out, as text and as JSON; its home\'s lists it',
+    `${!!other} ${inList(other?.word)} ${inList(i?.r.word)}`, 'true false false true true');
   t('DS-959 AC9 it asks whether to turn the kinds on, for the trial\'s dates', i?.need,
     `Leases finished their 7-day trial (${span}). Turn them on, so a second session is turned away from a port, test slot, build or merge someone else holds, instead of let through?`);
   t('DS-959 AC9 it counts each kind\'s clashes over the trial, and says how a kind goes back on trial', i?.note,
@@ -5785,6 +5800,7 @@ t('DS-929 AC2 every CLI command still has a run end to end', [...cliRan].sort().
   const moved = N.record({ word: 'promoretarget1164', ticket: `promote:acme__promoretarget1164:${SHA}@origin/production`, action: 'go' });
   const keptT = JSON.parse(readFileSync(join(env.HOME, '.desk-autopilot', 'acme__promoretarget1164', 'promotion.json'), 'utf8'));
   t('DS-1164 AC6 a go on the target shown, after a pass moved the item to another target, records and promotes nothing', `${moved.ok} ${(keptT.approvals ?? []).length}`, 'false 0');
+}
 }
 
 // ---- DS-1140 AC1: a dead root of the wait graph holding tickets is one item, with the break its rule recommends

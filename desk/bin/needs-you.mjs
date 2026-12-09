@@ -2409,7 +2409,9 @@ function trialChoices(a) {
 }
 function leaseTrialItems(repos, named, now) {
   const a = leaseTrialAsk(now);
-  const slug = a && leaseTrialHome(repos);
+  if (!a) return [];
+  // A list for one repo loads only that repo (loadRepos' `others`), but the home is the machine's.
+  const slug = leaseTrialHome(repos.some((b) => b.machine?.others?.length) ? loadRepos(now) : repos);
   if (!slug || (named && named.slug !== slug)) return [];
   const r = repos.find((b) => b.slug === slug && b.batch == null && readable(b)) ?? repos.find((b) => b.slug === slug && readable(b));
   const dm = (t) => dayAndTime(t).split(' ').slice(1, 3);
@@ -3566,7 +3568,7 @@ function itemJson(i, now) {
 // `items` lists too, each with its `who`; `fyi` those listed for information only (forInfo), each `fyi`.
 export function listItems({ word = null, settle = false, now = Date.now(), repos = null, reads = READS } = {}) {
   const settled = settle ? refresh({ word, now, ...(repos ? { repos } : {}), reads }) : [];
-  const c = collect({ word, now, repos: settle || !repos ? loadRepos(now) : repos, reads });
+  const c = collect({ word, now, repos: settle || !repos ? loadRepos(now, word) : repos, reads });
   const batches = [...new Set(c.scope.filter((x) => !x.error && x.q))];
   // Every item stays, so each keeps its id and actions; a root's first names its dependants, the rest it.
   const roots = new Map();
