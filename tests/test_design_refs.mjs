@@ -60,12 +60,18 @@ t('AC1 one finished inside the window keeps it, quietly', `${v.action} ${v.quiet
 const epic = { epic: 'DS-1', base: 'feat/DS-1-x', tickets: { 'DS-12': merged('DS-12', 12, OLD, 'feat/DS-1-x') } };
 v = one({ refs: [ref('epic', ['DS-12'])], rows: rowsOf(epic), jira: jira() });
 t('AC2 an unpromoted epic child keeps the ref', `${v.action} ${v.why}`, 'keep DS-12 merged into feat/DS-1-x, which is not yet promoted');
-v = one({ refs: [ref('epic', ['DS-12'])], rows: rowsOf({ ...epic, promotion: { merged_at: '2026-11-05T10:00:00Z' } }), jira: jira() });
+v = one({ refs: [ref('epic', ['DS-12'])], rows: rowsOf({ ...epic, promotion: { pr: 50, merged_at: '2026-11-05T10:00:00Z' } }), jira: jira() });
 t('AC2 once promoted, it counts from the promotion', `${v.action} ${v.why.split(',')[0]}`, 'delete every ticket finished over 14 days ago (DS-12 2026-11-05)');
-v = one({ refs: [ref('epic', ['DS-12'])], rows: rowsOf({ ...epic, promotion: { merged_at: RECENT } }), jira: jira() });
+v = one({ refs: [ref('epic', ['DS-12'])], rows: rowsOf({ ...epic, promotion: { pr: 50, merged_at: RECENT } }), jira: jira() });
 t('AC2 a recent promotion is inside the window', v.action, 'keep');
 v = one({ refs: [ref('epic', ['DS-12'])], rows: rowsOf({ ...epic, promotion: { pr: 50, merged_at: '2026-11-05T10:00:00Z' } }), reverted: { prs: new Map([[50, 'd'.repeat(40)]]) }, jira: jira() });
 t('AC3 a reverted promotion keeps its children\'s ref', `${v.action} ${v.why}`, `keep DS-12's PR #12 reached the default branch in promotion PR #50, which ${'d'.repeat(12)} reverted`);
+// An archived batch whose child the archive check stamped promoted_at, the queue naming only the PR.
+const stamped = { ...epic, promotion: { pr: 9 }, tickets: { 'DS-12': { ...epic.tickets['DS-12'], promoted_at: '2026-11-05T10:00:00Z' } } };
+v = one({ refs: [ref('epic', ['DS-12'])], rows: rowsOf(stamped), reverted: { prs: new Map([[9, 'e'.repeat(40)]]) }, jira: jira() });
+t('AC3 a stamped child whose promotion PR was reverted keeps the ref', `${v.action} ${v.why}`, `keep DS-12's PR #12 reached the default branch in promotion PR #9, which ${'e'.repeat(12)} reverted`);
+v = one({ refs: [ref('epic', ['DS-12'])], rows: rowsOf({ ...stamped, promotion: {} }), jira: jira() });
+t('AC3 a promoted child whose promotion is not named keeps the ref, said', `${v.action} ${v.quiet} ${v.why}`, 'keep false DS-12 reached the default branch in a promotion its batch does not name, so a revert of it cannot be checked');
 
 // AC3: one listed ticket requeued, or its PR reverted.
 v = one({ refs: [ref('admin', ['DS-10', 'DS-11'])], rows: rowsOf({ tickets: { ...std.tickets, 'DS-11': { ...std.tickets['DS-11'], state: 'queued' } } }), jira: jira() });

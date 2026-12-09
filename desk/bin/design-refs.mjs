@@ -40,7 +40,7 @@ import { promotionPr, readQueue, ticketFinished } from './batch-state.mjs';
 import { allBatches } from './batches.mjs';
 import { everyTicket } from './queue-store.mjs';
 import { outAt } from './needs-you.mjs';
-import { gitLog, mergedPr, prMergedAt, revertedPr, SCAN_EVERY_MS, WATCH_DAYS } from './post-merge.mjs';
+import { mergedPr, prMergedAt, revertedPr, SCAN_EVERY_MS, WATCH_DAYS } from './post-merge.mjs';
 import { jiraSearch, keySearch } from './jira-search.mjs';
 import { canonicalUrl, designDir, designsOnRefs, fetchDesignRefs, treeOf } from './desk-design.mjs';
 
@@ -84,14 +84,18 @@ export function queueRows(batches) {
 }
 
 // The PRs commits on origin's <branch> since `since` revert (post-merge revertedPr), the branch fetched
-// first: {prs: Map of PR number -> the reverting commit} or {error}.
+// first: {prs: Map of PR number -> the reverting commit} or {error}. Only revert commits are listed, so
+// a window of months stays small: every commit it reaches, as the post-merge watch reads them.
 export function revertsOnDefault(root, branch, since) {
   try {
     git(root, ['fetch', '-q', 'origin', branch], { timeout: NET_TIMEOUT });
+    const log = execFileSync('git', ['-C', root, 'log', `origin/${branch}`, `--since=@${Math.floor(Date.parse(since) / 1000)}`, '--grep=^Revert "', '--format=%H%x09%s'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 26 });
     const prs = new Map();
-    for (const c of gitLog(root, `origin/${branch}`, since)) {
-      const pr = revertedPr(c.subject);
-      if (pr != null && !prs.has(pr)) prs.set(pr, c.sha);
+    for (const l of log.split('\n').filter(Boolean)) {
+      const [sha, ...s] = l.split('\t');
+      const pr = revertedPr(s.join('\t'));
+      if (pr != null && !prs.has(pr)) prs.set(pr, sha);
     }
     return { prs };
   } catch (e) { return { error: lastLine(e) }; }
@@ -119,7 +123,9 @@ export function queueFinish(key, rows, reverted) {
     if (!reverted?.prs) return { why: `the default branch was not read for a revert of ${key}'s PR #${pr}${reverted?.error ? ` (${reverted.error})` : ''}`, loud: true };
     const own = reverted.prs.get(pr);
     if (own) return { why: `${key}'s PR #${pr} was reverted by ${own.slice(0, 12)}` };
-    const promo = promotionPr(q, { merged_at: merged });
+    // A child the archive check stamped promoted_at may leave only the promotion's number on the queue.
+    const promo = promotionPr(q, { merged_at: merged }) ?? (q.promotion?.pr != null ? { pr: q.promotion.pr } : null);
+    if (out !== merged && !promo) return { why: `${key} reached the default branch in a promotion its batch does not name, so a revert of it cannot be checked`, loud: true };
     const back = promo && reverted.prs.get(Number(promo.pr));
     if (back) return { why: `${key}'s PR #${pr} reached the default branch in promotion PR #${promo.pr}, which ${back.slice(0, 12)} reverted` };
     if (!at || Date.parse(out) > Date.parse(at)) at = out;
