@@ -386,7 +386,11 @@ check "DS-327 AC4 a red check the row does not name is handled as before: nothin
 # Spawned, V-2 would run with a session the registry does not list, left running only while its log is
 # under two minutes old (advance.mjs FRESH_LOG_MS), so whichever run the machine's speed takes it past
 # that age differs in the same-tree replay (DS-763 AC4). Its check is done: it leaves the queue.
+# Its "worktree" is a clone (vwt), not a worktree of $T/brepo, so drop's `git worktree remove` would
+# refuse it and drop nothing: the clone goes first, and the check below proves the drop took.
+rm -rf "$T/wt/V-2"
 q drop V-2
+check "DS-327 setup: V-2 has left the queue, so no later pass spawns it" '[ "$(field V-2 state)" = "null" ] && [ ! -e "$T/wt/V-2" ]'
 : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-327 AC1 once it succeeds, the check is re-run with --failed" '[ "$(grep -c "^run rerun 9001 --repo acme/widgets --failed$" "$T/gh-calls")" = 1 ]'
 check "DS-327 AC1 and the PR is not put to the person" '[ "$(field V-1 undraft.call)" = "\"rebuilt\"" ] && ! echo "$out" | grep -q "V-1: DRAFT"'
