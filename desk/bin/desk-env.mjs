@@ -1644,10 +1644,11 @@ export const lockDir = () => expandHome(process.env.DESK_LOCK_DIR ?? '/tmp');
 export const memoryDir = (root = repoRoot()) => join(HOME, '.claude', 'projects', root.replace(/[^A-Za-z0-9]/g, '-'), 'memory');
 export const pgContainer = () => resolve({ env: 'DESK_PG_CONTAINER', fallback: () => `${basename(repoRoot())}-postgres-1` });
 
-export function isWSL() {
+// WSL sets WSL_DISTRO_NAME in every session it starts; a kernel built for it says microsoft.
+export function isWSL(env = process.env) {
   const cfg = configValue('wsl');
   if (cfg) return /^yes/i.test(cfg);
-  return platform() === 'linux' && /microsoft/i.test(release());
+  return platform() === 'linux' && (!!env.WSL_DISTRO_NAME || /microsoft/i.test(release()));
 }
 
 const DEFAULT_DEV_PORT = Number(rowDefault('dev-port'));
@@ -2061,7 +2062,7 @@ export function localServiceNames(items) {
   }
   return { services, errors };
 }
-export function wslOrNot() { try { return isWSL(); } catch { return false; /* no config here: not known to be WSL */ } }
+export function wslOrNot(env = process.env) { try { return isWSL(env); } catch { return false; /* no config here: not known to be WSL */ } }
 
 // Heavy processes (suites, typecheck, dev servers) counted by argv[0]/argv[1], never `pgrep -f`:
 // a claude worker carries its briefing in argv (which mentions jest, vitest and tsc), and the

@@ -124,10 +124,11 @@ function open(start = { kind: 'overview', all: false }, columns = 126, color = f
   const input = new PassThrough();
   Object.assign(input, { isTTY: true, setRawMode() {} });
   const output = { buf: '', columns, rows: 60, write(s) { this.buf += s; }, on() {}, removeListener() {} };
-  // `noCopy`, once set, is what the copier throws: no clipboard program took the text.
-  const copied = [], at = { noCopy: null };
+  // With `noCopy` set, the system's copier runs on Linux with no clipboard program and no terminal.
+  const copied = [], at = { noCopy: false };
+  const missing = () => { throw Object.assign(new Error('spawnSync ENOENT'), { code: 'ENOENT' }); };
   const ui = Q.interactive({ input, output, start, exit() {}, refreshMs: 600000, clock: () => FIXED, probeMs: 600000, probeWith: async () => ({ ran: true }),
-    copier: (s) => { if (at.noCopy) throw at.noCopy; copied.push(s); } });
+    copier: (s) => (at.noCopy ? Q.systemCopier(s, null, { plat: 'linux', run: missing }) : copied.push(s)) });
   const raw = () => output.buf.split('\x1b[H').at(-1).split('\r\n');
   const frame = () => raw().map((l) => plain(l.replace(/\x1b\[J$/, '').replace(/\x1b\[K$/, '')));
   const press = async (k) => { input.write(k); await sleep(20); };
@@ -406,9 +407,7 @@ t('DS-1280 AC8 c on a signed-out login says why it can\'t be chosen, the file un
 await O.press('y');
 t('DS-472 AC11 y copies its sign-in command to the clipboard', O.copied.join('\n'), 'CLAUDE_CONFIG_DIR=~/.claude-logins/spare claude');
 t('DS-472 AC11 and the footer says so', footer(O.frame(), 'Copied'), 'Copied the sign-in command: CLAUDE_CONFIG_DIR=~/.claude-logins/spare claude. Run it in another terminal, then /login.');
-// As the system's copier refuses when no clipboard program takes the text.
-const { Refusal } = await import('../desk/bin/batch-state.mjs');
-O.noCopy(new Refusal('no clipboard command (wl-copy, xclip) worked'));
+O.noCopy(true);
 await O.press('y');
 {
   const want = 'Could not copy the sign-in command (no clipboard command (wl-copy, xclip) worked). Run it in another terminal: CLAUDE_CONFIG_DIR=~/.claude-logins/spare claude';

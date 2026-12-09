@@ -42,6 +42,8 @@ import { FRESH_LOG_MS, runsInCloud } from './pass/shared.mjs';
 import { capExceeded } from './pass-metrics.mjs';
 
 export const INVARIANTS = ['render', 'counts', 'workers', 'pass-running', 'ready-hold', 'finishing', 'conflict', 'cap', 'needs', 'width', 'tools'];
+// The invariants whose break stops a desk-q key working, not only misreports something.
+const STOPS_KEYS = new Set(['tools']);
 
 // The Queue's sections, as repoParts heads them, and the repo JSON field that counts each.
 export const SECTIONS = [['running', 'Running'], ['ready', 'Ready'], ['merging', 'Merging'], ['waiting', 'Waiting'],
@@ -296,12 +298,13 @@ export function logBreaks(repoState, breaks, { repo, day, findingsDir, now = Dat
     for (const b of breaks) by.set(b.invariant, [...(by.get(b.invariant) ?? []), b.text]);
     const fresh = [...by.keys()].filter((inv) => logged[inv] !== day);
     const at = new Date(now).toISOString();
-    // parseFinding holds each to the log's limits, as it does a worker's DESK_FINDING.
-    addFindings(fresh.map((inv) => findingEntry({ source: 'desk-q-audit', at, finding: parseFinding(JSON.stringify({
+    // parseFinding holds each to the log's limits, as it does a worker's DESK_FINDING. A break that stops
+    // keys working is filed serious whatever the filing model calls it (desk-findings.mjs checkGroups).
+    addFindings(fresh.map((inv) => ({ ...findingEntry({ source: 'desk-q-audit', at, finding: parseFinding(JSON.stringify({
       what: `desk-q audit found ${repo}'s ${inv} invariant broken${by.get(inv).length > 1 ? ` ${by.get(inv).length} times` : ''}`,
       evidence: by.get(inv),
       fix: `Make desk-q's views keep the ${inv} invariant (desk-q-audit.mjs names what it checks); desk-q audit ${repo} lists every break.`,
-    })).finding })), findingsDir);
+    })).finding }), ...(STOPS_KEYS.has(inv) ? { label: 'serious' } : {}) })), findingsDir);
     for (const inv of fresh) logged[inv] = day;
     if (fresh.length) writeJsonAtomic(loggedPath(repoState), logged);
     return fresh;

@@ -72,7 +72,7 @@
 //
 // This file is the full-screen view and the command line. Everything else, the views, their JSON and the
 // one-shot commands, is desk-q-model.mjs, which loads no terminal code; this file re-exports it.
-import { Refusal, describeCrash } from './batch-state.mjs';
+import { describeCrash } from './batch-state.mjs';
 import { behaviourOf } from './behaviours.mjs';
 import {
   newBuild,
@@ -183,6 +183,7 @@ import {
   supervisorState,
   supplierPageParts,
   supplierParts,
+  systemCopier,
   systemOpener,
   takesText,
   target,
@@ -246,7 +247,6 @@ import {
   withValues,
 } from './whats-new.mjs';
 import {
-  execFileSync,
   spawn,
 } from 'node:child_process';
 import {
@@ -304,15 +304,6 @@ function jiraUrlFor(slug, key) {
   const site = repoConfigValue(slug, 'jira-site');
   if (!site || /^none$/i.test(site)) return null;
   return `https://${site.replace(/^https?:\/\//, '').replace(/\/+$/, '')}/browse/${key}`;
-}
-
-// Text onto the clipboard: pbcopy on macOS, else wl-copy or xclip, else the terminal's own clipboard
-// through an OSC 52 sequence written to `out` when it is a terminal. Throws when none can.
-function systemCopier(text, out = null) {
-  const tries = process.platform === 'darwin' ? [['pbcopy', []]] : [['wl-copy', []], ['xclip', ['-selection', 'clipboard']]];
-  for (const [bin, args] of tries) { try { execFileSync(bin, args, { input: text, stdio: ['pipe', 'ignore', 'ignore'] }); return; } catch { /* the next */ } }
-  if (out?.isTTY) { out.write(`\x1b]52;c;${Buffer.from(text).toString('base64')}\x07`); return; }
-  throw new Refusal(`no clipboard command (${tries.map(([b]) => b).join(', ')}) worked`);
 }
 
 // `desk-env logins <args>` (or `subscription <args>`) in the background, so a check that calls each

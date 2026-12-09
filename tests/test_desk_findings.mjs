@@ -434,6 +434,9 @@ t('findings waiting before any run', statusLines(seed().dir, NOW)[0], 'Desk find
     const fs = [findingEntry({ finding: F1, source: 'pass', ticket: null })];
     const g = (label) => checkGroups({ groups: [{ ids: [fs[0].id], title: 't', what: 'w', acs: ['a'], label }] }, fs, [], { jira: true }).issues[0].label;
     t('AC1 the model\'s label is kept, and anything else is serious', j([g('display'), g('DISPLAY'), g('serious'), g(undefined), g('cosmetic')]), j(['display', 'display', 'serious', 'serious', 'serious']));
+    const logged = [{ ...findingEntry({ finding: F1, source: 'desk-q-audit', ticket: null }), label: 'serious' }];
+    t('DS-1492 AC4 a finding logged serious stays serious whatever the model says',
+      checkGroups({ groups: [{ ids: [logged[0].id], title: 't', what: 'w', acs: ['a'], label: 'display' }] }, logged, [], { jira: true }).issues[0].label, 'serious');
     t('AC1 the Jira prompt asks for the label', filingPrompt(fs, [], { jira: true }).includes('`label` (serious when the defect stopped or misrouted work, display when it only misreported it)'), true);
   }
 

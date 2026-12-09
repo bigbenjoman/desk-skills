@@ -6555,7 +6555,7 @@ const cmdArg = (s) => (/\s/.test(s) ? s : s.replace(/[&|<>^()]/g, '^$&'));
 // try run in turn until one exits 0; `none` says why there is nothing to try. Under WSL it opens in the
 // Windows default browser: wslview where installed, else cmd.exe's start, found under the automount
 // root when PATH lacks it, given the file's Windows path.
-export function openPlan(target, { plat = process.platform, env = process.env, wsl = plat === 'linux' && (!!env.WSL_DISTRO_NAME || isWsl(env)), has = onPath,
+export function openPlan(target, { plat = process.platform, env = process.env, wsl = plat === 'linux' && isWsl(env), has = onPath,
   winTool = (name) => windowsPath(name, { env, has }), winPathOf = (f) => String(spawnSync('wslpath', ['-w', f], { encoding: 'utf8', timeout: 10_000 }).stdout ?? '').trim() || null } = {}) {
   if (plat === 'darwin') return { tries: [['open', [target]]], shown: target };
   if (plat === 'win32') return { tries: [['cmd.exe', ['/c', 'start', '', target]]], shown: target };
@@ -6567,17 +6567,28 @@ export function openPlan(target, { plat = process.platform, env = process.env, w
 }
 
 // Opens a URL or file in the system's browser or file viewer. Throws OpenFailed when nothing could start
-// it or what did exited non-zero.
+// it or what did exited non-zero. One still running after OPEN_WAIT_MS has opened it: xdg-open with no
+// desktop to hand it to runs the browser itself and waits for it to close.
+const OPEN_WAIT_MS = 5_000;
 export function systemOpener(target, { run = spawnSync, ...deps } = {}) {
   const { tries, shown, none } = openPlan(target, deps);
   if (!tries.length) throw new OpenFailed(none, shown);
   const failed = [];
   for (const [cmd, args, cwd] of tries) {
-    const r = run(cmd, args, { stdio: 'ignore', timeout: 15_000, ...(cwd ? { cwd } : {}) });
-    if (!r.error && r.status === 0) return;
+    const r = run(cmd, args, { stdio: 'ignore', timeout: OPEN_WAIT_MS, ...(cwd ? { cwd } : {}) });
+    if (r.error?.code === 'ETIMEDOUT' || (!r.error && r.status === 0)) return;
     failed.push(`${basename(cmd)} ${r.error ? r.error.code ?? r.error.message : r.status == null ? `stopped by ${r.signal}` : `exited ${r.status}`}`);
   }
   throw new OpenFailed(failed.join('; '), shown);
+}
+
+// Text onto the clipboard: pbcopy on macOS, else wl-copy or xclip, else the terminal's own clipboard
+// through an OSC 52 sequence written to `out` when it is a terminal. Throws a Refusal when none can.
+export function systemCopier(text, out = null, { plat = process.platform, run = execFileSync } = {}) {
+  const tries = plat === 'darwin' ? [['pbcopy', []]] : [['wl-copy', []], ['xclip', ['-selection', 'clipboard']]];
+  for (const [bin, args] of tries) { try { run(bin, args, { input: text, stdio: ['pipe', 'ignore', 'ignore'] }); return; } catch { /* the next */ } }
+  if (out?.isTTY) { out.write(`\x1b]52;c;${Buffer.from(text).toString('base64')}\x07`); return; }
+  throw new Refusal(`no clipboard command (${tries.map(([b]) => b).join(', ')}) worked`);
 }
 
 // Why the page opener v, o and g run cannot run here, or null when it can. It is the one outside program

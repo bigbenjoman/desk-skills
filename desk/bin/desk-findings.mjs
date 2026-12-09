@@ -210,7 +210,8 @@ export function checkGroups(payload, findings, candidates, { isDeskFile, jira = 
       design: echoed ? 'No UI.' : clean(g.design) || 'No UI.',
       outOfScope: (!echoed && clean(g.out_of_scope)) || 'Anything the findings below do not name.', verification: (!echoed && clean(g.verification)) || 'The targeted suites for the files it changes. CI runs the full suite.',
       findings: fs,
-      ...(jira ? { size: JIRA_SIZES.includes(String(g.size ?? '').trim().toUpperCase()) ? String(g.size).trim().toUpperCase() : 'S', label: findingLabel(g.label) } : {}) });
+      // A finding logged serious (desk-q-audit.mjs logBreaks) keeps its group serious.
+      ...(jira ? { size: JIRA_SIZES.includes(String(g.size ?? '').trim().toUpperCase()) ? String(g.size).trim().toUpperCase() : 'S', label: fs.some((f) => f.label === 'serious') ? 'serious' : findingLabel(g.label) } : {}) });
   }
   return { comments, issues, dropped };
 }

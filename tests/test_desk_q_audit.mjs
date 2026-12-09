@@ -563,6 +563,10 @@ t('effectiveCap: memory reservations lower it', JSON.stringify(effectiveCap({ co
   t('AC2 naming the invariant, each break its evidence', JSON.stringify([found[1].what, found[1].evidence]), JSON.stringify(["desk-q audit found acme__shop's width invariant broken 2 times", ['a', 'b']]));
   t('AC2 every finding reads as a DESK_FINDING would, a fix included', found.every((f) => parseFinding(JSON.stringify(f)).ok), true);
   t('AC2 and nothing goes to needs-you', readAsks(S).length + readAsks(F).length, 0);
+  t('DS-1492 AC4 a view break is logged with no label, for the filing to judge', found.some((f) => 'label' in f), false);
+  logBreaks(S, [{ invariant: 'tools', text: 'v, o and g open nothing here' }], { repo: 'acme__shop', day: '2026-11-29', findingsDir: F });
+  const tools = readFileSync(findingsPath(F), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).find((f) => f.what.includes('tools'));
+  t('DS-1492 AC4 a page opener that cannot run is logged as a serious desk finding', `${tools?.what} | ${tools?.label}`, "desk-q audit found acme__shop's tools invariant broken | serious");
 }
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
