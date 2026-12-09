@@ -15,7 +15,7 @@
 //     with --cached-exit, an answer from the cache exits <code>, so the caller knows it was not a live read
 //   review-threads.mjs drop --repo <owner/name> --pr <n> [--cache-dir <dir>]   (dropThreads)
 //
-// prints one JSON line: { decision, head, verdict, resolve: [thread], left: [thread] }, where a thread is
+// prints one JSON line: { decision, head, verdict, resolve: [thread], left: [thread], late: [post] } (late: latePosts), where a thread is
 // { id, path, line, first, text }: `first` is the first line of its opening comment, `text` the two as
 // one line names the thread (threadLine).
 //
@@ -135,7 +135,8 @@ export function latePosts(pr, since, own = () => false) {
   const from = Date.parse(since ?? '');
   if (!Number.isFinite(from)) return [];
   const author = pr?.author?.login ?? null;
-  const posts = [...(pr?.reviews?.nodes ?? []).map((r) => ({ id: r.id, login: r.author?.login ?? null, at: r.submittedAt, body: r.body })),
+  // A review someone dismissed is no finding left; a PENDING one has no submittedAt, so it is never late.
+  const posts = [...(pr?.reviews?.nodes ?? []).filter((r) => r.state !== 'DISMISSED').map((r) => ({ id: r.id, login: r.author?.login ?? null, at: r.submittedAt, body: r.body })),
     ...(pr?.comments?.nodes ?? []).map((c) => ({ id: c.id, login: c.author?.login ?? null, at: c.createdAt, body: c.body }))];
   return posts.filter((x) => x.id && x.login && x.login !== author && !own(x.login) && Date.parse(x.at ?? '') > from && String(x.body ?? '').trim())
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));

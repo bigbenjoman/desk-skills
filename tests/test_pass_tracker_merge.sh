@@ -378,7 +378,8 @@ check "DS-314 AC1 a PR the pass undrafted and a person put back to draft is not 
   '[ "$(readied 701)" = 0 ] && [ "$(field U-1 undraft.call)" = "\"held\"" ] && [ "$(field U-1 undraft.pr)" = 701 ]'
 check "DS-314 AC2 and it is put to the person as held, undrafting it the way to release it" \
   'echo "$out" | grep -q "U-1: HELD — PR #701 stays draft: it was put back to draft after the pass undrafted it. Undraft #701 to release it; the merge driver then merges it once it is green (gh pr ready 701 --repo acme/widgets)"'
-check "DS-314 the pass's own undraft settles it with no read of the PR's events" '! grep -q "^api .*/issues/701/events" "$T/gh-calls"'
+# DS-1490: its events are read even so, for a reason posted with the redraft (a fix try's); with none it stays held.
+check "DS-314 DS-1490 its events are read for a reason posted with the redraft, and with none the pass's own undraft record still holds it" 'grep -q "^api .*/issues/701/events" "$T/gh-calls" && [ "$(field U-1 undraft.call)" = "\"held\"" ]'
 : > "$T/gh-calls"; out=$(node "$B/pass.mjs" 2>&1)
 check "DS-314 AC1 a later pass leaves it draft too" '[ "$(readied 701)" = 0 ] && [ "$(field U-1 undraft.call)" = "\"held\"" ]'
 # The person undrafts it.

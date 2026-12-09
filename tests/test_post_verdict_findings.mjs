@@ -1,8 +1,7 @@
 // suite: findings after desk's clean verdict reach a fix try (DS-1490): another reviewer's P0 or P1, a redraft with its reason, and queue.mjs handback on a done ticket's open PR
 // layer: L2
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
+import { writeFileSync, readFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runSteps } from '../desk/bin/pass/run-phase.mjs';
@@ -12,6 +11,7 @@ import { fixTryQuote } from '../desk/bin/pass/shared.mjs';
 import { lateFix, instructionFix, fixBrief, fixTask } from '../desk/bin/fix-tries.mjs';
 import { readThreads, latePosts, THREADS_QUERY } from '../desk/bin/review-threads.mjs';
 import { redraftAsk, redraftAnswered } from '../desk/bin/undraft.mjs';
+import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const j = (x) => JSON.stringify(x);
@@ -34,10 +34,13 @@ t('the threads read asks for the PR author and its comments', /author\{login\}/.
 {
   const p = payload({ comments: [comment('C-early', 'codex', '2026-12-09T09:00:00Z', P1), comment('C-late', 'codex', '2026-12-09T11:00:00Z', P1),
     comment('C-own', 'desk-bot', '2026-12-09T11:00:00Z', P1), comment('C-empty', 'teammate', '2026-12-09T11:00:00Z', '  ')],
-  reviews: [{ id: 'R-pullbot', author: { login: 'pullbot[bot]' }, body: P1, state: 'COMMENTED', submittedAt: '2026-12-09T12:00:00Z', commit: { oid: HEAD } }] });
+  reviews: [{ id: 'R-pullbot', author: { login: 'pullbot[bot]' }, body: P1, state: 'COMMENTED', submittedAt: '2026-12-09T12:00:00Z', commit: { oid: HEAD } },
+    { id: 'R-dismissed', author: { login: 'teammate' }, body: P1, state: 'DISMISSED', submittedAt: '2026-12-09T12:00:00Z', commit: { oid: HEAD } },
+    { id: 'R-pending', author: { login: 'teammate' }, body: P1, state: 'PENDING', submittedAt: null, commit: { oid: HEAD } },
+    { id: 'R-ghost', author: null, body: P1, state: 'COMMENTED', submittedAt: '2026-12-09T12:00:00Z', commit: { oid: HEAD } }] });
   const r = readThreads(p, { handle: 'desk-bot', clean: ALL_ZERO });
   t('AC1 the clean verdict at the head is read', r.verdict, HEAD);
-  t('AC1 only posts after it, by another reviewer, with text, are late, oldest first', j(r.late.map((x) => x.id)), j(['C-late', 'R-pullbot']));
+  t('AC1 only posts after it, by another reviewer, with text, are late, oldest first (no dismissed, pending or authorless review)', j(r.late.map((x) => x.id)), j(['C-late', 'R-pullbot']));
   const dirty = payload({ comments: [comment('C-late', 'codex', '2026-12-09T11:00:00Z', P1)] });
   dirty.data.repository.pullRequest.reviews.nodes[0] = { ...verdict, body: marker('p0=0 p1=1 p2=0 deferred=0 gaps=0 unrefuted=0 partial=0') };
   t('AC1 with no clean verdict at the head nothing is late (the review fix route has it)', readThreads(dirty, { handle: 'desk-bot', clean: ALL_ZERO }).late.length, 0);
@@ -127,8 +130,8 @@ t('the threads read asks for the PR author and its comments', /author\{login\}/.
 
 // AC3: queue.mjs handback on a done ticket with an open PR sends it to a fix try, without --fresh.
 {
-  const T = mkdtempSync(join(tmpdir(), 'test-ds1490-'));
-  try {
+  const T = scratch('test-ds1490-');
+  {
     mkdirSync(join(T, 'home'), { recursive: true }); mkdirSync(join(T, 'state', 'logs'), { recursive: true });
     writeFileSync(join(T, 'config.md'), '## 0. Repo\n| Field | Value |\n|---|---|\n| GitHub repo | `acme/widgets` |\n| Default branch | `main` |\n');
     execFileSync('git', ['init', '-q', join(T, 'repo')]);
@@ -150,7 +153,7 @@ t('the threads read asks for the PR author and its comments', /author\{login\}/.
     t('AC3 and the output says so', /sent back for a fix try on its open PR #2409/.test(r.stdout), true);
     q('add', 'D-2'); q('set', 'D-2', 'state=triaged', 'lane=A'); q('set', 'D-2', 'state=done', 'stage=9/9');
     t('AC3 a done ticket with no open PR is still not handed back', q('handback', 'D-2', 'x').status !== 0, true);
-  } finally { rmSync(T, { recursive: true, force: true }); }
+  }
 }
 
 console.log(fails ? `\n${fails} failed` : '\nall passed');
