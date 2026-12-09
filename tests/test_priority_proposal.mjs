@@ -110,4 +110,12 @@ t('a comment that fails is said, after the writes made before it, and the item s
   [false, true, ['proposal:P-2']]);
 t('a value not only the person sets is written with no --approved', calls[0], ['edit', 'P-2', 'customfield_10300=P2']);
 
+// DS-1317: a §4 Priorities only you set row of `none` lists no priority, as desk-jira reads it, so a
+// value called None is written with no --approved (which desk-jira would refuse).
+writeFileSync(join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'),
+  readFileSync(join(env.DESK_CONFIG_ROOT, 'repos', slug, 'config.md'), 'utf8').replace('| Priorities only you set | `P0` `P1` |', '| Priorities only you set | `none` |'));
+calls.length = 0;
+const none = NY.record({ word: 'prop', ticket: 'proposal:P-2', action: 'promote', text: '"None"', reads: jira() });
+t('a none row makes no value only the person sets: None is written with no --approved', [none.ok, calls[0]], [true, ['edit', 'P-2', 'customfield_10300=NONE']]);
+
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

@@ -71,6 +71,7 @@ cp "$B/intake.mjs" "$B/supervisor.mjs" "$B/epic-plan.mjs" "$T/bin/"
 cat > "$T/fakes/desk-jira" <<EOF
 #!/bin/sh
 echo "\$*" >> "$T/jira.calls"
+[ "\$1" = create ] && [ -f "$T/create.recordfails" ] && { echo "created E-11"; echo "desk-jira: E-11 now has customfield_10207=P0, but recording the decision on the ticket failed: comment it by hand" >&2; exit 1; }
 [ "\$1" = create ] && { echo "created E-11"; exit 0; }
 [ "\$1" = get ] && [ -f "$T/get/\$2.json" ] && { cat "$T/get/\$2.json"; exit 0; }
 [ "\$1" = edit ] && [ -f "$T/edit.fails" ] && { echo "desk-jira: HTTP 400 from Jira" >&2; exit 1; }
@@ -1720,14 +1721,87 @@ Launch Priority: TBD
 The specs land first."
 startepic E-33 E-34; drafted "$PART" E-34; clear_calls
 out=$(admit E-33 --by ben)
-check "DS-434 AC2: the plan asks for a required field with no value, naming its allowed values" 'grep -q "^feature plan awaiting your answer: the spine and owner table for E-33 are drafted, with 1 child held behind it, but its spine has no value for Launch Priority (customfield_10207), one of P1, P2 (config §4 Required fields and Size field): answer with an edit naming each: read $ES/E-33/plan.md, then edit or discard it$" <<< "$(eget E-33 tickets.E-33.park.question)" && grep -q "^Before it can start, its spine has no value for Launch Priority" "$ES/E-33/plan.md"'
+check "DS-434 AC2: the plan asks for a required field with no value, naming its allowed values" 'grep -q "^feature plan awaiting your answer: the spine and owner table for E-33 are drafted, with 1 child held behind it, but its spine has no value for Launch Priority (customfield_10207), one of P0, P1, P2 (config §4 Required fields and Size field): answer with an edit naming each: read $ES/E-33/plan.md, then edit or discard it$" <<< "$(eget E-33 tickets.E-33.park.question)" && grep -q "^Before it can start, its spine has no value for Launch Priority" "$ES/E-33/plan.md"'
 check "DS-434 AC2: nothing is filed when the plan is drafted" '! grep -q "^create" "$T/jira.calls"'
 answer E-33 start; out=$(btick)
 check "DS-434 AC2: a start with the value still missing asks again, and files nothing" '[ "$(eget E-33 tickets.E-33.state)" = parked ] && grep -q "was not started, because its spine has no value for Launch Priority" <<< "$(pq E-33)" && ! grep -q "^create" "$T/jira.calls" && [ "$(node -e "console.log(JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\")).spine)" "$ES/E-33/feature.json")" = null ]'
 editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P2"), owners: { AC1: "E-34" } }, drop: [] }))' "$PART")"
 answer E-33 "Launch Priority is P2"; out=$(btick)
-check "DS-434 AC2: an edit naming the value gets past it, and the editor is told the fields" 'grep -q "customfield_10208=M customfield_10207=P2$" "$T/jira.calls" && grep -q "^- Launch Priority (customfield_10207), one of P1, P2$" "$ES/E-33/plan-edit.prompt.md" && [ "$(eget E-33 tickets.E-33)" = undefined ]'
+check "DS-434 AC2: an edit naming the value gets past it, and the editor is told the fields" 'grep -q "customfield_10208=M customfield_10207=P2$" "$T/jira.calls" && grep -q "^- Launch Priority (customfield_10207), one of P0, P1, P2$" "$ES/E-33/plan-edit.prompt.md" && [ "$(eget E-33 tickets.E-33)" = undefined ]'
 cleared E-33
+
+# DS-1317: a priority only the person sets, named in their own edit, is their approval of it.
+startepic E-49 E-50; drafted "$PART" E-50; out=$(admit E-49 --by ben); clear_calls
+editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P0"), owners: { AC1: "E-50" } }, drop: [] }))' "$PART")"
+answer E-49 "Edit: set the spine to P0, then start the batch."; out=$(btick)
+check "DS-1317 AC1: the editor is offered a priority only the person sets, and their edit naming it files the spine with it, approved" 'grep -q "^- Launch Priority (customfield_10207), one of P0, P1, P2$" "$ES/E-49/plan-edit.prompt.md" && grep -q "customfield_10208=M customfield_10207=P0 --approved set to P0 by the person.s answer to the plan for E-49 in /desk-needs-you: Edit: set the spine to P0, then start the batch." "$T/jira.calls"'
+check "DS-1317 AC1: the batch starts on that tick, spine first" '[ "$(eget E-49 tickets.E-49)" = undefined ] && [ "$(eget E-49 tickets.E-11.state)" = triaged ] && [ "$(eget E-49 tickets.E-50.held_by)" = E-11 ]'
+check "DS-1317 AC2: the drafter is still offered only the values outside Priorities only you set" 'grep -q "^- Launch Priority (customfield_10207), one of P1, P2$" "$ES/E-49/plan-draft.prompt.md"'
+cleared E-49
+startepic E-51 E-52; drafted "$PART" E-52; out=$(admit E-51 --by ben); clear_calls
+editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P0"), owners: { AC1: "E-52" } }, drop: [] }))' "$PART")"
+answer E-51 "Launch Priority is the top one"; out=$(btick)
+check "DS-1317: a priority only the person sets that their edit does not name is taken out, and the person is asked for it" '! grep -q "^create" "$T/jira.calls" && ! grep -q "Launch Priority: P0" "$ES/E-51/feature.json" && ! grep -q approved "$ES/E-51/feature.json" && grep -q "its spine has no value for Launch Priority" <<< "$(pq E-51)"'
+cleared E-51
+# An edit naming the value only to refuse it, or beside another of the field's values, is not its approval,
+# though the editor writes it: it is taken out, nothing is filed, and the person is asked for it.
+startepic E-63 E-64; drafted "$PART" E-64; out=$(admit E-63 --by ben); clear_calls
+editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P0"), owners: { AC1: "E-64" } }, drop: [] }))' "$PART")"
+answer E-63 "Do not set it to P0."; out=$(btick)
+check "DS-1317: an edit that names a priority only the person sets only to refuse it approves nothing and files nothing" '! grep -q "^create" "$T/jira.calls" && ! grep -q approved "$ES/E-63/feature.json" && ! grep -q "Launch Priority: P0" "$ES/E-63/feature.json" && grep -q "its spine has no value for Launch Priority" <<< "$(pq E-63)"'
+cleared E-63
+startepic E-65 E-66; drafted "$PART" E-66; out=$(admit E-65 --by ben); clear_calls
+editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P0"), owners: { AC1: "E-66" } }, drop: [] }))' "$PART")"
+answer E-65 "Set Launch Priority to P1 or P0, whichever fits"; out=$(btick)
+check "DS-1317: an edit naming another of the field's values beside it approves nothing and files nothing" '! grep -q "^create" "$T/jira.calls" && ! grep -q approved "$ES/E-65/feature.json" && grep -q "its spine has no value for Launch Priority" <<< "$(pq E-65)"'
+cleared E-65
+# A refusal with no negation word ("from P0 to P2", "keep P0 off") is no approval: only an edit that
+# assigns the value is. The same edit, though the editor writes P0, files nothing.
+startepic E-67 E-68; drafted "$PART" E-68; out=$(admit E-67 --by ben); clear_calls
+editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P0"), owners: { AC1: "E-68" } }, drop: [] }))' "$PART")"
+answer E-67 "Keep P0 off the spine"; out=$(btick)
+check "DS-1317: an edit that keeps a priority only the person sets off the spine, with no negation word, approves nothing and files nothing" '! grep -q "^create" "$T/jira.calls" && ! grep -q approved "$ES/E-67/feature.json" && ! grep -q "Launch Priority: P0" "$ES/E-67/feature.json" && grep -q "its spine has no value for Launch Priority" <<< "$(pq E-67)"'
+cleared E-67
+asks() { node --input-type=module -e 'const { asksFor } = await import(process.argv[1]); console.log(asksFor(process.argv[2], process.argv[3], JSON.parse(process.argv[4]), process.argv[5]))' "$B/epic-plan.mjs" "$@"; }
+check "DS-1317: asksFor approves an edit that explicitly asks to set the field to the value, in each form it reads" '[ "$(asks "Edit: set the spine to P0, then start the batch." P0 "[\"P0\",\"P1\",\"P2\"]")" = true ] && [ "$(asks "Set the priority to P0" P0 "[\"P0\",\"P1\",\"P2\"]")" = true ] && [ "$(asks "Make it P0" P0 "[\"P0\",\"P1\",\"P2\"]")" = true ] && [ "$(asks "Change Launch Priority to P0" P0 "[\"P0\",\"P1\",\"P2\"]" "Launch Priority")" = true ] && [ "$(asks "Use P0 for the priority" P0 "[\"P0\",\"P1\",\"P2\"]")" = true ] && [ "$(asks "Use P0 as the draft" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Use P0 for it" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Edit: set Launch Priority to P1 on the spine, then start the batch." P1 "[\"P0\",\"P1\",\"P2\"]" "Launch Priority")" = true ] && [ "$(asks "Edit: set Launch Priority to P1 on the spine, then start the batch." P1 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Use P0 for Launch Priority" P0 "[\"P0\",\"P1\",\"P2\"]" "Release Priority")" = false ] && [ "$(asks "Set Launch Priority to P0" P0 "[\"P0\",\"P1\",\"P2\"]" "Release Priority")" = false ]'
+check "DS-1317: asksFor fails closed on a value it does not see assigned, or with the field's values unknown" '[ "$(asks "Lower it from P0 to P2" P0 "[]")" = false ] && [ "$(asks "Set the spine to P0" P0 "[]")" = false ] && [ "$(asks "Lower it from P0 to P2" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Keep P0 off the spine" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Launch Priority P0 is wrong" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ]'
+check "DS-1317: asksFor approves nothing for a refusal worded with no negation word, nor one that takes the value back" '[ "$(asks "Cancel the change to P0." P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Undo the move to P0" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Revert the change to P0" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Drop the bump to P0" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Set the spine to P0, then undo that" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Undo the change to P0" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Cancel the change to P0" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ]'
+check "DS-1317: asksFor approves nothing for a refusal in free words, a question, a condition or another clause beside the assignment" '[ "$(asks "Make sure nobody moves it to P0" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Give up on moving it to P0" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Put off the move to P0" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Move nothing to P0" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "P0?" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Set the spine to P0?" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "If the client signs off, set it to P0" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Set it to P0, then remove it" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Set it to P0, then tell me" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ]'
+check "DS-1317: asksFor approves nothing for a mention or description of the value, or for starting the epic" '[ "$(asks "Start the epic. Its Launch Priority is P0." P0 "[\"P0\",\"P1\",\"P2\"]" "Launch Priority")" = false ] && [ "$(asks "Start the epic. Set its Launch Priority to P0." P0 "[\"P0\",\"P1\",\"P2\"]" "Launch Priority")" = false ] && [ "$(asks "Set the priority to P0, then start the epic" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] &&[ "$(asks "Its Launch Priority is P0" P0 "[\"P0\",\"P1\",\"P2\"]" "Launch Priority")" = false ] && [ "$(asks "Launch Priority: P0" P0 "[\"P0\",\"P1\",\"P2\"]" "Launch Priority")" = false ] && [ "$(asks "Priority: P0" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "P0" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "The spine Launch Priority is P0" P0 "[\"P0\",\"P1\",\"P2\"]" "Launch Priority")" = false ] && [ "$(asks "Start the epic" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ] && [ "$(asks "Severity: P0" P0 "[\"P0\",\"P1\",\"P2\"]" "Severity")" = false ]'
+check "DS-1317: asksFor takes only the field's own name and the spine as what is set, never a free word or the parent epic" '[ "$(asks "Rejected priority: P0" P0 "[\"P0\",\"P1\",\"P2\"]" "Launch Priority")" = false ] && [ "$(asks "Original priority: P0" P0 "[\"P0\",\"P1\",\"P2\"]" "Launch Priority")" = false ] && [ "$(asks "Suggested priority: P0" P0 "[\"P0\",\"P1\",\"P2\"]" "Launch Priority")" = false ] && [ "$(asks "The epic Launch Priority is P0, then start the batch" P0 "[\"P0\",\"P1\",\"P2\"]" "Launch Priority")" = false ] && [ "$(asks "Set the epic to P0" P0 "[\"P0\",\"P1\",\"P2\"]" "Launch Priority")" = false ] && [ "$(asks "Set Severity to P0" P0 "[\"P0\",\"P1\",\"P2\"]" "Severity")" = true ] && [ "$(asks "Set Severity to P0" P0 "[\"P0\",\"P1\",\"P2\"]")" = false ]'
+# A value only the person sets already on the draft with no approval (a plan drafted before the drafter
+# lost it) is not approved by a later edit that only mentions it.
+startepic E-59 E-60; drafted "$PART" E-60; out=$(admit E-59 --by ben); clear_calls
+node -e 'const fs = require("fs"); const p = JSON.parse(fs.readFileSync(process.argv[1], "utf8")); p.draft = p.draft.replace("Launch Priority: TBD", "Launch Priority: P0"); fs.writeFileSync(process.argv[1], JSON.stringify(p))' "$ES/E-59/feature.json"
+editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P0"), owners: { AC1: "E-60" } }, drop: [] }))' "$PART")"
+answer E-59 "Give AC1 to E-60 for the P0 incident"; out=$(btick)
+check "DS-1317: an edit that only mentions a value already on the draft without approval approves nothing, and the person is asked for it" '! grep -q "^create" "$T/jira.calls" && ! grep -q approved "$ES/E-59/feature.json" && ! grep -q "Launch Priority: P0" "$ES/E-59/feature.json" && grep -q "its spine has no value for Launch Priority" <<< "$(pq E-59)"'
+cleared E-59
+# Only the draft's header lines are read for a value only the person sets: a body line that reads alike stays.
+startepic E-61 E-62; drafted "${PART/Launch Priority: TBD/Launch Priority: P2}
+The fixture reads:
+Priority: P0" E-62; out=$(admit E-61 --by ben); clear_calls
+check "DS-1317: the drafter's body line reading as a priority only the person sets is kept" 'grep -q "Priority: P0" "$ES/E-61/feature.json" && grep -q "Launch Priority: P2" "$ES/E-61/feature.json"'
+answer E-61 start; out=$(btick)
+check "DS-1317: that body line reaches the filed description, and the spine files with the drafted priority" 'grep -q "^Priority: P0$" "$ES/E-61/spine.md" && grep -q "customfield_10207=P2$" "$T/jira.calls"'
+cleared E-61
+startepic E-55 E-56; drafted "${PART/Launch Priority: TBD/Launch Priority: P0}" E-56; out=$(admit E-55 --by ben); clear_calls
+check "DS-1317 AC2: a priority only the person sets that the drafter writes is left out, and the person is asked for it with every value" '! grep -q "Launch Priority" "$ES/E-55/feature.json" && grep -q "its spine has no value for Launch Priority (customfield_10207), one of P0, P1, P2 " <<< "$(pq E-55)"'
+editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD\n", ""), owners: { AC1: "E-56" } }, drop: [] }))' "$PART")"
+answer E-55 "Leave the spine priority as drafted. Drop nothing: the P0 incident work goes separately"; out=$(btick)
+check "DS-1317: an edit that names the value but leaves the spine without it approves nothing and files nothing" '! grep -q "^create" "$T/jira.calls" && ! grep -q approved "$ES/E-55/feature.json" && grep -q "its spine has no value for Launch Priority" <<< "$(pq E-55)"'
+cleared E-55
+startepic E-57 E-58; drafted "$PART" E-58; out=$(admit E-57 --by ben); clear_calls; : > "$T/create.recordfails"
+editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P0"), owners: { AC1: "E-58" } }, drop: [] }))' "$PART")"
+answer E-57 "Set Launch Priority to P0"; out=$(btick); rm -f "$T/create.recordfails"
+check "DS-1317: a spine filed whose approval could not be recorded keeps its key, so nothing files it twice" '[ "$(grep -c "^create" "$T/jira.calls")" = 1 ] && [ "$(eget E-57 tickets.E-11.state)" = triaged ] && [ "$(node -e "console.log(JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\")).spine)" "$ES/E-57/feature.json")" = E-11 ]'
+check "DS-1317: the start says the approval was not recorded, from desk-jira's error rather than its readback, once" '[ "$(grep -c "its spine E-11 was filed, though desk-jira then failed: E-11 now has customfield_10207=P0, but recording the decision on the ticket failed: comment it by hand" "$ES/E-57/supervisor.log")" = 1 ] && ! grep -q spine_note "$ES/E-57/feature.json"'
+cleared E-57
+startepic E-53 E-54; drafted "$PART" E-54; out=$(admit E-53 --by ben); clear_calls
+editor "$(node -e 'console.log(JSON.stringify({ plan: { draft: process.argv[1].replace("Launch Priority: TBD", "Launch Priority: P9"), owners: { AC1: "E-54" } }, drop: [] }))' "$PART")"
+answer E-53 "Launch Priority is P9"; out=$(btick)
+check "DS-1317 AC3: an edit setting a value the field does not have comes back unapplied, naming the field's values" 'grep -qF "Where a field lists its values, a value not among them is one the field does not have" "$ES/E-53/plan-edit.prompt.md" && grep -q "your edit could not be applied: Launch Priority has no value P9: it accepts P0, P1, P2" <<< "$(pq E-53)" && ! grep -q "^create" "$T/jira.calls" && grep -q "Launch Priority: TBD" "$ES/E-53/feature.json"'
+cleared E-53
 
 # When Jira's field names cannot be read, a header by a name only they hold cannot be matched, and it says so.
 startepic E-35 E-36; drafted "Spine: the AC1 spec
