@@ -6913,7 +6913,7 @@ export function ticketPageJson(r, key, { now = Date.now(), checkin = false } = {
     pos: x?.pos ?? null, places: r.places ?? null, title: tr.summary ?? null,
     stage: k === 'running' ? stageOf(x) : null,
     question: t.state === 'parked' ? t.park?.question ?? null : null, open_questions: t.open_questions ?? 0,
-    approve: approveOf(t),
+    approve: approveOf(t), routed: routedOpen(t) ? routedText(routedOpen(t)) : null,
     hold: h ? { text: h.text } : null, stopped: stoppedBy(r, k, t, heldAsks(t) ? null : h), behind, wait: k === 'ready' ? startWait(r, t) : null,
     collides: keysOf(t.collides_with),
     fix: f ? { try: f.try ?? null, of: f.of ?? null } : null,

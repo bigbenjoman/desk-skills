@@ -51,6 +51,8 @@ export function stateLine(t) {
       ? { tone, lead: 'Will not start until the worker count is raised:', rest: 'workers are set to 0.' }
       : { tone, lead: 'Starts when a worker is free.', rest: t.wait ? sentence(capital(t.wait)) : '' };
     case 'waiting': {
+      // Its step was handed to another person (desk-q-model.mjs routedText), and no pass moves it until they answer.
+      if (t.routed) return { tone, lead: 'Not yours:', rest: sentence(t.routed) };
       const b = t.behind ?? [];
       const rest = b.length ? `behind ${listed(b.map((x) => `${x.key}${x.state ? ` (${[x.state, x.stage && `stage ${x.stage}`].filter(Boolean).join(', ')})` : ''}`))}.`
         : t.hold?.text ? sentence(t.hold.text) : 'it waits for the next pass.';

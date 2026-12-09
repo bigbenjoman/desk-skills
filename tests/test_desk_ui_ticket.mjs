@@ -49,6 +49,8 @@ const QUEUE = { version: 1, batch: 'w', concurrency: 2, tickets: {
   'base-red-1': { key: 'base-red-1', state: 'queued' },
   // Stuck: held outside the batch with a question of its own, which resuming passes does not move.
   'DS-568': { key: 'DS-568', state: 'parked', outside_blockers: [{ key: 'EXT-9' }], open_questions: 1, park: { question: 'start without EXT-9?', clears_when: { kind: 'pr-merged', pr: 7 } } },
+  // Its step was routed to another person, who has not answered yet (pass/route-steps.mjs).
+  'DS-575': { key: 'DS-575', state: 'parked', park: { question: 'rotate the key?', routed: { to: 'Sam Doe', role: 'infra-owner', at: '2026-11-25T10:00:00Z', ask: 'rotate the key?' } } },
   // Requeued after its first PR merged at 08:00: its replacement PR #655 merged at 09:30.
   'DS-569': { key: 'DS-569', state: 'done', merged_at: at(8, 0), result: { pr: 655 }, pr_status: recorded(655, REQUIRED.map(passed), { state: 'MERGED', merged_at: at(9, 30) }) },
   // Its first PR merged, and the status recorded is that PR's, not its open replacement #656's.
@@ -117,6 +119,9 @@ t('a ticket in no batch is a 404', (await get(api('DS-999'))).status, 404);
 const tk = (await get(api('DS-563'))).body;
 const stuck = (await get(api('DS-568'))).body;
 t('a stuck ticket is not one stopped passes hold', [stuck.state, stuck.stopped, stuck.passes.live], ['stuck', false, false]);
+const routed = (await get(api('DS-575'))).body;
+t('DS-1458 a ticket routed to another person names them and since when', [routed.state, routed.routed, tk.routed],
+  ['waiting', 'waiting on Sam Doe (infra owner) since 2026-11-25 10:00Z, routed to them in Jira', null]);
 t('the ticket carries its PR as the last pass recorded it', [tk.key, tk.pr.number, tk.pr.head, tk.gh_repo, tk.jira_browse], ['DS-563', 651, HEAD, GH, 'https://jira.example.net/browse/']);
 
 // ---- AC5: all 14 required checks green and approved
