@@ -178,7 +178,6 @@ t('one fail makes the gate a fail, one too few with none failed too few to judge
   t('and once scanned after the window it keeps the time the key showed, counted from its row alone', exposures().sort(), want);
   appendFileSync(live, said('live', WIN.to + 5000, KEY));
   t('a key in lines written since the scan is read too', exposures().filter(([s]) => s === 'live').map((e) => e[2]), [iso(WIN.to - 2000), iso(WIN.to + 5000)]);
-  log('L-5.log.round1.gz', '');
   writeFileSync(join(state, 'logs', 'L-5.log.round1.gz'), 'not gzip');
   let why = '';
   try { exposures(); } catch (e) { why = e.message; }
