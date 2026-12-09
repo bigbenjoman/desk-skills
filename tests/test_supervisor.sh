@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: supervisor (launchd and systemd passes, the merge driver, notifications)
 # layer: L2
+# budget: 425 DS-1418 (350 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # supervisor.mjs with a fake pass.mjs, a fake merge driver, a fake launchctl and a fake osascript, as
 # on macOS (DESK_PLATFORM=darwin), then a fake systemctl and a fake notify-send, as on Linux:
 # install writes a RunAtLoad agent with the interval, a tick runs one pass for a handed-over batch and

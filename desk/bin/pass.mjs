@@ -46,6 +46,22 @@ import {
   startDue,
 } from './base-fix.mjs';
 import {
+  RUN_TIMEOUT_MS as BASE_FORMAT_RUN_MS,
+  fixesFor,
+  readRuns as readBaseFormatRuns,
+  runBaseFormat,
+  writeRun as writeBaseFormatRun,
+} from './base-format.mjs';
+import {
+  holdPending,
+  quarantineLine,
+  raiseStop,
+  readQuarantine,
+  releasePending,
+  stoppedOutcome,
+  writeQuarantine,
+} from './base-quarantine.mjs';
+import {
   makeBaseReads,
   memo,
   openBaseDisk,
@@ -285,7 +301,10 @@ import {
   writerSaid,
 } from './cloud-worker.mjs';
 import { withCodexSessions } from './codex-worker.mjs';
-import { ALIAS } from './config-schema.mjs';
+import {
+  ALIAS,
+  parseFixChecks,
+} from './config-schema.mjs';
 import {
   conflictTimes,
   conflictsPath,
@@ -842,15 +861,20 @@ import {
 } from './pass/run-phase.mjs';
 import {
   ADOPT_PR,
+  BASE_FORMAT,
   CLOSE_GRANT,
   CLOSE_SUPERSEDED,
   DROP_WORKTREE,
+  FORMAT_HOLD_MS,
   LINK_GRANT,
   SWEEP_REDO,
+  baseFormat,
+  formatSpell,
   havePrHead,
   headContains,
   issueOf,
   linkArgs,
+  ranId,
   removeFinished,
   settleModes,
   unlinkArgs,
@@ -1099,6 +1123,7 @@ import {
   REMOTE_GIT_MS,
   execGit,
   markRemoteHung,
+  setGitStop,
 } from './remote-git.mjs';
 import {
   ghIo as revertIo,
@@ -1397,6 +1422,21 @@ const QUEUE_FILE = E.queueFile();
 const askLines = [];
 const GH_REPO = E.ghRepo();
 const DEFAULT_BRANCH = E.defaultBranch();
+// The repository's git stop (base-quarantine.mjs): set where a format or codegen settle left something in
+// the repository desk could not put back, which any git call in any checkout of it would run. While it is
+// set the pass runs nothing at all (no git, no worker, no base gate, no sync): it keeps the one needs-you
+// item raised and ends, until the person clears the stop. `error` ends it with the pass's queue writes
+// kept (the verdict's recordPass), for a stop set mid-pass. A live pending stop (another process's format
+// or codegen run still going) ends it the same way with no needs-you item, to be read again next pass.
+function endOnGitStop(rec, { status = 'show_person', said = '' } = {}) {
+  const line = quarantineLine(rec, STATE);
+  if (!line) return;
+  setGitStop(line);
+  const raised = DRY || rec.live ? {} : raiseStop(STATE, rec);
+  const unraised = raised.error ? `; its needs-you item could not be recorded (${raised.error}), so the next pass tries again` : '';
+  process.exit(verdict(rec.live ? 'nothing_yet' : status, `${said}git stop: ${line}${unraised}`));
+}
+endOnGitStop(readQuarantine(STATE));
 // The merged tree git wrote for each branch conflictFiles read, by branch. Declared here because
 // phases before the fix tries (Stage 7 conflicts, undraft) call conflictFiles too.
 const CONFLICT_TREES = new Map();
@@ -4432,6 +4472,7 @@ if (BASE_RED) {
   else if ((!BASE_PUSH.ok || DRY) && openRepair(key, qB)) noteOnOpen(openRepair(key, qB), key);
   else if (!BASE_PUSH.ok) baseRedRepair = { off: `config §3 ${BASE_PUSH.key} is "${BASE_PUSH.perm}", so no worker is started to repair it` };
   else if (DRY) baseRedRepair = { key, state: 'to be admitted (dry run)' };
+  else if ((baseRedRepair = baseFormatSettle(key))) { /* the format or codegen settle holds the repair back */ }
   else {
     const reran = baseReran(), timeouts = baseTimeouts();
     const first = baseRerun(BASE_RED, { reran, timeouts, view: (id) => ghRun(id, 'jobs'), status: (id) => ghRun(id, 'status,conclusion'), perm: E.classPerm('ci-rerun'),
@@ -4451,6 +4492,131 @@ if (BASE_RED) {
       admitBaseRepair(key, was, closed, qB, notes.join('; ') || null, after);
     }
   }
+}
+// A batch base red only on checks §4 "Checks a format or codegen run fixes" names (pass/settle.mjs
+// baseFormat, under §3b settle-base-format) has §4 Format or §4 Codegen run in its own worktree, keyless,
+// once per red spell; what they change is pushed as a fast-forward (base-format.mjs runBaseFormat).
+// -> the repair's state for batchLine where the settle holds the repair back (it pushed, and waits for the
+// runs of its commit; or git refused the push, which is the person's once), or null where the repair goes
+// on as before: the verb is off, its preconditions fail, it is in shadow, its run changed nothing or
+// failed, or the base is still red after its push.
+function baseFormatSettle(key) {
+  const mode = RECONCILE_MODES[BASE_FORMAT] ?? 'off';
+  if (mode === 'off') return null;
+  // The red checks as the pass read them now (readBaseNow), never the driver's older record alone: a check
+  // gone red since is in the fresh read. A summary check's failed jobs are carried from the record where
+  // the fresh read names none for the same run. No fresh red read, and the verb does not run.
+  const kept = new Map((BASE_RED.checks ?? []).map((c) => [c.name, c]));
+  const fresh = BASE_NOW?.state === 'red' && Array.isArray(BASE_NOW.checks) ? BASE_NOW.checks.filter(Boolean).map((c) => {
+    const k = kept.get(c.name);
+    return c.jobs || !k?.jobs || k.url !== c.url ? c : { ...c, jobs: k.jobs };
+  }) : null;
+  const checks = fresh ?? BASE_RED.checks;
+  const sha = fresh ? BASE_NOW.sha : BASE_RED.sha;
+  // The commits the red checks failed on: a push that fixed nothing is followed by runs failing on its commit.
+  const redHead = [...new Set(checks.map((c) => c.sha).filter(Boolean))].sort().join(',') || sha;
+  // One record per red spell (its since): a run's later passes read it, whatever head the red moves to.
+  const id = ranId(BASE_FORMAT, BASE_RED.branch, BASE_RED.since ?? redHead);
+  const now = Date.parse(PASS_AT);
+  const spell = formatSpell(readBaseFormatRuns(STATE)[id] ?? null, redHead, now);
+  const { ran } = spell;
+  const red = checks.map((c) => `"${c.name}"`).join(', ');
+  if (spell.hold || spell.after) {
+    const mins = Math.max(0, Math.floor((now - Date.parse(ran.at)) / 60_000));
+    const age = Number.isFinite(mins) ? `${mins} min ago` : 'at a time not recorded';
+    // Still red on the commits it was red on, within FORMAT_HOLD_MS of the push: the runs of the pushed commit are to come.
+    if (spell.hold) return { key, line: `desk ran ${ran.fixes?.join(' and ') ?? 'its fix'} on ${BASE_RED.branch} for ${red} and pushed ${String(ran.commit).slice(0, 12)} ${age} (${ran.at}): no repair ticket is admitted while the runs of that commit are to come, for up to ${FORMAT_HOLD_MS / 3_600_000} h from the push. Repair ticket ${key} is admitted if it is still red after them (undo: ${baseFormat.undo({ branch: BASE_RED.branch }, ran.commit)})` };
+    const why = ran.redHead === redHead ? `no run of it has turned the red after ${FORMAT_HOLD_MS / 3_600_000} h (pushed ${age})` : 'still red';
+    report.clears.push(`settle ${BASE_FORMAT}: ${BASE_RED.branch}: ${why} on ${red} after desk pushed ${String(ran.commit).slice(0, 12)}, so the repair goes on as before`);
+    return null;
+  }
+  const cmds = (row) => { const v = E.configValues(row); return !v || E.isNone(v[0]) ? [] : v.map(E.parseCommandItem); };
+  const st = { branch: BASE_RED.branch, sha, batchBase: E.batchBase(), checks, fresh: !!fresh,
+    fixChecks: parseFixChecks(E.configValues('fix-checks')), commands: { format: cmds('format-cmd'), codegen: cmds('codegen-cmd') },
+    push: BASE_PUSH, fixRunning: !!queue().base_fix?.running, gateRunning: queue().gate?.state === 'running', ran };
+  const pre = baseFormat.preconditions(st);
+  if (!pre.ok) {
+    // A base none of whose red checks a fix is named for is not this verb's, and is said nowhere.
+    if (st.branch === st.batchBase && fixesFor(st.checks, st.fixChecks.checks).fixes.length) report.clears.push(`settle ${BASE_FORMAT}: ${BASE_RED.branch}: not run: ${pre.why}`);
+    return null;
+  }
+  const act = baseFormat.act(st);
+  const what = `${act.fixes.join(' and ')} (${act.items.map((i) => (i.dir === '.' ? i.cmd : `${i.dir}: ${i.cmd}`)).join(', ')})`;
+  if (mode !== 'on') {
+    // Logged once per spell: the shadow record is no run, so turning the verb on runs it in this spell.
+    if (!spell.logged) {
+      report.clears.push(`settle (shadow) ${BASE_FORMAT}: ${BASE_RED.branch}: would run ${what} on it, red on ${red}, and push what it changes as a fast-forward`);
+      writeBaseFormatRun(STATE, id, { at: PASS_AT, sha, redHead, outcome: 'shadow', fixes: act.fixes });
+    }
+    return null;
+  }
+  // Under the base-sync lock the pass's, the base gate's and the merge driver's syncs of the base take
+  // (promotion-owner.mjs), so none of them runs git in the base worktree while the commands do. Each
+  // command runs under run-for.mjs in a process group of its own, all of which is stopped when it ends
+  // or runs out of time (`reap`), so nothing it started writes after the run is checked and put back,
+  // or after the lock is given up. Its push starts a preview build, so it holds the base's unit of the
+  // preview-build slot, as the pass's own sync does.
+  // The git stop is held pending (base-quarantine.mjs holdPending) before the commands run, while the
+  // state directory is still desk's alone: a run that keeps the stop from being written after it, or never
+  // returns, leaves that one standing. It is taken off only once the run ends in no stop. A run that
+  // throws is a stop: what it put back is unknown.
+  let held = false;
+  const locked = withBaseSyncLock(STATE, BASE_RED.branch, () => {
+    const wt = ensureBaseWorktree({ main: MAIN, worktrees: WORKTREES, base: BASE_RED.branch, state: STATE });
+    // A stop another batch set since this pass's start: a live pending one holds this run, unrecorded; a
+    // full one ends the pass (below), so neither spends the spell's try as an `error`.
+    if (wt.stopped) return stoppedOutcome(STATE, wt.why);
+    if (!wt.ok) return { outcome: 'error', why: wt.why };
+    const until = new Date(Date.now() + act.items.length * (BASE_FORMAT_RUN_MS + 120_000) + 15 * 60_000).toISOString();
+    try { holdPending(STATE, { at: PASS_AT, branch: BASE_RED.branch, path: wt.path, until }); held = true; }
+    catch (e) {
+      // Another batch's run holds it, or a stop set since this pass began: nothing runs, and the next pass reads it.
+      if (e.code === 'EEXIST') return stoppedOutcome(STATE, 'the repository\'s git stop is already held, by another format or codegen run or a stop');
+      return { outcome: 'error', why: `the git stop could not be held before the run (${lastLine(e.message)}), so nothing ran` };
+    }
+    try {
+      return runBaseFormat({ path: wt.path, base: BASE_RED.branch, sha, items: act.items, checks: checks.map((c) => c.name),
+        slot: baseSyncSlot(BASE_RED.branch, slotOpts()),
+        run: (it, env) => BL.runItem({ bin: BIN, root: wt.path, dir: it.dir, cmd: it.cmd, lock: 'nolock', prefix: E.commandPrefix(), env,
+          runFor: BASE_FORMAT_RUN_MS, reap: true, timeout: BASE_FORMAT_RUN_MS + 60_000 }) });
+    } catch (e) { return { outcome: 'stop', path: wt.path, left: [`the base worktree ${wt.path}`], why: `the run threw before it finished putting the repository back (${lastLine(e.message)})` }; }
+  });
+  // A lock not taken is withBaseSyncLock's { ok: false, why }: nothing ran.
+  const r = locked?.outcome ? locked : { outcome: 'error', why: locked?.why ?? `the base-sync lock of ${BASE_RED.branch} was not taken` };
+  if (held && r.outcome !== 'stop') {
+    try { releasePending(STATE); }
+    catch (e) { report.stalled.push(`git stop: the pending stop of ${BASE_RED.branch}'s ${what} run could not be taken off (${lastLine(e.message)}), so it holds as a stop once its time is up`); }
+  }
+  // A base that moved since the red read is read again next pass, at its new head; one whose preview-build
+  // slot is taken runs nothing, and is tried again next pass. Neither is recorded as the spell's run.
+  if (r.outcome === 'moved') return { key, line: `desk did not run ${what} on ${BASE_RED.branch}: ${r.why}, so the next pass reads it again before any repair ticket is admitted` };
+  if (r.outcome === 'slot') return { key, line: `desk did not push ${what} on ${BASE_RED.branch} yet: ${r.why}, so the next pass tries it again before any repair ticket is admitted` };
+  if (r.outcome === 'held') return { key, line: `desk did not run ${what} on ${BASE_RED.branch} yet: ${r.why}, so the next pass reads it again before any repair ticket is admitted` };
+  // A full stop set since this pass began (another batch's run left one): the pass ends on it, nothing recorded.
+  if (r.outcome === 'gitstop') endOnGitStop(r.rec, { status: 'error', said: `${BASE_RED.branch}: desk did not run ${what}, red on ${red}: ` });
+  // A run that left something desk could not put back is the repository's git stop, kept until the person
+  // clears it: every git call in any checkout of the repository would run what it left. The stop is saved
+  // first; where it cannot be, the run's own record (outcome `stop`) holds in its place. The pass then
+  // ends, running no further git.
+  if (r.outcome === 'stop') {
+    const rec = { at: PASS_AT, branch: BASE_RED.branch, path: r.path ?? null, why: `${what} on ${BASE_RED.branch} left ${(r.left ?? []).join(', ') || 'the repository'} not as before (${r.why})` };
+    let unsaved = '';
+    try { writeQuarantine(STATE, rec); } catch (e) { unsaved = `the stop file could not be written (${lastLine(e.message)}); `; }
+    try { writeBaseFormatRun(STATE, id, { at: PASS_AT, sha, redHead, outcome: 'stop', fixes: act.fixes, why: rec.why }); }
+    catch (e) { unsaved += `its run record could not be written either (${lastLine(e.message)}), so the next pass may not see the stop; `; }
+    endOnGitStop(rec, { status: 'error', said: `${BASE_RED.branch}: desk ran ${what}, red on ${red}, and it left the repository not as before; ${unsaved}` });
+  }
+  writeBaseFormatRun(STATE, id, { at: PASS_AT, sha, redHead, outcome: r.outcome, fixes: act.fixes, ...(r.commit ? { commit: r.commit } : {}), ...(r.why ? { why: r.why } : {}) });
+  if (r.outcome === 'pushed') {
+    const undo = baseFormat.undo(st, r.commit);
+    report.advanced.push(`${BASE_RED.branch}: settle ${BASE_FORMAT}: ran ${what} on it, red on ${red}, and pushed ${r.commit.slice(0, 12)} as a fast-forward (undo: ${undo})`);
+    const decision = { question: `${BASE_RED.branch} is red only on ${red}: run ${act.fixes.join(' and ')} on it and push the result?`, options: [`run ${act.fixes.join(' and ')} and push`, 'admit a repair ticket'], chose: `run ${act.fixes.join(' and ')} and push`, category: 'engineering' };
+    appendDecisions([{ ...decisionEntry({ decision, ticket: key, run: `settle:${PASS_AT}`, repo: GH_REPO, pr: null, at: PASS_AT, source: 'reconcile' }), rule: BASE_FORMAT }], STATE);
+    return { key, line: `desk ran ${what} on ${BASE_RED.branch} and pushed ${r.commit.slice(0, 12)}: no repair ticket is admitted while the runs of that commit are to come. Repair ticket ${key} is admitted if it is still red after them (undo: ${undo})` };
+  }
+  if (r.outcome === 'rejected') return { key, line: `desk ran ${what} on ${BASE_RED.branch}, red on ${red}, and did not force its push: ${r.why}. Fix ${BASE_RED.branch} by hand, or leave it: the next pass admits repair ticket ${key} as before`, needs: true };
+  report.clears.push(`settle ${BASE_FORMAT}: ${BASE_RED.branch}: ${r.outcome === 'unchanged' ? `${what} changed nothing` : r.why}, so the repair goes on as before`);
+  return null;
 }
 // Whether a red check's failed run is on a commit holding merged repair `w`'s merge commit (its kept
 // pr_status, else its PR read now), compared on GitHub: { holds: true | false | null, merge, why? }.
@@ -5864,7 +6030,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
         const raw = sh('git', ['-C', MAIN, 'rev-list', '--count', `origin/${BASE}..origin/${SOURCE}`], quiet);
         return /^\d+$/.test(raw) ? Number(raw) : null;
       },
-      worktree: () => ensureBaseWorktree({ main: MAIN, worktrees: WORKTREES, base: BASE }),
+      worktree: () => ensureBaseWorktree({ main: MAIN, worktrees: WORKTREES, base: BASE, state: STATE }),
       'fix-log': () => {
         const log = join(STATE, 'logs', `${BASE_FIX_KEY}.log`);
         let raw = Buffer.alloc(0);
@@ -5892,7 +6058,7 @@ if (BASE && SOURCE && BASE !== SOURCE) {
       // A base push moves its PRs' merge state and the base's refs, and syncBase runs git without sh or shOut.
       // Each push starts a preview build, so it holds the base's preview-build unit.
       // Under the base-sync lock the merge driver's own sync of a feature base takes (promotion-owner.mjs).
-      sync: (a) => (PR_READS.clear(), PR_TICK.clear(), refsMoved++, withBaseSyncLock(STATE, BASE, () => syncBase({ path: a.path, base: BASE, branch: SOURCE, push: mayPushBase, dry: DRY, check: mergedTreeCheck(),
+      sync: (a) => (PR_READS.clear(), PR_TICK.clear(), refsMoved++, withBaseSyncLock(STATE, BASE, () => syncBase({ path: a.path, base: BASE, branch: SOURCE, push: mayPushBase, dry: DRY, check: mergedTreeCheck(), state: STATE,
         slot: baseSyncSlot(BASE, { ...slotOpts(), front: !!a.front }) }))),
       'drop-ref': (a) => { sh('git', ['-C', MAIN, 'update-ref', '-d', a.ref], quiet); },
       'note-conflict': (a) => noteConflict(CTX, a.what, a.entry),
@@ -6575,6 +6741,20 @@ function busyWorktree(t, { push = false } = {}) {
       freeSlot(slot);
       return worktreeHold(`${why}: its last worker rebased it, and the pass's git push ${lease} origin ${branch} was refused (${lastLine(forced.out)})`, pushCause(forced));
     }
+    // Origin's only extra commits are automatic merges (a merge of the base, say): merged into the head
+    // and pushed, no force, so nothing on origin is overwritten.
+    const merged = merges ? mergeAutoMerges(git, branch, merges.split('\n').filter(Boolean)) : null;
+    if (merged?.head) {
+      const plain = shOut('git', ['-C', wt, 'push', 'origin', branch]);
+      if (plain.ok) {
+        keepSlot(slot);
+        report.recovered.push(`${t.key}: merged origin/${branch} into ${t.worker_head.sha.slice(0, 9)}, the head its last worker rebased it to, and pushed ${branch} to ${merged.head.slice(0, 9)}, no force: origin's only commits the head lacked are automatic merges, ${merged.shas.map((s) => s.slice(0, 9)).join(', ')}, each with an empty remerge-diff`);
+        return null;
+      }
+      git(['reset', '-q', '--keep', t.worker_head.sha]);
+      freeSlot(slot);
+      return worktreeHold(`${why}: its last worker rebased it, and origin/${branch}'s only extra commits are automatic merges, but the pass's git push origin ${branch} of the head with them merged in was refused (${lastLine(plain.out)})`, pushCause(plain));
+    }
     const has = merges ? `${merges.split('\n').filter(Boolean).length} merge commit(s) the head does not hold, whose resolutions git cherry cannot compare`
       : lost ? `${lost.length} commit(s) the head does not hold by their patch` : 'commits git cherry could not compare';
     freeSlot(slot);
@@ -6599,6 +6779,28 @@ function rewriteUndone(git, tip, rw) {
     return { oid, messageHeadline: body ?? '', messageBody: '', authors: [{ name, email }] };
   });
   return [...(rw.strip ? attributionFound({ commits }) : []), ...authorMismatches({ commits }, rw.author)];
+}
+// Origin's branch merged into the head (git merge --no-edit), where every commit origin has that the head
+// lacks is either a merge whose remerge-diff is empty (git merged it with no hand resolution or edit) or
+// in the head by its patch (git cherry), and the merge leaves the head's tree as it was, so it brings
+// nothing back that the head dropped (a change its worker reverted, say). -> { head, shas }: the new head
+// and the merges, or null with the head untouched: a merge with a resolution, a commit the head lacks, a
+// git without --remerge-diff, a merge that stopped, or one that changed the tree.
+function mergeAutoMerges(git, branch, shas) {
+  const cherry = git(['cherry', 'HEAD', `origin/${branch}`]);
+  if (cherry == null || cherry.split('\n').some((l) => l.startsWith('+'))) return null;
+  if (!shas.every((sha) => git(['show', '--remerge-diff', '--format=', sha]) === '')) return null;
+  const was = git(['rev-parse', 'HEAD']);
+  const tree = was && git(['rev-parse', 'HEAD^{tree}']);
+  if (!tree) return null;
+  if (git(['merge', '-q', '--no-edit', `origin/${branch}`]) == null) {
+    git(['merge', '--abort']);
+    return null;
+  }
+  const head = git(['rev-parse', 'HEAD']);
+  if (head && git(['rev-parse', 'HEAD^{tree}']) === tree) return { head, shas };
+  git(['reset', '-q', '--keep', was]);
+  return null;
 }
 // Origin's commits on `branch` (up to `tip`, none a merge) that git cherry finds no patch for (`lost`,
 // its '+ <sha>' lines) are still the head's when either holds, and the reason, else null:

@@ -122,7 +122,7 @@ export function commandKey(tool, input) {
 // start it holds (one init event per `claude -p` start, a resume's under the same session), and
 // whether anything but preflights ran in it at all.
 export function logFacts(text) {
-  const out = { parks: 0, parkClasses: {}, reviewRounds: 0, denials: {}, readings: windowEvents(text), badReadings: 0, starts: [], ran: false, codexCalls: 0, codexDead: 0, waitCalls: {} };
+  const out = { parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, denials: {}, readings: windowEvents(text), badReadings: 0, starts: [], ran: false, codexCalls: 0, codexDead: 0, waitCalls: {} };
   // The calls spent waiting on its own runs, by kind (desk-wait, ps, tail, TaskStop).
   for (const c of waitCalls(text)) out.waitCalls[c.kind] = (out.waitCalls[c.kind] ?? 0) + 1;
   // The review's desk-codex calls, and those whose seat died (the codex lever's dead-seat trip's exits).
@@ -153,6 +153,7 @@ export function logFacts(text) {
             out.parks += 1;
             const cls = parkClass(v).class;
             out.parkClasses[cls] = (out.parkClasses[cls] ?? 0) + 1;
+            out.parkRecords.push({ at: Number.isFinite(Date.parse(d.timestamp ?? '')) ? d.timestamp : null, class: cls });
           }
           if (k === 'AUTOPILOT_STAGE' && /^4b\b/i.test(v.trim())) out.reviewRounds += 1;
         }
@@ -208,7 +209,7 @@ const emptyFigures = () => ({
 function ticketFacts(state, t, from, records) {
   const logs = workerLogs(state, t.key, from);
   const c = logs.length ? ticketCost(state, { ...t, added_at: from }) : null;
-  const x = { logs, c, input: 0, output: 0, cost: c?.preflight.cost ?? 0, parks: 0, parkClasses: {}, reviewRounds: 0, denials: {},
+  const x = { logs, c, input: 0, output: 0, cost: c?.preflight.cost ?? 0, parks: 0, parkClasses: {}, parkRecords: [], reviewRounds: 0, denials: {},
     readings: [], badReadings: 0, starts: [], codexCalls: 0, codexDead: 0, waitCalls: {} };
   const starts = {};
   for (const file of logs) {
@@ -219,6 +220,7 @@ function ticketFacts(state, t, from, records) {
     const l = logFacts(text);
     x.parks += l.parks;
     add(x.parkClasses, l.parkClasses);
+    x.parkRecords.push(...l.parkRecords);
     x.reviewRounds += l.reviewRounds;
     x.codexCalls += l.codexCalls;
     x.codexDead += l.codexDead;
@@ -416,6 +418,8 @@ export function ticketRows({ queue, state, slug, batch = null, since, until = In
       location: ranInCloud(t) ? 'cloud' : 'local', tokens: x.c?.tokens ?? noTokens(NO_RUN_WHY),
       preflight_cost: x.c?.preflight.cost ?? 0, runs: x.c?.runs ?? 0, unknown_runs: x.c?.unknown ?? 0,
       starts: starts.length, fix_tries: triesMade(t.fix_tries), parks: x.parks, parks_by_class: x.parkClasses,
+      // Each park as { at, class }: `at` the time its log line carries, null where it carries none.
+      park_records: x.parkRecords,
       // The handoffs that started a fresh session, as the pass counted them (pass.mjs handedOff).
       handoffs: Number(t.handoffs) || 0,
       review_rounds: x.reviewRounds, codex_calls: x.codexCalls, codex_dead: x.codexDead, wait_calls: x.waitCalls, denials: Object.values(x.denials).reduce((n, v) => n + v, 0), denials_by_command: x.denials,
