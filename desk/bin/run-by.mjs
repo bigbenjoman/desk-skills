@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Who runs this repo's batches once Stage 3 has asked: config §3b "Batches run by", `supervisor`
 // (launchd on macOS, or a systemd user timer on Linux, runs the passes and the merge driver,
-// supervisor.mjs) or `session` (this session, through /loop). Unset is `session`, so a repo set up before the row keeps running batches in the session.
+// supervisor.mjs) or `session` (this session, through /loop). Unset, Stage 4 hands the batch to the
+// supervisor where one can run here, so no session spends turns polling it, and runs it in the session elsewhere.
 // Run it from inside the repo, as supervisor.mjs is. Each command prints one JSON object.
 //   node run-by.mjs offer     /desk-setup §3b: on macOS, or Linux where systemctl --user answers,
 //                             {ask: true, recommended, options}; elsewhere {ask: false, value:
@@ -11,9 +12,10 @@
 //                             computer's one GitHub mirror service once the supervisor is ok
 //                             (DESK_MIRROR_MJS stands in for its script). Exit 0 when ok, 11 otherwise
 //   node run-by.mjs stage4    Stage 4: {by: 'supervisor' | 'session', note, installed, error, retry}.
-//                             At `supervisor`, a missing or unloaded supervisor is installed without
-//                             asking (the row is the consent); an install that fails runs the batch in
-//                             the session and exits 11 with the error and the command to retry
+//                             At `supervisor`, or unset where a supervisor can run, a missing or unloaded
+//                             supervisor is installed without asking (the row, or its default, is the
+//                             consent); an install that fails runs the batch in the session and exits 11
+//                             with the error and the command to retry
 // The supervisor runner, its status reader and turnOn are desk-q's too (`desk-q <repo> supervisor`).
 // DESK_SUPERVISOR_MJS and DESK_PLATFORM stand in for the script and the platform in tests.
 import { spawnSync } from 'node:child_process';
@@ -66,14 +68,17 @@ export function supervisorAgent(slug) {
 }
 export const supervisorLoaded = (slug) => supervisorAgent(slug).loaded;
 
-// The row's value: `supervisor` or `session`, with a note when it was unset or unreadable.
-//   -> { value, note }
+// The row as written: `supervisor` or `session`, with a note when it was unset or unreadable. Unset reads
+// as `session` here, `unset` saying so; runByValue gives what an unset row means.
+//   -> { value, note, unset }
 export function runBySetting(raw = E.configValue('batches-run-by')) {
   const v = String(raw ?? '').trim().toLowerCase();
-  if (VALUES.includes(v)) return { value: v, note: null };
-  if (v === '') return { value: 'session', note: `config §3b "${ROW()}" is not set, so this batch runs in this session; /desk-setup can set it` };
-  return { value: 'session', note: `config §3b "${ROW()}" is "${raw}" — want \`supervisor\` or \`session\`; read as session` };
+  if (VALUES.includes(v)) return { value: v, note: null, unset: false };
+  if (v === '') return { value: 'session', note: `config §3b "${ROW()}" is not set, so this batch runs in this session; /desk-setup can set it`, unset: true };
+  return { value: 'session', note: `config §3b "${ROW()}" is "${raw}" — want \`supervisor\` or \`session\`; read as session`, unset: false };
 }
+// Who runs this repo's batches by the row: an unset row is `supervisor` where one can run here, else `session`.
+export const runByValue = (raw) => { const s = runBySetting(raw); return s.unset && canSupervise() ? 'supervisor' : s.value; };
 
 // supervisor.mjs <sub> <args>, in `cwd` with `env` (this process's when unset): its lines, without
 // their `supervisor: ` prefix.  -> { code, out: [line], err }
@@ -132,13 +137,16 @@ function ensureSupervisor() {
 }
 
 export function stage4() {
-  const { value, note } = runBySetting();
-  if (value === 'session') return { by: 'session', note, installed: false, error: null, retry: null };
+  const { value, note, unset } = runBySetting();
+  if (value === 'session' && !unset) return { by: 'session', note, installed: false, error: null, retry: null };
   const no = ready();
-  if (no) return { by: 'session', note: `config §3b "${ROW()}" is supervisor, but ${no}`, installed: false, error: null, retry: null };
+  const said = unset ? `config §3b "${ROW()}" is not set` : `config §3b "${ROW()}" is supervisor`;
+  if (no) return { by: 'session', note: `${said}, but ${no}`, installed: false, error: null, retry: null };
   const r = ensure();
   if (!r.ok) return { by: 'session', note: null, installed: false, error: r.error, retry: r.retry };
-  return { by: 'supervisor', note: r.installed ? 'the supervisor was not installed and loaded for this repo, so it was installed' : null, installed: r.installed, error: null, retry: null };
+  const lines = [unset ? `${said}, so the supervisor runs this batch where it can run; /desk-setup can set it` : null,
+    r.installed ? 'the supervisor was not installed and loaded for this repo, so it was installed' : null].filter(Boolean);
+  return { by: 'supervisor', note: lines.join('; ') || null, installed: r.installed, error: null, retry: null };
 }
 
 export function offer() {

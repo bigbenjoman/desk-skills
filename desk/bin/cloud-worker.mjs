@@ -18,7 +18,7 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { lock, unlock, writeJsonAtomic } from './dir-lock.mjs';
 import { repoStateOf, configValues, isNone } from './desk-env.mjs';
-import { parseCommandItem, parseServicePort } from './config-schema.mjs';
+import { parseCommandItem, parseServicePort, LOCAL_SHARE, LOCAL_SHARE_WHY } from './config-schema.mjs';
 import { FAILED } from './gate.mjs';
 import { FIRST_RUN } from './logins.mjs';
 import { disputeLine, fixItems, upheldLines } from './fix-tries.mjs';
@@ -37,9 +37,11 @@ export const CLOUD_NO_EFFORT = 'the effort lever is on, and a cloud session cann
 // written before triage asked `needs_local` runs locally, so a ticket is never sent to the cloud on a
 // question nobody answered. `feature` is the ticket's part in a feature batch, when it has one: the
 // spine and a child owning acceptance specs are checked in a local worktree when they finish, so either
-// runs locally. `effort` is whether the effort lever is on.
-//   -> { where: 'local' | 'cloud', why: string | null }
-export function placement(rec, location, { feature = null, effort = false, env = null } = {}) {
+// runs locally. `effort` is whether the effort lever is on. `share` is the local share of a
+// `cloud local=<n>%` Worker location (config-schema.mjs parseLocalShare): a ticket with no reason of
+// its own to stay here is drawn into it by its `key` alone (inLocalShare), and runs here with `share` set.
+//   -> { where: 'local' | 'cloud', why: string | null, share?: true }
+export function placement(rec, location, { feature = null, effort = false, env = null, share = 0, key = null } = {}) {
   if (location !== 'cloud') return { where: 'local', why: null };
   const why = [];
   const need = ticketNeeds(rec);
@@ -56,7 +58,17 @@ export function placement(rec, location, { feature = null, effort = false, env =
   if (typeof rec?.needs_local === 'string' && rec.needs_local.trim()) why.push(`${rec.needs_local.trim()}${stale}`);
   else if (rec?.needs_local === true) why.push('triage says it needs this computer');
   else if (!rec || !('needs_local' in rec)) why.push('its triage record does not say whether it needs this computer (re-run triage.sh --force to place it)');
+  // The effort lever is no reason of the ticket's own: a ticket in the share runs here whatever it says.
+  if (!why.some((w) => w !== CLOUD_NO_EFFORT) && inLocalShare(key, share)) return { where: 'local', why: LOCAL_SHARE_WHY, share: true };
   return why.length ? { where: 'local', why: why.join('; ') } : { where: 'cloud', why: null };
+}
+
+export { LOCAL_SHARE, LOCAL_SHARE_WHY };
+// Whether ticket `key` is in a local share of `share`%: a draw that depends on the key alone, so a
+// ticket dropped and admitted again lands on the same side.
+export function inLocalShare(key, share) {
+  if (!(share > 0) || key == null) return false;
+  return createHash('sha256').update(String(key)).digest().readUInt32BE(0) / 2 ** 32 * 100 < share;
 }
 
 // Where a placed ticket runs, as the batch plan and a mid-batch admit both say it: `runs: <where>`, and
