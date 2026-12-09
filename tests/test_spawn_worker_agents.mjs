@@ -1,6 +1,6 @@
-// suite: spawn worker agents (a spawned worker can run desk-review's learned-checks step, and gets its named review agents with no .claude/agents; DS-1435: the window of the model it launches on; and DS-1439: the 1-hour prompt cache it keeps)
+// suite: spawn worker agents (a spawned worker can run desk-review's learned-checks step, and gets its named review agents with no .claude/agents; DS-1435: the window of the model it launches on; DS-1439: the 1-hour prompt cache it keeps; and DS-1436: the stage sections a task try starts with on each start-text arm)
 // layer: L2
-// covers: desk/bin/spawn-worker.sh desk/bin/worker-settings.mjs desk/bin/worker-agents.mjs desk/bin/review-misses.mjs skills/desk-review/references/** skills/desk-autopilot/references/worker-contract-stage-3.md skills/desk-autopilot/references/worker-contract-stage-3-commands.md
+// covers: desk/bin/spawn-worker.sh desk/bin/worker-settings.mjs desk/bin/worker-agents.mjs desk/bin/review-misses.mjs skills/desk-review/references/** skills/desk-autopilot/references/worker-contract-stage-3.md skills/desk-autopilot/references/worker-contract-stage-3-commands.md skills/desk-autopilot/references/worker-contract-task.md skills/desk-autopilot/references/autopilot-worker-contract.md
 // spawn-worker.sh is run in a dry run through a stub claude that records its argv, in a repo with no
 // .claude/agents. The --settings file it launched the worker with allows the review-misses.mjs command
 // desk-review's Phase 3 names, run alone, and denies no form of it; desk-review says what to write when
@@ -144,6 +144,42 @@ pinned(null);
 t('DS-1437 AC3 and so does a ticket with no value', promptOf(argsOf({ AUTOPILOT_START_STAGE: '4b' }, 'st-none')).includes(TODAY), true);
 pinned('diet');
 t('DS-1437 a diet start at Stage 0 gets the same prompt as any', promptOf(argsOf({}, 'st-fresh')).includes('Work the ticket with the desk-ticket skill.'), true);
+// ---- DS-1436: the start-text lever on a task try (AUTOPILOT_TASK). On the diet arm its system prompt holds
+// the core, the task section and the Stage 4 section alone, and the task section says when to read each
+// other stage file; on config, or with no value, every stage section, as before. A stage file the core
+// names that is missing refuses the spawn on either arm.
+const REFS = join(root, 'skills', 'desk-autopilot', 'references');
+const headOf = (f) => readFileSync(join(REFS, f), 'utf8').split('\n')[0];
+const STAGE_FILES = [...new Set(readFileSync(join(REFS, 'autopilot-worker-contract.md'), 'utf8').match(/worker-contract-stage-[0-9]+(-[a-z]+)?\.md/g))];
+const systemOf = (a) => a[a.indexOf('--append-system-prompt') + 1] ?? '';
+const TASK = { AUTOPILOT_TASK: 'Review the PR for $TICKET and fix what the review confirms.' };
+const inlined = (sys) => STAGE_FILES.filter((f) => sys.includes(headOf(f))).sort();
+pinned('diet');
+const dietSys = systemOf(argsOf(TASK, 'task-diet'));
+t('DS-1436 AC1 a diet task try holds the core and the task section', [dietSys.includes('## Stage sections: read each one when you reach it'), dietSys.includes(headOf('worker-contract-task.md'))], [true, true]);
+t('DS-1436 AC1 and of the stage sections only Stage 4\'s', inlined(dietSys), ['worker-contract-stage-4.md']);
+// The task section alone, from its heading to the core's stage-sections heading: the core names every
+// stage file and the stage directory too, so a check on the whole prompt could not fail.
+const taskOf = (sys) => sys.slice(sys.indexOf(headOf('worker-contract-task.md')), sys.indexOf('## Stage sections: read each one when you reach it'));
+const flatDiet = flat(taskOf(dietSys));
+t('DS-1436 AC2 its task section reads the Stage 5 rebase and push rules before any push', /`worker-contract-stage-5\.md` \(§4, the rebase and push rules;[^)]*\) before any push/.test(flatDiet), true);
+t('DS-1436 AC2 and the Stage 3 command forms before a command it has not run yet', /`worker-contract-stage-3-commands\.md` \(the command forms you may run\) before you run a command you have not run yet/.test(flatDiet), true);
+t('DS-1436 AC2 its task section names every stage file it does not inline, and where they are', [flatDiet.length > 0, STAGE_FILES.filter((f) => f !== 'worker-contract-stage-4.md' && !flatDiet.includes(`\`${f}\``)), flatDiet.includes(`\`${REFS}\``)], [true, [], true]);
+t('DS-1436 AC2 and no longer says every stage section follows it', flatDiet.includes('a task worker has nothing to read later'), false);
+pinned('config');
+const configSys = systemOf(argsOf(TASK, 'task-config'));
+t('DS-1436 AC3 a config task try holds every stage section, as before', inlined(configSys), [...STAGE_FILES].sort());
+t('DS-1436 AC3 with its task section unchanged', flat(configSys).includes('Every stage section follows it in this system prompt, so a task worker has nothing to read later.'), true);
+pinned(null);
+t('DS-1436 AC3 and so does a ticket with no value', inlined(systemOf(argsOf(TASK, 'task-none'))), [...STAGE_FILES].sort());
+pinned('diet');
+const lean = join(T, 'skills-lean');
+cpSync(join(root, 'skills'), lean, { recursive: true });
+rmSync(join(lean, 'desk-autopilot', 'references', 'worker-contract-stage-8.md'));
+const refused = spawnSync('bash', [join(root, 'desk/bin/spawn-worker.sh'), 'fix-thing', join(T, 'repo'), SID],
+  { cwd: join(T, 'repo'), env: { ...env(), STUB_LOG: join(T, 'task-lean'), DESK_SKILLS_DIR: lean, ...TASK }, encoding: 'utf8', timeout: 60000 });
+t('DS-1436 AC4 a diet task try with a stage file the core names missing is refused, naming it',
+  [refused.status !== 0, refused.stderr.includes(`FAIL: worker contract section missing at ${join(lean, 'desk-autopilot', 'references', 'worker-contract-stage-8.md')}`), existsSync(join(T, 'task-lean.0'))], [true, true, false]);
 rmSync(join(T, 'queue.json'));
 const pre = argsOf({ AUTOPILOT_PREFLIGHT: '1' }, 'st-pre');
 const checked = (/^AGENTS=OK or AGENTS=BLOCKED[^\n]*: ([^\n]*)/m.exec(promptOf(pre))?.[1] ?? '').trim().split(/\s+/).filter(Boolean).sort();
