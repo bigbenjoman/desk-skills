@@ -237,7 +237,7 @@ export function repoStale(slug, { root = mirrorRoot(), now = Date.now(), live = 
   return null;
 }
 
-// One stored PR as a process reads it: { value, fetched_at, source, age_s, stale, why, fingerprint },
+// One stored PR as a process reads it: { value, fetched_at, source, age_s, stale, why, fingerprint, gone },
 // or null when the mirror holds no PR `number` for the repo, open or fetched on request. `stale` is
 // true when the repo is (repoStale), a process has asked for a copy newer than this one (after a
 // write), or the PR was last fetched over STALE_MS ago (never, for a merged one), `why` saying which.
