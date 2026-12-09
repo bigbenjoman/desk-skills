@@ -45,6 +45,9 @@
 //                                        here; it records nothing (whats-new.mjs)
 //   desk-q whats-new on <setting>        turns one on in this computer's machine profile, keeping the
 //                                        previous copy, reads it back and marks it seen
+//   desk-q delta <repo> [--session <id>] one line per change since this caller's last call: a ticket
+//                                        parked, a new needs-you item, a PR turned red or green, a batch
+//                                        gone idle; nothing when nothing changed (desk-q-delta.mjs)
 //   desk-q gate-report [--baseline <from>..<to>] --current <from>..<to> [--cycle <s>] [--json]
 //                                        the Gate 0 to 1 report: test lock wait by caller class and
 //                                        repo, false NOT PROGRESSING flags, and the gate line (gate-report.mjs)
@@ -63,8 +66,9 @@
 // and adds one by showing its sign-in command and waiting until it is signed in; a Codex login's folder
 // is made then, with the label it is listed under. What's new's o turns a setting on with desk-env's
 // machine set, which keeps the profile's previous copy, and reads it back. The supervisor command runs that repo's supervisor.mjs install, uninstall or
-// status, and changes no config row or approval. The one other write is a repo's <state>/eta.jsonl,
-// which gains a ticket's first ship estimate the first time a live batch's forecast dates it.
+// status, and changes no config row or approval. The other writes are a repo's <state>/eta.jsonl,
+// which gains a ticket's first ship estimate the first time a live batch's forecast dates it, and
+// delta's own record of what each caller last saw (<state>/delta/).
 //
 // This file is the full-screen view and the command line. Everything else, the views, their JSON and the
 // one-shot commands, is desk-q-model.mjs, which loads no terminal code; this file re-exports it.
@@ -182,6 +186,7 @@ import {
   takesText,
   target,
   ticketParts,
+  ticketWaitsOnYou,
   timelineParts,
   usageLines,
   usageOf,
@@ -220,6 +225,11 @@ import {
   signInParts,
   tilde,
 } from './logins.mjs';
+import { notify } from './notify.mjs';
+import {
+  findStalls,
+  pushStalls,
+} from './repo-stall.mjs';
 import {
   PROBE_EVERY_MS,
   probe,
@@ -373,6 +383,7 @@ const NO_COLOR_AS = { [GREY]: FAINT, [YOU_BOLD]: BOLD, [BAND]: REVERSE };
 // background holds across the runs, and its erase to the end of the line (ESC [K, which the
 // terminal fills with the current background) carries the tint across the full width.
 // NO_COLOR drops the colours and keeps bold, faint, reverse and underline, and selects in reverse video.
+// A line with an `href` makes its underlined run an OSC 8 hyperlink to it.
 function paint(x, w, selected) {
   const plain = !!process.env.NO_COLOR;
   let segs = (x.segs ?? [[x.line, null]]).map(([s, k]) => [s, k]);
@@ -380,7 +391,8 @@ function paint(x, w, selected) {
   if (x.line.length > w) segs = cutSegs(segs, w);
   const out = segs.map(([s, k0]) => {
     const k = plain ? NO_COLOR_AS[k0] ?? k0 : k0;
-    return k && s && !(plain && ![BOLD, FAINT, REVERSE, UNDERLINE].includes(k)) ? `${ESC}${k}m${s}${ESC}${OFF[k] ?? (k.startsWith(`${FAINT};`) ? '22;39' : '39')}m` : s;
+    const run = k && s && !(plain && ![BOLD, FAINT, REVERSE, UNDERLINE].includes(k)) ? `${ESC}${k}m${s}${ESC}${OFF[k] ?? (k.startsWith(`${FAINT};`) ? '22;39' : '39')}m` : s;
+    return x.href && k0 === UNDERLINE && s ? `\x1b]8;;${x.href}\x07${run}\x1b]8;;\x07` : run;
   }).join('');
   if (!selected) return out;
   return plain ? `${ESC}7m${out}${ESC}27m` : `${ESC}${SELECT_BG}m${out}${ESC}K${ESC}49m`;
@@ -537,7 +549,7 @@ export function interactive({
   const epicFacts = () => { const r = repoOf(view.slug); return r?.q ? forecastOf(r, { now: clock(), checkin }) : null; };
   // The parked note is shown while any ticket in view waits on the user, or c is on: a check after merge
   // has no date for c to set, so it never shows the note.
-  const badge = (rs) => (checkin || rs.some((r) => (countOf(r)?.shown ?? 0) > 0) ? parkedBadge(checkin) : '');
+  const badge = (rs) => (checkin || rs.some((r) => ticketWaitsOnYou(countOf(r))) ? parkedBadge(checkin) : '');
 
   // The breadcrumb's parts, each with the place a click on it goes to; the last is where you are.
   function crumbParts() {
@@ -1683,9 +1695,27 @@ if (isMain && process.argv[2] === 'rollback') {
     console.log(r.text);
     process.exitCode = r.code;
   } catch (e) { console.error(e instanceof Usage ? e.message : `desk-q audit: ${describeCrash(e)}`); process.exitCode = 2; }
+} else if (isMain && process.argv[2] === 'delta') {
+  // `desk-q delta <repo>`: only what changed since this caller's last call (desk-q-delta.mjs); nothing
+  // else is printed, so an unchanged queue prints nothing.
+  import('./desk-q-delta.mjs').then((d) => {
+    const r = oneBuild(() => d.deltaCommand(process.argv.slice(2)));
+    if (r.text) console.log(r.text);
+    process.exitCode = r.code;
+  }).catch((e) => { console.error(e instanceof Usage ? e.message : `desk-q delta: ${describeCrash(e)}`); process.exitCode = 2; });
 } else if (isMain) {
   const argv = process.argv.slice(2);
   try {
+    // A repo stopped with nobody told is pushed from here too (repo-stall.mjs), once for the
+    // machine, so it reaches the person though no supervisor ticks. Best effort: the view comes first.
+    if (!argv.includes('--help')) {
+      try {
+        pushStalls(findStalls(), (fresh) => {
+          const n = notify('desk: work has stopped', fresh.map((f) => f.need).join(' · '));
+          return n.via && !n.error ? fresh.map((f) => f.key) : [];
+        });
+      } catch { /* the stall shows on needs-you all the same */ }
+    }
     // A terminal on both ends gets the screen; anything piped, --plain and a change typed in the
     // shell get the plain output.
     // The screen's first load, its own reload and its first draw are one build (build-memo.mjs).

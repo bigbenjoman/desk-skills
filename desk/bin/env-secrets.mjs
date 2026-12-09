@@ -147,21 +147,49 @@ function keyWord(w, strict = false) {
 const holdsKey = (text) => SECRET_ANYWHERE.test(text)
   || words(text).some((w) => (w.length >= 16 && SECRET_VALUE.test(w)) || keyWord(w));
 
+// Whether free text holds a PEM private key with key material in it: a BEGIN line followed, up to its
+// END line (or the next PEM line, or the text's end), by 64 or more base64 characters in runs of 16 or
+// more. A committed CI placeholder (a body of `CI_PLACEHOLDER`) or a stub is no key. Runs, not whole
+// words, so a key printed with something joined to each line still counts: grep's `file:2:`, a diff's
+// `-`, Read's line numbers, a quoted source line (`"MIIE…\n" +`), an encrypted key's headers. Base64
+// holds no `:` or `-`, so only what follows a line's last one can be key material: a grep prefix's path
+// (`/home/ci/.github/workflows/ci.yml:472:`, `…-473-` for context lines) is never counted, though its
+// letters and `/` are base64's. A written `\n` or `\r`, escaped once or more, ends a line as a newline does.
+const PEM_BODY_MIN = 64;
+const PEM_BEGIN_ALL = new RegExp(PEM_PRIVATE.source, 'g');
+const BASE64_RUN = /[A-Za-z0-9+/]{16,}={0,2}/g;
+function pemKeyBody(text) {
+  for (const m of text.matchAll(PEM_BEGIN_ALL)) {
+    const after = text.slice(m.index + m[0].length);
+    const end = after.search(/-----(BEGIN|END) /);
+    const lines = (end < 0 ? after : after.slice(0, end)).replace(/\\+[nr]/g, '\n').split(/[\r\n]/);
+    const material = lines.map((l) => l.slice(Math.max(l.lastIndexOf(':'), l.lastIndexOf('-')) + 1));
+    const n = material.flatMap((l) => l.match(BASE64_RUN) ?? []).reduce((sum, r) => sum + r.length, 0);
+    if (n >= PEM_BODY_MIN) return true;
+  }
+  return false;
+}
+
 // The kinds of key free text holds (a worker's transcript), each once: the known prefix of each word
 // whose body after it is shaped like that provider's generated key (strict keyWord: a transcript names
 // hosts like sk-learn-inference, test fixtures like ghs_INSTALLATION and bare webhook prefixes, which an
-// env file's stray line would not), `private key` for a PEM private key and `service account` for a
+// env file's stray line would not), `private key` for a PEM private key with key material (pemKeyBody) and `service account` for a
 // service account file. Never more of a key than its prefix, so the answer can be shown and logged.
 export function keyPrefixesIn(text) {
   const raw = String(text ?? '');
   const out = new Set();
-  if (PEM_PRIVATE.test(raw)) out.add('private key');
+  if (pemKeyBody(raw)) out.add('private key');
   if (SERVICE_ACCOUNT.test(raw)) out.add('service account');
   for (const w of words(raw)) {
     const p = keyWord(w, true);
     if (p) out.add(p);
   }
   return [...out];
+}
+// The words of free text that keyPrefixesIn names a key by, whole: key material, for comparing what a
+// read printed with what a file holds (pass/key-scan.mjs committedFile). Never shown, logged or kept.
+export function keyWordsIn(text) {
+  return [...new Set(words(String(text ?? '')).filter((w) => keyWord(w, true)))];
 }
 // A private key whose BEGIN line is here and whose END line is not.
 const PEM_END = /-----END [A-Z ]*PRIVATE KEY-----/;

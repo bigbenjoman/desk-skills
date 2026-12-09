@@ -15,7 +15,7 @@
 # shellcheck source=pass_workers_setup.sh
 . "$(dirname "$0")/pass_workers_setup.sh"
 # The handoff cases start from where the killed workers' sections left the suite.
-workers_pick_up
+workers_pick_up five_hour
 
 # ---- DS-155: a session that hands off at the end of Stage 4 or 6 is followed by a fresh one --------
 # Real git worktrees, since the pass checks the worktree and branch. The stub spawn-worker records the

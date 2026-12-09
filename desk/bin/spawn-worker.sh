@@ -325,6 +325,7 @@ AGENTS=OK or AGENTS=BLOCKED — AGENTS=OK only if every one of these is a subage
       --part "tools=${TOOL_ARGS[*]-}" --part "model=$MODEL" --part "finder=${AUTOPILOT_FINDER_MODEL:-}" --part "finder-drawn=${AUTOPILOT_FINDER_DRAWN:-}" --part "text=${AUTOPILOT_TEXT_MODEL:-}" \
       --part "dirs=${ADD_DIRS[*]}" --part "checks=$CHECKS" \
       --part "gates=$TRACKER $CODEX_PERM jira:$HAVE_JIRA codex:$HAVE_CODEX ${AUTOPILOT_ALLOW_NO_CODEX:-}" \
+      --part "codex-models=$(node "$DESK_ENV_CLI" levers codex 2>/dev/null </dev/null || true) $(node "$DESK_ENV_CLI" get codex-models 2>/dev/null </dev/null || true)" \
       "${MASK_ARGS[@]}" </dev/null)" || FINGERPRINT=""
     [ -n "$FINGERPRINT" ] && PASSED="{\"fingerprint\":\"$FINGERPRINT\"}"
     SKIP_WHY=""; CROSS=""
@@ -522,6 +523,9 @@ $CHECKS"
   echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
   [ -z "$RETRY_NOTE" ] || echo "$RETRY_NOTE"
   printf '%s' "$LINES"
+  # No check answered: the CLI's own first line, which pass.mjs matches against a probe start's error to
+  # tell a machine-wide start failure from this ticket's (pass/env-outage.mjs).
+  grep -qE '^[A-Z0-9_]+=(OK|BLOCKED)' <<< "$RESULT" || echo "[preflight] said: $(printf '%s\n' "$RESULT" | grep -m 1 . | cut -c1-200 || true)"
   [ "$attempt" -eq 2 ] && [ -n "$WHY" ] && echo "  !! the session $WHY on the retry either, so no check ran: its lines above are not a permissions verdict" >&2
 
   # §3b Worker models' finder and text models (from pass.mjs; empty when unset) never run in this
@@ -543,6 +547,26 @@ $CHECKS"
     elif [ "$key" = finder-drawn ]; then echo "  FINDER-DRAWN  FAIL     (the finder-model lever drew \"$val\", and the CLI did not answer on it: $(printf '%s' "$GOT" | grep -m 1 . | cut -c1-200))"; fail=1
     else echo "  $(printf '%s' "$key" | tr 'a-z' 'A-Z')  FAIL     (config §3b Worker models names $key=\"$val\", and the CLI did not answer on it: $(printf '%s' "$GOT" | grep -m 1 . | cut -c1-200))"; fail=1; EXTRA_FAIL=1; fi
   done
+
+  # Each §3b Codex review model, proved on the reviews subscription (desk-codex probe), where reviews
+  # are cross-vendor (codex-review yes, codex installed, the codex lever on): a model the subscription
+  # refuses (exit 78) is a configuration fault naming the setting and the role, and the worker is not
+  # spawned, rather than every review it runs falling to same-vendor unsaid. Any other probe outcome
+  # (a limit, a wait, signed out) is the review's own to meet, as it was.
+  if [ "$CODEX_PERM" = yes ] && [ -n "$HAVE_CODEX" ] && [ "$(node "$DESK_ENV_CLI" levers codex 2>/dev/null </dev/null || true)" = on ]; then
+    PROBE_RC=0
+    PROBE_ERR="$(cd "$WT" && desk_timeout 300 node "$BIN/desk-codex.mjs" probe 2>&1 >/dev/null </dev/null)" || PROBE_RC=$?
+    case "$PROBE_RC" in
+      0) printf '  %-6s %-8s ok\n' CODEXM probe ;;
+      78) while IFS= read -r line; do
+            case "$line" in "desk-codex: config fault: "*) echo "  CODEXM FAIL     (${line#desk-codex: })" ;; esac
+          done <<EOF
+$PROBE_ERR
+EOF
+          fail=1; EXTRA_FAIL=1 ;;
+      *) echo "  CODEXM skipped  (desk-codex probe exited $PROBE_RC, which the review meets itself: $(printf '%s\n' "$PROBE_ERR" | grep -m 1 . | cut -c1-200))" ;;
+    esac
+  fi
 
   # An empty result is not a permissions verdict: the preflight is itself a claude -p call, and
   # the account's session limit makes it fail with no reason at all.
@@ -670,7 +694,8 @@ fi
 # cannot be written never stops a spawn. AUTOPILOT_MODEL_FALLBACK (from pass.mjs) is the model the
 # worker-model lever drew that the CLI could not start on, so this start runs on the row's model, and
 # AUTOPILOT_FINDER_FALLBACK the same for the finder-model lever's finders. The start names its attempt,
-# its runner, and a Codex build's subscription, which its exit and stop rows are read against.
+# its runner, and a Codex build's subscription, which its exit and stop rows are read against, and
+# AUTOPILOT_ESCALATE the escalation step a fix try started as, for the usage ledger.
 RUNNER=claude
 [ -z "$CODEX_HOME_DIR" ] || RUNNER=codex
 node "$BIN/phase0-report.mjs" spawn-line --ticket "$TICKET" --session "$SID" --stage "$START" --model "${MODEL:-default}" \
@@ -679,6 +704,7 @@ node "$BIN/phase0-report.mjs" spawn-line --ticket "$TICKET" --session "$SID" --s
   ${AUTOPILOT_MODEL_FALLBACK:+--model-fallback "$AUTOPILOT_MODEL_FALLBACK"} \
   ${AUTOPILOT_MODEL_FALLBACK_WHY:+--model-fallback-why "$AUTOPILOT_MODEL_FALLBACK_WHY"} \
   ${AUTOPILOT_FINDER_FALLBACK:+--finder-fallback "$AUTOPILOT_FINDER_FALLBACK"} \
+  ${AUTOPILOT_ESCALATE:+--escalate "$AUTOPILOT_ESCALATE"} \
   --effort "$EFFORT" --log "$LOG" --system-bytes "$(printf '%s' "$SYSTEM" | wc -c | tr -d ' ')" --prompt-bytes "$(printf '%s' "$PROMPT" | wc -c | tr -d ' ')" \
   >> "$STATE/workers/$TICKET.runs.jsonl" 2>/dev/null || true
 
@@ -703,6 +729,21 @@ if [ -z "${AUTOPILOT_TASK:-}" ] && [ -z "${AUTOPILOT_NO_HANDOFF:-}" ]; then
 else
   unset DESK_HANDOFF_FILE DESK_START_STAGE
 fi
+# The window of the model this worker launches on (model-windows.mjs contextWindow), for the handoff
+# hook: a headless worker's SessionStart names no model, and with --setting-sources "" the hook has no
+# settings to read one from, so without this a 1M worker reads as 200k until it passes 200k.
+# CLAUDE_CODE_DISABLE_1M_CONTEXT holds every model to 200k. No model named (the session default), or
+# one the file has no window for, exports nothing: the hook reads the model from the worker's first reply.
+CTX_WINDOW=""
+[ -n "$MODEL" ] && CTX_WINDOW="$(node --input-type=module -e '
+  const { pathToFileURL } = await import("node:url");
+  const { contextWindow } = await import(pathToFileURL(process.argv[1]).href);
+  const w = contextWindow(process.argv[2]);
+  if (w) process.stdout.write(String(w));' "$BIN/model-windows.mjs" "$MODEL" </dev/null 2>/dev/null || true)"
+if [ -n "$CTX_WINDOW" ] && [ -n "${CLAUDE_CODE_DISABLE_1M_CONTEXT:-}" ] && [ "$CTX_WINDOW" -gt 200000 ]; then
+  CTX_WINDOW=200000
+fi
+if [ -n "$CTX_WINDOW" ]; then export DESK_CONTEXT_WINDOW="$CTX_WINDOW"; else unset DESK_CONTEXT_WINDOW; fi
 # Caches on disk, in the repo's cache folder (desk-env paths), never a tmpfs /tmp: the Node compile
 # cache here, and with-lock.sh gives each test run a temporary folder there with the Jest cache in it.
 if mkdir -p "$DESK_CACHE_DIR/node-compile-cache" "$DESK_CACHE_DIR/jest" "$DESK_CACHE_DIR/runs" 2>/dev/null; then

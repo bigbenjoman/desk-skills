@@ -27,6 +27,37 @@
       "next_gate": "DS-1190",
       "decision_blocked": {},
       "on_fail": "Keep Phase 1 unadmitted and re-plan Phase 0 from the re-plan report, aimed at the criteria it names as failed or too few to judge. Once the re-plan's tickets are filed, give them a gate row of their own in desk/bin/gates.json."
+    },
+    {
+      "id": "1-2",
+      "repo": "bigbenjoman/desk-skills",
+      "ticket": "DS-1190",
+      "metrics": "phase1-exit",
+      "criteria": [
+        "code settles at least 50% of waits per repo",
+        "decider sessions down at least 70% on the baseline",
+        "repeat parks at most 10 per 2 weeks",
+        "put-offs past their deadline and unshown equal 0",
+        "wrong would-restarts in shadow equal 0",
+        "model calls per admit down at least 50% on the baseline"
+      ],
+      "measured": [
+        "DS-1173", "DS-1105", "DS-1106", "DS-1107", "DS-1108", "DS-1109", "DS-1110", "DS-1111", "DS-1112", "DS-1113",
+        "DS-1114", "DS-1115", "DS-1116", "DS-1117", "DS-1118", "DS-1119", "DS-1120", "DS-1174", "DS-1121", "DS-1122",
+        "DS-1123", "DS-1124", "DS-1125", "DS-1126", "DS-1127", "DS-1128", "DS-1129", "DS-1130", "DS-1131", "DS-1132",
+        "DS-1133", "DS-1134", "DS-1135", "DS-1136", "DS-1175", "DS-1137", "DS-1138", "DS-1171",
+        "DS-1192", "DS-1193", "DS-1194", "DS-1195", "DS-1196"
+      ],
+      "window_days": 14,
+      "baseline": { "from": "2026-11-24", "to": "2026-11-28" },
+      "admit": [
+        "DS-1139", "DS-1140", "DS-1141", "DS-1142", "DS-1143", "DS-1144", "DS-1145", "DS-1176", "DS-1177", "DS-1146",
+        "DS-1148", "DS-1178", "DS-1149", "DS-1150", "DS-1151", "DS-1152", "DS-1153", "DS-1154", "DS-1155", "DS-1156",
+        "DS-1157", "DS-1158", "DS-1159", "DS-1160", "DS-1161", "DS-1162", "DS-1197"
+      ],
+      "next_gate": "DS-1191",
+      "decision_blocked": { "DS-1155": "D10", "DS-1162": "D7" },
+      "on_fail": "Keep Phase 2 unadmitted and re-plan Phase 1 from the re-plan report, aimed at the criteria it names as failed or too few to judge. Once the re-plan's tickets are filed, give them a gate row of their own in desk/bin/gates.json."
     }
   ]
 }
