@@ -1795,6 +1795,13 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const loaded = await repoState(slug);
     if (loaded.refuse) return refuse(res, ...loaded.refuse);
     const { Q, all, at, batches, name } = loaded;
+    // A conversation about a park is one whose ticket is parked now: the Start sheet chose the purpose from
+    // a plan it read when it opened, and the park may have been answered since. Its question is kept as
+    // `park`, which recording its answer requires (recordFromChat).
+    const park = ticket ? parkedTicket(ticket, batches)?.park.question : undefined;
+    if (purpose === 'park' && park === undefined) {
+      return refuse(res, 409, 'park', `${ticket} is not parked any more, so there is no question to talk about. See what it needs now in the Inbox.`);
+    }
     const chosen = chooseLogin(Q, all, slug, name, other, 'conversation');
     if (chosen.refuse) return refuse(res, ...chosen.refuse);
     const { login, email } = chosen;
@@ -1809,7 +1816,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     let started;
     try {
       started = await broker.start({ purpose, slug, repo: name, ticket, subscription: email, configDir: login.configDir ?? null, cwd: folder.cwd, copy: folder.copy,
-        park: ticket ? parkedTicket(ticket, batches)?.park.question : undefined,
+        park,
         ...seedOf({ repo: name, ticket, purpose }, quotes) });
     } finally { folder.release?.(); }
     if (started.refuse) {
@@ -1857,7 +1864,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       return await runPlanned(res, path, e.slug, 'record', WRITES.record, async ({ repo, batches }) => {
         // A conversation in a copy holds no worktree, so its ticket can resume while it is open, then park
         // again or reach a PR: its answer is to the park it started on, and to nothing that came after it.
-        if (e.park && parkedTicket(e.ticket, batches)?.park.question !== e.park) {
+        // A conversation about a park with no question kept answers nothing, so it records nothing.
+        if ((e.purpose === 'park' || e.park) && (!e.park || parkedTicket(e.ticket, batches)?.park.question !== e.park)) {
           return { refuse: [409, 'park', `${e.ticket} is no longer parked on the question this conversation started on, so this answer was not recorded. See what it needs now in the Inbox.`] };
         }
         const p = await planRecord(repo, e.ticket, { action: ['answer', 'resume'], text });

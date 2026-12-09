@@ -88,6 +88,8 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted, sk
   const now = useNow();
   const { prefs } = usePrefsContext();
   const [plan, setPlan] = useState(null);
+  // Bumped when the server refuses a start because the park the plan read has gone, so the plan is read again.
+  const [reread, setReread] = useState(0);
   const [planFailed, setPlanFailed] = useState(false);
   const [openIn, setOpenIn] = useState(() => PLACE[prefs.conversations] ?? 'desk');
   const [pick, setPick] = useState(undefined);
@@ -124,7 +126,7 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted, sk
       } catch { if (live) setPlanFailed(true); }
     })();
     return () => { live = false; };
-  }, [get, slug, ticket]);
+  }, [get, slug, ticket, reread]);
 
   // While the server reads the briefing, readies the folder and starts Claude, the sheet is the
   // conversation starting (§8.5); Cancel start ends it as soon as the server names it.
@@ -142,6 +144,7 @@ export function StartSheet({ slug, ticket, snapshot, get, onClose, onStarted, sk
         return;
       }
       if (r.status === 201 && out?.id) { onStarted?.(out); return; }
+      if (r.status === 409 && out?.error?.code === 'park') setReread((n) => n + 1);
       setError(out?.error?.message ?? `Desk's server didn't start it (${r.status}). Try again.`);
     } catch { if (cancelled.current) return; setError("Desk's server didn't answer, so nothing started. Try again."); }
     setBusy(false);

@@ -192,7 +192,18 @@ t('AC1 and the chat stays live', [(await item(cq.id))?.state, (await item(cq.id)
 writeFileSync(QUEUE, JSON.stringify({ version: 1, batch: 'w', concurrency: 2, tickets: { 'SV-3844': { key: 'SV-3844', state: 'running' } } }));
 const rr = await record(cq.id, 'Use teal.');
 t('AC1 so is one after the ticket left its park, so the draft answers nothing that came after it', [rr.status, rr.json?.error?.code, lines('calls.jsonl').length - callsBefore], [409, 'park', 0]);
+// A Start sheet that read the plan while SV-3844 was parked starts a park conversation after it resumed:
+// it is refused, so no conversation about a park keeps no question and records to whatever comes next.
+const startsBefore = starts().length;
+const listedBefore = ((await send('GET', '/api/sessions')).json?.items ?? []).length;
+const rs = await send('POST', '/api/sessions', { purpose: 'park', repo: SLUG, ticket: 'SV-3844' });
+t('AC1 a park conversation started once its ticket has resumed is refused 409 park', [rs.status, rs.json?.error?.code], [409, 'park']);
+t('AC1 and nothing starts', [starts().length - startsBefore, ((await send('GET', '/api/sessions')).json?.items ?? []).length - listedBefore], [0, 0]);
 parked('Which colour?');
+// One that somehow kept no question (an entry saved before questions were kept) records nothing, parked or not.
+server.sessions.find(cq.id).park = null;
+const rn = await record(cq.id, 'Use teal.');
+t('AC1 a park conversation with no question kept is refused 409 park, and needs-you is not run', [rn.status, rn.json?.error?.code, lines('calls.jsonl').length - callsBefore], [409, 'park', 0]);
 await send('DELETE', `/api/sessions/${cq.id}`);
 await until(() => exited(cq.pid));
 
