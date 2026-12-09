@@ -301,6 +301,13 @@ const withLines = (mine, checks) => {
   const latest = latestPerCheck(checks ?? []);
   return mine.map((f) => ({ ...f, lines: errorLines(latest.find((c) => c.name === f.name)).slice(0, LINES_PER_CHECK).map((l) => l.slice(0, LINE_CHARS)) }));
 };
+// A Fable try on red checks carries their error lines too, as the extra try does, so its diagnose-only
+// run is asked about them and must quote one (diagnose.mjs grounded, DS-1479).
+const withFailLines = (c, mine, checks) => {
+  if (c?.call !== 'requeue' || c.fix.escalate !== 'fable' || c.fix.kind !== 'checks' || c.fix.lines?.length) return c;
+  const lines = withLines(mine, checks).flatMap((f) => f.lines.map((line) => ({ name: f.name, line })));
+  return lines.length ? { ...c, fix: { ...c.fix, lines } } : c;
+};
 const isLinesTry = (x) => x.extra && !x.refunded && x.kind === 'checks';
 // Tries spent on red checks whose logs name a cause: once per PR, one more worker with those lines in
 // its brief, outside FIX_TRIES_MAX (`extra`). After it, or with no line to quote, the person's, the
@@ -965,7 +972,7 @@ export function fixCall(t, s, ctx) {
     const c = spentOnRed(done, { pr: s.pr, head: s.head }, split.mine, split.notMine, ctx, s.checks, base);
     return waiting && c.call !== 'stuck' ? settling(s.head) : withBuilds(c);
   }
-  return withBuilds(withRecord(budget ? budgetTry(nextTry(done, s.pr, s.head, fix), done, failingNow, { findings: null, failing: failingNow }) : nextTry(done, s.pr, s.head, fix), split.record));
+  return withBuilds(withRecord(budget ? withFailLines(budgetTry(nextTry(done, s.pr, s.head, fix), done, failingNow, { findings: null, failing: failingNow }), split.mine, s.checks) : nextTry(done, s.pr, s.head, fix), split.record));
 }
 // A ready PR whose fix tries are spent waits, while its checks run or a rerun is due, for what comes
 // after them (the extra try, the diagnosis try, a hold): an explicit wait, not null, so the pass does not
@@ -2496,7 +2503,7 @@ export function draftChecksFix(t, { pr, head, failing, checks }, ctx) {
     const failingNow = failingNames(failing);
     const why = budgetSpent(done, head, { findings: null, failing: failingNow });
     const b = why ? budgetStuck(done, base?.mine ?? mine, base?.notMine ?? notMine, ctx, checks, base, why, { pr, head, draft: true })
-      : withRecord(budgetTry(nextTry(done, pr, head, fix), done, failingNow, { findings: null, failing: failingNow }), base?.record);
+      : withRecord(withFailLines(budgetTry(nextTry(done, pr, head, fix), done, failingNow, { findings: null, failing: failingNow }), base?.mine ?? mine, checks), base?.record);
     return unstated(classed ? withRerunNote(b, classed.note) : b);
   }
   const c = spent(done, fixedAt(done, head)) ? spentOnRed(done, { pr, head, draft: true }, base?.mine ?? mine, base?.notMine ?? notMine, ctx, checks, base) : withRecord(nextTry(done, pr, head, fix), base?.record);
