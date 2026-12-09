@@ -127,7 +127,9 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   const onBranch = advance(snap(ticket('D'), logOf('D', bare, [said(bare), RESULT])), { 'open-pr': (a) => (a.branch === 'fix/D' ? '34' : '') });
   t('DS-1468 AC2 a DONE naming no PR is recorded on the PR its branch has open', onBranch.find((a) => a.type === 'done')?.pr, '34');
   const none = advance(snap(ticket('D'), logOf('D', bare, [said(bare), RESULT])), { 'open-pr': '' });
-  t('DS-1468 AC2 with no PR open on its branch it is recorded done with none', onBranch && none.find((a) => a.type === 'done')?.pr, null);
+  t('DS-1468 AC2 with no PR open on its branch it is recorded done with none', none.find((a) => a.type === 'done')?.pr, null);
+  const theirs = advance({ ...snap(ticket('D'), logOf('D', bare, [said(bare), RESULT])), logins: 'me' }, { 'open-pr': '35', 'pr-owner': { pr: '35', branch: 'fix/D', author: 'alice' } });
+  t('DS-1468 AC2 another account\'s PR open on its branch is not recorded, nor parked on', j([theirs.find((a) => a.type === 'done')?.pr, types(theirs).includes('park')]), j([null, false]));
   const hashed = 'AUTOPILOT_DONE: pr=#56 jira=Done';
   t('DS-1468 AC2 a DONE naming pr=#n is recorded on #n', advance(snap(ticket('D'), logOf('D', hashed, [said(hashed), RESULT]))).find((a) => a.type === 'done')?.pr, '56');
 }

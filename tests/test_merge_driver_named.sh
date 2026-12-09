@@ -9,15 +9,17 @@ S="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=merge_driver_setup.sh
 . "$S/merge_driver_setup.sh"
 
-SHA1=1111111111111111111111111111111111111111; SHA2=2222222222222222222222222222222222222222; SHA3=3333333333333333333333333333333333333333
+SHA1=1111111111111111111111111111111111111111; SHA2=2222222222222222222222222222222222222222; SHA3=3333333333333333333333333333333333333333; SHA4=4444444444444444444444444444444444444444
 # T-1: done, its branch recorded as fix/T-1 and no PR, while its cloud PR's head is another branch and
 # only its title names it. T-2: its PR recorded only under cloud.pr, on a head naming no ticket.
-# T-4: its own branch, and a title that also names T-1, so it stays T-4's.
+# T-4: its own branch, and a title that also names T-1, so it stays T-4's. #109 is T-9's, a ticket in no
+# batch here, though its title names T-1 too: never T-1's.
 cat > "$T/prs.json" <<EOF
 {
   "101": { "head": "claude/fix-widget-x1", "title": "fix(T-1): the widget", "base": "main", "sha": "$SHA1", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]] },
   "102": { "head": "claude/abc", "title": "a change", "base": "main", "sha": "$SHA2", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]] },
-  "104": { "head": "fix/T-4", "title": "fix(T-4): follows T-1", "base": "main", "sha": "$SHA3", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]] }
+  "104": { "head": "fix/T-4", "title": "fix(T-4): follows T-1", "base": "main", "sha": "$SHA3", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]] },
+  "109": { "head": "claude/other-x", "title": "fix(T-9): follows T-1", "base": "main", "sha": "$SHA4", "state": "open", "draft": false, "checks": [["test", "SUCCESS"]] }
 }
 EOF
 q init merge-driver
@@ -29,6 +31,7 @@ dl(){ out=$(MERGE_DRIVER_ONE_LOOP=1 MERGE_DRIVER_GREEN_SECS=0 bash "$B/merge-dri
 dl
 check "AC1: a ready PR whose title names a ticket recording another branch is considered" 'echo "$out" | grep -q "#101 green at 111111111"'
 check "AC1: a ready PR recorded only under cloud.pr is considered" 'echo "$out" | grep -q "#102 green at 222222222"'
+check "a PR whose title names another ticket of the family first is never this batch's" '! echo "$out" | grep -q "#109"'
 check "AC1: no loop says there are no ready batch PRs" '! echo "$out" | grep -q "no ready batch PRs"'
 dl; dl; dl
 check "AC1: each is merged once green, under its own ticket" '[ "$(merged)" = "101 102 104" ] && echo "$out" | grep -q "#104 MERGED (T-4)"'

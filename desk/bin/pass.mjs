@@ -10176,7 +10176,11 @@ if (!DRY) {
   let seen = {};
   try { seen = JSON.parse(readFileSync(seenFile, 'utf8')) ?? {}; } catch { seen = {}; }
   let log = [];
-  try { log = readFileSync(join(STATE, 'merge-driver.log'), 'utf8').split('\n').slice(-5000); } catch { log = []; }
+  // The rotated copy first (merge-driver.sh rotate_log), so a hold logged just before a rotation counts.
+  for (const f of ['merge-driver.log.1', 'merge-driver.log']) {
+    try { log = log.concat(readFileSync(join(STATE, f), 'utf8').split('\n')); } catch { /* none yet */ }
+  }
+  log = log.slice(-20000);
   const r = mergeStalls({ tickets: Object.values(qEnd.tickets), seen, log, now: Date.now(), green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' });
   try { mkdirSync(DRIVER_DIR, { recursive: true }); writeFileSync(seenFile, `${JSON.stringify(r.seen)}\n`); } catch { /* read afresh next pass */ }
   for (const x of r.stalls) {

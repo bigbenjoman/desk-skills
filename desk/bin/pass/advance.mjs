@@ -437,11 +437,13 @@ export function* decideAdvance(s) {
     // so result.pr, which the merge driver and desk-q read, is never left empty while a PR is open.
     const marked = /pr=#?(\d+)/.exec(done)?.[1] ?? null;
     const onBranch = marked || !t.branch ? null : yield { type: 'open-pr', key: t.key, branch: t.branch };
-    const pr = marked ?? (/^\d+$/.test(String(onBranch ?? '')) ? String(onBranch) : null);
+    let pr = marked ?? (/^\d+$/.test(String(onBranch ?? '')) ? String(onBranch) : null);
     // A PR is a ticket's result only on the branch its worker made, opened by desk's account: another
     // person's PR (their epic roll-up, say) taken as one would get desk's fix and review tries pushed to it.
+    // One the worker did not report, found open on its branch, is simply not recorded.
     const foreign = pr ? notOwnPr(t, yield { type: 'pr-owner', key: t.key, pr }, s.logins) : null;
-    if (foreign) {
+    if (foreign && !marked) pr = null;
+    else if (foreign) {
       yield { type: 'decisions', key: t.key, pr: null };
       yield { type: 'park', key: t.key, question: foreignQuestion(pr, foreign) };
       yield say(t.key, 'parked', `${t.key}: its worker reported PR #${pr}, which is not its own (${foreign}): parked, not recorded done`);
