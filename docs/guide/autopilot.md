@@ -150,9 +150,11 @@ merging on green, the code record in supervisor.json and a tick moving an old-co
 new code, notifications, the check-in digest, the release check, auto-release and an install
 reloading the supervisor agents, the release watch and its rollback on a trip, the maintenance
 window, graduation, the update notice, the handoff file, a fresh worker after a worker's handoff, a
-lost `/loop` re-armed, findings filing, the desk-q audit, the ledger compare, the base sync, an
-epic's close-out, a finished batch's archive, the requeue after a worker's workflow run, image
-uploads, undrafting, the WSL reclaim and desk-skills' scheduled workflows and main's record job.
+lost `/loop` re-armed, a killed worker resumed, findings filing, the desk-q audit, the ledger compare
+and its restore of queue.json, the base sync and the baseline checks, an epic's close-out, a finished
+batch's archive, the requeue after a worker's workflow run, check builds, live reads, image uploads
+and their retry, capture tries, undrafting, the merge driver holding a PR for review feedback, the
+WSL reclaim and desk-skills' scheduled workflows and main's record job.
 Each row names the line that promises it, the evidence it leaves
 (a file, a log line, a PR, a workflow run or a needs-you item) and how often that evidence must
 appear. A flow that runs only when something calls for it (an archive once a batch is ready, an

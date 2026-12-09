@@ -208,4 +208,48 @@ t('an agent unit older than the last install is broken', [check(reloadFlow, hctx
 utimesSync(join(H, 'com.desk-skills.supervisor.o__r.service'), ...at('2026-12-09T10:00:05Z'));
 t('one rewritten after it is working', check(reloadFlow, hctx)[0].state, 'ok');
 
+// AC1 (fix try 3): the seven more flows the review found have rows, each reading the line its code writes.
+t('AC1 the check build, live read, feedback-first, baseline, resume, capture, upload retry and ledger restore flows have rows',
+  ['check-build', 'live-read', 'merge-feedback-first', 'baseline-checks', 'worker-resume', 'capture-try', 'upload-retry', 'ledger-restore'].filter((id) => !FLOWS.some((f) => f.id === id)), []);
+t('every row is well formed', FLOWS.flatMap(rowErrors), []);
+t('the check build is called for by its start and met by the checks\' re-run (pass.mjs startCheckBuild)', [
+  matches('check-build', 'undraft: PR #12 (DS-1) stays draft: red only on build (started from the pass\'s clean checkout of origin/main at abc123456, /x, with DESK_CHECK_TREE /y; pid 42)', 'trigger'),
+  matches('check-build', 'undraft: PR #12 (DS-1) stays draft: built (run(s) 991, 992)'),
+  matches('check-build', 'fix tries: PR #12 (DS-1) is out of draft: its check build `make x` could not start: ENOENT'),
+  matches('check-build', 'undraft: PR #12 (DS-1) stays draft: red only on build (started from the pass\'s clean checkout of origin/main at abc, /x, with DESK_CHECK_TREE /y; pid 42)')], [true, true, true, false]);
+t('the live read is called for by its start and met by the requeue (pass.mjs live reads)', [
+  matches('live-read', '  DS-1: live read gateway-models started from the pass\'s clean checkout of origin/main at abc123456: left parked', 'trigger'),
+  matches('live-read', '  DS-1: live read gateway-models ran from the pass\'s clean checkout of origin/main abc123456, and what it printed is in /f.json: requeued'),
+  matches('live-read', '  DS-1: live read gateway-models running at origin/main abc123456: left parked')], [true, true, false]);
+t('feedback-first is called for by a green PR with changes requested and met by the driver\'s hold or resolve', [
+  matches('merge-feedback-first', '  DS-1: CHANGES REQUESTED — PR #12 is out of draft and green, but changes are requested on it', 'trigger'),
+  matches('merge-feedback-first', '10:00:00Z #12 has outstanding review feedback (CHANGES_REQUESTED, 1 unresolved) — work it first; not merging'),
+  matches('merge-feedback-first', '10:00:00Z #12 resolved desk-review thread P2 x: the clean desk-review verdict at abc settles it')], [true, true, true]);
+t('the baseline is called for by a base that moved and met by its record (batch-base.mjs decideBaseline)', [
+  matches('baseline-checks', 'base sync: merged 3 commit(s) from main into feat/x', 'trigger'),
+  matches('baseline-checks', 'base sync: feat/x already has everything in main', 'trigger'),
+  matches('baseline-checks', 'baseline: recorded feat/x at abc123456789: 2 typecheck, 0 lint'),
+  matches('baseline-checks', 'baseline: not recorded for feat/x at abc: dirty — workers run the full Typecheck and Lint')], [true, false, true, true]);
+t('the resume is called for by a kill and met by the resumed spawn (advance.mjs, start-local.mjs)', [
+  matches('worker-resume', 'advanced: DS-1 killed before it finished (exit 137): queued to resume', 'trigger'),
+  matches('worker-resume', 'spawned: DS-2 port=3101 | DS-1 resumed after it was killed (1 of 2) — exit 137; session s port=3102'),
+  matches('worker-resume', 'spawned: DS-1 resumed after the usage limit lifted — x; session s')], [true, true, false]);
+t('the capture try is met by its spawn', [matches('capture-try', 'spawned: DS-1 port=3101 db=none model=default (capture try on PR #12); ok'),
+  matches('capture-try', 'undraft: PR #12 (DS-1) stays draft: after.png: a capture worker takes it at the next pass', 'trigger')], [true, true]);
+t('an upload crash promising a retry calls for it and is not itself the retry (liveness.mjs)', [
+  matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 1 of 2), and the next pass tries it again; its whole output is saved in /l', 'trigger'),
+  matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 1 of 2), and the next pass tries it again; its whole output is saved in /l'),
+  matches('upload-retry', 'failed: DS-1: image upload to PR #12 crashed (try 2 of 2), and its cells go to the undraft step, which puts them to the person; its whole output is saved in /l'),
+  matches('upload-retry', 'advanced: DS-1 images → #12')], [true, false, true, true]);
+// The ledger restore over scratch files: a log newer than every queue is one no pass rebuilt from.
+const Q = join(S, 'queue');
+mkdirSync(join(Q, 'ledger'), { recursive: true });
+writeFileSync(join(Q, 'ledger', 'events.jsonl'), '{}\n'); utimesSync(join(Q, 'ledger', 'events.jsonl'), ...at('2026-12-09T10:00:00Z'));
+writeFileSync(join(Q, 'queue.json'), '{}'); utimesSync(join(Q, 'queue.json'), ...at('2026-12-09T09:00:00Z'));
+const ledgerFlow = [{ ...flow('ledger-restore'), when: undefined }];
+const qctx = { ...ctx, dirs: { ...dirs, queue: Q } };
+t('a ledger left ahead of queue.json past the window is broken', check(ledgerFlow, qctx)[0].state, 'late');
+utimesSync(join(Q, 'queue.json'), ...at('2026-12-09T10:00:01Z'));
+t('a queue.json written after the log is working', check(ledgerFlow, qctx)[0].state, 'ok');
+
 if (fails) { console.log(`\n${fails} failed`); process.exit(1); }

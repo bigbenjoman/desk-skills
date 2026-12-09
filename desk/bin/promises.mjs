@@ -15,7 +15,8 @@
 //   needs-you the time of the last item in `path` (JSON lines) whose text matches `pattern`
 // `<state>` in a path is this repo's autopilot state folder, `<desk>` desk's home (~/.claude/desk),
 // `<autopilot>` the machine's autopilot folder (~/.desk-autopilot), `<checkout>` this repo's main
-// checkout, `<home>` the user's home folder. A `repo` is `owner/name`,
+// checkout, `<home>` the user's home folder, `<queue>` the folder holding this repo's standing queue.json
+// (its ledger beside it, each named batch's queue under batches/). A `repo` is `owner/name`,
 // `<gh-repo>` (this repo, the default) or `<home-repo>` (desk's home repo, the origin of the checkout
 // desk installs from).
 //
@@ -160,6 +161,41 @@ export const FLOWS = Object.freeze([
   { id: 'release-trip', what: 'a release watch trip pins the previous release, opens a revert PR and raises a needs-you item', source: 'docs/guide/autopilot.md:113',
     window: '1h', evidence: { kind: 'log', path: MACHINE_LOGS, pattern: '^release watch: raised a needs-you item: ' },
     trigger: { kind: 'log', path: MACHINE_LOGS, pattern: '^release watch: desk \\S+ -> \\S+ tripped' } },
+  // Started: the build's line names its pid. Then the checks' re-run, or the build's failure put to the person.
+  { id: 'check-build', what: 'a PR red only on §4 Check builds checks gets the command run once at its head, then the checks re-run', source: 'skills/desk-autopilot/SKILL.md:98',
+    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '(stays draft|is out of draft): .*\\(run\\(s\\) \\d|its check build (`[^`]*` could not start|failed)' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(stays draft|is out of draft): .*\\(started from the pass\'s clean checkout .*; pid \\d+\\)' },
+    when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['check-builds', '!none']] } },
+  { id: 'live-read', what: 'a park naming only §4 Live reads gets them run once per head, the output saved as fixtures and the ticket requeued', source: 'skills/desk-autopilot/SKILL.md:99',
+    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: 'live read .*( ran from the pass\'s clean checkout .*: requeued|did not run|exited -?\\d|stopped before it finished|printed \\d+ bytes|has no record|is no longer in config)' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'live read .* started from the pass\'s clean checkout' },
+    when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['live-reads', '!none']] } },
+  // The pass sees changes requested on a green ready PR; the driver holds it (disarming any auto-merge
+  // first) or resolves the desk-review threads a clean verdict settles. merge-driver.log lines carry no date.
+  { id: 'merge-feedback-first', what: 'the merge driver holds a PR with review feedback, disarming its auto-merge, and resolves the desk-review threads a clean verdict settles', source: 'skills/desk-autopilot/SKILL.md:140',
+    window: '1h', evidence: { kind: 'log', path: '<state>/merge-driver.log', pattern: '#\\d+ (has outstanding review feedback|resolved desk-review thread|could not resolve desk-review thread)' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: ': CHANGES REQUESTED — PR #\\d+ is out of draft and green' },
+    when: { ...SUPERVISED, perm: 'merge-feedback-first', last: [['<state>/supervisor.json', 'driver.pid', '!null']] } },
+  { id: 'baseline-checks', what: 'a batch with a base records the base\'s Typecheck and Lint errors before it spawns', source: 'skills/desk-autopilot/SKILL.md:104',
+    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^baseline: (recorded|not recorded) ' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '^base sync: (merged \\d+ commit|.* recreated at )' },
+    when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['baseline-checks', 'on']], perm: 'batch-base-push' } },
+  { id: 'worker-resume', what: 'a worker a reboot or crash killed is resumed in its own session', source: 'skills/desk-autopilot/SKILL.md:93',
+    window: '1d', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\S+ resumed (after it was killed|after its stop for a planned reboot)' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: '(killed before it finished \\(.*\\): queued to resume|stopped for a planned reboot .*: queued to resume)' },
+    when: { ...SUPERVISED, rows: [RUN_BY_SUPERVISOR, ['resume-killed', '!0']] } },
+  { id: 'capture-try', what: 'a _drag_ cell left in a PR body goes to a capture worker, once per PR', source: 'skills/desk-autopilot/SKILL.md:164',
+    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: '^spawned: .*\\(capture try on PR #\\d+\\)' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'a capture worker takes it at the next pass' }, when: SUPERVISED },
+  // The crash line that promises a retry is not itself the retry: any later upload line for a PR is.
+  { id: 'upload-retry', what: 'a crashed image upload is retried once by a later pass', source: 'skills/desk-autopilot/SKILL.md:164',
+    window: '2h', evidence: { kind: 'log', path: BATCH_LOGS, pattern: 'images → #\\d+|image upload to PR #\\d+ (placed no image|crashed (?![^|]*the next pass tries it again))' },
+    trigger: { kind: 'log', path: BATCH_LOGS, pattern: 'image upload to PR #\\d+ crashed [^|]*the next pass tries it again' },
+    when: { ...SUPERVISED, perm: 'pr-images' } },
+  // Logged first, then queue.json: a log newer than every queue is one a pass has not yet rebuilt from.
+  { id: 'ledger-restore', what: 'a pass that finds queue.json missing, unreadable or behind the log rebuilds it from the log', source: 'docs/guide/autopilot.md:72',
+    window: '1h', evidence: { kind: 'file', path: ['<queue>/queue.json', '<queue>/batches/*/queue.json'] },
+    trigger: { kind: 'file', path: '<queue>/ledger/events.jsonl' }, when: { ...PASSING, lever: 'ledger-record' } },
 ]);
 
 // '15m', '6h', '2d' as milliseconds; null for anything else.
@@ -202,12 +238,12 @@ export function rowErrors(f) {
   return out;
 }
 
-// A path template with its placeholders filled from `ctx.dirs` ({ state, desk, autopilot, checkout }).
+// A path template with its placeholders filled from `ctx.dirs` ({ state, desk, autopilot, checkout, home, queue }).
 // A placeholder with no folder known (no checkout) leaves the path naming nothing.
 function expand(path, dirs) {
   if (Array.isArray(path)) return path.map((p) => expand(p, dirs));
   const fill = (s, key) => s.replace(`<${key}>`, dirs[key] ?? '\0');
-  return ['state', 'desk', 'autopilot', 'checkout', 'home'].reduce(fill, path);
+  return ['state', 'desk', 'autopilot', 'checkout', 'home', 'queue'].reduce(fill, path);
 }
 
 // The files a path names: itself, or with a `*` in any of its parts, each match of that part in its
@@ -408,7 +444,8 @@ export function liveContext(E) {
   const common = spawnSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
   const quiet = (fn, or) => { try { return fn(); } catch { return or; } };
   return {
-    dirs: { state: E.stateDir(), desk: E.deskHome(), autopilot: join(home, '.desk-autopilot'), checkout: common.status === 0 ? dirname(common.stdout.trim()) : null, home },
+    dirs: { state: E.stateDir(), desk: E.deskHome(), autopilot: join(home, '.desk-autopilot'), checkout: common.status === 0 ? dirname(common.stdout.trim()) : null, home,
+      queue: quiet(() => dirname(E.batchPaths(E.repoSlug()).queue), null) },
     platform: process.platform, wsl: E.isWSL(), ghRepo: E.ghRepo(),
     homeRepo: origin?.status === 0 ? E.ownerRepoFromUrl(origin.stdout.trim()) : null,
     row: (id) => quiet(() => E.rowValue(id).value, null),
