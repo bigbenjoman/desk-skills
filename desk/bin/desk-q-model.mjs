@@ -1416,7 +1416,8 @@ const unfinished = (r) => r.rows.length > 0 || r.prs.length > 0;
 // `supervised`), else a session. A standing batch is always marked handed over, so in a repo whose
 // "Batches run by" row is not `supervisor` a handed-over batch is the supervisor's only where the
 // supervisor ran its last pass or is loaded now: it runs every handed-over queue whatever the row says
-// (an epic's plan hands one over, `supervisor on` loads it). `set` is that row, `unset` that it has none.
+// (an epic's plan hands one over, `supervisor on` loads it). `set` is that row as written (unset reads
+// `session`, so no ▲ hand-over shows for it), `unset` that it has none.
 // `agent` is 'loaded' or 'off' for a handed-over batch not yet finished, read with one launchctl
 // print (or systemctl call) per refresh, and `exit` the loaded agent's failed last run, when it cannot
 // start. With no launchd, and no systemd user manager that answers, there is no supervisor, so every
@@ -1425,12 +1426,12 @@ function whoRuns(r) {
   if (!canSupervise()) return { by: 'session', set: 'session', unset: false, agent: null, exit: null };
   let raw = null;
   try { raw = repoConfigValue(r.slug, 'batches-run-by'); } catch { /* a row that cannot be read is unset */ }
-  const set = runBySetting(raw).value;
+  const { value: set, unset } = runBySetting(raw);
   const handed = r.q.supervised === true;
   const a = handed && unfinished(r) ? supervisorAgent(r.slug) : null;
   const by = handed && (set === 'supervisor' || r.q.pass?.by === 'supervisor' || a?.loaded) ? 'supervisor' : 'session';
   const agent = by === 'supervisor' && a ? a : null;
-  return { by, set, unset: !String(raw ?? '').trim(), agent: agent ? (agent.loaded ? 'loaded' : 'off') : null, exit: agent?.exit ?? null };
+  return { by, set, unset, agent: agent ? (agent.loaded ? 'loaded' : 'off') : null, exit: agent?.exit ?? null };
 }
 
 // ---- a batch that has stopped moving -------------------------------------------------------------
@@ -4545,7 +4546,7 @@ function overviewParts(repos, { all = false, now = Date.now(), avail = available
   if (you && needsYouSkill()) notes.push({ tag: '◆ needs you', sgr: YOU, text: [['/desk-needs-you', BOLD], [`, in a Claude session, asks you about ${you === 1 ? 'the 1 ticket' : `all ${you}`}.`, null]] });
   const unset = new Set(repos.filter((r) => r.run?.unset).map((r) => r.slug)).size;
   if (unset) {
-    notes.push({ tag: '  setup', sgr: GREY, text: [[`${unset} repo${unset === 1 ? ' has' : 's have'} no "Batches run by" setting, so ${unset === 1 ? 'it runs' : 'they run'} in a session. `, GREY],
+    notes.push({ tag: '  setup', sgr: GREY, text: [[`${unset} repo${unset === 1 ? ' has' : 's have'} no "Batches run by" setting, so /desk-autopilot hands ${unset === 1 ? 'its batches' : 'their batches'} to the supervisor. `, GREY],
       ['/desk-setup', BOLD], [' sets it.', GREY]] });
   }
   if (badge) notes.push({ tag: '  dates', sgr: GREY, text: [[badge, null]] });
