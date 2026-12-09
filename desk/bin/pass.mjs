@@ -149,6 +149,7 @@ import {
   promotionPr,
   readQueue,
   readTriage,
+  routedOpen,
   shippedSet,
   spinePark,
   stoppedHold,
@@ -4132,7 +4133,9 @@ function tailAfterMerge(t) {
   return true;
 }
 for (const t of DRY ? [] : Object.values(queue().tickets)) {
-  if (t.state !== 'parked' || isHeld(t) || spinePark(t) || planPark(t) || leftPark(t) || t.park?.claim?.session || needsSession(t) || putOff(t)) continue;
+  // A park routed to another person is theirs until the routed steps (settleRouted) read their answer:
+  // nothing here answers it, takes its recommendation or records it done.
+  if (t.state !== 'parked' || isHeld(t) || spinePark(t) || planPark(t) || leftPark(t) || t.park?.claim?.session || routedOpen(t) || needsSession(t) || putOff(t)) continue;
   // null is a read that failed: left parked, so dropDuplicate never records it done unread.
   if (tailAfterMerge(t) !== false) continue;
   // A ticket sent back for its tail already has its branch merged: its worker's park is the person's,

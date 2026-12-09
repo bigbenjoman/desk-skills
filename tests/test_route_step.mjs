@@ -7,7 +7,7 @@
 // needs-you's routed items. Scratch directories only.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { stepRole, stepOwner, ownerOf, nameOf, routeBody, routeMarker, answerOf, answerDecision, resolveAccount, resolveMention, routeTicket, assignBack, routeIdle, readRouted, routedAnswered, routedWaiting, idleOwner, peopleRows, ROLES, ROUTED_FILE, namedOwners, ownersFor, readTicketText, TICKET_ROLE, personAccount } from '../desk/bin/route-step.mjs';
+import { stepRole, ownerOf, nameOf, routeBody, routeMarker, answerOf, answerDecision, resolveAccount, resolveMention, routeTicket, assignBack, routeIdle, readRouted, routedAnswered, routedWaiting, idleRole, peopleRows, ROLES, ROUTED_FILE, namedOwners, ownersFor, readTicketText, TICKET_ROLE, personAccount } from '../desk/bin/route-step.mjs';
 // The step's first owner, and the owner the ticket's text alone names (no §4 People row to fall back to).
 const ownerFor = (role, text, people, opts) => ownersFor(role, text, people, opts)?.owner ?? null;
 const ticketOwner = (text, role, opts) => ownersFor(role, text, {}, opts)?.owner ?? null;
@@ -28,7 +28,7 @@ t('AC1 a Clerk template outside the repo is infra\'s', stepRole({ text: 'The fix
 t('AC1 a review account\'s round is the code reviewer\'s', stepRole({ text: 'Recount the gap with a PullBot --full round on the reviewer account.', people: PEOPLE, me: ME }), 'code-reviewer');
 t('AC1 a person the park names takes it', stepRole({ text: 'Ask Sadegh Ops which bucket policy applies.', people: PEOPLE, me: ME }), 'infra-owner');
 t('AC1 needs_role wins over the words', stepRole({ needsRole: 'code-reviewer', text: 'new copy', people: PEOPLE, me: ME }), 'code-reviewer');
-t('AC1 a design call goes to the product owner where the Designer row is none', stepOwner({ text: 'A design call: which layout?', people: PEOPLE, me: ME }), { role: 'product-owner', label: 'Product owner', name: 'Ben Lavender' });
+t('AC1 a design call goes to the product owner where the Designer row is none', ownerOf(stepRole({ text: 'A design call: which layout?', people: PEOPLE, me: ME }), PEOPLE, { me: ME }), { role: 'product-owner', label: 'Product owner', name: 'Ben Lavender' });
 t('AC5 an answer, an approval or a run on their machine is the person\'s', ['Which colour? I need your answer.', 'awaiting approval: the Jira comment', 'Run the import on your machine and resume'].map((text) => stepRole({ text, people: PEOPLE, me: ME })), [null, null, null]);
 t('AC5 needs_role you is the person\'s', stepRole({ needsRole: 'you', text: 'a design call', people: PEOPLE, me: ME }), null);
 t('AC5 words naming no role stay the person\'s', stepRole({ text: 'Which of the two fixes do you prefer?', people: PEOPLE, me: ME }), null);
@@ -102,8 +102,8 @@ t('AC1 and peopleRows keeps each row as config gives it', peopleRows((id) => `${
   const r = listCandidates({ project: 'SV', priority: [], reads });
   t('AC6 the person\'s own left out as outside work is marked for routing, an unassigned one is not', r.left.map((l) => [l.key, !!l.own]), [['SV-10', true], ['SV-11', false]]);
   t('AC6 an answered one is outside work no longer', [leftOut(issues[0], {}), leftOut(issues[0], { answered: new Set(['SV-10']) })], [`${OUTSIDE_WHY} ("Rotate" in its summary)`, null]);
-  t('AC6 a decision is the product owner\'s, access the infra owner\'s', [idleOwner({ summary: 'Pick a plan', why: `${OUTSIDE_WHY} ("decide" in its summary)` }, PEOPLE)?.role, idleOwner({ summary: 'Turn on the WAF', why: `${OUTSIDE_WHY} ("WAF" in its summary)` }, PEOPLE)?.role], ['product-owner', 'infra-owner']);
-  t('AC5 a left-out ticket that reads as the person\'s own step is not routed', idleOwner({ summary: 'Approve the pricing policy', why: `${OUTSIDE_WHY} ("policy" in its summary)` }, PEOPLE), null);
+  t('AC6 a decision is the product owner\'s, access the infra owner\'s', [idleRole({ summary: 'Pick a plan', why: `${OUTSIDE_WHY} ("decide" in its summary)` }, PEOPLE), idleRole({ summary: 'Turn on the WAF', why: `${OUTSIDE_WHY} ("WAF" in its summary)` }, PEOPLE)].map((role) => ownerOf(role, PEOPLE)?.role), ['product-owner', 'infra-owner']);
+  t('AC5 a left-out ticket that reads as the person\'s own step is not routed', idleRole({ summary: 'Approve the pricing policy', why: `${OUTSIDE_WHY} ("policy" in its summary)` }, PEOPLE), null);
 }
 {
   const S = scratch('route-idle-');

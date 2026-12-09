@@ -92,12 +92,6 @@ export function ownerOf(role, people = {}, { me = null } = {}) {
   return { role: id, label: ROLES[id], name: nameOf(row) || String(row).trim() };
 }
 
-// The step's owner by §4 People alone, or null where it stays the person's: stepRole, then ownerOf.
-export function stepOwner({ needsRole = null, text = '', people = {}, me = null } = {}) {
-  const role = stepRole({ needsRole, text, people, me });
-  return role ? ownerOf(role, people, { me }) : null;
-}
-
 // A step of `role` the person takes themselves because its §4 People row names them: never routed, even
 // where the ticket names someone else.
 export function rowIsPerson(role, people = {}, { me = null } = {}) {
@@ -398,11 +392,6 @@ const DECISION_WORD = /"(?:decide|decision|whether|policy|should we|adopt(?:ion)
 export function idleRole({ summary = '', why = '' }, people = {}, { me = null } = {}) {
   if (PERSON_STEP.test(String(summary ?? ''))) return null;
   return stepRole({ text: summary, people, me }) ?? (DECISION_WORD.test(why) ? 'product-owner' : 'infra-owner');
-}
-// Its owner by §4 People alone (idleRole, then ownerOf).
-export function idleOwner(l, people = {}, { me = null } = {}) {
-  const role = idleRole(l, people, { me });
-  return role ? ownerOf(role, people, { me }) : null;
 }
 
 // How a left-out ticket's could_do says its owner did not resolve.
