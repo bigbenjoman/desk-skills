@@ -218,5 +218,22 @@ t('DS-1127 AC2 a check that could not run changes nothing', markWhy(), 'signed o
   t('DS-1448 AC5 a model-scoped limit holds the probe under its own type', `${calls().length} ${j(opus.limit)}`, `0 ${j({ type: 'seven_day_opus', resetsAt: at })}`);
 }
 
+// DS-1483: a probe start claude refuses with a multi-line error (an Error line, then stack frames) names
+// its first line, the one a refused session start is read by (harvest.mjs startFailure); one line as before.
+{
+  const { probeNow } = await import(MOD);
+  const EIO = 'Error: managed-settings.json: Settings file could not be read: EIO';
+  const refusing = (name, lines) => {
+    const path = join(T, 'bin', name);
+    writeFileSync(path, `#!/bin/sh\n${lines.map((l) => `echo '${l}' >&2`).join('\n')}\nexit 1\n`);
+    chmodSync(path, 0o755);
+    return path;
+  };
+  const multi = probeNow({ dir: join(T, 'usage-1483'), claude: refusing('claude-multi', [EIO, '    at loadSettings (/opt/claude/cli.js:1:2)', '    at main (/opt/claude/cli.js:3:4)']), env: { PATH: process.env.PATH } });
+  t('DS-1483 AC1 a probe start printing a multi-line error names its first line', multi.why.endsWith(`with no answer: ${EIO}`), true);
+  const one = probeNow({ dir: join(T, 'usage-1483'), claude: refusing('claude-one', [EIO]), env: { PATH: process.env.PATH } });
+  t('DS-1483 AC2 a probe start printing one line names it as before', one.why.endsWith(`with no answer: ${EIO}`), true);
+}
+
 console.log(fails ? `${fails} FAILED` : 'all usage probe shared checks passed');
 process.exit(fails ? 1 : 0);
