@@ -598,6 +598,11 @@ export function makeLabelledFolder(dir, label) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, LABEL_FILE), `${label}\n`);
 }
+// The desk-env logins command that lists a login being added, once its folder signs in: `set <tool>
+// <name> unused` while the file does not list it (the check's source `found`, whose rule reads standby
+// whenever the file exists), or null when the file already does. desk-q's add and desk-ui's both use it.
+//   -> [args] or null
+export const addWrite = (tool, name, check) => (check?.source === 'found' ? ['set', tool, name, 'unused'] : null);
 // A new login's folder taken away again, only while it holds nothing but its label: true when it is gone.
 export function dropNewFolder(dir) {
   try { if (readdirSync(dir).every((n) => n === LABEL_FILE)) rmSync(dir, { recursive: true }); } catch { /* left as it is */ }

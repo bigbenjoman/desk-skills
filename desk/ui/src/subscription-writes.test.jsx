@@ -251,7 +251,7 @@ describe('adding a subscription', () => {
     expect(sheet.textContent).toContain('Checking every 5 s · 0s so far · stops after 10 min');
     fireEvent.click(within(sheet).getByRole('button', { name: 'Check now' }));
     await flush();
-    expect(s.calls.at(-1)).toEqual(['/api/logins', { op: 'check', name: 'login-4' }]);
+    expect(s.calls.at(-1)).toEqual(['/api/logins', { op: 'check', tool: 'claude', name: 'login-4' }]);
     expect(stateOf(sheet)).toBe('waiting');
   });
 

@@ -120,7 +120,8 @@ for (const [name, path, body] of [
   ['a name that reads as a flag', '/api/logins', { op: 'remove', tool: 'claude', name: '--json' }],
   ['a rule Desk does not set', '/api/logins', { op: 'set', tool: 'claude', name: 'work-2', rule: 'fallback' }],
   ['a rule on default', '/api/logins', { op: 'default', tool: 'claude', name: 'work-2', rule: 'off' }],
-  ['a check with nothing being added', '/api/logins', { op: 'check', name: 'login-9' }],
+  ['a check with nothing being added', '/api/logins', { op: 'check', tool: 'claude', name: 'login-9' }],
+  ['a check naming no tool', '/api/logins', { op: 'check', name: 'login-9' }],
   ['adding a Codex subscription with no name', '/api/logins', { op: 'add', tool: 'codex' }],
   ['adding a Codex subscription under a name that reads as a path', '/api/logins', { op: 'add', tool: 'codex', name: '../x' }],
   ['adding an OpenCode Go subscription by signing in', '/api/logins', { op: 'add', tool: 'opencode-go', name: 'work-kimi' }],
@@ -136,55 +137,71 @@ t('AC8 osascript gets the command as its one argument, outside the script', sign
 const dir = join(HOME, '.claude-logins', 'login-2');
 const listing = (logins) => ({ 'logins check': { stdout: JSON.stringify({ file: 'x', exists: true, errors: [], logins, usable: [] }) } });
 ctl(listing([{ tool: 'claude', name: 'work-1', configDir: join(HOME, '.claude-logins', 'work-1'), state: 'signed in', liveEmail: 'ben@studia.example' }]));
-const w = await post('/api/logins', { op: 'check', name: 'login-2' });
+const w = await post('/api/logins', { op: 'check', tool: 'claude', name: 'login-2' });
 t('AC9 not signed in yet: waiting, read with desk-env logins check --json --folder <it>', [w.json?.state, calls().at(-1)], ['waiting', ['logins', 'check', '--json', '--folder', 'login-2']]);
 ctl({ ...listing([{ tool: 'claude', name: 'login-2', configDir: dir, rule: 'standby', state: 'not set up', liveEmail: 'new@studia.example', email: 'new@studia.example', plan: 'Max 5x', pinnable: true, sameAs: null }]) });
 const b10 = builds;
-const s10 = await post('/api/logins', { op: 'check', name: 'login-2' });
+const s10 = await post('/api/logins', { op: 'check', tool: 'claude', name: 'login-2' });
 t('AC10 signed in: pinned to its account, unused, with logins pin', calls().at(-1), ['logins', 'pin', 'claude', 'login-2']);
 t('AC10 and the sheet is told it signed in', s10.json, { name: 'login-2', folder: '~/.claude-logins/login-2', email: 'new@studia.example', plan: 'Max 5x', ran: 'desk-env logins pin claude login-2', state: 'signed-in' });
 await settle();
 t('AC10 the stream is told, so it appears as Unused', builds > b10, true);
-t('AC10 once added, the name is no longer being added', (await post('/api/logins', { op: 'check', name: 'login-2' })).status, 400);
+t('AC10 once added, the name is no longer being added', (await post('/api/logins', { op: 'check', tool: 'claude', name: 'login-2' })).status, 400);
 
 // AC11: the wait runs out, the sign-in is another login's account, or the check fails.
 await post('/api/logins', { op: 'add', tool: 'claude' });
 ctl(listing([]));
 clock += ADD_WAIT_MS;
-t('AC11 no sign-in after the wait fails as timed out', (await post('/api/logins', { op: 'check', name: 'login-2' })).json?.state === 'failed' && true, true);
+t('AC11 no sign-in after the wait fails as timed out', (await post('/api/logins', { op: 'check', tool: 'claude', name: 'login-2' })).json?.state === 'failed' && true, true);
 clock = Date.now();
 await post('/api/logins', { op: 'add', tool: 'claude' });
 ctl(listing([{ tool: 'claude', name: 'login-2', configDir: dir, state: 'not set up', liveEmail: 'ben@studia.example', pinnable: false, sameAs: 'work-1' }]));
-const same = await post('/api/logins', { op: 'check', name: 'login-2' });
+const same = await post('/api/logins', { op: 'check', tool: 'claude', name: 'login-2' });
 t('AC11 signed in to an account another login has fails, naming it', [same.json?.state, same.json?.why, same.json?.same_as, same.json?.email], ['failed', 'same', 'work-1', 'ben@studia.example']);
 await post('/api/logins', { op: 'add', tool: 'claude' });
 ctl({ 'logins check': { exit: 4, stdout: '', stderr: 'logins: the subscriptions file has rows desk cannot read\n' } });
-const bad = await post('/api/logins', { op: 'check', name: 'login-2' });
+const bad = await post('/api/logins', { op: 'check', tool: 'claude', name: 'login-2' });
 t('AC11 a check that fails gives desk\'s output as written', [bad.json?.state, bad.json?.why, bad.json?.stderr], ['failed', 'check', 'logins: the subscriptions file has rows desk cannot read\n']);
 
 // AC11: the new folder's own check errors; and that check, ending its attempt, leaves an add made meanwhile.
 await post('/api/logins', { op: 'add', tool: 'claude' });
 ctl({ 'logins check': { ...listing([{ tool: 'claude', name: 'login-2', configDir: dir, state: 'error', why: 'claude did not answer within 20s' }])['logins check'], sleep: 300 } });
-const older = post('/api/logins', { op: 'check', name: 'login-2' });
+const older = post('/api/logins', { op: 'check', tool: 'claude', name: 'login-2' });
 await new Promise((r) => setTimeout(r, 100));
 await post('/api/logins', { op: 'add', tool: 'claude' });
 const err = (await older).json;
 t('AC11 the new folder\'s check erroring fails with desk\'s text, not a wait', [err?.state, err?.why, err?.stderr], ['failed', 'error', 'claude did not answer within 20s']);
 ctl(listing([]));
-t('an older check ending its attempt leaves the add made while it ran', (await post('/api/logins', { op: 'check', name: 'login-2' })).json?.state, 'waiting');
+t('an older check ending its attempt leaves the add made while it ran', (await post('/api/logins', { op: 'check', tool: 'claude', name: 'login-2' })).json?.state, 'waiting');
 
 // ---- DS-1286 AC7: a Codex subscription, named, is signed in the same way
+// ~/.codex exists, and the file lists a Codex login-3 whose folder is gone: desk-q's add counts only
+// logins whose folders exist (codexLogins), so it takes login-2, and so must this one.
+mkdirSync(join(HOME, '.codex'), { recursive: true });
+writeFileSync(process.env.DESK_SUBSCRIPTIONS, `${readFileSync(process.env.DESK_SUBSCRIPTIONS, 'utf8')}| codex | login-3 | ~/.codex-logins/login-3 |  | unused |\n`);
 opened.length = 0;
 const cx = await post('/api/logins', { op: 'add', tool: 'codex', name: 'work-codex' });
-const cxDir = join(HOME, '.codex-logins', cx.json?.name ?? 'none');
-t('AC7 adding Codex opens Terminal on its folder\'s codex login', [cx.status, opened], [200, [`CODEX_HOME=~/.codex-logins/${cx.json?.name} codex login`]]);
-t('AC7 and answers with the command to show, and nothing to type after it', [cx.json?.command, cx.json?.then], [`CODEX_HOME=~/.codex-logins/${cx.json?.name} codex login`, null]);
+const cxDir = join(HOME, '.codex-logins', 'login-2');
+t('AC7 adding Codex takes the folder desk-q\'s add takes, not counting a listed login whose folder is gone', [cx.status, cx.json?.name], [200, 'login-2']);
+t('AC7 adding Codex opens Terminal on its folder\'s codex login', opened, ['CODEX_HOME=~/.codex-logins/login-2 codex login']);
+t('AC7 and answers with the command to show, and nothing to type after it', [cx.json?.command, cx.json?.then], ['CODEX_HOME=~/.codex-logins/login-2 codex login', null]);
 t('AC7 the folder is made now, holding its name as its label', existsSync(cxDir) ? readFileSync(join(cxDir, 'desk-label'), 'utf8') : null, 'work-codex\n');
-ctl(listing([{ tool: 'claude', name: cx.json?.name, configDir: cxDir, state: 'signed in' }]));
-t('AC7 a Claude row is not taken for the Codex folder', (await post('/api/logins', { op: 'check', name: cx.json?.name })).json?.state, 'waiting');
-ctl(listing([{ tool: 'codex', name: cx.json?.name, configDir: cxDir, state: 'signed in', email: 'ops@studia.example', plan: 'Pro', pinnable: false, sameAs: null }]));
-const cs = await post('/api/logins', { op: 'check', name: cx.json?.name });
-t('AC7 signed in, it is added unused with logins set codex <name> unused', [cs.json?.state, calls().at(-1)], ['signed-in', ['logins', 'set', 'codex', cx.json?.name, 'unused']]);
+// The Claude add of login-2 above is still waiting: each tool's add is its own.
+const cxRow = { tool: 'codex', name: 'login-2', configDir: cxDir, rule: 'standby', source: 'found', state: 'signed in', email: 'ops@studia.example', plan: 'Pro', pinnable: false, sameAs: null };
+ctl(listing([cxRow]));
+const before2 = calls().length;
+t('AC7 the Claude add\'s check of login-2 does not read the Codex login-2', (await post('/api/logins', { op: 'check', tool: 'claude', name: 'login-2' })).json?.state, 'waiting');
+t('AC7 and writes nothing', calls().slice(before2).filter((c) => c[1] !== 'check'), []);
+ctl(listing([{ ...cxRow, tool: 'claude' }]));
+t('AC7 a Claude row is not taken for the Codex folder', (await post('/api/logins', { op: 'check', tool: 'codex', name: 'login-2' })).json?.state, 'waiting');
+ctl(listing([cxRow]));
+const cs = await post('/api/logins', { op: 'check', tool: 'codex', name: 'login-2' });
+t('AC7 signed in, a found folder (standby, as the file exists) is added unused with logins set codex <name> unused', [cs.json?.state, cs.json?.ran, calls().at(-1)],
+  ['signed-in', 'desk-env logins set codex login-2 unused', ['logins', 'set', 'codex', 'login-2', 'unused']]);
+ctl(listing([{ tool: 'claude', name: 'login-2', configDir: dir, rule: 'unused', source: 'file', state: 'signed in', email: 'x@studia.example', pinnable: false, sameAs: null }]));
+const before3 = calls().length;
+const listedAlready = await post('/api/logins', { op: 'check', tool: 'claude', name: 'login-2' });
+t('AC7 the Claude add is still there, and one the file lists already writes nothing', [listedAlready.json?.state, listedAlready.json?.ran, calls().slice(before3).filter((c) => c[1] !== 'check')], ['signed-in', null, []]);
 
 const audit = readFileSync(join(HOME, '.desk-autopilot', 'ui', 'audit.jsonl'), 'utf8');
 t('every command is in the audit log', ['"subscription","set"', '"logins","remove"', '"<sign-in>"', '"logins","pin"'].every((s) => audit.includes(s)), true);

@@ -273,7 +273,7 @@ export function useClaudeAdd(get, now = () => Date.now(), start = true, body = {
   const check = async () => {
     if (!add || checking.current) return;
     checking.current = true;
-    const r = await postJson(get, '/api/logins', { op: 'check', name: add.name });
+    const r = await postJson(get, '/api/logins', { op: 'check', tool: body.tool, name: add.name });
     checking.current = false;
     if (r.body?.state) setState(r.body);
     else setState({ state: 'failed', why: 'check', stderr: r.message });

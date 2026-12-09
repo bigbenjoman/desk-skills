@@ -12,7 +12,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loginFile, repoSubscriptions, subscriptionsPath } from './desk-env.mjs';
 import { liveEndpointDirs } from './endpoint-runs.mjs';
-import { CHECK_TIMEOUT_MS, claudeDefaultSubscription, defaultLogin, isDir, login, loginEnv, readSubscriptions, repoSubscription, toolLogins } from './logins.mjs';
+import { codexLogins } from './codex-usage.mjs';
+import { CHECK_TIMEOUT_MS, claudeDefaultSubscription, defaultLogin, isDir, login, loginEnv, makeLabelledFolder, nextLoginFolder, readSubscriptions, repoSubscription, toolLogins } from './logins.mjs';
 import { WORKER_LOG } from './worker-cost.mjs';
 
 // A login for a folder no subscriptions row names.
@@ -26,6 +27,16 @@ const envLogin = (dir) => login({ tool: 'claude', name: basename(dir), folder: d
 export function claudeLogins(env = process.env) {
   const extra = env.CLAUDE_CONFIG_DIR ? [envLogin(resolve(env.CLAUDE_CONFIG_DIR))] : [];
   return toolLogins('claude', readSubscriptions(subscriptionsPath()), extra).filter((l) => !l.configDir || isDir(l.dir));
+}
+
+// The folder a login of `tool` being added takes, desk-q's add and desk-ui's alike: login-<n> one past
+// `count`, by default the tool's logins whose folders exist (claudeLogins or codexLogins). A Codex
+// folder is made now, holding `label`; a Claude one is made by its sign-in.
+//   -> { name, dir }; throws when the Codex folder cannot be made
+export function addingFolder(tool, subs, { label = null, count } = {}) {
+  const f = nextLoginFolder(tool, subs, count ?? (tool === 'claude' ? claudeLogins() : codexLogins()).length);
+  if (tool === 'codex') makeLabelledFolder(f.dir, label);
+  return f;
 }
 
 // The logins work may be running on: every login above, then each removed one whose folder exists, as
