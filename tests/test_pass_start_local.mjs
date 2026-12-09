@@ -147,7 +147,7 @@ const spawnCtx = (state, extra = {}) => {
   await resumeKilled(ctx, tk);
   t('AC3 nothing failed', j(rec.failed), '[]');
   t('AC3 its running row is recorded as at the merge-base', j(rec.running),
-    j([['DS-5', ['resume=null', 'resumes=1', 'port=3238', 'idle_passes=0', 'log_bytes=0']]]));
+    j([['DS-5', ['resume=null', 'resumes=1', 'port=3238', 'idle_passes=0', 'log_bytes=0', `resumed_as=${j({ resume: 'killed', resumes: 0, log_bytes: 0 })}`]]]));
   t('AC3 no other queue write', j(rec.q), '[]');
   t('AC3 a preflight then the resume, both through the stubbed shOut', j(rec.spawns.map((s) => s.args.slice(1))),
     j([['DS-5', wt, 'preflight'], ['DS-5', wt, 'sid-old']]));

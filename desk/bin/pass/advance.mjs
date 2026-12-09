@@ -523,17 +523,22 @@ export function* decideAdvance(s) {
       yield say(t.key, 'parked', `${t.key}: ${why}`);
       return;
     }
-    // A fresh or handoff session (never resumed) whose round wrote no session event, only a line, and
-    // whose process exited non-zero: claude refused to start, as on a preflight skipped on a fingerprint
-    // match. Where a probe start fails the same way it is an environment outage: the ticket goes back to
-    // where it stood before the start (a handoff to its handoff_stage), not resumed and not failed.
-    const refused = !wedged && t.session_id && !t.resumes && t.log_bytes != null
+    // A session whose round wrote no session event, only a line, and whose process exited non-zero:
+    // claude refused to start, as on a preflight skipped on a fingerprint match. Where a probe start fails
+    // the same way it is an environment outage: the ticket goes back to where it stood before the start,
+    // not resumed and not failed. A resume goes back to wait to resume as it was (`resumed_as`, written
+    // with this round's log_bytes); a fresh session to no session, a handoff to its handoff_stage. A
+    // resumed session with no record of how is left to the paths below.
+    const resumedAs = t.resumed_as && t.resumed_as.log_bytes === t.log_bytes ? t.resumed_as : null;
+    const refused = !wedged && t.session_id && t.log_bytes != null && (resumedAs || !t.resumes)
       ? startFailure(Buffer.from(log.raw ?? log.text ?? '').subarray(t.log_bytes).toString()) : null;
     if (refused) {
       const code = yield { type: 'exit-code', key: t.key };
-      const handoffAt = t.handoff_stage != null ? String(t.handoff_stage) : null;
+      const handoffAt = !resumedAs && t.handoff_stage != null ? String(t.handoff_stage) : null;
       if (code != null && code !== 0 && (yield { type: 'outage', key: t.key, said: refused, stage: handoffAt })) {
-        yield set(t.key, 'state=triaged', 'session_id=null', 'port=null', ...(handoffAt ? ['handoff=pending'] : []));
+        const back = resumedAs ? [`resume=${resumedAs.resume ?? 'pending'}`, `resumes=${resumedAs.resumes ?? 'null'}`, 'resumed_as=null']
+          : ['session_id=null', ...(handoffAt ? ['handoff=pending'] : [])];
+        yield set(t.key, 'state=triaged', 'port=null', ...back);
         return;
       }
     }

@@ -858,16 +858,29 @@ t('a new reboot stop is one', j(logMarkers('AUTOPILOT_REBOOT: patch', {})), j({ 
   const outage = (a) => { asked = [a.key, a.said, a.stage]; return true; };
   const fresh = advance(snap(ticket('DS-7', { log_bytes: pre.length }), refusedLog('DS-7')), { 'exit-code': 1, outage });
   t('DS-1427 AC1 a fresh start claude refused asks whether it is an outage, naming its line', j(asked), j(['DS-7', EIO, null]));
-  t('DS-1427 AC1 held, it goes back to triaged with no session, not resumed or failed', j(finishes(fresh).filter((a) => a.type !== 'worker-head').map((a) => (a.type === 'set' ? a.fields : a.type))), j([['state=triaged', 'session_id=null', 'port=null']]));
+  t('DS-1427 AC1 held, it goes back to triaged with no session, not resumed or failed', j(finishes(fresh).filter((a) => a.type !== 'worker-head').map((a) => (a.type === 'set' ? a.fields : a.type))), j([['state=triaged', 'port=null', 'session_id=null']]));
   asked = null;
   const handed = advance(snap(ticket('DS-8', { log_bytes: pre.length, handoff_stage: 7, stage: '7' }), refusedLog('DS-8')), { 'exit-code': 1, outage });
   t('DS-1427 AC3 a handoff session held names its stage', j(asked), j(['DS-8', EIO, '7']));
   t('DS-1427 AC3 and goes back to its pending handoff', j(sets(handed).filter((f) => /^(state|handoff|session_id)=/.test(f))), j(['state=triaged', 'session_id=null', 'handoff=pending']));
   const notOutage = advance(snap(ticket('DS-9', { log_bytes: pre.length }), refusedLog('DS-9')), { 'exit-code': 1, outage: false });
   t('DS-1427 AC1 where the probe start does not fail the same way, it is handled as before (queued to resume)', sets(notOutage).includes('resume=pending'), true);
+  // A resume claude refused to start goes back to wait to resume as it was, its session kept and its
+  // count as before, whatever it was resumed as (a usage limit's resume counts none).
   asked = null;
-  advance(snap(ticket('DS-10', { log_bytes: pre.length, resumes: 1 }), refusedLog('DS-10')), { 'exit-code': 1, outage });
-  t('DS-1427 a resumed session is not read as a refused start (its log holds the earlier round)', asked, null);
+  const resumed = advance(snap(ticket('DS-10', { log_bytes: pre.length, resumes: 2, resumed_as: { resume: 'pending', resumes: 1, log_bytes: pre.length } }), refusedLog('DS-10')), { 'exit-code': 1, outage });
+  t('DS-1427 AC1 a resumed session claude refused to start asks too, with no handoff stage', j(asked), j(['DS-10', EIO, null]));
+  t('DS-1427 AC1 held, it waits to resume its own session as it was, the resume not counted', j(sets(resumed).filter((f) => /^(state|resume|resumes|resumed_as|session_id|port)=/.test(f))),
+    j(['state=triaged', 'port=null', 'resume=pending', 'resumes=1', 'resumed_as=null']));
+  asked = null;
+  const usage = advance(snap(ticket('DS-12', { log_bytes: pre.length, resumes: 0, resumed_as: { resume: 'usage', resumes: null, log_bytes: pre.length } }), refusedLog('DS-12')), { 'exit-code': 1, outage });
+  t('DS-1427 AC1 a usage limit\'s resume held keeps its session and goes back to resume=usage', j(sets(usage).filter((f) => /^(resume|resumes|session_id)=/.test(f))), j(['resume=usage', 'resumes=null']));
+  asked = null;
+  advance(snap(ticket('DS-13', { log_bytes: pre.length + 5, resumes: 2, resumed_as: { resume: 'pending', resumes: 1, log_bytes: pre.length } }), refusedLog('DS-13')), { 'exit-code': 1, outage });
+  t('DS-1427 a resume record from another round is not this one\'s', asked, null);
+  advance(snap(ticket('DS-14', { log_bytes: pre.length, resumes: 1 }), refusedLog('DS-14')), { 'exit-code': 1, outage });
+  t('DS-1427 nor a resumed session with no record of how it was resumed', asked, null);
+  asked = null;
   advance(snap(ticket('DS-11', { log_bytes: pre.length }), refusedLog('DS-11')), { 'exit-code': null, outage });
   t('DS-1427 nor one with no exit recorded', asked, null);
 }
