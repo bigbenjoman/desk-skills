@@ -10,7 +10,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { workerLocation, workerModels, parseWorkerModels, parseWorkerLocation, repoConfigValue, repoConfigValues, configValues, LEVERS, MODEL_BASELINE, parseLevers, HOME, deskHome } from './desk-env.mjs';
+import { workerLocation, workerLocalShare, workerModels, parseWorkerModels, parseWorkerLocation, parseLocalShare, repoConfigValue, repoConfigValues, configValues, LEVERS, MODEL_BASELINE, parseLevers, HOME, deskHome } from './desk-env.mjs';
 import { ALIAS, ROWS } from './config-schema.mjs';
 
 export const LAYERS = Object.freeze(['low-risk', 'quality-risk']);
@@ -399,13 +399,15 @@ const standardOf = (read) => { try { const m = read(); return m.off ? 'default' 
 // `ledger` is `on` where the Phase 0 levers row names the ledger lever, as the ledger's writers read it
 // (queue-ledger.mjs ledgerOn), else `off`; null when the row cannot be read.
 const ledgerOf = (read) => { try { return parseLevers(read()).on.includes('ledger') ? 'on' : 'off'; } catch { return null; } };
-export const repoValues = () => ({ 'worker-location': workerLocation(), 'worker-finder-model': finderOf(workerModels), 'worker-model': standardOf(workerModels), ledger: ledgerOf(() => configValues('levers')) });
+// `local-share` is the share of a `cloud local=<n>%` Worker location, 0 without one.
+export const repoValues = () => ({ 'worker-location': workerLocation(), 'local-share': workerLocalShare(), 'worker-finder-model': finderOf(workerModels), 'worker-model': standardOf(workerModels), ledger: ledgerOf(() => configValues('levers')) });
 export function repoValuesOf(slug, root) {
   const raw = (id) => repoConfigValue(slug, id, root) ?? ROWS.find((e) => e.id === id).default;
   let location = null;
-  try { location = parseWorkerLocation(raw('worker-location')); } catch { /* unreadable: left null */ }
+  let share = 0;
+  try { location = parseWorkerLocation(raw('worker-location')); share = parseLocalShare(raw('worker-location')); } catch { /* unreadable: left null */ }
   const models = () => parseWorkerModels(raw('worker-models'));
-  return { 'worker-location': location, 'worker-finder-model': finderOf(models), 'worker-model': standardOf(models), ledger: ledgerOf(() => repoConfigValues(slug, 'levers', root)) };
+  return { 'worker-location': location, 'local-share': share, 'worker-finder-model': finderOf(models), 'worker-model': standardOf(models), ledger: ledgerOf(() => repoConfigValues(slug, 'levers', root)) };
 }
 
 // Where install.sh puts a registry code path: `desk/<rest>` under DESK_HOME, anything else (`hooks/…`)
@@ -484,8 +486,14 @@ const notOf = (p) => [p.not].flat();
 export function preconditions(name, values = repoValues(), registry = REGISTRY) {
   const l = registry[name];
   if (!l) return { eligible: false, reasons: [`"${name}" is not declared in the lever registry`], failed: [] };
-  const failed = l.preconditions.filter((p) => ('not' in p ? notOf(p).includes(values?.[p.id]) : values?.[p.id] !== p.want));
+  const byShare = l.preconditions.filter((p) => localShareMeets(p, values));
+  const failed = l.preconditions.filter((p) => !byShare.includes(p) && ('not' in p ? notOf(p).includes(values?.[p.id]) : values?.[p.id] !== p.want));
   const reasons = failed.map((p) => ('not' in p ? `${name} is ineligible: config "${p.id}" is already ${values?.[p.id]} (${p.why})`
     : `${name} is ineligible: config "${p.id}" is ${values?.[p.id] ?? 'unset'}, want ${p.want} (${p.why})`));
-  return { eligible: reasons.length === 0, reasons, failed };
+  return { eligible: reasons.length === 0, reasons, failed, notes: byShare.length ? [LOCAL_SHARE_ONLY] : [] };
 }
+// A lever needing local workers is eligible in a repo whose Worker location keeps a local share
+// (`cloud local=<n>%`), for the tickets that run here only: levers-auto.mjs draws it for those alone.
+export const LOCAL_SHARE_ONLY = 'local share only';
+const localShareMeets = (p, values) => p.id === 'worker-location' && p.want === 'local'
+  && values?.['worker-location'] === 'cloud' && values?.['local-share'] > 0;

@@ -214,8 +214,18 @@ turning the lever on is a change in itself, even with every start at `medium`: t
 the cloud now run here. The Phase 0 baseline leaves cloud workers out, so it covers a different set
 of tickets. There, compare each lowered start with that all-`medium` stretch instead.
 
-**Where workers run is config §3b "Worker location"**: `local` (also when the row is absent) or
-`cloud`. Any other value refuses the plan, naming the row. At `cloud`, the batch plan's `workers:`
+**Where workers run is config §3b "Worker location"**: `local` (also when the row is absent),
+`cloud`, or `cloud local=<n>%` (n from 1 to 99). Any other value refuses the plan, naming the row.
+`cloud local=<n>%` is `cloud` that keeps a fixed share of the cloud-able tickets on this computer:
+each is drawn into the share at admission by its key alone, so one dropped and admitted again lands
+on the same side, and a ticket in the share is pinned here (`location=local`, `pinned: local-share`),
+its `runs:` line saying "in the local share (config §3b Worker location)" and the `workers:` line how
+many the share holds. A pinned share ticket's handoff or fix try waits for a local slot, never going
+to the cloud under "Cloud for pushed handoffs and fix tries". A ticket placement keeps local for its
+own reason is not counted in the share. A lever needing local workers (`effort`, `worker-model`,
+`handoff-threshold`) is eligible in such a repo, "local share only": only the tickets that run here
+draw an arm of it, and each other ticket's assign event says it drew none because it "runs in the
+cloud share". At plain `cloud` those levers stay ineligible. At `cloud`, the batch plan's `workers:`
 and `budget:` lines say how many tickets can run in a cloud session and that a cloud session takes no
 per-worker budget, and each admitted ticket's `runs:` line says where it can run. A ticket stays local,
 with the reason, when its triage record says it renders (the browser lock and a dev server), needs a

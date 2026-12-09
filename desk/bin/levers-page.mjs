@@ -479,6 +479,9 @@ function statusBadges(r, tz) {
     const d = r.cells.map((c) => offDate(c, tz)).find(Boolean);
     b.push(`<span class="badge b-grey">Off · ${d ? esc(d) : r.cells.some(sampled) ? 'not tested now' : 'never tested'}</span>`);
   }
+  // Eligible in a repo only for the tickets its Worker location's local share keeps on this computer.
+  const share = r.cells.map((c) => c.share_only).find(Boolean);
+  if (share) b.push(`<span class="badge b-grey">${esc(cap(share))}</span>`);
   if (r.needs) b.push('<span class="badge b-needs"><span class="g">◆</span>Needs a look</span>');
   return b.join('');
 }

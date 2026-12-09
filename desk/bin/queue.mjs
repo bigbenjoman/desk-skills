@@ -24,8 +24,8 @@ import { LIVE_MS, beatFile, parseNext } from './borrow.mjs';
 import { markRearmed } from './loop-tick.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { queueFile, stateDir, wakeMergeDriver, skillsDir, concurrencyLimits, SAFE_ID, BRANCH_NAME, PRODUCTION_BRANCH, configValue, configValues, repoRoot, rotateRound, sessionDefaultMode, DONTASK_WARNING,
-  ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf, deskHome, verdictLogins } from './desk-env.mjs';
-import { placement, featureRole, runsText, handOver } from './cloud-worker.mjs';
+  ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, workerLocalShare, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf, deskHome, verdictLogins } from './desk-env.mjs';
+import { placement, featureRole, runsText, handOver, LOCAL_SHARE } from './cloud-worker.mjs';
 import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './dir-lock.mjs';
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
 import { logMarkersOf, recordSessionStop } from './stop-row.mjs';
@@ -128,12 +128,29 @@ function holdUntil(q, args) {
   console.log(`${key} held: ${reason}; it starts by itself once ${describeUntil(p.cond)}, and needs nobody`);
 }
 // A ticket's levers pin as it enters the queue (levers-auto.mjs), saying why when its repo could not
-// be assigned trial arms.
-const admissionPin = (key, size) => {
-  const { pin, warning } = assignPin(key, { size });
+// be assigned trial arms. `runs` is where it will run (dealtTo), at a Worker location with a local share.
+const admissionPin = (key, size, runs = null) => {
+  const { pin, warning } = assignPin(key, { size, runs });
   if (warning) console.error(warning);
   return pin;
 };
+// Where ticket `key` of queue `q` runs as its lever draw reads it, from its triage record `r`, at a
+// `cloud local=<n>%` Worker location: 'local' where placement keeps it here, its own reasons or the
+// share, else 'cloud'. The effort lever is left out, as only a ticket running here can draw it. null
+// at any other Worker location, where the draw reads the row; one with no record draws as 'cloud'.
+function dealtTo(q, key, r) {
+  const location = workerLocation();
+  const share = location === 'cloud' ? workerLocalShare() : 0;
+  if (!share) return null;
+  if (!r) return 'cloud';
+  return placement(r, location, { feature: featureRole(q.feature === true ? { spine: q.spine, owners: q.owners } : null, key), env: cloudEnvironment(), share, key }).where;
+}
+// dealtTo for a ticket only added, from its triage record where it has a readable one. A row that does
+// not parse is left to admission to refuse: the draw reads it as 'cloud', so it draws nothing local.
+function recordedDeal(q, key) {
+  const file = join(stateDir(), 'triage', `${key}.json`);
+  try { return dealtTo(q, key, existsSync(file) ? readTriage(stateDir(), key) : null); } catch { return 'cloud'; }
+}
 
 // The starting concurrency is config §3b "Autopilot worker concurrency" (`<default> / <cap>`); the
 // orchestrator's ladder changes it per pass with set-batch, and pass.mjs never exceeds the cap. A
@@ -978,13 +995,15 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
   // lever read from the ticket's pin (the row where it has none), as plan-batch reads it. The row is
   // read before the pin is drawn, so a bad row refuses the admit before any trial arm is drawn.
   const location = workerLocation();
+  // Its local share, where the row has one: a ticket drawn into it is pinned to this computer.
+  const share = location === 'cloud' ? workerLocalShare() : 0;
   // §3b "Cloud environment" likewise: what it provides no longer keeps a ticket local.
   const cloudEnv = location === 'cloud' ? cloudEnvironment() : null;
-  if (pin === undefined) pin = admissionPin(key, r.size);
+  if (pin === undefined) pin = admissionPin(key, r.size, dealtTo(q, key, r));
   const placed = placement(r, location, {
     feature: featureRole(q.feature === true ? { spine: q.spine, owners: q.owners } : null, key),
     effort: location === 'cloud' && leverOnFor('effort', { key, levers: pin }),
-    env: cloudEnv,
+    env: cloudEnv, share, key,
   });
   // A held park would let a release send a ticket parked for its own reason to a worker. A lane, size,
   // design or person's-step park keeps its holds in held_by beside it instead, unreleased, and requeue
@@ -1001,6 +1020,8 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
     ...(pin ? { levers: pin } : {}),
     // Whether it can run in a cloud session; where it does is decided when it starts (pass/shared.mjs placeAtStart).
     ...(placed.where === 'cloud' ? { cloud_ok: true } : {}),
+    // In the local share: pinned to this computer as `queue.mjs local --reason local-share` pins it.
+    ...(placed.share ? { location: 'local', pinned: LOCAL_SHARE } : {}),
     added_at: new Date().toISOString(),
   };
   // A ticket carrying config §3b "Expedite label" goes first in the spawn order (queue-writer.mjs
@@ -1498,7 +1519,8 @@ switch (cmd) {
       key, type, lane, state: 'queued',
       worktree: null, branch: null, database: null, port: null,
       session_id: null, pid: null, base_sha: null, stage: null,
-      park: null, log: null, result: null, levers: admissionPin(key, sizeOf(stateDir(), key)),
+      park: null, log: null, result: null,
+      levers: admissionPin(key, sizeOf(stateDir(), key), recordedDeal(q, key)),
       added_at: new Date().toISOString(),
     };
     save(q);

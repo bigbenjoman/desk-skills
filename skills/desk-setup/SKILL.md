@@ -169,7 +169,8 @@ is every start at `medium`, then one start lowered at a time against the Phase 0
 location `cloud`, against that all-`medium` stretch, since the first step moves tickets here). For worker location,
 Recommended is `local`; say that `cloud` runs each ticket that needs nothing on this computer in a
 Claude Code cloud session, whose tokens and cost are not reported, so its cost cannot be compared
-with local. At `cloud`, run the trust check (`references/step-1-this-computer.md`, *Cloud trust*) and *Cloud environment*.
+with local, and that `cloud local=<n>%` (n from 1 to 99) keeps that share of those tickets on this
+computer, so the levers needing local workers can trial on them. At `cloud`, with or without a share, run the trust check (`references/step-1-this-computer.md`, *Cloud trust*) and *Cloud environment*.
 
 **Phase 0 levers are not asked.** A new config gets `none` (every lever off). A re-run keeps the row
 as it is and runs `desk-env levers`: say its `on:` line, and any `unknown:` line in one sentence

@@ -151,6 +151,18 @@ const autoRepos = REPOS.map((r) => (r.slug === DS ? { ...r, levers: '`auto`' } :
   w(join(m.configRoot, 'repos', DS, 'config.md'), `${config('bigbenjoman/desk-skills', '`auto`')}| Worker models | \`default\` | \`default finder=opus\` |\n`);
   t('DS-1036 finder=opus, none of its models: finder-model reads off, as any lever with no evaluation yet', cell(view(m), 'finder-model').state, 'off');
 }
+// DS-1456 AC12: a repo at `cloud local=<n>%` reads the levers needing local workers eligible, noting
+// they are for its local share only; at plain cloud they stay ineligible.
+{
+  const m = machine({ repos: autoRepos });
+  w(join(m.configRoot, 'repos', DS, 'config.md'), `${config('bigbenjoman/desk-skills', '`auto`')}| Worker location | \`local\` | \`cloud local=25%\` |\n`);
+  const c = cell(view(m), 'handoff-threshold');
+  t('DS-1456 AC12 at a local share the cell is not ineligible', c.state, 'off');
+  t('DS-1456 AC12 and notes the local share only', c.share_only, 'local share only');
+  t('DS-1456 AC12 a lever needing nothing local carries no note', cell(view(m), 'codex').share_only, undefined);
+  w(join(m.configRoot, 'repos', DS, 'config.md'), `${config('bigbenjoman/desk-skills', '`auto`')}| Worker location | \`local\` | \`cloud\` |\n`);
+  t('DS-1456 AC11 at plain cloud it reads ineligible', cell(view(m), 'handoff-threshold').state, 'ineligible');
+}
 // DS-1000 AC4: the daily evaluation still writes the ineligible lever a trial row; the view keeps
 // saying why rather than reading it as testing, and a kept lever keeps its result.
 {

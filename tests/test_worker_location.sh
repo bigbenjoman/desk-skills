@@ -115,8 +115,50 @@ config local
 node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(node "$B/queue.mjs" admit KAN-2 2>&1); rc=$?
 check "#876 at local, a mid-batch admit runs locally and says nothing of where" '[ "$rc" = 0 ] && [ "$(loc KAN-2)" = local ] && ! echo "$out" | grep -q "runs:"'
 
+# DS-1456: `cloud local=<n>%` keeps a share of the cloud-able tickets here, each drawn by its key.
+# KAN-2 and KAN-4..KAN-11 need nothing here; KAN-3 renders. Which side each key lands on is read
+# from the draw itself, so the checks hold whatever the hash gives.
+for i in 4 5 6 7 8 9 10 11; do
+  printf '{"ticket": "KAN-%s", "type": "Task", "lane": "A", "size": "S", "summary": "s", "branch": "feat/KAN-%s", "change_kind": "surface", "files_in_scope": ["f%s.js"], "unknowns": [], "blockers": [], "renders": false, "needs_db": false, "needs_local": null}\n' \
+    "$i" "$i" "$i" > "$T/state/triage/KAN-$i.json"
+done
+SHARE_KEYS="KAN-2 KAN-4 KAN-5 KAN-6 KAN-7 KAN-8 KAN-9 KAN-10 KAN-11"
+side(){ node --input-type=module -e "import { inLocalShare } from \"$B/cloud-worker.mjs\"; console.log(inLocalShare(process.argv[1], 50) ? 'in' : 'out')" "$1"; }
+IN=""; OUT=""; for k in $SHARE_KEYS; do if [ "$(side "$k")" = in ]; then IN="$IN $k"; else OUT="$OUT $k"; fi; done
+NIN=$(echo $IN | wc -w | tr -d ' '); NOUT=$(echo $OUT | wc -w | tr -d ' ')
+config 'cloud local=50%'
+check "DS-1456 AC1 desk-env get prints the row as written"                  '[ "$(node "$B/desk-env-cli.mjs" get worker-location 2>&1)" = "cloud local=50%" ]'
+check "DS-1456 AC12 desk-env levers reads the levers needing local workers eligible, local share only" \
+  'node "$B/desk-env-cli.mjs" levers 2>&1 | grep -q "^eligible, local share only: .*effort.*handoff-threshold"'
+config cloud
+check "DS-1456 AC11 at plain cloud desk-env levers names no local share"     '! node "$B/desk-env-cli.mjs" levers 2>&1 | grep -q "local share"'
+config 'cloud local=50%'
+check "DS-1456 the fixture keys land on both sides of the share"           '[ "$NIN" -gt 0 ] && [ "$NOUT" -gt 0 ]'
+node "$B/queue.mjs" init "t$RANDOM" >/dev/null
+# shellcheck disable=SC2086
+out=$(AUTOPILOT_WRITE_QUEUE=1 node "$B/plan-batch.mjs" $SHARE_KEYS KAN-3 2>&1); rc=$?
+check "DS-1456 AC9 the workers line names the local share"                  '[ "$rc" = 0 ] && echo "$out" | grep -q "^workers: cloud — $NOUT of 10 admitted ticket(s) can run in a cloud session, placed when each starts; $NIN in the local share of 50% of cloud-able tickets, pinned to this computer; the rest local"'
+first_in=$(echo $IN | cut -d' ' -f1); first_out=$(echo $OUT | cut -d' ' -f1)
+check "DS-1456 AC9 a ticket in the share runs locally, saying so"           'echo "$out" | grep -A3 "^$first_in " | grep -qx "  runs: local — in the local share (config §3b Worker location)"'
+check "DS-1456 AC4 one out of the share runs in the cloud"                  'echo "$out" | grep -A3 "^$first_out " | grep -qx "  runs: cloud"'
+check "DS-1456 AC8 one that renders stays local for its own reason"         'echo "$out" | grep -A3 "^KAN-3 " | grep -q "^  runs: local — it renders"'
+pin(){ node -e "const t = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).tickets[process.argv[2]]; console.log(\`\${t.location ?? \"\"}/\${t.pinned ?? \"\"}/\${t.cloud_ok ?? \"\"}\`)" "$DESK_QUEUE" "$1"; }
+check "DS-1456 AC4 the seeded queue pins a share ticket here with reason local-share" '[ "$(pin "$first_in")" = "local/local-share/" ]'
+check "DS-1456 AC4 and leaves one out of it cloud-able and unpinned"        '[ "$(pin "$first_out")" = "//true" ]'
+check "DS-1456 AC8 and the rendering ticket neither pinned nor cloud-able"  '[ "$(pin KAN-3)" = "//" ]'
+node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(node "$B/queue.mjs" admit "$first_in" 2>&1); rc=$?
+check "DS-1456 AC4 a mid-batch admit pins a share ticket the same way"     '[ "$rc" = 0 ] && [ "$(pin "$first_in")" = "local/local-share/" ] && echo "$out" | grep -q "; runs: local — in the local share (config §3b Worker location)$"'
+node "$B/queue.mjs" drop "$first_in" >/dev/null 2>&1; out=$(node "$B/queue.mjs" admit "$first_in" 2>&1); rc=$?
+check "DS-1456 AC6 dropped and admitted again, it lands on the same side"   '[ "$rc" = 0 ] && [ "$(pin "$first_in")" = "local/local-share/" ]'
+out=$(node "$B/queue.mjs" admit "$first_out" 2>&1); rc=$?
+check "DS-1456 AC4 a mid-batch admit out of the share stays cloud-able"     '[ "$rc" = 0 ] && [ "$(pin "$first_out")" = "//true" ] && echo "$out" | grep -q "; runs: cloud$"'
+for bad in 'cloud local=0%' 'cloud local=100%' 'cloud local=x' 'local local=25%'; do
+  config "$bad"; plan
+  check "DS-1456 AC2 \`$bad\` refuses the plan, naming the row and the accepted form" '[ "$rc" != 0 ] && echo "$out" | grep -q "Worker location\" is \"$bad\" — want \`local\`, \`cloud\`, or \`cloud local=<1 to 99>%\`"'
+done
+
 config local; plan
-check "local reads as local"                                                 '[ "$rc" = 0 ] && echo "$out" | grep -qx "workers: local"'
+check "local reads as local"                                               '[ "$rc" = 0 ] && echo "$out" | grep -qx "workers: local"'
 
 config clod; plan
 check "a value that is neither local nor cloud refuses the plan, naming the row" '[ "$rc" != 0 ] && echo "$out" | grep -q "Worker location\" is \"clod\""'

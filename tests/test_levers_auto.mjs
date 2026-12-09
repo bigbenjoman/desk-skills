@@ -241,6 +241,18 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   t('AC1 each ticket\'s assign record names the threshold it drew', assigns.map((e) => e.values?.['handoff-threshold']), pins.map((p) => p.arms['handoff-threshold']));
   const cloud = assignPin('HT-cloud', { slug: 'ht-cloud', size: 'S', random, now: NOW, values: { 'worker-location': 'cloud', ledger: 'off' } }).pin;
   t('handoff threshold, cloud workers: no arm and no value', [cloud.arms['handoff-threshold'] ?? null, cloud.values?.['handoff-threshold'] ?? null], [null, null]);
+  // DS-1456 AC10: at `cloud local=<n>%` only a ticket that runs here draws it.
+  const share = { 'worker-location': 'cloud', 'local-share': 25, ledger: 'off' };
+  const here = Array.from({ length: 4 }, (_, i) => assignPin(`HS-${i + 1}`, { slug: 'ht-share', size: 'S', random, now: NOW, values: share, runs: 'local' }).pin);
+  t('DS-1456 AC10 at a local share, a ticket that runs here draws the threshold', here.every((p) => vals.includes(p.arms['handoff-threshold'])), true);
+  const away = assignPin('HS-cloud', { slug: 'ht-share', size: 'S', random, now: NOW, values: share, runs: 'cloud' }).pin;
+  t('DS-1456 AC10 a ticket in the cloud share draws none', [away.arms['handoff-threshold'] ?? null, away.values?.['handoff-threshold'] ?? null], [null, null]);
+  const why = read('ht-share').events.filter((e) => e.kind === 'assign' && e.ticket === 'HS-cloud').map((e) => e.reason)[0] ?? '';
+  t('DS-1456 AC10 and its assign record says it runs in the cloud share', /handoff-threshold[^;]* drew none: runs in the cloud share/.test(why), true);
+  const unplaced = assignPin('HS-none', { slug: 'ht-share', size: 'S', random, now: NOW, values: share }).pin;
+  t('DS-1456 a ticket not yet placed draws as one in the cloud share', unplaced.arms['handoff-threshold'] ?? null, null);
+  const hereWhy = read('ht-share').events.filter((e) => e.kind === 'assign' && e.ticket === 'HS-1').map((e) => e.reason)[0] ?? '';
+  t('DS-1456 a ticket that runs here says nothing of the cloud share', hereWhy.includes('cloud share'), false);
 }
 
 // ---- AC4: holdback after an adopt --------------------------------------------------------------

@@ -27,6 +27,13 @@ t('unpushed commits keep it local, saying how many', pushedCloud(handoff('H'), {
 t('a worktree git could not read keeps it local', pushedCloud(fixTry('F'), { on: true, unpushed: () => null }).ok, false);
 t('pinned to this computer keeps it local', pushedCloud(handoff('H', { location: 'local' }), clean).why, 'it is pinned to this computer (location=local)');
 t('a ticket its triage record keeps here stays local', pushedCloud(handoff('H', { cloud_ok: false }), clean).why, 'its triage record says it needs this computer');
+// DS-1456 AC7: a ticket in the local share is pinned here as admission pins it (queue.mjs admitInto).
+const inShare = (p) => ({ ...p, location: 'local', pinned: 'local-share', cloud_ok: undefined });
+t('DS-1456 AC7 a local-share handoff never goes to the cloud, naming the share', j(pushedCloud(inShare(handoff('H')), clean)),
+  j({ kind: 'handoff', ok: false, why: 'it is in the local share (config §3b Worker location), pinned to this computer' }));
+t('DS-1456 AC7 nor its fix try', pushedCloud(inShare(fixTry('F')), clean).ok, false);
+t('DS-1456 AC7 with no local slot free and the cloud free, it waits for a local slot', pushedPlace(pushedCloud(inShare(handoff('H')), clean),
+  { place: { where: 'local', why: 'it must run on this computer' }, localRoom: false, cloudRoom: true }).where, 'local');
 t('the effort lever keeps it local', pushedCloud(fixTry('F'), { ...clean, effort: true }).ok, false);
 t('a handoff with a PR open stays local', pushedCloud(handoff('H', { draft_pr: 77 }), clean).why, 'it has a PR already (#77), which a new cloud session would not take over');
 t('a handoff whose PR is read from GitHub stays local', pushedCloud(handoff('H'), { ...clean, pr: () => 81 }).ok, false);
