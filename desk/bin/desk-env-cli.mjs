@@ -663,10 +663,8 @@ try {
           const now = Date.now();
           // A worker queue.mjs stop ended leaves exit 137 that is no OOM; the avail band is the pressure line.
           const stops = stateFolder ? readStops(stateFolder) : null;
-          if (reclaim.on) {
-            const rc = RC.reclaimStep({ now, settings: reclaim, read: vmmemNow, file: reclaimLogFile() });
-            if (rc.line) console.log(rc.line);
-          }
+          const reclaimed = RC.reclaimTick({ now, settings: reclaim, read: vmmemNow, file: reclaimLogFile(), by: 'watch', everyMs: intervalMs });
+          if (reclaimed) console.log(reclaimed);
           const h = harmStep(harm, { now, ...harmSample(), workers: tail.chunks, availGiB: avail, stops }, { ...thresholds, lowAvailGiB: cfg.band });
           harm = h.state;
           for (const l of h.lines) console.log(l);

@@ -214,8 +214,9 @@ harm-tmpfs`, `desk-env get harm-vmmem`); unset, they are the figures below:
   (`vmmem-reclaim-interval-min`), saying `VMMEM-RECLAIM` with vmmem before and after; and before
   this signal holds spawns the pass runs one reclaim and reads vmmem again, holding only while the VM
   is still over the line. `desk-env mem status` shows the reclaim's state and its last run, and says
-  `NOT RUNNING`, with why, when nothing has checked the gap for two intervals, the last check failed,
-  or the gap held past the interval with no run.
+  `NOT RUNNING`, with why, when nothing has checked the gap for two intervals (or two supervisor
+  ticks, where those are longer), the last check failed or could not read vmmem or RSS, or the gap
+  held past the interval with no run.
 - `OOM-UNKNOWN`, once: `dmesg` cannot be read here (`kernel.dmesg_restrict`), so OOM kills go
   unwatched. Say so in the batch notes; the watch keeps reading the rest.
 

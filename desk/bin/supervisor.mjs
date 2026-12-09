@@ -840,7 +840,8 @@ function reclaimCheck(standing) {
   let line;
   try {
     if (!E.wslOrNot()) return;
-    line = reclaimTick({ settings: E.reclaimSettings(), read: E.vmmemNow, file: E.reclaimLogFile(), by: 'supervisor' });
+    const everyMs = (Number(installedInterval(E.repoSlug())) || DEFAULT_INTERVAL) * 1000;
+    line = reclaimTick({ settings: E.reclaimSettings(), read: E.vmmemNow, file: E.reclaimLogFile(), by: 'supervisor', everyMs });
   } catch (e) { line = `VMMEM-RECLAIM: failed (supervisor): ${describeCrash(e)}`; }
   if (!line) return;
   try { mkdirSync(standing, { recursive: true }); logTo(standing)([`== ${stamp()} ${line}`]); } catch { /* nowhere to say it */ }

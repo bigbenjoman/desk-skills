@@ -7,8 +7,8 @@
 //   vmmem-reclaim               on or off (off when unset)
 //   vmmem-reclaim-gap-gb        reclaim once vmmem less Linux RSS is at or above this (3 when unset)
 //   vmmem-reclaim-interval-min  at most one reclaim per this many minutes (5 when unset)
-// Each supervisor tick and each pass reclaims on the gap (reclaimTick), as does `desk-env mem watch`
-// (reclaimStep), so it runs while any of them does. The pass, before VMMEM-HIGH holds spawns, runs one
+// Each supervisor tick, each pass and `desk-env mem watch` reclaims on the gap (reclaimTick), so it
+// runs while any of them does. The pass, before VMMEM-HIGH holds spawns, runs one
 // reclaim whatever the gap and holds only if the VM is still over its line (reclaimBeforeHold).
 // Every run is one JSON line in ~/.desk-autopilot/vmmem-reclaim.jsonl with the figures before and
 // after; the interval counts from the last line there, so they all share it machine-wide. Every check
@@ -88,18 +88,24 @@ export const reclaimLine = (e) => (e.ok
   : `VMMEM-RECLAIM: failed (${e.by}): ${e.error}; vmmem ${fixed(e.beforeGiB)} -> ${fixed(e.afterGiB)}, RSS ${fixed(e.rssGiB)}`);
 
 // The heartbeat beside the run log: the last check of the gap, { at, by, usedGiB, rssGiB, over,
-// overSince, error }. `over` is whether vmmem was the gap or more over RSS, and `overSince` (ms) when
-// it began to be so, carried from one check to the next while they are no more than two intervals
-// apart. `error` names a check that could not be made.
+// overSince, error, everyMs }. `over` is whether vmmem was the gap or more over RSS, and `overSince`
+// (ms) when it began to be so, carried from one check to the next while they are no further apart than
+// beatLimit. `error` names a check that could not be made, an unreadable vmmem or RSS included.
+// `everyMs` is how often the checker that wrote it runs (a supervisor's tick), kept from the last
+// heartbeat when this checker gives none.
 export const reclaimBeatPath = (file) => file.replace(/(\.jsonl)?$/, '-beat.json');
 export function readBeat(file) {
   try { const b = JSON.parse(readFileSync(reclaimBeatPath(file), 'utf8')); return Number.isFinite(b?.at) ? b : null; } catch { return null; }
 }
+// How long a heartbeat may go unrenewed: two reclaim intervals, or two of its checker's periods where
+// that is longer, so a supervisor ticking less often than the interval never reads as stopped.
+const beatLimit =(beat, { intervalMs }) => 2 * Math.max(intervalMs, Number.isFinite(beat?.everyMs) ? beat.everyMs : 0);
 // The next heartbeat from the last one and a reading now.
-export function nextBeat(prev, { now, by, usedGiB, rssGiB, error = null }, { gapGiB, intervalMs }) {
-  const over = !error && Number.isFinite(usedGiB) && Number.isFinite(rssGiB) && usedGiB - rssGiB >= gapGiB;
-  const held = over && prev?.over && Number.isFinite(prev.overSince) && now - prev.at <= 2 * intervalMs;
-  return { at: now, by, usedGiB: usedGiB ?? null, rssGiB: rssGiB ?? null, over, overSince: over ? (held ? prev.overSince : now) : null, error };
+export function nextBeat(prev, { now, by, usedGiB, rssGiB, error = null, everyMs = null }, settings) {
+  const over = !error && Number.isFinite(usedGiB) && Number.isFinite(rssGiB) && usedGiB - rssGiB >= settings.gapGiB;
+  const every = Number.isFinite(everyMs) ? everyMs : (Number.isFinite(prev?.everyMs) ? prev.everyMs : null);
+  const held = over && prev?.over && Number.isFinite(prev.overSince) && now - prev.at <= beatLimit({ everyMs: every }, settings);
+  return { at: now, by, usedGiB: usedGiB ?? null, rssGiB: rssGiB ?? null, over, overSince: over ? (held ? prev.overSince : now) : null, error, everyMs: every };
 }
 // A heartbeat that cannot be written is left: `mem status` then reads the check as missed.
 function beat(file, reading, settings) {
@@ -111,13 +117,14 @@ function beat(file, reading, settings) {
 }
 
 // One reclaim when it is due: `read()` is { usedGiB, rssGiB } now. Logs the run to `file`, records the
-// check in its heartbeat (the reading after a run, else the one before) and returns
-// { ran, line, why, entry }; `line` is null when nothing ran.
-export function reclaimStep({ now = Date.now(), settings, read, file, force = false, by = 'watch', drop = dropCaches }) {
+// check in its heartbeat (the reading after a run, else the one before; a reading it could not take as
+// the check's error) and returns { ran, line, why, entry }; `line` is null when nothing ran.
+export function reclaimStep({ now = Date.now(), settings, read, file, force = false, by = 'watch', drop = dropCaches, everyMs = null }) {
   const before = read();
   const d = reclaimDue({ now, ...before, lastAt: lastReclaim(file)?.at ?? null }, settings, { force });
   if (!d.due) {
-    beat(file, { now, by, ...before }, settings);
+    const unread = !Number.isFinite(before.usedGiB) || (!force && !Number.isFinite(before.rssGiB));
+    beat(file, { now, by, ...before, error: unread ? d.why : null, everyMs }, settings);
     return { ran: false, line: null, why: d.why, entry: null };
   }
   const r = drop();
@@ -125,18 +132,18 @@ export function reclaimStep({ now = Date.now(), settings, read, file, force = fa
   const entry = { at: now, by, beforeGiB: before.usedGiB, afterGiB: after.usedGiB, rssGiB: after.rssGiB, ok: r.ok, error: r.error };
   let line = reclaimLine(entry);
   try { appendReclaim(file, entry); } catch (e) { line += ` (not logged: ${e.message})`; }
-  beat(file, { now, by, ...after }, settings);
+  beat(file, { now, by, ...after, everyMs }, settings);
   return { ran: true, line, why: d.why, entry };
 }
 
-// One check from something that runs on a timer (a supervisor tick, a pass): with the reclaim on, the
-// step; a check that throws is recorded in the heartbeat as failed, so `mem status` names it.
-// -> the line to report, or null when nothing ran.
-export function reclaimTick({ now = Date.now(), settings, read, file, by, drop = dropCaches }) {
+// One check from something that runs on a timer (a supervisor tick, a pass, the watch), which runs
+// every `everyMs` where it knows: with the reclaim on, the step; a check that throws is recorded in the
+// heartbeat as failed, so `mem status` names it. -> the line to report, or null when nothing ran.
+export function reclaimTick({ now = Date.now(), settings, read, file, by, drop = dropCaches, everyMs = null }) {
   if (!settings.on) return null;
-  try { return reclaimStep({ now, settings, read, file, by, drop }).line; } catch (e) {
+  try { return reclaimStep({ now, settings, read, file, by, drop, everyMs }).line; } catch (e) {
     const error = String(e?.message ?? e).split('\n')[0];
-    beat(file, { now, by, error }, settings);
+    beat(file, { now, by, error, everyMs }, settings);
     return `VMMEM-RECLAIM: failed (${by}): ${error}`;
   }
 }
@@ -167,14 +174,14 @@ export function reclaimBeforeHold({ settings, vmmemShare, read, file, now = Date
 }
 
 // Why an `on` reclaim is not running, from its heartbeat `beat` (readBeat) and its last run `last`, or
-// null while it is: no check within two intervals (none ever: the supervisor, a pass and the watch all
+// null while it is: no check within beatLimit (none ever: the supervisor, a pass and the watch all
 // stopped), the last check failed, or that check found the gap held past the interval with no run.
 // Judged at the check's own time, so a run the next check is about to make never reads as missed.
 export function reclaimStalled(settings, last, beat, now = Date.now()) {
   if (!settings.on) return null;
   const { intervalMs } = settings;
   if (!beat) return 'nothing has checked the gap (a supervisor tick, a pass or desk-env mem watch does)';
-  if (now - beat.at > 2 * intervalMs) return `nothing has checked the gap since ${utc(beat.at)} (${ago(now, beat.at)}, ${beat.by})`;
+  if (now - beat.at > beatLimit(beat, settings)) return `nothing has checked the gap since ${utc(beat.at)} (${ago(now, beat.at)}, ${beat.by})`;
   if (beat.error) return `its last check, ${utc(beat.at)} (${ago(now, beat.at)}, ${beat.by}), failed: ${beat.error}`;
   const lastAt = last?.at ?? null;
   if (beat.over && beat.at - beat.overSince > intervalMs && (lastAt === null || beat.at - lastAt > intervalMs)) {

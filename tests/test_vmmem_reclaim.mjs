@@ -60,12 +60,20 @@ t('a failed drop is said and logged as failed', `${failed.line} | ${lastReclaim(
 // ---- the heartbeat: every check records the reading, and how long the gap has held
 t('the heartbeat sits beside the run log', reclaimBeatPath('/h/.desk-autopilot/vmmem-reclaim.jsonl'), '/h/.desk-autopilot/vmmem-reclaim-beat.json');
 t('after the failed run, the check is recorded with the reading after it', JSON.stringify(readBeat(file)),
-  JSON.stringify({ at: 200 * MIN, by: 'watch', usedGiB: 10, rssGiB: 4, over: true, overSince: 200 * MIN, error: null }));
+  JSON.stringify({ at: 200 * MIN, by: 'watch', usedGiB: 10, rssGiB: 4, over: true, overSince: 200 * MIN, error: null, everyMs: null }));
 reclaimStep({ now: 203 * MIN, settings: on, read: () => ({ usedGiB: 10, rssGiB: 4 }), file, drop });
 t('a check inside the interval runs nothing, and the gap holds from the first check that saw it', `${readBeat(file).at} ${readBeat(file).overSince}`, `${203 * MIN} ${200 * MIN}`);
 const sb = { gapGiB: 3, intervalMs: 5 * MIN };
 t('the gap falling under the trigger ends the hold', nextBeat(readBeat(file), { now: 206 * MIN, by: 'pass', usedGiB: 6, rssGiB: 4 }, sb).overSince, null);
 t('checks more than two intervals apart do not carry the hold', nextBeat(readBeat(file), { now: 214 * MIN, by: 'pass', usedGiB: 10, rssGiB: 4 }, sb).overSince, 214 * MIN);
+const slow = nextBeat(readBeat(file), { now: 214 * MIN, by: 'supervisor', usedGiB: 10, rssGiB: 4, everyMs: 15 * MIN }, sb);
+t('a checker that runs less often than the interval carries the hold over its own period', `${slow.overSince} ${slow.everyMs}`, `${200 * MIN} ${15 * MIN}`);
+t('a checker that gives no period keeps the last one', nextBeat(slow, { now: 215 * MIN, by: 'pass', usedGiB: 10, rssGiB: 4 }, sb).everyMs, 15 * MIN);
+const unreadFile = join(dir, 'unread.jsonl');
+reclaimStep({ now: 300 * MIN, settings: on, read: () => ({ usedGiB: 10, grantGiB: 12, rssGiB: NaN }), file: unreadFile, drop });
+t('a reading that cannot be taken is the check\'s error, not a healthy check', `${readBeat(unreadFile).error} ${readBeat(unreadFile).over}`, 'RSS could not be read (ps) false');
+reclaimStep({ now: 301 * MIN, settings: on, read: () => ({ usedGiB: NaN, grantGiB: NaN, rssGiB: NaN }), file: unreadFile, drop });
+t('vmmem unread likewise', readBeat(unreadFile).error, 'vmmem could not be read');
 
 // ---- the tick a supervisor or a pass runs: the step when on, a failed check recorded
 const tickFile = join(dir, 'tick.jsonl');
@@ -118,11 +126,15 @@ t('status on, with its last run and a recent check', reclaimStatusLine(on, run, 
   'reclaim: on, at vmmem 3G or more over RSS, at most every 5m; last run 2026-11-26 14:02 UTC (12m ago, watch): vmmem 10.4G -> 5.8G, RSS 4.9G');
 t('on, but nothing has ever checked the gap: not running', reclaimStatusLine(on, null, at(14, 14), null),
   'reclaim: NOT RUNNING, though on (at vmmem 3G or more over RSS, at most every 5m): nothing has checked the gap (a supervisor tick, a pass or desk-env mem watch does); last run: never');
-// The 8 Dec outage: the last run 2 Dec 00:22, and the watch that ran it long gone.
+// A last check days old, by a watch since stopped.
 const dec2 = { at: at(0, 22, 2, 11), by: 'watch', beforeGiB: 9, afterGiB: 5, rssGiB: 4.5, ok: true };
 t('on, the last check 6 days old: not running, with when it last checked and the last run time', reclaimStatusLine(on, dec2, at(14, 30, 8, 11), beatAt(at(0, 40, 2, 11), { by: 'watch' })),
   'reclaim: NOT RUNNING, though on (at vmmem 3G or more over RSS, at most every 5m): nothing has checked the gap since 2026-12-02 00:40 UTC (9470m ago, watch); last run 2026-12-02 00:22 UTC (9488m ago, watch): vmmem 9.0G -> 5.0G, RSS 4.5G');
 t('a check two intervals old still reads as running', reclaimStatusLine(on, run, at(14, 14), beatAt(at(14, 4))).startsWith('reclaim: on,'), true);
+t('a check 12m old from a supervisor ticking every 15m still reads as running', reclaimStatusLine(on, run, at(14, 14), beatAt(at(14, 2), { everyMs: 15 * MIN })).startsWith('reclaim: on,'), true);
+t('but past two of its ticks, not running', reclaimStatusLine(on, run, at(14, 33), beatAt(at(14, 2), { everyMs: 15 * MIN })).startsWith('reclaim: NOT RUNNING'), true);
+t('a check that could not read RSS: not running, naming it and its time', reclaimStatusLine(on, run, at(14, 14), beatAt(at(14, 12), { by: 'supervisor', rssGiB: NaN, error: 'RSS could not be read (ps)' })).split(';')[0],
+  'reclaim: NOT RUNNING, though on (at vmmem 3G or more over RSS, at most every 5m): its last check, 2026-11-26 14:12 UTC (2m ago, supervisor), failed: RSS could not be read (ps)');
 // AC2: checks are made, but the gap has held past the interval with no run since.
 const held = beatAt(at(14, 30, 8, 11), { usedGiB: 23.3, rssGiB: 12.6, over: true, overSince: at(14, 20, 8, 11) });
 t('the gap held 10m at the last check and the last run days old: not running (AC2)', reclaimStatusLine(on, dec2, at(14, 31, 8, 11), held),
