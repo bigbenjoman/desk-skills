@@ -2380,13 +2380,13 @@ function pageItems(batches, { home = false } = {}) {
 // ---- desk waiting on macOS behind main (maintenance.mjs macosWait): one item for the machine -------
 // While the auto-release has installed nothing for MACOS_WAIT_NOTICE_MS because the macOS lane passed no
 // newer commit, every repo runs old desk code, so it is one item naming the reason and the shard. It is
-// listed and counted as the lease trial's is (leaseTrialHome), and put off in desk's home. done records
+// listed and counted as the lease trial's is (machineHome), and put off in desk's home. done records
 // nothing: the release that installs a newer commit drops it.
 const MACOS_WAIT = 'macos-wait';
-function macosWaitItems(repos, named) {
+function macosWaitItems(repos, named, now) {
   let w = null;
   try { w = macosWait(); } catch { return []; }
-  const slug = w && leaseTrialHome(repos);
+  const slug = w && machineHome(repos, now);
   if (!slug || (named && named.slug !== slug)) return [];
   const r = machineRow(repos, slug);
   return [{ r, dir: deskHome(), t: { key: MACOS_WAIT }, item: { kind: MACOS_WAIT, repoLevel: true,
@@ -2395,7 +2395,7 @@ function macosWaitItems(repos, named) {
     since: timeOf(w.since) } }];
 }
 // The wait's item as this list counts it (machineCount). -> { slug, shown, putOff }, or null
-export const macosWaitCount = (repos) => machineCount(macosWaitItems(repos, null)[0]);
+export const macosWaitCount = (repos, now = Date.now()) => machineCount(macosWaitItems(repos, null, now)[0]);
 
 // ---- the end of the lease trial (leases.mjs trialOf): one item for the machine --------------------
 // Once a trial has run TRIAL_DAYS and a kind is still in shadow, the person decides which kinds turn
@@ -2421,6 +2421,9 @@ export function leaseTrialAsk(now = Date.now()) {
 // desk-q and this list both take it from every loaded repo. -> its slug, or null.
 const readable = (b) => !b.error && b.q;
 export const leaseTrialHome = (repos) => (shownRepos(repos, false).find(readable) ?? shownRepos(repos, true).find(readable) ?? repos.find(readable))?.slug ?? null;
+// A machine item's home slug (leaseTrialHome). A list for one repo loads only that repo (loadRepos'
+// `others`), but the home is the machine's, so it is then taken from a full load.
+const machineHome = (repos, now) => leaseTrialHome(repos.some((b) => b.machine?.others?.length) ? loadRepos(now) : repos);
 // The lease-kinds row with `on` kinds set on and every other kind as it is now.
 const leaseRow = (modes, on) => LEASE_KINDS.map((k) => `${k}=${on.includes(k) ? 'on' : modes[k]}`).join(',');
 // Each answer: the kinds it turns on. -> { <action>: kinds }.
@@ -2431,8 +2434,7 @@ function trialChoices(a) {
 function leaseTrialItems(repos, named, now) {
   const a = leaseTrialAsk(now);
   if (!a) return [];
-  // A list for one repo loads only that repo (loadRepos' `others`), but the home is the machine's.
-  const slug = leaseTrialHome(repos.some((b) => b.machine?.others?.length) ? loadRepos(now) : repos);
+  const slug = machineHome(repos, now);
   if (!slug || (named && named.slug !== slug)) return [];
   const r = machineRow(repos, slug);
   const dm = (t) => dayAndTime(t).split(' ').slice(1, 3);
@@ -3432,7 +3434,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   for (const s of trustItems(inScope, word ? inScope : null)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of pageItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of leaseTrialItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
-  for (const s of macosWaitItems(repos, named)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
+  for (const s of macosWaitItems(repos, named, now)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of askItems(scope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   for (const s of proposalItems(inScope)) repoItem(s.r, s.t, s.item, s.item.since, s.dir);
   // A PR no ticket owns waiting on its requested reviewer is listed in `waiting`, never as the person's item.

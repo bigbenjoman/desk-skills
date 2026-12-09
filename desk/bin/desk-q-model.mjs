@@ -4396,7 +4396,7 @@ const needsYouSkill = () => existsSync(join(skillsDir(), 'desk-needs-you', 'SKIL
 // put off as it lists it. Each row is counted once per call of this, so the header, the table, the key
 // line and the JSON drawn from one call agree. -> (r) -> needsCount's figures
 function homeNeeds(repos, now) {
-  const machine = [leaseTrialCount(repos, now), macosWaitCount(repos)].filter(Boolean);
+  const machine = [leaseTrialCount(repos, now), macosWaitCount(repos, now)].filter(Boolean);
   const seen = new Map();
   return (r) => {
     if (!seen.has(r.slug)) {

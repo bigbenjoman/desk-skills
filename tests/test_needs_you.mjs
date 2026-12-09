@@ -5336,6 +5336,11 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   t('DS-1429 AC3 it says how long, the reason and the shard', i?.need,
     `desk is 13h 0m behind main, installed at ${base.slice(0, 12)} and waiting on macOS: the macOS lane failed: macOS shard 1/4 timed out at 40 min in run 702 on dddddddddddd, so merged fixes do not run on this machine. Fix what stops that shard, then run it again (gh workflow run nightly-macos.yml --ref main), and say done`);
   t('DS-1429 AC3 desk-q counts it once, in that row', JSON.stringify(NY.macosWaitCount(scope)), JSON.stringify({ slug: i?.r.slug, shown: 1, putOff: 0 }));
+  // A list for one repo loads only that repo, so the home is still taken from every repo, as the trial's is.
+  const other = scope.find((b) => !b.error && b.q && b.slug !== i?.r.slug);
+  const inList = (word) => `${NY.collect({ word, reads: null }).items.some((x) => x.kind === 'macos-wait')} ${NY.listItems({ word, reads: null }).items.some((x) => x.kind === 'macos-wait')}`;
+  t('DS-1429 AC3 a list for a repo other than its home leaves the item out, as text and as JSON; its home\'s lists it',
+    `${!!other} ${inList(other?.word)} ${inList(i?.r.word)}`, 'true false false true true');
   const done = N.record({ word: i.r.word, ticket: 'macos-wait', action: 'done' });
   t('DS-1429 AC3 done records nothing and says the next release that installs a newer commit clears it', `${done.ok} ${/goes once the macOS lane passes a newer commit/.test(done.line)} ${waits().length}`, 'true true 1');
   rmSync(rel);
