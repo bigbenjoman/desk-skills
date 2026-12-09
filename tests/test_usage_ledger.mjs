@@ -1,0 +1,342 @@
+// suite: usage ledger (each ended worker session's line in costs/usage.jsonl, the PR roll-up, and the reconciliation across the ledger, the worker log and the use cache)
+// layer: L2
+// covers: desk/bin/usage-ledger.mjs desk/bin/subscription-use.mjs desk/bin/phase0-report.mjs desk/bin/log-tool-calls.mjs
+// recordSessions in process against fixture batches: worker logs (a moved-aside round, a gzipped one, a
+// running one, one resumed in the same log), start records, and a month of fixture transcripts under a
+// login's projects folder, each batch with its own ledger file. Scratch state only.
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
+import { scratch } from './scratch.mjs';
+
+const T = scratch('desk-usageledger-');
+for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_)/.test(k) || k === 'CLAUDE_CODE_SESSION_ID') delete process.env[k];
+Object.assign(process.env, { HOME: join(T, 'home'), DESK_HOME: join(T, 'desk'), DESK_CONFIG_ROOT: join(T, 'cfg') });
+mkdirSync(join(T, 'home'), { recursive: true });
+
+const U = await import('../desk/bin/usage-ledger.mjs');
+const { ledgerPaths } = await import('../desk/bin/ticket-ledger.mjs');
+const { readUse } = await import('../desk/bin/subscription-use.mjs');
+const { spawnLine: phase0SpawnLine } = await import('../desk/bin/phase0-report.mjs');
+const { NO_RESULT_WHY } = await import('../desk/bin/worker-cost.mjs');
+
+let fails = 0;
+const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
+const j = JSON.stringify;
+const write = (f, text) => { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); };
+const jsonl = (events) => events.map((e) => `${JSON.stringify(e)}\n`).join('');
+const at = (d, hm) => `2026-11-${d}T${hm}:00.000Z`;
+const setTime = (f, iso) => utimesSync(f, new Date(iso), new Date(iso));
+const OPUS = 'claude-opus-5-5';
+
+// A worker log's events: its start, init, a rate-limit reading, what it says or calls, and its result.
+const spawnEv = (session, iso, stage = '0', effort = 'high') => ({ type: 'desk_spawn', session, stage, model: 'default', effort, at: iso });
+const initEv = (session) => ({ type: 'system', subtype: 'init', session_id: session, model: OPUS });
+const rateEv = (five, seven) => ({ type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { five_hour: { utilization: five, resetsAt: 1795000000 }, seven_day: { utilization: seven, resetsAt: 1795500000 } } } });
+const say = (id, text) => ({ type: 'assistant', message: { id, model: OPUS, content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 } } });
+const call = (id, tool) => ({ type: 'assistant', message: { id, model: OPUS, content: [tool], usage: { input_tokens: 1, output_tokens: 1 } } });
+const finderCall = { type: 'tool_use', id: 'tu1', name: 'Task', input: { subagent_type: 'lena-code-reviewer', prompt: 'review' } };
+const codexCall = { type: 'tool_use', id: 'tu2', name: 'Bash', input: { command: 'node ~/.claude/desk/bin/desk-codex.mjs finder --pr 42' } };
+const codexDone = { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu2', content: 'no findings' }] } };
+const resultEv = (session, { input = 100, output = 200, read = 3000, write: w = 700 } = {}) => ({ type: 'result', subtype: 'success', session_id: session, total_cost_usd: 1, duration_ms: 1000,
+  modelUsage: { [OPUS]: { inputTokens: input, outputTokens: output, cacheReadInputTokens: read, cacheCreationInputTokens: w } } });
+
+// A batch: its queue, its state folder and its own ledger file (the use cache's folder).
+let n = 0;
+const batch = (tickets) => {
+  const dir = join(T, `b${++n}`);
+  const queue = join(dir, 'q', 'queue.json');
+  write(queue, JSON.stringify({ version: 1, tickets }));
+  return { queue, state: join(dir, 'state'), ledger: dirname(queue), usage: join(dir, 'costs', 'usage.jsonl') };
+};
+const log = (b, name, events, iso, gz = false) => {
+  const f = join(b.state, 'logs', name);
+  write(f, gz ? gzipSync(jsonl(events)) : jsonl(events));
+  setTime(f, iso);
+  return f;
+};
+// A start record as spawn-worker.sh appends it (phase0-report.mjs spawnLine), less what the ledger never reads.
+const record = (b, key, fields) => {
+  const f = join(b.state, 'workers', `${key}.runs.jsonl`);
+  mkdirSync(dirname(f), { recursive: true });
+  appendFileSync(f, `${JSON.stringify({ ticket: key, model: 'default', effort: 'high', ...fields })}\n`);
+};
+const login = () => ({ name: 'work', account: 'worker@example.com' });
+const codexReads = () => [{ login: { name: 'codex-a' }, reading: { five_hour: { used: 12 }, seven_day: { used: 40 }, at: 1 } },
+  { login: { name: 'codex-b' }, reading: { five_hour: { used: 3 }, seven_day: { used: 9 }, at: 1 } }];
+const goReads = () => [{ login: { name: 'go-1' }, reading: { five_hour: { used: 50 }, seven_day: { used: 70 }, monthly: { used: 90 }, at: 2 } },
+  { login: { name: 'go-2' }, reading: { five_hour: { used: 5 }, seven_day: { used: 20 }, monthly: { used: 61 }, at: 2 } }];
+const readers = { codex: codexReads, go: goReads };
+const recordAll = (b, o = {}) => U.recordSessions(b.state, { queue: b.queue, path: b.usage, loginFor: login, readers, experts: ['energy-trader'], ...o });
+const lines = (b) => U.readLines(U.readUsageLog(b.usage));
+const usageEvents = (b) => U.readUsageLog(b.usage).length;
+
+// ---- AC1, AC2: one line per ended session, with what it ran on ----------------------------------
+const b1 = batch({
+  'DS-1': { key: 'DS-1', lane: 'A', state: 'done', result: { pr: 42 } },
+  'DS-2': { key: 'DS-2', lane: 'A', state: 'running' },
+});
+log(b1, 'DS-1.log.round1.gz', [spawnEv('s-a', at('10', '08:00')), initEv('s-a'), rateEv(0.1, 0.4), say('m1', 'AUTOPILOT_STAGE: 2/9 plan'), call('m2', finderCall),
+  say('m3', 'AUTOPILOT_STAGE: 4/9 verify'), rateEv(0.2, 0.42), resultEv('s-a')], at('10', '09:00'), true);
+log(b1, 'DS-1.log', [spawnEv('s-b', at('10', '10:00'), '5'), initEv('s-b'), say('m4', 'AUTOPILOT_STAGE: 9/9 done'), say('m5', 'AUTOPILOT_DONE: shipped'), resultEv('s-b', { input: 10 })], at('10', '11:00'));
+// DS-2's earlier round ended; its current one is still running and gets no line yet.
+log(b1, 'DS-2.log.round1', [spawnEv('s-c', at('10', '08:00')), initEv('s-c'), say('m6', 'AUTOPILOT_PARK: which way?'), resultEv('s-c')], at('10', '08:30'));
+log(b1, 'DS-2.log', [spawnEv('s-d', at('10', '09:00'), 'resume'), initEv('s-d'), say('m7', 'working')], at('10', '09:30'));
+record(b1, 'DS-1', { at: at('10', '08:00'), session: 's-a', stage: '0', effort: 'high' });
+record(b1, 'DS-1', { at: at('10', '10:00'), session: 's-b', stage: '5', effort: 'medium' });
+record(b1, 'DS-2', { at: at('10', '08:00'), session: 's-c', stage: '0' });
+t('the writer reports nothing when it writes', j(await recordAll(b1)), '[]');
+const l1 = lines(b1);
+t('AC1: one line per ended session, by repo, ticket and session; a running session has none yet', j(l1.map((l) => [l.repo, l.ticket, l.session])), j([['q', 'DS-1', 's-a'], ['q', 'DS-1', 's-b'], ['q', 'DS-2', 's-c']]));
+const a = l1[0];
+t('AC2: the line names its batch, caller, start kind, start stage and the stage it reached', j([a.batch, a.caller, a.start, a.start_stage, a.stage]), j([null, 'worker', 'fresh', '0', '4/9']));
+// The token log's line (PR #1697 token-log.mjs roundLine): { v, at, repo, batch, ticket, session, round,
+// caller, model, tokens, models?, usd, preflight_usd, ms }, a standing batch null, read only with an `at`.
+const TOKEN_LOG_KEYS = ['v', 'at', 'repo', 'batch', 'ticket', 'session', 'round', 'caller', 'model', 'tokens', 'usd', 'preflight_usd', 'ms'];
+t('the line is a superset of the token log\'s, with a readable `at`', j([TOKEN_LOG_KEYS.filter((k) => !(k in a)), Number.isFinite(Date.parse(a.at))]), j([[], true]));
+t('its round, cost, time and tokens by model as the token log reads them', j([a.round, l1[1].round, a.usd, a.ms, a.preflight_usd, a.models]), j([1, 2, 1, 1000, 0, { [OPUS]: 4000 }]));
+t('AC2: the finder agents it ran, the model and effort that ran, and its login and account', j([a.finders, a.model, a.effort, a.login, a.account]), j([['lena-code-reviewer'], OPUS, 'high', 'work', 'worker@example.com']));
+t('AC2: its tokens by type, fresh input apart from the cache', j(a.tokens), j({ input: 100, output: 200, cache_read: 3000, cache_write: 700 }));
+t('AC2: the usage windows at its start and its end', j([a.windows.start.five_hour.utilization, a.windows.start.seven_day.utilization, a.windows.end.five_hour.utilization, a.windows.end.seven_day.utilization]), j([0.1, 0.4, 0.2, 0.42]));
+t('AC2: a session with no finders and no reading says so as null', j([l1[1].finders, l1[1].windows.start, l1[1].effort, l1[1].start_stage]), j([null, null, 'medium', '5']));
+// DS-1448: windowEvents also keeps an event of other windows alone (the overage window); it is no
+// 5-hour or 7-day reading, so it never stands as a run's start or end window.
+const overageEv = { type: 'rate_limit_event', rate_limit_info: { unifiedWindows: { seven_day_overage_included: { utilization: 0.5, resetsAt: 1795500000 } } } };
+const ends = U.runFacts(jsonl([overageEv, rateEv(0.1, 0.4), rateEv(0.2, 0.42), overageEv])).windows;
+t('DS-1448: an event of other windows alone is not a run\'s start or end reading', j([ends.start?.five_hour?.utilization, ends.end?.seven_day?.utilization]), j([0.1, 0.42]));
+t('the lines are kept in the ledger file beside the use cache, not in the ticket ledger', j([existsSync(b1.usage), existsSync(ledgerPaths(b1.ledger).events)]), j([true, false]));
+
+// ---- AC7: the writer run again adds nothing --------------------------------------------------------
+const before = usageEvents(b1);
+await recordAll(b1);
+await recordAll(b1);
+t('AC7: run again over the same logs, no second line is added', `${before} ${usageEvents(b1)}`, '3 3');
+// The running session ends: the next run writes its line, and only that one.
+log(b1, 'DS-2.log', [spawnEv('s-d', at('10', '09:00'), 'resume'), initEv('s-d'), say('m7', 'working'), resultEv('s-d')], at('10', '10:30'));
+const q1 = JSON.parse(readFileSync(b1.queue, 'utf8'));
+q1.tickets['DS-2'].state = 'parked';
+write(b1.queue, JSON.stringify(q1));
+await recordAll(b1);
+t('AC1: once a session ends its line is written, the others not again', `${usageEvents(b1)} ${lines(b1).find((l) => l.session === 's-d')?.start}`, '4 resume');
+
+// A session stopped at the usage limit waits to resume in the same log: its line is written at the stop,
+// and once the resumed session ends again the line is read again, one line still, with all of its usage.
+{
+  const b = batch({ 'DS-9': { key: 'DS-9', lane: 'A', state: 'triaged', resume: 'usage' } });
+  const first = [spawnEv('s-r', at('13', '08:00')), initEv('s-r'), say('r1', 'AUTOPILOT_STAGE: 3/9 build'), resultEv('s-r', { input: 100 })];
+  log(b, 'DS-9.log', first, at('13', '09:00'));
+  await recordAll(b);
+  t('AC1: a session stopped to resume later has its line at the stop', j(lines(b).map((l) => [l.run, l.tokens.input, l.stopped_mid])), j([['s-r@2026-11-13T08:00:00.000Z', 100, true]]));
+  log(b, 'DS-9.log', [...first, spawnEv('s-r', at('13', '14:00'), 'resume'), initEv('s-r'), say('r2', 'AUTOPILOT_DONE: shipped'), resultEv('s-r', { input: 400 })], at('13', '15:00'));
+  const q = JSON.parse(readFileSync(b.queue, 'utf8'));
+  Object.assign(q.tickets['DS-9'], { state: 'done', resume: null });
+  write(b.queue, JSON.stringify(q));
+  await recordAll(b);
+  await recordAll(b);
+  t('AC1: resumed in the same log and ended again, its one line is read again, then not again', j([lines(b).map((l) => [l.tokens.input, l.stopped_mid]), usageEvents(b)]), j([[[400, false]], 2]));
+  const r = U.reconcile({ lines: lines(b), logs: U.logsByRun(b.state, b.queue) });
+  t('AC9: the resumed session\'s line matches its worker log', r.ok, true);
+}
+
+// ---- AC3, AC4: a ticket on lever arms, an escalation, a model fallback, Stage 7, stopping mid-stage ----
+const arms = { set: ['worker-model'], arms: { 'worker-model': 'on' }, values: { 'worker-model': 'sonnet' } };
+const b2 = batch({ 'DS-3': { key: 'DS-3', lane: 'A', state: 'done', levers: arms } });
+// s-2 is a Stage 7 session on §3b's text model; s-5 one with no text model set, so on the drawn model.
+const runs = [['s-1', '0', { model: 'sonnet' }], ['s-2', '7', { model: 'opus' }], ['s-3', 'task', { escalate: 'fable' }], ['s-4', '0', { model_fallback: 'sonnet', model_fallback_why: 'the CLI rejected it' }], ['s-5', '7', { model: 'sonnet' }]];
+runs.forEach(([s, stage, extra], i) => {
+  const hh = String(8 + i).padStart(2, '0');
+  // s-1 says done; s-2 parks; s-3 and s-4 end part way through a stage (a handoff, a kill).
+  const end = i === 0 ? [say(`d${i}`, 'AUTOPILOT_DONE: ok')] : i === 1 ? [say(`d${i}`, 'AUTOPILOT_PARK: ask')] : [];
+  log(b2, `DS-3.log.round${i + 1}`, [spawnEv(s, at('11', `${hh}:00`), stage), initEv(s), say(`x${i}`, 'AUTOPILOT_STAGE: 3/9 build'), ...end, ...(i === 3 ? [] : [resultEv(s)])], at('11', `${hh}:30`));
+  record(b2, 'DS-3', { at: at('11', `${hh}:00`), session: s, stage, ...extra });
+});
+await recordAll(b2);
+const by = Object.fromEntries(lines(b2).map((l) => [l.session, l]));
+t('AC3: a start on its drawn arm records it applied', j([by['s-1']?.arms, by['s-1']?.arm_applied, by['s-1']?.arm_why]), j([{ 'worker-model': 'on' }, true, null]));
+t('AC3: a Stage 7 start runs on the text model, not the arm', j([by['s-2']?.arm_applied, by['s-2']?.arm_why]), j([false, 'stage7-text-model']));
+t('AC3: a Stage 7 start with no text model set ran on the arm', j([by['s-5']?.arm_applied, by['s-5']?.arm_why]), j([true, null]));
+t('AC3: an escalation step runs on its own model, not the arm', j([by['s-3']?.arm_applied, by['s-3']?.arm_why]), j([false, 'escalation']));
+t('AC3: a model fallback ran the row\'s model, not the arm', j([by['s-4']?.arm_applied, by['s-4']?.arm_why]), j([false, 'model-fallback']));
+t('AC3: a ticket on no arm records none', j(U.armOf({ levers: { set: [] } }, null)), j({ arms: null, applied: null, why: null }));
+t('AC4: an escalation sets the escalated flag and names its step', j([by['s-3']?.escalated, by['s-3']?.escalation, by['s-1']?.escalated]), j([true, 'fable', false]));
+t('AC4: a session that said neither done nor parked stopped mid-stage', j(['s-1', 's-2', 's-3', 's-4', 's-5'].map((s) => by[s]?.stopped_mid)), j([false, false, true, true, true]));
+t('AC4: a session killed with no result event has null tokens and why, never 0', j([by['s-4']?.tokens, by['s-4']?.why]), j([null, NO_RESULT_WHY]));
+t('AC4: a start record carries the escalation step spawn-worker.sh passes', JSON.parse(phase0SpawnLine({ ticket: 'DS-3', session: 's', escalate: 'fable', installed: null, levers: { on: [], unknown: [] }, claude: null, fingerprints: { fp: null, missing: [] } })).escalate, 'fable');
+
+// A cloud session leaves no log here and gets no line: no lever reaches it, and its capture is DS-1445's.
+{
+  const b = batch({ 'DS-8': { key: 'DS-8', lane: 'A', state: 'done', levers: arms, cloud: { session: 'cse_1' } } });
+  await recordAll(b);
+  t('AC3: a cloud session gets no line here', lines(b).length, 0);
+}
+
+// ---- AC2: every finder seat a review dispatched ---------------------------------------------------------
+{
+  const b = batch({ 'DS-7': { key: 'DS-7', lane: 'A', state: 'done' } });
+  const agent = (id, input) => call(id, { type: 'tool_use', id: `t-${id}`, name: 'Agent', input });
+  log(b, 'DS-7.log.round1', [spawnEv('f-1', at('14', '08:00')), initEv('f-1'),
+    agent('a1', { subagent_type: 'general-purpose', description: 'Correctness finder', prompt: 'You run the brief of lena-code-reviewer: read agents/lena-code-reviewer.md.' }),
+    agent('a2', { subagent_type: 'general-purpose', prompt: 'Read desk-kiss Phases 2-5 and report what should not exist.' }),
+    agent('a3', { subagent_type: 'general-purpose', prompt: 'Invoke the energy-trader skill and review the diff.' }),
+    agent('a4', { subagent_type: 'bea-business-analyst', prompt: 'requirements' }),
+    agent('a5', { subagent_type: 'general-purpose', prompt: 'Explore the repo.' }),
+    call('c9', codexCall), codexDone, resultEv('f-1')], at('14', '08:30'));
+  await recordAll(b);
+  t('AC2: a fallback, the simplicity seat, a domain seat and the Codex finder are finders too; Bea and other agents are not', j(lines(b)[0]?.finders), j(['codex', 'domain:energy-trader', 'lena-code-reviewer', 'simplicity']));
+  t('AC2: the domain skills are §4 Review domain experts\' rows', j(U.reviewExperts(['apps/api/pricing/**: energy-trader', 'none'])), j(['energy-trader']));
+}
+
+// ---- AC5: a Codex review, a Codex start, an OpenCode Go start --------------------------------------
+const b3 = batch({ 'DS-4': { key: 'DS-4', lane: 'A', state: 'done', login: { name: 'work', go: { n: 2, name: 'go-2' } } } });
+const codexOn = { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu2', content: 'desk-codex: on Codex login codex-b\nno findings' }] } };
+log(b3, 'DS-4.log.round1', [spawnEv('g-1', at('12', '08:00')), initEv('g-1'), call('c1', codexCall), codexOn, resultEv('g-1')], at('12', '08:30'));
+log(b3, 'DS-4.log.round2', [spawnEv('g-2', at('12', '09:00')), initEv('g-2'), resultEv('g-2')], at('12', '09:30'));
+log(b3, 'DS-4.log.round3', [spawnEv('g-3', at('12', '10:00')), initEv('g-3'), resultEv('g-3')], at('12', '10:30'));
+log(b3, 'DS-4.log.round4', [spawnEv('g-4', at('12', '11:00')), initEv('g-4'), resultEv('g-4')], at('12', '11:30'));
+record(b3, 'DS-4', { at: at('12', '08:00'), session: 'g-1', stage: '4b', runner: 'claude' });
+record(b3, 'DS-4', { at: at('12', '09:00'), session: 'g-2', stage: '0', runner: 'claude', endpoint: { provider: 'opencode-go', base_url: 'https://opencode.ai/inference/go/anthropic' } });
+record(b3, 'DS-4', { at: at('12', '10:00'), session: 'g-3', stage: '0', runner: 'codex', subscription: 'codex-a' });
+record(b3, 'DS-4', { at: at('12', '11:00'), session: 'g-4', stage: '0', runner: 'claude' });
+await recordAll(b3);
+const g = Object.fromEntries(lines(b3).map((l) => [l.session, l]));
+t('AC5: a Codex review records the allowance used of the Codex login it ran on', j(g['g-1']?.allowance), j({ codex: [{ name: 'codex-b', five_hour: 3, seven_day: 9, at: 1 }] }));
+t('AC5: an OpenCode Go start records its own subscription\'s allowance used, the monthly window too', j([g['g-2']?.runner, g['g-2']?.allowance]), j(['opencode-go', { 'opencode-go': [{ name: 'go-2', five_hour: 5, seven_day: 20, monthly: 61, at: 2 }] }]));
+t('AC5: a Codex review whose log names no login records every Codex login\'s', j(U.allowanceOf({ runner: 'claude', reviews: [{ seat: 'finder', vendor: 'codex', login: null, n: null }] }, readers).codex.map((x) => x.name)), j(['codex-a', 'codex-b']));
+// desk-codex runs its seat on a Go subscription or a Claude login too, and says which.
+{
+  const b = batch({ 'DS-5': { key: 'DS-5', lane: 'A', state: 'done' } });
+  const said = (id, text) => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: text }] } });
+  const viaGo = { ...codexCall, id: 'tg' };
+  const viaClaude = { ...codexCall, id: 'tc' };
+  log(b, 'DS-5.log.round1', [spawnEv('v-1', at('12', '12:00')), initEv('v-1'), call('vg', viaGo), said('tg', 'desk-codex: on subscription #2 Go Lite\ndesk-codex: vendor opencode-go\nNO FINDINGS'), resultEv('v-1')], at('12', '12:30'));
+  log(b, 'DS-5.log.round2', [spawnEv('v-2', at('12', '13:00')), initEv('v-2'), call('vc', viaClaude), said('tc', 'desk-codex: on subscription #4 Claude Max\ndesk-codex: vendor claude\nNO FINDINGS'), resultEv('v-2')], at('12', '13:30'));
+  record(b, 'DS-5', { at: at('12', '12:00'), session: 'v-1', stage: '4b', runner: 'claude' });
+  record(b, 'DS-5', { at: at('12', '13:00'), session: 'v-2', stage: '4b', runner: 'claude' });
+  const goSubs = () => [{ login: { name: 'go-1', n: 1 }, reading: { five_hour: { used: 50 }, at: 2 } }, { login: { name: 'go-2', n: 2 }, reading: { five_hour: { used: 5 }, at: 2 } }];
+  await recordAll(b, { readers: { codex: codexReads, go: goSubs } });
+  const v = Object.fromEntries(lines(b).map((l) => [l.session, l.allowance]));
+  t('AC5: a review seat a Go subscription ran records that subscription\'s allowance, no Codex one', j(v['v-1']), j({ 'opencode-go': [{ name: 'go-2', five_hour: 5, seven_day: null, at: 2 }] }));
+  t('AC5: a review seat a Claude login ran records no other allowance', v['v-2'], null);
+}
+t('AC5: a Codex start records its own subscription\'s allowance', j([g['g-3']?.runner, g['g-3']?.subscription, g['g-3']?.allowance?.codex?.[0]?.name]), j(['codex', 'codex-a', 'codex-a']));
+t('AC5: a Claude-only session records no other allowance', g['g-4']?.allowance, null);
+
+// ---- AC6: the PR roll-up counts the sessions before the PR opened ------------------------------------
+const rows = U.rollup(lines(b1), { pr: 42 });
+t('AC6: the PR\'s row holds every session of its ticket, those before the PR opened included', j(rows.map((r) => [r.ticket, r.pr, r.sessions, r.unknown])), j([['DS-1', 42, 2, 0]]));
+t('AC6: its tokens add up its sessions\', by type and by model', j([rows[0]?.tokens, rows[0]?.by_model?.[OPUS]?.input, rows[0]?.by_caller?.worker?.output]), j([{ input: 110, output: 400, cache_read: 6000, cache_write: 1400 }, 110, 400]));
+t('AC6: a ticket with no PR has no row', U.rollup(lines(b1)).some((r) => r.ticket === 'DS-2'), false);
+
+// ---- AC9, AC10: each session against its worker log -------------------------------------------------
+const logs1 = U.logsByRun(b1.state, b1.queue);
+const ok1 = U.reconcile({ lines: lines(b1), logs: logs1 });
+t('AC9: each session\'s ledger total matches its worker log result', j([ok1.ok, ok1.sessions.length, ok1.sessions.every((s) => s.ledger === s.log)]), j([true, 4, true]));
+// The log moves on (a session written past its line, or a line read wrong): over 1% apart.
+appendFileSync(join(b1.state, 'logs', 'DS-1.log'), jsonl([resultEv('s-b', { input: 10, read: 3500 })]));
+const bad = U.reconcile({ lines: lines(b1), logs: U.logsByRun(b1.state, b1.queue) });
+t('AC10: a session over 1% apart fails, naming the session and both totals', j([bad.ok, bad.problems.length, /session s-b \(DS-1, run s-b@[^)]+\): ledger 3910 tokens, worker log 4410 tokens/.test(bad.problems[0] ?? '')]), j([false, 1, true]));
+t('within 1% is a match', U.reconcile({ lines: [{ ticket: 'X', session: 's', run: 'r', tokens: { input: 1000, output: 0, cache_read: 0, cache_write: 0 } }], logs: new Map([['r', jsonl([resultEv('s', { input: 1005, output: 0, read: 0, write: 0 })])]]) }).ok, true);
+// The command exits non-zero and names the session and both totals.
+const BIN = fileURLToPath(new URL('../desk/bin/usage-ledger.mjs', import.meta.url));
+const cli = spawnSync(process.execPath, [BIN, 'reconcile', '--month', '2026-11', '--no-month'], { encoding: 'utf8', env: { ...process.env, DESK_QUEUE: b1.queue, DESK_AUTOPILOT_STATE: b1.state, DESK_COST_DIR: dirname(b1.usage) } });
+t('AC10: reconcile exits non-zero naming the session and both totals', j([cli.status, /MISMATCH session s-b .*ledger 3910 tokens, worker log 4410 tokens/.test(cli.stdout)]), j([1, true]));
+const cliOk = spawnSync(process.execPath, [BIN, 'reconcile', '--month', '2026-11', '--no-month'], { encoding: 'utf8', env: { ...process.env, DESK_QUEUE: b2.queue, DESK_AUTOPILOT_STATE: b2.state, DESK_COST_DIR: dirname(b2.usage) } });
+const roll = spawnSync(process.execPath, [BIN, 'rollup', '--pr', '42'], { encoding: 'utf8', env: { ...process.env, DESK_QUEUE: b1.queue, DESK_AUTOPILOT_STATE: b1.state, DESK_COST_DIR: dirname(b1.usage) } });
+t('AC6: the rollup command prints the PR\'s row from the ledger file', j([roll.status, roll.stdout.trim().split('\n').map((l) => JSON.parse(l)).map((r) => [r.ticket, r.pr, r.sessions])]), j([0, [['DS-1', 42, 2]]]));
+t('reconcile exits 0 where every session matches', `${cliOk.status} ${cliOk.stdout.includes('MISMATCH')}`, '0 false');
+
+// ---- AC8: a month of fixture transcripts against the use reading --------------------------------------
+{
+  const b = batch({});
+  const wt = join(T, 'repo-worktrees');
+  const home = join(T, 'login');
+  const projects = join(home, 'projects');
+  const keys = [];
+  const q = { version: 1, tickets: {} };
+  const transcriptOf = (sid, day, k, { input, output, read, write: w }) => {
+    const iso = at(String(day).padStart(2, '0'), '10:00');
+    const lines = [{ type: 'user', sessionId: sid, entrypoint: 'sdk-cli', cwd: join(wt, k), timestamp: iso, message: { role: 'user', content: 'Work the ticket.' } },
+      // Each request logged once per content block, the output growing: counted once, its largest output.
+      { type: 'assistant', requestId: `${sid}-r1`, cwd: join(wt, k), timestamp: iso, message: { id: `${sid}-m1`, model: OPUS, content: [{ type: 'text', text: 'a' }], usage: { input_tokens: input, output_tokens: 1, cache_read_input_tokens: read, cache_creation_input_tokens: w, cache_creation: { ephemeral_1h_input_tokens: w, ephemeral_5m_input_tokens: 0 } } } },
+      { type: 'assistant', requestId: `${sid}-r1`, cwd: join(wt, k), timestamp: iso, message: { id: `${sid}-m1`, model: OPUS, content: [{ type: 'text', text: 'b' }], usage: { input_tokens: input, output_tokens: output, cache_read_input_tokens: read, cache_creation_input_tokens: w, cache_creation: { ephemeral_1h_input_tokens: w, ephemeral_5m_input_tokens: 0 } } } }];
+    const f = join(projects, `-wt-${k}`, `${sid}.jsonl`);
+    write(f, jsonl(lines));
+    setTime(f, iso);
+  };
+  // Twenty sessions over November, a ticket each, every one a worker in the repo's worktrees folder.
+  for (let d = 1; d <= 20; d++) {
+    const k = `M-${d}`, sid = `m-${d}`;
+    const u = { input: 100 * d, output: 50 * d, read: 4000 + d, write: 900 };
+    keys.push(k);
+    q.tickets[k] = { key: k, lane: 'A', state: 'done' };
+    log(b, `${k}.log.round1`, [spawnEv(sid, at(String(d).padStart(2, '0'), '10:00')), initEv(sid), resultEv(sid, u)], at(String(d).padStart(2, '0'), '11:00'));
+    transcriptOf(sid, d, k, u);
+  }
+  // An interactive session in the repo is no worker's: the reading counts it apart.
+  const fi = join(projects, '-repo', 'i-1.jsonl');
+  write(fi, jsonl([{ type: 'user', entrypoint: 'cli', cwd: join(T, 'repo'), timestamp: at('05', '10:00'), message: { role: 'user', content: 'hi' } },
+    { type: 'assistant', requestId: 'i-r1', cwd: join(T, 'repo'), timestamp: at('05', '10:00'), message: { id: 'i-m1', model: OPUS, content: [], usage: { input_tokens: 99999, output_tokens: 1 } } }]));
+  setTime(fi, at('05', '10:00'));
+  write(b.queue, JSON.stringify(q));
+  await recordAll(b);
+  const repo = lines(b)[0]?.repo;
+  const use = readUse({ now: Date.parse(at('25', '12:00')), places: [{ slug: repo, dirs: [join(T, 'repo'), wt] }], claudeDirs: [{ dir: home, projects }], codexDirs: [], worktrees: [wt] });
+  const month = { year: 2026, month: 11 };
+  const r = U.reconcile({ lines: lines(b), logs: U.logsByRun(b.state, b.queue), use, month });
+  t('AC8: the use reading keeps each session\'s tokens and caller', j([Object.keys(use.sessions).length, use.sessions['m-3']?.caller, use.sessions['i-1']?.caller]), j([21, 'worker', 'interactive']));
+  t('AC8: a month of sessions: the ledger\'s total matches the subscription use reading within 1%', j([r.ok, r.month?.ledger > 0, r.month && Math.abs(r.month.ledger - r.month.use) <= 0.01 * r.month.ledger]), j([true, true, true]));
+  t('AC9: every fixture session matches its worker log', j([r.sessions.length, r.sessions.every((s) => s.ledger === s.log)]), j([20, true]));
+  // An OpenCode Go session's transcript sits in its endpoint folder, which the use reading no longer
+  // reads once it has ended: its line is left out of the month, which still matches.
+  const go = { ...lines(b)[0], session: 'go-x', run: 'go-x@1', runner: 'opencode-go', tokens: { input: 50000, output: 0, cache_read: 0, cache_write: 0 } };
+  t('AC8: an endpoint session is not counted against the Claude logins\' reading', U.reconcile({ lines: [...lines(b), go], use, month }).ok, true);
+  // A worker session with no line (a start's preflight, a session still running) is in neither total.
+  transcriptOf('m-99', 21, 'M-99', { input: 90000, output: 0, read: 0, write: 0 });
+  const use2 = readUse({ now: Date.parse(at('25', '12:00')), places: [{ slug: repo, dirs: [join(T, 'repo'), wt] }], claudeDirs: [{ dir: home, projects }], codexDirs: [], worktrees: [wt] });
+  t('AC8: a worker session with no ledger line is in neither month total', j([use2.sessions['m-99']?.caller, U.reconcile({ lines: lines(b), use: use2, month }).ok]), j(['worker', true]));
+  // A session whose transcripts hold more than its line (a line read wrong) leaves the month over 1% apart.
+  transcriptOf('m-5', 5, 'M-5', { input: 90000, output: 250, read: 4005, write: 900 });
+  const use3 = readUse({ now: Date.parse(at('25', '12:00')), places: [{ slug: repo, dirs: [join(T, 'repo'), wt] }], claudeDirs: [{ dir: home, projects }], codexDirs: [], worktrees: [wt] });
+  const r3 = U.reconcile({ lines: lines(b), use: use3, month });
+  t('AC8: a month over 1% apart fails, naming the month and both totals', j([r3.ok, /^month 2026-11: ledger \d+ tokens, subscription use reading \d+ worker tokens/.test(r3.problems[0] ?? '')]), j([false, true]));
+}
+
+// ---- AC11: no ledger figure reaches a PR body, a commit message or a Jira comment ---------------------
+{
+  // The PR body, commit messages and Jira comments are composed by the skills a worker runs and the
+  // scripts they call, none of which can be run here against a ledger: so every tracked file but the
+  // tests, of any kind (skills, agents, hooks, bin/desk-jira, templates), is read for what could carry a
+  // ledger figure. Only the pass, which writes the lines, and the Levers view, whose Trends page renders
+  // on this computer alone (test_levers_page.mjs checks only the local Levers writers render it), import or
+  // run the usage ledger, and only the ticket ledger names its event; the writer's report lines carry no figure.
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  const tracked = spawnSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8' });
+  const all = tracked.stdout.split('\0').filter((f) => f && !f.startsWith('tests/') && f !== 'desk/bin/usage-ledger.mjs')
+    .flatMap((f) => { try { const s = readFileSync(join(root, f), 'utf8'); return s.includes('\0') ? [] : [[f, s]]; } catch { return []; } });
+  t('AC11: the scan reads the tracked files, the Jira client and the skills among them', j([tracked.status, all.some(([f]) => f === 'bin/desk-jira'), all.some(([f]) => f.startsWith('skills/'))]), j([0, true, true]));
+  const importers = all.filter(([, s]) => /(?:from\s+|import\(\s*)['"][^'"]*usage-ledger\.mjs|\bnode\s+['"]?\S*usage-ledger\.mjs/.test(s)).map(([f]) => f);
+  t('AC11: only the pass, which writes the lines, and the local Levers view import or run the usage ledger', j(importers.sort()), j(['desk/bin/levers-view.mjs', 'desk/bin/pass.mjs']));
+  const readers2 = all.filter(([, s]) => s.includes('usage.jsonl')).map(([f]) => f);
+  t('AC11: nothing but the usage ledger names its file', j(readers2), '[]');
+  const failing = await U.recordSessions(join(T, 'none'), { queue: join(T, 'none', 'queue.json'), path: join(T, 'none', 'usage.jsonl'), loginFor: login, readers });
+  t('AC11: a write that fails says so in a fixed line, with no figure of its own', j([failing.length, /^usage ledger: this batch's session lines could not be written \(/.test(failing[0] ?? ''), (failing[0] ?? '').includes('3910')]), j([1, true, false]));
+}
+
+// ---- the PR a ticket opened after some of its sessions ended -------------------------------------
+{
+  const b = batch({ 'DS-6': { key: 'DS-6', lane: 'A', state: 'parked' } });
+  log(b, 'DS-6.log.round1', [spawnEv('u-1', at('15', '08:00')), initEv('u-1'), resultEv('u-1')], at('15', '08:30'));
+  await recordAll(b);
+  const q = JSON.parse(readFileSync(b.queue, 'utf8'));
+  Object.assign(q.tickets['DS-6'], { state: 'done', result: { pr: 77 } });
+  write(b.queue, JSON.stringify(q));
+  log(b, 'DS-6.log.round2', [spawnEv('u-2', at('15', '10:00')), initEv('u-2'), resultEv('u-2')], at('15', '10:30'));
+  await recordAll(b);
+  t('AC6: a session that ended before the PR opened counts to the PR\'s row', j(U.rollup(lines(b)).map((r) => [r.ticket, r.pr, r.sessions])), j([['DS-6', 77, 2]]));
+  t('AC1: lines need no ledger lever: the ticket ledger is never written', existsSync(ledgerPaths(b.ledger).events), false);
+}
+
+console.log(fails ? `${fails} check(s) failed` : 'all checks passed');
+process.exit(fails ? 1 : 0);

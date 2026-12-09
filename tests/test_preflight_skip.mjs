@@ -1,6 +1,6 @@
 // suite: preflight skip (with the lever on, a preflight is skipped on a passed fingerprint and otherwise runs at low effort)
 // layer: L2
-// budget: 80 DS-943 (about 50 whole spawn-worker.sh preflights, each a dozen node starts; 50-81 s on CI before DS-943's cuts)
+// budget: 200 DS-1418 (about 50 whole spawn-worker.sh preflights, each a dozen node starts; 167 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // covers: desk/bin/preflight-fingerprint.mjs desk/bin/spawn-worker.sh desk/bin/preflight-record.mjs desk/bin/model-list.mjs
 // A stub claude on PATH answers the version and account reads from files, and each -p call as the
 // $T/reply file says, recording its argv. A scratch desk home links the real desk/bin beside its own
@@ -369,6 +369,56 @@ say('reply', result(GOOD));
   chmodSync(keyFile, 0o644);
   r = preflight({ AUTOPILOT_MODEL: EP, DESK_CONFIG: OFF });
   t('DS-1200 AC3 a key file open to others refuses the spawn, naming why', [r.status, /the key file .* is open to group or others \(mode 644\)/.test(r.out), /refusing to spawn/.test(r.out)], [1, true, true]);
+}
+
+// DS-1474 AC1 AC2: with cross-vendor reviews (codex-review yes, codex installed, the codex lever on), the
+// preflight probes each §3b Codex review model through desk-codex, and a model the subscription refuses
+// fails the spawn as a configuration fault naming the setting and the role. A fake codex answers as
+// $T/codex-mode says; preflight-lever off, so every preflight runs.
+{
+  const CROSS = join(T, 'cross.md');
+  writeFileSync(CROSS, readFileSync(OFF, 'utf8')
+    .replace('| `autopilot-workers` |', '| `codex-review` | Cross-vendor refutation | `yes` | `yes` |\n| `autopilot-workers` |')
+    .replace('| Phase 0 levers | `none` | `none` |', '| Phase 0 levers | `none` | `codex` |\n| Codex review | `none` | `finder=m-find:medium refuter=m-ref:low timeout=20` |'));
+  writeFileSync(join(T, 'stub', 'codex'), `#!/usr/bin/env bash
+[ "$1" = --version ] && { echo "codex-cli 1.0.0"; exit 0; }
+out=""; prev=""; model=""
+for a in "$@"; do [ "$prev" = --output-last-message ] && out="$a"; [ "$prev" = -m ] && model="$a"; prev="$a"; done
+echo "$model" >> "${T}/codex-calls"
+case "$(cat "${T}/codex-mode")" in
+  ok) echo CODEX_OK > "$out" ;;
+  notfound) [ "$model" = m-find ] && { echo "ERROR: model not found: m-find" >&2; exit 1; }; echo CODEX_OK > "$out" ;;
+  catalog) echo "error: the model is not in catalog" >&2; exit 1 ;;
+  limit) echo "You've hit your usage limit." >&2; exit 1 ;;
+esac
+`);
+  chmodSync(join(T, 'stub', 'codex'), 0o755);
+  say('reply', result(GOOD.replace('CODEX=BLOCKED', 'CODEX=OK')));
+  const probed = (m) => { say('codex-mode', m); rmSync(join(T, 'codex-calls'), { force: true }); rmSync(join(T, 'state', 'codex-probe.json'), { force: true }); return preflight({ DESK_CONFIG: CROSS, DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md') }); };
+  const codexCalls = () => (existsSync(join(T, 'codex-calls')) ? readFileSync(join(T, 'codex-calls'), 'utf8').trim().split('\n').sort() : []);
+  r = probed('ok');
+  t('DS-1474 AC1 the preflight probes each configured codex review model, and passes', [r.status, r.passed, codexCalls(), /CODEXM probe +ok/.test(r.out)], [0, true, ['m-find', 'm-ref'], true]);
+  r = probed('notfound');
+  t('DS-1474 AC1 AC2 a model not found refuses the spawn, naming the setting and the finder role', [r.status, /CODEXM FAIL +\(config fault: config §3b Codex review \(codex-models\) finder model m-find is not servable/.test(r.out), /refuter model/.test(r.out), /refusing to spawn/.test(r.out)], [1, true, false, true]);
+  r = probed('catalog');
+  t('DS-1474 AC1 AC2 a model not in catalog names each role refused', [r.status, /finder model m-find is not servable/.test(r.out), /refuter model m-ref is not servable/.test(r.out)], [1, true, true]);
+  r = probed('limit');
+  t('DS-1474 a probe failing for any other reason is the review\'s to meet: the spawn goes ahead, saying so', [r.status, r.passed, /CODEXM skipped +\(desk-codex probe exited 1/.test(r.out)], [0, true, true]);
+  // With the preflight lever on, a pass stands only for the Codex review row it probed.
+  const CROSS_ON = join(T, 'cross-on.md');
+  writeFileSync(CROSS_ON, readFileSync(CROSS, 'utf8').replace('| `none` | `codex` |', '| `none` | `preflight` `codex` |'));
+  rmSync(record, { force: true });
+  say('codex-mode', 'ok');
+  const onLever = (cfg) => preflight({ DESK_CONFIG: cfg, DESK_SUBSCRIPTIONS: join(T, 'no-subscriptions.md') });
+  r = onLever(CROSS_ON);
+  t('DS-1474 AC1 preflight lever on: the first preflight probes the models and passes', [r.status, r.passed, r.skipped], [0, true, false]);
+  t('DS-1474 the same row again: skipped on its fingerprint', onLever(CROSS_ON).skipped, true);
+  const CROSS_ON2 = join(T, 'cross-on2.md');
+  writeFileSync(CROSS_ON2, readFileSync(CROSS_ON, 'utf8').replace('finder=m-find:medium', 'finder=m-other:medium'));
+  r = onLever(CROSS_ON2);
+  t('DS-1474 AC1 a changed Codex review row is not skipped: the preflight runs and probes it', [r.status, r.skipped, /CODEXM probe +ok/.test(r.out)], [0, false, true]);
+  say('reply', result(GOOD));
+  rmSync(join(T, 'stub', 'codex'));
 }
 
 console.log(fails ? `${fails} failed` : 'all passed');

@@ -1,6 +1,6 @@
 // suite: batch (start, discard and archive a feature batch)
 // layer: L2
-// budget: 45 DS-943 (every check runs batch.mjs or plan-batch.mjs against a real repo and bare origin; 34-36 s on CI)
+// budget: 350 DS-1418 (every check runs batch.mjs or plan-batch.mjs against a real repo and bare origin; 290 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 // batch.mjs against a scratch repo with a bare origin, a throwaway HOME and DESK_HOME: start refuses a
 // second batch, a second live feature batch and a bad base; discard removes an unstarted batch and
 // deletes its branch only when main has all of it; the archive check moves a done-with batch under
