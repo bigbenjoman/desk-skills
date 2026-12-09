@@ -15,7 +15,8 @@
 // said): `at` is when it last wrote one. A record older than STALL_MS is a PR the driver no longer looks
 // at, so nothing in it accounts for the PR. With no record kept at all (`said` null: no driver running
 // here), the driver's log, oldest first, stands in for it: its latest line naming the PR.
-import { prStatusOf, keyPattern } from '../batch-state.mjs';
+import { prStatusOf, namedFirst, recordedPrs } from '../batch-state.mjs';
+import { prNames } from '../recoveries.mjs';
 import { statusOfView } from './pr-status.mjs';
 
 export const STALL_MS = 15 * 60 * 1000;
@@ -33,19 +34,19 @@ const accounts = (lines, head) => lines.some((l) => ACCOUNTED.test(l) && ofHead(
 // UNKNOWN are not ready, and are left to the driver's own holds.
 const MERGEABLE = new Set(['CLEAN', 'HAS_HOOKS', 'UNSTABLE']);
 
-const prsOf = (t) => [t?.result?.pr, t?.cloud?.pr, t?.draft_pr].map(Number).filter((n) => Number.isInteger(n) && n > 0);
-// The ticket an open PR of the driver's list is: one recording its number or on its branch, else the
-// first whose key its title or head names.
-function ownerOf(p, tickets) {
+// The ticket an open PR of the driver's list is, as merge-driver.sh prs gives it: one recording its
+// number or on its branch; else one with no branch that its title or head names, or one none of whose
+// recorded PRs is in the list whose key is the first of its family the PR names (namedFirst).
+function ownerOf(p, tickets, listed) {
   const n = Number(p?.number);
-  return tickets.find((t) => prsOf(t).includes(n) || (t.branch && t.branch === p.headRefName))
-    ?? tickets.find((t) => new RegExp(keyPattern(String(t.key))).test(`${p.title ?? ''} ${p.headRefName ?? ''}`));
+  return tickets.find((t) => recordedPrs(t).includes(n) || (t.branch && t.branch === p.headRefName))
+    ?? tickets.find((t) => (!t.branch ? prNames(t.key)(p) : !recordedPrs(t).some((x) => listed.has(x)) && namedFirst(t.key, p)));
 }
 
 // -> { seen, stalls: [{ key, pr, head, since, last }] }. `tickets` the queue's, `prs` the driver's last
-// open-PR list, `said` as above, `log` the driver log's lines oldest first (its rotated copy, then the
-// live one), `now` epoch ms.
-export function mergeStalls({ tickets, prs = [], said = null, seen = {}, log = [], now = Date.now(), green }) {
+// open-PR list, of which only the PRs into `base` (the batch's) are the driver's, `said` as above, `log`
+// the driver log's lines oldest first (its rotated copy, then the live one), `now` epoch ms.
+export function mergeStalls({ tickets, prs = [], base = null, said = null, seen = {}, log = [], now = Date.now(), green }) {
   const next = {}, stalls = [];
   const lines = log.filter(Boolean);
   const holdingAll = lines.slice(-LOOP_TAIL).some((l) => LOOP_HOLD.test(l));
@@ -55,10 +56,12 @@ export function mergeStalls({ tickets, prs = [], said = null, seen = {}, log = [
     const s = prStatusOf(t);
     if (!t.merged_at && ready(s)) found.set(Number(s.pr), { key: t.key, s });
   }
-  for (const p of Array.isArray(prs) ? prs : []) {
+  const list = Array.isArray(prs) ? prs : [];
+  const listed = new Set(list.map((p) => Number(p?.number)));
+  for (const p of list) {
     const n = Number(p?.number);
-    if (!Number.isInteger(n) || found.has(n)) continue;
-    const t = ownerOf(p, tickets);
+    if (!Number.isInteger(n) || found.has(n) || (base && p.baseRefName !== base)) continue;
+    const t = ownerOf(p, tickets, listed);
     // A PR the pass has since read closed or merged is no longer the driver's to merge.
     if (!t || (Number(t.pr_status?.pr) === n && t.pr_status.state !== 'OPEN')) continue;
     const s = statusOfView({ ...p, state: 'OPEN' }, n);

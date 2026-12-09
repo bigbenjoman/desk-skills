@@ -55,17 +55,20 @@ const hhmm = (ms) => `${new Date(ms).toISOString().slice(11, 19)}Z`;
 }
 // ---- AC3: a ready PR its ticket's status does not show, from the driver's own open list ----------------
 {
-  const view = (number, fields = {}) => ({ number, title: 'a change', headRefName: 'claude/x', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: HEAD, statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }], ...fields });
+  const view = (number, fields = {}) => ({ number, title: 'a change', headRefName: 'claude/x', baseRefName: 'main', isDraft: false, mergeStateStatus: 'CLEAN', headRefOid: HEAD, statusCheckRollup: [{ __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }], ...fields });
   const tickets = [
     { key: 'DS-2', state: 'running', cloud: { pr: 2376 }, result: null },
     { key: 'DS-3', state: 'done', branch: 'fix/DS-3', result: null },
     { key: 'DS-4', state: 'done', cloud: { pr: 2380 }, result: null, pr_status: { pr: 2380, state: 'MERGED' } },
   ];
-  const prs = [view(2376), view(2379, { title: 'fix(DS-3): the widget', headRefName: 'claude/fix-widget' }), view(2380), view(2390, { title: 'not a batch ticket' }), view(2391, { title: 'DS-3 too', isDraft: true })];
-  const first = mergeStalls({ tickets, prs, now: NOW, green });
-  t('AC3 a ready PR recorded only under cloud.pr, or named only by its title, is watched; a merged, an unowned and a draft one are not', j(Object.keys(first.seen)), j(['2376', '2379']));
-  const r = mergeStalls({ tickets, prs, seen: first.seen, now: NOW + STALL_MS, green });
+  const prs = [view(2376), view(2379, { title: 'fix(DS-3): the widget', headRefName: 'claude/fix-widget' }), view(2380), view(2390, { title: 'not a batch ticket' }), view(2391, { title: 'DS-3 too', isDraft: true }),
+    view(2392, { title: 'fix(DS-9): follows DS-3' }), view(2393, { title: 'fix(DS-3): into a feature', baseRefName: 'feature/x' })];
+  const first = mergeStalls({ tickets, prs, base: 'main', now: NOW, green });
+  t('AC3 a ready PR recorded only under cloud.pr, or named only by its title, is watched; a merged, an unowned, a draft, another ticket\'s and another base\'s are not', j(Object.keys(first.seen)), j(['2376', '2379']));
+  const r = mergeStalls({ tickets, prs, base: 'main', seen: first.seen, now: NOW + STALL_MS, green });
   t('AC3 each is a stall under its ticket after 15 minutes', j(r.stalls.map((x) => [x.pr, x.key])), j([[2376, 'DS-2'], [2379, 'DS-3']]));
+  const recorded = mergeStalls({ tickets: [{ ...tickets[1], result: { pr: 2394 } }], prs: [...prs, view(2394, { headRefName: 'claude/y', isDraft: true })], base: 'main', now: NOW, green });
+  t('AC3 a ticket whose recorded PR is open is not given another PR its title names, as the driver does not', j(Object.keys(recorded.seen)), j([]));
 }
 // ---- what is not ready is never kept --------------------------------------------------------------
 {

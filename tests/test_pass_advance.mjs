@@ -128,8 +128,11 @@ t('a local worker on a cloud ticket\'s PR, as its spawn leaves it (no result), i
   t('DS-1468 AC2 a DONE naming no PR is recorded on the PR its branch has open', onBranch.find((a) => a.type === 'done')?.pr, '34');
   const none = advance(snap(ticket('D'), logOf('D', bare, [said(bare), RESULT])), { 'open-pr': '' });
   t('DS-1468 AC2 with no PR open on its branch it is recorded done with none', none.find((a) => a.type === 'done')?.pr, null);
-  const named = advance(snap(ticket('D'), logOf('D', bare, [said(bare), RESULT])), { 'open-pr': '', 'open-pr-naming': (a) => (a.key === 'D' ? '36' : '') });
-  t('DS-1468 AC2 with none on its branch it is recorded on the one open PR naming its key', named.find((a) => a.type === 'done')?.pr, '36');
+  const byName = (owner) => advance({ ...snap(ticket('D'), logOf('D', bare, [said(bare), RESULT])), logins: 'me' }, { 'open-pr': '', 'open-pr-naming': (a) => (a.key === 'D' ? '36' : ''), 'pr-owner': owner });
+  t('DS-1468 AC2 with none on its branch it is recorded on the one open PR naming its key, on whatever head desk opened it', byName({ pr: '36', branch: 'claude/other-head', author: 'me' }).find((a) => a.type === 'done')?.pr, '36');
+  const notMine = byName({ pr: '36', branch: 'claude/other-head', author: 'alice' });
+  t('DS-1468 AC2 one naming its key that another account opened is not recorded, nor parked on', j([notMine.find((a) => a.type === 'done')?.pr, types(notMine).includes('park')]), j([null, false]));
+  t('DS-1468 AC2 one naming its key whose opener could not be read is not recorded', byName(null).find((a) => a.type === 'done')?.pr, null);
   const theirs = advance({ ...snap(ticket('D'), logOf('D', bare, [said(bare), RESULT])), logins: 'me' }, { 'open-pr': '35', 'pr-owner': { pr: '35', branch: 'fix/D', author: 'alice' } });
   t('DS-1468 AC2 another account\'s PR open on its branch is not recorded, nor parked on', j([theirs.find((a) => a.type === 'done')?.pr, types(theirs).includes('park')]), j([null, false]));
   const hashed = 'AUTOPILOT_DONE: pr=#56 jira=Done';

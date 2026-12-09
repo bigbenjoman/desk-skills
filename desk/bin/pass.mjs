@@ -1066,6 +1066,7 @@ import {
 import {
   RECOMMENDS_MARK,
   mergedNaming,
+  oneOpenNaming,
   ownOpenNaming,
   parkRecommends,
   prNames,
@@ -2618,7 +2619,7 @@ const ADVANCE_HANDLERS = {
   'open-pr': (a) => openPr(a.branch) ?? '',
   // The one open PR, not from a fork, whose title or head names the key, from the pass's one open-PR list.
   'open-pr-naming': (a) => {
-    try { const own = openPrList().prs.filter((p) => prNames(a.key)(p) && !p.isCrossRepository); return own.length === 1 ? String(own[0].number) : ''; } catch { return ''; }
+    try { const p = oneOpenNaming(openPrList().prs, a.key); return p ? String(p.number) : ''; } catch { return ''; }
   },
   note: (a) => { notes.push(a.line); },
   finding: (a) => {
@@ -10203,7 +10204,7 @@ if (!DRY) {
     }
   } catch { /* what was read stands */ }
   let r = { seen, stalls: [] };
-  try { r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, said, seen, log, now: Date.now(), green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' }); }
+  try { r = mergeStalls({ tickets: Object.values(qEnd.tickets), prs, base: BASE ?? DEFAULT_BRANCH, said, seen, log, now: Date.now(), green: (s) => evaluateGate(s.checks ?? [], gateLists()).state === 'pass' }); }
   catch (e) { lines.push(`merge stall check could not run: ${String(e?.message ?? e).split('\n')[0]}`); }
   try { mkdirSync(DRIVER_DIR, { recursive: true }); writeFileSync(seenFile, `${JSON.stringify(r.seen)}\n`); } catch { /* read afresh next pass */ }
   for (const x of r.stalls) {

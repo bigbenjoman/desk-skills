@@ -569,16 +569,10 @@ ticket_map(){   # ticket_map <key>...
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 const [mod, qf, ...keys] = process.argv.slice(2);
-const { keyPattern } = await import(pathToFileURL(mod).href);
+const { keyPattern, keyFamily, recordedPrs } = await import(pathToFileURL(mod).href);
 let q = {};
 try { q = JSON.parse(readFileSync(qf, 'utf8')).tickets || {}; } catch { /* no queue: regex only */ }
-const prsOf = (t) => [t?.result?.pr, t?.cloud?.pr, t?.draft_pr].map(Number).filter((n) => Number.isInteger(n) && n > 0);
-// The key's family, its letters and dash (DS-, T-): a head or title whose first key of that family is
-// another one is that ticket's PR, whatever else it names. An issue-<n> key's family is issue-<n> and
-// #<n>, which keyPattern counts as naming it too; prs reads a #<n> as issue-<n>.
-const famOf = (k) => (/^issue-[0-9]+$/.test(k) ? '(?<![A-Za-z0-9-])issue-[0-9]+(?![0-9])|#[0-9]+(?![0-9])'
-  : /^[A-Za-z][A-Za-z0-9_]*-[0-9]+$/.test(k) ? `(?<![A-Za-z0-9-])${k.replace(/[0-9]+$/, '').replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}[0-9]+(?![0-9])` : '');
-console.log(JSON.stringify(keys.map((k) => ({ key: k, branch: (q[k] && q[k].branch) || '', prs: prsOf(q[k]), re: keyPattern(k), fam: famOf(k) }))));
+console.log(JSON.stringify(keys.map((k) => ({ key: k, branch: (q[k] && q[k].branch) || '', prs: recordedPrs(q[k]), re: keyPattern(k), fam: keyFamily(k) }))));
 NODE
 }
 # prs <state> [<key>...] -> lines `<number>\t<isDraft>\t<key>\t<base>` for the batch's PRs (or those

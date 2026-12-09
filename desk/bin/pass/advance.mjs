@@ -438,13 +438,18 @@ export function* decideAdvance(s) {
     // read, is never left empty while its PR is open.
     const marked = /pr=#?(\d+)/.exec(done)?.[1] ?? null;
     const asPr = (n) => (/^\d+$/.test(String(n ?? '')) ? String(n) : null);
-    let pr = marked;
+    let pr = marked, byName = false;
     if (!pr && t.branch) pr = asPr(yield { type: 'open-pr', key: t.key, branch: t.branch });
-    if (!pr) pr = asPr(yield { type: 'open-pr-naming', key: t.key });
+    if (!pr) { pr = asPr(yield { type: 'open-pr-naming', key: t.key }); byName = !!pr; }
     // A PR is a ticket's result only on the branch its worker made, opened by desk's account: another
     // person's PR (their epic roll-up, say) taken as one would get desk's fix and review tries pushed to it.
-    // One the worker did not report, found open on its branch, is simply not recorded.
-    const foreign = pr ? notOwnPr(t, yield { type: 'pr-owner', key: t.key, pr }, s.logins) : null;
+    // One the worker did not report, found open on its branch, is simply not recorded. One found by the key
+    // it names is on a head the worker may not have made (a cloud session's), so it is judged by who opened
+    // it alone, and is not recorded where that could not be read.
+    const owner = pr ? yield { type: 'pr-owner', key: t.key, pr } : null;
+    const foreign = !pr ? null
+      : byName ? (owner?.author ? notOwnPr(t, { ...owner, branch: null }, s.logins) : `who opened PR #${pr} could not be read`)
+      : notOwnPr(t, owner, s.logins);
     if (foreign && !marked) pr = null;
     else if (foreign) {
       yield { type: 'decisions', key: t.key, pr: null };
