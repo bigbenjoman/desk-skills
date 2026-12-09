@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # suite: merge driver: Dependabot PRs (offline, fake gh)
 # layer: L3
+# budget: 230 DS-1418 (188 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # The real merge-driver.sh and gate.mjs, one loop at a time, set up by merge_driver_setup.sh: an open
 # Dependabot PR into main merges when §4 Dependabot merge admits its bump (read from its title's
 # "from X to Y") and it is green and clean-reviewed at its head, outside §4 Merge holds. `patch` admits

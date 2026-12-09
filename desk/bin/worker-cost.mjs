@@ -134,7 +134,7 @@ function spawnStarts(logText) {
 }
 
 // The preflights in one log: how many, the cost of those that reported one, and how many did not.
-function preflightUsage(logText) {
+export function preflightUsage(logText) {
   const p = { n: 0, cost: 0, unknown: 0 };
   for (const line of logText.split('\n')) {
     if (!line.includes(PREFLIGHT_EVENT)) continue;
