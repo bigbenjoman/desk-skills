@@ -980,6 +980,10 @@ import {
   readPostMerge,
 } from './post-merge.mjs';
 import {
+  passSweep as designRefSweep,
+  sweepDue as designRefSweepDue,
+} from './design-refs.mjs';
+import {
   mayChangePr,
   prReads,
 } from './pr-reads.mjs';
@@ -9077,6 +9081,11 @@ if (!DRY && readHistory(STATE) === null) {
 if (!DRY && !(postMergeDue({ state: STATE, queue: queue() }) && SOFT.defer('the post-merge watch: its scan stays due'))) {
   const pm = postMergeWatch({ state: STATE, queue: queue(), repo: GH_REPO, branch: REPO_DEFAULT, cwd: MAIN, deadline: SOFT.deadline });
   if (pm) out.push(pm);
+}
+// Design refs whose tickets all finished past their revert window are deleted on origin, once a day for
+// the repo (design-refs.mjs), where config §3 branch-delete is yes. Due past the soft deadline, it waits.
+if (!DRY && !(designRefSweepDue(E.repoStateOf(STATE)) && SOFT.defer('the design ref sweep: it stays due'))) {
+  out.push(...designRefSweep({ root: MAIN, state: E.repoStateOf(STATE) }));
 }
 // The Done move the merge driver held, once the merge reached the default branch or production
 // (pass/done-when.mjs decideDoneWhen).

@@ -29,3 +29,25 @@ If the user explicitly asks for them gone, that is their call **only if config �
 is `yes` or `ask`** — then `git branch -D <branch>`, with the tip SHAs already in the report
 so `git branch <name> <sha>` restores any of them. `no` or `TODO` means say it is disabled and offer
 `/desk-setup`.
+
+## 3b. Design refs on origin that no queue owns — delete once finished
+
+Design snapshots live on `refs/desk/designs/<FOLDER>` on origin, one ref per design. The autopilot
+pass deletes the ones a batch's tickets use; this step takes the rest: refs whose `source.json`
+tickets are in no batch of this repo, archived ones included. Read them with
+
+```bash
+node ~/.claude/desk/bin/design-refs.mjs cleanup
+```
+
+It fetches origin's design refs and prints one TSV row per ref no queue owns:
+`<delete|keep> <ref> <final commit sha> <tickets> <why>`. A ref is `delete` once every ticket it lists
+is Done in Jira (merged, or closed without a merge) more than 14 days ago and Jira finds no open ticket
+in §4 Jira project linking its artifact; anything else is `keep`, with the ticket or the Jira error that
+kept it. Each `delete` row goes in the plan under `design refs` with its final commit sha.
+
+Once the plan is approved, and **only if config §3 `branch-delete` is `yes` or `ask`**, run it again
+with `--apply`. It deletes each due ref on origin pinned to that sha, this clone's copy of the ref and
+each worktree's unpacked copy of the design, prints `deleted <ref> <sha> …` per ref (`left` with the
+reason where one could not go), and logs each in the repo's `design-refs.jsonl`. At `no` or `TODO` it
+deletes nothing and says so: put the rows under `skipped`.

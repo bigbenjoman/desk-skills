@@ -1,0 +1,172 @@
+// suite: design refs (a design ref deleted 14 days after every ticket using it finishes)
+// layer: L2
+// design-refs.mjs: judgeDesignRefs against queue records and a recorded Jira search, for each case of
+// DS-1294 (finished past the window, an unpromoted epic child, a requeue, a revert, an open ticket
+// linking the artifact, a failed link search, a ref no queue owns), then sweep against a scratch clone
+// and bare origin: the ref deleted on origin and here, with its unpacked copy, and logged; left at
+// branch-delete short of what the caller needs.
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { judgeDesignRefs, linkJql, queueFinish, jiraFinish, sweep, sweepDue, FILE } from '../desk/bin/design-refs.mjs';
+import { keySearch } from '../desk/bin/jira-search.mjs';
+import { scratch } from './scratch.mjs';
+
+let fails = 0;
+const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
+
+const NOW = Date.parse('2026-12-09T12:00:00Z');
+const OLD = '2026-11-01T10:00:00Z';     // 38 days before NOW
+const RECENT = '2026-12-01T10:00:00Z';  // 8 days before NOW
+const URL = 'https://claude.ai/design/p/0f3c9a2e-design';
+
+// A done ticket whose PR merged into `base` at `at`.
+const merged = (key, pr, at, base = 'main') => ({ key, state: 'done', result: { pr }, merged_at: at, pr_status: { pr, state: 'MERGED', base, merged_at: at } });
+const rowsOf = (...qs) => {
+  const m = new Map();
+  for (const q of qs) for (const [k, tk] of Object.entries(q.tickets)) m.set(k, [...(m.get(k) ?? []), { q, t: tk, batch: q.epic ?? 'the standing batch' }]);
+  return m;
+};
+const ref = (name, tickets, url = URL) => ({ name, ref: `refs/desk/designs/${name}`, sha: 'a'.repeat(40), url, tickets });
+
+// A recorded `desk-jira search … --fields=resolutiondate,statuscategorychangedate --json` (DS-1288 and
+// DS-1293 on 2026-12-09, keys and dates renamed, every other field cut).
+const RECORDED = {
+  issues: [
+    { key: 'DS-20', fields: { statuscategorychangedate: OLD.replace('Z', '+0000'), resolutiondate: '2026-11-01T10:00:00.020+0000', status: { name: 'Done', statusCategory: { key: 'done', name: 'Done' } } } },
+    { key: 'DS-21', fields: { statuscategorychangedate: '2026-12-02T12:54:17.813+0000', resolutiondate: null, status: { name: 'In Progress', statusCategory: { key: 'indeterminate', name: 'In Progress' } } } },
+  ],
+  isLast: true,
+};
+const recordedSearch = (jql) => ({ ok: true, issues: RECORDED.issues.filter((i) => jql.includes(i.key)) });
+const jira = (linking = () => ({ ok: true, issues: [] })) => {
+  const asked = [];
+  return { asked, lookup: (keys) => keySearch(keys, (jql) => { asked.push(jql); return recordedSearch(jql); }), linking: (u) => { asked.push(u); return linking(u); } };
+};
+const one = (args) => judgeDesignRefs({ now: NOW, reverts: [], ...args })[0];
+
+// AC1: listed tickets merged to the default branch over 14 days ago, and no open ticket links it.
+const std = { tickets: { 'DS-10': merged('DS-10', 10, OLD), 'DS-11': merged('DS-11', 11, '2026-11-10T10:00:00Z') } };
+const j1 = jira();
+let v = one({ refs: [ref('admin', ['DS-10', 'DS-11'])], rows: rowsOf(std), jira: j1 });
+t('AC1 every ticket finished past the window and no link: delete', v.action, 'delete');
+t('AC1 the reason names each ticket and when it finished', v.why, `every ticket finished over 14 days ago (DS-10 2026-11-01, DS-11 2026-11-10), and no open ticket links ${URL}`);
+t('AC1 the link search ran for the artifact', j1.asked.includes(URL), true);
+v = one({ refs: [ref('admin', ['DS-10'])], rows: rowsOf({ tickets: { 'DS-10': merged('DS-10', 10, RECENT) } }), jira: jira() });
+t('AC1 one finished inside the window keeps it, quietly', `${v.action} ${v.quiet} ${v.why}`, 'keep true DS-10 finished 2026-12-01, inside its 14-day revert window');
+
+// AC2: an epic batch child merged into the batch base, with no promotion since.
+const epic = { epic: 'DS-1', base: 'feat/DS-1-x', tickets: { 'DS-12': merged('DS-12', 12, OLD, 'feat/DS-1-x') } };
+v = one({ refs: [ref('epic', ['DS-12'])], rows: rowsOf(epic), jira: jira() });
+t('AC2 an unpromoted epic child keeps the ref', `${v.action} ${v.why}`, 'keep DS-12 merged into feat/DS-1-x, which is not yet promoted');
+v = one({ refs: [ref('epic', ['DS-12'])], rows: rowsOf({ ...epic, promotion: { merged_at: '2026-11-05T10:00:00Z' } }), jira: jira() });
+t('AC2 once promoted, it counts from the promotion', `${v.action} ${v.why.split(',')[0]}`, 'delete every ticket finished over 14 days ago (DS-12 2026-11-05)');
+v = one({ refs: [ref('epic', ['DS-12'])], rows: rowsOf({ ...epic, promotion: { merged_at: RECENT } }), jira: jira() });
+t('AC2 a recent promotion is inside the window', v.action, 'keep');
+
+// AC3: one listed ticket requeued, or its PR reverted.
+v = one({ refs: [ref('admin', ['DS-10', 'DS-11'])], rows: rowsOf({ tickets: { ...std.tickets, 'DS-11': { ...std.tickets['DS-11'], state: 'queued' } } }), jira: jira() });
+t('AC3 a requeued ticket keeps the ref', `${v.action} ${v.why}`, 'keep DS-11 is queued in the standing batch');
+v = one({ refs: [ref('admin', ['DS-10', 'DS-11'])], rows: rowsOf(std), reverts: [{ kind: 'revert', ticket: 'DS-10', pr: 10, commit: 'b'.repeat(40) }], jira: jira() });
+t('AC3 a reverted ticket keeps the ref', `${v.action} ${v.why}`, `keep DS-10's PR #10 was reverted by ${'b'.repeat(12)}`);
+v = one({ refs: [ref('admin', ['DS-10'])], rows: rowsOf(std), reverts: [{ kind: 'revert', ticket: 'DS-10', pr: 9, commit: 'c'.repeat(40) }], jira: jira() });
+t('AC3 a revert of an earlier PR, since merged again, does not', v.action, 'delete');
+
+// AC4: an open ticket links the artifact.
+const linked = jira(() => ({ ok: true, issues: [{ key: 'DS-30' }], more: false }));
+v = one({ refs: [ref('admin', ['DS-10'])], rows: rowsOf(std), jira: linked });
+t('AC4 an open ticket linking the artifact keeps the ref, naming it', `${v.action} ${v.quiet} ${v.why.split(', but ')[1]}`, `keep false DS-30 links ${URL} and is not Done`);
+
+// AC5: the link search fails.
+v = one({ refs: [ref('admin', ['DS-10'])], rows: rowsOf(std), jira: jira(() => ({ ok: false, why: 'HTTP 503' })) });
+t('AC5 a failed link search keeps the ref, naming the error', `${v.action} ${v.quiet} ${v.why.split(', but ')[1]}`, `keep false the Jira search for tickets linking ${URL} failed (HTTP 503)`);
+t('AC5 the link JQL searches open tickets in the project for the artifact id', linkJql(`${URL}?x=1#y`, ['DS']), 'project in (DS) AND statusCategory != Done AND text ~ "\\"0f3c9a2e-design\\""');
+
+// AC6: no queue holds its tickets; Jira says Done (DS-20) or not (DS-21).
+const j6 = jira();
+v = one({ refs: [ref('loose', ['DS-20'])], rows: new Map(), jira: j6, scope: 'unowned' });
+t('AC6 cleanup: a ref no queue owns, Done in Jira past the window, is due', `${v.action} ${v.why.split(',')[0]}`, 'delete every ticket finished over 14 days ago (DS-20 2026-11-01)');
+t('AC6 its tickets are read in one key search', j6.asked[0], 'key in (DS-20)');
+v = one({ refs: [ref('loose', ['DS-20', 'DS-21'])], rows: new Map(), jira: jira(), scope: 'unowned' });
+t('AC6 one not Done in Jira keeps it', `${v.action} ${v.why}`, 'keep DS-21 is In Progress in Jira');
+t('AC6 the pass leaves a ref no queue owns to desk-cleanup', one({ refs: [ref('loose', ['DS-20'])], rows: new Map(), jira: jira() }).action, 'skip');
+t('AC6 desk-cleanup leaves a ref a queue owns to the pass', one({ refs: [ref('admin', ['DS-10'])], rows: rowsOf(std), jira: jira(), scope: 'unowned' }).action, 'skip');
+
+// A queue ticket closed without a merge is judged by Jira; one Jira cannot be read for keeps the ref, said.
+const closed = { tickets: { 'DS-20': { key: 'DS-20', state: 'done', result: { pr: 20 }, pr_status: { pr: 20, state: 'CLOSED' } } } };
+t('a ticket closed without a merge counts from its Done in Jira', queueFinish('DS-20', rowsOf(closed).get('DS-20'), []).jira, true);
+v = one({ refs: [ref('admin', ['DS-20'])], rows: rowsOf(closed), jira: { lookup: () => ({ ok: false, why: 'HTTP 401' }), linking: () => ({ ok: true, issues: [] }) } });
+t('a failed key search keeps the ref, said', `${v.action} ${v.quiet} ${v.why}`, 'keep false Jira could not be read for DS-20 (HTTP 401)');
+t('a Done issue with no date is not finished', jiraFinish('DS-1', { key: 'DS-1', fields: { status: { statusCategory: { key: 'done' } } } }).why, 'Jira gives no date DS-1 was finished');
+t('a ref listing no ticket is kept', one({ refs: [ref('x', [])], rows: new Map(), jira: jira(), scope: 'unowned' }).why, 'its source.json lists no ticket');
+
+// ---- sweep, against a scratch clone and bare origin --------------------------------------------------
+const T = scratch('design-refs-');
+writeFileSync(join(T, 'gitconfig'), '');
+Object.assign(process.env, { GIT_CONFIG_GLOBAL: join(T, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.com', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.com' });
+const git = (cwd, ...a) => execFileSync('git', ['-C', cwd, ...a], { encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] }).trim();
+const ORIGIN = join(T, 'origin.git');
+const R = join(T, 'repo');
+execFileSync('git', ['init', '-q', '--bare', '-b', 'main', ORIGIN]);
+execFileSync('git', ['init', '-q', '-b', 'main', R]);
+git(R, 'remote', 'add', 'origin', ORIGIN);
+writeFileSync(join(R, 'a.txt'), 'a\n'); git(R, 'add', 'a.txt'); git(R, 'commit', '-q', '-m', 'init'); git(R, 'push', '-q', 'origin', 'main');
+// A design ref as publish writes it: one commit holding source.json, pushed to origin.
+const source = (tickets) => `${JSON.stringify({ url: URL, version: '3', tickets: tickets.map((key) => ({ key, boards: [] })) }, null, 2)}\n`;
+const publishRef = (name, tickets) => {
+  const blob = execFileSync('git', ['-C', R, 'hash-object', '-w', '--stdin'], { input: source(tickets), encoding: 'utf8' }).trim();
+  const tree = execFileSync('git', ['-C', R, 'mktree'], { input: `100644 blob ${blob}\tsource.json\n`, encoding: 'utf8' }).trim();
+  const sha = git(R, 'commit-tree', tree, '-m', `design: ${name}, version 3\n\n${URL}`);
+  git(R, 'push', '-q', 'origin', `${sha}:refs/desk/designs/${name}`);
+  return sha;
+};
+const onOrigin = (name) => { try { return git(ORIGIN, 'rev-parse', '--verify', '-q', `refs/desk/designs/${name}`); } catch { return null; } };
+const here = (name) => { try { return git(R, 'rev-parse', '--verify', '-q', `refs/desk/designs/${name}`); } catch { return null; } };
+
+const STATE = join(T, 'state');
+mkdirSync(STATE, { recursive: true });
+const QUEUE = join(T, 'queue.json');
+writeFileSync(QUEUE, JSON.stringify(std));
+const batches = [{ name: null, queue: QUEUE, state: STATE }];
+const adminSha = publishRef('admin', ['DS-10', 'DS-11']);
+const looseSha = publishRef('loose', ['DS-20']);
+// The admin design unpacked in the checkout, as a worker's read leaves it (ignored, a copy of the ref).
+mkdirSync(join(R, 'docs/design/admin'), { recursive: true });
+writeFileSync(join(R, 'docs/design/admin/source.json'), source(['DS-10', 'DS-11']));
+writeFileSync(join(R, '.git/info/exclude'), '/docs/design/\n');
+
+// branch-delete short of yes: due, but left on origin and said.
+let s = sweep({ root: R, state: STATE, dir: 'docs/design', batches, jira: jira(), perm: 'ask', allowed: false, now: NOW, scan: true });
+t('pass at branch-delete ask: the ref is left on origin', onOrigin('admin'), adminSha);
+t('pass at branch-delete ask: and said', s.lines[0], `design refs: refs/desk/designs/admin at ${adminSha} is due (every ticket finished over 14 days ago (DS-10 2026-11-01, DS-11 2026-11-10), and no open ticket links ${URL}), but refs/desk/designs/admin on origin is left, since config §3 branch-delete is "ask"`);
+t('the scan is recorded, so the next is a day off', sweepDue(STATE, NOW + 3_600_000), false);
+t('and due again a day later', sweepDue(STATE, NOW + 86_400_000), true);
+
+// branch-delete yes: deleted on origin, here, and its unpacked copy, and logged.
+s = sweep({ root: R, state: STATE, dir: 'docs/design', batches, jira: jira(), perm: 'yes', allowed: true, now: NOW });
+t('AC1 deleted on origin', onOrigin('admin'), null);
+t('AC1 the local ref is gone', here('admin'), null);
+t('AC1 the unpacked copy is gone', existsSync(join(R, 'docs/design/admin')), false);
+t('AC1 the pass says so, with its final commit', s.lines[0].startsWith(`design refs: deleted refs/desk/designs/admin at ${adminSha} (DS-10, DS-11): every ticket finished`), true);
+const log = readFileSync(join(STATE, FILE), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.kind === 'deleted');
+t('AC1 the log holds the ref, its final commit, its tickets and why', JSON.stringify([log[0].ref, log[0].sha, log[0].tickets, log[0].why.startsWith('every ticket finished')]), JSON.stringify(['refs/desk/designs/admin', adminSha, ['DS-10', 'DS-11'], true]));
+t('the pass leaves the ref no queue owns', onOrigin('loose'), looseSha);
+
+// AC6: desk-cleanup's sweep of the refs no queue owns, with the recorded Jira search.
+s = sweep({ root: R, state: STATE, dir: 'docs/design', batches, jira: jira(), perm: 'ask', allowed: true, scope: 'unowned', apply: false, now: NOW });
+t('AC6 the plan (no --apply) deletes nothing', onOrigin('loose'), looseSha);
+t('AC6 the plan lists it as due with its final commit', JSON.stringify(s.verdicts.filter((x) => x.action === 'delete').map((x) => [x.ref, x.sha])), JSON.stringify([['refs/desk/designs/loose', looseSha]]));
+s = sweep({ root: R, state: STATE, dir: 'docs/design', batches, jira: jira(), perm: 'ask', allowed: true, scope: 'unowned', now: NOW });
+t('AC6 applied, it deletes the ref on origin', onOrigin('loose'), null);
+t('AC6 and reports it with its final commit', s.lines[0].startsWith(`design refs: deleted refs/desk/designs/loose at ${looseSha} (DS-20)`), true);
+
+// A ref whose copy holds a save not on it: the ref goes, the copy stays.
+const keptSha = publishRef('kept', ['DS-10']);
+mkdirSync(join(R, 'docs/design/kept'), { recursive: true });
+writeFileSync(join(R, 'docs/design/kept/source.json'), source(['DS-10', 'DS-99']));
+sweep({ root: R, state: STATE, dir: 'docs/design', batches, jira: jira(), perm: 'yes', allowed: true, now: NOW });
+t('a copy holding a save not on the ref is left', `${onOrigin('kept')} ${existsSync(join(R, 'docs/design/kept/source.json'))}`, 'null true');
+t('(it was published)', keptSha.length, 40);
+
+if (fails) { console.log(`${fails} failed`); process.exit(1); }
+console.log('all passed');

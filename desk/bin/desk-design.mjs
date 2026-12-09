@@ -1163,7 +1163,7 @@ export function keptFiles(folder) {
 // The tree of <folder>'s files the keep rule keeps, written into <root>'s object store byte for
 // byte: no line-ending or attribute filter, and nothing left out for being git-ignored, as the design
 // directory is. {tree, dropped}; `tree` is null when the rule keeps nothing.
-function treeOf(root, folder) {
+export function treeOf(root, folder) {
   const { files, dropped } = keptFiles(folder);
   if (!files.length) return { tree: null, dropped };
   const shas = gitOut(root, ['hash-object', '-w', '--no-filters', '--stdin-paths'], { input: `${files.map((f) => join(folder, f)).join('\n')}\n` }).split('\n');
@@ -1211,7 +1211,7 @@ export function unpackTree(root, rev, dest) {
 }
 
 // The source.json a ref's tree holds, or null.
-const sourceAt = (root, rev) => { try { return JSON.parse(gitRaw(root, ['show', `${rev}:source.json`])); } catch { return null; } };
+export const sourceAt = (root, rev) => { try { return JSON.parse(gitRaw(root, ['show', `${rev}:source.json`])); } catch { return null; } };
 const hasRemote = (root, remote) => { try { gitRaw(root, ['remote', 'get-url', remote]); return true; } catch { return false; } };
 
 // Brings origin's design refs into this clone's refs/desk/designs/*, pruning any origin deleted.
