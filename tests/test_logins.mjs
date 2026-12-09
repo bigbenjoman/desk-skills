@@ -189,6 +189,8 @@ c = await cli('check');
 t('DS-1459 AC3 and so does check, with no note asking to sign in to one', `${c.out.includes('skipped claude folder ~/.claude-logins/gmail.lock: ')} ${/gmail\.lock (is|has)|signed\.bak (is|has)|\bempty is/.test(c.out)}`, 'true false');
 c = await cli('check', '--json');
 t('DS-1459 AC3 check --json names them under skipped', JSON.parse(c.out).skipped.map((s) => `${s.tool}:${s.name}`).join(), 'claude:empty,claude:gmail.lock,claude:signed.bak,codex:labelled');
+c = await cli('check', '--json', '--folder', 'empty');
+t('check --folder lists a folder still waiting on its sign-in, and does not name it skipped', `${JSON.parse(c.out).logins.filter((l) => l.name === 'empty').length} ${JSON.parse(c.out).skipped.map((s) => s.name).join()}`, '1 gmail.lock,signed.bak,labelled');
 for (const d of [join(CL, 'gmail.lock'), join(CL, 'signed.bak'), join(CL, 'keyed'), join(XL, 'labelled'), join(XL, 'authed')]) rmSync(d, { recursive: true });
 for (const n of readdirSync(dirname(SUBS)).filter((x) => x.startsWith('subscriptions.md.bak-'))) rmSync(join(dirname(SUBS), n));
 writeFileSync(SUBS, subsBefore);

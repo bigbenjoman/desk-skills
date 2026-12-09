@@ -701,7 +701,7 @@ export function checkLogins(subs, { tools = TOOLS, keep = [], ...opts } = {}) {
   const skip = (l) => multi && l.tool === 'claude' && !l.configDir;
   const checked = subs.logins.filter((l) => tools.includes(l.tool) && !skip(l)).map((l) => ({ ...l, ...checkLogin(l, opts) }));
   for (const tool of tools) {
-    for (const dir of unlistedFolders(tool, subs.logins, subs.removed)) {
+    for (const dir of unlistedFolders(tool, subs.logins, subs.removed, { keep })) {
       const l = foundLogin(tool, dir, subs);
       const c = checkLogin(l, opts);
       if (c.state === 'signed in' || keep.includes(dir)) checked.push({ ...l, ...c });

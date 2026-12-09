@@ -1109,9 +1109,10 @@ try {
       const path = subscriptionsPath();
       let subs = L.readSubscriptions(path);
       const json = rest.includes('--json');
-      // The folders under ~/.claude-logins and ~/.codex-logins left out as not logins, each named with why.
-      const skipped = () => L.TOOLS.flatMap((t) => L.skippedFolders(t, subs.logins, subs.removed));
-      const sayNotLogins = () => { const s = skipped(); if (s.length) console.log(['', ...s.map(L.skippedLine)].join('\n')); };
+      // The folders under ~/.claude-logins and ~/.codex-logins left out as not logins, each named with why;
+      // never `folder`, the one check --folder lists.
+      const skipped = (folder = null) => L.TOOLS.flatMap((t) => L.skippedFolders(t, subs.logins, subs.removed)).filter((s) => s.name !== folder);
+      const sayNotLogins = (folder = null) => { const s = skipped(folder); if (s.length) console.log(['', ...s.map(L.skippedLine)].join('\n')); };
       if (sub === 'list') {
         // A file still in the older rules is written once as one default per tool and the rest unused.
         const was = subs;
@@ -1144,14 +1145,14 @@ try {
         if (json) {
           console.log(JSON.stringify({ file: path, exists: r.exists, errors: r.errors, logins: r.logins.map(L.loginJson), usable: r.usable.map((l) => `${l.tool}:${l.name}`),
             interactive: { account: r.interactive.email, unknown: r.interactive.unknown }, shared: r.shared,
-            untrusted: Object.fromEntries(trust.map((x) => [x.login.name, x.repos.map((u) => u.slug)])), skipped: skipped() }, null, 2));
+            untrusted: Object.fromEntries(trust.map((x) => [x.login.name, x.repos.map((u) => u.slug)])), skipped: skipped(folder) }, null, 2));
           break;
         }
         // Outside a configured repo the row cannot be read, and the machine profile's figure stands.
         let at;
         try { at = fallbackAt(); } catch { at = fallbackAt(machineValue('fallback-login-pct')); }
         for (const l of L.checkLines(r, path, { fallbackAt: at.pct })) console.log(l);
-        sayNotLogins();
+        sayNotLogins(folder);
         if (checkouts.length) {
           console.log('');
           for (const { login, repos: u } of trust) {
