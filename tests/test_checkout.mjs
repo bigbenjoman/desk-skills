@@ -4,7 +4,7 @@
 // Runs the check-out scripts under skills/desk-checkout/scripts/ (window.py, desk_repos.py,
 // claude_activity.py, github_activity.py, jira_activity.py, worklog_activity.py) against a throwaway HOME, a scratch desk
 // config root and fake `gh` and `desk-jira` on PATH: no real GitHub, Jira or ~/.claude.
-import { mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, existsSync, utimesSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, rmSync, chmodSync, existsSync, utimesSync, realpathSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -469,26 +469,40 @@ const hm = (iso) => new Date(iso).toTimeString().slice(0, 5);
 session('rrrr1616-records', APP, [
   user(at(4), 'Review the five PRs for APP-600 and keep a findings file'),
   said(at(4, 10), 'MIDDAY-FIGURE 6 serious bugs across 5 PRs. Notes in notes/review.md for now.', [{ name: 'Write', input: { file_path: join(APP, 'findings', 'APP-600.md') } }]),
-  said(at(4, 20), 'Also see https://github.com/acme/app/blob/main/docs/guide.md and ~/tracking/bugs.json', [{ name: 'Edit', input: { file_path: join(APP, 'src', 'app.py') } }]),
+  said(at(4, 20), 'Also see https://github.com/acme/app/blob/main/docs/guide.md, ~/.config/gh/hosts.yml and ../acme__lib/findings/x.md', [{ name: 'Edit', input: { file_path: join(APP, 'src', 'app.py') } }]),
+  said(at(4, 30), 'Saved state.', [{ name: 'Write', input: { file_path: join(APP, '.secrets', 'token.json') } }]),
   said(at(4, 40), 'Updated the record: 5 serious bugs in 4 PRs, one refuted.', [{ name: 'Edit', input: { file_path: join(APP, 'findings', 'APP-600.md') } }]),
 ]);
+const RAPP = realpathSync(APP);
 const rec = script('claude_activity.py', '--day', DAY);
 t('DS-1508 AC1 claude: exits 0 with records', rec.status, 0);
 const rb = blockOf(rec.stdout, 'rrrr1616');
 has('DS-1508 AC1 the records line lists files the session wrote and named, latest last, each with how and when', rb,
-  `records: ${join(APP, 'notes', 'review.md')} (named ${hm(at(4, 10))}), ~/tracking/bugs.json (named ${hm(at(4, 20))}), ${join(APP, 'findings', 'APP-600.md')} (written ${hm(at(4, 40))})`);
+  `records: ${join(RAPP, 'notes', 'review.md')} (named ${hm(at(4, 10))}), ${join(RAPP, 'findings', 'APP-600.md')} (written ${hm(at(4, 40))}), 3 outside the session's directory, not listed`);
 lacks('DS-1508 AC1 a URL is not a record', rb, 'guide.md');
 lacks('DS-1508 AC1 a code file edited is not a record', rb, 'app.py');
+lacks('DS-1508 review a record outside the session directory (another repo, a home dotfile) is never listed', rb, 'hosts.yml');
+lacks('DS-1508 review nor one in another repo', rb, 'acme__lib');
+lacks('DS-1508 review nor one under a hidden directory in it', rb, 'token.json');
 const rt = script('claude_activity.py', '--day', DAY, '--session', 'rrrr', '--tail', '1').stdout;
-has('DS-1508 AC1 --session prints the records line', rt, `records: ${join(APP, 'notes', 'review.md')}`);
+has('DS-1508 AC1 --session prints the records line', rt, `records: ${join(RAPP, 'notes', 'review.md')}`);
 has('DS-1508 AC1 and the latest reply with its time', rt, `## ${hm(at(4, 40))}\nUpdated the record: 5 serious bugs in 4 PRs, one refuted.`);
 lacks('DS-1508 AC3 a session that names no record has no records line', blockOf(rec.stdout, 'aaaa1111'), 'records:');
 const none = script('claude_activity.py', '--day', DAY, '--session', 'aaaa', '--tail', '1').stdout;
 has('DS-1508 AC3 --session says it names none, and nothing is guessed', none, 'records: none named or written in the window\n');
-const recSkill = readFileSync(join(REPO, 'skills/desk-checkout/SKILL.md'), 'utf8');
-has('DS-1508 AC1 step 3 checks a session figure against its latest reply and records, the later winning', recSkill, 'Read each record file it lists. The value with the latest time wins');
-has('DS-1508 AC2 a figure neither could check is named under Check before posting with its session and why', recSkill, 'name the figure under **Check before posting**, with its session\n  and why it could not be checked.');
-has('DS-1508 AC3 a session naming no record is checked against its latest reply alone', recSkill, 'is checked against its latest reply alone: never look for, or assume, a\n  record it did not name.');
+// Review round 1: the record notes must not rebind the transcript path its agents are read from.
+const sub = session('ssss1717-agents', APP, [
+  user(at(3), 'Edit the APP-610 notes and run an agent'),
+  said(at(3, 5), 'Wrote notes/APP-610.md.', [{ name: 'Write', input: { file_path: join(APP, 'notes', 'APP-610.md') } }, { name: 'Agent', input: {} }, { name: 'Edit', input: { file_path: join(APP, 'src', 'x.py') } }]),
+]);
+agentFile(join(sub.slice(0, -6), 'subagents', 'agent-s1.jsonl'), [JSON.stringify({ type: 'user', timestamp: at(3, 6) })]);
+has('DS-1508 review a session that edits files and names records still counts its subagents', blockOf(script('claude_activity.py', '--day', DAY).stdout, 'ssss1717'), 'work: 3 tool calls, 1 subagent');
+const recRef = readFileSync(join(REPO, 'skills/desk-checkout/references/current-state.md'), 'utf8');
+has('DS-1508 AC1 step 3 points at the session figure check', readFileSync(join(REPO, 'skills/desk-checkout/SKILL.md'), 'utf8'), "`references/current-state.md` says how, a\n  session's figures too.");
+has('DS-1508 AC1 a session figure is checked against its latest reply and records, the later winning', recRef, '**Read each record file it lists.** The value with the latest time wins');
+has('DS-1508 AC2 a figure neither could check goes under Check before posting with its session and why', recRef, 'goes under **Check before posting** with its\n  session and why it could not be checked');
+has('DS-1508 AC3 a session naming no record is checked against its latest reply alone', recRef, 'is checked against its latest reply alone:\n  never look for, or assume, a record it did not name.');
+has('DS-1508 review a record outside the session directory is never read', recRef, 'is never read: it may belong to a repo whose §3 rows bar it');
 // DS-1508 AC5: a repo whose config is the shipped template (default rows only) still runs this step:
 // no error, and with §3 read-transcripts at its default the session is withheld, not guessed at.
 const CFG0 = join(R, 'cfg-default');
@@ -819,7 +833,7 @@ has('#819 a failed read keeps the collector\'s state and says so', skill, 'If th
 has('#819 Check before posting lists it', skill, 'each PR whose state could not be\n  read again when its line was written');
 has('#819 only in a repo the GitHub collector was allowed to read', skill, 'Read only in a repo the GitHub collector read (its\n  `read-own-work` `yes`, or `ask` and the user agreed)');
 has('#819 and never in any other repo', skill, 'Never read a PR in any other repo: its\n  state stays as its source gave it.');
-has('#1471 step 3 sends each ticket and deploy claim to be read again', skill, '**Read each ticket again as you write its bullet, with every PR naming its key, and the latest\n  deploy before any deploy claim**: `references/current-state.md` says how.');
+has('#1471 step 3 sends each ticket and deploy claim to be read again', skill, '**Read each ticket again as you write its bullet, with every PR naming its key, and the latest\n  deploy before any deploy claim**: `references/current-state.md` says how,');
 has('#1471 one no read settled goes under Check before posting', skill, 'each ticket or deploy claim no read settled.');
 has('#1647 items are built by outcome, not ticket', skill, 'then build **one item per outcome**, not per ticket or source');
 has('#1647 substantive work is every item that changed something', skill, '**Substantive work**: every item that changed something, biggest first');

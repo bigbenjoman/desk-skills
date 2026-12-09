@@ -55,3 +55,29 @@ merge the latest deploy does not contain is still waiting for one.
 When neither read finds a deploy, the line says only that it merged, and the deploy claim goes
 under **Check before posting** with why ("no production deployment or deploy workflow run found in
 owner/repo").
+
+## A figure taken from a Claude session
+
+**A figure the post takes from a Claude session** (a count of bugs, tests, tickets, PRs) is checked
+before it is written, against that session's latest reply and its own records. A session's mid-day
+summary may say "6 serious bugs in 5 PRs" when the record it kept later says 5 in 4, one refuted:
+the post states the later one.
+
+```bash
+python3 $S/claude_activity.py --day $D $W --session <8-char id> --tail 1
+```
+
+It prints the session's `records:` line, then its last reply with its time. The line lists the
+record files the session wrote (`Write`, `Edit`) or named by a path with a slash in its replies in
+the window, each `written` or `named` with its time, and only those inside the session's own
+directory. A record elsewhere is only counted (`N outside the session's directory, not listed`), and
+is never read: it may belong to a repo whose §3 rows bar it, or hold credentials.
+
+- **Read each record file it lists.** The value with the latest time wins: the record's time on the
+  line, or its file's modified time if later, against the reply's.
+- **A session whose line says `none named or written`** is checked against its latest reply alone:
+  never look for, or assume, a record it did not name.
+- **Neither readable** (the session withheld, its file gone or unreadable, or its only records
+  outside its directory): the figure may stay, and goes under **Check before posting** with its
+  session and why it could not be checked ("6 serious bugs, from session 1a2b3c4d: its transcript is
+  withheld, §3 read-transcripts is no").

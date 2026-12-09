@@ -54,7 +54,7 @@ Pick the day from what the user said, and pass the same value to every collector
 `today`, `yesterday`, a weekday name (`friday` means the most recent Friday) or `YYYY-MM-DD`.
 If they name no day, use `auto`: that's today, except before 10:00, when it's yesterday,
 because a check-out written first thing is for the day before. Say which day you covered in
-one line. Evidence from outside the day is context, not content.
+one line. Evidence outside the day is context, not content.
 
 **A check-out starts where the last one ended: find that one before any collector runs.**
 Read the destination's last check-out, then give each collector `--since <the time it
@@ -164,23 +164,14 @@ For each item, settle:
   `read-own-work` `yes`, or `ask` and the user agreed). Never read a PR in any other repo: its
   state stays as its source gave it.
   **Read each ticket again as you write its bullet, with every PR naming its key, and the latest
-  deploy before any deploy claim**: `references/current-state.md` says how.
+  deploy before any deploy claim**: `references/current-state.md` says how, a
+  session's figures too.
   **A setting, config row or other change that is not a PR is read from its source too**, before
   its line says when it was made, starts or takes effect: the config file (`desk-env get <id>`,
   and its git log for when it changed), the settings file, or the tracker. A session's narration of
   a plan is not the source. Write what the source shows: a change already in effect is in the past
   or present tense ("now 20%, since today"), never "from tomorrow". If the source cannot be read,
   name the claim under **Check before posting** with why.
-  **A figure taken from a Claude session** (a count of bugs, tests, tickets, PRs) is checked
-  before it is written, against that session's latest reply and its records: run
-  `claude_activity.py --day $D $W --session <8-char id> --tail 1`, which prints its `records:` line
-  (the record files it wrote or named by path in the window, each with how and when) and its last
-  reply with its time. Read each record file it lists. The value with the latest time wins: a
-  record's write time, or its file's modified time, against the reply's. A session whose line says
-  `none named or written` is checked against its latest reply alone: never look for, or assume, a
-  record it did not name. When neither the reply nor any record can be read (the session withheld,
-  its file gone or unreadable), name the figure under **Check before posting**, with its session
-  and why it could not be checked.
 - **What anyone else needs to do**, with the person named (§4 People for roles).
 
 Then sort:
@@ -272,9 +263,7 @@ says, and give the path. Under it, briefly:
   was missing ("was the #release update sent? No Slack connector"; "#1534 in review per Claude's
   narration; GitHub not readable: §3 read-own-work is no"), and each PR whose state could not be
   read again when its line was written ("#1534's state is from the collectors, read earlier in the
-  run"), each ticket or deploy claim no read settled. Each figure from a session neither its latest reply
-  nor a record of it could check ("6 serious bugs, from session 1a2b3c4d: its transcript is
-  withheld, §3 read-transcripts is no"). Each count or figure in the post, with the query and window behind it, so the user can
+  run"), each ticket or deploy claim no read settled. Each count or figure in the post, with the query and window behind it, so the user can
   check it ("27 merged: merged PRs since yesterday 19:02, from the GitHub collector"). Then each meeting left out for want of
   attendance evidence (step 3), one question each: "Were you in <meeting> (<time>)? It has no
   line until you say so". Then each top-third session left out (`references/items.md`).
@@ -288,4 +277,4 @@ Then stop. The user edits and posts it. If they ask for changes, or say they wer
 asked about (that meeting then gets its line), redraft the whole post and put it where the first
 one went, so the copy they will post stays current. A saved Slack draft cannot be replaced while it
 waits: copy the redraft to the clipboard and say the saved draft is the earlier
-version. Never send it, and never schedule it.
+version. Never send or schedule it.

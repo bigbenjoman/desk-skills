@@ -396,7 +396,7 @@ def read_session(path, since, until, drafting_from=None):
         "id": os.path.basename(path)[:-6], "cwd": None, "branches": Counter(), "prompts": [],
         "texts": [], "tools": Counter(), "commits": [], "prs": set(), "tickets": Counter(),
         "first": None, "last": None, "entrypoint": None, "drafted": None, "turns": [],
-        "prompt_times": [], "prompt_work": [], "outputs": [], "made": {}, "records": {},
+        "prompt_times": [], "prompt_work": [], "outputs": [], "made": {}, "records": {}, "outside": set(),
     }
     cut = until
     with open(path, encoding="utf-8", errors="replace") as fh:
@@ -429,8 +429,8 @@ def read_session(path, since, until, drafting_from=None):
                 s["turns"].append({"when": when, "prompt": prompt, "reply": None})
             if text:
                 s["texts"].append((when, text))
-                for path in RECORD_PATH.findall(text):
-                    note_record(s, path, "named", when)
+                for named in RECORD_PATH.findall(text):
+                    note_record(s, named, "named", when)
                 if not s["turns"]:
                     s["turns"].append({"when": when, "prompt": None, "reply": None})  # a turn begun before the window
                 s["turns"][-1]["reply"] = text  # the last text before the next prompt is the turn's final reply
@@ -439,9 +439,9 @@ def read_session(path, since, until, drafting_from=None):
                 s["tools"][name] += 1
                 if name in EDIT_TOOLS:
                     args = tool.get("input") or {}
-                    path = str(args.get("file_path") or args.get("notebook_path") or "")
-                    if RECORD_FILE.search(path):
-                        note_record(s, path, "written", when)
+                    target = str(args.get("file_path") or args.get("notebook_path") or "")
+                    if RECORD_FILE.search(target):
+                        note_record(s, target, "written", when)
                 if s["prompt_work"]:
                     s["prompt_work"][-1] += 1
                 if name == "Bash":
@@ -476,21 +476,30 @@ def read_session(path, since, until, drafting_from=None):
 
 def note_record(s, path, how, when):
     """Note a record file the session wrote or named, keeping its latest time and how; a write
-    outranks a naming. A relative path is the session's, read against its directory."""
-    if not path.startswith(("/", "~")) and s["cwd"]:
-        path = os.path.normpath(os.path.join(s["cwd"], path))
-    old = s["records"].get(path)
+    outranks a naming. A relative path is the session's, read against its directory. A record
+    outside that directory, or under a hidden one in it, is only counted: it may be another repo's, under that repo's own §3 rows,
+    or a credentials file a reply happened to name, so it is never listed to be read."""
+    cwd = os.path.realpath(s["cwd"]) if s["cwd"] else None
+    full = os.path.realpath(os.path.join(cwd or "", os.path.expanduser(path)))
+    if not cwd or os.path.commonpath([cwd, full]) != cwd \
+            or any(part.startswith(".") for part in os.path.relpath(full, cwd).split(os.sep)):
+        s["outside"].add(full)
+        return
+    old = s["records"].get(full)
     if old and old[0] == "written" and how == "named":
         how = "written"
-    s["records"][path] = (how, when)
+    s["records"][full] = (how, when)
 
 
 def records_line(s):
     """The records: line, the session's latest record files last, or None when it names none."""
-    if not s["records"]:
+    if not s["records"] and not s["outside"]:
         return None
     recs = sorted(s["records"].items(), key=lambda kv: kv[1][1])[-MAX_RECORDS:]
-    return "records: " + ", ".join(f"{p} ({how} {when.astimezone():%H:%M})" for p, (how, when) in recs)
+    parts = [f"{p} ({how} {when.astimezone():%H:%M})" for p, (how, when) in recs]
+    if s["outside"]:
+        parts.append(f"{len(s['outside'])} outside the session's directory, not listed")
+    return "records: " + ", ".join(parts)
 
 
 def work_line(s):
