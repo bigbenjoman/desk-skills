@@ -265,21 +265,21 @@ const priorityField = () => {
 // Whether `text` holds `word` as a whole word, in any case.
 const holdsWord = (text, word) => new RegExp(`(^|[^\\w-])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i').test(String(text ?? ''));
 
-// Whether the person's `edit` plainly asks for `value`, a §4 Priorities only you set value, so that it
-// is their approval of it. It fails closed: a wording it does not recognise approves nothing, since an
-// edit this refuses only means the value is taken out and the person asked for it again, while one it
-// wrongly took would file a priority only they set that they never gave. So the edit must:
-// - be made only of clauses (split at sentence ends, commas, "then" and "and") it knows, with at least
-//   one assigning `value`: the value alone ("P0"); the priority field, or the spine, set to it ("Launch
-//   Priority: P0", "the spine's priority is P0", "set the spine to P0", "make it P0"), optionally
-//   followed by where ("set Launch Priority to P1 on the spine"); and otherwise only a clause that
-//   starts the batch ("then start the batch"). Every slot is a short list of words, never a free
-//   one, so a refusal in words it does not know ("cancel the change to P0", "make sure nobody moves
-//   it to P0") and any other clause beside the assignment ("…, then remove it") match no form;
-// - hold no question or condition ("P0?", "if they sign off, set it to P0"), name no other of the
-//   field's `values` ("P1 or P0") and hold no negation or reversal ("do not set it to P0");
-// - and `values` must be known (Jira's list, else §4 Priority's names): with none, another value the
-//   edit names cannot be seen, so nothing is approved.
+// Whether the person's `edit` explicitly asks to set the priority to `value`, a §4 Priorities only you
+// set value, so that it is their approval of it. Nothing approves by default: only an imperative that
+// asks, in one clause on its own, to set the field to the value does. A wording this does not take only
+// means the value is taken out and the person is asked for it again, while one it wrongly took would
+// file a priority only they set that they never gave. So the edit must:
+// - hold a clause (split at sentence ends, commas, "then" and "and") that is, whole, a setting verb
+//   on the priority field, the spine or "it", with the value: "set the priority to P0", "change Launch
+//   Priority to P0", "make it P0", "use P0 for the priority", optionally followed by where ("… on the
+//   spine"). A mention or a description of the value ("P0", "Launch Priority: P0", "its Launch
+//   Priority is P0") asks for nothing, and neither does "start the epic";
+// - be otherwise made only of clauses that start the batch ("then start the batch");
+// - and hold no negation, reversal or doubt word anywhere ("do not", "cancel the change to P0", "undo",
+//   "revert", "P0?", "if"), name no other of the field's `values` ("P1 or P0"), and have those `values`
+//   known (Jira's list, else §4 Priority's names): with none, another value the edit names cannot be
+//   seen, so nothing is approved.
 const NEGATION = /\b(?:not|no|never|none|nor|neither|nothing|nobody|nowhere|without|except|excluding|avoid|instead|rather|but|cannot|can't|won't|don't|doesn't|didn't|isn't|aren't|shouldn't|mustn't|undo|undone|revert|reverted|reverse|reversed|cancel|cancelled|canceled|roll|rollback|retract|withdraw|scrap|discard|drop|remove|delete|clear|back|off|lower|demote|ignore|skip|forget|old|previous|former|current|was|were|had|wrong|mistake|mistaken|oops|actually|wait)\b|n't\b|n['’]t\b/i;
 const DOUBT = /\?|\b(?:if|once|when|whenever|unless|until|after|before|should|could|would|might|may|maybe|perhaps|whether|later|suggest\w*|consider\w*|propos\w*)\b/i;
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -301,7 +301,8 @@ export const asksFor = (edit, value, values = [], field = '') => {
   const OBJ = `(?:it|this|${DET}${PLACE}(?:['’]s)?(?:\\s+${FIELD})?|${DET}${FIELD})`;
   const WHERE = `(?:\\s+(?:on|for|in)\\s+${DET}${PLACE})?`;
   const q = `["'“‘]?${escapeRe(v)}["'”’]?`;
-  const assign = new RegExp(`^(?:${q}|${OBJ}\\s*(?:[:=]|\\s+is)\\s*${q}|(?:set|change|move|raise|bump|update)\\s+${OBJ}\\s+(?:to|as|at)\\s+${q}|(?:make|mark)\\s+${OBJ}\\s+(?:as\\s+)?${q})${WHERE}$`, 'i');
+  // Imperatives only: a verb that sets, its object, and the value. No form is a bare value or a description.
+  const assign = new RegExp(`^(?:(?:set|change|move|raise|bump|update)\\s+${OBJ}\\s+(?:to|as|at)\\s+${q}|(?:make|mark)\\s+${OBJ}\\s+(?:as\\s+)?${q}|use\\s+${q}\\s+(?:for|as)\\s+${OBJ})${WHERE}$`, 'i');
   const clauses = text.split(/[.;!\n,]+|\s+(?=(?:then|and)\b)/i).map((c) => c.trim().replace(LEAD, '').trim()).filter(Boolean);
   return clauses.some((c) => assign.test(c)) && clauses.every((c) => assign.test(c) || FOLLOW.test(c));
 };
@@ -809,11 +810,11 @@ function editPlan({ epic, state, env, children, edit, claude }) {
     const spine = readSpine(e.plan.draft, env);
     if (spine.invalid.length) return { why: `your edit could not be applied: ${spine.invalid.join('; ')}` };
     // A priority only the person sets is approved by their own edit only when the edit changed the
-    // spine's priority to it and names it. One already there keeps an earlier edit's approval of that
+    // spine's priority to it and explicitly asks to set it (asksFor). One already there keeps an earlier edit's approval of that
     // same value. Any other such value (left by an earlier editor, or by a plan drafted before the
     // drafter lost it: withoutTop) is taken out of the draft, so the person is asked for it, and any
-    // other approval is dropped. A passing mention of a value already there approves nothing, nor does
-    // an edit that names it only to refuse it or beside another of the field's values (asksFor).
+    // other approval is dropped. A mention or description of the value approves nothing, nor does an
+    // edit that names it to refuse or undo it, or beside another of the field's values.
     const same = (a, b) => String(a ?? '').toLowerCase() === String(b ?? '').toLowerCase();
     const top = topValue(spine);
     const old = readSpine(plan.draft, env);
