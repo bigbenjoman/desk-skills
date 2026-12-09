@@ -323,7 +323,9 @@ const plain = (text) => text.replace(/\[([^\]\n]*)\]\([^)\n]*\)/g, '$1').replace
 // A task-list item ("- [ ] KEY", "* [x] KEY thing"), after any quote markers, whose subject is a ticket
 // key or issue reference (captured): a line an epic roll-up lists a ticket it delivers on. An item that
 // names a key later on ("- [ ] Investigate crash; see O-10") only cites it, as a plain bullet does.
-const TASK_SUBJECT = new RegExp(String.raw`^\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s+(${ITEM})(?![\w-])`, 'gim');
+// Its spaces never cross a line break: an empty item does not take the key that opens the next line.
+const TASK_SUBJECT = new RegExp(String.raw`^\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s+(${ITEM})(?![\w-])`
+  .replaceAll(String.raw`\s`, String.raw`[^\S\r\n]`), 'gim');
 // Whether PR body `body` lists the ticket `names` matches as one it delivers: as the subject of a
 // task-list line, or right after a closing keyword, which reads across a line break as GitHub's grammar
 // does ("Closes\nO-10"). A key it only cites in prose, in a plain list or later on a task line, is not.
