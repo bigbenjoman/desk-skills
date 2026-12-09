@@ -3,9 +3,11 @@
 // carry a call out (the threads a try worked, a branch refresh, the try itself). Each takes the pass
 // context (pass/ctx.mjs) first and reads the pass's state from it at the call, by its pass.mjs name
 // (MAIN, STATE and DRY as its main, state and dry).
+import { agentSettles } from '../accept-gaps.mjs';
 import { readTriage } from '../batch-state.mjs';
 import { listBatches } from '../batches.mjs';
 import { buildRecord } from '../check-build.mjs';
+import { askCategoryIn } from '../decisions.mjs';
 import {
   WAITING_CLASSES,
   fixClass,
@@ -13,8 +15,10 @@ import {
 } from '../failure-class.mjs';
 import {
   adoptedCall,
+  awaitsAcceptance,
   ciReviewOwed,
   feedbackReply,
+  personGapsIn,
   stuckLessHeld,
   withFinish,
 } from '../fix-tries.mjs';
@@ -251,10 +255,17 @@ export function applyFix(ctx, t, n, head, c0, { requeue = true, fields = {}, ins
   }
   if (c.call === 'stuck') {
     if (c.waiver?.length && ctx.addWaiverLabel(t, n, head, c.waiver)) return;
-    ctx.sayWait('step', `${t.key}: STUCK — PR #${n}: ${c.why}`);
     // Its checks are kept by name, so desk-q drops one from the reason once it is green.
     const checks = c.checks ? { lead: c.lead ?? null, checks: c.checks } : {};
     if (!ctx.dry && (t.stuck?.why !== c.why || t.stuck?.head !== head)) q('set', t.key, `stuck=${JSON.stringify({ why: c.why, pr: n, head, at: PASS_AT, ...checks })}`);
+    // Stuck only on gaps desk settles itself (§3 accept-review-gaps unset, accept-gaps.mjs agentSettles):
+    // settled now, so it is never a wait on the person (DS-1460 AC1).
+    const gaps = personGapsIn(c.why);
+    if (!ctx.dry && ctx.acceptAgent && gaps.length && gaps.every((g) => agentSettles(g, askCategoryIn))) {
+      const now = ctx.queue().tickets[t.key];
+      if (now && now.state !== 'running' && now.state !== 'queued' && awaitsAcceptance(now) && ctx.settleAcceptance(now)) return;
+    }
+    ctx.sayWait('step', `${t.key}: STUCK — PR #${n}: ${c.why}`);
     return;
   }
   // While the disk or /tmp is full (hostFullNow) no fix try is written, so none is spent or started: the
