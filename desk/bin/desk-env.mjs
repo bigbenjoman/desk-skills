@@ -701,9 +701,9 @@ function earlyValue(row) {
 }
 // A registry row's value as set, and where: -> { set, from }. A machine row is set in the machine
 // profile; a repo row in the repo config, else in the machine profile's row of the same name. A repo
-// row reads the profile alone with no repo config.
-const behaviourSet = (row) => {
-  const own = row.where === 'repo' ? repoValueIn(parseConfig(), row.name) : null;
+// row reads the profile alone with no repo config. `parsed` is the repo's config, this repo's unless given.
+const behaviourSet = (row, parsed = parseConfig()) => {
+  const own = row.where === 'repo' ? repoValueIn(parsed, row.name) : null;
   return own != null ? { set: own, from: 'repo' } : { set: profileSet(row.name), from: 'machine' };
 };
 const registryRow = (name) => {
@@ -712,11 +712,15 @@ const registryRow = (name) => {
   return row;
 };
 // A behaviour's value on this machine and repo, and where it came from: -> { name, value, default,
-// source }, source as behaviours.mjs resolveBehaviour names it.
-export function behaviourValue(name) {
+// source }, source as behaviours.mjs resolveBehaviour names it. `parsed` reads another repo's config.
+export function behaviourValue(name, parsed = parseConfig()) {
   const row = registryRow(name);
-  return { name, default: row.default, ...B.resolveBehaviour(row, { ...behaviourSet(row), channel: releaseChannel().channel }) };
+  return { name, default: row.default, ...B.resolveBehaviour(row, { ...behaviourSet(row, parsed), channel: releaseChannel().channel }) };
 }
+// A behaviour's value in each configured repo, as `desk-env diff` run there reads it:
+// -> [{ slug, ghRepo, name, value, default, source }]
+export const repoBehaviours = (name, repos = configuredRepos()) =>
+  repos.map((r) => ({ slug: r.slug, ghRepo: r.ghRepo, ...behaviourValue(name, parseConfigFile(r.config)) }));
 // A behaviour's value from this machine alone, whatever repo the cwd is: its machine profile row, else
 // the release channel, else its default. A repo whose config sets a repo row reads that value instead.
 export function machineBehaviour(name) {
