@@ -50,7 +50,8 @@
 //                                                 fails without hanging (the docker CLI missing, the
 //                                                 daemon down) on WSL, Docker Desktop is started through
 //                                                 Windows interop (notify.mjs windowsTool, so a moved
-//                                                 automount root still finds it) and `docker ps` asked
+//                                                 automount root still finds it), in the tray, unless
+//                                                 tasklist.exe shows it running, and `docker ps` asked
 //                                                 again until it answers, at most ENGINE_STARTS_PER_DAY
 //                                                 times a local day; then, with the engine answering, the
 //                                                 §4 Local services are started (`docker compose up -d
@@ -800,30 +801,50 @@ function useOne(file, day, used, now) {
 const restartsOn = (state, day) => usedOn(restartsFile(state), day);
 // Docker Desktop, started on WSL where `docker ps` fails without hanging (no docker CLI, which Docker
 // Desktop's WSL integration provides, or no daemon), at most ENGINE_STARTS_PER_DAY times a local day
-// for the repo, then `docker ps` asked every retry delay up to ENGINE_POLLS times. -> null off WSL,
-// else { ok, tried }: ok once docker answers, tried what was done and how it went.
+// for the repo, then `docker ps` asked every retry delay up to ENGINE_POLLS times. It is started in the
+// tray (-Autostart, as Windows starts it at sign-in), so no dashboard window comes forward; where
+// Windows' process list (tasklist.exe) shows it running already, it is not started again, and desk
+// only waits for its daemon (DS-1497). That wait counts against the day's starts as a start does.
+// -> null off WSL, else { ok, tried }: ok once docker answers, tried what was done and how it went.
 const ENGINE_STARTS_PER_DAY = 3;
 const ENGINE_POLLS = 12;
+const DESKTOP_EXE = 'Docker Desktop.exe';
 const engineStartsFile = (state) => join(E.repoStateOf(state), 'engine-starts.json');
 export const engineStartsOn = (state, day) => usedOn(engineStartsFile(state), day);
+// Whether Docker Desktop.exe is in Windows' process list: true or false from tasklist.exe's CSV (a
+// row whose image name is it, or none), null where tasklist.exe is not found or fails, which starts
+// it as before. A row is matched, not tasklist's "no tasks" message, which Windows words per locale.
+export async function desktopRunning(env, timeoutMs) {
+  const tl = windowsTool('tasklist.exe', { env });
+  if (!tl) return null;
+  const r = await runCommand([tl, '/FI', `IMAGENAME eq ${DESKTOP_EXE}`, '/FO', 'CSV', '/NH'], timeoutMs, undefined, true);
+  if (!r.ok) return null;
+  return String(r.out ?? '').split(/\r?\n/).some((l) => l.trim().toLowerCase().startsWith(`"${DESKTOP_EXE.toLowerCase()}",`));
+}
 async function startEngine(env, timeoutMs, retryMs, why) {
   if (!isWsl(env)) return null;
-  const exe = windowsTool('Docker Desktop.exe', { env });
+  const exe = windowsTool(DESKTOP_EXE, { env });
   if (!exe) return { ok: false, tried: `docker did not answer (${why}), and Docker Desktop.exe was not found under ${automountRoot(env)}c/ to start it` };
-  try {
-    const child = spawn(exe, [], { detached: true, stdio: 'ignore' });
-    child.on('error', () => { /* the polls below say it did not answer */ });
-    child.unref();
-  } catch (e) { return { ok: false, tried: `docker did not answer (${why}); starting Docker Desktop (${exe}) failed: ${e.message}` }; }
+  const running = await desktopRunning(env, timeoutMs);
+  if (!running) {
+    try {
+      const child = spawn(exe, ['-Autostart'], { detached: true, stdio: 'ignore', windowsHide: true });
+      child.on('error', () => { /* the polls below say it did not answer */ });
+      child.unref();
+    } catch (e) { return { ok: false, tried: `docker did not answer (${why}); starting Docker Desktop (${exe}) failed: ${e.message}` }; }
+  }
   let probe = { ok: false, why };
   let i = 0;
   for (; i < ENGINE_POLLS && !probe.ok; i++) {
     await new Promise((res) => setTimeout(res, retryMs));
     probe = await runCommand(DOCKER_PROBE, timeoutMs);
   }
+  const did = running
+    ? `Docker Desktop (${exe}) was already running (tasklist.exe shows it), so desk did not start it again and waited for its daemon`
+    : `desk started Docker Desktop (${exe}) in the tray (-Autostart) through Windows interop`;
   return probe.ok
-    ? { ok: true, tried: `docker did not answer (${why}), so desk started Docker Desktop (${exe}) through Windows interop, and docker answered after ${i} check(s)` }
-    : { ok: false, tried: `docker did not answer (${why}), so desk started Docker Desktop (${exe}) through Windows interop, and docker still did not answer after ${i} check(s) (${probe.why})` };
+    ? { ok: true, tried: `docker did not answer (${why}), so ${did}, and docker answered after ${i} check(s)` }
+    : { ok: false, tried: `docker did not answer (${why}), so ${did}, and docker still did not answer after ${i} check(s) (${probe.why})` };
 }
 // The §4 Local services, started in the main checkout's compose project, as a worker may start them
 // (worker-settings.mjs): -> null where the row names none, else { ok, tried }.
