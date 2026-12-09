@@ -13,7 +13,11 @@ let fails = 0;
 const t = (name, got, want) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${JSON.stringify(got)}${ok ? '' : ` (want ${JSON.stringify(want)})`}`); };
 const dir = realpathSync(scratch('worker-endpoint-test-'));
 for (const k of Object.keys(process.env)) if (/^(DESK_|AUTOPILOT_|ANTHROPIC_|CLAUDE_)/.test(k)) delete process.env[k];
-Object.assign(process.env, { HOME: join(dir, 'home'), DESK_HOME: join(dir, 'deskhome'), DESK_USAGE_DIR: join(dir, 'usage') });
+// The repo's config §3 opencode-go row names the models these starts run on.
+const goConfig = (cell) => `## 3. Permissions\n\n| Key | What | Recommended | Your setting |\n|---|---|---|---|\n| \`opencode-go\` | models | \`no\` | ${cell} |\n`;
+const configFile = join(dir, 'config.md');
+writeFileSync(configFile, goConfig('`kimi-k3.1-pro eu zero-retention` `other us zero-retention`'));
+Object.assign(process.env, { HOME: join(dir, 'home'), DESK_HOME: join(dir, 'deskhome'), DESK_USAGE_DIR: join(dir, 'usage'), DESK_CONFIG: configFile });
 mkdirSync(process.env.HOME, { recursive: true });
 const { addDenies, endpointStartWhy, keyDenies, ledgerLine, runWorker, workerEndpoint } = await import('../desk/bin/worker-endpoint.mjs');
 const { liveEndpointDirs, runsDir } = await import('../desk/bin/endpoint-runs.mjs');
@@ -187,6 +191,34 @@ t('DS-1277 AC8 and the worker does not start, a resume included', await start({ 
 t('DS-1277 AC6 the other subscription\'s windows are its own', endpointStartWhy(EP, { ...onSub, keyFile }), null);
 t('DS-1277 a Go subscription\'s key is never paired with another provider\'s model', workerEndpoint('zai/glm-5', { providers, keyFile: keyFile2 }).why ?? null,
   'zai/glm-5 is not an OpenCode Go model, so no OpenCode Go subscription\'s key is sent to zai');
+
+// DS-1452: the repo's config §3 opencode-go row decides which OpenCode Go models a start may send its
+// content to, a worker's, a review's (codex-exec.mjs runs it as `run`) and spawn-worker.sh's `deny`.
+const { parseConfigFile } = await import('../desk/bin/desk-env.mjs');
+const configOf = (name, cell) => { const f = join(dir, `${name}.md`); writeFileSync(f, cell == null ? '# no §3\n' : goConfig(cell)); return parseConfigFile(f); };
+const unsetRow = configOf('unset', null);
+const noRow = configOf('no', '`no`');
+const otherOnly = configOf('other-only', '`other us zero-retention`');
+const NONE_NAMED = 'config §3 opencode-go names no OpenCode Go model, so no repo content may be sent to OpenCode Go';
+t('DS-1452 AC1 the row unset refuses a worker start, naming the row', endpointStartWhy(EP, { ...opts, settings, config: unsetRow }), NONE_NAMED);
+t('DS-1452 AC1 the row `no` refuses it too', endpointStartWhy(EP, { ...opts, settings, config: noRow }), NONE_NAMED);
+t('DS-1452 AC1 with no repo config at all, it is refused', /^config §3 opencode-go \(no config at .*\) names no OpenCode Go model/.test(endpointStartWhy(EP, { ...opts, settings, config: parseConfigFile(join(dir, 'missing.md')) }) ?? ''), true);
+t('DS-1452 AC1 the row does not refuse a model on another provider', endpointStartWhy('zai/glm-5', { ...opts, settings, config: noRow }) === NONE_NAMED, false);
+t('DS-1452 AC2 a model the row names, in eu and zero-retention, starts', endpointStartWhy(EP, { ...opts, settings, config: configOf('kimi', '`kimi-k3.1-pro eu zero-retention`') }), null);
+t('DS-1452 AC3 a model the row does not name is refused, naming the model and the row', endpointStartWhy(EP, { ...opts, settings, config: otherOnly }),
+  'config §3 opencode-go does not name kimi-k3.1-pro (it names other), so no repo content may be sent to it');
+t('DS-1452 AC4 a span the row refuses refuses the start, naming the span', /^config §3 opencode-go span `kimi-k3.1-pro asia zero-retention` has region `asia`/.test(endpointStartWhy(EP, { ...opts, settings, config: configOf('asia', '`kimi-k3.1-pro asia zero-retention`') }) ?? ''), true);
+const ledgerAt = readFileSync(ledger, 'utf8');
+const ranAt = readFileSync(claudeLog, 'utf8');
+t('DS-1452 AC1 a worker start under an unset row is refused before claude runs or a ledger line is written',
+  [await start({ session: 's7', configDir: join(dir, 'endpoint', 'DS-9', 's7'), config: unsetRow }), readFileSync(claudeLog, 'utf8') === ranAt, readFileSync(ledger, 'utf8') === ledgerAt], [1, true, true]);
+t('DS-1452 AC3 a worker start on a model the row does not name is refused the same way',
+  [await start({ session: 's8', configDir: join(dir, 'endpoint', 'DS-9', 's8'), config: otherOnly }), readFileSync(claudeLog, 'utf8') === ranAt, readFileSync(ledger, 'utf8') === ledgerAt], [1, true, true]);
+const { spawnSync } = await import('node:child_process');
+const denyRun = (cfg) => spawnSync(process.execPath, [new URL('../desk/bin/worker-endpoint.mjs', import.meta.url).pathname, 'deny', settingsFile, EP], { encoding: 'utf8', env: { ...process.env, DESK_CONFIG: join(dir, `${cfg}.md`) } });
+const denied = denyRun('other-only');
+t('DS-1452 AC3 spawn-worker.sh\'s deny refuses before launch, naming the model and the row', [denied.status, denied.stderr.trim()],
+  [1, `worker-endpoint: ${EP}: config §3 opencode-go does not name kimi-k3.1-pro (it names other), so no repo content may be sent to it`]);
 
 upstream.kill();
 rmSync(dir, { recursive: true, force: true });

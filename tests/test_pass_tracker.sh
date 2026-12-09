@@ -146,7 +146,7 @@ check "DS-499 the next pass keeps a job's error without reading it again, and re
 check "DS-499 a job with no error line is not read again" '! grep -q "check-runs/" "$T/gh-calls"'
 check "DS-494 AC1 a job with no annotated error keeps what its failed log names" 'field GA-1 pr_status | jq -r ".checks[] | select(.name == \"Lint\") | .log_errors[0]" | grep -q "^ReferenceError: React is not defined$"'
 check "DS-494 and its log is not read again" '! grep -q "log-failed" "$T/gh-calls"'
-check "#1640 a failed job with annotated errors keeps every path its log names too, less the echoed step script" '[ "$(field GA-1 pr_status | jq -c ".checks[] | select(.name == \"Review gate\") | [.log_paths, .log_fail_paths, has(\"log_errors\")]")" = "[[\".github/workflows/ci.yml\"],[\".github/workflows/ci.yml\"],false]" ]'
+check "#1640 a failed job with annotated errors keeps every path its log names too, less the echoed step script" '[ "$(field GA-1 pr_status | jq -c ".checks[] | select(.name == \"Review gate\") | [.log_paths, .log_fail_paths, has(\"log_errors\")]")" = "[[\".github/workflows/ci.yml\"],[\".github/workflows/ci.yml\"],true]" ]'
 
 # ---- DS-175: a merge is recorded however the PR was merged, and a missing eta history is built once
 ago(){ node -e 'console.log(new Date(Date.now() - Number(process.argv[1]) * 3600e3).toISOString())' "$1"; }

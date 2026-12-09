@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { cellItems, configRows, declaredRows, CONFIG_ROWS, PATH_VARS, appPermissionGaps, appGapLines, parseConfigFile, clerkSecretKeyIn, isClerkDevKey } from '../desk/bin/desk-env.mjs';
-import { ROWS, coverage, TYPES, parseRow, norm, MACHINE_FALLBACK, requiredFieldsIn, requiredFieldsByType } from '../desk/bin/config-schema.mjs';
+import { ROWS, coverage, TYPES, parseRow, norm, MACHINE_FALLBACK, requiredFieldsIn, requiredFieldsByType, parseWorkerLocation, parseLocalShare } from '../desk/bin/config-schema.mjs';
 import { scratch } from './scratch.mjs';
 let fails = 0;
 const t = (name, got, want) => { const ok = got === want; if (!ok) fails++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${got}${ok ? '' : ` (want ${want})`}`); };
@@ -432,7 +432,22 @@ d = drift(`${conf()}| Dev server | \`pnpm dev\` |\n| Lint | \`none\` \`pnpm lint
 t('DS-871 a worker command row with none beside a command is INVALID, not an abort, with a Dev server set', `${d.code} ${d.out}`,
   '1 INVALID  §4 Lint: `none` must stand alone, not beside other items (none | pnpm lint)');
 t('DS-871 a §3 value that is no permission is INVALID', drift(conf({ perms: { 'git-push': 'maybe' } })).out.startsWith('INVALID  §3 git-push: "maybe" is not'), true);
-t('DS-871 AC5 every row unset or fitting its type is no drift', drift(`${conf({ b3rows: '| Worker effort | `none` | `0=medium 4b=high` |\n| Phase 0 levers | `none` | `codex` `effort` |\n| Promotion slice size (children) | `8` | `TODO` |\n' })}| Local services | \`search: 8108\` \`mailpit :8025\` |\n| Evidence workflow | \`pr-evidence.yml\` |\n| Merge method | \`squash\` |\n`).out, 'no drift');
+// DS-1452: §3 opencode-go, one span per model as `<model> <eu|us> zero-retention`.
+const goParse = (...items) => { const r = parseRow(ROWS.find((e) => e.id === 'opencode-go'), items); return r.error ?? JSON.stringify(r.value); };
+t('DS-1452 AC2 a span names a model, its region and the zero-retention mark', goParse('kimi-k3.1-pro eu zero-retention', 'opencode-go/glm-5.3 US zero-retention'),
+  '[{"model":"kimi-k3.1-pro","region":"eu"},{"model":"glm-5.3","region":"us"}]');
+t('DS-1452 AC1 `no` names no model', goParse('no'), '[]');
+t('DS-1452 AC4 a region other than eu or us is refused, naming the span', goParse('kimi-k3.1-pro eu zero-retention', 'glm-5.3 asia zero-retention'),
+  'desk: config §3 opencode-go span `glm-5.3 asia zero-retention` has region `asia`, and only eu or us is allowed; — want `no`, or one span per model as `<model> <eu|us> zero-retention`, e.g. `kimi-k3.1-pro eu zero-retention`. Refusing to guess.');
+t('DS-1452 AC5 a span without the zero-retention mark is refused, naming the span', /^desk: config §3 opencode-go span `kimi-k3\.1-pro eu` has no `zero-retention` mark/.test(goParse('kimi-k3.1-pro eu')), true);
+t('DS-1452 a span with no region is refused, naming it', /^desk: config §3 opencode-go span `kimi-k3\.1-pro zero-retention` is not one model, its region and the mark/.test(goParse('kimi-k3.1-pro zero-retention')), true);
+t('DS-1452 a bare `yes` is refused: the row names models', /span `yes` has no `zero-retention` mark/.test(goParse('yes')), true);
+d = drift(conf({ perms: { 'opencode-go': 'kimi-k3.1-pro eu zero-retention` `glm-5.3 asia zero-retention' } }));
+t('DS-1452 AC4 drift names the refused span of a set row, whichever span it is', `${d.code} ${d.out.startsWith('INVALID  §3 opencode-go')} ${d.out.includes('span `glm-5.3 asia zero-retention` has region `asia`')}`, '1 true true');
+t('DS-1452 AC5 drift names a span without the mark', drift(conf({ perms: { 'opencode-go': 'kimi-k3.1-pro eu' } })).out.includes('span `kimi-k3.1-pro eu` has no `zero-retention` mark'), true);
+t('DS-1452 AC2 a row of good spans is no drift', drift(conf({ perms: { 'opencode-go': 'kimi-k3.1-pro eu zero-retention` `glm-5.3 us zero-retention' } })).out, 'no drift');
+t('DS-1452 AC1 the row at no is no drift', drift(conf({ perms: { 'opencode-go': 'no' } })).out, 'no drift');
+t('DS-871 AC5 every row unset or fitting its type is no drift',drift(`${conf({ b3rows: '| Worker effort | `none` | `0=medium 4b=high` |\n| Phase 0 levers | `none` | `codex` `effort` |\n| Promotion slice size (children) | `8` | `TODO` |\n' })}| Local services | \`search: 8108\` \`mailpit :8025\` |\n| Evidence workflow | \`pr-evidence.yml\` |\n| Merge method | \`squash\` |\n`).out, 'no drift');
 
 // An app directory other command rows name, with a dev script and no Dev server item, is named NODEV.
 mkdirSync(join(repoDir, 'apps/portal/apps/web'), { recursive: true });
@@ -1077,7 +1092,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
   ];
   const ADDED_PERMS = ['worker-preview-db', 'gh-issue-edit', 'accept-review-gaps', 'gh-issue-close', 'desk-file-findings', 'sentry-read', 'investigator-run', // DS-550, #1383, #1434, #1709, #1592, DS-210, DS-210
     'standing-merge', 'standing-undraft', 'standing-base-push', 'standing-ci-rerun', 'standing-upload', 'standing-prod-deploy', 'standing-prod-migration', // DS-1158
-    'pr-close-superseded'];
+    'pr-close-superseded', 'opencode-go']; // DS-1452
   const sorted = (a) => [...a].sort().join('\n');
   const rowsNow = Object.entries(CONFIG_ROWS).map(([id, r]) => [id, r.section, r.row, ...(r.table ? ['table'] : [])].join('|'));
   t('DS-867 AC4 CONFIG_ROWS holds exactly the ids, sections and rows it held, and the ones added since', sorted(rowsNow), sorted([...BEFORE_ROWS, ...ADDED_ROWS]));
@@ -1126,6 +1141,7 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
     ['required-fields', 'Bug: customfield_1', 'customfield_1', false], ['field-defaults', 'customfield_1 = from parent', 'customfield_1', false], ['lever', 'codex, effort', 'turbo', false],
     ['budget', '25', '25 USD', true], ['worker-models', 'default', 'fast', true], ['worker-effort', 'task=low', '4b=extreme', true],
     ['worker-location', 'cloud', 'remote', true], ['cloud-env', 'widgets: db browser services:redis', 'widgets: gpu', true], ['codex-review', 'timeout=60', 'timeout=soon', true], ['codex-risky-paths', 'src/billing/**', '/etc/x', true],
+    ['opencode-go', 'kimi-k3.1-pro us zero-retention', 'kimi-k3.1-pro us', true], // DS-1452
     ['spawn-gate', 'start work > 8 GiB', null], ['file-budget', '2', 'two', false],
     ['git-author', 'Pat <pat@example.com>', 'Pat', true], ['review-account', 'none', 'agent pullbot', true],
     ['gate-reviewers', 'agent-pullbot', 'agent pullbot', true],
@@ -1160,6 +1176,17 @@ t('git-author with no name is refused', gitAuthor('`<ben@example.com>`'), 'exit 
   t('DS-868 AC3 the service-port error names the form <service> [:<port>]', svc.error?.includes('`<service> [:<port>]`'), true);
   t('DS-868 AC3 the decision: a service with no port parses', JSON.stringify(TYPES['service-port'].parse('mailpit').value), '{"service":"mailpit","port":null}');
   t('DS-868 AC4 Worker location "remote" is a fatal error, as its reader throws on it', TYPES['worker-location'].parse('remote').fatal, true);
+  // DS-1456: `cloud local=<n>%` reads as cloud with a local share of n.
+  const loc = (raw) => { try { return `${parseWorkerLocation(raw)} ${parseLocalShare(raw)}`; } catch (e) { return e.message; } };
+  t('DS-1456 AC1 `cloud local=25%` reads as cloud with a local share of 25', loc('cloud local=25%'), 'cloud 25');
+  t('DS-1456 AC1 the row type takes it', TYPES['worker-location'].parse('cloud local=25%').value, 'cloud');
+  t('DS-1456 AC3 `cloud` and `local` carry no share', [loc('cloud'), loc('local')].join(), 'cloud 0,local 0');
+  for (const bad of ['cloud local=0%', 'cloud local=100%', 'cloud local=x', 'local local=25%', 'cloud local=25']) {
+    const m = loc(bad);
+    t(`DS-1456 AC2 \`${bad}\` is refused, naming the row and the accepted forms`,
+      m.includes('config §3b "Worker location"') && m.includes('`local`, `cloud`, or `cloud local=<1 to 99>%`'), true);
+    t(`DS-1456 AC2 \`${bad}\` is a fatal row error`, TYPES['worker-location'].parse(bad).fatal, true);
+  }
   t('DS-868 AC4 the service-port error is not fatal, as its reader warns', svc.fatal, false);
   const list = ROWS.find((e) => e.id === 'evidence-workflow');
   t('DS-868 none beside another item in a list row is fatal, as configValues refuses it', parseRow(list, ['none', 'pr-evidence.yml']).fatal, true);
