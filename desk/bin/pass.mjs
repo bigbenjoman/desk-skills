@@ -9377,6 +9377,9 @@ function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null 
     // Its checks are kept by name, so desk-q drops one from the reason once it is green.
     const checks = c.checks ? { lead: c.lead ?? null, checks: c.checks } : {};
     if (!DRY && (t.stuck?.why !== c.why || t.stuck?.head !== head)) q('set', t.key, `stuck=${JSON.stringify({ why: c.why, pr: n, head, at: PASS_AT, ...checks })}`);
+    // Kept once the mark clears, so the levers evaluation reads a ticket that was ever stuck as not converged.
+    const budget = !!t.was_stuck?.budget || /progress budget:/.test(c.why);
+    if (!DRY && (!t.was_stuck || (budget && !t.was_stuck.budget))) q('set', t.key, `was_stuck=${JSON.stringify({ at: t.was_stuck?.at ?? PASS_AT, budget })}`);
     // Stuck only on gaps desk settles itself (§3 accept-review-gaps unset, accept-gaps.mjs agentSettles):
     // settled now, so it is never a wait on the person (DS-1460 AC1).
     const gaps = personGapsIn(c.why);

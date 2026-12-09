@@ -520,7 +520,25 @@ const withEval = (row) => V.buildView({ ...machine({ repos: autoRepos, now: NOW2
   t('AC8 an old #handoffs-h link lands on the handoff-threshold page', run(pages['index.html'], { hash: '#handoffs-h' }).replaced, 'lever-handoff-threshold.html#handoffs-h');
 }
 {
-  const report = { config: { tickets: 40, usd_per_ticket: 10 }, sonnet: { tickets: 40, usd_per_ticket: 6, decision: 'hold', reason: 'blind audits are due and not yet recorded' },
+  // DS-1453 AC10: each check shows its sequential statistic against its boundary.
+  const built = withEval(ev('failure-class', { state: 'trial', on: 34, off: 33, guardrails: [
+    { name: 'ci-reds', est: 1.6, lo90: 1.1, hi90: 2.4, margin: 1.25, p_worse: 0.9, sprt: { rule: 'sprt', statistic: 3.41, boundary: 4.09, crossed: false } },
+    { name: 'acceptance', est: -0.3, lo90: -0.45, hi90: -0.15, margin: -0.15, p_worse: 0.97, sprt: { rule: 'sprt', statistic: 4.5, boundary: 4.09, crossed: true } },
+    { name: 'non-convergence-XS', kind: 'sequential', status: 'ok', est: null, margin: 1.4, sprt: { rule: 'count', statistic: 1, boundary: 2, crossed: false } },
+    { name: 'review-p0-p1', status: 'not_applicable', est: null, margin: 1.25 },
+    { name: 'redo', est: 1.1, lo90: 0.9, hi90: 1.3, margin: 1.25, p_worse: 0.3, sprt: { rule: 'sprt', statistic: 2.1, boundary: 3.4, crossed: false } },
+  ] }));
+  const sec = secOf(P.renderPages(built)['lever-failure-class.html'], 'ck');
+  const rowOf = (name) => sec.split('<tr>').find((r) => r.includes(name)) ?? '';
+  t('AC10 the checks table has a column for the test against its boundary', sec.includes('<th scope="col" class="n">Test, against its boundary</th>'), true);
+  t('AC10 a check shows its statistic of its boundary', rowOf('Failed CI').includes('<td class="n">3.41 of 4.09</td>'), true);
+  t('AC10 the new signals are named for what they count', [rowOf('Non-converged tickets, band XS') !== '', rowOf('Stage 7 redos per ticket').includes('<td class="n">2.10 of 3.40</td>')].join(' '), 'true true');
+  t('AC10 a check whose test crossed reads breached', [rowOf('accepted').includes('<td class="n">4.50 of 4.09</td>'), rowOf('accepted').includes('Over the limit')].join(' '), 'true true');
+  t('AC10 a band\'s count rule reads in tickets', rowOf('band XS').includes('<td class="n">1 of 2 tickets</td>'), true);
+  t('AC10 a check that does not apply has no test and says so', [rowOf('Serious review').includes('<td class="n">—</td>'), rowOf('Serious review').includes('Not applicable')].join(' '), 'true true');
+}
+{
+  const report = { config: { tickets: 40, usd_per_ticket: 10 }, sonnet:{ tickets: 40, usd_per_ticket: 6, decision: 'hold', reason: 'blind audits are due and not yet recorded' },
     haiku: { tickets: 40, usd_per_ticket: 12, decision: 'revert', reason: 'acceptance dropped past its margin' } };
   const built = withEval({ ...ev('worker-model', { state: 'trial', on: 40, off: 40 }), value_report: report });
   const pages = P.renderPages(built);
