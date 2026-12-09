@@ -16,7 +16,7 @@
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { callerOf, isSubagentFile, requestOf, requestUsd, sessionOfFile, span, table, textOf, tokens, transcripts, usd, windowsFromArgs, worktreeDirs } from './cache-report.mjs';
+import { isSubagentFile, requestOf, requestUsd, sessionOfFile, span, table, textOf, tokens, transcriptCaller, transcripts, usd, windowsFromArgs, worktreeDirs } from './cache-report.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 
 export const UNATTRIBUTED = 'unattributed';
@@ -119,10 +119,8 @@ export function interactiveUsage({ dirs = projectsDirs(), window, worktrees = wo
   const seen = new Map();
   const sessions = [];
   for (const [sid, { file, lines }] of bySession) {
+    if (transcriptCaller(lines, worktrees) !== 'interactive') continue;
     const mainLines = lines.filter((d) => !d.isSidechain);
-    const first = mainLines.find((d) => d.type === 'user' && textOf(d.message?.content));
-    const caller = callerOf({ prompt: textOf(first?.message?.content), cwd: mainLines.find((d) => d.cwd)?.cwd ?? '', entrypoint: mainLines.find((d) => d.entrypoint)?.entrypoint ?? null }, worktrees);
-    if (caller !== 'interactive') continue;
 
     const s = { loops: new Set(), monitors: new Set() };
     const monitorCalls = new Set();
