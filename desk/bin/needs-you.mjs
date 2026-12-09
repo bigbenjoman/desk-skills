@@ -247,7 +247,7 @@ import {
   otherRunningBatches,
   queuedCopies,
   repoBatchKeys,
-  sweptByTickets,
+  sweepSkip,
 } from './batches.mjs';
 import { dueTick } from './borrow.mjs';
 import { saveAnswer } from './briefing.mjs';
@@ -2586,11 +2586,12 @@ function ticketlessNeed(r, p) {
   let granted = false;
   try { granted = mergeGrant(r.q, (id) => repoPermissionOrUnset(r.slug, id)).by === 'config'; } catch { /* a grant that cannot be read is none */ }
   if (!granted) return `${opened}, and no ticket owns it, but config §3 autopilot-merge and pr-merge-green are not both yes, so desk does not merge it: review it, then merge or close it yourself`;
-  // The driver's sweep skips a named batch with no tickets (merge-driver-repo.sh batches), so a PR that
-  // no batch it sweeps records, read across all of the repo's batches whatever the view's scope, waits
-  // on no batch loop: the merge is the person's.
-  if (!sweptByTickets(r.batch, r.q) && !sweptRecords(r.slug, p.pr)) {
-    return `${opened}, and no ticket owns it, but only batch ${r.batch}, which has no tickets, records it, and the merge driver sweeps no named batch with no tickets, so no batch's loop merges it: review it, then merge or close it yourself`;
+  // The driver's sweep skips a named batch not handed over, with no tickets, being archived or with no
+  // merge grant (merge-driver-repo.sh batches), so a PR that no batch it sweeps records, read across all
+  // of the repo's batches whatever the view's scope, waits on no batch loop: the merge is the person's.
+  const skip = r.batch == null ? null : namedSkip(r.slug, r.batch, r.q, r.stateDir);
+  if (skip && !sweptRecords(r.slug, p.pr)) {
+    return `${opened}, and no ticket owns it, but no batch the merge driver sweeps records it (it skips batch ${r.batch}: ${skip}), so no batch's loop merges it: review it, then merge or close it yourself`;
   }
   const prod = base === defaultOf(r) ? String(repoConfigValue(r.slug, 'main-deploys-prod') ?? '').trim().toLowerCase().split(/\s+/)[0] : 'no';
   if (prod !== 'no') {
@@ -2604,6 +2605,13 @@ function ticketlessNeed(r, p) {
   }
   return null;
 }
+// Why the driver's sweep runs no loop for named batch `name` of repo `slug`, or null where it runs one. A
+// grant that cannot be read is none. The standing batch is not judged here: its loop takes in the PRs it records.
+function namedSkip(slug, name, q, state) {
+  let grant = { by: null, why: 'its grant could not be read' };
+  try { grant = mergeGrant(q, (id) => repoPermissionOrUnset(slug, id)); } catch { /* none */ }
+  return sweepSkip({ name, state }, q, grant);
+}
 // Whether a batch of repo `slug` that the driver's sweep runs records PR `pr` among its ticketless_prs. A
 // queue that cannot be read records nothing here, so the PR stays the person's rather than hidden.
 function sweptRecords(slug, pr) {
@@ -2612,14 +2620,15 @@ function sweptRecords(slug, pr) {
   return batches.some((b) => {
     let q;
     try { q = readQueue(b.queue); } catch { return false; }
-    return sweptByTickets(b.name, q) && (q.ticketless_prs ?? []).some((x) => x?.pr != null && String(x.pr) === String(pr));
+    return (q.ticketless_prs ?? []).some((x) => x?.pr != null && String(x.pr) === String(pr))
+      && (b.name == null || namedSkip(slug, b.name, q, b.state) == null);
   });
 }
 // Each recorded PR once for its repo, on the standing batch where that one records it, else on a batch
-// the driver sweeps, so a PR a swept batch also records is not held for the one that has no tickets: [{ r, p }].
+// the driver sweeps, so a PR a swept batch also records is not held for one it skips: [{ r, p }].
 function ticketlessOnce(batches) {
   const seen = new Set();
-  const rank = (x) => (x.batch == null ? 0 : sweptByTickets(x.batch, x.q) ? 1 : 2);
+  const rank = (x) => (x.batch == null ? 0 : namedSkip(x.slug, x.batch, x.q, x.stateDir) == null ? 1 : 2);
   return [...batches].sort((a, b) => rank(a) - rank(b))
     .filter((r) => !r.error && Array.isArray(r.q?.ticketless_prs))
     .flatMap((r) => r.q.ticketless_prs.filter((p) => p?.pr != null && !seen.has(`${r.slug}#${p.pr}`) && seen.add(`${r.slug}#${p.pr}`)).map((p) => ({ r, p })));
