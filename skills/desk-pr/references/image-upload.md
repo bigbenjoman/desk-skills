@@ -51,7 +51,9 @@ Playwright reads `PLAYWRIGHT_BROWSERS_PATH` once, on first import.
    the last `textarea[placeholder="Leave a comment"]` (review-thread reply boxes are the same kind of
    textbox, above the composer), and only then `textarea#new_comment_field`, the classic page's id.
    Never select by the React id (`_r_24_`): it changes on every load. Then `scrollIntoViewIfNeeded()`
-   → `click()`, and where the click cannot reach it (covered, or not shown until focused), `focus()`.
+   → `click()`, and where the click cannot reach it (another element covers it), `focus()`. A
+   composer focused that way takes files by its file input, else a drop or paste, never the
+   add-files button, which needs a click too.
    Without the focus there is no file input on the React page and no POST to
    `/upload/policies/assets` on either. Signed in with none of the three found means GitHub changed
    its page: stop and say so (`upload-images.mjs` exits 7 with "GitHub's PR page changed"), never

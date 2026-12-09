@@ -15,8 +15,9 @@
 //   - With neither, the files are dropped on the textarea, else pasted into it, as a person would.
 //     A route is kept only once the textarea's value changes after it (GitHub writes "Uploading
 //     <file>" at once); one that changes nothing is a page change, never a stall to wait out.
-//   - A textarea a click cannot reach (covered, or not shown until focused) is focused directly, and
-//     the file control looked for as above.
+//   - A textarea a click cannot reach (another element covers it) is focused directly; its file
+//     input is used if it has one, else a drop or paste, as the add-files button needs a click too.
+//     An add-files chooser that does not open in time is a page change.
 //   - Every selector looked for, and what it found, is kept in the result's `tried`, which
 //     saveSnapshot writes beside the page when the page has changed.
 
@@ -140,7 +141,8 @@ export async function findComposer(page, { wait = COMPOSER_WAIT_MS, focus = FILE
     if (n) textarea = l.last();
   }
   if (!textarea) return { textarea: null, tried };
-  if (!await focusOn(textarea, focus, tried)) return { textarea, input: null, setFiles: null, route: null, tried };
+  const how = await focusOn(textarea, focus, tried);
+  if (!how) return { textarea, input: null, setFiles: null, route: null, tried };
   const input = textarea.locator(`xpath=${INPUT_XPATH}`).first();
   const button = textarea.locator(`xpath=${BUTTON_XPATH}`).first();
   try {
@@ -151,10 +153,17 @@ export async function findComposer(page, { wait = COMPOSER_WAIT_MS, focus = FILE
   const inputs = await input.count(), buttons = await button.count();
   tried.push({ looked: `the file input: ${INPUT_XPATH}`, found: `${inputs} match(es)` }, { looked: `the add-files button: ${BUTTON_XPATH}`, found: `${buttons} match(es)` });
   if (inputs) return { textarea, input, setFiles: (paths) => input.setInputFiles(paths), route: 'input', tried };
-  if (!buttons) return { textarea, input: null, setFiles: dropOrPaste(textarea, focus, tried), route: 'drop', tried };
+  // The button needs a click, which whatever blocked the textarea's click blocks too.
+  if (buttons && how === 'focus') tried.push({ looked: 'the add-files button by a click', found: 'skipped: a click cannot reach the composer' });
+  if (!buttons || how === 'focus') return { textarea, input: null, setFiles: dropOrPaste(textarea, focus, tried), route: 'drop', tried };
   const setFiles = async (paths) => {
-    const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: focus }), button.click({ timeout: focus })]);
-    await chooser.setFiles(paths);
+    try {
+      const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: focus }), button.click({ timeout: focus })]);
+      await chooser.setFiles(paths);
+    } catch (e) {
+      if (isTimeout(e)) throw new UploadStop(EXIT_PAGE_CHANGED, NO_FILE_ROUTE);
+      throw e;
+    }
   };
   return { textarea, input: null, setFiles, route: 'chooser', tried };
 }

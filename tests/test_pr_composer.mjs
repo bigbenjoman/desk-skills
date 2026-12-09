@@ -168,14 +168,37 @@ if (!pw.entry) {
   await page.waitForFunction(() => (window.taken ?? []).length >= 2, null, { timeout: 3000 }).catch(() => {});
   t('#1982 AC1: with no drop taken, the files are pasted, and the next batch goes straight to the paste', `${await page.evaluate(() => (window.taken ?? []).join(', '))} ${quick}`, 'paste one.png 3, paste two.png 3 true');
 
-  // A textarea a click cannot reach (another element covers it) is focused directly, and its file
-  // control found as before; one that cannot be focused at all says so.
+  // A textarea a click cannot reach (another element covers it) is focused directly, and takes files
+  // by a drop or paste, as the cover blocks the add-files button's click too; one that cannot be
+  // focused at all says so.
+  const cover = () => page.evaluate(() => { const d = document.createElement('div'); d.id = 'cover'; d.style.cssText = 'position:fixed;inset:0;z-index:9999;background:transparent'; document.body.append(d); });
+  await open('react-drop');
+  await page.waitForSelector('#_r_24_');
+  await cover();
+  c = await findComposer(page, opts);
+  t('DS-1491 AC1: a covered textarea is focused directly and given the drop route', c ? `${await which(c.textarea)} ${c.route} ${await c.textarea.evaluate((el) => document.activeElement === el)}` : 'null', 'new drop true');
+  t('DS-1491 AC2: and what was tried says the click timed out and the direct focus took', j((c?.tried ?? []).filter((x) => /textarea$/.test(x.looked)).map((x) => `${x.looked}: ${x.found.split(':')[0]}`)), j(['a click on the textarea: timed out', 'a direct focus on the textarea: focused']));
+  await c?.setFiles?.([join(T, 'one.png')]);
+  await page.waitForFunction(() => document.querySelector('#_r_24_').value.includes('alt="one"'), null, { timeout: 3000 }).catch(() => {});
+  t('DS-1491 AC1: and the file dropped past the cover reaches the composer', ((c ? await c.textarea.inputValue() : '').match(/alt="one"/g) ?? []).join(' '), 'alt="one"');
   await open('react-current');
   await page.waitForSelector('#_r_24_');
-  await page.evaluate(() => { const d = document.createElement('div'); d.id = 'cover'; d.style.cssText = 'position:fixed;inset:0;z-index:9999;background:transparent'; document.body.append(d); });
+  await cover();
   c = await findComposer(page, opts);
-  t('DS-1491 AC1: a covered textarea is focused directly and takes files through the add-files chooser', c ? `${await which(c.textarea)} ${c.route} ${await c.textarea.evaluate((el) => document.activeElement === el)}` : 'null', 'new chooser true');
-  t('DS-1491 AC2: and what was tried says the click timed out and the direct focus took', j((c?.tried ?? []).filter((x) => /textarea$/.test(x.looked)).map((x) => `${x.looked}: ${x.found.split(':')[0]}`)), j(['a click on the textarea: timed out', 'a direct focus on the textarea: focused']));
+  t('DS-1491 AC1: a covered composer with only the add-files button skips the button its click cannot reach', c ? `${c.route} ${(c.tried ?? []).some((x) => x.looked === 'the add-files button by a click')}` : 'null', 'drop true');
+  stop = null;
+  try { await c?.setFiles?.([join(T, 'one.png')]); } catch (e) { stop = e; }
+  t('DS-1491 AC2: and one that takes no drop or paste either stops as a page change', stop ? `${stop.code} ${stop.message}` : 'no stop', `7 ${NO_FILE_ROUTE}`);
+  await open('react-current');
+  await page.waitForSelector('#_r_24_');
+  c = await findComposer(page, opts);
+  await cover();
+  stop = null;
+  try { await c?.setFiles?.([join(T, 'one.png')]); } catch (e) { stop = e; }
+  t('DS-1491 AC2: an add-files button covered after the composer was found stops as a page change, not a timeout', `${c?.route} ${stop ? `${stop.code} ${stop.message}` : 'no stop'}`, `chooser 7 ${NO_FILE_ROUTE}`);
+  await open('react-current');
+  await page.waitForSelector('#_r_24_');
+  await cover();
   await page.evaluate(() => { const ta = document.querySelector('#_r_24_'); ta.blur(); ta.addEventListener('focus', () => ta.blur()); });
   c = await findComposer(page, opts);
   t('DS-1491 AC1: one that takes no focus by either gives no route', c ? `${await which(c.textarea)} ${c.setFiles} ${c.route}` : 'null', 'new null null');
@@ -186,6 +209,9 @@ if (!pw.entry) {
   t('no composer by role, placeholder or legacy id gives no textarea', c?.textarea ?? null, null);
   t('DS-1491 AC2: and lists each selector it looked for', j((c?.tried ?? []).map((x) => x.looked)), j(['role=textbox[name="Markdown value"]', 'textarea[placeholder="Leave a comment"]', 'textarea#new_comment_field']));
   t('and is said once the wait passes, not later', Date.now() - t0 < opts.wait + 2000, true);
+  await page.setContent('<html><head><meta name="csrf-token" content="tok-meta"><script>var s = "tok-script";</script></head><body><form><input type="hidden" name="authenticity_token" value="tok-input"><textarea></textarea></form></body></html>');
+  const saved = await pageHtml(page);
+  t('DS-1491 AC2: the saved page keeps its markup and drops scripts, meta content and hidden input values', `${saved.includes('name="authenticity_token"')} ${saved.includes('name="csrf-token"')} ${/tok-/.test(saved)}`, 'true true false');
   await browser.close();
 
   // upload-images.mjs end to end in a real browser, its PR page served from a fixture.
