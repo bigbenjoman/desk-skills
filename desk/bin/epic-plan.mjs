@@ -303,7 +303,7 @@ export const asksFor = (edit, value, values = [], field = '') => {
   const WHERE = `(?:\\s+(?:on|for|in)\\s+${DET}${PLACE})?`;
   const q = `["'“‘]?${escapeRe(v)}["'”’]?`;
   // Imperatives only: a verb that sets, its object, and the value. No form is a bare value or a description.
-  const assign = new RegExp(`^(?:(?:set|change|move|raise|bump|update)\\s+${OBJ}\\s+(?:to|as|at)\\s+${q}|(?:make|mark)\\s+${OBJ}\\s+(?:as\\s+)?${q}|use\\s+${q}\\s+(?:for|as)\\s+${OBJ})${WHERE}$`, 'i');
+  const assign = new RegExp(`^(?:(?:set|change|move|raise|bump|update)\\s+${OBJ}\\s+(?:to|as|at)\\s+${q}|(?:make|mark)\\s+${OBJ}\\s+(?:as\\s+)?${q}|use\\s+${q}\\s+(?:for|as)\\s+${DET}(?:${PLACE}(?:['’]s)?\\s+)?${FIELD})${WHERE}$`, 'i');
   const clauses = text.split(/[.;!\n,]+|\s+(?=(?:then|and)\b)/i).map((c) => c.trim().replace(LEAD, '').trim()).filter(Boolean);
   return clauses.some((c) => assign.test(c)) && clauses.every((c) => assign.test(c) || FOLLOW.test(c));
 };
