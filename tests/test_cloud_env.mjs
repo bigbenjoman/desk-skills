@@ -8,7 +8,7 @@
 import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, MODE_DROPDOWN, versionOf, REGISTRY_MIRROR, SMOKE_FILE, SHARED_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD, NO_SETUP_LINE, defaultEnvironmentOf, defaultEnvCheck, cloudLoginsOf, USAGE_REF_PREFIX, readProbe, flagResults, probeLines, usageRefCheck, shownRef } from '../desk/bin/cloud-env.mjs';
+import { detect, stepsOf, setupScript, repoBlock, guardOpen, guardClose, envHosts, envFilesOf, clerkHost, smokeChecks, smokePrompt, smokeVerdict, MODE_DROPDOWN, versionOf, REGISTRY_MIRROR, SMOKE_FILE, OWN_VARS_NOTE, cloudEnvVars, reviewBlock, reviewCheck, REVIEW_GUARD, NO_SETUP_LINE, defaultEnvironmentOf, defaultEnvCheck, cloudLoginsOf, USAGE_REF_PREFIX, readProbe, flagResults, probeLines, usageRefCheck, shownRef } from '../desk/bin/cloud-env.mjs';
 import { CLOUD_ENV_VAR, DOCKER_START, startCloud } from '../desk/bin/cloud-worker.mjs';
 import { parseCloudEnv } from '../desk/bin/config-schema.mjs';
 import { scratch } from './scratch.mjs';
@@ -32,7 +32,13 @@ const bareScript = setupScript(bare, 'acme/bare');
 t('AC6 its script is a no-op block between its guards', bareScript.includes(`${guardOpen('acme/bare')}\n`) && bareScript.includes(guardClose('acme/bare')) && !bareScript.includes('desk_find_checkout'), true);
 let r = spawnSync('bash', ['-c', bareScript], { encoding: 'utf8' });
 t('AC6 the no-op script runs clean and prints nothing', [r.status, r.stdout, r.stderr], [0, '', '']);
-t('AC2 the script header says every variable reaches every repo sharing the environment', bareScript.split('\n').slice(0, 3).includes(`# ${SHARED_VARS_NOTE}`) && /every desk repo's sessions/.test(SHARED_VARS_NOTE), true);
+// DS-1480 AC4: each repo has an environment of its own, so the script is this repo's alone.
+const head = bareScript.split('\n').slice(0, 3);
+t('DS-1480 AC4 the script header names the repo\'s own environment and says to keep its variables to it',
+  [head.includes(`# ${OWN_VARS_NOTE}`), head[1].includes("acme/bare's own environment"), /use it for no other desk repo/.test(OWN_VARS_NOTE)], [true, true, true]);
+t('DS-1480 AC4 the header no longer says variables reach every desk repo\'s sessions, nor to paste several repos\' blocks', /every desk repo|one after another|serves every/.test(head.join('\n')), false);
+const both = setupScript(bare, 'acme/bare', { review: true });
+t('DS-1480 AC4 the script holds only that repo\'s block (and the desk plugin block)', (both.match(/^# ---- desk: .* ----$/gm) ?? []), [guardOpen('acme/bare'), guardOpen(REVIEW_GUARD)]);
 
 // ---- toolchain pins ------------------------------------------------------------------------------
 t('versionOf reads a range and a v-prefix', [versionOf('>=20.10 <22'), versionOf('v18.19.0\n'), versionOf('lts/iron')], ['20.10', '18.19.0', null]);

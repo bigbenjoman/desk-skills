@@ -6,10 +6,16 @@ in the repo.
 
 ### Cloud environment
 
-Worker location `cloud` needs a working Claude Code cloud environment for this repo, and claude.ai
+Worker location `cloud` needs a working Claude Code cloud environment of this repo's own, and claude.ai
 has no API to create or edit one. So this step writes what the person pastes, then checks what they
 made. **The row is written as `cloud` only once the cloud smoke exits 0.** Until then it stays at what it
 held (`local` for a new config), and you say so.
+
+**One environment per repo, never shared.** Every variable set in an environment reaches every session
+started in it, so an environment that served two desk repos let each repo's sessions read the other's
+secrets. desk starts each session with `claude --cloud --environment <id>`, the id from §3b Cloud
+environment, so this repo's environment holds this repo's script and variables alone. A plan refuses
+where two repos at `cloud` name the same id, and with no id every ticket stays local.
 
 1. **The setup script.** Run `$CE script --write`. It writes `$CREDS/cloud-setup.sh` (this repo's config
    folder, from `desk-env where`) and prints it. It finds the checkout by search, installs
@@ -18,24 +24,21 @@ held (`local` for a new config), and you say so.
    compose images, each only where the repo has its marker. A `.tool-versions` pin for any tool
    but node, bun and python gets a step saying it is not installed: name each one, so the person
    adds its install above the block. Show the script, then say:
-   - paste it into the environment's **Setup script** field, in claude.ai/code's environment
-     settings, on the account this repo's Subscription row names (`desk-env subscription`);
-   - one environment may serve several desk repos: where it already holds another repo's block, add
-     this one after it, guards and all; replace only the block between this repo's own guard lines on
-     a re-run. Each other repo's block is in its own `<config folder>/cloud-setup.sh`.
+   - create a new environment for this repo alone in claude.ai/code's environment settings, on the
+     account this repo's Subscription row names (`desk-env subscription`), and paste it whole into
+     its **Setup script** field. Never add it to an environment another desk repo uses: an older
+     environment holding several repos' blocks keeps serving those repos, and this repo gets its own.
+     On a re-run, replace the environment's script with the new one.
    The script ends with the `desk plugin desk@desk-skills` block, the same for every repo: it clones
    bigbenjoman/desk-skills (public) and builds the desk plugin at `/opt/desk-skills-marketplace`, the
-   path a cloud session can fetch it from. An environment that serves several desk repos holds that
-   block once.
-1a. **Each login's default environment.** `claude --cloud` starts in the environment `/remote-env`
-   saved for the login it runs under; with none it runs in the Anthropic-hosted Default environment,
-   which has no setup script. The claude.ai/code environment selector does not set it, and
-   `--environment` refuses a hosted `env_` id. Run `$CE default-env`: it prints one line per login desk
-   starts this repo's cloud sessions on, the repo's Subscription login and, where the repo's
-   Subscription follows the default, the machine's fallback login, each with its own
-   `CLAUDE_CONFIG_DIR`. For each `MISSING` line, have the person run the
-   command it names in their own terminal, type `/remote-env` and pick the environment holding the
-   script, then run `$CE default-env` again until every line reads `OK`.
+   path a cloud session can fetch it from.
+1a. **The environment's id.** §3b Cloud environment records it as `<name> (<env_… id>): <provides>`,
+   and every cloud start passes it as `--environment`. Have the person run, in their own terminal, the
+   command `$CE default-env` names for the repo's Subscription login, type `/remote-env` and pick this
+   repo's new environment; `$CE default-env` then prints `OK … cloud sessions start in environment
+   <id>`. That `env_…` id goes in the row at step 5. Check `claude --help` lists `--environment`:
+   where it does not, say the installed Claude Code is too old to name an environment, so every
+   ticket stays local until it is updated.
 1b. **Cloud self-review.** Run `$CE review`. It reads the default branch's committed
    `.claude/settings.json`. `ON`: cloud sessions review their own PRs; go on. `OFF`: say its line and
    its `NEED` line as they read (cloud PRs in this repo will each need a local review try). With an
@@ -57,20 +60,20 @@ held (`local` for a new config), and you say so.
    sets it as printed, as each cloud prompt's first step checks it. `hosts` reads the row from the
    written config, so before step 5 writes a new or changed row it prints no `SET` line, or the old
    name: step 5 runs `hosts` again after the write for that line. Then say the `NOTE` line
-   plainly: every variable in the one shared environment reaches every desk repo's sessions in it,
-   so a secret set for this repo is readable by the others' sessions too.
+   plainly: set only this repo's variables in its environment, since every variable there reaches
+   every session started in it.
 3. **The first start.** Run `$CE first-start`. It starts `claude --cloud` under this repo's
-   Subscription login, so a first-run prompt (allowing environment variables) is answered now, not
-   by a background start that nothing answers. Where it prints a command to run instead, ask the
+   Subscription login, in the environment the row names once it holds an id, so a first-run prompt
+   (allowing environment variables) is answered now, not by a background start that nothing answers. Where it prints a command to run instead, ask the
    person to run it in their own terminal and answer what it asks, then go on.
 4. **The smoke.** Run `node ~/.claude/desk/bin/cloud-smoke.mjs` in the repo once the person says the environment is
-   saved. It starts a smoke session under the same login that checks the environment, toolchain,
+   saved. It starts a smoke session under the same login, in the environment the row names, that checks the environment, toolchain,
    services, migrate and seed, the dev server, one unit test and one signed-in browser test, as this
    config's §4 rows name them, and reads its results from a scratch branch it then deletes. Show
    every line it prints. Exit 0: write Worker location `cloud`. Otherwise: keep the row, name each
    `FAIL` line with what to change (the setup script, network hosts, a variable), and offer to run
    the smoke again once it is changed. A `FAIL environment` saying no `desk setup:` line appeared
-   means the session ran without the script: go back to 1a.
+   means the session ran without the script: check the row's id is this repo's environment (1a).
    The smoke session always starts with `--permission-mode auto`, and its `permission-mode` line
    says which mode it ran in; it passes or fails nothing. `ok` means cloud sessions start in Auto
    while §3b "Cloud sessions start in Auto" is `on`, its default. A `NOTE` naming another mode means

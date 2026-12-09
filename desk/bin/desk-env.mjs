@@ -1141,6 +1141,18 @@ export const workerModels = () => parseWorkerModels(resolve({ id: 'worker-models
 export const workerLocation = () => parseWorkerLocation(resolve({ id: 'worker-location', fallback: rowDefault('worker-location') }));
 // §3b "Cloud environment" (config-schema.mjs parseCloudEnv): null where unset or `none`.
 export const cloudEnvironment = () => parseCloudEnv(resolve({ id: 'cloud-env', fallback: rowDefault('cloud-env') }));
+// The other configured repos at Worker location `cloud` whose §3b "Cloud environment" names environment
+// `id`, by GitHub repo: each would read the other's variables. `self` is this repo's, left out. A repo
+// whose rows do not parse is left out too.
+export function cloudEnvSharers(id, { self, root = deskConfigRoot() } = {}) {
+  if (!id) return [];
+  return configuredRepos(root).filter((r) => r.ghRepo !== self).flatMap((r) => {
+    try {
+      if (parseWorkerLocation(repoConfigValue(r.slug, 'worker-location', root) ?? 'local') !== 'cloud') return [];
+      return parseCloudEnv(repoConfigValue(r.slug, 'cloud-env', root))?.id === id ? [r.ghRepo] : [];
+    } catch { return []; }
+  });
+}
 // §3b "Cloud sessions at once": how many of a batch's tickets may run in a cloud session together, apart
 // from its local worker slots. A value that is not a whole number starts none, rather than lifting the limit.
 //   -> { n, bad }   bad says why n is 0 for an unreadable row, else null

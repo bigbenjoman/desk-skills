@@ -25,7 +25,7 @@ import { markRearmed } from './loop-tick.mjs';
 import { appendOnlyFrom, sharedFiles } from './scope-report.mjs';
 import { queueFile, stateDir, wakeMergeDriver, skillsDir, concurrencyLimits, SAFE_ID, BRANCH_NAME, PRODUCTION_BRANCH, configValue, configValues, repoRoot, rotateRound, sessionDefaultMode, DONTASK_WARNING,
   ghRepo, githubHandle, ticketKind, ticketedKind, adoptedTicketless, permission, permissionKey, memStatusLine, repoSlug, worktreesDir, personStepLabels, personInputLabels, workerLocation, cloudEnvironment, isBaseRedKey, recordStop, repoStateOf, deskHome, verdictLogins } from './desk-env.mjs';
-import { placement, featureRole, runsText, handOver } from './cloud-worker.mjs';
+import { placement, featureRole, runsText, handOver, cliNamesEnvironment } from './cloud-worker.mjs';
 import { lock as takeDirLock, unlock, alive, sleepSync, tryLockFile } from './dir-lock.mjs';
 import { processRows, workerProcs, endProcs, targetPids } from './worker-stop.mjs';
 import { logMarkersOf, recordSessionStop } from './stop-row.mjs';
@@ -985,6 +985,7 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
     feature: featureRole(q.feature === true ? { spine: q.spine, owners: q.owners } : null, key),
     effort: location === 'cloud' && leverOnFor('effort', { key, levers: pin }),
     env: cloudEnv,
+    cli: cloudEnv?.id ? cliNamesEnvironment() : null,
   });
   // A held park would let a release send a ticket parked for its own reason to a worker. A lane, size,
   // design or person's-step park keeps its holds in held_by beside it instead, unreleased, and requeue
