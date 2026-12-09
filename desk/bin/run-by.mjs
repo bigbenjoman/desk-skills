@@ -68,8 +68,8 @@ export function supervisorAgent(slug) {
 }
 export const supervisorLoaded = (slug) => supervisorAgent(slug).loaded;
 
-// The row's value: `supervisor` or `session`, with a note when it was unset or unreadable. Unset reads
-// as `session` here, `unset` saying so; only stage4 reads an unset row as the supervisor's.
+// The row as written: `supervisor` or `session`, with a note when it was unset or unreadable. Unset reads
+// as `session` here, `unset` saying so; runByValue gives what an unset row means.
 //   -> { value, note, unset }
 export function runBySetting(raw = E.configValue('batches-run-by')) {
   const v = String(raw ?? '').trim().toLowerCase();
@@ -77,6 +77,8 @@ export function runBySetting(raw = E.configValue('batches-run-by')) {
   if (v === '') return { value: 'session', note: `config §3b "${ROW()}" is not set, so this batch runs in this session; /desk-setup can set it`, unset: true };
   return { value: 'session', note: `config §3b "${ROW()}" is "${raw}" — want \`supervisor\` or \`session\`; read as session`, unset: false };
 }
+// Who runs this repo's batches by the row: an unset row is `supervisor` where one can run here, else `session`.
+export const runByValue = (raw) => { const s = runBySetting(raw); return s.unset && canSupervise() ? 'supervisor' : s.value; };
 
 // supervisor.mjs <sub> <args>, in `cwd` with `env` (this process's when unset): its lines, without
 // their `supervisor: ` prefix.  -> { code, out: [line], err }

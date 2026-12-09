@@ -71,17 +71,24 @@ t('DS-1440 AC4 and the next call, with nothing changed since, prints nothing', J
 r = delta('--session', 's2');
 t('another session has its own last call: its first prints nothing', JSON.stringify(r.out), '""');
 
-queue({ 'D-1': { state: 'parked', lane: 'A', park: { question: 'Which plan?', since: iso(0) } }, 'D-2': withPr(12, 'success'), 'D-3': { state: 'failed', lane: 'A' } });
+const parked = { state: 'parked', lane: 'A', park: { question: 'Which plan?', since: iso(0) } };
+queue({ 'D-1': parked, 'D-2': withPr(12, 'success'), 'D-3': { state: 'failed', lane: 'A' } });
 const { addAsk } = await import('../desk/bin/asks.mjs');
 addAsk(STATE, 'Sign in to the staging dashboard', NOW);
 r = delta('--session', 's1');
 t('DS-1440 AC5 a PR that turned green: named', lines(r).includes('D-2: PR #12 turned green'), true);
 t('DS-1440 AC5 a new needs-you item: named, with what it needs', lines(r).some((l) => /^needs you: .*Sign in to the staging dashboard/.test(l)), true);
 t('DS-1440 AC5 a ticket newly under Needs you: named', lines(r).includes('needs you: D-3: failed'), true);
-t('DS-1440 AC5 the batch, with nothing left a pass can move, went idle', lines(r).includes('batch delta-batch went idle'), true);
-t('DS-1440 AC5 those four changes, one line each', lines(r).length, 4);
+t('DS-1440 AC5 those three changes, one line each; a green PR still open leaves the batch moving', `${lines(r).length} ${lines(r).some((l) => / went idle$/.test(l))}`, '3 false');
+
+// Its PR merged, nothing is left for a pass or the merge driver (batchIdle).
+const merged = withPr(12, 'success');
+merged.pr_status.state = 'MERGED';
+queue({ 'D-1': parked, 'D-2': merged, 'D-3': { state: 'failed', lane: 'A' } });
+r = delta('--session', 's1');
+t('DS-1440 AC5 the batch, with nothing left a pass can move, went idle: that line alone', lines(r).join(' | '), 'batch delta-batch went idle');
 t('DS-1440 AC4 then nothing again', JSON.stringify(delta('--session', 's1').out), '""');
-t('the other session sees every change since its own last call', lines(delta('--session', 's2')).length, 4);
+t('the other session sees every change since its own last call', lines(delta('--session', 's2')).length, 3);
 
 r = spawnSync(process.execPath, [join(ROOT, 'desk', 'bin', 'desk-q.mjs'), 'delta'], { cwd: REPO, encoding: 'utf8', env: process.env });
 t('no repo named: usage, exit 2', `${r.status} ${/desk-q delta <repo>/.test(r.stderr)}`, '2 true');

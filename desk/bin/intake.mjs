@@ -96,7 +96,7 @@ import { EXIT, designGap, designPark, needsPersonLane, unreadCanvases, readQueue
   coveredAskPrefix, coveredWhy, lintBlocking, RULES_EXIT, rulesPath, callsLeft, modelCallsOf, spineHolds, stepLabel } from './batch-state.mjs';
 import { expediteLabel } from './queue-writer.mjs';
 import { KEYWORD as CLOSING, JOIN, GAP, REF } from './closing-keywords.mjs';
-import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting } from './run-by.mjs';
+import { backend, supervisorLoaded, supervisorLabel, launchdDomain, systemctl, supervisorMjs, runBySetting, runByValue } from './run-by.mjs';
 import { blockersOf } from './queue-states.mjs';
 import { loginIn, promotionStatus } from './gate.mjs';
 import { belongsElsewhere, epicMerged, liveBatch, finished, prOpen, listBatches, slotFor, promotedEpicBatch, batchEnv, batchOnBase, settleStarted, clearStartMark } from './batches.mjs';
@@ -1275,8 +1275,10 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
   const done = (extra = {}) => ({ ran: true, lines, admitted, refused, limited: [...limited], plan, epics, assigned, ...extra });
   // Starting a standing batch has no plan approval, so it needs what standing intake needs.
   const mayStart = E.permission('autopilot-workers') === 'yes';
-  // Where §3b Batches run by is `session`, no supervisor runs a standing batch (placeOne `bySession`).
-  const bySession = runBySetting().value === 'session';
+  // Where §3b Batches run by is `session`, or unset where no supervisor can run, no supervisor runs a
+  // standing batch (placeOne `bySession`).
+  const bySession = runByValue() === 'session';
+  const rowIs = runBySetting().unset ? 'is not set, and no supervisor can run on this computer' : 'is session';
   // The tickets refused as unrun, put on needs-you once at the end.
   const unrunKeys = [];
   // Why the tickets have nowhere to go, or null: nothing is triaged for a batch they cannot join.
@@ -1286,7 +1288,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
       : `batch ${b.batch ?? '?'} runs on base ${b.base}: run /desk-autopilot for these in a session`),
     session: () => `batch ${b.batch ?? '?'} is run by a session, not the supervisor: send these tickets to that session (ListAgents names it) and let it admit them with node ${join(HERE, 'intake.mjs')} admit ${keys.join(' ')} --session, or, if this session is the one that runs it, run that yourself`,
     free: () => `no batch is live, and starting one without a plan approval needs config §3 ${E.permissionKey('autopilot-workers')} to be "yes" (it is "${E.permission('autopilot-workers')}"): run /desk-autopilot ${keys.join(' ')}`,
-    unrun: () => `no supervisor runs this repo's batches (config §3b "${E.CONFIG_ROWS['batches-run-by'].row}" is session)${b?.batch ? ` and batch ${b.batch} is finished` : ' and no batch is set up'}, so no batch is started for it: if a session runs this repo's batches, admit it from that session with --session; else start /desk-autopilot in a session`,
+    unrun: () => `no supervisor runs this repo's batches (config §3b "${E.CONFIG_ROWS['batches-run-by'].row}" ${rowIs})${b?.batch ? ` and batch ${b.batch} is finished` : ' and no batch is set up'}, so no batch is started for it: if a session runs this repo's batches, admit it from that session with --session; else start /desk-autopilot in a session`,
   }[code]?.() ?? null);
   const nowhere = (b) => said(closed(b, session) ?? (free(b) && !mayStart && !bySession ? 'free' : null), b);
   let q;
@@ -1588,7 +1590,7 @@ async function byHand(keys, { state, by, front, into, base, session, assign, now
       + `Run a pass (node ${join(HERE, 'pass.mjs')} --json${batchArg}), then keep the loop going as /desk-autopilot Stage 4 does, recording each next pass (node ${join(HERE, 'queue.mjs')} next-pass +<seconds>${batchArg})`);
   } else if (ours.length) say(`this session's next pass picks up ${ours.join(' ')}`);
   // No supervisor runs a session-run repo's batches, so nothing is promised of one there.
-  if (theirs && bySession) say(`no supervisor runs this repo's batches (config §3b "${E.CONFIG_ROWS['batches-run-by'].row}" is session): ${ours.length ? `the other${theirs === 1 ? '' : 's'}` : theirs === 1 ? 'it' : 'they'} ${theirs === 1 ? 'waits' : 'wait'} for a session to run ${theirs === 1 ? 'its' : 'their'} batch (/desk-autopilot)`);
+  if (theirs && bySession) say(`no supervisor runs this repo's batches (config §3b "${E.CONFIG_ROWS['batches-run-by'].row}" ${rowIs}): ${ours.length ? `the other${theirs === 1 ? '' : 's'}` : theirs === 1 ? 'it' : 'they'} ${theirs === 1 ? 'waits' : 'wait'} for a session to run ${theirs === 1 ? 'its' : 'their'} batch (/desk-autopilot)`);
   else if (theirs) say(`the supervisor's next tick picks ${ours.length ? `up the other${theirs === 1 ? '' : 's'}` : `${theirs === 1 ? 'it' : 'them'} up`}`);
   // Nothing else shows a ticket refused as unrun: it is in no queue, so desk-q has no row for it. Run in
   // the session whose pass wrote the batch's last heartbeat, that session admits it itself, so nothing

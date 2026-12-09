@@ -6,13 +6,13 @@
 // --session <id>, else CLAUDE_CODE_SESSION_ID, else `default`, so two sessions never take each
 // other's changes. The first call records the view and prints nothing.
 // loop-tick.mjs paces a session's /loop on the same view (deltaSnapshot).
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { prStatusOf } from './batch-state.mjs';
+import { join } from 'node:path';
+import { batchIdle, prStatusOf } from './batch-state.mjs';
 import { repoStateOf } from './desk-env.mjs';
+import { writeJsonAtomic } from './dir-lock.mjs';
 import { evaluateGate } from './gate.mjs';
 import { followCheckText, itemKey, needsCount } from './needs-you.mjs';
-import { Usage, groupOf, loadRepos, repoPlace, resolveRepo } from './desk-q-model.mjs';
+import { Usage, loadRepos, readJson, repoPlace, resolveRepo } from './desk-q-model.mjs';
 
 export const DELTA_DIR = 'delta';
 
@@ -33,8 +33,8 @@ export function deltaSnapshot(r) {
     for (const x of rows) {
       tickets[x.t.key] = { state: x.t.state ?? null, pr: x.t.result?.pr ?? null, ci: ciOf(x.t, b.ctx), question: x.t.park?.question ?? null };
     }
-    // Idle as a pass reads it: every ticket merged, parked or failed, so each row left needs the person.
-    batches[b.batch ?? b.q.batch ?? 'standing'] = rows.every((x) => groupOf(x.k) === 'needs') ? 'idle' : 'moving';
+    // Idle as a pass reads it (batchIdle): nothing left a pass or the merge driver can move.
+    batches[b.batch ?? b.q.batch ?? 'standing'] = batchIdle(b.q) ? 'idle' : 'moving';
   }
   if (!Object.keys(batches).length) return { tickets, needs: {}, batches };
   const nc = needsCount(r);
@@ -71,12 +71,6 @@ export function deltaLines(was, now) {
 }
 
 const callerOf = (session) => String(session || 'default').replace(/[^A-Za-z0-9._-]/g, '-');
-const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
-function writeJson(f, v) {
-  mkdirSync(dirname(f), { recursive: true });
-  writeFileSync(`${f}.tmp`, JSON.stringify(v));
-  renameSync(`${f}.tmp`, f);
-}
 
 // `delta <repo> [--session <id>]` -> { code, text }: text '' when nothing changed.
 export function deltaCommand(argv, { now = Date.now(), session = process.env.CLAUDE_CODE_SESSION_ID } = {}) {
@@ -93,6 +87,6 @@ export function deltaCommand(argv, { now = Date.now(), session = process.env.CLA
   const snap = deltaSnapshot(r);
   const file = join(repoStateOf((r.batches?.[0] ?? r).stateDir), DELTA_DIR, `${callerOf(session)}${r.batch ? `.${r.batch}` : ''}.json`);
   const lines = deltaLines(readJson(file)?.snap ?? null, snap);
-  writeJson(file, { at: new Date(now).toISOString(), snap });
+  writeJsonAtomic(file, { at: new Date(now).toISOString(), snap });
   return { code: 0, text: lines.join('\n') };
 }

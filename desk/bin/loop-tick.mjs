@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import { LIVE_MS, dueTick, lastBeat } from './borrow.mjs';
+import { writeJsonAtomic } from './dir-lock.mjs';
 
 // Each batch's lost tick, in its state folder: { pass, session, told_at, rearmed_at, why }.
 export const TICK_FILE = 'loop-tick.json';
@@ -113,8 +114,7 @@ export async function pace(now = Date.now()) {
   try { was = JSON.parse(readFileSync(join(r.stateDir, PACE_FILE), 'utf8')); } catch { /* the first pace */ }
   const changed = !was || was.snap !== snap;
   const seconds = nextPace(was?.seconds, changed);
-  mkdirSync(r.stateDir, { recursive: true });
-  writeFileSync(join(r.stateDir, PACE_FILE), JSON.stringify({ at: iso(now), seconds, snap }));
+  writeJsonAtomic(join(r.stateDir, PACE_FILE), { at: iso(now), seconds, snap });
   return { seconds, changed };
 }
 

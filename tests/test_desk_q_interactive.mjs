@@ -1510,7 +1510,7 @@ Sy.output.rows = 120; Sy.output.resize();
 await sleep(20);
 t('DS-215 AC7 the note is magenta, its command bold', lastFrame(Sy).some((l) => l.includes('\x1b[38;5;176m◆ needs you    ') && l.includes('\x1b[1m/desk-needs-you\x1b[22m')), true);
 Sy.ui.finish(0);
-const unsetNote = '4 repos have no "Batches run by" setting, so they run in a session. /desk-setup sets it.';
+const unsetNote = '4 repos have no "Batches run by" setting, so /desk-autopilot hands their batches to the supervisor. /desk-setup sets it.';
 t('DS-215 AC8 4 repos with a batch and no row: one grey note on home, none on a repo screen',
   `${lines(ov.out).filter((l) => l.endsWith(`  setup         ${unsetNote}`)).length} ${W.run('--plain', 'voicepa').out.includes('Batches run by')}`, '1 false');
 process.env.DESK_PLATFORM = 'win32';

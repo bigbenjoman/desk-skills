@@ -152,7 +152,7 @@ import { pushList } from './needs-you-contract.mjs';
 import { baseFixLive } from './desk-q-audit.mjs';
 import { auditEnded } from './levers-audit.mjs';
 import { readInstalled, oldCode, lockVersion, plistPath, unitDir, unitPath, readUnit, restartDriver, installedInterval, DEFAULT_PASS_INTERVAL_S, loadLaunchd, unitQuote } from './installed.mjs';
-import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, platform, runBySetting } from './run-by.mjs';
+import { supervisorLabel, launchdDomain, supervisorLoaded, backend, systemctl, platform, runByValue } from './run-by.mjs';
 import { notify as show } from './notify.mjs';
 import { limitName, resetText } from './usage-limit.mjs';
 import { lastBeat, writeBeat, dueTick, loopFrom, PASS_LIMIT_ENV } from './borrow.mjs';
@@ -960,7 +960,7 @@ function batchInterval(intake) {
   } finally { dropLock(state); }
 }
 
-// A batch a session runs, taken over by the supervisor: config §3b "Batches run by" is `supervisor`,
+// A batch a session runs, taken over by the supervisor: config §3b "Batches run by" is `supervisor`, or unset,
 // the batch's `supervised` is unset (as a session's own queue.mjs init leaves it; false is a batch taken
 // back on purpose, which is left), a pass has run (with none, Stage 3 has not asked yet), none holds the
 // orchestrator lock now, and the session has run no pass for two pass intervals. The interval is the
@@ -972,9 +972,10 @@ function batchInterval(intake) {
 function takeOver(state, q) {
   const none = { took: false, line: null, wait: null };
   if (q.supervised != null) return none;
-  let by;
-  try { by = runBySetting(E.configValue('batches-run-by')).value; } catch { return none; }
-  if (by !== 'supervisor') return none;
+  let raw;
+  try { raw = E.configValue('batches-run-by'); } catch { return none; }
+  if (runByValue(raw) !== 'supervisor') return none;
+  const row = String(raw ?? '').trim() ? 'is supervisor' : 'is not set (the supervisor, where it can run)';
   const beat = lastBeat(state, E.queueFile());
   const last = Math.max(beat?.pass ?? -Infinity, Date.parse(q.pass?.at ?? '') || -Infinity);
   if (!Number.isFinite(last)) return none;
@@ -987,14 +988,14 @@ function takeOver(state, q) {
   const holder = orchestratorHolder(state);
   if (holder || Date.now() < at) {
     const who = beat?.loop ?? beat?.session;
-    return { ...none, wait: `Batches run by is supervisor, but ${who ? `session ${who}` : 'a session'} runs it (last pass ${since}${holder ? `, one running now as pid ${holder}` : ''}). `
+    return { ...none, wait: `Batches run by ${row}, but ${who ? `session ${who}` : 'a session'} runs it (last pass ${since}${holder ? `, one running now as pid ${holder}` : ''}). `
       + `The supervisor takes it over once that session runs no pass for two intervals (${(2 * every) / 1000}s); to hand it over now, run ${cmd}` };
   }
   const r = spawnSync(process.execPath, [join(HERE, 'queue.mjs'), 'set-batch', 'supervised=true'], { cwd: process.cwd(), env: process.env, encoding: 'utf8' });
   if (r.status !== 0) {
     return { ...none, line: `batch ${name}: could not take it over from its session (${String(r.stderr || r.error?.message || `exit ${r.status}`).trim().split('\n').pop()}); the next tick tries again` };
   }
-  return { took: true, line: `batch ${name} taken over from its session: Batches run by is supervisor, and the session has run no pass since ${since}, over two intervals (${(2 * every) / 1000}s) (queue.mjs set-batch supervised=true)`, wait: null };
+  return { took: true, line: `batch ${name} taken over from its session: Batches run by ${row}, and the session has run no pass since ${since}, over two intervals (${(2 * every) / 1000}s) (queue.mjs set-batch supervised=true)`, wait: null };
 }
 
 // The config check before a pass: every declared row read through `desk-env get --json`. A fatal error

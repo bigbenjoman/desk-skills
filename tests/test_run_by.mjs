@@ -202,6 +202,16 @@ systemd(false); setState('none');
 r = run('stage4', 'linux');
 t('#735 Linux without systemd: runs in the session and says why', `${r.code} ${r.out.by} ${/systemctl --user/.test(r.out.note ?? '')} ${r.calls}`, '0 session true ');
 
+// DS-1440: runByValue, what intake, the supervisor's takeover and desk-q read the row as: unset is the
+// supervisor where one can run, a set row is itself.
+const valueOf = (raw, platform) => spawnSync(process.execPath, ['--input-type=module', '-e',
+  `import { runByValue } from ${JSON.stringify(BIN)}; console.log(runByValue(${JSON.stringify(raw)}))`],
+{ cwd: ROOT, encoding: 'utf8', env: { PATH: `${FAKES}:${process.env.PATH}`, HOME: join(T, 'home'), DESK_CONFIG: CFG, DESK_MACHINE: join(T, 'none.md'), DESK_REPO_DIR: ROOT, DESK_PLATFORM: platform } }).stdout.trim();
+systemd(false);
+t('DS-1440 runByValue: unset is supervisor on macOS and on Linux with systemd, session elsewhere; a set row is itself',
+  [valueOf('', 'darwin'), valueOf('', 'win32'), valueOf('', 'linux'), (systemd(true), valueOf('', 'linux')), valueOf('session', 'darwin'), valueOf('supervisor', 'win32')].join(' '),
+  'supervisor session session supervisor session supervisor');
+
 rmSync(T, { recursive: true, force: true });
 if (fails) { console.log(`${fails} check(s) did not pass`); process.exit(1); }
 console.log('all passed');
