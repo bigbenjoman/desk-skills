@@ -10655,8 +10655,11 @@ if (!DRY) {
   const spawnCause = ST.spawnHoldCause({ why: holdWhy, held, harm: HARM[0]?.signal ?? null });
   let down = new Set();
   try { down = new Set((GR.readRecord(E.repoStateOf(STATE)).outages ?? []).filter((o) => o?.to == null).map((o) => o.login)); } catch { /* none read as down */ }
+  // A usage hold names which usage holds each ticket (stuck-time.mjs usageHoldCause).
+  const causeFor = (t) => (spawnCause !== 'usage' ? spawnCause : ST.usageHoldCause({ type: USAGE_HOLD?.type ?? null, paced: held === PACE_HELD,
+    bothLogins: ON_FALLBACK, escalation: !!(t.fix && !t.fix.finished && t.fix.escalate) }));
   const waits = [
-    ...(spawnCause ? eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged').map((r) => ({ key: r.key, cause: spawnCause })) : []),
+    ...(spawnCause ? eligible.filter((r) => qEnd.tickets[r.key]?.state === 'triaged').map((r) => ({ key: r.key, cause: causeFor(qEnd.tickets[r.key]) })) : []),
     ...collisions.map((c) => ({ key: c.key, cause: 'collision' })),
     ...lockQueueHeld.map((key) => ({ key, cause: LOCK_HELD?.stall === false ? 'suite starts this pass' : 'test lock queue' })),
     ...stuckWaits,
