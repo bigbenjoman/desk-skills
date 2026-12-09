@@ -462,7 +462,8 @@ function qualityDraw({ slug, size = null, events, byLever, states, frozen, value
   // before it, the other kept levers (one, at random).
   const held = frozen ? null : kept.find((n) => inHoldback(byLever[n], registry[n], now.getTime()));
   if (held) {
-    out.arms[held] = random() < registry[held].ramp.holdback ? 'holdback' : 'adopted';
+    // One held for harm (harmHeld) draws its holdback arm, so no ticket admitted after the hold carries it.
+    out.arms[held] = harmHeld(events, { key: held }, byLever) || random() < registry[held].ramp.holdback ? 'holdback' : 'adopted';
     out.trialIds[held] = trialId(slug, held, byLever[held]);
     const before = kept.filter((n) => n !== held);
     if (out.arms[held] === 'adopted') out.set.push(held);
@@ -537,13 +538,15 @@ function draw({ slug, key, size, events, states, frozen, values, random, now, re
       if (isValued(l)) leverValues[name] = arm;
       if (armOn(l, arm)) set.push(name);
     } else if (s.state === 'trial') {
+      // A lever held for harm (harmHeld) draws no arm until Ben answers the hold.
+      if (harmHeld(events, { key: name }, byLever)) continue;
       blocked = true;
       arms[name] = blockedArm(name, b.members, random, isValued(l) ? l.values : ON_OFF, perBlock);
       trialIds[name] = trialId(slug, name, s);
       if (isValued(l)) leverValues[name] = arms[name];
       if (armOn(l, arms[name])) set.push(name);
     } else if (inHoldback(s, l, now.getTime())) {
-      arms[name] = random() < l.ramp.holdback ? 'holdback' : 'adopted';
+      arms[name] = harmHeld(events, { key: name }, byLever) || random() < l.ramp.holdback ? 'holdback' : 'adopted';
       trialIds[name] = trialId(slug, name, s);
       if (isValued(l) && arms[name] === 'holdback') leverValues[name] = l.baseline;
       if (arms[name] === 'adopted') set.push(name);

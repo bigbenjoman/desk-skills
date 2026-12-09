@@ -821,6 +821,20 @@ t('a trial recorded for a lever the registry does not trial (the ledger) reads a
   const facH = loadRegistry({ ...ENTRIES, memory: { ...ENTRIES.memory, layer: 'factorial' } });
   only('h8f');
   append('h8f', { kind: 'needs_you', lever: 'memory', actor: 'levers-evaluate', reason_code: 'held_for_harm', reason: 'held for harm', guardrail: 'ci-reds', state_id: null, at: NOW.toISOString() });
+  const hold = (slug, lever, stateId = null) => append(slug, { kind: 'needs_you', lever, actor: 'levers-evaluate', reason_code: 'held_for_harm', reason: 'held for harm', guardrail: 'ci-reds', state_id: stateId, at: NOW.toISOString() });
+  const LOW = TRIAL[0];
+  t(`a low-risk lever on trial (${LOW}) is drawn before a hold for harm`, admit('h8l', 20, { prefix: 'LB' }).some((p) => p.arms[LOW] != null), true);
+  hold('h8l', LOW);
+  t(`a low-risk lever held for harm draws no arm after the hold`, admit('h8l', 30, { prefix: 'LA' }).some((p) => p.arms[LOW] != null || p.set.includes(LOW)), false);
+  byHand('h8a', LOW, 'adopted', daysAgo(1));
+  t('an adopted lever in its holdback draws its adopted arm before a hold for harm', admit('h8a', 40, { prefix: 'AB' }).some((p) => p.arms[LOW] === 'adopted'), true);
+  hold('h8a', LOW, read('h8a').events.find((e) => e.kind === 'override' && e.lever === LOW).id);
+  t('held for harm in its holdback: every ticket after the hold draws the holdback arm', admit('h8a', 40, { prefix: 'AA' }).every((p) => p.arms[LOW] === 'holdback' && !p.set.includes(LOW)), true);
+  only('h8q', 'codex');
+  byHand('h8q', 'codex', 'adopted', daysAgo(1));
+  t('a quality-risk lever adopted in its holdback draws its adopted arm before a hold', admit('h8q', 60, { prefix: 'QB' }).some((p) => p.arms.codex === 'adopted'), true);
+  hold('h8q', 'codex', read('h8q').events.filter((e) => e.kind === 'override' && e.lever === 'codex').at(-1).id);
+  t('held for harm in its holdback: no quality-risk ticket after the hold carries it', admit('h8q', 60, { prefix: 'QA' }).every((p) => p.arms.codex === 'holdback' && !p.set.includes('codex')), true);
   t('a factorial lever held for harm is drawn off for every ticket', admit('h8f', 60, { prefix: 'HF', registry: facH }).every((p) => p.arms.memory === 'off'), true);
 
   // AC10: a row reading `auto` alone enrols no quality-risk lever; naming trial:<lever> enrols it.
