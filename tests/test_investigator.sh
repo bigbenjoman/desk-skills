@@ -155,7 +155,7 @@ investigate(){ (cd "$T/repo" && node "$T/bin/investigator.mjs" "$1" 2>&1); }
 watch(){ (cd "$T/repo" && node "$T/bin/sentry-watch.mjs" run "$@" 2>&1); }
 handed(){ (cd "$T/repo" && node --input-type=module -e "import { handedBySentry } from '$T/bin/sentry-watch.mjs'; console.log(JSON.stringify(handedBySentry('$T/state')))"); }
 reset(){ rm -rf "$T/state" "$T/curl.calls" "$T/claude.calls" "$T/claude.args" "$T/claude.cwd" "$T/claude.saw" "$T/jira.calls" "$T/jira.env" \
-  "$T/created.md" "$T/linted.md" "$T/comment.md" "$T/push.calls" "$T/hold" "$T/lint.fails" "$T/create.fails"; mkdir -p "$T/state"; echo '{"issues":[]}' > "$T/jira.search"; }
+  "$T/created.md" "$T/linted.md" "$T/comment.md" "$T/push.calls" "$T/hold" "$T/lint.fails" "$T/create.fails"; mkdir -p "$T/state"; echo '{"issues":[]}' > "$T/jira.search"; echo '[]' > "$T/sentry/issues.json"; }
 # investigate() in-process, with extra options (e.g. now:, sessionTimeoutMs:), and its result file.
 investigate_with(){ (cd "$T/repo" && node --input-type=module -e "import { investigate } from '$T/bin/investigator.mjs'; await investigate('$1', { state: '$T/state', $2 })" 2>&1); }
 result(){ jq -r "$2" "$T/state/investigators/$1.result.json"; }
