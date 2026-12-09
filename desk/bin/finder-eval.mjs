@@ -54,6 +54,7 @@ const DESK_CODEX = join(HERE, 'desk-codex.mjs');
 const REVIEW_REFS = join(HERE, '..', '..', 'skills', 'desk-review', 'references');
 export const BAR_PATH = 'skills/desk-review/references/review-bar.md';
 export const REFUTER = 'ada-devils-advocate';
+export const INSTRUCTION_FILES = Object.freeze(['CLAUDE.md', 'AGENTS.md']);
 export const FINDER_SEATS = Object.freeze(REVIEW_AGENTS.filter((n) => n !== REFUTER && n !== 'bea-business-analyst'));
 export const CODEX = 'codex';
 export const EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
@@ -183,7 +184,7 @@ suggested_fix: <specific change, or "none">`;
 // seat's worktree, as in the diff command. `asks` and `learned` are the eval file's house asks and
 // learned checks, carried verbatim after the bar as Phase 3 carries them.
 export const atTip = (text) => (text == null ? null : text.replaceAll('<TIP>', 'HEAD'));
-export function seatPrompt({ pr, files, bar, phase3, codex = false, asks = null, learned = null }) {
+export function seatPrompt({ pr, files, bar, phase3, codex = false, asks = null, learned = null, instructions = [] }) {
   const tracing = atTip(quoted(phase3, '**Tracing a server-set value.**'));
   const cold = codex ? atTip(quoted(phase3, '### The codex cold finder')) : null;
   return [
@@ -194,6 +195,7 @@ export function seatPrompt({ pr, files, bar, phase3, codex = false, asks = null,
     '', 'The bar\'s definitions win, and the FINDING block below is the output format. Never P3.',
     '', '## The diff', '', `Run \`git diff ${pr.base}...HEAD\` yourself. Never ask for the diff to be pasted.`,
     '', '## Changed files', '', ...files.map((f) => `- ${f}`),
+    '', `Repo instructions files (paths, not contents): ${instructions.length ? instructions.join(', ') : 'none'}.`,
     '', '## Intent', '', pr.title ? `${pr.title}${pr.pr ? ` (PR #${pr.pr})` : ''}` : 'No title.',
     '', pr.description?.trim() ? pr.description.trim() : 'No author-written description.',
     '', 'Round 1.', '',
@@ -245,7 +247,7 @@ export function matchFindings(findings, known) {
 export function anchored(wt, f) {
   const path = resolve(wt, f.file ?? '');
   if (!f.file || f.line == null || !path.startsWith(`${resolve(wt)}/`)) return false;
-  try { return readFileSync(path, 'utf8').split('\n').length >= f.line; } catch { return false; }
+  try { const t = readFileSync(path, 'utf8'); return t.split('\n').length - (t.endsWith('\n') ? 1 : 0) >= f.line; } catch { return false; }
 }
 
 // ---- scoring -------------------------------------------------------------------------------------
@@ -440,10 +442,12 @@ export function runFinderEval(o, log = () => {}) {
       const files = git(wt, 'diff', '--name-only', `${pr.base}...HEAD`).stdout.split('\n').filter(Boolean);
       const atHead = git(wt, 'show', `HEAD:${BAR_PATH}`);
       const bar = atHead.status === 0 ? atHead.stdout : skillBar;
+      // The repo's own instructions files at head (§5 Repo instructions), named in every seat's prompt.
+      const instructions = INSTRUCTION_FILES.filter((f) => git(wt, 'cat-file', '-e', `HEAD:${f}`).status === 0);
       for (const s of seats) {
         const dir = join(out, 'work', pr.id, s.label.replace(/[^A-Za-z0-9._-]/g, '-'));
         mkdirSync(dir, { recursive: true });
-        const prompt = seatPrompt({ pr, files, bar, phase3, codex: s.kind === 'codex', asks: ev.asks, learned: ev.learned });
+        const prompt = seatPrompt({ pr, files, bar, phase3, codex: s.kind === 'codex', asks: ev.asks, learned: ev.learned, instructions });
         let r;
         if (s.kind === 'codex') { log(`run ${pr.id} (${s.label})`); r = codexCall({ prompt, pr, wt, timeout: o.timeout, dir }); }
         else if (!fits()) r = { status: 'not run', why: `the $${total} whole-run budget cannot fit it at its $${budget} cap ($${spent.toFixed(2)} spent)` };

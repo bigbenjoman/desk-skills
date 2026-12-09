@@ -202,6 +202,7 @@ t('an unknown skill is refused', run(['--skill', 'nope', '--tasks', keepSet, '--
   const g = (...a) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' }).stdout.trim();
   g('init', '-q', '-b', 'main');
   writeFileSync(join(repo, 'a.js'), 'a\n'.repeat(30));
+  writeFileSync(join(repo, 'AGENTS.md'), '# rules\n');
   g('add', '-A'); g('commit', '-q', '-m', 'base');
   const base = g('rev-parse', 'HEAD');
   const head = (name) => { g('checkout', '-q', '--detach', base); writeFileSync(join(repo, `${name}.js`), `${name}\n`); g('add', '-A'); g('commit', '-q', '-m', name); return g('rev-parse', 'HEAD'); };
@@ -316,6 +317,7 @@ fs.writeFileSync(out, title.startsWith('flag one') ? find('P0', 'a.js:13', 'k1')
   const agentsJson = JSON.parse(readFileSync(seatCalls[0].args[seatCalls[0].args.indexOf('--agents') + 1], 'utf8'));
   t('DS-1455 AC1 the agents file carries no model of its own, so --model decides', Object.values(agentsJson).some((a) => 'model' in a), false);
   t('DS-1455 AC1 the intent carries the PR description, and the house asks follow the bar', [seatCalls.filter((c) => titleOf(c) === 'flag one').every((c) => c.args[c.args.indexOf('-p') + 1].includes('DESC-F1 the author wrote this')), p1.includes('## What review here consistently asks for\n\nASK-1 check the money')].join(), 'true,true');
+  t('DS-1455 AC1 the repo\'s instructions files at head are named, paths only', p1.includes('Repo instructions files (paths, not contents): AGENTS.md.'), true);
   t('DS-1455 AC1 the codex brief has no literal <TIP> either', read(clog).some((c) => c.brief.includes('<TIP>')), false);
   t('DS-1455 AC1 the seat is read-only, with git\'s read commands alone', seatCalls.every((c) => c.args[c.args.indexOf('--allowedTools') + 1] === 'Read,Grep,Glob,Bash(git diff:*),Bash(git grep:*),Bash(git show:*),Bash(git log:*)'), true);
   t('DS-1455 AC1 the worktrees are removed after the run', g('worktree', 'list').split('\n').length, 1);
