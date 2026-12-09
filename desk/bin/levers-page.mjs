@@ -446,6 +446,7 @@ const WHAT = Object.freeze({
   'worker-model': 'Runs a ticket’s workers on another model.',
   'question-handling': 'Changes how a worker handles a question before it parks.',
   'handoff-threshold': 'Hands a long session to a fresh worker once it reaches a set size.',
+  'start-text': 'Starts a resumed worker with only the desk text it needs.',
   ledger: 'Records every queue change in a ticket log beside queue.json.',
   'liveness-lock-aware': 'Stops flagging a worker as not progressing while it only waits on its tests.',
   'progress-budget': 'Gives a ticket fix tries while each one makes progress, up to six.',
@@ -567,6 +568,7 @@ const OFF = Object.freeze({
   effort: 'Every step uses the usual thinking',
   'finder-model': 'Finders stay on their usual model',
   'worker-model': 'Workers stay on their usual model',
+  'start-text': 'Resumed workers read the whole Stage 3 file',
   ledger: 'Queue changes are not logged beside queue.json',
   'ledger-record': 'queue.json is not restored from the ticket log',
   'liveness-lock-aware': 'A worker waiting on its suite or the test lock is still flagged as not progressing',
@@ -677,11 +679,14 @@ function dataTable(title, intro, cols, groups, id = null) {
   const body = groups.map((g) => `<tr class="grp"><th colspan="${cols.length}" scope="rowgroup">${esc(g.head)}</th></tr>${g.rows.map((r) => `<tr>${r.map((v, i) => (i === 0 ? `<th scope="row">${v}</th>` : `<td${cols[i].num ? ' class="n"' : ''}>${v}</td>`)).join('')}</tr>`).join('')}`).join('');
   return `<section${id ? ` aria-labelledby="${id}"` : ''}><div class="sec-h"><h2${id ? ` id="${id}"` : ''}>${esc(title)}</h2><span class="sub">${esc(intro)}</span></div><div class="tbox"><table class="dtable">${`<thead>${head}</thead>`}<tbody>${body}</tbody></table></div></section>`;
 }
-function valueRows(r, label, last) {
+// A per-arm report's rows, the baseline first and labelled so: `cells(x, vs)` gives the columns after
+// the arm, where `vs(key)` is the arm's change on `key` against the baseline (a dash for the baseline).
+function armRows(r, label, cells) {
   const base = r.arms[r.baseline];
   const order = [...(base ? [r.baseline] : []), ...Object.keys(r.arms).filter((a) => a !== r.baseline)];
-  return order.map((a) => { const x = r.arms[a]; return [esc(a === r.baseline ? `${a} (baseline)` : label(a)), String(x.tickets), usd(x.usd_per_ticket), a === r.baseline ? DASH : pctVs(x.usd_per_ticket, base?.usd_per_ticket), last(a, x)]; });
+  return order.map((a) => { const x = r.arms[a]; return [esc(a === r.baseline ? `${a} (baseline)` : label(a)), ...cells(x, (k) => (a === r.baseline ? DASH : pctVs(x[k], base?.[k])), a)]; });
 }
+const valueRows = (r, label, last) => armRows(r, label, (x, vs, a) => [String(x.tickets), usd(x.usd_per_ticket), vs('usd_per_ticket'), last(a, x)]);
 
 // The tables a lever reports beside its evidence, for this lever only: questions to Ben by arm, handoffs
 // by threshold and models against the baseline.
@@ -701,6 +706,12 @@ function armTables(lever, view) {
     out.push(dataTable('Handoffs, by threshold', 'Per ticket: what it cost and how many times its worker handed off to a fresh session, each threshold against the baseline.',
       [{ label: 'Threshold' }, { label: 'Tickets', num: true }, { label: '$ per ticket', num: true }, { label: 'vs baseline', num: true }, { label: 'Handoffs per ticket', num: true }],
       handoffs.map((r) => ({ head: head(r, 'threshold'), rows: valueRows(r, (a) => `${a}%`, (a, x) => esc(String(x.handoffs_per_ticket ?? DASH))) })), 'handoffs-h'));
+  }
+  const startText = mine('start_text');
+  if (startText.length) {
+    out.push(dataTable('Desk text loaded per start, by arm', 'Per start: the bytes of desk text it loaded (its system prompt, first message and agents file, and the desk skill files it read before its first edit), each arm against the baseline.',
+      [{ label: 'Arm' }, { label: 'Tickets', num: true }, { label: 'Starts', num: true }, { label: 'Bytes per start', num: true }, { label: 'vs baseline', num: true }],
+      startText.map((r) => ({ head: head(r, 'arm'), rows: armRows(r, (a) => a, (x, vs) => [String(x.tickets), String(x.starts), tokenCount(x.bytes_per_start), vs('bytes_per_start')]) })), 'start-text-h'));
   }
   const values = mine('values');
   if (values.length) {
