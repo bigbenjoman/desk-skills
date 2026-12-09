@@ -1983,7 +1983,7 @@ export function windowsFreeGiB() {
   const r = spawnSync('powershell.exe', ['-NoProfile', '-Command', '(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory/1MB'],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000, cwd: '/' });
   const out = outOrNull(r);
-  if (out == null) return { gib: null, why: r.error ? String(r.error.code ?? r.error.message) : r.signal ? `killed by ${r.signal}` : `exit ${r.status}` };
+  if (out == null) return { gib: null, why: r.error ? String(/** @type {NodeJS.ErrnoException} */ (r.error).code ?? r.error.message) : r.signal ? `killed by ${r.signal}` : `exit ${r.status}` };
   // A Windows locale with a decimal comma prints 1,2 for 1.2.
   const gib = Number(out.replace(/\r/g, '').trim().replace(',', '.'));
   return Number.isFinite(gib) && gib >= 0 && out.trim() !== '' ? { gib, why: null } : { gib: null, why: `it printed "${clip(out, 60)}"` };
