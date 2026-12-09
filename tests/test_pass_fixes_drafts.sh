@@ -1038,6 +1038,69 @@ check "issue-1669 under a §3 conflict row that is not yes it is parked naming t
 check "issue-1669 its handoff stage is kept, so a requeue once the person resolves it resumes at Stage 7" \
   '[ "$(field S7-4 handoff_stage)" = 7 ] && ! grep -q "^S7-4" "$T/spawns"'
 
+# ---- DS-1460 AC1/AC3: config §3 accept-review-gaps unset (config-r.md has no row). A ready PR stuck only
+# on a gap its review recommends accepting, naming nothing only the person has, is settled by desk:
+# the acceptance is posted on the PR, the ticket requeued to record it, the call logged for the digest
+# and kept in the ticket's Decisions. One naming a product call is left to the person, nothing posted.
+# Its own gh: each PR from $T/ag/<n>.json, a comment posted kept on it as the handle's.
+mkdir -p "$T/ag"
+cat > "$T/stub/gh" <<EOF_AG
+#!$NODE
+const fs = require('fs');
+const a = process.argv.slice(2);
+fs.appendFileSync('$T/ag/calls', a.join(' ') + '\n');
+const f = '$T/ag/' + a[2] + '.json';
+if (a[0] === 'pr' && a[1] === 'view') { try { process.stdout.write(fs.readFileSync(f, 'utf8')); } catch { process.exit(1); } }
+else if (a[0] === 'pr' && a[1] === 'comment') { const j = JSON.parse(fs.readFileSync(f, 'utf8')); j.comments.push({ author: { login: 'ben' }, createdAt: '2026-12-09T12:00:00Z', url: 'https://github.com/acme/widgets/pull/' + a[2] + '#c1', body: a[a.indexOf('--body') + 1] }); fs.writeFileSync(f, JSON.stringify(j)); }
+else if (a[0] === 'pr' && a[1] === 'list') console.log('[]');
+else if (a[0] === 'api' && a[1] === 'graphql' && a.some((x) => x.includes('reviewThreads'))) {
+  const n = (a.find((x) => x.startsWith('n=')) ?? '').slice(2); const j = JSON.parse(fs.readFileSync('$T/ag/' + n + '.json', 'utf8'));
+  console.log(JSON.stringify({ data: { repository: { pullRequest: { headRefOid: j.headRefOid, reviewDecision: null, reviews: { nodes: j.reviews }, reviewThreads: { nodes: [] } } } } }));
+}
+else process.exit(1);
+EOF_AG
+chmod +x "$T/stub/gh"
+GAP_OK="PERSON'S CALL · AC3: \"the link opens the help page\" — the help page it links to does not exist yet. Recommended: accept AC3 as built"
+GAP_PRODUCT="PERSON'S CALL · AC3: \"the link opens the help page\" — whether the link ships before its page is a product decision. Recommended: accept AC3 as built"
+# agx <n> <gap>: PR #n open, out of draft and green at H1, with ben's desk-review there listing <gap>.
+agx(){
+  node -e 'const [dir, n, head, gap] = process.argv.slice(1);
+    const body = ["<!-- desk-review:local -->", `<!-- desk-review:verdict v=1 sha=${head} p0=0 p1=0 p2=0 deferred=0 gaps=1 unrefuted=0 partial=0 vendor=codex round=1 -->`, "**desk-review, round 1**", "", "### Requirement gaps", `- ${gap}`].join("\n");
+    require("fs").writeFileSync(`${dir}/${n}.json`, JSON.stringify({ state: "OPEN", url: `https://github.com/acme/widgets/pull/${n}`, isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", headRefOid: head,
+      body: "### Testing\n- AC3: the link is in place; its page ships in a later ticket", comments: [], reviews: [{ id: `PRR_${n}`, author: { login: "ben" }, submittedAt: "2026-12-09T10:00:00Z", commit: { oid: head }, body }],
+      statusCheckRollup: [{ __typename: "CheckRun", name: "tests", status: "COMPLETED", conclusion: "SUCCESS" }] }))' "$T/ag" "$1" "$H1" "$2"
+}
+export DESK_CONFIG="$T/config-r.md" DESK_QUEUE="$T/queue-ag.json" DESK_AUTOPILOT_STATE="$T/state-ag"
+mkdir -p "$T/state-ag/logs" "$T/state-ag/tickets"; q init ag; q set-batch concurrency=4
+for k in 1 2; do
+  q add "AG-$k"; q set "AG-$k" state=done lane=A "branch=fix/AG-$k" "result.pr=86$k" \
+    "pr_status={\"pr\":86$k,\"state\":\"OPEN\",\"isDraft\":false,\"head\":\"$H1\"}"
+  printf '# AG-%s\n\n## Acceptance criteria\n- AC3: the link opens the help page\n' "$k" > "$T/state-ag/tickets/AG-$k.md"
+done
+q set AG-1 "stuck={\"why\":$(jq -n --arg g "$GAP_OK" '"review gaps only you can settle: " + $g'),\"head\":\"$H1\"}"
+q set AG-2 "stuck={\"why\":$(jq -n --arg g "$GAP_PRODUCT" '"review gaps only you can settle: " + $g'),\"head\":\"$H1\"}"
+agx 861 "$GAP_OK"; agx 862 "$GAP_PRODUCT"
+: > "$T/spawns"; out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1460 AC1 unset, desk posts the acceptance of a gap naming nothing only the person has, as recommended" \
+  'grep -q "^pr comment 861 " "$T/ag/calls" && jq -r ".comments[0].body" "$T/ag/861.json" | grep -q "^I accept this requirement gap" && jq -r ".comments[0].body" "$T/ag/861.json" | grep -qF "Posted by desk: the review recommends accepting this gap"'
+check "DS-1460 AC1 and requeues the ticket for a worker on the PR to record it, so it never waits on the person" \
+  '[ "$(field AG-1 fix.kind)" = "\"gaps\"" ] && [ "$(field AG-1 state)" != "\"done\"" ]'
+check "DS-1460 AC1 the call is in the decision log the check-in digest lists, as taken by the pass" \
+  'jq -e "select(.ticket == \"AG-1\" and .source == \"pass\" and .category == \"review\" and .chose == \"accept AC3 as built, as the review recommends\")" "$T/state-ag/decisions.jsonl" >/dev/null'
+check "DS-1460 AC1 and a dated entry in the ticket's Decisions" \
+  'grep -q "^## Decisions" "$T/state-ag/tickets/AG-1.md" && grep -qF "AC3 accepted as built on PR #861, on the review" "$T/state-ag/tickets/AG-1.md"'
+check "DS-1460 AC3 a gap naming a product call is the person's: nothing posted, nothing logged, still done on the PR" \
+  '! grep -q "^pr comment 862 " "$T/ag/calls" && [ "$(field AG-2 state)" = "\"done\"" ] && [ "$(field AG-2 fix)" = null ] && ! grep -qs "\"AG-2\"" "$T/state-ag/decisions.jsonl" && ! grep -q "^## Decisions" "$T/state-ag/tickets/AG-2.md"'
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1460 AC1 a second pass posts nothing more" '[ "$(grep -c "^pr comment 861 " "$T/ag/calls")" = 1 ]'
+# The same gap on a ready PR the pass first finds stuck on it this pass (no stuck record yet, §3
+# autopilot-judgement yes, as config-g.md has it): settled in that pass, never said as waiting on you.
+q add AG-3; q set AG-3 state=done lane=A branch=fix/AG-3 result.pr=863 "pr_status={\"pr\":863,\"state\":\"OPEN\",\"isDraft\":false,\"head\":\"$H1\"}"
+agx 863 "$GAP_OK"
+out=$(DESK_CONFIG="$T/config-g.md" node "$B/pass.mjs" 2>&1)
+check "DS-1460 AC1 a ready PR first found stuck on such a gap is settled in the same pass, with no STUCK line for the person" \
+  'grep -q "^pr comment 863 " "$T/ag/calls" && [ "$(field AG-3 fix.kind)" = "\"gaps\"" ] && ! echo "$out" | grep -q "AG-3: STUCK"'
+
 # ---- #805: rerun.sh reruns every job of a run when the gate says full, and only the failed ones otherwise.
 mkdir -p "$T/rr805/bin" "$T/rr805/sd"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s"\n' "$T/rr805/calls" > "$T/rr805/bin/gh"; chmod +x "$T/rr805/bin/gh"

@@ -345,8 +345,10 @@ running passes for every other ticket, and put the question where an answer come
   Never post it as them, and never ask for it as an option to default. The one exception is config §3
   `accept-review-gaps` at `yes`: then the pass posts it as their handle itself, once per gap, naming
   the criterion and quoting only what the PR already holds (`fix-tries.mjs` `grantedPost`), and
-  requeues the ticket. You still post nothing: a gap the pass has posted for once and a later review
-  still lists is theirs.
+  requeues the ticket. With the row unset, the pass does the same for a gap whose settling names
+  nothing only the person has (`accept-gaps.mjs` `agentSettles`: no ask category, access or product
+  call), and logs it as a decision taken. You still post nothing: a gap the pass has posted for once
+  and a later review still lists is theirs.
 
 **A wait on the person lives only as a needs-you item, never as a line in your `/loop` prompt.**
 Your loop prompt, a pending note, a handoff or a summary is read by no one but you. A wait kept there

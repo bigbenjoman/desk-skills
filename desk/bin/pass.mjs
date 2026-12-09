@@ -4,7 +4,7 @@
 // This is deliberately a script rather than model instructions: the orchestrator's
 // context must stay flat whether the batch has 2 tickets or 20, so the per-ticket
 // detail lives here and only a summary reaches the conversation.
-import { gapParts } from './accept-gaps.mjs';
+import { agentSettles, gapParts } from './accept-gaps.mjs';
 import { liveWaiters } from './admit-ledger.mjs';
 import {
   LOG as ASK_GATE_LOG,
@@ -297,6 +297,7 @@ import { settledCriteria } from './decisions-change.mjs';
 import {
   appendDecisions,
   appendNotes,
+  askCategoryIn,
   decisionEntry,
   noteLine,
   parseDecision,
@@ -401,6 +402,8 @@ import {
   acceptedFix,
   adoptedCall,
   awaitsAcceptance,
+  draftHasGaps,
+  personGapsIn,
   baseSpells,
   ciReviewOwed,
   confirmMergeable,
@@ -3550,40 +3553,68 @@ if (anyRule(RECONCILE_MODES)) {
 // the PR, whoever runs the batch, to post the review's verdict again with it accepted (fix-tries.mjs
 // acceptedFix). A read that fails leaves it for the next pass. Where config §3 accept-review-gaps is yes,
 // the pass posts that acceptance itself as the handle (fix-tries.mjs grantedPost), then reads the PR
-// again, so only what GitHub shows from the handle requeues it.
-const acceptGrant = E.permission('accept-review-gaps') === 'yes';
+// again, so only what GitHub shows from the handle requeues it. Where the row is unset (DS-1460), it
+// does the same for a gap desk may settle on the review's own recommendation (accept-gaps.mjs
+// agentSettles: no ask category, access or product call named), logs the call for the check-in digest
+// and keeps it as a dated entry in the ticket's Decisions, so it never reaches needs-you. `no` or `ask`
+// leaves every such gap to the person, as before.
+const acceptRow = E.permissionOrUnset('accept-review-gaps');
+const acceptGrant = acceptRow === 'yes';
+const acceptAgent = acceptRow == null;
+// The call desk took on a gap it settled with no grant: in the decision log (the digest's "Decisions
+// taken") and the ticket's Decisions (ruling-decisions.mjs recordRuling: its ticket file, and the
+// tracker's copy where §3 lets desk edit it). A write that fails is said, and the acceptance stands.
+function logAgentAccept(t, n, post) {
+  const named = post.gaps.map((g) => gapParts(g).ac ?? 'a gap').join(', ');
+  const chose = `accept ${named} as built, as the review recommends`;
+  appendDecisions([decisionEntry({ decision: { question: `PR #${n} review gap${post.gaps.length === 1 ? '' : 's'} recommended for acceptance: ${post.gaps.map((g) => g.replace(/\s+/g, ' ')).join(' | ')}`, options: [chose, 'leave the gap to the person'], chose, category: 'review' }, ticket: t.key, run: null, repo: GH_REPO, pr: n, source: 'pass' })], STATE);
+  let row = null;
+  try { row = trackerRow(E.ticketKind(t.key).kind ?? null, E.configValue('tracker')); } catch { /* the ticket file alone */ }
+  let r = null;
+  try { r = recordRuling({ ticket: t.key, state: STATE, text: `${named} accepted as built on PR #${n}, on the review's recommendation; settled by desk (DS-1460)`, stamp: PASS_AT, who: 'desk', row, perm: (id) => E.permission(id), repo: GH_REPO }); } catch (e) { r = { file: 'failed', fileWhy: e.message }; }
+  if (r && !rulingPlaced(r)) report.recovered.push(`${t.key}: settled ${named} on PR #${n}, but its Decisions entry is not everywhere it belongs (${r.file === 'failed' ? r.fileWhy : r.tracker?.why ?? r.file}): the decision log has it`);
+}
 const readAccepting = (n) => JSON.parse(readOrThrow(`gh pr view ${n}`, 'gh', ['pr', 'view', String(n), '--repo', GH_REPO, '--json', 'state,isDraft,headRefOid,body,comments,reviews']));
-for (const t of Object.values(queue().tickets)) {
-  if (t.state === 'running' || t.state === 'queued' || !awaitsAcceptance(t)) continue;
+// One ticket's PR, as the loop below reads it: true once it requeued the ticket for a worker on the PR.
+// The fix-tries step calls it too, for a PR it has just found stuck on gaps desk settles itself
+// (DS-1460), so the gap is settled in that pass and never waits on the person.
+function settleAcceptance(t) {
   const n = t.result.pr;
   let v;
   try { v = readAccepting(n); } catch (e) {
     sayWait('step', `${t.key}: PR #${n} waits on the person accepting review gaps, and whether they have could not be read (${e.message}): the next pass reads it again`);
-    continue;
+    return false;
   }
   let c = acceptedFix(t, v, { logins: conflictHandle });
-  const post = !c && acceptGrant ? grantedPost(t, v, { logins: conflictHandle }) : null;
+  const post = !c && (acceptGrant || acceptAgent) ? grantedPost(t, v, { logins: conflictHandle, agent: acceptAgent }) : null;
   if (post) {
     const named = post.gaps.map((g) => gapParts(g).ac ?? 'a gap').join(', ');
-    if (DRY) { report.recovered.push(`${t.key} (dry run): would accept ${named} on PR #${n} under config §3 accept-review-gaps, then requeue it`); continue; }
+    const under = post.agent ? "on the review's own recommendation (config §3 accept-review-gaps unset; nothing only the person has is named)" : 'under config §3 accept-review-gaps';
+    if (DRY) { report.recovered.push(`${t.key} (dry run): would accept ${named} on PR #${n} ${under}, then requeue it`); return false; }
     const r = shOut('gh', ['pr', 'comment', String(n), '--repo', GH_REPO, '--body', post.body]);
-    if (!r.ok) { sayWait('rerun', `${t.key}: config §3 accept-review-gaps is yes, but posting the acceptance of ${named} on PR #${n} was refused (${lastLine(r.out)}): the next pass tries again`); continue; }
+    if (!r.ok) { sayWait('rerun', `${t.key}: posting the acceptance of ${named} on PR #${n} ${under} was refused (${lastLine(r.out)}): the next pass tries again`); return false; }
     try { v = readAccepting(n); } catch (e) {
-      sayWait('rerun', `${t.key}: accepted ${named} on PR #${n} under config §3 accept-review-gaps, but the PR could not be read again (${e.message}): the next pass requeues it`);
-      continue;
+      sayWait('rerun', `${t.key}: accepted ${named} on PR #${n} ${under}, but the PR could not be read again (${e.message}): the next pass requeues it`);
+      return false;
     }
     c = acceptedFix(t, v, { logins: conflictHandle });
-    if (!c) { sayWait('step', `${t.key}: accepted ${named} on PR #${n} under config §3 accept-review-gaps, but the PR does not show it from ${conflictHandle.split(',')[0]}: check which account gh is signed in as`); continue; }
+    if (!c) { sayWait('step', `${t.key}: accepted ${named} on PR #${n} ${under}, but the PR does not show it from ${conflictHandle.split(',')[0]}: check which account gh is signed in as`); return false; }
+    if (post.agent) logAgentAccept(t, n, post);
   }
-  if (!c) continue;
+  if (!c) return false;
   const named = c.acceptance.gaps.map((g) => gapParts(g).ac ?? 'a gap').join(', ');
   const said = `${c.acceptance.by} accepted ${named} on PR #${n}${c.acceptance.url ? ` (${c.acceptance.url})` : ''}`;
-  if (DRY) { report.recovered.push(`${t.key} (dry run): ${said}; would requeue it for a worker on the PR to record it`); continue; }
+  if (DRY) { report.recovered.push(`${t.key} (dry run): ${said}; would requeue it for a worker on the PR to record it`); return false; }
   const fc = fixClass(c.fix, t);
   q('set', t.key, `fix=${JSON.stringify({ ...c.fix, class: fc.class, class_rule: fc.class_rule, at: PASS_AT })}`);
   const rq = qRun(['requeue', t.key]);
-  if (!rq.ok) { q('set', t.key, `fix=${t.fix ? JSON.stringify(t.fix) : 'null'}`); sayWait('rerun', `${t.key}: ${said}, but the requeue was refused (${lastLine(rq.out)}): the next pass tries again`); continue; }
+  if (!rq.ok) { q('set', t.key, `fix=${t.fix ? JSON.stringify(t.fix) : 'null'}`); sayWait('rerun', `${t.key}: ${said}, but the requeue was refused (${lastLine(rq.out)}): the next pass tries again`); return false; }
   report.recovered.push(`${t.key}: ${said}: requeued for a worker on the PR to post the review's verdict again with it accepted`);
+  return true;
+}
+for (const t of Object.values(queue().tickets)) {
+  if (t.state === 'running' || t.state === 'queued' || !awaitsAcceptance(t)) continue;
+  settleAcceptance(t);
 }
 
 // ---- routine recoveries (recoveries.mjs) ------------------------------------------
@@ -8365,6 +8396,21 @@ runSteps({
   handlers: UNDRAFT_HANDLERS,
   report,
 });
+// A draft this pass newly left on review gaps desk settles itself (§3 accept-review-gaps unset,
+// accept-gaps.mjs agentSettles) is settled now, as a ready PR's are in applyFix, and its DRAFT line is
+// taken back off the person's list: it never waits on them (DS-1460 AC1). grantedPost posts nothing
+// where any of its gaps names what only the person has, and then the line stands.
+if (acceptAgent && !DRY) {
+  for (const t of Object.values(queue().tickets)) {
+    if (t.state === 'running' || t.state === 'queued' || t.undraft?.at !== PASS_AT || !draftHasGaps(t) || !awaitsAcceptance(t)) continue;
+    if (!settleAcceptance(t)) continue;
+    const mine = (line) => String(line).startsWith(`${t.key}: DRAFT — PR #${t.result.pr} `);
+    // In place: other steps hold these lists.
+    const drop = (list, at) => { for (let i = list.length - 1; i >= 0; i--) if (mine(at(list[i]))) list.splice(i, 1); };
+    for (const list of ['waiting', 'waits']) if (Array.isArray(report[list])) drop(report[list], (l) => l);
+    if (Array.isArray(report.causes)) drop(report.causes, (c) => c.line);
+  }
+}
 function saveUndraft(t, rec) {
   const w = undraftWrite(t, rec, { dry: DRY, at: PASS_AT });
   if (w) q('set', w.key, ...w.fields);
@@ -8986,10 +9032,17 @@ function applyFix(t, n, head, c0, { requeue = true, fields = {}, instead = null 
   }
   if (c.call === 'stuck') {
     if (c.waiver?.length && addWaiverLabel(t, n, head, c.waiver)) return;
-    sayWait('step', `${t.key}: STUCK — PR #${n}: ${c.why}`);
     // Its checks are kept by name, so desk-q drops one from the reason once it is green.
     const checks = c.checks ? { lead: c.lead ?? null, checks: c.checks } : {};
     if (!DRY && (t.stuck?.why !== c.why || t.stuck?.head !== head)) q('set', t.key, `stuck=${JSON.stringify({ why: c.why, pr: n, head, at: PASS_AT, ...checks })}`);
+    // Stuck only on gaps desk settles itself (§3 accept-review-gaps unset, accept-gaps.mjs agentSettles):
+    // settled now, so it is never a wait on the person (DS-1460 AC1).
+    const gaps = personGapsIn(c.why);
+    if (!DRY && acceptAgent && gaps.length && gaps.every((g) => agentSettles(g, askCategoryIn))) {
+      const now = queue().tickets[t.key];
+      if (now && now.state !== 'running' && now.state !== 'queued' && awaitsAcceptance(now) && settleAcceptance(now)) return;
+    }
+    sayWait('step', `${t.key}: STUCK — PR #${n}: ${c.why}`);
     return;
   }
   // While the disk or /tmp is full (hostFullNow) no fix try is written, so none is spent or started: the

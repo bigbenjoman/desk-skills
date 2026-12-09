@@ -45,7 +45,7 @@ import { IDLE_RECHECK_MS, outsideRerunRecord } from './batch-state.mjs';
 import { normaliseLine, readError, pathsIn } from './evidence.mjs';
 import { stepFits } from './workflow-yaml.mjs';
 import { askCategoryIn } from './decisions.mjs';
-import { GRANTED, acceptOnly, acceptanceOn, acceptedAnswer, evidenceIn, grantComment, nameable, personsCall, recommendedOf, spokenFor } from './accept-gaps.mjs';
+import { AGENT_SETTLED, GRANTED, acceptOnly, acceptanceOn, acceptedAnswer, agentSettles, deskAccepted, evidenceIn, grantComment, nameable, personsCall, recommendedOf, spokenFor } from './accept-gaps.mjs';
 import { parseVerdict as markerOf, COUNTS } from '../templates/scripts/desk/review-gate.mjs';
 import { statesPhrase, leftOver } from './review-plain.mjs';
 import { pairs, levers, configValues, configPathOrNull, isNone, credsDir, repoRoot, ticketlessLabel } from './desk-env.mjs';
@@ -1852,15 +1852,20 @@ export function acceptedFix(t, v, { logins }) {
 // for under the grant from any account (GRANTED), so a later review that still lists it, or a gh signed
 // in as someone else, puts it to the person rather than posting again. So is a gap with neither a label
 // nor a quoted criterion, which no comment can name, so nothing could show it was posted for.
-export function grantedPost(t, v, { logins }) {
+// With `agent` (config §3 accept-review-gaps unset, DS-1460), only the gaps desk may settle on the
+// review's own recommendation are posted (accept-gaps.mjs agentSettles): one naming an ask category,
+// access or a product call stays the person's. Where any open gap is such a one, none is posted, so the
+// PR goes to the person whole, as today. The comment then ends AGENT_SETTLED, and `agent` is true.
+export function grantedPost(t, v, { logins, agent = false }) {
   const handle = String(logins ?? '').split(',')[0].trim();
   if (!handle || v?.state !== 'OPEN' || !v.headRefOid || (t.fix && !t.fix.finished)) return null;
   const review = verdictReviewAt(v.reviews, logins, v.headRefOid);
-  const items = [...(v.comments ?? []), ...(v.reviews ?? [])].map((x) => (String(x?.body ?? '').includes(GRANTED) ? { ...x, author: { login: handle } } : x));
+  const items = [...(v.comments ?? []), ...(v.reviews ?? [])].map((x) => (deskAccepted(x?.body) ? { ...x, author: { login: handle } } : x));
   const open = review ? reviewGaps(review.body).filter(acceptOnly).filter(nameable) : [];
   const spoken = spokenFor(open, items, { handle });
   const gaps = open.filter((g) => !spoken.includes(g));
-  return gaps.length ? { gaps, body: grantComment(gaps, evidenceIn(v.body, gaps)) } : null;
+  if (agent && !gaps.every((g) => agentSettles(g, askCategoryIn))) return null;
+  return gaps.length ? { gaps, agent, body: grantComment(gaps, evidenceIn(v.body, gaps), agent ? AGENT_SETTLED : GRANTED) } : null;
 }
 
 // The rule a reviewed fix worker's task states for a push of nothing, and its one exception, which only

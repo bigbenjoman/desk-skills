@@ -5268,7 +5268,8 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
 // ---- DS-836: a PR a desk session opened that no ticket owns is one item, listed once for its repo
 {
   const rec = { pr: 77, title: 'fix(tests): steady the flaky upload spec', branch: 'fix/flaky-upload', since: minsAgo(90) };
-  put('stray836', { port: 4836, beat: 1, merge: 'yes', deploysProd: 'no', batch: { ticketless_prs: [rec] }, tickets: { 'S-1': { state: 'triaged', lane: 'A' } } });
+  // Into main where a merge deploys production, so the merge is the person's and it is an item (DS-1460).
+  put('stray836', { port: 4836, beat: 1, merge: 'yes', deploysProd: 'yes', batch: { ticketless_prs: [rec] }, tickets: { 'S-1': { state: 'triaged', lane: 'A' } } });
   // A named batch of the same repo that records the same PR: still one item, on the standing batch.
   const nq = join(env.DESK_HOME, 'repos', 'acme__stray836', 'batches', 'N-1', 'queue.json');
   mkdirSync(dirname(nq), { recursive: true });
@@ -5277,11 +5278,19 @@ t('an unknown repo exits 11', cli('record', 'nosuchrepo', 'Z-1', 'done').code, 1
   const strays = () => N.collect({ word: 'stray836' }).items.filter((i) => i.kind === 'ticketless');
   const s = strays();
   t('DS-836 AC1/AC5 one item a PR, on the standing batch, however many batches record it', s.map((i) => `${i.t.key} ${i.r.batch ?? 'standing'}`).join(), 'ticketless:77 standing');
-  t('DS-836 AC1 its need names the PR, that no ticket owns it, and that the merge driver merges it once green and clean-reviewed', s[0]?.need,
-    'PR #77 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it: the merge driver merges it once it is green and clean-reviewed at its head, outside §4 Merge holds; until then, review it, or merge or close it yourself');
+  t('DS-836 AC1 its need names the PR, that no ticket owns it, and what makes the merge the person\'s', s[0]?.need,
+    'PR #77 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main was opened by a desk session, and no ticket owns it, but merging it into main deploys production (§4 Main deploys production is yes), so desk does not merge it: review it, then merge or close it yourself');
   put('bare1121', { port: 4838, beat: 1, batch: { ticketless_prs: [{ ...rec, pr: 78, fence: false }] }, tickets: { 'B-1': { state: 'triaged', lane: 'A' } } });
-  t('DS-1121 AC2 a PR with no desk fence is listed, saying nothing will merge it', N.collect({ word: 'bare1121' }).items.find((i) => i.kind === 'ticketless')?.need,
-    'PR #78 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main has no desk fence, and no ticket owns it, so nothing will merge it: review it, then merge or close it yourself');
+  t('DS-1460 AC3 a PR with no desk fence and no §3 grant to merge it is the person\'s, naming the rows', N.collect({ word: 'bare1121' }).items.find((i) => i.kind === 'ticketless')?.need,
+    'PR #78 ("fix(tests): steady the flaky upload spec") from fix/flaky-upload into main is under your handle with no desk fence, and no ticket owns it, but config §3 autopilot-merge and pr-merge-green are not both yes, so desk does not merge it: review it, then merge or close it yourself');
+  // DS-1460 AC2: one the merge driver merges by itself (§3 grants it, a merge into main deploys nothing),
+  // fenced or not, is no needs-you item: nothing in it waits on what only the person has.
+  for (const [name, port, fence] of [['adopt1460', 7460, {}], ['bare1460', 7461, { fence: false }]]) {
+    put(name, { port, beat: 1, merge: 'yes', deploysProd: 'no', batch: { ticketless_prs: [{ ...rec, pr: 80, ...fence }] }, tickets: { 'A-1': { state: 'triaged', lane: 'A' } } });
+    const c = N.collect({ word: name });
+    t(`DS-1460 AC2 a ${fence.fence === false ? 'fence-less' : 'fenced'} PR the merge driver merges under §3's grant is no needs-you item`, c.items.filter((i) => i.kind === 'ticketless').length, 0);
+    t(`DS-1460 AC2 and it is shown as moving without you, so one held red or unreviewed stays in sight`, c.moving.filter((m) => m.key === 'ticketless:80').map((m) => m.pr).join(), '80');
+  }
   const need1121 = (name, port, r) => {
     put(name, { port, beat: 1, ...r, batch: { ticketless_prs: [{ ...rec, pr: 79 }] }, tickets: { 'P-1': { state: 'triaged', lane: 'A' } } });
     return N.collect({ word: name }).items.filter((i) => i.kind === 'ticketless').map((i) => i.need);

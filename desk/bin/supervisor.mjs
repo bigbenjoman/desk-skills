@@ -429,7 +429,7 @@ function toMerge(q) {
   // A PR the queue records as merged or closed is not read (batches.mjs ticketPrOpen).
   return rows.filter((t) => t.state === 'done' && ticketPrOpen(t)).map((t) => t.key);
 }
-// The desk PRs no ticket owns (the pass's ticketless_prs) the merge driver may merge: fenced and still
+// The desk PRs no ticket owns (the pass's ticketless_prs) the merge driver may merge: fenced or not (DS-1460) and still
 // open, and only under §3's own grant, never a batch's Stage 3 approval (merge-driver.sh try_pr). A named
 // batch with no tickets left is one the driver's sweep skips (merge-driver-repo.sh), so it wants none; the
 // standing batch is swept with none.
@@ -441,7 +441,7 @@ const lightWaiting = (state) => {
 };
 const ticketlessToMerge = (q, standing = !E.batchName()) => (E.mergeGrant(q).by !== 'config' || !Array.isArray(q.ticketless_prs)
   || (!standing && !Object.keys(q.tickets ?? {}).length) ? []
-  : q.ticketless_prs.filter((p) => p?.pr != null && p.fence !== false && prOpen(p.pr)).map((p) => `#${p.pr}`));
+  : q.ticketless_prs.filter((p) => p?.pr != null && prOpen(p.pr)).map((p) => `#${p.pr}`));
 // Whether the standing batch wants the driver whatever its tickets: handed over under §3's own grant,
 // with a desk PR no ticket owns to merge, or §4 Dependabot merge admitting a bump, since only the
 // standing batch's loop lists Dependabot PRs (merge-driver.sh dependabot_prs). Read every tick, as an

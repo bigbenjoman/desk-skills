@@ -2559,10 +2559,11 @@ const ciRedItems = (repos, scope, read) => repoRecords(repos, scope).flatMap((r)
 });
 
 // ---- a PR under the handle that no ticket owns (pass.mjs ticketless_prs): one item a PR -------------
-// One a desk session opened (its body fence) the merge driver merges once green and clean-reviewed at
-// its head, unless §3 does not grant merging outright, or it goes into §0 Default branch and §4 Main
-// deploys production is not `no`: then, as one without the fence (`fence: false`), it waits until a
-// person merges or closes it. Each one a
+// desk adopts it, with its body fence or without (DS-1460): the merge driver merges it once green and
+// clean-reviewed at its head, and it is no item at all, since nothing in it waits on what only the
+// person has. Only where §3 does not grant merging outright, or it goes into §0 Default branch and §4
+// Main deploys production is not `no`, is the merge the person's: then it is an item, naming that row,
+// until a person merges or closes it. Each one a
 // pass records is one item, listed once for its repo however many of its batches record it, on the
 // standing batch where that one does. done records nothing: the next pass that finds the PR merged or
 // closed drops it. One with a review requested from someone else (`waiting_on`, pass/ticketless-prs.mjs
@@ -2571,29 +2572,42 @@ const ciRedItems = (repos, scope, read) => repoRecords(repos, scope).flatMap((r)
 // review is answered and the next pass drops the request.
 const TICKETLESS = 'ticketless:';
 const reviewersOf = (p) => (Array.isArray(p.waiting_on) ? p.waiting_on.filter(Boolean).map(String) : []);
+// Why the merge is the person's, or null where the merge driver merges it (DS-1460 AC2, AC4).
 function ticketlessNeed(r, p) {
   const base = r.q.base ?? defaultOf(r);
-  if (p.fence === false) return 'has no desk fence, and no ticket owns it, so nothing will merge it: review it, then merge or close it yourself';
+  const opened = p.fence === false ? 'is under your handle with no desk fence' : 'was opened by a desk session';
   // A batch's Stage 3 approval covers its own PRs only: the driver merges this one only under §3's own grant.
   let granted = false;
   try { granted = mergeGrant(r.q, (id) => repoPermissionOrUnset(r.slug, id)).by === 'config'; } catch { /* a grant that cannot be read is none */ }
-  if (!granted) return 'was opened by a desk session, and no ticket owns it, but config §3 autopilot-merge and pr-merge-green are not both yes, so desk does not merge it: review it, then merge or close it yourself';
+  if (!granted) return `${opened}, and no ticket owns it, but config §3 autopilot-merge and pr-merge-green are not both yes, so desk does not merge it: review it, then merge or close it yourself`;
   const prod = base === defaultOf(r) ? String(repoConfigValue(r.slug, 'main-deploys-prod') ?? '').trim().toLowerCase().split(/\s+/)[0] : 'no';
   if (prod !== 'no') {
-    return `was opened by a desk session, and no ticket owns it, but merging it into ${base} deploys production (§4 Main deploys production is ${prod || 'unset'}), so desk does not merge it: review it, then merge or close it yourself${prod ? '' : `; if a merge into ${base} deploys nothing, set the row to no with /desk-setup`}`;
+    return `${opened}, and no ticket owns it, but merging it into ${base} deploys production (§4 Main deploys production is ${prod || 'unset'}), so desk does not merge it: review it, then merge or close it yourself${prod ? '' : `; if a merge into ${base} deploys nothing, set the row to no with /desk-setup`}`;
   }
-  return 'was opened by a desk session, and no ticket owns it: the merge driver merges it once it is green and clean-reviewed at its head, outside §4 Merge holds; until then, review it, or merge or close it yourself';
+  return null;
 }
-function ticketlessItems(batches) {
+// Each recorded PR once for its repo, on the standing batch where that one records it: [{ r, p }].
+function ticketlessOnce(batches) {
   const seen = new Set();
   return [...batches].sort((a, b) => (a.batch == null ? 0 : 1) - (b.batch == null ? 0 : 1))
     .filter((r) => !r.error && Array.isArray(r.q?.ticketless_prs))
-    .flatMap((r) => r.q.ticketless_prs.filter((p) => p?.pr != null && !seen.has(`${r.slug}#${p.pr}`) && seen.add(`${r.slug}#${p.pr}`))
-      .map((p) => ({ r, dir: r.stateDir, t: { key: `${TICKETLESS}${p.pr}` }, item: { kind: 'ticketless', repoLevel: true, pr: p.pr,
-        ...(reviewersOf(p).length ? { waitingOn: reviewersOf(p) } : {}),
-        need: `PR #${p.pr}${p.title ? ` ("${one(p.title)}")` : ''} from ${p.branch} into ${r.q.base ?? defaultOf(r)} ${reviewersOf(p).length ? `waits on ${andList(reviewersOf(p))}, its requested reviewer${reviewersOf(p).length === 1 ? '' : 's'}: it is yours again once the review is answered` : ticketlessNeed(r, p)}`,
-        actions: [['done', 'once it is merged or closed, the next pass drops this item; done records nothing'], ['not-now']],
-        since: timeOf(p.since) } })));
+    .flatMap((r) => r.q.ticketless_prs.filter((p) => p?.pr != null && !seen.has(`${r.slug}#${p.pr}`) && seen.add(`${r.slug}#${p.pr}`)).map((p) => ({ r, p })));
+}
+// The adopted ones the merge driver merges by itself (DS-1460 AC2): no item, only a line among the PRs
+// that move without the person, so one held red, in conflict or with no clean review at its head is
+// still in sight. -> [{ r, key, pr, text }], as `moving` lists them.
+const ADOPTED = 'no ticket owns it, so desk adopted it: the merge driver merges it once it is green and clean-reviewed at its head, outside §4 Merge holds (no worker is sent, so a red check, a conflict or no clean review there holds it; its log says which)';
+const adoptedTicketless = (batches) => ticketlessOnce(batches).filter(({ r, p }) => !reviewersOf(p).length && ticketlessNeed(r, p) == null)
+  .map(({ r, p }) => ({ r, key: `${TICKETLESS}${p.pr}`, pr: p.pr, text: ADOPTED }));
+function ticketlessItems(batches) {
+  return ticketlessOnce(batches)
+    // One the merge driver merges by itself needs nothing of the person: no item (DS-1460 AC2).
+    .filter(({ r, p }) => reviewersOf(p).length || ticketlessNeed(r, p) != null)
+    .map(({ r, p }) => ({ r, dir: r.stateDir, t: { key: `${TICKETLESS}${p.pr}` }, item: { kind: 'ticketless', repoLevel: true, pr: p.pr,
+      ...(reviewersOf(p).length ? { waitingOn: reviewersOf(p) } : {}),
+      need: `PR #${p.pr}${p.title ? ` ("${one(p.title)}")` : ''} from ${p.branch} into ${r.q.base ?? defaultOf(r)} ${reviewersOf(p).length ? `waits on ${andList(reviewersOf(p))}, its requested reviewer${reviewersOf(p).length === 1 ? '' : 's'}: it is yours again once the review is answered` : ticketlessNeed(r, p)}`,
+      actions: [['done', 'once it is merged or closed, the next pass drops this item; done records nothing'], ['not-now']],
+      since: timeOf(p.since) } }));
 }
 
 // ---- other authors' PRs that are ready or stuck: one item a repo, to be seen only -------------------
@@ -3388,7 +3402,7 @@ export function collect({ word = null, now = Date.now(), repos = loadRepos(now, 
   const heads = (a, b) => (a.r === b.r && (a.behind ?? 0) > 0 && built(a) >= 0 && built(b) >= 0 ? built(a) - built(b) : 0);
   items.sort((a, b) => (b.broken - a.broken) || (!!b.holdsAll - !!a.holdsAll) || ((b.behind ?? 0) - (a.behind ?? 0)) || heads(a, b) || ((a.since ?? Infinity) - (b.since ?? Infinity)) || a.t.key.localeCompare(b.t.key));
   // Green PRs whoever merges for the batch takes (desk-q batchMerging): shown, never the person's items.
-  const moving = scope.filter((x) => !x.error && x.q).flatMap((r) => batchMerging(r).map((m) => ({ r, ...m })));
+  const moving = [...scope.filter((x) => !x.error && x.q).flatMap((r) => batchMerging(r).map((m) => ({ r, ...m }))), ...adoptedTicketless(inScope)];
   // Tickets the orchestrator holds back for capacity (queue.mjs hold --for): shown, never the person's items.
   const held = inScope.flatMap((r) => r.rows.filter((x) => x.k === 'held').map((x) => ({ r, key: x.t.key, text: capacityText(x.t) })));
   return { repos, scope, items, named, putOff, off, moving, checking, waiting, held, usage };

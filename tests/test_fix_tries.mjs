@@ -2,6 +2,7 @@
 // layer: L1
 import { readFileSync } from 'node:fs';
 import { deniedRoute, triesMade, fixCall as fixCallRaw, stuckLessHeld, outageChecks, outageLine, outageText, reviewGates, OUTAGE_PRS, gateTry, fixBrief, fixTask, fixStartStage, parseOperatorChecks, reviewFindings, pullbotFindings, openFindings, reviewFix as reviewFixRaw, reviewGaps, reviewTry, verdictTry, absentReviewGates, draftChecksFix as draftChecksFixRaw, draftGateTry, conflictFix, syncFix, captureTry, failedSteps, stuckWhy, personReviewFix, personGapsCall, personGapsIn, gapsFix, feedbackFix, resolvable, settleable, feedbackReply, externalTry, bodyFeedback, driverReviewTry, syncSaid, recommendedOf, acceptedFix, awaitsAcceptance, grantedPost, pushNothing, PUSH_NOTHING, PUSH_NOTHING_ACCEPTED, FIX_TRIES_MAX, REVIEW_TRIES_CEILING, PROGRESS_CEILING, budgetOn, budgetTries, sameFinding, matchFindings, progressOf, budgetSpent, escalationStep, rebuildPush, landingRefusal, landingRetries, ESCALATE_MODEL, ESCALATE_EFFORT, ESCALATIONS, stuckFindings, resumeConflict, conflictTriesMade, conflictSpent, resumesAtSeven, notesConflict, stageSevenConflictPark, STAGE7_CONFLICT, fixItems, emptySevenTry, confirmMergeable, prInConflict, treeConflicting, stuckAtHead, gapsOnOpenPr, verdictAt, withVerdictHead, reviewOnlyRefusal, VERDICT_HEADS_KEPT } from '../desk/bin/fix-tries.mjs';
+import { AGENT_SETTLED, GRANTED, agentSettles } from '../desk/bin/accept-gaps.mjs';
 import { externalPassed } from '../desk/bin/gate.mjs';
 import { askCategoryIn } from '../desk/bin/decisions.mjs';
 import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin/undraft.mjs';
@@ -507,6 +508,25 @@ t('#1434 grant: nor does desk\'s own reply under the handle', grantedPost(accT()
 const UNNAMED = `- PERSON'S CALL · the export button — only a live run can check it. Recommended: accept it as built`;
 t('#1434 grant negative: a gap with no label or quoted criterion, which no comment could name, is left to the person', grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([UNNAMED]) }] }), accOpts), null);
 t('#1434 grant negative: nor on a closed PR, nor while another fix waits for its worker', `${grantedPost(accT(), grantPr([], { state: 'CLOSED' }), accOpts)} ${grantedPost(accT({ fix: { kind: 'review' } }), grantPr([]), accOpts)}`, 'null null');
+// DS-1460: config §3 accept-review-gaps unset, so desk settles an accepting gap itself where it names
+// nothing only the person has, and leaves the rest to them.
+{
+  const agent = grantedPost(accT(), grantPr([]), { ...accOpts, agent: true });
+  t('DS-1460 AC1 unset, a gap recommended for acceptance that names nothing only the person has is posted, marked as desk settling it',
+    `${agent?.agent} ${JSON.stringify(agent?.gaps)} ${agent?.body.endsWith(AGENT_SETTLED)} ${agent?.body.includes(GRANTED)}`, `true ${JSON.stringify([ACC_GAP.slice(2)])} true false`);
+  t('DS-1460 AC1 what it posts reads as the handle\'s acceptance, so the same pass requeues the ticket', acceptedFix(accT(), grantPr([said('me', '2026-11-20T11:00:00Z', agent?.body ?? '')]), accOpts)?.fix.kind, 'gaps');
+  t('DS-1460 AC1 and once posted, from any account, it is not posted again', grantedPost(accT(), grantPr([said('other-login', '2026-11-20T11:00:00Z', agent?.body ?? '')]), { ...accOpts, agent: true }), null);
+  const named = (what) => `- PERSON'S CALL · AC3: "the pass requeues it" — ${what}. Recommended: accept AC3 as built`;
+  for (const [what, gap] of [['a payment', named('it needs a Stripe payment to check')], ['a live key', named('it needs the production API key')], ['a legal call', named('the privacy policy wording is a legal call')],
+    ['a product call', named('whether the link stays is a product decision')], ['access', named('checking it needs access to the vendor dashboard')]]) {
+    t(`DS-1460 AC3 unset, a gap naming ${what} stays the person's: nothing is posted`, grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([gap]) }] }), { ...accOpts, agent: true }), null);
+    t(`DS-1460 AC3 and agentSettles reads ${what} as the person's`, agentSettles(gap.slice(2), askCategoryIn), false);
+  }
+  t('DS-1460 AC3 beside a gap only the person can settle, none is posted: the PR goes to them whole',
+    grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([ACC_GAP, named('whether the link stays is a product decision').replace('AC3', 'AC4')]) }] }), { ...accOpts, agent: true }), null);
+  t('DS-1460 AC1 agentSettles takes an accepting gap that names nothing only the person has, and never a non-accepting one', `${agentSettles(ACC_GAP.slice(2), askCategoryIn)} ${agentSettles(REC_GAP.slice(2), askCategoryIn)}`, 'true false');
+  t('DS-1460 the grant (accept-review-gaps yes) still posts any accepting gap, marked GRANTED', grantedPost(accT(), grantPr([], { reviews: [{ author: { login: 'me' }, submittedAt: '2026-11-20T10:00:00Z', body: accBody([named('whether the link stays is a product decision')]) }] }), accOpts)?.body.endsWith(GRANTED), true);
+}
 t('#1434 AC3 negative: not one stuck on a gap the person settles another way, nor a merged PR', `${awaitsAcceptance(accT({ stuck: { why: `review gaps only you can settle: ${PERSON_GAP.slice(2)}` } }))} ${awaitsAcceptance(accT({ pr_status: { state: 'MERGED' } }))}`, 'false false');
 t('DS-585 recommendedOf reads the last Recommended: and drops a trailing full stop', `${recommendedOf(`${REC_GAP}.`)}|${recommendedOf(PERSON_GAP)}`, `${REC}|null`);
 t('DS-585 recommendedOf keeps the option as written, dropping only emphasis around it', JSON.stringify(['Recommended: rename it to batch_name', 'Recommended: **keep `__init__`**.', '**Recommended:** _the batch name_'].map(recommendedOf)), JSON.stringify(['rename it to batch_name', 'keep `__init__`', 'the batch name']));
