@@ -284,10 +284,11 @@ const NEGATION = /\b(?:not|no|never|none|nor|neither|nothing|nobody|nowhere|with
 const DOUBT = /\?|\b(?:if|once|when|whenever|unless|until|after|before|should|could|would|might|may|maybe|perhaps|whether|later|suggest\w*|consider\w*|propos\w*)\b/i;
 const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const LEAD = /^(?:(?:edit|ok|okay|yes|please|then|and|so)\b[:,]?\s*)+/i;
-const DET = '(?:(?:the|its|this)\\s+)?';
+// Never "its": "set its priority to P0" may mean the parent epic's.
+const DET = '(?:(?:the|this)\\s+)?';
 // Only the spine (or its draft) is the target: "the epic's priority is P0" reports the parent's.
 const PLACE = '(?:spine|draft)';
-const FOLLOW = /^(?:start|run|launch|begin|kick off|go)(?:\s+(?:the|this|it))?(?:\s+(?:batch|plan|epic|work))?(?:\s+now)?$/i;
+const FOLLOW = /^(?:start|run|launch|begin|kick off|go)(?:\s+(?:the|this|it))?(?:\s+(?:batch|plan|work))?(?:\s+now)?$/i;
 // `field` is the priority field's name ("Launch Priority"); the field slot is that name, "priority" or
 // "launch priority", never a free word ("rejected priority: P0").
 export const asksFor = (edit, value, values = [], field = '') => {
