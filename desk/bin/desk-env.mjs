@@ -382,11 +382,15 @@ function rowFor(id, rows = CONFIG_ROWS) {
   return r;
 }
 
-// `<slug>` in a value (the template's own path examples) means this repo's slug. Not in §5 Branch
+// `<slug>` in a value (the template's own path examples) means the slug of the repo whose config it is:
+// `parsed.slugOf` where repoConfigValue read another repo's file, else this repo's. Not in §5 Branch
 // names, where it is the ticket's own short slug.
 const NO_SLUG_EXPANSION = new Set(['branch-names']);
-const expandSlug = (v) => (typeof v === 'string' && v.includes('<slug>') && currentRepo().slug
-  ? v.replaceAll('<slug>', currentRepo().slug) : v);
+const expandSlug = (v, parsed) => {
+  if (typeof v !== 'string' || !v.includes('<slug>')) return v;
+  const slug = parsed?.slugOf ?? currentRepo().slug;
+  return slug ? v.replaceAll('<slug>', slug) : v;
+};
 
 // ---- the machine profile -------------------------------------------------------------------
 // One per computer, beside the repo configs. §3b rows that are about the computer rather than the
@@ -729,11 +733,11 @@ export function behaviourValues() {
 function repoValueIn(parsed, id, rows = CONFIG_ROWS) {
   const { section, row, table } = rowFor(id, rows);
   const file = parsed.fileRows?.get(id);
-  if (file) return table ? file.join('\n') : NO_SLUG_EXPANSION.has(id) ? file[0] : expandSlug(file[0]);
+  if (file) return table ? file.join('\n') : NO_SLUG_EXPANSION.has(id) ? file[0] : expandSlug(file[0], parsed);
   if (table) return tableItemsIn(parsed, id)?.join('\n') ?? null;
   const e = parsed.sections[section]?.byName[norm(row)];
   if (unset(e?.value)) return null;
-  return NO_SLUG_EXPANSION.has(id) ? e.value : expandSlug(e.value);
+  return NO_SLUG_EXPANSION.has(id) ? e.value : expandSlug(e.value, parsed);
 }
 
 // The rows the config file holds that still need an answer: declared by the schema, and with no value
@@ -885,10 +889,10 @@ function tableItemsIn(parsed, id) {
 function rowSpansIn(parsed, id, rows = CONFIG_ROWS) {
   const { section, row, table } = rowFor(id, rows);
   const file = parsed.fileRows?.get(id);
-  if (file) return table || NO_SLUG_EXPANSION.has(id) ? file : file.map(expandSlug);
+  if (file) return table || NO_SLUG_EXPANSION.has(id) ? file : file.map((x) => expandSlug(x, parsed));
   if (table) return tableItemsIn(parsed, id);
   const e = parsed.sections[section]?.byName[norm(row)];
-  return !e || unset(e.value) ? null : e.items.filter((x) => !unset(x)).map(expandSlug);
+  return !e || unset(e.value) ? null : e.items.filter((x) => !unset(x)).map((x) => expandSlug(x, parsed));
 }
 function configValuesIn(parsed, id, rows = CONFIG_ROWS) {
   const { section, row, table } = rowFor(id, rows);
@@ -1654,12 +1658,12 @@ export function repoPortClaims(root = deskConfigRoot()) {
   });
 }
 
+// Another repo's parsed config, carrying its slug, so `<slug>` in its rows means that repo (expandSlug).
+const otherConfig = (slug, root) => ({ ...parseConfigFile(join(root, 'repos', slug, 'config.md')), slugOf: slug });
 // A row from another repo's config, by slug: desk-q reads every repo's cap. Unset is null.
-export const repoConfigValue = (slug, id, root = deskConfigRoot()) =>
-  configValueIn(parseConfigFile(join(root, 'repos', slug, 'config.md')), id);
+export const repoConfigValue = (slug, id, root = deskConfigRoot()) => configValueIn(otherConfig(slug, root), id);
 // Every item of another repo's row, as configValues reads this repo's. Unset is null.
-export const repoConfigValues = (slug, id, root = deskConfigRoot()) =>
-  configValuesIn(parseConfigFile(join(root, 'repos', slug, 'config.md')), id);
+export const repoConfigValues = (slug, id, root = deskConfigRoot()) => configValuesIn(otherConfig(slug, root), id);
 
 const blocksMeet = (a, b) => a.port <= b.last && b.port <= a.last;
 export const portClashes = (self, claims) => claims.filter((c) => c.slug !== self.slug && blocksMeet(self, c));
