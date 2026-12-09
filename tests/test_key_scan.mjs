@@ -1,5 +1,5 @@
 // suite: key-scan (a key in a finished worker's transcript is one security ask naming the session and the key's prefix)
-// layer: L1
+// layer: L2
 // covers: desk/bin/pass/key-scan.mjs desk/bin/env-secrets.mjs
 // DS-1431: a PEM block with no key material in it (a committed CI placeholder) is no key, and a key read
 // from a file committed in the repo at that content says so.
