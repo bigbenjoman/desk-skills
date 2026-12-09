@@ -228,10 +228,11 @@ export const stopBoundary = (rows, { names = Object.keys(GUARDRAILS), lever = nu
 
 // The sequential test of guardrail `g` over rows with its value: a rate at its margin against an equal
 // rate; acceptance as the share not accepted, at the off arm's share (with half a ticket added) plus its
-// drop margin.
+// drop margin. A rate with `den` is counted over its denominator, as its estimate is, never per ticket: a
+// row with none (a ticket whose codex seats all died) moves neither.
 export const guardTest = (rows, name, boundary) => guardSprt(rows.filter((r) => GUARDS[name].value(r) != null), GUARDS[name], boundary);
 function guardSprt(rows, g, boundary) {
-  if (g.kind !== 'diff') return sequentialTest(rows, { value: g.value, ratio: g.margin, boundary });
+  if (g.kind !== 'diff') return sequentialTest(rows, { value: g.value, ratio: g.margin, boundary, ...(g.den ? { exposure: g.den } : {}) });
   const drop = -g.margin;
   return sequentialTest(rows, {
     value: (r) => { const v = g.value(r); return v == null ? null : 1 - v; },

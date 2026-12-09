@@ -589,6 +589,12 @@ t('red CI for the evaluation is one list call, no per-run view', [ghCalls, liste
   const more = [...arm(true, 45, () => [2, 2, 2, 4]), ...arm(false, 45, (i) => [2, i % 2, i % 2, 4])];
   t('DS-1451 AC1 one finding more is never worse', guardrailEstimates(more, { seed: 's', minN: 40, names }).map((g) => g.status), ['ok', 'ok']);
   t('DS-1451 a ticket with no codex figure is left out, not read as 0', guardrailEstimates([...same, ...arm(true, 10, () => [null, null, null, null])], { seed: 's', minN: 40, names }).map((g) => g.est), [1, 1]);
+  // The sequential test counts each rate over its denominator, as the estimate does: half the on arm's
+  // tickets with every codex seat dead (no runs, nothing confirmed), the rest finding as much per run and
+  // alone as the off arm, is no harm, though the on arm finds half as much per ticket.
+  const dead = [...arm(true, 90, (i) => (i % 2 ? [2, 2, 1, 2] : [0, 0, 0, 0])), ...arm(false, 90, () => [2, 2, 2, 4])];
+  t('DS-1451 dead seats on the on arm never cross either guardrail\'s sequential test while its rates hold', guardrailEstimates(dead, { seed: 's', minN: 40, names }).map((g) => [g.name, g.est, g.status, g.sprt?.crossed]),
+    [['codex-p0-p1', 1, 'ok', false], ['codex-unique-share', 1, 'ok', false]]);
 }
 {
   // A red main its workflow has since gone green on is not counted against the ticket.
