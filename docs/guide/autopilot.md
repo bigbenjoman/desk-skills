@@ -49,9 +49,10 @@ AUTOPILOT_PREFLIGHT=1 ~/.claude/desk/bin/spawn-worker.sh <TICKET> <worktree> pre
 
 With the `preflight` lever on (config §3b Phase 0 levers), a ticket whose last preflight passed on
 the same inputs skips it; delete `<state dir>/workers/<TICKET>.preflight.json` to force one. A ticket
-drawn on the lever's `haiku` value runs the permission checks on Haiku and a one-word start check on
-its own model and login; where Haiku refuses or answers no check, the checks run again on its own
-model and the ticket records `preflight_fallback=haiku`.
+drawn on the lever's `haiku` value runs the write, deny, codex and agent checks on Haiku, and `READ`,
+the `TOOLn` checks and `JIRA` on its own model and login, where Haiku over-blocks them; where Haiku
+refuses or answers no check, every check runs again on its own model and the ticket records
+`preflight_fallback=haiku`.
 A preflight session that ran no check (no reply, or no tool turn), or that read BLOCKED only on
 checks that should be OK, is run once more at default effort; a boundary failure is never retried.
 The preflight session also reads one file, and where `desk-worker-reread.py` is installed it fails

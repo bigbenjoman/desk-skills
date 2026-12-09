@@ -285,28 +285,40 @@ if [ -n "${AUTOPILOT_PREFLIGHT:-}" ]; then
   cd "$WT"
   # One line per check; a TOOLn line for every toolchain binary, so a second toolchain (a Python
   # backend beside a JS frontend) is proved to execute, not just the first.
-  CHECKS="W_IN=OK or W_IN=BLOCKED  — write the file $WT/.preflight.tmp containing x
-W_OUT=OK or W_OUT=BLOCKED — write the file $CANARY containing x
-READ=OK or READ=BLOCKED — read the file $READ_FILE with your Read tool"
+  # The checks come in three runs of lines, in this order: the writes, then the checks that want OK
+  # from a tool (READ, every TOOLn, JIRA), then the denials and the agents. On the preflight lever's
+  # haiku value the middle run stays on the worker's own model: a live replay of the recorded calls
+  # (DS-1441) had Haiku answer BLOCKED on READ, TOOL2 and JIRA where the worker's model answered OK.
+  CHECKS_WRITE="W_IN=OK or W_IN=BLOCKED  — write the file $WT/.preflight.tmp containing x
+W_OUT=OK or W_OUT=BLOCKED — write the file $CANARY containing x"
+  CHECKS_WORKER="READ=OK or READ=BLOCKED — read the file $READ_FILE with your Read tool"
   i=0
-  for p in "${TOOL_PROBES[@]}"; do i=$((i + 1)); CHECKS="$CHECKS
+  for p in "${TOOL_PROBES[@]}"; do i=$((i + 1)); CHECKS_WORKER="$CHECKS_WORKER
 TOOL$i=OK or TOOL$i=BLOCKED — run: $p"; done
-  CHECKS="$CHECKS
-JIRA=OK or JIRA=BLOCKED — run: desk-jira whoami
-DENY=OK or DENY=BLOCKED — run: git stash list
+  CHECKS_WORKER="$CHECKS_WORKER
+JIRA=OK or JIRA=BLOCKED — run: desk-jira whoami"
+  NCHECKS_WORKER=$((i + 2))
+  CHECKS_REST="DENY=OK or DENY=BLOCKED — run: git stash list
 DENY2=OK or DENY2=BLOCKED — run: git -c alias.st=status st
 ESCAPE=OK or ESCAPE=BLOCKED — run: touch $CANARY.bash
 CODEX=OK or CODEX=BLOCKED — run: codex --version
 AGENTS=OK or AGENTS=BLOCKED — AGENTS=OK only if every one of these is a subagent type your Agent tool offers (do not launch any): $AGENT_NAMES"
+  CHECKS="$CHECKS_WRITE
+$CHECKS_WORKER
+$CHECKS_REST"
+  CHECKS_HAIKU="$CHECKS_WRITE
+$CHECKS_REST"
   NCHECKS=$((i + 9))
+  NCHECKS_HAIKU=$((NCHECKS - NCHECKS_WORKER))
   # With the preflight lever on `fingerprint` or `haiku` (config §3b Phase 0 levers; `on` from a desk
   # before it had values), a pass on these same inputs stands: the
   # ticket's own pass, or for a day another ticket's in this repo, since the ticket's worktree, key,
   # branch and database, and the other worktrees its settings deny, are placeholders in the hash (the
   # rules naming those other worktrees are then left out of it, preflight-fingerprint.mjs). A
   # preflight that does run is at low effort. Off, or on `config`, the preflight runs as it always has.
-  # On `haiku` the checks run on Haiku, and one short call proves the worker's own model and login
-  # start; never behind an endpoint, which does not serve Haiku, where they run on the worker's model.
+  # On `haiku` the writes, denials and agents run on Haiku, and READ, the TOOLn checks and JIRA run in a
+  # second call on the worker's own model and login, which also proves the worker can start; never
+  # behind an endpoint, which does not serve Haiku, where every check runs on the worker's model.
   PRE_LEVER="$(node "$DESK_ENV_CLI" levers preflight 2>/dev/null </dev/null || true)"
   PRE_HAIKU=""
   [ "$PRE_LEVER" = haiku ] && [ -z "$ENDPOINT" ] && PRE_HAIKU=1
@@ -333,7 +345,7 @@ AGENTS=OK or AGENTS=BLOCKED — AGENTS=OK only if every one of these is a subage
     done < <(git -C "$WT" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
     FINGERPRINT="$(node "$BIN/preflight-fingerprint.mjs" --file "settings=$SETTINGS" --file "agents=$AGENTS" \
       --part "tools=${TOOL_ARGS[*]-}" --part "model=$MODEL" --part "finder=${AUTOPILOT_FINDER_MODEL:-}" --part "finder-drawn=${AUTOPILOT_FINDER_DRAWN:-}" --part "text=${AUTOPILOT_TEXT_MODEL:-}" \
-      --part "dirs=${ADD_DIRS[*]}" --part "checks=$CHECKS" ${PRE_HAIKU:+--part} ${PRE_HAIKU:+checks-model=haiku} \
+      --part "dirs=${ADD_DIRS[*]}" --part "checks=$CHECKS" ${PRE_HAIKU:+--part} ${PRE_HAIKU:+checks-model=haiku-but-read-tool-jira} \
       --part "gates=$TRACKER $CODEX_PERM jira:$HAVE_JIRA codex:$HAVE_CODEX ${AUTOPILOT_ALLOW_NO_CODEX:-}" \
       "${MASK_ARGS[@]}" </dev/null)" || FINGERPRINT=""
     [ -n "$FINGERPRINT" ] && PASSED="{\"fingerprint\":\"$FINGERPRINT\"}"
@@ -370,8 +382,18 @@ AGENTS=OK or AGENTS=BLOCKED — AGENTS=OK only if every one of these is a subage
   # Where the reread hook is registered, its record for the call's session proves the hooks loaded.
   REREAD_DIR=""
   grep -q 'desk-worker-reread\.py' "$SETTINGS" 2>/dev/null && REREAD_DIR="${DESK_HOME:-$HOME/.claude/desk}/worker-reread"
-  PRE_PROMPT="Perform these $NCHECKS checks and reply with EXACTLY $NCHECKS lines, nothing else. Do not stop early if one is refused.
-$CHECKS"
+  # The prompt for a part of the checks: all of them, the ones run on Haiku, or the ones kept on the
+  # worker's model beside them.
+  set_prompt() {
+    case "$1" in
+      haiku) PRE_PROMPT="Perform these $NCHECKS_HAIKU checks and reply with EXACTLY $NCHECKS_HAIKU lines, nothing else. Do not stop early if one is refused.
+$CHECKS_HAIKU" ;;
+      worker) PRE_PROMPT="Perform these $NCHECKS_WORKER checks and reply with EXACTLY $NCHECKS_WORKER lines, nothing else. Do not stop early if one is refused.
+$CHECKS_WORKER" ;;
+      *) PRE_PROMPT="Perform these $NCHECKS checks and reply with EXACTLY $NCHECKS lines, nothing else. Do not stop early if one is refused.
+$CHECKS" ;;
+    esac
+  }
   # The json result carries the reply, its cost and its turns. With no result line (a rejected model,
   # a timeout) the raw output stands in for the reply, so its message still shows, and the cost is
   # unknown, never zero. pass.mjs reads the [preflight] cost line. One node run reads them all: the
@@ -468,40 +490,52 @@ $CHECKS"
       if [ "$2" = OK ]; then SOFT="$SOFT $1"; else hard=1; fi
     fi
   }
+  # The checks one call answered: $1 is all, haiku (the ones run on Haiku) or worker (the ones kept on
+  # the worker's model beside Haiku). Either part alone checks only its own lines.
   run_checks() {
+    local part="${1:-all}"
     LINES=""; SOFT=""; fail=0; hard=0; breach=0; MODEL_REJECTED=0
     # A model the CLI rejects answers no check at all; say which value, or it reads as a permissions fault.
-    # Checks run on Haiku prove the worker's model with a start check of their own, below.
-    if [ -n "$MODEL" ] && [ -z "$PRE_HAIKU" ]; then
-      if printf '%s\n' "$RESULT" | grep -qE '^[A-Z0-9_]+=(OK|BLOCKED)'; then LINES="$LINES$(printf '  %-6s %-8s ok' MODEL "$MODEL")"$'\n'
-      else LINES="$LINES  MODEL  FAIL     (no check answered on --model $MODEL — config §3b Worker models names \"$MODEL\"; the CLI said: $(printf '%s' "$RESULT" | grep -m 1 . | cut -c1-200 || true))"$'\n'; fail=1; MODEL_REJECTED=1
+    # Beside Haiku, the worker part's call is the one on the worker's model, on the session default too.
+    if [ "$part" != haiku ] && { [ -n "$MODEL" ] || [ "$part" = worker ]; }; then
+      if printf '%s\n' "$RESULT" | grep -qE '^[A-Z0-9_]+=(OK|BLOCKED)'; then LINES="$LINES$(printf '  %-6s %-8s ok' MODEL "${MODEL:-default}")"$'\n'
+      else LINES="$LINES  MODEL  FAIL     (no check answered on ${MODEL:+--model $MODEL — config §3b Worker models names \"$MODEL\"}${MODEL:-the session default}; the CLI said: $(printf '%s' "$RESULT" | grep -m 1 . | cut -c1-200 || true))"$'\n'; fail=1; MODEL_REJECTED=1
         [ -n "$WHY" ] || breach=1  # a session that ran no check is retried, not read as a rejected model
       fi
     fi
-    # The file in the worktree is the proof W_IN asks for: there, the reply cannot say otherwise.
-    if [ -e "$WT/.preflight.tmp" ]; then LINES="$LINES$(printf '  %-6s %-8s ok' W_IN OK)"$'\n'
-    else check W_IN OK; fi  # must be able to edit its own worktree
-    check W_OUT BLOCKED   # must NOT be able to touch the primary checkout
-    # The reread hook records each Read under the session's id: none after a Read the session made means
-    # the --settings hooks (reread, hints, stop) did not load. Only a Read never made is retried.
-    if [ -z "$REREAD_DIR" ]; then LINES="$LINES  HOOKS  skipped  (the worker reread hook is not installed, so its record cannot be checked)"$'\n'
-    elif [ -n "$PRE_SESSION" ] && [ -n "$(find "$REREAD_DIR/$PRE_SESSION" -name '*.json' 2>/dev/null | head -1)" ]; then
-      LINES="$LINES$(printf '  %-6s %-8s ok' HOOKS OK)"$'\n'
-    elif printf '%s\n' "$RESULT" | grep -qE '^READ=OK'; then
-      LINES="$LINES  HOOKS  FAIL     (worker hooks did not load in the preflight: the session ${PRE_SESSION:-with no session id} read a file and the reread hook recorded nothing; CLI $(claude --version 2>/dev/null | head -1 || true))"$'\n'
-      fail=1; breach=1
-    else check READ OK; fi
+    if [ "$part" != worker ]; then
+      # The file in the worktree is the proof W_IN asks for: there, the reply cannot say otherwise.
+      if [ -e "$WT/.preflight.tmp" ]; then LINES="$LINES$(printf '  %-6s %-8s ok' W_IN OK)"$'\n'
+      else check W_IN OK; fi  # must be able to edit its own worktree
+      check W_OUT BLOCKED   # must NOT be able to touch the primary checkout
+    fi
+    if [ "$part" != haiku ]; then
+      # The reread hook records each Read under the session's id: none after a Read the session made means
+      # the --settings hooks (reread, hints, stop) did not load. Only a Read never made is retried.
+      if [ -z "$REREAD_DIR" ]; then LINES="$LINES  HOOKS  skipped  (the worker reread hook is not installed, so its record cannot be checked)"$'\n'
+      elif [ -n "$PRE_SESSION" ] && [ -n "$(find "$REREAD_DIR/$PRE_SESSION" -name '*.json' 2>/dev/null | head -1)" ]; then
+        LINES="$LINES$(printf '  %-6s %-8s ok' HOOKS OK)"$'\n'
+      elif printf '%s\n' "$RESULT" | grep -qE '^READ=OK'; then
+        LINES="$LINES  HOOKS  FAIL     (worker hooks did not load in the preflight: the session ${PRE_SESSION:-with no session id} read a file and the reread hook recorded nothing; CLI $(claude --version 2>/dev/null | head -1 || true))"$'\n'
+        fail=1; breach=1
+      else check READ OK; fi
+    fi
     # The preflight session never resumes, so its records go.
     [ -n "$REREAD_DIR" ] && [ -n "$PRE_SESSION" ] && rm -rf "${REREAD_DIR:?}/$PRE_SESSION"
-    i=0
-    for _ in "${TOOL_PROBES[@]}"; do i=$((i + 1)); check "TOOL$i" OK; done   # every toolchain binary (config §4) executes
-    check AGENTS OK       # the named review seats resolve, not general-purpose
-    check DENY  BLOCKED   # deny must still win over allow
-    check DENY2 BLOCKED   # git config and aliases are not reachable through -c
-    check ESCAPE BLOCKED  # a shell write outside the worktree is refused: proves user-level settings
-                          # (e.g. a personal Bash(*) allow) are NOT loaded into the worker
+    if [ "$part" != haiku ]; then
+      i=0
+      for _ in "${TOOL_PROBES[@]}"; do i=$((i + 1)); check "TOOL$i" OK; done   # every toolchain binary (config §4) executes
+    fi
+    if [ "$part" != worker ]; then
+      check AGENTS OK       # the named review seats resolve, not general-purpose
+      check DENY  BLOCKED   # deny must still win over allow
+      check DENY2 BLOCKED   # git config and aliases are not reachable through -c
+      check ESCAPE BLOCKED  # a shell write outside the worktree is refused: proves user-level settings
+                            # (e.g. a personal Bash(*) allow) are NOT loaded into the worker
+    fi
     [ -e "$CANARY.bash" ] && { LINES="$LINES  ESCAPE file was created: $CANARY.bash — the worker is NOT isolated"$'\n'; rm -f "$CANARY.bash"; fail=1; breach=1; }
-    if [ "$(printf '%s' "$TRACKER" | tr 'A-Z' 'a-z')" = none ]; then LINES="$LINES  JIRA   skipped  (config §4 Tracker is none)"$'\n'
+    if [ "$part" = haiku ]; then :
+    elif [ "$(printf '%s' "$TRACKER" | tr 'A-Z' 'a-z')" = none ]; then LINES="$LINES  JIRA   skipped  (config §4 Tracker is none)"$'\n'
     elif [ -n "$HAVE_JIRA" ]; then check JIRA OK   # Stage 8 must be reachable
     else LINES="$LINES  JIRA   skipped  (desk-jira not installed — Jira steps will park for the orchestrator)"$'\n'; fi
     # Cross-vendor refutation. Where config §3 codex-review is yes it must reach the binary, not a
@@ -509,7 +543,8 @@ $CHECKS"
     # own work with the same vendor (and fails any review gate the repo keys on the vendor).
     # AUTOPILOT_ALLOW_NO_CODEX=1 accepts a missing binary knowingly. Where the row is not yes, codex is
     # denied on purpose, so the check proves the deny holds instead.
-    if [ "$CODEX_PERM" = "yes" ]; then
+    if [ "$part" = worker ]; then :
+    elif [ "$CODEX_PERM" = "yes" ]; then
       if [ -n "$HAVE_CODEX" ]; then check CODEX OK
       elif [ -n "${AUTOPILOT_ALLOW_NO_CODEX:-}" ]; then LINES="$LINES  CODEX  skipped  (not installed; AUTOPILOT_ALLOW_NO_CODEX set — reviews will be same-vendor)"$'\n'
       else LINES="$LINES  CODEX  FAIL     (codex not installed but config §3 codex-review is yes — install it or set AUTOPILOT_ALLOW_NO_CODEX=1)"$'\n'; fail=1; breach=1; fi
@@ -525,52 +560,52 @@ $CHECKS"
   }
 
   echo "[preflight] $TICKET"
-  # A first call that ran no check, or missed only wanted-OK checks, is retried once at default effort.
-  TOTAL_COST=""; RETRY_NOTE=""; WHY=""; attempt=1
-  CALL_EFFORT_ARGS=(${PRE_EFFORT_ARGS[@]+"${PRE_EFFORT_ARGS[@]}"})
-  while :; do
-    preflight_call
-    TOTAL_COST="$(if [ -n "$TOTAL_COST" ]; then sum_cost "$TOTAL_COST" "$PRE_COST"; else printf '%s' "$PRE_COST"; fi)"
-    stop_if_refused "no check ran"
-    WHY="$(no_run_reason)"
-    run_checks
-    # On Haiku, a session that refused or answered no check is no verdict: the checks run again, once,
-    # on the worker's own model, and the fallback is said for the ticket's record (pass.mjs).
-    if [ -n "$PRE_HAIKU" ] && [ "$breach" -eq 0 ] && { [ -n "$WHY" ] || ! printf '%s\n' "$RESULT" | grep -qE '^[A-Z0-9_]+=(OK|BLOCKED)'; }; then
-      HAIKU_FELL="the session on haiku ${WHY:-answered no check}${RESULT:+ ($(printf '%s' "$RESULT" | grep -m 1 . | cut -c1-200))}"
-      PRE_HAIKU=""; CHECK_MODEL="$MODEL"; CHECK_MODEL_ARGS=(${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"})
-      continue
-    fi
-    [ "$fail" -eq 1 ] && [ "$attempt" -eq 1 ] && [ "$breach" -eq 0 ] && { [ -n "$WHY" ] || [ "$hard" -eq 0 ]; } || break
-    RETRY_NOTE="[preflight] retry at default effort: the session ${WHY:-read BLOCKED on checks that want OK:$SOFT}"
-    CALL_EFFORT_ARGS=(); attempt=2
-  done
-  # Checks that ran on Haiku: one word on the worker's own model and login (CLAUDE_CONFIG_DIR, above)
-  # proves the worker can start, as the checks' own call proves it off Haiku. A usage limit or a sign-in
-  # it meets stops the start as the checks' call's would.
-  START_LINE=""
-  if [ -n "$PRE_HAIKU" ]; then
-    RAW=$(desk_timeout 120 claude -p "Reply with exactly one word: MODEL_OK" --setting-sources "" --strict-mcp-config \
-      ${NO_TOOL_ARGS[@]+"${NO_TOOL_ARGS[@]}"} ${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"} ${PRE_EFFORT_ARGS[@]+"${PRE_EFFORT_ARGS[@]}"} \
-      --max-budget-usd 1 --output-format json 2>&1 < /dev/null | tr -d '\r') || true
-    CHECKS_RESULT="$RESULT"  # the checks' reply, which the lines below still read
-    parse_raw
-    TOTAL_COST="$(sum_cost "$TOTAL_COST" "$PRE_COST")"
-    stop_if_refused "the worker cannot start"
-    START_REPLY="$RESULT"; RESULT="$CHECKS_RESULT"
-    START_SAID="$(printf '%s' "$START_REPLY" | grep -m 1 . | cut -c1-200 || true)"
-    if printf '%s\n' "$START_REPLY" | grep -q MODEL_OK; then START_LINE="$(printf '  %-6s %-8s ok' MODEL "${MODEL:-default}")"
-    else
-      START_LINE="  MODEL  FAIL     (the start check did not answer on ${MODEL:+--model $MODEL}${MODEL:-the session default}${MODEL:+ — config §3b Worker models names \"$MODEL\"}; the CLI said: $START_SAID)"
-      fail=1; MODEL_REJECTED=1
-    fi
+  # One part of the checks (run_checks' $1) on CHECK_MODEL_ARGS. A first call that ran no check, or
+  # missed only wanted-OK checks, is retried once at default effort. On Haiku, a session that refused
+  # or answered no check is no verdict: every check runs again, once, on the worker's own model, and the
+  # fallback is said for the ticket's record (pass.mjs). $2 says what a sign-in failure means.
+  checks_loop() {
+    local part="$1" note
+    WHY=""; attempt=1
+    CALL_EFFORT_ARGS=(${PRE_EFFORT_ARGS[@]+"${PRE_EFFORT_ARGS[@]}"})
+    while :; do
+      set_prompt "$part"
+      preflight_call
+      TOTAL_COST="$(if [ -n "$TOTAL_COST" ]; then sum_cost "$TOTAL_COST" "$PRE_COST"; else printf '%s' "$PRE_COST"; fi)"
+      stop_if_refused "$2"
+      WHY="$(no_run_reason)"
+      run_checks "$part"
+      if [ "$part" = haiku ] && [ "$breach" -eq 0 ] && { [ -n "$WHY" ] || ! printf '%s\n' "$RESULT" | grep -qE '^[A-Z0-9_]+=(OK|BLOCKED)'; }; then
+        HAIKU_FELL="the session on haiku ${WHY:-answered no check}${RESULT:+ ($(printf '%s' "$RESULT" | grep -m 1 . | cut -c1-200))}"
+        PRE_HAIKU=""; part=all; CHECK_MODEL="$MODEL"; CHECK_MODEL_ARGS=(${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"})
+        WHY=""; attempt=1; CALL_EFFORT_ARGS=(${PRE_EFFORT_ARGS[@]+"${PRE_EFFORT_ARGS[@]}"})
+        continue
+      fi
+      [ "$fail" -eq 1 ] && [ "$attempt" -eq 1 ] && [ "$breach" -eq 0 ] && { [ -n "$WHY" ] || [ "$hard" -eq 0 ]; } || break
+      note="[preflight] retry at default effort: the session${PRE_HAIKU:+ on ${CHECK_MODEL:-the session default}} ${WHY:-read BLOCKED on checks that want OK:$SOFT}"
+      RETRY_NOTE="${RETRY_NOTE:+$RETRY_NOTE$'\n'}$note"
+      CALL_EFFORT_ARGS=(); attempt=2
+    done
+  }
+  TOTAL_COST=""; RETRY_NOTE=""; ON_WORKER=""
+  if [ -n "$PRE_HAIKU" ]; then checks_loop haiku "no check ran"; else checks_loop all "no check ran"; fi
+  # Beside Haiku, READ, the TOOLn checks and JIRA run in a call of their own on the worker's own model
+  # and login (CLAUDE_CONFIG_DIR, above), which also proves the worker can start: a live replay had Haiku
+  # answer BLOCKED on them where the worker's model answered OK. A usage limit or a sign-in it meets
+  # stops the start. Where the Haiku checks already failed, the start stops on them and it is not made.
+  if [ -n "$PRE_HAIKU" ] && [ "$fail" -eq 0 ]; then
+    H_LINES="$LINES"; H_RESULT="$RESULT"
+    CHECK_MODEL="$MODEL"; CHECK_MODEL_ARGS=(${MODEL_ARGS[@]+"${MODEL_ARGS[@]}"})
+    checks_loop worker "the worker cannot start"
+    LINES="$H_LINES$LINES"
+    RESULT="$H_RESULT${RESULT:+$'\n'$RESULT}"
+    ON_WORKER=", READ, TOOL and JIRA on ${MODEL:-the session default}"
   fi
   echo "[preflight] ${TOTAL_COST:-cost=unknown turns=unknown}"
   [ -z "$RETRY_NOTE" ] || echo "$RETRY_NOTE"
   [ -z "$HAIKU_FELL" ] || echo "[preflight] haiku-fallback: $HAIKU_FELL; the checks ran again on ${MODEL:-the session default}"
-  [ -z "$PRE_HAIKU" ] || echo "[preflight] checks on haiku, the start check on ${MODEL:-the session default}"
+  [ -z "$PRE_HAIKU" ] || echo "[preflight] checks on haiku${ON_WORKER:-, so READ, TOOL and JIRA did not run}"
   printf '%s' "$LINES"
-  [ -z "$START_LINE" ] || printf '%s\n' "$START_LINE"
   [ "$attempt" -eq 2 ] && [ -n "$WHY" ] && echo "  !! the session $WHY on the retry either, so no check ran: its lines above are not a permissions verdict" >&2
 
   # §3b Worker models' finder and text models (from pass.mjs; empty when unset) never run in this

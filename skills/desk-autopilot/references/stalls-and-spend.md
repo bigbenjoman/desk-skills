@@ -207,10 +207,13 @@ ticket's pass can still stand for it), or with an input that cannot be read. Del
 
 **The `preflight` lever has three values.** `config` runs every preflight as the lever off does;
 `fingerprint` is the skip and low effort above, which a levers row naming `preflight` pins; `haiku`
-is `fingerprint` with the permission checks on Haiku, and then one more call, `Reply with exactly one
-word: MODEL_OK`, on the worker's own model and login, so its `MODEL` line still proves the worker can
-start. Its lines read `[preflight] checks on haiku, the start check on <model>`. A Haiku session that
-refuses or answers no check is no verdict: the checks run again on the worker's model, the preflight
+is `fingerprint` with the write, deny, codex and agent checks on Haiku. `READ`, every `TOOLn` and
+`JIRA` run in a second call on the worker's own model and login, because a live replay of recorded
+preflights had Haiku answer BLOCKED on them where the worker's model answered OK. That call's `MODEL`
+line still proves the worker can start. Its lines read `[preflight] checks on haiku, READ, TOOL and
+JIRA on <model>`; where a Haiku check already failed, the second call is not made and the start stops.
+A Haiku session that refuses or answers no check is no verdict: every check runs again, in one call,
+on the worker's model, the preflight
 says `[preflight] haiku-fallback: <why>`, and the ticket records `preflight_fallback=haiku`. A worker
 on an endpoint model runs its checks on that model, never Haiku. An `auto` repo draws `haiku` only
 once the lever has an evaluation on record in its `lever-evals.jsonl`; until then its tickets draw
