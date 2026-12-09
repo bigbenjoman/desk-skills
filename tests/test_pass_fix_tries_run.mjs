@@ -54,6 +54,20 @@ const fix = { kind: 'fix', try: 1, of: 3, head: HEAD, what: 'red on tests' };
   t('and the report says so', ctx.out[0], `${tryLabel(f)}: K-2 requeued for PR #702 — red on tests`);
 }
 
+// An escalation try with no base of its own gets the PR's, else the default branch; no other try does.
+{
+  const baseOf = (f, fields) => {
+    const { ctx, log } = fakeCtx();
+    applyFix(ctx, ticket(fields), 702, HEAD, { call: 'requeue', fix: { ...fix, ...f } });
+    return JSON.parse(log.q[0][2].slice('fix='.length)).base;
+  };
+  const onEpic = { pr_status: { base: 'epic/x' } };
+  t('an escalation try gets the PR\'s base', baseOf({ escalate: 'fable' }, onEpic), 'epic/x');
+  t('or the default branch where the PR\'s is not read', baseOf({ escalate: 'fable' }), 'main');
+  t('one with its own base keeps it', baseOf({ escalate: 'clean', base: 'epic/y' }, onEpic), 'epic/y');
+  t('a try that is no escalation gets none', baseOf({}, onEpic), undefined);
+}
+
 // A refused requeue puts the try back and says the PR is stuck; a dry run writes nothing.
 {
   const { ctx, log } = fakeCtx({ requeue: { ok: false, out: 'the queue is locked' } });
