@@ -488,6 +488,125 @@ describe('a conversation', () => {
   });
 });
 
+describe('recording the answer from a conversation', () => {
+  const ID = 'd'.repeat(32);
+  const ITEM = { id: ID, purpose: 'park', repo: 'studia__studia-web', ticket: 'SV-3844', state: 'waiting', turns: 1, subscription: 'ops@studia.example',
+    startedAt: new Date(NOW - 60000).toISOString(), lastActiveAt: new Date(NOW).toISOString(), endedAt: null, exit: null, handedOffAt: null, recorded: null };
+  const REPLY = 'Use teal: the brand sheet names it for the hero.';
+  const LINE = 'studia-web SV-3844: answer recorded and requeued; the next pass can spawn it.';
+  const RESUMES = new Date(2026, 10, 29, 10, 17).toISOString();
+  const READ_ONLY = "The worker resumes in this folder at 10:17, so this conversation is now read-only. Two sessions writing in one worktree would undo each other's work. You can still read and copy everything here.";
+  const HELP = "Don't paste tokens or passwords. This text is saved and passed on as written.";
+  const reply = { type: 'assistant', messageId: 'msg_1', content: [{ type: 'text', text: REPLY }] };
+  function events() {
+    const list = [];
+    class Events {
+      constructor(url) { this.url = url; this.on = {}; list.push(this); }
+      addEventListener(name, f) { this.on[name] = f; }
+      close() {}
+    }
+    return { Events, emit: (event, data) => act(() => { list.at(-1).on[event]?.({ data: JSON.stringify(data) }); }) };
+  }
+  // The record route answering `answer` ({ status, body }), and every other session route as it does.
+  function talk(answer) {
+    return vi.fn(async (url) => {
+      if (url.endsWith('/record')) return json(answer.body, answer.status);
+      if (url.endsWith('/messages')) return json({ id: ID, state: 'running' }, 202);
+      return json({ error: { code: 'not_found' } }, 404);
+    });
+  }
+  async function panel({ item = ITEM, frames = [reply], get = talk({ status: 200, body: {} }) } = {}) {
+    const ev = events();
+    render(<Conversation c={item} name="studia-web" get={get} go={vi.fn()} Events={ev.Events} />);
+    await ev.emit('backfill', { item, quotes: [], frames });
+    return { ...ev, get };
+  }
+  const bar = () => document.querySelector('[data-outcome-bar]');
+  const field = () => within(bar()).getByRole('textbox', { name: 'Record this as the answer to SV-3844?' });
+  const recordCalls = (get) => get.mock.calls.filter(([url]) => url.endsWith('/record')).map(([url, init]) => [url, JSON.parse(init.body)]);
+
+  it('AC1 AC2 Record answer records the drafted answer, and the composer gives way to the read-only note', async () => {
+    const recorded = { at: new Date(2026, 10, 29, 10, 14).toISOString(), by: 'you', line: LINE, resumesAt: RESUMES };
+    const p = await panel({ get: talk({ status: 200, body: { exit: 0, stdout: `${LINE}\n`, stderr: '', recorded } }) });
+    expect(field().value).toBe(REPLY);
+    await act(async () => { fireEvent.click(within(bar()).getByRole('button', { name: 'Record answer' })); });
+    expect(recordCalls(p.get)).toEqual([[`/api/sessions/${ID}/record`, { text: REPLY }]]);
+    expect(document.querySelector('[data-read-only]').textContent).toBe(READ_ONLY);
+    expect(screen.queryByRole('textbox', { name: 'Message to Claude' })).toBeNull();
+    expect(bar()).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Hand off ↗' })).toBeNull();
+    const note = document.querySelector('[data-recorded="you"]');
+    expect(note.firstChild.textContent).toBe('✓ Recorded at 10:14: answer SV-3844.');
+    expect(note.querySelector('[data-record-line]').textContent).toBe(LINE);
+  });
+
+  it('AC5 the drafted answer carries the secrets helper, and what Ben types is what is recorded', async () => {
+    const p = await panel({ get: talk({ status: 200, body: { exit: 0, stdout: `${LINE}\n`, stderr: '', recorded: { at: new Date(NOW).toISOString(), by: 'you', line: LINE, resumesAt: RESUMES } } }) });
+    expect(within(bar()).getByText(HELP)).toBeTruthy();
+    expect(document.getElementById(field().getAttribute('aria-describedby')).textContent).toBe(HELP);
+    fireEvent.change(field(), { target: { value: 'Teal, and keep the grey for dark mode.' } });
+    // A later reply does not overwrite what he typed.
+    await p.emit('frame', { type: 'assistant', messageId: 'msg_2', content: [{ type: 'text', text: 'Anything else?' }] });
+    expect(field().value).toBe('Teal, and keep the grey for dark mode.');
+    await act(async () => { fireEvent.click(within(bar()).getByRole('button', { name: 'Record answer' })); });
+    expect(recordCalls(p.get)).toEqual([[`/api/sessions/${ID}/record`, { text: 'Teal, and keep the grey for dark mode.' }]]);
+  });
+
+  it('AC6 a refusal (exit 11) shows as written, the chat stays live and the draft is kept', async () => {
+    const refusal = 'needs-you: SV-3844 is not parked any more, so nothing was recorded.';
+    await panel({ get: talk({ status: 409, body: { exit: 11, stdout: '', stderr: `${refusal}\n` } }) });
+    fireEvent.change(field(), { target: { value: 'Teal.' } });
+    await act(async () => { fireEvent.click(within(bar()).getByRole('button', { name: 'Record answer' })); });
+    const alert = bar().querySelector('[data-record-outcome="refused"]');
+    expect([...alert.children].map((e) => e.textContent)).toEqual(["Desk didn't record that", refusal]);
+    expect(field().value).toBe('Teal.');
+    expect(screen.getByRole('textbox', { name: 'Message to Claude' })).toBeTruthy();
+    expect(document.querySelector('[data-read-only]')).toBeNull();
+  });
+
+  it('AC3 AC4 the session recording the answer itself turns the chat read-only, and says what it recorded and when', async () => {
+    const p = await panel();
+    const at = new Date(2026, 10, 29, 10, 31).toISOString();
+    await p.emit('frame', { type: 'state', state: 'running', exit: null, handedOffAt: null, recorded: { at, by: 'session', line: LINE, resumesAt: null } });
+    expect(document.querySelector('[data-read-only]').textContent).toBe(READ_ONLY.replace('at 10:17', 'at the next pass'));
+    expect(screen.queryByRole('textbox', { name: 'Message to Claude' })).toBeNull();
+    expect(bar()).toBeNull();
+    // Its turn still runs until it ends, so Stop stays; once ended, it goes.
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy();
+    await p.emit('frame', { type: 'state', state: 'ended', exit: null, handedOffAt: null, recorded: { at, by: 'session', line: LINE, resumesAt: RESUMES } });
+    expect(document.querySelector('[data-read-only]').textContent).toBe(READ_ONLY);
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull();
+    const note = document.querySelector('[data-recorded="session"]');
+    expect([...note.children].map((e) => e.textContent)).toEqual(['✓ The session recorded:', LINE, 'at 10:31.']);
+  });
+
+  it('AC2 a record a live batch session must requeue shows its message to pass on, and the note says so', async () => {
+    const message = 'MESSAGE studia-web-loop: SV-3844 was answered through desk-needs-you: requeue it.';
+    const recorded = { at: new Date(2026, 10, 29, 10, 14).toISOString(), by: 'you', line: LINE, message, resumesAt: null };
+    await panel({ get: talk({ status: 200, body: { exit: 0, stdout: `${LINE}\n${message}\n`, stderr: '', recorded } }) });
+    await act(async () => { fireEvent.click(within(bar()).getByRole('button', { name: 'Record answer' })); });
+    const box = document.querySelector('[data-recorded="you"] [data-message]');
+    expect(box.querySelector('pre').textContent).toBe(message);
+    expect(within(box).getByRole('button', { name: 'Copy message' })).toBeTruthy();
+    expect(document.querySelector('[data-read-only]').textContent).toBe(READ_ONLY.replace('at 10:17', "once its batch's session is passed the message above"));
+  });
+
+  it('offers no outcome bar on a conversation that is not about a park, nor before Claude has replied', async () => {
+    await panel({ item: { ...ITEM, purpose: 'ticket' } });
+    expect(bar()).toBeNull();
+    cleanup();
+    await panel({ frames: [] });
+    expect(bar()).toBeNull();
+  });
+
+  it('Record answer waits while Claude is working', async () => {
+    const p = await panel();
+    await p.emit('frame', { type: 'state', state: 'running', exit: null, handedOffAt: null, recorded: null });
+    expect(within(bar()).getByRole('button', { name: 'Record answer' }).disabled).toBe(true);
+    expect(within(bar()).getByText('Claude is still working: record once this turn ends.')).toBeTruthy();
+  });
+});
+
 describe('the Conversations list', () => {
   const at = (h, m = 0, day = 29) => new Date(2026, 10, day, h, m).toISOString();
   const ITEMS = [

@@ -174,6 +174,14 @@
 //   POST /api/sessions/<id>/handoff {target?: terminal}   opens Terminal running `claude --resume <its
 //        session id>` in its folder on its login, through osascript with the command as its one argument;
 //        once it opened, the conversation's child stops and it is ended here. -> { command, handedOffAt }
+//   POST /api/sessions/<id>/record {text}   records its ticket's answer with the record route's command,
+//        needs-you.mjs record <batch> <KEY> answer|resume <text> (whichever the ticket offers: a park's
+//        is resume), answered as that route answers (exit and output, 200/202/409 by exit). On exit 0 it
+//        is read-only from then on (`recorded`: { at, by, line, message, resumesAt }, resumesAt the next
+//        pass of the batch holding the ticket, or null where `message` is the MESSAGE line a live session
+//        running that batch must be passed to requeue it), its child stopped and every later message refused (409
+//        read_only), because the worker resumes in its folder. A session that runs that record itself,
+//        successfully, is read-only the same way once its turn ends.
 //   POST /api/sessions/<id>/permission {requestId, decision: allow|deny}   answers the permission card
 //        `requestId` (a `permission_request` frame): allow runs that one call once, deny refuses it; 409
 //        when it was already answered or withdrawn. Audited with the tool's name, never its input.
@@ -220,7 +228,7 @@ import { uiLogFile } from './desk-app.mjs';
 import * as E from './desk-env.mjs';
 import { frame, makeFeed, openStream } from './desk-ui-events.mjs';
 import { serverScheduler } from './desk-ui-probes.mjs';
-import { ID as SESSION_ID, arrivalPath, arrivedPid, claimLock, dropHold, heldBy, makeBroker, registryPath, seedOf, shellWord, shownArgs, writeHold } from './desk-ui-sessions.mjs';
+import { ID as SESSION_ID, arrivalPath, arrivedPid, claimLock, dropHold, heldBy, makeBroker, recordOfOutput, registryPath, seedOf, shellWord, shownArgs, writeHold } from './desk-ui-sessions.mjs';
 import { isHeld, tryLock, unlock } from './dir-lock.mjs';
 import { runningHere } from './pass/shared.mjs';
 import { dirUsers, processCwds, usersText } from './suite-wait.mjs';
@@ -699,6 +707,12 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (held.why) return held.why;
       try { claim(); } finally { held.release(); }
       return null;
+    },
+    // The session recorded its ticket's answer itself: the Inbox reads needs-you again, and the panel
+    // says when the worker resumes.
+    onRecorded: async (e) => {
+      feed.changed();
+      return ticketPassAt((await loadAll()).all.filter((r) => r.slug === e.slug), e.ticket);
     } });
   // The terminals live in the pty daemon, so they outlast this server; it only asks for them.
   const terminals = makeTerminals({ socket: ptyd });
@@ -778,15 +792,19 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
   // so needs-you records it there and not against an archived copy elsewhere.
   // `batch`, where sent, is the item's own batch as the list names it: two batches can list one key
   // (each held on the usage limit lists usage-limit), and the answer goes to the one shown.
-  async function planRecord(repo, key, { action, text, batch, confirm }) {
+  // `action` may be a list, the first the item offers taken (a conversation's answer is an answer to a
+  // triage or plan question, and a resume of a park).
+  async function planRecord(repo, key, { action: wanted, text, batch, confirm }) {
     const at = { env: E.otherRepoEnv() };
     const listed = await run(join(HERE, 'needs-you.mjs'), ['list', '--json', '--no-settle', repo], at, READ_TIMEOUT_MS);
     let items;
     try { items = JSON.parse(listed.stdout).items.filter((i) => i.key === key && (batch === undefined || i.batch === batch)); } catch { items = null; }
     if (listed.exit !== 0 || !items) throw new Error(`needs-you list ${repo} exited ${listed.exit}: ${listed.stderr.trim().slice(0, 300)}`);
     const offered = [...new Set(items.flatMap((i) => i.actions.map((a) => a.action)))];
-    const item = items.find((i) => i.actions.some((a) => a.action === action));
-    if (!item) return { refuse: [400, 'action', `${repo} ${key} does not offer ${action}${offered.length ? ` (it offers ${offered.join(', ')})` : ': nothing there needs you'}.`] };
+    const actions = [wanted].flat();
+    const action = actions.find((a) => offered.includes(a));
+    const item = action && items.find((i) => i.actions.some((a) => a.action === action));
+    if (!item) return { refuse: [400, 'action', `${repo} ${key} does not offer ${actions.join(' or ')}${offered.length ? ` (it offers ${offered.join(', ')})` : ': nothing there needs you'}.`] };
     // needs-you records a base push's approve for every later pass of the batch.
     const grants = grantsBatch(item, action);
     if (grants) { const no = typedRefusal(confirm, repo, 'Approving the base push lets every later sync run without asking'); if (no) return no; }
@@ -1777,6 +1795,13 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const loaded = await repoState(slug);
     if (loaded.refuse) return refuse(res, ...loaded.refuse);
     const { Q, all, at, batches, name } = loaded;
+    // A conversation about a park is one whose ticket is parked now: the Start sheet chose the purpose from
+    // a plan it read when it opened, and the park may have been answered since. Its question is kept as
+    // `park`, which recording its answer requires (recordFromChat).
+    const park = ticket ? parkedTicket(ticket, batches)?.park.question : undefined;
+    if (purpose === 'park' && park === undefined) {
+      return refuse(res, 409, 'park', `${ticket} is not parked any more, so there is no question to talk about. See what it needs now in the Inbox.`);
+    }
     const chosen = chooseLogin(Q, all, slug, name, other, 'conversation');
     if (chosen.refuse) return refuse(res, ...chosen.refuse);
     const { login, email } = chosen;
@@ -1791,6 +1816,7 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     let started;
     try {
       started = await broker.start({ purpose, slug, repo: name, ticket, subscription: email, configDir: login.configDir ?? null, cwd: folder.cwd, copy: folder.copy,
+        park,
         ...seedOf({ repo: name, ticket, purpose }, quotes) });
     } finally { folder.release?.(); }
     if (started.refuse) {
@@ -1823,6 +1849,35 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     if (!busy) return send(res, 200, { ...plan, folder: tilde(wt) });
     const head = await execOut('git', ['-C', wt, 'rev-parse', '--abbrev-ref', 'HEAD'], { timeout: READ_TIMEOUT_MS });
     return send(res, 200, { ...plan, copy: true, copies: tilde(copiesDir()), busy, branch: head.exit === 0 ? head.stdout.trim() || null : null });
+  }
+
+  // POST /api/sessions/<id>/record: the conversation's ticket's answer, recorded with the record route's
+  // own command (needs-you.mjs record <batch> <KEY> answer|resume <text>) in the repo's write lane. Exit 0 marks
+  // the conversation recorded and ends it, as the worker resumes in its folder; any other exit leaves it
+  // live, and the command's output is answered as written.
+  async function recordFromChat(res, path, id, text) {
+    const held = broker.holdForRecord(id);
+    if (held.refuse) return refuse(res, ...held.refuse);
+    const e = broker.find(id);
+    let rec = null;
+    try {
+      return await runPlanned(res, path, e.slug, 'record', WRITES.record, async ({ repo, batches }) => {
+        // A conversation in a copy holds no worktree, so its ticket can resume while it is open, then park
+        // again or reach a PR: its answer is to the park it started on, and to nothing that came after it.
+        // A conversation about a park with no question kept answers nothing, so it records nothing.
+        if ((e.purpose === 'park' || e.park) && (!e.park || parkedTicket(e.ticket, batches)?.park.question !== e.park)) {
+          return { refuse: [409, 'park', `${e.ticket} is no longer parked on the question this conversation started on, so this answer was not recorded. See what it needs now in the Inbox.`] };
+        }
+        const p = await planRecord(repo, e.ticket, { action: ['answer', 'resume'], text });
+        if (p.refuse) return p;
+        return { ...p, changed: true, extra: { id },
+          readBack: async (ran) => {
+            if (ran.exit !== 0) return {};
+            rec = recordOfOutput(ran.stdout, ticketPassAt(batches, e.ticket));
+            return { recorded: held.done(rec) };
+          } };
+      });
+    } finally { if (!rec) held.done(null); }
   }
 
   async function sessionRoute(req, res, method, id, sub, query) {
@@ -1860,6 +1915,13 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
       if (out.command) audit(`/api/sessions/${id}/handoff`, ['osascript', '<handoff>', out.command], out.exit ?? null, { id });
       const { exit, ...shown } = out;
       return send(res, status, shown);
+    }
+    if (sub === 'record') {
+      if (method !== 'POST') return refuse(res, 405, 'method', 'POST only.');
+      const body = await jsonOnly(req, res, query, new Set(['text']), MAX_WRITE_BODY);
+      if (!body) return;
+      if (typeof body.text !== 'string' || !body.text.trim() || body.text.length > MAX_TEXT) return refuse(res, 400, 'text', `An answer is text of at most ${MAX_TEXT} characters.`);
+      return recordFromChat(res, `/api/sessions/${id}/record`, id, body.text);
     }
     if (sub !== undefined) return refuse(res, 404, 'not_found', 'No such route.');
     if (method !== 'DELETE') return refuse(res, 405, 'method', 'DELETE only.');
@@ -1974,6 +2036,8 @@ export function makeServer({ p = port(), log = (line) => console.log(line), even
     const passes = all.filter((r) => r.live && Number.isFinite(Number(r.next)) && Number(r.next) > now).map((r) => Number(r.next));
     return passes.length ? new Date(Math.min(...passes)).toISOString() : null;
   };
+  // When the next pass of the batch holding ticket `key`, of a repo's batches, is due, or null.
+  const ticketPassAt = (batches, key) => nextPassAt(batches.filter((r) => r.q?.tickets?.[key]), clock());
 
   // GET /api/costs?days=7|14&repo=<slug>: Usage & costs' tokens, from the token log for the `days`
   // 24-hour days to now (token-log.mjs tokensView, the window phase0-report --days reads), for one repo

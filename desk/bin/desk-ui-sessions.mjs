@@ -15,6 +15,9 @@
 // What the child writes is drawn as frames (desk-ui-frames.mjs), kept in memory for as long as this
 // server runs and sent to each stream open on the conversation (subscribe), with a `state` frame each
 // time its state, exit or hand-off changes and a `user` frame for each message the person sent.
+// Once an answer to its ticket is recorded from it (the record route, or the session running
+// needs-you's record itself), an entry keeps `recorded` and is read-only: the worker resumes in its
+// folder, so no message is taken, and its child stops once its turn has ended.
 // A tool call the repo's settings neither allow nor deny asks the person: the child's
 // permission-prompt tool is desk-ui-approve.mjs, which reaches this server on its relay socket, a
 // `permission_request` frame draws the card, and answer() sends back allow or deny for that one call,
@@ -163,6 +166,43 @@ export const userMessage = (text) => ({ type: 'user', message: { role: 'user', c
 // The stream-json control message that stops the turn running, as the Agent SDK's interrupt() sends it.
 export const interruptMessage = (requestId) => ({ type: 'control_request', request_id: requestId, request: { subtype: 'interrupt' } });
 
+// A Bash command that is needs-you's record of an answer and nothing else: -> [batch, key], or null.
+// Only then is the tool's exit needs-you's own, so a pipe, list, substitution or heredoc around it (a
+// refused record piped into tail exits 0), or a command that only names it, is no record. The key may
+// be quoted, as a shell word.
+const RECORD = /^\s*(?:node\s+)?(?:\S*\/)?needs-you(?:\.mjs)?\s+record\s+(\S+)\s+(\S+)\s+(?:answer|resume)\s/;
+export function recordOf(command) {
+  const s = String(command ?? '');
+  const m = RECORD.exec(s);
+  return m && oneCommand(s) ? [m[1], m[2].replace(/^(['"])(.*)\1$/, '$2')] : null;
+}
+// Whether a shell command runs one program: no |, ;, &, newline, backtick, $( or << outside quotes
+// (a >& redirection is no list).
+function oneCommand(s) {
+  let q = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q === "'") { if (c === "'") q = null; continue; }
+    if (c === '\\') { i++; continue; }
+    if (c === '`' || (c === '$' && s[i + 1] === '(')) return false;
+    if (q === '"') { if (c === '"') q = null; continue; }
+    if (c === "'" || c === '"') q = c;
+    else if ('|;\n'.includes(c) || (c === '&' && s[i - 1] !== '>') || (c === '<' && s[i + 1] === '<')) return false;
+  }
+  return q === null;
+}
+// The lines a record printed, without the MESSAGE line meant for a live session's batch.
+export const recordLine = (out) => String(out ?? '').split('\n').filter((l) => l.trim() && !l.startsWith('MESSAGE ')).join('\n');
+// That MESSAGE line, or null: a live session runs the batch, so the answer is not requeued until it is
+// passed on.
+export const recordMessage = (out) => String(out ?? '').split('\n').find((l) => l.startsWith('MESSAGE ')) ?? null;
+// What a record that took keeps: its lines, its MESSAGE line, and when the worker resumes, which a
+// MESSAGE line leaves unknown.
+export const recordOfOutput = (out, resumesAt) => {
+  const message = recordMessage(out);
+  return { line: recordLine(out), message, resumesAt: message ? null : resumesAt };
+};
+
 // A path as one shell word.
 export const shellWord = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 // The command Terminal runs to carry a conversation on: in its folder, on its login, resuming its
@@ -190,10 +230,13 @@ export function seedOf({ repo, ticket, purpose }, quotes = []) {
 
 // `file` the registry; `claude` the binary run; `envOf(entry)` the child's environment; `now` the clock;
 // `busy(entry, claim)` why its child may not start again in its folder now, or null; it may call
-// `claim()` itself, under a lock of its own, to mark it running before it answers.
-export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log = (l) => console.error(l), checkMs = CHECK_MS, busy = () => null } = {}) {
+// `claim()` itself, under a lock of its own, to mark it running before it answers. `onRecorded(entry)` is
+// told when the session itself recorded its ticket's answer, and gives when the worker resumes (an ISO
+// time, or null), as a promise.
+export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log = (l) => console.error(l), checkMs = CHECK_MS, busy = () => null, onRecorded = async () => null } = {}) {
   const live = new Map(); // conversation id -> its child process
   const handing = new Set(); // conversation ids being handed off to Terminal now
+  const recording = new Set(); // conversation ids whose answer the record route is recording now
   // conversation id -> what this server drew of it: { frames, subs (open streams), at (framesOf's), shown (its last state frame) }
   const views = new Map();
   let items = load();
@@ -235,7 +278,7 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     else v.frames.push(f.type === 'delta' ? { ...f } : f);
     if (v.frames.length > MAX_FRAMES) v.frames.splice(0, v.frames.length - MAX_FRAMES);
   }
-  const stateOf = (e) => ({ type: 'state', state: e.state, exit: e.exit ?? null, handedOffAt: iso(e.handedOffAt) });
+  const stateOf = (e) => ({ type: 'state', state: e.state, exit: e.exit ?? null, handedOffAt: iso(e.handedOffAt), recorded: recordedOf(e) });
   function showState(e) {
     const v = viewOf(e.id), f = stateOf(e), key = JSON.stringify(f);
     if (v.shown === key) return;
@@ -292,10 +335,11 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     };
     conn.on('data', onData);
   }
-  // A card for the call, in the conversation whose running child holds the token; anything else is denied.
+  // A card for the call, in the conversation whose running child holds the token; anything else is denied,
+  // as is every call once an answer was recorded from it (read-only: the worker resumes in its folder).
   function asked(conn, m) {
     const e = typeof m?.id === 'string' ? find(m.id) : null;
-    if (!e || e.state === 'ended' || !live.has(e.id) || !sameToken(tokens.get(e.id), m.token) || typeof m.tool !== 'string' || !m.tool) {
+    if (!e || e.state === 'ended' || e.recorded || !live.has(e.id) || !sameToken(tokens.get(e.id), m.token) || typeof m.tool !== 'string' || !m.tool) {
       conn.end(`${JSON.stringify({ decision: 'deny' })}\n`);
       return;
     }
@@ -318,6 +362,7 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
   function answer(id, requestId, decision) {
     const e = find(id);
     if (!e) return [404, { error: { code: 'not_found', message: 'No such conversation.' } }];
+    if (e.recorded) return readOnly();
     const a = typeof requestId === 'string' ? asks.get(requestId) : null;
     if (!a || a.id !== id) return [409, { error: { code: 'answered', message: 'That request was already answered or withdrawn.' } }];
     asks.delete(requestId);
@@ -382,18 +427,54 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     if (!items.includes(e)) return; // pruned: a late line from its child draws nothing
     try { m = JSON.parse(line); } catch { return; }
     const v = viewOf(e.id);
-    for (const f of framesOf(m, v.at)) emit(e, f);
+    for (const f of framesOf(m, v.at)) {
+      emit(e, f);
+      sawRecord(e, v, f, m);
+    }
     // An interrupt Claude Code took ends the turn, whether or not a result follows it.
     if (m?.type === 'control_response' && m.response?.request_id === v.interrupting) {
       v.interrupting = null;
       if (m.response.subtype === 'success' && e.state === 'running') { e.state = 'waiting'; e.lastActiveAt = now(); save(); }
-      return;
+      return turnEnded(e);
     }
     if (m?.type !== 'result') return;
     e.turns = (e.turns ?? 0) + 1;
     e.lastActiveAt = now();
     if (e.state === 'running') e.state = 'waiting';
     save();
+    turnEnded(e);
+  }
+  // Its answer was recorded during the turn: now the turn has ended, it ends, and its folder is the worker's.
+  function turnEnded(e) {
+    if (e.recorded && e.state === 'waiting') end(e.id);
+  }
+  // The session running needs-you's record of an answer to its own ticket, which succeeded: from then
+  // on it is read-only, as one recorded through the record route is. The command is read from the line
+  // Claude Code wrote, `m`, not from the frame, whose copy is clipped for the card.
+  function sawRecord(e, v, f, m) {
+    if (!e.ticket || e.recorded) return;
+    if (f.type === 'assistant') {
+      for (const b of m.message.content) {
+        const r = b?.type === 'tool_use' && b.name === 'Bash' ? recordOf(b.input?.command) : null;
+        if (r && r[1] === e.ticket) (v.records ??= new Set()).add(b.id);
+      }
+      return;
+    }
+    if (f.type !== 'tool_result' || f.isError || !v.records?.has(f.toolUseId)) return;
+    markRecorded(e, { by: 'session', ...recordOfOutput(f.summary, null) });
+    if (e.recorded.message) return; // its batch's session requeues it, at no time known here
+    Promise.resolve().then(() => onRecorded(e)).then((at) => {
+      if (!at || !e.recorded) return;
+      e.recorded.resumesAt = at;
+      save();
+    }, (err) => log(`desk-ui: conversation ${e.id}: ${err.message}`));
+  }
+  // Read-only from here: any card still waiting is withdrawn, so its relay denies the call.
+  function markRecorded(e, rec) {
+    e.recorded = { at: now(), ...rec };
+    e.lastActiveAt = now();
+    save();
+    withdraw(e.id);
   }
   // The copy of the repo an ended conversation ran in, which only it used; once handed off, Terminal
   // runs there, so it stays.
@@ -421,8 +502,9 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     return null;
   }
 
-  // `c` is { purpose, slug, repo, ticket, subscription, configDir, cwd, seed, quotes, copy? } (seed and quotes from seedOf): `copy` set where
-  // cwd is a copy of the repo made for this conversation, removed once it ends.
+  // `c` is { purpose, slug, repo, ticket, subscription, configDir, cwd, seed, quotes, copy?, park? } (seed and quotes from seedOf): `copy` set where
+  // cwd is a copy of the repo made for this conversation, removed once it ends; `park` the park question
+  // its ticket was parked on when it started, which an answer recorded from it must still answer.
   //   -> { refuse: [status, code, message] } | { entry, error }   error: the spawn's, when the child did not start
   async function start(c) {
     const no = room();
@@ -430,7 +512,7 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     const t = now();
     const e = { id: randomBytes(16).toString('hex'), sessionId: randomUUID(), purpose: c.purpose, slug: c.slug, repo: c.repo,
       ticket: c.ticket ?? null, subscription: c.subscription ?? null, configDir: c.configDir ?? null, cwd: c.cwd, seed: c.seed,
-      quotes: Array.isArray(c.quotes) ? c.quotes : [], copy: c.copy ?? null, state: 'starting', server: process.pid, turns: 0, startedAt: t, lastActiveAt: t };
+      quotes: Array.isArray(c.quotes) ? c.quotes : [], copy: c.copy ?? null, park: typeof c.park === 'string' ? c.park : null, state: 'starting', server: process.pid, turns: 0, startedAt: t, lastActiveAt: t };
     items.push(e);
     prune();
     save();
@@ -445,6 +527,8 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
     const e = find(id);
     if (!e) return [404, { error: { code: 'not_found', message: 'No such conversation.' } }];
     const no = () => {
+      if (e.recorded) return readOnly();
+      if (recording.has(id)) return [409, { error: { code: 'recording', message: 'Its answer is being recorded: wait for that to finish.' } }];
       if (e.state === 'ended') return [409, { error: { code: 'ended', message: 'That conversation has ended.' } }];
       if (handing.has(id)) return [409, { error: { code: 'handing_off', message: 'This conversation is being handed off to Terminal.' } }];
       if (e.state === 'running' || e.state === 'starting') return [409, { error: { code: 'busy', message: 'A turn is still running: wait for it to finish.' } }];
@@ -495,6 +579,8 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
   async function handoff(id, open) {
     const e = find(id);
     if (!e) return [404, { error: { code: 'not_found', message: 'No such conversation.' } }];
+    if (e.recorded) return readOnly();
+    if (recording.has(id)) return [409, { error: { code: 'recording', message: 'Its answer is being recorded: wait for that to finish.' } }];
     if (e.handedOffAt != null) return [409, { error: { code: 'handed_off', message: 'This conversation was already handed off to Terminal.' } }];
     if (e.state === 'ended') return [409, { error: { code: 'ended', message: 'That conversation has ended.' } }];
     if (handing.has(id)) return [409, { error: { code: 'handing_off', message: 'This conversation is already being handed off to Terminal.' } }];
@@ -504,7 +590,19 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
       // there now: Terminal carries it on there only while nobody does, as a message would (send).
       const held = live.has(id) ? null : await busy(e, () => {});
       if (held) return [409, { error: { code: 'folder', message: `${held}, so this conversation cannot carry on there in Terminal. Start a new one.` } }];
+      // 'close', not 'exit': only once its output is all read can its turn's last line be known. Bounded,
+      // so a process the turn left holding its output open cannot hold the hand-off with it.
+      const child = live.get(id);
+      const drained = child ? new Promise((r) => { child.once('close', r); setTimeout(r, 2 * STOP_GRACE_MS).unref(); }) : null;
       await stopChild(id);
+      await drained;
+      // Its turn may have recorded the answer while the child stopped: then it is read-only and ends
+      // here, and Terminal never opens in the folder the worker resumes in.
+      if (e.recorded) {
+        handing.delete(id);
+        end(id);
+        return readOnly();
+      }
       const command = handoffCommand(e);
       const exit = await open(command);
       if (exit !== 0) return [502, { error: { code: 'terminal', message: "Terminal didn't open, so the conversation stays here. Try again." }, command, exit }];
@@ -515,6 +613,35 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
       save();
       return [200, { id, command, handedOffAt: new Date(t).toISOString(), exit }];
     } finally { handing.delete(id); }
+  }
+
+  const READ_ONLY = 'An answer was recorded from this conversation, so it is read-only: the worker resumes in its folder.';
+  const readOnly = () => [409, { error: { code: 'read_only', message: READ_ONLY } }];
+
+  // Holds conversation `id` while the record route records its ticket's answer, so no message or hand-off
+  // starts meanwhile. -> { refuse: [status, code, message] } | { done(rec) }: done(null) lets it go as it
+  // was; done({ line, resumesAt }) marks it recorded by Ben and ends it, its child stopped. done answers
+  // the recorded copy as the list shows it.
+  function holdForRecord(id) {
+    const e = find(id);
+    const no = (status, code, message) => ({ refuse: [status, code, message] });
+    if (!e) return no(404, 'not_found', 'No such conversation.');
+    if (!e.ticket) return no(409, 'ticket', 'This conversation is about no ticket, so it has no answer to record.');
+    if (e.recorded) return no(409, 'read_only', READ_ONLY);
+    if (recording.has(id)) return no(409, 'recording', 'Its answer is being recorded already.');
+    if (e.state === 'ended') return no(409, 'ended', 'That conversation has ended.');
+    if (handing.has(id)) return no(409, 'handing_off', 'This conversation is being handed off to Terminal.');
+    if (e.state === 'running' || e.state === 'starting') return no(409, 'busy', 'A turn is still running: wait for it to finish, or stop it, then record.');
+    recording.add(id);
+    return {
+      done(rec) {
+        recording.delete(id);
+        if (!rec || !items.includes(e)) return null;
+        markRecorded(e, { by: 'you', ...rec });
+        end(id);
+        return recordedOf(e);
+      },
+    };
   }
 
   // -> false when there is no such conversation, or it is being handed off (Terminal is about to run in its copy)
@@ -532,7 +659,7 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
   // Ends each open conversation with no turn running and nothing sent or answered for IDLE_MS.
   function check() {
     const t = now();
-    const idle = open().filter((e) => e.state !== 'running' && e.state !== 'starting' && !handing.has(e.id) && t - e.lastActiveAt >= IDLE_MS);
+    const idle = open().filter((e) => e.state !== 'running' && e.state !== 'starting' && !handing.has(e.id) && !recording.has(e.id) && t - e.lastActiveAt >= IDLE_MS);
     for (const e of idle) end(e.id);
     return idle.map((e) => e.id);
   }
@@ -552,10 +679,16 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
   }
 
   const iso = (t) => (t == null ? null : new Date(t).toISOString());
+  // An answer recorded from it, as the panel reads it: { at, by: 'you' | 'session', line, message, resumesAt },
+  // or null; `message` the MESSAGE line for the session running its batch, which requeues it.
+  function recordedOf(e) {
+    const r = e.recorded;
+    return r ? { at: iso(r.at), by: r.by, line: r.line ?? '', message: r.message ?? null, resumesAt: r.resumesAt ?? null } : null;
+  }
   function itemOf(e) {
     return { id: e.id, purpose: e.purpose, repo: e.slug, ticket: e.ticket, mode: 'chat', state: e.state,
       turns: e.turns ?? 0, subscription: e.subscription, startedAt: iso(e.startedAt), lastActiveAt: iso(e.lastActiveAt),
-      endedAt: iso(e.endedAt), exit: e.exit ?? null, handedOffAt: iso(e.handedOffAt) };
+      endedAt: iso(e.endedAt), exit: e.exit ?? null, handedOffAt: iso(e.handedOffAt), recorded: recordedOf(e) };
   }
   const list = () => items.map(itemOf);
 
@@ -582,5 +715,5 @@ export function makeBroker({ file, claude = 'claude', envOf, now = Date.now, log
   // Whether another open conversation's child runs, or is starting, in `dir`.
   const inFolder = (dir) => open().some((e) => e.cwd === dir && (live.has(e.id) || e.state === 'starting'));
 
-  return { start, send, interrupt, handoff, end, check, list, stop, find, room, inFolder, subscribe, answer };
+  return { start, send, interrupt, handoff, holdForRecord, end, check, list, stop, find, room, inFolder, subscribe, answer };
 }

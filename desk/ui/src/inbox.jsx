@@ -12,7 +12,7 @@ import { COMPACT_BELOW, ExternalLink, fullName, Kbd, TicketLink, typing, useWidt
 import { Button, clock, Command, resultOf, TypedConfirm, useCopy, WriteButton } from './system.jsx';
 import { GateBlock, writeWords } from './gate.jsx';
 import { useKept } from './kept.js';
-import { StartPanel, startsOn } from './conversations.jsx';
+import { AnswerHelp, MAX_ANSWER, messageOf, SessionMessage, StartPanel, startsOn } from './conversations.jsx';
 import { decideCommand, LeverDetail, runLever, undoCommand } from './lever-decision.jsx';
 
 export const KIND_TIPS = {
@@ -39,7 +39,6 @@ const TEXT_ASKS = { move: 'Which batch should it move to?', promote: 'Which prio
 const textAsk = (action) => TEXT_ASKS[action.split(' ')[0]] ?? 'What should the worker do?';
 // needs-you as desk-needs-you runs it: installed under ~/.claude/desk/bin, with no command on PATH.
 const NEEDS_YOU = ['node', '~/.claude/desk/bin/needs-you.mjs'];
-const MAX_TEXT = 2000;
 const SETTLE_EVERY_MS = 60 * 1000;
 const SORTS = { oldest: 'Oldest first', held: 'Most held behind', repo: 'Repo' };
 
@@ -137,12 +136,6 @@ function primaryLabel(item, o, nextCheckin) {
   return `Record "${o.action}"`;
 }
 
-// What a record's stdout tells a live session's batch: its MESSAGE line, { to, line }, or null.
-const messageOf = (stdout) => {
-  const line = String(stdout ?? '').split('\n').find((l) => l.startsWith('MESSAGE '));
-  const m = line && /^MESSAGE (.+?): /.exec(line);
-  return m ? { to: m[1] === '(no batch name recorded)' ? null : m[1], line } : null;
-};
 const recordLines = (stdout) => String(stdout ?? '').split('\n').filter((l) => l && !l.startsWith('MESSAGE ')).join('\n');
 
 // How long an item has waited, and whether that is past 3 days (amber) or 7 (red).
@@ -313,21 +306,6 @@ function Outcome({ result, again }) {
   );
 }
 
-// A live session's batch reads answers only when it is told: the MESSAGE line to pass it.
-function SessionMessage({ message }) {
-  const [copied, copy] = useCopy();
-  return (
-    <div data-message="" className="flex flex-col gap-2.5 rounded-lg border border-border px-3.5 py-3">
-      <p className="text-[13.5px]">{message.to
-        ? <>A live Claude session runs this batch (<b>{message.to}</b>). Pass it this message:</>
-        : 'A live Claude session runs this batch. Pass it this message:'}</p>
-      <pre className="m-0 rounded-md border border-border bg-subtle px-3 py-2 font-mono text-[12.5px] break-words whitespace-pre-wrap">{message.line}</pre>
-      <div><Button variant="primary" onClick={() => copy(message.line)}>{copied ? 'Copied' : 'Copy message'}</Button></div>
-      <span className="text-[12.5px] text-muted-fg">Desk can't send to a session directly yet.</span>
-    </div>
-  );
-}
-
 // The next item, as a recorded or vanished item's detail offers it, with j.
 function NextCard({ next }) {
   return (
@@ -465,7 +443,7 @@ function AnswerCard({ c, on, name, choose, text, setText, press, field, free }) 
         {on && c.needs_text && (
           <span className="mt-2.5 flex flex-col gap-1.5">
             <span className="text-xs font-medium text-foreground" id={`text-${name}`}>{textAsk(c.action)}</span>
-            <textarea ref={field} aria-labelledby={`text-${name}`} value={text} maxLength={MAX_TEXT} rows={3}
+            <textarea ref={field} aria-labelledby={`text-${name}`} value={text} maxLength={MAX_ANSWER} rows={3}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Escape') e.currentTarget.blur();
@@ -473,10 +451,7 @@ function AnswerCard({ c, on, name, choose, text, setText, press, field, free }) 
               }}
               placeholder={TEXT_ASKS[c.action.split(' ')[0]] ? (c.note ?? '') : free}
               className="rounded-md border border-input bg-background px-2.5 py-2 text-[13px]" />
-            <span className="flex text-xs text-muted-fg">
-              Don't paste tokens or passwords. This text is saved and passed on as written.
-              {text.length > 1500 && <span className="ml-auto tabular-nums">{text.length.toLocaleString('en-GB')} / 2,000</span>}
-            </span>
+            <AnswerHelp length={text.length} />
           </span>
         )}
       </div>

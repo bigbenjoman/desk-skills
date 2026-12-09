@@ -651,7 +651,7 @@ await until(() => lines('exits.jsonl').some((x) => x.pid === sv1.pid));
 t('DS-746 AC3 the conversation\'s own Claude stops, and it is listed handed off', [lines('exits.jsonl').some((x) => x.pid === sv1.pid), (await item(v1.json.id))?.state, (await item(v1.json.id))?.handedOffAt],
   [true, 'ended', h3.json?.handedOffAt]);
 await until(() => framesIn(sv).some((f) => f.handedOffAt));
-t('DS-746 AC3 the panel is told when', framesIn(sv).at(-1), { type: 'state', state: 'ended', exit: null, handedOffAt: h3.json?.handedOffAt });
+t('DS-746 AC3 the panel is told when', framesIn(sv).at(-1), { type: 'state', state: 'ended', exit: null, handedOffAt: h3.json?.handedOffAt, recorded: null });
 t('DS-746 AC3 it hands off once, and takes no more messages', [(await post(`/api/sessions/${v1.json.id}/handoff`, {})).status, (await message(v1.json.id, 'still here?')).status], [409, 409]);
 const hAudit = readFileSync(AUDIT, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((l) => l.route === `/api/sessions/${v1.json.id}/handoff`);
 t('DS-746 AC3 each Terminal it was asked to open is audited with its command and exit', hAudit.map((l) => [l.argv.slice(0, 2), l.argv[2] === handoffs.at(-1), l.exit]),
@@ -751,7 +751,7 @@ await message(c7.json.id, 'hello');
 await until(() => framesIn(cs).some((f) => f.state === 'exited' && /Overloaded$/.test(f.exit?.stderr ?? '')));
 const crashed = { code: 1, stderr: 'Error: 529 overloaded_error\nAPI Error: Overloaded' };
 t('DS-746 AC7 Claude exiting 1 is listed with its stderr as written', [(await item(c7.json.id))?.state, (await item(c7.json.id))?.exit], ['exited', crashed]);
-t('DS-746 AC7 and the panel is told', framesIn(cs).at(-1), { type: 'state', state: 'exited', exit: crashed, handedOffAt: null });
+t('DS-746 AC7 and the panel is told', framesIn(cs).at(-1), { type: 'state', state: 'exited', exit: crashed, handedOffAt: null, recorded: null });
 rmSync(join(T, 'crash'));
 
 // AC8: the server stopping closes every open stream, which the panel reads as the live connection lost
