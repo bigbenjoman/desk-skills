@@ -463,6 +463,49 @@ s = {'prompts': list('abcde'), 'prompt_work': [0, 5, 1, 5, 9]}
 print(json.dumps([c.picked_prompts(s, 3), c.picked_prompts(s, 8), c.output_kind({'name': 'Bash', 'input': {'command': 'gh api -X GET repos/a/b/pulls -f state=open'}}), c.output_kind({'name': 'Bash', 'input': {'command': 'gh api repos/a/b/pulls/3/comments -f body=x'}}), [c.output_kind({'name': n}) for n in ('mcp__github__create_pull_request', 'mcp__atlassian__createJiraIssue', 'mcp__atlassian__jira_create_issue_link', 'mcp__github__create_issue_comment', 'mcp__linear__create_issue')]]))`);
 t('DS-1488 picks the top work, earlier first on a tie, plus the last; a listing or a comment is not a PR opened (its result counts only for an artifact link)', JSON.stringify(pick), JSON.stringify([[1, 3, 4], [0, 1, 2, 3, 4], 'url', 'url', ['pr', 'ticket', 'url', 'url', 'ticket']]));
 
+// DS-1508: a figure a session gave is checked against its latest reply and its records, so the
+// collector lists the record files a session wrote or named by path, and --session prints them too.
+const hm = (iso) => new Date(iso).toTimeString().slice(0, 5);
+session('rrrr1616-records', APP, [
+  user(at(4), 'Review the five PRs for APP-600 and keep a findings file'),
+  said(at(4, 10), 'MIDDAY-FIGURE 6 serious bugs across 5 PRs. Notes in notes/review.md for now.', [{ name: 'Write', input: { file_path: join(APP, 'findings', 'APP-600.md') } }]),
+  said(at(4, 20), 'Also see https://github.com/acme/app/blob/main/docs/guide.md and ~/tracking/bugs.json', [{ name: 'Edit', input: { file_path: join(APP, 'src', 'app.py') } }]),
+  said(at(4, 40), 'Updated the record: 5 serious bugs in 4 PRs, one refuted.', [{ name: 'Edit', input: { file_path: join(APP, 'findings', 'APP-600.md') } }]),
+]);
+const rec = script('claude_activity.py', '--day', DAY);
+t('DS-1508 AC1 claude: exits 0 with records', rec.status, 0);
+const rb = blockOf(rec.stdout, 'rrrr1616');
+has('DS-1508 AC1 the records line lists files the session wrote and named, latest last, each with how and when', rb,
+  `records: ${join(APP, 'notes', 'review.md')} (named ${hm(at(4, 10))}), ~/tracking/bugs.json (named ${hm(at(4, 20))}), ${join(APP, 'findings', 'APP-600.md')} (written ${hm(at(4, 40))})`);
+lacks('DS-1508 AC1 a URL is not a record', rb, 'guide.md');
+lacks('DS-1508 AC1 a code file edited is not a record', rb, 'app.py');
+const rt = script('claude_activity.py', '--day', DAY, '--session', 'rrrr', '--tail', '1').stdout;
+has('DS-1508 AC1 --session prints the records line', rt, `records: ${join(APP, 'notes', 'review.md')}`);
+has('DS-1508 AC1 and the latest reply with its time', rt, `## ${hm(at(4, 40))}\nUpdated the record: 5 serious bugs in 4 PRs, one refuted.`);
+lacks('DS-1508 AC3 a session that names no record has no records line', blockOf(rec.stdout, 'aaaa1111'), 'records:');
+const none = script('claude_activity.py', '--day', DAY, '--session', 'aaaa', '--tail', '1').stdout;
+has('DS-1508 AC3 --session says it names none, and nothing is guessed', none, 'records: none named or written in the window\n');
+const recSkill = readFileSync(join(REPO, 'skills/desk-checkout/SKILL.md'), 'utf8');
+has('DS-1508 AC1 step 3 checks a session figure against its latest reply and records, the later winning', recSkill, 'Read each record file it lists. The value with the latest time wins');
+has('DS-1508 AC2 a figure neither could check is named under Check before posting with its session and why', recSkill, 'name the figure under **Check before posting**, with its session\n  and why it could not be checked.');
+has('DS-1508 AC3 a session naming no record is checked against its latest reply alone', recSkill, 'is checked against its latest reply alone: never look for, or assume, a\n  record it did not name.');
+// DS-1508 AC5: a repo whose config is the shipped template (default rows only) still runs this step:
+// no error, and with §3 read-transcripts at its default the session is withheld, not guessed at.
+const CFG0 = join(R, 'cfg-default');
+mkdirSync(join(CFG0, 'repos', 'acme__app'), { recursive: true });
+const template = readFileSync(join(REPO, 'desk-config.md'), 'utf8');
+const withCfg = (root, ...args) => spawnSync('python3', ['-B', join(SCRIPTS, 'claude_activity.py'), ...args], { cwd: APP, env: { ...env, DESK_CONFIG_ROOT: root }, encoding: 'utf8' });
+writeFileSync(join(CFG0, 'repos', 'acme__app', 'config.md'), template);
+const d0 = withCfg(CFG0, '--day', DAY);
+t('DS-1508 AC5 default rows: exits 0', d0.status, 0);
+t('DS-1508 AC5 default rows: no error output', d0.stderr, '');
+lacks('DS-1508 AC5 default rows: no record is read from a withheld session', d0.stdout, 'records:');
+has('DS-1508 AC5 default rows: the session is withheld, so the figure goes under Check before posting', withCfg(CFG0, '--day', DAY, '--session', 'rrrr', '--tail', '1').stdout, 'Session rrrr1616 withheld: acme__app: §3 read-transcripts is');
+writeFileSync(join(CFG0, 'repos', 'acme__app', 'config.md'), template.replace(/(\| `read-transcripts` \|[^\n]*\| `yes` \| )`TODO`/, '$1`yes`'));
+const d1y = withCfg(CFG0, '--day', DAY);
+t('DS-1508 AC5 default rows with read-transcripts at its recommended yes: exits 0', d1y.status, 0);
+has('DS-1508 AC5 and the records line is the same', blockOf(d1y.stdout, 'rrrr1616'), `(written ${hm(at(4, 40))})`);
+
 // github_activity.py: the user's PRs that moved on the day, grouped by scope.
 const pr = (repo, number, title, extra = {}) => ({ repository_url: `https://api.github.com/repos/${repo}`, number, title, state: 'open', created_at: before, user: { login: 'me' }, pull_request: {}, ...extra });
 put('mine', { items: [
