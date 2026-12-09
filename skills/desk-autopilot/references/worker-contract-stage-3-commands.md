@@ -65,6 +65,10 @@ Your settings are an **allow-list**: anything not named here is refused.
   It works only while origin's branch is still at that SHA. `git rebase origin/<default>` is allowed
   only while your branch is not on origin, or §3 `git-force-with-lease` is `yes`; otherwise bring the
   base in with `git merge origin/<default>`.
+- **After the base comes in**, by a merge or a rebase, and before you push: run each item
+  `desk-env cmds format-cmd` prints (§4 Format; none where it prints nothing) on the merged tree, and
+  commit what it changes in a commit of its own. The base's side can bring files out of the repo's
+  automatic shape (an import order, a formatter's), and pushing them so turns the PR red.
 - **`gh`**: reads (`pr view`, `pr list`, `pr checks`, `pr diff`, `run view`, `run list`,
   `issue view`, `repo view`), and only where §3 grants them `gh pr create --draft …` (it must begin
   exactly `gh pr create --draft` or `gh pr create --repo <§0 GitHub repo> --draft`), `pr edit`,

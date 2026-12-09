@@ -1094,23 +1094,37 @@ function draftPlain(r, n, u, gapLines = null, t = null, reads = null) {
 }
 
 // A PR into the default branch under a §4 Merge hold (desk-q parseHoldNote): the hold's step comes
-// first, so the need names it, or the check desk ran and why it failed.
+// first, so the need names it, or the check desk ran and why it failed. It says the head's check state
+// (desk-q heldChecks, w.checks), and offers the merge only while every required check is green (DS-1503).
 function holdPlain(n, w, done = null) {
   const files = w.where ? ` (${one(w.where)})` : '';
+  const ck = w.checks ?? null, green = !ck || ck.state === 'green';
+  const state = ck ? ` ${heldCheckSentence(ck)}` : '';
+  const merge = green ? 'then merge it on GitHub' : 'and merge it on GitHub only once its checks are green';
   if (w.failed) {
-    return `${n} touches files under a merge hold${files}, and desk ran its check, \`${w.handler}\`, at ${w.failed.sha}: it failed: "${one(w.failed.step)}". Settle that and take the hold's step yourself, then merge it on GitHub; the ticket is then done.`;
+    return `${n} touches files under a merge hold${files}, and desk ran its check, \`${w.handler}\`, at ${w.failed.sha}: it failed: "${one(w.failed.step)}".${state} Settle that and take the hold's step yourself, ${merge}; the ticket is then done.`;
   }
-  const step = `${n} touches files under a merge hold${files}, and its step comes before the merge: ${one(w.why)}.`;
+  const step = `${n} touches files under a merge hold${files}, and its step comes before the merge: ${one(w.why)}.${state}`;
   // Only a check held back by the §3 row is one the row can hand to desk; one held by a hold with no
   // check stays the person's even with the row on.
-  if (w.handler && /^§3 /.test(w.off ?? '')) return `${step} desk can run its check, \`${w.handler}\`, but ${w.off}. Take that step yourself, then merge it on GitHub (or set that row to yes with /desk-setup, and desk runs the check and merges); the ticket is then done.`;
-  if (w.handler) return `${step} desk can run its check, \`${w.handler}\`, but ${w.off ?? 'it was not run'}. Take that step yourself, then merge it on GitHub; the ticket is then done.`;
+  if (w.handler && /^§3 /.test(w.off ?? '')) return `${step} desk can run its check, \`${w.handler}\`, but ${w.off}. Take that step yourself, ${merge} (or set that row to yes with /desk-setup, and desk runs the check and merges); the ticket is then done.`;
+  if (w.handler) return `${step} desk can run its check, \`${w.handler}\`, but ${w.off ?? 'it was not run'}. Take that step yourself, ${merge}; the ticket is then done.`;
   // With no check, a step an agent can check is a gap in the config, not the person's to take, once
   // desk ships a hold check to name; until then it is the person's step like any other.
-  if (holdConfigGap(w)) return `${n} is under a merge hold whose step an agent can check, but the hold names no check desk runs: "${one(w.why)}"${files}. Give this hold one: /desk-update proposes it (\`; desk checks: <handler id>\` on its §4 Merge holds item, naming a hold check desk ships, with §3 merge-hold-routine yes); desk then runs it and merges.`;
+  if (holdConfigGap(w)) return `${n} is under a merge hold whose step an agent can check, but the hold names no check desk runs: "${one(w.why)}"${files}.${state} Give this hold one: /desk-update proposes it (\`; desk checks: <handler id>\` on its §4 Merge holds item, naming a hold check desk ships, with §3 merge-hold-routine yes); desk then runs it and merges.`;
   // Otherwise the hold's reason is the step the person takes before merging, unless it reads done.
-  if (done) return `${n} is under a merge hold, so desk never merges it itself: "${one(w.why)}"${files}. Its step is done: the PR changes ${andList(done.map((f) => `\`${f}\``))}, and its checks are green. Only the merge is left: merge it on GitHub; the ticket is then done.`;
-  return `${n} is under a merge hold, so desk never merges it itself: "${one(w.why)}"${files}. Do what it asks first, then merge it on GitHub; the ticket is then done.`;
+  if (done && green) return `${n} is under a merge hold, so desk never merges it itself: "${one(w.why)}"${files}. Its step is done: the PR changes ${andList(done.map((f) => `\`${f}\``))}, and its checks are green. Only the merge is left: merge it on GitHub; the ticket is then done.`;
+  return `${n} is under a merge hold, so desk never merges it itself: "${one(w.why)}"${files}.${state} Do what it asks first, ${merge}; the ticket is then done.`;
+}
+// A held head's check state as a sentence: green, failing with the checks' names, running, or not green.
+function heldCheckSentence(ck) {
+  if (ck.state === 'green') return 'Its checks are green.';
+  if (ck.state === 'running') return 'Its checks are still running.';
+  if (ck.state === 'failing') {
+    const it = ck.names.length === 1 ? 'it' : 'them';
+    return `Its checks are failing: ${andList(ck.names.map((c) => `"${c}"`))}, and desk's own repairs did not fix ${it}, so fix ${it} first.`;
+  }
+  return `Its checks are not green: ${plainWords(ck.text)}.`;
 }
 
 // The files a hold's reason names: a backticked path, a path with a slash, or a file name with one of

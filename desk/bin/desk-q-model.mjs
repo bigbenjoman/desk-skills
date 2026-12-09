@@ -815,7 +815,9 @@ function rootWords(b, key) {
   if (bt.state === 'running') return ` (running, stage ${b.ctx?.stage?.(key) ?? '?'})`;
   if (bt.state === 'done' && bt.result?.pr != null) {
     const m = prNeed(b.q, bt, b.ctx ?? NOBODY, null);
-    const what = m.k !== 'needs' ? m.k : ['hold', 'green', 'running'].includes(m.why?.code) ? 'your merge' : 'needs you';
+    // A held head that is not green is not yet the person's merge (DS-1503).
+    const merge = ['green', 'running'].includes(m.why?.code) || (m.why?.code === 'hold' && m.why.checks?.state === 'green');
+    const what = m.k !== 'needs' ? m.k : merge ? 'your merge' : 'needs you';
     return ` (PR #${bt.result.pr}, ${what})`;
   }
   return groupOf(shownState(b.q, bt, b.ctx ?? NOBODY)) === 'needs' ? ' (needs you)' : '';
@@ -882,6 +884,20 @@ export const HOLD_CAVEAT = ', or on you where a merge hold covers its files';
 const batchMergesText = (ctx) => `${BATCH_MERGES}${ctx?.mergeHolds ? HOLD_CAVEAT : ''}`;
 // What a PR under a merge hold says: desk never merges it.
 export const PERSON_MERGES = 'only a person merges it';
+// A held head's check state (DS-1503), read as the fix tries read it (evaluateGate): { state, names, text }
+// with state `green` (every required check passed), `failing` (names: the red checks), `running` (names:
+// those still to finish) or `missing` (text: why it is not green, a required check that never reported).
+export function heldChecks(ps, ctx = NOBODY) {
+  const gate = evaluateGate(ps?.checks ?? [], { required: ctx.required ?? [], advisory: ctx.advisory ?? [], untriggered: ps?.untriggered ?? {} });
+  const red = [...new Set(gate.failing.map((f) => f.name))];
+  if (red.length) return { state: 'failing', names: red, text: null };
+  if (gate.state === 'pass') return { state: 'green', names: [], text: null };
+  if (gate.state === 'pending') return { state: 'running', names: [...new Set(gate.pending.map((f) => f.name ?? f))], text: null };
+  return { state: 'missing', names: [], text: gate.reasons[0] ?? 'checks not green' };
+}
+// heldChecks' state in a few words: `green`, `failing: a, b`, `running` or `not green: <why>`.
+export const heldCheckWords = (c) => (c.state === 'green' ? 'green' : c.state === 'failing' ? `failing: ${c.names.join(', ')}`
+  : c.state === 'running' ? 'running' : `not green: ${c.text}`);
 function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   const ps = prStatusOf(t);
   const needs = (why, ...segs) => ({ k: 'needs', why, segs }), merging = (...segs) => ({ k: 'merging', segs });
@@ -897,12 +913,19 @@ function prNeed(q, t, ctx = NOBODY, now = Date.now()) {
   // The merge driver records a PR into the default branch under §4 Merge holds (`merge hold: <why> —
   // <glob>, …`, then `; check `<id>` not run: …` or `… failed at <sha>: <why>` where the hold names
   // one) and leaves it for a person, so the item says the hold's step.
-  const hold = parseHoldNote(t.merge_blocked);
-  if (hold?.failed) return needs({ code: 'hold', ...hold }, [`merge hold check failed: ${hold.failed.step}`, WARN], [' · settle it, then merge it', null]);
-  if (holdConfigGap(hold)) return needs({ code: 'hold', ...hold }, [`merge hold with no check desk runs: ${hold.why}`, WARN], [' · give the hold a check (/desk-update)', null]);
-  if (hold) return needs({ code: 'hold', ...hold }, [`${PERSON_MERGES}: ${hold.why}`, WARN], [' · take that step, then merge it', null]);
   // With both fix tries made the pass puts it to the person (fixCall), so it is theirs already.
   const triesLeft = budgetOn(t, ctx.levers) ? budgetTries(t.fix_tries).length < PROGRESS_CEILING : triesMade(t.fix_tries) < FIX_TRIES_MAX;
+  // A hold stops only the merge (DS-1503): a held head red on a check a worker still repairs goes the way
+  // a red PR with no hold goes (below), and is not put to the person as a merge step until it is green.
+  // Otherwise the item names the head's check state (heldChecks), and offers the merge only while green.
+  const hold = parseHoldNote(t.merge_blocked);
+  const held = hold && { ...hold, checks: heldChecks(ps, ctx) };
+  if (held && !(held.checks.state === 'failing' && triesLeft)) {
+    const tail = held.checks.state === 'green' ? null : [`, checks ${heldCheckWords(held.checks)}`, held.checks.state === 'running' ? WARN : FAIL];
+    if (hold.failed) return needs({ code: 'hold', ...held }, [`merge hold check failed: ${hold.failed.step}`, WARN], ...(tail ? [tail] : []), [' · settle it, then merge it', null]);
+    if (holdConfigGap(hold)) return needs({ code: 'hold', ...held }, [`merge hold with no check desk runs: ${hold.why}`, WARN], ...(tail ? [tail] : []), [' · give the hold a check (/desk-update)', null]);
+    return needs({ code: 'hold', ...held }, [`${PERSON_MERGES}: ${hold.why}`, WARN], ...(tail ? [tail] : []), [tail ? ' · take that step; merge it once its checks are green' : ' · take that step, then merge it', null]);
+  }
   // It records a PR it has held for unresolved review threads on two loops, green or red, naming the
   // first: the pass sends that to a fix worker (feedbackFix) while a try is left.
   const fb = /^review feedback: (.+)$/.exec(String(t.merge_blocked ?? ''));

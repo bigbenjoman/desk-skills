@@ -2947,6 +2947,11 @@ export const fixStartStage = (fix) => (fix?.kind === 'rereview' ? '4b/9' : fix?.
 export function fixTask(t, review = null) {
   return `${fixTaskText(t, review)}${stageMarkers(t.fix)}`;
 }
+
+// What a worker does once it has merged the base into its branch, before it pushes (DS-1503): the base's
+// side can leave the merged files out of the repo's automatic shape (an import order, a formatter's), so
+// §4 Format, the fixes a command makes, runs on the merged tree and what it changes is committed.
+const MERGE_FIXES = 'then run each item `desk-env cmds format-cmd` prints (§4 Format; none where it prints nothing) and commit what it changes, in a commit of its own, before you push';
 function fixTaskText(t, review = null) {
   const f = t.fix;
   const afterReview = `, then ${reviewStep(review, 'the new head')}`;
@@ -2994,10 +2999,10 @@ function fixTaskText(t, review = null) {
   const reviewed = f.kind === 'review' || (f.kind === 'feedback' && !f.external) || personCall(f) || f.draft === true;
   const inDraft = reviewed && !f.ready && f.kind !== 'feedback';
   const how = f.kind === 'conflict' && f.check
-    ? `merge origin/${f.base} into your branch (git merge, never a rebase or a force push) and change your branch's own side, renumbering its migration after ${f.base}'s head, until every item \`desk-env cmds merged-tree-check-cmd\` prints passes on the merged tree: this task is your authority to change it`
+    ? `merge origin/${f.base} into your branch (git merge, never a rebase or a force push) and change your branch's own side, renumbering its migration after ${f.base}'s head, until every item \`desk-env cmds merged-tree-check-cmd\` prints passes on the merged tree, ${MERGE_FIXES}: this task is your authority to change it`
     : f.kind === 'conflict'
-    ? `merge origin/${f.base} into your branch (git merge, never a rebase or a force push) and resolve the conflicts: this task is your authority to resolve them`
-    : f.kind === 'sync' ? `merge origin/${f.base} into your branch (git merge, never a rebase or a force push), run the repo's checks on the merged head, and fix each break the merge brought in, in a commit of its own after the merge: this task is your authority to merge it`
+    ? `merge origin/${f.base} into your branch (git merge, never a rebase or a force push) and resolve the conflicts, ${MERGE_FIXES}: this task is your authority to resolve them`
+    : f.kind === 'sync' ? `merge origin/${f.base} into your branch (git merge, never a rebase or a force push), run the repo's checks on the merged head, and fix each break the merge brought in, in a commit of its own after the merge, ${MERGE_FIXES}: this task is your authority to merge it`
     : f.kind === 'feedback' ? 'validate each review thread it quotes (desk-review-response), fix what is right, answer every thread with gh pr comment naming it, and park on one you cannot fix, naming it and what blocks it'
     : gaps ? 'do what the call says about each gap, and nothing else'
     : instruction ? 'do what the instruction says, and nothing else'
