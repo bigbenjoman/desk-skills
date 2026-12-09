@@ -83,16 +83,19 @@ const ran = [];
 const inProcess = async (r) => {
   ran.push(r.name);
   if (r.name === 'acme/boom') return { code: 2, out: '', err: 'desk-design: not inside a git checkout: run migrate from a checkout of the repo\n' };
+  if (r.name === 'acme/throws') throw new Error('spawnSync node ENOENT');
   const res = await migrate({ root: r.root, dir: 'docs/design', defaultBranch: 'main', visibility: visibility[r.name.split('/')[1]], ticket, check, gh: fakeGh(), now: NOW });
   return { code: 0, out: JSON.stringify(res), err: '' };
 };
+// The failing repos run first, so the ones after them show a failure does not stop the run.
 const repos = [
+  { name: 'acme/boom', root: T },
+  { name: 'acme/noroot', root: null },
   { name: 'acme/one', root: ONE },
+  { name: 'acme/throws', root: T },
+  { name: 'acme/gone', root: join(T, 'gone') },
   { name: 'acme/pub', root: PUB },
   { name: 'acme/none', root: NONE },
-  { name: 'acme/noroot', root: null },
-  { name: 'acme/gone', root: join(T, 'gone') },
-  { name: 'acme/boom', root: T },
 ];
 
 // AC9: no browser stops the run before any repo.
@@ -107,7 +110,7 @@ const line = (name) => all.results.find((x) => x.name === name)?.line ?? '';
 const out = said.join('\n');
 const tree = (r, name) => git(r, 'ls-tree', '-r', '--name-only', `refs/desk/designs/${name}`).split('\n');
 
-t('AC1: every repo with a root is run, in order', ran.join(' '), 'acme/one acme/pub acme/none acme/boom');
+t('AC1: every repo with a root is run, in order', ran.join(' '), 'acme/boom acme/one acme/throws acme/pub acme/none');
 t('AC1: a line names the folders published, left tracked with the reason, and deleted', line('acme/one'),
   'acme/one: published: KEEP; left tracked: BAD (the published copy at ' + git(ONE, 'rev-parse', '--short=7', 'refs/desk/designs/BAD') + ' does not render: missing app.css (from board.html)); deleted: KEEP in #7 into main');
 t('AC1: each repo\'s own migrate lines are printed under it', out.includes('== acme/one (') && out.includes('  folder: docs/design/KEEP/ from main: publish'), true);
@@ -117,6 +120,7 @@ t('AC4: a repo with no design folder has nothing to migrate, and nothing is push
 t('AC5: a config with no repo root is named', line('acme/noroot'), 'acme/noroot: not migrated: its config names no repo root (§2 Primary repo root): run /desk-setup in its checkout');
 t('AC5: a missing repo root is named', line('acme/gone'), `acme/gone: not migrated: its repo root ${join(T, 'gone')} is missing (§2 Primary repo root)`);
 t('AC10: a failing repo is named with its error, the others migrated', `${line('acme/boom')} | ${all.state}`, 'acme/boom: failed: desk-design: not inside a git checkout: run migrate from a checkout of the repo | failed');
+t('AC10: a repo whose run throws is named with its error', line('acme/throws'), 'acme/throws: failed: spawnSync node ENOENT');
 t('AC1: the summary block lists every repo', said.slice(said.indexOf('summary:') + 1).length, repos.length);
 
 const kept = tree(ONE, 'KEEP');
@@ -134,6 +138,14 @@ t('AC8: the dropped total is printed', out.includes('dropped in total: 3 file(s)
 t('AC10: a migrate that stops is named with its reason', summaryOf('acme/x', { state: 'visibility', lines: ['not migrated: could not read whether the repo is public or private'] }).line,
   'acme/x: failed: not migrated: could not read whether the repo is public or private');
 t('a repo whose config saves no designs has nothing to migrate', summaryOf('acme/y', { state: 'nodir', why: 'none here' }).line, 'acme/y: nothing to migrate: none here');
+
+// A delete PR that could not be opened leaves its folders tracked, and the repo is not counted migrated.
+const FAILPR = repo('failpr', { 'docs/design/PUBD/source.json': src('PUBD'), 'docs/design/PUBD/board.html': '<p>pub</p>' });
+const rf = await migrate({ root: FAILPR, dir: 'docs/design', defaultBranch: 'main', visibility: 'private', ticket, check, now: NOW,
+  gh: { ...fakeGh(), create: () => { throw new Error('gh pr create failed: HTTP 502'); } } });
+const sf = summaryOf('acme/failpr', rf);
+t('a delete PR that could not be opened is named, and the repo is not counted migrated', `${sf.ok} ${sf.line}`,
+  'false acme/failpr: published: PUBD; left tracked: PUBD on main (its delete PR was not opened: gh pr create failed: HTTP 502); deleted: none');
 
 // ---- AC2: each repo's child reads its own config, wherever --all starts ----
 const CFG = join(T, 'cfg');
@@ -173,5 +185,29 @@ for (const [from, label] of [[A, 'A'], [B, 'B']]) {
 const env = repoEnv(B, pinned(A));
 t('AC2: the child keeps no pin to the repo --all started in', ['DESK_CONFIG', 'DESK_DESIGN_DIR', 'JIRA_SITE', 'DESK_SLUG', 'DESK_STATE', 'DESK_REPO_ROOT'].filter((k) => k in env).join(',') || 'none', 'none');
 t('AC2: the child is pointed at its own root', env.DESK_REPO_DIR, B);
+
+// A config's repo root holding another repo's checkout is refused before anything is migrated there.
+const wrong = childRun(join(BIN, 'design-migrate.mjs'), pinned(A))({ name: 'acme/site-b', root: A });
+t('AC5: a repo root holding another repo\'s checkout is refused, nothing migrated', `${wrong.code} ${/is a checkout of acme\/site-a, not acme\/site-b/.test(wrong.err)}`, '2 true');
+
+// One unreadable config is named, and the other repos are still listed and migrated.
+mkdirSync(join(CFG, 'repos', 'acme__site-d', 'config.md'), { recursive: true });
+const roots2 = configuredRoots(configuredRepos(CFG, { tolerant: true }));
+const D = roots2.find((r) => r.name === 'acme/site-d');
+t('AC5: an unreadable config leaves the other repos listed', `${roots2.length} ${D?.root}`, '4 null');
+const wr = await migrateAll({ repos: [D], browser: async () => null, run: inProcess, install: 'x', say: () => {} });
+t('AC5: an unreadable config is named in its line', /^acme\/site-d: not migrated: its config \S+config\.md could not be read \(/.test(wr.results[0]?.line ?? ''), true);
+
+// A child's result larger than a pipe's buffer reaches the parent whole, though the child exits at once.
+const BIG = join(T, 'big.mjs');
+put(BIG, [
+  `const { writeOut } = await import(${JSON.stringify(join(BIN, 'design-migrate.mjs'))});`,
+  `await writeOut(JSON.stringify({ state: 'done', lines: Array.from({ length: 4000 }, (_, i) => 'dropped: docs/design/X/screens/' + i + '.png (a rendered screenshot)') }) + '\\n');`,
+  'process.exit(0);',
+].join('\n'));
+const big = childRun(BIG, pinned(A))({ root: A });
+let bigLines = 0;
+try { bigLines = JSON.parse(big.out).lines.length; } catch { /* truncated */ }
+t('a child result over 64 KB reaches --all whole', `${big.out.length > 65_536} ${bigLines}`, 'true 4000');
 
 if (fails) { console.log(`${fails} failed`); process.exit(1); }

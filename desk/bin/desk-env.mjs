@@ -465,13 +465,21 @@ export const costsPath = () => expandHome(process.env.DESK_COSTS ?? join(deskCon
 // it with logins.mjs, which only the `logins` and `subscription` commands import. A missing file is the
 // default logins.
 export const subscriptionsPath = () => expandHome(process.env.DESK_SUBSCRIPTIONS ?? join(deskConfigRoot(), 'subscriptions.md'));
-// Every configured repo: its config file and §0 GitHub repo (the slug's, where the row is unset).
-export function configuredRepos(root = deskConfigRoot()) {
+// Every configured repo: its config file and §0 GitHub repo (the slug's, where the row is unset). A
+// config that cannot be read throws, unless `tolerant`, which lists it by its slug with `unreadable`.
+export function configuredRepos(root = deskConfigRoot(), { tolerant = false } = {}) {
   let slugs = [];
   try { slugs = readdirSync(join(root, 'repos')).sort(); } catch { return []; }
   return slugs.map((slug) => ({ slug, config: join(root, 'repos', slug, 'config.md') }))
     .filter((r) => existsSync(r.config))
-    .map((r) => ({ ...r, ghRepo: repoConfigValue(r.slug, 'gh-repo', root) ?? r.slug.replace('__', '/') }));
+    .map((r) => {
+      let ghRepo;
+      try { ghRepo = repoConfigValue(r.slug, 'gh-repo', root); } catch (e) {
+        if (!tolerant) throw e;
+        return { ...r, ghRepo: r.slug.replace('__', '/'), unreadable: String(e?.message ?? e).split('\n')[0] };
+      }
+      return { ...r, ghRepo: ghRepo ?? r.slug.replace('__', '/') };
+    });
 }
 
 // Where a ticket's Jira Repository field (ticket-facts.mjs `repository`) sends it, matched against each
@@ -571,9 +579,8 @@ export function admitInRepo(p, key, { by }) {
   const from = currentRepo().slug ?? '';
   const cmd = `cd ${p.root ?? `<${p.ghRepo}'s checkout>`} && DESK_ADMIT_FROM=${from} node ${join(binDir(), 'intake.mjs')} admit ${key} --by ${by}`;
   if (!p.root || !existsSync(p.root)) return { ok: false, why: `${p.ghRepo}'s checkout (its config §2 Primary repo root) is ${p.root ? `not at ${p.root}` : 'unset'}`, cmd };
-  const env = otherRepoEnv();
-  for (const k of [...PER_REPO_ENV, 'DESK_AUTOPILOT_STATE', 'AUTOPILOT_WRITE_QUEUE']) delete env[k];
-  Object.assign(env, { DESK_REPO_DIR: p.root, DESK_REPO_ROOT: p.root, DESK_ADMIT_FROM: from });
+  const env = childRepoEnv(p.root, { drop: ['DESK_AUTOPILOT_STATE', 'AUTOPILOT_WRITE_QUEUE'] });
+  Object.assign(env, { DESK_REPO_ROOT: p.root, DESK_ADMIT_FROM: from });
   const x = spawnSync(process.execPath, [intake, 'admit', key, '--by', by, '--json', '--assign', 'no'], { cwd: p.root, env, encoding: 'utf8', maxBuffer: 64 << 20 });
   const r = admitResult(x, key, `${p.ghRepo}'s intake is busy`);
   return r.ok ? r : { ...r, cmd };
@@ -3138,6 +3145,14 @@ export const PATH_VARS = Object.keys(PATHS);
 // command's start, and `--batch <name>` may come before the subcommand, so they cannot hold alone.
 export const WORKER_DENIED_WRITES = ['machine write', 'machine set', 'machine calibrate', 'machine wslconfig', 'costs write', 'logins set', 'logins default', 'logins remove', 'subscription set', 'subscription default', 'subscription add', 'subscription remove', 'subscription model', 'levers freeze', 'levers thaw'];
 export const PER_REPO_ENV = ['DESK_BATCH', ...Object.keys(PATHS).filter((k) => !MACHINE_PATHS.includes(k)), ...Object.keys(IDENTITY)];
+// The environment for a child run for another repo: otherRepoEnv without PER_REPO_ENV or the `drop`
+// keys, and pointed at that repo's checkout `root` where one is given.
+export function childRepoEnv(root, { env = process.env, drop = [] } = {}) {
+  const out = otherRepoEnv(env);
+  for (const k of [...PER_REPO_ENV, ...drop]) delete out[k];
+  if (root) out.DESK_REPO_DIR = root;
+  return out;
+}
 export const shellQuote = (v) => `'${String(v).replace(/'/g, `'\\''`)}'`;
 
 // `desk-env levers freeze|thaw`: sets or clears the freeze file and says so. Returns the lever log

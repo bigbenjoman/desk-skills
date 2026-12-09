@@ -208,7 +208,8 @@ Report the `summary:` block as printed: per repo, the folders published, those l
 reason, and those deleted with their PR, or `nothing to migrate`, or why it was not migrated. Then:
 
 - **Exit 6**: no browser can render, and no repo was touched: give the install command it names.
-- **Exit 3**: a repo was not migrated (no repo root, a missing one, or its migrate failed): name each
+- **Exit 3**: a repo was not migrated (an unreadable config, no repo root, a missing one, a root
+  holding another repo's checkout, or its migrate failed), or left a delete PR unopened: name each
   with its reason. The others were migrated.
 - **Never merge a delete PR yourself.** Each says which desk release must be on every machine whose
   desk runs on the repo, through `/desk-update`, before it merges.
