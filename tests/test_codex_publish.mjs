@@ -151,6 +151,9 @@ mkdirSync(other);
   writeFileSync(join(wt, '.env.test'), 'stripe.secret=plain-generic-value-1234\napi-token=another-plain-value-5678\n');
   t('a value under a name with dots is found, as dotenv reads the name', secretsIn(wt, { added: '+x = plain-generic-value-1234' })[0]?.what, 'a value from an env file');
   t('... and with hyphens', secretsIn(wt, { final: 'used another-plain-value-5678' })[0]?.what, 'a value from an env file');
+  // A named pipe named like an env file, with no writer: opening it would block the pass for good.
+  execFileSync('mkfifo', [join(wt, '.env.pipe')]);
+  t('an env file that is a named pipe is skipped, not opened', secretsIn(wt, { added: '+pw: correct-horse-battery' })[0]?.what, 'a value from an env file');
 }
 
 // ---- the pre-push checks' environment ------------------------------------------------------------------
