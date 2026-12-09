@@ -357,6 +357,18 @@ check "DS-1062 AC3 the pass says the baseline is a formula and names desk-env ma
 pu_pass
 check "DS-1062 AC3 and says it once: the next pass does not" '! echo "$out" | grep -qF "desk-env machine calibrate"'
 q set PB-1 state=done session_id=null
+# DS-1504: light use with memory to spare loses no worker the computer still fits: of 64 GB less the
+# 1 GB baseline, the IDE's 3 GB over it leaves room for all 8 of the repo's cap, so the batch's 3 start,
+# not the floor's 1; and the record follows a floor changed mid-episode.
+pl_machine(){ printf '## Sizing\n\n| Key | Value | Why |\n|---|---|---|\n| `person-use` | `on` | test |\n| `memory-gb` | `64` | test |\n| `cpu-cores` | `16` | test |\n| `person-baseline-gb` | `1` | test |\n| `person-baseline-cpu` | `1` | test |\n| `person-use-floor` | `%s` | test |\n' "$1" > "$T/machine-pu.md"; }
+pl_machine 1; echo 30 > "$T/idle-pu.txt"; printf '  100     1 4194304 10.0 /Applications/IDE.app/ide\n' > "$T/ps-pu.out"
+for k in PL-1 PL-2 PL-3; do q add "$k"; q set "$k" state=triaged lane=A "branch=fix/$k"; done
+q set-batch person_use=null; pu_pass
+check "DS-1504 AC1 AC4 light use with memory to spare: all three start, not the floor's one, and the line gives the figures" \
+  '[ $(( $(spawns_of PL-1) + $(spawns_of PL-2) + $(spawns_of PL-3) )) = 3 ] && echo "$out" | grep -qF "you'"'"'re using this computer: local cap 8 — keyboard or mouse input 30 s ago" && echo "$out" | grep -qF "this computer fits 8 of its 8 worker(s) beside your use (3 GB of use" && [ "$(bfield person_use.fit)" = 8 ]'
+pl_machine 2; pu_pass
+check "DS-1504 AC5 person-use-floor changed mid-episode is written to the record desk-q reads" '[ "$(bfield person_use.floor)" = 2 ] && [ "$(bfield person_use.on)" = true ]'
+for k in PL-1 PL-2 PL-3; do q set "$k" state=done session_id=null; done
 export DESK_QUEUE="$pu_prev"
 rm -f "$T/ps.out" "$T/lsof.out"
 rm "$T/desk/bin/queue.mjs"; ln -s "$B/queue.mjs" "$T/desk/bin/queue.mjs"

@@ -156,6 +156,7 @@ import {
   costsPath,
   deskConfigRoot,
   fallbackAt,
+  forgetMachineProfile,
   isNone,
   machineProfilePath,
   machineValue,
@@ -362,6 +363,7 @@ import {
   modeHolds,
   modeLine as personModeLine,
   personUseRows,
+  storedCap,
 } from './person-use.mjs';
 import {
   mergedPr,
@@ -1280,6 +1282,8 @@ export { shortName, shownNames } from './desk-env.mjs';
 // names and its running workers (lightBatch), so a slow batch elsewhere never holds up its listing.
 export const loadRepos = (now = Date.now(), word = null) => oneBuild(() => loadAll(now, word));
 function loadAll(now, word) {
+  // A row set since the last load (person-use-floor, the caps) reads as set now.
+  forgetMachineProfile();
   const claims = repoPortClaims();
   const names = shownNames(claims.map((c) => c.slug));
   const listed = claims.flatMap((c, i) => {
@@ -1303,7 +1307,7 @@ function loadAll(now, word) {
 }
 
 // What loadRepos reads, as one string of modification times and sizes, so an open screen rereads only
-// once it changes: the repos' configs, the upload queue, and each batch's queue folder and state
+// once it changes: the repos' configs, the upload queue, the machine profile, and each batch's queue folder and state
 // folder with every entry in it. A folder's own time moves as an entry in it is added, removed or replaced. Logs (logs/, any
 // *.log) and the read-only clones (ref/) are left out: workers write them all the time.
 const UNSTAMPED = new Set(['logs', 'ref']);
@@ -1326,6 +1330,7 @@ function stateStamp() {
     for (const b of listBatches(slug)) { stampOf(dirname(b.queue), 1, out); stampOf(b.state, 1, out); }
   }
   stampOf(uploadQueueFile(), 0, out);
+  stampOf(machineProfilePath(), 0, out);
   return out.join('\n');
 }
 
@@ -4735,10 +4740,19 @@ export function capNow(r) {
   const pc = r.passLine?.cap;
   if (Number.isInteger(pc?.effective) && pc.config === r.cap) lows.push({ n: pc.effective, why: pc.why ?? 'the last pass' });
   const p = personMode(r);
-  if (p) lows.push({ n: p.floor ?? 1, why: "you're using this computer" });
+  if (p) {
+    const n = personCap(p);
+    // The ready local tickets the batch's own cap would start now that this one holds back.
+    const ready = (r.batches ?? [r]).reduce((a, b) => a + (b.rows ?? []).filter((x) => x.k === 'ready' && !startsInCloud(x.t)).length, 0);
+    const held = Math.min(ready, Math.max(0, r.cap - Math.max(n, workersRunning(r))));
+    lows.push({ n, why: `you're using this computer${held ? `, ${held} ready wait on it` : ''}; ${PERSON_FLOOR_SET} sets the least` });
+  }
   const low = lows.filter((c) => c.n < r.cap).sort((a, b) => a.n - b.n)[0];
   return low ?? null;
 }
+// The local cap the pass applies to a stored person-use mode, with person-use-floor read now (storedCap).
+const personCap = (p) => storedCap(p, (k) => machineValue(k));
+const PERSON_FLOOR_SET = 'desk-env machine set person-use-floor=<n>';
 // "cap 7", or "cap 2 (set 7; memory reservations)" while capNow lowers it; `short` leaves out the reason.
 const capText = (r, short = false) => { const c = capNow(r); return c ? `cap ${c.n} (set ${r.cap}${short ? '' : `; ${c.why}`})` : `cap ${r.cap}`; };
 // The person is using this computer (person-use.mjs), as the last pass of any of the repo's batches
@@ -5485,7 +5499,7 @@ export function stateKey(ks, width, { personMerges = false } = {}) {
 const personHead = (r) => {
   const p = personMode(r);
   const cloud = (r.batches ?? [r]).some((b) => (b.rows ?? []).some((x) => x.k === 'ready' && startsInCloud(x.t)));
-  return p ? [`${personModeLine(p.floor ?? 1, { cloud })}${p.since ? ` · since ${p.since.slice(11, 16)}` : ''}`] : [];
+  return p ? [`${personModeLine(personCap(p), { cloud })}${p.since ? ` · since ${p.since.slice(11, 16)}` : ''}`] : [];
 };
 
 // The worker cap's last change from measured data (worker-cap.mjs), with its figures and when it was

@@ -6,7 +6,7 @@
 // test_desk_q_eta.mjs, the pass's in test_pass_spawns_recovery.sh).
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { personUseRows, parsePs, othersHold, overThreshold, nextMode, modeHolds, readProcs, modeLine, parseIdle, idleSources, readIdle, sampleBaseline, baselineOf, baselineFormulaLine } from '../desk/bin/person-use.mjs';
+import { personUseRows, parsePs, othersHold, overThreshold, nextMode, modeHolds, readProcs, modeLine, parseIdle, idleSources, readIdle, sampleBaseline, baselineOf, baselineFormulaLine, useCap, storedCap } from '../desk/bin/person-use.mjs';
 import { benchSettingError, benchWhy } from '../desk/bin/machine.mjs';
 import { placeAtStart, cloudAble, startsInCloud, fromCloudPr } from '../desk/bin/pass/shared.mjs';
 import { heldText, holdOf } from '../desk/bin/pass/report.mjs';
@@ -35,6 +35,32 @@ const S = scratch('person-use-');
   t('issue-1587 AC3 desk-env machine set checks each row', [benchSettingError('person-use-gb', '4'), benchSettingError('person-use-floor', '1'), benchSettingError('person-use', 'on'), benchSettingError('person-use-gb', '0')],
     [null, null, null, '`person-use-gb` is "0": want a number of GB over 0']);
   t('DS-1058 AC5 the person-use row\'s description says it is off when unset', /; off when unset$/.test(benchWhy('person-use')), true);
+}
+
+// DS-1504: the local cap while in use loses only the workers the person's measured use leaves no room
+// for, never under person-use-floor, whose default is half the worker cap.
+{
+  const get = (rows) => (k) => rows[k] ?? null;
+  t('DS-1504 AC2 person-use-floor unset is half the worker cap, rounded down', personUseRows(get({ 'autopilot-concurrency': '2 / 7' })).floor, 3);
+  t('DS-1504 AC2 and at least 1', personUseRows(get({ 'autopilot-concurrency': '1 / 1' })).floor, 1);
+  t('DS-1504 AC2 with no worker cap, 1', personUseRows(get({})).floor, 1);
+  // The machine the ticket was seen on: 23 GB, 16 cores, a worker cap of 7, the baseline rows unset.
+  const machine = { 'person-use': 'on', 'memory-gb': '23', 'cpu-cores': '16', 'autopilot-concurrency': '2 / 7' };
+  const rows = personUseRows(get(machine));
+  const at = (held) => useCap(rows, { workerCap: 7, memGb: 23, cores: 16, held });
+  // AC4, the recurrence check: a terminal's worth of use over the baseline, memory to spare.
+  const light = at({ gb: rows.baselineGb + 0.5, cpu: rows.baselineCpu + 0.5 });
+  t('DS-1504 AC1 AC4 light use with memory to spare keeps every worker the ceiling fits (6 of 7 at 3 GB under 19.5 GB), not the floor', [light.fit, light.cap], [6, 6]);
+  t('DS-1504 AC1 the line gives the figures', light.why, 'this computer fits 6 of its 7 worker(s) beside your use (0.5 GB of use and 3 GB a worker under the 19.5 GB ceiling, 0.5 of 15.2 cores in use), never under person-use-floor 3');
+  t('DS-1504 AC1 heavier memory use removes the workers it displaces', at({ gb: rows.baselineGb + 7, cpu: rows.baselineCpu }).cap, 4);
+  t('DS-1504 AC1 so does heavy CPU use', at({ gb: rows.baselineGb, cpu: rows.baselineCpu + 8 }).fit, 3);
+  t('DS-1504 AC1 and never below person-use-floor', [at({ gb: 22, cpu: 15 }).fit, at({ gb: 22, cpu: 15 }).cap], [0, 3]);
+  t('DS-1504 AC1 with no reading, or no memory-gb and cpu-cores rows, the floor alone holds',
+    [useCap(rows, { workerCap: 7, memGb: 23, cores: 16, held: null }), useCap(rows, { workerCap: 7, memGb: NaN, cores: NaN, held: { gb: 1, cpu: 0 } })],
+    [{ fit: null, cap: 3, why: null }, { fit: null, cap: 3, why: null }]);
+  // AC5: desk-q's cap reads person-use-floor now, beside the fit the pass recorded.
+  const rec = { on: true, floor: 1, fit: 2 };
+  t('DS-1504 AC5 a stored mode shows the floor set since it was written', [storedCap(rec, get({ 'person-use-floor': '4' })), storedCap(rec, get({ 'person-use-floor': '1' })), storedCap({ on: true, floor: 1 }, get({}))], [4, 2, 1]);
 }
 
 // AC3 what processes other than desk's hold: a worker's tree (its dev server and test run under it), the

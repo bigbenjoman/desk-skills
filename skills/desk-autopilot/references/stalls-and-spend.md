@@ -270,8 +270,14 @@ local-only tickets: a cloud-able one takes a local slot only with the cloud full
 for the whole last pass, and one free now beyond those the local-only tickets behind it want. The
 ticket records where it started and why (`start_place`), which desk-q's ticket screen shows as Place.
 **While you use this computer** (the keyboard or mouse has had input within `person-idle-min`
-minutes, 5 unset), the local cap drops to `person-use-floor` (1 unset), for local-only tickets, and
-cloud-able tickets go only to the cloud. The floor is each batch's: only that batch's own local
+minutes, 5 unset), the local cap loses only the workers your measured use leaves no room for, for
+local-only tickets, and cloud-able tickets go only to the cloud. Each pass reads what processes
+other than desk's hold over the baseline rows: the cap is the workers still fitting at 3 GB each
+under `memory-gb` less `person-baseline-gb`, and sharing the cores over `person-baseline-cpu` left
+after your CPU use, counted against every local worker on the computer. It never goes under
+`person-use-floor` (half the `autopilot-concurrency` cap, at least 1, unset); with no `memory-gb` or
+`cpu-cores` row the floor alone holds. desk-q's cap names the ready tickets it holds back and
+`desk-env machine set person-use-floor=<n>`. The floor is each batch's: only that batch's own local
 workers count against it, so another repo's or batch's running workers never hold it. No running
 worker is stopped. The floor holds no resume, handoff or base sync fix try: each still waits on
 every other hold (the machine and repo caps, memory, the test lock), and counts against the floor
