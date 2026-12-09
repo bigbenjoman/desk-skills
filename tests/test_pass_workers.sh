@@ -405,12 +405,33 @@ for k in shadow on; do
   AUTOPILOT_MIN_AVAIL_GB=0.01 spawn_one "M-5$k"
   check "DS-916 AC5 with the kind $k on WSL a recent harm line holds every spawn, naming the signal" '[ "$(field "M-5$k" state)" = "\"triaged\"" ] && echo "$out" | grep -qF "memory harm: SWAP-GROWING within the last 10m"'
 done
-# Windows reports 1.2 GB free, as the host figure did on the 3-day batch, with no harm signal. Nothing
-# on the pass's path reads that figure, which is AC6: a hold added on it would fail this case.
-printf '#!/bin/sh\necho 1.2\n' > "$T/stub/powershell.exe"; chmod +x "$T/stub/powershell.exe"
+# DS-1467 (supersedes DS-916 AC6): on WSL Windows' own free memory under 2G holds every spawn, with no
+# harm signal and vmmem nowhere near its grant. powershell.exe is a stub that prints $T/winfree and logs
+# each call; the passes in one state directory share the hold's count between readings.
+printf '#!/bin/sh\necho x >> "%s/winfree.calls"\n[ -s "%s/winfree" ] || exit 1\ncat "%s/winfree"\n' "$T" "$T" "$T" > "$T/stub/powershell.exe"; chmod +x "$T/stub/powershell.exe"
+# win_pass <KEY> <free GB>|fail: a pass in the shared state directory state-win, Windows reading that.
+win_pass(){ if [ "$2" = fail ]; then : > "$T/winfree"; else echo "$2" > "$T/winfree"; fi
+  export DESK_QUEUE="$T/queue-$1.json" DESK_AUTOPILOT_STATE="$T/state-win"; mkdir -p "$T/state-win/logs"
+  q init "$1"; q add "$1"; q set "$1" state=triaged lane=A "branch=fix/$1"; out=$(AUTOPILOT_MIN_AVAIL_GB=0.01 node "$B/pass.mjs" 2>&1); }
 mem_kind shadow
-AUTOPILOT_MIN_AVAIL_GB=0.01 spawn_one M-6
-check "DS-916 AC6 on WSL with Windows free RAM under 3 GB and no harm signal, the pass spawns as the reservations and the ladder allow" '[ "$(field M-6 state)" = "\"running\"" ] && memlist | jq -e "select(.key == \"worker M-6\")" >/dev/null'
+win_pass M-6 1.2
+check "DS-1467 AC1 on WSL with Windows free memory at 1.2G and no harm signal, nothing spawns and the log names Windows free memory with the reading" '[ "$(field M-6 state)" = "\"triaged\"" ] && echo "$out" | grep -qF "memory: Windows free memory is 1.2G, under 2G on this WSL host — holding spawns"'
+win_pass M-61 2.5
+check "DS-1467 AC2 the next reading back over 2G keeps the hold for that pass" '[ "$(field M-61 state)" = "\"triaged\"" ] && echo "$out" | grep -qF "memory: Windows free memory is 2.5G, back over 2G for 1 of the 2 readings in a row that lift its hold"'
+new_worker; win_pass M-62 3.1
+check "DS-1467 AC3 a second reading in a row over 2G lifts the hold, and the pass spawns as the reservations and the ladder allow" '[ "$(field M-62 state)" = "\"running\"" ] && memlist | jq -e "select(.key == \"worker M-62\")" >/dev/null && echo "$out" | grep -qF "Windows free memory: 3.1G, over 2G for 2 readings in a row, so its hold on spawns is lifted"'
+new_worker; win_pass M-63 fail
+check "DS-1467 AC4 on WSL a Windows reading that fails spawns as before, and the log says the figure could not be read" '[ "$(field M-63 state)" = "\"running\"" ] && echo "$out" | grep -qF "Windows free memory: could not be read (exit 1), so it holds no spawn this pass"'
+# A harm line beside a Windows reading under 2G: the harm signal names the hold, and the reading is said too.
+harm win
+win_pass M-65 1.1
+check "DS-1467 AC1 with a harm signal standing too, the log still names Windows free memory with the reading" '[ "$(field M-65 state)" = "\"triaged\"" ] && echo "$out" | grep -qF "memory harm: SWAP-GROWING" && echo "$out" | grep -qF "memory: Windows free memory is 1.1G, under 2G on this WSL host, which holds spawns too"'
+rm -f "$T/state-win/mem-harm.json"
+# Off WSL: the config's WSL row says no, so the kernel of the host the suite runs on does not decide.
+awk '{ print } /Worktrees directory/ { print "| Running on WSL? | `no` |" }' "$T/config.md" > "$T/config-nowsl.md"
+export DESK_CONFIG="$T/config-nowsl.md"; rm -f "$T/winfree.calls"; new_worker
+AUTOPILOT_MIN_AVAIL_GB=0.01 spawn_one M-64
+check "DS-1467 AC5 off WSL no Windows reading is attempted and spawning is unchanged" '[ "$(field M-64 state)" = "\"running\"" ] && [ ! -e "$T/winfree.calls" ] && ! echo "$out" | grep -q "Windows free memory"'
 rm -f "$T/stub/powershell.exe"; export DESK_CONFIG="$T/config.md"
 mem_kind on; printf '{not json' > "$DESK_LEASE_DIR/leases.json"
 spawn_one M-12

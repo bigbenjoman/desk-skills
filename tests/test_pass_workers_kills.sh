@@ -348,6 +348,16 @@ check "DS-344 AC2 while the probe is refused, the next pass preflights nothing" 
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-344 AC3 once a probe succeeds, the held tickets spawn with no requeue" '[ "$(field P-1 state)" = "\"running\"" ] && [ "$(field P-2 state)" = "\"running\"" ] && [ "$(bfield usage_hold)" = null ] && echo "$out" | grep -q "the weekly usage limit lifted (a probe call succeeded)"'
 q set P-1 state=done; q set P-2 state=done
+# DS-1448 AC5: a preflight refused at a model-scoped limit; the hold the pass records keeps its type and
+# model family. Its limit names no reset time, so a probe that succeeds then lifts it, as above.
+resets_passed; probe_says limited 0 seven_day_opus
+echo M-1 > "$T/limit-preflight"; q add M-1; q set M-1 state=triaged lane=A branch=fix/M-1
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1448 AC5 the hold the pass records keeps a model-scoped limit's type and model family" '[ "$(bfield usage_hold.type)" = "\"seven_day_opus\"" ] && [ "$(bfield usage_hold.model)" = "\"opus\"" ]'
+: > "$T/limit-preflight"; probe_says ok
+out=$(node "$B/pass.mjs" 2>&1)
+check "DS-1448 AC5 and a probe that succeeds lifts it" '[ "$(bfield usage_hold)" = null ]'
+q set M-1 state=done
 echo P-3 > "$T/bad-preflight"; q add P-3; q set P-3 state=triaged lane=A branch=fix/P-3
 out=$(node "$B/pass.mjs" 2>&1)
 check "DS-344 AC4 a preflight that fails for any other reason is marked failed as before" '[ "$(field P-3 state)" = "\"failed\"" ] && [ "$(field P-3 spawn_failed)" = true ] && echo "$out" | grep -q "P-3: preflight failed, not spawned" && [ "$(bfield usage_hold)" = null ]'
@@ -357,7 +367,7 @@ q set P-3 state=done; : > "$T/bad-preflight"
 probe_says limited $(( $(date +%s) + 3600 )) five_hour
 echo F-1 > "$T/limit-preflight"; q add F-1; q set F-1 state=triaged lane=A branch=fix/F-1
 out=$(node "$B/pass.mjs" 2>&1)
-check "DS-344 AC4b a preflight refused at the 5-hour limit holds the batch, not failed" '[ "$(field F-1 state)" = "\"triaged\"" ] && [ "$(bfield usage_hold.type)" = "\"five_hour\"" ] && [ "$(bfield usage_hold.preflight)" = "\"F-1\"" ]'
+check "DS-344 AC4b a preflight refused at the 5-hour limit holds the batch, not failed" '[ "$(field F-1 state)" = "\"triaged\"" ] && [ "$(bfield usage_hold.type)" = "\"five_hour\"" ] && [ "$(bfield usage_hold.preflight)" = "\"F-1\"" ] && [ "$(bfield usage_hold.model)" = null ]'
 : > "$T/limit-preflight"
 q set-batch "usage_hold={\"since\":\"2026-10-29T00:00:00Z\",\"type\":\"five_hour\",\"resets_at\":$(( $(date +%s) - 60 )),\"preflight\":\"F-1\",\"paused\":[]}"
 out=$(node "$B/pass.mjs" 2>&1)

@@ -151,6 +151,20 @@ const autoRepos = REPOS.map((r) => (r.slug === DS ? { ...r, levers: '`auto`' } :
   w(join(m.configRoot, 'repos', DS, 'config.md'), `${config('bigbenjoman/desk-skills', '`auto`')}| Worker models | \`default\` | \`default finder=opus\` |\n`);
   t('DS-1036 finder=opus, none of its models: finder-model reads off, as any lever with no evaluation yet', cell(view(m), 'finder-model').state, 'off');
 }
+// DS-1456 AC12: a repo at `cloud local=<n>%` reads the levers needing local workers eligible, noting
+// they are for its local share only; at plain cloud they stay ineligible.
+{
+  const m = machine({ repos: autoRepos });
+  w(join(m.configRoot, 'repos', DS, 'config.md'), `${config('bigbenjoman/desk-skills', '`auto`')}| Worker location | \`local\` | \`cloud local=25%\` |\n`);
+  const c = cell(view(m), 'handoff-threshold');
+  t('DS-1456 AC12 at a local share the cell is not ineligible', c.state, 'off');
+  t('DS-1456 AC12 and notes the local share only', c.share_only, 'local share only');
+  t('DS-1456 AC12 a lever needing nothing local carries no note', cell(view(m), 'codex').share_only, undefined);
+  const table = (await import('../desk/bin/levers-slices.mjs')).leversSlice(view(m)).levers.find((l) => l.lever === 'handoff-threshold');
+  t('DS-1456 AC12 the Levers table keeps the note', table?.cells.find((x) => x.repo === 'desk-skills')?.share_only, 'local share only');
+  w(join(m.configRoot, 'repos', DS, 'config.md'), `${config('bigbenjoman/desk-skills', '`auto`')}| Worker location | \`local\` | \`cloud\` |\n`);
+  t('DS-1456 AC11 at plain cloud it reads ineligible', cell(view(m), 'handoff-threshold').state, 'ineligible');
+}
 // DS-1000 AC4: the daily evaluation still writes the ineligible lever a trial row; the view keeps
 // saying why rather than reading it as testing, and a kept lever keeps its result.
 {
@@ -981,6 +995,24 @@ t('overhead: the quality-risk cap', view(machine()).panels.overhead.quality_risk
   t('DS-1068 AC2 a change at 00:15 on the first daily point, the day the clocks went back, is read', sinceOf(late, 'Europe/London') <= Date.parse('2026-10-24T23:15:00Z'), true);
   t('DS-1068 AC2 the first daily point starting at UTC+14 is read whole', sinceOf(Date.parse('2026-11-24T09:30:00Z'), 'Pacific/Kiritimati') <= Date.parse('2026-10-24T10:00:00Z'), true);
   t('DS-1068 AC2 the read starts no more than a day before the first daily point', sinceOf(late, 'Europe/London') >= Date.parse('2026-10-24T00:00:00Z'), true);
+}
+
+{
+  // The hold-hours panel: the shipped tickets' usage holds by cause, read from the repo's stuck intervals,
+  // and the Trends slice carries it for this computer only.
+  const S = await import('../desk/bin/levers-slices.mjs');
+  const interval = (key, cause, from, to) => JSON.stringify({ key, batch: null, cause, start: iso(from * HOUR), end: iso(to * HOUR), recorded: iso(to * HOUR) });
+  const m = machine({ files: { [`${DS}/stuck-intervals.jsonl`]: `${[interval('DS-1', 'usage: pacing', 50, 47), interval('DS-1', 'usage: model', 47, 46), interval('DS-2', 'usage: login', 30, 29)].join('\n')}\n` } });
+  const tickets = (slug) => (slug === DS ? [{ key: 'DS-1', added_at: iso(60 * HOUR), merged_at: iso(10 * HOUR) }, { key: 'DS-2', added_at: iso(40 * HOUR) }] : []);
+  const v = view(m, { holdInputs: { tickets, lines: [] } });
+  const h = v.panels.hold_hours;
+  const cause = (c) => h.causes.find((x) => x.cause === c);
+  t('DS-1447 AC1 the panel reads the shipped tickets only', j([h.state, h.shipped]), j(['ok', 1]));
+  t('DS-1447 AC1 pacing and a model-scoped limit, each its hours', j([cause('usage: pacing').hours, cause('usage: model').hours]), j([3, 1]));
+  t('DS-1447 AC4 a cause with no holds draws no data, not 0', j([cause('usage: login').hours, cause('usage: login').reason]), j([null, 'no shipped ticket held by it in the window']));
+  t('DS-1447 the Trends slice carries it', S.trendsSlice(v).hold_hours?.shipped, 1);
+  const empty = view(machine(), { holdInputs: { tickets: () => [], lines: [] } }).panels.hold_hours;
+  t('DS-1447 AC4 nothing shipped: the panel is empty, each cause no data', j([empty.state, empty.causes.every((c) => c.hours == null)]), j(['empty', true]));
 }
 
 console.log(fails ? `${fails} check(s) failed` : 'all checks passed');
