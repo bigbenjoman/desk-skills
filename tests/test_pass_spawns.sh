@@ -124,11 +124,14 @@ mkdir -p "$T/state-hf/logs"
 q init hf; q set-batch concurrency=3
 q add HF-1; q set HF-1 state=triaged branch=fix/HF-1
 q add HF-2; q set HF-2 state=triaged branch=fix/HF-2
+q add HF-3; q set HF-3 state=triaged branch=fix/HF-3
 cp "$T/desk/bin/spawn-worker.sh" "$T/spawn-worker.saved"
 cat > "$T/desk/bin/spawn-worker.sh" <<'SPAWN'
 if [ "$3" != preflight ]; then echo "[spawn] ticket=$1"; exit 0; fi
 echo "[preflight] $1"
 echo "[preflight] cost=0.2 turns=6"
+if [ "$1" = HF-3 ]; then echo "[preflight] haiku-fallback: the session on haiku gave no reply; the checks ran again on opus"
+  echo "  DENY   OK       FAIL (wanted BLOCKED)"; echo "[preflight] FAILED — refusing to spawn $1" >&2; exit 1; fi
 if [ "$1" = HF-1 ]; then echo "[preflight] haiku-fallback: the session on haiku answered no check (the model was refused); the checks ran again on opus"
 else echo "[preflight] checks on haiku, the start check on opus"; fi
 echo "  MODEL  opus     ok"
@@ -140,6 +143,8 @@ check "DS-1441 AC3 a preflight whose checks fell back from haiku records the fal
   '[ "$(field HF-1 state)" = "\"running\"" ] && [ "$(field HF-1 preflight_fallback)" = "\"haiku\"" ]'
 check "DS-1441 AC3 the spawn line says why its checks fell back" \
   'echo "$out" | grep -qF "(its preflight checks fell back from haiku: the session on haiku answered no check (the model was refused); the checks ran again on opus)"'
+check "DS-1441 AC3 a preflight that fails after its checks fell back from haiku records the fallback on the failed ticket, and its reason says so" \
+  '[ "$(field HF-3 state)" = "\"failed\"" ] && [ "$(field HF-3 preflight_fallback)" = "\"haiku\"" ] && field HF-3 failed | grep -qF "haiku-fallback: the session on haiku gave no reply"'
 check "DS-1441 AC1 a preflight whose checks ran on haiku and whose start check passed records no fallback" \
   '[ "$(field HF-2 state)" = "\"running\"" ] && [ "$(field HF-2 preflight_fallback)" = null ] && ! echo "$out" | grep -q "HF-2 .*fell back from haiku"'
 
