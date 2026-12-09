@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # suite: desk-jira against a local stub
 # layer: L2
-# budget: 215 DS-943 (about 200 desk-jira runs, each bash, node and curl against a stub server; 160-208 s on CI before DS-943's cut)
+# budget: 295 DS-1418 (about 200 desk-jira runs, each bash, node and curl against a stub server; 245 CPU s at p90 over 20 CI runs, 2026-12-01 to 12-08)
 # Tests for bin/desk-jira against a local stub. Scratch HOME only.
 # check() evals its condition string, so the variables it reads look unused to shellcheck.
 # shellcheck disable=SC2034

@@ -27,7 +27,7 @@ import { parkKind } from './batch-state.mjs';
 import { parseLevers, repoConfigValues } from './desk-env.mjs';
 import { markersIn, marksStage, readLogFile, saidIn } from './harvest.mjs';
 import { logRound, resultTokens, workerLogs } from './worker-cost.mjs';
-import { requestOf, requestUsd, transcripts } from './cache-report.mjs';
+import { addRequestTokens, requestOf, requestUsd, transcripts } from './cache-report.mjs';
 import { projectsDirs } from './claude-logins.mjs';
 import { DECIDER_TIMEOUT_MS } from './decider.mjs';
 
@@ -165,7 +165,7 @@ function sumRequests(events) {
   const t = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
   let usd = 0, priced = true;
   for (const r of byId.values()) {
-    t.input += r.uncached; t.output += r.output; t.cache_read += r.read; t.cache_write += r.w1h + r.w5m;
+    addRequestTokens(t, r);
     const u = requestUsd(r);
     if (u) usd += u.total; else priced = false;
   }

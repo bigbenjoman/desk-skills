@@ -247,7 +247,9 @@ the pass posts that comment itself as the handle, once per gap and never for one
 comment already names, before it reads (`grantedPost`): the
 ready comment, with what the review found and the PR body's lines naming the criterion quoted under
 each gap, and a last line saying desk posted it under that row. So keep a recommendation to accept
-accurate, because at `yes` nobody reads it before it is acted on.
+accurate, because at `yes` nobody reads it before it is acted on. With the row unset, the pass posts
+it the same way for a gap naming nothing only the person has (no ask category, access or product
+call), so name such a need in the gap whenever it has one.
 
 An acceptance recorded after the head's verdict posted is the one case for a second verdict at that
 SHA (Phase 7, `phase-7-post.md`): the same round's results, with only the accepted gaps moved from

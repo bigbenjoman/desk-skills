@@ -26,6 +26,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { parsePs as parsePsRows, psRows } from './ps-rows.mjs';
 import { quantile } from './quantile.mjs';
+import { windowsPath } from './wsl-tools.mjs';
 
 const num = (v) => (v == null || String(v).trim() === '' ? NaN : Number(String(v).trim()));
 const round1 = (n) => Math.round(n * 10) / 10;
@@ -153,7 +154,7 @@ export function idleSources({ platform = process.platform, wsl = false, uid = pr
   if (platform === 'darwin') return [['ioreg', ['-c', 'IOHIDSystem'], 'ioreg']];
   if (platform === 'win32') return [powershell('powershell')];
   if (platform !== 'linux') return [];
-  if (wsl) return [powershell('powershell.exe')];
+  if (wsl) return [powershell(windowsPath('powershell.exe') ?? 'powershell.exe')];
   return [['xprintidle', [], 'xprintidle'], ['loginctl', ['show-user', String(uid), '-p', 'IdleHint', '-p', 'IdleSinceHint'], 'logind']];
 }
 
