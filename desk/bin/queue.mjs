@@ -134,22 +134,30 @@ const admissionPin = (key, size, runs = null) => {
   if (warning) console.error(warning);
   return pin;
 };
-// Where ticket `key` of queue `q` runs as its lever draw reads it, from its triage record `r`, at a
+// The placement options of ticket `key` of queue `q` at Worker location `location`, but the effort lever:
+// its part in a feature batch, §3b "Cloud environment" and the local share of a `cloud local=<n>%` row.
+function placeOpts(q, key, location) {
+  const cloud = location === 'cloud';
+  return { feature: featureRole(q.feature === true ? { spine: q.spine, owners: q.owners } : null, key),
+    env: cloud ? cloudEnvironment() : null, share: cloud ? workerLocalShare() : 0, key };
+}
+// Where a ticket runs as its lever draw reads it, from its triage record `r` and placeOpts `opts`, at a
 // `cloud local=<n>%` Worker location: 'local' where placement keeps it here, its own reasons or the
 // share, else 'cloud'. The effort lever is left out, as only a ticket running here can draw it. null
 // at any other Worker location, where the draw reads the row; one with no record draws as 'cloud'.
-function dealtTo(q, key, r) {
-  const location = workerLocation();
-  const share = location === 'cloud' ? workerLocalShare() : 0;
-  if (!share) return null;
+function dealtTo(r, location, opts) {
+  if (!opts.share) return null;
   if (!r) return 'cloud';
-  return placement(r, location, { feature: featureRole(q.feature === true ? { spine: q.spine, owners: q.owners } : null, key), env: cloudEnvironment(), share, key }).where;
+  return placement(r, location, opts).where;
 }
 // dealtTo for a ticket only added, from its triage record where it has a readable one. A row that does
 // not parse is left to admission to refuse: the draw reads it as 'cloud', so it draws nothing local.
 function recordedDeal(q, key) {
   const file = join(stateDir(), 'triage', `${key}.json`);
-  try { return dealtTo(q, key, existsSync(file) ? readTriage(stateDir(), key) : null); } catch { return 'cloud'; }
+  try {
+    const location = workerLocation();
+    return dealtTo(existsSync(file) ? readTriage(stateDir(), key) : null, location, placeOpts(q, key, location));
+  } catch { return 'cloud'; }
 }
 
 // The starting concurrency is config §3b "Autopilot worker concurrency" (`<default> / <cap>`); the
@@ -995,16 +1003,11 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
   // lever read from the ticket's pin (the row where it has none), as plan-batch reads it. The row is
   // read before the pin is drawn, so a bad row refuses the admit before any trial arm is drawn.
   const location = workerLocation();
-  // Its local share, where the row has one: a ticket drawn into it is pinned to this computer.
-  const share = location === 'cloud' ? workerLocalShare() : 0;
-  // §3b "Cloud environment" likewise: what it provides no longer keeps a ticket local.
-  const cloudEnv = location === 'cloud' ? cloudEnvironment() : null;
-  if (pin === undefined) pin = admissionPin(key, r.size, dealtTo(q, key, r));
-  const placed = placement(r, location, {
-    feature: featureRole(q.feature === true ? { spine: q.spine, owners: q.owners } : null, key),
-    effort: location === 'cloud' && leverOnFor('effort', { key, levers: pin }),
-    env: cloudEnv, share, key,
-  });
+  // §3b "Cloud environment" likewise: what it provides no longer keeps a ticket local. And its local
+  // share, where the row has one: a ticket drawn into it is pinned to this computer.
+  const opts = placeOpts(q, key, location);
+  if (pin === undefined) pin = admissionPin(key, r.size, dealtTo(r, location, opts));
+  const placed = placement(r, location, { ...opts, effort: location === 'cloud' && leverOnFor('effort', { key, levers: pin }) });
   // A held park would let a release send a ticket parked for its own reason to a worker. A lane, size,
   // design or person's-step park keeps its holds in held_by beside it instead, unreleased, and requeue
   // holds it behind the open ones once its own park is settled.
@@ -1019,7 +1022,7 @@ function admitInto(q, key, r, { state, by = null, holds = [], outside = [], merg
     ...(by ? { admitted_by: by } : {}),
     ...(pin ? { levers: pin } : {}),
     // Whether it can run in a cloud session; where it does is decided when it starts (pass/shared.mjs placeAtStart).
-    ...(placed.where === 'cloud' ? { cloud_ok: true } : {}),
+    ...(placed.where === 'cloud' || placed.share ? { cloud_ok: true } : {}),
     // In the local share: pinned to this computer as `queue.mjs local --reason local-share` pins it.
     ...(placed.share ? { location: 'local', pinned: LOCAL_SHARE } : {}),
     added_at: new Date().toISOString(),

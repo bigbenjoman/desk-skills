@@ -181,7 +181,7 @@ const NOT_COUNTED = 'not recorded by the latest evaluation';
 const COUNTS = ['on', 'off', 'n', 'min'];
 function tableCell(c) {
   const cell = {
-    ...pick(c, ['repo', 'state', 'status', 'why', 'note', 'stale', 'turned_off_at', 'as_of', 'decision', 'reason', 'next', 'guardrail_chip']),
+    ...pick(c, ['repo', 'state', 'status', 'why', 'note', 'stale', 'turned_off_at', 'as_of', 'decision', 'reason', 'next', 'guardrail_chip', 'share_only']),
     ...(c.sample ? pick(c.sample, COUNTS) : {}),
     ...(c.effect ? { effect: pick(c.effect, ['metric', 'unit', 'est', 'lo90', 'hi90', 'verdict', 'label']) } : {}),
     ...(c.cost ? { cost: pick(c.cost, ['ratio', 'lo90', 'hi90', 'margin', 'verdict', 'label', 'saving_usd']) } : {}),

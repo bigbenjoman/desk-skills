@@ -143,13 +143,13 @@ check "DS-1456 AC9 a ticket in the share runs locally, saying so"           'ech
 check "DS-1456 AC4 one out of the share runs in the cloud"                  'echo "$out" | grep -A3 "^$first_out " | grep -qx "  runs: cloud"'
 check "DS-1456 AC8 one that renders stays local for its own reason"         'echo "$out" | grep -A3 "^KAN-3 " | grep -q "^  runs: local — it renders"'
 pin(){ node -e "const t = JSON.parse(require(\"fs\").readFileSync(process.argv[1], \"utf8\")).tickets[process.argv[2]]; console.log(\`\${t.location ?? \"\"}/\${t.pinned ?? \"\"}/\${t.cloud_ok ?? \"\"}\`)" "$DESK_QUEUE" "$1"; }
-check "DS-1456 AC4 the seeded queue pins a share ticket here with reason local-share" '[ "$(pin "$first_in")" = "local/local-share/" ]'
+check "DS-1456 AC4 the seeded queue pins a share ticket here with reason local-share, still cloud-able once unpinned" '[ "$(pin "$first_in")" = "local/local-share/true" ]'
 check "DS-1456 AC4 and leaves one out of it cloud-able and unpinned"        '[ "$(pin "$first_out")" = "//true" ]'
 check "DS-1456 AC8 and the rendering ticket neither pinned nor cloud-able"  '[ "$(pin KAN-3)" = "//" ]'
 node "$B/queue.mjs" init "t$RANDOM" >/dev/null; out=$(node "$B/queue.mjs" admit "$first_in" 2>&1); rc=$?
-check "DS-1456 AC4 a mid-batch admit pins a share ticket the same way"     '[ "$rc" = 0 ] && [ "$(pin "$first_in")" = "local/local-share/" ] && echo "$out" | grep -q "; runs: local — in the local share (config §3b Worker location)$"'
+check "DS-1456 AC4 a mid-batch admit pins a share ticket the same way"     '[ "$rc" = 0 ] && [ "$(pin "$first_in")" = "local/local-share/true" ] && echo "$out" | grep -q "; runs: local — in the local share (config §3b Worker location)$"'
 node "$B/queue.mjs" drop "$first_in" >/dev/null 2>&1; out=$(node "$B/queue.mjs" admit "$first_in" 2>&1); rc=$?
-check "DS-1456 AC6 dropped and admitted again, it lands on the same side"   '[ "$rc" = 0 ] && [ "$(pin "$first_in")" = "local/local-share/" ]'
+check "DS-1456 AC6 dropped and admitted again, it lands on the same side"   '[ "$rc" = 0 ] && [ "$(pin "$first_in")" = "local/local-share/true" ]'
 out=$(node "$B/queue.mjs" admit "$first_out" 2>&1); rc=$?
 check "DS-1456 AC4 a mid-batch admit out of the share stays cloud-able"     '[ "$rc" = 0 ] && [ "$(pin "$first_out")" = "//true" ] && echo "$out" | grep -q "; runs: cloud$"'
 for bad in 'cloud local=0%' 'cloud local=100%' 'cloud local=x' 'local local=25%'; do

@@ -481,7 +481,7 @@ export function leverFingerprints(registry = REGISTRY, resolve = installedPath) 
 // Whether a lever is eligible in a repo, given its config values (repoValues() for this one). A lever
 // the registry does not declare is never eligible. A precondition holds where the value is its `want`,
 // or, for one declaring `not` instead (a value or a list of them), where the value is none of `not`.
-//   -> { eligible, reasons: [text], failed: [precondition] }
+//   -> { eligible, reasons: [text], failed: [precondition], notes: [text] }
 const notOf = (p) => [p.not].flat();
 export function preconditions(name, values = repoValues(), registry = REGISTRY) {
   const l = registry[name];
@@ -490,7 +490,7 @@ export function preconditions(name, values = repoValues(), registry = REGISTRY) 
   const failed = l.preconditions.filter((p) => !byShare.includes(p) && ('not' in p ? notOf(p).includes(values?.[p.id]) : values?.[p.id] !== p.want));
   const reasons = failed.map((p) => ('not' in p ? `${name} is ineligible: config "${p.id}" is already ${values?.[p.id]} (${p.why})`
     : `${name} is ineligible: config "${p.id}" is ${values?.[p.id] ?? 'unset'}, want ${p.want} (${p.why})`));
-  return { eligible: reasons.length === 0, reasons, failed, notes: byShare.length ? [LOCAL_SHARE_ONLY] : [] };
+  return { eligible: reasons.length === 0, reasons, failed, notes: byShare.length && !reasons.length ? [LOCAL_SHARE_ONLY] : [] };
 }
 // A lever needing local workers is eligible in a repo whose Worker location keeps a local share
 // (`cloud local=<n>%`), for the tickets that run here only: levers-auto.mjs draws it for those alone.

@@ -1088,7 +1088,7 @@ if (process.env.AUTOPILOT_WRITE_QUEUE) {
       // placeAtStart). A pin to this computer (location=local) is the person's, kept until location=auto.
       // One in the local share is pinned here as queue.mjs admit pins it.
       ...(queued[t]?.location === 'local' ? [] : placed[t].share ? ['location=local', `pinned=${LOCAL_SHARE}`] : ['location=auto']),
-      `cloud_ok=${placed[t].where === 'cloud' ? 'true' : 'null'}`,
+      `cloud_ok=${placed[t].where === 'cloud' || placed[t].share ? 'true' : 'null'}`,
     ];
     execFileSync('node', [QUEUE, 'set', t, ...sets], { stdio: 'ignore' });
     const park = parkOf(r);

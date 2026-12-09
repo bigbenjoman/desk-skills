@@ -160,6 +160,8 @@ const autoRepos = REPOS.map((r) => (r.slug === DS ? { ...r, levers: '`auto`' } :
   t('DS-1456 AC12 at a local share the cell is not ineligible', c.state, 'off');
   t('DS-1456 AC12 and notes the local share only', c.share_only, 'local share only');
   t('DS-1456 AC12 a lever needing nothing local carries no note', cell(view(m), 'codex').share_only, undefined);
+  const table = (await import('../desk/bin/levers-slices.mjs')).leversSlice(view(m)).levers.find((l) => l.lever === 'handoff-threshold');
+  t('DS-1456 AC12 the Levers table keeps the note', table?.cells.find((x) => x.repo === 'desk-skills')?.share_only, 'local share only');
   w(join(m.configRoot, 'repos', DS, 'config.md'), `${config('bigbenjoman/desk-skills', '`auto`')}| Worker location | \`local\` | \`cloud\` |\n`);
   t('DS-1456 AC11 at plain cloud it reads ineligible', cell(view(m), 'handoff-threshold').state, 'ineligible');
 }

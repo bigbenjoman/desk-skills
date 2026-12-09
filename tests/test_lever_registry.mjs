@@ -70,6 +70,7 @@ for (const n of ['effort', 'worker-model', 'handoff-threshold']) {
 t('DS-1456 AC12 a lever needing nothing local has no note', preconditions('memory', SHARED).notes.length, 0);
 t('DS-1456 at local, no note', preconditions('effort', { 'worker-location': 'local' }).notes.length, 0);
 t('DS-1456 the share does not lift another precondition', preconditions('worker-model', { ...SHARED, 'worker-model': 'sonnet' }).eligible, false);
+t('DS-1456 nor notes local share only on a lever another precondition keeps ineligible', preconditions('worker-model', { ...SHARED, 'worker-model': 'sonnet' }).notes.length, 0);
 t('DS-1456 AC12 the note is exported as LOCAL_SHARE_ONLY', LOCAL_SHARE_ONLY, 'local share only');
 
 // The finder-model lever: its models against the row's finders, and its precondition on §3b Worker
