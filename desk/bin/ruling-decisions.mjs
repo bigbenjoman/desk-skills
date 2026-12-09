@@ -94,9 +94,10 @@ export function trackerDecision({ key, row, entry, perm, repo, state, run = spaw
 // file where desk keeps one, and in its tracker where `row` names one (trackerRow). `keepRead(file,
 // before)` runs after the ticket file is written, with its stat from before (answer.mjs keepIssueRead).
 // -> {entry, file: 'written'|'already'|'missing'|'failed', fileWhy?, path, tracker: null|trackerDecision's}
-// or null where the text settles no scope.
-export function recordRuling({ ticket, state, text, stamp, who, row = null, perm, repo, run = spawn, keepRead = () => {} }) {
-  const entry = answerEntry({ text, who, today: String(stamp).slice(0, 10) });
+// or null where the text settles no scope. `given`, where passed, is the entry itself, written whatever
+// the text settles.
+export function recordRuling({ ticket, state, text, stamp, who, row = null, perm, repo, run = spawn, keepRead = () => {}, given = null }) {
+  const entry = given ?? answerEntry({ text, who, today: String(stamp).slice(0, 10) });
   if (!entry) return null;
   const path = join(state, 'tickets', `${ticket}.md`);
   let file = 'missing', fileWhy = null;

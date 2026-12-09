@@ -35,6 +35,8 @@ import { alive } from './dir-lock.mjs';
 import { ghMerged } from './merge-log.mjs';
 import { takeBorrowLock, tryBorrowLock, otherQueues } from './borrow.mjs';
 import { readInstalled } from './installed.mjs';
+import { addAsk } from './asks.mjs';
+import { addFindings, findingEntry } from './findings-log.mjs';
 import { bootTime, runsInCloud, runningHere } from './pass/shared.mjs';
 
 export const WINDOW_ROW = E.CONFIG_ROWS['maintenance-window'].row;
@@ -263,12 +265,14 @@ const restart = () => (process.env.DESK_RESTART_CMD
 // commit and main's `tests` check passed on it, so merged work runs within minutes. While the head's
 // check has not passed, it installs the newest commit between the two whose check has. Either way the
 // commit must also have passed the macOS lane (macosCheck), so it installs the newest commit at or
-// below that one the lane has passed, and waits on macOS while the lane has passed none. It waits while
+// below that one the lane has passed, and waits on macOS while the lane has passed none. While no commit
+// passed both, it re-runs, once, the cancelled tests run of a commit the lane passed, and past STALL_MS
+// raises a serious desk finding and a needs-you item naming what each candidate lacks (unblock). It waits while
 // any repo has a worker at Stage 7 (opening its PR) that can still push (stage7Gone), up to a bound
 // (stage7Wait), and does nothing while
 // a window is open. Its state is release.json beside the window's: when origin was last fetched, the
 // last reason recorded for a commit, the last commit whose check failed with the repo that pushes it,
-// and the wait on Stage 7 sessions. Tests stand in for
+// the wait on Stage 7 sessions, each tests run re-run and when the stall began. Tests stand in for
 // the check with DESK_RELEASE_CHECK_CMD (run with sh -c, the commit appended; it prints success,
 // pending, cancelled or failure).
 export const RELEASE_CHECK = 'tests';
@@ -296,16 +300,19 @@ export function releaseCheck(dir, sha) {
 // The macOS lane (.github/workflows/nightly-macos.yml) on `sha`, which must also have passed before a
 // commit is installed, so a macOS-only break never reaches the person's machines. It passed where a
 // run on that commit concluded success with each of its suite shard jobs ('macOS shard …') a
-// success; a run that only planned, skipping the suite, does not count. The lane runs on main's
-// head every 6 hours, so most commits are never tested. `runs` is a memo for one auto-release step;
-// `seen` (release.json's macos_runs) keeps each run's verdict between passes, so a completed run's
-// jobs are read once. Tests stand in for it with DESK_RELEASE_MACOS_CMD (run with sh -c, the commit
+// success; a run that only planned, skipping the suite, does not count. A scheduled run tests the newest
+// main commit whose tests check passed, not always its own head: each shard job's name ends `on <sha>`,
+// the commit it tested (a run from before that tested its head). It runs every 6 hours, so most commits
+// are never tested. `runs` is a memo for one auto-release step, and `near` in it the commits not
+// installed yet: a run on one of them may have tested `sha`, an older one. `seen` (release.json's
+// macos_runs) keeps each run's verdict between passes, the commit it passed or false, so a completed
+// run's jobs are read once. Tests stand in for it with DESK_RELEASE_MACOS_CMD (run with sh -c, the commit
 // appended; it prints success for a commit the lane passed). -> {state: 'success' | 'none'} | {error}
 export const MACOS_WORKFLOW = 'nightly-macos.yml';
 export const MACOS_SHARD = 'macOS shard';
 // The successful runs read, a step at a time: about 25 days of the lane on a busy main.
 const MACOS_RUNS = 100;
-export function macosCheck(dir, sha, { runs, seen }) {
+export function macosCheck(dir, sha, { runs, seen, near = null }) {
   if (process.env.DESK_RELEASE_MACOS_CMD) {
     const r = shell(`${process.env.DESK_RELEASE_MACOS_CMD} ${sha}`, { cwd: dir });
     if (!r.ok) return { error: said(r) };
@@ -321,16 +328,18 @@ export function macosCheck(dir, sha, { runs, seen }) {
     const ids = new Set(list.map((x) => String(x.databaseId)));
     for (const id of Object.keys(seen)) if (!ids.has(id)) delete seen[id];
   }
-  for (const x of runs.list.filter((y) => y.headSha === sha)) {
+  for (const x of runs.list.filter((y) => y.headSha === sha || near?.has(y.headSha))) {
     const id = String(x.databaseId);
     if (seen[id] == null) {
-      const jq = `[.jobs[] | select(.name | startswith("${MACOS_SHARD}")) | .conclusion] | if length > 0 and all(. == "success") then "passed" else "skipped" end`;
+      const jq = `[.jobs[] | select(.name | startswith("${MACOS_SHARD}"))] | if length > 0 and all(.conclusion == "success") then ((.[0].name | capture(" on (?<s>[0-9a-f]{7,40})$") | .s) // "head") else "skipped" end`;
       const r = run('gh', ['run', 'view', id, '--json', 'jobs', '--jq', jq], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
       const word = lastLine(r.out).trim();
       if (!r.ok || !word) return { error: `the jobs of macOS run ${id} could not be read (${said(r)})` };
-      seen[id] = word === 'passed';
+      seen[id] = word === 'skipped' ? false : word === 'head' ? x.headSha : word;
     }
-    if (seen[id]) return { state: 'success' };
+    // A verdict kept as true is from before the lane picked its commit: it passed its head.
+    const passed = seen[id] === true ? x.headSha : seen[id];
+    if (passed && (passed === sha || sha.startsWith(passed))) return { state: 'success' };
   }
   return { state: 'none' };
 }
@@ -338,6 +347,12 @@ export function macosCheck(dir, sha, { runs, seen }) {
 // The newest commit on main's first-parent line after `base`, from `to` down, that the macOS lane
 // passed and whose `tests` check passed too (`to`'s already has).
 // -> {sha} | {sha: null} | {error}
+// releaseCheck, read once a step: `memo.checks` keeps each commit's.
+const checkOnce = (src, sha, memo) => {
+  memo.checks ??= new Map();
+  if (!memo.checks.has(sha)) memo.checks.set(sha, releaseCheck(src, sha));
+  return memo.checks.get(sha);
+};
 function newestMacos(git, src, base, to, memo) {
   const line = git('rev-list', '--first-parent', `${base}..${to}`).out.split('\n').filter(Boolean);
   for (const sha of line) {
@@ -345,7 +360,7 @@ function newestMacos(git, src, base, to, memo) {
     if (m.error) return { error: m.error };
     if (m.state !== 'success') continue;
     if (sha === to) return { sha };
-    const c = releaseCheck(src, sha);
+    const c = checkOnce(src, sha, memo);
     if (c.error) return { error: `main's ${RELEASE_CHECK} check on ${short(sha)} could not be read (${c.error})` };
     if (c.state === 'success') return { sha };
   }
@@ -354,14 +369,119 @@ function newestMacos(git, src, base, to, memo) {
 
 // The newest commit on main's first-parent line after `base` and before `head` whose check passed.
 // -> {sha} | {sha: null} | {error, at}: a check it could not read, at `at`, stops the look.
-function newestPassed(git, src, base, head) {
+function newestPassed(git, src, base, head, memo) {
   const older = git('rev-list', '--first-parent', `${base}..${head}`).out.split('\n').filter(Boolean).slice(1);
   for (const sha of older) {
-    const c = releaseCheck(src, sha);
+    const c = checkOnce(src, sha, memo);
     if (c.error) return { error: c.error, at: sha };
     if (c.state === 'success') return { sha };
   }
   return { sha: null };
+}
+
+// The commits on main's first-parent line after `base`, from `head` down to `above` (not included; all
+// when null), that the macOS lane passed, each with its tests check: what a commit with no install lacks.
+// -> {lanes: [{sha, check}]} | {error}
+function macosPassed(git, src, base, head, above, memo) {
+  const lanes = [];
+  for (const sha of git('rev-list', '--first-parent', `${base}..${head}`).out.split('\n').filter(Boolean)) {
+    if (sha === above) break;
+    const m = macosCheck(src, sha, memo);
+    if (m.error) return { error: m.error };
+    if (m.state !== 'success') continue;
+    const c = checkOnce(src, sha, memo);
+    if (c.error) return { error: `main's ${RELEASE_CHECK} check on ${short(sha)} could not be read (${c.error})` };
+    if (c.state !== 'success') lanes.push({ sha, check: c });
+  }
+  return { lanes };
+}
+
+// The tests run on main for `sha`, re-run when it was cancelled, and only while no tests push run on
+// main is queued or running: pushes to main share one concurrency group (tests.yml), so a re-run joining
+// it would replace the run waiting there, or be replaced by the next push. Tests stand in for it with
+// DESK_RELEASE_RERUN_CMD (run with sh -c, the commit appended; it prints rerun, running, busy or none).
+// -> {state: 'rerun' | 'running' | 'busy' | 'none', id?} | {error}
+export function rerunTests(dir, sha) {
+  if (process.env.DESK_RELEASE_RERUN_CMD) {
+    const r = shell(`${process.env.DESK_RELEASE_RERUN_CMD} ${sha}`, { cwd: dir });
+    const word = lastLine(r.out).trim().toLowerCase();
+    return r.ok && ['rerun', 'running', 'busy', 'none'].includes(word) ? { state: word } : { error: said(r) };
+  }
+  const runs = (...more) => {
+    const l = run('gh', ['run', 'list', '--workflow', 'tests.yml', '--branch', 'main', '--event', 'push', ...more, '--json', 'databaseId,status,conclusion'], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
+    let list = null;
+    try { list = JSON.parse(l.out); } catch { /* said below */ }
+    return l.ok && Array.isArray(list) ? { list } : { error: said(l) };
+  };
+  const mine = runs('--commit', sha, '--limit', '5');
+  if (mine.error) return { error: `the tests runs on ${short(sha)} could not be read (${mine.error})` };
+  const x = mine.list[0];
+  if (!x) return { state: 'none' };
+  if (x.status !== 'completed') return { state: 'running', id: x.databaseId };
+  if (x.conclusion !== 'cancelled') return { state: 'none', id: x.databaseId };
+  const all = runs('--limit', '20');
+  if (all.error) return { error: `main's tests runs could not be read (${all.error})` };
+  if (all.list.some((y) => y.status !== 'completed')) return { state: 'busy', id: x.databaseId };
+  const r = run('gh', ['run', 'rerun', String(x.databaseId)], { cwd: dir, timeout: FETCH_TIMEOUT_MS });
+  return r.ok ? { state: 'rerun', id: x.databaseId } : { error: `gh run rerun ${x.databaseId} failed (${said(r)})` };
+}
+
+// How long main may stay ahead with no commit that passed both checks before the person is told.
+export const STALL_MS = 24 * 3600e3;
+// While no commit since `base` passed both checks: re-runs, once, the tests run of the newest commit the
+// macOS lane passed whose run was cancelled (or never finished), so it installs once that passes; and past
+// STALL_MS with nothing installed, raises one serious desk finding and one needs-you item naming the check
+// each candidate lacks: `to`, the newest commit whose tests check passed (the macOS lane), and each commit
+// the lane passed (its tests check). `s.reruns` keeps each re-run, `s.stall` when the wait began.
+function rerunOnce({ dir, git, src, base, head, above, memo, s, at, lines }) {
+  const p = macosPassed(git, src, base, head, above, memo);
+  s.macos_runs = memo.seen;
+  if (p.error) return p;
+  const line = new Set(git('rev-list', `${base}..${head}`).out.split('\n').filter(Boolean));
+  s.reruns = Object.fromEntries(Object.entries(s.reruns ?? {}).filter(([sha]) => line.has(sha)));
+  // Not main's head: its run may still be waiting its turn.
+  const due = p.lanes.find((l) => l.sha !== head && l.check.state === 'pending' && !s.reruns[l.sha]);
+  if (due) {
+    const r = rerunTests(src, due.sha);
+    const on = `${short(due.sha)}, which the macOS lane passed, and whose ${RELEASE_CHECK} check has not passed (${due.check.word})`;
+    if (r.error) lines.push(`release: could not re-run main's ${RELEASE_CHECK} run on ${on}: ${r.error}; tried again next pass`);
+    else if (r.state === 'running') lines.push(`release: main's ${RELEASE_CHECK} run on ${on} is still running; it installs once that passes`);
+    else if (r.state === 'busy') lines.push(`release: main's ${RELEASE_CHECK} run on ${on} is re-run once no ${RELEASE_CHECK} run on main is queued or running, so it neither replaces one waiting nor is replaced`);
+    else {
+      s.reruns[due.sha] = { at: at.toISOString(), state: r.state, ...(r.id ? { run: r.id } : {}) };
+      const text = r.state === 'rerun'
+        ? `re-ran main's ${RELEASE_CHECK} run${r.id ? ` ${r.id}` : ''} on ${on}, once; it installs once that passes`
+        : `main's ${RELEASE_CHECK} check on ${on} has no cancelled run to re-run, and tests.yml takes no dispatch`;
+      record(dir, at, `release: ${text}`);
+      lines.push(`release: ${text}`);
+    }
+  }
+  return p;
+}
+async function unblock({ dir, git, src, base, head, to, memo, s, save, at, lines }) {
+  const p = rerunOnce({ dir, git, src, base, head, above: null, memo, s, at, lines });
+  if (p.error) { save(); return; }
+  if (s.stall?.base !== base) s.stall = { base, since: at.toISOString() };
+  save();
+  if (s.stall.raised || at - Date.parse(s.stall.since) < STALL_MS) return;
+  const lacks = [...(to ? [`${short(to)}, the newest commit whose ${RELEASE_CHECK} check passed, lacks the macOS lane`] : []),
+    ...p.lanes.map((l) => `${short(l.sha)}, passed by the macOS lane, lacks a passing ${RELEASE_CHECK} check (${l.check.word}${s.reruns[l.sha] ? `, ${s.reruns[l.sha].state === 'rerun' ? 're-run once' : 'no run to re-run'}` : ''})`)];
+  const text = `desk-skills main ${short(head)} has been ahead of the installed ${short(base)} for ${minutesText(at - Date.parse(s.stall.since))} with no commit that passed both main's ${RELEASE_CHECK} check and the macOS lane, so nothing installs: `
+    + `${lacks.length ? lacks.join('; ') : `no commit since ${short(base)} passed either`}. Re-run the ${RELEASE_CHECK} run of a commit the macOS lane passed, or dispatch the macOS lane (nightly-macos.yml) once main's ${RELEASE_CHECK} check passes.`;
+  const state = (await releaseWatch()).fyiState(src);
+  const done = [];
+  if (state) {
+    try {
+      addFindings([findingEntry({ id: `release-stall-${base}`, source: 'release', at: at.toISOString(), finding: {
+        what: `serious: releases stopped: ${text}`, evidence: ['desk/bin/maintenance.mjs', ...lacks], fix: 'Have both checks land on one commit: the macOS lane tests the newest commit whose tests check passed, and the auto-release re-runs a cancelled tests run on a commit the lane passed.' } })], state);
+      addAsk(state, text, +at);
+      done.push('raised a serious desk finding and a needs-you item');
+    } catch (e) { done.push(`could not raise the finding or needs-you item (${lastLine(String(e?.message ?? e))})`); }
+  } else done.push('no repo to raise the finding and needs-you item in');
+  s.stall.raised = at.toISOString();
+  save();
+  record(dir, at, `release: ${done[0]}: ${text}`);
+  lines.push(`release: ${done[0]}: ${text}`);
 }
 
 // A worker at Stage 7, which may be pushing.
@@ -464,14 +584,17 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
     };
     if (!git('merge-base', '--is-ancestor', base, head).ok) return blocked(`the installed commit ${short(base)} is not on origin/main, so it was not replaced; run /desk-update`);
 
-    const c = releaseCheck(src, head);
+    // The macOS lane's runs, read once this step; `near`, the commits not installed, whose runs may have
+    // tested an older one.
+    const memo = { runs: {}, seen: { ...(s.macos_runs ?? {}) }, near: new Set(git('rev-list', `${base}..${head}`).out.split('\n').filter(Boolean)) };
+    const c = checkOnce(src, head, memo);
     if (c.error) return { lines: [`release: desk-skills main ${short(head)} is ahead of the installed ${short(base)}; waiting, main's ${RELEASE_CHECK} check could not be read (${c.error})`] };
     // A head that has not passed leaves the newest commit before it that has, if any, to install.
     let to = head;
     let why = '';
     if (c.state !== 'success') {
       const failed = c.state === 'failure';
-      const p = newestPassed(git, src, base, head);
+      const p = newestPassed(git, src, base, head, memo);
       if (failed) {
         const text = `desk-skills main's ${RELEASE_CHECK} check failed (${c.word}) on ${short(head)}, so it was not installed` +
           (p.sha ? `; ${short(p.sha)}, the newest commit before it whose check passed, is installed in its place when nothing blocks it` : `: the installed version stays at ${short(base)}`);
@@ -497,15 +620,15 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
       }
       if (!p.sha) {
         if (!failed) lines.push(`${waiting}, and no commit since the installed one passed it, so the installed version stays at ${short(base)}`);
+        await unblock({ dir, git, src, base, head, to: null, memo, s, save, at, lines });
         return { lines };
       }
       to = p.sha;
       why = `; main's head ${short(head)} was not installed: its ${RELEASE_CHECK} check ${failed ? 'failed' : c.word === 'cancelled' ? 'was cancelled, and is read again next pass' : 'is still running'} (${c.word})`;
     }
     // Only a commit the macOS lane passed is installed: the newest one from `to` down that it has.
-    const seen = { ...(s.macos_runs ?? {}) };
-    const m = newestMacos(git, src, base, to, { runs: {}, seen });
-    if (JSON.stringify(seen) !== JSON.stringify(s.macos_runs ?? {})) { s.macos_runs = seen; save(); }
+    const m = newestMacos(git, src, base, to, memo);
+    if (JSON.stringify(memo.seen) !== JSON.stringify(s.macos_runs ?? {})) { s.macos_runs = memo.seen; save(); }
     const ahead = `release: desk-skills main ${short(head)} is ahead of the installed ${short(base)}`;
     if (m.error) {
       lines.push(`${ahead}; waiting, ${m.error}, so nothing was installed`);
@@ -513,8 +636,13 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
     }
     if (!m.sha) {
       lines.push(`${ahead}; waiting on macOS: the macOS lane has passed no commit since the installed one${to !== head ? ` up to ${short(to)}, the newest whose ${RELEASE_CHECK} check passed` : ''}, so the installed version stays at ${short(base)}`);
+      await unblock({ dir, git, src, base, head, to, memo, s, save, at, lines });
       return { lines };
     }
+    // A commit both passed ends any stall; a newer one the lane passed whose tests run was cancelled is
+    // re-run, to install next.
+    if (s.stall) { delete s.stall; save(); }
+    if (m.sha !== head && !rerunOnce({ dir, git, src, base, head, above: m.sha, memo, s, at, lines }).error) save();
     if (m.sha !== to) {
       why += `${to === head ? `; main's head ${short(head)} was not installed` : `; nor was ${short(to)}`}: the macOS lane has not passed it, and ${short(m.sha)} is the newest commit it has passed`;
       to = m.sha;
@@ -560,6 +688,7 @@ export async function autoRelease({ dir = maintDir(), at = now(), selfQueue = nu
     if (!u.ok) return blocked(u.why, to);
     delete s.blocked;
     delete s.waiting;
+    delete s.stall;
     save();
     // install.sh's record step wrote the release watch's row for this move (installed.mjs).
     // A driver install.sh restarted logs "merge driver exited 143" (its SIGTERM), which is not a crash.
