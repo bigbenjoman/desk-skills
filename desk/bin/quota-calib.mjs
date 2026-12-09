@@ -42,7 +42,7 @@
 // standard errors are more than LOOSE (5%) of it: few of its tokens reached the reading (claude caches
 // nearly all input, so fresh input is the usual one), and a reader should not lean on it. Fitting one
 // login keeps the others.
-import { appendFileSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -53,7 +53,7 @@ import { defaultLogin, loginEnv } from './logins.mjs';
 import { otherQueues } from './borrow.mjs';
 import { baseFixKey, batchPaths } from './desk-env.mjs';
 import { runsInCloud } from './pass/shared.mjs';
-import { sleepSync } from './dir-lock.mjs';
+import { sleepSync, writeJsonAtomic } from './dir-lock.mjs';
 import { TOKEN_KINDS, modelTokens } from './worker-cost.mjs';
 
 const USAGE = 'usage: quota-calib.mjs run --login <name> --arm <name>=<model> [--arm …] [--rounds <n>] [--calls <n>] [--gap-s <seconds>] [--drift <points>]\n       quota-calib.mjs fit <run file>';
@@ -228,10 +228,7 @@ export function writeWeights({ path = weightsPath(), login, run, fit, at = new D
   if (!all || typeof all !== 'object' || Array.isArray(all)) all = {};
   const logins = all.logins && typeof all.logins === 'object' ? all.logins : {};
   logins[login] = { fitted_at: at.toISOString().slice(0, 10), run, per_chunk: fit.per_chunk, models: fit.models, se: fit.se, loose: fit.loose };
-  mkdirSync(dirname(path), { recursive: true });
-  const part = `${path}.${process.pid}.part`;
-  writeFileSync(part, `${JSON.stringify({ unit: WEIGHT_UNIT, logins }, null, 2)}\n`);
-  renameSync(part, path);
+  writeJsonAtomic(path, { unit: WEIGHT_UNIT, logins });
 }
 
 // ---- the run --------------------------------------------------------------------------------------
