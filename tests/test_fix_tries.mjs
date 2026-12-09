@@ -10,7 +10,7 @@ import { undraftCall, undraftComment, movedByBase, buildCall } from '../desk/bin
 import { readVerdict, readThreads, localReviewSet, externalReview } from '../desk/bin/review-threads.mjs';
 import { verdictHandle, fixTryQuote } from '../desk/bin/pass/shared.mjs';
 import { tryLabel } from '../desk/bin/pass/fix-tries.mjs';
-import { diagnose, diagnosisPrompt } from '../desk/bin/diagnose.mjs';
+import { diagnose, diagnosisPrompt, grounded } from '../desk/bin/diagnose.mjs';
 import { parseVerdict as readVerdictOf } from '../desk/templates/scripts/desk/review-gate.mjs';
 import { pullbotRound, PULLBOT_SHA, PULLBOT_CLEAN_COUNTS } from './fixtures/pullbot-review.mjs';
 import { errorLinesIn, readError, pathsIn } from '../desk/bin/evidence.mjs';
@@ -2001,6 +2001,29 @@ t('its task asks for AUTOPILOT_STAGE from its start', /Print AUTOPILOT_STAGE as 
   const got = diagnose(fCheck.fix, '/wt', { run: (cmd, args) => { called = args; return { status: 0, stdout: 'root cause\n' }; } });
   t('issue-1924 AC2 it runs codex-exec.mjs\'s read-only review form in the worktree', `${called[0].endsWith('codex-exec.mjs')} ${called.slice(1, 4).join(' ')} ${got.text}`, 'true review --cd /wt root cause');
   t('issue-1924 AC2 a failed run gives why', diagnose(fCheck.fix, '/wt', { run: () => ({ status: 124, stdout: '', stderr: 'codex-exec: timed out after 600s\n' }) }).why, 'codex-exec: timed out after 600s');
+  // DS-1479: the diagnose run is grounded in the failing steps' error lines, from their failed logs.
+  const BIN = 'error: cannot diff binary files: assets/logo.png';
+  const logRed = pr([{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [BIN] }, red('lint', '902')]);
+  const gCheck = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), logRed, cx());
+  t('DS-1479 AC1 a Fable red-check try carries its failed log\'s error lines', `${gCheck?.fix.escalate} ${JSON.stringify(gCheck?.fix.lines)}`, `fable ${JSON.stringify([{ name: 'tests', line: BIN }])}`);
+  const gPrompt = diagnosisPrompt(gCheck.fix);
+  t('DS-1479 AC1 the diagnose prompt lists those error lines', gPrompt.includes(`gh run view --log-failed`) && gPrompt.includes(`  tests: ${BIN}`), true);
+  t('DS-1479 AC2 and asks for one quoted verbatim', gPrompt.includes('quote at least one of them verbatim'), true);
+  const gDraft = draftChecksFix(tk({ ...ON, fix_tries: [chk(B, ['tests'])] }), { pr: 702, head: HEAD, failing: [red('tests', '901')], checks: [{ ...red('tests', '901'), jobId: '91', errors: [], log_errors: [BIN] }] }, { repo: 'acme/widgets', operator });
+  t('DS-1479 AC1 so does a draft\'s Fable red-check try', gDraft?.fix.lines?.[0]?.line, BIN);
+  const annotated = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), pr([{ ...red('tests', '901'), jobId: '91', errors: ['Process completed with exit code 1.'], log_errors: [BIN] }, red('lint', '902')]), cx());
+  t('DS-1479 AC1 a job that annotated its errors still gives its failed log\'s lines', JSON.stringify(annotated?.fix.lines), JSON.stringify([{ name: 'tests', line: BIN }]));
+  const unread = fixCall(tk({ ...ON, fix_tries: [chk(B, ['tests', 'lint'])] }), pr([{ ...red('tests', '901'), jobId: '91', errors: [BIN] }, red('lint', '902')]), cx());
+  t('DS-1479 AC1 and one whose failed log was not read gives its annotated lines', unread?.fix.lines?.[0]?.line, BIN);
+  const said = (out) => diagnose(gCheck.fix, '/wt', { run: () => ({ status: 0, stdout: out }) });
+  const okText = `The log says \`${BIN}\`: .gitattributes marks png as text.`;
+  t('DS-1479 AC4 a diagnosis quoting a failing error line is accepted', said(okText).text, okText);
+  t('DS-1479 AC2 whitespace runs in the quote read as one space', said(`Cause:\n  error: cannot diff  binary files:\n assets/logo.png`).text?.startsWith('Cause:'), true);
+  const offText = 'The cached flag read in src/flags.ts:12 returns a stale value.';
+  const off = said(offText);
+  t('DS-1479 AC3 AC4 a diagnosis quoting none of them is rejected', `${off.text} ${off.why}`, 'undefined its diagnosis quoted none of the failing steps\' error lines, so it was set aside');
+  t('DS-1479 AC3 and the next try\'s brief does not pass it on', ((b) => !b.includes(offText) && b.includes('gave none (its diagnosis quoted none'))(fixBrief(tk({ fix: { ...gCheck.fix, diagnosis: off } }))), true);
+  t('DS-1479 a review try carries no error lines, so its diagnosis is not held to them', grounded(fReview.fix, 'anything'), true);
   // AC3: the Fable try with no progress is followed by a clean rebuild from the ticket; then none.
   const fabled = [chk(B, ['tests', 'lint']), chk(C, ['tests', 'lint'], { escalate: 'fable' })];
   const clean = fixCall(tk({ ...ON, fix_tries: fabled }), stillRed, cx());
