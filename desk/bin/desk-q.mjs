@@ -181,6 +181,7 @@ import {
   takesText,
   target,
   ticketParts,
+  ticketWaitsOnYou,
   timelineParts,
   usageLines,
   usageOf,
@@ -372,6 +373,7 @@ const NO_COLOR_AS = { [GREY]: FAINT, [YOU_BOLD]: BOLD, [BAND]: REVERSE };
 // background holds across the runs, and its erase to the end of the line (ESC [K, which the
 // terminal fills with the current background) carries the tint across the full width.
 // NO_COLOR drops the colours and keeps bold, faint, reverse and underline, and selects in reverse video.
+// A line with an `href` makes its underlined run an OSC 8 hyperlink to it.
 function paint(x, w, selected) {
   const plain = !!process.env.NO_COLOR;
   let segs = (x.segs ?? [[x.line, null]]).map(([s, k]) => [s, k]);
@@ -379,7 +381,8 @@ function paint(x, w, selected) {
   if (x.line.length > w) segs = cutSegs(segs, w);
   const out = segs.map(([s, k0]) => {
     const k = plain ? NO_COLOR_AS[k0] ?? k0 : k0;
-    return k && s && !(plain && ![BOLD, FAINT, REVERSE, UNDERLINE].includes(k)) ? `${ESC}${k}m${s}${ESC}${OFF[k] ?? (k.startsWith(`${FAINT};`) ? '22;39' : '39')}m` : s;
+    const run = k && s && !(plain && ![BOLD, FAINT, REVERSE, UNDERLINE].includes(k)) ? `${ESC}${k}m${s}${ESC}${OFF[k] ?? (k.startsWith(`${FAINT};`) ? '22;39' : '39')}m` : s;
+    return x.href && k0 === UNDERLINE && s ? `\x1b]8;;${x.href}\x07${run}\x1b]8;;\x07` : run;
   }).join('');
   if (!selected) return out;
   return plain ? `${ESC}7m${out}${ESC}27m` : `${ESC}${SELECT_BG}m${out}${ESC}K${ESC}49m`;
@@ -536,7 +539,7 @@ export function interactive({
   const epicFacts = () => { const r = repoOf(view.slug); return r?.q ? forecastOf(r, { now: clock(), checkin }) : null; };
   // The parked note is shown while any ticket in view waits on the user, or c is on: a check after merge
   // has no date for c to set, so it never shows the note.
-  const badge = (rs) => (checkin || rs.some((r) => (countOf(r)?.shown ?? 0) > 0) ? parkedBadge(checkin) : '');
+  const badge = (rs) => (checkin || rs.some((r) => ticketWaitsOnYou(countOf(r))) ? parkedBadge(checkin) : '');
 
   // The breadcrumb's parts, each with the place a click on it goes to; the last is where you are.
   function crumbParts() {

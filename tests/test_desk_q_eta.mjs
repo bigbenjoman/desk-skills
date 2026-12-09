@@ -788,7 +788,8 @@ repo('listed', 4830, { tickets: { 'L-1': { state: 'triaged' } }, sizes: { 'L-1':
 repo('listed', 4830, { batch: 'feat', tickets: { 'L-2': { state: 'triaged' } }, sizes: { 'L-2': 'M' }, epics: { 'L-2': { key: 'EP-9', summary: 'Listed epic' } }, history: hist12 });
 readAt('listed', null, ['L-1'], Date.now() - 2 * HOUR);
 readAt('listed', 'feat', ['L-2'], Date.now() - HOUR);
-// A repo whose second batch has too little history to date anything, and holds a child of a dated epic.
+// A repo whose second batch has too little history of its own, and holds a child of a dated epic: the
+// repo's history dates it (DS-1422 AC4).
 const EP10 = ep('EP-10', 'Thin epic', [['N-1'], ['N-2']]);
 repo('thin', 4840, { tickets: { 'N-1': { state: 'triaged' } }, sizes: { 'N-1': 'M' }, epics: { 'N-1': EP10 }, history: hist12 });
 repo('thin', 4840, { batch: 'new', tickets: { 'N-2': { state: 'triaged' } }, sizes: { 'N-2': 'M' }, epics: { 'N-2': EP10 }, history: range(3, (i) => ['M', 2 + i]) });
@@ -803,8 +804,8 @@ const twinRaw = (await homeEpics(true)).filter((l) => /^[ ›] {1,2}twin\s+EP-7\
 t('DS-504 AC2: the bar draws the other batch\'s queued children as queued, so no square is the not-queued grey', [twinRaw.length, twinRaw.some((l) => /\x1b\[38;5;247m■/.test(l))], [1, false]);
 t('DS-504 AC2: a newer read without the children list does not set the counts; the read that has it does, with the other batch\'s child queued',
   epicRows(home, 'EP-9').map((l) => [l.split(' | ').slice(0, 2).join(' '), l.split(' | ')[4], l.split(' | ').at(-1)]), [['listed EP-9', '0/3', 'provisional: 1 not queued']]);
-t('DS-504 AC4: a batch with too little history leaves the row undated, with its reason',
-  epicRows(home, 'EP-10').map((l) => [l.split(' | ').slice(0, 2).join(' '), l.split(' | ')[4], /^No date: thin · new.* has 3 of the 10 merged tickets dates need$/.test(l.split(' | ').at(-1))]), [['thin EP-10', '0/2', true]]);
+t('DS-504 AC4 (DS-1422 AC4): a batch with too little history of its own is dated from its repo\'s, so the row has a date',
+  epicRows(home, 'EP-10').map((l) => [l.split(' | ').slice(0, 2).join(' '), l.split(' | ')[4], /No date/.test(l), Q.forecastOf(byId('acme__thin:new'), { now: FIXED }).T['N-2'] != null]), [['thin EP-10', '0/2', false, true]]);
 const twinShips = Math.max(...['acme__twin', 'acme__twin:feat'].map((id) => Q.forecastOf(byId(id), { now: FIXED }).E['EP-7'].likely));
 t('DS-504 AC3: SHIPS is the later of the two batches\' dates', [twinRows[0]?.split(' | ')[5], Q.forecastOf(byId('acme__twin'), { now: FIXED }).E['EP-7'].likely !== Q.forecastOf(byId('acme__twin:feat'), { now: FIXED }).E['EP-7'].likely],
   [when(twinShips, FIXED), true]);
@@ -848,7 +849,8 @@ t('DS-516 AC3: the Timeline has one bar per epic across both batches', ['Split e
 const epicKeys = splitEpics.filter((l) => /^[ ›] EP-\d+\s/.test(l)).map((l) => l.slice(2).split(/\s/)[0]);
 const openedEp20 = await placeView({ kind: 'repo', slug: 'acme__split' }, '4', ...Array(epicKeys.indexOf('EP-20')).fill('\x1b[B'), '\r');
 t('DS-516 AC2: enter on a split epic opens the batch that holds its unfinished child', [openedEp20.some((l) => l.includes('has no unfinished tickets')), openedEp20.some((l) => /\sS-4\s/.test(l))], [false, true]);
-repo('young', 4860, { tickets: { 'Y-1': { state: 'triaged' } }, sizes: { 'Y-1': 'M' }, epics: { 'Y-1': ep('EP-30', 'Dated epic', [['Y-1']]) }, history: hist12 });
+// A repo too young to date: a named batch draws on its standing batch's history too (DS-1422 AC4).
+repo('young', 4860, { tickets: { 'Y-1': { state: 'triaged' } }, sizes: { 'Y-1': 'M' }, epics: { 'Y-1': ep('EP-30', 'Dated epic', [['Y-1']]) }, history: range(3, (i) => ['M', 2 + i]) });
 repo('young', 4860, { batch: 'new', tickets: { 'Y-2': { state: 'triaged' } }, sizes: { 'Y-2': 'M' }, epics: { 'Y-2': ep('EP-31', 'Young epic', [['Y-2']]) }, history: range(3, (i) => ['M', 2 + i]) });
 const youngEpics = await repoView('young', '4');
 t('DS-516 AC1: an epic held only by a batch too young to date has its row, with the reason', [rowOf(youngEpics, 'EP-30').length, rowOf(youngEpics, 'EP-31').length, /has 3 of the 10 merged tickets dates need/.test(rowOf(youngEpics, 'EP-31')[0] ?? '')], [1, 1, true]);
@@ -1093,6 +1095,24 @@ t('issue-1747 AC5 a ticket requeued since its first estimate passed is not overd
 const stepLines = readFileSync(join(stateOf('stepped'), 'eta.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 t('issue-1747 AC5 the step\'s first estimate is saved with its step, and the hit rate still scores the first',
   [stepLines.length, stepLines[1]?.step, readEstimates(stateOf('stepped')).get('P-1').ships], [2, iso(FIXED - 30 * MIN), iso(FIXED - 2 * HOUR)]);
+
+// DS-1422 AC4: a feature batch with no merges of its own is dated from its repo's history, so its
+// running ticket has STARTS and SHIPS as a standing-batch ticket does, and the repo's ALL DONE BY a date.
+repo('featx', 4900, { tickets: { 'X-1': { state: 'triaged' } }, sizes: { 'X-1': 'M' }, history: hist12 });
+repo('featx', 4900, { batch: 'feat', tickets: { 'X-2': { state: 'running', stage: '6/9' } }, sizes: { 'X-2': 'M' }, history: [] });
+{
+  const feat = byId('acme__featx:feat'), F1422 = Q.forecastOf(feat, { now: FIXED });
+  const x2 = Q.run(['ships', 'featx', '--plain'], { now: FIXED }).split('\n').find((l) => l.startsWith('  X-2 ')) ?? '';
+  t('DS-1422 AC4 the feature batch\'s running ticket starts running and has a ship date',
+    [F1422.none ?? false, F1422.T['X-2'] != null, /^ {2}X-2\s+● running\s+running\s+\S/.test(x2), x2.includes('—')], [false, true, true, false]);
+  const done = (Q.overview(Q.loadRepos(FIXED), { now: FIXED, avail: 30 }).split('\n').find((l) => /^ {2}featx /.test(l)) ?? '');
+  t('DS-1422 AC4 and the repo\'s ALL DONE BY is a date, not "no date yet"', [done !== '', /no date yet|no history/.test(done)], [true, false]);
+}
+// DS-1422 AC4: the "need your answer" note shows only where a ticket waits on the person: an item that
+// is no ticket (a step, a check) leaves no ticket undated.
+t('DS-1422 AC4 the undated note follows tickets waiting on the person, not other items',
+  [Q.ticketWaitsOnYou({ shown: 1, rows: [], stepRows: [], items: [{}] }), Q.ticketWaitsOnYou({ shown: 1, rows: [{}], stepRows: [] }), Q.ticketWaitsOnYou({ shown: 0, rows: [], stepRows: [{}] }), Q.ticketWaitsOnYou(null)],
+  [false, true, true, false]);
 
 function recentHistoryOf(name) { return readFileSync(join(stateOf(name), 'eta-history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)); }
 

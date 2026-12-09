@@ -458,7 +458,10 @@ import {
   join,
   resolve,
 } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import {
+  fileURLToPath,
+  pathToFileURL,
+} from 'node:url';
 // The stage reader desk-q's table shares with queue.mjs get, kept on desk-q's exports for its callers.
 export { logStage, STAGE_TAIL };
 
@@ -1648,6 +1651,9 @@ export const needsRows = (r) => [...r.rows, ...(r.prs ?? [])].filter((x) => grou
 const waitingCount = (r, nc) => count(r, 'waiting') + (nc?.stepRows?.length ?? 0);
 // The repo's needsCount where it has one to count (a readable batch, or a session's ask), else null.
 const countOf = (r) => (r.error || (!r.q && !r.asks?.length) ? null : needsCount(r));
+// Whether a ticket waits on the person (a needsCount row, or one held behind their step), and so has no
+// date: an item that is no ticket (a step, a check, a sign-in) leaves no ticket undated.
+export const ticketWaitsOnYou = (c) => (c?.rows?.length ?? 0) + (c?.stepRows?.length ?? 0) > 0;
 // A check for a session nobody has taken on is something for the user too, though not counted as needing them.
 const attention = (r) => { const c = countOf(r); return c ? c.shown + (c.follows?.length ?? 0) : 0; };
 // A repo with no batch still has a row while a session's ask waits on the person (asks.mjs).
@@ -1710,7 +1716,10 @@ const forecasts = new Map();
 export function forecastOf(r, { now = Date.now(), checkin = false } = {}) {
   if (!r.q) return null;
   const at = Math.floor(now / MINUTE) * MINUTE;
-  const history = recentHistory(readHistory(r.stateDir), at);
+  // A named batch's own merges and the repo's: a feature batch is dated from the repo's history too.
+  const home = repoStateOf(r.stateDir), own = readHistory(r.stateDir) ?? [];
+  const keys = new Set(own.map((l) => l.key));
+  const history = recentHistory(home === r.stateDir ? own : [...own, ...(readHistory(home) ?? []).filter((l) => !keys.has(l.key))], at);
   const list = (s) => String(s ?? '').split('|').filter(Boolean);
   const ep = epicsOf(r.q.tickets ?? {}, Object.fromEntries(Object.keys(r.q.tickets ?? {}).map((k) => [k, triageOf(r, k)])),
     { jira: /^jira\b/i.test(String(repoConfigValue(r.slug, 'tracker') ?? '').trim()) });
@@ -2980,7 +2989,9 @@ function machineLine(running, cap, room, avail, drivers = 0, mem = null) {
 }
 
 // The Levers line, under the machine line: the levers' headline, its figures, then a link to the page
-// (levers-refresh.mjs pageState's `p`). `link: 'levers'` marks it for a click to find.
+// (levers-refresh.mjs pageState's `p`). `link: 'levers'` marks it for a click to find; `href`, the
+// page's file URL where the link's words only open the page, makes it an OSC 8 hyperlink. A terminal
+// opens the file as it stands, where v may rebuild an old page first.
 const LEVERS_ARROW = ' ↗';
 const agoShort = (ms) => { const m = Math.floor(ms / 60000); return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
 // What stops the page updating, in words: build.json's failure, else a page built with a broken line.
@@ -3014,7 +3025,9 @@ function leversLine(p, now, width = null, { personHeld: held = false } = {}) {
     }
     segs.push(...link('Open Levers'));
   }
-  return { ...segLine(fitRuns(segs, width)), link: 'levers' };
+  // Only "Open Levers" and "Open the last good page" promise no build.
+  const opens = p.page && (fault || !p.stale);
+  return { ...segLine(fitRuns(segs, width)), link: 'levers', ...(opens ? { href: pathToFileURL(p.page).href } : {}) };
 }
 // The Levers line as plain text, less its arrow.
 const leversText = (p, now, opts) => leversLine(p, now, null, opts).line.replace(new RegExp(`${LEVERS_ARROW}$`), '');
@@ -6349,7 +6362,7 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
   const tabs = VIEWS.map(([, label], i) => `${i + 1} ${label}`).join('  ');
   const chrome = (view, crumb, shown, fn) => {
     try {
-      const note = shown.some((r) => !r.error && (needsCount(r)?.shown ?? 0) > 0) ? parkedBadge(false) : '';
+      const note = shown.some((r) => !r.error && ticketWaitsOnYou(needsCount(r))) ? parkedBadge(false) : '';
       const own = note && tabs.length + 4 + note.length > width;
       add(view, [`${crumb} · ${clock(now)}`, own || !note ? tabs : `${tabs}    ${note}`, own ? note : null, ...fn()]);
     } catch (e) { fail(`${view} screen`, e); }
