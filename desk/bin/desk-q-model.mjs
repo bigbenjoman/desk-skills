@@ -297,6 +297,8 @@ import {
   defaultOf,
   fallbackOf,
   goModelCommand,
+  groupByAccount,
+  loginAccount,
   loginLabelOf,
   migrateLogins,
   multiAccount,
@@ -458,7 +460,10 @@ import {
   join,
   resolve,
 } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import {
+  fileURLToPath,
+  pathToFileURL,
+} from 'node:url';
 // The stage reader desk-q's table shares with queue.mjs get, kept on desk-q's exports for its callers.
 export { logStage, STAGE_TAIL };
 
@@ -1648,6 +1653,9 @@ export const needsRows = (r) => [...r.rows, ...(r.prs ?? [])].filter((x) => grou
 const waitingCount = (r, nc) => count(r, 'waiting') + (nc?.stepRows?.length ?? 0);
 // The repo's needsCount where it has one to count (a readable batch, or a session's ask), else null.
 const countOf = (r) => (r.error || (!r.q && !r.asks?.length) ? null : needsCount(r));
+// Whether a ticket waits on the person (a needsCount row, or one held behind their step), and so has no
+// date: an item that is no ticket (a step, a check, a sign-in) leaves no ticket undated.
+export const ticketWaitsOnYou = (c) => (c?.rows?.length ?? 0) + (c?.stepRows?.length ?? 0) > 0;
 // A check for a session nobody has taken on is something for the user too, though not counted as needing them.
 const attention = (r) => { const c = countOf(r); return c ? c.shown + (c.follows?.length ?? 0) : 0; };
 // A repo with no batch still has a row while a session's ask waits on the person (asks.mjs).
@@ -1710,7 +1718,10 @@ const forecasts = new Map();
 export function forecastOf(r, { now = Date.now(), checkin = false } = {}) {
   if (!r.q) return null;
   const at = Math.floor(now / MINUTE) * MINUTE;
-  const history = recentHistory(readHistory(r.stateDir), at);
+  // A named batch's own merges and the repo's: a feature batch is dated from the repo's history too.
+  const home = repoStateOf(r.stateDir), own = readHistory(r.stateDir) ?? [];
+  const keys = new Set(own.map((l) => l.key));
+  const history = recentHistory(home === r.stateDir ? own : [...own, ...(readHistory(home) ?? []).filter((l) => !keys.has(l.key))], at);
   const list = (s) => String(s ?? '').split('|').filter(Boolean);
   const ep = epicsOf(r.q.tickets ?? {}, Object.fromEntries(Object.keys(r.q.tickets ?? {}).map((k) => [k, triageOf(r, k)])),
     { jira: /^jira\b/i.test(String(repoConfigValue(r.slug, 'tracker') ?? '').trim()) });
@@ -2980,7 +2991,9 @@ function machineLine(running, cap, room, avail, drivers = 0, mem = null) {
 }
 
 // The Levers line, under the machine line: the levers' headline, its figures, then a link to the page
-// (levers-refresh.mjs pageState's `p`). `link: 'levers'` marks it for a click to find.
+// (levers-refresh.mjs pageState's `p`). `link: 'levers'` marks it for a click to find; `href`, the
+// page's file URL where the link's words only open the page, makes it an OSC 8 hyperlink. A terminal
+// opens the file as it stands, where v may rebuild an old page first.
 const LEVERS_ARROW = ' ↗';
 const agoShort = (ms) => { const m = Math.floor(ms / 60000); return m < 60 ? `${m}m` : m < 48 * 60 ? `${Math.floor(m / 60)}h` : `${Math.floor(m / 1440)}d`; };
 // What stops the page updating, in words: build.json's failure, else a page built with a broken line.
@@ -3014,7 +3027,9 @@ function leversLine(p, now, width = null, { personHeld: held = false } = {}) {
     }
     segs.push(...link('Open Levers'));
   }
-  return { ...segLine(fitRuns(segs, width)), link: 'levers' };
+  // Only "Open Levers" and "Open the last good page" promise no build.
+  const opens = p.page && (fault || !p.stale);
+  return { ...segLine(fitRuns(segs, width)), link: 'levers', ...(opens ? { href: pathToFileURL(p.page).href } : {}) };
 }
 // The Levers line as plain text, less its arrow.
 const leversText = (p, now, opts) => leversLine(p, now, null, opts).line.replace(new RegExp(`${LEVERS_ARROW}$`), '');
@@ -3082,7 +3097,7 @@ function claudeSide(repos, now, subs) {
   const follows = followsDefault(uses);
   return { login, name: loginLabel(login), reading, n: claudeLogins().length, pinned: [...bySlug.values()].filter((s) => !on(s)).length, bySlug,
     follows, fallbackAt: fallback ? switchShares(repos, follows) : [],
-    limit: limitOf({ out: holdOut(repos, login, now), reading }, now), others: othersOn(repos, now, login, uses) };
+    limit: limitOf({ out: accountHoldOut(repos, login, now), reading }, now), others: othersOn(repos, now, login, uses) };
 }
 // The repo rows of loginUses' `uses` pinned to Claude login `l`.
 const pinnedTo = (uses, l) => uses.pinned.filter((s) => s.login.dir === l.dir);
@@ -3268,6 +3283,22 @@ const holdOut = (repos, l, now) => ((h) => (h ? { at: h.resets_at ?? null, type:
 // A configured repo's name as desk-q shows it: its queue's name, else its slug's repo part.
 const repoName = (repos, slug) => repos.find((r) => r.slug === slug)?.name ?? shortName(String(slug));
 
+// A login row's account (logins.mjs loginAccount, from accountOf's cached read).
+const rowAccount = (x) => loginAccount(x.login, accountOf(x.login).email);
+// Claude rows' holds reported under their account: two logins signed in to one account share its
+// limits, so a hold on either is the account's, and a row with no hold of its own takes the first
+// among its account's logins.  -> `rows`, `out` filled
+function holdsByAccount(rows) {
+  for (const g of groupByAccount(rows, rowAccount)) {
+    const held = g.items.find((x) => x.out);
+    if (held) for (const x of g.items) x.out ??= held.out;
+  }
+  return rows;
+}
+// Claude login `l`'s hold as holdsByAccount reads it: its own, else one on a login on its account.
+const accountHoldOut = (repos, l, now) =>
+  holdsByAccount([l, ...claudeLogins().filter((o) => o.dir !== l.dir)].map((o) => ({ login: o, out: holdOut(repos, o, now) })))[0].out;
+
 // Each tool's logins as the view's rows: { tool, login, plan, reading, out, workers, check, use }. `out` is
 // { at, type } while the login is at its limit (a batch here holds on it, or its Codex reading is at
 // one); `workers` is null for Codex, whose calls desk does not count per login; `check` is the account
@@ -3294,6 +3325,7 @@ function usageTable(repos, now, checked = null) {
     workers: null, check: checkOf(x.login), use: useOf(x.login) }));
   // One login of a tool is its default, whatever the file says.
   for (const list of [claude, codex]) if (list.length === 1) list[0].use = { ...list[0].use, def: list[0].login, isDefault: true };
+  holdsByAccount(claude);
   for (const x of claude) x.limit = limitOf(x, now);
   const follows = followsDefault(uses);
   const fallbackAt = uses.fallback ? switchShares(repos, follows) : [];
@@ -3831,24 +3863,40 @@ function usageParts(repos, { now = Date.now(), width = null, checked = null, add
 
 // ---- What's new ------------------------------------------------------------------------------
 // The behaviour settings shipped since the view was last opened (whats-new.mjs), as a table of SETTING,
-// WHAT IT DOES, SHIPPED and HERE, on or off on this computer. `list` is withValues' rows, `since` the
-// day the view was opened before, null the first time. With no `width` (plain text), WHAT IT DOES is
-// never cut.
+// WHAT IT DOES, SHIPPED and HERE: a machine setting's value on this computer, a repo setting's in each
+// configured repo, each with where it comes from. `list` is withValues' rows, `since` the
+// day the view was opened before, null the first time. With no `width` (plain text), WHAT IT DOES and
+// HERE are never cut.
 // SETTING is never cut: it is what a person types after `whats-new on`, so it is as wide as the longest.
-const W_NAME = 22, W_SHIPPED = 12, W_HERE = 4;
+const W_NAME = 22, W_SHIPPED = 12, W_HERE = 4, W_WHAT = 14;
+const hereText = (r) => r.here ?? r.value;
 const nameW = (list) => Math.max(W_NAME, ...list.map((r) => r.name.length + 2));
-const whatW = (list, width) => (width == null ? Math.max(14, ...list.map((r) => r.what.length + 2)) : Math.max(14, width - 2 - nameW(list) - W_SHIPPED - W_HERE));
+const hereW = (list, width) => {
+  const want = Math.max(W_HERE, ...list.map((r) => hereText(r).length));
+  return width == null ? want : Math.max(W_HERE, Math.min(want, width - 2 - nameW(list) - W_SHIPPED - W_WHAT));
+};
+const whatW = (list, width) => (width == null ? Math.max(W_WHAT, ...list.map((r) => r.what.length + 2)) : Math.max(W_WHAT, width - 2 - nameW(list) - W_SHIPPED - hereW(list, width)));
+// How to turn one on, here and in one repo: each listed repo setting with its row in a repo's config.
+function whatsNewHow(list) {
+  const rows = list.filter((r) => r.configRow);
+  const w = Math.max(0, ...rows.map((r) => r.name.length)) + 2;
+  return ['', dim('  o (or desk-q whats-new on <setting>) turns a setting on for this computer, in its machine profile.'),
+    ...(rows.length ? [dim('  A repo setting set in a repo\'s desk config keeps that value there. To set one in one repo, edit its row'),
+      dim('  in that repo\'s config (desk-env where prints the path):'), ...rows.map((r) => dim(`    ${pad(r.name, w)}${r.configRow}`))] : [])];
+}
 export function whatsNewParts(list, { width = null, since = null } = {}) {
   const foot = ['', dim('  desk-env diff lists every setting whose value here differs from its default.')];
   if (!list.length) return { head: [dim(since ? `Nothing new since you last looked, on ${since}.` : 'desk has no behaviour settings yet.'), ''], rows: [], foot };
   const ww = whatW(list, width);
   const nw = nameW(list);
+  const hw = hereW(list, width);
   const row = (r) => {
     const segs = [['  ', null], ...fitCell([[r.name, null]], nw), ...fitCell([[cut(r.what, ww - 1), null]], ww),
-      ...fitCell([[r.shipped, GREY]], W_SHIPPED), ...fitCell([[r.value, r.value === 'on' ? GOOD : GREY]], W_HERE)];
+      ...fitCell([[r.shipped, GREY]], W_SHIPPED), ...fitCell([[cut(hereText(r), hw), r.value === 'on' ? GOOD : r.value === 'mixed' ? null : GREY]], hw)];
     return { id: `setting ${r.name}`, segs: segs.filter(([s]) => s), line: segText(segs), setting: r };
   };
-  const head = [segLine([[since ? `Behaviour settings shipped since you last looked, on ${since}.` : 'Every behaviour setting desk has. Each is off unless you turn it on.', null]]), ''];
+  const head = [segLine([[since ? `Behaviour settings shipped since you last looked, on ${since}.` : 'Every behaviour setting desk has, and its value here.', null]]), ''];
+  foot.push(...whatsNewHow(list));
   return { head, rows: [bold(`  ${pad('SETTING', nw)}${pad('WHAT IT DOES', ww)}${pad('SHIPPED', W_SHIPPED)}HERE`), ...list.map(row)], foot };
 }
 
@@ -6349,7 +6397,7 @@ export function auditInput(repos, place, { now = Date.now(), width = AUDIT_WIDTH
   const tabs = VIEWS.map(([, label], i) => `${i + 1} ${label}`).join('  ');
   const chrome = (view, crumb, shown, fn) => {
     try {
-      const note = shown.some((r) => !r.error && (needsCount(r)?.shown ?? 0) > 0) ? parkedBadge(false) : '';
+      const note = shown.some((r) => !r.error && ticketWaitsOnYou(needsCount(r))) ? parkedBadge(false) : '';
       const own = note && tabs.length + 4 + note.length > width;
       add(view, [`${crumb} · ${clock(now)}`, own || !note ? tabs : `${tabs}    ${note}`, own ? note : null, ...fn()]);
     } catch (e) { fail(`${view} screen`, e); }
@@ -6482,6 +6530,6 @@ export const forgetLogins = () => { lastLogins = null; };
 // What the screen draws with, beside what is exported where it is defined.
 export { LABEL, cut, cutSegs, wrap, stateStamp, countOf, epicShort, epicIn, GREY, DIM, BOLD, FAINT, STATE_SGR, YOU_BOLD, BAND, UNDERLINE, segLine, dim,
   timelineParts, daysParts, epicsParts, SUPPLIER_LABEL, SUPPLIER_BILL, costsParts, costNameOf, supplierParts, parkedBadge,
-  openLeversPage, leversDue, U_NAME, accountOf, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_RUNS, addingName,
+  openLeversPage, leversDue, U_NAME, accountOf, holdsByAccount, loginLabel, checkKey, sameAccountAs, unusable, pickKeys, DROP_IN, DROP_W, R_RUNS, addingName,
   usageParts, overviewParts, hhmm, repoParts, logPath, ticketParts, isWrite, isCommand, target, apply, supervisorState,
   checkFlags, loadOrRefuse, scopeWord };

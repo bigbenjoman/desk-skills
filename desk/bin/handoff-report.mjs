@@ -6,7 +6,9 @@
 // else the one the hook stamped in its per-session state (<DESK_HOME>/handoff/<session>.json: `arm`, or
 // the §2 rows `pct`/`pct_1m` it read at the session's first check, on the window its model and peak
 // context give), else that of the session whose handoff it resumed; a session with none is `unknown`,
-// shown and never recommended. An arm whose threshold, in tokens, is below the mean resume overhead
+// shown and never recommended. A session whose state says its window could not be read
+// (`window_unknown`: no model at launch or in its transcript) is `T%, window unknown` whatever its
+// injection names, shown on no window and never recommended. An arm whose threshold, in tokens, is below the mean resume overhead
 // measured on its window is flagged as below start-up cost, one whose sessions hand off in a loop, and
 // never recommended. Per arm: sessions, handoffs per
 // session (compactions, and sessions that start from a .handoffs/*.md file), the resume overhead of
@@ -202,7 +204,7 @@ function workIn(command, output) {
   }
   return { prs, pushed };
 }
-const label = (a) => (a ? `${a.pct}% of ${a.window.toLocaleString('en-US')}` : 'unknown');
+const label = (a) => (!a ? 'unknown' : a.window ? `${a.pct}% of ${a.window.toLocaleString('en-US')}` : `${a.pct}%, window unknown`);
 const rowName = (window) => (window >= 1_000_000 ? 'Handoff at context % on a 1M window' : 'Handoff at context %');
 
 // One transcript's session: its arm, handoffs, resume overheads, dollars and active hours.
@@ -306,6 +308,14 @@ function stampedArm(state, s) {
   const window = s.peak > SMALL_WINDOW || default1m(state.model ?? s.model) || /\[1m\]/i.test(String(state.model ?? '')) ? LARGE_WINDOW : SMALL_WINDOW;
   const pct = window >= LARGE_WINDOW && typeof state.pct_1m === 'number' ? state.pct_1m : state.pct;
   return pct > 0 ? { pct, window } : null;
+}
+
+// A session whose window the hook could not read (its state's `window_unknown`: no model at
+// launch or in its transcript): its threshold on no window, with why, never read as 200k, which is
+// only the hook's fallback. Null with no threshold armed.
+function unknownArm(state) {
+  const pct = Number(state.arm?.pct ?? state.pct);
+  return pct > 0 ? { pct, window: null, unknown: String(state.window_unknown) } : null;
 }
 
 // Claude Code's project folder name for a directory.
@@ -628,7 +638,10 @@ if (isMain) {
     let text = '';
     try { text = readFileSync(f, 'utf8'); } catch { continue; }
     const s = sessionOf(f, text);
-    s.arm ??= stampedArm(hookState(stateDir, s.id), s);
+    const state = hookState(stateDir, s.id);
+    // An injection names the 200k the hook fell back to; the state says that window was not known.
+    if (state?.window_unknown) s.arm = unknownArm(state);
+    else s.arm ??= stampedArm(state, s);
     sessions.push(s);
   }
   // A resumed session with no injection of its own ran under the arm of the session that named its handoff.

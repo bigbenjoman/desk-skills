@@ -29,6 +29,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as E from './desk-env.mjs';
 import * as G from './gate-report.mjs';
+import * as P1 from './phase1-metrics.mjs';
 import { rangeWindow } from './cache-report.mjs';
 import { repoTickets } from './batches.mjs';
 import { reworked } from './batch-state.mjs';
@@ -82,10 +83,17 @@ export const extensionOf = (rec, last) => (rec.extended && rec.extended.from ===
 export const windowOf = (gate, last, rec = {}) => ({ name: 'current', from: last, to: extensionOf(rec, last)?.until ?? last + gate.window_days * DAY_MS });
 export const baselineOf = (gate) => rangeWindow('baseline', `${gate.baseline.from}..${gate.baseline.to}`);
 
-// The gate's figures and metrics over `w`: { checks, verdict, metrics, baseline }.
+// The gate's figures and metrics over `w`: { checks, verdict, metrics, baseline }. A "phase1-exit" gate's
+// metrics are its repo's (phase1-metrics.mjs), by slug.
+export const PHASE1 = 'phase1-exit';
 export function judge(gate, records, w, cycle) {
   const base = baselineOf(gate);
   if (!base) throw new Error(`gate ${gate.id}: its baseline ${gate.baseline?.from}..${gate.baseline?.to} is not a range of days`);
+  if (gate.metrics === PHASE1) {
+    const grace = cycle.s * 1000;
+    const j = P1.judge({ slug: records.slug, baseline: P1.figuresOf(records, base, grace), current: P1.figuresOf(records, w, grace) });
+    return { ...j, baseline: { from: base.from, to: base.to } };
+  }
   const baseline = G.figuresOf(records, base), current = G.figuresOf(records, w);
   const g = G.gate({ baseline, current, cycleS: cycle.s });
   const cls = current.locks.all.classes, was = baseline.locks.all.classes;
@@ -107,7 +115,7 @@ export function decide({ gate, times, rec = {}, now = Date.now(), read }) {
   if (m.missing.length) return { kind: 'unmerged', ...m };
   const w = windowOf(gate, m.last, rec);
   if (now < w.to) return { kind: 'waiting', until: w.to, ...m };
-  const { records, cycle } = read();
+  const { records, cycle } = read(gate);
   const j = judge(gate, records, w, cycle);
   if (j.verdict === 'too few to judge' && !extensionOf(rec, m.last)) {
     const why = j.checks.filter((c) => c.verdict === 'too few').map((c) => c.text).join('; ');
@@ -270,7 +278,8 @@ export function readTimes(slug = E.repoSlug(), repo = E.ghRepo()) {
 }
 // A gate is its own repo's: the supervisor runs for every repo on the computer, each with its own Jira.
 export const repoGates = (gates, repo) => gates.filter((g) => !g.repo || g.repo === repo);
-export const readRecords = (slug = E.repoSlug()) => ({ records: G.gather(), cycle: G.cycleOf(slug) });
+export const readRecords = (gate = null, slug = E.repoSlug()) => ({
+  records: gate?.metrics === PHASE1 ? P1.gather(P1.repoRecords(slug)) : G.gather(), cycle: G.cycleOf(slug) });
 export function configMode() { try { return gateMode(E.configValue('gate-advance')); } catch { return DEFAULT_MODE; } }
 
 // A gate is the repo's, not a batch's: its record, lock and undo live in the repo's state folder, so a
@@ -282,7 +291,7 @@ export function step({ gates = null, state = gateState(), mode = configMode(), t
   gates ??= repoGates(loadGates(), E.ghRepo());
   if (!gates.length) return [];
   const t = times ?? readTimes();
-  const r = read ?? (() => readRecords());
+  const r = read ?? ((g) => readRecords(g));
   const out = [];
   for (const gate of gates) {
     try { out.push(...stepGate({ gate, state, mode, times: t, read: r, jira, now })); } catch (e) {
@@ -321,6 +330,11 @@ function undoLocked({ gate, state, jira = deskJira, now = Date.now() }) {
 
 // ---- CLI ---------------------------------------------------------------------------------------------
 export const USAGE = 'usage: phase-gate.mjs step [--json] | decide <id> [--dry] | undo <id>';
+const num = (x) => (x == null ? '-' : Number(x).toFixed(2));
+// One line per metric; a metric with no rule is a repo's group of them, its lines under its name.
+const metricLines = (metrics, pad = '  ') => Object.entries(metrics).flatMap(([k, m]) => (m?.rule == null
+  ? [`${pad}${k}:`, ...metricLines(m ?? {}, `${pad}  `)]
+  : [`${pad}${k}: ${num(m.value)} (threshold ${num(m.threshold)}, ${m.rule})`]));
 function dryText(gate, { times, read, jira, state, now }) {
   const rec = readRec(state, gate.id);
   const d = decide({ gate, times, rec: { ...rec, verdict: null, undone: null }, now, read });
@@ -330,10 +344,10 @@ function dryText(gate, { times, read, jira, state, now }) {
   // As if decided now: the window so far from the last merge among those merged.
   if (d.last == null) return out.join('\n');
   const w = d.kind === 'verdict' ? d.window : { name: 'current', from: d.last, to: Math.max(now, d.last + 1) };
-  const { records, cycle } = read();
+  const { records, cycle } = read(gate);
   const j = judge(gate, records, w, cycle);
   out.push(`${d.kind === 'verdict' || d.kind === 'extend' ? 'verdict' : 'if decided now'} over ${day(w.from)}..${day(w.to - 1)}: ${j.verdict.toUpperCase()}: ${checksText(j.checks)}`);
-  out.push(...Object.entries(j.metrics).map(([k, m]) => `  ${k}: ${m.value == null ? '-' : Number(m.value).toFixed(2)} (threshold ${m.threshold == null ? '-' : Number(m.threshold).toFixed(2)}, ${m.rule})`));
+  out.push(...metricLines(j.metrics));
   const scratch = {};
   admit({ gate, rec: scratch, mode: 'dry', jira, now });
   out.push(`would label (${scratch.would_label.length}): ${scratch.would_label.join(' ') || 'none'}`);
@@ -355,10 +369,10 @@ export function cli(argv, { out = console.log, err = console.error, gates = null
   const gate = id && all().find((g) => g.id === id);
   if (!gate) { err(id ? `no gate ${id} in ${GATES_FILE}` : USAGE); return 2; }
   if (cmd === 'undo') { out(undo({ gate, state: st(), jira, now }).join('\n')); return 0; }
-  if (rest.includes('--dry')) { out(dryText(gate, { times: times ?? readTimes(), read: read ?? (() => readRecords()), jira, state: st(), now })); return 0; }
+  if (rest.includes('--dry')) { out(dryText(gate, { times: times ?? readTimes(), read: read ?? ((g) => readRecords(g)), jira, state: st(), now })); return 0; }
   const mode = configMode();
   if (mode === 'off') { out(`gate ${gate.id}: gate-advance is off, nothing decided`); return 0; }
-  out(stepGate({ gate, state: st(), mode, times: times ?? readTimes(), read: read ?? (() => readRecords()), jira, now }).join('\n') || `gate ${gate.id}: nothing new`);
+  out(stepGate({ gate, state: st(), mode, times: times ?? readTimes(), read: read ?? ((g) => readRecords(g)), jira, now }).join('\n') || `gate ${gate.id}: nothing new`);
   return 0;
 }
 
